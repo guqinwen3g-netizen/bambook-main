@@ -8,9 +8,9 @@ import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {ClaimRepairJob} from '../../../../../server/src/shared/mistClaimInventory';
 import type {PlatformClaimGoods} from '../../../../../server/src/shared/mistPlatform';
 import {Nav} from '../../nav';
-import {ClaimRepairWork,repairDispatchSpec,repairReturnSpec,repairRecordSpec} from './ClaimRepairWork';
+import {ClaimRepairWork,repairDispatchSpec,repairReturnSpec,repairRecordSpec,repairHandbackSpec} from './ClaimRepairWork';
 const bridge=vi.hoisted(()=>({value:null as any}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.value}));
+vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.value,useOptionalMistWorkspace:()=>bridge.value??undefined}));
 let host:HTMLDivElement,root:Root;
 const job:ClaimRepairJob={id:'repair-new',receivedEventId:'received',stockId:'stock',batchNumber:'LOT-1',quantity:1,unit:'件',domain:'garment',warehouseId:'warehouse',place:'Warehouse A',supplierId:'factory',supplierName:'Repair provider',technician:'Technician',completedAt:'2026-10-13',basis:'Seam repaired',fileIds:[],at:'2026-10-13T08:00:00Z',actorId:'warehouse-user',actor:'Warehouse'};
 beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const state=createMistState({id:()=>'',actorName:'Test',now:'2026-10-13T08:00:00Z'},'empty');state.platform.claims.push({id:'case',code:'CLAIM',state:'Processing',fileIds:[],dispositions:[]} as any);bridge.value={state,workspace:{id:'space'},saving:false,pending:null,downloadFile:vi.fn(),uploadFile:vi.fn()};host=document.createElement('div');document.body.append(host);root=createRoot(host);});
@@ -44,4 +44,61 @@ it('shows physical transfer history before any repair job and keeps a returned p
 it('identifies repeated repair rounds without changing old results or adding explanations',()=>{
  const first={...structuredClone(job),id:'first',qc:{id:'qc-first',result:'fail' as const,checkedAt:'2026-10-13',basis:'Failed',fileIds:[],at:job.at,actorId:'qc',actor:'QC'}},second={...structuredClone(job),id:'second'};
  const before=structuredClone([first,second]);render([first,second],()=>true);expect(host.textContent).toContain('维修 1');expect(host.textContent).toContain('维修 2');expect([first,second]).toEqual(before);
+});
+
+it('W144: locks expectedRevision on ClaimRepairWork inspect and repair*Spec helpers (including 0 boundary, retries, receipt advance, consumed revision and no-revision compat)',async()=>{
+ const state=bridge.value.state;
+ state.market.suppliers.push({id:'factory',name:'Repair provider',status:'active'});
+ state.fulfillment.warehouses.push({id:'home',name:'Home site',active:true},{id:'site',name:'External site',active:true,supplierId:'factory'});
+ const record={id:'received',warehouseId:'home',stockId:'stock',location:'Hold area',batchNumber:'LOT-1',quantity:1,unit:'件'} as any;
+ const trip={id:'trip',receivedEventId:'received',stockId:'stock',batchNumber:'LOT-1',originWarehouseId:'home',originWarehouseName:'Home site',originLocation:'Hold area',quantity:1,unit:'件',supplierId:'factory',supplierName:'Repair provider',warehouseId:'site',warehouseName:'External site',address:'Physical address',location:'Repair desk',date:'2026-10-13',recipient:'Factory recipient',reference:'OUT-1',basis:'Actual dispatch',fileIds:[],at:job.at,actorId:'warehouse-user',actor:'Warehouse',movementId:'move-out'} as any;
+ const goods={id:'goods',claimId:'case',repairs:[structuredClone(job)],source:{customerId:'c-1',productionId:'p-1'}} as unknown as PlatformClaimGoods;
+
+ // repair*Spec pure helpers: 0 boundary, explicit revision, and omitted revision single-arg compat
+ const specCmd=vi.fn(async()=>({}));
+ await repairRecordSpec(state,goods,record,specCmd,0).submit({supplierId:'factory',technician:'T',completedAt:'2026-10-13',basis:'B',fileId:''});
+ expect(specCmd).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.record'}),{expectedRevision:0});
+ await repairDispatchSpec(state,goods,record,specCmd,7).submit({warehouseId:'site',location:'L',date:'2026-10-13',recipient:'R',reference:'REF',basis:'B',fileId:''});
+ expect(specCmd).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.dispatch'}),{expectedRevision:7});
+ await repairReturnSpec(state,goods,record,trip,specCmd,0).submit({date:'2026-10-13',recipient:'R',reference:'REF',basis:'B',fileId:''});
+ expect(specCmd).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.return'}),{expectedRevision:0});
+ await repairHandbackSpec(state,goods,job,specCmd,4).submit({date:'2026-10-13',recipient:'R',reference:'REF',basis:'B',fileId:''});
+ expect(specCmd).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.handback'}),{expectedRevision:4});
+ await repairHandbackSpec(state,goods,job,specCmd).submit({date:'2026-10-13',recipient:'R',reference:'REF',basis:'B',fileId:''});
+ expect(specCmd.mock.calls.at(-1)).toHaveLength(1);
+
+ // Component inspect: background advance, failure retry, receipt monotonicity & consumedRevisionRef
+ const command=vi.fn()
+  .mockRejectedValueOnce(new Error('conflict'))
+  .mockResolvedValueOnce({revision:2})
+  .mockResolvedValueOnce({});
+ const openEditor=vi.fn();
+ bridge.value={...bridge.value,workspace:{id:'space',revision:0}};
+ const mountComp=()=>act(()=>root.render(<MistRoot><ToastProvider><ClaimRepairWork goods={goods} state={state} busy={false} canInspect={()=>true} command={command} openEditor={openEditor}/></ToastProvider></MistRoot>));
+ mountComp();
+ await act(async()=>getByRole(host,'button',{name:'登记复检'}).click());
+ const openedSpec=openEditor.mock.calls[0][0];
+ // Background advances workspace revision to 5 before submit
+ bridge.value={...bridge.value,workspace:{id:'space',revision:5}};
+ mountComp();
+ await expect(openedSpec.submit({result:'fail',checkedAt:'2026-10-13',basis:'First fail',fileId:''})).rejects.toThrow('conflict');
+ expect(command).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.qc'}),{expectedRevision:0});
+ // Retry keeps old captured revision 0
+ await openedSpec.submit({result:'pass',checkedAt:'2026-10-13',basis:'Retry ok',fileId:''});
+ expect(command).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.qc'}),{expectedRevision:0});
+
+ // Monotonic advance: stale workspace revision 1 does not regress receipt revision 2
+ bridge.value={...bridge.value,workspace:{id:'space',revision:1}};
+ mountComp();
+ await act(async()=>getByRole(host,'button',{name:'登记复检'}).click());
+ const secondSpec=openEditor.mock.calls[1][0];
+ await secondSpec.submit({result:'pass',checkedAt:'2026-10-13',basis:'No regression',fileId:''});
+ expect(command).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.qc'}),{expectedRevision:2});
+
+ // Receipt without revision marks revision 2 as consumed, so stale workspace revision 2 omits expectedRevision
+ mountComp();
+ await act(async()=>getByRole(host,'button',{name:'登记复检'}).click());
+ const thirdSpec=openEditor.mock.calls[2][0];
+ await thirdSpec.submit({result:'pass',checkedAt:'2026-10-13',basis:'After consumed',fileId:''});
+ expect(command.mock.calls.at(-1)).toHaveLength(1);
 });

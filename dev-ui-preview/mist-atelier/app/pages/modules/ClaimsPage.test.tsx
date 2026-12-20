@@ -22,17 +22,19 @@ const bridge = vi.hoisted(() => ({
 
 vi.mock('../../runtime/workspace', async () => {
   const R = await import('react');
+  const useMistWorkspace = () => {
+    R.useSyncExternalStore(
+      listener => {
+        bridge.listeners.add(listener);
+        return () => { bridge.listeners.delete(listener); };
+      },
+      () => bridge.version,
+    );
+    return bridge.current;
+  };
   return {
-    useMistWorkspace: () => {
-      R.useSyncExternalStore(
-        listener => {
-          bridge.listeners.add(listener);
-          return () => { bridge.listeners.delete(listener); };
-        },
-        () => bridge.version,
-      );
-      return bridge.current;
-    },
+    useMistWorkspace,
+    useOptionalMistWorkspace: () => useMistWorkspace() ?? undefined,
   };
 });
 
@@ -541,5 +543,24 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     } finally {
       localStorage.removeItem('bambook.device.locale');
     }
+  });
+
+  it('W144: forwards expectedRevision from ClaimCoordinationPanel through ClaimsPage without dropping options', async () => {
+    const st = bridge.current.state;
+    st.market.suppliers.push({ id: 'sup-w144', name: '协同工厂', status: 'active' } as any);
+    bridge.current.workspace.revision = 4;
+    await mount(claimId);
+    await click('记录通知', host);
+    const dialog = getByRole(document.body, 'dialog', { name: '记录通知' });
+    await setControl(getByRole(dialog, 'combobox', { name: '相关工厂' }) as HTMLSelectElement, 'sup-w144');
+    await setControl(getByRole(dialog, 'combobox', { name: '联系渠道' }) as HTMLInputElement, '邮件');
+    // Background advances workspace revision before submitting
+    bridge.current.workspace.revision = 9;
+    publish();
+    await click('记录并通知', dialog);
+    expect(bridge.current.run).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'platform.claim.notify' }),
+      { expectedRevision: 4 },
+    );
   });
 });

@@ -714,3 +714,125 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
     }
   });
 });
+
+describe('W144 DevDetailPage expectedRevision locking',()=>{
+  const redraw=async(versionId='va')=>{await act(async()=>root!.render(<Nav.Provider value={{route:{view:'development/detail',id:'dev-a',versionId},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><DevDetailPage/></Nav.Provider>));};
+  it('captures revision 0 on dialog open, keeps it across background advances and failed retries, and advances monotonically without regressing',async()=>{
+    bridge.current.workspace={id:'ws-dev',revision:0};
+    bridge.current.run
+      .mockRejectedValueOnce(new Error('409 conflict'))
+      .mockResolvedValueOnce({requestId:'s-ok',revision:3,result:{devId:'dev-a'}})
+      .mockResolvedValueOnce({requestId:'a-ok',revision:4,result:{devId:'dev-a'}})
+      .mockResolvedValueOnce({requestId:'e-ok',result:{devId:'dev-a'}});
+    await mount('va');
+    await click('登记返样');
+    await fill('实物编号','SP-LOCK');
+    // Background advances workspace revision to 5 before submit
+    bridge.current.workspace={id:'ws-dev',revision:5};
+    await redraw('va');
+    await click('保存返样');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.recordSample'}),
+      {expectedRevision:0},
+    );
+    // Dialog stays open and retry still sends captured revision 0
+    await click('保存返样');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.recordSample'}),
+      {expectedRevision:0},
+    );
+
+    // Stale workspace revision 1 must not regress receipt revision 3
+    bridge.current.workspace={id:'ws-dev',revision:1};
+    await redraw('va');
+    await click('成果留档');
+    await click('确认留档');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      {type:'development.archive',payload:{devId:'dev-a',versionId:'va'}},
+      {expectedRevision:3},
+    );
+
+    // Next action gets revision 4, returns receipt WITHOUT revision -> marks 4 as consumed
+    await act(async()=>document.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!.click());
+    await click('编辑开发计划');
+    await fill('开发目标','更新目标');
+    await click('保存计划');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.update'}),
+      {expectedRevision:4},
+    );
+
+    // Stale workspace revision 4 <= consumed 4 -> omit expectedRevision rather than re-capturing stale 4
+    bridge.current.workspace={id:'ws-dev',revision:4};
+    await redraw('va');
+    await act(async()=>document.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!.click());
+    await click('编辑开发计划');
+    await click('保存计划');
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+  });
+
+  it('locks dirty inline confirmation form revision when workspace advances, forwards it to confirm dialog and draft save',async()=>{
+    bridge.current.workspace={id:'ws-dev',revision:2};
+    bridge.current.run.mockResolvedValue({requestId:'c-ok',revision:6,result:{devId:'dev-a'}});
+    await mount('va');
+    // Make confirmation form dirty at revision 2
+    await fill('实际确认人','张总');
+    // Background advances workspace revision to 8 while form is dirty
+    bridge.current.workspace={id:'ws-dev',revision:8};
+    await redraw('va');
+    await click('存为草稿');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.saveConfirmationDraft'}),
+      {expectedRevision:2},
+    );
+
+    // Now form is clean; live revision advances monotonically to max(workspace=8, receipt=6) = 8.
+    // Edit again to lock at 8, advance workspace to 9, and submit confirm dialog.
+    await fill('确认依据','邮件确认');
+    bridge.current.workspace={id:'ws-dev',revision:9};
+    await redraw('va');
+    await click('保存确认');
+    await click('确认提交');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.confirm'}),
+      {expectedRevision:8},
+    );
+  });
+
+  it('drops stale A→B→A in-flight receipt so it cannot close new dialog or overwrite revision',async()=>{
+    bridge.current.workspace={id:'ws-dev',revision:2};
+    let resolveLate!: (v:any)=>void;
+    bridge.current.run.mockImplementationOnce(()=>new Promise(r=>{resolveLate=r;}));
+    await mount('va');
+    await click('成果留档');
+    await click('确认留档');
+    // Switch va -> vb -> va while first request is in flight
+    await redraw('vb');
+    await redraw('va');
+    await act(async()=>{resolveLate({requestId:'late',revision:99,result:{devId:'dev-a'}});});
+    await click('成果留档');
+    bridge.current.run.mockResolvedValueOnce({requestId:'fresh',revision:3,result:{devId:'dev-a'}});
+    await click('确认留档');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      {type:'development.archive',payload:{devId:'dev-a',versionId:'va'}},
+      {expectedRevision:2},
+    );
+  });
+
+  it('locks roundEdit, product, revise, minor and qcDecide dialog open revisions and covers inline notice & sync',async()=>{
+    bridge.current.state.versions[0]={...bridge.current.state.versions[0],qc:{result:'reject',reviewer:'评审 A',reviewedAt:'2026-10-12T01:00:00Z',report:'QC-va',opinion:'袖长超差'}};
+    bridge.current.state.rounds=[{id:'round-1',devId:'dev-a',number:1,label:'第 1 轮',requirements:'原要求',targetDate:'2026-10-30',versionIds:['va'],referenceVersionIds:[],fileIds:[],createdAt:'2026-10-12T00:00:00Z',createdBy:'业务员'}];
+    bridge.current.workspace={id:'ws-dev',revision:5};
+    await mount('va');
+    await click('放弃本版');
+    bridge.current.workspace={id:'ws-dev',revision:12};
+    await redraw('va');
+    await fill('放弃原因','工艺不足');
+    bridge.current.run.mockResolvedValueOnce({requestId:'dec',revision:13,result:{devId:'dev-a'}});
+    await click('确认放弃本版');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.qc.decide',payload:expect.objectContaining({decision:'abandon'})}),
+      {expectedRevision:5},
+    );
+  });
+});

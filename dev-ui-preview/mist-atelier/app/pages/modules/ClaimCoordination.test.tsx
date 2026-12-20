@@ -6,8 +6,11 @@ import { createMistState, type MistContext, type MistState } from '../../../../.
 import type { PlatformClaim } from '../../../../../server/src/shared/mistPlatform';
 import { ClaimCoordinationPanel, claimDefaultSupplierId } from './ClaimCoordination';
 
+const workspaceBridge = vi.hoisted(() => ({ current: undefined as any }));
+vi.mock('../../runtime/workspace', () => ({ useOptionalMistWorkspace: () => workspaceBridge.current }));
+
 let host: HTMLDivElement, root: Root | undefined, state: MistState;
-beforeEach(() => { (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; let n = 0; const ctx: MistContext = { id: () => `cc-${++n}`, actorName: '演示', now: '2026-10-14T02:00:00.000Z' }; state = createMistState(ctx, 'demo'); });
+beforeEach(() => { workspaceBridge.current = undefined; (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; let n = 0; const ctx: MistContext = { id: () => `cc-${++n}`, actorName: '演示', now: '2026-10-14T02:00:00.000Z' }; state = createMistState(ctx, 'demo'); });
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; host?.remove(); });
 function claimFor(extra: Partial<PlatformClaim> = {}): PlatformClaim {
   const invoice = state.invoices[0];
@@ -184,4 +187,86 @@ it('W92 R2: skips dirty receipt throwing in orderFundingNonCustomerReceiptLimit 
   await act(async () => root!.unmount()); root = undefined; host.remove();
   await mount(claimFor({ dispositions: [repDirty], coordination: { notices: [], verifications: [], recoveries: [recValid] } }), { write: false, qc: false, finance: true, approve: false });
   expect(host.textContent).toContain('补发出运数量缺失或无效');
+});
+
+it('W144: locks expectedRevision across ClaimCoordination actions, preserves on failure retry, handles 0, advances monotonically and drops stale A→B→A receipts', async () => {
+  const cur = state.invoices[0].currency;
+  const sup = supplier();
+  const recoveryNeg = { id: 'r-neg', supplierId: sup.id, supplierName: sup.name, currency: cur, requested: 80, basis: '工厂责任', state: 'Negotiating' as const, createdAt: '', createdBy: '顾言', createdById: 'me', events: [] };
+  const recoveryAgreed = {
+    id: 'r-ag', supplierId: sup.id, supplierName: sup.name, currency: cur, requested: 100, agreed: 100, method: 'deduction' as const, state: 'Agreed' as const, basis: '确认', createdAt: '', createdBy: '顾言', createdById: 'other', events: [],
+    settlements: [{ id: 's-1', amount: 20, currency: cur, date: '2026-10-14', reference: 'REF-1', by: 'f' }],
+  };
+  const recoveryManual = { id: 'r-man', supplierId: sup.id, supplierName: sup.name, currency: cur, requested: 50, agreed: 50, method: 'other' as any, state: 'Agreed' as const, basis: '其他', createdAt: '', createdBy: '顾言', createdById: 'other', events: [] };
+  const claim = claimFor({ coordination: { notices: [], verifications: [], recoveries: [recoveryNeg, recoveryAgreed, recoveryManual] } });
+  workspaceBridge.current = { workspace: { id: 'ws-cc', revision: 0 } };
+  const command = vi.fn(async () => ({ revision: 1 }));
+  const openEditor = vi.fn();
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  const renderPanel = (target = claim) => act(async () => root!.render(<ClaimCoordinationPanel claim={target} state={state} actorId="me" busy={false} can={{ write: true, qc: true, finance: true, approve: true }} command={command} openEditor={openEditor} />));
+
+  await renderPanel();
+  // Capture 0 on notify, advance workspace to 5 before submit, verify still sends 0 and retries with 0
+  command.mockRejectedValueOnce(new Error('409'));
+  await act(async () => button('记录通知')!.click());
+  const notifySpec = openEditor.mock.calls[0][0];
+  workspaceBridge.current = { workspace: { id: 'ws-cc', revision: 5 } };
+  await renderPanel();
+  await expect(notifySpec.submit({ supplierId: sup.id, factoryChannel: '微信', note: 'n' })).rejects.toThrow('409');
+  expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'platform.claim.notify' }), { expectedRevision: 0 });
+  command.mockResolvedValueOnce({ revision: 3 });
+  await notifySpec.submit({ supplierId: sup.id, factoryChannel: '微信', note: 'n' });
+  expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'platform.claim.notify' }), { expectedRevision: 0 });
+
+  // Stale workspace revision 1 must not regress receipt revision 3 across all remaining action buttons
+  workspaceBridge.current = { workspace: { id: 'ws-cc', revision: 1 } };
+  await renderPanel();
+  const cases: Array<[string, Record<string, any>, string]> = [
+    ['记录质检核实', { result: 'confirmed', scope: 's', affectedQuantity: 1, unit: '件', goodsLocation: 'sold', mitigation: '', factoryResponse: '', safety: false }, 'platform.claim.verify'],
+    ['向工厂追偿', { supplierId: sup.id, currency: cur, requested: 10, basis: 'b' }, 'platform.claim.recovery.open'],
+    ['记录工厂同意', { agreed: 80, method: 'payment', note: 'n' }, 'platform.claim.recovery.agree'],
+    ['改为工厂付款', { reason: 'r' }, 'platform.claim.recovery.method'],
+    ['登记实际落实', { amount: 10, date: '2026-10-14', reference: 'REF-2' }, 'platform.claim.recovery.settle'],
+    ['撤回', { reason: 'w' }, 'platform.claim.recovery.withdraw'],
+    ['批准放弃', { reason: 'waive' }, 'platform.claim.recovery.waive'],
+  ];
+  let expectedRev = 3;
+  for (const [label, values, cmdType] of cases) {
+    command.mockResolvedValueOnce({ revision: expectedRev + 1 });
+    await act(async () => button(label)!.click());
+    const spec = openEditor.mock.calls.at(-1)![0];
+    await spec.submit(values);
+    expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ type: cmdType }), { expectedRevision: expectedRev });
+    expectedRev += 1;
+  }
+
+  // Expand settlement disclosure and test reverse + missing receipt revision consumption
+  await act(async () => button('落实记录')!.click());
+  command.mockResolvedValueOnce({});
+  await act(async () => button('冲回对应')!.click());
+  await openEditor.mock.calls.at(-1)![0].submit({ reason: 'rev' });
+  expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'platform.claim.recovery.settlement.reverse' }), { expectedRevision: expectedRev });
+
+  // Stale workspace revision <= consumed expectedRev must omit expectedRevision
+  workspaceBridge.current = { workspace: { id: 'ws-cc', revision: expectedRev } };
+  await renderPanel();
+  command.mockResolvedValueOnce({ revision: expectedRev + 2 });
+  await act(async () => button('记录通知')!.click());
+  await openEditor.mock.calls.at(-1)![0].submit({ supplierId: sup.id, factoryChannel: '邮件', note: '' });
+  expect(command.mock.calls.at(-1)).toHaveLength(1);
+
+  // A → B → A in-flight race: late receipt from first A must not contaminate new A
+  let resolveLateA!: (v: unknown) => void;
+  command.mockImplementationOnce(() => new Promise(resolve => { resolveLateA = resolve; }));
+  workspaceBridge.current = { workspace: { id: 'ws-cc', revision: expectedRev + 5 } };
+  await renderPanel(claim);
+  await act(async () => button('记录通知')!.click());
+  const lateSubmit = openEditor.mock.calls.at(-1)![0].submit({ supplierId: sup.id, factoryChannel: '电话', note: '' });
+  await renderPanel(claimFor({ id: 'c-other' }));
+  await renderPanel(claim);
+  await act(async () => { resolveLateA({ revision: 999 }); await lateSubmit; });
+  await act(async () => button('记录通知')!.click());
+  command.mockResolvedValueOnce({ revision: expectedRev + 6 });
+  await openEditor.mock.calls.at(-1)![0].submit({ supplierId: sup.id, factoryChannel: '电话', note: '' });
+  expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'platform.claim.notify' }), { expectedRevision: expectedRev + 5 });
 });

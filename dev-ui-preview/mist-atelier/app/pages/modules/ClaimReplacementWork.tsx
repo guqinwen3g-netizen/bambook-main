@@ -6,8 +6,50 @@ import type {PlatformClaim} from '../../../../../server/src/shared/mistPlatform'
 import {choiceField,field,text,today} from './fulfillmentKit';
 import {moduleFileIds,type ModuleEditorSpec} from './ModuleWorkbench';
 import { INCOTERMS } from '../../runtime/tradeOptions';
+import { useOptionalMistWorkspace } from '../../runtime/workspace';
 
-export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,onOrder}:{state:MistState;claim:PlatformClaim;canCreate:boolean;busy:boolean;open:(spec:ModuleEditorSpec)=>void;command:(c:MistCommand)=>Promise<unknown>;onOrder:(id:string)=>void}){
+const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
+
+export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,onOrder}:{state:MistState;claim:PlatformClaim;canCreate:boolean;busy:boolean;open:(spec:ModuleEditorSpec)=>void;command:(c:MistCommand,options?:{expectedRevision?:number})=>Promise<unknown>;onOrder:(id:string)=>void}){
+ const workspaceCtx=useOptionalMistWorkspace();
+ const workspaceId=workspaceCtx?.workspace?.id??'';
+ const workspaceRevision=validRevision(workspaceCtx?.workspace?.revision);
+ const scopeKey=JSON.stringify([workspaceId,claim.id]);
+ const liveRef=React.useRef(true);
+ const scopeEpochRef=React.useRef(0);
+ const activeScopeRef=React.useRef(scopeKey);
+ const activeWorkspaceIdRef=React.useRef(workspaceId);
+ const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined);
+ const consumedRevisionRef=React.useRef<number|undefined>(undefined);
+ if(activeWorkspaceIdRef.current!==workspaceId){activeWorkspaceIdRef.current=workspaceId;lastReceiptRevisionRef.current=undefined;consumedRevisionRef.current=undefined;}
+ if(activeScopeRef.current!==scopeKey){scopeEpochRef.current+=1;activeScopeRef.current=scopeKey;}
+ React.useEffect(()=>{liveRef.current=true;return()=>{liveRef.current=false;scopeEpochRef.current+=1;};},[]);
+ const liveRevision=()=>{
+  const fromReceipt=lastReceiptRevisionRef.current;
+  const candidate=workspaceRevision!==undefined&&fromReceipt!==undefined?Math.max(workspaceRevision,fromReceipt):(fromReceipt??workspaceRevision);
+  const consumed=consumedRevisionRef.current;
+  if(candidate!==undefined&&consumed!==undefined&&candidate<=consumed)return undefined;
+  return candidate;
+ };
+ const noteReceiptRevision=(result:unknown,usedRevision:number|undefined)=>{
+  if(usedRevision===undefined&&workspaceRevision===undefined)return;
+  const rev=validRevision((result as {revision?:unknown}|null)?.revision);
+  if(rev!==undefined){lastReceiptRevisionRef.current=lastReceiptRevisionRef.current===undefined?rev:Math.max(lastReceiptRevisionRef.current,rev);return;}
+  if(usedRevision!==undefined)consumedRevisionRef.current=consumedRevisionRef.current===undefined?usedRevision:Math.max(consumedRevisionRef.current,usedRevision);
+ };
+ const openLocked=(build:(submit:(cmd:MistCommand)=>Promise<unknown>)=>ModuleEditorSpec)=>{
+  const openedRevision=liveRevision();
+  const epoch=scopeEpochRef.current;
+  const scope=activeScopeRef.current;
+  const submit=(cmd:MistCommand)=>{
+   const pending=openedRevision!==undefined?command(cmd,{expectedRevision:openedRevision}):command(cmd);
+   return Promise.resolve(pending).then(result=>{
+    if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope)noteReceiptRevision(result,openedRevision);
+    return result;
+   });
+  };
+  open(build(submit));
+ };
  const rows=claim.dispositions.filter(row=>row.kind==='Replace'&&row.state==='Executed');
  if(!rows.length)return null;
  return <>{rows.map(row=>{
@@ -16,19 +58,19 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
   const files=[...new Set([...claim.fileIds,...row.fileIds])].flatMap(id=>{const file=state.files.find(file=>file.id===id);return file?[{value:id,label:file.name}]:[];});
   const canAct=!row.replacementOrderId&&!order&&canCreate&&claim.state!=='Closed'&&claim.state!=='Cancelled';
   const missingFiles=files.length===0;
-  const attach=()=>open({
+  const attach=()=>openLocked(submit=>({
    title:'上传案件事实附件',
    fields:[{key:'fileIds',label:'补发确认',type:'files',required:true}],
    initialValues:{fileIds:''},
-   submit:v=>{const fileIds=moduleFileIds(v.fileIds);if(!fileIds.length)throw new Error('请选择案件中的补发确认附件');return command({type:'platform.claim.attachFiles',payload:{id:claim.id,fileIds}});}
-  });
+   submit:v=>{const fileIds=moduleFileIds(v.fileIds);if(!fileIds.length)throw new Error('请选择案件中的补发确认附件');return submit({type:'platform.claim.attachFiles',payload:{id:claim.id,fileIds}});}
+  }));
   const domestic=original?.tradeScope==='domestic';
-  const create=()=>open({
+  const create=()=>openLocked(submit=>({
    title:'生成补发订单',
    fields:[field('due','交期','date'),choiceField('incoterm','贸易术语',INCOTERMS,!domestic,true),field('deliveryPlace','指定地点'),field('fileId','补发确认','select',true,files)],
    initialValues:{due:today(),incoterm:original?.governance?.contract.incoterm??'',deliveryPlace:original?.governance?.contract.deliveryPlace??'',fileId:files.length===1?files[0].value:''},
-   submit:v=>command({type:'platform.claim.replacement.createOrder',payload:{id:row.id,due:text(v,'due'),incoterm:text(v,'incoterm'),deliveryPlace:text(v,'deliveryPlace'),confirmationFileIds:[text(v,'fileId')]}})
-  });
+   submit:v=>submit({type:'platform.claim.replacement.createOrder',payload:{id:row.id,due:text(v,'due'),incoterm:text(v,'incoterm'),deliveryPlace:text(v,'deliveryPlace'),confirmationFileIds:[text(v,'fileId')]}})
+  }));
   const tools=canAct?(
    missingFiles
     ?<div className="mist-row"><Button disabled={busy} onClick={attach}>{uiText('上传案件事实附件')}</Button><Button disabled title={uiText('请选择案件中的补发确认附件')}>{uiText('生成补发订单')}</Button></div>
