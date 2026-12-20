@@ -984,3 +984,114 @@ it("W122: re-renders QuotationCostingPage and Snapshot immediately when switchin
     localStorage.removeItem("bambook.device.locale");
   }
 });
+
+it("W122 LocalePack: renders Snapshot, componentEvidence, conversion, and kinds in en-US with zero Chinese remnants", async () => {
+  const HAS_ZH = /[\u4e00-\u9fff]/;
+  try {
+    const qObj = q();
+    const line = qObj.lines[0];
+    line.style = "ST-EN-1";
+    line.name = "Wool Coat";
+    qObj.deliveryTerms = "FOB Shanghai";
+    qObj.paymentTerms = "T/T 30 days";
+    ctx.actorName = "Alice";
+    render();
+
+    // Scenario A: supplier mode + per_line extra component + manual basis (no attachments)
+    await click("增加成本项");
+    field("成本1类型", "bank");
+    field("成本1计入范围", "per_line");
+    field("成本1名称", "Bank handling");
+    field("成本1用量", "1");
+    field("成本1单位", "票");
+    field("成本1单价", "100");
+    field("成本1依据", "Swift fee");
+    act(() =>
+      getByRole(host, "checkbox", {
+        name: "已确认第1项不包含在供应商成品价中",
+      }).click(),
+    );
+    act(() =>
+      getByRole(host, "checkbox", {
+        name: "已确认第1项整笔费用仅归属本报价行，未重复计入其他行",
+      }).click(),
+    );
+    field("适用规格", "Spec 150cm");
+    field("来源日期", "2026-10-14");
+    field("来源供应商", bridge.w.state.market.suppliers[0].id);
+    bridge.w.state.market.suppliers[0].name = "Supplier Alpha";
+    field("供应商成品单价", "10");
+    field("来源交付与费用包含条件", "FOB base excl. freight");
+    field("成本来源依据", "Written quote");
+    await click("下一步");
+    field("目标百分比", "25");
+    field("人工拟报价", "14");
+    field("本次报价策略依据", "Target margin basis");
+    await click("下一步");
+    await click("保存核算");
+
+    // Scenario B: breakdown mode + per_unit components covering yarn, weaving, cmt, packaging
+    await click("新建核算");
+    field("核算路径", "breakdown");
+    const addDetailed = async (idx: number, kind: string, desc: string, qty: string, price: string, basis: string) => {
+      await click("增加成本项");
+      field(`成本${idx}类型`, kind);
+      field(`成本${idx}名称`, desc);
+      field(`成本${idx}用量`, qty);
+      field(`成本${idx}单位`, "米");
+      field(`成本${idx}损耗`, "5");
+      field(`成本${idx}单价`, price);
+      field(`成本${idx}依据`, basis);
+    };
+    await addDetailed(1, "yarn", "Merino yarn", "2", "3", "Mill sheet");
+    await addDetailed(2, "weaving", "Twill weave", "1", "2", "Loom rate");
+    await addDetailed(3, "cmt", "Cut sew", "1", "4", "CMT sheet");
+    await addDetailed(4, "packaging", "Polybag", "1", "0.5", "Pack spec");
+    field("适用规格", "Detailed spec");
+    field("来源日期", "2026-10-14");
+    field("来源交付与费用包含条件", "Same currency, per piece");
+    field("成本来源依据", "Bottom-up sheet");
+    await click("下一步");
+    field("利润计算方式", "margin");
+    field("目标百分比", "20");
+    field("人工拟报价", "25");
+    field("本次报价策略依据", "Detailed margin basis");
+    await click("下一步");
+    await click("保存核算");
+
+    await act(async () => {
+      setInterfaceLanguage("en-US");
+      await ensureEnglishCatalogue();
+    });
+
+    const snaps = [...host.querySelectorAll("[data-cost-snapshot]")];
+    expect(snaps).toHaveLength(2);
+    const snapTexts = snaps.map((el) => el.textContent || "").join("\n");
+
+    expect(snapTexts).toContain("Supplier finished-goods quote");
+    expect(snapTexts).toContain("Detailed cost breakdown");
+    expect(snapTexts).toContain("Suggested quote price");
+    expect(snapTexts).toContain("Basis saved only; proposed price unchanged");
+    expect(snapTexts).toContain("Target gross margin");
+    expect(snapTexts).toContain("Supporting attachments");
+    expect(snapTexts).toContain("No attachment selected; manual basis recorded");
+    expect(snapTexts).toContain("Itemized breakdown; no finished-goods base price");
+    expect(snapTexts).toContain("Breakdown mode; no supplier base quote");
+    expect(snapTexts).toContain("Bank charges · Bank handling");
+    expect(snapTexts).toContain("Yarn / raw material · Merino yarn");
+    expect(snapTexts).toContain("Weaving · Twill weave");
+    expect(snapTexts).toContain("CMT processing · Cut sew");
+    expect(snapTexts).toContain("Packaging · Polybag");
+    expect(snapTexts).toContain("Line total: 1.0000");
+    expect(snapTexts).toContain("allocated over");
+    expect(snapTexts).toContain("unit cost");
+    expect(snapTexts).toContain("Per pcs:");
+    expect(snapTexts).toContain("loss 5.0000%");
+    expect(HAS_ZH.test(snapTexts), `Unexpected Chinese in en-US Snapshots:\n${snapTexts}`).toBe(false);
+  } finally {
+    act(() => {
+      setInterfaceLanguage("zh-CN");
+    });
+    localStorage.removeItem("bambook.device.locale");
+  }
+});

@@ -18,6 +18,7 @@ import { connectionEnglish } from '../../services/locales/en-US-connections';
 import { mailReceivingEnglish } from '../../services/locales/en-US-mail-receiving';
 import { sampleCustodyEnglish } from '../../services/locales/en-US-sample-custody';
 import { dialogsW111English } from '../../services/locales/en-US-dialogs-w111';
+import { opsW118English } from '../../services/locales/en-US-ops-w118';
 import { reviewedEnglish } from '../../services/locales/en-US-reviewed';
 import { RISK_STATE_LABEL, RISK_ACTION_LABEL } from '../../server/src/shared/mistRisk';
 import { BAMBOOK_BRAND } from '../../server/src/shared/brand';
@@ -4637,5 +4638,98 @@ describe('W116 global EN traps and customs search placeholder', () => {
       }
     }
     expect(overlaps).toEqual([]);
+  });
+});
+
+describe('W122 LocalePack closure', () => {
+  it('adds all 51 Wave 122 EN entries to en-US-ops-w118.ts with zero conflicts, dead keys, CJK, or regex hijacks', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff00-\uffef“”‘’]/;
+    const expectedEntries: Array<[string, string]> = [
+      ['原邮件', 'Original message'],
+      ['仅显示前 60 / {0}', 'Showing first 60 / {0}'],
+      ['商品归类已更新，请重新打开后核对', 'HS classification changed. Reopen and review it.'],
+      ['出运附件已更新，请重新打开后核对', 'Shipment attachments changed. Reopen and review them.'],
+      ['发货附件已更新，请重新打开后核对', 'Dispatch attachments changed. Reopen and review them.'],
+      ['按箱号段录入', 'Add by carton range'],
+      ['任务暂无法恢复，请重试', 'Task cannot be resumed right now. Please try again.'],
+      ['已批准待发送', 'Approved, pending send'],
+      ['面料厂', 'Fabric mill'],
+      ['成衣厂', 'Garment factory'],
+      ['展会 · {0}', 'Trade show · {0}'],
+      ['展会 · {0}（至 {1}）', 'Trade show · {0} (until {1})'],
+      ['部分重复日程超出单次展开上限', 'Some recurring events exceeded the expansion limit'],
+      ['工作', 'Work'],
+      ['新单金额', 'New order value'],
+      ['出运票数', 'Shipments'],
+      ['出运数量', 'Shipped quantity'],
+      ['新开发案', 'New developments'],
+      ['赢单', 'Won'],
+      ['流失', 'Lost'],
+      ['收到督办', 'Nudges received'],
+      ['完成督办', 'Nudges completed'],
+      ['逾期督办', 'Overdue nudges'],
+      ['当前过交期订单', 'Current past-due orders'],
+      ['纱线 / 原料', 'Yarn / raw material'],
+      ['织造', 'Weaving'],
+      ['CMT 加工', 'CMT processing'],
+      ['包装', 'Packaging'],
+      ['银行费用', 'Bank charges'],
+      ['供应商成品报价', 'Supplier finished-goods quote'],
+      ['专业逐项拆解', 'Detailed cost breakdown'],
+      ['建议报价', 'Suggested quote price'],
+      ['已人工选择写入', 'Manually selected to apply'],
+      ['仅保存依据，不改拟报价', 'Basis saved only; proposed price unchanged'],
+      ['逐项拆解，不加成品基价', 'Itemized breakdown; no finished-goods base price'],
+      ['目标销售毛利率', 'Target gross margin'],
+      ['拆解路径，无成品报价基数', 'Breakdown mode; no supplier base quote'],
+      ['凭据附件', 'Supporting attachments'],
+      ['没有选取附件，依据为人工登记', 'No attachment selected; manual basis recorded'],
+      ['无有效售价', 'No valid selling price'],
+      ['逐项专业拆解，无成品基价', 'Itemized breakdown; no base quote'],
+      ['没有额外成本项', 'No additional cost items'],
+      ['供应商报价', 'Supplier quote'],
+      ['待补齐核算输入', 'Complete costing inputs first'],
+      ['报价条目或商业条件已变化，请重新载入后核算', 'Quotation line or commercial terms changed. Reload before costing.'],
+      ['原请求仍待核对，请稍后重试', 'Original request is still pending verification. Try again later.'],
+      ['请补齐本步来源', 'Complete the source details for this step'],
+      ['请核对历史依据', 'Review the historical cost basis'],
+      ['（汇率 {0}，单位系数 {1}；{2}）', ' (FX {0}, unit factor {1}; {2})'],
+      ['本行整笔：{0} {1} × {2} {3} = {4} {5}；按本行 {6} {7} 分摊；单位计入 {8} {9}/{10}；{11}', 'Line total: {0} {1} × {2} {3} = {4} {5}; allocated over {6} {7}; unit cost {8} {9}/{10}; {11}'],
+      ['每{0}：{1} {2} × {3} {4}；损耗 {5}%；单位计入 {6} {7}/{8}；{9}', 'Per {0}: {1} {2} × {3} {4}; loss {5}%; unit cost {6} {7}/{8}; {9}'],
+    ];
+
+    for (const [k, v] of expectedEntries) {
+      expect(opsW118English[k], k).toBe(v);
+      expect(k.trim(), `leading/trailing space in key: ${JSON.stringify(k)}`).toBe(k);
+      expect(HAS_ZH.test(v), `CJK in EN value for ${k}: ${v}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(v), `Fullwidth punctuation in EN value for ${k}: ${v}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(english, k), `conflicts with en-US.json: ${k}`).toBe(false);
+    }
+
+    // Also verify AST integrity of en-US-ops-w118.ts
+    expect(Object.keys(opsW118English).length).toBe(235);
+    for (const k of Object.keys(opsW118English)) {
+      expect(k.trim(), `dead key whitespace: ${JSON.stringify(k)}`).toBe(k);
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      expect(uiText('原邮件')).toBe('Original message');
+      expect(uiText('仅显示前 60 / 85')).toBe('Showing first 60 / 85');
+      expect(ui`展会 · ${'PV Paris'}（至 ${'2027-02-11'}）`).toBe('Trade show · PV Paris (until 2027-02-11)');
+      expect(ui`展会 · ${'PV Paris'}`).toBe('Trade show · PV Paris');
+      expect(ui`（汇率 ${'7.2'}，单位系数 ${'1'}；${'BOC'}）`).toBe(' (FX 7.2, unit factor 1; BOC)');
+      expect(ui`本行整笔：${'1'} ${'lot'} × ${'100'} ${'USD'} = ${'100'} ${'USD'}；按本行 ${'10'} ${'pcs'} 分摊；单位计入 ${'10'} ${'USD'}/${'pcs'}；${'freight'}`)
+        .toBe('Line total: 1 lot × 100 USD = 100 USD; allocated over 10 pcs; unit cost 10 USD/pcs; freight');
+      expect(ui`每${'pcs'}：${'2'} ${'m'} × ${'3'} ${'USD'}；损耗 ${'5'}%；单位计入 ${'6.3'} ${'USD'}/${'pcs'}；${'mill'}`)
+        .toBe('Per pcs: 2 m × 3 USD; loss 5%; unit cost 6.3 USD/pcs; mill');
+      // Anti-hijack spot checks: unrelated strings must NOT be matched by new patterns
+      expect(uiText('原邮件附件已下载')).toBe('原邮件附件已下载');
+      expect(uiText('展示会 · Demo')).toBe('展示会 · Demo');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
   });
 });
