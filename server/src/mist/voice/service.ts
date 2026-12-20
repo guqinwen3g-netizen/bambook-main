@@ -223,6 +223,7 @@ export class MistVoiceService {
         await publishTask();
       })().catch(accessChanged).finally(() => { polling = false; });
     }, this.options.pollMs ?? 2000);
+    poll.unref?.();
     this.calls.set(ticket.id, close);
     const dispatch = async (name: string, args: Record<string, unknown>, callId: string) => {
       const spokenText = transcript, spokenKey = transcriptKey;

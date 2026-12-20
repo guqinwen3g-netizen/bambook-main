@@ -1525,8 +1525,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const { workspace, actor: current } = await repository.getForAgent(applyAgentReadRateLimit(req), req.params.id);
     const result={ workspace: { id: workspace.id, name: workspace.name, revision: workspace.revision }, object: agentRelated(workspace.state, current, req.params.type, req.params.objectId,mailRecordReadOptions(req)) };await repository.recordAgentTaskRead(actor(req),req.params.id,result);res.json(result);
   }));
-  router.get('/reviews', run(async (req,res)=>{res.json({reviews:await repository.listReviews(actor(req))});}));
-  router.get('/reviews/:workspaceId/receipts/:requestId', run(async (req,res)=>{res.json({receipt:await repository.reviewReceipt(actor(req),req.params.workspaceId,req.params.requestId)});}));
+  router.get('/reviews', run(async (req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json({reviews:await repository.listReviews(actor(req))});}));
+  router.get('/reviews/:workspaceId/receipts/:requestId', run(async (req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json({receipt:await repository.reviewReceipt(actor(req),req.params.workspaceId,req.params.requestId)});}));
   router.get('/reviews/:workspaceId/:reviewId/files/:fileId',run(async(req,res)=>{const {file,bytes}=await repository.reviewFile(actor(req),req.params.workspaceId,req.params.reviewId,req.params.fileId);res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Disposition',attachmentDisposition(file.name));res.type('application/octet-stream').send(Buffer.from(bytes));}));
   router.post('/reviews/:workspaceId/:reviewId/escalate', run(async (req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','reason']);res.json(await repository.escalateReview(actor(req),req.params.workspaceId,req.params.reviewId,body as any));}));
   router.post('/reviews/:workspaceId/:reviewId', run(async (req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','decision','note','signature']);if(body.signature!==undefined&&typeof exactBody(body.signature,['svg']).svg!=='string')fail('INVALID_INPUT','签字格式无效',400);res.json(await repository.decideReview(actor(req),req.params.workspaceId,req.params.reviewId,body as any));}));
@@ -1645,6 +1645,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   }));
   router.get('/workspaces', run(async (req, res) => {
     const prior = actor(req);
+    res.setHeader('Cache-Control', 'private, no-store');
     const summary = req.query.summary === '1';
     const read = async () => {
       const workspaces = summary ? await repository.listSummaries(prior) : await repository.list(prior);
@@ -1653,7 +1654,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     if (summary) res.json(await read());
     else await replyWithWorkspaceRead(prior, res, read);
   }));
-  router.get('/workspaces/archived',run(async(req,res)=>{res.json({workspaces:await repository.listArchived(actor(req))});}));
+  router.get('/workspaces/archived',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json({workspaces:await repository.listArchived(actor(req))});}));
   router.post('/workspaces', run(async (req, res) => {
     const body = exactBody(req.body, ['name', 'slug', 'seed']);
     res.status(201).json({ workspace: await repository.create(actor(req), body as any) });
@@ -1662,11 +1663,11 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const prior = actor(req);
     await replyWithWorkspaceRead(prior, res, async () => ({ workspace: await repository.get(prior, req.params.id) }), { req });
   }));
-  router.get('/workspaces/:id/revision', run(async (req, res) => { res.json(await repository.revisionOf(actor(req), req.params.id)); }));
+  router.get('/workspaces/:id/revision', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json(await repository.revisionOf(actor(req), req.params.id)); }));
   router.post('/workspaces/:id/archive',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision']);res.json(await repository.changeArchive(actor(req),req.params.id,body as any,'archive'));}));
   router.post('/workspaces/:id/restore',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision']);res.json(await repository.changeArchive(actor(req),req.params.id,body as any,'restore'));}));
   router.post('/workspaces/:id/members',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','action','account']);res.json(await repository.changeMember(actor(req),req.params.id,body as any));}));
-  router.get('/workspaces/:id/assistant/status',run(async(req,res)=>{if(typeof repository.authorizeAssistantStatus==='function')await repository.authorizeAssistantStatus(actor(req),req.params.id);else await repository.getForAssistant(actor(req),req.params.id);res.json(getMistAssistantStatus(options.assistantDeps));}));
+  router.get('/workspaces/:id/assistant/status',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');if(typeof repository.authorizeAssistantStatus==='function')await repository.authorizeAssistantStatus(actor(req),req.params.id);else await repository.getForAssistant(actor(req),req.params.id);res.json(getMistAssistantStatus(options.assistantDeps));}));
   router.post('/workspaces/:id/assistant',run(async(req,res)=>{
     const current=actor(req);
     if(!current?.userId)fail('UNAUTHORIZED','请先登录',401);
@@ -1804,7 +1805,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.setHeader('Cache-Control','private, no-store');
     res.json(await runQuoteCostAdvisor({...context,body:withResponseLocale(req.body,req.get('X-Bambook-Locale')),signal:controller.signal}));
   }));
-  router.get('/workspaces/:id/team-scopes', run(async (req, res) => { res.json(await repository.teamScopes(actor(req), req.params.id)); }));
+  router.get('/workspaces/:id/team-scopes', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json(await repository.teamScopes(actor(req), req.params.id)); }));
   router.get('/workspaces/:id/internal-receivers', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json(await repository.internalReceivers(actor(req), req.params.id)); }));
   router.post('/workspaces/:id/team-scopes/preview', run(async (req, res) => { res.json(await repository.previewTeamScope(actor(req), req.params.id, exactBody(req.body, ['teamId', 'conditions', 'picks', 'exclusions', 'note']))); }));
   router.post('/workspaces/:id/commands', run(async (req, res) => {
@@ -1830,7 +1831,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const result={workspace:{id:workspace.id,name:workspace.name,revision:workspace.revision},object};
     await repository.recordAgentTaskRead(currentActor,req.params.id,result);res.setHeader('Cache-Control','private, no-store');res.json(result);
   }));
-  router.get('/workspaces/:id/agent/mail-receiving',run(async(req,res)=>{exactBody(req.query,[]);const items=await mail.receivingViews(actor(req),req.params.id);const {workspace}=await repository.getForAgent(actor(req),req.params.id);res.setHeader('Cache-Control','private, no-store');res.json({workspace:{id:workspace.id,revision:workspace.revision},results:items,stateResults:await repository.mailStateViews(actor(req),req.params.id),serviceAvailable:options.mailReceiver?.running===true});}));
+  router.get('/workspaces/:id/agent/mail-receiving',run(async(req,res)=>{const currentActor=applyAgentReadRateLimit(req);exactBody(req.query,[]);const items=await mail.receivingViews(currentActor,req.params.id);const {workspace}=await repository.getForAgent(currentActor,req.params.id);const result={workspace:{id:workspace.id,revision:workspace.revision},results:items,stateResults:await repository.mailStateViews(currentActor,req.params.id),serviceAvailable:options.mailReceiver?.running===true};await repository.recordAgentTaskRead(currentActor,req.params.id,result);res.setHeader('Cache-Control','private, no-store');res.json(result);}));
   router.get('/workspaces/:id/email/states',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json({serviceAvailable:options.mailReceiver?.running===true,items:await repository.mailStateViews(actor(req),req.params.id)});}));
   router.get('/workspaces/:id/email/receiving',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json({serviceAvailable:options.mailReceiver?.running===true,items:await mail.receivingViews(actor(req),req.params.id)});}));
   router.put('/workspaces/:id/email/accounts/:accountId/receiving',run(async(req,res)=>{const body=exactBody(req.body??{},['enabled','requestId','version','sourceGeneration']);if(body.enabled===true&&!options.mailReceiver?.running)fail('MAIL_RECEIVER_UNAVAILABLE','自动收件服务未运行，请稍后重试',503);res.setHeader('Cache-Control','private, no-store');res.json({item:await mail.setReceiving(actor(req),req.params.id,req.params.accountId,body)});}));
@@ -1865,7 +1866,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     exactBody(req.body ?? {}, []);
     return mail.verify(actor(req), req.params.id, req.params.sendId);
   }));
-  router.get('/workspaces/:id/receipts/:requestId', run(async (req, res) => { res.json({ receipt: await repository.receipt(actor(req), req.params.id, req.params.requestId) }); }));
+  router.get('/workspaces/:id/receipts/:requestId', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json({ receipt: await repository.receipt(actor(req), req.params.id, req.params.requestId) }); }));
   router.get('/workspaces/:id/agent-audits', run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudits(actor(req),req.params.id,req.query as any));}));
   router.get('/workspaces/:id/agent-audits/:requestId', run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudit(actor(req),req.params.id,req.params.requestId,req.query as any));}));
   router.get('/workspaces/:id/credits/:creditId/versions/:versionId/preview.pdf', run(async (req, res) => {
@@ -1928,7 +1929,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   }, run(async (req, res) => {
     const body = exactBody(req.body, ['requestId', 'expectedRevision', 'claimId']);
     if (!req.file) fail('FILE_REQUIRED', '请选择实际文件', 400);
-    if (typeof body.expectedRevision !== 'string' || !/^\d+$/.test(body.expectedRevision)) fail('INVALID_INPUT', '公司版本无效', 400);
+    if (typeof body.expectedRevision !== 'string' || !/^\d+$/.test(body.expectedRevision) || !Number.isSafeInteger(Number(body.expectedRevision))) fail('INVALID_INPUT', '公司版本无效', 400);
     res.status(201).json(await repository.upload(actor(req), req.params.id, { requestId: body.requestId, expectedRevision: Number(body.expectedRevision),...(Object.prototype.hasOwnProperty.call(body,'claimId')?{claimId:body.claimId}:{}) }, { bytes: req.file!.buffer, name: req.file!.originalname, multipartFilename: true, mimeType: req.file!.mimetype }));
   }));
   router.get('/workspaces/:id/files/:fileId', run(async (req, res) => {

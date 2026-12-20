@@ -7,6 +7,9 @@ import {createMistLocalRuntime} from './local';
 import {createMistServer} from './server';
 import {platformBusinessDate} from '../shared/mistPlatform';
 import { TEST_SIGNATURE } from './__tests__/signature';
+import { MistRepository, type MistContract } from './repository';
+import { MistPrivateFiles } from './files';
+import { MemoryMistDatabase, testActor, testAuthority, testContract } from './__tests__/support';
 /**
  * 跨账号、跨岗位办理同一笔采购合同：每个身份都用现有岗位矩阵的权限（不是全权限账号），
  * 所有限制都在服务端接口上断言，不依赖前端按钮。
@@ -176,5 +179,44 @@ describe('公司成员与岗位权限（服务端）',()=>{
   await qc.get(W+id).expect(404);
   expect((await qc.get('/api/mist/workspaces').expect(200)).body.workspaces.some((w:any)=>w.id===id)).toBe(false);
   await qc.get(W+id+'/receipts/exact-grant').expect(404);
+ });
+ it('W170: 非本地模式下遗留空间拒绝跨租户与 platform_admin 账号查找及添加，且移除不存在成员不查全局账号表',async()=>{
+  vi.stubEnv('MIST_LOCAL_WORKSPACE','0');
+  const db=new MemoryMistDatabase() as any;
+  const auth=testAuthority();
+  const findFirstAccount=vi.fn(async({where}:any)=>{
+   const clauses:any[]=where?.OR??[];
+   const hits=(val:string)=>clauses.some(c=>c.id===val||c.email===val);
+   if(hits('admin-1')||hits('admin@example.invalid'))return{id:'admin-1',displayName:'Hidden Admin',status:'active',deletedAt:null,platformRole:'platform_admin'};
+   if(hits('tenant-user-1')||hits('tenant@example.invalid'))return{id:'tenant-user-1',displayName:'Hidden Tenant User',status:'active',deletedAt:null,platformRole:null};
+   if(hits('legacy-peer-1')||hits('peer@example.invalid'))return{id:'legacy-peer-1',displayName:'Legacy Peer',status:'active',deletedAt:null,platformRole:null};
+   return null;
+  });
+  const findFirstCompanyMember=vi.fn(async({where}:any)=>where?.userId==='tenant-user-1'?{id:'cm-1'}:null);
+  const origDelegates=db.delegates.bind(db);
+  db.delegates=(...args:any[])=>{
+   const d=origDelegates(...args);
+   return{...d,userAccount:{...d.userAccount,findFirst:findFirstAccount},companyMember:{...d.companyMember,findFirst:findFirstCompanyMember}};
+  };
+  const repo=new MistRepository(db,testContract as MistContract,new MistPrivateFiles(directory),auth.authorize);
+  const ws=await repo.create(testActor('owner'),{name:'Legacy Space',seed:'empty'});
+  db.workspaces.get(ws.id).state.events=[];
+
+  // platform_admin blocked without leaking display name
+  await expect(repo.changeMember(testActor('owner'),ws.id,{requestId:'add-admin',expectedRevision:ws.revision,action:'add',account:'admin@example.invalid'})).rejects.toMatchObject({status:404,code:'ACCOUNT_NOT_FOUND'});
+  // cross-tenant company user blocked without leaking display name
+  await expect(repo.changeMember(testActor('owner'),ws.id,{requestId:'add-tenant',expectedRevision:ws.revision,action:'add',account:'tenant@example.invalid'})).rejects.toMatchObject({status:404,code:'ACCOUNT_NOT_FOUND'});
+  const current=await repo.get(testActor('owner'),ws.id);
+  expect(JSON.stringify(current.state)).not.toContain('Hidden Admin');
+  expect(JSON.stringify(current.state)).not.toContain('Hidden Tenant User');
+
+  // removing a non-member does not query userAccount
+  findFirstAccount.mockClear();
+  await expect(repo.changeMember(testActor('owner'),ws.id,{requestId:'remove-missing',expectedRevision:ws.revision,action:'remove',account:'admin@example.invalid'})).rejects.toMatchObject({status:409,code:'MEMBER_NOT_FOUND'});
+  expect(findFirstAccount).not.toHaveBeenCalled();
+
+  // legitimate non-admin, non-company active account still succeeds
+  const added=await repo.changeMember(testActor('owner'),ws.id,{requestId:'add-peer',expectedRevision:ws.revision,action:'add',account:'peer@example.invalid'});
+  expect(added.workspace.state.memberIds).toEqual(['legacy-peer-1']);
  });
 });

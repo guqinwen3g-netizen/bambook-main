@@ -290,4 +290,32 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
     expect(pre.status).toBe(200);
     expect(pre.headers['content-encoding']).toBe('identity');
   });
+
+  it('W170: redacts URL passwords and credentials in /api/health error logs', async () => {
+    const db = makeDb();
+    db.$queryRawUnsafe = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('redis://:RedisSecret99@cache.internal:6379 sk-live-HealthSecretKey12 bms1_tok_health_123 Bearer bearer_health_secret_456'))
+      .mockRejectedValueOnce('mysql://appuser:MySqlSecret88@db.internal:3306/app');
+    const app = createMistServer(db, { build: 'health-redact-build' });
+    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const r1 = await request(app).get('/api/health');
+      expect(r1.status).toBe(503);
+      const r2 = await request(app).get('/api/health');
+      expect(r2.status).toBe(503);
+
+      const joined = consoleErrSpy.mock.calls.map((args) => args.join(' ')).join('\n');
+      expect(joined).toContain('redis://:***@cache.internal:6379');
+      expect(joined).toContain('mysql://appuser:***@db.internal:3306/app');
+      expect(joined).toContain('Bearer ***');
+      expect(joined).not.toContain('RedisSecret99');
+      expect(joined).not.toContain('MySqlSecret88');
+      expect(joined).not.toContain('HealthSecretKey12');
+      expect(joined).not.toContain('bms1_tok_health_123');
+      expect(joined).not.toContain('bearer_health_secret_456');
+    } finally {
+      consoleErrSpy.mockRestore();
+    }
+  });
 });

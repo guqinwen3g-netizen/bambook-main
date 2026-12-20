@@ -5,6 +5,7 @@ import { assertMistProductionConfig } from '../auth/secretPolicy';
 import { createGracefulShutdown } from '../healthRoute';
 import { registerUnhandledRejectionGuard } from '../lib/asyncHandler';
 import { closePdfBrowser } from '../templates/pdf';
+import { redactCredentials } from './redactCredentials';
 
 const SERVER_ROOT = path.resolve(__dirname, '../..');
 
@@ -28,9 +29,11 @@ export function formatSafeStartupError(error: unknown): { code: string; message:
     ? (error as any).code
     : 'MIST_STARTUP_FAILED';
   const rawMsg = error instanceof Error ? error.message : String(error ?? 'unknown error');
-  const safeMsg = rawMsg
-    .replace(/(postgres(?:ql)?:\/\/[^:\s/]+:)[^@\s/]+@/gi, '$1***@')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1***');
+  const safeMsg = redactCredentials(
+    rawMsg
+      .replace(/(:\/\/[^:\s/@]*:)[^@\s/]+@/g, '$1***@')
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1***'),
+  );
   return { code: rawCode, message: safeMsg || 'unknown error' };
 }
 
