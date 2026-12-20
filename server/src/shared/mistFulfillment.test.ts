@@ -1565,4 +1565,32 @@ describe('Wave 151 Pack B: fulfillment state machine & safety hardening', () => 
     expect(ev.text).toContain('客户邮件同意短交');
     expect(ev.text).toContain('附件 1 份');
   });
+
+  it('W169: enforces exact 4dp qty(), atomic receive lot validation, and strict optMoney()', () => {
+    const f = setup();
+    const id = purchase(f, 'material');
+    approve(f, id);
+
+    // qty() rejects floating tolerance >4dp values and tiny scientific values instead of passing raw numbers
+    expect(() => f.run({ type: 'fulfillment.procurement.receive', payload: { id, quantity: 1.0000001, rejected: 0, destination: 'warehouse', location: 'A1', date: '2026-10-13', evidence: '超精度', fileIds: [] } })).toThrow('最多四位小数');
+    expect(() => f.run({ type: 'fulfillment.procurement.receive', payload: { id, quantity: 1, rejected: 1e-9, destination: 'warehouse', location: 'A1', date: '2026-10-13', evidence: '极小科学计数', fileIds: [] } })).toThrow('最多四位小数');
+
+    // receive validates destination/warehouseId/rolls/dyeLot and receiptLot BEFORE mutating receipts/purchase/branch/qcTasks
+    const procId = purchase(f, 'processing');
+    approve(f, procId);
+    const branch = f.root.productions.find(p => p.sourcePurchaseId === procId)!;
+    f.root.fulfillment.qcTasks.push({ id: 'qc-pre', code: 'QC-PRE', source: { kind: 'orderLine', orderId: f.root.orders[0].id, lineId: f.root.orderLines[0].id, productionId: branch.id }, domain: 'garment', kind: 'production', factory: '厂', location: 'A', contact: '', due: '2026-10-13', requestedBy: '我', requesterId: 'me', assignee: '', state: 'reported', reportIds: [], createdAt: f.ctx.now } as any);
+    const snapBefore = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.procurement.receive', payload: { id: procId, quantity: 2, rejected: 0, destination: 'supplier', location: '厂', date: '2026-10-13', evidence: '误填仓位', fileIds: [], warehouseId: 'missing-wh' } })).toThrow('仅入我方仓库');
+    expect(f.root).toEqual(snapBefore);
+    expect(() => f.run({ type: 'fulfillment.procurement.receive', payload: { id: procId, quantity: 2, rejected: 0, destination: 'warehouse', location: 'A1', date: '2026-10-13', evidence: '无效仓库', fileIds: [], warehouseId: 'missing-wh' } })).toThrow('请选择启用中的仓库');
+    expect(f.root).toEqual(snapBefore);
+
+    // Exact 4dp & scientific notation accepted (1e-4 === 0.0001)
+    const recId = f.run({ type: 'fulfillment.procurement.receive', payload: { id, quantity: 0.0001, rejected: 1, destination: 'warehouse', location: 'A1', date: '2026-10-13', evidence: '精确四位', fileIds: [] } }).id!;
+    expect(f.root.fulfillment.receipts.find(r => r.id === recId)!.quantity).toBe(0.0001);
+
+    // optMoney() rejects 1e-8 instead of silently rounding to 0
+    expect(() => f.run({ type: 'fulfillment.procurement.return', payload: { receiptId: recId, quantity: 1, disposition: 'noReplace', date: '2026-10-13', evidence: '退货', deduction: 1e-8 } })).toThrow('扣款金额须为不小于零的金额，最多两位小数');
+  });
 });

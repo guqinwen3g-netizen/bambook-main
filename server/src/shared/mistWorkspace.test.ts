@@ -617,3 +617,128 @@ describe('Wave 150 BE Pack B: reconcile dedupe and order.qty precision', () => {
     expect(batch.invoices.find(i => i.id === 'inv-active-new')!.open).toBe(0);
   });
 });
+
+describe('W169: FX settle/reverse finite & BigInt minor guards', () => {
+  it('fails closed on NaN lock remaining, NaN fromBalance, and NaN localAmount during FX settle/reverse', () => {
+    const ctx = context();
+    let state = createMistState(ctx, 'empty');
+    const run = (command: MistCommand) => {
+      const res = applyMistCommand(state, command, ctx);
+      state = res.state;
+      return res.result as Record<string, any>;
+    };
+    const usd = run({ type: 'finance.account.save', payload: { name: 'USD户', bankName: '测试行', accountNo: 'USD-0001', currency: 'USD', openingDate: '2026-01-01', openingBalance: 1000 } }).id as string;
+    const cny = run({ type: 'finance.account.save', payload: { name: 'CNY户', bankName: '测试行', accountNo: 'CNY-0001', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 0 } }).id as string;
+    const lockId = run({ type: 'finance.fx.lock', payload: { date: '2026-04-01', bankName: '测试行', currency: 'USD', localCurrency: 'CNY', amount: 500, rate: '7.10', settleBy: '2026-12-31', ref: 'LK-1' } }).id as string;
+
+    // NaN remaining on lock must fail closed (DATA_INVALID)
+    const badLockState = structuredClone(state);
+    badLockState.fxRecords!.find(r => r.id === lockId)!.amount = Number.NaN;
+    expect(() => applyMistCommand(badLockState, { type: 'finance.fx.settle', payload: { date: '2026-04-01', fromAccountId: usd, toAccountId: cny, amount: 100, localAmount: 710, ref: 'S-BAD-LOCK', lockId } }, ctx)).toThrow(
+      expect.objectContaining({ code: 'DATA_INVALID' }),
+    );
+
+    // NaN balance on fromAccount must fail closed (DATA_INVALID)
+    const badFromState = structuredClone(state);
+    badFromState.bankAccounts!.find(a => a.id === usd)!.openingBalance = Number.NaN;
+    expect(() => applyMistCommand(badFromState, { type: 'finance.fx.settle', payload: { date: '2026-04-01', fromAccountId: usd, toAccountId: cny, amount: 100, localAmount: 710, ref: 'S-BAD-FROM' } }, ctx)).toThrow(
+      expect.objectContaining({ code: 'DATA_INVALID' }),
+    );
+
+    // Valid settle then NaN localAmount on reverse must fail closed (DATA_INVALID)
+    const settleId = run({ type: 'finance.fx.settle', payload: { date: '2026-04-01', fromAccountId: usd, toAccountId: cny, amount: 100, localAmount: 710, ref: 'S-OK', lockId } }).id as string;
+    const badRevState = structuredClone(state);
+    badRevState.fxRecords!.find(r => r.id === settleId)!.localAmount = Number.NaN;
+    expect(() => applyMistCommand(badRevState, { type: 'finance.fx.reverse', payload: { id: settleId, reason: '测试冲回' } }, ctx)).toThrow(
+      expect.objectContaining({ code: 'DATA_INVALID' }),
+    );
+  });
+
+  it('rejects corrupted sub-ledger NaN/null/1e20/100.005 with DATA_INVALID and supports legitimate >1e12 cumulative BigInt balances', () => {
+    const ctx = context();
+    let state = createMistState(ctx, 'empty');
+    const run = (command: MistCommand) => {
+      const res = applyMistCommand(state, command, ctx);
+      state = res.state;
+      return res.result as Record<string, any>;
+    };
+    const usd = run({ type: 'finance.account.save', payload: { name: 'USD户', bankName: '测试行', accountNo: 'USD-1001', currency: 'USD', openingDate: '2026-01-01', openingBalance: 1000 } }).id as string;
+    const cny = run({ type: 'finance.account.save', payload: { name: 'CNY户', bankName: '测试行', accountNo: 'CNY-1001', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 0 } }).id as string;
+    const lockId = run({ type: 'finance.fx.lock', payload: { date: '2026-04-01', bankName: '测试行', currency: 'USD', localCurrency: 'CNY', amount: 500, rate: '7.10', settleBy: '2026-12-31', ref: 'LK-SUB' } }).id as string;
+    const settleId = run({ type: 'finance.fx.settle', payload: { date: '2026-04-01', fromAccountId: usd, toAccountId: cny, amount: 100, localAmount: 710, ref: 'S-SUB-1', lockId } }).id as string;
+
+    // (a) Corrupted child ledger amounts (NaN / null / 1e20 / 100.005) must throw DATA_INVALID (not bypassed by JSON null coercion)
+    for (const bad of [Number.NaN, null as unknown as number, 1e20, 100.005]) {
+      const badLockChild = structuredClone(state);
+      badLockChild.fxRecords!.find(r => r.id === settleId)!.amount = bad;
+      expect(() => applyMistCommand(badLockChild, { type: 'finance.fx.settle', payload: { date: '2026-04-02', fromAccountId: usd, toAccountId: cny, amount: 100, localAmount: 710, ref: 'S-SUB-2', lockId } }, ctx)).toThrow(
+        expect.objectContaining({ code: 'DATA_INVALID' }),
+      );
+
+      const badReceipt = structuredClone(state);
+      badReceipt.receipts.push({ id: 'rc-bad', code: 'RC-BAD', date: '2026-04-01', payer: 'P', amount: bad, remaining: 0, currency: 'USD', ref: 'RB', state: 'unmatched', accountId: usd } as any);
+      expect(() => applyMistCommand(badReceipt, { type: 'finance.fx.settle', payload: { date: '2026-04-02', fromAccountId: usd, toAccountId: cny, amount: 100, localAmount: 710, ref: 'S-SUB-R' } }, ctx)).toThrow(
+        expect.objectContaining({ code: 'DATA_INVALID' }),
+      );
+
+      const badPayment = structuredClone(state);
+      badPayment.payments.push({ id: 'py-bad', code: 'PY-BAD', date: '2026-04-01', payee: 'S', amount: bad, currency: 'CNY', ref: 'PB', accountId: cny } as any);
+      expect(() => applyMistCommand(badPayment, { type: 'finance.fx.reverse', payload: { id: settleId, reason: '核对冲回' } }, ctx)).toThrow(
+        expect.objectContaining({ code: 'DATA_INVALID' }),
+      );
+
+      const badFromFx = structuredClone(state);
+      badFromFx.fxRecords!.find(r => r.id === settleId)!.amount = bad;
+      expect(() => applyMistCommand(badFromFx, { type: 'finance.fx.settle', payload: { date: '2026-04-02', fromAccountId: usd, toAccountId: cny, amount: 100, localAmount: 710, ref: 'S-SUB-FX' } }, ctx)).toThrow(
+        expect.objectContaining({ code: 'DATA_INVALID' }),
+      );
+    }
+
+    // (b) Legitimate cumulative balance 1.2e12 (two 600,000,000,000 receipts) must succeed for both settle and reverse
+    const bigState = createMistState(ctx, 'empty');
+    bigState.bankAccounts = [
+      { id: 'big-usd', code: 'BIG-USD', name: '大额USD', bankName: '测试行', accountNo: 'BUSD-0001', currency: 'USD', openingDate: '2026-01-01', openingBalance: 0 } as any,
+      { id: 'big-cny', code: 'BIG-CNY', name: '大额CNY', bankName: '测试行', accountNo: 'BCNY-0001', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 0 } as any,
+    ];
+    bigState.receipts.push(
+      { id: 'br-1', code: 'BR-1', date: '2026-04-01', payer: 'P', amount: 600_000_000_000, remaining: 600_000_000_000, currency: 'USD', ref: 'B1', state: 'unmatched', accountId: 'big-usd' } as any,
+      { id: 'br-2', code: 'BR-2', date: '2026-04-01', payer: 'P', amount: 600_000_000_000, remaining: 600_000_000_000, currency: 'USD', ref: 'B2', state: 'unmatched', accountId: 'big-usd' } as any,
+      { id: 'br-c1', code: 'BRC-1', date: '2026-04-01', payer: 'P', amount: 600_000_000_000, remaining: 600_000_000_000, currency: 'CNY', ref: 'BC1', state: 'unmatched', accountId: 'big-cny' } as any,
+      { id: 'br-c2', code: 'BRC-2', date: '2026-04-01', payer: 'P', amount: 600_000_000_000, remaining: 600_000_000_000, currency: 'CNY', ref: 'BC2', state: 'unmatched', accountId: 'big-cny' } as any,
+    );
+    const bigSettled = applyMistCommand(bigState, { type: 'finance.fx.settle', payload: { date: '2026-04-02', fromAccountId: 'big-usd', toAccountId: 'big-cny', amount: 100, localAmount: 710, ref: 'S-BIG' } }, ctx);
+    expect(bigSettled.result.id).toBeTruthy();
+    const bigReversed = applyMistCommand(bigSettled.state, { type: 'finance.fx.reverse', payload: { id: bigSettled.result.id as string, reason: '大额账户正常冲回' } }, ctx);
+    expect(bigReversed.state.fxRecords!.find(r => r.id === bigSettled.result.id)!.reversed).toBeTruthy();
+  });
+
+  it('R3: allows negative payment reversal vouchers when computing bank balance for FX settle and reverse', () => {
+    const ctx = context();
+    let state = createMistState(ctx, 'empty');
+    const run = (command: MistCommand) => {
+      const res = applyMistCommand(state, command, ctx);
+      state = res.state;
+      return res.result as Record<string, any>;
+    };
+    const usd = run({ type: 'finance.account.save', payload: { name: 'USD户', bankName: '测试行', accountNo: 'USD-2001', currency: 'USD', openingDate: '2026-01-01', openingBalance: 500 } }).id as string;
+    const cny = run({ type: 'finance.account.save', payload: { name: 'CNY户', bankName: '测试行', accountNo: 'CNY-2001', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 0 } }).id as string;
+
+    // USD 账户发生付款 400 + 冲回（产生 -400 的 reversalOf 负额凭证），余额恢复 500
+    const usdPayId = run({ type: 'finance.payment.save', payload: { date: '2026-04-01', payee: '供应商A', amount: 400, currency: 'USD', ref: 'PAY-USD-1', accountId: usd } }).id as string;
+    run({ type: 'finance.payment.reverse', payload: { paymentId: usdPayId, reason: '重复付款冲回' } });
+    expect(state.payments.some(p => p.accountId === usd && p.amount === -400)).toBe(true);
+
+    // 结汇 500 USD -> 3550 CNY（若误拦负额凭证会抛 DATA_INVALID 或余额仅 100）
+    const settleId = run({ type: 'finance.fx.settle', payload: { date: '2026-04-02', fromAccountId: usd, toAccountId: cny, amount: 500, localAmount: 3550, ref: 'S-REV-OK' } }).id as string;
+    expect(settleId).toBeTruthy();
+
+    // CNY 账户发生付款 3000 + 冲回（产生 -3000 的 reversalOf 负额凭证），余额恢复 3550
+    const cnyPayId = run({ type: 'finance.payment.save', payload: { date: '2026-04-02', payee: '供应商B', amount: 3000, currency: 'CNY', ref: 'PAY-CNY-1', accountId: cny } }).id as string;
+    run({ type: 'finance.payment.reverse', payload: { paymentId: cnyPayId, reason: '退票冲回' } });
+    expect(state.payments.some(p => p.accountId === cny && p.amount === -3000)).toBe(true);
+
+    // 冲回结汇需 CNY 余额 >= 3550，正常通过且不误报 DATA_INVALID
+    run({ type: 'finance.fx.reverse', payload: { id: settleId, reason: '核对后冲回结汇' } });
+    expect(state.fxRecords!.find(r => r.id === settleId)!.reversed).toBeTruthy();
+  });
+});

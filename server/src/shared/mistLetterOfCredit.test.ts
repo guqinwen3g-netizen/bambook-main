@@ -524,4 +524,19 @@ describe('信用证不符点处理与承付到账',()=>{
     );
     expect(ac.f.state).toEqual(beforeReject);
   });
+
+  it('W169: compares receipt/lc currency case-insensitively and enforces honouredAmount cap with BigInt', () => {
+    const f = fixture();
+    const { id } = f.run(save({ lcNo: 'LC-W169-1', amount: '10000' }));
+    const presentationId = f.run(present(id, f.shipmentId, { amount: '10000' })).presentationId!;
+    f.run({ type: 'lc.presentation.result', payload: { id, presentationId, result: 'honoured', date: '2026-10-18', honouredAmount: '10000' } } as MistCommand);
+    const lcOrder = f.state.orders.find(o => o.id === 'SO-G-2026-017')!;
+    f.state.receipts.push(
+      { id: 'r-lower-cur', code: 'BR-LC-LOWER', date: '2026-10-18', payer: lcOrder.customer, amount: 6000, remaining: 6000, currency: 'usd', ref: 'LC-LOW', state: 'unmatched' },
+      { id: 'r-over-cap', code: 'BR-LC-OVER', date: '2026-10-18', payer: lcOrder.customer, amount: 4000.01, remaining: 4000.01, currency: 'USD', ref: 'LC-OVER', state: 'unmatched' },
+    );
+    f.run({ type: 'lc.receipt.link', payload: { id, presentationId, receiptId: 'r-lower-cur' } } as MistCommand);
+    expect(f.lc.presentations[0].receiptIds).toEqual(['r-lower-cur']);
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id, presentationId, receiptId: 'r-over-cap' } } as MistCommand)).toThrow('关联到账累计金额超过承付金额');
+  });
 });
