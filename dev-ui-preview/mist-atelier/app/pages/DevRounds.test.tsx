@@ -333,10 +333,11 @@ describe('W150 DevRounds unsaved guards',()=>{
           onClose={()=>{setOpenRound(false);setFailure('');}}
           onAddFactory={vi.fn()}
           onUpload={async()=>[]}
-          onSubmit={input=>{
+          onSubmit={(input,releaseGuard)=>{
             onSubmitNewRound(input);
             if(input.requirements==='触发失败'){setBusy(true);return;}
-            // Mirrors DevDetailPage.createRound: close + synchronous go() before next render
+            // Mirrors DevDetailPage.createRound: releaseGuard() + close + synchronous go() before next render
+            releaseGuard?.();
             setOpenRound(false);
             nav.attempt(()=>go('development/detail',dev.id,{versionId:'new-ver'}));
           }}
@@ -426,6 +427,164 @@ describe('W150 DevRounds unsaved guards',()=>{
     expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
     await click('放弃更改离开');
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('keeps guard intact across sync throw, early exit, busy in-flight nav/beforeunload, primary-image reorder, and task reset',async()=>{
+    let attemptNav!:(fn:()=>void)=>void;
+    let submitMode:'throw'|'earlyExit'|'busyInFlight'|'ok'='throw';
+    let savedRelease:(()=>void)|undefined;
+    function Harness(){
+      const nav=usePageNavigationController();
+      attemptNav=nav.attempt;
+      const [openRound,setOpenRound]=React.useState(false);
+      const [busy,setBusy]=React.useState(false);
+      const [failure,setFailure]=React.useState('');
+      const [initial,setInitial]=React.useState<Partial<any>|undefined>(undefined);
+      const dev=state.devs[0];
+      const options=[{id:'A厂',name:'A厂',historical:true,unavailable:false}];
+      return <PageNavigationGuardContext.Provider value={nav.register}>
+        <button type="button" onClick={()=>{setInitial(undefined);setOpenRound(true);}}>开新轮-普通</button>
+        <button type="button" onClick={()=>{setInitial({fileIds:['img-1','img-2']});setOpenRound(true);}}>开新轮-带图</button>
+        <button type="button" onClick={()=>{setBusy(false);setFailure('异步失败');}}>结束忙态失败</button>
+        <button type="button" onClick={()=>{savedRelease?.();setBusy(false);setOpenRound(false);nav.attempt(()=>go('development/detail',dev.id,{versionId:'v-next'}));}}>结束忙态成功</button>
+        <NewRoundDialog
+          open={openRound}
+          state={state}
+          dev={dev}
+          busy={busy}
+          failure={failure}
+          factoryOptions={options}
+          initial={initial}
+          onClose={()=>{setOpenRound(false);setFailure('');}}
+          onAddFactory={vi.fn()}
+          onUpload={async()=>[]}
+          onSubmit={(_input,releaseGuard)=>{
+            savedRelease=releaseGuard;
+            if(submitMode==='throw')throw new Error('sync boom');
+            if(submitMode==='earlyExit')return;
+            if(submitMode==='busyInFlight'){setBusy(true);return;}
+            releaseGuard?.();
+            setOpenRound(false);
+            nav.attempt(()=>go('development/detail',dev.id,{versionId:'v-ok'}));
+          }}
+        />
+      </PageNavigationGuardContext.Provider>;
+    }
+    state.files.push(
+      {id:'img-1',name:'a.png',mimeType:'image/png',size:1,storageKey:'a',createdAt:ctx.now},
+      {id:'img-2',name:'b.png',mimeType:'image/png',size:1,storageKey:'b',createdAt:ctx.now},
+    );
+    await act(async()=>root!.render(<Harness/>));
+
+    // 1) Sync throw does NOT release guard
+    await click('开新轮-普通');
+    await click('下一步：参与工厂');
+    await check('参与工厂','A厂');
+    await click('下一步：共同要求');
+    await fill('本轮共同要求','测试同步抛错');
+    await fill('本轮目标日期','2026-11-20');
+    await click('下一步：逐厂要求');
+    submitMode='throw';
+    const onWindowError=(e:ErrorEvent)=>{if(e.message.includes('sync boom'))e.preventDefault();};
+    window.addEventListener('error',onWindowError);
+    try{await act(async()=>{button('建立 R2-A-2')!.click();});}
+    finally{window.removeEventListener('error',onWindowError);}
+    await click('取消');
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('继续编辑');
+
+    // 2) Early exit (parent ignores submit) keeps guard intact
+    submitMode='earlyExit';
+    await click('建立 R2-A-2');
+    await click('取消');
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('继续编辑');
+
+    // 3) busy=true in-flight keeps nav & beforeunload guarded until releaseGuard() runs on success
+    submitMode='busyInFlight';
+    await click('建立 R2-A-2');
+    const unload=new Event('beforeunload',{cancelable:true});
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    const navFn=vi.fn();
+    await act(async()=>attemptNav(navFn));
+    expect(navFn).not.toHaveBeenCalled();
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('继续编辑');
+
+    // Failure keeps guard active
+    await click('结束忙态失败');
+    await click('取消');
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('继续编辑');
+
+    // Success calls releaseGuard() right before synchronous go()
+    await click('结束忙态成功');
+    expect(go).toHaveBeenCalledWith('development/detail',devId,{versionId:'v-next'});
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // 4) "设为主图" reorders fileIds without changing set -> MUST be dirty
+    await click('开新轮-带图');
+    await click('下一步：参与工厂');
+    await check('参与工厂','A厂');
+    await click('下一步：共同要求');
+    // Reset factories? No, just open clean with images and step 2 via resampleFromVersionId or verify clean first:
+    await click('取消');
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('放弃更改离开');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Directly test fileIds reorder via 设为主图 using a clean draft with pre-seeded image list
+    await act(async()=>root!.render(
+      <NewRoundDialog
+        open
+        state={state}
+        dev={state.devs[0]}
+        busy={false}
+        failure=""
+        factoryOptions={[{id:'A厂',name:'A厂',historical:true,unavailable:false}]}
+        initial={{resampleFromVersionId:state.versions[0].id,factories:['A厂'],fileIds:['img-1','img-2'],requirements:'原要求',targetDate:'2026-11-20'}}
+        onClose={go}
+        onAddFactory={vi.fn()}
+        onUpload={async()=>[]}
+        onSubmit={vi.fn()}
+      />
+    ));
+    go.mockReset();
+    // Clean initially (even with initial prefill)
+    await click('取消');
+    expect(go).toHaveBeenCalledTimes(1);
+    go.mockReset();
+    await click('设为主图');
+    await click('取消');
+    expect(go).not.toHaveBeenCalled();
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('放弃更改离开');
+    expect(go).toHaveBeenCalledTimes(1);
+
+    // 5) Reverting factory task back to default clears dirty (NIT-1)
+    go.mockReset();
+    await act(async()=>root!.render(
+      <NewRoundDialog
+        open
+        state={state}
+        dev={state.devs[0]}
+        busy={false}
+        failure=""
+        factoryOptions={[{id:'A厂',name:'A厂',historical:true,unavailable:false}]}
+        initial={{resampleFromVersionId:state.versions[0].id,factories:['A厂'],requirements:'原要求',targetDate:'2026-11-20'}}
+        onClose={go}
+        onAddFactory={vi.fn()}
+        onUpload={async()=>[]}
+        onSubmit={vi.fn()}
+      />
+    ));
+    await click('下一步：逐厂要求');
+    await fillIn('A厂 逐厂要求','差异要求','临时差异');
+    await fillIn('A厂 逐厂要求','差异要求','');
+    await click('取消');
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[aria-modal="true"]')?.textContent).not.toContain('离开此页面？');
   });
 });
 

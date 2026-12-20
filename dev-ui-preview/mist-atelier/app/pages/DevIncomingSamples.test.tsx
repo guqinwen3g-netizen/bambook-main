@@ -105,3 +105,24 @@ it('W150: guards dirty incoming sample dialog on cancel/Esc/scrim, preserves dra
  await click('放弃更改离开');
  expect(queryByRole(document.body,'dialog')).toBeNull();
 });
+it('W150: hanging request in old case does not deadlock closing a newly opened dialog in another case',async()=>{
+ let rejectOld!:(e:Error)=>void;
+ store.run.mockImplementationOnce(()=>new Promise((_res,rej)=>{rejectOld=rej;}));
+ await click('登记来样');
+ fill('来样形态','米样');choose('实际单位','米');input('实际数量','1');date('实际收样日','2026-11-18');
+ await click('登记入库');
+ expect(store.run).toHaveBeenCalledTimes(1);
+
+ const values:DevelopmentValues={domain:'fabric',name:'新案面料',customer:'c',style:'NEW-1',season:'SS27',category:'梭织',kind:'new',fabric:'目标',color:'黑',target:'',sizeBase:'M',goal:'验证',factories:['测试面料厂','实际测试面料厂'],due:'2026-11-25',collaborators:[],sampleQuantity:1,sampleForm:'米样',sampleUnit:'米',targetUnit:'米',targetCurrency:'CNY'};
+ const newDevId=String(apply({type:'development.submit',payload:{values,fileIds:[]}}).devId);
+ devId=newDevId;
+ capability={readableDevIds:[newDevId],writableDevIds:[newDevId]};
+ store.workspace={...store.workspace,revision:8};
+ render();
+
+ await click('登记来样');
+ await click('取消');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+ await act(async()=>{rejectOld(new Error('旧案迟到失败'));});
+ expect(store.dismissError).not.toHaveBeenCalled();
+});

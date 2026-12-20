@@ -8,6 +8,7 @@ import { validFabricSample, developmentDomain, sampleUnitAllowsDecimal, sampleUn
 import { developmentVersionSamples, sampleDispatchBlocker, sampleFormBlocker, type MistSampleDispatch } from '../../../../server/src/shared/mistDevelopmentSamples';
 import { fulfillmentPositions } from '../../../../server/src/shared/mistFulfillment';
 import type { MistCommand, MistDev, MistState, MistVersion } from '../../../../server/src/shared/mistWorkspace';
+import { stableJson } from '../../../../server/src/shared/stableJson';
 import { OptionInput } from './OptionInput';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { CURRENCIES, FABRIC_SAMPLE_FORMS } from '../runtime/tradeOptions';
@@ -60,10 +61,10 @@ const sampleDialogSnapshot = (
   fee: { row: MistSampleDispatch | null; amount: string; currency: string },
   receipt: { row: MistSampleDispatch | null; date: string; feedback: string },
 ) => {
-  if (kind === 'form') return JSON.stringify({ kind, form });
-  if (kind === 'dispatch') return JSON.stringify({ kind, dispatch });
-  if (kind === 'fee') return JSON.stringify({ kind, rowId: fee.row?.id ?? '', amount: fee.amount, currency: fee.currency });
-  if (kind === 'receipt') return JSON.stringify({ kind, rowId: receipt.row?.id ?? '', date: receipt.date, feedback: receipt.feedback });
+  if (kind === 'form') return stableJson({ kind, form });
+  if (kind === 'dispatch') return stableJson({ kind, dispatch });
+  if (kind === 'fee') return stableJson({ kind, rowId: fee.row?.id ?? '', amount: fee.amount, currency: fee.currency });
+  if (kind === 'receipt') return stableJson({ kind, rowId: receipt.row?.id ?? '', date: receipt.date, feedback: receipt.feedback });
   return '';
 };
 /** 寄样数量校验（涵盖非正数、非整数、超总可用余额）；通过时返回 null。 */
@@ -109,13 +110,13 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
   const dirty = !!dialog && initialSnapshot !== null && sampleDialogSnapshot(dialog, form, dispatch, fee, receipt) !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
   const dirtyRef = React.useRef(dirty);
-  dirtyRef.current = dirty;
   const unsavedReleaseRef = React.useRef(unsaved.release);
   const unsavedRestoreRef = React.useRef(unsaved.restore);
   React.useLayoutEffect(() => {
+    dirtyRef.current = dirty;
     unsavedReleaseRef.current = unsaved.release;
     unsavedRestoreRef.current = unsaved.restore;
-  }, [unsaved.release, unsaved.restore]);
+  }, [dirty, unsaved.release, unsaved.restore]);
   const mountedRef = React.useRef(false);
   const busyRef = React.useRef(false);
   const scopeEpochRef = React.useRef(0);

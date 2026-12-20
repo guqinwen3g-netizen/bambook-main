@@ -46,13 +46,13 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
  const canRead=!!access?.readableDevIds.includes(dev.id)&&session?.hasPermission('products:read')===true,canWrite=canRead&&!!access?.writableDevIds.includes(dev.id)&&session?.hasPermission('products:write')===true;
  const key=workspace.workspace?.id+':'+session?.user?.id+':'+session?.sessionKey+':'+dev.id,keyRef=React.useRef(key);keyRef.current=key;
  const [mode,setMode]=React.useState<Mode|null>(null),[basis,setBasis]=React.useState<{state:MistState;revision:number;key:string}|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState(''),[selected,setSelected]=React.useState('');
- const [receipt,setReceipt]=React.useState<ReceiptForm>({name:'',form:'',quantity:'',unit:'',size:'',color:'',location:'',contact:'',date:today(),note:''}),[parcel,setParcel]=React.useState<Parcel>(emptyParcel),itemKey=React.useRef(0),inFlight=React.useRef(false);
+ const [receipt,setReceipt]=React.useState<ReceiptForm>({name:'',form:'',quantity:'',unit:'',size:'',color:'',location:'',contact:'',date:today(),note:''}),[parcel,setParcel]=React.useState<Parcel>(emptyParcel),itemKey=React.useRef(0),inFlightKeysRef=React.useRef<Set<string>>(new Set());
  const [initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null);
  const dirty=!!mode&&initialSnapshot!==null&&incomingDraftSnapshot(mode,receipt,parcel)!==initialSnapshot;
  const unsaved=useUnsavedGuard({dirty});
- const dirtyRef=React.useRef(dirty);dirtyRef.current=dirty;
+ const dirtyRef=React.useRef(dirty);
  const unsavedReleaseRef=React.useRef(unsaved.release),unsavedRestoreRef=React.useRef(unsaved.restore);
- React.useLayoutEffect(()=>{unsavedReleaseRef.current=unsaved.release;unsavedRestoreRef.current=unsaved.restore;},[unsaved.release,unsaved.restore]);
+ React.useLayoutEffect(()=>{dirtyRef.current=dirty;unsavedReleaseRef.current=unsaved.release;unsavedRestoreRef.current=unsaved.restore;},[dirty,unsaved.release,unsaved.restore]);
  const records=developmentIncomingSamples(state,dev.id),chosen=records.find(s=>s.id===selected)||records[0],groups=developmentIncomingDispatches(state,dev.id),domain=developmentDomain(dev.values),locked=disabled||busy||workspace.saving||!!workspace.pending||workspace.loading||!!workspace.error;
  const incomingPagination=useTablePagination(records.length,key,5);
  React.useEffect(()=>{if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);setBasis(null);setSelected('');setFailure('');setBusy(false);},[key]);
@@ -69,20 +69,20 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
   setMode(action);
  };
  const closeDialog=()=>{if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);setFailure('');};
- const requestClose=()=>{if(busy||inFlight.current)return;unsaved.guard(closeDialog);};
+ const requestClose=()=>{if(busy||inFlightKeysRef.current.has(key))return;unsaved.guard(closeDialog);};
  const source=basis?.state||state,sourceRecords=developmentIncomingSamples(source,dev.id);
  const tasks=source.versions.filter(v=>v.devId===dev.id&&v.task&&!v.minor&&!v.archivedAt&&!v.taskEnd&&(!v.qcDecision||v.qcDecision.kind==='rework'));
  const command:DevelopmentIncomingCommand|null=mode==='receive'?{type:'development.incoming.receive',payload:{devId:dev.id,receivedAt:receipt.date,name:receipt.name,form:receipt.form,quantity:Number(receipt.quantity),unit:receipt.unit,size:receipt.size,color:receipt.color,location:receipt.location,contact:receipt.contact,fileIds:[],note:receipt.note}}:mode==='dispatch'?{type:'development.incoming.dispatch',payload:{devId:dev.id,taskVersionId:parcel.taskId,items:parcel.items.map(item=>({sampleId:item.id,quantity:Number(item.quantity),sourceLocation:item.location})),sentAt:parcel.date,returnExpected:parcel.returnExpected,...(parcel.expectedReturn?{expectedReturn:parcel.expectedReturn}:{}),delivery:parcel.delivery,postage:{amount:Number(parcel.amount),currency:parcel.currency,zeroReason:parcel.zeroReason},note:parcel.note}}:mode==='return'?{type:'development.incoming.return',payload:{devId:dev.id,dispatchId:parcel.dispatchId,items:parcel.items.filter(item=>item.quantity.trim()).map(item=>({loanId:item.id,quantity:Number(item.quantity),location:item.location})),receivedAt:parcel.date,delivery:parcel.delivery,note:parcel.note}}:null;
  const changed=!!(command&&basis&&incomingSourceChanged(basis.state,state,command));
  const ownPending=workspace.pending?.kind==='command'&&workspace.pending.command?.type.startsWith('development.incoming.')&&(workspace.pending.command.payload as {devId?:string}).devId===dev.id;
  const submit=async()=>{
-  if(!command||!basis||locked||inFlight.current||!canWrite)return;setFailure('');
+  if(!command||!basis||locked||inFlightKeysRef.current.has(key)||!canWrite)return;setFailure('');
   const invalid=mode==='receive'?!receipt.quantity.trim()?'请填写实际数量':!receipt.form.trim()?'请填写来样形态':!receipt.unit.trim()?'请选择实际单位':'':mode==='dispatch'?!parcel.amount.trim()?'请填写我方邮费':!parcel.items.length||parcel.items.some(i=>!i.id||!i.quantity.trim())?'请选择实物并填写本次数量':'':!parcel.items.some(i=>i.quantity.trim())?'请填写本次退回数量':'';
   if(invalid){setFailure(invalid);return;}const deliveryMissing=mode!=='receive'&&(!parcel.delivery.recipient.trim()||!parcel.delivery.address.trim()||(parcel.delivery.kind==='courier'?(!parcel.delivery.carrier.trim()||!parcel.delivery.trackingNo.trim()):!parcel.delivery.evidence.trim()));if(mode==='receive'&&(!receipt.name.trim()||!receipt.date)||mode==='dispatch'&&(!parcel.taskId||parcel.items.some(item=>item.location==='__choose__')||!parcel.date)||mode==='return'&&!parcel.date||deliveryMissing){setFailure('请补齐本次来样与交接的必填资料');return;}if(mode==='dispatch'&&Number(parcel.amount)===0&&!parcel.zeroReason.trim()){setFailure('请填写零支出原因');return;}if(changed){setFailure('来样或工厂任务已变化，请重新打开核对');return;}
-  const bound=key,boundScope=routeScope;inFlight.current=true;setBusy(true);
+  const bound=key,boundScope=routeScope;inFlightKeysRef.current.add(bound);setBusy(true);
   try{const result=await workspace.run(command,{expectedRevision:basis.revision});if(keyRef.current===bound&&boundScope.isCurrent()){if(Array.isArray(result.result.sampleIds))setSelected(String(result.result.sampleIds[0]||''));if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);}}
   catch(e){if(keyRef.current===bound&&boundScope.isCurrent()){const message=e instanceof Error?e.message:String(e);setFailure(message);workspace.dismissError?.(message);}}
-  finally{inFlight.current=false;if(keyRef.current===bound&&boundScope.isCurrent())setBusy(false);}
+  finally{inFlightKeysRef.current.delete(bound);if(keyRef.current===bound&&boundScope.isCurrent())setBusy(false);}
  };
  const recover=async()=>{if(!ownPending||busy)return;const bound=key,boundScope=routeScope;setBusy(true);try{const result=await workspace.recover();if(result&&keyRef.current===bound&&boundScope.isCurrent()){if(Array.isArray(result.result.sampleIds))setSelected(String(result.result.sampleIds[0]||''));if(dirtyRef.current)unsavedReleaseRef.current();setFailure('');setMode(null);setInitialSnapshot(null);}}catch(e){if(keyRef.current===bound)setFailure(e instanceof Error?e.message:String(e));}finally{if(keyRef.current===bound)setBusy(false);}};
  const chooseTask=(id:string)=>{const task=tasks.find(v=>v.id===id),supplier=source.market.suppliers.find(s=>s.id===task?.factoryId),contact=supplier?.contacts?.find(c=>c.primary)||supplier?.contacts?.[0];setParcel(p=>({...p,taskId:id,delivery:{...emptyDelivery(),kind:p.delivery.kind,recipient:contact?.name||'',address:supplier?.address||''},amount:'',zeroReason:''}));};

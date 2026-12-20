@@ -4,6 +4,7 @@ import {Banner,Button,Card,CardHeader,Checkbox,DataTable,Dialog,Drawer,EmptyStat
 import type {MistDev,MistState} from '../../../../server/src/shared/mistWorkspace';
 import {developmentReferenceLoanRemaining,type DevelopmentReferenceAccess,type DevelopmentReferenceCommand} from '../../../../server/src/shared/mistDevelopmentSampleReferences';
 import {fulfillmentPositions,type IncomingDelivery} from '../../../../server/src/shared/mistFulfillment';
+import {stableJson} from '../../../../server/src/shared/stableJson';
 import {useMistWorkspace} from '../runtime/workspace';
 import {useOptionalMistSession} from '../runtime/auth';
 import {useNav} from '../nav';
@@ -17,7 +18,7 @@ type Mode='add'|'remove'|'dispatch'|'return';
 type Item={key:number;id:string;quantity:string;location:string};
 type Form={sampleId:string;purpose:string;fileIds:string[];reason:string;taskId:string;dispatchId:string;date:string;expected:string;delivery:IncomingDelivery;amount:string;currency:string;zeroReason:string;note:string;items:Item[]};
 const blank=():Form=>({sampleId:'',purpose:'',fileIds:[],reason:'',taskId:'',dispatchId:'',date:today(),expected:'',delivery:{kind:'courier',recipient:'',address:'',carrier:'',trackingNo:'',evidence:''},amount:'',currency:'CNY',zeroReason:'',note:'',items:[]});
-const referenceDraftSnapshot=(mode:Mode|null,form:Form)=>mode?JSON.stringify({mode,...form,fileIds:[...form.fileIds].sort(),items:form.items.map(({id,quantity,location})=>({id,quantity,location}))}):'';
+const referenceDraftSnapshot=(mode:Mode|null,form:Form)=>mode?stableJson({mode,...form,fileIds:[...form.fileIds].sort(),items:form.items.map(({id,quantity,location})=>({id,quantity,location}))}):'';
 const titles={add:'引用参考实物',remove:'撤回参考实物',dispatch:'参考实物借送工厂',return:'参考实物归还'};
 type Entry=DevelopmentReferenceAccess['referencesByDev'][string][number];
 type Props={state:MistState;dev:MistDev;access?:DevelopmentReferenceAccess;disabled?:boolean;onEditingChange?:(value:boolean)=>void};
@@ -31,13 +32,13 @@ export function DevReferenceSamplesCard(props:Props){
 function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditingChange}:Props){
  const w=useMistWorkspace(),session=useOptionalMistSession(),{route,go}=useNav(),scope=useRouteScope(),canRead=session?.hasPermission('products:read')===true,canWrite=canRead&&session?.hasPermission('products:write')===true&&access?.writableDevIds.includes(dev.id)===true;
  const key=w.workspace?.id+':'+session?.user?.id+':'+session?.sessionKey+':'+dev.id+':'+(route.versionId||'')+':'+(route.section||''),keyRef=React.useRef(key);keyRef.current=key;
- const [mode,setMode]=React.useState<Mode|null>(null),[selected,setSelected]=React.useState(''),[form,setForm]=React.useState<Form>(blank),[basis,setBasis]=React.useState<{state:MistState;access:DevelopmentReferenceAccess;revision:number}|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');const count=React.useRef(0),flight=React.useRef(false);
+ const [mode,setMode]=React.useState<Mode|null>(null),[selected,setSelected]=React.useState(''),[form,setForm]=React.useState<Form>(blank),[basis,setBasis]=React.useState<{state:MistState;access:DevelopmentReferenceAccess;revision:number}|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');const count=React.useRef(0),flightKeysRef=React.useRef<Set<string>>(new Set());
  const [initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null);
  const dirty=!!mode&&initialSnapshot!==null&&referenceDraftSnapshot(mode,form)!==initialSnapshot;
  const unsaved=useUnsavedGuard({dirty});
- const dirtyRef=React.useRef(dirty);dirtyRef.current=dirty;
+ const dirtyRef=React.useRef(dirty);
  const unsavedReleaseRef=React.useRef(unsaved.release),unsavedRestoreRef=React.useRef(unsaved.restore);
- React.useLayoutEffect(()=>{unsavedReleaseRef.current=unsaved.release;unsavedRestoreRef.current=unsaved.restore;},[unsaved.release,unsaved.restore]);
+ React.useLayoutEffect(()=>{dirtyRef.current=dirty;unsavedReleaseRef.current=unsaved.release;unsavedRestoreRef.current=unsaved.restore;},[dirty,unsaved.release,unsaved.restore]);
  const entries=access?.referencesByDev[dev.id]||[],refs=dev.sampleReferences||[],chosen=entries.find(e=>e.referenceId===selected)||entries.find(e=>!e.withdrawn)||entries[0],ref=refs.find(r=>r.id===chosen?.referenceId),sample=ref&&state.fulfillment.samples.find(s=>s.id===ref.sampleId),locked=disabled||busy||w.loading||w.saving||!!w.pending||!!w.error;
  React.useEffect(()=>{if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);setBasis(null);setBusy(false);setFailure('');},[key]);
  React.useEffect(()=>{onEditingChange?.(!!mode);return()=>onEditingChange?.(false);},[mode,onEditingChange]);
@@ -52,20 +53,20 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
   setBasis({state:checkedState(state),access:structuredClone(access),revision:w.workspace!.revision});setFailure('');setForm(f);setInitialSnapshot(referenceDraftSnapshot(next,f));unsavedRestoreRef.current();setMode(next);
  };
  const closeDialog=()=>{if(dirtyRef.current)unsavedReleaseRef.current();setInitialSnapshot(null);setMode(null);setFailure('');};
- const requestClose=()=>{if(busy||flight.current)return;unsaved.guard(closeDialog);};
+ const requestClose=()=>{if(busy||flightKeysRef.current.has(key))return;unsaved.guard(closeDialog);};
  const source=basis?.state||state,sourceDev=source.devs.find(d=>d.id===dev.id)||dev,sourceRefs=sourceDev.sampleReferences||[],available=source.fulfillment.samples.filter(s=>basis?.access.writableSampleIds.includes(s.id)),tasks=source.versions.filter(v=>v.devId===dev.id&&v.task&&!v.minor&&!v.taskEnd&&!v.archivedAt&&(!v.qcDecision||v.qcDecision.kind==='rework')&&source.market.suppliers.some(s=>s.id===v.factoryId));
  const command:DevelopmentReferenceCommand|null=mode==='add'?{type:'development.reference.add',payload:{devId:dev.id,sampleId:form.sampleId,purpose:form.purpose,fileIds:form.fileIds}}:mode==='remove'?{type:'development.reference.remove',payload:{devId:dev.id,referenceId:form.sampleId,reason:form.reason}}:mode==='dispatch'?{type:'development.reference.dispatch',payload:{devId:dev.id,taskVersionId:form.taskId,items:form.items.map(i=>({referenceId:i.id,quantity:Number(i.quantity),sourceLocation:i.location})),sentAt:form.date,...(form.expected?{expectedReturn:form.expected}:{}),delivery:form.delivery,postage:{amount:Number(form.amount),currency:form.currency,zeroReason:form.zeroReason},note:form.note}}:mode==='return'?{type:'development.reference.return',payload:{devId:dev.id,dispatchId:form.dispatchId,items:form.items.filter(i=>i.quantity.trim()).map(i=>({loanId:i.id,quantity:Number(i.quantity),location:i.location})),receivedAt:form.date,delivery:form.delivery,note:form.note}}:null;
  const changed=!!(command&&basis&&developmentReferenceSourceFingerprint(command,basis.state,basis.access)!==developmentReferenceSourceFingerprint(command,state,access)),ownPending=!!command&&w.pending?.kind==='command'&&w.pending.command?.type===command.type&&(w.pending.command.payload as {devId?:string})?.devId===dev.id;
  const finish=async(recover=false)=>{
-  if(!command||!basis||flight.current||busy||recover&&!ownPending||!recover&&(!canWrite||locked))return;setFailure('');if(!recover){if(changed){setFailure('参考实物或工厂任务已变化，请重新打开核对');return;}
+  if(!command||!basis||flightKeysRef.current.has(key)||busy||recover&&!ownPending||!recover&&(!canWrite||locked))return;setFailure('');if(!recover){if(changed){setFailure('参考实物或工厂任务已变化，请重新打开核对');return;}
    if(mode==='add'&&(!form.sampleId||!form.purpose.trim())){setFailure(!form.sampleId?'请选择已有实物':'请填写参考用途');return;}
    if(mode==='remove'&&!form.reason.trim()){setFailure('请填写撤回理由');return;}
    if(mode==='dispatch'&&(!form.taskId||form.items.some(i=>!i.id||!i.quantity.trim()||i.location==='__choose__'))){setFailure(!form.taskId?'请选择准确工厂任务':'请选择实物、位置并填写本次数量');return;}
    if(mode==='return'&&!form.items.some(i=>i.quantity.trim())){setFailure('请填写本次归还数量');return;}
    if((mode==='dispatch'||mode==='return')&&form.items.some(i=>i.quantity.trim()&&(!Number.isFinite(Number(i.quantity))||Number(i.quantity)<=0))){setFailure('请填写正数数量');return;}
    if(mode==='dispatch'&&!form.amount.trim()){setFailure('请填写我方邮费');return;}const r=developmentReferenceProposalDetails(command,state,access);if(!r||r.reason){setFailure(r?.reason||'资料无法完整核对');return;}}
-  const bound=key,boundScope=scope;flight.current=true;setBusy(true);try{const result=recover?await w.recover():await w.run(command,{expectedRevision:basis.revision});if(keyRef.current===bound&&boundScope.isCurrent()){if(!result){setFailure('原操作结果尚待核对');return;}if(result.result.referenceId)setSelected(String(result.result.referenceId));if(dirtyRef.current)unsavedReleaseRef.current();setInitialSnapshot(null);setMode(null);}}
-  catch(e){if(keyRef.current===bound&&boundScope.isCurrent()){const message=e instanceof Error?e.message:String(e);setFailure(message);w.dismissError?.(message);}}finally{flight.current=false;if(keyRef.current===bound&&boundScope.isCurrent())setBusy(false);}
+  const bound=key,boundScope=scope;flightKeysRef.current.add(bound);setBusy(true);try{const result=recover?await w.recover():await w.run(command,{expectedRevision:basis.revision});if(keyRef.current===bound&&boundScope.isCurrent()){if(!result){setFailure('原操作结果尚待核对');return;}if(result.result.referenceId)setSelected(String(result.result.referenceId));if(dirtyRef.current)unsavedReleaseRef.current();setInitialSnapshot(null);setMode(null);}}
+  catch(e){if(keyRef.current===bound&&boundScope.isCurrent()){const message=e instanceof Error?e.message:String(e);setFailure(message);w.dismissError?.(message);}}finally{flightKeysRef.current.delete(bound);if(keyRef.current===bound&&boundScope.isCurrent())setBusy(false);}
  };
  const update=(patch:Partial<Form>)=>setForm(f=>({...f,...patch})),item=(key:number,patch:Partial<Item>)=>setForm(f=>({...f,items:f.items.map(i=>i.key===key?{...i,...patch}:i)}));
  const columns:Column<Entry>[]=[{key:'sample',header:uiText('原实物'),width:'2fr',render:e=>{const r=refs.find(r=>r.id===e.referenceId),s=r&&state.fulfillment.samples.find(s=>s.id===r.sampleId);return s?<><Mono>{s.code}</Mono> · {s.name}</>:uiText('来源不可读');}},{key:'purpose',header:uiText('参考用途'),width:'2fr',hideOnMobile:true,render:e=>refs.find(r=>r.id===e.referenceId)?.purpose||'—'},{key:'state',header:uiText('状态'),width:'110px',render:e=><Pill tone={e.withdrawn?'neutral':!e.readable?'warn':'accent'}>{uiText(e.withdrawn?'已撤回':e.readable?'引用中':'来源不可读')}</Pill>}];

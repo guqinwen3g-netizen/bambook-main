@@ -87,3 +87,24 @@ it('W150: guards reference Dialog and Drawer when dirty, preserves contents on c
  await click('放弃更改离开');
  expect(queryByRole(document.body,'dialog')).toBeNull();
 });
+it('W150: hanging request in old case does not deadlock closing a newly opened reference dialog in another case',async()=>{
+ let rejectOld!:(e:Error)=>void;
+ store.run.mockImplementationOnce(()=>new Promise((_res,rej)=>{rejectOld=rej;}));
+ await click('引用已有实物');
+ choose('已有实物',f.sampleId);
+ fill('参考用途','旧案挂起请求');
+ await click('保存引用');
+ expect(store.run).toHaveBeenCalledTimes(1);
+
+ const made=f.run({type:'development.submit',payload:{values:{...f.dev().values,name:'新案参考',style:'REF-C'},fileIds:[]}});
+ currentDevId=made.devId;
+ store.state=f.state;
+ store.workspace={...store.workspace,revision:8};
+ render();
+
+ await click('引用已有实物');
+ await click('返回');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+ await act(async()=>{rejectOld(new Error('旧案迟到失败'));});
+ expect(store.dismissError).not.toHaveBeenCalled();
+});

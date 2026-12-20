@@ -14,19 +14,20 @@ import { OptionInput } from './OptionInput';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { DevSampleModeChoice, DevStageChainEditor, emptyStagePlan } from './DevStageChain';
 import { devStageChainText, devStagePlanError, type DevStagePlan } from '../../../../server/src/shared/mistDevelopmentStages';
+import { stableJson } from '../../../../server/src/shared/stableJson';
 import { FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, SAMPLE_UNITS, sampleFormUnit, sampleUnitAllowsDecimal, sampleUnitsFor } from '../runtime/tradeOptions';
 
 export type NewRoundInput = { factories: string[]; requirements: string; fileIds: string[]; referenceVersionIds: string[]; targetDate: string; resampleFromVersionId?: string; factoryTasks?: FactoryTaskInput[]; stages?: DevStagePlan[] };
-const newRoundSnapshot = (form: NewRoundInput, edited: Record<string, FactoryTaskInput>) =>
-  JSON.stringify({
+const newRoundSnapshot = (form: NewRoundInput, tasks: FactoryTaskInput[]) =>
+  stableJson({
     factories: [...form.factories].sort(),
     requirements: form.requirements,
-    fileIds: [...form.fileIds].sort(),
+    fileIds: form.fileIds,
     referenceVersionIds: [...form.referenceVersionIds].sort(),
     targetDate: form.targetDate,
     resampleFromVersionId: form.resampleFromVersionId ?? '',
     stages: form.stages ?? null,
-    edited: Object.entries(edited).sort(([a], [b]) => a.localeCompare(b)),
+    tasks: [...tasks].sort((a, b) => a.factory.localeCompare(b.factory)),
   });
 export const NEW_ROUND_STEPS = ['参考版本', '参与工厂', '共同要求', '逐厂要求'] as const;
 
@@ -120,7 +121,7 @@ export function DevRoundsCard({ state, dev, versionId, busy, onSelect, onCreate,
 
 export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions, initial, onClose, onAddFactory, onSubmit, onUpload }: {
   open: boolean; initial?: Partial<NewRoundInput>; state: MistState; dev: MistDev; busy: boolean; failure: string; factoryOptions: FactoryOption[];
-  onClose: () => void; onAddFactory: () => void; onSubmit: (input: NewRoundInput) => void; onUpload: (files: File[]) => Promise<string[]>;
+  onClose: () => void; onAddFactory: () => void; onSubmit: (input: NewRoundInput, releaseGuard?: () => void) => void; onUpload: (files: File[]) => Promise<string[]>;
 }) {
   const versions = dev.versionIds.map(id => state.versions.find(version => version.id === id)).filter(version => !!version);
   const fabric = developmentDomain(dev.values) === 'fabric';
@@ -128,39 +129,31 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
   const [edited, setEdited] = React.useState<Record<string, FactoryTaskInput>>({});
   const [step, setStep] = React.useState(0);
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
-  const dirty = open && initialSnapshot !== null && newRoundSnapshot(form, edited) !== initialSnapshot;
+  const tasks = roundTasks(dev, form, edited), input: NewRoundInput = { ...form, factoryTasks: tasks };
+  const dirty = open && initialSnapshot !== null && newRoundSnapshot(form, tasks) !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
+  const dirtyRef = React.useRef(dirty);
+  const unsavedReleaseRef = React.useRef(unsaved.release);
   const unsavedRestoreRef = React.useRef(unsaved.restore);
-  const submittingRef = React.useRef(false);
-  const prevBusyRef = React.useRef(busy);
   React.useLayoutEffect(() => {
+    dirtyRef.current = dirty;
+    unsavedReleaseRef.current = unsaved.release;
     unsavedRestoreRef.current = unsaved.restore;
-  }, [unsaved.restore]);
+  }, [dirty, unsaved.release, unsaved.restore]);
   React.useLayoutEffect(() => {
     if (open) {
       const nextForm: NewRoundInput = { factories: [], requirements: '', fileIds: [], referenceVersionIds: [], targetDate: dev.due || '', ...initial };
-      submittingRef.current = false;
       unsavedRestoreRef.current();
       setForm(nextForm);
       setEdited({});
       setStep(initial?.resampleFromVersionId ? 2 : 0);
-      setInitialSnapshot(newRoundSnapshot(nextForm, {}));
+      setInitialSnapshot(newRoundSnapshot(nextForm, roundTasks(dev, nextForm, {})));
     } else {
-      submittingRef.current = false;
       setInitialSnapshot(null);
     }
   }, [open, dev.id]);
-  React.useLayoutEffect(() => {
-    const wasBusy = prevBusyRef.current;
-    prevBusyRef.current = busy;
-    if (open && submittingRef.current && ((wasBusy && !busy) || (!busy && !!failure))) {
-      submittingRef.current = false;
-      unsavedRestoreRef.current();
-    }
-  }, [open, busy, failure]);
   const source = form.resampleFromVersionId ? state.versions.find(version => version.id === form.resampleFromVersionId) : undefined;
   const toggle = (key: 'factories' | 'referenceVersionIds', value: string, checked: boolean) => setForm(previous => ({ ...previous, [key]: checked ? [...previous[key], value] : previous[key].filter(item => item !== value) }));
-  const tasks = roundTasks(dev, form, edited), input: NewRoundInput = { ...form, factoryTasks: tasks };
   const setTask = (task: FactoryTaskInput, patch: Partial<FactoryTaskInput>) => setEdited(previous => ({ ...previous, [task.factory]: { ...task, ...patch } }));
   const blocker = developmentRoundBlocker(state, dev), preview = previewRoundLabels(state, dev, form.stages?.length ? [form.stages[form.stages.length - 1].factoryId].filter(Boolean) : form.factories);
   const stepError = (index: number) => blocker || newRoundError(input, dev, index, id => factoryLabel(state, id)), error = stepError(step), last = step === NEW_ROUND_STEPS.length - 1;
@@ -168,11 +161,9 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const submit = () => {
     if (busy || error) return;
-    if (dirty) {
-      submittingRef.current = true;
-      unsaved.release();
-    }
-    onSubmit(input);
+    onSubmit(input, () => {
+      if (dirtyRef.current) unsavedReleaseRef.current();
+    });
   };
   return <><Dialog open={open} onClose={requestClose} width={760} icon={Layers} title={ui`开启第 ${nextRoundNumber(state, dev)} 轮`} description={uiText(form.stages ? '工序链只由末道工厂出一个版本；之前各轮记录保持不变。' : '每家参与工厂在本轮形成一个版本；之前各轮记录保持不变。')} footer={<>
     <Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button>

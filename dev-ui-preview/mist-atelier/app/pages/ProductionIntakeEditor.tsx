@@ -2,6 +2,7 @@ import {useEditorStepFocus} from '../runtime/editorFocus';
 import React from 'react';
 import { BackLink, Banner, Button, Card, Checkbox, Field, FormFooter, FormGrid, FormSection, KeyValue, MistPage, PageHeader, Select, TextArea, TextInput, VerticalSteps, useToast } from '../../../../components/mist';
 import { OBSERVED_PRODUCTION_STAGES, observedProductionStages, productionIntake, productionObservation, type ProductionObservationInput } from '../../../../server/src/shared/mistProductionIntake';
+import { stableJson } from '../../../../server/src/shared/stableJson';
 import { uiText } from '../../../../services/interfaceLanguage';
 import { businessToday } from '../runtime/businessClock';
 import { useMistWorkspace } from '../runtime/workspace';
@@ -15,7 +16,7 @@ const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 type IntakeValues = { asOf: string; startedOn: string; stage: string; percent: string; quantity: string; sourceName: string; evidence: string };
 const intakeSnapshot = (values: IntakeValues, fileIds: string[]) =>
-  JSON.stringify({ values, fileIds: [...fileIds].sort() });
+  stableJson({ values, fileIds: [...fileIds].sort() });
 
 export function ProductionIntakeEditor({ productionId, initial, onClose }: { productionId: string; initial: boolean; onClose: () => void }) {
   const workspace = useMistWorkspace(), session = useMistSession(), toast = useToast();
@@ -32,13 +33,13 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const dirty = intakeSnapshot(values, fileIds) !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
   const dirtyRef = React.useRef(dirty);
-  dirtyRef.current = dirty;
   const unsavedReleaseRef = React.useRef(unsaved.release);
   const unsavedRestoreRef = React.useRef(unsaved.restore);
   React.useLayoutEffect(() => {
+    dirtyRef.current = dirty;
     unsavedReleaseRef.current = unsaved.release;
     unsavedRestoreRef.current = unsaved.restore;
-  }, [unsaved.release, unsaved.restore]);
+  }, [dirty, unsaved.release, unsaved.restore]);
   const stepRef=useEditorStepFocus(step);
   const alive = React.useRef(true), lock = React.useRef(false);
   const workspaceScopeKey = `${session.sessionKey ?? ''}|${workspace.workspace?.id ?? ''}|${session.user?.id ?? ''}`;

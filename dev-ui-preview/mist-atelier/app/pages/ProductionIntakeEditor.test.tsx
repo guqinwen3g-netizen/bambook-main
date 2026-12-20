@@ -266,3 +266,44 @@ it('W150: guards dirty values and fileIds across BackLink, cancel, in-app naviga
   expect(onLeaveRoute).toHaveBeenCalledTimes(4);
   expect(queryByRole(document.body, 'dialog')).toBeNull();
 });
+
+it('W150: DraftFiles upload triggers dirty guard and removing the uploaded file restores clean exit', async () => {
+  store.workspace = { id: 'ws-w150-upload', revision: 1 };
+  auth.sessionKey = 'prod-w150-upload';
+  store.uploadFile.mockImplementation(async (file: File) => {
+    const uploaded = { id: 'file-up-1', name: file.name, mimeType: file.type || 'text/plain', size: file.size || 1, storageKey: 'up-1', createdAt: '2026-10-01T00:00:00Z' };
+    store.state = { ...store.state!, files: [...store.state!.files, uploaded] };
+    return uploaded;
+  });
+
+  const onClose = render('prod-1');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  expect(fileInput).toBeTruthy();
+
+  const file = new File(['proof'], 'receipt.txt', { type: 'text/plain' });
+  await act(async () => {
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await act(async () => { await Promise.resolve(); });
+  expect(store.uploadFile).toHaveBeenCalledTimes(1);
+
+  // Uploaded file makes form dirty
+  const unloadDirty = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unloadDirty);
+  expect(unloadDirty.defaultPrevented).toBe(true);
+  await act(async () => getByRole(host, 'button', { name: '返回生产单' }).click());
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await act(async () => getByRole(document.body, 'button', { name: '继续编辑' }).click());
+  expect(onClose).not.toHaveBeenCalled();
+
+  // Removing uploaded file clears dirty -> exits cleanly without dialog
+  await act(async () => getByRole(host, 'button', { name: '移除' }).click());
+  const unloadClean = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unloadClean);
+  expect(unloadClean.defaultPrevented).toBe(false);
+  await act(async () => getByRole(host, 'button', { name: '返回生产单' }).click());
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
