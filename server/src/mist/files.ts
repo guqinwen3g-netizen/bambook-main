@@ -17,7 +17,7 @@ export function validateFileInput(input: MistFileInput) {
   if (!Buffer.isBuffer(input.bytes) || input.bytes.length < 1 || input.bytes.length > MIST_FILE_MAX_BYTES) fail('INVALID_FILE', '请上传一个不超过50MiB的实际文件', 400);
   const name = path.basename(input.name.replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!name || name === '.' || name === '..' || name.length > 180) fail('INVALID_FILE', '文件名无效或过长', 400);
-  return { name, mimeType: /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(input.mimeType) ? input.mimeType : 'application/octet-stream', size: input.bytes.length, sha256: createHash('sha256').update(input.bytes).digest('hex') };
+  return { name, mimeType: typeof input.mimeType === 'string' && input.mimeType.length <= 160 && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(input.mimeType) ? input.mimeType : 'application/octet-stream', size: input.bytes.length, sha256: createHash('sha256').update(input.bytes).digest('hex') };
 }
 /** Decode only stored multipart display names; keep raw validation metadata stable for request replay. */
 function multipartDisplayName(name: string): string {

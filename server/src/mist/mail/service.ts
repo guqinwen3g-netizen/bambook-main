@@ -728,8 +728,10 @@ export class MistMailService {
               const uids=await wait(session.uidsAfter(after));
               const batch=uids.slice(0,effectiveLimit);
               let rows:MailFetched[];
+              let sessionDestroyed=false;
               try{
                 rows=await wait(session.fetch(batch));
+                sessionDestroyed=Boolean(session.destroyed);
               }catch(fetchError:any){
                 check();
                 const fetchCode=fetchError?.code;
@@ -775,7 +777,7 @@ export class MistMailService {
                   const item=single[0];
                   if(!item)continue;
                   if(item.omitted){
-                    if(!item.omittedReason||item.omittedReason==='oversized'){
+                    if(session.destroyed||!item.omittedReason||item.omittedReason==='oversized'){
                       await session.close(true).catch(()=>undefined);session=undefined;
                     }
                     rows.push(item);
@@ -786,6 +788,7 @@ export class MistMailService {
                   rows.push(item);
                 }
               }
+              if(sessionDestroyed&&session){await session.close(true).catch(()=>undefined);session=undefined;}
               remaining+=Math.max(0,uids.length-rows.length);await assertCurrent();let lastUid=after;
               for(let i=0;i<rows.length;i++){
                 const row=rows[i];
@@ -796,7 +799,7 @@ export class MistMailService {
                 lastUid=Math.max(lastUid,row.uid);
               }
               folders.push({remote:target.remote,folder:target.folder,uidValidity:box.uidValidity,lastUid,lastSyncAt:at});
-            }catch(error){check();const reason=describeMailError(error,'imap');folders.push({remote:target.remote,folder:target.folder,uidValidity:known?.uidValidity||0,lastUid:known?.lastUid||0,lastSyncAt:known?.lastSyncAt||null,error:reason.message});}
+            }catch(error){check();if(session?.destroyed){await session.close(true).catch(()=>undefined);session=undefined;}const reason=describeMailError(error,'imap');folders.push({remote:target.remote,folder:target.folder,uidValidity:known?.uidValidity||0,lastUid:known?.lastUid||0,lastSyncAt:known?.lastSyncAt||null,error:reason.message});}
           }
           if(!targets.length&&!lastError)lastError=problem('MAIL_NO_FOLDERS','收信服务器没有可同步的收件箱');
         }
@@ -872,7 +875,9 @@ export class MistMailService {
     const processCount = hasOverflow ? MAIL_MESSAGE_MAX_ATTACHMENTS - 1 : rawAttachments.length;
     for (let i = 0; i < processCount; i++) {
       const item = rawAttachments[i];
-      const name = sanitizeMailAttachmentName(item.filename), actualSize = item.content.length, contentType = item.contentType || 'application/octet-stream';
+      const name = sanitizeMailAttachmentName(item.filename), actualSize = item.content.length;
+      const rawContentType = typeof item.contentType === 'string' ? item.contentType.trim() : '';
+      const contentType = rawContentType.length <= 160 && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(rawContentType) ? rawContentType : 'application/octet-stream';
       if (actualSize > MIST_FILE_MAX_BYTES) {
         attachments.push({ id: randomUUID(), name, size: actualSize, contentType, omitted: '超过 50MiB，未保存，请在原邮箱中查看' });
         continue;
@@ -882,7 +887,7 @@ export class MistMailService {
         continue;
       }
       try {
-        const stored = await this.repository.mailFiles().write(workspaceId, { bytes: item.content, name, mimeType: contentType }, this.now().toISOString());
+        const stored = await this.repository.mailFiles().write(workspaceId, { bytes: item.content, name, mimeType: contentType }, this.now().toISOString(), { previews: false });
         files.push(stored);
         attachments.push({ id: randomUUID(), name: stored.name, size: stored.size, contentType: stored.mimeType, fileId: stored.id });
       } catch (error: unknown) {
@@ -1068,7 +1073,7 @@ export class MistMailService {
       if (totalBytes > maxBytes) fail('MAIL_ATTACHMENT_LIMIT', `外发邮件附件总大小超过 ${Math.round(maxBytes / (1024 * 1024))}MiB 上限，邮件未发出`, 422);
       attachments.push({ filename: sanitizeMailAttachmentName(file!.name), contentType: file!.mimeType, content });
     }
-    const parent = record.replyToId ? state.email.messages.find(row => row.id === record.replyToId) : undefined;
+    const parent = record.replyToId ? state.email.messages.find(row => row.id === record.replyToId && row.accountId === record.accountId) : undefined;
     void prior;
     return composeMail({ from: { name: account.displayName, address: record.from }, to: recipients(record.to), cc: recipients(record.cc), subject: record.subject, text: record.body, messageId: record.messageId, date: new Date(record.createdAt), inReplyTo: parent?.messageId, references: this.replyReferences(state, parent), attachments });
   }

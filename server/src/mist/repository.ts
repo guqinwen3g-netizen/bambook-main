@@ -3372,7 +3372,7 @@ export class MistRepository {
     }
   }
   /** 仅供邮件服务在授权读取后使用：私有附件写入、读取与未落库清理。 */
-  mailFiles() { return { write: (workspaceId: string, input: MistFileInput, now: string) => this.files.write(workspaceId, input, now), read: (workspaceId: string, file: MistStoredFile) => this.files.read(workspaceId, file), remove: (workspaceId: string, file: MistStoredFile) => this.files.remove(workspaceId, file) }; }
+  mailFiles() { return { write: (workspaceId: string, input: MistFileInput, now: string, options?: { previews?: boolean }) => this.files.write(workspaceId, input, now, options), read: (workspaceId: string, file: MistStoredFile) => this.files.read(workspaceId, file), remove: (workspaceId: string, file: MistStoredFile) => this.files.remove(workspaceId, file) }; }
   async upload(prior: TokenPayload, workspaceId: string, input: MistUploadRequest, file: MistFileInput) {
     const claimId=input.claimId===undefined?undefined:claimIdentifier(input.claimId);
     const meta = validateFileInput(file);

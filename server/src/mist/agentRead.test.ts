@@ -1318,4 +1318,147 @@ describe('agentRead Track M extensions', () => {
     expect(privQuote.approval.details).toHaveLength(4);
     expect(privQuote.approvalHistory[0].details).toHaveLength(3);
   });
+
+  it('W173: strips feedback.target.lines[].marginFloor without sensitive:profit, normalizes dash account numbers, and rejects boolean limit', () => {
+    const state = createMistState({ id: () => 'id-w173', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
+    state.market.quotations.push({
+      id: 'qt-fb-priv',
+      code: 'QT-FB-1',
+      customerId: 'cus-1',
+      currency: 'USD',
+      season: 'AW26',
+      validUntil: '2026-12-31',
+      deliveryTerms: 'FOB',
+      paymentTerms: 'TT',
+      status: 'Sent',
+      total: '100',
+      deliveryEvidence: '',
+      responseEvidence: '',
+      ownerId: 'sales-1',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+      lines: [
+        { id: 'ql-fb-1', productId: 'p1', sourceDevId: '', sourceVersionId: '', name: 'Coat', style: 'S1', specification: '', qty: '10', unit: '件', price: '10', cost: '7', amount: '100', marginFloor: { family: 'garment', version: 1, minMarginPercent: '20', effectiveFrom: '2026-10-01' } },
+      ],
+      approval: null,
+      requiresApproval: false,
+      costingSnapshots: [],
+      convertedOrderId: null,
+      feedback: [
+        {
+          id: 'fb-1',
+          quotationId: 'qt-fb-priv',
+          createdAt: '2026-12-02T00:00:00Z',
+          actorId: 'sales-1',
+          actor: 'Sales',
+          input: {},
+          files: [],
+          target: {
+            code: 'QT-FB-1',
+            revision: 1,
+            lines: [
+              { id: 'ql-fb-1', price: '10', marginFloor: { family: 'garment', version: 1, minMarginPercent: '20', effectiveFrom: '2026-10-01' } },
+            ],
+          },
+        },
+      ],
+    } as any);
+
+    const salesActor = actorWith(['quotations:read', 'vouchers:write', 'invoices:read', 'vouchers:read']);
+    const privActor = actorWith(['quotations:read', 'sensitive:profit', 'vouchers:write', 'invoices:read', 'vouchers:read']);
+    const maskedQuote = agentGet(state, salesActor, 'quotation', 'qt-fb-priv').data as any;
+    expect(maskedQuote.lines[0].marginFloor).toBeUndefined();
+    expect(maskedQuote.feedback[0].target.lines[0].marginFloor).toBeUndefined();
+    expect(maskedQuote.feedback[0].target.lines[0].price).toBe('10');
+
+    const fullQuote = agentGet(state, privActor, 'quotation', 'qt-fb-priv').data as any;
+    expect(fullQuote.feedback[0].target.lines[0].marginFloor).toMatchObject({ minMarginPercent: '20' });
+
+    // Dash-normalized accountNo and English payee labels
+    state.bankAccounts = [
+      ...(state.bankAccounts || []),
+      {
+        id: 'ba-dash',
+        bankName: 'Demo Bank',
+        accountName: 'Demo Co',
+        accountNo: '6222-0200-1234-5678',
+        currency: 'CNY',
+        status: 'active',
+      } as any,
+    ];
+    const ba = agentGet(state, salesActor, 'bank_account', 'ba-dash').data as any;
+    expect(ba.accountNo).toBe('****5678');
+
+    state.payables = {
+      ...(state.payables || {}),
+      requests: [
+        ...((state.payables as any)?.requests || []),
+        {
+          id: 'pr-dash',
+          code: 'PR-DASH-1',
+          status: 'pending',
+          amount: '500',
+          currency: 'USD',
+          payee: { accountName: 'Demo Supplier', bankName: 'Demo Bank', accountNo: '6222 0200 9876 5432' },
+          snapshot: [
+            { label: 'Ref Note', value: 'Wire to 6222-0200-9876-5432 today' },
+            { label: 'Bank Account', value: '6222-0200-1111-2222' },
+            { label: 'IBAN', value: 'DE89-3704-0044-0532-0130-00' },
+            { label: 'Account No', value: '1234-5678-9012-3456' },
+          ],
+        } as any,
+      ],
+    } as any;
+    const pr = agentGet(state, salesActor, 'payment_request', 'pr-dash').data as any;
+    expect(pr.payee.accountNo).toBe('****5432');
+    expect(pr.snapshot[0].value).toBe('Wire to ****5432 today');
+    expect(pr.snapshot[1].value).toBe('****2222');
+    expect(pr.snapshot[2].value).not.toContain('3704');
+    expect(pr.snapshot[3].value).toBe('****3456');
+
+    // Reject boolean / invalid limit, allow finite number & numeric string
+    expect(() => agentQuery(state, salesActor, { type: 'quotation', limit: true })).toThrow(/limit/);
+    expect(() => agentQuery(state, salesActor, { type: 'quotation', limit: false })).toThrow(/limit/);
+    expect(() => agentQuery(state, salesActor, { type: 'quotation', limit: null })).toThrow(/limit/);
+    expect(() => agentQuery(state, salesActor, { type: 'quotation', limit: '' })).toThrow(/limit/);
+    expect(() => agentQuery(state, salesActor, { type: 'quotation', limit: '1.5' })).toThrow(/limit/);
+    expect(agentQuery(state, salesActor, { type: 'quotation', limit: 2 }).results.length).toBeLessThanOrEqual(2);
+    expect(agentQuery(state, salesActor, { type: 'quotation', limit: '2' }).results.length).toBeLessThanOrEqual(2);
+
+    // W173 R2 BLOCKER-1 & SHOULD_FIX-1: ReDoS immunity on hyphenated SWIFT and IBAN + no trailing bank-name swallow
+    state.payables.requests.push({
+      id: 'pr-redos',
+      code: 'PR-REDOS-1',
+      status: 'pending',
+      amount: '500',
+      currency: 'EUR',
+      payee: { accountName: 'Demo', bankName: 'Deutsche Bank', accountNo: 'DE89370400440532013000', swift: '-'.repeat(25) + 'X' },
+      snapshot: [
+        { label: 'Note', value: '-'.repeat(35) + 'Y' },
+        { label: 'IBAN', value: 'DE89 3704 0044 0532 0130 00 Deutsche Bank' },
+        { label: 'IBAN', value: 'BE68 5390 0754 7034 Bank' },
+        { label: 'IBAN', value: ' DE89-'.repeat(6000) },
+      ],
+    } as any);
+    const t0 = performance.now();
+    const prRedos = agentGet(state, salesActor, 'payment_request', 'pr-redos').data as any;
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(100);
+    expect(prRedos.snapshot[1].value).toBe('****3000 Deutsche Bank');
+    expect(prRedos.snapshot[2].value).toBe('****7034 Bank');
+
+    // Standalone IBAN ReDoS bound (<20ms)
+    state.payables.requests.push({
+      id: 'pr-iban-perf',
+      code: 'PR-IBAN-PERF',
+      status: 'pending',
+      amount: '1',
+      currency: 'EUR',
+      payee: { accountName: 'Demo', bankName: 'Demo', accountNo: '' },
+      snapshot: [{ label: 'IBAN', value: ' DE89-'.repeat(6000) }],
+    } as any);
+    const tIban = performance.now();
+    agentGet(state, salesActor, 'payment_request', 'pr-iban-perf');
+    expect(performance.now() - tIban).toBeLessThan(50);
+  });
 });
