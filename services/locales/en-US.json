@@ -6729,5 +6729,9 @@
   "整理未完成": "Mail triage incomplete",
   "上传原始凭据": "Upload original evidence",
   "如：月结30天 / 30%定金": "e.g., Net 30 / 30% deposit",
-  "尚未设置最低毛利率": "Minimum gross margin not set"
+  "尚未设置最低毛利率": "Minimum gross margin not set",
+  "小竹语音即将开始界面演示": "Xiaozhu voice is about to start a UI demo",
+  "立即演示": "Start now",
+  "检测到未保存草稿，已改为待确认演示": "Unsaved draft detected; switched to manual confirmation demo",
+  "检测到未保存草稿，已暂停自动演示，请先保存或放弃更改后再试": "Unsaved draft detected; auto demo paused. Save or discard changes and try again."
 }

@@ -604,7 +604,7 @@ function replaceMistRoute(route: Route, options: GoOptions = {}) {
   history.replaceState({ ...history.state, mistRoute: route, mistListState: isListState(route, options), mistDepth: depth }, '', url);
 }
 
-function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef, navigateHandlerRef, pendingAgentRouteRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>; navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>; pendingAgentRouteRef: React.MutableRefObject<Route | null> }) {
+function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef, navigateHandlerRef, pendingAgentRouteRef, hasUnsavedGuardRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>; navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>; pendingAgentRouteRef: React.MutableRefObject<Route | null>; hasUnsavedGuardRef: React.MutableRefObject<(() => boolean) | null> }) {
   const activeLocale = useInterfaceLanguage() ?? locale;
   const session = useMistSession(), toast = useToast(), workspace = useMistWorkspace(), aiGuide = useAiGuide(), claimedUpload = useClaimedUploadRecovery(), pendingClaimed = usePendingRecoveryClaimed(), pageFailures = usePageFailures();
   usePageFailureHost();
@@ -686,7 +686,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const aiHistory=React.useRef<Array<{role:'user'|'assistant';content:string}>>([]);
   const lastUserIntentRef=React.useRef('');
   const continuationControllerRef=React.useRef<AbortController|null>(null);
-  const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean}}|null>(null);
+  const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean}}|null>(null);
   const preloadGuideStepViews = React.useCallback((steps: readonly { action?: string; target?: string; view?: string; value?: string }[]) => {
     if (platformOnly || platformCompany) return;
     const seen = new Set<string>();
@@ -754,6 +754,12 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const myGroups = workspace.state?.memberGroups?.find(g => g.userId === session.user?.id)?.groups ?? [];
   const defaultDevelopmentTab: DevelopmentListTab = myGroups.includes('fabric') && !myGroups.includes('garment') ? 'fabric' : 'garment';
   const {register:registerNavigationGuard,attempt:attemptNavigation,hasGuard:hasNavigationGuard}=usePageNavigationController();
+  const hasNavigationGuardRef = React.useRef(hasNavigationGuard);
+  hasNavigationGuardRef.current = hasNavigationGuard;
+  hasUnsavedGuardRef.current = hasNavigationGuard;
+  React.useEffect(() => () => {
+    hasUnsavedGuardRef.current = null;
+  }, [hasUnsavedGuardRef]);
   const historyPosition=React.useRef({url:location.href,state:history.state,depth:Number(history.state?.mistDepth)||0});
   const commitNavigation = React.useCallback((view: string, id?: string, target: RouteTarget = {}, options: GoOptions & { replace?: boolean } = {}) => {
     const next = { view, id, ...target }, list = isListState(next, options);
@@ -910,7 +916,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
     return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || uiText('当前公司')],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
   };
-  const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;excludeNavTargets?:boolean}) => {
+  const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;excludeNavTargets?:boolean}) => {
     const content=question.trim();if(!content)return;
     lastUserIntentRef.current=content;
     const sourceIds=retrySources??(aiUseRouteSource&&currentAiSource?[currentAiSource.id]:[]);
@@ -1058,7 +1064,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(finalPayload);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
-        const shouldAutoStart=Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
+        const shouldAutoStart=!options?.manualGuideOnly&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
         setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps)]:items);
         if(shouldAutoStart&&guideSteps.length){
@@ -1072,7 +1078,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(result);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
-        const shouldAutoStart=Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
+        const shouldAutoStart=!options?.manualGuideOnly&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
         setMsgs(items=>[...items,renderReply(result.text,result.truncated,result.sources,guideSteps)]);
         if(shouldAutoStart&&guideSteps.length){
@@ -1290,7 +1296,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   if (routeBase !== 'assistant') {
     lastBusinessRouteRef.current = route;
   }
-  const openAI = (prompt?: string, options?: { autoStartGuide?: boolean }) => {
+  const openAI = (prompt?: string, options?: { autoStartGuide?: boolean; manualGuideOnly?: boolean }) => {
     if (!canAI) return;
     warmAiHotPages();
     if (routeBase === 'assistant') {
@@ -1309,6 +1315,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   };
   const openAIRef = React.useRef(openAI);
   openAIRef.current = openAI;
+  const routeBaseRef = React.useRef(routeBase);
+  routeBaseRef.current = routeBase;
+  const toastRef = React.useRef(toast);
+  toastRef.current = toast;
   React.useEffect(() => {
     if (routeBase === 'assistant' || !canAI || !pendingAssistantPromptRef.current) return;
     const pending = pendingAssistantPromptRef.current;
@@ -1325,9 +1335,25 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   }, [routeBase, route.view, route.id, route.section, canAI, aiScope]);
   React.useEffect(() => {
     const onXiaozhuPrompt = (event: Event) => {
-      const detail = (event as CustomEvent<{ prompt?: unknown; autoExecute?: unknown }>).detail;
+      const detail = (event as CustomEvent<{ prompt?: unknown; autoExecute?: unknown; source?: unknown; reason?: unknown }>).detail;
       const prompt = typeof detail?.prompt === 'string' ? detail.prompt.trim() : '';
       if (!prompt) return;
+      const isVoiceSource = detail?.source === 'voice';
+      const hasUnsaved = isVoiceSource && hasNavigationGuardRef.current();
+      const shouldManualOnly = hasUnsaved || (isVoiceSource && detail?.autoExecute === false);
+      if (hasUnsaved) {
+        if (routeBaseRef.current === 'assistant') {
+          toastRef.current(uiText('检测到未保存草稿，已暂停自动演示，请先保存或放弃更改后再试'));
+          return;
+        }
+        toastRef.current(uiText('检测到未保存草稿，已改为待确认演示'));
+      } else if (shouldManualOnly && detail?.reason === 'unsaved') {
+        toastRef.current(uiText('检测到未保存草稿，已改为待确认演示'));
+      }
+      if (shouldManualOnly) {
+        openAIRef.current(prompt, { autoStartGuide: false, manualGuideOnly: true });
+        return;
+      }
       openAIRef.current(prompt, detail?.autoExecute === true ? { autoStartGuide: true } : undefined);
     };
     window.addEventListener('mist:xiaozhu-prompt', onXiaozhuPrompt);
@@ -1463,9 +1489,30 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       {sharedVoice.transcript || sharedVoice.reply || undefined}
     </Banner>
   ) : null;
+  const voiceDemoNotice = sharedVoice?.pendingUiDemo ? (
+    <Banner
+      variant="inline"
+      key="voice-demo-guard"
+      tone="warn"
+      icon={AudioLines}
+      title={uiText('小竹语音即将开始界面演示')}
+      actions={
+        <>
+          <Button size="sm" onClick={sharedVoice.confirmUiDemo}>
+            {uiText('立即演示')}
+          </Button>
+          <Button size="sm" variant="quiet" onClick={sharedVoice.cancelUiDemo}>
+            {uiText('取消')}
+          </Button>
+        </>
+      }
+    >
+      {sharedVoice.pendingUiDemo.prompt}
+    </Banner>
+  ) : null;
   const visibleShellNotices = noticesHidden ? [] : shellNoticeList;
-  const shellNotices = voiceCallNotice || visibleShellNotices.length || toastNotice
-    ? [...(voiceCallNotice ? [voiceCallNotice] : []), ...visibleShellNotices, ...(toastNotice ? [toastNotice] : [])]
+  const shellNotices = voiceDemoNotice || voiceCallNotice || visibleShellNotices.length || toastNotice
+    ? [...(voiceDemoNotice ? [voiceDemoNotice] : []), ...(voiceCallNotice ? [voiceCallNotice] : []), ...visibleShellNotices, ...(toastNotice ? [toastNotice] : [])]
     : undefined;
   const orgEntry = platformOnly || platformCompany ? null : organizationEntry({
     organization: { ...organization, teams: organization.teams.map(team => ({ ...team, members: team.members?.map(person => person.id === user.id ? { ...person, avatarUrl: user.avatarUrl ?? undefined } : person) })) },
@@ -1569,12 +1616,14 @@ function WorkspaceGuideHost({
   continuationHandlerRef,
   navigateHandlerRef,
   pendingAgentRouteRef,
+  hasUnsavedGuardRef,
   children,
 }: {
   route: Route;
   continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>;
   navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>;
   pendingAgentRouteRef: React.MutableRefObject<Route | null>;
+  hasUnsavedGuardRef: React.MutableRefObject<(() => boolean) | null>;
   children: React.ReactNode;
 }) {
   const session = useMistSession();
@@ -1598,8 +1647,12 @@ function WorkspaceGuideHost({
     async ctx => (await continuationHandlerRef.current?.(ctx)) ?? null,
     [continuationHandlerRef],
   );
+  const checkUnsavedChanges = React.useCallback(
+    () => Boolean(hasUnsavedGuardRef.current?.()),
+    [hasUnsavedGuardRef],
+  );
   return (
-    <PersonalAgentVoiceProvider scope={voiceScope} workspaceId={workspace.workspace?.id}>
+    <PersonalAgentVoiceProvider scope={voiceScope} workspaceId={workspace.workspace?.id} hasUnsavedChanges={checkUnsavedChanges}>
       <AiGuideProvider
         scopeKey={aiScope}
         currentView={guideView}
@@ -1618,10 +1671,11 @@ export default function WorkspaceApp(props: WorkspaceProps) {
   const continuationHandlerRef = React.useRef<GuideContinuationHandler | null>(null);
   const navigateHandlerRef = React.useRef<((next: Route) => void) | null>(null);
   const pendingAgentRouteRef = React.useRef<Route | null>(null);
+  const hasUnsavedGuardRef = React.useRef<(() => boolean) | null>(null);
   return (
     <MistWorkspaceProvider>
-      <WorkspaceGuideHost route={route} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef}>
-        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} />
+      <WorkspaceGuideHost route={route} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} hasUnsavedGuardRef={hasUnsavedGuardRef}>
+        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} hasUnsavedGuardRef={hasUnsavedGuardRef} />
       </WorkspaceGuideHost>
     </MistWorkspaceProvider>
   );

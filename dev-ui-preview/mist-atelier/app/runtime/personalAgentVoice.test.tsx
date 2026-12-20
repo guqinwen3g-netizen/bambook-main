@@ -8,7 +8,7 @@ vi.mock('./workspace', () => ({ mistApiRequest: (...args: any[]) => seam.api(...
 const context = { audioWorklet: { addModule: vi.fn(async () => undefined) }, createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })), createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() })), destination: {} };
 vi.mock('./voiceAudio', () => ({ RealtimePcmPlayer: { create: () => ({ getAudioContext: () => context, isPlaying: () => false, stop: seam.stopAudio, close: seam.close, enqueue: vi.fn(async () => undefined) }) } }));
 import { formatVoiceErrorMessage as sharedFormatVoiceErrorMessage, isPermissionDeniedVoiceError } from '../../../../components/mist/ai';
-import { formatVoiceErrorMessage, PersonalAgentVoiceProvider, usePersonalAgentVoice, useSharedPersonalAgentVoice } from './personalAgentVoice';
+import { formatVoiceErrorMessage, PersonalAgentVoiceProvider, usePersonalAgentVoice, useSharedPersonalAgentVoice, VOICE_UI_DEMO_DELAY_MS } from './personalAgentVoice';
 let root: Root, host: HTMLDivElement;
 let latestVoice: ReturnType<typeof usePersonalAgentVoice>;
 let tracks: Array<{ enabled: boolean; stop: ReturnType<typeof vi.fn>; addEventListener: (type: string, fn: () => void) => void; end: () => void }>;
@@ -21,8 +21,8 @@ class Socket {
   constructor(public url: string, public protocols: string[]) { Socket.instances.push(this); }
   event(value: any) { this.onmessage?.({ data: JSON.stringify(value) }); }
 }
-function Harness({ scope = 'A', workspaceId = 'company-A', conversationId }: { scope?: string; workspaceId?: string; conversationId?: string }) {
-  const voice = usePersonalAgentVoice(scope, workspaceId, seam.onTask, conversationId);
+function Harness({ scope = 'A', workspaceId = 'company-A', conversationId, hasUnsavedChanges }: { scope?: string; workspaceId?: string; conversationId?: string; hasUnsavedChanges?: () => boolean }) {
+  const voice = usePersonalAgentVoice(scope, workspaceId, seam.onTask, conversationId, hasUnsavedChanges);
   latestVoice = voice;
   return <><span data-testid="state">{voice.state}</span><span>{voice.error}</span><button onClick={() => void voice.start()}>start</button><button onClick={() => void voice.start('task-with-question', 'question-1')}>start selected question</button><button onClick={voice.end}>end</button><button onClick={voice.toggleMute}>mute</button><button onClick={voice.interrupt}>interrupt</button></>;
 }
@@ -315,4 +315,91 @@ it('W151 P2-12/13: re-checks voice status after initial false, guards setTaskLis
   await flush();
   expect(taskFromOld).not.toHaveBeenCalled();
   expect(taskFromNew).toHaveBeenCalledWith(expect.objectContaining({ id: 'task-dual' }));
+});
+
+it('W156 ui_demo guard: delays auto-execute with cancel/confirm controls, clears timers on cancel/replace/close/scope-switch/unmount, and downgrades on dirty forms', async () => {
+  vi.useFakeTimers();
+  const dispatched: Array<Record<string, unknown>> = [];
+  const onPrompt = (event: Event) => dispatched.push((event as CustomEvent<Record<string, unknown>>).detail);
+  window.addEventListener('mist:xiaozhu-prompt', onPrompt);
+  try {
+    let dirty = false;
+    await act(async () => { root.render(<Harness scope="demo-1" workspaceId="ws-demo" hasUnsavedChanges={() => dirty} />); });
+    await click('start');
+    const socket = Socket.instances[0];
+    act(() => socket.event({ type: 'ready' }));
+
+    // 1) Clean form: does not dispatch synchronously; executes once after grace window
+    act(() => socket.event({ type: 'ui_demo', prompt: '演示创建订单' }));
+    expect(dispatched).toHaveLength(0);
+    expect(latestVoice.pendingUiDemo).toMatchObject({ prompt: '演示创建订单', autoExecute: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS - 50); });
+    expect(dispatched).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    expect(latestVoice.pendingUiDemo).toBeNull();
+    expect(dispatched).toEqual([{ prompt: '演示创建订单', autoExecute: true, source: 'voice' }]);
+
+    // 2) Explicit cancel -> zero side effects
+    dispatched.length = 0;
+    act(() => socket.event({ type: 'ui_demo', prompt: '误触演示' }));
+    expect(latestVoice.pendingUiDemo?.prompt).toBe('误触演示');
+    act(() => latestVoice.cancelUiDemo());
+    expect(latestVoice.pendingUiDemo).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS + 200); });
+    expect(dispatched).toHaveLength(0);
+
+    // 3) Explicit confirm -> dispatches immediately once, no double execution
+    act(() => socket.event({ type: 'ui_demo', prompt: '立即演示订单' }));
+    act(() => latestVoice.confirmUiDemo());
+    expect(latestVoice.pendingUiDemo).toBeNull();
+    expect(dispatched).toEqual([{ prompt: '立即演示订单', autoExecute: true, source: 'voice' }]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS + 200); });
+    expect(dispatched).toHaveLength(1);
+
+    // 4) Newer ui_demo replaces pending timer
+    dispatched.length = 0;
+    act(() => socket.event({ type: 'ui_demo', prompt: '旧指令' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS / 2); });
+    act(() => socket.event({ type: 'ui_demo', prompt: '新指令' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS + 50); });
+    expect(dispatched).toEqual([{ prompt: '新指令', autoExecute: true, source: 'voice' }]);
+
+    // 5) Dirty form when ui_demo arrives -> immediate downgrade to autoExecute: false
+    dispatched.length = 0;
+    dirty = true;
+    act(() => socket.event({ type: 'ui_demo', prompt: '填表时误触发' }));
+    expect(latestVoice.pendingUiDemo).toBeNull();
+    expect(dispatched).toEqual([{ prompt: '填表时误触发', autoExecute: false, source: 'voice', reason: 'unsaved' }]);
+
+    // 6) Form becomes dirty DURING grace window -> re-check downgrades at dispatch time
+    dispatched.length = 0;
+    dirty = false;
+    act(() => socket.event({ type: 'ui_demo', prompt: '中途开始编辑' }));
+    expect(latestVoice.pendingUiDemo?.prompt).toBe('中途开始编辑');
+    dirty = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS + 50); });
+    expect(dispatched).toEqual([{ prompt: '中途开始编辑', autoExecute: false, source: 'voice', reason: 'unsaved' }]);
+
+    // 7) Cleanup on hangup (end)
+    dispatched.length = 0;
+    dirty = false;
+    act(() => socket.event({ type: 'ui_demo', prompt: '挂断前指令' }));
+    await click('end');
+    expect(latestVoice.pendingUiDemo).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS + 200); });
+    expect(dispatched).toHaveLength(0);
+
+    // 8) Cleanup on scope switch
+    await click('start');
+    const socket2 = Socket.instances[1];
+    act(() => socket2.event({ type: 'ready' }));
+    act(() => socket2.event({ type: 'ui_demo', prompt: '切账号前指令' }));
+    act(() => root.render(<Harness scope="demo-2" workspaceId="ws-demo-2" hasUnsavedChanges={() => dirty} />));
+    expect(latestVoice.pendingUiDemo).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS + 200); });
+    expect(dispatched).toHaveLength(0);
+  } finally {
+    window.removeEventListener('mist:xiaozhu-prompt', onPrompt);
+    vi.useRealTimers();
+  }
 });

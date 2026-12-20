@@ -1071,4 +1071,54 @@ it('W151 P1-8: aborts stalled drawer SSE streams after SSE_IDLE_TIMEOUT_MS and r
   }
 });
 
+it('W156 voice ui_demo degraded mode: does not auto-execute executable guideSteps when source is voice and unsaved draft is signaled', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount();
+    const rootEl = host.querySelector('.mist-root')!;
+    const noteInput = document.createElement('input');
+    noteInput.dataset.aiGuide = 'order-create.note';
+    noteInput.dataset.aiGuideLabel = '订单备注';
+    noteInput.value = '正在编辑的草稿';
+    noteInput.getBoundingClientRect = () => ({ x: 120, y: 120, left: 120, top: 120, width: 220, height: 34, right: 340, bottom: 154, toJSON: () => ({}) });
+    rootEl.append(noteInput);
+
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '已为你整理好操作步骤，请确认后再执行。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'order-create.note', title: '填写备注', tip: '自动填入加急要求。', action: 'fill', value: '被覆盖的内容' },
+      ],
+    }));
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
+        detail: { prompt: '帮我填写备注', autoExecute: false, source: 'voice', reason: 'unsaved' },
+      }));
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+
+    expect(document.body.textContent).toContain(uiText('检测到未保存草稿，已改为待确认演示'));
+    expect(document.body.querySelector('.mist-ui-agent-bar')).toBeNull();
+    expect(noteInput.value).toBe('正在编辑的草稿');
+
+    const manualBtn = getByRole(document.body, 'button', { name: uiText('让小竹在界面上帮我操作（1 步）') });
+    await click(manualBtn);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    expect(noteInput.value).toBe('被覆盖的内容');
+
+    noteInput.remove();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}
