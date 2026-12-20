@@ -175,6 +175,10 @@ it('keeps Chinese 撤销 and renders English Undo for signature pad undo button'
       await ensureEnglishCatalogue();
     });
     expect(undo.textContent).toBe('Undo');
+    await act(async () => {
+      setInterfaceLanguage('zh-CN');
+    });
+    expect(undo.textContent).toBe('撤销');
   } finally {
     act(() => setInterfaceLanguage('zh-CN'));
     localStorage.removeItem('bambook.device.locale');

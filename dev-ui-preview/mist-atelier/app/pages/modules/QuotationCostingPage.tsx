@@ -864,7 +864,7 @@ export function QuotationCostingPage() {
                           {field === "unit" ? (
                             <OptionInput
                               ariaLabel={ui`成本${i + 1}单位`}
-                              options={r.scope === "per_line" ? CHARGE_UNITS : UNITS}
+                              options={(r.scope === "per_line" ? CHARGE_UNITS : UNITS).map(o => ({ value: o.value, label: uiUnit(o.label) }))}
                               value={r[field]}
                               disabled={disabled}
                               onChange={(value) => patchRow(i, { [field]: value })}
