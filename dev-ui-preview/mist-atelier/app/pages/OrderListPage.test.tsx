@@ -241,7 +241,7 @@ it('dragging a production card waits for persistence and re-renders the acknowle
   // ord42：拖动后先确认，确认前不写入。
   expect(store.run).not.toHaveBeenCalled();
   await click(getByRole(document.body, 'button', { name: '确认移动' }));
-  expect(store.run).toHaveBeenCalledWith({ type: 'production.move', payload: { id: 'production-a', col: 'cut', note: '' } });
+  expect(store.run).toHaveBeenCalledWith({ type: 'production.move', payload: { id: 'production-a', col: 'cut', note: '' } }, { expectedRevision: 0 });
   expect(destination.querySelector('.mist-kb-card')).toBeNull();
   store.state = { ...store.state!, productions: store.state!.productions.map(item => ({ ...item, col: 'cut' })) };
   await act(async () => pending.resolve({ requestId: 'r2', revision: 2, result: {} })); render(<ProductionPage />, { view: 'production-board' });

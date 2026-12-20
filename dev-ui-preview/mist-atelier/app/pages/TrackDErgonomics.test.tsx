@@ -192,6 +192,7 @@ describe('W2 QuotationsPage convert dialog enhancements', () => {
           confirmationEmailIds: ['mail-confirm-1'],
         }),
       }),
+      { expectedRevision: 1 },
     );
   });
 });

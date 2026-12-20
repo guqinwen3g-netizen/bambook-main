@@ -183,7 +183,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       searchTextById.set(q.id, `${q.code} ${cname} ${q.season} ${q.deliveryTerms} ${q.lines.map(l => l.name + ' ' + l.style).join(' ')}`.toLowerCase());
     }
     return { customerNameById, nextVersionById, domainById, stageById, flagsById, searchTextById, quotationById, garmentCount, fabricCount };
-  }, [state, day]);
+  }, [state?.market.quotations, state?.customers, state?.market.products, state?.devs, day]);
   const customerName = (id: string) => quoteIndex.customerNameById.get(id) || '未知客户';
   const routed = route.id ? quoteIndex.quotationById.get(route.id) : undefined;
   const domainOf = (q: MarketQuotation) => quoteIndex.domainById.get(q.id) ?? quotationDomain(state, q);
