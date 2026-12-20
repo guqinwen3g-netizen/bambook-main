@@ -633,14 +633,8 @@ it('W120: keeps 8-column min width including chrome <= 940px, uses uiUnit for �
     expect(activeCardEn.querySelector('.mist-stat-foot')?.textContent).toContain('25 pcs');
     expect(activeCardEn.querySelector('.mist-stat-foot')?.textContent).not.toContain('个');
 
-    // 2. Check zh-CN: teams joined with '、' and '个' preserved
+    // 2. Check zh-CN: rely purely on useInterfaceLanguage() reactive re-render (no manual second render)
     act(() => setInterfaceLanguage('zh-CN'));
-    render(
-      <TeamViewScope teamId="all" actorId="test-user" teams={teams}>
-        <OrderListPage />
-      </TeamViewScope>,
-      { view: 'orders', section: 'garment' },
-    );
     const rowAZh = getByRole(host, 'row', { name: /SO-W120-A/ });
     expect(rowAZh.textContent).toContain('25 个');
     expect(rowAZh.querySelector('.mist-team-origin')?.textContent).toBe(' · Alpha、Beta');
@@ -648,4 +642,34 @@ it('W120: keeps 8-column min width including chrome <= 940px, uses uiUnit for �
     act(() => setInterfaceLanguage('zh-CN'));
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W121: renders unrecorded quantity with mist-muted and guards qty mist-num against overflow with ellipsis and title', async () => {
+  const gov = createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' });
+  const baseOrder = store.state!.orders[0];
+  store.state!.orders = [
+    { ...baseOrder, id: 'ord-w121-empty', code: 'SO-W121-EMPTY', type: 'garment', lines: 0, qty: 0, amount: 0, currency: 'USD', state: '生产中', governance: { ...gov, status: 'approved' as const } },
+    { ...baseOrder, id: 'ord-w121-multi', code: 'SO-W121-MULTI', type: 'garment', lines: 2, qty: 1700, amount: 9000, currency: 'USD', state: '生产中', governance: { ...gov, status: 'approved' as const } },
+  ];
+  store.state!.orderLines = [
+    { id: 'line-w121-m1', orderId: 'ord-w121-multi', name: 'Jacket', style: 'SKU-M1', img: 'coat', qty: 1200, unit: '件', price: 5, made: 0, qc: 0 },
+    { id: 'line-w121-m2', orderId: 'ord-w121-multi', name: 'Lining', style: 'SKU-M2', img: 'clay', qty: 500, unit: '米', price: 6, made: 0, qc: 0 },
+  ];
+  act(() => setInterfaceLanguage('zh-CN'));
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+
+  const table = getByRole(host, 'table', { name: '订单' });
+  const emptyRow = getByRole(table, 'row', { name: /SO-W121-EMPTY/ });
+  const emptyQtyCell = emptyRow.querySelector('[data-col="1"]')!;
+  expect(emptyQtyCell.querySelector('.mist-num')).toBeNull();
+  expect(emptyQtyCell.querySelector('.mist-muted')?.textContent).toBe('未记录数量');
+
+  const multiRow = getByRole(table, 'row', { name: /SO-W121-MULTI/ });
+  const multiQtyNum = multiRow.querySelector('[data-col="1"] .mist-num') as HTMLElement | null;
+  expect(multiQtyNum).not.toBeNull();
+  expect(multiQtyNum!.textContent).toBe('1,200 件 · 500 米');
+  expect(multiQtyNum!.style.display).toBe('block');
+  expect(multiQtyNum!.style.overflow).toBe('hidden');
+  expect(multiQtyNum!.style.textOverflow).toBe('ellipsis');
+  expect(multiQtyNum!.getAttribute('title')).toBe('1,200 件 · 500 米');
 });
