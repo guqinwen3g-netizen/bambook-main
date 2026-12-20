@@ -10,7 +10,8 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { extractActorFromRequest } from '../auth/middleware';
 import { createModuleAuthGuard, requireJwtForWrite } from '../auth/moduleGuard';
 import { logger } from '../lib/logger';
-import { parseConfig, setSupplierApprovalAuthority, supplierAuthorityConfigId, supplierAuthorityKey } from './supplierCommitmentAuthority';
+import { createSlidingWindowRateLimiter } from '../lib/slidingWindowRateLimiter';
+import { normalizeSupplierApproverIds, parseConfig, setSupplierApprovalAuthority, supplierAuthorityConfigId, supplierAuthorityKey } from './supplierCommitmentAuthority';
 import { freshSupplierActor } from './supplierContractAccess';
 import { SupplierContractError, supplierFail, supplierObject, supplierText, type SupplierContractKind } from './supplierContractPolicy';
 
@@ -18,6 +19,11 @@ export function createSupplierApprovalAuthorityRouter(options: { prisma: PrismaC
   const router = Router();
   router.use(createModuleAuthGuard({ requireAuth: options.requireAuth, apiKeys: options.apiKeys }));
   const write = requireJwtForWrite(options);
+  const approvalAuthorityWriteLimiter = createSlidingWindowRateLimiter({
+    maxPerWindow: 20,
+    windowMs: 60_000,
+    maxTrackedKeys: 2_000,
+  });
   const actorOf = (req: Request) => extractActorFromRequest(req) ?? supplierFail('UNAUTHORIZED', '请使用真实账号登录供应商公司。', 401);
   const kindOf = (req: Request): SupplierContractKind => req.params.kind === 'purchase' || req.params.kind === 'processing' ? req.params.kind : supplierFail('INVALID_CONTRACT_KIND', '请选择采购或加工合同。');
   const familyOf = (req: Request): 'fabric' | 'garment' => req.params.family === 'fabric' || req.params.family === 'garment' ? req.params.family : supplierFail('INVALID_INPUT', '请选择准确业务域。');
@@ -46,8 +52,15 @@ export function createSupplierApprovalAuthorityRouter(options: { prisma: PrismaC
     res.json({ ok: true, item });
   }));
   router.put('/:kind/:family', write, run(async (req, res) => {
-    const row = supplierObject(req.body), result = await setSupplierApprovalAuthority({ prisma: options.prisma, actor: actorOf(req), kind: kindOf(req), family: familyOf(req),
-      requestKey: supplierText(row.requestKey, '原请求标识', 150), userIds: row.userIds as string[], expectedConfigVersion: row.expectedConfigVersion as number, reason: supplierText(row.reason, '配置理由', 2000) });
+    const actor = actorOf(req);
+    const verdict = approvalAuthorityWriteLimiter.check(actor.userId);
+    if (!verdict.ok) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSeconds));
+      res.status(429).json({ ok: false, error: '审批名单保存过于频繁，请稍后再试。', code: 'APPROVAL_AUTHORITY_RATE_LIMITED' });
+      return;
+    }
+    const row = supplierObject(req.body), result = await setSupplierApprovalAuthority({ prisma: options.prisma, actor, kind: kindOf(req), family: familyOf(req),
+      requestKey: supplierText(row.requestKey, '原请求标识', 150), userIds: normalizeSupplierApproverIds(row.userIds), expectedConfigVersion: row.expectedConfigVersion as number, reason: supplierText(row.reason, '配置理由', 2000) });
     res.json(result);
   }));
   return router;

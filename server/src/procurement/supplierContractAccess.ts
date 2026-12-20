@@ -1,9 +1,10 @@
 import { teamBusinessFamilies } from '../hr/departmentBusinessAttributes';
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { CompanyAccessError } from '../auth/companyAccess';
 import type { TokenPayload } from '../auth/service';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
 import { freshOrderLineScope } from '../orders/orderLineWriteAccess';
-import { supplierFail, supplierFingerprint, supplierJson, supplierObject, SupplierContractError } from './supplierContractPolicy';
+import { compareCodePoint, supplierFail, supplierFingerprint, supplierJson, supplierObject, SupplierContractError } from './supplierContractPolicy';
 
 export type SupplierContractTx = Prisma.TransactionClient;
 export type SupplierSourceProof = { orderId: string; orderLineId: string; businessLine: 'fabric' | 'garment'; mainApprovalId: string | null; mainApprovalFingerprint: string | null; commercialFingerprint: string; commercial: Prisma.InputJsonValue };
@@ -26,6 +27,10 @@ export async function freshSupplierActor(tx: SupplierContractTx, prior: TokenPay
     return current;
   } catch (error) {
     if (error instanceof SupplierContractError) throw error;
+    if (error instanceof CompanyAccessError) {
+      const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : 403;
+      throw new SupplierContractError(error.code, error.message, status);
+    }
     return supplierFail('AUTHORIZATION_UNAVAILABLE', '暂时无法核验当前账号权限，请稍后重试。', 503);
   }
 }
@@ -33,7 +38,7 @@ export async function lockSupplierCommand(tx: SupplierContractTx, actorId: strin
   await tx.$queryRaw(Prisma.sql`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`supplier-command:${actorId}:${requestKey}`}, 0))) AS supplier_command_lock`);
 }
 export async function lockSupplierContracts(tx: SupplierContractTx, contracts: Array<{ kind: 'purchase' | 'processing'; id: string }>): Promise<void> {
-  for (const entry of [...new Map(contracts.map(row => [`${row.kind}:${row.id}`, row])).values()].sort((a, b) => `${a.kind}:${a.id}`.localeCompare(`${b.kind}:${b.id}`))) {
+  for (const entry of [...new Map(contracts.map(row => [`${row.kind}:${row.id}`, row])).values()].sort((a, b) => compareCodePoint(`${a.kind}:${a.id}`, `${b.kind}:${b.id}`))) {
     const rows = entry.kind === 'purchase'
       ? await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "PurchaseOrder" WHERE "id" = ${entry.id} AND "deletedAt" IS NULL FOR UPDATE`)
       : await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "OutsourcingOrder" WHERE "id" = ${entry.id} AND "deletedAt" IS NULL FOR UPDATE`);
@@ -41,13 +46,13 @@ export async function lockSupplierContracts(tx: SupplierContractTx, contracts: A
   }
 }
 export async function authorizeSupplierSources(tx: SupplierContractTx, prior: TokenPayload, requestedIds: string[], options: { mode: SupplierAccessMode; lock?: boolean; formal?: boolean; businessGates?: boolean }) {
-  const ids = [...new Set(requestedIds)].sort();
+  const ids = [...new Set(requestedIds)].sort(compareCodePoint);
   if (!ids.length || ids.some(id => typeof id !== 'string' || !id)) return supplierFail('SOURCE_REQUIRED', '每行须明确准确来源订单条目。');
   let actor = await freshSupplierActor(tx, prior, options.mode);
   const before = await tx.orderLine.findMany({ where: { id: { in: ids } } });
   if (before.length !== ids.length) return supplierFail('NOT_FOUND', '来源条目不存在或不在当前业务范围。', 404);
   let scope = await freshOrderLineScope(tx, actor);
-  const orderIds = [...new Set(before.map(line => line.orderId))].sort();
+  const orderIds = [...new Set(before.map(line => line.orderId))].sort(compareCodePoint);
   for (const id of orderIds) {
     if (!await tx.order.findFirst({ where: { id, deletedAt: null, AND: [scope] } })) return supplierFail('NOT_FOUND', '来源订单不存在或不在当前业务范围。', 404);
   }
@@ -63,16 +68,26 @@ export async function authorizeSupplierSources(tx: SupplierContractTx, prior: To
   const sources: SupplierSourceProof[] = [];
   const memberships = options.mode === 'write'
     ? await tx.teamMember.findMany({
-        where: { userId: actor.userId, leftAt: null, team: { status: 'active', deletedAt: null } },
+        where: {
+          userId: actor.userId,
+          leftAt: null,
+          team: {
+            status: 'active',
+            deletedAt: null,
+            ...(actor.companyId ? { department: { companyId: actor.companyId } } : {}),
+          },
+        },
         include: { team: { include: { department: true } } },
       })
     : [];
-  for (const line of lines.sort((a, b) => a.id.localeCompare(b.id))) {
+  for (const line of lines.sort((a, b) => compareCodePoint(a.id, b.id))) {
     const order = await tx.order.findFirst({ where: { id: line.orderId, deletedAt: null, AND: [scope] } });
     if (!order) return supplierFail('NOT_FOUND', '来源订单不存在或不在当前业务范围。', 404);
     const family = String(order.businessLine || order.type || '').toLowerCase();
     if (family !== 'fabric' && family !== 'garment') return supplierFail('SOURCE_DOMAIN_UNKNOWN', '来源订单业务域尚未明确。', 409);
-    if (options.mode === 'write' && !memberships.some(row => row.team?.status === 'active' && row.team.deletedAt == null && teamBusinessFamilies(row.team).includes(family)))
+    if (options.mode === 'write' && !memberships.some(row => row.team?.status === 'active' && row.team.deletedAt == null
+      && (!actor.companyId || row.team.department?.companyId === actor.companyId)
+      && teamBusinessFamilies(row.team).includes(family)))
       return supplierFail('FORBIDDEN', '须由准确来源条目的实际对应业务组经办。', 403);
     if (options.mode !== 'read' && options.businessGates !== false) {
       if (await tx.approvalRequest.findFirst({ where: { actionType: 'order:main_approval', targetType: 'Order', targetId: order.id, status: 'pending' }, select: { id: true } }))

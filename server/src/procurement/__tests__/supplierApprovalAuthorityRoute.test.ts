@@ -56,4 +56,53 @@ describe('supplier approval authority after legacy procurement retirement', () =
     expect(res3.status).toBe(200);
     expect(res3.body.item).toEqual({ key: 'supplierCommitment.approvers.purchase.fabric', version: 0, userIds: [] });
   });
+
+  it('trims/deduplicates userIds and rejects invalid or oversized userIds with 400', async () => {
+    setAuthority.mockClear();
+    const { a } = app();
+    const ok = await request(a)
+      .put('/api/v1/procurement/contracts/approval-authority/purchase/fabric')
+      .send({ requestKey: 'k-trim', userIds: [' m2 ', 'm1', 'm2'], expectedConfigVersion: 0, reason: '配置' });
+    expect(ok.status).toBe(200);
+    expect(setAuthority).toHaveBeenCalledWith(expect.objectContaining({ userIds: ['m1', 'm2'] }));
+
+    setAuthority.mockClear();
+    const oversized = await request(a)
+      .put('/api/v1/procurement/contracts/approval-authority/purchase/fabric')
+      .send({ requestKey: 'k-over', userIds: ['x'.repeat(151)], expectedConfigVersion: 0, reason: '配置' });
+    expect(oversized.status).toBe(400);
+    expect(oversized.body.code).toBe('INVALID_INPUT');
+    expect(setAuthority).not.toHaveBeenCalled();
+
+    const nonString = await request(a)
+      .put('/api/v1/procurement/contracts/approval-authority/purchase/fabric')
+      .send({ requestKey: 'k-bad', userIds: [42], expectedConfigVersion: 0, reason: '配置' });
+    expect(nonString.status).toBe(400);
+    expect(nonString.body.code).toBe('INVALID_INPUT');
+    expect(setAuthority).not.toHaveBeenCalled();
+  });
+
+  it('rate-limits PUT requests per user with 429 and Retry-After', async () => {
+    actor = { userId: 'rate-u1', roles: [], permissions: [], departmentIds: [], companyId: 'c1' };
+    const { a } = app();
+    for (let i = 0; i < 20; i++) {
+      const res = await request(a)
+        .put('/api/v1/procurement/contracts/approval-authority/purchase/fabric')
+        .send({ requestKey: `rl-${i}`, userIds: ['m1'], expectedConfigVersion: 0, reason: '配置' });
+      expect(res.status).toBe(200);
+    }
+    const blocked = await request(a)
+      .put('/api/v1/procurement/contracts/approval-authority/purchase/fabric')
+      .send({ requestKey: 'rl-20', userIds: ['m1'], expectedConfigVersion: 0, reason: '配置' });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.code).toBe('APPROVAL_AUTHORITY_RATE_LIMITED');
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+    actor = { userId: 'rate-u2', roles: [], permissions: [], departmentIds: [], companyId: 'c1' };
+    const otherUser = await request(a)
+      .put('/api/v1/procurement/contracts/approval-authority/purchase/fabric')
+      .send({ requestKey: 'rl-other', userIds: ['m1'], expectedConfigVersion: 0, reason: '配置' });
+    expect(otherUser.status).toBe(200);
+    actor = { userId: 'u1', roles: [], permissions: [], departmentIds: [], companyId: 'c1' };
+  });
 });
