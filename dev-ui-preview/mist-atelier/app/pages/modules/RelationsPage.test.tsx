@@ -98,7 +98,13 @@ describe('relation profile concurrency', () => {
   it.each(['workspace', 'missingRevision', 'invalidRevision'])('does not submit without the bound workspace and a usable revision: %s', async change => {
     const relation = named('Cedar'); bridge.current.workspace = { id: 'workspace', revision: 7 };
     await mount(relation.id); await click('编辑档案'); await fillProfile('别名', '保留输入');
-    bridge.current = { ...bridge.current, workspace: { id: change === 'workspace' ? 'elsewhere' : 'workspace', revision: change === 'missingRevision' ? undefined : change === 'invalidRevision' ? -1 : 8 } }; await repaint(relation.id); await click('保存');
+    bridge.current = { ...bridge.current, workspace: { id: change === 'workspace' ? 'elsewhere' : 'workspace', revision: change === 'missingRevision' ? undefined : change === 'invalidRevision' ? -1 : 8 } }; await repaint(relation.id);
+    if (change === 'workspace') {
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+      expect(bridge.current.run).not.toHaveBeenCalled();
+      return;
+    }
+    await click('保存');
     expect(bridge.current.run).not.toHaveBeenCalled(); expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
   });
 });
@@ -417,5 +423,129 @@ describe('unified customer and supplier creation inside RelationsPage', () => {
       act(() => setInterfaceLanguage('zh-CN'));
       localStorage.removeItem('bambook.device.locale');
     }
+  });
+});
+
+describe('W145 Pack A: RelationsPage optimistic locking', () => {
+  it('captures open-time expectedRevision for hold/archive/screening/link/handover, retries with original version, and handles 0 and missing revision', async () => {
+    const relation = named('Cedar');
+    bridge.current.workspace = { id: 'ws-rel', revision: 5 };
+    await mount(relation.id, 'full');
+
+    // Open freeze dialog at revision 5, background advances to 8
+    await click('冻结往来');
+    await fillProfile('冻结原因', '逾期核查');
+    bridge.current.workspace = { id: 'ws-rel', revision: 8 };
+    await repaint(relation.id);
+    bridge.current.run.mockRejectedValueOnce(new Error('临时网络失败'));
+    const dlg = document.body.querySelector('[role="dialog"]')!;
+    await act(async () => { [...dlg.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '冻结')!.click(); });
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.relation.hold', payload: { id: relation.id, frozen: true, reason: '逾期核查' } },
+      { expectedRevision: 5 },
+    );
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // Retry still sends captured 5, now succeeds with monotonic receipt revision 10
+    bridge.current.run.mockResolvedValueOnce({ revision: 10, result: { id: relation.id } });
+    await act(async () => { [...dlg.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '冻结')!.click(); });
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.relation.hold', payload: { id: relation.id, frozen: true, reason: '逾期核查' } },
+      { expectedRevision: 5 },
+    );
+
+    // Lagging refresh to revision 7 must NOT regress below ack 10
+    bridge.current.workspace = { id: 'ws-rel', revision: 7 };
+    await repaint(relation.id);
+    await click('登记合规筛查');
+    await fillProfile('筛查日期', '2026-10-14');
+    await fillProfile('下次复查日', '2027-10-14');
+    await fillProfile('依据（名单来源与查询结果）', '年度检查');
+    bridge.current.run.mockResolvedValueOnce({ result: { id: relation.id } }); // missing receipt.revision -> consumes 10
+    await click('登记');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.relation.screening' }),
+      { expectedRevision: 10 },
+    );
+
+    // Lagging refreshes <= 10 must omit expectedRevision (single-arg)
+    bridge.current.workspace = { id: 'ws-rel', revision: 10 };
+    await repaint(relation.id);
+    await click('登记合规筛查');
+    await fillProfile('筛查日期', '2026-10-15');
+    await fillProfile('下次复查日', '2027-10-15');
+    await fillProfile('依据（名单来源与查询结果）', '复核');
+    await click('登记');
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // Strictly newer revision 11 clears consumedRevisionRef and sends 11
+    bridge.current.workspace = { id: 'ws-rel', revision: 11 };
+    await repaint(relation.id);
+    await click('登记合规筛查');
+    await fillProfile('筛查日期', '2026-10-16');
+    await fillProfile('下次复查日', '2027-10-16');
+    await fillProfile('依据（名单来源与查询结果）', '再次复核');
+    await click('登记');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.relation.screening' }),
+      { expectedRevision: 11 },
+    );
+  });
+
+  it('supports revision 0 and legacy workspace without revision, and drops stale A->B->A linkCustomer completions', async () => {
+    const relation = named('Cedar');
+    // revision === 0
+    bridge.current.workspace = { id: 'ws-zero', revision: 0 };
+    await mount(relation.id, 'full');
+    await click('冻结往来');
+    await fillProfile('冻结原因', '零版本测试');
+    const dlg0 = document.body.querySelector('[role="dialog"]')!;
+    await act(async () => { [...dlg0.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '冻结')!.click(); });
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.relation.hold', payload: { id: relation.id, frozen: true, reason: '零版本测试' } },
+      { expectedRevision: 0 },
+    );
+
+    // No revision on workspace -> single-arg call
+    bridge.current.workspace = { id: 'ws-norev' };
+    await repaint(relation.id);
+    await click('冻结往来');
+    await fillProfile('冻结原因', '旧测试兼容');
+    const dlg1 = document.body.querySelector('[role="dialog"]')!;
+    await act(async () => { [...dlg1.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '冻结')!.click(); });
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // A -> B -> A while linkCustomer is in flight drops stale go() and receipt
+    const supRel = state.market.relations.find(r => r.supplierId && !r.customerId)!;
+    let resolveLink!: (v: unknown) => void;
+    bridge.current.workspace = { id: 'ws-A', revision: 3 };
+    await repaint(supRel.id);
+    await click('关联客户身份');
+    const linkDlg = document.body.querySelector('[role="dialog"]')!;
+    const cusSelect = linkDlg.querySelector('select')!;
+    const targetCustomerId = state.customers.find(c => !state.market.relations.some(r => r.customerId === c.id && r.supplierId))!.id;
+    await act(async () => { cusSelect.value = targetCustomerId; cusSelect.dispatchEvent(new Event('change', { bubbles: true })); });
+    bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolveLink = res; }));
+    await click('关联');
+
+    bridge.current.workspace = { id: 'ws-B', revision: 9 };
+    await repaint(supRel.id);
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    bridge.current.workspace = { id: 'ws-A', revision: 3 };
+    await repaint(supRel.id);
+
+    go.mockClear();
+    await act(async () => { resolveLink({ revision: 99, result: { id: 'merged-rel' } }); });
+    expect(go).not.toHaveBeenCalled();
+
+    // Subsequent action in ws-A must NOT use dropped revision 99
+    await click('冻结往来');
+    await fillProfile('冻结原因', '验证未污染');
+    const dlg2 = document.body.querySelector('[role="dialog"]')!;
+    await act(async () => { [...dlg2.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '冻结')!.click(); });
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.relation.hold' }),
+      { expectedRevision: 3 },
+    );
   });
 });

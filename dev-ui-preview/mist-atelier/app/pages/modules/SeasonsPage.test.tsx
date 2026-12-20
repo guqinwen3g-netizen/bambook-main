@@ -420,4 +420,89 @@ describe('季节性与趋势', () => {
     await mount(pv.id, 'shows', 'full');
     expect(host.querySelector(`[data-show-detail="${pv.id}"]`)!.textContent).toContain('需要营销写权限');
   });
+
+  it('W145 Pack A: 季节/回顾/作废锁开窗版本、失败保留重试、单调推进、consumedRevision 防重放、0/无版本兼容与切作用域关窗', async () => {
+    const s = season('AW26');
+    const repaintFull = async (id: string) => {
+      const Page = MARKET_PAGES.seasons;
+      await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'seasons', id, detail: 'full' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+    };
+    bridge.current.workspace = { id: 'ws-s1', revision: 5 };
+    await mount(s.id, undefined, 'full');
+
+    // Open review dialog at rev 5, background advances to 8
+    await click([...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    bridge.current.workspace = { id: 'ws-s1', revision: 8 };
+    await repaintFull(s.id);
+    const dlg = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    bridge.current.run.mockRejectedValueOnce(new Error('生成失败'));
+    await click([...dlg.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.season.review', payload: { id: s.id } }, { expectedRevision: 5 });
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // Retry still sends 5; receipt advances monotonically to 10
+    bridge.current.run.mockResolvedValueOnce({ revision: 10, result: { id: s.id } });
+    await click([...dlg.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.season.review', payload: { id: s.id } }, { expectedRevision: 5 });
+
+    // Lagging refresh to 6 still sends monotonic 10; missing receipt revision consumes 10
+    bridge.current.workspace = { id: 'ws-s1', revision: 6 };
+    await repaintFull(s.id);
+    await click([...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    bridge.current.run.mockResolvedValueOnce({ result: { id: s.id } });
+    const dlg2 = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    await click([...dlg2.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.season.review', payload: { id: s.id } }, { expectedRevision: 10 });
+
+    // Lagging refresh <= 10 omits expectedRevision (single-arg)
+    bridge.current.workspace = { id: 'ws-s1', revision: 10 };
+    await repaintFull(s.id);
+    await click([...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    const dlg3 = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    await click([...dlg3.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // Strictly newer revision 11 clears consumed and sends 11
+    bridge.current.workspace = { id: 'ws-s1', revision: 11 };
+    await repaintFull(s.id);
+    await click([...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    const dlg4 = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    await click([...dlg4.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.season.review', payload: { id: s.id } }, { expectedRevision: 11 });
+
+    // revision === 0 boundary
+    bridge.current.workspace = { id: 'ws-s0', revision: 0 };
+    await repaintFull(s.id);
+    await click([...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    const dlg0 = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    await click([...dlg0.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.season.review', payload: { id: s.id } }, { expectedRevision: 0 });
+
+    // A -> B -> A while void is in flight closes dialog and drops stale go() + receipt
+    let resolveVoid!: (v: unknown) => void;
+    bridge.current.workspace = { id: 'ws-A', revision: 3 };
+    await repaintFull(s.id);
+    await click(button('作废'));
+    const voidDlg = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    const reason = voidDlg.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reason, '并发作废'); reason.dispatchEvent(new Event('input', { bubbles: true })); });
+    bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolveVoid = res; }));
+    await click(button('作废', voidDlg));
+
+    bridge.current.workspace = { id: 'ws-B', revision: 9 };
+    await repaintFull(s.id);
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    bridge.current.workspace = { id: 'ws-A', revision: 3 };
+    await repaintFull(s.id);
+
+    go.mockClear();
+    await act(async () => { resolveVoid({ revision: 88, result: { id: s.id } }); });
+    expect(go).not.toHaveBeenCalled();
+
+    // Subsequent action in ws-A must NOT use dropped revision 88
+    await click([...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    const dlgAfter = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    await click([...dlgAfter.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.season.review', payload: { id: s.id } }, { expectedRevision: 3 });
+  });
 });

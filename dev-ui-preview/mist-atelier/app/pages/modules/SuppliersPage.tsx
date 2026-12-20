@@ -92,15 +92,103 @@ const supplierIdentitySource=(s:MarketSupplier)=>stableJson({id:s.id,code:s.code
 const supplierPrimarySource=(s:MarketSupplier)=>stableJson(s.contacts.filter(c=>c.primary).map(c=>c.id).sort());
 const supplierCertificateSource=(c:SupplierCertificate)=>stableJson({id:c.id,name:c.name,number:c.number,issuer:c.issuer,validUntil:c.validUntil,fileIds:c.fileIds});
 const supplierBankSource=(a?:NonNullable<MarketSupplier['bankAccounts']>[number])=>a?stableJson(a):'';
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      onScopeChangeRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const isCurrent = (boundScope: string, capturedEpoch: number) =>
+    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const capture = (): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  });
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+    if (!isCurrent(boundScope, capturedEpoch)) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    let changed = false;
+    if (nextRev !== undefined) {
+      const prevAck = ackRevisionRef.current;
+      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+      if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+      if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+    }
+    if (changed) bump(n => n + 1);
+  };
+  return { isCurrent, resolveRevision, capture, recordReceipt };
+}
 
 export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchProps) {
-  const work=useMistWorkspace(),{ state, run, error, refresh, loading, saving, pending, workspace } = work, session = useMistSession(), { go, route } = useNav();
+  const work=useMistWorkspace(),{ state, error, refresh, loading, saving, pending, workspace } = work, session = useMistSession(), { go, route } = useNav();
   const routeScope=useRouteScope(),live=React.useRef({work,session});React.useLayoutEffect(()=>{live.current={work,session};},[work,session]);
+  const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
+  const revLock = useRevisionLock(scopeKey, validRevision(workspace?.revision), () => setDialog(null));
+  const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开供应商');
+    const receipt = snap.expectedRevision !== undefined
+      ? await live.current.work.run(command, { expectedRevision: snap.expectedRevision })
+      : await live.current.work.run(command);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
+  const runCheckedWithRevision = async (checked: typeof work, command: Parameters<typeof work.run>[0], liveRevision: number, snap: LockSnapshot) => {
+    const expectedRevision = revLock.resolveRevision(liveRevision);
+    const receipt = expectedRevision !== undefined
+      ? await checked.run(command, { expectedRevision })
+      : await checked.run(command);
+    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   const members = workspaceMembers(workspace, state, session.user);
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all'), [typeFilter, setTypeFilter] = React.useState('all'), [gradeFilter, setGradeFilter] = React.useState('all'), [countryFilter, setCountryFilter] = React.useState('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const clearFilters=()=>{setQuery('');setStatusFilter('all');setTypeFilter('all');setGradeFilter('all');setCountryFilter('all');setFlagFilter('all');};
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const full = useListDetailRoute();
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); } }, [route.id]);
   const day = marketBusinessDate(businessNow());
@@ -138,7 +226,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   const typeOptions = (current = '') => [...SUPPLIER_TYPES, ...(current && !(SUPPLIER_TYPES as readonly string[]).includes(current) ? [current] : [])].map(t => ({ value: t, label: t }));
   const productionWhen = (s?:MarketSupplier) => ({key:'type',values:typeOptions(s?.type).map(t=>t.value).filter(t=>t!=='服务商')});
   const profileSpec = (s?: MarketSupplier): ModuleEditorSpec => {
-    const source=s?supplierProfileSource(s):'',workspaceId=workspace?.id,actorId=session.user?.id;
+    const source=s?supplierProfileSource(s):'',workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
     return {
     title: s ? `编辑供应商 ${s.name}` : '新增供应商', submitLabel: '保存',
     initialValues: { ...(s ? { code: s.code, name: s.name, type: s.type, country: s.country, defaultCurrency: s.defaultCurrency || '', address: s.address, capabilities: s.capabilities, capacity: s.capacity, capacityUnit: s.capacityUnit, leadDays: s.leadDays, note: s.note, serviceAddress: s.address, serviceCapabilities: s.capabilities } : { name: '', type: '', country: '', defaultCurrency: '', address: '', capabilities: '', capacity: '', capacityUnit: '', leadDays: '', note: '', serviceAddress: '', serviceCapabilities: '' }), ...Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => ['handler:' + g, s?.handlers?.[g]?.id || ''])) },
@@ -157,89 +245,92 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       ...MIST_BUSINESS_GROUPS.map(g => ({ key: 'handler:' + g, label: `${MIST_BUSINESS_GROUP_LABEL[g]}经手人`, type: 'select' as const, options: [{ value: '', label: '未指定' }, ...memberSelectOptions(members, { group: g, current: s?.handlers?.[g] })] })),
     ],
     submit: async v => {
-      const checked=live.current.work,current=s?checked.state?.market.suppliers.find(row=>row.id===s.id):undefined,revision=checked.workspace?.revision;
-      if(!routeScope.isCurrent()||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开供应商');
-      if(!checked.state||checked.loading||typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0)throw new Error('供应商资料不可用，请重新读取后核对');
+      const checked=live.current.work,current=s?checked.state?.market.suppliers.find(row=>row.id===s.id):undefined,revision=validRevision(checked.workspace?.revision);
+      if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开供应商');
+      if(!checked.state||checked.loading||revision===undefined)throw new Error('供应商资料不可用，请重新读取后核对');
       if(s&&(!current||supplierProfileSource(current)!==source))throw new Error('供应商档案已更新，请重新打开后核对');
       // The revision and attachment list belong to the same snapshot whose editable fields were checked.
-      const service=isServiceSupplier({type:String(v.type??'')});const r=await checked.run({type:'market.supplier.save',payload:{id:s?.id,input:{...(s?{code:s.code}:{}),name:String(v.name??''),type:String(v.type??''),country:String(v.country??''),defaultCurrency:String(v.defaultCurrency??''),address:String((service?v.serviceAddress:v.address)??''),capabilities:String((service?v.serviceCapabilities:v.capabilities)??''),capacity:service?0:Number(v.capacity||0),capacityUnit:service?'':String(v.capacityUnit??''),leadDays:service?0:Number(v.leadDays||0),note:String(v.note??''),fileIds:current?.fileIds||[],handlerIds:Object.fromEntries(MIST_BUSINESS_GROUPS.map(g=>[g,String(v['handler:'+g]??'')]))}}},{expectedRevision:revision});
-      const id=String((r.result as{id?:string}).id||'');if(!s&&id&&routeScope.isCurrent()&&live.current.work.workspace?.id===workspaceId&&live.current.session.user?.id===actorId){setPicked(id);go('suppliers',id);}
+      const service=isServiceSupplier({type:String(v.type??'')});const r=await runCheckedWithRevision(checked,{type:'market.supplier.save',payload:{id:s?.id,input:{...(s?{code:s.code}:{}),name:String(v.name??''),type:String(v.type??''),country:String(v.country??''),defaultCurrency:String(v.defaultCurrency??''),address:String((service?v.serviceAddress:v.address)??''),capabilities:String((service?v.serviceCapabilities:v.capabilities)??''),capacity:service?0:Number(v.capacity||0),capacityUnit:service?'':String(v.capacityUnit??''),leadDays:service?0:Number(v.leadDays||0),note:String(v.note??''),fileIds:current?.fileIds||[],handlerIds:Object.fromEntries(MIST_BUSINESS_GROUPS.map(g=>[g,String(v['handler:'+g]??'')]))}}},revision,snap);
+      const id=String((r.result as{id?:string}).id||'');if(!s&&id&&routeScope.isCurrent()&&revLock.isCurrent(snap.scope,snap.epoch)&&live.current.work.workspace?.id===workspaceId&&live.current.session.user?.id===actorId){setPicked(id);go('suppliers',id);}
     },
   };};
   const certSpec = (s: MarketSupplier, c?: SupplierCertificate,remove=false): ModuleEditorSpec => {
-    const source=c?supplierCertificateSource(c):'',identity=supplierIdentitySource(s),workspaceId=workspace?.id,actorId=session.user?.id;
+    const source=c?supplierCertificateSource(c):'',identity=supplierIdentitySource(s),workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
     return {
       title:remove?`删除认证 ${c?.name}`:c?`更新认证 ${c.name}`:`登记 ${s.name} 的认证`,submitLabel:remove?'删除':'保存',submitVariant:remove?'danger':undefined,description:remove?'仅限登记错误；过期认证请保留。':undefined,
       initialValues:remove?{}:c?{name:c.name,number:c.number,issuer:c.issuer,validUntil:c.validUntil,files:(c.fileIds||[]).join(',')}:{name:'',number:'',issuer:'',validUntil:'',files:''},
       fields:remove?[]:[{key:'name',label:'认证名称',type:'choice',options:CERTIFICATES,required:true},{key:'number',label:'证书编号'},{key:'issuer',label:'发证机构'},{key:'validUntil',label:'有效期至',type:'date',required:true},{key:'files',label:'证书扫描件',type:'files'}],
       submit:async v=>{
-        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),cert=c?current?.certificates?.find(row=>row.id===c.id):undefined,revision=checked.workspace?.revision;
-        if(!routeScope.isCurrent()||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开认证');
-        if(!checked.state||checked.loading||typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0)throw new Error('认证资料不可用，请重新读取后核对');
+        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),cert=c?current?.certificates?.find(row=>row.id===c.id):undefined,revision=validRevision(checked.workspace?.revision);
+        if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开认证');
+        if(!checked.state||checked.loading||revision===undefined)throw new Error('认证资料不可用，请重新读取后核对');
         if(!current||supplierIdentitySource(current)!==identity||c&&(!cert||supplierCertificateSource(cert)!==source))throw new Error('认证资料已更新，请重新打开后核对');
-        return remove&&c?checked.run({type:'market.supplier.certificate.delete',payload:{supplierId:s.id,id:c.id}},{expectedRevision:revision}):checked.run({type:'market.supplier.certificate.save',payload:{supplierId:s.id,id:c?.id,name:String(v.name??''),number:String(v.number??''),issuer:String(v.issuer??''),validUntil:String(v.validUntil??''),fileIds:moduleFileIds(v.files)}},{expectedRevision:revision});
+        return remove&&c?runCheckedWithRevision(checked,{type:'market.supplier.certificate.delete',payload:{supplierId:s.id,id:c.id}},revision,snap):runCheckedWithRevision(checked,{type:'market.supplier.certificate.save',payload:{supplierId:s.id,id:c?.id,name:String(v.name??''),number:String(v.number??''),issuer:String(v.issuer??''),validUntil:String(v.validUntil??''),fileIds:moduleFileIds(v.files)}},revision,snap);
       },
     };
   };
   // 收款账户：财务登记；更换须写明核实方式（按合同或既有记录中的电话回拨、盖章变更函），原账户保留为已替换。
   const bankSpec = (s: MarketSupplier, currency = 'CNY'): ModuleEditorSpec => {
     const current = s.bankAccounts?.find(a => a.state === 'active' && a.currency === currency);
-    const sources=new Map((s.bankAccounts||[]).filter(a=>a.state==='active').map(a=>[a.currency,supplierBankSource(a)])),identity=supplierIdentitySource(s),workspaceId=workspace?.id,actorId=session.user?.id;
+    const sources=new Map((s.bankAccounts||[]).filter(a=>a.state==='active').map(a=>[a.currency,supplierBankSource(a)])),identity=supplierIdentitySource(s),workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
     return { title: current ? `变更 ${s.name} 的收款账户` : `登记 ${s.name} 的收款账户`, submitLabel: '保存',
       description: current ? '变更后，按原账户提交的付款申请需撤回重新审批。' : undefined,
       initialValues: { currency, accountName: current?.accountName || s.name, bankName: '', accountNo: '', swift: '', verification: '' },
       fields: [{ key: 'currency', label: '币种', type: 'select', required: true, options: CURRENCIES.map(c => ({ value: c.value, label: c.label })) }, { key: 'accountName', label: '账户名称', required: true }, { key: 'bankName', label: '开户行', required: true },
         { key: 'accountNo', label: '账号', required: true }, { key: 'swift', label: 'SWIFT（境外）' }, { key: 'verification', label: '核实记录', type: 'textarea', required: true, hint: '向谁、通过合同或既有记录中的电话核实，或盖章变更函' }],
       submit: async v => {
-        const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),selectedCurrency=String(v.currency??'CNY').trim().toUpperCase(),active=source?.bankAccounts?.find(a=>a.state==='active'&&a.currency===selectedCurrency),revision=checked.workspace?.revision;
-        if(!routeScope.isCurrent()||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
-        if(!checked.state||checked.loading||typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0)throw new Error('收款资料不可用，请重新读取后核对');
+        const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),selectedCurrency=String(v.currency??'CNY').trim().toUpperCase(),active=source?.bankAccounts?.find(a=>a.state==='active'&&a.currency===selectedCurrency),revision=validRevision(checked.workspace?.revision);
+        if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
+        if(!checked.state||checked.loading||revision===undefined)throw new Error('收款资料不可用，请重新读取后核对');
         if(!source||supplierIdentitySource(source)!==identity||supplierBankSource(active)!==(sources.get(selectedCurrency)||''))throw new Error('收款账户已更新，请重新打开后核对');
-        return checked.run({type:'market.supplier.bank.save',payload:{supplierId:s.id,currency:selectedCurrency,accountName:String(v.accountName??''),bankName:String(v.bankName??''),accountNo:String(v.accountNo??''),swift:String(v.swift??''),verification:String(v.verification??'')}},{expectedRevision:revision});
+        return runCheckedWithRevision(checked,{type:'market.supplier.bank.save',payload:{supplierId:s.id,currency:selectedCurrency,accountName:String(v.accountName??''),bankName:String(v.bankName??''),accountNo:String(v.accountNo??''),swift:String(v.swift??''),verification:String(v.verification??'')}},revision,snap);
       } };
   };
   const bankDisableSpec = (s: MarketSupplier, a: NonNullable<MarketSupplier['bankAccounts']>[number]): ModuleEditorSpec => {
-    const original=supplierBankSource(a),identity=supplierIdentitySource(s),workspaceId=workspace?.id,actorId=session.user?.id;
+    const original=supplierBankSource(a),identity=supplierIdentitySource(s),workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
     return {
     title: `停用收款账户 ${a.currency} · 尾号 ${a.accountNo.slice(-4)}`, submitLabel: '停用', submitVariant: 'danger',
     description: '按该账户提交的付款申请需撤回，按新账户重新审批。', initialValues: { reason: '' },
     fields: [{ key: 'reason', label: '停用原因', type: 'textarea', required: true }],
     submit: async v => {
-      const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),current=source?.bankAccounts?.find(row=>row.id===a.id),revision=checked.workspace?.revision;
-      if(!routeScope.isCurrent()||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
-      if(!checked.state||checked.loading||typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0)throw new Error('收款资料不可用，请重新读取后核对');
+      const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),current=source?.bankAccounts?.find(row=>row.id===a.id),revision=validRevision(checked.workspace?.revision);
+      if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
+      if(!checked.state||checked.loading||revision===undefined)throw new Error('收款资料不可用，请重新读取后核对');
       if(!source||supplierIdentitySource(source)!==identity||!current||current.state!=='active'||supplierBankSource(current)!==original)throw new Error('收款账户已更新，请重新打开后核对');
-      return checked.run({type:'market.supplier.bank.disable',payload:{supplierId:s.id,accountId:a.id,reason:String(v.reason??'')}},{expectedRevision:revision});
+      return runCheckedWithRevision(checked,{type:'market.supplier.bank.disable',payload:{supplierId:s.id,accountId:a.id,reason:String(v.reason??'')}},revision,snap);
     },
   };};
   const deleteCertSpec = (s: MarketSupplier, c: SupplierCertificate): ModuleEditorSpec => certSpec(s,c,true);
-  const rateSpec = (s: MarketSupplier): ModuleEditorSpec => ({
+  const rateSpec = (s: MarketSupplier): ModuleEditorSpec => {
+    const snap = revLock.capture();
+    return {
     title: `评级 ${s.name}`, submitLabel: '保存评级', description: '每次评级单独记录，历史评级保留。',
     initialValues: { grade: supplierGrade(s)?.grade || 'B', period: '', note: (() => { const p = perf.get(s.id); return p ? [p.completed.length ? `准交 ${rate(p.onTime, p.completed.length)}（${p.onTime}/${p.completed.length} 单）` : '', p.receipts ? `来料无退货 ${rate(p.clean, p.receipts)}（${p.clean}/${p.receipts} 批）` : ''].filter(Boolean).join('；') : ''; })() },
     fields: [{ key: 'grade', label: '评级', type: 'select', required: true, options: SUPPLIER_GRADES.map(g => ({ value: g, label: g })) }, { key: 'period', label: '评级周期', required: true, hint: '例如 2026 Q3' }, { key: 'note', label: '评级依据', type: 'textarea', required: true, hint: '准交、品质、响应等事实依据' }],
-    submit: v => run({ type: 'market.supplier.rate', payload: { supplierId: s.id, grade: String(v.grade) as typeof SUPPLIER_GRADES[number], period: String(v.period ?? ''), note: String(v.note ?? '') } }),
-  });
+    submit: v => runWithLock({ type: 'market.supplier.rate', payload: { supplierId: s.id, grade: String(v.grade) as typeof SUPPLIER_GRADES[number], period: String(v.period ?? ''), note: String(v.note ?? '') } }, snap),
+  }; };
   const statusSpec = (s: MarketSupplier, next: MarketSupplier['status']): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const open = perf.get(s.id)?.open || [];
     const handover = open.length ? `在手业务 ${open.length} 单（${open.map(p => p.code).join('、')}）不受影响，将继续执行；如需转给其他供应商，打开该采购单使用“转给其他供应商”（仅限已批准、尚未收货的合同；已有收货的按实收结算后，剩余数量另行询价建单）。` : '当前没有在手业务。';
     return next === 'active'
-      ? { title: `恢复与 ${s.name} 的合作`, submitLabel: '恢复合作', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true, hint: '例如整改复核通过' }], submit: v => run({ type: 'market.supplier.status', payload: { id: s.id, status: 'active', reason: String(v.reason ?? '') } }) }
+      ? { title: `恢复与 ${s.name} 的合作`, submitLabel: '恢复合作', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true, hint: '例如整改复核通过' }], submit: v => runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: 'active', reason: String(v.reason ?? '') } }, snap) }
       : { title: `${next === 'paused' ? '暂停' : '停用'}供应商 ${s.name}`, submitLabel: next === 'paused' ? '暂停合作' : '停用', submitVariant: next === 'blocked' ? 'danger' : undefined, description: `生效后不能再为该供应商新建采购单或建档引用。${handover}`,
           initialValues: { reason: '', effectiveDate: day }, fields: [{ key: 'reason', label: next === 'paused' ? '暂停原因' : '停用原因', type: 'textarea', required: true }, { key: 'effectiveDate', label: '生效日', type: 'date', required: true, hint: '不能早于今天' }],
-          submit: v => run({ type: 'market.supplier.status', payload: { id: s.id, status: next, reason: String(v.reason ?? ''), effectiveDate: String(v.effectiveDate ?? '') } }) };
+          submit: v => runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: next, reason: String(v.reason ?? ''), effectiveDate: String(v.effectiveDate ?? '') } }, snap) };
   };
   const contactSpec = (s: MarketSupplier, c?: MarketSupplier['contacts'][number],remove=false): ModuleEditorSpec => {
-    const source=c?supplierContactSource(c):'',identity=supplierIdentitySource(s),primary=supplierPrimarySource(s),workspaceId=workspace?.id,actorId=session.user?.id;
+    const source=c?supplierContactSource(c):'',identity=supplierIdentitySource(s),primary=supplierPrimarySource(s),workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
     return {
       title:remove?`删除联系人 ${c?.name}`:c?`编辑联系人 ${c.name}`:`添加 ${s.name} 的联系人`,submitLabel:remove?'删除':'保存',submitVariant:remove?'danger':undefined,initialValues:remove?{}:c?{...c}:{name:'',role:'',email:'',phone:'',primary:!s.contacts.length},
       fields:remove?[]:[{key:'name',label:'联系人姓名',required:true},{key:'role',label:'岗位'},{key:'email',label:'邮箱'},{key:'phone',label:'电话'},{key:'primary',label:'主联系人',type:'checkbox'}],
       submit:async v=>{
-        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),contact=c?current?.contacts.find(row=>row.id===c.id):undefined,revision=checked.workspace?.revision;
-        if(!routeScope.isCurrent()||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开联系人');
-        if(!checked.state||checked.loading||typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0)throw new Error('联系人资料不可用，请重新读取后核对');
+        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),contact=c?current?.contacts.find(row=>row.id===c.id):undefined,revision=validRevision(checked.workspace?.revision);
+        if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开联系人');
+        if(!checked.state||checked.loading||revision===undefined)throw new Error('联系人资料不可用，请重新读取后核对');
         if(!current||supplierIdentitySource(current)!==identity||c&&(!contact||supplierContactSource(contact)!==source))throw new Error('联系人资料已更新，请重新打开后核对');
         if(!remove&&v.primary&&supplierPrimarySource(current)!==primary)throw new Error('主联系人已更新，请重新打开后核对');
-        return remove&&c?checked.run({type:'market.contact.delete',payload:{kind:'supplier',parentId:s.id,id:c.id}},{expectedRevision:revision}):checked.run({type:'market.contact.save',payload:{kind:'supplier',parentId:s.id,id:c?.id,name:String(v.name??''),role:String(v.role??''),email:String(v.email??''),phone:String(v.phone??''),primary:!!v.primary}},{expectedRevision:revision});
+        return remove&&c?runCheckedWithRevision(checked,{type:'market.contact.delete',payload:{kind:'supplier',parentId:s.id,id:c.id}},revision,snap):runCheckedWithRevision(checked,{type:'market.contact.save',payload:{kind:'supplier',parentId:s.id,id:c?.id,name:String(v.name??''),role:String(v.role??''),email:String(v.email??''),phone:String(v.phone??''),primary:!!v.primary}},revision,snap);
       },
     };
   };

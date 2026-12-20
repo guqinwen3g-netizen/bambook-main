@@ -39,7 +39,9 @@ it('keeps newer attachments and non-profile records while binding the checked re
  const supplier=state.market.suppliers[0];await mount(supplier.id,'full');await click('编辑档案');await fillProfile('备注','我的补充');const current={...supplier,fileIds:['peer-file'],contacts:[...supplier.contacts,{id:'peer-contact',name:'同事',role:'',email:'',phone:'',primary:false}],ratings:[...(supplier.ratings||[]),{id:'peer-rating',grade:'B' as const,period:'本季',note:'履约记录',at:'2026-10-14T03:00:00Z',actor:'主管'}]};state={...state,market:{...state.market,suppliers:state.market.suppliers.map(s=>s.id===supplier.id?current:s)}};bridge.current={...bridge.current,state,workspace:{id:'workspace',revision:9}};await repaint(supplier.id);await click('保存');expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({type:'market.supplier.save',payload:expect.objectContaining({input:expect.objectContaining({note:'我的补充',fileIds:['peer-file']})})}),{expectedRevision:9});
 });
 it.each(['workspace','unread','revision'])('does not submit a supplier draft after source availability changes: %s',async kind=>{
- const supplier=state.market.suppliers[0];await mount(supplier.id,'full');await click('编辑档案');await fillProfile('备注','保留输入');bridge.current={...bridge.current,state:kind==='unread'?null:state,workspace:{id:kind==='workspace'?'another':'workspace',revision:kind==='revision'?undefined:8}};await repaint(supplier.id);await click('保存');expect(bridge.current.run).not.toHaveBeenCalled();expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+ const supplier=state.market.suppliers[0];await mount(supplier.id,'full');await click('编辑档案');await fillProfile('备注','保留输入');bridge.current={...bridge.current,state:kind==='unread'?null:state,workspace:{id:kind==='workspace'?'another':'workspace',revision:kind==='revision'?undefined:8}};await repaint(supplier.id);
+ if(kind==='workspace'){expect(document.querySelector('[role="dialog"]')).toBeNull();expect(bridge.current.run).not.toHaveBeenCalled();return;}
+ await click('保存');expect(bridge.current.run).not.toHaveBeenCalled();expect(document.querySelector('[role="dialog"]')).not.toBeNull();
 });
 
 async function editContact(supplier:typeof state.market.suppliers[number]){await mount(supplier.id,'full');const row=[...document.querySelectorAll('.mist-quote-line')].find(e=>e.textContent?.includes(supplier.contacts[0].name)&&[...e.querySelectorAll('button')].some(b=>b.textContent==='编辑'))!;await act(async()=>[...row.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='编辑')!.click());await fillProfile('岗位','我的岗位补充');}
@@ -958,5 +960,119 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
       act(() => setInterfaceLanguage('zh-CN'));
       localStorage.removeItem('bambook.device.locale');
     }
+  });
+});
+
+describe('W145 Pack A: SuppliersPage optimistic locking', () => {
+  it('captures open-time expectedRevision for rating/status, preserves on retry, enforces monotonic ack and consumedRevisionRef, and handles 0/missing', async () => {
+    const supplier = state.market.suppliers.find(s => s.status === 'active')!;
+    bridge.current.workspace = { id: 'ws-sup', revision: 4 };
+    await mount(supplier.id, 'full');
+
+    // Open rating dialog at rev 4, background advances to 7
+    await click('评级');
+    await fillProfile('评级周期', '2026 Q4');
+    await fillProfile('评级依据', '准交率高');
+    bridge.current.workspace = { id: 'ws-sup', revision: 7 };
+    await repaint(supplier.id);
+    bridge.current.run.mockRejectedValueOnce(new Error('冲突重试测试'));
+    await click('保存评级');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.supplier.rate', payload: expect.objectContaining({ supplierId: supplier.id, period: '2026 Q4' }) }),
+      { expectedRevision: 4 },
+    );
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // Retry still sends 4; receipt advances monotonically to 10
+    bridge.current.run.mockResolvedValueOnce({ revision: 10, result: { id: supplier.id } });
+    await click('保存评级');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.supplier.rate' }),
+      { expectedRevision: 4 },
+    );
+
+    // Lagging refresh to 6 must NOT regress below ack 10
+    bridge.current.workspace = { id: 'ws-sup', revision: 6 };
+    await repaint(supplier.id);
+    await click('暂停合作');
+    await fillProfile('暂停原因', '例行整改');
+    bridge.current.run.mockResolvedValueOnce({ result: { id: supplier.id } }); // missing revision -> consumes 10
+    const pauseDlg = document.querySelector('[role="dialog"]')!;
+    await act(async () => { [...pauseDlg.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '暂停合作')!.click(); });
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.supplier.status', payload: expect.objectContaining({ id: supplier.id, status: 'paused' }) }),
+      { expectedRevision: 10 },
+    );
+
+    // Lagging refresh <= 10 omits expectedRevision
+    bridge.current.workspace = { id: 'ws-sup', revision: 10 };
+    await repaint(supplier.id);
+    await click('评级');
+    await fillProfile('评级周期', '2027 Q1');
+    await fillProfile('评级依据', '复评');
+    await click('保存评级');
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // Strictly newer revision 11 clears consumed and sends 11
+    bridge.current.workspace = { id: 'ws-sup', revision: 11 };
+    await repaint(supplier.id);
+    await click('评级');
+    await fillProfile('评级周期', '2027 Q2');
+    await fillProfile('评级依据', '再评');
+    await click('保存评级');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.supplier.rate' }),
+      { expectedRevision: 11 },
+    );
+
+    // revision === 0 boundary
+    bridge.current.workspace = { id: 'ws-sup-zero', revision: 0 };
+    await repaint(supplier.id);
+    await click('评级');
+    await fillProfile('评级周期', '2027 Q3');
+    await fillProfile('评级依据', '零版本');
+    await click('保存评级');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.supplier.rate' }),
+      { expectedRevision: 0 },
+    );
+
+    // Missing revision -> single-arg call
+    bridge.current.workspace = { id: 'ws-sup-norev' };
+    await repaint(supplier.id);
+    await click('评级');
+    await fillProfile('评级周期', '2027 Q4');
+    await fillProfile('评级依据', '无版本兼容');
+    await click('保存评级');
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+  });
+
+  it('closes open supplier dialog on A->B->A scope switch and drops stale receipt', async () => {
+    const supplier = state.market.suppliers[0];
+    let resolveRate!: (v: unknown) => void;
+    bridge.current.workspace = { id: 'ws-A', revision: 2 };
+    await mount(supplier.id, 'full');
+    await click('评级');
+    await fillProfile('评级周期', '2026 Q4');
+    await fillProfile('评级依据', '并发测试');
+    bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolveRate = res; }));
+    await click('保存评级');
+
+    bridge.current.workspace = { id: 'ws-B', revision: 8 };
+    await repaint(supplier.id);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    bridge.current.workspace = { id: 'ws-A', revision: 2 };
+    await repaint(supplier.id);
+
+    await act(async () => { resolveRate({ revision: 77, result: { id: supplier.id } }); });
+
+    await click('评级');
+    await fillProfile('评级周期', '2027 Q1');
+    await fillProfile('评级依据', '验证未污染');
+    await click('保存评级');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.supplier.rate' }),
+      { expectedRevision: 2 },
+    );
   });
 });

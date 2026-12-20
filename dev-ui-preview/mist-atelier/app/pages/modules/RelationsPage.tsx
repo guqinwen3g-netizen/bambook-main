@@ -54,16 +54,104 @@ function contactContext(state: MistState | null, kind: 'relation' | 'supplier', 
   return { identity: stableJson({ id: parent.id, name: parent.name, status: parent.status, category: relation?.category, customerId: relation?.customerId || '', supplierId: relation?.supplierId || '' }), contacts: relation ? relationContacts(state, relation) : parent.contacts };
 }
 const primarySource = (contacts: MarketRelation['contacts']) => stableJson(contacts.filter(c => c.primary).map(c => c.id).sort());
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      onScopeChangeRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const isCurrent = (boundScope: string, capturedEpoch: number) =>
+    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const capture = (): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  });
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+    if (!isCurrent(boundScope, capturedEpoch)) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    let changed = false;
+    if (nextRev !== undefined) {
+      const prevAck = ackRevisionRef.current;
+      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+      if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+      if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+    }
+    if (changed) bump(n => n + 1);
+  };
+  return { isCurrent, resolveRevision, capture, recordReceipt };
+}
 export type RelationWorkbenchProps = { attachments: (r: MarketRelation, locked: boolean) => React.ReactNode; history: (id: string) => React.ReactNode };
 
 export function RelationWorkbench({ attachments, history }: RelationWorkbenchProps) {
-  const work = useMistWorkspace(), { state, run, error, refresh, loading, saving, pending, workspace } = work, session = useMistSession(), { go, route } = useNav();
+  const work = useMistWorkspace(), { state, error, refresh, loading, saving, pending, workspace } = work, session = useMistSession(), { go, route } = useNav();
   const routeScope = useRouteScope(), live = React.useRef({ work, session });
   React.useLayoutEffect(() => { live.current = { work, session }; }, [work, session]);
+  const [dialog, setDialog] = useRouteDraft<RelationEditorSpec | null>(null);
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
+  const revLock = useRevisionLock(scopeKey, validRevision(workspace?.revision), () => setDialog(null));
+  const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开档案');
+    const receipt = snap.expectedRevision !== undefined
+      ? await live.current.work.run(command, { expectedRevision: snap.expectedRevision })
+      : await live.current.work.run(command);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
+  const runCheckedWithRevision = async (checked: typeof work, command: Parameters<typeof work.run>[0], liveRevision: number, snap: LockSnapshot) => {
+    const expectedRevision = revLock.resolveRevision(liveRevision);
+    const receipt = expectedRevision !== undefined
+      ? await checked.run(command, { expectedRevision })
+      : await checked.run(command);
+    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   const members = workspaceMembers(workspace, state, session.user);
   const [identity, setIdentity] = React.useState<Identity>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [statusFilter, setStatusFilter] = React.useState<StatusFilter>('active'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  const [dialog, setDialog] = useRouteDraft<RelationEditorSpec | null>(null);
   const full = useListDetailRoute();
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); } }, [route.id]);
   const all = state?.market.relations || [];
@@ -101,7 +189,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     return can ? 'Agent' : (createCategories[0] || 'Agent');
   };
   const profileSpec = (r?: MarketRelation): ModuleEditorSpec => {
-    const source = r ? profileSource(r) : '', workspaceId = workspace?.id, actorId = session.user?.id;
+    const source = r ? profileSource(r) : '', workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
     if (r) {
       return {
         title: `编辑 ${r.name}`, submitLabel: '保存',
@@ -113,12 +201,12 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
           { key: 'aliases', label: '别名', hint: '用顿号分隔' }, { key: 'note', label: '偏好与备注', type: 'textarea' },
         ],
         submit: async v => {
-          const checked = live.current.work, current = checked.state?.market.relations.find(row => row.id === r.id), revision = checked.workspace?.revision;
-          if (!routeScope.isCurrent() || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开档案');
+          const checked = live.current.work, current = checked.state?.market.relations.find(row => row.id === r.id), revision = validRevision(checked.workspace?.revision);
+          if (!routeScope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch) || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开档案');
           if (!checked.state || checked.loading) throw new Error('关系档案不可用，请重新读取后核对');
           if (!current || profileSource(current) !== source) throw new Error('关系档案已更新，请重新打开后核对');
-          if (!Number.isSafeInteger(revision) || typeof revision !== 'number' || revision < 0) throw new Error('关系档案不可用，请重新读取后核对');
-          await checked.run({ type: 'market.relation.save', payload: { id: r.id, input: { name: String(v.name ?? ''), category: String(v.category) as MarketRelation['category'], customerId: r.customerId || '', supplierId: r.supplierId || '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: splitRelationAliases(String(v.aliases ?? '')), note: String(v.note ?? ''), fileIds: current.fileIds || [] } } }, { expectedRevision: revision });
+          if (revision === undefined) throw new Error('关系档案不可用，请重新读取后核对');
+          await runCheckedWithRevision(checked, { type: 'market.relation.save', payload: { id: r.id, input: { name: String(v.name ?? ''), category: String(v.category) as MarketRelation['category'], customerId: r.customerId || '', supplierId: r.supplierId || '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: splitRelationAliases(String(v.aliases ?? '')), note: String(v.note ?? ''), fileIds: current.fileIds || [] } } }, revision, snap);
         },
       };
     }
@@ -167,12 +255,12 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
         { key: 'note', label: '偏好与备注', type: 'textarea', when: { key: 'category', values: otherCategories } },
       ],
       submit: async v => {
-        const checked = live.current.work, revision = checked.workspace?.revision;
-        if (!routeScope.isCurrent() || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开档案');
+        const checked = live.current.work, revision = validRevision(checked.workspace?.revision);
+        if (!routeScope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch) || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开档案');
         if (!checked.state || checked.loading) throw new Error('关系档案不可用，请重新读取后核对');
-        if (!Number.isSafeInteger(revision) || typeof revision !== 'number' || revision < 0) throw new Error('关系档案不可用，请重新读取后核对');
+        if (revision === undefined) throw new Error('关系档案不可用，请重新读取后核对');
         const category = String(v.category) as MarketRelation['category'];
-        const stillHere = () => routeScope.isCurrent() && live.current.work.workspace?.id === workspaceId && live.current.session.user?.id === actorId;
+        const stillHere = () => routeScope.isCurrent() && revLock.isCurrent(snap.scope, snap.epoch) && live.current.work.workspace?.id === workspaceId && live.current.session.user?.id === actorId;
         const optionalNonNegative = (raw: unknown, label: string): number | undefined => {
           const s = String(raw ?? '').trim();
           if (!s) return undefined;
@@ -184,7 +272,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
           const creditLimit = canCredit ? optionalNonNegative(v.creditLimit, '信用额度') : undefined;
           // market.customer.create (server/src/shared/mistMarket.ts:141,453) currently requires numeric creditLimit where 0 means unset.
           const resolvedCreditLimit = creditLimit === undefined ? 0 : creditLimit;
-          const res = await checked.run({ type: 'market.customer.create', payload: { input: { name: String(v.name ?? ''), code: String(v.customerCode ?? ''), country: String(v.country ?? ''), city: String(v.city ?? ''), industry: String(v.industry ?? ''), ownerId: String(v.ownerId ?? ''), grade: String(v.grade ?? ''), currency: String(v.currency ?? defaultCurrency), terms: String(v.terms ?? ''), incoterm: String(v.incoterm ?? ''), categories: String(v.categories ?? ''), since: String(v.since ?? ''), creditLimit: resolvedCreditLimit } } }, { expectedRevision: revision });
+          const res = await runCheckedWithRevision(checked, { type: 'market.customer.create', payload: { input: { name: String(v.name ?? ''), code: String(v.customerCode ?? ''), country: String(v.country ?? ''), city: String(v.city ?? ''), industry: String(v.industry ?? ''), ownerId: String(v.ownerId ?? ''), grade: String(v.grade ?? ''), currency: String(v.currency ?? defaultCurrency), terms: String(v.terms ?? ''), incoterm: String(v.incoterm ?? ''), categories: String(v.categories ?? ''), since: String(v.since ?? ''), creditLimit: resolvedCreditLimit } } }, revision, snap);
           const relationId = String((res.result as { relationId?: string }).relationId || '');
           if (relationId && stillHere()) { setPicked(relationId); go('relations', relationId); }
           return;
@@ -194,66 +282,72 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
           const service = isServiceSupplier({ type: supplierType });
           const capacity = service ? undefined : optionalNonNegative(v.capacity, '月产能');
           const leadDays = service ? undefined : optionalNonNegative(v.leadDays, '通常交付周期（天）');
-          const res = await checked.run({ type: 'market.supplier.save', payload: { input: { name: String(v.name ?? ''), type: supplierType, country: String(v.country ?? ''), address: String((service ? v.serviceAddress : v.productionAddress) ?? ''), capabilities: String((service ? v.serviceCapabilities : v.capabilities) ?? ''), ...(capacity !== undefined ? { capacity } : {}), capacityUnit: service ? '' : String(v.capacityUnit ?? ''), ...(leadDays !== undefined ? { leadDays } : {}), note: String(v.supplierNote ?? ''), fileIds: [], handlerIds: Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => [g, String(v['handler:' + g] ?? '')])) } } }, { expectedRevision: revision });
+          const res = await runCheckedWithRevision(checked, { type: 'market.supplier.save', payload: { input: { name: String(v.name ?? ''), type: supplierType, country: String(v.country ?? ''), address: String((service ? v.serviceAddress : v.productionAddress) ?? ''), capabilities: String((service ? v.serviceCapabilities : v.capabilities) ?? ''), ...(capacity !== undefined ? { capacity } : {}), capacityUnit: service ? '' : String(v.capacityUnit ?? ''), ...(leadDays !== undefined ? { leadDays } : {}), note: String(v.supplierNote ?? ''), fileIds: [], handlerIds: Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => [g, String(v['handler:' + g] ?? '')])) } } }, revision, snap);
           const supplierId = String((res.result as { id?: string }).id || '');
           const relationId = supplierId ? live.current.work.state?.market.relations.find(x => x.supplierId === supplierId)?.id || '' : '';
           if (relationId && stillHere()) { setPicked(relationId); go('relations', relationId); }
           return;
         }
-        const res = await checked.run({ type: 'market.relation.save', payload: { input: { name: String(v.name ?? ''), category, customerId: '', supplierId: '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: splitRelationAliases(String(v.aliases ?? '')), note: String(v.note ?? ''), fileIds: [] } } }, { expectedRevision: revision });
+        const res = await runCheckedWithRevision(checked, { type: 'market.relation.save', payload: { input: { name: String(v.name ?? ''), category, customerId: '', supplierId: '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: splitRelationAliases(String(v.aliases ?? '')), note: String(v.note ?? ''), fileIds: [] } } }, revision, snap);
         const id = String((res.result as { id?: string }).id || ''); if (id && stillHere()) { setPicked(id); go('relations', id); }
       },
     };
   };
   const holdSpec = (r: MarketRelation, frozen: boolean): RelationEditorSpec => {
+    const snap = revLock.capture();
     const effects = [r.customerId && '暂停新报价和订单，出运须逐票批准。', r.supplierId && '暂停新采购。'].filter(Boolean).join('');
     return frozen
-      ? { adminOnly:true, title: '冻结往来', submitLabel: '冻结', description: `${r.name}${effects?' · '+effects:''}`, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '冻结原因', type: 'textarea', required: true }], submit: v => run({ type: 'market.relation.hold', payload: { id: r.id, frozen: true, reason: String(v.reason ?? '') } }) }
-      : { adminOnly:true, title: '解冻往来', submitLabel: '解冻', description: r.name, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '解冻说明', type: 'textarea', required: true }], submit: v => run({ type: 'market.relation.hold', payload: { id: r.id, frozen: false, reason: String(v.reason ?? '') } }) };
+      ? { adminOnly:true, title: '冻结往来', submitLabel: '冻结', description: `${r.name}${effects?' · '+effects:''}`, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '冻结原因', type: 'textarea', required: true }], submit: v => runWithLock({ type: 'market.relation.hold', payload: { id: r.id, frozen: true, reason: String(v.reason ?? '') } }, snap) }
+      : { adminOnly:true, title: '解冻往来', submitLabel: '解冻', description: r.name, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '解冻说明', type: 'textarea', required: true }], submit: v => runWithLock({ type: 'market.relation.hold', payload: { id: r.id, frozen: false, reason: String(v.reason ?? '') } }, snap) };
   };
   const linkable = (state?.market.suppliers || []).filter(s => !all.some(r => r.supplierId === s.id && r.customerId));
-  const linkSpec = (r: MarketRelation): ModuleEditorSpec => ({
+  const linkSpec = (r: MarketRelation): ModuleEditorSpec => {
+    const snap = revLock.capture();
+    return {
     title: `为 ${r.name} 关联供应商身份`, submitLabel: '关联', description: '供应商的关系档案并入本客户（别名、附件保留）；联系人与业务仍分开维护。',
     initialValues: { supplierId: '' }, fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, options: linkable.map(s => ({ value: s.id, label: `${s.code} · ${s.name}` })) }],
-    submit: v => run({ type: 'market.relation.linkSupplier', payload: { id: r.id, supplierId: String(v.supplierId ?? '') } }),
-  });
+    submit: v => runWithLock({ type: 'market.relation.linkSupplier', payload: { id: r.id, supplierId: String(v.supplierId ?? '') } }, snap),
+  }; };
   const linkableCustomers = (state?.customers || []).filter(c => !all.some(r => r.customerId === c.id && r.supplierId));
   const linkCustomerSpec = (r: MarketRelation): ModuleEditorSpec => {
-    const workspaceId = workspace?.id, actorId = session.user?.id;
+    const workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
     return {
     title: `为 ${r.name} 关联客户身份`, submitLabel: '关联', description: '该供应商的关系档案并入所选客户的关系档案，别名与附件保留。',
     initialValues: { customerId: '' }, fields: [{ key: 'customerId', label: '客户', type: 'select', required: true, options: linkableCustomers.map(c => ({ value: c.id, label: `${c.code} · ${c.name}` })) }],
     submit: async v => {
-      const res = await run({ type: 'market.relation.linkCustomer', payload: { id: r.id, customerId: String(v.customerId ?? '') } });
+      const res = await runWithLock({ type: 'market.relation.linkCustomer', payload: { id: r.id, customerId: String(v.customerId ?? '') } }, snap);
       const id = String((res.result as { id?: string }).id || '');
       // The supplier-only relation has been merged away; continue at the surviving organization.
-      if (id && routeScope.isCurrent() && live.current.work.workspace?.id === workspaceId && live.current.session.user?.id === actorId) { setPicked(id); go('relations', id, full.active ? { detail: 'full' } : undefined); }
+      if (id && routeScope.isCurrent() && revLock.isCurrent(snap.scope, snap.epoch) && live.current.work.workspace?.id === workspaceId && live.current.session.user?.id === actorId) { setPicked(id); go('relations', id, full.active ? { detail: 'full' } : undefined); }
     },
   }; };
-  const unlinkSpec = (r: MarketRelation): ModuleEditorSpec => ({
+  const unlinkSpec = (r: MarketRelation): ModuleEditorSpec => {
+    const snap = revLock.capture();
+    return {
     title: `撤销 ${r.name} 的供应商关联`, submitLabel: '撤销关联', submitVariant: 'danger', description: '供应商拆回独立的关系档案；客户与供应商的业务记录不变。',
     initialValues: { reason: '' }, fields: [{ key: 'reason', label: '撤销原因', type: 'textarea', required: true }],
-    submit: v => run({ type: 'market.relation.unlinkSupplier', payload: { id: r.id, reason: String(v.reason ?? '') } }),
-  });
+    submit: v => runWithLock({ type: 'market.relation.unlinkSupplier', payload: { id: r.id, reason: String(v.reason ?? '') } }, snap),
+  }; };
   const contactSpec = (kind: 'relation' | 'supplier', parentId: string, owner: string, c?: MarketRelation['contacts'][number]): ModuleEditorSpec => {
-    const original = contactContext(state, kind, parentId), source = c ? contactSource(c) : '', originalPrimary = primarySource(original?.contacts || []), workspaceId = workspace?.id, actorId = session.user?.id;
+    const original = contactContext(state, kind, parentId), source = c ? contactSource(c) : '', originalPrimary = primarySource(original?.contacts || []), workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
     return {
     title: c ? `编辑联系人 ${c.name}` : `添加 ${owner} 联系人`, submitLabel: '保存', initialValues: c ? { ...c } : { name: '', role: '', email: '', phone: '', primary: false },
     // mar31：编辑时可勾选删除该联系人（后端 market.contact.delete）。
     fields: [{ key: 'name', label: '联系人姓名', required: true }, { key: 'role', label: '岗位' }, { key: 'email', label: '邮箱' }, { key: 'phone', label: '电话' }, { key: 'primary', label: '主联系人', type: 'checkbox' }, ...(c ? [{ key: 'remove', label: '删除该联系人', type: 'checkbox' as const }] : [])],
     submit: async v => {
-      const checked = live.current.work, context = contactContext(checked.state, kind, parentId), current = c ? context?.contacts.find(row => row.id === c.id) : undefined, revision = checked.workspace?.revision;
-      if (!routeScope.isCurrent() || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开联系人');
+      const checked = live.current.work, context = contactContext(checked.state, kind, parentId), current = c ? context?.contacts.find(row => row.id === c.id) : undefined, revision = validRevision(checked.workspace?.revision);
+      if (!routeScope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch) || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开联系人');
       if (!context || !original || context.identity !== original.identity || c && (!current || contactSource(current) !== source)) throw new Error('联系人资料已更新，请重新打开后核对');
       if (v.remove !== true && v.primary && primarySource(context.contacts) !== originalPrimary) throw new Error('主联系人已更新，请重新打开后核对');
-      if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) throw new Error('联系人资料不可用，请重新读取后核对');
+      if (revision === undefined) throw new Error('联系人资料不可用，请重新读取后核对');
       return c && v.remove === true
-        ? checked.run({ type: 'market.contact.delete', payload: { kind, parentId, id: c.id } }, { expectedRevision: revision })
-        : checked.run({ type: 'market.contact.save', payload: { kind, parentId, id: c?.id, name: String(v.name ?? ''), role: String(v.role ?? ''), email: String(v.email ?? ''), phone: String(v.phone ?? ''), primary: !!v.primary } }, { expectedRevision: revision });
+        ? runCheckedWithRevision(checked, { type: 'market.contact.delete', payload: { kind, parentId, id: c.id } }, revision, snap)
+        : runCheckedWithRevision(checked, { type: 'market.contact.save', payload: { kind, parentId, id: c?.id, name: String(v.name ?? ''), role: String(v.role ?? ''), email: String(v.email ?? ''), phone: String(v.phone ?? ''), primary: !!v.primary } }, revision, snap);
     },
   }; };
   const handoverSpec = (r: MarketRelation): RelationEditorSpec | null => {
     const c = state?.customers.find(x => x.id === r.customerId); if (!state || !c) return null;
+    const snap = revLock.capture();
     const scope = customerHandoverScope(state, c.id), lockedOrders = scope.orders.filter(o => scope.locked(o)), movable = scope.orders.filter(o => !scope.locked(o));
     return { adminOnly:true, title: '在手业务交接', submitLabel: '确认交接',
       description: lockedOrders.length?ui`${c.name} · 当前负责人 ${c.owner||'未指定'}；待审批订单暂不交接：${lockedOrders.map(o=>o.code).join('、')}`:ui`${c.name} · 当前负责人 ${c.owner||'未指定'}`,
@@ -264,7 +358,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
         ...scope.opportunities.map(o => ({ key: 'opp:' + o.id, label: `商机 ${o.title} · 负责人 ${o.owner || '未指定'}`, type: 'checkbox' as const })),
         { key: 'reason', label: '交接原因', type: 'textarea', required: true },
       ],
-      submit: v => run({ type: 'handover.customer', payload: { customerId: c.id, toUserId: String(v.toUserId ?? ''), reason: String(v.reason ?? ''), orderIds: movable.filter(o => v['order:' + o.id]).map(o => o.id), opportunityIds: scope.opportunities.filter(o => v['opp:' + o.id]).map(o => o.id) } }) };
+      submit: v => runWithLock({ type: 'handover.customer', payload: { customerId: c.id, toUserId: String(v.toUserId ?? ''), reason: String(v.reason ?? ''), orderIds: movable.filter(o => v['order:' + o.id]).map(o => o.id), opportunityIds: scope.opportunities.filter(o => v['opp:' + o.id]).map(o => o.id) } }, snap) };
   };
   const identityPills = (r: MarketRelation) => <>{r.customerId && <Pill tone="accent">{uiText("客户")}</Pill>}{r.supplierId && <Pill tone="ok">{uiText("供应商")}</Pill>}{!r.customerId && !r.supplierId && <Pill>{CATEGORY_LABEL[r.category]}</Pill>}</>;
   const columns: Column<MarketRelation>[] = [
@@ -281,7 +375,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   const detail = selected && state
     ? <RelationDetail r={selected} state={state} can={can} canAdmin={canAdmin} showDetailReadOnly={canCreateAny} customerMasked={isCustomerMasked(selected)} onHandover={() => { const spec = handoverSpec(selected); if (spec) setDialog(spec); }} locked={locked} business={business.get(selected.id)!} identityPills={identityPills(selected)} linkableCount={linkable.length}
         onEdit={() => setDialog(profileSpec(selected))} onHold={f => setDialog(holdSpec(selected, f))} onLink={() => setDialog(linkSpec(selected))} onLinkCustomer={() => setDialog(linkCustomerSpec(selected))} onUnlink={() => setDialog(unlinkSpec(selected))} linkableCustomerCount={linkableCustomers.length}
-        onContact={(kind, parentId, owner, c) => setDialog(contactSpec(kind, parentId, owner, c))} onScreen={() => setDialog({ title: `登记合规筛查 · ${selected.name}`, submitLabel: '登记', fields: [{ key: 'kind', label: '筛查类型', type: 'select', required: true, options: [{ value: 'sanctions', label: '制裁名单' }, { value: 'export_control', label: '出口管制' }, { value: 'annual', label: '年度合规检查' }, { value: 'other', label: '其他' }] }, { key: 'result', label: '结论', type: 'select', required: true, options: [{ value: 'clear', label: '未命中' }, { value: 'review', label: '待人工复核' }, { value: 'hit', label: '命中' }] }, { key: 'screenedOn', label: '筛查日期', type: 'date', required: true }, { key: 'nextReview', label: '下次复查日', type: 'date', required: true }, { key: 'basis', label: '依据（名单来源与查询结果）', type: 'textarea', required: true }, { key: 'files', label: '查询截图 / 报告', type: 'files' }], initialValues: { kind: 'sanctions', result: 'clear', screenedOn: '', nextReview: '', basis: '', files: '' }, submit: v => run({ type: 'market.relation.screening', payload: { id: selected.id, kind: String(v.kind) as 'sanctions', result: String(v.result) as 'clear', screenedOn: String(v.screenedOn || ''), nextReview: String(v.nextReview || ''), basis: String(v.basis || ''), fileIds: moduleFileIds(v.files) } }) })} onArchive={() => setDialog({ title: `${selected.status === 'active' ? '归档' : '恢复'} ${selected.name}`, submitLabel: selected.status === 'active' ? '归档' : '恢复', submitVariant: selected.status === 'active' ? 'danger' : 'primary', fields: [], initialValues: {}, submit: () => run({ type: 'market.relation.status', payload: { id: selected.id, status: selected.status === 'active' ? 'archived' : 'active' } }) })}
+        onContact={(kind, parentId, owner, c) => setDialog(contactSpec(kind, parentId, owner, c))} onScreen={() => { const snap = revLock.capture(); setDialog({ title: `登记合规筛查 · ${selected.name}`, submitLabel: '登记', fields: [{ key: 'kind', label: '筛查类型', type: 'select', required: true, options: [{ value: 'sanctions', label: '制裁名单' }, { value: 'export_control', label: '出口管制' }, { value: 'annual', label: '年度合规检查' }, { value: 'other', label: '其他' }] }, { key: 'result', label: '结论', type: 'select', required: true, options: [{ value: 'clear', label: '未命中' }, { value: 'review', label: '待人工复核' }, { value: 'hit', label: '命中' }] }, { key: 'screenedOn', label: '筛查日期', type: 'date', required: true }, { key: 'nextReview', label: '下次复查日', type: 'date', required: true }, { key: 'basis', label: '依据（名单来源与查询结果）', type: 'textarea', required: true }, { key: 'files', label: '查询截图 / 报告', type: 'files' }], initialValues: { kind: 'sanctions', result: 'clear', screenedOn: '', nextReview: '', basis: '', files: '' }, submit: v => runWithLock({ type: 'market.relation.screening', payload: { id: selected.id, kind: String(v.kind) as 'sanctions', result: String(v.result) as 'clear', screenedOn: String(v.screenedOn || ''), nextReview: String(v.nextReview || ''), basis: String(v.basis || ''), fileIds: moduleFileIds(v.files) } }, snap) }); }} onArchive={() => { const snap = revLock.capture(); setDialog({ title: `${selected.status === 'active' ? '归档' : '恢复'} ${selected.name}`, submitLabel: selected.status === 'active' ? '归档' : '恢复', submitVariant: selected.status === 'active' ? 'danger' : 'primary', fields: [], initialValues: {}, submit: () => runWithLock({ type: 'market.relation.status', payload: { id: selected.id, status: selected.status === 'active' ? 'archived' : 'active' } }, snap) }); }}
         onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !can)} history={history(selected.id)} />
     : <EmptyState icon={Building2} title={uiText("组织档案")} compact />;
   const summary = selected ? (() => {
