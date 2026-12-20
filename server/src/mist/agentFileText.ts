@@ -3,7 +3,6 @@
  * 只在调用方已通过 canReadFile 授权取得字节之后运行：纯文本、PDF 与 Word / Excel / PowerPoint（OOXML）取有界摘录，其余类型如实标明不支持，不猜测内容。
  * 摘录是外部来源的不可信资料，不得当作本人指令。
  */
-import { PDFParse } from 'pdf-parse';
 import { Worker } from 'node:worker_threads';
 import { Semaphore } from '../ai/runtime';
 import { extractOfficeText, LEGACY_OFFICE, officeKind } from './agentOfficeText';
@@ -12,6 +11,11 @@ export const FILE_TEXT_DEFAULT = 8_000;
 export const FILE_TEXT_MAX = 20_000;
 const SOURCE_BYTES_MAX = 20 * 1024 * 1024;
 const PDF_PAGES_MAX = 20;
+const PDF_WORKER_TIMEOUT_MS = 5_000;
+const PDF_WORKER_MAX_OLD_GEN_MB = 128;
+const PDF_WORKER_MAX_YOUNG_GEN_MB = 32;
+const PDF_WORKER_CONCURRENCY = 2;
+const pdfWorkerSemaphore = new Semaphore('pdf-parse', PDF_WORKER_CONCURRENCY);
 class PdfPageOutOfRange extends RangeError {}
 const TEXT_MIME = /^(text\/|application\/(json|xml|csv)\b)/i;
 const TEXT_EXT = /\.(txt|csv|json|xml|md|log)$/i;
@@ -197,25 +201,177 @@ async function runOfficeExtract(office: 'docx' | 'xlsx' | 'pptx', bytes: Uint8Ar
   return { kind: office, ...out, truncated: out.truncated || result.truncated, ...(result.sheets ? { sheets: result.sheets } : {}), ...(result.pages !== undefined ? { pages: result.pages } : {}) };
 }
 
+// Run untrusted PDF parsing (pdf-parse / pdf.js) in an isolated V8 worker with empty env,
+// bounded heap, concurrency semaphore, and hard timeout so malformed PDFs cannot stall/OOM the main loop.
+const PDF_PARSE_WORKER_SCRIPT = `
+'use strict';
+const { parentPort, workerData } = require('node:worker_threads');
+const clean = (s) => String(s || '').replace(/\\u0000/g, '').replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+(async () => {
+  const { pdfParsePath, bytes, limit, startPage, pagesMax } = workerData;
+  let parser;
+  try {
+    const { PDFParse } = require(pdfParsePath);
+    const data = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    parser = new PDFParse({ data });
+    const lastPage = startPage + pagesMax - 1;
+    const result = await parser.getText({ first: startPage, last: lastPage, pageJoiner: '' });
+    if (startPage > result.total) {
+      parentPort.postMessage({ status: 'page_out_of_range' });
+      return;
+    }
+    const windowEnd = Math.min(result.total, lastPage);
+    const text = clean(result.text ?? '');
+    const pageText = new Map((Array.isArray(result.pages) ? result.pages : []).map((page) => [page.num, page.text]));
+    const pagesWithoutText = [];
+    for (let p = startPage; p <= windowEnd; p++) {
+      if (!clean(pageText.get(p) ?? '')) pagesWithoutText.push(p);
+    }
+    parentPort.postMessage(JSON.parse(JSON.stringify({
+      status: 'ok',
+      total: result.total,
+      windowStart: startPage,
+      windowEnd,
+      text: text.slice(0, limit),
+      textTruncated: text.length > limit,
+      pagesWithoutText,
+    })));
+  } catch {
+    parentPort.postMessage({ status: 'unreadable' });
+  } finally {
+    try { await parser?.destroy(); } catch {}
+  }
+})();
+`;
+
+export function parsePdfInWorker(bytes: Uint8Array, limit: number, startPage = 1, timeoutMs = PDF_WORKER_TIMEOUT_MS): Promise<FileTextResult> {
+  return pdfWorkerSemaphore.run(() => new Promise((resolve, reject) => {
+    let settled = false;
+    let worker: Worker | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (outcome: { ok: true; value: FileTextResult } | { ok: false; error: Error }) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      const done = () => (outcome.ok ? resolve(outcome.value) : reject(outcome.error));
+      if (worker) {
+        worker.removeAllListeners();
+        worker.on('error', () => {});
+        void worker.terminate().catch(() => {}).finally(done);
+        return;
+      }
+      done();
+    };
+    const unreadable = (): FileTextResult => ({
+      kind: 'unreadable',
+      text: '',
+      truncated: false,
+      reason: 'PDF 无法解析（可能已加密或损坏）',
+    });
+    try {
+      const copied = Uint8Array.from(bytes);
+      const pdfParsePath = require.resolve('pdf-parse');
+      worker = new Worker(PDF_PARSE_WORKER_SCRIPT, {
+        eval: true,
+        execArgv: [],
+        env: {},
+        resourceLimits: {
+          maxOldGenerationSizeMb: PDF_WORKER_MAX_OLD_GEN_MB,
+          maxYoungGenerationSizeMb: PDF_WORKER_MAX_YOUNG_GEN_MB,
+        },
+        workerData: {
+          pdfParsePath,
+          bytes: copied,
+          limit,
+          startPage,
+          pagesMax: PDF_PAGES_MAX,
+        },
+        transferList: [copied.buffer],
+      });
+      timer = setTimeout(() => {
+        finish({
+          ok: true,
+          value: {
+            kind: 'unreadable',
+            text: '',
+            truncated: false,
+            reason: 'PDF 解析超时，请拆分或压缩后重试',
+          },
+        });
+      }, timeoutMs);
+      worker.once('message', (msg: unknown) => {
+        if (!msg || typeof msg !== 'object') {
+          finish({ ok: true, value: unreadable() });
+          return;
+        }
+        const record = msg as Record<string, unknown>;
+        if (record.status === 'page_out_of_range') {
+          finish({ ok: false, error: new PdfPageOutOfRange('附件续读页码超出原件') });
+          return;
+        }
+        if (
+          record.status !== 'ok'
+          || typeof record.total !== 'number'
+          || !Number.isInteger(record.total)
+          || record.total < 0
+          || typeof record.windowStart !== 'number'
+          || typeof record.windowEnd !== 'number'
+          || typeof record.text !== 'string'
+          || typeof record.textTruncated !== 'boolean'
+          || !Array.isArray(record.pagesWithoutText)
+          || !record.pagesWithoutText.every((p) => typeof p === 'number' && Number.isInteger(p))
+        ) {
+          finish({ ok: true, value: unreadable() });
+          return;
+        }
+        const window = { start: record.windowStart, end: record.windowEnd };
+        const morePages = window.end < record.total;
+        const pagesWithoutText = record.pagesWithoutText as number[];
+        const text = record.text.slice(0, limit);
+        const textTruncated = record.textTruncated || record.text.length > limit;
+        if (!text) {
+          finish({
+            ok: true,
+            value: {
+              kind: 'pdf',
+              text: '',
+              truncated: morePages,
+              pages: record.total,
+              window,
+              pagesWithoutText,
+              reason: morePages ? `第 ${window.start}–${window.end} 页未提取到文字，后续页尚未读取` : '未提取到文字，可能是扫描件或图片',
+            },
+          });
+          return;
+        }
+        finish({
+          ok: true,
+          value: {
+            kind: 'pdf',
+            text,
+            truncated: textTruncated || morePages,
+            pages: record.total,
+            window,
+            ...(pagesWithoutText.length
+              ? { pagesWithoutText, reason: `第 ${pagesWithoutText.join('、')} 页没有可提取文字，请核对原页是否为空白或扫描件` }
+              : {}),
+          },
+        });
+      });
+      worker.once('error', () => finish({ ok: true, value: unreadable() }));
+      worker.once('exit', () => finish({ ok: true, value: unreadable() }));
+    } catch {
+      finish({ ok: true, value: unreadable() });
+    }
+  }));
+}
+
 export async function extractFileText(file: { name: string; mimeType: string }, bytes: Uint8Array, limit: number, startPage=1): Promise<FileTextResult> {
   if (bytes.length > SOURCE_BYTES_MAX) return { kind: 'unsupported', text: '', truncated: false, reason: '文件超过 20MB，不提取正文' };
   const isPdf = /^application\/pdf\b/i.test(file.mimeType) || /\.pdf$/i.test(file.name);
   if (isPdf) {
     if (Buffer.from(bytes.subarray(0, 5)).toString('latin1') !== '%PDF-') return { kind: 'unreadable', text: '', truncated: false, reason: '文件不是有效的 PDF' };
-    let parser: PDFParse | undefined;
-    try {
-      parser = new PDFParse({ data: new Uint8Array(bytes) });
-      const result = await parser.getText({ first: startPage, last: startPage+PDF_PAGES_MAX-1, pageJoiner: '' });
-      if(startPage>result.total)throw new PdfPageOutOfRange('附件续读页码超出原件');
-      const window={start:startPage,end:Math.min(result.total,startPage+PDF_PAGES_MAX-1)},morePages=window.end<result.total;
-      const text = clean(result.text ?? '');
-      const pageText=new Map(result.pages.map(page=>[page.num,page.text]));
-      const pagesWithoutText=Array.from({length:window.end-window.start+1},(_,i)=>window.start+i).filter(page=>!clean(pageText.get(page)??''));
-      if (!text) return { kind: 'pdf', text: '', truncated: morePages, pages: result.total, window, pagesWithoutText, reason: morePages ? `第 ${window.start}–${window.end} 页未提取到文字，后续页尚未读取` : '未提取到文字，可能是扫描件或图片' };
-      const out = cut(text, limit);
-      return { kind: 'pdf', ...out, truncated: out.truncated || morePages, pages: result.total, window, ...(pagesWithoutText.length?{pagesWithoutText,reason:`第 ${pagesWithoutText.join('、')} 页没有可提取文字，请核对原页是否为空白或扫描件`}:{}) };
-    } catch(error) { if(error instanceof PdfPageOutOfRange)throw error;return { kind: 'unreadable', text: '', truncated: false, reason: 'PDF 无法解析（可能已加密或损坏）' }; }
-    finally { try { await parser?.destroy(); } catch { /* parser already released */ } }
+    return parsePdfInWorker(bytes, limit, startPage);
   }
   const office = officeKind(file);
   const isLegacyXls = /\.xls$/i.test(file.name) || /^application\/vnd\.ms-excel\b/i.test(file.mimeType);

@@ -1,5 +1,5 @@
 import {beforeEach,afterEach,it,expect} from 'vitest';
-import {mkdtemp,rm,symlink,writeFile} from 'node:fs/promises';
+import {mkdtemp,readdir,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -340,4 +340,45 @@ it('Wave 151 Pack A R2: protects byte-identical copies of product quoteTerms/mat
  const salesDenied=restrictedSensitiveFiles(state,sales,'owner',privacy);
  expect(salesDenied.has(offerCopy.id)).toBe(false);
  expect(salesDenied.has(costCopy.id)).toBe(false);
+});
+
+it('W158 P2-4: enqueueCutout uses bitmap MIME allowlist and remove validates directory realpath against symlink traversal',async()=>{
+ const queueDir=await mkdtemp(path.join(tmpdir(),'mist-cutout-q-'));
+ const outsideDir=await mkdtemp(path.join(tmpdir(),'mist-remove-outside-'));
+ const qFiles=new MistPrivateFiles(directory,queueDir);
+ try{
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64');
+  const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
+  const pngFile=await qFiles.write(workspaceId,{bytes:png,name:'ok.png',mimeType:'image/png'},now,{previews:false});
+  const svgFile=await qFiles.write(workspaceId,{bytes:svg,name:'bad.svg',mimeType:'image/svg+xml'},now,{previews:false});
+
+  await qFiles.readPreview(workspaceId,pngFile,'cutout-thumb');
+  await expect(qFiles.readPreview(workspaceId,svgFile,'cutout-thumb')).rejects.toMatchObject({status:415,code:'INVALID_IMAGE'});
+  const queued=await readdir(queueDir);
+  expect(queued).toEqual([`${workspaceId}.${pngFile.id}.json`]);
+
+  // GIF is not in the bitmap cutout allowlist either
+  const gif=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
+  const gifFile=await qFiles.write(workspaceId,{bytes:gif,name:'anim.gif',mimeType:'image/gif'},now,{previews:false});
+  await qFiles.readPreview(workspaceId,gifFile,'cutout-thumb');
+  expect(await readdir(queueDir)).toEqual([`${workspaceId}.${pngFile.id}.json`]);
+
+  // remove refuses symlinked workspace directory without deleting outside target
+  const escapedWs=randomUUID();
+  const escapedId=randomUUID();
+  const outsideTarget=path.join(outsideDir,escapedId);
+  await writeFile(outsideTarget,'precious-outside-data');
+  await symlink(outsideDir,path.join(directory,escapedWs));
+  const escapedMeta={id:escapedId,name:'x.txt',mimeType:'text/plain',size:21,storageKey:`${escapedWs}/${escapedId}`,createdAt:now};
+  await expect(qFiles.remove(escapedWs,escapedMeta)).rejects.toMatchObject({code:'INVALID_FILE_PATH',status:404});
+  expect(await readdir(outsideDir)).toEqual([escapedId]);
+
+  // remove on missing workspace directory is an idempotent no-op
+  const missingWs=randomUUID();
+  const missingId=randomUUID();
+  await expect(qFiles.remove(missingWs,{...escapedMeta,id:missingId,storageKey:`${missingWs}/${missingId}`})).resolves.toBeUndefined();
+ }finally{
+  await rm(queueDir,{recursive:true,force:true});
+  await rm(outsideDir,{recursive:true,force:true});
+ }
 });

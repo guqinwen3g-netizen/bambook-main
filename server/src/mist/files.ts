@@ -6,6 +6,7 @@ import { imagePreview, type ImagePreviewMode } from './imagePreview';
 import {automaticCutout,imageCutoutVersion} from './backgroundRemoval';
 export const MIST_FILE_MAX_BYTES = 50 * 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CUTOUT_MIME_ALLOWLIST = new Set(['image/png', 'image/jpeg', 'image/webp']);
 export type MistFileInput = { bytes: Buffer; name: string; mimeType: string; multipartFilename?: boolean };
 /** Public downloads keep a non-disclosing 404; archive workflows can retain their own integrity error contract. */
 export class MistFileIntegrityError extends MistApiError {
@@ -93,7 +94,7 @@ export class MistPrivateFiles {
     return preview;
   }
   private async enqueueCutout(workspaceId:string,file:MistStoredFile){
-    if(!this.cutoutQueue||!file.mimeType.startsWith('image/'))return;
+    if(!this.cutoutQueue||!CUTOUT_MIME_ALLOWLIST.has(file.mimeType.trim().toLowerCase()))return;
     await fs.mkdir(this.cutoutQueue,{recursive:true,mode:0o700});const target=path.join(this.cutoutQueue,`${workspaceId}.${file.id}.json`);
     try{const handle=await fs.open(target,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);try{await handle.writeFile(JSON.stringify({workspaceId,file})+'\n');}finally{await handle.close();}}
     catch(error:any){if(error?.code!=='EEXIST')throw error;}
@@ -168,9 +169,19 @@ export class MistPrivateFiles {
   }
   async remove(workspaceId: string, file: MistStoredFile) {
     if (file.storageKey !== `${workspaceId}/${file.id}`) fail('INVALID_FILE_PATH', '附件不属于本公司', 404);
-    const target = this.checked(workspaceId, file.id).file;
+    const target = this.checked(workspaceId, file.id);
+    let directoryExists = false;
+    try {
+      if (!(await this.checkDirectoryRealpath(workspaceId, target))) fail('INVALID_FILE_PATH', '附件目录无效', 404);
+      directoryExists = true;
+    } catch (error: any) {
+      if (error instanceof MistApiError) throw error;
+      if (error?.code !== 'ENOENT') throw error;
+    }
     this.digestCache.delete(`${workspaceId}/${file.id}`);
-    await Promise.all([target,...(['thumb','display','cutout-thumb','cutout-display'] as const).map(mode=>this.previewPath(target,mode))].map(filePath => fs.unlink(filePath).catch(error => { if (error.code !== 'ENOENT') throw error; })));
+    if (directoryExists) {
+      await Promise.all([target.file,...(['thumb','display','cutout-thumb','cutout-display'] as const).map(mode=>this.previewPath(target.file,mode))].map(filePath => fs.unlink(filePath).catch(error => { if (error.code !== 'ENOENT') throw error; })));
+    }
     if(this.cutoutQueue)await fs.unlink(path.join(this.cutoutQueue,`${workspaceId}.${file.id}.json`)).catch(error=>{if(error.code!=='ENOENT')throw error;});
   }
 }

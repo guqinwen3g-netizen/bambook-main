@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import { expect, it } from 'vitest';
 import { extractFileText } from './agentFileText';
+import { parseSharedStrings, sheetRows, stripTagBlocks } from './agentOfficeText';
 
 const zip = async (files: Record<string, string>) => { const z = new JSZip(); for (const [k, v] of Object.entries(files)) z.file(k, v); return new Uint8Array(await z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })); };
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
@@ -97,4 +98,51 @@ it('rejects a ZIP bomb even when uncompressedSize headers are forged to a tiny v
   expect((loaded.file('word/document.xml') as any)._data.uncompressedSize).toBe(16);
   const result = await extractFileText({ name: 'forged-bomb.docx', mimeType: '' }, forged, 500);
   expect(result).toMatchObject({ kind: 'unreadable', reason: expect.stringContaining('过大') });
+});
+
+it('rejects ZIP archives with excessive entry counts (W158 P1-3)', async () => {
+  const z = new JSZip();
+  z.file('word/document.xml', `<w:document ${W}><w:body><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:body></w:document>`);
+  for (let i = 0; i < 5_001; i++) z.file(`dummy/${i}.txt`, '');
+  const bytes = new Uint8Array(await z.generateAsync({ type: 'uint8array', compression: 'STORE' }));
+  const r = await extractFileText({ name: 'many.docx', mimeType: '' }, bytes, 500);
+  expect(r).toMatchObject({ kind: 'unreadable', text: '', reason: expect.stringContaining('过多') });
+});
+
+it('rejects oversized sharedStrings tables by entry count and per-entry length (W158 P1-3)', async () => {
+  const tooManySi = `<sst>${'<si><t>a</t></si>'.repeat(100_001)}</sst>`;
+  expect(() => parseSharedStrings(tooManySi)).toThrow();
+
+  const tooLongItem = `<sst><si><t>${'X'.repeat(100_001)}</t></si></sst>`;
+  expect(() => parseSharedStrings(tooLongItem)).toThrow();
+
+  const book = await zip({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="S" r:id="r1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/sharedStrings.xml': tooLongItem,
+    'xl/worksheets/sheet1.xml': '<worksheet><row><c r="A1" t="s"><v>0</v></c></row></worksheet>',
+  });
+  const r = await extractFileText({ name: 'huge-shared.xlsx', mimeType: '' }, book, 500);
+  expect(r).toMatchObject({ kind: 'unreadable', text: '', reason: expect.stringContaining('共享字符串') });
+});
+
+it('scans massive unclosed <c> and <rPh> tags in linear time without backtracking (W158 P1-3)', () => {
+  const unclosedCells = `<worksheet><sheetData><row r="1">${'<c r="A1">'.repeat(50_000)}</row></sheetData></worksheet>`;
+  const t0 = performance.now();
+  expect(sheetRows(unclosedCells, [], new Set(), false, 1000)).toEqual({ lines: [], truncated: false });
+  expect(performance.now() - t0).toBeLessThan(500);
+
+  const unclosedCellsWithTail = `<worksheet><sheetData><row r="1">${'<c r="A1">'.repeat(50_000)}<v>1</v></c></row></sheetData></worksheet>`;
+  const t1 = performance.now();
+  sheetRows(unclosedCellsWithTail, [], new Set(), false, 1000);
+  expect(performance.now() - t1).toBeLessThan(500);
+
+  const unclosedRph = `<si><t>前缀</t>${'<rPh>'.repeat(50_000)}<t>尾部</t></si>`;
+  const t2 = performance.now();
+  const stripped = stripTagBlocks(unclosedRph, 'rPh');
+  expect(stripped).toBe('<si><t>前缀</t>');
+  expect(performance.now() - t2).toBeLessThan(500);
+
+  const validRph = '<si><t>交</t><rPh><t>こう</t></rPh><t>期</t></si>';
+  expect(parseSharedStrings(`<sst>${validRph}</sst>`)).toEqual(['交期']);
 });
