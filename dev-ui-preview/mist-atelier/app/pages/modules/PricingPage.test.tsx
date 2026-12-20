@@ -380,3 +380,36 @@ it('W107: paginates pricing snapshots and order cost evidence independently at 2
  expect(host.textContent).toContain('1 / 2');
  expect(rowsOf(evTable())).toHaveLength(20);
 });
+
+it('W120: formats quote line unit with uiUnit in en-US and avoids trailing space on empty unit', async () => {
+ store.value.state.market = {
+  quotations: [
+   {
+    id: 'q-unit',
+    code: 'QT-UNIT-1',
+    customerId: 'customer',
+    currency: 'USD',
+    status: 'Draft',
+    lines: [
+     { id: 'l-pcs', style: 'ST-PCS', name: '样衣', qty: '100', unit: '个', price: '10', amount: '1000' },
+     { id: 'l-empty', style: 'ST-EMP', name: '无单位', qty: '50', unit: '', price: '8', amount: '400' },
+    ],
+   },
+  ],
+ };
+ try {
+  await act(async () => {
+   setInterfaceLanguage('en-US');
+   await ensureEnglishCatalogue();
+  });
+  route = { view: 'pricing' };
+  render();
+  const options = [...host.querySelectorAll('option')].map(o => o.textContent || '');
+  expect(options.some(text => text.includes('ST-PCS · 100 pcs · USD'))).toBe(true);
+  expect(options.some(text => text.includes('ST-EMP · 50 · USD'))).toBe(true);
+  expect(options.some(text => text.includes('50  · USD'))).toBe(false);
+ } finally {
+  act(() => { setInterfaceLanguage('zh-CN'); });
+  localStorage.removeItem('bambook.device.locale');
+ }
+});

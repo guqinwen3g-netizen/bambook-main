@@ -487,4 +487,82 @@ describe('DevListPage fabricOpen unsaved guard, memoized cover/counts and langua
     await act(async()=>{setFieldValue(detailDue,'2026-12-25');});
     expect(updateBtn.disabled).toBe(false);
   });
+
+  it('W120: paginates sourcing and draft tables at 20 rows, hides pagination bar at <=20 rows, and resets to page 1 on filter change',async()=>{
+    const makeFabrics=(count:number)=>Array.from({length:count},(_,i)=>({
+      id:`fab-${i+1}`,
+      code:`SR-${String(i+1).padStart(3,'0')}`,
+      name:`寻样面料-${String(i+1).padStart(2,'0')}`,
+      owner:'甲',
+      ownerId:'user-a',
+      due:'2026-12-20',
+      state:'寻样中',
+      tone:'neutral',
+      sub:'',
+      request:'克重 240g',
+      answer:'',
+      confirmed:false,
+      fileIds:[],
+      candidates:[],
+    }));
+    const makeDrafts=(count:number)=>Array.from({length:count},(_,i)=>({
+      id:`draft-${i+1}`,
+      updatedAt:'2026-12-10T08:00:00Z',
+      values:{
+        domain:'garment',
+        name:`开发草稿-${String(i+1).padStart(2,'0')}`,
+        style:`ST-${String(i+1).padStart(2,'0')}`,
+        customer:i<1?'客户甲':'客户乙',
+        category:'外套',
+      },
+    }));
+
+    // 1) Sourcing table: 21 rows -> 20 on page 1, 1 on page 2
+    bridge.current.state={...bridge.current.state,fabrics:makeFabrics(21)};
+    const SourcingWrap=({tick:_t}:{tick:number})=><Nav.Provider value={{route:{view:'development',section:'sourcing'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><DevListPage/></Nav.Provider>;
+    host=document.createElement('div');document.body.append(host);root=createRoot(host);
+    await act(async()=>root!.render(<SourcingWrap tick={0}/>));
+    const fabTable=()=>getByRole(host,'table',{name:'面料寻样'});
+    expect(fabTable().querySelectorAll('.mist-tr')).toHaveLength(20);
+    expect(fabTable().textContent).toContain('1 / 2');
+    await act(async()=>getByRole(fabTable(),'button',{name:'下一页'}).click());
+    expect(fabTable().querySelectorAll('.mist-tr')).toHaveLength(1);
+    expect(fabTable().textContent).toContain('2 / 2');
+    // Search resets to page 1
+    const fabSearch=host.querySelector<HTMLInputElement>('input[placeholder*="面料需求"]')!;
+    await act(async()=>{setFieldValue(fabSearch,'寻样面料');});
+    expect(fabTable().textContent).toContain('1 / 2');
+    expect(fabTable().querySelectorAll('.mist-tr')).toHaveLength(20);
+    await act(async()=>{setFieldValue(fabSearch,'');});
+    // Shrink to 20 -> hides pagination bar
+    bridge.current.state={...bridge.current.state,fabrics:makeFabrics(20)};
+    await act(async()=>root!.render(<SourcingWrap tick={1}/>));
+    expect(fabTable().querySelectorAll('.mist-tr')).toHaveLength(20);
+    expect(queryByRole(fabTable(),'button',{name:'下一页'})).toBeNull();
+    await act(async()=>root!.unmount());host.remove();
+
+    // 2) Draft table: 21 rows -> 20 on page 1, 1 on page 2
+    bridge.current.state={...bridge.current.state,drafts:makeDrafts(21)};
+    const DraftWrap=({tick:_t}:{tick:number})=><Nav.Provider value={{route:{view:'development',section:'garment'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><DevListPage/></Nav.Provider>;
+    host=document.createElement('div');document.body.append(host);root=createRoot(host);
+    await act(async()=>root!.render(<DraftWrap tick={0}/>));
+    await act(async()=>getByRole(host,'button',{name:/草稿\s*21/}).click());
+    const draftTable=()=>getByRole(host,'table',{name:'成衣开发草稿'});
+    expect(draftTable().querySelectorAll('.mist-tr')).toHaveLength(20);
+    expect(draftTable().textContent).toContain('1 / 2');
+    await act(async()=>getByRole(draftTable(),'button',{name:'下一页'}).click());
+    expect(draftTable().querySelectorAll('.mist-tr')).toHaveLength(1);
+    expect(draftTable().textContent).toContain('2 / 2');
+    // Search resets to page 1
+    const draftSearch=host.querySelector<HTMLInputElement>('input[placeholder*="草稿名称"]')!;
+    await act(async()=>{setFieldValue(draftSearch,'开发草稿');});
+    expect(draftTable().textContent).toContain('1 / 2');
+    expect(draftTable().querySelectorAll('.mist-tr')).toHaveLength(20);
+    await act(async()=>{setFieldValue(draftSearch,'');});
+    // Shrink to 20 -> hides pagination bar
+    bridge.current.state={...bridge.current.state,drafts:makeDrafts(20)};
+    await act(async()=>root!.render(<DraftWrap tick={1}/>));
+    expect(draftTable().querySelectorAll('.mist-tr')).toHaveLength(20);
+    expect(queryByRole(draftTable(),'button',{name:'下一页'})).toBeNull();
+  });
 });

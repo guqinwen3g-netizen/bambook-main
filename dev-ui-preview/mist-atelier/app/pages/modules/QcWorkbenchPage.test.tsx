@@ -1179,3 +1179,67 @@ it('W78-Fix-R2 SF3 + N2: shows quarantine/sample blocked hints and hides pending
   expect(supDetail.querySelector('[data-inline-review-bar]')).toBeNull();
   expect(supDetail.textContent).toContain('已登记返工，待复验报告');
 });
+
+it('W120: renders QC task units with uiUnit in en-US and avoids dangling spaces for empty units', async () => {
+  store.state!.orders.push({
+    id: 'o-unit',
+    code: 'ORD-UNIT',
+    customer: 'TestCo',
+    customerId: 'c1',
+    season: '26AW',
+  } as any);
+  store.state!.orderLines.push(
+    { id: 'l-pcs', orderId: 'o-unit', name: 'Jacket', qty: 100, unit: '个' } as any,
+    { id: 'l-empty', orderId: 'o-unit', name: 'Accessory', qty: 40, unit: '' } as any,
+  );
+  store.state!.productions.push(
+    { id: 'p-pcs', code: 'PRD-PCS', orderId: 'o-unit', lineId: 'l-pcs', factory: 'F1', qty: 100, state: 'producing', progress: 50 } as any,
+    { id: 'p-empty', code: 'PRD-EMP', orderId: 'o-unit', lineId: 'l-empty', factory: 'F1', qty: 40, state: 'producing', progress: 50 } as any,
+  );
+  store.state!.fulfillment.qcTasks.push(
+    task('qc-q-pcs', { kind: 'quarantine', domain: 'fabric', quarantine: { name: 'Zipper', quantity: 20, unit: '个', reason: 'defect' } as any }),
+    task('qc-i-pcs', {
+      kind: 'incoming',
+      domain: 'fabric',
+      incoming: { name: 'Button', quantity: 30, unit: '个', rejectedQuantity: 5, releasedAt: '2026-10-12T05:00:00Z' } as any,
+    }),
+    task('qc-i-empty', {
+      kind: 'incoming',
+      domain: 'fabric',
+      incoming: { name: 'Cord', quantity: 15, unit: '', rejectedQuantity: 3, releasedAt: '2026-10-12T05:00:00Z' } as any,
+    }),
+    task('qc-p-pcs', { kind: 'production', source: { kind: 'orderLine', orderId: 'o-unit', lineId: 'l-pcs', productionId: 'p-pcs' } as any }),
+    task('qc-p-empty', { kind: 'production', source: { kind: 'orderLine', orderId: 'o-unit', lineId: 'l-empty', productionId: 'p-empty' } as any }),
+  );
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render('qc-q-pcs');
+    expect(host.querySelector('[data-qc-detail="qc-q-pcs"]')!.textContent).toContain('Zipper · 20 pcs');
+
+    render('qc-i-pcs');
+    const incPcs = host.querySelector('[data-qc-detail="qc-i-pcs"]')!.textContent!;
+    expect(incPcs).toContain('Button · 30 pcs');
+    expect(incPcs).toContain('Rejected 5 pcs');
+
+    render('qc-i-empty');
+    const incEmp = host.querySelector('[data-qc-detail="qc-i-empty"]')!.textContent!;
+    expect(incEmp).toContain('Cord · 15');
+    expect(incEmp).not.toContain('Cord · 15 ');
+    expect(incEmp).toContain('Rejected 3');
+    expect(incEmp).not.toContain('Rejected 3 ');
+
+    render('qc-p-pcs');
+    expect(host.querySelector('[data-qc-detail="qc-p-pcs"]')!.textContent).toContain('PRD-PCS · 100 pcs');
+
+    render('qc-p-empty');
+    const prodEmp = host.querySelector('[data-qc-detail="qc-p-empty"]')!.textContent!;
+    expect(prodEmp).toContain('PRD-EMP · 40');
+    expect(prodEmp).not.toContain('PRD-EMP · 40 ');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

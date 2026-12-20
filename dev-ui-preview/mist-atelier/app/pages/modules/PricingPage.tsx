@@ -1,5 +1,5 @@
 import { LoadingRows } from '../../PageLoading';
-import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** Existing Track B command, immutable calculation records, and evidence-only order costs. */
 import React from 'react';
@@ -39,8 +39,10 @@ const labels={purchaseCostCny:'采购成本 CNY（含 13% 增值税）',refundRa
 const blank=()=>({purchaseCostCny:'',refundRate:'',exchangeRate:'',profitMargin:'',commissionRate:'0',basis:'',orderId:'',deviationReason:'',source:'',currency:'USD',fabricCostSnapshotId:''});
 const PRICING_CURRENCIES=['USD','EUR','GBP','JPY','HKD','AUD','CAD'];
 const money=(n:number,currency='USD',digits=4)=>`${n.toLocaleString('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits})} ${currency}`;
-const quoteLineLabel=(q:MarketQuotation,line:MarketQuoteLine,index:number)=>
- `${q.code} · ${ui`第 ${index+1} 行`} · ${line.style||line.name} · ${line.qty} ${uiText(line.unit)}`;
+const quoteLineLabel=(q:MarketQuotation,line:MarketQuoteLine,index:number)=>{
+ const unit=uiUnit(line.unit);
+ return `${q.code} · ${ui`第 ${index+1} 行`} · ${line.style||line.name} · ${unit?`${line.qty} ${unit}`:line.qty}`;
+};
 /** 抓取时间是 UTC 时间戳，报价时间是北京时间；同屏显示前统一换算到北京时间，否则抓取看起来早于发布。 */
 export const beijingMinute=(instant:string)=>{
  const ms=Date.parse(instant);
