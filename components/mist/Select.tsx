@@ -7,7 +7,7 @@ import { useMistPortalTarget } from './shell';
 
 type SelectProps = React.SelectHTMLAttributes<HTMLSelectElement> & {
   icon?: LucideIcon;
-  options: Array<string | { value: string; label: string }>;
+  options: Array<string | { value: string; label: string; preserveLabel?: boolean }>;
   placeholder?: string;
 };
 
@@ -24,7 +24,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
   const [open, setOpen] = React.useState(false), [active, setActive] = React.useState(0);
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
   const search = React.useRef(''), searchTimer = React.useRef<number | undefined>(undefined);
-  const items = [...(placeholder ? [{ value: '', label: uiText(placeholder) }] : []), ...options.map(option => typeof option === 'string' ? { value: option, label: uiText(option) } : { value: option.value, label: uiText(option.label) })];
+  const items = [...(placeholder ? [{ value: '', label: uiText(placeholder) }] : []), ...options.map(option => typeof option === 'string' ? { value: option, label: uiText(option) } : { value: option.value, label: option.preserveLabel ? option.label : uiText(option.label) })];
   const [uncontrolledValue, setUncontrolledValue] = React.useState(() => String(rest.defaultValue ?? items[0]?.value ?? ''));
   const currentValue = rest.value !== undefined ? String(rest.value) : uncontrolledValue;
   const selectedItem = items.find(item => item.value === currentValue) ?? items[0];

@@ -759,3 +759,37 @@ it('W127: translates static CommandPalette items in en-US while keeping preserve
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W129: translates static Dropdown label and options in en-US while keeping preserveLabel business text verbatim', async () => {
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  try {
+    const host = render(
+      <MistRoot>
+        <Dropdown
+          label="供应商"
+          value="sup-1"
+          options={[
+            { value: 'all', label: '全部' },
+            { value: 'sup-1', label: '确认关闭', preserveLabel: true },
+            { value: 'sup-2', label: '财务报表', preserveLabel: true },
+          ]}
+          onChange={vi.fn()}
+        />
+      </MistRoot>,
+    );
+    const trigger = host.querySelector<HTMLButtonElement>('button.mist-chip')!;
+    expect(trigger.querySelector('b')?.textContent).toBe('确认关闭');
+    expect(trigger.textContent).not.toContain('供应商');
+    expect(trigger.getAttribute('data-ai-guide-value')).toBe('确认关闭');
+    expect(JSON.parse(trigger.getAttribute('data-ai-guide-options') || '[]')).toEqual(['All', '确认关闭', '财务报表']);
+    click(trigger);
+    const menuItems = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')).map(el => el.textContent);
+    expect(menuItems).toEqual(['All', '确认关闭', '财务报表']);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

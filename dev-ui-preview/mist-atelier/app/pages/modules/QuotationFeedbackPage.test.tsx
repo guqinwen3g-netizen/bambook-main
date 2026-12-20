@@ -31,6 +31,7 @@ vi.mock("./ModuleWorkbench", async (importOriginal) => ({
   downloadModuleCsv: bridge.csv,
 }));
 import { MARKET_PAGES } from "./MarketPages";
+import { ensureEnglishCatalogue, setInterfaceLanguage } from "../../../../../services/interfaceLanguage";
 let host: HTMLElement, root: Root, route: any, ctx: MistContext;
 const go = vi.fn();
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -369,4 +370,31 @@ it("retries a real read error rather than hiding it as empty data", async () => 
 });
 it('does not classify an unread feedback source as missing or corrected',()=>{
  bridge.w.state=null;bridge.w.error='读取失败';render();expect(host.textContent).toContain('报价资料未读取');expect(host.textContent).not.toContain('未找到指定报价或被更正反馈');expect(bridge.w.run).not.toHaveBeenCalled();
+});
+it('W129: translates counteroffer line input aria-labels cleanly in en-US via ui template key', async () => {
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  try {
+    render();
+    field("Feedback type", "counteroffer");
+    field("Feedback occurrence date", "2026-10-14");
+    field("Feedback Channel", "视频会议");
+    field("Feedback person and identity", "QA buyer");
+    field("Feedback Facts and Source", "Counteroffer fact");
+    await click("Next");
+    const lineCheckbox = [...host.querySelectorAll('input[type="checkbox"]')].find(
+      (el) => el.closest('label')?.textContent?.includes(q().lines[0].style),
+    ) as HTMLInputElement;
+    expect(lineCheckbox).toBeTruthy();
+    act(() => lineCheckbox.click());
+    expect(host.querySelector('input[aria-label="Item 1 Customer Proposed Unit Price"]')).not.toBeNull();
+    expect(host.querySelector('input[aria-label="Item 1 Customer Proposed Quantity"]')).not.toBeNull();
+    expect(host.querySelector('input[aria-label="Item 1 Change conditions"]')).not.toBeNull();
+    expect(host.querySelector('input[aria-label^="条目1"]')).toBeNull();
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

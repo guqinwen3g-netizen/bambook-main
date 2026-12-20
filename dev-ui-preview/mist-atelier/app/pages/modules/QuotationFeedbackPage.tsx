@@ -677,15 +677,13 @@ export function QuotationFeedbackPage() {
                                   }
                                 >
                                   <TextInput
-                                    aria-label={
-                                      uiText("条目" +
-                                      (q.lines.indexOf(line) + 1) +
+                                    aria-label={ui`条目${q.lines.indexOf(line) + 1}${uiText(
                                       [
                                         "客户提出单价",
                                         "客户提出数量",
                                         "变更条件",
-                                      ][i])
-                                    }
+                                      ][i],
+                                    )}`}
                                     value={r[field]}
                                     disabled={disabled}
                                     onChange={(e) =>
