@@ -438,7 +438,7 @@ export function PlatformReportsPage() {
         : '—';
   };
   const shownCurrencies = tab === 'cash' && !currencies.includes('CNY') ? ['CNY', ...currencies] : currencies;
-  const currencyFilter = <Field label={uiText("币种")}><span data-ai-guide="reports.filter-currency" data-ai-guide-label={uiText("币种")} style={{ display: 'inline-flex', width: '100%' }}><Select aria-label={uiText("币种")} value={currency} onChange={e => setCurrency(e.target.value)} options={[{ value: '', label: '全部币种（分别统计）' }, ...shownCurrencies.map(c => ({ value: c, label: c }))]} /></span></Field>;
+  const currencyFilter = <Field label={uiText("币种")}><span data-ai-guide="reports.filter-currency" data-ai-guide-label={uiText("币种")} style={{ display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0 }}><Select aria-label={uiText("币种")} value={currency} onChange={e => setCurrency(e.target.value)} options={[{ value: '', label: '全部币种（分别统计）' }, ...shownCurrencies.map(c => ({ value: c, label: c }))]} /></span></Field>;
 
   const compactHeader = (zhLabel: string, enShort: string): React.ReactNode => (
     locale === 'en-US' ? <span title={uiText(zhLabel)}>{enShort}</span> : zhLabel
@@ -566,7 +566,7 @@ export function PlatformReportsPage() {
       <p className="mist-note">{ui`按${uiText(SALES_BASIS_LABEL[salesBasis])}统计；“已收”仅计银行核销实收，贷项、扣费与核销调整单列“非现金冲减”。`}</p>
     </> : tab === 'margin' ? <>
       <Toolbar><Field label={uiText("订单创建起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("订单创建止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}
-        <Field label={uiText("折算口径")}><span data-ai-guide="reports.fx-basis" data-ai-guide-label={uiText("折算口径")} style={{ display: 'inline-flex', width: '100%' }}><Select aria-label={uiText("折算口径")} value={view} onChange={e => setView(e.target.value as MarginView)} options={[{ value: 'actual', label: '人民币 · 实际结汇' }, { value: 'period', label: '人民币 · 月末暂估' }, { value: 'quote', label: '人民币 · 报价预计' }, { value: 'none', label: '原币（不折算）' }]} /></span></Field>
+        <Field label={uiText("折算口径")}><span data-ai-guide="reports.fx-basis" data-ai-guide-label={uiText("折算口径")} style={{ display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0 }}><Select aria-label={uiText("折算口径")} value={view} onChange={e => setView(e.target.value as MarginView)} options={[{ value: 'actual', label: '人民币 · 实际结汇' }, { value: 'period', label: '人民币 · 月末暂估' }, { value: 'quote', label: '人民币 · 报价预计' }, { value: 'none', label: '原币（不折算）' }]} /></span></Field>
         {(view === 'period' || view === 'actual') && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("暂估月份")} value={fxMonth} onChange={e => setFxMonth(e.target.value)} /></Field>}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
       {view === 'none' ? <>

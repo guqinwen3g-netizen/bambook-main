@@ -1388,6 +1388,109 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     expect(onDrawerClose).toHaveBeenCalledTimes(1);
   });
 
+  it('W153: blocks Escape when unclassed fixed/absolute role="listbox" or role="menu" is visible', () => {
+    const onDrawerClose = vi.fn();
+    function FloatingRoleDemo() {
+      const [mode, setMode] = React.useState<'listbox' | 'menu' | 'none'>('listbox');
+      return (
+        <MistRoot>
+          {mode === 'listbox' && (
+            <div role="listbox" aria-label="自定义浮层" style={{ position: 'fixed', top: 20, left: 20 }}>
+              <button type="button" role="option" aria-selected="false">项 A</button>
+            </div>
+          )}
+          {mode === 'menu' && (
+            <div role="menu" aria-label="自定义菜单" style={{ position: 'absolute', top: 20, left: 20 }}>
+              <button type="button" role="menuitem">操作 A</button>
+            </div>
+          )}
+          <button type="button" data-testid="to-menu" onClick={() => setMode('menu')}>切菜单</button>
+          <button type="button" data-testid="to-none" onClick={() => setMode('none')}>关闭浮层</button>
+          <AssistantDrawer open onClose={onDrawerClose} messages={[]} onSend={() => {}} />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<FloatingRoleDemo />);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onDrawerClose).not.toHaveBeenCalled();
+
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="to-menu"]')!.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onDrawerClose).not.toHaveBeenCalled();
+
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="to-none"]')!.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onDrawerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('W153: ignores hidden unclassed absolute role="listbox" (aria-hidden, opacity: 0, display: none ancestor)', () => {
+    const onDrawerClose = vi.fn();
+    function HiddenRoleDemo() {
+      const [mode, setMode] = React.useState<'aria-hidden' | 'opacity-zero' | 'display-none'>('aria-hidden');
+      return (
+        <MistRoot>
+          {mode === 'aria-hidden' && (
+            <div aria-hidden="true">
+              <div role="listbox" aria-label="隐藏浮层" style={{ position: 'absolute', top: 10, left: 10 }}>
+                <button type="button" role="option" aria-selected="false">项 A</button>
+              </div>
+            </div>
+          )}
+          {mode === 'opacity-zero' && (
+            <div style={{ opacity: 0 }}>
+              <div role="listbox" aria-label="透明浮层" style={{ position: 'absolute', top: 10, left: 10 }}>
+                <button type="button" role="option" aria-selected="false">项 B</button>
+              </div>
+            </div>
+          )}
+          {mode === 'display-none' && (
+            <div style={{ display: 'none' }}>
+              <div role="listbox" aria-label="不可见浮层" style={{ position: 'absolute', top: 10, left: 10 }}>
+                <button type="button" role="option" aria-selected="false">项 C</button>
+              </div>
+            </div>
+          )}
+          <button type="button" data-testid="to-opacity" onClick={() => setMode('opacity-zero')}>透明</button>
+          <button type="button" data-testid="to-display" onClick={() => setMode('display-none')}>隐藏</button>
+          <AssistantDrawer open onClose={onDrawerClose} messages={[]} onSend={() => {}} />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<HiddenRoleDemo />);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onDrawerClose).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="to-opacity"]')!.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onDrawerClose).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-testid="to-display"]')!.click();
+    });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onDrawerClose).toHaveBeenCalledTimes(3);
+  });
+
   it('W76 P1-10: tracks .mist-form-dock height even when the dock mounts after AiFloatingTrigger', async () => {
     let setShowDock!: React.Dispatch<React.SetStateAction<boolean>>;
     function LateDockDemo() {

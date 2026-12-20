@@ -164,7 +164,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
     setEditing(false);
     setEditingSnap(null);
   });
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     setEditing(false);
     setEditingSnap(null);
   }, [product.id]);
@@ -307,7 +307,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     setViewingTerms(null);
   }, [product.id, scopeKey]);
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
-    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const receipt = snap.expectedRevision !== undefined
       ? await w.run(command, { expectedRevision: snap.expectedRevision })
       : await w.run(command);

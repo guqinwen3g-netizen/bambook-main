@@ -443,7 +443,7 @@ export function InventoryPage() {
     setDrawer(!!incomingStock);
   });
   const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
-    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const baseOptions = stripExpectedRevision(options);
     const sendOptions = snap.expectedRevision !== undefined
       ? { ...baseOptions, expectedRevision: snap.expectedRevision }
@@ -453,7 +453,7 @@ export function InventoryPage() {
     return receipt;
   };
   const runWithChecked = async (command: MistCommand, checkedRevision: unknown, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
-    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
     const baseOptions = stripExpectedRevision(options);
     const sendOptions = expectedRevision !== undefined
