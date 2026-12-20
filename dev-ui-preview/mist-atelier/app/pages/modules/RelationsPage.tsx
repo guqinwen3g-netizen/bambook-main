@@ -21,6 +21,7 @@ import { customerHandoverScope, customerHandovers } from '../../../../../server/
 import { relationBusiness } from '../../../../../server/src/shared/mistRelationBusiness';
 import { CAPACITY_UNITS, COUNTRIES, CURRENCIES, CUSTOMER_GRADES, CUSTOMER_PAYMENT_TERMS, INDUSTRIES, PRODUCT_CATEGORIES, withCurrent } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 
 type Identity = 'all' | 'customer' | 'supplier' | 'agent' | 'partner' | 'other';
 type FlagFilter = 'all' | 'hold' | 'dual' | 'noContact';
@@ -54,76 +55,6 @@ function contactContext(state: MistState | null, kind: 'relation' | 'supplier', 
   return { identity: stableJson({ id: parent.id, name: parent.name, status: parent.status, category: relation?.category, customerId: relation?.customerId || '', supplierId: relation?.supplierId || '' }), contacts: relation ? relationContacts(state, relation) : parent.contacts };
 }
 const primarySource = (contacts: MarketRelation['contacts']) => stableJson(contacts.filter(c => c.primary).map(c => c.id).sort());
-const validRevision = (revision: unknown): number | undefined =>
-  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
-type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
-function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
-  const [, bump] = React.useState(0);
-  const mountedRef = React.useRef(true);
-  const activeScopeRef = React.useRef(scopeKey);
-  const prevScopeRef = React.useRef(scopeKey);
-  const scopeEpochRef = React.useRef(0);
-  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  const ackRevisionRef = React.useRef<number | undefined>(undefined);
-  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
-  const onScopeChangeRef = React.useRef(onScopeChange);
-  React.useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-  React.useLayoutEffect(() => {
-    onScopeChangeRef.current = onScopeChange;
-  });
-  React.useLayoutEffect(() => {
-    if (prevScopeRef.current !== scopeKey) {
-      prevScopeRef.current = scopeKey;
-      activeScopeRef.current = scopeKey;
-      scopeEpochRef.current += 1;
-      ackRevisionRef.current = undefined;
-      consumedRevisionRef.current = undefined;
-      renderedRevisionRef.current = renderedRevision;
-      onScopeChangeRef.current?.();
-      return;
-    }
-    renderedRevisionRef.current = renderedRevision;
-    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
-      consumedRevisionRef.current = undefined;
-    }
-  }, [scopeKey, renderedRevision]);
-  const isCurrent = (boundScope: string, capturedEpoch: number) =>
-    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
-  const resolveRevision = (liveInput: number | undefined): number | undefined => {
-    const live = validRevision(liveInput);
-    const consumed = consumedRevisionRef.current;
-    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
-    const ack = ackRevisionRef.current;
-    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
-    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
-    return candidate;
-  };
-  const capture = (): LockSnapshot => ({
-    scope: activeScopeRef.current,
-    epoch: scopeEpochRef.current,
-    expectedRevision: resolveRevision(renderedRevisionRef.current),
-  });
-  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
-    if (!isCurrent(boundScope, capturedEpoch)) return;
-    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
-    let changed = false;
-    if (nextRev !== undefined) {
-      const prevAck = ackRevisionRef.current;
-      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
-      if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
-      if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
-    } else if (sentRevision !== undefined) {
-      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
-      if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
-      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
-    }
-    if (changed) bump(n => n + 1);
-  };
-  return { isCurrent, resolveRevision, capture, recordReceipt };
-}
 export type RelationWorkbenchProps = { attachments: (r: MarketRelation, locked: boolean) => React.ReactNode; history: (id: string) => React.ReactNode };
 
 export function RelationWorkbench({ attachments, history }: RelationWorkbenchProps) {
@@ -425,7 +356,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
 
 function ContactRows({ contacts, edit, emptyText = '未登记联系人。' }: { contacts: MarketRelation['contacts']; edit?: (c: MarketRelation['contacts'][number]) => void; emptyText?: string }) {
   return contacts.length ? <div className="mist-col" style={{ gap: 0 }}>{contacts.map(c => <div key={c.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}>
-    <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{c.name}{uiText(c.role ? ' · ' + c.role : '')}<small className="mist-cell-sub">{[c.phone, c.email].filter(Boolean).join(' · ') || '未填联系方式'}</small></span>{c.primary && <Pill>{uiText("主联系人")}</Pill>}{edit && <Button variant="quiet" onClick={() => edit(c)}>{uiText("编辑")}</Button>}
+    <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{c.name}{uiText(c.role ? ' · ' + c.role : '')}<small className="mist-cell-sub">{[c.phone, c.email].filter(Boolean).join(' · ') || uiText('未填联系方式')}</small></span>{c.primary && <Pill>{uiText("主联系人")}</Pill>}{edit && <Button variant="quiet" onClick={() => edit(c)}>{uiText("编辑")}</Button>}
   </div>)}</div> : <span className="mist-muted">{uiText(emptyText)}</span>;
 }
 

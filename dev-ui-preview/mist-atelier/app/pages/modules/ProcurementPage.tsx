@@ -44,85 +44,9 @@ import { InlineReviewBar, matchingPendingReviews } from '../InlineReviewBar';
 import { SettlementSubmitDialog } from '../FinanceSettlements';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { isDirectFabricLine, isDirectFabricPurchase, isDirectIqcTaskPassed, isSupersededIncomingTask } from '../orderLineTrack';
+import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 
 type ProcurementEditorSpec = ModuleEditorSpec & { approvalFor?: string };
-const validRevision = (revision: unknown): number | undefined =>
-  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
-type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
-function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
-  const [, bump] = React.useState(0);
-  const mountedRef = React.useRef(true);
-  const activeScopeRef = React.useRef(scopeKey);
-  const prevScopeRef = React.useRef(scopeKey);
-  const scopeEpochRef = React.useRef(0);
-  const renderedRevisionRef = React.useRef<number | undefined>(validRevision(renderedRevision));
-  const ackRevisionRef = React.useRef<number | undefined>(undefined);
-  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
-  const onScopeChangeRef = React.useRef(onScopeChange);
-  React.useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-  React.useLayoutEffect(() => {
-    onScopeChangeRef.current = onScopeChange;
-  });
-  React.useLayoutEffect(() => {
-    const cleanRev = validRevision(renderedRevision);
-    if (prevScopeRef.current !== scopeKey) {
-      prevScopeRef.current = scopeKey;
-      activeScopeRef.current = scopeKey;
-      scopeEpochRef.current += 1;
-      ackRevisionRef.current = undefined;
-      consumedRevisionRef.current = undefined;
-      renderedRevisionRef.current = cleanRev;
-      onScopeChangeRef.current?.();
-      return;
-    }
-    renderedRevisionRef.current = cleanRev;
-    if (consumedRevisionRef.current !== undefined && cleanRev !== undefined && cleanRev > consumedRevisionRef.current) {
-      consumedRevisionRef.current = undefined;
-    }
-  }, [scopeKey, renderedRevision]);
-  const isCurrent = React.useCallback(
-    (boundScope: string, capturedEpoch: number) =>
-      mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch,
-    [],
-  );
-  const resolveRevision = React.useCallback((liveInput: number | undefined): number | undefined => {
-    const live = validRevision(liveInput);
-    const consumed = consumedRevisionRef.current;
-    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
-    const ack = ackRevisionRef.current;
-    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
-    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
-    return candidate;
-  }, []);
-  const capture = React.useCallback((): LockSnapshot => ({
-    scope: activeScopeRef.current,
-    epoch: scopeEpochRef.current,
-    expectedRevision: resolveRevision(renderedRevisionRef.current),
-  }), [resolveRevision]);
-  const recordReceipt = React.useCallback(
-    (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
-      if (!isCurrent(boundScope, capturedEpoch)) return;
-      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
-      let changed = false;
-      if (nextRev !== undefined) {
-        const prevAck = ackRevisionRef.current;
-        const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
-        if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
-        if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
-      } else if (sentRevision !== undefined) {
-        const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
-        if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
-        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
-      }
-      if (changed) bump(n => n + 1);
-    },
-    [isCurrent],
-  );
-  return { capture, resolveRevision, recordReceipt, isCurrent };
-}
 const AMENDMENT_STATE = { pending: '待审批', approved: '已生效', rejected: '已退回', withdrawn: '已撤回' } as const;
 type Domain = FulfillmentPurchase['domain'];
 type Entry = 'purchase' | 'processing';

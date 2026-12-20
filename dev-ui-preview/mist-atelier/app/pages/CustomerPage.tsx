@@ -30,81 +30,12 @@ import { FailureNotice } from '../runtime/FailureNotice';
 import { useRouteScope } from './modules/useRouteDraft';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { quotationStage, quotationStageLabel } from './modules/QuotationsPage';
+import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './modules/useRevisionLock';
 const CUSTOMER_CHOICES: Partial<Record<string, TradeOption[]>> = { country: COUNTRIES, industry: INDUSTRIES, grade: CUSTOMER_GRADES, terms: CUSTOMER_PAYMENT_TERMS, categories: PRODUCT_CATEGORIES };
 const CUSTOMER_TABS = ['overview', 'quotes', 'orders', 'shipments', 'dev', 'followups', 'opportunities', 'mail', 'contacts', 'files'];
 const QUOTE_TONE: Record<ReturnType<typeof quotationStage>, Tone> = { draft: 'neutral', pending: 'warn', sent: 'accent', accepted: 'ok', closed: 'neutral', converted: 'ok' };
 const SHIPMENT_STATE_LABEL: Record<string, { label: string; tone: Tone }> = { preparing: { label: '备货中', tone: 'neutral' }, ready: { label: '已备妥', tone: 'accent' }, departed: { label: '已出运', tone: 'ok' } };
 const PAGE_SIZE = 20;
-const validRevision = (revision: unknown): number | undefined =>
-  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
-type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
-function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
-  const [, bump] = React.useState(0);
-  const mountedRef = React.useRef(true);
-  const activeScopeRef = React.useRef(scopeKey);
-  const prevScopeRef = React.useRef(scopeKey);
-  const scopeEpochRef = React.useRef(0);
-  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  const ackRevisionRef = React.useRef<number | undefined>(undefined);
-  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
-  const onScopeChangeRef = React.useRef(onScopeChange);
-  React.useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-  React.useLayoutEffect(() => {
-    onScopeChangeRef.current = onScopeChange;
-  });
-  React.useLayoutEffect(() => {
-    if (prevScopeRef.current !== scopeKey) {
-      prevScopeRef.current = scopeKey;
-      activeScopeRef.current = scopeKey;
-      scopeEpochRef.current += 1;
-      ackRevisionRef.current = undefined;
-      consumedRevisionRef.current = undefined;
-      renderedRevisionRef.current = renderedRevision;
-      onScopeChangeRef.current?.();
-      return;
-    }
-    renderedRevisionRef.current = renderedRevision;
-    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
-      consumedRevisionRef.current = undefined;
-    }
-  }, [scopeKey, renderedRevision]);
-  const isCurrent = (boundScope: string, capturedEpoch: number) =>
-    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
-  const resolveRevision = (liveInput: number | undefined): number | undefined => {
-    const live = validRevision(liveInput);
-    const consumed = consumedRevisionRef.current;
-    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
-    const ack = ackRevisionRef.current;
-    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
-    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
-    return candidate;
-  };
-  const capture = (): LockSnapshot => ({
-    scope: activeScopeRef.current,
-    epoch: scopeEpochRef.current,
-    expectedRevision: resolveRevision(renderedRevisionRef.current),
-  });
-  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
-    if (!isCurrent(boundScope, capturedEpoch)) return;
-    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
-    let changed = false;
-    if (nextRev !== undefined) {
-      const prevAck = ackRevisionRef.current;
-      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
-      if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
-      if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
-    } else if (sentRevision !== undefined) {
-      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
-      if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
-      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
-    }
-    if (changed) bump(n => n + 1);
-  };
-  return { isCurrent, capture, recordReceipt };
-}
 function useTablePagination(rowCount: number, pageFilterKey: string) {
   const [page, setPage] = React.useState(1);
   const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
