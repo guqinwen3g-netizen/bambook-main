@@ -295,7 +295,19 @@ function draftOf(root: MistState, input: EmailDraftInput, context: MistContext) 
   if (owner.removed) fail('该邮箱已移除', 'PRECONDITION');
   const from = text(input.from, '发件身份', true, 200); if (from !== owner.address && !owner.aliases.includes(from)) fail('发件身份不在该邮箱允许的别名中');
   const blocked = privateMailFileIds(root, context.actorId);
-  const draft = { accountId: owner.id, from, to: addressList(text(input.to, '收件人', false, 2000), '收件人'), cc: addressList(text(input.cc, '抄送', false, 2000), '抄送'), bcc: addressList(text(input.bcc, '密送', false, 2000), '密送'), subject: text(input.subject, '主题', false, 300), body: text(input.body, '正文', false, 20000), template: text(input.template, '模板', false, 40), links: (input.links || []).map(item => link(root, item)), fileIds: [...new Set((input.fileIds || []).map(String))], ...(input.replyToId ? { replyToId: message(root, String(input.replyToId), context).id } : {}) };
+  const draft = {
+    accountId: owner.id,
+    from,
+    to: addressList(text(input.to, '收件人', false, 2000), '收件人'),
+    cc: addressList(text(input.cc, '抄送', false, 2000), '抄送'),
+    bcc: addressList(text(input.bcc, '密送', false, 2000), '密送'),
+    subject: text(input.subject, '主题', false, 300),
+    body: text(input.body, '正文', false, 20000),
+    template: text(input.template, '模板', false, 40),
+    links: (input.links || []).map(item => link(root, item)),
+    fileIds: [...new Set((input.fileIds || []).map(String))],
+    ...(input.replyToId ? { replyToId: sameAccountMessage(root, String(input.replyToId), owner.id, context, '回复邮件不属于当前发件邮箱').id } : {}),
+  };
   for (const fileId of draft.fileIds) if (!root.files.some(file => file.id === fileId) || blocked.has(fileId)) fail('附件不在本公司', 'NOT_FOUND');
   return { owner, draft };
 }
@@ -303,21 +315,28 @@ const addressRows = (value: string): EmailAddress[] => value.split(/,\s*/).filte
 function addressRow(value: unknown): EmailAddress { const v = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>; return { name: clip(v.name, 200).trim(), address: clip(v.address, 254).trim() }; }
 function isoAt(value: unknown, fallback: string) { const t = typeof value === 'string' ? Date.parse(value) : NaN; return Number.isFinite(t) ? new Date(t).toISOString() : fallback; }
 /** 发送被服务器接收后，在已发送中生成真实记录，保留来源关联与回复线索。 */
+function sameAccountMessage(root: MistState, id: string, accountId: string, context: MistContext, conflictMessage: string) {
+  const row = message(root, id, context);
+  if (row.accountId !== accountId) fail(conflictMessage, 'CONFLICT');
+  return row;
+}
 function recordSent(root: MistState, row: EmailSend, context: MistContext) {
   if (row.sentMessageId) return row.sentMessageId;
-  const owner = root.email.accounts.find(item => item.id === row.accountId)!, parent = row.replyToId ? root.email.messages.find(item => item.id === row.replyToId) : undefined;
+  const owner = root.email.accounts.find(item => item.id === row.accountId)!;
+  const parent = row.replyToId ? root.email.messages.find(item => item.id === row.replyToId && item.accountId === row.accountId) : undefined;
+  const forwarded = row.forwardOfId ? root.email.messages.find(item => item.id === row.forwardOfId && item.accountId === row.accountId) : undefined;
   const id = context.id();
   const parentRefs = parent ? [...new Set([...(parent.references || []), ...(parent.inReplyTo ? [parent.inReplyTo] : []), ...(parent.messageId ? [parent.messageId] : [])])].slice(-20) : [];
   root.email.messages.unshift({
     id, accountId: row.accountId, folder: 'sent', threadId: parent?.threadId || id, from: { name: owner.displayName, address: row.from }, to: addressRows(row.to), cc: addressRows(row.cc), subject: row.subject, body: row.body, at: context.now,
     attachments: row.fileIds.map(fileId => root.files.find(file => file.id === fileId)).filter((file): file is NonNullable<typeof file> => !!file).map(file => ({ id: context.id(), name: file.name, size: file.size, contentType: file.mimeType, fileId: file.id })),
     read: true, starred: false, important: false, category: { label: '', source: 'none', detail: '未配置分类规则' }, extracted: [], links: row.links.map(item => ({ ...item })), followUpTaskIds: [], submissions: [], example: false,
-    messageId: row.messageId, sendId: row.id, source: owner.sourceGeneration || 1, ...(parent?.messageId ? { inReplyTo: parent.messageId } : {}), ...(parentRefs.length ? { references: parentRefs } : {}), ...(row.forwardOfId ? { forwardOfId: row.forwardOfId } : {}),
+    messageId: row.messageId, sendId: row.id, source: owner.sourceGeneration || 1, ...(parent?.messageId ? { inReplyTo: parent.messageId } : {}), ...(parentRefs.length ? { references: parentRefs } : {}), ...(forwarded ? { forwardOfId: forwarded.id } : {}),
   });
   row.sentMessageId = id;
   if (row.draftId) root.email.drafts = root.email.drafts.filter(item => item.id !== row.draftId);
   if (parent) log(root, context, parent.id, `已回复：${row.subject}`);
-  if (row.forwardOfId) log(root, context, row.forwardOfId, `已转发：${row.subject}`);
+  if (forwarded) log(root, context, forwarded.id, `已转发：${row.subject}`);
   log(root, context, id, row.status === 'sent' ? `发送成功（服务器已接收）：${row.subject}` : `部分收件人已被服务器接收：${row.subject}（其余未接收，见发送记录）`);
   return id;
 }
@@ -801,7 +820,7 @@ function beginSend(root: MistState, payload: Extract<EmailCommand, { type: 'emai
   if (payload?.mode !== 'new') fail('发送方式无效');
   const requestKey = text(payload.requestKey, '发送请求编号', true, 80); if (!/^[A-Za-z0-9_-]{8,80}$/.test(requestKey)) fail('发送请求编号无效');
   const { owner, draft } = draftOf(root, payload.input || ({} as EmailDraftInput), context);
-  const forwardOfId = payload.forwardOfId ? message(root, String(payload.forwardOfId), context).id : undefined;
+  const forwardOfId = payload.forwardOfId ? sameAccountMessage(root, String(payload.forwardOfId), owner.id, context, '转发邮件不属于当前发件邮箱').id : undefined;
   const fingerprint = emailSendFingerprint({ ...draft, accountId: owner.id, ...(forwardOfId ? { forwardOfId } : {}) }), now = Date.parse(context.now);
   // 同一发送意图重放：内容一致回到原记录（不再投递）；内容不一致明确拒绝，不能拿旧结果冒充新内容已发送。
   // 别名（aliasKeys）同样按 prior 处理：原记录变成 sent / failed / 被取代之后，用别名 key 重放也只回到原记录。

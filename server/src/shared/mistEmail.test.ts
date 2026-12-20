@@ -341,3 +341,148 @@ describe('email command payload guards (W111)', () => {
     }
   });
 });
+
+describe('cross-mailbox reply/forward isolation (W174)', () => {
+  function twoMailboxFixture() {
+    const f = fixture('empty');
+    const baseTransport = {
+      imapHost: 'mail.example.test',
+      imapPort: 993,
+      imapSecure: true,
+      smtpHost: 'mail.example.test',
+      smtpPort: 587,
+      smtpSecure: false,
+    };
+    const accA = f.run({
+      type: 'email.account.save',
+      payload: { input: { address: 'alpha@example.test', displayName: 'Alpha', kind: 'personal', memberIds: [], aliases: [], signature: '', transport: { ...baseTransport, username: 'alpha@example.test' } } },
+    }) as { id: string };
+    const accB = f.run({
+      type: 'email.account.save',
+      payload: { input: { address: 'beta@example.test', displayName: 'Beta', kind: 'personal', memberIds: [], aliases: [], signature: '', transport: { ...baseTransport, username: 'beta@example.test' } } },
+    }) as { id: string };
+    for (const id of [accA.id, accB.id]) {
+      f.run({ type: 'email.server.account', payload: { id, credentialSet: true, connection: 'connected', lastError: null } });
+    }
+    f.run({
+      type: 'email.server.sync',
+      payload: {
+        accountId: accA.id,
+        source: 1,
+        at: f.ctx.now,
+        folders: [{ remote: 'INBOX', folder: 'inbox', uidValidity: 1, lastUid: 1, lastSyncAt: f.ctx.now }],
+        files: [],
+        lastError: null,
+        messages: [{
+          remote: { folder: 'INBOX', uid: 1, uidValidity: 1 },
+          folder: 'inbox',
+          read: false,
+          messageId: '<msg-alpha@example.test>',
+          inReplyTo: '<root-alpha@example.test>',
+          references: ['<root-alpha@example.test>'],
+          from: { name: 'Buyer', address: 'buyer@example.invalid' },
+          to: [{ name: 'Alpha', address: 'alpha@example.test' }],
+          cc: [],
+          subject: 'Alpha Private Thread',
+          body: 'alpha body',
+          at: f.ctx.now,
+          attachments: [],
+        }],
+      },
+    });
+    const msgA = f.state.email.messages.find(m => m.accountId === accA.id)!;
+    return { f, accA: accA.id, accB: accB.id, msgA };
+  }
+
+  it('rejects cross-mailbox replyToId in draft save and send.begin, and cross-mailbox forwardOfId in send.begin', () => {
+    const { f, accA, accB, msgA } = twoMailboxFixture();
+    const baseInput = {
+      accountId: accB,
+      from: 'beta@example.test',
+      to: 'buyer@example.invalid',
+      cc: '',
+      bcc: '',
+      subject: 'Re: spoof',
+      body: 'hi',
+      template: '',
+      links: [],
+      fileIds: [],
+    };
+
+    try {
+      f.run({ type: 'email.draft.save', payload: { input: { ...baseInput, replyToId: msgA.id } } });
+      throw new Error('expected CONFLICT');
+    } catch (err) {
+      expect(err).toBeInstanceOf(MistCommandError);
+      expect((err as MistCommandError).code).toBe('CONFLICT');
+    }
+
+    try {
+      f.run({ type: 'email.server.send.begin', payload: { mode: 'new', requestKey: 'w174-cross-reply-1', input: { ...baseInput, replyToId: msgA.id }, messageId: '<msg-s1@example.test>' } });
+      throw new Error('expected CONFLICT');
+    } catch (err) {
+      expect(err).toBeInstanceOf(MistCommandError);
+      expect((err as MistCommandError).code).toBe('CONFLICT');
+    }
+
+    try {
+      f.run({ type: 'email.server.send.begin', payload: { mode: 'new', requestKey: 'w174-cross-fwd-1', input: baseInput, forwardOfId: msgA.id, messageId: '<msg-s2@example.test>' } });
+      throw new Error('expected CONFLICT');
+    } catch (err) {
+      expect(err).toBeInstanceOf(MistCommandError);
+      expect((err as MistCommandError).code).toBe('CONFLICT');
+    }
+
+    // Same-mailbox reply and forward still succeed
+    const sameInput = { ...baseInput, accountId: accA, from: 'alpha@example.test' };
+    const saved = f.run({ type: 'email.draft.save', payload: { input: { ...sameInput, replyToId: msgA.id } } }) as { id: string };
+    expect(f.state.email.drafts.find(d => d.id === saved.id)?.replyToId).toBe(msgA.id);
+    const begun = f.run({
+      type: 'email.server.send.begin',
+      payload: { mode: 'new', requestKey: 'w174-same-ok-1', input: { ...sameInput, replyToId: msgA.id }, forwardOfId: msgA.id, messageId: '<msg-s3@example.test>' },
+    }) as { id: string };
+    expect(f.state.email.sends.find(s => s.id === begun.id)).toMatchObject({ replyToId: msgA.id, forwardOfId: msgA.id });
+  });
+
+  it('guards recordSent against legacy cross-mailbox replyToId and forwardOfId without leaking thread/headers/events', () => {
+    const { f, accB, msgA } = twoMailboxFixture();
+    const eventsBefore = f.state.events.length;
+    f.state.email.sends.unshift({
+      id: 'legacy-send-1',
+      requestKey: 'legacy-rk-1',
+      accountId: accB,
+      replyToId: msgA.id,
+      forwardOfId: msgA.id,
+      from: 'beta@example.test',
+      to: 'buyer@example.invalid',
+      cc: '',
+      bcc: '',
+      subject: 'Legacy Send',
+      body: 'body',
+      links: [],
+      fileIds: [],
+      messageId: '<legacy-beta@example.test>',
+      status: 'sending',
+      recipients: [{ address: 'buyer@example.invalid', role: 'to', status: 'pending', reply: '', at: null }],
+      attempts: [],
+      response: '',
+      createdBy: '顾言',
+      createdById: 'sales',
+      createdAt: f.ctx.now,
+      updatedAt: f.ctx.now,
+    });
+    const res = f.run({
+      type: 'email.server.send.finish',
+      payload: { id: 'legacy-send-1', outcome: 'accepted', code: 'SMTP_ACCEPTED', message: 'ok', accepted: ['buyer@example.invalid'] },
+    }) as { sentMessageId: string };
+    const sent = f.state.email.messages.find(m => m.id === res.sentMessageId)!;
+    expect(sent.accountId).toBe(accB);
+    expect(sent.threadId).toBe(sent.id);
+    expect(sent.threadId).not.toBe(msgA.threadId);
+    expect(sent.inReplyTo).toBeUndefined();
+    expect(sent.references).toBeUndefined();
+    expect(sent.forwardOfId).toBeUndefined();
+    const newEvents = f.state.events.slice(0, f.state.events.length - eventsBefore);
+    expect(newEvents.some(e => e.entityId === msgA.id)).toBe(false);
+  });
+});

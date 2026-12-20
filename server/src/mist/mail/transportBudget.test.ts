@@ -425,4 +425,50 @@ describe('IMAP raw receive resource budget', () => {
     await expect(session.fetch([1])).rejects.toMatchObject({ code: 'ECONNRESET' });
     expect(session.destroyed).toBe(true);
   });
+  it('W174: removes untagged parser listener on both PREAUTH failure and encrypted ready', async () => {
+    const parsers: EventEmitter[] = [];
+    let emitMode: 'preauth' | 'ready' = 'preauth';
+    class FakeImap extends EventEmitter {
+      _sock: { encrypted: boolean; destroy: ReturnType<typeof vi.fn> } = { encrypted: false, destroy: vi.fn() };
+      _parser = new EventEmitter();
+      _enqueue = vi.fn();
+      serverSupports = vi.fn(() => false);
+      destroy = vi.fn();
+      connect() {
+        parsers.push(this._parser);
+        queueMicrotask(() => {
+          if (emitMode === 'preauth') {
+            this._parser.emit('untagged', { type: 'preauth' });
+          } else {
+            this._sock.encrypted = true;
+            this.emit('ready');
+          }
+        });
+      }
+    }
+    class FakeImapSimple extends EventEmitter {
+      constructor(public imap: any) { super(); }
+    }
+    vi.resetModules();
+    vi.doMock('imap', () => ({ default: FakeImap }));
+    vi.doMock('imap-simple', () => ({ default: { connect, ImapSimple: FakeImapSimple } }));
+    try {
+      const { imapSmtpTransport: freshTransport } = await import('./transport');
+      const starttlsConfig = { imapHost: 'mail.example.test', imapPort: 143, imapSecure: false } as EmailTransport;
+      emitMode = 'preauth';
+      await expect(freshTransport.imap(starttlsConfig, { username: 'u@example.test', password: 'pw' }, false)).rejects.toMatchObject({ code: 'MAIL_TLS_REQUIRED' });
+      expect(parsers).toHaveLength(1);
+      expect(parsers[0].listenerCount('untagged')).toBe(0);
+
+      emitMode = 'ready';
+      const session = await freshTransport.imap(starttlsConfig, { username: 'u@example.test', password: 'pw' }, false);
+      expect(parsers).toHaveLength(2);
+      expect(parsers[1].listenerCount('untagged')).toBe(0);
+      await session.close(true).catch(() => undefined);
+    } finally {
+      vi.doUnmock('imap');
+      vi.doUnmock('imap-simple');
+      vi.resetModules();
+    }
+  });
 });
