@@ -19,7 +19,7 @@ const MAX_TOKEN = 4096;
 
 /** Read authority follows actual read projections (bank accounts/team settings use write/admin-named
  * scopes). Read mode and route/tool guards still forbid ALL writes, including proposals/preview. */
-export const WORK_ASSISTANT_CEILING: readonly string[] = Object.freeze([...new Set([...MIST_READ_SECTIONS.flatMap(s => s.permissions), 'audit:read','settings:system:read','hr:write'])].sort());
+export const WORK_ASSISTANT_CEILING: readonly string[] = Object.freeze([...new Set([...MIST_READ_SECTIONS.flatMap(s => s.permissions), 'audit:read', 'settings:system:read', 'hr:write', 'sensitive:cost', 'sensitive:profit'])].sort());
 
 /**
  * 可办理委托（2026-10-30 用户定案）：上限 = 账号现有权限（不超出），供 MCP 接口读取、预演与执行普通命令；
