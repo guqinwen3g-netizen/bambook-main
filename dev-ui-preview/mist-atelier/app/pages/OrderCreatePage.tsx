@@ -52,7 +52,7 @@ function applyCustomerContractDefaults(
   };
 }
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** T9 订单创建：保留 Mist 分步表单与吸附操作栏。 */
 import React from 'react';
 import {useEditorStepFocus} from '../runtime/editorFocus';
@@ -83,6 +83,7 @@ type DraftSource = { kind: 'version' | 'product'; label: string; detail: string;
 const blankContract = () => createOrderGovernance({ id: () => '', now: '', actorName: '' }).contract;
 const newLine = (type: 'garment' | 'fabric'): LineDraft => ({ key: crypto.randomUUID(), name: '', style: '', img: type === 'garment' ? 'coat' : 'clay', qty: 1, unit: type === 'garment' ? '件' : '米', price: 0 });
 export function OrderCreatePage() {
+  useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
   const { go, route } = useNav(), toast = useToast(), workspace=useMistWorkspace();
   const { state, loading, error, run, saving, pending, recover, uploadFile, downloadFile }=workspace;
@@ -219,7 +220,7 @@ export function OrderCreatePage() {
         {step === 'items' && <FormSection title={uiText("产品条目")}>
           {lines.map((line, itemIndex) => <div key={line.key} className="mist-section"><div className="mist-row"><span className="mist-h2">{uiText("条目 ")}{uiText(itemIndex + 1)}</span><span className="mist-spacer" /><IconButton icon={Trash2} label={ui`删除条目 ${itemIndex + 1}`} disabled={lines.length === 1} onClick={() => editLines(items => items.filter(item => item.key !== line.key))} /></div><FormGrid>
             <Field label={uiText("品名")} required><TextInput value={line.name} onChange={event => setLine(line.key, { name: event.target.value })} /></Field><Field label={uiText("款号 / 品号")} required><TextInput value={line.style} onChange={event => setLine(line.key, { style: event.target.value })} /></Field>{contract.kind==='external'&&form.tradeScope!=='domestic'&&<Field label={uiText("英文品名")}><TextInput aria-label={uiText("英文品名")} maxLength={200} value={line.nameEn??''} onChange={event => setLine(line.key, { nameEn: event.target.value })} /></Field>}
-            <Field label={uiText("数量")} required hint={uiText(line.breakdown ? (form.type === 'fabric' ? '由面料规格与分色合计' : '由分色分码合计') : undefined)}><OrderNumberInput min={requiresIntegerGarmentQty(form.type, line.unit) ? '1' : '0.0001'} step={requiresIntegerGarmentQty(form.type, line.unit) ? '1' : '0.0001'} value={line.qty} disabled={!!line.breakdown} onValueChange={qty => setLine(line.key, { qty })} /></Field><Field label={uiText("单位")} required><OptionInput ariaLabel="单位" options={[...new Set([...(form.type === 'fabric' ? ['米', '码', '公斤', '卷', '匹'] : ['件', '套', '条', '双', '打']), ...(line.unit ? [line.unit] : [])])].map(v => ({ value: v, label: v }))} value={line.unit} onChange={unit => setLine(line.key, { unit })} /></Field>
+            <Field label={uiText("数量")} required hint={uiText(line.breakdown ? (form.type === 'fabric' ? '由面料规格与分色合计' : '由分色分码合计') : undefined)}><OrderNumberInput min={requiresIntegerGarmentQty(form.type, line.unit) ? '1' : '0.0001'} step={requiresIntegerGarmentQty(form.type, line.unit) ? '1' : '0.0001'} value={line.qty} disabled={!!line.breakdown} onValueChange={qty => setLine(line.key, { qty })} /></Field><Field label={uiText("单位")} required><OptionInput ariaLabel="单位" options={[...new Set([...(form.type === 'fabric' ? ['米', '码', '公斤', '卷', '匹'] : ['件', '套', '条', '双', '打']), ...(line.unit ? [line.unit] : [])])].map(v => ({ value: v, label: uiUnit(v) }))} value={line.unit} onChange={unit => setLine(line.key, { unit })} /></Field>
             <Field label={ui`单价 ${form.currency}`} required><OrderNumberInput min="0" step="0.01" value={line.price} onValueChange={price => setLine(line.key, { price })} /></Field>
             <Field label={uiText("条目交期")}><TextInput aria-label={uiText("条目交期")} type="date" value={line.due ?? ''} onChange={event => setLine(line.key, { due: event.target.value || undefined })} /></Field>
             <Field label={uiText("条目备注 / 客户行号")} full><TextInput aria-label={uiText("条目备注 / 客户行号")} maxLength={300} placeholder={uiText("选填，如客户行号或参考去向")} value={line.note ?? ''} onChange={event => setLine(line.key, { note: event.target.value })} /></Field>

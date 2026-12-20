@@ -55,7 +55,7 @@ import { stableJson } from "../../../../../server/src/shared/stableJson";
 import { downloadModuleCsv } from "./ModuleWorkbench";
 import { shortWhen } from "./pageKit";
 import { OptionInput } from '../OptionInput';
-import { CHARGE_UNITS, UNITS } from '../../runtime/tradeOptions';
+import { CHARGE_UNITS, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
 const kinds: Record<QuoteCostComponent["kind"], string> = {
   yarn: "纱线 / 原料",
@@ -864,7 +864,7 @@ export function QuotationCostingPage() {
                           {field === "unit" ? (
                             <OptionInput
                               ariaLabel={ui`成本${i + 1}单位`}
-                              options={(r.scope === "per_line" ? CHARGE_UNITS : UNITS).map(o => ({ value: o.value, label: uiUnit(o.label) }))}
+                              options={localizedUnitOptions(r.scope === "per_line" ? CHARGE_UNITS : UNITS)}
                               value={r[field]}
                               disabled={disabled}
                               onChange={(value) => patchRow(i, { [field]: value })}

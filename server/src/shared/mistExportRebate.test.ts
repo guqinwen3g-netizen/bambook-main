@@ -942,6 +942,36 @@ describe('Wave 97 Track D: rebate.claim.receive 防泄露客户归属总额 & re
     expect((overflowErr as MistCommandError).code).toBe('DATA_INVALID');
     expect(overflow.state.exportRebate!.claims[0].receipts[0].reversed).toBeUndefined();
     expect(overflow.state.exportRebate!.claims[0].state).toBe('received');
+
+    // 8) 即使无关联流水，剩余有效 receipts 或 basis 含脏数据时也必须在改写 entry.reversed / claim.settled 前拦截
+    const badSibling = mkBase(500);
+    badSibling.state.receipts = [];
+    badSibling.state.exportRebate!.claims[0].settled = { at: c.now, actor: c.actorName, reason: '结清标记' };
+    badSibling.state.exportRebate!.claims[0].receipts.push({
+      id: 'ent-bad', receiptId: 'r-missing', receiptCode: 'BR-BAD', amount: Number.NaN, date: '2026-10-16', at: c.now, actor: c.actorName,
+    });
+    const beforeSibling = structuredClone(badSibling.state.exportRebate!.claims[0]);
+    expect(() => applyExportRebateCommand(badSibling.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '脏兄弟拦截' } }, c)).toThrow(MistCommandError);
+    expect(badSibling.state.exportRebate!.claims[0].receipts[0].reversed).toBeUndefined();
+    expect(badSibling.state.exportRebate!.claims[0].settled).toEqual(beforeSibling.settled);
+    expect(badSibling.state.exportRebate!.claims[0].state).toBe('received');
+
+    const badBasis = mkBase(500);
+    badBasis.state.receipts = [];
+    badBasis.state.exportRebate!.claims[0].settled = { at: c.now, actor: c.actorName, reason: '结清标记' };
+    badBasis.state.exportRebate!.claims[0].expected = Number.NaN;
+    expect(() => applyExportRebateCommand(badBasis.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '脏基准拦截' } }, c)).toThrow(MistCommandError);
+    expect(badBasis.state.exportRebate!.claims[0].receipts[0].reversed).toBeUndefined();
+    expect(badBasis.state.exportRebate!.claims[0].settled).toBeDefined();
+    expect(badBasis.state.exportRebate!.claims[0].state).toBe('received');
+
+    // 9) [W125 SHOULD_FIX-2] 脏 withdrawn 申报冲回到账时保持 withdrawn 终态，绝不静默复活
+    const withdrawnDirty = mkBase(500);
+    withdrawnDirty.state.receipts = [];
+    withdrawnDirty.state.exportRebate!.claims[0].state = 'withdrawn';
+    applyExportRebateCommand(withdrawnDirty.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '终态保持' } }, c);
+    expect(withdrawnDirty.state.exportRebate!.claims[0].receipts[0].reversed).toBeDefined();
+    expect(withdrawnDirty.state.exportRebate!.claims[0].state).toBe('withdrawn');
   });
 
   it('uses BigInt safe summation in rebateClaimTotals and rebateReceiptUsedMinor', () => {

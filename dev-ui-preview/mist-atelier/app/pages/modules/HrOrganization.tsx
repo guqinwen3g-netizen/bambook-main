@@ -89,10 +89,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const dirty = Boolean(form && initialFormSnapshot !== null && currentFormSnapshot !== initialFormSnapshot);
   const unsaved = useUnsavedGuard({ dirty });
   const openForm = (next: Form) => {
-    submitSeq.current += 1;
-    submitLock.current = false;
-    runLock.current = false;
-    setBusy(false);
+    if (busy || submitLock.current || runLock.current) return;
     setFormError('');
     setRefreshNotice('');
     setForm(next);

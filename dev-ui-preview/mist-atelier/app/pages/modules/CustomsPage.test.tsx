@@ -1460,7 +1460,6 @@ it('W124: localizes legal and secondary unit dropdowns dynamically in classifica
       }
     }
     await act(async () => { setInterfaceLanguage('zh-CN'); });
-    render(undefined, 'hs');
     for (const label of ['法定第一单位', '法定第二单位']) {
       const sel = getByRole(dialog, 'combobox', { name: label }) as HTMLSelectElement;
       expect([...sel.options].find(o => o.value === '个')?.textContent, label).toBe('个');

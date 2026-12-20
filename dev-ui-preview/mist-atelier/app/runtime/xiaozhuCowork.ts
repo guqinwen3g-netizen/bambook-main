@@ -232,8 +232,22 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const controlRequests = React.useRef(new Map<string,AbortController>());
   const controlKeys = React.useRef(new Map<string,{ key:string; requestId:string }>());
   const [controls,setControls] = React.useState<Record<string,TaskControlState>>({});
-  const [sendFailure, setSendFailure] = React.useState<{conversationId?: string; message: string}>();
-  const sendError = !visibleConversationId || sendFailure?.conversationId === visibleConversationId ? sendFailure?.message ?? '' : '';
+  const [sendFailures, setSendFailures] = React.useState<ReadonlyMap<string, string>>(() => new Map());
+  const setFailureEntry = (old: ReadonlyMap<string, string>, key: string, message: string): ReadonlyMap<string, string> => {
+    const next = new Map(old);
+    if (next.has(key)) next.delete(key);
+    next.set(key, message);
+    return next;
+  };
+  const deleteFailureEntry = (old: ReadonlyMap<string, string>, key: string): ReadonlyMap<string, string> => {
+    if (!old.has(key)) return old;
+    const next = new Map(old);
+    next.delete(key);
+    return next;
+  };
+  const sendError = visibleConversationId
+    ? (sendFailures.get(visibleConversationId) ?? '')
+    : (sendFailures.get('__default__') ?? ([...sendFailures.values()].at(-1) ?? ''));
   const historyRead = React.useRef<AbortController | undefined>(undefined);
   const capabilityRead = React.useRef<AbortController | undefined>(undefined);
   const moreRead = React.useRef<AbortController | undefined>(undefined);
@@ -263,7 +277,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
             return existing ? old.map(item=>mergeTaskUpdate(item,task))
               : [...old,task].sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
           });
-          setSendFailure(old=>old&&(entry.sourceConversationId??entry.conversationId)===old.conversationId?undefined:old);
+          setSendFailures(old=>deleteFailureEntry(old,entry.sourceConversationId??entry.conversationId??'__default__'));
           setRecoveredSubmissions(old=>[...old,{...entry,fingerprint}]);
         })));
       if (!current() || automatic) return;
@@ -271,10 +285,10 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         const [fingerprint,entry]=missing[index];
         return pending.current.get(fingerprint)===entry;
       });
-      if(unresolved.length)setSendFailure({conversationId:conversation,message:unresolved.every(reply=>reply.status==='rejected'&&reply.reason?.status===404)
-        ?'暂未查到原提交回执':'提交结果暂时无法核对'});
+      if(unresolved.length)setSendFailures(old=>setFailureEntry(old,conversation??'__default__',unresolved.every(reply=>reply.status==='rejected'&&reply.reason?.status===404)
+        ?'暂未查到原提交回执':'提交结果暂时无法核对'));
     } catch {
-      if (current()&&!automatic)setSendFailure({conversationId:conversation,message:'提交结果暂时无法核对'});
+      if (current()&&!automatic)setSendFailures(old=>setFailureEntry(old,conversation??'__default__','提交结果暂时无法核对'));
     } finally {
       if(current()){receiptRead.current=undefined;setCheckingReceipt(false);}
     }
@@ -342,7 +356,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       if (current()) { setLoading(false); setCheckingAvailability(false); }
     }
   }, [base, enabled, scope, checkReceipts]);
-  React.useEffect(() => { restrictedReports.current = new Set(); setReportAccess(undefined); setTasks([]); setMore(undefined); setAvailable(false); setLoading(true);personalIdentity.current=undefined;lastAvailability.current=null; pending.current=readPendingSubmissions(scope); setRecoveredSubmissions([]); setCheckingReceipt(false); setControls({}); controlKeys.current.clear(); setSendingConversations(new Set()); setSendFailure(undefined); setStreamedResults({}); setStreamedStatuses({}); setSseState(null); void load(); return () => { version.current++; historyRead.current?.abort(); capabilityRead.current?.abort(); moreRead.current?.abort(); receiptRead.current?.abort(); receiptRead.current=undefined; for(const controller of sendRequests.current.values())controller.abort(); sendRequests.current.clear(); for(const controller of controlRequests.current.values())controller.abort(); controlRequests.current.clear(); }; }, [load,scope]);
+  React.useEffect(() => { restrictedReports.current = new Set(); setReportAccess(undefined); setTasks([]); setMore(undefined); setAvailable(false); setLoading(true);personalIdentity.current=undefined;lastAvailability.current=null; pending.current=readPendingSubmissions(scope); setRecoveredSubmissions([]); setCheckingReceipt(false); setControls({}); controlKeys.current.clear(); setSendingConversations(new Set()); setSendFailures(old => old.size ? new Map() : old); setStreamedResults({}); setStreamedStatuses({}); setSseState(null); void load(); return () => { version.current++; historyRead.current?.abort(); capabilityRead.current?.abort(); moreRead.current?.abort(); receiptRead.current?.abort(); receiptRead.current=undefined; for(const controller of sendRequests.current.values())controller.abort(); sendRequests.current.clear(); for(const controller of controlRequests.current.values())controller.abort(); controlRequests.current.clear(); }; }, [load,scope]);
   const openReportIds = React.useMemo(() => {
     if (!visibleConversationId) return '';
     const personal = cachedTasks.filter(task => !task.automationId);
@@ -804,13 +818,13 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   }, [waitingIds, nextWaitingWakeAt, progressId, base, available, scope]);
   const send = async (text: string, history: AgentTaskView[] = [], conversationId?: string, intentRefs:AgentTaskIntentRef[]=[], files:File[]=[], attachmentRefs:ReadonlyArray<TaskAttachmentRef>=[]): Promise<AgentTaskView | null> => {
     const message = text.trim();
-    const slotKey = visibleConversationId ?? conversationId ?? '__default__';
+    const slotKey = visibleConversationId || conversationId || '__default__';
     if (!message || sendRequests.current.has(slotKey) || receiptRead.current || !base || loading || checkingAvailability || error || !available) return null;
     const bound = scope, controller = new AbortController();
     sendRequests.current.set(slotKey, controller);
     const isCurrent = () => live.current === bound && sendRequests.current.get(slotKey) === controller;
     setSendingConversations(old => { if (old.has(slotKey)) return old; const next = new Set(old); next.add(slotKey); return next; });
-    setSendFailure(old => old && (!old.conversationId || old.conversationId === (visibleConversationId ?? conversationId)) ? undefined : old);
+    setSendFailures(old => deleteFailureEntry(old, slotKey));
     setRecoveredSubmissions(old=>old.filter(entry=>(entry.sourceConversationId??entry.conversationId)!==(visibleConversationId??conversationId)));
     let firstAttempt: string | undefined, attemptedFingerprint: string | undefined;
     try {
@@ -872,7 +886,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         }
         const uncertain=!!attemptedFingerprint&&pending.current.has(attemptedFingerprint)&&(!status||status===408||status>=500);
         const message=uncertain?'提交结果待核对':e instanceof Error?e.message:'未能交给小竹';
-        setSendFailure({conversationId:visibleConversationId??conversationId,message});
+        setSendFailures(old => setFailureEntry(old, slotKey, message));
       }
       return null;
     } finally {

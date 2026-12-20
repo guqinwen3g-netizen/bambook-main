@@ -1116,6 +1116,7 @@ describe('智能邮箱真实收发（服务端）', () => {
       await retryPrepRelease.promise;
       return { username: 'sales@sylway.cloud', password: SECRET };
     });
+    creds.load.mockClear();
     const firstRetry = svc.retry({} as any, 'ws-1', 'send-1', false);
     await retryPrepEntered.promise;
     await expect(svc.retry({} as any, 'ws-1', 'send-1', false)).rejects.toMatchObject({ status: 409, code: 'MAIL_BUSY' });
@@ -1124,6 +1125,7 @@ describe('智能邮箱真实收发（服务端）', () => {
     const retryResult = await firstRetry;
     expect(retryResult.send.status).toBe('sent');
     expect(smtpCalls).toBe(1);
+    expect(creds.load).toHaveBeenCalledTimes(1);
     expect(writeCalls).toEqual(['email.server.send.begin:retry', 'email.server.send.finish:accepted']);
 
     // 3) [NIT-2] retry 前置校验（secret）抛错后锁正确释放，后续重调不报 409 MAIL_BUSY
@@ -1137,5 +1139,29 @@ describe('智能邮箱真实收发（服务端）', () => {
     expect(afterFailureRetry.send.status).toBe('sent');
     expect(smtpCalls).toBe(2);
     expect(writeCalls).toEqual(['email.server.send.begin:retry', 'email.server.send.finish:accepted']);
+
+    // 4) [W125 BLOCKER-1] retry 预校验后、deliverLocked 快照中 credentialSet 变为 false（并发断开）：拒绝复用旧 secret，抛 MAIL_CREDENTIAL_MISSING 且零 smtpSend
+    currentStatus = 'failed';
+    recipientStatus = 'failed';
+    writeCalls.length = 0;
+    const smtpBeforeDisconnect = smtpCalls;
+    repo.mailSnapshot
+      .mockImplementationOnce(async () => ({ actor: { userId: 'u1' }, state: makeState('failed', 'failed') }))
+      .mockImplementationOnce(async () => {
+        const disconnected = makeState('sending', 'pending');
+        disconnected.email.accounts[0].credentialSet = false;
+        return { actor: { userId: 'u1' }, state: disconnected };
+      });
+    const disconnectedRetry = await svc.retry({} as any, 'ws-1', 'send-1', false);
+    expect(disconnectedRetry.send.status).toBe('failed');
+    expect(smtpCalls).toBe(smtpBeforeDisconnect);
+    expect(repo.executeMail).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'ws-1',
+      expect.objectContaining({
+        type: 'email.server.send.finish',
+        payload: expect.objectContaining({ outcome: 'failed', code: 'MAIL_CREDENTIAL_MISSING' }),
+      }),
+    );
   });
 });

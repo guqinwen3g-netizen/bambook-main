@@ -20,7 +20,16 @@ export type MakeServiceCredential=(workspaceId:string,id:string,generation:strin
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 const equal=(a:string,b:string)=>a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-export const sameScopeSet=(a:readonly string[],b:readonly string[])=>{if(!Array.isArray(a)||!Array.isArray(b)||!a.every(s=>typeof s==='string')||!b.every(s=>typeof s==='string'))return false;const sa=[...new Set(a)].sort(),sb=[...new Set(b)].sort();return sa.length===sb.length&&sa.every((scope,i)=>scope===sb[i]);};
+const isPlainObject=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+export const sameScopeSet=(a:readonly string[],b:readonly string[])=>{
+  if(!Array.isArray(a)||!Array.isArray(b))return false;
+  for(let i=0;i<a.length;i++)if(typeof a[i]!=='string')return false;
+  for(let i=0;i<b.length;i++)if(typeof b[i]!=='string')return false;
+  const sa=[...new Set(a)].sort(),sb=[...new Set(b)].sort();
+  if(sa.length!==sb.length)return false;
+  for(let i=0;i<sa.length;i++)if(sa[i]!==sb[i])return false;
+  return true;
+};
 function identifier(v:unknown):string{if(!uuid(v))fail('INVALID_INPUT','Agent身份编号无效',400);return v;}
 function requestId(v:unknown):string{if(typeof v!=='string'||!v||v.trim()!==v||v.length>116)fail('INVALID_INPUT','操作编号无效',400);return v;}
 const eventRequest=(id:string,rid:string)=>EVENT_PREFIX+id+':'+hash(rid).slice(0,32);
@@ -54,7 +63,7 @@ export async function listIdentities(db:any,actor:TokenPayload,workspaceId:strin
 }
 export async function createIdentity(db:any,actor:TokenPayload,workspaceId:string,input:Record<string,unknown>,owner:{id:string;name:string},now:number,companyId?:string){
   if(!serviceCanManage(actor))fail('FORBIDDEN','没有Agent身份管理权限',403);
-  if(!input||typeof input!=='object'||Array.isArray(input))fail('INVALID_INPUT','请填写Agent名称、责任人和权限',400);
+  if(!isPlainObject(input))fail('INVALID_INPUT','请填写Agent名称、责任人和权限',400);
   const id=identifier(input.id),name=typeof input.name==='string'?input.name.trim():'';
   if(Object.keys(input).some(k=>!['id','name','ownerId','mode'].includes(k))||!name||name.length>60||/[\u0000-\u001f\u007f]/.test(name)||!['read','operate'].includes(input.mode as string))fail('INVALID_INPUT','请填写Agent名称、责任人和权限',400);
   const actorCompanyId=actor.companyId??null;
@@ -128,7 +137,7 @@ export async function ensurePersonalIdentity(db:any,actor:TokenPayload,workspace
 }
 export async function configureIdentity(db:any,actor:TokenPayload,workspaceId:string,id:string,input:Record<string,unknown>,owner:{id:string;name:string},now:number){
   if(!serviceCanManage(actor))fail('FORBIDDEN','没有Agent身份管理权限',403);
-  if(Object.keys(input).some(k=>!['requestId','version','name','ownerId','mode','enabled'].includes(k)))fail('INVALID_INPUT','Agent身份字段无效',400);
+  if(!isPlainObject(input)||Object.keys(input).some(k=>!['requestId','version','name','ownerId','mode','enabled'].includes(k)))fail('INVALID_INPUT','Agent身份字段无效',400);
   const rid=requestId(input.requestId),{row,value:c}=await identityRecord(db,workspaceId,id);
   const name=typeof input.name==='string'?input.name.trim():'';
   if(!name||name.length>60||/[\u0000-\u001f\u007f]/.test(name)||!['read','operate'].includes(input.mode as string)||typeof input.enabled!=='boolean')fail('INVALID_INPUT','Agent身份字段无效',400);
@@ -142,7 +151,7 @@ export async function configureIdentity(db:any,actor:TokenPayload,workspaceId:st
   await save(db,row,c,next);await appendEvent(db,next,actor,'configured',rid,now);return identityView(next,actor,now);
 }
 export async function issueServiceKey(db:any,actor:TokenPayload,workspaceId:string,id:string,input:Record<string,unknown>,make:MakeServiceCredential,now:number){
-  if(Object.keys(input).some(k=>!['requestId','version'].includes(k)))fail('INVALID_INPUT','密钥字段无效',400);
+  if(!isPlainObject(input)||Object.keys(input).some(k=>!['requestId','version'].includes(k)))fail('INVALID_INPUT','密钥字段无效',400);
   const rid=requestId(input.requestId),{row,value:c}=await identityRecord(db,workspaceId,id);
   if(c.ownerId!==actor.userId)fail('FORBIDDEN','长期凭据须由责任人本人启用',403);
   // Personal credentials belong to the platform executor and must never be exported through external Agent activation (including idempotent retries).
@@ -162,7 +171,7 @@ export async function issueServiceKey(db:any,actor:TokenPayload,workspaceId:stri
   return{identity:identityView(next,actor,now),token};
 }
 export async function revokeServiceKey(db:any,actor:TokenPayload,workspaceId:string,id:string,input:Record<string,unknown>,now:number){
-  if(Object.keys(input).some(k=>k!=='requestId'))fail('INVALID_INPUT','密钥字段无效',400);const rid=requestId(input.requestId),{row,value:c}=await identityRecord(db,workspaceId,id);
+  if(!isPlainObject(input)||Object.keys(input).some(k=>k!=='requestId'))fail('INVALID_INPUT','密钥字段无效',400);const rid=requestId(input.requestId),{row,value:c}=await identityRecord(db,workspaceId,id);
   if(c.ownerId!==actor.userId&&!serviceCanManage(actor))fail('FORBIDDEN','没有Agent身份管理权限',403);
   if(!c.key||c.key.revokedAt)return identityView(c,actor,now);
   await unusedOperation(db,c,rid);

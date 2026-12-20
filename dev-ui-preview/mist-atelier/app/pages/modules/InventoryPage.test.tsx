@@ -849,7 +849,6 @@ it('W124: localizes Other receipt unit dropdown options dynamically while keepin
     await click(getByRole(host, 'button', { name: '下一步' }));
     // Switch to en-US while the wizard is already open (verifies dynamic optionsOf)
     await act(async () => { await ensureEnglishCatalogue(); setInterfaceLanguage('en-US'); });
-    render();
     const unitSelect = getByRole(host, 'combobox', { name: 'Unit' }) as HTMLSelectElement;
     const unitOptions = [...unitSelect.options].filter(o => o.value && o.value !== '__custom__');
     expect(unitOptions.length).toBeGreaterThan(10);
@@ -858,9 +857,15 @@ it('W124: localizes Other receipt unit dropdown options dynamically while keepin
       expect(opt.textContent?.trim().length, opt.value).toBeGreaterThan(0);
       expect(/[\u4e00-\u9fff]/.test(opt.textContent || ''), `${opt.value} -> ${opt.textContent}`).toBe(false);
     }
+    // Step 1 '来源单位 / 单号' must translate cleanly without matching '{0} 单{1}' pattern
+    await click(getByRole(host, 'button', { name: 'Previous' }));
+    const sourceField = getByRole(host, 'textbox', { name: 'Source / Ref no.' }) as HTMLInputElement;
+    expect(sourceField.value).toBe('DN-W124');
+    expect(host.textContent).not.toContain('orders · 号');
+    expect(host.textContent).not.toContain('来源单位');
+    await click(getByRole(host, 'button', { name: 'Next' }));
     // Switching back to zh-CN while open restores Chinese labels and preserves raw values
     await act(async () => { setInterfaceLanguage('zh-CN'); });
-    render();
     const zhUnitSelect = getByRole(host, 'combobox', { name: '单位' }) as HTMLSelectElement;
     const zhUnitOptions = [...zhUnitSelect.options].filter(o => o.value && o.value !== '__custom__');
     expect(zhUnitOptions.find(o => o.value === '个')?.textContent).toBe('个');
