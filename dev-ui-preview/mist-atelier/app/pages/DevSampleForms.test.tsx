@@ -451,3 +451,106 @@ it('W146: locks open-moment expectedRevision across background advances, retries
   await renderCard(version2);
   expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 });
+
+it('W150: guards all 4 dialogs only when dirty, retains draft on cancel-leave/failure, and re-arms guard after submit', async () => {
+  const state = createMistState({ id: () => 'id-w150', now: '2026-10-19T00:00:00Z', actorName: 'owner' }, 'empty');
+  const dev: any = { id: 'dev-1', code: 'DEV-01', name: 'Twill', values: { domain: 'fabric', color: 'Navy' }, versionIds: ['ver-1'] };
+  const dispatchRow: any = { id: 'disp-1', form: '米样', sampleCode: 'SMP-001', quantity: 1, unit: '米', recipient: 'Client', trackingNo: '', fee: null, receipt: null };
+  const version: any = { id: 'ver-1', devId: 'dev-1', label: 'R1-A', factory: 'Mill A', returnedAt: '2026-10-18T00:00:00Z', qc: { result: 'pass', reviewer: 'QC', reviewedAt: '2026-10-18T00:00:00Z', report: 'QC-1', opinion: '', measurements: [] }, confirmations: [], dispatches: [dispatchRow] };
+  state.devs.push(dev);
+  state.versions.push(version);
+  state.fulfillment.samples.push({
+    id: 'smp-1', code: 'SMP-001', name: 'Twill', category: '面料', form: '米样',
+    quantity: 5, available: 5, unit: '米', size: '', color: 'Navy', location: 'Rack-A',
+    source: { kind: 'version', devId: 'dev-1', versionId: 'ver-1' }, fileIds: [], note: '', createdAt: '2026-10-18T00:00:00Z',
+  } as any);
+  const run = vi.fn().mockResolvedValue({});
+  await act(async () => {
+    root.render(<MistRoot><ToastProvider><DevSampleFormsCard state={state} dev={dev} version={version} run={run} /></ToastProvider></MistRoot>);
+  });
+
+  const cases = [
+    {
+      open: '追加形态',
+      title: '为 R1-A 追加实物形态',
+      dirty: () => {
+        const dlg = getByRole(document.body, 'dialog', { name: '为 R1-A 追加实物形态' });
+        const input = dlg.querySelector<HTMLInputElement>('input[type="number"]')!;
+        fireEvent.change(input, { target: { value: '2' } });
+        return () => input.value === '2';
+      },
+      submit: '保存形态',
+    },
+    {
+      open: '寄样',
+      title: '从 R1-A 寄样',
+      dirty: () => {
+        const dlg = getByRole(document.body, 'dialog', { name: '从 R1-A 寄样' });
+        const input = dlg.querySelector<HTMLInputElement>('input[type="number"]')!;
+        const recipient = [...dlg.querySelectorAll<HTMLInputElement>('input')].find(i => i.placeholder.includes('客户'))!;
+        fireEvent.change(input, { target: { value: '1' } });
+        fireEvent.change(recipient, { target: { value: 'Buyer A' } });
+        return () => input.value === '1';
+      },
+      submit: '确认寄出',
+    },
+    {
+      open: '登记签收',
+      title: '登记客户签收',
+      dirty: () => {
+        const dlg = getByRole(document.body, 'dialog', { name: '登记客户签收' });
+        const input = dlg.querySelector<HTMLInputElement>('input[type="date"]')!;
+        fireEvent.change(input, { target: { value: '2026-10-21' } });
+        return () => input.value === '2026-10-21';
+      },
+      submit: '保存',
+    },
+    {
+      open: '补登费用',
+      title: '补登寄样费',
+      dirty: () => {
+        const dlg = getByRole(document.body, 'dialog', { name: '补登寄样费' });
+        const input = [...dlg.querySelectorAll<HTMLInputElement>('input')][0];
+        fireEvent.change(input, { target: { value: '35.5' } });
+        return () => input.value === '35.5';
+      },
+      submit: '保存费用',
+    },
+  ];
+
+  for (const item of cases) {
+    // Clean close skips guard
+    await act(async () => getByRole(host, 'button', { name: item.open }).click());
+    await act(async () => getByRole(getByRole(document.body, 'dialog', { name: item.title }), 'button', { name: '取消' }).click());
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    // Dirty close intercepts, continue preserves, discard closes
+    await act(async () => getByRole(host, 'button', { name: item.open }).click());
+    let check!: () => boolean;
+    await act(async () => { check = item.dirty(); });
+    await act(async () => getByRole(getByRole(document.body, 'dialog', { name: item.title }), 'button', { name: '取消' }).click());
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await act(async () => getByRole(document.body, 'button', { name: '继续编辑' }).click());
+    expect(check()).toBe(true);
+
+    // Failed submit keeps guard active
+    run.mockRejectedValueOnce(new Error('保存失败'));
+    await act(async () => getByRole(getByRole(document.body, 'dialog', { name: item.title }), 'button', { name: item.submit }).click());
+    await act(async () => getByRole(getByRole(document.body, 'dialog', { name: item.title }), 'button', { name: '取消' }).click());
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await act(async () => getByRole(document.body, 'button', { name: '继续编辑' }).click());
+
+    // Successful submit closes cleanly
+    run.mockResolvedValueOnce({});
+    await act(async () => getByRole(getByRole(document.body, 'dialog', { name: item.title }), 'button', { name: item.submit }).click());
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    // Reopen and edit still triggers guard
+    await act(async () => getByRole(host, 'button', { name: item.open }).click());
+    await act(async () => { item.dirty(); });
+    await act(async () => fireEvent.keyDown(document.body, { key: 'Escape' }));
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await act(async () => getByRole(document.body, 'button', { name: '放弃更改离开' }).click());
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  }
+});

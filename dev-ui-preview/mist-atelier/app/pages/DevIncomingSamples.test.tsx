@@ -61,3 +61,47 @@ it('W108: clamps page prop and internal state when incoming samples shrink from 
  render();
  expect(table().textContent).toContain('2 / 3');
 });
+it('W150: guards dirty incoming sample dialog on cancel/Esc/scrim, preserves draft on failure, and re-arms guard on reopen',async()=>{
+ // 1) Clean close skips confirmation
+ await click('登记来样');
+ await click('取消');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ // 2) Dirty close via cancel, Esc, and scrim all trigger guard
+ await click('登记来样');
+ fill('存放位置','C-09');
+ await click('取消');
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('继续编辑');
+ expect((getByRole(document.body,'textbox',{name:'存放位置',exact:true})as HTMLInputElement).value).toBe('C-09');
+
+ await act(async()=>fireEvent.keyDown(document.body,{key:'Escape'}));
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('继续编辑');
+
+ const scrim=document.querySelectorAll<HTMLElement>('.mist-scrim');
+ await act(async()=>scrim[scrim.length-1].click());
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('放弃更改离开');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ // 3) Failed submit keeps guard active; successful submit closes cleanly; reopen stays guarded
+ await click('登记来样');
+ fill('来样形态','米样');choose('实际单位','米');input('实际数量','1.5');date('实际收样日','2026-11-18');fill('存放位置','D-01');
+ store.run.mockRejectedValueOnce(new Error('模拟保存失败'));
+ await click('登记入库');
+ expect(getByRole(document.body,'dialog',{name:'登记来样',exact:true})).toBeTruthy();
+ await click('取消');
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('继续编辑');
+
+ await click('登记入库');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ await click('登记来样');
+ fill('存放位置','D-02');
+ await click('取消');
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('放弃更改离开');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+});

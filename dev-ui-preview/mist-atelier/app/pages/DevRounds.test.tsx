@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DevDetailPage } from './DevDetailPage';
 import { DevListPage } from './DevListPage';
 import { compareStorageKey } from './DevCompare';
-import { newRoundError, previewRoundLabels, roundTasks } from './DevRounds';
+import { DevRoundsCard, NewRoundDialog, RoundRequirementsDialog, newRoundError, previewRoundLabels, roundTasks } from './DevRounds';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 import { applyMistCommand, createMistState, type MistCommand, type MistContext, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../nav';
 import {developmentTaskClosePlan} from '../../../../server/src/shared/mistDevelopmentTaskLifecycle';
@@ -301,6 +302,130 @@ describe('W106 dev rounds UI polish',()=>{
     expect(host.querySelector('.mist-card[data-dev-list] [aria-label="成衣开发草稿"]')).toBeTruthy();
     await act(async()=>root!.render(<Nav.Provider value={{route:{view:'development',section:'sourcing'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><DevListPage/></Nav.Provider>));
     expect(host.querySelector('.mist-card[data-dev-list] [aria-label="面料寻样"]')).toBeTruthy();
+  });
+});
+
+describe('W150 DevRounds unsaved guards',()=>{
+  it('guards NewRoundDialog and RoundRequirementsDialog when dirty, allows clean close and post-submit nav, and re-arms on reopen',async()=>{
+    let attemptNav!:(fn:()=>void)=>void;
+    const onSubmitNewRound=vi.fn();
+    function Harness(){
+      const nav=usePageNavigationController();
+      attemptNav=nav.attempt;
+      const [openRound,setOpenRound]=React.useState(false);
+      const [busy,setBusy]=React.useState(false);
+      const [failure,setFailure]=React.useState('');
+      const [editRound,setEditRound]=React.useState<any>(null);
+      const dev=state.devs[0];
+      const round=state.rounds![0];
+      const options=[{id:'A厂',name:'A厂',historical:true,unavailable:false}];
+      return <PageNavigationGuardContext.Provider value={nav.register}>
+        <button type="button" onClick={()=>setOpenRound(true)}>打开新轮</button>
+        <button type="button" onClick={()=>setEditRound(round)}>打开共同要求</button>
+        <button type="button" onClick={()=>{setBusy(false);setFailure('提交失败');}}>模拟新轮失败</button>
+        <NewRoundDialog
+          open={openRound}
+          state={state}
+          dev={dev}
+          busy={busy}
+          failure={failure}
+          factoryOptions={options}
+          onClose={()=>{setOpenRound(false);setFailure('');}}
+          onAddFactory={vi.fn()}
+          onUpload={async()=>[]}
+          onSubmit={input=>{
+            onSubmitNewRound(input);
+            if(input.requirements==='触发失败'){setBusy(true);return;}
+            // Mirrors DevDetailPage.createRound: close + synchronous go() before next render
+            setOpenRound(false);
+            nav.attempt(()=>go('development/detail',dev.id,{versionId:'new-ver'}));
+          }}
+        />
+        <RoundRequirementsDialog
+          round={editRound}
+          busy={busy}
+          failure={failure}
+          onClose={()=>{setEditRound(null);setFailure('');}}
+          onSubmit={()=>{setEditRound(null);}}
+        />
+      </PageNavigationGuardContext.Provider>;
+    }
+    await act(async()=>root!.render(<Harness/>));
+
+    // NewRoundDialog: clean close (even after switching step) skips confirmation
+    await click('打开新轮');
+    await click('下一步：参与工厂');
+    await click('取消');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // NewRoundDialog: dirty close intercepts; continue preserves; discard closes
+    await click('打开新轮');
+    await check('参考版本','R1-A-1');
+    await click('取消');
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('继续编辑');
+    await click('取消');
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('放弃更改离开');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // NewRoundDialog: failed submit restores guard after busy true->false
+    await click('打开新轮');
+    await click('下一步：参与工厂');
+    await check('参与工厂','A厂');
+    await click('下一步：共同要求');
+    await fill('本轮共同要求','触发失败');
+    await fill('本轮目标日期','2026-11-20');
+    await click('下一步：逐厂要求');
+    await click('建立 R2-A-2');
+    await click('模拟新轮失败');
+    await click('取消');
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('放弃更改离开');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // NewRoundDialog: successful submit allows synchronous post-submit navigation and re-arms guard on reopen
+    await click('打开新轮');
+    await click('下一步：参与工厂');
+    await check('参与工厂','A厂');
+    await click('下一步：共同要求');
+    await fill('本轮共同要求','正常新建轮次');
+    await fill('本轮目标日期','2026-11-20');
+    await click('下一步：逐厂要求');
+    await click('建立 R2-A-2');
+    expect(go).toHaveBeenCalledWith('development/detail',devId,{versionId:'new-ver'});
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    await click('打开新轮');
+    await check('参考版本','R1-A-1');
+    const navFn=vi.fn();
+    await act(async()=>attemptNav(navFn));
+    expect(navFn).not.toHaveBeenCalled();
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('放弃更改离开');
+    expect(navFn).toHaveBeenCalledTimes(1);
+    await click('取消');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // RoundRequirementsDialog: clean close skips confirmation; dirty close guards; submit closes & re-arms
+    await click('打开共同要求');
+    await click('取消');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    await click('打开共同要求');
+    await fill('本轮共同要求','修改后要求');
+    await click('取消');
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('继续编辑');
+    await click('保存共同要求');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    await click('打开共同要求');
+    await fill('本轮共同要求','第二次修改');
+    await click('取消');
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('放弃更改离开');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 });
 

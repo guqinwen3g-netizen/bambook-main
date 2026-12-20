@@ -7,11 +7,15 @@ import { businessToday } from '../runtime/businessClock';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { DraftFiles, RecordFiles } from './modules/fulfillmentKit';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { MistPresentedErrorContext } from '../runtime/errorPresentation';
 import { FailureNotice } from '../runtime/FailureNotice';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type IntakeValues = { asOf: string; startedOn: string; stage: string; percent: string; quantity: string; sourceName: string; evidence: string };
+const intakeSnapshot = (values: IntakeValues, fileIds: string[]) =>
+  JSON.stringify({ values, fileIds: [...fileIds].sort() });
 
 export function ProductionIntakeEditor({ productionId, initial, onClose }: { productionId: string; initial: boolean; onClose: () => void }) {
   const workspace = useMistWorkspace(), session = useMistSession(), toast = useToast();
@@ -22,8 +26,19 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const quantityLabel=uiText('本工序已完成数量')+'（'+uiText(unit||'单位未记录')+'）';
   const labels=observedProductionStages(order?.type);
   const existingFiles=(order?.fileIds||[]).flatMap(id=>{const file=workspace.state?.files.find(f=>f.id===id);return file?[file]:[];});
-  const [values, setValues] = React.useState({ asOf: businessToday(), startedOn: previous?.startedOn || '', stage: '', percent: '', quantity: '', sourceName: '', evidence: '' });
+  const [values, setValues] = React.useState<IntakeValues>(() => ({ asOf: businessToday(), startedOn: previous?.startedOn || '', stage: '', percent: '', quantity: '', sourceName: '', evidence: '' }));
   const [fileIds, setFileIds] = React.useState<string[]>([]), [step, setStep] = React.useState(0), [busy, setBusy] = React.useState(false), [uploading, setUploading] = React.useState(false), [failure, setFailure] = React.useState('');
+  const [initialSnapshot, setInitialSnapshot] = React.useState(() => intakeSnapshot(values, fileIds));
+  const dirty = intakeSnapshot(values, fileIds) !== initialSnapshot;
+  const unsaved = useUnsavedGuard({ dirty });
+  const dirtyRef = React.useRef(dirty);
+  dirtyRef.current = dirty;
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  const unsavedRestoreRef = React.useRef(unsaved.restore);
+  React.useLayoutEffect(() => {
+    unsavedReleaseRef.current = unsaved.release;
+    unsavedRestoreRef.current = unsaved.restore;
+  }, [unsaved.release, unsaved.restore]);
   const stepRef=useEditorStepFocus(step);
   const alive = React.useRef(true), lock = React.useRef(false);
   const workspaceScopeKey = `${session.sessionKey ?? ''}|${workspace.workspace?.id ?? ''}|${session.user?.id ?? ''}`;
@@ -98,8 +113,11 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     setUploading(false);
     setFailure('');
     setStep(0);
+    const nextValues: IntakeValues = { asOf: businessToday(), startedOn: previous?.startedOn || '', stage: '', percent: '', quantity: '', sourceName: '', evidence: '' };
+    unsavedRestoreRef.current();
     setFileIds([]);
-    setValues({ asOf: businessToday(), startedOn: previous?.startedOn || '', stage: '', percent: '', quantity: '', sourceName: '', evidence: '' });
+    setValues(nextValues);
+    setInitialSnapshot(intakeSnapshot(nextValues, []));
   }, [scope]);
   const blocked = busy || uploading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate;
   const change = (key: keyof typeof values, value: string) => { setValues(v => ({ ...v, [key]: value })); setFailure(''); };
@@ -121,7 +139,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     const command = { type: initial ? 'fulfillment.production.intake' as const : 'fulfillment.production.observe' as const, payload };
     try {
       const receipt = await (expectedRevision !== undefined ? workspace.run(command, { expectedRevision }) : workspace.run(command));
-      if (isCurrent()) { noteReceiptRevision(receipt, expectedRevision); openedRevisionRef.current = computeLiveRevision(); toast(initial ? '承接已提交' : '实际进度已登记'); onClose(); }
+      if (isCurrent()) { noteReceiptRevision(receipt, expectedRevision); openedRevisionRef.current = computeLiveRevision(); if (dirtyRef.current) unsavedReleaseRef.current(); toast(initial ? '承接已提交' : '实际进度已登记'); onClose(); }
     }
     catch (problem) { if (isCurrent()) setFailure(problem instanceof Error ? problem.message : '未能保存'); }
     finally {
@@ -137,14 +155,21 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     const command=workspace.pending?.command;
     const mine=(command?.type==='fulfillment.production.intake'||command?.type==='fulfillment.production.observe')&&command.payload.productionId===productionId;
     lock.current=true;setBusy(true);
-    try{const saved=await workspace.recover();if(saved&&mine&&isCurrent())onClose();}
+    try{const saved=await workspace.recover();if(saved&&mine&&isCurrent()){if(dirtyRef.current)unsavedReleaseRef.current();onClose();}}
     catch(e){if(isCurrent())setFailure(e instanceof Error?e.message:'核对失败');}
     finally{
       if(scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope)lock.current=false;
       if(isCurrent())setBusy(false);
     }
   };
-  return <MistPage><BackLink onClick={() => { if (!busy) onClose(); }}>{uiText('返回生产单')}</BackLink>
+  const requestClose = () => {
+    if (busy || uploading || lock.current) return;
+    unsaved.guard(() => {
+      if (dirtyRef.current) unsavedReleaseRef.current();
+      onClose();
+    });
+  };
+  return <MistPage><BackLink onClick={requestClose}>{uiText('返回生产单')}</BackLink>
     <PageHeader eyebrow={branch?[branch.code,branch.factory].filter(Boolean).join(' · '):undefined} title={uiText(initial ? '登记线下在制' : '登记实际进度')} />
     {failure && presentedError!==failure && <FailureNotice title={'未能保存'} detail={failure} />}
     {(workspace.pending || workspace.pendingCreate) && <Banner tone="warn" title={uiText('请先核对上次操作')} actions={<Button disabled={busy || workspace.saving} onClick={()=>void recover()}>{uiText('核对原请求')}</Button>} />}
@@ -161,7 +186,8 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
         {!!existingFiles.length&&<div className="mist-field" data-full role="group" aria-label={uiText('订单已有资料')}><span className="mist-field-label">{uiText('订单已有资料')}</span><div className="mist-col">{existingFiles.map(file=><Checkbox key={file.id} label={file.name} checked={fileIds.includes(file.id)} disabled={blocked} onChange={checked=>setFileIds(ids=>checked?[...new Set([...ids,file.id])]:ids.filter(id=>id!==file.id))}/>)}</div></div>}
         <div className="mist-field" data-full role="group" aria-label={uiText('原始凭据')}><span className="mist-field-label">{uiText('原始凭据')}</span><DraftFiles ids={fileIds} onChange={ids => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setFileIds(ids); }} disabled={blocked} onBusyChange={next => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setUploading(next); }} hint="上传原始凭据" /></div>
       </FormGrid>}</FormSection>
-      <FormFooter><Button disabled={blocked} onClick={onClose}>{uiText('取消')}</Button><span className="mist-spacer" />{step > 0 && <Button disabled={blocked} onClick={() => setStep(step-1)}>{uiText('上一步')}</Button>}{step < 2 ? <Button variant="primary" disabled={blocked} onClick={() => { const error = validateProgress()||(step===1&&(!values.sourceName.trim()||!values.evidence.trim())?'请填写资料来源和事实依据':''); if (error) setFailure(error); else setStep(step+1); }}>{uiText('下一步')}</Button> : <Button variant="primary" disabled={blocked} loading={busy} onClick={() => void save()}>{uiText(initial ? '提交承接' : '保存实际进度')}</Button>}</FormFooter>
+      <FormFooter><Button disabled={blocked} onClick={requestClose}>{uiText('取消')}</Button><span className="mist-spacer" />{step > 0 && <Button disabled={blocked} onClick={() => setStep(step-1)}>{uiText('上一步')}</Button>}{step < 2 ? <Button variant="primary" disabled={blocked} onClick={() => { const error = validateProgress()||(step===1&&(!values.sourceName.trim()||!values.evidence.trim())?'请填写资料来源和事实依据':''); if (error) setFailure(error); else setStep(step+1); }}>{uiText('下一步')}</Button> : <Button variant="primary" disabled={blocked} loading={busy} onClick={() => void save()}>{uiText(initial ? '提交承接' : '保存实际进度')}</Button>}</FormFooter>
     </Card></div>
+    {unsaved.dialog}
   </MistPage>;
 }

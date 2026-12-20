@@ -2,8 +2,9 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getByLabelText, getByRole } from '@testing-library/dom';
+import { getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 import { createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
 
 const store = vi.hoisted(() => ({
@@ -184,4 +185,84 @@ it('W146 [B2]: keeps monotonic receipt revision on same-workspace productionId s
   store.run.mockResolvedValueOnce({ result: {} });
   await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
   expect(store.run.mock.calls.at(-1)!.length).toBe(1);
+});
+
+it('W150: guards dirty values and fileIds across BackLink, cancel, in-app navigation, and beforeunload, and releases on submit', async () => {
+  store.state!.files.push({ id: 'file-po-1', name: 'po.pdf', mimeType: 'application/pdf', size: 120, storageKey: 'po.pdf', createdAt: '2026-10-01T00:00:00Z' } as any);
+  store.state!.orders[0].fileIds = ['file-po-1'];
+  store.workspace = { id: 'ws-w150', revision: 3 };
+  auth.sessionKey = 'prod-w150';
+
+  const onClose = vi.fn();
+  const onLeaveRoute = vi.fn();
+  let attemptNav!: (fn: () => void) => void;
+  function Harness() {
+    const nav = usePageNavigationController();
+    attemptNav = nav.attempt;
+    return (
+      <PageNavigationGuardContext.Provider value={nav.register}>
+        <Nav.Provider value={{ route: { view: 'production' }, go: vi.fn(), back: vi.fn(), canBack: false } as any}>
+          <MistRoot>
+            <ToastProvider>
+              <ProductionIntakeEditor
+                productionId="prod-1"
+                initial={false}
+                onClose={() => {
+                  onClose();
+                  nav.attempt(onLeaveRoute);
+                }}
+              />
+            </ToastProvider>
+          </MistRoot>
+        </Nav.Provider>
+      </PageNavigationGuardContext.Provider>
+    );
+  }
+  await act(async () => root.render(<Harness />));
+
+  // 1) Clean state exits directly via BackLink, cancel, and navigation
+  await act(async () => getByRole(host, 'button', { name: '返回生产单' }).click());
+  await act(async () => getByRole(host, 'button', { name: '取消' }).click());
+  await act(async () => attemptNav(onLeaveRoute));
+  expect(onClose).toHaveBeenCalledTimes(2);
+  expect(onLeaveRoute).toHaveBeenCalledTimes(3);
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+  // 2) Dirty via fileIds selection intercepts BackLink, cancel, nav, and beforeunload
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  const fileBox = getByLabelText(host, 'po.pdf') as HTMLInputElement;
+  await act(async () => fileBox.click());
+  expect(fileBox.checked).toBe(true);
+
+  const unload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+
+  await act(async () => getByRole(host, 'button', { name: '返回生产单' }).click());
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await act(async () => getByRole(document.body, 'button', { name: '继续编辑' }).click());
+  expect(onClose).toHaveBeenCalledTimes(2);
+  expect(fileBox.checked).toBe(true);
+
+  await act(async () => attemptNav(onLeaveRoute));
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await act(async () => getByRole(document.body, 'button', { name: '继续编辑' }).click());
+  expect(onLeaveRoute).toHaveBeenCalledTimes(3);
+
+  // Fill required source/evidence, fail submit -> guard remains active
+  setValue(getByLabelText(host, '资料来源') as HTMLInputElement, '工厂来电');
+  setValue(getByLabelText(host, '事实依据') as HTMLTextAreaElement, '已完成缝制 40 件');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  store.run.mockRejectedValueOnce(new Error('保存失败'));
+  await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
+  await act(async () => getByRole(host, 'button', { name: '取消' }).click());
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await act(async () => getByRole(document.body, 'button', { name: '继续编辑' }).click());
+
+  // Successful submit releases guard synchronously so onClose + immediate route leave succeed
+  store.run.mockResolvedValueOnce({ result: {}, revision: 4 });
+  await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
+  expect(onClose).toHaveBeenCalledTimes(3);
+  expect(onLeaveRoute).toHaveBeenCalledTimes(4);
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
 });
