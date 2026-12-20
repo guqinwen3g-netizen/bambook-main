@@ -24,7 +24,6 @@ import { fxCnyMinor, fxOrderActual, fxRateFor, type FxBasis, type FxResolved } f
 import { orderRebate, orderRebateEffective } from './mistExportRebate';
 import { billHeld, createPayablesState, nextPayableCode, settlementDeductionMinor, settlementNetMinor, type SupplierBill } from './mistPayables';
 import { internalFabricCostShare,type InternalFabricCostBasis } from './mistInternalFabric';
-import { mapNumber } from './numericMap';
 
 export const EXPENSE_CATEGORIES = { freight: '海运/空运费', trucking: '拖车/内陆运输', customs: '报关/港杂', inspection: '商检/验货', courier: '快递/寄样', insurance: '保险', commission: '佣金', bank: '银行手续费', claim: '客户索赔赔付', sample: '样品/打样', cancelLoss: '订单取消损失', other: '其他' } as const;
 export type ExpenseCategory = keyof typeof EXPENSE_CATEGORIES;
@@ -53,6 +52,15 @@ const major = (m: number) => Math.round(m) / 100;
 const majorBig = (m: bigint) => {
   if (m > MAX_SAFE_BIG || m < -MAX_SAFE_BIG) fail('金额超出安全整数范围');
   return Number(m) / 100;
+};
+const safeMinorNum = (m: bigint): number => {
+  if (m > MAX_SAFE_BIG || m < -MAX_SAFE_BIG) fail('金额超出安全整数范围');
+  return Number(m);
+};
+const fmtMinorBig = (m: bigint) => {
+  const neg = m < BigInt(0);
+  const abs = neg ? -m : m;
+  return `${neg ? '-' : ''}${abs / BigInt(100)}.${String(abs % BigInt(100)).padStart(2, '0')}`;
 };
 const roundHalfUpDivBig = (num: bigint, den: bigint): bigint => {
   if (den <= BigInt(0)) fail('除数必须大于零');
@@ -197,11 +205,11 @@ function allocate(root: MistState, p: OrderCostCommand & { type: 'cost.expense.r
       if (manual.has(oid)) fail('手工分摊中存在重复订单，请合并为一行');
       manual.set(oid, m.amount);
     }
-    const shares = bases.map(b => { const v = manual.get(b.orderId); const minor = v === undefined || v === '' ? 0 : mistMoneyMinor(v as number); if (minor < 0) fail('分摊金额不能为负'); return { orderId: b.orderId, orderCode: code(b.orderId), basisValue: major(minor), amount: major(minor) }; });
+    const shareRows = bases.map(b => { const v = manual.get(b.orderId); const minor = v === undefined || v === '' ? 0 : mistMoneyMinor(v as number); if (minor < 0) fail('分摊金额不能为负'); return { orderId: b.orderId, orderCode: code(b.orderId), minor, basisValue: major(minor), amount: major(minor) }; });
     for (const id of manual.keys()) if (!bases.some(b => b.orderId === id)) fail('手工分摊含不属于本次范围的订单');
-    const sum = shares.reduce((n, s) => n + mistMoneyMinor(s.amount), 0);
-    if (sum !== totalMinor) fail(`手工分摊合计 ${major(sum).toFixed(2)} 与费用金额 ${major(totalMinor).toFixed(2)} 不一致`);
-    return shares.filter(s => s.amount > 0);
+    const sumBig = shareRows.reduce((n, s) => n + BigInt(s.minor), BigInt(0));
+    if (sumBig !== BigInt(totalMinor)) fail(`手工分摊合计 ${fmtMinorBig(sumBig)} 与费用金额 ${major(totalMinor).toFixed(2)} 不一致`);
+    return shareRows.filter(s => s.minor > 0).map(({ orderId, orderCode, basisValue, amount }) => ({ orderId, orderCode, basisValue, amount }));
   }
   const key = basis === 'equal' ? null : basis, weights = bases.map(b => key ? b[key] : 1);
   if (key && weights.every(w => !(w > 0))) fail(basis === 'volume' || basis === 'weight' ? `这票出运还没有装箱${basis === 'volume' ? '体积' : '毛重'}，请先录装箱单或换一种口径` : '分摊依据合计为 0，请换一种分摊口径');
@@ -261,9 +269,13 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
   if (date > platformBusinessDate(c.now)) fail('费用日期不能晚于今天');
   const currency = String(p.currency || '').toUpperCase(); if (!/^[A-Z]{3}$/.test(currency)) fail('请选择币种');
   const totalMinor = mistMoneyMinor(p.amount as number); if (!(totalMinor > 0)) fail('费用金额须大于 0');
-  const shares = allocate(root, p, totalMinor, basis);
   let shipmentCode: string | undefined;
-  if (p.scope === 'shipment') { const s = root.fulfillment.shipments.find(x => x.id === p.shipmentId) || fail('出运不存在或不可见', 'NOT_FOUND'); if (s.state === 'cancelled') fail('已取消的出运不能登记费用'); shipmentCode = s.code; }
+  if (p.scope === 'shipment') {
+    const s = (root.fulfillment?.shipments || []).find(x => x.id === p.shipmentId) || fail('出运不存在或不可见', 'NOT_FOUND');
+    if (s.state === 'cancelled') fail('已取消的出运不能登记费用');
+    shipmentCode = s.code;
+  }
+  const shares = allocate(root, p, totalMinor, basis);
   const year = date.slice(0, 4);
   r.orderCosts = r.orderCosts || { expenses: [] };
   const row: OrderExpense = { id: c.id(), code: nextSerialCode(`FY-${year}-`, r.orderCosts.expenses.map(e => e.code), 4), category, vendor: text(p.vendor, '收款方'), ref: text(p.ref, '发票/单据号', 80), date, currency, amount: major(totalMinor), note: text(p.note, '备注', 500),
@@ -292,8 +304,6 @@ export type OrderActualCost = {
    */
   internalSale?: { revenueCny: number; profitCny: number; markupPercent: number } | null;
 };
-/** Markup on internal fabric supply agreed on the fabric order; undefined = at cost. */
-const internalMarkup = (root: MistState, fabricOrderId: string) => root.orders.find(o => o.id === fabricOrderId)?.governance?.contract.internalSupply?.markupPercent;
 /** 单个订单的实际核算；金额单位为元，人民币按 basis 口径折算。 */
 export function orderActualCost(root: MistState, orderId: string, basis: FxBasis, month: string, asOf: string,materialCostBasis?:ReadonlyArray<InternalFabricCostBasis>|null,claimCostBasis?:ReadonlyArray<OrderClaimCostBasis>|null): OrderActualCost {
   const order = root.orders.find(o => o.id === orderId); if (!order) return fail('订单不存在或不可见', 'NOT_FOUND');
@@ -354,8 +364,9 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     const same=revenue.filter(row=>row.currency===o.currency),totalBig=same.reduce((sum,row)=>sum+(tracked.get(row)?.amountMinor ?? (row.amount<0?-BigInt(mistMoneyMinor(-row.amount)):BigInt(mistMoneyMinor(row.amount)))),BigInt(0));
     if(totalBig<BigInt(0))fail('客户贷项超过本币种销售收入');
     const totalAmount = majorBig(totalBig), total = Number(totalBig);
-    const sameCredits=credits.filter(row=>row.currency===o.currency),creditMinor=sameCredits.reduce((sum,row)=>sum+mistMoneyMinor(row.amount),0);
-    const gross=creditMinor?fxOrderActual(root,{id:o.id,currency:o.currency,amount:majorBig(totalBig+BigInt(creditMinor))},month,asOf):undefined;
+    const sameCredits = credits.filter(row => row.currency === o.currency);
+    const creditMinorBig = sameCredits.reduce((sum, row) => sum + BigInt(mistMoneyMinor(row.amount)), BigInt(0));
+    const gross = creditMinorBig > BigInt(0) ? fxOrderActual(root, { id: o.id, currency: o.currency, amount: majorBig(totalBig + creditMinorBig) }, month, asOf) : undefined;
     let act=fxOrderActual(root,{id:o.id,currency:o.currency,amount:totalAmount},month,asOf);
     // Historical gross receipts may exceed sales after a credit. Limit the
     // recognised settled portion to net sales, retaining its actual weighted FX.
@@ -370,13 +381,29 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     }
     // Retain the original credit sources separately from the net FX segments.
     // Their cash refunds/applications are settlements, not another income loss.
-    const delta=gross&&act?act.cnyMinor-gross.cnyMinor:null,parts=delta===null||!sameCredits.length||creditMinor<=0?null:splitMinor(Math.abs(delta),sameCredits.map(credit=>mistMoneyMinor(credit.amount)));
-    includedCredits=sameCredits.map((credit,index)=>{const part=parts?(parts[index]?-parts[index]:0):null;return {key:credit.key,label:credit.label,currency:credit.currency,amount:-credit.amount,cny:part===null?null:major(part),...(delta!==null&&creditMinor>0?{fx:{rate:Math.abs(delta)/creditMinor,label:'原收入折减',estimated:!!gross?.estimatedMinor}}:{}),estimated:!!gross?.estimatedMinor};});
+    const delta = gross && act ? BigInt(act.cnyMinor) - BigInt(gross.cnyMinor) : null;
+    const absDelta = delta === null ? null : (delta < BigInt(0) ? -delta : delta);
+    const deltaSign = delta !== null && delta < BigInt(0) ? BigInt(-1) : BigInt(1);
+    const parts = absDelta === null || !sameCredits.length || creditMinorBig <= BigInt(0)
+      ? null
+      : splitMinorBig(absDelta, sameCredits.map(credit => BigInt(mistMoneyMinor(credit.amount))));
+    includedCredits = sameCredits.map((credit, index) => {
+      const part = parts ? (parts[index] === BigInt(0) ? BigInt(0) : deltaSign * parts[index]) : null;
+      return {
+        key: credit.key,
+        label: credit.label,
+        currency: credit.currency,
+        amount: -credit.amount,
+        cny: part === null ? null : majorBig(part),
+        ...(absDelta !== null && creditMinorBig > BigInt(0) ? { fx: { rate: Number(absDelta) / Number(creditMinorBig), label: '原收入折减', estimated: !!gross?.estimatedMinor } } : {}),
+        estimated: !!gross?.estimatedMinor,
+      };
+    });
   }
   for(const recovery of claimLines.filter(row=>row.kind==='recovery'))revenue.push(line(recovery.key,recovery.label,recovery.currency,mistMoneyMinor(recovery.amount)));
   // 采购：已入账（非暂挂）到票金额 − 索赔扣款；未到票或暂挂未入账按合同暂估
   const bills = (root.payables?.bills || []).filter(b => b.state !== 'void' && !billHeld(b)), deductions = (root.payables?.deductions || []).filter(d => !d.reversed);
-  const billLinePartition = (b: SupplierBill, totalBig: bigint, allocTotal: bigint): Map<string, number> => {
+  const billLinePartition = (b: SupplierBill, totalBig: bigint, allocTotal: bigint): Map<string, bigint> => {
     if (allocTotal <= BigInt(0)) return new Map();
     const groups = new Map<string, bigint>();
     let lineSum = BigInt(0);
@@ -392,23 +419,27 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     const weights = keys.map(k => groups.get(k)!);
     if (totalBig > lineSum) weights.push(totalBig - lineSum);
     const parts = splitMinorBig(allocTotal, weights);
-    const out = new Map<string, number>();
+    const out = new Map<string, bigint>();
     keys.forEach((k, idx) => {
-      if (parts[idx] > BigInt(Number.MAX_SAFE_INTEGER)) fail('金额超出支持范围');
-      out.set(k, Number(parts[idx]));
+      out.set(k, parts[idx]);
     });
     return out;
   };
-  const billTaxCache = new Map<string, Map<string, number>>(), billDedCache = new Map<string, Map<string, number>>();
+  const billTaxCache = new Map<string, Map<string, bigint>>(), billDedCache = new Map<string, Map<string, bigint>>();
   const purchases: OrderCostLine[] = [];
   const markupOwn = internal ? o.governance?.contract.internalSupply?.markupPercent : undefined;
   let internalRevenueMinor = BigInt(0), internalProfitMinor = BigInt(0);
   const transferMissing = new Set<string>();
   let transferEstimated = false;
   for (const p of (root.fulfillment?.purchases || []).filter(p => !p.cancellation && p.state === 'approved')) {
-    let billedGross = 0, billedCost = 0, deducted = 0, billedVatDeducted = false;
+    const isOwnPurchase = p.orderId === orderId;
+    const sourceOrder = isOwnPurchase ? o : root.orders.find(ord => ord.id === p.orderId);
+    const hasInternalSupply = Boolean(sourceOrder?.governance?.contract.internalSupply);
+    if (!isOwnPurchase && !hasInternalSupply) continue;
+    let billedGross = BigInt(0), billedCost = BigInt(0), deducted = BigInt(0), billedVatDeducted = false;
     for (const b of bills) {
-      const mine = b.lines.filter(l => l.purchaseId === p.id).reduce((n, l) => n + mistMoneyMinor(l.amount), 0); if (!mine) continue;
+      const mine = b.lines.filter(l => l.purchaseId === p.id).reduce((n, l) => n + BigInt(mistMoneyMinor(l.amount)), BigInt(0));
+      if (mine === BigInt(0)) continue;
       billedGross += mine; const total = mistMoneyMinor(b.amount), totalBig = BigInt(total);
       if (domestic && b.invoiceType === 'vat-special' && !b.taxMasked && total) {
         if (typeof b.taxAmount !== 'number' || !Number.isFinite(b.taxAmount) || b.taxAmount < 0) {
@@ -417,9 +448,11 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
         if (b.taxAmount > 0) {
           let taxMap = billTaxCache.get(b.id);
           if (!taxMap) { taxMap = billLinePartition(b, totalBig, BigInt(mistMoneyMinor(b.taxAmount))); billTaxCache.set(b.id, taxMap); }
-          const inputTaxShare = Math.min(mine, Math.max(0, mapNumber(taxMap, p.id)));
+          const rawTaxShare = taxMap.get(p.id) ?? BigInt(0);
+          const clampedTaxShare = rawTaxShare > BigInt(0) ? rawTaxShare : BigInt(0);
+          const inputTaxShare = mine < clampedTaxShare ? mine : clampedTaxShare;
           billedCost += mine - inputTaxShare;
-          if (inputTaxShare > 0) billedVatDeducted = true;
+          if (inputTaxShare > BigInt(0)) billedVatDeducted = true;
         } else {
           billedCost += mine;
         }
@@ -433,34 +466,42 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
           dedMap = billLinePartition(b, totalBig, dedTotal);
           billDedCache.set(b.id, dedMap);
         }
-        deducted += mapNumber(dedMap, p.id);
+        deducted += dedMap.get(p.id) ?? BigInt(0);
       }
     }
     const settlements = root.payables?.settlements?.filter(s => s.purchaseId === p.id && s.state === 'confirmed') || [];
     // 已确认最终结算（含短交结案的零数量最终结算）后合同已按实际关闭：成本以已确认结算金额为准，不再暂估未交部分。
     const finalSettled = settlements.some(s => s.final);
-    const contract = finalSettled ? settlements.reduce((sum, s) => sum + settlementNetMinor(s), 0) : Math.max(0, purchaseLineAmountMinor(p.quantity, p.price) - settlements.reduce((sum, s) => sum + settlementDeductionMinor(s), 0));
+    const contract = finalSettled
+      ? settlements.reduce((sum, s) => sum + BigInt(settlementNetMinor(s)), BigInt(0))
+      : (() => {
+          const dedSum = settlements.reduce((sum, s) => sum + BigInt(settlementDeductionMinor(s)), BigInt(0));
+          const poAmt = BigInt(purchaseLineAmountMinor(p.quantity, p.price));
+          return poAmt > dedSum ? poAmt - dedSum : BigInt(0);
+        })();
     // Staged fabric costs read as 坯布 + 染整 on the same item, so both stages are named on their cost lines.
     const stage = p.domain === 'fabric' ? p.kind === 'processing' ? p.stageTerms?.intermediate ? '前道加工 ' : '染整加工 ' : p.materialKind === 'greige' ? '坯布 ' : '' : '';
-    const unbilled = Math.max(0, contract - billedGross), share = (minor: number) => internalFabricCostShare(root, p.id, orderId, minor,materialCostBasis), suffix = p.orderId === orderId ? '' : ' 内部面料';
-    if (share(billedCost)) purchases.push(line('pur:' + p.id, `${stage}${p.code} ${p.supplier}${suffix} 已到票`, p.currency, share(billedCost), billedVatDeducted ? { note: '不含税成本（已扣除可抵扣进项税）' } : {}));
-    if (share(deducted)) purchases.push(line('ded:' + p.id, `${p.code}${suffix} 供应商索赔扣款`, p.currency, -share(deducted)));
-    if (share(unbilled)) purchases.push(line('est:' + p.id, `${stage}${p.code} ${p.supplier}${suffix} 未到票（按合同暂估）`, p.currency, share(unbilled), { estimated: true, ...(domestic ? { note: '含税暂估' } : {}) }));
+    const unbilled = contract > billedGross ? contract - billedGross : BigInt(0), share = (minor: bigint) => internalFabricCostShare(root, p.id, orderId, safeMinorNum(minor), materialCostBasis), suffix = isOwnPurchase ? '' : ' 内部面料';
+    const sharedBilledCost = share(billedCost), sharedDeducted = share(deducted), sharedUnbilled = share(unbilled);
+    if (sharedBilledCost) purchases.push(line('pur:' + p.id, `${stage}${p.code} ${p.supplier}${suffix} 已到票`, p.currency, sharedBilledCost, billedVatDeducted ? { note: '不含税成本（已扣除可抵扣进项税）' } : {}));
+    if (sharedDeducted) purchases.push(line('ded:' + p.id, `${p.code}${suffix} 供应商索赔扣款`, p.currency, -sharedDeducted));
+    if (sharedUnbilled) purchases.push(line('est:' + p.id, `${stage}${p.code} ${p.supplier}${suffix} 未到票（按合同暂估）`, p.currency, sharedUnbilled, { estimated: true, ...(domestic ? { note: '含税暂估' } : {}) }));
     // ord39：本单使用的内部面料按内部价计成本，加成部分记为面料组的内部利润。
-    const markup = p.orderId !== orderId ? internalMarkup(root, p.orderId) : undefined;
-    if (markup) { const baseBig = BigInt(share(billedCost)) - BigInt(share(deducted)) + BigInt(share(unbilled)), extraBig = mulPercentMinorBig(baseBig, markup); if (extraBig !== BigInt(0)) purchases.push(lineBig('mk:' + p.id, `${p.code} 内部面料加成 ${markup}%（面料组利润）`, p.currency, extraBig, { estimated: share(unbilled) > 0 })); }
-    if (markupOwn && p.orderId === orderId) for (const target of root.orders.filter(t => t.id !== orderId)) {
+    const markup = !isOwnPurchase ? sourceOrder?.governance?.contract.internalSupply?.markupPercent : undefined;
+    if (markup) { const baseBig = BigInt(sharedBilledCost) - BigInt(sharedDeducted) + BigInt(sharedUnbilled), extraBig = mulPercentMinorBig(baseBig, markup); if (extraBig !== BigInt(0)) purchases.push(lineBig('mk:' + p.id, `${p.code} 内部面料加成 ${markup}%（面料组利润）`, p.currency, extraBig, { estimated: sharedUnbilled > 0 })); }
+    if (markupOwn && isOwnPurchase) for (const target of root.orders.filter(t => t.id !== orderId)) {
       // Mirror the recipient's cost components and per-line FX rounding exactly. Contract-only
       // totals lose final settlement/deduction changes and introduce cross-destination cent drift.
-      const targetShare = (minor: number) => internalFabricCostShare(root, p.id, target.id, minor, materialCostBasis);
-      const parts = [BigInt(targetShare(billedCost)), -BigInt(targetShare(deducted)), BigInt(targetShare(unbilled))];
+      const targetShare = (minor: bigint) => internalFabricCostShare(root, p.id, target.id, safeMinorNum(minor), materialCostBasis);
+      const targetBilled = targetShare(billedCost), targetDeducted = targetShare(deducted), targetUnbilled = targetShare(unbilled);
+      const parts = [BigInt(targetBilled), -BigInt(targetDeducted), BigInt(targetUnbilled)];
       const extra = mulPercentMinorBig(parts.reduce((n, v) => n + v, BigInt(0)), markupOwn);
       if (![...parts, extra].some(v => v !== BigInt(0))) continue;
       const rate = p.currency === 'CNY' ? { rate: 1, estimated: false } : fxRateFor(root, p.currency, basis, { month, asOf, orderId: target.id });
       if (!rate) { transferMissing.add(p.currency); continue; }
       internalRevenueMinor += [...parts, extra].reduce((n, v) => n + fxMinorBig(v, rate.rate), BigInt(0));
       internalProfitMinor += fxMinorBig(extra, rate.rate);
-      transferEstimated ||= !!rate.estimated || targetShare(unbilled) > 0;
+      transferEstimated ||= !!rate.estimated || targetUnbilled > 0;
     }
   }
   const expenses: OrderCostLine[] = [];

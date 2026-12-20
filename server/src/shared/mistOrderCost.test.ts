@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as fxRates from './mistFxRates';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 import { activeExpenses, applyOrderCostCommand, orderActualCost, orderRevenueSplit, shipmentOrderBases, splitMinor, type OrderCostCommand } from './mistOrderCost';
 import { MistCommandError } from './mistWorkspacePure';
@@ -810,5 +811,89 @@ describe('订单实际成本与费用分摊', () => {
         expect.objectContaining({ code: 'FORBIDDEN', message: '需要真实账号' }),
       );
     }
+  });
+
+  it('W167: checks cancelled shipment before allocate, uses BigInt manual sum, and keeps positive delta sign under extreme inverse FX', () => {
+    // 1) Cancelled shipment without packing/lines returns cancelled error before allocate()
+    const f = fixture();
+    f.shipment.state = 'cancelled';
+    f.shipment.lines = [];
+    expect(() => f.run('cost.expense.register', {
+      category: 'freight', date: '2026-10-15', currency: 'USD', amount: 100,
+      scope: 'shipment', shipmentId: f.shipment.id, basis: 'volume',
+    })).toThrow('已取消的出运不能登记费用');
+
+    // 2) Manual split sum exceeding Number.MAX_SAFE_INTEGER uses BigInt without silent rounding
+    const maxAllowed = 999_999_999_999; // 999,999,999,999.00
+    const ctx = { id: () => 'w167-cost', now: '2026-10-18T02:00:00Z', actorName: '财务李', actorId: 'demo-reviewer' } as unknown as MistContext;
+    const sMan = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    const orderIds = Array.from({ length: 100 }, (_, i) => {
+      const id = `o-m-${i}`;
+      sMan.orders.push({ id, code: `SO-M-${i}`, customer: 'C', currency: 'CNY', amount: 10 } as any);
+      return id;
+    });
+    const manual = [
+      ...orderIds.slice(0, 99).map(orderId => ({ orderId, amount: maxAllowed })),
+      { orderId: orderIds[99], amount: 1.01 },
+    ];
+    let manMsg = '';
+    try {
+      applyOrderCostCommand(sMan, {
+        type: 'cost.expense.register',
+        payload: { category: 'freight', date: '2026-10-15', currency: 'CNY', amount: 100, scope: 'orders', orderIds, basis: 'manual', manual },
+      }, ctx);
+    } catch (err: any) { manMsg = err.message; }
+    expect(manMsg).toContain('98999999999902.01');
+
+    // 3) Extreme inverse FX: when act.cnyMinor > gross.cnyMinor (delta > 0), includedCredits.cny stays positive (never forced negative)
+    const sFx = appendFrozenCreditDocumentV2(frozenCreditDocumentFixture({ id: 'proof', name: 'approval.txt', mimeType: 'text/plain', size: 1 } as any));
+    const oid = CREDIT_DOCUMENT_IDS.order;
+    sFx.payables!.bills = [];
+    sFx.fxPeriodRates = [{ id: 'fx-low', currency: 'USD', month: '2026-10', rate: '1' }] as any;
+    sFx.receipts = [{ id: 'r-hi', date: '2026-10-13', currency: 'USD', amount: 40, remaining: 0 } as any];
+    sFx.allocations = [{ id: 'al-hi', receiptId: 'r-hi', invoiceId: CREDIT_DOCUMENT_IDS.invoice, amount: 40, currency: 'USD' } as any];
+    sFx.fxRecords = [{ id: 'fx-hi', kind: 'settlement', date: '2026-10-13', currency: 'USD', amount: 40, localCurrency: 'CNY', localAmount: 400, receipts: [{ receiptId: 'r-hi', amount: 40 }] } as any];
+    const normalCost = orderActualCost(sFx, oid, 'actual', '2026-10', '2026-10-14');
+    expect(normalCost.includedCredits).toHaveLength(1);
+    expect(normalCost.includedCredits![0].cny).toBe(-20);
+
+    const spy = vi.spyOn(fxRates, 'fxOrderActual').mockImplementation((_root, ord) => {
+      const isGross = ord.amount === 60;
+      return {
+        cnyMinor: isGross ? 40000 : 40500,
+        settledMinor: 4000,
+        settledCnyMinor: isGross ? 40000 : 40500,
+        settledRate: 10,
+        estimatedMinor: 0,
+        estimated: false,
+        rate: 10,
+      } as any;
+    });
+    try {
+      const invCost = orderActualCost(sFx, oid, 'actual', '2026-10', '2026-10-14');
+      expect(invCost.includedCredits).toHaveLength(1);
+      expect(invCost.includedCredits![0].cny).toBe(5);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 4) BigInt accumulation in orderActualCost billedGross/billedCost/deducted/contract for purchases
+    const sBigPo = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    sBigPo.orders.push({ id: 'o-bp', code: 'SO-BP', customer: 'C', currency: 'CNY', amount: 100, tradeScope: 'domestic' } as any);
+    sBigPo.fulfillment.purchases.push({ id: 'po-bp', code: 'PO-BP', orderId: 'o-bp', supplier: 'S', state: 'approved', quantity: 1, price: 10, currency: 'CNY', kind: 'finished', domain: 'garment' } as any);
+    sBigPo.payables = {
+      bills: [
+        { id: 'b-bp', code: 'AP-BP', state: 'open', currency: 'CNY', amount: 10, lines: [
+          ...Array.from({ length: 99 }, () => ({ purchaseId: 'po-bp', amount: maxAllowed })),
+          { purchaseId: 'po-bp', amount: 1.01 },
+        ] },
+      ],
+      deductions: [],
+    } as any;
+    expect(() => orderActualCost(sBigPo, 'o-bp', 'period', '2026-10', '2026-10-18')).toThrow('金额超出安全整数范围');
+    // Unrelated order without internalSupply must NOT fail due to o-bp's huge billedGross
+    sBigPo.orders.push({ id: 'o-ok', code: 'SO-OK', customer: 'C', currency: 'CNY', amount: 100, tradeScope: 'domestic' } as any);
+    sBigPo.fulfillment.purchases.push({ id: 'po-ok', code: 'PO-OK', orderId: 'o-ok', supplier: 'S', state: 'approved', quantity: 1, price: 40, currency: 'CNY', kind: 'finished', domain: 'garment' } as any);
+    expect(orderActualCost(sBigPo, 'o-ok', 'period', '2026-10', '2026-10-18')).toMatchObject({ status: 'ok', purchaseCny: 40, revenueCny: 100, marginEx: 60 });
   });
 });
