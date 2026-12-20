@@ -251,7 +251,6 @@ const SALES_SORT_COLS: Pick<Column<CustomerSalesRow>, 'key' | 'sortValue'>[] = [
 ];
 const MARGIN_SORT_COLS: Pick<Column<OrderMarginRow>, 'key' | 'sortValue'>[] = [
   { key: 'code', sortValue: r => r.code },
-  { key: 'customer', sortValue: r => r.customer },
   { key: 'revenue', sortValue: r => r.revenue },
   { key: 'cost', sortValue: r => r.cost },
   { key: 'margin', sortValue: r => r.margin ?? -Infinity },

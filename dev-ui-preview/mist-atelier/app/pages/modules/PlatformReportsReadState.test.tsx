@@ -521,6 +521,21 @@ it('W118: uses wide MistPage, keeps all 5 report tables <= 940px minWidth withou
     const origTableEn = getByRole(host, 'table', { name: 'Order gross profit', exact: true });
     expect(origTableEn.querySelector('[title="Gross Profit Margin"]')?.textContent).toBe('Margin %');
     expect(origTableEn.querySelector('[title="Invoice received"]')?.textContent).toBe('Billed');
+
+    // Switch back to period basis (CNY) to verify cnyColumns en-US compact headers and 暂估 text
+    const fxBasisEn = getByRole(host, 'combobox', { name: 'Conversion Standard' }) as HTMLSelectElement;
+    await act(async () => {
+      fxBasisEn.value = 'period';
+      fxBasisEn.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const cnyTableEn = getByRole(host, 'table', { name: 'Order Gross Profit (RMB)', exact: true });
+    expect(cnyTableEn.querySelector('[title="Purchase cost"]')?.textContent).toBe('Pur. cost');
+    expect(cnyTableEn.querySelector('[title="Gross Profit · Excluding Tax Refund"]')?.textContent).toBe('GP (ex. rebate)');
+    expect(cnyTableEn.querySelector('[title="Export Tax Rebate"]')?.textContent).toBe('Rebate');
+    expect(cnyTableEn.querySelector('[title="Gross Profit · Including Tax Refund"]')?.textContent).toBe('GP (inc. rebate)');
+    expect(cnyTableEn.textContent).toContain('Estimated');
+    expect(cnyTableEn.textContent).not.toContain('暂估');
+    expect(cnyTableEn.textContent).not.toMatch(/[\u4e00-\u9fff]/);
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');

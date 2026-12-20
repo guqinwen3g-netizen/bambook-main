@@ -488,27 +488,28 @@ it('W118: converges invoice table min widths and localizes CSV export in en-US w
     const exportBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('data-ai-guide') === 'invoices.export')!;
     await act(async () => exportBtn.click());
     const [enFile, enHeaders, enRows] = store.csv.mock.calls.at(-1)!;
-    // TODO(W119): flip filename assertion once '应收票据当前台账' EN key lands in services/locales/.
-    expect(enFile).toBe('应收票据当前台账.csv');
+    expect(enFile).toBe('Receivables current ledger.csv');
+    expect(enFile).not.toMatch(/[\u4e00-\u9fff]/);
     expect(enHeaders).toEqual([
-      '票据', // TODO(W119): missing EN key
+      'Document',
       'Counterparty',
       'Source Order',
-      '来源类型', // TODO(W119): missing EN key
+      'Source type',
       'Invoice amount',
       'Currency',
-      '到账核销', // TODO(W119): missing EN key
+      'Receipt allocation',
       'Credit deduction',
       'Bank charges',
       'Write-off adjustments',
       'Unreceived balance',
       'Unexplained difference',
       'Due',
-      '账龄', // TODO(W119): missing EN key
+      'Aging',
       'Status',
-      '账期依据', // TODO(W119): missing EN key
+      'Payment term basis',
       'Customer acceptance date',
     ]);
+    for (const h of enHeaders) expect(h).not.toMatch(/[\u4e00-\u9fff]/);
     const enRowA = enRows.find((r: any[]) => r[0] === 'CI-A');
     expect(enRowA[3]).toBe('Shipment CI');
     expect(enRowA[13]).toBe('Overdue >90 days');

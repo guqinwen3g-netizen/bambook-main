@@ -104,4 +104,17 @@ export const opsW118English: Record<string, string> = {
 
   // ClaimsPage
   '案件附件已保存': 'Claim attachment saved',
+
+  // Wave 119 closure — InvoicePage CSV, SettingsPage, DocumentCenterPage, ReportSchedules, order runtime states
+  '应收票据当前台账': 'Receivables current ledger',
+  '票据': 'Document',
+  '到账核销': 'Receipt allocation',
+  '账龄': 'Aging',
+  '账期依据': 'Payment term basis',
+  '设置未完成': 'Settings not completed',
+  '到期日未填写': 'Due date not set',
+  '单据目录': 'Document registry',
+  '附件为截至 {0} 的{1}。': 'Attached is the {1} as of {0}.',
+  '部分条目备料中': 'Some lines preparing materials',
+  '待终期 QC': 'Pending final QC',
 };

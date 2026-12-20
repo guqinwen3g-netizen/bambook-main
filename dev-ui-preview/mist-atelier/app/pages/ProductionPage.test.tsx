@@ -883,11 +883,16 @@ describe('W67-Fix-B ProductionPage hardening', () => {
     id: 'qcr-w118', taskId: 'qc-w118', report: 'R-W118', result, reviewer: 'QC', reviewedAt: '2026-09-20T08:00:00Z', opinion: 'note', fileIds: [],
    });
 
-   // 1. NOK banner
+   // 1. NOK banner + KeyValue status values ('质量阻断' / '已完工' / '待确认')
+   fact.customerAcceptance = undefined;
    s.fulfillment.qcTasks = [{ ...baseTask, state: 'blocked' } as any];
    s.fulfillment.qcReports = [makeReport('reject') as any];
    await mount({ view: 'production-board', productionId: branch.id });
    expect(document.body.textContent).toContain('QC-W118 · Awaiting re-inspection and business confirmation');
+   const kvText = [...document.querySelectorAll('.mist-kv dd')].map(el => el.textContent?.trim());
+   expect(kvText).toContain('Quality block');
+   expect(kvText).toContain('Completed');
+   expect(kvText).toContain('Awaiting confirmation');
 
    // 2. awaitingBusiness (distinct from conditionalQc)
    s.fulfillment.qcTasks = [
