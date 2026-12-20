@@ -441,9 +441,9 @@
   "verification": {
     "playback": {
       "status": "passed",
-      "checkedAt": "2026-12-20T02:09:12.158Z",
-      "softwareCommit": "31ae2b4042411d15717d33f0d2c4a466281be956",
-      "contentSha256": "6a73020634f975ac1e01607fda7af3713033b3394d32c3c78f909cd9dca194f9"
+      "checkedAt": "2026-12-20T02:30:30.230Z",
+      "softwareCommit": "b5ba417d75f95eb832217380380e08e5b6177e6e",
+      "contentSha256": "0fda66862e6fb9b5525134b89b56dc6ab8fcbd6042e8133b31c5ed7c2fad8fd4"
     }
   }
 }
