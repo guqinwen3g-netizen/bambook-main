@@ -1268,3 +1268,55 @@ it('W149: locks expectedRevision (incl. 0, failure retry, consumed revision, and
   render('stk-w149');
   expect(queryByRole(document.body, 'dialog', { name: '释放预留' })).toBeNull();
 });
+
+it('W149-R2 B2/B3: warehouse catalog captures revision on click (rev 5 -> 6) and repairSpec strips consumed revision without silent ack upgrade', async () => {
+  // 1) B2: enter 仓库目录 at rev 5, bump to rev 6, then click 新建 -> must send expectedRevision: 6 (not render-time 5)
+  store.workspace = { id: 'ws-wh-b2', revision: 5 };
+  render();
+  await click(getByRole(host, 'button', { name: '仓库目录', exact: true }));
+  store.workspace = { id: 'ws-wh-b2', revision: 6 };
+  render();
+  await click(getByRole(host, 'button', { name: '新建', exact: true }));
+  typeInto(getByRole(host, 'textbox', { name: '仓库代码' }) as HTMLInputElement, 'WH-B2');
+  typeInto(getByRole(host, 'textbox', { name: '仓库名称' }) as HTMLInputElement, '新仓');
+  typeInto(getByRole(host, 'textbox', { name: '仓库地址' }) as HTMLInputElement, '上海');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  store.run.mockResolvedValueOnce({ result: { id: 'wh-b2' } });
+  await click(getByRole(host, 'button', { name: '确认保存' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.claimInventory.warehouse.save', payload: expect.objectContaining({ code: 'WH-B2' }) }),
+    { expectedRevision: 6 },
+  );
+  await click(getByRole(host, 'button', { name: '返回库存台账', exact: true }));
+
+  // 2) B3: consumed revision >= 3 -> opening move dialog sends NO expectedRevision field
+  store.state = {
+    ...store.state!,
+    fulfillment: {
+      ...store.state!.fulfillment,
+      stock: [...store.state!.fulfillment.stock, stock('stk-b3', { available: 50 })],
+    },
+  };
+  store.workspace = { id: 'ws-inv-b3', revision: 3 };
+  render('stk-b3');
+  await click(getByRole(host, 'button', { name: '登记移位' }));
+  const mv1 = getByRole(document.body, 'dialog', { name: '登记库存移位' });
+  typeInto(getByRole(mv1, 'textbox', { name: '移入位置' }) as HTMLInputElement, 'B-1');
+  typeInto(getByRole(mv1, 'textbox', { name: '接收 / 交付方' }) as HTMLInputElement, '仓管');
+  typeInto(getByRole(mv1, 'textbox', { name: '交接依据' }) as HTMLTextAreaElement, '移位1');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(mv1, 'button', { name: '登记移位' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.inventory.move' }),
+    { expectedRevision: 3 },
+  );
+  // Same revision 3 is now consumed -> next move omits expectedRevision completely
+  await click(getByRole(host, 'button', { name: '登记移位' }));
+  const mv2 = getByRole(document.body, 'dialog', { name: '登记库存移位' });
+  typeInto(getByRole(mv2, 'textbox', { name: '移入位置' }) as HTMLInputElement, 'B-2');
+  typeInto(getByRole(mv2, 'textbox', { name: '接收 / 交付方' }) as HTMLInputElement, '仓管');
+  typeInto(getByRole(mv2, 'textbox', { name: '交接依据' }) as HTMLTextAreaElement, '移位2');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(mv2, 'button', { name: '登记移位' }));
+  expect(store.run.mock.calls.at(-1)).toHaveLength(1);
+});

@@ -965,3 +965,46 @@ it('W149: documents.save, documents.bl, and documents.generate capture opened ex
   render(undefined, 's');
   expect(queryByRole(document.body, 'dialog', { name: '生成单据' })).toBeNull();
 });
+
+it('W149-R2 B4: issueSpec uses revLock.resolveRevision (uses ack 6 over stale 5; blocks consumed 5)', async () => {
+  // Scenario A: previous write returns receipt.revision = 6 while workspace.revision lags at 5
+  store.workspace = { id: 'ws-b4a', revision: 5 };
+  store.state!.fulfillment.documents.push(
+    doc('pl-b4a', 'PL', { number: 'PL-B4A' }),
+    doc('ci-b4a', 'CI', { number: 'CI-B4A' }),
+  );
+  render('pl-b4a');
+  await click(getByRole(host.querySelector('[data-document-detail="pl-b4a"]') as HTMLElement, 'button', { name: '编辑草稿' }));
+  const editDlgA = getByRole(document.body, 'dialog', { name: '编辑单据草稿' });
+  store.run.mockResolvedValueOnce({ result: {}, revision: 6 });
+  await click(getByRole(editDlgA, 'button', { name: '保存草稿' }));
+  // workspace.revision still lags at 5, issueSpec must send ack 6
+  render('ci-b4a');
+  await click(getByRole(host.querySelector('[data-document-detail="ci-b4a"]') as HTMLElement, 'button', { name: '签发' }));
+  const issueDlgA = getByRole(document.body, 'dialog');
+  store.run.mockResolvedValueOnce({ result: {}, revision: 7 });
+  await click(getByRole(issueDlgA, 'button', { name: '确认签发' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.documents.issue', payload: { id: 'ci-b4a' } },
+    { expectedRevision: 6 },
+  );
+
+  // Scenario B: previous write at revision 5 returns NO receipt.revision (5 consumed), workspace.revision still lags at 5
+  store.workspace = { id: 'ws-b4b', revision: 5 };
+  store.state!.fulfillment.documents.push(
+    doc('pl-b4b', 'PL', { number: 'PL-B4B' }),
+    doc('ci-b4b', 'CI', { number: 'CI-B4B' }),
+  );
+  render('pl-b4b');
+  await click(getByRole(host.querySelector('[data-document-detail="pl-b4b"]') as HTMLElement, 'button', { name: '编辑草稿' }));
+  const editDlgB = getByRole(document.body, 'dialog', { name: '编辑单据草稿' });
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(editDlgB, 'button', { name: '保存草稿' }));
+  const callsBeforeIssue = store.run.mock.calls.length;
+  render('ci-b4b');
+  await click(getByRole(host.querySelector('[data-document-detail="ci-b4b"]') as HTMLElement, 'button', { name: '签发' }));
+  const issueDlgB = getByRole(document.body, 'dialog');
+  await click(getByRole(issueDlgB, 'button', { name: '确认签发' }));
+  expect(store.run).toHaveBeenCalledTimes(callsBeforeIssue);
+  expect(issueDlgB.textContent).toContain('单据资料未读取，请重新打开后核对');
+});

@@ -176,3 +176,51 @@ it('W149: CustomerCodeDialog and non-trim ProductSources lock opened expectedRev
   await rerender();
   expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 });
+
+it('W149-R2 B5/SF2: shares revLock between CustomerCodeDialog and ProductSources across lagging workspace.revision and closes on product switch', async () => {
+  const st = bridge.current.state;
+  st.market.suppliers.push(
+    { id: 'sup-b5', code: 'S-B5', name: '共享锁厂', type: '面料工厂', capabilities: '织造', country: 'CN', address: '', capacity: 0, capacityUnit: '', leadDays: 7, status: 'active', contacts: [], certificates: [], ratings: [], fileIds: [], note: '', createdAt: '2026-10-10T00:00:00Z', updatedAt: '2026-10-10T00:00:00Z' },
+  );
+  const p = product('FAB-01');
+  const other = product('GAR-01');
+  p.sources = [{ supplierId: 'sup-b5', supplierCode: 'M-B5', price: '10', currency: 'EUR', moq: '50', leadDays: 7 }];
+  bridge.current.workspace = { id: 'ws-b5', revision: 5 };
+  bridge.current.run.mockReset();
+
+  const renderProduct = async (id: string) => {
+    const Page = MARKET_PAGES.products;
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'products', id, detail: 'full' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+  };
+  await mount('products', p.id, undefined, 'full');
+
+  // 1) Save CustomerCodeDialog at rev 5 with receipt.revision = 6 while workspace.revision lags at 5
+  await act(async () => (host.querySelector('[aria-label="客户编码表"] button') as HTMLButtonElement).click());
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'r-b5-1', revision: 6, result: { id: p.id } });
+  await click('保存');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'market.product.save' }),
+    { expectedRevision: 5 },
+  );
+
+  // Immediately reopen CustomerCodeDialog while workspace.revision still lags at 5 -> must send expectedRevision: 6
+  await act(async () => (host.querySelector('[aria-label="客户编码表"] button') as HTMLButtonElement).click());
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'r-b5-2', result: { id: p.id } });
+  await click('保存');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'market.product.save' }),
+    { expectedRevision: 6 },
+  );
+
+  // 2) Revision 6 was consumed without receipt.revision -> immediately open ProductSources and save omits expectedRevision
+  await click('更新报价');
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'r-b5-3', result: {} });
+  await click('保存');
+  expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 3) SF2: switching product closes open CustomerCodeDialog
+  await act(async () => (host.querySelector('[aria-label="客户编码表"] button') as HTMLButtonElement).click());
+  expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
+  await renderProduct(other.id);
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+});

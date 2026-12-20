@@ -158,6 +158,16 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   const market = (w.state as (typeof w.state & { market?: MarketState }) | null)?.market;
   const canWrite = session.hasPermission('products:write') && product.status === 'active';
   const [editing, setEditing] = React.useState(false);
+  const [editingSnap, setEditingSnap] = React.useState<LockSnapshot | null>(null);
+  const scopeKey = `${w.workspace?.id ?? ''}\0${session.sessionKey || ''}\0${session.user?.id || ''}`;
+  const revLock = useRevisionLock(scopeKey, w.workspace?.revision, () => {
+    setEditing(false);
+    setEditingSnap(null);
+  });
+  React.useEffect(() => {
+    setEditing(false);
+    setEditingSnap(null);
+  }, [product.id]);
   const specFields = PRODUCT_SPEC_FIELDS[product.category];
   const dev = w.state?.devs.find(d => d.id === product.sourceDevId), version = w.state?.versions.find(v => v.id === product.sourceVersionId);
   const refs = market && w.state ? productReferences(product, market, w.state.orders, w.state.orderLines, go) : [];
@@ -177,12 +187,12 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
       {product.category === 'fabric' && product.unit === '件' && <Banner tone="warn" title={uiText("面料计价单位为“件”")}>{uiText("请核对是否应按米、码或公斤计价。")}</Banner>}
     </section>
     {product.category==='garment'&&!!product.materialUses?.length&&<section className="mist-product-section"><CardHeader title={uiText('归档用料')}/><GarmentMaterialRows rows={product.materialUses}/></section>}
-    {product.category==='trimming'&&<TrimCatalogDetails key={product.id} product={product}/>}
+    {product.category==='trimming'&&<TrimCatalogDetails key={`trim:${product.id}`} product={product}/>}
     <section className="mist-product-section" aria-label={uiText("客户编码表")}>
-      <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" onClick={() => setEditing(true)}>{uiText("编辑")}</Button> : undefined} />
+      <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" onClick={() => { setEditingSnap(revLock.capture()); setEditing(true); }}>{uiText("编辑")}</Button> : undefined} />
       {product.customerCodes?.length ? <KeyValue items={product.customerCodes.map(c => ({ label: w.state?.customers.find(x => x.id === c.customerId)?.name || '客户已不存在', value: c.code, mono: true }))} /> : <EmptyState compact title={uiText("未登记客户编码")} />}
     </section>
-    <ProductSources product={product} canWrite={canWrite} />
+    <ProductSources key={`sources:${product.id}`} product={product} canWrite={canWrite} revLock={revLock} scopeKey={scopeKey} />
     <section className="mist-product-section" aria-label={uiText("来源链")}>
       <CardHeader title={uiText("来源链")} />
       {product.sourceVersionId ? <ol className="mist-product-chain">
@@ -206,32 +216,25 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
       {product.category !== 'trimming' && <Button icon={ShoppingCart} disabled={archived || !canOrder} title={uiText(!canOrder ? '需要订单编辑权限' : archived ? '归档产品须先恢复' : '以本档案为来源创建订单')} onClick={() => go('orders/new', 'product:' + product.id, { section: product.category, ...(product.customerCodes?.[0] ? { customerId: product.customerCodes[0].customerId } : {}) })}>{uiText("复购下单")}</Button>}
       <Button icon={FileText} disabled={archived || !canQuote} title={uiText(!canQuote ? '需要报价编辑权限' : archived ? '归档产品须先恢复' : '新建报价并带入本档案')} onClick={() => go('quotations', undefined, { section: 'product:' + product.id })}>{uiText("加入报价")}</Button>
     </div>
-    {editing && <CustomerCodeDialog key={product.id} product={product} onClose={() => setEditing(false)} />}
+    {editing && <CustomerCodeDialog key={`codes:${product.id}`} product={product} snap={editingSnap} revLock={revLock} onClose={() => { setEditing(false); setEditingSnap(null); }} />}
   </div>;
 }
 
-function CustomerCodeDialog({ product, onClose }: { product: MarketProduct; onClose: () => void }) {
+type SharedRevLock = ReturnType<typeof useRevisionLock>;
+function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { product: MarketProduct; snap: LockSnapshot | null; revLock: SharedRevLock; onClose: () => void }) {
   useInterfaceLanguage();
-  const w = useMistWorkspace(), session = useMistSession();
+  const w = useMistWorkspace();
   const customers = w.state?.customers || [];
   const [rows, setRows] = React.useState(() => product.customerCodes?.map(c => ({ customerId: c.customerId, code: c.code })) || []);
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
   const lockRef = React.useRef<symbol | null>(null);
   const liveRef = React.useRef(true);
-  const openedSnapRef = React.useRef<LockSnapshot | null>(null);
-  const scopeKey = `${w.workspace?.id ?? ''}\0${session.sessionKey || session.user?.id || ''}`;
-  const revLock = useRevisionLock(scopeKey, w.workspace?.revision, () => {
-    lockRef.current = null;
-    openedSnapRef.current = null;
-    setBusy(false);
-    setError('');
-    onClose();
-  });
+  const openedSnapRef = React.useRef<LockSnapshot | null>(propSnap);
   React.useLayoutEffect(() => {
-    if (openedSnapRef.current === null || openedSnapRef.current.scope !== scopeKey) {
-      openedSnapRef.current = revLock.capture();
+    if (openedSnapRef.current === null) {
+      openedSnapRef.current = propSnap ?? revLock.capture();
     }
-  }, [scopeKey, revLock.capture]);
+  }, [propSnap, revLock.capture]);
   React.useEffect(() => {
     liveRef.current = true;
     return () => { liveRef.current = false; };
@@ -248,11 +251,13 @@ function CustomerCodeDialog({ product, onClose }: { product: MarketProduct; onCl
   const save = async () => {
     if (lockRef.current) return;
     if (rows.some(r => !r.code.trim())) { setError('请填写每个客户的编码，或删除空行'); return; }
-    const snap = openedSnapRef.current ?? revLock.capture();
+    const snap = propSnap ?? openedSnapRef.current ?? revLock.capture();
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) { onClose(); return; }
     const token = Symbol('customer-code-save');
     lockRef.current = token;
     setBusy(true); setError('');
-    unsaved.release();
+    const wasDirty = dirty;
+    if (wasDirty) unsaved.release();
     try {
       const command: MistCommand = { type: 'market.product.save', payload: { id: product.id, input: { ...productSaveInput(product), customerCodes: rows.map(r => ({ customerId: r.customerId, code: r.code.trim() })) } } };
       const receipt = snap.expectedRevision !== undefined
@@ -261,7 +266,7 @@ function CustomerCodeDialog({ product, onClose }: { product: MarketProduct; onCl
       revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
       if (liveRef.current && revLock.isCurrent(snap.scope, snap.epoch)) onClose();
     } catch (e) {
-      unsaved.restore();
+      if (wasDirty) unsaved.restore();
       if (liveRef.current && revLock.isCurrent(snap.scope, snap.epoch)) setError(e instanceof Error ? e.message : '保存未完成');
     } finally {
       if (lockRef.current === token) lockRef.current = null;
@@ -286,7 +291,7 @@ function CustomerCodeDialog({ product, onClose }: { product: MarketProduct; onCl
 }
 
 /** mar56：一个档案可有多家供应工厂，各自登记报价、MOQ 与交期；价格变动留历史，采购与询价成交价另在各自记录中。 */
-function ProductSources({ product, canWrite }: { product: MarketProduct; canWrite: boolean }) {
+function ProductSources({ product, canWrite, revLock, scopeKey }: { product: MarketProduct; canWrite: boolean; revLock: SharedRevLock; scopeKey: string }) {
   useInterfaceLanguage();
   const w = useMistWorkspace(), { go } = useNav();
   const today = supplierBusinessDay(businessNow());
@@ -297,12 +302,12 @@ function ProductSources({ product, canWrite }: { product: MarketProduct; canWrit
   const currentOffer=product.sources?.find(s=>s.supplierId===viewingTerms),terms=currentOffer?.quoteTerms;
   const sources = product.sources || [];
   const isTrim=product.category==='trimming',session=useMistSession();
-  const scopeKey = `${w.workspace?.id ?? ''}\0${session.sessionKey || session.user?.id || ''}`;
-  const revLock = useRevisionLock(scopeKey, w.workspace?.revision, () => {
+  React.useLayoutEffect(() => {
     setEditing(null);
     setViewingTerms(null);
-  });
+  }, [product.id, scopeKey]);
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
     const receipt = snap.expectedRevision !== undefined
       ? await w.run(command, { expectedRevision: snap.expectedRevision })
       : await w.run(command);

@@ -2044,8 +2044,8 @@ it('W139: captures opened expectedRevision for send, confirm, return.reverse, re
   session.id = prevSessionId;
   render();
 
-  // 4) amend.withdraw sends current rendered revision (including 0) in a fresh scope
-  store.workspace = { id: 'ws-lock-amd', revision: 0 };
+  // 4) amend.withdraw sends current rendered revision (including 0)
+  store.workspace = { id: 'ws-lock', revision: 0 };
   pushPurchase(purchase('lock-amd', approved({
     amendments: [{ id: 'amd-1', state: 'pending', from: { quantity: 100, price: 0.3, due: '2026-10-30' }, to: { quantity: 110, price: 0.3, due: '2026-10-30' }, reason: '加单', evidence: '邮件', fileIds: [], requesterId: 'buyer', requestedBy: '经办人', requestedAt: '2026-10-05T00:00:00Z', reviewerIds: ['boss'] } as any],
   })));

@@ -27,7 +27,7 @@ import { useMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { useNav } from '../../nav';
 import { ModuleEditorDialog, ModuleEditorPage, moduleFileIds, moduleSignature, signatureField, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
-import { useRecordAttachment, choiceField, deliveryTargetPayload, emptyOption, Events, exportRecords, field, localNow, number, parseRolls, parseSource, RecordFiles, SourceLink, sourceOptions, status, text, today, useEditor } from './fulfillmentKit';
+import { useRecordAttachment, type RecordAttachmentRun, choiceField, deliveryTargetPayload, emptyOption, Events, exportRecords, field, localNow, number, parseRolls, parseSource, RecordFiles, SourceLink, sourceOptions, status, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, RecordDisclosure, shortWhen, useListDetailRoute } from './pageKit';
 import { RfqLedger, rfqLedgerExport, rfqLedgerRows } from './SourcingRequests';
@@ -252,38 +252,25 @@ export function ProcurementPage() {
   useInterfaceLanguage();
   const { state, workspace, run, error, refresh, loading, saving, pending, downloadFile } = useMistWorkspace(), session = useMistSession(), reviews = useOptionalMistReviews(), editor = useEditor(), { go, route } = useNav();
   const toast = useToast();
-  const attachFiles=useRecordAttachment();
+  const attachExecRef = React.useRef<RecordAttachmentRun | null>(null);
+  const attachFiles = useRecordAttachment((command, options) =>
+    attachExecRef.current ? attachExecRef.current(command, options) : run(command, options),
+  );
   const curWorkspaceId = workspace?.id ?? '';
   const curUserId = session.user?.id ?? '';
-  const curAuthKey = session.sessionKey || curUserId;
+  const curAuthKey = `${session.sessionKey || ''}\0${curUserId}`;
   const scopeKey = `${curWorkspaceId}\0${curAuthKey}`;
   const liveSource = React.useRef({ state, revision: workspace?.revision });
   const scopeRef = React.useRef(scopeKey);
-  const latestScopePartsRef = React.useRef({ workspaceId: curWorkspaceId, authKey: curAuthKey });
   const settleLockRef = React.useRef<LockSnapshot | null>(null);
-  const resetOnScopeRef = React.useRef<() => void>(() => {});
   React.useLayoutEffect(() => {
     liveSource.current = { state, revision: workspace?.revision };
     scopeRef.current = scopeKey;
-    latestScopePartsRef.current = { workspaceId: curWorkspaceId, authKey: curAuthKey };
-  }, [state, workspace?.revision, scopeKey, curWorkspaceId, curAuthKey]);
-  const revLock = useRevisionLock(scopeKey, workspace?.revision, () => resetOnScopeRef.current());
-  const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
-    const sendOptions = snap.expectedRevision !== undefined
-      ? { ...options, expectedRevision: snap.expectedRevision }
-      : options;
-    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
-  };
-  const runWithChecked = async (command: MistCommand, checkedRevision: unknown, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
-    const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
-    const sendOptions = expectedRevision !== undefined
-      ? { ...options, expectedRevision }
-      : options;
-    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
-    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+  }, [state, workspace?.revision, scopeKey]);
+  const stripExpectedRevision = (options?: Parameters<typeof run>[1]) => {
+    if (!options || !('expectedRevision' in options)) return options;
+    const { expectedRevision: _drop, ...rest } = options;
+    return Object.keys(rest).length ? rest : undefined;
   };
   const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [entryChoice, setEntryChoice] = React.useState<Entry | null>(null);
   const [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
@@ -464,31 +451,61 @@ export function ProcurementPage() {
   React.useEffect(()=>{if(!can){editor.open(null);setBatchOpen(false);}if(!canSettle){settleLockRef.current=null;setSettlePurchaseId(null);setSettleFailure('');}if(dialog&&!canDialog)setDialog(null);},[can,canSettle,canDialog,dialog]);
   // ord12：从辅料档案「采购下单」进入时，按档案预填辅料采购（来源订单条目由采购选择）。
   const trimId = route.section?.startsWith('trim:') ? route.section.slice(5) : '', trimOpened = React.useRef('');
+  const revLock = useRevisionLock(scopeKey, workspace?.revision, () => {
+    const prev = prevScopeRef.current;
+    const isColdHydrate = prev.workspaceId === '' && curWorkspaceId !== '' && prev.authKey === curAuthKey;
+    prevScopeRef.current = { workspaceId: curWorkspaceId, authKey: curAuthKey };
+    if (isColdHydrate) return;
+    opEpochRef.current += 1;
+    busyRef.current = false;
+    settleLockRef.current = null;
+    setPicked(null);
+    setDrawer(false);
+    setDomainChoice(null);
+    setEntryChoice(null);
+    setStageFilter('all');
+    setFlagFilter('all');
+    setQuery('');
+    setBatchOpen(false);
+    setSettlePurchaseId(null);
+    setSettleWorking(false);
+    setSettleFailure('');
+    trimOpened.current = '';
+    setDialog(null);
+    setFailure('');
+    editor.open(null);
+  });
+  const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    const baseOptions = stripExpectedRevision(options);
+    const sendOptions = snap.expectedRevision !== undefined
+      ? { ...baseOptions, expectedRevision: snap.expectedRevision }
+      : baseOptions;
+    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
+  const runWithChecked = async (command: MistCommand, checkedRevision: unknown, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
+    const baseOptions = stripExpectedRevision(options);
+    const sendOptions = expectedRevision !== undefined
+      ? { ...baseOptions, expectedRevision }
+      : baseOptions;
+    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
+    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
+  const childRun = async (command: MistCommand, options?: Parameters<typeof run>[1]) => {
+    const snap = revLock.capture();
+    const receipt = options ? await run(command, options) : await run(command);
+    revLock.recordReceipt(validRevision(options?.expectedRevision), receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   React.useLayoutEffect(() => {
-    resetOnScopeRef.current = () => {
-      const prev = prevScopeRef.current;
-      const next = latestScopePartsRef.current;
-      const isColdHydrate = prev.workspaceId === '' && next.workspaceId !== '' && prev.authKey === next.authKey;
-      prevScopeRef.current = next;
-      if (isColdHydrate) return;
-      opEpochRef.current += 1;
-      busyRef.current = false;
-      settleLockRef.current = null;
-      setPicked(null);
-      setDrawer(false);
-      setDomainChoice(null);
-      setEntryChoice(null);
-      setStageFilter('all');
-      setFlagFilter('all');
-      setQuery('');
-      setBatchOpen(false);
-      setSettlePurchaseId(null);
-      setSettleWorking(false);
-      setSettleFailure('');
-      trimOpened.current = '';
-      setDialog(null);
-      setFailure('');
-      editor.open(null);
+    attachExecRef.current = (command, options) => {
+      const snap = revLock.capture();
+      return runWithChecked(command, options?.expectedRevision, snap);
     };
   });
   React.useEffect(() => { const prod = trimId && state ? state.market.products.find(x => x.id === trimId && x.category === 'trimming') : undefined; if (!prod || !can || trimOpened.current === trimId) return; trimOpened.current = trimId;
@@ -496,7 +513,7 @@ export function ProcurementPage() {
     const parsedPrice = rawPrice ? Number(rawPrice) : NaN;
     const priceDraft: string | number = rawPrice && Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : '';
     const base = purchaseSpec(); editor.open({ ...base, initialValues: { ...base.initialValues, kind: 'material:trims', supplierId: prod.supplierId, description: `${prod.sku} ${prod.name}${prod.color ? ' · ' + prod.color : ''}`, unit: prod.unit, price: priceDraft, currency: prod.currency } }); }, [trimId, state, can]);
-  if (batchOpen && can && state) return <BatchPurchaseEditor state={state} domain={domain} entry={entry} day={day} initialOrderId={sourceOrder?.id} initialLineId={sourceLine?.id} run={run} onCancel={() => setBatchOpen(false)} onCreated={(id, kind) => { setBatchOpen(false); setPicked(id); setDrawer(true); setEntryChoice(kind === 'processing' ? 'processing' : 'purchase'); }} />;
+  if (batchOpen && can && state) return <BatchPurchaseEditor state={state} domain={domain} entry={entry} day={day} initialOrderId={sourceOrder?.id} initialLineId={sourceLine?.id} run={childRun} onCancel={() => setBatchOpen(false)} onCreated={(id, kind) => { setBatchOpen(false); setPicked(id); setDrawer(true); setEntryChoice(kind === 'processing' ? 'processing' : 'purchase'); }} />;
   if (editor.spec && can) return editor.view;
   if (dialog?.sections?.length && canDialog) return <ModuleEditorPage spec={dialog} onClose={()=>setDialog(null)}/>;
 
@@ -980,7 +997,7 @@ export function ProcurementPage() {
         <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索询价单号、内容、来源订单或供应商")} />
         <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScopeDomainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${inScopeDomainCounts.fabric}` }]} />
       </Toolbar>
-      <RfqLedger key={JSON.stringify([workspace?.id,session.sessionKey,session.user?.id,domain,route.orderLineId])} selectedId={route.id} state={state || undefined} day={day} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={setDialog} run={run} presetSupplierId={presetSupplierId} sourceLineId={route.orderLineId} blockedSource={blockedSource || sourceHint}
+      <RfqLedger key={JSON.stringify([workspace?.id,session.sessionKey,session.user?.id,domain,route.orderLineId])} selectedId={route.id} state={state || undefined} day={day} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={setDialog} run={childRun} presetSupplierId={presetSupplierId} sourceLineId={route.orderLineId} blockedSource={blockedSource || sourceHint}
         onPurchase={id => { setRfqTab(false); setPicked(id); setDrawer(true); setEntryChoice(null); go('procurement', id); }} onSupplier={id => go('suppliers', id)} onClearFilter={() => setQuery('')} />
     </> : <>
     <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[

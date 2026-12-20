@@ -22,7 +22,7 @@ import { useNav } from '../../nav';
 import { fmt } from '../../data';
 import { ModuleEditorDialog, type ModuleEditorSpec, type ModuleField } from './ModuleWorkbench';
 import { SEAL_KIND_LABEL, usableSeals } from './CompanySeals';
-import { documentStatus, useRecordAttachment, documentTypeLabel, choices, emptyOption, Events, exportRecords, field, localNow, RecordFiles, text } from './fulfillmentKit';
+import { documentStatus, useRecordAttachment, type RecordAttachmentRun, documentTypeLabel, choices, emptyOption, Events, exportRecords, field, localNow, RecordFiles, text } from './fulfillmentKit';
 export { documentStatus };
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { workspaceFileBundle } from '../../runtime/workspaceFileBundle';
@@ -149,15 +149,18 @@ function useRevisionLock(scopeKey: string, renderedRevision: number | undefined,
     },
     [isCurrent],
   );
-  return { capture, recordReceipt, isCurrent };
+  return { capture, resolveRevision, recordReceipt, isCurrent };
 }
 
 export function DocumentCenterPage() {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
-  const attachFiles=useRecordAttachment();
+  const attachExecRef = React.useRef<RecordAttachmentRun | null>(null);
   const presentedError = React.useContext(MistPresentedErrorContext);
   const { state, run, error, refresh, loading, saving, pending, downloadFile, readFile, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const attachFiles = useRecordAttachment((command, options) =>
+    attachExecRef.current ? attachExecRef.current(command, options) : run(command, options),
+  );
   const scope = useRouteScope();
   const pdfPreview = usePdfPreviewPrint(`${session.sessionKey}:${workspace?.id || ''}`);
   const [fileFailure, setFileFailure] = useRouteDraft('');
@@ -211,7 +214,7 @@ export function DocumentCenterPage() {
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('active'), [typeFilter, setTypeFilter] = React.useState<TypeFilter>('all'), [query, setQuery] = React.useState('');
   const [page, setPage] = React.useState(1);
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  const scopeKey = `${workspace?.id ?? ''}\0${session.sessionKey || session.user?.id || ''}`;
+  const scopeKey = `${workspace?.id ?? ''}\0${session.sessionKey || ''}\0${session.user?.id || ''}`;
   const liveCdIssue = React.useRef({ state, workspaceId: workspace?.id, revision: workspace?.revision, loading, error });
   const routeIdRef = React.useRef(route.id);
   React.useLayoutEffect(() => {
@@ -239,12 +242,24 @@ export function DocumentCenterPage() {
     setDrawer(!!routeIdRef.current);
   });
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
     const receipt = snap.expectedRevision !== undefined
       ? await run(command, { expectedRevision: snap.expectedRevision })
       : await run(command);
     revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
     return receipt;
   };
+  React.useLayoutEffect(() => {
+    attachExecRef.current = async (command, options) => {
+      const snap = revLock.capture();
+      if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后关联附件');
+      const checkedRev = revLock.resolveRevision(options?.expectedRevision);
+      if (checkedRev === undefined) throw new Error('单据资料未读取，请重新打开后核对');
+      const receipt = await run(command, { expectedRevision: checkedRev });
+      revLock.recordReceipt(checkedRev, receipt, snap.scope, snap.epoch);
+      return receipt;
+    };
+  });
   React.useEffect(() => {
     if (route.id) {
       setPicked(route.id);
@@ -620,7 +635,7 @@ export function DocumentCenterPage() {
       submit: async v => {
         const command={type:'fulfillment.documents.issue' as const,payload:{id:d.id,...(text(v,'sealId')?{sealId:text(v,'sealId'),sealReason:text(v,'sealReason').trim()}:{})}};
         const checked=liveCdIssue.current;
-        const checkedRev=validRevision(checked.revision);
+        const checkedRev=revLock.resolveRevision(checked.revision);
         if(!revLock.isCurrent(snap.scope,snap.epoch)||!checked.state||!checked.workspaceId||checked.loading||checked.error||checkedRev===undefined)throw new Error('单据资料未读取，请重新打开后核对');
         const current=checked.state.fulfillment.documents.find(row=>row.id===d.id);
         if(checked.workspaceId!==sourceWorkspaceId||!current||current.status!=='draft')throw new Error('单据已更新，请重新打开后核对');

@@ -100,7 +100,11 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const [editor, setEditor] = React.useState<ModuleEditorSpec | null>(null);
   const [packaging, setPackaging] = React.useState(''), [generating, setGenerating] = React.useState(''), [failure, setFailure] = React.useState('');
   const lock = React.useRef<symbol | null>(null);
-  const scopeKey = `${w.workspace?.id ?? ''}\0${session?.sessionKey || session?.user?.id || ''}`;
+  const activeDevIdRef = React.useRef(dev.id);
+  React.useLayoutEffect(() => {
+    activeDevIdRef.current = dev.id;
+  }, [dev.id]);
+  const scopeKey = `${w.workspace?.id ?? ''}\0${session?.sessionKey || ''}\0${session?.user?.id || ''}`;
   const resetTransient = () => {
     lock.current = null;
     setEditor(null);
@@ -110,6 +114,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   };
   const revLock = useRevisionLock(scopeKey, w.workspace?.revision, resetTransient);
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
     const receipt = snap.expectedRevision !== undefined
       ? await w.run(command, { expectedRevision: snap.expectedRevision })
       : await w.run(command);
@@ -202,17 +207,22 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const generate = async (task: GarmentTrimTask) => {
     if (lock.current || w.saving || w.pending) return;
     const snap = revLock.capture();
+    const devId = dev.id;
     const token = Symbol('trim-notice');
     lock.current = token;
     setGenerating(task.id);
     setFailure('');
     try {
-      await runWithLock({ type: 'development.trimTask.notice', payload: { devId: dev.id, taskId: task.id } }, snap);
+      await runWithLock({ type: 'development.trimTask.notice', payload: { devId, taskId: task.id } }, snap);
     } catch (error) {
-      if (revLock.isCurrent(snap.scope, snap.epoch) && scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
+      if (revLock.isCurrent(snap.scope, snap.epoch) && activeDevIdRef.current === devId && scope.isCurrent()) {
+        setFailure(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       if (lock.current === token) lock.current = null;
-      if (revLock.isCurrent(snap.scope, snap.epoch) && scope.isCurrent()) setGenerating(current => current === task.id ? '' : current);
+      if (revLock.isCurrent(snap.scope, snap.epoch) && activeDevIdRef.current === devId && scope.isCurrent()) {
+        setGenerating(current => current === task.id ? '' : current);
+      }
     }
   };
   const download = (notice: TrimNotice) => {

@@ -257,29 +257,18 @@ export function InventoryPage() {
   useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
   const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), editor = useEditor(), nav = useNav(), { route, go } = nav;
-  const scopeKey = `${workspace?.id ?? ''}\0${session.sessionKey || session.user?.id || ''}`;
+  const curWorkspaceId = workspace?.id ?? '';
+  const curAuthKey = `${session.sessionKey || ''}\0${session.user?.id || ''}`;
+  const scopeKey = `${curWorkspaceId}\0${curAuthKey}`;
   const liveSource = React.useRef({ state, revision: workspace?.revision });
+  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, authKey: curAuthKey });
   React.useLayoutEffect(() => {
     liveSource.current = { state, revision: workspace?.revision };
   }, [state, workspace?.revision]);
-  const resetOnScopeRef = React.useRef<() => void>(() => {});
-  const revLock = useRevisionLock(scopeKey, workspace?.revision, () => resetOnScopeRef.current());
-  const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
-    const sendOptions = snap.expectedRevision !== undefined
-      ? { ...options, expectedRevision: snap.expectedRevision }
-      : options;
-    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
-  };
-  const runWithChecked = async (command: MistCommand, checkedRevision: unknown, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
-    const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
-    const sendOptions = expectedRevision !== undefined
-      ? { ...options, expectedRevision }
-      : options;
-    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
-    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+  const stripExpectedRevision = (options?: Parameters<typeof run>[1]) => {
+    if (!options || !('expectedRevision' in options)) return options;
+    const { expectedRevision: _drop, ...rest } = options;
+    return Object.keys(rest).length ? rest : undefined;
   };
   const todayDay = businessDate(businessNow());
   const f = state?.fulfillment;
@@ -440,17 +429,40 @@ export function InventoryPage() {
   }, [incomingStock?.id, route.id]);
   const can = session.hasPermission('inventory:write'), [catalog, setCatalog] = useRouteDraft(false), [catalogId, setCatalogId] = useRouteDraft<string | undefined>(undefined), [selectedGoods, setSelectedGoods] = useRouteDraft('');
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
-  React.useLayoutEffect(() => {
-    resetOnScopeRef.current = () => {
-      setDialog(null);
-      editor.open(null);
-      setCatalog(false);
-      setCatalogId(undefined);
-      setSelectedGoods('');
-      setPicked(null);
-      setDrawer(false);
-    };
+  const revLock = useRevisionLock(scopeKey, workspace?.revision, () => {
+    const prev = prevScopeRef.current;
+    const isColdHydrate = prev.workspaceId === '' && curWorkspaceId !== '' && prev.authKey === curAuthKey;
+    prevScopeRef.current = { workspaceId: curWorkspaceId, authKey: curAuthKey };
+    if (isColdHydrate) return;
+    setDialog(null);
+    editor.open(null);
+    setCatalog(false);
+    setCatalogId(undefined);
+    setSelectedGoods('');
+    setPicked(incomingStock?.id || null);
+    setDrawer(!!incomingStock);
   });
+  const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    const baseOptions = stripExpectedRevision(options);
+    const sendOptions = snap.expectedRevision !== undefined
+      ? { ...baseOptions, expectedRevision: snap.expectedRevision }
+      : baseOptions;
+    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
+  const runWithChecked = async (command: MistCommand, checkedRevision: unknown, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
+    const baseOptions = stripExpectedRevision(options);
+    const sendOptions = expectedRevision !== undefined
+      ? { ...baseOptions, expectedRevision }
+      : baseOptions;
+    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
+    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   const claimGoods = (state?.platform.claimGoods || []).filter(goods => goods.source && goods.returnReceiptId && (!hasClaim || goods.claimId === claim?.id) && (!receipt || goods.returnReceiptId === receipt.id));
   const sourceGoods = claimGoods.find(goods => goods.id === selectedGoods), terminal = !!claim && ['Closed', 'Cancelled'].includes(claim.state);
   const scoped = React.useMemo(
@@ -580,14 +592,14 @@ export function InventoryPage() {
     const record=f?.receivedRecords.find(row=>row.stockId===stock.id),goods=state?.platform.claimGoods.find(row=>row.id===stock.goodsId);
     if(!state||!record||!goods)return null;const job=latestClaimRepair(goods,record.id);
     const snap=revLock.capture();
-    const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>{const rev=validRevision(opts?.expectedRevision);return rev!==undefined?runWithChecked(cmd,rev,snap,opts):runWithLock(cmd,snap,opts);};
+    const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>runWithLock(cmd,snap,opts);
     return handback&&job?repairHandbackSpec(state,goods,job,boundRun,snap.expectedRevision):repairRecordSpec(state,goods,record,boundRun,snap.expectedRevision);
   };
   const custodySpec=(stock:FulfillmentStock,returning=false):ModuleEditorSpec|null=>{
     const record=f?.receivedRecords.find(row=>row.stockId===stock.id),goods=state?.platform.claimGoods.find(row=>row.id===stock.goodsId);
     if(!state||!record||!goods)return null;const trip=pendingRepairDispatch(goods,record.id);
     const snap=revLock.capture();
-    const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>{const rev=validRevision(opts?.expectedRevision);return rev!==undefined?runWithChecked(cmd,rev,snap,opts):runWithLock(cmd,snap,opts);};
+    const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>runWithLock(cmd,snap,opts);
     return returning?(trip?repairReturnSpec(state,goods,record,trip,boundRun,snap.expectedRevision):null):repairDispatchSpec(state,goods,record,boundRun,snap.expectedRevision);
   };
   const canStockWrite = (_stock: FulfillmentStock) => {
@@ -725,7 +737,7 @@ export function InventoryPage() {
   };
   if (editor.spec && state) return editor.view;
   const back = <>{hasClaim && claim && session.canAccessView(View.Claims) && <Button onClick={() => go('claims', claim.id)}>{uiText("返回来源案件")}</Button>}{hasClaim && <Button onClick={() => go('inventory')}>{uiText("查看全部库存")}</Button>}{!hasClaim && route.section && <Button onClick={() => go('procurement', route.section)}>{uiText("返回来源采购")}</Button>}</>;
-  if (catalog && state) return <Nav.Provider value={{ ...nav, route: { ...route, id: catalogId }, go: (view, id, target) => { if (view === 'inventory') setCatalogId(id); else go(view, id, target); } }}><ModuleWorkbench title="仓库目录" rows={f?.warehouses || []} columns={[{ key: 'code', header: '仓库', render: row => <><Mono>{row.code}</Mono><div>{row.name}</div></> }, { key: 'address', header: '实际地址', render: row => row.address }, {key:'custodian',header:'保管方',render:row=>row.supplierId?state?.market.suppliers.find(s=>s.id===row.supplierId)?.name||uiText('合作方'):row.custodian==='company'?uiText('公司'):uiText('未登记')}, { key: 'active', header: '状态', render: row => <Pill tone={row.active ? 'ok' : 'neutral'}>{uiText(row.active ? '启用' : '停用')}</Pill> }]} create={can ? warehouseSpec() : undefined} edit={can ? row => warehouseSpec(row) : undefined} detail={row => <KeyValue items={[{ label: '仓库代码', value: row.code }, { label: '仓库名称', value: row.name }, { label: '实际地址', value: row.address },{label:'保管方',value:row.supplierId?state?.market.suppliers.find(s=>s.id===row.supplierId)?.name||uiText('合作方'):row.custodian==='company'?uiText('公司'):uiText('未登记')}, { label: '当前状态', value: uiText(row.active ? '启用' : '停用') }]} />} toolbar={<>{back}<Button onClick={() => { setCatalog(false); setCatalogId(undefined); }}>{uiText("返回库存台账")}</Button></>} /></Nav.Provider>;
+  if (catalog && state) return <Nav.Provider value={{ ...nav, route: { ...route, id: catalogId }, go: (view, id, target) => { if (view === 'inventory') setCatalogId(id); else go(view, id, target); } }}><ModuleWorkbench title="仓库目录" rows={f?.warehouses || []} columns={[{ key: 'code', header: '仓库', render: row => <><Mono>{row.code}</Mono><div>{row.name}</div></> }, { key: 'address', header: '实际地址', render: row => row.address }, {key:'custodian',header:'保管方',render:row=>row.supplierId?state?.market.suppliers.find(s=>s.id===row.supplierId)?.name||uiText('合作方'):row.custodian==='company'?uiText('公司'):uiText('未登记')}, { key: 'active', header: '状态', render: row => <Pill tone={row.active ? 'ok' : 'neutral'}>{uiText(row.active ? '启用' : '停用')}</Pill> }]} headerActions={can ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => editor.open(warehouseSpec())}>{uiText('新建')}</Button> : undefined} rowActions={can ? [{ label: '编辑', run: row => { editor.open(warehouseSpec(row)); } }] : []} detail={row => <KeyValue items={[{ label: '仓库代码', value: row.code }, { label: '仓库名称', value: row.name }, { label: '实际地址', value: row.address },{label:'保管方',value:row.supplierId?state?.market.suppliers.find(s=>s.id===row.supplierId)?.name||uiText('合作方'):row.custodian==='company'?uiText('公司'):uiText('未登记')}, { label: '当前状态', value: uiText(row.active ? '启用' : '停用') }]} />} toolbar={<>{back}<Button onClick={() => { setCatalog(false); setCatalogId(undefined); }}>{uiText("返回库存台账")}</Button></>} /></Nav.Provider>;
   const receivedQtyInvalid = !!sourceGoods && sourceGoods.receivedQuantity !== undefined && (typeof sourceGoods.receivedQuantity !== 'number' || !Number.isFinite(sourceGoods.receivedQuantity) || sourceGoods.receivedQuantity < 0);
   const receivedQty = !sourceGoods || receivedQtyInvalid ? undefined : (sourceGoods.receivedQuantity === undefined ? 0 : sourceGoods.receivedQuantity);
   const receivingBlocked = locked || !sourceGoods || terminal || invalidSource || receivedQtyInvalid || receivedQty === undefined || receivedQty >= sourceGoods.quantity || !f?.warehouses.some(row => row.id === f.returnReceipts.find(rt => rt.id === sourceGoods.returnReceiptId)?.warehouseId && row.active);
