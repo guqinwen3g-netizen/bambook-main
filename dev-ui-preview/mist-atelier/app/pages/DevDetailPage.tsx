@@ -108,12 +108,11 @@ export function DevDetailPage(){
   const reopenSource=state&&dev?developmentReopenSource(state,dev):null,canWrite=qcSession?.hasPermission('products:write')===true,canReopen=canWrite;
   const reopenChanged=!!reopenForm&&(reopenForm.devId!==dev?.id||reopenForm.closureId!==reopenSource?.closureId||reopenForm.expectedVersionId!==reopenSource?.expectedVersionId);
   const [note,setNote]=React.useState(''),[sample,setSample]=React.useState({sample:'',quantity:'1',form:'',unit:'',location:'',color:'',returnedAt:localConfirmationTime()}),[qc,setQc]=React.useState<QcForm>(()=>qcForm(null)),[edit,setEdit]=React.useState({goal:'',due:'',factories:''}),[factoryDialog,setFactoryDialog]=React.useState(false),[roundInitial,setRoundInitial]=React.useState<Partial<NewRoundInput>|undefined>(),[decision,setDecision]=React.useState<{kind:'rework'|'abandon';note:string}>({kind:'rework',note:''}),[closure,setClosure]=React.useState<{kind:'archived'|'cancelled';reason:string}>({kind:'cancelled',reason:''});
-  const version=versions.find(item=>item.id===(versionId||dev?.currentVersionId)),scope=React.useRef('');scope.current=`${dev?.id||''}:${version?.id||''}`;
+  const version=versions.find(item=>item.id===(versionId||dev?.currentVersionId)),legacyScopeValue=`${dev?.id||''}:${version?.id||''}`,scope=React.useRef(legacyScopeValue);
   const workspaceScopeKey=JSON.stringify([qcSession?.sessionKey||'',qcSession?.user?.id||'',qcSession?.user?.companyId||'',workspace?.id||'']);
   const scopeKey=JSON.stringify([workspaceScopeKey,dev?.id||'',version?.id||'']);
   const workspaceRevision=validRevision(workspace?.revision);
   const workspaceRevisionRef=React.useRef(workspaceRevision);
-  workspaceRevisionRef.current=workspaceRevision;
   const fabricRequirements=version?.fabricRequirements||dev?.values.fabricRequirements;
   const reportUploadScope=React.useRef<string|null>(null);
   const live=React.useRef(true),busyRef=React.useRef(false);
@@ -128,22 +127,11 @@ export function DevDetailPage(){
     if(candidate!==undefined&&consumed!==undefined&&candidate<=consumed)return undefined;
     return candidate;
   };
-  let scopeResetPending=false;
-  if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
-    activeWorkspaceScopeRef.current=workspaceScopeKey;
-    lastReceiptRevisionRef.current=undefined;
-    consumedRevisionRef.current=undefined;
-  }
-  if(activeScopeRef.current!==scopeKey){
-    scopeEpochRef.current+=1;
-    activeScopeRef.current=scopeKey;
-    dialogRevisionRef.current=undefined;
-    roundEditRevisionRef.current=undefined;
-    handoverOpenedRef.current=false;
-    handoverRevisionRef.current=undefined;
-    confirmRevisionRef.current=computeLiveRevision();
-    scopeResetPending=true;
-  }
+  const sameWorkspaceScope=activeWorkspaceScopeRef.current===workspaceScopeKey;
+  const renderReceiptRevision=sameWorkspaceScope?lastReceiptRevisionRef.current:undefined;
+  const renderConsumedRevision=sameWorkspaceScope?consumedRevisionRef.current:undefined;
+  const renderCandidateRevision=workspaceRevision!==undefined&&renderReceiptRevision!==undefined?Math.max(workspaceRevision,renderReceiptRevision):(renderReceiptRevision??workspaceRevision);
+  const renderLiveRevision=renderCandidateRevision!==undefined&&renderConsumedRevision!==undefined&&renderCandidateRevision<=renderConsumedRevision?undefined:renderCandidateRevision;
   const liveRevision=computeLiveRevision;
   const noteReceiptRevision=(result:unknown,usedRevision:number|undefined)=>{
     if(usedRevision===undefined&&workspaceRevisionRef.current===undefined)return;
@@ -159,7 +147,7 @@ export function DevDetailPage(){
   const runWithRevision=(command:Parameters<typeof run>[0],expectedRevision:number|undefined)=>expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
   const closeDialog=()=>{dialogRevisionRef.current=undefined;setDialog(null);};
   const openReopen=()=>{const rev=liveRevision();if(!dev||!reopenSource||!canReopen||rev===undefined)return;setReopenForm({devId:dev.id,closureId:reopenSource.closureId,expectedVersionId:reopenSource.expectedVersionId,expectedRevision:rev,reason:''});setFailure('');setDialog('reopen');};
-  React.useEffect(()=>{live.current=true;return()=>{live.current=false;scopeEpochRef.current+=1;};},[]);
+  React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
   React.useEffect(()=>{busyRef.current=false;setBusy(false);},[scopeKey]);
   React.useEffect(()=>{if(dialog===null)dialogRevisionRef.current=undefined;},[dialog]);
   const pdfPreview=usePdfPreviewPrint(`${qcSession?.sessionKey||''}:${workspace?.id||''}`);
@@ -181,15 +169,35 @@ export function DevDetailPage(){
   },[version?.id]);
   const currentConfirmSnapshot=React.useMemo(()=>confirmationSnapshot(form,confirmSampleIds),[form,confirmSampleIds]);
   const currentConfirmSnapshotRef=React.useRef(currentConfirmSnapshot);
-  currentConfirmSnapshotRef.current=currentConfirmSnapshot;
   const [editBaseline,setEditBaseline]=React.useState<string|null>(null),[noteBaseline,setNoteBaseline]=React.useState(''),[sampleBaseline,setSampleBaseline]=React.useState<string|null>(null),[qcBaseline,setQcBaseline]=React.useState<string|null>(null);
   const confirmEditable=Boolean(dev&&version&&canWrite&&!(version.qc?.result==='reject'||version.qcDecision));
   const confirmDirty=Boolean(confirmEditable&&confirmBaseline&&confirmBaseline.versionId===version?.id&&currentConfirmSnapshot!==confirmBaseline.snapshot);
   const confirmDirtyRef=React.useRef(confirmDirty);
-  confirmDirtyRef.current=confirmDirty;
-  if(!confirmDirty||scopeResetPending){
-    confirmRevisionRef.current=liveRevision();
-  }
+  React.useLayoutEffect(()=>{
+    scope.current=legacyScopeValue;
+    workspaceRevisionRef.current=workspaceRevision;
+    currentConfirmSnapshotRef.current=currentConfirmSnapshot;
+    confirmDirtyRef.current=confirmDirty;
+    let scopeResetPending=false;
+    if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
+      activeWorkspaceScopeRef.current=workspaceScopeKey;
+      lastReceiptRevisionRef.current=undefined;
+      consumedRevisionRef.current=undefined;
+    }
+    if(activeScopeRef.current!==scopeKey){
+      scopeEpochRef.current+=1;
+      activeScopeRef.current=scopeKey;
+      dialogRevisionRef.current=undefined;
+      roundEditRevisionRef.current=undefined;
+      handoverOpenedRef.current=false;
+      handoverRevisionRef.current=undefined;
+      confirmRevisionRef.current=computeLiveRevision();
+      scopeResetPending=true;
+    }
+    if(!confirmDirty||scopeResetPending){
+      confirmRevisionRef.current=liveRevision();
+    }
+  },[workspaceScopeKey,scopeKey,workspaceRevision,legacyScopeValue,currentConfirmSnapshot,confirmDirty]);
   const dialogDirty=Boolean(
     (dialog==='edit'&&editBaseline!==null&&stableJson(edit)!==editBaseline)
     ||((dialog==='revise'||dialog==='minor')&&note!==noteBaseline)
@@ -505,7 +513,7 @@ export function DevDetailPage(){
       </div>
     </div>
     <Dialog open={dialog==='confirm'} onClose={()=>!busy&&closeDialog()} icon={form.result==='rejected'?X:CircleCheck} tone={form.result==='rejected'?'bad':form.result==='needs_adjustment'?'warn':'ok'} title={ui`记录 ${version?.label||''}：${resultLabel[form.result]}？`} description={uiText("本次决定只记录在当前准确版本；原有报告和历史记录继续保留。")} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeDialog}>{uiText("取消")}</Button><Button variant={form.result==='rejected'?'danger':'primary'} loading={busy} disabled={busy||!!pending} onClick={()=>void act('confirm')}>{uiText("确认提交")}</Button></>}>{failure&&<Banner tone="bad" title={uiText("确认尚未保存")}>{uiText(failure)}</Banner>}<KeyValue items={[{label:'实际确认人',value:form.confirmer},{label:'组织',value:form.organization},{label:'确认依据',value:form.basis}]} /></Dialog>
-    <Dialog open={canWrite&&dialog==='actions'} onClose={closeDialog} title={uiText("开发版本操作")}><div className="mist-col"><Button disabled={!version||!!roundBlocker} title={uiText(roundBlocker||undefined)} onClick={()=>{dialogRevisionRef.current=liveRevision();setNote('');setNoteBaseline('');setFailure('');setDialog('revise');}}>{uiText("基于本版发起修改")}</Button>{!fabricDomain&&<><Button disabled={!!minorBlocker} title={uiText(minorBlocker||undefined)} onClick={()=>{dialogRevisionRef.current=liveRevision();setNote('');setNoteBaseline('');setFailure('');setDialog('minor');}}>{uiText("记录小调整")}</Button>{minorBlocker&&<p className="mist-note">{uiText(minorBlocker)}</p>}</>}<Button disabled={!version||!!version.archivedAt} onClick={openArchive}>{uiText("成果留档")}</Button><Button disabled={!!roundBlocker} title={uiText(roundBlocker||undefined)} onClick={()=>{dialogRevisionRef.current=liveRevision();setFailure('');setDialog('round');}}>{uiText("开新一轮")}</Button><Button onClick={openEdit}>{uiText("编辑开发计划")}</Button>{!dev.closure&&<Button variant="quiet" disabled={busy||saving||loading||!!pending||!taskPlan||!taskTarget||!taskPlan.tasks.some(t=>t.versionId===taskTarget.id)} onClick={()=>setDialog('taskEnd')}>{uiText('结束工厂任务')}</Button>}{taskTarget?.taskEnd&&<Button variant="quiet" disabled={busy||saving||loading||!!pending||!taskPlan||!!dev.closure||!!taskTarget.archivedAt||taskTarget.qcDecision?.kind==='abandon'||taskTarget.qcDecision?.kind==='resample'} title={uiText(dev.closure?'请先恢复开发案':undefined)} onClick={()=>setDialog('taskReopen')}>{uiText('恢复工厂任务')}</Button>}{roundBlocker&&<p className="mist-note">{uiText(roundBlocker)}</p>}{dev.closure&&canReopen&&<Button variant="quiet" disabled={busy||saving||loading||!!pending||!!error||!reopenSource||liveRevision()===undefined} title={uiText(!reopenSource?'关闭记录无法核对，暂不能恢复':undefined)} onClick={openReopen}>{uiText('恢复开发案')}</Button>}{!dev.closure&&<><Button variant="quiet" disabled={busy||saving||loading||!!pending||!taskPlan} onClick={()=>{setClosure({kind:'cancelled',reason:''});setFailure('');setDialog('close');}}>{uiText("取消开发案")}</Button><Button variant="quiet" disabled={busy||saving||loading||!!pending||!taskPlan} onClick={()=>{setClosure({kind:'archived',reason:''});setFailure('');setDialog('close');}}>{uiText("归档开发案")}</Button></>}</div></Dialog>
+    <Dialog open={canWrite&&dialog==='actions'} onClose={closeDialog} title={uiText("开发版本操作")}><div className="mist-col"><Button disabled={!version||!!roundBlocker} title={uiText(roundBlocker||undefined)} onClick={()=>{dialogRevisionRef.current=liveRevision();setNote('');setNoteBaseline('');setFailure('');setDialog('revise');}}>{uiText("基于本版发起修改")}</Button>{!fabricDomain&&<><Button disabled={!!minorBlocker} title={uiText(minorBlocker||undefined)} onClick={()=>{dialogRevisionRef.current=liveRevision();setNote('');setNoteBaseline('');setFailure('');setDialog('minor');}}>{uiText("记录小调整")}</Button>{minorBlocker&&<p className="mist-note">{uiText(minorBlocker)}</p>}</>}<Button disabled={!version||!!version.archivedAt} onClick={openArchive}>{uiText("成果留档")}</Button><Button disabled={!!roundBlocker} title={uiText(roundBlocker||undefined)} onClick={()=>{dialogRevisionRef.current=liveRevision();setFailure('');setDialog('round');}}>{uiText("开新一轮")}</Button><Button onClick={openEdit}>{uiText("编辑开发计划")}</Button>{!dev.closure&&<Button variant="quiet" disabled={busy||saving||loading||!!pending||!taskPlan||!taskTarget||!taskPlan.tasks.some(t=>t.versionId===taskTarget.id)} onClick={()=>setDialog('taskEnd')}>{uiText('结束工厂任务')}</Button>}{taskTarget?.taskEnd&&<Button variant="quiet" disabled={busy||saving||loading||!!pending||!taskPlan||!!dev.closure||!!taskTarget.archivedAt||taskTarget.qcDecision?.kind==='abandon'||taskTarget.qcDecision?.kind==='resample'} title={uiText(dev.closure?'请先恢复开发案':undefined)} onClick={()=>setDialog('taskReopen')}>{uiText('恢复工厂任务')}</Button>}{roundBlocker&&<p className="mist-note">{uiText(roundBlocker)}</p>}{dev.closure&&canReopen&&<Button variant="quiet" disabled={busy||saving||loading||!!pending||!!error||!reopenSource||renderLiveRevision===undefined} title={uiText(!reopenSource?'关闭记录无法核对，暂不能恢复':undefined)} onClick={openReopen}>{uiText('恢复开发案')}</Button>}{!dev.closure&&<><Button variant="quiet" disabled={busy||saving||loading||!!pending||!taskPlan} onClick={()=>{setClosure({kind:'cancelled',reason:''});setFailure('');setDialog('close');}}>{uiText("取消开发案")}</Button><Button variant="quiet" disabled={busy||saving||loading||!!pending||!taskPlan} onClick={()=>{setClosure({kind:'archived',reason:''});setFailure('');setDialog('close');}}>{uiText("归档开发案")}</Button></>}</div></Dialog>
     <Dialog open={dialog==='reopen'} onClose={()=>!busy&&closeDialog()} title={uiText('恢复开发案')} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeDialog}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={!canReopen||saving||loading||!!pending||!!error||!reopenForm?.reason.trim()||reopenChanged} onClick={()=>void act('reopen')}>{uiText('确认恢复')}</Button></>}>
       {(failure||error||reopenChanged)&&<Banner tone="bad" title={uiText('尚未恢复')}>{uiText(failure||error||'关闭记录或当前版本已变化，请重新打开窗口核对')}</Banner>}
       <Field label={uiText('恢复原因')} required full><TextArea aria-label={uiText('恢复原因')} aria-required disabled={busy} value={reopenForm?.reason||''} onChange={event=>setReopenForm(previous=>previous?{...previous,reason:event.target.value}:null)} /></Field>

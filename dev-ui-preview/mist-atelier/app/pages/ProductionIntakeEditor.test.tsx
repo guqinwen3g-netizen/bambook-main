@@ -307,3 +307,96 @@ it('W150: DraftFiles upload triggers dirty guard and removing the uploaded file 
   expect(queryByRole(document.body, 'dialog')).toBeNull();
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+it('W180-C: applies DraftFiles uploaded fileIds cleanly under React.StrictMode and still drops stale upload across A->B->A scope switch', async () => {
+  store.state!.productions.push({ id: 'prod-b', code: 'MO-B', orderId: 'o-p1', lineId: 'l-p1', factory: '杭州工厂', qty: 60, pct: 0, state: '进行中' } as any);
+  store.workspace = { id: 'ws-strict', revision: 2 };
+  auth.sessionKey = 'prod-strict-session';
+  const uploadedFile = { id: 'file-strict-1', name: 'strict-proof.txt', mimeType: 'text/plain', size: 5, storageKey: 'strict-1', createdAt: '2026-10-01T00:00:00Z' };
+  store.uploadFile.mockReset();
+  store.uploadFile.mockImplementationOnce(async () => {
+    store.state = { ...store.state!, files: [...store.state!.files, uploadedFile] };
+    return uploadedFile;
+  });
+
+  const onClose = vi.fn();
+  const renderStrict = (productionId: string) => act(() => root.render(
+    <React.StrictMode>
+      <Nav.Provider value={{ route: { view: 'production' }, go: vi.fn(), back: vi.fn(), canBack: false } as any}>
+        <MistRoot>
+          <ToastProvider>
+            <ProductionIntakeEditor productionId={productionId} initial={false} onClose={onClose} />
+          </ToastProvider>
+        </MistRoot>
+      </Nav.Provider>
+    </React.StrictMode>,
+  ));
+
+  // 1) Under StrictMode mount->unmount->remount, uploading a file applies fileIds and submits with them
+  renderStrict('prod-1');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  setValue(getByLabelText(host, '资料来源') as HTMLInputElement, '工厂邮件');
+  setValue(getByLabelText(host, '事实依据') as HTMLTextAreaElement, 'StrictMode 上传凭据');
+  const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const file = new File(['proof'], 'strict-proof.txt', { type: 'text/plain' });
+  await act(async () => {
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await act(async () => { await Promise.resolve(); });
+  expect(store.uploadFile).toHaveBeenCalledTimes(1);
+  // Uploaded file must be rendered in DraftFiles list (proving onChange was NOT dropped)
+  expect(getByRole(host, 'button', { name: '移除' })).toBeTruthy();
+
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  store.run.mockResolvedValueOnce({ result: {}, revision: 3 });
+  await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: 'fulfillment.production.observe',
+      payload: expect.objectContaining({ productionId: 'prod-1', fileIds: ['file-strict-1'] }),
+    }),
+    { expectedRevision: 2 },
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // 2) Switching A -> B -> A bumps epoch in useLayoutEffect, drops late upload from first A,
+  //    and still applies a fresh upload on the second A (capturedRenderEpoch matches bumped epoch).
+  store.run.mockReset();
+  let resolveStale!: (v: any) => void;
+  store.uploadFile.mockImplementationOnce(() => new Promise(resolve => { resolveStale = resolve; }));
+  renderStrict('prod-b');
+  renderStrict('prod-1');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  const fileInputA = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const staleFile = new File(['stale'], 'stale.txt', { type: 'text/plain' });
+  await act(async () => {
+    Object.defineProperty(fileInputA, 'files', { value: [staleFile], configurable: true });
+    fileInputA.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+
+  renderStrict('prod-b');
+  renderStrict('prod-1');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  const staleUploaded = { id: 'file-stale-a', name: 'stale.txt', mimeType: 'text/plain', size: 5, storageKey: 'stale-a', createdAt: '2026-10-01T00:00:00Z' };
+  store.state = { ...store.state!, files: [...store.state!.files, staleUploaded] };
+  await act(async () => { resolveStale(staleUploaded); await Promise.resolve(); });
+  // Stale upload from first A must NOT appear on second A
+  expect(queryByRole(host, 'button', { name: '移除' })).toBeNull();
+
+  const freshUploaded = { id: 'file-fresh-a2', name: 'fresh.txt', mimeType: 'text/plain', size: 5, storageKey: 'fresh-a2', createdAt: '2026-10-01T00:00:00Z' };
+  store.uploadFile.mockImplementationOnce(async () => {
+    store.state = { ...store.state!, files: [...store.state!.files, freshUploaded] };
+    return freshUploaded;
+  });
+  const fileInputA2 = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const freshFile = new File(['fresh'], 'fresh.txt', { type: 'text/plain' });
+  await act(async () => {
+    Object.defineProperty(fileInputA2, 'files', { value: [freshFile], configurable: true });
+    fileInputA2.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await act(async () => { await Promise.resolve(); });
+  expect(getByRole(host, 'button', { name: '移除' })).toBeTruthy();
+  expect(host.textContent).toContain('fresh.txt');
+  expect(host.textContent).not.toContain('stale.txt');
+});

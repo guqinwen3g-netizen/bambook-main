@@ -46,7 +46,6 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const scope = `${workspaceScopeKey}|${productionId}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  renderedRevisionRef.current = renderedRevision;
   const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
   const activeScopeRef = React.useRef(scope);
   const scopeEpochRef = React.useRef(0);
@@ -54,19 +53,6 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const openedRevisionRef = React.useRef<number | undefined>(renderedRevision);
   const prevLayoutScopeRef = React.useRef(scope);
-
-  if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
-    activeWorkspaceScopeRef.current = workspaceScopeKey;
-    lastReceiptRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }
-  if (
-    renderedRevision !== undefined &&
-    consumedRevisionRef.current !== undefined &&
-    renderedRevision > consumedRevisionRef.current
-  ) {
-    consumedRevisionRef.current = undefined;
-  }
   const computeLiveRevision = () => {
     const fromWorkspace = renderedRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
@@ -77,17 +63,32 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
     return candidate;
   };
-  if (activeScopeRef.current !== scope) {
-    activeScopeRef.current = scope;
-    scopeEpochRef.current += 1;
-    lock.current = false;
-    openedRevisionRef.current = computeLiveRevision();
-  }
-  const capturedRenderEpoch = scopeEpochRef.current;
-  if (openedRevisionRef.current === undefined) {
-    const nextLive = computeLiveRevision();
-    if (nextLive !== undefined) openedRevisionRef.current = nextLive;
-  }
+  const capturedRenderEpoch = activeScopeRef.current !== scope ? scopeEpochRef.current + 1 : scopeEpochRef.current;
+  React.useLayoutEffect(() => {
+    renderedRevisionRef.current = renderedRevision;
+    if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+      activeWorkspaceScopeRef.current = workspaceScopeKey;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (
+      renderedRevision !== undefined &&
+      consumedRevisionRef.current !== undefined &&
+      renderedRevision > consumedRevisionRef.current
+    ) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (activeScopeRef.current !== scope) {
+      activeScopeRef.current = scope;
+      scopeEpochRef.current += 1;
+      lock.current = false;
+      openedRevisionRef.current = computeLiveRevision();
+    }
+    if (openedRevisionRef.current === undefined) {
+      const nextLive = computeLiveRevision();
+      if (nextLive !== undefined) openedRevisionRef.current = nextLive;
+    }
+  }, [workspaceScopeKey, scope, renderedRevision]);
   const noteReceiptRevision = (result: unknown, usedRevision: number | undefined) => {
     const rev = validRevision((result as { revision?: unknown } | null | undefined)?.revision);
     if (rev !== undefined) {
@@ -105,7 +106,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
         : Math.max(consumedRevisionRef.current, usedRevision);
     }
   };
-  React.useEffect(() => { alive.current = true; return () => { alive.current = false; scopeEpochRef.current += 1; }; }, []);
+  React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   React.useLayoutEffect(() => {
     if (prevLayoutScopeRef.current === scope) return;
     prevLayoutScopeRef.current = scope;

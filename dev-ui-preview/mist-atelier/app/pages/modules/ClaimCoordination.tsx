@@ -55,20 +55,21 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   const activeWorkspaceIdRef = React.useRef(workspaceId);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
-  if (activeWorkspaceIdRef.current !== workspaceId) {
-    activeWorkspaceIdRef.current = workspaceId;
-    lastReceiptRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }
-  if (activeScopeRef.current !== scopeKey) {
-    scopeEpochRef.current += 1;
-    activeScopeRef.current = scopeKey;
-  }
+  React.useLayoutEffect(() => {
+    if (activeWorkspaceIdRef.current !== workspaceId) {
+      activeWorkspaceIdRef.current = workspaceId;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (activeScopeRef.current !== scopeKey) {
+      scopeEpochRef.current += 1;
+      activeScopeRef.current = scopeKey;
+    }
+  }, [workspaceId, scopeKey]);
   React.useEffect(() => {
     liveRef.current = true;
     return () => {
       liveRef.current = false;
-      scopeEpochRef.current += 1;
     };
   }, []);
   const liveRevision = () => {

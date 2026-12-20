@@ -71,18 +71,34 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
   const liveBaseRef = React.useRef(base);
   const epochRef = React.useRef(0);
   const latestOpRef = React.useRef(new Map<string, symbol>());
-  liveBaseRef.current = base;
+  const prevScopeRef = React.useRef({ base, enabled });
+  const mountedRef = React.useRef(true);
   const [items, setItems] = React.useState<ConversationMeta[]>([]);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    liveBaseRef.current = base;
+    const prev = prevScopeRef.current;
+    if (prev.base !== base || prev.enabled !== enabled) {
+      prevScopeRef.current = { base, enabled };
+      epochRef.current += 1;
+      latestOpRef.current.clear();
+    }
+  }, [base, enabled]);
   React.useEffect(() => {
     const epoch = ++epochRef.current;
     latestOpRef.current.clear();
     setItems([]);
-    if (!base || !enabled) return () => { epochRef.current++; latestOpRef.current.clear(); };
+    if (!base || !enabled) return () => { latestOpRef.current.clear(); };
     let live = true;
     void (mistApiRequest(base) as Promise<{ items: ConversationMeta[] }>).then(r => {
-      if (live && epochRef.current === epoch) setItems(r.items);
+      if (live && mountedRef.current && epochRef.current === epoch) setItems(r.items);
     }, () => { /* 读不到时按默认标题显示 */ });
-    return () => { live = false; epochRef.current++; latestOpRef.current.clear(); };
+    return () => { live = false; latestOpRef.current.clear(); };
   }, [base, enabled]);
   const save = async (id: string, change: { title?: string | null; hidden?: boolean }) => {
     const capturedBase = base;
@@ -101,7 +117,7 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
     try {
       await mistApiRequest(capturedBase + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(change) });
     } catch (e) {
-      if (liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch && latestOpRef.current.get(id) === capturedOp) {
+      if (mountedRef.current && liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch && latestOpRef.current.get(id) === capturedOp) {
         setItems(list => {
           const rest = list.filter(m => m.id !== id);
           return prevEntry ? [...rest, prevEntry] : rest;
@@ -174,7 +190,6 @@ export type TaskControlState = { busy: boolean; error?: string };
 export function useXiaozhuCowork(workspaceId: string | undefined, scope: string, enabled: boolean, visibleConversationId?: string) {
   const session = useOptionalMistSession();
   const sessionRefreshRef = React.useRef(session?.refresh);
-  sessionRefreshRef.current = session?.refresh;
   const base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) : '';
   const [available, setAvailable] = React.useState(false), [cachedTasks, setTasks] = React.useState<AgentTaskView[]>([]);
   const [reportAccess, setReportAccess] = React.useState<{scope:string; restricted:Set<string>}>();
@@ -182,7 +197,6 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     ? restrictReport(task) : task), [cachedTasks, reportAccess, scope]);
   const restrictedReports = React.useRef(new Set<string>());
   const currentTasks = React.useRef(tasks);
-  currentTasks.current = tasks;
   const [checkingAvailability, setCheckingAvailability] = React.useState(true);
   const [loading, setLoading] = React.useState(true), [error, setError] = React.useState(''), [sendingConversations, setSendingConversations] = React.useState<Set<string>>(() => new Set()), [more, setMore] = React.useState<string | undefined>(undefined);
   const busy = visibleConversationId ? sendingConversations.has(visibleConversationId) : sendingConversations.size > 0;
@@ -222,7 +236,12 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     try { window.dispatchEvent(new Event('bambook:agent-task-update')); }
     finally { localDispatching.current = false; }
   }, []);
-  const live = React.useRef(scope); live.current = scope;
+  const live = React.useRef(scope);
+  React.useLayoutEffect(() => {
+    sessionRefreshRef.current = session?.refresh;
+    currentTasks.current = tasks;
+    live.current = scope;
+  }, [session?.refresh, tasks, scope]);
   const version = React.useRef(0);
   const pending = React.useRef(new Map<string, PendingSubmission>());
   const [recoveredSubmissions, setRecoveredSubmissions] = React.useState<Array<PendingSubmission&{fingerprint:string}>>([]);

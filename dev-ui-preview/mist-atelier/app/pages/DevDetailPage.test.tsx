@@ -1010,4 +1010,52 @@ describe('W144 DevDetailPage expectedRevision locking',()=>{
       {expectedRevision:12},
     );
   });
+
+  it('W180-C R1: unlocks 恢复开发案 immediately when workspace.revision advances after a consumed revision or across workspace switch',async()=>{
+    const closedDev:MistDev={
+      ...record,
+      closure:{id:'close-1',kind:'cancelled',at:'2026-10-13T02:00:00Z',by:'业务员',reason:'暂缓开发'},
+    };
+    bridge.current.state={...bridge.current.state,devs:[closedDev]};
+    bridge.current.workspace={id:'ws-reopen-a',revision:2};
+    await mount('va');
+
+    const reopenBtn=()=>[...document.querySelectorAll('button')].find(item=>item.textContent?.trim()==='恢复开发案') as HTMLButtonElement;
+    // Open actions -> reopen enabled at revision 2
+    await act(async()=>getByRole(host,'button',{name:'更多'}).click());
+    expect(reopenBtn().disabled).toBe(false);
+
+    // Run an edit whose receipt omits revision -> consumes revision 2
+    bridge.current.run.mockResolvedValueOnce({requestId:'edit-no-rev',result:{devId:'dev-a'}});
+    await click('编辑开发计划');
+    await click('保存计划');
+    await act(async()=>getByRole(host,'button',{name:'更多'}).click());
+    expect(reopenBtn().disabled).toBe(true);
+
+    // Advance workspace.revision from 2 -> 3: must unlock immediately on the very render with revision 3
+    bridge.current.workspace={id:'ws-reopen-a',revision:3};
+    await redraw('va');
+    expect(reopenBtn().disabled).toBe(false);
+
+    // Consume revision 3, then switch to another workspace still at revision 3 -> must unlock immediately
+    bridge.current.run.mockResolvedValueOnce({requestId:'edit-no-rev-2',result:{devId:'dev-a'}});
+    await click('编辑开发计划');
+    await click('保存计划');
+    await act(async()=>getByRole(host,'button',{name:'更多'}).click());
+    expect(reopenBtn().disabled).toBe(true);
+
+    bridge.current.workspace={id:'ws-reopen-b',revision:3};
+    await redraw('va');
+    expect(reopenBtn().disabled).toBe(false);
+
+    // Clicking 恢复开发案 submits with expectedRevision 3
+    bridge.current.run.mockResolvedValueOnce({requestId:'reopen-ok',revision:4,result:{devId:'dev-a'}});
+    await click('恢复开发案');
+    await fill('恢复原因','客户重启打样');
+    await click('确认恢复');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.reopen',payload:expect.objectContaining({devId:'dev-a',closureId:'close-1',reason:'客户重启打样'})}),
+      {expectedRevision:3},
+    );
+  });
 });
