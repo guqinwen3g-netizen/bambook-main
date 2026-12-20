@@ -126,22 +126,89 @@ function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-function voiceErrorMessage(code?: string): string {
-  switch (code) {
-    case 'not-allowed':
-    case 'service-not-allowed':
-      return '请允许麦克风权限后重试';
-    case 'audio-capture':
-      return '未检测到可用麦克风';
-    case 'no-speech':
-      return '未听到语音，请重试';
-    case 'network':
-      return '语音识别网络异常，请重试';
-    case 'aborted':
-      return '';
-    default:
-      return '语音识别失败，请重试';
+/** 判断语音错误是否属于麦克风权限被拒类错误（用于持久展示 alert 提示，不自动消失）。 */
+export function isPermissionDeniedVoiceError(error: unknown): boolean {
+  if (typeof error === 'string') {
+    const code = error.trim();
+    return (
+      code === 'not-allowed'
+      || code === 'service-not-allowed'
+      || code === 'NotAllowedError'
+      || code === 'PermissionDeniedError'
+    );
   }
+  const name = error instanceof DOMException || error instanceof Error ? error.name : '';
+  return name === 'NotAllowedError' || name === 'PermissionDeniedError';
+}
+
+/**
+ * 统一映射浏览器麦克风 / SpeechRecognition / 网络原始报错为清晰中文提示。
+ * - `mode: 'realtime'`（默认）：用于实时语音通话（`personalAgentVoice.ts`），保留详细设备排查指引；
+ * - `mode: 'speech'`：用于悬浮小竹抽屉的 `SpeechRecognition` 快捷语音输入，保持既有短文案契约。
+ */
+export function formatVoiceErrorMessage(error: unknown, mode: 'speech' | 'realtime' = 'realtime'): string {
+  const code = typeof error === 'string' ? error.trim() : '';
+  const name = error instanceof DOMException || error instanceof Error ? error.name : '';
+  const raw = error instanceof Error ? error.message.trim() : code;
+
+  if (mode === 'speech') {
+    const key = name || code;
+    switch (key) {
+      case 'not-allowed':
+      case 'service-not-allowed':
+      case 'NotAllowedError':
+      case 'PermissionDeniedError':
+        return uiText('请允许麦克风权限后重试');
+      case 'audio-capture':
+        return uiText('未检测到可用麦克风');
+      case 'no-speech':
+        return uiText('未听到语音，请重试');
+      case 'network':
+        return uiText('语音识别网络异常，请重试');
+      case 'aborted':
+        return '';
+      default:
+        return uiText('语音识别失败，请重试');
+    }
+  }
+
+  if (
+    name === 'NotAllowedError'
+    || name === 'PermissionDeniedError'
+    || code === 'not-allowed'
+    || code === 'service-not-allowed'
+  ) {
+    return uiText('请允许使用麦克风后重试（若浏览器未弹窗，请在网站设置中将麦克风改为允许）');
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || code === 'audio-capture') {
+    return uiText('未检测到可用麦克风设备，请检查设备连接后重试');
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return uiText('麦克风正被其他应用占用或无法启动，请关闭占用程序后重试');
+  }
+  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+    return uiText('当前麦克风不支持所需的音频参数，请更换录音设备后重试');
+  }
+  if (name === 'AbortError') {
+    return uiText('麦克风启动已中断，请重试');
+  }
+  if (name === 'SecurityError') {
+    return uiText('当前页面环境不支持麦克风权限，请确认使用安全连接访问');
+  }
+  if (code === 'no-speech') {
+    return uiText('未听到语音，请重试');
+  }
+  if (code === 'network') {
+    return uiText('语音识别网络异常，请重试');
+  }
+  if (code === 'aborted') {
+    return '';
+  }
+  if (/failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(raw)) {
+    return uiText('网络连接异常，请稍后重试');
+  }
+  if (raw) return uiText(raw);
+  return uiText('语音连接失败，请重试');
 }
 
 type FloatPosition = { left: number; top: number };
@@ -330,6 +397,7 @@ export function AssistantDrawer({
   const [copiedIndex, setCopiedIndex] = React.useState<number | null>(null);
   const [voiceListening, setVoiceListening] = React.useState(false);
   const [voiceNotice, setVoiceNotice] = React.useState('');
+  const [voiceNoticePersistent, setVoiceNoticePersistent] = React.useState(false);
 
   const id = React.useId();
   const panelRef = React.useRef<HTMLElement>(null);
@@ -379,15 +447,18 @@ export function AssistantDrawer({
     setVoiceListening(false);
   }, []);
 
-  const showVoiceNotice = React.useCallback((message: string) => {
+  const showVoiceNotice = React.useCallback((message: string, options?: { persistent?: boolean }) => {
     if (voiceNoticeTimerRef.current) clearTimeout(voiceNoticeTimerRef.current);
+    const persistent = Boolean(message && options?.persistent);
     setVoiceNotice(message);
-    if (!message) {
+    setVoiceNoticePersistent(persistent);
+    if (!message || persistent) {
       voiceNoticeTimerRef.current = null;
       return;
     }
     voiceNoticeTimerRef.current = setTimeout(() => {
       setVoiceNotice('');
+      setVoiceNoticePersistent(false);
       voiceNoticeTimerRef.current = null;
     }, 4500);
   }, []);
@@ -469,6 +540,7 @@ export function AssistantDrawer({
     if (!expanded) {
       dragCleanupRef.current?.(true);
       stopVoiceSession(true);
+      showVoiceNotice('');
       if (wasExpandedRef.current) {
         const previous = restoreFocusRef.current;
         restoreFocusRef.current = null;
@@ -490,7 +562,7 @@ export function AssistantDrawer({
     }
     wasExpandedRef.current = true;
     inputRef.current?.focus?.({ preventScroll: true });
-  }, [open, isMinimized, stopVoiceSession]);
+  }, [open, isMinimized, stopVoiceSession, showVoiceNotice]);
 
   React.useEffect(() => {
     if (busy) stopVoiceSession(true);
@@ -718,8 +790,8 @@ export function AssistantDrawer({
         voiceHadErrorRef.current = true;
         recognitionRef.current = null;
         setVoiceListening(false);
-        const msg = voiceErrorMessage(event?.error);
-        if (msg) showVoiceNotice(uiText(msg));
+        const msg = formatVoiceErrorMessage(event?.error, 'speech');
+        if (msg) showVoiceNotice(msg, { persistent: isPermissionDeniedVoiceError(event?.error) });
       };
       recognition.onend = () => {
         if (recognitionRef.current === recognition) recognitionRef.current = null;
@@ -751,8 +823,11 @@ export function AssistantDrawer({
     } catch (error) {
       recognitionRef.current = null;
       setVoiceListening(false);
-      const name = error instanceof Error ? error.name : '';
-      showVoiceNotice(uiText(name === 'NotAllowedError' ? '请允许麦克风权限后重试' : '语音识别启动失败，请重试'));
+      const permissionDenied = isPermissionDeniedVoiceError(error);
+      const msg = permissionDenied
+        ? formatVoiceErrorMessage(error, 'speech')
+        : uiText('语音识别启动失败，请重试');
+      showVoiceNotice(msg, { persistent: permissionDenied });
     }
   };
 
@@ -883,7 +958,7 @@ export function AssistantDrawer({
           </div>
           <div className="mist-ai-float-tools">
             {onClear && !busy && messages.some(m => m.role === 'user') && (
-              <IconButton icon={Trash2} label={uiText('清空对话')} size="sm" onClick={onClear} />
+              <IconButton icon={Trash2} label={uiText('清空对话')} size="sm" onClick={() => { showVoiceNotice(''); onClear(); }} />
             )}
             {onOpenManual && (
               <IconButton icon={BookOpen} label={uiText('使用手册')} size="sm" onClick={onOpenManual} />
@@ -972,7 +1047,11 @@ export function AssistantDrawer({
         )}
 
         {voiceNotice && (
-          <div className="mist-ai-voice-notice" role="status" aria-live="polite">
+          <div
+            className="mist-ai-voice-notice"
+            role={voiceNoticePersistent ? 'alert' : 'status'}
+            aria-live={voiceNoticePersistent ? 'assertive' : 'polite'}
+          >
             {voiceNotice}
           </div>
         )}

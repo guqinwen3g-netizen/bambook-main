@@ -6701,5 +6701,9 @@
   "整理回复": "Preparing the reply",
   "当前任务 · {0}": "Current task · {0}",
   "任务暂时无法核对": "Couldn't check the task right now",
-  "等待补充资料": "Waiting for more information"
+  "等待补充资料": "Waiting for more information",
+  "未找到目标导航入口，请手动切换": "Navigation entry not found; please switch manually",
+  "当前页面有未保存内容，请先确认是否离开": "This page has unsaved changes; please confirm before leaving",
+  "页面未能自动切换，请确认后再继续": "Could not switch page automatically; please confirm before continuing",
+  "界面续接请求超时，请重试": "Continuation request timed out; please try again"
 }

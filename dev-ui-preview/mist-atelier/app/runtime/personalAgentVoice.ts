@@ -1,39 +1,12 @@
 import * as React from 'react';
 import type { AgentTaskView } from '../../../../server/src/shared/mistAgentTasks';
-import { interfaceLocale, uiText } from '../../../../services/interfaceLanguage';
+import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { mistApiRequest } from './workspace';
+import { formatVoiceErrorMessage } from '../../../../components/mist/ai';
 import { RealtimePcmPlayer } from './voiceAudio';
 
+export { formatVoiceErrorMessage };
 export type VoiceState = 'idle' | 'connecting' | 'listening' | 'speaking' | 'error';
-
-/** 将浏览器麦克风设备/网络原始英文报错映射为清晰中文提示，不直接抛出底层英文异常。 */
-export function formatVoiceErrorMessage(error: unknown): string {
-  const name = error instanceof DOMException || error instanceof Error ? error.name : '';
-  const raw = error instanceof Error ? error.message.trim() : typeof error === 'string' ? error.trim() : '';
-  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-    return uiText('请允许使用麦克风后重试（若浏览器未弹窗，请在网站设置中将麦克风改为允许）');
-  }
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-    return uiText('未检测到可用麦克风设备，请检查设备连接后重试');
-  }
-  if (name === 'NotReadableError' || name === 'TrackStartError') {
-    return uiText('麦克风正被其他应用占用或无法启动，请关闭占用程序后重试');
-  }
-  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
-    return uiText('当前麦克风不支持所需的音频参数，请更换录音设备后重试');
-  }
-  if (name === 'AbortError') {
-    return uiText('麦克风启动已中断，请重试');
-  }
-  if (name === 'SecurityError') {
-    return uiText('当前页面环境不支持麦克风权限，请确认使用安全连接访问');
-  }
-  if (/failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(raw)) {
-    return uiText('网络连接异常，请稍后重试');
-  }
-  if (raw) return uiText(raw);
-  return uiText('语音连接失败，请重试');
-}
 type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval> };
 type VoiceTaskBinding = { taskId: string; questionId?: string };
 /** A call stays with its original account, company and conversation. */
@@ -83,7 +56,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
       if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) throw new Error('当前设备不支持实时语音');
       // Unlock playback within the original click, before any network or permission wait.
       r.player = RealtimePcmPlayer.create(24000);
-      if (voiceConfiguredRef.current === false) throw new Error('平台尚未配置实时语音');
+      // 仅将 voiceConfiguredRef === true 作为 Safari 同步手势优化提示；为 false/null 时仍发起实查，避免后台新开启语音后长期挡死。
       const statusPromise = mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/voice/status`);
       // 若已预检确认平台支持语音，必须在点击同步栈内立即触发 getUserMedia，避免 macOS Safari 等待网络后丢失用户手势而不弹窗。
       const mediaConstraints = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
@@ -195,7 +168,7 @@ type SharedVoiceContextValue = {
   scope: string;
   voice: PersonalAgentVoiceController;
   setConversationId: (id: string | undefined) => void;
-  setTaskListener: (listener: ((task: AgentTaskView) => void) | null) => void;
+  setTaskListener: (listener: ((task: AgentTaskView) => void) | null, expected?: (task: AgentTaskView) => void) => void;
 };
 
 const PersonalAgentVoiceContext = React.createContext<SharedVoiceContextValue | null>(null);
@@ -229,7 +202,8 @@ export function PersonalAgentVoiceProvider({
   const setConversationId = React.useCallback((nextId: string | undefined) => {
     setConversationIdState(prev => (prev === nextId ? prev : nextId));
   }, []);
-  const setTaskListener = React.useCallback((listener: ((task: AgentTaskView) => void) | null) => {
+  const setTaskListener = React.useCallback((listener: ((task: AgentTaskView) => void) | null, expected?: (task: AgentTaskView) => void) => {
+    if (listener === null && expected !== undefined && taskListenerRef.current !== expected) return;
     taskListenerRef.current = listener;
   }, []);
   const value = React.useMemo<SharedVoiceContextValue>(
@@ -265,7 +239,7 @@ export function useSharedPersonalAgentVoice(
     const listener = (task: AgentTaskView) => onTaskRef.current(task);
     matched.setTaskListener(listener);
     return () => {
-      matched.setTaskListener(null);
+      matched.setTaskListener(null, listener);
     };
   }, [matched]);
 

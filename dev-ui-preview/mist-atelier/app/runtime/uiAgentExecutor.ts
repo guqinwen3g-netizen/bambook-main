@@ -946,6 +946,28 @@ function resolveFieldByEnhancedLabel(target: string, root: HTMLElement | Documen
   return null;
 }
 
+const AGENT_NAVIGATE_VIEW_ALIASES: Readonly<Record<string, string>> = {
+  home: 'cockpit',
+  documents: 'document-center',
+  tools: 'business-tools',
+  'cost-accounting': 'bom',
+};
+
+function normalizeCompareViewPath(raw: string): string {
+  const trimmed = String(raw ?? '').trim().toLowerCase();
+  if (!trimmed) return '';
+  const colonIdx = trimmed.indexOf(':');
+  const pathPart = (colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed).replace(/\/+$/, '');
+  if (!pathPart) return '';
+  const segments = pathPart.split('/');
+  segments[0] = AGENT_NAVIGATE_VIEW_ALIASES[segments[0]] ?? segments[0];
+  return segments.join('/');
+}
+
+function getCurrentRouteKey(): string {
+  return typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '';
+}
+
 /**
  * 类 Playwright 的前端受控 UI-Agent 协同执行引擎。
  * 遵循「可帮填、可帮开窗、绝不替点高风险提交/确认/资金/删除」铁律，随时支持暂停、继续与接管。
@@ -964,7 +986,7 @@ export class UiAgentExecutor {
 
   private pauseResolvers: Array<() => void> = [];
   private confirmResolvers: Array<() => void> = [];
-  private cleanupWaiters: Array<() => void> = [];
+  private cleanupWaiters = new Set<() => void>();
 
   constructor(options: UiAgentExecutorOptions = {}) {
     this.options = {
@@ -984,7 +1006,9 @@ export class UiAgentExecutor {
   }
 
   private clearActiveWaiters() {
-    for (const fn of this.cleanupWaiters.splice(0)) {
+    const waiters = Array.from(this.cleanupWaiters);
+    this.cleanupWaiters.clear();
+    for (const fn of waiters) {
       try {
         fn();
       } catch {
@@ -1103,17 +1127,17 @@ export class UiAgentExecutor {
   private async delay(ms: number, token: number): Promise<boolean> {
     if (ms <= 0) return !this.isCancelled(token);
     await new Promise<void>(resolve => {
-      const timer = window.setTimeout(() => {
-        cleanup();
+      let timer: number | undefined;
+      const finish = () => {
+        this.cleanupWaiters.delete(finish);
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          timer = undefined;
+        }
         resolve();
-      }, ms);
-      const cleanup = () => {
-        window.clearTimeout(timer);
       };
-      this.cleanupWaiters.push(() => {
-        cleanup();
-        resolve();
-      });
+      timer = window.setTimeout(finish, ms);
+      this.cleanupWaiters.add(finish);
     });
     return !this.isCancelled(token);
   }
@@ -1146,9 +1170,11 @@ export class UiAgentExecutor {
       let pollTimer: number | null = null;
       let timeoutTimer: number | null = null;
 
+      const cancelWaiter = () => finish(null);
       const finish = (el: HTMLElement | null) => {
         if (settled) return;
         settled = true;
+        this.cleanupWaiters.delete(cancelWaiter);
         observer?.disconnect();
         if (pollTimer !== null) window.clearInterval(pollTimer);
         if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
@@ -1180,7 +1206,7 @@ export class UiAgentExecutor {
 
       pollTimer = window.setInterval(check, 60);
       timeoutTimer = window.setTimeout(() => finish(this.resolveTarget(target)), this.options.waitTimeoutMs);
-      this.cleanupWaiters.push(() => finish(null));
+      this.cleanupWaiters.add(cancelWaiter);
     });
   }
 
@@ -1199,9 +1225,11 @@ export class UiAgentExecutor {
       let pollTimer: number | null = null;
       let timeoutTimer: number | null = null;
 
+      const cancelWaiter = () => finish([]);
       const finish = (opts: HTMLElement[]) => {
         if (settled) return;
         settled = true;
+        this.cleanupWaiters.delete(cancelWaiter);
         observer?.disconnect();
         if (pollTimer !== null) window.clearInterval(pollTimer);
         if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
@@ -1229,7 +1257,7 @@ export class UiAgentExecutor {
 
       pollTimer = window.setInterval(check, 40);
       timeoutTimer = window.setTimeout(() => finish(findComboboxOptions(trigger)), timeoutMs);
-      this.cleanupWaiters.push(() => finish([]));
+      this.cleanupWaiters.add(cancelWaiter);
     });
   }
 
@@ -1278,6 +1306,7 @@ export class UiAgentExecutor {
       const finish = () => {
         if (settled) return;
         settled = true;
+        this.cleanupWaiters.delete(finish);
         observer?.disconnect();
         clearQuiet();
         if (pollTimer !== null) window.clearInterval(pollTimer);
@@ -1320,11 +1349,48 @@ export class UiAgentExecutor {
 
       pollTimer = window.setInterval(check, 60);
       timeoutTimer = window.setTimeout(finish, maxWaitMs);
-      this.cleanupWaiters.push(finish);
+      this.cleanupWaiters.add(finish);
       check();
     });
 
     return !this.isCancelled(token);
+  }
+
+  private closeCustomButtonCombobox(el: HTMLElement, options: readonly HTMLElement[]): void {
+    const controlledId = el.getAttribute('aria-controls') ?? '';
+    const controlledEl = controlledId && typeof document !== 'undefined'
+      ? document.getElementById(controlledId)
+      : null;
+    const popup = controlledEl
+      ?? options[0]?.closest<HTMLElement>('[role="listbox"], [role="menu"]')
+      ?? null;
+    const ownerDialog = el.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
+
+    // <Dialog>/<Drawer> 的 useModalFocus 在 document capture 阶段拦 Escape；
+    // 只有弹层带匹配 data-mist-owner 时才向弹层派发 Escape，否则严禁派发以免误关外层表单销毁用户输入。
+    if (ownerDialog) {
+      if (ownerDialog.id && popup && popup.dataset.mistOwner === ownerDialog.id) {
+        popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return;
+      }
+      if (el.getAttribute('aria-expanded') === 'true' && !isSensitiveElement(el)) {
+        el.click();
+      } else {
+        el.blur?.();
+      }
+      return;
+    }
+
+    const escapeEvent = () => new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    if (popup && popup !== el && !el.contains(popup)) {
+      popup.dispatchEvent(escapeEvent());
+      // 若 portal 弹层未监听 Escape 且触发器仍展开，再补发到触发器本身（仅限非模态环境，绝不会误关外层 Dialog/Drawer）
+      if (el.getAttribute('aria-expanded') === 'true' && popup.isConnected) {
+        el.dispatchEvent(escapeEvent());
+      }
+      return;
+    }
+    el.dispatchEvent(escapeEvent());
   }
 
   private async selectCustomButtonCombobox(
@@ -1347,6 +1413,8 @@ export class UiAgentExecutor {
 
     const match = matchComboboxOptionDetailed(options, value, 'fuzzy');
     if (match.kind !== 'matched') {
+      // 未匹配或歧义时安全收起弹层防遮挡，且绝不误关外层模态表单
+      this.closeCustomButtonCombobox(el, options);
       return { outcome: match.kind, suggestions: match.suggestions };
     }
 
@@ -1358,9 +1426,9 @@ export class UiAgentExecutor {
       if (this.isCancelled(token)) return { outcome: 'cancelled' };
     }
 
-    // 确认下拉已收起；若部分自定义实现未自动收起，发送 Escape 协助收起
+    // 确认下拉已收起；若部分自定义实现未自动收起，复用安全收起逻辑避免误关外层 Dialog/Drawer
     if (el.getAttribute('aria-expanded') === 'true') {
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      this.closeCustomButtonCombobox(el, findComboboxOptions(el));
     }
     return { outcome: 'selected' };
   }
@@ -1406,9 +1474,9 @@ export class UiAgentExecutor {
     | { outcome: 'ambiguous' | 'unmatched'; suggestions: string[] }
   > {
     if (isControlUnavailable(el)) return { outcome: 'failed' };
-    const isStrictChoice = action === 'select'
-      || el.dataset.strict === 'true'
+    const isExplicitStrict = el.dataset.strict === 'true'
       || el.getAttribute('data-ai-strict') === 'true';
+    const isStrictChoice = isExplicitStrict || action === 'select';
 
     // 先聚焦并读取完整候选列表（避免直接写入不匹配文本后过滤为空导致无法给出相近项提示）
     el.focus?.();
@@ -1419,40 +1487,7 @@ export class UiAgentExecutor {
       if (this.isCancelled(token)) return { outcome: 'cancelled' };
     }
 
-    const initialOptions = findComboboxOptions(el);
-    if (isStrictChoice && initialOptions.length > 0) {
-      const initialMatch = matchComboboxOptionDetailed(initialOptions, value, 'fuzzy');
-      if (initialMatch.kind === 'matched') {
-        initialMatch.item.click();
-        return { outcome: 'selected' };
-      }
-      return { outcome: initialMatch.kind, suggestions: initialMatch.suggestions };
-    }
-
-    const ok = await this.typeTextVisibly(el, value, token);
-    if (!ok) return { outcome: 'failed' };
-    if (this.isCancelled(token)) return { outcome: 'cancelled' };
-
-    const waitMs = this.options.stepDelayMs > 0 ? Math.min(this.options.stepDelayMs, 160) : 0;
-    const options = waitMs > 0
-      ? await this.waitForComboboxOptions(el, token, waitMs)
-      : (await Promise.resolve(), findComboboxOptions(el));
-    if (this.isCancelled(token)) return { outcome: 'cancelled' };
-
-    if (options.length > 0) {
-      const match = matchComboboxOptionDetailed(options, value, isStrictChoice ? 'fuzzy' : 'exact-or-unique');
-      if (match.kind === 'matched') {
-        match.item.click();
-        return { outcome: 'selected' };
-      }
-      if (isStrictChoice) {
-        return { outcome: match.kind, suggestions: match.suggestions };
-      }
-      return { outcome: 'filled' };
-    }
-
-    // 严格模式但下拉未渲染时，用 datalist 或 data-ai-guide-options 核验是否命中已知候选项
-    if (isStrictChoice) {
+    const readKnownStrictCandidates = (): SelectOptionCandidate<string>[] => {
       const listId = el.getAttribute('list');
       const datalist = listId && typeof document !== 'undefined' ? document.getElementById(listId) as HTMLDataListElement | null : null;
       const knownCandidates: SelectOptionCandidate<string>[] = Array.from(datalist?.options ?? [])
@@ -1475,6 +1510,82 @@ export class UiAgentExecutor {
           // ignore malformed option cache
         }
       }
+      return knownCandidates;
+    };
+
+    const initialOptions = findComboboxOptions(el);
+    if (isStrictChoice && initialOptions.length > 0) {
+      const initialMatch = matchComboboxOptionDetailed(initialOptions, value, 'fuzzy');
+      if (initialMatch.kind === 'matched') {
+        initialMatch.item.click();
+        return { outcome: 'selected' };
+      }
+      return { outcome: initialMatch.kind, suggestions: initialMatch.suggestions };
+    }
+
+    // 仅显式严格控件（data-strict / data-ai-strict）在无初始 DOM 选项时先等待异步下拉，避免写入非法自由文本；
+    // 截断的 data-ai-guide-options 仅在匹配命中时早退，不抢跑返回 unmatched，确保真实 DOM 候选优先核验。
+    if (isExplicitStrict) {
+      const knownBeforeWait = readKnownStrictCandidates();
+      if (knownBeforeWait.length > 0) {
+        const match = resolveSelectOptionMatch(knownBeforeWait, value, 'fuzzy');
+        if (match.kind === 'matched') {
+          setReactControlValue(el, match.item);
+          return { outcome: 'selected' };
+        }
+      }
+      const strictWaitMs = this.options.stepDelayMs > 0
+        ? Math.min(Math.max(this.options.stepDelayMs, 160), 400)
+        : Math.min(Math.max(this.options.waitTimeoutMs, 0), 80);
+      const lateOptions = strictWaitMs > 0
+        ? await this.waitForComboboxOptions(el, token, strictWaitMs)
+        : (await Promise.resolve(), findComboboxOptions(el));
+      if (this.isCancelled(token)) return { outcome: 'cancelled' };
+      if (lateOptions.length > 0) {
+        const match = matchComboboxOptionDetailed(lateOptions, value, 'fuzzy');
+        if (match.kind === 'matched') {
+          match.item.click();
+          return { outcome: 'selected' };
+        }
+        return { outcome: match.kind, suggestions: match.suggestions };
+      }
+      const knownAfterWait = readKnownStrictCandidates();
+      if (knownAfterWait.length > 0) {
+        const match = resolveSelectOptionMatch(knownAfterWait, value, 'fuzzy');
+        if (match.kind === 'matched') {
+          setReactControlValue(el, match.item);
+          return { outcome: 'selected' };
+        }
+        return { outcome: match.kind, suggestions: match.suggestions };
+      }
+      return { outcome: 'unmatched', suggestions: [] };
+    }
+
+    // 非显式严格控件（含仅 action === 'select' 的搜索型 combobox）：允许输入触发真实候选列表筛选
+    const ok = await this.typeTextVisibly(el, value, token);
+    if (!ok) return { outcome: 'failed' };
+    if (this.isCancelled(token)) return { outcome: 'cancelled' };
+
+    const waitMs = this.options.stepDelayMs > 0 ? Math.min(this.options.stepDelayMs, 160) : 0;
+    const options = waitMs > 0
+      ? await this.waitForComboboxOptions(el, token, waitMs)
+      : (await Promise.resolve(), findComboboxOptions(el));
+    if (this.isCancelled(token)) return { outcome: 'cancelled' };
+
+    if (options.length > 0) {
+      const match = matchComboboxOptionDetailed(options, value, isStrictChoice ? 'fuzzy' : 'exact-or-unique');
+      if (match.kind === 'matched') {
+        match.item.click();
+        return { outcome: 'selected' };
+      }
+      if (isStrictChoice) {
+        return { outcome: match.kind, suggestions: match.suggestions };
+      }
+      return { outcome: 'filled' };
+    }
+
+    if (isStrictChoice) {
+      const knownCandidates = readKnownStrictCandidates();
       if (knownCandidates.length > 0) {
         const match = resolveSelectOptionMatch(knownCandidates, value, 'fuzzy');
         if (match.kind === 'matched') {
@@ -1483,13 +1594,44 @@ export class UiAgentExecutor {
         }
         return { outcome: match.kind, suggestions: match.suggestions };
       }
+      return { outcome: 'unmatched', suggestions: [] };
     }
 
     return { outcome: 'filled' };
   }
 
+  private findUnsavedGuardDialog(): HTMLElement | null {
+    if (typeof document === 'undefined') return null;
+    const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
+    const excludedSelector = '.mist-ai-float, .mist-guide-card, .mist-ui-agent-bar, .mist-drawer';
+    const unsavedRe = /离开此页面|未保存的填写内容|放弃更改离开|leave this page|unsaved changes|discard changes|discard and leave/i;
+    for (const dialog of dialogs) {
+      if (!isElementVisibleInDoc(dialog)) continue;
+      if (dialog.matches(excludedSelector) || dialog.closest(excludedSelector)) continue;
+      const chromeParts: string[] = [];
+      const labelledBy = dialog.getAttribute('aria-labelledby');
+      if (labelledBy) {
+        for (const id of labelledBy.split(/\s+/)) {
+          const heading = id ? document.getElementById(id) : null;
+          if (heading?.textContent) chromeParts.push(heading.textContent);
+        }
+      }
+      const ariaLabel = dialog.getAttribute('aria-label');
+      if (ariaLabel) chromeParts.push(ariaLabel);
+      for (const node of dialog.querySelectorAll<HTMLElement>('h1, h2, h3, [id$="-title"], .mist-dialog-h, .mist-dialog-title, .mist-dialog-foot button, button')) {
+        if (node.textContent) chromeParts.push(node.textContent);
+      }
+      const matchedText = chromeParts.join(' ').trim();
+      if (matchedText && unsavedRe.test(matchedText)) {
+        return dialog;
+      }
+    }
+    return null;
+  }
+
   private async runLoop(token: number): Promise<void> {
     let lastStepSafetyDowngraded = false;
+    let prefetchedNext: { target: string; el: HTMLElement | null; routeKey: string } | null = null;
     const isPureMultiPageTour = this.steps.length >= 2
       && this.steps.every(s => (s.action ?? 'highlight') === 'navigate' && !s.requiresConfirm);
     for (let i = 0; i < this.steps.length; i++) {
@@ -1513,6 +1655,7 @@ export class UiAgentExecutor {
       });
 
       if (action === 'navigate') {
+        prefetchedNext = null;
         const routeRe = /^[a-z0-9/_:-]{1,80}$/i;
         const candidates = [step.view, step.value, step.target.startsWith('nav.') ? step.target.slice(4) : ''];
         const targetView = candidates
@@ -1524,6 +1667,10 @@ export class UiAgentExecutor {
           if (!(await this.delay(Math.min(this.options.stepDelayMs, 360), token))) return;
           if (!(await this.waitIfPaused(token))) return;
         }
+
+        const beforeViewParam = typeof window !== 'undefined'
+          ? (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase()
+          : '';
 
         if (targetView && this.options.onNavigate) {
           try {
@@ -1540,15 +1687,76 @@ export class UiAgentExecutor {
         } else {
           const navEl = await this.waitForElement(step.target, token);
           if (this.isCancelled(token)) return;
-          if (navEl && !isSensitiveActionTarget(step, navEl)) {
-            scrollIntoViewIfNeeded(navEl);
-            navEl.click();
+          if (!navEl) {
+            this.emit({
+              status: 'error',
+              statusText: uiText('未找到目标导航入口，请手动切换'),
+              errorMessage: `Navigation target not found: ${step.target}`,
+            });
+            return;
+          }
+          if (isSensitiveActionTarget(step, navEl)) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
+              statusText: uiText('已填好，请核对后点击确认'),
+              safetyDowngraded: true,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          scrollIntoViewIfNeeded(navEl);
+          navEl.click();
+        }
+
+        // 切页后先给弹窗/路由状态一个渲染拍点，若检测到未保存离开确认弹窗或真实 URL 视图未切换，立即暂停等待用户确认而非在旧页盲续跑
+        if (this.options.stepDelayMs > 0) {
+          if (!(await this.delay(48, token))) return;
+        } else {
+          await Promise.resolve();
+          if (this.isCancelled(token)) return;
+        }
+        const unsavedDialog = this.findUnsavedGuardDialog();
+        if (unsavedDialog) {
+          if (i === this.steps.length - 1) {
+            lastStepSafetyDowngraded = true;
+          }
+          this.emit({
+            status: 'waiting_confirm',
+            activeIndex: i,
+            currentStep: { ...step, action: 'highlight', tip: uiText('当前页面有未保存内容，请先确认是否离开') },
+            statusText: uiText('当前页面有未保存内容，请先确认是否离开'),
+          });
+          if (!(await this.waitForConfirmGate(token))) return;
+        } else if (targetView && beforeViewParam && typeof window !== 'undefined') {
+          const afterViewParam = (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase();
+          const normalizedTargetPath = normalizeCompareViewPath(targetView);
+          const normalizedBeforePath = normalizeCompareViewPath(beforeViewParam);
+          const normalizedAfterPath = normalizeCompareViewPath(afterViewParam);
+          if (
+            normalizedAfterPath === normalizedBeforePath
+            && normalizedTargetPath
+            && normalizedTargetPath !== normalizedBeforePath
+          ) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight', tip: uiText('页面未能自动切换，请确认后再继续') },
+              statusText: uiText('页面未能自动切换，请确认后再继续'),
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
           }
         }
 
         // 切页后若存在 .mist-skel 骨架屏或 aria-busy 加载态（含两阶段路由+数据加载），先等待真实业务页面稳定渲染完成（最多 3500ms），再开始巡览停留计时
         if (this.options.stepDelayMs > 0) {
-          if (!(await this.delay(48, token))) return;
           if (!(await this.waitForCanvasSettled(token, 3500))) return;
           if (!(await this.waitIfPaused(token))) return;
         }
@@ -1568,7 +1776,9 @@ export class UiAgentExecutor {
             if (!(await this.waitIfPaused(token))) return;
           }
         } else if (nextStep) {
-          await this.waitForElement(nextStep.target, token);
+          const waitedEl = await this.waitForElement(nextStep.target, token);
+          if (this.isCancelled(token)) return;
+          prefetchedNext = { target: nextStep.target, el: waitedEl, routeKey: getCurrentRouteKey() };
           if (this.options.stepDelayMs > 0) {
             if (!(await this.delay(Math.min(this.options.stepDelayMs, 260), token))) return;
           }
@@ -1579,7 +1789,24 @@ export class UiAgentExecutor {
         continue;
       }
 
-      const el = await this.waitForElement(step.target, token);
+      let el: HTMLElement | null = null;
+      if (prefetchedNext && prefetchedNext.target === step.target) {
+        const cached = prefetchedNext.el;
+        const cachedRouteKey = prefetchedNext.routeKey;
+        prefetchedNext = null;
+        const sameRoute = cachedRouteKey === getCurrentRouteKey();
+        if (sameRoute && cached && isElementVisibleInDoc(cached)) {
+          el = cached;
+        } else if (sameRoute && cached === null) {
+          el = this.resolveTarget(step.target);
+        } else {
+          // 缓存元素已不可见/detached 或路由已变化：回退完整 waitForElement
+          el = await this.waitForElement(step.target, token);
+        }
+      } else {
+        prefetchedNext = null;
+        el = await this.waitForElement(step.target, token);
+      }
       if (this.isCancelled(token)) return;
 
       if (!el) {
