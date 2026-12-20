@@ -31,17 +31,17 @@ export const usePendingRecoveryClaimed = () => useSyncExternalStore(listener => 
  * 页面级操作失败送到外壳右下角的状态卡，而不是插进页面顶部。弹窗内的失败仍留在弹窗里。
  * 页面关闭、换对象或错误清空时自动撤下。
  */
-export type PageFailure = { id: string; title: string; detail: string; retry?: () => void };
+export type PageFailure = { id: string; title: string; detail: string; retry?: () => void; retryLabel?: string };
 let pageFailures: PageFailure[] = [];
 const failureListeners = new Set<() => void>();
 const announceFailures = () => failureListeners.forEach(listener => listener());
-export function usePageFailure(title: string, detail: string | null | undefined, retry?: () => void) {
+export function usePageFailure(title: string, detail: string | null | undefined, retry?: () => void, retryLabel?: string) {
   const id = useId(), retryRef = useRef(retry); retryRef.current = retry;
   useEffect(() => {
     if (!detail) return;
-    pageFailures = [...pageFailures.filter(item => item.id !== id), { id, title, detail, retry: retryRef.current ? () => retryRef.current?.() : undefined }]; announceFailures();
+    pageFailures = [...pageFailures.filter(item => item.id !== id), { id, title, detail, retry: retryRef.current ? () => retryRef.current?.() : undefined, retryLabel }]; announceFailures();
     return () => { pageFailures = pageFailures.filter(item => item.id !== id); announceFailures(); };
-  }, [id, title, detail, !!retry]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, title, detail, !!retry, retryLabel]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 export const usePageFailures = () => useSyncExternalStore(listener => { failureListeners.add(listener); return () => { failureListeners.delete(listener); }; }, () => pageFailures, () => pageFailures);
 /** Set by the app shell while it renders the bottom-right card; without it (tests, standalone pages) failures stay in place. */

@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   guideProps: null as any,
   loginSubmit: null as ((view: string, id?: string) => void) | null,
   voiceOverride: null as any,
+  homeExtra: null as React.ReactNode,
 }));
 
 vi.mock('../../../server/src/shared/bambookPublicOrigins', async (importOriginal) => {
@@ -68,7 +69,7 @@ vi.mock('./pages/LoginPage', async () => {
 vi.mock('./pages/ChangePassword', () => ({
   ForcedPasswordChangePage: () => <div data-testid="force-password">强制改密</div>,
 }));
-vi.mock('./pages/HomePage', () => ({ HomePage: () => <div data-testid="page-cockpit">工作台</div> }));
+vi.mock('./pages/HomePage', () => ({ HomePage: () => <div data-testid="page-cockpit">工作台{state.homeExtra}</div> }));
 vi.mock('./pages/OrderDetailPage', () => ({ OrderDetailPage: () => <div data-testid="page-order-detail">订单详情</div> }));
 vi.mock('./pages/modules/FulfillmentPages', () => ({ FULFILLMENT_PAGES: {} }));
 vi.mock('./pages/modules/MarketPages', () => ({ MARKET_PAGES: {} }));
@@ -94,7 +95,7 @@ vi.mock('./pageRegistry', async () => {
     preloadPage: vi.fn(async () => undefined),
     pagePreloadKey: (page: unknown) => page,
     buildPages: () => ({
-      cockpit: () => <div data-testid="page-cockpit">工作台</div>,
+      cockpit: () => <div data-testid="page-cockpit">工作台{state.homeExtra}</div>,
       'orders/detail': GuardedPage,
       'platform-admin': () => <div data-testid="page-platform-admin">平台管理</div>,
       'company-settings': () => <div data-testid="page-company-settings">公司管理</div>,
@@ -595,5 +596,61 @@ it('W156 red-team fix: keeps the shell close button on the system notice instead
     expect(host.textContent).not.toContain('暂时无法读取公司数据');
   } finally {
     state.voiceOverride = null;
+  }
+});
+
+it('W163: renders FailureNotice retryLabel and translates detail in the shell status card', async () => {
+  const { FailureNotice } = await import('./runtime/FailureNotice');
+  history.replaceState({ mistDepth: 0 }, '', '/?view=cockpit');
+  const onAck = vi.fn();
+  state.homeExtra = <FailureNotice title="审批未完成" detail="暂时无法读取公司会话，请重新连接。" retry={onAck} retryLabel="知道了" />;
+  try {
+    await renderApp();
+    const noticeRegion = host.querySelector('.mist-shell-notices');
+    expect(noticeRegion).not.toBeNull();
+    expect(noticeRegion!.textContent).toContain('知道了');
+    expect(noticeRegion!.textContent).not.toContain('重试');
+    const ackBtn = getByRole(noticeRegion as HTMLElement, 'button', { name: '知道了' });
+    await act(async () => ackBtn.click());
+    expect(onAck).toHaveBeenCalledTimes(1);
+
+    // Updating retryLabel updates the shell button without getting stale
+    state.homeExtra = <FailureNotice title="审批未完成" detail="暂时无法读取公司会话，请重新连接。" retry={onAck} retryLabel="重新读取" />;
+    await renderApp();
+    expect(queryByRole(noticeRegion as HTMLElement, 'button', { name: '重新读取' })).not.toBeNull();
+    expect(queryByRole(noticeRegion as HTMLElement, 'button', { name: '知道了' })).toBeNull();
+
+    // In en-US, both retryLabel and detail pass through uiText
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    state.homeExtra = <FailureNotice title="审批未完成" detail="暂时无法读取公司会话，请重新连接。" retry={onAck} retryLabel="知道了" />;
+    await renderApp('en-US');
+    expect(noticeRegion!.textContent).toContain('Unable to Read Company Session Temporarily, Please Reconnect.');
+    expect(noticeRegion!.textContent).not.toContain('暂时无法读取公司会话，请重新连接。');
+    expect(queryByRole(noticeRegion as HTMLElement, 'button', { name: 'Got it' })).not.toBeNull();
+
+    // Omitting or passing whitespace retryLabel falls back to default "重试" / "Retry"
+    state.homeExtra = <FailureNotice title="审批未完成" detail="暂时无法读取公司会话，请重新连接。" retry={onAck} />;
+    await renderApp('en-US');
+    expect(queryByRole(noticeRegion as HTMLElement, 'button', { name: 'Retry' })).not.toBeNull();
+
+    state.homeExtra = <FailureNotice title="审批未完成" detail="暂时无法读取公司会话，请重新连接。" retry={onAck} retryLabel="   " />;
+    await renderApp('en-US');
+    expect(queryByRole(noticeRegion as HTMLElement, 'button', { name: 'Retry' })).not.toBeNull();
+
+    // Direct usePageFailure caller with blank retryLabel also falls back in WorkspaceApp
+    const { usePageFailure } = await import('./runtime/errorPresentation');
+    function BlankRetryCaller() {
+      usePageFailure('审批未完成', '暂时无法读取公司会话，请重新连接。', onAck, '   ');
+      return null;
+    }
+    state.homeExtra = <BlankRetryCaller />;
+    await renderApp('en-US');
+    expect(queryByRole(noticeRegion as HTMLElement, 'button', { name: 'Retry' })).not.toBeNull();
+  } finally {
+    state.homeExtra = null;
+    act(() => setInterfaceLanguage('zh-CN'));
   }
 });
