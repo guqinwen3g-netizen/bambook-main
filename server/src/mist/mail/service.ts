@@ -523,10 +523,19 @@ const sameTransport = (a: EmailAccount['transport'], b: EmailAccount['transport'
   && a.smtpSecure === b.smtpSecure
   && a.username === b.username;
 
+const sameAccountConfig = (a: EmailAccount, b: EmailAccount) =>
+  a.address === b.address
+  && (a.sourceGeneration ?? 1) === (b.sourceGeneration ?? 1)
+  && sameTransport(a.transport, b.transport);
+
 export class MistMailService {
   private readonly busy = new Map<string, true>();
   private readonly receiving = new Map<string,{controller:AbortController;background:boolean}>();
-  /** Non-blocking credential epoch & active-mutation guard to coordinate bindCredential/disconnect with retry/deliverLocked without holding account lock across SMTP I/O. */
+  /**
+   * Non-blocking single-process in-memory credential epoch & active-mutation guard to coordinate
+   * bindCredential/disconnect with retry/deliverLocked without holding account lock across SMTP I/O.
+   * Multi-replica deployments would require DB-backed credential versioning/locking.
+   */
   private readonly accountCredentialEpoch = new Map<string, number>();
   private readonly activeCredentialChanges = new Set<string>();
   constructor(
@@ -666,16 +675,22 @@ export class MistMailService {
         });
       } catch (error) {
         const reason = describeMailError(error, stage);
-        const latest = await this.account(prior, workspaceId, accountId).then(result => result.account, () => account);
-        await this.write(prior, workspaceId, 'email.server.account', { id: accountId, lastError: problem(reason.code, reason.message), ...(latest.credentialSet ? {} : { connection: 'error' }) });
+        const latestSnapshot = await this.account(prior, workspaceId, accountId).catch(() => null);
+        if (latestSnapshot) {
+          const { actor: latestActor, account: latest } = latestSnapshot;
+          const latestCanAdminShared = latest.kind === 'shared' && hasScope(latestActor, 'emails:admin');
+          if ((latest.ownerId === latestActor.userId || latestCanAdminShared) && !latest.removed && sameAccountConfig(account, latest)) {
+            await this.write(prior, workspaceId, 'email.server.account', { id: accountId, lastError: problem(reason.code, reason.message), ...(latest.credentialSet ? {} : { connection: 'error' }) });
+          }
+        }
         fail(reason.code, `${reason.message}；凭据未保存`, 422);
       }
-      // 校验耗时较长，写入凭据前重新读取账号并复核归属、移除状态与传输配置。
+      // 校验耗时较长，写入凭据前重新读取账号并复核归属、移除状态、地址/代际与传输配置。
       const { actor: freshActor, account: freshAccount } = await this.account(prior, workspaceId, accountId);
       const freshCanAdminShared = freshAccount.kind === 'shared' && hasScope(freshActor, 'emails:admin');
       if (freshAccount.ownerId !== freshActor.userId && !freshCanAdminShared) fail('FORBIDDEN', '只有接入该邮箱的本人可以绑定凭据', 403);
       if (freshAccount.removed) fail('PRECONDITION', '该邮箱已移除', 422);
-      if (!sameTransport(account.transport, freshAccount.transport)) fail('CONFLICT', '邮箱服务器设置已变更，请重新绑定凭据', 409);
+      if (!sameAccountConfig(account, freshAccount)) fail('CONFLICT', '邮箱服务器设置已变更，请重新绑定凭据', 409);
       this.beginCredentialChange(key);
       try {
         try { await this.credentials.save(workspaceId, accountId, secret); }
@@ -976,13 +991,16 @@ export class MistMailService {
   }
   async retry(prior: TokenPayload, workspaceId: string, sendId: string, confirmUnknown: unknown) {
     return this.exclusive(`send:${workspaceId}:${sendId}`, '该邮件的发送', async () => {
+      const preSnapshotEpochs = new Map(this.accountCredentialEpoch);
       const snapshot = await this.repository.mailSnapshot(prior, workspaceId), record = snapshot.state.email.sends.find(row => row.id === sendId);
       if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
       const account = snapshot.state.email.accounts.find(row => row.id === record.accountId);
       if (!account || account.removed || account.example || !account.transport) fail('PRECONDITION', '发信邮箱不可用，请核对邮箱设置', 422);
       const accountKey = `${workspaceId}:${account.id}`;
-      if (this.activeCredentialChanges.has(accountKey)) fail('MAIL_BUSY', '该邮箱的凭据正在变更，请稍后重试', 409);
-      const credentialEpoch = this.credentialEpoch(accountKey);
+      const credentialEpoch = preSnapshotEpochs.get(accountKey) ?? 0;
+      if (this.activeCredentialChanges.has(accountKey) || this.credentialEpoch(accountKey) !== credentialEpoch) {
+        fail('MAIL_BUSY', '该邮箱的凭据正在变更，请稍后重试', 409);
+      }
       const target = await this.checkHosts(account); this.checkRecipients(record); const secret = await this.secret(workspaceId, account);
       if (this.activeCredentialChanges.has(accountKey) || this.credentialEpoch(accountKey) !== credentialEpoch) {
         fail('MAIL_BUSY', '该邮箱的凭据正在变更，请稍后重试', 409);
@@ -1027,6 +1045,7 @@ export class MistMailService {
       secret: MistMailSecret;
     },
   ) {
+      const preSnapshotEpochs = preloaded ? undefined : new Map(this.accountCredentialEpoch);
       const { state } = await this.repository.mailSnapshot(prior, workspaceId);
       const record = state.email.sends.find(row => row.id === sendId);
       if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
@@ -1041,6 +1060,9 @@ export class MistMailService {
         resolvedAccount = account as EmailAccount & { transport: NonNullable<EmailAccount['transport']> };
         const t = resolvedAccount.transport;
         const currentEpoch = this.credentialEpoch(accountKey);
+        if (!preloaded && currentEpoch !== (preSnapshotEpochs!.get(accountKey) ?? 0)) {
+          fail('MAIL_CREDENTIAL_CHANGED', '邮箱凭据已变更，未发送，请重新核对后重试', 409);
+        }
         const canReuse = !!preloaded
           && preloaded.credentialEpoch === currentEpoch
           && resolvedAccount.credentialSet === true

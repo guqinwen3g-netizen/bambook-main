@@ -334,7 +334,13 @@ function recordSent(root: MistState, row: EmailSend, context: MistContext) {
     messageId: row.messageId, sendId: row.id, source: owner.sourceGeneration || 1, ...(parent?.messageId ? { inReplyTo: parent.messageId } : {}), ...(parentRefs.length ? { references: parentRefs } : {}), ...(forwarded ? { forwardOfId: forwarded.id } : {}),
   });
   row.sentMessageId = id;
-  if (row.draftId) root.email.drafts = root.email.drafts.filter(item => item.id !== row.draftId);
+  if (row.draftId) {
+    const draft = root.email.drafts.find(item => item.id === row.draftId);
+    const draftOwner = draft ? root.email.accounts.find(item => item.id === draft.accountId) : undefined;
+    if (draft && draftOwner && emailAccountAccessible(draftOwner, context.actorId)) {
+      root.email.drafts = root.email.drafts.filter(item => item.id !== draft.id);
+    }
+  }
   if (parent) log(root, context, parent.id, `已回复：${row.subject}`);
   if (forwarded) log(root, context, forwarded.id, `已转发：${row.subject}`);
   log(root, context, id, row.status === 'sent' ? `发送成功（服务器已接收）：${row.subject}` : `部分收件人已被服务器接收：${row.subject}（其余未接收，见发送记录）`);
