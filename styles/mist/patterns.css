@@ -1980,8 +1980,8 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   position: absolute;
   top: -24px;
   left: 0;
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  max-width: min(260px, calc(100vw - 24px));
   height: 20px;
   padding: 0 8px;
   border-radius: var(--mist-r-pill);
@@ -1989,10 +1989,16 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   color: var(--mist-ai-ink);
   font-size: var(--mist-text-2xs);
   font-weight: var(--mist-fw-medium);
-  line-height: 1;
+  line-height: 20px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   box-shadow: var(--mist-shadow-overlay);
   pointer-events: none;
+}
+.mist-ai-guide-action-badge[data-badge-pos="below"] {
+  top: auto;
+  bottom: -24px;
 }
 
 @media (max-width: 640px) {
@@ -2002,7 +2008,7 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
     padding: 5px 6px 5px 10px;
   }
   .mist-ui-agent-steps {
-    gap: 4px;
+    display: none;
   }
 }
 

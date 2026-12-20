@@ -1722,4 +1722,114 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     pressEsc();
     expect(onDrawerClose).toHaveBeenCalledTimes(1);
   });
+
+  it('W173 P1-5/P2-6/P2-7/P2-8/NIT-12: blocks manual click advance when paused/error, observes newly mounted card, avoids .mist-ui-agent-bar, flips badge below near top, and observes inert', () => {
+    vi.useFakeTimers();
+    const observeSpy = vi.fn();
+    const unobserveSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+    const OriginalRO = globalThis.ResizeObserver;
+    class MockRO {
+      observe = observeSpy;
+      unobserve = unobserveSpy;
+      disconnect = disconnectSpy;
+    }
+    (globalThis as any).ResizeObserver = MockRO;
+
+    const moFilters: Array<readonly string[] | undefined> = [];
+    const OriginalMO = globalThis.MutationObserver;
+    class MockMO {
+      observe(_target: Node, opts?: MutationObserverInit) { moFilters.push(opts?.attributeFilter); }
+      disconnect() {}
+      takeRecords() { return []; }
+    }
+    (globalThis as any).MutationObserver = MockMO;
+
+    try {
+      const onStepChange = vi.fn();
+      const onClose = vi.fn();
+      const onConfirmGateComplete = vi.fn();
+      const host = render(
+        <MistRoot>
+          <button
+            type="button"
+            data-ai-guide="w173.top-btn"
+            ref={el => { if (el) mockRect(el, { left: 100, top: 8, width: 120, height: 32 }); }}
+          >
+            顶部按钮
+          </button>
+          <AiGuideOverlay
+            steps={[
+              { target: 'w173.top-btn', title: '顶部', tip: '提示', action: 'click' },
+              { target: 'w173.second-btn', title: '第二步', tip: '提示' },
+            ]}
+            activeIndex={0}
+            agentMode
+            agentStatus="paused"
+            onStepChange={onStepChange}
+            onClose={onClose}
+            onConfirmGateComplete={onConfirmGateComplete}
+          />
+        </MistRoot>,
+      );
+
+      // P1-5: manual click in paused state must NOT advance or complete confirm gate
+      const targetBtn = host.querySelector<HTMLButtonElement>('[data-ai-guide="w173.top-btn"]')!;
+      act(() => targetBtn.click());
+      act(() => vi.advanceTimersByTime(400));
+      expect(onStepChange).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onConfirmGateComplete).not.toHaveBeenCalled();
+
+      // P2-6: mounted cardRef is observed by ResizeObserver after showSpotlightAndCard becomes true
+      const card = document.querySelector<HTMLElement>('.mist-guide-card');
+      expect(card).not.toBeNull();
+      expect(observeSpy).toHaveBeenCalledWith(card);
+
+      // NIT-12: MutationObserver watches 'inert'
+      expect(moFilters.some(filter => filter?.includes('inert'))).toBe(true);
+
+      // P2-7: collectAvoidRects includes .mist-ui-agent-bar (rendered in portal on document.body)
+      const agentBar = document.querySelector<HTMLElement>('.mist-ui-agent-bar');
+      expect(agentBar).not.toBeNull();
+      mockRect(agentBar!, { left: 300, top: 10, width: 420, height: 42 });
+      mockRect(card!, { left: 0, top: 0, width: 280, height: 180 });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+        vi.advanceTimersByTime(32);
+      });
+      // Card should not overlap the top bar rect (10..52 + 10px padding -> bottom 62)
+      const cardTop = Number.parseFloat(card!.style.top || '0');
+      expect(cardTop).toBeGreaterThanOrEqual(52);
+
+      // P2-8: badge flips below when spotlight.top < 32 (rendered during running/waiting_confirm)
+      cleanups.pop()?.();
+      render(
+        <MistRoot>
+          <button
+            type="button"
+            data-ai-guide="w173.top-btn"
+            ref={el => { if (el) mockRect(el, { left: 100, top: 8, width: 120, height: 32 }); }}
+          >
+            顶部按钮
+          </button>
+          <AiGuideOverlay
+            steps={[{ target: 'w173.top-btn', title: '顶部', tip: '提示', action: 'click' }]}
+            activeIndex={0}
+            agentMode
+            agentStatus="running"
+            onStepChange={onStepChange}
+            onClose={onClose}
+          />
+        </MistRoot>,
+      );
+      const badge = document.querySelector<HTMLElement>('.mist-ai-guide-action-badge');
+      expect(badge).not.toBeNull();
+      expect(badge?.dataset.badgePos).toBe('below');
+    } finally {
+      (globalThis as any).ResizeObserver = OriginalRO;
+      (globalThis as any).MutationObserver = OriginalMO;
+      vi.useRealTimers();
+    }
+  });
 });

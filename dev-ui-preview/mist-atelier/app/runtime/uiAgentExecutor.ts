@@ -673,6 +673,43 @@ function wouldClickToggle(el: HTMLElement, value: string): boolean {
   return desired !== null && current !== desired;
 }
 
+function closeComboboxDropdown(el: HTMLElement, options: readonly HTMLElement[]): void {
+  const controlledId = el.getAttribute('aria-controls') ?? '';
+  const controlledEl = controlledId && typeof document !== 'undefined'
+    ? document.getElementById(controlledId)
+    : null;
+  const popup = controlledEl
+    ?? options[0]?.closest<HTMLElement>('[role="listbox"], [role="menu"]')
+    ?? null;
+  const ownerDialog = el.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
+
+  // <Dialog>/<Drawer> 的 useModalFocus 在 document capture 阶段拦 Escape；
+  // 只有弹层带匹配 data-mist-owner 时才向弹层派发 Escape，否则严禁派发以免误关外层表单销毁用户输入。
+  if (ownerDialog) {
+    if (ownerDialog.id && popup && popup.dataset.mistOwner === ownerDialog.id) {
+      popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      return;
+    }
+    if (el.getAttribute('aria-expanded') === 'true' && !isSensitiveElement(el)) {
+      el.click();
+    } else {
+      el.blur?.();
+    }
+    return;
+  }
+
+  const escapeEvent = () => new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  if (popup && popup !== el && !el.contains(popup)) {
+    popup.dispatchEvent(escapeEvent());
+    // 若 portal 弹层未监听 Escape 且触发器仍展开，再补发到触发器本身（仅限非模态环境，绝不会误关外层 Dialog/Drawer）
+    if (el.getAttribute('aria-expanded') === 'true' && popup.isConnected) {
+      el.dispatchEvent(escapeEvent());
+    }
+    return;
+  }
+  el.dispatchEvent(escapeEvent());
+}
+
 export function setReactControlValue(el: HTMLElement, value: string): boolean {
   if (isUnsupportedInputControl(el)) return false;
   const control = findNativeControl(el);
@@ -684,6 +721,7 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
     }
     // 兼容无原生 input 的自定义 combobox：尝试展开并按智能同义词唯一匹配点击 option
     if (el.getAttribute('role') === 'combobox') {
+      if (isControlUnavailable(el)) return false;
       el.focus?.();
       el.click();
       const options = findComboboxOptions(el);
@@ -691,6 +729,9 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
       if (matched) {
         matched.click();
         return true;
+      }
+      if (el.getAttribute('aria-expanded') === 'true' || options.length > 0) {
+        closeComboboxDropdown(el, options);
       }
     }
     return false;
@@ -1374,49 +1415,16 @@ export class UiAgentExecutor {
   }
 
   private closeCustomButtonCombobox(el: HTMLElement, options: readonly HTMLElement[]): void {
-    const controlledId = el.getAttribute('aria-controls') ?? '';
-    const controlledEl = controlledId && typeof document !== 'undefined'
-      ? document.getElementById(controlledId)
-      : null;
-    const popup = controlledEl
-      ?? options[0]?.closest<HTMLElement>('[role="listbox"], [role="menu"]')
-      ?? null;
-    const ownerDialog = el.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
-
-    // <Dialog>/<Drawer> 的 useModalFocus 在 document capture 阶段拦 Escape；
-    // 只有弹层带匹配 data-mist-owner 时才向弹层派发 Escape，否则严禁派发以免误关外层表单销毁用户输入。
-    if (ownerDialog) {
-      if (ownerDialog.id && popup && popup.dataset.mistOwner === ownerDialog.id) {
-        popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        return;
-      }
-      if (el.getAttribute('aria-expanded') === 'true' && !isSensitiveElement(el)) {
-        el.click();
-      } else {
-        el.blur?.();
-      }
-      return;
-    }
-
-    const escapeEvent = () => new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
-    if (popup && popup !== el && !el.contains(popup)) {
-      popup.dispatchEvent(escapeEvent());
-      // 若 portal 弹层未监听 Escape 且触发器仍展开，再补发到触发器本身（仅限非模态环境，绝不会误关外层 Dialog/Drawer）
-      if (el.getAttribute('aria-expanded') === 'true' && popup.isConnected) {
-        el.dispatchEvent(escapeEvent());
-      }
-      return;
-    }
-    el.dispatchEvent(escapeEvent());
+    closeComboboxDropdown(el, options);
   }
 
   private async selectCustomButtonCombobox(
     el: HTMLElement,
     value: string,
     token: number,
-  ): Promise<{ outcome: 'selected' | 'cancelled' } | { outcome: 'ambiguous' | 'unmatched'; suggestions: string[] }> {
-    if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') {
-      return { outcome: 'unmatched', suggestions: [] };
+  ): Promise<{ outcome: 'selected' | 'cancelled' | 'unavailable' } | { outcome: 'ambiguous' | 'unmatched'; suggestions: string[] }> {
+    if (isControlUnavailable(el)) {
+      return { outcome: 'unavailable' };
     }
 
     if (el.getAttribute('aria-expanded') !== 'true') {
@@ -1578,16 +1586,32 @@ export class UiAgentExecutor {
       return { outcome: 'unmatched', suggestions: [] };
     }
 
-    // 非显式严格控件（含仅 action === 'select' 的搜索型 combobox）：允许输入触发真实候选列表筛选
+    // 非显式严格控件（含仅 action === 'select' 的搜索型 combobox）：允许输入触发真实候选列表筛选；
+    // 若中途取消/失败，或 select 模式最终未匹配/有歧义，恢复原有值避免覆盖已有有效表单内容。
+    const prevValue = el.value;
+    const restorePrevValue = () => {
+      if (el.isConnected && el.value !== prevValue) {
+        setReactControlValue(el, prevValue);
+      }
+    };
     const ok = await this.typeTextVisibly(el, value, token);
-    if (!ok) return { outcome: 'failed' };
-    if (this.isCancelled(token)) return { outcome: 'cancelled' };
+    if (this.isCancelled(token)) {
+      restorePrevValue();
+      return { outcome: 'cancelled' };
+    }
+    if (!ok) {
+      restorePrevValue();
+      return { outcome: 'failed' };
+    }
 
     const waitMs = this.options.stepDelayMs > 0 ? Math.min(this.options.stepDelayMs, 160) : 0;
     const options = waitMs > 0
       ? await this.waitForComboboxOptions(el, token, waitMs)
       : (await Promise.resolve(), findComboboxOptions(el));
-    if (this.isCancelled(token)) return { outcome: 'cancelled' };
+    if (this.isCancelled(token)) {
+      restorePrevValue();
+      return { outcome: 'cancelled' };
+    }
 
     if (options.length > 0) {
       const match = matchComboboxOptionDetailed(options, value, isStrictChoice ? 'fuzzy' : 'exact-or-unique');
@@ -1596,6 +1620,8 @@ export class UiAgentExecutor {
         return { outcome: 'selected' };
       }
       if (isStrictChoice) {
+        closeComboboxDropdown(el, options);
+        restorePrevValue();
         return { outcome: match.kind, suggestions: match.suggestions };
       }
       return { outcome: 'filled' };
@@ -1609,8 +1635,10 @@ export class UiAgentExecutor {
           setReactControlValue(el, match.item);
           return { outcome: 'selected' };
         }
+        restorePrevValue();
         return { outcome: match.kind, suggestions: match.suggestions };
       }
+      restorePrevValue();
       return { outcome: 'unmatched', suggestions: [] };
     }
 
@@ -1722,6 +1750,19 @@ export class UiAgentExecutor {
               currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
               statusText: uiText('已填好，请核对后点击确认'),
               safetyDowngraded: true,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          if (isControlUnavailable(navEl)) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight' },
+              statusText: uiText('无法自动切换此选项，请手动确认'),
             });
             if (!(await this.waitForConfirmGate(token))) return;
             continue;
@@ -1868,9 +1909,36 @@ export class UiAgentExecutor {
           continue;
         }
 
+        if (isControlUnavailable(el)) {
+          if (i === this.steps.length - 1) {
+            lastStepSafetyDowngraded = true;
+          }
+          this.emit({
+            status: 'waiting_confirm',
+            activeIndex: i,
+            currentStep: { ...step, action: 'highlight' },
+            statusText: uiText('无法自动切换此选项，请手动确认'),
+          });
+          if (!(await this.waitForConfirmGate(token))) return;
+          continue;
+        }
+
         el.focus?.();
         if (!(await this.delay(this.options.stepDelayMs, token))) return;
         if (!(await this.waitIfPaused(token))) return;
+        if (isControlUnavailable(el)) {
+          if (i === this.steps.length - 1) {
+            lastStepSafetyDowngraded = true;
+          }
+          this.emit({
+            status: 'waiting_confirm',
+            activeIndex: i,
+            currentStep: { ...step, action: 'highlight' },
+            statusText: uiText('无法自动切换此选项，请手动确认'),
+          });
+          if (!(await this.waitForConfirmGate(token))) return;
+          continue;
+        }
         el.click();
         if (!(await this.delay(Math.min(this.options.stepDelayMs, 240), token))) return;
         continue;
@@ -1898,6 +1966,19 @@ export class UiAgentExecutor {
           }
           const result = await this.selectCustomButtonCombobox(el, step.value ?? '', token);
           if (result.outcome === 'cancelled' || this.isCancelled(token)) return;
+          if (result.outcome === 'unavailable') {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight' },
+              statusText: uiText('当前下拉不可编辑，请手动确认'),
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
           if (result.outcome === 'ambiguous' || result.outcome === 'unmatched') {
             const promptText = formatUnmatchedSelectStatus(result.outcome, result.suggestions);
             this.emit({
@@ -1944,7 +2025,10 @@ export class UiAgentExecutor {
           continue;
         }
         if (nativeControl instanceof HTMLSelectElement) {
-          if (nativeControl.disabled) {
+          if (isControlUnavailable(nativeControl)) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
             this.emit({
               status: 'waiting_confirm',
               activeIndex: i,
