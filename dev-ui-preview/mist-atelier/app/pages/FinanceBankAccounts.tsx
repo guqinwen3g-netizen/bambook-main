@@ -614,6 +614,7 @@ export function FxRevaluationCard() {
     setSpec(null);
     setDetail(null);
     manualMonth.current = false;
+    setMonth(last);
   });
   const months = Array.from({ length: 12 }, (_, i) => { let m = curMonth; for (let k = 0; k < i; k++) m = fxPrevMonth(m); return m; });
   const view = state ? fxRevaluationPreview(state, month, today) : null;

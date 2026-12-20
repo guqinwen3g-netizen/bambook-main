@@ -456,7 +456,7 @@ export function CustomsPage() {
       ? <EmptyState icon={Receipt} title={uiText("还没有可核对的退税资料")} description={uiText("报关单登记为已申报或已放行后，会在这里核对放行、本票 CI 收汇与增值税专票，并由财务登记退税申报。")} />
       : <EmptyState icon={Stamp} title={invalidContext ? uiText('来源出运不存在') : hasContext ? uiText('本票还没有报关记录') : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报关记录`} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && eligible.length ? <Button icon={Plus} disabled={locked} onClick={() => openDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined} />;
   const detail = selected && state
-    ? <CustomsDetail record={selected} state={state} onAmend={kind => openDialog(amendSpec(selected, kind))} can={can} canClear={canClear} canInvoices={canInvoices&&canTaxRead} canRebate={canRebate} canRebateApprove={canRebateApprove} canReconcile={canReconcile} locked={locked} open={openDialog} run={scopedRunner(selected)}
+    ? <CustomsDetail record={selected} state={state} onAmend={kind => openDialog(amendSpec(selected, kind))} can={can} canClear={canClear} canInvoices={canInvoices&&canTaxRead} canRebate={canRebate} canRebateApprove={canRebateApprove} canReconcile={canReconcile} locked={locked} open={openDialog} run={scopedRunner(selected)} scopeKey={scopeKey} workspaceRevision={workspace?.revision}
         onBill={id => go('payment-vouchers', id, { section: 'payables' })} onReceipt={id => go('payment-vouchers', id)}
         onEdit={() => openDialog(editSpec(selected))} onDeclare={() => openDialog(declareSpec(selected, selected.status === 'submitted'))} onRelease={() => { if (canClear) openDialog(releaseSpec(selected)); }}
         onAttach={added => attachFiles(root=>root.fulfillment.customs.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status==='cleared')throw new Error('报关记录已放行，请重新打开后核对附件');return {type:'fulfillment.customs.save',payload:payload(current,{fileIds})};},added)}
@@ -559,7 +559,7 @@ export function CustomsPage() {
       {tab === 'declarations' && <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'attention', label: '需要关注' }, { value: 'awaiting', label: '离港等待放行' }, { value: 'packing', label: '装箱未完成或不符' }]} />}
     </Toolbar>
     {tab === 'rebate' && state && <div className="mist-section"><RebateDeadlinesCard state={state} today={today()} domain={hasContext ? undefined : domain} selectedId={selected?.id} scopeKey={scopeKey} onSelect={id => { const c = records.find(r => r.id === id); if (c) pick(c); }} /></div>}
-    {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate} locked={locked} open={openDialog} run={scopedRunner()} scopeKey={scopeKey} /></div>}
+    {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate} locked={locked} open={openDialog} run={scopedRunner()} scopeKey={scopeKey} workspaceRevision={workspace?.revision} /></div>}
     {tab === 'lc'
       ? <>
         <LetterOfCreditLedger state={state || undefined} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={openDialog} openLink={openLcLinkDialog} run={scopedRunner()} onOrder={o => go('orders/detail', o.id, { customerId: o.customerId, section: o.type })} onShipment={id => go('shipments', id)} onClearFilter={() => setQuery('')} />
@@ -573,9 +573,9 @@ export function CustomsPage() {
   </MistPage>;
 }
 
-function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, canRebate, canRebateApprove = false, canReconcile, locked, open, run, onBill, onReceipt, onEdit, onDeclare, onRelease, onAttach, onClassify, onShipment, onDocuments, onInvoice }: {
+function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, canRebate, canRebateApprove = false, canReconcile, locked, open, run, scopeKey, workspaceRevision, onBill, onReceipt, onEdit, onDeclare, onRelease, onAttach, onClassify, onShipment, onDocuments, onInvoice }: {
   record: FulfillmentCustoms; state: MistState; can: boolean; canClear: boolean; canInvoices: boolean; canRebate: boolean; canRebateApprove?: boolean; canReconcile: boolean; locked: boolean;
-  open: (spec: ModuleEditorSpec) => void; run: MistWorkspaceContext['run']; onBill: (id: string) => void; onReceipt: (id: string) => void;
+  open: (spec: ModuleEditorSpec) => void; run: MistWorkspaceContext['run']; scopeKey?: string; workspaceRevision?: number; onBill: (id: string) => void; onReceipt: (id: string) => void;
   onAmend: (kind: 'amend' | 'withdraw' | 'attach') => void; onEdit: () => void; onDeclare: () => void; onRelease: () => void; onAttach: (ids: string[]) => Promise<unknown>; onClassify: () => void; onShipment: () => void; onDocuments: () => void; onInvoice: (id: string) => void;
 }) {
   const f = state.fulfillment, s = f.shipments.find(row => row.id === c.shipmentId), flags = customsFlags(state, c);
@@ -643,7 +643,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
       ]} />
       {canInvoices && evidence.invoices.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap' }}>{evidence.invoices.map((invoice: MistInvoice) => <TextLink key={invoice.id} icon={Receipt} onClick={() => onInvoice(invoice.id)}>{uiText("查看应收 ")}{invoice.code}</TextLink>)}</div>}
     </DetailBlock>}
-    {c.status !== 'draft'&&!evidence.replacement && canInvoices && <RebateClaimBlock state={state} customs={c} canWrite={canRebate} canApprove={canRebateApprove} canReconcile={canReconcile} locked={locked} open={open} run={run} onBill={onBill} onReceipt={onReceipt} />}
+    {c.status !== 'draft'&&!evidence.replacement && canInvoices && <RebateClaimBlock state={state} customs={c} canWrite={canRebate} canApprove={canRebateApprove} canReconcile={canReconcile} locked={locked} open={open} run={run} onBill={onBill} onReceipt={onReceipt} scopeKey={scopeKey} workspaceRevision={workspaceRevision} />}
     <DetailBlock title={uiText("附件")}><RecordFiles key={c.id} ids={c.fileIds} onAttach={can && c.status !== 'cleared' && !closed ? onAttach : undefined} /></DetailBlock>
     <DetailBlock title={uiText("处理记录")}><Events entity="customs" id={c.id} /></DetailBlock>
   </DetailBody>;

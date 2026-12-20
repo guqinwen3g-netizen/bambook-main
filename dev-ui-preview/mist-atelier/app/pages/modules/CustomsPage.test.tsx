@@ -10,7 +10,7 @@ import type {FulfillmentShipment,FulfillmentDocument,FulfillmentCustoms} from '.
 import {Nav} from '../../nav';
 const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'workspace',revision:1},loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
 const session=vi.hoisted(()=>({userId:'ops',sessionKey:'s',denied:new Set<string>()}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
+vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store,useOptionalMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.userId,displayName:'后勤'},sessionKey:session.sessionKey,hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {CustomsPage,customsFlags,rebateEvidence} from './CustomsPage';
 import {adjustItemSpec,translateCustomsBlocker} from './CustomsDeclarationPanel';

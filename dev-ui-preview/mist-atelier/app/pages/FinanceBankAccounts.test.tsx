@@ -9,7 +9,7 @@ import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../servic
 import { applyMistCommand, createMistState, mistBankAccountBalances, type MistContext, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { fxPrevMonth } from '../../../../server/src/shared/mistFxRates';
-import { AccountStatusCell, BankAccountDialog, FxDialog, FxPeriodRatesCard, FxRevaluationCard, PeriodCloseCard, accountLabel, editAccountDraft, newAccountDraft, newFxDraft, type FxDraft } from './FinanceBankAccounts';
+import { AccountStatusCell, BankAccountDialog, FxDialog, FxPeriodRatesCard, FxRevaluationCard, PeriodCloseCard, accountLabel, editAccountDraft, newAccountDraft, newFxDraft, useBankAccountCommand, type FxDraft } from './FinanceBankAccounts';
 
 const store = vi.hoisted(() => ({
   state: null as MistState | null,
@@ -773,23 +773,36 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
     );
 
     // While prop stays <= 5 (e.g. 5), next open omits expectedRevision (single-arg call)
+    // Return {} so consumedRevisionRef stays 5 (proving prop 7 > 5 clears it below!)
     store.workspace = { id: 'ws-a', revision: 5 };
     renderCards();
     await act(async () => { getByRole(host, 'button', { name: '登记月末汇率' }).click(); });
     dialog = getByRole(document.body, 'dialog', { name: '登记月末汇率' });
     setField(dialog, '汇率（1 单位外币兑人民币）', '7.2500');
     setField(dialog, '依据', '中国人民银行中间价');
-    store.run.mockResolvedValueOnce({ revision: 6 });
+    store.run.mockResolvedValueOnce({});
     await act(async () => { within(dialog).getByRole('button', { name: '登记' }).click(); });
     expect(store.run.mock.calls.at(-1)).toHaveLength(1);
 
-    // Strictly greater prop revision (7 > 5) clears consumedRevisionRef and sends 7
+    // Strictly greater prop revision (7 > 5) clears consumedRevisionRef on the SAME FxPeriodRatesCard instance
     store.workspace = { id: 'ws-a', revision: 7 };
     renderCards();
+    await act(async () => { getByRole(host, 'button', { name: '登记月末汇率' }).click(); });
+    dialog = getByRole(document.body, 'dialog', { name: '登记月末汇率' });
+    setField(dialog, '汇率（1 单位外币兑人民币）', '7.2800');
+    setField(dialog, '依据', '中国人民银行中间价');
+    store.run.mockResolvedValueOnce({ revision: 8 });
+    await act(async () => { within(dialog).getByRole('button', { name: '登记' }).click(); });
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'fxrate.period.save' }),
+      { expectedRevision: 7 },
+    );
+
+    // AccountStatusCell (separate card instance) captures live store.workspace.revision (7)
     await act(async () => { getByRole(host, 'button', { name: '销户' }).click(); });
     dialog = getByRole(document.body, 'dialog', { name: /销户/ });
     setField(dialog, '销户依据', '回执-1');
-    store.run.mockResolvedValueOnce({ revision: 8 });
+    store.run.mockResolvedValueOnce({ revision: 9 });
     await act(async () => { within(dialog).getByRole('button', { name: '销户' }).click(); });
     expect(store.run).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: 'finance.account.close' }),
@@ -843,5 +856,50 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
     store.workspace = { id: 'ws-b', revision: 9 };
     renderBankDialog();
     expect(onClose).toHaveBeenCalledTimes(1);
+
+    // 4) useBankAccountCommand.execute: late resolve/reject after in-flight ws-a -> ws-b -> ws-a must NOT call done/onFail/setFailure
+    const onLateClose = vi.fn();
+    const onLateFail = vi.fn();
+    const onScopeReset = vi.fn();
+    let api!: ReturnType<typeof useBankAccountCommand>;
+    function CmdHarness() {
+      api = useBankAccountCommand(onScopeReset);
+      return <div data-busy={String(api.busy)} data-failure={api.failure} />;
+    }
+    const renderHarness = () =>
+      act(() => root.render(<MistRoot><ToastProvider><CmdHarness /></ToastProvider></MistRoot>));
+
+    store.workspace = { id: 'ws-a', revision: 1 };
+    renderHarness();
+    let resolveLate!: (v: unknown) => void;
+    store.run.mockReturnValueOnce(new Promise(res => { resolveLate = res; }));
+    act(() => {
+      void api.execute({ type: 'finance.account.save', payload: { name: '晚到', bankName: '中国银行', accountNo: '1', currency: 'USD', openingDate: '2026-01-01', openingBalance: 0 } }, onLateClose, onLateFail);
+    });
+    store.workspace = { id: 'ws-b', revision: 2 };
+    renderHarness();
+    store.workspace = { id: 'ws-a', revision: 3 };
+    renderHarness();
+    await act(async () => { resolveLate({ revision: 4 }); });
+    expect(onLateClose).not.toHaveBeenCalled();
+    expect(onLateFail).not.toHaveBeenCalled();
+    expect(api.failure).toBe('');
+    expect(api.busy).toBe(false);
+
+    let rejectLate!: (e: Error) => void;
+    store.run.mockReturnValueOnce(new Promise((_, rej) => { rejectLate = rej; }));
+    act(() => {
+      void api.execute({ type: 'finance.account.save', payload: { name: '晚到失败', bankName: '中国银行', accountNo: '2', currency: 'USD', openingDate: '2026-01-01', openingBalance: 0 } }, onLateClose, onLateFail);
+    });
+    store.workspace = { id: 'ws-b', revision: 5 };
+    renderHarness();
+    store.workspace = { id: 'ws-a', revision: 6 };
+    renderHarness();
+    await act(async () => { rejectLate(new Error('迟到错误')); });
+    expect(onLateClose).not.toHaveBeenCalled();
+    expect(onLateFail).not.toHaveBeenCalled();
+    expect(api.failure).toBe('');
+    expect(api.busy).toBe(false);
+    expect(onScopeReset).toHaveBeenCalledTimes(4);
   });
 });

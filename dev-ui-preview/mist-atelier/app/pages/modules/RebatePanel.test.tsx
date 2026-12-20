@@ -572,10 +572,69 @@ it('W145: captures opened expectedRevision across background bumps, merges signa
   await opened.at(-1)!.submit({ reason: '再次撤回' });
   expect(run.mock.calls.at(-1)).toHaveLength(1);
 
-  // 3) Legacy mock without workspaceRevision keeps single-arg calls
+  // 3) Legacy mock without workspaceRevision keeps single-arg calls (and approve omits expectedRevision key)
   render(undefined, 'ws-b', 'approved');
   await act(async () => getByRole(host, 'button', { name: '撤回申报' }).click());
   run.mockResolvedValueOnce({});
   await opened.at(-1)!.submit({ reason: '兼容' });
   expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+  render(undefined, 'ws-d', 'filed');
+  await act(async () => getByRole(host, 'button', { name: '登记税务核准' }).click());
+  run.mockResolvedValueOnce({});
+  await opened.at(-1)!.submit({ ...opened.at(-1)!.initialValues, signature: '<svg></svg>', ref: 'PF-NO-REV' });
+  const approveLegacyOpts = run.mock.calls.at(-1)![1] as Record<string, unknown>;
+  expect(approveLegacyOpts).toEqual({ signature: { svg: '<svg></svg>' } });
+  expect('expectedRevision' in approveLegacyOpts).toBe(false);
+});
+
+it('W145 B1: advances from receipt 11 to external WorkspaceContext revision 14 when workspaceRevision prop is omitted', async () => {
+  const { MistWorkspaceScope } = await import('../../runtime/workspace');
+  const state = buildState();
+  state.exportRebate!.claims[0].state = 'filed';
+  const opened: ModuleEditorSpec[] = [];
+  const run = vi.fn();
+  const renderWithCtx = (revision: number, wsId = 'ws-ctx') => {
+    act(() => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <MistWorkspaceScope value={{ workspace: { id: wsId, revision } } as any}>
+              <RebateRatesCard state={state} canWrite locked={false} open={spec => opened.push(spec)} run={run} />
+              <RebateClaimBlock state={state} customs={state.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={spec => opened.push(spec)} run={run} />
+            </MistWorkspaceScope>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+  };
+
+  // Start at revision 10 via context only (no workspaceRevision/scopeKey props)
+  renderWithCtx(10);
+  await act(async () => getByRole(host, 'button', { name: '登记退税率' }).click());
+  run.mockResolvedValueOnce({ revision: 11 });
+  await opened.at(-1)!.submit(opened.at(-1)!.initialValues);
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.save' }), { expectedRevision: 10 });
+
+  // External push advances context to 14 -> must clear ackRevisionRef (11) and send 14
+  renderWithCtx(14);
+  await act(async () => getByRole(host, 'button', { name: '登记退税率' }).click());
+  run.mockResolvedValueOnce({ revision: 15 });
+  await opened.at(-1)!.submit(opened.at(-1)!.initialValues);
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.save' }), { expectedRevision: 14 });
+
+  // Same check for RebateClaimBlock via context only
+  await act(async () => getByRole(host, 'button', { name: '登记税务核准' }).click());
+  run.mockResolvedValueOnce({ revision: 16 });
+  await opened.at(-1)!.submit({ ...opened.at(-1)!.initialValues, signature: '<svg></svg>', ref: 'PF-CTX' });
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'rebate.claim.approve' }),
+    { signature: { svg: '<svg></svg>' }, expectedRevision: 14 },
+  );
+
+  renderWithCtx(19);
+  await act(async () => getByRole(host, 'button', { name: '撤回申报' }).click());
+  run.mockResolvedValueOnce({ revision: 20 });
+  await opened.at(-1)!.submit({ reason: 'ctx推进' });
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.claim.withdraw' }), { expectedRevision: 19 });
 });

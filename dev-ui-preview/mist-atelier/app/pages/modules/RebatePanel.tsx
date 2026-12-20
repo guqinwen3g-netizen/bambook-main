@@ -16,6 +16,7 @@ import { ActionBar, DetailBlock, type ReasonedAction } from './pageKit';
 import { EXPORT_REBATE_RATES } from '../../runtime/tradeOptions';
 import { rebateDeadlines, type RebateDeadlineRow } from '../../../../../server/src/shared/mistRebateDeadlines';
 import { useOptionalMistSession } from '../../runtime/auth';
+import { useOptionalMistWorkspace } from '../../runtime/workspace';
 
 const PAGE_SIZE = 20;
 function useTablePagination(rowCount: number, pageFilterKey: string) {
@@ -296,9 +297,10 @@ export function RebateDeadlinesCard({ state, today: day, domain, selectedId, sco
 export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, workspaceRevision }: { state: MistState; canWrite: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run; scopeKey?: string; workspaceRevision?: number }) {
   useInterfaceLanguage();
   const session = useOptionalMistSession();
+  const optionalWorkspace = useOptionalMistWorkspace();
   const rates = [...readRebate(state).rates].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || a.hsCode.localeCompare(b.hsCode) || b.effectiveFrom.localeCompare(a.effectiveFrom));
-  const pageFilterKey = `${scopeKey ?? session?.sessionKey ?? session?.user?.id ?? ''}`;
-  const revLock = useLockedRevision(pageFilterKey, workspaceRevision);
+  const pageFilterKey = `${scopeKey ?? `${session?.sessionKey ?? session?.user?.id ?? ''}\0${optionalWorkspace?.workspace?.id ?? ''}`}`;
+  const revLock = useLockedRevision(pageFilterKey, workspaceRevision ?? optionalWorkspace?.workspace?.revision);
   const pagination = useTablePagination(rates.length, pageFilterKey);
   const used = new Set(readRebate(state).claims.filter(c => c.state !== 'withdrawn').flatMap(c => [c.rateId, ...(c.rateIds || [])]));
   const addSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '登记退税率版本', submitLabel: '登记',
@@ -326,7 +328,9 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
 }) {
   useInterfaceLanguage();
   const session = useOptionalMistSession();
-  const revLock = useLockedRevision(`${scopeKey ?? session?.sessionKey ?? session?.user?.id ?? ''}`, workspaceRevision);
+  const optionalWorkspace = useOptionalMistWorkspace();
+  const effectiveScopeKey = `${scopeKey ?? `${session?.sessionKey ?? session?.user?.id ?? ''}\0${optionalWorkspace?.workspace?.id ?? ''}`}`;
+  const revLock = useLockedRevision(effectiveScopeKey, workspaceRevision ?? optionalWorkspace?.workspace?.revision);
   const { claim, candidates, skippedCount, exportDate, rate, plan, planError, byItems, preview, previewKnown } = rebateSummary(state, c);
   const billPlan = (id: string) => plan?.bills.find(r => r.bill.id === id);
   const rateText = byItems ? (plan?.rates.length ? ui`按商品项：${[...new Set(plan.rates.map(r => r.rate + '%'))].join(' / ')}` : uiText('按商品项（待登记）')) : rate ? ui`${rate.rate}% · ${rate.effectiveFrom} 起` : uiText('未登记');
