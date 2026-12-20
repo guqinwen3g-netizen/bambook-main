@@ -740,3 +740,53 @@ it('W109 scans agentDailyUsage and platformTaskUsage via monotonic id cursor pag
   expect(activityCalls[0].take).toBe(10);
   expect(activityCalls[1].take).toBe(100);
 });
+
+it('W161-P2-8: acquires FOR UPDATE task row lock on checkpoint/wait/settle/finish/saveSources/advanceSources', async () => {
+  const withLockSpy = async <T>(fn: (d: any) => Promise<T>) => {
+    const lockCalls: Array<{ sql: string; params: unknown[] }> = [];
+    const value = await tx(d => {
+      d.$queryRawUnsafe = async (sql: string, ...params: unknown[]) => {
+        lockCalls.push({ sql, params });
+        return [];
+      };
+      return fn(d);
+    });
+    return { value, lockCalls };
+  };
+
+  const run = await claim();
+  const cp = await withLockSpy(d => checkpointTask(d, actor, run.lease, { requestId: randomUUID(), summary: '阶段检查点' }, now + 100));
+  expect(cp.lockCalls).toHaveLength(1);
+  expect(cp.lockCalls[0].sql).toContain('FOR UPDATE');
+  expect(cp.lockCalls[0].params).toEqual([workspaceId, TASK_PREFIX + taskId]);
+
+  const savedSrc = await withLockSpy(d => saveTaskSources(d, actor, run.lease, [{ path: 'orders', id: 'o-1', partial: false, coverage: [], observedRevision: 1 }], now + 200));
+  expect(savedSrc.lockCalls).toHaveLength(1);
+  expect(savedSrc.lockCalls[0].sql).toContain('FOR UPDATE');
+  expect(savedSrc.lockCalls[0].params).toEqual([workspaceId, TASK_PREFIX + taskId]);
+
+  const noAdv = await withLockSpy(d => advanceTaskSources(d, actor, workspaceId, taskId, null, 2));
+  expect(noAdv.lockCalls).toHaveLength(0);
+
+  const adv = await withLockSpy(d => advanceTaskSources(d, actor, workspaceId, taskId, [['k:orders', 'i:o-1']], 2));
+  expect(adv.lockCalls).toHaveLength(1);
+  expect(adv.lockCalls[0].sql).toContain('FOR UPDATE');
+  expect(adv.lockCalls[0].params).toEqual([workspaceId, TASK_PREFIX + taskId]);
+
+  const proposalId = randomUUID();
+  const waited = await withLockSpy(d => waitTaskForProposal(d, actor, run.lease, proposalId, randomUUID(), now + 300));
+  expect(waited.lockCalls).toHaveLength(1);
+  expect(waited.lockCalls[0].sql).toContain('FOR UPDATE');
+  expect(waited.lockCalls[0].params).toEqual([workspaceId, TASK_PREFIX + taskId]);
+
+  const settled = await withLockSpy(d => settleTaskProposal(d, actor, workspaceId, taskId, proposalId, randomUUID(), 'confirmed', now + 400));
+  expect(settled.lockCalls).toHaveLength(1);
+  expect(settled.lockCalls[0].sql).toContain('FOR UPDATE');
+  expect(settled.lockCalls[0].params).toEqual([workspaceId, TASK_PREFIX + taskId]);
+
+  const run2 = await claim(randomUUID(), 'worker-2');
+  const finished = await withLockSpy(d => finishTask(d, actor, run2.lease, { requestId: randomUUID(), outcome: 'succeeded', result: '完成' }, now + 500));
+  expect(finished.lockCalls).toHaveLength(1);
+  expect(finished.lockCalls[0].sql).toContain('FOR UPDATE');
+  expect(finished.lockCalls[0].params).toEqual([workspaceId, TASK_PREFIX + taskId]);
+});

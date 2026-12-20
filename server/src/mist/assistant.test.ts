@@ -5,6 +5,7 @@ import {createMistState,type MistWorkspaceEnvelope} from '../shared/mistWorkspac
 import type {TokenPayload} from '../auth/service';
 import {
   acquireAssistantUserSlot,
+  AssistantSlotQueue,
   createGuideBlockDeltaFilter,
   extractGuideSteps,
   getMistAssistantStatus,
@@ -1846,5 +1847,49 @@ describe('runMistScopedCompletion direct lane', () => {
     expect(adminRes.sources[0].label).toBe('机密合作染厂 v3');
     expect(capturedPrompts[1]).toContain('机密合作染厂');
     expect(capturedPrompts[1]).toContain('内部协议返点');
+  });
+
+  it('W161-P1-3: rejects queued AssistantSlotQueue requests immediately with 429 when full and recovers after release', async () => {
+    const queue = new AssistantSlotQueue(1, 1, 2);
+    const ac = new AbortController();
+    const releaseActive = await queue.acquire('c1', ac.signal, 5_000);
+    const waiter1 = queue.acquire('c1', ac.signal, 5_000);
+    const waiter2 = queue.acquire('c2', ac.signal, 5_000);
+
+    await expect(queue.acquire('c3', ac.signal, 5_000)).rejects.toMatchObject({
+      status: 429,
+      code: 'MIST_ASSISTANT_QUEUE_FULL',
+      message: '当前提问人数较多，请稍后再试',
+    });
+
+    const rejectedSignal = new AbortController();
+    const addListenerSpy = vi.spyOn(rejectedSignal.signal, 'addEventListener');
+    await expect(queue.acquire('c3', rejectedSignal.signal, 5_000)).rejects.toMatchObject({
+      status: 429,
+      code: 'MIST_ASSISTANT_QUEUE_FULL',
+    });
+    expect(addListenerSpy).not.toHaveBeenCalled();
+
+    // Release active slot: waiter1 starts, queue drops from 2 -> 1 so a new request can enqueue and later run.
+    releaseActive();
+    const releaseWaiter1 = await waiter1;
+    const waiter3 = queue.acquire('c3', ac.signal, 5_000);
+    releaseWaiter1();
+    const releaseWaiter2 = await waiter2;
+    releaseWaiter2();
+    const releaseWaiter3 = await waiter3;
+    releaseWaiter3();
+
+    // Default maxQueueLength is 64.
+    const defaultQueue = new AssistantSlotQueue(1, 1);
+    const releaseDefault = await defaultQueue.acquire('c0', ac.signal, 5_000);
+    const queued = Array.from({ length: 64 }, (_, i) => defaultQueue.acquire(`c-${i}`, ac.signal, 5_000));
+    await expect(defaultQueue.acquire('overflow', ac.signal, 5_000)).rejects.toMatchObject({
+      status: 429,
+      code: 'MIST_ASSISTANT_QUEUE_FULL',
+    });
+    ac.abort();
+    await Promise.allSettled(queued);
+    releaseDefault();
   });
 });

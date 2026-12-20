@@ -492,6 +492,7 @@ export async function heartbeatTask(db: any, actor: TokenPayload, lease: AgentTa
 export async function checkpointTask(db: any, actor: TokenPayload, lease: AgentTaskLease, input: Record<string, unknown>, now: number) {
   if (Object.keys(input).some(k => !['requestId', 'summary'].includes(k))) fail('INVALID_INPUT', '检查点字段无效', 400);
   const requestId = rid(input.requestId), summary = redactCredentials(plain(input.summary, 4000, '检查点'));
+  await lockTaskRecord(db, lease.workspaceId, lease.taskId);
   const { row, value: c } = await assertTaskLease(db, actor, lease, now);
   if (await pastOperation(db, c, requestId, 'checkpoint', [summary])) return taskView(c, actor, now);
   const n = next(c, now, 'checkpoint', requestId, [summary]); n.checkpoint = summary;
@@ -590,6 +591,7 @@ export async function answerTaskQuestion(db:any,actor:TokenPayload,workspaceId:s
 }
 /** In the SAME transaction as proposal creation: non-whitelist commands stop immediately; allowlisted safe drafts may enqueue up to PLATFORM_TASK_DRAFT_BATCH_LIMIT within one platform run. */
 export async function waitTaskForProposal(db: any, actor: TokenPayload, lease: AgentTaskLease, proposalId: string, requestId: string, now: number, options?: { keepRunning?: boolean; commandType?: string }) {
+  await lockTaskRecord(db, lease.workspaceId, lease.taskId);
   const { row, value: c } = await assertTaskLease(db, actor, lease, now);
   const proposalIds = c.waitingProposalIds.includes(proposalId) ? [...c.waitingProposalIds] : [...c.waitingProposalIds, proposalId];
   const keepRunning = options?.keepRunning === true
@@ -625,6 +627,7 @@ export async function parkTaskForPendingProposals(db: any, actor: TokenPayload, 
 }
 /** Human confirmation/rejection is independent of the old executor lease and never revives it. */
 export async function settleTaskProposal(db: any, actor: TokenPayload, workspaceId: string, taskId: string, proposalId: string, requestId: string, outcome: 'confirmed' | 'rejected', now: number) {
+  await lockTaskRecord(db, workspaceId, taskId);
   const { row, value: c } = await taskRecord(db, workspaceId, taskId); owner(actor, c);
   // 自动规则的运行留下提议后已结束；本人的决定只作用于提议本身。
   if(c.automationId&&!c.waitingProposalIds.includes(proposalId))return false;
@@ -658,6 +661,7 @@ function taskCompletion(c:TaskRecord,outcome:unknown):'succeeded'|'failed'|'canc
 export async function finishTask(db: any, actor: TokenPayload, lease: AgentTaskLease, input: Record<string, unknown>, now: number) {
   if (Object.keys(input).some(k => !['requestId','result','outcome'].includes(k)) || !['succeeded','failed','stopped'].includes(String(input.outcome))) fail('INVALID_INPUT', '任务结果无效', 400);
   const requestId = rid(input.requestId), result = redactCredentials(plain(input.result, 4000, '执行结果'));
+  await lockTaskRecord(db, lease.workspaceId, lease.taskId);
   const { row, value: c } = await assertTaskLease(db, actor, lease, now);
   if (await pastOperation(db, c, requestId, 'finished', [input.outcome,result])) return taskView(c, actor, now);
   const completion=taskCompletion(c,input.outcome);
@@ -861,6 +865,7 @@ export function personalTaskActivity(view: AgentTaskView): AgentTaskActivity | u
 }
 export function assertTaskBusinessRead(c:TaskRecord){if(c.requiredRead)fail('AGENT_TASK_READ_REQUIRED','请先重新完整读取等待对象',422);}
 export async function saveTaskSources(db: any, actor: TokenPayload, lease: AgentTaskLease, sources: TaskSourceRef[], now: number,fullRead?:TaskConditionTarget) {
+  await lockTaskRecord(db, lease.workspaceId, lease.taskId);
   const {row,value:c}=await assertTaskLease(db,actor,lease,now);
   const satisfied=!!fullRead&&c.requiredRead?.type===fullRead.type&&c.requiredRead.id===fullRead.id;
   const refusalRead=!!fullRead&&c.lastProposalDecision?.outcome==='rejected'&&!c.lastProposalDecision.readBack;
@@ -868,7 +873,7 @@ export async function saveTaskSources(db: any, actor: TokenPayload, lease: Agent
   await save(db,row,c,{...c,version:c.version+1,sources,...(satisfied?{requiredRead:undefined}:{}),...(refusalRead?{lastProposalDecision:{...c.lastProposalDecision!,readBack:true}}:{})});
 }
 export async function advanceTaskSources(db:any,actor:TokenPayload,workspaceId:string,taskId:string,keys:string[][]|null,revision:number){
-  if(!keys)return;const{row,value:c}=await taskRecord(db,workspaceId,taskId);owner(actor,c);let changed=false;
+  if(!keys)return;await lockTaskRecord(db,workspaceId,taskId);const{row,value:c}=await taskRecord(db,workspaceId,taskId);owner(actor,c);let changed=false;
   const sources=c.sources.map(ref=>{if(ref.observedRevision===undefined)return ref;const prefix=ref.path.split('.').map(k=>'k:'+k);const touched=keys.filter(key=>prefix.every((p,i)=>key[i]===p)&&(key.length<=prefix.length||key[prefix.length]==='i:'+ref.id));if(!touched.length)return ref;changed=true;if(ref.path==='email.messages'){const fields:Record<string,number>=Object.create(null);if(ref.fieldRevisions){for(const [k,v] of Object.entries(ref.fieldRevisions)){if(k==='__proto__'||k==='constructor'||k==='prototype')continue;fields[k]=v;}}for(const key of touched){const field=key[prefix.length+1];if(!field?.startsWith('k:'))continue;const name=field.slice(2);if(name==='__proto__'||name==='constructor'||name==='prototype')continue;fields[name]=revision;}return{...ref,fieldRevisions:fields};}return{...ref,observedRevision:revision};});
   if(changed)await save(db,row,c,{...c,version:c.version+1,sources});
 }
