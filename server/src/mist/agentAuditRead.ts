@@ -79,7 +79,7 @@ const FIELDS=AGENT_AUDIT_FIELD_LABELS;
 function unwrapAuditCommand(command: AgentCommandAudit['command']): { command: AgentCommandAudit['command']; ok: boolean } {
   const res = unwrapProposalCommand(command?.type, command?.payload);
   if (res.tooDeep || res.invalid || !res.targetPayload) {
-    return { command: { type: res.targetType, payload: {} }, ok: false };
+    return { command: { type: '', payload: {} }, ok: false };
   }
   return { command: { type: res.targetType, payload: res.targetPayload }, ok: true };
 }

@@ -1765,4 +1765,162 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     });
     expect(JSON.stringify(pPayReq)).not.toMatch(/6222|MOCKUS33|999|13000/);
   });
+
+  it('W155 Neon red-team fixes: non-string command.type, expanded bank fields, two-pass price text, diamond DAG & deep nesting, command sibling strip, short accountNo, fake Date & __proto__', async () => {
+    const { unwrapProposalCommand } = await import('./access');
+
+    // BLOCKER 1: non-string command.type fail-closed masks both procurement price & tax base payloads
+    const badTypeState = empty();
+    badTypeState.agentProposals = [
+      {
+        id: 'p-bad-type',
+        ownerId: 'qc-u',
+        state: 'pending',
+        command: {
+          type: 123 as any,
+          extraPrice: 99999,
+          payload: {
+            price: 99,
+            freight: 20,
+            note: 'USD 99',
+            amount: 11800,
+            receiptId: 'r1',
+            taxNote: '税额 13000，到账 11800 CNY',
+          },
+        },
+        summary: ['PO#1 USD 15.00', '税额 13000.00 CNY', '账号 6222021012345678'],
+      },
+      {
+        id: 'p-null-cmd',
+        ownerId: 'qc-u',
+        state: 'pending',
+        command: null as any,
+        summary: ['数量 500 USD 12.5', '税率 13%', 'SWIFT MOCKUS33'],
+      },
+      {
+        id: 'p-cmd-sibling',
+        ownerId: 'qc-u',
+        state: 'pending',
+        command: {
+          type: 'fulfillment.procurement.save',
+          extraPrice: 'USD 888',
+          payload: { price: 88, note: '报价1 USD 12.50/件' },
+        },
+        summary: ['报价1 USD 12.50/件'],
+      },
+      {
+        id: 'p-bank-expanded',
+        ownerId: 'qc-u',
+        state: 'pending',
+        command: {
+          type: 'payable.request.submit',
+          extraSwift: 'ICBKCNBJ',
+          payload: {
+            iban: 'DE89370400440532013000',
+            bic: 'ICBKCNBJ',
+            swiftCode: 'MOCKUS33',
+            beneficiaryAccount: '6222021012345678',
+            bankAccount: '6222021012345678',
+            payeeAccount: '6222 0210 1234 5678',
+            payeeSnapshot: '工商银行 6222 0210 1234 5678 · SWIFT MOCKUS33',
+            customRef: '参考 ICBKCNBJ / 6222021012345678',
+            summary: [{ text: '账号 6222021012345678' }],
+          },
+        },
+        summary: ['2026年 付款至 ICBKCNBJ'],
+      },
+      {
+        id: 'p-short-acct',
+        ownerId: 'qc-u',
+        state: 'pending',
+        command: {
+          type: 'market.supplier.bank.save',
+          payload: { accountNo: 2026, note: '2026年 尾号 2026' },
+        },
+        summary: ['2026年 账号 2026'],
+      },
+    ] as any;
+    const redTeamOut = projectState(badTypeState, actor(['procurement:read', 'suppliers:read', 'qc:read'], 'qc-u'), empty, 'owner').state.agentProposals!;
+    const rtById = (id: string) => redTeamOut.find(p => p.id === id)!;
+
+    const pBad = rtById('p-bad-type');
+    expect(Object.keys(pBad.command)).toEqual(['type', 'payload']);
+    expect(pBad.command.payload).toEqual({ taxNote: '已隐藏，到账 已隐藏', note: '已隐藏' });
+    expect(JSON.stringify(pBad)).not.toMatch(/99999|99|11800|13000|r1|USD|15\.00|6222021012345678/);
+
+    const pNull = rtById('p-null-cmd');
+    expect(pNull.command).toEqual({ type: '', payload: {} });
+    expect(JSON.stringify(pNull)).not.toMatch(/12\.5|USD|13%|MOCKUS33/);
+
+    const pSib = rtById('p-cmd-sibling');
+    expect(Object.keys(pSib.command)).toEqual(['type', 'payload']);
+    expect(JSON.stringify(pSib)).not.toMatch(/888|88|12\.50|USD/);
+
+    const pBankExp = rtById('p-bank-expanded');
+    expect(Object.keys(pBankExp.command)).toEqual(['type', 'payload']);
+    expect(pBankExp.command.payload).toEqual({
+      iban: '****3000',
+      beneficiaryAccount: '****5678',
+      bankAccount: '****5678',
+      payeeAccount: '****5678',
+      payeeSnapshot: '工商银行 ****5678',
+      customRef: '参考 已隐藏 / ****5678',
+      summary: [{ text: '账号 ****5678' }],
+    });
+    expect(pBankExp.summary).toEqual(['2026年 付款至 已隐藏']);
+    expect(JSON.stringify(pBankExp)).not.toMatch(/DE893704|ICBKCNBJ|MOCKUS33|62220210/);
+
+    const pShort = rtById('p-short-acct');
+    expect(pShort.command.payload).toEqual({ accountNo: '****', note: '2026年 尾号 ****' });
+    expect(pShort.summary).toEqual(['2026年 账号 ****']);
+
+    // SHOULD_FIX 3: two-pass PROCUREMENT_PRICE_TEXT avoids leaving trailing amounts
+    expect(maskProcurementPriceText('PO#1 USD 15.00')).toBe('PO#1 已隐藏');
+    expect(maskProcurementPriceText('数量 500 USD 12.5')).toBe('数量 500 已隐藏');
+    expect(maskProcurementPriceText('报价1 USD 12.50/件')).toBe('报价1 已隐藏');
+    expect(maskProcurementPriceText('层1 USD 15')).toBe('层1 已隐藏');
+
+    // SHOULD_FIX 4: 30-layer diamond DAG completes in linear time & 100-layer nesting fails closed without stack overflow
+    let dag: any = { price: 12, taxAmount: 13000, accountNo: '6222021012345678', note: 'USD 12 税额 13000' };
+    for (let i = 0; i < 30; i++) dag = { a: dag, b: dag };
+    let deep100: any = { price: 12, taxAmount: 13000, note: 'USD 12' };
+    for (let i = 0; i < 100; i++) deep100 = { next: deep100 };
+
+    const t0 = performance.now();
+    const dagProc = maskProcurementPriceInput('fulfillment.procurement.save', dag);
+    const dagTax = maskTaxBaseInput('payable.bill.register', dag);
+    const deepProc = maskProcurementPriceInput('fulfillment.procurement.save', deep100);
+    const deepTax = maskTaxBaseInput('payable.bill.register', deep100);
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(dagProc.a).toBe(dagProc.b);
+    expect(dagTax.a).toBe(dagTax.b);
+    let curProc: any = deepProc;
+    for (let i = 0; i < 64; i++) curProc = curProc.next;
+    expect(curProc).toBe('[RedactedObject]');
+    let curTax: any = deepTax;
+    for (let i = 0; i < 64; i++) curTax = curTax.next;
+    expect(curTax).toBe('[RedactedObject]');
+
+    // NITs: Object.create(Date.prototype), __proto__ key, 8-layer maskTaxBaseInput off-by-one, invalid leaf targetType
+    const fakeDate = Object.create(Date.prototype);
+    const protoPayload = JSON.parse('{"__proto__":{"polluted":true},"price":10,"taxAmount":13000,"ok":1}');
+    const maskedProtoProc = maskProcurementPriceInput('fulfillment.procurement.save', protoPayload);
+    expect(({} as any).polluted).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(maskedProtoProc, '__proto__')).toBe(true);
+    expect(maskProcurementPriceInput('fulfillment.procurement.save', { d: fakeDate })).toEqual({ d: '[RedactedObject]' });
+    expect(maskTaxBaseInput('payable.bill.register', { d: fakeDate })).toEqual({ d: '[RedactedObject]' });
+
+    let wrap8: any = { command: { type: 'payable.bill.register', payload: { invoiceNo: 'VAT-008', amount: 113000, taxAmount: 13000, taxRate: '13%' } } };
+    for (let i = 1; i < 8; i++) wrap8 = { command: { type: 'agent.proposal.create', payload: wrap8 } };
+    const out8 = maskTaxBaseInput('agent.proposal.create', wrap8);
+    let leaf8: any = out8;
+    for (let i = 0; i < 8; i++) leaf8 = leaf8.command.payload;
+    expect(leaf8).toEqual({ invoiceNo: 'VAT-008', amount: 113000 });
+
+    expect(unwrapProposalCommand('agent.proposal.create', { command: { type: 'payable.bill.register', payload: new Map() } })).toEqual({
+      targetType: '',
+      tooDeep: false,
+      invalid: true,
+    });
+  });
 });

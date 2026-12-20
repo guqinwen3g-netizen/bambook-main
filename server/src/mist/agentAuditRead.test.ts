@@ -424,7 +424,7 @@ describe('Audit deltas use current section, field and row visibility',()=>{
     const { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, agentAuditReceiptId } = await import('./agentAudit');
     const wrap = (depth: number, inner: { type: string; payload: Record<string, unknown> }) => {
       let cur: any = { command: inner, summary: ['单价 USD 15'] };
-      for (let i = 1; i < depth; i++) cur = { command: { type: 'agent.proposal.create', payload: cur }, summary: [`层${i}: USD 15`] };
+      for (let i = 1; i < depth; i++) cur = { command: { type: 'agent.proposal.create', payload: cur }, summary: [`层${i} USD 15`] };
       return cur;
     };
     const makeReceipt = (command: any) => ({
@@ -474,11 +474,11 @@ describe('Audit deltas use current section, field and row visibility',()=>{
 
     // 3. projectAgentAudit: 2-layer procurement proposal masks prices at all layers; 10-layer hides payload completely
     const s = empty();
-    const twoLayerProc = audit(s, s, { type: 'agent.proposal.create', payload: wrap(2, { type: 'fulfillment.procurement.save', payload: { price: 15, unitPrice: 15, note: 'USD 15' } }) }, 'qc-reader');
+    const twoLayerProc = audit(s, s, { type: 'agent.proposal.create', payload: wrap(2, { type: 'fulfillment.procurement.save', payload: { price: 15, unitPrice: 15, note: 'PO#1 USD 15.00 / 数量 500 USD 12.5 / 报价1 USD 12.50/件' } }) }, 'qc-reader');
     const procMasked = view(twoLayerProc, s, actor(['procurement:read', 'qc:read'], 'qc-reader'));
     expect(procMasked.requestedCommandType).toBe('fulfillment.procurement.save');
     expect(procMasked.commandAvailable).toBe(true);
-    expect(JSON.stringify(procMasked.command.payload)).not.toMatch(/15|USD/);
+    expect(JSON.stringify(procMasked.command.payload)).not.toMatch(/15|12\.5|USD/);
 
     const tenLayerProc = audit(s, s, { type: 'agent.proposal.create', payload: wrap(10, { type: 'fulfillment.procurement.save', payload: { price: 15 } }) }, 'qc-reader');
     const deepMasked = view(tenLayerProc, s, actor(['procurement:read', 'procurement:write', 'audit:read'], 'qc-reader'));
