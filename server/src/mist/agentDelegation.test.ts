@@ -308,27 +308,91 @@ describe('hydrateServiceActor 保留真实授权并严守上限与租户边界',
     expect(hasScope(hydrated, 'finance:write')).toBe(false);
   });
 
-  it('keeps personal-workspace undefined companyId and intersects non-wildcard ceilings without widening', async () => {
+  it('keeps personal-workspace undefined companyId even when key is omitted and intersects ceilings symmetrically', async () => {
+    const resolvedBase = (permissionCeiling?: string[]): TokenPayload => ({
+      userId: 'owner-1',
+      companyId: 'company-resolved',
+      roles: ['sales'],
+      permissions: ['orders:read', 'products:read', 'finance:write'],
+      departmentIds: [],
+      authorizationLoaded: true,
+      ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
+    } as TokenPayload);
+
+    // Omitted (deleted) companyId on raw must NOT fall back to resolved.companyId
+    const rawNoCompany = makeRawServiceActor();
+    delete (rawNoCompany as Record<string, unknown>).companyId;
+    const dOmitted = createAgentDelegation({ rootSecret: () => 'hydrate-secret', resolve: () => resolvedBase(['orders:read']) });
+    const hydratedOmitted = await dOmitted.hydrateServiceActor(rawNoCompany);
+    expect(hydratedOmitted.companyId).toBeUndefined();
+    expect(hydratedOmitted.permissionCeiling).toEqual(['orders:read']);
+    expect(hasScope(hydratedOmitted, 'orders:read')).toBe(true);
+    expect(hasScope(hydratedOmitted, 'products:read')).toBe(false);
+
+    // Symmetric permissionCeiling matrix
+    const cases: Array<{ name: string; rawCeil?: string[]; resolvedCeil?: string[]; expected?: string[] }> = [
+      { name: '* x specific', rawCeil: ['*'], resolvedCeil: ['orders:read'], expected: ['orders:read'] },
+      { name: 'specific x *', rawCeil: ['orders:read', 'products:read'], resolvedCeil: ['*'], expected: ['orders:read', 'products:read'] },
+      { name: '* x []', rawCeil: ['*'], resolvedCeil: [], expected: [] },
+      { name: 'undefined x specific', rawCeil: undefined, resolvedCeil: ['orders:read'], expected: ['orders:read'] },
+      { name: 'specific x undefined', rawCeil: ['orders:read'], resolvedCeil: undefined, expected: ['orders:read'] },
+      { name: 'undefined x undefined', rawCeil: undefined, resolvedCeil: undefined, expected: undefined },
+    ];
+    for (const c of cases) {
+      const d = createAgentDelegation({ rootSecret: () => 'hydrate-secret', resolve: () => resolvedBase(c.resolvedCeil) });
+      const raw = makeRawServiceActor();
+      if (c.rawCeil === undefined) delete (raw as Record<string, unknown>).permissionCeiling;
+      else raw.permissionCeiling = c.rawCeil;
+      const hydrated = await d.hydrateServiceActor(raw);
+      expect(hydrated.permissionCeiling, c.name).toEqual(c.expected);
+    }
+  });
+
+  it('strips forged non-whitelisted authority fields from raw and keeps resolved identity authoritative', async () => {
     const resolved: TokenPayload = {
       userId: 'owner-1',
       companyId: 'company-resolved',
       roles: ['sales'],
-      permissions: ['orders:read', 'products:read'],
-      departmentIds: [],
+      roleIds: ['role-sales'],
+      permissions: ['orders:read'],
+      departmentIds: ['dept-real'],
+      globalBusinessScope: false,
+      businessAttributes: ['real-attr'],
+      grantedPermissions: ['orders:read'],
+      platformOnly: false,
       authorizationLoaded: true,
-      permissionCeiling: ['orders:read'],
     } as TokenPayload;
     const d = createAgentDelegation({ rootSecret: () => 'hydrate-secret', resolve: () => resolved });
-    const hydrated = await d.hydrateServiceActor(makeRawServiceActor({ companyId: undefined }));
-
-    expect(hydrated.companyId).toBeUndefined();
-    expect(hydrated.permissionCeiling).toEqual(['orders:read']);
+    const forgedRaw = makeRawServiceActor({
+      roles: ['admin'],
+      roleIds: ['role-super-admin'],
+      permissions: ['*'],
+      departmentIds: ['dept-forged'],
+      globalBusinessScope: true,
+      businessAttributes: ['forged-attr'],
+      grantedPermissions: ['*'],
+      platformOnly: true,
+      platformCompany: { companyId: 'company-other', companyName: 'Other' },
+      isPlatformAdmin: true,
+    });
+    const hydrated = await d.hydrateServiceActor(forgedRaw);
+    expect(hydrated.roles).toEqual(['sales']);
+    expect(hydrated.roleIds).toEqual(['role-sales']);
+    expect(hydrated.permissions).toEqual(['orders:read']);
+    expect(hydrated.departmentIds).toEqual(['dept-real']);
+    expect(hydrated.globalBusinessScope).toBe(false);
+    expect(hydrated.businessAttributes).toEqual(['real-attr']);
+    expect(hydrated.grantedPermissions).toEqual(['orders:read']);
+    expect(hydrated.platformOnly).toBe(false);
+    expect(hydrated.platformCompany).toBeUndefined();
+    expect((hydrated as Record<string, unknown>).isPlatformAdmin).toBeUndefined();
     expect(hasScope(hydrated, 'orders:read')).toBe(true);
     expect(hasScope(hydrated, 'products:read')).toBe(false);
   });
 
-  it('fails closed when resolved account is missing, mismatched, empty or unloaded even if raw carries elevated grants', async () => {
+  it('fails closed when raw/resolved account is missing, mismatched, empty or unloaded even if raw carries elevated grants', async () => {
     const missing = createAgentDelegation({ rootSecret: () => 'hydrate-secret', resolve: () => null as any });
+    await expect(missing.hydrateServiceActor({} as any)).rejects.toMatchObject({ status: 401 });
     await expect(missing.hydrateServiceActor(makeRawServiceActor())).rejects.toMatchObject({ status: 401 });
 
     const mismatched = createAgentDelegation({

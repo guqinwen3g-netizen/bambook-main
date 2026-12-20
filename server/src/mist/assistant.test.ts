@@ -1708,6 +1708,19 @@ describe('runMistScopedCompletion direct lane', () => {
     const recvRes = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查一下 陆遥同学' } }, f.deps);
     expect(recvRes.sources.map(s => s.id)).toContain('orders:order');
 
+    // Multi-segment / boundary receivers: match tail >= 3 chars only, ignore middle segment and short/blank tails
+    (f.workspace.state.orders[0] as any).governance.contract.receiver = '成衣 / 服装部 / 陆遥同学';
+    const multiTail = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查一下 陆遥同学' } }, f.deps);
+    expect(multiTail.sources.map(s => s.id)).toContain('orders:order');
+    const midSegment = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查一下 服装部' } }, f.deps);
+    expect(midSegment.sources.map(s => s.id)).not.toContain('orders:order');
+    (f.workspace.state.orders[0] as any).governance.contract.receiver = ' / ';
+    const blankSlash = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查一下 空白' } }, f.deps);
+    expect(blankSlash.sources.map(s => s.id)).not.toContain('orders:order');
+    (f.workspace.state.orders[0] as any).governance.contract.receiver = 'A/B';
+    const shortTail = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查一下 B' } }, f.deps);
+    expect(shortTail.sources.map(s => s.id)).not.toContain('orders:order');
+
     // 6) Explicit invalid / forbidden sourceIds must not leak per-user concurrency slot
     await expect(
       runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查不存在', sourceIds: ['orders:missing'] } }, f.deps),

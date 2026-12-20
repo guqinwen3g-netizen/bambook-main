@@ -953,7 +953,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const receiverNameOf = (receiver: string | undefined | null): string | undefined => {
     if (!receiver || !receiver.includes('/')) return undefined;
     const tail = receiver.split('/').pop()?.trim();
-    return tail || undefined;
+    return tail && tail.length >= 3 ? tail : undefined;
   };
   const buildOrderFact = (r: MistWorkspaceEnvelope['state']['orders'][number]): Fact => {
     const contract = (r as any).governance?.contract;

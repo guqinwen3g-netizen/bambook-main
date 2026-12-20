@@ -2071,6 +2071,19 @@ it('W119: keeps DeductionList action buttons grouped with amount so 查看案件
             currency: 'USD',
             actor: '林财务',
             at: '2026-10-14T03:00:00Z',
+          } as any, {
+            id: 'ded-2',
+            code: 'DD-26-002',
+            billId: 'ap-1',
+            claimId: 'clm-2',
+            claimCode: 'CLM-26-002',
+            recoveryId: 'rec-2',
+            reference: '已冲回索赔扣款行',
+            amount: 200,
+            currency: 'USD',
+            actor: '林财务',
+            at: '2026-10-15T03:00:00Z',
+            reversed: { at: '2026-10-16T03:00:00Z', actor: '周主管', reason: '重复登记' },
           } as any]}
           busy={false}
           canReverse
@@ -2087,11 +2100,21 @@ it('W119: keeps DeductionList action buttons grouped with amount so 查看案件
     expect(leftGroup.style.flex).toBe('1 1 240px');
     expect(rightGroup.style.flex).toBe('0 0 auto');
     expect(rightGroup.style.marginLeft).toBe('auto');
+    expect(rightGroup.style.flexWrap).toBe('nowrap');
     expect(rightGroup.textContent).toContain('500.00 USD');
     expect(rightGroup.textContent).toContain('冲回扣款');
     expect(rightGroup.textContent).toContain('查看案件');
     act(() => (getByRole(rightGroup, 'button', { name: '查看案件' }) as HTMLButtonElement).click());
     expect(onClaim).toHaveBeenCalledWith('clm-1');
+
+    const revRow = dedHost.querySelector('[data-deduction="ded-2"]') as HTMLElement;
+    expect(revRow).not.toBeNull();
+    const [, revRight] = Array.from(revRow.children) as HTMLElement[];
+    expect(revRight.style.flexWrap).toBe('nowrap');
+    expect(revRight.textContent).toContain('200.00 USD');
+    expect(revRight.textContent).toContain('已冲回');
+    expect(revRight.textContent).toContain('查看案件');
+    expect(revRight.textContent).not.toContain('冲回扣款');
   } finally {
     act(() => dedRoot.unmount());
     dedHost.remove();

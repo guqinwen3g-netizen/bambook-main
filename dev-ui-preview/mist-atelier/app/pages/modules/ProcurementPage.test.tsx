@@ -1894,7 +1894,7 @@ it('W113: avoids double periods in cancellation banner, deduplicates shared Acti
   }
 });
 
-it('W119: renders reversed receipt return inline with actor and reason anchored beside the status pill', () => {
+it('W119: renders reversed receipt return inline with actor and reason anchored beside the status pill in zh-CN and en-US', async () => {
   const s = store.state!;
   s.fulfillment.purchases = [purchase('ret-rev-1', {
     ...approved({ received: 8, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: 'ok', fileIds: [], revision: 1 }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', evidence: 'ok', confirmedDue: '2026-10-30', fileIds: [], revision: 1 } }),
@@ -1925,6 +1925,19 @@ it('W119: renders reversed receipt return inline with actor and reason anchored 
         actor: '周主管',
         reason: '供应商已改发良品冲销退换记录',
       },
+    }, {
+      id: 'ret-row-rev-ws',
+      quantity: 1,
+      disposition: 'noReplace',
+      date: '2026-10-13',
+      evidence: '空白冲回字段边界',
+      actor: '采购员',
+      at: '2026-10-13T02:00:00Z',
+      reversed: {
+        at: '',
+        actor: '   ',
+        reason: '  ',
+      },
     }],
   }];
   store.state = { ...s };
@@ -1939,4 +1952,21 @@ it('W119: renders reversed receipt return inline with actor and reason anchored 
   expect(pill).not.toBeNull();
   expect(pill.textContent).toBe('已冲回');
   expect(pill.parentElement?.style.flex).toBe('0 0 auto');
+  const wsRow = host.querySelector('[data-receipt-return="ret-row-rev-ws"]') as HTMLElement;
+  expect(wsRow.textContent).not.toContain('已冲回：');
+  expect(wsRow.textContent).not.toContain(' ·  · ');
+
+  try {
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    render('ret-rev-1');
+    const enRow = host.querySelector('[data-receipt-return="ret-row-rev"]') as HTMLElement;
+    expect(enRow.textContent).toContain('Reversed: 周主管');
+    expect(enRow.textContent).not.toContain('：');
+    const enWsRow = host.querySelector('[data-receipt-return="ret-row-rev-ws"]') as HTMLElement;
+    expect(enWsRow.textContent).not.toContain('Reversed:');
+    expect(enWsRow.textContent).not.toContain('：');
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

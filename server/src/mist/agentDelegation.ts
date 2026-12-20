@@ -138,27 +138,51 @@ export function createAgentDelegation(options: AgentDelegationOptions) {
   function makeTaskControl(workspaceId:string,taskId:string,generation:string){const root=createHmac('sha256',options.rootSecret()).update('bambook-task-control/v1').digest();const secret=createHmac('sha256',root).update(JSON.stringify([workspaceId,taskId,generation])).digest('base64url');return `bmc1_${workspaceId}_${taskId}_${secret}`;}
   function taskSession(taskId:string,controlHash:string,nonce:string=randomUUID()){const root=createHmac('sha256',options.rootSecret()).update('bambook-task-session/v1').digest();const secret=createHmac('sha256',root).update(JSON.stringify([taskId,controlHash,nonce])).digest('base64url');return `bms1_${nonce}_${secret}`;}
   function verifyTaskSession(taskId:string,controlHash:string,session:unknown){if(typeof session!=='string'||session.length>160)deny('任务会话无效，请重新连接',400,'AGENT_TASK_SESSION_INVALID');const match=/^bms1_([0-9a-f-]{36})_([A-Za-z0-9_-]{43})$/.exec(session as string);if(!match)deny('任务会话无效，请重新连接',400,'AGENT_TASK_SESSION_INVALID');const expected=taskSession(taskId,controlHash,match![1]);if(expected.length!==(session as string).length||!timingSafeEqual(Buffer.from(expected),Buffer.from(session as string)))deny('任务会话无效，请重新连接',400,'AGENT_TASK_SESSION_INVALID');return createHmac('sha256',options.rootSecret()).update(session as string).digest('hex');}
+  const HYDRATED_SERVICE_AGENT_KEYS = [
+    'actorKind',
+    'agentMode',
+    'agentSessionId',
+    'agentWorkspaceId',
+    'agentLease',
+    'agentServiceLease',
+    'agentIdentity',
+    'agentTaskLease',
+    'agentTaskControlLease',
+    'agentTaskWorkerId',
+    'agentTaskOperation',
+    'agentTaskSourceRevision',
+    'agentExecutor',
+  ] as const;
+
   const hydrateServiceActor = async (raw: AgentActor): Promise<AgentActor> => {
+    if (!raw?.userId) deny('工作助手委托对应的账号无效');
     const resolved = await options.resolve(raw.userId);
     if (!resolved?.userId || resolved.userId !== raw.userId) deny('工作助手委托对应的账号无效');
-    const {
-      roles: _rawRoles,
-      permissions: _rawPermissions,
-      departmentIds: _rawDepartmentIds,
-      authorizationLoaded: _rawAuthorizationLoaded,
-      permissionCeiling: _rawCeiling,
-      ...rawIdentity
-    } = raw;
     const permissionCeiling = raw.permissionCeiling === undefined
       ? resolved.permissionCeiling !== undefined ? [...resolved.permissionCeiling] : undefined
       : resolved.permissionCeiling === undefined || resolved.permissionCeiling.includes('*')
         ? [...raw.permissionCeiling]
-        : raw.permissionCeiling.filter(scope => resolved.permissionCeiling!.includes(scope));
-    return {
+        : raw.permissionCeiling.includes('*')
+          ? [...resolved.permissionCeiling]
+          : raw.permissionCeiling.filter(scope => resolved.permissionCeiling!.includes(scope));
+    // 严格白名单：仅允许从 raw 继承租户/凭据绑定与 Agent 委托元数据，所有授权与身份属性一律以 resolved 为准。
+    const hydrated: Record<string, unknown> = {
       ...resolved,
-      ...rawIdentity,
-      ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
-    } as AgentActor;
+      companyId: raw.companyId,
+      credentialVersion: raw.credentialVersion,
+      iat: (raw as { iat?: unknown }).iat,
+    };
+    if (Object.prototype.hasOwnProperty.call(raw, 'credentialIssuedAt')) {
+      hydrated.credentialIssuedAt = raw.credentialIssuedAt;
+    }
+    for (const key of HYDRATED_SERVICE_AGENT_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(raw, key)) {
+        hydrated[key] = raw[key];
+      }
+    }
+    if (permissionCeiling !== undefined) hydrated.permissionCeiling = permissionCeiling;
+    else delete hydrated.permissionCeiling;
+    return hydrated as AgentActor;
   };
   return { issue, verify, authenticate,prepareManaged,signManaged,makeServiceCredential,makeTaskCredential,makeTaskControl,taskSession,verifyTaskSession,hydrateServiceActor,timestamp:now };
 }
