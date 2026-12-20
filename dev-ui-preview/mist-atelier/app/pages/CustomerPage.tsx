@@ -5,7 +5,7 @@ import { mistInvoiceCustomerId } from '../../../../server/src/shared/mistOpening
 import { CustomerList } from './CustomerList';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
-import {businessNow} from '../runtime/businessClock';
+import {businessNow, safeBusinessDate} from '../runtime/businessClock';
 import {formatMoneyText} from '../../../../lib/moneyFormat';
 /** T7 客户档案：原 Mist 构图，所有 Tab 读取同一客户的关联实体。 */
 import { BaseDataImportButton } from './modules/BaseDataImport';
@@ -293,7 +293,7 @@ export function CustomerPage() {
     go('quotations', undefined, { customerId, section: 'new-for-customer' });
   };
   if (!customer) return <MistPage><PageHeader title={uiText("客户管理")} actions={customerActions}/><EmptyState title={uiText(!state ? loading ? '正在读取客户' : '客户资料未读取' : requestedId ? '没有找到指定客户' : '还没有客户档案')} action={!error && requestedId && state ? <Button onClick={() => void refresh()}>{uiText("重新读取")}</Button> : undefined} />{error && <FailureNotice title="客户资料未读取" detail={error} retry={() => void refresh()} retryLabel="重新读取" />}</MistPage>;
-  const yearOrders=orders.filter(order=>!['已作废','已取消'].includes(order.state)&&new Date(order.createdAt).getFullYear()===businessNow().getFullYear()),orderTotals=customerCurrencyTotals(yearOrders,customer.currency),receivableTotals=customerCurrencyTotals(invoices.map(invoice=>({currency:invoice.currency,amount:invoice.open})),customer.currency),receivableText=receivableTotals.map(row=>`${formatMoneyText(row.minor/100)} ${row.currency}`).join(' · ');
+  const currentYear=safeBusinessDate(businessNow().toISOString()).slice(0,4),yearOrders=orders.filter(order=>{if(['已作废','已取消'].includes(order.state))return false;const day=safeBusinessDate(order.createdAt);return Boolean(day&&currentYear&&day.slice(0,4)===currentYear);}),orderTotals=customerCurrencyTotals(yearOrders,customer.currency),receivableTotals=customerCurrencyTotals(invoices.map(invoice=>({currency:invoice.currency,amount:invoice.open})),customer.currency),receivableText=receivableTotals.map(row=>`${formatMoneyText(row.minor/100)} ${row.currency}`).join(' · ');
   const start = new Date(customer.since).getTime(), years = Number.isFinite(start) ? Math.max(0, (businessNow().getTime() - start) / (365.25 * 24 * 3600 * 1000)).toFixed(1) : '—';
   const contactList = <div className="mist-related">{contacts.length ? contacts.map(item => {
     const isPrimary = primaryContactIds.has(item.id);
@@ -335,7 +335,7 @@ export function CustomerPage() {
             { key: 'code', header: '出运单', width: 'minmax(160px,1.3fr)', render: s => <ObjectCell name={<Mono>{s.code}</Mono>} meta={uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')} /> },
             { key: 'route', header: '收货方 / 路线', width: 'minmax(150px,1.4fr)', hideOnMobile: true, render: s => <span className="mist-col" style={{ gap: 2 }}><span>{s.consignee || '—'}</span>{(s.portOfLoading || s.portOfDischarge) && <small className="mist-muted">{[s.portOfLoading, s.portOfDischarge].filter(Boolean).join(' → ')}</small>}</span> },
             { key: 'date', header: '计划日期', width: '100px', hideOnMobile: true, render: s => <span className="mist-num">{s.plannedDate || '待定'}</span> },
-            { key: 'state', header: '状态', width: '104px', render: s => { const info = s.delivered ? { label: '已签收', tone: 'ok' as Tone } : (SHIPMENT_STATE_LABEL[s.state] || { label: s.state, tone: 'neutral' as Tone }); return <Pill tone={info.tone}>{uiText(info.label)}</Pill>; } },
+            { key: 'state', header: '状态', width: '104px', render: s => { const info = s.delivered ? { label: '已签收', tone: 'ok' as Tone } : (Object.hasOwn(SHIPMENT_STATE_LABEL, s.state) ? SHIPMENT_STATE_LABEL[s.state] : { label: s.state, tone: 'neutral' as Tone }); return <Pill tone={info.tone}>{uiText(info.label)}</Pill>; } },
           ]} footer={shipmentsPagination.pages > 1 ? <Pagination page={shipmentsPagination.currentPage} pages={shipmentsPagination.pages} onChange={shipmentsPagination.setPage} /> : undefined} /></Card>}
         {(tab === 'overview' || tab === 'dev') && <Card><CardHeader title={uiText("进行中的开发")} sub={ui`${devs.length} 个开发案`} tools={<Button variant="quiet" size="sm" onClick={() => go('development', undefined, { customerId: customer.id })}>{uiText("开发与寻样")}</Button>} />
           <DataTable density={density} ariaLabel={uiText("客户开发案")} rows={devs.slice(devsPagination.start, devsPagination.end)} rowKey={dev => dev.id} onRowClick={dev => go('development/detail', dev.id, { customerId: customer.id, versionId: dev.currentVersionId ?? undefined })} empty={<EmptyState compact title={uiText("还没有开发案")} />} columns={[

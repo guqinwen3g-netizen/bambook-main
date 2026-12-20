@@ -505,4 +505,20 @@ describe('季节性与趋势', () => {
     await click([...dlgAfter.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement);
     expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.season.review', payload: { id: s.id } }, { expectedRevision: 3 });
   });
+
+  it('W181-D: displays season review snapshot date in Asia/Shanghai timezone across UTC midnight', async () => {
+    const s = season('AW26');
+    s.review = {
+      at: '2026-10-14T18:30:00Z',
+      orderCount: 1,
+      developmentCount: 2,
+      productCount: 3,
+      amounts: [],
+    } as any;
+    await mount(s.id, undefined, 'full');
+    await click([...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('更新回顾')) as HTMLButtonElement);
+    const dlg = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dlg.textContent).toContain('将替换 2026-10-15 的回顾快照。');
+    expect(dlg.textContent).not.toContain('2026-10-14');
+  });
 });

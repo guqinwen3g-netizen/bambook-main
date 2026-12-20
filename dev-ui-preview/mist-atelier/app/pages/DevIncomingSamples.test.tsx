@@ -12,6 +12,7 @@ const permissions=vi.hoisted(()=>({read:true,write:true}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../runtime/auth',()=>({useOptionalMistSession:()=>({sessionKey:'session',user:{id:'sales',displayName:'业务员'},hasPermission:(p:string)=>p==='products:read'?permissions.read:permissions.write}),useMistSession:()=>({sessionKey:'session',user:{id:'sales',displayName:'业务员'},hasPermission:()=>permissions.write})}));
 import{DevIncomingSamplesCard}from'./DevIncomingSamples';
+import{ensureEnglishCatalogue,setInterfaceLanguage,uiText}from'../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let root:Root,host:HTMLElement,devId:string,ctx:MistContext;let capability:any;const go=vi.fn();
 const dev=()=>store.state.devs.find((d:any)=>d.id===devId);
@@ -165,4 +166,29 @@ it('W150 R2: A -> B -> A scope round-trip does not deadlock close or resubmit, a
  // Resolving the new A request closes cleanly
  await act(async()=>{resolveNew({result:{sampleIds:[]},revision:9});});
  expect(queryByRole(document.body,'dialog')).toBeNull();
+});
+it('W181-D: preserves dynamic business labels in incoming sample Selects when locale is en-US',async()=>{
+ apply({type:'development.incoming.receive',payload:{devId,receivedAt:'2026-11-18',name:'确认关闭',form:'米样',quantity:2,unit:'米',size:'',color:'',location:'财务报表',contact:'',fileIds:[],note:''}});
+ const task=store.state.versions.find((v:any)=>v.devId===devId);
+ task.label='确认关闭';
+ task.factory='财务报表';
+ await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
+ try{
+  render();
+  const dispatchBtn=[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()===uiText('寄工厂'))!;
+  await act(async()=>dispatchBtn.click());
+  const selects=[...document.body.querySelectorAll<HTMLSelectElement>('[role="dialog"] select')];
+  const allOpts=selects.flatMap(s=>[...s.options]);
+  const taskOpt=allOpts.find(o=>o.value===task.id);
+  const sampleOpt=allOpts.find(o=>o.value===store.state.fulfillment.samples[0].id);
+  const locOpt=allOpts.find(o=>o.value==='财务报表');
+  expect(taskOpt?.textContent).toBe('确认关闭 · 财务报表');
+  expect(sampleOpt?.textContent).toContain('确认关闭');
+  expect(locOpt?.textContent).toContain('财务报表');
+  // Placeholder stays translated rather than frozen in Chinese
+  expect(allOpts.find(o=>o.value==='')?.textContent).not.toBe('请选择工厂任务');
+ }finally{
+  act(()=>{setInterfaceLanguage('zh-CN');});
+  localStorage.removeItem('bambook.device.locale');
+ }
 });

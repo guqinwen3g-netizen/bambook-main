@@ -14,6 +14,7 @@ const permissions=vi.hoisted(()=>({read:true,write:true}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../runtime/auth',()=>({useOptionalMistSession:()=>({sessionKey:'session',user:{id:'sales',displayName:'业务员'},hasPermission:(p:string)=>p==='products:read'?permissions.read:permissions.write}),useMistSession:()=>({sessionKey:'session',user:{id:'sales'},hasPermission:()=>permissions.write})}));
 import{DevReferenceSamplesCard}from'./DevReferenceSamples';
+import{ensureEnglishCatalogue,setInterfaceLanguage,uiText}from'../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let root:Root,host:HTMLElement,f:ReturnType<typeof developmentReferenceFixture>,missing:boolean,currentDevId:string;const go=vi.fn(),actor:any={userId:'sales',permissions:['products:read','products:write','suppliers:read','relations:read'],roles:[],departmentIds:[],authorizationLoaded:true};
 const cap=()=>missing?undefined:projectDevelopmentReferenceAccess(store.state,store.state,actor,{userIds:['sales'],teamIds:[]});
@@ -148,4 +149,36 @@ it('W150 R2: A -> B -> A scope round-trip does not deadlock close or resubmit, a
  // Resolving new A request closes cleanly
  await act(async()=>{resolveNew({result:{referenceId:'ref-new'},revision:9});});
  expect(queryByRole(document.body,'dialog')).toBeNull();
+});
+it('W181-D: preserves dynamic business labels in reference sample Selects when locale is en-US',async()=>{
+ const sample=f.sample();
+ sample.name='确认关闭';
+ sample.location='财务报表';
+ const task=f.state.versions.find(v=>v.id===f.taskId)!;
+ task.label='确认关闭';
+ task.factory='财务报表';
+ const refRes=f.link();
+ store.state=f.state;
+ await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
+ try{
+  render();
+  // 1) Add dialog: 已有实物 Select preserves sample.name verbatim
+  const openAdd=[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()===uiText('引用已有实物'))!;
+  await act(async()=>openAdd.click());
+  const addOpts=[...document.body.querySelectorAll<HTMLSelectElement>('[role="dialog"] select')].flatMap(s=>[...s.options]);
+  expect(addOpts.find(o=>o.value===f.sampleId)?.textContent).toContain('确认关闭');
+  const backBtn=[...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b=>b.textContent?.trim()===uiText('返回'))!;
+  await act(async()=>backBtn.click());
+
+  // 2) Dispatch drawer: 工厂任务, 参考实物, 本次出库位置 preserve dynamic business labels verbatim
+  const openDispatch=[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()===uiText('借送工厂'))!;
+  await act(async()=>openDispatch.click());
+  const drawerOpts=[...document.body.querySelectorAll<HTMLSelectElement>('[role="dialog"] select')].flatMap(s=>[...s.options]);
+  expect(drawerOpts.find(o=>o.value===f.taskId)?.textContent).toBe('确认关闭 · 财务报表');
+  expect(drawerOpts.find(o=>o.value===refRes.referenceId)?.textContent).toContain('确认关闭');
+  expect(drawerOpts.find(o=>o.value==='财务报表')?.textContent).toContain('财务报表');
+ }finally{
+  act(()=>{setInterfaceLanguage('zh-CN');});
+  localStorage.removeItem('bambook.device.locale');
+ }
 });

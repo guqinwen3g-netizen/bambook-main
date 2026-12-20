@@ -930,4 +930,48 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     await act(async () => resolveInflight({ requestId: 'stale-route', revision: 2, result: { id: 'a' } }));
     expect(saveBtn().disabled).toBe(false);
   });
+
+  it('W181-D: counts yearly orders by Asia/Shanghai year and ignores empty/invalid createdAt', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const demo = createMistState({ id: () => crypto.randomUUID(), now: '2026-01-01T00:00:00Z', actorName: '示例' });
+      const base = demo.orders[0];
+      bridge.current.state.customers = [customer('tz')];
+      bridge.current.state.orders = [
+        { ...base, id: 'sh-2026', code: 'SH-2026', customerId: 'tz', currency: 'USD', amount: 120, createdAt: '2025-12-31T18:00:00Z', state: '生产中' },
+        { ...base, id: 'sh-2025', code: 'SH-2025', customerId: 'tz', currency: 'USD', amount: 300, createdAt: '2025-12-31T15:59:59Z', state: '生产中' },
+        { ...base, id: 'empty-date', code: 'EMP', customerId: 'tz', currency: 'USD', amount: 500, createdAt: '', state: '生产中' },
+        { ...base, id: 'bad-date', code: 'BAD', customerId: 'tz', currency: 'USD', amount: 700, createdAt: 'not-a-date', state: '生产中' },
+      ];
+      bridge.current.state.invoices = [];
+      await mount('tz');
+      const card = [...host.querySelectorAll('.mist-stat')].find(e => e.textContent?.includes('今年下单'))!;
+      expect(card.textContent).toMatch(/120\.00\s*USD/);
+      expect(card.textContent).toContain('1 个订单');
+      expect(card.textContent).not.toContain('300.00');
+      expect(card.textContent).not.toContain('500.00');
+      expect(card.textContent).not.toContain('700.00');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('W181-D: safely falls back for prototype-chain and unknown shipment states', async () => {
+    bridge.current.state.customers = [customer('ship')];
+    bridge.current.state.fulfillment.shipments = [
+      { id: 's-proto', code: 'SHP-PROTO', customerId: 'ship', domain: 'garment', consignee: 'ACME', portOfLoading: 'SHA', portOfDischarge: 'LAX', plannedDate: '2026-10-20', delivered: false, state: 'toString' } as any,
+      { id: 's-ctor', code: 'SHP-CTOR', customerId: 'ship', domain: 'garment', consignee: 'ACME', portOfLoading: 'SHA', portOfDischarge: 'LAX', plannedDate: '2026-10-21', delivered: false, state: 'constructor' } as any,
+      { id: 's-ready', code: 'SHP-READY', customerId: 'ship', domain: 'garment', consignee: 'ACME', portOfLoading: 'SHA', portOfDischarge: 'LAX', plannedDate: '2026-10-22', delivered: false, state: 'ready' } as any,
+    ];
+    await mount('ship', undefined, 'shipments');
+    const table = getByRole(host, 'table', { name: '客户在途出运' });
+    expect(table.textContent).toContain('toString');
+    expect(table.textContent).toContain('constructor');
+    expect(table.textContent).toContain('已备妥');
+    const pills = [...table.querySelectorAll('.mist-pill')];
+    expect(pills.find(p => p.textContent === 'toString')?.getAttribute('data-tone')).toBeNull();
+    expect(pills.find(p => p.textContent === 'constructor')?.getAttribute('data-tone')).toBeNull();
+    expect(pills.find(p => p.textContent === '已备妥')?.getAttribute('data-tone')).toBe('accent');
+  });
 });

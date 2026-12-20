@@ -1075,4 +1075,27 @@ describe('W145 Pack A: SuppliersPage optimistic locking', () => {
       { expectedRevision: 2 },
     );
   });
+
+  it('W181-D: displays supplier correspondence mail date in Asia/Shanghai timezone across UTC midnight', async () => {
+    const supplier = state.market.suppliers[0];
+    state.email = {
+      ...(state.email || { accounts: [], folders: [] }),
+      messages: [
+        {
+          id: 'm-tz-1',
+          folder: 'inbox',
+          subject: '跨日打样确认',
+          from: { name: '工厂跟单', address: 'factory@example.com' },
+          to: [{ name: '我方', address: 'me@example.com' }],
+          at: '2026-10-14T18:30:00Z',
+          links: [{ kind: 'supplier', id: supplier.id }],
+        },
+      ],
+    } as any;
+    await mount(supplier.id, 'full');
+    const mailLink = [...host.querySelectorAll('button,a')].find(el => el.textContent?.includes('跨日打样确认'));
+    expect(mailLink).toBeTruthy();
+    expect(mailLink!.textContent).toContain('2026-10-15');
+    expect(mailLink!.textContent).not.toContain('2026-10-14');
+  });
 });
