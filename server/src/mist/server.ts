@@ -30,6 +30,7 @@ import { MistVoiceService, type VoiceOptions } from './voice/service';
 import { createPlatformVoiceStore } from '../ai/platformVoice';
 import { logger } from '../lib/logger';
 import { redactCredentials } from './redactCredentials';
+import { formatSafeErrorWithUrls } from './redactLogError';
 import {
   resolveTrustProxy,
   createSecurityHeadersMiddleware,
@@ -184,7 +185,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
           await withHealthTimeout((async () => { await local.ready; await local.database.health(); })(), healthDbTimeoutMs, 'mist local storage check');
           storageOk = true;
         } catch (error) {
-          console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error);
+          console.error('[mist-health] storage check failed', formatSafeErrorWithUrls(error));
         }
         const ok = storageOk && filesWritable;
         res.status(ok ? 200 : 503).json({
@@ -202,7 +203,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
         await withHealthTimeout(prisma.$queryRawUnsafe('SELECT 1'), healthDbTimeoutMs, 'mist database check');
         dbOk = true;
       } catch (error) {
-        console.error('[mist-health] storage check failed', error instanceof Error ? error.message : error);
+        console.error('[mist-health] storage check failed', formatSafeErrorWithUrls(error));
       }
       const ok = dbOk && filesWritable;
       res.status(ok ? 200 : 503).json({
@@ -213,7 +214,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
         filesStorage: filesWritable ? 'ok' : 'unavailable',
       });
     } catch (error) {
-      console.error('[mist-health] unexpected health check error', error instanceof Error ? error.message : error);
+      console.error('[mist-health] unexpected health check error', formatSafeErrorWithUrls(error));
       if (!res.headersSent) {
         res.status(503).json({
           status: 'error',

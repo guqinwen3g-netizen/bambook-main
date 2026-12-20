@@ -94,6 +94,25 @@ describe('Mist standalone startup validation & error reporting', () => {
     expect(formatted.message).toContain('Bearer ***');
   });
 
+  it('W170: redacts generic URL credentials (redis/mysql/smtps) and sk-/bm*1_ tokens in formatSafeStartupError', () => {
+    const err = Object.assign(
+      new Error(
+        'boot failed: redis://:RedisPass1@r:6379 mysql://u:MysqlPass2@m:3306/db smtps://mailer:SmtpPass3@s:465 postgres://user:my@SuperSecretPass@host:5432/db?email=a@b.com Bearer abc=def1234567890 sk-proj-OpenAiSecretKey9 bma1_a bmc1_c bms1_s bmt1_t',
+      ),
+      { code: 'CONFIG_ERROR' },
+    );
+    const formatted = formatSafeStartupError(err);
+    expect(formatted.code).toBe('CONFIG_ERROR');
+    expect(formatted.message).toContain('redis://:***@r:6379');
+    expect(formatted.message).toContain('mysql://u:***@m:3306/db');
+    expect(formatted.message).toContain('smtps://mailer:***@s:465');
+    expect(formatted.message).toContain('postgres://user:***@host:5432/db?email=a@b.com');
+    expect(formatted.message).toContain('Bearer ***');
+    for (const secret of ['RedisPass1', 'MysqlPass2', 'SmtpPass3', 'SuperSecretPass', 'def1234567890', 'OpenAiSecretKey9', 'bma1_a', 'bmc1_c', 'bms1_s', 'bmt1_t']) {
+      expect(formatted.message).not.toContain(secret);
+    }
+  });
+
   it('registers process-level unhandledRejection guard in standalone entrypoint and keeps KeepAlive runner scripts offline', () => {
     const standaloneSrc = fs.readFileSync(path.resolve(__dirname, 'standalone.ts'), 'utf8');
     expect(standaloneSrc).toContain('registerUnhandledRejectionGuard');

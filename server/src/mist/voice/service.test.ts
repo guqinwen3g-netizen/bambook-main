@@ -596,3 +596,21 @@ it('W82-Fix-A P2-4: ignores null/primitive/array entries in response.function_ca
   await wait(() => result('valid-after-null'));
   expect(b.submit).toHaveBeenCalledTimes(1);
 });
+
+it('W170: calls unref() on the session poll interval timer', async () => {
+  const realSetInterval = globalThis.setInterval;
+  const unrefSpies: Array<ReturnType<typeof vi.spyOn>> = [];
+  const intervalSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: any, ms?: any, ...args: any[]) => {
+    const timer = realSetInterval(fn, ms, ...args);
+    unrefSpies.push(vi.spyOn(timer, 'unref'));
+    return timer;
+  }) as any);
+  try {
+    const b = binding();
+    await connect(await service.issue(b, 'http://127.0.0.1'));
+    expect(unrefSpies.length).toBeGreaterThanOrEqual(1);
+    expect(unrefSpies.some(spy => spy.mock.calls.length >= 1)).toBe(true);
+  } finally {
+    intervalSpy.mockRestore();
+  }
+});

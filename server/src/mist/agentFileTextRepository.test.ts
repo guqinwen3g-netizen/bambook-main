@@ -52,3 +52,14 @@ it('rechecks authorization after parsing before returning text',async()=>{
  const download=repo.download.bind(repo);vi.spyOn(repo,'download').mockImplementationOnce(async(...args)=>{const r=await download(...args);auth.users.get('owner')!.active=false;return r;});
  await expect(repo.fileText(testActor(),workspaceId,fileId)).rejects.toMatchObject({status:401});
 });
+
+it('W170: rechecks privateTaskFiles before re-reading attachment bytes after parsing',async()=>{
+ const saved=await repo.upload(testActor(),workspaceId,{requestId:'private-task-1',expectedRevision:db.workspaces.get(workspaceId).revision,claimId:'claim-active'},text);
+ const taskFile=saved.workspace.state.files.find(f=>f.id!==fileId)!;
+ const readSpy=vi.spyOn((repo as any).files,'read');
+ vi.spyOn(repo as any,'privateTaskFiles')
+  .mockResolvedValueOnce([taskFile])
+  .mockResolvedValueOnce([]);
+ await expect(repo.fileText(testActor(),workspaceId,taskFile.id)).rejects.toMatchObject({status:404,code:'FILE_NOT_FOUND'});
+ expect(readSpy).toHaveBeenCalledTimes(1);
+});

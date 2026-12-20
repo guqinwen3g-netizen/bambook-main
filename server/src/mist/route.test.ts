@@ -2147,4 +2147,88 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     expect(fallbackRevisionSpy).toHaveBeenCalledTimes(1);
     expect(fallbackGetSpy).toHaveBeenCalledTimes(0);
   });
+
+  it('W170: rate-limits /agent/mail-receiving (429), rejects unsafe expectedRevision on file upload (400), and sets private no-store on authenticated GETs', async () => {
+    const wsId = '00000000-0000-4000-8000-000000000770';
+    const recordReadSpy = vi.fn(async () => undefined);
+    const getForAgentSpy = vi.fn(async (a: any) => ({
+      workspace: { id: wsId, name: 'Mock', revision: 3, state: { orders: [], customers: [], quotes: [], emails: [], email: { accounts: [], messages: [], drafts: [], sends: [] } } },
+      actor: a,
+    }));
+    const mailStateViewsSpy = vi.fn(async () => []);
+    const mailReceivingViewsSpy = vi.fn(async () => []);
+    const app = express();
+    app.use(express.json());
+    app.use('/api/mist', createMistRouter({
+      repository: {
+        listReviews: vi.fn(async () => []),
+        reviewReceipt: vi.fn(async () => ({ id: 'r1' })),
+        list: vi.fn(async () => []),
+        listSummaries: vi.fn(async () => []),
+        listArchived: vi.fn(async () => []),
+        revisionOf: vi.fn(async () => ({ id: wsId, revision: 3 })),
+        authorizeAssistantStatus: vi.fn(async () => undefined),
+        teamScopes: vi.fn(async () => ({ teams: [] })),
+        receipt: vi.fn(async () => ({ requestId: 'req-1' })),
+        getForAgent: getForAgentSpy,
+        mailStateViews: mailStateViewsSpy,
+        recordAgentTaskRead: recordReadSpy,
+      } as any,
+      mail: { receivingViews: mailReceivingViewsSpy } as any,
+      rateLimits: { agentReadMaxPerMin: 10 },
+      authenticate: (req, _res, next) => {
+        (req as any).actor = { ...testActor('owner'), actorKind: 'agent', agentWorkspaceId: wsId };
+        next();
+      },
+    }));
+
+    // 1. /agent/mail-receiving records read and enforces agentReadMaxPerMin -> 429 on exhaustion
+    const mailOk = await request(app).get(`/api/mist/workspaces/${wsId}/agent/mail-receiving`);
+    expect(mailOk.status).toBe(200);
+    expect(mailOk.headers['cache-control']).toBe('private, no-store');
+    expect(recordReadSpy).toHaveBeenCalledTimes(1);
+
+    // 2. POST /workspaces/:id/files rejects unsafe integer expectedRevision with 400
+    const unsafeUpload = await request(app)
+      .post(`/api/mist/workspaces/${wsId}/files`)
+      .field('requestId', 'unsafe-rev-1')
+      .field('expectedRevision', '9007199254740992')
+      .attach('file', Buffer.from('hello'), { filename: 'note.txt', contentType: 'text/plain' });
+    expect(unsafeUpload.status).toBe(400);
+    expect(unsafeUpload.body.error.code).toBe('INVALID_INPUT');
+
+    // 3. Authenticated GET endpoints return Cache-Control: private, no-store (including 3 agent read GETs)
+    const noStorePaths = [
+      '/api/mist/reviews',
+      `/api/mist/reviews/${wsId}/receipts/req-1`,
+      '/api/mist/workspaces',
+      '/api/mist/workspaces?summary=1',
+      '/api/mist/workspaces/archived',
+      `/api/mist/workspaces/${wsId}/revision`,
+      `/api/mist/workspaces/${wsId}/assistant/status`,
+      `/api/mist/workspaces/${wsId}/team-scopes`,
+      `/api/mist/workspaces/${wsId}/receipts/req-1`,
+    ];
+    for (const p of noStorePaths) {
+      const res = await request(app).get(p);
+      expect(res.status, p).toBe(200);
+      expect(res.headers['cache-control'], p).toBe('private, no-store');
+    }
+    for (const agentPath of [
+      `/api/mist/workspaces/${wsId}/agent/query?type=order`,
+      `/api/mist/workspaces/${wsId}/agent/objects/order/missing`,
+      `/api/mist/workspaces/${wsId}/agent/objects/order/missing/related`,
+    ]) {
+      const res = await request(app).get(agentPath);
+      expect(res.headers['cache-control'], agentPath).toBe('private, no-store');
+    }
+
+    // 4. Exhaust remaining agentReadMaxPerMin budget -> 429
+    let limitedStatus = 0;
+    for (let i = 0; i < 12; i++) {
+      const res = await request(app).get(`/api/mist/workspaces/${wsId}/agent/mail-receiving`);
+      if (res.status === 429) { limitedStatus = 429; break; }
+    }
+    expect(limitedStatus).toBe(429);
+  });
 });
