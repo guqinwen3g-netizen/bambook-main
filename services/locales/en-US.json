@@ -6723,10 +6723,10 @@
   "通知操作未完成": "Notification action incomplete",
   "Agent 通知读取失败": "Failed to load Agent notifications",
   "辅料操作未完成": "Trim action incomplete",
-  "平台设置未完成": "Platform settings incomplete",
+  "平台设置未完成": "Platform settings action incomplete",
   "小组范围读取失败": "Failed to load team scopes",
   "审计日志导出未完成": "Audit log export incomplete",
-  "整理未完成": "Organization incomplete",
+  "整理未完成": "Mail triage incomplete",
   "上传原始凭据": "Upload original evidence",
   "如：月结30天 / 30%定金": "e.g., Net 30 / 30% deposit",
   "尚未设置最低毛利率": "Minimum gross margin not set"

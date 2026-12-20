@@ -47,15 +47,17 @@ it('W152: translates string titles automatically in en-US and keeps non-string R
     expect(host.textContent).toContain('Failed to load Agent connections');
     expect(host.textContent).toContain('timeout');
 
+    // Toggle language in place on the mounted component without re-rendering
+    act(() => setInterfaceLanguage('zh-CN'));
+    expect(host.textContent).toContain('Agent连接读取失败');
+    act(() => setInterfaceLanguage('en-US'));
+    expect(host.textContent).toContain('Failed to load Agent connections');
+
     render(<Shell><Dialog open onClose={vi.fn()} title="Task"><FailureNotice title="任务详情读取失败" detail="502" /></Dialog></Shell>);
     expect(document.querySelector('.mist-dialog')!.textContent).toContain('Failed to load task details');
 
     render(<FailureNotice title={<span data-custom-title>Custom <strong>Node</strong></span>} detail="fallback" />);
     expect(host.querySelector('[data-custom-title]')?.textContent).toBe('Custom Node');
-
-    act(() => setInterfaceLanguage('zh-CN'));
-    render(<FailureNotice title="Agent连接读取失败" detail="timeout" />);
-    expect(host.textContent).toContain('Agent连接读取失败');
   } finally {
     act(() => setInterfaceLanguage('zh-CN'));
   }

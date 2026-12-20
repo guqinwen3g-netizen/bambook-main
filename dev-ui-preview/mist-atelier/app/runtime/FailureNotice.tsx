@@ -10,10 +10,9 @@ import { usePageFailure, usePageFailureHosted } from './errorPresentation';
 export function FailureNotice({ title, detail, retry, retryLabel = '重试' }: { title: React.ReactNode; detail?: React.ReactNode; retry?: () => void; retryLabel?: string }) {
   useInterfaceLanguage();
   const inModal = useInModal(), hosted = usePageFailureHosted();
-  const displayTitle = typeof title === 'string' ? uiText(title) : title;
   const text = typeof detail === 'string' ? detail : typeof detail === 'number' ? String(detail) : '';
   const routed = hosted && !inModal && typeof title === 'string';
   usePageFailure(typeof title === 'string' ? title : '', routed ? text || title as string : '', retry);
   if (routed) return null;
-  return <Banner variant="notice" tone="bad" title={displayTitle} actions={retry ? <Button size="sm" onClick={retry}>{uiText(retryLabel)}</Button> : undefined}>{detail}</Banner>;
+  return <Banner variant="notice" tone="bad" title={title} actions={retry ? <Button size="sm" onClick={retry}>{uiText(retryLabel)}</Button> : undefined}>{detail}</Banner>;
 }
