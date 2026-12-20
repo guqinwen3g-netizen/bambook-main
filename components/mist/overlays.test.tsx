@@ -689,11 +689,16 @@ it('W91: lifts .mist-shell-notices clear of visible .mist-ai-capsule (>=12px gap
   const min1081 = extractMediaBlocks(patternsCss, '(min-width: 1081px)');
   const min1241 = extractMediaBlocks(patternsCss, '(min-width: 1241px)');
   const min1441 = extractMediaBlocks(patternsCss, '(min-width: 1441px)');
+  const max1080 = extractMediaBlocks(patternsCss, '(max-width: 1080px)');
+  const max1240 = extractMediaBlocks(patternsCss, '(max-width: 1240px)');
   const max1440 = extractMediaBlocks(patternsCss, '(max-width: 1440px)');
   const tablet1020 = extractMediaBlocks(patternsCss, '(max-width: 1020px) and (min-width: 761px)');
   expect(min1081).toContain('.mist-root:has(> .mist-drawer):not(:has(> .mist-drawer[data-size="lg"], > .mist-drawer[data-size="xl"])):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
   expect(min1241).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
-  expect(max1440).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; }');
+  // W164: tablet transition breakpoints lift shell-notices above drawer overlay (+3) and below drawer header/close (74px)
+  expect(max1080).toContain('.mist-root:has(> .mist-drawer) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); right: 24px; top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; }');
+  expect(max1240).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); right: 24px; top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; }');
+  expect(max1440).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); right: 24px; top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; }');
   expect(min1441).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
   expect(tablet1020).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]) .mist-ai-capsule { right: 20px; bottom: 84px; }');
   expect(tablet1020).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(140px + env(safe-area-inset-bottom)); }');

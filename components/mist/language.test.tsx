@@ -5370,4 +5370,54 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('W164: fixes 暂停 action verb, refines W164-E dictionary keys without locked-dict conflict or dead keys', async () => {
+    const bundle = getEnglishBundle();
+    const toRegexSource = (key: string) =>
+      '^' +
+      key
+        .split(/(\{\d+\})/)
+        .map(part => (/^\{\d+\}$/.test(part) ? '([\\s\\S]*?)' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+        .join('') +
+      '$';
+    const compiledSources = new Set(bundle.patterns.map(p => p.expression.source));
+    // Dead keys removed after aligning with W164-FE-CorePagesUx (reuses 当前 & · 所在小组 {0})
+    expect(Object.prototype.hasOwnProperty.call(english, '(当前)')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(english, ' · 所在小组 {0}')).toBe(false);
+    expect(TEMPLATE_ONLY_PATTERN_KEYS.has(' · 所在小组 {0}')).toBe(false);
+    // Keep existing OrderDetailPage / CorePagesUx pattern intact
+    expect(compiledSources.has(toRegexSource('· 所在小组 {0}'))).toBe(true);
+
+    const addedKeys = ['超出待处理', '已登记发送', '历史单据'];
+    for (const key of addedKeys) {
+      expect(Object.prototype.hasOwnProperty.call(english, key), `missing in en-US.json: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `conflicts with reviewedEnglish: ${key}`).toBe(false);
+    }
+
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    try {
+      expect(uiText('暂停')).toBe('Pause');
+      expect(uiText('已暂停')).toBe('Paused');
+      expect(uiText('已批准')).toBe('Approved');
+      expect(uiText('已退回')).toBe('Returned');
+      expect(uiText('退回')).toBe('Return');
+      expect(uiText('已启用')).toBe('Active');
+      expect(uiText('启用')).toBe('Activate');
+      expect(uiText('当前')).toBe('Current');
+      expect(uiText('添加手选业务')).toBe('Add hand-picked records');
+      expect(uiText('添加排除')).toBe('Add exclusions');
+      expect(uiText('超出待处理')).toBe('Over-delivered · pending');
+      expect(uiText('财务已核对')).toBe('Finance verified');
+      expect(uiText('采购结算待核对')).toBe('Procurement settlement pending check');
+      expect(uiText('已登记发送')).toBe('Dispatch recorded');
+      expect(uiText('历史单据')).toBe('Archived document');
+      expect(ui`· 所在小组 ${'Team A'}`).toBe('· Team Team A');
+      expect(uiText(' · 所在小组 Team A')).toBe(' · Team Team A');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
 });

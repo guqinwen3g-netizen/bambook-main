@@ -6179,7 +6179,7 @@
   "认证 {0} 天内到期": "Certification will expire in {0} days",
   "未登记认证": "Certification not registered",
   "未评级": "Not rated",
-  "暂停": "Paused",
+  "暂停": "Pause",
   "编辑供应商 {0}": "Edit supplier {0}",
   "新增供应商": "Add new supplier",
   "产能与工艺": "Capacity and process",
@@ -6786,5 +6786,8 @@
   "新建成衣订单": "New garment order",
   "面料经手人": "Fabric handler",
   "成衣经手人": "Garment handler",
-  "每月日期须为 1–28 号": "Day of month must be 1–28"
+  "每月日期须为 1–28 号": "Day of month must be 1–28",
+  "超出待处理": "Over-delivered · pending",
+  "已登记发送": "Dispatch recorded",
+  "历史单据": "Archived document"
 }

@@ -783,6 +783,7 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     mount({ view: 'approvals', id: 'ws-1|r-app-a', section: 'done' });
     await act(async () => { await Promise.resolve(); });
     expect(host.querySelector<HTMLImageElement>('[data-approval-signature]')?.getAttribute('src')).toBe('blob:sig-a');
+    expect([...host.querySelectorAll('[data-approval="r-app-a"] h3, [data-approval="r-app-a"] .mist-detail-block-title')].map(el => el.textContent?.trim())).toContain('已批准');
 
     // Switch to B while sig-b is still pending -> MUST NOT show blob:sig-a
     mount({ view: 'approvals', id: 'ws-1|r-app-b', section: 'done' });
