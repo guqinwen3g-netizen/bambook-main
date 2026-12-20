@@ -50,6 +50,7 @@ vi.mock('../relationMutationService', () => ({
 }));
 
 import { createRelationServiceV2 } from '../relationServiceV2';
+import { runWithCompanyContext } from '../../auth/requestCompanyContext';
 
 // ── helpers ──
 function dec(v: number | string) {
@@ -210,6 +211,10 @@ describe('listRelations 客户列表', () => {
     });
     const listCall = prisma.relation.findMany.mock.calls.find((c: any) => !c[0].select?.id);
     const where = listCall[0].where;
+    expect(prisma.teamDataGrant.findMany).toHaveBeenCalledWith({
+      where: { teamId: 'team_1', entityType: 'relation', revokedAt: null, team: { deletedAt: null, status: 'active' } },
+      select: { entityId: true },
+    });
     expect(where.id).toBeUndefined();
     expect(where.AND).toEqual(
       expect.arrayContaining([
@@ -217,6 +222,37 @@ describe('listRelations 客户列表', () => {
         { id: { in: ['REL_MINE', 'REL_SHARED'] } },
       ]),
     );
+  });
+
+  it('W163 R2: teamId filter scopes by department.companyId and fails closed on null/empty companyId', async () => {
+    const grantFindMany = vi.fn().mockResolvedValue([{ entityId: 'REL_CO1' }]);
+    const relationFindMany = vi.fn().mockResolvedValue([makeRelation({ id: 'REL_CO1' })]);
+    const prisma = makePrisma({ findMany: relationFindMany, teamGrantFindMany: grantFindMany });
+    const svc = createRelationServiceV2(prisma);
+
+    const co1Res = await runWithCompanyContext('co-1', () => svc.listRelations(ACTOR, { teamId: 'team_1' }));
+    expect(co1Res.ok).toBe(true);
+    expect(grantFindMany).toHaveBeenCalledWith({
+      where: {
+        teamId: 'team_1',
+        entityType: 'relation',
+        revokedAt: null,
+        team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } },
+      },
+      select: { entityId: true },
+    });
+
+    grantFindMany.mockClear();
+    relationFindMany.mockClear();
+    for (const emptyCompany of [null, ''] as const) {
+      const res = await runWithCompanyContext(emptyCompany, () => svc.listRelations(ACTOR, { teamId: 'team_1', limit: 20, offset: 5 }));
+      expect(res).toEqual({
+        ok: true,
+        data: { items: [], total: 0, limit: 20, offset: 5, hasMore: false },
+      });
+    }
+    expect(grantFindMany).not.toHaveBeenCalled();
+    expect(relationFindMany).not.toHaveBeenCalled();
   });
 });
 
