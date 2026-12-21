@@ -149,7 +149,7 @@ export function FabricRollsInput({ value, onChange, disabled, ariaLabel = '码�
         <div className="mist-col" style={{ gap: 6, padding: 10, borderRadius: 'var(--mist-radius-sm, 8px)', background: 'var(--mist-fill)' }}>
           <TextArea rows={4} aria-label={uiText('粘贴码单文本')} placeholder={uiText(packing ? '直接从 Excel 复制粘贴，每行一卷：卷号  数量  净重  毛重  体积(选填)' : '直接从 Excel 复制粘贴，每行一卷：卷号  数量  重量(选填)')} value={pasteText} onChange={e => setPasteText(e.target.value)} />
           <div className="mist-row">
-            <Button size="sm" variant="primary" disabled={disabled || !pasteText.trim()} onClick={applyPaste}>{uiText('解析并导入')}</Button>
+            <Button size="sm" variant="primary" data-ai-sensitive="false" data-ai-guide="fabric-rolls.parse-import" data-ai-guide-label={uiText('解析并导入')} disabled={disabled || !pasteText.trim()} onClick={applyPaste}>{uiText('解析并导入')}</Button>
             <Button size="sm" variant="quiet" onClick={() => setMode('none')}>{uiText('取消')}</Button>
           </div>
         </div>

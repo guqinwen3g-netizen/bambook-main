@@ -30,6 +30,8 @@ export type UiAgentExecutionState = {
   shouldContinueAfterMount?: boolean;
   /** 本批次已执行完成的步骤总数。 */
   completedSteps?: number;
+  /** 本步骤触发并阻断流程的表单可见校验提示（如点击「下一步」未前进）。 */
+  validationErrors?: string[];
 };
 
 export type UiAgentExecutorOptions = {
@@ -49,16 +51,79 @@ export const DEFAULT_AGENT_STEP_DELAY_MS = 480;
 
 const EXECUTABLE_ACTIONS = new Set<AiGuideAction>(['navigate', 'click', 'fill', 'select', 'confirm_gate']);
 
-const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|确定|执行|核准|签字|结算|转单|下单|结案|解冻|解除|清空|导入|导出|上传|删除|作废|付款|打款|收款|开票|发送|发信|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
+const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|确定|执行|核准|签字|结算|转单|下单|结案|解冻|解除|清空|导入|导出|上传|删除|作废|付款|打款|收款|开票|发送|发信|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|移除|写入|认领|接手|发起.{0,6}申请|完成(?:单证|发货)准备|一键建|生成\s*(?:正式|草稿|(?:合并)?(?:采购单|加工合同)|CI|PL)|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
 const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|execute|delete|remove|void|pay|payment|send|release|reconcile|settle|revoke|disable|freeze|unfreeze|clear|import|export|upload|sign|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[\s._:/-])/i;
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
-const BENIGN_OPENER_TEXT_RE = /^(?:(?:基于本版)?直接下单|凭证导出|批量导入(?:订单|原料参考价)?)$/;
-const BENIGN_OPENER_TARGET_RE = /^(?:orders\.bulk-import|pricing\.fabric\.import-materials|finance\.voucher-export|dev-detail\.order|products\.import|invoices\.import|finance\.payables\.import-opening|data-center\.import(?:\.[a-z0-9_-]+)?|page\.back|editor\.(?:back|prev|next|close)|unsaved\.stay|dialog\.close|drawer\.close|pagination\.(?:prev|next|page))$/i;
+const BENIGN_OPENER_TEXT_RE = /^(?:(?:基于本版)?直接下单|凭证导出|批量导入(?:订单|原料参考价)?|(?:\+\s*)?(?:新建|手工新建|从.*新建|导入.*模板|下载.*模板))/;
+const HARD_WRITE_IN_OPENER_RE = /(?:提交|保存|批准|删除|作废|付款|打款|发送|发信|签发)/;
+const BENIGN_FORM_OPENER_TARGET_RE = /^(?:cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|order-source\.manual|orders\.create|development\.create|quotations\.create|products\.create|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.voucher-export|dev-detail\.order|products\.import|invoices\.import|finance\.payables\.import-opening|data-center\.import(?:\.[a-z0-9_-]+)?)$/i;
+const BENIGN_OPENER_TARGET_RE = /^(?:cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|order-source\.manual|orders\.create|development\.create|quotations\.create|products\.create|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.voucher-export|dev-detail\.order|products\.import|invoices\.import|finance\.payables\.import-opening|data-center\.import(?:\.[a-z0-9_-]+)?|page\.back|editor\.(?:back|prev|next|close)|unsaved\.stay|dialog\.close|drawer\.close|pagination\.(?:prev|next|page))$/i;
+const FORM_LOCAL_CONTAINER_SELECTOR = 'form, .mist-wizard, .mist-form, .mist-mail-composer, [data-ai-guide-form="true"], [role="dialog"][aria-modal="true"], .mist-dialog, .mist-drawer';
 const MODAL_WIZARD_FOOTER_SELECTOR = '.mist-dialog-foot, .mist-drawer-foot, .mist-form-footer, .mist-form-dock, .mist-sticky-foot, .mist-mail-composer-foot';
 const BENIGN_FOOTER_NAV_TEXT_RE = /^(?:下一步(?:\s*[：:].*)?|进入下一步|上一步|返回.*|继续编辑|取消|关闭|next(?:\s+step)?|prev(?:ious)?(?:\s+step)?|back|cancel|close|stay)$/i;
 const BENIGN_FOOTER_NAV_TARGET_RE = /(?:^|\.)(?:next|prev|back|close|stay|cancel)$/i;
+const WIZARD_NEXT_TEXT_RE = /^(?:下一步(?:\s*[：:].*)?|进入下一步|next(?:\s+step)?)$/i;
+const WIZARD_NEXT_TARGET_RE = /(?:^|\.)next$/i;
+const VALIDATION_ERROR_SELECTOR = '[role="alert"], .mist-field-error, .mist-banner[data-tone="bad"]';
+const VALIDATION_EXCLUDE_SELECTOR = '[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float, .mist-toast-region, .mist-toast, .mist-sr-only';
+const MAX_VALIDATION_ERRORS = 4;
+const MAX_VALIDATION_ERROR_LEN = 80;
 const UNSAVED_GUARD_DIALOG_RE = /离开未保存|离开此页面|离开当前页面|未保存的填写内容|未保存的.+[？?]|放弃更改离开|放弃并返回|放弃并离开|放弃.*离开|leave this page|unsaved changes|discard changes|discard and leave/i;
 const UNSAVED_DISCARD_BTN_RE = /放弃更改离开|放弃并返回|放弃并离开|放弃草稿|放弃.*离开|放弃.*返回|放弃.*继续|discard.*leave|discard.*return|discard.*changes/i;
+
+function isValidationNodeVisible(el: HTMLElement, stopRoot?: HTMLElement | Document | null): boolean {
+  if (!el.isConnected) return false;
+  if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+  if (el.matches(VALIDATION_EXCLUDE_SELECTOR) || el.closest(VALIDATION_EXCLUDE_SELECTOR)) return false;
+  const stopNode = stopRoot instanceof HTMLElement ? stopRoot.parentElement : null;
+  for (let node: HTMLElement | null = el; node && node !== stopNode; node = node.parentElement) {
+    const style = window.getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+  }
+  return true;
+}
+
+function readValidationNodeText(node: HTMLElement): string {
+  const clone = node.cloneNode(true) as HTMLElement;
+  for (const noise of clone.querySelectorAll('.mist-banner-act, button, [aria-hidden="true"]')) {
+    noise.remove();
+  }
+  if (clone.classList.contains('mist-banner')) {
+    const title = (clone.querySelector('b')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const detailParts = Array.from(clone.querySelectorAll('p'))
+      .map(p => (p.textContent ?? '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    const detail = detailParts.join(' ');
+    const combined = title && detail && !detail.includes(title)
+      ? `${title}：${detail}`
+      : (detail || title);
+    if (combined) return combined.slice(0, MAX_VALIDATION_ERROR_LEN);
+  }
+  const text = (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
+  return text.slice(0, MAX_VALIDATION_ERROR_LEN);
+}
+
+/** 扫描当前表单/页面中可见的校验错误与失败横幅（最多 4 条短文案），供执行器与续接观察共用。 */
+export function collectVisibleValidationErrors(
+  scope?: ParentNode | null,
+  visibilityRoot?: HTMLElement | Document | null,
+): string[] {
+  if (typeof document === 'undefined') return [];
+  const container: ParentNode = scope ?? document.querySelector('.mist-root') ?? document;
+  const rawNodes = Array.from(container.querySelectorAll<HTMLElement>(VALIDATION_ERROR_SELECTOR));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const node of rawNodes) {
+    if (out.length >= MAX_VALIDATION_ERRORS) break;
+    if (!isValidationNodeVisible(node, visibilityRoot)) continue;
+    if (!node.classList.contains('mist-banner') && node.closest('.mist-banner[data-tone="bad"]')) continue;
+    const text = readValidationNodeText(node);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+  }
+  return out;
+}
 
 export function findVisibleUnsavedGuardDialog(): HTMLElement | null {
   if (typeof document === 'undefined') return null;
@@ -109,21 +174,39 @@ export function isUnsavedDiscardElement(el?: HTMLElement | null): boolean {
   return UNSAVED_DISCARD_BTN_RE.test(text);
 }
 
+function isBenignOpenerText(raw?: string | null): boolean {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!text || !BENIGN_OPENER_TEXT_RE.test(text)) return false;
+  return !HARD_WRITE_IN_OPENER_RE.test(text);
+}
+
+export function isBenignFormOpenerTarget(raw?: string | null): boolean {
+  return BENIGN_FORM_OPENER_TARGET_RE.test(String(raw ?? '').trim());
+}
+
 function isSensitiveText(raw?: string | null): boolean {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
-  if (!text || BENIGN_DISMISS_TEXT_RE.test(text) || BENIGN_OPENER_TEXT_RE.test(text) || BENIGN_OPENER_TARGET_RE.test(text)) return false;
+  if (!text || BENIGN_DISMISS_TEXT_RE.test(text) || isBenignOpenerText(text) || BENIGN_OPENER_TARGET_RE.test(text)) return false;
   if (SENSITIVE_ZH_RE.test(text)) return true;
   const spaced = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
   return SENSITIVE_EN_RE.test(spaced);
 }
 
+function readExplicitSensitivityAttr(el?: HTMLElement | null): 'true' | 'false' | null {
+  if (!el) return null;
+  const direct = el.getAttribute('data-ai-sensitive') ?? el.dataset?.aiSensitive;
+  if (direct === 'true' || direct === 'false') return direct;
+  const nearest = el.closest?.('[data-ai-sensitive]');
+  const inherited = nearest?.getAttribute('data-ai-sensitive');
+  return inherited === 'true' || inherited === 'false' ? inherited : null;
+}
+
+function isExplicitlyNonSensitiveElement(el?: HTMLElement | null): boolean {
+  return readExplicitSensitivityAttr(el) === 'false';
+}
+
 function isExplicitlySensitiveElement(el?: HTMLElement | null): boolean {
-  if (!el) return false;
-  return (
-    el.getAttribute('data-ai-sensitive') === 'true'
-    || el.dataset?.aiSensitive === 'true'
-    || Boolean(el.closest?.('[data-ai-sensitive="true"]'))
-  );
+  return readExplicitSensitivityAttr(el) === 'true';
 }
 
 function isSubmitElement(el?: HTMLElement | null): boolean {
@@ -133,12 +216,31 @@ function isSubmitElement(el?: HTMLElement | null): boolean {
   return el.tagName.toUpperCase() === 'BUTTON' && (el as HTMLButtonElement).type === 'submit' && Boolean((el as HTMLButtonElement).form);
 }
 
-/** 仅豁免未显式标记敏感且非表单提交的只读标签页切换与本地日期确认按钮。 */
+/** 仅豁免未显式标记敏感且非表单提交的只读标签页切换、向导步骤导航按钮与本地日期确认按钮。 */
 function isExemptReadOnlyElement(el?: HTMLElement | null): boolean {
   if (!el || isExplicitlySensitiveElement(el) || isSubmitElement(el)) return false;
   if ((el.getAttribute('role') || '').toLowerCase() === 'tab') return true;
   if (el.hasAttribute('data-date-apply')) return true;
+  if (el.matches?.('.mist-vsteps > button, button.mist-step')) return true;
   return false;
+}
+
+/** 表单/弹窗内的本地 checkbox/radio 控件（不含 switch 及显式 data-ai-sensitive="true"）不因标签含「确认」误触门禁。 */
+function isFormLocalCheckboxOrRadio(el?: HTMLElement | null): boolean {
+  if (!el || isExplicitlySensitiveElement(el)) return false;
+  const tag = el.tagName.toLowerCase();
+  const role = (el.getAttribute('role') ?? '').toLowerCase();
+  let isCheckOrRadio = (
+    (tag === 'input' && ((el as HTMLInputElement).type === 'checkbox' || (el as HTMLInputElement).type === 'radio') && role !== 'switch')
+    || role === 'checkbox'
+    || role === 'radio'
+  );
+  if (!isCheckOrRadio && (el.classList.contains('mist-check') || tag === 'label')) {
+    const inner = el.querySelector<HTMLInputElement>('input[type="checkbox"]:not([role="switch"]), input[type="radio"]');
+    isCheckOrRadio = Boolean(inner && !isExplicitlySensitiveElement(inner));
+  }
+  if (!isCheckOrRadio) return false;
+  return Boolean(el.closest?.(FORM_LOCAL_CONTAINER_SELECTOR));
 }
 
 /** 判断步骤列表是否包含需要 UI-Agent 执行器接管的可执行动作。纯 highlight 返回 false 以保持原只读模式。 */
@@ -152,12 +254,18 @@ function isBenignOpenerTarget(raw?: string | null): boolean {
 
 function isBenignOpenerElement(el?: HTMLElement | null): boolean {
   if (!el || isExplicitlySensitiveElement(el) || isSubmitElement(el)) return false;
-  return isBenignOpenerTarget(el.dataset?.aiGuide);
+  if (isBenignOpenerTarget(el.dataset?.aiGuide)) return true;
+  if (!el.closest?.(MODAL_WIZARD_FOOTER_SELECTOR)) {
+    const label = (el.dataset?.aiGuideLabel || el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (label && isBenignOpenerText(label)) return true;
+  }
+  return false;
 }
 
 /** 保护弹窗与向导底栏中的 primary/danger/submit 写操作按钮，除非显式属于安全开窗或下一步/上一步/返回/取消/关闭。 */
 function isProtectedModalOrWizardFooterPrimary(el?: HTMLElement | null): boolean {
   if (!el || !el.closest?.(MODAL_WIZARD_FOOTER_SELECTOR)) return false;
+  if (isExplicitlyNonSensitiveElement(el)) return false;
   const variant = (el.getAttribute('data-variant') ?? '').toLowerCase();
   const isPrimaryOrWrite = variant === 'primary' || variant === 'danger' || isSubmitElement(el);
   if (!isPrimaryOrWrite) return false;
@@ -171,13 +279,15 @@ function isProtectedModalOrWizardFooterPrimary(el?: HTMLElement | null): boolean
 
 /**
  * 硬性安全拦截：判断 DOM 元素是否属于高风险/写库/资金/审批/发送类动作。
- * 同时检查显式 data-ai-sensitive="true"、type="submit"、弹窗/向导底栏主写按钮与中英文敏感词正则。
+ * 优先尊重显式 data-ai-sensitive="false"，随后检查显式 data-ai-sensitive="true"、type="submit"、弹窗/向导底栏主写按钮与中英文敏感词正则。
  */
 export function isSensitiveElement(el?: HTMLElement | null): boolean {
   if (!el) return false;
+  if (isExplicitlyNonSensitiveElement(el)) return false;
   if (isExplicitlySensitiveElement(el)) return true;
   if (isSubmitElement(el)) return true;
   if (isExemptReadOnlyElement(el)) return false;
+  if (isFormLocalCheckboxOrRadio(el)) return false;
   if (isBenignOpenerElement(el)) return false;
   if (isProtectedModalOrWizardFooterPrimary(el)) return true;
 
@@ -230,11 +340,22 @@ function readUnavailableReason(el: HTMLElement, wrapper?: HTMLElement | null): s
  * 命中时严禁自动点击，必须自动降级为 confirm_gate 高亮停顿，等待用户本人核对并点击。
  */
 export function isSensitiveActionTarget(step: AiGuideStep, el?: HTMLElement | null): boolean {
-  if (step.requiresConfirm || step.action === 'confirm_gate') return true;
+  if (isExplicitlyNonSensitiveElement(el)) return false;
   if (isExplicitlySensitiveElement(el)) return true;
+  if (step.requiresConfirm || step.action === 'confirm_gate') {
+    if (
+      isBenignFormOpenerTarget(step.target)
+      && (!el || (!isSubmitElement(el) && !isProtectedModalOrWizardFooterPrimary(el)))
+    ) {
+      return false;
+    }
+    return true;
+  }
   if (isExemptReadOnlyElement(el)) return false;
+  if (isFormLocalCheckboxOrRadio(el)) return false;
   if (isSensitiveElement(el)) return true;
   if (isBenignOpenerTarget(step.target) && (!el || isBenignOpenerElement(el))) return false;
+  if (isBenignOpenerElement(el)) return false;
   return isSensitiveText(step.target) || isSensitiveText(step.title);
 }
 
@@ -523,6 +644,59 @@ function findRoleToggleControl(el: HTMLElement): HTMLElement | null {
   return el.querySelector<HTMLElement>('[role="switch"]:not(input), [role="checkbox"]:not(input), [role="radio"]:not(input)');
 }
 
+function findRadioGroupControl(el: HTMLElement): HTMLElement | null {
+  if ((el.getAttribute('role') ?? '').toLowerCase() === 'radiogroup') return el;
+  return el.querySelector<HTMLElement>('[role="radiogroup"]');
+}
+
+function readRadioOptionLabel(radio: HTMLElement): string {
+  const aria = radio.getAttribute('aria-label');
+  if (aria && aria.trim()) return normalizeOptionText(aria);
+  const titleBold = radio.querySelector<HTMLElement>('b');
+  if (titleBold) {
+    const clone = titleBold.cloneNode(true) as HTMLElement;
+    for (const hidden of clone.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+    const boldText = normalizeOptionText(clone.textContent);
+    if (boldText) return boldText;
+  }
+  return normalizeOptionText(radio.textContent);
+}
+
+function matchRadioGroupOption(
+  groupEl: HTMLElement,
+  targetValue: string,
+): SelectOptionMatchResult<HTMLElement> {
+  const radios = Array.from(groupEl.querySelectorAll<HTMLElement>('[role="radio"], input[type="radio"]'))
+    .filter(radio => isElementVisibleInDoc(radio) && !isControlUnavailable(radio));
+  const candidates: SelectOptionCandidate<HTMLElement>[] = radios.map(radio => {
+    const text = readRadioOptionLabel(radio);
+    const value = normalizeOptionText(
+      radio instanceof HTMLInputElement
+        ? radio.value
+        : (radio.dataset.value ?? radio.getAttribute('value') ?? ''),
+    );
+    return { item: radio, text, value };
+  });
+  return resolveSelectOptionMatch(candidates, targetValue, 'fuzzy');
+}
+
+function applyRadioOptionElement(radio: HTMLElement): boolean {
+  if (isControlUnavailable(radio)) return false;
+  const alreadyChecked = radio instanceof HTMLInputElement
+    ? radio.checked
+    : radio.getAttribute('aria-checked') === 'true';
+  radio.focus?.();
+  if (!alreadyChecked) radio.click();
+  return true;
+}
+
+function isNumericInputControl(control: HTMLInputElement): boolean {
+  const inputType = (control.type || 'text').toLowerCase();
+  if (inputType === 'number') return true;
+  const mode = (control.inputMode || control.getAttribute('inputmode') || '').toLowerCase();
+  return mode === 'decimal' || mode === 'numeric';
+}
+
 function isControlUnavailable(el: HTMLElement): boolean {
   return (el as HTMLButtonElement).disabled === true
     || (el as HTMLInputElement).readOnly === true
@@ -699,7 +873,7 @@ function collectTopSuggestions<T>(
 export function resolveSelectOptionMatch<T>(
   candidates: readonly SelectOptionCandidate<T>[],
   targetValue: string,
-  mode: 'fuzzy' | 'exact-or-unique',
+  mode: 'fuzzy' | 'exact-or-unique' | 'strict',
 ): SelectOptionMatchResult<T> {
   const trimmed = normalizeOptionText(targetValue);
   if (!trimmed || !candidates.length) {
@@ -718,6 +892,10 @@ export function resolveSelectOptionMatch<T>(
     return t === lower || (v && v === lower);
   });
   if (exactCi) return { kind: 'matched', item: exactCi.item };
+
+  if (mode === 'strict') {
+    return { kind: 'unmatched', suggestions: collectTopSuggestions([], candidates) };
+  }
 
   // 3. 忽略大小写包含匹配（仅唯一命中时直接选中；多项命中则保留为相近候选项）
   const partialMatches = candidates.filter(cand => {
@@ -906,6 +1084,12 @@ function closeComboboxDropdown(el: HTMLElement, options: readonly HTMLElement[])
 
 export function setReactControlValue(el: HTMLElement, value: string): boolean {
   if (isUnsupportedInputControl(el)) return false;
+  const radioGroup = findRadioGroupControl(el);
+  if (radioGroup) {
+    const match = matchRadioGroupOption(radioGroup, value);
+    if (match.kind !== 'matched') return false;
+    return applyRadioOptionElement(match.item);
+  }
   const control = findNativeControl(el);
   if (!control) {
     // 兼容自定义 button[role="switch"] / [role="checkbox"]：仅当当前状态与目标不同时点击，避免反向误关
@@ -959,7 +1143,7 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
 
     let nextValue = value;
     const isTemporalInput = inputType === 'date' || inputType === 'time' || inputType === 'datetime-local' || inputType === 'month';
-    const isNumberInput = inputType === 'number';
+    const isNumberInput = isNumericInputControl(control);
     if (isTemporalInput) {
       const trimmed = value.trim();
       if (trimmed === '') {
@@ -1011,8 +1195,9 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
   }
 
   if (control instanceof HTMLSelectElement) {
+    const hasCustom = Array.from(control.options).some(isCustomSelectOption);
     const candidates = buildNativeSelectCandidates(control);
-    const match = resolveSelectOptionMatch(candidates, value, 'fuzzy');
+    const match = resolveSelectOptionMatch(candidates, value, hasCustom ? 'strict' : 'fuzzy');
     if (match.kind !== 'matched') return false;
     applyNativeSelectOption(control, match.item);
     return true;
@@ -1144,7 +1329,7 @@ function readOptionValue(opt: HTMLElement): string {
 function matchComboboxOptionDetailed(
   options: readonly HTMLElement[],
   targetValue: string,
-  mode: 'fuzzy' | 'exact-or-unique',
+  mode: 'fuzzy' | 'exact-or-unique' | 'strict',
 ): SelectOptionMatchResult<HTMLElement> {
   const candidates: SelectOptionCandidate<HTMLElement>[] = options.map(opt => {
     const text = normalizeOptionText(opt.textContent);
@@ -1186,14 +1371,16 @@ function resolveFieldByEnhancedLabel(target: string, root: HTMLElement | Documen
   if (!want) return null;
   const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
   const nodes = scope.querySelectorAll<HTMLElement>(
-    'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="option"], [role="row"][data-clickable="true"], button, [role="button"]',
+    'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="radiogroup"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="option"], [role="row"][data-clickable="true"], button, [role="button"]',
   );
   let matchedCount = 0;
   for (const node of nodes) {
     if (!isElementVisibleInDoc(node)) continue;
     if (node.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
     let labelMatched = false;
-    const labelledBy = node.getAttribute('aria-labelledby')?.trim();
+    const directAria = (node.dataset?.aiGuideLabel || node.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
+    if (directAria && slugifyFallbackField(directAria) === want) labelMatched = true;
+    const labelledBy = !labelMatched ? node.getAttribute('aria-labelledby')?.trim() : undefined;
     if (labelledBy) {
       const text = labelledBy
         .split(/\s+/)
@@ -1220,6 +1407,38 @@ function resolveFieldByEnhancedLabel(target: string, root: HTMLElement | Documen
     }
   }
   return null;
+}
+
+function isWizardNextButton(step: AiGuideStep, el: HTMLElement, clickTarget: HTMLElement): boolean {
+  if (WIZARD_NEXT_TARGET_RE.test(step.target.trim())) return true;
+  if (WIZARD_NEXT_TARGET_RE.test((clickTarget.dataset?.aiGuide || el.dataset?.aiGuide || '').trim())) return true;
+  const label = (
+    clickTarget.dataset?.aiGuideLabel
+    || el.dataset?.aiGuideLabel
+    || clickTarget.getAttribute('aria-label')
+    || clickTarget.textContent
+    || step.title
+    || ''
+  ).replace(/\s+/g, ' ').trim();
+  return WIZARD_NEXT_TEXT_RE.test(label);
+}
+
+function captureWizardStepSignature(anchorEl: HTMLElement | null, root: HTMLElement | Document | null): string {
+  const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
+  const wizard = anchorEl?.closest<HTMLElement>('.mist-wizard, [data-ai-guide-form="true"]')
+    ?? scope.querySelector<HTMLElement>('.mist-wizard, [data-ai-guide-form="true"]');
+  if (!wizard) return '';
+  const activeStepBtn = wizard.querySelector<HTMLElement>('.mist-vsteps [aria-current="step"], .mist-vsteps [data-active="true"], .mist-step[aria-current="step"]');
+  const activeStepText = (activeStepBtn?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const wizardLabel = (wizard.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim();
+  const sectionHeading = (
+    wizard.querySelector<HTMLElement>('.mist-form-section-h .mist-h2, .mist-form-section h2')?.textContent ?? ''
+  ).replace(/\s+/g, ' ').trim();
+  const stepCounter = (
+    wizard.querySelector<HTMLElement>('.mist-form-footer .mist-note, .mist-form-foot .mist-note')?.textContent ?? ''
+  ).replace(/\s+/g, ' ').trim();
+  const sig = `${activeStepText}|${wizardLabel}|${sectionHeading}|${stepCounter}`;
+  return sig === '|||' ? '' : sig;
 }
 
 function getCurrentRouteKey(): string {
@@ -1715,7 +1934,11 @@ export class UiAgentExecutor {
       return setReactControlValue(el, value);
     }
     const isPlainTextInput = (
-      (el instanceof HTMLInputElement && !['number', 'date', 'datetime-local', 'month', 'time', 'week', 'range', 'color', 'checkbox', 'radio', 'file', 'password', 'hidden'].includes(el.type))
+      (
+        el instanceof HTMLInputElement
+        && !['number', 'date', 'datetime-local', 'month', 'time', 'week', 'range', 'color', 'checkbox', 'radio', 'file', 'password', 'hidden'].includes(el.type)
+        && !isNumericInputControl(el)
+      )
       || el instanceof HTMLTextAreaElement
     );
     if (!isPlainTextInput) {
@@ -1749,7 +1972,11 @@ export class UiAgentExecutor {
     if (isControlUnavailable(el)) return { outcome: 'failed' };
     const isExplicitStrict = el.dataset.strict === 'true'
       || el.getAttribute('data-ai-strict') === 'true';
-    const isStrictChoice = isExplicitStrict || action === 'select';
+    const isFreeText = !isExplicitStrict && (
+      el.dataset.aiFreeText === 'true'
+      || el.getAttribute('data-ai-free-text') === 'true'
+    );
+    const isStrictChoice = isExplicitStrict || (!isFreeText && action === 'select');
 
     // 先聚焦并读取完整候选列表（避免直接写入不匹配文本后过滤为空导致无法给出相近项提示）
     el.focus?.();
@@ -1934,7 +2161,8 @@ export class UiAgentExecutor {
     }
 
     if (options.length > 0) {
-      const match = matchComboboxOptionDetailed(options, value, isStrictChoice ? 'fuzzy' : 'exact-or-unique');
+      const matchMode = isStrictChoice ? 'fuzzy' : isFreeText ? 'strict' : 'exact-or-unique';
+      const match = matchComboboxOptionDetailed(options, value, matchMode);
       if (match.kind === 'matched') {
         match.item.click();
         return { outcome: 'selected' };
@@ -1942,6 +2170,9 @@ export class UiAgentExecutor {
       if (isStrictChoice) {
         restoreAndClose();
         return { outcome: match.kind, suggestions: match.suggestions };
+      }
+      if (isFreeText) {
+        closeComboboxDropdown(el, options);
       }
       return { outcome: 'filled' };
     }
@@ -1970,6 +2201,7 @@ export class UiAgentExecutor {
 
   private async runLoop(token: number): Promise<void> {
     let lastStepSafetyDowngraded = false;
+    let rescuedBenignOpenerLastStep = false;
     let didFillOrSelect = false;
     const confirmStatusText = () => (
       didFillOrSelect ? uiText('已填好，请核对后点击确认') : uiText('请核对后点击确认')
@@ -2084,6 +2316,7 @@ export class UiAgentExecutor {
       const action: AiGuideAction = step.requiresConfirm ? 'confirm_gate' : (step.action ?? 'highlight');
       if (i === this.steps.length - 1) {
         lastStepSafetyDowngraded = false;
+        rescuedBenignOpenerLastStep = false;
       }
 
       // 定位到真实目标控件前统一发 running，仅在确认目标就绪并进入门禁等待时才发 waiting_confirm，杜绝单步双倍触发与未挂载误报
@@ -2095,6 +2328,7 @@ export class UiAgentExecutor {
         statusText: defaultActionStatusText(action),
         safetyDowngraded: false,
         errorMessage: undefined,
+        validationErrors: undefined,
         shouldContinueAfterMount: false,
       });
 
@@ -2272,12 +2506,40 @@ export class UiAgentExecutor {
         if (!(await this.waitAnimationFrame(token))) return;
       }
 
-      if (action === 'highlight' || action === 'confirm_gate') {
+      let effectiveAction: AiGuideAction = action;
+      if (effectiveAction === 'confirm_gate') {
+        const clickCandidate = resolveClickableDescendant(el);
+        const canRescueBenignOpener = (
+          !isExplicitlySensitiveElement(el)
+          && !isExplicitlySensitiveElement(clickCandidate)
+          && !isSubmitElement(el)
+          && !isSubmitElement(clickCandidate)
+          && !isProtectedModalOrWizardFooterPrimary(el)
+          && !isProtectedModalOrWizardFooterPrimary(clickCandidate)
+          && (
+            isExplicitlyNonSensitiveElement(el)
+            || isExplicitlyNonSensitiveElement(clickCandidate)
+            || isBenignFormOpenerTarget(step.target)
+            || isBenignOpenerElement(el)
+            || isBenignOpenerElement(clickCandidate)
+          )
+        );
+        if (canRescueBenignOpener) {
+          effectiveAction = 'click';
+          const isFormOpener = isBenignFormOpenerTarget(step.target)
+            || isBenignOpenerText(el.dataset?.aiGuideLabel || el.getAttribute('aria-label') || el.textContent || step.title);
+          if (i === this.steps.length - 1 && isFormOpener) {
+            rescuedBenignOpenerLastStep = true;
+          }
+        }
+      }
+
+      if (effectiveAction === 'highlight' || effectiveAction === 'confirm_gate') {
         this.emit({
           status: 'waiting_confirm',
           activeIndex: i,
           currentStep: step,
-          statusText: action === 'confirm_gate'
+          statusText: effectiveAction === 'confirm_gate'
             ? confirmStatusText()
             : uiText('请按提示操作'),
         });
@@ -2285,7 +2547,7 @@ export class UiAgentExecutor {
         continue;
       }
 
-      if (action === 'click') {
+      if (effectiveAction === 'click') {
         const clickTarget = resolveClickableDescendant(el);
         // 允许在用户明确指令离开/放弃本地未保存草稿时直接点击「离开此页面？」弹窗中的放弃按钮；其余高风险动作一律强制降级 confirm_gate
         const authorizedUnsavedDiscard = Boolean(
@@ -2299,9 +2561,16 @@ export class UiAgentExecutor {
           && !isSubmitElement(clickTarget)
           && !isProtectedModalOrWizardFooterPrimary(clickTarget)
         );
-        const sensitiveClick = wrapperIsBenignOpener
-          ? Boolean(step.requiresConfirm)
-          : (isSensitiveActionTarget(step, el) || (clickTarget !== el && isSensitiveActionTarget(step, clickTarget)));
+        const explicitNonSensitive = (
+          (isExplicitlyNonSensitiveElement(el) || isExplicitlyNonSensitiveElement(clickTarget))
+          && !isExplicitlySensitiveElement(el)
+          && !isExplicitlySensitiveElement(clickTarget)
+        );
+        const sensitiveClick = explicitNonSensitive
+          ? false
+          : wrapperIsBenignOpener
+            ? Boolean(step.requiresConfirm && !isBenignFormOpenerTarget(step.target))
+            : (isSensitiveActionTarget(step, el) || (clickTarget !== el && isSensitiveActionTarget(step, clickTarget)));
         if (!authorizedUnsavedDiscard && sensitiveClick) {
           if (i === this.steps.length - 1) {
             lastStepSafetyDowngraded = true;
@@ -2352,7 +2621,37 @@ export class UiAgentExecutor {
         const beforeClickNavView = step.target.startsWith('nav.') && typeof window !== 'undefined'
           ? ((new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit')
           : '';
+        const isNextStepClick = isWizardNextButton(step, el, clickTarget);
+        const execRoot = this.options.getRoot?.() ?? null;
+        const beforeWizardSig = isNextStepClick ? captureWizardStepSignature(clickTarget, execRoot) : '';
         clickTarget.click();
+        if (isNextStepClick && beforeWizardSig) {
+          if (!(await this.waitFramesForUiCommit(token))) return;
+          const afterWizardSig = captureWizardStepSignature(clickTarget.isConnected ? clickTarget : null, execRoot);
+          const alertScope: ParentNode = (
+            (clickTarget.isConnected ? clickTarget.closest<HTMLElement>('.mist-canvas, [role="dialog"][aria-modal="true"]') : null)
+            ?? (execRoot instanceof HTMLElement ? execRoot.querySelector<HTMLElement>('.mist-canvas') ?? execRoot : null)
+            ?? document.querySelector<HTMLElement>('.mist-canvas')
+            ?? document
+          );
+          const validationErrors = collectVisibleValidationErrors(alertScope, execRoot);
+          if (validationErrors.length > 0 && afterWizardSig && afterWizardSig === beforeWizardSig) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            const joined = validationErrors.slice(0, 2).join('；');
+            const statusMsg = `${uiText('当前步骤校验未通过：')}${joined}`;
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight', tip: `${uiText('请先处理：')}${joined}` },
+              statusText: statusMsg,
+              validationErrors,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+        }
         if (step.target.startsWith('nav.')) {
           if ((await verifyPostNavigation(step.target.slice(4).trim(), beforeClickNavView, step, i)) === 'cancelled') return;
           if (this.options.stepDelayMs > 0) {
@@ -2439,6 +2738,40 @@ export class UiAgentExecutor {
           continue;
         }
 
+        const radioGroup = findRadioGroupControl(el);
+        if (radioGroup) {
+          const match = matchRadioGroupOption(radioGroup, step.value ?? '');
+          if (match.kind !== 'matched') {
+            const promptText = formatUnmatchedSelectStatus(match.kind, match.suggestions);
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight', tip: promptText },
+              statusText: promptText,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          if (isSensitiveActionTarget(step, el) || isSensitiveElement(match.item)) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
+              statusText: confirmStatusText(),
+              safetyDowngraded: true,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          applyRadioOptionElement(match.item);
+          didFillOrSelect = true;
+          if (!(await this.delay(this.options.stepDelayMs, token))) return;
+          continue;
+        }
+
         const nativeControl = findNativeControl(el);
         const roleToggle = nativeControl ? null : findRoleToggleControl(el);
         if (roleToggle || (nativeControl instanceof HTMLInputElement && (nativeControl.type === 'checkbox' || nativeControl.type === 'radio'))) {
@@ -2485,13 +2818,17 @@ export class UiAgentExecutor {
             continue;
           }
           const rawTargetValue = step.value ?? '';
-          const match = resolveSelectOptionMatch(buildNativeSelectCandidates(nativeControl), rawTargetValue, 'fuzzy');
+          const customOpt = rawTargetValue.trim()
+            ? Array.from(nativeControl.options).find(isCustomSelectOption)
+            : undefined;
+          const match = resolveSelectOptionMatch(
+            buildNativeSelectCandidates(nativeControl),
+            rawTargetValue,
+            customOpt ? 'strict' : 'fuzzy',
+          );
           if (match.kind !== 'matched') {
-            // OptionInput __custom__（其他（手动填写））支持：无预设匹配且含 __custom__ 选项时自动切换并填入新挂载输入框
-            const customOpt = match.kind === 'unmatched' && rawTargetValue.trim()
-              ? Array.from(nativeControl.options).find(isCustomSelectOption)
-              : undefined;
-            if (customOpt) {
+            // OptionInput __custom__（其他（手动填写））支持：仅精确匹配预设，未命中或歧义时自动切换 __custom__ 并填入新挂载输入框
+            if ((match.kind === 'unmatched' || match.kind === 'ambiguous') && customOpt) {
               nativeControl.focus?.();
               applyNativeSelectOption(nativeControl, customOpt);
               if (!(await this.waitFramesForUiCommit(token))) return;
@@ -2568,7 +2905,7 @@ export class UiAgentExecutor {
         if (!ok) {
           const inputType = nativeControl instanceof HTMLInputElement ? (nativeControl.type || '').toLowerCase() : '';
           const isTemporal = ['date', 'time', 'datetime-local', 'month'].includes(inputType);
-          const isNumber = inputType === 'number';
+          const isNumber = nativeControl instanceof HTMLInputElement && isNumericInputControl(nativeControl);
           this.emit({
             status: 'error',
             statusText: isTemporal
@@ -2589,11 +2926,16 @@ export class UiAgentExecutor {
     if (!this.isCancelled(token)) {
       const lastStep = this.steps[this.steps.length - 1] ?? null;
       const shouldContinueAfterMount = Boolean(
-        lastStep?.continueAfterMount
-        && !isPureMultiPageTour
-        && !lastStep.requiresConfirm
-        && lastStep.action !== 'confirm_gate'
-        && !lastStepSafetyDowngraded,
+        !isPureMultiPageTour
+        && !lastStepSafetyDowngraded
+        && (
+          rescuedBenignOpenerLastStep
+          || (
+            lastStep?.continueAfterMount
+            && !lastStep.requiresConfirm
+            && lastStep.action !== 'confirm_gate'
+          )
+        ),
       );
       this.emit({
         status: 'completed',

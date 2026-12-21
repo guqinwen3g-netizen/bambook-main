@@ -165,9 +165,17 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
   const listboxLabel = listboxLabelledBy
     ? undefined
     : (rest['aria-label'] || labelText || (typeof rest.placeholder === 'string' && rest.placeholder.trim()) || uiText('建议'));
+  const restRecord = rest as Record<string, unknown>;
+  const isStrict = restRecord['data-strict'] === 'true'
+    || restRecord['data-strict'] === true
+    || restRecord['data-ai-strict'] === 'true'
+    || restRecord['data-ai-strict'] === true;
+  const freeTextAttr = isStrict
+    ? undefined
+    : (restRecord['data-ai-free-text'] !== undefined ? restRecord['data-ai-free-text'] as string : 'true');
   return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>
     {icon && <Icon icon={icon} size="sm" />}
-    <input {...rest} id={inputId} ref={setInput} disabled={disabled} readOnly={readOnly} autoComplete={rest.autoComplete ?? 'off'} role="combobox" aria-autocomplete="list" aria-expanded={visible} aria-controls={visible ? menuId : undefined} aria-activedescendant={visible && safeActive >= 0 ? `${menuId}-${safeActive}` : undefined} data-ai-guide-options={aiGuideOptions}
+    <input {...rest} id={inputId} ref={setInput} disabled={disabled} readOnly={readOnly} autoComplete={rest.autoComplete ?? 'off'} role="combobox" aria-autocomplete="list" aria-expanded={visible} aria-controls={visible ? menuId : undefined} aria-activedescendant={visible && safeActive >= 0 ? `${menuId}-${safeActive}` : undefined} data-ai-guide-options={aiGuideOptions} data-ai-free-text={freeTextAttr}
       onFocus={event => { onFocus?.(event); if (!disabled && !readOnly) { setDatalistVersion(v => v + 1); setQuery(event.currentTarget.value); setOpen(true); setActive(-1); } }}
       onBlur={event => { onBlur?.(event); if (!menu.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}
       onChange={event => { onChange?.(event); setQuery(event.currentTarget.value); setOpen(true); setActive(-1); }}

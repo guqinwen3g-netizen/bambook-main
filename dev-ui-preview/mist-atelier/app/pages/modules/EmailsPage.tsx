@@ -827,19 +827,19 @@ function MessageDetail({ message: m, state, can, locked, getLastExecFailure, exe
     <DetailBlock title={uiText("业务关联")}>
       {suggestion && <Banner tone="accent" icon={Link2} title={ui`建议关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])}`} actions={can ? <Button size="sm" disabled={locked} onClick={() => void link({ kind: suggestion.kind, id: suggestion.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])} ${suggestion.name}`)}>{uiText("确认关联")}</Button> : undefined}>{ui`${uiText(suggestion.role)} `}{suggestion.address}{uiText(" 是 ")}{suggestion.name}{uiText(" 的联系人 ")}{suggestion.contact.name}</Banner>}
       {can && docSuggestions.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} data-doc-suggestions>{docSuggestions.map(s => (
-        <Button key={`${s.kind}:${s.id}`} size="sm" variant="quiet" icon={Link2} disabled={locked} onClick={() => void link({ kind: s.kind, id: s.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`)}>{ui`关联 ${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`}</Button>
+        <Button key={`${s.kind}:${s.id}`} size="sm" variant="quiet" icon={Link2} data-ai-sensitive="true" disabled={locked} onClick={() => void link({ kind: s.kind, id: s.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`)}>{ui`关联 ${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`}</Button>
       ))}</div>}
       {m.links.length ? <div className="mist-col" style={{ gap: 6 }}>{m.links.map(row => {
         const t = emailLinkTarget(state, row), submitted = m.submissions.some(s => linkKey(s.link) === linkKey(row));
         return <div key={linkKey(row)} className="mist-row mist-mail-link">
           <Pill>{uiText(EMAIL_LINK_LABEL[row.kind])}</Pill>{t ? <TextLink onClick={() => onOpen(t.view, t.id)}><span>{t.label}</span></TextLink> : <span className="mist-muted">{uiText("对象已不可用")}</span>}<span className="mist-spacer" />
-          {can && <Button size="sm" icon={Unlink} disabled={locked || submitted} title={uiText(submitted ? '已向该对象提交过资料，关联不能移除' : undefined)} onClick={() => void exec({ type: 'email.unlink', payload: { id: m.id, link: row } }, '已移除关联')}>{uiText("移除")}</Button>}
+          {can && <Button size="sm" icon={Unlink} data-ai-sensitive="true" disabled={locked || submitted} title={uiText(submitted ? '已向该对象提交过资料，关联不能移除' : undefined)} onClick={() => void exec({ type: 'email.unlink', payload: { id: m.id, link: row } }, '已移除关联')}>{uiText("移除")}</Button>}
         </div>;
       })}</div> : <span className="mist-note">{uiText("尚未关联业务对象。")}</span>}
       {can && <div className="mist-row mist-mail-picker">
         <Select aria-label={uiText("关联类型")} value={kind} onChange={event => { setKind(event.target.value as EmailLinkKind); setTarget(''); }} options={(Object.keys(EMAIL_LINK_LABEL) as EmailLinkKind[]).map(value => ({ value, label: EMAIL_LINK_LABEL[value] }))} />
         <Select aria-label={uiText("关联对象")} value={target} onChange={event => setTarget(event.target.value)} placeholder={options[kind].length ? ui`选择${uiText(EMAIL_LINK_LABEL[kind])}` : ui`没有可关联的${uiText(EMAIL_LINK_LABEL[kind])}`} options={options[kind].filter(option => !m.links.some(row => row.kind === kind && row.id === option.value))} />
-        <Button icon={Link2} disabled={locked || !target} onClick={() => void link({ kind, id: target }, '已关联')}>{uiText("关联")}</Button>
+        <Button icon={Link2} data-ai-sensitive="true" disabled={locked || !target} onClick={() => void link({ kind, id: target }, '已关联')}>{uiText("关联")}</Button>
       </div>}
     </DetailBlock>
     <MailReviewPanel key={m.id} message={m} state={state} can={can} locked={locked} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={onOpen} />
@@ -1026,7 +1026,7 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
     <div className="mist-mail-composer-body">
     <div className="mist-mail-cform">
       <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("发件人")}</span><Select aria-label={uiText("发件人")} value={`${v.accountId}\n${v.from}`} onChange={event => { const [accountId, from] = event.target.value.split('\n'); setV(prev => ({ ...prev, accountId, from })); }} options={senders} /></div>
-      <div className="mist-mail-crow" title={uiText("多个地址用逗号、分号或空格分隔；可从已有联系人中选择")}><span className="mist-mail-clabel">{uiText("收件人")}</span><TextInput aria-label={uiText("收件人")} list="mist-mail-contacts" value={v.to} onChange={event => set('to', event.target.value)} placeholder="name@example.com" />{!showCc && <TextLink onClick={() => setShowCc(true)}>{uiText("抄送 / 密送")}</TextLink>}</div>
+      <div className="mist-mail-crow" title={uiText("多个地址用逗号、分号或空格分隔；可从已有联系人中选择")}><span className="mist-mail-clabel">{uiText("收件人")}</span><TextInput aria-label={uiText("收件人")} list="mist-mail-contacts" value={v.to} onChange={event => set('to', event.target.value)} placeholder="name@example.com" />{!showCc && <TextLink data-ai-guide="email-compose.toggle-cc" data-ai-guide-label={uiText("抄送 / 密送")} onClick={() => setShowCc(true)}>{uiText("抄送 / 密送")}</TextLink>}</div>
       {showCc && <>
         <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("抄送")}</span><TextInput aria-label={uiText("抄送")} list="mist-mail-contacts" value={v.cc} onChange={event => set('cc', event.target.value)} /></div>
         <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("密送")}</span><TextInput aria-label={uiText("密送")} value={v.bcc} onChange={event => set('bcc', event.target.value)} /></div>
@@ -1035,7 +1035,7 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
       <div className="mist-mail-cbody"><TextArea aria-label={uiText("正文")} rows={14} value={v.body} onChange={event => set('body', event.target.value)} /></div>
     </div>
     <datalist id="mist-mail-contacts">{contacts.map(c => <option key={c.email} value={c.email}>{uiText(c.label)}</option>)}</datalist>
-    {v.fileIds.length > 0 && <div className="mist-mail-cchips" aria-label={uiText("已添加的附件")}>{state.files.filter(file => v.fileIds.includes(file.id)).map(file => <span key={file.id} className="mist-mail-cchip"><Paperclip size={13} aria-hidden="true" /><span>{file.name}</span><button type="button" aria-label={ui`移除附件 ${file.name}`} onClick={() => toggleFile(file.id, false)}><X size={13} /></button></span>)}</div>}
+    {v.fileIds.length > 0 && <div className="mist-mail-cchips" aria-label={uiText("已添加的附件")}>{state.files.filter(file => v.fileIds.includes(file.id)).map((file, idx) => <span key={file.id} className="mist-mail-cchip"><Paperclip size={13} aria-hidden="true" /><span>{file.name}</span><button type="button" data-ai-guide={`email-compose.remove-file.${idx}`} data-ai-guide-label={ui`移除附件 ${file.name}`} aria-label={ui`移除附件 ${file.name}`} onClick={() => toggleFile(file.id, false)}><X size={13} /></button></span>)}</div>}
     {picking && <div className="mist-mail-cpicker mist-mail-cfiles">
       <div className="mist-row"><span className="mist-eyebrow">{uiText("从公司文件添加附件")}{v.fileIds.length ? <> {ui`· 已选 ${v.fileIds.length}`}</> : ''}</span><span className="mist-spacer" /><TextLink onClick={() => setPicking(false)}>{uiText("完成")}</TextLink></div>
       <SearchField value={fileQuery} onChange={setFileQuery} placeholder={uiText('搜索文件名')} />

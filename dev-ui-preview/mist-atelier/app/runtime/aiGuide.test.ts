@@ -11,6 +11,7 @@ import {
   DEFAULT_AGENT_STEP_DELAY_MS,
   DEFAULT_CONTINUATION_SETTLE_MS,
   MAX_CONTINUATION_ROUNDS,
+  MAX_FORM_GUIDE_TARGETS,
   MAX_GUIDE_STEPS,
   MAX_GUIDE_TARGETS,
   buildLocalPageGuideSteps,
@@ -2683,8 +2684,8 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
     expect(keys).toContain('field:基本信息');
     expect(keys).toContain('field:暂存草稿');
     expect(keys).toContain('field:创建开发案');
-    // 尾部用剩余预算补齐 nav.*（总项数不超过 MAX_GUIDE_TARGETS）
-    expect(targets.length).toBeLessThanOrEqual(MAX_GUIDE_TARGETS);
+    // 尾部用剩余预算补齐 nav.*（全页表单上限为 MAX_FORM_GUIDE_TARGETS=96）
+    expect(targets.length).toBeLessThanOrEqual(MAX_FORM_GUIDE_TARGETS);
     expect(keys.filter(k => k.startsWith('nav.')).length).toBeGreaterThanOrEqual(10);
   });
 
@@ -2800,6 +2801,201 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       expect(noteInput.value).toBe('最新续接值');
       // 恢复后 onAgentSettled 保留了最初的 origin='voice'
       expect(settled.some(e => e.kind === 'completed' && e.origin === 'voice')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('W2-B P0-3 & P0-4 & LIVE-2: raises full-page form/modal quota to 96, reserves footer buttons on 95-field forms, keeps tagged .mist-preset-chip, discovers expanded add-row & radiogroup (ChoiceCards) controls', () => {
+    function DenseComplexFormProbe({ fieldCount }: { fieldCount: number }) {
+      const [reqType, setReqType] = React.useState('');
+      return React.createElement(
+        'div',
+        { className: 'mist-root' },
+        React.createElement(
+          'div',
+          { className: 'mist-canvas' },
+          React.createElement(
+            'div',
+            { className: 'mist-card', 'data-ai-guide-form': 'true' },
+            // ChoiceCards radiogroup wrapped in data-ai-guide just like DevCreatePage (LIVE-2)
+            React.createElement(
+              Field,
+              { group: true, label: '客户要求类型', required: true },
+              React.createElement(
+                'div',
+                { 'data-ai-guide': 'dev-create.request-type', 'data-ai-guide-label': '客户要求类型' },
+                React.createElement(ChoiceCards, {
+                  ariaLabel: '客户要求类型',
+                  value: reqType,
+                  onChange: setReqType,
+                  options: [
+                    { value: 'MATCH_SAMPLE', title: '来样仿制', description: '按原样复刻' },
+                    { value: 'CUSTOM_SPEC', title: '按规格开发', description: '按克重/成分' },
+                  ],
+                }),
+              ),
+            ),
+            // Untagged preset chip (must still be skipped) vs explicitly tagged preset chip (must be kept!)
+            React.createElement('button', { type: 'button', className: 'mist-preset-chip' }, 'XS'),
+            React.createElement('button', { type: 'button', className: 'mist-preset-chip', 'data-ai-guide': 'composition.toggle-builder' }, '逐项配比'),
+            // Expanded DYNAMIC_ADD_ROW_BUTTON_RE buttons
+            React.createElement('button', { type: 'button' }, '增加来源条目'),
+            React.createElement('button', { type: 'button' }, '添加纤维'),
+            React.createElement('button', { type: 'button' }, '补齐余下'),
+            React.createElement('button', { type: 'button' }, '添加工序'),
+            React.createElement('button', { type: 'button' }, '添加特殊加工'),
+            React.createElement('button', { type: 'button' }, '添加一卷'),
+            React.createElement('button', { type: 'button' }, '分色分码'),
+            React.createElement('button', { type: 'button' }, '抄送'),
+            React.createElement('button', { type: 'button' }, '按标准参数填入'),
+            React.createElement('button', { type: 'button' }, '同步到数量'),
+            // Configurable form inputs to verify both quota overflow footer reservation and add-row discoverability
+            ...Array.from({ length: fieldCount }, (_, i) =>
+              React.createElement('input', {
+                key: i,
+                name: `dense_field_${i}`,
+                'aria-label': `密集字段${i}`,
+                defaultValue: '',
+              }),
+            ),
+            React.createElement(
+              'div',
+              { className: 'mist-form-footer' },
+              React.createElement('button', { type: 'button' }, '取消'),
+              React.createElement('button', { type: 'button' }, '上一步'),
+              React.createElement('button', { type: 'button', 'data-variant': 'primary', 'data-ai-guide': 'dense-form.submit' }, '确认提交'),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // A) 95-field overflow form: full-page quota is 96 (>64) and footer buttons are NEVER truncated
+    const denseHost = render(React.createElement(DenseComplexFormProbe, { fieldCount: 95 }));
+    const denseRoot = denseHost.querySelector<HTMLElement>('.mist-root')!;
+    for (const el of Array.from(denseRoot.querySelectorAll<HTMLElement>('div, label, button, input'))) {
+      setBox(el, 160, 34);
+    }
+    const denseTargets = scanVisibleGuideTargets(denseRoot);
+    const denseKeys = denseTargets.map(t => t.key);
+
+    expect(denseTargets.length).toBeGreaterThan(MAX_GUIDE_TARGETS);
+    expect(denseTargets.length).toBeLessThanOrEqual(MAX_FORM_GUIDE_TARGETS);
+    expect(denseKeys).toContain('dense-form.submit');
+    expect(denseKeys).toContain('field:取消');
+    expect(denseKeys).toContain('field:上一步');
+    expect(denseKeys).toContain('composition.toggle-builder');
+    expect(denseTargets.some(t => t.label === 'XS')).toBe(false);
+
+    // B) ChoiceCards [role="radiogroup"] metadata + expanded DYNAMIC_ADD_ROW_BUTTON_RE buttons
+    const normalHost = render(React.createElement(DenseComplexFormProbe, { fieldCount: 10 }));
+    const normalRoot = normalHost.querySelector<HTMLElement>('.mist-root')!;
+    for (const el of Array.from(normalRoot.querySelectorAll<HTMLElement>('div, label, button, input'))) {
+      setBox(el, 160, 34);
+    }
+    const normalTargets = scanVisibleGuideTargets(normalRoot);
+    const normalKeys = normalTargets.map(t => t.key);
+
+    const reqTarget = normalTargets.find(t => t.key === 'dev-create.request-type');
+    expect(reqTarget).toMatchObject({
+      kind: 'input',
+      required: true,
+      options: ['来样仿制', '按规格开发'],
+    });
+    for (const btnLabel of ['增加来源条目', '添加纤维', '补齐余下', '添加工序', '添加特殊加工', '添加一卷', '分色分码', '抄送', '按标准参数填入', '同步到数量']) {
+      expect(normalKeys).toContain(`field:${btnLabel}`);
+    }
+  });
+
+  it('W2-B LIVE-1 & LIVE-2: rescues misclassified confirm_gate on benign openers while preserving continueAfterMount, and halts blind Next retries when validation errors are visible', async () => {
+    vi.useFakeTimers();
+    try {
+      let api: ReturnType<typeof useAiGuide> | null = null;
+      const settled: Array<{ kind: string; assistantMessage?: string }> = [];
+      const seenValidationErrors: Array<string[] | undefined> = [];
+      let clickedOpener = false;
+
+      const onRequestContinuation = vi.fn(async (ctx: AiGuideContinuationContext): Promise<AiGuideStep[]> => {
+        seenValidationErrors.push(ctx.validationErrors);
+        // Simulate LLM blindly trying to click "下一步" again without fixing validation error
+        return [
+          { target: 'dev-create.next', title: '点击下一步', tip: '继续', action: 'click', continueAfterMount: true },
+        ];
+      });
+
+      function LiveProbe() {
+        api = useAiGuide();
+        const [opened, setOpened] = React.useState(false);
+        return React.createElement(
+          'div',
+          { className: 'mist-root' },
+          React.createElement(
+            'div',
+            { className: 'mist-canvas' },
+            !opened
+              ? React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    'data-ai-guide': 'cockpit.new-dev',
+                    onClick: () => {
+                      clickedOpener = true;
+                      setOpened(true);
+                    },
+                  },
+                  '+ 新建开发案',
+                )
+              : React.createElement(
+                  'div',
+                  { className: 'mist-wizard' },
+                  React.createElement('div', { role: 'alert', className: 'mist-banner', 'data-tone': 'bad' }, '请选择客户要求类型'),
+                  React.createElement('button', { type: 'button', 'data-ai-guide': 'dev-create.next' }, '下一步'),
+                ),
+          ),
+        );
+      }
+
+      const host = render(
+        React.createElement(
+          AiGuideProvider,
+          {
+            currentView: 'home',
+            renderOverlay: false,
+            agentStepDelayMs: 0,
+            continuationSettleMs: 0,
+            onRequestContinuation,
+            onAgentSettled: e => settled.push({ kind: e.kind, assistantMessage: e.assistantMessage }),
+          },
+          React.createElement(LiveProbe),
+        ),
+      );
+      for (const el of Array.from(host.querySelectorAll<HTMLElement>('button, div'))) {
+        setBox(el, 160, 36);
+      }
+
+      // 1. LIVE-1: LLM mistakenly emitted confirm_gate on cockpit.new-dev -> sanitized to click AND preserves continueAfterMount
+      await act(async () => {
+        api!.startGuide([
+          { target: 'cockpit.new-dev', title: '新建开发案', tip: '打开开发向导', action: 'confirm_gate', requiresConfirm: true, continueAfterMount: true },
+        ]);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120);
+      });
+      // Give newly mounted wizard elements bounding boxes if needed and advance timers for continuation
+      for (const el of Array.from(host.querySelectorAll<HTMLElement>('button, div'))) {
+        setBox(el, 160, 36);
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120);
+      });
+
+      expect(clickedOpener).toBe(true);
+      expect(onRequestContinuation).toHaveBeenCalledTimes(1);
+      // 2. LIVE-2: validationErrors passed into continuation context AND blind "下一步" retry blocked -> settled as awaiting_user_input
+      expect(seenValidationErrors[0]).toEqual(['请选择客户要求类型']);
+      expect(settled.some(e => e.kind === 'awaiting_user_input' && (e.assistantMessage ?? '').includes('请选择客户要求类型'))).toBe(true);
     } finally {
       vi.useRealTimers();
     }

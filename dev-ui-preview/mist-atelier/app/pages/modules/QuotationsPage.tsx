@@ -801,8 +801,8 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       { label: '标记条目不再转', icon: Ban, onClick: onSkip, reason: !canOrder ? '没有订单写权限' : false, hidden: stage !== 'accepted' },
       ...orders.map((order, index) => ({ label: orders.length > 1 ? `打开订单 ${order.code || order.id}` : '打开订单', icon: ShoppingBag, onClick: () => onOpen('orders/detail', order.id), primary: stage === 'converted' && index === 0 })),
       { label: '新建版本', icon: CopyPlus, onClick: onRevise, reason: reviseReason, hidden: stage === 'draft' || stage === 'pending' || stage === 'converted' },
-      { label: '生成正式报价单', icon: FileText, onClick: () => onDocument(false), reason: formalDocReason },
-      { label: '生成草稿水印版', icon: FileText, onClick: () => onDocument(true), reason: docBase },
+      { label: '生成正式报价单', icon: FileText, onClick: () => onDocument(false), reason: formalDocReason, sensitive: true },
+      { label: '生成草稿水印版', icon: FileText, onClick: () => onDocument(true), reason: docBase, sensitive: true },
       { label: '导出条目', icon: Download, onClick: onExport },
     ]} />
     <Facts items={[

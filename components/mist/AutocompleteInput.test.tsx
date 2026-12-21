@@ -320,3 +320,23 @@ it('W156 Pack3: gives listbox a safe accessible name fallback when no label or a
   const list2 = host.querySelector<HTMLElement>('[role="listbox"]')!;
   expect(list2.getAttribute('aria-label')).toBe('港口');
 });
+
+it('W2-B P1-3: marks default datalist AutocompleteInput with data-ai-free-text="true" and omits it when strict', () => {
+  const host = render(
+    <MistRoot>
+      <AutocompleteInput aria-label="面料品名" list="p13-free-list" />
+      <AutocompleteInput aria-label="严格选项A" list="p13-free-list" data-strict="true" />
+      <AutocompleteInput aria-label="严格选项B" list="p13-free-list" data-ai-strict="true" />
+      <AutocompleteInput aria-label="显式关闭自由文本" list="p13-free-list" data-ai-free-text="false" />
+      <datalist id="p13-free-list">
+        <option value="21S 全棉斜纹" />
+      </datalist>
+    </MistRoot>,
+  );
+
+  const inputs = Array.from(host.querySelectorAll<HTMLInputElement>('input[role="combobox"]'));
+  expect(inputs[0].getAttribute('data-ai-free-text')).toBe('true');
+  expect(inputs[1].getAttribute('data-ai-free-text')).toBeNull();
+  expect(inputs[2].getAttribute('data-ai-free-text')).toBeNull();
+  expect(inputs[3].getAttribute('data-ai-free-text')).toBe('false');
+});

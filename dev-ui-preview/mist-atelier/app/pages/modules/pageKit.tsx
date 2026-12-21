@@ -90,7 +90,7 @@ export function ListDetailPage({ backLabel, onBack, children, before, after }: {
 }
 
 const cleanReason = (reason?: string | false) => (typeof reason === 'string' ? reason.trim() : '');
-export type ReasonedAction = { label: string; icon?: LucideIcon; onClick: () => void; primary?: boolean; danger?: boolean; reason?: string | false; hidden?: boolean; hoverOnly?: boolean; guideKey?: string; guideLabel?: string };
+export type ReasonedAction = { label: string; icon?: LucideIcon; onClick: () => void; primary?: boolean; danger?: boolean; reason?: string | false; hidden?: boolean; hoverOnly?: boolean; guideKey?: string; guideLabel?: string; sensitive?: boolean };
 /** Every unavailable action stays visible with the concrete reason; hoverOnly keeps the reason in the tooltip instead of a second line; groupReasons collapses duplicate reasons into one shared note linked by aria-describedby. */
 export function ActionBar({ actions, busy, groupReasons }: { actions: ReasonedAction[]; busy?: boolean; groupReasons?: boolean }) {
   const baseId = React.useId();
@@ -125,7 +125,7 @@ export function ActionBar({ actions, busy, groupReasons }: { actions: ReasonedAc
         const translated = cleaned ? uiText(cleaned) : '';
         const group = groupReasons && cleaned && !action.hoverOnly ? groupByReason.get(translated) : undefined;
         return (
-          <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : action.danger ? 'danger' : undefined} disabled={busy || !!cleaned} title={translated || undefined} aria-describedby={group?.id} data-ai-guide={action.guideKey} data-ai-guide-label={action.guideKey ? uiText(action.guideLabel || action.label) : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>
+          <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : action.danger ? 'danger' : undefined} disabled={busy || !!cleaned} title={translated || undefined} aria-describedby={group?.id} data-ai-guide={action.guideKey} data-ai-guide-label={action.guideKey ? uiText(action.guideLabel || action.label) : undefined} data-ai-sensitive={action.sensitive ? 'true' : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>
         );
       })}
     </div>

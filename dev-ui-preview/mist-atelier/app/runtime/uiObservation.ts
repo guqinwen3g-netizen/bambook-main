@@ -1,5 +1,8 @@
 import { findTopmostModal, isGuideElementVisible } from '../../../../components/mist/AiGuideOverlay';
 import { scanVisibleGuideTargets } from './aiGuide';
+import { collectVisibleValidationErrors } from './uiAgentExecutor';
+
+export { collectVisibleValidationErrors };
 
 export type LiveUiObservation = {
   pageLabel: string;
@@ -8,6 +11,7 @@ export type LiveUiObservation = {
   filledFields: Array<{ label: string; value: string }>;
   missingRequiredFields: string[];
   emptyEditableFields: string[];
+  validationErrors: string[];
 };
 
 export type LiveUiOutcome = {
@@ -20,6 +24,7 @@ export type LiveUiOutcome = {
 
 const PLACEHOLDER_VALUE_RE = /^(?:请选择.*|选择.*|select\b.*|--|—)$/i;
 const MAX_OBSERVED_FIELDS = 12;
+const MAX_VALIDATION_ERRORS = 4;
 const FULL_PAGE_FORM_SELECTOR = '.mist-wizard, .mist-mail-composer, form.mist-form, [data-ai-guide-form="true"]';
 
 function readModalTitle(modal: HTMLElement | null): string {
@@ -53,7 +58,7 @@ function findActiveFullPageForm(root?: HTMLElement | Document | null): { contain
 /** 扫描当前真实 DOM 状态（页面、顶层弹窗或全页向导表单、已填字段、缺失必填项与可填项），为语音/文字人机协作提供真实屏幕回执。 */
 export function collectLiveUiObservation(pageLabel = '', root?: HTMLElement | Document | null): LiveUiObservation {
   if (typeof document === 'undefined') {
-    return { pageLabel, modalTitle: '', formTitle: '', filledFields: [], missingRequiredFields: [], emptyEditableFields: [] };
+    return { pageLabel, modalTitle: '', formTitle: '', filledFields: [], missingRequiredFields: [], emptyEditableFields: [], validationErrors: [] };
   }
   const topModal = findTopmostModal(root);
   const modalTitle = readModalTitle(topModal);
@@ -61,6 +66,12 @@ export function collectLiveUiObservation(pageLabel = '', root?: HTMLElement | Do
   const formTitle = modalTitle || fullPageForm?.title || '';
 
   const scanRoot: ParentNode | null | undefined = topModal ?? fullPageForm?.container ?? root;
+  const scopeRoot: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
+  const alertScope: ParentNode = topModal
+    ?? scopeRoot.querySelector<HTMLElement>('.mist-canvas')
+    ?? fullPageForm?.container
+    ?? scopeRoot;
+  const validationErrors = collectVisibleValidationErrors(alertScope, topModal ?? root);
   const targets = scanVisibleGuideTargets(scanRoot);
   const scopedInputs = targets.filter(
     t => (t.kind === 'input' || Boolean(t.options?.length && t.currentValue))
@@ -131,7 +142,29 @@ export function collectLiveUiObservation(pageLabel = '', root?: HTMLElement | Do
     filledFields,
     missingRequiredFields,
     emptyEditableFields,
+    validationErrors,
   };
+}
+
+/** 将真实界面观测压缩为面向续接推理的简明上下文（含校验错误、已填字段与缺失必填项）。 */
+export function formatUiObservationForContinuation(obs: LiveUiObservation): string {
+  const parts: string[] = [];
+  const activeFormTitle = obs.modalTitle || obs.formTitle;
+  if (activeFormTitle) {
+    parts.push(`当前表单：${activeFormTitle}`);
+  } else if (obs.pageLabel) {
+    parts.push(`当前页面：${obs.pageLabel}`);
+  }
+  if (obs.validationErrors.length > 0) {
+    parts.push(`可见校验提示：${obs.validationErrors.slice(0, MAX_VALIDATION_ERRORS).join('；')}`);
+  }
+  if (obs.filledFields.length > 0) {
+    parts.push(`已填字段：${obs.filledFields.slice(0, 8).map(f => `${f.label}=${f.value}`).join('、')}`);
+  }
+  if (obs.missingRequiredFields.length > 0) {
+    parts.push(`缺失必填项：${obs.missingRequiredFields.slice(0, 8).join('、')}`);
+  }
+  return parts.join('；');
 }
 
 /** 将真实界面观测与执行结果压缩为简洁自然的一段回执，供语音直接播报或写入上下文续聊。 */
@@ -176,6 +209,10 @@ export function formatUiDemoResultSummary(obs: LiveUiObservation, outcome: LiveU
     parts.push(`已打开${locationLabel}`);
   } else if (obs.pageLabel) {
     parts.push(`当前在${locationLabel}`);
+  }
+
+  if (obs.validationErrors.length > 0) {
+    parts.push(`校验提示：${obs.validationErrors.slice(0, 2).join('；')}`);
   }
 
   if (obs.filledFields.length > 0) {

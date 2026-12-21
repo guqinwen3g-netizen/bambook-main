@@ -12,7 +12,9 @@ import { ui, uiText } from '../../../../services/interfaceLanguage';
 import {
   DEFAULT_AGENT_STEP_DELAY_MS,
   UiAgentExecutor,
+  collectVisibleValidationErrors,
   hasExecutableAgentSteps,
+  isBenignFormOpenerTarget,
   type AiGuideStep,
   type UiAgentExecutionState,
   type UiAgentStatus,
@@ -23,6 +25,7 @@ export { DEFAULT_AGENT_STEP_DELAY_MS, computeFieldGuideKey, resolveGuideElement 
 export type { AiGuideAction, AiGuideStep, UiAgentStatus };
 
 export const MAX_GUIDE_TARGETS = 64;
+export const MAX_FORM_GUIDE_TARGETS = 96;
 export const MAX_GUIDE_STEPS = 10;
 export const MAX_CONTINUATION_ROUNDS = 4;
 export const DEFAULT_CONTINUATION_SETTLE_MS = 120;
@@ -72,6 +75,8 @@ export type AiGuideContinuationContext = {
   completedSteps: number;
   /** 是否在人工接管或暂停人工改动后重新交回小竹续接。 */
   resumedAfterHumanIntervention?: boolean;
+  /** 当前页面可见的表单校验错误（如有），防止续接盲目重试「下一步」。 */
+  validationErrors?: string[];
 };
 
 export type AiGuideResumableTakeover = {
@@ -173,6 +178,7 @@ function findDirectInteractiveChild(el: HTMLElement): HTMLElement | null {
     || role === 'button'
     || role === 'tab'
     || role === 'combobox'
+    || role === 'radiogroup'
     || role === 'searchbox'
     || role === 'switch'
     || role === 'checkbox'
@@ -182,6 +188,8 @@ function findDirectInteractiveChild(el: HTMLElement): HTMLElement | null {
   ) {
     return null;
   }
+  const directRadioGroup = el.querySelectorAll<HTMLElement>('[role="radiogroup"]');
+  if (directRadioGroup.length === 1) return directRadioGroup[0];
   const directForm = findDirectFormControl(el);
   if (directForm) return directForm;
   const candidates = Array.from(
@@ -201,7 +209,7 @@ function inferTargetKind(el: HTMLElement, innerControl?: HTMLElement | null): Gu
   const role = el.getAttribute('role');
   if (role === 'tab') return 'tab';
   const tag = el.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'combobox' || role === 'searchbox' || role === 'switch' || role === 'checkbox' || role === 'radio') {
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'combobox' || role === 'radiogroup' || role === 'searchbox' || role === 'switch' || role === 'checkbox' || role === 'radio') {
     return 'input';
   }
   if (tag === 'button' || role === 'button' || role === 'row' || role === 'option') return 'button';
@@ -259,7 +267,8 @@ function isSidebarNavTargetEligible(node: HTMLElement, root: HTMLElement | Docum
 }
 
 const DISALLOWED_FIELD_LABEL_RE = /^(?:问小竹|使用手册|帮助|help)$/i;
-const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button[role="radio"], [role="radio"], button.mist-chip[aria-haspopup="menu"], button[aria-haspopup="menu"][data-ai-guide-options]';
+const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"], [role="radiogroup"], [role="switch"], [role="checkbox"], button[role="radio"], [role="radio"], button.mist-chip[aria-haspopup="menu"], button[aria-haspopup="menu"][data-ai-guide-options]';
+const RESERVED_FOOTER_BUTTON_SELECTOR = '.mist-form-footer button, .mist-form-foot button, .mist-form-dock button, .mist-sticky-foot button, .mist-dialog-foot button, .mist-drawer-foot button, .mist-mail-composer-foot button';
 const PRIMARY_BUTTON_SELECTOR = 'button[type="submit"], button[data-variant="primary"], button[data-variant="ai"], button[data-variant="danger"], button[data-variant="white"], button.mist-back, .mist-vsteps > button, button.mist-step, button[aria-haspopup="menu"], .mist-mail-navitem';
 const SCOPED_ACTION_BUTTON_SELECTOR = '.mist-page-head button, .mist-toolbar button, .mist-action-bar button, .mist-card-h button, .mist-form-foot button, .mist-form-footer button, .mist-sticky-foot button, .mist-mail-composer-foot button';
 const INTERACTIVE_SEMANTIC_SELECTOR = '[role="tab"], button[aria-pressed]:not(.mist-preset-chip), .mist-chip:not(.mist-preset-chip)';
@@ -270,7 +279,8 @@ const FULL_PAGE_FORM_SELECTOR = '.mist-wizard, .mist-mail-composer, form.mist-fo
 const MAX_CLICKABLE_ROWS = 5;
 const MAX_CLICKABLE_CARDS = 8;
 const MAX_MAIL_ITEMS = 5;
-const DYNAMIC_ADD_ROW_BUTTON_RE = /(?:添加|新增|增加)(?:一行|明细|条目|行|一笔|规格|尺码|颜色|卷号|成分|项目)|^(?:添加|新增|增加)\s*(?:行|明细|条目)$|^(?:上一步|下一步|返回.*|取消|关闭|继续编辑|放弃更改离开|编辑|查看.*|详情|展开.*|收起.*|筛选.*|重置.*|刷新|上一页|下一页|新建.*|新增.*|录入.*|试算.*|核算.*|预览.*)|\b(?:add\s+(?:row|line|item)|next|prev|previous|back|edit|cancel|close|filter|reset|refresh)\b/i;
+const MAX_RESERVED_FOOTER_BUTTONS = 6;
+const DYNAMIC_ADD_ROW_BUTTON_RE = /(?:添加|新增|增加)(?:一行|明细|来源条目|条目|行|一笔|规格|尺码|颜色|卷号|成分|项目|纤维|工序|特殊加工|一卷|装箱行|测量点|面料实测)|^(?:添加|新增|增加)\s*(?:行|明细|条目)$|^(?:上一步|下一步|返回.*|取消|关闭|继续编辑|放弃更改离开|编辑|查看.*|详情|展开.*|收起.*|筛选.*|重置.*|刷新|上一页|下一页|新建.*|新增.*|录入.*|试算.*|核算.*|预览.*|补齐余下.*|逐项配比|收起配比.*|按颜色.*|填写面料规格.*|分色分码.*|抄送.*|带入要求|按标准参数填入|同步到数量)|\b(?:add\s+(?:row|line|item|fiber|stage|roll)|next|prev|previous|back|edit|cancel|close|filter|reset|refresh)\b/i;
 
 function truncateCurrentValue(raw: string): string {
   const cleaned = raw.replace(/\s+/g, ' ').trim();
@@ -461,6 +471,40 @@ function readFormControlMeta(
   }
 
   const sourceRole = sourceEl.getAttribute('role');
+  if (sourceRole === 'radiogroup') {
+    const radios = Array.from(sourceEl.querySelectorAll<HTMLElement>('[role="radio"], input[type="radio"]'));
+    const radioOpts: string[] = [];
+    const optSeen = new Set<string>();
+    let chosenLabel = '';
+    for (const radio of radios) {
+      if ((radio as HTMLButtonElement).disabled || radio.getAttribute('aria-disabled') === 'true') continue;
+      const ariaLabel = radio.getAttribute('aria-label')?.trim();
+      const boldEl = !ariaLabel ? radio.querySelector<HTMLElement>('b') : null;
+      let rawOptText = ariaLabel ?? '';
+      if (!rawOptText && boldEl) {
+        const clone = boldEl.cloneNode(true) as HTMLElement;
+        for (const hidden of clone.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+        rawOptText = (clone.textContent ?? '').trim();
+      }
+      if (!rawOptText) rawOptText = (radio.textContent ?? '').trim();
+      const optText = truncateFieldOption(rawOptText);
+      if (optText && !optSeen.has(optText)) {
+        optSeen.add(optText);
+        radioOpts.push(optText);
+      }
+      const checked = radio instanceof HTMLInputElement
+        ? radio.checked
+        : radio.getAttribute('aria-checked') === 'true';
+      if (checked && optText && !chosenLabel) {
+        chosenLabel = truncateCurrentValue(optText);
+      }
+    }
+    if (chosenLabel) meta.currentValue = chosenLabel;
+    const picked = selectPrioritizedOptions(radioOpts, intentHint);
+    if (picked.length) meta.options = picked;
+    return meta;
+  }
+
   if (sourceRole === 'switch' || sourceRole === 'checkbox' || sourceRole === 'radio') {
     const ariaChecked = sourceEl.getAttribute('aria-checked');
     const checked = ariaChecked === 'true'
@@ -610,7 +654,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       const effectiveCap = options.cap ?? limit;
       if (results.length >= effectiveCap) return false;
       if (scannedNodes.has(node)) return false;
-      // 任何已挂 data-ai-guide（含被拦截元入口/非法键/重复键）、预设快捷 chip 或显式忽略标记的元素均不走语义兜底重复采集
+      // 任何已挂 data-ai-guide（含被拦截元入口/非法键/重复键；带显式 data-ai-guide 的 .mist-preset-chip 已在 collect 阶段优先采集）不走语义兜底重复采集
       if (node.hasAttribute('data-ai-guide')) return false;
       if (node.classList.contains('mist-preset-chip') || node.closest('.mist-preset-chip')) return false;
       if (node.closest('[data-ai-guide-ignore="true"], .mist-side, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) return false;
@@ -662,10 +706,29 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       return true;
     };
 
-    // Tier 1: 全部真实表单/筛选控件优先入队，绝不被预设 chip / 列表行挤掉
+    // 预先统计并保留底栏操作按钮配额（上一步/下一步/取消/提交/保存等），确保高密度多行表单永不截断底栏主按钮
+    const reservedFooterButtons = Array.from(container.querySelectorAll<HTMLElement>(RESERVED_FOOTER_BUTTON_SELECTOR))
+      .filter(btn => {
+        if (scannedNodes.has(btn) || btn.hasAttribute('data-ai-guide')) return false;
+        if (btn.closest('[data-ai-guide-ignore="true"], .mist-side, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) return false;
+        const role = (btn.getAttribute('role') ?? '').toLowerCase();
+        if (role === 'tab' || role === 'radio' || btn.classList.contains('mist-search-clear')) return false;
+        return isGuideElementVisible(btn, visibilityRoot);
+      })
+      .slice(0, MAX_RESERVED_FOOTER_BUTTONS);
+    const footerReserve = reservedFooterButtons.length;
+    const effectiveTier1Cap = Math.max(results.length, tier1Limit - footerReserve);
+
+    // Tier 1: 全部真实表单/筛选控件优先入队，绝不被预设 chip / 列表行挤掉（为底栏按钮留出硬性配额）
     for (const node of container.querySelectorAll<HTMLElement>(FORM_CONTROL_SELECTOR)) {
-      if (results.length >= tier1Limit) break;
-      pushSemanticNode(node, { allowRowSuffix: true, cap: tier1Limit });
+      if (results.length >= effectiveTier1Cap) break;
+      pushSemanticNode(node, { allowRowSuffix: true, cap: effectiveTier1Cap });
+    }
+
+    // 立即将预留的底栏主操作/翻页/取消按钮入队，确保高密度表单底栏永不被挤出配额
+    for (const footerBtn of reservedFooterButtons) {
+      if (results.length >= Math.max(limit, tier1Limit)) break;
+      pushSemanticNode(footerBtn, { allowRowSuffix: true, cap: Math.max(limit, tier1Limit) });
     }
 
     // Tier 2: 真实业务主操作 / 向导步骤 / 页头 / 工具栏 / 操作栏 / 表单底栏 / 邮件目录按钮
@@ -743,18 +806,19 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     }
   };
 
-  // 1. 顶层阻塞式模态弹窗严格隔离（P1-1）：仅扫描弹窗内部控件，绝不附带被遮挡的底层画布或侧边栏导航
+  // 1. 顶层阻塞式模态弹窗严格隔离（P1-1）：仅扫描弹窗内部控件，放宽表单配额至 96，绝不附带被遮挡的底层画布或侧边栏导航
   if (topModal) {
-    collect(topModal.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, inModal: true });
-    collectSemanticFields(topModal, true, MAX_GUIDE_TARGETS, MAX_GUIDE_TARGETS);
+    collect(topModal.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, inModal: true, limit: MAX_FORM_GUIDE_TARGETS });
+    collectSemanticFields(topModal, true, MAX_FORM_GUIDE_TARGETS, MAX_FORM_GUIDE_TARGETS);
     return results;
   }
 
-  // 非模态页面预先估算可用侧栏 nav.* 数量，为其保留尾部配额；全页向导/表单内压低 nav 保留额度，确保表单字段永不截断
+  // 非模态页面预先估算可用侧栏 nav.* 数量，为其保留尾部配额；全页向导/表单内放宽上限至 96 并压低 nav 保留额度，确保高密度表单底栏永不截断
   const canvas = scope.querySelector<HTMLElement>('.mist-canvas');
   const formSearchRoot: ParentNode = canvas ?? scope;
   const hasActiveFullPageForm = Array.from(formSearchRoot.querySelectorAll<HTMLElement>(FULL_PAGE_FORM_SELECTOR))
     .some(node => isGuideElementVisible(node, visibilityRoot));
+  const effectiveMaxTargets = hasActiveFullPageForm ? MAX_FORM_GUIDE_TARGETS : MAX_GUIDE_TARGETS;
   const side = scope.querySelector<HTMLElement>('.mist-side');
   let navCount = 0;
   if (side) {
@@ -768,17 +832,17 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     navCount = navSeen.size;
   }
   const reservedNavSlots = hasActiveFullPageForm ? Math.min(navCount, 10) : Math.min(navCount, 28);
-  const nonNavSemanticLimit = Math.max(16, MAX_GUIDE_TARGETS - reservedNavSlots);
+  const nonNavSemanticLimit = Math.max(16, effectiveMaxTargets - reservedNavSlots);
   const tier1Limit = hasActiveFullPageForm
-    ? Math.max(nonNavSemanticLimit, MAX_GUIDE_TARGETS - Math.min(navCount, 6))
+    ? Math.max(nonNavSemanticLimit, effectiveMaxTargets - Math.min(navCount, 6))
     : nonNavSemanticLimit;
 
   // 2. 扫描主画布 .mist-canvas 业务控件，再补充其余非侧栏区域控件（兼容无外壳的单测与浮层）
   if (canvas) {
-    collect(canvas.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
+    collect(canvas.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, limit: effectiveMaxTargets });
     collectSemanticFields(canvas, false, nonNavSemanticLimit, tier1Limit);
   }
-  collect(scope.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
+  collect(scope.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, limit: effectiveMaxTargets });
   if (!canvas) {
     collectSemanticFields(scope, false, nonNavSemanticLimit, tier1Limit);
   }
@@ -788,6 +852,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     collect(side.querySelectorAll<HTMLElement>('[data-ai-guide]'), {
       allowCollapsedMobileSide: true,
       navOnly: true,
+      limit: effectiveMaxTargets,
     });
   }
 
@@ -1544,26 +1609,35 @@ export function filterCurrentPageGuideSteps<T extends { target: string }>(steps:
 function sanitizeSteps(steps: readonly AiGuideStep[]): AiGuideStep[] {
   const seen = new Set<string>();
   const clean: AiGuideStep[] = [];
-  for (const step of steps) {
+  for (let idx = 0; idx < steps.length; idx++) {
+    const step = steps[idx];
     if (clean.length >= MAX_GUIDE_STEPS) break;
     const target = typeof step?.target === 'string' ? step.target.trim() : '';
     const title = collapseText(step?.title, 24, 56);
     const tip = collapseText(step?.tip, 60, 140);
-    const action = step?.action && ALLOWED_GUIDE_ACTIONS.has(step.action) ? step.action : undefined;
+    const rawAction = step?.action && ALLOWED_GUIDE_ACTIONS.has(step.action) ? step.action : undefined;
+    const rescuedBenignOpener = Boolean(
+      (rawAction === 'confirm_gate' || step?.requiresConfirm === true)
+      && isBenignFormOpenerTarget(target),
+    );
+    const action: AiGuideAction | undefined = rescuedBenignOpener ? 'click' : rawAction;
+    const requiresConfirm = rescuedBenignOpener ? false : Boolean(step?.requiresConfirm);
     const rawView = typeof step?.view === 'string' ? step.view.trim() : '';
     const maxValLen = action === 'fill' ? MAX_GUIDE_FILL_VALUE_LENGTH : 200;
     const value = typeof step?.value === 'string' ? step.value.slice(0, maxValLen) : undefined;
-    const isExecutable = Boolean(step?.requiresConfirm || (action && action !== 'highlight'));
-    const isRepeatableClick = action === 'click' && !step?.requiresConfirm && !(value && value.trim());
+    const isExecutable = Boolean(requiresConfirm || (action && action !== 'highlight'));
+    const isRepeatableClick = action === 'click' && !requiresConfirm && !(value && value.trim());
     const dedupeKey = isExecutable
       ? `${rawView}|${action ?? ''}|${target}|${value ?? ''}`
       : target;
     if (!target || !GUIDE_TARGET_KEY_RE.test(target) || isDisallowedGuideTarget(target) || (!isRepeatableClick && seen.has(dedupeKey)) || !title || !tip) {
       continue;
     }
-    const continueAfterMount = step.continueAfterMount === true
-      && !step.requiresConfirm
-      && action !== 'confirm_gate';
+    const continueAfterMount = (
+      (step.continueAfterMount === true || (rescuedBenignOpener && idx === steps.length - 1))
+      && !requiresConfirm
+      && action !== 'confirm_gate'
+    );
     if (!isRepeatableClick) seen.add(dedupeKey);
     clean.push({
       target,
@@ -1573,7 +1647,7 @@ function sanitizeSteps(steps: readonly AiGuideStep[]): AiGuideStep[] {
       ...(step.inModal ? { inModal: true } : {}),
       ...(action ? { action } : {}),
       ...(value !== undefined ? { value } : {}),
-      ...(step.requiresConfirm ? { requiresConfirm: true } : {}),
+      ...(requiresConfirm ? { requiresConfirm: true } : {}),
       ...(continueAfterMount ? { continueAfterMount: true } : {}),
     });
   }
@@ -1892,11 +1966,13 @@ export function AiGuideProvider({
         }
         if (!(await waitIfPausedDuringContinuation(token))) return;
 
+        const preValidationErrors = collectVisibleValidationErrors();
         const nextRawSteps = await handler({
           intent: session.intent,
           round: nextRound,
           completedSteps: totalCompleted,
           ...(resumedAfterHumanIntervention ? { resumedAfterHumanIntervention: true } : {}),
+          ...(preValidationErrors.length ? { validationErrors: preValidationErrors } : {}),
         });
         if (!(await waitIfPausedDuringContinuation(token))) return;
 
@@ -1930,6 +2006,31 @@ export function AiGuideProvider({
           return;
         }
 
+        // LIVE-2: 若当前页面存在可见表单校验错误，且续接计划未先填写/选择任何字段就盲目重试点击「下一步」，立即停下把具体校验错误交回用户而非空转触发熔断
+        const currentValidationErrors = collectVisibleValidationErrors();
+        const isNextRetryStep = (step: AiGuideStep): boolean => {
+          const act = step.action ?? 'highlight';
+          if (act !== 'click') return false;
+          return /(?:^|\.)next$/i.test(step.target.trim()) || /^(?:下一步(?:\s*[：:].*)?|进入下一步|next(?:\s+step)?)$/i.test(step.title.trim());
+        };
+        const hasFieldEditBeforeNext = nextSteps.some(step => step.action === 'fill' || step.action === 'select');
+        if (currentValidationErrors.length > 0 && !hasFieldEditBeforeNext && nextSteps.some(isNextRetryStep)) {
+          const settledIntent = session.intent;
+          const settledOrigin = session.origin;
+          const validationSummary = `${uiText('当前步骤校验未通过，请先补齐或修正：')}${currentValidationErrors.slice(0, 2).join('；')}`;
+          continuationSessionRef.current = createEmptyContinuationSession(continuationTokenRef.current);
+          executorRef.current?.stop();
+          setAgentStatus('completed');
+          setActiveGuide(prev => (prev?.agentMode ? null : prev));
+          onAgentSettledRef.current?.({
+            kind: 'awaiting_user_input',
+            intent: settledIntent,
+            origin: settledOrigin,
+            assistantMessage: validationSummary,
+          });
+          return;
+        }
+
         // 跨轮动作去重熔断保护：若连续尝试重复同一动作且当前页面控件签名未发生任何变化，立即停下提示用户，不再空转 4 轮
         const currentSignature = computePageTargetsSignature(currentViewRef.current);
         const repeatedStagnantStep = nextSteps.find(step => {
@@ -1940,6 +2041,22 @@ export function AiGuideProvider({
           return prevSignature !== undefined && prevSignature === currentSignature;
         });
         if (repeatedStagnantStep) {
+          if (currentValidationErrors.length > 0) {
+            const settledIntent = session.intent;
+            const settledOrigin = session.origin;
+            const validationSummary = `${uiText('当前步骤校验未通过，请先补齐或修正：')}${currentValidationErrors.slice(0, 2).join('；')}`;
+            continuationSessionRef.current = createEmptyContinuationSession(continuationTokenRef.current);
+            executorRef.current?.stop();
+            setAgentStatus('completed');
+            setActiveGuide(prev => (prev?.agentMode ? null : prev));
+            onAgentSettledRef.current?.({
+              kind: 'awaiting_user_input',
+              intent: settledIntent,
+              origin: settledOrigin,
+              assistantMessage: validationSummary,
+            });
+            return;
+          }
           enterAgentError(
             uiText('连续尝试操作同一无变化控件，已停止自动尝试，请核对当前表单后手动操作或重试'),
             { kind: 'continuation', completedInBatch: 0 },

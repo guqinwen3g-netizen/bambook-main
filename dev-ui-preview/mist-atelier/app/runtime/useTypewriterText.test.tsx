@@ -169,10 +169,10 @@ describe('useTypewriterText', () => {
     expect(host.firstElementChild!.textContent!.length).toBe(afterFirstTick);
     expect(raf.canceledIds.length).toBe(cancelsBefore);
 
-    raf.step(16); // elapsed=16ms < 32ms，节流跳过
+    raf.step(8); // elapsed=8ms < 16ms，节流跳过
     expect(host.firstElementChild!.textContent!.length).toBe(afterFirstTick);
 
-    raf.step(16); // elapsed=32ms，推进
+    raf.step(8); // elapsed=16ms，60fps 推进
     const afterSecondTick = host.firstElementChild!.textContent!.length;
     expect(afterSecondTick).toBeGreaterThan(afterFirstTick);
 
@@ -279,8 +279,8 @@ describe('useTypewriterText', () => {
     raf.restore();
   });
 
-  it('keeps reveal speed consistent between 60Hz and 120Hz and throttles commits to >=32ms', () => {
-    const sample = '这是一段用于对比 60Hz 与 120Hz 刷新率下打字机推进速度与节流频次的足够长文本，重复一次。'.repeat(3);
+  it('keeps reveal speed consistent between 60Hz and 120Hz and throttles commits to >=16ms (60fps)', () => {
+    const sample = '这是一段用于对比 60Hz 与 120Hz 刷新率下打字机推进速度与节流频次的足够长文本，重复多次以便观察完整窗口。'.repeat(12);
 
     const measure = (frameMs: number, totalMs: number) => {
       const raf = createManualRafController();
@@ -318,9 +318,9 @@ describe('useTypewriterText', () => {
     const hz60 = measure(16, 480);
     const hz120 = measure(8, 480);
 
-    // >=32ms 节流：480ms 内提交次数最多约 16 次（绝不是 30/60 次）
-    expect(hz60.commits).toBeLessThanOrEqual(16);
-    expect(hz120.commits).toBeLessThanOrEqual(16);
+    // >=16ms (60fps) 节流：480ms 内提交次数最多约 30 次（120Hz 下绝不是 60 次）
+    expect(hz60.commits).toBeLessThanOrEqual(30);
+    expect(hz120.commits).toBeLessThanOrEqual(30);
     // 120Hz 与 60Hz 推进字数几乎一致（差异远小于 15%，绝不是翻倍）
     expect(Math.abs(hz120.resultLen - hz60.resultLen)).toBeLessThanOrEqual(Math.ceil(hz60.resultLen * 0.15));
   });
@@ -410,6 +410,32 @@ describe('useTypewriterText', () => {
     expect(hasLoneSurrogate(el().textContent!)).toBe(false);
     raf.step(16);
     expect(hasLoneSurrogate(el().textContent!)).toBe(false);
+    raf.restore();
+  });
+
+  it('W2-B: stays clean under React.StrictMode and catches up snappily at 60fps', () => {
+    const raf = createManualRafController();
+    const text = '正在为你核对订单明细与出运计划，共 3 条待确认事项。';
+    const el = () => host.firstElementChild as HTMLElement;
+
+    act(() => {
+      root!.render(
+        <React.StrictMode>
+          <Harness text={text} animate streaming={false} instant={false} />
+        </React.StrictMode>,
+      );
+    });
+
+    // 首帧 16ms 立即起播（backlog=26 -> >=420 cps，至少推进 6 个字符）
+    raf.step(16);
+    expect(el().textContent!.length).toBeGreaterThanOrEqual(4);
+    expect(el().textContent!.length).toBeLessThan(text.length);
+
+    // 10 帧（160ms）内快速流畅收敛完成
+    for (let i = 0; i < 10 && el().textContent !== text; i++) raf.step(16);
+    expect(el().textContent).toBe(text);
+    expect(el().dataset.typing).toBe('false');
+    expect(raf.pendingCount).toBe(0);
     raf.restore();
   });
 });

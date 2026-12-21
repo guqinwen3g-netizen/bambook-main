@@ -179,6 +179,7 @@ export function CompositionInput({
   format = 'display',
   allowPending = false,
   defaultExpanded = false,
+  guidePrefix = 'composition',
   disabled,
   readOnly,
 }: {
@@ -188,6 +189,7 @@ export function CompositionInput({
   format?: CompositionFormat;
   allowPending?: boolean;
   defaultExpanded?: boolean;
+  guidePrefix?: string;
   disabled?: boolean;
   readOnly?: boolean;
 }) {
@@ -315,6 +317,8 @@ export function CompositionInput({
             type="button"
             className="mist-preset-chip"
             aria-pressed={builderOpen}
+            data-ai-guide={`${guidePrefix}.toggle-builder`}
+            data-ai-guide-label={uiText(builderOpen ? '收起配比器' : '逐项配比')}
             onClick={() => {
               const nextOpen = !builderOpen;
               setBuilderOpen(nextOpen);
@@ -377,9 +381,9 @@ export function CompositionInput({
             </span>
           ))}
           <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <Button size="sm" icon={Plus} onClick={addFiberRow}>{uiText('添加纤维')}</Button>
+            <Button size="sm" icon={Plus} data-ai-guide={`${guidePrefix}.add-fiber`} data-ai-guide-label={uiText('添加纤维')} onClick={addFiberRow}>{uiText('添加纤维')}</Button>
             {remaining > 0 && remaining < 100 && (
-              <Button size="sm" variant="quiet" onClick={fillRemaining}>
+              <Button size="sm" variant="quiet" data-ai-guide={`${guidePrefix}.fill-remaining`} data-ai-guide-label={uiText('补齐余下比例')} onClick={fillRemaining}>
                 {ui`补齐余下 ${remaining}%`}
               </Button>
             )}

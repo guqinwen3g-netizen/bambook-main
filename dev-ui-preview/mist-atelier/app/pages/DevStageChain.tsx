@@ -33,7 +33,7 @@ export function DevStageChainEditor({ state, value, options, onChange, disabled 
       <Button size="sm" variant="quiet" icon={ArrowDown} aria-label={ui`第 ${index + 1} 道下移`} disabled={disabled || index === value.length - 1} onClick={() => move(index, 1)} />
       <Button size="sm" variant="quiet" icon={Trash2} aria-label={ui`删除第 ${index + 1} 道`} disabled={disabled || value.length <= 2} onClick={() => onChange(value.filter((_, i) => i !== index))} />
     </div>)}
-    <div className="mist-row"><Button size="sm" icon={Plus} disabled={disabled || value.length >= 6} onClick={() => onChange([...value, { factoryId: '', process: '后整理' }])}>{uiText('添加工序')}</Button></div>
+    <div className="mist-row"><Button size="sm" icon={Plus} data-ai-guide="dev-stage-chain.add-stage" data-ai-guide-label={uiText('添加工序')} disabled={disabled || value.length >= 6} onClick={() => onChange([...value, { factoryId: '', process: '后整理' }])}>{uiText('添加工序')}</Button></div>
     {problem && <p className="mist-field-hint" role="alert">{uiText(problem)}</p>}
   </div>;
 }

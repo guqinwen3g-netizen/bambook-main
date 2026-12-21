@@ -693,6 +693,7 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
           ref: inputRef,
           name: 'fabricSpec',
           list: 'exec-fabric-list',
+          'data-ai-free-text': 'false',
           value: spec,
           onChange: (e: React.ChangeEvent<HTMLInputElement>) => setSpec(e.target.value),
         }),
@@ -1316,6 +1317,7 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
             ref: inputRef,
             name: 'wrappedFabric',
             list: 'w58-wrapped-list',
+            'data-ai-free-text': 'false',
             value: val,
             onChange: (e: React.ChangeEvent<HTMLInputElement>) => setVal(e.target.value),
           }),
@@ -2339,6 +2341,7 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
           React.createElement(AutocompleteInput, {
             'data-ai-guide': 'w173.ac-input',
             list: listId,
+            'data-ai-free-text': 'false',
             value: val,
             onChange: e => {
               acEvents.push({ type: 'change', value: e.target.value });
@@ -2797,6 +2800,7 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
             name: 'prefilledCustomer',
             'aria-label': '签约客户',
             list: 'trackb-prefilled-list',
+            'data-ai-free-text': 'false',
             value: customer,
             onChange: (e: React.ChangeEvent<HTMLInputElement>) => setCustomer(e.target.value),
           }),
@@ -2926,5 +2930,409 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     } finally {
       root.remove();
     }
+  });
+
+  it('W2-B LIVE-1 & P1-1 & P0-2: exempts benign openers, data-ai-sensitive="false", wizard step buttons and form checkboxes while enforcing expanded direct-write sensitivity', async () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    document.body.append(root);
+    try {
+      // 1. LIVE-1: benign form openers & opener texts are NOT sensitive
+      for (const [guide, label] of [
+        ['cockpit.new-dev', '+ 新建开发案'],
+        ['cockpit.new-task', '新建待办'],
+        ['order-source.manual', '手工新建订单'],
+        ['orders.create', '新建订单'],
+        ['development.create', '新建开发案'],
+        ['quotations.create', '新建报价单'],
+        ['products.create', '新建产品档案'],
+        ['custom.opener', '从报价单新建'],
+        ['custom.tpl', '下载导入模板'],
+      ] as const) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.aiGuide = guide;
+        btn.textContent = label;
+        root.append(btn);
+        expect(isSensitiveElement(btn)).toBe(false);
+        expect(isSensitiveActionTarget({ target: guide, title: label, tip: '', action: 'click' }, btn)).toBe(false);
+      }
+
+      // 2. LIVE-1: misclassified confirm_gate on cockpit.new-dev & order-source.manual is rescued & preserves shouldContinueAfterMount
+      let manualClicked = false;
+      const manualBtn = root.querySelector<HTMLButtonElement>('[data-ai-guide="order-source.manual"]')!;
+      setBox(manualBtn, 160, 36);
+      manualBtn.addEventListener('click', () => { manualClicked = true; });
+      const openerExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 120, getRoot: () => root });
+      await act(async () => {
+        openerExec.start([
+          { target: 'order-source.manual', title: '手工新建订单', tip: '打开空白建单页', action: 'confirm_gate', requiresConfirm: true, continueAfterMount: true },
+        ]);
+        await new Promise(r => setTimeout(r, 40));
+      });
+      expect(manualClicked).toBe(true);
+      expect(openerExec.getState().status).toBe('completed');
+      expect(openerExec.getState().shouldContinueAfterMount).toBe(true);
+      openerExec.stop();
+
+      // 3. P1-1: explicit data-ai-sensitive="false" wins FIRST (even with sensitive text like 解析并导入)
+      const parseBtn = document.createElement('button');
+      parseBtn.type = 'button';
+      parseBtn.dataset.aiSensitive = 'false';
+      parseBtn.textContent = '解析并导入';
+      root.append(parseBtn);
+      expect(isSensitiveElement(parseBtn)).toBe(false);
+      expect(isSensitiveActionTarget({ target: 'field:解析并导入', title: '解析并导入', tip: '', action: 'click' }, parseBtn)).toBe(false);
+
+      // 4. P1-1: wizard step buttons (.mist-vsteps > button, button.mist-step) named "确认提交" are exempt unless data-ai-sensitive="true"
+      const vsteps = document.createElement('div');
+      vsteps.className = 'mist-vsteps';
+      const stepBtn = document.createElement('button');
+      stepBtn.type = 'button';
+      stepBtn.textContent = '确认提交';
+      vsteps.append(stepBtn);
+      const mistStepBtn = document.createElement('button');
+      mistStepBtn.type = 'button';
+      mistStepBtn.className = 'mist-step';
+      mistStepBtn.textContent = '确认提交';
+      const lockedStepBtn = document.createElement('button');
+      lockedStepBtn.type = 'button';
+      lockedStepBtn.className = 'mist-step';
+      lockedStepBtn.dataset.aiSensitive = 'true';
+      lockedStepBtn.textContent = '确认提交';
+      root.append(vsteps, mistStepBtn, lockedStepBtn);
+      expect(isSensitiveElement(stepBtn)).toBe(false);
+      expect(isSensitiveElement(mistStepBtn)).toBe(false);
+      expect(isSensitiveElement(lockedStepBtn)).toBe(true);
+
+      // 5. P1-1: form-local checkbox/radio with "确认" label (e.g. 拟发范围确认) is exempt; switch & explicit data-ai-sensitive="true" stay sensitive
+      const form = document.createElement('form');
+      form.className = 'mist-form';
+      const chkLabel = document.createElement('label');
+      chkLabel.className = 'mist-check';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.setAttribute('aria-label', '拟发范围确认');
+      chkLabel.append(chk, document.createTextNode('拟发范围确认'));
+      const lockedChk = document.createElement('input');
+      lockedChk.type = 'checkbox';
+      lockedChk.dataset.aiSensitive = 'true';
+      lockedChk.setAttribute('aria-label', '确认直接放行');
+      const sw = document.createElement('button');
+      sw.type = 'button';
+      sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-label', '确认自动发送');
+      form.append(chkLabel, lockedChk, sw);
+      root.append(form);
+      expect(isSensitiveElement(chk)).toBe(false);
+      expect(isSensitiveElement(chkLabel)).toBe(false);
+      expect(isSensitiveElement(lockedChk)).toBe(true);
+      expect(isSensitiveElement(sw)).toBe(true);
+
+      // 6. P0-2: expanded direct-write Chinese verbs MUST be caught by SENSITIVE_ZH_RE
+      for (const writeText of [
+        '移除',
+        '写入报价',
+        '认领任务',
+        '接手本票',
+        '发起超量出运申请',
+        '完成单证准备',
+        '完成发货准备',
+        '一键建报关草稿',
+        '生成正式报价单',
+        '生成草稿水印版',
+        '生成采购单',
+        '生成加工合同',
+        '生成 CI',
+        '生成 PL',
+      ]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = writeText;
+        root.append(b);
+        expect(isSensitiveElement(b), `expected sensitive: ${writeText}`).toBe(true);
+      }
+    } finally {
+      root.remove();
+    }
+  });
+
+  it('W2-B LIVE-2: pauses immediately with validationErrors when clicking Next does not advance wizard, and selects ChoiceCards [role="radiogroup"] options cleanly', async () => {
+    function DevWizardHarness() {
+      const [step, setStep] = React.useState(0);
+      const [reqType, setReqType] = React.useState('');
+      const [err, setErr] = React.useState('');
+
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'div',
+          { className: 'mist-canvas' },
+          React.createElement(
+            'div',
+            { className: 'mist-wizard' },
+            React.createElement(
+              'div',
+              { className: 'mist-vsteps' },
+              React.createElement('button', { type: 'button', 'aria-current': step === 0 ? 'step' : undefined }, '基本信息'),
+              React.createElement('button', { type: 'button', 'aria-current': step === 1 ? 'step' : undefined }, '规格参数'),
+            ),
+            err ? React.createElement('div', { role: 'alert', className: 'mist-banner', 'data-tone': 'bad' }, err) : null,
+            step === 0
+              ? React.createElement(
+                  'div',
+                  { role: 'radiogroup', 'data-ai-guide': 'dev-create.request-type', 'aria-label': '客户要求类型' },
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      role: 'radio',
+                      'aria-checked': reqType === 'MATCH_SAMPLE' ? 'true' : 'false',
+                      onClick: () => { setReqType('MATCH_SAMPLE'); setErr(''); },
+                    },
+                    '来样仿制',
+                  ),
+                  React.createElement(
+                    'button',
+                    {
+                      type: 'button',
+                      role: 'radio',
+                      'aria-checked': reqType === 'CUSTOM_SPEC' ? 'true' : 'false',
+                      onClick: () => { setReqType('CUSTOM_SPEC'); setErr(''); },
+                    },
+                    '按规格开发',
+                  ),
+                )
+              : React.createElement('div', { 'data-testid': 'step-2-ready' }, '已进入第2步'),
+            React.createElement(
+              'div',
+              { className: 'mist-form-footer' },
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  'data-ai-guide': 'dev-create.next',
+                  onClick: () => {
+                    if (!reqType) {
+                      setErr('请选择客户要求类型');
+                      return;
+                    }
+                    setErr('');
+                    setStep(1);
+                  },
+                },
+                '下一步',
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    const host = render(React.createElement(DevWizardHarness));
+    const mistRoot = host.querySelector<HTMLElement>('.mist-root')!;
+    for (const el of Array.from(mistRoot.querySelectorAll<HTMLElement>('div, button'))) {
+      setBox(el, 160, 36);
+    }
+
+    const executor = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 200, getRoot: () => mistRoot });
+
+    // 1. Clicking Next before selecting required radiogroup triggers validation alert & does not advance -> pauses cleanly with validationErrors & no continuation
+    await act(async () => {
+      executor.start([
+        { target: 'dev-create.next', title: '下一步', tip: '进入规格参数', action: 'click', continueAfterMount: true },
+      ]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(executor.getState().validationErrors).toEqual(['请选择客户要求类型']);
+    expect(executor.getState().statusText).toContain('请选择客户要求类型');
+    expect(executor.getState().shouldContinueAfterMount).toBeFalsy();
+
+    // 2. Selecting ChoiceCards radiogroup option then clicking Next advances cleanly to step 2
+    await act(async () => {
+      executor.start([
+        { target: 'dev-create.request-type', title: '选择客户要求类型', tip: '选择来样仿制', action: 'select', value: '来样仿制' },
+        { target: 'dev-create.next', title: '下一步', tip: '进入规格参数', action: 'click', continueAfterMount: true },
+      ]);
+      await new Promise(r => setTimeout(r, 120));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(executor.getState().shouldContinueAfterMount).toBe(true);
+    expect(host.querySelector('[data-testid="step-2-ready"]')?.textContent).toBe('已进入第2步');
+    executor.stop();
+  });
+
+  it('W2-B P0-5 & P1-3 & P1-4: OptionInput __custom__ uses strict preset matching without substring hijack, default AutocompleteInput preserves free text on fill/select, and inputMode=decimal/numeric normalizes numbers', async () => {
+    function ComplexWidgetHarness() {
+      const [port, setPort] = React.useState('');
+      const [fabric, setFabric] = React.useState('');
+      const [spec, setSpec] = React.useState('');
+      const [price, setPrice] = React.useState('');
+      const [qty, setQty] = React.useState('');
+
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'div',
+          { className: 'mist-canvas' },
+          // P0-5: OptionInput with overlapping presets ("上海港" vs "上海港外高桥")
+          React.createElement(
+            'label',
+            { className: 'mist-field' },
+            React.createElement('span', { className: 'mist-field-label' }, '装运港'),
+            React.createElement(OptionInput, {
+              ariaLabel: '装运港',
+              value: port,
+              onChange: setPort,
+              options: [
+                { value: '上海港', label: '上海港' },
+                { value: '宁波港', label: '宁波港' },
+              ],
+            }),
+          ),
+          // P0-5: OptionInput with ambiguous presets ("全棉 200g" / "全棉 260g")
+          React.createElement(
+            'label',
+            { className: 'mist-field' },
+            React.createElement('span', { className: 'mist-field-label' }, '面料档位'),
+            React.createElement(OptionInput, {
+              ariaLabel: '面料档位',
+              value: fabric,
+              onChange: setFabric,
+              options: [
+                { value: '全棉 200g', label: '全棉 200g' },
+                { value: '全棉 260g', label: '全棉 260g' },
+              ],
+            }),
+          ),
+          // P1-3: Default free-text AutocompleteInput (auto data-ai-free-text="true")
+          React.createElement(AutocompleteInput, {
+            name: 'freeSpec',
+            'aria-label': '面料品名',
+            list: 'w2b-free-spec-list',
+            value: spec,
+            onChange: e => setSpec(e.target.value),
+          }),
+          React.createElement(
+            'datalist',
+            { id: 'w2b-free-spec-list' },
+            React.createElement('option', { value: '21S 全棉斜纹' }),
+            React.createElement('option', { value: '32S 人棉平纹' }),
+          ),
+          // P1-4: text inputs with inputMode="decimal" / "numeric" (like OrderNumberInput / QcWorkbenchPage)
+          React.createElement('input', {
+            type: 'text',
+            inputMode: 'decimal',
+            name: 'orderPrice',
+            'aria-label': '单价',
+            value: price,
+            onChange: e => setPrice(e.target.value),
+          }),
+          React.createElement('input', {
+            type: 'text',
+            inputMode: 'numeric',
+            name: 'rollQty',
+            'aria-label': '卷数',
+            value: qty,
+            onChange: e => setQty(e.target.value),
+          }),
+          React.createElement('output', { 'data-testid': 'port-out' }, port),
+          React.createElement('output', { 'data-testid': 'fabric-out' }, fabric),
+          React.createElement('output', { 'data-testid': 'spec-out' }, spec),
+          React.createElement('output', { 'data-testid': 'price-out' }, price),
+          React.createElement('output', { 'data-testid': 'qty-out' }, qty),
+        ),
+      );
+    }
+
+    const host = render(React.createElement(ComplexWidgetHarness));
+    const mistRoot = host.querySelector<HTMLElement>('.mist-root')!;
+    for (const el of Array.from(mistRoot.querySelectorAll<HTMLElement>('input, select, .mist-select-field'))) {
+      setBox(el, 200, 36);
+    }
+
+    const executor = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 300, getRoot: () => mistRoot });
+
+    // 1. P0-5: "上海港洋山" must NOT be reverse-substring hijacked into preset "上海港" -> auto-switches to __custom__ and fills custom input!
+    // And ambiguous "全棉" (matches both 全棉 200g and 全棉 260g) also auto-switches to __custom__ and fills "全棉"!
+    await act(async () => {
+      executor.start([
+        { target: 'field:装运港', title: '填写装运港', tip: '自定义港口', action: 'select', value: '上海港洋山' },
+        { target: 'field:面料档位', title: '填写面料档位', tip: '自定义面料', action: 'select', value: '全棉' },
+      ]);
+      await new Promise(r => setTimeout(r, 120));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(host.querySelector('[data-testid="port-out"]')?.textContent).toBe('上海港洋山');
+    expect(host.querySelector('[data-testid="fabric-out"]')?.textContent).toBe('全棉');
+
+    // Exact preset match still selects preset cleanly
+    await act(async () => {
+      executor.start([
+        { target: 'field:装运港', title: '选择宁波港', tip: '精确命中预设', action: 'select', value: '宁波港' },
+      ]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(host.querySelector('[data-testid="port-out"]')?.textContent).toBe('宁波港');
+
+    // 2. P1-3: Default AutocompleteInput with data-ai-free-text="true"
+    // 2a. fill partial substring "全棉斜纹" must NOT be overwritten to "21S 全棉斜纹"
+    await act(async () => {
+      executor.start([
+        { target: 'field:freeSpec', title: '填写面料品名', tip: '保留用户输入', action: 'fill', value: '全棉斜纹' },
+      ]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(host.querySelector('[data-testid="spec-out"]')?.textContent).toBe('全棉斜纹');
+
+    // 2b. action="select" with non-datalist free text falls back to free-text fill without stalling!
+    await act(async () => {
+      executor.start([
+        { target: 'field:freeSpec', title: '填写新品面料', tip: '自由输入回退', action: 'select', value: '40S 桑蚕丝双绉' },
+      ]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(host.querySelector('[data-testid="spec-out"]')?.textContent).toBe('40S 桑蚕丝双绉');
+
+    // 2c. Exact match still selects and closes listbox cleanly
+    await act(async () => {
+      executor.start([
+        { target: 'field:freeSpec', title: '精确选择面料', tip: '精确点选', action: 'select', value: '32S 人棉平纹' },
+      ]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(host.querySelector('[data-testid="spec-out"]')?.textContent).toBe('32S 人棉平纹');
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+
+    // 3. P1-4: inputMode="decimal" & "numeric" sanitize currency/units and reject invalid numeric text
+    await act(async () => {
+      executor.start([
+        { target: 'field:orderPrice', title: '填写单价', tip: '清洗币种与逗号', action: 'fill', value: 'US$1,250.50 元' },
+        { target: 'field:rollQty', title: '填写卷数', tip: '清洗单位', action: 'fill', value: '200 卷' },
+      ]);
+      await new Promise(r => setTimeout(r, 100));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(host.querySelector('[data-testid="price-out"]')?.textContent).toBe('1250.50');
+    expect(host.querySelector('[data-testid="qty-out"]')?.textContent).toBe('200');
+
+    // Invalid numeric string on inputMode="decimal" stops with error status instead of corrupting field
+    await act(async () => {
+      executor.start([
+        { target: 'field:orderPrice', title: '填写非法单价', tip: '应报错提示', action: 'fill', value: '待定价格' },
+      ]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('error');
+    expect(executor.getState().statusText).toContain('数字格式无效');
+    expect(host.querySelector('[data-testid="price-out"]')?.textContent).toBe('1250.50');
+    executor.stop();
   });
 });

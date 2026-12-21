@@ -735,7 +735,7 @@ export function FabricCostCalculatorPanel({
   ];
 
   return (
-    <div className="mist-col" data-fabric-cost-calculator>
+    <div className="mist-col" data-fabric-cost-calculator data-ai-guide-form="true" data-ai-guide-label={uiText('面料工艺核价')}>
       {error && <FailureNotice title={uiText('核价操作失败')} detail={error} />}
       <section className="mist-grid">
         <Card className="mist-col-8">
@@ -1049,7 +1049,7 @@ export function FabricCostCalculatorPanel({
               <div className="mist-row" style={{ gap: 8 }}>
                 <span>{uiText('其它特殊加工')}</span>
                 <span className="mist-spacer" />
-                <Button size="sm" icon={Plus} disabled={disabled} onClick={addCustomAddon}>
+                <Button size="sm" icon={Plus} data-ai-guide="pricing.fabric.add-special-addon" data-ai-guide-label={uiText('添加特殊加工')} disabled={disabled} onClick={addCustomAddon}>
                   {uiText('添加特殊加工')}
                 </Button>
               </div>
@@ -1113,6 +1113,7 @@ export function FabricCostCalculatorPanel({
                 disabled={disabled || busy || !canWrite || !preview.result}
                 data-ai-guide="pricing.fabric.calc-apply"
                 data-ai-guide-label={uiText('带入退税外币定价试算')}
+                data-ai-sensitive="true"
                 onClick={() => void applyToPricing()}
               >
                 {uiText('带入退税外币定价试算')}

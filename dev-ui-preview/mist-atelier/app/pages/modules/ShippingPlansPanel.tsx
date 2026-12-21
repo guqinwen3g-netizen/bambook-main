@@ -1531,14 +1531,16 @@ function ShippingPlanEditorDialog({
           </Field>
           <Field label={uiText(domesticPlan ? '目的地' : '拟发目的港')}>
             {domesticPlan ? (
-              <TextInput aria-label={uiText('目的地')} value={portOfDischarge} onChange={e => setPortOfDischarge(e.target.value)} />
+              <TextInput aria-label={uiText('目的地')} data-ai-guide="shipping-plans.port" data-ai-guide-label={uiText('目的地')} value={portOfDischarge} onChange={e => setPortOfDischarge(e.target.value)} />
             ) : (
-              <OptionInput
-                ariaLabel="拟发目的港"
-                options={mode === 'air' ? DISCHARGE_AIRPORTS : DISCHARGE_PORTS}
-                value={portOfDischarge}
-                onChange={setPortOfDischarge}
-              />
+              <div data-ai-guide="shipping-plans.port" data-ai-guide-label={uiText('拟发目的港')}>
+                <OptionInput
+                  ariaLabel="拟发目的港"
+                  options={mode === 'air' ? DISCHARGE_AIRPORTS : DISCHARGE_PORTS}
+                  value={portOfDischarge}
+                  onChange={setPortOfDischarge}
+                />
+              </div>
             )}
           </Field>
           {!domesticPlan && (

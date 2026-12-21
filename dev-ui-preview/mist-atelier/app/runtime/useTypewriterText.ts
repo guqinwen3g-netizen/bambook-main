@@ -1,6 +1,6 @@
 import React from 'react';
 
-const MIN_TICK_MS = 32;
+const MIN_TICK_MS = 16;
 const MAX_DT_MS = 100;
 const MAX_CLUSTER_ADVANCE = 32;
 
@@ -28,10 +28,8 @@ function getTimestamp(rafTs?: number): number {
 }
 
 function computeCharsPerSecond(backlog: number): number {
-  if (backlog <= 18) return 120;
-  if (backlog <= 64) return 180;
-  if (backlog <= 180) return Math.max(180, backlog * 3);
-  return Math.max(540, backlog * 2.5);
+  if (backlog <= 24) return 260;
+  return Math.max(420, backlog * 6);
 }
 
 function isHighSurrogate(code: number): boolean {

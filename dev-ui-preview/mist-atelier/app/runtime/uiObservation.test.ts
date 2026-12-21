@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
-import { collectLiveUiObservation, formatUiDemoResultSummary } from './uiObservation';
+import { collectLiveUiObservation, formatUiDemoResultSummary, formatUiObservationForContinuation } from './uiObservation';
 
 function setBox(el: HTMLElement, width = 180, height = 34) {
   el.getBoundingClientRect = () => ({
@@ -250,5 +250,95 @@ describe('uiObservation', () => {
     const formObs = collectLiveUiObservation('公司管理', root);
     expect(formObs.formTitle).toBe('公司抬头资料');
     expect(formObs.filledFields).toEqual([{ label: '中文抬头', value: '示范纺织有限公司' }]);
+  });
+
+  it('W2-B LIVE-2: collects visible validation alerts/field errors/bad banners (deduped, capped at 4, excluding hidden/toasts) and formats continuation + result summary', () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    const canvas = document.createElement('main');
+    canvas.className = 'mist-canvas';
+
+    const wizard = document.createElement('div');
+    wizard.className = 'mist-wizard';
+    setBox(wizard, 720, 480);
+
+    // 1) Visible role="alert" with a dismiss button noise that must be stripped
+    const alert1 = document.createElement('div');
+    alert1.setAttribute('role', 'alert');
+    alert1.className = 'mist-banner';
+    alert1.dataset.tone = 'bad';
+    const alertText = document.createElement('span');
+    alertText.textContent = '请选择客户要求类型';
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.textContent = '重试';
+    alert1.append(alertText, retryBtn);
+    setBox(alert1, 420, 40);
+
+    // 2) Duplicate alert text must be deduplicated
+    const alertDup = document.createElement('div');
+    alertDup.setAttribute('role', 'alert');
+    alertDup.textContent = '请选择客户要求类型';
+    setBox(alertDup, 420, 40);
+
+    // 3) Field-level validation error
+    const fieldErr = document.createElement('div');
+    fieldErr.className = 'mist-field-error';
+    fieldErr.textContent = '客户不能为空';
+    setBox(fieldErr, 240, 22);
+
+    // 4) Bad tone banner without role="alert"
+    const badBanner = document.createElement('div');
+    badBanner.className = 'mist-banner';
+    badBanner.dataset.tone = 'bad';
+    badBanner.textContent = '克重必须为正数';
+    setBox(badBanner, 300, 32);
+
+    // 5) 4th and 5th distinct errors -> capped at 4
+    const err4 = document.createElement('div');
+    err4.className = 'mist-field-error';
+    err4.textContent = '交期格式无效';
+    setBox(err4, 240, 22);
+
+    const err5 = document.createElement('div');
+    err5.className = 'mist-field-error';
+    err5.textContent = '第5条溢出错误';
+    setBox(err5, 240, 22);
+
+    // 6) Hidden alert & toast alert must be ignored
+    const hiddenAlert = document.createElement('div');
+    hiddenAlert.setAttribute('role', 'alert');
+    hiddenAlert.hidden = true;
+    hiddenAlert.textContent = '隐藏的错误';
+    const displayNoneAlert = document.createElement('div');
+    displayNoneAlert.className = 'mist-field-error';
+    displayNoneAlert.style.display = 'none';
+    displayNoneAlert.textContent = '不可见字段错误';
+    const toastWrap = document.createElement('div');
+    toastWrap.className = 'mist-toast';
+    const toastAlert = document.createElement('div');
+    toastAlert.setAttribute('role', 'alert');
+    toastAlert.textContent = '无关吐司消息';
+    setBox(toastAlert, 240, 32);
+    toastWrap.append(toastAlert);
+
+    wizard.append(alert1, alertDup, fieldErr, badBanner, err4, err5, hiddenAlert, displayNoneAlert);
+    canvas.append(wizard, toastWrap);
+    root.append(canvas);
+    document.body.append(root);
+
+    const obs = collectLiveUiObservation('新建开发案', root);
+    expect(obs.validationErrors).toEqual([
+      '请选择客户要求类型',
+      '客户不能为空',
+      '克重必须为正数',
+      '交期格式无效',
+    ]);
+
+    const contLine = formatUiObservationForContinuation(obs);
+    expect(contLine).toContain('可见校验提示：请选择客户要求类型；客户不能为空；克重必须为正数；交期格式无效');
+
+    const summary = formatUiDemoResultSummary(obs, { kind: 'completed' });
+    expect(summary).toContain('校验提示：请选择客户要求类型；客户不能为空');
   });
 });

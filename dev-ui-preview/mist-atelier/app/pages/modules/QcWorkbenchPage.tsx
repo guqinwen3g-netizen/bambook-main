@@ -571,7 +571,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
     </DetailBlock>
     {canQc && !sourceBlocker && <DetailBlock title={uiText("QC 操作")}>
       <ActionBar busy={locked} actions={[
-        { label: '认领任务', icon: UserRoundCheck, onClick: onClaim, reason: claimReason, hidden: mine, primary: task.state === 'pending', guideKey: 'qc.claim', guideLabel: '认领任务' },
+        { label: '认领任务', icon: UserRoundCheck, onClick: onClaim, reason: claimReason, hidden: mine, primary: task.state === 'pending', guideKey: 'qc.claim', guideLabel: '认领任务', sensitive: true },
         { label: '提交 / 追加复验报告', icon: ClipboardCheck, onClick: onReport, reason: reportReason, primary: mine && task.state !== 'reported', guideKey: 'qc.submit-report', guideLabel: '提交 / 追加复验报告' },
         { label: '转交', icon: Repeat2, onClick: onTransfer, reason: handoverReason('转交'), hidden: !canQc || task.state === 'reported' },
         { label: '改期', icon: CalendarClock, onClick: onReschedule, reason: handoverReason('改期'), hidden: !canQc || task.state === 'reported' },
@@ -904,7 +904,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     {failure && <FailureNotice title={"报告未保存"} detail={failure} />}
     {missingSizes && <div className="mist-section"><Banner variant="notice" tone="warn" title={uiText("生产尺码未登记")} actions={productionId ? <Button onClick={() => unsaved.guard(() => go('production-board', productionId))}>{uiText("查看生产单")}</Button> : undefined}>{uiText("由业务员在生产进度登记尺码与数量后再提交报告。")}</Banner></div>}
     {sampleConcerns.length > 0 && <div className="mist-section"><ProductionSampleNotes checks={sampleConcerns} /></div>}
-    <div className="mist-detail" data-layout="main-rail">
+    <div className="mist-detail" data-layout="main-rail" data-ai-guide-form="true" data-ai-guide-label={uiText("提交专业QC报告")}>
       <div>
         <Card>
           <CardHeader title={uiText("结论与报告")} />
