@@ -180,7 +180,7 @@ export function usePersonalAgentVoice(
           r.gain = context.createGain(); r.gain.gain.value = 0;
           r.capture.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
             if (!current() || socket.readyState !== WebSocket.OPEN || !stream.getAudioTracks().some(track => track.enabled)) return;
-            if (socket.bufferedAmount > 64_000) { fail('语音网络拥堵，请重新连接'); return; }
+            if (socket.bufferedAmount > 256_000) { fail('语音网络拥堵，请重新连接'); return; }
             socket.send(data);
           };
           r.source.connect(r.capture); r.capture.connect(r.gain); r.gain.connect(context.destination);
@@ -235,24 +235,26 @@ export function usePersonalAgentVoice(
       fail(formatVoiceErrorMessage(e), (e as {code?:string})?.code);
     }
   }, [workspaceId, callScope, storedConversationId, dispose, clearPendingUiDemo, dispatchUiDemo, isDirty]);
-  const toggleMute = () => {
-    const next = !muted, r = resources.current;
-    r.stream?.getAudioTracks().forEach(track => { track.enabled = !next; });
-    if (r.socket?.readyState === WebSocket.OPEN) r.socket.send(JSON.stringify({ type: 'mute', muted: next }));
-    setMuted(next);
-  };
-  const interrupt = () => {
+  const toggleMute = React.useCallback(() => {
+    setMuted(prev => {
+      const next = !prev, r = resources.current;
+      r.stream?.getAudioTracks().forEach(track => { track.enabled = !next; });
+      if (r.socket?.readyState === WebSocket.OPEN) r.socket.send(JSON.stringify({ type: 'mute', muted: next }));
+      return next;
+    });
+  }, []);
+  const interrupt = React.useCallback(() => {
     clearPendingUiDemo();
     resources.current.player?.stop();
     const socket = resources.current.socket;
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'interrupt' }));
-  };
-  const followTask = (task: AgentTaskView) => {
+  }, [clearPendingUiDemo]);
+  const followTask = React.useCallback((task: AgentTaskView) => {
     if (liveScope.current !== callScope || (conversationId && task.conversationId !== storedConversationId)) return;
     if (selection.current?.taskId !== task.id) selection.current = { taskId:task.id };
     const socket = resources.current.socket;
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'bind_task', taskId: task.id }));
-  };
+  }, [callScope, conversationId, storedConversationId]);
   const confirmUiDemo = React.useCallback(() => {
     const pending = pendingDemoRef.current;
     if (!pending) return;
@@ -266,6 +268,7 @@ export function usePersonalAgentVoice(
 }
 
 export type PersonalAgentVoiceController = ReturnType<typeof usePersonalAgentVoice>;
+export type PersonalAgentVoiceLiveText = { transcript: string; reply: string };
 
 type SharedVoiceContextValue = {
   scope: string;
@@ -275,10 +278,13 @@ type SharedVoiceContextValue = {
 };
 
 const PersonalAgentVoiceContext = React.createContext<SharedVoiceContextValue | null>(null);
+const PersonalAgentVoiceShellContext = React.createContext<PersonalAgentVoiceController | null>(null);
+const PersonalAgentVoiceLiveTextContext = React.createContext<PersonalAgentVoiceLiveText | null>(null);
 
 /**
  * 顶层语音通话宿主：将实时语音的 WebSocket 与麦克风生命周期提升至 WorkspaceApp 级别，
- * 使语音演示触发跨页导航离开小竹页时不断线，同时切换账号/公司/对话仍严格遵守安全隔离。
+ * 使语音演示触发跨页导航离开小竹页时不断线，同时切换账号/公司/对话仍严格遵守安全隔离；
+ * 并将高频更新的转写/回复文字拆入独立上下文，避免每次增量文字触发整棵 WorkspaceApp 重渲染。
  */
 export function PersonalAgentVoiceProvider({
   scope,
@@ -315,11 +321,46 @@ export function PersonalAgentVoiceProvider({
     () => ({ scope, voice, setConversationId, setTaskListener }),
     [scope, voice, setConversationId, setTaskListener],
   );
-  return React.createElement(PersonalAgentVoiceContext.Provider, { value }, children);
+  // 壳层横幅仅订阅低频控制态（不依赖 transcript/reply），防止语音流式转写导致整站反复重渲染与主线程卡顿。
+  const shellVoice = React.useMemo<PersonalAgentVoiceController>(
+    () => ({
+      state: voice.state,
+      error: voice.error,
+      muted: voice.muted,
+      transcript: '',
+      reply: '',
+      pendingUiDemo: voice.pendingUiDemo,
+      start: voice.start,
+      end: voice.end,
+      toggleMute: voice.toggleMute,
+      interrupt: voice.interrupt,
+      followTask: voice.followTask,
+      confirmUiDemo: voice.confirmUiDemo,
+      cancelUiDemo: voice.cancelUiDemo,
+    }),
+    [voice.state, voice.error, voice.muted, voice.pendingUiDemo, voice.start, voice.end, voice.toggleMute, voice.interrupt, voice.followTask, voice.confirmUiDemo, voice.cancelUiDemo],
+  );
+  const liveText = React.useMemo<PersonalAgentVoiceLiveText>(
+    () => ({ transcript: voice.transcript, reply: voice.reply }),
+    [voice.transcript, voice.reply],
+  );
+  return React.createElement(
+    PersonalAgentVoiceContext.Provider,
+    { value },
+    React.createElement(
+      PersonalAgentVoiceShellContext.Provider,
+      { value: shellVoice },
+      React.createElement(PersonalAgentVoiceLiveTextContext.Provider, { value: liveText }, children),
+    ),
+  );
 }
 
 export function useOptionalSharedPersonalAgentVoice(): PersonalAgentVoiceController | null {
-  return React.useContext(PersonalAgentVoiceContext)?.voice ?? null;
+  return React.useContext(PersonalAgentVoiceShellContext);
+}
+
+export function useOptionalSharedPersonalAgentVoiceLiveText(): PersonalAgentVoiceLiveText | null {
+  return React.useContext(PersonalAgentVoiceLiveTextContext);
 }
 
 /** 优先复用 WorkspaceApp 顶层长连接语音实例；独立渲染页面（如单测）自动回退到本地实例。 */

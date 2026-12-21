@@ -17,6 +17,8 @@ const hashMatches = (expectedHex: string, actualHex: string) => {
 const isLoopbackOrigin = (origin: string) => /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 const isLoopbackHost = (host: string) => /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
 const TICKET_TTL = 30_000, CALL_TTL = 15 * 60_000, MAX_BUFFER = 1_048_576;
+const VOICE_MSG_RATE_PER_SEC = 120, VOICE_MSG_BURST = 300;
+const VOICE_BYTE_RATE_PER_SEC = 128_000, VOICE_BYTE_BURST = 320_000;
 const ACCESS_CHANGED_CODE = 'VOICE_ACCESS_CHANGED';
 const ACCESS_CHANGED_MESSAGE = '语音授权已变化，请重新连接';
 export type VoiceBinding = {
@@ -126,7 +128,7 @@ export class MistVoiceService {
     catch { this.releaseOwner(binding.owner, ticket.id); browser.close(1011, '语音连接失败'); return; }
     let closed = false, ready = false, polling = false, taskId = binding.taskId;
     let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', authAt = this.now(), utterance = 0;
-    let frameAt = this.now(), bytes = 0, messages = 0, lastPongAt = this.now(), pingAt = this.now();
+    let frameAt = this.now(), msgTokens = VOICE_MSG_BURST, byteTokens = VOICE_BYTE_BURST, lastPongAt = this.now(), pingAt = this.now();
     let bindWindowAt = this.now(), bindCount = 0, pendingBindTaskId: string | undefined;
     let bindingChange: Promise<void> = Promise.resolve();
     let suppressAudio = false, lastResponseId = '';
@@ -335,8 +337,12 @@ export class MistVoiceService {
     browser.on('message', (raw, binary) => {
       if (!ready || closed) return;
       const data = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
-      if (this.now() - frameAt >= 1000) { frameAt = this.now(); bytes = 0; messages = 0; }
-      if (++messages > 100 || (bytes += data.length) > 96_000) { error('VOICE_RATE_LIMIT', '语音传输过快，请重新连接'); return; }
+      const now = this.now();
+      const elapsedSec = Math.max(0, (now - frameAt) / 1000);
+      frameAt = now;
+      msgTokens = Math.min(VOICE_MSG_BURST, msgTokens + elapsedSec * VOICE_MSG_RATE_PER_SEC) - 1;
+      byteTokens = Math.min(VOICE_BYTE_BURST, byteTokens + elapsedSec * VOICE_BYTE_RATE_PER_SEC) - data.length;
+      if (msgTokens < 0 || byteTokens < 0) { error('VOICE_RATE_LIMIT', '语音传输过快，请重新连接'); return; }
       if (binary) {
         if (data.length % 2 || data.length > 6400) { error('VOICE_AUDIO_INVALID', '语音格式无效'); return; }
         upstream({ type: 'input_audio_buffer.append', event_id: randomUUID(), audio: data.toString('base64') }); return;

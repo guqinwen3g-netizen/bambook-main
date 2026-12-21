@@ -614,3 +614,23 @@ it('W170: calls unref() on the session poll interval timer', async () => {
     intervalSpy.mockRestore();
   }
 });
+
+it('allows short network/browser audio bursts via token bucket while still blocking abusive floods with VOICE_RATE_LIMIT', async () => {
+  const b = binding();
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => messages.some(m => m.type === 'ready'));
+
+  // 1) 120 帧 × 2560B（模拟网络抖动后瞬时补发约 9.6 秒 80ms PCM16 分包）不应误杀连接
+  const chunk = Buffer.alloc(2560);
+  for (let i = 0; i < 120; i++) {
+    socket.send(chunk);
+  }
+  await wait(() => received.filter(m => m.type === 'input_audio_buffer.append').length >= 120);
+  expect(messages.some(m => m.code === 'VOICE_RATE_LIMIT')).toBe(false);
+
+  // 2) 持续超出令牌桶突发上限（再瞬发 200 帧）仍会触发 VOICE_RATE_LIMIT 保护服务端
+  for (let i = 0; i < 200; i++) {
+    socket.send(chunk);
+  }
+  await wait(() => messages.some(m => m.code === 'VOICE_RATE_LIMIT'));
+});

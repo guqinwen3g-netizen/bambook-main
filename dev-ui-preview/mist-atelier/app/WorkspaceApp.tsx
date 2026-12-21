@@ -20,7 +20,7 @@ import { hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideS
 import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideStep } from './runtime/aiGuide';
 import { resolveAgentNavigateTarget } from './runtime/viewAliases';
 import { newConversationId, SSE_IDLE_TIMEOUT_MS } from './runtime/xiaozhuCowork';
-import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice } from './runtime/personalAgentVoice';
+import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice, useOptionalSharedPersonalAgentVoiceLiveText } from './runtime/personalAgentVoice';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
 import { useTypewriterText } from './runtime/useTypewriterText';
@@ -600,6 +600,12 @@ function replaceMistRoute(route: Route, options: GoOptions = {}) {
   const rawDepth = Number(history.state?.mistDepth);
   const depth = Number.isFinite(rawDepth) ? rawDepth : 0;
   history.replaceState({ ...history.state, mistRoute: route, mistListState: isListState(route, options), mistDepth: depth }, '', url);
+}
+
+function VoiceCallLiveText({ fallback }: { fallback?: string }) {
+  const live = useOptionalSharedPersonalAgentVoiceLiveText();
+  const text = live?.transcript || live?.reply || fallback;
+  return text ? <>{text}</> : null;
 }
 
 function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef, navigateHandlerRef, pendingAgentRouteRef, hasUnsavedGuardRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>; navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>; pendingAgentRouteRef: React.MutableRefObject<Route | null>; hasUnsavedGuardRef: React.MutableRefObject<(() => boolean) | null> }) {
@@ -1553,7 +1559,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         </>
       }
     >
-      {sharedVoice.transcript || sharedVoice.reply || undefined}
+      <VoiceCallLiveText fallback={sharedVoice.transcript || sharedVoice.reply || undefined} />
     </Banner>
   ) : null;
   const voiceDemoNotice = sharedVoice?.pendingUiDemo ? (
