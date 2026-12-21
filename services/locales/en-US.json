@@ -6844,5 +6844,8 @@
   "新建数字档案": "New digital archive",
   "请至少给一个合同行选择已确认结算。": "Select a confirmed settlement for at least one contract line.",
   "交回小竹继续": "Hand back to Xiaozhu",
-  "正在识别当前页面最新状态…": "Scanning updated page state…"
+  "正在识别当前页面最新状态…": "Scanning updated page state…",
+  "刷新简报": "Refresh briefing",
+  "正在整理…": "Preparing…",
+  "{0} 更新": "Updated {0}"
 }

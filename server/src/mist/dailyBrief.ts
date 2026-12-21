@@ -1,0 +1,701 @@
+/**
+ * 后端 AI 今日简报（按 公司 × 员工 × 北京业务日 × 权限作用域 缓存）：
+ * - 单一事实源同时服务首页「今日简报」、悬浮小竹欢迎语与完整版小竹空对话页；
+ * - 首访先 0ms 返回确定性规则要点，同时后台静默异步生成一份当日 AI 简报并缓存一整天；
+ * - 复用 mistCommandReceipt 独立命名空间，不改业务状态、不递增工作区 revision、不发通知弹窗。
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import { createLlmCompleter, type LlmCompletionInput } from '../ai/llmProviders';
+import { hasScope } from '../auth/permissionService';
+import type { TokenPayload } from '../auth/service';
+import { extractSingleJsonObject } from '../shared/jsonExtract';
+import { mistBusinessDate, shiftCalendarDay } from '../shared/mistBusinessClock';
+import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
+import type { MistState, MistWorkspaceEnvelope } from '../shared/mistWorkspace';
+import { getMistAssistantStatus, type MistAssistantDependencies } from './assistant';
+import { redactCredentials } from './redactCredentials';
+
+export const DAILY_BRIEF_PREFIX = 'mist-revision:daily-brief:';
+export const DAILY_BRIEF_HASH = 'mist-daily-brief:v1';
+export const DAILY_BRIEF_FIELD = '__dailyBrief';
+export const DAILY_BRIEF_REFRESH_COOLDOWN_MS = 15 * 60 * 1000;
+const DAILY_BRIEF_LLM_TIMEOUT_MS = 20_000;
+const DAILY_BRIEF_MAX_IN_FLIGHT = 4;
+
+export type DailyBriefLocale = 'zh-CN' | 'en-US';
+export type DailyBriefTarget = { view: string; id?: string; section?: string };
+export type DailyBriefItem = {
+  strong: string;
+  text: string;
+  urgency?: 'high' | 'normal' | 'info';
+  target?: DailyBriefTarget;
+};
+export type DailyBriefView = {
+  date: string;
+  locale: DailyBriefLocale;
+  source: 'ai' | 'rule';
+  headline: string;
+  items: DailyBriefItem[];
+  followUp?: string;
+  generatedAt: string;
+  cooldownUntil?: string;
+};
+export type DailyBriefResponse = {
+  brief: DailyBriefView;
+  generating: boolean;
+  canRefresh: boolean;
+  suggestionsEnabled: boolean;
+};
+
+type StoredDailyBriefRecord = {
+  schemaVersion: 1;
+  workspaceId: string;
+  ownerId: string;
+  date: string;
+  locale: DailyBriefLocale;
+  scopeHash: string;
+  version: number;
+  brief: DailyBriefView;
+  lastRefreshAt?: number;
+};
+
+type FactEntry = {
+  ref: string;
+  category: string;
+  urgency: 'high' | 'normal' | 'info';
+  title: string;
+  detail: string;
+  target: DailyBriefTarget;
+};
+
+type DailyBriefFacts = {
+  today: string;
+  locale: DailyBriefLocale;
+  workspaceName: string;
+  roleNames: string[];
+  counts: {
+    pendingApprovals: number;
+    pendingProposals: number;
+    overdueProductions: number;
+    dueSoonProductions: number;
+    weekShipments: number;
+    qcPending: number;
+    openClaims: number;
+    highRisks: number;
+    openReceivables: number;
+    overdueReceivables: number;
+    pendingPayments: number;
+    expiringQuotes: number;
+    unreadEmails: number;
+    openTasks: number;
+    overdueTasks: number;
+    activeDevs: number;
+    activeOrders: number;
+  };
+  facts: FactEntry[];
+  whitelist: Map<string, DailyBriefTarget>;
+};
+
+const inFlightByKey = new Map<string, Promise<void>>();
+
+export function normalizeDailyBriefLocale(raw: unknown): DailyBriefLocale {
+  return typeof raw === 'string' && raw.trim().toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN';
+}
+
+export function dailyBriefRequestId(ownerId: string, date: string, locale: DailyBriefLocale): string {
+  return DAILY_BRIEF_PREFIX + createHash('sha256').update(`${ownerId}:${date}:${locale}`).digest('hex').slice(0, 32);
+}
+
+export function computeDailyBriefScopeHash(actor: TokenPayload, locale: DailyBriefLocale): string {
+  const payload = [
+    actor.userId,
+    actor.companyId ?? '',
+    [...(actor.roles ?? [])].sort(),
+    [...(actor.permissions ?? [])].sort(),
+    actor.permissionCeiling ? [...actor.permissionCeiling].sort() : null,
+    [...(actor.departmentIds ?? [])].sort(),
+    locale,
+  ];
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32);
+}
+
+function cleanText(raw: unknown, maxLen: number): string {
+  return redactCredentials(String(raw ?? ''))
+    .replace(/[\r\n\u2028\u2029]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function safeDay(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? mistBusinessDate(new Date(parsed)) : '';
+}
+
+export function buildDailyBriefFacts(
+  workspace: MistWorkspaceEnvelope,
+  actor: TokenPayload,
+  today: string,
+  locale: DailyBriefLocale,
+): DailyBriefFacts {
+  const state: MistState = workspace.state;
+  const dueSoonLimit = shiftCalendarDay(today, 3);
+  const weekEnd = shiftCalendarDay(today, 6);
+  const quoteSoonLimit = shiftCalendarDay(today, 7);
+  const facts: FactEntry[] = [];
+  const whitelist = new Map<string, DailyBriefTarget>();
+  let refSeq = 0;
+
+  const addFact = (
+    category: string,
+    urgency: 'high' | 'normal' | 'info',
+    title: string,
+    detail: string,
+    target: DailyBriefTarget,
+  ) => {
+    if (facts.length >= 16) return;
+    const ref = `R${++refSeq}`;
+    whitelist.set(ref, target);
+    facts.push({
+      ref,
+      category,
+      urgency,
+      title: cleanText(title, 48),
+      detail: cleanText(detail, 120),
+      target,
+    });
+  };
+
+  const customerNameById = new Map((state.customers ?? []).map(c => [c.id, c.name]));
+
+  // 汇总当前员工可见且待审批事项（订单主单审批 / 报价审批 / 付款申请）
+  const pendingApprovalLabels: string[] = [];
+  for (const o of state.orders ?? []) {
+    if (o.governance?.status === 'pending') {
+      pendingApprovalLabels.push(cleanText(`${o.code} · ${o.customer}`, 60));
+    }
+  }
+  for (const q of state.market?.quotations ?? []) {
+    if (q.approval?.status === 'pending') {
+      const cust = customerNameById.get(q.customerId) || '';
+      pendingApprovalLabels.push(cleanText(`${q.code}${cust ? ` · ${cust}` : ''}`, 60));
+    }
+  }
+  const pendingPayments = (state.payables?.requests ?? []).filter(r => r.state === 'pending');
+  for (const req of pendingPayments) {
+    pendingApprovalLabels.push(cleanText(req.code || '', 60));
+  }
+  if (pendingApprovalLabels.length > 0) {
+    addFact(
+      'approvals',
+      'high',
+      locale === 'en-US' ? `${pendingApprovalLabels.length} approval${pendingApprovalLabels.length > 1 ? 's' : ''} pending` : `${pendingApprovalLabels.length} 项业务审批待处理`,
+      pendingApprovalLabels[0] || (locale === 'en-US' ? 'Open Approvals to review.' : '前往审批中心查看详情。'),
+      { view: 'approvals' },
+    );
+  }
+
+  const pendingProposals = (state.agentProposals ?? []).filter(p => p.state === 'pending');
+  if (pendingProposals.length > 0) {
+    addFact(
+      'proposals',
+      'normal',
+      locale === 'en-US' ? `${pendingProposals.length} AI draft${pendingProposals.length > 1 ? 's' : ''} ready` : `${pendingProposals.length} 项小竹提议待确认`,
+      cleanText(pendingProposals[0]?.summary?.[0] || '', 80),
+      { view: 'assistant' },
+    );
+  }
+
+  const activeProductions = (state.productions ?? []).filter(p => !p.closed && p.col !== 'done');
+  const overdueProductions = activeProductions.filter(p => {
+    const d = safeDay(p.due);
+    return d && d < today;
+  });
+  const dueSoonProductions = activeProductions.filter(p => {
+    const d = safeDay(p.due);
+    return d && d >= today && d <= dueSoonLimit;
+  });
+  if (overdueProductions.length > 0) {
+    const sample = overdueProductions[0];
+    addFact(
+      'production_overdue',
+      'high',
+      locale === 'en-US' ? `${overdueProductions.length} production item${overdueProductions.length > 1 ? 's' : ''} overdue` : `${overdueProductions.length} 项生产已过交期`,
+      `${cleanText(sample.code || sample.name, 40)} · ${cleanText(sample.factory || '', 30)} (${safeDay(sample.due)})`.replace(/\s+·\s+\(/, ' ('),
+      { view: 'production-board', id: sample.id },
+    );
+  } else if (dueSoonProductions.length > 0) {
+    const sample = dueSoonProductions[0];
+    addFact(
+      'production_due_soon',
+      'normal',
+      locale === 'en-US' ? `${dueSoonProductions.length} production item${dueSoonProductions.length > 1 ? 's' : ''} due within 3 days` : `${dueSoonProductions.length} 项生产 3 天内到期`,
+      `${cleanText(sample.code || sample.name, 40)} (${safeDay(sample.due)})`,
+      { view: 'production-board', id: sample.id },
+    );
+  }
+
+  const shipments = (state.fulfillment?.shipments ?? []).filter(s => s.state !== 'cancelled');
+  const weekShipments = shipments.filter(s => {
+    const d = safeDay(s.plannedDate) || safeDay(s.departedAt);
+    return d && d >= today && d <= weekEnd;
+  });
+  if (weekShipments.length > 0) {
+    const first = weekShipments[0];
+    addFact(
+      'shipments',
+      'normal',
+      locale === 'en-US' ? `${weekShipments.length} shipment${weekShipments.length > 1 ? 's' : ''} scheduled this week` : `本周 ${weekShipments.length} 票计划出运`,
+      `${cleanText(first.code, 30)} · ${cleanText(first.customer, 36)} (${safeDay(first.plannedDate) || today})`,
+      { view: 'shipments', id: first.id },
+    );
+  }
+
+  const qcTasks = (state.fulfillment?.qcTasks ?? []).filter(t => t.state === 'pending' || t.state === 'working');
+  const qcVersions = (state.versions ?? []).filter(
+    v => v.returnedAt && !v.qc && !qcTasks.some(t => t.source.kind === 'version' && t.source.versionId === v.id),
+  );
+  const qcPending = qcTasks.length + qcVersions.length;
+  if (qcPending > 0) {
+    const firstTask = qcTasks[0];
+    addFact(
+      'qc',
+      'normal',
+      locale === 'en-US' ? `${qcPending} QC review${qcPending > 1 ? 's' : ''} pending` : `${qcPending} 项 QC 待检验/评审`,
+      firstTask
+        ? `${cleanText(firstTask.code, 30)} · ${cleanText(firstTask.factory, 36)}`
+        : cleanText(qcVersions[0]?.label || '', 40),
+      firstTask
+        ? { view: 'qc-workbench', id: firstTask.id }
+        : { view: 'development/detail', id: qcVersions[0]?.devId },
+    );
+  }
+
+  const openClaims = (state.platform?.claims ?? []).filter(c => c.state !== 'Closed' && c.state !== 'Cancelled');
+  if (openClaims.length > 0) {
+    const first = openClaims[0];
+    addFact(
+      'claims',
+      'high',
+      locale === 'en-US' ? `${openClaims.length} open after-sales claim${openClaims.length > 1 ? 's' : ''}` : `${openClaims.length} 笔售后索赔跟进中`,
+      `${cleanText(first.code, 30)}${first.problem ? ` · ${cleanText(first.problem, 48)}` : ''}`,
+      { view: 'claims', id: first.id },
+    );
+  }
+
+  const highRisks = (state.platform?.risks ?? []).filter(r => r.state !== 'Resolved' && (r.level === 'warning' || r.level === 'critical'));
+  if (highRisks.length > 0) {
+    const first = highRisks[0];
+    addFact(
+      'risks',
+      'high',
+      locale === 'en-US' ? `${highRisks.length} priority risk${highRisks.length > 1 ? 's' : ''}` : `${highRisks.length} 项风险待跟进`,
+      cleanText(first.title || first.basis, 64),
+      { view: 'risks', id: first.id },
+    );
+  }
+
+  const openInvoices = (state.invoices ?? []).filter(inv => isRecognizedMistInvoice(inv) && typeof inv.open === 'number' && inv.open > 0);
+  const overdueInvoices = openInvoices.filter(inv => {
+    const d = safeDay(inv.due);
+    return d && d < today;
+  });
+  if (overdueInvoices.length > 0) {
+    const first = overdueInvoices[0];
+    addFact(
+      'receivables_overdue',
+      'high',
+      locale === 'en-US' ? `${overdueInvoices.length} overdue receivable${overdueInvoices.length > 1 ? 's' : ''}` : `${overdueInvoices.length} 张应收发票已逾期`,
+      `${cleanText(first.code, 30)} · ${cleanText(first.customer, 36)}`,
+      { view: 'payment-vouchers', id: first.id },
+    );
+  } else if (pendingPayments.length > 0) {
+    addFact(
+      'payments_pending',
+      'normal',
+      locale === 'en-US' ? `${pendingPayments.length} payment request${pendingPayments.length > 1 ? 's' : ''} pending` : `${pendingPayments.length} 笔付款申请待办`,
+      cleanText(pendingPayments[0]?.code || '', 40),
+      { view: 'payment-vouchers' },
+    );
+  }
+
+  const expiringQuotes = (state.market?.quotations ?? []).filter(q => {
+    if (q.status !== 'Sent') return false;
+    const d = safeDay(q.validUntil);
+    return d && d <= quoteSoonLimit;
+  });
+  if (expiringQuotes.length > 0) {
+    const first = expiringQuotes[0];
+    const cust = customerNameById.get(first.customerId) || '';
+    addFact(
+      'quotations',
+      'normal',
+      locale === 'en-US' ? `${expiringQuotes.length} quotation${expiringQuotes.length > 1 ? 's' : ''} expiring soon` : `${expiringQuotes.length} 份已发报价临近到期`,
+      `${cleanText(first.code, 30)}${cust ? ` · ${cleanText(cust, 36)}` : ''}`,
+      { view: 'quotations', id: first.id },
+    );
+  }
+
+  const unreadEmails = (state.email?.messages ?? []).filter(m => m.folder === 'inbox' && !m.read);
+  if (unreadEmails.length > 0) {
+    const first = unreadEmails[0];
+    addFact(
+      'emails',
+      'info',
+      locale === 'en-US' ? `${unreadEmails.length} unread customer/factory email${unreadEmails.length > 1 ? 's' : ''}` : `${unreadEmails.length} 封未读业务邮件`,
+      cleanText(first.subject || first.from?.name || first.from?.address || '', 64),
+      { view: 'emails', id: first.id },
+    );
+  }
+
+  const openTasks = (state.tasks ?? []).filter(t => !t.done);
+  const overdueTasks = openTasks.filter(t => {
+    const d = safeDay(t.due);
+    return d && d < today;
+  });
+  if (overdueTasks.length > 0) {
+    const first = overdueTasks[0];
+    addFact(
+      'tasks_overdue',
+      'high',
+      locale === 'en-US' ? `${overdueTasks.length} overdue to-do${overdueTasks.length > 1 ? 's' : ''}` : `${overdueTasks.length} 项待办已逾期`,
+      cleanText(first.title, 64),
+      { view: first.target?.view || 'cockpit', id: first.target?.id },
+    );
+  }
+
+  const activeDevs = (state.devs ?? []).filter(d => d.stage < 4);
+  const activeOrders = (state.orders ?? []).filter(o => o.state !== '已取消' && o.state !== '已作废' && o.state !== '已完成' && o.state !== '履约完成');
+  if (facts.length < 2 && activeDevs.length > 0) {
+    const first = activeDevs[0];
+    addFact(
+      'development',
+      'info',
+      locale === 'en-US' ? `${activeDevs.length} active development${activeDevs.length > 1 ? 's' : ''}` : `${activeDevs.length} 个开发案推进中`,
+      `${cleanText(first.code, 28)} · ${cleanText(first.name, 40)}`,
+      { view: 'development/detail', id: first.id },
+    );
+  }
+  if (facts.length < 3 && activeOrders.length > 0) {
+    const first = activeOrders[0];
+    addFact(
+      'orders',
+      'info',
+      locale === 'en-US' ? `${activeOrders.length} active order${activeOrders.length > 1 ? 's' : ''} in progress` : `${activeOrders.length} 张在途订单履约中`,
+      `${cleanText(first.code, 28)} · ${cleanText(first.customer, 36)}`,
+      { view: 'orders/detail', id: first.id },
+    );
+  }
+
+  return {
+    today,
+    locale,
+    workspaceName: cleanText(state.settings?.workspaceName || workspace.name || '', 60),
+    roleNames: (actor.roles ?? []).map(r => cleanText(r, 32)).filter(Boolean),
+    counts: {
+      pendingApprovals: pendingApprovalLabels.length,
+      pendingProposals: pendingProposals.length,
+      overdueProductions: overdueProductions.length,
+      dueSoonProductions: dueSoonProductions.length,
+      weekShipments: weekShipments.length,
+      qcPending,
+      openClaims: openClaims.length,
+      highRisks: highRisks.length,
+      openReceivables: openInvoices.length,
+      overdueReceivables: overdueInvoices.length,
+      pendingPayments: pendingPayments.length,
+      expiringQuotes: expiringQuotes.length,
+      unreadEmails: unreadEmails.length,
+      openTasks: openTasks.length,
+      overdueTasks: overdueTasks.length,
+      activeDevs: activeDevs.length,
+      activeOrders: activeOrders.length,
+    },
+    facts,
+    whitelist,
+  };
+}
+
+export function buildRuleDailyBrief(facts: DailyBriefFacts, nowIso: string, cooldownUntil?: string): DailyBriefView {
+  const isEn = facts.locale === 'en-US';
+  const urgentCount = facts.facts.filter(f => f.urgency === 'high').length;
+  const topFacts = facts.facts.slice(0, 4);
+
+  let headline: string;
+  if (topFacts.length === 0) {
+    headline = isEn
+      ? 'No urgent blockers today — everything in your scope is on track.'
+      : '今天暂无紧急积压，你负责的各项业务推进平稳。';
+  } else if (urgentCount > 0) {
+    const firstTitles = topFacts.slice(0, 2).map(f => f.title).join(isEn ? ' and ' : '、');
+    headline = isEn
+      ? `Prioritize ${firstTitles} today; the rest of your pipeline is moving smoothly.`
+      : `今天建议优先关注${firstTitles}，其余在途事项推进正常。`;
+  } else {
+    const firstTitles = topFacts.slice(0, 2).map(f => f.title).join(isEn ? ' and ' : '、');
+    headline = isEn
+      ? `No overdue blockers today — focus on ${firstTitles}.`
+      : `今天没有逾期阻塞，重点留意${firstTitles}即可。`;
+  }
+
+  const items: DailyBriefItem[] = topFacts.length > 0
+    ? topFacts.map(f => ({
+        strong: f.title,
+        text: f.detail,
+        urgency: f.urgency,
+        target: f.target,
+      }))
+    : [
+        {
+          strong: isEn ? 'Steady day ahead' : '当前节奏平稳',
+          text: isEn ? 'Ask Xiaozhu anytime to inspect orders, quotes, or schedules.' : '随时可以问小竹查订单进度、报价或安排下一步工作。',
+          urgency: 'info',
+        },
+      ];
+
+  const followUp = topFacts.length > 0
+    ? (isEn ? `Walk me through today's top priorities and suggested next actions.` : '帮我梳理今天这几项重点的来龙去脉和优先处理顺序。')
+    : (isEn ? 'What should I review first in my role today?' : '按我当前岗位，今天可以先核对哪些关键业务？');
+
+  return {
+    date: facts.today,
+    locale: facts.locale,
+    source: 'rule',
+    headline,
+    items,
+    followUp,
+    generatedAt: nowIso,
+    ...(cooldownUntil ? { cooldownUntil } : {}),
+  };
+}
+
+function parseAiDailyBriefJson(rawText: string, facts: DailyBriefFacts, nowIso: string): DailyBriefView | null {
+  const extracted = extractSingleJsonObject(rawText);
+  if (!extracted) return null;
+  let parsed: any;
+  try {
+    parsed = JSON.parse(extracted);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const headline = cleanText(parsed.headline, 140);
+  if (!headline) return null;
+
+  const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+  const items: DailyBriefItem[] = [];
+  for (const entry of rawItems) {
+    if (items.length >= 4) break;
+    if (!entry || typeof entry !== 'object') continue;
+    const strong = cleanText(entry.strong, 48);
+    const text = cleanText(entry.text, 120);
+    if (!strong && !text) continue;
+    const ref = typeof entry.ref === 'string' ? entry.ref.trim() : '';
+    const target = ref ? facts.whitelist.get(ref) : undefined;
+    const urgency: 'high' | 'normal' | 'info' =
+      entry.urgency === 'high' || entry.urgency === 'normal' || entry.urgency === 'info'
+        ? entry.urgency
+        : 'normal';
+    items.push({
+      strong: strong || text.slice(0, 24),
+      text: strong ? text : '',
+      urgency,
+      ...(target ? { target } : {}),
+    });
+  }
+  if (!items.length) return null;
+
+  const followUp = cleanText(parsed.followUp, 100);
+  return {
+    date: facts.today,
+    locale: facts.locale,
+    source: 'ai',
+    headline,
+    items,
+    ...(followUp ? { followUp } : {}),
+    generatedAt: nowIso,
+  };
+}
+
+export async function generateAiDailyBrief(
+  facts: DailyBriefFacts,
+  deps: MistAssistantDependencies = {},
+): Promise<DailyBriefView | null> {
+  const status = getMistAssistantStatus(deps);
+  if (!status.configured && !deps.complete) return null;
+
+  const isEn = facts.locale === 'en-US';
+  const systemPrompt = isEn
+    ? [
+        'You are Xiaozhu, an organic, calm, experienced textile & apparel ERP operations copilot.',
+        'Generate a concise daily briefing for this user based ONLY on the provided JSON facts.',
+        'Tone: warm, direct, natural colleague — NEVER sound like an error log, robot, or raw activity feed.',
+        'Rules:',
+        '- Return STRICT JSON only: {"headline":"...","items":[{"ref":"R1","strong":"...","text":"...","urgency":"high|normal|info"}],"followUp":"..."}',
+        '- headline: 1 crisp sentence (max 110 chars) summarizing what matters most today.',
+        '- items: 2 to 4 prioritized actionable takeaways. Only cite "ref" IDs present in facts.facts; never invent IDs or numbers.',
+        '- Never mention internal system terms, permission codes, APIs, or technical limits.',
+      ].join('\n')
+    : [
+        '你是小竹，是一位克制、专业、有人情味的纺织外贸业务协作者。',
+        '请仅依据下方提供的 JSON 事实包，为当前员工生成一份自然、精炼的「今日简报」。',
+        '语气要求：像熟悉业务的搭档在开工前口头同步重点——自然、有主次、不堆砌流水账、不出现系统报错腔或冷冰冰的统计播报。',
+        '严格规则：',
+        '- 仅输出一个合法 JSON 对象：{"headline":"...","items":[{"ref":"R1","strong":"...","text":"...","urgency":"high|normal|info"}],"followUp":"..."}',
+        '- headline：1 句简明扼要的今日总览（不超过 65 字），既作为小竹开场白也交代今天最值得盯的重点。',
+        '- items：2 到 4 条按轻重缓急排序的行动要点；strong 为简短标题（不超过 18 字），text 为 1 句人话说明或建议（不超过 45 字）；ref 只能填事实包中存在的编号（如 R1），严禁编造编号、数字或不存在的单据。',
+        '- followUp：1 句自然的追问建议（不超过 32 字）。',
+        '- 严禁提及权限码、接口、数据库、模型限额或技术实现术语。',
+      ].join('\n');
+
+  const userPayload = JSON.stringify({
+    today: facts.today,
+    workspace: facts.workspaceName,
+    roles: facts.roleNames,
+    counts: facts.counts,
+    facts: facts.facts.map(f => ({
+      ref: f.ref,
+      category: f.category,
+      urgency: f.urgency,
+      title: f.title,
+      detail: f.detail,
+    })),
+  });
+
+  const complete = deps.complete ?? createLlmCompleter({ platformProfile: 'summary' });
+  const controller = new AbortController();
+  const timeoutMs = Math.min(deps.timeoutMs ?? DAILY_BRIEF_LLM_TIMEOUT_MS, DAILY_BRIEF_LLM_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+
+  try {
+    const input: LlmCompletionInput = {
+      systemPrompt,
+      messages: [{ role: 'user', content: userPayload }],
+      temperature: 0.3,
+      signal: controller.signal,
+      jsonMode: true,
+      disableThinking: true,
+      deadlineAt: Date.now() + timeoutMs,
+    };
+    const raw = await complete(input);
+    return parseAiDailyBriefJson(raw, facts, new Date().toISOString());
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function readStoredDailyBrief(
+  db: any,
+  workspaceId: string,
+  ownerId: string,
+  date: string,
+  locale: DailyBriefLocale,
+): Promise<{ row: any; record: StoredDailyBriefRecord | null }> {
+  const reqId = dailyBriefRequestId(ownerId, date, locale);
+  const row = await db.mistCommandReceipt.findUnique({
+    where: { workspaceId_requestId: { workspaceId, requestId: reqId } },
+  });
+  if (!row) return { row: null, record: null };
+  const record = row.result?.[DAILY_BRIEF_FIELD] as StoredDailyBriefRecord | undefined;
+  if (
+    row.inputHash !== DAILY_BRIEF_HASH
+    || !record
+    || record.schemaVersion !== 1
+    || record.workspaceId !== workspaceId
+    || record.ownerId !== ownerId
+    || record.date !== date
+    || record.locale !== locale
+  ) {
+    return { row, record: null };
+  }
+  return { row, record };
+}
+
+export async function saveStoredDailyBrief(
+  db: any,
+  workspaceId: string,
+  ownerId: string,
+  date: string,
+  locale: DailyBriefLocale,
+  scopeHash: string,
+  brief: DailyBriefView,
+  lastRefreshAt?: number,
+): Promise<void> {
+  const reqId = dailyBriefRequestId(ownerId, date, locale);
+  const existing = await readStoredDailyBrief(db, workspaceId, ownerId, date, locale);
+  const nextVersion = (existing.record?.version ?? 0) + 1;
+  const nextRecord: StoredDailyBriefRecord = {
+    schemaVersion: 1,
+    workspaceId,
+    ownerId,
+    date,
+    locale,
+    scopeHash,
+    version: nextVersion,
+    brief,
+    ...(lastRefreshAt !== undefined ? { lastRefreshAt } : existing.record?.lastRefreshAt ? { lastRefreshAt: existing.record.lastRefreshAt } : {}),
+  };
+  if (!existing.row) {
+    await db.mistCommandReceipt.create({
+      data: {
+        id: randomUUID(),
+        workspaceId,
+        requestId: reqId,
+        actorId: ownerId,
+        inputHash: DAILY_BRIEF_HASH,
+        expectedRevision: 0,
+        result: { revision: 0, [DAILY_BRIEF_FIELD]: nextRecord },
+      },
+    });
+  } else {
+    await db.mistCommandReceipt.updateMany({
+      where: {
+        id: existing.row.id,
+        workspaceId,
+        inputHash: DAILY_BRIEF_HASH,
+      },
+      data: {
+        result: { revision: 0, [DAILY_BRIEF_FIELD]: nextRecord },
+      },
+    });
+  }
+}
+
+export function dailyBriefInFlightKey(workspaceId: string, ownerId: string, date: string, locale: DailyBriefLocale, scopeHash: string): string {
+  return `${workspaceId}:${ownerId}:${date}:${locale}:${scopeHash}`;
+}
+
+export function isDailyBriefGenerating(key: string): boolean {
+  return inFlightByKey.has(key);
+}
+
+/** 去重后台静默生成，限制全局并发，绝不阻塞主请求或向用户抛出后台模型异常。 */
+export function scheduleDailyBriefGeneration(
+  key: string,
+  work: () => Promise<void>,
+): boolean {
+  if (inFlightByKey.has(key)) return true;
+  if (inFlightByKey.size >= DAILY_BRIEF_MAX_IN_FLIGHT) return false;
+  const promise = Promise.resolve()
+    .then(work)
+    .catch(() => undefined)
+    .finally(() => {
+      if (inFlightByKey.get(key) === promise) inFlightByKey.delete(key);
+    });
+  inFlightByKey.set(key, promise);
+  return true;
+}
+
+export async function waitDailyBriefInFlightForTests(key?: string): Promise<void> {
+  if (key) {
+    await inFlightByKey.get(key);
+    return;
+  }
+  await Promise.all([...inFlightByKey.values()]);
+}

@@ -70,6 +70,21 @@ import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, AGENT_AUDIT_PREFIX, agentAuditRece
 import { auditFromReceipt, auditMatchesParent, auditEntry, projectAgentAudit, readableCommand } from './agentAuditRead';
 import { markAgentProposalConfirmed, agentCommandRisk, agentProposalRisk, effectiveAgentCommandRisk, AI_WRITE_SCOPES, AGENT_RISK_LABEL } from '../shared/mistAgentProposals';
 import { listConversationMeta, saveConversationMeta } from './agentConversations';
+import {
+  buildDailyBriefFacts,
+  buildRuleDailyBrief,
+  computeDailyBriefScopeHash,
+  DAILY_BRIEF_REFRESH_COOLDOWN_MS,
+  dailyBriefInFlightKey,
+  generateAiDailyBrief,
+  isDailyBriefGenerating,
+  normalizeDailyBriefLocale,
+  readStoredDailyBrief,
+  saveStoredDailyBrief,
+  scheduleDailyBriefGeneration,
+  type DailyBriefResponse,
+} from './dailyBrief';
+import { getMistAssistantStatus, type MistAssistantDependencies } from './assistant';
 import { AUTOMATION_FAILURE_LIMIT, AUTOMATION_FAILURE_SPAN_MS, automationInstructions, automationRecord, automationView, dueAutomations, evaluateAutomation, listAutomations, recordAutomationRun, removeAutomation, saveAutomation, setAutomationEnabled, shouldCommitAutomation, writeAutomation } from './agentAutomations';
 
 /** Bound provenance independently of the three turns that are sent to the model. */
@@ -1847,6 +1862,81 @@ export class MistRepository {
   /** 工作助手读取：与 get 相同的进入与权限/范围投影规则，跳过前端专属重型派生，同时返回重新加载后的执行者供逐类型复核。 */
   async getForAgent(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id);const workspace=this.aiReadView(row,actor,{includeAgentReadContext:true});AGENT_READ_SNAPSHOT.set(workspace,{workspaceId:row.id,userId:actor.userId,revision:workspace.revision});return {workspace,actor};});}
   async getForAssistant(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id,'ai:chat',false,false,false,false,true);return {workspace:this.aiReadView(row,actor,{includeAgentReadContext:false}),actor};});}
+  async getDailyBrief(
+    prior: TokenPayload,
+    workspaceId: string,
+    rawLocale?: unknown,
+    assistantDeps: MistAssistantDependencies = {},
+    options: { forceRefresh?: boolean } = {},
+  ): Promise<DailyBriefResponse> {
+    if (isAgentActor(prior)) fail('FORBIDDEN', '今日简报只供本人查看', 403);
+    const locale = normalizeDailyBriefLocale(rawLocale);
+    const now = Date.now();
+    const today = mistBusinessDate(new Date(now));
+    const snapshot = await this.transact(async db => {
+      const { row, actor } = await this.own(db, prior, workspaceId, undefined, false, false, false, false, true);
+      const workspace = this.aiReadView(row, actor, { includeAgentReadContext: false });
+      const stored = await readStoredDailyBrief(db, row.id, actor.userId, today, locale);
+      return { workspace, actor, stored: stored.record };
+    });
+
+    const { workspace, actor, stored } = snapshot;
+    const scopeHash = computeDailyBriefScopeHash(actor, locale);
+    const suggestionsEnabled = workspace.state.settings?.notifications?.suggestions !== false;
+    const canAi = hasScope(actor, 'ai:chat');
+    const modelConfigured = Boolean(getMistAssistantStatus(assistantDeps).configured || assistantDeps.complete);
+    const aiEligible = canAi && suggestionsEnabled && modelConfigured;
+
+    const lastRefreshAt = stored?.lastRefreshAt ?? (stored?.brief.source === 'ai' ? Date.parse(stored.brief.generatedAt) : 0);
+    const cooldownEnd = lastRefreshAt > 0 ? lastRefreshAt + DAILY_BRIEF_REFRESH_COOLDOWN_MS : 0;
+    const onCooldown = cooldownEnd > now;
+    const cooldownUntil = onCooldown ? new Date(cooldownEnd).toISOString() : undefined;
+
+    const cachedValid = Boolean(stored && stored.scopeHash === scopeHash && stored.brief.source === 'ai');
+    const flightKey = dailyBriefInFlightKey(workspace.id, actor.userId, today, locale, scopeHash);
+
+    if (!options.forceRefresh && cachedValid && stored) {
+      return {
+        brief: { ...stored.brief, ...(cooldownUntil ? { cooldownUntil } : {}) },
+        generating: isDailyBriefGenerating(flightKey),
+        canRefresh: aiEligible && !onCooldown && !isDailyBriefGenerating(flightKey),
+        suggestionsEnabled,
+      };
+    }
+
+    const facts = buildDailyBriefFacts(workspace, actor, today, locale);
+    const fallbackBrief = cachedValid && stored
+      ? { ...stored.brief, ...(cooldownUntil ? { cooldownUntil } : {}) }
+      : buildRuleDailyBrief(facts, new Date(now).toISOString(), cooldownUntil);
+
+    if (options.forceRefresh && onCooldown) {
+      return {
+        brief: fallbackBrief,
+        generating: isDailyBriefGenerating(flightKey),
+        canRefresh: false,
+        suggestionsEnabled,
+      };
+    }
+
+    let generating = false;
+    if (aiEligible) {
+      const refreshStamp = options.forceRefresh ? now : undefined;
+      generating = scheduleDailyBriefGeneration(flightKey, async () => {
+        const aiBrief = await generateAiDailyBrief(facts, assistantDeps);
+        if (!aiBrief) return;
+        await this.connectionTransaction(async db => {
+          await saveStoredDailyBrief(db, workspace.id, actor.userId, today, locale, scopeHash, aiBrief, refreshStamp);
+        });
+      });
+    }
+
+    return {
+      brief: fallbackBrief,
+      generating,
+      canRefresh: aiEligible && !generating && !onCooldown,
+      suggestionsEnabled,
+    };
+  }
   /** 轻量状态鉴权：校验登录态、公司归属与 ai:chat 权限，不读取整库 JSONB 与重型视图投影（供 /assistant/status 使用）。 */
   async authorizeAssistantStatus(prior:TokenPayload,id:string){await this.transact(db=>this.taskAccess(db,prior,id,'ai:chat'));}
   /** 轻量续接单事务鉴权：在单一 Serializable 事务内完成 ai:chat 权限、租约、公司/成员/回收站校验与版本号读取，避免多次鉴权重载与事务间 TOCTOU 窗口。 */

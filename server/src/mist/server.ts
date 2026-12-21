@@ -11,6 +11,7 @@ import cors from 'cors';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { createMistRouter, type MistRouterRateLimits } from './route';
+import type { MistAssistantDependencies } from './assistant';
 import {SERVICE_KEY_HEADER} from './agentIdentities';
 import {createMistLocalRuntime,mistLocalRequested,assertMistLocalMode,type MistLocalRuntime} from './local';
 import {MistRepository,type MistContract} from './repository';
@@ -124,7 +125,7 @@ export function createJsonGzipMiddleware(): express.RequestHandler {
   };
 }
 
-export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;host?:string;mailTransport?:MailTransport;mailResolve?:(host:string)=>Promise<string[]>;mailReceive?:Pick<MailReceiverOptions,'tickMs'|'concurrency'>&{intervalMs?:number;leaseMs?:number;timeoutMs?:number};agentTasks?:Omit<PlatformTaskWorkerOptions,'makeCredential'>;voice?:VoiceOptions;healthDbTimeoutMs?:number;build?:string;rateLimits?:MistRouterRateLimits}={}) {
+export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;host?:string;mailTransport?:MailTransport;mailResolve?:(host:string)=>Promise<string[]>;mailReceive?:Pick<MailReceiverOptions,'tickMs'|'concurrency'>&{intervalMs?:number;leaseMs?:number;timeoutMs?:number};agentTasks?:Omit<PlatformTaskWorkerOptions,'makeCredential'>;voice?:VoiceOptions;healthDbTimeoutMs?:number;build?:string;rateLimits?:MistRouterRateLimits;assistantDeps?:MistAssistantDependencies}={}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', resolveTrustProxy());
@@ -273,7 +274,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     app.get('/api/mist/session',local.sessionGet);app.post('/api/mist/session',local.sessionPost);
     const repository=new MistRepository(local.database,mistContract as MistContract,new MistPrivateFiles(path.join(local.database.directory,'files')),local.authorize,undefined,undefined,undefined,(db,userId,password)=>local.verifyPassword(db,userId,password));
     agentRuntime(repository,local.agentDelegation);
-    app.use('/api/mist',createMistRouter({repository,marketStore,voice,voiceSettings,...mailRuntime(repository),authenticate:local.authenticate,delegation:local.agentDelegation,delegationGuard:local.requestGuard,rateLimits:options.rateLimits}));
+    app.use('/api/mist',createMistRouter({repository,marketStore,voice,voiceSettings,...mailRuntime(repository),authenticate:local.authenticate,delegation:local.agentDelegation,delegationGuard:local.requestGuard,rateLimits:options.rateLimits,assistantDeps:options.assistantDeps}));
   }else{
     if(!prisma)throw new Error('Mist server requires an explicit database outside local mode');
     app.use('/api',createCurrentSessionGuard(prisma));
@@ -286,7 +287,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     app.all('/api/mist/session', (_req, res) => { res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Local workspace session is not available on this server' } }); });
     const repository=new MistRepository(prisma,mistContract as MistContract,new MistPrivateFiles(filesRoot));
     agentRuntime(repository,defaultAgentDelegation());
-    app.use('/api/mist', createMistRouter({ prisma,repository,marketStore,voice,voiceSettings,...mailRuntime(repository),contract:mistContract as MistContract,filesRoot,rateLimits:options.rateLimits }));
+    app.use('/api/mist', createMistRouter({ prisma,repository,marketStore,voice,voiceSettings,...mailRuntime(repository),contract:mistContract as MistContract,filesRoot,rateLimits:options.rateLimits,assistantDeps:options.assistantDeps }));
   }
   app.use((error: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (res.headersSent) return next(error);

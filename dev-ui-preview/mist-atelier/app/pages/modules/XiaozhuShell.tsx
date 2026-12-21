@@ -144,12 +144,13 @@ export function greeting(name: string | undefined, now = businessNow()) {
   const sep = interfaceLocale() === 'en-US' ? ', ' : '，';
   return `${localizedPart}${sep}${localizedName}`;
 }
-export function XiaozhuEmpty({ name, suggestions, onPick, children }: { name?: string; suggestions: string[]; onPick: (text: string) => void; children: React.ReactNode }) {
+export function XiaozhuEmpty({ name, briefHeadline, suggestions, onPick, children }: { name?: string; briefHeadline?: string; suggestions: string[]; onPick: (text: string) => void; children: React.ReactNode }) {
   useInterfaceLanguage();
   const heading = greeting(name);
   return <div className="mist-xz-empty">
     <AIBadge icon={AssistantEyes} size="lg" />
     <h2>{heading}</h2>
+    {briefHeadline && <p className="mist-muted" style={{ maxWidth: 540, textAlign: 'center', margin: '0 auto 12px', lineHeight: 1.6 }}>{briefHeadline}</p>}
     <div className="mist-xz-empty-composer">{children}</div>
     <div className="mist-xz-tiles">{suggestions.slice(0, 4).map((s, i) => <button key={s} type="button" className="mist-xz-tile" onClick={() => onPick(s)}><Icon icon={TILE_ICON[i] ?? Sparkles} size="sm" /><span>{uiText(s)}</span></button>)}</div>
   </div>;

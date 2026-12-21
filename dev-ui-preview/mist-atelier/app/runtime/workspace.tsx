@@ -7,6 +7,7 @@ import { getAuthHeaders } from '../../../../services/authHeaders';
 import { canPlayNotificationSound, playFeedbackSound, playNotificationSound } from '../../../../services/uiSoundService';
 import { markNoticeSounds, newAudibleNotices } from './notificationSound';
 import {agentTaskNoticeScope,useAgentTaskNotices,type AgentTaskNotices} from './agentTaskNotices';
+import {dailyBriefScope,useDailyBrief,type DailyBriefController} from './dailyBrief';
 import { useMistSession } from './auth';
 import { sanitizeExportFilename } from './exportRequests';
 import type { MistCommand, MistFile, MistRunReceipt, MistState, MistWorkspaceEnvelope } from '../../../../server/src/shared/mistWorkspace';
@@ -27,6 +28,7 @@ function recoveryStorageKey(kind: 'pending' | 'pending-create' | 'selected-works
 export type MistCommandRecovery={workspaceId:string;requestId:string;actorId:string;revision:number;resultId?:string};
 export interface MistWorkspaceContext {
   agentTaskNotices?:AgentTaskNotices;
+  dailyBrief?:DailyBriefController;
   state: MistState | null; workspace: MistWorkspaceEnvelope | null; workspaces: Array<{ id: string; name: string; shared?: boolean }>;
   loading: boolean; saving: boolean; error: string; pending: Pending | null;
   /** A live dialog has shown this exact confirmed failure; pending results keep their shell notice. */
@@ -1118,6 +1120,8 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     recheckSessionOnUnauthorized(failure, authority);
   }, [authority.key, authority.userId, authority.companyId, authority.status, recheckSessionOnUnauthorized]);
   const agentTaskNotices=useAgentTaskNotices(noticeScope,visible?.id,mistApiRequest,JSON.stringify([session.user?.id,visible?.id]),onNoticeUnauthorized);
+  const briefScope=dailyBriefScope(session.sessionKey,visible?.id,session.user);
+  const dailyBrief=useDailyBrief(briefScope,visible?.id,mistApiRequest,onNoticeUnauthorized);
   const dismissRejection = React.useCallback(() => {
     if (!mounted.current || live.current.key !== authority.key || live.current.userId !== authority.userId || live.current.status !== 'authenticated' || scopeEpoch.current !== boundEpoch) return;
     const message = rejection.current;
@@ -1128,6 +1132,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
   const contextValue = React.useMemo<MistWorkspaceContext>(() => ({
     dismissRejection,
     agentTaskNotices,
+    dailyBrief,
     state: visible?.state ?? null,
     workspace: visible,
     workspaces: scopeIsCurrent ? workspaces : [],
@@ -1161,7 +1166,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     switchWorkspace,
     createWorkspace,
   }), [
-    dismissRejection, agentTaskNotices, visible, scopeIsCurrent, workspaces, archivedWorkspaces,
+    dismissRejection, agentTaskNotices, dailyBrief, visible, scopeIsCurrent, workspaces, archivedWorkspaces,
     refreshArchived, archiveWorkspace, restoreWorkspace, changeMember, mail, closeMailReview,
     discardPending, loading, session.status, session.user?.id, error, saving, pending,
     pendingCreate, commandRecovery, run, dismissError, uploadFile, downloadFile,

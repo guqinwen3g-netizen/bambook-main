@@ -1,7 +1,7 @@
 import { uiText, ui } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { ArrowRight, ArrowUpRight, Check, ChevronLeft, ChevronRight, MessageSquare } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Check, ChevronLeft, ChevronRight, MessageSquare, RefreshCw } from 'lucide-react';
 import { MistMark } from './MistMark';
 import { AIBadge, Avatar, AvatarStack, Card, CardHeader, Icon, IconButton, Pill, Tile } from './primitives';
 import { toneAttr, type StepState, type Tone } from './types';
@@ -27,13 +27,19 @@ export function HeroFocus({ tag = '当前焦点', meta, title, description, medi
 }
 
 /** AI 今日简报：小竹总结的 3–5 条要点 + 提问入口。 */
-export function AIBrief({ icon, title = '今日简报', sub, items, onAsk, askPlaceholder = '问问这些事的来龙去脉…', className }: {
+export function AIBrief({ icon, title = '今日简报', sub, items, onAsk, askPlaceholder = '问问这些事的来龙去脉…', onRefresh, refreshing, className }: {
   icon: LucideIcon; title?: React.ReactNode; sub?: React.ReactNode; className?: string;
-  items: Array<{ strong: React.ReactNode; text: React.ReactNode; onClick?: () => void }>; onAsk?: () => void; askPlaceholder?: string;
+  items: Array<{ strong: React.ReactNode; text: React.ReactNode; onClick?: () => void }>;
+  onAsk?: () => void; askPlaceholder?: string; onRefresh?: () => void; refreshing?: boolean;
 }) {
   return (
     <Card tone="ai" className={`mist-brief ${className ?? ''}`}>
-      <CardHeader leading={<AIBadge icon={icon} />} title={uiText(title)} sub={uiText(sub)} />
+      <CardHeader
+        leading={<AIBadge icon={icon} />}
+        title={uiText(title)}
+        sub={uiText(sub)}
+        tools={onRefresh ? <IconButton size="sm" icon={RefreshCw} label={uiText('刷新简报')} disabled={refreshing} onClick={onRefresh} /> : undefined}
+      />
       <ul>{items.map((it, i) => { const content=<><span className="mist-brief-n">{uiText(i + 1)}</span><span><b>{it.strong}</b> {it.text}</span></>; return <li key={i}>{it.onClick?<button type="button" onClick={it.onClick}>{content}</button>:<div className="mist-brief-static">{content}</div>}</li>; })}</ul>
       {onAsk && <button type="button" className="mist-brief-ask" onClick={onAsk}><Icon icon={MessageSquare} size="sm" />{uiText(askPlaceholder)}<span className="mist-send"><Icon icon={ArrowUpRight} size="sm" /></span></button>}
     </Card>

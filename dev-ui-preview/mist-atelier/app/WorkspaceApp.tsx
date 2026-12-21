@@ -911,9 +911,31 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   };
   const overview = (): ChatMessage => {
     if (!state) return {role:'assistant',content:uiText('公司数据尚未读取，请稍后再试。')};
+    const dailyBrief = workspace.dailyBrief?.brief;
+    const sourceToggle = currentAiSource ? <Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button> : null;
+    if (dailyBrief && dailyBrief.headline) {
+      const quickLinks = dailyBrief.items.filter(item => item.target).slice(0, 3);
+      return {
+        role: 'assistant',
+        content: (
+          <div>
+            <p>{dailyBrief.headline}</p>
+            {quickLinks.map((item, idx) => (
+              <p key={idx}>
+                <Button variant="quiet" onClick={() => openFromAi(item.target!.view, item.target!.id, item.target!.section ? { section: item.target!.section } : undefined)}>
+                  {item.strong}{item.text ? ` · ${item.text}` : ''}
+                </Button>
+              </p>
+            ))}
+          </div>
+        ),
+        sources: [state.settings.workspaceName || uiText('当前公司')],
+        actions: sourceToggle ? <>{sourceToggle}</> : undefined,
+      };
+    }
     const visibleDevs=canDevelopment?state.devs:[],visibleOrders=canOrders?state.orders:[],visibleTasks=state.tasks.filter(t=>session.canAccessView(t.target.view.split('/')[0] as View));
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
-    return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || uiText('当前公司')],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
+    return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || uiText('当前公司')],actions:sourceToggle ? <>{sourceToggle}</> : undefined};
   };
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;excludeNavTargets?:boolean}) => {
     const content=question.trim();if(!content)return;
