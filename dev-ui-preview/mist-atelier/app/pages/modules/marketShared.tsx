@@ -31,7 +31,8 @@ export function preferredMarketCurrency(state: MistState | null, source?: string
   return value && /^[A-Z]{3}$/.test(value) ? value : fallback && /^[A-Z]{3}$/.test(fallback) ? fallback : 'USD';
 }
 
-export const marketOpts = (values: string[]) => values.map(value => ({ value, label: marketLabels[value] || value }));
+export const marketLabel = (value: string) => Object.hasOwn(marketLabels, value) ? marketLabels[value] : value;
+export const marketOpts = (values: string[]) => values.map(value => ({ value, label: marketLabel(value) }));
 export const marketField = (key: string, label: string, extra: Partial<ModuleField> = {}): ModuleField => ({ key, label, ...extra });
 export const marketText = (v: ModuleValues, k: string) => String(v[k] ?? '');
 export const isMarketRevisionConflict = (error: unknown): boolean =>
@@ -40,7 +41,7 @@ export const marketFormValues = (r: object): ModuleValues => Object.fromEntries(
 export const marketCsv = (name: string, headers: string[], rows: unknown[][]) => downloadModuleCsv(name + '.csv', headers, rows);
 export const marketStatus = (value: string) => (
   <Pill tone={['active', 'Accepted', 'Completed', 'Converted', 'Prepared', 'approved'].includes(value) ? 'ok' : ['blocked', 'Rejected', 'Lost', 'rejected'].includes(value) ? 'bad' : ['pending', 'Sent', 'Active', 'Following'].includes(value) ? 'accent' : 'neutral'}>
-    {marketLabels[value] || value}
+    {marketLabel(value)}
   </Pill>
 );
 
@@ -64,9 +65,16 @@ export function useMarketOperation() {
   const scope = useRouteScope(), [error, setError] = useRouteDraft(''), [busy, setBusy] = useRouteDraft(false), lock = React.useRef<symbol | null>(null);
   const execute = async (action: () => Promise<unknown>) => {
     if (!scope.isCurrent() || lock.current === scope.version) return;
-    lock.current = scope.version; setBusy(true); setError('');
-    try { await action(); } catch (e) { setError(e instanceof Error ? e.message : '操作未完成'); }
-    finally { if (lock.current === scope.version) lock.current = null; setBusy(false); }
+    const capturedVersion = scope.version;
+    lock.current = capturedVersion; setBusy(true); setError('');
+    try { await action(); }
+    catch (e) { if (scope.isCurrent() && lock.current === capturedVersion) setError(e instanceof Error ? e.message : '操作未完成'); }
+    finally {
+      if (lock.current === capturedVersion) {
+        lock.current = null;
+        if (scope.isCurrent()) setBusy(false);
+      }
+    }
   };
   return { error, busy, execute };
 }
@@ -81,7 +89,7 @@ export function MarketHistory({ id, domain, bare = false }: { id: string; domain
   const ids = new Set([id, ...sourceIds]);
   // Contact commands use canonical parent IDs; the supplier financial stream stays in its own module.
   const events = (state?.events || []).filter(e => ids.has(e.entityId) || (!!relation?.customerId && e.entityType === 'customer' && e.entityId === relation.customerId) || (!!relation?.supplierId && e.entityType === 'relation' && e.entityId === relation.supplierId));
-  const timeline = <Timeline events={events.map(e => ({ who: e.actor, when: new Date(e.at).toLocaleString(interfaceLocale(), { timeZone: 'Asia/Shanghai', hour12: false }), text: businessEventText(e.text) }))} />;
+  const timeline = <Timeline events={events.map(e => { const at = new Date(e.at); return { who: e.actor, when: Number.isFinite(at.getTime()) ? at.toLocaleString(interfaceLocale(), { timeZone: 'Asia/Shanghai', hour12: false }) : (e.at || '—'), text: businessEventText(e.text) }; })} />;
   return bare ? timeline : <Card><CardHeader title={uiText("操作记录")} /><CardBody>{timeline}</CardBody></Card>;
 }
 
@@ -170,7 +178,7 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
   const replace = async (fileIds: string[]) => { await save(fileIds); upload.clearStaged(); };
   const content = <>
     {upload.owned && !w.saving && <Banner tone="warn" title={uiText('附件上传结果待核对')} actions={<Button disabled={busy || locked} onClick={() => void op.execute(upload.verify)}>{uiText('核对并关联')}</Button>} />}
-    {!upload.owned && (upload.failure || op.error) && <Banner tone="bad" title={uiText("附件未保存")}>{upload.failure || op.error}{retry && <Button disabled={busy} onClick={() => void op.execute(() => upload.add([]))}>{uiText("重试关联已上传附件")}</Button>}</Banner>}
+    {!upload.owned && (upload.failure || op.error) && <Banner tone="bad" title={uiText("附件未保存")} actions={retry ? <Button size="sm" disabled={busy} onClick={() => void op.execute(() => upload.add([]))}>{uiText("重试关联已上传附件")}</Button> : undefined}>{upload.failure || op.error}</Banner>}
     {ids.map(id => { const f = w.state?.files.find(f => f.id === id), role = kind === 'product' ? imageRole(w.state?.files, ids, id) : undefined; return f ? <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }} key={id}><FileName file={f} files={ids.map(x => w.state?.files.find(y => y.id === x))} label={uiText(staged.includes(id) ? `${f.name} · 待关联` : undefined)} />{kind === 'product' && <ImageRoleTag files={w.state?.files} ids={ids} id={id} />}<span className="mist-spacer" />{canChange && role === 'supplement' && <TextLink data-ai-sensitive="true" onClick={() => void op.execute(() => replace(withPrimaryImage(ids, id)))}>{uiText("设为主图")}</TextLink>}<TextLink onClick={() => void op.execute(() => w.downloadFile(f))}>{uiText("下载")}</TextLink>{canChange && <TextLink onClick={() => void op.execute(() => replace(ids.filter(x => x !== id)))}>{uiText("移除")}</TextLink>}</div> : <p key={id}>{uiText("附件暂不可用")}</p>; })}
     {!locked && <UploadZone title={uiText(busy ? '附件处理中' : kind === 'product' ? imageUploadTitle(w.state?.files, ids) : '选择实际文件上传')} onFiles={files => { if (canChange) void op.execute(() => upload.add(files)); }} />}
   </>;
@@ -264,5 +272,5 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
     if (scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) noteReceiptRevision(receipt, expectedRevision);
     if (scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope) closeDialog();
   };
-  return <><div className="mist-row mist-module-actions">{row.productIds.map(id => <Button key={id} onClick={() => w.go('products', id)}>{w.market.products.find(p => p.id === id)?.name || '产品档案'}</Button>)}{canWrite && <Button onClick={openDialog}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open} title={uiText("管理关联产品")} onClose={() => { if (!op.busy) closeDialog(); }} footer={<><Button disabled={op.busy} onClick={closeDialog}>{uiText("取消")}</Button><Button variant="primary" loading={op.busy} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")}>{op.error}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={uiText(`${p.sku} · ${p.name}${p.status === 'archived' ? '（已归档）' : ''}`)} checked={selected.includes(p.id)} disabled={op.busy || p.status === 'archived' && !selected.includes(p.id)} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog></>;
+  return <><div className="mist-row mist-module-actions">{row.productIds.map(id => <Button key={id} onClick={() => w.go('products', id)}>{w.market.products.find(p => p.id === id)?.name || uiText('产品档案')}</Button>)}{canWrite && <Button onClick={openDialog}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open} title={uiText("管理关联产品")} onClose={() => { if (!op.busy) closeDialog(); }} footer={<><Button disabled={op.busy} onClick={closeDialog}>{uiText("取消")}</Button><Button variant="primary" loading={op.busy} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")}>{op.error}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={uiText(`${p.sku} · ${p.name}${p.status === 'archived' ? '（已归档）' : ''}`)} checked={selected.includes(p.id)} disabled={op.busy || p.status === 'archived' && !selected.includes(p.id)} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog></>;
 }

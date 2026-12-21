@@ -21,17 +21,17 @@ export function manualLinkFields(state:MistState|null,canCustomer:boolean,canSup
   if(!sample){
     const archives=state?.fulfillment.samples.filter(s=>s.category==='面料'&&s.source.kind==='manual'&&!s.manualLinks?.archiveId)??[];
     fields.push({key:'archiveId',label:'已有手工档案',type:'select',when:[...when,{key:'category',values:['面料']}],options:[
-      {value:'',label:'独立登记'},...archives.map(s=>({value:s.id,label:`${s.code} · ${s.name} · ${s.source.kind==='manual'?s.source.description:''}`}))]});
+      {value:'',label:'独立登记'},...archives.map(s=>({value:s.id,label:`${s.code} · ${s.name} · ${s.source.kind==='manual'?s.source.description:''}`,preserveLabel:true}))]});
   }
   for(const [label,category] of categories){
     if(sample&&(links?.archiveId||productKey(sample.category)!==category+'ProductId'))continue;
     const products=(state?.market?.products??[]).filter(p=>p.category===category&&(p.status==='active'||p.id===links?.productId));
     fields.push({key:category+'ProductId',label:'关联产品档案',type:'select',
       when:sample?undefined:[...when,{key:'category',values:[label]},...(category==='fabric'?[{key:'archiveId',values:['']}]:[])],
-      options:[blank,...products.map(p=>({value:p.id,label:p.sku+' · '+p.name}))]});
+      options:[blank,...products.map(p=>({value:p.id,label:p.sku+' · '+p.name,preserveLabel:true}))]});
   }
-  if(canCustomer)fields.push({key:'customerId',label:'关联客户',type:'select',when,options:[blank,...activeCustomers(state,links?.customerId).map(c=>({value:c.id,label:c.name}))]});
-  if(canSupplier)fields.push({key:'supplierId',label:'关联供应商',type:'select',when,options:[blank,...(state?.market?.suppliers??[]).filter(s=>supplierStatusOn(s,day)==='active'||s.id===links?.supplierId).map(s=>({value:s.id,label:s.name}))]});
+  if(canCustomer)fields.push({key:'customerId',label:'关联客户',type:'select',when,options:[blank,...activeCustomers(state,links?.customerId).map(c=>({value:c.id,label:c.name,preserveLabel:true}))]});
+  if(canSupplier)fields.push({key:'supplierId',label:'关联供应商',type:'select',when,options:[blank,...(state?.market?.suppliers??[]).filter(s=>supplierStatusOn(s,day)==='active'||s.id===links?.supplierId).map(s=>({value:s.id,label:s.name,preserveLabel:true}))]});
   return fields;
 }
 

@@ -608,4 +608,45 @@ describe('营销推广工作台', () => {
     await click('确认', document.querySelector('[role="dialog"]')!);
     expect(bridge.current.run.mock.calls.at(-1)).toEqual([{ type: 'market.campaign.status', payload: { id: c.id, status: 'Active' } }]);
   });
+
+  it('W5-C: keeps LeadList BackLink inside .mist-page, guards prototype status keys, and preserves entity Select labels in en-US', async () => {
+    const { ensureEnglishCatalogue, setInterfaceLanguage } = await import('../../../../../services/interfaceLanguage');
+    const c = state.market.campaigns.find(x => x.name.startsWith('AW27'))!;
+    const lead = state.market.leads.find(x => x.source === 'campaign' && x.parentId === c.id)!;
+    lead.followUps = [{ at: '2026-10-14T02:00:00Z', actor: '业务', status: 'toString' as any, note: '原型测试' }];
+    await mount(undefined, `campaign-leads:${c.id}`);
+    const page = host.querySelector('.mist-page');
+    expect(page).not.toBeNull();
+    expect(page!.contains(button('返回营销活动', host)!)).toBe(true);
+
+    await act(async () => root!.unmount());
+    root = undefined;
+    host.remove();
+    await mount(lead.id, `campaign-leads:${c.id}`);
+    expect(host.textContent).toContain('原型测试');
+    expect(host.textContent).not.toContain('function toString');
+
+    // Entity Select labels in campaign editor preserve colliding dict names in en-US
+    state.market.seasons.push({ id: 'sea-col', code: 'S1', name: '保存', year: '2026', startDate: '2026-01-01', endDate: '2026-06-30', status: 'active', note: '', createdAt: '', updatedAt: '' } as any);
+    state.market.shows.push({ id: 'shw-col', code: 'SH1', name: '状态', location: '上海', startDate: '2026-03-01', endDate: '2026-03-03', status: 'Active', note: '', createdAt: '', updatedAt: '' } as any);
+    try {
+      await ensureEnglishCatalogue();
+      setInterfaceLanguage('en-US');
+      await act(async () => root!.unmount());
+      root = undefined;
+      host.remove();
+      await mount();
+      const createBtn = host.querySelector<HTMLButtonElement>('button[data-variant="primary"]')!;
+      expect(createBtn).toBeTruthy();
+      await act(async () => createBtn.click());
+      const selects = [...document.querySelectorAll<HTMLSelectElement>('select')];
+      const allOpts = selects.flatMap(sel => [...sel.options].map(o => o.textContent || ''));
+      expect(allOpts.some(t => t.includes('S1 保存'))).toBe(true);
+      expect(allOpts).toContain('状态');
+      expect(allOpts).not.toContain('Status');
+    } finally {
+      act(() => setInterfaceLanguage('zh-CN'));
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

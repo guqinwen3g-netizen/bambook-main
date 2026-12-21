@@ -31,4 +31,25 @@ describe('SampleManualLinks supplier status date gate (W29 P1-5)', () => {
     const editValues = (editSupplierField.options as Array<{ value: string }>).map(o => o.value);
     expect(editValues).toEqual(['', 'sup-active', 'sup-future-paused', 'sup-blocked-bound']);
   });
+
+  it('W5-C: sets preserveLabel: true on archive, product, customer, and supplier Select options', () => {
+    let n = 0;
+    const ctx: MistContext = { id: () => `sml-pl-${++n}`, actorName: '测试', now: '2026-10-14T04:00:00.000Z' };
+    const state: MistState = createMistState(ctx, 'empty');
+    state.fulfillment.samples.push({ id: 'arc-1', code: 'SM-1', name: '保存', category: '面料', source: { kind: 'manual', description: '手工' } } as any);
+    state.customers.push({ id: 'cust-1', name: '状态' } as any);
+    state.market.suppliers.push({ id: 'sup-1', code: 'S-1', name: '取消', status: 'active' } as any);
+    state.market.products.push(
+      { id: 'p-1', sku: 'SKU-1', name: '新建', category: 'fabric', status: 'active' } as any,
+      { id: 'p-2', sku: 'SKU-2', name: '关闭', category: 'garment', status: 'active' } as any,
+    );
+
+    const fields = manualLinkFields(state, true, true, undefined, '2026-10-14');
+    for (const key of ['archiveId', 'fabricProductId', 'garmentProductId', 'customerId', 'supplierId']) {
+      const f = fields.find(item => item.key === key)!;
+      const nonEmpty = (f.options as Array<{ value: string; preserveLabel?: boolean }>).filter(o => o.value !== '');
+      expect(nonEmpty.length).toBeGreaterThan(0);
+      expect(nonEmpty.every(o => o.preserveLabel === true)).toBe(true);
+    }
+  });
 });

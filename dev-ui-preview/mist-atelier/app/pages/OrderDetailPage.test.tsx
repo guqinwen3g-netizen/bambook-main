@@ -3145,3 +3145,63 @@ it('W180-D: header editor displays UTC-midnight ISO due as Shanghai business dat
   const dueInput = dlg.querySelector('input[type="date"]:not([aria-label="下单日期"])') as HTMLInputElement;
   expect(dueInput.value).toBe('2026-12-21');
 });
+
+it('W5-C: prioritizes 开具国内发票 after full departure on pure domestic order, respects invoices:write, and switches to 去收款核销 once fully invoiced', async () => {
+  const s = structuredClone(store.state!);
+  const order = s.orders[0];
+  const line = s.orderLines[0];
+  order.tradeScope = 'domestic';
+  order.currency = 'CNY';
+  line.qty = 10;
+  line.price = 100;
+  order.amount = 1000;
+  order.governance = {
+    status: 'approved',
+    contract: { kind: 'external', poNumber: 'PO-DOM-1', paymentMethod: 'TT', incoterm: '', deliveryPlace: '上海', paymentNote: '货到付款' },
+    rounds: [],
+  } as any;
+  s.fulfillment.purchases = [{
+    id: 'po-dom-1', code: 'PO-DOM-1', orderId: order.id, lineId: line.id,
+    kind: 'finished', domain: order.type, state: 'approved', quantity: 10, unit: '件', received: 10,
+  } as any];
+  s.fulfillment.shipments = [{
+    id: 'shp-dom-1', code: 'SHP-DOM-1', tradeScope: 'domestic', state: 'departed',
+    lines: [{ orderId: order.id, lineId: line.id, quantity: 10 }],
+  } as any];
+  s.invoices = [];
+  store.state = s;
+
+  // 1) With invoices:write -> primary next action is 开具国内发票
+  permissions.invoicesWrite = true;
+  render();
+  const strip = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  expect(strip).toBeTruthy();
+  const issueBtn = getByRole(strip, 'button', { name: '开具国内发票' });
+  expect(issueBtn).toBeTruthy();
+  expect(queryByRole(strip, 'button', { name: '去收款核销' })).toBeNull();
+
+  // 2) Without invoices:write -> shows ownership hint 待财务开具国内含税发票
+  permissions.invoicesWrite = false;
+  render();
+  const stripReadonly = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  expect(stripReadonly.textContent).toContain('待财务开具国内含税发票');
+  expect(queryByRole(stripReadonly, 'button', { name: '开具国内发票' })).toBeNull();
+
+  // 3) Once fully invoiced -> switches next action to 去收款核销
+  permissions.invoicesWrite = true;
+  store.state = {
+    ...s,
+    invoices: [{
+      id: 'inv-dom-1', code: 'DI-DOM-1', orderId: order.id, order: order.code,
+      customer: order.customer, customerId: order.customerId,
+      amount: 1000, open: 1000, currency: 'CNY', due: '2026-12-30',
+      invoiceKind: 'domestic_vat', vatRate: 13,
+    } as any],
+  };
+  render();
+  const stripInvoiced = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  expect(queryByRole(stripInvoiced, 'button', { name: '开具国内发票' })).toBeNull();
+  const recvBtn = getByRole(stripInvoiced, 'button', { name: '去收款核销' });
+  await act(async () => recvBtn.click());
+  expect(go).toHaveBeenCalledWith('payment-vouchers', undefined, { section: 'funding:' + order.id, customerId: order.customerId });
+});

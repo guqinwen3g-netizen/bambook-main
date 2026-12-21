@@ -2559,3 +2559,82 @@ it('W178: PackingEditor guards unmount after save, falls back missing orderLine 
     store.workspace = { ...store.workspace, id: 'w', revision: 0 };
   }
 });
+
+it('W5-C: surfaces domestic invoice banner & clickable invoice link, export in-page CI/customs creation, and issued CI receivables jump', async () => {
+  const s = store.state!;
+  // 1) Pure domestic departed shipment without invoice -> banner puts 开具国内发票 first
+  s.orders.push({
+    id: 'o-dom-w5c', code: 'SO-DOM-W5C', type: 'garment', tradeScope: 'domestic',
+    customerId: 'c', customer: '内销甲', currency: 'CNY', amount: 1000,
+    governance: { status: 'approved', contract: { kind: 'external' } },
+  } as any);
+  s.orderLines.push({ id: 'l-dom-w5c', orderId: 'o-dom-w5c', name: '外套', style: 'DM-1', img: 'coat', qty: 10, unit: '件', price: 100, made: 10, qc: 10 } as any);
+  s.fulfillment.shipments.push(shipment('shp-dom-w5c', {
+    tradeScope: 'domestic',
+    state: 'departed',
+    departedAt: '2026-10-14T08:00:00Z',
+    customer: '内销甲',
+    lines: [{ orderId: 'o-dom-w5c', lineId: 'l-dom-w5c', quantity: 10 }],
+  }));
+  render('shp-dom-w5c');
+  const domDetail = host.querySelector('[data-shipment-detail="shp-dom-w5c"]') as HTMLElement;
+  const domBanner = domDetail.querySelector('[data-shipment-next-banner]') as HTMLElement;
+  const bannerButtons = [...domBanner.querySelectorAll('button')].map(b => b.textContent?.trim());
+  expect(bannerButtons[0]).toBe('开具国内发票');
+
+  // When a domestic invoice exists, its code is clickable and jumps to go('invoices', inv.id)
+  s.invoices.push({
+    id: 'inv-dom-w5c', code: 'DI-W5C-01', orderId: 'o-dom-w5c', order: 'SO-DOM-W5C',
+    customer: '内销甲', amount: 1000, open: 1000, currency: 'CNY', due: '2026-11-30',
+    invoiceKind: 'domestic_vat', vatRate: 13,
+  } as any);
+  store.state = { ...s };
+  render('shp-dom-w5c');
+  go.mockClear();
+  const invLink = getByRole(host, 'button', { name: 'DI-W5C-01' });
+  await click(invLink);
+  expect(go).toHaveBeenCalledWith('invoices', 'inv-dom-w5c');
+
+  // 2) Export preparing shipment (accepted + booked + packed) missing CI/PL -> banner generates CI in-page
+  s.settings.companyProfile = { legalName: '示例贸易有限公司' } as any;
+  s.fulfillment.shipments.push(shipment('shp-exp-w5c', {
+    state: 'preparing',
+    accepted: { at: '2026-10-13T09:00:00Z', actor: '后勤', actorId: 'biz' },
+    handoff: { at: '2026-10-13T08:00:00Z', actor: '业务', actorId: 'biz', scope: true, terms: true, payment: true },
+    booking: 'BK-W5C',
+  } as any));
+  s.fulfillment.packing.push(pack('shp-exp-w5c', 10));
+  store.state = { ...s };
+  store.run.mockReset();
+  store.run.mockResolvedValue({ result: {} });
+  act(() => { root.unmount(); });
+  root = createRoot(host);
+  render('shp-exp-w5c');
+  const expDetail = host.querySelector('[data-shipment-detail="shp-exp-w5c"]') as HTMLElement;
+  const expBanner = expDetail.querySelector('[data-shipment-next-banner]') as HTMLElement;
+  expect(getByRole(expBanner, 'button', { name: '立即生成 CI' })).toBeTruthy();
+  await click(getByRole(expBanner, 'button', { name: '立即生成 CI' }));
+  const ciGenDialog = getByRole(document.body, 'dialog');
+  await click(ciGenDialog.querySelector<HTMLButtonElement>('button[data-variant="primary"]')!);
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.documents.generate', payload: expect.objectContaining({ shipmentId: 'shp-exp-w5c', type: 'CI' }) }), expect.anything());
+
+  // With ready + documentsSentAt + issued CI (linked to invoice) & PL, banner promotes in-page customs draft & CI row offers 查看应收
+  const expShip = s.fulfillment.shipments.find(x => x.id === 'shp-exp-w5c')!;
+  expShip.state = 'ready';
+  expShip.documentsSentAt = '2026-10-13T10:00:00Z';
+  s.fulfillment.documents.push(
+    { ...doc('ci-w5c', 'shp-exp-w5c', 'CI'), status: 'issued', invoiceId: 'inv-ci-w5c' } as any,
+    { ...doc('pl-w5c', 'shp-exp-w5c', 'PL'), status: 'issued' } as any,
+  );
+  store.state = { ...s };
+  store.run.mockReset();
+  store.run.mockResolvedValue({ result: { id: 'cus-new' } });
+  render('shp-exp-w5c');
+  const expDetail2 = host.querySelector('[data-shipment-detail="shp-exp-w5c"]') as HTMLElement;
+  const expBanner2 = expDetail2.querySelector('[data-shipment-next-banner]') as HTMLElement;
+  await click(getByRole(expBanner2, 'button', { name: '建立报关草稿' }));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.customs.save', payload: expect.objectContaining({ shipmentId: 'shp-exp-w5c', status: 'draft' }) }), expect.anything());
+  go.mockClear();
+  await click(getByRole(expDetail2, 'button', { name: '查看应收' }));
+  expect(go).toHaveBeenCalledWith('invoices', 'inv-ci-w5c');
+});

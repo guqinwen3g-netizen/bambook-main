@@ -2332,3 +2332,20 @@ it('W168: shows inline error banners in FollowUpDialog and MailReviewPanel dialo
   const submitSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Submit to business object"]')!;
   expect([...submitSelect.options].map(o => o.textContent)).toContain('Customer · 星标');
 });
+
+it('W5-C: gates empty-mailbox 打开邮箱账号 strictly on emails:write and shows read-only hint otherwise', () => {
+  const s = realState() as any;
+  s.email.accounts = [];
+  s.email.messages = [];
+  s.email.drafts = [];
+  s.email.sends = [];
+  store.state = s;
+  session.denied = new Set(['emails:write']);
+  render();
+  expect(button('打开邮箱账号')).toBeUndefined();
+  expect(host.textContent).toContain('当前账号仅只读，请联系业务接入邮箱');
+
+  session.denied = new Set();
+  render();
+  expect(button('打开邮箱账号')).toBeTruthy();
+});

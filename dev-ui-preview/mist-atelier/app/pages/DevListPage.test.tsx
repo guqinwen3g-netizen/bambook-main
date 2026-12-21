@@ -690,3 +690,26 @@ it('W146: development.move sends expectedRevision and retains monotonic receipt 
     { expectedRevision: 6 },
   );
 });
+
+it('W5-C: displays primary create buttons in empty garment/fabric/sourcing states when canWrite', async () => {
+  bridge.current.state.devs = [];
+  bridge.current.state.fabrics = [];
+  bridge.canWrite = true;
+
+  await mount({ view: 'development', section: 'garment' });
+  const emptyGarment = host.querySelector('.mist-empty') as HTMLElement;
+  expect(getByRole(emptyGarment, 'button', { name: '新建成衣开发案' })).toBeTruthy();
+
+  await mount({ view: 'development', section: 'fabric' });
+  const emptyFabric = host.querySelector('.mist-empty') as HTMLElement;
+  expect(getByRole(emptyFabric, 'button', { name: '新建面料开发案' })).toBeTruthy();
+
+  await mount({ view: 'development', section: 'sourcing' });
+  const emptySourcing = host.querySelector('.mist-empty') as HTMLElement;
+  expect(getByRole(emptySourcing, 'button', { name: '新建面料寻样' })).toBeTruthy();
+
+  // Read-only hides empty create button
+  bridge.canWrite = false;
+  await mount({ view: 'development', section: 'garment' });
+  expect(queryByRole(host.querySelector('.mist-empty') as HTMLElement, 'button', { name: '新建成衣开发案' })).toBeNull();
+});

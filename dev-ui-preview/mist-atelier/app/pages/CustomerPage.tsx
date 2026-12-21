@@ -274,7 +274,7 @@ export function CustomerPage() {
   });
   const openCreate = () => { setCreateSpec(buildCreateSpec(lock.capture())); };
   const createCustomerButton = canCreate ? <Button variant="primary" icon={Plus} disabled={unavailable} data-ai-guide="crm.create" data-ai-guide-label={uiText("新建客户")} onClick={openCreate}>{uiText("新建客户")}</Button> : null;
-  const listActions = <>{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}{createCustomerButton}</>;
+  const listActions = <>{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}</>;
   const calendarSource = route.sourcePosition?.view === 'calendar' && !!session.sessionKey && route.sourcePosition.scope === `${session.sessionKey}:${workspace?.id || ''}` ? route.sourcePosition : undefined;
   const detailBackButton = calendarSource
     ? <Button variant="quiet" icon={ArrowLeft} onClick={() => go('calendar', undefined, { sourcePosition: calendarSource })}>{uiText("返回日历")}</Button>
@@ -283,7 +283,7 @@ export function CustomerPage() {
   const customerActions = <>{detailCustomerActions}{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}{canCreate && <Button icon={Plus} disabled={unavailable} onClick={openCreate}>{uiText("新建客户")}</Button>}</>;
   if(createSpec&&canCreate)return <ModuleEditorPage spec={createSpec} onClose={()=>setCreateSpec(null)}/>;
   // 未指定客户时始终先进入客户管理列表主页（0 / 1 / N 个客户统一入口），不再因单客户自动跳入详情。
-  if(!requestedId&&state)return <CustomerList state={state} currentUserId={session.user?.id} actions={listActions} onOpen={id=>go('crm',id,{customerId:id})}/>;
+  if(!requestedId&&state)return <CustomerList state={state} currentUserId={session.user?.id} actions={listActions} createAction={createCustomerButton} onCreate={canCreate ? openCreate : undefined} createDisabled={unavailable} onOpen={id=>go('crm',id,{customerId:id})}/>;
   const emailValid = (email?:string):email is string => !!email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   const customerEmail = contacts.find(item=>emailValid(item.email))?.email;
   // Mail goes out through the smart mailbox so it stays with the customer; the mailbox opens a draft linked to this customer.

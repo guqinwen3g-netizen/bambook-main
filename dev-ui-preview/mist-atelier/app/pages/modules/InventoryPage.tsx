@@ -343,11 +343,17 @@ export function InventoryPage() {
   const [warehouseFilter, setWarehouseFilter] = React.useState(''); React.useEffect(() => { setWarehouseFilter(''); }, [route.section, receipt?.id, session.sessionKey]);
   const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [stateFilter, setStateFilter] = React.useState<StateFilter>('all'), [sourceFilter, setSourceFilter] = React.useState<SourceFilter>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(incomingStock ? incomingStock.id : null), [drawer, setDrawer] = React.useState(!!incomingStock);
+  const pickedFromListRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (incomingStock) {
       setPicked(incomingStock.id);
-      setDomainChoice(null);
+      if (pickedFromListRef.current === incomingStock.id) {
+        pickedFromListRef.current = null;
+      } else {
+        setDomainChoice(null);
+      }
     } else if (!route.id) {
+      pickedFromListRef.current = null;
       setPicked(null);
       setDrawer(false);
     }
@@ -668,8 +674,20 @@ export function InventoryPage() {
   const receivingBlocked = locked || !sourceGoods || terminal || invalidSource || receivedQtyInvalid || receivedQty === undefined || receivedQty >= sourceGoods.quantity || !f?.warehouses.some(row => row.id === f.returnReceipts.find(rt => rt.id === sourceGoods.returnReceiptId)?.warehouseId && row.active);
   const receivingReason = !sourceGoods ? '请先选择退货条目' : terminal ? '来源案件已结束' : receivedQtyInvalid || receivedQty === undefined ? '已收数量资料无效，请刷新核对' : receivedQty >= sourceGoods.quantity ? '本条目已全部收货' : locked ? (saving || !!pending ? '正在保存' : '库存资料尚未读取') : receivingBlocked ? '退货单仓库未启用' : '';
 
-  const pick = (stock: FulfillmentStock) => { setPicked(stock.id); setDrawer(true); };
-  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStateFilter('all'); setPicked(null); };
+  const routeTarget = route.section ? { section: route.section } : receipt ? { section: 'claim:' + receipt.claimId } : undefined;
+  const pick = (stock: FulfillmentStock) => {
+    pickedFromListRef.current = stock.id;
+    setPicked(stock.id);
+    setDrawer(true);
+    go('inventory', stock.id, routeTarget, { keepScroll: true });
+  };
+  const closeDrawer = () => {
+    pickedFromListRef.current = null;
+    setDrawer(false);
+    setPicked(null);
+    go('inventory', undefined, routeTarget, { keepScroll: true });
+  };
+  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStateFilter('all'); setPicked(null); setDrawer(false); if (route.id && !receipt) go('inventory', undefined, routeTarget, { keepScroll: true }); };
   const stateCount = (value: StateFilter) => stateCounts[value];
   const metrics = (value: Domain) => domainMetrics[value];
   const columns: Column<FulfillmentStock>[] = [
@@ -771,7 +789,7 @@ export function InventoryPage() {
         ]} />
       </div></Card></div>;
     })()}
-    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected && state ? stockName(state, selected) : uiText('库存详情')} drawerSub={selected ? ui`${selected.available} ${uiUnit(selected.unit)} 可用`.replace(/\s{2,}/g, ' ').trim() : undefined}
+    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={closeDrawer} drawerTitle={selected && state ? stockName(state, selected) : uiText('库存详情')} drawerSub={selected ? ui`${selected.available} ${uiUnit(selected.unit)} 可用`.replace(/\s{2,}/g, ' ').trim() : undefined}
       list={<Card><DataTable ariaLabel={uiText("库存批次列表")} loading={loading} rows={pagedRows} rowKey={stock => stock.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} />
     </>}

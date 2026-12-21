@@ -1740,3 +1740,31 @@ it('W178 RT: supports React.StrictMode mount+submit, out-of-order and same-revis
   }
   expect(store.run).not.toHaveBeenCalled();
 });
+
+it('W5-C: prompts empty state jump to shipments when no shipments exist, and offers 前往出运办理离港 on cleared non-departed customs', async () => {
+  const st = store.state!;
+  st.fulfillment.shipments = [];
+  st.fulfillment.customs = [];
+  render();
+  expect(host.textContent).toContain('需先有已建出运批次');
+  go.mockClear();
+  await click(getByRole(host, 'button', { name: '前往货运管理' }));
+  expect(go).toHaveBeenCalledWith('shipments');
+
+  // Cleared customs whose shipment is not departed yet -> primary 前往出运办理离港 button
+  st.fulfillment.shipments.push(shipment('s-cleared-ready', { state: 'ready' }));
+  st.fulfillment.customs.push(customs('s-cleared-ready', 'cleared'));
+  store.state = { ...st };
+  render('cus-s-cleared-ready');
+  go.mockClear();
+  const detail = host.querySelector('[data-customs-detail="cus-s-cleared-ready"]') as HTMLElement;
+  const departBtn = getByRole(detail, 'button', { name: '前往出运办理离港' });
+  await click(departBtn);
+  expect(go).toHaveBeenCalledWith('shipments', 's-cleared-ready');
+
+  // Once departed -> button disappears
+  st.fulfillment.shipments[0].state = 'departed';
+  store.state = { ...st };
+  render('cus-s-cleared-ready');
+  expect(queryByRole(host, 'button', { name: '前往出运办理离港' })).toBeNull();
+});

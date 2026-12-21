@@ -778,4 +778,17 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
     expect(host.textContent).toContain('应收或应付数据当前不可见');
   });
+
+  it('W5-C: uses 3-column StatGrid on overview to eliminate trailing empty column at 1440px', async () => {
+    bridge.workspace = {
+      ...bridge.workspace,
+      state,
+      workspace: { id: 'ws-day1', name: '雾织新公司', revision: 1 },
+      loading: false,
+    };
+    await renderPage({ view: 'data-center' });
+    const statsGrid = host.querySelector('.mist-stats') as HTMLElement;
+    expect(statsGrid).not.toBeNull();
+    expect(statsGrid.style.getPropertyValue('--mist-stat-cols')).toBe('3');
+  });
 });

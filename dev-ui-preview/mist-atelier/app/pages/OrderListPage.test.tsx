@@ -698,3 +698,31 @@ it('W121: renders unrecorded quantity with mist-muted and guards qty mist-num ag
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W5-C: resolves MM/DD order due dates using Shanghai business year across UTC year boundary and shows read-only empty description', async () => {
+  const { bindBusinessClock } = await import('../runtime/businessClock');
+  try {
+    // 2026-12-31T17:00:00Z is 2027-01-01 01:00:00 Asia/Shanghai
+    bindBusinessClock({ mode: 'fixed', at: '2026-12-31T17:00:00.000Z', timezone: 'Asia/Shanghai' });
+    const gov = createOrderGovernance({ now: '2026-12-31T17:00:00.000Z', actorName: 'Tester', id: () => 't' });
+    store.state!.orders = [{
+      ...store.state!.orders[0],
+      id: 'ord-ny', code: 'SO-NY', type: 'garment', due: '01/05', state: '生产中',
+      governance: { ...gov, status: 'approved' as const },
+    }];
+    store.state!.orderLines = [];
+    render(<OrderListPage />, { view: 'orders', section: 'garment' });
+    const table = getByRole(host, 'table', { name: '订单' });
+    // In Shanghai 2027-01-01, due 01/05 resolves to 2027-01-05 (4 days remaining), NOT 2026-01-05 (overdue 361 days)
+    expect(table.textContent).not.toContain('逾期');
+
+    // Read-only empty order list displays concise read-only description
+    store.canWrite = false;
+    store.state!.orders = [];
+    render(<OrderListPage />, { view: 'orders', section: 'garment' });
+    expect(host.textContent).toContain('当前账号仅只读，暂不能新建订单');
+  } finally {
+    store.canWrite = true;
+    bindBusinessClock(undefined);
+  }
+});

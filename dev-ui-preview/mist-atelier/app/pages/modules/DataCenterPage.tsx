@@ -345,7 +345,7 @@ export function DataCenterPage() {
         </Card>
       </section>
     </> : <>
-      <StatGrid>
+      <StatGrid cols={3}>
         <StatCard
           icon={Building2}
           label={uiText("本公司")}

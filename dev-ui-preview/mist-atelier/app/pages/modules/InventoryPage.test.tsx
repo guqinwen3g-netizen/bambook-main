@@ -1376,3 +1376,31 @@ it('W4-C P0-6/P1-2: narrows canCost to procurement:write|reports:admin, hides pr
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W5-C: syncs route.id with keepScroll when opening and closing a stock batch drawer', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('max-width'),
+    media: query,
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  }));
+  try {
+    const s = stock('stk-route-1', { name: '真丝缎', available: 50, quantity: 50, unit: '米' });
+    store.state!.fulfillment.stock.push(s);
+    render();
+    go.mockClear();
+    const rows = getAllByRole(getByRole(host, 'table', { name: '库存批次列表' }), 'row');
+    await click(rows[1]);
+    expect(go).toHaveBeenCalledWith('inventory', 'stk-route-1', undefined, { keepScroll: true });
+    go.mockClear();
+    const drawer = getByRole(document.body, 'dialog', { name: '真丝缎' });
+    await click(getByRole(drawer, 'button', { name: '关闭' }));
+    expect(go).toHaveBeenCalledWith('inventory', undefined, undefined, { keepScroll: true });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

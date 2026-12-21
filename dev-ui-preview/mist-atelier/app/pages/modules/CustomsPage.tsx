@@ -3,7 +3,8 @@ import {ReplacementExportReviewBlock} from './ReplacementExportReviewBlock';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 外贸与报关：后勤单证按出运登记外部申报与放行事实（本系统不代替海关 / 单一窗口申报）；退税由财务按退税率版本配单申报、登记核准与到账勾稽；信用证由单证员按来证登记条款、修改书、交单与银行审单结果。 */
 import React from 'react';
-import { Download, FileText, Pencil, Plus, Receipt, SearchX, Stamp } from 'lucide-react';
+import { Download, FileText, Pencil, Plus, Receipt, SearchX, Ship, Stamp } from 'lucide-react';
+import { View } from '../../../../../types';
 import { Button, Card, CardHeader, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistInvoice, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWorkspacePure';
@@ -130,7 +131,7 @@ export function CustomsPage() {
   const presentedError = React.useContext(MistPresentedErrorContext);
   const attachFiles=useRecordAttachment();
   const { state, run, error, refresh, loading, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
-  const can = session.hasPermission('customs:write'), canClear = session.hasPermission('customs:clear'), canInvoices = session.hasPermission('invoices:read');
+  const can = session.hasPermission('customs:write'), canClear = session.hasPermission('customs:clear'), canInvoices = session.hasPermission('invoices:read'), canShipments = session.hasPermission('shipments:read') && (session.canAccessView ? session.canAccessView(View.Shipments) : true);
   const canRebate = session.hasPermission('tax:write'), canRebateApprove = session.hasPermission('tax:approve'), canTaxRead = session.hasPermission('tax:read'), canReconcile = session.hasPermission('invoices:reconcile');
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [lcLinkDialog, setLcLinkDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
@@ -496,9 +497,9 @@ export function CustomsPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报关记录")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStatusFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : tab === 'rebate'
       ? <EmptyState icon={Receipt} title={uiText("还没有可核对的退税资料")} description={uiText("报关单已申报或放行后，在此核对收汇、专票并登记退税。")} action={<Button onClick={() => changeTab('declarations')}>{uiText("查看报关单")}</Button>} />
-      : <EmptyState icon={Stamp} title={invalidContext ? uiText('来源出运不存在') : hasContext ? uiText('本票还没有报关记录') : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报关记录`} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && eligible.length ? <Button icon={Plus} disabled={locked} data-ai-sensitive="false" onClick={() => openDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined} />;
+      : <EmptyState icon={Stamp} title={invalidContext ? uiText('来源出运不存在') : hasContext ? uiText('本票还没有报关记录') : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报关记录`} description={invalidContext ? uiText('来源出运不可用') : !hasContext && !eligible.length ? uiText('需先有已建出运批次') : undefined} action={createButton && !invalidContext && eligible.length ? <Button icon={Plus} disabled={locked} data-ai-sensitive="false" onClick={() => openDialog(createSpec())}>{uiText("建立报关记录")}</Button> : !invalidContext && !hasContext && !eligible.length && canShipments ? <Button onClick={() => go('shipments')}>{uiText("前往货运管理")}</Button> : undefined} />;
   const detail = selected && state
-    ? <CustomsDetail record={selected} state={state} onAmend={kind => openDialog(amendSpec(selected, kind))} can={can} canClear={canClear} canInvoices={canInvoices&&canTaxRead} canRebate={canRebate} canRebateApprove={canRebateApprove} canReconcile={canReconcile} locked={locked} open={openDialog} run={scopedRunner(selected)} scopeKey={scopeKey} workspaceRevision={workspace?.revision}
+    ? <CustomsDetail record={selected} state={state} onAmend={kind => openDialog(amendSpec(selected, kind))} can={can} canClear={canClear} canInvoices={canInvoices&&canTaxRead} canRebate={canRebate} canRebateApprove={canRebateApprove} canReconcile={canReconcile} canShipments={canShipments} locked={locked} open={openDialog} run={scopedRunner(selected)} scopeKey={scopeKey} workspaceRevision={workspace?.revision}
         onBill={id => go('payment-vouchers', id, { section: 'payables' })} onReceipt={id => go('payment-vouchers', id)}
         onEdit={() => openDialog(editSpec(selected))} onDeclare={() => openDialog(declareSpec(selected, selected.status === 'submitted'))} onRelease={() => { if (canClear) openDialog(releaseSpec(selected)); }}
         onAttach={added => attachFiles(root=>root.fulfillment.customs.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status==='cleared')throw new Error('报关记录已放行，请重新打开后核对附件');return {type:'fulfillment.customs.save',payload:payload(current,{fileIds})};},added)}
@@ -615,8 +616,8 @@ export function CustomsPage() {
   </MistPage>;
 }
 
-function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, canRebate, canRebateApprove = false, canReconcile, locked, open, run, scopeKey, workspaceRevision, onBill, onReceipt, onEdit, onDeclare, onRelease, onAttach, onClassify, onShipment, onDocuments, onInvoice }: {
-  record: FulfillmentCustoms; state: MistState; can: boolean; canClear: boolean; canInvoices: boolean; canRebate: boolean; canRebateApprove?: boolean; canReconcile: boolean; locked: boolean;
+function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, canRebate, canRebateApprove = false, canReconcile, canShipments = false, locked, open, run, scopeKey, workspaceRevision, onBill, onReceipt, onEdit, onDeclare, onRelease, onAttach, onClassify, onShipment, onDocuments, onInvoice }: {
+  record: FulfillmentCustoms; state: MistState; can: boolean; canClear: boolean; canInvoices: boolean; canRebate: boolean; canRebateApprove?: boolean; canReconcile: boolean; canShipments?: boolean; locked: boolean;
   open: (spec: ModuleEditorSpec) => void; run: MistWorkspaceContext['run']; scopeKey?: string; workspaceRevision?: number; onBill: (id: string) => void; onReceipt: (id: string) => void;
   onAmend: (kind: 'amend' | 'withdraw' | 'attach') => void; onEdit: () => void; onDeclare: () => void; onRelease: () => void; onAttach: (ids: string[]) => Promise<unknown>; onClassify: () => void; onShipment: () => void; onDocuments: () => void; onInvoice: (id: string) => void;
 }) {
@@ -641,10 +642,11 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
       { label: '更正申报信息', icon: Pencil, onClick: onDeclare, sensitive: false, reason: baseReason, hidden: c.status !== 'submitted' || !canClear },
     ] as ReasonedAction[]} />}
     {(c.status === 'draft' || c.status === 'submitted') && !canClear && <span className="mist-note" data-customs-clear-hint>{uiText("申报与清关须由后勤/单证登记")}</span>}
-    {c.status === 'cleared' && canClear && !!s && s.state !== 'cancelled' && <ActionBar busy={locked} actions={[
-      { label: '补充附件', sensitive: false, onClick: () => onAmend('attach') },
-      { label: '登记改单', sensitive: false, onClick: () => onAmend('amend') },
-      { label: '登记退关', sensitive: false, onClick: () => onAmend('withdraw'), danger: true, hidden: s.state === 'departed' },
+    {c.status === 'cleared' && !!s && s.state !== 'cancelled' && ((s.state !== 'departed' && canShipments) || canClear) && <ActionBar busy={locked} actions={[
+      { label: '前往出运办理离港', icon: Ship, primary: true, sensitive: false, onClick: onShipment, hidden: s.state === 'departed' || !canShipments },
+      { label: '补充附件', sensitive: false, onClick: () => onAmend('attach'), hidden: !canClear },
+      { label: '登记改单', sensitive: false, onClick: () => onAmend('amend'), hidden: !canClear },
+      { label: '登记退关', sensitive: false, onClick: () => onAmend('withdraw'), danger: true, hidden: !canClear || s.state === 'departed' },
     ] as ReasonedAction[]} />}
     {!!c.amendments?.length && <DetailBlock title={uiText('改单与补充')}>{c.amendments.map((a, i) => <div key={i} className="mist-note">{safeBusinessDate(a.at)} · {uiText(({ amend: '改单', withdraw: '退关', attach: '补充附件' })[a.kind])} · {a.reason} · {a.actor}</div>)}</DetailBlock>}
     <Facts items={[

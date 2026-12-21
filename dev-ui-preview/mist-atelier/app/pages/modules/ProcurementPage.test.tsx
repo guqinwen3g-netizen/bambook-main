@@ -2266,3 +2266,20 @@ it('W4-C P1: defensively hides price on priceMasked purchase and ignores reverse
   const stDlg = getByRole(document.body, 'dialog', { name: '提交结算' });
   expect(stDlg.textContent).not.toContain('拒收与退换');
 });
+
+it('W5-C: adds 前往应付结算 shortcut on fully delivered purchase status banner when payables access is allowed', async () => {
+  store.state!.fulfillment.purchases.push(
+    purchase('p-done-pay', approved({
+      quantity: 100,
+      received: 100,
+      offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: 'ok', fileIds: [], revision: 1 },
+      supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', evidence: 'ok', confirmedDue: '2026-10-30', fileIds: [], revision: 1 },
+    })),
+  );
+  store.workspace = { id: 'ws-done', revision: 1 };
+  render('p-done-pay');
+  const detail = host.querySelector('[data-purchase-detail="p-done-pay"]') as HTMLElement;
+  go.mockClear();
+  await click(getByRole(detail, 'button', { name: '前往应付结算' }));
+  expect(go).toHaveBeenCalledWith('payment-vouchers', undefined, { section: 'payables' });
+});

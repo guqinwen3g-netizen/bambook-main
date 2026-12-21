@@ -154,8 +154,8 @@ export function SampleRequests() {
     const sampleUnits = SAMPLE_UNIT_VALUES.map(u => ({ value: u, label: uiUnit(u) }));
     return { title: r ? `修改索样 ${r.code}` : '新建索样申请', submitLabel: r ? '保存' : '提交',
     sections: [{ id: 'sample', label: '样品', fields: ['customerId', 'orderId', 'description', 'quantity', 'unit', 'neededBy'] }, { id: 'ship', label: '寄送与收费', fields: ['recipient', 'address', 'feeAmount', 'feeCurrency', 'note'] }],
-    fields: [field('customerId', '客户', 'select', true, [emptyOption, ...activeCustomers(state, r?.customerId).map(c => ({ value: c.id, label: c.name }))]),
-      field('orderId', '关联订单', 'select', false, [emptyOption, ...(state?.orders || []).filter(o => !o.governance || !['cancelled', 'void'].includes(o.governance.status)).map(o => ({ value: o.id, label: `${o.code} · ${o.customer}` }))]),
+    fields: [field('customerId', '客户', 'select', true, [emptyOption, ...activeCustomers(state, r?.customerId).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))]),
+      field('orderId', '关联订单', 'select', false, [emptyOption, ...(state?.orders || []).filter(o => !o.governance || !['cancelled', 'void'].includes(o.governance.status)).map(o => ({ value: o.id, label: `${o.code} · ${o.customer}`, preserveLabel: true }))]),
       field('description', '样品要求', 'textarea'), { ...field('quantity', '数量', 'number'), min: 0.0001 }, field('unit', '单位', 'select', true, sampleUnits),
       field('recipient', '收件人'), field('address', '寄送地址', 'textarea'), field('neededBy', '需要日期', 'date'),
       { ...field('feeAmount', '样品费', 'number', false), min: 0 }, field('feeCurrency', '样品费币种', 'select', false, CURRENCIES.map(c => ({ value: c.value, label: c.label }))), field('note', '备注', 'textarea', false)],

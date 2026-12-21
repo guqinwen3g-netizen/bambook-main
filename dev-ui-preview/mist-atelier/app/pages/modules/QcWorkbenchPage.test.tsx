@@ -1699,3 +1699,47 @@ it('W4-C P1-4: guards QcReportEditor & QcDispositionPanel across sessionKey/task
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W5-C: offers downstream shipment jump on passed production and released incoming QC tasks when shipments:read is granted', async () => {
+  const s = store.state!;
+  s.orders.push(
+    { id: 'o-qc-exp', code: 'SO-QC-EXP', type: 'garment', customerId: 'c-exp', customer: '海外甲', currency: 'USD', ownerId: 'sales', governance: { status: 'approved', contract: { kind: 'external' } } } as any,
+    { id: 'o-qc-dom', code: 'SO-QC-DOM', type: 'garment', tradeScope: 'domestic', customerId: 'c-dom', customer: '内销乙', currency: 'CNY', ownerId: 'sales', governance: { status: 'approved', contract: { kind: 'external' } } } as any,
+  );
+  s.orderLines.push(
+    { id: 'l-qc-exp', orderId: 'o-qc-exp', name: '外套', style: 'EX-1', img: 'coat', qty: 100, unit: '件', price: 10, made: 100, qc: 100 } as any,
+    { id: 'l-qc-dom', orderId: 'o-qc-dom', name: '衬衫', style: 'DM-1', img: 'coat', qty: 50, unit: '件', price: 50, made: 50, qc: 50 } as any,
+  );
+  s.productions.push({ id: 'p-qc-exp', code: 'PR-QC-EXP', orderId: 'o-qc-exp', lineId: 'l-qc-exp', factory: '合成工厂', qty: 100, pct: 100, col: 'done', due: '2026-10-30' } as any);
+  s.fulfillment.qcReports.push(
+    { id: 'rep-prod-ok', taskId: 'qc-prod-ok', result: 'pass', report: 'OK', opinion: '合格', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any,
+    { id: 'rep-iqc-ok', taskId: 'qc-iqc-ok', result: 'pass', report: 'OK', opinion: '来料合格', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any,
+  );
+  s.fulfillment.qcTasks.push(
+    task('qc-prod-ok', { kind: 'production', source: { kind: 'orderLine', orderId: 'o-qc-exp', lineId: 'l-qc-exp', productionId: 'p-qc-exp' }, state: 'reported', reportIds: ['rep-prod-ok'] }),
+    task('qc-iqc-ok', { kind: 'incoming', source: { kind: 'orderLine', orderId: 'o-qc-dom', lineId: 'l-qc-dom' }, incoming: { receiptId: 'r-ok', stockId: 'stk-ok', quantity: 50, unit: '件', name: '衬衫', releasedAt: '2026-10-12T02:00:00Z', releasedBy: '仓库' }, state: 'reported', reportIds: ['rep-iqc-ok'] }),
+  );
+
+  // 1) Export production QC passed -> 排入出运计划
+  render('qc-prod-ok');
+  go.mockClear();
+  await click(getByRole(host, 'button', { name: '排入出运计划' }));
+  expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans', customerId: 'c-exp', orderLineId: 'l-qc-exp', productionId: 'p-qc-exp' });
+
+  // 2) Domestic incoming QC released -> 安排发货
+  render('qc-iqc-ok');
+  go.mockClear();
+  await click(getByRole(host, 'button', { name: '安排发货' }));
+  expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'order:o-qc-dom', customerId: 'c-dom', orderLineId: 'l-qc-dom' });
+
+  // 3) Without shipments:read -> hidden
+  session.denied.add('shipments:read');
+  render('qc-prod-ok');
+  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+  session.denied.delete('shipments:read');
+
+  // 4) Once order is fully departed -> hidden
+  s.fulfillment.shipments.push({ id: 'shp-done', code: 'SHP-DONE', state: 'departed', lines: [{ orderId: 'o-qc-exp', lineId: 'l-qc-exp', quantity: 100 }] } as any);
+  render('qc-prod-ok');
+  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+});

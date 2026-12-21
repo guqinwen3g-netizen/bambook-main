@@ -959,4 +959,28 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
       bindBusinessClock(undefined);
     }
   });
+
+  it('W5-C: distinguishes empty opportunities from filtered empty, puts 新建客户 in empty state for writers, and shows read-only hint when read-only', async () => {
+    // 1) Empty customers with write permission -> single primary 新建客户 inside empty state
+    bridge.current.state.customers = [];
+    bridge.canCreate = true;
+    await mount();
+    expect(host.textContent).toContain('还没有客户档案');
+    const createBtns = getAllByRole(host, 'button', { name: '新建客户' });
+    expect(createBtns).toHaveLength(1);
+
+    // 2) Empty customers without write permission -> concise read-only description, no 新建客户 button
+    bridge.canCreate = false;
+    await mount();
+    expect(host.textContent).toContain('当前账号仅只读，请联系业务建档');
+    expect(queryByRole(host, 'button', { name: '新建客户' })).toBeNull();
+
+    // 3) Empty opportunities (none across company) -> shows 还没有商机记录 instead of 没有符合条件的商机
+    bridge.current.state.customers = [customer('c-opp')];
+    bridge.current.state.opportunities = [];
+    await mount();
+    await act(async () => getByRole(host, 'tab', { name: /商机/ }).click());
+    expect(host.textContent).toContain('还没有商机记录');
+    expect(host.textContent).not.toContain('没有符合条件的商机');
+  });
 });

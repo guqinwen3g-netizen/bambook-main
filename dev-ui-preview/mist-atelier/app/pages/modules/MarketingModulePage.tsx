@@ -22,7 +22,7 @@ import {
   marketCsv,
   marketField,
   marketFormValues,
-  marketLabels,
+  marketLabel,
   marketOpts,
   marketStatus,
   marketText,
@@ -50,7 +50,7 @@ function leadInput(
       marketField('email', '邮箱'),
       marketField('phone', '电话'),
       marketField('demand', '采购需求', { type: 'textarea', required: true }),
-      marketField('customerId', '关联现有客户', { type: 'select', options: [{ value: '', label: '尚未关联' }, ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name }))] }),
+      marketField('customerId', '关联现有客户', { type: 'select', options: [{ value: '', label: '尚未关联' }, ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
       marketField('followUpDate', '下次跟进日期', { type: 'date' }),
       marketField('estimatedValue', '预计金额', { required: true }),
       marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
@@ -98,7 +98,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       description: same ? '默认关联同名客户，不重复建档。' : '选择新建客户时按线索公司与联系人建立档案；不代表成交或收到货款。',
       initialValues: { customerId: r.customerId || same?.id || '', withOpportunity: false, title: parent?.name ? `${r.company} · ${parent.name}` : r.company, domain: '', amount: r.estimatedValue, currency: r.currency, expectedDate: '' },
       fields: [
-        marketField('customerId', '客户', { type: 'select', options: [...(same ? [] : [{ value: '', label: '新建客户：' + r.company }]), ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name }))] }),
+        marketField('customerId', '客户', { type: 'select', options: [...(same ? [] : [{ value: '', label: ui`新建客户：${r.company}`, preserveLabel: true }]), ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
         marketField('withOpportunity', '同时建立商机', { type: 'checkbox' }),
         marketField('title', '商机名称'),
         marketField('domain', '业务板块', { type: 'select', options: [{ value: '', label: '请选择业务板块' }, { value: 'garment', label: '成衣' }, { value: 'fabric', label: '面料' }] }),
@@ -145,11 +145,14 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
     };
   };
   if (editor) return <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />;
-  return <><BackLink onClick={onBack}>{uiText("返回")}{uiText(source === 'campaign' ? '营销活动' : '展会')}</BackLink>
-    {!parent && <Banner tone="warn" title={uiText("来源活动不存在")}>{uiText("请返回列表选择有效活动，不可在未知来源下新建线索。")}</Banner>}
-    {!can && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有此来源的线索写权限。")}</Banner>}
+  return <>
     <ModuleWorkbench
       title={ui`${parent?.name || uiText('来源未找到')} · 线索`}
+      tabs={<div className="mist-col" style={{ gap: 8 }}>
+        <BackLink onClick={onBack}>{uiText("返回")}{uiText(source === 'campaign' ? '营销活动' : '展会')}</BackLink>
+        {!parent && <Banner tone="warn" title={uiText("来源活动不存在")}>{uiText("请返回列表选择有效活动，不可在未知来源下新建线索。")}</Banner>}
+        {!can && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有此来源的线索写权限。")}</Banner>}
+      </div>}
       rows={rows}
       pageSize={20}
       headerActions={can && parent ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId))}>{uiText('新建')}</Button> : undefined}
@@ -160,7 +163,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
         { key: 'follow', header: '下次跟进', width: '120px', sortValue: r => r.followUpDate, render: r => <span className={leadOverdue(r, day) ? 'mist-tone-bad' : ''}>{r.followUpDate || uiText('未计划')}{leadOverdue(r, day) ? ` · ${uiText('逾期')}` : ''}</span> },
         { key: 'status', header: '状态', width: '100px', render: r => marketStatus(r.status) },
       ]}
-      exportRows={filtered => marketCsv('线索', ['联系人', '公司', '邮箱', '电话', '需求', '状态', '预计金额', '实际金额', '币种'], filtered.map(r => [r.name, r.company, r.email, r.phone, r.demand, marketLabels[r.status], r.estimatedValue, r.actualValue, r.currency]))}
+      exportRows={filtered => marketCsv('线索', ['联系人', '公司', '邮箱', '电话', '需求', '状态', '预计金额', '实际金额', '币种'], filtered.map(r => [r.name, r.company, r.email, r.phone, r.demand, marketLabel(r.status), r.estimatedValue, r.actualValue, r.currency]))}
       detailSurface="sections"
       detail={r => <>
         <MarketDetailCard>
@@ -171,7 +174,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
             { label: '需求', value: r.demand },
             { label: '预计金额', value: r.currency + ' ' + r.estimatedValue },
             { label: '录入说明', value: r.note || uiText('未填写') },
-            ...(r.followUps?.length ? [{ label: '跟进记录', value: <div className="mist-col" style={{ gap: 2 }} data-lead-followups>{r.followUps.map((f, i) => <span key={i}>{f.actor} · {businessWhen(f.at)} · {uiText(marketLabels[f.status as MarketLead['status']] || f.status)}{f.note ? ' · ' + f.note : ''}</span>)}</div> }] : []),
+            ...(r.followUps?.length ? [{ label: '跟进记录', value: <div className="mist-col" style={{ gap: 2 }} data-lead-followups>{r.followUps.map((f, i) => <span key={i}>{f.actor} · {businessWhen(f.at)} · {uiText(marketLabel(f.status))}{f.note ? ' · ' + f.note : ''}</span>)}</div> }] : []),
           ]} />
           <ActionBar busy={w.saving || !!w.pending} actions={[
             { label: '记录进展', onClick: () => setDialog(progress(r)), reason: !can ? '没有线索写权限' : r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : false },
@@ -247,7 +250,7 @@ export function MarketingPage() {
     { value: '', label: '未选择' },
     ...w.market.products
       .filter(p => p.status === 'active' || (!!selectedId && p.id === selectedId))
-      .map(p => ({ value: p.id, label: `${p.sku} ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}` })),
+      .map(p => ({ value: p.id, label: `${p.sku} ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}`, preserveLabel: true })),
   ];
   const campaignInput = (r?: MarketCampaign): ModuleEditorSpec => { const snap = revLock.capture(); return {
     title: r ? '编辑营销活动' : '创建营销活动',
@@ -260,8 +263,8 @@ export function MarketingPage() {
     fields: [
       marketField('name', '活动名称', { required: true }),
       marketField('type', '活动类型', { required: true, type: 'choice', options: CAMPAIGN_TYPES }),
-      marketField('seasonId', '关联季节', { type: 'select', options: [{ value: '', label: '未关联' }, ...w.market.seasons.map(s => ({ value: s.id, label: s.code + ' ' + s.name }))] }),
-      marketField('showId', '关联展会', { type: 'select', options: [{ value: '', label: '未关联' }, ...w.market.shows.map(s => ({ value: s.id, label: s.name }))] }),
+      marketField('seasonId', '关联季节', { type: 'select', options: [{ value: '', label: '未关联' }, ...w.market.seasons.map(s => ({ value: s.id, label: s.code + ' ' + s.name, preserveLabel: true }))] }),
+      marketField('showId', '关联展会', { type: 'select', options: [{ value: '', label: '未关联' }, ...w.market.shows.map(s => ({ value: s.id, label: s.name, preserveLabel: true }))] }),
       marketField('startDate', '开始日期', { type: 'date', required: true }),
       marketField('endDate', '结束日期', { type: 'date', required: true }),
       marketField('target', '目标客户群', { required: true }),
@@ -291,7 +294,7 @@ export function MarketingPage() {
     initialValues: r ? { ...marketFormValues(r), productId: r.productIds[0] || '' } : { name: '', customerId: '', productId: '', note: '' },
     fields: [
       marketField('name', '画册名称', { required: true }),
-      marketField('customerId', '目标客户', { type: 'select', options: [{ value: '', label: '通用资料' }, ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name }))] }),
+      marketField('customerId', '目标客户', { type: 'select', options: [{ value: '', label: '通用资料' }, ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
       marketField('productId', '产品', { type: 'select', optionsOf: () => productOptions(r?.productIds[0]), required: true }),
       marketField('note', '介绍与说明', { type: 'textarea' }),
     ],

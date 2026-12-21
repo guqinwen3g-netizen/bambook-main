@@ -1058,4 +1058,54 @@ describe('W144 DevDetailPage expectedRevision locking',()=>{
       {expectedRevision:3},
     );
   });
+
+  it('W5-C: guards qcLabel/resultLabel against prototype keys, handles invalid timestamps safely, and navigates on development.version.recordMinor recovery',async()=>{
+    bridge.current.state.versions[0]={
+      ...bridge.current.state.versions[0],
+      qc:{
+        result:'toString' as any,
+        reviewer:'QC甲',
+        reviewedAt:'invalid-date',
+        report:'R-PROTO',
+        opinion:'安全渲染',
+        measurements:[],
+      },
+      qcHistory:[{
+        result:'constructor' as any,
+        reviewer:'QC乙',
+        reviewedAt:'2026-10-12T08:00:00Z',
+        report:'R-HIST',
+        opinion:'历史记录',
+      } as any],
+      confirmations:[{
+        id:'c-proto',
+        result:'toString' as any,
+        confirmer:'客户',
+        organization:'客户公司',
+        confirmedAt:'not-a-timestamp',
+        basis:'邮件',
+        originalText:'',
+      } as any],
+    };
+    await mount('va');
+    expect(host.textContent).toContain('R-PROTO');
+    expect(host.textContent).not.toContain('function toString');
+    expect(host.textContent).not.toContain('function Object');
+    expect(host.textContent).not.toContain('NaN');
+
+    // Pending recovery for development.version.recordMinor navigates to the recovered versionId
+    bridge.current.pending={
+      requestId:'req-minor',
+      command:{type:'development.version.recordMinor',payload:{devId:'dev-a'}},
+      status:'pending',
+    };
+    bridge.current.recover=vi.fn().mockResolvedValue({
+      status:'succeeded',
+      result:{devId:'dev-a',versionId:'va-minor-1'},
+    });
+    await redraw('va');
+    go.mockClear();
+    await click('核对原操作结果');
+    expect(go).toHaveBeenCalledWith('development/detail','dev-a',{versionId:'va-minor-1'});
+  });
 });

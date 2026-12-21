@@ -655,4 +655,38 @@ describe('quotation editor source concurrency',()=>{
    { expectedRevision: 4 },
   );
  });
+
+ it('W5-C: guards marketLabel against prototype keys, falls back Invalid Date in MarketHistory, and translates 产品档案 fallback in en-US', async () => {
+  const { marketLabel, marketOpts } = await import('./marketShared');
+  const { ensureEnglishCatalogue, setInterfaceLanguage } = await import('../../../../../services/interfaceLanguage');
+  expect(marketLabel('toString')).toBe('toString');
+  expect(marketLabel('constructor')).toBe('constructor');
+  expect(marketOpts(['toString'])).toEqual([{ value: 'toString', label: 'toString' }]);
+
+  const b = bridge.current!;
+  b.state.market.lookbooks.push({
+   id: 'lb-w5c', name: '画册甲', customerId: 'c1', productIds: ['missing-prod-id'],
+   status: 'Draft', preparedAt: null, snapshots: [], fileIds: [], note: '', createdAt: '', updatedAt: '',
+  } as any);
+  b.state.market.campaigns.push({
+   id: 'camp-w5c', code: 'CMP-W5C', name: '活动甲', type: 'Email', seasonId: '', showId: '',
+   startDate: '2026-10-01', endDate: '2026-10-30', target: '客户', owner: '市场',
+   currency: 'USD', budget: '100', actualCost: '0', status: 'Draft',
+   productIds: [], fileIds: [], note: '', createdAt: '', updatedAt: '',
+  } as any);
+  b.state.events.push({ id: 'ev-bad-date', entityType: 'campaign', entityId: 'camp-w5c', actor: '市场', at: 'invalid-date-str', text: '测试无效日期事件' });
+  try {
+   await ensureEnglishCatalogue();
+   setInterfaceLanguage('en-US');
+   await mount('marketing', 'lb-w5c', 'lookbooks', 'full');
+   expect(host.textContent).not.toContain('产品档案');
+   expect(host.textContent).toContain('Product profile');
+   await reroute('marketing', 'camp-w5c', 'campaigns', 'full');
+   expect(host.textContent).not.toContain('Invalid Date');
+   expect(host.textContent).toContain('invalid-date-str');
+  } finally {
+   act(() => setInterfaceLanguage('zh-CN'));
+   localStorage.removeItem('bambook.device.locale');
+  }
+ });
 });

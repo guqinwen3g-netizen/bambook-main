@@ -1156,3 +1156,35 @@ it('W178: preserves dynamic Select labels, Dialog metadata, import DataTable cel
     setInterfaceLanguage('zh-CN');
   }
 });
+
+it('W5-C: syncs route.id with keepScroll on receipt selection and invoice preview, and guides empty invoice tab', async () => {
+  const s = store.value.state;
+  s.receipts.push({ id: 'receipt-2', code: 'R-EUR-2', date: today(), payer: '客户二', amount: 80, remaining: 80, currency: 'EUR', ref: '二号流水', state: 'unmatched' });
+  route = { view: 'payment-vouchers', section: 'receivables' };
+  render();
+  go.mockClear();
+  const receiptRows = getAllByRole(getByRole(host, 'table', { name: '到账流水' }), 'row');
+  await act(async () => receiptRows[2].click());
+  expect(go).toHaveBeenCalledWith('payment-vouchers', 'receipt-2', { section: 'receivables' }, { keepScroll: true });
+
+  // Switch to invoice tab and open/close invoice preview -> syncs and clears route.id preserving section
+  await act(async () => getByRole(host, 'tab', { name: /发票/ }).click());
+  go.mockClear();
+  const invRows = getAllByRole(getByRole(host, 'table', { name: '发票' }), 'row');
+  await act(async () => invRows[1].click());
+  expect(go).toHaveBeenCalledWith('payment-vouchers', 'invoice', { section: 'receivables' }, { keepScroll: true });
+  const previewDlg = getByRole(document.body, 'dialog', { name: 'INV-EUR' });
+  go.mockClear();
+  await act(async () => getByRole(previewDlg, 'button', { name: '关闭' }).click());
+  expect(go).toHaveBeenCalledWith('payment-vouchers', undefined, { section: 'receivables' }, { keepScroll: true });
+
+  // Empty invoice tab shows concise prerequisite guidance and jump button
+  s.invoices = [];
+  route = { view: 'payment-vouchers' };
+  render();
+  await act(async () => getByRole(host, 'tab', { name: /发票/ }).click());
+  expect(host.textContent).toContain('签发出口 CI 或开具国内发票后显示');
+  go.mockClear();
+  await act(async () => getByRole(host, 'button', { name: '前往货运管理' }).click());
+  expect(go).toHaveBeenCalledWith('shipments');
+});

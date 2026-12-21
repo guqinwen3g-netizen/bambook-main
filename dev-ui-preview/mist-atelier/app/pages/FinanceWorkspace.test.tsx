@@ -287,3 +287,18 @@ it('W160: hides empty-state FX lock/settlement buttons while workspace state is 
   expect(queryByRole(getByRole(host, 'table', { name: '锁汇与结汇记录' }), 'button', { name: '登记锁汇' })).toBeNull();
   expect(queryByRole(getByRole(host, 'table', { name: '锁汇与结汇记录' }), 'button', { name: '登记结汇' })).toBeNull();
 });
+
+it('W5-C: shows concise empty guidance and 前往应收待办 button on empty FinanceRecords', () => {
+  const s = empty();
+  const go = vi.fn();
+  store.value = { state: s, workspace: { id: 'space', access: { hidden: [] } }, loading: false, saving: false, pending: null, run: vi.fn() };
+  act(() => root.render(
+    <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'payment-vouchers', section: 'records' }, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+      <FinanceRecords onReceipt={vi.fn()} />
+    </Nav.Provider></ToastProvider></MistRoot>,
+  ));
+  const table = getByRole(host, 'table', { name: '收付款记录' });
+  expect(table.textContent).toContain('登记银行到账或付款凭证后显示');
+  act(() => getByRole(table, 'button', { name: '前往应收待办' }).click());
+  expect(go).toHaveBeenCalledWith('payment-vouchers');
+});

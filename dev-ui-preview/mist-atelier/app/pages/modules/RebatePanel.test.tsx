@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { Nav } from '../../nav';
 import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { ModuleEditorSpec } from './ModuleWorkbench';
 import { RebateClaimBlock, RebateDeadlinesCard, RebateRatesCard, customsCandidateTaxMasked } from './RebatePanel';
@@ -637,4 +638,42 @@ it('W145 B1: advances from receipt 11 to external WorkspaceContext revision 14 w
   run.mockResolvedValueOnce({ revision: 20 });
   await opened.at(-1)!.submit({ reason: 'ctx推进' });
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.claim.withdraw' }), { expectedRevision: 19 });
+});
+
+it('W5-C: offers quiet finance shortcuts when rebate filing lacks VAT bills or reconciliation lacks CNY receipts', async () => {
+  const go = vi.fn();
+  const state = buildState();
+  const c = state.fulfillment.customs[0];
+  c.status = 'cleared';
+  const s = state.fulfillment.shipments.find(x => x.id === c.shipmentId)!;
+  s.state = 'departed';
+  s.departedAt = '2026-10-14T08:00:00Z';
+
+  // 1) Blocked by missing VAT special invoices -> quiet 前往应付核对专票
+  state.exportRebate!.claims = [];
+  state.payables.bills = [];
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'customs' }, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+        <RebateClaimBlock state={state} customs={c} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </Nav.Provider></ToastProvider></MistRoot>,
+    );
+  });
+  await act(async () => getByRole(host, 'button', { name: '前往应付核对专票' }).click());
+  expect(go).toHaveBeenCalledWith('payment-vouchers', undefined, { section: 'payables' });
+
+  // 2) Approved claim blocked by no available CNY receipts -> quiet 前往登记退税到账
+  const state2 = buildState();
+  state2.exportRebate!.claims[0].state = 'approved';
+  state2.receipts = [];
+  go.mockClear();
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'customs' }, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+        <RebateClaimBlock state={state2} customs={state2.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </Nav.Provider></ToastProvider></MistRoot>,
+    );
+  });
+  await act(async () => getByRole(host, 'button', { name: '前往登记退税到账' }).click());
+  expect(go).toHaveBeenCalledWith('payment-vouchers');
 });

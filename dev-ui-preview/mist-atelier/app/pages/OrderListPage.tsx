@@ -1,7 +1,7 @@
 import { addToMap } from '../../../../server/src/shared/numericMap';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { useTeamOriginLookup } from '../runtime/teamView';
-import {businessNow,businessToday} from '../runtime/businessClock';
+import {businessDate,businessNow,businessToday} from '../runtime/businessClock';
 import {OrderProductThumb} from './OrderProductThumb';
 /**
  * T3 宽表列表模板 —— 对应真实模块：订单管理（OrderManager）及所有纯记录列表。
@@ -43,8 +43,8 @@ export function downloadMistCsv(filename: string, headings: string[], rows: Arra
 }
 
 export function mistDate(value: string): Date | null {
-  const normalized = /^\d{2}\/\d{2}$/.test(value) ? `${businessNow().getFullYear()}-${value.replace('/', '-')}` : value;
-  const date = new Date(normalized.includes('T') ? normalized : `${normalized}T12:00:00`);
+  const normalized = /^\d{2}\/\d{2}$/.test(value) ? `${businessDate(businessNow()).slice(0, 4)}-${value.replace('/', '-')}` : value;
+  const date = new Date(normalized.includes('T') ? normalized : `${normalized}T12:00:00+08:00`);
   return Number.isFinite(date.getTime()) ? date : null;
 }
 
@@ -298,7 +298,7 @@ export function OrderListPage() {
     <Tabs<'garment' | 'fabric'> value={tab} onChange={value=>{setTab(value);rememberPreferredDomain(value,{userId:session.user?.id,workspaceId:workspace?.id});setStatus('all');}} options={[{ value: 'garment', label: '成衣订单', count: garmentCount, guideKey: 'orders.tab.garment', guideLabel: uiText('成衣订单') }, { value: 'fabric', label: '面料订单', count: fabricCount, guideKey: 'orders.tab.fabric', guideLabel: uiText('面料订单') }]} />
     <Toolbar><span data-ai-guide="orders.search" data-ai-guide-label={uiText("搜索订单")}><SearchField value={q} onChange={setQ} placeholder={uiText("订单号、客户或季节")} /></span><Dropdown label={uiText("主单审批")} value={approvalFilter} onChange={setApprovalFilter} options={[{value:'all',label:'全部有效'},{value:'draft',label:'草稿'},{value:'pending',label:'待审批'},{value:'approved',label:'已批准'},{value:'rejected',label:'已退回'},{value:'void',label:'已作废'},{value:'cancelled',label:'已取消'}]}/><span data-ai-guide="orders.status-filter" data-ai-guide-label={uiText("按状态筛选")} style={{ display: 'inline-flex' }}><Dropdown label={uiText("状态")} value={status} onChange={setStatus} options={[{ value: 'all', label: '全部' }, ...statusOptions]} /></span>{customerId && <TextLink onClick={() => go('orders')}>{uiText("清除客户筛选")}</TextLink>}</Toolbar>
     <Card><DataTable density={density} ariaLabel={uiText("订单")} columns={cols} rows={sortedRows.slice((currentPage - 1) * 20, currentPage * 20)} rowKey={order => order.id} sort={sort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally loading={loading} onRowClick={order => go('orders/detail', order.id,{customerId,section:tab})}
-      empty={<EmptyState icon={SearchX} title={uiText(filtersActive ? '没有匹配的订单' : `还没有${tab === 'garment' ? '成衣' : '面料'}订单`)} action={filtersActive ? <TextLink onClick={clearFilters}>{uiText("清除筛选")}</TextLink> : canWrite ? <Button icon={Plus} onClick={() => setCreateOpen(true)}>{uiText("新建订单")}</Button> : undefined} />}
+      empty={<EmptyState icon={SearchX} title={uiText(filtersActive ? '没有匹配的订单' : `还没有${tab === 'garment' ? '成衣' : '面料'}订单`)} description={!filtersActive && !canWrite ? uiText('当前账号仅只读，暂不能新建订单') : undefined} action={filtersActive ? <TextLink onClick={clearFilters}>{uiText("清除筛选")}</TextLink> : canWrite ? <Button icon={Plus} onClick={() => setCreateOpen(true)}>{uiText("新建订单")}</Button> : undefined} />}
       footer={<><span>{rows.length} {countUnit(rows.length, '个订单', 'order', 'orders')}</span><Pagination page={currentPage} pages={pages} onChange={setPage} /></>} /></Card>
   </MistPage>;
 }

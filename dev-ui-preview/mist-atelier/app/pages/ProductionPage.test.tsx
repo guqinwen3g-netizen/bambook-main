@@ -6,6 +6,7 @@ import {getAllByRole,getByLabelText,getByRole,queryByRole,within} from '@testing
 import {MistRoot,ToastProvider} from '../../../../components/mist';
 import {applyMistCommand,createMistState,type MistContext,type MistCommand,type MistState} from '../../../../server/src/shared/mistWorkspace';
 import {Nav,type Route} from '../nav';
+import {businessDate} from '../runtime/businessClock';
 import {ProductionPage,productionWindow,productionInWindow,parseProductionSizes,productionGanttPosition} from './ProductionPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
 
@@ -1541,4 +1542,39 @@ it('W180-D: renders drawer hold date, reversed completion date and due input saf
   expect(drawer.textContent).toContain('2026-12-21');
   const dueInput = [...drawer.querySelectorAll('input[type="date"]')][1] as HTMLInputElement;
   expect(dueInput.value).toBe('2026-12-21');
+});
+
+it('W5-C: syncs route.id with keepScroll on open/close, uses Shanghai business day for week/month windows, and guides empty state to procurement', async () => {
+  // 1. Shanghai business day boundary: 2026-10-12T17:00:00Z is 2026-10-13 01:00+08:00 (Tuesday in Shanghai)
+  const utcEveningMon = new Date('2026-10-12T17:00:00Z');
+  const shWeek = productionWindow('week', utcEveningMon);
+  expect([businessDate(shWeek.start), businessDate(shWeek.end)]).toEqual(['2026-10-12', '2026-10-19']);
+  const utcMonthEdge = new Date('2026-10-31T17:00:00Z'); // 2026-11-01 01:00+08:00
+  const shMonth = productionWindow('month', utcMonthEdge);
+  expect([businessDate(shMonth.start), businessDate(shMonth.end)]).toEqual(['2026-11-01', '2026-12-01']);
+
+  // 2. Open/close drawer syncs route.id with keepScroll: true
+  await mount({ view: 'production-board' });
+  await range('全部');
+  go.mockClear();
+  await act(async () => getByRole(host, 'button', { name: /未来分支乙/ }).click());
+  expect(go).toHaveBeenCalledWith('production-board', 'production-b', undefined, { keepScroll: true });
+  const drawer = getByRole(document.body, 'dialog', { name: 'PROD-B' });
+  go.mockClear();
+  await act(async () => getByRole(drawer, 'button', { name: '关闭' }).click());
+  expect(go).toHaveBeenCalledWith('production-board', undefined, undefined, { keepScroll: true });
+
+  // 3. Empty state shows concise prerequisite and permission-gated procurement jump
+  bridge.state!.productions = [];
+  await mount({ view: 'production-board' });
+  expect(host.textContent).toContain('批准加工或成品采购合同后自动生成');
+  const toProc = getByRole(host, 'button', { name: '前往采购管理' });
+  go.mockClear();
+  await act(async () => toProc.click());
+  expect(go).toHaveBeenCalledWith('procurement');
+
+  bridge.denied.add('procurement:read');
+  await mount({ view: 'production-board' });
+  expect(host.textContent).toContain('批准加工或成品采购合同后自动生成');
+  expect(queryByRole(host, 'button', { name: '前往采购管理' })).toBeNull();
 });

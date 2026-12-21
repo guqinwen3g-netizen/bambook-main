@@ -643,3 +643,17 @@ it('W123 polish: aligns link cells left with TextLink, keeps single-currency tot
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W5-C: gives top PlatformReports note bottom spacing and wraps bottom action row', () => {
+  seam.error = '';
+  seam.state = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: '财务' }, 'empty');
+  render('actual');
+  const note = host.querySelector<HTMLElement>('p.mist-note');
+  expect(note).not.toBeNull();
+  expect(note!.style.marginBottom).toBe('12px');
+
+  render('aging');
+  const bottomRow = [...host.querySelectorAll<HTMLElement>('.mist-row')].find(el => el.textContent?.includes('查看发票'));
+  expect(bottomRow).toBeTruthy();
+  expect(bottomRow!.style.flexWrap).toBe('wrap');
+});

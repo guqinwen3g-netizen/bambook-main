@@ -1,7 +1,7 @@
 import { addToMap } from '../../../../server/src/shared/numericMap';
 /** mar17：客户列表（按国家、等级、客户经理、最近下单筛选排序，可导出）。点行进入原客户详情。 */
 import React from 'react';
-import { Download, Target } from 'lucide-react';
+import { Download, Plus, Target } from 'lucide-react';
 import { Button, Card, DataTable, Dropdown, EmptyState, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, sortTableRows, StatCard, StatGrid, Tabs, Toolbar, type Column, type DataTableSort } from '../../../../components/mist';
 import { CRM_STAGE_LABEL, type CrmOpportunity, type CrmStage } from '../../../../server/src/shared/mistCrm';
 import { uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
@@ -137,11 +137,11 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
       <Dropdown label={uiText('负责人')} value={owner} onChange={setOwner} options={[{ value: 'all', label: '全部' }, ...owners.map(([id, n]) => ({ value: id, label: n, preserveLabel: true }))]} />
       <Dropdown label={uiText('预计成交月')} value={month} onChange={setMonth} options={[{ value: 'all', label: '全部' }, ...months.map(m => ({ value: m, label: m, preserveLabel: true }))]} />
     </Toolbar>
-    <Card><DataTable ariaLabel={uiText('商机总览')} rows={pagedRows} rowKey={o => o.id} columns={columns} sort={effectiveSort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally onRowClick={o => onOpen(o.customerId)} empty={<EmptyState title={uiText('没有符合条件的商机')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
+    <Card><DataTable ariaLabel={uiText('商机总览')} rows={pagedRows} rowKey={o => o.id} columns={columns} sort={effectiveSort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally onRowClick={o => onOpen(o.customerId)} empty={!all.length ? <EmptyState title={uiText('还没有商机记录')} description={uiText('在客户档案的商机页签中新建商机')} /> : <EmptyState title={uiText('没有符合条件的商机')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
   </>;
 }
 
-export function CustomerList({ state, actions, currentUserId, onOpen }: { state: MistState; actions: React.ReactNode; currentUserId?: string; onOpen: (id: string) => void }) {
+export function CustomerList({ state, actions, createAction, onCreate, createDisabled, currentUserId, onOpen }: { state: MistState; actions: React.ReactNode; createAction?: React.ReactNode; onCreate?: () => void; createDisabled?: boolean; currentUserId?: string; onOpen: (id: string) => void }) {
   useInterfaceLanguage();
   const workspace = useOptionalMistWorkspace();
   const session = useOptionalMistSession();
@@ -207,12 +207,12 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
     { key: 'st', header: '状态', width: '80px', render: c => c.archived ? <Pill>{uiText('已停用')}</Pill> : <Pill tone="ok">{uiText('合作中')}</Pill> },
   ];
   const emptyNode = !all.length
-    ? <EmptyState title={uiText('还没有客户档案')} />
+    ? <EmptyState title={uiText('还没有客户档案')} description={uiText(onCreate ? '建档后可跟进报价、开发与订单' : '当前账号仅只读，请联系业务建档')} action={onCreate ? <Button variant="primary" icon={Plus} disabled={createDisabled} data-ai-guide="crm.create" data-ai-guide-label={uiText('新建客户')} onClick={onCreate}>{uiText('新建客户')}</Button> : undefined} />
     : owner === '__mine__' && !needle && country === 'all' && grade === 'all' && status === 'active'
       ? <EmptyState title={uiText('还没有我负责的客户')} action={<Button variant="quiet" onClick={clearFilters}>{uiText('查看全部客户')}</Button>} />
       : <EmptyState title={uiText('没有符合条件的客户')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />;
   return <MistPage>
-    <PageHeader title={uiText('客户管理')} actions={<>{actions}<Button icon={Download} onClick={() => downloadModuleCsv(sanitizeExportFilename(`客户清单-${businessToday()}.csv`, '客户清单.csv'), ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], rows.map(c => [c.code, c.name, c.country, c.city, c.industry, c.grade, c.owner, c.currency, c.terms, c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button></>} />
+    <PageHeader title={uiText('客户管理')} actions={<>{actions}{(all.length > 0 || view !== 'customers') ? createAction : null}<Button icon={Download} onClick={() => downloadModuleCsv(sanitizeExportFilename(`客户清单-${businessToday()}.csv`, '客户清单.csv'), ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], rows.map(c => [c.code, c.name, c.country, c.city, c.industry, c.grade, c.owner, c.currency, c.terms, c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button></>} />
     <Tabs<'customers' | 'opportunities'> value={view} onChange={next => { setView(next); setSort(null); setPage(1); }} options={[{ value: 'customers', label: '客户' }, { value: 'opportunities', label: '商机总览', count: openOpportunityCount || undefined, guideKey: 'crm.tab.opportunities', guideLabel: uiText('商机总览') }]} />
     {view === 'opportunities' ? <OpportunityBoard state={state} scopeKey={scopeKey} onOpen={onOpen} /> : <>
     <Toolbar>

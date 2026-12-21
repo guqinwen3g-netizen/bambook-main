@@ -3,14 +3,17 @@ import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** QC 工作台：先选面料 / 成衣专业板块，再分样品评审 / 生产检验；任务按工厂与检查地点分组，详情承接报告、门禁与业务恢复。 */
 import React from 'react';
-import { CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Download, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Shirt, UserRoundCheck } from 'lucide-react';
+import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Download, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Ship, Shirt, UserRoundCheck } from 'lucide-react';
 import { FormFooter, BackLink, Banner, Button, Card, CardBody, CardButton, useTabNavigation, CardHeader, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, Icon, Kanban, MeasurementTable, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Select, Tabs, TextArea, TextInput, TextLink, Tile, Toolbar, UploadZone, sanitizePastedNumber, useToast, type Tone } from '../../../../../components/mist';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import {fabricQcFacts,type FabricFactDraft} from '../fabricQcFacts';
 import type { MistCommand, MistQc, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
 import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask, FulfillmentSample, FulfillmentSampleSource } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentBranchCode, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker, qcTaskUsesFabricTool } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentBranchCode, fulfillmentProductionQcPassed, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker, qcTaskUsesFabricTool } from '../../../../../server/src/shared/mistFulfillment';
+import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
+import { isLineClosed } from '../../../../../server/src/shared/mistOrderClosure';
+import { isDirectIqcTaskPassed, lineShipping } from '../orderLineTrack';
 import { useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
 import { useMistSession, useOptionalMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
@@ -456,8 +459,9 @@ export function QcWorkbenchPage() {
     }
     return undefined;
   })();
+  const canShipments = session.hasPermission('shipments:read') && session.canAccessView?.(AppView.Shipments) !== false;
   const detail = current && state
-    ? <QcTaskDetail task={current} state={state} me={session.user?.id || ''} canQc={canQc(current.domain)} canBusiness={session.hasPermission('orders:write')} locked={locked}
+    ? <QcTaskDetail task={current} state={state} me={session.user?.id || ''} canQc={canQc(current.domain)} canBusiness={session.hasPermission('orders:write')} canShipments={canShipments} locked={locked}
         onClaim={() => void act({ type: 'fulfillment.qc.claim', payload: { id: current.id, domain: current.domain } }, ui`已认领 ${current.code}`)}
         onReport={() => setReportTaskId(current.id)}
         onConfirm={() => setDialog(confirmSpec(current))}
@@ -522,8 +526,8 @@ export function QcWorkbenchPage() {
   </MistPage>;
 }
 
-function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked, onClaim, onReport, onConfirm, onContinue, onTransfer, onReschedule, onCancel, onRelease, onBack, backLabel }: {
-  task: FulfillmentQcTask; state: MistState; me: string; canQc: boolean; canBusiness: boolean; canRelease?: boolean; locked: boolean; onRelease?: () => void;
+function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, canShipments = false, locked, onClaim, onReport, onConfirm, onContinue, onTransfer, onReschedule, onCancel, onRelease, onBack, backLabel }: {
+  task: FulfillmentQcTask; state: MistState; me: string; canQc: boolean; canBusiness: boolean; canRelease?: boolean; canShipments?: boolean; locked: boolean; onRelease?: () => void;
   onClaim: () => void; onReport: () => void; onConfirm: () => void; onContinue: () => void; onTransfer: () => void; onReschedule: () => void; onCancel?: () => void; onBack?: () => void; backLabel: string;
 }) {
   const { go } = useNav();
@@ -543,6 +547,32 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
   const confirmable = task.kind === 'sample' && task.source.kind === 'orderLine' && task.state === 'reported';
   const ownerId = task.source.kind === 'orderLine' ? state.orders.find(order => order.id === (task.source as { orderId: string }).orderId)?.ownerId : undefined;
   const continuable = task.state === 'awaiting_business' || (task.kind === 'sample' && task.businessConfirmation?.result === 'approved' && !task.businessContinued);
+  const downstreamShipment = (() => {
+    if (!canShipments || task.source.kind !== 'orderLine') return null;
+    const src = task.source;
+    const order = state.orders.find(o => o.id === src.orderId);
+    if (!order || order.governance?.contract?.kind === 'internal' || ['void', 'cancelled'].includes(order.governance?.status || '')) return null;
+    const openOrderLines = state.orderLines.filter(l => l.orderId === order.id && !isLineClosed(l));
+    if (!openOrderLines.length || openOrderLines.every(l => lineShipping(state, l).departed >= l.qty)) return null;
+    const latestReport = reports[0];
+    const prodPassed = task.kind === 'production' && (
+      (production && fulfillmentProductionQcPassed(state, production)) ||
+      (task.state === 'reported' && !!latestReport && (latestReport.result === 'pass' || (latestReport.result === 'conditional' && task.businessContinued?.reportId === latestReport.id)))
+    );
+    const incomingPassed = task.kind === 'incoming' && !!task.incoming?.releasedAt && isDirectIqcTaskPassed(state, task);
+    if (!prodPassed && !incomingPassed) return null;
+    const domestic = isDomesticOrder(order);
+    return {
+      domestic,
+      label: domestic ? '安排发货' : '排入出运计划',
+      onClick: () => go('shipments', undefined, {
+        section: domestic ? 'order:' + order.id : 'plans',
+        customerId: order.customerId,
+        orderLineId: src.lineId,
+        ...(src.productionId ? { productionId: src.productionId } : {}),
+      }),
+    };
+  })();
   return <DetailBody data-qc-detail={task.id} heading={<div>
       <span className="mist-mono mist-muted">{task.code}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{fulfillmentSourceObjectTitle(state, task.source)}</div>
@@ -562,6 +592,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
       {task.businessConfirmation && <RecordDisclosure key={task.id+':confirmation'} title={externalCustomer(task, state) ? "客户确认" : "需求方确认"}><Facts items={[{label:'经办人',value:task.businessConfirmation.actor},{label:'时间',value:shortWhen(task.businessConfirmation.at)}]} /><p>{task.businessConfirmation.note}</p></RecordDisclosure>}
       {task.businessContinued && <RecordDisclosure key={task.id+':continued'} title={task.kind === 'production' ? '业务恢复记录' : '业务继续记录'}><Facts items={[{label:'经办人',value:task.businessContinued.actor},{label:'时间',value:shortWhen(task.businessContinued.at)}]} /><p>{task.businessContinued.note}</p></RecordDisclosure>}
       <QcBusinessHistory task={task} state={state} />
+      {downstreamShipment && task.kind === 'production' && <Button block variant="primary" icon={downstreamShipment.domestic ? Ship : CalendarClock} iconRight={ArrowRight} onClick={downstreamShipment.onClick}>{uiText(downstreamShipment.label)}</Button>}
       {onBack && <Button block onClick={onBack}>{uiText(backLabel)}</Button>}
     </DetailBlock>
     <DetailBlock title={uiText("现场信息")}>
@@ -594,6 +625,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
       {canRelease && !task.incoming.releasedAt && mine && reports.length > 0 && <Banner variant="notice" tone="warn" title={uiText("当前账号同时为本批次 QC 报告人")}>{uiText("如公司实行质检与放行分离，建议由其他仓库或业务人员放行。")}</Banner>}
       {canRelease && !task.incoming.releasedAt && <ActionBar busy={locked} actions={[{ label: reports[0]?.result === 'reject' ? '登记来料拒收' : '放行入库', onClick: onRelease!, primary: true, reason: !reports.length || !['reported', 'blocked'].includes(task.state) ? '请先完成来料检验报告' : false }]} />}
       {!canRelease && !task.incoming.releasedAt && <span className="mist-note">{uiText('待仓库放行')}</span>}
+      {downstreamShipment && task.kind === 'incoming' && <ActionBar busy={locked} actions={[{ label: downstreamShipment.label, icon: downstreamShipment.domestic ? Ship : CalendarClock, primary: true, onClick: downstreamShipment.onClick }]} />}
     </DetailBlock>}
     <QcDispositionPanel task={task} state={state} canDispose={canBusiness && (!ownerId || ownerId === me)} locked={locked} />
     <DetailBlock title={task.kind === 'production' ? ui`持续检查记录（${reports.length}）` : ui`评审报告（${reports.length}）`}>

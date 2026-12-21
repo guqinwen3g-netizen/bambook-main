@@ -43,7 +43,7 @@ import { FileName } from '../runtime/files';
 import { ConfirmationEmailList, ConfirmationEmailPicker, confirmationEmailItem } from './ConfirmationEmailPicker';
 import { InlineReviewBar } from './InlineReviewBar';
 import { isDomesticOrder } from '../../../../server/src/shared/mistDomesticTrade';
-import { DomesticInvoiceDialog } from './modules/DomesticInvoiceDialog';
+import { DomesticInvoiceDialog, orderRemainingMinor } from './modules/DomesticInvoiceDialog';
 import { useDevice } from '../runtime/devicePreferences';
 import { GarmentFulfillmentFields, garmentFulfillmentLabel, cmtIncludedLabel } from './GarmentFulfillmentFields';
 import type { GarmentFulfillmentFields as FulfillmentFields } from '../../../../server/src/shared/mistInternalFabric';
@@ -684,6 +684,10 @@ export function OrderDetailPage() {
       const qcProd=productions.find(item=>!productionQc(item.id))||productions[0];
       const unshippedLine=lines.find(line=>!isLineClosed(line)&&lineShipping(state,line).departed<line.qty)||firstLine;
       const domestic=isDomesticOrder(order);
+      const domesticInvoiceRemaining=(()=>{
+        if(!domestic||replacement||internal||order.currency!=='CNY'||governance?.cancellation?.status==='pending')return 0;
+        try{return orderRemainingMinor(state,order)??0;}catch{return 0;}
+      })();
       const headerHasPrimary=(canWriteOrders&&!locked&&(!approved||!!governance?.changeDraft))||(readyToShip&&canReadShipping);
       let primaryNext:null|{label:string;icon:typeof Package;primary:boolean;onClick:()=>void}=null;
       let ownershipHint='';
@@ -744,6 +748,12 @@ export function OrderDetailPage() {
       }else if(fulfillmentReady&&!allDeparted&&domestic&&canReadShipping){
         const unshippedProds=unshippedLine?productions.filter(item=>item.lineId===unshippedLine.id):[];
         primaryNext={label:'安排国内发货',icon:Ship,primary:!headerHasPrimary,onClick:()=>go('shipments',undefined,{section:'order:'+order.id,customerId:order.customerId,...(unshippedLine?{orderLineId:unshippedLine.id}:{}),...(unshippedProds.length===1?{productionId:unshippedProds[0].id}:{})})};
+      }else if(domestic&&allDeparted&&!replacement&&domesticInvoiceRemaining>0){
+        if(canIssueDomesticInvoice){
+          primaryNext={label:'开具国内发票',icon:FileText,primary:!headerHasPrimary,onClick:()=>{domesticInvoiceRevisionRef.current=renderRevision;setDomesticInvoiceOpen(true);}};
+        }else{
+          ownershipHint='待财务开具国内含税发票';
+        }
       }else if(allDeparted&&!replacement&&remaining!==null&&remaining>0&&canReadFinance){
         primaryNext={label:'去收款核销',icon:Wallet,primary:!headerHasPrimary,onClick:()=>go('payment-vouchers',undefined,{section:'funding:'+order.id,customerId:order.customerId})};
       }

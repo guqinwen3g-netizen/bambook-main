@@ -2,7 +2,9 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../.
 /** 出口退税：退税率版本、专票配单申报、税务核准、到账勾稽（财务办理）；只登记已发生事实，不代替电子税务局申报。 */
 import React from 'react';
 import { Ban, BadgeCheck, Landmark, Plus, Receipt, RotateCcw, Undo2 } from 'lucide-react';
-import { Banner, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pagination, Pill, TextLink, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pagination, Pill, TextLink, type Tone } from '../../../../../components/mist';
+import { View } from '../../../../../types';
+import { useOptionalNav } from '../../nav';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentCustoms, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import { REBATE_STATE_LABEL, rebateBillRemainingMinor, rebateBillTaxableMinor, rebateCandidateBills, rebateClaimForCustoms, rebateClaimTotals, rebateExportDate, rebatePlan, rebateRateFor, readRebate, type RebateClaim, type RebateRate } from '../../../../../server/src/shared/mistExportRebate';
@@ -329,6 +331,8 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   useInterfaceLanguage();
   const session = useOptionalMistSession();
   const optionalWorkspace = useOptionalMistWorkspace();
+  const nav = useOptionalNav();
+  const canOpenFinance = !!nav && (!session || session.canAccessView?.(View.PaymentVouchers) !== false);
   const effectiveScopeKey = `${scopeKey ?? `${session?.sessionKey ?? session?.user?.id ?? ''}\0${optionalWorkspace?.workspace?.id ?? ''}`}`;
   const revLock = useLockedRevision(effectiveScopeKey, workspaceRevision ?? optionalWorkspace?.workspace?.revision);
   const { claim, candidates, skippedCount, exportDate, rate, plan, planError, byItems, preview, previewKnown } = rebateSummary(state, c);
@@ -410,6 +414,11 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         {key:'rebate',header:'预计应退',align:'right',render:b=>{if(b.taxMasked || masked)return uiText(MASKED);const r=billPlan(b.id);return r?<span className="mist-col" style={{alignItems:'flex-end'}}>{cny(r.rebate/100)}{r.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>:'—';}},
       ]} />}
       <ActionBar busy={locked} actions={[{ label: '登记退税申报', icon: Receipt, primary: true, sensitive: false, guideKey: 'customs.rebate-file', onClick: () => open(fileSpec(revLock.captureRevision())), hidden:!canWrite, reason: reason }] as ReasonedAction[]} />
+      {canWrite && c.status === 'cleared' && !!exportDate && !masked && !candidates.length && canOpenFinance && (
+        <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <Button size="sm" variant="quiet" onClick={() => nav!.go('payment-vouchers', undefined, { section: 'payables' })}>{uiText('前往应付核对专票')}</Button>
+        </div>
+      )}
     </DetailBlock>;
   }
   const totals = safeRebateClaimTotals(claim), live = claim.receipts.filter(r => !r.reversed), masked = !!claim.taxMasked, amount = (value: number) => masked ? uiText(MASKED) : cny(value);
@@ -485,6 +494,11 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       { label: '勾稽到账', icon: Landmark, primary: claim.state === 'approved', sensitive: false, onClick: () => open(receiveSpec(revLock.captureRevision())), reason: !receipts.length ? '没有未分配的人民币到账流水，请先导入退税到账水单' : false, hidden: masked||!canReconcile||done },
       { label: '撤回申报', icon: Undo2, danger: true, sensitive: false, onClick: () => open(withdrawSpec(revLock.captureRevision())), reason: live.length ? '已有到账勾稽，请先冲回' : false, hidden: !canWrite||done },
     ] as ReasonedAction[]} />}
+    {claim.state !== 'withdrawn' && !masked && canReconcile && !done && !receipts.length && canOpenFinance && (
+      <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <Button size="sm" variant="quiet" onClick={() => nav!.go('payment-vouchers')}>{uiText('前往登记退税到账')}</Button>
+      </div>
+    )}
     {claim.withdrawn && <span className="mist-note">{uiText("已撤回：")}{claim.withdrawn.reason}</span>}
   </DetailBlock>;
 }

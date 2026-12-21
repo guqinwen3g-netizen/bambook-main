@@ -2,7 +2,7 @@
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {beforeEach,afterEach,it,expect,vi} from 'vitest';
-import {getByRole,getAllByRole,getByLabelText} from '@testing-library/dom';
+import {getByRole,getAllByRole,getByLabelText,queryByRole} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {createMistState,applyMistCommand} from '../../../../../server/src/shared/mistWorkspace';
@@ -716,4 +716,30 @@ it('W178: preserves dynamic Select option labels and wraps Banner reviewReasons 
   act(() => { setInterfaceLanguage('zh-CN'); });
   localStorage.removeItem('bambook.device.locale');
  }
+});
+
+it('W5-C: hides useless 清除筛选 when rows are empty, routes to calculator when canWrite, and uses concise banner copy', async () => {
+ store.value.state.orders = [];
+ store.value.state.platform.pricing = [];
+ store.write = true;
+ route = { view: 'pricing', section: 'orders' };
+ render();
+ expect(host.textContent).toContain('仅列定价参考成本，实际毛利见订单核算。');
+
+ route = { view: 'pricing', section: 'snapshots' };
+ render();
+ expect(host.textContent).toContain('完成定价试算并保存后显示');
+ expect(queryByRole(host, 'button', { name: '清除筛选' })).toBeNull();
+ const toCalc = getByRole(host, 'button', { name: '前往定价试算' });
+ await act(async () => toCalc.click());
+ expect(getByRole(host, 'tab', { name: '定价试算' }).getAttribute('aria-selected')).toBe('true');
+
+ // Read-only notice is concise and hides 前往定价试算
+ store.write = false;
+ route = { view: 'pricing', section: 'snapshots' };
+ render();
+ expect(host.textContent).toContain('仅可查看，不能保存或修改试算。');
+ expect(queryByRole(host, 'button', { name: '前往定价试算' })).toBeNull();
+ expect(queryByRole(host, 'button', { name: '清除筛选' })).toBeNull();
+ store.write = true;
 });

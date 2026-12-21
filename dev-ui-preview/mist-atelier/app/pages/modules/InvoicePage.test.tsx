@@ -745,3 +745,10 @@ it('W178: rejects invalid collection follow-up time without submitting command',
   expect(store.value.run).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain('请填写有效的跟进时间');
 });
+
+it('W5-C: shows concise prerequisite description on empty invoices ledger', () => {
+  store.value = { ...store.value, state: { ...store.value.state, invoices: [], platform: { ...store.value.state.platform, invoiceDrafts: [] } } };
+  route = { view: 'invoices' };
+  render();
+  expect(host.textContent).toContain('签发出口 CI 或开具国内发票后生成');
+});

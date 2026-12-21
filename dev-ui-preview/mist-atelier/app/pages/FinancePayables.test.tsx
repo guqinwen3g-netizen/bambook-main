@@ -2812,3 +2812,49 @@ it('W178: preserves dynamic Select labels, keeps raw Banner failures verbatim, a
     setInterfaceLanguage('zh-CN');
   }
 });
+
+it('W5-C: provides empty-state guidance across payables views and surfaces 前往退税申报 on CNY VAT special bill linked to cleared export customs', async () => {
+  const s = store.value.state;
+  s.fulfillment.purchases = [];
+  s.payables.bills = [];
+  s.payables.requests = [];
+  s.payables.settlements = [];
+  s.payables.plans = [];
+  s.payables.payments = [];
+  route = { view: 'payment-vouchers', section: 'payables' };
+  render();
+
+  // Bills empty -> jump to 待登记来源
+  const billsTable = getByRole(host, 'table', { name: '应付票据' });
+  expect(billsTable.textContent).toContain('收到供应商发票后按来源合同登记');
+  await click('查看待登记来源', billsTable);
+  const srcTable = getByRole(host, 'table', { name: '待登记来源合同' });
+  expect(srcTable.textContent).toContain('合同批准后可在此登记供应商票据');
+  go.mockClear();
+  await click('前往采购管理', srcTable);
+  expect(go).toHaveBeenCalledWith('procurement');
+
+  // CNY vat-special bill linked to cleared export customs -> 前往退税申报
+  const order = s.orders[0];
+  order.tradeScope = 'export';
+  const line = s.orderLines[0];
+  s.fulfillment.purchases = [{ ...po, id: 'po-reb', code: 'PO-REB', orderId: order.id, lineId: line.id, currency: 'CNY', state: 'approved' }];
+  s.fulfillment.shipments = [{ id: 'shp-reb', code: 'SHP-REB', tradeScope: 'export', state: 'departed', lines: [{ orderId: order.id, lineId: line.id, quantity: 10 }] } as any];
+  s.fulfillment.customs = [{ id: 'cus-reb', code: 'CUS-REB', shipmentId: 'shp-reb', status: 'cleared', declarationNo: 'DEC-REB' } as any];
+  s.payables.bills = [{
+    id: 'bill-reb', code: 'AP-REB', supplierId: po.supplierId, supplier: po.supplier,
+    invoiceNo: 'FP-REB-1', invoiceDate: day, invoiceType: 'vat-special', currency: 'CNY',
+    amount: 1130, taxAmount: 130, taxRate: '13%',
+    lines: [{ purchaseId: 'po-reb', purchaseCode: 'PO-REB', kind: po.kind, amount: 1130 }],
+    terms: [], due: day, dueBasis: '月结', fileIds: [], note: '', state: 'open',
+    registeredAt: ctx.now, registeredBy: '财务',
+  }];
+  route = { view: 'payment-vouchers', section: 'payables', id: 'bill-reb' };
+  act(() => root.unmount());
+  root = createRoot(host);
+  render();
+  const detail = host.querySelector('[data-payable-bill="bill-reb"]') as HTMLElement;
+  go.mockClear();
+  await click('前往退税申报', detail);
+  expect(go).toHaveBeenCalledWith('customs', 'cus-reb', { section: 'rebate' });
+});

@@ -496,7 +496,7 @@ export function EmailsPage() {
 
   const emptyList = isOutbox
     ? <EmptyState icon={Upload} title={uiText("没有待发送邮件")} description={uiText("发送失败或结果不确定的邮件会停留在这里，供核对与重发。")} compact />
-    : !accounts.length && !loading ? <EmptyState icon={Mail} title={uiText("未接入任何邮箱")} action={<Button icon={Settings2} onClick={toAccounts}>{uiText("打开邮箱账号")}</Button>} compact />
+    : !accounts.length && !loading ? <EmptyState icon={Mail} title={uiText("未接入任何邮箱")} description={!can ? uiText("当前账号仅只读，请联系业务接入邮箱") : undefined} action={can ? <Button icon={Settings2} onClick={toAccounts}>{uiText("打开邮箱账号")}</Button> : undefined} compact />
     : scoped.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的邮件")} description={uiText("换个关键词或清除分类筛选。")} action={<Button onClick={() => { setQuery(''); setCategory('all'); }}>{uiText("清除筛选")}</Button>} compact />
     : <EmptyState icon={isDrafts ? PenLine : Inbox} title={ui`${scopeLabel}为空`} description={uiText(isDrafts ? '写邮件后保存草稿，会出现在这里。' : '当前邮箱在这里没有邮件。')} compact />;
   const itemOf = (row: Row) => {

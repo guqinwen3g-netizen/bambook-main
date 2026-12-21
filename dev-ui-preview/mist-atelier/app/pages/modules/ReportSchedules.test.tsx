@@ -396,4 +396,32 @@ describe('W118 ReportSchedules', () => {
       { expectedRevision: 1 },
     );
   });
+
+  it('W5-C: guards REPORT_SCHEDULE_KINDS against prototype keys, falls back out-of-bounds weekday, and wraps row actions', async () => {
+    const state = buildFixture();
+    (state as any).reportSchedules = [
+      { id: 'rs-proto', ownerId: 'u-1', kind: 'toString', every: 'week', day: 9, to: 'ops@example.com', note: '', active: true, createdAt: '2026-11-01T00:00:00Z' },
+    ];
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={state} canAdmin asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    const table = getByRole(host, 'table', { name: '报表订阅' });
+    expect(table.textContent).toContain('toString');
+    expect(table.textContent).not.toContain('function toString');
+    expect(table.textContent).toContain('每周第 9 天');
+    const actionWrap = [...table.querySelectorAll<HTMLElement>('.mist-row')].find(el => el.textContent?.includes('修改'));
+    expect(actionWrap?.style.flexWrap).toBe('wrap');
+    await act(async () => getByRole(table, 'button', { name: '停用' }).click());
+    const stopDlg = getByRole(document.body, 'dialog');
+    expect(stopDlg.textContent).toContain('停用 toString');
+    expect(stopDlg.textContent).not.toContain('function toString');
+  });
 });

@@ -20,6 +20,12 @@ import { useTablePagination } from './pageKit';
 
 const PAGE_SIZE = 20;
 const WEEKDAY = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const scheduleKindLabel = (kind: string): string =>
+  Object.hasOwn(REPORT_SCHEDULE_KINDS, kind) ? uiText(REPORT_SCHEDULE_KINDS[kind as ReportScheduleKind]) : kind;
+const scheduleWhenLabel = (r: MistReportSchedule): string =>
+  r.every === 'week'
+    ? (Number.isInteger(r.day) && r.day >= 1 && r.day <= WEEKDAY.length ? ui`每${uiText(WEEKDAY[r.day - 1])}` : ui`每周第 ${r.day} 天`)
+    : ui`每月 ${r.day} 号`;
 type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
 const validRevision = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -175,14 +181,14 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     <CardHeader title={uiText('定时发送')} tools={<Button size="sm" icon={Plus} disabled={locked} onClick={() => setDialog(spec(undefined, captureRevision()))}>{uiText('订阅报表')}</Button>} />
     {error && <FailureNotice title={'未完成'} detail={error} />}
     {rows.length === 0 ? <EmptyState compact title={uiText('还没有订阅')} /> : <DataTable ariaLabel={uiText('报表订阅')} rows={pagedRows} rowKey={r => r.id} density="compact" footer={pagination.pages > 1 ? <Pagination page={pagination.page} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} columns={[
-      { key: 'kind', header: '报表', width: 'minmax(120px,1fr)', render: r => uiText(REPORT_SCHEDULE_KINDS[r.kind]) },
-      { key: 'when', header: '频率', width: '110px', render: r => r.every === 'week' ? ui`每${uiText(WEEKDAY[r.day - 1])}` : ui`每月 ${r.day} 号` },
+      { key: 'kind', header: '报表', width: 'minmax(120px,1fr)', render: r => scheduleKindLabel(r.kind) },
+      { key: 'when', header: '频率', width: '110px', render: r => scheduleWhenLabel(r) },
       { key: 'to', header: '收件人', width: 'minmax(160px,1.6fr)', render: r => <span className="mist-cell-sub">{r.to}</span> },
       { key: 'state', header: '本期', width: '100px', render: r => due.has(r.id) ? <Pill tone="warn">{uiText('待发送')}</Pill> : <Pill tone="ok">{uiText(r.lastPeriod ? '已发' : '未到期')}</Pill> },
-      { key: 'act', header: '', width: '260px', render: r => <span className="mist-row">
+      { key: 'act', header: '', width: '260px', render: r => <span className="mist-row" style={{ flexWrap: 'wrap' }}>
         {due.has(r.id) && <Button size="sm" variant="primary" icon={Mail} loading={busy === r.id} disabled={locked || !canEmail} title={!canEmail ? uiText('需要邮件写权限') : undefined} onClick={() => void send(r)}>{uiText('生成并发送')}</Button>}
         <Button size="sm" variant="quiet" disabled={locked} onClick={() => setDialog(spec(r, captureRevision()))}>{uiText('修改')}</Button>
-        <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => { const token = captureRevision(); setDialog({ title: ui`停用 ${uiText(REPORT_SCHEDULE_KINDS[r.kind])}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => { if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对')); return runWithLock({ type: 'report.schedule.stop', payload: { id: r.id } }, token); } }); }}>{uiText('停用')}</Button>
+        <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => { const token = captureRevision(); setDialog({ title: ui`停用 ${scheduleKindLabel(r.kind)}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => { if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对')); return runWithLock({ type: 'report.schedule.stop', payload: { id: r.id } }, token); } }); }}>{uiText('停用')}</Button>
       </span> },
     ]} />}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />

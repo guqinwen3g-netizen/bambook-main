@@ -517,4 +517,25 @@ describe('Wave 28 风险深链冷启动水合与筛选同步', () => {
       { expectedRevision: 5 },
     );
   });
+
+  it('W5-C: preserves entity Select labels in manual risk dialog under en-US', async () => {
+    const { ensureEnglishCatalogue, setInterfaceLanguage } = await import('../../../../../services/interfaceLanguage');
+    state.orders = [{ id: 'ord-col', code: '保存', customerId: 'cust-col', customer: '状态', type: 'garment' } as any];
+    state.customers = [{ id: 'cust-col', name: '状态', ownerId: bridge.user.id } as any];
+    state.market.suppliers = [{ id: 'sup-col', name: '取消', status: 'active' } as any];
+    try {
+      await ensureEnglishCatalogue();
+      setInterfaceLanguage('en-US');
+      await mount(undefined, 'ledger', 'list');
+      const manualBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Manual'))!;
+      await click(manualBtn);
+      const selects = [...document.body.querySelectorAll<HTMLSelectElement>('[role="dialog"] select')];
+      const allTexts = selects.flatMap(s => [...s.options].map(o => o.textContent || ''));
+      expect(allTexts.some(t => t.includes('保存') && t.includes('状态'))).toBe(true);
+      expect(allTexts.some(t => t.includes('Save'))).toBe(false);
+    } finally {
+      act(() => setInterfaceLanguage('zh-CN'));
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

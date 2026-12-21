@@ -1158,3 +1158,13 @@ it('W178 RT: bundleRunIdRef isolates section-switch stale finish and unlocks but
     document.removeEventListener(GENERATED_EXPORT_EVENT, listen);
   }
 });
+
+it('W5-C: shows prerequisite description and 前往货运管理 button when no shipments exist', async () => {
+  store.state!.fulfillment.shipments = [];
+  store.state!.fulfillment.documents = [];
+  render();
+  expect(host.textContent).toContain('需先建立出运批次再生成单据');
+  go.mockClear();
+  await click(getByRole(host, 'button', { name: '前往货运管理' }));
+  expect(go).toHaveBeenCalledWith('shipments');
+});

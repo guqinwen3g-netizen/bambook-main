@@ -416,3 +416,26 @@ it('W146: locks open-moment expectedRevision on cancel/fulfill dialogs across ba
     store.workspace = { id: 'workspace', revision: 1 };
   }
 });
+
+it('W5-C: preserves customer and order Select labels in create dialog under en-US', async () => {
+  const { ensureEnglishCatalogue, setInterfaceLanguage } = await import('../../../../../services/interfaceLanguage');
+  const s = store.state!;
+  s.customers = [{ id: 'cust-pl', name: '保存', code: 'C-PL' } as any];
+  s.orders = [{ id: 'ord-pl', code: 'SO-PL', customer: '状态', customerId: 'cust-pl' } as any];
+  try {
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    render();
+    const createBtn = host.querySelector<HTMLButtonElement>('button[data-variant="primary"]')!;
+    expect(createBtn).toBeTruthy();
+    await act(async () => createBtn.click());
+    const allTexts = [...document.body.querySelectorAll<HTMLSelectElement>('select')].flatMap(sel => [...sel.options].map(o => o.textContent || ''));
+    expect(allTexts).toContain('保存');
+    expect(allTexts).not.toContain('Save');
+    expect(allTexts.some(t => t.includes('SO-PL') && t.includes('状态'))).toBe(true);
+    expect(allTexts.some(t => t.includes('SO-PL') && t.includes('Status'))).toBe(false);
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
