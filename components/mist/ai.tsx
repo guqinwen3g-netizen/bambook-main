@@ -420,6 +420,10 @@ export function AssistantDrawer({
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragCleanupRef = React.useRef<((resetState?: boolean) => void) | null>(null);
   const recognitionRef = React.useRef<BrowserSpeechRecognition | null>(null);
+  const voiceStartTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const voiceRetryTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const voiceStartedRef = React.useRef(false);
+  const voiceRetryCountRef = React.useRef(0);
   const voiceNoticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const voiceBaseDraftRef = React.useRef('');
   const voiceFinalTranscriptRef = React.useRef('');
@@ -438,24 +442,44 @@ export function AssistantDrawer({
   openRef.current = open;
   const isMinimizedRef = React.useRef(false);
 
+  const clearVoiceTimers = React.useCallback(() => {
+    if (voiceStartTimerRef.current) {
+      clearTimeout(voiceStartTimerRef.current);
+      voiceStartTimerRef.current = null;
+    }
+    if (voiceRetryTimerRef.current) {
+      clearTimeout(voiceRetryTimerRef.current);
+      voiceRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const detachRecognition = React.useCallback((recognition: BrowserSpeechRecognition | null) => {
+    if (!recognition) return;
+    recognition.onstart = null;
+    recognition.onresult = null;
+    recognition.onerror = null;
+    recognition.onend = null;
+  }, []);
+
   const stopVoiceSession = React.useCallback((abort = false, markCanceled = true) => {
     if (markCanceled) voiceCanceledRef.current = true;
+    clearVoiceTimers();
+    voiceStartedRef.current = false;
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
     if (recognition) {
-      recognition.onstart = null;
-      recognition.onresult = null;
-      recognition.onerror = null;
-      recognition.onend = null;
+      detachRecognition(recognition);
       try {
-        if (abort && typeof recognition.abort === 'function') recognition.abort();
+        // Detaching handlers discards any pending finalization; abort() immediately releases
+        // iOS Safari's SFSpeechRecognitionTask / AVAudioSession instead of leaving it wedged.
+        if (typeof recognition.abort === 'function') recognition.abort();
         else recognition.stop();
       } catch {
-        // Ignore browser stop errors when recognition has already ended.
+        // Ignore browser stop/abort errors when recognition has already ended.
       }
     }
     setVoiceListening(false);
-  }, []);
+  }, [clearVoiceTimers, detachRecognition]);
 
   const showVoiceNotice = React.useCallback((message: string, options?: { persistent?: boolean }) => {
     if (voiceNoticeTimerRef.current) clearTimeout(voiceNoticeTimerRef.current);
@@ -720,44 +744,84 @@ export function AssistantDrawer({
     setDraft('');
   };
 
-  // 在点击事件同步回调内直接启动 SpeechRecognition，满足 macOS Safari 用户手势策略。
-  const handleVoiceToggle = () => {
-    if (busy) return;
-    if (voiceListening || recognitionRef.current) {
-      stopVoiceSession(false, true);
-      return;
+  // 在点击事件同步回调内直接启动 SpeechRecognition，满足 iOS / macOS Safari 用户手势策略。
+  const startSpeechRecognition = (Ctor: BrowserSpeechRecognitionCtor, isRetry: boolean) => {
+    clearVoiceTimers();
+    if (recognitionRef.current) {
+      const stale = recognitionRef.current;
+      recognitionRef.current = null;
+      detachRecognition(stale);
+      try {
+        if (typeof stale.abort === 'function') stale.abort();
+        else stale.stop();
+      } catch {
+        // Ignore cleanup errors on previous recognition instance.
+      }
     }
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      showVoiceNotice(uiText('当前浏览器不支持语音输入'));
-      return;
-    }
+
+    const composeVoiceDraft = (base: string, spoken: string) => {
+      const cleanBase = base.trimEnd();
+      const cleanSpoken = spoken.trim();
+      if (!cleanBase) return cleanSpoken;
+      if (!cleanSpoken) return cleanBase;
+      return `${cleanBase} ${cleanSpoken}`;
+    };
+
+    const scheduleRecoveryRetry = (): boolean => {
+      if (voiceCanceledRef.current || voiceRetryCountRef.current >= 1 || busyRef.current || !openRef.current || isMinimizedRef.current) {
+        return false;
+      }
+      voiceRetryCountRef.current += 1;
+      voiceHadErrorRef.current = false;
+      voiceRetryTimerRef.current = setTimeout(() => {
+        voiceRetryTimerRef.current = null;
+        if (voiceCanceledRef.current || busyRef.current || !openRef.current || isMinimizedRef.current) {
+          setVoiceListening(false);
+          return;
+        }
+        const RetryCtor = getSpeechRecognitionCtor();
+        if (!RetryCtor) {
+          setVoiceListening(false);
+          showVoiceNotice(uiText('当前浏览器不支持语音输入'));
+          return;
+        }
+        startSpeechRecognition(RetryCtor, true);
+      }, 180);
+      return true;
+    };
+
     try {
       const recognition = new Ctor();
-      const baseDraft = draft.trimEnd();
-      voiceBaseDraftRef.current = baseDraft;
-      voiceFinalTranscriptRef.current = '';
-      voiceInterimTranscriptRef.current = '';
-      voiceCanceledRef.current = false;
-      voiceUserEditedRef.current = false;
-      voiceHadErrorRef.current = false;
-
-      const composeVoiceDraft = (base: string, spoken: string) => {
-        const cleanBase = base.trimEnd();
-        const cleanSpoken = spoken.trim();
-        if (!cleanBase) return cleanSpoken;
-        if (!cleanSpoken) return cleanBase;
-        return `${cleanBase} ${cleanSpoken}`;
-      };
+      if (!isRetry) {
+        const baseDraft = draft.trimEnd();
+        voiceBaseDraftRef.current = baseDraft;
+        voiceFinalTranscriptRef.current = '';
+        voiceInterimTranscriptRef.current = '';
+        voiceCanceledRef.current = false;
+        voiceUserEditedRef.current = false;
+        voiceHadErrorRef.current = false;
+      }
+      voiceStartedRef.current = false;
 
       recognition.lang = interfaceLocale() === 'en-US' ? 'en-US' : 'zh-CN';
       recognition.continuous = false;
       recognition.interimResults = true;
       recognition.onstart = () => {
-        if (recognitionRef.current === recognition) setVoiceListening(true);
+        if (recognitionRef.current !== recognition) return;
+        voiceStartedRef.current = true;
+        if (voiceStartTimerRef.current) {
+          clearTimeout(voiceStartTimerRef.current);
+          voiceStartTimerRef.current = null;
+        }
+        setVoiceListening(true);
       };
       recognition.onresult = (event: BrowserSpeechRecognitionEvent) => {
         if (recognitionRef.current !== recognition) return;
+        voiceStartedRef.current = true;
+        if (voiceStartTimerRef.current) {
+          clearTimeout(voiceStartTimerRef.current);
+          voiceStartTimerRef.current = null;
+        }
         const results = event.results;
         if (!results || results.length <= 0) return;
         const finalParts: string[] = [];
@@ -778,21 +842,45 @@ export function AssistantDrawer({
         showVoiceNotice('');
         if (!voiceUserEditedRef.current) {
           setDraft(composeVoiceDraft(voiceBaseDraftRef.current, spoken));
-          inputRef.current?.focus?.({ preventScroll: true });
         }
       };
       recognition.onerror = (event: BrowserSpeechRecognitionErrorEvent) => {
         if (recognitionRef.current !== recognition) return;
-        voiceHadErrorRef.current = true;
+        clearVoiceTimers();
         recognitionRef.current = null;
+        detachRecognition(recognition);
+        const errCode = event?.error;
+        // iOS Safari frequently aborts the 2nd SpeechRecognition start while tearing down the
+        // previous audio session. Retry once cleanly instead of silently doing nothing.
+        if (errCode === 'aborted' && !voiceCanceledRef.current && !voiceStartedRef.current) {
+          if (scheduleRecoveryRetry()) return;
+          voiceHadErrorRef.current = true;
+          setVoiceListening(false);
+          showVoiceNotice(uiText('语音识别启动失败，请重试'));
+          return;
+        }
+        voiceHadErrorRef.current = true;
         setVoiceListening(false);
-        const msg = formatVoiceErrorMessage(event?.error, 'speech');
-        if (msg) showVoiceNotice(msg, { persistent: isPermissionDeniedVoiceError(event?.error) });
+        const msg = formatVoiceErrorMessage(errCode, 'speech');
+        if (msg) showVoiceNotice(msg, { persistent: isPermissionDeniedVoiceError(errCode) });
       };
       recognition.onend = () => {
-        if (recognitionRef.current === recognition) recognitionRef.current = null;
-        setVoiceListening(false);
+        if (recognitionRef.current !== recognition) return;
+        clearVoiceTimers();
+        recognitionRef.current = null;
+        detachRecognition(recognition);
+        const hadStarted = voiceStartedRef.current;
+        voiceStartedRef.current = false;
         const finalText = voiceFinalTranscriptRef.current.trim();
+        const interimText = voiceInterimTranscriptRef.current.trim();
+        // iOS Safari may fire onend immediately without onstart/onerror on a 2nd attempt.
+        if (!hadStarted && !voiceCanceledRef.current && !voiceHadErrorRef.current && !finalText && !interimText) {
+          if (scheduleRecoveryRetry()) return;
+          setVoiceListening(false);
+          showVoiceNotice(uiText('语音识别启动失败，请重试'));
+          return;
+        }
+        setVoiceListening(false);
         const canAutoSend = Boolean(
           finalText
           && !voiceBaseDraftRef.current
@@ -815,9 +903,26 @@ export function AssistantDrawer({
       recognitionRef.current = recognition;
       showVoiceNotice('');
       setVoiceListening(true);
+      voiceStartTimerRef.current = setTimeout(() => {
+        voiceStartTimerRef.current = null;
+        if (recognitionRef.current !== recognition || voiceStartedRef.current) return;
+        recognitionRef.current = null;
+        detachRecognition(recognition);
+        try {
+          if (typeof recognition.abort === 'function') recognition.abort();
+          else recognition.stop();
+        } catch {
+          // Ignore abort errors on hung recognition instance.
+        }
+        if (scheduleRecoveryRetry()) return;
+        setVoiceListening(false);
+        showVoiceNotice(uiText('语音识别启动失败，请重试'));
+      }, 2500);
       recognition.start();
     } catch (error) {
+      clearVoiceTimers();
       recognitionRef.current = null;
+      voiceStartedRef.current = false;
       setVoiceListening(false);
       const permissionDenied = isPermissionDeniedVoiceError(error);
       const msg = permissionDenied
@@ -825,6 +930,21 @@ export function AssistantDrawer({
         : uiText('语音识别启动失败，请重试');
       showVoiceNotice(msg, { persistent: permissionDenied });
     }
+  };
+
+  const handleVoiceToggle = () => {
+    if (busy) return;
+    if (voiceListening || recognitionRef.current || voiceRetryTimerRef.current) {
+      stopVoiceSession(true, true);
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      showVoiceNotice(uiText('当前浏览器不支持语音输入'));
+      return;
+    }
+    voiceRetryCountRef.current = 0;
+    startSpeechRecognition(Ctor, false);
   };
 
   const triggerGuideCurrentPage = () => {

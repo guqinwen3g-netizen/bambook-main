@@ -68,8 +68,18 @@ export function usePersonalAgentVoice(
     const r = resources.current; resources.current = {};
     if (r.timer) clearInterval(r.timer);
     r.stream?.getTracks().forEach(track => track.stop());
+    if (r.capture) {
+      r.capture.onprocessorerror = null;
+      r.capture.port.onmessage = null;
+    }
     r.capture?.disconnect(); r.source?.disconnect(); r.gain?.disconnect();
-    if (r.socket && r.socket.readyState < WebSocket.CLOSING) r.socket.close();
+    if (r.socket) {
+      r.socket.onopen = null;
+      r.socket.onmessage = null;
+      r.socket.onerror = null;
+      r.socket.onclose = null;
+      if (r.socket.readyState < WebSocket.CLOSING) r.socket.close();
+    }
     void r.player?.close();
   }, [clearDemoTimer]);
   const end = React.useCallback(() => { dispose(); setPendingUiDemo(null); setState('idle'); setMuted(false); }, [dispose]);
@@ -142,6 +152,9 @@ export function usePersonalAgentVoice(
       r.stream = stream;
       for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => fail('麦克风已断开，已交办事项继续执行'), { once: true });
       const context = r.player.getAudioContext();
+      if (context.state !== 'running' && context.state !== 'closed' && typeof context.resume === 'function') {
+        void Promise.resolve(context.resume()).catch(() => undefined);
+      }
       await context.audioWorklet.addModule(new URL('./voiceCapture.worklet.js', import.meta.url));
       if (!current()) return;
       ticketBinding = selection.current;
@@ -171,6 +184,10 @@ export function usePersonalAgentVoice(
             socket.send(data);
           };
           r.source.connect(r.capture); r.capture.connect(r.gain); r.gain.connect(context.destination);
+          // iOS Safari may leave AudioContext suspended/interrupted after getUserMedia or a prior call.
+          if (context.state !== 'running' && context.state !== 'closed' && typeof context.resume === 'function') {
+            void Promise.resolve(context.resume()).catch(() => undefined);
+          }
           setState('listening');
           r.timer = setInterval(() => {
             if (!current()) return;

@@ -619,6 +619,96 @@ it('W50 voice input: renders wave indicator, streams interimResults, auto-sends 
   }
 });
 
+it('iOS Safari voice input: recovers from 2nd-tap aborted/empty-end/silent-hang and uses abort() on manual stop', async () => {
+  const originalSpeech = (window as any).SpeechRecognition;
+  const originalWebkit = (window as any).webkitSpeechRecognition;
+  delete (window as any).SpeechRecognition;
+  vi.useFakeTimers();
+  try {
+    bridge.fetch.mockResolvedValue(response({ mode: 'read_only', text: '已收到第二轮语音。', revision: 2, sources: [] }));
+    await mount();
+    const drawer = await open();
+    const field = getByRole(drawer, 'textbox', { name: uiText('输入问题') }) as HTMLTextAreaElement;
+
+    const instances: any[] = [];
+    let mode: 'normal' | 'abort-before-start' | 'empty-end' | 'silent-hang' = 'normal';
+    class SafariMockSpeechRecognition {
+      lang = '';
+      continuous = true;
+      interimResults = false;
+      onstart: (() => void) | null = null;
+      onresult: ((event: any) => void) | null = null;
+      onerror: ((event: any) => void) | null = null;
+      onend: (() => void) | null = null;
+      start = vi.fn(() => {
+        if (mode === 'normal') {
+          this.onstart?.();
+        } else if (mode === 'abort-before-start') {
+          mode = 'normal';
+          this.onerror?.({ error: 'aborted' });
+        } else if (mode === 'empty-end') {
+          this.onend?.();
+        }
+        // 'silent-hang': intentionally fires no events
+      });
+      stop = vi.fn(() => { this.onend?.(); });
+      abort = vi.fn(() => { this.onend?.(); });
+      constructor() { instances.push(this); }
+    }
+    (window as any).webkitSpeechRecognition = SafariMockSpeechRecognition;
+
+    // 1. 首次语音输入并手动停止：使用 abort() 立即释放音频会话
+    await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
+    expect(instances).toHaveLength(1);
+    await click(getByRole(drawer, 'button', { name: uiText('停止语音输入') }));
+    expect(instances[0].abort).toHaveBeenCalledTimes(1);
+
+    // 2. 第二次点击触发 iOS Safari 未启动即 aborted -> 180ms 后自动重建实例并正常识别发送
+    mode = 'abort-before-start';
+    await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
+    expect(instances).toHaveLength(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(instances).toHaveLength(3);
+    expect(instances[2].start).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      instances[2].onresult?.({ resultIndex: 0, results: [{ isFinal: true, length: 1, 0: { transcript: '查看今日待办' } }] });
+      instances[2].onend?.();
+    });
+    expect(bridge.fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(bridge.fetch.mock.calls[0][1].body).message).toBe('查看今日待办');
+
+    // 3. 连续静默 onend（不触发 onstart）-> 重试一次仍失败时显示可见错误而非无反应
+    mode = 'empty-end';
+    await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(drawer.textContent).toContain('语音识别启动失败，请重试');
+    expect(drawer.querySelector('.mist-ai-voice-wave')).toBeNull();
+
+    // 4. 静默卡死（不触发 onstart/onerror/onend）-> 2.5s 看门狗 abort 并自动重试恢复
+    mode = 'silent-hang';
+    await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
+    const hung = instances[instances.length - 1];
+    mode = 'normal';
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(hung.abort).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    const recovered = instances[instances.length - 1];
+    expect(recovered).not.toBe(hung);
+    expect(recovered.start).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      recovered.onresult?.({ resultIndex: 0, results: [{ isFinal: false, length: 1, 0: { transcript: '恢复后可用' } }] });
+    });
+    expect(field.value).toBe('恢复后可用');
+    await click(getByRole(drawer, 'button', { name: uiText('停止语音输入') }));
+  } finally {
+    vi.useRealTimers();
+    if (originalSpeech === undefined) delete (window as any).SpeechRecognition;
+    else (window as any).SpeechRecognition = originalSpeech;
+    if (originalWebkit === undefined) delete (window as any).webkitSpeechRecognition;
+    else (window as any).webkitSpeechRecognition = originalWebkit;
+  }
+});
+
 it('W50 mist:xiaozhu-prompt event & top agent progress bar: opens Xiaozhu, auto-executes steps, shows step dots and waiting_confirm takeover', async () => {
   vi.useFakeTimers();
   try {
