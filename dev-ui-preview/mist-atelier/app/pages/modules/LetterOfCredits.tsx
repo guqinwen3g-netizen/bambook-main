@@ -350,7 +350,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     {missing.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`未登记来证 · ${missing.length}`}>{missing.map(o => o.code).join(locale === 'en-US' ? ', ' : '、')}</Banner></div>}
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.lcNo} · ${selected.customer}` : uiText('信用证详情')} drawerSub={selected ? (() => { const st = safeLcStatus(selected, day); return st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常'); })() : undefined}
       list={<Card>
-        <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant={selected ? undefined : 'primary'} icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '当前无合同约定以信用证付款的订单')} data-ai-guide="customs.lc-create" data-ai-guide-label={uiText("登记信用证")} onClick={() => open(createSpec(revLock.captureRevision()))}>{uiText("登记信用证")}</Button> : undefined} />
+        <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant={selected ? undefined : 'primary'} icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '当前无合同约定以信用证付款的订单')} data-ai-guide="customs.lc-create" data-ai-guide-label={uiText("登记信用证")} data-ai-sensitive="false" onClick={() => open(createSpec(revLock.captureRevision()))}>{uiText("登记信用证")}</Button> : undefined} />
         <DataTable ariaLabel={uiText("信用证台账")} loading={loading} rows={rows.slice(ledgerPagination.start, ledgerPagination.end)} rowKey={lc => lc.id} selectedKey={selected?.id} density="comfy" onRowClick={lc => { setPicked(lc.id); setDrawer(true); }} columns={columns}
           empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的信用证")} description={uiText("换个关键词试试。")} action={onClearFilter ? <Button onClick={onClearFilter}>{uiText("清除筛选")}</Button> : undefined} /> : <EmptyState icon={Landmark} title={uiText(domain === 'fabric' ? '还没有登记面料信用证' : '还没有登记成衣信用证')} description={!lcOrders.length ? uiText('当前无合同约定以信用证付款的订单') : undefined} />}
           footer={ledgerPagination.pages > 1 ? <Pagination page={ledgerPagination.currentPage} pages={ledgerPagination.pages} onChange={ledgerPagination.setPage} /> : undefined} />
@@ -389,9 +389,9 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
     {alerts.length > 0 && <Banner variant="notice" tone="warn" title={uiText("需要关注")}>{alerts.map(uiText).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
     {lc.cancelled && <Banner variant="status" tone="neutral" title={ui`已于 ${lc.cancelled.date} 注销`}>{lc.cancelled.reason}</Banner>}
     {can && <ActionBar busy={locked} actions={[
-      { label: '登记交单', icon: Send, onClick: onPresent, primary: true, reason: cancelled ? '信用证已注销' : available === null ? '金额数据异常' : available <= 0 ? '可用余额为零' : !presentable ? '须实际出运且含本证下可交单货物' : false },
-      { label: '登记修改书', icon: FilePen, onClick: onAmend, reason: cancelled ? '信用证已注销' : false },
-      { label: '注销信用证', icon: Ban, danger: true, onClick: onCancel, reason: cancelled ? '信用证已注销' : openPresentations ? '还有未承付或未拒付的交单' : false, hidden: cancelled },
+      { label: '登记交单', icon: Send, onClick: onPresent, primary: true, sensitive: false, reason: cancelled ? '信用证已注销' : available === null ? '金额数据异常' : available <= 0 ? '可用余额为零' : !presentable ? '须实际出运且含本证下可交单货物' : false },
+      { label: '登记修改书', icon: FilePen, onClick: onAmend, sensitive: false, reason: cancelled ? '信用证已注销' : false },
+      { label: '注销信用证', icon: Ban, danger: true, sensitive: false, onClick: onCancel, reason: cancelled ? '信用证已注销' : openPresentations ? '还有未承付或未拒付的交单' : false, hidden: cancelled },
     ] as ReasonedAction[]} />}
     <Facts items={[
       { label: '客户', value: lc.customer },
@@ -419,9 +419,9 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
           return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={RESULT_TONE[p.result]}>{uiText(LC_RESULT_LABEL[p.result])}</Pill>{p.autoDiscrepancies.map(d => <small key={d} className="mist-tone-bad">{uiText(d)}</small>)}{p.discrepancies && <small className="mist-muted">{uiText("不符点：")}{p.discrepancies}</small>}{p.resultNote && <small className="mist-muted">{p.resultNote}</small>}{action}{receipts}</div>;
         } },
         ...(can || canLinkReceipt ? [{ key: 'act', header: '', align: 'right' as const, render: (p: MistLcPresentation) => <span className="mist-row" style={{ justifyContent: 'flex-end' }}>
-          {can && !final(p) && <Button size="sm" icon={Stamp} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} aria-label={ui`登记第 ${p.no} 次交单审单结果`} onClick={() => onResult(p)}>{uiText("审单结果")}</Button>}
-          {can && p.result === 'discrepant' && <Button size="sm" disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => onAction(p)}>{uiText(p.discrepancyAction ? '更新处理' : '不符点处理')}</Button>}
-          {canLinkReceipt && p.result === 'honoured' && <Button size="sm" disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => onLink(p)}>{uiText('关联到账')}</Button>}
+          {can && !final(p) && <Button size="sm" icon={Stamp} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} aria-label={ui`登记第 ${p.no} 次交单审单结果`} data-ai-sensitive="false" onClick={() => onResult(p)}>{uiText("审单结果")}</Button>}
+          {can && p.result === 'discrepant' && <Button size="sm" disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} data-ai-sensitive="false" onClick={() => onAction(p)}>{uiText(p.discrepancyAction ? '更新处理' : '不符点处理')}</Button>}
+          {canLinkReceipt && p.result === 'honoured' && <Button size="sm" disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} data-ai-sensitive="false" onClick={() => onLink(p)}>{uiText('关联到账')}</Button>}
         </span> }] : []),
       ]} /> : <span className="mist-note">{uiText("尚未交单")}</span>}
     </DetailBlock>

@@ -125,7 +125,7 @@ export function ActionBar({ actions, busy, groupReasons }: { actions: ReasonedAc
         const translated = cleaned ? uiText(cleaned) : '';
         const group = groupReasons && cleaned && !action.hoverOnly ? groupByReason.get(translated) : undefined;
         return (
-          <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : action.danger ? 'danger' : undefined} disabled={busy || !!cleaned} title={translated || undefined} aria-describedby={group?.id} data-ai-guide={action.guideKey} data-ai-guide-label={action.guideKey ? uiText(action.guideLabel || action.label) : undefined} data-ai-sensitive={action.sensitive ? 'true' : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>
+          <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : action.danger ? 'danger' : undefined} disabled={busy || !!cleaned} title={translated || undefined} aria-describedby={group?.id} data-ai-guide={action.guideKey} data-ai-guide-label={action.guideKey ? uiText(action.guideLabel || action.label) : undefined} data-ai-sensitive={action.sensitive === true ? 'true' : action.sensitive === false ? 'false' : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>
         );
       })}
     </div>

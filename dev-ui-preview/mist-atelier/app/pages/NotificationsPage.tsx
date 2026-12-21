@@ -122,7 +122,7 @@ export function NotificationsPage() {
     <style>{`[data-notifications-table] .mist-table[data-fit="stack"] .mist-cell-sm-label { display: block; font-size: 12px; }`}</style>
     <PageHeader eyebrow={uiText("我的事务 · 通知")} title={uiText("通知中心")}
       actions={<>{canConfigureNotifications && <Button icon={Settings2} onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("通知订阅")}</Button>}
-        <Button variant="primary" icon={CheckCheck} disabled={busy || !unread} loading={workspace.saving} onClick={readAll}>{uiText("全部标为已读")}</Button></>} />
+        <Button variant="primary" icon={CheckCheck} disabled={busy || !unread} loading={workspace.saving} data-ai-sensitive="true" onClick={readAll}>{uiText("全部标为已读")}</Button></>} />
     {error && <FailureNotice title="通知操作未完成" detail={error} retry={clearFailure} retryLabel="知道了" />}
     {workspace.agentTaskNotices?.error && <FailureNotice title={uiText("Agent 通知读取失败")} detail={workspace.agentTaskNotices.error} retry={() => void workspace.agentTaskNotices?.refresh()} retryLabel="重新加载" />}
     {!!off.length && <Banner variant="status" tone="neutral" title={ui`已关闭：${off.join(isEn ? ', ' : '、')}`} actions={canConfigureNotifications ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("去设置")}</Button> : undefined}>{uiText("这些类别的通知不在这里显示，重新开启后会恢复显示。")}</Banner>}

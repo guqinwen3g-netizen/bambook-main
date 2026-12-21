@@ -365,9 +365,9 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
         <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit || busy} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x)); }} /></Field>
         <Field label={uiText('季节')}><TextInput aria-label={uiText(`条件 ${index + 1} 季节`)} value={c.season} placeholder="SS27" disabled={!canEdit || busy} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, season: event.target.value } : x)); }} /></Field>
         <Field label={uiText('供应商 / 工厂')}><Select aria-label={uiText(`条件 ${index + 1} 供应商`)} value={c.supplierId} disabled={!canEdit || busy} options={suppliers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, supplierId: event.target.value } : x)); }} /></Field>
-        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={busy} onClick={() => { ensureEditRevision(); setConditions(list => list.filter((_, i) => i !== index)); }}>{uiText('删除条件')}</Button></Field>}
+        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={busy} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); setConditions(list => list.filter((_, i) => i !== index)); }}>{uiText('删除条件')}</Button></Field>}
       </FormGrid>)}
-      {canEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} disabled={busy} onClick={() => { ensureEditRevision(); setConditions(list => [...list, blank()]); }}>{uiText('添加条件')}</Button>}
+      {canEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} disabled={busy} data-ai-guide="team-scopes.add-condition" data-ai-guide-label={uiText('添加条件')} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); setConditions(list => [...list, blank()]); }}>{uiText('添加条件')}</Button>}
       {refPicker('手选业务', picks, setPicks)}
       {refPicker('排除', exclusions, setExclusions)}
       <div className="mist-col" aria-live="polite" style={{ gap: 6 }}>
@@ -380,7 +380,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       </div>
       {canEdit && <div className="mist-row" style={{alignItems:'end'}}>
         <Field label={uiText('调整说明')}><TextInput aria-label={uiText('调整说明')} value={note} disabled={busy} onChange={event => { ensureEditRevision(); setNote(event.target.value); }} /></Field>
-        <Button variant="primary" loading={busy} disabled={busy || !!workspace.pending || !!conflict} onClick={() => void save()}>{uiText('保存范围')}</Button>
+        <Button variant="primary" loading={busy} disabled={busy || !!workspace.pending || !!conflict} data-ai-sensitive="true" onClick={() => void save()}>{uiText('保存范围')}</Button>
       </div>}
       {!!team.scope?.history.length && <div className="mist-col"><b>{uiText('调整记录')}</b>{team.scope.history.slice(0, 20).map(h => <small key={h.at + h.summary}>{businessWhen(h.at)} · {h.actorName} · {uiText(h.summary)}{h.note ? ' · ' + h.note : ''}</small>)}</div>}
       </div>

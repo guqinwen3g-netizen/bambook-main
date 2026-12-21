@@ -237,7 +237,7 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
       <span className="mist-note">{s.actor} · {shortWhen(s.at)}</span>{s.review?.fields.map(f => <span key={f.id} className="mist-sub">{f.field} · {f.value}</span>)}{s.review?.note && <span className="mist-sub">{s.review.note}</span>}
       {s.resolution ? <span className="mist-sub">{s.resolution.note} · {s.resolution.actor}</span> : mine && can && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => { handlingRevisionRef.current = liveRevision(); setHandlingFailure(''); setHandling(s.taskId); setOutcome('handled'); setHandlingNote(''); }}>{uiText('记录处理结果')}</Button>}
     </div>; })}
-    <Dialog open={consent} title={uiText('使用平台 AI 整理？')} onClose={() => setConsent(false)} footer={<><Button onClick={() => setConsent(false)}>{uiText('取消')}</Button><Button variant="ai" disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => void analyze()}>{uiText('开始整理')}</Button></>}>
+    <Dialog open={consent} title={uiText('使用平台 AI 整理？')} onClose={() => setConsent(false)} footer={<><Button onClick={() => setConsent(false)}>{uiText('取消')}</Button><Button variant="ai" disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} data-ai-sensitive="true" onClick={() => void analyze()}>{uiText('开始整理')}</Button></>}>
       <p className="mist-sub">{uiText('将此邮件的主题和正文交给平台配置的模型。附件不参与；结果须复核后才能提交业务。')}</p>
     </Dialog>
     <Drawer open={editing} title={uiText('复核邮件资料')} onClose={closeReviewDrawer} footer={<><Button disabled={busy} onClick={closeReviewDrawer}>{uiText('取消')}</Button><Button variant="primary" disabled={disabled || picked.some(id => !values[id]?.trim())} title={saveReviewReason ? uiText(saveReviewReason) : undefined} onClick={() => void save()}>{uiText('保存复核')}</Button></>}>
@@ -250,7 +250,7 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
       </div>)}
       <Field label={uiText('复核备注')}><TextArea aria-label={uiText('复核备注')} value={note} onChange={e => setNote(e.target.value)} maxLength={1000} /></Field>
     </Drawer>
-    <Dialog open={!!handling} title={uiText('记录处理结果')} onClose={closeHandlingDialog} footer={<><Button disabled={busy} onClick={closeHandlingDialog}>{uiText('取消')}</Button><Button disabled={disabled || !handlingNote.trim()} title={resolveReason ? uiText(resolveReason) : undefined} onClick={() => void resolve()}>{uiText('保存结果')}</Button></>}>
+    <Dialog open={!!handling} title={uiText('记录处理结果')} onClose={closeHandlingDialog} footer={<><Button disabled={busy} onClick={closeHandlingDialog}>{uiText('取消')}</Button><Button disabled={disabled || !handlingNote.trim()} title={resolveReason ? uiText(resolveReason) : undefined} data-ai-sensitive="true" onClick={() => void resolve()}>{uiText('保存结果')}</Button></>}>
       {handlingFailure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(handlingFailure)}</Banner>}
       <FormGrid><Field label={uiText('处理结果')} full><Select aria-label={uiText('处理结果')} value={outcome} onChange={e => setOutcome(e.target.value as typeof outcome)} options={[{ value: 'handled', label: uiText('已处理') }, { value: 'not_applicable', label: uiText('不适用') }]} /></Field><Field label={uiText('处理说明')} required full><TextArea aria-label={uiText('处理说明')} value={handlingNote} onChange={e => setHandlingNote(e.target.value)} maxLength={1000} /></Field></FormGrid>
     </Dialog>

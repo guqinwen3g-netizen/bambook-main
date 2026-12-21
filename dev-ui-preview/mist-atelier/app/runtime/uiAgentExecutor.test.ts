@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Checkbox, MistRoot } from '../../../../components/mist';
+import { Checkbox, MistRoot, Switch } from '../../../../components/mist';
 import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput';
 import { OptionInput } from '../pages/OptionInput';
 import { AiGuideProvider, useAiGuide } from './aiGuide';
@@ -81,7 +81,7 @@ describe('uiAgentExecutor safety gate & React control binding', () => {
       ['finance.receipt', '登记收款'],
       ['invoice.issue', '开票'],
       ['email.send', '发送邮件'],
-      ['production.release', '放行开产'],
+      ['shipment.release', '放行发运'],
       ['field:submit-btn', 'Submit Order'],
       ['field:save_draft', 'Save'],
       ['field:confirm-pay', 'Confirm Payment'],
@@ -3387,5 +3387,235 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(timeInput.value).toBe('14:30');
     executor.stop();
     host.remove();
+  });
+
+  it('W3-B P0-ENG-1/2/3/4: gates sensitive select/combobox/fill, variant="ai" & .mist-form-foot footers, Switch/Checkbox forwarding, and aligned ZH/opener lists', async () => {
+    // 1) Newly added SENSITIVE_ZH_RE verbs are blocked while benign openers are allowed
+    const newlyBlockedZh: Array<[string, string]> = [
+      ['finance.offset', '冲抵发票'],
+      ['handover.all', '整体交接'],
+      ['approval.escalate', '提级上报'],
+      ['account.logout', '退出登录'],
+      ['notifications.read-all', '全部标为已读'],
+      ['ai.disconnect', '断开连接'],
+      ['team.archive', '生成并存档'],
+      ['dev.save-draft', '存为草稿'],
+      ['dev.cancel-sourcing', '取消寻样'],
+      ['market.main-image', '设为主图'],
+      ['samples.sync', '同步已返样版本'],
+      ['customs.gen-draft', '生成报关单草稿'],
+      ['marketing.pdf', '生成画册 PDF'],
+      ['statements.gen', '生成对账单'],
+      ['dev.gen-notice', '生成通知单'],
+      ['trim.gen-notice', '生成辅料通知单'],
+    ];
+    for (const [target, title] of newlyBlockedZh) {
+      expect(isSensitiveActionTarget({ target, title, tip: title, action: 'click' }), `${target}:${title}`).toBe(true);
+    }
+
+    const newlyAllowedOpeners: Array<[string, string]> = [
+      ['production.release', '放行开产'],
+      ['invoices.confirm', '确认开票'],
+      ['finance.register-receipt', '登记收款'],
+      ['finance.register-payment', '登记付款'],
+      ['marketing.create', '创建活动'],
+      ['bom.create', '新建参考成本表'],
+      ['hr.create-team', '新建小组'],
+      ['customs.rebate-file', '登记退税申报'],
+      ['risks.ack', '接手'],
+      ['documents.generate', '生成单据'],
+      ['admin.seals-register', '登记印章'],
+    ];
+    for (const [target, title] of newlyAllowedOpeners) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = title;
+      expect(isSensitiveActionTarget({ target, title, tip: '打开弹窗', action: 'click' }, btn), target).toBe(false);
+    }
+
+    // 2) P0-ENG-3: variant="ai" inside .mist-dialog-foot and primary inside .mist-form-foot are protected
+    const dialogFoot = document.createElement('div');
+    dialogFoot.className = 'mist-dialog-foot';
+    const aiCommitBtn = document.createElement('button');
+    aiCommitBtn.type = 'button';
+    aiCommitBtn.dataset.variant = 'ai';
+    aiCommitBtn.textContent = '开始整理';
+    dialogFoot.append(aiCommitBtn);
+
+    const formFoot = document.createElement('div');
+    formFoot.className = 'mist-form-foot';
+    const formPrimaryBtn = document.createElement('button');
+    formPrimaryBtn.type = 'button';
+    formPrimaryBtn.dataset.variant = 'primary';
+    formPrimaryBtn.textContent = '继续处理';
+    formFoot.append(formPrimaryBtn);
+
+    const safeFormFootBtn = document.createElement('button');
+    safeFormFootBtn.type = 'button';
+    safeFormFootBtn.dataset.variant = 'primary';
+    safeFormFootBtn.dataset.aiSensitive = 'false';
+    safeFormFootBtn.textContent = '新建小组';
+    formFoot.append(safeFormFootBtn);
+
+    document.body.append(dialogFoot, formFoot);
+    expect(isSensitiveElement(aiCommitBtn)).toBe(true);
+    expect(isSensitiveElement(formPrimaryBtn)).toBe(true);
+    expect(isSensitiveElement(safeFormFootBtn)).toBe(false);
+    dialogFoot.remove();
+    formFoot.remove();
+
+    // 3) P0-ENG-1/2/4: runtime execution blocks sensitive Select, TextInput, combobox, Switch, and Checkbox without side effects
+    let selectWrites = 0;
+    let textBlurWrites = 0;
+    let comboChanges = 0;
+    let switchWrites = 0;
+    let checkWrites = 0;
+
+    function SensitiveSettingsHarness() {
+      const [currency, setCurrency] = React.useState('USD');
+      const [payMethod, setPayMethod] = React.useState('TT');
+      const [displayName, setDisplayName] = React.useState('Mock Co');
+      const [comboVal, setComboVal] = React.useState('USD');
+      const [notifyOn, setNotifyOn] = React.useState(false);
+      const [consent, setConsent] = React.useState(false);
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'select',
+          {
+            'data-ai-guide': 'settings.currency',
+            'data-ai-sensitive': 'true',
+            value: currency,
+            onChange: (e: React.ChangeEvent<HTMLSelectElement>) => {
+              selectWrites++;
+              setCurrency(e.target.value);
+            },
+          },
+          React.createElement('option', { value: 'USD' }, 'USD'),
+          React.createElement('option', { value: 'EUR' }, 'EUR'),
+        ),
+        React.createElement(
+          'select',
+          {
+            'data-ai-guide': 'order.payMethod',
+            'aria-label': '付款方式',
+            value: payMethod,
+            onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setPayMethod(e.target.value),
+          },
+          React.createElement('option', { value: 'TT' }, 'T/T 电汇'),
+          React.createElement('option', { value: 'LC' }, 'L/C 信用证'),
+        ),
+        React.createElement('input', {
+          type: 'text',
+          'data-ai-guide': 'settings.companyName',
+          'data-ai-sensitive': 'true',
+          value: displayName,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => setDisplayName(e.target.value),
+          onBlur: () => { textBlurWrites++; },
+        }),
+        React.createElement('input', {
+          type: 'text',
+          role: 'combobox',
+          'data-ai-guide': 'settings.combo',
+          'data-ai-sensitive': 'true',
+          value: comboVal,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+            comboChanges++;
+            setComboVal(e.target.value);
+          },
+        }),
+        React.createElement(Switch, {
+          ariaLabel: '自动通知',
+          'data-ai-sensitive': 'true',
+          checked: notifyOn,
+          onChange: (v: boolean) => {
+            switchWrites++;
+            setNotifyOn(v);
+          },
+        }),
+        React.createElement(Checkbox, {
+          label: '确认送出 AI 审阅',
+          'data-ai-sensitive': 'true',
+          checked: consent,
+          onChange: (v: boolean) => {
+            checkWrites++;
+            setConsent(v);
+          },
+        }),
+      );
+    }
+
+    const container = render(React.createElement(SensitiveSettingsHarness));
+    const sensitiveSelect = container.querySelector<HTMLSelectElement>('[data-ai-guide="settings.currency"]')!;
+    const normalSelect = container.querySelector<HTMLSelectElement>('[data-ai-guide="order.payMethod"]')!;
+    const sensitiveText = container.querySelector<HTMLInputElement>('[data-ai-guide="settings.companyName"]')!;
+    const sensitiveCombo = container.querySelector<HTMLInputElement>('[data-ai-guide="settings.combo"]')!;
+    const switchInput = container.querySelector<HTMLInputElement>('.mist-switch input[type="checkbox"]')!;
+    const checkInput = container.querySelector<HTMLInputElement>('.mist-check input[type="checkbox"]')!;
+    switchInput.dataset.aiGuide = 'settings.notify';
+    checkInput.dataset.aiGuide = 'advisor.consent';
+    for (const el of [sensitiveSelect, normalSelect, sensitiveText, sensitiveCombo, switchInput, checkInput, switchInput.closest('label')!, checkInput.closest('label')!]) {
+      setBox(el as HTMLElement, 140, 32, 20, 20);
+    }
+
+    // P0-ENG-4: Switch and Checkbox forward data-ai-sensitive to internal <input>
+    expect(switchInput.getAttribute('data-ai-sensitive')).toBe('true');
+    expect(checkInput.getAttribute('data-ai-sensitive')).toBe('true');
+
+    const executor = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 120, getRoot: () => container });
+
+    // P0-ENG-1: sensitive Select is downgraded to waiting_confirm without changing value
+    await act(async () => {
+      executor.start([{ target: 'settings.currency', title: '修改默认币种', tip: '切 EUR', action: 'select', value: 'EUR' }]);
+      await flushMicrotasks(12);
+    });
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(executor.getState().safetyDowngraded).toBe(true);
+    expect(selectWrites).toBe(0);
+    expect(sensitiveSelect.value).toBe('USD');
+
+    // Non-sensitive plain Select ("付款方式") still works normally without false-positive blocking
+    await act(async () => {
+      executor.start([{ target: 'order.payMethod', title: '选择付款方式', tip: '选择信用证', action: 'select', value: 'LC' }]);
+      await flushMicrotasks(12);
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(normalSelect.value).toBe('LC');
+
+    // P0-ENG-2: sensitive TextInput fill is downgraded without mutating or blurring
+    await act(async () => {
+      executor.start([{ target: 'settings.companyName', title: '改公司显示名称', tip: '自动保存', action: 'fill', value: 'Hacked Co' }]);
+      await flushMicrotasks(12);
+    });
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(textBlurWrites).toBe(0);
+    expect(sensitiveText.value).toBe('Mock Co');
+
+    // P0-ENG-2: sensitive combobox is downgraded without mutating
+    await act(async () => {
+      executor.start([{ target: 'settings.combo', title: '切换币种组合框', tip: '自动保存', action: 'select', value: 'EUR' }]);
+      await flushMicrotasks(12);
+    });
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(comboChanges).toBe(0);
+    expect(sensitiveCombo.value).toBe('USD');
+
+    // P0-ENG-4: sensitive Switch & Checkbox are downgraded without toggling
+    await act(async () => {
+      executor.start([{ target: 'settings.notify', title: '开启自动通知', tip: '自动保存', action: 'select', value: '开启' }]);
+      await flushMicrotasks(12);
+    });
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(switchWrites).toBe(0);
+
+    await act(async () => {
+      executor.start([{ target: 'advisor.consent', title: '勾选审阅同意', tip: '勾选同意', action: 'fill', value: 'true' }]);
+      await flushMicrotasks(12);
+    });
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(checkWrites).toBe(0);
+
+    executor.stop();
   });
 });

@@ -453,14 +453,14 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     {actionError && <Banner tone="bad" title={uiText("报关操作未完成")}><span>{actionError}</span></Banner>}
     {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}><span>{draft.blockers.map(b => translateCustomsBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；')}</span></Banner>}
     {can && c.status !== 'cleared' && <ActionBar busy={busy} actions={[
-      { label: items.length ? '重新生成商品项' : '生成申报商品项', icon: ListChecks, primary: editable && (!items.length || stale), reason, guideKey: 'customs.items-generate', onClick: () => executeAction({ type: 'fulfillment.customs.items', payload: { id: c.id } } as MistCommand) },
+      { label: items.length ? '重新生成商品项' : '生成申报商品项', icon: ListChecks, primary: editable && (!items.length || stale), reason, guideKey: 'customs.items-generate', sensitive: true, onClick: () => executeAction({ type: 'fulfillment.customs.items', payload: { id: c.id } } as MistCommand) },
       ...(seed && editable ? [{ label: '为本票款号建立归类', icon: Plus, onClick: () => { const g = guardDialogRun(); open(classificationSpec(family, g.runner, undefined, seed, g.openedRevision)); } }] : []),
       { label: '维护商品归类', onClick: onClassify },
     ] as ReasonedAction[]} />}
     {s && <ActionBar busy={busy} actions={[
       { label: '导出商品项 Excel', icon: Download, onClick: () => downloadModuleXlsx(`${c.code}-申报商品项.xlsx`, [{ name: '申报商品项', headers: ['项号', '商品编号', '商品名称', '申报要素', '成交数量', '成交单位', '法定数量', '法定单位', '第二数量', '第二单位', '单价', '总价', '币制', '原产国', '最终目的国'], rows: items.map(i => [i.no, hsText(i.hsCode), i.declaredName, i.elements, i.quantity, i.unit, i.legalQty, i.legalUnit, i.secondQty ?? '', i.secondUnit, i.unitPrice, i.amount, i.currency, i.origin, i.destination]) }, { name: '表头', headers: ['项目', '内容'], rows: [['出运', s.code], ['收货人', s.consignee], ['起运港', s.portOfLoading], ['目的港', s.portOfDischarge], ['成交方式', s.incoterm], ['件数', c.packages ?? ''], ['毛重 kg', c.grossWeight ?? ''], ['净重 kg', c.netWeight ?? ''], ['报关行', c.broker], ['贸易方式', c.tradeMode]] }]), reason: !items.length ? '请先生成申报商品项' : false },
-      { label: '生成报关单草稿', icon: FileText, onClick: () => executeAction({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CD' } } as MistCommand), reason: !can ? '需要报关单证权限' : documentGenerationBlocker(state, s, 'CD') || false },
-      { label: '生成报关委托书', icon: FileText, onClick: () => executeAction({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CDA' } } as MistCommand), reason: !can ? '需要报关单证权限' : documentGenerationBlocker(state, s, 'CDA') || false },
+      { label: '生成报关单草稿', icon: FileText, sensitive: true, onClick: () => executeAction({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CD' } } as MistCommand), reason: !can ? '需要报关单证权限' : documentGenerationBlocker(state, s, 'CD') || false },
+      { label: '生成报关委托书', icon: FileText, sensitive: true, onClick: () => executeAction({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CDA' } } as MistCommand), reason: !can ? '需要报关单证权限' : documentGenerationBlocker(state, s, 'CDA') || false },
     ] as ReasonedAction[]} />}
   </DetailBlock>;
 }

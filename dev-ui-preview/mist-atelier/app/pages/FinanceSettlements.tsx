@@ -347,8 +347,8 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
           <div className="mist-col">{st.disputes.map(row => <div className="mist-col" key={row.id} data-dispute-decision={row.id}>
             <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><span>{row.description}</span><span className="mist-spacer" /><span className="mist-num">{money(row.amount, st.currency)}</span></div>
             <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <Select aria-label={ui`${row.description} 决定`} value={decisions[row.id]?.decision || ''} disabled={locked || !canConfirm} options={[{ value: '', label: '请选择' }, { value: 'adopted', label: '采纳并扣款' }, { value: 'declined', label: '不采纳' }]} onChange={e => changeDecision(row.id, e.target.value as '' | 'adopted' | 'declined')} />
-              {decisions[row.id]?.decision === 'declined' && <TextInput aria-label={ui`${row.description} 不采纳理由`} value={decisions[row.id]!.reason} disabled={locked} onChange={e => setDecisions({ ...decisions, [row.id]: { decision: 'declined', reason: e.target.value } })} />}
+              <Select name={`dispute-decision-${row.id}`} aria-label={ui`${row.description} 决定`} value={decisions[row.id]?.decision || ''} disabled={locked || !canConfirm} options={[{ value: '', label: '请选择' }, { value: 'adopted', label: '采纳并扣款' }, { value: 'declined', label: '不采纳' }]} onChange={e => changeDecision(row.id, e.target.value as '' | 'adopted' | 'declined')} />
+              {decisions[row.id]?.decision === 'declined' && <TextInput name={`dispute-reason-${row.id}`} aria-label={ui`${row.description} 不采纳理由`} value={decisions[row.id]!.reason} disabled={locked} onChange={e => setDecisions({ ...decisions, [row.id]: { decision: 'declined', reason: e.target.value } })} />}
             </div>
           </div>)}</div>
         </FieldGroup>}

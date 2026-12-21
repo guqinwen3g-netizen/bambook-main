@@ -266,8 +266,8 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     { key: 'users', header: '用印人', width: 'minmax(160px,1.4fr)', render: s => <span>{s.userIds.map(nameOf).join('、')}</span> },
     { key: 'status', header: '状态', width: '96px', render: s => <Pill tone={s.status === 'active' ? 'ok' : 'neutral'}>{uiText(s.status === 'active' ? '已启用' : '已停用')}</Pill> },
     ...(canManage ? [{ key: 'act', header: '', width: '150px', render: (s: MistSealView) => s.status === 'active' ? <span className="mist-row" style={{ gap: 4, justifyContent: 'flex-end' }}>
-      <Button size="sm" variant="quiet" disabled={busy} onClick={() => openEditDraft(s)}>{uiText('编辑')}</Button>
-      <Button size="sm" variant="quiet" icon={Ban} disabled={busy} onClick={() => openDisableDialog(s)}>{uiText('停用')}</Button></span> : null }] : []),
+      <Button size="sm" variant="quiet" disabled={busy} data-ai-sensitive="false" onClick={() => openEditDraft(s)}>{uiText('编辑')}</Button>
+      <Button size="sm" variant="quiet" icon={Ban} disabled={busy} data-ai-sensitive="false" onClick={() => openDisableDialog(s)}>{uiText('停用')}</Button></span> : null }] : []),
   ];
   const useColumns: Column<MistSealUseView>[] = [
     { key: 'at', header: '时间', width: '150px', render: u => <span className="mist-num">{businessWhen(u.at)}</span> },
@@ -282,7 +282,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   ];
   return <>
     <FormSection title={uiText('印章')}>
-      {canManage && <div className="mist-row" style={{ justifyContent: 'flex-end' }}><Button icon={Plus} disabled={busy} data-ai-guide="admin.seals-register" data-ai-guide-label={uiText('登记印章')} onClick={openCreateDraft}>{uiText('登记印章')}</Button></div>}
+      {canManage && <div className="mist-row" style={{ justifyContent: 'flex-end' }}><Button icon={Plus} disabled={busy} data-ai-guide="admin.seals-register" data-ai-guide-label={uiText('登记印章')} data-ai-sensitive="false" onClick={openCreateDraft}>{uiText('登记印章')}</Button></div>}
       <DataTable ariaLabel={uiText('印章')} rows={[...seals].sort((a, b) => (a.status === b.status ? 0 : a.status === 'active' ? -1 : 1))} rowKey={s => s.id} columns={columns}
         empty={<EmptyState title={uiText(canManage ? '还没有登记印章' : '公司还没有登记印章')} />} />
     </FormSection>

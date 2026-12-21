@@ -51,15 +51,15 @@ export const DEFAULT_AGENT_STEP_DELAY_MS = 480;
 
 const EXECUTABLE_ACTIONS = new Set<AiGuideAction>(['navigate', 'click', 'fill', 'select', 'confirm_gate']);
 
-const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|确定|执行|核准|签字|结算|转单|下单|结案|解冻|解除|清空|导入|导出|上传|删除|作废|付款|打款|收款|开票|发送|发信|重发|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|移除|写入|认领|接手|重新生成|授权进入|验证并绑定|发起.{0,6}申请|完成(?:单证|发货)准备|一键建|生成\s*(?:正式|草稿|(?:合并)?(?:采购单|加工合同)|CI|PL)|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
+const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|确定|执行|核准|签字|结算|转单|下单|结案|解冻|解除|清空|导入|导出|上传|删除|作废|付款|打款|收款|开票|发送|发信|重发|放行|冲回|红冲|冲正|冲抵|整体交接|提级上报|退出登录|全部标为已读|断开连接|存档|存为草稿|取消寻样|设为主图|同步(?:已返样|原邮箱)|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|移除|写入|认领|接手|重新生成|授权进入|验证并绑定|发起.{0,6}申请|完成(?:单证|发货)准备|一键建|生成\s*(?:正式|草稿|(?:合并)?(?:采购单|加工合同)|报关|申报|画册|对账单|通知单|辅料通知单|CI|PL)|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
 const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|execute|delete|remove|void|pay|payment|send|resend|release|reconcile|settle|revoke|disable|freeze|unfreeze|clear|import|export|upload|sign|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[\s._:/-])/i;
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
 const BENIGN_OPENER_TEXT_RE = /^(?:(?:基于本版)?直接下单|凭证导出|批量导入(?:订单|原料参考价)?|(?:\+\s*)?(?:新建|手工新建|从.*新建|导入.*模板|下载.*模板))/;
 const HARD_WRITE_IN_OPENER_RE = /(?:提交|保存|批准|删除|作废|付款|打款|发送|发信|签发)/;
-const BENIGN_FORM_OPENER_TARGET_RE = /^(?:cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|order-source\.manual|orders\.create|development\.create|quotations\.create|products\.create|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.voucher-export|dev-detail\.order|products\.import|invoices\.import|finance\.payables\.import-opening|data-center\.import(?:\.[a-z0-9_-]+)?)$/i;
-const BENIGN_OPENER_TARGET_RE = /^(?:cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|order-source\.manual|orders\.create|development\.create|quotations\.create|products\.create|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.voucher-export|dev-detail\.order|products\.import|invoices\.import|finance\.payables\.import-opening|data-center\.import(?:\.[a-z0-9_-]+)?|page\.back|editor\.(?:back|prev|next|close)|unsaved\.stay|dialog\.close|drawer\.close|pagination\.(?:prev|next|page))$/i;
+const BENIGN_FORM_OPENER_TARGET_RE = /^(?:cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|order-source\.manual|(?:orders|development|quotations|products|crm|calendar|customs|shipments|procurement|samples|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.import-opening)|invoices\.(?:confirm|collect|import)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|dev-detail\.order|products\.import|data-center\.import(?:\.[a-z0-9_-]+)?)$/i;
+const BENIGN_OPENER_TARGET_RE = /^(?:cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|home\.approvals|order-source\.manual|(?:orders|development|quotations|products|crm|calendar|customs|shipments|procurement|samples|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.import-opening)|invoices\.(?:confirm|collect|import)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|dev-detail\.order|products\.import|data-center\.import(?:\.[a-z0-9_-]+)?|page\.back|editor\.(?:back|prev|next|close)|unsaved\.stay|dialog\.close|drawer\.close|pagination\.(?:prev|next|page))$/i;
 const FORM_LOCAL_CONTAINER_SELECTOR = 'form, .mist-wizard, .mist-form, .mist-mail-composer, [data-ai-guide-form="true"], [role="dialog"][aria-modal="true"], .mist-dialog, .mist-drawer';
-const MODAL_WIZARD_FOOTER_SELECTOR = '.mist-dialog-foot, .mist-drawer-foot, .mist-form-footer, .mist-form-dock, .mist-sticky-foot, .mist-mail-composer-foot';
+const MODAL_WIZARD_FOOTER_SELECTOR = '.mist-dialog-foot, .mist-drawer-foot, .mist-form-footer, .mist-form-foot, .mist-form-dock, .mist-sticky-foot, .mist-mail-composer-foot';
 const BENIGN_FOOTER_NAV_TEXT_RE = /^(?:下一步(?:\s*[：:].*)?|进入下一步|上一步|返回.*|继续编辑|取消|关闭|next(?:\s+step)?|prev(?:ious)?(?:\s+step)?|back|cancel|close|stay)$/i;
 const BENIGN_FOOTER_NAV_TARGET_RE = /(?:^|\.)(?:next|prev|back|close|stay|cancel)$/i;
 const WIZARD_NEXT_TEXT_RE = /^(?:下一步(?:\s*[：:].*)?|进入下一步|next(?:\s+step)?)$/i;
@@ -225,6 +225,28 @@ function isExemptReadOnlyElement(el?: HTMLElement | null): boolean {
   return false;
 }
 
+/** 普通表单值控件（select / textarea / 非开关按钮类 input，未显式标 data-ai-sensitive="true"）：不因「付款方式 / 确认状态」等业务字段名或选项文案误触点击门禁。 */
+function isPlainValueInputControl(el?: HTMLElement | null): boolean {
+  if (!el || isExplicitlySensitiveElement(el) || isSubmitElement(el)) return false;
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'select' || tag === 'textarea') return true;
+  if (tag === 'input') {
+    const type = ((el as HTMLInputElement).type || el.getAttribute('type') || 'text').toLowerCase();
+    const role = (el.getAttribute('role') ?? '').toLowerCase();
+    return (
+      type !== 'checkbox'
+      && type !== 'radio'
+      && type !== 'button'
+      && type !== 'submit'
+      && type !== 'reset'
+      && role !== 'switch'
+      && role !== 'checkbox'
+      && role !== 'radio'
+    );
+  }
+  return false;
+}
+
 /** 表单/弹窗内的本地 checkbox/radio 控件（不含 switch 及显式 data-ai-sensitive="true"）不因标签含「确认」误触门禁。 */
 function isFormLocalCheckboxOrRadio(el?: HTMLElement | null): boolean {
   if (!el || isExplicitlySensitiveElement(el)) return false;
@@ -262,12 +284,12 @@ function isBenignOpenerElement(el?: HTMLElement | null): boolean {
   return false;
 }
 
-/** 保护弹窗与向导底栏中的 primary/danger/submit 写操作按钮，除非显式属于安全开窗或下一步/上一步/返回/取消/关闭。 */
+/** 保护弹窗与向导底栏中的 primary/danger/ai/submit 写操作按钮，除非显式属于安全开窗或下一步/上一步/返回/取消/关闭。 */
 function isProtectedModalOrWizardFooterPrimary(el?: HTMLElement | null): boolean {
   if (!el || !el.closest?.(MODAL_WIZARD_FOOTER_SELECTOR)) return false;
   if (isExplicitlyNonSensitiveElement(el)) return false;
   const variant = (el.getAttribute('data-variant') ?? '').toLowerCase();
-  const isPrimaryOrWrite = variant === 'primary' || variant === 'danger' || isSubmitElement(el);
+  const isPrimaryOrWrite = variant === 'primary' || variant === 'danger' || variant === 'ai' || isSubmitElement(el);
   if (!isPrimaryOrWrite) return false;
   if (isBenignOpenerElement(el)) return false;
   const guide = (el.dataset?.aiGuide ?? '').trim();
@@ -288,6 +310,7 @@ export function isSensitiveElement(el?: HTMLElement | null): boolean {
   if (isSubmitElement(el)) return true;
   if (isExemptReadOnlyElement(el)) return false;
   if (isFormLocalCheckboxOrRadio(el)) return false;
+  if (isPlainValueInputControl(el)) return false;
   if (isBenignOpenerElement(el)) return false;
   if (isProtectedModalOrWizardFooterPrimary(el)) return true;
 
@@ -353,8 +376,14 @@ export function isSensitiveActionTarget(step: AiGuideStep, el?: HTMLElement | nu
   }
   if (isExemptReadOnlyElement(el)) return false;
   if (isFormLocalCheckboxOrRadio(el)) return false;
+  if (isPlainValueInputControl(el)) return false;
+  if (
+    isBenignOpenerTarget(step.target)
+    && (!el || (!isSubmitElement(el) && !isProtectedModalOrWizardFooterPrimary(el)))
+  ) {
+    return false;
+  }
   if (isSensitiveElement(el)) return true;
-  if (isBenignOpenerTarget(step.target) && (!el || isBenignOpenerElement(el))) return false;
   if (isBenignOpenerElement(el)) return false;
   return isSensitiveText(step.target) || isSensitiveText(step.title);
 }
@@ -2805,6 +2834,20 @@ export class UiAgentExecutor {
           continue;
         }
         if (nativeControl instanceof HTMLSelectElement) {
+          if (isSensitiveActionTarget(step, el) || isSensitiveActionTarget(step, nativeControl)) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
+              statusText: confirmStatusText(),
+              safetyDowngraded: true,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
           if (isControlUnavailable(nativeControl)) {
             if (i === this.steps.length - 1) {
               lastStepSafetyDowngraded = true;
@@ -2870,6 +2913,20 @@ export class UiAgentExecutor {
           ? el
           : (nativeControl && isInputCombobox(nativeControl) ? nativeControl : null);
         if (comboboxInput) {
+          if (isSensitiveActionTarget(step, el) || isSensitiveActionTarget(step, comboboxInput)) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
+              statusText: confirmStatusText(),
+              safetyDowngraded: true,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
           const result = await this.fillInputCombobox(comboboxInput, step.value ?? '', token, action);
           if (result.outcome === 'cancelled' || this.isCancelled(token)) return;
           if (result.outcome === 'ambiguous' || result.outcome === 'unmatched') {
@@ -2893,6 +2950,26 @@ export class UiAgentExecutor {
           }
           didFillOrSelect = true;
           if (!(await this.delay(this.options.stepDelayMs, token))) return;
+          continue;
+        }
+
+        if (
+          isExplicitlySensitiveElement(el)
+          || isExplicitlySensitiveElement(nativeControl)
+          || step.requiresConfirm
+          || step.action === 'confirm_gate'
+        ) {
+          if (i === this.steps.length - 1) {
+            lastStepSafetyDowngraded = true;
+          }
+          this.emit({
+            status: 'waiting_confirm',
+            activeIndex: i,
+            currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
+            statusText: confirmStatusText(),
+            safetyDowngraded: true,
+          });
+          if (!(await this.waitForConfirmGate(token))) return;
           continue;
         }
 

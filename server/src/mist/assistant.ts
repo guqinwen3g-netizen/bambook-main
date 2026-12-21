@@ -53,6 +53,7 @@ export type MistAssistantPageTarget = {
   currentValue?: string;
   options?: string[];
   inModal?: boolean;
+  sensitive?: boolean;
 };
 export const MIST_ASSISTANT_ROLES = ['sales', 'sales_manager', 'qc', 'logistics', 'finance', 'admin'] as const;
 export type MistAssistantRole = (typeof MIST_ASSISTANT_ROLES)[number];
@@ -303,6 +304,7 @@ function extractLightweightValidPageTargets(rawTargets: unknown): MistAssistantP
       key,
       label,
       ...(typeof obj.kind === 'string' && obj.kind.trim() ? { kind: obj.kind.trim() } : {}),
+      ...(typeof obj.sensitive === 'boolean' ? { sensitive: obj.sensitive } : {}),
     });
   }
   return valid;
@@ -425,12 +427,17 @@ const ALLOWED_GUIDE_ACTIONS = new Set<MistAssistantGuideAction>([
   'select',
   'confirm_gate',
 ]);
-const SENSITIVE_CLICK_CN_RE = /(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
-const SENSITIVE_CLICK_EN_RE = /(?:^|[._\-\s:/])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|release|reconcile|settle|revoke|disable|freeze|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[._\-\s:/])/i;
+const SENSITIVE_CLICK_CN_RE = /(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|重发|放行|冲回|红冲|冲正|冲抵|整体交接|提级上报|退出登录|全部标为已读|断开连接|存档|存为草稿|取消寻样|设为主图|同步(?:已返样|原邮箱)|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|重新生成|授权进入|验证并绑定|生成\s*(?:正式|草稿|(?:合并)?(?:采购单|加工合同)|报关|申报|画册|对账单|通知单|辅料通知单|CI|PL)|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
+const SENSITIVE_CLICK_EN_RE = /(?:^|[._\-\s:/])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|resend|release|reconcile|settle|revoke|disable|freeze|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[._\-\s:/])/i;
+const HARD_COMMIT_OVERRIDE_CN_RE = /(?:确认(?:提交|保存|删除|作废|付款|打款|发送|发信|批准|放行|核销|结账|反结账|退回|拒绝)|提交保存|提交订单|保存修改|保存更改|保存设置|保存范围|批准|退回|作废|永久删除|发送邮件|发信|立即(?:提交|付款|打款|发送|删除)|重置密码|退出登录|断开连接)/;
+const HARD_COMMIT_OVERRIDE_EN_RE = /(?:^|[._\-\s:/])(submit|save|approve|reject|void|delete|destroy|logout|disconnect|reset-password)(?:$|[._\-\s:/])/i;
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
-// 严格安全点击白名单：放行导航、页签切换、安全弹窗开合、未保存留页、向导翻页/返回、筛选/搜索开关及只读刷新；其余一律降级为 confirm_gate。
+// 精确核实的纯导航与纯开窗白名单（仅切换页面或打开弹窗，实际写库受弹窗内 data-ai-sensitive="true" 保护）
+const EXPLICIT_SAFE_OPENER_OR_NAV_RE =
+  /^(?:nav\.[a-z0-9._-]+|topbar\.search|page\.back|unsaved\.stay|editor\.(?:back|prev|next|close)|pagination\.(?:prev|next|page)|(?:orders|quotations|development|crm|calendar|customs|shipments|procurement|samples|products|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|(?:hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register)|(?:cockpit\.new-(?:dev|task)|home\.(?:new-dev|new-todo|approvals)|order-source\.manual|orders\.bulk-import|pricing\.fabric\.import-materials|dev-detail\.order|products\.import|invoices\.import|data-center\.import(?:\.[a-z0-9_-]+)?)|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.import-opening)|invoices\.(?:confirm|collect)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|emails\.compose)$/i;
+// 通用安全点击白名单（须先经过敏感词校验，防止 period.close 等敏感写操作命中泛化 *.close）
 const SAFE_CLICK_TARGET_RE =
-  /^(?:nav\.[a-z0-9._-]+|topbar\.search|page\.back|unsaved\.stay|editor\.(?:back|prev|next|close)|pagination\.(?:prev|next|page)|[a-z0-9._-]+\.(?:tab|tabs|section)(?:\.[a-z0-9._-]+)?|[a-z0-9._-]+\.(?:open|open-[a-z0-9_-]+|close|dismiss|next|prev|previous|back|filter|filters|search|toggle|expand|collapse|refresh)|(?:orders|quotations|development|crm|calendar|customs|shipments|procurement|samples|products|suppliers|seasons|relations|claims|risks)\.create|(?:hr\.create-(?:dept|team)|admin\.create-account)|emails\.compose|(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-](?:cancel|close))$/i;
+  /^(?:[a-z0-9._-]+\.(?:tab|tabs|section)(?:\.[a-z0-9._-]+)?|[a-z0-9._-]+\.(?:open|open-[a-z0-9_-]+|close|dismiss|next|prev|previous|back|filter|filters|search|toggle|expand|collapse|refresh)|(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-](?:cancel|close))$/i;
 const SAFE_SEMANTIC_BUTTON_LABEL_RE =
   /^(?:下一步|上一步|返回.*|继续编辑|取消|关闭|展开.*|收起.*|查看.*|打开.*|进入.*|详情|筛选.*|搜索.*|重置.*|刷新|上一页|下一页|添加一行|新增明细|增加条目|新建.*|新增.*|录入.*|编辑.*|试算.*|核算.*|预览.*|next|prev|previous|back|continue\s+editing|cancel|close|filter|reset|refresh|view.*|open.*|edit.*|add\s+(?:row|line|item))$/i;
 const EXPLICIT_UNSAVED_DISCARD_INTENT_RE =
@@ -478,19 +485,93 @@ export function isPureUiActionCommand(message: string, pageTargets?: readonly Mi
 }
 const GUIDE_VIEW_CANONICAL_ALIASES: Readonly<Record<string, string>> = {
   home: 'cockpit',
+  workbench: 'cockpit',
   finance: 'payment-vouchers',
   payables: 'payment-vouchers',
+  payable: 'payment-vouchers',
+  receipts: 'payment-vouchers',
+  receipt: 'payment-vouchers',
+  payments: 'payment-vouchers',
+  payment: 'payment-vouchers',
+  'payment-vouchers': 'payment-vouchers',
+  settlement: 'payment-vouchers',
+  settlements: 'payment-vouchers',
   documents: 'document-center',
+  document: 'document-center',
   tools: 'business-tools',
+  tool: 'business-tools',
   'cost-accounting': 'bom',
+  cost: 'bom',
+  costing: 'bom',
   settings: 'company-settings',
   'workspace-settings': 'company-settings',
   'admin-panel': 'company-settings',
   'system-settings': 'company-settings',
+  company: 'company-settings',
+  'company-profile': 'company-settings',
+  admin: 'company-settings',
+  account: 'account',
+  'account-settings': 'account',
   'fabric-sourcing': 'development',
+  dev: 'development',
+  developments: 'development',
   'shipping-plans': 'shipments',
+  shipment: 'shipments',
+  marketing: 'marketing',
+  campaigns: 'marketing',
+  campaign: 'marketing',
+  lookbook: 'marketing',
+  lookbooks: 'marketing',
+  'data-center': 'data-center',
+  import: 'data-center',
+  customs: 'customs',
+  custom: 'customs',
+  rebate: 'customs',
+  rebates: 'customs',
+  lc: 'customs',
+  inventory: 'inventory',
+  warehouse: 'inventory',
+  warehouses: 'inventory',
+  stock: 'inventory',
+  hr: 'hr',
+  organization: 'hr',
+  org: 'hr',
+  emails: 'emails',
+  email: 'emails',
+  mail: 'emails',
+  mails: 'emails',
+  dashboard: 'dashboard',
+  overview: 'dashboard',
+  mes: 'mes',
+  'processing-history': 'mes',
+  crm: 'crm',
+  customers: 'crm',
+  customer: 'crm',
+  order: 'orders',
+  approval: 'approvals',
+  notification: 'notifications',
+  schedule: 'calendar',
+  product: 'products',
+  invoice: 'invoices',
+  risk: 'risks',
+  claim: 'claims',
+  relation: 'relations',
+  season: 'seasons',
+  production: 'production-board',
+  qc: 'qc-workbench',
+  'fabric-costing': 'pricing',
+  quotation: 'quotations',
+  quote: 'quotations',
+  quotes: 'quotations',
+  supplier: 'suppliers',
+  sample: 'samples',
+  report: 'reports',
+  purchase: 'procurement',
+  purchases: 'procurement',
 };
 const GUIDE_TARGET_PREFIX_TO_VIEW: Readonly<Record<string, string>> = {
+  cockpit: 'cockpit',
+  home: 'cockpit',
   products: 'products',
   orders: 'orders',
   'order-create': 'orders',
@@ -498,21 +579,28 @@ const GUIDE_TARGET_PREFIX_TO_VIEW: Readonly<Record<string, string>> = {
   'order-import': 'orders',
   'order-detail': 'orders',
   quotations: 'quotations',
+  'quotation-editor': 'quotations',
   pricing: 'pricing',
   crm: 'crm',
   customers: 'crm',
   relations: 'relations',
   suppliers: 'suppliers',
   development: 'development',
+  'dev-create': 'development',
   'dev-detail': 'development',
+  'dev-stage-chain': 'development',
   samples: 'samples',
   procurement: 'procurement',
   production: 'production-board',
   'production-board': 'production-board',
   inventory: 'inventory',
+  'fabric-rolls': 'inventory',
   qc: 'qc-workbench',
   'qc-workbench': 'qc-workbench',
   shipments: 'shipments',
+  'shipping-plans': 'shipments',
+  'shipment-detail': 'shipments',
+  'shipment-departure': 'shipments',
   customs: 'customs',
   documents: 'document-center',
   'document-center': 'document-center',
@@ -520,14 +608,26 @@ const GUIDE_TARGET_PREFIX_TO_VIEW: Readonly<Record<string, string>> = {
   payables: 'payment-vouchers',
   'payment-vouchers': 'payment-vouchers',
   finance: 'payment-vouchers',
+  settlement: 'payment-vouchers',
   bom: 'bom',
   calendar: 'calendar',
   emails: 'emails',
+  'email-compose': 'emails',
   risks: 'risks',
   claims: 'claims',
   seasons: 'seasons',
+  marketing: 'marketing',
+  'data-center': 'data-center',
+  tools: 'business-tools',
+  'business-tools': 'business-tools',
+  reports: 'reports',
+  approvals: 'approvals',
+  notifications: 'notifications',
+  account: 'account',
+  mes: 'mes',
   hr: 'hr',
   admin: 'company-settings',
+  'company-profile': 'company-settings',
   'company-settings': 'company-settings',
   settings: 'company-settings',
   dashboard: 'dashboard',
@@ -575,9 +675,27 @@ function isSensitiveGuideClick(target: string, title: string, targetLabel?: stri
   );
 }
 
+function isHardCommitOrDangerToken(raw?: string): boolean {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!text || BENIGN_DISMISS_TEXT_RE.test(text)) return false;
+  if (HARD_COMMIT_OVERRIDE_CN_RE.test(text)) return true;
+  const spaced = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  return HARD_COMMIT_OVERRIDE_EN_RE.test(spaced);
+}
+
+function isHardCommitOrDangerOverride(target: string, title: string, targetLabel?: string): boolean {
+  return (
+    isHardCommitOrDangerToken(target)
+    || isHardCommitOrDangerToken(title)
+    || isHardCommitOrDangerToken(targetLabel)
+  );
+}
+
 function isSafeGuideClick(target: string, title: string, pageTarget?: MistAssistantPageTarget, userMessage?: string): boolean {
   const normalized = target.trim();
   if (!normalized || isDisallowedPageTargetKey(normalized)) return false;
+  // 前端显式标敏感（含 kind === 'link' / 'tab'）一律强制降级 confirm_gate，不得放行
+  if (pageTarget?.sensitive === true) return false;
   // 本地未保存离开弹窗的「放弃更改离开 / 放弃并返回」(unsaved.discard 或弹窗内等价语义键)：仅在弹窗已打开且用户明确要求离开/放弃（未要求留页）时允许直接点击
   const isModalUnsavedDiscard = Boolean(
     pageTarget?.inModal === true
@@ -592,6 +710,12 @@ function isSafeGuideClick(target: string, title: string, pageTarget?: MistAssist
     && EXPLICIT_UNSAVED_DISCARD_INTENT_RE.test(userMessage!)
     && !STAY_EDITING_INTENT_RE.test(userMessage!)
   ) {
+    return true;
+  }
+  // 服务端精确核实过的纯导航 / 纯开窗白名单（先于敏感词正则，避免 nav.payment-vouchers / invoices.confirm / production.release 等纯开窗键误拦截）
+  if (EXPLICIT_SAFE_OPENER_OR_NAV_RE.test(normalized)) return true;
+  // 前端显式声明 data-ai-sensitive="false" 的纯开窗/纯跳转（若未命中硬提交/危险词覆盖则放行）
+  if (pageTarget?.sensitive === false && !isHardCommitOrDangerOverride(target, title, pageTarget.label)) {
     return true;
   }
   if (isSensitiveGuideClick(target, title, pageTarget?.label)) return false;
@@ -626,7 +750,7 @@ function parsePageTargets(raw: unknown): MistAssistantPageTarget[] | undefined {
     const obj = item as Record<string, unknown>;
     if (
       Object.keys(obj).some(
-        k => !['key', 'label', 'kind', 'active', 'disabled', 'disabledReason', 'required', 'currentValue', 'options', 'inModal'].includes(k),
+        k => !['key', 'label', 'kind', 'active', 'disabled', 'disabledReason', 'required', 'currentValue', 'options', 'inModal', 'sensitive'].includes(k),
       )
     ) {
       deny('INVALID_INPUT', '当前页面引导锚点包含未知字段');
@@ -654,6 +778,9 @@ function parsePageTargets(raw: unknown): MistAssistantPageTarget[] | undefined {
     }
     if (obj.inModal !== undefined && typeof obj.inModal !== 'boolean') {
       deny('INVALID_INPUT', '当前页面引导锚点弹窗标记无效');
+    }
+    if (obj.sensitive !== undefined && typeof obj.sensitive !== 'boolean') {
+      deny('INVALID_INPUT', '当前页面引导锚点敏感标记无效');
     }
     if (obj.currentValue !== undefined && (typeof obj.currentValue !== 'string' || obj.currentValue.length > MAX_PAGE_TARGET_VALUE_LENGTH)) {
       deny('INVALID_INPUT', '当前页面引导锚点当前值无效');
@@ -686,6 +813,7 @@ function parsePageTargets(raw: unknown): MistAssistantPageTarget[] | undefined {
       ...(currentValue ? { currentValue } : {}),
       ...(cleanOptions ? { options: cleanOptions } : {}),
       ...(obj.inModal === true ? { inModal: true } : {}),
+      ...(typeof obj.sensitive === 'boolean' ? { sensitive: obj.sensitive } : {}),
     });
   }
   return targets;
@@ -938,8 +1066,11 @@ export function extractGuideSteps(
           rawView = '';
         }
 
-        // 后端安全白名单：放行导航、页签、安全弹窗开合、未保存留页/授权离开、向导翻页/返回与筛选/搜索切换走 click；其余动作一律降级为 confirm_gate
-        if (action === 'click' && !isSafeGuideClick(target, title, matchedPageTarget, context?.message)) {
+        // 后端安全白名单：显式 sensitive: true 控件一律强制降级 confirm_gate（含 fill / select / click）；其余 click 按白名单放行或降级
+        if (matchedPageTarget?.sensitive === true && (action === 'click' || action === 'fill' || action === 'select')) {
+          action = 'confirm_gate';
+          requiresConfirm = true;
+        } else if (action === 'click' && !isSafeGuideClick(target, title, matchedPageTarget, context?.message)) {
           action = 'confirm_gate';
           requiresConfirm = true;
         } else if (action === 'confirm_gate') {

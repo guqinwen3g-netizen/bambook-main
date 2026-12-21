@@ -307,5 +307,5 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
 export function MistReviewButton() {
   const reviews = useMistReviews(), nav = useNav();
   const waiting = reviews.readError ? 0 : reviews.rows.filter(r => r.status === 'pending' && r.canDecide && r.queueRole !== 'higher_standby').length;
-  return <IconButton icon={ClipboardCheck} label={uiText(waiting ? `审批与放行（${waiting} 项待我审批）` : '审批与放行')} dot={!!reviews.intent || waiting > 0} onClick={() => nav.go('approvals')} />;
+  return <IconButton icon={ClipboardCheck} label={uiText(waiting ? `审批与放行（${waiting} 项待我审批）` : '审批与放行')} dot={!!reviews.intent || waiting > 0} data-ai-guide="nav.approvals" data-ai-guide-label={uiText('审批与放行')} onClick={() => nav.go('approvals')} />;
 }

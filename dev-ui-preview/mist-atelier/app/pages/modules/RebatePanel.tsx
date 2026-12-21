@@ -409,7 +409,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         ...(byItems ? [{ key: 'items', header: '商品项 · 适用退税率', render: (b: typeof candidates[number]) => billPlan(b.id)?.parts.map(x => ui`第 ${x.itemNo} 项 ${x.rate}%`).join(interfaceLocale() === 'en-US' ? '; ' : '；') || '—' }] : []),
         {key:'rebate',header:'预计应退',align:'right',render:b=>{if(b.taxMasked || masked)return uiText(MASKED);const r=billPlan(b.id);return r?<span className="mist-col" style={{alignItems:'flex-end'}}>{cny(r.rebate/100)}{r.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>:'—';}},
       ]} />}
-      <ActionBar busy={locked} actions={[{ label: '登记退税申报', icon: Receipt, primary: true, guideKey: 'customs.rebate-file', onClick: () => open(fileSpec(revLock.captureRevision())), hidden:!canWrite, reason: reason }] as ReasonedAction[]} />
+      <ActionBar busy={locked} actions={[{ label: '登记退税申报', icon: Receipt, primary: true, sensitive: false, guideKey: 'customs.rebate-file', onClick: () => open(fileSpec(revLock.captureRevision())), hidden:!canWrite, reason: reason }] as ReasonedAction[]} />
     </DetailBlock>;
   }
   const totals = safeRebateClaimTotals(claim), live = claim.receipts.filter(r => !r.reversed), masked = !!claim.taxMasked, amount = (value: number) => masked ? uiText(MASKED) : cny(value);
@@ -481,9 +481,9 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     ]} />}
     {claim.state !== 'withdrawn' && <ActionBar busy={locked} actions={[
       // 计税依据被隐藏时服务端拒绝核准与勾稽（须 sensitive:tax_base），与申报入口一致不提供入口。
-      { label: '登记税务核准', icon: BadgeCheck, primary: claim.state === 'filed', onClick: () => open(approveSpec(revLock.captureRevision())), reason: false, hidden: masked||!canApprove||claim.state !== 'filed' },
-      { label: '勾稽到账', icon: Landmark, primary: claim.state === 'approved', onClick: () => open(receiveSpec(revLock.captureRevision())), reason: !receipts.length ? '没有未分配的人民币到账流水，请先导入退税到账水单' : false, hidden: masked||!canReconcile||done },
-      { label: '撤回申报', icon: Undo2, danger: true, onClick: () => open(withdrawSpec(revLock.captureRevision())), reason: live.length ? '已有到账勾稽，请先冲回' : false, hidden: !canWrite||done },
+      { label: '登记税务核准', icon: BadgeCheck, primary: claim.state === 'filed', sensitive: false, onClick: () => open(approveSpec(revLock.captureRevision())), reason: false, hidden: masked||!canApprove||claim.state !== 'filed' },
+      { label: '勾稽到账', icon: Landmark, primary: claim.state === 'approved', sensitive: false, onClick: () => open(receiveSpec(revLock.captureRevision())), reason: !receipts.length ? '没有未分配的人民币到账流水，请先导入退税到账水单' : false, hidden: masked||!canReconcile||done },
+      { label: '撤回申报', icon: Undo2, danger: true, sensitive: false, onClick: () => open(withdrawSpec(revLock.captureRevision())), reason: live.length ? '已有到账勾稽，请先冲回' : false, hidden: !canWrite||done },
     ] as ReasonedAction[]} />}
     {claim.withdrawn && <span className="mist-note">{uiText("已撤回：")}{claim.withdrawn.reason}</span>}
   </DetailBlock>;

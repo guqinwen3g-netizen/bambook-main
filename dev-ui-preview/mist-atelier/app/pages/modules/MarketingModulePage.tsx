@@ -199,7 +199,7 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
   const customer = w.state?.customers.find(c => c.id === row.customerId), contact = w.state?.contacts.find(c => c.customerId === row.customerId && c.email);
   const prepared = row.status === 'Prepared';
   return <>{op.error && <FailureNotice title={'操作未完成'} detail={op.error} />}<ActionBar busy={localBusy || op.busy || w.saving || !!w.pending} actions={[
-    { label: latest ? '重新生成 PDF' : '生成画册 PDF', icon: FileText, primary: !currentFile, onClick: () => {
+    { label: latest ? '重新生成 PDF' : '生成画册 PDF', icon: FileText, primary: !currentFile, sensitive: true, onClick: () => {
       if (actionLockRef.current) return;
       const snap = revLock.capture();
       actionLockRef.current = true; setLocalBusy(true);
@@ -220,7 +220,7 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
       })();
     }, reason: !can ? '需要营销写权限' : !prepared ? '请先准备画册' : false },
     { label: currentFile ? '下载 PDF' : '下载历史 PDF', icon: Download, onClick: () => { if (file) void op.execute(() => w.downloadFile(file)); }, hidden: !file },
-    { label: '用邮箱发送', icon: Send, primary: !!currentFile, onClick: () => { if (!current || !currentFile) return; setComposeIntent({ to: contact?.email || '', subject: `${row.name}${customer ? ' · ' + customer.name : ''}`, fileIds: [current.fileId], links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, `${w.session.user?.id || ''}:${w.workspace?.id || ''}`); w.go('emails'); }, reason: row.status === 'Draft' ? '请先准备画册' : !currentFile ? '请先生成本版画册 PDF' : !w.session.hasPermission('emails:write') ? '需要邮件权限' : false },
+    { label: '用邮箱发送', icon: Send, primary: !!currentFile, sensitive: false, onClick: () => { if (!current || !currentFile) return; setComposeIntent({ to: contact?.email || '', subject: `${row.name}${customer ? ' · ' + customer.name : ''}`, fileIds: [current.fileId], links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, `${w.session.user?.id || ''}:${w.workspace?.id || ''}`); w.go('emails'); }, reason: row.status === 'Draft' ? '请先准备画册' : !currentFile ? '请先生成本版画册 PDF' : !w.session.hasPermission('emails:write') ? '需要邮件权限' : false },
   ]} /></>;
 }
 
@@ -333,7 +333,7 @@ export function MarketingPage() {
     rowActions={[
       ...(can ? [
         { label: '编辑', disabled: (r: MarketLookbook) => r.status !== 'Draft', disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可编辑' : undefined, run: (r: MarketLookbook) => { setEditor(lookbookInput(r)); } },
-        { label: '准备资料', disabled: (r: MarketLookbook) => r.status !== 'Draft', disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可准备资料' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }, snap); } },
+        { label: '准备资料', sensitive: true, disabled: (r: MarketLookbook) => r.status !== 'Draft', disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可准备资料' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }, snap); } },
         { label: '退回草稿', disabled: (r: MarketLookbook) => r.status !== 'Prepared', disabledReason: (r: MarketLookbook) => r.status !== 'Prepared' ? '仅已准备画册可退回草稿' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Draft' } }, snap); } },
         { label: '归档', disabled: (r: MarketLookbook) => r.status === 'Archived', disabledReason: (r: MarketLookbook) => r.status === 'Archived' ? '画册已归档' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); setArchiveDialog({ title: `归档画册 ${r.name}，归档后不能再修改`, submitLabel: '归档', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }, snap) }); } },
       ] : []),

@@ -3012,4 +3012,88 @@ describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, a
     expect(payload).not.toContain('OSA1234567');
     expect(payload).not.toContain('MOCKHKHHXXX');
   });
+
+  it('W3-B: honors explicit pageTarget.sensitive (true forces confirm_gate even on links/inputs; false allows openers but never hard commits) and aligns prefixes/aliases', async () => {
+    const f = fixture();
+    const pageTargets = [
+      { key: 'account.logout', label: '退出登录', kind: 'link' as const, sensitive: true },
+      { key: 'settings.currency', label: '默认币种', kind: 'input' as const, sensitive: true },
+      { key: 'team-scopes.remove', label: '删除条件', kind: 'button' as const, sensitive: false },
+      { key: 'orders.submit', label: '提交订单', kind: 'button' as const, sensitive: false },
+      { key: 'marketing.create', label: '创建活动', kind: 'button' as const },
+      { key: 'bom.create', label: '新建参考成本表', kind: 'button' as const },
+      { key: 'hr.create-team', label: '新建小组', kind: 'button' as const },
+      { key: 'invoices.confirm', label: '确认开票', kind: 'button' as const },
+      { key: 'production.release', label: '放行开产', kind: 'button' as const },
+      { key: 'finance.register-receipt', label: '登记收款', kind: 'button' as const },
+    ];
+    f.complete.mockResolvedValueOnce(
+      '已按步骤整理。\n```bambook-guide\n' + JSON.stringify([
+        { target: 'account.logout', title: '退出登录', tip: '登出当前账号', action: 'click' },
+        { target: 'settings.currency', title: '修改币种', tip: '切换为 EUR', action: 'select', value: 'EUR' },
+        { target: 'team-scopes.remove', title: '删除条件', tip: '移除本地草稿行', action: 'click' },
+        { target: 'orders.submit', title: '提交订单', tip: '尝试误标绕过', action: 'click' },
+        { target: 'marketing.create', title: '创建活动', tip: '打开新建活动', action: 'click' },
+        { target: 'bom.create', title: '新建参考成本', tip: '打开成本表单', action: 'click' },
+        { target: 'hr.create-team', title: '新建小组', tip: '打开新建小组', action: 'click' },
+        { target: 'invoices.confirm', title: '确认开票', tip: '打开确认弹窗', action: 'click' },
+        { target: 'production.release', title: '放行开产', tip: '打开放行弹窗', action: 'click' },
+        { target: 'finance.register-receipt', title: '登记收款', tip: '打开收款弹窗', action: 'click' },
+      ]) + '\n```',
+    );
+    const res = await runMistAssistant({
+      ...f,
+      body: { message: '处理页面操作', currentView: 'campaigns', pageTargets },
+    }, f.deps);
+    const byTarget = new Map((res.guideSteps ?? []).map(s => [s.target, s]));
+
+    // sensitive: true forces confirm_gate even for kind:'link' and select/fill
+    expect(byTarget.get('account.logout')).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
+    expect(byTarget.get('settings.currency')).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
+
+    // sensitive: false allows benign local condition removal, but NEVER overrides hard commit orders.submit
+    expect(byTarget.get('team-scopes.remove')?.action).toBe('click');
+    expect(byTarget.get('orders.submit')).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
+
+    // Newly aligned openers pass as click
+    for (const safe of ['marketing.create', 'bom.create', 'hr.create-team', 'invoices.confirm', 'production.release', 'finance.register-receipt']) {
+      expect(byTarget.get(safe)?.action, safe).toBe('click');
+    }
+
+    // Newly added CN commit verbs downgrade to confirm_gate
+    const gatedCheck = extractGuideSteps(
+      '步骤\n```bambook-guide\n' + JSON.stringify([
+        { target: 'handover.all', title: '整体交接', tip: '批量交接客户', action: 'click' },
+        { target: 'customs.draft', title: '生成报关单草稿', tip: '生成草稿', action: 'click' },
+        { target: 'notifications.all', title: '全部标为已读', tip: '全部已读', action: 'click' },
+        { target: 'ai.disconnect', title: '断开连接', tip: '断开订阅', action: 'click' },
+      ]) + '\n```',
+      new Set(['handover.all', 'customs.draft', 'notifications.all', 'ai.disconnect']),
+    );
+    for (const step of gatedCheck.guideSteps) {
+      expect(step, step.target).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
+    }
+
+    // Newly added GUIDE_TARGET_PREFIX_TO_VIEW + GUIDE_VIEW_CANONICAL_ALIASES avoid cross-view mismatches
+    const canonicalCheck = extractGuideSteps(
+      '步骤\n```bambook-guide\n[{"target":"marketing.create","title":"创建活动","tip":"打开表单","action":"click"}]\n```',
+      new Set(['marketing.create']),
+      [{ key: 'marketing.create', label: '创建活动', kind: 'button' }],
+      { currentView: 'campaigns' },
+    );
+    expect(canonicalCheck.guideSteps).toHaveLength(1);
+    expect(canonicalCheck.guideSteps[0]).toMatchObject({ target: 'marketing.create', action: 'click' });
+
+    // Prefix -> view bridging works for newly added prefixes (e.g. approvals when currently on orders)
+    const bridgeCheck = extractGuideSteps(
+      '步骤\n```bambook-guide\n[{"target":"approvals.tab.mine","title":"我的待批","tip":"切换页签","action":"click"}]\n```',
+      new Set(['orders.create', 'nav.approvals']),
+      [
+        { key: 'orders.create', label: '新建订单', kind: 'button' },
+        { key: 'nav.approvals', label: '审批中心', kind: 'button' },
+      ],
+      { currentView: 'orders' },
+    );
+    expect(bridgeCheck.guideSteps[0]).toMatchObject({ target: 'nav.approvals', action: 'navigate', continueAfterMount: true });
+  });
 });

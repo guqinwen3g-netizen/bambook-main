@@ -76,7 +76,7 @@ export function ForcedPasswordChangePage() {
         {/* The forced-password route precedes the workbench status-card host. */}
         {form.error && <Banner variant="notice" tone="bad" title={uiText("未修改")}>{form.error}</Banner>}
         {form.fields}
-        <div className="mist-row" style={{ marginTop: 4 }}><Button variant="primary" loading={form.busy} onClick={() => void form.submit()}>{uiText("修改并继续")}</Button><Button icon={LogOut} disabled={form.busy} onClick={() => void session.logout()}>{uiText("退出登录")}</Button></div>
+        <div className="mist-row" style={{ marginTop: 4 }}><Button variant="primary" loading={form.busy} data-ai-sensitive="true" onClick={() => void form.submit()}>{uiText("修改并继续")}</Button><Button icon={LogOut} disabled={form.busy} data-ai-sensitive="true" onClick={() => void session.logout()}>{uiText("退出登录")}</Button></div>
       </div>
     </div>
   </div>;
@@ -172,7 +172,7 @@ export function ChangeEmailRow() {
             <div style={{ flex: '1 1 180px', minWidth: 0 }}>
               <TextInput aria-label={uiText("新邮箱")} type="email" autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={newEmail} disabled={busy} onChange={e => setNewEmail(e.target.value)} placeholder="name@company.com" />
             </div>
-            <Button type="button" size="sm" disabled={busy || sending || cooldown > 0} loading={sending} onClick={() => void sendCode()}>
+            <Button type="button" size="sm" disabled={busy || sending || cooldown > 0} loading={sending} data-ai-sensitive="true" onClick={() => void sendCode()}>
               {cooldown > 0 ? `${cooldown}s` : uiText('发送验证码')}
             </Button>
           </div>

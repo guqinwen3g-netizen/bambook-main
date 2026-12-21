@@ -208,8 +208,8 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
         </div>)}
         <div className="mist-row" style={{ flexWrap: 'wrap' }}>
           {canEditRequest && !task.confirmed && <Button size="sm" onClick={() => request(task)}>{uiText('修改要求')}</Button>}
-          {canWrite && !task.confirmed && !current && <Button size="sm" loading={generating === task.id} disabled={!!generating || !!packaging || w.saving || !!w.pending} onClick={() => void generate(task)}>{uiText('生成辅料通知单')}</Button>}
-          {canWrite && !task.confirmed && current && <Button size="sm" onClick={() => openConfirmation(task)}>{uiText('确认辅料')}</Button>}
+          {canWrite && !task.confirmed && !current && <Button size="sm" loading={generating === task.id} disabled={!!generating || !!packaging || w.saving || !!w.pending} data-ai-sensitive="true" onClick={() => void generate(task)}>{uiText('生成辅料通知单')}</Button>}
+          {canWrite && !task.confirmed && current && <Button size="sm" data-ai-sensitive="false" onClick={() => openConfirmation(task)}>{uiText('确认辅料')}</Button>}
           {canEditRequest && task.confirmed && !task.catalogProductId && <Button size="sm" onClick={() => catalog(task)}>{uiText('转为辅料档案')}</Button>}
           {product && <TextLink onClick={() => go('products', product.id, { detail: 'full' })}>{product.sku} · {product.name}</TextLink>}
         </div>

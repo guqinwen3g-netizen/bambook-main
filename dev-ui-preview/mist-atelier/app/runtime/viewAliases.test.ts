@@ -167,4 +167,54 @@ describe('viewAliases registry invariants', () => {
     expect(resolveAgentNavigateTarget('overview')).toEqual({ view: 'dashboard' });
     expect(resolveAgentNavigateTarget('import')).toEqual({ view: 'data-center' });
   });
+
+  it('W3-B: resolves all expanded singular/plural and domain aliases cleanly', () => {
+    const cases: Array<[string, string]> = [
+      ['customer', 'crm'],
+      ['lead', 'marketing'],
+      ['leads', 'marketing'],
+      ['supplier', 'suppliers'],
+      ['vendor', 'suppliers'],
+      ['vendors', 'suppliers'],
+      ['product', 'products'],
+      ['sample', 'samples'],
+      ['season', 'seasons'],
+      ['show', 'seasons'],
+      ['shows', 'seasons'],
+      ['quote', 'quotations'],
+      ['quotes', 'quotations'],
+      ['quotation', 'quotations'],
+      ['dev', 'development'],
+      ['development-detail', 'development/detail'],
+      ['dev-create', 'development/new'],
+      ['purchase', 'procurement'],
+      ['po', 'procurement'],
+      ['shipment', 'shipments'],
+      ['shipping', 'shipments'],
+      ['stock', 'inventory'],
+      ['invoice', 'invoices'],
+      ['payment', 'payment-vouchers'],
+      ['settlement', 'payment-vouchers'],
+      ['settlements', 'payment-vouchers'],
+      ['claim', 'claims'],
+      ['risk', 'risks'],
+      ['report', 'reports'],
+      ['email', 'emails'],
+      ['email-compose', 'emails'],
+      ['inbox', 'emails'],
+      ['lookbook', 'marketing'],
+      ['lookbooks', 'marketing'],
+      ['catalog', 'marketing'],
+      ['company-profile', 'company-settings'],
+      ['roles', 'company-settings'],
+      ['seals', 'company-settings'],
+      ['fabric-rolls', 'mes'],
+      ['data-import', 'data-center'],
+      ['profile', 'account'],
+    ];
+    for (const [alias, expected] of cases) {
+      expect(resolveAgentNavigateTarget(alias), alias).toEqual({ view: expected });
+      expect(resolveCanonicalViewAlias(alias), alias).toBe(expected);
+    }
+  });
 });

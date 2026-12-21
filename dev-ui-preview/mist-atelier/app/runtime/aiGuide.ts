@@ -54,6 +54,7 @@ export type GuideTargetDescriptor = {
   currentValue?: string;
   options?: string[];
   inModal?: boolean;
+  sensitive?: boolean;
 };
 
 export type ActiveAiGuide = {
@@ -96,6 +97,11 @@ export type StartGuideOptions = {
   allowAutoDiscardUnsaved?: boolean;
 };
 
+export type ResumeTakeoverOptions = {
+  originOverride?: AiGuideOrigin;
+  extraInstruction?: string;
+};
+
 export type AiGuideContextValue = {
   activeGuide: ActiveAiGuide | null;
   agentStatus: UiAgentStatus;
@@ -108,7 +114,7 @@ export type AiGuideContextValue = {
   resumeGuide: () => void;
   takeoverGuide: () => void;
   /** 人工接管改完页面后，重新扫描当前页面最新状态并交回小竹继续推进。 */
-  resumeFromTakeover: () => boolean;
+  resumeFromTakeover: (options?: ResumeTakeoverOptions) => boolean;
   /** 放弃接管后的可续接提示。 */
   dismissTakeover: () => void;
   retryGuide: () => void;
@@ -232,6 +238,25 @@ function readActiveState(el: HTMLElement): boolean {
   );
 }
 
+function readExplicitSensitivity(el: HTMLElement, inner?: HTMLElement | null): boolean | undefined {
+  const check = (node: HTMLElement | null | undefined): boolean | undefined => {
+    if (!node) return undefined;
+    const direct = node.getAttribute('data-ai-sensitive') ?? node.dataset?.aiSensitive;
+    if (direct === 'true') return true;
+    if (direct === 'false') return false;
+    return undefined;
+  };
+  const innerVal = check(inner);
+  if (innerVal !== undefined) return innerVal;
+  const selfVal = check(el);
+  if (selfVal !== undefined) return selfVal;
+  const ancestor = (inner ?? el).closest?.('[data-ai-sensitive]');
+  const inherited = ancestor?.getAttribute('data-ai-sensitive');
+  if (inherited === 'true') return true;
+  if (inherited === 'false') return false;
+  return undefined;
+}
+
 function readDisabledState(el: HTMLElement): { disabled?: boolean; disabledReason?: string } {
   const disabled =
     (el as HTMLButtonElement).disabled === true
@@ -280,7 +305,7 @@ const MAX_CLICKABLE_ROWS = 5;
 const MAX_CLICKABLE_CARDS = 8;
 const MAX_MAIL_ITEMS = 5;
 const MAX_RESERVED_FOOTER_BUTTONS = 6;
-const DYNAMIC_ADD_ROW_BUTTON_RE = /(?:添加|新增|增加)(?:一行|明细|来源条目|条目|行|一笔|规格|尺码|颜色|卷号|成分|项目|纤维|工序|特殊加工|一卷|装箱行|测量点|面料实测)|^(?:添加|新增|增加)\s*(?:行|明细|条目)$|^(?:上一步|下一步|返回.*|取消|关闭|继续编辑|放弃更改离开|编辑|查看.*|详情|展开.*|收起.*|筛选.*|重置.*|刷新|上一页|下一页|新建.*|新增.*|录入.*|试算.*|核算.*|预览.*|补齐余下.*|逐项配比|收起配比.*|按颜色.*|填写面料规格.*|分色分码.*|抄送.*|带入要求|按标准参数填入|同步到数量)|\b(?:add\s+(?:row|line|item|fiber|stage|roll)|next|prev|previous|back|edit|cancel|close|filter|reset|refresh)\b/i;
+const DYNAMIC_ADD_ROW_BUTTON_RE = /(?:添加|新增|增加)(?:一行|明细|来源条目|条目|行|一笔|规格|尺码|颜色|卷号|成分|项目|纤维|工序|特殊加工|一?卷|装箱行|测量点|面料实测|实测|条件|候选|来样|参考样)|^(?:添加|新增|增加)\s*(?:行|明细|条目|条件|测量点|实测|候选|一?卷|工序|纤维|来样|参考样)$|^(?:上一步|下一步|返回.*|取消|关闭|继续编辑|放弃更改离开|编辑|查看.*|详情|展开.*|收起.*|筛选.*|重置.*|刷新|上一页|下一页|新建.*|新增.*|录入.*|试算.*|核算.*|预览.*|补齐余下.*|逐项配比|收起配比.*|按颜色.*|填写面料规格.*|分色分码.*|抄送.*|带入要求|按标准参数填入|同步到数量)|\b(?:add\s+(?:row|line|item|fiber|stage|roll|condition|point|sample)|next|prev|previous|back|edit|cancel|close|filter|reset|refresh)\b/i;
 
 function truncateCurrentValue(raw: string): string {
   const cleaned = raw.replace(/\s+/g, ' ').trim();
@@ -642,6 +667,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
         ? readFormControlMeta(node, intentHint, innerInteractive)
         : {};
       const inModal = Boolean(opts.inModal || (topModal && topModal.contains(node)));
+      const sensitive = readExplicitSensitivity(node, innerInteractive);
 
       results.push({
         key,
@@ -651,6 +677,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
         ...disabledMeta,
         ...formMeta,
         ...(inModal ? { inModal: true } : {}),
+        ...(sensitive !== undefined ? { sensitive } : {}),
       });
     }
   };
@@ -707,6 +734,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       const formMeta = (kind === 'input' || node.hasAttribute('data-ai-guide-options') || node.hasAttribute('data-ai-guide-value'))
         ? readFormControlMeta(node, intentHint)
         : {};
+      const sensitive = readExplicitSensitivity(node);
 
       results.push({
         key,
@@ -716,6 +744,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
         ...disabledMeta,
         ...formMeta,
         ...(inModal ? { inModal: true } : {}),
+        ...(sensitive !== undefined ? { sensitive } : {}),
       });
       return true;
     };
@@ -2564,21 +2593,34 @@ export function AiGuideProvider({
     setActiveGuide(null);
     resumableTakeoverRef.current = nextResumable;
     setResumableTakeover(nextResumable);
+    if (wasAgentSession && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      const pageText = pageLabelRef.current ? `（${pageLabelRef.current}）` : '';
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-ui-result', {
+        detail: {
+          summary: `用户已在当前界面${pageText}人工接管，自动操作已暂停并保留已填内容，等待用户手动调整或发出继续指令。`,
+          speak: false,
+        },
+      }));
+    }
   }, [cancelContinuation]);
 
-  const resumeFromTakeover = React.useCallback((): boolean => {
+  const resumeFromTakeover = React.useCallback((options?: ResumeTakeoverOptions): boolean => {
     const saved = resumableTakeoverRef.current;
     if (!saved || typeof onRequestContinuationRef.current !== 'function' || unmountedRef.current) {
       return false;
     }
+    const extra = typeof options?.extraInstruction === 'string' ? options.extraInstruction.trim() : '';
+    const mergedIntent = extra
+      ? (saved.intent ? `${saved.intent}\n用户最新补充要求：${extra}` : extra)
+      : saved.intent;
     resumableTakeoverRef.current = null;
     pausedDomSignatureRef.current = null;
     setResumableTakeover(null);
     cancelContinuation();
     continuationSessionRef.current = {
       token: continuationTokenRef.current,
-      intent: saved.intent,
-      origin: saved.origin,
+      intent: mergedIntent,
+      origin: options?.originOverride ?? saved.origin,
       allowAutoDiscardUnsaved: saved.allowAutoDiscardUnsaved,
       round: Math.min(saved.round, Math.max(0, MAX_CONTINUATION_ROUNDS - 1)),
       completedSteps: saved.completedSteps,

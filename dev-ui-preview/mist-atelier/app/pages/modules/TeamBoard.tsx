@@ -429,7 +429,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
       <span className="mist-row" style={{ flexWrap: 'wrap' }}>
         {ended && !archived && canArchive && run && <>
           <Pill tone="warn">{uiText("尚未存档")}</Pill>
-          <Button size="sm" variant="primary" icon={Archive} disabled={busy} onClick={() => void archive()}>{uiText("生成并存档")}</Button>
+          <Button size="sm" variant="primary" icon={Archive} disabled={busy} data-ai-sensitive="true" onClick={() => void archive()}>{uiText("生成并存档")}</Button>
         </>}
         <Button size="sm" icon={Copy} onClick={() => void copy()}>{uiText("复制周报文字")}</Button>
         <Button size="sm" icon={Download} disabled={!report.rows.length} onClick={exportCsv}>{uiText("导出 CSV")}</Button>

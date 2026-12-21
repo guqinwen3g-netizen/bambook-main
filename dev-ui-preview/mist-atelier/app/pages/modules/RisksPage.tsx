@@ -207,7 +207,7 @@ export function RisksPage() {
   if (full.active && detail) return <ListDetailPage backLabel={tab === 'signals' ? '风险预警' : '风险台账'} onBack={full.back} before={roleBanner} after={<ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />}>{detail}</ListDetailPage>;
   return <MistPage>
     <PageHeader eyebrow={uiText("财务与成本 · 风险")} title={uiText("风险管理与合规")}
-      actions={<><Button icon={Download} data-ai-guide="risks.export" data-ai-guide-label={uiText("导出")} onClick={exportRows}>{uiText("导出")}</Button>{can && <Button variant="primary" icon={Plus} disabled={locked || !hasManualSource} title={uiText(hasManualSource ? undefined : canAll ? '还没有可登记的订单、客户或供应商' : '没有负责人绑定为你账号的订单或客户')} data-ai-guide="risks.create" data-ai-guide-label={uiText("手工登记")} onClick={() => setDialog(registerSpec(undefined, lock.capture()))}>{uiText("手工登记")}</Button>}</>} />
+      actions={<><Button icon={Download} data-ai-guide="risks.export" data-ai-guide-label={uiText("导出")} onClick={exportRows}>{uiText("导出")}</Button>{can && <Button variant="primary" icon={Plus} disabled={locked || !hasManualSource} title={uiText(hasManualSource ? undefined : canAll ? '还没有可登记的订单、客户或供应商' : '没有负责人绑定为你账号的订单或客户')} data-ai-guide="risks.create" data-ai-guide-label={uiText("手工登记")} data-ai-sensitive="false" onClick={() => setDialog(registerSpec(undefined, lock.capture()))}>{uiText("手工登记")}</Button>}</>} />
     {roleBanner}
     {error && <FailureNotice title={"数据未加载"} detail={error} retry={() => void refresh()} />}
     <Tabs<Tab> value={tab} onChange={switchTab} options={[{ value: 'signals', label: '预警', count: signals.length, guideKey: 'risks.tab.signals', guideLabel: uiText('预警') }, { value: 'ledger', label: '风险台账', count: risks.length, guideKey: 'risks.tab.ledger', guideLabel: uiText('风险台账') }]} />
@@ -236,8 +236,8 @@ function SignalDetail({ s, risk, registerReason, locked, onRegister, onOpenRisk,
     <DetailBlock title={uiText("依据")}><p className="mist-sub">{s.basis}</p></DetailBlock>
     <Facts items={[{ label: '来源', value: `${uiText(SOURCE_LABEL[s.source.kind])} · ${s.source.label}` }, { label: '起始', value: <span className="mist-num">{s.since}</span> }]} />
     <ActionBar busy={locked} actions={[
-      { label: '打开原记录', icon: ArrowUpRight, onClick: onSource, primary: !!risk },
-      risk ? { label: `查看风险（${risk.owner}）`, icon: FileText, onClick: () => onOpenRisk(risk.id) } : { label: '登记风险', icon: Plus, guideKey: 'risks.register-signal', onClick: onRegister, primary: true, hidden: !!registerReason },
+      { label: '打开原记录', icon: ArrowUpRight, sensitive: false, onClick: onSource, primary: !!risk },
+      risk ? { label: `查看风险（${risk.owner}）`, icon: FileText, sensitive: false, onClick: () => onOpenRisk(risk.id) } : { label: '登记风险', icon: Plus, guideKey: 'risks.register-signal', sensitive: false, onClick: onRegister, primary: true, hidden: !!registerReason },
     ]} />
     <p className="mist-note">{uiText("预警只读：来源记录改变后自动消失或更新。它不冻结付款、不删单、不改 QC / 账务 / 审批；实际处理在原记录完成。")}</p>
   </DetailBody>;
@@ -265,20 +265,20 @@ function RiskDetail({ r, state, day, me, meId, locked, writeReason, onAck, onPla
     {raised && !done && <p className="mist-note">{uiText("登记时为")}{uiText(LEVEL[r.level].label)}{uiText("，来源预警当前已升为")}{uiText(LEVEL[level].label)}{uiText("，按当前等级处理。")}</p>}
     {esc && <div className="mist-col" data-risk-escalation>
       <Banner variant="status" tone="warn" title={ui`待部门主管审批 · ${uiText(RISK_ACTION_LABEL[esc.action || 'authorize'])}`}>{esc.requestedBy} · {shortWhen(esc.requestedAt)}：{esc.reason}</Banner>
-      <ActionBar busy={locked} actions={[{ label: '到审批中心', icon: ArrowUpRight, onClick: onApprovals }, { label: '撤回申请', icon: Undo2, onClick: onWithdraw, hidden: !canWithdraw || !!writeReason }]} />
+      <ActionBar busy={locked} actions={[{ label: '到审批中心', icon: ArrowUpRight, sensitive: false, onClick: onApprovals }, { label: '撤回申请', icon: Undo2, sensitive: false, onClick: onWithdraw, hidden: !canWithdraw || !!writeReason }]} />
     </div>}
     {!done && !writeReason && <ActionBar busy={locked} groupReasons actions={[
-      { label: '接手', icon: UserCheck, guideKey: 'risks.ack', onClick: onAck, primary: true, hidden: r.state !== 'Open', reason: writeReason },
-      { label: r.plan ? '更新处置方案' : '制定处置方案', icon: FileText, guideKey: 'risks.plan', onClick: onPlan, primary: r.state === 'Acknowledged', hidden: r.state === 'Open' || !!esc, reason: writeReason },
-      { label: '申请审批', icon: Gavel, onClick: () => onEscalate(high ? 'waive' : 'release'), hidden: r.state === 'Open' || !!esc, reason: stepReason },
+      { label: '接手', icon: UserCheck, guideKey: 'risks.ack', sensitive: false, onClick: onAck, primary: true, hidden: r.state !== 'Open', reason: writeReason },
+      { label: r.plan ? '更新处置方案' : '制定处置方案', icon: FileText, guideKey: 'risks.plan', sensitive: false, onClick: onPlan, primary: r.state === 'Acknowledged', hidden: r.state === 'Open' || !!esc, reason: writeReason },
+      { label: '申请审批', icon: Gavel, sensitive: false, onClick: () => onEscalate(high ? 'waive' : 'release'), hidden: r.state === 'Open' || !!esc, reason: stepReason },
       high
-        ? { label: '申请关闭', icon: ShieldCheck, guideKey: 'risks.close', onClick: () => onEscalate('close'), primary: r.state === 'InProgress' && !esc, hidden: r.state === 'Open' || !!esc, reason: stepReason }
-        : { label: '关闭风险', icon: ShieldCheck, guideKey: 'risks.close', onClick: onClose, primary: r.state === 'InProgress' && !esc, hidden: r.state === 'Open', reason: writeReason || (esc ? '审批申请尚未答复' : false) },
+        ? { label: '申请关闭', icon: ShieldCheck, guideKey: 'risks.close', sensitive: false, onClick: () => onEscalate('close'), primary: r.state === 'InProgress' && !esc, hidden: r.state === 'Open' || !!esc, reason: stepReason }
+        : { label: '关闭风险', icon: ShieldCheck, guideKey: 'risks.close', sensitive: false, onClick: onClose, primary: r.state === 'InProgress' && !esc, hidden: r.state === 'Open', reason: writeReason || (esc ? '审批申请尚未答复' : false) },
     ]} />}
     <DetailBlock title={uiText("进度")}><Checklist items={steps.map(s => ({ label: s.label, done: s.done, note: s.note, noteTone: s.noteTone }))} /></DetailBlock>
-    <DetailBlock title={uiText("事实与依据")} aside={src && <Button variant="quiet" icon={ArrowUpRight} onClick={() => onSource(src.kind, src.id)}>{uiText("打开原记录")}</Button>}><p className="mist-sub" style={{ whiteSpace: 'pre-line' }}>{r.basis}</p></DetailBlock>
+    <DetailBlock title={uiText("事实与依据")} aside={src && <Button variant="quiet" icon={ArrowUpRight} data-ai-sensitive="false" onClick={() => onSource(src.kind, src.id)}>{uiText("打开原记录")}</Button>}><p className="mist-sub" style={{ whiteSpace: 'pre-line' }}>{r.basis}</p></DetailBlock>
     {r.plan && <DetailBlock title={uiText("处置方案")}><p className="mist-sub" style={{ whiteSpace: 'pre-line' }}>{r.plan}</p></DetailBlock>}
-    {r.release && <DetailBlock title={uiText("带风险放行")} aside={onShipment && <Button variant="quiet" icon={ArrowUpRight} onClick={() => onShipment(r.release!.shipmentId)}>{uiText(r.release.shipmentId ? '打开出运单' : '前往出运办理')}</Button>}><p className="mist-sub">{r.release.approvedBy} · {shortWhen(r.release.at)}{uiText(" 批准：")}{r.release.note}</p><p className="mist-note">{uiText("放行只记在本风险上，原记录的冻结、出运等仍在原模块办理；风险继续跟进到关闭。")}</p></DetailBlock>}
+    {r.release && <DetailBlock title={uiText("带风险放行")} aside={onShipment && <Button variant="quiet" icon={ArrowUpRight} data-ai-sensitive="false" onClick={() => onShipment(r.release!.shipmentId)}>{uiText(r.release.shipmentId ? '打开出运单' : '前往出运办理')}</Button>}><p className="mist-sub">{r.release.approvedBy} · {shortWhen(r.release.at)}{uiText(" 批准：")}{r.release.note}</p><p className="mist-note">{uiText("放行只记在本风险上，原记录的冻结、出运等仍在原模块办理；风险继续跟进到关闭。")}</p></DetailBlock>}
     {decided.length > 0 && <DetailBlock title={uiText("审批记录")}><div className="mist-col" style={{ gap: 0 }}>{decided.map(e => <div key={e.id} className="mist-col mist-quote-line" style={{ gap: 4, padding: '8px 0' }}>
       <div className="mist-row" style={{ gap: 8 }}><Pill tone={e.decision === 'approved' ? 'ok' : 'neutral'}>{uiText(isReviewedEscalation(e) ? DECISION_LABEL[e.decision] : e.decision === 'approved' ? '已授权' : DECISION_LABEL[e.decision])}</Pill>{e.action && <Pill>{uiText(RISK_ACTION_LABEL[e.action])}</Pill>}<span className="mist-muted">{e.requestedBy} → {e.decidedBy} · {shortWhen(e.decidedAt)}</span></div>
       <small className="mist-muted">{uiText("申请：")}{e.reason}</small>{e.decisionNote && <small>{uiText(e.decision === 'withdrawn' ? '撤回原因' : '意见')}：{e.decisionNote}</small>}</div>)}</div></DetailBlock>}

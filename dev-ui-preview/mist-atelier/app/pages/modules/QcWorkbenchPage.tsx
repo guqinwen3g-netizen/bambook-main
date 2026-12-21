@@ -922,16 +922,16 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
         {garmentProduction && sizeChecks.length > 0 && <Card>
           <CardHeader title={uiText("本次实际尺码检查")} />
           <CardBody><div className="mist-col">{sizeChecks.map((check, index) => <FormGrid key={`${check.size}:${index}`}>
-            <Field label={ui`尺码 ${check.size} · 本次结论`}><Select aria-label={ui`尺码 ${check.size} · 本次结论`} value={check.result} disabled={blocked} onChange={event => updateSize(index, { result: event.target.value })} options={[{ value: '', label: '本次未检' }, { value: 'pass', label: '通过' }, { value: 'reject', label: '不通过' }]} /></Field>
-            <Field label={uiText("实际检查件数")}><TextInput aria-label={ui`尺码 ${check.size} · 实际检查件数`} type="number" min={0} step={1} value={check.inspected} disabled={blocked || !check.result} onChange={event => updateSize(index, { inspected: event.target.value })} /></Field>
-            <Field label={uiText("尺码检查依据")} full><TextInput aria-label={ui`尺码 ${check.size} · 检查依据`} value={check.evidence} disabled={blocked || !check.result} onChange={event => updateSize(index, { evidence: event.target.value })} /></Field>
+            <Field label={ui`尺码 ${check.size} · 本次结论`}><Select name={`size-check-${index}-result`} aria-label={ui`尺码 ${check.size} · 本次结论`} value={check.result} disabled={blocked} onChange={event => updateSize(index, { result: event.target.value })} options={[{ value: '', label: '本次未检' }, { value: 'pass', label: '通过' }, { value: 'reject', label: '不通过' }]} /></Field>
+            <Field label={uiText("实际检查件数")}><TextInput name={`size-check-${index}-inspected`} aria-label={ui`尺码 ${check.size} · 实际检查件数`} type="number" min={0} step={1} value={check.inspected} disabled={blocked || !check.result} onChange={event => updateSize(index, { inspected: event.target.value })} /></Field>
+            <Field label={uiText("尺码检查依据")} full><TextInput name={`size-check-${index}-evidence`} aria-label={ui`尺码 ${check.size} · 检查依据`} value={check.evidence} disabled={blocked || !check.result} onChange={event => updateSize(index, { evidence: event.target.value })} /></Field>
           </FormGrid>)}</div></CardBody>
         </Card>}
         {!fabricQc && <Card>
           <CardHeader title={uiText("测量记录")} tools={<Button size="sm" icon={Plus} disabled={blocked} onClick={() => setMeasurements(rows => [...rows, { point: '', standard: '0', actual: '0', tolerance: '0' }])}>{uiText("增加测量点")}</Button>} />
           <CardBody>{measurements.length ? <div className="mist-col">{measurements.map((item, i) => <FormGrid key={i}>
-            {(['point', 'standard', 'actual', 'tolerance'] as const).map((key, j) => { const label = uiText(['测量点', '标准', '实测', '容差'][j]); return <Field key={key} label={label}><TextInput aria-label={ui`${label} ${i + 1}`} disabled={blocked} type={key === 'point' ? 'text' : 'number'} min={key === 'point' ? undefined : 0} step={key === 'point' ? undefined : '0.0001'} value={item[key]} onChange={e => setMeasurements(rows => rows.map((row, n) => n === i ? { ...row, [key]: e.target.value } : row))} /></Field>; })}
-            <Button size="sm" variant="quiet" disabled={blocked} onClick={() => setMeasurements(rows => rows.filter((_, n) => n !== i))}>{uiText("移除本点")}</Button>
+            {(['point', 'standard', 'actual', 'tolerance'] as const).map((key, j) => { const label = uiText(['测量点', '标准', '实测', '容差'][j]); return <Field key={key} label={label}><TextInput name={`measurement-${i}-${key}`} aria-label={ui`${label} ${i + 1}`} disabled={blocked} type={key === 'point' ? 'text' : 'number'} min={key === 'point' ? undefined : 0} step={key === 'point' ? undefined : '0.0001'} value={item[key]} onChange={e => setMeasurements(rows => rows.map((row, n) => n === i ? { ...row, [key]: e.target.value } : row))} /></Field>; })}
+            <Button size="sm" variant="quiet" disabled={blocked} data-ai-sensitive="false" onClick={() => setMeasurements(rows => rows.filter((_, n) => n !== i))}>{uiText("移除本点")}</Button>
           </FormGrid>)}</div> : <span className="mist-note">{uiText("还没有测量点")}</span>}</CardBody>
         </Card>}
         {fabricQc && <Card>
@@ -940,7 +940,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
             <Field label={ui`实测项目 ${index+1}`} required><TextInput aria-label={ui`实测项目 ${index+1}`} value={row.property} disabled={blocked} maxLength={120} onChange={e=>setFabricMeasurements(rows=>rows.map(item=>item.key===row.key?{...item,property:e.target.value}:item))}/></Field>
             <Field label={ui`实测值 ${index+1}`} required><TextInput aria-label={ui`实测值 ${index+1}`} inputMode="decimal" value={row.actual} disabled={blocked} onChange={e=>{const raw=e.target.value;const next=sanitizePastedNumber(raw)??raw;setFabricMeasurements(rows=>rows.map(item=>item.key===row.key?{...item,actual:next}:item));}}/></Field>
             <Field label={ui`原单位 ${index+1}`} required><TextInput aria-label={ui`原单位 ${index+1}`} value={row.unit} disabled={blocked} maxLength={120} onChange={e=>setFabricMeasurements(rows=>rows.map(item=>item.key===row.key?{...item,unit:e.target.value}:item))}/></Field>
-            <Button size="sm" variant="quiet" aria-label={ui`移除面料实测 ${index+1}`} disabled={blocked} onClick={()=>setFabricMeasurements(rows=>rows.filter(item=>item.key!==row.key))}>{uiText("移除此项")}</Button>
+            <Button size="sm" variant="quiet" aria-label={ui`移除面料实测 ${index+1}`} disabled={blocked} data-ai-sensitive="false" onClick={()=>setFabricMeasurements(rows=>rows.filter(item=>item.key!==row.key))}>{uiText("移除此项")}</Button>
           </FormGrid>)}</CardBody>
         </Card>}
         <Card>

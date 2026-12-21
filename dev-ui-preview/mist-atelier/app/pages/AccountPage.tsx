@@ -72,18 +72,18 @@ export function AccountPage() {
           ]} />
           {organization.error && <Button onClick={organization.retry}>{uiText('重新读取')}</Button>}
           <SettingRow title={uiText('使用手册')} control={<ManualLink variant="button" />} />
-          {!session.localMode && <SettingRow title={uiText('当前设备')} control={<Button icon={LogOut} loading={session.signingOut} disabled={session.signingOut} onClick={() => void handleLogout()}>{uiText('退出登录')}</Button>} />}
-          {session.localMode && <div className="mist-row" data-wrap>{session.localProfiles?.map(profile => <Button key={profile.id} aria-pressed={profile.id === user.id} disabled={session.signingIn} onClick={() => void handleSwitchLocalProfile(profile.id)}>{profile.title ? `${profile.name} · ${profile.title}` : profile.name}</Button>)}</div>}
+          {!session.localMode && <SettingRow title={uiText('当前设备')} control={<Button icon={LogOut} loading={session.signingOut} disabled={session.signingOut} data-ai-sensitive="true" onClick={() => void handleLogout()}>{uiText('退出登录')}</Button>} />}
+          {session.localMode && <div className="mist-row" data-wrap>{session.localProfiles?.map(profile => <Button key={profile.id} aria-pressed={profile.id === user.id} disabled={session.signingIn} data-ai-sensitive="true" onClick={() => void handleSwitchLocalProfile(profile.id)}>{profile.title ? `${profile.name} · ${profile.title}` : profile.name}</Button>)}</div>}
         </FormSection>}
         {section === 'appearance' && <FormSection title={uiText('外观与语言')}><DeviceAppearance /></FormSection>}
         {section==='activity'&&<FormSection title={uiText('Agent 操作记录')}><AgentAuditHistory/></FormSection>}
         {section==='connections'&&<FormSection title={uiText('Agent 连接')}><AgentConnections/><AgentIdentities/></FormSection>}
         {section === 'security' && <FormSection title={uiText('安全')}>
           {!session.localMode && <><ChangePasswordRow /><ChangeEmailRow />
-            <SettingRow title={uiText('当前设备')} control={<Button icon={LogOut} loading={session.signingOut} disabled={session.signingOut} onClick={() => void handleLogout()}>{uiText('退出登录')}</Button>} />
+            <SettingRow title={uiText('当前设备')} control={<Button icon={LogOut} loading={session.signingOut} disabled={session.signingOut} data-ai-sensitive="true" onClick={() => void handleLogout()}>{uiText('退出登录')}</Button>} />
             <LogoutAllRow />
           </>}
-          {session.localMode && <Button loading={session.refreshing} onClick={() => void session.refresh()}>{uiText('重新进入本地身份')}</Button>}
+          {session.localMode && <Button loading={session.refreshing} data-ai-sensitive="true" onClick={() => void session.refresh()}>{uiText('重新进入本地身份')}</Button>}
         </FormSection>}
       </Card>
     </div>

@@ -65,7 +65,7 @@ export function MailStateStatus({ message, locked, retry }: { message: EmailMess
   const warning = !!view?.error || !!row?.error || !!message.remoteMissing;
   return <div className="mist-col" data-gap="sm">
     <div className="mist-row" data-wrap><Pill tone={warning ? 'warn' : 'neutral'}>{uiText(label)}</Pill>
-      {row?.canRetry && <><Button size="sm" disabled={locked || retrying} onClick={() => void handleRetry(false)}>{uiText('重试同步')}</Button><Button size="sm" variant="quiet" disabled={locked || retrying} onClick={() => void handleRetry(true)}>{uiText('以原邮箱为准')}</Button></>}
+      {row?.canRetry && <><Button size="sm" disabled={locked || retrying} data-ai-sensitive="true" onClick={() => void handleRetry(false)}>{uiText('重试同步')}</Button><Button size="sm" variant="quiet" disabled={locked || retrying} data-ai-sensitive="true" onClick={() => void handleRetry(true)}>{uiText('以原邮箱为准')}</Button></>}
       {view?.error && <Button size="sm" disabled={locked || retrying} onClick={() => void load()}>{uiText('核对状态')}</Button>}
     </div>
     {(view?.error || row?.error || message.remoteMissing) && <span className="mist-note" data-tone="warn">{view?.error ? (view.errorDynamic ? view.error : uiText(view.error)) : (row?.error || uiText('已保留本地副本，请核对原邮箱'))}</span>}

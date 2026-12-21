@@ -92,6 +92,8 @@ export type AssistantDrawerProps = {
   onResumeTakeover?: () => boolean | void;
   /** 关闭「交回小竹继续」快捷提示。 */
   onDismissTakeover?: () => void;
+  /** 全局实时语音通话是否处于活跃状态；通话中禁用浮窗独立语音识别，避免争夺音频通道杀断通话。 */
+  voiceCallActive?: boolean;
 };
 
 function extractCopyText(message: Extract<ChatMessage, { role: 'assistant' }>): string {
@@ -136,6 +138,16 @@ function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
     webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
   };
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+function isSafariOrWebKitBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (!ua) return false;
+  const isIosDevice = /iP(?:hone|ad|od)/i.test(ua)
+    || (/Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1);
+  if (isIosDevice) return true;
+  return /Safari/i.test(ua) && !/(?:Chrome|Chromium|CriOS|Edg|EdgiOS|OPR|FxiOS|Firefox|Android)/i.test(ua);
 }
 
 /** 判断语音错误是否属于麦克风权限被拒类错误（用于持久展示 alert 提示，不自动消失）。 */
@@ -404,6 +416,7 @@ export function AssistantDrawer({
   attachmentAccept,
   onResumeTakeover,
   onDismissTakeover,
+  voiceCallActive = false,
 }: AssistantDrawerProps) {
   const [draft, setDraft] = React.useState('');
   const [internalMinimized, setInternalMinimized] = React.useState(false);
@@ -437,6 +450,7 @@ export function AssistantDrawer({
   const voiceCanceledRef = React.useRef(false);
   const voiceUserEditedRef = React.useRef(false);
   const voiceHadErrorRef = React.useRef(false);
+  const voiceCooldownUntilRef = React.useRef(0);
   const dockHeight = useFormDockHeight();
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
@@ -444,6 +458,8 @@ export function AssistantDrawer({
   onSendRef.current = onSend;
   const busyRef = React.useRef(busy);
   busyRef.current = busy;
+  const voiceCallActiveRef = React.useRef(voiceCallActive);
+  voiceCallActiveRef.current = voiceCallActive;
   const openRef = React.useRef(open);
   openRef.current = open;
   const isMinimizedRef = React.useRef(false);
@@ -474,6 +490,9 @@ export function AssistantDrawer({
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
     if (recognition) {
+      if (isSafariOrWebKitBrowser()) {
+        voiceCooldownUntilRef.current = Date.now() + 350;
+      }
       detachRecognition(recognition);
       try {
         // Detaching handlers discards any pending finalization; abort() immediately releases
@@ -561,8 +580,8 @@ export function AssistantDrawer({
     const el = listRef.current;
     if (!el) return;
     if (!force && !pinnedToBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
-    el.scrollTo?.({ top: el.scrollHeight });
+    const nextTop = el.scrollHeight;
+    el.scrollTop = nextTop;
   }, []);
 
   React.useEffect(() => {
@@ -610,11 +629,26 @@ export function AssistantDrawer({
     if (!open || isMinimized) return;
     const el = listRef.current;
     if (!el || typeof MutationObserver === 'undefined') return;
-    const observer = new MutationObserver(() => {
-      if (pinnedToBottomRef.current) scrollListToBottom(false);
-    });
+    let rafId = 0;
+    const scheduleScroll = () => {
+      if (!pinnedToBottomRef.current || rafId) return;
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          scrollListToBottom(false);
+        });
+      } else {
+        scrollListToBottom(false);
+      }
+    };
+    const observer = new MutationObserver(scheduleScroll);
     observer.observe(el, { childList: true, subtree: true, characterData: true });
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
   }, [open, isMinimized, scrollListToBottom]);
 
   // 浮窗呼出或从胶囊展开时记住原焦点并聚焦输入框；关闭或最小化时安全回归焦点（若原元素仍在 DOM 中）
@@ -661,8 +695,8 @@ export function AssistantDrawer({
   }, [open, isMinimized, stopVoiceSession, showVoiceNotice]);
 
   React.useEffect(() => {
-    if (busy) stopVoiceSession(true);
-  }, [busy, stopVoiceSession]);
+    if (busy || voiceCallActive) stopVoiceSession(true);
+  }, [busy, voiceCallActive, stopVoiceSession]);
 
   React.useEffect(() => {
     if (!open || isMinimized || busy || !onAttachFiles) {
@@ -830,14 +864,25 @@ export function AssistantDrawer({
     };
 
     const scheduleRecoveryRetry = (): boolean => {
-      if (voiceCanceledRef.current || voiceRetryCountRef.current >= 1 || busyRef.current || !openRef.current || isMinimizedRef.current) {
+      // WebKit / Safari 严禁在 setTimeout 无用户手势回调中暗自重启 SpeechRecognition，避免卡死 AVAudioSession。
+      if (isSafariOrWebKitBrowser()) {
+        return false;
+      }
+      if (
+        voiceCanceledRef.current
+        || voiceRetryCountRef.current >= 1
+        || busyRef.current
+        || voiceCallActiveRef.current
+        || !openRef.current
+        || isMinimizedRef.current
+      ) {
         return false;
       }
       voiceRetryCountRef.current += 1;
       voiceHadErrorRef.current = false;
       voiceRetryTimerRef.current = setTimeout(() => {
         voiceRetryTimerRef.current = null;
-        if (voiceCanceledRef.current || busyRef.current || !openRef.current || isMinimizedRef.current) {
+        if (voiceCanceledRef.current || busyRef.current || voiceCallActiveRef.current || !openRef.current || isMinimizedRef.current) {
           setVoiceListening(false);
           return;
         }
@@ -918,7 +963,7 @@ export function AssistantDrawer({
           if (scheduleRecoveryRetry()) return;
           voiceHadErrorRef.current = true;
           setVoiceListening(false);
-          showVoiceNotice(uiText('语音识别启动失败，请重试'));
+          showVoiceNotice(uiText(isSafariOrWebKitBrowser() ? '语音识别已中断，请轻触麦克风重试' : '语音识别启动失败，请重试'));
           return;
         }
         voiceHadErrorRef.current = true;
@@ -939,27 +984,31 @@ export function AssistantDrawer({
         if (!hadStarted && !voiceCanceledRef.current && !voiceHadErrorRef.current && !finalText && !interimText) {
           if (scheduleRecoveryRetry()) return;
           setVoiceListening(false);
-          showVoiceNotice(uiText('语音识别启动失败，请重试'));
+          showVoiceNotice(uiText(isSafariOrWebKitBrowser() ? '语音识别已中断，请轻触麦克风重试' : '语音识别启动失败，请重试'));
           return;
         }
         setVoiceListening(false);
-        const spokenFinalText = finalText || interimText;
+        const spokenText = finalText || interimText;
         const canAutoSend = Boolean(
-          spokenFinalText
+          finalText
           && !voiceBaseDraftRef.current
           && !voiceCanceledRef.current
           && !voiceHadErrorRef.current
           && !voiceUserEditedRef.current
           && !composingRef.current
           && !busyRef.current
+          && !voiceCallActiveRef.current
           && openRef.current
           && !isMinimizedRef.current,
         );
         if (canAutoSend) {
           showVoiceNotice('');
           setDraft('');
-          onSendRef.current(spokenFinalText);
-        } else if (spokenFinalText && !voiceUserEditedRef.current) {
+          onSendRef.current(finalText);
+        } else if (spokenText && !voiceUserEditedRef.current) {
+          if (!finalText && interimText) {
+            setDraft(composeVoiceDraft(voiceBaseDraftRef.current, interimText));
+          }
           inputRef.current?.focus?.({ preventScroll: true });
         }
       };
@@ -979,7 +1028,7 @@ export function AssistantDrawer({
         }
         if (scheduleRecoveryRetry()) return;
         setVoiceListening(false);
-        showVoiceNotice(uiText('语音识别启动失败，请重试'));
+        showVoiceNotice(uiText(isSafariOrWebKitBrowser() ? '语音识别已中断，请轻触麦克风重试' : '语音识别启动失败，请重试'));
       }, 2500);
       recognition.start();
     } catch (error) {
@@ -996,9 +1045,13 @@ export function AssistantDrawer({
   };
 
   const handleVoiceToggle = () => {
-    if (busy) return;
+    if (busy || voiceCallActive) return;
     if (voiceListening || recognitionRef.current || voiceRetryTimerRef.current) {
       stopVoiceSession(true, true);
+      return;
+    }
+    if (Date.now() < voiceCooldownUntilRef.current) {
+      showVoiceNotice(uiText('语音通道正在释放，请轻触麦克风重试'));
       return;
     }
     const Ctor = getSpeechRecognitionCtor();
@@ -1138,8 +1191,12 @@ export function AssistantDrawer({
           setFileDragOver(true);
         }}
         onDragOver={event => {
-          if (!onAttachFiles || busy || !hasDroppedFiles(event)) return;
+          if (!hasDroppedFiles(event)) return;
           event.preventDefault();
+          if (!onAttachFiles || busy) {
+            event.dataTransfer.dropEffect = 'none';
+            return;
+          }
           event.dataTransfer.dropEffect = 'copy';
         }}
         onDragLeave={event => {
@@ -1344,8 +1401,9 @@ export function AssistantDrawer({
             }}
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = performance.now(); }}
+            onBlur={() => { composingRef.current = false; }}
             onKeyDown={e => {
-              const isIme = e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current || (compositionEndAtRef.current > 0 && performance.now() - compositionEndAtRef.current < 120);
+              const isIme = e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process' || composingRef.current || (compositionEndAtRef.current > 0 && performance.now() - compositionEndAtRef.current < 120);
               if (isIme) return;
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
@@ -1363,9 +1421,9 @@ export function AssistantDrawer({
           )}
           <IconButton
             icon={Mic}
-            label={voiceListening ? uiText('停止语音输入') : uiText('语音输入')}
+            label={voiceCallActive ? uiText('语音通话进行中，请直接说话') : voiceListening ? uiText('停止语音输入') : uiText('语音输入')}
             size="sm"
-            disabled={busy}
+            disabled={busy || voiceCallActive}
             aria-pressed={voiceListening}
             className="mist-ai-voice-btn"
             data-voice-listening={voiceListening ? 'true' : undefined}

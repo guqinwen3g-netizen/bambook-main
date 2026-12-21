@@ -162,7 +162,7 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
       {error && !draft && !removing && <FailureNotice title={"平台 AI 配置未保存"} detail={error} />}
       <ol className="mist-ai-chain" aria-label={uiText("平台 AI 调用顺序")}>
         {order.map((id, i) => {
-          const arrows = <><IconButton size="sm" icon={ArrowUp} label={uiText("上移")} disabled={busy || i === 0} onClick={() => move(id, -1)} /><IconButton size="sm" icon={ArrowDown} label={uiText("下移")} disabled={busy || i === order.length - 1} onClick={() => move(id, 1)} /></>;
+          const arrows = <><IconButton size="sm" icon={ArrowUp} label={uiText("上移")} data-ai-sensitive="true" disabled={busy || i === 0} onClick={() => move(id, -1)} /><IconButton size="sm" icon={ArrowDown} label={uiText("下移")} data-ai-sensitive="true" disabled={busy || i === order.length - 1} onClick={() => move(id, 1)} /></>;
           if (id === SLOT) {
             const c = view.chatgpt;
             return <li key={id} className="mist-ai-chain-row">
@@ -178,9 +178,9 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
           return <li key={id} className="mist-ai-chain-row" data-off={!p.enabled || undefined}>
             <span className="mist-ai-chain-n">{uiText(i + 1)}</span>
             <div className="mist-ai-chain-t"><b>{p.name}</b><span>{hostOf(p.baseUrl)} · {p.model} · Key {p.keyHint}</span>{t && t !== 'running' && <span className="mist-ai-chain-test" data-ok={t.ok || undefined} role="status">{t.text}</span>}</div>
-            <Switch ariaLabel={p.enabled ? ui`停用 ${p.name}` : ui`启用 ${p.name}`} checked={p.enabled} disabled={busy} onChange={enabled => void mutate(`${BASE}/providers/${p.id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })} />
+            <Switch name={`provider-enabled-${p.id}`} ariaLabel={p.enabled ? ui`停用 ${p.name}` : ui`启用 ${p.name}`} data-ai-sensitive="true" checked={p.enabled} disabled={busy} onChange={enabled => void mutate(`${BASE}/providers/${p.id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })} />
             <div className="mist-ai-chain-acts">
-              <Button size="sm" variant="quiet" icon={Zap} loading={t === 'running'} disabled={busy || t === 'running'} onClick={() => void test(p.id)}>{uiText("测试")}</Button>
+              <Button size="sm" variant="quiet" icon={Zap} loading={t === 'running'} disabled={busy || t === 'running'} data-ai-sensitive="true" onClick={() => void test(p.id)}>{uiText("测试")}</Button>
               <IconButton size="sm" icon={Pencil} label={ui`编辑 ${p.name}`} disabled={busy} onClick={() => openDraft({ id: p.id, keyHint: p.keyHint, name: p.name, baseUrl: p.baseUrl, model: p.model, apiKey: '' })} />
               <IconButton size="sm" icon={Trash2} label={ui`删除 ${p.name}`} disabled={busy} onClick={() => { setError(''); setRemoving(p); }} />
               {arrows}

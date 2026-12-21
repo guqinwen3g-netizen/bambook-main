@@ -490,13 +490,13 @@ export function CustomsPage() {
     { key: 'ready', header: '资料', width: '90px', align: 'right', hideOnMobile: true, render: c => `${evidenceOf(c).ready} / 3` },
   ];
 
-  const createButton = can ? <Button variant="primary" icon={Plus} disabled={locked || invalidContext || !eligible.length} title={uiText(invalidContext ? '来源出运不存在' : !state || eligible.length ? undefined : '没有尚无报关记录的进行中出运')} data-ai-guide="customs.create" data-ai-guide-label={uiText("建立报关记录")} onClick={() => openDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined;
+  const createButton = can ? <Button variant="primary" icon={Plus} disabled={locked || invalidContext || !eligible.length} title={uiText(invalidContext ? '来源出运不存在' : !state || eligible.length ? undefined : '没有尚无报关记录的进行中出运')} data-ai-guide="customs.create" data-ai-guide-label={uiText("建立报关记录")} data-ai-sensitive="false" onClick={() => openDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined;
   const filtered = tab === 'rebate' ? !!needle && inDomainRebateCount > 0 : inDomain.length > 0;
   const empty = filtered
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报关记录")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStatusFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : tab === 'rebate'
       ? <EmptyState icon={Receipt} title={uiText("还没有可核对的退税资料")} description={uiText("报关单已申报或放行后，在此核对收汇、专票并登记退税。")} action={<Button onClick={() => changeTab('declarations')}>{uiText("查看报关单")}</Button>} />
-      : <EmptyState icon={Stamp} title={invalidContext ? uiText('来源出运不存在') : hasContext ? uiText('本票还没有报关记录') : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报关记录`} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && eligible.length ? <Button icon={Plus} disabled={locked} onClick={() => openDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined} />;
+      : <EmptyState icon={Stamp} title={invalidContext ? uiText('来源出运不存在') : hasContext ? uiText('本票还没有报关记录') : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报关记录`} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && eligible.length ? <Button icon={Plus} disabled={locked} data-ai-sensitive="false" onClick={() => openDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined} />;
   const detail = selected && state
     ? <CustomsDetail record={selected} state={state} onAmend={kind => openDialog(amendSpec(selected, kind))} can={can} canClear={canClear} canInvoices={canInvoices&&canTaxRead} canRebate={canRebate} canRebateApprove={canRebateApprove} canReconcile={canReconcile} locked={locked} open={openDialog} run={scopedRunner(selected)} scopeKey={scopeKey} workspaceRevision={workspace?.revision}
         onBill={id => go('payment-vouchers', id, { section: 'payables' })} onReceipt={id => go('payment-vouchers', id)}
@@ -584,7 +584,7 @@ export function CustomsPage() {
           { key: 'stage', header: '出运阶段', width: '120px', hideOnMobile: true, render: s => <Pill tone={STAGE_TONE[shipmentStage(state!, s)]}>{uiText(STAGE_LABEL[shipmentStage(state!, s)])}</Pill> },
           { key: 'packing', header: '装箱', width: '120px', hideOnMobile: true, render: s => !customsIndex.packingShipmentIds.has(s.id) ? <span className="mist-muted">{uiText("未装箱")}</span> : packingMatched(state!, s) ? uiText('与计划一致') : <span className="mist-tone-bad">{uiText("与计划不符")}</span> },
           { key: 'date', header: '计划出运', width: '110px', hideOnMobile: true, render: s => <span className={s.plannedDate && s.plannedDate < day ? 'mist-tone-bad' : undefined}>{s.plannedDate || uiText('未定')}</span> },
-          ...(can ? [{ key: 'act', header: '', width: '132px', align: 'right' as const, render: (s: FulfillmentShipment) => <Button size="sm" icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => openDialog(createSpec(s.id))} aria-label={ui`为 ${s.code} 建立报关记录`}>{uiText("建立记录")}</Button> }] : []),
+          ...(can ? [{ key: 'act', header: '', width: '132px', align: 'right' as const, render: (s: FulfillmentShipment) => <Button size="sm" icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} data-ai-sensitive="false" onClick={() => openDialog(createSpec(s.id))} aria-label={ui`为 ${s.code} 建立报关记录`}>{uiText("建立记录")}</Button> }] : []),
         ]} />
         {pendingShipments.length > 3 && <div className="mist-row" style={{ padding: '8px 16px 12px' }}><TextLink onClick={() => setAllPending(v => !v)}>{allPending ? uiText('收起') : ui`显示全部 ${pendingShipments.length} 票`}</TextLink></div>}
       </Card></div>}
@@ -634,17 +634,17 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={CUSTOMS_TONE[c.status]}>{uiText(CUSTOMS_LABEL[c.status])}</Pill>{s && <Pill>{uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>}{s && <Pill>{uiText(MODE_LABEL[s.mode])}</Pill>}{flags.map(flag => <Pill key={flag.key} tone={flag.key === 'unpacked' ? 'warn' : 'bad'}>{uiText(flag.label)}</Pill>)}</div>
     <ReplacementExportReviewBlock state={state} customs={c} can={canClear} busy={locked} open={open} run={run}/>
     {can && c.status !== 'cleared' && <ActionBar busy={locked} actions={[
-      { label: '登记已申报', icon: Stamp, onClick: onDeclare, primary: true, reason: baseReason, hidden: c.status !== 'draft' || !canClear },
-      { label: '编辑报关资料', icon: Pencil, onClick: onEdit, reason: baseReason, hidden: c.status !== 'draft' },
+      { label: '登记已申报', icon: Stamp, onClick: onDeclare, primary: true, sensitive: false, reason: baseReason, hidden: c.status !== 'draft' || !canClear },
+      { label: '编辑报关资料', icon: Pencil, onClick: onEdit, sensitive: false, reason: baseReason, hidden: c.status !== 'draft' },
       // 已清关（海关放行）是后勤/单证专属事实：无 customs:clear 时不提供该选项，服务端同样拒绝。
-      { label: '登记海关放行', icon: Stamp, onClick: onRelease, primary: true, reason: baseReason, hidden: c.status !== 'submitted' || !canClear },
-      { label: '更正申报信息', icon: Pencil, onClick: onDeclare, reason: baseReason, hidden: c.status !== 'submitted' || !canClear },
+      { label: '登记海关放行', icon: Stamp, onClick: onRelease, primary: true, sensitive: false, reason: baseReason, hidden: c.status !== 'submitted' || !canClear },
+      { label: '更正申报信息', icon: Pencil, onClick: onDeclare, sensitive: false, reason: baseReason, hidden: c.status !== 'submitted' || !canClear },
     ] as ReasonedAction[]} />}
     {(c.status === 'draft' || c.status === 'submitted') && !canClear && <span className="mist-note" data-customs-clear-hint>{uiText("申报与清关须由后勤/单证登记")}</span>}
     {c.status === 'cleared' && canClear && !!s && s.state !== 'cancelled' && <ActionBar busy={locked} actions={[
-      { label: '补充附件', onClick: () => onAmend('attach') },
-      { label: '登记改单', onClick: () => onAmend('amend') },
-      { label: '登记退关', onClick: () => onAmend('withdraw'), danger: true, hidden: s.state === 'departed' },
+      { label: '补充附件', sensitive: false, onClick: () => onAmend('attach') },
+      { label: '登记改单', sensitive: false, onClick: () => onAmend('amend') },
+      { label: '登记退关', sensitive: false, onClick: () => onAmend('withdraw'), danger: true, hidden: s.state === 'departed' },
     ] as ReasonedAction[]} />}
     {!!c.amendments?.length && <DetailBlock title={uiText('改单与补充')}>{c.amendments.map((a, i) => <div key={i} className="mist-note">{safeBusinessDate(a.at)} · {uiText(({ amend: '改单', withdraw: '退关', attach: '补充附件' })[a.kind])} · {a.reason} · {a.actor}</div>)}</DetailBlock>}
     <Facts items={[

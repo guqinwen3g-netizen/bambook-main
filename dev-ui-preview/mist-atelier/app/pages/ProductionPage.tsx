@@ -636,7 +636,7 @@ export function ProductionPage() {
       {key:'status',header:'状态',width:'100px',render:item=>{const r=prodIndex.factByProductionId.get(item.id)?.intakes?.at(-1),itemNok=prodIndex.nokByProductionId.get(item.id),itemAwaiting=prodIndex.awaitingBusinessByProductionId.get(item.id),conditional=prodIndex.conditionalQcByProductionId.get(item.id);return <Pill tone={itemNok?'bad':itemAwaiting||conditional||r?.status==='rejected'?'warn':'neutral'}>{uiText(itemNok?'QC NOK':itemAwaiting?'待业务确认':conditional?conditional.state==='awaiting_business'?'待业务确认':'QC 有保留':r?.status==='pending'?'承接待确认':r?.status==='rejected'?'承接已退回':'承接已确认')}</Pill>;}},
     ]}/></Card>}</>}
     <Drawer open={!!selected} onClose={() => { if (!busy && !busyRef.current) unsaved.guard(() => setSelectedId(null)); }} title={uiText(selected?.code ?? '生产单')} sub={uiText(selected?.name)} size="lg"
-      footer={<><Button disabled={busy} onClick={() => selected && go('orders/detail', selected.orderId, { orderLineId: selected.lineId, productionId: selected.id })}>{uiText("打开关联订单")}</Button>{canPlan&&<Button variant={releasePrimary||nok||awaitingBusiness?undefined:"primary"} loading={busy} onClick={async () => {
+      footer={<><Button disabled={busy} data-ai-sensitive="false" onClick={() => selected && go('orders/detail', selected.orderId, { orderLineId: selected.lineId, productionId: selected.id })}>{uiText("打开关联订单")}</Button>{canPlan&&<Button variant={releasePrimary||nok||awaitingBusiness?undefined:"primary"} loading={busy} data-ai-sensitive="true" onClick={async () => {
         if (!selected || busy || busyRef.current) return;
         if (!fact?.completion && !fact?.hold && (draft.pct === '' || !Number.isFinite(draft.pct) || draft.pct < 0 || draft.pct > 100)) { setFailure(uiText('请填写 0 到 100 之间的生产进度')); return; }
         const epoch = opEpochRef.current;
@@ -668,7 +668,7 @@ export function ProductionPage() {
       {fact?.hold&&<Banner variant="status" tone="warn" title={uiText("生产已异常暂停")}>{PRODUCTION_HOLD_CATEGORIES[fact.hold.category]}：{fact.hold.reason}（{fact.hold.actor} · {safeBusinessDate(fact.hold.at)}{uiText("）")}</Banner>}
       {!nok&&!awaitingBusiness&&!conditionalQc&&!fact?.hold&&fact?.release&&fact?.completion&&!selectedQcPassed&&canQc&&<Banner variant="status" tone="accent" title={uiText('已登记完工 · 待完成尾期 QC')} actions={<Button size="sm" icon={BadgeCheck} iconRight={ArrowRight} onClick={()=>go('qc-workbench',pendingProdQc?.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:'production'})}>{uiText('进入尾期 QC')}</Button>} />}
       {!nok&&!awaitingBusiness&&!conditionalQc&&!fact?.hold&&fact?.release&&fact?.completion&&selectedQcPassed&&!selectedInternal&&canShipments&&selectedOrder&&<Banner variant="status" tone="ok" title={uiText(selectedDomestic?'已完工且 QC 放行 · 可安排发货':'已完工且 QC 放行 · 可排入出运')} actions={<>{!selectedDomestic&&<Button size="sm" icon={CalendarClock} iconRight={ArrowRight} onClick={()=>go('shipments',undefined,{section:'plans',customerId:selectedOrder.customerId,orderLineId:selected!.lineId,productionId:selected!.id})}>{uiText('排入出运计划')}</Button>}<Button size="sm" variant={selectedDomestic?undefined:'quiet'} icon={Ship} onClick={()=>go('shipments',undefined,{section:'order:'+selectedOrder.id,customerId:selectedOrder.customerId,orderLineId:selected!.lineId,productionId:selected!.id})}>{uiText(selectedDomestic?'安排国内发货':'发起正式出运')}</Button></>} />}
-      {!fact?.release&&<div className="mist-col" style={{gap:6}} data-release-gate><div className="mist-row" style={{justifyContent:'space-between',alignItems:'center'}}><b className="mist-h3">{uiText(finishedSupply?'供货核对':selectedDomain==='fabric'?'量产核对':'开产核对')}</b>{canRelease&&<Button variant={releasePrimary?"primary":undefined} disabled={!!gateBlocked} title={uiText(gateBlocked?`${gateBlocked.label}：${gateBlocked.detail}`:undefined)} data-ai-guide="production.release" data-ai-guide-label={uiText(releaseLabel)} onClick={openRelease}>{uiText(releaseLabel)}</Button>}</div><Checklist items={gate.map(item=>{
+      {!fact?.release&&<div className="mist-col" style={{gap:6}} data-release-gate><div className="mist-row" style={{justifyContent:'space-between',alignItems:'center'}}><b className="mist-h3">{uiText(finishedSupply?'供货核对':selectedDomain==='fabric'?'量产核对':'开产核对')}</b>{canRelease&&<Button variant={releasePrimary?"primary":undefined} disabled={!!gateBlocked} title={uiText(gateBlocked?`${gateBlocked.label}：${gateBlocked.detail}`:undefined)} data-ai-guide="production.release" data-ai-guide-label={uiText(releaseLabel)} data-ai-sensitive="false" onClick={openRelease}>{uiText(releaseLabel)}</Button>}</div><Checklist items={gate.map(item=>{
         const meta=item.sampleMeta;
         const canQuickRegister=!item.ok&&!!meta&&!meta.sampleId&&canSample&&!!selected&&!selected.closed;
         const task=meta?.taskId?prodIndex.qcTaskById.get(meta.taskId):undefined;
@@ -973,7 +973,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
             </Field>
           </FormGrid>
           <div className="mist-row" style={{ justifyContent: 'flex-end' }}>
-            <Button variant="primary" loading={busy} disabled={disabled || !!pendingConfirm} onClick={() => void submitConfirm()}>{uiText(external ? '记录客户确认' : '记录需求方确认')}</Button>
+            <Button variant="primary" loading={busy} disabled={disabled || !!pendingConfirm} data-ai-sensitive="true" onClick={() => void submitConfirm()}>{uiText(external ? '记录客户确认' : '记录需求方确认')}</Button>
           </div>
         </div>
       )}
@@ -984,7 +984,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
             <TextArea rows={3} aria-label={uiText('业务处理与恢复依据')} value={continueNote} disabled={disabled} onChange={e => setContinueNote(e.target.value)} />
           </Field>
           <div className="mist-row" style={{ justifyContent: 'flex-end' }}>
-            <Button variant={confirmable ? undefined : 'primary'} loading={busy} disabled={disabled || !!pendingConfirm} onClick={() => void submitContinue()}>{uiText(task.kind === 'production' || task.kind === 'patrol' ? '确认继续生产' : '业务确认继续')}</Button>
+            <Button variant={confirmable ? undefined : 'primary'} loading={busy} disabled={disabled || !!pendingConfirm} data-ai-sensitive="true" onClick={() => void submitContinue()}>{uiText(task.kind === 'production' || task.kind === 'patrol' ? '确认继续生产' : '业务确认继续')}</Button>
           </div>
         </div>
       )}

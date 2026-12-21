@@ -149,7 +149,7 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
     </div>}
     <Field label={uiText("交接原因")} full><TextArea aria-label={uiText("成员交接原因")} value={reason} disabled={busy} onChange={e => { if (draftRevisionRef.current === null && e.target.value) draftRevisionRef.current = captureRevision(); setReason(e.target.value); }} /></Field>
     {error && <FailureNotice title={"交接未完成"} detail={error} />}
-    <div className="mist-row"><span className="mist-note" data-handover-reason>{blocked || '交接后新负责人收到“接手业务”待办'}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} onClick={() => void submit()}>{uiText("整体交接")}</Button></div>
+    <div className="mist-row"><span className="mist-note" data-handover-reason>{blocked || '交接后新负责人收到“接手业务”待办'}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} data-ai-sensitive="true" onClick={() => void submit()}>{uiText("整体交接")}</Button></div>
     {records.length > 0 && <div className="mist-col"><b>{uiText("交接记录")}</b>{records.map(r => <small key={r.id}>{when(r.at)} · {r.actor}：{r.from} → {r.to}，{r.objects.length}{uiText(" 项、待办 ")}{r.tasks}{uiText(" 条 · ")}{r.reason}</small>)}</div>}
   </FormSection>;
 }

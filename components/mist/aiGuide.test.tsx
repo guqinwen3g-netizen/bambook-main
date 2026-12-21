@@ -2041,4 +2041,148 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     expect(sliderSpot).not.toBeNull();
     expect(sliderSpot?.style.width).toBe('252px');
   });
+
+  it('W3-B: Safari voice avoids gesture-less restart & enforces cooldown, voiceCallActive locks mic, interim-only onend does not auto-send, dragOver protects busy drop, and Escape skips .mist-shell-notices', () => {
+    vi.useFakeTimers();
+    const originalUA = navigator.userAgent;
+    const originalSpeech = (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition;
+    const originalWebkitSpeech = (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
+
+    interface MockRec {
+      lang: string;
+      continuous: boolean;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onstart: (() => void) | null;
+      onresult: ((ev: unknown) => void) | null;
+      onerror: ((ev: { error?: string }) => void) | null;
+      onend: (() => void) | null;
+      start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
+      abort: ReturnType<typeof vi.fn>;
+    }
+    const instances: MockRec[] = [];
+    class FakeSpeechRecognition implements MockRec {
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      maxAlternatives = 1;
+      onstart: (() => void) | null = null;
+      onresult: ((ev: unknown) => void) | null = null;
+      onerror: ((ev: { error?: string }) => void) | null = null;
+      onend: (() => void) | null = null;
+      start = vi.fn(() => { this.onstart?.(); });
+      stop = vi.fn(() => { this.onend?.(); });
+      abort = vi.fn(() => { this.onend?.(); });
+      constructor() { instances.push(this); }
+    }
+
+    try {
+      Object.defineProperty(navigator, 'userAgent', {
+        value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
+        configurable: true,
+      });
+      (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition = FakeSpeechRecognition;
+      (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition = FakeSpeechRecognition;
+
+      const onSend = vi.fn();
+      const host = render(
+        <MistRoot>
+          <AssistantDrawer open messages={[]} onClose={() => {}} onSend={onSend} />
+        </MistRoot>,
+      );
+
+      // 1) Start Safari voice -> emit interim-only text -> aborted error -> must NOT auto-restart via setTimeout AND must NOT auto-send interim text
+      const micBtn = host.querySelector<HTMLButtonElement>('button[aria-label*="语音"]')!;
+      expect(micBtn).not.toBeNull();
+      act(() => micBtn.click());
+      expect(instances).toHaveLength(1);
+
+      act(() => {
+        instances[0].onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal: false, 0: { transcript: '帮我查一下草稿' } }],
+        });
+      });
+      act(() => {
+        instances[0].onerror?.({ error: 'aborted' });
+        instances[0].onend?.();
+      });
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(instances).toHaveLength(1);
+      expect(onSend).not.toHaveBeenCalled();
+      const textarea = host.querySelector<HTMLTextAreaElement>('textarea')!;
+      expect(textarea.value).toBe('帮我查一下草稿');
+
+      // 2) Safari 350ms cooldown after manual stop
+      act(() => micBtn.click());
+      expect(instances).toHaveLength(2);
+      act(() => micBtn.click()); // stop -> triggers 350ms cooldown on Safari
+      act(() => micBtn.click()); // immediate click within cooldown -> ignored
+      expect(instances).toHaveLength(2);
+      act(() => { vi.advanceTimersByTime(400); });
+      act(() => micBtn.click()); // after cooldown -> starts cleanly
+      expect(instances).toHaveLength(3);
+
+      // 3) voiceCallActive disables mic button and busy dragOver still calls preventDefault() + dropEffect='none'
+      const busyHost = render(
+        <MistRoot>
+          <AssistantDrawer open messages={[]} busy voiceCallActive onClose={() => {}} onSend={onSend} onAttachFiles={vi.fn()} />
+        </MistRoot>,
+      );
+      const lockedMic = busyHost.querySelector<HTMLButtonElement>('button.mist-ai-voice-btn')!;
+      expect(lockedMic).not.toBeNull();
+      expect(lockedMic.getAttribute('aria-label')).toContain('语音通话进行中');
+      expect(lockedMic.disabled).toBe(true);
+
+      const dialog = busyHost.querySelector<HTMLElement>('.mist-ai-float')!;
+      const dragEvent = new Event('dragover', { bubbles: true, cancelable: true }) as Event & {
+        dataTransfer: { types: string[]; dropEffect: string };
+      };
+      dragEvent.dataTransfer = { types: ['Files'], dropEffect: 'copy' };
+      act(() => { dialog.dispatchEvent(dragEvent); });
+      expect(dragEvent.defaultPrevented).toBe(true);
+      expect(dragEvent.dataTransfer.dropEffect).toBe('none');
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', { value: originalUA, configurable: true });
+      (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition = originalSpeech;
+      (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition = originalWebkitSpeech;
+      vi.useRealTimers();
+    }
+  });
+
+  it('W3-B: AiGuideOverlay capture Escape skips .mist-shell-notices while still closing on regular outside Escape', () => {
+    const onGuideClose = vi.fn();
+    const overlayHost = render(
+      <MistRoot>
+        <div className="mist-shell-notices">
+          <button type="button" data-voice-notice-btn>结束通话</button>
+        </div>
+        <Button
+          ref={el => { if (el) mockRect(el, { left: 40, top: 80, width: 120, height: 36 }); }}
+          data-ai-guide="orders.create"
+        >
+          新建订单
+        </Button>
+        <AiGuideOverlay
+          steps={[{ target: 'orders.create', title: '新建订单', tip: '点击新建' }]}
+          activeIndex={0}
+          onStepChange={() => {}}
+          onClose={onGuideClose}
+        />
+      </MistRoot>,
+    );
+    expect(overlayHost.querySelector('.mist-guide-spotlight')).not.toBeNull();
+    const noticeBtn = overlayHost.querySelector<HTMLButtonElement>('[data-voice-notice-btn]')!;
+    act(() => {
+      noticeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onGuideClose).not.toHaveBeenCalled();
+
+    const outsideBtn = overlayHost.querySelector<HTMLButtonElement>('[data-ai-guide="orders.create"]')!;
+    act(() => {
+      outsideBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onGuideClose).toHaveBeenCalledTimes(1);
+  });
 });

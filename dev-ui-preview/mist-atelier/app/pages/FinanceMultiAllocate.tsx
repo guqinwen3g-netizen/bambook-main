@@ -360,7 +360,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
       <div className="mist-col" style={{ gap: 12 }}>
         {receiptBalanceInvalid && <Banner tone="bad" title={uiText('余额资料无效，请刷新核对')} />}
         {hasInvalidRate && <Banner tone="warn" title={uiText('存在未填或无效汇率')} >{uiText('请为所选跨币种发票填写大于零的有效汇率后再核销。')}</Banner>}
-        {hasUnavailable && <Banner tone="warn" title={uiText('所选发票已无法核销')} actions={<Button disabled={busy} onClick={() => {
+        {hasUnavailable && <Banner tone="warn" title={uiText('所选发票已无法核销')} actions={<Button disabled={busy} data-ai-sensitive="false" onClick={() => {
           restoreAfterEdit();
           setLines(current => Object.fromEntries(Object.entries(current).filter(([id]) => available.has(id))));
           setError('');
@@ -369,8 +369,8 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
         <Toolbar>
           <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索发票号、客户或订单号')} />
           <Segmented<'prefer' | 'only'> ariaLabel={uiText('客户筛选')} value={scope} onChange={setScope} options={[{ value: 'prefer', label: uiText('优先显示本付款方 / 同客户') }, { value: 'only', label: ui`仅同客户 · ${matchedCount}` }]} />
-          <Button size="sm" disabled={busy || !visibleOpen.length || !(left > 0)} onClick={fillByDue}>{uiText('按到期日顺次填满')}</Button>
-          {chosen.length > 0 && <Button size="sm" variant="quiet" disabled={busy} onClick={() => { restoreAfterEdit(); setLines({}); setError(''); }}>{uiText('清空')}</Button>}
+          <Button size="sm" disabled={busy || !visibleOpen.length || !(left > 0)} data-ai-sensitive="false" onClick={fillByDue}>{uiText('按到期日顺次填满')}</Button>
+          {chosen.length > 0 && <Button size="sm" variant="quiet" disabled={busy} data-ai-sensitive="false" onClick={() => { restoreAfterEdit(); setLines({}); setError(''); }}>{uiText('清空')}</Button>}
         </Toolbar>
         <DataTable ariaLabel={uiText('待核销发票')} rows={visibleOpen} rowKey={i => i.id} columns={columns} density="comfy" empty={<EmptyState compact title={uiText(open.length ? '没有匹配的待核销发票' : '暂无待核销发票')} action={open.length ? <Button size="sm" onClick={() => { setQuery(''); setScope('prefer'); }}>{uiText('显示全部未结发票')}</Button> : undefined} />} />
         {cross && <Field label={uiText('汇率依据')} required full><TextInput aria-label={uiText('汇率依据')} value={rateBasis} disabled={busy} onChange={e => { restoreAfterEdit(); setRateBasis(e.target.value); }} placeholder={uiText('银行水单或客户确认的折算')} /></Field>}

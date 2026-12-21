@@ -317,7 +317,7 @@ export function OrderCreatePage() {
   const uploadContract=async(files:File[])=>{if(busy||locked.current)return;const bound=scope;locked.current=true;setWorking(true);setFailure('');try{for(const file of files){const stored=await uploadFile(file);if(alive.current&&activeScope.current===bound)editContract(value=>({...value,confirmationFileIds:[...new Set([...value.confirmationFileIds,stored.id])]}));}}catch(error){if(alive.current&&activeScope.current===bound)setFailure(error instanceof Error?error.message:'合同依据上传未完成');}finally{if(alive.current&&activeScope.current===bound){locked.current=false;setWorking(false);}}};
   const setLine = (key: string, patch: Partial<LineDraft>) => editLines(items => items.map(item => item.key === key ? { ...item, ...patch } : item));
   return <MistPage>
-    <BackLink onClick={() => unsaved.guard(() => go('orders',undefined,{customerId:form.customerId||undefined,section:form.type}))}>{uiText("订单管理")}</BackLink><PageHeader eyebrow={uiText("订单履约 · 订单")} title={uiText("新建订单")} />
+    <BackLink onClick={() => unsaved.guard(() => go('orders',undefined,{customerId:route.customerId||undefined,section:form.type}))}>{uiText("订单管理")}</BackLink><PageHeader eyebrow={uiText("订单履约 · 订单")} title={uiText("新建订单")} />
     {source&&<Banner variant="status" tone="accent" title={ui`来源：${source.label}`} actions={<Button variant="quiet" onClick={()=>unsaved.guard(()=>go('orders/new',undefined,{customerId:route.customerId,section:form.type}))}>{uiText("改为手工新建")}</Button>}>{source.detail}</Banner>}
     {sourceMissing&&<Banner variant="notice" tone="warn" title={uiText("来源记录不可用")}>{uiText("指定的开发版本或数字档案不在本公司，已按手工新建处理。")}</Banner>}
     {customerFrozen&&<Banner variant="notice" tone="bad" title={uiText("客户往来已冻结")}/>}

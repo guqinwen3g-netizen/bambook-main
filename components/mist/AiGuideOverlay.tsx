@@ -982,7 +982,7 @@ export function AiGuideOverlay({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('.mist-ai-float')) return;
+      if (target?.closest('.mist-ai-float, .mist-shell-notices')) return;
       if (suspendedByModal || hasVisibleTooltip() || hasVisiblePageDropdown()) return;
       const baseRoot: HTMLElement | Document = portalTarget ?? document.querySelector<HTMLElement>('.mist-root') ?? document;
       const topModal = findTopmostModal(baseRoot);

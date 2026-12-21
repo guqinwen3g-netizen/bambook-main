@@ -414,7 +414,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
 
     <Drawer open={!!openDept && !form} onClose={() => setOpen(null)} title={openDept?.name ? <span>{openDept.name}</span> : ''} sub={uiText("部门")}
       footer={openDept && canWrite && <div className="mist-row">
-        <Button variant="primary" icon={Plus} data-ai-guide="hr.create-team" data-ai-guide-label={uiText("新建小组")} onClick={() => openForm({ kind: 'team', departmentId: openDept.id, name: '', description: '' })}>{uiText("新建小组")}</Button>
+        <Button variant="primary" icon={Plus} data-ai-guide="hr.create-team" data-ai-guide-label={uiText("新建小组")} data-ai-sensitive="false" onClick={() => openForm({ kind: 'team', departmentId: openDept.id, name: '', description: '' })}>{uiText("新建小组")}</Button>
         <Button disabled={loading} onClick={() => openForm({ kind: 'dept', id: openDept.id, name: openDept.name, attributes: [...(openDept.businessAttributes ?? [])],headId:openDept.headId??'',originalHeadId:openDept.headId??null,originalUpdatedAt:openDept.updatedAt })}>{uiText("修改部门")}</Button>
         <Button variant="danger" disabled={loading} onClick={() => setConfirm({ kind: 'retire', department: openDept, target: '' })}>{uiText("裁撤部门")}</Button>
       </div>}>
@@ -452,7 +452,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         {canWrite && <div className="mist-section"><Field label={uiText("加入成员")}>
           {candidatesError && <Banner tone="bad" title={uiText('候选成员读取失败，请重试')}>{candidatesError}</Banner>}
           <div className="mist-row" style={{ flexWrap: 'wrap' }}><span style={{ display: 'flex', flexDirection: 'column', flex: '1 1 180px', minWidth: 0 }}><Select aria-label={uiText("选择成员")} value={candidate} disabled={busy || !candidates?.length} placeholder={uiText(candidates === null ? '读取中' : candidatesError ? '读取失败' : candidates.length ? '选择人员' : '没有可加入的人员')} onChange={e => setCandidate(e.target.value)} options={(candidates ?? []).map(c => ({ value: c.id, label: `${c.displayName}（${c.email}）`, preserveLabel: true }))} /></span>
-            <Button icon={UserPlus} disabled={!candidate || busy} title={uiText(busy ? '正在处理' : !candidate ? '请先选择人员' : undefined)} onClick={() => void run(() => organizationApi.addMember(openTeam.id, candidate), '已加入小组')}>{uiText("加入")}</Button></div>
+            <Button icon={UserPlus} disabled={!candidate || busy} title={uiText(busy ? '正在处理' : !candidate ? '请先选择人员' : undefined)} data-ai-sensitive="true" onClick={() => void run(() => organizationApi.addMember(openTeam.id, candidate), '已加入小组')}>{uiText("加入")}</Button></div>
         </Field></div>}
       </>}
     </Drawer>

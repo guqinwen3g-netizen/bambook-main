@@ -128,7 +128,7 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   return <Card id="mist-customer-statements">
     <CardHeader title={uiText("客户对账单")} sub={ui`截至 ${today}`} tools={<div className="mist-row" style={{ gap: 8 }}>
       {!customerId && <Select aria-label={uiText("对账客户")} value={target} disabled={isBusy || !customers.length} onChange={e => setPicked(e.target.value)} options={customers.length ? customers.map(c => ({ value: c.id, label: c.name, preserveLabel: true })) : [{ value: '', label: '暂无可对账客户' }]} />}
-      <Button size="sm" icon={FileText} disabled={isBusy || !!blocker} title={uiText(blocker || undefined)} onClick={() => void generate()}>{uiText("生成对账单")}</Button></div>} />
+      <Button size="sm" icon={FileText} disabled={isBusy || !!blocker} title={uiText(blocker || undefined)} data-ai-sensitive="true" onClick={() => void generate()}>{uiText("生成对账单")}</Button></div>} />
     {blocker && canWrite && <div style={{ padding: '0 22px 8px' }}><span className="mist-note">{uiText(blocker)}</span></div>}
     <div role="list" aria-label={uiText("已生成的客户对账单")} style={{ padding: '0 22px 14px' }}>
       {records.map(r => <div key={r.id} role="listitem" className="mist-row" data-statement={r.statementNo} style={{ gap: 8, flexWrap: 'wrap', padding: '8px 0' }}>

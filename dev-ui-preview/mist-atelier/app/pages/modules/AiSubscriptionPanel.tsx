@@ -147,7 +147,7 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
     {error && <FailureNotice title={"订阅连接未完成"} detail={error} />}
     {status.connected ? <>
       <KeyValue items={[{ label: '账号', value: status.email ?? '—' }, { label: '套餐', value: planLabel(status.plan) }, { label: '模型', value: status.model, mono: true }, ...(mode === 'personal' ? [{ label: '推理强度', value: status.reasoning ? REASONING[status.reasoning] ?? status.reasoning : '—' }] : []), { label: '连接时间', value: time(status.connectedAt) }, ...profiles.map(p => ({ label: p.label, value: '推理 ' + (REASONING[p.reasoning] ?? p.reasoning) }))]} />
-      <div className="mist-card-body"><div className="mist-row"><Button icon={Unlink} disabled={busy} loading={busy} onClick={() => void disconnect()}>{uiText("断开连接")}</Button></div></div>
+      <div className="mist-card-body"><div className="mist-row"><Button icon={Unlink} disabled={busy} loading={busy} data-ai-sensitive="true" onClick={() => void disconnect()}>{uiText("断开连接")}</Button></div></div>
     </> : pending && login ? <>
       <div className="mist-card-body"><Banner tone="ai" title={uiText("在 OpenAI 页面输入验证码")}>{uiText("打开验证页并登录你的 ChatGPT 账号，输入下方验证码后此处会自动更新。若提示未开启设备码登录，请在 ChatGPT 设置的安全选项中允许 Codex 设备码授权。")}</Banner></div>
       <KeyValue items={[{ label: '验证码', value: login.userCode, mono: true }, { label: '验证页', value: login.verificationUrl, mono: true }, { label: '有效期至', value: time(login.expiresAt) }]} />
@@ -160,7 +160,7 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
       {login && login.state !== 'connected' && <Banner tone="warn" title={uiText(login.state === 'expired' ? '验证码已过期' : '授权未完成')}>{login.message ?? '请重新发起连接'}</Banner>}
       <p className="mist-note">{uiText(mode === 'platform' ? '测试期所有公司的平台 AI 都会使用此账号的订阅额度，业务资料会发送给 OpenAI。生产期由企业 API 统一调用。' : '工作助手只使用你本人的订阅额度；请勿共享个人账号。')}</p>
       <div className="mist-row">
-        <Button variant="ai" icon={login ? RefreshCw : Link2} disabled={busy} loading={busy} onClick={() => void start()}>{uiText(login ? '重新连接' : mode === 'platform' ? '连接 ChatGPT 账号作为平台模型' : '连接我的 ChatGPT 账号')}</Button>
+        <Button variant="ai" icon={login ? RefreshCw : Link2} disabled={busy} loading={busy} data-ai-sensitive="true" onClick={() => void start()}>{uiText(login ? '重新连接' : mode === 'platform' ? '连接 ChatGPT 账号作为平台模型' : '连接我的 ChatGPT 账号')}</Button>
       </div>
     </div>}
   </Wrap>;

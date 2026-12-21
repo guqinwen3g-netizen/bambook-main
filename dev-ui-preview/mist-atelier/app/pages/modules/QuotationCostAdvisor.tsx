@@ -238,6 +238,7 @@ export function QuotationCostAdvisor(p: {
 
             <Checkbox
               label={uiText("将本行报价依据及选中历史发送给 AI 审阅")}
+              data-ai-sensitive="true"
               checked={consent}
               disabled={p.disabled || busy}
               onChange={setConsent}
@@ -250,6 +251,7 @@ export function QuotationCostAdvisor(p: {
                 variant="ai"
                 loading={busy}
                 disabled={p.disabled || busy || !consent || !valid}
+                data-ai-sensitive="true"
                 onClick={() => void ask()}
               >{uiText("请求 AI 审阅")}</Button>
               <XiaozhuLink question="帮我审阅当前报价的成本依据和利润风险。" />

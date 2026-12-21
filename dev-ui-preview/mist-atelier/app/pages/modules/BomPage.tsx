@@ -49,7 +49,7 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
     if (order) {
       links.push(
         row.lineId
-          ? <Button key={'o:' + order.id} variant="quiet" onClick={() => go('orders/detail', order.id, { orderLineId: row.lineId })}>
+          ? <Button key={'o:' + order.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('orders/detail', order.id, { orderLineId: row.lineId })}>
               {order.code}{line ? ` · ${line.style || line.name}` : ''}<ArrowRight size={14} />
             </Button>
           : <PlatformSourceOrder key={'o:' + order.id} id={row.orderId} />,
@@ -65,7 +65,7 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
     const product = state?.market.products.find(p => p.id === row.productId);
     if (product) {
       links.push(
-        <Button key={'p:' + product.id} variant="quiet" onClick={() => go('products', product.id, { detail: 'full' })}>
+        <Button key={'p:' + product.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('products', product.id, { detail: 'full' })}>
           {uiText('产品')} {product.sku} · {product.name}{product.status === 'archived' ? uiText('（已归档）') : ''}<ArrowRight size={14} />
         </Button>,
       );
@@ -81,7 +81,7 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
     const dev = version ? state?.devs.find(d => d.id === (row.devId || version.devId) && d.id === version.devId) : undefined;
     if (version && dev) {
       links.push(
-        <Button key={'v:' + version.id} variant="quiet" onClick={() => go('development/detail', dev.id, { versionId: version.id })}>
+        <Button key={'v:' + version.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('development/detail', dev.id, { versionId: version.id })}>
           {uiText('开发')} {dev.code} · {version.label}<ArrowRight size={14} />
         </Button>,
       );
@@ -302,8 +302,8 @@ function ReferenceCostPage() {
     <ModuleWorkbench
       title="参考成本"
       eyebrow={uiText("财务与成本 · 参考成本")}
-      headerActions={w.session.hasPermission('bom:write') ? <Button variant="primary" icon={Plus} disabled={workbenchLocked} onClick={() => openForm()}>{uiText("新建")}</Button> : undefined}
-      toolbar={<Button data-ai-guide="bom.back-orders" data-ai-guide-label={uiText("返回核算工作台")} onClick={() => w.go('bom', undefined, { section: 'orders' })}>{uiText("返回核算工作台")}</Button>}
+      headerActions={w.session.hasPermission('bom:write') ? <Button variant="primary" icon={Plus} disabled={workbenchLocked} data-ai-sensitive="false" onClick={() => openForm()}>{uiText("新建")}</Button> : undefined}
+      toolbar={<Button data-ai-guide="bom.back-orders" data-ai-guide-label={uiText("返回核算工作台")} data-ai-sensitive="false" onClick={() => w.go('bom', undefined, { section: 'orders' })}>{uiText("返回核算工作台")}</Button>}
       rows={rows}
       searchText={r => JSON.stringify([r.code, r.description, r.currency, platformLabel[r.state]])}
       columns={[
@@ -313,12 +313,12 @@ function ReferenceCostPage() {
         { key: 'state', header: '状态', render: r => platformStatus(r.state) },
       ]}
       rowActions={[
-        { label: '确认成本版本', disabled: r => r.state !== 'Draft' || !w.session.hasPermission('bom:admin'), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Confirmed', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
-        { label: '归档', disabled: r => r.state === 'Archived' || !w.session.hasPermission('bom:admin'), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Archived', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
+        { label: '确认成本版本', sensitive: false, disabled: r => r.state !== 'Draft' || !w.session.hasPermission('bom:admin'), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Confirmed', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
+        { label: '归档', sensitive: false, disabled: r => r.state === 'Archived' || !w.session.hasPermission('bom:admin'), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Archived', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
       ]}
       exportRows={(filtered = rows) => downloadModuleCsv(sanitizeExportFilename(`${uiText('参考成本')}.csv`, '参考成本.csv'), ['参考记录', '依据', '币种', '单位参考成本', '状态'].map(uiText), filtered.map(r => [r.code, r.description, r.currency, r.total, uiText(platformLabel[r.state])]))}
       detail={r => <>
-        {r.state === 'Draft' && w.session.hasPermission('bom:write') && <div className="mist-row mist-module-actions"><Button icon={Edit3} disabled={workbenchLocked} onClick={() => openForm(r)}>{uiText("编辑")}</Button></div>}
+        {r.state === 'Draft' && w.session.hasPermission('bom:write') && <div className="mist-row mist-module-actions"><Button icon={Edit3} disabled={workbenchLocked} data-ai-sensitive="false" onClick={() => openForm(r)}>{uiText("编辑")}</Button></div>}
         <p>{r.description}</p>
         <BomSourceAnchors row={r} />
         <DataTable ariaLabel={uiText("物料明细")} rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => <span>{l.description}</span> }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + l.unit }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => platformMoney(l.unitCost, 4) }]} />
@@ -344,11 +344,12 @@ export function BomPage() {
   React.useLayoutEffect(() => {
     const root = hostRef.current;
     if (!root) return;
-    const tag = (el: Element | null, key: string, label: string, kind?: string) => {
+    const tag = (el: Element | null, key: string, label: string, kind?: string, sensitive?: 'true' | 'false') => {
       if (!el) return;
       if (el.getAttribute('data-ai-guide') !== key) el.setAttribute('data-ai-guide', key);
       if (el.getAttribute('data-ai-guide-label') !== label) el.setAttribute('data-ai-guide-label', label);
       if (kind && el.getAttribute('data-ai-guide-kind') !== kind) el.setAttribute('data-ai-guide-kind', kind);
+      if (sensitive && el.getAttribute('data-ai-sensitive') !== sensitive) el.setAttribute('data-ai-sensitive', sensitive);
     };
     const sync = () => {
       if (root.querySelector('.mist-wizard')) return;
@@ -362,12 +363,12 @@ export function BomPage() {
         tag(tabs[3], 'bom.tab.reference', uiText('参考成本'), 'tab');
       }
       if (hasCostTabs || isReferenceView) {
-        tag(root.querySelector('.mist-page-head-acts button[data-variant="primary"]'), 'bom.create', uiText('新建参考成本表'));
+        tag(root.querySelector('.mist-page-head-acts button[data-variant="primary"]'), 'bom.create', uiText('新建参考成本表'), undefined, 'false');
         tag(root.querySelector('.mist-page-head-acts button:not([data-variant="primary"])'), 'bom.export', uiText('导出核算证据'));
         tag(root.querySelector('.mist-toolbar .mist-search'), 'bom.search', uiText('搜索成本核算'), 'input');
       }
       if (hasCostTabs && tabs[1]?.getAttribute('aria-selected') === 'true') {
-        tag(root.querySelector('.mist-module-actions button'), 'bom.open-reports', uiText('打开报表中心 · 订单核算'));
+        tag(root.querySelector('.mist-module-actions button'), 'bom.open-reports', uiText('打开报表中心 · 订单核算'), undefined, 'false');
       }
     };
     sync();

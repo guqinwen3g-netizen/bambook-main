@@ -322,9 +322,9 @@ export function ApprovalsPage() {
     {local && <Banner variant="notice" tone="bad" title={uiText("还不能保存决定")}>{local}</Banner>}
     {!local && effectiveReviewsError && <div data-approval-error><Banner variant="notice" tone="bad" title={uiText("审批未完成")} actions={<Button size="sm" variant="quiet" onClick={reviews.clearError}>{uiText("知道了")}</Button>}>{effectiveReviewsError}</Banner></div>}
     <ActionBar busy={reviews.busy} actions={[
-      { label: '批准', icon: Check, primary: true, onClick: () => void decide('approved'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide, guideKey: 'approvals.approve', guideLabel: '批准' },
-      { label: '退回', icon: CornerUpLeft, danger: true, onClick: () => void decide('rejected'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide },
-      { label: '提级上报', icon: ArrowUpCircle, onClick: () => void escalate(), hidden: selected.status !== 'pending' || !selected.canEscalate },
+      { label: '批准', icon: Check, primary: true, sensitive: true, onClick: () => void decide('approved'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide, guideKey: 'approvals.approve', guideLabel: '批准' },
+      { label: '退回', icon: CornerUpLeft, danger: true, sensitive: true, onClick: () => void decide('rejected'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide },
+      { label: '提级上报', icon: ArrowUpCircle, sensitive: true, onClick: () => void escalate(), hidden: selected.status !== 'pending' || !selected.canEscalate },
       { label: '打开原业务', icon: ArrowUpRight, onClick: () => openApprovalOrigin(go, selected), reason: openReason },
     ]} />
   </DetailBody> : <EmptyState title={uiText("选择一项审批")} />;

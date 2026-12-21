@@ -849,3 +849,52 @@ it('W177: hides internalSupply markupPercent and omits it from order.create when
   expect(sent.type).toBe('order.create');
   expect('markupPercent' in sent.payload.governance.internalSupply).toBe(false);
 });
+
+it('W3-B: abandoning a new order without route.customerId does not leak the temporarily chosen customerId back to orders list', async () => {
+  store.state!.customers.push({
+    id: 'customer-temp',
+    code: 'C-TMP',
+    name: '临时试选客户',
+    country: '',
+    city: '',
+    industry: '',
+    owner: '业务员甲',
+    grade: 'A',
+    currency: 'USD',
+    terms: '',
+    incoterm: '',
+    categories: '',
+    creditLimit: 0,
+    since: '2026-01-01',
+  });
+  function UnguardedFromOrdersList() {
+    const nav = usePageNavigationController();
+    return (
+      <MistRoot>
+        <ToastProvider>
+          <PageNavigationGuardContext.Provider value={nav.register}>
+            <Nav.Provider value={{ route: { view: 'orders/new' }, go: (...args) => nav.attempt(() => go(...args)), openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+              <OrderCreatePage />
+            </Nav.Provider>
+          </PageNavigationGuardContext.Provider>
+        </ToastProvider>
+      </MistRoot>
+    );
+  }
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() => root.render(<UnguardedFromOrdersList />));
+
+  const customerSelect = getByRole(host, 'combobox', { name: /^客户/ }) as HTMLSelectElement;
+  await act(async () => {
+    customerSelect.value = 'customer-temp';
+    customerSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  go.mockClear();
+
+  await act(async () => getByRole(host, 'button', { name: '订单管理' }).click());
+  const dialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(dialog, 'button', { name: '放弃更改离开' }).click());
+
+  expect(go).toHaveBeenCalledWith('orders', undefined, { customerId: undefined, section: 'garment' });
+});

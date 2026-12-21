@@ -3000,4 +3000,93 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       vi.useRealTimers();
     }
   });
+
+  it('W3-B: forwards explicit data-ai-sensitive in scanVisibleGuideTargets, emits silent takeover event, and supports resumeFromTakeover originOverride + extraInstruction', async () => {
+    vi.useFakeTimers();
+    try {
+      let api: ReturnType<typeof useAiGuide> | null = null;
+      const seenContexts: Array<{ intent: string; resumedAfterHumanIntervention?: boolean }> = [];
+      const settledOrigins: Array<string | undefined> = [];
+      const takeoverEvents: Array<{ summary?: string; speak?: boolean }> = [];
+      const onUiResult = (ev: Event) => {
+        takeoverEvents.push((ev as CustomEvent<{ summary?: string; speak?: boolean }>).detail);
+      };
+      window.addEventListener('mist:xiaozhu-ui-result', onUiResult);
+
+      function Harness() {
+        api = useAiGuide();
+        return React.createElement(
+          'div',
+          { className: 'mist-root' },
+          React.createElement(
+            'div',
+            { className: 'mist-canvas' },
+            React.createElement('button', { type: 'button', 'data-ai-guide': 'settings.logout', 'data-ai-sensitive': 'true' }, '退出登录'),
+            React.createElement('button', { type: 'button', 'data-ai-guide': 'finance.register-receipt', 'data-ai-sensitive': 'false' }, '登记收款'),
+            React.createElement('input', { type: 'text', 'data-ai-guide': 'field:qty', 'aria-label': '数量' }),
+          ),
+        );
+      }
+
+      const host = render(
+        React.createElement(
+          AiGuideProvider,
+          {
+            currentView: 'orders/new',
+            renderOverlay: false,
+            agentStepDelayMs: 500,
+            continuationSettleMs: 0,
+            onRequestContinuation: async ctx => {
+              seenContexts.push({ intent: ctx.intent, resumedAfterHumanIntervention: ctx.resumedAfterHumanIntervention });
+              return [];
+            },
+            onAgentSettled: e => {
+              settledOrigins.push(e.origin);
+            },
+          },
+          React.createElement(Harness),
+        ),
+      );
+      for (const el of Array.from(host.querySelectorAll<HTMLElement>('button, input'))) {
+        setBox(el, 140, 34);
+      }
+
+      // 1) scanVisibleGuideTargets includes sensitive: true / false
+      const scanned = scanVisibleGuideTargets(host);
+      expect(scanned.find(t => t.key === 'settings.logout')?.sensitive).toBe(true);
+      expect(scanned.find(t => t.key === 'finance.register-receipt')?.sensitive).toBe(false);
+      expect(scanned.find(t => t.key === 'field:qty')?.sensitive).toBeUndefined();
+
+      // 2) Start an agent run, then takeover -> dispatches silent mist:xiaozhu-ui-result (speak: false)
+      await act(async () => {
+        api!.startGuide(
+          [{ target: 'field:qty', title: '填数量', tip: '填入 100', action: 'fill', value: '100' }],
+          { intent: '帮我新建订单', origin: 'drawer' },
+        );
+      });
+      act(() => {
+        api!.takeoverGuide();
+      });
+      expect(api!.resumableTakeover).not.toBeNull();
+      expect(takeoverEvents.some(e => Boolean(e.summary?.includes('人工接管')) && e.speak === false)).toBe(true);
+
+      // 3) Resume with voice originOverride + extraInstruction
+      await act(async () => {
+        const ok = api!.resumeFromTakeover({
+          originOverride: 'voice',
+          extraInstruction: '我把数量改好了，你继续填后面的',
+        });
+        expect(ok).toBe(true);
+        await vi.advanceTimersByTimeAsync(120);
+      });
+      expect(seenContexts.length).toBeGreaterThanOrEqual(1);
+      expect(seenContexts[0].resumedAfterHumanIntervention).toBe(true);
+      expect(seenContexts[0].intent).toContain('帮我新建订单');
+      expect(seenContexts[0].intent).toContain('我把数量改好了，你继续填后面的');
+      expect(settledOrigins).toContain('voice');
+      window.removeEventListener('mist:xiaozhu-ui-result', onUiResult);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

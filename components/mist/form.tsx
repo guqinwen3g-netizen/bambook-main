@@ -210,11 +210,11 @@ export function SearchField({ value, onChange, placeholder = '搜索', autoFocus
   );
 }
 
-export function Checkbox({ checked, onChange, label, tone, disabled }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; tone?: 'ok'; disabled?: boolean }) {
-  return <label className="mist-check" data-tone={tone}><input type="checkbox" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span className="mist-check-box"><Icon icon={Check} size="xs" /></span>{uiText(label)}</label>;
+export function Checkbox({ checked, onChange, label, tone, disabled, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; tone?: 'ok'; disabled?: boolean; name?: string; 'data-ai-sensitive'?: 'true' | 'false' }) {
+  return <label className="mist-check" data-tone={tone} data-ai-sensitive={aiSensitive}><input type="checkbox" name={name} checked={checked} disabled={disabled} data-ai-sensitive={aiSensitive} onChange={e => onChange(e.target.checked)} /><span className="mist-check-box"><Icon icon={Check} size="xs" /></span>{uiText(label)}</label>;
 }
-export function Switch({ checked, onChange, label, disabled, ariaLabel }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; disabled?: boolean; ariaLabel?: string }) {
-  return <label className="mist-switch"><input type="checkbox" role="switch" aria-label={uiText(ariaLabel)} checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span className="mist-switch-track" />{uiText(label)}</label>;
+export function Switch({ checked, onChange, label, disabled, ariaLabel, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; disabled?: boolean; ariaLabel?: string; name?: string; 'data-ai-sensitive'?: 'true' | 'false' }) {
+  return <label className="mist-switch" data-ai-sensitive={aiSensitive}><input type="checkbox" role="switch" name={name} aria-label={uiText(ariaLabel)} checked={checked} disabled={disabled} data-ai-sensitive={aiSensitive} onChange={e => onChange(e.target.checked)} /><span className="mist-switch-track" />{uiText(label)}</label>;
 }
 
 export type Choice<V extends string> = { value: V; title: React.ReactNode; description?: React.ReactNode; icon?: LucideIcon };

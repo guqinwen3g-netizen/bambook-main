@@ -282,6 +282,12 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
       if (typeof target !== 'string' || !target.startsWith('nav.')) return;
       const navId = target.slice(4);
       if (!navId || navId === 'assistant' || navId === 'manual') return;
+      if (navId === 'account') {
+        if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches) {
+          menu?.setOpen(true);
+        }
+        return;
+      }
       const owner = sections.find(section => section.items.some(item => item.id === navId));
       if (!owner) return;
       setClosed(current => (current[owner.id] ? { ...current, [owner.id]: false } : current));
@@ -350,7 +356,7 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
         aria-label={assistant.activityLabel} title={assistant.activityLabel} onClick={within(assistant.onClick)}>
         <div className="mist-side-ai-t"><AIBadge /><span>{uiText(assistant.title)}</span></div><p>{uiText(assistant.text)}</p>
       </button>}
-      <button type="button" className="mist-me" aria-current={activeId === 'account' ? 'page' : undefined} aria-label={[account.name, account.caption ? uiText(account.caption) : ''].filter(Boolean).join(' · ')} title={account.name} onClick={within(account.onClick)}><Avatar name={account.name} identityKey={account.identityKey} src={account.avatarUrl} /><div><b>{account.name}</b>{account.caption && <small>{uiText(account.caption)}</small>}</div><Icon icon={ChevronRight} size="sm" /></button>
+      <button type="button" className="mist-me" data-ai-guide="nav.account" data-ai-guide-label={uiText('个人设置与账号')} aria-current={activeId === 'account' ? 'page' : undefined} aria-label={[account.name, account.caption ? uiText(account.caption) : ''].filter(Boolean).join(' · ')} title={account.name} onClick={within(account.onClick)}><Avatar name={account.name} identityKey={account.identityKey} src={account.avatarUrl} /><div><b>{account.name}</b>{account.caption && <small>{uiText(account.caption)}</small>}</div><Icon icon={ChevronRight} size="sm" /></button>
     </aside>
   );
 }
@@ -391,7 +397,7 @@ export function MistTopbar({ crumbs, scrolled, sync, theme, onToggleTheme, onSea
         {sync && (sync.onClick ? <button type="button" className="mist-sync" data-state={sync.state && sync.state !== 'ok' ? sync.state : undefined} aria-expanded={sync.expanded} aria-live="polite" onClick={sync.onClick}><i aria-hidden="true" />{uiText(sync.text)}</button> : <span className="mist-sync" data-state={sync.state && sync.state !== 'ok' ? sync.state : undefined} role="status" aria-live="polite"><i aria-hidden="true" />{uiText(sync.text)}</span>)}
         {extra}
         {onSearch && <IconButton icon={Search} label="搜索" onClick={onSearch} />}
-        {notifications && <IconButton icon={Bell} label="通知" dot={notifications.unread} onClick={notifications.onClick} />}
+        {notifications && <IconButton icon={Bell} label="通知" dot={notifications.unread} data-ai-guide="nav.notifications" data-ai-guide-label={uiText('通知中心')} onClick={notifications.onClick} />}
         {onToggleTheme && <IconButton icon={theme === 'dark' ? Sun : Moon} label={theme === 'dark' ? '切换浅色' : '切换深色'} data-topbar-theme="" onClick={onToggleTheme} />}
         {onAsk && <button type="button" className="mist-ask" aria-label={uiText("问小竹")} onClick={onAsk}><AIBadge /><span>{uiText("问小竹")}</span></button>}
       </div>
