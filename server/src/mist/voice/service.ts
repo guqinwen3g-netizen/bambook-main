@@ -32,13 +32,46 @@ const VOICE_RESUME_INTENT_RE = /(?:继续|恢复|接着|重启|重新开始|\bre
 const VOICE_RESUME_NEGATION_RE = /(?:(?:不要|别|不用|不必|不再|停止|取消|别再|不要再)\s*(?:继续|恢复|接着|做|办|执行)|\bdon'?t\s+(?:continue|resume)\b|\bdo\s+not\s+(?:continue|resume)\b|\bstop\s+(?:continuing|resuming)\b)/i;
 const VOICE_CANCEL_INTENT_RE = /(?:取消|终止|停止(?!(?:播报|朗读|播放|说话|语音))|停掉|别做|不要做|不用做|算了|放弃任务|不要继续|别继续|\bcancel\b|\babort\b|\bstop\s+(?:the\s+)?(?:task|work|job|it)\b|\bterminate\b)/i;
 const VOICE_CANCEL_NEGATION_RE = /(?:(?:不要|别|不用|不必)\s*(?:取消|终止|停止|放弃)|\bdon'?t\s+(?:cancel|abort|stop)\b|\bdo\s+not\s+(?:cancel|abort|stop)\b)/i;
+const VOICE_BUSINESS_OBJ_CN = '(?:销售订单|订单|采购合同|加工合同|采购单|采购|合同|报价单|报价|出运计划|出运单|出运|发货|发运|报关单|报关|退税单|退税|发票|票据|付款|请款|收款|水单|核销|结算|凭证|样品|开发案|客诉|索赔|售后|退货|补发|预留|入库|出库|库存|检验|质检|排产|生产|客户|供应商|产品|邮件|草稿|单据|审批)(?!(?:的)?(?:任务|事项|工作|交办))';
+const VOICE_BUSINESS_OBJ_EN = '(?:orders?|pos?|quotations?|quotes?|procurements?|purchases?|contracts?|shipments?|shipping|customs|invoices?|payments?|vouchers?|receipts?|samples?|claims?|returns?|inventory|stock|production|inspections?|customers?|suppliers?|products?|emails?|drafts?|approvals?)(?!(?:\\s+(?:task|job|work))\\b)';
+const VOICE_PAUSE_BUSINESS_OBJECT_RE = new RegExp(
+  `(?:暂停|先停|停一下|停下)\\s*(?:这[份个条张笔单票批家]?|那[份个条张笔单票批家]?|当前|这个|该|一下)?\\s*(?:[A-Za-z0-9#-]{1,24}\\s*)?${VOICE_BUSINESS_OBJ_CN}`
+  + `|(?:把|将)\\s*(?:这[份个条张笔单票批家]?|那[份个条张笔单票批家]?|当前|这个|该)?\\s*[^，。！？,.!?]{0,16}${VOICE_BUSINESS_OBJ_CN}[^，。！？,.!?]{0,12}(?:暂停|先停|停一下|停下)`
+  + `|\\bpause\\b\\s+(?:the\\s+|this\\s+|that\\s+|my\\s+|our\\s+|current\\s+)?${VOICE_BUSINESS_OBJ_EN}\\b`,
+  'i',
+);
+const VOICE_CANCEL_BUSINESS_OBJECT_RE = new RegExp(
+  `(?:取消|终止|停止|停掉|放弃)\\s*(?:这[份个条张笔单票批家]?|那[份个条张笔单票批家]?|当前|这个|该|一下|掉)?\\s*(?:[A-Za-z0-9#-]{1,24}\\s*)?${VOICE_BUSINESS_OBJ_CN}`
+  + `|(?:把|将)\\s*(?:这[份个条张笔单票批家]?|那[份个条张笔单票批家]?|当前|这个|该)?\\s*[^，。！？,.!?]{0,16}${VOICE_BUSINESS_OBJ_CN}[^，。！？,.!?]{0,12}(?:取消|终止|停掉|停止|放弃)`
+  + `|\\b(?:cancel|abort|terminate|stop)\\b\\s+(?:the\\s+|this\\s+|that\\s+|my\\s+|our\\s+|current\\s+)?${VOICE_BUSINESS_OBJ_EN}\\b`,
+  'i',
+);
+const VOICE_AUTH_ERROR_CODES = new Set([
+  'UNAUTHORIZED', 'FORBIDDEN', 'SESSION_REVOKED',
+  'AGENT_TASK_ACCESS_CHANGED', 'AGENT_TASK_SCOPE_CHANGED',
+  'AGENT_KEY_INVALID', 'AGENT_DELEGATION_INVALID',
+  'AGENT_TASK_LEASE_INVALID', 'AGENT_TASK_CONTROL_INVALID',
+  'AGENT_TASK_SESSION_INVALID', 'VOICE_ACCESS_CHANGED',
+]);
+const TERMINAL_TASK_STATES = new Set(['succeeded', 'failed', 'cancelled', 'expired', 'budget_exhausted']);
+const MAX_CONSECUTIVE_POLL_ERRORS = 3;
+const TERMINAL_AUDIO_PENDING_WAIT_MS = 20_000;
+const TERMINAL_AUDIO_PLAYING_GRACE_MS = 60_000;
+
+export function isVoiceAuthInvalidationError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { status?: unknown; code?: unknown };
+  if (candidate.status === 401 || candidate.status === 403) return true;
+  if (typeof candidate.code === 'string' && VOICE_AUTH_ERROR_CODES.has(candidate.code)) return true;
+  return false;
+}
 
 export function matchesVoiceControlIntent(action: 'pause' | 'resume' | 'cancel', spokenText: string): boolean {
   const clean = spokenText.trim();
   if (!clean) return false;
-  if (action === 'pause') return VOICE_PAUSE_INTENT_RE.test(clean) && !VOICE_PAUSE_NEGATION_RE.test(clean);
+  if (action === 'pause') return VOICE_PAUSE_INTENT_RE.test(clean) && !VOICE_PAUSE_NEGATION_RE.test(clean) && !VOICE_PAUSE_BUSINESS_OBJECT_RE.test(clean);
   if (action === 'resume') return VOICE_RESUME_INTENT_RE.test(clean) && !VOICE_RESUME_NEGATION_RE.test(clean);
-  return VOICE_CANCEL_INTENT_RE.test(clean) && !VOICE_CANCEL_NEGATION_RE.test(clean);
+  return VOICE_CANCEL_INTENT_RE.test(clean) && !VOICE_CANCEL_NEGATION_RE.test(clean) && !VOICE_CANCEL_BUSINESS_OBJECT_RE.test(clean);
 }
 const ACCESS_CHANGED_CODE = 'VOICE_ACCESS_CHANGED';
 const ACCESS_CHANGED_MESSAGE = '语音授权已变化，请重新连接';
@@ -162,6 +195,29 @@ export class MistVoiceService {
     let suppressAudio = false, lastResponseId = '';
     let taskStreamUnsubscribe: (() => void) | undefined, subscribedTaskKey = '';
     let publishingTask = false, publishTaskQueued = false;
+    let consecutivePollErrors = 0;
+    let terminalTaskAnnouncedId = '', terminalAudioPending = false, terminalAudioDeadlineAt = 0;
+    let mutationQueue: Promise<void> = Promise.resolve();
+    const runSerializedMutation = <T>(work: () => Promise<T>): Promise<T> => {
+      const next = mutationQueue.then(work, work);
+      mutationQueue = next.then(() => undefined, () => undefined);
+      return next;
+    };
+    const taskKeyOf = (task: AgentTaskView) => JSON.stringify([task.id, task.state, task.checkpoint, task.result, task.questions, task.waitingProposalIds]);
+    const clearTerminalTracking = () => {
+      terminalTaskAnnouncedId = '';
+      terminalAudioPending = false;
+      terminalAudioDeadlineAt = 0;
+    };
+    const markTerminalState = (task: AgentTaskView, awaitingAudio: boolean) => {
+      if (TERMINAL_TASK_STATES.has(task.state)) {
+        terminalTaskAnnouncedId = task.id;
+        terminalAudioPending = awaitingAudio;
+        terminalAudioDeadlineAt = awaitingAudio ? this.now() + TERMINAL_AUDIO_PENDING_WAIT_MS : 0;
+      } else {
+        clearTerminalTracking();
+      }
+    };
     const blockedResponses = new Set<string>();
     const handled = new Map<string, { work: Promise<unknown>; binding: Promise<void>; taskId?: string }>();
     const clearBargeInTimer = () => {
@@ -199,6 +255,7 @@ export class MistVoiceService {
     };
     const interrupt = () => {
       suppressAudio = true;
+      terminalAudioPending = false;
       if (lastResponseId) blockedResponses.add(lastResponseId);
       if (blockedResponses.size > 32) blockedResponses.delete(blockedResponses.values().next().value!);
       upstream({ type: 'response.cancel', event_id: randomUUID() });
@@ -223,6 +280,17 @@ export class MistVoiceService {
     const handleClose = () => close();
     const error = (code: string, message: string) => { send({ type: 'error', code, message }); close(); };
     const accessChanged = () => error(ACCESS_CHANGED_CODE, ACCESS_CHANGED_MESSAGE);
+    const handleBackgroundTaskError = (failure: unknown) => {
+      if (closed) return;
+      if (isVoiceAuthInvalidationError(failure)) {
+        accessChanged();
+        return;
+      }
+      consecutivePollErrors += 1;
+      if (consecutivePollErrors >= MAX_CONSECUTIVE_POLL_ERRORS) {
+        error('VOICE_DISCONNECTED', '语音任务同步暂时中断，请重新连接；已交办事项继续执行');
+      }
+    };
     const stopIfRestricted = (task: AgentTaskView | undefined) => {
       if (!task?.contentRestricted) return false;
       // End the provider context as well as playback: that session can still hold the original report.
@@ -254,7 +322,7 @@ export class MistVoiceService {
     const publishTask = async () => {
       const task = await current();
       if (!task || stopIfRestricted(task)) return;
-      const key = JSON.stringify([task.id, task.state, task.checkpoint, task.result, task.questions, task.waitingProposalIds]);
+      const key = taskKeyOf(task);
       if (key === lastTask) return; lastTask = key;
       send({ type: 'task', item: task });
       const question = task.questions?.find(q => !q.answer)?.question;
@@ -287,7 +355,9 @@ export class MistVoiceService {
         speech = isEn ? 'The task reached its step or time limit. Progress has been saved; check the page or continue in smaller steps.' : '当前任务步数或时长额度已用完，已保留当前进度，请在页面查看或分段继续办理。';
         fallback = isEn ? 'Task step or time limit reached. Please check progress on the task page.' : '任务额度已用完，请在原事项查看进度。';
       }
-      if (ready && speech) upstream(voiceSpeak(speech, fallback, binding.locale));
+      const willSpeak = Boolean(ready && speech);
+      markTerminalState(task, willSpeak);
+      if (willSpeak) upstream(voiceSpeak(speech, fallback, binding.locale));
     };
     const publishTaskSafe = async () => {
       if (closed || !ready) return;
@@ -316,18 +386,27 @@ export class MistVoiceService {
         void (async () => {
           await binding.authorize();
           await publishTaskSafe();
-        })().catch(accessChanged);
+          consecutivePollErrors = 0;
+        })().catch(handleBackgroundTaskError);
       });
     };
     syncTaskStreamSubscription();
     const poll = setInterval(() => {
       if (polling || closed || !ready) return; polling = true;
       void (async () => {
-        if (this.now() - lastPongAt > 45_000) { error('VOICE_DISCONNECTED', '语音已断开，已交办事项继续执行'); return; }
-        if (this.now() - pingAt >= 20_000) { browser.ping(); pingAt = this.now(); }
-        if (this.now() - authAt >= 10_000) { await binding.authorize(); authAt = this.now(); }
-        await publishTaskSafe();
-      })().catch(accessChanged).finally(() => { polling = false; });
+        const nowTs = this.now();
+        if (nowTs - lastPongAt > 45_000) { error('VOICE_DISCONNECTED', '语音已断开，已交办事项继续执行'); return; }
+        if (nowTs - pingAt >= 20_000) { browser.ping(); pingAt = nowTs; }
+        if (nowTs - authAt >= 10_000) { await binding.authorize(); authAt = this.now(); }
+        if (terminalAudioPending && this.now() >= terminalAudioDeadlineAt) {
+          terminalAudioPending = false;
+        }
+        const skipTerminalTaskPoll = Boolean(taskId && terminalTaskAnnouncedId === taskId && !terminalAudioPending);
+        if (!skipTerminalTaskPoll) {
+          await publishTaskSafe();
+        }
+        consecutivePollErrors = 0;
+      })().catch(handleBackgroundTaskError).finally(() => { polling = false; });
     }, this.options.pollMs ?? VOICE_POLL_DEFAULT_MS);
     poll.unref?.();
     this.calls.set(ticket.id, handleClose);
@@ -361,37 +440,46 @@ export class MistVoiceService {
         return { started: true, mode: 'ui_demo', prompt: prompt.slice(0, 200), outcome_spoken: false };
       }
       if (name !== 'bambook_voice_task' && name !== 'bambook_voice_control') fail('FORBIDDEN', '语音工具不可用', 403);
-      if (name === 'bambook_voice_task' && Object.keys(args).length) fail('INVALID_INPUT', '交办不接受改写后的内容');
-      if (name === 'bambook_voice_control' && (!task || Object.keys(args).some(k => k !== 'action') || !['pause', 'resume', 'cancel'].includes(String(args.action)))) fail('INVALID_INPUT', '请指定当前任务和操作');
-      if (name === 'bambook_voice_control' && !matchesVoiceControlIntent(args.action as 'pause' | 'resume' | 'cancel', spokenText)) {
-        fail('INVALID_INPUT', isEn ? 'No clear pause, resume, or cancel command matched the user utterance.' : '未识别到明确的任务暂停、继续或取消指令');
-      }
-      if (!spokenText.trim() || !spokenKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要办理的事项');
-      if (consumedTranscript === spokenKey) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
-      // A provider cannot replace the user's actual final words with an invented
-      // instruction. One final utterance can cause at most one task/control action.
-      consumedTranscript = spokenKey;
-      let result: AgentTaskView;
-      const priorTaskId = taskId, priorBinding = bindingChange;
-      const requestId = 'voice-' + digest(ticket.id + ':' + callId).slice(0, 56);
-      if (name === 'bambook_voice_task') {
-        result = await binding.submit(spokenText, requestId, task);
-      } else {
-        result = await binding.control(args.action as 'pause' | 'resume' | 'cancel', task!, requestId);
-      }
-      if (closed) return;
-      if (priorTaskId !== taskId || priorBinding !== bindingChange) fail('AGENT_TASK_CHANGED', '任务已更新，请核对状态', 409);
-      taskId = result.id;
-      syncTaskStreamSubscription();
-      if (stopIfRestricted(result)) return;
-      // Only the committed spoken answer acknowledges a question to the browser.
-      // Periodic task snapshots may also contain answers written by another client.
-      const answeredQuestionId = name === 'bambook_voice_task' && task?.id === result.id
-        ? result.questions?.find(question => question.answeredAt
-          && task.questions?.some(previous => previous.id === question.id && !previous.answeredAt))?.id
-        : undefined;
-      send({ type: 'task', item: result, ...(answeredQuestionId ? { answeredQuestionId } : {}) });
-      return { name: result.name, state: result.state, result: result.result, question: result.questions?.find(q => !q.answer)?.question, requiresPageConfirmation: result.waitingProposalIds.length > 0, outcome_spoken: false };
+      return runSerializedMutation(async () => {
+        if (closed) return;
+        await binding.authorize();
+        const latestTask = await current();
+        if (closed || stopIfRestricted(latestTask)) return;
+        if (name === 'bambook_voice_task' && Object.keys(args).length) fail('INVALID_INPUT', '交办不接受改写后的内容');
+        if (name === 'bambook_voice_control' && (!latestTask || Object.keys(args).some(k => k !== 'action') || !['pause', 'resume', 'cancel'].includes(String(args.action)))) fail('INVALID_INPUT', '请指定当前任务和操作');
+        if (name === 'bambook_voice_control' && !matchesVoiceControlIntent(args.action as 'pause' | 'resume' | 'cancel', spokenText)) {
+          fail('INVALID_INPUT', isEn ? 'No clear pause, resume, or cancel command matched the user utterance.' : '未识别到明确的任务暂停、继续或取消指令');
+        }
+        if (!spokenText.trim() || !spokenKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要办理的事项');
+        if (consumedTranscript === spokenKey) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
+        // A provider cannot replace the user's actual final words with an invented
+        // instruction. One final utterance can cause at most one task/control action.
+        consumedTranscript = spokenKey;
+        let result: AgentTaskView;
+        const priorTaskId = taskId, priorBinding = bindingChange;
+        const requestId = 'voice-' + digest(ticket.id + ':' + callId).slice(0, 56);
+        if (name === 'bambook_voice_task') {
+          result = await binding.submit(spokenText, requestId, latestTask);
+        } else {
+          result = await binding.control(args.action as 'pause' | 'resume' | 'cancel', latestTask!, requestId);
+        }
+        if (closed) return;
+        if (priorTaskId !== taskId || priorBinding !== bindingChange) fail('AGENT_TASK_CHANGED', '任务已更新，请核对状态', 409);
+        taskId = result.id;
+        // 同步刷新 lastTask 与终态标记，防止随后的 poll / taskStream 对同一结果触发重复播报。
+        lastTask = taskKeyOf(result);
+        markTerminalState(result, TERMINAL_TASK_STATES.has(result.state));
+        syncTaskStreamSubscription();
+        if (stopIfRestricted(result)) return;
+        // Only the committed spoken answer acknowledges a question to the browser.
+        // Periodic task snapshots may also contain answers written by another client.
+        const answeredQuestionId = name === 'bambook_voice_task' && latestTask?.id === result.id
+          ? result.questions?.find(question => question.answeredAt
+            && latestTask.questions?.some(previous => previous.id === question.id && !previous.answeredAt))?.id
+          : undefined;
+        send({ type: 'task', item: result, ...(answeredQuestionId ? { answeredQuestionId } : {}) });
+        return { name: result.name, state: result.state, result: result.result, question: result.questions?.find(q => !q.answer)?.question, requiresPageConfirmation: result.waitingProposalIds.length > 0, outcome_spoken: false };
+      });
     };
     try {
       provider.on('open', () => upstream(voiceSession(config, ticket.id, binding.locale, sanitizedUserContext)));
@@ -404,7 +492,7 @@ export class MistVoiceService {
         clearTimeout(handshake);
         send({ type: 'ready', id: ticket.id, inputSampleRate: VOICE_INPUT_RATE, outputSampleRate: VOICE_OUTPUT_RATE });
         syncTaskStreamSubscription();
-        if (taskId) void publishTaskSafe().catch(accessChanged);
+        if (taskId) void publishTaskSafe().catch(handleBackgroundTaskError);
         return;
       }
       if (payload.type === 'error') { error('VOICE_PROVIDER_FAILED', '语音服务暂不可用，请稍后重试'); return; }
@@ -476,15 +564,23 @@ export class MistVoiceService {
       // An idle cancellation has no acknowledgement in the real service. The
       // next distinct audio-start event is the boundary; late old-response data
       // stays blocked even if it arrives after the next response has begun.
-      if (payload.type === 'response.canceled') return;
+      if (payload.type === 'response.canceled') { terminalAudioPending = false; return; }
       const responseId = typeof payload.response_id === 'string' ? payload.response_id : '';
       if (responseId && blockedResponses.has(responseId)) return;
-      if (payload.type === 'response.output_audio.started') { lastResponseId = responseId; suppressAudio = false; return; }
+      if (payload.type === 'response.output_audio.started') {
+        lastResponseId = responseId;
+        suppressAudio = false;
+        if (terminalAudioPending) terminalAudioDeadlineAt = this.now() + TERMINAL_AUDIO_PLAYING_GRACE_MS;
+        return;
+      }
       if (payload.type === 'response.output_audio.delta') {
         const audio = payload.audio ?? payload.delta;
         if (!suppressAudio && typeof audio === 'string' && audio.length <= MAX_BUFFER && /^[A-Za-z0-9+/]*={0,2}$/.test(audio)) send({ type: 'audio', audio });
       } else if (payload.type === 'response.output_text.delta' || payload.type === 'response.output_text.done') send({ type: 'reply', final: payload.type.endsWith('.done'), text: voiceText(payload) });
-      else if (payload.type === 'response.output_audio.done') send({ type: 'audio_done' });
+      else if (payload.type === 'response.output_audio.done') {
+        terminalAudioPending = false;
+        send({ type: 'audio_done' });
+      }
     });
     browser.on('message', (raw, binary) => {
       if (closed) return;
@@ -531,6 +627,7 @@ export class MistVoiceService {
           const item = await binding.task(nextTaskId);
           if (closed) return;
           taskId = item.id; lastTask = '';
+          clearTerminalTracking();
           syncTaskStreamSubscription();
           if (!stopIfRestricted(item)) send({ type: 'task', item });
         }).catch(() => error('VOICE_TASK_UNAVAILABLE', '该事项无法接续，请在任务页核对')).finally(() => {

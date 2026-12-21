@@ -544,4 +544,73 @@ describe('Audit deltas use current section, field and row visibility',()=>{
       expect(ch.label).not.toContain('function');
     }
   });
+
+  it('W5-A P0-1/P0-2: masks proposed-phase payloads/summaries, fabricCost changes, all sensitive inputs, and agent bank/SWIFT views', () => {
+    const base = empty();
+    base.email = {
+      accounts: [{ id: 'acc-shared', kind: 'shared', ownerId: 'owner', address: 'team@example.test', memberIds: ['u-sales'] }],
+      messages: [], drafts: [], sends: [], templates: [],
+    } as any;
+
+    const restrictedActor = actor(['quotations:read', 'products:read', 'suppliers:read', 'emails:read', 'audit:read', 'settings:system:read'], 'u-sales');
+    const agentActor = { ...actor(['quotations:read', 'suppliers:read', 'vouchers:read', 'settings:system:read', 'audit:read'], 'u-agent'), actorKind: 'agent' } as any;
+
+    // 1) proposed stage (agent.proposal.create) must unwrap and mask quotation cost / product cost / fabricCost / supplier bank / shared email + summary
+    const proposedCases = [
+      {
+        cmd: { type: 'agent.proposal.create', payload: { summary: '提交报价 成本 19.50 毛利率 25%', command: { type: 'market.quotation.save', payload: { id: 'qt-1', lines: [{ id: 'l1', price: 30, cost: 19.5 }] } } } },
+        secretRe: /19\.5|25%/,
+      },
+      {
+        cmd: { type: 'agent.proposal.create', payload: { summary: '更新产品成本 14.20', command: { type: 'market.product.save', payload: { id: 'p-1', name: '面料甲', cost: 14.2 } } } },
+        secretRe: /14\.2/,
+      },
+      {
+        cmd: { type: 'agent.proposal.create', payload: { summary: '保存货源报价 11.80', command: { type: 'market.product.source.save', payload: { productId: 'p-1', price: 11.8, quoteTerms: '出厂 11.80' } } } },
+        secretRe: /11\.8/,
+      },
+      {
+        cmd: { type: 'agent.proposal.create', payload: { summary: '调整工费 2.75', command: { type: 'platform.fabricCost.standard.save', payload: { id: 'fcs-1', weavingFeePerMeter: 2.75, supplierName: '保密染厂A' } } } },
+        secretRe: /2\.75|保密染厂A/,
+      },
+      {
+        cmd: { type: 'agent.proposal.create', payload: { summary: '保存银行 6222021098765432 SWIFT MOCKCNSH', command: { type: 'market.supplier.bank.save', payload: { supplierId: 'sup-1', accountNo: '6222021098765432', swift: 'MOCKCNSH' } } } },
+        secretRe: /6222021098765432|MOCKCNSH/,
+      },
+      {
+        cmd: { type: 'agent.proposal.create', payload: { summary: '起草共享邮件 成本 33.50 CNY', command: { type: 'email.draft.save', payload: { accountId: 'acc-shared', body: '客户报价 USD 45，采购价 22 CNY，成本 33.50 CNY' } } } },
+        secretRe: /22 CNY|33\.50/,
+      },
+    ];
+    for (const tc of proposedCases) {
+      const rec = audit(base, base, tc.cmd, 'u-sales');
+      const detail = view(rec, base, restrictedActor);
+      expect(detail.commandRestricted).toBe(true);
+      expect(JSON.stringify(detail.command.payload ?? '')).not.toMatch(tc.secretRe);
+    }
+
+    // 2) fabricCost changes redacted when actor lacks sensitive:cost
+    const beforeFab = empty();
+    const afterFab = empty();
+    (afterFab.platform as any).fabricCostStandards = [{ id: 'fcs-1', name: '精纺标准', weavingFeePerMeter: 4.5, supplierName: '合成保密供应商' }];
+    const fabRec = audit(beforeFab, afterFab, { type: 'platform.fabricCost.standard.save', payload: { id: 'fcs-1', weavingFeePerMeter: 4.5 } }, 'u-sales');
+    const fabDetail = view(fabRec, afterFab, restrictedActor);
+    expect(JSON.stringify(fabDetail.changes)).not.toMatch(/4\.5|合成保密供应商/);
+
+    // 3) Agent/MCP actor sees masked last-4 account & **** SWIFT on settings.update changes AND payload, while human settings:system:read keeps full values
+    const beforeSet = empty();
+    const afterSet = empty();
+    (afterSet.settings as any).companyProfile = { name: '合成测试公司', bankAccount: '6222021098765432', swift: 'MOCKCNSHXXX' };
+    const setRec = audit(beforeSet, afterSet, { type: 'settings.update', payload: { companyProfile: { bankAccount: '6222021098765432', swift: 'MOCKCNSHXXX' } } }, 'u-agent');
+    const agentSetDetail = view(setRec, afterSet, agentActor);
+    expect(JSON.stringify(agentSetDetail.changes)).not.toContain('6222021098765432');
+    expect(JSON.stringify(agentSetDetail.changes)).not.toContain('MOCKCNSHXXX');
+    expect(JSON.stringify(agentSetDetail.changes)).toContain('5432');
+    expect(JSON.stringify(agentSetDetail.command.payload)).not.toContain('6222021098765432');
+    expect(JSON.stringify(agentSetDetail.command.payload)).not.toContain('MOCKCNSHXXX');
+
+    const humanSetDetail = view(setRec, afterSet, restrictedActor);
+    expect(JSON.stringify(humanSetDetail.changes)).toContain('6222021098765432');
+    expect(JSON.stringify(humanSetDetail.changes)).toContain('MOCKCNSHXXX');
+  });
 });

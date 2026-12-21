@@ -63,3 +63,20 @@ it('W170: rechecks privateTaskFiles before re-reading attachment bytes after par
  await expect(repo.fileText(testActor(),workspaceId,taskFile.id)).rejects.toMatchObject({status:404,code:'FILE_NOT_FOUND'});
  expect(readSpy).toHaveBeenCalledTimes(1);
 });
+
+it('W5-A P1-4: avoids second disk read per fileText call and reuses extracted text via sourceHash LRU cache across continuations',async()=>{
+ const { clearFileTextWindowCache } = await import('./agentFileWindow');
+ clearFileTextWindowCache();
+ const saved=await repo.upload(testActor(),workspaceId,{requestId:'lru-evidence',expectedRevision:db.workspaces.get(workspaceId).revision,claimId:'claim-active'},{name:'lru.txt',mimeType:'text/plain',bytes:Buffer.from('Synthetic Line '.repeat(80))});
+ const id=saved.workspace.state.files.find(f=>f.name==='lru.txt')!.id;
+ const readSpy=vi.spyOn((repo as any).files,'read');
+ const first=await repo.fileText(testActor(),workspaceId,id,200);
+ expect(first.hasMore).toBe(true);
+ // Single disk read (metadata recheck no longer reads full file bytes twice)
+ expect(readSpy).toHaveBeenCalledTimes(1);
+ const second=await repo.fileText(testActor(),workspaceId,id,200,first.nextCursor);
+ expect(second.range.start).toBe(first.range.end);
+ expect(second.sourceHash).toBe(first.sourceHash);
+ // Only 1 read per call (2 total across 2 calls, never 4)
+ expect(readSpy).toHaveBeenCalledTimes(2);
+});

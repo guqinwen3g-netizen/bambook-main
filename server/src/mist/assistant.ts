@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { maskQuotationCostText } from './access';
+import { maskExplicitQuotationCostText, maskQuotationCostText } from './access';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
@@ -1506,6 +1506,7 @@ function isSensitiveMarginDetail(detail: { label?: unknown }): boolean {
     label === '适用最低毛利率'
     || label === '低于最低毛利率'
     || label.startsWith('条目毛利率')
+    || label.startsWith('定价试算')
     || /毛利|利润率|成本加成|净成本|profit\s*margin|margin\s*floor|markup/i.test(label)
   );
 }
@@ -1542,19 +1543,63 @@ function stripQuotationForAssistantReview(row: any, canViewProfit: boolean): any
     line && typeof line === 'object' && 'marginFloor' in line
       ? (({ marginFloor: _mf, ...rest }) => rest)(line)
       : line;
+  const maskDetailValue = (detail: any) => {
+    if (!detail || typeof detail !== 'object') return detail;
+    const label = typeof detail.label === 'string' ? detail.label : '';
+    const value = typeof detail.value === 'string' ? detail.value : '';
+    if (!value) return detail;
+    if (label === '核算依据' || label === '核算快照') return { ...detail, value: maskQuotationCostText(value) };
+    const masked = maskExplicitQuotationCostText(value);
+    return masked !== value ? { ...detail, value: masked } : detail;
+  };
   const stripApproval = (approval: any) => {
     if (!approval || typeof approval !== 'object' || Array.isArray(approval)) return approval;
+    const { pricingTrialRefs: _pricingTrialRefs, ...rest } = approval;
     return {
-      ...approval,
-      ...(Array.isArray(approval.details) ? { details: approval.details.filter((d: any) => !isSensitiveMarginDetail(d)) } : {}),
-      ...(typeof approval.note === 'string' && approval.note ? { note: maskQuotationCostText(approval.note) } : {}),
-      ...(typeof approval.reason === 'string' && approval.reason ? { reason: maskQuotationCostText(approval.reason) } : {}),
+      ...rest,
+      ...(Array.isArray(rest.details)
+        ? { details: rest.details.filter((d: any) => !isSensitiveMarginDetail(d)).map(maskDetailValue) }
+        : {}),
+      ...(typeof rest.note === 'string' && rest.note ? { note: maskQuotationCostText(rest.note) } : {}),
+      ...(typeof rest.reason === 'string' && rest.reason ? { reason: maskQuotationCostText(rest.reason) } : {}),
     };
+  };
+  const stripCostingSnapshot = (snapshot: any) => {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return snapshot;
+    const next: any = { ...snapshot };
+    if (snapshot.input && typeof snapshot.input === 'object' && !Array.isArray(snapshot.input)) {
+      const { targetPercent: _tp, ...restInput } = snapshot.input;
+      next.input = {
+        ...restInput,
+        ...(typeof restInput.strategyBasis === 'string' && restInput.strategyBasis
+          ? { strategyBasis: maskExplicitQuotationCostText(restInput.strategyBasis) }
+          : {}),
+      };
+    }
+    if (snapshot.result && typeof snapshot.result === 'object' && !Array.isArray(snapshot.result)) {
+      const { marginPercent: _mp, profitMargin: _pm, markupPercent: _mk, targetPercent: _rtp, ...restResult } = snapshot.result;
+      next.result = restResult;
+    }
+    if (snapshot.target && typeof snapshot.target === 'object' && snapshot.target.line) {
+      next.target = { ...snapshot.target, line: stripMarginFloor(snapshot.target.line) };
+    }
+    return next;
   };
   return {
     ...row,
     ...(Array.isArray(row.lines) ? { lines: row.lines.map(stripMarginFloor) } : {}),
+    ...(Array.isArray(row.costingSnapshots) ? { costingSnapshots: row.costingSnapshots.map(stripCostingSnapshot) } : {}),
+    ...(Array.isArray(row.feedback)
+      ? {
+          feedback: row.feedback.map((entry: any) =>
+            entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+              ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripMarginFloor) } }
+              : entry,
+          ),
+        }
+      : {}),
     ...(row.approval ? { approval: stripApproval(row.approval) } : {}),
+    ...(Array.isArray(row.approvalHistory) ? { approvalHistory: row.approvalHistory.map(stripApproval) } : {}),
   };
 }
 

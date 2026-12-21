@@ -45,6 +45,16 @@ function read(row:any,workspaceId:string):AgentIdentity{
   return c;
 }
 export async function identityRecord(db:any,workspaceId:string,id:string){const row=await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+identifier(id)}}});return{row,value:read(row,workspaceId)};}
+export async function loadIdentitiesByIds(db:any,workspaceId:string,ids:Iterable<string>):Promise<Map<string,AgentIdentity>>{
+  const unique=[...new Set([...ids].filter((id):id is string=>typeof id==='string'&&uuid(id)))];
+  const map=new Map<string,AgentIdentity>();
+  if(!unique.length)return map;
+  const rows=await db.mistCommandReceipt.findMany({where:{workspaceId,inputHash:SERVICE_HASH,requestId:{in:unique.map(id=>SERVICE_PREFIX+id)}}});
+  for(const row of rows){
+    try{const identity=read(row,workspaceId);map.set(identity.id,identity);}catch{/* 忽略无效记录 */}
+  }
+  return map;
+}
 export function identityView(c:AgentIdentity,actor:TokenPayload,now:number,ownerActive=true,ownerName=c.ownerName):AgentIdentityView{
   const key=c.key,own=c.ownerId===actor.userId;
   const state=!c.enabled?'disabled':!ownerActive?'invalid':!key?'pending':key.revokedAt?'revoked':key.expiresAt<=now?'expired':own&&(!hasScope(actor,'ai:chat')||key.credentialVersion!==actor.credentialVersion)?'invalid':'active';
@@ -208,7 +218,9 @@ export function serviceActorFromIdentity(c: AgentIdentity, keyHash: string): Age
   const key = c.key!;
   return { userId:c.ownerId,companyId:c.companyId,roles:[],permissions:[],departmentIds:[],authorizationLoaded:true,permissionCeiling:[...key.ceiling],credentialVersion:key.credentialVersion,iat:Math.floor(key.issuedAt/1000),actorKind:'agent',agentMode:key.mode,agentSessionId:c.id,agentWorkspaceId:c.workspaceId,agentIdentity:{id:c.id,name:c.name},agentServiceLease:{id:c.id,workspaceId:c.workspaceId,hash:keyHash,ownerId:c.ownerId,issuedAt:key.issuedAt,expiresAt:key.expiresAt} } as AgentActor;
 }
-export async function assertServiceLease(db:any,actor:TokenPayload,lease:AgentServiceLease,now:number){
-  const {value:c}=await identityRecord(db,lease.workspaceId,lease.id),key=c.key;
-  if(!c.enabled||c.ownerId!==actor.userId||(c.companyId??null)!==(actor.companyId??null)||!key||key.revokedAt||key.expiresAt<=now||key.issuedAt!==lease.issuedAt||key.expiresAt!==lease.expiresAt||!equal(key.hash,lease.hash))fail('AGENT_KEY_INVALID','Agent密钥已失效',401);
+export async function assertServiceLease(db:any,actor:TokenPayload,lease:AgentServiceLease,now:number,prefetched?:ReadonlyMap<string,AgentIdentity>){
+  const c=prefetched?.get(lease.id)??(prefetched?undefined:(await identityRecord(db,lease.workspaceId,lease.id)).value);
+  if(!c)fail('AGENT_KEY_INVALID','Agent密钥已失效',401);
+  const key=c!.key;
+  if(!c!.enabled||c!.ownerId!==actor.userId||(c!.companyId??null)!==(actor.companyId??null)||!key||key.revokedAt||key.expiresAt<=now||key.issuedAt!==lease.issuedAt||key.expiresAt!==lease.expiresAt||!equal(key.hash,lease.hash))fail('AGENT_KEY_INVALID','Agent密钥已失效',401);
 }

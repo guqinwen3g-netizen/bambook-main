@@ -5,6 +5,63 @@ import {MistApiError} from './errors';
 // Each parse remains bounded by the original file/decompression/structure limits.
 // A cursor is a location, never an authorization credential or proof of prior reads.
 const TEXT_WINDOW_MAX=2_000_000;
+const FILE_TEXT_CACHE_MAX_ENTRIES = 16;
+const FILE_TEXT_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const FILE_TEXT_CACHE_TTL_MS = 5 * 60_000;
+type ExtractedFileTextResult = Awaited<ReturnType<typeof extractFileText>>;
+type FileTextCacheEntry = { value: ExtractedFileTextResult; bytes: number; expiresAt: number };
+const fileTextExtractCache = new Map<string, FileTextCacheEntry>();
+let fileTextExtractCacheBytes = 0;
+
+function estimateExtractedBytes(raw: ExtractedFileTextResult): number {
+  return Math.max(256, (raw.text?.length ?? 0) * 2 + 512);
+}
+
+function pruneFileTextExtractCache(now: number) {
+  for (const [key, entry] of fileTextExtractCache) {
+    if (now >= entry.expiresAt) {
+      fileTextExtractCache.delete(key);
+      fileTextExtractCacheBytes = Math.max(0, fileTextExtractCacheBytes - entry.bytes);
+    }
+  }
+}
+
+function getCachedFileText(cacheKey: string, now: number): ExtractedFileTextResult | undefined {
+  pruneFileTextExtractCache(now);
+  const hit = fileTextExtractCache.get(cacheKey);
+  if (!hit) return undefined;
+  fileTextExtractCache.delete(cacheKey);
+  fileTextExtractCache.set(cacheKey, hit);
+  return hit.value;
+}
+
+function setCachedFileText(cacheKey: string, value: ExtractedFileTextResult, now: number) {
+  const entryBytes = estimateExtractedBytes(value);
+  if (entryBytes > FILE_TEXT_CACHE_MAX_BYTES / 2) return;
+  pruneFileTextExtractCache(now);
+  const existing = fileTextExtractCache.get(cacheKey);
+  if (existing) {
+    fileTextExtractCache.delete(cacheKey);
+    fileTextExtractCacheBytes = Math.max(0, fileTextExtractCacheBytes - existing.bytes);
+  }
+  while (
+    fileTextExtractCache.size >= FILE_TEXT_CACHE_MAX_ENTRIES
+    || fileTextExtractCacheBytes + entryBytes > FILE_TEXT_CACHE_MAX_BYTES
+  ) {
+    const oldestKey = fileTextExtractCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const victim = fileTextExtractCache.get(oldestKey);
+    fileTextExtractCache.delete(oldestKey);
+    if (victim) fileTextExtractCacheBytes = Math.max(0, fileTextExtractCacheBytes - victim.bytes);
+  }
+  fileTextExtractCache.set(cacheKey, { value, bytes: entryBytes, expiresAt: now + FILE_TEXT_CACHE_TTL_MS });
+  fileTextExtractCacheBytes += entryBytes;
+}
+
+export function clearFileTextWindowCache() {
+  fileTextExtractCache.clear();
+  fileTextExtractCacheBytes = 0;
+}
 type Scope={workspaceId:string;fileId:string};
 type Position=Scope&{v:1;source:string;page:number;offset:number};
 const hash=(data:Uint8Array|string)=>createHash('sha256').update(data).digest('hex');
@@ -19,7 +76,13 @@ function position(value:unknown,scope:Scope,source:string):Position{
 export async function readFileTextWindow(scope:Scope,file:{name:string;mimeType:string},bytes:Uint8Array,maxChars?:number,cursor?:unknown){
  // Bump the protocol tag and cursor version if extraction/normalization semantics change.
  const limit=fileTextLimit(maxChars),sha256=hash(bytes),sourceHash=hash(JSON.stringify(['file-text-v1',sha256,file.name,file.mimeType])),p=position(cursor,scope,sourceHash);
- const raw=await extractFileText(file,bytes,TEXT_WINDOW_MAX+1,p.page);
+ const cacheKey=`${sourceHash}:${p.page}`;
+ const now=Date.now();
+ let raw=getCachedFileText(cacheKey,now);
+ if(!raw){
+  raw=await extractFileText(file,bytes,TEXT_WINDOW_MAX+1,p.page);
+  setCachedFileText(cacheKey,raw,Date.now());
+ }
  const content=raw.text.slice(0,TEXT_WINDOW_MAX),pdf=raw.kind==='pdf',morePages=!!raw.window&&raw.window.end<(raw.pages??0);
  if(!pdf&&p.page!==1||p.offset>content.length||p.offset>0&&/[\uDC00-\uDFFF]/.test(content[p.offset]??''))throw new RangeError('附件续读位置超出当前正文');
  const readable=!['unreadable','unsupported'].includes(raw.kind);

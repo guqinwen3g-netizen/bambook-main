@@ -11,7 +11,7 @@ export type PlatformTaskPlanBatch={plans:PlatformTaskPlan[];batchMore?:boolean};
 export type PlatformTaskStep={id:string;plan:PlatformTaskPlan;result?:unknown;at:string;completedAt?:string;compacted?:boolean};
 export type PlatformTaskProgress={steps:PlatformTaskStep[];nextRunAt:number;requiresRead?:boolean;requiresReadBeforeWrite?:boolean;checkpointBeforeIssue?:string;retryAt?:number;failures?:number;issue?:'model_unavailable'|'model_response_invalid'};
 export const PLATFORM_TASK_TURN_LIMIT=240;
-export const PLATFORM_TASK_RESULT_LIMIT=160_000;
+export const PLATFORM_TASK_RESULT_LIMIT=64_000;
 export const PLATFORM_TASK_HISTORY_BUDGET=120_000;
 export const PLATFORM_TASK_FOLD_CHUNK_SIZE=4;
 export const PLATFORM_TASK_BATCH_LIMIT=6;
@@ -440,7 +440,7 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
     const entry = built[i];
     if (entry.size > remaining && kept.length > 0) break;
     kept.unshift(entry);
-    remaining = Math.max(0, remaining - entry.size);
+    remaining -= entry.size;
   }
 
   // Repair any dangling duplicateOf caused when S_old fell outside the budget window:
@@ -462,7 +462,7 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
           result: { duplicateOf: promotedId, readHint: '此读取的参数和完整结果与所引用步骤相同，请查看该步骤回执。' },
         };
         const nextSize = JSON.stringify(nextItem).length;
-        remaining = Math.max(0, remaining + entry.size - nextSize);
+        remaining += entry.size - nextSize;
         kept[i] = { ...entry, item: nextItem, size: nextSize, duplicateOf: promotedId };
         continue;
       }
@@ -479,7 +479,7 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
         evicted = true;
       }
       if (extra <= remaining || kept.length === 1) {
-        remaining = Math.max(0, remaining - extra);
+        remaining -= extra;
         kept[i] = { ...entry, item: entry.fullItem, size: entry.fullSize, duplicateOf: undefined };
         promotedByKey.set(entry.readKey, entry.item.operationId);
       } else {
@@ -506,9 +506,36 @@ export function compactPlatformTaskSteps(input:PlatformTaskStep[]):PlatformTaskS
   const sizes=steps.map(step=>JSON.stringify(step).length);
   let totalSize=2+Math.max(0,steps.length-1)+sizes.reduce((sum,n)=>sum+n,0);
   for(let i=0;totalSize>600_000&&i<steps.length;i++){
-    const step=steps[i];if(step.result===undefined||step.compacted)continue;const result=step.result as any,args=step.plan.arguments;
-    step.plan={name:step.plan.name,...(step.plan.progress?{progress:step.plan.progress}:{}),arguments:{...(args.type?{type:args.type}:{}),...(args.id?{id:args.id}:{}),...(args.requestId?{requestId:args.requestId}:{}),...(args.command?{commandType:(args.command as any).type}:{})}};
-    step.result={truncated:true,status:result?.status,revision:result?.revision,error:result?.error,receipt:result?.receipt?{requestId:result.receipt.requestId,result:{id:result.receipt.result?.id}}:undefined};step.compacted=true;
+    const step=steps[i];if(step.result===undefined||step.compacted)continue;const result=step.result as any,args=(step.plan.arguments??{}) as Record<string,unknown>;
+    const commandType=typeof (args.command as any)?.type==='string'?(args.command as any).type:(typeof args.commandType==='string'?args.commandType:undefined);
+    step.plan={
+      name:step.plan.name,
+      ...(step.plan.progress?{progress:step.plan.progress}:{}),
+      arguments:{
+        ...(args.type?{type:args.type}:{}),
+        ...(args.id?{id:args.id}:{}),
+        ...(args.requestId?{requestId:args.requestId}:{}),
+        ...(commandType?{commandType}:{}),
+        ...(args.fileId?{fileId:args.fileId}:{}),
+        ...(Array.isArray(args.ids)&&args.ids.length?{ids:args.ids.slice(0,25)}:{}),
+        ...(args.relatedType?{relatedType:args.relatedType}:{}),
+        ...(args.prefix?{prefix:args.prefix}:{}),
+        ...(args.action?{action:args.action}:{}),
+      },
+    };
+    step.result={
+      truncated:true,
+      ...(result?.status!==undefined?{status:result.status}:{}),
+      ...(result?.revision!==undefined?{revision:result.revision}:{}),
+      ...(result?.error!==undefined?{error:result.error}:{}),
+      ...(result?.receipt?{receipt:{requestId:result.receipt.requestId,result:{id:result.receipt.result?.id}}}:{}),
+      ...(result?.proposalId!==undefined?{proposalId:result.proposalId}:{}),
+      ...(result?.sourceHash!==undefined?{sourceHash:result.sourceHash}:{}),
+      ...(result?.range!==undefined?{range:result.range}:{}),
+      ...(result?.file&&typeof result.file==='object'?{file:{id:result.file.id,name:result.file.name}}:{}),
+      ...(result?.object&&typeof result.object==='object'?{object:{type:result.object.type,id:result.object.id,label:result.object.label}}:{}),
+    };
+    step.compacted=true;
     const nextSize=JSON.stringify(step).length;
     totalSize+=nextSize-sizes[i];
     sizes[i]=nextSize;

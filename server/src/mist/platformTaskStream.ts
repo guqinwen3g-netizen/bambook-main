@@ -169,7 +169,7 @@ class PlatformTaskStreamHub {
     }
   }
 
-  private isTombstoned(key: string, now: number): boolean {
+  isTombstoned(key: string, now = Date.now()): boolean {
     const expiresAt = this.tombstones.get(key);
     if (expiresAt === undefined) return false;
     if (now >= expiresAt) {
@@ -803,10 +803,19 @@ export function createFinishResultStreamer(
     }
   };
 
+  const MAX_LEADING_HEADER_SCAN_CHARS = 8_192;
+  const discardOnLeadingOverflow = (): false => {
+    if (raw.length - leadingPos > MAX_LEADING_HEADER_SCAN_CHARS) {
+      raw = '';
+      discarded = true;
+      onDiscard();
+    }
+    return false;
+  };
   const tryLocateResultStart = () => {
-    if (advanceLeading() === 'wait') return false;
+    if (advanceLeading() === 'wait') return discardOnLeadingOverflow();
     const header = scanTaskJsonHeader(raw, leadingPos);
-    if (!header) return false;
+    if (!header) return discardOnLeadingOverflow();
     if (header.rootArray || header.sawCallsArray) {
       discarded = true;
       onDiscard();
@@ -819,13 +828,13 @@ export function createFinishResultStreamer(
     }
     if (header.name === 'bambook_task') {
       // 须先确认 arguments.action === 'finish' 后再进入正文预览流，避免 {"result":"...","action":"question"} 提前外泄草稿。
-      if (header.argsAction === undefined) return false;
+      if (header.argsAction === undefined) return discardOnLeadingOverflow();
       if (header.argsAction !== 'finish') {
         discarded = true;
         onDiscard();
         return false;
       }
-      if (header.argsResultStart === undefined) return false;
+      if (header.argsResultStart === undefined) return discardOnLeadingOverflow();
       scanPos = header.argsResultStart;
       insideResult = true;
       nameConfirmed = true;
@@ -843,9 +852,9 @@ export function createFinishResultStreamer(
         && header.argsOutcome !== 'stopped'
         && header.argsOutcome !== 'failed'
       ) {
-        return false;
+        return discardOnLeadingOverflow();
       }
-      if (header.argsResultStart === undefined) return false;
+      if (header.argsResultStart === undefined) return discardOnLeadingOverflow();
       scanPos = header.argsResultStart;
       insideResult = true;
       nameConfirmed = false;
@@ -857,7 +866,7 @@ export function createFinishResultStreamer(
       onDiscard();
       return false;
     }
-    if (header.action === undefined || header.shorthandValueStart === undefined) return false;
+    if (header.action === undefined || header.shorthandValueStart === undefined) return discardOnLeadingOverflow();
     scanPos = header.shorthandValueStart;
     insideResult = true;
     nameConfirmed = true;

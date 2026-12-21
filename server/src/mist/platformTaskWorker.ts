@@ -406,12 +406,120 @@ export function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boole
     const slim={status,message,summary,replayed,receipt:receipt?{requestId:receipt.requestId,revision:receipt.revision,result:{id:receipt.result?.id}}:undefined};
     return{ok:true,data:slim,raw:safeData};
   }
-  if(beforeWrite&&typeof safeData==='object'&&safeData!==null&&!Array.isArray(safeData)&&(safeData as Record<string,unknown>).truncated===true&&step.plan.name!=='bambook_execute')return{ok:true,data:{...(safeData as Record<string,unknown>),readHint:'结果未列全，不算回源读取；用bambook_get读取要核对的具体对象。'},raw:safeData};
+  if(beforeWrite&&typeof safeData==='object'&&safeData!==null&&!Array.isArray(safeData)&&(safeData as Record<string,unknown>).truncated===true&&step.plan.name!=='bambook_execute'&&!(step.plan.name==='bambook_get'&&(safeData as Record<string,unknown>).object&&typeof (safeData as Record<string,unknown>).object==='object'))return{ok:true,data:{...(safeData as Record<string,unknown>),readHint:'结果未列全，不算回源读取；用bambook_get读取要核对的具体对象。'},raw:safeData};
   return{ok:true,data:safeData,raw:safeData};
 }
 
 const STATELESS_READ_TOOLS = new Set(['bambook_commands', 'bambook_manual']);
 const NON_READ_ONLY_TOOLS = new Set(['bambook_execute', 'bambook_task', 'bambook_preview']);
+const LOOP_WARN_THRESHOLD = 3;
+const LOOP_BREAK_THRESHOLD = 5;
+const LOOP_WINDOW_STEPS = 10;
+
+function stableLoopJson(value: unknown, depth = 0): string {
+  if (depth > 8) return '"[Depth]"';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return '[' + value.map(item => stableLoopJson(item, depth + 1)).join(',') + ']';
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).filter(k => k !== 'requestId').sort();
+  return '{' + keys.map(k => JSON.stringify(k) + ':' + stableLoopJson(record[k], depth + 1)).join(',') + '}';
+}
+
+function stepResultLoopSignature(result: unknown, isError: boolean): string {
+  if (isError) {
+    const msg = typeof (result as any)?.message === 'string' ? (result as any).message.slice(0, 160) : '';
+    return `err:${msg}`;
+  }
+  try {
+    const raw = JSON.stringify(result);
+    if (!raw) return 'ok:empty';
+    return raw.length <= 512 ? raw : `${raw.length}:${raw.slice(0, 256)}:${raw.slice(-256)}`;
+  } catch {
+    return 'ok:unserializable';
+  }
+}
+
+export type PlatformTaskLoopCheck =
+  | { status: 'ok' }
+  | { status: 'warn'; kind: 'error' | 'read'; count: number; toolName: string; hint: string }
+  | { status: 'break'; kind: 'error' | 'read'; count: number; toolName: string };
+
+/** 重复调用/连续失败死循环熔断器：按 (name, stableArgs, isError) 检测连续失败或无进展重复只读调用。 */
+export function detectPlatformTaskLoop(
+  steps: readonly PlatformTaskStep[],
+  options?: { lastAnsweredAt?: string },
+): PlatformTaskLoopCheck {
+  const answerMs = options?.lastAnsweredAt ? Date.parse(options.lastAnsweredAt) : NaN;
+  const completed: Array<{ name: string; argsKey: string; isError: boolean; resultSig: string; completedMs: number }> = [];
+  for (const step of steps) {
+    if (step.result === undefined) continue;
+    const completedMs = step.completedAt ? Date.parse(step.completedAt) : Date.parse(step.at);
+    if (Number.isFinite(answerMs) && Number.isFinite(completedMs) && completedMs <= answerMs) continue;
+    const isError = Boolean((step.result as any)?.error);
+    completed.push({
+      name: step.plan.name,
+      argsKey: stableLoopJson(step.plan.arguments ?? {}),
+      isError,
+      resultSig: stepResultLoopSignature(step.result, isError),
+      completedMs,
+    });
+  }
+  if (completed.length < LOOP_WARN_THRESHOLD) return { status: 'ok' };
+  const last = completed[completed.length - 1];
+  if (last.isError) {
+    let consecutiveSameError = 0;
+    for (let i = completed.length - 1; i >= 0; i--) {
+      const cur = completed[i];
+      if (!cur.isError || cur.name !== last.name || cur.argsKey !== last.argsKey) break;
+      consecutiveSameError++;
+    }
+    let windowSameError = 0;
+    const start = Math.max(0, completed.length - LOOP_WINDOW_STEPS);
+    for (let i = completed.length - 1; i >= start; i--) {
+      const cur = completed[i];
+      if (!cur.isError && (cur.name === 'bambook_execute' || cur.name === 'bambook_task')) break;
+      if (cur.isError && cur.name === last.name && cur.argsKey === last.argsKey) windowSameError++;
+    }
+    const count = Math.max(consecutiveSameError, windowSameError);
+    if (count >= LOOP_BREAK_THRESHOLD) {
+      return { status: 'break', kind: 'error', count, toolName: last.name };
+    }
+    if (count >= LOOP_WARN_THRESHOLD) {
+      return {
+        status: 'warn',
+        kind: 'error',
+        count,
+        toolName: last.name,
+        hint: '检测到最近多次使用相同参数调用均返回错误。请立刻停止重复失败调用，核对参数或改用正确操作；若无法继续请直接向本人提问（question）或以失败收尾（finish）。',
+      };
+    }
+    return { status: 'ok' };
+  }
+  if (!NON_READ_ONLY_TOOLS.has(last.name)) {
+    let sameNoProgressReads = 0;
+    const start = Math.max(0, completed.length - LOOP_WINDOW_STEPS);
+    for (let i = completed.length - 1; i >= start; i--) {
+      const cur = completed[i];
+      if (NON_READ_ONLY_TOOLS.has(cur.name) && !cur.isError) break;
+      if (!cur.isError && cur.name === last.name && cur.argsKey === last.argsKey && cur.resultSig === last.resultSig) {
+        sameNoProgressReads++;
+      }
+    }
+    if (sameNoProgressReads >= LOOP_BREAK_THRESHOLD) {
+      return { status: 'break', kind: 'read', count: sameNoProgressReads, toolName: last.name };
+    }
+    if (sameNoProgressReads >= LOOP_WARN_THRESHOLD) {
+      return {
+        status: 'warn',
+        kind: 'read',
+        count: sameNoProgressReads,
+        toolName: last.name,
+        hint: '检测到同一只读查询已连续多次返回完全相同的结果且无新进展。严禁继续重复相同查询；若已获取所需依据或确认无更多记录，请立刻用 finish 输出结论，或用 question 向本人确认下一步。',
+      };
+    }
+  }
+  return { status: 'ok' };
+}
 const isParallelFileTextBatch = (plans: readonly PlatformTaskPlan[]): boolean =>
   plans.length > 1 && plans.length <= TASK_ATTACHMENT_COUNT && plans.every(plan => plan.name === 'bambook_file_text');
 
@@ -835,6 +943,25 @@ export class MistPlatformTaskWorker{
             if(waitingProposalCount>0){await this.repository.parkPlatformTaskForProposals(actor,'platform-limit-'+job.taskId);platformTaskStream.complete(streamKey);return;}
             await this.repository.agentTaskRuntime(actor,job.workspaceId,'finish',{requestId:'platform-limit-'+job.taskId,outcome:'failed',result:'本次执行已达轮次上限，请核对原业务和已办记录后接续。'});return;
           }
+          const lastAnsweredAt=(context.task.questions??[]).map(q=>q.answeredAt).filter((v):v is string=>typeof v==='string'&&!!v).sort().at(-1);
+          const loopCheck=detectPlatformTaskLoop(context.steps,{lastAnsweredAt});
+          if(loopCheck.status==='break'){
+            this.safeOnError('PLATFORM_TASK_LOOP_BREAKER');
+            if(waitingProposalCount>0){await this.repository.parkPlatformTaskForProposals(actor,'platform-loop-'+job.taskId);platformTaskStream.complete(streamKey);return;}
+            const loopReqId=`platform-loop-${job.taskId}-${context.steps.length}`;
+            const canAsk=loopCheck.kind==='read'&&!(context.task as {automationId?:string}).automationId&&(context.task.questions?.length??0)<10;
+            if(canAsk){
+              try{
+                await this.repository.agentTaskRuntime(actor,job.workspaceId,'question',{requestId:loopReqId,question:'连续多次核对均未发现新的进展，请补充更明确的单号、目标范围，或告知是否直接按现有结果整理答复。'});
+                platformTaskStream.complete(streamKey);return;
+              }catch{/* 无法提问时降级优雅失败收尾 */}
+            }
+            const loopMsg=loopCheck.kind==='error'
+              ?'多次尝试同一操作均未成功，已自动停止以避免重复空耗。请核对原业务单据状态或补充说明后重新安排。'
+              :'连续多次核对未获取新进展，已自动停止。请核对目标范围或补充说明后重新安排。';
+            await this.repository.agentTaskRuntime(actor,job.workspaceId,'finish',{requestId:loopReqId+'-fail',outcome:'failed',result:loopMsg});
+            platformTaskStream.complete(streamKey);return;
+          }
           if(!this.available)throw Error('MODEL_UNAVAILABLE');
           if(intentRead.plan){pendingSteps=[await this.repository.savePlatformTaskPlan(actor,intentRead.plan)];}
           else{
@@ -909,6 +1036,7 @@ export class MistPlatformTaskWorker{
                 decisions:context.decisions,
                 ...(imageSources?.length?{imageSources}:{}),
                 ...(answerRule?{answerRule}:{}),
+                ...(loopCheck.status==='warn'?{loopGuard:loopCheck.hint}:{}),
                 businessClock:platformTaskClock(businessAt),
                 clock:platformTaskClock(now),
               };

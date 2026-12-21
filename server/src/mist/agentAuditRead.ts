@@ -5,8 +5,8 @@ import type { MistState } from '../shared/mistWorkspace';
 import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import type { AgentAuditDetail, AgentAuditEntry, AgentAuditVisibleChange } from '../shared/mistAgentAudit';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel } from '../shared/mistAgentAudit';
-import { MIST_READ_SECTIONS, canReadProcurementPrice, isPlainObject, maskInternalSupplyMarkupInput, maskProcurementPriceInput, maskTaxBaseInput, unwrapProposalCommand } from './access';
-import { AGENT_OBJECT_TYPES } from './agentRead';
+import { MIST_READ_SECTIONS, isPlainObject, maskAgentBankValue, maskSensitiveCommandInput, unwrapProposalCommand } from './access';
+import { AGENT_OBJECT_TYPES, maskFabricCostCalcResult } from './agentRead';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, agentAuditReceiptId, redactAgentAuditValue, type AgentCommandAudit, type AgentAuditChange } from './agentAudit';
 
 const plain = (v: any): boolean => isPlainObject(v);
@@ -184,9 +184,150 @@ export function readableCommand(command: AgentCommandAudit['command'], actor: To
   try { const scope=permission(effective);if(typeof scope==='string')return scopeReadable(actor,scope);if(Array.isArray(scope))return scope.some(item=>scopeReadable(actor,item));return /^(calendar\.|notification\.|task\.)/.test(effective.type)||effective.type==='review.escalate'||effective.type==='agent.proposal.reject'||effective.type==='agent.task.cancel'; } catch{return false;}
 }
 
+const FABRIC_COST_AUDIT_COLLECTIONS = new Set(['fabricCostStandards', 'fabricCostMaterials', 'fabricCostSnapshots']);
+const FABRIC_COST_STD_SAFE_FIELDS = new Set(['id', 'version', 'active', 'effectiveFrom', 'seriesAddons', 'finishAddons']);
+const FABRIC_COST_MAT_SAFE_FIELDS = new Set(['id', 'name', 'fiberKey', 'spec', 'isSpecialFiber']);
+const FABRIC_COST_SNAP_HIDDEN_FIELDS = new Set([
+  'supplierId', 'standardName', 'note',
+  'backingMaterialPrice', 'finishAddonBackingPrices', 'overridePricePerKg',
+  'rawMaterialLines', 'rawMaterialCostCny', 'baseProcessingFee', 'orderTierAdjustment',
+  'weightAdjustment', 'matchedOrderTier', 'matchedYarnTier', 'finalExFactoryPriceCnyExact', 'notices',
+]);
+
+function redactFabricCostStandardRow(row: any) {
+  if (!plain(row)) return undefined;
+  return {
+    id: row.id,
+    version: row.version,
+    active: Boolean(row.active),
+    ...(typeof row.effectiveFrom === 'string' && row.effectiveFrom ? { effectiveFrom: row.effectiveFrom } : {}),
+    ...(Array.isArray(row.seriesAddons)
+      ? {
+          seriesAddons: row.seriesAddons
+            .filter((a: any) => plain(a) && typeof a.id === 'string')
+            .map((a: any) => ({ id: a.id, ...(typeof a.name === 'string' ? { name: a.name } : {}) })),
+        }
+      : {}),
+    ...(Array.isArray(row.finishAddons)
+      ? {
+          finishAddons: row.finishAddons
+            .filter((a: any) => plain(a) && typeof a.id === 'string')
+            .map((a: any) => ({
+              id: a.id,
+              ...(typeof a.name === 'string' ? { name: a.name } : {}),
+              ...(a.requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}),
+            })),
+        }
+      : {}),
+    costCatalogRedacted: true,
+  };
+}
+
+function redactFabricCostMaterialRow(row: any) {
+  if (!plain(row)) return undefined;
+  return {
+    id: row.id,
+    ...(typeof row.name === 'string' && row.name ? { name: row.name } : {}),
+    ...(typeof row.fiberKey === 'string' && row.fiberKey ? { fiberKey: row.fiberKey } : {}),
+    ...(typeof row.spec === 'string' && row.spec ? { spec: row.spec } : {}),
+    ...(typeof row.isSpecialFiber === 'boolean' ? { isSpecialFiber: row.isSpecialFiber } : {}),
+    costCatalogRedacted: true,
+  };
+}
+
+function redactFabricCostSnapshotRow(row: any, canSeeSupplierQuote: boolean) {
+  if (!plain(row)) return undefined;
+  const rawInput = plain(row.input) ? row.input : undefined;
+  const maskedInput = rawInput
+    ? (() => {
+        const {
+          backingMaterialPrice: _b,
+          finishAddonBackingPrices: _fb,
+          compositions,
+          customSpecialAddons,
+          supplierQuoteCny,
+          ...rest
+        } = rawInput;
+        return {
+          ...rest,
+          ...(canSeeSupplierQuote && supplierQuoteCny !== undefined ? { supplierQuoteCny } : {}),
+          ...(Array.isArray(compositions)
+            ? { compositions: compositions.map((c: any) => (plain(c) ? (({ overridePricePerKg: _o, ...cr }) => cr)(c) : c)) }
+            : {}),
+          ...(Array.isArray(customSpecialAddons)
+            ? { customSpecialAddons: customSpecialAddons.map((a: any) => (plain(a) ? { name: a.name } : a)) }
+            : {}),
+        };
+      })()
+    : undefined;
+  const { supplierId: _sid, standardName: _sn, note: _note, ...meta } = row;
+  return {
+    ...meta,
+    ...(maskedInput !== undefined ? { input: maskedInput } : {}),
+    ...(row.result !== undefined
+      ? { result: maskFabricCostCalcResult(row.result, { includeQuoteComparison: canSeeSupplierQuote }) }
+      : {}),
+  };
+}
+
+function projectFabricCostAuditChangeValue(path: string[], value: any, actor: TokenPayload): any {
+  if (value === undefined) return undefined;
+  if (path[0] !== 'k:platform' || !path[1]?.startsWith('k:')) return value;
+  const collection = path[1].slice(2);
+  if (!FABRIC_COST_AUDIT_COLLECTIONS.has(collection)) return value;
+  const canSeeSupplierQuote = hasScope(actor, 'suppliers:read');
+  const keySegments = path.slice(2).filter(p => p.startsWith('k:')).map(p => p.slice(2));
+  if (keySegments.length === 0) {
+    const projectRow = collection === 'fabricCostStandards'
+      ? redactFabricCostStandardRow
+      : collection === 'fabricCostMaterials'
+        ? redactFabricCostMaterialRow
+        : (r: any) => redactFabricCostSnapshotRow(r, canSeeSupplierQuote);
+    return Array.isArray(value) ? value.map(projectRow).filter((x: any) => x !== undefined) : projectRow(value);
+  }
+  const topField = keySegments[0];
+  if (collection === 'fabricCostStandards') {
+    if (!FABRIC_COST_STD_SAFE_FIELDS.has(topField)) return undefined;
+    if (topField === 'seriesAddons' && keySegments.length > 1) {
+      return ['id', 'name'].includes(keySegments[1]) ? value : undefined;
+    }
+    if (topField === 'finishAddons' && keySegments.length > 1) {
+      return ['id', 'name', 'requiresBackingMaterialPrice'].includes(keySegments[1]) ? value : undefined;
+    }
+    if (topField === 'seriesAddons' && Array.isArray(value)) {
+      return value.filter((a: any) => plain(a) && typeof a.id === 'string').map((a: any) => ({ id: a.id, ...(typeof a.name === 'string' ? { name: a.name } : {}) }));
+    }
+    if (topField === 'finishAddons' && Array.isArray(value)) {
+      return value.filter((a: any) => plain(a) && typeof a.id === 'string').map((a: any) => ({ id: a.id, ...(typeof a.name === 'string' ? { name: a.name } : {}), ...(a.requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}) }));
+    }
+    return value;
+  }
+  if (collection === 'fabricCostMaterials') {
+    return FABRIC_COST_MAT_SAFE_FIELDS.has(topField) ? value : undefined;
+  }
+  // fabricCostSnapshots
+  if (keySegments.some(k => FABRIC_COST_SNAP_HIDDEN_FIELDS.has(k))) return undefined;
+  if (!canSeeSupplierQuote && keySegments.includes('supplierQuoteCny')) return undefined;
+  if (topField === 'result') {
+    if (keySegments.length === 1) return maskFabricCostCalcResult(value, { includeQuoteComparison: canSeeSupplierQuote });
+    const allowedResultFields = new Set(['standardId', 'standardVersion', 'finalExFactoryPriceCny', 'needsManualReview', 'reviewReasons', ...(canSeeSupplierQuote ? ['quoteComparison'] : [])]);
+    return allowedResultFields.has(keySegments[1]) ? value : undefined;
+  }
+  if (topField === 'input' && keySegments.length === 1 && plain(value)) {
+    return redactFabricCostSnapshotRow({ input: value }, canSeeSupplierQuote)?.input;
+  }
+  if (topField === 'input' && keySegments[1] === 'customSpecialAddons') {
+    if (keySegments.length === 2 && Array.isArray(value)) return value.map((a: any) => (plain(a) ? { name: a.name } : a));
+    return keySegments[2] === 'name' ? value : undefined;
+  }
+  return value;
+}
+
 /** Project historical deltas with today's authority AND today's live-record visibility. Never return raw internal JSON. */
 export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayload; current:MistState; visible:MistState; project:(s:MistState)=>MistState; permission:(c:any)=>string|readonly string[]|null; unrestricted:boolean; offset:number; limit:number; includeCommand:boolean }): AgentAuditDetail {
   const {actor,current}=input,visible=auditReadView(input.visible),project=(s:MistState)=>auditReadView(input.project(s));
+  const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
+  const hideFabricCost = !hasScope(actor, 'sensitive:cost' as any);
   const hasSnapshotChanges=a.changes.some(c=>c.operation!=='reorder' && !SYSTEM.has(c.path[0]?.slice(2)));
   const before=structuredClone(current),after=hasSnapshotChanges?structuredClone(current):before;
   if(hasSnapshotChanges){
@@ -214,6 +355,12 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
         const rows=Array.isArray(projected)?projected:[];const kept=(c[side] as string[]).filter(id=>rows.some(r=>r.id===id));
         projected=kept.length?kept:undefined;
       } else projected=visibleHistoricalValue(c[side],projected);
+      if(projected!==undefined&&hideFabricCost){
+        projected=projectFabricCostAuditChangeValue(c.path,projected,actor);
+      }
+      if(projected!==undefined&&isAgent){
+        projected=maskAgentBankValue(projected,lastKey);
+      }
       if(projected===undefined){record[side+'Restricted' as 'beforeRestricted']=true;restricted=true;}
       else {record[side]=redactAgentAuditValue(projected);hasValue=true;if(!same(c[side],projected)){record[side+'Restricted' as 'beforeRestricted']=true;restricted=true;}}
     }
@@ -260,12 +407,15 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
     }
     if(proven&&referencesVisible(proven,known,seen,hiddenIds))projectedPayload=a.command.type==='agent.proposal.create'?{command:{type:body.type,payload:proven}}:proven;
   }
-  // 原始填写里的专票税额 / 税率、退税核准与到账金额属于计税依据：无 sensitive:tax_base 时不回传（含本人与全量审计读者）。
-  if(projectedPayload&&!hasScope(actor,'sensitive:tax_base' as any))projectedPayload=maskTaxBaseInput(a.command.type,projectedPayload);
-  // 采购单价与询价报价属于采购商业敏感信息（H2）：无采购写权限且无 reports:admin 时审计输入里同样不回传明文单价。
-  if(projectedPayload&&!canReadProcurementPrice(actor))projectedPayload=maskProcurementPriceInput(a.command.type,projectedPayload);
-  // 内部供料加成率属于利润敏感信息：无 sensitive:profit 时审计输入里同样不回传明文 markupPercent。
-  if(projectedPayload&&!hasScope(actor,'sensitive:profit' as any))projectedPayload=maskInternalSupplyMarkupInput(a.command.type,projectedPayload);
+  // 统一对原始输入与 agent.proposal.create 包装提议（含 summary）递归执行全部敏感权限掩码（计税依据、采购单价、内部加成率、报价成本、产品成本/来源价、面料核价、银行账户与共享邮箱）。
+  if(projectedPayload){
+    projectedPayload=maskSensitiveCommandInput(actor,a.command.type,projectedPayload,{state:current});
+    // Agent/MCP 读取审计记录统一执行银行账号末 4 位与 SWIFT 掩码，与 agentRead.ts 一致。
+    if(isAgent){
+      const masked=maskAgentBankValue(projectedPayload);
+      projectedPayload=plain(masked)?(masked as Record<string,unknown>):{};
+    }
+  }
   const commandRestricted=!projectedPayload||!same(projectedPayload,a.command.payload),commandAvailable=projectedPayload!==undefined;
   const selected=allowed.slice(input.offset,input.offset+input.limit),end=input.offset+selected.length;
   if(historicNames){for(const [id,name] of historicNames)if((!currentIds.has(id)||currentVisibleIds.has(id))&&!names.has(id))names.set(id,name);}

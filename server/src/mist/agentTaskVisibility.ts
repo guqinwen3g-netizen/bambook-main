@@ -32,10 +32,17 @@ function coverage(value:any,key='',set=new Set<string>()):string[]{
   else if(value&&typeof value==='object')for(const[k,v]of Object.entries(value))coverage(v,k,set);
   return [...set].sort();
 }
-function index(state: MistState) {
+export type TaskVisibilityIndex = {
+  byPath: Map<string, Map<string, any>>;
+  byId: Map<string, string[]>;
+};
+function index(state: MistState): TaskVisibilityIndex {
   const byPath = new Map<string,Map<string,any>>(), byId = new Map<string,string[]>();
   for(const path of PATHS){const map=new Map<string,any>();for(const item of rows(state,path)){map.set(item.row.id,item);byId.set(item.row.id,[...byId.get(item.row.id)??[],path]);}byPath.set(path,map);}
   return {byPath,byId};
+}
+export function buildTaskVisibilityIndex(state: MistState): TaskVisibilityIndex {
+  return index(state);
 }
 /** Existing business references cannot gain visibility from a proposal or a same-ID record in another collection. */
 export function knownCommandSourcesVisible(raw:MistState,current:MistState,withdrawal?:{devId:string;referenceId:string}){
@@ -61,9 +68,9 @@ export function knownCommandSourcesVisible(raw:MistState,current:MistState,withd
     return visit(command);
   };
 }
-export function taskSourcesVisible(refs: TaskSourceRef[], scopeHash: string, current: MistState, raw: MistState, scope?: MistDataScope) {
+export function taskSourcesVisible(refs: TaskSourceRef[], scopeHash: string, current: MistState, raw: MistState, scope?: MistDataScope, prebuiltVisible?: TaskVisibilityIndex) {
   if(scopeHash!==taskScopeHash(scope,raw))return false;
-  const visible=index(current);
+  const visible=prebuiltVisible??index(current);
   return refs.every(ref=>{const item=visible.byPath.get(ref.path)?.get(ref.id);if(!item||!ref.partial&&item.partial)return false;if(!item.partial)return true;const allowed=new Set(coverage(item.row));return ref.coverage.every(id=>allowed.has(id));});
 }
 /** Required typed object references are rechecked; incidental IDs inside a visible email are not authority. */

@@ -166,7 +166,15 @@ export function bearerAsAgentCredential(req: Request) {
   const match = /^Bearer\s+([A-Za-z0-9._-]{16,4096})\s*$/i.exec(req.get('authorization') ?? '');
   if (!match) return;
   const token = match[1];
-  const target = token.startsWith('bma1_') ? SERVICE_KEY_HEADER : token.startsWith('bmc1_') ? TASK_CONTROL_HEADER : /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token) ? AGENT_DELEGATION_HEADER : undefined;
+  const target = token.startsWith('bma1_')
+    ? SERVICE_KEY_HEADER
+    : token.startsWith('bmc1_')
+      ? TASK_CONTROL_HEADER
+      : token.startsWith('bmt1_')
+        ? TASK_HEADER
+        : /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)
+          ? AGENT_DELEGATION_HEADER
+          : undefined;
   if (!target) return;
   req.headers[target] = token; delete req.headers.authorization;
 }
@@ -184,6 +192,11 @@ export type MistRouterRateLimits = {
   mcpMaxPerMin?: number;
   mcpUserMaxPerMin?: number;
   agentReadMaxPerMin?: number;
+  agentAuditMaxPerMin?: number;
+  agentTaskMaxPerMin?: number;
+  agentConnectionMaxPerMin?: number;
+  agentIssueMaxPerMin?: number;
+  agentAuthFailMaxPerMin?: number;
   voiceSessionMaxPerMin?: number;
   uploadMaxConcurrentGlobal?: number;
   uploadMaxConcurrentPerUser?: number;
@@ -622,6 +635,93 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     'MIST_AGENT_READ_RATE_LIMITED',
     '工作助手读取请求过于频繁，请稍后再试',
   );
+  const checkAgentAuditRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.agentAuditMaxPerMin ?? 120,
+    'MIST_AGENT_AUDIT_RATE_LIMITED',
+    '操作审计查询过于频繁，请稍后再试',
+  );
+  const checkAgentTaskRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.agentTaskMaxPerMin ?? 120,
+    'MIST_AGENT_TASK_RATE_LIMITED',
+    '任务操作请求过于频繁，请稍后再试',
+  );
+  const checkAgentConnectionRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.agentConnectionMaxPerMin ?? 60,
+    'MIST_AGENT_CONNECTION_RATE_LIMITED',
+    '连接管理请求过于频繁，请稍后再试',
+  );
+  const checkAgentIssueRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.agentIssueMaxPerMin ?? 60,
+    'MIST_AGENT_ISSUE_RATE_LIMITED',
+    '密钥签发请求过于频繁，请稍后再试',
+  );
+  const agentAuthFailMaxPerMin = options.rateLimits?.agentAuthFailMaxPerMin ?? 30;
+  const agentAuthFailTimestamps = new Map<string, number[]>();
+  const clientIpKey = (req: Request): string => {
+    const raw = (typeof req.ip === 'string' && req.ip.trim()) ? req.ip.trim() : (req.socket?.remoteAddress || 'unknown');
+    return `ip:${raw.slice(0, 128)}`;
+  };
+  const pruneAgentAuthFailures = (key: string, now: number): number[] => {
+    const list = agentAuthFailTimestamps.get(key);
+    if (!list) return [];
+    const cutoff = now - RATE_WINDOW_MS;
+    const fresh = list.filter(ts => ts > cutoff);
+    if (fresh.length === 0) agentAuthFailTimestamps.delete(key);
+    else agentAuthFailTimestamps.set(key, fresh);
+    return fresh;
+  };
+  const assertAgentAuthFailAllowed = (req: Request) => {
+    if (agentAuthFailMaxPerMin <= 0) return;
+    const now = Date.now();
+    const key = clientIpKey(req);
+    const fresh = pruneAgentAuthFailures(key, now);
+    if (fresh.length >= agentAuthFailMaxPerMin) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((fresh[0] + RATE_WINDOW_MS - now) / 1000));
+      const error = new MistApiError('MIST_AGENT_AUTH_RATE_LIMITED', 'Agent 凭据验证失败过多，请稍后再试', 429) as MistApiError & { retryAfterSeconds?: number };
+      error.retryAfterSeconds = retryAfterSeconds;
+      throw error;
+    }
+  };
+  const recordAgentAuthFailure = (req: Request) => {
+    if (agentAuthFailMaxPerMin <= 0) return;
+    const now = Date.now();
+    const key = clientIpKey(req);
+    const fresh = pruneAgentAuthFailures(key, now);
+    if (!agentAuthFailTimestamps.has(key) && agentAuthFailTimestamps.size >= MAX_TRACKED_KEYS) {
+      const oldestKey = agentAuthFailTimestamps.keys().next().value;
+      if (oldestKey !== undefined) agentAuthFailTimestamps.delete(oldestKey);
+    }
+    fresh.push(now);
+    agentAuthFailTimestamps.delete(key);
+    agentAuthFailTimestamps.set(key, fresh);
+  };
+  const REVOKED_MCP_SESSION_TTL_MS = 15 * 60_000;
+  const revokedMcpSessions = new Map<string, number>();
+  const mcpSessionHash = (session: string) => createHash('sha256').update(session).digest('hex');
+  const revokeMcpSession = (session: string) => {
+    const now = Date.now();
+    for (const [k, exp] of revokedMcpSessions) {
+      if (now >= exp) revokedMcpSessions.delete(k);
+    }
+    if (revokedMcpSessions.size >= MAX_TRACKED_KEYS) {
+      const oldest = revokedMcpSessions.keys().next().value;
+      if (oldest !== undefined) revokedMcpSessions.delete(oldest);
+    }
+    const key = mcpSessionHash(session);
+    revokedMcpSessions.delete(key);
+    revokedMcpSessions.set(key, now + REVOKED_MCP_SESSION_TTL_MS);
+  };
+  const isMcpSessionRevoked = (session: unknown): boolean => {
+    if (typeof session !== 'string' || !session) return false;
+    const key = mcpSessionHash(session);
+    const exp = revokedMcpSessions.get(key);
+    if (exp === undefined) return false;
+    if (Date.now() >= exp) {
+      revokedMcpSessions.delete(key);
+      return false;
+    }
+    return true;
+  };
   const checkVoiceSessionRateLimit = createBoundedUserRateLimiter(
     options.rateLimits?.voiceSessionMaxPerMin ?? 20,
     'MIST_VOICE_RATE_LIMITED',
@@ -732,6 +832,18 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     checkAgentReadRateLimit(`user:${currentActor.userId}`);
     return currentActor;
   };
+  const applyUserRateLimit = (req: Request, limiter: (key: string) => void) => {
+    const currentActor = actor(req);
+    if (!currentActor?.userId) fail('UNAUTHORIZED', '请先登录', 401);
+    limiter(`user:${currentActor.userId}`);
+    return currentActor;
+  };
+  const checkMcpProtocol = (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (req.method === 'POST' && isInitializeMcpBody(req.body)) return;
+    const protocol = req.headers['mcp-protocol-version'];
+    if (protocol !== undefined && (typeof protocol !== 'string' || !MCP_PROTOCOL_VERSIONS.includes(protocol))) fail('MCP_PROTOCOL_UNSUPPORTED', '不支持该 MCP 协议版本，请重新连接', 400);
+  };
   const isOversizedMcpBatch = (req: Request) => req.method === 'POST' && /^\/mcp\/?$/.test(req.path) && Array.isArray(req.body) && req.body.length > MCP_BATCH_MAX;
   const rejectOversizedMcpBatch = (req: Request, res: Response, currentActor: TokenPayload) => {
     applyMcpRateLimit(req, currentActor, 1);
@@ -763,106 +875,138 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const controlKey=req.headers[TASK_CONTROL_HEADER];
     if (header === undefined&&serviceKey===undefined&&taskKey===undefined&&controlKey===undefined) { authenticate(req, res, next); return; }
     void (async () => {
-      options.delegationGuard?.(req);
-      if([header,serviceKey,taskKey,controlKey].filter(v=>v!==undefined).length!==1)fail('AGENT_KEY_INVALID','请只使用一种Agent凭据',401);
-      let agent;
-      const applyAuthView = (target: AgentActor, auth: Partial<Pick<TokenPayload, 'roles' | 'roleIds' | 'permissions' | 'departmentIds' | 'authorizationLoaded'>> | void): AgentActor => {
-        if (!auth || typeof auth !== 'object') return target;
-        return {
-          ...target,
-          ...(auth.roles !== undefined ? { roles: [...auth.roles] } : {}),
-          ...(auth.roleIds !== undefined ? { roleIds: [...auth.roleIds] } : {}),
-          ...(auth.permissions !== undefined ? { permissions: [...auth.permissions] } : {}),
-          ...(auth.departmentIds !== undefined ? { departmentIds: [...auth.departmentIds] } : {}),
-          ...(auth.authorizationLoaded !== undefined ? { authorizationLoaded: auth.authorizationLoaded } : {}),
+      assertAgentAuthFailAllowed(req);
+      let authVerified = false;
+      try {
+        options.delegationGuard?.(req);
+        if([header,serviceKey,taskKey,controlKey].filter(v=>v!==undefined).length!==1)fail('AGENT_KEY_INVALID','请只使用一种Agent凭据',401);
+        let agent;
+        const applyAuthView = (target: AgentActor, auth: Partial<Pick<TokenPayload, 'roles' | 'roleIds' | 'permissions' | 'departmentIds' | 'authorizationLoaded'>> | void): AgentActor => {
+          if (!auth || typeof auth !== 'object') return target;
+          return {
+            ...target,
+            ...(auth.roles !== undefined ? { roles: [...auth.roles] } : {}),
+            ...(auth.roleIds !== undefined ? { roleIds: [...auth.roleIds] } : {}),
+            ...(auth.permissions !== undefined ? { permissions: [...auth.permissions] } : {}),
+            ...(auth.departmentIds !== undefined ? { departmentIds: [...auth.departmentIds] } : {}),
+            ...(auth.authorizationLoaded !== undefined ? { authorizationLoaded: auth.authorizationLoaded } : {}),
+          };
         };
-      };
-      if(controlKey!==undefined){
-        if(!/^\/mcp\/?$/.test(req.path))fail('AGENT_FORBIDDEN','任务连接只供MCP使用',403);
-        agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskControl(controlKey));
-        const controlAuth=await repository.authorizeTaskControlConnection(agent);
-        agent=applyAuthView(agent,controlAuth);
-        const control=agent.agentTaskControlLease!;
-        if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
-        if(req.method==='GET'&&!req.get('Mcp-Session-Id')){res.status(405).set('Allow','POST').end();return;}
-        if(req.method==='DELETE'){
-          const sessionHeader=req.get('Mcp-Session-Id');
-          if(sessionHeader!==undefined){
-            agent.agentTaskWorkerId=delegation.verifyTaskSession(control.taskId,control.hash,sessionHeader);
-            (req as any).taskSession=sessionHeader;
-          }
-        }else if(req.method==='POST'&&mcpBodyItems(req.body).some(item=>item.method==='initialize')){
-          if(req.get('Mcp-Session-Id'))fail('AGENT_TASK_SESSION_INVALID','请重新初始化任务连接',400);
-          if(!isInitializeMcpBody(req.body))fail('AGENT_TASK_SESSION_INVALID','请先单独初始化任务连接后再调用其他接口',400);
-          (req as any).taskSession=delegation.taskSession(control.taskId,control.hash);
-        }else{
-          const workerId=delegation.verifyTaskSession(control.taskId,control.hash,req.get('Mcp-Session-Id'));agent.agentTaskWorkerId=workerId;
-          (req as any).taskSession=req.get('Mcp-Session-Id');
-          const toolCalls=mcpBodyItems(req.body).filter(item=>item.method==='tools/call'&&item.id!==undefined);
-          if(toolCalls.length>0){
-            const rewriteItem=(item:Record<string,any>):Record<string,any>=>{
-              const params=item.params;
-              if(!params||typeof params!=='object'||Array.isArray(params)||typeof params.name!=='string')fail('INVALID_INPUT','工具调用参数无效',400);
-              const args=params.arguments??{};
-              if(!args||typeof args!=='object'||Array.isArray(args)||params.name==='bambook_workspaces')fail('AGENT_FORBIDDEN','任务连接已绑定公司和任务',403);
-              if(args.workspaceId!==undefined&&args.workspaceId!==control.workspaceId||params.name==='bambook_task'&&args.taskId!==undefined&&args.taskId!==control.taskId)fail('AGENT_FORBIDDEN','任务连接不能切换公司或任务',403);
-              return {...item,params:{...params,arguments:{...args,...(!['bambook_commands','bambook_manual'].includes(params.name)?{workspaceId:control.workspaceId}:{}),...(params.name==='bambook_task'?{taskId:control.taskId}:{})}}};
-            };
-            const rewrittenToolCalls=toolCalls.map(rewriteItem);
-            const finishCalls=rewrittenToolCalls.filter(item=>item.params.name==='bambook_task'&&item.params.arguments.action==='finish');
-            const businessCalls=rewrittenToolCalls.filter(item=>item.params.name!=='bambook_task'||!['status','finish'].includes(item.params.arguments.action));
-            if(finishCalls.length>0&&businessCalls.length>0)fail('INVALID_INPUT','结束任务调用不能与业务工具调用混合在同一批次',400);
-            if(businessCalls.length>1)fail('INVALID_INPUT','任务连接单次请求仅支持一条业务工具调用',400);
-            if(Array.isArray(req.body)){
-              const rewrittenByItem=new Map<Record<string,any>,Record<string,any>>();
-              toolCalls.forEach((orig,idx)=>rewrittenByItem.set(orig,rewrittenToolCalls[idx]));
-              req.body=req.body.map(item=>rewrittenByItem.get(item)??item);
-            }else{
-              req.body=rewrittenToolCalls[0];
+        const isMcpPath = /^\/mcp\/?$/.test(req.path);
+        const precheckMcp = (targetActor: TokenPayload) => {
+          if (!isMcpPath) return;
+          applyMcpRateLimit(req, targetActor);
+          checkMcpProtocol(req, res);
+          (req as any).mcpPrechecked = true;
+        };
+        if(controlKey!==undefined){
+          if(!isMcpPath)fail('AGENT_FORBIDDEN','任务连接只供MCP使用',403);
+          agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskControl(controlKey));
+          const controlAuth=await repository.authorizeTaskControlConnection(agent);
+          agent=applyAuthView(agent,controlAuth);
+          authVerified = true;
+          const control=agent.agentTaskControlLease!;
+          if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
+          if(req.method==='GET'&&!req.get('Mcp-Session-Id')){precheckMcp(agent);res.status(405).set('Allow','POST').end();return;}
+          if(req.method==='DELETE'){
+            const sessionHeader=req.get('Mcp-Session-Id');
+            if(sessionHeader!==undefined){
+              agent.agentTaskWorkerId=delegation.verifyTaskSession(control.taskId,control.hash,sessionHeader);
+              (req as any).taskSession=sessionHeader;
             }
-            if(businessCalls.length===1){
+            precheckMcp(agent);
+          }else if(req.method==='POST'&&mcpBodyItems(req.body).some(item=>item.method==='initialize')){
+            if(req.get('Mcp-Session-Id'))fail('AGENT_TASK_SESSION_INVALID','请重新初始化任务连接',400);
+            if(!isInitializeMcpBody(req.body))fail('AGENT_TASK_SESSION_INVALID','请先单独初始化任务连接后再调用其他接口',400);
+            precheckMcp(agent);
+            (req as any).taskSession=delegation.taskSession(control.taskId,control.hash);
+          }else{
+            const sessionHeader=req.get('Mcp-Session-Id');
+            const workerId=delegation.verifyTaskSession(control.taskId,control.hash,sessionHeader);
+            if(isMcpSessionRevoked(sessionHeader))fail('AGENT_TASK_SESSION_INVALID','任务会话已关闭，请重新连接',401);
+            agent.agentTaskWorkerId=workerId;
+            (req as any).taskSession=sessionHeader;
+            const toolCalls=mcpBodyItems(req.body).filter(item=>item.method==='tools/call'&&item.id!==undefined);
+            let singleBusinessCall: Record<string, any> | undefined;
+            if(toolCalls.length>0){
+              const rewriteItem=(item:Record<string,any>):Record<string,any>=>{
+                const params=item.params;
+                if(!params||typeof params!=='object'||Array.isArray(params)||typeof params.name!=='string')fail('INVALID_INPUT','工具调用参数无效',400);
+                const args=params.arguments??{};
+                if(!args||typeof args!=='object'||Array.isArray(args)||params.name==='bambook_workspaces')fail('AGENT_FORBIDDEN','任务连接已绑定公司和任务',403);
+                if(args.workspaceId!==undefined&&args.workspaceId!==control.workspaceId||params.name==='bambook_task'&&args.taskId!==undefined&&args.taskId!==control.taskId)fail('AGENT_FORBIDDEN','任务连接不能切换公司或任务',403);
+                return {...item,params:{...params,arguments:{...args,...(!['bambook_commands','bambook_manual'].includes(params.name)?{workspaceId:control.workspaceId}:{}),...(params.name==='bambook_task'?{taskId:control.taskId}:{})}}};
+              };
+              const rewrittenToolCalls=toolCalls.map(rewriteItem);
+              const finishCalls=rewrittenToolCalls.filter(item=>item.params.name==='bambook_task'&&item.params.arguments.action==='finish');
+              const businessCalls=rewrittenToolCalls.filter(item=>item.params.name!=='bambook_task'||!['status','finish'].includes(item.params.arguments.action));
+              if(finishCalls.length>0&&businessCalls.length>0)fail('INVALID_INPUT','结束任务调用不能与业务工具调用混合在同一批次',400);
+              if(businessCalls.length>1)fail('INVALID_INPUT','任务连接单次请求仅支持一条业务工具调用',400);
+              if(Array.isArray(req.body)){
+                const rewrittenByItem=new Map<Record<string,any>,Record<string,any>>();
+                toolCalls.forEach((orig,idx)=>rewrittenByItem.set(orig,rewrittenToolCalls[idx]));
+                req.body=req.body.map(item=>rewrittenByItem.get(item)??item);
+              }else{
+                req.body=rewrittenToolCalls[0];
+              }
+              if(businessCalls.length===1)singleBusinessCall=businessCalls[0];
+            }
+            // 前置限流与协议版本校验在任何写库/续租/扣步副作用之前执行（429/400 不消耗任务步数也不写库）。
+            precheckMcp(agent);
+            if(singleBusinessCall){
               agent=applyAuthView(await delegation.hydrateServiceActor(await repository.taskSessionActor(agent,workerId,delegation.makeTaskCredential)),controlAuth);agent.agentTaskWorkerId=workerId;
-              req.headers['x-bambook-task-operation']='session_'+createHash('sha256').update(workerId+':'+JSON.stringify(businessCalls[0].id)).digest('hex');
+              req.headers['x-bambook-task-operation']='session_'+createHash('sha256').update(workerId+':'+JSON.stringify(singleBusinessCall.id)).digest('hex');
             }else await repository.pulseTaskSession(agent,workerId);
-          }else await repository.pulseTaskSession(agent,workerId);
+          }
         }
+        else if(taskKey!==undefined){
+          agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskCredential(taskKey));
+          agent=applyAuthView(agent,await repository.authorizeAgentTaskConnection(agent));
+          authVerified = true;
+          if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
+          precheckMcp(agent);
+        }
+        else if(serviceKey!==undefined){
+          agent=await delegation.hydrateServiceActor(await repository.resolveAgentServiceKey(serviceKey));
+          if(isOversizedMcpBatch(req)){authVerified = true;rejectOversizedMcpBatch(req,res,agent);return;}
+          const items=mcpBodyItems(req.body);
+          const onlyTaskToolCalls=req.method==='POST'&&isMcpPath&&items.length>0&&(!Array.isArray(req.body)||items.length===req.body.length)&&items.every(item=>item.method==='tools/call'&&item.params?.name==='bambook_task');
+          if(req.path.includes('/agent-tasks')||onlyTaskToolCalls)agent=applyAuthView(agent,await repository.authorizeAgentTaskConnection(agent));
+          else agent=applyAuthView(agent,await repository.authorizeAgentConnection(agent));
+          authVerified = true;
+          precheckMcp(agent);
+        }
+        else {
+          if (typeof header !== 'string') fail('AGENT_DELEGATION_INVALID', '工作助手委托无效', 401);
+          let delegatedAuth: Awaited<ReturnType<typeof repository.authorizeAgentConnection>> | undefined;
+          agent=await delegation.authenticate(header, async actor=>{
+            delegatedAuth=await repository.authorizeAgentConnection(actor);
+          },true);
+          agent=applyAuthView(agent,delegatedAuth);
+          authVerified = true;
+          if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
+          precheckMcp(agent);
+        }
+        if (!agentRouteAllowed(req.method, req.path)) fail('AGENT_FORBIDDEN', '工作助手委托只能读取业务数据，不能调用此接口', 403);
+        const taskBusinessCalls=req.method==='POST'&&isMcpPath?mcpBodyItems(req.body).filter(item=>item.method==='tools/call'&&item.params?.name!=='bambook_task'):[];
+        if(agent.agentTaskLease&&taskBusinessCalls.length>1)fail('INVALID_INPUT','任务执行连接单次请求仅支持一条业务工具调用',400);
+        if(agent.agentTaskLease&&(req.method==='GET'&&!isMcpPath||taskBusinessCalls.length===1)){
+          const operation=req.get('X-Bambook-Task-Operation');
+          if(!operation||!/^[A-Za-z0-9_-]{8,116}$/.test(operation))fail('INVALID_INPUT','任务请求缺少有效操作编号',400);
+          const call=taskBusinessCalls[0];
+          const fresh=await repository.reserveAgentTaskRequest(agent,operation,{method:req.method,path:req.path,input:call?.params??req.query});
+          if(!fresh&&call?.params?.name!=='bambook_execute')fail('AGENT_TASK_READ_REPLAY','此读取已处理，请使用新的操作编号',409);
+          agent.agentTaskOperation=operation;
+        }
+        (req as Request & { actor: TokenPayload }).actor = agent;
+        res.setHeader('Cache-Control', 'private, no-store');
+        next();
+      } catch (error) {
+        if (!authVerified && error instanceof MistApiError && error.status === 401) {
+          recordAgentAuthFailure(req);
+        }
+        throw error;
       }
-      else if(taskKey!==undefined){
-        agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskCredential(taskKey));
-        agent=applyAuthView(agent,await repository.authorizeAgentTaskConnection(agent));
-        if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
-      }
-      else if(serviceKey!==undefined){
-        agent=await delegation.hydrateServiceActor(await repository.resolveAgentServiceKey(serviceKey));
-        if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
-        const items=mcpBodyItems(req.body);
-        const onlyTaskToolCalls=req.method==='POST'&&/^\/mcp\/?$/.test(req.path)&&items.length>0&&(!Array.isArray(req.body)||items.length===req.body.length)&&items.every(item=>item.method==='tools/call'&&item.params?.name==='bambook_task');
-        if(req.path.includes('/agent-tasks')||onlyTaskToolCalls)agent=applyAuthView(agent,await repository.authorizeAgentTaskConnection(agent));
-        else agent=applyAuthView(agent,await repository.authorizeAgentConnection(agent));
-      }
-      else {
-        if (typeof header !== 'string') fail('AGENT_DELEGATION_INVALID', '工作助手委托无效', 401);
-        let delegatedAuth: Awaited<ReturnType<typeof repository.authorizeAgentConnection>> | undefined;
-        agent=await delegation.authenticate(header, async actor=>{
-          delegatedAuth=await repository.authorizeAgentConnection(actor);
-        },true);
-        agent=applyAuthView(agent,delegatedAuth);
-        if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
-      }
-      if (!agentRouteAllowed(req.method, req.path)) fail('AGENT_FORBIDDEN', '工作助手委托只能读取业务数据，不能调用此接口', 403);
-      const taskBusinessCalls=req.method==='POST'&&/^\/mcp\/?$/.test(req.path)?mcpBodyItems(req.body).filter(item=>item.method==='tools/call'&&item.params?.name!=='bambook_task'):[];
-      if(agent.agentTaskLease&&taskBusinessCalls.length>1)fail('INVALID_INPUT','任务执行连接单次请求仅支持一条业务工具调用',400);
-      if(agent.agentTaskLease&&(req.method==='GET'&&!/^\/mcp\/?$/.test(req.path)||taskBusinessCalls.length===1)){
-        const operation=req.get('X-Bambook-Task-Operation');
-        if(!operation||!/^[A-Za-z0-9_-]{8,116}$/.test(operation))fail('INVALID_INPUT','任务请求缺少有效操作编号',400);
-        const call=taskBusinessCalls[0];
-        const fresh=await repository.reserveAgentTaskRequest(agent,operation,{method:req.method,path:req.path,input:call?.params??req.query});
-        if(!fresh&&call?.params?.name!=='bambook_execute')fail('AGENT_TASK_READ_REPLAY','此读取已处理，请使用新的操作编号',409);
-        agent.agentTaskOperation=operation;
-      }
-      (req as Request & { actor: TokenPayload }).actor = agent;
-      res.setHeader('Cache-Control', 'private, no-store');
-      next();
     })().catch(error => publicError(res, error));
   });
   router.use(publicEntryHostGuard);
@@ -963,6 +1107,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
                   }
                 }
                 if (!listed?.nextCursor) break;
+                const hasAttachments = [...sameConv.values()].some(item => Boolean(item.attachments && item.attachments.length > 0));
+                if (sameConv.size >= TASK_HISTORY_TURNS && hasAttachments) break;
                 cursor = listed.nextCursor;
               }
             } catch {
@@ -1012,8 +1158,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   }));
   // Older native clients have a closed type enum. Keep broad REST results compatible until explicit opt-in.
   const mailRecordReadOptions=(req:Request)=>{if(req.query.includeMailRecords!==undefined&&req.query.includeMailRecords!=='1')fail('INVALID_INPUT','邮件读取能力参数无效',400);return{excludeTypes:req.query.includeMailRecords==='1'?[]:['email_draft','email_send']};};
-  router.get('/workspaces/:id/agent-tasks',run(async(req,res)=>{exactBody(req.query,['cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.listAgentTasks(actor(req),req.params.id,req.query.cursor));}));
-  router.get('/workspaces/:id/agent-tasks/:taskId',run(async(req,res)=>{exactBody(req.query,['summary']);if(req.query.summary!==undefined&&req.query.summary!=='1')fail('INVALID_INPUT','任务查询字段无效',400);res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.getAgentTask(actor(req),req.params.id,req.params.taskId,req.query.summary==='1')});}));
+  router.get('/workspaces/:id/agent-tasks',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentTaskRateLimit);exactBody(req.query,['cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.listAgentTasks(current,req.params.id,req.query.cursor));}));
+  router.get('/workspaces/:id/agent-tasks/:taskId',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentTaskRateLimit);exactBody(req.query,['summary']);if(req.query.summary!==undefined&&req.query.summary!=='1')fail('INVALID_INPUT','任务查询字段无效',400);res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.getAgentTask(current,req.params.id,req.params.taskId,req.query.summary==='1')});}));
   router.get('/workspaces/:id/agent-tasks/:taskId/stream',run(async(req,res)=>{
     exactBody(req.query,[]);
     const currentActor=actor(req);
@@ -1217,19 +1363,24 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         }
       });
       req.once('aborted',onReqAborted);
+      // 建连窗口内若任务已写墓碑且无残留流快照，立即触发一次核验实现零延迟收束，不再干等 15s 心跳。
+      if(platformTaskStream.isTombstoned(key)&&!platformTaskStream.snapshot(key)){
+        void verifyAndKeepAlive();
+      }
     }catch{
       writer.close(true);
     }
   }));
   router.get('/workspaces/:id/agent-tasks/:taskId/attachments/:fileId', run(async (req, res) => {
+    const current = applyUserRateLimit(req, checkAgentTaskRateLimit);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     exactBody(req.query, []);
-    const { file, bytes } = await repository.downloadTaskAttachment(actor(req), req.params.id, req.params.taskId, req.params.fileId);
+    const { file, bytes } = await repository.downloadTaskAttachment(current, req.params.id, req.params.taskId, req.params.fileId);
     res.setHeader('Content-Disposition', attachmentDisposition(file.name));
     res.type('application/octet-stream').send(Buffer.from(bytes));
   }));
-  router.get('/workspaces/:id/agent-tasks/:taskId/history',run(async(req,res)=>{exactBody(req.query,['cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentTaskHistory(actor(req),req.params.id,req.params.taskId,req.query.cursor));}));
+  router.get('/workspaces/:id/agent-tasks/:taskId/history',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentTaskRateLimit);exactBody(req.query,['cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentTaskHistory(current,req.params.id,req.params.taskId,req.query.cursor));}));
   router.post('/workspaces/:id/personal-agent',run(async(req,res)=>{exactBody(req.body??{},[]);res.setHeader('Cache-Control','private, no-store');res.json({identity:await repository.ensurePersonalAgent(actor(req),req.params.id,delegation.makeServiceCredential,delegation.timestamp())});}));
   router.get('/workspaces/:id/personal-agent/activity', run(async (req, res) => {
     exactBody(req.query, []);
@@ -1292,6 +1443,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       });
     })();
   },run(async(req,res)=>{
+    const current=applyUserRateLimit(req,checkAgentTaskRateLimit);
     res.setHeader('Cache-Control','private, no-store');
     const files=Array.isArray(req.files)?req.files:[];
     let body=req.body;
@@ -1303,8 +1455,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const task=exactBody(body,['requestId','name','instructions','locale','conversationId','intentRefs','attachmentRefs','historyTaskIds']);
     const attachments=files.map(file=>({bytes:file.buffer,name:file.originalname,mimeType:file.mimetype,multipartFilename:true}));
     const item=attachments.length
-      ? await repository.assignPersonalAgentTask(actor(req),req.params.id,task,delegation.makeServiceCredential,undefined,attachments)
-      : await repository.assignPersonalAgentTask(actor(req),req.params.id,task,delegation.makeServiceCredential);
+      ? await repository.assignPersonalAgentTask(current,req.params.id,task,delegation.makeServiceCredential,undefined,attachments)
+      : await repository.assignPersonalAgentTask(current,req.params.id,task,delegation.makeServiceCredential);
     res.status(201).json({item});
   }));
   router.get('/workspaces/:id/agent-conversations',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.listConversations(actor(req),req.params.id));}));
@@ -1339,13 +1491,13 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/workspaces/:id/agent-task-capabilities',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json(await repository.platformTaskCapabilities(actor(req),req.params.id));}));
   router.get('/workspaces/:id/agent-task-notices',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json(await repository.listAgentTaskNotices(actor(req),req.params.id));}));
   router.post('/workspaces/:id/agent-task-notices/read',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.readAgentTaskNotices(actor(req),req.params.id,exactBody(req.body,['items'])));}));
-  router.post('/workspaces/:id/agent-tasks',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.status(201).json({item:await repository.createAgentTask(actor(req),req.params.id,exactBody(req.body,['requestId','identityId','name','instructions','executor','locale']))});}));
-  router.post('/workspaces/:id/agent-tasks/:taskId/claim',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.claimAgentTask(actor(req),req.params.id,req.params.taskId,exactBody(req.body,['requestId','workerId']),delegation.makeTaskCredential));}));
-  router.post('/workspaces/:id/agent-tasks/:taskId/issue',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.issueAgentTaskControl(actor(req),req.params.id,req.params.taskId,exactBody(req.body,['requestId','version']),delegation.makeTaskControl));}));
-  for(const action of ['pause','resume'] as const)router.post('/workspaces/:id/agent-tasks/:taskId/'+action,run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');const item=await repository.changeAgentTask(actor(req),req.params.id,req.params.taskId,action,exactBody(req.body,['requestId','version']));if(action==='pause')notifyTaskStopped(req.params.id,req.params.taskId,'paused');res.json({item});}));
-  router.post('/workspaces/:id/agent-tasks/:taskId/answer',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.answerAgentTaskQuestion(actor(req),req.params.id,req.params.taskId,exactBody(req.body,['requestId','version','questionId','answer']))});}));
-  router.post('/workspaces/:id/agent-tasks/:taskId/cancel',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');await repository.cancelAgentTask(actor(req),req.params.id,req.params.taskId,exactBody(req.body,['requestId','version']));notifyTaskStopped(req.params.id,req.params.taskId,'cancelled');res.json({item:await repository.getAgentTask(actor(req),req.params.id,req.params.taskId)});}));
-  for(const action of ['heartbeat','checkpoint','wait','finish'] as const)router.post('/workspaces/:id/agent-tasks/:taskId/'+action,run(async(req,res)=>{if(!isAgentActor(actor(req))||(actor(req) as any).agentTaskLease?.taskId!==req.params.taskId)fail('FORBIDDEN','请使用本任务执行连接',403);const body=exactBody(req.body,action==='heartbeat'?['sequence']:action==='checkpoint'?['requestId','summary']:action==='wait'?['requestId','summary','delaySeconds','until','condition']:['requestId','outcome','result']);res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.agentTaskRuntime(actor(req),req.params.id,action,body)});}));
+  router.post('/workspaces/:id/agent-tasks',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentTaskRateLimit);res.setHeader('Cache-Control','private, no-store');res.status(201).json({item:await repository.createAgentTask(current,req.params.id,exactBody(req.body,['requestId','identityId','name','instructions','executor','locale']))});}));
+  router.post('/workspaces/:id/agent-tasks/:taskId/claim',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentTaskRateLimit);res.setHeader('Cache-Control','private, no-store');res.json(await repository.claimAgentTask(current,req.params.id,req.params.taskId,exactBody(req.body,['requestId','workerId']),delegation.makeTaskCredential));}));
+  router.post('/workspaces/:id/agent-tasks/:taskId/issue',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentTaskRateLimit);res.setHeader('Cache-Control','private, no-store');res.json(await repository.issueAgentTaskControl(current,req.params.id,req.params.taskId,exactBody(req.body,['requestId','version']),delegation.makeTaskControl));}));
+  for(const action of ['pause','resume'] as const)router.post('/workspaces/:id/agent-tasks/:taskId/'+action,run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentTaskRateLimit);res.setHeader('Cache-Control','private, no-store');const item=await repository.changeAgentTask(current,req.params.id,req.params.taskId,action,exactBody(req.body,['requestId','version']));if(action==='pause')notifyTaskStopped(req.params.id,req.params.taskId,'paused');res.json({item});}));
+  router.post('/workspaces/:id/agent-tasks/:taskId/answer',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentTaskRateLimit);res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.answerAgentTaskQuestion(current,req.params.id,req.params.taskId,exactBody(req.body,['requestId','version','questionId','answer']))});}));
+  router.post('/workspaces/:id/agent-tasks/:taskId/cancel',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentTaskRateLimit);res.setHeader('Cache-Control','private, no-store');await repository.cancelAgentTask(current,req.params.id,req.params.taskId,exactBody(req.body,['requestId','version']));notifyTaskStopped(req.params.id,req.params.taskId,'cancelled');res.json({item:await repository.getAgentTask(current,req.params.id,req.params.taskId)});}));
+  for(const action of ['heartbeat','checkpoint','wait','finish'] as const)router.post('/workspaces/:id/agent-tasks/:taskId/'+action,run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentTaskRateLimit);if(!isAgentActor(current)||(current as any).agentTaskLease?.taskId!==req.params.taskId)fail('FORBIDDEN','请使用本任务执行连接',403);const body=exactBody(req.body,action==='heartbeat'?['sequence']:action==='checkpoint'?['requestId','summary']:action==='wait'?['requestId','summary','delaySeconds','until','condition']:['requestId','outcome','result']);res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.agentTaskRuntime(current,req.params.id,action,body)});}));
   // ChatGPT 订阅连接：凭据只留在服务器，响应只含连接状态与设备验证码。
   //   - 平台连接（管理员）：平台 AI 固定流程共用；测试期为管理员个人订阅，生产期改企业 API。
   //   - 个人连接（ai:chat）：仅供后续本机工作助手使用，不参与平台 AI。
@@ -1530,36 +1682,32 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/workspaces/:id/agent-identities',run(async(req,res)=>{const query=exactBody(req.query,['scope','cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentIdentities(actor(req),req.params.id,delegation.timestamp(),query.scope??'mine',query.cursor));}));
   router.post('/workspaces/:id/agent-identities',run(async(req,res)=>{const body=exactBody(req.body??{},['id','name','ownerId','mode']);res.setHeader('Cache-Control','private, no-store');res.status(201).json(await repository.createAgentIdentity(actor(req),req.params.id,body,delegation.timestamp()));}));
   router.post('/workspaces/:id/agent-identities/:identityId/configure',run(async(req,res)=>{const body=exactBody(req.body??{},['requestId','version','name','ownerId','mode','enabled']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.configureAgentIdentity(actor(req),req.params.id,req.params.identityId,body,delegation.timestamp()));}));
-  router.post('/workspaces/:id/agent-identities/:identityId/issue',run(async(req,res)=>{const body=exactBody(req.body??{},['requestId','version']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.issueAgentServiceKey(actor(req),req.params.id,req.params.identityId,body,delegation.makeServiceCredential,delegation.timestamp()));}));
+  router.post('/workspaces/:id/agent-identities/:identityId/issue',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentIssueRateLimit);const body=exactBody(req.body??{},['requestId','version']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.issueAgentServiceKey(current,req.params.id,req.params.identityId,body,delegation.makeServiceCredential,delegation.timestamp()));}));
   router.post('/workspaces/:id/agent-identities/:identityId/revoke',run(async(req,res)=>{const body=exactBody(req.body??{},['requestId','version']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.revokeAgentServiceKey(actor(req),req.params.id,req.params.identityId,body,delegation.timestamp()));}));
   router.get('/workspaces/:id/agent-identities/:identityId/history',run(async(req,res)=>{const query=exactBody(req.query,['cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentIdentityHistory(actor(req),req.params.id,req.params.identityId,query.cursor));}));
-  router.get('/workspaces/:id/agent-connections',run(async(req,res)=>{const query=exactBody(req.query,['cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentConnections(actor(req),req.params.id,query.cursor,delegation.timestamp()));}));
-  router.get('/workspaces/:id/agent-connections/:connectionId',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentConnection(actor(req),req.params.id,req.params.connectionId,delegation.timestamp()));}));
-  router.post('/workspaces/:id/agent-connections',run(async(req,res)=>{const input=exactBody(req.body??{},['id','name','mode']);const result=await repository.createAgentConnection(actor(req),req.params.id,input,delegation.prepareManaged,delegation.timestamp());res.setHeader('Cache-Control','private, no-store');res.status(201).json(connectionReply(result));}));
-  for(const action of ['renew','revoke'] as const)router.post('/workspaces/:id/agent-connections/:connectionId/'+action,run(async(req,res)=>{const input=exactBody(req.body??{},['requestId','version']);const result=await repository.changeAgentConnection(actor(req),req.params.id,req.params.connectionId,action,input,delegation.prepareManaged,delegation.timestamp());res.setHeader('Cache-Control','private, no-store');res.json(connectionReply(result));}));
+  router.get('/workspaces/:id/agent-connections',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentConnectionRateLimit);const query=exactBody(req.query,['cursor']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentConnections(current,req.params.id,query.cursor,delegation.timestamp()));}));
+  router.get('/workspaces/:id/agent-connections/:connectionId',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentConnectionRateLimit);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentConnection(current,req.params.id,req.params.connectionId,delegation.timestamp()));}));
+  router.post('/workspaces/:id/agent-connections',run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentConnectionRateLimit);const input=exactBody(req.body??{},['id','name','mode']);const result=await repository.createAgentConnection(current,req.params.id,input,delegation.prepareManaged,delegation.timestamp());res.setHeader('Cache-Control','private, no-store');res.status(201).json(connectionReply(result));}));
+  for(const action of ['renew','revoke'] as const)router.post('/workspaces/:id/agent-connections/:connectionId/'+action,run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentConnectionRateLimit);const input=exactBody(req.body??{},['requestId','version']);const result=await repository.changeAgentConnection(current,req.params.id,req.params.connectionId,action,input,delegation.prepareManaged,delegation.timestamp());res.setHeader('Cache-Control','private, no-store');res.json(connectionReply(result));}));
   // Compatibility entry for the desktop bridge: all newly issued credentials are registered v2.
   router.post('/agent/delegations', run(async (req, res) => {
+    const reqActor = applyUserRateLimit(req, checkAgentConnectionRateLimit);
     const body = exactBody(req.body ?? {}, ['mode','workspaceId','id']);
     if (body.mode !== undefined && body.mode !== 'read' && body.mode !== 'operate') fail('INVALID_INPUT', '委托类型无效', 400);
-    const current = await repository.currentActor(actor(req), 'ai:chat');
+    const current = await repository.currentActor(reqActor, 'ai:chat');
     if(typeof body.workspaceId!=='string'||typeof body.id!=='string')fail('CONNECTION_UPGRADE_REQUIRED','请更新客户端后重新连接',400);
-    const result=await repository.createAgentConnection(actor(req),body.workspaceId,{id:body.id,name:'桌面工作助手',mode:body.mode==='operate'?'operate':'read'},delegation.prepareManaged,delegation.timestamp());
+    const result=await repository.createAgentConnection(reqActor,body.workspaceId,{id:body.id,name:'桌面工作助手',mode:body.mode==='operate'?'operate':'read'},delegation.prepareManaged,delegation.timestamp());
     res.setHeader('Cache-Control', 'private, no-store');
     res.status(201).json({...connectionReply(result),readable:agentCatalog({...current,permissionCeiling:result.payload.ceil})});
   }));
   // 标准 MCP 接口（JSON-RPC）：读取、命令目录、预演与执行普通命令；高敏感命令须本人在系统中确认。
   const TASK_SESSION_INSTRUCTIONS = '此连接仅处理已绑定的公司任务。先用bambook_task的status读取任务内容，再查询当前业务；不必选择公司或填写任务编号。等待本人确认时停止业务操作，确认后重新读取结果再续办。任务结束报告不代替正式业务审批或收付款结果。' + MCP_SOURCE_RULES;
-  const checkMcpProtocol = (req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'private, no-store');
-    if (req.method === 'POST' && isInitializeMcpBody(req.body)) return;
-    const protocol = req.headers['mcp-protocol-version'];
-    if (protocol !== undefined && (typeof protocol !== 'string' || !MCP_PROTOCOL_VERSIONS.includes(protocol))) fail('MCP_PROTOCOL_UNSUPPORTED', '不支持该 MCP 协议版本，请重新连接', 400);
-  };
   router.post('/mcp', run(async (req, res) => {
-    const currentActor = applyMcpRateLimit(req);
-    checkMcpProtocol(req, res);
+    const currentActor = (req as any).mcpPrechecked ? actor(req) : applyMcpRateLimit(req);
+    if (!(req as any).mcpPrechecked) checkMcpProtocol(req, res);
+    const protocolVersion = typeof req.headers['mcp-protocol-version'] === 'string' ? req.headers['mcp-protocol-version'] : undefined;
     const describe = (error: any) => isTrustedPublicError(error) ? String(error.message) : '操作未完成，请稍后重试';
-    const reply = await handleMcpMessage(repository as unknown as McpRepository, currentActor, req.body, describe);
+    const reply = await handleMcpMessage(repository as unknown as McpRepository, currentActor, req.body, describe, { protocolVersion });
     if (reply === null) { res.status(202).end(); return; }
     const paired: Array<{ request: Record<string, any> | undefined; response: Record<string, any> }> = Array.isArray(reply)
       ? (() => {
@@ -1592,17 +1740,32 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     if (isAgentActor(currentActor) && currentActor.agentTaskLease) {
       for (const { request: item, response } of paired) {
         const tool = item?.params?.name, result = response.result;
-        if (item?.method === 'tools/call' && !['bambook_execute', 'bambook_task'].includes(tool) && !result?.isError && result?.structuredContent !== undefined) {
-          await repository.recordAgentTaskRead(currentActor, currentActor.agentTaskLease.workspaceId, result.structuredContent);
+        if (item?.method === 'tools/call' && !['bambook_execute', 'bambook_task'].includes(tool) && !result?.isError) {
+          let readData = result?.structuredContent;
+          if (readData === undefined && typeof result?.content?.[0]?.text === 'string') {
+            try { readData = JSON.parse(result.content[0].text); } catch { readData = undefined; }
+          }
+          if (readData !== undefined) {
+            await repository.recordAgentTaskRead(currentActor, currentActor.agentTaskLease.workspaceId, readData);
+          }
         }
       }
     }
     res.json(reply);
   }));
-  router.get('/mcp', run(async (req, res) => { applyMcpRateLimit(req); checkMcpProtocol(req, res); res.status(405).set('Allow', 'POST').end(); }));
+  router.get('/mcp', run(async (req, res) => {
+    if (!(req as any).mcpPrechecked) { applyMcpRateLimit(req); checkMcpProtocol(req, res); }
+    res.status(405).set('Allow', 'POST').end();
+  }));
   router.delete('/mcp', run(async (req, res) => {
-    applyMcpRateLimit(req);
-    checkMcpProtocol(req, res);
+    const currentActor = (req as any).mcpPrechecked ? actor(req) : applyMcpRateLimit(req);
+    if (!(req as any).mcpPrechecked) checkMcpProtocol(req, res);
+    if (isAgentActor(currentActor) && currentActor.agentTaskControlLease && currentActor.agentTaskWorkerId && typeof repository.releaseTaskSession === 'function') {
+      await repository.releaseTaskSession(currentActor, currentActor.agentTaskWorkerId);
+    }
+    if (typeof (req as any).taskSession === 'string' && (req as any).taskSession) {
+      revokeMcpSession((req as any).taskSession);
+    }
     res.status(204).end();
   }));
   router.get('/workspaces/:id/agent/query', run(async (req, res) => {
@@ -1942,7 +2105,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const result={workspace:{id:workspace.id,name:workspace.name,revision:workspace.revision},object};
     await repository.recordAgentTaskRead(currentActor,req.params.id,result);res.setHeader('Cache-Control','private, no-store');res.json(result);
   }));
-  router.get('/workspaces/:id/agent/mail-receiving',run(async(req,res)=>{const currentActor=applyAgentReadRateLimit(req);exactBody(req.query,[]);const {workspace}=await repository.getForAgent(currentActor,req.params.id);const items=await mail.receivingViews(currentActor,req.params.id);const result={workspace:{id:workspace.id,revision:workspace.revision},results:items,stateResults:await repository.mailStateViews(currentActor,req.params.id),serviceAvailable:options.mailReceiver?.running===true};await repository.recordAgentTaskRead(currentActor,req.params.id,result);res.setHeader('Cache-Control','private, no-store');res.json(result);}));
+  router.get('/workspaces/:id/agent/mail-receiving',run(async(req,res)=>{const currentActor=applyAgentReadRateLimit(req);exactBody(req.query,[]);const {workspace}=await repository.getForAgent(currentActor,req.params.id);const mailData=typeof repository.mailReceivingAndStateViews==='function'?await repository.mailReceivingAndStateViews(currentActor,req.params.id):{items:await mail.receivingViews(currentActor,req.params.id),stateResults:await repository.mailStateViews(currentActor,req.params.id)};const result={workspace:{id:workspace.id,revision:workspace.revision},results:mailData.items,stateResults:mailData.stateResults,serviceAvailable:options.mailReceiver?.running===true};await repository.recordAgentTaskRead(currentActor,req.params.id,result);res.setHeader('Cache-Control','private, no-store');res.json(result);}));
   router.get('/workspaces/:id/email/states',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json({serviceAvailable:options.mailReceiver?.running===true,items:await repository.mailStateViews(actor(req),req.params.id)});}));
   router.get('/workspaces/:id/email/receiving',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json({serviceAvailable:options.mailReceiver?.running===true,items:await mail.receivingViews(actor(req),req.params.id)});}));
   router.put('/workspaces/:id/email/accounts/:accountId/receiving',run(async(req,res)=>{const body=exactBody(req.body??{},['enabled','requestId','version','sourceGeneration']);if(body.enabled===true&&!options.mailReceiver?.running)fail('MAIL_RECEIVER_UNAVAILABLE','自动收件服务未运行，请稍后重试',503);res.setHeader('Cache-Control','private, no-store');res.json({item:await mail.setReceiving(actor(req),req.params.id,req.params.accountId,body)});}));
@@ -1978,8 +2141,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     return mail.verify(actor(req), req.params.id, req.params.sendId);
   }));
   router.get('/workspaces/:id/receipts/:requestId', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json({ receipt: await repository.receipt(actor(req), req.params.id, req.params.requestId) }); }));
-  router.get('/workspaces/:id/agent-audits', run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudits(actor(req),req.params.id,req.query as any));}));
-  router.get('/workspaces/:id/agent-audits/:requestId', run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudit(actor(req),req.params.id,req.params.requestId,req.query as any));}));
+  router.get('/workspaces/:id/agent-audits', run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentAuditRateLimit);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudits(current,req.params.id,req.query as any));}));
+  router.get('/workspaces/:id/agent-audits/:requestId', run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentAuditRateLimit);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudit(current,req.params.id,req.params.requestId,req.query as any));}));
   router.get('/workspaces/:id/credits/:creditId/versions/:versionId/preview.pdf', run(async (req, res) => {
     const document = await repository.previewCreditDocument(actor(req), req.params.id, req.params.creditId, req.params.versionId);
     res.setHeader('Cache-Control', 'private, no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');

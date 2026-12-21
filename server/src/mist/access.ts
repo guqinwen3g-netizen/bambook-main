@@ -113,7 +113,7 @@ const BILL_TAX_BASE_TEXT = new RegExp(
   'gi',
 );
 const maskBillTaxBaseText = (text: string) => text.replace(BILL_TAX_BASE_TEXT, TAX_BASE_MASKED_TEXT);
-const maskSupplierAccountNo = (accountNo: string) => {
+export const maskSupplierAccountNo = (accountNo: string) => {
   const compact = typeof accountNo === 'string' ? accountNo.replace(/\s+/g, '') : '';
   if (!compact) return '';
   if (/^\*+$/.test(compact)) return '****';
@@ -417,7 +417,18 @@ export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 
 export const canReadProductCost = (actor: TokenPayload) => canReadProcurementPrice(actor) || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost');
 export const canReadProductSourcePrice = (actor: TokenPayload) => hasScope(actor, 'suppliers:read') && canReadProductCost(actor);
 export const canReadQuotationCost = (actor: TokenPayload) => hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
+export const canReadSupplierBank = (actor: TokenPayload) => hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write');
 export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer' || type === 'fulfillment.stock.receiveOther');
+export const isQuotationCostCommand = (type?: string) => typeof type === 'string' && (type.startsWith('market.quotation.') || type === 'market.marginFloor.set');
+export const isProductCostCommand = (type?: string) => type === 'market.product.save';
+export const isProductSourcePriceCommand = (type?: string) => type === 'market.product.source.save' || type === 'market.product.source.remove';
+export const isFabricCostCommand = (type?: string) => typeof type === 'string' && type.startsWith('platform.fabricCost.');
+export const isSharedEmailSensitiveCommand = (type?: string) =>
+  type === 'email.draft.save'
+  || type === 'email.extraction.review'
+  || type === 'email.extraction.resolve'
+  || type === 'email.submitExtraction'
+  || type === 'email.server.analysis';
 const INTERNAL_SUPPLY_MARKUP_TEXT = /(?:内部(?:供料)?(?:加成|加价)(?:率|比例)?|markupPercent|internal\s+markup)\s*(?:[:：=]|为|是|调整为|至|→)?\s*-?\d+(?:\.\d+)?\s*%?/gi;
 const isInternalSupplyMarkupCommand = (type?: string) => type === 'order.create' || type === 'order.governance.saveDraft';
 export function hasExplicitInternalSupplyMarkup(command?: { type?: unknown; payload?: unknown }): boolean {
@@ -726,6 +737,661 @@ export function maskProcurementPriceInput(type: string, payload: Record<string, 
   if (!isProcurementPriceCommand(type)) return payload;
   const hiddenKeys = type === 'fulfillment.procurement.return' ? PROCUREMENT_RETURN_PRICE_KEYS : PROCUREMENT_PRICE_KEYS;
   return stripProcurementPriceValue(payload, hiddenKeys, seen, false, budget) as Record<string, unknown>;
+}
+const QUOTATION_COST_DROP_KEYS_BASE = new Set(['cost', 'unitCost', 'marginFloor', 'pricingTrialId', 'costingSnapshots', 'costingRefs', 'pricingTrialRefs', 'costingSnapshotIds']);
+const QUOTATION_COSTING_DROP_KEYS = new Set([
+  ...QUOTATION_COST_DROP_KEYS_BASE,
+  'supplierPrice', 'unitPrice', 'approvalCost', 'suggestedPrice', 'suggestedQuotePrice', 'unitDifference',
+  'targetPercent', 'marginPercent', 'minMarginPercent', 'components', 'basis', 'strategyBasis', 'sourceTerms',
+  'conversion', 'historyReference', 'fileIds',
+]);
+const QUOTATION_MARGIN_FLOOR_DROP_KEYS = new Set([...QUOTATION_COST_DROP_KEYS_BASE, 'minMarginPercent']);
+const PRODUCT_COST_DROP_KEYS = new Set(['cost']);
+const PRODUCT_SOURCE_PRICE_DROP_KEYS = new Set(['price', 'quoteTerms', 'previousTerms', 'newTerms', 'unitPrice', 'cost', 'from', 'to']);
+const FABRIC_COST_MATERIAL_DROP_KEYS = new Set(['pricePerKg', 'currency', 'note']);
+const FABRIC_COST_STANDARD_DROP_KEYS = new Set([
+  'supplierName', 'supplierId', 'note', 'orderTiers', 'baseFeeMatrix', 'weightRules', 'specialBlendAddons',
+  'weavingFeePerMeter', 'dyeingFeePerMeter', 'finishingFeePerMeter', 'feePerMeter', 'fee', 'selvedgeTextFee',
+]);
+const FABRIC_COST_SNAPSHOT_DROP_KEYS = new Set(['note', 'backingMaterialPrice', 'finishAddonBackingPrices', 'overridePricePerKg']);
+const FABRIC_COST_TEXT_RE = /(?:(?:工费|加工费|织造费|染整费|整理费|原料单价|纱价|坯布价|单米工费|每米工费|边字费)\s*[:：=]?\s*(?:[A-Z]{3}\s*)?[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:元|CNY|USD|EUR|%|\/米|\/kg|\/公斤))?)/gi;
+function maskFabricCostText(text: string): string {
+  return maskQuotationCostText(text.replace(FABRIC_COST_TEXT_RE, '[保密核价已隐藏]'));
+}
+const FABRIC_COST_STRICT_DROP_KEYS = new Set([
+  ...FABRIC_COST_MATERIAL_DROP_KEYS,
+  ...FABRIC_COST_STANDARD_DROP_KEYS,
+  ...FABRIC_COST_SNAPSHOT_DROP_KEYS,
+  'supplierQuoteCny', 'feePerMeter', 'price', 'unitPrice', 'cost',
+]);
+const AGENT_BANK_ACCOUNT_KEYS = new Set([...SUPPLIER_BANK_ACCOUNT_KEYS, 'accountnumber']);
+const AGENT_BANK_SNAPSHOT_LABEL_RE = /账户|账号|收款|银行|SWIFT|IBAN|Bank\s+Account|Account\s+No/i;
+
+function stripKeysAndMaskText(
+  value: unknown,
+  hiddenKeys: ReadonlySet<string>,
+  maskText: (text: string, key?: string) => string,
+  options?: {
+    preserveCommandType?: boolean;
+    preserveKeys?: ReadonlySet<string>;
+    keepEmptyHiddenValues?: boolean;
+    transformEntry?: (key: string, item: unknown) => { handled: true; value: unknown } | { handled: false };
+    seen?: WeakSet<object>;
+    budget?: MaskVisitBudget;
+  },
+): unknown {
+  const budget = options?.budget ?? { count: 0 };
+  const activeDepth = new WeakMap<object, number>();
+  const walk = (node: unknown, depth: number, keepCmdType: boolean, key?: string): unknown => {
+    if (typeof node === 'string') return maskText(node, key);
+    if (!node || typeof node !== 'object') return node;
+    if (!Array.isArray(node) && !isPlainObject(node)) return redactNonPlainObject(node);
+    if (++budget.count > MAX_MASK_NODE_VISITS) return '[RedactedObject]';
+    if (options?.seen?.has(node)) return '[Circular]';
+    if (activeDepth.has(node)) return '[Circular]';
+    if (depth >= MAX_MASK_RECURSION_DEPTH) return '[RedactedObject]';
+    activeDepth.set(node, depth);
+    try {
+      if (Array.isArray(node)) {
+        return node.map(item => walk(item, depth + 1, false, key));
+      }
+      const entries: Array<[string, unknown]> = [];
+      for (const [k, item] of Object.entries(node)) {
+        if (hiddenKeys.has(k)) {
+          if (options?.keepEmptyHiddenValues && (item === '' || item === null || item === undefined)) {
+            entries.push([k, item]);
+          }
+          continue;
+        }
+        if (keepCmdType && k === 'type' && typeof item === 'string') {
+          entries.push([k, item]);
+          continue;
+        }
+        if (options?.preserveKeys?.has(k) && typeof item === 'string') {
+          entries.push([k, item]);
+          continue;
+        }
+        if (options?.transformEntry) {
+          const transformed = options.transformEntry(k, item);
+          if (transformed.handled) {
+            entries.push([k, transformed.value]);
+            continue;
+          }
+        }
+        entries.push([k, walk(item, depth + 1, k === 'command', k)]);
+      }
+      return Object.fromEntries(entries);
+    } finally {
+      activeDepth.delete(node);
+    }
+  };
+  const res = walk(value, 0, Boolean(options?.preserveCommandType), undefined);
+  return budget.count > MAX_MASK_NODE_VISITS ? '[RedactedObject]' : res;
+}
+
+function maskProposalAwareInput(
+  type: string,
+  payload: Record<string, unknown>,
+  matches: (targetType: string) => boolean,
+  maskTarget: (targetType: string, value: unknown, failClosed: boolean, seen: WeakSet<object>, budget: MaskVisitBudget) => unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet(),
+  budget: MaskVisitBudget = { count: 0 },
+): Record<string, unknown> {
+  if (typeof type !== 'string') {
+    const out = maskTarget('', payload, true, seen, budget);
+    return isPlainObject(out) ? out : (out as Record<string, unknown>);
+  }
+  if (!isPlainObject(payload)) {
+    if (type === 'agent.proposal.create' || matches(type)) {
+      return maskTarget(type, payload, type === 'agent.proposal.create', seen, budget) as Record<string, unknown>;
+    }
+    return payload;
+  }
+  if (type === 'agent.proposal.create') {
+    if (depth >= MAX_PROPOSAL_UNWRAP_DEPTH) {
+      return maskTarget('', payload, true, seen, budget) as Record<string, unknown>;
+    }
+    const unwrapped = unwrapProposalCommand(type, payload, MAX_PROPOSAL_UNWRAP_DEPTH - depth);
+    const failClosed = unwrapped.tooDeep || unwrapped.invalid || !unwrapped.targetType.trim();
+    if (!failClosed && !matches(unwrapped.targetType)) return payload;
+    if (seen.has(payload)) return '[Circular]' as unknown as Record<string, unknown>;
+    seen.add(payload);
+    try {
+      const targetType = failClosed ? '' : unwrapped.targetType;
+      const out = Object.fromEntries(
+        Object.entries(payload).map(([k, item]): [string, unknown] => {
+          if (k === 'command' && isPlainObject(item)) {
+            const innerType = typeof item.type === 'string' ? item.type : '';
+            const maskedInner = Object.fromEntries(
+              Object.entries(item).map(([ik, iv]): [string, unknown] => {
+                if (ik === 'type' && typeof iv === 'string') return [ik, iv];
+                if (ik === 'payload' && isPlainObject(iv)) {
+                  if (innerType === 'agent.proposal.create') {
+                    if (seen.has(iv)) return [ik, '[Circular]'];
+                    const nextMasked = failClosed
+                      ? maskTarget('', iv, true, seen, budget)
+                      : maskProposalAwareInput(innerType, iv, matches, maskTarget, depth + 1, seen, budget);
+                    return [ik, nextMasked];
+                  }
+                  return [ik, maskTarget(targetType, iv, failClosed, seen, budget)];
+                }
+                return [ik, maskTarget(targetType, iv, failClosed, seen, budget)];
+              }),
+            );
+            return [k, maskedInner];
+          }
+          return [k, maskTarget(targetType, item, failClosed, seen, budget)];
+        }),
+      );
+      return budget.count > MAX_MASK_NODE_VISITS ? ('[RedactedObject]' as unknown as Record<string, unknown>) : out;
+    } finally {
+      seen.delete(payload);
+    }
+  }
+  if (!matches(type)) return payload;
+  return maskTarget(type, payload, false, seen, budget) as Record<string, unknown>;
+}
+
+export function maskQuotationCostInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  return maskProposalAwareInput(
+    type,
+    payload,
+    isQuotationCostCommand,
+    (targetType, value, failClosed, seen, budget) => {
+      const strict = failClosed || targetType === 'market.quotation.costing.save';
+      const hiddenKeys = strict
+        ? QUOTATION_COSTING_DROP_KEYS
+        : targetType === 'market.marginFloor.set'
+          ? QUOTATION_MARGIN_FLOOR_DROP_KEYS
+          : QUOTATION_COST_DROP_KEYS_BASE;
+      const useFullTextMask = strict
+        || targetType === 'market.quotation.feedback.add'
+        || targetType === 'market.marginFloor.set'
+        || targetType === 'market.quotation.decide';
+      const maskText = (text: string) => (useFullTextMask ? maskQuotationCostText(text) : maskExplicitQuotationCostText(text));
+      return stripKeysAndMaskText(value, hiddenKeys, maskText, { preserveCommandType: true, keepEmptyHiddenValues: !strict, seen, budget });
+    },
+  );
+}
+
+export function maskProductCostInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  return maskProposalAwareInput(
+    type,
+    payload,
+    isProductCostCommand,
+    (_targetType, value, failClosed, seen, budget) =>
+      stripKeysAndMaskText(
+        value,
+        PRODUCT_COST_DROP_KEYS,
+        text => (failClosed ? maskQuotationCostText(text) : maskExplicitQuotationCostText(text)),
+        { preserveCommandType: true, keepEmptyHiddenValues: !failClosed, seen, budget },
+      ),
+  );
+}
+
+export function maskProductSourcePriceInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  return maskProposalAwareInput(
+    type,
+    payload,
+    t => isProductSourcePriceCommand(t) || (t === 'market.product.save' && false),
+    (_targetType, value, failClosed, seen, budget) =>
+      stripKeysAndMaskText(value, PRODUCT_SOURCE_PRICE_DROP_KEYS, maskProcurementPriceText, {
+        preserveCommandType: true,
+        keepEmptyHiddenValues: !failClosed,
+        seen,
+        budget,
+      }),
+  );
+}
+
+export function maskFabricCostInput(
+  type: string,
+  payload: Record<string, unknown>,
+  options?: { canSeeSupplierQuote?: boolean },
+): Record<string, unknown> {
+  return maskProposalAwareInput(
+    type,
+    payload,
+    isFabricCostCommand,
+    (targetType, value, failClosed, seen, budget) => {
+      if (!failClosed && (targetType === 'platform.fabricCost.material.delete' || targetType === 'platform.fabricCost.standard.status')) {
+        return value;
+      }
+      if (failClosed) {
+        return stripKeysAndMaskText(value, FABRIC_COST_STRICT_DROP_KEYS, maskFabricCostText, {
+          preserveCommandType: true,
+          seen,
+          budget,
+        });
+      }
+      if (targetType === 'platform.fabricCost.material.save') {
+        return stripKeysAndMaskText(value, FABRIC_COST_MATERIAL_DROP_KEYS, maskFabricCostText, {
+          preserveCommandType: true,
+          seen,
+          budget,
+        });
+      }
+      if (targetType === 'platform.fabricCost.standard.save') {
+        return stripKeysAndMaskText(value, FABRIC_COST_STANDARD_DROP_KEYS, maskFabricCostText, {
+          preserveCommandType: true,
+          seen,
+          budget,
+          transformEntry: (key, item) => {
+            if (key === 'seriesAddons' && Array.isArray(item)) {
+              return {
+                handled: true,
+                value: item.map(a => (isPlainObject(a)
+                  ? {
+                      ...(typeof a.id === 'string' ? { id: a.id } : {}),
+                      ...(typeof a.name === 'string' ? { name: a.name } : {}),
+                    }
+                  : a)),
+              };
+            }
+            if (key === 'finishAddons' && Array.isArray(item)) {
+              return {
+                handled: true,
+                value: item.map(a => (isPlainObject(a)
+                  ? {
+                      ...(typeof a.id === 'string' ? { id: a.id } : {}),
+                      ...(typeof a.name === 'string' ? { name: a.name } : {}),
+                      ...(a.requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}),
+                    }
+                  : a)),
+              };
+            }
+            return { handled: false };
+          },
+        });
+      }
+      if (targetType === 'platform.fabricCost.snapshot.save') {
+        const dropKeys = options?.canSeeSupplierQuote
+          ? FABRIC_COST_SNAPSHOT_DROP_KEYS
+          : new Set([...FABRIC_COST_SNAPSHOT_DROP_KEYS, 'supplierQuoteCny']);
+        return stripKeysAndMaskText(value, dropKeys, maskFabricCostText, {
+          preserveCommandType: true,
+          seen,
+          budget,
+          transformEntry: (key, item) => {
+            if (key === 'customSpecialAddons' && Array.isArray(item)) {
+              return {
+                handled: true,
+                value: item.map(a => (isPlainObject(a) ? { ...(typeof a.name === 'string' ? { name: a.name } : {}) } : a)),
+              };
+            }
+            return { handled: false };
+          },
+        });
+      }
+      return stripKeysAndMaskText(value, FABRIC_COST_STRICT_DROP_KEYS, maskFabricCostText, {
+        preserveCommandType: true,
+        seen,
+        budget,
+      });
+    },
+  );
+}
+
+export function maskSupplierBankInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  if (typeof type !== 'string') {
+    const hints = collectSupplierBankHints(payload);
+    return maskSupplierBankPayload(payload, hints.accountNos, hints.swifts) as Record<string, unknown>;
+  }
+  const unwrapped = unwrapProposalCommand(type, payload);
+  const failClosed = unwrapped.tooDeep || unwrapped.invalid || !type.trim();
+  const isBank = isSupplierBankOrPayableCommand(unwrapped.targetType);
+  if (!isBank && !(failClosed && (type === 'agent.proposal.create' || !type.trim()))) return payload;
+  const hints = collectSupplierBankHints(payload);
+  return maskSupplierBankPayload(payload, hints.accountNos, hints.swifts) as Record<string, unknown>;
+}
+
+export type SharedMailMaskContext = {
+  personalAccountIds: ReadonlySet<string>;
+  sharedAccountIds: ReadonlySet<string>;
+  messageAccountById: ReadonlyMap<string, string>;
+  draftAccountById: ReadonlyMap<string, string>;
+};
+
+function buildSharedMailMaskContext(state: MistState | undefined, actorId: string): SharedMailMaskContext | undefined {
+  const email = state?.email;
+  if (!email) return undefined;
+  const personalAccountIds = new Set<string>();
+  const sharedAccountIds = new Set<string>();
+  for (const acc of email.accounts || []) {
+    if (acc.kind === 'personal' && acc.ownerId && acc.ownerId === actorId) personalAccountIds.add(acc.id);
+    else sharedAccountIds.add(acc.id);
+  }
+  const messageAccountById = new Map<string, string>();
+  for (const m of email.messages || []) {
+    if (typeof m.id === 'string' && typeof m.accountId === 'string') messageAccountById.set(m.id, m.accountId);
+  }
+  const draftAccountById = new Map<string, string>();
+  for (const d of email.drafts || []) {
+    if (typeof d.id === 'string' && typeof d.accountId === 'string') draftAccountById.set(d.id, d.accountId);
+  }
+  return { personalAccountIds, sharedAccountIds, messageAccountById, draftAccountById };
+}
+
+function isTargetSharedEmail(targetType: string, targetPayload: Record<string, unknown> | undefined, ctx?: SharedMailMaskContext): boolean {
+  if (!ctx) return true; // fail-closed without mailbox ownership proof
+  let accountId: string | undefined;
+  if (targetType === 'email.draft.save') {
+    const input = isPlainObject(targetPayload?.input) ? targetPayload.input : undefined;
+    if (typeof input?.accountId === 'string' && input.accountId) accountId = input.accountId;
+    else if (typeof targetPayload?.accountId === 'string' && targetPayload.accountId) accountId = targetPayload.accountId;
+    else if (typeof targetPayload?.id === 'string') accountId = ctx.draftAccountById.get(targetPayload.id);
+  } else {
+    const msgId = typeof targetPayload?.id === 'string' ? targetPayload.id : (typeof targetPayload?.messageId === 'string' ? targetPayload.messageId : undefined);
+    if (msgId) accountId = ctx.messageAccountById.get(msgId);
+    else if (typeof targetPayload?.accountId === 'string' && targetPayload.accountId) accountId = targetPayload.accountId;
+  }
+  if (accountId && ctx.personalAccountIds.has(accountId)) return false;
+  return true;
+}
+
+const EMAIL_PRESERVE_STRING_KEYS = new Set(['id', 'accountId', 'messageId', 'taskId', 'analysisId', 'replyToId', 'template', 'outcome', 'kind', 'entityId']);
+
+export function maskSharedMailCostInput(
+  type: string,
+  payload: Record<string, unknown>,
+  actor: TokenPayload,
+  sharedMailCtx?: SharedMailMaskContext,
+): Record<string, unknown> {
+  const missingQuoteCost = !canReadQuotationCost(actor);
+  const missingProcPrice = !canReadProcurementPrice(actor);
+  if (!missingQuoteCost && !missingProcPrice) return payload;
+  const maskStructured = (text: string) => {
+    if (missingQuoteCost && missingProcPrice) return maskQuotationCostText(text);
+    if (missingQuoteCost) return maskExplicitQuotationCostText(text);
+    return maskProcurementPriceText(text);
+  };
+  const maskProse = (text: string) => {
+    let out = text;
+    if (missingQuoteCost) out = maskExplicitQuotationCostText(out);
+    if (missingProcPrice) out = maskExplicitProcurementPriceText(out);
+    return out;
+  };
+  const unwrapped = unwrapProposalCommand(type, payload);
+  if (!unwrapped.tooDeep && !unwrapped.invalid && isSharedEmailSensitiveCommand(unwrapped.targetType)) {
+    if (!isTargetSharedEmail(unwrapped.targetType, unwrapped.targetPayload, sharedMailCtx)) return payload;
+  }
+  return maskProposalAwareInput(
+    type,
+    payload,
+    isSharedEmailSensitiveCommand,
+    (targetType, value, failClosed, seen, budget) => {
+      const maskText = !failClosed && targetType === 'email.draft.save' ? maskProse : maskStructured;
+      return stripKeysAndMaskText(value, new Set(), maskText, {
+        preserveCommandType: true,
+        preserveKeys: EMAIL_PRESERVE_STRING_KEYS,
+        seen,
+        budget,
+      });
+    },
+  );
+}
+
+/** 面向 Agent/MCP 读取的银行账号（末 4 位）与 SWIFT（****）统一脱敏，与 agentRead.ts 一致。 */
+export function maskAgentBankValue(value: unknown, keyHint?: string, budget: MaskVisitBudget = { count: 0 }): unknown {
+  const hints = collectSupplierBankHints(value);
+  const maskFreeText = (text: string, label?: string): string => {
+    const sensitiveLabel = Boolean(label && AGENT_BANK_SNAPSHOT_LABEL_RE.test(label));
+    if (sensitiveLabel) {
+      let out = maskSupplierPayeeSnapshot(text, { accountNo: hints.accountNos[0], swift: hints.swifts[0] });
+      out = out.replace(/(?<![A-Za-z0-9])(SWIFT[:：\s]+)(?:已隐藏|[A-Za-z0-9-]+)/gi, '$1****');
+      if (/SWIFT/i.test(label!) && !out.includes('****') && out.trim() && /^[A-Za-z0-9\s-]+$/.test(out.trim())) {
+        return '****';
+      }
+      return out;
+    }
+    let out = text;
+    if (/(?<![A-Za-z0-9])SWIFT[:：\s]+[A-Za-z0-9-]+/i.test(out)) {
+      out = out.replace(/(?<![A-Za-z0-9])(SWIFT[:：\s]+)[A-Za-z0-9-]+/gi, '$1****');
+    }
+    for (const sw of hints.swifts) {
+      const trimmed = sw.trim();
+      if (trimmed.length >= 6) {
+        out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(trimmed)}(?![A-Za-z0-9])`, 'gi'), '****');
+      }
+    }
+    for (const acc of hints.accountNos) {
+      const compact = acc.replace(/[\s-]+/g, '');
+      if (compact.length >= 6 && !/^\*+$/.test(compact) && !/^\*+[^*]{1,4}$/.test(compact)) {
+        const flex = compact.split('').map(escapeRegExp).join('[\\s-]*');
+        out = out.replace(new RegExp(`(?<![A-Za-z0-9*-])${flex}(?![A-Za-z0-9-])`, 'g'), maskSupplierAccountNo(compact));
+      }
+    }
+    if (/(?:银行账号|收款账户|付款账户|IBAN|account\s*no)/i.test(out)) {
+      out = maskAccountNumbersInText(out);
+    }
+    return out;
+  };
+  if (typeof value === 'string' && keyHint) {
+    const norm = normalizeSupplierBankKey(keyHint);
+    if (AGENT_BANK_ACCOUNT_KEYS.has(norm)) return maskSupplierAccountNo(value);
+    if (SUPPLIER_BANK_DROP_KEYS.has(norm)) return value.trim() ? '****' : '';
+    return maskFreeText(value, keyHint);
+  }
+  const activeDepth = new WeakMap<object, number>();
+  const walk = (node: unknown, depth: number, keepCmdType: boolean): unknown => {
+    if (typeof node === 'string') return maskFreeText(node);
+    if (!node || typeof node !== 'object') return node;
+    if (!Array.isArray(node) && !isPlainObject(node)) return redactNonPlainObject(node);
+    if (++budget.count > MAX_MASK_NODE_VISITS) return '[RedactedObject]';
+    if (activeDepth.has(node)) return '[Circular]';
+    if (depth >= MAX_MASK_RECURSION_DEPTH) return '[RedactedObject]';
+    activeDepth.set(node, depth);
+    try {
+      if (Array.isArray(node)) {
+        return node.map(item => walk(item, depth + 1, false));
+      }
+      const isHistoricalBank = (node.state === 'replaced' || node.state === 'disabled') && ('accountNo' in node || 'swift' in node);
+      if (typeof node.label === 'string' && typeof node.value === 'string' && Object.keys(node).length <= 3) {
+        return { ...node, value: maskFreeText(node.value, node.label) };
+      }
+      const entries: Array<[string, unknown]> = [];
+      for (const [k, item] of Object.entries(node)) {
+        const norm = normalizeSupplierBankKey(k);
+        if (SUPPLIER_BANK_DROP_KEYS.has(norm)) {
+          if (isHistoricalBank) continue;
+          if (typeof item === 'string') {
+            entries.push([k, item.trim() ? '****' : '']);
+          }
+          continue;
+        }
+        if (AGENT_BANK_ACCOUNT_KEYS.has(norm) && (typeof item === 'string' || typeof item === 'number')) {
+          const text = String(item);
+          entries.push([k, isHistoricalBank ? (text.trim() ? '****' : '') : maskSupplierAccountNo(text)]);
+          continue;
+        }
+        if (keepCmdType && k === 'type' && typeof item === 'string') {
+          entries.push([k, item]);
+          continue;
+        }
+        entries.push([k, walk(item, depth + 1, k === 'command')]);
+      }
+      return Object.fromEntries(entries);
+    } finally {
+      activeDepth.delete(node);
+    }
+  };
+  const res = walk(value, 0, false);
+  return budget.count > MAX_MASK_NODE_VISITS ? '[RedactedObject]' : res;
+}
+
+/** 统一敏感命令输入掩码入口：覆盖计税依据、采购单价、内部供料加成、报价成本、产品成本/来源价、面料核价、银行账户与共享邮箱。 */
+export function maskSensitiveCommandInput(
+  actor: TokenPayload,
+  type: string,
+  payload: Record<string, unknown>,
+  options?: { state?: MistState; sharedMailCtx?: SharedMailMaskContext },
+): Record<string, unknown> {
+  let out = payload;
+  if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) out = maskTaxBaseInput(type, out);
+  if (!canReadProcurementPrice(actor)) out = maskProcurementPriceInput(type, out);
+  if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) out = maskInternalSupplyMarkupInput(type, out);
+  if (!canReadQuotationCost(actor)) out = maskQuotationCostInput(type, out);
+  if (!canReadProductCost(actor)) out = maskProductCostInput(type, out);
+  if (!canReadProductSourcePrice(actor)) out = maskProductSourcePriceInput(type, out);
+  if (!hasScope(actor, 'sensitive:cost' as PermissionScope)) {
+    out = maskFabricCostInput(type, out, { canSeeSupplierQuote: hasScope(actor, 'suppliers:read') });
+  }
+  if (!canReadSupplierBank(actor)) out = maskSupplierBankInput(type, out);
+  if (!canReadQuotationCost(actor) || !canReadProcurementPrice(actor)) {
+    const ctx = options?.sharedMailCtx ?? buildSharedMailMaskContext(options?.state, actor.userId);
+    out = maskSharedMailCostInput(type, out, actor, ctx);
+  }
+  return out;
+}
+
+/** 统一命令输出/预演事件/报错文本脱敏入口，按 actor 缺失权限依次掩码计税依据、采购单价、报价成本、内部加成率与银行账户。 */
+export function maskCommandOutputText(actor: TokenPayload, commandType: string | undefined, text: string): string {
+  if (typeof text !== 'string' || !text) return text;
+  let out = text;
+  const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
+  if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) {
+    if (isTaxBaseCommand(commandType)) out = maskTaxBaseText(out);
+    else if (commandType?.startsWith('payable.bill.')) out = maskBillTaxBaseText(out);
+    else if (!commandType || commandType === 'agent.proposal.create') out = maskTaxBaseText(maskBillTaxBaseText(out));
+  }
+  if (!canReadProcurementPrice(actor)) {
+    if (
+      isProcurementPriceCommand(commandType)
+      || commandType?.startsWith('fulfillment.inventory.')
+      || commandType?.startsWith('fulfillment.stock.')
+      || commandType?.startsWith('market.product.source.')
+    ) {
+      out = maskProcurementPriceText(out);
+    } else {
+      out = maskExplicitProcurementPriceText(out);
+    }
+  }
+  if (!canReadQuotationCost(actor)) {
+    out = maskExplicitQuotationCostText(out);
+  }
+  if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
+    out = maskInternalSupplyMarkupText(out);
+    if (isQuotationCostCommand(commandType)) {
+      out = maskExplicitQuotationCostText(out);
+    }
+  }
+  if (!canReadSupplierBank(actor) || isAgent) {
+    if (
+      isSupplierBankOrPayableCommand(commandType)
+      || (isAgent && commandType === 'settings.update')
+      || !commandType
+      || commandType === 'agent.proposal.create'
+      || /(?:SWIFT[:：\s]+[A-Za-z0-9-]+|银行账号|收款账户|IBAN)/i.test(out)
+    ) {
+      out = maskSupplierBankSummary(out);
+    }
+  }
+  return out;
+}
+
+function maskAdditionalSensitiveProposals(next: MistState, actor: TokenPayload, sourceState: MistState) {
+  if (!next.agentProposals?.length) return;
+  const needQuoteCost = !canReadQuotationCost(actor);
+  const needProductCost = !canReadProductCost(actor);
+  const needProductSource = !canReadProductSourcePrice(actor);
+  const needFabricCost = !hasScope(actor, 'sensitive:cost' as PermissionScope);
+  const needSharedMail = needQuoteCost || !canReadProcurementPrice(actor);
+  if (!needQuoteCost && !needProductCost && !needProductSource && !needFabricCost && !needSharedMail) return;
+  const sharedMailCtx = needSharedMail ? buildSharedMailMaskContext(sourceState, actor.userId) : undefined;
+  const canSeeSupplierQuote = hasScope(actor, 'suppliers:read');
+
+  let changed = false;
+  const projected = next.agentProposals.map(p => {
+    if (p.command === undefined) return p;
+    if (!isPlainObject(p.command)) {
+      changed = true;
+      const safeSummary = maskProposalSummary(
+        p.summary,
+        text => maskQuotationCostText(text),
+        item => stripKeysAndMaskText(item, QUOTATION_COSTING_DROP_KEYS, maskQuotationCostText),
+      ) as typeof p.summary;
+      return { ...p, summary: safeSummary, command: { type: '', payload: {} } };
+    }
+    const rawType = p.command.type;
+    const cmdType = typeof rawType === 'string' ? rawType : '';
+    const rawPayload = p.command.payload;
+    const unwrapped = unwrapProposalCommand(rawType, rawPayload);
+    const isInvalidType = typeof rawType !== 'string' || !rawType.trim();
+    const isProposalWrapper = cmdType === 'agent.proposal.create';
+    const failClosed = unwrapped.tooDeep || unwrapped.invalid || isInvalidType;
+    const targetType = unwrapped.targetType;
+
+    const hitQuote = needQuoteCost && (isQuotationCostCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
+    const hitProdCost = needProductCost && (isProductCostCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
+    const hitProdSrc = needProductSource && (isProductSourcePriceCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
+    const hitFabric = needFabricCost && (isFabricCostCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
+    const hitSharedMail = needSharedMail && (
+      (failClosed && (isProposalWrapper || isInvalidType))
+      || (isSharedEmailSensitiveCommand(targetType) && isTargetSharedEmail(targetType, unwrapped.targetPayload, sharedMailCtx))
+    );
+
+    if (!hitQuote && !hitProdCost && !hitProdSrc && !hitFabric && !hitSharedMail) return p;
+
+    let maskedPayload: unknown = isPlainObject(rawPayload) ? rawPayload : {};
+    let safeSummary = p.summary;
+
+    const applySummaryMask = (maskText: (s: string) => string, maskOther: (v: unknown) => unknown) => {
+      safeSummary = maskProposalSummary(safeSummary, maskText, maskOther) as typeof p.summary;
+    };
+
+    if (hitQuote) {
+      const useFullText = failClosed
+        || targetType === 'market.quotation.costing.save'
+        || targetType === 'market.quotation.feedback.add'
+        || targetType === 'market.marginFloor.set'
+        || targetType === 'market.quotation.decide';
+      const fn = useFullText ? maskQuotationCostText : maskExplicitQuotationCostText;
+      applySummaryMask(fn, item => stripKeysAndMaskText(item, QUOTATION_COSTING_DROP_KEYS, fn));
+      if (isPlainObject(maskedPayload)) maskedPayload = maskQuotationCostInput(cmdType, maskedPayload);
+    }
+    if (hitProdCost) {
+      const fn = failClosed ? maskQuotationCostText : maskExplicitQuotationCostText;
+      applySummaryMask(fn, item => stripKeysAndMaskText(item, PRODUCT_COST_DROP_KEYS, fn));
+      if (isPlainObject(maskedPayload)) maskedPayload = maskProductCostInput(cmdType, maskedPayload);
+    }
+    if (hitProdSrc) {
+      applySummaryMask(maskProcurementPriceText, item => stripKeysAndMaskText(item, PRODUCT_SOURCE_PRICE_DROP_KEYS, maskProcurementPriceText));
+      if (isPlainObject(maskedPayload)) maskedPayload = maskProductSourcePriceInput(cmdType, maskedPayload);
+    }
+    if (hitFabric) {
+      applySummaryMask(maskFabricCostText, item => stripKeysAndMaskText(item, FABRIC_COST_STRICT_DROP_KEYS, maskFabricCostText));
+      if (isPlainObject(maskedPayload)) maskedPayload = maskFabricCostInput(cmdType, maskedPayload, { canSeeSupplierQuote });
+    }
+    if (hitSharedMail) {
+      const missingProc = !canReadProcurementPrice(actor);
+      const fn = (!failClosed && targetType === 'email.draft.save')
+        ? (text: string) => {
+            let out = text;
+            if (needQuoteCost) out = maskExplicitQuotationCostText(out);
+            if (missingProc) out = maskExplicitProcurementPriceText(out);
+            return out;
+          }
+        : (text: string) => {
+            if (needQuoteCost && missingProc) return maskQuotationCostText(text);
+            if (needQuoteCost) return maskExplicitQuotationCostText(text);
+            return maskProcurementPriceText(text);
+          };
+      applySummaryMask(fn, item => stripKeysAndMaskText(item, new Set(), fn, { preserveKeys: EMAIL_PRESERVE_STRING_KEYS }));
+      if (isPlainObject(maskedPayload)) maskedPayload = maskSharedMailCostInput(cmdType, maskedPayload, actor, sharedMailCtx);
+    }
+
+    changed = true;
+    return {
+      ...p,
+      summary: safeSummary,
+      command: {
+        type: cmdType,
+        payload: isPlainObject(maskedPayload) ? maskedPayload : {},
+      },
+    };
+  });
+  if (changed) next.agentProposals = projected;
 }
 /** 命令输入里属于计税依据的字段：专票税额、税率；退税核准额与到账勾稽额。 */
 const TAX_INPUT_KEYS = new Set(['taxAmount', 'taxRate']);
@@ -1239,8 +1905,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         } : r),
       };
     }
+    const otherReceiptStockIds = new Set<string>();
     if (next.fulfillment?.stock?.some(s => s.otherReceipt)) {
-      const otherReceiptStockIds = new Set<string>();
       next.fulfillment = {
         ...next.fulfillment,
         stock: next.fulfillment.stock.map(s => {
@@ -1252,19 +1918,21 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             otherReceipt: {
               ...restOther,
               costMasked: true,
+              ...(restOther.source ? { source: maskProcurementPriceText(restOther.source) } : {}),
               ...(restOther.evidence ? { evidence: maskProcurementPriceText(restOther.evidence) } : {}),
             },
           };
         }),
-        ...(next.fulfillment.stockMovements?.some(m => otherReceiptStockIds.has(m.stockId) && typeof m.note === 'string' && m.note)
-          ? {
-              stockMovements: next.fulfillment.stockMovements.map(m => (
-                otherReceiptStockIds.has(m.stockId) && typeof m.note === 'string' && m.note
-                  ? { ...m, note: maskProcurementPriceText(m.note) }
-                  : m
-              )),
-            }
-          : {}),
+      };
+    }
+    if (next.fulfillment?.stockMovements?.some(m => (otherReceiptStockIds.has(m.stockId) || m.kind === 'receive' || m.kind === 'return') && typeof m.note === 'string' && m.note)) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        stockMovements: next.fulfillment.stockMovements.map(m => (
+          (otherReceiptStockIds.has(m.stockId) || m.kind === 'receive' || m.kind === 'return') && typeof m.note === 'string' && m.note
+            ? { ...m, note: maskProcurementPriceText(m.note) }
+            : m
+        )),
       };
     }
     if (next.rfqs?.length) {
@@ -1285,7 +1953,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       })) as typeof next.rfqs;
     }
     const isProcurementPriceEvent = (e: MistState['events'][number]) =>
-      e.entityType === 'procurement' || e.entityType === 'purchase' || e.entityType === 'rfq' || e.entityType === 'product' || (e.entityType === 'development' && e.text.includes('询价'));
+      e.entityType === 'procurement' || e.entityType === 'purchase' || e.entityType === 'rfq' || e.entityType === 'product' || e.entityType === 'inventory' || e.entityType === 'stock' || (e.entityType === 'development' && e.text.includes('询价'));
     if (next.events?.some(isProcurementPriceEvent)) {
       next.events = next.events.map(e => isProcurementPriceEvent(e) ? { ...e, text: maskProcurementPriceText(e.text) } : e);
     }
@@ -1335,8 +2003,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     }
   }
   // 供应商收款账户脱敏：无开票写或凭证读写权限时仅保留账号末 4 位并移除 SWIFT（同步覆盖付款申请冻结账户及审批快照）。
-  const canReadSupplierBank = hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write');
-  if (!canReadSupplierBank) {
+  const supplierBankVisible = canReadSupplierBank(actor);
+  if (!supplierBankVisible) {
     if (next.market?.suppliers?.some(s => s.bankAccounts?.length)) {
       next.market = {
         ...next.market,
@@ -1636,6 +2304,28 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       ? { ...n, title: maskQuotationCostText(n.title), ...(n.detail ? { detail: maskQuotationCostText(n.detail) } : {}) }
       : n);
   }
+  // 无 sensitive:profit 时剥离报价审批中的定价试算引用（pricingTrialRefs），堵住 getMarketReviews 经定价试算展开 profitMargin% 旁路。
+  if (!hasScope(actor, 'sensitive:profit' as PermissionScope) && next.market?.quotations?.some(q => q.approval?.pricingTrialRefs?.length || q.approvalHistory?.some(a => a.pricingTrialRefs?.length))) {
+    const stripPricingTrialRefs = <T extends { pricingTrialRefs?: unknown }>(approval: T): T => {
+      if (!approval || !approval.pricingTrialRefs) return approval;
+      const { pricingTrialRefs: _trialRefs, ...rest } = approval;
+      return rest as T;
+    };
+    next.market = {
+      ...next.market,
+      quotations: next.market.quotations.map(q => (
+        q.approval?.pricingTrialRefs?.length || q.approvalHistory?.some(a => a.pricingTrialRefs?.length)
+          ? {
+              ...q,
+              ...(q.approval ? { approval: stripPricingTrialRefs(q.approval) } : {}),
+              ...(q.approvalHistory?.length ? { approvalHistory: q.approvalHistory.map(stripPricingTrialRefs) } : {}),
+            }
+          : q
+      )),
+    };
+  }
+  // 统一补齐报价成本、产品成本/来源价、面料核价与共享邮箱提议脱敏（递归解包 + fail-closed）。
+  maskAdditionalSensitiveProposals(next, actor, state);
   const restrictedFiles = new Set(scopedHiddenFiles(next));
   // 印章图片只给公司管理员（本机空间为所有者）与该章用印人，Agent 一律不给；用印与签字记录按所涉业务记录裁剪（见 mistSeals）。
   const maintainer = fileMaintainer(actor, ownerId);

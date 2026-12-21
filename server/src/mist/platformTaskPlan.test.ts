@@ -1,5 +1,5 @@
 import{expect,it}from'vitest';
-import{compactPlatformTaskSteps,isBatchableSafeDraftPlan,isParallelReadBatch,newPlatformTaskStep,parsePlatformTaskBatch,parsePlatformTaskPlan,PLATFORM_TASK_BATCH_LIMIT,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_FOLD_CHUNK_SIZE,PLATFORM_TASK_HISTORY_BUDGET,platformTaskHistory,resolvePlatformFileContinuation,shortPdfTailPlan}from'./platformTaskPlan';
+import{compactPlatformTaskSteps,isBatchableSafeDraftPlan,isParallelReadBatch,newPlatformTaskStep,parsePlatformTaskBatch,parsePlatformTaskPlan,PLATFORM_TASK_BATCH_LIMIT,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_FOLD_CHUNK_SIZE,PLATFORM_TASK_HISTORY_BUDGET,PLATFORM_TASK_RESULT_LIMIT,platformTaskHistory,resolvePlatformFileContinuation,shortPdfTailPlan}from'./platformTaskPlan';
 import{platformReasoning}from'../ai/platformModel';
 
 it('accepts only a bound business tool decision, without thoughts, owner impersonation or model request IDs',()=>{
@@ -453,4 +453,77 @@ it('W151-P1-4: forward dedup keeps prefix KV-cache bytes stable and repairs dang
     const dup = (entry.result as { duplicateOf?: string } | undefined)?.duplicateOf;
     if (dup) expect(cascadedIds.has(dup)).toBe(true);
   }
+});
+
+it('W5-A P0-4 & P1-2: preserves file/object/locator fields during step compaction, tightens result limit <= 64KB, and keeps exact remaining budget', () => {
+  // 1) P1-2: result limit strictly tighter than history budget (<= 64_000)
+  expect(PLATFORM_TASK_RESULT_LIMIT).toBeLessThanOrEqual(64_000);
+  expect(PLATFORM_TASK_RESULT_LIMIT).toBeLessThan(PLATFORM_TASK_HISTORY_BUDGET);
+
+  // 2) P0-4: compactPlatformTaskSteps preserves key locator arguments & result fields (preventing attachment re-read loops)
+  const fileStep = {
+    ...newPlatformTaskStep({ name: 'bambook_file_text', arguments: { fileId: 'file-att-1', cursor: 'c1', prefix: 'p', action: 'read' } }, 1),
+    result: {
+      truncated: false,
+      status: 'ok',
+      revision: 12,
+      sourceHash: 'hash-abc',
+      range: { start: 0, end: 8000, total: 8000 },
+      file: { id: 'file-att-1', name: 'po-sheet.pdf', extraBlob: 'x'.repeat(250_000) },
+      text: 'T'.repeat(250_000),
+    },
+  };
+  const getStep = {
+    ...newPlatformTaskStep({ name: 'bambook_get_orders', arguments: { ids: ['ord-1', 'ord-2'], relatedType: 'shipment', type: 'order', id: 'ord-1', commandType: 'order.update', requestId: 'req-1' } }, 2),
+    result: {
+      status: 'ok',
+      revision: 13,
+      proposalId: 'prop-99',
+      receipt: { id: 'rc-1' },
+      object: { type: 'order', id: 'ord-1', label: 'SO-W5-1', data: { huge: 'Y'.repeat(250_000) } },
+    },
+  };
+  const tailSteps = Array.from({ length: 10 }, (_, idx) => ({
+    ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: `q-${idx}` } }, 10 + idx),
+    result: { revision: 14, blob: 'Z'.repeat(55_000) },
+  }));
+  const compacted = compactPlatformTaskSteps([fileStep, getStep, ...tailSteps]);
+  expect(compacted[0].plan.arguments).toMatchObject({ fileId: 'file-att-1', prefix: 'p', action: 'read' });
+  expect(compacted[0].result).toMatchObject({
+    truncated: true,
+    status: 'ok',
+    revision: 12,
+    sourceHash: 'hash-abc',
+    range: { start: 0, end: 8000, total: 8000 },
+    file: { id: 'file-att-1', name: 'po-sheet.pdf' },
+  });
+  expect((compacted[0].result as any).file.extraBlob).toBeUndefined();
+  expect(compacted[1].plan.arguments).toMatchObject({
+    ids: ['ord-1', 'ord-2'],
+    relatedType: 'shipment',
+    type: 'order',
+    id: 'ord-1',
+    commandType: 'order.update',
+    requestId: 'req-1',
+  });
+  expect(compacted[1].result).toMatchObject({
+    truncated: true,
+    proposalId: 'prop-99',
+    object: { type: 'order', id: 'ord-1', label: 'SO-W5-1' },
+  });
+  expect((compacted[1].result as any).object.data).toBeUndefined();
+
+  // 3) P1-2: remaining budget is not inflated when latest step exceeds budget
+  const smallEarlier = {
+    ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: 'small' } }, 1),
+    result: { revision: 1, results: [{ id: 'ord-small' }] },
+  };
+  const hugeLatest = {
+    ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: 'huge' } }, 2),
+    result: { revision: 2, blob: 'H'.repeat(PLATFORM_TASK_HISTORY_BUDGET + 5_000) },
+  };
+  const hist = platformTaskHistory([smallEarlier, hugeLatest]);
+  expect(hist.recent).toHaveLength(1);
+  expect(hist.recent[0].operationId).toBe(hugeLatest.id);
+  expect(hist.omitted).toBe(1);
 });

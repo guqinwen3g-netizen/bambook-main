@@ -814,4 +814,28 @@ describe('createFinishResultStreamer', () => {
     expect(qDiscarded).toBe(true);
     expect(qChunks).toEqual([]);
   });
+
+  it('W5-A P1-3 & P1-6: early-discards reversed-key leading prefix over 8KB without O(N^2) scan and exposes isTombstoned()', () => {
+    const chunks: string[] = [];
+    let discarded = false;
+    const streamer = createFinishResultStreamer(
+      ch => chunks.push(ch),
+      () => { discarded = true; chunks.length = 0; },
+    );
+    // Feed >8KB of leading arguments payload before any result key appears
+    const hugeLead = '{"arguments":{"payload":"' + 'A'.repeat(10_000) + '","action":"finish","outcome":"succeeded","result":"最终结果"},"name":"bambook_task"}';
+    for (let i = 0; i < hugeLead.length; i += 256) {
+      streamer.push(hugeLead.slice(i, i + 256));
+    }
+    expect(discarded).toBe(true);
+    expect(chunks).toEqual([]);
+    // verifyFinal remains a safe no-op after early discard
+    expect(() => streamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded' } })).not.toThrow();
+
+    // Public isTombstoned check for immediate SSE convergence
+    const key = 'ws-w5:tomb-check-1';
+    expect(platformTaskStream.isTombstoned(key)).toBe(false);
+    platformTaskStream.complete(key, 'succeeded');
+    expect(platformTaskStream.isTombstoned(key)).toBe(true);
+  });
 });

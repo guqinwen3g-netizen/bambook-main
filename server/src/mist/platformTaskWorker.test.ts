@@ -7,7 +7,7 @@ import{tmpdir}from'node:os';import path from'node:path';import{randomUUID}from'n
 import{createMistLocalRuntime}from'./local';import{createMistServer}from'./server';
 import{SERVICE_KEY_HEADER}from'./agentIdentities';
 import type{MistPlatformTaskWorker}from'./platformTaskWorker';
-import {createSharedReadSnapshotRepo,formatMcpReply,invokeParallelReadSteps,invokePlatformTaskTool,isSimpleGreetingOrIdentityQuestion,platformTaskClock,resolveDefaultAgentConcurrency,scrubProgressLabel,toolStatusLabel}from'./platformTaskWorker';
+import {createSharedReadSnapshotRepo,detectPlatformTaskLoop,formatMcpReply,invokeParallelReadSteps,invokePlatformTaskTool,isSimpleGreetingOrIdentityQuestion,platformTaskClock,resolveDefaultAgentConcurrency,scrubProgressLabel,toolStatusLabel}from'./platformTaskWorker';
 import {platformTaskStream}from'./platformTaskStream';
 import type{MistRepository}from'./repository';
 import{createLlmCompleter,type LlmCompletionInput}from'../ai/llmProviders';
@@ -400,11 +400,13 @@ it.each(['plain reply','bound order','batch report','blind write'] as const)('ap
  await f.human.post(f.base+'/agent-tasks/'+task.id+'/answer').send({requestId:randomUUID(),version:waiting.version,questionId:waiting.questions[0].id,answer:'27'}).expect(200);
  await f.drain();
  expect(await f.current(task.id)).toMatchObject({state:'succeeded',result:'核对完成。'});
- expect(complete).toHaveBeenCalledTimes({'plain reply':2,'blind write':3,'bound order':4,'batch report':5}[mode]);
+ expect(complete).toHaveBeenCalledTimes({'plain reply':2,'blind write':3,'bound order':4,'batch report':3}[mode]);
  const record=(await taskRecord(f.local.database,f.workspace.id,task.id)).value;
- const rejected=record.platform!.steps[mode==='batch report'?3:mode==='bound order'?2:1]?.result;
  if(mode==='batch report')expect(record.platform!.steps[2]?.result).toMatchObject({orders:[expect.objectContaining({id:orderId}),expect.objectContaining({id:otherOrderId})]});
- if(mode!=='plain reply')expect(rejected).toMatchObject({error:true,message:expect.stringContaining('回源读取')});
+ if(mode==='bound order'||mode==='blind write'){
+  const rejected=record.platform!.steps[mode==='bound order'?2:1]?.result;
+  expect(rejected).toMatchObject({error:true,message:expect.stringContaining('回源读取')});
+ }
  expect((await f.human.get(f.base).expect(200)).body.workspace.state.customers).toEqual(f.workspace.state.customers);
 });
 
@@ -3010,4 +3012,57 @@ it('W3-A P1-1: dispatches wake(hint) directly via claimPlatformTask bypassing fu
   await f.drain();
   expect(capturedSystemPrompt).toContain('即使问题显式点名了某模块');
   expect(capturedSystemPrompt).toContain('直接结论为0条，绝不再调用bambook_query空查');
+});
+
+it('W5-A P1-2: detects repeated error and no-progress read loops (warn at 3, break at 5) and exits gracefully instead of burning 200 turns', async () => {
+  // 1) Unit checks for detectPlatformTaskLoop
+  const errSteps = Array.from({ length: 3 }, (_, i) => ({
+    id: `e-${i}`, at: `2026-12-22T00:00:0${i}Z`,
+    plan: { name: 'bambook_get', arguments: { type: 'order', id: 'missing-id' } },
+    result: { error: true, message: 'NOT_FOUND' },
+  }));
+  expect(detectPlatformTaskLoop(errSteps)).toMatchObject({ status: 'warn', kind: 'error', count: 3, toolName: 'bambook_get' });
+  const errSteps5 = [
+    ...errSteps,
+    { id: 'e-3', at: '2026-12-22T00:00:03Z', plan: { name: 'bambook_get', arguments: { type: 'order', id: 'missing-id' } }, result: { error: true, message: 'NOT_FOUND' } },
+    { id: 'e-4', at: '2026-12-22T00:00:04Z', plan: { name: 'bambook_get', arguments: { type: 'order', id: 'missing-id' } }, result: { error: true, message: 'NOT_FOUND' } },
+  ];
+  expect(detectPlatformTaskLoop(errSteps5)).toMatchObject({ status: 'break', kind: 'error', count: 5 });
+
+  const readSteps3 = Array.from({ length: 3 }, (_, i) => ({
+    id: `r-${i}`, at: `2026-12-22T00:00:0${i}Z`,
+    plan: { name: 'bambook_query', arguments: { type: 'order', q: 'empty' } },
+    result: { revision: 1, results: [] },
+  }));
+  expect(detectPlatformTaskLoop(readSteps3)).toMatchObject({ status: 'warn', kind: 'read', count: 3 });
+
+  // 2) End-to-end worker breaks an infinite error loop cleanly into failed (<= 6 turns) and injects loopGuard at turn 4
+  const seenPrompts: string[] = [];
+  const completeErrLoop = vi.fn(async (input: LlmCompletionInput) => {
+    seenPrompts.push(JSON.stringify(input.messages));
+    return tool('bambook_get', { type: 'order', id: 'non-existent-order-id' });
+  });
+  const f1 = await fixture(completeErrLoop);
+  f1.worker.start(3_600_000);
+  const t1 = (await f1.human.post(f1.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '死循环报错测试', instructions: '查不存在的订单',
+  }).expect(201)).body.item;
+  await f1.drain();
+  const afterErr = await f1.current(t1.id);
+  expect(afterErr.state).toBe('failed');
+  expect(completeErrLoop).toHaveBeenCalledTimes(5);
+  expect(seenPrompts.some(p => p.includes('loopGuard'))).toBe(true);
+
+  // 3) End-to-end worker breaks an infinite identical no-progress read loop cleanly into waiting_human question
+  const completeReadLoop = vi.fn(async () => tool('bambook_query', { type: 'order', q: 'loop-no-hit' }));
+  const f2 = await fixture(completeReadLoop);
+  f2.worker.start(3_600_000);
+  const t2 = (await f2.human.post(f2.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '重复空查熔断测试', instructions: '一直查同一条件',
+  }).expect(201)).body.item;
+  await f2.drain();
+  const afterRead = await f2.current(t2.id);
+  expect(afterRead.state).toBe('waiting_human');
+  expect(afterRead.questions.length).toBeGreaterThan(0);
+  expect(completeReadLoop).toHaveBeenCalledTimes(5);
 });

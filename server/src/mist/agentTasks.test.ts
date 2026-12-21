@@ -1,8 +1,8 @@
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { MemoryMistDatabase } from './__tests__/support';
 import { createIdentity, identityRecord, identityView, issueServiceKey, revokeServiceKey } from './agentIdentities';
-import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, parkTaskForPendingProposals, releasePlatformTask, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
+import { acknowledgePlatformStep, answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, parkTaskForPendingProposals, releasePlatformTask, releaseTaskSession, reserveTaskStep, savePlatformPlan, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
 import type { AgentActor } from './agentDelegation';
 import type { TokenPayload } from '../auth/service';
 import {advanceTaskSources, agentDailyUsage, duePlatformTasks, duePlatformTasksPage, listTasks, personalTaskActivity, personalTaskActivityCandidates, platformTaskUsage, TASK_FIELD, TASK_HASH, TASK_PREFIX} from './agentTasks';
@@ -1001,4 +1001,79 @@ it('W4-B P1-5: isolates active task slots and personal daily quotas between auto
     if (savedCompanyTurns === undefined) delete process.env.MIST_AGENT_DAILY_TURNS_PER_COMPANY;
     else process.env.MIST_AGENT_DAILY_TURNS_PER_COMPANY = savedCompanyTurns;
   }
+});
+
+it('W5-A P1-2, P1-4, P1-6: bambook_get_orders/truncated bambook_get clear requiresRead, listTasks batches identity queries, and releaseTaskSession releases worker lease', async () => {
+  // 1) P1-2: bambook_get_orders clears requiresRead (but not requiresReadBeforeWrite) & truncated bambook_get with valid object clears ordinary requiresRead (not requiredRead)
+  const platTask = await tx(d => createTask(d, actor, workspaceId, {
+    requestId: randomUUID(), identityId, name: '批量回源核对', instructions: '核对批量订单', executor: 'platform',
+  }, now));
+  const platformService: AgentActor = { ...service, agentExecutor: 'platform' };
+  const claimPlat = await tx(d => claimTask(d, platformService, workspaceId, platTask.id, { requestId: randomUUID(), workerId: 'platform' }, make, now, []));
+  const platRec1 = (await tx(d => taskRecord(d, workspaceId, platTask.id))).value;
+  const leasePlat: AgentTaskLease = { workspaceId, taskId: platTask.id, runId: platRec1.lease!.id, grantHash: digest(claimPlat.token!), serviceLease: platRec1.authority };
+
+  // Ask question -> answer (sets requiresRead + requiresReadBeforeWrite via intentRefs/checkpoint)
+  await tx(d => askTaskQuestion(d, platformService, leasePlat, { requestId: randomUUID(), question: '请确认' }, now));
+  const afterAsk = (await tx(d => taskRecord(d, workspaceId, platTask.id))).value;
+  await tx(d => answerTaskQuestion(d, actor, workspaceId, platTask.id, { requestId: randomUUID(), version: afterAsk.controlVersion, questionId: afterAsk.questions[0].id, answer: '已确认' }, now));
+
+  const claim2 = await tx(d => claimTask(d, platformService, workspaceId, platTask.id, { requestId: randomUUID(), workerId: 'platform' }, make, now + 1000, []));
+  const platRec2 = (await tx(d => taskRecord(d, workspaceId, platTask.id))).value;
+  const lease2: AgentTaskLease = { workspaceId, taskId: platTask.id, runId: platRec2.lease!.id, grantHash: digest(claim2.token!), serviceLease: platRec2.authority };
+  // Force platform.requiresRead + platform.requiresReadBeforeWrite active to test clearing semantics directly
+  await tx(async d => {
+    const rec = await taskRecord(d, workspaceId, platTask.id);
+    await d.mistCommandReceipt.updateMany({
+      where: { workspaceId, requestId: TASK_PREFIX + platTask.id },
+      data: { result: { ...rec.row.result, [TASK_FIELD]: { ...rec.value, platform: { ...rec.value.platform!, requiresRead: true, requiresReadBeforeWrite: true } } } },
+    });
+  });
+
+  // Untruncated bambook_get_orders clears platform.requiresRead while keeping platform.requiresReadBeforeWrite true
+  const sOrders = await tx(d => savePlatformPlan(d, platformService, lease2, { name: 'bambook_get_orders', arguments: { ids: ['ord-1'] } }, now + 1100));
+  await tx(d => acknowledgePlatformStep(d, platformService, lease2, sOrders.id, { orders: [{ id: 'ord-1' }] }, now + 1200));
+  const afterGetOrders = (await tx(d => taskRecord(d, workspaceId, platTask.id))).value;
+  expect(afterGetOrders.platform?.requiresRead).toBe(false);
+  expect(afterGetOrders.platform?.requiresReadBeforeWrite).toBe(true);
+
+  // Truncated bambook_get with valid object (no condition requiredRead) clears ordinary requiresRead & requiresReadBeforeWrite
+  await tx(async d => {
+    const rec = await taskRecord(d, workspaceId, platTask.id);
+    await d.mistCommandReceipt.updateMany({
+      where: { workspaceId, requestId: TASK_PREFIX + platTask.id },
+      data: { result: { ...rec.row.result, [TASK_FIELD]: { ...rec.value, platform: { ...rec.value.platform!, requiresRead: true, requiresReadBeforeWrite: true } } } },
+    });
+  });
+  const sTruncGet = await tx(d => savePlatformPlan(d, platformService, lease2, { name: 'bambook_get', arguments: { type: 'order', id: 'ord-1' } }, now + 1300));
+  await tx(d => acknowledgePlatformStep(d, platformService, lease2, sTruncGet.id, { truncated: true, object: { type: 'order', id: 'ord-1', data: { id: 'ord-1' } } }, now + 1400));
+  const afterTruncGet = (await tx(d => taskRecord(d, workspaceId, platTask.id))).value;
+  expect(afterTruncGet.platform?.requiresRead).toBe(false);
+  expect(afterTruncGet.platform?.requiresReadBeforeWrite).toBeUndefined();
+
+  // 2) P1-4: listTasks batch-prefetches identities with findMany instead of N+1 findUnique calls
+  for (let i = 0; i < 4; i++) {
+    await tx(d => createTask(d, actor, workspaceId, { requestId: randomUUID(), identityId, name: `批量任务-${i}`, instructions: '测试预取' }, now + 2000 + i));
+  }
+  const { listed, findUniqueCalls, findManyCalls } = await tx(async d => {
+    const findUniqueSpy = vi.spyOn(d.mistCommandReceipt, 'findUnique');
+    const findManySpy = vi.spyOn(d.mistCommandReceipt, 'findMany');
+    const res = await listTasks(d, actor, workspaceId, undefined, now + 3000);
+    return { listed: res, findUniqueCalls: findUniqueSpy.mock.calls.length, findManyCalls: findManySpy.mock.calls.length };
+  });
+  expect(listed.items.length).toBeGreaterThanOrEqual(5);
+  expect(findUniqueCalls).toBe(0);
+  expect(findManyCalls).toBeGreaterThanOrEqual(2); // 1 for tasks page + 1 batched findMany for identities
+
+  // 3) P1-6: releaseTaskSession releases active bmc1_ worker lease back to queued
+  const ctrl = await tx(d => issueTaskControl(d, actor, workspaceId, taskId, { requestId: randomUUID(), version: 1 }, (_w, _t, g) => 'bmc1_' + g, now + 4000, []));
+  const ctrlRec = (await tx(d => taskRecord(d, workspaceId, taskId))).value;
+  await claim(randomUUID(), 'ext-worker-1');
+  expect((await tx(d => taskRecord(d, workspaceId, taskId))).value.state).toBe('running');
+  const released = await tx(d => releaseTaskSession(d, service, { workspaceId, taskId, hash: ctrlRec.control!.hash }, 'ext-worker-1', now + 4100));
+  expect(released).toBe(true);
+  expect(ctrl.token).toContain('bmc1_');
+  const afterRelease = (await tx(d => taskRecord(d, workspaceId, taskId))).value;
+  expect(afterRelease.state).toBe('queued');
+  expect(afterRelease.lease).toBeUndefined();
 });

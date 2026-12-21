@@ -11,7 +11,22 @@ export const CONVERSATION_HASH = 'mist-agent-conversation:v1';
 const FIELD = '__agentConversations', LIMIT = 300, HIDDEN_LIMIT = 1000, TITLE_LIMIT = 60;
 export type ConversationMeta = { title?: string; hidden?: true; at: string };
 type Record_ = { schemaVersion: 1; workspaceId: string; ownerId: string; version: number; items: Record<string, ConversationMeta> };
-export type ConversationMetaView = { id: string; title?: string; hidden?: true };
+export type ConversationMetaView = { id: string; title?: string; hidden?: true; updatedAt?: string };
+const TITLE_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const conversationWriteQueues = new Map<string, Promise<void>>();
+
+/** 同工作区同用户的对话元数据写入串行排队，避免不同对话并发改名/隐藏误撞 409。 */
+export function runConversationWriteSerialized<T>(workspaceId: string, ownerId: string, work: () => Promise<T>): Promise<T> {
+  const queueKey = `${workspaceId}:${ownerId}`;
+  const prior = conversationWriteQueues.get(queueKey) ?? Promise.resolve();
+  const next = prior.then(work, work);
+  const tail = next.then(() => undefined, () => undefined);
+  conversationWriteQueues.set(queueKey, tail);
+  void tail.finally(() => {
+    if (conversationWriteQueues.get(queueKey) === tail) conversationWriteQueues.delete(queueKey);
+  });
+  return next;
+}
 
 const key = (ownerId: string) => CONVERSATION_PREFIX + createHash('sha256').update(ownerId).digest('hex').slice(0, 32);
 export const validConversationId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(id);
@@ -26,7 +41,7 @@ async function read(db: any, workspaceId: string, ownerId: string) {
 
 export async function listConversationMeta(db: any, workspaceId: string, ownerId: string): Promise<ConversationMetaView[]> {
   const { value } = await read(db, workspaceId, ownerId);
-  return Object.entries(value.items).map(([id, m]) => ({ id, ...(m.title ? { title: m.title } : {}), ...(m.hidden ? { hidden: true as const } : {}) }));
+  return Object.entries(value.items).map(([id, m]) => ({ id, ...(m.title ? { title: m.title } : {}), ...(m.hidden ? { hidden: true as const } : {}), updatedAt: m.at }));
 }
 
 /** input: { title?: string | null（null 恢复默认标题）, hidden?: boolean } */
@@ -36,10 +51,19 @@ export async function saveConversationMeta(db: any, actor: TokenPayload, workspa
   let title: string | undefined | null;
   if ('title' in input) {
     if (input.title === null) title = null;
+    else if (typeof input.title === 'string' && TITLE_CONTROL_CHAR_RE.test(input.title)) fail('INVALID_INPUT', '标题不能包含控制字符或换行', 400);
     else if (typeof input.title === 'string' && input.title.trim() && input.title.trim().length <= TITLE_LIMIT) title = input.title.trim();
     else fail('INVALID_INPUT', `标题须为 1–${TITLE_LIMIT} 字`, 400);
   }
   if ('hidden' in input && typeof input.hidden !== 'boolean') fail('INVALID_INPUT', '对话设置字段无效', 400);
+  // 跨进程行锁：若底层数据库支持 FOR UPDATE，先锁住本用户的单行回执，避免跨对话并发改名/隐藏冲突。
+  if (typeof db.$queryRawUnsafe === 'function') {
+    await db.$queryRawUnsafe(
+      'SELECT "id" FROM "MistCommandReceipt" WHERE "workspaceId" = $1::uuid AND "requestId" = $2 FOR UPDATE',
+      workspaceId,
+      key(actor.userId),
+    );
+  }
   const { row, value } = await read(db, workspaceId, actor.userId);
   const prev = value.items[id], at = new Date(now).toISOString();
   const nextMeta: ConversationMeta = { at, ...(prev?.title && title === undefined ? { title: prev.title } : {}), ...(title ? { title } : {}), ...((input.hidden ?? prev?.hidden) ? { hidden: true as const } : {}) };
@@ -54,7 +78,7 @@ export async function saveConversationMeta(db: any, actor: TokenPayload, workspa
   if (!row) {
     // Do not catch inside a transaction: swallowing P2002 puts PostgreSQL into 25P02 aborted state.
     // Let P2002 bubble to connectionTransaction for a fresh transaction retry, and fail fast on other DB errors.
-    await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: key(actor.userId), actorId: actor.userId, inputHash: CONVERSATION_HASH, expectedRevision: 0, result: { revision: 0, [FIELD]: next } } });
+    await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: key(actor.userId), actorId: actor.userId, inputHash: CONVERSATION_HASH, expectedRevision: 0, createdAt: new Date(now), result: { revision: 0, [FIELD]: next } } });
   } else {
     const update = await db.mistCommandReceipt.updateMany({ where: { id: row.id, workspaceId, inputHash: CONVERSATION_HASH, result: { path: [FIELD, 'version'], equals: value.version } }, data: { result: { revision: 0, [FIELD]: next } } });
     // Under Serializable isolation, re-reading inside the same transaction only sees the old snapshot;
@@ -62,5 +86,5 @@ export async function saveConversationMeta(db: any, actor: TokenPayload, workspa
     if (update.count !== 1) fail('CONFLICT', '对话设置已变化，请重试', 409);
   }
   const saved = next.items[id];
-  return { id, ...(saved?.title ? { title: saved.title } : {}), ...(saved?.hidden ? { hidden: true as const } : {}) };
+  return { id, ...(saved?.title ? { title: saved.title } : {}), ...(saved?.hidden ? { hidden: true as const } : {}), updatedAt: saved?.at ?? at };
 }

@@ -3,7 +3,8 @@ import { createServer, type Server } from 'node:http';
 import { createConnection } from 'node:net';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
-import { MistVoiceService, matchesVoiceControlIntent, type VoiceBinding } from './service';
+import { MistVoiceService, isVoiceAuthInvalidationError, matchesVoiceControlIntent, type VoiceBinding } from './service';
+import { MistApiError } from '../errors';
 import { platformTaskStream } from '../platformTaskStream';
 import { voiceConfig, voiceSession, voiceConclusion, voiceSpeak } from './protocol';
 import type { AgentTaskView } from '../../shared/mistAgentTasks';
@@ -906,4 +907,100 @@ it('W3-A P2-1: subscribes to platformTaskStream for 0ms publishTask on done and 
     localDetach();
     await new Promise<void>(resolve => localServer.close(() => resolve()));
   }
+});
+
+it('W5-A P1-5: guards business objects in control intent, backs off transient 5xx poll errors, stops terminal task polling after audio_done, and serializes/dedupes dispatch', async () => {
+  // 1) Business-object exclusion in VOICE_CANCEL_INTENT_RE / VOICE_PAUSE_INTENT_RE
+  expect(matchesVoiceControlIntent('cancel', '帮我取消订单 SO-123')).toBe(false);
+  expect(matchesVoiceControlIntent('cancel', '把这份报价取消')).toBe(false);
+  expect(matchesVoiceControlIntent('cancel', 'cancel the order')).toBe(false);
+  expect(matchesVoiceControlIntent('pause', '暂停采购合同')).toBe(false);
+  expect(matchesVoiceControlIntent('pause', '把这笔发货先暂停')).toBe(false);
+  expect(matchesVoiceControlIntent('pause', 'pause procurement')).toBe(false);
+  // Genuine task control intents still match
+  expect(matchesVoiceControlIntent('cancel', '取消这个任务')).toBe(true);
+  expect(matchesVoiceControlIntent('cancel', '取消报价任务')).toBe(true);
+  expect(matchesVoiceControlIntent('pause', '暂停采购任务')).toBe(true);
+  expect(matchesVoiceControlIntent('pause', '先暂停一下')).toBe(true);
+
+  expect(isVoiceAuthInvalidationError(new MistApiError('UNAUTHORIZED', 'no', 401))).toBe(true);
+  expect(isVoiceAuthInvalidationError(new MistApiError('SESSION_REVOKED', 'revoked', 400))).toBe(true);
+  expect(isVoiceAuthInvalidationError(new MistApiError('INTERNAL', 'db jitter', 503))).toBe(false);
+
+  // 2) Transient 5xx poll errors tolerate 2 failures and disconnect on 3rd with VOICE_DISCONNECTED (not VOICE_ACCESS_CHANGED)
+  let pollErrCount = 0;
+  const b5xx = binding();
+  b5xx.taskId = 'task-jitter';
+  vi.mocked(b5xx.task).mockImplementation(async () => {
+    pollErrCount += 1;
+    // Call #1 happens inside service.issue() to check contentRestricted before WS connect
+    if (pollErrCount === 1) return item({ id: 'task-jitter', state: 'running' });
+    // Calls #2 & #3 are 2 transient 5xx poll failures -> must stay connected
+    if (pollErrCount <= 3) throw new MistApiError('TEMP_UNAVAILABLE', 'transient 503', 503);
+    // Call #4 succeeds -> resets consecutive error counter & delivers task
+    if (pollErrCount === 4) return item({ id: 'task-jitter', state: 'running', checkpoint: '恢复正常' });
+    // Calls #5, #6, #7 fail 3 times consecutively -> disconnects with VOICE_DISCONNECTED
+    throw new MistApiError('TEMP_UNAVAILABLE', 'persistent 503', 503);
+  });
+  const { socket: sock5xx, messages: msgs5xx } = await connect(await service.issue(b5xx, 'http://127.0.0.1'));
+  await wait(() => msgs5xx.some(m => m.type === 'task' && m.item?.checkpoint === '恢复正常'));
+  expect(sock5xx.readyState).toBe(WebSocket.OPEN);
+  await wait(() => msgs5xx.some(m => m.type === 'error' && m.code === 'VOICE_DISCONNECTED'));
+  expect(msgs5xx.some(m => m.code === 'VOICE_ACCESS_CHANGED')).toBe(false);
+
+  // 3) Explicit 401/403 disconnects immediately with VOICE_ACCESS_CHANGED on first failure
+  const b401 = binding();
+  b401.taskId = 'task-401';
+  vi.mocked(b401.task)
+    .mockResolvedValueOnce(item({ id: 'task-401', state: 'running' }))
+    .mockRejectedValueOnce(new MistApiError('AGENT_TASK_ACCESS_CHANGED', 'changed', 403));
+  const { messages: msgs401 } = await connect(await service.issue(b401, 'http://127.0.0.1'));
+  await wait(() => msgs401.some(m => m.type === 'error' && m.code === 'VOICE_ACCESS_CHANGED'));
+
+  // 4) Stops 5s binding.task polling once terminal task announcement audio finishes, while keeping authorize heartbeat alive
+  const bTerm = binding();
+  bTerm.taskId = 'task-done';
+  const doneTask = item({ id: 'task-done', state: 'succeeded', result: '已完成核对。' });
+  vi.mocked(bTerm.task).mockResolvedValue(doneTask);
+  const { socket: sockTerm, messages: msgsTerm } = await connect(await service.issue(bTerm, 'http://127.0.0.1'));
+  await wait(() => received.some(m => m.type === 'speech_text_buffer.commit' && String(m.text).includes('已完成核对')));
+  provider.send(JSON.stringify({ type: 'response.output_audio.started', response_id: 'r-done' }));
+  provider.send(JSON.stringify({ type: 'response.output_audio.done', response_id: 'r-done' }));
+  await wait(() => msgsTerm.some(m => m.type === 'audio_done'));
+  const taskCallsAfterDone = vi.mocked(bTerm.task).mock.calls.length;
+  const authCallsBefore = vi.mocked(bTerm.authorize).mock.calls.length;
+  now += 15_000;
+  await wait(() => vi.mocked(bTerm.authorize).mock.calls.length > authCallsBefore);
+  await new Promise(resolve => setTimeout(resolve, 70));
+  expect(vi.mocked(bTerm.task).mock.calls.length).toBe(taskCallsAfterDone);
+  sockTerm.close();
+  await once(sockTerm, 'close');
+  await wait(() => (service as any).owners.size === 0);
+
+  // 5) dispatch refreshes lastTask synchronously (no duplicate speech_text_buffer.commit) and serializes concurrent submit calls
+  const bSerial = binding();
+  const submitGate = Promise.withResolvers<AgentTaskView>();
+  let submitCount = 0;
+  const submittedDone = item({ id: 'task-serial', state: 'succeeded', result: '已创建草稿' });
+  vi.mocked(bSerial.submit).mockImplementation(async () => {
+    submitCount += 1;
+    return submitGate.promise;
+  });
+  vi.mocked(bSerial.task).mockResolvedValue(submittedDone);
+  const { socket: sockSerial } = await connect(await service.issue(bSerial, 'http://127.0.0.1'));
+  const commitsBeforeDispatch = received.filter(m => m.type === 'speech_text_buffer.commit').length;
+  transcript('帮我创建报价草稿', 'utt-serial-1');
+  // Fire two concurrent tool calls for the same utterance before first submit resolves
+  call('serial-1', 'bambook_voice_task', {});
+  call('serial-2', 'bambook_voice_task', {});
+  await wait(() => submitCount === 1);
+  submitGate.resolve(submittedDone);
+  await wait(() => Boolean(result('serial-1')) && Boolean(result('serial-2')));
+  expect(submitCount).toBe(1);
+  expect(JSON.parse(result('serial-2').items[0].content[0].text)).toMatchObject({ error: true });
+  await new Promise(resolve => setTimeout(resolve, 70));
+  // Because dispatch synchronously refreshed lastTask, subsequent poll ticks must NOT emit a duplicate voiceSpeak
+  expect(received.filter(m => m.type === 'speech_text_buffer.commit').length).toBe(commitsBeforeDispatch);
+  sockSerial.close();
+  await once(sockSerial, 'close');
 });

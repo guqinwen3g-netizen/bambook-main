@@ -56,6 +56,7 @@ export type McpRepository = {
   execute(actor: TokenPayload, id: string, input: { requestId: string; expectedRevision: number; command: { type: string; payload: Record<string, unknown> } }): Promise<{ receipt: unknown; replayed?: boolean }>;
   receipt(actor: TokenPayload, id: string, requestId: string): Promise<{ expectedRevision: number; result?: { id?: unknown } }>;
   mailReceivingViews(actor:TokenPayload,id:string,now?:number):Promise<unknown>;
+  mailReceivingAndStateViews?(actor:TokenPayload,id:string,now?:number):Promise<{items:unknown;stateResults:unknown}>;
   fileText?(actor:TokenPayload,id:string,fileId:string,maxChars?:number,cursor?:unknown):Promise<unknown>;
   mailStateViews(actor:TokenPayload,id:string):Promise<unknown>;
   agentAudits(actor:TokenPayload,id:string,input?:Record<string,unknown>):Promise<unknown>;
@@ -670,7 +671,13 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       }
       try{return await repository.fileText(actor,need(args,'workspaceId'),need(args,'fileId'),args.maxChars as number|undefined,...(args.cursor===undefined?[]:[args.cursor]));}catch(error){if(isFileTextValidationError(error))throw new ToolInputError(`${error.message}；首次读取请省略 cursor，续读请原样传入上一次返回的 nextCursor`);throw error;}
     }
-    case 'bambook_mail_receiving': { return {items:await repository.mailReceivingViews(actor,need(args,'workspaceId')),stateResults:await repository.mailStateViews(actor,need(args,'workspaceId'))}; }
+    case 'bambook_mail_receiving': {
+      const workspaceId = need(args, 'workspaceId');
+      if (typeof repository.mailReceivingAndStateViews === 'function') {
+        return repository.mailReceivingAndStateViews(actor, workspaceId);
+      }
+      return { items: await repository.mailReceivingViews(actor, workspaceId), stateResults: await repository.mailStateViews(actor, workspaceId) };
+    }
     case 'bambook_workspaces': return { workspaces: (await repository.list(actor)).map(w => ({ id: w.id, name: w.name, revision: w.revision })) };
     case 'bambook_query': {
       assertObjectType(args.type, 'type', false);
@@ -1272,7 +1279,41 @@ function summarizeMcpError(
   return entry;
 }
 
-async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPayload, message: unknown, describeError: (error: unknown) => string): Promise<object | null> {
+export type HandleMcpOptions = {
+  protocolVersion?: string;
+};
+
+const MCP_BATCH_MUTATING_TOOLS = new Set(['bambook_execute', 'bambook_task', 'bambook_preview']);
+
+function createBatchReadSnapshotRepository(repository: McpRepository): { repo: McpRepository; invalidate: () => void } {
+  const cache = new Map<string, Awaited<ReturnType<McpRepository['getForAgent']>>>();
+  const invalidate = () => { cache.clear(); };
+  const repo = new Proxy(repository, {
+    get(target, prop, receiver) {
+      if (prop === 'getForAgent') {
+        return async (callActor: TokenPayload, id: string) => {
+          const hit = cache.get(id);
+          if (hit) return hit;
+          const loaded = await target.getForAgent(callActor, id);
+          cache.set(id, loaded);
+          return loaded;
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function') return value;
+      if (prop === 'execute' || prop === 'preview' || prop === 'agentTaskRuntime' || prop === 'finishAgentTaskSession') {
+        return async (...callArgs: unknown[]) => {
+          invalidate();
+          return (value as (...a: unknown[]) => unknown).apply(target, callArgs);
+        };
+      }
+      return value.bind(target);
+    },
+  });
+  return { repo, invalidate };
+}
+
+async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPayload, message: unknown, describeError: (error: unknown) => string, options?: HandleMcpOptions): Promise<object | null> {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return rpcError(null, -32600, 'Invalid Request');
   const req = message as RpcRequest;
   if (req.id !== undefined && !isValidRpcId(req.id)) return rpcError(null, -32600, 'Invalid Request');
@@ -1301,10 +1342,14 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
       try {
         const data = await callTool(repository, actor, name, args);
         const text = JSON.stringify(data);
-        if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') * 2 > MCP_BATCH_RESPONSE_MAX_BYTES) {
+        const omitStructured = options?.protocolVersion === '2025-03-26';
+        const multiplier = omitStructured ? 1 : 2;
+        if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') * multiplier > MCP_BATCH_RESPONSE_MAX_BYTES) {
           return rpcError(id, -32000, 'Response too large: tool response exceeded byte limit');
         }
-        const reply = { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: data } };
+        const reply = omitStructured
+          ? { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } }
+          : { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: data } };
         if (Buffer.byteLength(JSON.stringify(reply), 'utf8') > MCP_BATCH_RESPONSE_MAX_BYTES) {
           return rpcError(id, -32000, 'Response too large: tool response exceeded byte limit');
         }
@@ -1340,7 +1385,7 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
         const shapeMsg = cmdType
           ? `命令 ${cmdType} 的 payload 缺少必填字段或结构不对；请调用 bambook_commands(${cmdPrefix ? `prefix="${cmdPrefix}"` : ''}) 查看准确 payload 结构后重试`
           : '命令 payload 缺少必填字段或结构不对；用 bambook_commands 按命令前缀查看 payload 后重试';
-        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: shape ? shapeMsg : error instanceof ToolInputError ? error.message : describeError(error) }], isError: true } };
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: shape ? shapeMsg : error instanceof ToolInputError ? error.message : (typeof describeError === 'function' ? describeError(error) : '操作失败') }], isError: true } };
       }
     }
     default: return rpcError(id, -32601, 'Method not found');
@@ -1348,10 +1393,11 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
 }
 
 /** 处理单条或批量 JSON-RPC 消息；通知（或纯通知批次）返回 null，由路由回 202。 */
-export async function handleMcpMessage(repository: McpRepository, actor: TokenPayload, message: RpcRequest | RpcRequest[] | unknown, describeError: (error: unknown) => string): Promise<object | object[] | null> {
+export async function handleMcpMessage(repository: McpRepository, actor: TokenPayload, message: RpcRequest | RpcRequest[] | unknown, describeError: (error: unknown) => string, options?: HandleMcpOptions): Promise<object | object[] | null> {
   if (Array.isArray(message)) {
     if (message.length === 0) return rpcError(null, -32600, 'Invalid Request');
     if (message.length > MCP_BATCH_MAX) return rpcError(null, -32600, `Invalid Request: batch exceeds maximum of ${MCP_BATCH_MAX}`);
+    const batchSnapshot = createBatchReadSnapshotRepository(repository);
     const replies: object[] = [];
     let totalBytes = 2; // '[' and ']'
     let budgetExceeded = false;
@@ -1378,7 +1424,16 @@ export async function handleMcpMessage(repository: McpRepository, actor: TokenPa
         }
         continue;
       }
-      const reply = await handleSingleMcpMessage(repository, actor, item, describeError);
+      const itemToolName = item && typeof item === 'object' && !Array.isArray(item) && (item as RpcRequest).method === 'tools/call'
+        ? ((item as RpcRequest).params as Record<string, unknown> | undefined)?.name
+        : undefined;
+      if (typeof itemToolName === 'string' && MCP_BATCH_MUTATING_TOOLS.has(itemToolName)) {
+        batchSnapshot.invalidate();
+      }
+      const reply = await handleSingleMcpMessage(batchSnapshot.repo, actor, item, describeError, options);
+      if (typeof itemToolName === 'string' && MCP_BATCH_MUTATING_TOOLS.has(itemToolName)) {
+        batchSnapshot.invalidate();
+      }
       if (reply === null) continue;
       const serialized = JSON.stringify(reply);
       const itemBytes = Buffer.byteLength(serialized, 'utf8') + (replies.length > 0 ? 1 : 0);
@@ -1396,5 +1451,5 @@ export async function handleMcpMessage(repository: McpRepository, actor: TokenPa
     }
     return replies.length ? replies : null;
   }
-  return handleSingleMcpMessage(repository, actor, message, describeError);
+  return handleSingleMcpMessage(repository, actor, message, describeError, options);
 }

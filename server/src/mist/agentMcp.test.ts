@@ -2950,4 +2950,92 @@ describe('W176 MCP hardening: fabric cost error redaction, proposal summary sani
     expect((await call(filterRepo, ownerActor, 'bambook_query', { workspaceId: 'ws-w2a', type: 'order', onlyOpen: 'yes' })).isError).toBe(true);
     expect((await call(filterRepo, ownerActor, 'bambook_query', { workspaceId: 'ws-w2a', type: 'order', status: [] })).isError).toBe(true);
   });
+
+  it('W5-A P1-4 & P2-1: omits structuredContent for 2025-03-26 protocol, reuses batch read snapshot until write, and merges mailReceiving query', async () => {
+    const ownerActor = {
+      userId: 'u-w5',
+      displayName: '测试员',
+      roles: ['admin'],
+      permissions: ['orders:read', 'orders:write', 'relations:read', 'relations:write', 'emails:read', 'ai:chat', 'ai:write:low', 'ai:write:medium'],
+      authorizationLoaded: true,
+      departmentIds: [],
+      actorKind: 'agent',
+      agentMode: 'operate',
+      agentSessionId: 'sess-w5-1',
+      agentIdentity: { id: 'id-1', name: '外接助手' },
+      agentWorkspaceId: 'ws-w5',
+    } as any;
+    let rev = 10;
+    const getForAgent = vi.fn(async () => ({
+      workspace: {
+        id: 'ws-w5',
+        name: '合成公司',
+        revision: rev,
+        state: {
+          orders: [{ id: 'ord-1', code: 'SO-W5-1', customer: '合成客户', status: 'confirmed', ownerId: 'u-w5' }],
+          orderLines: [],
+          customers: [],
+        },
+      },
+      actor: ownerActor,
+    }));
+    const execute = vi.fn(async () => {
+      rev += 1;
+      return { workspace: { id: 'ws-w5', revision: rev }, receipt: { id: 'r-1' }, proposal: { id: 'prop-1', state: 'pending' } };
+    });
+    const mailReceivingAndStateViews = vi.fn(async () => ({
+      items: [{ accountId: 'acc-1', enabled: true }],
+      mailState: [],
+    }));
+    const legacyMailReceiving = vi.fn(async () => ({ items: [] }));
+    const mockRepo = {
+      getForAgent,
+      execute,
+      receipt: vi.fn(async () => null),
+      mailReceivingAndStateViews,
+      mailReceiving: legacyMailReceiving,
+    } as unknown as McpRepository;
+
+    // 1) P2-1: protocolVersion 2025-03-26 omits structuredContent while keeping content text; default keeps structuredContent
+    const oldProtoRes = await handleMcpMessage(
+      mockRepo,
+      ownerActor,
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bambook_query', arguments: { workspaceId: 'ws-w5', type: 'order' } } },
+      undefined,
+      { protocolVersion: '2025-03-26' },
+    ) as any;
+    expect(oldProtoRes.result.content[0].text).toContain('SO-W5-1');
+    expect(oldProtoRes.result.structuredContent).toBeUndefined();
+
+    const newProtoRes = await handleMcpMessage(
+      mockRepo,
+      ownerActor,
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bambook_query', arguments: { workspaceId: 'ws-w5', type: 'order' } } },
+      undefined,
+      { protocolVersion: '2025-06-18' },
+    ) as any;
+    expect(newProtoRes.result.structuredContent.results[0].id).toBe('ord-1');
+
+    // 2) P1-4: JSON-RPC batch reuses getForAgent across consecutive reads and invalidates on write
+    getForAgent.mockClear();
+    const describeErr = (err: unknown) => (err instanceof Error ? err.message : String(err));
+    const batchRes = await handleMcpMessage(mockRepo, ownerActor, [
+      { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'bambook_query', arguments: { workspaceId: 'ws-w5', type: 'order' } } },
+      { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'bambook_get', arguments: { workspaceId: 'ws-w5', type: 'order', id: 'ord-1' } } },
+      { jsonrpc: '2.0', id: 125, method: 'tools/call', params: { name: 'bambook_related', arguments: { workspaceId: 'ws-w5', type: 'order', id: 'ord-1' } } },
+      { jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'bambook_execute', arguments: { workspaceId: 'ws-w5', requestId: 'req-w5-1', expectedRevision: 10, command: { type: 'crm.followUp.save', payload: { customerId: 'c-1', method: 'call', content: '确认交期', at: '2026-12-20T00:00:00Z', nextDate: '', link: null } } } } },
+      { jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'bambook_get', arguments: { workspaceId: 'ws-w5', type: 'order', id: 'ord-1' } } },
+    ], describeErr) as any[];
+    expect(batchRes).toHaveLength(5);
+    expect(batchRes[3].result.isError, JSON.stringify(batchRes[3])).toBeUndefined();
+    // 3 consecutive reads share 1 snapshot, execute invalidates & fetches fresh, post-write read reloads rev 11 -> 3 total calls (instead of 5)
+    expect(getForAgent).toHaveBeenCalledTimes(3);
+    expect(batchRes[4].result.structuredContent.revision).toBe(11);
+
+    // 3) P1-4: bambook_mail_receiving uses merged mailReceivingAndStateViews (single query)
+    const mailRes = await call(mockRepo, ownerActor, 'bambook_mail_receiving', { workspaceId: 'ws-w5' });
+    expect(mailRes.isError).toBeUndefined();
+    expect(mailReceivingAndStateViews).toHaveBeenCalledTimes(1);
+    expect(legacyMailReceiving).not.toHaveBeenCalled();
+  });
 });

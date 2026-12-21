@@ -17,18 +17,18 @@ it('keeps conversation names and removals per person, and rejects bad input',asy
  const sales=await human(app,'demo-sales'),buyer=await human(app,'demo-buyer');
  const list=async(h:typeof sales)=>(await h.client.get(h.base+'/agent-conversations').expect(200)).body.items;
  expect(await list(sales)).toEqual([]);
- expect((await sales.client.put(sales.base+'/agent-conversations/c_0001abcd').send({title:'  交期核对 '}).expect(200)).body.item).toEqual({id:'c_0001abcd',title:'交期核对'});
+ expect((await sales.client.put(sales.base+'/agent-conversations/c_0001abcd').send({title:'  交期核对 '}).expect(200)).body.item).toEqual({id:'c_0001abcd',title:'交期核对',updatedAt:expect.any(String)});
  await sales.client.put(sales.base+'/agent-conversations/legacy_1234-abcd').send({hidden:true}).expect(200);
- expect(await list(sales)).toEqual(expect.arrayContaining([{id:'c_0001abcd',title:'交期核对'},{id:'legacy_1234-abcd',hidden:true}]));
+ expect(await list(sales)).toEqual(expect.arrayContaining([{id:'c_0001abcd',title:'交期核对',updatedAt:expect.any(String)},{id:'legacy_1234-abcd',hidden:true,updatedAt:expect.any(String)}]));
  // 改名保留移除状态；标题为 null 恢复默认；取消移除且无标题时整条清掉
  await sales.client.put(sales.base+'/agent-conversations/legacy_1234-abcd').send({title:'旧对话'}).expect(200);
- expect((await list(sales)).find((c:any)=>c.id==='legacy_1234-abcd')).toEqual({id:'legacy_1234-abcd',title:'旧对话',hidden:true});
+ expect((await list(sales)).find((c:any)=>c.id==='legacy_1234-abcd')).toEqual({id:'legacy_1234-abcd',title:'旧对话',hidden:true,updatedAt:expect.any(String)});
  await sales.client.put(sales.base+'/agent-conversations/legacy_1234-abcd').send({title:null,hidden:false}).expect(200);
- expect(await list(sales)).toEqual([{id:'c_0001abcd',title:'交期核对'}]);
+ expect(await list(sales)).toEqual([{id:'c_0001abcd',title:'交期核对',updatedAt:expect.any(String)}]);
  // 别人看不到，也改不到本人的设置
  expect(await list(buyer)).toEqual([]);
  await buyer.client.put(buyer.base+'/agent-conversations/c_0001abcd').send({hidden:true}).expect(200);
- expect(await list(sales)).toEqual([{id:'c_0001abcd',title:'交期核对'}]);
+ expect(await list(sales)).toEqual([{id:'c_0001abcd',title:'交期核对',updatedAt:expect.any(String)}]);
  // 无效输入
  await sales.client.put(sales.base+'/agent-conversations/bad:id').send({title:'x'}).expect(400);
  await sales.client.put(sales.base+'/agent-conversations/c_0001abcd').send({title:'   '}).expect(400);
@@ -111,7 +111,7 @@ it('bubbles P2002 out of the aborted tx so connectionTransaction retries cleanly
  };
  const repo=new MistRepository(fakeDb as any,testContract,new MistPrivateFiles(path.join(directory,'files')),async(_db,a)=>a);
  const saved=await repo.saveConversation(actor,workspaceId,'c_0001abcd',{title:'并发保存'});
- expect(saved).toEqual({id:'c_0001abcd',title:'并发保存',hidden:true});
+ expect(saved).toEqual({id:'c_0001abcd',title:'并发保存',hidden:true,updatedAt:expect.any(String)});
  expect(txCount).toBe(2);
 
  // 非并发 DB 错误必须直接抛出且不得重试（只开 1 次事务）
@@ -199,8 +199,71 @@ it('W165 P2-7: retains hidden conversations separately from the 300-item title-o
   vi.useRealTimers();
  }
  const {items}=await repo.listConversations(actor,workspaceId);
- expect(items.find(item=>item.id==='conv_hidden_01')).toEqual({id:'conv_hidden_01',hidden:true});
+ expect(items.find(item=>item.id==='conv_hidden_01')).toEqual({id:'conv_hidden_01',hidden:true,updatedAt:'2026-11-01T00:00:00.000Z'});
  expect(items.filter(item=>!item.hidden)).toHaveLength(300);
  expect(items.find(item=>item.id==='conv_title_000')).toBeUndefined();
- expect(items.find(item=>item.id==='conv_title_309')).toEqual({id:'conv_title_309',title:'标题309'});
+ expect(items.find(item=>item.id==='conv_title_309')).toEqual({id:'conv_title_309',title:'标题309',updatedAt:expect.any(String)});
+});
+
+it('W5-A P1-7 & P2-4: rejects control chars, persists createdAt, serializes concurrent saves without 409, and uses lightweight taskAccess on company workspaces',async()=>{
+ const companyId='00000000-0000-4000-8000-000000000099';
+ const workspaceId='00000000-0000-4000-8000-000000000003';
+ const actor={...testActor(),companyId};
+ const receipts=new Map<string,any>();
+ let createdRowData:any=null;
+ const workspaceSelectArgs:any[]=[];
+ let forUpdateLocks=0;
+ const fakeDb={
+  $transaction:async(fn:(tx:any)=>Promise<any>)=>fn({
+   $queryRawUnsafe:async(sql:string)=>{if(sql.includes('FOR UPDATE'))forUpdateLocks++;return[];},
+   mistWorkspace:{
+    findFirst:async(args:any)=>{
+     workspaceSelectArgs.push(args?.select);
+     return{id:workspaceId,companyId,ownerId:actor.userId};
+    },
+   },
+   mistCommandReceipt:{
+    findUnique:async({where}:any)=>{
+     const k=`${where.workspaceId_requestId.workspaceId}:${where.workspaceId_requestId.requestId}`;
+     return receipts.has(k)?structuredClone(receipts.get(k)):null;
+    },
+    create:async({data}:any)=>{
+     createdRowData=structuredClone(data);
+     receipts.set(`${data.workspaceId}:${data.requestId}`,structuredClone(data));
+     return structuredClone(data);
+    },
+    updateMany:async({where,data}:any)=>{
+     for(const [k,row] of receipts.entries()){
+      if(row.id===where.id&&row.workspaceId===where.workspaceId&&row.inputHash===where.inputHash&&row.result?.__agentConversations?.version===where.result?.equals){
+       receipts.set(k,{...row,result:structuredClone(data.result)});
+       return{count:1};
+      }
+     }
+     return{count:0};
+    },
+   },
+  }),
+ };
+ const repo=new MistRepository(fakeDb as any,testContract,new MistPrivateFiles(path.join(directory,'files-w5')),async(_db,a)=>a);
+
+ // 1) Control chars rejected (NUL, LF, TAB, DEL)
+ for(const bad of ['含空字节\u0000标题','换行\n标题','制表\t标题','控制符\u007f标题']){
+  await expect(repo.saveConversation(actor,workspaceId,'conv_ctrl_001',{title:bad})).rejects.toMatchObject({code:'INVALID_INPUT',status:400});
+ }
+
+ // 2) Concurrent rapid saves across different conversations succeed cleanly without 409, persist createdAt, and acquire FOR UPDATE
+ const results=await Promise.all([
+  repo.saveConversation(actor,workspaceId,'conv_conc_001',{title:'对话一'}),
+  repo.saveConversation(actor,workspaceId,'conv_conc_002',{title:'对话二'}),
+  repo.saveConversation(actor,workspaceId,'conv_conc_003',{hidden:true}),
+ ]);
+ expect(results).toHaveLength(3);
+ expect(results.every(r=>typeof r.updatedAt==='string')).toBe(true);
+ expect(createdRowData?.createdAt).toBeInstanceOf(Date);
+ expect(forUpdateLocks).toBe(3);
+
+ // 3) Lightweight taskAccess queries only metadata select (never state JSON)
+ const listed=await repo.listConversations(actor,workspaceId);
+ expect(listed.items).toHaveLength(3);
+ expect(workspaceSelectArgs.every(sel=>sel&&!sel.state&&sel.id===true&&sel.companyId===true)).toBe(true);
 });

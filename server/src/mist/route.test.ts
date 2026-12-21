@@ -2637,4 +2637,219 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       .expect(429);
     expect(testRun429.body.error.code).toBe('MIST_AUTOMATION_TEST_RUN_RATE_LIMITED');
   });
+
+  it('W5-A P1-1, P1-6 & P2-1: pre-side-effect MCP rate/protocol checks, bmt1_ Bearer, high-cost route & invalid-credential limits, DELETE /mcp lease release + session revoke, 2025-03-26 omission, and tombstoned SSE fast close', async () => {
+    const db = new MemoryMistDatabase();
+    const localAuth = testAuthority();
+    localAuth.users.get('owner')!.permissions = ['orders:read', 'orders:write', 'ai:chat', 'users:write', 'audit:read'];
+    const ownerActor = { ...testActor('owner'), roles: [], permissions: [...localAuth.users.get('owner')!.permissions] };
+    const repo = new MistRepository(db, testContract, new MistPrivateFiles(root), localAuth.authorize);
+    const delegation = defaultAgentDelegation();
+    const rlApp = express();
+    rlApp.use(express.json());
+    rlApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      delegation,
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = id === 'owner' ? ownerActor : { ...testActor(id), roles: [] };
+        next();
+      },
+      rateLimits: {
+        mcpMaxPerMin: 6,
+        agentAuditMaxPerMin: 1,
+        agentTaskMaxPerMin: 1,
+        agentConnectionMaxPerMin: 1,
+        agentIssueMaxPerMin: 1,
+        agentAuthFailMaxPerMin: 2,
+      },
+    }));
+
+    const ws = (await request(rlApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
+    const base = `/api/mist/workspaces/${ws.id}`;
+    const identityId = '11111111-1111-4111-8111-111111111111';
+    const idRes = await request(rlApp).post(`${base}/agent-identities`).set('x-test-user', 'owner').send({
+      id: identityId,
+      name: '合成外接助手',
+      ownerId: 'owner',
+      mode: 'operate',
+    }).expect(201);
+    const createdIdentity = idRes.body.identity ?? idRes.body.item ?? idRes.body;
+    const issueRes = await request(rlApp).post(`${base}/agent-identities/${identityId}/issue`).set('x-test-user', 'owner').send({
+      requestId: 'issue-1',
+      version: createdIdentity.version ?? 1,
+    }).expect(200);
+    const serviceKey = issueRes.body.token as string;
+    const issuedIdentity = issueRes.body.identity ?? issueRes.body.item ?? issueRes.body;
+    // 2nd issue hits agentIssueMaxPerMin (1/min)
+    const issue429 = await request(rlApp).post(`${base}/agent-identities/${identityId}/issue`).set('x-test-user', 'owner').send({
+      requestId: 'issue-2',
+      version: issuedIdentity.version ?? 2,
+    }).expect(429);
+    expect(issue429.body.error.code).toBe('MIST_AGENT_ISSUE_RATE_LIMITED');
+
+    // High-cost route rate limits: agent-audits, agent-connections, agent-tasks
+    await request(rlApp).get(`${base}/agent-audits`).set('x-test-user', 'owner').expect(200);
+    expect((await request(rlApp).get(`${base}/agent-audits`).set('x-test-user', 'owner').expect(429)).body.error.code).toBe('MIST_AGENT_AUDIT_RATE_LIMITED');
+    await request(rlApp).get(`${base}/agent-connections`).set('x-test-user', 'owner').expect(200);
+    expect((await request(rlApp).get(`${base}/agent-connections`).set('x-test-user', 'owner').expect(429)).body.error.code).toBe('MIST_AGENT_CONNECTION_RATE_LIMITED');
+    await request(rlApp).get(`${base}/agent-tasks`).set('x-test-user', 'owner').expect(200);
+    expect((await request(rlApp).get(`${base}/agent-tasks`).set('x-test-user', 'owner').expect(429)).body.error.code).toBe('MIST_AGENT_TASK_RATE_LIMITED');
+
+    // Create task & issue bmc1_ task control credential directly via repo (bypassing already-exhausted user agentTask limiter)
+    const createdTask = await repo.createAgentTask(ownerActor, ws.id, {
+      requestId: 'task-w5-1',
+      identityId,
+      name: '外接限流与会话测试',
+      instructions: '核对订单',
+    });
+    const ctrlIssued = await repo.issueAgentTaskControl(ownerActor, ws.id, createdTask.id, {
+      requestId: 'ctrl-w5-1',
+      version: createdTask.version,
+    }, delegation.makeTaskControl);
+    const bmcToken = ctrlIssued.token;
+
+    // 1) Initialize bmc1_ session to obtain signed Mcp-Session-Id (consumes 1/6 MCP quota)
+    const initRes = await request(rlApp)
+      .post('/api/mist/mcp')
+      .set('Authorization', `Bearer ${bmcToken}`)
+      .send({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+    expect(initRes.status, JSON.stringify(initRes.body)).toBe(200);
+    const mcpSessionId = initRes.headers['mcp-session-id'] as string;
+    expect(mcpSessionId).toBeTruthy();
+
+    // 2) MCP protocol check runs BEFORE taskSessionActor/pulseTaskSession/reserveAgentTaskRequest (consumes 2/6)
+    const taskSessionSpy = vi.spyOn(repo, 'taskSessionActor');
+    const pulseSpy = vi.spyOn(repo, 'pulseTaskSession');
+    const reserveSpy = vi.spyOn(repo, 'reserveAgentTaskRequest');
+    const badProto = await request(rlApp)
+      .post('/api/mist/mcp')
+      .set('Authorization', `Bearer ${bmcToken}`)
+      .set('Mcp-Session-Id', mcpSessionId)
+      .set('MCP-Protocol-Version', '1999-01-01')
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bambook_query', arguments: { type: 'order' } } })
+      .expect(400);
+    expect(badProto.body.error.code).toBe('MCP_PROTOCOL_UNSUPPORTED');
+    expect(taskSessionSpy).not.toHaveBeenCalled();
+    expect(pulseSpy).not.toHaveBeenCalled();
+    expect(reserveSpy).not.toHaveBeenCalled();
+
+    // 3) MCP protocol 2025-03-26 omits structuredContent & claims worker lease (3/6); default keeps structuredContent (4/6)
+    const ok1 = await request(rlApp)
+      .post('/api/mist/mcp')
+      .set('Authorization', `Bearer ${bmcToken}`)
+      .set('Mcp-Session-Id', mcpSessionId)
+      .set('MCP-Protocol-Version', '2025-03-26')
+      .send({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'bambook_query', arguments: { type: 'order' } } })
+      .expect(200);
+    expect(ok1.body.result.content[0].text).toBeTruthy();
+    expect(ok1.body.result.structuredContent).toBeUndefined();
+
+    const ok2 = await request(rlApp)
+      .post('/api/mist/mcp')
+      .set('Authorization', `Bearer ${bmcToken}`)
+      .set('Mcp-Session-Id', mcpSessionId)
+      .send({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'bambook_task', arguments: { action: 'status' } } })
+      .expect(200);
+    expect(ok2.body.result.structuredContent).toBeDefined();
+
+    // 4) DELETE /mcp releases active bmc1_ worker lease back to queued and revokes Mcp-Session-Id (5/6)
+    const releaseSpy = vi.spyOn(repo, 'releaseTaskSession');
+    await request(rlApp)
+      .delete('/api/mist/mcp')
+      .set('Authorization', `Bearer ${bmcToken}`)
+      .set('Mcp-Session-Id', mcpSessionId)
+      .expect(204);
+    expect(releaseSpy).toHaveBeenCalledTimes(1);
+    const taskAfterDelete = await repo.getAgentTask(ownerActor, ws.id, createdTask.id);
+    expect(taskAfterDelete.state).toBe('queued');
+
+    // Subsequent call with the revoked Mcp-Session-Id is rejected with 401 AGENT_TASK_SESSION_INVALID
+    const revokedRes = await request(rlApp)
+      .post('/api/mist/mcp')
+      .set('Authorization', `Bearer ${bmcToken}`)
+      .set('Mcp-Session-Id', mcpSessionId)
+      .send({ jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'bambook_task', arguments: { action: 'status' } } })
+      .expect(401);
+    expect(revokedRes.body.error.code).toBe('AGENT_TASK_SESSION_INVALID');
+
+    // 5) Re-initialize (6/6) -> 7th MCP call hits 429 BEFORE taskSessionActor/pulseTaskSession/reserveAgentTaskRequest
+    const init2 = await request(rlApp)
+      .post('/api/mist/mcp')
+      .set('Authorization', `Bearer ${bmcToken}`)
+      .send({ jsonrpc: '2.0', id: 14, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } })
+      .expect(200);
+    const mcpSessionId2 = init2.headers['mcp-session-id'] as string;
+    const callsBefore429 = {
+      session: taskSessionSpy.mock.calls.length,
+      pulse: pulseSpy.mock.calls.length,
+      reserve: reserveSpy.mock.calls.length,
+    };
+    const mcp429 = await request(rlApp)
+      .post('/api/mist/mcp')
+      .set('Authorization', `Bearer ${bmcToken}`)
+      .set('Mcp-Session-Id', mcpSessionId2)
+      .send({ jsonrpc: '2.0', id: 15, method: 'tools/call', params: { name: 'bambook_query', arguments: { type: 'order' } } })
+      .expect(429);
+    expect(mcp429.body.error.code).toBe('MIST_MCP_RATE_LIMITED');
+    expect(taskSessionSpy.mock.calls.length).toBe(callsBefore429.session);
+    expect(pulseSpy.mock.calls.length).toBe(callsBefore429.pulse);
+    expect(reserveSpy.mock.calls.length).toBe(callsBefore429.reserve);
+
+    // 4) Authorization: Bearer bmt1_ is recognized as task credential (returns 401 invalid task credential, not ignored as human JWT)
+    // Also exercises per-IP invalid agent credential rate limit (2/min -> 3rd gets 429) without hurting valid bms1_ service key
+    const bmtFail1 = await request(rlApp)
+      .post('/api/mist/mcp')
+      .set('Authorization', 'Bearer bmt1_invalid_fake_token')
+      .send({ jsonrpc: '2.0', id: 20, method: 'tools/list' })
+      .expect(401);
+    expect(bmtFail1.body.error.code).toContain('AGENT_TASK');
+    await request(rlApp)
+      .post('/api/mist/mcp')
+      .set('Authorization', 'Bearer bmt1_invalid_fake_token_2')
+      .send({ jsonrpc: '2.0', id: 21, method: 'tools/list' })
+      .expect(401);
+    const authFail429 = await request(rlApp)
+      .post('/api/mist/mcp')
+      .set('Authorization', 'Bearer bmt1_invalid_fake_token_3')
+      .send({ jsonrpc: '2.0', id: 22, method: 'tools/list' })
+      .expect(429);
+    expect(authFail429.body.error.code).toBe('MIST_AGENT_AUTH_RATE_LIMITED');
+    // Valid service key format confirmed
+    expect(serviceKey).toContain('bma1_');
+
+    // 5) Tombstoned SSE fast close: connect immediately after tombstone (without snapshot) converges immediately without 15s wait
+    const sseTask = await repo.createAgentTask(ownerActor, ws.id, {
+      requestId: 'task-w5-sse',
+      identityId,
+      name: '墓碑快收束测试',
+      instructions: '核对',
+    });
+    const streamKey = `${ws.id}:${sseTask.id}`;
+    platformTaskStream.complete(streamKey, 'succeeded');
+    // Simulate terminal task in DB and verify SSE ends immediately (< 1s)
+    const getSpy = vi.spyOn(repo, 'getAgentTask').mockResolvedValueOnce({ ...sseTask, state: 'succeeded', result: '已完成' } as any);
+    const srv = http.createServer(rlApp);
+    await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', resolve));
+    const port = (srv.address() as AddressInfo).port;
+    const t0 = Date.now();
+    try {
+      const sseBody = await new Promise<string>((resolve, reject) => {
+        const reqHttp = http.get(`http://127.0.0.1:${port}${base}/agent-tasks/${sseTask.id}/stream`, { headers: { 'x-test-user': 'owner' } }, resHttp => {
+          let buf = '';
+          resHttp.on('data', chunk => { buf += chunk.toString(); });
+          resHttp.on('end', () => resolve(buf));
+          resHttp.on('error', reject);
+        });
+        reqHttp.on('error', reject);
+      });
+      expect(Date.now() - t0).toBeLessThan(1500);
+      expect(sseBody).toContain('event: done');
+      expect(getSpy).toHaveBeenCalled();
+    } finally {
+      closeActiveStreams();
+      await new Promise<void>(resolve => srv.close(() => resolve()));
+    }
+  });
 });

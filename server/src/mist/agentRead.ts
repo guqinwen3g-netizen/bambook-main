@@ -26,7 +26,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { maskQuotationCostText } from './access';
+import { maskExplicitQuotationCostText, maskQuotationCostText } from './access';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
 import { canMaintainCompany } from './companyLibrary';
@@ -620,19 +620,42 @@ function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
 }
 function isSensitiveMarginApprovalDetail(detail: any): boolean {
   const label = typeof detail?.label === 'string' ? detail.label : '';
-  return label === '适用最低毛利率' || label === '低于最低毛利率' || label.startsWith('条目毛利率');
+  return (
+    label === '适用最低毛利率'
+    || label === '低于最低毛利率'
+    || label.startsWith('条目毛利率')
+    || label.startsWith('定价试算')
+    || /毛利|利润率|成本加成|净成本|profit\s*margin|margin\s*floor|markup/i.test(label)
+  );
+}
+function maskApprovalDetailValue(detail: any): any {
+  if (!detail || typeof detail !== 'object') return detail;
+  const label = typeof detail.label === 'string' ? detail.label : '';
+  const value = typeof detail.value === 'string' ? detail.value : '';
+  if (!value) return detail;
+  if (label === '核算依据' || label === '核算快照') {
+    return { ...detail, value: maskQuotationCostText(value) };
+  }
+  const masked = maskExplicitQuotationCostText(value);
+  return masked !== value ? { ...detail, value: masked } : detail;
 }
 function stripApprovalMarginDetails(approval: any): any {
   if (!approval || typeof approval !== 'object' || Array.isArray(approval)) return approval;
-  let next: any = approval;
-  if (Array.isArray(approval.details)) {
-    next = { ...next, details: approval.details.filter((d: any) => !isSensitiveMarginApprovalDetail(d)) };
+  const { pricingTrialRefs: _pricingTrialRefs, ...base } = approval;
+  let next: any = base;
+  if (Array.isArray(base.details)) {
+    next = {
+      ...next,
+      details: base.details
+        .filter((d: any) => !isSensitiveMarginApprovalDetail(d))
+        .map(maskApprovalDetailValue),
+    };
   }
-  if (typeof approval.note === 'string' && approval.note) {
-    next = { ...next, note: maskQuotationCostText(approval.note) };
+  if (typeof base.note === 'string' && base.note) {
+    next = { ...next, note: maskQuotationCostText(base.note) };
   }
-  if (typeof approval.reason === 'string' && approval.reason) {
-    next = { ...next, reason: maskQuotationCostText(approval.reason) };
+  if (typeof base.reason === 'string' && base.reason) {
+    next = { ...next, reason: maskQuotationCostText(base.reason) };
   }
   return next;
 }
@@ -640,6 +663,33 @@ function stripLineMarginFloor(line: any) {
   return line && typeof line === 'object' && 'marginFloor' in line
     ? (({ marginFloor: _mf, ...rest }) => rest)(line)
     : line;
+}
+function stripCostingSnapshotProfit(snapshot: any) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return snapshot;
+  const next: any = { ...snapshot };
+  if (snapshot.input && typeof snapshot.input === 'object' && !Array.isArray(snapshot.input)) {
+    const { targetPercent: _tp, ...restInput } = snapshot.input;
+    next.input = {
+      ...restInput,
+      ...(typeof restInput.strategyBasis === 'string' && restInput.strategyBasis
+        ? { strategyBasis: maskExplicitQuotationCostText(restInput.strategyBasis) }
+        : {}),
+    };
+  }
+  if (snapshot.result && typeof snapshot.result === 'object' && !Array.isArray(snapshot.result)) {
+    const {
+      marginPercent: _mp,
+      profitMargin: _pm,
+      markupPercent: _mk,
+      targetPercent: _rtp,
+      ...restResult
+    } = snapshot.result;
+    next.result = restResult;
+  }
+  if (snapshot.target && typeof snapshot.target === 'object' && snapshot.target.line) {
+    next.target = { ...snapshot.target, line: stripLineMarginFloor(snapshot.target.line) };
+  }
+  return next;
 }
 function quotationReadRecord(row: any, actor?: TokenPayload) {
   const base = Array.isArray(row.documents)
@@ -650,6 +700,9 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
     ...base,
     ...(Array.isArray(base.lines)
       ? { lines: base.lines.map(stripLineMarginFloor) }
+      : {}),
+    ...(Array.isArray(base.costingSnapshots)
+      ? { costingSnapshots: base.costingSnapshots.map(stripCostingSnapshotProfit) }
       : {}),
     ...(Array.isArray(base.feedback)
       ? {
@@ -849,6 +902,7 @@ type ReadIndex = {
   claimsById: () => Map<string, any>;
   relationsByCustomerId: () => Map<string, any[]>;
   relationsBySupplierId: () => Map<string, any[]>;
+  productionFactsByProductionId: () => Map<string, any>;
 };
 function createReadIndex(state: MistState): ReadIndex {
   let payablesCache: PayableIndex | undefined;
@@ -858,6 +912,7 @@ function createReadIndex(state: MistState): ReadIndex {
   let claimsCache: Map<string, any> | undefined;
   let relationsByCustomerCache: Map<string, any[]> | undefined;
   let relationsBySupplierCache: Map<string, any[]> | undefined;
+  let productionFactsCache: Map<string, any> | undefined;
   const ensureRelationIndexes = () => {
     if (relationsByCustomerCache && relationsBySupplierCache) return;
     relationsByCustomerCache = new Map();
@@ -993,6 +1048,17 @@ function createReadIndex(state: MistState): ReadIndex {
     claimsById: () => (claimsCache ??= indexFirstById(state.platform?.claims)),
     relationsByCustomerId: () => { ensureRelationIndexes(); return relationsByCustomerCache!; },
     relationsBySupplierId: () => { ensureRelationIndexes(); return relationsBySupplierCache!; },
+    productionFactsByProductionId: () => {
+      if (!productionFactsCache) {
+        productionFactsCache = new Map();
+        for (const fact of state.fulfillment?.productionFacts ?? []) {
+          if (fact && typeof fact.productionId === 'string' && !productionFactsCache.has(fact.productionId)) {
+            productionFactsCache.set(fact.productionId, fact);
+          }
+        }
+      }
+      return productionFactsCache;
+    },
   };
 }
 type RelationHoldSummary = { frozen: false } | { frozen: true; reason: string; at: string };
@@ -1401,7 +1467,7 @@ function summary(row: any, type?: ObjectType, state?: MistState, index?: ReadInd
       : { ...base, frozen: false, hold };
   }
   if (type.type === 'production') {
-    const fact = (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === row.id);
+    const fact = index ? index.productionFactsByProductionId().get(row.id) : (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === row.id);
     const extra: Record<string, unknown> = {
       onHold: Boolean(fact?.hold),
       released: Boolean(fact?.release),
@@ -1696,7 +1762,7 @@ function isRowOpen(state: MistState, type: ObjectType, row: any, index: ReadInde
     if (b) return typeof b.unallocated === 'number' && b.unallocated > 0;
   }
   if (type.type === 'production') {
-    const fact = (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === row.id);
+    const fact = index.productionFactsByProductionId().get(row.id);
     if (fact?.completion) return false;
   }
   const statuses = rowStatusCandidates(row, rowSummary);
@@ -2231,11 +2297,16 @@ export function rowReferencesId(typeName: string, r: any, targetId: string): boo
   }
   return false;
 }
+const RELATED_DEFAULT_SKIP_TYPES = new Set(['pending_review', 'company_settings_summary']);
 /** 关联对象：本对象字段直接引用的对象，以及字段引用了本对象的其它对象（均限当前可读类型）。 */
 export function agentRelated(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown, options: { excludeTypes?: readonly string[]; relatedType?: unknown } = {}) {
   const { type, row } = find(state, actor, typeName, id);
   const relatedType = options.relatedType === undefined ? undefined : typeOf(options.relatedType, actor);
-  const candidates = readable(actor, options.excludeTypes).filter(candidate => relatedType === undefined || candidate === relatedType);
+  const candidates = readable(actor, options.excludeTypes).filter(candidate =>
+    relatedType !== undefined
+      ? candidate === relatedType
+      : !RELATED_DEFAULT_SKIP_TYPES.has(candidate.type),
+  );
   const own = collectRowRefs(type.type, row);
   const rowId = row.id;
   const results: Array<ReturnType<typeof ref> & { relation: 'references' | 'referenced_by' }> = [];

@@ -1960,4 +1960,51 @@ describe('manualKnowledge software operation retrieval', () => {
       expect(isPureSoftwareGuideQuestion(q, 'pricing'), `compound(pricing): ${q}`).toBe(false);
     }
   });
+
+  it('W5-A Wave 5C P1-5: adds builtin:quotation-cost-ai-advisor, upgrades excel batch import (.xls/30-row header/AI handoff), and extends GUIDE_INTENT_RE', () => {
+    const PERM_CODE_RE = /\b(?:ai|orders|quotations|pricing|sensitive|invoices|suppliers|emails|vouchers|settings):[a-z_:]+\b/i;
+    const byId = new Map(listBuiltinGuides().map(item => [item.id, item]));
+
+    // 1) builtin:quotation-cost-ai-advisor exists, has zero English permission codes or markdown bold, and covers all key concepts
+    const advisor = byId.get('builtin:quotation-cost-ai-advisor');
+    expect(advisor).toBeTruthy();
+    expect(advisor!.content).toContain('报价成本 AI 审阅');
+    expect(advisor!.content).toContain('小竹助手使用权限');
+    expect(advisor!.content).toContain('报价编辑');
+    expect(advisor!.content).toContain('报价成本查看权限');
+    expect(advisor!.content).toContain('跨币种');
+    expect(advisor!.content).toContain('跨单位');
+    expect(advisor!.content).toContain('人工策略草稿');
+    expect(advisor!.content).toContain('不直接落库');
+    expect(advisor!.content).not.toContain('**');
+    expect(advisor!.content).not.toMatch(PERM_CODE_RE);
+
+    const advisorHits = searchManualGuides('报价成本 AI 审阅怎么用？需要哪些权限，会直接修改落库吗？', { currentView: 'quotations', limit: 3 });
+    expect(advisorHits[0]?.id).toBe('builtin:quotation-cost-ai-advisor');
+
+    // 2) Strengthened builtin:excel-deterministic-batch-import covers .xls, 30-row header scan, multi-sheet switcher, and AI handoff
+    const excel = byId.get('builtin:excel-deterministic-batch-import');
+    expect(excel).toBeTruthy();
+    expect(excel!.content).toContain('.xls');
+    expect(excel!.content).toContain('前 30 行智能表头扫描');
+    expect(excel!.content).toContain('工作表');
+    expect(excel!.content).toContain('交给小竹 AI 解析此表格');
+    expect(excel!.content).not.toMatch(PERM_CODE_RE);
+
+    const xlsHits = searchManualGuides('支持旧版 .xls 表格解析吗？表头不在第一行怎么办，能不能交给小竹 AI 解析此表格？', { currentView: 'orders', limit: 3 });
+    expect(xlsHits[0]?.id).toBe('builtin:excel-deterministic-batch-import');
+
+    // 3) New GUIDE_INTENT_RE triggers match without breaking business-data query exclusion
+    for (const q of [
+      '支持 .xls 吗',
+      '旧版 xls 能导入吗',
+      '报价 AI 审阅在哪',
+      '成本审阅怎么开启',
+      '表格解析失败怎么办',
+    ]) {
+      expect(needsSoftwareGuide(q), `guide intent: ${q}`).toBe(true);
+    }
+    expect(isPureSoftwareGuideQuestion('帮我把这份 .xls 订单表解析建草稿')).toBe(false);
+    expect(isPureSoftwareGuideQuestion('查一下 QT-2026-001 的成本审阅结果')).toBe(false);
+  });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TokenPayload } from '../auth/service';
 import { createMistState, mistCommandPermission, type MistFile } from '../shared/mistWorkspace';
-import { canReadFile, canReadTarget, hiddenSections, projectState, MIST_READ_SECTIONS, maskProcurementPriceInput, maskProcurementPriceText, maskSupplierPayeeSnapshot, maskTaxBaseInput } from './access';
+import { canReadFile, canReadTarget, hiddenSections, projectState, MIST_READ_SECTIONS, maskCommandOutputText, maskProcurementPriceInput, maskProcurementPriceText, maskSensitiveCommandInput, maskSupplierPayeeSnapshot, maskTaxBaseInput } from './access';
 import { DEFAULT_ROLE_PERMISSION_MATRIX, SYSTEM_ROLE_IDS, type SystemRoleId } from '../_shared/rolePermissionMatrix';
 import { createAgentCommandAudit } from './agentAudit';
 import { projectAgentAudit } from './agentAuditRead';
@@ -2544,5 +2544,133 @@ describe('W177 internalSupply.markupPercent read-side redaction', () => {
     expect(salesView.body).not.toContain('25 CNY');
     expect(salesView.body).not.toContain('36.50');
     expect(salesView.body).not.toContain('22%');
+  });
+
+  it('W5-A P0-1/P0-2: masks sensitive proposals, receive/return stock notes, inventory events, pricingTrialRefs, and dryRun/output text', () => {
+    const state = empty();
+    state.orders = [{ id: 'ord-1', code: 'SO-W5-1', type: 'fabric', ownerId: 'u-sales' } as any];
+    state.market = {
+      ...(state.market ?? {}),
+      quotations: [
+        {
+          id: 'qt-w5',
+          code: 'QT-W5-1',
+          ownerId: 'u-sales',
+          lines: [{ id: 'ql-1', sku: 'SKU-W5', price: 32, cost: 21.5 }],
+          approval: {
+            status: 'pending',
+            pricingTrialRefs: [{ trialId: 'tr-1', profitMargin: 28.5, unitCost: 21.5 }],
+          },
+          approvalHistory: [
+            { at: '2026-12-20T00:00:00Z', status: 'pending', pricingTrialRefs: [{ trialId: 'tr-0', profitMargin: 26.2 }] },
+          ],
+        },
+      ],
+    } as any;
+    state.fulfillment = {
+      ...(state.fulfillment ?? {}),
+      stock: [
+        { id: 'st-other', code: 'ST-O1', qty: 10, otherReceipt: { source: '采购回退价 45.80 CNY', evidence: '单价 45.80 CNY 总计 458' } },
+      ],
+      stockMovements: [
+        { id: 'mv-rec', stockId: 'st-normal', kind: 'receive', note: '大货入库 单价 38.50 CNY 合计 3850' },
+        { id: 'mv-ret', stockId: 'st-normal', kind: 'return', note: '退料回仓 采购价 USD 12.40/米' },
+        { id: 'mv-out', stockId: 'st-normal', kind: 'issue', note: '领料出库 100 米' },
+      ],
+    } as any;
+    state.events = [
+      { id: 'ev-inv', entityType: 'inventory', entityId: 'st-normal', at: context.now, actor: '仓管', text: '入库验收 单价 38.50 CNY 金额 3850', fileIds: [] },
+      { id: 'ev-stk', entityType: 'stock', entityId: 'st-other', at: context.now, actor: '仓管', text: '退回入库 USD 12.40', fileIds: [] },
+    ] as any;
+    state.email = {
+      accounts: [
+        { id: 'acc-shared', kind: 'shared', ownerId: 'owner', address: 'shared@example.test', memberIds: ['u-sales'] },
+        { id: 'acc-mine', kind: 'personal', ownerId: 'u-sales', address: 'mine@example.test', memberIds: ['u-sales'] },
+      ],
+      messages: [], drafts: [], sends: [], templates: [],
+    } as any;
+    state.agentProposals = [
+      {
+        id: 'p-qt', ownerId: 'u-sales', state: 'pending', summary: '保存报价成本 21.50 毛利率 28%',
+        command: { type: 'market.quotation.save', payload: { id: 'qt-w5', lines: [{ id: 'ql-1', price: 32, cost: 21.5 }] } },
+      },
+      {
+        id: 'p-prod', ownerId: 'u-sales', state: 'pending', summary: '保存产品成本 18.80',
+        command: { type: 'market.product.save', payload: { id: 'prod-1', name: '样布A', cost: 18.8 } },
+      },
+      {
+        id: 'p-src', ownerId: 'u-sales', state: 'pending', summary: '保存货源报价 16.20',
+        command: { type: 'market.product.source.save', payload: { productId: 'prod-1', supplierId: 'sup-1', price: 16.2, quoteTerms: '含税 16.20 CNY' } },
+      },
+      {
+        id: 'p-fab', ownerId: 'u-sales', state: 'pending', summary: '维护核价标准工费 3.45',
+        command: { type: 'platform.fabricCost.standard.save', payload: { id: 'fcs-1', weavingFeePerMeter: 3.45, supplierName: '合成保密厂' } },
+      },
+      {
+        id: 'p-bank', ownerId: 'u-sales', state: 'pending', summary: '保存供应商银行 6222021099998888 SWIFT SYNTHCNSH',
+        command: { type: 'market.supplier.bank.save', payload: { supplierId: 'sup-1', accountNo: '6222021099998888', swift: 'SYNTHCNSH' } },
+      },
+      {
+        id: 'p-mail-shared', ownerId: 'u-sales', state: 'pending', summary: '起草共享邮件 采购价 25 CNY 成本 31 CNY',
+        command: { type: 'email.draft.save', payload: { accountId: 'acc-shared', body: '客户价 USD 45，工厂采购价 25 CNY，成本 31 CNY，毛利率 22%。' } },
+      },
+      {
+        id: 'p-mail-personal', ownerId: 'u-sales', state: 'pending', summary: '起草个人邮件 成本 31 CNY',
+        command: { type: 'email.draft.save', payload: { accountId: 'acc-mine', body: '个人备忘 成本 31 CNY' } },
+      },
+    ] as any;
+
+    // Actor without pricing:read / sensitive:cost / sensitive:profit / procurement:write / vouchers:read
+    const limitedActor = actor(['quotations:read', 'products:read', 'suppliers:read', 'inventory:read', 'emails:read', 'ai:chat'], 'u-sales');
+    const projected = projectState(state, limitedActor, empty, 'owner').state as any;
+    // Also verify pricing:read actor without sensitive:cost still masks fabricCost proposals & pricingTrialRefs
+    const pricingNoCost = projectState(state, actor(['quotations:read', 'pricing:read', 'ai:chat'], 'u-sales'), empty, 'owner').state as any;
+    expect(pricingNoCost.market.quotations[0].approval.pricingTrialRefs).toBeUndefined();
+    expect(JSON.stringify(pricingNoCost.agentProposals.find((p: any) => p.id === 'p-fab'))).not.toMatch(/3\.45|合成保密厂/);
+
+    // 1) pricingTrialRefs stripped without sensitive:profit
+    expect(projected.market.quotations[0].approval.pricingTrialRefs).toBeUndefined();
+    expect(projected.market.quotations[0].approvalHistory[0].pricingTrialRefs).toBeUndefined();
+
+    // 2) otherReceipt.source + receive/return stockMovements + inventory/stock events masked without procurement price permission
+    expect(projected.fulfillment.stock[0].otherReceipt.source).not.toContain('45.80');
+    expect(projected.fulfillment.stockMovements[0].note).not.toContain('38.50');
+    expect(projected.fulfillment.stockMovements[1].note).not.toContain('12.40');
+    expect(projected.fulfillment.stockMovements[2].note).toContain('100 米');
+    expect(projected.events[0].text).not.toContain('38.50');
+    expect(projected.events[1].text).not.toContain('12.40');
+
+    // 3) Proposals masked across all 5 categories; personal mailbox draft preserved
+    const byId = new Map<string, any>(projected.agentProposals.map((p: any) => [p.id, p]));
+    expect(byId.get('p-qt').command.payload.lines[0].cost).toBeUndefined();
+    expect(byId.get('p-qt').command.payload.lines[0].price).toBe(32);
+    expect(byId.get('p-prod').command.payload.cost).toBeUndefined();
+    expect(byId.get('p-src').command.payload.price).toBeUndefined();
+    expect(byId.get('p-src').command.payload.quoteTerms).toBeUndefined();
+    expect(JSON.stringify(byId.get('p-fab'))).not.toMatch(/3\.45|合成保密厂/);
+    expect(JSON.stringify(byId.get('p-bank'))).not.toMatch(/6222021099998888|SYNTHCNSH/);
+    expect(byId.get('p-mail-shared').command.payload.body).toContain('USD 45');
+    expect(byId.get('p-mail-shared').command.payload.body).not.toMatch(/25 CNY|31 CNY|22%/);
+    expect(byId.get('p-mail-personal').command.payload.body).toContain('成本 31 CNY');
+
+    // 4) maskSensitiveCommandInput unwraps nested proposal & maskCommandOutputText masks dryRun/preview text
+    const nested = maskSensitiveCommandInput(
+      limitedActor,
+      'agent.proposal.create',
+      { summary: '报价底价 21.50', command: { type: 'market.quotation.costing.save', payload: { unitCost: 21.5, marginFloor: 18 } } },
+      { state },
+    );
+    expect(JSON.stringify(nested)).not.toContain('21.5');
+    expect(JSON.stringify(nested)).not.toContain('marginFloor');
+
+    const output = maskCommandOutputText(
+      limitedActor,
+      'fulfillment.procurement.save',
+      '预演结果：采购价 USD 12.50，成本 28.00 CNY，毛利率 24%，内部供料加价 8%，账号 6222021099998888 SWIFT SYNTHCNSH',
+    );
+    expect(output).not.toMatch(/12\.50|28\.00|24%|加价 8%|6222021099998888|SYNTHCNSH/);
+    const taxOutput = maskCommandOutputText(limitedActor, 'rebate.declaration.create', '退税申报：计税金额 10000.00 CNY，应退 1300.00 CNY');
+    expect(taxOutput).not.toContain('10000.00');
+    expect(taxOutput).not.toContain('1300.00');
   });
 });

@@ -2159,4 +2159,88 @@ describe('agentRead Track M extensions', () => {
     const overdueInvs = agentQuery(state, fullActor, { type: 'invoice', overdueOnly: true, sortBy: 'due' });
     expect(overdueInvs.results.map(r => r.id)).toEqual(['inv-open-overdue']);
   });
+
+  it('W5-A P0-3 & P1-4: strips quotation profit/pricingTrialRefs without sensitive:profit, indexes production facts, and skips virtual aggregates in default agentRelated', () => {
+    const state = createMistState({ id: () => 'id-w5', now: '2026-12-20T00:00:00Z', actorId: 'u-sales', actorName: '测试员' }, 'empty');
+    const actorWithId = (permissions: string[], userId: string): TokenPayload => ({ ...actorWith(permissions), userId });
+    state.orders = [{ id: 'ord-p1', code: 'SO-P1', customer: '合成客户', status: 'production', ownerId: 'u-sales' } as any];
+    state.market = {
+      ...(state.market ?? {}),
+      pricingTrials: [
+        { id: 'trial-1', code: 'TR-1', productName: '合成面料', profitMargin: 31.4, unitCost: 22.5, currency: 'USD' },
+      ],
+      quotations: [
+        {
+          id: 'qt-p03',
+          code: 'QT-P03',
+          customer: '合成客户',
+          status: 'pending',
+          ownerId: 'u-sales',
+          lines: [{ id: 'l-1', sku: 'SKU-1', qty: 100, price: 35, cost: 22.5 }],
+          approval: {
+            status: 'pending',
+            pendingReviewerIds: ['u-reviewer'],
+            pricingTrialRefs: [{ trialId: 'trial-1', profitMargin: 31.4 }],
+            details: [
+              { label: '客户', value: '合成客户' },
+              { label: '核算依据', value: '目标毛利率 31.4%，单件成本 22.50 CNY' },
+              { label: '定价试算', value: 'TR-1 毛利率 31.4%' },
+            ],
+          },
+          approvalHistory: [
+            { at: '2026-12-20T00:00:00Z', status: 'pending', pricingTrialRefs: [{ trialId: 'trial-1', profitMargin: 31.4 }] },
+          ],
+          costingSnapshots: [
+            {
+              id: 'cs-1',
+              input: { targetPercent: 31.4, currency: 'USD', strategyBasis: '成本 22.50 目标毛利率 31.4%' },
+              result: { suggestedPrice: 35, marginPercent: 31.4, profitMargin: 31.4, markupPercent: 45.8 },
+            },
+          ],
+        },
+      ],
+    } as any;
+    state.productions = [
+      { id: 'prod-done', orderId: 'ord-p1', code: 'PR-DONE', state: '生产中', qty: 100 },
+      { id: 'prod-open', orderId: 'ord-p1', code: 'PR-OPEN', state: '生产中', qty: 100 },
+    ] as any;
+    state.fulfillment = {
+      ...(state.fulfillment ?? {}),
+      productionFacts: [
+        { id: 'pf-1', productionId: 'prod-done', completion: { at: '2026-12-20T00:00:00Z', qty: 100 } },
+        { id: 'pf-2', productionId: 'prod-open', hold: { at: '2026-12-20T00:00:00Z', reason: '待产前样确认' } },
+      ],
+    } as any;
+
+    // 1) P0-3: reviewer with orders:read + quotations:read + quotations:approve + pricing:read (NO sensitive:profit) cannot see pricingTrialRefs, trial.profitMargin, 核算依据 margin, or costingSnapshots profit fields
+    const noProfitReviewer = actorWithId(['orders:read', 'quotations:read', 'quotations:approve', 'pricing:read'], 'u-reviewer');
+    const qtView = agentGet(state, noProfitReviewer, 'quotation', 'qt-p03').data as any;
+    expect(qtView.approval.pricingTrialRefs).toBeUndefined();
+    expect(qtView.approvalHistory[0].pricingTrialRefs).toBeUndefined();
+    expect(JSON.stringify(qtView.approval.details)).not.toMatch(/31\.4|22\.50|定价试算/);
+    expect(JSON.stringify(qtView.costingSnapshots)).not.toMatch(/31\.4|45\.8|targetPercent|marginPercent|profitMargin|markupPercent/);
+
+    // pending_review flattened view must NOT leak trial profitMargin (31.4%)
+    const reviewRes = agentQuery(state, noProfitReviewer, { type: 'pending_review' });
+    expect(JSON.stringify(reviewRes)).not.toContain('31.4');
+
+    // Actor WITH sensitive:profit retains profit fields
+    const profitReviewer = actorWithId(['quotations:read', 'quotations:approve', 'pricing:read', 'sensitive:profit'], 'u-reviewer');
+    const qtFull = agentGet(state, profitReviewer, 'quotation', 'qt-p03').data as any;
+    expect(qtFull.approval.pricingTrialRefs).toHaveLength(1);
+    expect(qtFull.costingSnapshots[0].result.marginPercent).toBe(31.4);
+
+    // 2) P1-4: productionFactsByProductionId index accurately computes onHold/completed and onlyOpen
+    const prodActor = actorWithId(['orders:read', 'production:read', 'quotations:read', 'quotations:approve', 'settings:system:read'], 'u-reviewer');
+    const openProds = agentQuery(state, prodActor, { type: 'production', onlyOpen: true });
+    expect(openProds.results.map(r => r.id)).toEqual(['prod-open']);
+    expect(openProds.results[0].summary.onHold).toBe(true);
+    expect(openProds.results[0].summary.completed).toBe(false);
+    const allProds = agentQuery(state, prodActor, { type: 'production' });
+    expect(allProds.results.find(r => r.id === 'prod-done')?.summary.completed).toBe(true);
+
+    // 3) P1-4: agentRelated skips virtual aggregate types by default when relatedType is omitted
+    const relatedDefault = agentRelated(state, prodActor, 'quotation', 'qt-p03');
+    expect(relatedDefault.related.some(r => r.type === 'pending_review' || r.type === 'company_settings_summary')).toBe(false);
+  });
 });

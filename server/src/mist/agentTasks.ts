@@ -8,11 +8,11 @@ import { splitTaskRequest, TASK_HISTORY_TURNS } from '../shared/mistTaskHistoryT
 import { taskIntentCeilingAllows } from './agentTaskIntentRefs';
 import { validConversationId } from './agentConversations';
 import { isAgentActor, type AgentActor } from './agentDelegation';
-import { identityRecord, personalIdentityId, assertServiceLease, serviceActorFromIdentity, type AgentServiceLease } from './agentIdentities';
+import { identityRecord, loadIdentitiesByIds, personalIdentityId, assertServiceLease, serviceActorFromIdentity, type AgentIdentity, type AgentServiceLease } from './agentIdentities';
 import { fail, MistApiError } from './errors';
 import { containsDisplayToken, redactCredentials } from './redactCredentials';
 import { taskScopeHash, type TaskSourceRef } from './agentTaskVisibility';
-import {BATCHABLE_SAFE_DRAFT_COMMANDS,compactPlatformTaskSteps,newPlatformTaskStep,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_PARALLEL_READ_TOOLS,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskPlan,type PlatformTaskProgress} from './platformTaskPlan';
+import {BATCHABLE_SAFE_DRAFT_COMMANDS,compactPlatformTaskSteps,newPlatformTaskStep,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_PARALLEL_READ_TOOLS,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskPlan,type PlatformTaskProgress,type PlatformTaskStep} from './platformTaskPlan';
 import{responseLocale,type ResponseLocale}from'./responseLanguage';
 import {CONDITION_CHECK_MS,taskConditionInput,type TaskCondition,type TaskConditionTarget} from './agentTaskConditions';
 
@@ -250,17 +250,18 @@ export async function createTask(db: any, actor: TokenPayload, workspaceId: stri
   await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: TASK_PREFIX + taskId, actorId: actor.userId, inputHash: TASK_HASH, expectedRevision: 0, result: { revision: 0, [TASK_FIELD]: c }, createdAt: new Date(now) } });
   await event(db, c, actor, 'created', requestId, now); return taskView(c, actor, now);
 }
-export async function assertTaskAuthority(db: any, actor: TokenPayload, c: TaskRecord, now: number) {
-  owner(actor, c); await assertServiceLease(db, actor, c.authority, now);
-  const identity = (await identityRecord(db, c.workspaceId, c.identityId)).value;
-  if (identity.key?.credentialVersion !== actor.credentialVersion) fail('AGENT_TASK_ACCESS_CHANGED', '账号安全授权已变化', 401);
+export async function assertTaskAuthority(db: any, actor: TokenPayload, c: TaskRecord, now: number, prefetched?: ReadonlyMap<string, AgentIdentity>) {
+  owner(actor, c); await assertServiceLease(db, actor, c.authority, now, prefetched);
+  const identity = prefetched ? prefetched.get(c.identityId) : (await identityRecord(db, c.workspaceId, c.identityId)).value;
+  if (!identity) fail('AGENT_KEY_INVALID', 'Agent密钥已失效', 401);
+  if (identity!.key?.credentialVersion !== actor.credentialVersion) fail('AGENT_TASK_ACCESS_CHANGED', '账号安全授权已变化', 401);
   if (!canReadContents(c, actor)) fail('AGENT_TASK_ACCESS_CHANGED', '任务权限已变化，请重新安排', 403);
 }
 /** Revoking an executor must not erase its owner's closed-task history. Current scope still gates every view. */
-export async function assertTaskViewAuthority(db:any,actor:TokenPayload,c:TaskRecord,now:number){
+export async function assertTaskViewAuthority(db:any,actor:TokenPayload,c:TaskRecord,now:number,prefetched?:ReadonlyMap<string,AgentIdentity>){
   owner(actor,c);
   if(!isAgentActor(actor)&&['succeeded','failed','cancelled'].includes(c.state))return;
-  await assertTaskAuthority(db,actor,c,now);
+  await assertTaskAuthority(db,actor,c,now,prefetched);
 }
 export async function issueTaskControl(db:any,actor:TokenPayload,workspaceId:string,taskId:string,input:Record<string,unknown>,make:MakeTaskControl,now:number,pendingProposalIds:string[]){
   if(Object.keys(input).some(k=>!['requestId','version'].includes(k))||!Number.isSafeInteger(input.version))fail('INVALID_INPUT','连接请求无效',400);
@@ -426,14 +427,36 @@ export async function savePlatformPlanBatch(db:any,actor:AgentActor,lease:AgentT
   if(c.platform.checkpointBeforeIssue!==undefined)n.checkpoint=c.platform.checkpointBeforeIssue;
   await save(db,row,c,n);return created;
 }
+const PLATFORM_READ_CLEAR_TOOLS = new Set([
+  'bambook_get',
+  'bambook_get_orders',
+  'bambook_query',
+  'bambook_related',
+  'bambook_audit',
+  'bambook_mail_receiving',
+  'bambook_file_text',
+]);
+function stepClearsPlatformRequiresRead(step: PlatformTaskStep, result: unknown, task: TaskRecord): boolean {
+  if (task.requiredRead) return false;
+  if (!PLATFORM_READ_CLEAR_TOOLS.has(step.plan.name)) return false;
+  const data = result as any;
+  if (!data || typeof data !== 'object' || data.error) return false;
+  if (!data.truncated && !data.object?.truncated) return true;
+  // 单对象体积超 GET_LIMIT 被截断但已返回有效 object 时，允许解除普通确认/唤醒后的 requiresRead 避免永久死锁（强条件唤醒 requiredRead 已在首行排除）。
+  if (step.plan.name === 'bambook_get' && data.object && typeof data.object === 'object' && !Array.isArray(data.object)) {
+    return true;
+  }
+  return false;
+}
 export async function acknowledgePlatformStep(db:any,actor:AgentActor,lease:AgentTaskLease,stepId:string,result:unknown,now:number){
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
   if(c.executor!=='platform'||actor.agentExecutor!=='platform'||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
   const step=c.platform.steps.at(-1);if(!step||step.id!==stepId)fail('AGENT_TASK_CHANGED','执行步骤已变化',409);if(step.result!==undefined)return;
   const n={...next(c,now,'model_step','ack-'+stepId,[result]),platform:{...c.platform,steps:compactPlatformTaskSteps(c.platform.steps.map(s=>s.id===stepId?{...s,result,completedAt:new Date(now).toISOString()}:s)),failures:0,issue:undefined,retryAt:undefined,checkpointBeforeIssue:undefined}};
   if(c.platform.checkpointBeforeIssue!==undefined)n.checkpoint=c.platform.checkpointBeforeIssue;
-  const data=result as any;if(['bambook_get','bambook_query','bambook_related','bambook_audit','bambook_mail_receiving','bambook_file_text'].includes(step.plan.name)&&!data?.error&&!data?.truncated&&!data?.object?.truncated&&!c.requiredRead){
-    n.platform.requiresRead=false;n.platform.requiresReadBeforeWrite=undefined;
+  if(stepClearsPlatformRequiresRead(step,result,c)){
+    n.platform.requiresRead=false;
+    if(step.plan.name!=='bambook_get_orders')n.platform.requiresReadBeforeWrite=undefined;
   }
   await save(db,row,c,n);
 }
@@ -448,11 +471,10 @@ export async function acknowledgePlatformStepBatch(db:any,actor:AgentActor,lease
   const completedAt=new Date(now).toISOString();
   const n={...next(c,now,'model_step','ack-batch-'+entries[0].id,entries),platform:{...c.platform,steps:compactPlatformTaskSteps(c.platform.steps.map(s=>byId.has(s.id)&&s.result===undefined?{...s,result:byId.get(s.id),completedAt}:s)),failures:0,issue:undefined,retryAt:undefined,checkpointBeforeIssue:undefined}};
   if(c.platform.checkpointBeforeIssue!==undefined)n.checkpoint=c.platform.checkpointBeforeIssue;
-  const clearedRead=tail.some((step,index)=>{
-    const data=entries[index].result as any;
-    return ['bambook_get','bambook_query','bambook_related','bambook_audit','bambook_mail_receiving','bambook_file_text'].includes(step.plan.name)&&!data?.error&&!data?.truncated&&!data?.object?.truncated&&!c.requiredRead;
-  });
-  if(clearedRead){n.platform.requiresRead=false;n.platform.requiresReadBeforeWrite=undefined;}
+  const clearedRead=tail.some((step,index)=>stepClearsPlatformRequiresRead(step,entries[index].result,c));
+  const clearedWriteRead=tail.some((step,index)=>step.plan.name!=='bambook_get_orders'&&stepClearsPlatformRequiresRead(step,entries[index].result,c));
+  if(clearedRead)n.platform.requiresRead=false;
+  if(clearedWriteRead)n.platform.requiresReadBeforeWrite=undefined;
   await save(db,row,c,n);
 }
 /** Release only this completed local runner; human stop/pause or a revoked grant always wins. */
@@ -711,6 +733,20 @@ export async function finishTaskSession(db:any,actor:TokenPayload,control:AgentT
   const n=next(c,now,'finished',requestId,[input.outcome,result]);n.state=completion;if(input.outcome==='stopped')n.stopReason='owner_declined';n.result=result;n.runtimeUsedMs=usedRuntime(c,now);n.lease=undefined;platformEffect(n,requestId,{status:'finished',outcome:input.outcome});
   await save(db,row,c,n);await event(db,n,actor,'finished',requestId,now);return taskView(n,actor,now);
 }
+export async function releaseTaskSession(db:any,actor:TokenPayload,control:AgentTaskControlLease,workerId:string,now:number):Promise<boolean>{
+  await lockTaskRecord(db,control.workspaceId,control.taskId);
+  const{row,value:c}=await taskRecord(db,control.workspaceId,control.taskId);
+  await assertTaskControl(db,actor,control,now);
+  if(c.state!=='running'||!c.lease||c.lease.workerId!==workerId)return false;
+  const requestId=randomUUID();
+  const n=next(c,now,'session_released',requestId,[workerId]);
+  n.runtimeUsedMs=usedRuntime(c,now);
+  n.lease=undefined;
+  n.state=c.waitingProposalIds.length||hasUnansweredQuestion(c)?'waiting_human':'queued';
+  await save(db,row,c,n);
+  await event(db,n,actor,'session_released',requestId,now);
+  return true;
+}
 export async function resolveTaskCredential(db: any, token: unknown, now: number): Promise<AgentActor> {
   if (typeof token !== 'string' || token.length > 300) fail('AGENT_TASK_LEASE_INVALID', '任务执行凭据无效', 401);
   const match = /^bmt1_([0-9a-f-]{36})_([0-9a-f-]{36})_([0-9a-f-]{36})_([A-Za-z0-9_-]{43})$/.exec(token as string);
@@ -863,12 +899,22 @@ export async function listTasks(db: any, actor: TokenPayload, workspaceId: strin
     where.OR = [{ createdAt: { lt: new Date(value.at) } }, { createdAt: new Date(value.at), id: { lt: value.id } }];
   }
   const rows = await db.mistCommandReceipt.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 31 }), page = rows.slice(0,30), last = page.at(-1);
-  const items: AgentTaskView[] = [];
+  const parsed: TaskRecord[] = [];
+  const identityIds = new Set<string>();
   for (const row of page) {
     let c: TaskRecord;
     try { c = record(row, workspaceId); } catch { continue; }
+    parsed.push(c);
+    if (isAgentActor(actor) || !['succeeded', 'failed', 'cancelled'].includes(c.state)) {
+      if (c.identityId) identityIds.add(c.identityId);
+      if (c.authority?.id) identityIds.add(c.authority.id);
+    }
+  }
+  const prefetchedIdentities = identityIds.size ? await loadIdentitiesByIds(db, workspaceId, identityIds) : undefined;
+  const items: AgentTaskView[] = [];
+  for (const c of parsed) {
     let valid = true;
-    try { await assertTaskViewAuthority(db, actor, c, now); } catch (e) { if (!(e instanceof MistApiError)) throw e; valid = false; }
+    try { await assertTaskViewAuthority(db, actor, c, now, prefetchedIdentities); } catch (e) { if (!(e instanceof MistApiError)) throw e; valid = false; }
     items.push(taskView(c, actor, now, valid&&await sourcesVisible(c)));
   }
   return { items, nextCursor: rows.length > 30 && last ? Buffer.from(JSON.stringify({ at: new Date(last.createdAt).toISOString(), id: last.id })).toString('base64url') : null };
