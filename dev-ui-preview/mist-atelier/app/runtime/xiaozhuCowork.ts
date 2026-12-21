@@ -674,7 +674,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
                 .then(next => {
                   if (!controller.signal.aborted && live.current === scope) {
                     setTasks(old => old.map(t => mergeTaskUpdate(t, next)));
-                    if (next.result || next.contentRestricted || !COWORK_ACTIVE.includes(next.state) || next.state === 'waiting_human') {
+                    if (next.result || next.contentRestricted || next.state === 'queued' || !COWORK_ACTIVE.includes(next.state) || next.state === 'waiting_human') {
                       evictStreamed([taskId]);
                     }
                     emitTaskUpdate();
@@ -752,7 +752,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           if (controller.signal.aborted || live.current !== scope) return;
           retry = undefined;
           setTasks(old => old.map(task => mergeTaskUpdate(task, next)));
-          if (next.result || next.contentRestricted || !COWORK_ACTIVE.includes(next.state) || next.state === 'waiting_human') evictStreamed([next.id]);
+          if (next.result || next.contentRestricted || next.state === 'queued' || !COWORK_ACTIVE.includes(next.state) || next.state === 'waiting_human') evictStreamed([next.id]);
           if (progressId === taskId) setStaleTask(old => old?.scope === scope && old.id === taskId ? undefined : old);
         })
         .catch(() => {

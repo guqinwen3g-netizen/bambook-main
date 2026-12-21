@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createMistState } from '../shared/mistWorkspace';
 import type { TokenPayload } from '../auth/service';
 import { agentCatalog, agentGet, agentQuery, agentRelated, rowReferencesId } from './agentRead';
+import { collectTaskSources } from './agentTaskVisibility';
 
 function actorWith(permissions: string[]): TokenPayload {
   return {
@@ -1940,5 +1941,86 @@ describe('agentRead Track M extensions', () => {
     expect(p3.results).toHaveLength(1);
     expect(p3.nextOffset).toBeUndefined();
     expect(() => agentQuery(state, salesActor, { type: 'order', offset: -1 })).toThrow(/offset/);
+  });
+
+  it('Red Team: redacts bank/SWIFT and margin floor in pending_review, enforces permissionCeiling, and allows virtual reads in collectTaskSources', () => {
+    const state = createMistState({ id: () => 'id-rt', now: '2026-12-20T00:00:00Z', actorId: 'owner-1', actorName: 'Owner' }, 'empty');
+    state.payables = {
+      ...(state.payables ?? { bills: [], requests: [], plans: [], prepayments: [], prepaymentMoves: [] }),
+      requests: [{
+        id: 'pr-rt-1',
+        code: 'PR-2026-009',
+        supplierName: '示例工厂A',
+        amountMinor: 120000,
+        currency: 'USD',
+        state: 'pending',
+        submittedBy: 'fin-1',
+        submittedAt: '2026-12-20T01:00:00Z',
+        reviewerIds: ['mgr-1'],
+        snapshot: {
+          bankName: 'Test Bank',
+          accountNumber: '6222021234567890123',
+          swiftCode: 'TESTBICXXX',
+        },
+        approvals: [],
+      }] as any,
+    } as any;
+    state.market.quotations = [{
+      id: 'qt-rt-1',
+      code: 'QT-2026-009',
+      customerName: '示例客户B',
+      currency: 'USD',
+      state: 'pending',
+      submittedBy: 'sales-1',
+      submittedAt: '2026-12-20T01:00:00Z',
+      reviewerIds: ['mgr-1'],
+      approval: {
+        status: 'pending',
+        roundNumber: 1,
+        submittedBy: 'sales-1',
+        submittedAt: '2026-12-20T01:00:00Z',
+        reviewerIds: ['mgr-1'],
+        details: {
+          适用最低毛利率: '18%',
+          低于最低毛利率: '是',
+          报价总额: '10000 USD',
+        },
+      },
+      lines: [],
+    }] as any;
+
+    // 1. Restricted delegated owner (permissionCeiling excludes users:admin and *) must NOT see others' pending reviews as observer
+    const restrictedOwner = {
+      userId: 'owner-1',
+      roles: ['owner'],
+      permissions: ['*'],
+      permissionCeiling: ['orders:read'],
+    } as any;
+    const ownerRes = agentQuery(state, restrictedOwner, { type: 'pending_review' });
+    expect(ownerRes.results).toHaveLength(0);
+
+    // 2. Reviewer without sensitive:profit must not receive raw bank account / SWIFT or margin floor details
+    const reviewer = {
+      userId: 'mgr-1',
+      roles: ['sales_manager'],
+      permissions: ['orders:read', 'quotations:read', 'quotations:approve', 'vouchers:read', 'payables:approve'],
+    } as any;
+    const reviewRes = agentQuery(state, reviewer, { type: 'pending_review' });
+    const serialized = JSON.stringify(reviewRes);
+    expect(serialized).not.toContain('6222021234567890123');
+    expect(serialized).not.toContain('TESTBICXXX');
+    expect(serialized).not.toContain('适用最低毛利率');
+    expect(serialized).not.toContain('低于最低毛利率');
+
+    // 3. External MCP / REST collectTaskSources must NOT throw 403 on virtual read types
+    const refs = collectTaskSources({
+      results: [
+        { type: 'pending_review', id: 'rev-1', entityId: 'pr-rt-1' },
+        { type: 'todo_task', id: 'todo-1' },
+        { type: 'workspace_member', id: 'u-1' },
+        { type: 'company_settings_summary', id: 'settings' },
+      ],
+    }, state, []);
+    expect(Array.isArray(refs)).toBe(true);
   });
 });

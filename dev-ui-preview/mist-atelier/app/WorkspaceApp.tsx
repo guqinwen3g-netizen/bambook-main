@@ -1299,6 +1299,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const cleanDraft=draftText?.trim()||'';
     const carrySource=aiUseRouteSource&&currentAiSource?currentAiSource:null;
     const hasCarry=Boolean(history.length||carryPending||cleanDraft||carrySource||(incomingFiles&&incomingFiles.length));
+    let switchedDraft=false;
     if(hasCarry){
       try{
         const convKey=aiStorageScope?'mist.xiaozhu.conversation:'+aiStorageScope:'';
@@ -1306,6 +1307,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const freshConvId=newConversationId();
         if(prevConvId&&prevConvId!==freshConvId){
           conversation.switchDraft(prevConvId,freshConvId);
+          switchedDraft=true;
         }
         if(convKey){
           try{
@@ -1314,11 +1316,19 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           }catch{/* 存储不可用时保持内存交接 */}
         }
       }catch{/* 内存会话仍可继续交接 */}
+      // 始终显式覆写或清空承接消息，避免仅带文件/草稿/来源切入完整版时把上一段旧悬浮聊天静默带入新任务。
+      conversation.setMessages(history.length?[...history]:[]);
+      if(!switchedDraft){
+        conversation.setFiles(incomingFiles?.length?[...incomingFiles]:[]);
+        conversation.setQuestion(cleanDraft);
+        conversation.setSelected(carrySource?[carrySource]:[]);
+        conversation.setAttachmentRefs([]);
+      }else{
+        if(incomingFiles?.length)conversation.setFiles([...incomingFiles]);
+        if(cleanDraft)conversation.setQuestion(cleanDraft);
+        if(carrySource)conversation.setSelected([carrySource]);
+      }
     }
-    if(history.length)conversation.setMessages([...history]);
-    if(incomingFiles?.length)conversation.setFiles([...incomingFiles]);
-    if(cleanDraft)conversation.setQuestion(cleanDraft);
-    if(carrySource)conversation.setSelected([carrySource]);
     aiHistory.current=[];
     setMsgs([]);
     setAI(false);

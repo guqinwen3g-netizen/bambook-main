@@ -371,6 +371,7 @@ export function AssistantPage() {
       cur.switchDraft(cur.conversationId, fresh);
     } else {
       // 无 sessionStorage 时上游未能调用 switchDraft 归档，清理引用未变化的旧草稿字段，避免跨会话残留。
+      if (cur.question === prev.question && cur.question.length > 0) setQuestion('');
       if (cur.files === prev.files && cur.files.length > 0) cur.setFiles([]);
       if (cur.selected === prev.selected && cur.selected.length > 0) cur.setSelected([]);
       if (cur.attachmentRefs === prev.attachmentRefs && cur.attachmentRefs.length > 0) cur.setAttachmentRefs([]);

@@ -122,8 +122,11 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
     path: ['pendingReviews'],
     view: 'approvals',
     flatten: (state, actor) => {
+      const ceilingAllowsAdmin = !actor?.permissionCeiling
+        || actor.permissionCeiling.includes('*')
+        || actor.permissionCeiling.includes('users:admin');
       const isAdminOrOwner = Boolean(
-        actor && (actor.permissions?.includes('*') || actor.roles?.includes('owner') || hasScope(actor, 'users:admin')),
+        actor && ceilingAllowsAdmin && (hasScope(actor, 'users:admin') || actor.permissions?.includes('*')),
       );
       let reviewTasks: MistReviewTask[];
       const normalizedState = {
@@ -142,7 +145,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
         },
         market: {
           ...(state.market ?? {}),
-          quotations: Array.isArray(state.market?.quotations) ? state.market.quotations : [],
+          quotations: Array.isArray(state.market?.quotations) ? state.market.quotations.map(q => quotationReadRecord(q, actor)) : [],
         },
         platform: {
           ...(state.platform ?? {}),
@@ -152,7 +155,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
         payables: state.payables
           ? {
               ...state.payables,
-              requests: Array.isArray(state.payables.requests) ? state.payables.requests : [],
+              requests: Array.isArray(state.payables.requests) ? state.payables.requests.map(paymentRequestReadRecord) : [],
             }
           : undefined,
       } as MistState;

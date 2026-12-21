@@ -126,7 +126,7 @@ function collectNormalizedActorRoleTokens(actor: TokenPayload): string[] {
 
 function inferFallbackRoleKeysFromPermissions(actor: TokenPayload): Array<'admin' | 'finance' | 'sales_manager' | 'logistics' | 'qc' | 'sales'> {
   const effectivePerms = (actor.permissionCeiling
-    ? (actor.permissions ?? []).filter(p => actor.permissionCeiling!.includes(p) || p === '*')
+    ? (actor.permissions ?? []).filter(p => actor.permissionCeiling!.includes('*') || actor.permissionCeiling!.includes(p))
     : (actor.permissions ?? [])
   ).map(p => String(p ?? '').trim().toLowerCase()).filter(Boolean);
 

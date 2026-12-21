@@ -7,6 +7,7 @@ import { fail } from './errors';
 
 export type TaskSourceRef = { path: string; id: string; partial: boolean; coverage: string[]; observedRevision?:number; fieldRevisions?:Record<string,number>; fullReadHash?:string };
 const PATHS = [...new Set<string>([...SCOPED_COLLECTIONS,...MIST_READ_SECTIONS.flatMap(section=>section.paths.filter(path=>!path.some(key=>key.startsWith('partial'))).map(path=>path.join('.'))), 'devs.sampleReferences','customers','contacts','fabrics','files','market.products','market.suppliers','market.relations','email.accounts','email.messages','email.drafts','email.sends'])];
+const VIRTUAL_TASK_READ_TYPES = new Set(['pending_review', 'todo_task', 'workspace_member', 'company_settings_summary']);
 const PARTIAL: Record<string,string> = { 'orderCosts.expenses':'partialExpenses','payables.bills':'partialPayableBills','receipts':'partialReceipts','customerStatements':'partialStatements','letterOfCredits':'partialLettersOfCredit' };
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 function ordered(v: any): any { return Array.isArray(v) ? v.map(ordered) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,ordered(v[k])])) : v; }
@@ -81,7 +82,7 @@ export function collectTaskSources(data: unknown, current: MistState, previous: 
     if(typeof v==='string'){const id=v.startsWith('i:')?v.slice(2):v;for(const path of visible.byId.get(id)??[])add(path,id);return;}
     if(Array.isArray(v)){v.forEach(walk);return;}
     if(v&&typeof v==='object'){
-      if(typeof v.type==='string'&&typeof v.id==='string'){const type=AGENT_OBJECT_TYPES.find(t=>t.type===v.type);if(type)add(type.path.join('.'),v.id,true,type.type);}
+      if(typeof v.type==='string'&&typeof v.id==='string'){const type=AGENT_OBJECT_TYPES.find(t=>t.type===v.type);if(type&&!VIRTUAL_TASK_READ_TYPES.has(type.type))add(type.path.join('.'),v.id,true,type.type);}
       for(const [key,value]of Object.entries(v)){walk(key);walk(value);}
     }
   };
