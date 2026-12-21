@@ -685,7 +685,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const aiHistory=React.useRef<Array<{role:'user'|'assistant';content:string}>>([]);
   const lastUserIntentRef=React.useRef('');
   const continuationControllerRef=React.useRef<AbortController|null>(null);
-  const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean}}|null>(null);
+  const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;supersede?:boolean}}|null>(null);
   const preloadGuideStepViews = React.useCallback((steps: readonly { action?: string; target?: string; view?: string; value?: string }[]) => {
     if (platformOnly || platformCompany) return;
     const seen = new Set<string>();
@@ -937,17 +937,34 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
     return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || uiText('当前公司')],actions:sourceToggle ? <>{sourceToggle}</> : undefined};
   };
-  const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;excludeNavTargets?:boolean}) => {
+  const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;excludeNavTargets?:boolean;supersede?:boolean}) => {
     const content=question.trim();if(!content)return;
     lastUserIntentRef.current=content;
     const sourceIds=retrySources??(aiUseRouteSource&&currentAiSource?[currentAiSource.id]:[]);
     const available=()=>aiMounted.current&&aiCurrent.current===aiScope;
     if(!available())return;
     const errorMessage=(message:string):ChatMessage=>({role:'assistant',content:<p>{uiText(message)}</p>,actions:<Button onClick={()=>void send(content,sourceIds,options)}>{uiText("重试此问题")}</Button>});
-    if(aiRun.current){setMsgs(items=>[...items,{role:'user',text:content},errorMessage('上一个问题仍在处理。内容已保留，请等待完成后重试。')]);return;}
+    let supersededInFlight=false;
+    if(aiRun.current){
+      if(options?.supersede){
+        // 新的语音/主动界面演示指令优先取代已停滞或尚未结束的旧请求，避免被「上一个问题仍在处理」挡死。
+        supersededInFlight=true;
+        const prevController=aiController.current;
+        aiRun.current=null;
+        aiController.current=null;
+        prevController?.abort();
+      }else{
+        setMsgs(items=>[...items,{role:'user',text:content},errorMessage('上一个问题仍在处理。内容已保留，请等待完成后重试。')]);
+        return;
+      }
+    }
     if(!workspace.workspace?.id||workspace.loading){setMsgs(items=>[...items,{role:'user',text:content},errorMessage('公司数据尚未读取，请完成读取后重试。')]);return;}
     if(!canAI)return;
     if(content.length>4000){setMsgs(items=>[...items,{role:'user',text:content},{role:'assistant',content:uiText('问题超过4000个字符，请缩短后重试。')}]);return;}
+    // 新一轮提问或演示开始时，立即清掉页面上残留的旧引导光晕与待续接任务，防止界面卡在上一步高亮卡片上。
+    continuationControllerRef.current?.abort();
+    continuationControllerRef.current=null;
+    if(aiGuide.activeGuide)aiGuide.stopGuide();
     const token=Symbol('assistant-run'),controller=new AbortController();aiRun.current=token;aiController.current=controller;setAiBusy(true);setMsgs(items=>[...items,{role:'user',text:content}]);
     const replyKey=`reply-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
     let streamed=false;
@@ -974,8 +991,19 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         retryAction: extra?.retry ? <Button onClick={() => void send(content, sourceIds, options)}>{uiText('重试此问题')}</Button> : undefined,
       },
     );
+    const requestAssistant = () => fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace!.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:guideView,pageTargets,pageContext})});
     try{
-      const response=await fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:guideView,pageTargets,pageContext})});
+      let response=await requestAssistant();
+      // 若刚刚中断了上一轮进行中的请求，服务端单用户并发槽位可能晚几十毫秒释放；遇到 429 自动短等重试一次。
+      if(supersededInFlight&&response.status===429&&!controller.signal.aborted){
+        await new Promise<void>(resolve=>{
+          const timer=window.setTimeout(resolve,450);
+          controller.signal.addEventListener('abort',()=>{window.clearTimeout(timer);resolve();},{once:true});
+        });
+        if(!controller.signal.aborted&&available()&&aiRun.current===token){
+          response=await requestAssistant();
+        }
+      }
       const contentType=response.headers?.get?.('content-type')||'';
       if(response.ok&&contentType.includes('text/event-stream')&&response.body?.getReader){
         streamed=true;
@@ -1321,7 +1349,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   if (routeBase !== 'assistant') {
     lastBusinessRouteRef.current = route;
   }
-  const openAI = (prompt?: string, options?: { autoStartGuide?: boolean; manualGuideOnly?: boolean }) => {
+  const openAI = (prompt?: string, options?: { autoStartGuide?: boolean; manualGuideOnly?: boolean; supersede?: boolean }) => {
     if (!canAI) return;
     warmAiHotPages();
     if (routeBase === 'assistant') {
@@ -1376,10 +1404,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         toastRef.current(uiText('检测到未保存草稿，已改为待确认演示'));
       }
       if (shouldManualOnly) {
-        openAIRef.current(prompt, { autoStartGuide: false, manualGuideOnly: true });
+        openAIRef.current(prompt, { autoStartGuide: false, manualGuideOnly: true, supersede: isVoiceSource });
         return;
       }
-      openAIRef.current(prompt, detail?.autoExecute === true ? { autoStartGuide: true } : undefined);
+      openAIRef.current(prompt, detail?.autoExecute === true ? { autoStartGuide: true, supersede: true } : (isVoiceSource ? { supersede: true } : undefined));
     };
     window.addEventListener('mist:xiaozhu-prompt', onXiaozhuPrompt);
     return () => window.removeEventListener('mist:xiaozhu-prompt', onXiaozhuPrompt);

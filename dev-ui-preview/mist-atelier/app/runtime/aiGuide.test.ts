@@ -2351,4 +2351,51 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       vi.useRealTimers();
     }
   });
+
+  it('keeps collapsed desktop sidebar nav.* items (zero-height closed group) and reserves tail slots under busy canvas pages', () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    document.body.append(root);
+
+    const side = document.createElement('aside');
+    side.className = 'mist-side';
+    side.style.display = 'flex';
+    setBox(side, 240, 800);
+
+    const closedGroup = document.createElement('div');
+    closedGroup.className = 'mist-nav-group';
+    closedGroup.dataset.closed = 'true';
+    const navPricing = document.createElement('button');
+    navPricing.dataset.aiGuide = 'nav.pricing';
+    navPricing.dataset.aiGuideLabel = '定价与利润';
+    navPricing.textContent = '定价与利润';
+    // 真实浏览器下折叠分组的 grid-template-rows: 0fr 会让内部按钮高度为 0
+    setBox(navPricing, 0, 0);
+    closedGroup.append(navPricing);
+
+    const navProducts = document.createElement('button');
+    navProducts.dataset.aiGuide = 'nav.products';
+    navProducts.dataset.aiGuideLabel = '数字档案';
+    navProducts.textContent = '数字档案';
+    setBox(navProducts, 180, 36);
+    side.append(navProducts, closedGroup);
+
+    const canvas = document.createElement('main');
+    canvas.className = 'mist-canvas';
+    for (let i = 0; i < 65; i++) {
+      const inp = document.createElement('input');
+      inp.name = `busyField${i}`;
+      inp.setAttribute('aria-label', `业务字段 ${i}`);
+      setBox(inp, 180, 34);
+      canvas.append(inp);
+    }
+    root.append(side, canvas);
+
+    const targets = scanVisibleGuideTargets(root);
+    const keys = targets.map(t => t.key);
+    expect(targets.length).toBeLessThanOrEqual(MAX_GUIDE_TARGETS);
+    expect(keys).toContain('nav.products');
+    expect(keys).toContain('nav.pricing');
+    expect(keys.indexOf('nav.products')).toBeGreaterThan(keys.indexOf('field:busyField0'));
+  });
 });

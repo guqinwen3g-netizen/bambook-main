@@ -352,7 +352,70 @@ const SENSITIVE_CLICK_EN_RE = /(?:^|[._\-\s:/])(submit|save|approve|confirm|dele
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
 // 严格安全点击白名单：仅放行导航、页签切换、安全弹窗开合、筛选/搜索开关及只读刷新；其余一律降级为 confirm_gate。
 const SAFE_CLICK_TARGET_RE =
-  /^(?:nav\.[a-z0-9._-]+|topbar\.search|[a-z0-9._-]+\.(?:tab|tabs|section)(?:\.[a-z0-9._-]+)?|[a-z0-9._-]+\.(?:open|open-[a-z0-9_-]+|close|dismiss|next|prev|previous|back|filter|filters|search|toggle|expand|collapse|refresh)|(?:orders|quotations|development|crm|calendar|customs|shipments|procurement|samples|products|suppliers)\.create|emails\.compose|(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-](?:cancel|close))$/i;
+  /^(?:nav\.[a-z0-9._-]+|topbar\.search|[a-z0-9._-]+\.(?:tab|tabs|section)(?:\.[a-z0-9._-]+)?|[a-z0-9._-]+\.(?:open|open-[a-z0-9_-]+|close|dismiss|next|prev|previous|back|filter|filters|search|toggle|expand|collapse|refresh)|(?:orders|quotations|development|crm|calendar|customs|shipments|procurement|samples|products|suppliers|seasons|relations|claims|risks)\.create|(?:hr|admin)\.create-[a-z0-9_-]+|emails\.compose|(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-](?:cancel|close))$/i;
+const PURE_TOUR_INTENT_RE = /(?:各个页面|所有页面|全部页面|全流程巡览|每个页面|逐页介绍|带我看一遍|页面巡览|tour\s+all|all\s+pages)/i;
+const CROSS_PAGE_ACTION_INTENT_RE = /(?:点开|打开|录入|新建|创建|填写|填一下|填好|登记|新增|导入|编辑|演示.*(?:录入|新建|创建|填写|建单|开单|报关|出运|核价|报价|采购|审批|收款|付款|表单)|(?:进到|进入|去|切到|切换到).{1,16}(?:点|开|录|建|填|创|新|导|编|登|查|看|操|演)|\b(?:open|create|fill|record|enter)\b)/i;
+const GUIDE_TARGET_PREFIX_TO_VIEW: Readonly<Record<string, string>> = {
+  products: 'products',
+  orders: 'orders',
+  'order-create': 'orders',
+  'order-source': 'orders',
+  'order-import': 'orders',
+  'order-detail': 'orders',
+  quotations: 'quotations',
+  pricing: 'pricing',
+  crm: 'crm',
+  customers: 'crm',
+  relations: 'relations',
+  suppliers: 'suppliers',
+  development: 'development',
+  'dev-detail': 'development',
+  samples: 'samples',
+  procurement: 'procurement',
+  production: 'production-board',
+  'production-board': 'production-board',
+  inventory: 'inventory',
+  qc: 'qc-workbench',
+  'qc-workbench': 'qc-workbench',
+  shipments: 'shipments',
+  customs: 'customs',
+  documents: 'document-center',
+  'document-center': 'document-center',
+  invoices: 'invoices',
+  payables: 'payment-vouchers',
+  'payment-vouchers': 'payment-vouchers',
+  finance: 'finance',
+  bom: 'bom',
+  calendar: 'calendar',
+  emails: 'emails',
+  risks: 'risks',
+  claims: 'claims',
+  seasons: 'seasons',
+  hr: 'hr',
+  admin: 'company-settings',
+  'company-settings': 'company-settings',
+  settings: 'company-settings',
+  dashboard: 'dashboard',
+};
+
+function inferViewFromGuideTargetKey(rawTarget: string): string | null {
+  const normalized = rawTarget.trim().toLowerCase();
+  if (!normalized || normalized.startsWith('field:') || isDisallowedPageTargetKey(normalized)) return null;
+  if (normalized.startsWith('nav.')) {
+    const view = normalized.slice(4).split(':')[0].split('/')[0].trim();
+    return view && GUIDE_STEP_VIEW_RE.test(view) ? view : null;
+  }
+  const dotIdx = normalized.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const prefix = normalized.slice(0, dotIdx);
+  return Object.prototype.hasOwnProperty.call(GUIDE_TARGET_PREFIX_TO_VIEW, prefix)
+    ? GUIDE_TARGET_PREFIX_TO_VIEW[prefix]
+    : null;
+}
+
+function baseGuideViewKey(view?: string): string {
+  return String(view ?? '').trim().toLowerCase().split(':')[0].split('/')[0];
+}
 const GUIDE_FENCE_KEYWORD = 'bambook-guide';
 const GUIDE_FENCE_START_RE = /(?<!`)`{3,}[ \t]{0,16}bambook-guide/i;
 const GUIDE_BLOCK_RE = /(?<!`)`{3,}[ \t]{0,16}bambook-guide[ \t]*\r?\n?([\s\S]*?)(?:`{3,}|$)/gi;
@@ -570,6 +633,7 @@ export function extractGuideSteps(
   answer: string,
   allowedKeys: ReadonlySet<string>,
   pageTargets?: readonly MistAssistantPageTarget[],
+  context?: { currentView?: string; message?: string },
 ): { text: string; guideSteps: MistAssistantGuideStep[] } {
   // Hard-cap raw LLM output at 64,000 chars before regex scanning so runaway replies cannot stall parsing.
   // When over the cap, skip GUIDE_BLOCK_RE entirely and degrade safely to bounded plain text with empty guideSteps.
@@ -666,13 +730,20 @@ export function extractGuideSteps(
       }
       if (!rawList) continue;
 
+      const droppedDestinationTargets: string[] = [];
       for (const rawStep of rawList) {
         if (guideSteps.length >= MAX_GUIDE_STEPS) break;
         if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) continue;
         const item = rawStep as Record<string, unknown>;
         const rawTarget = typeof item.target === 'string' ? item.target.trim() : '';
         const target = resolveTargetKey(rawTarget);
-        if (!target || seen.has(target)) continue;
+        if (!target) {
+          if (rawTarget && !isDisallowedPageTargetKey(rawTarget)) {
+            droppedDestinationTargets.push(rawTarget);
+          }
+          continue;
+        }
+        if (seen.has(target)) continue;
         const title = typeof item.title === 'string' ? item.title.replace(/\s+/g, ' ').trim().slice(0, 24) : '';
         const tip = typeof item.tip === 'string' ? item.tip.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
         if (!title || !tip) continue;
@@ -715,6 +786,61 @@ export function extractGuideSteps(
         const last = guideSteps[guideSteps.length - 1];
         if (!last.requiresConfirm && last.action !== 'confirm_gate' && (last.action === 'navigate' || last.action === 'click')) {
           last.continueAfterMount = true;
+        }
+      }
+
+      const currentViewBase = baseGuideViewKey(context?.currentView);
+      const userMessage = (context?.message ?? '').trim();
+      const wantsCrossPageAction = Boolean(
+        userMessage
+        && CROSS_PAGE_ACTION_INTENT_RE.test(userMessage)
+        && !PURE_TOUR_INTENT_RE.test(userMessage),
+      );
+
+      // 跨页续接自动补齐：当本批次停在单个跨模块 nav.<view> 步骤，且后续目标页步骤因未挂载被裁掉或用户明确要求在目标页点开/录入/填写时，
+      // 自动升级为可执行 navigate 并补齐 continueAfterMount: true，避免切页后停在门口或卡在静态高亮。
+      if (guideSteps.length > 0) {
+        const navStepCount = guideSteps.filter(s => s.target.startsWith('nav.')).length;
+        const last = guideSteps[guideSteps.length - 1];
+        const lastNavView = last.target.startsWith('nav.') ? baseGuideViewKey(last.target.slice(4)) : '';
+        const isDistinctCrossPageNav = Boolean(lastNavView && (!currentViewBase || lastNavView !== currentViewBase));
+        const droppedBusinessSteps = droppedDestinationTargets.filter(key => {
+          const inferred = inferViewFromGuideTargetKey(key);
+          return !key.toLowerCase().startsWith('nav.') && (!inferred || inferred === lastNavView);
+        });
+        if (
+          navStepCount === 1
+          && isDistinctCrossPageNav
+          && !last.requiresConfirm
+          && last.action !== 'confirm_gate'
+          && (droppedBusinessSteps.length > 0 || wantsCrossPageAction)
+        ) {
+          if (!last.action || last.action === 'highlight' || last.action === 'click') {
+            last.action = 'navigate';
+          }
+          last.continueAfterMount = true;
+        }
+      } else if (droppedDestinationTargets.length > 0) {
+        // 模型跳过 nav.<view> 直接输出目标页控件（如 products.create）导致全部被当前页白名单过滤时：
+        // 仅在当前账号白名单确实包含对应 nav.<view> 且与当前页不同时，自动桥接一步安全 navigate + continueAfterMount。
+        for (const rawDropped of droppedDestinationTargets) {
+          const inferredView = inferViewFromGuideTargetKey(rawDropped);
+          if (!inferredView || (currentViewBase && inferredView === currentViewBase)) continue;
+          const navKey = `nav.${inferredView}`;
+          if (!allowedKeys.has(navKey) || isDisallowedPageTargetKey(navKey)) continue;
+          const navLabel = pageTargetByKey.get(navKey)?.label?.trim() || viewDisplayLabel(inferredView) || inferredView;
+          const bridgeStep: MistAssistantGuideStep = {
+            target: navKey,
+            view: inferredView,
+            action: 'navigate',
+            title: `进入${navLabel}`.slice(0, 24),
+            tip: '切换到目标页面后自动继续下一步操作',
+            continueAfterMount: true,
+          };
+          if (isValidGuideStep(bridgeStep, allowedKeys)) {
+            guideSteps.push(bridgeStep);
+            break;
+          }
         }
       }
 
@@ -2099,8 +2225,8 @@ const PAGE_GUIDE_PROMPT = `当资料中包含 currentPageContext（当前所在�
 4. 填写表单字段（fill / select）时优先参考 currentPageTargets 里的 required、currentValue 与 options 候选项，严格遵守上述下拉选项精确照抄规则，不重复覆盖用户已填好的有效字段；纯讲解或不需代填时省略 action 或使用 highlight；
 5. 尊重控件的 active: true（不要重复引导用户去点当前已激活的页签，优先高亮业务主动作）；
 6. 若目标处于 disabled: true，请在 tip 中简洁说明其前置条件或 disabledReason；纯数据统计类问答不涉及界面操作时无需附加该代码块；
-7. 跨模块导航规则：当用户目标业务不在当前页面，且 currentPageTargets 包含对应模块的侧栏导航锚点（nav.<view>，如 nav.orders、nav.quotations、nav.customs 等）时，先将该 nav.<view> 作为第 1 步（可使用 action: "navigate"）引导切页；进入目标页后前端会自动续接目标页内的具体业务控件引导（严禁引导 nav.assistant 或 nav.manual）；
-8. 跨页/开窗自动二次扫描续接（continueAfterMount）：如果用户想在**另一个页面或尚未打开的弹窗**里填表或选择字段，而当前 currentPageTargets 中尚未渲染出这些新表单字段，请先输出 \`navigate\`（切到目标页面）或安全的开窗 \`click\`（如点击「新建」「打开向导」等非提交按钮）并在该步标记 \`"continueAfterMount": true\`；系统会在新页面/新弹窗挂载完成后自动重新扫描最新表单并请你继续规划填表与 confirm_gate 步骤，切勿提前猜测未渲染的字段 key。`;
+7. 跨模块导航规则：当用户目标业务不在当前页面，且 currentPageTargets 包含对应模块的侧栏导航锚点（nav.<view>，如 nav.products、nav.orders、nav.quotations、nav.customs 等）时，绝不要停在当前页只高亮「今日待办」，必须立刻将该 nav.<view> 作为第 1 步输出 \`action: "navigate"\`（并带 \`continueAfterMount: true\`）切页；若用户追问「界面没变化 / 卡在刚才那一步」，请结合对话历史中用户真正想去的目标模块立即输出对应 \`nav.<view>\` 的 \`navigate\` + \`continueAfterMount: true\`（严禁引导 nav.assistant 或 nav.manual）；
+8. 跨页/开窗自动二次扫描续接（continueAfterMount）：如果用户想在**另一个页面或尚未打开的弹窗**里点开新建/录入或填写表单，而当前 currentPageTargets 中尚未渲染出这些新控件，请先输出 \`navigate\`（切到目标页面，例如进入数字档案用 \`nav.products\`）或安全的开窗 \`click\`（如点击「新建」「打开向导」等非提交按钮）并在该步标记 \`"continueAfterMount": true\`；系统会在新页面/新弹窗挂载完成后自动重新扫描最新控件并继续点开新建弹窗、填写字段与停在 confirm_gate，切勿提前猜测未渲染的字段 key。`;
 
 // Provider text is used only for classification and is never returned or logged.
 function unavailableModelReason(error: unknown): 'subscription-expired' | 'model-unavailable' | null {
@@ -2376,7 +2502,7 @@ export async function runMistAssistant(
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     if (typeof answer !== 'string' || !answer.trim()) deny('MIST_ASSISTANT_EMPTY', '模型没有返回可用内容，请重试', 502);
     const extracted = hasPageTargets
-      ? extractGuideSteps(answer, allowedTargetKeys, body.pageTargets)
+      ? extractGuideSteps(answer, allowedTargetKeys, body.pageTargets, { currentView: body.currentView, message: body.message })
       : { text: answer.trim(), guideSteps: [] };
     const finalText = extracted.text || (
       extracted.guideSteps.length > 0

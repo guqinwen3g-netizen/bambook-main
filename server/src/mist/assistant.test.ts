@@ -2060,4 +2060,80 @@ describe('W176 assistant redaction, markupPercent scope, and guide input cap', (
     expect(extractGuideSteps('`'.repeat(63_980) + 'x' + 'bambook-guide', allowed).guideSteps).toEqual([]);
     expect(performance.now() - t0).toBeLessThan(100);
   });
+
+  it('auto-continues cross-page navigation steps when destination targets are omitted or unmounted while respecting RBAC and multi-page tours', () => {
+    const cockpitTargets = [
+      { key: 'home.focus', label: '今日焦点', kind: 'button' },
+      { key: 'nav.products', label: '数字档案', kind: 'button' },
+      { key: 'nav.orders', label: '订单管理', kind: 'button' },
+    ];
+    const allowed = new Set(cockpitTargets.map(t => t.key));
+
+    // 1) 模型先写了 nav.products 再写了目标页尚未挂载的 products.create（漏标 continueAfterMount）-> 保留 nav.products 并自动补齐 navigate + continueAfterMount
+    const truncatedPlan = extractGuideSteps(
+      '带你去数字档案打开新建。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'nav.products', title: '进入数字档案', tip: '切到数字档案列表', action: 'click' },
+        { target: 'products.create', title: '点开新建数字档案', tip: '打开新建表单', action: 'click' },
+      ])
+      + '\n```',
+      allowed,
+      cockpitTargets,
+      { currentView: 'cockpit', message: '帮我进到数字档案里面去点开录入' },
+    );
+    expect(truncatedPlan.guideSteps).toEqual([
+      { target: 'nav.products', title: '进入数字档案', tip: '切到数字档案列表', action: 'navigate', continueAfterMount: true },
+    ]);
+
+    // 2) 模型只给了 nav.products 的静态 highlight -> 因用户要求进目标页点开录入，自动升级为可执行 navigate + continueAfterMount
+    const passiveNav = extractGuideSteps(
+      '先进入数字档案。\n```bambook-guide\n'
+      + JSON.stringify([{ target: 'nav.products', title: '进入数字档案', tip: '点击进入数字档案', action: 'highlight' }])
+      + '\n```',
+      allowed,
+      cockpitTargets,
+      { currentView: 'cockpit', message: '帮我进到数字档案里面去点开这个录入' },
+    );
+    expect(passiveNav.guideSteps).toEqual([
+      { target: 'nav.products', title: '进入数字档案', tip: '点击进入数字档案', action: 'navigate', continueAfterMount: true },
+    ]);
+
+    // 3) 模型直接输出目标页控件 products.create（忘了先切页）-> 仅在白名单确实包含 nav.products 时自动桥接一步安全 navigate + continueAfterMount
+    const jumped = extractGuideSteps(
+      '点击新建数字档案。\n```bambook-guide\n'
+      + JSON.stringify([{ target: 'products.create', title: '新建数字档案', tip: '打开新建窗口', action: 'click' }])
+      + '\n```',
+      allowed,
+      cockpitTargets,
+      { currentView: 'cockpit', message: '帮我进到数字档案里面去点开录入' },
+    );
+    expect(jumped.guideSteps).toEqual([
+      { target: 'nav.products', view: 'products', action: 'navigate', title: '进入数字档案', tip: '切换到目标页面后自动继续下一步操作', continueAfterMount: true },
+    ]);
+
+    // 4) RBAC 兜底：若当前账号白名单不含 nav.products，绝不越权桥接
+    const noProductPerm = extractGuideSteps(
+      '点击新建数字档案。\n```bambook-guide\n'
+      + JSON.stringify([{ target: 'products.create', title: '新建数字档案', tip: '打开新建窗口', action: 'click' }])
+      + '\n```',
+      new Set(['home.focus', 'nav.orders']),
+      cockpitTargets.filter(t => t.key !== 'nav.products'),
+      { currentView: 'cockpit', message: '帮我进到数字档案里面去点开录入' },
+    );
+    expect(noProductPerm.guideSteps).toEqual([]);
+
+    // 5) 多页巡览（>=2 个 nav.*）不自动附加 continueAfterMount，走完最后一页自然收尾
+    const tour = extractGuideSteps(
+      '依次带你巡览。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'nav.orders', title: '订单管理', tip: '查看销售订单', action: 'navigate' },
+        { target: 'nav.products', title: '数字档案', tip: '查看产品档案', action: 'navigate' },
+      ])
+      + '\n```',
+      allowed,
+      cockpitTargets,
+      { currentView: 'cockpit', message: '帮我演示各个页面的操作' },
+    );
+    expect(tour.guideSteps.every(step => step.continueAfterMount === undefined)).toBe(true);
+  });
 });

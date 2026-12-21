@@ -1864,6 +1864,28 @@ export class UiAgentExecutor {
       }
       if (this.isCancelled(token)) return;
 
+      if (!el && action === 'click' && step.target.startsWith('nav.') && this.options.onNavigate) {
+        const navView = step.target.slice(4).trim();
+        if (navView && /^[a-z0-9/_:-]{1,80}$/i.test(navView)) {
+          try {
+            await this.options.onNavigate(navView, step);
+          } catch (err) {
+            if (this.isCancelled(token)) return;
+            this.emit({
+              status: 'error',
+              statusText: uiText('页面跳转失败'),
+              errorMessage: err instanceof Error ? err.message : String(err),
+            });
+            return;
+          }
+          if (this.options.stepDelayMs > 0) {
+            if (!(await this.waitForCanvasSettled(token, 3500))) return;
+            if (!(await this.waitIfPaused(token))) return;
+          }
+          continue;
+        }
+      }
+
       if (!el) {
         this.emit({
           status: 'error',
@@ -1937,7 +1959,12 @@ export class UiAgentExecutor {
           continue;
         }
         el.click();
-        if (!(await this.delay(Math.min(this.options.stepDelayMs, 240), token))) return;
+        if (step.target.startsWith('nav.') && this.options.stepDelayMs > 0) {
+          if (!(await this.waitForCanvasSettled(token, 3500))) return;
+          if (!(await this.waitIfPaused(token))) return;
+        } else if (!(await this.delay(Math.min(this.options.stepDelayMs, 240), token))) {
+          return;
+        }
         continue;
       }
 

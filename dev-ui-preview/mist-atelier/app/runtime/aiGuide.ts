@@ -190,8 +190,11 @@ function isSidebarNavTargetEligible(node: HTMLElement, root: HTMLElement | Docum
   if (isGuideElementVisible(candidate, root)) return true;
   if (!node.isConnected || node.closest('[hidden], [inert]')) return false;
   const side = node.closest<HTMLElement>('.mist-side');
-  if (!side || side.hasAttribute('data-menu-open') || side.closest('[hidden], [inert]')) return false;
-  if (window.getComputedStyle(side).display !== 'none') return false;
+  if (!side || side.closest('[hidden], [inert]')) return false;
+  const sideHiddenOnMobile = !side.hasAttribute('data-menu-open') && window.getComputedStyle(side).display === 'none';
+  const sideRect = side.getBoundingClientRect();
+  const insideClosedNavGroup = sideRect.width > 0 && sideRect.height > 0 && Boolean(node.closest('.mist-nav-group[data-closed]'));
+  if (!sideHiddenOnMobile && !insideClosedNavGroup) return false;
   for (let cur: HTMLElement | null = node; cur && cur !== side; cur = cur.parentElement) {
     const style = window.getComputedStyle(cur);
     if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
@@ -500,10 +503,11 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
 
   const collect = (
     nodes: Iterable<HTMLElement>,
-    opts: { allowCollapsedMobileSide?: boolean; skipInsideSide?: boolean; navOnly?: boolean; inModal?: boolean } = {},
+    opts: { allowCollapsedMobileSide?: boolean; skipInsideSide?: boolean; navOnly?: boolean; inModal?: boolean; limit?: number } = {},
   ) => {
+    const cap = opts.limit ?? MAX_GUIDE_TARGETS;
     for (const node of nodes) {
-      if (results.length >= MAX_GUIDE_TARGETS) break;
+      if (results.length >= cap) break;
       if (opts.skipInsideSide && node.closest('.mist-side')) continue;
       if (node.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
       const key = (node.dataset.aiGuide ?? '').trim();
@@ -549,9 +553,9 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     }
   };
 
-  const collectSemanticFields = (container: ParentNode, inModal: boolean) => {
+  const collectSemanticFields = (container: ParentNode, inModal: boolean, limit = MAX_GUIDE_TARGETS) => {
     const pushSemanticNode = (node: HTMLElement, options: { allowRowSuffix?: boolean } = {}): boolean => {
-      if (results.length >= MAX_GUIDE_TARGETS) return false;
+      if (results.length >= limit) return false;
       if (scannedNodes.has(node)) return false;
       // 任何已挂 data-ai-guide（含被拦截元入口/非法键/重复键）或显式忽略标记的元素均不走语义兜底重复采集
       if (node.hasAttribute('data-ai-guide')) return false;
@@ -609,15 +613,15 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       : `${FORM_CONTROL_SELECTOR}, ${INTERACTIVE_SEMANTIC_SELECTOR}, ${PRIMARY_BUTTON_SELECTOR}`;
     const fieldNodes = container.querySelectorAll<HTMLElement>(primarySelector);
     for (const node of fieldNodes) {
-      if (results.length >= MAX_GUIDE_TARGETS) break;
+      if (results.length >= limit) break;
       pushSemanticNode(node, { allowRowSuffix: true });
     }
 
     // 非模态场景下额外纳入动态新增明细行按钮（如「添加一行」「新增明细」「增加条目」等普通按钮）
-    if (!inModal && results.length < MAX_GUIDE_TARGETS) {
+    if (!inModal && results.length < limit) {
       const buttons = container.querySelectorAll<HTMLElement>('button, [role="button"]');
       for (const btn of buttons) {
-        if (results.length >= MAX_GUIDE_TARGETS) break;
+        if (results.length >= limit) break;
         if (scannedNodes.has(btn) || btn.hasAttribute('data-ai-guide')) continue;
         const label = readEnhancedGuideLabel(btn);
         if (!label || !DYNAMIC_ADD_ROW_BUTTON_RE.test(label)) continue;
@@ -626,17 +630,32 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     }
 
     // DataTable 可点击列表行：适度限额最多前 5 行，避免挤占 64 项配额
-    if (results.length < MAX_GUIDE_TARGETS) {
+    if (results.length < limit) {
       let rowCount = 0;
       const rows = container.querySelectorAll<HTMLElement>(CLICKABLE_ROW_SELECTOR);
       for (const row of rows) {
-        if (results.length >= MAX_GUIDE_TARGETS || rowCount >= MAX_CLICKABLE_ROWS) break;
+        if (results.length >= limit || rowCount >= MAX_CLICKABLE_ROWS) break;
         if (pushSemanticNode(row, { allowRowSuffix: true })) {
           rowCount += 1;
         }
       }
     }
   };
+
+  // 非模态页面预先估算可用侧栏 nav.* 数量，为其保留尾部配额，防止画布语义字段挤掉跨模块导航锚点（同时保持 modal > canvas > nav.* 顺序不变）。
+  const side = scope.querySelector<HTMLElement>('.mist-side');
+  let reservedNavSlots = 0;
+  if (!topModal && side) {
+    const navSeen = new Set<string>();
+    for (const node of side.querySelectorAll<HTMLElement>('[data-ai-guide]')) {
+      const key = (node.dataset.aiGuide ?? '').trim();
+      if (!key.startsWith('nav.') || navSeen.has(key) || !GUIDE_TARGET_KEY_RE.test(key) || isDisallowedGuideTarget(key)) continue;
+      if (!isSidebarNavTargetEligible(node, visibilityRoot)) continue;
+      navSeen.add(key);
+    }
+    reservedNavSlots = Math.min(navSeen.size, 28);
+  }
+  const nonNavSemanticLimit = Math.max(16, MAX_GUIDE_TARGETS - reservedNavSlots);
 
   // 1. 优先扫描顶层阻塞式模态弹窗内业务控件与表单字段
   if (topModal) {
@@ -648,15 +667,14 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
   const canvas = scope.querySelector<HTMLElement>('.mist-canvas');
   if (canvas) {
     collect(canvas.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
-    collectSemanticFields(canvas, false);
+    collectSemanticFields(canvas, false, nonNavSemanticLimit);
   }
   collect(scope.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
   if (!canvas) {
-    collectSemanticFields(scope, false);
+    collectSemanticFields(scope, false, nonNavSemanticLimit);
   }
 
   // 3. 最后追加侧边栏 .mist-side 内有权限的 nav.* 跨模块导航锚点（含折叠分组，仍严格拦截元入口）
-  const side = scope.querySelector<HTMLElement>('.mist-side');
   if (side) {
     collect(side.querySelectorAll<HTMLElement>('[data-ai-guide]'), {
       allowCollapsedMobileSide: true,

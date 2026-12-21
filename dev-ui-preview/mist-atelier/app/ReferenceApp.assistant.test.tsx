@@ -1211,4 +1211,84 @@ it('W156 voice ui_demo degraded mode: does not auto-execute executable guideStep
   }
 });
 
+it('clears stale static highlight guide and supersedes stalled in-flight request when a new voice ui_demo prompt arrives', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount();
+    const rootEl = host.querySelector('.mist-root')!;
+    const canvasEl = rootEl.querySelector('.mist-canvas') ?? rootEl;
+    const focusBtn = document.createElement('button');
+    focusBtn.dataset.aiGuide = 'home.focus';
+    focusBtn.dataset.aiGuideLabel = '打开事项';
+    focusBtn.textContent = '打开事项';
+    focusBtn.getBoundingClientRect = () => ({ x: 100, y: 120, left: 100, top: 120, width: 120, height: 34, right: 220, bottom: 154, toJSON: () => ({}) });
+    canvasEl.append(focusBtn);
+
+    // 1) 首轮语音演示落到 1 步静态高亮卡片（从今日待办起步）
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '先从今日待办看起。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'home.focus', title: '从今日待办起步', tip: '说出你要办的业务，我按单逐页带你操作', action: 'highlight' },
+      ],
+    }));
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
+        detail: { prompt: '帮我演示一下这个界面的操作', autoExecute: true, source: 'voice' },
+      }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(document.body.textContent).toContain('从今日待办起步');
+
+    // 2) 第二轮挂起中的请求尚未结束，此时用户又说了一条新的语音演示指令（进数字档案）
+    const stalledStream = new ReadableStream<Uint8Array>({
+      start() { /* intentionally stalled */ },
+    });
+    bridge.fetch.mockResolvedValueOnce(new Response(stalledStream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
+        detail: { prompt: '卡住的旧请求', autoExecute: true, source: 'voice' },
+      }));
+      await Promise.resolve();
+    });
+    // 新指令发出后，旧的静态高亮卡片应立即清掉，不再卡死在「从今日待办起步」
+    expect(document.body.textContent).not.toContain('从今日待办起步');
+
+    // 3) 紧接着新一条语音演示抵达 -> 应无缝中断挂起流并执行新请求，绝不报「上一个问题仍在处理」
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '正在为你打开数字档案并准备录入。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'nav.products', view: 'products', title: '进入数字档案', tip: '切到数字档案页', action: 'navigate' },
+      ],
+    }));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
+        detail: { prompt: '帮我进到数字档案里面去点开录入', autoExecute: true, source: 'voice' },
+      }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+
+    expect(document.body.textContent).not.toContain('上一个问题仍在处理');
+    expect(window.location.search).toContain('view=products');
+    focusBtn.remove();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}
