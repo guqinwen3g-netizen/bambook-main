@@ -6,7 +6,7 @@ import {markNoticeSounds} from './notificationSound';
 import {withRequestDeadline} from './requestDeadline';
 import type {MistWorkspaceContext} from './workspace';
 
-export type AgentTaskNotices={items:AgentTaskNotice[];loading:boolean;reading:boolean;error:string;read:(items:AgentTaskNotice[])=>Promise<void>;refresh:()=>Promise<void>};
+export type AgentTaskNotices={items:AgentTaskNotice[];loading:boolean;loaded:boolean;reading:boolean;error:string;read:(items:AgentTaskNotice[])=>Promise<void>;refresh:()=>Promise<void>};
 type Request=(path:string,init?:RequestInit)=>Promise<any>;
 const NOTICE_REQUEST_TIMEOUT=8_000;
 export const NOTICE_POLL_INTERVAL_MS=15_000;
@@ -15,7 +15,7 @@ export function agentTaskNoticeScope(sessionKey:string,workspaceId:string|undefi
  return workspaceId&&user&&user.platformRole!=='platform_admin'&&!user.platformCompany?JSON.stringify([sessionKey,user.id,workspaceId]):'';
 }
 export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,request:Request,soundScope=scope,onUnauthorized?:(failure:unknown)=>void):AgentTaskNotices{
- const [snapshot,setSnapshot]=React.useState<{scope:string;items:AgentTaskNotice[];error:string}>({scope:'',items:[],error:''}),[loading,setLoading]=React.useState(false),[reading,setReading]=React.useState(false);
+ const [snapshot,setSnapshot]=React.useState<{scope:string;items:AgentTaskNotice[];error:string;loaded:boolean}>({scope:'',items:[],error:'',loaded:false}),[loading,setLoading]=React.useState(false),[reading,setReading]=React.useState(false);
  const activeScope=React.useRef(scope);activeScope.current=scope;
  const onUnauthorizedRef=React.useRef(onUnauthorized);onUnauthorizedRef.current=onUnauthorized;
  const generation=React.useRef(0),controller=React.useRef<AbortController|null>(null),writeController=React.useRef<AbortController|null>(null),previous=React.useRef<AgentTaskNotice[]|null>(null),inFlight=React.useRef(false),writeBusy=React.useRef(false),lastLoadedAt=React.useRef(0);
@@ -31,14 +31,14 @@ export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,re
    if(invalidResponse)throw Error('任务提醒响应无效');
    const items=result.items as AgentTaskNotice[],seen=previous.current;
    if(seen){const old=new Set(seen.map(n=>n.id)),fresh=items.filter(n=>!n.readAt&&!old.has(n.id)).map(n=>n.id);if(fresh.length&&canPlayNotificationSound()&&markNoticeSounds(soundScope,fresh))playNotificationSound();}
-   previous.current=items;lastLoadedAt.current=Date.now();setSnapshot({scope,items,error:''});
+   previous.current=items;lastLoadedAt.current=Date.now();setSnapshot({scope,items,error:'',loaded:true});
   }catch(e){
    if(serial!==generation.current||activeScope.current!==scope)return;
    const status=(e as {status?:number})?.status;
    if(status===401)onUnauthorizedRef.current?.(e);
    const transient=!invalidResponse&&(status===undefined||status===0||status===408||status===429||status>=500);
    if(!transient)previous.current=null;
-   setSnapshot({scope,items:previous.current??[],error:e instanceof Error?e.message:'任务提醒读取失败'});
+   setSnapshot({scope,items:previous.current??[],error:e instanceof Error?e.message:'任务提醒读取失败',loaded:previous.current!==null});
   }
   finally{if(serial===generation.current&&activeScope.current===scope){inFlight.current=false;setLoading(false);}}
  },[scope,base,request,soundScope]);
@@ -68,7 +68,7 @@ export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,re
   finally{if(current()){writeController.current=null;writeBusy.current=false;setReading(false);}}
  },[scope,base,request,load]);
  const current=snapshot.scope===scope&&!!scope;
- return{items:current?snapshot.items:[],error:current?snapshot.error:'',loading:!!scope&&loading,reading:!!scope&&reading,read,refresh:()=>load(true)};
+ return{items:current?snapshot.items:[],error:current?snapshot.error:'',loading:!!scope&&loading,loaded:current&&snapshot.loaded,reading:!!scope&&reading,read,refresh:()=>load(true)};
 }
 
 export function readMistNotice(workspace:MistWorkspaceContext,notice:MistNotification):Promise<unknown>{

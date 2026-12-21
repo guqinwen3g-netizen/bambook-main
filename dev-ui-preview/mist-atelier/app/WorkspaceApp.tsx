@@ -633,20 +633,30 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   }, [publicMode]);
   // New unread notices pop a small card. The first snapshot after login or a company switch only sets the baseline.
   const [toastIds, setToastIds] = React.useState<string[]>([]);
-  const seenNotices = React.useRef<{ scope: string; ids: Set<string> } | null>(null);
+  const seenNotices = React.useRef<{ scope: string; ids: Set<string>; agentSeeded: boolean } | null>(null);
   const noticeScope = session.sessionKey + ':' + (workspace.workspace?.id || '');
+  const agentNoticesLoaded = !workspace.agentTaskNotices || Boolean(workspace.agentTaskNotices.loaded);
   const [activeAgentTask] = useXiaozhuActivity(workspace.workspace?.id, noticeScope, canAI);
   const agentActivityLabel = activeAgentTask ? uiText(xiaozhuActivityLabel(activeAgentTask)) : '';
   const unreadIds = visibleNotifications.filter(n => !n.readAt).map(n => n.id).join('|');
   React.useEffect(() => {
     const unread = visibleNotifications.filter(n => !n.readAt), seen = seenNotices.current;
-    if (!state || !seen || seen.scope !== noticeScope) { seenNotices.current = { scope: noticeScope, ids: new Set(unread.map(n => n.id)) }; setToastIds([]); return; }
+    if (!state || !seen || seen.scope !== noticeScope) {
+      seenNotices.current = { scope: noticeScope, ids: new Set(unread.map(n => n.id)), agentSeeded: agentNoticesLoaded };
+      setToastIds([]);
+      return;
+    }
+    if (!seen.agentSeeded && agentNoticesLoaded) {
+      // /agent-task-notices 异步晚于 workspace state 返回时，首次加载仅补齐登录基线，不把历史未读弹成新通知。
+      unread.filter(n => n.id.startsWith('agent-task:')).forEach(n => seen.ids.add(n.id));
+      seen.agentSeeded = true;
+    }
     const fresh = unread.filter(n => !seen.ids.has(n.id)).map(n => n.id);
     unread.forEach(n => seen.ids.add(n.id));
     if (!fresh.length || notifications) return;
     setToastIds(ids => [...new Set([...ids, ...fresh])]);
     if (canPlayNotificationSound()) playNotificationSound(fresh[0]);
-  }, [unreadIds, noticeScope, !!state]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [unreadIds, noticeScope, !!state, agentNoticesLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
   React.useEffect(() => { if (!toastIds.length) return; const timer = window.setTimeout(() => setToastIds([]), 6000); return () => window.clearTimeout(timer); }, [toastIds]);
   React.useEffect(() => { if (notifications) setToastIds([]); }, [notifications]);
   const toastItems = toastIds.map(id => visibleNotifications.find(n => n.id === id)).filter((n): n is NonNullable<typeof n> => !!n && !n.readAt && !(route.view === 'assistant' && n.id.startsWith('agent-task:')));

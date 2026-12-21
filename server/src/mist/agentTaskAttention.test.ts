@@ -68,3 +68,8 @@ it('does not expose or acknowledge another employee task even to the same-compan
  const notice=(await human.get(base+'/agent-task-notices').expect(200)).body.items[0];expect(notice.detail).toBe('核对交期');
  const admin=request.agent(app);await admin.get('/api/mist/session').expect(200);await admin.post('/api/mist/session').send({profileId:'demo-admin'}).expect(200);expect((await admin.get(base+'/agent-task-notices').expect(200)).body.items).toEqual([]);await admin.post(base+'/agent-task-notices/read').send({items:[{taskId:notice.taskId,key:notice.key}]}).expect(404);expect((await human.get(base+'/agent-task-notices').expect(200)).body.items[0].readAt).toBeNull();
 });
+it('keeps expired and budget_exhausted tasks out of global reminders so background TTL limits never nag users',async()=>{
+ const f=await fixture(),c=(await taskRecord(f.local.database,f.workspace.id,f.task.id)).value,view=await f.current();
+ expect(taskNotice(c,{...view,state:'expired'})).toBeNull();
+ expect(taskNotice(c,{...view,state:'budget_exhausted'})).toBeNull();
+});
