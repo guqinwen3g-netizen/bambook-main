@@ -386,18 +386,3 @@ it('W109: keeps completed tasks snapshot stable under StrictMode with real typew
     window.cancelAnimationFrame = origCancelRaf;
   }
 });
-
-it('renders speaker read-aloud button on finished replies and switches to stop state when active', async () => {
-  const onSpeak = vi.fn();
-  const f = { ...fns(), onSpeak, speakingTaskId: null as string | null };
-  await paint([task({ id: 't-read', state: 'succeeded', result: '已核对完成。' })], f);
-  const speakBtn = getByRole(host, 'button', { name: '朗读' });
-  expect(speakBtn.getAttribute('aria-pressed')).toBe('false');
-  await act(async () => speakBtn.click());
-  expect(onSpeak).toHaveBeenCalledWith('t-read', '已核对完成。');
-
-  await paint([task({ id: 't-read', state: 'succeeded', result: '已核对完成。' })], { ...f, speakingTaskId: 't-read' });
-  const stopBtn = getByRole(host, 'button', { name: '停止朗读' });
-  expect(stopBtn.getAttribute('aria-pressed')).toBe('true');
-  expect(stopBtn.getAttribute('data-speaking')).toBe('true');
-});

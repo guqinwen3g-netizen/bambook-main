@@ -183,7 +183,6 @@ export type MistRouterRateLimits = {
   mcpUserMaxPerMin?: number;
   agentReadMaxPerMin?: number;
   voiceSessionMaxPerMin?: number;
-  voiceReadAloudMaxPerMin?: number;
   uploadMaxConcurrentGlobal?: number;
   uploadMaxConcurrentPerUser?: number;
   mailSendMaxPerMin?: number;
@@ -621,11 +620,6 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     'MIST_VOICE_RATE_LIMITED',
     '语音连接请求过于频繁，请稍后再试',
   );
-  const checkVoiceReadAloudRateLimit = createBoundedUserRateLimiter(
-    options.rateLimits?.voiceReadAloudMaxPerMin ?? 40,
-    'MIST_VOICE_RATE_LIMITED',
-    '语音朗读请求过于频繁，请稍后再试',
-  );
   const uploadMaxGlobal = normalizeSseLimit(options.rateLimits?.uploadMaxConcurrentGlobal, 4);
   const uploadMaxPerUser = normalizeSseLimit(options.rateLimits?.uploadMaxConcurrentPerUser, 2);
   let activeUploadsGlobal = 0;
@@ -856,55 +850,6 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     await repository.authorizePersonalAgentVoice(actor(req), req.params.id);
     res.setHeader('Cache-Control', 'private, no-store');
     res.json(options.voice?.status() ?? { configured: false });
-  }));
-  router.post('/workspaces/:id/voice/read-aloud', run(async (req, res) => {
-    const prior = actor(req), workspaceId = req.params.id;
-    if (!prior?.userId) fail('UNAUTHORIZED', '请先登录', 401);
-    if (isAgentActor(prior)) fail('FORBIDDEN', '语音只供本人使用', 403);
-    checkVoiceReadAloudRateLimit(prior.userId);
-    const body = exactBody(req.body, ['text', 'locale']);
-    if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 4000) {
-      fail('INVALID_INPUT', '朗读内容无效或超过长度限制', 400);
-    }
-    await repository.authorizePersonalAgentVoice(prior, workspaceId);
-    const voice = options.voice;
-    const status = voice?.status();
-    if (!voice || !status?.configured) {
-      fail('VOICE_NOT_CONFIGURED', '平台尚未配置实时语音', 503);
-    }
-    const controller = new AbortController();
-    const onDisconnect = () => controller.abort();
-    res.once('close', onDisconnect);
-    res.once('error', onDisconnect);
-    res.status(200);
-    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
-    const writeLine = (payload: unknown) => {
-      if (res.writableEnded || res.destroyed || controller.signal.aborted) return;
-      res.write(JSON.stringify(payload) + '\n');
-    };
-    writeLine({ type: 'meta', sampleRate: status.outputSampleRate });
-    try {
-      await voice.streamReadAloud({
-        owner: prior.userId,
-        text: body.text,
-        locale: responseLocale(body.locale),
-        signal: controller.signal,
-        onChunk: audio => writeLine({ type: 'audio', audio }),
-      });
-      writeLine({ type: 'done' });
-    } catch (err) {
-      writeLine({
-        type: 'error',
-        message: err instanceof MistApiError ? err.message : '语音朗读暂不可用',
-      });
-    } finally {
-      res.off('close', onDisconnect);
-      res.off('error', onDisconnect);
-      if (!res.writableEnded && !res.destroyed) res.end();
-    }
   }));
   router.post('/workspaces/:id/voice/sessions', run(async (req, res) => {
     const prior = actor(req), workspaceId = req.params.id;

@@ -1,7 +1,7 @@
 import { uiText, ui, interfaceLocale } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { ArrowUpRight, BookOpen, Check, Copy, Link2, Maximize2, Mic, Minus, Paperclip, Sparkles, Square, Trash2, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Check, Copy, Link2, Maximize2, Mic, Minus, Paperclip, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { Portal } from './overlays';
 import { AIBadge, Button, Icon, IconButton } from './primitives';
 import { useMistPortalTarget } from './shell';
@@ -30,7 +30,6 @@ export type ChatMessage =
   | { role: 'user'; text: string }
   | {
       role: 'assistant';
-      readKey?: string;
       content?: React.ReactNode;
       copyText?: string;
       sources?: string[];
@@ -89,18 +88,6 @@ export type AssistantDrawerProps = {
   onClear?: () => void;
   /** 点击回复底部「复制」时触发。 */
   onCopy?: (text: string) => void;
-  /** 是否开启新回复自动朗读（类似豆包自动播报）。 */
-  autoRead?: boolean;
-  /** 点击标题栏小喇叭切换自动朗读开关。 */
-  onToggleAutoRead?: () => void;
-  /** 当前正在朗读的消息标识。 */
-  speakingMessageKey?: string | null;
-  /** 当前正在连接首段语音的消息标识。 */
-  loadingSpeechMessageKey?: string | null;
-  /** 点击单条回复「朗读 / 停止」小喇叭按钮时触发。 */
-  onSpeakMessage?: (key: string, text: string) => void;
-  /** 在用户点击发送/语音手势内同步预热音频上下文，避免自动朗读被浏览器策略拦截。 */
-  onPrimeAudio?: () => void;
   /** 人工接管后点击「交回小竹继续」时触发（返回 false 时保持展开）。 */
   onResumeTakeover?: () => boolean | void;
   /** 关闭「交回小竹继续」快捷提示。 */
@@ -413,12 +400,6 @@ export function AssistantDrawer({
   onStop,
   onClear,
   onCopy,
-  autoRead,
-  onToggleAutoRead,
-  speakingMessageKey,
-  loadingSpeechMessageKey,
-  onSpeakMessage,
-  onPrimeAudio,
   onAttachFiles,
   attachmentAccept,
   onResumeTakeover,
@@ -807,7 +788,6 @@ export function AssistantDrawer({
     if (busy) return;
     const v = t.trim();
     if (!v) return;
-    onPrimeAudio?.();
     stopVoiceSession(true);
     showVoiceNotice('');
     onSend(v);
@@ -1004,7 +984,6 @@ export function AssistantDrawer({
 
   const handleVoiceToggle = () => {
     if (busy) return;
-    onPrimeAudio?.();
     if (voiceListening || recognitionRef.current || voiceRetryTimerRef.current) {
       stopVoiceSession(true, true);
       return;
@@ -1184,16 +1163,6 @@ export function AssistantDrawer({
             {sub && <small id={`${id}-description`}>{uiText(sub)}</small>}
           </div>
           <div className="mist-ai-float-tools">
-            {onToggleAutoRead && (
-              <IconButton
-                icon={autoRead ? Volume2 : VolumeX}
-                label={autoRead ? '关闭自动朗读' : '开启自动朗读'}
-                aria-pressed={Boolean(autoRead)}
-                data-active={autoRead ? 'true' : undefined}
-                size="sm"
-                onClick={onToggleAutoRead}
-              />
-            )}
             {onClear && !busy && messages.some(m => m.role === 'user') && (
               <IconButton icon={Trash2} label="清空对话" size="sm" onClick={() => { showVoiceNotice(''); onClear(); }} />
             )}
@@ -1248,25 +1217,6 @@ export function AssistantDrawer({
                             </Button>
                           )}
                           {m.actions}
-                          {copyableText && onSpeakMessage && (() => {
-                            const msgKey = m.readKey ?? String(i);
-                            const isSpeaking = speakingMessageKey === msgKey;
-                            const isLoadingSpeech = loadingSpeechMessageKey === msgKey;
-                            return (
-                              <Button
-                                size="sm"
-                                variant="quiet"
-                                icon={isSpeaking ? Square : Volume2}
-                                aria-pressed={isSpeaking}
-                                aria-busy={isLoadingSpeech || undefined}
-                                data-speaking={isSpeaking ? 'true' : undefined}
-                                data-loading-speech={isLoadingSpeech ? 'true' : undefined}
-                                onClick={() => onSpeakMessage(msgKey, copyableText)}
-                              >
-                                {uiText(isSpeaking ? '停止' : '朗读')}
-                              </Button>
-                            );
-                          })()}
                           {copyableText && (
                             <Button
                               size="sm"

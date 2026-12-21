@@ -695,35 +695,3 @@ it('suppresses ui_demo_result voice interruption while user is speaking, redacts
   conn2.socket.send(Buffer.alloc(0));
   await wait(() => conn2.messages.some(m => m.code === 'VOICE_AUDIO_INVALID'));
 });
-
-it('streams multi-chunk Doubao read-aloud PCM audio, strips markdown & credentials, and supersedes prior playback for the same owner', async () => {
-  const commits: string[] = [];
-  upstream.removeAllListeners('connection');
-  upstream.on('connection', socket => {
-    socket.on('message', raw => {
-      const data = JSON.parse(raw.toString());
-      received.push(data);
-      if (data.type === 'session.create') {
-        socket.send(JSON.stringify({ type: 'session.created', session: { id: data.session.id } }));
-      } else if (data.type === 'speech_text_buffer.commit') {
-        commits.push(String(data.text));
-        socket.send(JSON.stringify({ type: 'response.output_audio.delta', audio: Buffer.from([1, 2, 3, 4]).toString('base64') }));
-        socket.send(JSON.stringify({ type: 'response.output_audio.done' }));
-      }
-    });
-  });
-
-  const chunksOut: string[] = [];
-  await service.streamReadAloud({
-    owner: 'user-tts-1',
-    locale: 'zh-CN',
-    text: '## 订单进展\n**已为你切换到成衣订单**，不要泄露 `sk-secret1234567890abcdef`。\n```json\n{"ignored":true}\n```\n' + '这是第二句很长的业务说明。'.repeat(18),
-    onChunk: audio => chunksOut.push(audio),
-  });
-
-  expect(commits.length).toBeGreaterThanOrEqual(2);
-  expect(commits.join(' ')).toContain('已为你切换到成衣订单');
-  expect(commits.join(' ')).not.toContain('sk-secret1234567890abcdef');
-  expect(commits.join(' ')).not.toContain('ignored');
-  expect(chunksOut).toHaveLength(commits.length);
-});

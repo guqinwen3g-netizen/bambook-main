@@ -76,23 +76,6 @@ export class RealtimePcmPlayer {
       && this.context.currentTime < this.nextStartTime;
   }
 
-  /** True while audio buffers are either scheduled to start or actively playing. */
-  hasQueuedAudio(): boolean {
-    return this.context.state !== 'closed' && this.sources.size > 0;
-  }
-
-  /** Approximate remaining duration (seconds) of queued PCM audio. */
-  remainingDurationSec(): number {
-    if (this.context.state === 'closed' || this.sources.size === 0) return 0;
-    return Math.max(0, this.nextStartTime - this.context.currentTime);
-  }
-
-  /** Re-primes Web Audio inside a user gesture so Safari/WebKit won't block upcoming playback. */
-  primeFromUserGesture(): void {
-    if (this.context.state === 'closed') return;
-    this.unlockFromUserGesture();
-  }
-
   readFrequencyData(): Uint8Array<ArrayBuffer> | null {
     if (!this.isPlaying()) return null;
     this.analyser.getByteFrequencyData(this.frequencyData);
