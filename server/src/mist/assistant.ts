@@ -363,7 +363,7 @@ const TEACHING_GUIDED_INTENT_RE = /(?:教我怎么|一步步指导|带我熟悉|
 const PURE_UI_COMMAND_ACTION_RE = /(?:切换到|切到|去看看|去看|前往|进入|打开|点开|点击|点一下|返回列表|返回上一|上一步|下一步|放弃更改|放弃并返回|放弃离开|不用保存|不保存|别保存|继续编辑|关闭弹窗|取消关闭|填[写一下入]?|改成|修改为|改为|换成|选[择中]?为?|勾选|取消勾选)/;
 const BUSINESS_DATA_QUERY_RE = /(?:多少|几个|几张|几笔|统计|汇总|金额|余额|利润|成本|报价单价|核价|逾期|交期|进度|状态|明细|有哪些|查一下|查询|帮我查|核对|分析|报告|待审批|待办|客户名|供应商|为什么|怎么|如何|区别|规则|流程|政策|SO-|PO-|QT-|DEV-|INV-|SHP-|QC-|CLM-)/i;
 const DEST_FOLLOWUP_ACTION_RE = /(?:点开|打开|新建|创建|录入|填写|填一下|填好|编辑|新增|导入|筛选|搜索|切换)/;
-const CROSS_PAGE_ACTION_INTENT_RE = /(?:点开|打开|录入|新建|创建|填写|填一下|填好|登记|新增|导入|编辑|演示.*(?:录入|新建|创建|填写|建单|开单|报关|出运|核价|报价|采购|审批|收款|付款|表单)|(?:进到|进入|去|切到|切换到).{1,16}(?:点|开|录|建|填|创|新|导|编|登|查|看|操|演)|\b(?:open|create|fill|record|enter)\b)/i;
+const CROSS_PAGE_ACTION_INTENT_RE = /(?:点开|打开|录入|新建|创建|填写|填一下|填好|登记|新增|导入|编辑|演示.*(?:录入|新建|创建|填写|建单|开单|报关|出运|核价|报价|采购|审批|收款|付款|表单)|(?:进到|进入|去|切到|切换到).{1,16}(?:点开|打开|点击|录入|新建|创建|填写|填入|填好|新增|导入|编辑|登记|操作|演示|建单|开单|录单|筛选|切换)|\b(?:open|create|fill|record|enter)\b)/i;
 
 function isPureUiActionCommand(message: string): boolean {
   const clean = message.trim();
@@ -885,9 +885,12 @@ export function extractGuideSteps(
       }
 
       // 仅点击未保存弹窗「放弃离开/放弃并返回」完成既有切页，且用户未要求在目标页继续新建/填写时，剥离冗余 continueAfterMount，避免列表页多跑一轮空转续接
-      if (guideSteps.length === 1 && guideSteps[0].target === 'unsaved.discard' && guideSteps[0].continueAfterMount) {
-        if (!DEST_FOLLOWUP_ACTION_RE.test(userMessage)) {
-          delete guideSteps[0].continueAfterMount;
+      if (guideSteps.length > 0 && !DEST_FOLLOWUP_ACTION_RE.test(userMessage)) {
+        const lastStep = guideSteps[guideSteps.length - 1];
+        const isDiscardTail = lastStep.target === 'unsaved.discard'
+          || (lastStep.target.startsWith('field:') && /^(?:放弃更改离开|放弃并返回|放弃并离开)$/i.test(pageTargetByKey.get(lastStep.target)?.label?.trim() ?? ''));
+        if (isDiscardTail && lastStep.continueAfterMount) {
+          delete lastStep.continueAfterMount;
         }
       }
 
@@ -926,6 +929,15 @@ export function extractGuideSteps(
             delete last.value;
           }
           last.continueAfterMount = true;
+        } else if (
+          navStepCount === 1
+          && isDistinctCrossPageNav
+          && last.continueAfterMount
+          && droppedBusinessSteps.length === 0
+          && !wantsCrossPageAction
+        ) {
+          // 仅切换浏览目标模块（如「去看看开发与寻样」「退出去看看订单管理」）未要求在目标页建单/填写时，剥离多余 continueAfterMount，避免抵达列表页后再跑一轮空转续接
+          delete last.continueAfterMount;
         }
       } else if (guideSteps.length === 0 && currentViewBase && droppedDestinationTargets.length > 0) {
         // 模型跳过 nav.<view> 直接输出目标页控件（如 products.create）导致全部被当前页白名单过滤时：
@@ -2324,7 +2336,7 @@ const PAGE_GUIDE_PROMPT = `当资料中包含 currentPageContext（当前所在�
 - **界面协同轨（人机实时界面协作与教学指引双模式）**：
   1) **直接协作模式（默认）**：当用户下达办事意图（如「新建一个数字档案」「帮我录入」「打开报价」「切换到成衣订单」「把名称改成 XX」「继续填」）且 currentPageTargets 非空时，系统会在真实界面用彩色光圈与 AI 指针**直接替员工操作**。请优先输出可执行动作（navigate / click / fill / select / confirm_gate）：先切页或点开表单，把用户已经说出的字段全部填上；**回复用第一人称实时执行口吻（如「已为你切换到成衣订单」「已把名称改为 XX」），不要写被动教学口吻（「点击标签即可查看」），字段名尽量沿用 currentPageTargets 里的真实标签；若信息不全，绝不胡乱编造假数据，也不要在 fill/select 后追加无意义的静态 highlight 步骤卡遮挡表单——把能做的做到位后，直接用一句自然简短的话点名还缺哪些字段，方便用户边聊边填；若用户随时改口要修改某个已填字段（如「把名称改成 XX」），直接输出新值 fill/select 原地覆盖该字段！**
   2) **教学引导模式（仅当用户明确要求教学/指导时）**：当用户说「教我怎么用 / 一步步指导我 / 带我熟悉这个页面 / 演示各个页面的操作」时，可按教学节奏输出带解说的步骤（例如多页巡览输出连续 4–6 步 action="navigate"，每步简述该页核心职责，末步不设 continueAfterMount: true；或本页分步 highlight 指引）。
-  3) ${SELECT_OPTION_EXACT_RULE}4) 多步向导里的「下一步 / 上一步 / 返回列表 / 取消关闭」（如 editor.next、editor.prev、editor.back、page.back、dialog.close）与常规非破坏性操作按钮（页签、筛选、查看详情、新增明细行）均可直接 click；若当前弹出「离开此页面？」未保存确认框（currentPageTargets 含 unsaved.stay / unsaved.discard），用户明确要求放弃离开或前往其他模块时可直接 click unsaved.discard（需继续前往新模块时标 continueAfterMount:true），要求留在此页时直接 click unsaved.stay。必须在简明正文末尾另起一行附加一个 \`\`\`bambook-guide 代码块，内容为严格 JSON 数组（1 至 10 步），可按需声明 action（highlight / navigate / click / fill / select / confirm_gate）、value（fill/select 填写或选择的建议值，不超过 200 字）、requiresConfirm（高风险门禁标记）、inModal（弹窗内控件）与 continueAfterMount（跨页或开窗后自动二次扫描续接标记）：
+  3) ${SELECT_OPTION_EXACT_RULE}4) 多步向导里的「下一步 / 上一步 / 返回列表 / 取消关闭」（如 editor.next、editor.prev、editor.back、page.back、dialog.close）与常规非破坏性操作按钮（页签、筛选、查看详情、新增明细行）均可直接 click；若当前弹出「离开此页面？」/「离开未保存的开发案？」未保存确认框（currentPageTargets 含 unsaved.stay / unsaved.discard），用户明确要求放弃离开或前往其他模块时可直接 click unsaved.discard（仅当用户还要求在目标页新建/填写时才标 continueAfterMount:true，单纯离页查看列表不要标），要求留在此页时直接 click unsaved.stay；若用户一句说完「不用保存了直接退出去 XX」，系统会自动替用户点击未保存确认框的放弃按钮，回复只需简洁写「明白，正在为你放弃未保存更改并前往 XX」，不要再让用户手动点击弹窗；在有已填表单的页面切页前未确认放弃时，用「正在为你前往 XX」而不要提前宣称「已切换完成」。必须在简明正文末尾另起一行附加一个 \`\`\`bambook-guide 代码块，内容为严格 JSON 数组（1 至 10 步），可按需声明 action（highlight / navigate / click / fill / select / confirm_gate）、value（fill/select 填写或选择的建议值，不超过 200 字）、requiresConfirm（高风险门禁标记）、inModal（弹窗内控件）与 continueAfterMount（跨页或开窗后自动二次扫描续接标记）：
 \`\`\`bambook-guide
 [{"target":"<仅限 currentPageTargets 中的真实业务控件 key>","title":"不超过14字的动作标题","tip":"不超过36字的操作指引","action":"fill","value":"建议填入值"},{"target":"<提交或保存按钮 key>","title":"核对并提交","tip":"请核对上述信息无误后亲自点击确认提交","action":"confirm_gate","requiresConfirm":true}]
 \`\`\`

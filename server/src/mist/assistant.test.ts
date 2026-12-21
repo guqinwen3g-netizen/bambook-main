@@ -2259,6 +2259,20 @@ describe('W176 assistant redaction, markupPercent scope, and guide input cap', (
       { target: 'unsaved.discard', title: '放弃并返回', tip: '离开开发案', action: 'click', inModal: true },
     ]);
 
+    // (b2) 单纯「再去看看开发与寻样」/「不用保存了直接退出去看看订单管理」不附带冗余 continueAfterMount
+    const viewOnlyNav = extractGuideSteps(
+      '正在为你前往开发与寻样。\n```bambook-guide\n[{"target":"nav.development","title":"开发与寻样","tip":"前往开发与寻样","action":"navigate","continueAfterMount":true}]\n```',
+      new Set(['nav.development', 'nav.orders']),
+      [
+        { key: 'nav.development', label: '开发与寻样', kind: 'button' },
+        { key: 'nav.orders', label: '订单管理', kind: 'button' },
+      ],
+      { currentView: 'products', message: '再去看看开发与寻样' },
+    );
+    expect(viewOnlyNav.guideSteps).toEqual([
+      { target: 'nav.development', title: '开发与寻样', tip: '前往开发与寻样', action: 'navigate' },
+    ]);
+
     // (c) 纯界面切换命令（如「切换到成衣订单」）走轻量快车道，不附加无关订单来源 chips
     const fPure = fixture();
     fPure.complete.mockResolvedValueOnce('已为你切换到成衣订单。\n```bambook-guide\n[{"target":"orders.tab.garment","title":"成衣订单","tip":"切换页签","action":"click"}]\n```');
