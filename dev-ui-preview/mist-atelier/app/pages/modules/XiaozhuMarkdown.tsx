@@ -13,6 +13,91 @@ import type {RouteTarget} from '../../nav';
 const SAFE = /^(https?:|mailto:|bambook:)/i;
 const ATTACHMENT_LINK = 'bambook://task-attachment';
 const EMPTY_ATTACHMENTS: readonly TaskAttachment[] = [];
+const safeUrlTransform = (url: string) => (SAFE.test(url) ? url : '');
+const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+const TABLE_SEP_RE = /^[ \t]*\|?(?:[ \t]*:?-{1,}:?[ \t]*\|)+[ \t]*:?-{1,}:?[ \t]*\|?[ \t]*$/;
+const TABLE_ROW_RE = /^[ \t]*\|.*\|[ \t]*$|^[ \t]*[^|\n]+\|[^|\n]+/;
+
+/**
+ * 流式长回复 O(N) 块级切分：仅在安全块边界（空行 `\n\n` 且不在未闭合围栏代码块或 GFM 表格内）
+ * 将已稳定的前序块冻结到 `frozenBlocks`，仅保留末尾活跃块 `tailBlock` 随每次 delta 重排。
+ */
+export function splitStreamingMarkdownBlocks(text: string): { frozenBlocks: string[]; tailBlock: string } {
+  const normalized = text.replace(/\r\n/g, '\n');
+  if (!normalized.includes('\n\n')) {
+    return { frozenBlocks: [], tailBlock: normalized };
+  }
+  const lines = normalized.split('\n');
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let inTable = false;
+  const splitPoints: number[] = [];
+
+  let offset = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (fenceChar) {
+      const closeRe = fenceChar === '`'
+        ? new RegExp(`^[ \\t]{0,3}\`{${fenceLen},}[ \\t]*$`)
+        : new RegExp(`^[ \\t]{0,3}~{${fenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    } else {
+      const open = FENCE_OPEN_RE.exec(line);
+      if (open) {
+        const marker = open[1];
+        const rest = line.slice(open[0].length);
+        if (marker[0] === '~' || !rest.includes('`')) {
+          fenceChar = marker[0] as '`' | '~';
+          fenceLen = marker.length;
+          inTable = false;
+        }
+      } else if (trimmed === '') {
+        const prevLine = i > 0 ? lines[i - 1] : '';
+        if (prevLine.trim() !== '') {
+          let nextIdx = i + 1;
+          while (nextIdx < lines.length && lines[nextIdx].trim() === '') nextIdx++;
+          const hasNextContent = nextIdx < lines.length;
+          const nextLine = hasNextContent ? lines[nextIdx] : '';
+          const tableContinues = inTable && (TABLE_SEP_RE.test(nextLine) || TABLE_ROW_RE.test(nextLine));
+          if (hasNextContent && !tableContinues) {
+            inTable = false;
+            let splitAt = offset + line.length + 1;
+            for (let k = i + 1; k < nextIdx; k++) {
+              splitAt += lines[k].length + 1;
+            }
+            splitPoints.push(splitAt);
+          } else if (!hasNextContent) {
+            inTable = false;
+          }
+        }
+      } else if (TABLE_SEP_RE.test(line)) {
+        inTable = true;
+      } else if (inTable && !TABLE_ROW_RE.test(line)) {
+        inTable = false;
+      } else if (!inTable && TABLE_ROW_RE.test(line) && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
+        inTable = true;
+      }
+    }
+    offset += line.length + 1;
+  }
+
+  if (!splitPoints.length) {
+    return { frozenBlocks: [], tailBlock: normalized };
+  }
+  const frozenBlocks: string[] = [];
+  let start = 0;
+  for (const end of splitPoints) {
+    const block = normalized.slice(start, end).trimEnd();
+    if (block) frozenBlocks.push(block);
+    start = end;
+  }
+  return { frozenBlocks, tailBlock: normalized.slice(start) };
+}
+
 type LinkScope = {
   files: readonly TaskAttachment[];
   index: RecordRef[];
@@ -79,6 +164,25 @@ function attachmentLinks(files: readonly TaskAttachment[]) {
   };
 }
 
+const MarkdownBlock = React.memo(function MarkdownBlock({
+  text,
+  index,
+  attachmentNames,
+  remarkPlugins,
+}: {
+  text: string;
+  index: RecordRef[];
+  attachmentNames: readonly string[];
+  remarkPlugins: Parameters<typeof Markdown>[0]['remarkPlugins'];
+}) {
+  const source = React.useMemo(() => linkRecords(text, index, attachmentNames), [text, index, attachmentNames]);
+  return (
+    <Markdown remarkPlugins={remarkPlugins} skipHtml urlTransform={safeUrlTransform} components={markdownComponents}>
+      {source}
+    </Markdown>
+  );
+});
+
 export function XiaozhuMarkdown({ text, index, onOpen, attachments = EMPTY_ATTACHMENTS, onOpenAttachment, streaming = false }: {
   text: string; index: RecordRef[]; onOpen: (view: string, id: string, target?:RouteTarget) => void;
   attachments?: readonly TaskAttachment[]; onOpenAttachment?: (file: TaskAttachment) => void;
@@ -86,9 +190,44 @@ export function XiaozhuMarkdown({ text, index, onOpen, attachments = EMPTY_ATTAC
 }) {
   const files = onOpenAttachment ? attachments : EMPTY_ATTACHMENTS;
   const attachment = React.useMemo(() => attachmentLinks(files), [files]);
-  const source = React.useMemo(() => linkRecords(text, index, attachment.names), [text, index, attachment]);
-  return <MarkdownLinks.Provider value={{files,index,onOpen,onOpenAttachment}}>
-    <div className="mist-xz-md" data-streaming={streaming ? 'true' : undefined}><Markdown remarkPlugins={[remarkGfm, attachment.plugin]} skipHtml
-      urlTransform={url => SAFE.test(url) ? url : ''} components={markdownComponents}>{source}</Markdown></div>
-  </MarkdownLinks.Provider>;
+  const remarkPlugins = React.useMemo(() => [remarkGfm, attachment.plugin], [attachment.plugin]);
+  const onOpenRef = React.useRef(onOpen);
+  onOpenRef.current = onOpen;
+  const onOpenAttachmentRef = React.useRef(onOpenAttachment);
+  onOpenAttachmentRef.current = onOpenAttachment;
+  const stableOnOpen = React.useCallback(
+    (view: string, id: string, target?: RouteTarget) => (target !== undefined ? onOpenRef.current(view, id, target) : onOpenRef.current(view, id)),
+    [],
+  );
+  const hasAttachmentHandler = Boolean(onOpenAttachment);
+  const stableOnOpenAttachment = React.useMemo(
+    () => (hasAttachmentHandler ? (file: TaskAttachment) => onOpenAttachmentRef.current?.(file) : undefined),
+    [hasAttachmentHandler],
+  );
+  const linkScope = React.useMemo<LinkScope>(
+    () => ({ files, index, onOpen: stableOnOpen, onOpenAttachment: stableOnOpenAttachment }),
+    [files, index, stableOnOpen, stableOnOpenAttachment],
+  );
+  const blocks = React.useMemo(
+    () => (streaming ? splitStreamingMarkdownBlocks(text) : null),
+    [streaming, text],
+  );
+  return (
+    <MarkdownLinks.Provider value={linkScope}>
+      <div className="mist-xz-md" data-streaming={streaming ? 'true' : undefined}>
+        {blocks ? (
+          <>
+            {blocks.frozenBlocks.map((block, i) => (
+              <MarkdownBlock key={i} text={block} index={index} attachmentNames={attachment.names} remarkPlugins={remarkPlugins} />
+            ))}
+            {blocks.tailBlock && (
+              <MarkdownBlock key="tail" text={blocks.tailBlock} index={index} attachmentNames={attachment.names} remarkPlugins={remarkPlugins} />
+            )}
+          </>
+        ) : (
+          <MarkdownBlock text={text} index={index} attachmentNames={attachment.names} remarkPlugins={remarkPlugins} />
+        )}
+      </div>
+    </MarkdownLinks.Provider>
+  );
 }

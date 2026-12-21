@@ -399,16 +399,23 @@ const extractActorAuthView = (actor: TokenPayload) => ({
   authorizationLoaded: actor.authorizationLoaded,
 });
 
+export type PlatformTaskWakeHint = { workspaceId: string; taskId: string; ownerId: string; version?: number };
+
 export class MistRepository {
   private platformRuntimeAvailable:()=>boolean=()=>false;
   private platformActor:(actor:AgentActor)=>Promise<AgentActor>=async actor=>actor;
-  private platformTaskWake?:()=>void;
-  setPlatformTaskRuntime(available:()=>boolean,hydrate?:(actor:AgentActor)=>Promise<AgentActor>,wake?:()=>void){this.platformRuntimeAvailable=available;if(hydrate)this.platformActor=hydrate;if(wake)this.platformTaskWake=wake;}
-  private wakePlatformTasks(){
-    try{this.platformTaskWake?.();}catch{ /* The durable queue is also scanned periodically. */ }
+  private platformTaskWake?:(hint?:PlatformTaskWakeHint)=>void;
+  setPlatformTaskRuntime(available:()=>boolean,hydrate?:(actor:AgentActor)=>Promise<AgentActor>,wake?:(hint?:PlatformTaskWakeHint)=>void){this.platformRuntimeAvailable=available;if(hydrate)this.platformActor=hydrate;if(wake)this.platformTaskWake=wake;}
+  private wakePlatformTasks(hint?:PlatformTaskWakeHint){
+    try{this.platformTaskWake?.(hint);}catch{ /* The durable queue is also scanned periodically. */ }
   }
-  private wakeQueuedPlatformTask(item: {executor?:string;state:string}) {
-    if(item.executor==='platform'&&item.state==='queued')this.wakePlatformTasks();
+  private wakeQueuedPlatformTask(item: {id?:string;ownerId?:string;version?:number;executor?:string;state:string}, workspaceId?: string) {
+    if(item.executor==='platform'&&item.state==='queued'){
+      const hint=workspaceId&&item.id&&item.ownerId
+        ? {workspaceId,taskId:item.id,ownerId:item.ownerId,...(typeof item.version==='number'?{version:item.version}:{})}
+        : undefined;
+      this.wakePlatformTasks(hint);
+    }
   }
   async platformTaskCapabilities(prior:TokenPayload,workspaceId:string){
     return this.transact(async db=>{
@@ -1838,7 +1845,7 @@ export class MistRepository {
       throw error;
     });
     await removeStaged(staged.filter(file=>!committed.attachmentIds.has(file.id)));
-    this.wakeQueuedPlatformTask(committed.item);
+    this.wakeQueuedPlatformTask(committed.item,workspaceId);
     return committed.item;
   }
   async claimAgentTask(prior:TokenPayload,workspaceId:string,taskId:string,input:Record<string,unknown>,make:MakeTaskCredential){
@@ -1861,7 +1868,7 @@ export class MistRepository {
       if(action==='resume')return taskView(await this.refreshTaskCondition(db,actor,row,task,Date.now()),actor,Date.now());
       return task.attachmentOrigins?.length||task.conversationHistory?.authorityTaskIds.length?taskView(task,actor,Date.now(),await this.taskViewSourcesAllowed(db,row,actor,task)):result;
     });
-    this.wakeQueuedPlatformTask(item);
+    this.wakeQueuedPlatformTask(item,workspaceId);
     return item;
   }
   async answerAgentTaskQuestion(prior:TokenPayload,workspaceId:string,taskId:string,input:Record<string,unknown>){
@@ -1873,7 +1880,7 @@ export class MistRepository {
       await this.assertTaskHistorySources(db,row,actor,task);
       return answerTaskQuestion(db,actor,workspaceId,taskId,input,Date.now());
     });
-    this.wakeQueuedPlatformTask(item);
+    this.wakeQueuedPlatformTask(item,workspaceId);
     return item;
   }
   async cancelAgentTask(prior:TokenPayload,workspaceId:string,taskId:string,input:Record<string,unknown>){

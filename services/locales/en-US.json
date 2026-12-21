@@ -6866,5 +6866,7 @@
   "当前有 {0} 张未结应收发票（其中 {1} 张已逾期）、{2} 笔银行到账待核销、{3} 笔付款申请待处理。": "{0} open receivable invoices ({1} overdue), {2} unmatched bank receipts, and {3} pending payment requests.",
   "当前有 {0} 票出运单待物流接手、{1} 票在途出运、{2} 票报关单待办理、{3} 项出运计划排期中。": "{0} shipments awaiting logistics acceptance, {1} active shipments, {2} customs declarations pending, and {3} active shipping plans.",
   "当前有 {0} 项 QC 检验任务、{1} 个返样版本待评审、{2} 项生产已过交期。": "{0} QC inspection tasks, {1} returned sample versions awaiting review, and {2} overdue production items.",
-  "当前有 {0} 项业务审批待处理、{1} 项高风险预警、{2} 项待办未完成、{3} 项生产已过交期。": "{0} pending approvals, {1} high-priority risks, {2} open tasks, and {3} overdue production items."
+  "当前有 {0} 项业务审批待处理、{1} 项高风险预警、{2} 项待办未完成、{3} 项生产已过交期。": "{0} pending approvals, {1} high-priority risks, {2} open tasks, and {3} overdue production items.",
+  "点击开启声音": "Tap to enable audio",
+  "松手添加附件": "Drop files to attach"
 }

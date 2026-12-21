@@ -20,6 +20,10 @@ export function useImeEnterGuard() {
     compositionEndAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
   }, []);
 
+  const onBlur = React.useCallback(() => {
+    composingRef.current = false;
+  }, []);
+
   const isImeEvent = React.useCallback((event: React.KeyboardEvent<HTMLElement>) => {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const elapsed = compositionEndAtRef.current !== null ? now - compositionEndAtRef.current : -1;
@@ -31,5 +35,5 @@ export function useImeEnterGuard() {
     );
   }, []);
 
-  return { onCompositionStart, onCompositionEnd, isImeEvent };
+  return { onCompositionStart, onCompositionEnd, onBlur, isImeEvent };
 }

@@ -183,8 +183,8 @@ function Question({ task, onAnswer, busy }: { task: AgentTaskView; onAnswer: (ta
   };
   return <div className="mist-xz-card" data-tone="ask"><div className="mist-xz-card-h"><Icon icon={HelpCircle} size="sm" /><b>{uiText('小竹想先确认')}</b></div>
     <p>{open.question}</p>
-    <div className="mist-xz-answer"><input aria-label={uiText('回答小竹')} value={text} maxLength={2000} disabled={busy} placeholder={uiText('输入回答')} onChange={e => setText(e.target.value)} onCompositionStart={ime.onCompositionStart} onCompositionEnd={ime.onCompositionEnd} onKeyDown={e => { if (e.key === 'Enter' && !ime.isImeEvent(e)) { e.preventDefault(); send(); } }} />
-      <Button size="sm" variant="ai" loading={busy} disabled={busy||!text.trim()} onClick={send}>{uiText('回答')}</Button></div></div>;
+    <div className="mist-xz-answer"><input aria-label={uiText('回答小竹')} value={text} maxLength={2000} disabled={busy} placeholder={uiText('输入回答')} onChange={e => setText(e.target.value)} onCompositionStart={ime.onCompositionStart} onCompositionEnd={ime.onCompositionEnd} onBlur={ime.onBlur} onKeyDown={e => { if (e.key === 'Enter' && !ime.isImeEvent(e)) { e.preventDefault(); send(); } }} />
+      <Button size="sm" variant="ai" data-ai-sensitive="true" loading={busy} disabled={busy||!text.trim()} onClick={send}>{uiText('回答')}</Button></div></div>;
 }
 
 function ProposalCard({ proposal, state, onOpen, onDecide, onRecover, blocked }: {
@@ -345,13 +345,13 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
           blocked={actions.proposalsBlocked} onRecover={actions.pendingProposalId===p.id?actions.onRecoverProposal:undefined}/>)}
         <div className="mist-xz-acts">
           {t.state === 'paused' && t.canControl && actions.onResume &&
-            <Button size="sm" variant="ai" icon={Play}
+            <Button size="sm" variant="ai" icon={Play} data-ai-sensitive="true"
               aria-label={t.name ? uiText('继续办理')+' '+t.name : uiText('继续办理')}
               disabled={control?.busy} loading={control?.busy} onClick={() => actions.onResume?.(t)}>{uiText('继续办理')}</Button>}
           {actions.onVoiceTask && t.executor==='platform' && t.conversationId && t.canControl && (active || t.state==='paused') &&
             <Button size="sm" variant="quiet" icon={Mic} aria-label={t.name ? uiText('语音接续')+' '+t.name : uiText('语音接续')}
               disabled={control?.busy} onClick={() => actions.onVoiceTask?.(t,openQuestion?.id)}>{uiText('语音接续')}</Button>}
-          {t.canControl && (active || t.state === 'paused' || t.state === 'budget_exhausted') && actions.composerStopTaskId!==t.id && <Button size="sm" variant="quiet" icon={Square}
+          {t.canControl && (active || t.state === 'paused' || t.state === 'budget_exhausted') && actions.composerStopTaskId!==t.id && <Button size="sm" variant="quiet" icon={Square} data-ai-sensitive="true"
             aria-label={t.name ? uiText(t.state === 'budget_exhausted' ? '结束并释放名额' : '停止任务')+' '+t.name : undefined}
             disabled={control?.busy} loading={control?.busy} onClick={() => actions.onCancel(t)}>{uiText(t.state === 'budget_exhausted' ? '结束并释放名额' : '停止')}</Button>}
           {done && t.result && <><IconButton size="sm" icon={Copy} label={uiText('复制')} onClick={() => actions.onCopy(t.result)} /><IconButton size="sm" icon={FileText} label={uiText('保存草稿')} onClick={() => actions.onDraft(t.result)} /></>}

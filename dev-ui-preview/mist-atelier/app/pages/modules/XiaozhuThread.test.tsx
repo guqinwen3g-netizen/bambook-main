@@ -445,3 +445,33 @@ it('Track C P0-2, P1-1 & P1-5: supports stop/release on paused & budget_exhauste
   await act(async () => getByRole(host, 'button', { name: '读取库存批次 LOT-1' }).click());
   expect(f.onOpenRecord).toHaveBeenCalledWith('inventory', 'stk-1', undefined);
 });
+
+it('W3-A P1-4: marks write-action buttons with data-ai-sensitive="true" and resets IME composition on blur in Question input', async () => {
+  const f = fns();
+  const onResume = vi.fn();
+  const askTask = task({ id: 't-ask', name: '待答任务', state: 'waiting_human', questions: [{ id: 'q1', question: '请补充数量', askedAt: '2026-12-21T00:00:00Z' }] });
+  const pausedTask = task({ id: 't-pause', name: '暂停任务', state: 'paused' });
+  const runningTask = task({ id: 't-run', name: '执行任务', state: 'running' });
+
+  await paint([askTask, pausedTask, runningTask], { ...f, onResume });
+
+  expect(getByRole(host, 'button', { name: '回答' }).getAttribute('data-ai-sensitive')).toBe('true');
+  expect(getByRole(host, 'button', { name: '继续办理 暂停任务' }).getAttribute('data-ai-sensitive')).toBe('true');
+  expect(getByRole(host, 'button', { name: '停止任务 执行任务' }).getAttribute('data-ai-sensitive')).toBe('true');
+
+  const input = getByLabelText(host, '回答小竹') as HTMLInputElement;
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '500米');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  expect(f.onAnswer).not.toHaveBeenCalled();
+
+  await act(async () => {
+    input.blur();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  expect(f.onAnswer).toHaveBeenCalledWith(expect.objectContaining({ id: 't-ask' }), 'q1', '500米');
+});

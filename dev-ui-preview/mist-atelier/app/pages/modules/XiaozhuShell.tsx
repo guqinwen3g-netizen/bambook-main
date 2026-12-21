@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, AtSign, AudioLines, Mic, MicOff, Paperclip, PhoneOf
 import { AIBadge, AssistantEyes, Button, Icon, IconButton, formatFileSize } from '../../../../../components/mist';
 import { interfaceLocale, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { TASK_ATTACHMENT_ACCEPT } from '../../../../../server/src/shared/mistTaskAttachments';
-import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
+import { useOptionalSharedPersonalAgentVoiceLiveText, type usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import type { AssistantAttachmentRef } from '../../runtime/assistantConversation';
 import { TASK_INSTRUCTION_LIMIT } from '../../runtime/xiaozhuCowork';
 import { businessNow } from '../../runtime/businessClock';
@@ -12,6 +12,19 @@ import { useImeEnterGuard } from './useImeEnterGuard';
 
 type Voice = ReturnType<typeof usePersonalAgentVoice>;
 export const voiceInCall = (voice: Voice) => voice.state === 'connecting' || voice.state === 'listening' || voice.state === 'speaking';
+
+function XiaozhuVoiceLiveText({ fallbackTranscript, fallbackReply }: { fallbackTranscript?: string; fallbackReply?: string }) {
+  const live = useOptionalSharedPersonalAgentVoiceLiveText();
+  const transcript = fallbackTranscript || live?.transcript || '';
+  const reply = fallbackReply || live?.reply || '';
+  if (!transcript && !reply) return null;
+  return (
+    <div className="mist-xz-call-text">
+      {transcript && <p aria-label={uiText('我的语音')}>{transcript}</p>}
+      {reply && <p aria-live="polite">{reply}</p>}
+    </div>
+  );
+}
 
 export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working, onStop, stopping, onLatest, sources, onRemoveSource, onAttach, files, onAddFiles, onRemoveFile, attachmentRefs, onRemoveAttachmentRef, voice, voiceAvailable, field, placeholder, disabled }: {
   value: string; onChange: (v: string) => void; onSend: () => void; ready: boolean; busy: boolean; working?: boolean; onStop?: () => void; stopping?: boolean; onLatest?: () => void;
@@ -87,16 +100,23 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
   const latestButton = onLatest && <IconButton icon={ArrowDown} label={uiText('回到最新')} onClick={onLatest} />;
   if (inCall) return <div className="mist-xz-composer mist-xz-call" data-state={voice.state}>
     <div className="mist-xz-call-row"><span className="mist-xz-pulse" aria-hidden /><b>{uiText(voice.state === 'connecting' ? '正在接通' : voice.muted ? '已静音' : voice.state === 'speaking' ? '小竹正在说' : '正在听')}</b><span className="mist-spacer" />
+      {voice.audioBlocked && <Button size="sm" variant="ai" data-voice-unlock onClick={() => void voice.unlockAudio?.()}>{uiText('点击开启声音')}</Button>}
       {latestButton}
       <IconButton icon={voice.muted ? MicOff : Mic} label={uiText(voice.muted ? '取消静音' : '静音')} disabled={voice.state === 'connecting'} onClick={voice.toggleMute} />
       <IconButton icon={Square} label={uiText('停止播放')} disabled={voice.state !== 'speaking'} onClick={voice.interrupt} />
       <button type="button" className="mist-xz-hangup" aria-label={uiText('结束通话')} onClick={voice.end}><Icon icon={PhoneOff} size="sm" /></button></div>
-    {(voice.transcript || voice.reply) && <div className="mist-xz-call-text">{voice.transcript && <p aria-label={uiText('我的语音')}>{voice.transcript}</p>}{voice.reply && <p aria-live="polite">{voice.reply}</p>}</div>}
+    <XiaozhuVoiceLiveText fallbackTranscript={voice.transcript} fallbackReply={voice.reply} />
   </div>;
   return <div className="mist-xz-composer" data-file-drop={dragging || undefined}
     onDragEnter={event => { if (!hasFiles(event)) return; event.preventDefault(); dragDepth.current++; if (acceptsFiles) setDragging(true); }}
-    onDragOver={event => { if (!hasFiles(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = acceptsFiles ? 'copy' : 'none'; }}
-    onDragLeave={event => { if (!hasFiles(event)) return; if (--dragDepth.current <= 0) { dragDepth.current = 0; setDragging(false); } }}
+    onDragOver={event => { if (!hasFiles(event)) return; event.preventDefault(); if (event.dataTransfer) { try { event.dataTransfer.dropEffect = acceptsFiles ? 'copy' : 'none'; } catch { /* ignore */ } } }}
+    onDragLeave={event => {
+      if (!hasFiles(event)) return;
+      const nextTarget = event.relatedTarget as Node | null;
+      if (nextTarget && event.currentTarget.contains(nextTarget)) return;
+      dragDepth.current = 0;
+      setDragging(false);
+    }}
     onDrop={event => {
       if (!hasFiles(event)) return;
       event.preventDefault();
@@ -120,6 +140,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
     <textarea ref={field as React.RefObject<HTMLTextAreaElement>} rows={1} aria-label={uiText('向助手提问')} placeholder={placeholder} value={value} maxLength={TASK_INSTRUCTION_LIMIT} disabled={busy || disabled} onChange={e => onChange(e.target.value)}
       onCompositionStart={ime.onCompositionStart}
       onCompositionEnd={ime.onCompositionEnd}
+      onBlur={ime.onBlur}
       onKeyDown={e => {
       if (ime.isImeEvent(e)) return;
       const before=value.slice(0,e.currentTarget.selectionStart);

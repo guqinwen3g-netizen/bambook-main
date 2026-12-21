@@ -780,7 +780,8 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
 
   it('W89 P2-6 handles SSE backpressure by coalescing during drain wait and disconnecting stalled streams on timeout/overflow', async () => {
     const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
-    vi.spyOn(repo, 'getAgentTask').mockResolvedValue({ id: 'task-bp', state: 'running' } as any);
+    let currentTaskState: any = { id: 'task-bp', state: 'running', version: 1, result: '' };
+    vi.spyOn(repo, 'getAgentTask').mockImplementation(async () => currentTaskState);
 
     const router = createMistRouter({
       repository: repo,
@@ -851,7 +852,8 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
 
     const key = 'ws-1:task-bp';
     try {
-      // Case 1: transient backpressure coalesces deltas & delivers pending done on drain
+      // Case 1: transient backpressure coalesces deltas & delivers pending done (with item) on drain
+      currentTaskState = { id: 'task-bp', state: 'running', version: 1, result: '' };
       platformTaskStream.reset(key);
       let stall = true;
       const r1 = createMockRes(() => stall);
@@ -862,18 +864,21 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       expect(r1.writes.length).toBe(1);
       platformTaskStream.append(key, 'part1-');
       platformTaskStream.append(key, 'part2');
+      currentTaskState = { id: 'task-bp', state: 'succeeded', version: 2, result: 'part1-part2' };
       platformTaskStream.complete(key, 'succeeded');
+      await new Promise(r => setImmediate(r));
       expect(r1.writes.length).toBe(1);
 
       stall = false;
       r1.res.emit('drain');
       expect(r1.writes.some(w => w.includes('event: delta') && w.includes('part1-part2'))).toBe(true);
-      expect(r1.writes.some(w => w.includes('event: done') && w.includes('succeeded'))).toBe(true);
+      expect(r1.writes.some(w => w.includes('event: done') && w.includes('"state":"succeeded"') && w.includes('"item":{'))).toBe(true);
       expect(r1.isEnded()).toBe(true);
       expect(getActiveStreamCount()).toBe(0);
       expect(platformTaskStream.activeSubscriberCount(key)).toBe(0);
 
       // Case 2: stalled connection with no drain disconnects on drain timeout and releases subscriptions
+      currentTaskState = { id: 'task-bp', state: 'running', version: 1, result: '' };
       platformTaskStream.reset(key);
       const r2 = createMockRes(() => true);
       await invokeStream(r2.res);
@@ -909,7 +914,9 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       platformTaskStream.append(key, 'STALE_BEFORE_RESET');
       platformTaskStream.reset(key);
       platformTaskStream.append(key, 'AFTER_RESET');
+      currentTaskState = { id: 'task-bp', state: 'succeeded', version: 3, result: 'AFTER_RESET' };
       platformTaskStream.complete(key, 'succeeded');
+      await new Promise(r => setImmediate(r));
       expect(r4.writes.length).toBe(1);
 
       // First drain flushes reset only, which triggers a second backpressure stall
@@ -922,7 +929,7 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       // Second drain flushes delta (without STALE_BEFORE_RESET) and done, then closes cleanly
       r4.res.emit('drain');
       expect(r4.writes.some(w => w.includes('event: delta') && w.includes('AFTER_RESET') && !w.includes('STALE_BEFORE_RESET'))).toBe(true);
-      expect(r4.writes.some(w => w.includes('event: done') && w.includes('succeeded'))).toBe(true);
+      expect(r4.writes.some(w => w.includes('event: done') && w.includes('"state":"succeeded"') && w.includes('"item":{'))).toBe(true);
       expect(r4.isEnded()).toBe(true);
       expect(getActiveStreamCount()).toBe(0);
       expect(platformTaskStream.activeSubscriberCount(key)).toBe(0);
@@ -2433,5 +2440,133 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     }).expect(200);
 
     expect(getForAssistantSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('W3-A P0-4: carries actor-scoped item in SSE done, enforces checkSessionRevoked before streaming done, and falls back to state-only above 64KB', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+    let revoked = false;
+    let taskViewByActor = (actorId: string, state: string, result: string) => ({
+      id: 'task-p04',
+      identityId: 'pa',
+      executor: 'platform',
+      ownerId: actorId,
+      state,
+      version: state === 'running' ? 1 : 2,
+      result: actorId === 'restricted-user' ? '' : result,
+      contentRestricted: actorId === 'restricted-user',
+      updatedAt: '2026-12-22T00:00:01Z',
+    });
+    let currentState = 'running';
+    let currentResult = '同权核对结论';
+    const getTaskSpy = vi.spyOn(repo, 'getAgentTask').mockImplementation(async (currentActor: any) =>
+      taskViewByActor(currentActor.userId, currentState, currentResult) as any,
+    );
+
+    const sseApp = express();
+    sseApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      sseHeartbeatMs: 60_000,
+      checkSessionRevoked: async () => revoked,
+      authenticate: (req, _res, next) => {
+        (req as any).actor = testActor(String(req.headers['x-test-user'] ?? 'owner'));
+        next();
+      },
+    }));
+    const server = await new Promise<http.Server>(resolve => {
+      const s = sseApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const port = (server.address() as AddressInfo).port;
+    const readSse = (userId: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port,
+        path: '/api/mist/workspaces/ws-p04/agent-tasks/task-p04/stream',
+        headers: { 'x-test-user': userId, Accept: 'text/event-stream' },
+      }, res => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { body += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+        res.on('close', () => resolve({ status: res.statusCode ?? 0, body }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    const parseDone = (body: string) => {
+      const m = /event: done\ndata: ([^\n]+)\n\n/.exec(body);
+      return m ? JSON.parse(m[1]) : null;
+    };
+
+    const key = 'ws-p04:task-p04';
+    try {
+      // 1) Connect-time terminal state directly reuses authorized task with { state, item }
+      currentState = 'succeeded';
+      currentResult = '建连即终态结果';
+      getTaskSpy.mockClear();
+      const terminalRes = await readSse('owner');
+      expect(terminalRes.status).toBe(200);
+      expect(getTaskSpy).toHaveBeenCalledTimes(1);
+      expect(parseDone(terminalRes.body)).toMatchObject({
+        state: 'succeeded',
+        item: { id: 'task-p04', state: 'succeeded', result: '建连即终态结果' },
+      });
+
+      // 2) Streaming done uses each connection's own currentActor view (never broadcasts worker memory)
+      currentState = 'running';
+      currentResult = '';
+      platformTaskStream.reset(key);
+      const ownerStream = readSse('owner');
+      const restrictedStream = readSse('restricted-user');
+      await vi.waitFor(() => expect(platformTaskStream.activeSubscriberCount(key)).toBe(2));
+
+      currentState = 'succeeded';
+      currentResult = '仅授权人可见正文';
+      platformTaskStream.complete(key, 'succeeded');
+      const [ownerDone, restrictedDone] = await Promise.all([ownerStream, restrictedStream]);
+      expect(parseDone(ownerDone.body)).toMatchObject({
+        state: 'succeeded',
+        item: { id: 'task-p04', ownerId: 'owner', result: '仅授权人可见正文', contentRestricted: false },
+      });
+      expect(parseDone(restrictedDone.body)).toMatchObject({
+        state: 'succeeded',
+        item: { id: 'task-p04', ownerId: 'restricted-user', result: '', contentRestricted: true },
+      });
+
+      // 3) Revoked session before streaming done -> closes without emitting done/item
+      currentState = 'running';
+      revoked = false;
+      platformTaskStream.reset(key);
+      const revokedStream = readSse('owner');
+      await vi.waitFor(() => expect(platformTaskStream.activeSubscriberCount(key)).toBe(1));
+      revoked = true;
+      currentState = 'succeeded';
+      currentResult = '撤权后不得下发';
+      platformTaskStream.complete(key, 'succeeded');
+      const revokedOut = await revokedStream;
+      expect(revokedOut.body).not.toContain('event: done');
+      expect(revokedOut.body).not.toContain('撤权后不得下发');
+
+      // 4) Payload > 64KB degrades cleanly to state-only { state } (both streaming and connect-time terminal)
+      revoked = false;
+      currentState = 'running';
+      platformTaskStream.reset(key);
+      const hugeStream = readSse('owner');
+      await vi.waitFor(() => expect(platformTaskStream.activeSubscriberCount(key)).toBe(1));
+      currentState = 'succeeded';
+      currentResult = '长'.repeat(MAX_STREAM_BUFFER_CHARS + 1024);
+      platformTaskStream.complete(key, 'succeeded');
+      const hugeOut = await hugeStream;
+      const hugeDone = parseDone(hugeOut.body);
+      expect(hugeDone).toEqual({ state: 'succeeded' });
+      expect(hugeDone).not.toHaveProperty('item');
+
+      // Connect-time terminal > 64KB also degrades to state-only
+      const hugeConnectOut = await readSse('owner');
+      expect(parseDone(hugeConnectOut.body)).toEqual({ state: 'succeeded' });
+    } finally {
+      closeActiveStreams();
+      platformTaskStream.closeAll();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });

@@ -16,6 +16,8 @@ export function decodePcm16Base64(pcm16Base64: string): Float32Array {
   return samples;
 }
 
+export const VOICE_AUTOPLAY_BLOCKED_CODE = 'VOICE_AUTOPLAY_BLOCKED';
+
 export class RealtimePcmPlayer {
   private readonly context: AudioContext;
   private sourceSampleRate: number;
@@ -26,6 +28,8 @@ export class RealtimePcmPlayer {
   private readonly frequencyData: Uint8Array<ArrayBuffer>;
   private playbackStartedAt = Infinity;
   private playbackEpoch = 0;
+  private playbackListener: ((playing: boolean) => void) | null = null;
+  private lastReportedPlaying = false;
 
   private constructor(context: AudioContext, sampleRate: number) {
     this.context = context;
@@ -68,6 +72,31 @@ export class RealtimePcmPlayer {
     return this.context;
   }
 
+  setPlaybackListener(listener: ((playing: boolean) => void) | null): void {
+    this.playbackListener = listener;
+  }
+
+  private emitPlaybackState(playing: boolean): void {
+    if (this.lastReportedPlaying === playing) return;
+    this.lastReportedPlaying = playing;
+    try {
+      this.playbackListener?.(playing);
+    } catch {
+      // Never let UI listener errors disrupt audio playback.
+    }
+  }
+
+  async unlock(): Promise<boolean> {
+    if (this.context.state === 'closed') return false;
+    try {
+      this.unlockFromUserGesture();
+      await this.ensureRunning();
+      return this.currentState() === 'running';
+    } catch {
+      return false;
+    }
+  }
+
   /** Uses the output clock, so queued packets and provider completion are not speech. */
   isPlaying(): boolean {
     return this.context.state === 'running'
@@ -107,10 +136,18 @@ export class RealtimePcmPlayer {
         this.resumeInFlight = null;
       });
     }
-    await this.resumeInFlight;
+    try {
+      await this.resumeInFlight;
+    } catch (err) {
+      const name = (err as { name?: string })?.name;
+      if (name === 'NotAllowedError' || this.currentState() !== 'running') {
+        throw Object.assign(new Error('浏览器阻止了语音自动播放，请点击页面后重试'), { code: VOICE_AUTOPLAY_BLOCKED_CODE });
+      }
+      throw err;
+    }
     const resumedState = this.currentState();
     if (resumedState !== 'running') {
-      throw new Error('浏览器阻止了语音自动播放，请点击页面后重试');
+      throw Object.assign(new Error('浏览器阻止了语音自动播放，请点击页面后重试'), { code: VOICE_AUTOPLAY_BLOCKED_CODE });
     }
   }
 
@@ -147,8 +184,13 @@ export class RealtimePcmPlayer {
     source.addEventListener('ended', () => {
       source.disconnect();
       this.sources.delete(source);
+      if (!this.sources.size) {
+        this.playbackStartedAt = Infinity;
+        this.emitPlaybackState(false);
+      }
     }, { once: true });
     source.start(startAt);
+    if (this.currentState() === 'running') this.emitPlaybackState(true);
   }
 
   stop(): void {
@@ -164,10 +206,12 @@ export class RealtimePcmPlayer {
     this.sources.clear();
     this.nextStartTime = this.context.currentTime;
     this.playbackStartedAt = Infinity;
+    this.emitPlaybackState(false);
   }
 
   async close(): Promise<void> {
     this.stop();
+    this.playbackListener = null;
     this.analyser.disconnect();
     if (this.context.state !== 'closed') {
       await this.context.close();

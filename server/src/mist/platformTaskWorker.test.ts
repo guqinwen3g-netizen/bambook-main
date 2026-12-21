@@ -2885,3 +2885,128 @@ it('W2-A: uses slim fast-path prompt, gates fabric calc detail, keeps systemProm
   expect(findManySpy).toHaveBeenCalledTimes(1);
   expect(findManySpy.mock.calls[0][0].where.requestId.in).toEqual([TASK_PREFIX + 'task-old-1']);
 });
+
+it('W3-A P1-1: dispatches wake(hint) directly via claimPlatformTask bypassing full scans, bounds hintQueue & condition slice, passes repository hints, and strengthens zero-count SYSTEM rule', async () => {
+  // 1) Direct wake(hint) bypasses duePlatformTasks / duePlatformTaskConditions and preserves owner fairness
+  const { MistPlatformTaskWorker } = await import('./platformTaskWorker');
+  const dueTasks = vi.fn(async () => []);
+  const dueConditions = vi.fn(async () => []);
+  const claimed: string[] = [];
+  const gates = new Map<string, () => void>();
+  const claimPlatformTask = vi.fn(async (job: any) => {
+    claimed.push(`${job.ownerId}:${job.taskId}@v${job.version}`);
+    await new Promise<void>(resolve => { gates.set(job.taskId, resolve); });
+    return null;
+  });
+  const worker = new MistPlatformTaskWorker(
+    { duePlatformTasks: dueTasks, duePlatformTaskConditions: dueConditions, claimPlatformTask, deferPlatformTaskJob: vi.fn(async () => {}) } as unknown as MistRepository,
+    { complete: async () => '', makeCredential: () => '', tickMs: 3_600_000, concurrency: 2 },
+  );
+  workers.push(worker);
+  worker.start(0);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  dueTasks.mockClear();
+  dueConditions.mockClear();
+
+  // Fill 2 slots immediately via wake(hint), then queue 3 hints from 2 owners + 1 duplicate with higher version
+  worker.wake({ workspaceId: 'ws-1', taskId: 't-a1', ownerId: 'owner-a', version: 1 });
+  worker.wake({ workspaceId: 'ws-1', taskId: 't-a2', ownerId: 'owner-a', version: 1 });
+  worker.wake({ workspaceId: 'ws-1', taskId: 't-a3', ownerId: 'owner-a', version: 1 });
+  worker.wake({ workspaceId: 'ws-1', taskId: 't-b1', ownerId: 'owner-b', version: 1 });
+  worker.wake({ workspaceId: 'ws-1', taskId: 't-b1', ownerId: 'owner-b', version: 2 }); // dedup + version bump
+
+  await vi.waitFor(() => expect(claimed).toHaveLength(2));
+  expect(dueTasks).not.toHaveBeenCalled();
+  expect(dueConditions).not.toHaveBeenCalled();
+
+  // Release t-a1 -> owner-b (0 active) MUST beat owner-a (1 active), with deduped version 2!
+  gates.get('t-a1')?.();
+  await vi.waitFor(() => expect(claimed).toHaveLength(3));
+  expect(claimed[2]).toBe('owner-b:t-b1@v2');
+  expect(dueTasks).not.toHaveBeenCalled();
+  expect(dueConditions).not.toHaveBeenCalled();
+
+  // Release remaining runs
+  gates.get('t-a2')?.();
+  await vi.waitFor(() => expect(claimed).toHaveLength(4));
+  expect(claimed[3]).toBe('owner-a:t-a3@v1');
+  gates.get('t-b1')?.();
+  gates.get('t-a3')?.();
+  await worker.settled();
+
+  // 2) hintQueue stays bounded at 128 when saturated
+  const blockedClaim = vi.fn(async (job: any) => {
+    await new Promise<void>(resolve => { gates.set('cap:' + job.taskId, resolve); });
+    return null;
+  });
+  const boundedWorker = new MistPlatformTaskWorker(
+    { duePlatformTasks: vi.fn(async () => []), duePlatformTaskConditions: vi.fn(async () => []), claimPlatformTask: blockedClaim, deferPlatformTaskJob: vi.fn(async () => {}) } as unknown as MistRepository,
+    { complete: async () => '', makeCredential: () => '', tickMs: 3_600_000, concurrency: 1 },
+  );
+  workers.push(boundedWorker);
+  boundedWorker.start(0);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  boundedWorker.wake({ workspaceId: 'ws-cap', taskId: 'slot-0', ownerId: 'u0', version: 1 });
+  for (let i = 1; i <= 160; i++) {
+    boundedWorker.wake({ workspaceId: 'ws-cap', taskId: `queued-${i}`, ownerId: 'u0', version: 1 });
+  }
+  expect((boundedWorker as any).hintQueue.size).toBe(128);
+  gates.get('cap:slot-0')?.();
+  await boundedWorker.stop();
+
+  // 3) tick() slices duePlatformTaskConditions to max 10 items and yields after 150ms budget so runnable tasks aren't starved
+  const conditionTakeArgs: number[] = [];
+  let checkedConditions = 0;
+  let runnableStarted = false;
+  const slicedWorker = new MistPlatformTaskWorker(
+    {
+      duePlatformTaskConditions: async (_now: number, take: number) => {
+        conditionTakeArgs.push(take);
+        return Array.from({ length: take }, (_, idx) => ({
+          workspaceId: 'ws-slice',
+          taskId: `cond-${idx}`,
+          ownerId: 'u1',
+          version: 1,
+          waitingCondition: true,
+          scanCursor: { createdAt: '2026-12-22T00:00:00Z', id: `cond-${idx}` },
+        }));
+      },
+      checkPlatformTaskCondition: async () => {
+        checkedConditions++;
+        await new Promise(resolve => setTimeout(resolve, 45));
+      },
+      duePlatformTasks: async () => [{ workspaceId: 'ws-slice', taskId: 'new-chat', ownerId: 'u2', version: 1 }],
+      claimPlatformTask: async (job: any) => {
+        if (job.taskId === 'new-chat') runnableStarted = true;
+        return null;
+      },
+      deferPlatformTaskJob: async () => {},
+    } as unknown as MistRepository,
+    { complete: async () => '', makeCredential: () => '', tickMs: 3_600_000, concurrency: 2 },
+  );
+  workers.push(slicedWorker);
+  slicedWorker.start(3_600_000);
+  await slicedWorker.tick();
+  await slicedWorker.settled();
+  expect(conditionTakeArgs[0]).toBe(10);
+  expect(checkedConditions).toBeLessThan(10);
+  expect(runnableStarted).toBe(true);
+
+  // 4) repository.ts wakeQueuedPlatformTask passes structured hint on create/answer/resume, and SYSTEM enforces explicit-module zero-count rule
+  const wakeHints: any[] = [];
+  let capturedSystemPrompt = '';
+  const completeSpy = vi.fn(async (input: LlmCompletionInput) => {
+    capturedSystemPrompt = input.systemPrompt;
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: 'ok' });
+  });
+  const f = await fixture(completeSpy);
+  f.repository.setPlatformTaskRuntime(() => f.worker.available, undefined, hint => wakeHints.push(hint));
+  f.worker.start(3_600_000);
+  const created = (await f.human.post(f.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '核对报价', instructions: '帮我查一下全部报价记录。',
+  }).expect(201)).body.item;
+  expect(wakeHints.at(-1)).toMatchObject({ workspaceId: f.workspace.id, taskId: created.id, ownerId: created.ownerId, version: created.version });
+  await f.drain();
+  expect(capturedSystemPrompt).toContain('即使问题显式点名了某模块');
+  expect(capturedSystemPrompt).toContain('直接结论为0条，绝不再调用bambook_query空查');
+});

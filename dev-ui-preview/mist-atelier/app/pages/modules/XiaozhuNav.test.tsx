@@ -235,3 +235,45 @@ it('Track C P0-3 & P1-1: displays proposal source labels, uses receiptOnly recov
     window.removeEventListener('bambook:agent-task-update', onUpdate);
   }
 });
+
+it('W3-A P1-4: filters conversations case-insensitively across title, instructions, and results using prebuilt lowercase index + deferred query', async () => {
+  const convs = Array.from({ length: 8 }, (_, idx) => ({
+    id: `c-${idx}`,
+    title: idx === 2 ? 'Alpha 报价核对' : `日常对话 ${idx}`,
+    startedAt: '2026-11-09T09:00:00',
+    lastAt: `2026-11-09T10:0${idx}:00`,
+    active: false,
+    legacy: false,
+    tasks: [
+      task({
+        id: `t-${idx}`,
+        text: idx === 5 ? '核对 SO-BETA-99 交期' : `问题 ${idx}`,
+        result: idx === 6 ? '已确认 GAMMA 供应商回执' : `答复 ${idx}`,
+        at: '2026-11-09T10:00:00',
+      }),
+    ],
+  }));
+  await paint(<XiaozhuNav {...props({ conversations: convs, activeId: 'c-0' })} />);
+  const search = host.querySelector('input[aria-label="搜索对话"]') as HTMLInputElement;
+  expect(search).toBeTruthy();
+  const setQuery = async (val: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, val);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  await setQuery('alpha');
+  expect(host.textContent).toContain('Alpha 报价核对');
+  expect(host.textContent).not.toContain('日常对话 0');
+
+  await setQuery('so-beta-99');
+  expect(host.textContent).toContain('日常对话 5');
+  expect(host.textContent).not.toContain('Alpha 报价核对');
+
+  await setQuery('gamma');
+  expect(host.textContent).toContain('日常对话 6');
+
+  await setQuery('不存在的关键词');
+  expect(host.textContent).toContain('没有匹配的对话');
+});

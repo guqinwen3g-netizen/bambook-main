@@ -1037,6 +1037,11 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
 
     if(clientDisconnected||isResponseClosed(res))return;
 
+    const buildDonePayload=(item:AgentTaskView):{state:string;item?:AgentTaskView}=>{
+      const full={state:item.state,item};
+      return JSON.stringify(full).length<=MAX_STREAM_BUFFER_CHARS?full:{state:item.state};
+    };
+
     if(!['queued','running'].includes(task.state)){
       res.status(200);
       res.setHeader('Content-Type','text/event-stream; charset=utf-8');
@@ -1044,13 +1049,14 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       res.setHeader('Connection','keep-alive');
       res.setHeader('X-Accel-Buffering','no');
       res.flushHeaders?.();
-      if(!isResponseClosed(res))res.write(`event: done\ndata: ${JSON.stringify({state:task.state})}\n\n`);
+      if(!isResponseClosed(res))res.write(`event: done\ndata: ${JSON.stringify(buildDonePayload(task))}\n\n`);
       if(!res.writableEnded&&!res.destroyed)res.end();
       return;
     }
 
     const key=workspaceId+':'+taskId;
     let verifying=false;
+    let finishingDone=false;
     let suppressDeltasUntilReset=false;
     let keepAlive:ReturnType<typeof setInterval>|undefined;
     let unsubscribe:(()=>void)|undefined;
@@ -1063,7 +1069,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const writer=createSseBackpressureWriter(res,{
       drainTimeoutMs:sseDrainTimeoutMs,
       maxBufferChars:MAX_STREAM_BUFFER_CHARS,
-      doneCarriesFullResult:false,
+      doneCarriesFullResult:true,
       onCleanup:()=>{
         if(keepAlive!==undefined){
           clearInterval(keepAlive);
@@ -1104,30 +1110,36 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       if(writer.isClosed()||isResponseClosed(res)){writer.cleanup();return;}
 
       const verifyAndKeepAlive=async()=>{
-        if(writer.isClosed()||verifying)return;
+        if(writer.isClosed()||verifying||finishingDone)return;
         if(isResponseClosed(res)){writer.cleanup();return;}
         verifying=true;
         try{
           if(!isAgentActor(currentActor)){
             const revoked=await checkSessionRevoked(currentActor,req,requestToken);
-            if(writer.isClosed())return;
+            if(writer.isClosed()||finishingDone)return;
             if(revoked){writer.close(true);return;}
           }
           const latest=await repository.getAgentTask(currentActor,workspaceId,taskId,true);
-          if(writer.isClosed())return;
+          if(writer.isClosed()||finishingDone)return;
           if(!latest||latest.contentRestricted||latest.state==='access_changed'){
             writer.close(true);
             return;
           }
           if(!['queued','running'].includes(latest.state)){
+            const full=await repository.getAgentTask(currentActor,workspaceId,taskId);
+            if(writer.isClosed()||finishingDone)return;
+            if(!full||full.contentRestricted||full.state==='access_changed'){
+              writer.close(true);
+              return;
+            }
             if(writer.isBackpressured()){writer.close(true);return;}
-            writer.endWithEvent('done',{state:latest.state});
+            writer.endWithEvent('done',buildDonePayload(full));
             return;
           }
           if(writer.isClosed()||isResponseClosed(res)){writer.cleanup();return;}
           if(!writer.isBackpressured())writer.writeRaw(': keepalive\n\n');
         }catch{
-          if(!writer.isClosed())writer.close(true);
+          if(!writer.isClosed()&&!finishingDone)writer.close(true);
         }finally{
           verifying=false;
         }
@@ -1146,9 +1158,41 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           suppressDeltasUntilReset=false;
           writer.send('reset',{});
         }else if(ev.type==='done'){
+          if(finishingDone)return;
+          finishingDone=true;
+          if(keepAlive!==undefined){
+            clearInterval(keepAlive);
+            keepAlive=undefined;
+          }
           unsubscribe?.();
           unsubscribe=undefined;
-          writer.endWithEvent('done',ev.state?{state:ev.state}:{});
+          void (async()=>{
+            if(!isAgentActor(currentActor)){
+              let revoked=false;
+              try{
+                revoked=await checkSessionRevoked(currentActor,req,requestToken);
+              }catch{
+                if(!writer.isClosed())writer.close(true);
+                return;
+              }
+              if(writer.isClosed())return;
+              if(revoked){writer.close(true);return;}
+            }
+            try{
+              const latest=await repository.getAgentTask(currentActor,workspaceId,taskId);
+              if(writer.isClosed())return;
+              if(!latest){writer.close(true);return;}
+              writer.endWithEvent('done',buildDonePayload(latest));
+            }catch(err:any){
+              if(writer.isClosed())return;
+              const status=Number(err?.status);
+              if(status===401||status===403||status===404){
+                writer.close(true);
+                return;
+              }
+              writer.endWithEvent('done',ev.state?{state:ev.state}:{});
+            }
+          })();
         }else if(ev.type==='close'){
           writer.close();
         }

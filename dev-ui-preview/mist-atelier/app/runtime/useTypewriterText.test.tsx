@@ -438,4 +438,39 @@ describe('useTypewriterText', () => {
     expect(raf.pendingCount).toBe(0);
     raf.restore();
   });
+
+  it('W3-A P1-2: adapts MIN_TICK_MS from 16ms (<=800 chars) to 33ms (>800 chars) to halve heavy Markdown re-renders', () => {
+    const raf = createManualRafController();
+    const shortText = '短文本六十帧顺滑输出测试。'.repeat(20); // 260 chars <= 800
+    const longText = '长回复自适应降帧三十帧防掉帧测试。'.repeat(60); // 1020 chars > 800
+    expect(shortText.length).toBeLessThanOrEqual(800);
+    expect(longText.length).toBeGreaterThan(800);
+
+    // 1) Short text commits on 16ms interval
+    act(() => { root!.render(<Harness text={shortText} animate streaming={false} instant={false} />); });
+    raf.step(16);
+    const shortAfter1 = host.firstElementChild!.textContent!.length;
+    expect(shortAfter1).toBeGreaterThan(0);
+    raf.step(16);
+    expect(host.firstElementChild!.textContent!.length).toBeGreaterThan(shortAfter1);
+
+    // 2) Long text (> 800 chars) skips 16ms & 32ms ticks and commits at >= 33ms
+    const longHost = document.createElement('div');
+    document.body.appendChild(longHost);
+    const longRoot = createRoot(longHost);
+    act(() => { longRoot.render(<Harness text={longText} animate streaming={false} instant={false} />); });
+    raf.step(16);
+    const longAfter1 = longHost.firstElementChild!.textContent!.length;
+    expect(longAfter1).toBeGreaterThan(0);
+    raf.step(16); // elapsed = 16ms < 33ms -> skipped
+    expect(longHost.firstElementChild!.textContent!.length).toBe(longAfter1);
+    raf.step(16); // elapsed = 32ms < 33ms -> skipped
+    expect(longHost.firstElementChild!.textContent!.length).toBe(longAfter1);
+    raf.step(1); // elapsed = 33ms -> commits!
+    expect(longHost.firstElementChild!.textContent!.length).toBeGreaterThan(longAfter1);
+
+    act(() => longRoot.unmount());
+    longHost.remove();
+    raf.restore();
+  });
 });

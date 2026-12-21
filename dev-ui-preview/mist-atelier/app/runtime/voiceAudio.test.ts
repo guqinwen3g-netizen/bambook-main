@@ -66,3 +66,57 @@ it('W66 P2-19: re-checks queue buffer limit after awaiting resume for concurrent
   expect(rejected[0].reason.message).toContain('缓冲已满');
   await player.close();
 });
+
+it('W3-A P0-1: throws named VOICE_AUTOPLAY_BLOCKED error, supports unlock(), and emits playback listener transitions', async () => {
+  let rejectResume = false;
+  let resumeState: AudioContextState = 'suspended';
+  class SafariAudio extends Audio {
+    state: AudioContextState = 'suspended';
+    async resume() {
+      if (rejectResume) throw new DOMException('Autoplay blocked', 'NotAllowedError');
+      this.state = resumeState;
+    }
+    createBufferSource() {
+      const listeners: Array<() => void> = [];
+      const source = {
+        buffer: null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        addEventListener: vi.fn((type: string, fn: () => void) => { if (type === 'ended') listeners.push(fn); }),
+        finish: () => listeners.forEach(fn => fn()),
+      };
+      sources.push(source);
+      return source;
+    }
+  }
+  vi.stubGlobal('AudioContext', SafariAudio);
+  const player = RealtimePcmPlayer.create(24000);
+  const events: boolean[] = [];
+  player.setPlaybackListener(playing => events.push(playing));
+
+  // 1) Suspended after resume() -> VOICE_AUTOPLAY_BLOCKED
+  await expect(player.enqueue(btoa('\0\0'))).rejects.toMatchObject({ code: 'VOICE_AUTOPLAY_BLOCKED' });
+
+  // 2) NotAllowedError from resume() -> VOICE_AUTOPLAY_BLOCKED
+  rejectResume = true;
+  await expect(player.enqueue(btoa('\0\0'))).rejects.toMatchObject({ code: 'VOICE_AUTOPLAY_BLOCKED' });
+
+  // 3) User gesture unlock() recovers running state and drives playback listener true -> false
+  rejectResume = false;
+  resumeState = 'running';
+  await expect(player.unlock()).resolves.toBe(true);
+  const beforeSources = sources.length;
+  await expect(player.enqueue(btoa('\0\0'))).resolves.toBeUndefined();
+  expect(events).toEqual([true]);
+  sources[beforeSources].finish();
+  expect(events).toEqual([true, false]);
+
+  // 4) stop() also transitions playing -> false immediately
+  await player.enqueue(btoa('\0\0'));
+  expect(events).toEqual([true, false, true]);
+  player.stop();
+  expect(events).toEqual([true, false, true, false]);
+  await player.close();
+});

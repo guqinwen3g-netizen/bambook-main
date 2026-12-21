@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, ChevronDown, FileText, PanelLeftClose, PanelLeftOpen, PenLine, RefreshCw, SquarePen, Trash2 } from 'lucide-react';
+import { ArrowRight, ChevronDown, FileText, PanelLeftClose, PanelLeftOpen, Paperclip, PenLine, RefreshCw, SquarePen, Trash2 } from 'lucide-react';
 import { isTaskAttachment, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
 import { AGENT_TASK_INTENT_KINDS, type AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
 import { interfaceLocale, ui, uiText, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
@@ -240,7 +240,9 @@ export function AssistantPage() {
   const active = React.useRef<AbortController | null>(null), generation = React.useRef(0), streamGenRef = React.useRef(0), live = React.useRef(''), sendLock = React.useRef<symbol | null>(null), field = React.useRef<HTMLTextAreaElement>(null), end = React.useRef<HTMLDivElement>(null);
   const composerDock = React.useRef<HTMLDivElement>(null);
   const proposalActionRef = React.useRef<object | null>(null);
+  const proposalRefreshRef = React.useRef<AbortController | null>(null);
   const removeActionRef = React.useRef<object | null>(null);
+  const [mainDragging, setMainDragging] = React.useState(false);
   const originRead = React.useRef<AbortController | undefined>(undefined);
   const originHandled = React.useRef('');
   const [originStatus, setOriginStatus] = React.useState<'loading' | 'unavailable'>();
@@ -567,7 +569,7 @@ export function AssistantPage() {
   };
   const request = async (path: string, init: RequestInit = {}) => { const result = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }); const body = await result.json().catch(() => null); if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成'); if (!body) throw new Error('助手没有返回可核对的结果'); return body; };
   const check = React.useCallback(async () => { if (!w.workspace?.id) return; const epoch = ++generation.current, bound = scope; setChecking(true); setError(''); try { const result = await request('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant/status'); const status = result.status ?? result; if (typeof status.configured !== 'boolean') throw new Error('模型配置状态响应无效'); if (live.current === bound && generation.current === epoch) setConfiguration(status); } catch (e) { if (live.current === bound && generation.current === epoch) setError(e instanceof Error ? e.message : '无法读取模型配置'); } finally { if (live.current === bound && generation.current === epoch) setChecking(false); } }, [w.workspace?.id, scope]);
-  React.useEffect(() => { streamGenRef.current++; active.current?.abort(); active.current = null; sendLock.current = null; proposalActionRef.current = null; removeActionRef.current = null; generation.current++; setConfiguration(null); setChecking(false); setError(''); setAttachmentError(''); setBusy(false); setPicker(false); setRemoving(undefined); setRemovingBusy(false); setRemoveError(''); setInterruptedReplies({}); return () => { streamGenRef.current++; active.current?.abort(); generation.current++; }; }, [scope]);
+  React.useEffect(() => { streamGenRef.current++; active.current?.abort(); active.current = null; proposalRefreshRef.current?.abort(); proposalRefreshRef.current = null; sendLock.current = null; proposalActionRef.current = null; removeActionRef.current = null; generation.current++; setConfiguration(null); setChecking(false); setError(''); setAttachmentError(''); setBusy(false); setPicker(false); setRemoving(undefined); setRemovingBusy(false); setRemoveError(''); setInterruptedReplies({}); setMainDragging(false); return () => { streamGenRef.current++; active.current?.abort(); proposalRefreshRef.current?.abort(); generation.current++; }; }, [scope]);
   React.useEffect(() => {
     if (!w.workspace?.id || !canChat || cowork.checkingAvailability || cowork.available) return;
     void check();
@@ -981,12 +983,27 @@ export function AssistantPage() {
     ? pendingCommand.payload.id : undefined;
   const pendingProposalVisible = !!pendingProposalId && proposals.some(proposal => proposal.id === pendingProposalId)
     && visibleTasks.some(task => task.waitingProposalIds.includes(pendingProposalId));
+  const refreshProposalTasks = (taskIds: ReadonlyArray<string | undefined>) => {
+    const valid = taskIds.filter((tid): tid is string => typeof tid === 'string' && tid.length > 0);
+    if (!valid.length || valid.length !== taskIds.length) {
+      void cowork.reload();
+      return;
+    }
+    const unique = [...new Set(valid)];
+    proposalRefreshRef.current?.abort();
+    const controller = new AbortController();
+    proposalRefreshRef.current = controller;
+    void Promise.all(unique.map(tid => cowork.refreshTask(tid, controller.signal))).catch(() => {
+      if (!controller.signal.aborted && live.current === scope) void cowork.reload();
+    });
+  };
   const decide = async (id: string, confirm: boolean) => {
     if (proposalActionRef.current || w.saving || w.pending || w.pendingCreate || !w.isCurrent()) return;
     const token = {};
     const boundWsScope = activeWorkspaceScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
     const expectedRevision = computeLiveRevision();
+    const targetTaskId = (w.state?.agentProposals ?? []).find(p => p.id === id)?.taskId;
     proposalActionRef.current = token;
     try {
       const cmd = { type: confirm ? 'agent.proposal.confirm' as const : 'agent.proposal.reject' as const, payload: { id } };
@@ -995,7 +1012,7 @@ export function AssistantPage() {
       noteReceiptRevision(receipt, expectedRevision, boundWsScope);
       if (live.current !== scope || !w.isCurrent()) return;
       if (liveConversation.current === conversationId) toast(uiText(confirm ? '已确认，小竹继续办理' : '已拒绝'));
-      void cowork.reload();
+      refreshProposalTasks([targetTaskId]);
     } catch (problem) {
       if (activeWorkspaceScopeRef.current === boundWsScope && scopeEpochRef.current === boundEpoch && live.current === scope && liveConversation.current === conversationId
         && !(problem as { mistPendingCommand?: unknown })?.mistPendingCommand)
@@ -1008,11 +1025,12 @@ export function AssistantPage() {
     const requestId = w.pending?.requestId;
     if (!requestId || id !== pendingProposalId || proposalActionRef.current || w.saving || !w.isCurrent()) return;
     const token = {};
+    const targetTaskId = (w.state?.agentProposals ?? []).find(p => p.id === id)?.taskId;
     proposalActionRef.current = token;
     try {
       const receipt = await w.recover({ requestId, receiptOnly: true });
       if (live.current !== scope || !w.isCurrent()) return;
-      if (receipt) void cowork.reload();
+      if (receipt) refreshProposalTasks([targetTaskId]);
       else if (liveConversation.current === conversationId) setProposalId(id);
     } catch (problem) {
       if (live.current === scope && liveConversation.current === conversationId)
@@ -1135,6 +1153,20 @@ export function AssistantPage() {
   }, [hasThread]);
   const runningTasks = visibleTasks.filter(t => ['queued', 'running'].includes(t.state) && t.canControl);
   const canStartTaskVoice = canChat && cowork.available && !cowork.loading && !cowork.error && !viewBusy && !inCall;
+  const acceptsMainFileDrop = canChat && cowork.available && !viewBusy && !inCall;
+  const hasDraggedFiles = (event: React.DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+  React.useEffect(() => {
+    if (!acceptsMainFileDrop) setMainDragging(false);
+  }, [acceptsMainFileDrop]);
+  React.useEffect(() => {
+    const resetMainDrag = () => setMainDragging(false);
+    window.addEventListener('dragend', resetMainDrag, { capture: true });
+    window.addEventListener('drop', resetMainDrag, { capture: true });
+    return () => {
+      window.removeEventListener('dragend', resetMainDrag, { capture: true });
+      window.removeEventListener('drop', resetMainDrag, { capture: true });
+    };
+  }, []);
   // The composer stop button is only unambiguous for one running task while the composer is idle.
   const composerStopTask = runningTasks.length === 1 && cowork.available && !viewBusy && !inCall && !question.trim() ? runningTasks[0] : undefined;
   const coworkOfflineNotice = !cowork.checkingAvailability && !cowork.available && !cowork.error
@@ -1162,9 +1194,17 @@ export function AssistantPage() {
     }
     return receipt;
   };
-  return <MistPage><PlatformErrorNotice inlinePending={pendingProposalVisible} /><XiaozhuAutomations key={scope} scopeKey={scope} storageScope={storageScope} open={rulesOpen} onClose={() => { setAutomations(false); setAutomationSeed(''); if (rulesRoute) nav.go('assistant'); }} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute ? nav.route.id : undefined} canChat={canChat} /><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={() => nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate} /><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p => p.id === proposalId)} onClose={() => setProposalId('')} revision={effectiveWorkspaceRevision} run={runProposalCommand} pendingRequestId={pendingProposalId === proposalId ? w.pending?.requestId : undefined} pendingDecision={pendingProposalId !== proposalId ? undefined : pendingCommand?.type === 'agent.proposal.reject' ? 'reject' : 'confirm'}
+  const activeDialogProposal = proposals.find(p => p.id === proposalId);
+  const activeDialogProposalTaskIdRef = React.useRef<string | undefined>(undefined);
+  if (activeDialogProposal) activeDialogProposalTaskIdRef.current = activeDialogProposal.taskId;
+  else if (!proposalId) activeDialogProposalTaskIdRef.current = undefined;
+  return <MistPage><PlatformErrorNotice inlinePending={pendingProposalVisible} /><XiaozhuAutomations key={scope} scopeKey={scope} storageScope={storageScope} open={rulesOpen} onClose={() => { setAutomations(false); setAutomationSeed(''); if (rulesRoute) nav.go('assistant'); }} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute ? nav.route.id : undefined} canChat={canChat} /><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={() => nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate} /><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={activeDialogProposal} onClose={() => setProposalId('')} revision={effectiveWorkspaceRevision} run={runProposalCommand} pendingRequestId={pendingProposalId === proposalId ? w.pending?.requestId : undefined} pendingDecision={pendingProposalId !== proposalId ? undefined : pendingCommand?.type === 'agent.proposal.reject' ? 'reject' : 'confirm'}
     onReplayOriginal={async requestId => !!await w.recover({ requestId })}
-    onRecoverOriginal={async requestId => !!await w.recover({ requestId, receiptOnly: true })} onDone={message => { toast(uiText(message)); void cowork.reload(); }} />
+    onRecoverOriginal={async requestId => !!await w.recover({ requestId, receiptOnly: true })} onDone={message => {
+      toast(uiText(message));
+      const targetTaskId = activeDialogProposalTaskIdRef.current ?? (w.state?.agentProposals ?? []).find(p => p.id === proposalId)?.taskId;
+      refreshProposalTasks([targetTaskId]);
+    }} />
     <BatchProposalConfirmDialog
       open={!!batchProposalIds?.length}
       proposals={liveBatchProposals}
@@ -1173,15 +1213,19 @@ export function AssistantPage() {
       onClose={() => setBatchProposalIds(null)}
       run={runProposalCommand}
       getRevision={computeLiveRevision}
-      onDone={message => {
+      onDone={(message, confirmedIds) => {
         toast(uiText(message));
         window.dispatchEvent(new Event('bambook:agent-task-update'));
-        void cowork.reload();
+        const confirmedSet = new Set(confirmedIds);
+        const taskIds = (w.state?.agentProposals ?? []).filter(p => confirmedSet.has(p.id)).map(p => p.taskId);
+        refreshProposalTasks(taskIds);
       }}
       onPartialFailure={confirmedIds => {
         if (!confirmedIds.length) return;
         window.dispatchEvent(new Event('bambook:agent-task-update'));
-        void cowork.reload();
+        const confirmedSet = new Set(confirmedIds);
+        const taskIds = (w.state?.agentProposals ?? []).filter(p => confirmedSet.has(p.id)).map(p => p.taskId);
+        refreshProposalTasks(taskIds);
       }}
       onRecoverOriginal={async targetProposalId => {
         if (!pendingProposalConfirmMatches(w.pending, targetProposalId)) return false;
@@ -1198,7 +1242,65 @@ export function AssistantPage() {
     </Dialog>
     <div className="mist-xz" data-nav={showTaskHistory && navOpen || undefined}>
       {showTaskHistory && navOpen && <aside className="mist-xz-side">{leftNav}</aside>}
-      <div className="mist-xz-main">
+      <div
+        className="mist-xz-main"
+        data-file-drop={mainDragging || undefined}
+        onDragEnter={event => {
+          if (!hasDraggedFiles(event)) return;
+          event.preventDefault();
+          if (acceptsMainFileDrop) setMainDragging(true);
+        }}
+        onDragOver={event => {
+          if (!hasDraggedFiles(event)) return;
+          event.preventDefault();
+          if (event.dataTransfer) {
+            try { event.dataTransfer.dropEffect = acceptsMainFileDrop ? 'copy' : 'none'; } catch { /* ignore */ }
+          }
+          if (acceptsMainFileDrop && !mainDragging) setMainDragging(true);
+        }}
+        onDragLeave={event => {
+          if (!hasDraggedFiles(event)) return;
+          const nextTarget = event.relatedTarget as Node | null;
+          if (nextTarget && event.currentTarget.contains(nextTarget)) return;
+          setMainDragging(false);
+        }}
+        onDrop={event => {
+          if (!hasDraggedFiles(event)) return;
+          const alreadyHandled = event.defaultPrevented;
+          event.preventDefault();
+          setMainDragging(false);
+          if (!alreadyHandled && acceptsMainFileDrop) {
+            const dropped = Array.from(event.dataTransfer?.files ?? []);
+            if (dropped.length) addFiles(dropped);
+          }
+        }}
+      >
+        {mainDragging && acceptsMainFileDrop && (
+          <div
+            data-file-drop-overlay
+            aria-hidden
+            style={{
+              position: 'absolute',
+              inset: 12,
+              zIndex: 20,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              borderRadius: 'var(--mist-r-lg)',
+              background: 'var(--mist-ai-tint)',
+              color: 'var(--mist-ai-ink)',
+              outline: '2px dashed var(--mist-ai-ink)',
+              outlineOffset: -2,
+              pointerEvents: 'none',
+              fontWeight: 'var(--mist-fw-medium)',
+              fontSize: 'var(--mist-text-md)',
+            }}
+          >
+            <Paperclip size={18} />
+            <span>{uiText('松手添加附件')}</span>
+          </div>
+        )}
         <div className="mist-xz-head" style={{ flexWrap: 'wrap', rowGap: 4 }}><h1 className="mist-sr-only">{uiText('小竹')}</h1>{showTaskHistory && <IconButton className="mist-xz-navtoggle" icon={navOpen ? PanelLeftClose : PanelLeftOpen} label={uiText('对话列表')} aria-pressed={navOpen} onClick={toggleNav} />}{!cowork.available && status}{!cowork.available && <IconButton icon={RefreshCw} label={uiText("检查模型配置")} disabled={checking || busy} onClick={() => void check()} />}{cowork.available && hasThread && current && (renaming === 'head:' + current.id ? <span className="mist-xz-headtitle"><TitleEditor initial={current.title} onDone={title => { setRenaming(undefined); if (title) rename(current.id, title); }} /></span> : <span className="mist-xz-headtitle"><span title={current.title}>{current.title}</span><ActionMenu icon={ChevronDown} label={uiText('对话操作')} items={[{ label: '重命名', icon: PenLine, onSelect: () => setRenaming('head:' + current.id) }, { label: '从列表移除', icon: Trash2, tone: 'bad', onSelect: () => { setRemoveError(''); setRemoving(current.id); } }]} /></span>)}<span className="mist-spacer" />
           {cowork.available && hasThread && <IconButton className="mist-xz-newicon" icon={SquarePen} label={uiText('新对话')} onClick={newConversation} />}
           {!showTaskHistory && <IconButton icon={FileText} label={uiText('草稿')} count={saved.length || undefined} onClick={() => setDrafts(true)} />}

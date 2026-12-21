@@ -90,7 +90,7 @@ export function TitleEditor({ initial, onDone, className }: { initial: string; o
   const ime = useImeEnterGuard();
   const finish = (title: string | null) => { if (done.current) return; done.current = true; onDone(title); };
   return <input className={'mist-xz-rename' + (className ? ' ' + className : '')} aria-label={uiText('对话标题')} autoFocus value={value} maxLength={60}
-    onFocus={e => e.currentTarget.select()} onChange={e => setValue(e.target.value)} onBlur={() => finish(value.trim() && value.trim() !== initial ? value.trim() : null)}
+    onFocus={e => e.currentTarget.select()} onChange={e => setValue(e.target.value)} onBlur={() => { ime.onBlur(); finish(value.trim() && value.trim() !== initial ? value.trim() : null); }}
     onCompositionStart={ime.onCompositionStart} onCompositionEnd={ime.onCompositionEnd}
     onKeyDown={e => { if (e.key === 'Enter') { if (ime.isImeEvent(e)) return; e.preventDefault(); finish(value.trim() && value.trim() !== initial ? value.trim() : null); } else if (e.key === 'Escape') { e.preventDefault(); finish(null); } }} />;
 }
@@ -109,20 +109,31 @@ export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCo
   unread?: Set<string>; renaming?: string; setRenaming?: (id: string | undefined) => void; hasMore?: boolean; onLoadMore?: () => void; loadingMore?: boolean; moreError?: string; now?: Date;
 } & Partial<ConversationActions>) {
   const [query, setQuery] = React.useState('');
+  const deferredQuery = React.useDeferredValue(query);
+  const searchIndex = React.useMemo(
+    () => conversations.map(c => ({
+      conversation: c,
+      haystack: (c.title + '\n' + c.tasks.map(t => t.instructions + '\n' + (t.result ?? '')).join('\n')).toLowerCase(),
+    })),
+    [conversations],
+  );
   const entries: Entry[] = [
     { key: 'confirm', icon: ShieldCheck, label: '待我确认', count: confirmCount, tone: 'warn', onClick: onOpenConfirm },
     { key: 'tasks', icon: ListChecks, label: '任务', count: runningCount, onClick: onOpenTasks },
     { key: 'rules', icon: Zap, label: '自动规则', count: ruleCount, onClick: onOpenRules },
     { key: 'drafts', icon: FileText, label: '草稿', count: draftCount, onClick: onOpenDrafts },
   ];
-  const q = query.trim().toLowerCase();
-  const shown = q ? conversations.filter(c => (c.title + ' ' + c.tasks.map(t => t.instructions + ' ' + (t.result ?? '')).join(' ')).toLowerCase().includes(q)) : conversations;
+  const q = deferredQuery.trim().toLowerCase();
+  const shown = React.useMemo(
+    () => (q ? searchIndex.filter(entry => entry.haystack.includes(q)).map(entry => entry.conversation) : conversations),
+    [q, searchIndex, conversations],
+  );
   const groups: Array<[string, XiaozhuConversation[]]> = [];
   for (const c of shown) { const b = bucket(c.lastAt, now), last = groups.at(-1); if (last?.[0] === b) last[1].push(c); else groups.push([b, [c]]); }
   return <nav className="mist-xz-nav" aria-label={uiText('小竹')}>
     <Button variant="quiet" icon={SquarePen} className="mist-xz-new" onClick={onNew}>{uiText('新对话')}</Button>
     <div className="mist-xz-navgroup">{entries.map(e => <button key={e.key} type="button" className="mist-xz-navitem" onClick={e.onClick}><Icon icon={e.icon} size="sm" /><span>{uiText(e.label)}</span>{e.count > 0 && <b data-tone={e.tone}>{e.count}</b>}</button>)}</div>
-    {(conversations.length > 6 || q) && <label className="mist-xz-search"><Icon icon={Search} size="sm" /><input type="search" aria-label={uiText('搜索对话')} placeholder={uiText('搜索对话')} value={query} onChange={e => setQuery(e.target.value)} /></label>}
+    {(conversations.length > 6 || query.trim() || q) && <label className="mist-xz-search"><Icon icon={Search} size="sm" /><input type="search" aria-label={uiText('搜索对话')} placeholder={uiText('搜索对话')} value={query} onChange={e => setQuery(e.target.value)} /></label>}
     <div className="mist-xz-history">
       {q && !shown.length && <p className="mist-xz-quiet mist-xz-navempty">{uiText(hasMore?'已加载的对话中没有匹配项':'没有匹配的对话')}</p>}
       {groups.map(([label, list]) => <div key={label} className="mist-xz-navgroup"><span className="mist-xz-navlabel">{uiText(label)}</span>

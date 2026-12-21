@@ -703,4 +703,118 @@ describe('Wave 23 Track 1: SSE-aware foreground polling and waiting_* load reduc
   await act(async () => { cowork.clearSendError(); });
   expect(cowork.sendError).toBe('');
  });
+
+ it('W3-A P0-4: merges inline done.item directly without redundant GET /agent-tasks/:taskId', async () => {
+  const running = {
+   id: 'fg-inline-done', identityId: 'personal', executor: 'platform', conversationId: 'conv-inline', state: 'running',
+   instructions: '直推终态', result: '', version: 1, createdAt: '2026-12-21T00:00:00Z', updatedAt: '2026-12-21T00:00:00Z',
+  };
+  const doneTask = { ...running, state: 'succeeded', result: 'SSE直达结果', version: 2, updatedAt: '2026-12-21T00:00:05Z' };
+  const sse = createControlledSseResponse();
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse.response));
+
+  let taskGets = 0;
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+   if (url.endsWith('/agent-tasks/fg-inline-done')) { taskGets++; return { item: doneTask }; }
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   throw new Error('unexpected url: ' + url);
+  });
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-inline' })));
+
+  await act(async () => {
+   sse.push('event: delta\ndata: {"chunk":"SSE直达"}\n\n');
+   sse.push(`event: done\ndata: ${JSON.stringify({ state: 'succeeded', item: doneTask })}\n\n`);
+  });
+
+  expect(taskGets).toBe(0);
+  expect(cowork.tasks[0]).toMatchObject({ id: 'fg-inline-done', state: 'succeeded', result: 'SSE直达结果' });
+  expect(cowork.tasks[0]?.streamingResult).toBeUndefined();
+ });
+
+ it('W3-A P1-4: rebuilds degraded SSE on window.online & visibilitychange and atomically replaces streamedResults on reconnect without blank flash', async () => {
+  vi.useFakeTimers();
+  const running = {
+   id: 'fg-online', identityId: 'personal', executor: 'platform', conversationId: 'conv-online', state: 'running',
+   instructions: '断线无闪重连', result: '', version: 1, createdAt: '2026-12-21T00:00:00Z', updatedAt: '2026-12-21T00:00:00Z',
+  };
+  const firstSse = createControlledSseResponse();
+  const recoveredSse = createControlledSseResponse();
+  const visibilitySse = createControlledSseResponse();
+  const fetchSpy = vi.fn()
+   .mockResolvedValueOnce(firstSse.response) // attempt 0
+   .mockRejectedValueOnce(new Error('offline 1')) // attempt 1
+   .mockRejectedValueOnce(new Error('offline 2')) // attempt 2
+   .mockRejectedValueOnce(new Error('offline 3')) // attempt 3 -> enters exhausted degraded wait
+   .mockResolvedValueOnce(recoveredSse.response) // rebuilt by window.online!
+   .mockRejectedValueOnce(new Error('offline 4'))
+   .mockRejectedValueOnce(new Error('offline 5'))
+   .mockRejectedValueOnce(new Error('offline 6'))
+   .mockResolvedValueOnce(visibilitySse.response); // rebuilt by visibilitychange!
+  vi.stubGlobal('fetch', fetchSpy);
+
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+   if (url.endsWith('/agent-tasks/fg-online')) return { item: running };
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   throw new Error('unexpected url: ' + url);
+  });
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-online' })));
+
+  // Stream initial partial text, then exhaust all 4 attempts -> degraded
+  await act(async () => { firstSse.push('event: delta\ndata: {"chunk":"首段内容"}\n\n'); });
+  expect(cowork.tasks[0]?.streamingResult).toBe('首段内容');
+  await act(async () => { firstSse.fail(new Error('net down')); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(fetchSpy).toHaveBeenCalledTimes(4);
+  // Existing streamedResult stays intact while degraded (no blank flash!)
+  expect(cowork.tasks[0]?.streamingResult).toBe('首段内容');
+
+  // Fire window.online -> immediately resets retry counter and reconnects SSE
+  await act(async () => {
+   window.dispatchEvent(new Event('online'));
+   await Promise.resolve();
+  });
+  expect(fetchSpy).toHaveBeenCalledTimes(5);
+  // Receiving response headers + keepalive MUST NOT clear streamedResults (zero blank flash!)
+  await act(async () => { recoveredSse.push(': keepalive\n\n'); });
+  expect(cowork.tasks[0]?.streamingResult).toBe('首段内容');
+
+  // First delta after reconnect atomically replaces snapshot (no duplication!) and subsequent deltas append
+  await act(async () => { recoveredSse.push('event: delta\ndata: {"chunk":"首段内容，续写第二段"}\n\n'); });
+  expect(cowork.tasks[0]?.streamingResult).toBe('首段内容，续写第二段');
+  await act(async () => {
+    recoveredSse.push('event: delta\ndata: {"chunk":"完毕"}\n\n');
+    await vi.advanceTimersByTimeAsync(20);
+  });
+  expect(cowork.tasks[0]?.streamingResult).toBe('首段内容，续写第二段完毕');
+
+  // Drop again -> exhaust 3 retries -> document visibilitychange='visible' also rebuilds SSE!
+  await act(async () => { recoveredSse.fail(new Error('net down 2')); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(fetchSpy).toHaveBeenCalledTimes(8);
+  await act(async () => {
+   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+   document.dispatchEvent(new Event('visibilitychange'));
+   await Promise.resolve();
+  });
+  expect(fetchSpy).toHaveBeenCalledTimes(9);
+  expect(cowork.tasks[0]?.streamingResult).toBe('首段内容，续写第二段完毕');
+
+  // Reconnect receiving reset clears buffer cleanly
+  await act(async () => { visibilitySse.push('event: reset\ndata: {}\n\n'); });
+  expect(cowork.tasks[0]?.streamingResult).toBeUndefined();
+ });
 });

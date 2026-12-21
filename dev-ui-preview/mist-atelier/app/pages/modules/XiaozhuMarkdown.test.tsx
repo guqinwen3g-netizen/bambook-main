@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import React,{act} from 'react';import {createRoot} from 'react-dom/client';import {expect,it,vi} from 'vitest';
-import {XiaozhuMarkdown} from './XiaozhuMarkdown';
+import React,{act} from 'react';import {createRoot,type Root} from 'react-dom/client';import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import * as xiaozhuRecords from '../../runtime/xiaozhuRecords';
+import {splitStreamingMarkdownBlocks,XiaozhuMarkdown} from './XiaozhuMarkdown';
 it('opens an explicit source link at the exact version and leaves foreign protocols inert',async()=>{
  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const host=document.createElement('div'),root=createRoot(host),open=vi.fn();document.body.append(host);
  try{await act(async()=>root.render(<XiaozhuMarkdown text={'[来源版本](bambook://open?view=development/detail&id=dev&versionId=old)\n[不可信](bambook://other?view=crm&id=private)\n[脚本](javascript:alert)\n![附件图片](https://example.invalid/track)'} index={[]} onOpen={open}/>));const buttons=host.querySelectorAll('button');expect(buttons).toHaveLength(1);await act(async()=>buttons[0].click());expect(open).toHaveBeenCalledWith('development/detail','dev',{versionId:'old'});expect(host.querySelectorAll('a')).toHaveLength(0);expect(host.querySelectorAll('img')).toHaveLength(0);
@@ -61,4 +62,98 @@ it('rejects malformed bambook://r/ record indices strictly', async () => {
     await act(async () => root.unmount());
     host.remove();
   }
+});
+
+describe('W3-A P1-2: XiaozhuMarkdown O(N) block-level streaming', () => {
+  let host: HTMLDivElement;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    host.remove();
+    vi.restoreAllMocks();
+  });
+
+  it('splits safe paragraph boundaries while preserving unclosed code fences and GFM tables intact', () => {
+    expect(splitStreamingMarkdownBlocks('第一段结论。\n\n第二段明细。\n\n第三段输入中')).toEqual({
+      frozenBlocks: ['第一段结论。', '第二段明细。'],
+      tailBlock: '第三段输入中',
+    });
+
+    const openFence = '说明段落。\n\n```ts\nconst a = 1;\n\nconst b = 2;\n';
+    expect(splitStreamingMarkdownBlocks(openFence)).toEqual({
+      frozenBlocks: ['说明段落。'],
+      tailBlock: '```ts\nconst a = 1;\n\nconst b = 2;\n',
+    });
+
+    const closedFence = '~~~json\n{"a": 1}\n\n{"b": 2}\n~~~\n\n后续总结';
+    expect(splitStreamingMarkdownBlocks(closedFence)).toEqual({
+      frozenBlocks: ['~~~json\n{"a": 1}\n\n{"b": 2}\n~~~'],
+      tailBlock: '后续总结',
+    });
+
+    const activeTable = '| 订单 | 金额 |\n| --- | --- |\n| SO-1001 | 100 |';
+    expect(splitStreamingMarkdownBlocks(activeTable)).toEqual({
+      frozenBlocks: [],
+      tailBlock: activeTable,
+    });
+    const closedTable = `${activeTable}\n\n汇总说明`;
+    expect(splitStreamingMarkdownBlocks(closedTable)).toEqual({
+      frozenBlocks: [activeTable],
+      tailBlock: '汇总说明',
+    });
+  });
+
+  it('memoizes frozen blocks and linkRecords across streaming deltas and keeps direct children under .mist-xz-md', () => {
+    const linkSpy = vi.spyOn(xiaozhuRecords, 'linkRecords');
+    const index: xiaozhuRecords.RecordRef[] = [{ text: 'SO-1001', view: 'orders/detail', id: 'o1' }];
+    const onOpen = vi.fn();
+
+    const base = '第一段核对 SO-1001。\n\n第二段明细完成。\n\n';
+    act(() => {
+      root!.render(<XiaozhuMarkdown text={`${base}第三段A`} index={index} onOpen={onOpen} streaming />);
+    });
+    expect(linkSpy).toHaveBeenCalledTimes(3);
+    const mdRoot = host.querySelector('.mist-xz-md')!;
+    expect(mdRoot.getAttribute('data-streaming')).toBe('true');
+    const firstParagraph = mdRoot.children[0];
+    expect(firstParagraph.tagName).toBe('P');
+
+    linkSpy.mockClear();
+    for (const suffix of ['B', 'BC', 'BCD', 'BCDE']) {
+      act(() => {
+        root!.render(
+          <XiaozhuMarkdown
+            text={`${base}第三段${suffix}`}
+            index={index}
+            onOpen={(view, id, target) => onOpen(view, id, target)}
+            streaming
+          />,
+        );
+      });
+    }
+    expect(linkSpy).toHaveBeenCalledTimes(4);
+    expect(host.querySelector('.mist-xz-md')!.children[0]).toBe(firstParagraph);
+
+    const refBtn = host.querySelector('button.mist-xz-ref') as HTMLButtonElement;
+    expect(refBtn).toBeTruthy();
+    act(() => { refBtn.click(); });
+    expect(onOpen).toHaveBeenCalledWith('orders/detail', 'o1', undefined);
+
+    act(() => {
+      root!.render(<XiaozhuMarkdown text={`${base}第三段BCDE`} index={index} onOpen={onOpen} streaming={false} />);
+    });
+    expect(host.querySelector('.mist-xz-md')?.getAttribute('data-streaming')).toBeNull();
+    expect(host.textContent).toContain('第三段BCDE');
+  });
 });

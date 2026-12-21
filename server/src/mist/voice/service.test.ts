@@ -4,6 +4,7 @@ import { createConnection } from 'node:net';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { MistVoiceService, matchesVoiceControlIntent, type VoiceBinding } from './service';
+import { platformTaskStream } from '../platformTaskStream';
 import { voiceConfig, voiceSession, voiceConclusion, voiceSpeak } from './protocol';
 import type { AgentTaskView } from '../../shared/mistAgentTasks';
 
@@ -615,12 +616,12 @@ it('W170: calls unref() on the session poll interval timer', async () => {
   }
 });
 
-it('allows short network/browser audio bursts via token bucket while still blocking abusive floods with VOICE_RATE_LIMIT', async () => {
+it('allows short network/browser audio bursts via shedding, disconnects on >3s sustained audio overflow, and strictly rate-limits JSON control floods', async () => {
   const b = binding();
   const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
   await wait(() => messages.some(m => m.type === 'ready'));
 
-  // 1) 120 帧 × 2560B（模拟网络抖动后瞬时补发约 9.6 秒 80ms PCM16 分包）不应误杀连接
+  // 1) 120 帧 × 2560B（模拟网络抖动后瞬时补发约 9.6 秒 80ms PCM16 分包）全部放行，不误杀连接
   const chunk = Buffer.alloc(2560);
   for (let i = 0; i < 120; i++) {
     socket.send(chunk);
@@ -628,11 +629,32 @@ it('allows short network/browser audio bursts via token bucket while still block
   await wait(() => received.filter(m => m.type === 'input_audio_buffer.append').length >= 120);
   expect(messages.some(m => m.code === 'VOICE_RATE_LIMIT')).toBe(false);
 
-  // 2) 持续超出令牌桶突发上限（再瞬发 200 帧）仍会触发 VOICE_RATE_LIMIT 保护服务端
+  // 2) 短时突发超出令牌桶（再发 200 帧，仍在 3s 宽限内）：静默丢帧泄压，不断开连接
   for (let i = 0; i < 200; i++) {
     socket.send(chunk);
   }
+  await new Promise(resolve => setTimeout(resolve, 60));
+  expect(socket.readyState).toBe(WebSocket.OPEN);
+  expect(messages.some(m => m.code === 'VOICE_RATE_LIMIT')).toBe(false);
+
+  // 3) 持续超限超过 3s（每 500ms 持续发送 40 帧 = 102.4KB > 64KB 配额，使令牌桶持续超限 > 3s）：触发 VOICE_RATE_LIMIT 并断连
+  for (let step = 0; step < 8; step++) {
+    now += 500;
+    for (let i = 0; i < 40; i++) {
+      socket.send(chunk);
+    }
+    await new Promise(resolve => setTimeout(resolve, 15));
+    if (messages.some(m => m.code === 'VOICE_RATE_LIMIT')) break;
+  }
   await wait(() => messages.some(m => m.code === 'VOICE_RATE_LIMIT'));
+
+  // 4) JSON 控制消息仍严格执行令牌桶限流（无 3s 丢帧宽限）
+  const b2 = { ...binding(), owner: 'company:json-flood' };
+  const conn2 = await connect(await service.issue(b2, 'http://127.0.0.1'));
+  for (let i = 0; i < 310; i++) {
+    conn2.socket.send(JSON.stringify({ type: 'mute', muted: i % 2 === 0 }));
+  }
+  await wait(() => conn2.messages.some(m => m.code === 'VOICE_RATE_LIMIT'));
 });
 
 it('forwards grounded ui_demo_result back to voice speech and exposes latest uiObservation in bambook_voice_context', async () => {
@@ -804,4 +826,84 @@ it('Track A: enforces directional voice control intent with negation guards, inj
   const spokenEn = voiceConclusion(longEn, undefined, 'en-US');
   expect(spokenEn).toContain('Full details are saved in the task.');
   expect(voiceSpeak('', undefined, 'en-US').text).toContain('Your task has an update');
+});
+
+it('W3-A P0-3: debounces false-echo transcription.started without interrupting playback, interrupts immediately on non-empty delta or manual stop', async () => {
+  const b = binding();
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  const audio = Buffer.alloc(20, 3).toString('base64');
+
+  // Start assistant reply playback
+  provider.send(JSON.stringify({ type: 'response.output_audio.started', response_id: 'r-echo' }));
+  provider.send(JSON.stringify({ type: 'response.output_audio.delta', response_id: 'r-echo', audio }));
+  await wait(() => messages.filter(m => m.type === 'audio').length === 1);
+
+  // 1) False-echo VAD trigger: started followed quickly by empty completed -> NO cancel, NO speech_started, audio keeps playing!
+  provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started', item_id: 'echo-1' }));
+  provider.send(JSON.stringify({ type: 'response.output_audio.delta', response_id: 'r-echo', audio }));
+  provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'echo-1', transcript: '   ' }));
+  await wait(() => messages.filter(m => m.type === 'audio').length === 2);
+  await new Promise(resolve => setTimeout(resolve, 260));
+  expect(received.some(m => m.type === 'response.cancel')).toBe(false);
+  expect(messages.some(m => m.type === 'speech_started')).toBe(false);
+
+  // 2) Real user speech with non-empty delta -> interrupts immediately before 220ms window
+  const t0 = Date.now();
+  provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started', item_id: 'real-1' }));
+  provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'real-1', delta: '停' }));
+  await wait(() => received.some(m => m.type === 'response.cancel') && messages.some(m => m.type === 'speech_started'));
+  expect(Date.now() - t0).toBeLessThan(200);
+
+  // 3) Manual browser stop button ({ type: 'interrupt' }) -> 0ms hard interrupt
+  const cancelsBefore = received.filter(m => m.type === 'response.cancel').length;
+  const tManual = Date.now();
+  socket.send(JSON.stringify({ type: 'interrupt' }));
+  await wait(() => received.filter(m => m.type === 'response.cancel').length === cancelsBefore + 1);
+  expect(Date.now() - tManual).toBeLessThan(150);
+});
+
+it('W3-A P2-1: subscribes to platformTaskStream for 0ms publishTask on done and unsubscribes cleanly on hangup', async () => {
+  const slowPollService = new MistVoiceService({
+    config: () => config,
+    connect: () => new WebSocket(`ws://127.0.0.1:${(upstream.address() as any).port}`),
+    now: () => now,
+    pollMs: 60_000,
+  });
+  const localServer = createServer();
+  const localDetach = slowPollService.attach(localServer);
+  localServer.listen(0, '127.0.0.1');
+  await once(localServer, 'listening');
+  const localPort = (localServer.address() as any).port;
+  const streamKey = 'company:task-stream-0ms';
+  try {
+    let current = item({ id: 'task-stream-0ms', state: 'running', result: '' });
+    const b: VoiceBinding = {
+      ...binding(),
+      taskId: current.id,
+      task: vi.fn(async () => current),
+    };
+    const ticket = await slowPollService.issue(b, 'http://127.0.0.1');
+    const ws = new WebSocket(`ws://127.0.0.1:${localPort}/api/mist/voice/stream?id=${ticket.id}`, ['bambook-voice-v1', 'bambook-ticket.' + ticket.ticket], { origin: 'http://127.0.0.1' });
+    peers.push(ws);
+    const msgs: any[] = [];
+    ws.on('message', data => msgs.push(JSON.parse(data.toString())));
+    await once(ws, 'open');
+    await wait(() => msgs.some(m => m.type === 'ready'));
+    expect(platformTaskStream.activeSubscriberCount(streamKey)).toBe(1);
+
+    // Complete task in stream -> triggers publishTask immediately despite 60s fallback poll
+    current = { ...current, state: 'succeeded', result: '已实时核对完成 3 张订单。', version: 2 };
+    const t0 = Date.now();
+    platformTaskStream.complete(streamKey, 'succeeded');
+    await wait(() => msgs.some(m => m.type === 'task' && m.item?.state === 'succeeded'));
+    await wait(() => received.some(m => m.type === 'speech_text_buffer.commit' && String(m.text).includes('3 张订单')));
+    expect(Date.now() - t0).toBeLessThan(500);
+
+    ws.close();
+    await once(ws, 'close');
+    await wait(() => platformTaskStream.activeSubscriberCount(streamKey) === 0);
+  } finally {
+    localDetach();
+    await new Promise<void>(resolve => localServer.close(() => resolve()));
+  }
 });

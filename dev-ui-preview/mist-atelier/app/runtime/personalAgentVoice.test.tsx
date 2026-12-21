@@ -3,12 +3,25 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentTaskView } from '../../../../server/src/shared/mistAgentTasks';
-const seam = vi.hoisted(() => ({ api: vi.fn(), media: vi.fn(), close: vi.fn(), stopAudio: vi.fn(), onTask: vi.fn() }));
+const seam = vi.hoisted(() => ({ api: vi.fn(), media: vi.fn(), close: vi.fn(), stopAudio: vi.fn(), onTask: vi.fn(), enqueue: vi.fn(async () => undefined), unlock: vi.fn(async () => true), playbackListener: null as null | ((playing: boolean) => void) }));
 vi.mock('./workspace', () => ({ mistApiRequest: (...args: any[]) => seam.api(...args) }));
 const context = { audioWorklet: { addModule: vi.fn(async () => undefined) }, createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })), createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() })), destination: {} };
-vi.mock('./voiceAudio', () => ({ RealtimePcmPlayer: { create: () => ({ getAudioContext: () => context, isPlaying: () => false, stop: seam.stopAudio, close: seam.close, enqueue: vi.fn(async () => undefined) }) } }));
+vi.mock('./voiceAudio', () => ({
+  VOICE_AUTOPLAY_BLOCKED_CODE: 'VOICE_AUTOPLAY_BLOCKED',
+  RealtimePcmPlayer: {
+    create: () => ({
+      getAudioContext: () => context,
+      isPlaying: () => false,
+      stop: seam.stopAudio,
+      close: seam.close,
+      enqueue: (...args: any[]) => seam.enqueue(...args),
+      unlock: (...args: any[]) => seam.unlock(...args),
+      setPlaybackListener: (fn: ((playing: boolean) => void) | null) => { seam.playbackListener = fn; },
+    }),
+  },
+}));
 import { formatVoiceErrorMessage as sharedFormatVoiceErrorMessage, isPermissionDeniedVoiceError } from '../../../../components/mist/ai';
-import { formatVoiceErrorMessage, PersonalAgentVoiceProvider, usePersonalAgentVoice, useSharedPersonalAgentVoice, VOICE_UI_DEMO_DELAY_MS } from './personalAgentVoice';
+import { formatVoiceErrorMessage, PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoiceLiveText, usePersonalAgentVoice, useSharedPersonalAgentVoice, VOICE_BURST_MAX_FRAMES, VOICE_BURST_WINDOW_MS, VOICE_CONGESTION_FAIL_MS, VOICE_HEALTH_CHECK_MS, VOICE_SEND_BUFFER_LIMIT, VOICE_UI_DEMO_DELAY_MS } from './personalAgentVoice';
 let root: Root, host: HTMLDivElement;
 let latestVoice: ReturnType<typeof usePersonalAgentVoice>;
 let tracks: Array<{ enabled: boolean; stop: ReturnType<typeof vi.fn>; addEventListener: (type: string, fn: () => void) => void; end: () => void }>;
@@ -30,6 +43,10 @@ const flush = async () => act(async () => { for (let i = 0; i < 8; i++) await Pr
 const click = async (text: string) => { act(() => [...host.querySelectorAll('button')].find(button => button.textContent === text)!.click()); await flush(); };
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; vi.clearAllMocks(); Socket.instances = [];
+  seam.enqueue.mockReset(); seam.enqueue.mockResolvedValue(undefined);
+  seam.unlock.mockReset(); seam.unlock.mockResolvedValue(true);
+  seam.close.mockReset();
+  seam.playbackListener = null;
   workletNodes = [];
   const track: any = { enabled: true, stop: vi.fn(), listeners: [] as Array<() => void> };
   track.addEventListener = (type: string, fn: () => void) => { if (type === 'ended') track.listeners.push(fn); };
@@ -631,5 +648,156 @@ it('Track C P1-3: clears selection on terminal tasks & stale binding errors, kee
     delete ctxAny.resume;
     delete ctxAny.addEventListener;
     delete ctxAny.removeEventListener;
+  }
+});
+
+it('W3-A P0-1: survives Safari VOICE_AUTOPLAY_BLOCKED without ending the call, exposes unlockAudio(), supports webkitAudioContext, catches close(), and uses 1000ms health check + playback listener', async () => {
+  vi.useFakeTimers();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+  try {
+    // 1) webkitAudioContext fallback when window.AudioContext is absent
+    vi.stubGlobal('AudioContext', undefined);
+    vi.stubGlobal('webkitAudioContext', class {});
+    seam.close.mockRejectedValueOnce(new Error('already closed'));
+
+    await click('start');
+    const socket = Socket.instances[0];
+    expect(socket).toBeDefined();
+    act(() => socket.event({ type: 'ready' }));
+    await flush();
+
+    // Health check timer must use 1000ms (not 150ms)
+    expect(VOICE_HEALTH_CHECK_MS).toBe(1000);
+    expect(setIntervalSpy.mock.calls.some(([, ms]) => ms === 1000)).toBe(true);
+    expect(setIntervalSpy.mock.calls.some(([, ms]) => ms === 150)).toBe(false);
+
+    // 2) Playback listener drives speaking <-> listening immediately without waiting for timer
+    act(() => seam.playbackListener?.(true));
+    expect(latestVoice.state).toBe('speaking');
+    act(() => seam.playbackListener?.(false));
+    expect(latestVoice.state).toBe('listening');
+
+    // 3) VOICE_AUTOPLAY_BLOCKED sets audioBlocked=true and MUST NOT kill the call or stop mic/captions
+    seam.enqueue.mockRejectedValueOnce(Object.assign(new Error('浏览器阻止了语音自动播放'), { code: 'VOICE_AUTOPLAY_BLOCKED' }));
+    act(() => {
+      socket.event({ type: 'audio', audio: 'AAAA' });
+      socket.event({ type: 'transcript', final: false, text: '查看订单' });
+      socket.event({ type: 'reply', final: false, text: '好的，我来核对' });
+    });
+    await flush();
+    expect(latestVoice.audioBlocked).toBe(true);
+    expect(latestVoice.state).toBe('listening');
+    expect(latestVoice.transcript).toBe('查看订单');
+    expect(latestVoice.reply).toBe('好的，我来核对');
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(tracks[0].stop).not.toHaveBeenCalled();
+
+    // 4) User gesture unlockAudio() clears audioBlocked
+    await act(async () => { await latestVoice.unlockAudio(); });
+    expect(seam.unlock).toHaveBeenCalledOnce();
+    expect(latestVoice.audioBlocked).toBe(false);
+
+    // 5) dispose() swallows rejected player.close() with zero unhandledRejection
+    await click('end');
+    await flush();
+    expect(unhandled).toHaveLength(0);
+  } finally {
+    setIntervalSpy.mockRestore();
+    process.off('unhandledRejection', onUnhandled);
+    vi.useRealTimers();
+  }
+});
+
+it('W3-A P0-3: sheds audio frames on >64KB congestion (fails only after >5s), throttles main-thread bursts to 2 frames/80ms, and isolates useSharedPersonalAgentVoice from transcript/reply re-renders', async () => {
+  vi.useFakeTimers();
+  try {
+    // Part A: Client audio frame shedding + burst throttling
+    await click('start');
+    const socket = Socket.instances[0];
+    act(() => socket.event({ type: 'ready' }));
+    await flush();
+    const portHandler = workletNodes[0].port.onmessage as (ev: MessageEvent<ArrayBuffer>) => void;
+    const frame = new ArrayBuffer(640);
+
+    // Burst of 5 frames within same 80ms window -> only VOICE_BURST_MAX_FRAMES (2) sent
+    for (let i = 0; i < 5; i++) portHandler({ data: frame } as MessageEvent<ArrayBuffer>);
+    expect(socket.send).toHaveBeenCalledTimes(VOICE_BURST_MAX_FRAMES);
+
+    // After 80ms window elapses -> next 2 frames accepted
+    vi.advanceTimersByTime(VOICE_BURST_WINDOW_MS);
+    for (let i = 0; i < 4; i++) portHandler({ data: frame } as MessageEvent<ArrayBuffer>);
+    expect(socket.send).toHaveBeenCalledTimes(VOICE_BURST_MAX_FRAMES * 2);
+
+    // Congestion > 64KB drops frames silently for <= 5s, recovers cleanly if buffer drains
+    socket.send.mockClear();
+    socket.bufferedAmount = VOICE_SEND_BUFFER_LIMIT + 1;
+    portHandler({ data: frame } as MessageEvent<ArrayBuffer>);
+    vi.advanceTimersByTime(3000);
+    portHandler({ data: frame } as MessageEvent<ArrayBuffer>);
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(latestVoice.state).toBe('listening');
+
+    // Recover before 5s -> resets congestion window and resumes sending
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(VOICE_BURST_WINDOW_MS);
+    portHandler({ data: frame } as MessageEvent<ArrayBuffer>);
+    expect(socket.send).toHaveBeenCalledTimes(1);
+
+    // Continuous congestion > 5s -> fails the call
+    socket.bufferedAmount = VOICE_SEND_BUFFER_LIMIT + 1;
+    portHandler({ data: frame } as MessageEvent<ArrayBuffer>);
+    vi.advanceTimersByTime(VOICE_CONGESTION_FAIL_MS + 10);
+    act(() => { portHandler({ data: frame } as MessageEvent<ArrayBuffer>); });
+    expect(latestVoice.state).toBe('error');
+    expect(latestVoice.error).toContain('语音网络拥堵');
+
+    // Part B: PersonalAgentVoiceContext isolation — transcript/reply deltas MUST NOT re-render useSharedPersonalAgentVoice consumers
+    Socket.instances = [];
+    let pageRenders = 0;
+    let liveRenders = 0;
+    const LiveSubtitle = React.memo(function LiveSubtitle() {
+      liveRenders++;
+      const live = useOptionalSharedPersonalAgentVoiceLiveText();
+      return <div data-testid="live-sub">{live?.transcript}|{live?.reply}</div>;
+    });
+    const FakeAssistantPage = React.memo(function FakeAssistantPage() {
+      pageRenders++;
+      const shared = useSharedPersonalAgentVoice('u1:ws-iso:true', 'ws-iso', () => {}, 'conv-iso');
+      return (
+        <div>
+          <span data-testid="shared-state">{shared.state}</span>
+          <button type="button" onClick={() => void shared.start()}>start iso</button>
+          <LiveSubtitle />
+        </div>
+      );
+    });
+    await act(async () => {
+      root.render(
+        <PersonalAgentVoiceProvider scope="u1:ws-iso:true" workspaceId="ws-iso">
+          <FakeAssistantPage />
+        </PersonalAgentVoiceProvider>,
+      );
+    });
+    await click('start iso');
+    const isoSocket = Socket.instances[0];
+    act(() => isoSocket.event({ type: 'ready' }));
+    await flush();
+
+    const pageRendersBeforeDeltas = pageRenders;
+    const liveRendersBeforeDeltas = liveRenders;
+    for (let i = 1; i <= 10; i++) {
+      act(() => {
+        isoSocket.event({ type: 'transcript', final: false, text: `用户话语${i}` });
+        isoSocket.event({ type: 'reply', final: false, text: `字${i}` });
+      });
+    }
+    expect(pageRenders).toBe(pageRendersBeforeDeltas);
+    expect(liveRenders).toBeGreaterThan(liveRendersBeforeDeltas);
+    expect(host.querySelector('[data-testid="live-sub"]')?.textContent).toContain('用户话语10|字1字2');
+  } finally {
+    vi.useRealTimers();
   }
 });

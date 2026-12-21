@@ -8,6 +8,7 @@ import {AssistantPage} from './PlatformPages';
 import {Nav} from '../../nav';
 import {linkRecords, type RecordRef} from '../../runtime/xiaozhuRecords';
 import {useXiaozhuCowork} from '../../runtime/xiaozhuCowork';
+import {PersonalAgentVoiceProvider} from '../../runtime/personalAgentVoice';
 import {resolveCurrentAiSource} from '../../WorkspaceApp';
 import {ensureEnglishCatalogue, setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',userId:'actor',readOrders:true,roles:[] as string[],roleLabels:[] as Array<{id?:string;name:string}>}));
@@ -2482,5 +2483,203 @@ describe('W149 AssistantPage saveDraft expectedRevision locking', () => {
 
     await click('重新提问');
     expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('核对原交期');
+  });
+
+  it('W3-A P0-1/P0-3/P0-4/P1-4: isolates AssistantPage from voice live text re-renders, offers Safari unlock button, refreshes single task on proposal confirm, and intercepts full-area .mist-xz-main drag-and-drop', async () => {
+    const convId = 'c_w3a_full';
+    const propWithTask: any = {
+      id: 'prop-targeted-1',
+      taskId: 'task-targeted-1',
+      ownerId: 'actor',
+      owner: 'Test',
+      state: 'pending',
+      createdAt: '2026-12-21T00:00:00Z',
+      summary: ['保存定向刷新草稿'],
+      command: { type: 'platform.assistant.saveDraft', payload: { title: '草稿', content: '内容', orderId: '' } },
+    };
+    const waitingTask = {
+      id: 'task-targeted-1',
+      identityId: 'pa',
+      executor: 'platform',
+      conversationId: convId,
+      name: '定向刷新任务',
+      instructions: '准备草稿',
+      state: 'waiting_human',
+      version: 1,
+      questions: [],
+      waitingProposalIds: [propWithTask.id],
+      canControl: true,
+      createdAt: '2026-12-21T00:00:00Z',
+      updatedAt: '2026-12-21T00:00:00Z',
+    };
+    const refreshedTask = { ...waitingTask, state: 'succeeded', result: '定向刷新完成', version: 2, waitingProposalIds: [], updatedAt: '2026-12-21T00:01:00Z' };
+
+    sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convId);
+    mock.workspace.state.agentProposals = [propWithTask];
+    mock.workspace.workspace = { id: 'workspace', name: 'Test workspace', revision: 1 };
+    mock.workspace.isCurrent = () => true;
+    mock.workspace.run.mockResolvedValue({ revision: 2, result: {} });
+
+    let listCalls = 0;
+    let targetedTaskCalls = 0;
+    mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/voice/status')) return { configured: true };
+      if (url.includes('/voice/sessions') && init?.method === 'POST') return { id: 'v-call', ticket: 'v-ticket' };
+      if (url.includes('/agent-identities')) return { items: [{ id: 'pa', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (url.endsWith('/agent-tasks')) { listCalls++; return { items: [waitingTask], nextCursor: null }; }
+      if (url.endsWith('/agent-tasks/task-targeted-1')) { targetedTaskCalls++; return { item: refreshedTask }; }
+      if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+      return { items: [], nextCursor: null };
+    });
+
+    // Stub browser audio & WebSocket for real PersonalAgentVoiceProvider + AssistantPage integration
+    let audioState: AudioContextState = 'suspended';
+    let allowResume = false;
+    const sockets: any[] = [];
+    class FakeVoiceSocket {
+      static OPEN = 1; static CLOSING = 2;
+      readyState = 1; bufferedAmount = 0; binaryType = '';
+      onmessage?: (e: any) => void; onerror?: () => void; onclose?: () => void;
+      send = vi.fn(); close = vi.fn(() => { this.readyState = 3; });
+      constructor() { sockets.push(this); }
+      emit(payload: unknown) { this.onmessage?.({ data: JSON.stringify(payload) }); }
+    }
+    class FakeAudioContext {
+      sampleRate = 24000; currentTime = 0; destination = {};
+      get state() { return audioState; }
+      audioWorklet = { addModule: vi.fn(async () => undefined) };
+      createAnalyser() { return { fftSize: 256, frequencyBinCount: 128, connect() {}, disconnect() {}, getByteFrequencyData() {} }; }
+      createBuffer(_ch: number, len: number, rate: number) { return { duration: len / rate, copyToChannel() {} }; }
+      createBufferSource() { return { buffer: null, connect() {}, disconnect() {}, start() {}, stop() {}, addEventListener() {} }; }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} }; }
+      async resume() { if (allowResume) audioState = 'running'; }
+      async close() { audioState = 'closed'; }
+      addEventListener() {}
+      removeEventListener() {}
+    }
+    const micTrack = { enabled: true, stop: vi.fn(), addEventListener() {} };
+    const origMediaDevices = navigator.mediaDevices;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [micTrack], getAudioTracks: () => [micTrack] })) },
+    });
+    vi.stubGlobal('WebSocket', FakeVoiceSocket);
+    vi.stubGlobal('AudioContext', FakeAudioContext);
+    vi.stubGlobal('AudioWorkletNode', class { port = { onmessage: null }; onprocessorerror = null; connect() {} disconnect() {} });
+
+    let assistantWorkspaceReads = 0;
+    const rawWorkspace = mock.workspace;
+    mock.workspace = new Proxy(rawWorkspace, {
+      get(target, prop, receiver) {
+        if (prop === 'workspace') assistantWorkspaceReads++;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const voiceScope = `${mock.sessionKey}:workspace:true`;
+    try {
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <Nav.Provider value={{ route: { view: 'assistant' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <AssistantConversationProvider scope={`${mock.sessionKey}:workspace`} storageScope={`${mock.userId}:workspace`}>
+              <PersonalAgentVoiceProvider scope={voiceScope} workspaceId="workspace">
+                <AssistantPage />
+              </PersonalAgentVoiceProvider>
+            </AssistantConversationProvider>
+          </Nav.Provider>,
+        );
+      });
+
+      // 1) Proposal confirm with proposal.taskId -> calls targeted GET /agent-tasks/:taskId (NO full list reload!)
+      const listsBefore = listCalls;
+      const confirmBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '确认执行')!;
+      expect(confirmBtn).toBeTruthy();
+      await act(async () => { confirmBtn.click(); });
+      expect(targetedTaskCalls).toBe(1);
+      expect(listCalls).toBe(listsBefore);
+
+      // 2) Full-area .mist-xz-main drag-and-drop: overlay shows on dragenter, stays when leaving into child, hides on true exit, and adds file once without duplication
+      const mainArea = host.querySelector('.mist-xz-main') as HTMLElement;
+      const scrollChild = host.querySelector('.mist-xz-scroll') as HTMLElement;
+      const composerArea = host.querySelector('.mist-xz-composer') as HTMLElement;
+      expect(mainArea).toBeTruthy();
+      const pdfFile = new File(['%PDF-1.4'], 'spec-sheet.pdf', { type: 'application/pdf' });
+      const mkDragEvent = (type: string, extra: Record<string, unknown> = {}) => {
+        const ev = new Event(type, { bubbles: true, cancelable: true }) as any;
+        ev.dataTransfer = { types: ['Files'], files: [pdfFile], dropEffect: '' };
+        Object.assign(ev, extra);
+        return ev;
+      };
+
+      await act(async () => { mainArea.dispatchEvent(mkDragEvent('dragenter')); });
+      expect(host.querySelector('[data-file-drop-overlay]')?.textContent).toContain('松手添加附件');
+
+      // Moving to child element inside .mist-xz-main must NOT hide overlay
+      await act(async () => { mainArea.dispatchEvent(mkDragEvent('dragleave', { relatedTarget: scrollChild })); });
+      expect(host.querySelector('[data-file-drop-overlay]')).not.toBeNull();
+
+      // Leaving .mist-xz-main completely (relatedTarget: null) hides overlay
+      await act(async () => { mainArea.dispatchEvent(mkDragEvent('dragleave', { relatedTarget: null })); });
+      expect(host.querySelector('[data-file-drop-overlay]')).toBeNull();
+
+      // Drop directly on .mist-xz-main adds the file once and prevents browser navigation
+      const mainDrop = mkDragEvent('drop');
+      await act(async () => { mainArea.dispatchEvent(mainDrop); });
+      expect(mainDrop.defaultPrevented).toBe(true);
+      expect(host.querySelectorAll('.mist-xz-composer [data-attachment]')).toHaveLength(1);
+
+      // Drop directly on .mist-xz-composer adds only once (NOT duplicated by .mist-xz-main bubble)
+      const secondFile = new File(['%PDF-1.4'], 'packing.pdf', { type: 'application/pdf' });
+      const composerDrop = new Event('drop', { bubbles: true, cancelable: true }) as any;
+      composerDrop.dataTransfer = { types: ['Files'], files: [secondFile], dropEffect: '' };
+      await act(async () => { composerArea.dispatchEvent(composerDrop); });
+      expect(host.querySelectorAll('.mist-xz-composer [data-attachment]')).toHaveLength(2);
+
+      // Clear attachments so the voice button appears in the composer
+      for (const removeBtn of [...host.querySelectorAll<HTMLButtonElement>('button[aria-label^="移除附件"]')]) {
+        await act(async () => { removeBtn.click(); });
+      }
+
+      // 3) Voice call live text renders in XiaozhuVoiceLiveText WITHOUT triggering AssistantPage re-renders,
+      //    and Safari autoplay block shows "点击开启声音" without ending the call!
+      const voiceBtn = host.querySelector('button[aria-label="语音通话"]') as HTMLButtonElement;
+      expect(voiceBtn).toBeTruthy();
+      await act(async () => { voiceBtn.click(); });
+      const ws = sockets[0];
+      expect(ws).toBeDefined();
+      await act(async () => { ws.emit({ type: 'ready' }); });
+
+      const readsBeforeDeltas = assistantWorkspaceReads;
+      for (let i = 1; i <= 8; i++) {
+        await act(async () => {
+          ws.emit({ type: 'transcript', final: false, text: `实时口述${i}` });
+          ws.emit({ type: 'reply', final: false, text: `回执${i}` });
+        });
+      }
+      // AssistantPage MUST have 0 extra renders during voice transcript/reply deltas!
+      expect(assistantWorkspaceReads).toBe(readsBeforeDeltas);
+      expect(host.querySelector('.mist-xz-call-text')?.textContent).toContain('实时口述8');
+      expect(host.querySelector('.mist-xz-call-text')?.textContent).toContain('回执1回执2');
+
+      // Safari autoplay blocked on incoming audio -> call stays alive + renders "点击开启声音" button
+      await act(async () => { ws.emit({ type: 'audio', audio: btoa('\0\0') }); });
+      const unlockBtn = host.querySelector<HTMLButtonElement>('[data-voice-unlock]');
+      expect(unlockBtn).not.toBeNull();
+      expect(unlockBtn!.textContent).toContain('点击开启声音');
+      expect(host.querySelector('.mist-xz-call')).not.toBeNull();
+
+      allowResume = true;
+      await act(async () => { unlockBtn!.click(); });
+      expect(host.querySelector('[data-voice-unlock]')).toBeNull();
+      expect(host.querySelector('.mist-xz-call')).not.toBeNull();
+    } finally {
+      mock.workspace = rawWorkspace;
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: origMediaDevices });
+      vi.unstubAllGlobals();
+    }
   });
 });

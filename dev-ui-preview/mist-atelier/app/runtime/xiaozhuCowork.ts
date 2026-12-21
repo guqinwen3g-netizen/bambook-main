@@ -512,166 +512,211 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       if (controller.signal.aborted || live.current !== scope) return;
       setSseState(old => (old?.taskId === taskId && old.status === status ? old : { taskId, status }));
     };
-    const sleep = (ms: number) => new Promise<void>(resolve => {
-      if (controller.signal.aborted) { resolve(); return; }
-      const timer = window.setTimeout(() => { controller.signal.removeEventListener('abort', onAbort); resolve(); }, ms);
-      const onAbort = () => { window.clearTimeout(timer); resolve(); };
+    const sleep = (ms: number) => new Promise<'timeout' | 'recovered' | 'aborted'>(resolve => {
+      if (controller.signal.aborted) { resolve('aborted'); return; }
+      let settled = false;
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        window.removeEventListener('online', onRecover);
+        document.removeEventListener('visibilitychange', onVisible);
+        controller.signal.removeEventListener('abort', onAbort);
+      };
+      const finish = (reason: 'timeout' | 'recovered' | 'aborted') => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(reason);
+      };
+      const timer = window.setTimeout(() => finish('timeout'), ms);
+      const onRecover = () => finish('recovered');
+      const onVisible = () => { if (document.visibilityState === 'visible') finish('recovered'); };
+      const onAbort = () => finish('aborted');
+      window.addEventListener('online', onRecover);
+      document.addEventListener('visibilitychange', onVisible);
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+    });
+    const waitForRecovery = () => new Promise<boolean>(resolve => {
+      if (controller.signal.aborted) { resolve(false); return; }
+      let settled = false;
+      const cleanup = () => {
+        window.removeEventListener('online', onRecover);
+        document.removeEventListener('visibilitychange', onVisible);
+        controller.signal.removeEventListener('abort', onAbort);
+      };
+      const finish = (shouldRetry: boolean) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(shouldRetry);
+      };
+      const onRecover = () => finish(true);
+      const onVisible = () => { if (document.visibilityState === 'visible') finish(true); };
+      const onAbort = () => finish(false);
+      window.addEventListener('online', onRecover);
+      document.addEventListener('visibilitychange', onVisible);
       controller.signal.addEventListener('abort', onAbort, { once: true });
     });
     void (async () => {
       let streamDone = false;
-      for (let attempt = 0; attempt < 4 && !streamDone && !controller.signal.aborted && live.current === scope; attempt++) {
-        if (attempt > 0) await sleep(Math.min(4000, 1000 * attempt));
-        if (controller.signal.aborted || live.current !== scope) return;
-        const attemptController = new AbortController();
-        let activeCancelDeltaFrame: (() => void) | undefined;
-        let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-        const cancelActiveReader = () => {
-          const reader = activeReader;
-          activeReader = undefined;
-          void reader?.cancel?.().catch(() => {});
-        };
-        const onOuterAbort = () => {
-          activeCancelDeltaFrame?.();
-          attemptController.abort(controller.signal.reason);
-          cancelActiveReader();
-        };
-        controller.signal.addEventListener('abort', onOuterAbort, { once: true });
-        let idleTimer: number | undefined;
-        const clearIdleTimer = () => {
-          if (idleTimer !== undefined) {
-            window.clearTimeout(idleTimer);
-            idleTimer = undefined;
-          }
-        };
-        const resetIdleTimer = () => {
-          clearIdleTimer();
-          idleTimer = window.setTimeout(() => {
-            attemptController.abort(new Error('sse idle timeout'));
-            cancelActiveReader();
-          }, SSE_IDLE_TIMEOUT_MS);
-        };
-        const readChunkWithAbort = (reader: ReadableStreamDefaultReader<Uint8Array>) => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
-          if (attemptController.signal.aborted) { reject(attemptController.signal.reason ?? new Error('aborted')); return; }
-          const onAbort = () => reject(attemptController.signal.reason ?? new Error('aborted'));
-          attemptController.signal.addEventListener('abort', onAbort, { once: true });
-          void reader.read().then(
-            result => { attemptController.signal.removeEventListener('abort', onAbort); resolve(result); },
-            err => { attemptController.signal.removeEventListener('abort', onAbort); reject(err); },
-          );
-        });
-        try {
-          resetIdleTimer();
-          const res = await fetch(url, {
-            signal: attemptController.signal,
-            headers: { ...getAuthHeaders(), Accept: 'text/event-stream' },
-            credentials: 'include',
-          });
-          if ([401, 403, 404].includes(res.status)) {
-            streamDone = true;
-            evictStreamed([taskId]);
-            markSse('stopped');
-            if (res.status === 401) {
-              const refresh = sessionRefreshRef.current;
-              if (typeof refresh === 'function') void Promise.resolve(refresh()).catch(() => undefined);
-            }
-            return;
-          }
-          if (!res.ok || !res.body?.getReader || !res.headers?.get?.('content-type')?.includes('text/event-stream')) {
-            markSse('degraded');
-            continue;
-          }
-          markSse('healthy');
-          resetIdleTimer();
-          // 重连成功后服务端会先补发当前完整缓冲快照；清空本地旧缓冲避免整段正文重复拼接
+      let totalAttempts = 0;
+      while (!streamDone && !controller.signal.aborted && live.current === scope) {
+        for (let attempt = 0; attempt < 4 && !streamDone && !controller.signal.aborted && live.current === scope; attempt++) {
           if (attempt > 0) {
-            setStreamedResults(old => {
-              if (!(taskId in old)) return old;
-              const next = { ...old };
-              delete next[taskId];
-              return next;
-            });
+            const wake = await sleep(Math.min(4000, 1000 * attempt));
+            if (wake === 'recovered') attempt = 0;
           }
-          const reader = res.body.getReader();
-          activeReader = reader;
-          const decoder = new TextDecoder();
-          let buf = '';
-          const hasRaf = typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function';
-          let pendingDelta = '';
-          let deltaRafId: number | null = null;
-          const cancelDeltaFrame = () => {
-            if (deltaRafId !== null && hasRaf) cancelAnimationFrame(deltaRafId);
-            deltaRafId = null;
-            pendingDelta = '';
+          if (controller.signal.aborted || live.current !== scope) return;
+          const isReconnect = totalAttempts > 0;
+          totalAttempts += 1;
+          const attemptController = new AbortController();
+          let activeCancelDeltaFrame: (() => void) | undefined;
+          let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+          const cancelActiveReader = () => {
+            const reader = activeReader;
+            activeReader = undefined;
+            void reader?.cancel?.().catch(() => {});
           };
-          activeCancelDeltaFrame = cancelDeltaFrame;
-          const flushDelta = () => {
-            if (!pendingDelta) return;
-            const chunk = pendingDelta;
-            pendingDelta = '';
-            if (controller.signal.aborted || live.current !== scope || streamDone || isRestrictedTask(taskId)) return;
-            setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
-            setStreamedResults(old => ({ ...old, [taskId]: (old[taskId] ?? '') + chunk }));
+          const onOuterAbort = () => {
+            activeCancelDeltaFrame?.();
+            attemptController.abort(controller.signal.reason);
+            cancelActiveReader();
           };
-          const onDeltaFrame = () => {
-            deltaRafId = null;
-            if (controller.signal.aborted || live.current !== scope || streamDone) {
-              pendingDelta = '';
-              return;
-            }
-            if (pendingDelta) {
-              flushDelta();
-              deltaRafId = requestAnimationFrame(onDeltaFrame);
+          controller.signal.addEventListener('abort', onOuterAbort, { once: true });
+          let idleTimer: number | undefined;
+          const clearIdleTimer = () => {
+            if (idleTimer !== undefined) {
+              window.clearTimeout(idleTimer);
+              idleTimer = undefined;
             }
           };
-          const enqueueDelta = (chunk: string) => {
-            pendingDelta += chunk;
-            if (!hasRaf) {
-              flushDelta();
-              return;
-            }
-            if (deltaRafId === null) {
-              flushDelta();
-              deltaRafId = requestAnimationFrame(onDeltaFrame);
-            }
+          const resetIdleTimer = () => {
+            clearIdleTimer();
+            idleTimer = window.setTimeout(() => {
+              attemptController.abort(new Error('sse idle timeout'));
+              cancelActiveReader();
+            }, SSE_IDLE_TIMEOUT_MS);
           };
-          const processBlock = (block: string) => {
-            let eventName = 'message';
-            const dataLines: string[] = [];
-            for (const rawLine of block.split('\n')) {
-              const line = rawLine.replace(/\r$/, '');
-              if (line.startsWith('event:')) eventName = line.slice(6).trim();
-              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
-            }
-            if (!dataLines.length) return;
-            let parsed: any;
-            try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
-            if (controller.signal.aborted || live.current !== scope) return;
-            if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk) {
-              if (isRestrictedTask(taskId)) {
-                cancelDeltaFrame();
-                evictStreamed([taskId]);
-                return;
-              }
-              enqueueDelta(parsed.chunk);
-            } else if (eventName === 'status' && typeof parsed?.label === 'string' && parsed.label.trim()) {
-              if (isRestrictedTask(taskId)) {
-                evictStreamed([taskId]);
-                return;
-              }
-              if (pendingDelta) flushDelta();
-              setStreamedStatuses(old => ({ ...old, [taskId]: parsed.label.trim() }));
-            } else if (eventName === 'reset') {
-              cancelDeltaFrame();
-              setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
-            } else if (eventName === 'done') {
-              if (pendingDelta) flushDelta();
+          const readChunkWithAbort = (reader: ReadableStreamDefaultReader<Uint8Array>) => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+            if (attemptController.signal.aborted) { reject(attemptController.signal.reason ?? new Error('aborted')); return; }
+            const onAbort = () => reject(attemptController.signal.reason ?? new Error('aborted'));
+            attemptController.signal.addEventListener('abort', onAbort, { once: true });
+            void reader.read().then(
+              result => { attemptController.signal.removeEventListener('abort', onAbort); resolve(result); },
+              err => { attemptController.signal.removeEventListener('abort', onAbort); reject(err); },
+            );
+          });
+          try {
+            resetIdleTimer();
+            const res = await fetch(url, {
+              signal: attemptController.signal,
+              headers: { ...getAuthHeaders(), Accept: 'text/event-stream' },
+              credentials: 'include',
+            });
+            if ([401, 403, 404].includes(res.status)) {
               streamDone = true;
-              clearIdleTimer();
-              cancelDeltaFrame();
+              evictStreamed([taskId]);
+              markSse('stopped');
+              if (res.status === 401) {
+                const refresh = sessionRefreshRef.current;
+                if (typeof refresh === 'function') void Promise.resolve(refresh()).catch(() => undefined);
+              }
+              return;
+            }
+            if (!res.ok || !res.body?.getReader || !res.headers?.get?.('content-type')?.includes('text/event-stream')) {
+              markSse('degraded');
+              continue;
+            }
+            markSse('healthy');
+            resetIdleTimer();
+            // 重连收到响应头时不立即清空本地已显示流式文本；待收到重连首包 delta/reset 时原子替换，杜绝闪空且防止重复拼接。
+            let replaceStreamedOnNextDelta = isReconnect;
+            const reader = res.body.getReader();
+            activeReader = reader;
+            const decoder = new TextDecoder();
+            let buf = '';
+            const hasRaf = typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function';
+            let pendingDelta = '';
+            let deltaRafId: number | null = null;
+            const cancelDeltaFrame = () => {
+              if (deltaRafId !== null && hasRaf) cancelAnimationFrame(deltaRafId);
+              deltaRafId = null;
+              pendingDelta = '';
+            };
+            activeCancelDeltaFrame = cancelDeltaFrame;
+            const flushDelta = () => {
+              if (!pendingDelta) return;
+              const chunk = pendingDelta;
+              pendingDelta = '';
+              if (controller.signal.aborted || live.current !== scope || streamDone || isRestrictedTask(taskId)) return;
+              const replace = replaceStreamedOnNextDelta;
+              replaceStreamedOnNextDelta = false;
               setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
-              void readCoworkTask(base, taskId, controller.signal)
-                .then(next => {
+              setStreamedResults(old => ({ ...old, [taskId]: replace ? chunk : (old[taskId] ?? '') + chunk }));
+            };
+            const onDeltaFrame = () => {
+              deltaRafId = null;
+              if (controller.signal.aborted || live.current !== scope || streamDone) {
+                pendingDelta = '';
+                return;
+              }
+              if (pendingDelta) {
+                flushDelta();
+                deltaRafId = requestAnimationFrame(onDeltaFrame);
+              }
+            };
+            const enqueueDelta = (chunk: string) => {
+              pendingDelta += chunk;
+              if (!hasRaf) {
+                flushDelta();
+                return;
+              }
+              if (deltaRafId === null) {
+                flushDelta();
+                deltaRafId = requestAnimationFrame(onDeltaFrame);
+              }
+            };
+            const processBlock = (block: string) => {
+              let eventName = 'message';
+              const dataLines: string[] = [];
+              for (const rawLine of block.split('\n')) {
+                const line = rawLine.replace(/\r$/, '');
+                if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+              }
+              if (!dataLines.length) return;
+              let parsed: any;
+              try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
+              if (controller.signal.aborted || live.current !== scope) return;
+              if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk) {
+                if (isRestrictedTask(taskId)) {
+                  cancelDeltaFrame();
+                  evictStreamed([taskId]);
+                  return;
+                }
+                enqueueDelta(parsed.chunk);
+              } else if (eventName === 'status' && typeof parsed?.label === 'string' && parsed.label.trim()) {
+                if (isRestrictedTask(taskId)) {
+                  evictStreamed([taskId]);
+                  return;
+                }
+                if (pendingDelta) flushDelta();
+                setStreamedStatuses(old => ({ ...old, [taskId]: parsed.label.trim() }));
+              } else if (eventName === 'reset') {
+                replaceStreamedOnNextDelta = false;
+                cancelDeltaFrame();
+                setStreamedResults(old => {
+                  if (!(taskId in old)) return old;
+                  const next = { ...old };
+                  delete next[taskId];
+                  return next;
+                });
+              } else if (eventName === 'done') {
+                if (pendingDelta) flushDelta();
+                streamDone = true;
+                clearIdleTimer();
+                cancelDeltaFrame();
+                setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
+                const applyDoneTask = (next: AgentTaskView) => {
                   if (!controller.signal.aborted && live.current === scope) {
                     setTasks(old => old.map(t => mergeTaskUpdate(t, next)));
                     if (next.result || next.contentRestricted || next.state === 'queued' || !COWORK_ACTIVE.includes(next.state) || next.state === 'waiting_human') {
@@ -680,43 +725,56 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
                     emitTaskUpdate();
                     if (COWORK_POLLING_STATES.includes(next.state)) markSse('degraded');
                   }
-                })
-                .catch(() => { markSse('degraded'); });
-            }
-          };
-          try {
-            while (!streamDone) {
-              const { done, value } = await readChunkWithAbort(reader);
-              if (value?.byteLength) resetIdleTimer();
-              if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
-              let idx = buf.indexOf('\n\n');
-              while (idx >= 0) {
-                processBlock(buf.slice(0, idx));
-                buf = buf.slice(idx + 2);
-                idx = buf.indexOf('\n\n');
+                };
+                const inlineItem = parsed?.item && typeof parsed.item === 'object' && parsed.item.id === taskId && typeof parsed.item.state === 'string'
+                  ? (parsed.item as AgentTaskView)
+                  : undefined;
+                if (inlineItem) {
+                  applyDoneTask(inlineItem);
+                } else {
+                  void readCoworkTask(base, taskId, controller.signal)
+                    .then(applyDoneTask)
+                    .catch(() => { markSse('degraded'); });
+                }
               }
-              if (done) {
-                if (buf.trim()) processBlock(buf);
-                break;
+            };
+            try {
+              while (!streamDone) {
+                const { done, value } = await readChunkWithAbort(reader);
+                if (value?.byteLength) resetIdleTimer();
+                if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+                let idx = buf.indexOf('\n\n');
+                while (idx >= 0) {
+                  processBlock(buf.slice(0, idx));
+                  buf = buf.slice(idx + 2);
+                  idx = buf.indexOf('\n\n');
+                }
+                if (done) {
+                  if (buf.trim()) processBlock(buf);
+                  break;
+                }
               }
+            } finally {
+              if (!streamDone && pendingDelta) flushDelta();
+              cancelDeltaFrame();
             }
+            if (!streamDone) markSse('degraded');
+          } catch {
+            /* 流连接中断或 45s 无任何字节看门狗触发时静默退避重连，同时由下方 >=3s 轮询兜底 */
+            if (!streamDone) markSse('degraded');
           } finally {
-            if (!streamDone && pendingDelta) flushDelta();
-            cancelDeltaFrame();
+            activeCancelDeltaFrame?.();
+            activeCancelDeltaFrame = undefined;
+            clearIdleTimer();
+            cancelActiveReader();
+            controller.signal.removeEventListener('abort', onOuterAbort);
           }
-          if (!streamDone) markSse('degraded');
-        } catch {
-          /* 流连接中断或 45s 无任何字节看门狗触发时静默退避重连，同时由下方 >=3s 轮询兜底 */
-          if (!streamDone) markSse('degraded');
-        } finally {
-          activeCancelDeltaFrame?.();
-          activeCancelDeltaFrame = undefined;
-          clearIdleTimer();
-          cancelActiveReader();
-          controller.signal.removeEventListener('abort', onOuterAbort);
         }
+        if (streamDone || controller.signal.aborted || live.current !== scope) break;
+        markSse('degraded');
+        const shouldRetry = await waitForRecovery();
+        if (!shouldRetry) break;
       }
-      if (!streamDone) markSse('degraded');
     })();
     return () => {
       controller.abort();
@@ -948,10 +1006,11 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     if (item.contentRestricted) evictStreamed([item.id]);
     setTasks(old => old.map(task => mergeTaskUpdate(task, item)));
   };
-  const refreshTask = async (taskId: string, signal: AbortSignal) => {
+  const refreshTask = async (taskId: string, signal?: AbortSignal) => {
     const bound = scope;
-    const item = await readCoworkTask(base, taskId, signal);
-    if (signal.aborted || live.current !== bound) return;
+    const effectiveSignal = signal ?? new AbortController().signal;
+    const item = await readCoworkTask(base, taskId, effectiveSignal);
+    if (effectiveSignal.aborted || live.current !== bound) return;
     setStaleTask(old => old?.scope === bound && old.id === taskId ? undefined : old);
     applyTaskUpdate(item);
     return item;

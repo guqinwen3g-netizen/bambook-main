@@ -1,6 +1,8 @@
 import React from 'react';
 
 const MIN_TICK_MS = 16;
+const LONG_TEXT_MIN_TICK_MS = 33;
+const LONG_TEXT_THRESHOLD = 800;
 const MAX_DT_MS = 100;
 const MAX_CLUSTER_ADVANCE = 32;
 
@@ -182,8 +184,9 @@ export function useTypewriterText(text: string, { animate, streaming = false, in
       return;
     }
 
-    const elapsed = last === null ? MIN_TICK_MS : now - last;
-    if (elapsed < MIN_TICK_MS) {
+    const minTickMs = target.length > LONG_TEXT_THRESHOLD ? LONG_TEXT_MIN_TICK_MS : MIN_TICK_MS;
+    const elapsed = last === null ? minTickMs : now - last;
+    if (elapsed < minTickMs) {
       rafIdRef.current = requestAnimationFrame(stepFrame);
       return;
     }

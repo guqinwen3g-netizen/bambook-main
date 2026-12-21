@@ -7,6 +7,7 @@ import { MistApiError } from '../errors';
 import { redactCredentials } from '../redactCredentials';
 import { samePublicOrigin } from '../../shared/bambookPublicOrigins';
 import { VOICE_ENDPOINT, VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, sanitizeVoiceUserContext, voiceConfig, voiceSession, voiceSpeak, voiceText, voiceToolResult, type VoiceConfig, type VoiceUserContext } from './protocol';
+import { platformTaskStream } from '../platformTaskStream';
 
 const fail = (code: string, message: string, status = 400): never => { throw new MistApiError(code, message, status); };
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -20,6 +21,9 @@ const isLoopbackHost = (host: string) => /^(localhost|127\.0\.0\.1)(:\d+)?$/.tes
 const TICKET_TTL = 30_000, CALL_TTL = 15 * 60_000, MAX_BUFFER = 1_048_576;
 const VOICE_MSG_RATE_PER_SEC = 120, VOICE_MSG_BURST = 300;
 const VOICE_BYTE_RATE_PER_SEC = 128_000, VOICE_BYTE_BURST = 320_000;
+const VOICE_AUDIO_OVERFLOW_MAX_MS = 3_000;
+const VOICE_BARGE_IN_DEBOUNCE_MS = 220;
+const VOICE_POLL_DEFAULT_MS = 5_000;
 const VOICE_OBSERVATION_TTL_MS = 5 * 60_000;
 const VOICE_USER_SPEAKING_MAX_MS = 15_000;
 const VOICE_PAUSE_INTENT_RE = /(?:暂停|先停|停一下|停下|等一下|先等|歇一下|\bpause\b|\bhold\s+on\b|\bwait\s+a\s+(?:sec|second|moment)\b)/i;
@@ -47,7 +51,7 @@ export type VoiceBinding = {
   control(action: 'pause' | 'resume' | 'cancel', current: AgentTaskView, requestId: string): Promise<AgentTaskView>;
 };
 type Ticket = { id: string; tokenHash: string; origin: string; at: number; binding: VoiceBinding };
-export type VoiceOptions = { config?: () => VoiceConfig | null; connect?: (config: VoiceConfig) => WebSocket; now?: () => number; pollMs?: number };
+export type VoiceOptions = { config?: () => VoiceConfig | null; connect?: (config: VoiceConfig) => WebSocket; now?: () => number; pollMs?: number; bargeInDebounceMs?: number };
 /** Credentials never enter a ticket, browser response, business state or log. */
 export class MistVoiceService {
   private tickets = new Map<string, Ticket>();
@@ -146,32 +150,77 @@ export class MistVoiceService {
     catch { this.releaseOwner(binding.owner, ticket.id); browser.close(1011, '语音连接失败'); return; }
     const isEn = binding.locale === 'en-US';
     const sanitizedUserContext = sanitizeVoiceUserContext(binding.userContext);
+    const bargeInDebounceMs = Math.max(0, this.options.bargeInDebounceMs ?? VOICE_BARGE_IN_DEBOUNCE_MS);
     let closed = false, ready = false, polling = false, taskId = binding.taskId;
     let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', latestUiObservation = '', latestUiObservationAt = 0, lastInjectedUiSummary = '', lastInjectedUiAt = 0, authAt = this.now(), utterance = 0;
     let userSpeaking = false, userSpeakingAt = 0;
+    let bargeInTimer: ReturnType<typeof setTimeout> | undefined, pendingBargeIn = false, bargeInFired = false;
     let uiResultWindowAt = this.now(), uiResultCount = 0, lastSpokenUiSummary = '', lastSpokenUiAt = 0;
-    let frameAt = this.now(), msgTokens = VOICE_MSG_BURST, byteTokens = VOICE_BYTE_BURST, lastPongAt = this.now(), pingAt = this.now();
+    let frameAt = this.now(), msgTokens = VOICE_MSG_BURST, byteTokens = VOICE_BYTE_BURST, audioOverflowSince: number | null = null, lastPongAt = this.now(), pingAt = this.now();
     let bindWindowAt = this.now(), bindCount = 0, pendingBindTaskId: string | undefined;
     let bindingChange: Promise<void> = Promise.resolve();
     let suppressAudio = false, lastResponseId = '';
+    let taskStreamUnsubscribe: (() => void) | undefined, subscribedTaskKey = '';
+    let publishingTask = false, publishTaskQueued = false;
     const blockedResponses = new Set<string>();
     const handled = new Map<string, { work: Promise<unknown>; binding: Promise<void>; taskId?: string }>();
-    const send = (payload: unknown) => { if (closed) return; if (browser.readyState === WebSocket.OPEN && browser.bufferedAmount < MAX_BUFFER) browser.send(JSON.stringify(payload)); else if (browser.bufferedAmount >= MAX_BUFFER) close(); };
-    const upstream = (payload: unknown) => { if (closed) return; if (provider.readyState === WebSocket.OPEN && provider.bufferedAmount < MAX_BUFFER) provider.send(JSON.stringify(payload)); else if (provider.bufferedAmount >= MAX_BUFFER) close(); };
+    const clearBargeInTimer = () => {
+      if (bargeInTimer !== undefined) {
+        clearTimeout(bargeInTimer);
+        bargeInTimer = undefined;
+      }
+      pendingBargeIn = false;
+    };
+    const unsubscribeTaskStream = () => {
+      taskStreamUnsubscribe?.();
+      taskStreamUnsubscribe = undefined;
+      subscribedTaskKey = '';
+    };
+    const send = (payload: unknown) => {
+      if (closed) return;
+      if (browser.readyState === WebSocket.OPEN && browser.bufferedAmount < MAX_BUFFER) {
+        browser.send(JSON.stringify(payload));
+      } else if (browser.bufferedAmount >= MAX_BUFFER) {
+        try {
+          if (browser.readyState === WebSocket.OPEN) {
+            browser.send(JSON.stringify({ type: 'error', code: 'VOICE_BACKPRESSURE', message: '语音网络拥堵，请重新连接' }));
+          }
+        } catch { /* ignore best-effort slow-client notice */ }
+        close(1008, 'VOICE_BUFFER_OVERFLOW');
+      }
+    };
+    const upstream = (payload: unknown) => {
+      if (closed) return;
+      if (provider.readyState === WebSocket.OPEN && provider.bufferedAmount < MAX_BUFFER) {
+        provider.send(JSON.stringify(payload));
+      } else if (provider.bufferedAmount >= MAX_BUFFER) {
+        error('VOICE_BACKPRESSURE', '语音网络拥堵，请重新连接');
+      }
+    };
     const interrupt = () => {
       suppressAudio = true;
       if (lastResponseId) blockedResponses.add(lastResponseId);
       if (blockedResponses.size > 32) blockedResponses.delete(blockedResponses.values().next().value!);
       upstream({ type: 'response.cancel', event_id: randomUUID() });
     };
-    const close = () => {
+    const commitSpeechInterrupt = () => {
+      clearBargeInTimer();
+      if (bargeInFired || closed) return;
+      bargeInFired = true;
+      interrupt();
+      send({ type: 'speech_started' });
+    };
+    const close = (closeCode = 1000, closeReason?: string) => {
       if (closed) return; closed = true;
       clearTimeout(timeout); clearInterval(poll); clearTimeout(handshake);
+      clearBargeInTimer();
+      unsubscribeTaskStream();
       this.calls.delete(ticket.id); this.releaseOwner(binding.owner, ticket.id);
-      try { browser.close(1000); } catch { browser.terminate(); }
+      try { browser.close(closeCode, closeReason); } catch { browser.terminate(); }
       try { provider.close(); } catch { provider.terminate(); }
       // Hanging up only closes speech. It never cancels a persistent work task.
     };
+    const handleClose = () => close();
     const error = (code: string, message: string) => { send({ type: 'error', code, message }); close(); };
     const accessChanged = () => error(ACCESS_CHANGED_CODE, ACCESS_CHANGED_MESSAGE);
     const stopIfRestricted = (task: AgentTaskView | undefined) => {
@@ -240,17 +289,48 @@ export class MistVoiceService {
       }
       if (ready && speech) upstream(voiceSpeak(speech, fallback, binding.locale));
     };
+    const publishTaskSafe = async () => {
+      if (closed || !ready) return;
+      if (publishingTask) {
+        publishTaskQueued = true;
+        return;
+      }
+      publishingTask = true;
+      try {
+        do {
+          publishTaskQueued = false;
+          await publishTask();
+        } while (publishTaskQueued && !closed && ready);
+      } finally {
+        publishingTask = false;
+      }
+    };
+    const syncTaskStreamSubscription = () => {
+      const nextKey = taskId ? `${binding.workspaceId}:${taskId}` : '';
+      if (nextKey === subscribedTaskKey) return;
+      unsubscribeTaskStream();
+      if (!nextKey || closed) return;
+      subscribedTaskKey = nextKey;
+      taskStreamUnsubscribe = platformTaskStream.subscribe(nextKey, ev => {
+        if (closed || ev.type !== 'done') return;
+        void (async () => {
+          await binding.authorize();
+          await publishTaskSafe();
+        })().catch(accessChanged);
+      });
+    };
+    syncTaskStreamSubscription();
     const poll = setInterval(() => {
       if (polling || closed || !ready) return; polling = true;
       void (async () => {
         if (this.now() - lastPongAt > 45_000) { error('VOICE_DISCONNECTED', '语音已断开，已交办事项继续执行'); return; }
         if (this.now() - pingAt >= 20_000) { browser.ping(); pingAt = this.now(); }
         if (this.now() - authAt >= 10_000) { await binding.authorize(); authAt = this.now(); }
-        await publishTask();
+        await publishTaskSafe();
       })().catch(accessChanged).finally(() => { polling = false; });
-    }, this.options.pollMs ?? 2000);
+    }, this.options.pollMs ?? VOICE_POLL_DEFAULT_MS);
     poll.unref?.();
-    this.calls.set(ticket.id, close);
+    this.calls.set(ticket.id, handleClose);
     const dispatch = async (name: string, args: Record<string, unknown>, callId: string) => {
       const spokenText = transcript, spokenKey = transcriptKey;
       await binding.authorize();
@@ -302,6 +382,7 @@ export class MistVoiceService {
       if (closed) return;
       if (priorTaskId !== taskId || priorBinding !== bindingChange) fail('AGENT_TASK_CHANGED', '任务已更新，请核对状态', 409);
       taskId = result.id;
+      syncTaskStreamSubscription();
       if (stopIfRestricted(result)) return;
       // Only the committed spoken answer acknowledges a question to the browser.
       // Periodic task snapshots may also contain answers written by another client.
@@ -318,12 +399,49 @@ export class MistVoiceService {
       if (closed) return;
       let payload: Record<string, any>;
       try { payload = JSON.parse(data.toString()); } catch { error('VOICE_PROTOCOL_ERROR', '语音响应无效，请重试'); return; }
-      if (payload.type === 'session.created') { ready = true; clearTimeout(handshake); send({ type: 'ready', id: ticket.id, inputSampleRate: VOICE_INPUT_RATE, outputSampleRate: VOICE_OUTPUT_RATE }); return; }
+      if (payload.type === 'session.created') {
+        ready = true;
+        clearTimeout(handshake);
+        send({ type: 'ready', id: ticket.id, inputSampleRate: VOICE_INPUT_RATE, outputSampleRate: VOICE_OUTPUT_RATE });
+        syncTaskStreamSubscription();
+        if (taskId) void publishTaskSafe().catch(accessChanged);
+        return;
+      }
       if (payload.type === 'error') { error('VOICE_PROVIDER_FAILED', '语音服务暂不可用，请稍后重试'); return; }
       if (payload.type === 'session.closed') { close(); return; }
-      if (payload.type === 'conversation.item.input_audio_transcription.started') { transcript = ''; transcriptKey = ''; utterance++; userSpeaking = true; userSpeakingAt = this.now(); interrupt(); send({ type: 'speech_started' }); return; }
-      if (payload.type === 'conversation.item.input_audio_transcription.delta') { send({ type: 'transcript', final: false, text: voiceText(payload) }); return; }
-      if (payload.type === 'conversation.item.input_audio_transcription.completed') { userSpeaking = false; transcript = voiceText(payload); transcriptKey = digest(utterance + ':' + transcript); send({ type: 'transcript', final: true, text: transcript }); return; }
+      if (payload.type === 'conversation.item.input_audio_transcription.started') {
+        transcript = '';
+        transcriptKey = '';
+        utterance++;
+        userSpeaking = true;
+        userSpeakingAt = this.now();
+        bargeInFired = false;
+        clearBargeInTimer();
+        pendingBargeIn = true;
+        bargeInTimer = setTimeout(() => {
+          bargeInTimer = undefined;
+          if (!closed && pendingBargeIn) commitSpeechInterrupt();
+        }, bargeInDebounceMs);
+        bargeInTimer.unref?.();
+        return;
+      }
+      if (payload.type === 'conversation.item.input_audio_transcription.delta') {
+        const deltaText = voiceText(payload);
+        if (pendingBargeIn && deltaText.trim().length > 0) commitSpeechInterrupt();
+        send({ type: 'transcript', final: false, text: deltaText });
+        return;
+      }
+      if (payload.type === 'conversation.item.input_audio_transcription.completed') {
+        userSpeaking = false;
+        transcript = voiceText(payload);
+        transcriptKey = digest(utterance + ':' + transcript);
+        if (pendingBargeIn) {
+          if (transcript.trim().length > 0) commitSpeechInterrupt();
+          else clearBargeInTimer();
+        }
+        send({ type: 'transcript', final: true, text: transcript });
+        return;
+      }
       if (payload.type === 'response.function_call_arguments.done') {
         const items = Array.isArray(payload.items) ? payload.items : payload.items ? [payload.items] : [];
         for (const item of items.slice(0, 5)) {
@@ -374,17 +492,32 @@ export class MistVoiceService {
       const now = this.now();
       const elapsedSec = Math.max(0, (now - frameAt) / 1000);
       frameAt = now;
-      msgTokens = Math.min(VOICE_MSG_BURST, msgTokens + elapsedSec * VOICE_MSG_RATE_PER_SEC) - 1;
-      byteTokens = Math.min(VOICE_BYTE_BURST, byteTokens + elapsedSec * VOICE_BYTE_RATE_PER_SEC) - data.length;
-      if (!(msgTokens >= 0 && byteTokens >= 0)) { error('VOICE_RATE_LIMIT', '语音传输过快，请重新连接'); return; }
-      if (!ready) return;
+      msgTokens = Math.min(VOICE_MSG_BURST, msgTokens + elapsedSec * VOICE_MSG_RATE_PER_SEC);
+      byteTokens = Math.min(VOICE_BYTE_BURST, byteTokens + elapsedSec * VOICE_BYTE_RATE_PER_SEC);
       if (binary) {
+        if (msgTokens < 1 || byteTokens < data.length) {
+          if (audioOverflowSince === null) audioOverflowSince = now;
+          else if (now - audioOverflowSince > VOICE_AUDIO_OVERFLOW_MAX_MS) {
+            error('VOICE_RATE_LIMIT', '语音传输过快，请重新连接');
+          }
+          return;
+        }
+        msgTokens -= 1;
+        byteTokens -= data.length;
+        if (audioOverflowSince !== null && msgTokens >= VOICE_MSG_BURST / 4 && byteTokens >= VOICE_BYTE_BURST / 4) {
+          audioOverflowSince = null;
+        }
+        if (!ready) return;
         if (data.length === 0 || data.length % 2 || data.length > 6400) { error('VOICE_AUDIO_INVALID', '语音格式无效'); return; }
         upstream({ type: 'input_audio_buffer.append', event_id: randomUUID(), audio: data.toString('base64') }); return;
       }
+      msgTokens -= 1;
+      byteTokens -= data.length;
+      if (!(msgTokens >= 0 && byteTokens >= 0)) { error('VOICE_RATE_LIMIT', '语音传输过快，请重新连接'); return; }
+      if (!ready) return;
       let message: any; try { message = JSON.parse(data.toString()); } catch { error('VOICE_INPUT_INVALID', '语音请求无效'); return; }
       if (!message || typeof message !== 'object' || Array.isArray(message)) { error('VOICE_INPUT_INVALID', '语音请求无效'); return; }
-      if (message.type === 'interrupt') interrupt();
+      if (message.type === 'interrupt') { clearBargeInTimer(); interrupt(); }
       else if (message.type === 'mute' && typeof message.muted === 'boolean') upstream({ type: message.muted ? 'input_audio_mute.commit' : 'input_audio_unmute.commit', event_id: randomUUID() });
       else if (message.type === 'bind_task' && typeof message.taskId === 'string' && message.taskId.length <= 100 && !Object.keys(message).some(key => !['type', 'taskId'].includes(key))) {
         const nextTaskId = message.taskId;
@@ -398,6 +531,7 @@ export class MistVoiceService {
           const item = await binding.task(nextTaskId);
           if (closed) return;
           taskId = item.id; lastTask = '';
+          syncTaskStreamSubscription();
           if (!stopIfRestricted(item)) send({ type: 'task', item });
         }).catch(() => error('VOICE_TASK_UNAVAILABLE', '该事项无法接续，请在任务页核对')).finally(() => {
           if (pendingBindTaskId === nextTaskId) pendingBindTaskId = undefined;
@@ -441,7 +575,7 @@ export class MistVoiceService {
       else if (message.type === 'end') close();
       else error('VOICE_INPUT_INVALID', '语音请求无效');
     });
-      browser.on('close', close); browser.on('error', close);
+      browser.on('close', handleClose); browser.on('error', handleClose);
       browser.on('pong', () => { lastPongAt = this.now(); });
       provider.on('close', () => { if (!closed) error('VOICE_DISCONNECTED', '语音已断开，请重新连接；已交办任务继续执行'); });
       provider.on('error', () => error('VOICE_CONNECT_FAILED', '语音连接失败，请重试'));
