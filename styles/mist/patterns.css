@@ -152,6 +152,8 @@
 .mist-root:has(> .mist-ai-float:not([data-positioned="custom"])):not(:has(> .mist-drawer)) .mist-shell-notices { right: 436px; }
 @media (max-width: 1080px) { .mist-root:has(> .mist-ai-float:not([data-positioned="custom"])):not(:has(> .mist-drawer)) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
 .mist-root:has(> .mist-palette) > .mist-ai-capsule { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
+.mist-root:has(> .mist-palette) > .mist-ai-takeover-dock { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
+.mist-ai-takeover-dock { position: fixed; right: 20px; bottom: calc(76px + var(--mist-form-footer-height, 0px) + env(safe-area-inset-bottom, 0px)); z-index: 64; display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; border-radius: 999px; background: var(--mist-card); border: 1px solid var(--mist-line-strong); box-shadow: var(--mist-shadow-md); }
 .mist-root:has(> .mist-palette) > .mist-ai-float { z-index: calc(var(--mist-z-overlay) - 1); }
 .mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-float:not([data-positioned="custom"]) { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }
 /* 桌面/平板端存在可见小竹悬浮胶囊或吸底表单栏时，Toast 同步上抬避让（命令面板打开时胶囊已隐藏，不额外上抬）。 */

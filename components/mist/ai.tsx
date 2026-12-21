@@ -88,6 +88,10 @@ export type AssistantDrawerProps = {
   onClear?: () => void;
   /** 点击回复底部「复制」时触发。 */
   onCopy?: (text: string) => void;
+  /** 人工接管后点击「交回小竹继续」时触发（返回 false 时保持展开）。 */
+  onResumeTakeover?: () => boolean | void;
+  /** 关闭「交回小竹继续」快捷提示。 */
+  onDismissTakeover?: () => void;
 };
 
 function extractCopyText(message: Extract<ChatMessage, { role: 'assistant' }>): string {
@@ -398,6 +402,8 @@ export function AssistantDrawer({
   onCopy,
   onAttachFiles,
   attachmentAccept,
+  onResumeTakeover,
+  onDismissTakeover,
 }: AssistantDrawerProps) {
   const [draft, setDraft] = React.useState('');
   const [internalMinimized, setInternalMinimized] = React.useState(false);
@@ -963,22 +969,58 @@ export function AssistantDrawer({
   const roleLabel = typeof contextSummary?.roleLabel === 'string' ? contextSummary.roleLabel.trim() : '';
   const hasContext = contextParts.length > 0 || Boolean(roleLabel);
 
+  const triggerResumeTakeover = () => {
+    if (!onResumeTakeover || busy || guideBusy) return;
+    if (onResumeTakeover() !== false) setMinimized(true);
+  };
+
+  const takeoverStyle = dockHeight > 0
+    ? ({ '--mist-form-footer-height': `${dockHeight}px` } as React.CSSProperties)
+    : undefined;
+
+  const takeoverResumePill = onResumeTakeover && !guideActive ? (
+    <Portal>
+      <div
+        className="mist-ai-takeover-dock"
+        role="region"
+        aria-label={uiText('交回小竹继续')}
+        style={takeoverStyle}
+      >
+        <button
+          type="button"
+          className="mist-ai-guide-trigger"
+          disabled={busy || guideBusy}
+          onClick={triggerResumeTakeover}
+        >
+          <Icon icon={Sparkles} size="xs" />
+          <span>{uiText('交回小竹继续')}</span>
+        </button>
+        {onDismissTakeover && (
+          <IconButton icon={X} label="关闭" size="sm" onClick={onDismissTakeover} />
+        )}
+      </div>
+    </Portal>
+  ) : null;
+
   // 关闭状态：如启用 floatingTrigger，则在右下角展示克制微光唤出胶囊
   if (!open) {
     if (floatingTrigger && onOpen) {
       return (
-        <AiFloatingTrigger
-          label={title}
-          icon={icon}
-          shortcutHint={shortcutHint}
-          guideActive={guideActive}
-          dockHeight={dockHeight}
-          ariaLabel="唤出小竹"
-          onClick={onOpen}
-        />
+        <>
+          {takeoverResumePill}
+          <AiFloatingTrigger
+            label={title}
+            icon={icon}
+            shortcutHint={shortcutHint}
+            guideActive={guideActive}
+            dockHeight={dockHeight}
+            ariaLabel="唤出小竹"
+            onClick={onOpen}
+          />
+        </>
       );
     }
-    return null;
+    return takeoverResumePill;
   }
 
   // 最小化/引导折收态：折收为右下角微光悬浮胶囊，点此随时展开继续对话
@@ -989,15 +1031,18 @@ export function AssistantDrawer({
         ? `${uiText(title)} · ${contextParts[0]}`
         : '展开小竹';
     return (
-      <AiFloatingTrigger
-        label={capsuleLabel}
-        preserveLabel={!guideActive && contextParts.length > 0}
-        icon={icon}
-        guideActive={guideActive}
-        dockHeight={dockHeight}
-        ariaLabel="展开小竹"
-        onClick={() => setMinimized(false)}
-      />
+      <>
+        {takeoverResumePill}
+        <AiFloatingTrigger
+          label={capsuleLabel}
+          preserveLabel={!guideActive && contextParts.length > 0}
+          icon={icon}
+          guideActive={guideActive}
+          dockHeight={dockHeight}
+          ariaLabel="展开小竹"
+          onClick={() => setMinimized(false)}
+        />
+      </>
     );
   }
 
@@ -1139,17 +1184,35 @@ export function AssistantDrawer({
           </div>
         </div>
 
-        {onGuideCurrentPage && (
+        {(onGuideCurrentPage || (onResumeTakeover && !guideActive)) && (
           <div className="mist-ai-float-bar">
-            <button
-              type="button"
-              className="mist-ai-guide-trigger"
-              disabled={busy || guideBusy}
-              onClick={triggerGuideCurrentPage}
-            >
-              <Icon icon={Sparkles} size="xs" />
-              <span>{uiText('在当前页引导我')}</span>
-            </button>
+            {onResumeTakeover && !guideActive && (
+              <>
+                <button
+                  type="button"
+                  className="mist-ai-guide-trigger"
+                  disabled={busy || guideBusy}
+                  onClick={triggerResumeTakeover}
+                >
+                  <Icon icon={Sparkles} size="xs" />
+                  <span>{uiText('交回小竹继续')}</span>
+                </button>
+                {onDismissTakeover && (
+                  <IconButton icon={X} label="关闭" size="sm" onClick={onDismissTakeover} />
+                )}
+              </>
+            )}
+            {onGuideCurrentPage && (
+              <button
+                type="button"
+                className="mist-ai-guide-trigger"
+                disabled={busy || guideBusy}
+                onClick={triggerGuideCurrentPage}
+              >
+                <Icon icon={Sparkles} size="xs" />
+                <span>{uiText('在当前页引导我')}</span>
+              </button>
+            )}
           </div>
         )}
 

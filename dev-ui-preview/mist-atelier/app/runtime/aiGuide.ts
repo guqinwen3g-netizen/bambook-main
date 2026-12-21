@@ -68,6 +68,14 @@ export type AiGuideContinuationContext = {
   intent: string;
   round: number;
   completedSteps: number;
+  /** 是否在人工接管或暂停人工改动后重新交回小竹续接。 */
+  resumedAfterHumanIntervention?: boolean;
+};
+
+export type AiGuideResumableTakeover = {
+  intent: string;
+  round: number;
+  completedSteps: number;
 };
 
 export type StartGuideOptions = {
@@ -77,12 +85,18 @@ export type StartGuideOptions = {
 export type AiGuideContextValue = {
   activeGuide: ActiveAiGuide | null;
   agentStatus: UiAgentStatus;
+  /** 人工接管后保留的可续接会话摘要；关闭、切账号或开始新引导后清除。 */
+  resumableTakeover: AiGuideResumableTakeover | null;
   startGuide: (steps: readonly AiGuideStep[], options?: StartGuideOptions) => boolean;
   startLocalPageGuide: (view: string) => boolean;
   stopGuide: () => void;
   pauseGuide: () => void;
   resumeGuide: () => void;
   takeoverGuide: () => void;
+  /** 人工接管改完页面后，重新扫描当前页面最新状态并交回小竹继续推进。 */
+  resumeFromTakeover: () => boolean;
+  /** 放弃接管后的可续接提示。 */
+  dismissTakeover: () => void;
   retryGuide: () => void;
   setStepIndex: (index: number) => void;
 };
@@ -1436,12 +1450,15 @@ function sanitizeSteps(steps: readonly AiGuideStep[]): AiGuideStep[] {
 const NOOP_GUIDE_CONTEXT: AiGuideContextValue = {
   activeGuide: null,
   agentStatus: 'idle',
+  resumableTakeover: null,
   startGuide: () => false,
   startLocalPageGuide: () => false,
   stopGuide: () => {},
   pauseGuide: () => {},
   resumeGuide: () => {},
   takeoverGuide: () => {},
+  resumeFromTakeover: () => false,
+  dismissTakeover: () => {},
   retryGuide: () => {},
   setStepIndex: () => {},
 };
@@ -1494,6 +1511,26 @@ function computePageTargetsSignature(view: string | undefined): string {
   return `${view ?? ''}|${parts.join(';')}`;
 }
 
+/** 采集暂停时刻的视图、锚点与可见表单控件值签名，用于判断暂停期间是否发生人工修改。 */
+function computePauseFormSignature(view: string | undefined): string {
+  const base = computePageTargetsSignature(view);
+  if (typeof document === 'undefined') return base;
+  const scope: ParentNode = document.querySelector('.mist-root') ?? document;
+  const controls = scope.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select');
+  const values: string[] = [];
+  for (let i = 0; i < controls.length && values.length < 120; i++) {
+    const el = controls[i];
+    if (el.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
+    if (el instanceof HTMLInputElement && (el.type === 'hidden' || el.type === 'password')) continue;
+    const key = el.name || el.id || el.getAttribute('aria-label') || el.dataset.aiGuide || `#${i}`;
+    const val = el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')
+      ? (el.checked ? '1' : '0')
+      : el.value;
+    values.push(`${key}=${val}`);
+  }
+  return `${base}||${values.join('|')}`;
+}
+
 function stepActionFingerprint(step: AiGuideStep, currentView: string | undefined): string {
   const view = (step.view ?? currentView ?? '').trim();
   const action = step.action ?? 'highlight';
@@ -1534,8 +1571,12 @@ export function AiGuideProvider({
 
   const [activeGuide, setActiveGuide] = React.useState<ActiveAiGuide | null>(null);
   const [agentStatus, setAgentStatus] = React.useState<UiAgentStatus>('idle');
+  const [resumableTakeover, setResumableTakeover] = React.useState<AiGuideResumableTakeover | null>(null);
   const activeGuideRef = React.useRef<ActiveAiGuide | null>(null);
   activeGuideRef.current = scopeChanged ? null : activeGuide;
+  const resumableTakeoverRef = React.useRef<AiGuideResumableTakeover | null>(null);
+  resumableTakeoverRef.current = scopeChanged ? null : resumableTakeover;
+  const pausedDomSignatureRef = React.useRef<string | null>(null);
   const currentViewRef = React.useRef(currentView);
   currentViewRef.current = currentView;
 
@@ -1610,10 +1651,11 @@ export function AiGuideProvider({
     );
   }, []);
 
-  const triggerContinuationRef = React.useRef<(completedInBatch: number) => void>(() => {});
-  triggerContinuationRef.current = (completedInBatch: number) => {
+  const triggerContinuationRef = React.useRef<(completedInBatch: number, opts?: { resumedAfterHumanIntervention?: boolean }) => void>(() => {});
+  triggerContinuationRef.current = (completedInBatch: number, opts?: { resumedAfterHumanIntervention?: boolean }) => {
     const session = continuationSessionRef.current;
     const handler = onRequestContinuationRef.current;
+    const resumedAfterHumanIntervention = Boolean(opts?.resumedAfterHumanIntervention);
     if (
       !handler
       || session.cancelled
@@ -1631,16 +1673,21 @@ export function AiGuideProvider({
     continuationPendingRef.current = true;
     pausedDuringContinuationRef.current = false;
 
+    const statusText = resumedAfterHumanIntervention
+      ? uiText('正在识别当前页面最新状态…')
+      : uiText('正在识别新页面表单…');
     setAgentStatus('continuing');
     setActiveGuide(prev => (
       prev?.agentMode
-        ? { ...prev, agentStatusText: uiText('正在识别新页面表单…'), awaitingViewMount: true }
-        : prev
+        ? { ...prev, agentStatusText: statusText, awaitingViewMount: true }
+        : resumedAfterHumanIntervention
+          ? { steps: [], activeIndex: 0, agentMode: true, agentStatusText: statusText, awaitingViewMount: true }
+          : prev
     ));
 
     const runContinuation = async () => {
       try {
-        const settleMs = Math.max(0, continuationSettleMsRef.current);
+        const settleMs = resumedAfterHumanIntervention ? 0 : Math.max(0, continuationSettleMsRef.current);
         if (settleMs > 0 && typeof window !== 'undefined') {
           await new Promise<void>(resolve => {
             continuationSettleResolveRef.current = resolve;
@@ -1659,6 +1706,7 @@ export function AiGuideProvider({
           intent: session.intent,
           round: nextRound,
           completedSteps: totalCompleted,
+          ...(resumedAfterHumanIntervention ? { resumedAfterHumanIntervention: true } : {}),
         });
         if (!(await waitIfPausedDuringContinuation(token))) return;
 
@@ -1788,10 +1836,13 @@ export function AiGuideProvider({
     prevScopeKeyRef.current = effectiveScopeKey;
     scopeTokenRef.current += 1;
     activeGuideRef.current = null;
+    resumableTakeoverRef.current = null;
+    pausedDomSignatureRef.current = null;
     cancelContinuation();
     continuationSessionRef.current = createEmptyContinuationSession(continuationTokenRef.current);
     executorRef.current?.stop();
     setAgentStatus('idle');
+    setResumableTakeover(null);
     setActiveGuide(null);
   }, [effectiveScopeKey, cancelContinuation]);
 
@@ -2018,14 +2069,18 @@ export function AiGuideProvider({
 
   const stopGuide = React.useCallback(() => {
     activeGuideRef.current = null;
+    resumableTakeoverRef.current = null;
+    pausedDomSignatureRef.current = null;
     cancelContinuation();
     continuationSessionRef.current = createEmptyContinuationSession(continuationTokenRef.current);
     executorRef.current?.stop();
     setAgentStatus('idle');
+    setResumableTakeover(null);
     setActiveGuide(null);
   }, [cancelContinuation]);
 
   const pauseGuide = React.useCallback(() => {
+    pausedDomSignatureRef.current = computePauseFormSignature(currentViewRef.current);
     if (continuationPendingRef.current) {
       pausedDuringContinuationRef.current = true;
       setAgentStatus('paused');
@@ -2036,6 +2091,8 @@ export function AiGuideProvider({
   }, []);
 
   const resumeGuide = React.useCallback(() => {
+    const prevPausedSignature = pausedDomSignatureRef.current;
+    pausedDomSignatureRef.current = null;
     if (continuationPendingRef.current && pausedDuringContinuationRef.current) {
       pausedDuringContinuationRef.current = false;
       setAgentStatus('continuing');
@@ -2043,16 +2100,78 @@ export function AiGuideProvider({
       for (const resolve of continuationResumeResolversRef.current.splice(0)) resolve();
       return;
     }
+    const execState = executorRef.current?.getState();
+    const humanModifiedDuringPause = Boolean(
+      execState?.status === 'paused'
+      && prevPausedSignature !== null
+      && computePauseFormSignature(currentViewRef.current) !== prevPausedSignature
+      && typeof onRequestContinuationRef.current === 'function',
+    );
+    if (humanModifiedDuringPause) {
+      const completedInBatch = execState?.activeIndex ?? 0;
+      const session = continuationSessionRef.current;
+      session.cancelled = false;
+      session.lastActionFingerprints.clear();
+      session.retrySource = null;
+      if (session.round >= MAX_CONTINUATION_ROUNDS) {
+        session.round = Math.max(0, MAX_CONTINUATION_ROUNDS - 1);
+      }
+      executorRef.current?.stop();
+      triggerContinuationRef.current(completedInBatch, { resumedAfterHumanIntervention: true });
+      return;
+    }
     executorRef.current?.resume();
   }, []);
 
+  const dismissTakeover = React.useCallback(() => {
+    resumableTakeoverRef.current = null;
+    setResumableTakeover(null);
+  }, []);
+
   const takeoverGuide = React.useCallback(() => {
+    const wasAgentSession = Boolean(activeGuideRef.current?.agentMode || continuationPendingRef.current);
+    const prevSession = continuationSessionRef.current;
+    const completedInBatch = executorRef.current?.getState().activeIndex ?? 0;
+    const nextResumable: AiGuideResumableTakeover | null = (
+      wasAgentSession && typeof onRequestContinuationRef.current === 'function'
+    )
+      ? {
+          intent: prevSession.intent,
+          round: prevSession.round,
+          completedSteps: prevSession.completedSteps + completedInBatch,
+        }
+      : null;
     activeGuideRef.current = null;
+    pausedDomSignatureRef.current = null;
     cancelContinuation();
     continuationSessionRef.current = createEmptyContinuationSession(continuationTokenRef.current);
     executorRef.current?.takeover();
     setAgentStatus('taken_over');
     setActiveGuide(null);
+    resumableTakeoverRef.current = nextResumable;
+    setResumableTakeover(nextResumable);
+  }, [cancelContinuation]);
+
+  const resumeFromTakeover = React.useCallback((): boolean => {
+    const saved = resumableTakeoverRef.current;
+    if (!saved || typeof onRequestContinuationRef.current !== 'function' || unmountedRef.current) {
+      return false;
+    }
+    resumableTakeoverRef.current = null;
+    pausedDomSignatureRef.current = null;
+    setResumableTakeover(null);
+    cancelContinuation();
+    continuationSessionRef.current = {
+      token: continuationTokenRef.current,
+      intent: saved.intent,
+      round: Math.min(saved.round, Math.max(0, MAX_CONTINUATION_ROUNDS - 1)),
+      completedSteps: saved.completedSteps,
+      cancelled: false,
+      lastActionFingerprints: new Map(),
+      retrySource: null,
+    };
+    triggerContinuationRef.current(0, { resumedAfterHumanIntervention: true });
+    return true;
   }, [cancelContinuation]);
 
   const retryGuide = React.useCallback(() => {
@@ -2089,6 +2208,9 @@ export function AiGuideProvider({
   const startGuide = React.useCallback((rawSteps: readonly AiGuideStep[], options?: StartGuideOptions): boolean => {
     const steps = sanitizeSteps(rawSteps);
     if (!steps.length) return false;
+    resumableTakeoverRef.current = null;
+    pausedDomSignatureRef.current = null;
+    setResumableTakeover(null);
     cancelContinuation();
     continuationSessionRef.current = {
       token: continuationTokenRef.current,
@@ -2127,21 +2249,25 @@ export function AiGuideProvider({
 
   const visibleActiveGuide = scopeChanged ? null : activeGuide;
   const visibleAgentStatus: UiAgentStatus = scopeChanged ? 'idle' : agentStatus;
+  const visibleResumableTakeover = scopeChanged ? null : resumableTakeover;
 
   const value = React.useMemo<AiGuideContextValue>(
     () => ({
       activeGuide: visibleActiveGuide,
       agentStatus: visibleAgentStatus,
+      resumableTakeover: visibleResumableTakeover,
       startGuide,
       startLocalPageGuide,
       stopGuide,
       pauseGuide,
       resumeGuide,
       takeoverGuide,
+      resumeFromTakeover,
+      dismissTakeover,
       retryGuide,
       setStepIndex,
     }),
-    [visibleActiveGuide, visibleAgentStatus, startGuide, startLocalPageGuide, stopGuide, pauseGuide, resumeGuide, takeoverGuide, retryGuide, setStepIndex],
+    [visibleActiveGuide, visibleAgentStatus, visibleResumableTakeover, startGuide, startLocalPageGuide, stopGuide, pauseGuide, resumeGuide, takeoverGuide, resumeFromTakeover, dismissTakeover, retryGuide, setStepIndex],
   );
 
   const viewChanging = currentView !== undefined

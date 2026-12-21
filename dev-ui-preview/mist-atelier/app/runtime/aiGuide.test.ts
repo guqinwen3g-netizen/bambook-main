@@ -2246,4 +2246,109 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       expect(buildLocalPageGuideSteps(view, sampleTargets).map(step => step.target), `targets:${view}`).toEqual(['custom.action']);
     }
   });
+
+  it('human-intervention continuity: takeover preserves resumable session & resumeFromTakeover continues with fresh scan; pause detects manual form edits', async () => {
+    vi.useFakeTimers();
+    try {
+      let api: ReturnType<typeof useAiGuide> | null = null;
+      const onRequestContinuation = vi.fn(async (ctx: { intent: string; round: number; completedSteps: number; resumedAfterHumanIntervention?: boolean }): Promise<AiGuideStep[]> => {
+        expect(ctx.resumedAfterHumanIntervention).toBe(true);
+        return [
+          { target: 'field:remark', title: '填备注', tip: '补充剩余字段', action: 'fill', value: '续接完成' },
+        ];
+      });
+
+      function Capture() {
+        api = useAiGuide();
+        return React.createElement(
+          'div',
+          { className: 'mist-root' },
+          React.createElement('input', { name: 'customer', 'data-ai-guide': 'field:customer', 'aria-label': '客户名', defaultValue: '' }),
+          React.createElement('input', { name: 'remark', 'data-ai-guide': 'field:remark', 'aria-label': '备注', defaultValue: '' }),
+        );
+      }
+
+      const host = render(
+        React.createElement(
+          AiGuideProvider,
+          {
+            currentView: 'orders',
+            renderOverlay: false,
+            agentStepDelayMs: 100,
+            continuationSettleMs: 0,
+            onRequestContinuation,
+          },
+          React.createElement(Capture),
+        ),
+      );
+      const customerInput = host.querySelector<HTMLInputElement>('input[name="customer"]')!;
+      const remarkInput = host.querySelector<HTMLInputElement>('input[name="remark"]')!;
+      setBox(customerInput, 180, 32, 40, 40);
+      setBox(remarkInput, 180, 32, 40, 100);
+
+      // 1. 接管后保留 resumableTakeover -> 人工编辑客户名 -> 调用 resumeFromTakeover 无缝续接不覆盖人工输入
+      await act(async () => {
+        api!.startGuide(
+          [
+            { target: 'field:customer', title: '填客户', tip: '填客户', action: 'fill', value: '旧客户' },
+            { target: 'field:remark', title: '填备注', tip: '填备注', action: 'fill', value: '旧备注' },
+          ],
+          { intent: '帮我新建订单' },
+        );
+      });
+      await act(async () => {
+        api!.takeoverGuide();
+      });
+      expect(api!.agentStatus).toBe('taken_over');
+      expect(api!.activeGuide).toBeNull();
+      expect(api!.resumableTakeover).toMatchObject({ intent: '帮我新建订单' });
+
+      // 人工修改字段
+      customerInput.value = '人工修正客户';
+
+      await act(async () => {
+        expect(api!.resumeFromTakeover()).toBe(true);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(onRequestContinuation).toHaveBeenCalledTimes(1);
+      expect(onRequestContinuation).toHaveBeenCalledWith(expect.objectContaining({
+        intent: '帮我新建订单',
+        resumedAfterHumanIntervention: true,
+      }));
+      expect(customerInput.value).toBe('人工修正客户');
+      expect(remarkInput.value).toBe('续接完成');
+      expect(api!.resumableTakeover).toBeNull();
+
+      // 2. 暂停期间人工改动表单 -> resumeGuide 自动重扫续接；未改动则直接继续旧步骤
+      onRequestContinuation.mockClear();
+      remarkInput.value = '';
+      await act(async () => {
+        api!.startGuide(
+          [
+            { target: 'field:customer', title: '填客户', tip: '填客户', action: 'fill', value: '自动客户' },
+            { target: 'field:remark', title: '填备注', tip: '填备注', action: 'fill', value: '旧计划备注' },
+          ],
+          { intent: '继续补录订单' },
+        );
+      });
+      await act(async () => {
+        api!.pauseGuide();
+      });
+      expect(api!.agentStatus).toBe('paused');
+      customerInput.value = '暂停时人工改过';
+      await act(async () => {
+        api!.resumeGuide();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(onRequestContinuation).toHaveBeenCalledTimes(1);
+      expect(customerInput.value).toBe('暂停时人工改过');
+      expect(remarkInput.value).toBe('续接完成');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

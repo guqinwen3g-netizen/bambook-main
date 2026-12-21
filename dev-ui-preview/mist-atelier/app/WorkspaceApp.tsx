@@ -1178,9 +1178,13 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const latestGuideView = latestGuideViewRef.current;
     const latestPageContext = latestPageContextRef.current;
     const pageTargets = currentPageTargets.length > 0 ? currentPageTargets : scannedTargets;
-    const continuationPrompt = intentText
-      ? `用户原始需求：${intentText}\n上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请优先输出安全开窗 click 并标 continueAfterMount: true；若在多步向导中填完本页且用户还要填后续步骤的字段并存在「下一步」按钮，可直接输出安全 click「下一步」并标 continueAfterMount: true 进入下一页续填；若所有字段已齐请最后停在 confirm_gate 确认按钮，不要重复已完成步骤。`
-      : `上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets 并继续完成用户需求。`;
+    const continuationPrompt = ctx.resumedAfterHumanIntervention
+      ? (intentText
+        ? `用户原始需求：${intentText}\n用户中途人工干预并调整了当前页面或表单（此前已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接），现已交回给你继续推进。请先对照当前最新 pageTargets 与已填字段，跳过人工已完成或修改好的部分、切勿覆盖人工改动；若还有未填字段或下一步按钮请继续协助，所有字段齐备后停在 confirm_gate 确认按钮。`
+        : `用户中途人工干预并调整了当前页面或表单（此前已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接），现已交回给你继续推进。请对照当前最新 pageTargets，切勿覆盖人工改动，继续完成剩余步骤。`)
+      : (intentText
+        ? `用户原始需求：${intentText}\n上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请优先输出安全开窗 click 并标 continueAfterMount: true；若在多步向导中填完本页且用户还要填后续步骤的字段并存在「下一步」按钮，可直接输出安全 click「下一步」并标 continueAfterMount: true 进入下一页续填；若所有字段已齐请最后停在 confirm_gate 确认按钮，不要重复已完成步骤。`
+        : `上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets 并继续完成用户需求。`);
 
     const CONTINUATION_REQUEST_TIMEOUT_MS = 35_000;
     const CONTINUATION_RETRY_DELAY_MS = 900;
@@ -1563,6 +1567,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         onMinimizedChange={setAiMinimized}
         contextSummary={{ pageLabel: pageContext.pageLabel, recordLabel: pageContext.recordLabel, statusSummary: pageContext.statusSummary, roleLabel: pageContext.roleLabel }}
         onGuideCurrentPage={canAI ? handleGuideCurrentPage : undefined}
+        onResumeTakeover={canAI && aiGuide.resumableTakeover ? () => aiGuide.resumeFromTakeover() : undefined}
+        onDismissTakeover={aiGuide.resumableTakeover ? aiGuide.dismissTakeover : undefined}
         guideBusy={aiBusy}
         guideActive={Boolean(aiGuide.activeGuide)}
         onStartGuide={steps => {

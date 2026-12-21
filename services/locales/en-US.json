@@ -6842,5 +6842,7 @@
   "督办事项请写 2–60 个字": "Enter 2–60 characters for the follow-up item",
   "说明不超过 200 字": "Note must not exceed 200 characters",
   "新建数字档案": "New digital archive",
-  "请至少给一个合同行选择已确认结算。": "Select a confirmed settlement for at least one contract line."
+  "请至少给一个合同行选择已确认结算。": "Select a confirmed settlement for at least one contract line.",
+  "交回小竹继续": "Hand back to Xiaozhu",
+  "正在识别当前页面最新状态…": "Scanning updated page state…"
 }
