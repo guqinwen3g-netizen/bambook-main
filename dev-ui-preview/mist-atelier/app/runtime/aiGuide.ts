@@ -83,6 +83,8 @@ export type AiGuideOrigin = 'voice' | 'drawer';
 export type StartGuideOptions = {
   intent?: string;
   origin?: AiGuideOrigin;
+  /** 仅当用户在当前话术中明确同意放弃本地未保存表单或确认离开时置 true。 */
+  allowAutoDiscardUnsaved?: boolean;
 };
 
 export type AiGuideContextValue = {
@@ -205,13 +207,13 @@ function isSidebarNavTargetEligible(node: HTMLElement, root: HTMLElement | Docum
   return true;
 }
 
-const DISALLOWED_FIELD_LABEL_RE = /^(?:关闭|close|取消|cancel|问小竹|使用手册|帮助|help)$/i;
+const DISALLOWED_FIELD_LABEL_RE = /^(?:问小竹|使用手册|帮助|help)$/i;
 const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button[role="radio"], [role="radio"]';
-const PRIMARY_BUTTON_SELECTOR = 'button[type="submit"], button.mist-btn-primary, button.mist-btn-ai, button.mist-btn-danger, button[data-variant="primary"], button[data-variant="ai"]';
+const PRIMARY_BUTTON_SELECTOR = 'button[type="submit"], button.mist-btn-primary, button.mist-btn-ai, button.mist-btn-danger, button[data-variant="primary"], button[data-variant="ai"], button.mist-back, button.mist-vstep, button[aria-haspopup="menu"]';
 const INTERACTIVE_SEMANTIC_SELECTOR = '[role="tab"], button[aria-pressed], .mist-chip';
-const CLICKABLE_ROW_SELECTOR = 'div[role="row"][data-clickable="true"]';
+const CLICKABLE_ROW_SELECTOR = 'div[role="row"][data-clickable="true"], tr[data-clickable="true"]';
 const MAX_CLICKABLE_ROWS = 5;
-const DYNAMIC_ADD_ROW_BUTTON_RE = /(?:添加|新增|增加)(?:一行|明细|条目|行|一笔|规格|尺码|颜色|卷号|成分|项目)|^(?:添加|新增|增加)\s*(?:行|明细|条目)$|\badd\s+(?:row|line|item)\b/i;
+const DYNAMIC_ADD_ROW_BUTTON_RE = /(?:添加|新增|增加)(?:一行|明细|条目|行|一笔|规格|尺码|颜色|卷号|成分|项目)|^(?:添加|新增|增加)\s*(?:行|明细|条目)$|^(?:上一步|下一步|返回.*|取消|关闭|继续编辑|放弃更改离开|编辑|查看.*|详情|展开.*|收起.*|筛选.*|重置.*|刷新|上一页|下一页|新建.*|新增.*|录入.*|试算.*|核算.*|预览.*)|\b(?:add\s+(?:row|line|item)|next|prev|previous|back|edit|cancel|close|filter|reset|refresh)\b/i;
 
 function truncateCurrentValue(raw: string): string {
   const cleaned = raw.replace(/\s+/g, ' ').trim();
@@ -1542,6 +1544,7 @@ type ContinuationSession = {
   token: number;
   intent: string;
   origin: AiGuideOrigin;
+  allowAutoDiscardUnsaved: boolean;
   round: number;
   completedSteps: number;
   cancelled: boolean;
@@ -1596,6 +1599,7 @@ function createEmptyContinuationSession(token = 0): ContinuationSession {
     token,
     intent: '',
     origin: 'drawer',
+    allowAutoDiscardUnsaved: false,
     round: 0,
     completedSteps: 0,
     cancelled: true,
@@ -1833,7 +1837,7 @@ export function AiGuideProvider({
             agentMode: true,
             agentStatusText: uiText('已识别新页面，继续协助…'),
           });
-          executorRef.current?.start(nextSteps);
+          executorRef.current?.start(nextSteps, { allowAutoDiscardUnsaved: session.allowAutoDiscardUnsaved });
         } else {
           const settledIntent = session.intent;
           const settledOrigin = session.origin;
@@ -2288,6 +2292,7 @@ export function AiGuideProvider({
       token: continuationTokenRef.current,
       intent: saved.intent,
       origin: 'drawer',
+      allowAutoDiscardUnsaved: false,
       round: Math.min(saved.round, Math.max(0, MAX_CONTINUATION_ROUNDS - 1)),
       completedSteps: saved.completedSteps,
       cancelled: false,
@@ -2342,6 +2347,7 @@ export function AiGuideProvider({
       token: continuationTokenRef.current,
       intent: typeof options?.intent === 'string' ? options.intent.trim() : '',
       origin: options?.origin ?? 'drawer',
+      allowAutoDiscardUnsaved: Boolean(options?.allowAutoDiscardUnsaved),
       round: 0,
       completedSteps: 0,
       cancelled: false,
@@ -2353,7 +2359,7 @@ export function AiGuideProvider({
     if (hasExecutableAgentSteps(steps)) {
       recordBatchFingerprints(steps);
       setActiveGuide({ steps, activeIndex: 0, agentMode: true });
-      executorRef.current?.start(steps);
+      executorRef.current?.start(steps, { allowAutoDiscardUnsaved: Boolean(options?.allowAutoDiscardUnsaved) });
       return true;
     }
     executorRef.current?.stop();

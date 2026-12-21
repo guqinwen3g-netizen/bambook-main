@@ -484,12 +484,12 @@ export function PageHeader({ eyebrow, title, description, actions, variant }: { 
     </section>
   );
 }
-export function BackLink({ children, onClick, onTopbarBack }: { children: React.ReactNode; onClick: () => void; onTopbarBack?:()=>void }) {
+export function BackLink({ children, onClick, onTopbarBack, guideKey }: { children: React.ReactNode; onClick: () => void; onTopbarBack?:()=>void; guideKey?: string }) {
   const register=React.useContext(PageBackRegistrationContext),action=React.useRef(onTopbarBack),ownsTopbar=!!onTopbarBack;
   React.useLayoutEffect(()=>{action.current=onTopbarBack;},[onTopbarBack]);
   const invoke=React.useCallback(()=>action.current?.(),[]);
   React.useLayoutEffect(()=>ownsTopbar?register?.(invoke):undefined,[register,invoke,ownsTopbar]);
-  return <button type="button" className="mist-back" onClick={onClick}><Icon icon={ArrowLeft} size="sm" />{uiText(children)}</button>;
+  return <button type="button" className="mist-back" data-ai-guide={guideKey ?? 'page.back'} onClick={onClick}><Icon icon={ArrowLeft} size="sm" />{uiText(children)}</button>;
 }
 export function Toolbar({ children, right }: { children?: React.ReactNode; right?: React.ReactNode }) {
   return <div className="mist-toolbar">{uiText(children)}{right && <div className="mist-toolbar-right">{right}</div>}</div>;

@@ -2169,5 +2169,59 @@ describe('W176 assistant redaction, markupPercent scope, and guide input cap', (
       { currentView: 'company-settings', message: '打开设置项' },
     );
     expect(aliasSamePage.guideSteps).toEqual([]);
+
+    // 8) 人机同权操作与未保存弹窗闭环：安全放行 editor.next/prev/back、page.back、unsaved.stay 与授权态 unsaved.discard；业务放弃/未授权 discard 仍严格降级 confirm_gate
+    const wizardTargets = [
+      { key: 'unsaved.stay', label: '继续编辑', kind: 'button', inModal: true },
+      { key: 'unsaved.discard', label: '放弃更改离开', kind: 'button', inModal: true },
+      { key: 'editor.next', label: '下一步', kind: 'button' },
+      { key: 'editor.prev', label: '上一步', kind: 'button' },
+      { key: 'editor.back', label: '返回列表', kind: 'button' },
+      { key: 'page.back', label: '返回数字档案', kind: 'button' },
+      { key: 'field:下一步', label: '下一步', kind: 'button' },
+      { key: 'dev.abandon', label: '放弃开发案', kind: 'button' },
+    ];
+    const wizardAllowed = new Set(wizardTargets.map(t => t.key));
+    const authorizedDiscard = extractGuideSteps(
+      '好，放弃草稿离开。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'unsaved.discard', title: '放弃更改离开', tip: '离开当前表单', action: 'click', inModal: true, continueAfterMount: true },
+        { target: 'editor.next', title: '下一步', tip: '进入下一节', action: 'click' },
+        { target: 'editor.prev', title: '上一步', tip: '返回上一节', action: 'click' },
+        { target: 'editor.back', title: '返回列表', tip: '退出编辑器', action: 'click' },
+        { target: 'page.back', title: '返回数字档案', tip: '返回上级', action: 'click' },
+        { target: 'field:下一步', title: '翻到下一步', tip: '继续填写', action: 'click' },
+        { target: 'dev.abandon', title: '放弃开发案', tip: '终止开发案', action: 'click' },
+      ])
+      + '\n```',
+      wizardAllowed,
+      wizardTargets,
+      { currentView: 'products', message: '不用保存了，直接放弃离开去开发与寻样' },
+    );
+    const wizByKey = new Map(authorizedDiscard.guideSteps.map(s => [s.target, s]));
+    expect(wizByKey.get('unsaved.discard')).toMatchObject({ action: 'click', continueAfterMount: true });
+    expect(wizByKey.get('editor.next')?.action).toBe('click');
+    expect(wizByKey.get('editor.prev')?.action).toBe('click');
+    expect(wizByKey.get('editor.back')?.action).toBe('click');
+    expect(wizByKey.get('page.back')?.action).toBe('click');
+    expect(wizByKey.get('field:下一步')?.action).toBe('click');
+    // 业务层「放弃开发案」绝不受本地未保存弹窗豁免，强制 confirm_gate
+    expect(wizByKey.get('dev.abandon')).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
+
+    // 用户未要求放弃/要求继续编辑时，unsaved.discard 必须严格降级为 confirm_gate，而 unsaved.stay 放行 click
+    const stayCase = extractGuideSteps(
+      '留在此页。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'unsaved.stay', title: '继续编辑', tip: '留在当前页', action: 'click', inModal: true },
+        { target: 'unsaved.discard', title: '放弃更改离开', tip: '不该自动点', action: 'click', inModal: true },
+      ])
+      + '\n```',
+      wizardAllowed,
+      wizardTargets,
+      { currentView: 'products', message: '先继续编辑留在此页' },
+    );
+    const stayByKey = new Map(stayCase.guideSteps.map(s => [s.target, s]));
+    expect(stayByKey.get('unsaved.stay')?.action).toBe('click');
+    expect(stayByKey.get('unsaved.discard')).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
   });
 });

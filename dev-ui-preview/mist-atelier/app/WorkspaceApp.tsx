@@ -18,6 +18,7 @@ import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT, TASK_ATTACHMENT_BYTES, TASK_A
 import { stableAssistantStorageScope, useAssistantConversation } from './runtime/assistantConversation';
 import { hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
 import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideContinuationResult, type AiGuideSettledEvent, type AiGuideStep } from './runtime/aiGuide';
+import { findVisibleUnsavedGuardDialog } from './runtime/uiAgentExecutor';
 import { collectLiveUiObservation, formatUiDemoResultSummary } from './runtime/uiObservation';
 import { resolveAgentNavigateTarget } from './runtime/viewAliases';
 import { newConversationId, SSE_IDLE_TIMEOUT_MS } from './runtime/xiaozhuCowork';
@@ -974,6 +975,15 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       detail: { summary: clean, speak: true, scope: aiScope + ':' + session.hasPermission('ai:chat') },
     }));
   };
+  const EXPLICIT_DISCARD_UNSAVED_RE = /(?:放弃|不保存|不用保存|别保存|不存了|不要保存|丢弃|直接离开|退出去|退出当前|退出这个|算了不|别管草稿|点放弃|确认离开|放弃更改|discard|leave\s+without\s+saving|don'?t\s+save)/i;
+  const STAY_IN_PAGE_RE = /(?:继续编辑|留在此页|留在当前页|先不走|别走|不离开|stay|keep\s+editing)/i;
+  const MODAL_CONFIRM_LEAVE_RE = /(?:去看看|去看|切换到|切到|前往|进入|打开|离开|退出|确认|好的|可以|是的|行|点掉|帮我点|继续走|yes|go\s+ahead|leave|continue)/i;
+  const VOICE_NAV_OR_MODAL_INTENT_RE = /(?:去看看|去看|切到|切换到|跳转到|前往|进入|打开|返回|关闭|取消|继续编辑|退出|离开|放弃|下一步|上一步|不保存|不用保存|别保存)/i;
+  const allowsAutoDiscardUnsaved = (promptText: string, modalOpenNow: boolean): boolean => {
+    if (STAY_IN_PAGE_RE.test(promptText)) return false;
+    if (EXPLICIT_DISCARD_UNSAVED_RE.test(promptText)) return true;
+    return modalOpenNow && MODAL_CONFIRM_LEAVE_RE.test(promptText);
+  };
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;excludeNavTargets?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}) => {
     const content=question.trim();if(!content)return;
     const origin=options?.origin??'drawer';
@@ -1164,17 +1174,15 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(finalPayload);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
-        const crossPageSteps=guideSteps.some(s=>s.action==='navigate'||s.target.startsWith('nav.'));
-        const blockedByUnsavedNav=origin==='voice'&&hasNavigationGuardRef.current()&&crossPageSteps;
-        if(blockedByUnsavedNav)toastRef.current(uiText('检测到未保存草稿，已改为待确认演示'));
-        const shouldAutoStart=!options?.manualGuideOnly&&!blockedByUnsavedNav&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
+        const shouldAutoStart=!options?.manualGuideOnly&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
+        const allowAutoDiscardUnsaved=allowsAutoDiscardUnsaved(content,Boolean(findVisibleUnsavedGuardDialog()));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
         upsertReply(renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps));
         const isExecutable=hasExecutableGuideActions(guideSteps);
         let started=false;
         if(shouldAutoStart&&guideSteps.length){
           preloadGuideStepViews(guideSteps);
-          started=aiGuide.startGuide(guideSteps,{intent:content,origin});
+          started=aiGuide.startGuide(guideSteps,{intent:content,origin,allowAutoDiscardUnsaved});
           if(started){
             setAiMinimized(true);
             if(isExecutable)coPilotActiveViewRef.current=latestGuideViewRef.current;
@@ -1192,17 +1200,15 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(result);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
-        const crossPageSteps=guideSteps.some(s=>s.action==='navigate'||s.target.startsWith('nav.'));
-        const blockedByUnsavedNav=origin==='voice'&&hasNavigationGuardRef.current()&&crossPageSteps;
-        if(blockedByUnsavedNav)toastRef.current(uiText('检测到未保存草稿，已改为待确认演示'));
-        const shouldAutoStart=!options?.manualGuideOnly&&!blockedByUnsavedNav&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
+        const shouldAutoStart=!options?.manualGuideOnly&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
+        const allowAutoDiscardUnsaved=allowsAutoDiscardUnsaved(content,Boolean(findVisibleUnsavedGuardDialog()));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
         upsertReply(renderReply(result.text,result.truncated,result.sources,guideSteps));
         const isExecutable=hasExecutableGuideActions(guideSteps);
         let started=false;
         if(shouldAutoStart&&guideSteps.length){
           preloadGuideStepViews(guideSteps);
-          started=aiGuide.startGuide(guideSteps,{intent:content,origin});
+          started=aiGuide.startGuide(guideSteps,{intent:content,origin,allowAutoDiscardUnsaved});
           if(started){
             setAiMinimized(true);
             if(isExecutable)coPilotActiveViewRef.current=latestGuideViewRef.current;
@@ -1504,8 +1510,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if (!prompt) return;
       const isVoiceSource = detail?.source === 'voice';
       const coEditingSameView = isVoiceSource && coPilotActiveViewRef.current !== null && coPilotActiveViewRef.current === latestGuideViewRef.current;
-      const hasUnsaved = isVoiceSource && hasNavigationGuardRef.current() && !coEditingSameView;
-      const shouldManualOnly = hasUnsaved || (isVoiceSource && detail?.autoExecute === false && !coEditingSameView);
+      const unsavedDialogOpen = Boolean(findVisibleUnsavedGuardDialog());
+      const isNavOrModalPrompt = EXPLICIT_DISCARD_UNSAVED_RE.test(prompt) || VOICE_NAV_OR_MODAL_INTENT_RE.test(prompt);
+      const bypassUnsavedDegrade = coEditingSameView || unsavedDialogOpen || isNavOrModalPrompt;
+      const hasUnsaved = isVoiceSource && hasNavigationGuardRef.current() && !bypassUnsavedDegrade;
+      const shouldManualOnly = hasUnsaved || (isVoiceSource && detail?.autoExecute === false && !bypassUnsavedDegrade);
       if (hasUnsaved) {
         if (routeBaseRef.current === 'assistant') {
           toastRef.current(uiText('检测到未保存草稿，已暂停自动演示，请先保存或放弃更改后再试'));
@@ -1519,7 +1528,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         openAIRef.current(prompt, { autoStartGuide: false, manualGuideOnly: true, supersede: isVoiceSource, origin: isVoiceSource ? 'voice' : 'drawer' });
         return;
       }
-      openAIRef.current(prompt, detail?.autoExecute === true ? { autoStartGuide: true, supersede: true, origin: isVoiceSource ? 'voice' : 'drawer' } : (isVoiceSource ? { supersede: true, origin: 'voice' } : undefined));
+      openAIRef.current(prompt, (detail?.autoExecute === true || (isVoiceSource && bypassUnsavedDegrade)) ? { autoStartGuide: true, supersede: true, origin: isVoiceSource ? 'voice' : 'drawer' } : (isVoiceSource ? { supersede: true, origin: 'voice' } : undefined));
     };
     window.addEventListener('mist:xiaozhu-prompt', onXiaozhuPrompt);
     return () => window.removeEventListener('mist:xiaozhu-prompt', onXiaozhuPrompt);
@@ -1752,7 +1761,12 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
               if (prev.role === 'user') { matchedIntent = prev.text; break; }
             }
           }
-          return aiGuide.startGuide(steps, matchedIntent ? { intent: matchedIntent } : undefined);
+          return aiGuide.startGuide(
+            steps,
+            matchedIntent
+              ? { intent: matchedIntent, allowAutoDiscardUnsaved: allowsAutoDiscardUnsaved(matchedIntent, Boolean(findVisibleUnsavedGuardDialog())) }
+              : undefined,
+          );
         }}
         onExpand={aiBusy ? undefined : () => expandAI(false)}
         onOpenManual={() => openManualWindow()}

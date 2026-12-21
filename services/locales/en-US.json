@@ -6848,5 +6848,8 @@
   "刷新简报": "Refresh briefing",
   "正在整理…": "Preparing…",
   "{0} 更新": "Updated {0}",
-  "小竹协同 · 待你确认": "Xiaozhu Co-pilot · Review & Confirm"
+  "小竹协同 · 待你确认": "Xiaozhu Co-pilot · Review & Confirm",
+  "正在确认放弃草稿并离开…": "Confirming discard of unsaved changes and leaving…",
+  "已按你的要求放弃未保存草稿并切换页面": "Discarding unsaved draft and switching pages as requested",
+  "当前页面有未保存内容，请确认是否放弃并离开": "This page has unsaved changes. Confirm whether to discard and leave."
 }

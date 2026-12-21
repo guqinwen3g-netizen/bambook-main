@@ -2516,4 +2516,107 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       window.history.replaceState(null, '', prevUrl);
     }
   });
+
+  it('handles unsaved-changes guard dialogs smoothly: spotlights unsaved.discard on neutral nav, auto-clicks discard when user authorizes leaving, and blocks unauthorized discard clicks', async () => {
+    const prevUrl = window.location.pathname + window.location.search;
+    const root = document.createElement('div');
+    document.body.append(root);
+    window.history.replaceState(null, '', '/?view=products');
+
+    let leftToDevelopment = false;
+    const makeGuardDialog = () => {
+      const dlg = document.createElement('div');
+      dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('aria-modal', 'true');
+      const h2 = document.createElement('h2');
+      h2.textContent = '离开此页面？';
+      const stayBtn = document.createElement('button');
+      stayBtn.type = 'button';
+      stayBtn.dataset.aiGuide = 'unsaved.stay';
+      stayBtn.textContent = '继续编辑';
+      const discardBtn = document.createElement('button');
+      discardBtn.type = 'button';
+      discardBtn.dataset.aiGuide = 'unsaved.discard';
+      discardBtn.textContent = '放弃更改离开';
+      discardBtn.addEventListener('click', () => {
+        leftToDevelopment = true;
+        dlg.remove();
+        window.history.replaceState(null, '', '/?view=development');
+      });
+      setBox(dlg, 360, 180, 100, 100);
+      setBox(stayBtn, 100, 34, 120, 220);
+      setBox(discardBtn, 120, 34, 240, 220);
+      dlg.append(h2, stayBtn, discardBtn);
+      return { dlg, stayBtn, discardBtn };
+    };
+
+    try {
+      // 1) 中性切页（未授权放弃）-> 弹出未保存弹窗后高亮 unsaved.discard 并暂停 waiting_confirm，不擅自丢草稿
+      let currentDlg = makeGuardDialog();
+      const neutralExec = new UiAgentExecutor({
+        stepDelayMs: 0,
+        waitTimeoutMs: 120,
+        getRoot: () => root,
+        onNavigate: () => {
+          document.body.append(currentDlg.dlg);
+        },
+      });
+      await act(async () => {
+        neutralExec.start([{ target: 'nav.development', title: '开发与寻样', tip: '切到开发与寻样', action: 'navigate', value: 'development' }]);
+        await new Promise(resolve => setTimeout(resolve, 40));
+      });
+      expect(neutralExec.getState().status).toBe('waiting_confirm');
+      expect(neutralExec.getState().currentStep?.target).toBe('unsaved.discard');
+      expect(leftToDevelopment).toBe(false);
+      neutralExec.stop();
+
+      // 2) 未授权直接 click unsaved.discard -> 仍安全降级为 waiting_confirm，不擅自点
+      const unauthClickExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 120, getRoot: () => root });
+      await act(async () => {
+        unauthClickExec.start([{ target: 'unsaved.discard', title: '放弃更改离开', tip: '离开', action: 'click', inModal: true }], { allowAutoDiscardUnsaved: false });
+        await new Promise(resolve => setTimeout(resolve, 40));
+      });
+      expect(unauthClickExec.getState().status).toBe('waiting_confirm');
+      expect(leftToDevelopment).toBe(false);
+      unauthClickExec.stop();
+
+      // 3) 用户明确说「放弃离开」-> 直接 click unsaved.discard，真实触发离开并切到开发与寻样
+      const authClickExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 120, getRoot: () => root });
+      await act(async () => {
+        authClickExec.start([{ target: 'unsaved.discard', title: '放弃更改离开', tip: '离开', action: 'click', inModal: true }], { allowAutoDiscardUnsaved: true });
+        await new Promise(resolve => setTimeout(resolve, 40));
+      });
+      expect(authClickExec.getState().status).toBe('completed');
+      expect(leftToDevelopment).toBe(true);
+      expect(window.location.search).toContain('view=development');
+      currentDlg.dlg.remove();
+
+      // 4) 一句话「不用保存了，直接去开发与寻样」（allowAutoDiscardUnsaved: true）-> 切页遇未保存弹窗自动点击放弃更改离开并抵达开发与寻样
+      leftToDevelopment = false;
+      window.history.replaceState(null, '', '/?view=products');
+      currentDlg = makeGuardDialog();
+      const oneShotExec = new UiAgentExecutor({
+        stepDelayMs: 0,
+        waitTimeoutMs: 120,
+        getRoot: () => root,
+        onNavigate: () => {
+          document.body.append(currentDlg.dlg);
+        },
+      });
+      await act(async () => {
+        oneShotExec.start(
+          [{ target: 'nav.development', title: '开发与寻样', tip: '前往开发与寻样', action: 'navigate', value: 'development' }],
+          { allowAutoDiscardUnsaved: true },
+        );
+        await new Promise(resolve => setTimeout(resolve, 50));
+      });
+      expect(oneShotExec.getState().status).toBe('completed');
+      expect(leftToDevelopment).toBe(true);
+      expect(window.location.search).toContain('view=development');
+      currentDlg.dlg.remove();
+    } finally {
+      root.remove();
+      window.history.replaceState(null, '', prevUrl);
+    }
+  });
 });

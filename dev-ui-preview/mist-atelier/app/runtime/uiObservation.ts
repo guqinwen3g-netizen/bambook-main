@@ -147,6 +147,9 @@ export function formatUiDemoResultSummary(obs: LiveUiObservation, outcome: LiveU
 
   if (outcome.kind === 'waiting_confirm') {
     const customStatus = (outcome.statusText ?? '').trim();
+    if (/未保存/.test(customStatus)) {
+      return '当前页面还有未保存的填写内容，已弹出离开确认框。你可以直接说“放弃离开”让我帮你点掉并切换页面，或者说“继续编辑”留在此页。';
+    }
     const isDowngradePrompt = Boolean(
       customStatus
       && !/已填好，请核对后点击确认|请按提示操作/.test(customStatus),

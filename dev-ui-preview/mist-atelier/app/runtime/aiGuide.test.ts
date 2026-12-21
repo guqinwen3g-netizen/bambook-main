@@ -2492,4 +2492,67 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       vi.useRealTimers();
     }
   });
+
+  it('scans modal cancel/close, unsaved guard stay/discard, BackLink, wizard prev/next, and secondary action buttons for full human-parity operation', () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    const canvas = document.createElement('main');
+    canvas.className = 'mist-canvas';
+
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'mist-back';
+    backBtn.dataset.aiGuide = 'editor.back';
+    backBtn.textContent = '返回列表';
+    setBox(backBtn, 100, 32);
+
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.textContent = '上一步';
+    setBox(prevBtn, 88, 34);
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = '取消';
+    setBox(cancelBtn, 72, 34);
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.textContent = '编辑';
+    setBox(editBtn, 72, 34);
+
+    canvas.append(backBtn, prevBtn, cancelBtn, editBtn);
+    root.append(canvas);
+    document.body.append(root);
+
+    const canvasTargets = scanVisibleGuideTargets(root);
+    const canvasLabels = canvasTargets.map(t => t.label);
+    expect(canvasLabels).toContain('返回列表');
+    expect(canvasLabels).toContain('上一步');
+    expect(canvasLabels).toContain('取消');
+    expect(canvasLabels).toContain('编辑');
+
+    // 打开未保存弹窗时，优先扫到 unsaved.stay 与 unsaved.discard（inModal: true）
+    const dlg = document.createElement('div');
+    dlg.setAttribute('role', 'dialog');
+    dlg.setAttribute('aria-modal', 'true');
+    setBox(dlg, 320, 160);
+    const stayBtn = document.createElement('button');
+    stayBtn.type = 'button';
+    stayBtn.dataset.aiGuide = 'unsaved.stay';
+    stayBtn.textContent = '继续编辑';
+    setBox(stayBtn, 96, 34);
+    const discardBtn = document.createElement('button');
+    discardBtn.type = 'button';
+    discardBtn.dataset.aiGuide = 'unsaved.discard';
+    discardBtn.textContent = '放弃更改离开';
+    setBox(discardBtn, 110, 34);
+    dlg.append(stayBtn, discardBtn);
+    root.append(dlg);
+
+    const modalTargets = scanVisibleGuideTargets(root);
+    expect(modalTargets.find(t => t.key === 'unsaved.stay')).toMatchObject({ label: '继续编辑', inModal: true });
+    expect(modalTargets.find(t => t.key === 'unsaved.discard')).toMatchObject({ label: '放弃更改离开', inModal: true });
+    root.remove();
+  });
 });

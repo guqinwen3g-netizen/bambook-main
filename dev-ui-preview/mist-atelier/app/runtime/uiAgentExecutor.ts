@@ -52,7 +52,58 @@ const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|确定|执行|核
 const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|execute|delete|remove|void|pay|payment|send|release|reconcile|settle|revoke|disable|freeze|unfreeze|clear|import|export|upload|sign|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[\s._:/-])/i;
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
 const BENIGN_OPENER_TEXT_RE = /^(?:(?:基于本版)?直接下单|凭证导出|批量导入(?:订单|原料参考价)?)$/;
-const BENIGN_OPENER_TARGET_RE = /^(?:orders\.bulk-import|pricing\.fabric\.import-materials|finance\.voucher-export|dev-detail\.order)$/;
+const BENIGN_OPENER_TARGET_RE = /^(?:orders\.bulk-import|pricing\.fabric\.import-materials|finance\.voucher-export|dev-detail\.order|page\.back|editor\.(?:back|prev|next|close)|unsaved\.stay|dialog\.close|drawer\.close|pagination\.(?:prev|next|page))$/i;
+const UNSAVED_GUARD_DIALOG_RE = /离开此页面|离开当前页面|未保存的填写内容|放弃更改离开|放弃.*离开|leave this page|unsaved changes|discard changes|discard and leave/i;
+const UNSAVED_DISCARD_BTN_RE = /放弃更改离开|放弃.*离开|放弃.*继续|discard.*leave|discard.*changes/i;
+
+export function findVisibleUnsavedGuardDialog(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
+  const excludedSelector = '.mist-ai-float, .mist-guide-card, .mist-ui-agent-bar, .mist-drawer';
+  for (const dialog of dialogs) {
+    if (!isElementVisibleInDoc(dialog)) continue;
+    if (dialog.matches(excludedSelector) || dialog.closest(excludedSelector)) continue;
+    const chromeParts: string[] = [];
+    const labelledBy = dialog.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      for (const id of labelledBy.split(/\s+/)) {
+        const heading = id ? document.getElementById(id) : null;
+        if (heading?.textContent) chromeParts.push(heading.textContent);
+      }
+    }
+    const ariaLabel = dialog.getAttribute('aria-label');
+    if (ariaLabel) chromeParts.push(ariaLabel);
+    for (const node of dialog.querySelectorAll<HTMLElement>('h1, h2, h3, [id$="-title"], .mist-dialog-h, .mist-dialog-title, .mist-dialog-foot button, button')) {
+      if (node.textContent) chromeParts.push(node.textContent);
+    }
+    const matchedText = chromeParts.join(' ').trim();
+    if (matchedText && UNSAVED_GUARD_DIALOG_RE.test(matchedText)) {
+      return dialog;
+    }
+  }
+  return null;
+}
+
+export function findUnsavedDiscardButton(dialog: HTMLElement | null): HTMLElement | null {
+  if (!dialog) return null;
+  const tagged = dialog.querySelector<HTMLElement>('[data-ai-guide="unsaved.discard"]');
+  if (tagged && isElementVisibleInDoc(tagged)) return tagged;
+  for (const btn of Array.from(dialog.querySelectorAll<HTMLElement>('button, [role="button"]'))) {
+    if (!isElementVisibleInDoc(btn)) continue;
+    const text = (btn.dataset.aiGuideLabel || btn.getAttribute('aria-label') || btn.textContent || '').replace(/\s+/g, ' ').trim();
+    if (UNSAVED_DISCARD_BTN_RE.test(text)) return btn;
+  }
+  return null;
+}
+
+export function isUnsavedDiscardElement(el?: HTMLElement | null): boolean {
+  if (!el) return false;
+  const dialog = findVisibleUnsavedGuardDialog();
+  if (!dialog || !dialog.contains(el)) return false;
+  if (el.dataset?.aiGuide === 'unsaved.discard') return true;
+  const text = (el.dataset?.aiGuideLabel || el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim();
+  return UNSAVED_DISCARD_BTN_RE.test(text);
+}
 
 function isSensitiveText(raw?: string | null): boolean {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
@@ -1037,6 +1088,7 @@ export class UiAgentExecutor {
   private readonly options: Required<Pick<UiAgentExecutorOptions, 'stepDelayMs' | 'waitTimeoutMs'>> & UiAgentExecutorOptions;
   private steps: AiGuideStep[] = [];
   private runToken = 0;
+  private allowAutoDiscardUnsaved = false;
   private state: UiAgentExecutionState = {
     status: 'idle',
     activeIndex: 0,
@@ -1080,10 +1132,11 @@ export class UiAgentExecutor {
     for (const resolve of this.confirmResolvers.splice(0)) resolve();
   }
 
-  start(rawSteps: readonly AiGuideStep[]): void {
+  start(rawSteps: readonly AiGuideStep[], runOptions?: { allowAutoDiscardUnsaved?: boolean }): void {
     this.clearActiveWaiters();
     this.runToken += 1;
     const token = this.runToken;
+    this.allowAutoDiscardUnsaved = Boolean(runOptions?.allowAutoDiscardUnsaved);
     this.steps = rawSteps.map(step => ({ ...step }));
 
     if (!this.steps.length) {
@@ -1213,7 +1266,14 @@ export class UiAgentExecutor {
 
   private resolveTarget(target: string): HTMLElement | null {
     const root = this.options.getRoot?.() ?? null;
-    return resolveGuideElement(target, root) ?? resolveFieldByEnhancedLabel(target, root);
+    const direct = resolveGuideElement(target, root) ?? resolveFieldByEnhancedLabel(target, root);
+    if (direct) return direct;
+    // 兼容挂载在 document.body 顶层 Portal 的未保存确认弹窗（如无 .mist-root 时）
+    const unsavedDialog = findVisibleUnsavedGuardDialog();
+    if (unsavedDialog) {
+      return resolveGuideElement(target, unsavedDialog) ?? resolveFieldByEnhancedLabel(target, unsavedDialog);
+    }
+    return null;
   }
 
   private async waitForElement(target: string, token: number): Promise<HTMLElement | null> {
@@ -1654,32 +1714,7 @@ export class UiAgentExecutor {
   }
 
   private findUnsavedGuardDialog(): HTMLElement | null {
-    if (typeof document === 'undefined') return null;
-    const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
-    const excludedSelector = '.mist-ai-float, .mist-guide-card, .mist-ui-agent-bar, .mist-drawer';
-    const unsavedRe = /离开此页面|未保存的填写内容|放弃更改离开|leave this page|unsaved changes|discard changes|discard and leave/i;
-    for (const dialog of dialogs) {
-      if (!isElementVisibleInDoc(dialog)) continue;
-      if (dialog.matches(excludedSelector) || dialog.closest(excludedSelector)) continue;
-      const chromeParts: string[] = [];
-      const labelledBy = dialog.getAttribute('aria-labelledby');
-      if (labelledBy) {
-        for (const id of labelledBy.split(/\s+/)) {
-          const heading = id ? document.getElementById(id) : null;
-          if (heading?.textContent) chromeParts.push(heading.textContent);
-        }
-      }
-      const ariaLabel = dialog.getAttribute('aria-label');
-      if (ariaLabel) chromeParts.push(ariaLabel);
-      for (const node of dialog.querySelectorAll<HTMLElement>('h1, h2, h3, [id$="-title"], .mist-dialog-h, .mist-dialog-title, .mist-dialog-foot button, button')) {
-        if (node.textContent) chromeParts.push(node.textContent);
-      }
-      const matchedText = chromeParts.join(' ').trim();
-      if (matchedText && unsavedRe.test(matchedText)) {
-        return dialog;
-      }
-    }
-    return null;
+    return findVisibleUnsavedGuardDialog();
   }
 
   private async runLoop(token: number): Promise<void> {
@@ -1687,6 +1722,62 @@ export class UiAgentExecutor {
     let prefetchedNext: { target: string; el: HTMLElement | null; routeKey: string } | null = null;
     const isPureMultiPageTour = this.steps.length >= 2
       && this.steps.every(s => (s.action ?? 'highlight') === 'navigate' && !s.requiresConfirm);
+    const handleUnsavedGuardDialog = async (
+      unsavedDialog: HTMLElement,
+      step: AiGuideStep,
+      i: number,
+    ): Promise<'discarded' | 'confirmed' | 'cancelled'> => {
+      const discardBtn = findUnsavedDiscardButton(unsavedDialog);
+      if (this.allowAutoDiscardUnsaved && discardBtn && !isControlUnavailable(discardBtn)) {
+        const discardStep: AiGuideStep = {
+          target: discardBtn.dataset.aiGuide || 'unsaved.discard',
+          title: uiText('放弃更改离开'),
+          tip: uiText('已按你的要求放弃未保存草稿并切换页面'),
+          action: 'click',
+          inModal: true,
+        };
+        this.emit({
+          status: 'running',
+          activeIndex: i,
+          currentStep: discardStep,
+          statusText: uiText('正在确认放弃草稿并离开…'),
+        });
+        discardBtn.focus?.();
+        if (this.options.stepDelayMs > 0) {
+          if (!(await this.delay(Math.min(this.options.stepDelayMs, 360), token))) return 'cancelled';
+          if (!(await this.waitIfPaused(token))) return 'cancelled';
+        }
+        discardBtn.click();
+        if (this.options.stepDelayMs > 0) {
+          if (!(await this.delay(60, token))) return 'cancelled';
+        } else {
+          await Promise.resolve();
+          if (this.isCancelled(token)) return 'cancelled';
+        }
+        return 'discarded';
+      }
+      if (i === this.steps.length - 1) {
+        lastStepSafetyDowngraded = true;
+      }
+      const spotlightStep: AiGuideStep = discardBtn?.dataset.aiGuide
+        ? {
+            target: discardBtn.dataset.aiGuide,
+            title: uiText('放弃更改离开'),
+            tip: uiText('当前页面有未保存内容，请确认是否放弃并离开'),
+            action: 'confirm_gate',
+            requiresConfirm: true,
+            inModal: true,
+          }
+        : { ...step, action: 'highlight', tip: uiText('当前页面有未保存内容，请确认是否放弃并离开') };
+      this.emit({
+        status: 'waiting_confirm',
+        activeIndex: i,
+        currentStep: spotlightStep,
+        statusText: uiText('当前页面有未保存内容，请确认是否放弃并离开'),
+      });
+      if (!(await this.waitForConfirmGate(token))) return 'cancelled';
+      return 'confirmed';
+    };
     const verifyPostNavigation = async (
       targetView: string,
       beforeViewParam: string,
@@ -1701,16 +1792,8 @@ export class UiAgentExecutor {
       }
       const unsavedDialog = this.findUnsavedGuardDialog();
       if (unsavedDialog) {
-        if (i === this.steps.length - 1) {
-          lastStepSafetyDowngraded = true;
-        }
-        this.emit({
-          status: 'waiting_confirm',
-          activeIndex: i,
-          currentStep: { ...step, action: 'highlight', tip: uiText('当前页面有未保存内容，请先确认是否离开') },
-          statusText: uiText('当前页面有未保存内容，请先确认是否离开'),
-        });
-        if (!(await this.waitForConfirmGate(token))) return 'cancelled';
+        const outcome = await handleUnsavedGuardDialog(unsavedDialog, step, i);
+        if (outcome === 'cancelled') return 'cancelled';
       } else if (targetView && beforeViewParam && typeof window !== 'undefined') {
         const afterViewParam = (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit';
         const normalizedTargetPath = normalizeCompareViewPath(targetView);
@@ -1938,8 +2021,12 @@ export class UiAgentExecutor {
       }
 
       if (action === 'click') {
-        // 硬性安全拦截：高风险提交/保存/审批/确认/删除/资金/发送动作严禁自动点击，强制降级为 confirm_gate
-        if (isSensitiveActionTarget(step, el)) {
+        // 允许在用户明确指令离开/放弃本地未保存草稿时直接点击「离开此页面？」弹窗中的放弃按钮；其余高风险动作一律强制降级 confirm_gate
+        const authorizedUnsavedDiscard = Boolean(
+          this.allowAutoDiscardUnsaved
+          && isUnsavedDiscardElement(el),
+        );
+        if (!authorizedUnsavedDiscard && isSensitiveActionTarget(step, el)) {
           if (i === this.steps.length - 1) {
             lastStepSafetyDowngraded = true;
           }
@@ -1993,6 +2080,28 @@ export class UiAgentExecutor {
           if (this.options.stepDelayMs > 0) {
             if (!(await this.waitForCanvasSettled(token, 3500))) return;
             if (!(await this.waitIfPaused(token))) return;
+          }
+        } else if (step.target === 'unsaved.discard' || authorizedUnsavedDiscard) {
+          if (this.options.stepDelayMs > 0) {
+            if (!(await this.delay(60, token))) return;
+            if (!(await this.waitForCanvasSettled(token, 3500))) return;
+            if (!(await this.waitIfPaused(token))) return;
+          }
+        } else if (/^(?:editor\.(?:back|close)|page\.back|dialog\.close|drawer\.close)$/i.test(step.target)) {
+          if (this.options.stepDelayMs > 0) {
+            if (!(await this.delay(48, token))) return;
+          } else {
+            await Promise.resolve();
+            if (this.isCancelled(token)) return;
+          }
+          const poppedUnsaved = this.findUnsavedGuardDialog();
+          if (poppedUnsaved) {
+            const outcome = await handleUnsavedGuardDialog(poppedUnsaved, step, i);
+            if (outcome === 'cancelled') return;
+            if (outcome === 'discarded' && this.options.stepDelayMs > 0) {
+              if (!(await this.waitForCanvasSettled(token, 3500))) return;
+              if (!(await this.waitIfPaused(token))) return;
+            }
           }
         } else if (!(await this.delay(Math.min(this.options.stepDelayMs, 240), token))) {
           return;

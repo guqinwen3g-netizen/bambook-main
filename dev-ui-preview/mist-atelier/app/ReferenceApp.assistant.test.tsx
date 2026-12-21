@@ -1291,4 +1291,37 @@ it('clears stale static highlight guide and supersedes stalled in-flight request
   }
 });
 
+it('lets voice navigate out of a dirty form instead of deadlocking with unsaved-draft toast, and lets voice confirm discarding to land on development', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount();
+    // 模拟当前页面已有未保存草稿（personalAgentVoice 会附带 autoExecute: false, reason: 'unsaved'），但用户语音明确要求「再去看看开发与寻样」
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '正在前往开发与寻样。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'nav.development', view: 'development', title: '开发与寻样', tip: '前往开发与寻样', action: 'navigate' },
+      ],
+    }));
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
+        detail: { prompt: '再去看看开发与寻样', autoExecute: false, source: 'voice', reason: 'unsaved' },
+      }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+
+    // 不再弹出「检测到未保存草稿，已改为待确认演示」把用户卡死在原页，而是真实执行导航切到开发与寻样
+    expect(document.body.textContent).not.toContain(uiText('检测到未保存草稿，已改为待确认演示'));
+    expect(window.location.search).toContain('view=development');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}
