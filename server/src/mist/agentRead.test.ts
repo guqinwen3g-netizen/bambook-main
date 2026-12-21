@@ -1279,14 +1279,42 @@ describe('agentRead Track M extensions', () => {
       requiresApproval: false, costingSnapshots: [], feedback: [], convertedOrderId: null,
     } as any);
 
+    const noPricingActor = actorWith(['orders:read']);
     const salesActor = actorWith(['pricing:read', 'quotations:read']);
     const privActor = actorWith(['pricing:read', 'sensitive:cost', 'sensitive:profit', 'quotations:read']);
 
-    // Without sensitive:cost -> hard deny on private formula/material tables
-    expect(() => agentQuery(state, salesActor, { type: 'fabric_cost_standard' })).toThrow(/无权读取/);
-    expect(() => agentGet(state, salesActor, 'fabric_cost_standard', 'fcs-priv')).toThrow(/无权读取/);
-    expect(() => agentQuery(state, salesActor, { type: 'fabric_cost_material' })).toThrow(/无权读取/);
-    expect(() => agentGet(state, salesActor, 'fabric_cost_material', 'fcm-priv')).toThrow(/无权读取/);
+    // Without pricing:read -> hard deny on fabric cost tables
+    expect(() => agentQuery(state, noPricingActor, { type: 'fabric_cost_standard' })).toThrow(/无权读取/);
+    expect(() => agentGet(state, noPricingActor, 'fabric_cost_standard', 'fcs-priv')).toThrow(/无权读取/);
+    expect(() => agentQuery(state, noPricingActor, { type: 'fabric_cost_material' })).toThrow(/无权读取/);
+    expect(() => agentGet(state, noPricingActor, 'fabric_cost_material', 'fcm-priv')).toThrow(/无权读取/);
+
+    // P0-6: pricing:read WITHOUT sensitive:cost -> redacted catalog ONLY (id/version/active/fiberKey/finish IDs&names), zero prices/costs/margins/yields/fee matrices/supplierName
+    const salesStdQuery = agentQuery(state, salesActor, { type: 'fabric_cost_standard' });
+    expect(salesStdQuery.results).toHaveLength(1);
+    expect(salesStdQuery.results[0].label).not.toContain('机密染织厂');
+    const salesStdDetail = agentGet(state, salesActor, 'fabric_cost_standard', 'fcs-priv').data as any;
+    expect(salesStdDetail).toMatchObject({ id: 'fcs-priv', version: 1, active: true, effectiveFrom: '2026-01-01', costCatalogRedacted: true });
+    const stdDump = JSON.stringify({ salesStdQuery, salesStdDetail });
+    for (const secret of ['机密染织厂', 'orderTiers', 'baseFeeMatrix', 'weightRules', 'normalYieldFactor', '1.18', 'highTierFee', 'blendTierFee', 'yarnCountTiers', '32']) {
+      expect(stdDump).not.toContain(secret);
+    }
+    expect(Object.keys(salesStdDetail).sort()).toEqual(['active', 'costCatalogRedacted', 'effectiveFrom', 'finishAddons', 'id', 'seriesAddons', 'version']);
+    // Search oracle guard: searching by hidden supplierName/price returns 0 matches
+    expect(agentQuery(state, salesActor, { type: 'fabric_cost_standard', q: '机密染织厂' }).results).toHaveLength(0);
+    expect(agentQuery(state, salesActor, { type: 'fabric_cost_material', q: '145' }).results).toHaveLength(0);
+
+    const salesMatDetail = agentGet(state, salesActor, 'fabric_cost_material', 'fcm-priv').data as any;
+    expect(salesMatDetail).toEqual({ id: 'fcm-priv', name: '澳毛底价', fiberKey: 'wool', costCatalogRedacted: true });
+    expect(salesMatDetail.pricePerKg).toBeUndefined();
+    expect(salesMatDetail.currency).toBeUndefined();
+
+    // With sensitive:cost -> full standard and material definitions visible
+    const privStdDetail = agentGet(state, privActor, 'fabric_cost_standard', 'fcs-priv').data as any;
+    expect(privStdDetail.supplierName).toBe('机密染织厂');
+    expect(privStdDetail.baseFeeMatrix.yarnCountTiers[0].highTierFee).toBe(32);
+    const privMatDetail = agentGet(state, privActor, 'fabric_cost_material', 'fcm-priv').data as any;
+    expect(privMatDetail.pricePerKg).toBe(145);
 
     // Snapshot without sensitive:cost -> keeps summary price, masks internal breakdown, standardName, customSpecialAddons feePerMeter & backing prices
     const maskedSnap = agentGet(state, salesActor, 'fabric_cost_snapshot', 'fcsnap-priv').data as any;
@@ -2022,5 +2050,113 @@ describe('agentRead Track M extensions', () => {
       ],
     }, state, []);
     expect(Array.isArray(refs)).toBe(true);
+  });
+
+  it('W2-A: supports relation freeze & customer/supplier hold, redacted fabric cost catalog finish IDs, admin company_settings_summary ledgers, and query filters/sorting/limit-30', () => {
+    const state = createMistState({ id: () => 'w2a-read', now: '2026-12-20T00:00:00Z', actorName: 'admin' }, 'empty');
+    state.settings = {
+      ...state.settings,
+      workspaceName: '测试外贸公司',
+      businessClock: { mode: 'manual', date: '2026-12-15' } as any,
+      companyProfile: { legalName: '测试外贸有限公司', defaultCurrency: 'USD' } as any,
+    };
+    state.customers.push(
+      { id: 'cus-frozen', code: 'CUS-F1', name: '冻结模拟客户', country: 'US', city: 'NY', industry: 'Apparel', owner: '业务甲', ownerId: 'u-1', grade: 'A', currency: 'USD', terms: 'T/T', incoterm: 'FOB', categories: '成衣', creditLimit: 0, since: '2026-01-01' },
+      { id: 'cus-normal', code: 'CUS-N1', name: '正常模拟客户', country: 'DE', city: 'Berlin', industry: 'Apparel', owner: '业务甲', ownerId: 'u-1', grade: 'A', currency: 'USD', terms: 'T/T', incoterm: 'FOB', categories: '成衣', creditLimit: 0, since: '2026-01-01' },
+    );
+    state.market.suppliers.push(
+      { id: 'sup-frozen', code: 'SUP-F1', name: '冻结模拟工厂', country: 'CN', city: 'Shaoxing', categories: '面料', status: 'Active', rating: 'A', leadTimeDays: 20, currency: 'CNY', paymentTerms: 'T/T', contacts: [], bankAccounts: [], notes: '' } as any,
+    );
+    state.market.relations.push(
+      { id: 'rel-c1', name: '冻结模拟客户', category: 'Customer', customerId: 'cus-frozen', supplierId: '', country: 'US', address: '', aliases: [], status: 'active', hold: { reason: '逾期超90天暂停接单', at: '2026-12-10T08:00:00Z', actor: '风控主管' }, contacts: [] } as any,
+      { id: 'rel-s1', name: '冻结模拟工厂', category: 'Supplier', customerId: '', supplierId: 'sup-frozen', country: 'CN', address: '', aliases: [], status: 'active', hold: { reason: '质检不合格暂停采购', at: '2026-12-11T09:00:00Z', actor: '质检主管' }, contacts: [] } as any,
+    );
+    state.platform.fabricCostStandards = [{
+      id: 'fcs-cat', supplierId: 'sup-secret', supplierName: '保密染织厂', version: 3, active: true, effectiveFrom: '2026-05-01',
+      orderTiers: [{ id: 't1', label: '标准', colorCondition: {}, minMeters: 300, processingAdjustment: 4, normalYieldFactor: 1.21 }],
+      baseFeeMatrix: { primaryFiberThreshold: 55, primaryFiberKeys: ['wool'], yarnCountTiers: [{ yarnCount: 16, highTierFee: 40, blendTierFee: 30 }] },
+      weightRules: { baseMinGsm: 300, baseMaxGsm: 500, heavyTiers: [] },
+      selvedgeTextFee: 3.5,
+      seriesAddons: [{ id: 'ser-1', name: '精纺系列', feePerMeter: 6 }],
+      specialBlendAddons: [],
+      finishAddons: [
+        { id: 'fin-wash', name: '柔顺水洗', kind: 'fixed', feePerMeter: 5 },
+        { id: 'fin-bond', name: '双面复合', kind: 'percent', percent: 12, requiresBackingMaterialPrice: true },
+      ],
+      updatedAt: '2026-12-01T00:00:00Z', updatedBy: '管理员',
+    } as any];
+    state.invoices.push(
+      { id: 'inv-open-overdue', code: 'INV-1', customer: '冻结模拟客户', amount: 5000, currency: 'USD', due: '2026-12-01', status: 'Unpaid', financeStatus: 'confirmed', opening: { originalAmount: 5000, note: '期初', registeredAt: '2026-01-01', registeredBy: '财务' } } as any,
+      { id: 'inv-open-future', code: 'INV-2', customer: '正常模拟客户', amount: 12000, currency: 'USD', due: '2026-12-28', status: 'Unpaid', financeStatus: 'confirmed' } as any,
+      { id: 'inv-paid', code: 'INV-3', customer: '正常模拟客户', amount: 3000, currency: 'USD', due: '2026-11-15', status: 'Paid', open: 0, financeStatus: 'confirmed' } as any,
+    );
+    state.payables = {
+      ...(state.payables ?? {}),
+      bills: [
+        { id: 'bill-open', code: 'AP-1', supplierId: 'sup-frozen', amount: 8000, currency: 'CNY', state: 'open', lines: [], opening: { originalAmount: 8000 } } as any,
+        { id: 'bill-regular', code: 'AP-2', supplierId: 'sup-frozen', amount: 2000, currency: 'CNY', state: 'open', lines: [] } as any,
+      ],
+    } as any;
+    state.email = {
+      ...(state.email ?? {}),
+      accounts: [{ id: 'acc-1', address: 'secret-box@example.com', password: 'super-secret-password' } as any],
+    } as any;
+    state.bankAccounts = [
+      { id: 'bank-1', code: 'BA-1', name: '基本户', bankName: '模拟银行', accountNo: '6222999988887777', currency: 'USD', openingDate: '2026-01-01', openingBalance: 999999 } as any,
+    ] as any;
+
+    const fullActor = actorWith(['orders:read', 'relations:read', 'suppliers:read', 'invoices:read', 'vouchers:read', 'vouchers:write', 'emails:read', 'pricing:read']);
+
+    // 1) relation object type & aliases + customer/supplier hold enrichment without mutating data
+    const relByAlias = agentQuery(state, fullActor, { q: '客户冻结' });
+    expect(relByAlias.results.map(r => r.id)).toContain('rel-c1');
+    expect(relByAlias.results.find(r => r.id === 'rel-c1')?.summary).toMatchObject({
+      frozen: true,
+      holdReason: '逾期超90天暂停接单',
+      hold: { frozen: true, reason: '逾期超90天暂停接单', at: '2026-12-10T08:00:00Z' },
+    });
+    expect(() => agentQuery(state, actorWith(['orders:read']), { type: 'relation' })).toThrow(/无权读取/);
+
+    const custQuery = agentQuery(state, fullActor, { type: 'customer' });
+    expect(custQuery.results.find(r => r.id === 'cus-frozen')?.summary.hold).toEqual({ frozen: true, reason: '逾期超90天暂停接单', at: '2026-12-10T08:00:00Z' });
+    expect(custQuery.results.find(r => r.id === 'cus-normal')?.summary.hold).toEqual({ frozen: false });
+    const custDetail = agentGet(state, fullActor, 'customer', 'cus-frozen');
+    expect(custDetail.hold).toEqual({ frozen: true, reason: '逾期超90天暂停接单', at: '2026-12-10T08:00:00Z' });
+    expect((custDetail.data as any).hold).toBeUndefined();
+
+    const supDetail = agentGet(state, fullActor, 'supplier', 'sup-frozen');
+    expect(supDetail.hold).toEqual({ frozen: true, reason: '质检不合格暂停采购', at: '2026-12-11T09:00:00Z' });
+
+    // 2) Redacted fabric_cost_standard keeps series/finish IDs & names + requiresBackingMaterialPrice, strips all fees/percents
+    const redactedStd = agentGet(state, fullActor, 'fabric_cost_standard', 'fcs-cat').data as any;
+    expect(redactedStd.seriesAddons).toEqual([{ id: 'ser-1', name: '精纺系列' }]);
+    expect(redactedStd.finishAddons).toEqual([
+      { id: 'fin-wash', name: '柔顺水洗' },
+      { id: 'fin-bond', name: '双面复合', requiresBackingMaterialPrice: true },
+    ]);
+    expect(JSON.stringify(redactedStd)).not.toMatch(/feePerMeter|percent|selvedgeTextFee|保密染织厂|1\.21|40/);
+
+    // 3) Admin company_settings_summary exposes openingLedgerSummary + emailAccountCount + bankAccountCount without leaking credentials/balances/account numbers
+    const settingsDetail = agentGet(state, fullActor, 'company_settings_summary', 'company-settings').data as any;
+    expect(settingsDetail.openingLedgerSummary).toEqual({
+      invoiceCount: 3,
+      openingInvoiceCount: 1,
+      payableBillCount: 2,
+      openingPayableBillCount: 1,
+    });
+    expect(settingsDetail.emailAccountCount).toBe(1);
+    expect(settingsDetail.bankAccountCount).toBe(1);
+    expect(settingsDetail.hasBankAccount).toBe(true);
+    const settingsDump = JSON.stringify(settingsDetail);
+    expect(settingsDump).not.toContain('secret-box@example.com');
+    expect(settingsDump).not.toContain('super-secret-password');
+    expect(settingsDump).not.toContain('6222999988887777');
+    expect(settingsDump).not.toContain('999999');
+
+    // 4) Invoice filtering (onlyOpen, overdueOnly) & sorting (open desc, due asc)
+    const openInvs = agentQuery(state, fullActor, { type: 'invoice', onlyOpen: true, sortBy: 'open', sortOrder: 'desc' });
+    expect(openInvs.results.map(r => r.id)).toEqual(['inv-open-future', 'inv-open-overdue']);
+    const overdueInvs = agentQuery(state, fullActor, { type: 'invoice', overdueOnly: true, sortBy: 'due' });
+    expect(overdueInvs.results.map(r => r.id)).toEqual(['inv-open-overdue']);
   });
 });

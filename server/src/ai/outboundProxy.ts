@@ -11,14 +11,34 @@ import { isForbiddenProductionHost, isPrivateOrSpecialIp } from './platformProvi
 
 const PROXIED_HOSTS = [/(^|\.)openai\.com$/i, /(^|\.)chatgpt\.com$/i];
 
+export const AI_PINNED_AGENT_TTL_MS = 30_000;
+export const AI_PINNED_AGENT_MAX_HOSTS = 64;
+const PINNED_AGENT_CONNECTIONS = 16;
+const PINNED_AGENT_SWEEP_INTERVAL_MS = 30_000;
+
 type RefCountedProxyAgent = {
   url: string;
   agent: ProxyAgent;
   active: number;
   retired: boolean;
+  closed: boolean;
+};
+
+type RefCountedPinnedAgent = {
+  hostname: string;
+  ipKey: string;
+  pinnedRecords: DnsRecord[];
+  lookup: DnsLookupAll;
+  agent: Agent;
+  expiresAt: number;
+  active: number;
+  retired: boolean;
+  closed: boolean;
 };
 
 let cached: RefCountedProxyAgent | null = null;
+const pinnedAgentCache = new Map<string, RefCountedPinnedAgent>();
+let pinnedSweepTimer: ReturnType<typeof setInterval> | null = null;
 
 export type DnsLookupAll = (
   hostname: string,
@@ -35,6 +55,7 @@ let dnsLookupOverride: DnsLookupAll | null = null;
 
 export function setAiOutboundDnsLookupForTests(fn: DnsLookupAll | null): void {
   dnsLookupOverride = fn;
+  retireAllPinnedAgents();
 }
 
 const defaultDnsLookup: DnsLookupAll = (hostname, options) => dns.lookup(hostname, options);
@@ -48,10 +69,108 @@ export function needsAiProxy(url: string): boolean {
   try { return PROXIED_HOSTS.some(pattern => pattern.test(new URL(url).hostname)); } catch { return false; }
 }
 
-function closeIfIdle(entry: RefCountedProxyAgent) {
-  if (entry.retired && entry.active === 0) {
+function closeIfIdle(entry: { retired: boolean; active: number; closed: boolean; agent: { close(): Promise<void> } }) {
+  if (entry.retired && entry.active === 0 && !entry.closed) {
+    entry.closed = true;
     void entry.agent.close().catch(() => {});
   }
+}
+
+function stopPinnedSweepTimerIfEmpty() {
+  if (pinnedAgentCache.size === 0 && pinnedSweepTimer) {
+    clearInterval(pinnedSweepTimer);
+    pinnedSweepTimer = null;
+  }
+}
+
+function retirePinnedEntry(hostname: string, entry: RefCountedPinnedAgent) {
+  if (pinnedAgentCache.get(hostname) === entry) {
+    pinnedAgentCache.delete(hostname);
+  }
+  entry.retired = true;
+  closeIfIdle(entry);
+  stopPinnedSweepTimerIfEmpty();
+}
+
+function sweepExpiredPinnedAgents(now = Date.now()) {
+  for (const [hostname, entry] of pinnedAgentCache) {
+    if (now >= entry.expiresAt) {
+      retirePinnedEntry(hostname, entry);
+    }
+  }
+}
+
+function ensurePinnedSweepTimer() {
+  if (pinnedSweepTimer) return;
+  pinnedSweepTimer = setInterval(() => {
+    sweepExpiredPinnedAgents();
+  }, PINNED_AGENT_SWEEP_INTERVAL_MS);
+  pinnedSweepTimer.unref?.();
+}
+
+function retireAllPinnedAgents(): Promise<void[]> {
+  const closes: Array<Promise<void>> = [];
+  for (const [hostname, entry] of Array.from(pinnedAgentCache.entries())) {
+    pinnedAgentCache.delete(hostname);
+    entry.retired = true;
+    if (entry.active === 0 && !entry.closed) {
+      entry.closed = true;
+      closes.push(entry.agent.close().catch(() => {}));
+    }
+  }
+  stopPinnedSweepTimerIfEmpty();
+  return Promise.all(closes);
+}
+
+/** Graceful shutdown / test cleanup helper: retire and close all cached outbound proxy and DNS-pinned agents. */
+export async function closeAiOutboundAgents(): Promise<void> {
+  const closes: Array<Promise<void>> = [];
+  if (cached) {
+    const oldProxy = cached;
+    cached = null;
+    oldProxy.retired = true;
+    if (oldProxy.active === 0 && !oldProxy.closed) {
+      oldProxy.closed = true;
+      closes.push(oldProxy.agent.close().catch(() => {}));
+    }
+  }
+  await Promise.all([retireAllPinnedAgents(), ...closes]);
+}
+
+function canonicalIpKey(records: readonly DnsRecord[]): string {
+  return records.map(r => `${r.family}:${r.address}`).sort().join(',');
+}
+
+function evictPinnedHostIfFull(now: number) {
+  sweepExpiredPinnedAgents(now);
+  while (pinnedAgentCache.size >= AI_PINNED_AGENT_MAX_HOSTS) {
+    let victim: [string, RefCountedPinnedAgent] | undefined;
+    for (const pair of pinnedAgentCache.entries()) {
+      if (pair[1].active === 0) {
+        victim = pair;
+        break;
+      }
+    }
+    if (!victim) {
+      victim = pinnedAgentCache.entries().next().value;
+    }
+    if (!victim) break;
+    retirePinnedEntry(victim[0], victim[1]);
+  }
+}
+
+function acquirePinnedEntry(entry: RefCountedPinnedAgent): { agent: Agent; release: () => void } {
+  entry.active++;
+  let released = false;
+  return {
+    agent: entry.agent,
+    release: () => {
+      if (released) return;
+      released = true;
+      entry.active = Math.max(0, entry.active - 1);
+      closeIfIdle(entry);
+    },
+  };
 }
 
 function acquireProxyAgent(proxy: string): { agent: ProxyAgent; release: () => void } {
@@ -64,7 +183,7 @@ function acquireProxyAgent(proxy: string): { agent: ProxyAgent; release: () => v
       entry.retired = true;
       closeIfIdle(entry);
     }
-    entry = { url: proxy, agent: new ProxyAgent(proxy), active: 0, retired: false };
+    entry = { url: proxy, agent: new ProxyAgent(proxy), active: 0, retired: false, closed: false };
     cached = entry;
   }
   const acquired = entry;
@@ -157,10 +276,30 @@ function toUndiciRequest(
   return { url: input.url, init: reqInit };
 }
 
-async function resolveSafeProductionTarget(
+async function resolvePublicDnsRecords(cleanHost: string, lookup: DnsLookupAll): Promise<DnsRecord[]> {
+  let records: Array<{ address: string; family: number }>;
+  try {
+    records = await lookup(cleanHost, { all: true });
+  } catch {
+    throw new Error('无法解析 AI 接口域名');
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error('无法解析 AI 接口域名');
+  }
+  const snapshot: DnsRecord[] = [];
+  for (const record of records) {
+    if (!record?.address || isPrivateOrSpecialIp(record.address)) {
+      throw new Error('生产环境禁止配置内网或本机地址作为 AI 接口地址');
+    }
+    snapshot.push({ address: record.address, family: record.family });
+  }
+  return snapshot;
+}
+
+function validateProductionUrlSync(
   url: string,
-  options: { lookup?: DnsLookupAll; production?: boolean; skipDns?: boolean } = {},
-): Promise<{ hostname: string; pinnedRecords: DnsRecord[] } | null> {
+  options: { production?: boolean; skipDns?: boolean } = {},
+): { cleanHost: string; needsDnsPinning: boolean } | null {
   const isProduction = options.production ?? process.env.NODE_ENV === 'production';
   if (!isProduction) return null;
   let parsed: URL;
@@ -177,27 +316,84 @@ async function resolveSafeProductionTarget(
     throw new Error('生产环境禁止配置内网或本机地址作为 AI 接口地址');
   }
   const cleanHost = normalizeHostname(parsed.hostname);
-  if (net.isIP(cleanHost) === 0) {
-    const lookup = options.lookup ?? dnsLookupOverride ?? defaultDnsLookup;
-    let records: Array<{ address: string; family: number }>;
-    try {
-      records = await lookup(cleanHost, { all: true });
-    } catch {
-      throw new Error('无法解析 AI 接口域名');
-    }
-    if (!Array.isArray(records) || records.length === 0) {
-      throw new Error('无法解析 AI 接口域名');
-    }
-    const snapshot: DnsRecord[] = [];
-    for (const record of records) {
-      if (!record?.address || isPrivateOrSpecialIp(record.address)) {
-        throw new Error('生产环境禁止配置内网或本机地址作为 AI 接口地址');
-      }
-      snapshot.push({ address: record.address, family: record.family });
-    }
-    return { hostname: cleanHost, pinnedRecords: snapshot };
+  return { cleanHost, needsDnsPinning: net.isIP(cleanHost) === 0 };
+}
+
+async function resolveSafeProductionTarget(
+  url: string,
+  options: { lookup?: DnsLookupAll; production?: boolean; skipDns?: boolean } = {},
+): Promise<{ hostname: string; pinnedRecords: DnsRecord[] } | null> {
+  const validated = validateProductionUrlSync(url, options);
+  if (!validated || !validated.needsDnsPinning) return null;
+  const lookup = options.lookup ?? dnsLookupOverride ?? defaultDnsLookup;
+  const snapshot = await resolvePublicDnsRecords(validated.cleanHost, lookup);
+  return { hostname: validated.cleanHost, pinnedRecords: snapshot };
+}
+
+async function resolveAndAcquirePinnedAgent(
+  url: string,
+  options: { lookup?: DnsLookupAll; production?: boolean; skipDns?: boolean } = {},
+): Promise<{ agent: Agent; release: () => void } | null> {
+  const validated = validateProductionUrlSync(url, options);
+  if (!validated || !validated.needsDnsPinning) return null;
+  const cleanHost = validated.cleanHost;
+  const activeLookup = options.lookup ?? dnsLookupOverride ?? defaultDnsLookup;
+  const now = Date.now();
+  const existing = pinnedAgentCache.get(cleanHost);
+  if (existing && !existing.retired && existing.lookup === activeLookup && now < existing.expiresAt) {
+    // Refresh LRU order on cache hit and reuse the warm DNS-pinned Keep-Alive Agent.
+    pinnedAgentCache.delete(cleanHost);
+    pinnedAgentCache.set(cleanHost, existing);
+    return acquirePinnedEntry(existing);
   }
-  return null;
+  let records: DnsRecord[];
+  try {
+    records = await resolvePublicDnsRecords(cleanHost, activeLookup);
+  } catch (err) {
+    if (existing) retirePinnedEntry(cleanHost, existing);
+    throw err;
+  }
+  const resolvedNow = Date.now();
+  const ipKey = canonicalIpKey(records);
+  const latest = pinnedAgentCache.get(cleanHost);
+  if (
+    latest
+    && latest !== existing
+    && !latest.retired
+    && latest.lookup === activeLookup
+    && latest.ipKey === ipKey
+    && resolvedNow < latest.expiresAt
+  ) {
+    pinnedAgentCache.delete(cleanHost);
+    pinnedAgentCache.set(cleanHost, latest);
+    return acquirePinnedEntry(latest);
+  }
+  if (latest) {
+    retirePinnedEntry(cleanHost, latest);
+  } else if (existing && !existing.retired) {
+    retirePinnedEntry(cleanHost, existing);
+  }
+  evictPinnedHostIfFull(resolvedNow);
+  const entry: RefCountedPinnedAgent = {
+    hostname: cleanHost,
+    ipKey,
+    pinnedRecords: records,
+    lookup: activeLookup,
+    agent: new Agent({
+      keepAliveTimeout: AI_PINNED_AGENT_TTL_MS,
+      connections: PINNED_AGENT_CONNECTIONS,
+      connect: {
+        lookup: createPinnedLookup(cleanHost, records) as any,
+      },
+    }),
+    expiresAt: resolvedNow + AI_PINNED_AGENT_TTL_MS,
+    active: 0,
+    retired: false,
+    closed: false,
+  };
+  pinnedAgentCache.set(cleanHost, entry);
+  ensurePinnedSweepTimer();
+  return acquirePinnedEntry(entry);
 }
 
 /**
@@ -239,16 +435,11 @@ export function aiFetch(
       release();
     }
   };
-  const sendDirect = async (target: { hostname: string; pinnedRecords: DnsRecord[] } | null): Promise<Response> => {
-    if (!target) {
+  const sendDirect = async (acquiredPinned: { agent: Agent; release: () => void } | null): Promise<Response> => {
+    if (!acquiredPinned) {
       return (options?.fetchImpl ?? fetch)(input, request);
     }
-    // Pin the validated public IP addresses on an undici Agent to prevent DNS rebinding TOCTOU.
-    const pinnedAgent = new Agent({
-      connect: {
-        lookup: createPinnedLookup(target.hostname, target.pinnedRecords) as any,
-      },
-    });
+    const { agent: pinnedAgent, release } = acquiredPinned;
     const req = toUndiciRequest(input, init);
     try {
       if (options?.fetchImpl) {
@@ -256,22 +447,23 @@ export function aiFetch(
       }
       return await (undiciFetch(req.url, { ...(req.init as any), dispatcher: pinnedAgent }) as unknown as Promise<Response>);
     } finally {
-      void pinnedAgent.close().catch(() => {});
+      release();
     }
   };
   if (!isProduction) {
     return useProxy ? sendProxied() : sendDirect(null);
   }
-  return resolveSafeProductionTarget(url, {
+  return resolveAndAcquirePinnedAgent(url, {
     lookup: options?.lookup,
     production: true,
     skipDns: useProxy,
-  }).then(target => {
+  }).then(acquiredPinned => {
     if (effectiveSignal?.aborted) {
       acquiredProxy?.release();
+      acquiredPinned?.release();
       return Promise.reject(effectiveSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
     }
-    return useProxy ? sendProxied() : sendDirect(target);
+    return useProxy ? sendProxied() : sendDirect(acquiredPinned);
   }, err => {
     acquiredProxy?.release();
     throw err;

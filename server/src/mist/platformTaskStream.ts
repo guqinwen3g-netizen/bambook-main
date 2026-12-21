@@ -604,6 +604,7 @@ export function createFinishResultStreamer(
   let jsonAlphaBearerPending = false;
   let insideResult = false;
   let finishedResult = false;
+  let nameConfirmed = false;
   let discarded = false;
   let escapeMode = false;
   let unicodeBuf: string | null = null;
@@ -819,6 +820,20 @@ export function createFinishResultStreamer(
       if (header.argsResultStart === undefined) return false;
       scanPos = header.argsResultStart;
       insideResult = true;
+      nameConfirmed = true;
+      return true;
+    }
+    // 兼容 "arguments" 先于 "name" 到达的键序：确认 arguments.action === 'finish' 后先行流式推送，随后核对末尾 "name" 与 verifyFinal，不符即 onDiscard()。
+    if (header.name === undefined && header.argsAction !== undefined) {
+      if (header.argsAction !== 'finish') {
+        discarded = true;
+        onDiscard();
+        return false;
+      }
+      if (header.argsResultStart === undefined) return false;
+      scanPos = header.argsResultStart;
+      insideResult = true;
+      nameConfirmed = false;
       return true;
     }
     // 简写 JSON：{"action":"finish","result":"..."} 或 {"action":"answer","text":"..."}
@@ -830,12 +845,40 @@ export function createFinishResultStreamer(
     if (header.action === undefined || header.shorthandValueStart === undefined) return false;
     scanPos = header.shorthandValueStart;
     insideResult = true;
+    nameConfirmed = true;
     return true;
+  };
+
+  const checkDeferredNameHeader = () => {
+    if (discarded || nameConfirmed || mode !== 'json') return;
+    const header = scanTaskJsonHeader(raw, leadingPos);
+    if (!header) return;
+    if (header.rootArray || header.sawCallsArray || (header.name !== undefined && header.name !== 'bambook_task')) {
+      jsonPending = '';
+      discarded = true;
+      onDiscard();
+      return;
+    }
+    if (header.name === 'bambook_task') {
+      nameConfirmed = true;
+    }
   };
 
   return {
     push(chunk: string) {
-      if (!chunk || discarded || finishedResult) return;
+      if (!chunk || discarded) return;
+      if (finishedResult) {
+        if (nameConfirmed || mode !== 'json') return;
+        if (raw.length + chunk.length > MAX_STREAM_SCAN_BUFFER_CHARS) {
+          raw = '';
+          discarded = true;
+          onDiscard();
+          return;
+        }
+        raw += chunk;
+        checkDeferredNameHeader();
+        return;
+      }
       if (raw.length + chunk.length > MAX_STREAM_SCAN_BUFFER_CHARS) {
         plainPending = '';
         plainPrevChar = '';
@@ -903,6 +946,9 @@ export function createFinishResultStreamer(
         out += ch;
       }
       flushJsonDecoded(out, finishedResult);
+      if (finishedResult && !nameConfirmed) {
+        checkDeferredNameHeader();
+      }
     },
     verifyFinal(planOrBatch: { name: string; arguments: Record<string, unknown> } | ReadonlyArray<{ name: string; arguments: Record<string, unknown> }>) {
       if (discarded) return;
@@ -946,6 +992,7 @@ export function createFinishResultStreamer(
       jsonAlphaBearerPending = false;
       insideResult = false;
       finishedResult = false;
+      nameConfirmed = false;
       discarded = false;
       escapeMode = false;
       unicodeBuf = null;

@@ -312,12 +312,38 @@ const fileOwner=(row:MistWorkspaceRow)=>companyRow(row)?undefined:row.ownerId;
 /** 本次读取时为该行解析的受限范围（undefined = 不裁剪）；随行对象存活，不写入状态。 */
 const ROW_SCOPE=new WeakMap<object,MistDataScope>();
 const ROW_FILE_PRIVACY = new WeakMap<object, FilePrivacyContext>();
+const ACCESS_VIEW_CACHE = new WeakMap<object, Map<string, ReturnType<typeof projectState>>>();
 /** Exact state loaded under the write lock, before roster/normalization changes. Never serialized. */
 const ORIGINAL_WRITE_STATE = new WeakMap<object, MistState>();
 const OWN_TEAMS = new WeakMap<object, string[]>();
 const TASK_PROPOSAL_ACCESS = new WeakMap<object,Map<string,{visible:boolean;blocked?:string}>>();
 const AGENT_READ_SNAPSHOT = new WeakMap<object,{workspaceId:string;userId:string;revision:number}>();
 const scopeOf=(row:MistWorkspaceRow)=>ROW_SCOPE.get(row);
+function accessViewCacheKey(row: MistWorkspaceRow, actor: TokenPayload, scope?: MistDataScope): string {
+  const roles = [...(actor.roles ?? [])].sort();
+  const perms = [...(actor.permissions ?? [])].sort();
+  const ceiling = actor.permissionCeiling === undefined ? null : [...actor.permissionCeiling].sort();
+  const scopeKey = scope
+    ? {
+        u: [...scope.userIds].sort(),
+        t: [...scope.teamIds].sort(),
+        l: [...(scope.lines ?? [])].sort(),
+      }
+    : null;
+  const fileCount = Array.isArray(row.state?.files) ? row.state.files.length : 0;
+  return JSON.stringify([
+    row.revision,
+    actor.userId ?? '',
+    actor.companyId ?? null,
+    actor.authorizationLoaded === true ? 1 : 0,
+    roles,
+    perms,
+    ceiling,
+    scopeKey,
+    ROW_FILE_PRIVACY.has(row) ? 1 : 0,
+    fileCount,
+  ]);
+}
 const platformTaskRequiresRead=(task:TaskRecord)=>task.platform?.requiresRead===true||!!task.requiredRead;
 const candidateIds=(row:MistWorkspaceRow)=>companyRow(row)?memberIds(row.state):[row.ownerId,...memberIds(row.state)];
 const DEFAULT_NOW = () => new Date();
@@ -410,7 +436,8 @@ export class MistRepository {
   }
   async platformTaskContext(prior:AgentActor):Promise<PlatformTaskContext>{
     if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);
-    return this.transact(async db=>{const{actor,row}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat'),c=(await taskRecord(db,row.id,prior.agentTaskLease!.taskId)).value;
+    return this.transact(async db=>{const{actor,row}=await this.own(db,prior,prior.agentTaskLease!.workspaceId,'ai:chat',false,false,false,false,true),c=(await taskRecord(db,row.id,prior.agentTaskLease!.taskId)).value;
+      await this.prepareTaskProposalAccess(db,row,actor,c.id);
       const task=taskView(c,actor,Date.now());
       if(c.conversationHistory){
         const history=await Promise.all(c.conversationHistory.taskIds.map(async id=>(await taskRecord(db,row.id,id)).value));
@@ -639,6 +666,7 @@ export class MistRepository {
   }
   private async prepareFileAccess(row: MistWorkspaceRow) {
     ROW_FILE_PRIVACY.set(row, await prepareFilePrivacy(this.files, row.id, row.state));
+    ACCESS_VIEW_CACHE.delete(row);
   }
   private filePrivacy(row: MistWorkspaceRow, state = row.state): FilePrivacyContext {
     const prepared = ROW_FILE_PRIVACY.get(row), digests = new Map(prepared?.digests);
@@ -646,7 +674,20 @@ export class MistRepository {
     return { digests, unavailable: prepared?.unavailable || new Set<string>(), current: row.state };
   }
   private accessView(row: MistWorkspaceRow, actor: TokenPayload, scope = scopeOf(row), state = row.state) {
-    return projectState(state, actor, this.emptyState(actor), fileOwner(row), scope, this.filePrivacy(row, state), row.id);
+    if (state !== row.state) {
+      return projectState(state, actor, this.emptyState(actor), fileOwner(row), scope, this.filePrivacy(row, state), row.id);
+    }
+    const key = accessViewCacheKey(row, actor, scope);
+    let bucket = ACCESS_VIEW_CACHE.get(row);
+    const hit = bucket?.get(key);
+    if (hit) return hit;
+    const projected = projectState(state, actor, this.emptyState(actor), fileOwner(row), scope, this.filePrivacy(row, state), row.id);
+    if (!bucket) {
+      bucket = new Map();
+      ACCESS_VIEW_CACHE.set(row, bucket);
+    }
+    bucket.set(key, projected);
+    return projected;
   }
   private stripAuthorizedProposalSources(row: MistWorkspaceRow, actor: TokenPayload, visible: MistState, command: unknown): unknown {
     const c = command as { type?: unknown; payload?: unknown } | null | undefined;
@@ -870,8 +911,8 @@ export class MistRepository {
     }
     return readableCommand(command,actor,this.contract.mistCommandPermission);
   }
-  private async prepareTaskProposalAccess(db:any,row:MistWorkspaceRow,actor:TokenPayload){
-    const proposals=(row.state.agentProposals??[]).filter(p=>p.taskId&&p.ownerId===actor.userId),access=new Map<string,{visible:boolean;blocked?:string}>();
+  private async prepareTaskProposalAccess(db:any,row:MistWorkspaceRow,actor:TokenPayload,taskId?:string){
+    const proposals=(row.state.agentProposals??[]).filter(p=>p.taskId&&p.ownerId===actor.userId&&(taskId===undefined||p.taskId===taskId)),access=new Map<string,{visible:boolean;blocked?:string}>();
     TASK_PROPOSAL_ACCESS.set(row,access);if(!proposals.length)return;
     const records=await db.mistCommandReceipt.findMany({where:{workspaceId:row.id,actorId:actor.userId,inputHash:TASK_HASH,requestId:{in:[...new Set(proposals.map(p=>TASK_PREFIX+p.taskId))]}}});
     const tasks=new Map<string,TaskRecord>();for(const r of records)try{const c=readTaskRecord(r,row.id);tasks.set(c.id,c);}catch(e){if(!(e instanceof MistApiError))throw e;}
@@ -909,16 +950,21 @@ export class MistRepository {
   private view(row: MistWorkspaceRow, actor: TokenPayload) {
     const projected = this.accessView(row, actor, scopeOf(row)), owner = isOwner(row, actor), company = companyRow(row);
     const proposalSources=projected.state.agentProposals?.some(p=>!p.taskId)?(command:unknown)=>this.visibleCommandSources(row,actor,projected.state,command):undefined;
-    if(projected.state.agentProposals)projected.state.agentProposals=projected.state.agentProposals.map(p=>{
-      const access=p.taskId?TASK_PROPOSAL_ACCESS.get(row)?.get(p.id):undefined;
-      if(this.proposalReadable(row,actor,p.command)&&(p.taskId?access?.visible:proposalSources?.(p.command)))return {...p,risk:p.state==='pending'?effectiveAgentCommandRisk(p.command,row.state):p.risk??agentCommandRisk(p.command.type),...(access?.blocked?{taskBlocked:access.blocked}:{})};
-      return {id:p.id,ownerId:p.ownerId,owner:p.owner,createdAt:p.createdAt,state:p.state,...(p.taskId?{taskId:p.taskId}:{}),command:{type:'unavailable',payload:{}},summary:['提议来源已不可见'],unavailable:true,taskBlocked:p.taskId?'请停止任务或拒绝此提议':'请拒绝此提议后重新核对'};
-    });
+    const viewState = projected.state.agentProposals
+      ? {
+          ...projected.state,
+          agentProposals: projected.state.agentProposals.map(p=>{
+            const access=p.taskId?TASK_PROPOSAL_ACCESS.get(row)?.get(p.id):undefined;
+            if(this.proposalReadable(row,actor,p.command)&&(p.taskId?access?.visible:proposalSources?.(p.command)))return {...p,risk:p.state==='pending'?effectiveAgentCommandRisk(p.command,row.state):p.risk??agentCommandRisk(p.command.type),...(access?.blocked?{taskBlocked:access.blocked}:{})};
+            return {id:p.id,ownerId:p.ownerId,owner:p.owner,createdAt:p.createdAt,state:p.state,...(p.taskId?{taskId:p.taskId}:{}),command:{type:'unavailable',payload:{}},summary:['提议来源已不可见'],unavailable:true,taskBlocked:p.taskId?'请停止任务或拒绝此提议':'请拒绝此提议后重新核对'};
+          }),
+        }
+      : projected.state;
     // Ship only already-authorized record references for the user's own groups.
     // Conditions, exclusions and management history remain behind hr:write.
     const teamViews: NonNullable<MistWorkspaceAccess['teamViews']> = {};
     const ownTeams = OWN_TEAMS.get(row) ?? [];
-    const graph = ownTeams.length ? buildTeamScopeGraph(row.state) : undefined, allowed = ownTeams.length ? buildTeamScopeGraph(projected.state) : undefined;
+    const graph = ownTeams.length ? buildTeamScopeGraph(row.state) : undefined, allowed = ownTeams.length ? buildTeamScopeGraph(viewState) : undefined;
     for (const teamId of ownTeams) {
       const configured = row.state.teamScopes?.find(team => team.teamId === teamId);
       const resolved = configured ? resolveTeamScope(row.state, configured, graph!) : undefined;
@@ -929,21 +975,21 @@ export class MistRepository {
     }
     const access: MistWorkspaceAccess = { role: owner ? 'owner' : 'member', canManageMembers: owner && !company, canManageCompany: company ? canMaintainCompany(actor) : owner, ...(company ? { companyLibrary: true, teamViews } : {}), ...(scopeOf(row) ? {manageableCustomerIds: (row.state.customers??[]).filter(customer=>scopeOf(row)!.userIds.includes(customer.ownerId)).map(customer=>customer.id)} : {}), hidden: projected.hidden.map(s => ({ key: s.key, label: s.label, permissions: [...s.permissions] })) };
     const scope=scopeOf(row), materialIssueTargets=scope&&hasScope(actor,'inventory:read')&&hasScope(actor,'inventory:write')?scopedMaterialIssueTargets(row.state,scope):undefined;
-    const directTargets=scope&&hasScope(actor,'procurement:read')&&hasScope(actor,'procurement:write')?Object.fromEntries(Object.entries(scopedMaterialDeliveryTargets(row.state,scope)).filter(([id])=>projected.state.fulfillment.purchases.some(p=>p.id===id))):undefined;
-    const financialDisposals=hasScope(actor,'invoices:read')&&hasScope(actor,'vouchers:read')&&hasScope(actor,'procurement:read')?financialDisposalViews(row.state,new Set((projected.state.fulfillment?.purchases||[]).map(p=>p.id))):undefined;
+    const directTargets=scope&&hasScope(actor,'procurement:read')&&hasScope(actor,'procurement:write')?Object.fromEntries(Object.entries(scopedMaterialDeliveryTargets(row.state,scope)).filter(([id])=>viewState.fulfillment.purchases.some(p=>p.id===id))):undefined;
+    const financialDisposals=hasScope(actor,'invoices:read')&&hasScope(actor,'vouchers:read')&&hasScope(actor,'procurement:read')?financialDisposalViews(row.state,new Set((viewState.fulfillment?.purchases||[]).map(p=>p.id))):undefined;
     const fabricAccess=scope&&hasScope(actor,'orders:read')&&hasScope(actor,'orders:write')?scopedFabricAccess(row.state,scope,actor.userId,actor.displayName||actor.userId,hasScope(actor,'production:read')&&hasScope(actor,'products:read')&&hasScope(actor,'qc:read')):undefined;
     const fabricDestinations=scope&&hasScope(actor,'orders:read')?scopedFabricDestinations(row.state,scope):undefined;
-    const shipmentReleaseGates=projectShipmentReleaseGates(row.state,projected.state,actor,row.companyId);
-    const shipmentStockOptions=hasScope(actor,'shipments:read')||hasScope(actor,'orders:read')?warehouseShipmentStockOptions(row.state,projected.state):undefined;
-    const visibleDevs=projected.state.devs||[];
+    const shipmentReleaseGates=projectShipmentReleaseGates(row.state,viewState,actor,row.companyId);
+    const shipmentStockOptions=hasScope(actor,'shipments:read')||hasScope(actor,'orders:read')?warehouseShipmentStockOptions(row.state,viewState):undefined;
+    const visibleDevs=viewState.devs||[];
     const incomingScope=scope?scopedVisibility(row.state,scope,false).get('devs')!:new Set(visibleDevs.map(dev=>dev.id));
     const incomingReadable=hasScope(actor,'products:read')?visibleDevs.filter(dev=>incomingScope.has(dev.id)).map(dev=>dev.id):[];
     const developmentIncomingAccess={readableDevIds:incomingReadable,writableDevIds:hasScope(actor,'products:write')?[...incomingReadable]:[]};
-    const developmentReferenceAccess=projectDevelopmentReferenceAccess(row.state,projected.state,actor,scope);
-    const visibleVersions=new Set((projected.state.versions??[]).map(v=>v.id));
-    const developmentTaskClosePlans=hasScope(actor,'products:read')&&hasScope(actor,'products:write')?Object.fromEntries((projected.state.devs??[]).filter(dev=>incomingScope.has(dev.id)).map(dev=>{const plan=developmentTaskClosePlan(row.state,dev),visible=plan.tasks.filter(task=>visibleVersions.has(task.versionId));return[dev.id,visible.length===plan.tasks.length?plan:{...plan,tasks:visible,unavailable:true}];})):{};
+    const developmentReferenceAccess=projectDevelopmentReferenceAccess(row.state,viewState,actor,scope);
+    const visibleVersions=new Set((viewState.versions??[]).map(v=>v.id));
+    const developmentTaskClosePlans=hasScope(actor,'products:read')&&hasScope(actor,'products:write')?Object.fromEntries((viewState.devs??[]).filter(dev=>incomingScope.has(dev.id)).map(dev=>{const plan=developmentTaskClosePlan(row.state,dev),visible=plan.tasks.filter(task=>visibleVersions.has(task.versionId));return[dev.id,visible.length===plan.tasks.length?plan:{...plan,tasks:visible,unavailable:true}];})):{};
 
-    return { ...publicWorkspace({ ...row, state: projected.state }), access,developmentIncomingAccess,developmentReferenceAccess,developmentTaskClosePlans,...(shipmentReleaseGates?{shipmentReleaseGates}:{}),...(shipmentStockOptions?{shipmentStockOptions}:{}),...(projected.costMaterialBasis!==undefined?{costMaterialBasis:projected.costMaterialBasis}:{}),...(projected.costClaimBasis!==undefined?{costClaimBasis:projected.costClaimBasis}:{}),...(materialIssueTargets?{materialIssueTargets}:{}),...(directTargets?{materialDeliveryTargets:directTargets}:{}),...(financialDisposals?{financialDisposals}:{}),...(fabricAccess?{scopedFabricAccess:fabricAccess}:{}),...(fabricDestinations?{scopedFabricDestinations:fabricDestinations}:{}) };
+    return { ...publicWorkspace({ ...row, state: viewState }), access,developmentIncomingAccess,developmentReferenceAccess,developmentTaskClosePlans,...(shipmentReleaseGates?{shipmentReleaseGates}:{}),...(shipmentStockOptions?{shipmentStockOptions}:{}),...(projected.costMaterialBasis!==undefined?{costMaterialBasis:projected.costMaterialBasis}:{}),...(projected.costClaimBasis!==undefined?{costClaimBasis:projected.costClaimBasis}:{}),...(materialIssueTargets?{materialIssueTargets}:{}),...(directTargets?{materialDeliveryTargets:directTargets}:{}),...(financialDisposals?{financialDisposals}:{}),...(fabricAccess?{scopedFabricAccess:fabricAccess}:{}),...(fabricDestinations?{scopedFabricDestinations:fabricDestinations}:{}) };
   }
   /**
    * 精简 AI 只读投影（供 getForAgent / getForAssistant）：
@@ -957,36 +1003,40 @@ export class MistRepository {
     const projected = this.accessView(row, actor, scope);
     const owner = isOwner(row, actor);
     const company = companyRow(row);
+    let viewState = projected.state;
     if (options.includeAgentReadContext) {
       const proposalSources = projected.state.agentProposals?.some(p => !p.taskId)
         ? (command: unknown) => this.visibleCommandSources(row, actor, projected.state, command)
         : undefined;
       if (projected.state.agentProposals?.length) {
-        projected.state.agentProposals = projected.state.agentProposals.map(p => {
-          const access = p.taskId ? TASK_PROPOSAL_ACCESS.get(row)?.get(p.id) : undefined;
-          if (this.proposalReadable(row, actor, p.command) && (p.taskId ? access?.visible : proposalSources?.(p.command))) {
+        viewState = {
+          ...projected.state,
+          agentProposals: projected.state.agentProposals.map(p => {
+            const access = p.taskId ? TASK_PROPOSAL_ACCESS.get(row)?.get(p.id) : undefined;
+            if (this.proposalReadable(row, actor, p.command) && (p.taskId ? access?.visible : proposalSources?.(p.command))) {
+              return {
+                ...p,
+                risk: p.state === 'pending' ? effectiveAgentCommandRisk(p.command, row.state) : p.risk ?? agentCommandRisk(p.command.type),
+                ...(access?.blocked ? { taskBlocked: access.blocked } : {}),
+              };
+            }
             return {
-              ...p,
-              risk: p.state === 'pending' ? effectiveAgentCommandRisk(p.command, row.state) : p.risk ?? agentCommandRisk(p.command.type),
-              ...(access?.blocked ? { taskBlocked: access.blocked } : {}),
+              id: p.id,
+              ownerId: p.ownerId,
+              owner: p.owner,
+              createdAt: p.createdAt,
+              state: p.state,
+              ...(p.taskId ? { taskId: p.taskId } : {}),
+              command: { type: 'unavailable', payload: {} },
+              summary: ['提议来源已不可见'],
+              unavailable: true,
+              taskBlocked: p.taskId ? '请停止任务或拒绝此提议' : '请拒绝此提议后重新核对',
             };
-          }
-          return {
-            id: p.id,
-            ownerId: p.ownerId,
-            owner: p.owner,
-            createdAt: p.createdAt,
-            state: p.state,
-            ...(p.taskId ? { taskId: p.taskId } : {}),
-            command: { type: 'unavailable', payload: {} },
-            summary: ['提议来源已不可见'],
-            unavailable: true,
-            taskBlocked: p.taskId ? '请停止任务或拒绝此提议' : '请拒绝此提议后重新核对',
-          };
-        });
+          }),
+        };
       }
     } else if (projected.state.agentProposals?.length) {
-      projected.state.agentProposals = [];
+      viewState = { ...projected.state, agentProposals: [] };
     }
     const access: MistWorkspaceAccess = {
       role: owner ? 'owner' : 'member',
@@ -996,15 +1046,15 @@ export class MistRepository {
       hidden: projected.hidden.map(s => ({ key: s.key, label: s.label, permissions: [...s.permissions] })),
     };
     if (!options.includeAgentReadContext) {
-      return { ...publicWorkspace({ ...row, state: projected.state }), access };
+      return { ...publicWorkspace({ ...row, state: viewState }), access };
     }
-    const visibleDevs = projected.state.devs ?? [];
+    const visibleDevs = viewState.devs ?? [];
     const canReadProducts = hasScope(actor, 'products:read');
     const canWriteProducts = canReadProducts && hasScope(actor, 'products:write');
     let developmentTaskClosePlans: Record<string, ReturnType<typeof developmentTaskClosePlan>> = {};
     if (canWriteProducts && visibleDevs.length) {
       const incomingScope = scope ? scopedVisibility(row.state, scope, false).get('devs')! : new Set(visibleDevs.map(dev => dev.id));
-      const visibleVersions = new Set((projected.state.versions ?? []).map(v => v.id));
+      const visibleVersions = new Set((viewState.versions ?? []).map(v => v.id));
       developmentTaskClosePlans = Object.fromEntries(
         visibleDevs.filter(dev => incomingScope.has(dev.id)).map(dev => {
           const plan = developmentTaskClosePlan(row.state, dev);
@@ -1015,7 +1065,7 @@ export class MistRepository {
     }
     const hasSampleRefs = canReadProducts && visibleDevs.length > 0 && (row.state.devs ?? []).some(dev => (dev.sampleReferences?.length ?? 0) > 0);
     const developmentReferenceAccess = hasSampleRefs
-      ? projectDevelopmentReferenceAccess(row.state, projected.state, actor, scope)
+      ? projectDevelopmentReferenceAccess(row.state, viewState, actor, scope)
       : {
           readableDevIds: canReadProducts ? visibleDevs.map(dev => dev.id) : [],
           writableDevIds: [],
@@ -1023,7 +1073,7 @@ export class MistRepository {
           referencesByDev: Object.fromEntries((canReadProducts ? visibleDevs : []).map(dev => [dev.id, []])),
         };
     return {
-      ...publicWorkspace({ ...row, state: projected.state }),
+      ...publicWorkspace({ ...row, state: viewState }),
       access,
       developmentReferenceAccess,
       developmentTaskClosePlans,

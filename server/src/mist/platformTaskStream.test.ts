@@ -771,4 +771,47 @@ describe('createFinishResultStreamer', () => {
       expect(emitted.join(''), `plain: ${tc.chunks.join('')}`).not.toMatch(tc.secretRe);
     }
   });
+
+  it('P0-2: streams finish.result when arguments precedes name and discards if trailing name is not bambook_task', () => {
+    // 1) Valid reversed key order: arguments before name -> streams incrementally and succeeds on verifyFinal
+    const okChunks: string[] = [];
+    let okDiscarded = false;
+    const okStreamer = createFinishResultStreamer(
+      chunk => okChunks.push(chunk),
+      () => { okDiscarded = true; },
+    );
+    const reversedValid = '{"arguments":{"action":"finish","outcome":"succeeded","result":"已核对两张订单。\\n无逾期。"},"name":"bambook_task"}';
+    for (let i = 0; i < reversedValid.length; i += 4) {
+      okStreamer.push(reversedValid.slice(i, i + 4));
+    }
+    okStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded' } });
+    expect(okDiscarded).toBe(false);
+    expect(okChunks.length).toBeGreaterThan(2);
+    expect(okChunks.join('')).toBe('已核对两张订单。\n无逾期。');
+
+    // 2) Reversed key order with mismatched trailing name -> calls onDiscard() immediately when name arrives
+    const badChunks: string[] = [];
+    let badDiscarded = false;
+    const badStreamer = createFinishResultStreamer(
+      chunk => badChunks.push(chunk),
+      () => { badDiscarded = true; badChunks.length = 0; },
+    );
+    const reversedBad = '{"arguments":{"action":"finish","outcome":"succeeded","result":"不应保留的预览"},"name":"bambook_execute"}';
+    for (let i = 0; i < reversedBad.length; i += 5) {
+      badStreamer.push(reversedBad.slice(i, i + 5));
+    }
+    expect(badDiscarded).toBe(true);
+    expect(badChunks).toEqual([]);
+
+    // 3) Reversed key order with non-finish action -> discards with 0 emitted chunks
+    const qChunks: string[] = [];
+    let qDiscarded = false;
+    const qStreamer = createFinishResultStreamer(
+      chunk => qChunks.push(chunk),
+      () => { qDiscarded = true; },
+    );
+    qStreamer.push('{"arguments":{"action":"question","question":"缺数量"},"name":"bambook_task"}');
+    expect(qDiscarded).toBe(true);
+    expect(qChunks).toEqual([]);
+  });
 });

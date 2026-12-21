@@ -291,9 +291,12 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     // 提交结算属中风险：委托只能建提议，本人确认后执行。
     expect(commands.find((c: any) => c.type === 'payable.settlement.submit')).toMatchObject({ via: 'confirm' });
     expect(commands.find((c: any) => c.type === 'payable.settlement.confirm')).toMatchObject({ via: 'confirm' });
-    const governance = (await tool('bambook_commands', { prefix: 'order.governance.saveDraft' })).structuredContent.commands[0];
-    expect(governance.types?.OrderGovernanceInput).toContain('quantityBasisNote');
-    expect((await tool('bambook_commands', {})).structuredContent.commands.some((c: any) => c.types)).toBe(false);
+    const governanceRes = (await tool('bambook_commands', { prefix: 'order.governance.saveDraft' })).structuredContent;
+    expect(governanceRes.commands[0]?.type).toBe('order.governance.saveDraft');
+    expect(governanceRes.sharedTypes?.OrderGovernanceInput).toContain('quantityBasisNote');
+    const summaryRes = (await tool('bambook_commands', {})).structuredContent;
+    expect(summaryRes.commands.some((c: any) => c.types)).toBe(false);
+    expect(summaryRes.sharedTypes).toBeUndefined();
     const command = { type: 'payable.settlement.submit', payload: { purchaseId: po.id, receiptIds: [receipt.id], note: '首批实收结算' } };
     const preview = (await tool('bambook_preview', { workspaceId: workspace.id, command })).structuredContent;
     expect(preview.via).toBe('confirm');
@@ -2818,7 +2821,7 @@ describe('W176 MCP hardening: fabric cost error redaction, proposal summary sani
     const blockedQuery = await call(repo, opActor, 'bambook_commands', { query: blockedCmd!.type });
     expect(blockedQuery.isError).toBeUndefined();
     expect(blockedQuery.structuredContent.commands).toEqual([]);
-    expect(blockedQuery.structuredContent.types).toBeUndefined();
+    expect(blockedQuery.structuredContent.sharedTypes).toBeUndefined();
 
     const cmdWithTypes = MIST_COMMAND_CATALOG.find(c => agentCommandSensitivity(c.type) !== 'blocked' && c.types);
     expect(cmdWithTypes).toBeDefined();
@@ -2826,7 +2829,10 @@ describe('W176 MCP hardening: fabric cost error redaction, proposal summary sani
     expect(matchedQuery.isError).toBeUndefined();
     const matchedEntry = matchedQuery.structuredContent.commands.find((c: any) => c.type === cmdWithTypes!.type);
     expect(matchedEntry).toBeDefined();
-    expect(matchedEntry.types).toEqual(cmdWithTypes!.types);
+    expect(matchedEntry.types).toBeUndefined();
+    for (const [typeName, typeDef] of Object.entries(cmdWithTypes!.types!)) {
+      expect(matchedQuery.structuredContent.sharedTypes?.[typeName]).toBe(typeDef);
+    }
 
     // 2. bambook_query supports offset / nextOffset and rejects invalid offset
     const page1 = await call(repo, opActor, 'bambook_query', { workspaceId: 'ws-page', type: 'order', limit: 2, offset: 0 });
@@ -2849,5 +2855,99 @@ describe('W176 MCP hardening: fabric cost error redaction, proposal summary sani
 
     expect((await call(repo, opActor, 'bambook_query', { workspaceId: 'ws-page', type: 'order', offset: -1 })).isError).toBe(true);
     expect((await call(repo, opActor, 'bambook_query', { workspaceId: 'ws-page', type: 'order', offset: 1.5 })).isError).toBe(true);
+  });
+
+  it('W2-A: compresses formatTaskToolsForPrompt DSL, hoists bambook_commands sharedTypes, and supports bambook_query filters/sorting/limit-30', async () => {
+    const ownerActor = {
+      userId: 'u-w2a',
+      actorKind: 'agent',
+      agentSessionId: 's-w2a',
+      roles: ['owner'],
+      agentMode: 'operate',
+      agentTaskLease: { taskId: 't-w2a', workspaceId: 'ws-w2a', runId: 'r-w2a' },
+    } as any;
+
+    // 1) Compact DSL hides bambook_preview by default and expands fabric_cost_calc only on demand; external MCP tools/list stays full JSON Schema
+    const rawJsonSchemaSize = JSON.stringify(taskMcpTools(ownerActor).map(({ annotations: _a, ...t }) => t)).length;
+    const compactDefault = formatTaskToolsForPrompt(ownerActor);
+    const compactWithFabric = formatTaskToolsForPrompt(ownerActor, { includeFabricCalcDetail: true });
+    expect(compactDefault.length).toBeLessThan(rawJsonSchemaSize * 0.35);
+    expect(compactDefault).not.toContain('"bambook_preview"');
+    expect(compactDefault).not.toContain('additionalProperties');
+    expect(compactDefault).not.toContain('overridePricePerKg');
+    expect(compactWithFabric).toContain('overridePricePerKg');
+    expect(compactWithFabric).toContain('finishAddonBackingPrices');
+    expect(compactWithFabric.length).toBeGreaterThan(compactDefault.length);
+    // External MCP tools/list retains bambook_preview and full JSON Schema
+    expect(mcpToolsForActor(ownerActor).some(t => t.name === 'bambook_preview')).toBe(true);
+
+    // 2) bambook_commands hoists deduplicated types into top-level sharedTypes
+    const repo = makeRepo(ownerActor);
+    const orderCmds = await call(repo, ownerActor, 'bambook_commands', { prefix: 'order.', limit: 50 });
+    expect(orderCmds.isError).toBeUndefined();
+    expect(orderCmds.structuredContent.sharedTypes).toBeDefined();
+    expect(Object.keys(orderCmds.structuredContent.sharedTypes).length).toBeGreaterThan(0);
+    expect(orderCmds.structuredContent.commands.every((c: any) => c.types === undefined)).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(orderCmds.structuredContent), 'utf8')).toBeLessThanOrEqual(COMMANDS_MAX_BYTES);
+
+    // 3) bambook_query filters, sorting, and limit up to 30
+    const orders = Array.from({ length: 32 }, (_, i) => ({
+      id: `ord-w2a-${i + 1}`,
+      code: `SO-W2A-${String(i + 1).padStart(2, '0')}`,
+      customer: 'Synthetic Buyer',
+      status: i < 2 ? 'closed' : i < 15 ? 'confirmed' : 'production',
+      due: i < 5 ? '2026-12-01' : `2026-12-${String((i % 20) + 10).padStart(2, '0')}`,
+      amount: (i + 1) * 100,
+      updatedAt: `2026-12-${String((i % 20) + 1).padStart(2, '0')}T00:00:00Z`,
+    }));
+    const filterRepo = {
+      ...repo,
+      getForAgent: vi.fn(async () => ({
+        workspace: {
+          id: 'ws-w2a',
+          name: '测试公司',
+          revision: 3,
+          state: { settings: { businessClock: { date: '2026-12-15' } }, orders },
+        },
+        actor: ownerActor,
+      })),
+    } as unknown as McpRepository;
+
+    // limit=30 succeeds, limit=31 fails cleanly
+    const lim30 = await call(filterRepo, ownerActor, 'bambook_query', { workspaceId: 'ws-w2a', type: 'order', limit: 30 });
+    expect(lim30.isError).toBeUndefined();
+    expect(lim30.structuredContent.results).toHaveLength(30);
+    expect((await call(filterRepo, ownerActor, 'bambook_query', { workspaceId: 'ws-w2a', type: 'order', limit: 31 })).isError).toBe(true);
+
+    // status array + onlyOpen + sortBy amount desc
+    const filtered = await call(filterRepo, ownerActor, 'bambook_query', {
+      workspaceId: 'ws-w2a',
+      type: 'order',
+      status: ['confirmed', 'closed'],
+      onlyOpen: true,
+      sortBy: 'amount',
+      sortOrder: 'desc',
+      limit: 5,
+    });
+    expect(filtered.isError).toBeUndefined();
+    expect(filtered.structuredContent.total).toBe(13);
+    expect(filtered.structuredContent.results[0].id).toBe('ord-w2a-15');
+
+    // overdueOnly excludes closed items and items due >= businessDate (2026-12-15)
+    const overdue = await call(filterRepo, ownerActor, 'bambook_query', {
+      workspaceId: 'ws-w2a',
+      type: 'order',
+      overdueOnly: true,
+      sortBy: 'due',
+      limit: 30,
+    });
+    expect(overdue.isError).toBeUndefined();
+    expect(overdue.structuredContent.results.every((r: any) => r.summary.status !== 'closed' && r.summary.due < '2026-12-15')).toBe(true);
+
+    // Validation guards
+    expect((await call(filterRepo, ownerActor, 'bambook_query', { workspaceId: 'ws-w2a', type: 'order', sortBy: 'bogus' })).isError).toBe(true);
+    expect((await call(filterRepo, ownerActor, 'bambook_query', { workspaceId: 'ws-w2a', type: 'order', sortOrder: 'up' })).isError).toBe(true);
+    expect((await call(filterRepo, ownerActor, 'bambook_query', { workspaceId: 'ws-w2a', type: 'order', onlyOpen: 'yes' })).isError).toBe(true);
+    expect((await call(filterRepo, ownerActor, 'bambook_query', { workspaceId: 'ws-w2a', type: 'order', status: [] })).isError).toBe(true);
   });
 });

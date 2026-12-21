@@ -3,8 +3,11 @@ import { connect, type Socket } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Agent, fetch as undiciFetch } from 'undici';
 import {
+  AI_PINNED_AGENT_MAX_HOSTS,
+  AI_PINNED_AGENT_TTL_MS,
   aiFetch,
   assertSafeProductionOutboundUrl,
+  closeAiOutboundAgents,
   createPinnedLookup,
   setAiOutboundDnsLookupForTests,
   type DnsLookupAll,
@@ -21,6 +24,8 @@ async function listen(server: Server) {
 
 afterEach(async () => {
   setAiOutboundDnsLookupForTests(null);
+  await closeAiOutboundAgents();
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const socket of sockets) socket.destroy();
@@ -299,5 +304,84 @@ describe('aiFetch SSRF, redirect, and production DNS protection (P1-3)', () => {
       body: '{"prompt":"hello-request"}',
     });
     expect(received.get('/v1/ping')?.method).toBe('GET');
+  });
+
+  it('P0-1: caches DNS-pinned Keep-Alive Agent within 30s TTL, retires on expiry/IP rotation without aborting in-flight requests, blocks rebinding, and enforces max-64 cap', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+
+    let ip = '93.184.216.34';
+    const lookup = vi.fn<DnsLookupAll>(async () => [{ address: ip, family: 4 }]);
+    const dispatchers: Agent[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+      dispatchers.push((init as { dispatcher?: Agent }).dispatcher!);
+      return new Response('{"ok":true}', { status: 200 });
+    });
+
+    // 1) Cache hit within TTL reuses exact same Agent without extra DNS lookup
+    await aiFetch('https://pool-hit.example.com/v1/chat/completions', { method: 'POST', body: '{}' }, { lookup, fetchImpl });
+    await aiFetch('https://pool-hit.example.com/v1/chat/completions', { method: 'POST', body: '{}' }, { lookup, fetchImpl });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(dispatchers[0]).toBeInstanceOf(Agent);
+    expect(dispatchers[1]).toBe(dispatchers[0]);
+
+    // 2) After TTL expires while an in-flight request holds the old Agent, old Agent closes ONLY once active === 0
+    let releaseInFlight!: () => void;
+    const inFlightGate = new Promise<void>(resolve => { releaseInFlight = resolve; });
+    const closeSpyOld = vi.spyOn(dispatchers[0], 'close');
+    const inFlightReq = aiFetch('https://pool-hit.example.com/v1/slow', { method: 'POST', body: '{}' }, {
+      lookup,
+      fetchImpl: async (_input, init) => {
+        expect((init as { dispatcher?: Agent }).dispatcher).toBe(dispatchers[0]);
+        await inFlightGate;
+        return new Response('{"slow":true}', { status: 200 });
+      },
+    });
+    await Promise.resolve();
+    vi.advanceTimersByTime(AI_PINNED_AGENT_TTL_MS + 1);
+    ip = '93.184.216.35';
+    await aiFetch('https://pool-hit.example.com/v1/after-ttl', { method: 'POST', body: '{}' }, { lookup, fetchImpl });
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(dispatchers[2]).toBeInstanceOf(Agent);
+    expect(dispatchers[2]).not.toBe(dispatchers[0]);
+    // Old agent must stay open while inFlightReq is still active
+    expect(closeSpyOld).not.toHaveBeenCalled();
+    releaseInFlight();
+    await expect(inFlightReq).resolves.toBeInstanceOf(Response);
+    expect(closeSpyOld).toHaveBeenCalled();
+    expect(dispatchers[0].closed).toBe(true);
+
+    // 3) Rebinding to private IP after TTL expiry retires cached agent and fails closed without invoking fetch
+    const closeSpySecond = vi.spyOn(dispatchers[2], 'close');
+    vi.advanceTimersByTime(AI_PINNED_AGENT_TTL_MS + 1);
+    ip = '127.0.0.1';
+    const blockedFetch = vi.fn<typeof fetch>();
+    await expect(
+      aiFetch('https://pool-hit.example.com/v1/rebind', { method: 'POST', body: '{}' }, { lookup, fetchImpl: blockedFetch }),
+    ).rejects.toThrow(/内网或本机地址/);
+    expect(blockedFetch).not.toHaveBeenCalled();
+    expect(closeSpySecond).toHaveBeenCalled();
+    expect(dispatchers[2].closed).toBe(true);
+
+    // 4) Bounded cache evicts and closes oldest idle host when exceeding AI_PINNED_AGENT_MAX_HOSTS (64)
+    const capLookup = vi.fn<DnsLookupAll>(async () => [{ address: '1.1.1.1', family: 4 }]);
+    const firstAgents: Agent[] = [];
+    for (let i = 0; i < AI_PINNED_AGENT_MAX_HOSTS + 2; i++) {
+      await aiFetch(`https://host-${i}.example.com/v1`, { method: 'GET' }, {
+        lookup: capLookup,
+        fetchImpl: async (_input, init) => {
+          firstAgents.push((init as { dispatcher?: Agent }).dispatcher!);
+          return new Response('ok', { status: 200 });
+        },
+      });
+    }
+    expect(capLookup).toHaveBeenCalledTimes(AI_PINNED_AGENT_MAX_HOSTS + 2);
+    // Re-querying host-0 must miss cache (it was evicted) and perform a fresh lookup
+    await aiFetch('https://host-0.example.com/v1', { method: 'GET' }, {
+      lookup: capLookup,
+      fetchImpl: async () => new Response('ok', { status: 200 }),
+    });
+    expect(capLookup).toHaveBeenCalledTimes(AI_PINNED_AGENT_MAX_HOSTS + 3);
   });
 });

@@ -41,6 +41,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'email_send', label: '邮件发送记录', scope: 'emails:read', path: ['email', 'sends'], view: 'emails', linkId:r=>r.supersededById?undefined:r.status==='sent'?r.sentMessageId:r.id },
   { type: 'customer', label: '客户', scope: 'relations:read', path: ['customers'], view: 'crm' },
   { type: 'contact', label: '联系人', scope: 'relations:read', path: ['contacts'], view: 'crm', linkId: r => r.customerId },
+  { type: 'relation', label: '关系档案', scope: 'relations:read', path: ['market', 'relations'], view: 'relations' },
   { type: 'order', label: '订单', scope: 'orders:read', path: ['orders'], view: 'orders/detail' },
   { type: 'order_line', label: '订单行', scope: 'orders:read', path: ['orderLines'], view: 'orders/detail', linkId: r => r.orderId },
   { type: 'internal_delivery', label: '内部交付', scope: 'orders:read', path: ['internalDeliveries'], view: 'orders/detail', linkId: r => r.orderId },
@@ -105,9 +106,9 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'invoice', label: '发票', scope: 'invoices:read', path: ['invoices'], view: 'invoices' },
   { type: 'risk', label: '风险', scope: 'risk:read', path: ['platform', 'risks'], view: 'risks' },
   { type: 'claim', label: '售后案件', scope: 'aftersales:read', path: ['platform', 'claims'], view: 'claims' },
-  // 面料工艺核价标准与原料参考价含内部工费矩阵/用毛率/底价单价，额外要求 sensitive:cost；快照按 sensitive:cost 裁剪内部成本拆解。
-  { type: 'fabric_cost_standard', label: '面料核价标准', scope: 'pricing:read', extraScopes: ['sensitive:cost'], path: ['platform', 'fabricCostStandards'], view: 'pricing' },
-  { type: 'fabric_cost_material', label: '面料原料参考价', scope: 'pricing:read', extraScopes: ['sensitive:cost'], path: ['platform', 'fabricCostMaterials'], view: 'pricing' },
+  // 面料工艺核价标准与原料参考价：有 sensitive:cost 返回完整标准与参考单价；仅具 pricing:read 时返回严格脱敏目录（仅 id/版本/有效标记/fiberKey/后整理及系列 id 名称，严禁泄露单价/工费/毛利/用毛率/保密供应商名）。
+  { type: 'fabric_cost_standard', label: '面料核价标准', scope: 'pricing:read', path: ['platform', 'fabricCostStandards'], view: 'pricing' },
+  { type: 'fabric_cost_material', label: '面料原料参考价', scope: 'pricing:read', path: ['platform', 'fabricCostMaterials'], view: 'pricing' },
   { type: 'fabric_cost_snapshot', label: '面料核价快照', scope: 'pricing:read', path: ['platform', 'fabricCostSnapshots'], view: 'pricing' },
   { type: 'bom', label: 'BOM 成本核算', scope: 'bom:read', path: ['platform', 'boms'], view: 'bom' },
   { type: 'order_expense', label: '订单费用', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['orderCosts', 'expenses'], view: 'payment-vouchers', section: 'costs' },
@@ -219,10 +220,16 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
     flatten: state => {
       const profile = state.settings?.companyProfile;
       const hasCompanyProfile = Boolean(profile?.legalName?.trim() || profile?.englishName?.trim());
-      const hasBankAccount = Boolean(profile?.bankName?.trim() || profile?.bankAccount?.trim());
+      const bankAccountCount = Array.isArray(state.bankAccounts) ? state.bankAccounts.length : 0;
+      const hasBankAccount = Boolean(profile?.bankName?.trim() || profile?.bankAccount?.trim() || bankAccountCount > 0);
       const reviewerCount = Array.isArray(state.reviewerIds) ? state.reviewerIds.length : 0;
       const sealCount = Array.isArray(state.seals) ? state.seals.length : 0;
       const memberCount = Array.isArray(state.members) ? state.members.length : 0;
+      const invoices = Array.isArray(state.invoices) ? state.invoices : [];
+      const openingInvoiceCount = invoices.filter((inv: any) => Boolean(inv?.opening)).length;
+      const payableBills = Array.isArray(state.payables?.bills) ? state.payables.bills : [];
+      const openingPayableBillCount = payableBills.filter((bill: any) => Boolean(bill?.opening)).length;
+      const emailAccountCount = Array.isArray(state.email?.accounts) ? state.email.accounts.length : 0;
       return [{
         id: 'company-settings',
         name: profile?.legalName?.trim() || state.settings?.workspaceName || '公司基础设置',
@@ -245,7 +252,14 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
         customerCount: (state.customers ?? []).length,
         supplierCount: (state.market?.suppliers ?? []).length,
         productCount: (state.market?.products ?? []).length,
-        bankAccountCount: (state.bankAccounts ?? []).length,
+        bankAccountCount,
+        emailAccountCount,
+        openingLedgerSummary: {
+          invoiceCount: invoices.length,
+          openingInvoiceCount,
+          payableBillCount: payableBills.length,
+          openingPayableBillCount,
+        },
       }];
     },
   },
@@ -255,6 +269,7 @@ const LABEL_FIELDS = ['code', 'sku', 'name', 'title', 'label', 'style', 'subject
 const TEXT_LIMIT = 300;
 const GET_LIMIT = 16_000;
 export const QUERY_LIMIT_MAX = 20;
+export const MCP_QUERY_LIMIT_MAX = 30;
 export const RELATED_LIMIT = 30;
 const QUERY_RESULT_MAX = 20_000; // 留出公司等字段的空间，低于本机 Harness 的 24k 单工具上限。
 
@@ -529,6 +544,45 @@ export function maskFabricCostCalcResult(
     costBreakdownMasked: true,
   };
 }
+function fabricCostStandardReadRecord(row: any, actor?: TokenPayload) {
+  if (actor && hasScope(actor, 'sensitive:cost')) return row;
+  return {
+    id: row.id,
+    version: row.version,
+    active: Boolean(row.active),
+    ...(typeof row.effectiveFrom === 'string' && row.effectiveFrom ? { effectiveFrom: row.effectiveFrom } : {}),
+    ...(Array.isArray(row.seriesAddons)
+      ? {
+          seriesAddons: row.seriesAddons
+            .filter((a: any) => a && typeof a === 'object' && typeof a.id === 'string')
+            .map((a: any) => ({ id: a.id, ...(typeof a.name === 'string' ? { name: a.name } : {}) })),
+        }
+      : {}),
+    ...(Array.isArray(row.finishAddons)
+      ? {
+          finishAddons: row.finishAddons
+            .filter((a: any) => a && typeof a === 'object' && typeof a.id === 'string')
+            .map((a: any) => ({
+              id: a.id,
+              ...(typeof a.name === 'string' ? { name: a.name } : {}),
+              ...(a.requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}),
+            })),
+        }
+      : {}),
+    costCatalogRedacted: true,
+  };
+}
+function fabricCostMaterialReadRecord(row: any, actor?: TokenPayload) {
+  if (actor && hasScope(actor, 'sensitive:cost')) return row;
+  return {
+    id: row.id,
+    ...(typeof row.name === 'string' && row.name ? { name: row.name } : {}),
+    ...(typeof row.fiberKey === 'string' && row.fiberKey ? { fiberKey: row.fiberKey } : {}),
+    ...(typeof row.spec === 'string' && row.spec ? { spec: row.spec } : {}),
+    ...(typeof row.isSpecialFiber === 'boolean' ? { isSpecialFiber: row.isSpecialFiber } : {}),
+    costCatalogRedacted: true,
+  };
+}
 function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
   if (actor && hasScope(actor, 'sensitive:cost')) return row;
   const canSeeSupplierQuote = Boolean(actor && hasScope(actor, 'suppliers:read'));
@@ -617,6 +671,8 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
   if(type==='bank_account')return bankAccountReadRecord(row);
   if(type==='supplier')return supplierReadRecord(row);
   if(type==='payment_request')return paymentRequestReadRecord(row);
+  if(type==='fabric_cost_standard')return fabricCostStandardReadRecord(row,actor);
+  if(type==='fabric_cost_material')return fabricCostMaterialReadRecord(row,actor);
   if(type==='fabric_cost_snapshot')return fabricCostSnapshotReadRecord(row,actor);
   if(type==='quotation')return quotationReadRecord(row,actor);
   // 报价、订单与采购记录里内嵌的生成文件都不带快照，和单独读取文件一致（同时避免采购合同快照向无单价权限岗位泄漏价格）。
@@ -662,7 +718,7 @@ function labelOf(row: any, typeName?: string): string {
   if (typeName === 'fabric_cost_standard') {
     const ver = typeof row.version === 'number' ? `v${row.version}` : '';
     const text = [row.supplierName, ver].filter(v => typeof v === 'string' && v.trim()).join(' ');
-    if (text) return text.slice(0, 120);
+    if (text) return (row.supplierName ? text : `核价标准 ${text}`).slice(0, 120);
   }
   if (typeName === 'fabric_cost_snapshot') {
     const text = [row.code, row.fabricName].filter(v => typeof v === 'string' && v.trim()).join(' · ');
@@ -791,6 +847,8 @@ type ReadIndex = {
   customersById: () => Map<string, any>;
   ordersById: () => Map<string, any>;
   claimsById: () => Map<string, any>;
+  relationsByCustomerId: () => Map<string, any[]>;
+  relationsBySupplierId: () => Map<string, any[]>;
 };
 function createReadIndex(state: MistState): ReadIndex {
   let payablesCache: PayableIndex | undefined;
@@ -798,6 +856,18 @@ function createReadIndex(state: MistState): ReadIndex {
   let customersCache: Map<string, any> | undefined;
   let ordersCache: Map<string, any> | undefined;
   let claimsCache: Map<string, any> | undefined;
+  let relationsByCustomerCache: Map<string, any[]> | undefined;
+  let relationsBySupplierCache: Map<string, any[]> | undefined;
+  const ensureRelationIndexes = () => {
+    if (relationsByCustomerCache && relationsBySupplierCache) return;
+    relationsByCustomerCache = new Map();
+    relationsBySupplierCache = new Map();
+    for (const rel of state.market?.relations ?? []) {
+      if (!rel || typeof rel !== 'object') continue;
+      if (typeof rel.customerId === 'string' && rel.customerId) pushToGroup(relationsByCustomerCache, rel.customerId, rel);
+      if (typeof rel.supplierId === 'string' && rel.supplierId) pushToGroup(relationsBySupplierCache, rel.supplierId, rel);
+    }
+  };
   return {
     payables() {
       if (payablesCache) return payablesCache;
@@ -921,7 +991,18 @@ function createReadIndex(state: MistState): ReadIndex {
     customersById: () => (customersCache ??= indexFirstById(state.customers)),
     ordersById: () => (ordersCache ??= indexFirstById(state.orders)),
     claimsById: () => (claimsCache ??= indexFirstById(state.platform?.claims)),
+    relationsByCustomerId: () => { ensureRelationIndexes(); return relationsByCustomerCache!; },
+    relationsBySupplierId: () => { ensureRelationIndexes(); return relationsBySupplierCache!; },
   };
+}
+type RelationHoldSummary = { frozen: false } | { frozen: true; reason: string; at: string };
+function relationHoldInfo(relations: readonly any[] | undefined): RelationHoldSummary {
+  if (!relations?.length) return { frozen: false };
+  const held = relations.find(r => r?.hold && typeof r.hold === 'object');
+  if (!held?.hold) return { frozen: false };
+  const reason = typeof held.hold.reason === 'string' ? (compact(held.hold.reason, 0) as string) : '';
+  const at = typeof held.hold.at === 'string' ? held.hold.at : '';
+  return { frozen: true, reason, at };
 }
 function indexedSettlementCreditsMinor(px: PayableIndex, settlementId: string): Map<string, number> {
   const cached = px.settlementCreditsCache.get(settlementId);
@@ -1213,6 +1294,34 @@ function summary(row: any, type?: ObjectType, state?: MistState, index?: ReadInd
   if(type?.type==='development_draft')return Object.fromEntries(Object.entries({id:row.id,name:row.values?.name,customer:row.values?.customer,style:row.values?.style,domain:row.values?.domain,updatedAt:row.updatedAt}).filter(([,v])=>v!==undefined).map(([k,v])=>[k,compact(v,0)]));
   const base = Object.fromEntries(Object.entries(row).filter(([k, v]) => k !== 'img' && (v === null || ['string', 'number', 'boolean'].includes(typeof v))).slice(0, 14).map(([k, v]) => [k, compact(v, 0)]));
   if (!type) return base;
+  if (type.type === 'relation') {
+    const hold = relationHoldInfo([row]);
+    return hold.frozen
+      ? { ...base, frozen: true, holdReason: hold.reason, holdAt: hold.at, hold }
+      : { ...base, frozen: false, hold };
+  }
+  if (type.type === 'fabric_cost_standard') {
+    const extra: Record<string, unknown> = {};
+    if (Array.isArray(row.seriesAddons) && row.seriesAddons.length) {
+      extra.seriesAddons = row.seriesAddons.slice(0, 20).map((a: any) => ({ id: a.id, ...(typeof a.name === 'string' ? { name: a.name } : {}) }));
+    }
+    if (Array.isArray(row.finishAddons) && row.finishAddons.length) {
+      extra.finishAddons = row.finishAddons.slice(0, 20).map((a: any) => ({
+        id: a.id,
+        ...(typeof a.name === 'string' ? { name: a.name } : {}),
+        ...(a.requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}),
+      }));
+    }
+    return Object.keys(extra).length ? { ...base, ...extra } : base;
+  }
+  if (type.type === 'company_settings_summary') {
+    return {
+      ...base,
+      bankAccountCount: row.bankAccountCount,
+      emailAccountCount: row.emailAccountCount,
+      openingLedgerSummary: row.openingLedgerSummary,
+    };
+  }
   if (type.type === 'order') {
     const orderDate = typeof row.orderDate === 'string' && row.orderDate.trim() ? compact(row.orderDate, 0) : undefined;
     return orderDate !== undefined ? { ...base, orderDate } : base;
@@ -1273,6 +1382,24 @@ function summary(row: any, type?: ObjectType, state?: MistState, index?: ReadInd
     return { ...base, ...extra };
   }
   if (!state) return base;
+  if (type.type === 'customer') {
+    const rels = index
+      ? index.relationsByCustomerId().get(row.id)
+      : (state.market?.relations ?? []).filter(r => r.customerId === row.id);
+    const hold = relationHoldInfo(rels);
+    return hold.frozen
+      ? { ...base, frozen: true, holdReason: hold.reason, holdAt: hold.at, hold }
+      : { ...base, frozen: false, hold };
+  }
+  if (type.type === 'supplier') {
+    const rels = index
+      ? index.relationsBySupplierId().get(row.id)
+      : (state.market?.relations ?? []).filter(r => r.supplierId === row.id);
+    const hold = relationHoldInfo(rels);
+    return hold.frozen
+      ? { ...base, frozen: true, holdReason: hold.reason, holdAt: hold.at, hold }
+      : { ...base, frozen: false, hold };
+  }
   if (type.type === 'production') {
     const fact = (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === row.id);
     const extra: Record<string, unknown> = {
@@ -1357,6 +1484,7 @@ const TYPE_QUERY_ALIASES: Record<string, readonly string[]> = {
   order_line: ['订单行', '订单条目', '明细'],
   internal_delivery: ['内部交付', '内部发料', '内部点收', '内供交付', 'internal_delivery'],
   customer: ['客户', '买家', 'customer', 'customers'],
+  relation: ['关系档案', '客户冻结', '供应商冻结', '冻结', 'relation', 'relations', 'hold', 'frozen'],
   supplier: ['供应商', '工厂', '面辅料商', 'supplier', 'suppliers'],
   purchase: ['采购', '采购单', '采购合同', '委外', 'po', 'purchase', 'purchases'],
   production: ['生产', '生产单', '生产进度', '排产', 'production', 'productions'],
@@ -1490,15 +1618,201 @@ function buildColdStartHint(state: MistState, actor: TokenPayload, readableTypes
   };
 }
 
-export function agentQuery(state: MistState, actor: TokenPayload, input: { type?: unknown; q?: unknown; limit?: unknown; offset?: unknown },options:{excludeTypes?:readonly string[]}={}) {
+const QUERY_SORT_BY_FIELDS = new Set(['due', 'updatedAt', 'createdAt', 'amount', 'open'] as const);
+type QuerySortBy = 'due' | 'updatedAt' | 'createdAt' | 'amount' | 'open';
+type QuerySortOrder = 'asc' | 'desc';
+
+const CLOSED_STATUS_VALUES = new Set([
+  'closed', 'cancelled', 'canceled', 'void', 'voided', 'archived', 'completed', 'done',
+  'paid', 'settled', 'delivered', 'shipped', 'resolved', 'rejected', 'expired', 'converted',
+  'superseded', 'inactive', 'released',
+  '已完成', '已关闭', '已取消', '已作废', '已归档', '已结清', '已付款', '已收款',
+  '已发货', '已出运', '已解决', '已驳回', '已拒绝', '已转单', '已失效',
+]);
+
+function businessTodayDate(state: MistState): string {
+  const clockDate = (state.settings?.businessClock as { date?: unknown } | undefined)?.date;
+  if (typeof clockDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(clockDate)) return clockDate;
+  return new Date(Date.now() + 8 * 60 * 60_000).toISOString().slice(0, 10);
+}
+
+function extractIsoDay(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return match ? match[1] : null;
+}
+
+function dueDateOf(row: any): string | null {
+  for (const key of ['dueDate', 'due', 'deliveryDate', 'expectedDate', 'targetDate', 'plannedDate', 'etd', 'shipDate', 'validUntil', 'nextDate', 'deadline'] as const) {
+    const day = extractIsoDay(row?.[key]);
+    if (day) return day;
+  }
+  return null;
+}
+
+function parseFiniteNumeric(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const cleaned = value.trim().replace(/,/g, '');
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function rowStatusCandidates(row: any, rowSummary?: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const raw of [
+    row?.status,
+    row?.state,
+    row?.effectiveStatus,
+    row?.stage,
+    rowSummary?.balanceStatus,
+    rowSummary?.financeStatus,
+  ]) {
+    if (typeof raw === 'string' && raw.trim()) out.push(raw.trim().toLowerCase());
+  }
+  return out;
+}
+
+function isRowOpen(state: MistState, type: ObjectType, row: any, index: ReadIndex, rowSummary?: Record<string, unknown>): boolean {
+  if (row?.closed === true || row?.archived === true || row?.voided === true) return false;
+  if (type.type === 'invoice') {
+    const b = (financialReadBalance(state, 'invoice', row, index) as any).balance;
+    if (b) return !b.voided && typeof b.open === 'number' && b.open > 0;
+  }
+  if (type.type === 'payable_bill') {
+    const b = (financialReadBalance(state, 'payable_bill', row, index) as any).balance;
+    if (b) return b.status !== 'void' && typeof b.open === 'number' && b.open > 0;
+  }
+  if (type.type === 'receipt_record') {
+    const b = (financialReadBalance(state, 'receipt_record', row, index) as any).balance;
+    if (b) return typeof b.remaining === 'number' && b.remaining > 0;
+  }
+  if (type.type === 'supplier_payment') {
+    const b = (financialReadBalance(state, 'supplier_payment', row, index) as any).balance;
+    if (b) return typeof b.unallocated === 'number' && b.unallocated > 0;
+  }
+  if (type.type === 'production') {
+    const fact = (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === row.id);
+    if (fact?.completion) return false;
+  }
+  const statuses = rowStatusCandidates(row, rowSummary);
+  if (statuses.some(s => CLOSED_STATUS_VALUES.has(s))) return false;
+  return true;
+}
+
+function extractSortKey(
+  state: MistState,
+  type: ObjectType,
+  row: any,
+  sortBy: QuerySortBy,
+  index: ReadIndex,
+  rowSummary?: Record<string, unknown>,
+): string | number | null {
+  if (sortBy === 'due') return dueDateOf(row);
+  if (sortBy === 'updatedAt') {
+    for (const key of ['updatedAt', 'modifiedAt', 'at', 'createdAt'] as const) {
+      if (typeof row?.[key] === 'string' && row[key].trim()) return row[key].trim();
+    }
+    return null;
+  }
+  if (sortBy === 'createdAt') {
+    for (const key of ['createdAt', 'orderDate', 'registeredAt', 'submittedAt', 'date', 'at'] as const) {
+      if (typeof row?.[key] === 'string' && row[key].trim()) return row[key].trim();
+    }
+    return null;
+  }
+  if (sortBy === 'amount') {
+    for (const key of ['amount', 'total', 'totalAmount', 'grandTotal', 'value', 'price'] as const) {
+      const n = parseFiniteNumeric(row?.[key]);
+      if (n !== null) return n;
+    }
+    return null;
+  }
+  if (sortBy === 'open') {
+    if (type.type === 'invoice' || type.type === 'payable_bill' || type.type === 'receipt_record' || type.type === 'supplier_payment') {
+      const b = (financialReadBalance(state, type.type, row, index) as any).balance;
+      const n = parseFiniteNumeric(b?.open ?? b?.remaining ?? b?.unallocated);
+      if (n !== null) return n;
+    }
+    const direct = parseFiniteNumeric(rowSummary?.open ?? row?.open ?? row?.remaining ?? row?.unallocated);
+    return direct;
+  }
+  return null;
+}
+
+function parseOptionalBoolean(value: unknown, field: string): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  deny('INVALID_INPUT', `${field} 须为布尔值`);
+}
+
+function parseOptionalStatusFilter(value: unknown): Set<string> | undefined {
+  if (value === undefined) return undefined;
+  const rawList = typeof value === 'string' ? [value] : Array.isArray(value) ? value : null;
+  if (!rawList || rawList.length === 0 || rawList.length > 20) {
+    deny('INVALID_INPUT', 'status 须为非空字符串或最多 20 项的字符串数组');
+  }
+  const out = new Set<string>();
+  for (const item of rawList) {
+    if (typeof item !== 'string') deny('INVALID_INPUT', 'status 须为非空字符串或字符串数组');
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 64) deny('INVALID_INPUT', 'status 每项须为 1–64 字符的非空字符串');
+    out.add(trimmed.toLowerCase());
+  }
+  return out;
+}
+
+export function agentQuery(
+  state: MistState,
+  actor: TokenPayload,
+  input: {
+    type?: unknown;
+    q?: unknown;
+    status?: unknown;
+    onlyOpen?: unknown;
+    overdueOnly?: unknown;
+    sortBy?: unknown;
+    sortOrder?: unknown;
+    limit?: unknown;
+    offset?: unknown;
+  },
+  options: { excludeTypes?: readonly string[]; maxLimit?: number } = {},
+) {
   if (input.q !== undefined && typeof input.q !== 'string') deny('INVALID_INPUT', 'q 须为查询文字');
   const q = typeof input.q === 'string' ? input.q.trim().toLowerCase().slice(0, 200) : '';
+  const statusFilter = parseOptionalStatusFilter(input.status);
+  const onlyOpen = parseOptionalBoolean(input.onlyOpen, 'onlyOpen');
+  const overdueOnly = parseOptionalBoolean(input.overdueOnly, 'overdueOnly');
+  let sortBy: QuerySortBy | undefined;
+  if (input.sortBy !== undefined && input.sortBy !== '') {
+    if (typeof input.sortBy !== 'string' || !QUERY_SORT_BY_FIELDS.has(input.sortBy as QuerySortBy)) {
+      deny('INVALID_INPUT', 'sortBy 仅支持 due、updatedAt、createdAt、amount、open');
+    }
+    sortBy = input.sortBy as QuerySortBy;
+  }
+  let sortOrder: QuerySortOrder | undefined;
+  if (input.sortOrder !== undefined && input.sortOrder !== '') {
+    if (input.sortOrder !== 'asc' && input.sortOrder !== 'desc') {
+      deny('INVALID_INPUT', 'sortOrder 仅支持 asc 或 desc');
+    }
+    sortOrder = input.sortOrder;
+  }
+  const effectiveSortOrder: QuerySortOrder = sortOrder ?? (sortBy === 'due' ? 'asc' : 'desc');
   if (input.limit !== undefined && typeof input.limit !== 'number' && typeof input.limit !== 'string') deny('INVALID_INPUT', 'limit 须为正整数');
   const limitStr = typeof input.limit === 'string' ? input.limit.trim() : undefined;
   if (limitStr !== undefined && !/^\d+$/.test(limitStr)) deny('INVALID_INPUT', 'limit 须为正整数');
   const limitRaw = input.limit === undefined ? 10 : Number(limitStr ?? input.limit);
   if (!Number.isInteger(limitRaw) || limitRaw < 1) deny('INVALID_INPUT', 'limit 须为正整数');
-  const limit = Math.min(limitRaw, QUERY_LIMIT_MAX);
+  const maxLimit = typeof options.maxLimit === 'number' && Number.isInteger(options.maxLimit) && options.maxLimit >= 1
+    ? options.maxLimit
+    : QUERY_LIMIT_MAX;
+  const limit = Math.min(limitRaw, maxLimit);
   if (input.offset !== undefined && typeof input.offset !== 'number' && typeof input.offset !== 'string') deny('INVALID_INPUT', 'offset 须为非负整数');
   const offsetStr = typeof input.offset === 'string' ? input.offset.trim() : undefined;
   if (offsetStr !== undefined && !/^\d+$/.test(offsetStr)) deny('INVALID_INPUT', 'offset 须为非负整数');
@@ -1527,7 +1841,8 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
     }
     terms = remaining;
   }
-  const overview = !explicitType && terms.length === 0;
+  const hasFilters = Boolean(statusFilter || onlyOpen || overdueOnly);
+  const overview = !explicitType && terms.length === 0 && !hasFilters && !sortBy;
   const scanTypes = overview
     ? types.filter(t => !t.excludeFromOverview).sort((a, b) => {
         const ra = CORE_OVERVIEW_PRIORITY.indexOf(a.type), rb = CORE_OVERVIEW_PRIORITY.indexOf(b.type);
@@ -1537,30 +1852,88 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
   const countsByType: Record<string, number> = {};
   const matches: Array<ReturnType<typeof ref> & { summary: Record<string, unknown> }> = [];
   const readIndex = createReadIndex(state);
+  const today = overdueOnly ? businessTodayDate(state) : '';
+  const rowMatches = (type: ObjectType, row: any): { ok: boolean; rowSummary?: Record<string, unknown> } => {
+    let rowSummary: Record<string, unknown> | undefined;
+    const ensureSummary = () => (rowSummary ??= summary(row, type, state, readIndex));
+    if (terms.length) {
+      const s = ensureSummary();
+      const hay = Object.values(s)
+        .filter(v => v === null || ['string', 'number', 'boolean'].includes(typeof v))
+        .map(v => (v === null ? '' : String(v)).toLowerCase())
+        .join('\n');
+      if (!terms.every(term => hay.includes(term))) return { ok: false };
+    }
+    if (statusFilter) {
+      const s = type.type === 'invoice' || type.type === 'payable_bill' ? ensureSummary() : rowSummary;
+      const statuses = rowStatusCandidates(row, s);
+      if (!statuses.some(st => statusFilter.has(st))) return { ok: false };
+    }
+    if (onlyOpen) {
+      const s = type.type === 'invoice' || type.type === 'payable_bill' ? ensureSummary() : rowSummary;
+      if (!isRowOpen(state, type, row, readIndex, s)) return { ok: false };
+    }
+    if (overdueOnly) {
+      const due = dueDateOf(row);
+      if (!due || due >= today) return { ok: false };
+      const s = type.type === 'invoice' || type.type === 'payable_bill' ? ensureSummary() : rowSummary;
+      if (!isRowOpen(state, type, row, readIndex, s)) return { ok: false };
+    }
+    return { ok: true, rowSummary };
+  };
+
   let total = 0, size = 0, budgetFull = false, totalApproximate = false;
-  outer: for (const type of scanTypes) {
-    const list = rows(state, type, actor);
-    if (overview && list.length > 0) countsByType[type.type] = list.length;
-    for (const row of list) {
-      let rowSummary: Record<string, unknown> | undefined;
-      if (terms.length) {
-        rowSummary = summary(row, type, state, readIndex);
-        const hay = Object.values(rowSummary)
-          .filter(v => v === null || ['string', 'number', 'boolean'].includes(typeof v))
-          .map(v => (v === null ? '' : String(v)).toLowerCase())
-          .join('\n');
-        if (!terms.every(term => hay.includes(term))) continue;
+  if (sortBy) {
+    const collected: Array<{ type: ObjectType; row: any; rowSummary?: Record<string, unknown>; key: string | number | null; order: number }> = [];
+    let seq = 0;
+    for (const type of scanTypes) {
+      const list = rows(state, type, actor);
+      for (const row of list) {
+        const matched = rowMatches(type, row);
+        if (!matched.ok) continue;
+        const key = extractSortKey(state, type, row, sortBy, readIndex, matched.rowSummary);
+        collected.push({ type, row, rowSummary: matched.rowSummary, key, order: seq++ });
       }
-      total++;
-      if (total > offset && !budgetFull && matches.length < limit) {
-        const result = { ...ref(type, row), summary: rowSummary ?? summary(row, type, state, readIndex) }, length = JSON.stringify(result).length + 1;
-        if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
-        else { budgetFull = true; }
+    }
+    const dir = effectiveSortOrder === 'asc' ? 1 : -1;
+    collected.sort((a, b) => {
+      if (a.key === null && b.key === null) return a.order - b.order;
+      if (a.key === null) return 1;
+      if (b.key === null) return -1;
+      let cmp = 0;
+      if (typeof a.key === 'number' && typeof b.key === 'number') {
+        cmp = a.key - b.key;
+      } else {
+        cmp = String(a.key).localeCompare(String(b.key));
       }
-      // Once terms are present and we know truncation happened (budget full or one overflow match past offset+limit), stop scanning summaries; terms.length === 0 preserves exact totals.
-      if (terms.length > 0 && (budgetFull || total > offset + matches.length)) {
-        totalApproximate = true;
-        break outer;
+      return cmp !== 0 ? cmp * dir : a.order - b.order;
+    });
+    total = collected.length;
+    for (let i = offset; i < collected.length && matches.length < limit && !budgetFull; i++) {
+      const entry = collected[i];
+      const result = { ...ref(entry.type, entry.row), summary: entry.rowSummary ?? summary(entry.row, entry.type, state, readIndex) };
+      const length = JSON.stringify(result).length + 1;
+      if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
+      else { budgetFull = true; }
+    }
+  } else {
+    outer: for (const type of scanTypes) {
+      const list = rows(state, type, actor);
+      if (overview && list.length > 0) countsByType[type.type] = list.length;
+      for (const row of list) {
+        const matched = rowMatches(type, row);
+        if (!matched.ok) continue;
+        total++;
+        if (total > offset && !budgetFull && matches.length < limit) {
+          const result = { ...ref(type, row), summary: matched.rowSummary ?? summary(row, type, state, readIndex) }, length = JSON.stringify(result).length + 1;
+          if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
+          else { budgetFull = true; }
+        }
+        // Once terms are present and we know truncation happened (budget full or one overflow match past offset+limit), stop scanning summaries; terms.length === 0 preserves exact totals.
+        if (terms.length > 0 && (budgetFull || total > offset + matches.length)) {
+          totalApproximate = true;
+          break outer;
+        }
       }
     }
   }
@@ -1661,14 +2034,19 @@ function productionReadFact(state: MistState, productionId: string) {
     ...(fact.observations?.length ? { observations: fact.observations } : {}),
   };
 }
-export function agentGet(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown,context:AgentGetContext={}):ReturnType<typeof ref>&AgentCommandSources&{data:Record<string,unknown>;truncated:boolean;readHint?:string;attachments?:Array<{fileId:string;name:string;mimeType:string;size:number}>;attachmentsTotal?:number;reopenSource?:{closureId:string;expectedVersionId:string|null}|null;balance?:Record<string,unknown>;productionFact?:Record<string,unknown>} {
+export function agentGet(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown,context:AgentGetContext={}):ReturnType<typeof ref>&AgentCommandSources&{data:Record<string,unknown>;truncated:boolean;readHint?:string;attachments?:Array<{fileId:string;name:string;mimeType:string;size:number}>;attachmentsTotal?:number;reopenSource?:{closureId:string;expectedVersionId:string|null}|null;balance?:Record<string,unknown>;productionFact?:Record<string,unknown>;hold?:RelationHoldSummary} {
   const { type, row } = find(state, actor, typeName, id);
   const rawProductionFact = type.type === 'production' ? (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === row.id) : undefined;
   const files=attachmentsOf(state, rawProductionFact ? [row, rawProductionFact] : row);
   // Keep computed IDs outside data and preserve its existing source-fingerprint contract.
   // Computed identity consumes the existing record budget instead of enlarging it.
   const prodFact = type.type === 'production' ? productionReadFact(state, row.id) : undefined;
-  const existing={...(type.type==='development'?developmentReadMetadata(state,row):{}),...financialReadBalance(state,type.type,row),...(prodFact?{productionFact:prodFact}:{})};
+  const partyHold = type.type === 'customer'
+    ? relationHoldInfo((state.market?.relations ?? []).filter(r => r.customerId === row.id))
+    : type.type === 'supplier'
+      ? relationHoldInfo((state.market?.relations ?? []).filter(r => r.supplierId === row.id))
+      : undefined;
+  const existing={...(type.type==='development'?developmentReadMetadata(state,row):{}),...financialReadBalance(state,type.type,row),...(prodFact?{productionFact:prodFact}:{}),...(partyHold?{hold:partyHold}:{})};
   const commandSources=agentCommandSources(state,actor,type.type,row,context);
   const totalAttachments = files.attachmentsTotal ?? files.attachments?.length ?? 0;
   const trimHint = '超出单次读取范围；当前结果不完整，请读取关联明细或交本人核对。';

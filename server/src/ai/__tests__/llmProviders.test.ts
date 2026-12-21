@@ -483,7 +483,7 @@ describe('Ark DeepSeek v4.1 Flash disableThinking', () => {
     });
   });
 
-  it('omits thinking parameter when disableThinking is unset or false, or for other models/endpoints', async () => {
+  it('omits thinking parameter when disableThinking is unset or false, or for non-DeepSeek/Doubao models or non-Ark endpoints', async () => {
     process.env.ARK_API_KEY = 'test-key';
     process.env.BAMBOOK_MODEL_BASE_URL = PLAN_URL;
     process.env.BAMBOOK_MODEL_NAME = FLASH_MODEL;
@@ -501,13 +501,45 @@ describe('Ark DeepSeek v4.1 Flash disableThinking', () => {
     process.env.BAMBOOK_MODEL_NAME = 'kimi-k3.1-pro';
     await createLlmCompleter()({ ...BASE_INPUT, disableThinking: true });
 
-    process.env.BAMBOOK_MODEL_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
+    process.env.BAMBOOK_MODEL_BASE_URL = 'https://api.example.com/v1';
     process.env.BAMBOOK_MODEL_NAME = FLASH_MODEL;
     await createLlmCompleter()({ ...BASE_INPUT, disableThinking: true });
 
     for (const [, init] of fetchMock.mock.calls) {
       expect(JSON.parse(init.body)).not.toHaveProperty('thinking');
     }
+  });
+
+  it('broadens disableThinking across Ark endpoints for DeepSeek/Doubao models, passes maxTokens, and caches thinking fallback on 400/422', async () => {
+    process.env.ARK_API_KEY = 'test-key';
+    process.env.BAMBOOK_MODEL_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
+    process.env.BAMBOOK_MODEL_NAME = 'doubao-seed-1-6-250615';
+    const sseOk = () => new Response('data: {"choices":[{"delta":{"content":"OK-STREAM"}}]}\ndata: [DONE]\n', { status: 200 });
+    const fetchMock = vi.fn()
+      // 1) Non-stream Ark /api/v3 Doubao with maxTokens + disableThinking -> rejects thinking (400) -> retries without thinking
+      .mockResolvedValueOnce(new Response('{"error":{"message":"InvalidParameter: thinking is not supported"}}', { status: 400 }))
+      .mockResolvedValueOnce(okCompletion('recovered'))
+      // 2) Subsequent call on same (baseUrl, model) remembers unsupported thinking and omits it on first try
+      .mockResolvedValueOnce(sseOk());
+    vi.stubGlobal('fetch', fetchMock);
+
+    const beforeFallback = vi.fn(async () => {});
+    const complete = createLlmCompleter();
+    await expect(complete({ ...BASE_INPUT, disableThinking: true, maxTokens: 512, beforeFallback })).resolves.toBe('recovered');
+    expect(beforeFallback).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      model: 'doubao-seed-1-6-250615',
+      max_tokens: 512,
+      thinking: { type: 'disabled' },
+    });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).not.toHaveProperty('thinking');
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ max_tokens: 512 });
+
+    // Cached: next call omits thinking immediately without wasting a 400 round-trip
+    await expect(complete({ ...BASE_INPUT, disableThinking: true, maxTokens: 256, onDelta: vi.fn() })).resolves.toBe('OK-STREAM');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).not.toHaveProperty('thinking');
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toMatchObject({ max_tokens: 256, stream: true });
   });
 });
 
@@ -760,7 +792,7 @@ describe('F. 可撤回流 onAttemptReset 故障转移、防拼接污染与 assis
         .mockResolvedValueOnce(sseResponse(['预算分摊切备用成功']));
       vi.stubGlobal('fetch', fetchBudget);
 
-      const pending2 = createLlmCompleter({ platformProfile: 'assistant-chat' })({
+      const pending2 = createLlmCompleter({ platformProfile: 'assistant-chat', streamFirstByteTimeoutMs: 30_000 })({
         ...BASE_INPUT,
         deadlineAt: Date.now() + 45_000,
         onDelta: vi.fn(),
@@ -1206,5 +1238,51 @@ describe('I. W118 链尾限时、流式 5xx/断连快切与受限非流式降级
     expect(unsupReply).toBe('non-stream-after-400-unsupported');
     expect(fetchStreamUnsup).toHaveBeenCalledTimes(2);
     expect(String(fetchStreamUnsup.mock.calls[1][0])).toContain('ark.cn-beijing.volces.com');
+  });
+
+  it('tightens default first-byte stream timeout to 15_000ms when backup exists and keeps 30_000ms for last provider', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.ARK_API_KEY = 'primary-key';
+      process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+      process.env.BAMBOOK_LLM_BACKUP_KEY = 'backup-key';
+
+      const hangUntilAbort = (_url: unknown, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(init.signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          }, { once: true });
+        });
+      const sseOk = (text: string) =>
+        new Response(`data: {"choices":[{"delta":{"content":"${text}"}}]}\ndata: [DONE]\n`, { status: 200 });
+
+      // 1) With backup available, congested primary times out at 15_000ms and switches to backup
+      const fetchWithBackup = vi.fn()
+        .mockImplementationOnce(hangUntilAbort)
+        .mockResolvedValueOnce(sseOk('fast-15s-backup'));
+      vi.stubGlobal('fetch', fetchWithBackup);
+      const pending = createLlmCompleter()({ ...BASE_INPUT, onDelta: vi.fn() });
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(fetchWithBackup).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toBe('fast-15s-backup');
+      expect(fetchWithBackup).toHaveBeenCalledTimes(2);
+
+      // 2) Without backup, sole provider waits the full 30_000ms before timing out
+      delete process.env.BAMBOOK_LLM_BACKUP_URL;
+      delete process.env.BAMBOOK_LLM_BACKUP_KEY;
+      resetLlmProviderCircuitBreakers();
+      const fetchSolo = vi.fn().mockImplementationOnce(hangUntilAbort);
+      vi.stubGlobal('fetch', fetchSolo);
+      const soloPending = createLlmCompleter()({ ...BASE_INPUT, onDelta: vi.fn() });
+      const soloCatch = soloPending.catch(err => err);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(fetchSolo).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const err = await soloCatch;
+      expect(String(err?.message ?? err)).toContain('STREAM_FIRST_BYTE_TIMEOUT');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -18,7 +18,7 @@ import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, t
 import { isAgentActor } from './agentDelegation';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
 import { searchManualGuides } from './manualKnowledge';
-import { AGENT_OBJECT_TYPES, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated, maskFabricCostCalcResult } from './agentRead';
+import { AGENT_OBJECT_TYPES, MCP_QUERY_LIMIT_MAX, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated, maskFabricCostCalcResult } from './agentRead';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { stableJson } from '../shared/stableJson';
 import { FILE_PRODUCING_COMMANDS, fileCommandSummary, proposalFallbackSummary } from './agentCommandLabel';
@@ -126,7 +126,7 @@ export function truncateStringToJsonBytes(value: string, maxJsonBytesForEntry: (
 const commandSchema = { type: 'object', description: 'Mist 类型化命令，type 取自 bambook_commands', properties: { type: str('命令类型，如 payable.settlement.submit'), payload: { type: 'object', description: '按 bambook_commands 给出的 payload 结构填写' } }, required: ['type', 'payload'], additionalProperties: false };
 const TOOLS = [
   { name: 'bambook_workspaces', description: '列出当前账号可访问的公司工作区（id、名称、版本）。', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
-  { name: 'bambook_query', description: '按对象类型和关键词查找业务对象（客户、订单、采购合同、生产进度、开发、报价、出运、待审批、待办、成员等），结果已按当前账号权限和数据范围裁剪。支持 limit/offset 分页；列出某类全部对象时 q 留空，勿把类型名（如“订单”“客户”“业务”）放进 q；不传 type 且 q 留空时会返回各业务模块计数 countsByType 与核心业务摘要。当返回 truncated: true 且 totalApproximate: true 时，total 仅为至少已扫描到的下界，并非精确总数。', inputSchema: { type: 'object', properties: { workspaceId: str('工作区 id'), type: { type: 'string', enum: AGENT_OBJECT_TYPES.map(t => t.type) }, q: { ...str('具体单号、客户名、款号等关键词，列出全部时留空'), maxLength: 200 }, limit: { type: 'integer', minimum: 1, maximum: 20 }, offset: { type: 'integer', minimum: 0, description: '分页起始偏移，默认 0，用于翻页读取更多匹配记录' } }, required: ['workspaceId'], additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'bambook_query', description: '按对象类型、关键词、状态/在办/逾期筛选与排序查找业务对象（客户、关系档案、订单、采购合同、生产进度、开发、报价、出运、待审批、待办、成员等），结果已按当前账号权限和数据范围裁剪。支持 limit(1-30)/offset 分页；列出某类全部对象时 q 留空，勿把类型名（如“订单”“客户”“业务”）放进 q；不传 type 且 q/筛选/排序均留空时会返回各业务模块计数 countsByType 与核心业务摘要。当返回 truncated: true 且 totalApproximate: true 时，total 仅为至少已扫描到的下界，并非精确总数。', inputSchema: { type: 'object', properties: { workspaceId: str('工作区 id'), type: { type: 'string', enum: AGENT_OBJECT_TYPES.map(t => t.type) }, q: { ...str('具体单号、客户名、款号等关键词，列出全部时留空'), maxLength: 200 }, status: { description: '可选：按状态筛选（单个状态字符串或状态数组，大小写不敏感）', oneOf: [{ type: 'string', maxLength: 64 }, { type: 'array', items: { type: 'string', maxLength: 64 }, minItems: 1, maxItems: 20 }] }, onlyOpen: { type: 'boolean', description: '可选：仅返回未结清/未关闭/在办记录' }, overdueOnly: { type: 'boolean', description: '可选：仅返回已逾期的未结记录' }, sortBy: { type: 'string', enum: ['due', 'updatedAt', 'createdAt', 'amount', 'open'], description: '可选：排序字段' }, sortOrder: { type: 'string', enum: ['asc', 'desc'], description: '可选：排序方向（due 默认 asc，其余默认 desc）' }, limit: { type: 'integer', minimum: 1, maximum: MCP_QUERY_LIMIT_MAX }, offset: { type: 'integer', minimum: 0, description: '分页起始偏移，默认 0，用于翻页读取更多匹配记录' } }, required: ['workspaceId'], additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: 'bambook_get', description: '读取当前授权对象的有界详情。追溯报价的转单条目时，type=quotation 可附 orderId，只读取该订单的对应报价条目；若 orderConversion 有 nextOffset，沿用相同报价与订单，将 nextOffset 和 sourceHash 分别传为 lineOffset 和 lineSourceHash；来源变化时从首段重读。此窄读不算完整报价回源。taskClosePlan、taskReopenSource、shippingBasisSource、referenceRecords、referenceSource、referenceReturnSource是当前授权命令来源，缺失或null时不得从备注或旧记录补猜计划、令牌或快照。开发参考关系用development_reference按准确ID读取；整案关系列表超限时按devId与sampleId查询单关系，归还依据读取准确sample_movement。参考快照是历史事实，不等于原件正文已读取。attachments列出该对象引用且本人可见的附件（fileId、名称、类型），可再用bambook_file_text读取正文。truncated为true时不能据此覆盖完整字段；发送记录须结合effectiveStatus和收件人结果核对，不把服务器接受当作最终送达。', inputSchema: { type: 'object', properties: { workspaceId: str('工作区 id'), type: { type: 'string', enum: AGENT_OBJECT_TYPES.map(t => t.type) }, id: str('对象 id'), orderId: str('仅报价定向读取使用：已授权的目标订单编号'), lineOffset: { type: 'integer', minimum: 0, description: '仅报价定向读取使用：orderConversion 的 nextOffset' }, lineSourceHash: str('非零 lineOffset 必填，原样传入 orderConversion 的 sourceHash') }, required: ['workspaceId', 'type', 'id'], additionalProperties: false }, annotations: { readOnlyHint: true } },
   {
     name: 'bambook_get_orders',
@@ -158,7 +158,7 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: true },
   },
-  { name: 'bambook_commands', description: '列出可通过接口办理的业务命令、payload 结构，以及是否须本人确认（confirm）。不传 prefix/query 时返回前缀统计与精简分页摘要（无 payload/types）；带 prefix 或 query 时在字节预算内附上 payload 引用的类型定义（types）；支持 query/limit/offset 分页并受字节预算约束。账号、岗位与权限、部门、小组、员工档案、审批资格人和 Agent 服务身份不是业务命令，Agent 不能办理，请本人到公司管理或人事管理页面办理。', inputSchema: { type: 'object', properties: { prefix: { ...str('按命令前缀筛选，如 payable. 或 fulfillment.；带前缀时附上 payload 引用的类型定义（types）'), maxLength: COMMANDS_FILTER_MAX_LEN }, query: { ...str('可选：按命令名或 payload 关键词筛选（大小写不敏感）；在字节预算内附上 payload 引用的类型定义（types）'), maxLength: COMMANDS_FILTER_MAX_LEN }, limit: { type: 'integer', minimum: 1, maximum: COMMANDS_LIMIT_MAX, description: `每页返回条数，默认 ${COMMANDS_DEFAULT_LIMIT}，最大 ${COMMANDS_LIMIT_MAX}` }, offset: { type: 'integer', minimum: 0, description: '分页起始偏移，默认 0' } }, additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'bambook_commands', description: '列出可通过接口办理的业务命令、payload 结构，以及是否须本人确认（confirm）。不传 prefix/query 时返回前缀统计与精简分页摘要（无 payload/sharedTypes）；带 prefix 或 query 时在字节预算内于顶层 sharedTypes 去重附上 payload 引用的类型定义；支持 query/limit/offset 分页并受字节预算约束。账号、岗位与权限、部门、小组、员工档案、审批资格人和 Agent 服务身份不是业务命令，Agent 不能办理，请本人到公司管理或人事管理页面办理。', inputSchema: { type: 'object', properties: { prefix: { ...str('按命令前缀筛选，如 payable. 或 fulfillment.；带前缀时于顶层 sharedTypes 附上 payload 引用的类型定义'), maxLength: COMMANDS_FILTER_MAX_LEN }, query: { ...str('可选：按命令名或 payload 关键词筛选（大小写不敏感）；在字节预算内于顶层 sharedTypes 附上 payload 引用的类型定义'), maxLength: COMMANDS_FILTER_MAX_LEN }, limit: { type: 'integer', minimum: 1, maximum: COMMANDS_LIMIT_MAX, description: `每页返回条数，默认 ${COMMANDS_DEFAULT_LIMIT}，最大 ${COMMANDS_LIMIT_MAX}` }, offset: { type: 'integer', minimum: 0, description: '分页起始偏移，默认 0' } }, additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: 'bambook_manual', description: '检索 Bambook 内置软件操作手册、页面菜单路径、按钮位置与常见门禁排查指南（只读）。当需要向业务员说明下一步在界面上怎么操作、为什么按钮禁用或如何配置权限/退税/结汇/码单时调用。', inputSchema: { type: 'object', properties: { query: str('要查询的软件操作、页面入口、按钮或门禁关键词，如 退税 专票 或 成品面料直采'), currentView: { ...str('可选：当前所在页面标识，如 customs、payment-vouchers、shipments'), maxLength: MANUAL_CURRENT_VIEW_MAX_LEN } }, required: ['query'], additionalProperties: false }, annotations: { readOnlyHint: true } },
   {
     name: 'bambook_fabric_cost_calc',
@@ -244,6 +244,7 @@ const SINGULAR_TYPE_HINTS: Record<string, string> = {
   orders: 'order',
   order_lines: 'order_line',
   customers: 'customer',
+  relations: 'relation',
   suppliers: 'supplier',
   quotations: 'quotation',
   quotes: 'quotation',
@@ -273,7 +274,7 @@ const SINGULAR_TYPE_HINTS: Record<string, string> = {
 };
 
 const PARAM_TYPO_HINTS: Record<string, Record<string, string>> = {
-  bambook_query: { query: 'q', keyword: 'q', kind: 'type', objectType: 'type' },
+  bambook_query: { query: 'q', keyword: 'q', kind: 'type', objectType: 'type', sort: 'sortBy', order: 'sortOrder' },
   bambook_get: { kind: 'type', objectType: 'type', objectId: 'id' },
   bambook_get_orders: { id: 'ids', orderIds: 'ids' },
   bambook_related: { targetType: 'relatedType', kind: 'type' },
@@ -481,46 +482,101 @@ export function taskMcpTools(actor?: TokenPayload) {
   return (actor ? cachedToolsForActor(actor).task : UNFILTERED_TASK_TOOLS).slice();
 }
 
+export type FormatTaskToolsOptions = {
+  /** Expand full nested parameter rules for bambook_fabric_cost_calc (only when task instructions involve fabric costing). */
+  includeFabricCalcDetail?: boolean;
+  /** Keep bambook_preview in prompt (hidden by default for platform tasks since bambook_execute already validates inline). */
+  includePreview?: boolean;
+};
+
+const COMPACT_TOOL_DESCRIPTIONS: Record<string, string> = {
+  bambook_query: '按类型/关键词/筛选排序查业务对象；列全部时q留空；无type且无q/筛选/排序返回countsByType与核心摘要',
+  bambook_get: '读单对象详情与可见attachments；quotation可传orderId查转单条目（翻页附lineOffset+lineSourceHash）',
+  bambook_get_orders: '同快照批量核对2–6张已知订单；需回源/附件改用bambook_get',
+  bambook_related: '展开关联对象；relatedType为关联目标类型，可选（取值见可用对象类型）',
+  bambook_commands: '查可办理命令、payload、sharedTypes与via(normal|confirm)；无prefix/query返回前缀统计',
+  bambook_manual: '查软件操作手册、页面菜单路径、按钮位置与门禁排查',
+  bambook_fabric_cost_calc: '按本公司面料核价标准执行确定性工艺核价（compositions每项含fiberKey/ratioPercent且合计100%）',
+  bambook_audit: '查Agent操作记录或按requestId读按当前权限裁剪的变更详情',
+  bambook_file_text: '分页读已授权附件正文（文本/PDF/Office，不OCR）；hasMore=true时传cursor续读',
+  bambook_mail_receiving: '查可见邮箱自动收件及已读/星标/移动同步状态',
+  bambook_task: '任务控制：wait(summary+delaySeconds/until二选一,可选已完整读过的condition)；question(缺关键依据提问)；finish(outcome+result，stopped仅限本人拒绝后)',
+  bambook_preview: '预演一条命令（校验后回滚不保存）',
+  bambook_execute: '执行命令（服务端内置校验）；normal直接执行，confirm自动记为待本人确认提议',
+};
+
+const FABRIC_CALC_DETAILED_DESC =
+  '按本公司面料核价标准执行确定性工艺核价；compositions每项{fiberKey*,ratioPercent*,materialId?,label?,overridePricePerKg?,isSpecialFiber?}占比之和须100%；customSpecialAddons每项{name*,feePerMeter*}；百分比复合类后整理须传正数backingMaterialPrice或按id映射finishAddonBackingPrices；可传supplierQuoteCny做报价偏差分析';
+
+function compactSchemaType(field: string, spec: any, hasSharedObjectTypes: boolean): string {
+  if (!spec || typeof spec !== 'object') return 'any';
+  if ((field === 'type' || field === 'relatedType') && hasSharedObjectTypes && Array.isArray(spec.enum)) {
+    return 'type';
+  }
+  if (Array.isArray(spec.enum)) {
+    return spec.enum.map((v: unknown) => String(v)).join('|');
+  }
+  if (Array.isArray(spec.oneOf)) {
+    return 'str|str[]';
+  }
+  if (spec.type === 'integer') {
+    if (spec.minimum !== undefined && spec.maximum !== undefined) return `int[${spec.minimum}..${spec.maximum}]`;
+    if (spec.minimum !== undefined) return `int>=${spec.minimum}`;
+    return 'int';
+  }
+  if (spec.type === 'number') return 'num';
+  if (spec.type === 'boolean') return 'bool';
+  if (spec.type === 'string') return 'str';
+  if (spec.type === 'array') {
+    const itemType = spec.items?.type === 'string' ? 'str' : 'obj';
+    if (spec.minItems !== undefined && spec.maxItems !== undefined) return `${itemType}[${spec.minItems}..${spec.maxItems}]`;
+    return `${itemType}[]`;
+  }
+  if (spec.type === 'object') {
+    if (spec.properties && typeof spec.properties === 'object') {
+      const req = new Set<string>(Array.isArray(spec.required) ? spec.required : []);
+      const inner = Object.entries(spec.properties)
+        .map(([k, v]) => `${k}${req.has(k) ? '*' : '?'}:${compactSchemaType(k, v, false)}`)
+        .join(',');
+      return `{${inner}}`;
+    }
+    return 'obj';
+  }
+  return 'any';
+}
+
 /**
- * 序列化供平台任务模型提示词使用的工具清单：
- * - 去除 MCP `annotations`；
- * - 仅当字段 `enum` 与提取的「可用对象类型」列表完全一致时省略重复 `enum`，并在描述后保留取值提示。
+ * 序列化供平台任务模型提示词使用的精简工具签名清单（DSL）：
+ * - 外部 MCP tools/list 仍保留完整 JSON Schema；
+ * - 隐藏冗余 JSON Schema 样板与 bambook_preview（除非显式开启），显著压缩每轮输入 token；
+ * - bambook_fabric_cost_calc 默认仅给单行摘要，仅当任务涉及面料核价时展开完整嵌套参数说明。
  */
-export function formatTaskToolsForPrompt(actor?: TokenPayload): string {
-  const tools = taskMcpTools(actor);
+export function formatTaskToolsForPrompt(actor?: TokenPayload, options?: FormatTaskToolsOptions): string {
+  const includePreview = options?.includePreview === true;
+  const includeFabricCalcDetail = options?.includeFabricCalcDetail === true;
+  const tools = taskMcpTools(actor).filter(t => includePreview || t.name !== 'bambook_preview');
   const queryTool = tools.find(t => t.name === 'bambook_query');
   const queryTypeEnum = (queryTool?.inputSchema?.properties as Record<string, any> | undefined)?.type?.enum;
   const objectTypes: string[] = Array.isArray(queryTypeEnum)
     ? queryTypeEnum.filter((v: unknown): v is string => typeof v === 'string')
     : [];
-  const sameEnum = (candidate: unknown[]): boolean =>
-    objectTypes.length > 0
-    && candidate.length === objectTypes.length
-    && candidate.every((item, idx) => item === objectTypes[idx]);
-  const compact = tools.map(({ annotations: _annotations, ...tool }) => {
-    if (!OBJECT_ENUM_TOOLS.has(tool.name) || !objectTypes.length) return tool;
-    const props: Record<string, any> = { ...tool.inputSchema.properties };
-    for (const field of ['type', 'relatedType'] as const) {
-      const spec = props[field];
-      if (spec && typeof spec === 'object' && Array.isArray(spec.enum) && sameEnum(spec.enum)) {
-        const { enum: _enum, ...rest } = spec;
-        const desc = typeof rest.description === 'string' && rest.description.trim()
-          ? (rest.description.includes('可用对象类型') ? rest.description : `${rest.description}（取值见可用对象类型）`)
-          : '取值见可用对象类型';
-        props[field] = { ...rest, description: desc };
-      }
-    }
-    return {
-      ...tool,
-      inputSchema: {
-        ...tool.inputSchema,
-        properties: props,
-      },
-    };
+  const hasSharedObjectTypes = objectTypes.length > 0;
+  const lines = tools.map(tool => {
+    const props = (tool.inputSchema?.properties ?? {}) as Record<string, any>;
+    const req = new Set<string>(Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : []);
+    const params = Object.entries(props)
+      .filter(([k]) => !(tool.name === 'bambook_task' && k === 'requestId') && !(tool.name === 'bambook_execute' && k === 'requestId'))
+      .map(([k, spec]) => `${k}${req.has(k) ? '*' : '?'}:${compactSchemaType(k, spec, hasSharedObjectTypes && OBJECT_ENUM_TOOLS.has(tool.name))}`)
+      .join(', ');
+    const desc = tool.name === 'bambook_fabric_cost_calc' && includeFabricCalcDetail
+      ? FABRIC_CALC_DETAILED_DESC
+      : COMPACT_TOOL_DESCRIPTIONS[tool.name] ?? tool.description;
+    return `- "${tool.name}"(${params}): ${desc}`;
   });
-  return objectTypes.length
-    ? `可用对象类型：${objectTypes.join('、')}\n工具：${JSON.stringify(compact)}`
-    : `工具：${JSON.stringify(compact)}`;
+  const header = hasSharedObjectTypes
+    ? `可用对象类型：${objectTypes.join('、')}\n工具（参数*必填；type/relatedType取值见可用对象类型）：`
+    : '工具（参数*必填）：';
+  return `${header}\n${lines.join('\n')}`;
 }
 const NEED_HINTS: Record<string, string> = {
   workspaceId: '请先调用 bambook_workspaces 获取当前账号可访问的工作区 id',
@@ -621,14 +677,47 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       if (args.q !== undefined && (typeof args.q !== 'string' || args.q.length > 200)) {
         throw new ToolInputError('q 须为不超过 200 字符的字符串');
       }
-      if (args.limit !== undefined && (!Number.isInteger(args.limit) || Number(args.limit) < 1 || Number(args.limit) > 20)) {
-        throw new ToolInputError('limit 须为 1 至 20 的整数');
+      if (args.status !== undefined) {
+        const validStr = (v: unknown) => typeof v === 'string' && v.trim().length > 0 && v.trim().length <= 64;
+        const okStatus = validStr(args.status)
+          || (Array.isArray(args.status) && args.status.length >= 1 && args.status.length <= 20 && args.status.every(validStr));
+        if (!okStatus) {
+          throw new ToolInputError('status 须为非空字符串或 1–20 项的非空字符串数组（每项不超过 64 字符）');
+        }
+      }
+      if (args.onlyOpen !== undefined && typeof args.onlyOpen !== 'boolean') {
+        throw new ToolInputError('onlyOpen 须为布尔值');
+      }
+      if (args.overdueOnly !== undefined && typeof args.overdueOnly !== 'boolean') {
+        throw new ToolInputError('overdueOnly 须为布尔值');
+      }
+      if (args.sortBy !== undefined && (typeof args.sortBy !== 'string' || !['due', 'updatedAt', 'createdAt', 'amount', 'open'].includes(args.sortBy))) {
+        throw new ToolInputError('sortBy 仅支持 due、updatedAt、createdAt、amount、open');
+      }
+      if (args.sortOrder !== undefined && args.sortOrder !== 'asc' && args.sortOrder !== 'desc') {
+        throw new ToolInputError('sortOrder 仅支持 asc 或 desc');
+      }
+      if (args.limit !== undefined && (!Number.isInteger(args.limit) || Number(args.limit) < 1 || Number(args.limit) > MCP_QUERY_LIMIT_MAX)) {
+        throw new ToolInputError(`limit 须为 1 至 ${MCP_QUERY_LIMIT_MAX} 的整数`);
       }
       if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isSafeInteger(args.offset) || args.offset < 0)) {
         throw new ToolInputError('offset 须为大于或等于 0 的安全整数');
       }
       const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId'));
-      return { revision: workspace.revision, ...agentQuery(workspace.state, current, { type: args.type, q: args.q, limit: args.limit, offset: args.offset }) };
+      return {
+        revision: workspace.revision,
+        ...agentQuery(workspace.state, current, {
+          type: args.type,
+          q: args.q,
+          status: args.status,
+          onlyOpen: args.onlyOpen,
+          overdueOnly: args.overdueOnly,
+          sortBy: args.sortBy,
+          sortOrder: args.sortOrder,
+          limit: args.limit,
+          offset: args.offset,
+        }, { maxLimit: MCP_QUERY_LIMIT_MAX }),
+      };
     }
     case 'bambook_get': {
       assertObjectType(args.type, 'type', true);
@@ -752,15 +841,17 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         };
       }
       const slice = matched.slice(offset, offset + limit);
-      const formatEntry = (c: CatalogEntry, includeTypes = true): Record<string, unknown> => (
+      const formatEntry = (c: CatalogEntry, localTypes?: Record<string, string>): Record<string, unknown> => (
         isSummaryMode
           ? { type: c.type, via: agentCommandSensitivity(c.type) }
-          : { type: c.type, payload: c.payload, ...((prefix || query) && includeTypes && c.types ? { types: c.types } : {}), via: agentCommandSensitivity(c.type) }
+          : { type: c.type, payload: c.payload, ...(localTypes && Object.keys(localTypes).length ? { types: localTypes } : {}), via: agentCommandSensitivity(c.type) }
       );
       const page: Array<Record<string, unknown>> = [];
+      const sharedTypes: Record<string, string> = {};
       let byteTruncated = false;
-      const buildEnvelope = (items: Array<Record<string, unknown>>, more: boolean) => ({
+      const buildEnvelope = (items: Array<Record<string, unknown>>, more: boolean, typesMap?: Record<string, string>) => ({
         commands: items,
+        ...(typesMap && Object.keys(typesMap).length > 0 ? { sharedTypes: typesMap } : {}),
         total: matched.length,
         offset,
         limit,
@@ -770,15 +861,34 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         ...(isSummaryMode ? {
           availablePrefixes: COMMAND_PREFIXES,
           prefixCounts: COMMAND_PREFIX_COUNTS,
-          hint: '未传 prefix/query，已返回精简分页摘要（不含 payload/types）；请传 prefix（如 payable.）或 query 查看完整参数结构，或使用 offset/limit 翻页。',
+          hint: '未传 prefix/query，已返回精简分页摘要（不含 payload/sharedTypes）；请传 prefix（如 payable.）或 query 查看完整参数结构，或使用 offset/limit 翻页。',
         } : {}),
       });
       const baseOverhead = Buffer.byteLength(JSON.stringify(buildEnvelope([], true)), 'utf8') + 128;
       let usedBytes = baseOverhead;
+      let sharedTypesJsonBytes = 0;
       for (const c of slice) {
-        let entry = formatEntry(c, true);
+        const newShared: Array<[string, string]> = [];
+        let localConflictTypes: Record<string, string> | undefined;
+        if (!isSummaryMode && c.types) {
+          for (const [typeName, typeDef] of Object.entries(c.types)) {
+            if (!own(sharedTypes, typeName)) {
+              newShared.push([typeName, typeDef]);
+            } else if (sharedTypes[typeName] !== typeDef) {
+              localConflictTypes ??= {};
+              localConflictTypes[typeName] = typeDef;
+            }
+          }
+        }
+        let entry = formatEntry(c, localConflictTypes);
         let entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') + (page.length > 0 ? 1 : 0);
-        if (usedBytes + entryBytes > COMMANDS_MAX_BYTES) {
+        let nextSharedTypesJsonBytes = sharedTypesJsonBytes;
+        if (newShared.length > 0) {
+          const candidateShared = { ...sharedTypes, ...Object.fromEntries(newShared) };
+          nextSharedTypesJsonBytes = Buffer.byteLength(JSON.stringify(candidateShared), 'utf8') + 15; // ,"sharedTypes":
+        }
+        const sharedDeltaBytes = nextSharedTypesJsonBytes - sharedTypesJsonBytes;
+        if (usedBytes + entryBytes + sharedDeltaBytes > COMMANDS_MAX_BYTES) {
           if (page.length === 0) {
             if (isSummaryMode) {
               // Guarantee forward progress in summary mode so nextOffset always advances past offset.
@@ -793,7 +903,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
               break;
             }
             // Ensure pagination always makes forward progress even if a single command's type defs are huge.
-            entry = formatEntry(c, false);
+            entry = formatEntry(c);
             entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8');
             if (usedBytes + entryBytes > COMMANDS_MAX_BYTES) {
               const baseEntry = { ...entry };
@@ -812,10 +922,14 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
           break;
         }
         page.push(entry);
-        usedBytes += entryBytes;
+        for (const [typeName, typeDef] of newShared) {
+          sharedTypes[typeName] = typeDef;
+        }
+        usedBytes += entryBytes + sharedDeltaBytes;
+        sharedTypesJsonBytes = nextSharedTypesJsonBytes;
       }
       const hasMore = offset + page.length < matched.length;
-      return buildEnvelope(page, hasMore);
+      return buildEnvelope(page, hasMore, sharedTypes);
     }
     case 'bambook_manual': {
       const query = need(args, 'query');

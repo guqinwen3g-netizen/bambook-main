@@ -38,6 +38,8 @@ export type LlmCompletionInput = {
   jsonMode?: boolean;
   /** Disable hidden chain-of-thought reasoning on supported Ark models (e.g. deepseek-v4.1-flash). */
   disableThinking?: boolean;
+  /** Optional upper bound on generated tokens (forwarded as max_tokens to OpenAI-compatible APIs). */
+  maxTokens?: number;
   onDelta?: (chunk: string) => void;
   /** Optional callback to atomically retract partial streamed preview before failing over to another provider. */
   onAttemptReset?: () => void;
@@ -140,6 +142,7 @@ const ASSISTANT_PROVIDER_ATTEMPT_MS = 25_000;
 const ASSISTANT_SUBSCRIPTION_ATTEMPT_MS = 60_000;
 const KIMI_VISION_ATTEMPT_MS = 25_000;
 const STREAM_FIRST_BYTE_TIMEOUT_MS = 30_000;
+const STREAM_FIRST_BYTE_TIMEOUT_WITH_BACKUP_MS = 15_000;
 const STREAM_IDLE_TIMEOUT_MS = 20_000;
 const DEFAULT_NON_STREAM_TIMEOUT_MS = 60_000;
 const FALLBACK_NON_STREAM_TIMEOUT_MS = 20_000;
@@ -162,6 +165,14 @@ function isRetryableWithoutJsonObject(status: number, diagnostic: string): boole
   return !NON_RETRYABLE_JSON_OBJECT_PATTERN.test(diagnostic);
 }
 
+const THINKING_PARAM_ERROR_PATTERN = /\bthinking\b|reasoning/i;
+
+function isThinkingParamError(status: number, diagnostic: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  if (NON_RETRYABLE_JSON_OBJECT_PATTERN.test(diagnostic)) return false;
+  return THINKING_PARAM_ERROR_PATTERN.test(diagnostic);
+}
+
 const STREAM_UNSUPPORTED_PATTERN = /stream(?:ing)?\b.{0,40}(?:not\s*support|unsupported|disable|invalid)|不支持.{0,10}流式/i;
 
 function isStreamUnsupportedError(status: number, diagnostic: string): boolean {
@@ -176,6 +187,7 @@ class ProviderHttpError extends Error {
     readonly status: number,
     readonly retryableWithoutJsonObject = false,
     readonly streamUnsupported = false,
+    readonly thinkingUnsupported = false,
   ) {
     super(message);
     this.name = 'ProviderHttpError';
@@ -249,11 +261,14 @@ const PROVIDER_CIRCUITS_LIMIT = 200;
 const providerCircuits = new Map<string, CircuitState>();
 const UNSUPPORTED_JSON_MODE_CACHE_LIMIT = 200;
 const unsupportedJsonModeModels = new Set<string>();
+const UNSUPPORTED_THINKING_CACHE_LIMIT = 200;
+const unsupportedThinkingModels = new Set<string>();
 
-/** 仅供测试清理进程内 provider 熔断与 jsonMode 兼容性缓存状态。 */
+/** 仅供测试清理进程内 provider 熔断、jsonMode 与 thinking 兼容性缓存状态。 */
 export function resetLlmProviderCircuitBreakers(): void {
   providerCircuits.clear();
   unsupportedJsonModeModels.clear();
+  unsupportedThinkingModels.clear();
 }
 
 function circuitKeyOf(step: { kind: 'subscription' } | { kind: 'api'; provider: LlmProviderConfig }): string {
@@ -318,9 +333,39 @@ function supportsNativeJsonMode(baseUrl: string, model: string): boolean {
   return !unsupportedJsonModeModels.has(jsonModeModelKey(baseUrl, model));
 }
 
+function rememberUnsupportedThinking(baseUrl: string, model: string): void {
+  const key = jsonModeModelKey(baseUrl, model);
+  if (unsupportedThinkingModels.size >= UNSUPPORTED_THINKING_CACHE_LIMIT) {
+    unsupportedThinkingModels.clear();
+  }
+  unsupportedThinkingModels.add(key);
+}
+
+function supportsDisableThinking(baseUrl: string, model: string): boolean {
+  return !unsupportedThinkingModels.has(jsonModeModelKey(baseUrl, model));
+}
+
+function isArkDisableThinkingTarget(baseUrl: string, model: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    if (host !== 'ark.cn-beijing.volces.com' && !/^ark\.[a-z0-9-]+\.volces\.com$/.test(host)) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return /(?:^|[-/])(?:deepseek|doubao)/i.test(model);
+}
+
 function shouldRetryWithoutJsonObject(err: unknown, usedJsonObject: boolean): boolean {
   if (!usedJsonObject || !(err instanceof ProviderHttpError)) return false;
   return err.retryableWithoutJsonObject;
+}
+
+function shouldRetryWithoutThinking(err: unknown, usedDisableThinking: boolean, usedJsonObject: boolean): boolean {
+  if (!usedDisableThinking || !(err instanceof ProviderHttpError)) return false;
+  if (err.thinkingUnsupported) return true;
+  return !usedJsonObject && err.retryableWithoutJsonObject;
 }
 
 type ProviderStep = { kind: 'subscription' } | { kind: 'api'; provider: LlmProviderConfig };
@@ -364,7 +409,7 @@ function resolveProviderAttemptTimeoutMs(params: {
 }
 
 export function createLlmCompleter(options: LlmCompleterOptions = {}) {
-  const streamFirstByteTimeoutMs = options.streamFirstByteTimeoutMs ?? STREAM_FIRST_BYTE_TIMEOUT_MS;
+  const streamFirstByteTimeoutMs = options.streamFirstByteTimeoutMs;
   const streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS;
   return async function complete(input: LlmCompletionInput): Promise<string> {
     const subscriptions = options.subscriptions ?? codexSubscriptions();
@@ -530,19 +575,29 @@ async function completeWithProvider(
     ...input.messages,
   ];
   let useJsonObject = Boolean(input.jsonMode && supportsNativeJsonMode(provider.baseUrl, model));
-  const disableThinking = Boolean(input.disableThinking && provider.baseUrl === ARK_AGENT_PLAN_URL && model === ARK_DEEPSEEK_FLASH);
+  let useDisableThinking = Boolean(
+    input.disableThinking
+    && isArkDisableThinkingTarget(provider.baseUrl, model)
+    && supportsDisableThinking(provider.baseUrl, model),
+  );
+  const maxTokens = typeof input.maxTokens === 'number' && Number.isFinite(input.maxTokens) && input.maxTokens > 0
+    ? Math.floor(input.maxTokens)
+    : undefined;
+  const effectiveFirstByteTimeoutMs = timeouts.streamFirstByteTimeoutMs
+    ?? (timeouts.hasBackup ? STREAM_FIRST_BYTE_TIMEOUT_WITH_BACKUP_MS : STREAM_FIRST_BYTE_TIMEOUT_MS);
   let nonStreamTimeoutMs = DEFAULT_NON_STREAM_TIMEOUT_MS;
 
   // 流式路径：有 onDelta 时走 stream:true；仅在尚未向 onDelta 输出任何字节时降级非流式。
   if (input.onDelta && !input.images?.length) {
     let streamEmitted = false;
-    const runStream = (jsonObject: boolean) => streamChatCompletion({
+    const runStream = (jsonObject: boolean, disableThinkingFlag: boolean) => streamChatCompletion({
       baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, messages,
       temperature,
       jsonObject,
-      disableThinking,
+      disableThinking: disableThinkingFlag,
+      maxTokens,
       signal: input.signal,
-      firstByteTimeoutMs: timeouts.streamFirstByteTimeoutMs ?? STREAM_FIRST_BYTE_TIMEOUT_MS,
+      firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
       idleTimeoutMs: timeouts.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS,
       onDelta: chunk => {
         if (chunk.length > 0) streamEmitted = true;
@@ -550,19 +605,24 @@ async function completeWithProvider(
       },
     });
     try {
-      return await runStream(useJsonObject);
+      return await runStream(useJsonObject, useDisableThinking);
     } catch (streamErr: any) {
       if (streamEmitted || streamErr?.name === 'AbortError' || input.signal.aborted) throw streamErr;
-      // 若上游不兼容 response_format: json_object（返回 400/422 且尚未吐出任何字节），立即回退去掉该字段重发流式请求并记住该模型不兼容。
-      if (shouldRetryWithoutJsonObject(streamErr, useJsonObject)) {
+      // 兼容性降级：若上游不兼容 thinking 或 response_format: json_object（400/422 且尚未吐字），剥离对应参数重试并记住该模型不兼容。
+      for (let compatRetry = 0; compatRetry < 2; compatRetry++) {
+        const dropThinking = shouldRetryWithoutThinking(streamErr, useDisableThinking, useJsonObject);
+        const dropJson = !dropThinking && shouldRetryWithoutJsonObject(streamErr, useJsonObject);
+        if (!dropThinking && !dropJson) break;
         if (input.beforeFallback) {
           await input.beforeFallback();
           input.signal.throwIfAborted();
         }
-        useJsonObject = false;
+        if (dropThinking) useDisableThinking = false;
+        if (dropJson) useJsonObject = false;
         try {
-          const retried = await runStream(false);
-          rememberUnsupportedJsonMode(provider.baseUrl, model);
+          const retried = await runStream(useJsonObject, useDisableThinking);
+          if (dropThinking) rememberUnsupportedThinking(provider.baseUrl, model);
+          if (dropJson) rememberUnsupportedJsonMode(provider.baseUrl, model);
           return retried;
         } catch (retryStreamErr: any) {
           if (streamEmitted || retryStreamErr?.name === 'AbortError' || input.signal.aborted) throw retryStreamErr;
@@ -588,7 +648,7 @@ async function completeWithProvider(
     }
   }
 
-  const sendNonStream = async (jsonObject: boolean): Promise<string> => {
+  const sendNonStream = async (jsonObject: boolean, disableThinkingFlag: boolean): Promise<string> => {
     const body: Record<string, unknown> = {
       model,
       temperature,
@@ -601,10 +661,13 @@ async function completeWithProvider(
         ]),
       }] : messages,
     };
+    if (maxTokens !== undefined) {
+      body.max_tokens = maxTokens;
+    }
     if (jsonObject) {
       body.response_format = { type: 'json_object' };
     }
-    if (disableThinking) {
+    if (disableThinkingFlag) {
       body.thinking = { type: 'disabled' };
     }
     const remainingBudgetMs = typeof input.deadlineAt === 'number' && Number.isFinite(input.deadlineAt)
@@ -654,7 +717,13 @@ async function completeWithProvider(
           if (res.status === 400 || res.status === 422) parsedMsg = rawErr.trim().slice(0, 300);
         }
         const safeMessage = mapProviderHttpErrorMessage(res.status, parsedMsg);
-        throw new ProviderHttpError(safeMessage, res.status, isRetryableWithoutJsonObject(res.status, parsedMsg || safeMessage));
+        throw new ProviderHttpError(
+          safeMessage,
+          res.status,
+          isRetryableWithoutJsonObject(res.status, parsedMsg || safeMessage),
+          false,
+          isThinkingParamError(res.status, parsedMsg),
+        );
       }
       try {
         rawBody = await readResponseTextLimited(res, MAX_NON_STREAM_RESPONSE_BYTES, { signal: reqSignal });
@@ -684,18 +753,30 @@ async function completeWithProvider(
   };
 
   try {
-    return await sendNonStream(useJsonObject);
+    return await sendNonStream(useJsonObject, useDisableThinking);
   } catch (err) {
-    if (!input.signal.aborted && shouldRetryWithoutJsonObject(err, useJsonObject)) {
+    let lastErr: unknown = err;
+    for (let compatRetry = 0; compatRetry < 2; compatRetry++) {
+      if (input.signal.aborted) break;
+      const dropThinking = shouldRetryWithoutThinking(lastErr, useDisableThinking, useJsonObject);
+      const dropJson = !dropThinking && shouldRetryWithoutJsonObject(lastErr, useJsonObject);
+      if (!dropThinking && !dropJson) break;
       if (input.beforeFallback) {
         await input.beforeFallback();
         input.signal.throwIfAborted();
       }
-      const retried = await sendNonStream(false);
-      rememberUnsupportedJsonMode(provider.baseUrl, model);
-      return retried;
+      if (dropThinking) useDisableThinking = false;
+      if (dropJson) useJsonObject = false;
+      try {
+        const retried = await sendNonStream(useJsonObject, useDisableThinking);
+        if (dropThinking) rememberUnsupportedThinking(provider.baseUrl, model);
+        if (dropJson) rememberUnsupportedJsonMode(provider.baseUrl, model);
+        return retried;
+      } catch (retryErr) {
+        lastErr = retryErr;
+      }
     }
-    throw err;
+    throw lastErr;
   }
 }
 
@@ -717,6 +798,7 @@ async function streamChatCompletion(params: {
   temperature: number; signal: AbortSignal;
   jsonObject?: boolean;
   disableThinking?: boolean;
+  maxTokens?: number;
   firstByteTimeoutMs: number;
   idleTimeoutMs: number;
   onDelta: (chunk: string) => void;
@@ -740,6 +822,9 @@ async function streamChatCompletion(params: {
     stream: true,
     messages: params.messages,
   };
+  if (params.maxTokens !== undefined) {
+    body.max_tokens = params.maxTokens;
+  }
   if (params.jsonObject) {
     body.response_format = { type: 'json_object' };
   }
@@ -786,6 +871,7 @@ async function streamChatCompletion(params: {
       res.status,
       isRetryableWithoutJsonObject(res.status, detail || safeMessage),
       isStreamUnsupportedError(res.status, detail),
+      isThinkingParamError(res.status, detail),
     );
   }
   if (!res.body) {

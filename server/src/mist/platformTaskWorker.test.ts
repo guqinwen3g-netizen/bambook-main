@@ -7,7 +7,7 @@ import{tmpdir}from'node:os';import path from'node:path';import{randomUUID}from'n
 import{createMistLocalRuntime}from'./local';import{createMistServer}from'./server';
 import{SERVICE_KEY_HEADER}from'./agentIdentities';
 import type{MistPlatformTaskWorker}from'./platformTaskWorker';
-import {createSharedReadSnapshotRepo,formatMcpReply,invokeParallelReadSteps,invokePlatformTaskTool,isSimpleGreetingOrIdentityQuestion,platformTaskClock,scrubProgressLabel,toolStatusLabel}from'./platformTaskWorker';
+import {createSharedReadSnapshotRepo,formatMcpReply,invokeParallelReadSteps,invokePlatformTaskTool,isSimpleGreetingOrIdentityQuestion,platformTaskClock,resolveDefaultAgentConcurrency,scrubProgressLabel,toolStatusLabel}from'./platformTaskWorker';
 import {platformTaskStream}from'./platformTaskStream';
 import type{MistRepository}from'./repository';
 import{createLlmCompleter,type LlmCompletionInput}from'../ai/llmProviders';
@@ -187,7 +187,7 @@ it('strips legacy automatic history and keeps an identical request replay bound 
  expect(prompt).not.toContain(stale);
 });
 
-it('rechecks reused history immediately before the first model request', async () => {
+it('blocks revoked reused history in platformTaskContext without redundant immediate assertPlatformTaskActive, while rechecking on provider fallback', async () => {
  const recap='LOCAL-AUTHORIZED-REPORT';
  const complete=vi.fn(async()=>tool('bambook_task',{action:'finish',outcome:'succeeded',result:recap}));
  const f=await fixture(complete),orderId=f.workspace.state.orders[0].id;
@@ -198,23 +198,35 @@ it('rechecks reused history immediately before the first model request', async (
  }).expect(201)).body;
  await f.drain();
  expect(await f.current(previous.id)).toMatchObject({state:'succeeded',result:recap});
- const {item:child}=(await f.human.post(endpoint).send({
-  requestId:randomUUID(),name:'续核资料',instructions:'续核原资料。',conversationId,historyTaskIds:[previous.id],
+
+ // 1) Normal follow-up turn does NOT invoke redundant assertPlatformTaskActive immediately after platformTaskContext
+ const assertActiveSpy=vi.spyOn(f.repository,'assertPlatformTaskActive');
+ const {item:okChild}=(await f.human.post(endpoint).send({
+  requestId:randomUUID(),name:'正常续核',instructions:'继续总结原资料。',conversationId,historyTaskIds:[previous.id],
  }).expect(201)).body;
- const verifyContext=f.repository.platformTaskContext.bind(f.repository);
- const ctxSpy=vi.spyOn(f.repository,'platformTaskContext').mockImplementationOnce(async actor=>{
-  const ctx=await verifyContext(actor);
+ await f.drain();
+ expect(await f.current(okChild.id)).toMatchObject({state:'succeeded'});
+ expect(assertActiveSpy).not.toHaveBeenCalled();
+
+ // 2) When history source is revoked before model fallback, beforeFallback calls assertPlatformTaskActive and blocks failover
+ const completeWithFallback=vi.fn(async (input: LlmCompletionInput) => {
   await f.local.database.$transaction(async db=>{
    const row=await db.mistWorkspace.findUnique({where:{id:f.workspace.id}});
    await db.mistWorkspace.update({where:{id:f.workspace.id},data:{state:{
     ...row.state,orders:row.state.orders.filter((order:{id:string})=>order.id!==orderId),
    }}});
   });
-  return ctx;
+  await input.beforeFallback?.();
+  return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'should-not-run'});
  });
+ const callsBefore=complete.mock.calls.length;
+ complete.mockImplementationOnce(completeWithFallback);
+ const {item:child}=(await f.human.post(endpoint).send({
+  requestId:randomUUID(),name:'续核资料',instructions:'续核原资料。',conversationId,historyTaskIds:[previous.id],
+ }).expect(201)).body;
  await f.drain();
- expect(ctxSpy).toHaveBeenCalledOnce();
- expect(complete).toHaveBeenCalledTimes(1);
+ expect(assertActiveSpy).toHaveBeenCalledTimes(1);
+ expect(complete).toHaveBeenCalledTimes(callsBefore+1);
  expect(await f.current(child.id)).toMatchObject({state:'access_changed',result:''});
 });
 
@@ -2749,4 +2761,127 @@ it('Track C P0-4: awaits releasePlatformTask before emitting SSE done, supports 
   }).expect(201)).body;
   await f3.drain();
   expect(await f3.current(virtualTask.id)).toMatchObject({ state: 'succeeded', result: '已核对四类虚拟只读对象。' });
+});
+
+it('W2-A: uses slim fast-path prompt, gates fabric calc detail, keeps systemPrompt stable when answerRule appears in facts, raises default concurrency to 8, and caches accessView / scopes proposal scan', async () => {
+  // 1) resolveDefaultAgentConcurrency defaults to 8 and clamps BAMBOOK_AGENT_CONCURRENCY to 1..16
+  expect(resolveDefaultAgentConcurrency({})).toBe(8);
+  expect(resolveDefaultAgentConcurrency({ BAMBOOK_AGENT_CONCURRENCY: '12' })).toBe(12);
+  expect(resolveDefaultAgentConcurrency({ BAMBOOK_AGENT_CONCURRENCY: '99' })).toBe(16);
+  expect(resolveDefaultAgentConcurrency({ BAMBOOK_AGENT_CONCURRENCY: '0' })).toBe(8);
+  expect(resolveDefaultAgentConcurrency({ BAMBOOK_AGENT_CONCURRENCY: '-3' })).toBe(8);
+  expect(resolveDefaultAgentConcurrency({ BAMBOOK_AGENT_CONCURRENCY: '1' })).toBe(1);
+
+  // 2) Greeting & manual fast-paths use slim prompt (< 1500 chars) without full tool JSON schemas; normal & fabric-calc prompts behave cleanly
+  const promptsByTask: Record<string, string[]> = {};
+  let currentLabel = '';
+  const complete = vi.fn(async (input: LlmCompletionInput) => {
+    (promptsByTask[currentLabel] ??= []).push(input.systemPrompt);
+    if (currentLabel === 'question_kv' && promptsByTask[currentLabel].length === 1) {
+      return tool('bambook_task', { action: 'question', question: '请提供目标客户名。' });
+    }
+    if (currentLabel === 'question_kv' && promptsByTask[currentLabel].length === 2) {
+      const content = String(input.messages[0].content);
+      const facts = JSON.parse(content.slice(content.indexOf('{"task":')));
+      expect(typeof facts.answerRule).toBe('string');
+      expect(Object.keys(facts).slice(-3)).toEqual(['answerRule', 'businessClock', 'clock']);
+      return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已收到答复并完成总结。' });
+    }
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已完成处理。' });
+  });
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+
+  // Greeting fast-path
+  currentLabel = 'greeting';
+  await f.human.post(f.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '问候', instructions: '你好',
+  }).expect(201);
+  await f.drain();
+  expect(promptsByTask.greeting[0].length).toBeLessThan(1500);
+  expect(promptsByTask.greeting[0]).not.toContain('"bambook_execute"');
+  expect(promptsByTask.greeting[0]).not.toContain('"bambook_fabric_cost_calc"');
+
+  // Manual preload fast-path
+  currentLabel = 'manual';
+  await f.human.post(f.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '手册问路', instructions: '请简述面料工艺核价、维护原料参考价及生成报价的操作路径。',
+  }).expect(201);
+  await f.drain();
+  expect(promptsByTask.manual[0].length).toBeLessThan(1500);
+  expect(promptsByTask.manual[0]).toContain('facts.manualGuides');
+  expect(promptsByTask.manual[0]).not.toContain('"bambook_execute"');
+
+  // Normal business query: compact DSL, zero-count skip rule, fixed key order, NO bambook_preview, NO fabric calc detail
+  currentLabel = 'normal';
+  await f.human.post(f.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '查订单', instructions: '帮我查一下当前在手订单和应收情况。',
+  }).expect(201);
+  await f.drain();
+  expect(promptsByTask.normal[0]).toContain('严禁对计数为0');
+  expect(promptsByTask.normal[0]).toContain('键序固定：name在前、arguments在后');
+  expect(promptsByTask.normal[0]).not.toContain('"bambook_preview"');
+  expect(promptsByTask.normal[0]).not.toContain('overridePricePerKg');
+
+  // Fabric cost query: expands fabric calc nested detail
+  currentLabel = 'fabric';
+  await f.human.post(f.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '面料核价', instructions: '帮我用核价标准测算米克重500、纱支20的面料成本。',
+  }).expect(201);
+  await f.drain();
+  expect(promptsByTask.fabric[0]).toContain('overridePricePerKg');
+  expect(promptsByTask.fabric[0].length).toBeGreaterThan(promptsByTask.normal[0].length);
+
+  // KV stability: question -> answer sets requiresReadBeforeWrite=true, yet systemPrompt stays 100% byte-identical across turns
+  currentLabel = 'question_kv';
+  const qTask = (await f.human.post(f.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '缺料提问', instructions: '帮我核对新客户报价条件。',
+  }).expect(201)).body.item;
+  await f.drain();
+  const waitingQ = await f.current(qTask.id);
+  expect(waitingQ.state).toBe('waiting_human');
+  await f.human.post(`${f.base}/agent-tasks/${qTask.id}/answer`).send({
+    requestId: randomUUID(),
+    version: waitingQ.version,
+    questionId: waitingQ.questions[0].id,
+    answer: '客户是模拟欧洲买家',
+  }).expect(200);
+  await f.drain();
+  expect(promptsByTask.question_kv).toHaveLength(2);
+  expect(promptsByTask.question_kv[0]).toBe(promptsByTask.question_kv[1]);
+
+  // 3) P0-3 repository verification: accessView caches per (row, actor, ceiling, revision) and prepareTaskProposalAccess scopes to c.id
+  const repoAny = f.repository as any;
+  const localActor = await f.local.actorForProfile('local-operator');
+  const loaded = await f.local.database.$transaction(async (db: any) =>
+    repoAny.own(db, localActor, f.workspace.id),
+  );
+  const v1 = repoAny.accessView(loaded.row, loaded.actor);
+  const v2 = repoAny.accessView(loaded.row, loaded.actor);
+  expect(v2).toBe(v1);
+  // Different permissionCeiling MUST NOT hit the unconstrained cache entry
+  const vRestricted = repoAny.accessView(loaded.row, { ...loaded.actor, permissionCeiling: ['orders:read'] });
+  expect(vRestricted).not.toBe(v1);
+  // Higher revision MUST NOT hit stale cache entry
+  const vBumped = repoAny.accessView({ ...loaded.row, revision: loaded.row.revision + 1 }, loaded.actor);
+  expect(vBumped).not.toBe(v1);
+
+  // Scoped prepareTaskProposalAccess(db, row, actor, taskId) skips unrelated historical task proposals
+  const findManySpy = vi.fn(async () => []);
+  const fakeDb = { mistCommandReceipt: { findMany: findManySpy } };
+  const rowWithHistProposals = {
+    ...loaded.row,
+    state: {
+      ...loaded.row.state,
+      agentProposals: [
+        { id: 'prop-old-1', taskId: 'task-old-1', ownerId: loaded.actor.userId, state: 'confirmed', command: { type: 'order.create', payload: {} }, summary: [] },
+        { id: 'prop-old-2', taskId: 'task-old-2', ownerId: loaded.actor.userId, state: 'rejected', command: { type: 'order.create', payload: {} }, summary: [] },
+      ],
+    },
+  };
+  await repoAny.prepareTaskProposalAccess(fakeDb, rowWithHistProposals, loaded.actor, 'task-new-no-proposals');
+  expect(findManySpy).not.toHaveBeenCalled();
+  await repoAny.prepareTaskProposalAccess(fakeDb, rowWithHistProposals, loaded.actor, 'task-old-1');
+  expect(findManySpy).toHaveBeenCalledTimes(1);
+  expect(findManySpy.mock.calls[0][0].where.requestId.in).toEqual([TASK_PREFIX + 'task-old-1']);
 });
