@@ -17,7 +17,8 @@ import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES } from '../../../server/src/shared/mistTaskAttachments';
 import { stableAssistantStorageScope, useAssistantConversation } from './runtime/assistantConversation';
 import { hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
-import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideStep } from './runtime/aiGuide';
+import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideContinuationResult, type AiGuideSettledEvent, type AiGuideStep } from './runtime/aiGuide';
+import { collectLiveUiObservation, formatUiDemoResultSummary } from './runtime/uiObservation';
 import { resolveAgentNavigateTarget } from './runtime/viewAliases';
 import { newConversationId, SSE_IDLE_TIMEOUT_MS } from './runtime/xiaozhuCowork';
 import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice, useOptionalSharedPersonalAgentVoiceLiveText } from './runtime/personalAgentVoice';
@@ -507,7 +508,7 @@ function PageIdlePreloads({ sections, platformOnly, platformCompany }: { section
 }
 
 type WorkspaceProps = { theme: ThemeMode; locale: InterfaceLocale; toggleTheme: () => void };
-type GuideContinuationHandler = (context: AiGuideContinuationContext) => Promise<AiGuideStep[] | null | void>;
+type GuideContinuationHandler = (context: AiGuideContinuationContext) => Promise<AiGuideContinuationResult>;
 
 export function resolveCurrentAiSource(
   route: Route,
@@ -608,7 +609,7 @@ function VoiceCallLiveText({ fallback }: { fallback?: string }) {
   return text ? <>{text}</> : null;
 }
 
-function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef, navigateHandlerRef, pendingAgentRouteRef, hasUnsavedGuardRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>; navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>; pendingAgentRouteRef: React.MutableRefObject<Route | null>; hasUnsavedGuardRef: React.MutableRefObject<(() => boolean) | null> }) {
+function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef, agentSettledHandlerRef, navigateHandlerRef, pendingAgentRouteRef, hasUnsavedGuardRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>; agentSettledHandlerRef: React.MutableRefObject<((event: AiGuideSettledEvent) => void) | null>; navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>; pendingAgentRouteRef: React.MutableRefObject<Route | null>; hasUnsavedGuardRef: React.MutableRefObject<(() => boolean) | null> }) {
   const activeLocale = useInterfaceLanguage() ?? locale;
   const session = useMistSession(), toast = useToast(), workspace = useMistWorkspace(), aiGuide = useAiGuide(), claimedUpload = useClaimedUploadRecovery(), pendingClaimed = usePendingRecoveryClaimed(), pageFailures = usePageFailures();
   usePageFailureHost();
@@ -700,8 +701,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const aiMounted=React.useRef(true),aiController=React.useRef<AbortController|null>(null),aiRun=React.useRef<symbol|null>(null);
   const aiHistory=React.useRef<Array<{role:'user'|'assistant';content:string}>>([]);
   const lastUserIntentRef=React.useRef('');
+  const activeGuideOriginRef=React.useRef<'voice'|'drawer'>('drawer');
   const continuationControllerRef=React.useRef<AbortController|null>(null);
-  const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;supersede?:boolean}}|null>(null);
+  const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}}|null>(null);
   const preloadGuideStepViews = React.useCallback((steps: readonly { action?: string; target?: string; view?: string; value?: string }[]) => {
     if (platformOnly || platformCompany) return;
     const seen = new Set<string>();
@@ -957,9 +959,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
     return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || uiText('当前公司')],actions:sourceToggle ? <>{sourceToggle}</> : undefined};
   };
-  const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;excludeNavTargets?:boolean;supersede?:boolean}) => {
+  const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;excludeNavTargets?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}) => {
     const content=question.trim();if(!content)return;
     lastUserIntentRef.current=content;
+    activeGuideOriginRef.current=options?.origin??'drawer';
     const sourceIds=retrySources??(aiUseRouteSource&&currentAiSource?[currentAiSource.id]:[]);
     const available=()=>aiMounted.current&&aiCurrent.current===aiScope;
     if(!available())return;
@@ -1139,6 +1142,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(shouldAutoStart&&guideSteps.length){
           preloadGuideStepViews(guideSteps);
           if(aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
+        }else if(options?.origin==='voice'&&finalPayload.text.trim()){
+          const obs=collectLiveUiObservation(latestPageContextRef.current.pageLabel);
+          const summary=formatUiDemoResultSummary(obs,{kind:'awaiting_user_input',assistantMessage:finalPayload.text});
+          window.dispatchEvent(new CustomEvent('mist:xiaozhu-ui-result',{detail:{summary,speak:true}}));
         }
       }else{
         const result=await response.json().catch(()=>null);
@@ -1153,6 +1160,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(shouldAutoStart&&guideSteps.length){
           preloadGuideStepViews(guideSteps);
           if(aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
+        }else if(options?.origin==='voice'&&result.text.trim()){
+          const obs=collectLiveUiObservation(latestPageContextRef.current.pageLabel);
+          const summary=formatUiDemoResultSummary(obs,{kind:'awaiting_user_input',assistantMessage:result.text});
+          window.dispatchEvent(new CustomEvent('mist:xiaozhu-ui-result',{detail:{summary,speak:true}}));
         }
       }
     }catch(error){
@@ -1346,6 +1357,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         setMsgs(items => [...items, buildAssistantReplyMessage(replyKey, fallbackText, result.truncated, result.sources)]);
         setAI(true);
         setAiMinimized(false);
+        return { kind: 'awaiting_user_input', message: fallbackText };
       }
       return null;
     } catch (error) {
@@ -1361,15 +1373,39 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     }
   };
   continuationHandlerRef.current = requestGuideContinuation;
+  agentSettledHandlerRef.current = (event: AiGuideSettledEvent) => {
+    const obs = collectLiveUiObservation(latestPageContextRef.current.pageLabel);
+    const summary = formatUiDemoResultSummary(obs, event);
+    if (summary) {
+      const note = `[当前界面状态] ${summary}`;
+      const lastEntry = aiHistory.current[aiHistory.current.length - 1];
+      if (!lastEntry || lastEntry.content !== note) {
+        aiHistory.current = [...aiHistory.current.slice(-11), { role: 'assistant', content: note }];
+      }
+    }
+    if (activeGuideOriginRef.current === 'voice' && summary) {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-ui-result', { detail: { summary, speak: true } }));
+    } else if (
+      activeGuideOriginRef.current === 'drawer'
+      && event.kind === 'completed'
+      && obs.modalTitle
+      && (obs.missingRequiredFields.length > 0 || obs.emptyEditableFields.length > 0)
+    ) {
+      // 刚点开表单且仍有待填项时，温和展开悬浮对话便于边聊边填、随时改口
+      setAI(true);
+      setAiMinimized(false);
+    }
+  };
   React.useEffect(() => () => {
     continuationHandlerRef.current = null;
-  }, [continuationHandlerRef]);
+    agentSettledHandlerRef.current = null;
+  }, [continuationHandlerRef, agentSettledHandlerRef]);
 
   const lastBusinessRouteRef = React.useRef<Route>({ view: 'cockpit' });
   if (routeBase !== 'assistant') {
     lastBusinessRouteRef.current = route;
   }
-  const openAI = (prompt?: string, options?: { autoStartGuide?: boolean; manualGuideOnly?: boolean; supersede?: boolean }) => {
+  const openAI = (prompt?: string, options?: { autoStartGuide?: boolean; manualGuideOnly?: boolean; supersede?: boolean; origin?:'voice'|'drawer' }) => {
     if (!canAI) return;
     warmAiHotPages();
     if (routeBase === 'assistant') {
@@ -1424,10 +1460,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         toastRef.current(uiText('检测到未保存草稿，已改为待确认演示'));
       }
       if (shouldManualOnly) {
-        openAIRef.current(prompt, { autoStartGuide: false, manualGuideOnly: true, supersede: isVoiceSource });
+        openAIRef.current(prompt, { autoStartGuide: false, manualGuideOnly: true, supersede: isVoiceSource, origin: isVoiceSource ? 'voice' : 'drawer' });
         return;
       }
-      openAIRef.current(prompt, detail?.autoExecute === true ? { autoStartGuide: true, supersede: true } : (isVoiceSource ? { supersede: true } : undefined));
+      openAIRef.current(prompt, detail?.autoExecute === true ? { autoStartGuide: true, supersede: true, origin: isVoiceSource ? 'voice' : 'drawer' } : (isVoiceSource ? { supersede: true, origin: 'voice' } : undefined));
     };
     window.addEventListener('mist:xiaozhu-prompt', onXiaozhuPrompt);
     return () => window.removeEventListener('mist:xiaozhu-prompt', onXiaozhuPrompt);
@@ -1689,6 +1725,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
 function WorkspaceGuideHost({
   route,
   continuationHandlerRef,
+  agentSettledHandlerRef,
   navigateHandlerRef,
   pendingAgentRouteRef,
   hasUnsavedGuardRef,
@@ -1696,6 +1733,7 @@ function WorkspaceGuideHost({
 }: {
   route: Route;
   continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>;
+  agentSettledHandlerRef: React.MutableRefObject<((event: AiGuideSettledEvent) => void) | null>;
   navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>;
   pendingAgentRouteRef: React.MutableRefObject<Route | null>;
   hasUnsavedGuardRef: React.MutableRefObject<(() => boolean) | null>;
@@ -1722,6 +1760,9 @@ function WorkspaceGuideHost({
     async ctx => (await continuationHandlerRef.current?.(ctx)) ?? null,
     [continuationHandlerRef],
   );
+  const handleAgentSettled = React.useCallback((event: AiGuideSettledEvent) => {
+    agentSettledHandlerRef.current?.(event);
+  }, [agentSettledHandlerRef]);
   const checkUnsavedChanges = React.useCallback(
     () => Boolean(hasUnsavedGuardRef.current?.()),
     [hasUnsavedGuardRef],
@@ -1734,6 +1775,7 @@ function WorkspaceGuideHost({
         pageLabel={currentPageLabel}
         onNavigate={handleAgentNavigate}
         onRequestContinuation={handleRequestContinuation}
+        onAgentSettled={handleAgentSettled}
       >
         {children}
       </AiGuideProvider>
@@ -1744,13 +1786,14 @@ function WorkspaceGuideHost({
 export default function WorkspaceApp(props: WorkspaceProps) {
   const [route, setRoute] = React.useState<Route>(readMistRoute);
   const continuationHandlerRef = React.useRef<GuideContinuationHandler | null>(null);
+  const agentSettledHandlerRef = React.useRef<((event: AiGuideSettledEvent) => void) | null>(null);
   const navigateHandlerRef = React.useRef<((next: Route) => void) | null>(null);
   const pendingAgentRouteRef = React.useRef<Route | null>(null);
   const hasUnsavedGuardRef = React.useRef<(() => boolean) | null>(null);
   return (
     <MistWorkspaceProvider>
-      <WorkspaceGuideHost route={route} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} hasUnsavedGuardRef={hasUnsavedGuardRef}>
-        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} hasUnsavedGuardRef={hasUnsavedGuardRef} />
+      <WorkspaceGuideHost route={route} continuationHandlerRef={continuationHandlerRef} agentSettledHandlerRef={agentSettledHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} hasUnsavedGuardRef={hasUnsavedGuardRef}>
+        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} agentSettledHandlerRef={agentSettledHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} hasUnsavedGuardRef={hasUnsavedGuardRef} />
       </WorkspaceGuideHost>
     </MistWorkspaceProvider>
   );

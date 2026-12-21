@@ -634,3 +634,21 @@ it('allows short network/browser audio bursts via token bucket while still block
   }
   await wait(() => messages.some(m => m.code === 'VOICE_RATE_LIMIT'));
 });
+
+it('forwards grounded ui_demo_result back to voice speech and exposes latest uiObservation in bambook_voice_context', async () => {
+  const b = binding();
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => messages.some(m => m.type === 'ready'));
+
+  socket.send(JSON.stringify({
+    type: 'ui_demo_result',
+    summary: '已打开「新建数字档案」表单；还缺：款号/SKU、品名；直接告诉我内容，我边听边帮你填',
+  }));
+  await wait(() => received.some(m => m.type === 'speech_text_buffer.commit' && String(m.text).includes('新建数字档案')));
+
+  call('ctx-after-ui', 'bambook_voice_context');
+  await wait(() => result('ctx-after-ui'));
+  const ctxPayload = JSON.parse(result('ctx-after-ui').items[0].content[0].text);
+  expect(ctxPayload.uiObservation).toContain('新建数字档案');
+  expect(ctxPayload.uiObservation).toContain('款号/SKU');
+});

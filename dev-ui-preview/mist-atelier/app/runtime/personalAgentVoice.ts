@@ -8,7 +8,7 @@ import { RealtimePcmPlayer } from './voiceAudio';
 export { formatVoiceErrorMessage };
 export type VoiceState = 'idle' | 'connecting' | 'listening' | 'speaking' | 'error';
 export type PendingVoiceUiDemo = { id: number; prompt: string; autoExecute: boolean };
-export const VOICE_UI_DEMO_DELAY_MS = 1800;
+export const VOICE_UI_DEMO_DELAY_MS = 450;
 type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval> };
 type VoiceTaskBinding = { taskId: string; questionId?: string };
 /** A call stays with its original account, company and conversation. */
@@ -264,7 +264,25 @@ export function usePersonalAgentVoice(
   const cancelUiDemo = React.useCallback(() => {
     clearPendingUiDemo();
   }, [clearPendingUiDemo]);
-  return { state, error, muted, transcript, reply, pendingUiDemo, start, end, toggleMute, interrupt, followTask, confirmUiDemo, cancelUiDemo };
+  const reportUiDemoResult = React.useCallback((summary: string, options?: { speak?: boolean }) => {
+    const clean = summary.replace(/\s+/g, ' ').trim().slice(0, 360);
+    if (!clean) return;
+    const socket = resources.current.socket;
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'ui_demo_result', summary: clean, ...(options?.speak === false ? { speak: false } : {}) }));
+    }
+  }, []);
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onUiResult = (event: Event) => {
+      const detail = (event as CustomEvent<{ summary?: unknown; speak?: unknown }>).detail;
+      if (typeof detail?.summary !== 'string' || !detail.summary.trim()) return;
+      reportUiDemoResult(detail.summary, { speak: detail.speak === false ? false : true });
+    };
+    window.addEventListener('mist:xiaozhu-ui-result', onUiResult);
+    return () => window.removeEventListener('mist:xiaozhu-ui-result', onUiResult);
+  }, [reportUiDemoResult]);
+  return { state, error, muted, transcript, reply, pendingUiDemo, start, end, toggleMute, interrupt, followTask, confirmUiDemo, cancelUiDemo, reportUiDemoResult };
 }
 
 export type PersonalAgentVoiceController = ReturnType<typeof usePersonalAgentVoice>;
@@ -337,8 +355,9 @@ export function PersonalAgentVoiceProvider({
       followTask: voice.followTask,
       confirmUiDemo: voice.confirmUiDemo,
       cancelUiDemo: voice.cancelUiDemo,
+      reportUiDemoResult: voice.reportUiDemoResult,
     }),
-    [voice.state, voice.error, voice.muted, voice.pendingUiDemo, voice.start, voice.end, voice.toggleMute, voice.interrupt, voice.followTask, voice.confirmUiDemo, voice.cancelUiDemo],
+    [voice.state, voice.error, voice.muted, voice.pendingUiDemo, voice.start, voice.end, voice.toggleMute, voice.interrupt, voice.followTask, voice.confirmUiDemo, voice.cancelUiDemo, voice.reportUiDemoResult],
   );
   const liveText = React.useMemo<PersonalAgentVoiceLiveText>(
     () => ({ transcript: voice.transcript, reply: voice.reply }),

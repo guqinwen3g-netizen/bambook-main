@@ -2398,4 +2398,95 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
     expect(keys).toContain('nav.pricing');
     expect(keys.indexOf('nav.products')).toBeGreaterThan(keys.indexOf('field:busyField0'));
   });
+
+  it('settles awaiting_user_input continuation cleanly without error bar, fires onAgentSettled, and uses co-pilot header on confirm_gate while preserving teaching mode header', async () => {
+    vi.useFakeTimers();
+    try {
+      const host = document.createElement('div');
+      const domRoot = document.createElement('div');
+      domRoot.className = 'mist-root';
+      document.body.append(domRoot, host);
+      const openBtn = document.createElement('button');
+      openBtn.dataset.aiGuide = 'products.create';
+      openBtn.textContent = '新建数字档案';
+      setBox(openBtn, 120, 36);
+      const saveBtn = document.createElement('button');
+      saveBtn.dataset.aiGuide = 'products.save';
+      saveBtn.textContent = '保存';
+      setBox(saveBtn, 100, 36);
+      domRoot.append(openBtn, saveBtn);
+
+      const settledEvents: Array<{ kind: string; assistantMessage?: string; confirmTargetLabel?: string }> = [];
+      let api: ReturnType<typeof useAiGuide> | null = null;
+      function Harness() {
+        api = useAiGuide();
+        return null;
+      }
+
+      const root = createRoot(host);
+      await act(async () => {
+        root.render(
+          React.createElement(
+            AiGuideProvider,
+            {
+              scopeKey: 's1',
+              currentView: 'products',
+              agentStepDelayMs: 20,
+              continuationSettleMs: 10,
+              onRequestContinuation: async () => ({
+                kind: 'awaiting_user_input',
+                message: '已打开新建数字档案，请告诉我品名和规格',
+              }),
+              onAgentSettled: event => settledEvents.push(event),
+            },
+            React.createElement(Harness),
+          ),
+        );
+      });
+
+      // 1) 开窗续接返回 awaiting_user_input -> 平滑结束，不弹红色报错栏，触发 onAgentSettled
+      await act(async () => {
+        api!.startGuide(
+          [{ target: 'products.create', title: '打开新建数字档案', tip: '点开表单', action: 'click', continueAfterMount: true }],
+          { intent: '我想新建一个数字档案' },
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(api!.agentStatus).toBe('completed');
+      expect(document.body.querySelector('.mist-ui-agent-bar[data-agent-status="error"]')).toBeNull();
+      expect(settledEvents.some(e => e.kind === 'awaiting_user_input' && e.assistantMessage?.includes('品名和规格'))).toBe(true);
+
+      // 2) confirm_gate 模式下头部显示「小竹协同 · 待你确认」；教学模式 (!agentMode) 保留「AI 引导 · 第 1 / 2 步」
+      await act(async () => {
+        api!.startGuide(
+          [{ target: 'products.save', title: '核对并保存', tip: '确认无误后点击保存', action: 'confirm_gate', requiresConfirm: true }],
+          { intent: '保存档案' },
+        );
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(80);
+      });
+      expect(document.body.querySelector('.mist-guide-card')?.textContent).toContain('小竹协同 · 待你确认');
+      expect(settledEvents.some(e => e.kind === 'waiting_confirm' && e.confirmTargetLabel === '核对并保存')).toBe(true);
+
+      await act(async () => {
+        api!.startGuide([
+          { target: 'products.create', title: '第一步教学', tip: '点这里新建' },
+          { target: 'products.save', title: '第二步教学', tip: '填完点保存' },
+        ]);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(80);
+      });
+      expect(document.body.querySelector('.mist-guide-card')?.textContent).toContain('AI 引导 · 第 1 / 2 步');
+
+      await act(async () => root.unmount());
+      host.remove();
+      domRoot.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -575,6 +575,7 @@ it('W156 red-team fix: keeps the shell close button on the system notice instead
     followTask: vi.fn(),
     confirmUiDemo,
     cancelUiDemo,
+    reportUiDemoResult: vi.fn(),
   };
   state.workspace = {
     ...makeWorkspace('ws-1'),

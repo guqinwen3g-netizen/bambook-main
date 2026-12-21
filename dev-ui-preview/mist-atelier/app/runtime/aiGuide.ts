@@ -1483,6 +1483,20 @@ const NOOP_GUIDE_CONTEXT: AiGuideContextValue = {
 
 const AiGuideContext = React.createContext<AiGuideContextValue>(NOOP_GUIDE_CONTEXT);
 
+export type AiGuideContinuationResult =
+  | AiGuideStep[]
+  | { kind: 'awaiting_user_input'; message?: string }
+  | null
+  | void;
+
+export type AiGuideSettledEvent = {
+  kind: 'completed' | 'waiting_confirm' | 'awaiting_user_input' | 'error';
+  intent: string;
+  confirmTargetLabel?: string;
+  errorMessage?: string;
+  assistantMessage?: string;
+};
+
 export type AiGuideProviderProps = {
   children: React.ReactNode;
   /** 兼容旧重置键；当未传 scopeKey 时，该键变化会重置清零引导。 */
@@ -1497,11 +1511,13 @@ export type AiGuideProviderProps = {
   renderOverlay?: boolean;
   /** 可选：UI-Agent navigate 步骤的外部导航回调。 */
   onNavigate?: (view: string, step: AiGuideStep) => void | Promise<void>;
-  /** 可选：跨页/开窗自动二次扫描续接回调（等待新视图/弹窗挂载稳定后自动调用，最多 2 轮）。 */
+  /** 可选：跨页/开窗自动二次扫描续接回调（等待新视图/弹窗挂载稳定后自动调用，最多 4 轮）。 */
   onRequestContinuation?: (
     context: AiGuideContinuationContext,
-  ) => Promise<AiGuideStep[] | null | void>;
-  /** 可选：跨页/开窗自动续接前等待新 DOM 稳定的延迟（毫秒），默认 450ms。 */
+  ) => Promise<AiGuideContinuationResult>;
+  /** 可选：UI-Agent 一轮协作稳定落点（完成、停在确认门禁、等待用户补充字段或异常）时触发，用于向语音/文字对话回传真实界面观测。 */
+  onAgentSettled?: (event: AiGuideSettledEvent) => void;
+  /** 可选：跨页/开窗自动续接前等待新 DOM 稳定的延迟（毫秒），默认 120ms。 */
   continuationSettleMs?: number;
   /** 可选：UI-Agent 每步节奏延迟（毫秒），默认 480ms。 */
   agentStepDelayMs?: number;
@@ -1578,6 +1594,7 @@ export function AiGuideProvider({
   renderOverlay = true,
   onNavigate,
   onRequestContinuation,
+  onAgentSettled,
   continuationSettleMs,
   agentStepDelayMs,
   agentWaitTimeoutMs,
@@ -1602,6 +1619,8 @@ export function AiGuideProvider({
   onNavigateRef.current = onNavigate;
   const onRequestContinuationRef = React.useRef(onRequestContinuation);
   onRequestContinuationRef.current = onRequestContinuation;
+  const onAgentSettledRef = React.useRef(onAgentSettled);
+  onAgentSettledRef.current = onAgentSettled;
   const continuationSettleMsRef = React.useRef(continuationSettleMs ?? DEFAULT_CONTINUATION_SETTLE_MS);
   continuationSettleMsRef.current = continuationSettleMs ?? DEFAULT_CONTINUATION_SETTLE_MS;
 
@@ -1632,6 +1651,11 @@ export function AiGuideProvider({
       awaitingViewMount: false,
       agentStatusText: message,
     }));
+    onAgentSettledRef.current?.({
+      kind: 'error',
+      intent: continuationSessionRef.current.intent,
+      errorMessage: message,
+    });
   }, []);
 
   const cancelContinuation = React.useCallback(() => {
@@ -1729,6 +1753,24 @@ export function AiGuideProvider({
         if (!(await waitIfPausedDuringContinuation(token))) return;
 
         continuationPendingRef.current = false;
+        if (
+          nextRawSteps
+          && !Array.isArray(nextRawSteps)
+          && typeof nextRawSteps === 'object'
+          && nextRawSteps.kind === 'awaiting_user_input'
+        ) {
+          session.round = nextRound;
+          session.completedSteps = totalCompleted;
+          session.retrySource = null;
+          setAgentStatus('completed');
+          setActiveGuide(prev => (prev?.agentMode ? null : prev));
+          onAgentSettledRef.current?.({
+            kind: 'awaiting_user_input',
+            intent: session.intent,
+            assistantMessage: nextRawSteps.message,
+          });
+          return;
+        }
         const nextSteps = Array.isArray(nextRawSteps) ? sanitizeSteps(nextRawSteps) : [];
         if (!nextSteps.length) {
           enterAgentError(
@@ -1816,7 +1858,24 @@ export function AiGuideProvider({
         setAgentStatus(execState.status);
         if (execState.status === 'idle' || execState.status === 'completed' || execState.status === 'taken_over') {
           setActiveGuide(prev => (prev?.agentMode ? null : prev));
+          if (execState.status === 'completed') {
+            onAgentSettledRef.current?.({
+              kind: 'completed',
+              intent: continuationSessionRef.current.intent,
+            });
+          }
           return;
+        }
+        if (
+          execState.status === 'waiting_confirm'
+          && execState.currentStep
+          && (execState.currentStep.action === 'confirm_gate' || execState.currentStep.requiresConfirm)
+        ) {
+          onAgentSettledRef.current?.({
+            kind: 'waiting_confirm',
+            intent: continuationSessionRef.current.intent,
+            confirmTargetLabel: execState.currentStep.title,
+          });
         }
         setActiveGuide(prev => {
           if (!prev || !prev.agentMode) return prev;

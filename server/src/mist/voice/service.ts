@@ -127,7 +127,7 @@ export class MistVoiceService {
     try { provider = this.options.connect?.(config) ?? new WebSocket(VOICE_ENDPOINT, { headers: { 'X-Api-Key': config.apiKey, 'X-Api-Connect-Id': randomUUID() }, handshakeTimeout: 10_000, maxPayload: MAX_BUFFER, perMessageDeflate: false }); }
     catch { this.releaseOwner(binding.owner, ticket.id); browser.close(1011, '语音连接失败'); return; }
     let closed = false, ready = false, polling = false, taskId = binding.taskId;
-    let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', authAt = this.now(), utterance = 0;
+    let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', latestUiObservation = '', authAt = this.now(), utterance = 0;
     let frameAt = this.now(), msgTokens = VOICE_MSG_BURST, byteTokens = VOICE_BYTE_BURST, lastPongAt = this.now(), pingAt = this.now();
     let bindWindowAt = this.now(), bindCount = 0, pendingBindTaskId: string | undefined;
     let bindingChange: Promise<void> = Promise.resolve();
@@ -234,7 +234,10 @@ export class MistVoiceService {
       if (closed || stopIfRestricted(task)) return;
       if (name === 'bambook_voice_context') {
         if (Object.keys(args).length) fail('INVALID_INPUT', '上下文不接受额外参数');
-        return { task: task ? { name: task.name, state: task.state, instructions: task.instructions, checkpoint: task.checkpoint, result: task.result, questions: task.questions, requiresPageConfirmation: task.waitingProposalIds.length > 0 } : null };
+        return {
+          task: task ? { name: task.name, state: task.state, instructions: task.instructions, checkpoint: task.checkpoint, result: task.result, questions: task.questions, requiresPageConfirmation: task.waitingProposalIds.length > 0 } : null,
+          ...(latestUiObservation ? { uiObservation: latestUiObservation } : {}),
+        };
       }
       if (name === 'bambook_voice_interrupt') {
         if (Object.keys(args).length) fail('INVALID_INPUT', '停止声音不接受额外参数');
@@ -366,6 +369,13 @@ export class MistVoiceService {
         }).catch(() => error('VOICE_TASK_UNAVAILABLE', '该事项无法接续，请在任务页核对')).finally(() => {
           if (pendingBindTaskId === nextTaskId) pendingBindTaskId = undefined;
         });
+      }
+      else if (message.type === 'ui_demo_result' && typeof message.summary === 'string' && message.summary.trim().length > 0 && message.summary.length <= 400 && (message.speak === undefined || typeof message.speak === 'boolean') && !Object.keys(message).some(key => !['type', 'summary', 'speak'].includes(key))) {
+        const cleanSummary = message.summary.replace(/\s+/g, ' ').trim().slice(0, 300);
+        latestUiObservation = cleanSummary;
+        if (message.speak !== false && ready) {
+          upstream(voiceSpeak(cleanSummary, '界面操作已完成，请查看当前页面。'));
+        }
       }
       else if (message.type === 'end') close();
       else error('VOICE_INPUT_INVALID', '语音请求无效');

@@ -1302,7 +1302,12 @@ export function AiGuideOverlay({
   const showSpotlightAndCard = Boolean(step && !agentFinished && agentStatus !== 'error' && !suspendedByModal && !suppressWhileAwaiting && spotlight);
   const isAutoActionStep = Boolean(
     step
-    && (step.action === 'fill' || step.action === 'select' || step.action === 'click')
+    && (
+      step.action === 'fill'
+      || step.action === 'select'
+      || step.action === 'click'
+      || (step.action === 'navigate' && (step as { continueAfterMount?: boolean }).continueAfterMount === true)
+    )
     && !step.requiresConfirm,
   );
   const hideGuideCardDuringAutoRun = Boolean(
@@ -1517,7 +1522,9 @@ export function AiGuideOverlay({
               <div className="mist-guide-head">
                 <span className="mist-guide-dot" aria-hidden="true" />
                 <span className="mist-guide-step">
-                  {ui`AI 引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
+                  {agentMode && (step.action === 'confirm_gate' || step.requiresConfirm)
+                    ? uiText('小竹协同 · 待你确认')
+                    : ui`AI 引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
                 </span>
                 <IconButton icon={X} label="结束引导" size="sm" onClick={handleTakeover} />
               </div>
