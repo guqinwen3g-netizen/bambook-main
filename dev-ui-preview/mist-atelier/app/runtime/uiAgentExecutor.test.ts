@@ -3680,4 +3680,16 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
 
     executor.stop();
   });
+
+  it('W5-B: resolves relative dates using Asia/Shanghai business day regardless of UTC boundary', () => {
+    // 2026-12-31T17:30:00Z is already 2027-01-01 01:30 in Asia/Shanghai (UTC+8)
+    const crossYearUtc = new Date('2026-12-31T17:30:00.000Z');
+    expect(normalizeDateInputValue('今天', crossYearUtc)).toBe('2027-01-01');
+    expect(normalizeDateInputValue('昨天', crossYearUtc)).toBe('2026-12-31');
+    expect(normalizeDateInputValue('明天', crossYearUtc)).toBe('2027-01-02');
+    expect(normalizeDateInputValue('月底', crossYearUtc)).toBe('2027-01-31');
+    expect(normalizeDateInputValue('下月底', crossYearUtc)).toBe('2027-02-28');
+    expect(normalizeDateInputValue('3天后', crossYearUtc)).toBe('2027-01-04');
+    expect(normalizeDateInputValue('5月20日', crossYearUtc)).toBe('2027-05-20');
+  });
 });

@@ -76,11 +76,11 @@
 | `Facts` | — | `({ items, cols = 2 }: { items: Array<{ label: React.ReactNode; value: React.ReactNode }>; cols?: 2 \| 3 \| 4 })` |
 | `Thumb` | — | `({ src, icon, size, alt = '', preserveAlt = false }: { src?: string; icon?: LucideIcon; size?: 'sm' \| 'md' \| 'lg'; alt?: string; preserveAlt?: boolean })` |
 | `ObjectCell` | — | `({ thumb, name, meta }: { thumb?: React.ReactNode; name: React.ReactNode; meta?: React.ReactNode })` |
-| `Mono` | — | `({ children }: { children: React.ReactNode })` |
-| `EmptyState` | — | `({ icon, title, description, action, compact }: { icon?: LucideIcon; title: React.ReactNode; description?: React.ReactNode; action?: React.ReactNode; compact?: boolean })` |
+| `Mono` | — | `({ children, preserve = false, className, style }: { children: React.ReactNode; preserve?: boolean; className?: string; style?: React.CSSProperties })` |
+| `EmptyState` | — | `({ icon, title, preserveTitle = false, description, action, compact }: { icon?: LucideIcon; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; action?: React.ReactNode; compact?: boolean })` |
 | `Skeleton` | — | `({ width = '100%', height = 12, radius }: { width?: number \| string; height?: number; radius?: number })` |
 | `BannerVariant` | 页面内提示，不是弹窗。variant： - inline（默认）：原有色块，用于弹窗内与 AI 建议。 - status：对象的当前状态说明，一行色点 + 短文字，放在标题下方，不染整块背景。 - notice：动手前必须看清的阻断或风险，白底、左侧细色条，保留在原位。 | `type BannerVariant = 'inline' \| 'status' \| 'notice';` |
-| `Banner` | — | `({ tone = 'accent', icon, title, children, actions, variant: requested, live, 'data-voice-banner': voiceBanner }: { tone?: Tone; icon?: LucideIcon; title: React.ReactNode; children?: React.ReactNode; actions?: React.ReactNode; variant?: BannerVariant; live?: boolean; 'data-voice-banner'?: 'true' })` |
+| `Banner` | — | `({ tone = 'accent', icon, title, preserveTitle = false, children, preserveText = false, actions, variant: requested, live, 'data-voice-banner': voiceBanner }: { tone?: Tone; icon?: LucideIcon; title: React.ReactNode; preserveTitle?: boolean; children?: React.ReactNode; preserveText?: boolean; actions?: React.ReactNode; variant?: BannerVariant; live?: boolean; 'data-voice-banner'?: 'true' })` |
 | `Pagination` | — | `({ page, pages, onChange }: { page: number; pages: number; onChange: (p: number) => void })` |
 
 ## 表单 · `components/mist/form.tsx`
@@ -96,7 +96,7 @@
 | `CodeInput` | 分格验证码：逐位输入自动跳格，可整段粘贴，退格回到上一格；填满时触发 onComplete。 | `({ length = 6, value, onChange, onComplete, disabled, autoFocus, ariaLabel = '验证码' }: { length?: number; value: string; onChange: (value: string) => void; onComplete?: (value: string) => void; disabled?: boolean; autoFocus?: boolean; ariaLabel?: string })` |
 | `TextArea` | — | `forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement> & InputBase>` |
 | `SearchField` | — | `({ value, onChange, placeholder = '搜索', autoFocus, disabled, style }: { value: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean; disabled?: boolean; style?: React.CSSProperties })` |
-| `Checkbox` | — | `({ checked, onChange, label, tone, disabled, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; tone?: 'ok'; disabled?: boolean; name?: string; 'data-ai-sensitive'?: 'true' \| 'false' })` |
+| `Checkbox` | — | `({ checked, onChange, label, preserveLabel = false, tone, disabled, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; preserveLabel?: boolean; tone?: 'ok'; disabled?: boolean; name?: string; 'data-ai-sensitive'?: 'true' \| 'false' })` |
 | `Switch` | — | `({ checked, onChange, label, disabled, ariaLabel, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; disabled?: boolean; ariaLabel?: string; name?: string; 'data-ai-sensitive'?: 'true' \| 'false' })` |
 | `Choice` | — | `type Choice<V extends string> = { value: V; title: React.ReactNode; description?: React.ReactNode; icon?: LucideIcon };` |
 | `ChoiceCards` | 选择卡（大单选）：用于「认可 / 需修改 / 不采用」这类关键决策。 | `({ options, value, onChange, cols = 3, ariaLabel, disabled }: { options: Choice<V>[]; value: V; onChange: (v: V) => void; cols?: number; ariaLabel?: string; disabled?: boolean })` |
@@ -176,10 +176,10 @@
 | `useInModal` | — | `()` |
 | `useModalFocus` | 顶层浮层独占 Esc/焦点，关闭后回到触发器；允许自身的 portal 菜单与顶层悬浮小竹/引导浮卡。 | `(open: boolean, onClose: () => void, ref: React.RefObject<HTMLElement \| null>)` |
 | `Portal` | 浮层统一挂到 .mist-root 内（保证 token 生效），没有则挂 body。 | `({ children }: { children: React.ReactNode })` |
-| `DialogProps` | — | `type DialogProps = { open: boolean; onClose: () => void; title: React.ReactNode; description?: React.ReactNode; icon?: LucideIcon; tone?: 'accent' \| 'bad' \| 'warn' \| 'ok'; children?: React.ReactNode; footer?: React.ReactNode; width?: number };` |
-| `Dialog` | 居中弹窗：只用于需要打断的确认（删除、提交不可撤回操作）。普通编辑用 Drawer 或页内表单。 | `({ open, onClose, title, description, icon, tone = 'accent', children, footer, width }: DialogProps)` |
-| `DrawerProps` | — | `type DrawerProps = { open: boolean; onClose: () => void; title: React.ReactNode; sub?: React.ReactNode; leading?: React.ReactNode; tone?: 'ai'; size?: 'md' \| 'lg' \| 'xl'; children: React.ReactNode; footer?: React.ReactNode; bodyless?: boolean };` |
-| `Drawer` | 右侧抽屉：快速查看/编辑记录、AI 助手。不离开当前列表。 | `({ open, onClose, title, sub, leading, tone, size, children, footer, bodyless }: DrawerProps)` |
+| `DialogProps` | — | `type DialogProps = { open: boolean; onClose: () => void; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; icon?: LucideIcon; tone?: 'accent' \| 'bad' \| 'warn' \| 'ok'; children?: React.ReactNode; footer?: React.ReactNode; width?: number };` |
+| `Dialog` | 居中弹窗：只用于需要打断的确认（删除、提交不可撤回操作）。普通编辑用 Drawer 或页内表单。 | `({ open, onClose, title, preserveTitle = false, description, icon, tone = 'accent', children, footer, width }: DialogProps)` |
+| `DrawerProps` | — | `type DrawerProps = { open: boolean; onClose: () => void; title: React.ReactNode; preserveTitle?: boolean; sub?: React.ReactNode; leading?: React.ReactNode; tone?: 'ai'; size?: 'md' \| 'lg' \| 'xl'; children: React.ReactNode; footer?: React.ReactNode; bodyless?: boolean };` |
+| `Drawer` | 右侧抽屉：快速查看/编辑记录、AI 助手。不离开当前列表。 | `({ open, onClose, title, preserveTitle = false, sub, leading, tone, size, children, footer, bodyless }: DrawerProps)` |
 | `CommandItem` | — | `type CommandItem = { id: string; group: string; label: string; hint?: string; hintMono?: boolean; icon?: LucideIcon; image?: string; keywords?: string; preserveLabel?: boolean; preserveHint?: boolean; run: () => void };` |
 | `CommandPalette` | ⌘K 命令面板：搜索跳转 + 操作。↑↓ / Home / End 选择，↵ 执行，Esc 关闭。 | `({ open, onClose, items, query, onQueryChange, placeholder = '搜索开发案、订单、客户，或输入命令…' }: { open: boolean; onClose: () => void; items: CommandItem[]; query?: string; onQueryChange?: (query: string) => void; placeholder?: string })` |
 | `Dropdown` | 筛选下拉：portal 菜单；方向键/Home/End 导航，Esc 回到触发器，Tab 接续下一控件。 | `({ label, preserveLabel = false, value, options, onChange }: { label: React.ReactNode; preserveLabel?: boolean; value: V; options: Array<{ value: V; label: string; preserveLabel?: boolean }>; onChange: (v: V) => void })` |

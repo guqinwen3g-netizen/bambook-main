@@ -257,7 +257,7 @@ export function QuotationCostAdvisor(p: {
             {!valid && (
               <Banner title={uiText("先补齐成本来源")}>{uiText("返回第一步补齐人工依据，再请求 AI；无需先填写利润目标。")}</Banner>
             )}
-            <div className="mist-row">
+            <div className="mist-row" style={{ flexWrap: 'wrap' }}>
               <Button
                 variant="ai"
                 loading={busy}
@@ -287,7 +287,7 @@ export function QuotationCostAdvisor(p: {
             )}
             {result && (
               <>
-                <Banner tone="ai" title={uiText("待人工核对的建议")}>
+                <Banner tone="ai" title={uiText("待人工核对的建议")} preserveText>
                   {result.advice.summary}
                 </Banner>
                 <Facts

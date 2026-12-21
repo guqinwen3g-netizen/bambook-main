@@ -1197,6 +1197,14 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
     { keys: ['customs.tab.rebate'], title: '切换出口退税', tip: '管理退税率版本、退税申报与退税到账勾稽。', isTab: true },
     { keys: ['customs.tab.lc'], title: '切换信用证管理', tip: '集中跟进外贸信用证开立、交单与收汇状态。', isTab: true },
   ],
+  'customs:rebate': [
+    { keys: ['customs.rebate-file'], title: '登记出口退税申报', tip: '匹配进项专票与报关单后登记退税申报记录。' },
+    { keys: ['customs.tab.lc'], title: '切换信用证管理', tip: '集中跟进外贸信用证开立、交单与收汇状态。', isTab: true },
+  ],
+  'customs:lc': [
+    { keys: ['customs.lc-create'], title: '登记信用证信息', tip: '录入开证行、信用证号与交单期限，跟踪单证履约。' },
+    { keys: ['customs.tab.rebate'], title: '切换出口退税', tip: '管理退税率版本、退税申报与退税到账勾稽。', isTab: true },
+  ],
   inventory: [
     { keys: ['inventory.receive-other'], title: '登记其他入库', tip: '手工录入期初、退料或调剂入库批次及数量。' },
     { keys: ['inventory.issue'], title: '登记库存出库', tip: '从当前批次扣减领料、发料或发货出库数量。' },
@@ -1213,6 +1221,8 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
   emails: [
     { keys: ['emails.compose'], title: '撰写新邮件', tip: '起草对外邮件并可一键关联订单、报价或附件。' },
     { keys: ['emails.sync'], title: '同步最新邮件', tip: '立即拉取已绑定邮箱的新来信与已发送记录。' },
+    { keys: ['emails.ai-analyze'], title: 'AI 整理邮件', tip: '用小竹提取来信诉求、待办与关联单据，生成复核草稿。' },
+    { keys: ['emails.ai-review'], title: '复核邮件资料', tip: '核对小竹从邮件抽取的业务字段并提交关联单据。' },
     { keys: ['emails.accounts'], title: '管理邮箱账号', tip: '绑定、停用或检查公司业务邮箱的收发配置。' },
     { keys: ['emails.search'], title: '搜索往来邮件', tip: '按发件人、主题或订单号快速检索业务往来邮件。' },
   ],
@@ -1221,11 +1231,24 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
     { keys: ['company-profile.legal-name'], title: '填写公司中文抬头', tip: '报价单、采购合同与对外单证默认引用此处抬头。' },
     { keys: ['company-profile.save'], title: '保存公司资料', tip: '核对无误后点击保存，新生成的单据将立即生效。' },
     { keys: ['admin.seals-register'], title: '登记公司电子章', tip: '上传并启用公司公章或单证章用于发票箱单签发。' },
+    { keys: ['admin.section.jobs'], title: '配置岗位与权限', tip: '切换到岗位与权限板块，维护各岗位模块可见与操作范围。', isTab: true },
+    { keys: ['admin.section.approvals'], title: '配置审批资格', tip: '切换到审批资格板块，指定各类业务单据的签批人。', isTab: true },
     { keys: ['admin.section.seals'], title: '进入印章管理', tip: '切换到公司印章板块查看与维护已登记电子章。', isTab: true },
   ],
   'company-settings:accounts': [
     { keys: ['admin.create-account'], title: '新建员工账号', tip: '创建公司成员账号并分配对应岗位与数据范围。' },
+    { keys: ['admin.section.jobs'], title: '配置岗位与权限', tip: '切换到岗位与权限板块，维护各岗位模块可见与操作范围。', isTab: true },
     { keys: ['admin.section.seals'], title: '进入印章管理', tip: '切换到公司印章板块查看与维护已登记电子章。', isTab: true },
+  ],
+  'company-settings:jobs': [
+    { keys: ['admin.section.approvals'], title: '配置审批资格', tip: '完成岗位权限调整后，核对各类业务审批资格配置。', isTab: true },
+    { keys: ['admin.section.accounts'], title: '返回账号管理', tip: '回到成员账号列表，将配置好的岗位分配给具体员工。', isTab: true },
+    { keys: ['admin.section.seals'], title: '进入印章管理', tip: '核对公司公章与单证章启用状态。', isTab: true },
+  ],
+  'company-settings:approvals': [
+    { keys: ['admin.section.jobs'], title: '核对岗位与权限', tip: '确认审批人所在岗位已具备对应业务查看与审批权限。', isTab: true },
+    { keys: ['admin.section.accounts'], title: '返回账号管理', tip: '回到成员账号列表，核对审批人账号启用与归属状态。', isTab: true },
+    { keys: ['admin.section.seals'], title: '进入印章管理', tip: '核对合同与资金放行签批配套的公司电子章。', isTab: true },
   ],
   'company-settings:profile': [
     { keys: ['company-profile.legal-name'], title: '填写公司中文抬头', tip: '报价单、采购合同与对外单证默认引用此处抬头。' },
@@ -1320,6 +1343,8 @@ const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
   dashboard: '业务全景',
   'dashboard:team': '团队看板',
   customs: '外贸报关',
+  'customs:rebate': '出口退税',
+  'customs:lc': '信用证管理',
   crm: '客户与商机',
   suppliers: '供应商管理',
   inventory: '库存管理',
@@ -1327,6 +1352,8 @@ const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
   emails: '智能邮箱',
   'company-settings': '公司管理',
   'company-settings:accounts': '账号管理',
+  'company-settings:jobs': '岗位与权限',
+  'company-settings:approvals': '审批资格',
   'company-settings:profile': '公司资料与单据抬头',
   'company-settings:seals': '印章管理',
   hr: '人事管理',

@@ -210,8 +210,8 @@ export function SearchField({ value, onChange, placeholder = '搜索', autoFocus
   );
 }
 
-export function Checkbox({ checked, onChange, label, tone, disabled, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; tone?: 'ok'; disabled?: boolean; name?: string; 'data-ai-sensitive'?: 'true' | 'false' }) {
-  return <label className="mist-check" data-tone={tone} data-ai-sensitive={aiSensitive}><input type="checkbox" name={name} checked={checked} disabled={disabled} data-ai-sensitive={aiSensitive} onChange={e => onChange(e.target.checked)} /><span className="mist-check-box"><Icon icon={Check} size="xs" /></span>{uiText(label)}</label>;
+export function Checkbox({ checked, onChange, label, preserveLabel = false, tone, disabled, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; preserveLabel?: boolean; tone?: 'ok'; disabled?: boolean; name?: string; 'data-ai-sensitive'?: 'true' | 'false' }) {
+  return <label className="mist-check" data-tone={tone} data-ai-sensitive={aiSensitive}><input type="checkbox" name={name} checked={checked} disabled={disabled} data-ai-sensitive={aiSensitive} onChange={e => onChange(e.target.checked)} /><span className="mist-check-box"><Icon icon={Check} size="xs" /></span>{preserveLabel ? label : uiText(label)}</label>;
 }
 export function Switch({ checked, onChange, label, disabled, ariaLabel, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; disabled?: boolean; ariaLabel?: string; name?: string; 'data-ai-sensitive'?: 'true' | 'false' }) {
   return <label className="mist-switch" data-ai-sensitive={aiSensitive}><input type="checkbox" role="switch" name={name} aria-label={uiText(ariaLabel)} checked={checked} disabled={disabled} data-ai-sensitive={aiSensitive} onChange={e => onChange(e.target.checked)} /><span className="mist-switch-track" />{uiText(label)}</label>;
@@ -259,6 +259,7 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
   const ref = React.useRef<HTMLInputElement>(null);
   const [over, setOver] = React.useState(false);
   const [dropRejected, setDropRejected] = React.useState(false);
+  const normalizedAccept = typeof accept === 'string' && accept.trim() ? accept.trim() : undefined;
   const titleText = plainText(title).trim();
   const label = ariaLabel ? uiText(ariaLabel) : (titleText ? uiText(titleText) : uiText('上传文件'));
   return (
@@ -270,13 +271,13 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
           e.preventDefault();
           setOver(false);
           const dropped = Array.from(e.dataTransfer.files);
-          const filtered = dropped.filter(file => matchesUploadAccept(file, accept));
+          const filtered = dropped.filter(file => matchesUploadAccept(file, normalizedAccept));
           setDropRejected(filtered.length < dropped.length);
           const next = multiple ? filtered : filtered.slice(0, 1);
           if (next.length > 0) onFiles(next);
         }}>
         <Icon icon={UploadCloud} size="lg" /><b>{uiText(title)}</b>{hint && <span>{uiText(hint)}</span>}
-        <input ref={ref} type="file" hidden accept={accept} multiple={multiple} onChange={e => { const picked = Array.from(e.target.files || []); setDropRejected(false); try { onFiles(picked); } finally { e.currentTarget.value = ''; } }} />
+        <input ref={ref} type="file" hidden accept={normalizedAccept} multiple={multiple} onChange={e => { const picked = Array.from(e.target.files || []); setDropRejected(false); try { onFiles(picked); } finally { e.currentTarget.value = ''; } }} />
       </div>
       {dropRejected && <span className="mist-field-hint" role="alert" style={{ display: 'block', marginTop: 6, color: 'var(--mist-bad-ink)' }}>{uiText('此文件类型暂不支持')}</span>}
     </>

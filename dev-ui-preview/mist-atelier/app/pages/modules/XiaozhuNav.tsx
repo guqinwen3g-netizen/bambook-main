@@ -6,6 +6,8 @@ import { agentProposalRisk, AGENT_RISK_LABEL, type AgentProposal } from '../../.
 import type { AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { ui, uiText } from '../../../../../services/interfaceLanguage';
+import { shiftCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { businessDate, businessNow } from '../../runtime/businessClock';
 import { mistApiRequest, useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import type { XiaozhuConversation } from '../../runtime/xiaozhuCowork';
@@ -24,7 +26,9 @@ export function useAutomationRules(workspaceId: string | undefined, enabled: boo
   const inFlightRef = React.useRef(0);
   const mountedRef = React.useRef(true);
   const enabledRef = React.useRef(enabled);
-  enabledRef.current = enabled;
+  React.useLayoutEffect(() => {
+    enabledRef.current = enabled;
+  }, [enabled]);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -75,11 +79,16 @@ export function useAutomationRules(workspaceId: string | undefined, enabled: boo
   return { rules, reload };
 }
 
-const DAY = 86_400_000;
-function bucket(at: string, now: Date) {
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(), t = Date.parse(at);
-  return t >= start ? '今天' : t >= start - DAY ? '昨天' : t >= start - 6 * DAY ? '近 7 天' : '更早';
+export function conversationDateBucket(at: string, now: Date = businessNow()) {
+  const parsedAt = Date.parse(at);
+  if (!Number.isFinite(parsedAt)) return '更早';
+  const today = businessDate(now);
+  const yesterday = shiftCalendarDay(today, -1);
+  const sevenDaysAgo = shiftCalendarDay(today, -6);
+  const day = businessDate(new Date(parsedAt));
+  return day >= today ? '今天' : day >= yesterday ? '昨天' : day >= sevenDaysAgo ? '近 7 天' : '更早';
 }
+const bucket = conversationDateBucket;
 
 type Entry = { key: string; icon: typeof ShieldCheck; label: string; count: number; tone?: 'warn'; onClick: () => void };
 export type ConversationActions = { onRename: (id: string, title: string) => void; onRemove: (id: string) => void };
@@ -102,7 +111,7 @@ export function XiaozhuMoreHistory({loading, error, onLoad}: {loading?: boolean;
   </>;
 }
 
-export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCount, runningCount, ruleCount, draftCount, onOpenConfirm, onOpenTasks, onOpenRules, onOpenDrafts, unread = new Set(), renaming, setRenaming, onRename, onRemove, hasMore, onLoadMore, loadingMore, moreError, now = new Date() }: {
+export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCount, runningCount, ruleCount, draftCount, onOpenConfirm, onOpenTasks, onOpenRules, onOpenDrafts, unread = new Set(), renaming, setRenaming, onRename, onRemove, hasMore, onLoadMore, loadingMore, moreError, now = businessNow() }: {
   conversations: XiaozhuConversation[]; activeId: string; onSelect: (id: string) => void; onNew: () => void;
   confirmCount: number; runningCount: number; ruleCount: number; draftCount: number;
   onOpenConfirm: () => void; onOpenTasks: () => void; onOpenRules: () => void; onOpenDrafts: () => void;

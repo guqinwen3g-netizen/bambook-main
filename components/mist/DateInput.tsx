@@ -47,7 +47,9 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
   const wasOpenRef = React.useRef(false);
   const pendingFocusRef = React.useRef<string | null>(null);
   const activeRef = React.useRef(active);
-  activeRef.current = active;
+  React.useLayoutEffect(() => {
+    activeRef.current = active;
+  }, [active]);
   const pointerStartRef = React.useRef<{ x: number; y: number; pointerType: string; moved: boolean } | null>(null);
   const displayValue = rest.value !== undefined ? String(rest.value) : internalValue;
   const setInput = React.useCallback((node: HTMLInputElement | null) => { input.current = node; if (typeof forwardedRef === 'function') forwardedRef(node); else if (forwardedRef) forwardedRef.current = node; }, [forwardedRef]);
@@ -74,7 +76,8 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
     const place = () => {
       const anchor = input.current?.closest('.mist-input')?.getBoundingClientRect(); if (!anchor) return;
       const width = Math.min(320, Math.max(0, window.innerWidth - 16)), height = picker.current?.getBoundingClientRect().height ?? 0, below = anchor.bottom + 6;
-      setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), width, minWidth: 0, maxHeight: 'calc(100vh - 16px)', overflowY: 'auto' });
+      const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100vh') && !CSS.supports('height', '100dvh') ? '100vh' : '100dvh';
+      setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), width, minWidth: 0, maxHeight: `calc(${viewportHeightUnit} - 16px)`, overflowY: 'auto' });
     };
     place(); window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };

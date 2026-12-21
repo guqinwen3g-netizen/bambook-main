@@ -135,7 +135,7 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
         </div>
         <span className="mist-viewer-close"><IconButton icon={X} label="关闭" size="sm" onClick={onClose} /></span>
       </div>
-      {downloadError && <div className="mist-viewer-note"><Banner tone="bad" title="下载失败"><>{downloadError}</></Banner></div>}
+      {downloadError && <div className="mist-viewer-note"><Banner tone="bad" title="下载失败" preserveText>{downloadError}</Banner></div>}
       <div className="mist-viewer-stage" data-kind={info.kind}>
         {info.kind === 'unsupported' ? <Unsupported reason={info.reason} onDownload={onDownload ? download : undefined} />
           : error ? <div className="mist-viewer-center"><EmptyState icon={FileQuestion} title="预览未能打开" description={<>{error}</>} action={((!blob && !svgTooLarge) || onDownload) && <div className="mist-row">

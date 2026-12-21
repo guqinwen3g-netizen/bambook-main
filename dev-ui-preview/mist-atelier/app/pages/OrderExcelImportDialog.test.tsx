@@ -830,4 +830,24 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     await uploadToDialog(badFile);
     expect(queryByRole(dialogNoAi, 'button', { name: '交给小竹 AI 解析此表格' })).toBeNull();
   });
+
+  it('W5-B: exposes non-empty spreadsheet accept on UploadZone input and uses 42dvh preview cap', async () => {
+    renderList();
+    const dialog = await openImportDialog();
+    const fileInput = dialog.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    const accept = fileInput!.getAttribute('accept') ?? '';
+    expect(accept).not.toBe('');
+    expect(accept).toContain('.xlsx');
+    expect(accept).toContain('.xls');
+    expect(accept).toContain('.csv');
+
+    const csv = '客户,PO号,品类,品名,款号,数量,单位,单价,币种,交期\nNordic Textile,PO-W5B-01,面料,纯棉斜纹,FAB-01,100,米,5.5,USD,2026-08-01\n';
+    const file = new File([csv], 'orders-w5b.csv', { type: 'text/csv' });
+    (file as any).arrayBuffer = async () => new TextEncoder().encode(csv).buffer;
+    await uploadToDialog(file);
+    const preview = dialog.querySelector<HTMLElement>('[data-order-import-preview]');
+    expect(preview).not.toBeNull();
+    expect(preview!.style.maxHeight).toBe('min(360px, 42dvh)');
+  });
 });

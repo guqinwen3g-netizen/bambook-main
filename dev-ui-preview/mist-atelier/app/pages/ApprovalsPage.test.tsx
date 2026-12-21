@@ -128,10 +128,10 @@ describe('ApprovalsPage continuous review & origin deep-link', () => {
     expect(go).toHaveBeenLastCalledWith('approvals', undefined, { section: 'mine' }, { keepScroll: true });
   });
 
-  it('closes the detail drawer on compact (<=900px) viewports after deciding', async () => {
+  it('closes the detail drawer on compact (<=1180px) viewports after deciding', async () => {
     const origMatchMedia = window.matchMedia;
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: query.includes('900px'),
+      matches: query.includes('1180px'),
       media: query,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),

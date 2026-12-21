@@ -1080,3 +1080,59 @@ it('W169: guards non-portal floating menus inside Dialog, allows Esc on Dialog o
   expect(amHost.querySelector('[role="menu"]')).toBeNull();
   cleanups.pop()!();
 });
+
+it('W5-B: supports Dialog/Drawer preserveTitle, 100dvh dropdown maxHeight with fallback, and dual-viewport CSS guards', async () => {
+  const { ensureEnglishCatalogue, setInterfaceLanguage } = await import('../../services/interfaceLanguage');
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  const origCSS = globalThis.CSS;
+  try {
+    const h = render(
+      <MistRoot>
+        <Dialog open onClose={() => {}} title="审批" preserveTitle>
+          <span>body</span>
+        </Dialog>
+        <Drawer open onClose={() => {}} title="审批" preserveTitle>
+          <span>drawer</span>
+        </Drawer>
+      </MistRoot>,
+    );
+    expect(h.querySelector('.mist-dialog .mist-h2')?.textContent).toBe('审批');
+    expect(h.querySelector('.mist-drawer-h b')?.textContent).toBe('审批');
+    cleanups.pop()!();
+
+    // Dropdown maxHeight uses 100dvh by default and falls back to 100vh when CSS.supports('height', '100dvh') is false
+    const ddHost = render(<MistRoot><Dropdown label="状态" value="a" options={[{ value: 'a', label: '甲' }]} onChange={() => {}} /></MistRoot>);
+    click(ddHost.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!);
+    expect(ddHost.querySelector<HTMLElement>('[role="menu"]')?.style.maxHeight).toBe('calc(100dvh - 16px)');
+    cleanups.pop()!();
+
+    Object.defineProperty(globalThis, 'CSS', {
+      configurable: true,
+      value: { supports: (_prop: string, val: string) => val === '100vh' },
+    });
+    const ddFallbackHost = render(<MistRoot><Dropdown label="状态" value="a" options={[{ value: 'a', label: '甲' }]} onChange={() => {}} /></MistRoot>);
+    click(ddFallbackHost.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!);
+    expect(ddFallbackHost.querySelector<HTMLElement>('[role="menu"]')?.style.maxHeight).toBe('calc(100vh - 16px)');
+    cleanups.pop()!();
+
+    // Verify dual-viewport CSS rules
+    const componentsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/components.css'), 'utf8');
+    const patternsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/patterns.css'), 'utf8');
+    expect(componentsCss).toContain('.mist-card > :where(.mist-banner, .mist-status-line, p.mist-note)');
+    expect(componentsCss).toMatch(/\.mist-banner\s*\{[^}]*flex-wrap:\s*wrap/);
+    expect(componentsCss).toMatch(/\.mist-banner\s*>\s*div\s*\{[^}]*flex:\s*1 1 200px/);
+    expect(componentsCss).toMatch(/\.mist-banner \.mist-banner-act\s*\{[^}]*flex-wrap:\s*wrap/);
+    expect(patternsCss).toMatch(/\.mist-shell-notice \.mist-banner\s*\{[^}]*flex-wrap:\s*wrap/);
+    expect(patternsCss).toContain(':where(.mist-banner, .mist-status-line)');
+    expect(patternsCss).toContain('.mist-col, .mist-empty');
+    expect(patternsCss).toContain('grid-template-columns: 44px minmax(0, 1fr);');
+    expect(patternsCss).toContain('top: calc(14px + env(safe-area-inset-top, 0px));');
+    expect(patternsCss).toContain('height: 100dvh;');
+    expect(patternsCss).toContain('.mist-xz-banner { padding: 4px 14px 0; }');
+    expect(patternsCss).toMatch(/\.mist-chat-pick-t span\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  } finally {
+    Object.defineProperty(globalThis, 'CSS', { configurable: true, value: origCSS });
+    setInterfaceLanguage('zh-CN');
+  }
+});

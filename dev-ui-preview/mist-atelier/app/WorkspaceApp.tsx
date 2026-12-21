@@ -301,7 +301,7 @@ function resolvePageLabel(route: Route): string {
 }
 
 /** 提取当前单据的核心状态或阻塞摘要，供悬浮伴侣上下文条与 AI 请求感知业务卡点。 */
-function deriveRecordStatusSummary(state: MistState | null | undefined, route: Route, today: string): string {
+export function deriveRecordStatusSummary(state: MistState | null | undefined, route: Route, today: string): string {
   if (!state || !route.id) return '';
   const base = route.view.split('/')[0];
   if (base === 'orders') {
@@ -412,6 +412,44 @@ function deriveRecordStatusSummary(state: MistState | null | undefined, route: R
     if (bill?.state === 'open') return '待付款核销';
     return '';
   }
+  if (base === 'quotations') {
+    const quote = state.market?.quotations.find(item => item.id === route.id);
+    if (!quote) return '';
+    if (quote.status === 'Voided') return '报价已作废';
+    if (quote.status === 'Expired') return '报价已过期';
+    if (quote.status === 'Rejected') return '客户已拒绝';
+    if (quote.approval?.status === 'pending') return '报价审批中';
+    if (quote.approval?.status === 'rejected') return '报价审批已退回';
+    if (quote.status === 'Draft') return quote.requiresApproval ? '草稿待提审' : '草稿待发出';
+    if (quote.status === 'Sent') return quote.validUntil && quote.validUntil < today ? '报价已过有效期' : '已发送待客户确认';
+    if (quote.status === 'Accepted' && !quote.convertedOrderId) return '已接受待转订单';
+    if (quote.status === 'Accepted' && quote.convertedOrderId) return '已转正式订单';
+    return '';
+  }
+  if (base === 'claims') {
+    const claim = state.platform?.claims.find(item => item.id === route.id);
+    if (!claim) return '';
+    if (claim.state === 'Cancelled') return '索赔已取消';
+    if (claim.state === 'Closed') return '索赔已结案';
+    const activeDisps = (claim.dispositions ?? []).filter(d => !d.supersededById && d.state !== 'Cancelled');
+    if (activeDisps.some(d => d.state === 'pending')) return '处置方案审批中';
+    if (activeDisps.some(d => d.state === 'rejected')) return '处置方案已退回';
+    if (activeDisps.some(d => d.state === 'approved')) return '处置已批待执行';
+    if (claim.state === 'Registered') return '已登记待定责处置';
+    if (claim.state === 'Processing') return '索赔处理中';
+    return '';
+  }
+  if (base === 'risks') {
+    const risk = state.platform?.risks.find(item => item.id === route.id);
+    if (!risk) return '';
+    if (risk.state === 'Resolved') return '风险已闭环';
+    if (risk.escalations?.some(e => e.decision === 'pending')) return '放行/关闭审批中';
+    if (risk.state === 'Escalated') return '风险已升级待决策';
+    if (risk.planDue && risk.planDue < today) return '整改已逾期限';
+    if (risk.state === 'Open') return '风险待确认响应';
+    if (risk.state === 'Acknowledged' || risk.state === 'InProgress') return '风险整改跟进中';
+    return '';
+  }
   return '';
 }
 
@@ -424,24 +462,76 @@ const ROLE_HOME_SUGGESTIONS: Record<ManualRoleKey, string[]> = {
   admin: ['新公司上线初始化怎么配', '怎么配置审批流与岗位权限', '今天有哪些逾期或紧急待办'],
 };
 
-/** 按当前业务页面、员工岗位与单据卡点生成 2–3 条贴合语境的智能建议提问（仅空对话时展示）。 */
-function buildAiSuggestions(route: Route, statusSummary: string, role?: ManualRoleKey | null): string[] {
+/** 按当前业务页面、分区、员工岗位与单据卡点生成 2–3 条贴合语境的智能建议提问（仅空对话时展示）。 */
+export function buildAiSuggestions(route: Route, statusSummary: string, role?: ManualRoleKey | null): string[] {
   const base = route.view.split('/')[0];
+  const section = (route.section ?? "").trim().toLowerCase();
+  const pick = (...items: Array<string | null | undefined | false>): string[] =>
+    [...new Set(items.filter((item): item is string => Boolean(item && item.trim())))].slice(0, 3);
+  const isFinance = role === 'finance';
+  const isQc = role === 'qc';
+  const isLogistics = role === 'logistics';
+
   if (route.view === 'orders/detail') {
+    if (isFinance) {
+      const financeBlockers: Record<string, string> = {
+        '存在逾期应收': '逾期应收怎么发起催收与核销',
+        '草稿待提审': '主单审批前需要核对哪些收款与条款',
+        '待主单审批': '主单审批前需要核对哪些收款与条款',
+        '取消审批中': '订单变更或取消对已开票收款有什么影响',
+        '变更审批中': '订单变更或取消对已开票收款有什么影响',
+      };
+      return pick(
+        own(financeBlockers, statusSummary),
+        '核对这张订单的收款进度与发票核销',
+        '核对交期与收款条件',
+      );
+    }
+    if (isQc) {
+      const qcBlockers: Record<string, string> = {
+        'QC 待整改/处置': 'QC 不合格如何办理返工或让步放行',
+        '待尾期 QC': '尾期 QC 怎么推进并放行出运',
+        '生产异常暂停': '生产暂停期间怎么跟进恢复与交期',
+      };
+      return pick(
+        own(qcBlockers, statusSummary),
+        '查看这张订单的检验任务与 AQL 结论',
+        '有哪些阻塞项待处理',
+      );
+    }
+    if (isLogistics) {
+      const logisticsBlockers: Record<string, string> = {
+        '待排入出运计划': '这张订单的装箱单证和出运交接需要准备什么',
+        '待尾期 QC': '尾期 QC 放行后怎么衔接单证与订舱',
+        'QC 待整改/处置': '尾期 QC 放行后怎么衔接单证与订舱',
+        '已过客户交期': '临期订单怎么协调船期与出运安排',
+        '生产已逾交期': '临期订单怎么协调船期与出运安排',
+      };
+      return pick(
+        own(logisticsBlockers, statusSummary),
+        '查看这张订单的出运批次与单证进度',
+        '有哪些阻塞项待处理',
+      );
+    }
     const blockerPrompts: Record<string, string> = {
       '草稿待提审': '提交主单审批前需要补全哪些资料',
       '待主单审批': '主单审批前需要核对哪些资料',
       '审批已退回': '退回后如何修改并重新提审',
+      '取消审批中': '取消审批期间需要核对哪些履约影响',
+      '变更审批中': '变更审批期间如何跟进已下达的生产采购',
+      '变更已退回': '退回后如何修改并重新提审',
       '待尾期 QC': '尾期 QC 怎么推进并放行出运',
       'QC 待整改/处置': 'QC 不合格如何办理返工或让步放行',
       '生产异常暂停': '生产暂停期间怎么跟进恢复与交期',
+      '生产已逾交期': '生产逾交期怎么协调工厂排期与通知客户',
       '待排入出运计划': '这张订单怎么安排出运计划',
       '待下达采购/生产': '订单批准后怎么下达采购或委外合同',
       '存在逾期应收': '逾期应收怎么发起催收与核销',
+      '已过客户交期': '已过交期订单如何协调出运并同步客户',
     };
     const lead = own(blockerPrompts, statusSummary);
     return lead
-      ? [lead, '这张订单下一步该做什么', '有哪些阻塞项待处理']
+      ? pick(lead, '这张订单下一步该做什么', '有哪些阻塞项待处理')
       : ['这张订单下一步该做什么', '有哪些阻塞项待处理', '核对交期与收款条件'];
   }
   if (route.view === 'orders/new') return ['新建订单必填哪些合同信息', '成衣和面料订单录入有什么区别', '怎么从报价单转成正式订单'];
@@ -449,26 +539,137 @@ function buildAiSuggestions(route: Route, statusSummary: string, role?: ManualRo
   if (route.view === 'development/detail') return ['这个开发案下一步怎么推进', '如何记录样品确认或进入转档'];
   if (base === 'development') return ['怎么发起新开发案或寻样', '多厂比样与轮次版本怎么管理'];
   if (base === 'cockpit') return (role && own(ROLE_HOME_SUGGESTIONS, role)) ?? ['按我的岗位怎么上手', '根据当前事实建议下一步', '今天有哪些逾期或紧急待办'];
-  if (base === 'quotations') return ['报价单怎么核算利润并转订单', '低于毛利红线需要走什么审批'];
+  if (base === 'quotations') {
+    const quoteBlockers: Record<string, string> = {
+      '草稿待提审': '报价低于毛利红线提审前要准备哪些测算说明',
+      '草稿待发出': '报价草稿发出前需要核对哪些条款与有效期',
+      '报价审批中': '报价审批重点关注哪些毛利与交期风险',
+      '报价审批已退回': '报价审批退回后怎么调整单价或条款重提',
+      '报价已过有效期': '已过有效期的报价单如何更新价格重发',
+      '已发送待客户确认': '客户反馈议价后怎么维护新版本报价',
+      '已接受待转订单': '客户已接受的报价怎么一键转为正式订单',
+    };
+    return pick(own(quoteBlockers, statusSummary), '报价单怎么核算利润并转订单', '低于毛利红线需要走什么审批');
+  }
   if (base === 'pricing') return ['如何维护面料工艺核价与参考价', '成本项与目标毛利怎么设置'];
-  if (base === 'procurement') return ['采购合同如何提审并给供应商确认', '收货入库与合同变更怎么操作'];
-  if (base === 'production-board') return ['生产排期与尾期 QC 怎么衔接', '遇到工厂延期或异常暂停怎么处理'];
-  if (base === 'qc-workbench') return ['如何登记检验报告与 AQL 结论', 'QC 不合格的返工或让步放行流程'];
-  if (base === 'shipments') return ['怎么从出运计划转为正式出运', '移交后勤、装箱单与离港怎么操作'];
-  if (base === 'customs') return ['报关单草稿如何提交并放行', '出口退税与信用证单据怎么核对'];
-  if (base === 'invoices') return ['如何登记客户收款并核销发票', '逾期应收与扣费尾差怎么处理'];
-  if (base === 'payment-vouchers') return ['应付账单怎么发起付款申请', '付款分档审批与冲回怎么操作'];
+  if (base === 'procurement') {
+    const procurementBlockers: Record<string, string> = {
+      '草稿待提审': '采购合同提审前需要核对哪些条款与价格',
+      '待采购审批': '采购合同审批前重点核对哪些信息',
+      '采购审批已退回': '采购审批退回后如何修改并重新提审',
+      '合同变更审批中': '采购合同变更审批期间如何跟进执行',
+      '待供应商确认': '怎么跟进供应商确认并回传签章合同',
+      '采购已逾交期': '采购逾交期怎么催交或登记交期变更',
+      '待收货/入库': '怎么登记采购到货、来料检验与入库',
+    };
+    return pick(own(procurementBlockers, statusSummary), '采购合同如何提审并给供应商确认', '收货入库与合同变更怎么操作');
+  }
+  if (base === 'production-board') {
+    const prodBlockers: Record<string, string> = {
+      '生产异常暂停': '生产暂停期间怎么跟进恢复与交期',
+      '待尾期 QC': '尾期 QC 怎么推进并放行出运',
+      '生产已逾交期': '生产逾交期怎么协调工厂排期与通知客户',
+      '已完工待出运': isLogistics ? '大货完工后怎么衔接订舱、装箱与单证' : '大货完工后怎么安排出运计划与交接',
+    };
+    return isQc
+      ? pick(own(prodBlockers, statusSummary), '产前样评审与大货巡检怎么推进', '尾期 QC 怎么推进并放行出运')
+      : pick(own(prodBlockers, statusSummary), '生产排期与尾期 QC 怎么衔接', '遇到工厂延期或异常暂停怎么处理');
+  }
+  if (base === 'qc-workbench') {
+    const qcBlockers: Record<string, string> = {
+      '待领单检验': '领单后如何按检验标准登记抽检结果',
+      '检验进行中': '如何登记检验报告与 AQL 结论',
+      'QC 不合格待处置': 'QC 不合格如何办理返工或让步放行',
+      '待业务确认放行': '待业务确认放行的检验单怎么推进结案',
+    };
+    return pick(own(qcBlockers, statusSummary), '如何登记检验报告与 AQL 结论', 'QC 不合格的返工或让步放行流程');
+  }
+  if (base === 'shipments') {
+    const shipBlockers: Record<string, string> = {
+      '出运单已退回': isLogistics ? '退回的出运单需要业务补齐哪些资料' : '出运单被后勤退回后如何补齐资料重交',
+      '待提交交接': isLogistics ? '怎么跟进业务尽快提交本票出运交接' : '提交后勤交接前需要补齐哪些装箱与单证信息',
+      '待物流接手': isLogistics ? '后勤怎么接手本票、装箱并完成单证准备' : '移交后勤后怎么跟踪接手与订舱进度',
+      '备货/订舱准备中': '备货与订舱阶段需要完成哪些 CI/PL 与报关准备',
+      '待离港发运': '登记实际离港前需要核对哪些报关与提单信息',
+      '已离港待签收': '已离港批次怎么跟踪到港签收与开票收款',
+    };
+    const lead = own(shipBlockers, statusSummary);
+    if (section === 'plans') {
+      return isLogistics
+        ? pick(lead, '查看当前出运计划并预估订舱与柜型安排', '移交后勤、装箱单与离港怎么操作')
+        : pick(lead, '怎么从出运计划转为正式出运', '跨多张订单怎么拼柜排期并跟踪待发余量');
+    }
+    return isLogistics
+      ? pick(lead, '后勤怎么接手本票、装箱并完成单证准备', '移交后勤、装箱单与离港怎么操作')
+      : pick(lead, '怎么从出运计划转为正式出运', '移交后勤、装箱单与离港怎么操作');
+  }
+  if (base === 'customs') {
+    const customsBlockers: Record<string, string> = {
+      '报关草稿待提交': '报关单草稿提交前需要补齐哪些商品归类与要素',
+      '已申报待放行': '报关已申报后如何登记放行与回传报关单',
+      '已通关放行': '报关放行后怎么衔接出口退税与离港归档',
+    };
+    const lead = own(customsBlockers, statusSummary);
+    if (section === 'rebate') return pick(lead, '出口退税申报前怎么核对进项专票与报关单', '退税到账后如何登记勾稽与核对差额');
+    if (section === 'lc') return pick(lead, '信用证交单前需要核对哪些不符点与期限', '信用证押汇与收汇核销怎么跟进');
+    return pick(lead, '报关单草稿如何提交并放行', '出口退税与信用证单据怎么核对');
+  }
+  if (base === 'invoices') {
+    const invoiceBlockers: Record<string, string> = {
+      '待财务确认': isFinance ? '财务确认商业发票前需要核对哪些明细与金额' : '待财务确认的发票怎么推进确认与入账',
+      '财务已驳回': '财务驳回的发票如何修正后重新提交',
+      '已逾期未收款': '逾期应收怎么发起催收与核销',
+      '待收款核销': '如何登记客户收款并核销发票',
+    };
+    return pick(own(invoiceBlockers, statusSummary), '如何登记客户收款并核销发票', '逾期应收与扣费尾差怎么处理');
+  }
+  if (base === 'payment-vouchers') {
+    const financeBlockers: Record<string, string> = {
+      '待付款审批': '付款审批前需要核对哪些合同、发票与档位',
+      '付款审批已退回': '付款申请被退回后如何修改并重新提交',
+      '待付款核销': '已批应付账单怎么登记实付并生成凭证',
+    };
+    const lead = own(financeBlockers, statusSummary);
+    if (section === 'accounts') {
+      return pick(lead, '如何登记月末汇率并办理期末调汇', '外币结汇与账户互转怎么记账', '期末结账前需要核对哪些银行与往来账项');
+    }
+    if (section === 'payables') {
+      return pick(lead, '应付账单怎么发起付款申请', '付款分档审批与冲回怎么操作', '供应商结算与预付款冲抵怎么核销');
+    }
+    if (section === 'records') {
+      return pick(lead, '怎么批量导入银行流水并匹配收付款', '如何按期间导出会计凭证归档');
+    }
+    return pick(lead, '如何登记银行到账并核销客户发票', '怎么批量导入银行流水并匹配应收', '逾期应收与扣费尾差怎么处理');
+  }
   if (base === 'crm') return ['如何维护客户信用与交易条款', '商机跟进与报价怎么联动'];
   if (base === 'approvals') return ['当前待我审批的事项怎么快速核对', '审批退回后业务员如何修改重提'];
   if (base === 'dashboard') return ['团队周报怎么生成并存档', '怎么对逾期订单或应收发起督办'];
-  if (base === 'claims') return ['客诉索赔如何定责并安排补发或赔付', '索赔扣款怎么关联供应商结算'];
+  if (base === 'claims') {
+    const claimBlockers: Record<string, string> = {
+      '已登记待定责处置': '客诉索赔如何定责并拟定补发或赔付方案',
+      '处置方案审批中': '索赔处置审批前需要补充哪些检验或费用凭证',
+      '处置方案已退回': '索赔处置退回后如何调整金额与责任分摊',
+      '处置已批待执行': '已批复的索赔处置怎么执行赔付、补发或供应商扣款',
+      '索赔处理中': '索赔处理进度怎么推进至结案闭环',
+    };
+    return pick(own(claimBlockers, statusSummary), '客诉索赔如何定责并安排补发或赔付', '索赔扣款怎么关联供应商结算');
+  }
   if (base === 'samples') return ['样品入库、借出与寄样怎么登记', '船头样与大货出运怎么关联'];
   if (base === 'suppliers') return ['如何新增供应商档案并配置结算账户', '怎么维护供应商评级与合作状态'];
   if (base === 'inventory') return ['采购收货入库与生产发料怎么登记', '库存调拨、锁定与盘点怎么操作'];
   if (base === 'products') return ['如何从已通过 QC 的开发版本转数字档案', '怎么维护产品规格、面料成分与多厂参考价'];
   if (base === 'bom') return ['如何建立并确认产品或订单 BOM 成本单', 'BOM 单耗、损耗率与加工费怎么核算'];
   if (base === 'document-center') return ['如何生成并签发 PI、CI 和装箱单', '单据签发、盖章与驳回重改怎么操作'];
-  if (base === 'risks') return ['当前高风险预警怎么按优先级处置', '风险整改闭环与解除放行怎么操作'];
+  if (base === 'risks') {
+    const riskBlockers: Record<string, string> = {
+      '放行/关闭审批中': '带风险放行或关闭审批需要核对哪些整改证据',
+      '风险已升级待决策': '升级风险怎么由主管评估并安排放行或止损',
+      '整改已逾期限': '已逾期的风险整改计划怎么督办并更新进度',
+      '风险待确认响应': '新触发的风险预警怎么认领并制定整改计划',
+      '风险整改跟进中': '风险整改完成后怎么提交验证并闭环解除',
+    };
+    return pick(own(riskBlockers, statusSummary), '当前高风险预警怎么按优先级处置', '风险整改闭环与解除放行怎么操作');
+  }
   if (base === 'emails') return ['怎么将客户邮件关联到订单作为确认依据', '智能邮箱自动收件与起草外发怎么用'];
   if (base === 'reports') return ['如何查看毛利、收支与应收账龄报表', '怎么配置周期报表定时订阅发送'];
   if (base === 'company-settings' || base === 'settings' || base === 'workspace-settings') return ['如何维护公司抬头、银行账户与审批流', '怎么为新员工分配岗位权限与业务范围'];
@@ -1811,7 +2012,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   // Shell status floats under the topbar (MistAppShell notices) instead of pushing the page title down.
   const canAdminister = session.hasRole('owner', 'admin') || session.hasPermission('users:admin'), errorGap = workspace.error ? settingsGap(workspace.error) : null;
   const shellNoticeList = [
-    platformCompany && <Banner variant="inline" key="platform" tone="neutral" title={ui`公司管理 · ${platformCompany.companyName}`} actions={<Button loading={exitingSupport} onClick={()=>void exitManagement()}>{uiText("返回平台")}</Button>}/>,
+    platformCompany && <Banner variant="inline" key="platform" tone="neutral" preserveTitle title={ui`公司管理 · ${platformCompany.companyName}`} actions={<Button loading={exitingSupport} onClick={()=>void exitManagement()}>{uiText("返回平台")}</Button>}/>,
     workspace.pendingCreate && !workspace.saving && <Banner variant="inline" key="create" tone="warn" title={uiText("历史数据创建结果需要核对")} actions={<Button onClick={()=>void workspace.createWorkspace(workspace.pendingCreate!.name,workspace.pendingCreate!.seed).catch(report)}>{uiText("核对创建结果")}</Button>}>{workspace.pendingCreate.name}{uiText("：将查询并继续同一次创建。")}</Banner>,
     workspace.pending && !workspace.saving && !pendingClaimed && !(workspace.pending.kind==='mail-send'&&route.view==='emails') && !(workspace.pending.kind==='command'&&route.view==='calendar') && !(workspace.pending.kind==='upload'&&claimedUpload===workspace.pending.requestId) && <Banner variant="inline" key="pending" tone="warn" title={uiText("上次操作的结果需要核对")} actions={<><Button loading={workspace.saving} onClick={()=>void workspace.recover().catch(report)}>{uiText("核对原请求")}</Button>{workspace.pending.kind!=='mail-send'&&workspace.discardPending&&<Button variant="quiet" disabled={workspace.saving} onClick={()=>void workspace.discardPending!().catch(report)}>{uiText("放弃原请求")}</Button>}</>}>{uiText("核对前会保留原请求，避免重复保存。")}{uiText(workspace.pending.kind==='upload'?'如尚未上传成功，请在原页面重新选择同一附件。':workspace.pending.kind==='mail-send'?'上次邮件发送未收到服务器回执；核对时使用原发送请求，已登记的不会重复投递。':'')}</Banner>,
     // 审批人、公司抬头等设置缺口，重新读取解决不了：管理员直接去对应设置，其他人知道该找谁。
@@ -2059,7 +2260,9 @@ function WorkspaceGuideHost({
   const voiceScope = aiScope + ':' + session.hasPermission('ai:chat');
   const guideView = resolveGuideViewKey(route);
   const guideViewRef = React.useRef(guideView);
-  guideViewRef.current = guideView;
+  React.useLayoutEffect(() => {
+    guideViewRef.current = guideView;
+  }, [guideView]);
   const rawPageLabel = resolveGuideSectionLabel(guideView) || resolvePageLabel(route);
   const currentPageLabel = rawPageLabel ? uiText(rawPageLabel).trim().slice(0, 80) : undefined;
   const handleAgentNavigate = React.useCallback((rawView: string) => {

@@ -183,10 +183,10 @@ export function SettingsPage() {
   const manager = !local && (session.hasRole('owner', 'admin') || session.hasPermission('users:admin'));
   const settingsAccess = platformCompany || session.canAccessView(View.SystemSettings);
   const steps = ([
-    manager && { id: 'accounts', label: '账号', icon: Users },
-    manager && { id: 'jobs', label: '岗位与权限', icon: Briefcase },
-    manager && { id: 'approvals', label: '审批资格', icon: Stamp },
-    settingsAccess && { id: 'profile', label: '公司资料与单据抬头', icon: Landmark },
+    manager && { id: 'accounts', label: '账号', icon: Users, guideKey: 'admin.section.accounts', guideLabel: uiText('账号') },
+    manager && { id: 'jobs', label: '岗位与权限', icon: Briefcase, guideKey: 'admin.section.jobs', guideLabel: uiText('岗位与权限') },
+    manager && { id: 'approvals', label: '审批资格', icon: Stamp, guideKey: 'admin.section.approvals', guideLabel: uiText('审批资格') },
+    settingsAccess && { id: 'profile', label: '公司资料与单据抬头', icon: Landmark, guideKey: 'admin.section.profile', guideLabel: uiText('公司资料与单据抬头') },
     settingsAccess && !platformCompany && { id: 'seals', label: '印章', icon: Stamp, guideKey: 'admin.section.seals', guideLabel: uiText('印章') },
     settingsAccess && !platformCompany && { id: 'access', label: '数据访问', icon: ShieldCheck },
     settingsAccess && !platformCompany && !local && session.hasPermission('hr:write') && { id: 'teams', label: '小组范围', icon: UsersRound },

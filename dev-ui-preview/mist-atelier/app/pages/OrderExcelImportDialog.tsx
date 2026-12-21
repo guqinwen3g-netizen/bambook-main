@@ -529,7 +529,7 @@ export function OrderExcelImportDialog({
       width: 'minmax(128px, 1.3fr)',
       render: g => (
         <div className="mist-col" style={{ gap: 2 }}>
-          <Mono>{g.poNumber || '—'}</Mono>
+          <Mono preserve>{g.poNumber || '—'}</Mono>
           <span className="mist-cell-sub">{g.customerName}</span>
         </div>
       ),
@@ -663,7 +663,7 @@ export function OrderExcelImportDialog({
   const rowColumns: Column<ParsedOrderRow>[] = [
     { key: 'row', header: uiText('行号'), width: '52px', render: r => <Mono>{r.rowNumber}</Mono> },
     { key: 'customer', header: uiText('客户'), width: '124px', render: r => r.customerName },
-    { key: 'po', header: uiText('PO号'), width: '104px', render: r => <Mono>{r.poNumber || '—'}</Mono> },
+    { key: 'po', header: uiText('PO号'), width: '104px', render: r => <Mono preserve>{r.poNumber || '—'}</Mono> },
     {
       key: 'item',
       header: uiText('品名 / 款号'),
@@ -745,7 +745,7 @@ export function OrderExcelImportDialog({
       width: 'minmax(170px, 1.5fr)',
       render: r => (
         <div className="mist-col" style={{ gap: 2 }}>
-          <Mono>{r.poNumber || '—'}</Mono>
+          <Mono preserve>{r.poNumber || '—'}</Mono>
           <span className="mist-cell-sub">{r.customerName}</span>
         </div>
       ),
@@ -1030,7 +1030,7 @@ export function OrderExcelImportDialog({
 
         {workbook && workbook.sheetNames.length >= 2 && !parsed && !results && (
           <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }} data-order-import-sheet-picker>
-            <Mono>{fileName}</Mono>
+            <Mono preserve style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{fileName}</Mono>
             <span className="mist-cell-sub">{uiText('工作表')}</span>
             <div style={{ minWidth: 160 }}>
               <Select
@@ -1062,9 +1062,9 @@ export function OrderExcelImportDialog({
 
         {progress && (
           <div className="mist-col" style={{ gap: 6 }} data-import-progress>
-            <div className="mist-row" style={{ gap: 8 }}>
+            <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
               <span>{ui`正在生成草稿 ${progress.current} / ${progress.total}`}</span>
-              <span className="mist-muted">{progress.label}</span>
+              <span className="mist-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{progress.label}</span>
             </div>
             <div
               role="progressbar"
@@ -1095,9 +1095,9 @@ export function OrderExcelImportDialog({
         {parsed && !results && (
           <>
             <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <Mono>{fileName}</Mono>
+              <Mono preserve style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{fileName}</Mono>
               {workbook && workbook.sheetNames.length >= 2 && (
-                <div className="mist-row" style={{ gap: 6, alignItems: 'center' }} data-order-import-sheet-picker>
+                <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }} data-order-import-sheet-picker>
                   <span className="mist-cell-sub">{uiText('工作表')}</span>
                   <div style={{ minWidth: 148 }}>
                     <Select
@@ -1151,7 +1151,7 @@ export function OrderExcelImportDialog({
             )}
 
             {parsed.invalidGroups.length > 0 && parsed.validGroups.length > 0 && (
-              <Banner variant="notice" tone="warn" title={uiText('部分订单含校验错误')}>
+              <Banner variant="notice" tone="warn" title={uiText('部分订单含校验错误')} preserveText>
                 {parsed.invalidGroups.length === 1 && parsed.validGroups.length === 1
                   ? uiText('导入时将自动跳过 1 单待修正记录，仅生成 1 单有效草稿。')
                   : parsed.invalidGroups.length === 1
@@ -1171,7 +1171,7 @@ export function OrderExcelImportDialog({
               ]}
             />
 
-            <div data-order-import-preview style={{ maxHeight: 360, overflow: 'auto' }}>
+            <div data-order-import-preview style={{ maxHeight: 'min(360px, 42dvh)', overflow: 'auto' }}>
               <style>
                 {'[data-order-import-preview] .mist-tr { align-items: start; } [data-order-import-preview] .mist-tr > [role="cell"] { align-self: start; vertical-align: top; }'}
               </style>
@@ -1205,6 +1205,7 @@ export function OrderExcelImportDialog({
             <Banner
               variant="status"
               tone={failResultsCount === 0 ? 'ok' : okResultsCount > 0 ? 'warn' : 'bad'}
+              preserveTitle
               title={
                 failResultsCount === 0
                   ? okResultsCount === 1
@@ -1217,7 +1218,7 @@ export function OrderExcelImportDialog({
                 ? uiText('草稿订单尚未生效，请补齐客户 PO 附件与合同条款后提交主单审批。')
                 : undefined}
             </Banner>
-            <div style={{ maxHeight: 360, overflow: 'auto' }}>
+            <div style={{ maxHeight: 'min(360px, 42dvh)', overflow: 'auto' }}>
               <DataTable
                 ariaLabel={uiText('批量导入结果')}
                 density="compact"

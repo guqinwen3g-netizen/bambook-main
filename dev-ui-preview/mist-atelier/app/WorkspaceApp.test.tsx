@@ -112,7 +112,7 @@ vi.mock('./pageRegistry', async () => {
   };
 });
 
-import WorkspaceApp from './WorkspaceApp';
+import WorkspaceApp, { buildAiSuggestions, deriveRecordStatusSummary } from './WorkspaceApp';
 
 let host: HTMLDivElement;
 let root: Root;
@@ -742,4 +742,62 @@ it('W4-B P1-4: hides dailyBrief headline in floating Xiaozhu overview when works
   const dialog = getByRole(document.body, 'dialog', { name: '小竹' });
   expect(dialog).toBeTruthy();
   expect(dialog.textContent).not.toContain('仅在允许主动建议时可见的简报标题');
+});
+
+it('W5-B P0-2: derives record status summaries for quotations/claims/risks and builds blocker-first, section-aware, role-filtered AI suggestions', () => {
+  const s = createMistState({ id: () => 'w5b-1', now: '2026-12-22T00:00:00Z', actorName: 'Tester' }, 'empty');
+  s.market.quotations = [
+    { id: 'q-acc', status: 'Accepted', convertedOrderId: null } as any,
+    { id: 'q-exp', status: 'Sent', validUntil: '2026-12-01', convertedOrderId: null } as any,
+    { id: 'q-pend', status: 'Draft', approval: { status: 'pending' }, convertedOrderId: null } as any,
+  ];
+  s.platform.claims = [
+    { id: 'cl-1', state: 'Processing', dispositions: [{ state: 'approved' }] } as any,
+    { id: 'cl-2', state: 'Registered', dispositions: [] } as any,
+  ];
+  s.platform.risks = [
+    { id: 'rk-1', state: 'Open', planDue: '2026-12-10', escalations: [] } as any,
+    { id: 'rk-2', state: 'Escalated', escalations: [{ decision: 'pending' }] } as any,
+  ];
+
+  expect(deriveRecordStatusSummary(s, { view: 'quotations', id: 'q-acc' }, '2026-12-22')).toBe('已接受待转订单');
+  expect(deriveRecordStatusSummary(s, { view: 'quotations', id: 'q-exp' }, '2026-12-22')).toBe('报价已过有效期');
+  expect(deriveRecordStatusSummary(s, { view: 'quotations', id: 'q-pend' }, '2026-12-22')).toBe('报价审批中');
+  expect(deriveRecordStatusSummary(s, { view: 'claims', id: 'cl-1' }, '2026-12-22')).toBe('处置已批待执行');
+  expect(deriveRecordStatusSummary(s, { view: 'claims', id: 'cl-2' }, '2026-12-22')).toBe('已登记待定责处置');
+  expect(deriveRecordStatusSummary(s, { view: 'risks', id: 'rk-1' }, '2026-12-22')).toBe('整改已逾期限');
+  expect(deriveRecordStatusSummary(s, { view: 'risks', id: 'rk-2' }, '2026-12-22')).toBe('放行/关闭审批中');
+
+  // 1) Blocker-first across modules
+  expect(buildAiSuggestions({ view: 'quotations', id: 'q-acc' }, '已接受待转订单', 'sales')[0]).toContain('一键转为正式订单');
+  expect(buildAiSuggestions({ view: 'claims', id: 'cl-1' }, '处置已批待执行', 'sales')[0]).toContain('已批复的索赔处置');
+  expect(buildAiSuggestions({ view: 'risks', id: 'rk-1' }, '整改已逾期限', 'sales_manager')[0]).toContain('已逾期的风险整改计划');
+  expect(buildAiSuggestions({ view: 'procurement', id: 'po-1' }, '待供应商确认', 'sales')[0]).toContain('供应商确认');
+  expect(buildAiSuggestions({ view: 'qc-workbench', id: 'qc-1' }, 'QC 不合格待处置', 'qc')[0]).toContain('返工或让步放行');
+
+  // 2) Section-aware recommendations
+  const accountsSuggs = buildAiSuggestions({ view: 'payment-vouchers', section: 'accounts' }, '', 'finance');
+  expect(accountsSuggs.some(x => x.includes('月末汇率'))).toBe(true);
+  expect(accountsSuggs.some(x => x.includes('结汇'))).toBe(true);
+  expect(accountsSuggs.some(x => x.includes('期末结账'))).toBe(true);
+
+  const defaultFinanceSuggs = buildAiSuggestions({ view: 'payment-vouchers' }, '', 'finance');
+  expect(defaultFinanceSuggs.some(x => x.includes('到账') && x.includes('核销'))).toBe(true);
+
+  const salesPlansSuggs = buildAiSuggestions({ view: 'shipments', section: 'plans' }, '', 'sales');
+  expect(salesPlansSuggs.some(x => x.includes('出运计划转为正式出运'))).toBe(true);
+
+  // 3) Strict role filtering
+  const logisticsPlansSuggs = buildAiSuggestions({ view: 'shipments', section: 'plans' }, '', 'logistics');
+  expect(logisticsPlansSuggs.some(x => x.includes('出运计划转为正式出运'))).toBe(false);
+  const logisticsShipSuggs = buildAiSuggestions({ view: 'shipments' }, '', 'logistics');
+  expect(logisticsShipSuggs.some(x => x.includes('出运计划转为正式出运'))).toBe(false);
+
+  const financeOrderSuggs = buildAiSuggestions({ view: 'orders/detail', id: 'ord-1' }, '待下达采购/生产', 'finance');
+  expect(financeOrderSuggs.some(x => x.includes('下达采购') || x.includes('出运计划'))).toBe(false);
+  expect(financeOrderSuggs.some(x => x.includes('收款') || x.includes('发票'))).toBe(true);
+
+  const qcOrderSuggs = buildAiSuggestions({ view: 'orders/detail', id: 'ord-1' }, '待下达采购/生产', 'qc');
+  expect(qcOrderSuggs.some(x => x.includes('下达采购') || x.includes('出运计划'))).toBe(false);
+  expect(qcOrderSuggs.some(x => x.includes('检验') || x.includes('AQL'))).toBe(true);
 });

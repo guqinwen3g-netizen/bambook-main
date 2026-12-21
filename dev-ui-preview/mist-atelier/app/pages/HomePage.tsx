@@ -38,13 +38,30 @@ interface RoleQuickstartAction {
   mode?: 'floating' | 'full';
 }
 
-const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly RoleQuickstartAction[] }> = {
+interface RoleDirectShortcut {
+  label: string;
+  view: string;
+  section?: string;
+  requiredView: string;
+  permission?: string;
+}
+
+const ROLE_QUICKSTART: Record<ManualRoleKey, {
+  label: string;
+  actions: readonly RoleQuickstartAction[];
+  shortcuts: readonly RoleDirectShortcut[];
+}> = {
   sales: {
     label: '业务员上手',
     actions: [
-      { label: '新建面料订单', prompt: '帮我在界面上打开新建面料订单并试填，停在提交按钮让我核对' },
+      { label: '新建销售订单', prompt: '帮我在界面上打开新建销售订单并试填，停在提交按钮让我核对' },
       { label: '新建客户报价', prompt: '带我打开定价试算与新建报价页面，填好基础参数后停在保存前让我确认' },
       { label: '起草采购合同', prompt: '帮我打开新建采购合同页面，按已批订单填好明细并停在提交审批前让我核对' },
+    ],
+    shortcuts: [
+      { label: '新建销售订单', view: 'orders/new', requiredView: 'orders', permission: 'orders:write' },
+      { label: '报价管理', view: 'quotations', requiredView: 'quotations' },
+      { label: '采购与委外', view: 'procurement', requiredView: 'procurement' },
     ],
   },
   sales_manager: {
@@ -54,6 +71,11 @@ const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly 
       { label: '查风险与放行', prompt: '帮我汇总本组高风险预警、客户冻结状态与待审批的带风险放行申请', mode: 'full' },
       { label: '看本组进度', prompt: '汇总本组临期订单、待确认采购合同与未回款应收进度', mode: 'full' },
     ],
+    shortcuts: [
+      { label: '审批与放行', view: 'approvals', requiredView: 'approvals' },
+      { label: '风险管理', view: 'risks', requiredView: 'risks' },
+      { label: '业务全景', view: 'dashboard', requiredView: 'dashboard' },
+    ],
   },
   qc: {
     label: 'QC 质检上手',
@@ -61,6 +83,11 @@ const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly 
       { label: '填产前样评审', prompt: '帮我打开产前样评审表单，准备填入检验结论与意见并停在提交前让我确认' },
       { label: '查待检验任务', prompt: '列出当前待认领和进行中的样品评审、巡检与大货尾检 QC 任务', mode: 'full' },
       { label: '登记尾期质检', prompt: '带我打开 QC 工作台的大货尾检检验单，准备填写 AQL 抽检结论并停在提交前让我确认' },
+    ],
+    shortcuts: [
+      { label: 'QC 工作台', view: 'qc-workbench', requiredView: 'qc-workbench' },
+      { label: '生产看板', view: 'production-board', requiredView: 'production-board' },
+      { label: '样品管理', view: 'samples', requiredView: 'samples' },
     ],
   },
   logistics: {
@@ -70,6 +97,11 @@ const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly 
       { label: '接手本票装箱', prompt: '带我查看待物流接手的出运单，核对装箱与运输安排并停在保存前让我确认' },
       { label: '核对报关单证', prompt: '汇总待签发 CI/PL、待补充商品归类和待放行的报关单清单', mode: 'full' },
     ],
+    shortcuts: [
+      { label: '出运计划', view: 'shipments', section: 'plans', requiredView: 'shipments' },
+      { label: '出运执行', view: 'shipments', section: 'execution', requiredView: 'shipments' },
+      { label: '外贸报关', view: 'customs', requiredView: 'customs' },
+    ],
   },
   finance: {
     label: '财务工作台上手',
@@ -78,6 +110,11 @@ const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly 
       { label: '复核采购结算', prompt: '带我打开采购结算复核页，核对供应商发票信息并停在提交前让我确认' },
       { label: '查逾期应收', prompt: '汇总本月逾期应收账款与已批待打款申请清单', mode: 'full' },
     ],
+    shortcuts: [
+      { label: '财务管理', view: 'payment-vouchers', requiredView: 'payment-vouchers' },
+      { label: '应付待办', view: 'payment-vouchers', section: 'payables', requiredView: 'payment-vouchers' },
+      { label: '发票管理', view: 'invoices', requiredView: 'invoices' },
+    ],
   },
   admin: {
     label: '管理员工作台上手',
@@ -85,6 +122,11 @@ const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly 
       { label: '打开待我审批', prompt: '带我打开审批与放行中心，先定位待审批的报价、订单或大额付款单据' },
       { label: '新建员工账号', prompt: '帮我打开新建员工账号页面，填好部门与岗位角色并停在保存前让我确认' },
       { label: '看经营汇总', prompt: '帮我汇总本月各业务小组接单额、回款率与临期交货风险', mode: 'full' },
+    ],
+    shortcuts: [
+      { label: '审批与放行', view: 'approvals', requiredView: 'approvals' },
+      { label: '账号管理', view: 'company-settings', section: 'accounts', requiredView: 'system-settings', permission: 'users:admin' },
+      { label: '业务全景', view: 'dashboard', requiredView: 'dashboard' },
     ],
   },
 };
@@ -157,8 +199,15 @@ export function HomePage() {
   const hidden = new Set(workspace.workspace?.access?.hidden?.map(section => section.key) ?? []);
   const hiddenStats = { development: hidden.has('products')||!session.hasPermission('products:read'), qc: hidden.has('products')||hidden.has('qc')||!session.hasPermission('products:read')||!session.hasPermission('qc:read'), shipping: hidden.has('shipments')||!session.hasPermission('shipments:read'), invoices: hidden.has('receivables')||!session.hasPermission('invoices:read') };
   React.useEffect(() => { if (statView && hiddenStats[statView]) setStatView(null); }, [statView, hiddenStats.development, hiddenStats.qc, hiddenStats.shipping, hiddenStats.invoices]);
-  const scope = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`, activeScope = React.useRef(scope); activeScope.current = scope;
+  const scope = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`, activeScope = React.useRef(scope);
+  React.useLayoutEffect(() => { activeScope.current = scope; }, [scope]);
   const manualRole = resolveManualRole(session.user);
+  const businessLines = (session.user?.businessAttributes ?? []).map(item => String(item).trim().toLowerCase()).filter(Boolean);
+  const salesOrderLine = businessLines.length > 0 && businessLines.every(item => item === 'fabric')
+    ? 'fabric'
+    : businessLines.length > 0 && businessLines.every(item => item === 'garment')
+      ? 'garment'
+      : 'neutral';
   const quickstartAccount = session.user?.id || session.sessionKey || 'anonymous';
   const quickstartKey = quickstartDismissKey(quickstartAccount, workspace.workspace?.id ?? '');
   const [quickstartDismissed, setQuickstartDismissed] = React.useState(() => readQuickstartDismissed(quickstartKey));
@@ -172,7 +221,20 @@ export function HomePage() {
       window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', { detail }));
     }
   };
-  const roleQuickstart = manualRole ? ROLE_QUICKSTART[manualRole] : null;
+  const roleQuickstart = React.useMemo(() => {
+    if (!manualRole) return null;
+    const basePreset = ROLE_QUICKSTART[manualRole];
+    if (manualRole !== 'sales' || salesOrderLine === 'neutral') return basePreset;
+    const orderLabel = salesOrderLine === 'fabric' ? '新建面料订单' : '新建成衣订单';
+    const orderPrompt = salesOrderLine === 'fabric'
+      ? '帮我在界面上打开新建面料订单并试填，停在提交按钮让我核对'
+      : '帮我在界面上打开新建成衣订单并试填，停在提交按钮让我核对';
+    return {
+      ...basePreset,
+      actions: [{ ...basePreset.actions[0], label: orderLabel, prompt: orderPrompt }, ...basePreset.actions.slice(1)],
+      shortcuts: [{ ...basePreset.shortcuts[0], label: orderLabel }, ...basePreset.shortcuts.slice(1)],
+    };
+  }, [manualRole, salesOrderLine]);
   const liveWorkspace=React.useRef(workspace);
   React.useLayoutEffect(()=>{liveWorkspace.current=workspace;},[workspace]);
   React.useEffect(()=>{const current=businessToday();setToday(current);setDay(current);},[scope,state?.settings.businessClock?.at]);
@@ -341,23 +403,81 @@ export function HomePage() {
     () => visibleCalendar.filter(event => event.date === day).slice().sort((a, b) => a.time.localeCompare(b.time)),
     [visibleCalendar, day],
   );
+  const aiModelUnavailable = Boolean(
+    workspace.dailyBrief?.brief?.source === 'rule'
+    && !workspace.dailyBrief.canRefresh
+    && !workspace.dailyBrief.brief.cooldownUntil
+    && !serverBriefGenerating,
+  );
+  const useAiQuickstart = canAI && !aiModelUnavailable;
+  const visibleDirectShortcuts = (roleQuickstart?.shortcuts ?? []).filter(item =>
+    session.canAccessView(item.requiredView as View) && (!item.permission || session.hasPermission(item.permission)),
+  );
+  const primaryHeaderAction: { label: string; icon: typeof Plus; guideKey: string; onClick: () => void } | null = (() => {
+    if (manualRole === 'admin' || manualRole === 'sales_manager') {
+      if (reviews || session.canAccessView('approvals' as View)) {
+        return { label: '审批与放行', icon: BadgeCheck, guideKey: 'home.primary-approvals', onClick: () => go('approvals') };
+      }
+    } else if (manualRole === 'finance') {
+      if (session.canAccessView('payment-vouchers' as View)) {
+        return { label: '财务管理', icon: Wallet, guideKey: 'home.finance', onClick: () => go('payment-vouchers') };
+      }
+    } else if (manualRole === 'logistics') {
+      if (session.canAccessView('shipments' as View)) {
+        return { label: '货运与出运', icon: Ship, guideKey: 'home.shipments', onClick: () => go('shipments') };
+      }
+    } else if (manualRole === 'qc') {
+      if (session.canAccessView('qc-workbench' as View)) {
+        return { label: 'QC 工作台', icon: BadgeCheck, guideKey: 'home.qc', onClick: () => go('qc-workbench') };
+      }
+    } else if (manualRole === 'sales') {
+      if (session.hasPermission('orders:write') && session.canAccessView('orders' as View)) {
+        return { label: '新建订单', icon: Plus, guideKey: 'home.new-order', onClick: () => go('orders/new') };
+      }
+      if (session.hasPermission('products:write')) {
+        return { label: '新建开发案', icon: Plus, guideKey: 'home.new-dev', onClick: () => go('development/new') };
+      }
+    }
+    if (manualRole === null) {
+      if (session.hasPermission('orders:write') && session.canAccessView('orders' as View)) {
+        return { label: '新建订单', icon: Plus, guideKey: 'home.new-order', onClick: () => go('orders/new') };
+      }
+      if (session.hasPermission('products:write')) {
+        return { label: '新建开发案', icon: Plus, guideKey: 'home.new-dev', onClick: () => go('development/new') };
+      }
+    }
+    return null;
+  })();
   const dateLabel = parseDay(today).toLocaleDateString(interfaceLocale(), { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
   return (
     <MistPage>
       <style>{`[data-home-range] .mist-seg { padding-right: 3px; -webkit-mask-image: none; mask-image: none; } [data-home-empty-hero] h2 { max-width: 100%; text-wrap: balance; } [data-home-brief] { display: flex; flex-direction: column; } [data-home-brief] > .mist-brief { flex: 1; } [data-home-role-quickstart] .home-role-quickstart-row { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; align-items: center; gap: var(--mist-space-2) var(--mist-space-3); padding: var(--mist-space-3) var(--mist-card-pad-x); } [data-home-role-quickstart] .home-role-quickstart-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--mist-ink); } [data-home-role-quickstart] .home-role-quickstart-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--mist-space-2); flex-wrap: wrap; min-width: 0; } [data-home-role-quickstart] .home-role-quickstart-actions > * { max-width: 100%; } [data-home-role-quickstart] .home-role-quickstart-close { align-self: start; justify-self: end; flex-shrink: 0; } @media (max-width: 760px) { [data-home-role-quickstart] .home-role-quickstart-row { grid-template-columns: minmax(0, 1fr) auto; } [data-home-role-quickstart] .home-role-quickstart-label { grid-column: 1; grid-row: 1; } [data-home-role-quickstart] .home-role-quickstart-close { grid-column: 2; grid-row: 1; } [data-home-role-quickstart] .home-role-quickstart-actions { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; } }`}</style>
       <PageHeader description={!state ? uiText(loading ? '正在读取公司业务…' : '公司业务尚未读取成功，请重试。') : undefined} variant="greeting" eyebrow={dateLabel} title={<>{uiText(greeting)}{interfaceLocale() === 'en-US' ? ', ' : '，'}<em>{myName || uiText('同事')}</em></>}
         actions={<><span data-home-range data-ai-guide="home.range" data-ai-guide-label={uiText("时间范围")} style={{ display: 'inline-flex' }}><Segmented<'today' | 'week'> ariaLabel={uiText("时间范围")} value={range} onChange={setRange} options={[{ value: 'today', label: '今天' }, { value: 'week', label: '本周' }]} /></span>
-          <Button icon={Plus} disabled={busy || !state} onClick={() => openTodo()} data-ai-guide="home.new-todo" data-ai-guide-label={uiText("新建待办")}>{uiText("新建待办")}</Button>{session.hasPermission('products:write') && <Button variant="primary" icon={Plus} disabled={busy || !state} onClick={() => go('development/new')} data-ai-guide="home.new-dev" data-ai-guide-label={uiText("新建开发案")}>{uiText("新建开发案")}</Button>}</>} />
+          <Button icon={Plus} disabled={busy || !state} onClick={() => openTodo()} data-ai-guide="home.new-todo" data-ai-guide-label={uiText("新建待办")}>{uiText("新建待办")}</Button>{primaryHeaderAction && <Button variant="primary" icon={primaryHeaderAction.icon} disabled={busy || !state} onClick={primaryHeaderAction.onClick} data-ai-guide={primaryHeaderAction.guideKey} data-ai-guide-label={uiText(primaryHeaderAction.label)}>{uiText(primaryHeaderAction.label)}</Button>}</>} />
       {roleQuickstart && !quickstartDismissed && (
         <Card className="mist-section" data-home-role-quickstart={manualRole}>
           <div className="home-role-quickstart-row">
             <span className="home-role-quickstart-label" title={uiText(roleQuickstart.label)}>{uiText(roleQuickstart.label)}</span>
             <div className="home-role-quickstart-actions">
-              {canAI && roleQuickstart.actions.map(action => (
-                <Button key={action.label} variant="quiet" size="sm" icon={Sparkles} onClick={() => launchXiaozhuPrompt(uiText(action.prompt), action.mode)}>
-                  {uiText(action.label)}
-                </Button>
-              ))}
+              {useAiQuickstart
+                ? roleQuickstart.actions.map(action => (
+                    <Button key={action.label} variant="quiet" size="sm" icon={Sparkles} onClick={() => launchXiaozhuPrompt(uiText(action.prompt), action.mode)}>
+                      {uiText(action.label)}
+                    </Button>
+                  ))
+                : visibleDirectShortcuts.map(shortcut => (
+                    <Button
+                      key={shortcut.label}
+                      variant="quiet"
+                      size="sm"
+                      iconRight={ArrowUpRight}
+                      disabled={busy || !state}
+                      onClick={() => go(shortcut.view, undefined, shortcut.section ? { section: shortcut.section } : undefined)}
+                    >
+                      {uiText(shortcut.label)}
+                    </Button>
+                  ))}
               <ManualLink variant="button" buttonVariant="quiet" size="sm" label="岗位手册" role={manualRole} />
             </div>
             <Button className="home-role-quickstart-close" variant="quiet" size="sm" icon={X} aria-label={uiText('关闭岗位快捷上手')} onClick={dismissQuickstart} />

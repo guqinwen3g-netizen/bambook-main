@@ -3,6 +3,7 @@ import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {expect,it,vi} from 'vitest';
 import {Checkbox,ChoiceCards,Field,sanitizePastedNumber,SearchField,TextInput,UploadZone} from './form';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../services/interfaceLanguage';
 import {getAllByRole,getByRole} from '@testing-library/dom';
 
 it('moves and selects radio cards with arrow keys and keeps a single Tab stop',async()=>{
@@ -320,4 +321,30 @@ it('W156 Pack3: sets UploadZone aria-label fallback and announces rejected dropp
   await act(async()=>root.render(<UploadZone title={undefined} ariaLabel="上传附件" accept=".pdf" onFiles={()=>{}}/>));
   expect(host.querySelector<HTMLElement>('.mist-upload')?.getAttribute('aria-label')).toBe('上传附件');
  }finally{act(()=>root.unmount());host.remove();}
+});
+
+it('W5-B: forwards normalized accept to UploadZone file input and skips uiText on Checkbox preserveLabel',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement('div'),root=createRoot(host);
+ document.body.append(host);
+ await ensureEnglishCatalogue();
+ setInterfaceLanguage('en-US');
+ try{
+  await act(async()=>root.render(<>
+   <UploadZone accept=" .xlsx,.xls,.csv " onFiles={()=>{}}/>
+   <UploadZone accept="   " onFiles={()=>{}}/>
+   <Checkbox checked={false} onChange={()=>{}} label="审批" preserveLabel/>
+   <Checkbox checked={false} onChange={()=>{}} label="审批"/>
+  </>));
+  const inputs=Array.from(host.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+  expect(inputs[0].getAttribute('accept')).toBe('.xlsx,.xls,.csv');
+  expect(inputs[1].hasAttribute('accept')).toBe(false);
+  const labels=Array.from(host.querySelectorAll<HTMLLabelElement>('.mist-check'));
+  expect(labels[0].textContent).toBe('审批');
+  expect(labels[1].textContent).not.toBe('审批');
+ }finally{
+  setInterfaceLanguage('zh-CN');
+  act(()=>root.unmount());
+  host.remove();
+ }
 });

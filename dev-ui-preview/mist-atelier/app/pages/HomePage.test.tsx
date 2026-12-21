@@ -837,4 +837,70 @@ describe('W2-C P0-1 & P1-4 HomePage manual button & full-page quickstart cards',
     expect(refreshBtn!.title).toContain('后可再次刷新');
     expect(refreshBtn!.title).toMatch(/\d{2}:\d{2}/);
   });
+
+  it('W5-B: dynamically matches the single primary header button to role/permissions and decouples quickstart from ai:chat', async () => {
+    const roleCases: Array<{
+      role: string;
+      user: Record<string, unknown>;
+      expectedLabel: string;
+      expectedView: string;
+    }> = [
+      { role: 'admin', user: { id: 'adm-h', displayName: '管理员', roles: ['admin'] }, expectedLabel: '审批与放行', expectedView: 'approvals' },
+      { role: 'sales_manager', user: { id: 'mgr-h', displayName: '主管', roleIds: ['role-sales-manager'] }, expectedLabel: '审批与放行', expectedView: 'approvals' },
+      { role: 'finance', user: { id: 'fin-h', displayName: '财务', role: 'finance' }, expectedLabel: '财务管理', expectedView: 'payment-vouchers' },
+      { role: 'logistics', user: { id: 'log-h', displayName: '后勤', role: 'logistics' }, expectedLabel: '货运与出运', expectedView: 'shipments' },
+      { role: 'qc', user: { id: 'qc-h', displayName: '质检', roleIds: ['role-qc'] }, expectedLabel: 'QC 工作台', expectedView: 'qc-workbench' },
+      { role: 'sales', user: { id: 'sal-h', displayName: '业务', role: 'sales' }, expectedLabel: '新建订单', expectedView: 'orders/new' },
+    ];
+    for (const item of roleCases) {
+      go.mockReset();
+      seam.session = { ...seam.session, user: item.user, hasPermission: () => true, canAccessView: () => true };
+      render();
+      const primaries = Array.from(host.querySelectorAll<HTMLButtonElement>('.mist-page-head button[data-variant="primary"]'));
+      expect(primaries, item.role).toHaveLength(1);
+      expect(primaries[0].textContent?.trim(), item.role).toBe(item.expectedLabel);
+      await click(primaries[0]);
+      expect(go, item.role).toHaveBeenCalledWith(item.expectedView);
+      act(() => root!.unmount());
+      host.remove();
+    }
+
+    // Without ai:chat, logistics quickstart still exposes direct page shortcuts (without AI prompt buttons)
+    go.mockReset();
+    seam.session = {
+      ...seam.session,
+      user: { id: 'log-no-ai', displayName: '船务', role: 'logistics' },
+      hasPermission: (perm: string) => perm !== 'ai:chat',
+      canAccessView: () => true,
+    };
+    render();
+    const logBar = host.querySelector<HTMLElement>('[data-home-role-quickstart="logistics"]')!;
+    expect(logBar.textContent).not.toContain('协同出运计划');
+    expect(logBar.textContent).toContain('出运计划');
+    await click(button('出运计划', logBar));
+    expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans' });
+    act(() => root!.unmount());
+    host.remove();
+
+    // Sales quickstart first item defaults to neutral「新建销售订单」and adapts to single businessAttributes
+    seam.session = {
+      ...seam.session,
+      user: { id: 'sal-neutral', displayName: '综合业务', role: 'sales', businessAttributes: ['fabric', 'garment'] },
+      hasPermission: () => true,
+      canAccessView: () => true,
+    };
+    render();
+    expect(host.querySelector('[data-home-role-quickstart="sales"]')?.textContent).toContain('新建销售订单');
+    act(() => root!.unmount());
+    host.remove();
+
+    seam.session = {
+      ...seam.session,
+      user: { id: 'sal-fabric', displayName: '面料业务', role: 'sales', businessAttributes: ['fabric'] },
+      hasPermission: () => true,
+      canAccessView: () => true,
+    };
+    render();
+    expect(host.querySelector('[data-home-role-quickstart="sales"]')?.textContent).toContain('新建面料订单');
+  });
 });

@@ -5,6 +5,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {AssistantPage} from './PlatformPages';
+import {xiaozhuSuggestions} from './AssistantPage';
 import {Nav} from '../../nav';
 import {linkRecords, type RecordRef} from '../../runtime/xiaozhuRecords';
 import {useXiaozhuCowork} from '../../runtime/xiaozhuCowork';
@@ -2681,5 +2682,32 @@ describe('W149 AssistantPage saveDraft expectedRevision locking', () => {
       Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: origMediaDevices });
       vi.unstubAllGlobals();
     }
+  });
+
+  it('W5-B: surfaces role-aware dynamic counts for finance pending invoices, logistics pending-accept shipments, and sales accepted unconverted quotes', () => {
+    const s = createMistState({ id: () => 'w5b', now: '2026-12-22T00:00:00Z', actorName: 'Tester' }, 'empty');
+    s.invoices = [
+      { id: 'inv-1', code: 'INV-1', customer: 'Client A', currency: 'USD', open: 1000, financeStatus: 'pending' } as any,
+      { id: 'inv-2', code: 'INV-2', customer: 'Client B', currency: 'USD', open: 500, financeStatus: 'pending', voidedAt: '2026-12-01' } as any,
+      { id: 'inv-3', code: 'INV-3', customer: 'Client C', currency: 'USD', open: 800, financeStatus: 'confirmed' } as any,
+    ];
+    s.fulfillment.shipments = [
+      { id: 'shp-1', code: 'SHP-1', state: 'preparing', handoff: { at: '2026-12-20' }, accepted: undefined, lines: [] } as any,
+      { id: 'shp-2', code: 'SHP-2', state: 'preparing', handoff: { at: '2026-12-20' }, accepted: { at: '2026-12-21' }, lines: [] } as any,
+    ];
+    s.market.quotations = [
+      { id: 'q-1', status: 'Accepted', convertedOrderId: null } as any,
+      { id: 'q-2', status: 'Accepted', convertedOrderId: 'ord-1' } as any,
+      { id: 'q-3', status: 'Accepted', convertedOrderId: null } as any,
+    ];
+
+    const financeSuggs = xiaozhuSuggestions(s, 'finance');
+    expect(financeSuggs[0]).toContain('1 张待财务确认的商业发票');
+
+    const logisticsSuggs = xiaozhuSuggestions(s, 'logistics');
+    expect(logisticsSuggs[0]).toContain('1 票待物流确认的出运单');
+
+    const salesSuggs = xiaozhuSuggestions(s, 'sales');
+    expect(salesSuggs.some(item => item.includes('2 份客户已接受待转单的报价'))).toBe(true);
   });
 });

@@ -242,3 +242,22 @@ it('W156 Pack3: marks inline calendar dialog aria-modal="false" and hides leadin
   expect(emptySpans.length).toBe(6);
   expect(emptySpans.every(span => span.getAttribute('aria-hidden') === 'true')).toBe(true);
 });
+
+it('W5-B: applies 100dvh maxHeight to DateInput popover and falls back to 100vh when dvh is unsupported', () => {
+  const origCSS = globalThis.CSS;
+  try {
+    const host = render(<MistRoot><TextInput aria-label="交期" type="date" value="2026-02-14" onChange={() => {}} /></MistRoot>);
+    click(host.querySelector('[aria-label="选择日期"]')!);
+    expect(host.querySelector<HTMLElement>('[data-mist-date-picker]')?.style.maxHeight).toBe('calc(100dvh - 16px)');
+
+    Object.defineProperty(globalThis, 'CSS', {
+      configurable: true,
+      value: { supports: (_prop: string, val: string) => val === '100vh' },
+    });
+    const hostFallback = render(<MistRoot><TextInput aria-label="交期二" type="date" value="2026-02-14" onChange={() => {}} /></MistRoot>);
+    click(hostFallback.querySelector('[aria-label="选择日期"]')!);
+    expect(hostFallback.querySelector<HTMLElement>('[data-mist-date-picker]')?.style.maxHeight).toBe('calc(100vh - 16px)');
+  } finally {
+    Object.defineProperty(globalThis, 'CSS', { configurable: true, value: origCSS });
+  }
+});

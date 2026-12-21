@@ -2185,4 +2185,86 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     });
     expect(onGuideClose).toHaveBeenCalledTimes(1);
   });
+
+  it('W5-B: tracks window.visualViewport resize/scroll, protects 390px mobile capsule zone, and avoids form/takeover/notice docks', () => {
+    // 1. 390px mobile capsule safe zone avoidance in computeGuideCardPosition
+    const mobilePos = computeGuideCardPosition(
+      { left: 220, top: 690, width: 150, height: 36 },
+      { width: 260, height: 140 },
+      { width: 390, height: 844 },
+    );
+    const mobileBottom = mobilePos.top + 140;
+    const mobileRight = mobilePos.left + 260;
+    const overlapsMobileCapsule = mobileRight > 390 - 148 && mobileBottom > 844 - 68;
+    expect(overlapsMobileCapsule).toBe(false);
+
+    // 2. visualViewport shrink (iOS Safari soft keyboard) triggers re-measure and keeps card above keyboard
+    const listeners: Record<string, Set<() => void>> = { resize: new Set(), scroll: new Set() };
+    const fakeVV = {
+      width: 390,
+      height: 844,
+      addEventListener: vi.fn((type: string, cb: () => void) => { listeners[type]?.add(cb); }),
+      removeEventListener: vi.fn((type: string, cb: () => void) => { listeners[type]?.delete(cb); }),
+    };
+    const origVV = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const flushRaf = () => {
+      while (rafQueue.length) {
+        const cb = rafQueue.shift()!;
+        cb(0);
+      }
+    };
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVV });
+    try {
+      const host = render(
+        <MistRoot>
+          <div className="mist-form-dock" ref={el => { if (el) mockRect(el, { left: 0, top: 760, width: 390, height: 84 }); }}>
+            <button type="button">保存</button>
+          </div>
+          <Button
+            ref={el => { if (el) mockRect(el, { left: 40, top: 320, width: 120, height: 36 }); }}
+            data-ai-guide="mobile.target"
+          >
+            目标按钮
+          </Button>
+          <AiGuideOverlay
+            steps={[{ target: 'mobile.target', title: '填写字段', tip: '确认内容' }]}
+            activeIndex={0}
+            onStepChange={() => {}}
+            onClose={() => {}}
+          />
+        </MistRoot>,
+      );
+      act(() => { flushRaf(); });
+      expect(fakeVV.addEventListener).toHaveBeenCalledWith('resize', expect.any(Function));
+      expect(fakeVV.addEventListener).toHaveBeenCalledWith('scroll', expect.any(Function));
+
+      // Initial height 844 -> card fits below target (top = 376)
+      const card = host.querySelector<HTMLElement>('.mist-guide-card')!;
+      expect(card).not.toBeNull();
+      expect(Number.parseFloat(card.style.top || '0')).toBeGreaterThan(320);
+
+      // Simulate iOS keyboard reducing visualViewport height to 460px -> card flips above target
+      fakeVV.height = 460;
+      act(() => {
+        for (const cb of listeners.resize) cb();
+        flushRaf();
+      });
+      const cardTop = Number.parseFloat(card.style.top || '0');
+      expect(cardTop).toBeLessThan(320);
+
+      // Unmount cleans up visualViewport listeners
+      cleanups.pop()!();
+      expect(fakeVV.removeEventListener).toHaveBeenCalledWith('resize', expect.any(Function));
+      expect(fakeVV.removeEventListener).toHaveBeenCalledWith('scroll', expect.any(Function));
+    } finally {
+      rafSpy.mockRestore();
+      if (origVV) Object.defineProperty(window, 'visualViewport', origVV);
+      else delete (window as unknown as { visualViewport?: unknown }).visualViewport;
+    }
+  });
 });

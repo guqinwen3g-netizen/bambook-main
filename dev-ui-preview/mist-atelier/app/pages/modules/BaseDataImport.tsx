@@ -493,13 +493,13 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const showStructuredDiagnostics = Boolean(parsed && (parsed.missing.length > 0 || !parsed.rows.length));
   return <>
     <Button icon={Upload} disabled={disabled} data-ai-sensitive="false" onClick={() => setOpen(true)}>{uiText(buttonLabel)}</Button>
-    <Drawer open={open} size="xl" onClose={close} title={ui`批量导入${uiText(label)}`} sub={uiText(kind === 'openingReceivable' ? '期初未收客户欠款 · 整批校验' : kind === 'openingPayable' ? '期初未付供应商票据 · 整批校验' : '整批校验，全部通过才导入')}
+    <Drawer open={open} size="xl" onClose={close} preserveTitle title={ui`批量导入${uiText(label)}`} sub={uiText(kind === 'openingReceivable' ? '期初未收客户欠款 · 整批校验' : kind === 'openingPayable' ? '期初未付供应商票据 · 整批校验' : '整批校验，全部通过才导入')}
       footer={<><Button onClick={close} disabled={busy}>{uiText("关闭")}</Button><Button variant="primary" disabled={!!blocked} title={blocked || undefined} onClick={() => void submit()}>{parsed?.rows.length ? ui`导入 ${parsed.rows.length} 行` : uiText('导入')}</Button></>}>
       <ol className="mist-import-steps" style={{ display: 'grid', gap: 12, margin: 0, paddingLeft: 18 }}>
         <li>{uiText("下载模板，按“填写说明”逐行填写（带 * 的列必填）。也可直接用已有表格，只要表头与模板列名一致。")}<div style={{ marginTop: 6 }}><Button icon={FileSpreadsheet} disabled={downloading} onClick={() => void handleDownloadTemplate()}>{ui`下载${uiText(label)}模板`}</Button></div></li>
-        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div className="mist-row" style={{ marginTop: 6, gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><Button icon={Upload} disabled={busy} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span>{parsed.file} · <span style={{ whiteSpace: 'nowrap' }}>{ui`共 ${parsed.rows.length} 行`}</span></span>}{canAiChat && lastFile && !busy && !showStructuredDiagnostics && !error && <Button size="sm" variant="ai" icon={Sparkles} data-base-import-xiaozhu onClick={handoffToXiaozhu}>{uiText('交给小竹 AI 解析此表格')}</Button>}</div>
+        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div className="mist-row" style={{ marginTop: 6, gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><Button icon={Upload} disabled={busy} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{parsed.file} · <span style={{ whiteSpace: 'nowrap' }}>{ui`共 ${parsed.rows.length} 行`}</span></span>}{canAiChat && lastFile && !busy && !showStructuredDiagnostics && !error && <Button size="sm" variant="ai" icon={Sparkles} data-base-import-xiaozhu onClick={handoffToXiaozhu}>{uiText('交给小竹 AI 解析此表格')}</Button>}</div>
           {parsed && parsed.sheetNames && parsed.sheetNames.length >= 2 && (
-            <div className="mist-row" style={{ gap: 8, marginTop: 8, alignItems: 'center' }} data-base-import-sheet-picker>
+            <div className="mist-row" style={{ gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }} data-base-import-sheet-picker>
               <span className="mist-cell-sub">{uiText('工作表')}</span>
               <div style={{ minWidth: 160 }}>
                 <Select
@@ -544,9 +544,9 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
           </span>
         </Banner>
       ) : null}
-      {parsed?.ignored.length && !showStructuredDiagnostics ? <Banner tone="warn" title={uiText("以下列不在模板中，将被忽略")}>{parsed.ignored.join(sep)}</Banner> : null}
+      {parsed?.ignored.length && !showStructuredDiagnostics ? <Banner tone="warn" title={uiText("以下列不在模板中，将被忽略")} preserveText>{parsed.ignored.join(sep)}</Banner> : null}
       {parsed && parsed.invalidDates.length > 0 && (
-        <Banner tone="bad" title={ui`存在 ${parsed.invalidDates.length} 处无效日期，请修正后重新导入`}>
+        <Banner tone="bad" preserveTitle title={ui`存在 ${parsed.invalidDates.length} 处无效日期，请修正后重新导入`}>
           <span style={{ whiteSpace: 'pre-wrap' }}>
             {[
               ...invalidDateLines,
@@ -558,6 +558,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       {parsed && blocked && !busy && (parsed.missing.length > 0 || !parsed.rows.length || parsed.rows.length > MIST_IMPORT_MAX_ROWS || !parsed.invalidDates.length) && (
         <Banner
           tone="warn"
+          preserveTitle
           title={blocked}
           actions={
             showStructuredDiagnostics && canAiChat && lastFile ? (
@@ -607,7 +608,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
           <span style={{ whiteSpace: 'pre-wrap' }}>{formatBaseDataImportError(error)}</span>
         </Banner>
       )}
-      {doneCount !== null && <Banner tone="ok" title={ui`已导入 ${doneCount} 条${uiText(label)}`} />}
+      {doneCount !== null && <Banner tone="ok" preserveTitle title={ui`已导入 ${doneCount} 条${uiText(label)}`} />}
     </Drawer>
   </>;
 }

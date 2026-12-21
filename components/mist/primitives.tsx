@@ -384,11 +384,11 @@ export function ObjectCell({ thumb, name, meta }: { thumb?: React.ReactNode; nam
     </div>
   );
 }
-export const Mono = ({ children }: { children: React.ReactNode }) => <span className="mist-mono">{uiText(children)}</span>;
+export const Mono = ({ children, preserve = false, className, style }: { children: React.ReactNode; preserve?: boolean; className?: string; style?: React.CSSProperties }) => <span className={cx('mist-mono', className)} style={style}>{preserve ? children : uiText(children)}</span>;
 
 /* ───────────── Empty / Skeleton / Banner ───────────── */
-export function EmptyState({ icon, title, description, action, compact }: { icon?: LucideIcon; title: React.ReactNode; description?: React.ReactNode; action?: React.ReactNode; compact?: boolean }) {
-  return <div className="mist-empty" data-compact={compact || undefined}>{icon && <Tile icon={icon} />}<b>{uiText(title)}</b>{description && <span>{uiText(description)}</span>}{action}</div>;
+export function EmptyState({ icon, title, preserveTitle = false, description, action, compact }: { icon?: LucideIcon; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; action?: React.ReactNode; compact?: boolean }) {
+  return <div className="mist-empty" data-compact={compact || undefined}>{icon && <Tile icon={icon} />}<b>{preserveTitle ? title : uiText(title)}</b>{description && <span>{uiText(description)}</span>}{action}</div>;
 }
 export function Skeleton({ width = '100%', height = 12, radius }: { width?: number | string; height?: number; radius?: number }) {
   return <span className="mist-skel" style={{ width, height, borderRadius: radius }} aria-hidden />;
@@ -400,7 +400,7 @@ export function Skeleton({ width = '100%', height = 12, radius }: { width?: numb
  * - notice：动手前必须看清的阻断或风险，白底、左侧细色条，保留在原位。
  */
 export type BannerVariant = 'inline' | 'status' | 'notice';
-export function Banner({ tone = 'accent', icon, title, children, actions, variant: requested, live, 'data-voice-banner': voiceBanner }: { tone?: Tone; icon?: LucideIcon; title: React.ReactNode; children?: React.ReactNode; actions?: React.ReactNode; variant?: BannerVariant; live?: boolean; 'data-voice-banner'?: 'true' }) {
+export function Banner({ tone = 'accent', icon, title, preserveTitle = false, children, preserveText = false, actions, variant: requested, live, 'data-voice-banner': voiceBanner }: { tone?: Tone; icon?: LucideIcon; title: React.ReactNode; preserveTitle?: boolean; children?: React.ReactNode; preserveText?: boolean; actions?: React.ReactNode; variant?: BannerVariant; live?: boolean; 'data-voice-banner'?: 'true' }) {
   // Unmarked banners read as notices; AI suggestions keep their own surface; 'inline' stays for the shell's floating card.
   const variant = requested ?? (tone === 'ai' ? 'inline' : 'notice');
   const role = live === true
@@ -410,10 +410,12 @@ export function Banner({ tone = 'accent', icon, title, children, actions, varian
       : tone === 'bad'
         ? 'alert'
         : 'note';
-  if (variant === 'status') return <div className="mist-status-line" data-tone={toneAttr(tone)} data-voice-banner={voiceBanner} role={role}><span className="mist-status-dot" aria-hidden="true" /><b>{uiText(title)}</b>{children && <span className="mist-status-text">{uiText(children)}</span>}{actions && <span className="mist-status-act">{actions}</span>}</div>;
+  const renderedTitle = preserveTitle ? title : uiText(title);
+  const renderedChildren = preserveText ? children : uiText(children);
+  if (variant === 'status') return <div className="mist-status-line" data-tone={toneAttr(tone)} data-voice-banner={voiceBanner} role={role}><span className="mist-status-dot" aria-hidden="true" /><b>{renderedTitle}</b>{children && <span className="mist-status-text">{renderedChildren}</span>}{actions && <span className="mist-status-act">{actions}</span>}</div>;
   // Notices always lead with an icon so every blocker reads the same: a warning triangle for warn/bad, info otherwise.
   const lead = icon ?? (variant === 'notice' ? (tone === 'warn' || tone === 'bad' ? AlertTriangle : Info) : undefined);
-  return <div className="mist-banner" data-variant={variant === 'notice' ? 'notice' : undefined} data-tone={toneAttr(tone)} data-voice-banner={voiceBanner} role={role}>{lead && <Icon icon={lead} />}<div><b>{uiText(title)}</b>{children && <p>{uiText(children)}</p>}</div>{actions && <div className="mist-banner-act">{actions}</div>}</div>;
+  return <div className="mist-banner" data-variant={variant === 'notice' ? 'notice' : undefined} data-tone={toneAttr(tone)} data-voice-banner={voiceBanner} role={role}>{lead && <Icon icon={lead} />}<div><b>{renderedTitle}</b>{children && <p>{renderedChildren}</p>}</div>{actions && <div className="mist-banner-act">{actions}</div>}</div>;
 }
 
 /* ───────────── Pagination ───────────── */

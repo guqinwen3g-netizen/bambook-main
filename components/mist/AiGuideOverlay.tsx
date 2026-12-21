@@ -553,20 +553,36 @@ function buildModalRelaySteps(modal: HTMLElement): AiGuideStep[] {
   });
 }
 
+function readGuideViewport(): { width: number; height: number } {
+  if (typeof window === 'undefined') return { width: 1280, height: 800 };
+  const vv = window.visualViewport;
+  const width = vv && Number.isFinite(vv.width) && vv.width > 0 ? vv.width : (window.innerWidth || 1280);
+  const height = vv && Number.isFinite(vv.height) && vv.height > 0 ? vv.height : (window.innerHeight || 800);
+  return { width, height };
+}
+
+function defaultCapsuleSafeRect(viewport: { width: number; height: number }): AiGuideRect | null {
+  if (viewport.width < 320 || viewport.height < 360) return null;
+  const width = viewport.width < 480 ? Math.min(148, Math.round(viewport.width * 0.42)) : CAPSULE_SAFE_WIDTH;
+  const height = viewport.width < 480 ? 68 : CAPSULE_SAFE_HEIGHT;
+  return {
+    left: viewport.width - width,
+    top: viewport.height - height,
+    width,
+    height,
+  };
+}
+
 function collectAvoidRects(
   root: HTMLElement | Document,
   viewport: { width: number; height: number },
 ): AiGuideRect[] {
   const rects: AiGuideRect[] = [];
-  if (viewport.width >= 480 && viewport.height >= 420) {
-    rects.push({
-      left: viewport.width - CAPSULE_SAFE_WIDTH,
-      top: viewport.height - CAPSULE_SAFE_HEIGHT,
-      width: CAPSULE_SAFE_WIDTH,
-      height: CAPSULE_SAFE_HEIGHT,
-    });
+  const capsuleSafe = defaultCapsuleSafeRect(viewport);
+  if (capsuleSafe) {
+    rects.push(capsuleSafe);
   }
-  const selector = '.mist-ai-capsule, .mist-ai-float, .mist-ui-agent-bar';
+  const selector = '.mist-ai-capsule, .mist-ai-float, .mist-ui-agent-bar, .mist-form-dock:not(:empty), .mist-ai-takeover-dock, .mist-shell-notices:not(:empty)';
   const seen = new Set<HTMLElement>();
   const primaryScope: ParentNode = root instanceof HTMLElement ? root : document;
   const scopes: Array<{ parent: ParentNode; visRoot: HTMLElement | Document }> = [
@@ -605,15 +621,11 @@ export function computeGuideCardPosition(
   const centerLeft = clamp(spotlight.left + spotlight.width / 2 - card.width / 2, VIEWPORT_MARGIN, maxLeft);
   const centerTop = clamp(spotlight.top + spotlight.height / 2 - card.height / 2, VIEWPORT_MARGIN, maxTop);
 
+  const defaultCapsule = defaultCapsuleSafeRect(viewport);
   const effectiveAvoid: readonly AiGuideRect[] = avoidRects !== undefined
     ? avoidRects
-    : viewport.width >= 480 && viewport.height >= 420
-      ? [{
-          left: viewport.width - CAPSULE_SAFE_WIDTH,
-          top: viewport.height - CAPSULE_SAFE_HEIGHT,
-          width: CAPSULE_SAFE_WIDTH,
-          height: CAPSULE_SAFE_HEIGHT,
-        }]
+    : defaultCapsule
+      ? [defaultCapsule]
       : [];
 
   const isClear = (left: number, top: number) => {
@@ -788,10 +800,12 @@ export function AiGuideOverlay({
   const onCloseRef = React.useRef(onClose);
   const onTakeoverRef = React.useRef(onTakeoverAgent);
   const onConfirmGateCompleteRef = React.useRef(onConfirmGateComplete);
-  onStepChangeRef.current = onStepChange;
-  onCloseRef.current = onClose;
-  onTakeoverRef.current = onTakeoverAgent;
-  onConfirmGateCompleteRef.current = onConfirmGateComplete;
+  React.useLayoutEffect(() => {
+    onStepChangeRef.current = onStepChange;
+    onCloseRef.current = onClose;
+    onTakeoverRef.current = onTakeoverAgent;
+    onConfirmGateCompleteRef.current = onConfirmGateComplete;
+  }, [onStepChange, onClose, onTakeoverAgent, onConfirmGateComplete]);
 
   const awaitingNextTargetRef = React.useRef(false);
   const advancingRef = React.useRef(false);
@@ -816,7 +830,9 @@ export function AiGuideOverlay({
 
   const [modalRelay, setModalRelay] = React.useState<ModalRelayState | null>(null);
   const modalRelayRef = React.useRef<ModalRelayState | null>(null);
-  modalRelayRef.current = modalRelay;
+  React.useLayoutEffect(() => {
+    modalRelayRef.current = modalRelay;
+  }, [modalRelay]);
   const [suspendedByModal, setSuspendedByModal] = React.useState(false);
   const [spotlight, setSpotlight] = React.useState<(AiGuideRect & { radius: number }) | null>(null);
   const [cardPos, setCardPos] = React.useState<AiGuideCardPosition | null>(null);
@@ -946,14 +962,18 @@ export function AiGuideOverlay({
   }, [modalRelay]);
 
   const setEffectiveStepIndexRef = React.useRef(setEffectiveStepIndex);
-  setEffectiveStepIndexRef.current = setEffectiveStepIndex;
+  React.useLayoutEffect(() => {
+    setEffectiveStepIndexRef.current = setEffectiveStepIndex;
+  }, [setEffectiveStepIndex]);
 
   const stepIdentityKey = step ? `${effectiveIndex}:${step.target}:${step.view ?? ''}` : null;
-  if (!step) {
-    lastShownStepKeyRef.current = null;
-  } else if (!awaitingTarget && !modalRelay) {
-    lastShownStepKeyRef.current = stepIdentityKey;
-  }
+  React.useLayoutEffect(() => {
+    if (!step) {
+      lastShownStepKeyRef.current = null;
+    } else if (!awaitingTarget && !modalRelay) {
+      lastShownStepKeyRef.current = stepIdentityKey;
+    }
+  }, [step, awaitingTarget, modalRelay, stepIdentityKey]);
 
   const suppressWhileAwaiting = Boolean(
     step
@@ -1130,10 +1150,7 @@ export function AiGuideOverlay({
         width: measuredCard && measuredCard.width > 0 ? measuredCard.width : DEFAULT_CARD_SIZE.width,
         height: measuredCard && measuredCard.height > 0 ? measuredCard.height : DEFAULT_CARD_SIZE.height,
       };
-      const viewport = {
-        width: window.innerWidth || 1280,
-        height: window.innerHeight || 800,
-      };
+      const viewport = readGuideViewport();
       const avoidRects = collectAvoidRects(baseRoot, viewport);
       // 高亮居中确认弹窗（.mist-dialog）内按钮时，同步避让整个弹窗区域，防止浮窗展开后浮卡横移遮住「继续编辑」等兄弟按钮
       const ownerDialog = visualEl.closest<HTMLElement>('.mist-dialog');
@@ -1246,8 +1263,7 @@ export function AiGuideOverlay({
       if (scrolledKeyRef.current !== stepSignature) {
         scrolledKeyRef.current = stepSignature;
         const rect = el.getBoundingClientRect();
-        const vh = window.innerHeight || 800;
-        const vw = window.innerWidth || 1280;
+        const { width: vw, height: vh } = readGuideViewport();
         const outOfView = rect.top < 48 || rect.bottom > vh - 48 || rect.left < 24 || rect.right > vw - 24;
         if (outOfView && typeof el.scrollIntoView === 'function') {
           const distanceY = rect.top < 48 ? 48 - rect.top : rect.bottom > vh - 48 ? rect.bottom - (vh - 48) : 0;
@@ -1300,8 +1316,7 @@ export function AiGuideOverlay({
         return;
       }
       const rect = currentEl.getBoundingClientRect();
-      const vh = window.innerHeight || 800;
-      const vw = window.innerWidth || 1280;
+      const { width: vw, height: vh } = readGuideViewport();
       const outOfView = rect.top < 48 || rect.bottom > vh - 48 || rect.left < 24 || rect.right > vw - 24;
       if (outOfView && typeof currentEl.scrollIntoView === 'function') {
         const distanceY = rect.top < 48 ? 48 - rect.top : rect.bottom > vh - 48 ? rect.bottom - (vh - 48) : 0;
@@ -1346,8 +1361,11 @@ export function AiGuideOverlay({
     }
 
     const onViewportChange = () => scheduleMeasure();
+    const visualViewport = typeof window !== 'undefined' ? window.visualViewport : null;
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('scroll', onViewportChange, true);
+    visualViewport?.addEventListener('resize', onViewportChange);
+    visualViewport?.addEventListener('scroll', onViewportChange);
 
     let mutationRafId = 0;
     if (typeof MutationObserver !== 'undefined') {
@@ -1395,6 +1413,8 @@ export function AiGuideOverlay({
       mutationObserver?.disconnect();
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
+      visualViewport?.removeEventListener('resize', onViewportChange);
+      visualViewport?.removeEventListener('scroll', onViewportChange);
     };
   }, [step, agentFinished, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, suppressWhileAwaiting, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs, agentMode, agentStatus]);
 

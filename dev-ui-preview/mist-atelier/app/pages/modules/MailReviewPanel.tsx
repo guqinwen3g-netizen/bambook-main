@@ -277,12 +277,12 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
         {review!.fields.map(f => <div className="mist-col" key={f.id}><strong className="mist-cell-strong">{f.field} · {f.value}</strong><span className="mist-sub">{f.quote}</span>{f.corrected && <Pill>{uiText('人工修订')}</Pill>}</div>)}
         {review!.note && <span className="mist-sub">{review!.note}</span>}<span className="mist-note">{review!.actor} · {shortWhen(review!.at)}</span>
       </> : <>{analysis.fields.map(f => <div className="mist-col" key={f.id}><span>{f.field} · {f.value}</span><span className="mist-sub">{f.quote}</span></div>)}{!analysis.fields.length && <span className="mist-sub">{uiText('未找到可提取的明确字段')}</span>}</>}
-      {analysis.warnings.map((warning, i) => <Banner key={i} tone="warn" title={warning} />)}
+      {analysis.warnings.map((warning, i) => <Banner key={i} tone="warn" preserveTitle title={warning} />)}
     </> : m.example ? <>{m.extracted.map((f, i) => <span className="mist-sub" key={i}>{f.field} · {f.value}</span>)}<span className="mist-note">{uiText('示例整理结果')}</span></> : <span className="mist-sub">{uiText('尚未整理此邮件')}</span>}
     {can && <div className="mist-row" style={{ flexWrap: 'wrap' }}>
-      {session.hasPermission('ai:chat') && <Button variant="ai" icon={Sparkles} disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => setConsent(true)}>{uiText(busy ? '正在整理…' : analysis ? '重新整理' : 'AI 整理')}</Button>}
+      {session.hasPermission('ai:chat') && <Button variant="ai" icon={Sparkles} disabled={disabled} data-ai-guide="emails.ai-analyze" data-ai-guide-label={uiText(analysis ? '重新整理' : 'AI 整理')} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => setConsent(true)}>{uiText(busy ? '正在整理…' : analysis ? '重新整理' : 'AI 整理')}</Button>}
       {analyzing && <Button onClick={cancelAnalyze}>{uiText('取消')}</Button>}
-      {analysis && <Button disabled={disabled || ephemeralPreview} title={ephemeralPreview ? uiText('当前为脱敏只读预览，需完整成本及采购价权限后才可保存复核') : disabledReason ? uiText(disabledReason) : undefined} onClick={openReview}>{uiText(reviewed ? '修改复核' : '复核资料')}</Button>}
+      {analysis && <Button disabled={disabled || ephemeralPreview} data-ai-guide="emails.ai-review" data-ai-guide-label={uiText(reviewed ? '修改复核' : '复核资料')} title={ephemeralPreview ? uiText('当前为脱敏只读预览，需完整成本及采购价权限后才可保存复核') : disabledReason ? uiText(disabledReason) : undefined} onClick={openReview}>{uiText(reviewed ? '修改复核' : '复核资料')}</Button>}
       {analysis && <XiaozhuLink question={ui`帮我处理邮件「${shortSubject}」的下一步。`} />}
       {m.attachments.length > 0 && m.folder !== 'trash' && session.hasPermission('ai:chat') && <Button size="sm" variant="quiet" icon={Sparkles} onClick={askXiaozhuAttachments}>{uiText('交给小竹核对附件')}</Button>}
     </div>}
@@ -292,7 +292,7 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
     </div>}
     {showSubmitPicker && submitFailure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(submitFailure)}</Banner>}
     {m.submissions.map(s => { const business = emailLinkTarget(state, s.link), task = state.tasks.find(t => t.id === s.taskId), mine = task?.assigneeIds.includes(String(session.user?.id)); return <div className="mist-col" key={s.taskId}>
-      <div className="mist-row"><Pill tone={s.resolution ? 'ok' : 'warn'}>{uiText(s.resolution ? s.resolution.outcome === 'handled' ? '已处理' : '不适用' : '待处理')}</Pill>{business && <TextLink onClick={() => onOpen(business.view, business.id)}><span>{business.label}</span></TextLink>}</div>
+      <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={s.resolution ? 'ok' : 'warn'}>{uiText(s.resolution ? s.resolution.outcome === 'handled' ? '已处理' : '不适用' : '待处理')}</Pill>{business && <TextLink onClick={() => onOpen(business.view, business.id)}><span>{business.label}</span></TextLink>}</div>
       <span className="mist-note">{s.actor} · {shortWhen(s.at)}</span>{s.review?.fields.map(f => <span key={f.id} className="mist-sub">{f.field} · {f.value}</span>)}{s.review?.note && <span className="mist-sub">{s.review.note}</span>}
       {s.resolution ? <span className="mist-sub">{s.resolution.note} · {s.resolution.actor}</span> : mine && can && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => { handlingRevisionRef.current = liveRevision(); setHandlingFailure(''); setHandling(s.taskId); setOutcome('handled'); setHandlingNote(''); }}>{uiText('记录处理结果')}</Button>}
     </div>; })}
@@ -303,7 +303,7 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
       {reviewFailure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(reviewFailure)}</Banner>}
       <FormGrid><Field label={uiText('分类')} full><Select aria-label={uiText('分类')} value={category} onChange={e => setCategory(e.target.value)} options={EMAIL_CATEGORIES.map(c => ({ value: c, label: uiText(c) }))} /></Field></FormGrid>
       {editingAnalysis?.fields.map(f => <div className="mist-col" key={f.id}>
-        <Checkbox label={f.field} checked={picked.includes(f.id)} onChange={checked => setPicked(ids => checked ? [...ids, f.id] : ids.filter(id => id !== f.id))} />
+        <Checkbox label={f.field} preserveLabel checked={picked.includes(f.id)} onChange={checked => setPicked(ids => checked ? [...ids, f.id] : ids.filter(id => id !== f.id))} />
         <TextInput aria-label={f.field} value={values[f.id] || ''} disabled={!picked.includes(f.id)} onChange={e => setValues(v => ({ ...v, [f.id]: e.target.value }))} />
         <span className="mist-sub">{uiText('原文依据')} · {f.quote}</span>
       </div>)}

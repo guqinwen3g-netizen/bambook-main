@@ -3089,4 +3089,41 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       vi.useRealTimers();
     }
   });
+
+  it('W5-B: provides deterministic presets for company-settings:jobs, company-settings:approvals, customs:rebate, customs:lc, and emails AI review', () => {
+    expect(resolveGuideSectionLabel('company-settings:jobs')).toBe('岗位与权限');
+    expect(resolveGuideSectionLabel('company-settings:approvals')).toBe('审批资格');
+    expect(resolveGuideSectionLabel('customs:rebate')).toBe('出口退税');
+    expect(resolveGuideSectionLabel('customs:lc')).toBe('信用证管理');
+
+    const jobsSteps = buildLocalPageGuideSteps('company-settings:jobs', [
+      { key: 'admin.section.approvals', label: '审批资格', kind: 'tab' },
+      { key: 'admin.section.accounts', label: '账号', kind: 'tab' },
+    ]);
+    expect(jobsSteps.map(s => s.target)).toEqual(['admin.section.approvals', 'admin.section.accounts']);
+
+    const approvalCfgSteps = buildLocalPageGuideSteps('company-settings:approvals', [
+      { key: 'admin.section.jobs', label: '岗位与权限', kind: 'tab' },
+      { key: 'admin.section.seals', label: '印章', kind: 'tab' },
+    ]);
+    expect(approvalCfgSteps.map(s => s.target)).toEqual(['admin.section.jobs', 'admin.section.seals']);
+
+    const rebateSteps = buildLocalPageGuideSteps('customs:rebate', [
+      { key: 'customs.rebate-file', label: '登记退税申报', kind: 'button' },
+      { key: 'customs.tab.lc', label: '信用证', kind: 'tab' },
+    ]);
+    expect(rebateSteps.map(s => s.target)).toEqual(['customs.rebate-file', 'customs.tab.lc']);
+
+    const lcSteps = buildLocalPageGuideSteps('customs:lc', [
+      { key: 'customs.lc-create', label: '登记信用证', kind: 'button' },
+      { key: 'customs.tab.rebate', label: '退税', kind: 'tab' },
+    ]);
+    expect(lcSteps.map(s => s.target)).toEqual(['customs.lc-create', 'customs.tab.rebate']);
+
+    const emailAiSteps = buildLocalPageGuideSteps('emails', [
+      { key: 'emails.ai-analyze', label: 'AI 整理', kind: 'button' },
+      { key: 'emails.ai-review', label: '复核资料', kind: 'button' },
+    ]);
+    expect(emailAiSteps.map(s => s.target)).toEqual(['emails.ai-analyze', 'emails.ai-review']);
+  });
 });

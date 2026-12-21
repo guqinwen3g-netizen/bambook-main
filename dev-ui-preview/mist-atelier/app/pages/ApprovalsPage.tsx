@@ -92,7 +92,9 @@ export function ApprovalsPage() {
   const reviews = useMistReviews(), workspace = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), toast = useToast();
   const me = session.user?.id ?? '', state = workspace.state, current = workspace.workspace;
   const revisionRef = React.useRef<number | undefined>(current?.revision);
-  revisionRef.current = current?.revision;
+  React.useLayoutEffect(() => {
+    revisionRef.current = current?.revision;
+  }, [current?.revision]);
   const tab: ApprovalTab = (['mine', 'standby', 'sent', 'done', 'others'] as const).find(t => t === route.section) ?? 'mine';
   const [kind, setKind] = React.useState<'all' | Kind>('all'), [query, setQuery] = React.useState('');
   const [proposalId, setProposalId] = React.useState(''), [selectedProposalIds, setSelectedProposalIds] = React.useState<string[]>([]), [batchOpen, setBatchOpen] = React.useState(false);
@@ -190,14 +192,16 @@ export function ApprovalsPage() {
     return () => { mountedRef.current = false; };
   }, []);
   const activeRouteIdRef = React.useRef<string | undefined>(route.id);
-  activeRouteIdRef.current = route.id;
   const activeSelectedIdRef = React.useRef<string | undefined>(selected?.id);
-  activeSelectedIdRef.current = selected?.id;
   const lastErrorKeyRef = React.useRef(selectedResetKey);
   const reviewsIntentRef = React.useRef(reviews.intent);
-  reviewsIntentRef.current = reviews.intent;
   const clearReviewsErrorRef = React.useRef(reviews.clearError);
-  clearReviewsErrorRef.current = reviews.clearError;
+  React.useLayoutEffect(() => {
+    activeRouteIdRef.current = route.id;
+    activeSelectedIdRef.current = selected?.id;
+    reviewsIntentRef.current = reviews.intent;
+    clearReviewsErrorRef.current = reviews.clearError;
+  }, [route.id, selected?.id, reviews.intent, reviews.clearError]);
   const hideStaleError = !reviews.intent && lastErrorKeyRef.current !== selectedResetKey;
   const effectiveReviewsError = reviews.error && !hideStaleError ? reviews.error : '';
   React.useEffect(() => {
@@ -225,7 +229,6 @@ export function ApprovalsPage() {
     return uiText(current && r.workspaceId === current.id && current.ownerId === r.requesterId ? '公司所有者' : '其他成员');
   };
   const advanceAfterAction = (acted: Row) => {
-    const compact = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches;
     const actedKey = rowKey(acted);
     const idx = shown.findIndex(r => rowKey(r) === actedKey);
     const remaining = shown.filter(r => rowKey(r) !== actedKey);
@@ -286,7 +289,7 @@ export function ApprovalsPage() {
   const unavailableEvidence = selected ? [...new Set(selected.fileIds || [])].filter(id => !selected.files?.some(file => file.id === id)).length : 0;
   const detail = selected ? <DetailBody data-approval={selected.id} heading={<h2 className="mist-h2">{localizedPageTitle(selected.title)}</h2>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATUS[selected.status].tone}>{uiText(STATUS[selected.status].label)}</Pill><Pill tone="neutral">{uiText(APPROVAL_KIND_LABEL[selected.kind])}</Pill>{queuePill(selected)}</div>
-    {selected.escalation && <Banner variant="status" tone="accent" title={ui`已由 ${selected.escalation.escalatedByName} 提级上报`}>{selected.escalation.reason} · {when(selected.escalation.escalatedAt)}</Banner>}
+    {selected.escalation && <Banner variant="status" tone="accent" preserveTitle title={ui`已由 ${selected.escalation.escalatedByName} 提级上报`}>{selected.escalation.reason} · {when(selected.escalation.escalatedAt)}</Banner>}
     {selected.status === 'pending' && selected.queueRole === 'overdue_escalated' && !selected.escalation && <Banner variant="status" tone="warn" title={uiText('超过 24 小时未处理，已自动提级')}>{uiText('原直管审批人与上级均可立即处理。')}</Banner>}
     <Facts items={[{ label: '发起人', value: requester(selected) }, { label: '提交时间', value: day(selected.submittedAt) }, ...(selected.roundNumber === undefined ? [] : [{ label: '审批轮次', value: reviewRoundLabel(selected.roundNumber) }]), { label: selected.kind==='order'&&selected.id.startsWith('order:')?'提交时审批人':'审批人', value: selected.reviewerIds.includes(me) ? (selected.reviewerIds.length > 1 ? ui`我及另外 ${selected.reviewerIds.length - 1} 人` : uiText('我')) : ui`${selected.reviewerIds.length} 人` }]} />
     {selected.kind === 'payment' && tierNote(selected) && <Banner variant="status" tone={selected.status === 'pending' ? 'warn' : 'neutral'} title={uiText('付款审批档位')}><span data-payment-tier>{tierNote(selected)}</span></Banner>}

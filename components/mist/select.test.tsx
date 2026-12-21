@@ -143,3 +143,22 @@ it('W156 Pack3: clamps active option and preserves focus when options shrink, an
   expect(container.querySelector('[role="listbox"]')).toBeNull();
   expect(document.activeElement).toBe(sel);
 });
+
+it('W5-B: applies 100dvh maxHeight to Select menu with 100vh fallback when dvh is unsupported', () => {
+  const origCSS = globalThis.CSS;
+  try {
+    const host = render(<MistRoot><Select aria-label="币种" value="USD" options={['USD', 'CNY']} onChange={() => {}} /></MistRoot>);
+    pointer(host.querySelector('select')!);
+    expect(host.querySelector<HTMLElement>('[role="listbox"]')?.style.maxHeight).toBe('min(360px, calc(100dvh - 16px))');
+
+    Object.defineProperty(globalThis, 'CSS', {
+      configurable: true,
+      value: { supports: (_prop: string, val: string) => val === '100vh' },
+    });
+    const hostFallback = render(<MistRoot><Select aria-label="币种二" value="USD" options={['USD', 'CNY']} onChange={() => {}} /></MistRoot>);
+    pointer(hostFallback.querySelector('select')!);
+    expect(hostFallback.querySelector<HTMLElement>('[role="listbox"]')?.style.maxHeight).toBe('min(360px, calc(100vh - 16px))');
+  } finally {
+    Object.defineProperty(globalThis, 'CSS', { configurable: true, value: origCSS });
+  }
+});

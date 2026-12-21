@@ -316,7 +316,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
         {timed(draft.trigger) && <Field label={uiText('每天几点')} required><TextInput aria-label={uiText('每天几点')} disabled={!!pendingHere} type="time" value={draft.time} onChange={e => setDraft({ ...draft, time: e.target.value })} /></Field>}
         <Field label={uiText('规则名称')} required><TextInput aria-label={uiText('规则名称')} disabled={!!pendingHere} value={draft.name} maxLength={40} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
         <Field label={uiText('要做什么')} required><TextArea aria-label={uiText('规则要做什么')} disabled={!!pendingHere} rows={3} maxLength={2000} value={draft.instructions} onChange={e => setDraft({ ...draft, instructions: e.target.value })} /></Field>
-        <div className="mist-row"><span className="mist-spacer" /><Button disabled={busy||!!pendingHere} onClick={() => unsaved.guard(() => { unsaved.release(); setDraft(null); setDraftBase(null); setEditing(null); })}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !draft.name.trim() || !draft.instructions.trim() || (!pendingHere && timeMissing)} data-ai-sensitive="true" onClick={() => void (editing ? update() : create())}>{uiText(pendingHere?'用原请求重试':editing?'保存':'开启')}</Button></div>
+        <div className="mist-row" style={{ flexWrap: 'wrap' }}><span className="mist-spacer" /><Button disabled={busy||!!pendingHere} onClick={() => unsaved.guard(() => { unsaved.release(); setDraft(null); setDraftBase(null); setEditing(null); })}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !draft.name.trim() || !draft.instructions.trim() || (!pendingHere && timeMissing)} data-ai-sensitive="true" onClick={() => void (editing ? update() : create())}>{uiText(pendingHere?'用原请求重试':editing?'保存':'开启')}</Button></div>
       </div>}
       {rules?.length === 0 && !draft && !loading && !readError && (
         <div className="mist-col" style={{ gap: 12 }}>
@@ -324,7 +324,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
           {canChat && !readDenied && (
             <div
               data-automation-presets
-              style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}
+              style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 10 }}
             >
               {TRIGGERS.map(preset => (
                 <div
@@ -361,16 +361,16 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
         const runs = expanded ? r.runs : r.runs.slice(0, 3);
         const statusParts: string[] = [];
         if (typeof r.dayCount === 'number' && typeof r.dayLimit === 'number') {
-          statusParts.push(`今日 ${r.dayCount}/${r.dayLimit}`);
+          statusParts.push(ui`今日 ${r.dayCount}/${r.dayLimit}`);
         }
         if (r.nextRunHint) {
-          statusParts.push(`下次：${r.nextRunHint}`);
+          statusParts.push(ui`下次：${r.nextRunHint}`);
         }
         if (typeof r.failureCount === 'number' && r.failureCount > 0) {
-          statusParts.push(`连续失败 ${r.failureCount} 次`);
+          statusParts.push(ui`连续失败 ${r.failureCount} 次`);
         }
         return <div className="mist-col mist-section" key={r.id} ref={r.id===returnRuleId?returnedRule:undefined}>
-          <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}><b>{r.name}</b><Pill tone="ai">{uiText(label(r.trigger))}{timed(r.trigger) ? ' ' + r.time : ''}</Pill><span className="mist-spacer" />
+          <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}><b style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{r.name}</b><Pill tone="ai">{uiText(label(r.trigger))}{timed(r.trigger) ? ' ' + r.time : ''}</Pill><span className="mist-spacer" />
             {canChat && (
               <Button
                 size="sm"
@@ -384,8 +384,8 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
               </Button>
             )}
             <Switch ariaLabel={ui`开启 ${r.name}`} data-ai-sensitive="true" checked={r.enabled} disabled={busy||!!pendingHere} onChange={v => void toggle(r, v)} />
-            <IconButton icon={PenLine} label={ui`编辑 ${r.name}`} disabled={busy||!!pendingHere} onClick={() => startEdit(r)} />
-            <IconButton icon={Trash2} label={ui`删除 ${r.name}`} disabled={busy||!!pendingHere} onClick={() => { setError(''); setDeleting(r); }} /></div>
+            <IconButton icon={PenLine} label={ui`编辑 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => startEdit(r)} />
+            <IconButton icon={Trash2} label={ui`删除 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => { setError(''); setDeleting(r); }} /></div>
           {r.halted && <Banner tone="warn" title={uiText(r.halted.message)} />}
           {!r.halted && r.lastSkip?.message && <Banner tone="warn" title={uiText(r.lastSkip.message)} />}
           <p className="mist-sub">{r.instructions}</p>

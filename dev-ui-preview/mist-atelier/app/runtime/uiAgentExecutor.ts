@@ -9,6 +9,7 @@ import {
   type UiAgentOverlayStatus,
 } from '../../../../components/mist/AiGuideOverlay';
 import { uiText } from '../../../../services/interfaceLanguage';
+import { businessDate, businessNow } from './businessClock';
 import { normalizeCompareViewPath } from './viewAliases';
 
 export type AiGuideStep = OverlayAiGuideStep & {
@@ -487,14 +488,35 @@ export function normalizeNumberInputValue(raw: string): string | null {
   return cleaned;
 }
 
+function businessYmdParts(date: Date): { year: number; month: number; day: number } {
+  const ymd = businessDate(date);
+  return {
+    year: Number(ymd.slice(0, 4)),
+    month: Number(ymd.slice(5, 7)),
+    day: Number(ymd.slice(8, 10)),
+  };
+}
+
+function shiftBusinessYmd(parts: { year: number; month: number; day: number }, offsetDays: number): string | null {
+  const target = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + offsetDays));
+  return formatValidYmd(target.getUTCFullYear(), target.getUTCMonth() + 1, target.getUTCDate());
+}
+
+function monthEndBusinessYmd(parts: { year: number; month: number }, monthOffset: number): string | null {
+  const target = new Date(Date.UTC(parts.year, parts.month + monthOffset, 0));
+  return formatValidYmd(target.getUTCFullYear(), target.getUTCMonth() + 1, target.getUTCDate());
+}
+
 /**
  * 将常见中文/英文/斜杠/点号/非补零/相对日期规范化为 HTML `<input type="date">` 要求的 `YYYY-MM-DD`。
+ * 相对日期按上海业务日（Asia/Shanghai）解析，避免受浏览器本地时区漂移影响；
  * 支持 `M月D日`、`M/D`、`N天后/前`、`月底/本月底/下月底`；无法识别或非法日历日（如 2026-02-30）返回 `null`。
  */
-export function normalizeDateInputValue(raw: string, baseDate: Date = new Date()): string | null {
+export function normalizeDateInputValue(raw: string, baseDate: Date = businessNow()): string | null {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return null;
 
+  const baseParts = businessYmdParts(baseDate);
   const relativeKey = trimmed.toLowerCase().replace(/[。！!.,，\s]+$/g, '');
   const relativeOffsets: Readonly<Record<string, number>> = {
     昨天: -1,
@@ -511,19 +533,15 @@ export function normalizeDateInputValue(raw: string, baseDate: Date = new Date()
     大后天: 3,
   };
   if (Object.prototype.hasOwnProperty.call(relativeOffsets, relativeKey)) {
-    const offset = relativeOffsets[relativeKey];
-    const target = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + offset);
-    return formatValidYmd(target.getFullYear(), target.getMonth() + 1, target.getDate());
+    return shiftBusinessYmd(baseParts, relativeOffsets[relativeKey]);
   }
 
   // 支持 月底 / 本月底 / 当月底 / 下月底
   if (/^(?:本|这|这个|当)?月底$/.test(relativeKey)) {
-    const target = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 0);
-    return formatValidYmd(target.getFullYear(), target.getMonth() + 1, target.getDate());
+    return monthEndBusinessYmd(baseParts, 0);
   }
   if (/^下个?月底$/.test(relativeKey)) {
-    const target = new Date(baseDate.getFullYear(), baseDate.getMonth() + 2, 0);
-    return formatValidYmd(target.getFullYear(), target.getMonth() + 1, target.getDate());
+    return monthEndBusinessYmd(baseParts, 1);
   }
 
   // 支持 N天后 / N天前 / N日后 / N日前
@@ -531,8 +549,7 @@ export function normalizeDateInputValue(raw: string, baseDate: Date = new Date()
   if (daysOffsetMatch) {
     const amount = Number(daysOffsetMatch[1]);
     const dir = daysOffsetMatch[2].includes('前') ? -1 : 1;
-    const target = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + dir * amount);
-    return formatValidYmd(target.getFullYear(), target.getMonth() + 1, target.getDate());
+    return shiftBusinessYmd(baseParts, dir * amount);
   }
 
   // 支持 2026-1-5、2026/12/25、2026.12.25 及带 ISO/时间后缀的日期串
@@ -547,14 +564,14 @@ export function normalizeDateInputValue(raw: string, baseDate: Date = new Date()
     return formatValidYmd(Number(cjkMatch[1]), Number(cjkMatch[2]), Number(cjkMatch[3]));
   }
 
-  // 支持无年份的 M月D日 / M月D号 与 M/D（默认使用 baseDate 所在年份）
+  // 支持无年份的 M月D日 / M月D号 与 M/D（默认使用上海业务日所在年份）
   const shortCjkMatch = /^(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?$/.exec(trimmed);
   if (shortCjkMatch) {
-    return formatValidYmd(baseDate.getFullYear(), Number(shortCjkMatch[1]), Number(shortCjkMatch[2]));
+    return formatValidYmd(baseParts.year, Number(shortCjkMatch[1]), Number(shortCjkMatch[2]));
   }
   const shortSlashMatch = /^(\d{1,2})\s*\/\s*(\d{1,2})$/.exec(trimmed);
   if (shortSlashMatch) {
-    return formatValidYmd(baseDate.getFullYear(), Number(shortSlashMatch[1]), Number(shortSlashMatch[2]));
+    return formatValidYmd(baseParts.year, Number(shortSlashMatch[1]), Number(shortSlashMatch[2]));
   }
 
   // 支持 8 位紧凑数字日期 YYYYMMDD
@@ -644,7 +661,7 @@ export function normalizeMonthInputValue(raw: string): string | null {
 }
 
 /** 将常见日期时间表达规范化为 HTML `<input type="datetime-local">` 要求的 `YYYY-MM-DDTHH:MM`。 */
-export function normalizeDateTimeLocalInputValue(raw: string, baseDate: Date = new Date()): string | null {
+export function normalizeDateTimeLocalInputValue(raw: string, baseDate: Date = businessNow()): string | null {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return null;
   const splitMatch = /^(.+?)(?:[T\s]+)(\S[\s\S]*)$/.exec(trimmed);

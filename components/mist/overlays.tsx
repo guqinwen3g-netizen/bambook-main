@@ -97,7 +97,9 @@ function hasOtherVisibleFloatingDropdown(owner: HTMLElement): boolean {
 export function useModalFocus(open: boolean, onClose: () => void, ref: React.RefObject<HTMLElement | null>) {
   const target = useMistPortalTarget();
   const cb = React.useRef(onClose);
-  cb.current = onClose;
+  React.useLayoutEffect(() => {
+    cb.current = onClose;
+  }, [onClose]);
   React.useLayoutEffect(() => {
     const node = ref.current;
     if (!open || !node) return;
@@ -161,32 +163,32 @@ export function Portal({ children }: { children: React.ReactNode }) {
 }
 
 /* ───────────── Dialog ───────────── */
-export type DialogProps = { open: boolean; onClose: () => void; title: React.ReactNode; description?: React.ReactNode; icon?: LucideIcon; tone?: 'accent' | 'bad' | 'warn' | 'ok'; children?: React.ReactNode; footer?: React.ReactNode; width?: number };
+export type DialogProps = { open: boolean; onClose: () => void; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; icon?: LucideIcon; tone?: 'accent' | 'bad' | 'warn' | 'ok'; children?: React.ReactNode; footer?: React.ReactNode; width?: number };
 /** 居中弹窗：只用于需要打断的确认（删除、提交不可撤回操作）。普通编辑用 Drawer 或页内表单。 */
-export function Dialog({ open, onClose, title, description, icon, tone = 'accent', children, footer, width }: DialogProps) {
+export function Dialog({ open, onClose, title, preserveTitle = false, description, icon, tone = 'accent', children, footer, width }: DialogProps) {
   const ref = React.useRef<HTMLDivElement>(null);
   const id = React.useId();
   useModalFocus(open, onClose, ref);
   if (!open) return null;
   return <Portal><div className="mist-scrim" onClick={onClose} />
     <div ref={ref} id={id} tabIndex={-1} className="mist-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={description ? `${id}-description` : undefined} style={width ? { width: `min(${width}px, 92vw)` } : undefined}>
-      <div className="mist-dialog-h">{icon && <Tile icon={icon} tone={tone} />}<div style={{ flex: 1 }}><div id={`${id}-title`} className="mist-h2">{uiText(title)}</div>{description && <p id={`${id}-description`}>{uiText(description)}</p>}</div><IconButton icon={X} label="关闭" size="sm" onClick={onClose} /></div>
+      <div className="mist-dialog-h">{icon && <Tile icon={icon} tone={tone} />}<div style={{ flex: 1 }}><div id={`${id}-title`} className="mist-h2">{preserveTitle ? title : uiText(title)}</div>{description && <p id={`${id}-description`}>{uiText(description)}</p>}</div><IconButton icon={X} label="关闭" size="sm" onClick={onClose} /></div>
       {children && <div className="mist-dialog-body"><InModalContext.Provider value={true}>{uiText(children)}</InModalContext.Provider></div>}
       {footer && <div className="mist-dialog-foot">{footer}</div>}
     </div></Portal>;
 }
 
 /* ───────────── Drawer ───────────── */
-export type DrawerProps = { open: boolean; onClose: () => void; title: React.ReactNode; sub?: React.ReactNode; leading?: React.ReactNode; tone?: 'ai'; size?: 'md' | 'lg' | 'xl'; children: React.ReactNode; footer?: React.ReactNode; bodyless?: boolean };
+export type DrawerProps = { open: boolean; onClose: () => void; title: React.ReactNode; preserveTitle?: boolean; sub?: React.ReactNode; leading?: React.ReactNode; tone?: 'ai'; size?: 'md' | 'lg' | 'xl'; children: React.ReactNode; footer?: React.ReactNode; bodyless?: boolean };
 /** 右侧抽屉：快速查看/编辑记录、AI 助手。不离开当前列表。 */
-export function Drawer({ open, onClose, title, sub, leading, tone, size, children, footer, bodyless }: DrawerProps) {
+export function Drawer({ open, onClose, title, preserveTitle = false, sub, leading, tone, size, children, footer, bodyless }: DrawerProps) {
   const ref = React.useRef<HTMLElement>(null);
   const id = React.useId();
   useModalFocus(open, onClose, ref);
   if (!open) return null;
   return <Portal><div className="mist-scrim" onClick={onClose} />
     <aside ref={ref} id={id} tabIndex={-1} className="mist-drawer" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={sub ? `${id}-description` : undefined} data-size={size === 'lg' || size === 'xl' ? size : undefined}>
-      <div className="mist-drawer-h" data-tone={tone}>{leading}<div><b id={`${id}-title`}>{uiText(title)}</b>{sub && <small id={`${id}-description`}>{uiText(sub)}</small>}</div><IconButton icon={X} label="关闭" onClick={onClose} /></div>
+      <div className="mist-drawer-h" data-tone={tone}>{leading}<div><b id={`${id}-title`}>{preserveTitle ? title : uiText(title)}</b>{sub && <small id={`${id}-description`}>{uiText(sub)}</small>}</div><IconButton icon={X} label="关闭" onClick={onClose} /></div>
       <InModalContext.Provider value={true}>{bodyless ? children : <div className="mist-drawer-body">{uiText(children)}</div>}
       {footer && <div className="mist-drawer-foot">{footer}</div>}</InModalContext.Provider>
     </aside></Portal>;
@@ -243,7 +245,10 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
   const activeItemRef = React.useRef<HTMLButtonElement>(null);
   const id = React.useId();
   const [internalQuery, setInternalQuery] = React.useState('');
-  const queryChanged = React.useRef(onQueryChange); queryChanged.current = onQueryChange;
+  const queryChanged = React.useRef(onQueryChange);
+  React.useLayoutEffect(() => {
+    queryChanged.current = onQueryChange;
+  }, [onQueryChange]);
   const q = query ?? internalQuery;
   const setQ = (next: string) => { setInternalQuery(next); queryChanged.current?.(next); };
   const [active, setActive] = React.useState(0);
@@ -324,7 +329,9 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
   const show = () => { setActive(Math.max(0, options.findIndex(o => o.value === value))); setOpen(true); };
   const moveTo = (index: number) => { setActive(index); menu.current?.querySelectorAll<HTMLButtonElement>('button')[index]?.focus(); };
   const activeRef = React.useRef(active);
-  activeRef.current = active;
+  React.useLayoutEffect(() => {
+    activeRef.current = active;
+  }, [active]);
   const wasOpenRef = React.useRef(false);
   React.useLayoutEffect(() => {
     if (!open) return;
@@ -334,7 +341,8 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
       const width = Math.min(Math.max(200, anchor.width), Math.max(0, window.innerWidth - 16));
       const height = menu.current?.getBoundingClientRect().height ?? 0;
       const below = anchor.bottom + 6;
-      setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), minWidth: width, maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100vh - 16px)', overflowY: 'auto' });
+      const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100vh') && !CSS.supports('height', '100dvh') ? '100vh' : '100dvh';
+      setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), minWidth: width, maxWidth: 'calc(100vw - 16px)', maxHeight: `calc(${viewportHeightUnit} - 16px)`, overflowY: 'auto' });
     };
     place();
     window.addEventListener('resize', place); window.addEventListener('scroll', place, true);

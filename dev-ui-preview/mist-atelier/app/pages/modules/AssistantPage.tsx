@@ -85,26 +85,31 @@ const ROLE_XIAOZHU_PROMPTS: Record<ManualRoleKey, string[]> = {
   admin: ['汇总全公司当前高风险预警与阻塞订单', '按岗位梳理待审批事项和超期未办任务', '盘点本月订单成交、出运和回款整体进展', '检查公司审批流、基础抬头与期初配置缺口'],
 };
 
-function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['state'], role?: ManualRoleKey | null): string[] {
+export function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['state'], role?: ManualRoleKey | null): string[] {
   const roleDefaults = role ? ROLE_XIAOZHU_PROMPTS[role] : XIAOZHU_PROMPTS;
   if (!state) return roleDefaults;
   const today = businessToday(), soon = shiftCalendarDay(today, 3);
   const due = state.orders.filter(o => o.due && o.due.slice(0, 10) <= soon && !ORDER_FINISHED_STATES.includes(o.state)).length;
   const over = state.orders.filter(o => o.due && o.due.slice(0, 10) < today && !ORDER_FINISHED_STATES.includes(o.state)).length;
   const unmatched = state.receipts.filter(r => r.state === 'unmatched').length;
+  const pendingConfirmInvoices = (state.invoices ?? []).filter(inv => !inv.voidedAt && inv.financeStatus === 'pending').length;
   const unread = (state.email?.messages ?? []).filter(m => m.folder === 'inbox' && !m.read).length;
   const openQc = (state.fulfillment?.qcTasks ?? []).filter(t => t.state === 'pending' || t.state === 'blocked').length;
+  const pendingAcceptShipments = (state.fulfillment?.shipments ?? []).filter(s => s.state === 'preparing' && Boolean(s.handoff) && !s.accepted).length;
   const activePlans = (state.fulfillment?.shippingPlans ?? []).filter(p => p.state === 'planned').length;
   const openPurchases = (state.fulfillment?.purchases ?? []).filter(p => p.state === 'draft' || p.state === 'pending' || (p.state === 'approved' && p.received < p.quantity)).length;
+  const acceptedUnconvertedQuotes = (state.market?.quotations ?? []).filter(q => q.status === 'Accepted' && !q.convertedOrderId).length;
   const openRisks = (state.platform?.risks ?? []).filter(r => r.state !== 'Resolved').length;
 
   const dynamic: string[] = [];
   if (role === 'finance') {
+    if (pendingConfirmInvoices) dynamic.push(ui`核对 ${pendingConfirmInvoices} 张待财务确认的商业发票`);
     if (unmatched) dynamic.push(ui`核对 ${unmatched} 笔未匹配的到账，给出匹配建议`);
   } else if (role === 'qc') {
     if (openQc) dynamic.push(ui`当前有 ${openQc} 项质检待处理，列出优先顺序`);
   } else if (role === 'logistics') {
-    if (activePlans) dynamic.push(ui`梳理 ${activePlans} 份待排期或待转正式出运的出运计划`);
+    if (pendingAcceptShipments) dynamic.push(ui`接手 ${pendingAcceptShipments} 票待物流确认的出运单并核对单证`);
+    if (activePlans) dynamic.push(ui`梳理 ${activePlans} 份待排期协调的出运计划`);
   } else if (role === 'sales_manager') {
     if (openRisks) dynamic.push(ui`汇总 ${openRisks} 项未关闭风险预警并给出督办建议`);
     if (over) dynamic.push(ui`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
@@ -114,6 +119,7 @@ function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['state'],
   } else {
     if (over) dynamic.push(ui`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
     else if (due) dynamic.push(ui`${due} 张订单交期临近，按风险排序`);
+    if (acceptedUnconvertedQuotes && role === 'sales') dynamic.push(ui`跟进 ${acceptedUnconvertedQuotes} 份客户已接受待转单的报价`);
     if (openPurchases && role === 'sales') dynamic.push(ui`跟进 ${openPurchases} 份待确认或未收齐的采购合同`);
     if (unmatched && !role) dynamic.push(ui`核对 ${unmatched} 笔未匹配的到账，给出匹配建议`);
     if (unread) dynamic.push(ui`整理 ${unread} 封未读邮件，列出要回复的`);
@@ -1389,7 +1395,7 @@ export function AssistantPage() {
         : w.loading ? <EmptyState title={uiText("正在读取业务记录")} compact /> : data.length ? <div className="mist-chat-picks">{data.map(r => { const on = ids.includes(r.id); return <div key={r.id} className="mist-chat-pick" data-on={on || undefined}><div className="mist-chat-pick-t"><b>{uiText(r.label)}</b><span>{r.detail}</span></div><Button size="sm" variant="quiet" onClick={() => w.go(r.view, r.entityId)}>{uiText("打开来源")}</Button><Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={ui`${on ? '移除来源' : '加入问题'} ${r.label}`} disabled={viewBusy || (!on && selected.length >= 12)} onClick={() => toggle(r)}>{uiText(on ? '移除来源' : '加入问题')}</Button></div>; })}</div> : <EmptyState title={uiText(canReadSource ? '没有匹配的记录' : '无权查看此类记录')} description={uiText(canReadSource ? '调整检索对象或关键词后再试。' : '请切换检索对象，或联系管理员开通查看权限。')} compact />}
     </Drawer>
     <Drawer open={drafts} onClose={() => setDrafts(false)} title={uiText("已保存草稿")} sub={uiText("审阅后保存的回复，尚未执行任何业务操作。")} footer={canChat ? <Button icon={FileText} onClick={() => { setDrafts(false); draft(''); }}>{uiText("新建草稿")}</Button> : undefined}>
-      {saved.length ? <div className="mist-chat-picks">{saved.map(d => <div key={d.id} className="mist-chat-draft"><b>{d.title}</b><p className="mist-chat-text">{d.content}</p><div className="mist-row">{d.orderId && <PlatformSourceOrder id={d.orderId} />}<span className="mist-note">{d.createdAt.slice(0, 10)}{uiText(" · 尚未执行")}</span></div></div>)}</div> : <EmptyState title={uiText("尚无草稿")} description={uiText("在小竹的回复下点“保存草稿”即可留存。")} compact />}
+      {saved.length ? <div className="mist-chat-picks">{saved.map(d => <div key={d.id} className="mist-chat-draft"><b>{d.title}</b><p className="mist-chat-text">{d.content}</p><div className="mist-row" style={{ flexWrap: 'wrap' }}>{d.orderId && <PlatformSourceOrder id={d.orderId} />}<span className="mist-note">{d.createdAt.slice(0, 10)}{uiText(" · 尚未执行")}</span></div></div>)}</div> : <EmptyState title={uiText("尚无草稿")} description={uiText("在小竹的回复下点“保存草稿”即可留存。")} compact />}
     </Drawer>
     {previewTask && previewFile && <FilePreview key={previewTask.id} files={previewFiles} index={previewIndex} initialPdfPage={taskPreview?.pdfPage}
       onIndex={index => setTaskPreview({ scope: attachmentScope, taskId: previewTask.id, fileId: previewFiles[index].id })}

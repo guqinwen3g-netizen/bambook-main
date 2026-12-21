@@ -2,8 +2,9 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Banner, Button, Mono, ObjectCell, Segmented } from './primitives';
+import { Banner, Button, EmptyState, Mono, ObjectCell, Segmented } from './primitives';
 import { Dialog } from './overlays';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../services/interfaceLanguage';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -224,6 +225,48 @@ describe('Segmented', () => {
       globalThis.ResizeObserver = prevRO;
       if (prevFonts) Object.defineProperty(document, 'fonts', prevFonts);
       else delete (document as unknown as { fonts?: unknown }).fonts;
+    }
+  });
+});
+
+describe('W5-B preserve props (Banner / Mono / EmptyState)', () => {
+  it('skips uiText on Banner preserveTitle/preserveText, Mono preserve, and EmptyState preserveTitle in en-US', async () => {
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    try {
+      const el = await renderCell(
+        <>
+          <Banner title="审批" preserveTitle preserveText>
+            完成
+          </Banner>
+          <Banner variant="status" title="审批" preserveTitle preserveText>
+            完成
+          </Banner>
+          <Banner title="审批">完成</Banner>
+          <Mono preserve className="custom-mono" style={{ overflowWrap: 'anywhere' }}>
+            审批
+          </Mono>
+          <EmptyState title="审批" preserveTitle />
+        </>,
+      );
+      const banners = el.querySelectorAll('.mist-banner');
+      expect(banners[0].querySelector('b')?.textContent).toBe('审批');
+      expect(banners[0].querySelector('p')?.textContent).toBe('完成');
+      expect(banners[1].querySelector('b')?.textContent).not.toBe('审批');
+      expect(banners[1].querySelector('p')?.textContent).not.toBe('完成');
+
+      const status = el.querySelector('.mist-status-line')!;
+      expect(status.querySelector('b')?.textContent).toBe('审批');
+      expect(status.querySelector('.mist-status-text')?.textContent).toBe('完成');
+
+      const mono = el.querySelector<HTMLElement>('.mist-mono.custom-mono')!;
+      expect(mono.textContent).toBe('审批');
+      expect(mono.style.overflowWrap).toBe('anywhere');
+
+      const empty = el.querySelector('.mist-empty b')!;
+      expect(empty.textContent).toBe('审批');
+    } finally {
+      setInterfaceLanguage('zh-CN');
     }
   });
 });

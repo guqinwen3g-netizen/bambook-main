@@ -11,7 +11,7 @@ vi.mock('../../runtime/workspace', async (importOriginal) => {
     useOptionalMistWorkspace: () => (api.workspace !== undefined ? api.workspace : orig.useOptionalMistWorkspace()),
   };
 });
-import {XiaozhuNav,XiaozhuProposalList,useAutomationRules} from './XiaozhuNav';
+import {XiaozhuNav,XiaozhuProposalList,conversationDateBucket,useAutomationRules} from './XiaozhuNav';
 import {conversationsOf} from '../../runtime/xiaozhuCowork';
 let host:HTMLDivElement,root:Root;
 const task=(o:any)=>({id:o.id,name:o.text,instructions:o.text,state:'succeeded',createdAt:o.at,updatedAt:o.at,result:'好',...o});
@@ -276,4 +276,13 @@ it('W3-A P1-4: filters conversations case-insensitively across title, instructio
 
   await setQuery('不存在的关键词');
   expect(host.textContent).toContain('没有匹配的对话');
+});
+
+it('W5-B: buckets conversation timestamps by Asia/Shanghai business day across UTC midnight', () => {
+  // 2026-11-09T16:30:00Z is 2026-11-10 00:30 in Asia/Shanghai
+  const shanghaiNextDay = new Date('2026-11-09T16:30:00.000Z');
+  expect(conversationDateBucket('2026-11-09T16:05:00.000Z', shanghaiNextDay)).toBe('今天');
+  expect(conversationDateBucket('2026-11-09T15:50:00.000Z', shanghaiNextDay)).toBe('昨天');
+  expect(conversationDateBucket('2026-11-04T02:00:00.000Z', shanghaiNextDay)).toBe('近 7 天');
+  expect(conversationDateBucket('2026-10-20T02:00:00.000Z', shanghaiNextDay)).toBe('更早');
 });
