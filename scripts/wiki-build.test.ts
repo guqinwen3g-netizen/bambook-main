@@ -97,7 +97,7 @@ describe('wiki-build CJK strong preprocessing (W30-V2)', () => {
   it('produces zero literal ** in prose across all wiki chapters and text SOPs without altering code/table/link/image counts', () => {
     marked.setOptions({ gfm: true, breaks: false });
     const count = (html: string, re: RegExp) => (html.match(re) ?? []).length;
-    const dirs = ['wiki/pages', 'wiki/sop'];
+    const dirs = ['wiki/pages', 'wiki/sop', 'wiki/roles'];
     let checkedFiles = 0;
 
     for (const dir of dirs) {
@@ -143,13 +143,23 @@ describe('wiki-build full-site visual animation integration', () => {
         expect(card.querySelector('.lesson-media-badge')?.textContent).toBe('▶ 动画课');
       }
 
-      // 2. All 6 role manuals have handoff flow + showcase + gallery.
+      // 2. All 6 role manuals have handoff flow + showcase + gallery, zero literal **, and static sidebar entries.
+      const roleNavLinks = [...doc.querySelectorAll('nav.toc [data-role-nav] a.nav-item')].map(a => a.getAttribute('href'));
+      expect(roleNavLinks).toEqual([
+        '#role-sales',
+        '#role-sales_manager',
+        '#role-qc',
+        '#role-logistics',
+        '#role-finance',
+        '#role-admin',
+      ]);
       const roles = [...doc.querySelectorAll('.chapter.role-manual')];
       expect(roles).toHaveLength(6);
       for (const role of roles) {
         expect(role.querySelector('[data-role-flow]'), `${role.id} missing flow`).not.toBeNull();
         expect(role.querySelector('[data-lesson-showcase]'), `${role.id} missing showcase`).not.toBeNull();
         expect(role.querySelectorAll('[data-role-gallery] .lesson-media-card').length, `${role.id} gallery`).toBeGreaterThanOrEqual(2);
+        expect(stripCode(role.querySelector('.role-body')?.innerHTML || ''), `${role.id} contains literal **`).not.toContain('**');
       }
 
       // 3. All wiki/pages/*.md reference chapters have an embedded animation showcase (0 text walls).

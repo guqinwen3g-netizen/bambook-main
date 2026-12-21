@@ -2,7 +2,7 @@ import {expect,it} from 'vitest';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
 import {readLessonCatalog} from './manual-catalog.mjs';
-import {linkTextSops,readRoleManuals,readTextSops,renderLessonSop,renderSopOverview,ROLE_MANUAL_ORDER,roleManualId,sopStyles} from './manual-sop.mjs';
+import {linkTextSops,readRoleManuals,readTextSops,renderLessonSop,renderRoleMarkdown,renderSopOverview,ROLE_MANUAL_ORDER,roleManualId,sopStyles} from './manual-sop.mjs';
 
 const wiki=fileURLToPath(new URL('../wiki',import.meta.url));
 const lessons=readLessonCatalog().lessons.map(row=>row.lesson);
@@ -45,7 +45,8 @@ it('keeps admin role manual accurate on handwritten signatures, seals, data cent
  expect(admin.body).not.toContain('手写签字样式');
  expect(admin.body).toContain('公司管理 → 印章');
  expect(admin.body).toContain('当场手写');
- expect(admin.body).toContain('全景看板');
+ expect(admin.body).toContain('业务全景');
+ expect(admin.body).not.toContain('全景看板');
  expect(admin.body).toContain('报表中心');
  expect(admin.body).toContain('数据关联完整性检查');
  expect(sopStyles).toContain(':root[data-theme=dark] .role-flow-step-n{background:#3b7b92;color:#fff}');
@@ -99,7 +100,13 @@ it('renders handoff topology, embedded animation showcase and media gallery on a
   expect(section.querySelectorAll('[data-role-gallery] .lesson-media-card img').length,`${section.id} gallery cards`).toBeGreaterThanOrEqual(2);
   expect(section.textContent).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
   expect(section.textContent).not.toMatch(/qingyu|青屿/i);
+  const bodyHtml=(section.querySelector('.role-body')?.innerHTML || '').replace(/<pre>[\s\S]*?<\/pre>/g,'').replace(/<code>[\s\S]*?<\/code>/g,'');
+  expect(bodyHtml,`${section.id} must have zero literal **`).not.toContain('**');
  }
+ const linkedRoleHtml=renderRoleMarkdown('含中文标点**「加粗」**且链接[签章](../sop/signatures-and-seals.md#手写签字)。','role-test',sops);
+ expect(linkedRoleHtml).toContain('<strong>「加粗」</strong>');
+ expect(linkedRoleHtml).not.toContain('**');
+ expect(decodeURIComponent(linkedRoleHtml)).toContain('href="#sop-signatures-and-seals-手写签字"');
  expect(sopStyles).toContain('.role-flow-wrap:not([data-expanded="true"]) .role-flow{display:none}');
  expect(sopStyles).toContain('.role-flow-toggle{display:none;');
  expect(sopStyles).toContain('.role-flow-toggle{display:flex}');

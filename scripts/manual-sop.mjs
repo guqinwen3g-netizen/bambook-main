@@ -17,6 +17,190 @@ const DEFAULT_WIKI_DIR = fileURLToPath(new URL('../wiki', import.meta.url));
 const esc = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const slugify = value => String(value ?? '').toLowerCase().replace(/[^\w\u4e00-\u9fa5]+/g, '-').replace(/^-|-$/g, '');
 
+const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
+const CJK_PUNCT_RE = /[「」『』（）【】《》〈〉〔〕“”‘’、，。；：！？]/;
+const ANY_PUNCT_RE = /[「」『』（）【】《》〈〉〔〕“”‘’、，。；：！？!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+const WORD_CHAR_RE = /[^\s「」『』（）【】《》〈〉〔〕“”‘’、，。；：！？!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+
+/**
+ * Fix CommonMark flanking failure when CJK fullwidth punctuation or CJK text
+ * sits directly against `**...**` strong delimiters (e.g. `或**售后（含冲回）**时`,
+ * `归属**「公司顶层」**，`). Fenced code blocks, inline code spans, HTML tags,
+ * markdown link targets, and escaped asterisks are strictly preserved.
+ */
+function preprocessCjkStrongLine(line) {
+  if (!line.includes('**')) return line;
+  const protectedRanges = [];
+  let idx = 0;
+  while (idx < line.length) {
+    const ch = line[idx];
+    if (ch === '\\' && idx + 1 < line.length) {
+      protectedRanges.push([idx, idx + 2]);
+      idx += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let tickEnd = idx;
+      while (tickEnd < line.length && line[tickEnd] === '`') tickEnd++;
+      const tickLen = tickEnd - idx;
+      let search = tickEnd;
+      let closedAt = -1;
+      while (search < line.length) {
+        const nextTick = line.indexOf('`', search);
+        if (nextTick === -1) break;
+        let runEnd = nextTick;
+        while (runEnd < line.length && line[runEnd] === '`') runEnd++;
+        if (runEnd - nextTick === tickLen) {
+          closedAt = runEnd;
+          break;
+        }
+        search = runEnd;
+      }
+      if (closedAt !== -1) {
+        protectedRanges.push([idx, closedAt]);
+        idx = closedAt;
+        continue;
+      }
+      idx = tickEnd;
+      continue;
+    }
+    if (ch === '<') {
+      const close = line.indexOf('>', idx + 1);
+      if (close !== -1 && /^<(?:\/?[a-zA-Z][a-zA-Z0-9-]*|!--|https?:\/\/)/.test(line.slice(idx, close + 1))) {
+        protectedRanges.push([idx, close + 1]);
+        idx = close + 1;
+        continue;
+      }
+    }
+    if (ch === ']' && line[idx + 1] === '(') {
+      let depth = 0;
+      let end = idx + 1;
+      while (end < line.length) {
+        if (line[end] === '\\' && end + 1 < line.length) { end += 2; continue; }
+        if (line[end] === '(') depth++;
+        else if (line[end] === ')') {
+          depth--;
+          if (depth === 0) { end++; break; }
+        }
+        end++;
+      }
+      if (depth === 0) {
+        protectedRanges.push([idx + 1, end]);
+        idx = end;
+        continue;
+      }
+    }
+    idx++;
+  }
+
+  const isProtected = pos => protectedRanges.some(([start, end]) => pos >= start && pos < end);
+  const markers = [];
+  for (let i = 0; i < line.length - 1; i++) {
+    if (line[i] !== '*' || line[i + 1] !== '*') continue;
+    if (isProtected(i) || isProtected(i + 1)) continue;
+    const prevIsStar = i > 0 && line[i - 1] === '*';
+    const nextIsStar = i + 2 < line.length && line[i + 2] === '*';
+    if (prevIsStar || nextIsStar) {
+      while (i + 1 < line.length && line[i + 1] === '*') i++;
+      continue;
+    }
+    markers.push(i);
+    i++;
+  }
+  if (markers.length < 2) return line;
+
+  const isTableRow = /^\s*\|/.test(line);
+  const replacements = [];
+  for (let m = 0; m + 1 < markers.length; m++) {
+    const open = markers[m];
+    const close = markers[m + 1];
+    const inner = line.slice(open + 2, close);
+    if (!inner || /^\s/.test(inner) || /\s$/.test(inner)) continue;
+    if (isTableRow) {
+      let crossesCell = false;
+      for (let k = open + 2; k < close; k++) {
+        if (line[k] === '|' && !isProtected(k)) { crossesCell = true; break; }
+      }
+      if (crossesCell) continue;
+    }
+    const beforeOpen = open > 0 ? line[open - 1] : '';
+    const afterOpen = line[open + 2] || '';
+    const beforeClose = line[close - 1] || '';
+    const afterClose = close + 2 < line.length ? line[close + 2] : '';
+    const blockedOpen =
+      Boolean(beforeOpen) &&
+      WORD_CHAR_RE.test(beforeOpen) &&
+      ANY_PUNCT_RE.test(afterOpen) &&
+      (CJK_CHAR_RE.test(beforeOpen) || CJK_PUNCT_RE.test(afterOpen));
+    const blockedClose =
+      Boolean(afterClose) &&
+      ANY_PUNCT_RE.test(beforeClose) &&
+      WORD_CHAR_RE.test(afterClose) &&
+      (CJK_PUNCT_RE.test(beforeClose) || CJK_CHAR_RE.test(afterClose));
+    if (blockedOpen || blockedClose) {
+      replacements.push([open, close + 2, `<strong>${inner}</strong>`]);
+    }
+    m++;
+  }
+  if (!replacements.length) return line;
+
+  let out = '';
+  let cursor = 0;
+  for (const [start, end, html] of replacements) {
+    out += line.slice(cursor, start) + html;
+    cursor = end;
+  }
+  return out + line.slice(cursor);
+}
+
+/** Preprocess markdown to fix CJK-adjacent `**` flanking while skipping fenced/indented/inline code. */
+export function preprocessWikiMarkdown(markdown) {
+  const lines = String(markdown).split('\n');
+  let fenceChar = '';
+  let fenceLen = 0;
+  let prevBlank = true;
+  let inIndentedCode = false;
+  const out = [];
+  for (const line of lines) {
+    if (fenceChar) {
+      const closeMatch = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      prevBlank = false;
+      out.push(line);
+      continue;
+    }
+    const openMatch = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+    if (openMatch && (openMatch[1][0] === '~' || !openMatch[2].includes('`'))) {
+      fenceChar = openMatch[1][0];
+      fenceLen = openMatch[1].length;
+      inIndentedCode = false;
+      prevBlank = false;
+      out.push(line);
+      continue;
+    }
+    const isBlank = /^\s*$/.test(line);
+    if (isBlank) {
+      prevBlank = true;
+      out.push(line);
+      continue;
+    }
+    const isListItem = /^\s*(?:[-*+]|\d+[.)])\s/.test(line);
+    if ((prevBlank || inIndentedCode) && /^(?: {4}|\t)/.test(line) && !isListItem) {
+      inIndentedCode = true;
+      prevBlank = false;
+      out.push(line);
+      continue;
+    }
+    inIndentedCode = false;
+    prevBlank = false;
+    out.push(preprocessCjkStrongLine(line));
+  }
+  return out.join('\n');
+}
+
 /** 6 大真实核心岗位实战主页顺序与展示元信息。 */
 export const ROLE_MANUALS = [
   { key: 'sales', label: '业务员', summary: '客户开发、核价接单、采购委外、产前样与开产跟进、按票交运及结算请款' },
@@ -100,16 +284,17 @@ export function readRoleManuals(wikiDir = DEFAULT_WIKI_DIR) {
   });
 }
 
-/** 渲染岗位 Markdown 正文，为 h2/h3 添加唯一前缀 ID 并包裹宽表容器。 */
-function renderRoleMarkdown(markdown, idPrefix) {
-  const rendered = marked.parse(markdown, { gfm: true, breaks: false });
-  return String(rendered)
+/** 渲染岗位 Markdown 正文：使用与正文章节同源的 CJK 粗体预处理，为 h2/h3 添加唯一前缀 ID、包裹宽表并转写 SOP 站内链接。 */
+export function renderRoleMarkdown(markdown, idPrefix, textSops = []) {
+  const rendered = marked.parse(preprocessWikiMarkdown(markdown), { gfm: true, breaks: false });
+  const html = String(rendered)
     .replace(/<h([23])>(.*?)<\/h\1>/g, (_m, level, inner) => {
       const id = `${idPrefix}-${slugify(inner.replace(/<[^>]+>/g, ''))}`;
       return `<h${level} id="${esc(id)}">${inner}<a class="anchor" href="#${esc(id)}" aria-label="本节链接">#</a></h${level}>`;
     })
     .replace(/<table>/g, '<div class="table-wrap"><table>')
     .replace(/<\/table>/g, '</table></div>');
+  return linkTextSops(html, textSops);
 }
 
 /** 岗位一键切换栏：在每个岗位实战主页顶部展示，支持在 6 大岗位与岗位总览间自由切换。 */
@@ -167,6 +352,7 @@ export function renderRoleHandoffFlow(flow, availableRoleKeys = new Set(), roleK
 export function renderRoleManuals(roleManuals, options = {}) {
   if (!roleManuals.length) return '';
   const catalogLessons = Array.isArray(options.catalogLessons) ? options.catalogLessons : [];
+  const textSops = Array.isArray(options.textSops) ? options.textSops : readTextSops(options.wikiDir || DEFAULT_WIKI_DIR);
   const availableKeys = new Set(roleManuals.map(role => role.key));
   return roleManuals.map(role => {
     const { flow, showcaseLessons, galleryLessons } = getRoleVisualData(role.key, catalogLessons);
@@ -200,7 +386,7 @@ export function renderRoleManuals(roleManuals, options = {}) {
   ${flowHtml}
   ${showcaseHtml}
   ${galleryHtml}
-  <div class="role-body">${renderRoleMarkdown(role.body, role.id)}</div>
+  <div class="role-body">${renderRoleMarkdown(role.body, role.id, textSops)}</div>
   <div class="role-footer"><a href="#start">返回学习首页</a><a href="#sop-overview">查看全部岗位 SOP 总览</a></div>
 </section>`;
   }).join('\n');
@@ -249,7 +435,7 @@ export function renderSopOverview(lessons, trackOf, textSops, options = {}) {
  ${common}
  <p class="lesson-review-note">大货 QC、装箱出运、交单收汇与结汇退税请配合对应业务参考章节办理。</p>
 </section>`;
-  const roleSections = renderRoleManuals(roleManuals, { catalogLessons });
+  const roleSections = renderRoleManuals(roleManuals, { catalogLessons, textSops });
   return roleSections ? `${overview}\n${roleSections}` : overview;
 }
 

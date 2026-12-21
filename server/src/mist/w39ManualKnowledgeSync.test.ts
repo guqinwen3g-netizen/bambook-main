@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { AGENT_OBJECT_TYPES } from './agentRead';
+import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
+import { agentTaskLimits } from './agentLimits';
 import {
   isPureSoftwareGuideQuestion,
   listBuiltinGuides,
@@ -232,7 +235,12 @@ describe('Wave 39 Track 4: Wave 38 offline manuals and BUILTIN_GUIDES sync', () 
     expect(isPureSoftwareGuideQuestion('公共电脑上保持登录 30 天怎么保护会话？', 'account')).toBe(true);
   });
 
-  it('W2-C P1-2: aligns drifted module labels, counts (73/444), and real approval/export paths across 7 wiki files with zero permission codes', () => {
+  it('W3-C P0-2: aligns drifted module labels, counts (76/421) and step limit (200) to live source truth across wiki files with zero permission codes', () => {
+    expect(AGENT_OBJECT_TYPES.length).toBe(76);
+    expect(MIST_COMMAND_CATALOG.length).toBe(421);
+    expect(agentTaskLimits().steps).toBe(200);
+
+    const wikiReadme = readRepoFile('wiki/README.md');
     const salesMgr = readRepoFile('wiki/roles/sales_manager.md');
     const admin = readRepoFile('wiki/roles/admin.md');
     const finance = readRepoFile('wiki/roles/finance.md');
@@ -251,17 +259,28 @@ describe('Wave 39 Track 4: Wave 38 offline manuals and BUILTIN_GUIDES sync', () 
     expect(finance).toContain('账户与余额 → 应付与账务 → 凭证导出');
     expect(indexGuide).toContain('数字档案');
     expect(indexGuide).toContain('公司管理 → 印章');
-    expect(platformAi).toContain('73 类');
-    expect(platformAi).toContain('444 条');
-    expect(platformAi).toContain('444 条');
+    expect(wikiReadme).toContain('76 类');
+    expect(wikiReadme).toContain('421 条');
+    expect(wikiReadme).not.toContain('62 类');
+    expect(platformAi).toContain('76 类');
+    expect(platformAi).toContain('421 条');
+    expect(platformAi).not.toContain('73 类');
+    expect(platformAi).not.toContain('444 条');
     expect(platformAi).toContain('待我确认的 Agent 提议');
-    expect(agentTasks).toContain('73 类');
-    expect(agentTasks).toContain('444 条');
+    expect(agentTasks).toContain('76 类');
+    expect(agentTasks).toContain('421 条');
+    expect(agentTasks).not.toContain('73 类');
+    expect(agentTasks).not.toContain('444 条');
+    expect(agentTasks).toContain('默认最多 200 次业务步骤/工具调用（可按服务端配置调整）');
+    expect(agentTasks).not.toContain('四十次');
     expect(agentTasks).toContain('待我确认的 Agent 提议');
-    expect(agentConnections).toContain('73 类');
-    expect(agentConnections).toContain('444 条');
+    expect(agentConnections).toContain('76 类');
+    expect(agentConnections).toContain('421 条');
+    expect(agentConnections).not.toContain('73 类');
+    expect(agentConnections).not.toContain('444 条');
 
     for (const [name, content] of [
+      ['wiki/README.md', wikiReadme],
       ['wiki/roles/sales_manager.md', salesMgr],
       ['wiki/roles/admin.md', admin],
       ['wiki/roles/finance.md', finance],

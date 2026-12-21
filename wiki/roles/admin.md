@@ -35,19 +35,22 @@
 
 ### 引导课程（手把手演练）
 
-- 建厂治理与 AI：[【管理员】公司初始化抬头、电子印章与治理配置](#tutorial-company-profile-seals) → [【管理员】搭建部门小组、建员工账号与审批资格](#tutorial-admin-org-accounts-auth) → [【全员】用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)
-- 核心审批与手写签字：[【主管】审批中心与单据顶部原地手写签字审批（含退回说明）](#tutorial-manager-inline-handwritten-approve) → [【主管】审批报价](#tutorial-quote-approve) → [【主管】审批订单](#tutorial-order-approve) → [【主管】审批采购](#tutorial-purchase-approve) → [【主管】审批付款申请](#tutorial-payment-approve)
+- 建厂治理、组织人事与账号交接：[【管理员】公司初始化抬头、电子印章与治理配置](#tutorial-company-profile-seals) → [【管理员】搭建部门小组、建员工账号与审批资格](#tutorial-admin-org-accounts-auth) · [【管理员】组织架构、多小组业务范围与人事档案全生命周期](#tutorial-hr-and-org) · [【管理员】成员离职调岗整体业务交接](#tutorial-member-handover-account) · [【管理员】我的账号、账号安全、自定义岗位、审计日志与公司/本机设置](#tutorial-settings-admin-account)
+- 核心审批、督办与经营巡检：[【主管】在审批页筛选核对、退回重提与当场手写签字批准](#tutorial-approvals-center) · [【主管】审批中心与单据顶部原地手写签字审批（含退回说明）](#tutorial-manager-inline-handwritten-approve) → [【主管】审批报价](#tutorial-quote-approve) → [【主管】审批订单](#tutorial-order-approve) → [【主管】审批采购](#tutorial-purchase-approve) → [【主管】审批付款申请](#tutorial-payment-approve) · [【主管】团队督办与周报归档](#tutorial-team-nudge) · [【主管/管理员】经营看板全景、团队督办周报与数据中心巡检](#tutorial-dashboard-and-datacenter)
+- AI 协同与外部连接治理：[【全员】用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot) · [【全员/管理员】小竹、外部 MCP 连接、提议确认、审计与长期 Agent 全链路](#tutorial-agent-and-mcp)
 
 ### 业务参考与专项 SOP
 
 - 建厂与权限：[开始使用](#00-阅读指引)、[公司初始化、组织与多小组权限](#10-公司初始化组织与多小组权限)
 - 审批与用印：[我的工作、审批与放行及日历](#20-我的工作审批与日程)、[审批签字与电子印章](#sop-signatures-and-seals)
 - 核价与风控：[定价试算与市场参考](#71-定价试算与市场参考)、[财务核销、结账与报表](#72-财务核销结账与报表)、[风险管理与合规、售后索赔](#75-风险合规与售后索赔)
-- AI 与治理：[小竹业务问答与软件操作指南](#sop-platform-ai)、[长期Agent任务](#sop-agent-tasks)、[Agent连接与提议确认](#sop-agent-connections)
+- AI 与治理：[小竹业务问答与界面协同指南 SOP](#sop-platform-ai)、[长期Agent任务](#sop-agent-tasks)、[Agent连接与提议确认](#sop-agent-connections)
 
-## 用小竹加速本岗位（界面代填 vs 后台批量）
+## 用小竹加速本岗位（3 种协作方式与界面代填 / 后台批量）
 
-- **界面代填（右侧小竹带路填表，停在保存/提交前等你确认）**：
+Bambook 支持三种日常协作分工：① **手工办理与高风险当场手写审批**（组织授权、印章维护、离职交接与坏账/红冲/反结账均在对应模块由本人确认）；② **右下角悬浮小竹（`⌘J` / `Ctrl+J`）**（轻问答、定位待批单据与免点击界面实时协同带路填表）；③ **左侧完整版「小竹」**（多步后台汇总全局经营与风控巡检、实时语音通话、定时自动规则及 Agent 服务与 MCP 权限治理，详见[小竹业务问答与界面协同指南 SOP](#sop-platform-ai)）。
+
+- **界面代填（右下角悬浮小竹（`⌘J` / `Ctrl+J`）带路填表，停在保存/提交前等你确认）**：
   - 「带我打开审批与放行，先定位毛利异常或大额付款的待审批单据」
   - 「帮我打开新建员工账号页面，填入部门与岗位角色并停在保存前让我确认」
 - **后台批量（完整版小竹经营汇总与权限巡检）**：

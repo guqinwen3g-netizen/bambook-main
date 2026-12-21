@@ -44,18 +44,47 @@ class DirectDeliveryTests(unittest.TestCase):
         for path in ['server/.env', 'server/private/session.key', 'server/node_modules/a.js', 'server/src/__tests__/a.ts', 'server/src/foo.test.ts', 'server/uploads/customer.pdf', 'server/logs/trace.log', '.git/config', 'private-files/photo.png', 'wiki/assets/lessons/a.webp', 'wiki/lessons/order-approve.json', 'wiki/README.md']:
             with self.subTest(path=path):
                 self.assertFalse(direct.runtime_source(path))
-        for path in ['.nvmrc', 'server/package-lock.json', 'server/src/index.ts', 'server/prisma/schema.prisma', 'scripts/deploy/bambook-dev-release.sh', 'wiki/pages/45-内部面料发料与点收.md', 'wiki/sop/mail-receiving.md']:
+        for path in ['.nvmrc', 'server/package-lock.json', 'server/src/index.ts', 'server/prisma/schema.prisma', 'scripts/deploy/bambook-dev-release.sh', 'wiki/pages/45-内部面料发料与点收.md', 'wiki/sop/mail-receiving.md', 'wiki/roles/sales.md']:
             self.assertTrue(direct.runtime_source(path))
         self.assertEqual(direct.bundle_path('wiki/pages/45-内部面料发料与点收.md'), 'server/wiki/pages/45-内部面料发料与点收.md')
         self.assertEqual(direct.bundle_path('wiki/sop/mail-receiving.md'), 'server/wiki/sop/mail-receiving.md')
+        self.assertEqual(direct.bundle_path('wiki/roles/sales.md'), 'server/wiki/roles/sales.md')
         self.assertEqual(direct.bundle_path('server/src/index.ts'), 'server/src/index.ts')
+
+    def test_all_six_role_manuals_are_bundled_into_server_runtime_and_accepted_by_receiver(self):
+        expected_roles = [
+            'wiki/roles/admin.md',
+            'wiki/roles/finance.md',
+            'wiki/roles/logistics.md',
+            'wiki/roles/qc.md',
+            'wiki/roles/sales.md',
+            'wiki/roles/sales_manager.md',
+        ]
+        actual_roles = sorted(
+            p.relative_to(direct.ROOT).as_posix()
+            for p in (direct.ROOT / 'wiki/roles').glob('*.md')
+        )
+        self.assertEqual(actual_roles, expected_roles)
+
+        receiver_spec = importlib.util.spec_from_file_location('receiver', Path(__file__).with_name('bambook-dev-receiver.py'))
+        receiver = importlib.util.module_from_spec(receiver_spec)
+        receiver_spec.loader.exec_module(receiver)
+        items = [tarfile.TarInfo(name) for name in receiver.REQUIRED]
+        for role_path in expected_roles:
+            with self.subTest(role_path=role_path):
+                self.assertTrue(direct.wiki_source(role_path))
+                self.assertTrue(direct.runtime_source(role_path))
+                bundled = direct.bundle_path(role_path)
+                self.assertEqual(bundled, 'server/' + role_path)
+                items.append(tarfile.TarInfo(bundled))
+        receiver.validate_members(items)
 
     def test_bundled_wiki_paths_pass_receiver_validation(self):
         receiver_spec = importlib.util.spec_from_file_location('receiver', Path(__file__).with_name('bambook-dev-receiver.py'))
         receiver = importlib.util.module_from_spec(receiver_spec)
         receiver_spec.loader.exec_module(receiver)
         items = [tarfile.TarInfo(name) for name in receiver.REQUIRED]
-        for wiki_name in ['wiki/pages/00-阅读指引.md', 'wiki/sop/mail-receiving.md']:
+        for wiki_name in ['wiki/pages/00-阅读指引.md', 'wiki/sop/mail-receiving.md', 'wiki/roles/sales.md']:
             items.append(tarfile.TarInfo(direct.bundle_path(wiki_name)))
         receiver.validate_members(items)
 
@@ -116,6 +145,25 @@ class DirectDeliveryTests(unittest.TestCase):
         value = {'commit': 'a' * 7, 'localChanges': 0}
         with mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(value).encode())):
             self.assertEqual(direct.public_version(sha), value)
+
+    def test_public_manual_version_verifies_manual_manifest_revision_and_clean_build(self):
+        sha = 'a' * 40
+        for bad in (
+            {'siteKind': 'other', 'build': {'commit': sha, 'localChanges': 0}},
+            {'siteKind': 'bambook-employee-manual', 'build': {'commit': 'b' * 40, 'localChanges': 0}},
+            {'siteKind': 'bambook-employee-manual', 'build': {'commit': sha, 'localChanges': 1}},
+            {'siteKind': 'bambook-employee-manual', 'build': {}},
+        ):
+            with self.subTest(bad=bad), \
+                 mock.patch.object(direct.urllib.request, 'urlopen', side_effect=lambda *a, **k: io.BytesIO(json.dumps(bad).encode())), \
+                 mock.patch.object(direct.time, 'sleep'):
+                with self.assertRaises(ValueError):
+                    direct.public_manual_version(sha)
+        valid = {'siteKind': 'bambook-employee-manual', 'build': {'commit': sha, 'localChanges': 0}}
+        with mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(valid).encode())) as request:
+            self.assertEqual(direct.public_manual_version(sha), valid)
+            self.assertEqual(request.call_args.args[0].get_header('User-agent'), 'Bambook-Development-Delivery/1.0')
+            self.assertIn('/manual/manual-version.json?release=' + sha, request.call_args.args[0].full_url)
 
     def test_validate_bundle_accepts_valid_archive_and_rejects_limit_violations(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -680,6 +728,7 @@ class DirectDeliveryTests(unittest.TestCase):
                  mock.patch.object(direct, 'package', return_value=bundle) as package_mock, \
                  mock.patch.object(direct, 'validate_bundle'), \
                  mock.patch.object(direct, 'public_version', return_value={'commit': 'a' * 7, 'localChanges': 0}), \
+                 mock.patch.object(direct, 'public_manual_version', return_value={'siteKind': 'bambook-employee-manual', 'build': {'commit': 'a' * 40, 'localChanges': 0}}), \
                  mock.patch.object(direct.subprocess, 'run'):
                 direct.main()
             verify_mock.assert_not_called()

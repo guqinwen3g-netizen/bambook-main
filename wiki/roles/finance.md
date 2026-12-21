@@ -35,21 +35,23 @@
 
 ### 引导课程（手把手演练）
 
-- 客户收汇、应收核销与退税：[【财务】登记客户银行到账与收款核销准备](#tutorial-finance-receipt-voucher) → [【财务】登记定金到账并归属订单](#tutorial-deposit-link) → [【财务】确认 CI 应收发票并核销客户到账](#tutorial-finance-ci-confirm-reconcile) → [【财务】出口退税申报：关联放行报关单与进项专票](#tutorial-finance-export-rebate-claim)
+- 客户收汇、应收核销、内销开票与退税：[【财务】登记客户银行到账与收款核销准备](#tutorial-finance-receipt-voucher) → [【财务】登记定金到账并归属订单](#tutorial-deposit-link) → [【财务】确认 CI 应收发票并核销客户到账](#tutorial-finance-ci-confirm-reconcile) · [【财务】纯内销订单开具国内含税发票与确认应收](#tutorial-domestic-vat-invoice-flow) → [【财务】出口退税申报：关联放行报关单与进项专票](#tutorial-finance-export-rebate-claim)
 - 预付建档与打款：[【财务】登记供应商收款账户](#tutorial-payee-account) → [【财务】登记预付款计划](#tutorial-payment-plan) → [【财务】登记预付款实付](#tutorial-prepay-pay)
-- 结算复核、登票与付余款：[【财务】复核确认一笔结算](#tutorial-settlement-confirm) → [【财务】按结算登记供应商票据](#tutorial-bill-register) → [【财务】登记余款实付](#tutorial-balance-pay)
-- 结汇、退款与月末结账：[【财务】登记剩余预付退款](#tutorial-prepay-refund) → [【财务】月末汇率维护、银行结汇与顺序执行月末结账](#tutorial-finance-fx-period-close)
+- 结算复核、登票、退回扣款与付余款：[【财务】复核确认一笔结算](#tutorial-settlement-confirm) · [【财务/业务员】采购结算被退回后修改重提并确认](#tutorial-settlement-return) · [【财务】索赔追偿转应付票据扣款、冲回与自动落实](#tutorial-settlement-deduction) → [【财务】按结算登记供应商票据](#tutorial-bill-register) → [【财务】登记余款实付](#tutorial-balance-pay)
+- 结汇、退款、冲正、报表与月末结账：[【财务】登记剩余预付退款](#tutorial-prepay-refund) → [【财务】月末汇率维护、银行结汇与顺序执行月末结账](#tutorial-finance-fx-period-close) · [【财务/主管】经营成本利润核算与五大核心报表全景核查](#tutorial-reports-and-costing) · [【财务/业务/后勤】逾期跳转、收付结算冲正、费用转应付及取消未离港出运](#tutorial-finance-and-shipment-edges)
 - AI 协同加速：[【全员】用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)
 
 ### 业务参考与专项 SOP
 
 - 应收、退税与结账：[财务核销、结账与报表](#72-财务核销结账与报表)、[装箱出运、报关与信用证](#60-装箱出运报关与信用证)
 - 应付结算与退料：[采购结算、票据与付款](#70-采购结算票据与付款)、[退料处置与财务核对](#65-退料处置与财务核对)
-- 签字与风控：[审批签字与电子印章](#sop-signatures-and-seals)、[风险管理与合规、售后索赔](#75-风险合规与售后索赔)
+- 签字、风控与 AI：[审批签字与电子印章](#sop-signatures-and-seals)、[风险管理与合规、售后索赔](#75-风险合规与售后索赔)、[小竹业务问答与界面协同指南 SOP](#sop-platform-ai)
 
-## 用小竹加速本岗位（界面代填 vs 后台批量）
+## 用小竹加速本岗位（3 种协作方式与界面代填 / 后台批量）
 
-- **界面代填（右侧小竹带路填表，停在保存/提交前等你确认）**：
+Bambook 支持三种日常协作分工：① **手工办理与流水 CSV 确定性导入**（在「财务管理」直接登记/导入银行流水、核销确认、开票打款与月末结账）；② **右下角悬浮小竹（`⌘J` / `Ctrl+J`）**（轻问答、查询门禁原因与免点击界面实时协同填表）；③ **左侧完整版「小竹」**（多步后台匹配银行回单、汇总逾期应收与退税清单、实时语音通话与「到账核对」定时自动规则，详见[小竹业务问答与界面协同指南 SOP](#sop-platform-ai)）。
+
+- **界面代填（右下角悬浮小竹（`⌘J` / `Ctrl+J`）带路填表，停在保存/提交前等你确认）**：
   - 「带我打开财务管理登记银行到账弹窗，准备按银行水单填写入账信息并停在保存前让我核对」
   - 「带我打开采购结算复核页，核对金额与预付抵扣，停在签字确认前让我复核」
 - **后台批量（完整版小竹解析回单、批量匹配或汇总）**：

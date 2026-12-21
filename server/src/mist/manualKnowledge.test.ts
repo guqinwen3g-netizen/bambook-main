@@ -1274,10 +1274,11 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(purchaseDecHit!.content).toContain('2 位分位（分）精确半入舍入');
     expect(purchaseDecHit!.content).toContain('最多 2 位小数');
 
-    // 5. 面料工艺核价 needsManualReview 传递至退税定价试算与报价主管审批 + 被启用标准引用的原料禁删保护
+    // 5. 面料工艺核价人工复核标记传递至退税定价试算与报价主管审批 + 被启用标准引用的原料禁删保护
     const wiki50 = readWiki('50-报价版本与订单变更.md');
     const wiki71 = readWiki('71-定价试算与市场参考.md');
-    expect(wiki71).toContain('needsManualReview');
+    expect(wiki71).not.toContain('needsManualReview');
+    expect(wiki71).toContain('需人工复核标记');
     expect(wiki71).toContain('被引用原料禁删保护');
     expect(wiki71).toContain('需人工复核');
     expect(wiki50).toContain('需人工复核');
@@ -1908,14 +1909,14 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(viewDisplayLabel('marketing')).toBe('营销推广');
     expect(viewDisplayLabel('invoices')).toBe('发票管理');
 
-    // 3. P1-2 updated builtin counts, entry points, and 3 new builtin fallback guides
+    // 3. P1-2 & W3-C updated builtin counts (aligned to source truth 76/421), entry points, and 3 new builtin fallback guides
     const byId = new Map(listBuiltinGuides().map(item => [item.id, item]));
     const modeGuide = byId.get('builtin:xiaozhu-identity-and-modes')!;
-    expect(modeGuide.content).toContain('73 类');
+    expect(modeGuide.content).toContain('76 类');
     expect(modeGuide.content).toContain('待我确认的 Agent 提议');
     const mcpGuide = byId.get('builtin:external-mcp-clients')!;
-    expect(mcpGuide.content).toContain('73 类');
-    expect(mcpGuide.content).toContain('444 条');
+    expect(mcpGuide.content).toContain('76 类');
+    expect(mcpGuide.content).toContain('421 条');
 
     const newGuides: Array<{ id: string; query: string; view: string; expectedSnippet: string }> = [
       {

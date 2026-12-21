@@ -122,7 +122,7 @@ def verify(tree, node, force=False):
 
 def wiki_source(name):
     parts = Path(name).parts
-    return bool(len(parts) >= 3 and parts[0] == 'wiki' and parts[1] in ('pages', 'sop') and name.endswith('.md'))
+    return bool(len(parts) >= 3 and parts[0] == 'wiki' and parts[1] in ('pages', 'sop', 'roles') and name.endswith('.md'))
 
 def runtime_source(name):
     if name in ('.nvmrc', 'scripts/deploy/bambook-dev-release.sh'):
@@ -563,6 +563,24 @@ def public_version(revision):
             time.sleep(2)
     raise ValueError('Public frontend version has not confirmed the requested release.')
 
+def public_manual_version(revision):
+    for attempt in range(12):
+        try:
+            request = urllib.request.Request(PUBLIC + '/manual/manual-version.json?release=' + revision, headers=PUBLIC_HEADERS)
+            with urllib.request.urlopen(request, timeout=10) as response:
+                value = json.load(response)
+            if not isinstance(value, dict) or value.get('siteKind') != 'bambook-employee-manual':
+                raise ValueError('Invalid manual version payload.')
+            build = value.get('build')
+            commit = build.get('commit', '') if isinstance(build, dict) else ''
+            if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{7,40}', commit) and revision.startswith(commit) and build.get('localChanges') == 0:
+                return value
+        except (OSError, ValueError):
+            pass
+        if attempt < 11:
+            time.sleep(2)
+    raise ValueError('Public employee manual version has not confirmed the requested release.')
+
 def already_live(revision):
     """Do not reinstall a running release after an uncertain SSH response."""
     try:
@@ -613,7 +631,15 @@ def main():
         print('Activating release; server health checks and rollback remain enabled.', flush=True)
         subprocess.run(ssh_command(config, 'activate ' + revision), stdout=log, stderr=subprocess.STDOUT, check=True, timeout=2400)
     version = public_version(revision)
-    receipt = {'revision': revision, 'tree': tree, 'bundleSha256': digest(bundle), 'publicVersion': version, 'deployedAt': datetime.now(timezone.utc).isoformat()}
+    manual_version = public_manual_version(revision)
+    receipt = {
+        'revision': revision,
+        'tree': tree,
+        'bundleSha256': digest(bundle),
+        'publicVersion': version,
+        'publicManualVersion': manual_version.get('build'),
+        'deployedAt': datetime.now(timezone.utc).isoformat(),
+    }
     save_json(bundle.parent / 'receipt.json', receipt)
     print('Development release and public frontend version verified: ' + revision[:12])
 

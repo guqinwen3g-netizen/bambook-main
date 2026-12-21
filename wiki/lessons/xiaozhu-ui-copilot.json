@@ -6,7 +6,7 @@
   "role": "全部岗位",
   "handoff": "本人核对确认（小竹绝不绕过人工保存/审批门禁）",
   "prerequisite": "当前账号已开通 AI 使用权限，处于任意业务工作页面",
-  "entry": "任意页面右下角「小竹 ⌘J」胶囊 或 左侧「管理与工具 → 小竹」",
+  "entry": "任意页面右下角「小竹 ⌘J」胶囊 或 左侧「数据与工具 → 小竹」",
   "capture": "xiaozhu-ui-copilot",
   "steps": [
     {
@@ -87,7 +87,7 @@
       "status": "passed",
       "checkedAt": "2026-12-19T13:33:07.109Z",
       "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
-      "contentSha256": "19a6a2ab11f87a0ad86819fa7c289b86df07ee07f94713492a5ae8401eaaa697"
+      "contentSha256": "9ee6014d3e20bcde67cb27f4fcdf220e894ef8d200ced161660f30fa25d85b87"
     }
   }
 }

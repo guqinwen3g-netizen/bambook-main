@@ -21,194 +21,12 @@ import { renderManualFigure } from './manual-media.mjs';
 import { renderLesson, renderLessonShowcase, renderLessonMediaCards, lessonStyles, lessonRuntime } from './manual-lesson.mjs';
 import { manualNavigationRuntime } from './manual-navigation.mjs';
 import { readLessonCatalog, publicManualCatalog, requireTrackedLessonSources } from './manual-catalog.mjs';
-import { renderSopOverview, readTextSops, linkTextSops, sopStyles } from './manual-sop.mjs';
+import { renderSopOverview, readRoleManuals, readTextSops, linkTextSops, preprocessWikiMarkdown, sopStyles } from './manual-sop.mjs';
 import { getChapterLessonRows, getChapterShowcaseMeta, getSopLessonRows } from './manual-embeds.mjs';
 
 marked.setOptions({ gfm: true, breaks: false });
 
-const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
-const CJK_PUNCT_RE = /[「」『』（）【】《》〈〉〔〕“”‘’、，。；：！？]/;
-const ANY_PUNCT_RE = /[「」『』（）【】《》〈〉〔〕“”‘’、，。；：！？!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
-const WORD_CHAR_RE = /[^\s「」『』（）【】《》〈〉〔〕“”‘’、，。；：！？!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
-
-/**
- * Fix CommonMark flanking failure when CJK fullwidth punctuation or CJK text
- * sits directly against `**...**` strong delimiters (e.g. `或**售后（含冲回）**时`,
- * `归属**「公司顶层」**，`). Fenced code blocks, inline code spans, HTML tags,
- * markdown link targets, and escaped asterisks are strictly preserved.
- */
-function preprocessCjkStrongLine(line) {
-  if (!line.includes('**')) return line;
-  const protectedRanges = [];
-  let idx = 0;
-  while (idx < line.length) {
-    const ch = line[idx];
-    if (ch === '\\' && idx + 1 < line.length) {
-      protectedRanges.push([idx, idx + 2]);
-      idx += 2;
-      continue;
-    }
-    if (ch === '`') {
-      let tickEnd = idx;
-      while (tickEnd < line.length && line[tickEnd] === '`') tickEnd++;
-      const tickLen = tickEnd - idx;
-      let search = tickEnd;
-      let closedAt = -1;
-      while (search < line.length) {
-        const nextTick = line.indexOf('`', search);
-        if (nextTick === -1) break;
-        let runEnd = nextTick;
-        while (runEnd < line.length && line[runEnd] === '`') runEnd++;
-        if (runEnd - nextTick === tickLen) {
-          closedAt = runEnd;
-          break;
-        }
-        search = runEnd;
-      }
-      if (closedAt !== -1) {
-        protectedRanges.push([idx, closedAt]);
-        idx = closedAt;
-        continue;
-      }
-      idx = tickEnd;
-      continue;
-    }
-    if (ch === '<') {
-      const close = line.indexOf('>', idx + 1);
-      if (close !== -1 && /^<(?:\/?[a-zA-Z][a-zA-Z0-9-]*|!--|https?:\/\/)/.test(line.slice(idx, close + 1))) {
-        protectedRanges.push([idx, close + 1]);
-        idx = close + 1;
-        continue;
-      }
-    }
-    if (ch === ']' && line[idx + 1] === '(') {
-      let depth = 0;
-      let end = idx + 1;
-      while (end < line.length) {
-        if (line[end] === '\\' && end + 1 < line.length) { end += 2; continue; }
-        if (line[end] === '(') depth++;
-        else if (line[end] === ')') {
-          depth--;
-          if (depth === 0) { end++; break; }
-        }
-        end++;
-      }
-      if (depth === 0) {
-        protectedRanges.push([idx + 1, end]);
-        idx = end;
-        continue;
-      }
-    }
-    idx++;
-  }
-
-  const isProtected = pos => protectedRanges.some(([start, end]) => pos >= start && pos < end);
-  const markers = [];
-  for (let i = 0; i < line.length - 1; i++) {
-    if (line[i] !== '*' || line[i + 1] !== '*') continue;
-    if (isProtected(i) || isProtected(i + 1)) continue;
-    const prevIsStar = i > 0 && line[i - 1] === '*';
-    const nextIsStar = i + 2 < line.length && line[i + 2] === '*';
-    if (prevIsStar || nextIsStar) {
-      while (i + 1 < line.length && line[i + 1] === '*') i++;
-      continue;
-    }
-    markers.push(i);
-    i++;
-  }
-  if (markers.length < 2) return line;
-
-  const isTableRow = /^\s*\|/.test(line);
-  const replacements = [];
-  for (let m = 0; m + 1 < markers.length; m++) {
-    const open = markers[m];
-    const close = markers[m + 1];
-    const inner = line.slice(open + 2, close);
-    if (!inner || /^\s/.test(inner) || /\s$/.test(inner)) continue;
-    if (isTableRow) {
-      let crossesCell = false;
-      for (let k = open + 2; k < close; k++) {
-        if (line[k] === '|' && !isProtected(k)) { crossesCell = true; break; }
-      }
-      if (crossesCell) continue;
-    }
-    const beforeOpen = open > 0 ? line[open - 1] : '';
-    const afterOpen = line[open + 2] || '';
-    const beforeClose = line[close - 1] || '';
-    const afterClose = close + 2 < line.length ? line[close + 2] : '';
-    const blockedOpen =
-      Boolean(beforeOpen) &&
-      WORD_CHAR_RE.test(beforeOpen) &&
-      ANY_PUNCT_RE.test(afterOpen) &&
-      (CJK_CHAR_RE.test(beforeOpen) || CJK_PUNCT_RE.test(afterOpen));
-    const blockedClose =
-      Boolean(afterClose) &&
-      ANY_PUNCT_RE.test(beforeClose) &&
-      WORD_CHAR_RE.test(afterClose) &&
-      (CJK_PUNCT_RE.test(beforeClose) || CJK_CHAR_RE.test(afterClose));
-    if (blockedOpen || blockedClose) {
-      replacements.push([open, close + 2, `<strong>${inner}</strong>`]);
-    }
-    m++;
-  }
-  if (!replacements.length) return line;
-
-  let out = '';
-  let cursor = 0;
-  for (const [start, end, html] of replacements) {
-    out += line.slice(cursor, start) + html;
-    cursor = end;
-  }
-  return out + line.slice(cursor);
-}
-
-/** Preprocess markdown to fix CJK-adjacent `**` flanking while skipping fenced/indented/inline code. */
-export function preprocessWikiMarkdown(markdown) {
-  const lines = String(markdown).split('\n');
-  let fenceChar = '';
-  let fenceLen = 0;
-  let prevBlank = true;
-  let inIndentedCode = false;
-  const out = [];
-  for (const line of lines) {
-    if (fenceChar) {
-      const closeMatch = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
-      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
-        fenceChar = '';
-        fenceLen = 0;
-      }
-      prevBlank = false;
-      out.push(line);
-      continue;
-    }
-    const openMatch = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
-    if (openMatch && (openMatch[1][0] === '~' || !openMatch[2].includes('`'))) {
-      fenceChar = openMatch[1][0];
-      fenceLen = openMatch[1].length;
-      inIndentedCode = false;
-      prevBlank = false;
-      out.push(line);
-      continue;
-    }
-    const isBlank = /^\s*$/.test(line);
-    if (isBlank) {
-      prevBlank = true;
-      out.push(line);
-      continue;
-    }
-    const isListItem = /^\s*(?:[-*+]|\d+[.)])\s/.test(line);
-    if ((prevBlank || inIndentedCode) && /^(?: {4}|\t)/.test(line) && !isListItem) {
-      inIndentedCode = true;
-      prevBlank = false;
-      out.push(line);
-      continue;
-    }
-    inIndentedCode = false;
-    prevBlank = false;
-    out.push(preprocessCjkStrongLine(line));
-  }
-  return out.join('\n');
-}
+export { preprocessWikiMarkdown };
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const slugify = s => s.toLowerCase().replace(/[^\w\u4e00-\u9fa5]+/g, '-').replace(/^-|-$/g, '');
@@ -266,12 +84,21 @@ const catalog = readLessonCatalog();
 if (catalog.issues.length) throw new Error(catalog.issues.map(issue => `${issue.lessonId}：${issue.message}`).join('\n'));
 if (values['require-tracked']) requireTrackedLessonSources(catalog);
 const lessons = catalog.lessons.map(row => row.lesson);
-/** 软件实施 Agent 维护的文字 SOP；正式构建同样要求已纳入 Git。 */
+/** 软件实施 Agent 维护的文字 SOP 与 6 大核心岗位实战主页；正式构建同样要求文字 SOP、岗位主页与参考章节已纳入 Git。 */
 const textSops = readTextSops(WIKI);
+const roleManuals = readRoleManuals(WIKI);
 if (values['require-tracked']) {
-  const trackedSops = new Set(execFileSync('git', ['ls-files', '--', 'wiki/sop'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean));
-  const untracked = textSops.filter(sop => !trackedSops.has(sop.file));
-  if (untracked.length) throw new Error(`正式教学构建需要已纳入Git的文字SOP：${untracked.map(sop => sop.file).join('、')}`);
+  const trackedDocs = new Set(
+    execFileSync('git', ['ls-files', '-z', '--', 'wiki/sop', 'wiki/roles', 'wiki/pages'], { cwd: root, encoding: 'utf8' })
+      .split('\0')
+      .filter(Boolean)
+  );
+  const untrackedSops = textSops.filter(sop => !trackedDocs.has(sop.file));
+  if (untrackedSops.length) throw new Error(`正式教学构建需要已纳入Git的文字SOP：${untrackedSops.map(sop => sop.file).join('、')}`);
+  const untrackedRoles = roleManuals.filter(role => !trackedDocs.has(role.file));
+  if (untrackedRoles.length) throw new Error(`正式教学构建需要已纳入Git的岗位实战主页：${untrackedRoles.map(role => role.file).join('、')}`);
+  const untrackedPages = chapters.filter(chapter => !trackedDocs.has(chapter.file.split(path.sep).join('/')));
+  if (untrackedPages.length) throw new Error(`正式教学构建需要已纳入Git的业务参考章节：${untrackedPages.map(chapter => chapter.file).join('、')}`);
 }
 /** 课程按业务链分组：主干先于采购付款；未写 track 的旧课程属于采购结算与付款。 */
 const lessonTracks = [...new Set(lessons.map(trackOf))];
@@ -298,7 +125,10 @@ const referenceNav = byPart
     .map(c => `<a class="nav-item" href="#${esc(c.slug)}" data-target="${esc(c.slug)}">${esc(c.title)}${c.verdict === 'stale' ? '<i class="dot"></i>' : ''}</a>`)
     .join('')}</div>`)
   .join('');
-const nav = `<div class="nav-part"><div class="nav-part-title">开始学习</div><a class="nav-item" href="#start" data-target="start">学习首页</a></div>${lessonTracks.map(t => `<div class="nav-part"><div class="nav-part-title">${esc(t)}</div>${lessons.filter(l => trackOf(l) === t).map(l => `<a class="nav-item" href="#${esc(l.id)}" data-target="${esc(l.id)}">${esc(l.title)}</a>`).join('')}</div>`).join('')}<div class="nav-part"><div class="nav-part-title">岗位 SOP</div><a class="nav-item" href="#sop-overview" data-target="sop-overview">岗位 SOP 总览</a>${textSops.map(sop => `<a class="nav-item" href="#${esc(sop.id)}" data-target="${esc(sop.id)}">${esc(sop.title)}</a>`).join('')}</div><div class="nav-reference-label">业务参考手册</div>${referenceNav}`;
+const roleNav = roleManuals.length
+  ? `<div class="nav-part" data-role-nav="1"><div class="nav-part-title">按岗位上手</div>${roleManuals.map(role => `<a class="nav-item" href="#${esc(role.id)}" data-target="${esc(role.id)}">${esc(role.label)}</a>`).join('')}</div>`
+  : '';
+const nav = `<div class="nav-part"><div class="nav-part-title">开始学习</div><a class="nav-item" href="#start" data-target="start">学习首页</a></div>${roleNav}${lessonTracks.map(t => `<div class="nav-part"><div class="nav-part-title">${esc(t)}</div>${lessons.filter(l => trackOf(l) === t).map(l => `<a class="nav-item" href="#${esc(l.id)}" data-target="${esc(l.id)}">${esc(l.title)}</a>`).join('')}</div>`).join('')}<div class="nav-part"><div class="nav-part-title">岗位 SOP</div><a class="nav-item" href="#sop-overview" data-target="sop-overview">岗位 SOP 总览</a>${textSops.map(sop => `<a class="nav-item" href="#${esc(sop.id)}" data-target="${esc(sop.id)}">${esc(sop.title)}</a>`).join('')}</div><div class="nav-reference-label">业务参考手册</div>${referenceNav}`;
 const start = `<section id="start" class="chapter manual-start"><p class="lesson-kicker">Bambook · 员工使用手册</p><h1>从一件具体工作开始</h1><p class="start-intro">按真实外贸与内销推进顺序查找工作，跟着图示动画操作，再核对结果和下一位接手人。</p>${lessonTracks.map(t => `<h2 class="learning-track">${esc(t)}</h2>${renderLessonMediaCards(catalog.lessons.filter(row => trackOf(row.lesson) === t), { badgeText: '▶ 动画课', headingTag: 'h2' })}`).join('')}<h2 class="learning-track">按岗位查 SOP</h2><div class="reference-cards sop-cards"><a href="#sop-overview"><span>全部岗位</span><strong>岗位 SOP 总览</strong><small>按业务链看先后与交接，按岗位看自己负责的事项</small></a>${textSops.map(sop => `<a href="#${esc(sop.id)}"><span>岗位 SOP</span><strong>${esc(sop.title)}</strong><small>按标准步骤与交接要点办理</small></a>`).join('')}</div><div class="start-standard"><h2>每节教学，回答四个问题</h2><div><span><b>01</b> 从哪里进入</span><span><b>02</b> 具体点哪里</span><span><b>03</b> 结果怎样核对</span><span><b>04</b> 交给谁继续</span></div></div><h2>按业务环节查说明</h2><div class="reference-cards">${byPart.flatMap(g=>g.items).filter(c=>c.slug!=='00-阅读指引').map(c=>`<a href="#${esc(c.slug)}"><span>${esc(c.part)}</span><strong>${esc(c.title)}</strong><small>完整业务流程、权限边界与常见问题</small></a>`).join('')}</div></section>`;
 
 const standaloneLessonsHtml = catalog.lessons.map(row => renderLesson(row.lesson, row.capture, { assetVersion: row.contentSha256 })).join('\n');
@@ -329,7 +159,7 @@ const sections = chapters
   .join('\n');
 
 const sopSections = dedupeShowcaseFrames([
-  renderSopOverview(lessons, trackOf, textSops, { catalogLessons: catalog.lessons }),
+  renderSopOverview(lessons, trackOf, textSops, { catalogLessons: catalog.lessons, roleManuals }),
   ...textSops.map(sop => {
     const embedded = renderLessonShowcase(getSopLessonRows(sop.name, catalog.lessons, { limit: 4 }), {
       title: '配套界面图示动画 · 文字 + 画面',
