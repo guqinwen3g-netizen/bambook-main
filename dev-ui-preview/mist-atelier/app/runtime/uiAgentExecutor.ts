@@ -516,7 +516,8 @@ export function normalizeDateInputValue(raw: string, baseDate: Date = businessNo
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return null;
 
-  const baseParts = businessYmdParts(baseDate);
+  const safeBaseDate = baseDate instanceof Date && Number.isFinite(baseDate.getTime()) ? baseDate : businessNow();
+  const baseParts = businessYmdParts(safeBaseDate);
   const relativeKey = trimmed.toLowerCase().replace(/[。！!.,，\s]+$/g, '');
   const relativeOffsets: Readonly<Record<string, number>> = {
     昨天: -1,

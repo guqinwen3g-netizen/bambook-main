@@ -62,7 +62,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
       const anchor = (trigger.current?.closest('.mist-input') ?? trigger.current)?.getBoundingClientRect(); if (!anchor) return;
       const width = Math.min(anchor.width, Math.max(0, window.innerWidth - 16));
       const height = menu.current?.getBoundingClientRect().height ?? 0, below = anchor.bottom + 6;
-      const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100vh') && !CSS.supports('height', '100dvh') ? '100vh' : '100dvh';
+      const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100dvh') ? '100dvh' : '100vh';
       setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), width, minWidth: 0, maxHeight: `min(360px, calc(${viewportHeightUnit} - 16px))`, overflowY: 'auto' });
     };
     place(); window.addEventListener('resize', place); window.addEventListener('scroll', place, true);

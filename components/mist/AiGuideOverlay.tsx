@@ -553,21 +553,27 @@ function buildModalRelaySteps(modal: HTMLElement): AiGuideStep[] {
   });
 }
 
-function readGuideViewport(): { width: number; height: number } {
-  if (typeof window === 'undefined') return { width: 1280, height: 800 };
+type GuideViewport = { width: number; height: number; offsetLeft?: number; offsetTop?: number };
+
+function readGuideViewport(): { width: number; height: number; offsetLeft: number; offsetTop: number } {
+  if (typeof window === 'undefined') return { width: 1280, height: 800, offsetLeft: 0, offsetTop: 0 };
   const vv = window.visualViewport;
   const width = vv && Number.isFinite(vv.width) && vv.width > 0 ? vv.width : (window.innerWidth || 1280);
   const height = vv && Number.isFinite(vv.height) && vv.height > 0 ? vv.height : (window.innerHeight || 800);
-  return { width, height };
+  const offsetLeft = vv && Number.isFinite(vv.offsetLeft) ? vv.offsetLeft : 0;
+  const offsetTop = vv && Number.isFinite(vv.offsetTop) ? vv.offsetTop : 0;
+  return { width, height, offsetLeft, offsetTop };
 }
 
-function defaultCapsuleSafeRect(viewport: { width: number; height: number }): AiGuideRect | null {
+function defaultCapsuleSafeRect(viewport: GuideViewport): AiGuideRect | null {
   if (viewport.width < 320 || viewport.height < 360) return null;
+  const offsetLeft = viewport.offsetLeft ?? 0;
+  const offsetTop = viewport.offsetTop ?? 0;
   const width = viewport.width < 480 ? Math.min(148, Math.round(viewport.width * 0.42)) : CAPSULE_SAFE_WIDTH;
   const height = viewport.width < 480 ? 68 : CAPSULE_SAFE_HEIGHT;
   return {
-    left: viewport.width - width,
-    top: viewport.height - height,
+    left: offsetLeft + viewport.width - width,
+    top: offsetTop + viewport.height - height,
     width,
     height,
   };
@@ -575,7 +581,7 @@ function defaultCapsuleSafeRect(viewport: { width: number; height: number }): Ai
 
 function collectAvoidRects(
   root: HTMLElement | Document,
-  viewport: { width: number; height: number },
+  viewport: GuideViewport,
 ): AiGuideRect[] {
   const rects: AiGuideRect[] = [];
   const capsuleSafe = defaultCapsuleSafeRect(viewport);
@@ -613,13 +619,17 @@ function collectAvoidRects(
 export function computeGuideCardPosition(
   spotlight: AiGuideRect,
   card: { width: number; height: number },
-  viewport: { width: number; height: number },
+  viewport: GuideViewport,
   avoidRects?: readonly AiGuideRect[],
 ): AiGuideCardPosition {
-  const maxLeft = Math.max(VIEWPORT_MARGIN, viewport.width - card.width - VIEWPORT_MARGIN);
-  const maxTop = Math.max(VIEWPORT_MARGIN, viewport.height - card.height - VIEWPORT_MARGIN);
-  const centerLeft = clamp(spotlight.left + spotlight.width / 2 - card.width / 2, VIEWPORT_MARGIN, maxLeft);
-  const centerTop = clamp(spotlight.top + spotlight.height / 2 - card.height / 2, VIEWPORT_MARGIN, maxTop);
+  const offsetLeft = viewport.offsetLeft ?? 0;
+  const offsetTop = viewport.offsetTop ?? 0;
+  const minLeft = offsetLeft + VIEWPORT_MARGIN;
+  const minTop = offsetTop + VIEWPORT_MARGIN;
+  const maxLeft = Math.max(minLeft, offsetLeft + viewport.width - card.width - VIEWPORT_MARGIN);
+  const maxTop = Math.max(minTop, offsetTop + viewport.height - card.height - VIEWPORT_MARGIN);
+  const centerLeft = clamp(spotlight.left + spotlight.width / 2 - card.width / 2, minLeft, maxLeft);
+  const centerTop = clamp(spotlight.top + spotlight.height / 2 - card.height / 2, minTop, maxTop);
 
   const defaultCapsule = defaultCapsuleSafeRect(viewport);
   const effectiveAvoid: readonly AiGuideRect[] = avoidRects !== undefined
@@ -639,33 +649,33 @@ export function computeGuideCardPosition(
       placement: 'bottom',
       left: centerLeft,
       top: spotlight.top + spotlight.height + CARD_GAP,
-      fits: spotlight.top + spotlight.height + CARD_GAP + card.height <= viewport.height - VIEWPORT_MARGIN,
+      fits: spotlight.top + spotlight.height + CARD_GAP + card.height <= offsetTop + viewport.height - VIEWPORT_MARGIN,
       clear: isClear(centerLeft, spotlight.top + spotlight.height + CARD_GAP),
-      clearance: viewport.height - VIEWPORT_MARGIN - (spotlight.top + spotlight.height + CARD_GAP),
+      clearance: offsetTop + viewport.height - VIEWPORT_MARGIN - (spotlight.top + spotlight.height + CARD_GAP),
     },
     {
       placement: 'top',
       left: centerLeft,
       top: spotlight.top - card.height - CARD_GAP,
-      fits: spotlight.top - card.height - CARD_GAP >= VIEWPORT_MARGIN,
+      fits: spotlight.top - card.height - CARD_GAP >= minTop,
       clear: isClear(centerLeft, spotlight.top - card.height - CARD_GAP),
-      clearance: spotlight.top - CARD_GAP - VIEWPORT_MARGIN,
+      clearance: spotlight.top - CARD_GAP - minTop,
     },
     {
       placement: 'right',
       left: spotlight.left + spotlight.width + CARD_GAP,
       top: centerTop,
-      fits: spotlight.left + spotlight.width + CARD_GAP + card.width <= viewport.width - VIEWPORT_MARGIN,
+      fits: spotlight.left + spotlight.width + CARD_GAP + card.width <= offsetLeft + viewport.width - VIEWPORT_MARGIN,
       clear: isClear(spotlight.left + spotlight.width + CARD_GAP, centerTop),
-      clearance: viewport.width - VIEWPORT_MARGIN - (spotlight.left + spotlight.width + CARD_GAP),
+      clearance: offsetLeft + viewport.width - VIEWPORT_MARGIN - (spotlight.left + spotlight.width + CARD_GAP),
     },
     {
       placement: 'left',
       left: spotlight.left - card.width - CARD_GAP,
       top: centerTop,
-      fits: spotlight.left - card.width - CARD_GAP >= VIEWPORT_MARGIN,
+      fits: spotlight.left - card.width - CARD_GAP >= minLeft,
       clear: isClear(spotlight.left - card.width - CARD_GAP, centerTop),
-      clearance: spotlight.left - CARD_GAP - VIEWPORT_MARGIN,
+      clearance: spotlight.left - CARD_GAP - minLeft,
     },
   ];
 
@@ -681,12 +691,12 @@ export function computeGuideCardPosition(
     );
     if (!hit) continue;
     if (candidate.placement === 'bottom' || candidate.placement === 'top') {
-      const shiftedLeft = clamp(hit.left - card.width - CARD_GAP, VIEWPORT_MARGIN, maxLeft);
+      const shiftedLeft = clamp(hit.left - card.width - CARD_GAP, minLeft, maxLeft);
       if (isClear(shiftedLeft, candidate.top)) {
         return { left: shiftedLeft, top: candidate.top, placement: candidate.placement };
       }
     } else {
-      const shiftedTop = clamp(hit.top - card.height - CARD_GAP, VIEWPORT_MARGIN, maxTop);
+      const shiftedTop = clamp(hit.top - card.height - CARD_GAP, minTop, maxTop);
       if (isClear(candidate.left, shiftedTop)) {
         return { left: candidate.left, top: shiftedTop, placement: candidate.placement };
       }
@@ -699,15 +709,15 @@ export function computeGuideCardPosition(
 
   // 4. 窄屏兜底：按净空最大方位裁入视口，尽量向上/向左避让右下安全区
   const best = [...candidates].sort((a, b) => b.clearance - a.clearance)[0];
-  let left = clamp(best.left, VIEWPORT_MARGIN, maxLeft);
-  let top = clamp(best.top, VIEWPORT_MARGIN, maxTop);
+  let left = clamp(best.left, minLeft, maxLeft);
+  let top = clamp(best.top, minTop, maxTop);
   if (!isClear(left, top) && effectiveAvoid.length) {
     const hit = effectiveAvoid.find(zone => rectsOverlap({ left, top, width: card.width, height: card.height }, zone));
     if (hit) {
-      const nudgedTop = clamp(hit.top - card.height - CARD_GAP, VIEWPORT_MARGIN, maxTop);
+      const nudgedTop = clamp(hit.top - card.height - CARD_GAP, minTop, maxTop);
       if (isClear(left, nudgedTop)) top = nudgedTop;
       else {
-        const nudgedLeft = clamp(hit.left - card.width - CARD_GAP, VIEWPORT_MARGIN, maxLeft);
+        const nudgedLeft = clamp(hit.left - card.width - CARD_GAP, minLeft, maxLeft);
         if (isClear(nudgedLeft, top)) left = nudgedLeft;
       }
     }
@@ -1263,10 +1273,10 @@ export function AiGuideOverlay({
       if (scrolledKeyRef.current !== stepSignature) {
         scrolledKeyRef.current = stepSignature;
         const rect = el.getBoundingClientRect();
-        const { width: vw, height: vh } = readGuideViewport();
-        const outOfView = rect.top < 48 || rect.bottom > vh - 48 || rect.left < 24 || rect.right > vw - 24;
+        const { width: vw, height: vh, offsetLeft, offsetTop } = readGuideViewport();
+        const outOfView = rect.top < offsetTop + 48 || rect.bottom > offsetTop + vh - 48 || rect.left < offsetLeft + 24 || rect.right > offsetLeft + vw - 24;
         if (outOfView && typeof el.scrollIntoView === 'function') {
-          const distanceY = rect.top < 48 ? 48 - rect.top : rect.bottom > vh - 48 ? rect.bottom - (vh - 48) : 0;
+          const distanceY = rect.top < offsetTop + 48 ? (offsetTop + 48) - rect.top : rect.bottom > offsetTop + vh - 48 ? rect.bottom - (offsetTop + vh - 48) : 0;
           el.scrollIntoView({ behavior: distanceY > vh * 0.8 ? 'auto' : 'smooth', block: 'center', inline: 'nearest' });
           didScroll = true;
         }
@@ -1316,10 +1326,10 @@ export function AiGuideOverlay({
         return;
       }
       const rect = currentEl.getBoundingClientRect();
-      const { width: vw, height: vh } = readGuideViewport();
-      const outOfView = rect.top < 48 || rect.bottom > vh - 48 || rect.left < 24 || rect.right > vw - 24;
+      const { width: vw, height: vh, offsetLeft, offsetTop } = readGuideViewport();
+      const outOfView = rect.top < offsetTop + 48 || rect.bottom > offsetTop + vh - 48 || rect.left < offsetLeft + 24 || rect.right > offsetLeft + vw - 24;
       if (outOfView && typeof currentEl.scrollIntoView === 'function') {
-        const distanceY = rect.top < 48 ? 48 - rect.top : rect.bottom > vh - 48 ? rect.bottom - (vh - 48) : 0;
+        const distanceY = rect.top < offsetTop + 48 ? (offsetTop + 48) - rect.top : rect.bottom > offsetTop + vh - 48 ? rect.bottom - (offsetTop + vh - 48) : 0;
         currentEl.scrollIntoView({ behavior: distanceY > vh * 0.8 ? 'auto' : 'smooth', block: 'center', inline: 'nearest' });
       }
       scheduleMeasure();

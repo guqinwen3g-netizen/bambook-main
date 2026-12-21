@@ -1171,9 +1171,9 @@ export function OrderExcelImportDialog({
               ]}
             />
 
-            <div data-order-import-preview style={{ maxHeight: 'min(360px, 42dvh)', overflow: 'auto' }}>
+            <div data-order-import-preview className="order-import-scroll">
               <style>
-                {'[data-order-import-preview] .mist-tr { align-items: start; } [data-order-import-preview] .mist-tr > [role="cell"] { align-self: start; vertical-align: top; }'}
+                {'.order-import-scroll { max-height: min(360px, 42vh); max-height: min(360px, 42dvh); overflow: auto; } [data-order-import-preview] .mist-tr { align-items: start; } [data-order-import-preview] .mist-tr > [role="cell"] { align-self: start; vertical-align: top; }'}
               </style>
               {viewTab === 'orders' ? (
                 <DataTable
@@ -1218,7 +1218,8 @@ export function OrderExcelImportDialog({
                 ? uiText('草稿订单尚未生效，请补齐客户 PO 附件与合同条款后提交主单审批。')
                 : undefined}
             </Banner>
-            <div style={{ maxHeight: 'min(360px, 42dvh)', overflow: 'auto' }}>
+            <div className="order-import-scroll">
+              <style>{'.order-import-scroll { max-height: min(360px, 42vh); max-height: min(360px, 42dvh); overflow: auto; }'}</style>
               <DataTable
                 ariaLabel={uiText('批量导入结果')}
                 density="compact"

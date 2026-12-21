@@ -848,6 +848,9 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     await uploadToDialog(file);
     const preview = dialog.querySelector<HTMLElement>('[data-order-import-preview]');
     expect(preview).not.toBeNull();
-    expect(preview!.style.maxHeight).toBe('min(360px, 42dvh)');
+    expect(preview!.classList.contains('order-import-scroll')).toBe(true);
+    const styleText = preview!.querySelector('style')?.textContent ?? '';
+    expect(styleText).toContain('min(360px, 42vh)');
+    expect(styleText).toContain('min(360px, 42dvh)');
   });
 });

@@ -383,7 +383,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
                 {uiText('立即试跑')}
               </Button>
             )}
-            <Switch ariaLabel={ui`开启 ${r.name}`} data-ai-sensitive="true" checked={r.enabled} disabled={busy||!!pendingHere} onChange={v => void toggle(r, v)} />
+            <Switch ariaLabel={ui`开启 ${r.name}`} preserveAriaLabel data-ai-sensitive="true" checked={r.enabled} disabled={busy||!!pendingHere} onChange={v => void toggle(r, v)} />
             <IconButton icon={PenLine} label={ui`编辑 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => startEdit(r)} />
             <IconButton icon={Trash2} label={ui`删除 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => { setError(''); setDeleting(r); }} /></div>
           {r.halted && <Banner tone="warn" title={uiText(r.halted.message)} />}

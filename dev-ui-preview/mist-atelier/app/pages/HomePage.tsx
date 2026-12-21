@@ -17,6 +17,7 @@ import { AIBrief, Agenda, Button, Card, CardBody, CardHeader, Dialog, Dropdown, 
 import type { MistTarget, MistTask } from '../../../../server/src/shared/mistWorkspace';
 import { IMG, STAGES } from '../data';
 import { useNav } from '../nav';
+import { canOpenMistView } from '../routeAccess';
 import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace, type MistCommandRecovery } from '../runtime/workspace';
 import { useMyDisplayName } from '../runtime/me';
@@ -411,11 +412,15 @@ export function HomePage() {
   );
   const useAiQuickstart = canAI && !aiModelUnavailable;
   const visibleDirectShortcuts = (roleQuickstart?.shortcuts ?? []).filter(item =>
-    session.canAccessView(item.requiredView as View) && (!item.permission || session.hasPermission(item.permission)),
+    canOpenMistView(
+      item.requiredView,
+      { canAccessView: session.canAccessView, platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission },
+      false,
+    ) && (!item.permission || session.hasPermission(item.permission)),
   );
   const primaryHeaderAction: { label: string; icon: typeof Plus; guideKey: string; onClick: () => void } | null = (() => {
     if (manualRole === 'admin' || manualRole === 'sales_manager') {
-      if (reviews || session.canAccessView('approvals' as View)) {
+      if (canOpenMistView('approvals', { canAccessView: session.canAccessView, platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission }, false)) {
         return { label: '审批与放行', icon: BadgeCheck, guideKey: 'home.primary-approvals', onClick: () => go('approvals') };
       }
     } else if (manualRole === 'finance') {
@@ -434,7 +439,7 @@ export function HomePage() {
       if (session.hasPermission('orders:write') && session.canAccessView('orders' as View)) {
         return { label: '新建订单', icon: Plus, guideKey: 'home.new-order', onClick: () => go('orders/new') };
       }
-      if (session.hasPermission('products:write')) {
+      if (session.hasPermission('products:write') && session.canAccessView('development' as View)) {
         return { label: '新建开发案', icon: Plus, guideKey: 'home.new-dev', onClick: () => go('development/new') };
       }
     }
@@ -442,7 +447,7 @@ export function HomePage() {
       if (session.hasPermission('orders:write') && session.canAccessView('orders' as View)) {
         return { label: '新建订单', icon: Plus, guideKey: 'home.new-order', onClick: () => go('orders/new') };
       }
-      if (session.hasPermission('products:write')) {
+      if (session.hasPermission('products:write') && session.canAccessView('development' as View)) {
         return { label: '新建开发案', icon: Plus, guideKey: 'home.new-dev', onClick: () => go('development/new') };
       }
     }

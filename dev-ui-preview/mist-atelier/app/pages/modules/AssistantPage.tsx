@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowRight, ChevronDown, FileText, PanelLeftClose, PanelLeftOpen, Paperclip, PenLine, RefreshCw, SquarePen, Trash2 } from 'lucide-react';
 import { isTaskAttachment, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
+import { quotationPendingLines } from '../../../../../server/src/shared/mistQuotationLineConversion';
 import { AGENT_TASK_INTENT_KINDS, type AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
 import { interfaceLocale, ui, uiText, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessToday } from '../../runtime/businessClock';
@@ -95,10 +96,13 @@ export function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['s
   const pendingConfirmInvoices = (state.invoices ?? []).filter(inv => !inv.voidedAt && inv.financeStatus === 'pending').length;
   const unread = (state.email?.messages ?? []).filter(m => m.folder === 'inbox' && !m.read).length;
   const openQc = (state.fulfillment?.qcTasks ?? []).filter(t => t.state === 'pending' || t.state === 'blocked').length;
-  const pendingAcceptShipments = (state.fulfillment?.shipments ?? []).filter(s => s.state === 'preparing' && Boolean(s.handoff) && !s.accepted).length;
+  const pendingAcceptShipments = (state.fulfillment?.shipments ?? []).filter(s => s.state === 'preparing' && Boolean(s.handoff) && !s.accepted && !s.returned).length;
   const activePlans = (state.fulfillment?.shippingPlans ?? []).filter(p => p.state === 'planned').length;
   const openPurchases = (state.fulfillment?.purchases ?? []).filter(p => p.state === 'draft' || p.state === 'pending' || (p.state === 'approved' && p.received < p.quantity)).length;
-  const acceptedUnconvertedQuotes = (state.market?.quotations ?? []).filter(q => q.status === 'Accepted' && !q.convertedOrderId).length;
+  const acceptedUnconvertedQuotes = (state.market?.quotations ?? []).filter(q => {
+    if (q.status !== 'Accepted') return false;
+    return Array.isArray(q.lines) && q.lines.length > 0 ? quotationPendingLines(q).length > 0 : !q.convertedOrderId;
+  }).length;
   const openRisks = (state.platform?.risks ?? []).filter(r => r.state !== 'Resolved').length;
 
   const dynamic: string[] = [];

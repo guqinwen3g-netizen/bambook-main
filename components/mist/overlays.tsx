@@ -341,7 +341,7 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
       const width = Math.min(Math.max(200, anchor.width), Math.max(0, window.innerWidth - 16));
       const height = menu.current?.getBoundingClientRect().height ?? 0;
       const below = anchor.bottom + 6;
-      const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100vh') && !CSS.supports('height', '100dvh') ? '100vh' : '100dvh';
+      const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100dvh') ? '100dvh' : '100vh';
       setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), minWidth: width, maxWidth: 'calc(100vw - 16px)', maxHeight: `calc(${viewportHeightUnit} - 16px)`, overflowY: 'auto' });
     };
     place();
