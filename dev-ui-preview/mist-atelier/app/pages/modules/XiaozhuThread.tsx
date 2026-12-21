@@ -1,6 +1,6 @@
 /** 小竹对话：请求、办理过程、结果、追问和待确认事项都在同一条对话里，不用离开页面。 */
 import React from 'react';
-import { ChevronRight, Copy, Download, Eye, FileText, RotateCcw, Zap, ShieldCheck, Search, PenLine, HelpCircle, Clock, Check, Square, Link2, Mic, Play } from 'lucide-react';
+import { ChevronRight, Copy, Download, Eye, FileText, RotateCcw, Zap, ShieldCheck, Search, PenLine, HelpCircle, Clock, Check, Square, Link2, Mic, Play, Volume2 } from 'lucide-react';
 import { AIBadge, AssistantEyes, Button, Icon, IconButton, Pill, type Tone } from '../../../../../components/mist';
 import type { AgentTaskTrailItem, AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
 import type { TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
@@ -181,6 +181,9 @@ export type ThreadActions = {
   onRetry?: (task: AgentTaskView) => void;
   retryBlocked?: boolean;
   onCopy: (text: string) => void;
+  speakingTaskId?: string | null;
+  loadingSpeechTaskId?: string | null;
+  onSpeak?: (taskId: string, text: string) => void;
   onDraft: (text: string) => void;
   onAutomate: (text: string) => void;
   onOpenRecord: OpenRecord;
@@ -295,7 +298,26 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, ...ac
           {active && t.canControl && actions.composerStopTaskId!==t.id && <Button size="sm" variant="quiet" icon={Square}
             aria-label={t.name ? uiText('停止任务')+' '+t.name : undefined}
             disabled={control?.busy} loading={control?.busy} onClick={() => actions.onCancel(t)}>{uiText('停止')}</Button>}
-          {done && t.result && <><IconButton size="sm" icon={Copy} label={uiText('复制')} onClick={() => actions.onCopy(t.result)} /><IconButton size="sm" icon={FileText} label={uiText('保存草稿')} onClick={() => actions.onDraft(t.result)} /></>}
+          {done && t.result && <>
+            {actions.onSpeak && (() => {
+              const isSpeaking = actions.speakingTaskId === t.id;
+              const isLoadingSpeech = actions.loadingSpeechTaskId === t.id;
+              return (
+                <IconButton
+                  size="sm"
+                  icon={isSpeaking ? Square : Volume2}
+                  label={uiText(isSpeaking ? '停止朗读' : '朗读')}
+                  aria-pressed={isSpeaking}
+                  aria-busy={isLoadingSpeech || undefined}
+                  data-speaking={isSpeaking ? 'true' : undefined}
+                  data-loading-speech={isLoadingSpeech ? 'true' : undefined}
+                  onClick={() => actions.onSpeak?.(t.id, t.result)}
+                />
+              );
+            })()}
+            <IconButton size="sm" icon={Copy} label={uiText('复制')} onClick={() => actions.onCopy(t.result)} />
+            <IconButton size="sm" icon={FileText} label={uiText('保存草稿')} onClick={() => actions.onDraft(t.result)} />
+          </>}
           {retryable && actions.onRetry && <IconButton size="sm" icon={RotateCcw} label={uiText('重新提问')} disabled={actions.retryBlocked} onClick={() => actions.onRetry?.(t)} />}
           {done && t.state === 'succeeded' && <IconButton size="sm" icon={Zap} label={uiText('设为自动规则')} onClick={() => actions.onAutomate(request)} />}
           {done && <time className="mist-xz-time" dateTime={t.updatedAt}>{clock(t.updatedAt || t.createdAt)}</time>}

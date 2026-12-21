@@ -23,6 +23,7 @@ import { collectLiveUiObservation, formatUiDemoResultSummary } from './runtime/u
 import { resolveAgentNavigateTarget } from './runtime/viewAliases';
 import { newConversationId, SSE_IDLE_TIMEOUT_MS } from './runtime/xiaozhuCowork';
 import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice, useOptionalSharedPersonalAgentVoiceLiveText } from './runtime/personalAgentVoice';
+import { useAiReadAloud } from './runtime/aiReadAloud';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
 import { useTypewriterText } from './runtime/useTypewriterText';
@@ -681,6 +682,12 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const [msgs, setMsgs] = React.useState<ChatMessage[]>([]);
   const [aiBusy,setAiBusy]=React.useState(false),[aiUseRouteSource,setAiUseRouteSource]=React.useState(false);
   const aiScope=session.sessionKey+':'+(workspace.workspace?.id??'');
+  const sharedVoice = useOptionalSharedPersonalAgentVoice();
+  const readAloud = useAiReadAloud({
+    workspaceId: workspace.workspace?.id,
+    scope: aiScope,
+    suppressed: Boolean(sharedVoice && sharedVoice.state !== 'idle'),
+  });
   React.useEffect(() => {
     const workspaceId = workspace.workspace?.id;
     if (!workspaceId || !state?.market?.products?.length || workspace.loading) return;
@@ -888,7 +895,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const density = useDevice('density');
   const report = (failure: unknown) => toast(failure instanceof Error ? failure.message : '操作未完成', 'bad');
   const routeBase=route.view.split('/')[0];
-  React.useEffect(()=>{if(routeBase==='assistant'){setAI(false);setAiMinimized(false);}},[routeBase]);
+  React.useEffect(()=>{if(routeBase==='assistant'){readAloud.stop();setAI(false);setAiMinimized(false);}},[routeBase,readAloud.stop]);
   const currentModule = getModuleByView(routeBase as View);
   const sessionActor = session.user;
   const baseRoles = !sessionActor ? '' : platformOnly ? uiText('平台管理员') : platformCompany ? uiText('平台管理') : sessionActor.roleLabels?.filter(role => !role.name.endsWith('标准岗位补充')).map(role => uiText(role.name)).join(' · ') || sessionActor.roles.map(role => uiText({ owner: '负责人', admin: '管理员', manager: '管理者', merchandiser: '业务员', finance: '财务', sales: '业务员', viewer: '查看人员', agent_operator: '助手操作员' }[role])).join(' · ');
@@ -934,6 +941,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const actions = sourceButtons || extra?.retryAction ? <>{sourceButtons}{extra?.retryAction}</> : undefined;
     return Object.assign({
       role: 'assistant' as const,
+      readKey: replyKey,
       ...(extra?.copyable === false ? {} : { copyText: text }),
       content: <><FloatingTypewriterMarkdown key={replyKey} text={text} streaming={Boolean(extra?.streaming)} index={drawerRecordIndex} onOpen={(view, id, target) => openFromAi(view, id, target)} />{truncated && <p className="mist-note">{uiText('回复过长，已截断；可缩小问题范围继续询问。')}</p>}{extra?.statusNote && <p className="mist-note" role="status">{extra.statusNote}</p>}</>,
       ...(actions ? { actions } : {}),
@@ -1016,6 +1024,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     continuationControllerRef.current?.abort();
     continuationControllerRef.current=null;
     if(aiGuide.activeGuide||aiGuide.resumableTakeover)aiGuide.stopGuide();
+    readAloud.stop();
     const replyKey=`reply-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
     const token=Symbol('assistant-run'),controller=new AbortController();aiRun.current=token;aiController.current=controller;aiActiveReplyKeyRef.current=replyKey;setAiBusy(true);
     setMsgs(items=>{
@@ -1178,6 +1187,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const allowAutoDiscardUnsaved=allowsAutoDiscardUnsaved(content,Boolean(findVisibleUnsavedGuardDialog()));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
         upsertReply(renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps));
+        if(origin!=='voice'&&readAloud.autoRead&&finalPayload.text){
+          void readAloud.speak(replyKey,finalPayload.text,{auto:true});
+        }
         const isExecutable=hasExecutableGuideActions(guideSteps);
         let started=false;
         if(shouldAutoStart&&guideSteps.length){
@@ -1204,6 +1216,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const allowAutoDiscardUnsaved=allowsAutoDiscardUnsaved(content,Boolean(findVisibleUnsavedGuardDialog()));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
         upsertReply(renderReply(result.text,result.truncated,result.sources,guideSteps));
+        if(origin!=='voice'&&readAloud.autoRead&&result.text){
+          void readAloud.speak(replyKey,result.text,{auto:true});
+        }
         const isExecutable=hasExecutableGuideActions(guideSteps);
         let started=false;
         if(shouldAutoStart&&guideSteps.length){
@@ -1240,8 +1255,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     }
     finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;aiActiveReplyKeyRef.current=null;setAiBusy(false);}}
   };
-  const stopAI=()=>{aiController.current?.abort();};
-  const clearAI=()=>{if(aiBusy)return;continuationControllerRef.current?.abort();continuationControllerRef.current=null;coPilotActiveViewRef.current=null;aiGuide.dismissTakeover();aiHistory.current=[];setMsgs([]);};
+  const stopAI=()=>{aiController.current?.abort();readAloud.stop();};
+  const clearAI=()=>{if(aiBusy)return;readAloud.stop();continuationControllerRef.current?.abort();continuationControllerRef.current=null;coPilotActiveViewRef.current=null;aiGuide.dismissTakeover();aiHistory.current=[];setMsgs([]);};
   const copyAiReply=(text:string)=>{
     if(!navigator.clipboard?.writeText){toast(uiText('复制失败，请手动选择文字'),'bad');return;}
     void navigator.clipboard.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));
@@ -1625,7 +1640,6 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const toastNotice = toastItems.length ? <NotificationToast key="toast" items={toastItems} onDismiss={() => setToastIds([])}
     onOpen={n => { setToastIds([]); void openMistNotice(workspace,n,target=>go(target.view,target.id,target)).catch(report); }}
     onOpenAll={() => { setToastIds([]); setNotifications(true); }} /> : null;
-  const sharedVoice = useOptionalSharedPersonalAgentVoice();
   const voiceCallActive = Boolean(
     sharedVoice
     && base !== 'assistant'
@@ -1740,7 +1754,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       <AssistantDrawer
         key={aiScope}
         open={ai}
-        onClose={() => { setAI(false); setAiMinimized(false); }}
+        onClose={() => { readAloud.stop(); setAI(false); setAiMinimized(false); }}
         onOpen={() => openAI()}
         floatingTrigger={canAI && base !== 'assistant'}
         shortcutHint="⌘J"
@@ -1776,6 +1790,12 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         onStop={stopAI}
         onClear={clearAI}
         onCopy={copyAiReply}
+        autoRead={readAloud.autoRead}
+        onToggleAutoRead={readAloud.toggleAutoRead}
+        speakingMessageKey={readAloud.activeId}
+        loadingSpeechMessageKey={readAloud.loadingId}
+        onSpeakMessage={(key, text) => readAloud.toggle(key, text)}
+        onPrimeAudio={readAloud.primeFromUserGesture}
         messages={[overview(),...msgs,...(aiBusy?[{role:'typing'} as ChatMessage]:[])]}
         onSend={question=>void send(question)}
         sub={uiText(aiBusy?'正在生成':undefined)}

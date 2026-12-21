@@ -6,7 +6,7 @@ import type { AgentTaskView } from '../../shared/mistAgentTasks';
 import { MistApiError } from '../errors';
 import { redactCredentials } from '../redactCredentials';
 import { samePublicOrigin } from '../../shared/bambookPublicOrigins';
-import { VOICE_ENDPOINT, VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, voiceConfig, voiceSession, voiceSpeak, voiceText, voiceToolResult, type VoiceConfig } from './protocol';
+import { VOICE_ENDPOINT, VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, prepareReadAloudChunks, voiceConfig, voiceReadAloudSession, voiceSession, voiceSpeak, voiceText, voiceToolResult, type VoiceConfig } from './protocol';
 
 const fail = (code: string, message: string, status = 400): never => { throw new MistApiError(code, message, status); };
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -39,12 +39,155 @@ export class MistVoiceService {
   private tickets = new Map<string, Ticket>();
   private calls = new Map<string, () => void>();
   private owners = new Map<string, string>();
+  private readAlouds = new Map<string, () => void>();
   private now: () => number;
   private config: () => VoiceConfig | null;
   constructor(private options: VoiceOptions = {}) { this.now = options.now ?? Date.now; this.config = options.config ?? voiceConfig; }
   private releaseOwner(owner: string, ticketId: string) { if (this.owners.get(owner) === ticketId) this.owners.delete(owner); }
   status() { return { configured: !!this.config(), provider: 'doubao', inputSampleRate: VOICE_INPUT_RATE, outputSampleRate: VOICE_OUTPUT_RATE, maxCallSeconds: CALL_TTL / 1000 }; }
-  stopCalls() { for (const close of [...this.calls.values()]) close(); this.calls.clear(); this.tickets.clear(); this.owners.clear(); }
+  stopCalls() {
+    for (const close of [...this.calls.values()]) close();
+    this.calls.clear();
+    this.tickets.clear();
+    this.owners.clear();
+    for (const abort of [...this.readAlouds.values()]) abort();
+    this.readAlouds.clear();
+  }
+  /** Stream one-shot Doubao neural TTS PCM16 chunks for text-chat read-aloud ("小喇叭"). */
+  async streamReadAloud(input: {
+    owner: string;
+    text: string;
+    locale: string;
+    signal?: AbortSignal;
+    onChunk: (pcmBase64: string) => void;
+  }): Promise<void> {
+    const config = this.config();
+    if (!config) throw new MistApiError('VOICE_NOT_CONFIGURED', '平台尚未配置实时语音', 503);
+    const activeConfig: VoiceConfig = config;
+    const safeText = redactCredentials(input.text);
+    const chunks = prepareReadAloudChunks(safeText);
+    if (!chunks.length) return;
+
+    // Supersede any existing read-aloud for this same user immediately so two voices never talk over each other.
+    this.readAlouds.get(input.owner)?.();
+    if (this.readAlouds.size >= 50) fail('VOICE_BUSY', '语音朗读繁忙，请稍后重试', 429);
+    if (input.signal?.aborted) return;
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let provider: WebSocket | null = null;
+      let chunkIndex = 0;
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearTimers = () => {
+        clearTimeout(handshakeTimer);
+        clearTimeout(totalTimer);
+        if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      };
+      const finish = (err?: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        input.signal?.removeEventListener('abort', onAbort);
+        if (this.readAlouds.get(input.owner) === cancelSelf) {
+          this.readAlouds.delete(input.owner);
+        }
+        if (provider) {
+          try { provider.close(1000); } catch { provider.terminate(); }
+          provider = null;
+        }
+        if (err) reject(err);
+        else resolve();
+      };
+      const cancelSelf = () => finish();
+      const onAbort = () => finish();
+
+      this.readAlouds.set(input.owner, cancelSelf);
+      input.signal?.addEventListener('abort', onAbort, { once: true });
+
+      const resetIdle = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => finish(new MistApiError('VOICE_READ_TIMEOUT', '语音朗读超时，请稍后重试', 504)), 12_000);
+        idleTimer.unref?.();
+      };
+      const handshakeTimer = setTimeout(() => finish(new MistApiError('VOICE_CONNECT_TIMEOUT', '语音连接超时，请重试', 504)), 10_000);
+      handshakeTimer.unref?.();
+      const totalTimer = setTimeout(() => finish(), 60_000);
+      totalTimer.unref?.();
+
+      try {
+        provider = this.options.connect?.(activeConfig) ?? new WebSocket(VOICE_ENDPOINT, {
+          headers: { 'X-Api-Key': activeConfig.apiKey, 'X-Api-Connect-Id': randomUUID() },
+          handshakeTimeout: 10_000,
+          maxPayload: MAX_BUFFER,
+          perMessageDeflate: false,
+        });
+      } catch {
+        finish(new MistApiError('VOICE_CONNECT_FAILED', '语音朗读连接失败', 502));
+        return;
+      }
+
+      const sendUpstream = (payload: unknown) => {
+        if (settled || !provider) return;
+        if (provider.readyState === WebSocket.OPEN && provider.bufferedAmount < MAX_BUFFER) {
+          provider.send(JSON.stringify(payload));
+        } else {
+          finish(new MistApiError('VOICE_CONNECT_FAILED', '语音朗读连接已中断', 502));
+        }
+      };
+
+      const commitNextChunk = () => {
+        if (settled) return;
+        if (chunkIndex >= chunks.length) {
+          finish();
+          return;
+        }
+        const text = chunks[chunkIndex++];
+        resetIdle();
+        sendUpstream({
+          type: 'speech_text_buffer.commit',
+          event_id: randomUUID(),
+          speech_id: randomUUID(),
+          text,
+        });
+      };
+
+      provider.on('open', () => {
+        sendUpstream(voiceReadAloudSession(activeConfig, randomUUID(), input.locale));
+      });
+      provider.on('message', data => {
+        if (settled) return;
+        let payload: Record<string, any>;
+        try { payload = JSON.parse(data.toString()); } catch { return; }
+        if (payload.type === 'session.created') {
+          clearTimeout(handshakeTimer);
+          commitNextChunk();
+          return;
+        }
+        if (payload.type === 'response.output_audio.delta') {
+          const audio = payload.audio ?? payload.delta;
+          if (typeof audio === 'string' && audio.length > 0 && audio.length <= MAX_BUFFER && /^[A-Za-z0-9+/]*={0,2}$/.test(audio)) {
+            resetIdle();
+            input.onChunk(audio);
+          }
+          return;
+        }
+        if (payload.type === 'response.output_audio.done') {
+          commitNextChunk();
+          return;
+        }
+        if (payload.type === 'error') {
+          finish(new MistApiError('VOICE_PROVIDER_FAILED', '语音朗读暂不可用', 502));
+          return;
+        }
+        if (payload.type === 'session.closed') {
+          finish();
+        }
+      });
+      provider.on('error', () => finish(new MistApiError('VOICE_CONNECT_FAILED', '语音朗读连接失败', 502)));
+      provider.on('close', () => finish());
+    });
+  }
   async issue(binding: VoiceBinding, origin: string) {
     await binding.authorize();
     if (!this.config()) fail('VOICE_NOT_CONFIGURED', '平台尚未配置实时语音', 503);

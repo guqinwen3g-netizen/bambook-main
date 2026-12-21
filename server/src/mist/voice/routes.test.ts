@@ -449,3 +449,57 @@ it('W58 P1-3: voice task creation carries conversation historyTaskIds and latest
     ]);
   }
 });
+
+it('streams NDJSON read-aloud PCM audio for authorized staff and rejects invalid payloads or unconfigured voice', async () => {
+  const upstream = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(upstream, 'listening');
+  upstream.on('connection', socket => {
+    socket.on('message', raw => {
+      const msg = JSON.parse(raw.toString()) as { type?: string };
+      if (msg.type === 'session.create') {
+        socket.send(JSON.stringify({ type: 'session.created' }));
+      } else if (msg.type === 'speech_text_buffer.commit') {
+        socket.send(JSON.stringify({ type: 'response.output_audio.delta', delta: Buffer.from([1, 2, 3, 4]).toString('base64') }));
+        socket.send(JSON.stringify({ type: 'response.output_audio.done' }));
+      }
+    });
+  });
+
+  const configuredApp = createMistServer(undefined, {
+    local: createMistLocalRuntime({ directory: dir }),
+    voice: {
+      config: () => ({ apiKey: 'test-only', voice: 'voice', speed: 0, loudness: 0 }),
+      connect: () => new WebSocket('ws://127.0.0.1:' + (upstream.address() as AddressInfo).port),
+    },
+  });
+  const unconfiguredApp = createMistServer(undefined, {
+    local: createMistLocalRuntime({ directory: dir }),
+    voice: { config: () => null },
+  });
+
+  try {
+    const sales = await human(configuredApp, 'demo-sales');
+    await sales.client.post(sales.base + '/voice/read-aloud').send({ text: '   ' }).expect(400);
+    await sales.client.post(sales.base + '/voice/read-aloud').send({ text: '你好', extra: 1 }).expect(400);
+
+    const res = await sales.client
+      .post(sales.base + '/voice/read-aloud')
+      .send({ text: '**今日有 2 张模拟订单已更新。**', locale: 'zh-CN' })
+      .expect(200);
+    expect(String(res.headers['content-type'])).toContain('application/x-ndjson');
+    const lines = res.text.trim().split('\n').map(line => JSON.parse(line) as { type: string; audio?: string; sampleRate?: number });
+    expect(lines[0]).toMatchObject({ type: 'meta', sampleRate: 24000 });
+    expect(lines.some(line => line.type === 'audio' && line.audio === Buffer.from([1, 2, 3, 4]).toString('base64'))).toBe(true);
+    expect(lines[lines.length - 1]).toMatchObject({ type: 'done' });
+
+    const unconfiguredSales = await human(unconfiguredApp, 'demo-sales');
+    const errRes = await unconfiguredSales.client
+      .post(unconfiguredSales.base + '/voice/read-aloud')
+      .send({ text: '测试未配置语音' })
+      .expect(503);
+    expect(errRes.body?.error?.code).toBe('VOICE_NOT_CONFIGURED');
+  } finally {
+    upstream.clients.forEach(peer => peer.terminate());
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});
