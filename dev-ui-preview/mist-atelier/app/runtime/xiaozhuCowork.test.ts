@@ -652,4 +652,55 @@ describe('Wave 23 Track 1: SSE-aware foreground polling and waiting_* load reduc
   expect(cowork.busy).toBe(false);
   expect(cowork.tasks.map(t => t.id).sort()).toEqual(['t-a', 't-b']);
  });
+
+ it('Track C P0-4 & P0-1: keeps streamedResult during done RTT without blank flash, exposes clearSendError, and unwraps floating drawer carryover prefix', async () => {
+  expect(splitRequest('【此前悬浮对话】\n我：看下订单\n小竹：共3张\n【本次继续要求】\n按交期排序')).toBe('按交期排序');
+
+  const running = {
+   id: 'fg-noflash', identityId: 'personal', executor: 'platform', conversationId: 'conv-nf', state: 'running',
+   instructions: '核对无白闪', result: '', version: 1, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z',
+  };
+  const doneTask = { ...running, state: 'succeeded', result: '已落库的最终结论', version: 2, updatedAt: '2026-12-20T00:00:05Z' };
+  const sse = createControlledSseResponse();
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse.response));
+
+  let resolveTaskRead!: (val: any) => void;
+  api.mockImplementation(async (url: string, init?: RequestInit) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+   if (url.endsWith('/agent-tasks/fg-noflash')) return new Promise(resolve => { resolveTaskRead = resolve; });
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   if (init?.method === 'POST' && url.endsWith('/personal-agent/tasks')) throw Object.assign(new Error('并发任务已达上限'), { status: 429 });
+   throw new Error('unexpected url: ' + url);
+  });
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-nf' })));
+
+  // Receive streaming chunks and then SSE done while readCoworkTask is still pending
+  await act(async () => {
+   sse.push('event: delta\ndata: {"chunk":"流式正在输出的完整内容"}\n\n');
+   sse.push('event: done\ndata: {"state":"succeeded"}\n\n');
+  });
+  // MUST retain streamingResult during the readCoworkTask RTT (zero blank flash!)
+  expect(cowork.tasks[0]?.streamingResult).toBe('流式正在输出的完整内容');
+
+  // Once readCoworkTask resolves with persisted result, merged result takes over and streamingResult clears
+  await act(async () => {
+   resolveTaskRead({ item: doneTask });
+   await Promise.resolve();
+  });
+  expect(cowork.tasks[0]?.state).toBe('succeeded');
+  expect(cowork.tasks[0]?.result).toBe('已落库的最终结论');
+  expect(cowork.tasks[0]?.streamingResult).toBeUndefined();
+
+  // clearSendError dismisses sendError cleanly
+  await act(async () => { await cowork.send('触发发送错误', [], 'conv-nf'); });
+  expect(cowork.sendError).toContain('并发任务已达上限');
+  await act(async () => { cowork.clearSendError(); });
+  expect(cowork.sendError).toBe('');
+ });
 });

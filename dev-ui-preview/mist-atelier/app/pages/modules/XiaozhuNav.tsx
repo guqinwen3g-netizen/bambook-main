@@ -3,6 +3,7 @@ import React from 'react';
 import { FileText, ListChecks, MoreHorizontal, PenLine, Search, ShieldCheck, SquarePen, Trash2, Zap } from 'lucide-react';
 import { ActionMenu, Button, Checkbox, Icon, Pill, useToast, type Tone } from '../../../../../components/mist';
 import { agentProposalRisk, AGENT_RISK_LABEL, type AgentProposal } from '../../../../../server/src/shared/mistAgentProposals';
+import type { AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { ui, uiText } from '../../../../../services/interfaceLanguage';
 import { mistApiRequest, useOptionalMistWorkspace } from '../../runtime/workspace';
@@ -145,6 +146,8 @@ export function XiaozhuProposalList({
   currentUserId: userIdProp,
   getRevision: getRevisionProp,
   onBatchDone,
+  tasks,
+  automationRules,
 }: {
   proposals: AgentProposal[];
   onOpen: (id: string) => void;
@@ -153,6 +156,8 @@ export function XiaozhuProposalList({
   currentUserId?: string;
   getRevision?: () => number | undefined;
   onBatchDone?: (message: string) => void;
+  tasks?: ReadonlyArray<Pick<AgentTaskView, 'id' | 'name' | 'automationId'>>;
+  automationRules?: ReadonlyArray<Pick<AutomationRule, 'id' | 'name'>>;
 }) {
   const workspace = useOptionalMistWorkspace();
   const session = useOptionalMistSession();
@@ -163,6 +168,18 @@ export function XiaozhuProposalList({
   const state = stateProp !== undefined ? stateProp : workspace?.state ?? null;
   const currentUserId = userIdProp ?? session?.user?.id;
   const getRevision = getRevisionProp ?? (() => revisionRef.current);
+  const taskById = React.useMemo(() => new Map((tasks ?? []).map(t => [t.id, t])), [tasks]);
+  const ruleById = React.useMemo(() => new Map((automationRules ?? []).map(r => [r.id, r])), [automationRules]);
+  const sourceLabelOf = (proposal: AgentProposal): string => {
+    const task = proposal.taskId ? taskById.get(proposal.taskId) : undefined;
+    if (task?.automationId) {
+      const ruleName = ruleById.get(task.automationId)?.name?.trim();
+      return ruleName ? ui`自动规则 · ${ruleName}` : uiText('自动规则');
+    }
+    if (task?.name?.trim()) return ui`来自任务 · ${task.name.trim()}`;
+    if (proposal.agentIdentity?.name?.trim()) return ui`来自 ${proposal.agentIdentity.name.trim()}`;
+    return '';
+  };
 
   const eligible = React.useMemo(
     () => proposals.filter(p => isBatchConfirmableDraftProposal(p, currentUserId, state)),
@@ -213,9 +230,13 @@ export function XiaozhuProposalList({
           const risk = agentProposalRisk(p, state);
           const canBatch = eligibleIds.has(p.id);
           const display = formatProposalDisplay(p, state);
+          const sourceLabel = sourceLabelOf(p);
           const itemButton = (
             <button type="button" key={!batchEnabled ? p.id : undefined} className="mist-xz-item" style={batchEnabled ? { flex: 1 } : undefined} onClick={() => onOpen(p.id)}>
-              <span className="mist-xz-item-t">{display.title}</span>
+              <span className="mist-xz-item-t">
+                <span>{display.title}</span>
+                {sourceLabel && <small className="mist-sub" data-proposal-source style={{ display: 'block', marginTop: 2 }}>{sourceLabel}</small>}
+              </span>
               <Pill tone={RISK_TONE[risk]}>{uiText(AGENT_RISK_LABEL[risk])}</Pill>
             </button>
           );
@@ -246,18 +267,21 @@ export function XiaozhuProposalList({
             const doneSet = new Set(confirmedIds);
             setSelectedIds(prev => prev.filter(id => !doneSet.has(id)));
             toast(message);
+            window.dispatchEvent(new Event('bambook:agent-task-update'));
             onBatchDone?.(message);
           }}
           onPartialFailure={confirmedIds => {
             if (!confirmedIds.length) return;
             const doneSet = new Set(confirmedIds);
             setSelectedIds(prev => prev.filter(id => !doneSet.has(id)));
+            window.dispatchEvent(new Event('bambook:agent-task-update'));
           }}
           onRecoverOriginal={workspace?.recover ? async (proposalId: string) => {
             if (!pendingProposalConfirmMatches(workspace.pending, proposalId)) return false;
             const pendingRequestId = workspace.pending?.requestId;
-            const receipt = await workspace.recover();
-            return !!receipt && (!pendingRequestId || receipt.requestId === pendingRequestId);
+            if (!pendingRequestId) return false;
+            const receipt = await workspace.recover({ requestId: pendingRequestId, receiptOnly: true });
+            return !!receipt && receipt.requestId === pendingRequestId;
           } : undefined}
         />
       )}

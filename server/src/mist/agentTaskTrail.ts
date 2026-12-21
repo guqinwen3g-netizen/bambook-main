@@ -79,10 +79,11 @@ export function platformTrail(steps: PlatformTaskStep[] | undefined, attachments
       }
       case 'bambook_commands': out.push({ ...base, kind: 'read', label: '查看可用操作' }); break;
       case 'bambook_manual': {
-        const q = text(args.query, 40), count = completed && !failed && Array.isArray(result?.items) ? result.items.length : undefined;
+        const q = text(args.query, 40), count = completed && !failed && Array.isArray(result?.guides) ? result.guides.length : undefined;
         out.push({ ...base, kind: 'read', label: `查阅操作手册${q ? ` “${q}”` : ''}${count !== undefined ? ` · ${count} 条` : ''}` });
         break;
       }
+      case 'bambook_fabric_cost_calc': out.push({ ...base, kind: 'read', label: '核算面料工艺成本' }); break;
       case 'bambook_audit': out.push({ ...base, kind: 'read', label: '查看操作记录' }); break;
       case 'bambook_file_text': {
         const observedName=text(result?.file?.name,60);

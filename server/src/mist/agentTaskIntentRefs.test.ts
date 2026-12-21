@@ -1,6 +1,6 @@
 import {expect,it} from 'vitest';
 import {createMistState} from '../shared/mistWorkspace';
-import {normalizeAgentTaskIntentRefs} from '../shared/mistAgentTasks';
+import {AGENT_TASK_INTENT_KINDS,normalizeAgentTaskIntentRefs} from '../shared/mistAgentTasks';
 import {taskIntentReadTargets,validateTaskIntentRefs,taskIntentRefsVisible,taskIntentCeilingAllows,nextTaskIntentRead} from './agentTaskIntentRefs';
 import {AGENT_OBJECT_TYPES} from './agentRead';
 const actor:any={userId:'owner',roles:[],departmentIds:[],authorizationLoaded:true,permissions:['orders:read','invoices:read']};
@@ -26,4 +26,37 @@ it('requires completed exact MCP gets and preserves failed and compacted read bo
  expect(nextTaskIntentRead([...refs],[step('order','A',{object:{id:'other'}})])).toEqual({failed:true});expect(nextTaskIntentRead([...refs],[step('order','A',{error:true})])).toEqual({failed:true});
  expect(nextTaskIntentRead([...refs],[step('order','A',{object:{id:'A'},truncated:true})]).plan?.arguments).toEqual({type:'invoice',id:'B'});
  expect(nextTaskIntentRead([...refs],[step('order','A',{truncated:true},true)]).plan?.arguments.id).toBe('B');expect(nextTaskIntentRead([...refs],[step('order','A',{error:true},true)])).toEqual({failed:true});
+});
+
+it('Track C P1-5: supports all 15 @reference intent kinds and enforces sensitive:cost on fabricCostStandards', () => {
+  expect(AGENT_TASK_INTENT_KINDS).toHaveLength(15);
+  const allRefs = AGENT_TASK_INTENT_KINDS.map(kind => ({ kind, id: `id-${kind}` }));
+  expect(normalizeAgentTaskIntentRefs(allRefs.slice(0, 12))).toHaveLength(12);
+  const targets = taskIntentReadTargets(allRefs);
+  expect(targets).toHaveLength(15);
+  for (const target of targets) {
+    expect(AGENT_OBJECT_TYPES.some(t => t.type === target.type), `missing type ${target.type}`).toBe(true);
+  }
+
+  const visible = state();
+  visible.platform.fabricCostStandards = [{ id: 'fcs-1', name: '精纺标准' } as any];
+  visible.fulfillment.qcTasks = [{ id: 'qc-1', code: 'QC-01' } as any];
+  visible.fulfillment.shippingPlans = [{ id: 'sp-1', code: 'SP-01' } as any];
+
+  const pricingOnly: any = { ...actor, permissions: ['pricing:read', 'qc:read', 'shipments:read'] };
+  const pricingAndCost: any = { ...actor, permissions: ['pricing:read', 'sensitive:cost', 'qc:read', 'shipments:read'] };
+
+  // Without sensitive:cost, fabricCostStandards must be rejected / invisible / denied by ceiling
+  expect(() => validateTaskIntentRefs([{ kind: 'fabricCostStandards', id: 'fcs-1' }], pricingOnly, visible)).toThrow('引用记录不存在');
+  expect(taskIntentRefsVisible([{ kind: 'fabricCostStandards', id: 'fcs-1' }], pricingOnly, visible)).toBe(false);
+  expect(taskIntentCeilingAllows([{ kind: 'fabricCostStandards', id: 'fcs-1' }], ['pricing:read'])).toBe(false);
+
+  // With both pricing:read and sensitive:cost, fabricCostStandards passes along with new kinds (qcTasks, shippingPlans)
+  expect(validateTaskIntentRefs([
+    { kind: 'fabricCostStandards', id: 'fcs-1' },
+    { kind: 'qcTasks', id: 'qc-1' },
+    { kind: 'shippingPlans', id: 'sp-1' },
+  ], pricingAndCost, visible)).toHaveLength(3);
+  expect(taskIntentRefsVisible([{ kind: 'fabricCostStandards', id: 'fcs-1' }], pricingAndCost, visible)).toBe(true);
+  expect(taskIntentCeilingAllows([{ kind: 'fabricCostStandards', id: 'fcs-1' }], ['pricing:read', 'sensitive:cost'])).toBe(true);
 });

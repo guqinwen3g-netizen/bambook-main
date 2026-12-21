@@ -7,7 +7,7 @@ import{tmpdir}from'node:os';import path from'node:path';import{randomUUID}from'n
 import{createMistLocalRuntime}from'./local';import{createMistServer}from'./server';
 import{SERVICE_KEY_HEADER}from'./agentIdentities';
 import type{MistPlatformTaskWorker}from'./platformTaskWorker';
-import {createSharedReadSnapshotRepo,formatMcpReply,invokeParallelReadSteps,invokePlatformTaskTool,platformTaskClock}from'./platformTaskWorker';
+import {createSharedReadSnapshotRepo,formatMcpReply,invokeParallelReadSteps,invokePlatformTaskTool,isSimpleGreetingOrIdentityQuestion,platformTaskClock,scrubProgressLabel,toolStatusLabel}from'./platformTaskWorker';
 import {platformTaskStream}from'./platformTaskStream';
 import type{MistRepository}from'./repository';
 import{createLlmCompleter,type LlmCompletionInput}from'../ai/llmProviders';
@@ -2647,4 +2647,105 @@ it('W169: createSharedReadSnapshotRepo clears pending after rejection so the nex
   const secondOk = await reader.mcpRepository.getForAgent({} as any, 'ws-1');
   expect(secondOk).toBe(snap);
   expect(getForAgent).toHaveBeenCalledTimes(2);
+});
+
+it('Track C P0-4: awaits releasePlatformTask before emitting SSE done, supports greeting fast-path, scrubs tool/permission labels, and renders actorContext & virtual reads safely', async () => {
+  // 1. Greeting/identity classifier positive & negative boundaries
+  expect(isSimpleGreetingOrIdentityQuestion('你好')).toBe(true);
+  expect(isSimpleGreetingOrIdentityQuestion('你好，你叫什么名字？')).toBe(true);
+  expect(isSimpleGreetingOrIdentityQuestion('你能做什么')).toBe(true);
+  expect(isSimpleGreetingOrIdentityQuestion('Who are you?')).toBe(true);
+  expect(isSimpleGreetingOrIdentityQuestion('你好，帮我查一下本月订单')).toBe(false);
+  expect(isSimpleGreetingOrIdentityQuestion('怎么创建发票？')).toBe(false);
+
+  // 2. scrubProgressLabel & toolStatusLabel remove internal tool names and raw permission codes
+  expect(scrubProgressLabel('先调用 bambook_query 校验 orders:write 与 sensitive:cost 权限')).toBe('先调用 查询业务记录 校验 对应业务权限 与 对应业务权限 权限');
+  expect(toolStatusLabel({ name: 'bambook_query', arguments: {}, progress: '通过 bambook_get 核对 pricing:admin 权限' })).toBe('通过 核对单据详情 核对 对应业务权限 权限');
+  expect(toolStatusLabel({ name: 'bambook_query', arguments: {} })).not.toMatch(/bambook_/);
+
+  // 3. Greeting fast-path finishes in 1 LLM call on plain-text reply without MODEL_PLAN_INVALID retry,
+  //    systemPrompt identifies 小竹 and forbids vendor/tool/internal-field leaks, and actorContext sits alongside task in facts.
+  const capturedInputs: LlmCompletionInput[] = [];
+  const completeGreeting = vi.fn(async (input: LlmCompletionInput) => {
+    capturedInputs.push(input);
+    return '你好，我是 Bambook 的个人工作助手「小竹」，可以帮你查询订单、核对单据和准备业务草稿。';
+  });
+  const f1 = await fixture(completeGreeting, { mode: 'read' });
+  const origContext = f1.repository.platformTaskContext.bind(f1.repository);
+  vi.spyOn(f1.repository, 'platformTaskContext').mockImplementation(async (actorArg, opts) => ({
+    ...(await origContext(actorArg, opts)),
+    actorContext: { userName: '林测试', roleLabels: ['业务主管'], departments: ['外贸一部'], companyName: '测试纺织有限公司' },
+  } as any));
+  f1.worker.start(3_600_000);
+  const { item: greetTask } = (await f1.human.post(f1.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '问候', instructions: '你好，你叫什么名字？',
+  }).expect(201)).body;
+  await f1.drain();
+  expect(completeGreeting).toHaveBeenCalledTimes(1);
+  expect(capturedInputs[0].systemPrompt).toContain('「小竹」（Xiaozhu）');
+  expect(capturedInputs[0].systemPrompt).toContain('严禁声称“我没有名字”');
+  expect(capturedInputs[0].systemPrompt).toContain('effectiveStatus');
+  const greetMsg = String(capturedInputs[0].messages[0].content);
+  const greetFacts = JSON.parse(greetMsg.slice(greetMsg.indexOf('{"task":')));
+  expect(Object.keys(greetFacts).slice(0, 2)).toEqual(['task', 'actorContext']);
+  expect(greetFacts.actorContext).toEqual({
+    userName: '林测试',
+    roleLabels: ['业务主管'],
+    departments: ['外贸一部'],
+    companyName: '测试纺织有限公司',
+  });
+  expect(await f1.current(greetTask.id)).toMatchObject({
+    state: 'succeeded',
+    result: '你好，我是 Bambook 的个人工作助手「小竹」，可以帮你查询订单、核对单据和准备业务草稿。',
+  });
+
+  // 4. SSE done race fix: releasePlatformTask MUST resolve strictly BEFORE platformTaskStream.complete fires
+  const events: string[] = [];
+  const f2 = await fixture(async () => { throw new Error('MODEL_UNAVAILABLE'); }, { mode: 'read' });
+  const origRelease = f2.repository.releasePlatformTask.bind(f2.repository);
+  vi.spyOn(f2.repository, 'releasePlatformTask').mockImplementation(async (actorArg, issue) => {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const res = await origRelease(actorArg, issue);
+    events.push('release_persisted');
+    return res;
+  });
+  f2.worker.start(3_600_000);
+  const { item: raceTask } = (await f2.human.post(f2.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '竞态核验', instructions: '帮我查询当前订单进度。',
+  }).expect(201)).body;
+  const unsub = platformTaskStream.subscribe(`${f2.workspace.id}:${raceTask.id}`, ev => {
+    if (ev.type === 'done') events.push('sse_done');
+  });
+  try {
+    await f2.drain();
+  } finally {
+    unsub();
+  }
+  expect(events).toEqual(['release_persisted', 'sse_done']);
+  const afterRace = await f2.current(raceTask.id);
+  expect(afterRace.state).toBe('queued');
+  expect(afterRace.checkpoint).toContain('小竹服务暂时繁忙');
+
+  // 5. Virtual read types (pending_review / todo_task / workspace_member / company_settings_summary) succeed inside platform task without 403
+  let vStep = 0;
+  const f3 = await fixture(async () => {
+    vStep++;
+    if (vStep === 1) {
+      return JSON.stringify({
+        calls: [
+          { name: 'bambook_query', arguments: { type: 'pending_review' } },
+          { name: 'bambook_query', arguments: { type: 'todo_task' } },
+          { name: 'bambook_query', arguments: { type: 'workspace_member' } },
+          { name: 'bambook_query', arguments: { type: 'company_settings_summary' } },
+        ],
+      });
+    }
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已核对四类虚拟只读对象。' });
+  }, { mode: 'read' });
+  f3.worker.start(3_600_000);
+  const { item: virtualTask } = (await f3.human.post(f3.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: '核对待办与审批', instructions: '帮我查待审批、待办、团队成员和公司基础设置。',
+  }).expect(201)).body;
+  await f3.drain();
+  expect(await f3.current(virtualTask.id)).toMatchObject({ state: 'succeeded', result: '已核对四类虚拟只读对象。' });
 });

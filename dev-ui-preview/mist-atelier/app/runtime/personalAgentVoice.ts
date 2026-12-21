@@ -9,8 +9,21 @@ export { formatVoiceErrorMessage };
 export type VoiceState = 'idle' | 'connecting' | 'listening' | 'speaking' | 'error';
 export type PendingVoiceUiDemo = { id: number; prompt: string; autoExecute: boolean };
 export const VOICE_UI_DEMO_DELAY_MS = 450;
-type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval> };
+type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval>; cleanupContextListener?: () => void };
 type VoiceTaskBinding = { taskId: string; questionId?: string };
+const TERMINAL_VOICE_TASK_STATES = new Set(['succeeded', 'failed', 'cancelled', 'expired', 'budget_exhausted', 'access_changed']);
+const STALE_BINDING_ERROR_CODES = new Set([
+  'AGENT_TASK_CHANGED',
+  'AGENT_TASK_NOT_READY',
+  'AGENT_TASK_BUDGET',
+  'AGENT_TASK_EXPIRED',
+  'AGENT_TASK_CANCELLED',
+  'AGENT_TASK_ACCESS_CHANGED',
+  'VOICE_ACCESS_CHANGED',
+  'NOT_FOUND',
+]);
+const isTerminalVoiceTask = (task: Partial<AgentTaskView> | undefined): boolean =>
+  Boolean(task?.contentRestricted || (typeof task?.state === 'string' && TERMINAL_VOICE_TASK_STATES.has(task.state)));
 /** A call stays with its original account, company and conversation. */
 export function usePersonalAgentVoice(
   scope: string,
@@ -24,6 +37,7 @@ export function usePersonalAgentVoice(
   const storedConversationId = conversationId?.startsWith('legacy_') ? undefined : conversationId;
   const [state, setState] = React.useState<VoiceState>('idle'), [error, setError] = React.useState('');
   const [muted, setMuted] = React.useState(false), [transcript, setTranscript] = React.useState(''), [reply, setReply] = React.useState('');
+  const mutedRef = React.useRef(false);
   const [pendingUiDemo, setPendingUiDemo] = React.useState<PendingVoiceUiDemo | null>(null);
   const resources = React.useRef<Resources>({}), generation = React.useRef(0), selection = React.useRef<VoiceTaskBinding | undefined>(undefined);
   const demoTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -69,6 +83,7 @@ export function usePersonalAgentVoice(
     clearDemoTimer();
     const r = resources.current; resources.current = {};
     if (r.timer) clearInterval(r.timer);
+    r.cleanupContextListener?.();
     r.stream?.getTracks().forEach(track => track.stop());
     if (r.capture) {
       r.capture.onprocessorerror = null;
@@ -84,7 +99,7 @@ export function usePersonalAgentVoice(
     }
     void r.player?.close();
   }, [clearDemoTimer]);
-  const end = React.useCallback(() => { dispose(); setPendingUiDemo(null); setState('idle'); setMuted(false); }, [dispose]);
+  const end = React.useCallback(() => { dispose(); setPendingUiDemo(null); setState('idle'); mutedRef.current = false; setMuted(false); }, [dispose]);
   const voiceConfiguredRef = React.useRef<boolean | null>(null);
   React.useEffect(() => {
     voiceConfiguredRef.current = null;
@@ -95,7 +110,7 @@ export function usePersonalAgentVoice(
       .catch(() => { /* 点击时再实查 */ });
     return () => { alive = false; };
   }, [workspaceId]);
-  React.useEffect(() => { setState('idle'); setError(''); setTranscript(''); setReply(''); setPendingUiDemo(null); selection.current = undefined; return dispose; }, [callScope, dispose]);
+  React.useEffect(() => { setState('idle'); setError(''); mutedRef.current = false; setMuted(false); setTranscript(''); setReply(''); setPendingUiDemo(null); selection.current = undefined; return dispose; }, [callScope, dispose]);
   const start = React.useCallback(async (taskId?: string, questionId?: string) => {
     if (!workspaceId || liveScope.current !== callScope) return;
     dispose(); const epoch = generation.current, r: Resources = {}; resources.current = r;
@@ -103,9 +118,9 @@ export function usePersonalAgentVoice(
     const fail = (message: string, code?: string) => {
       if (!current()) return;
       if (code === 'VOICE_ACCESS_CHANGED') { selection.current = undefined; setReply(''); }
-      dispose(); setPendingUiDemo(null); setState('error'); setError(message); setMuted(false);
+      dispose(); setPendingUiDemo(null); setState('error'); setError(message); mutedRef.current = false; setMuted(false);
     };
-    setState('connecting'); setError(''); setMuted(false); setTranscript(''); setReply(''); setPendingUiDemo(null);
+    setState('connecting'); setError(''); mutedRef.current = false; setMuted(false); setTranscript(''); setReply(''); setPendingUiDemo(null);
     if (taskId) selection.current = { taskId, questionId };
     let ticketBinding: VoiceTaskBinding | undefined;
     try {
@@ -154,9 +169,24 @@ export function usePersonalAgentVoice(
       r.stream = stream;
       for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => fail('麦克风已断开，已交办事项继续执行'), { once: true });
       const context = r.player.getAudioContext();
-      if (context.state !== 'running' && context.state !== 'closed' && typeof context.resume === 'function') {
-        void Promise.resolve(context.resume()).catch(() => undefined);
+      let resumingContext = false;
+      const tryResumeContext = () => {
+        if (!current() || resumingContext) return;
+        const ctxState = context.state as string;
+        if ((ctxState === 'suspended' || ctxState === 'interrupted') && typeof context.resume === 'function') {
+          resumingContext = true;
+          void Promise.resolve(context.resume())
+            .catch(() => undefined)
+            .finally(() => { resumingContext = false; });
+        }
+      };
+      if (typeof context.addEventListener === 'function') {
+        context.addEventListener('statechange', tryResumeContext);
+        r.cleanupContextListener = () => {
+          context.removeEventListener?.('statechange', tryResumeContext);
+        };
       }
+      tryResumeContext();
       await context.audioWorklet.addModule(new URL('./voiceCapture.worklet.js', import.meta.url));
       if (!current()) return;
       ticketBinding = selection.current;
@@ -187,13 +217,13 @@ export function usePersonalAgentVoice(
           };
           r.source.connect(r.capture); r.capture.connect(r.gain); r.gain.connect(context.destination);
           // iOS Safari may leave AudioContext suspended/interrupted after getUserMedia or a prior call.
-          if (context.state !== 'running' && context.state !== 'closed' && typeof context.resume === 'function') {
-            void Promise.resolve(context.resume()).catch(() => undefined);
-          }
+          tryResumeContext();
           setState('listening');
           r.timer = setInterval(() => {
             if (!current()) return;
-            if (context.state === 'closed') { fail('语音设备已关闭，已交办事项继续执行'); return; }
+            const ctxState = context.state as string;
+            if (ctxState === 'closed') { fail('语音设备已关闭，已交办事项继续执行'); return; }
+            if (ctxState === 'suspended' || ctxState === 'interrupted') tryResumeContext();
             setState(r.player?.isPlaying() ? 'speaking' : 'listening');
           }, 150);
         } else if (message.type === 'speech_started') { userSpeakingRef.current = true; r.player?.stop(); setReply(''); clearPendingUiDemo(); }
@@ -203,8 +233,12 @@ export function usePersonalAgentVoice(
         else if (message.type === 'audio') void r.player?.enqueue(message.audio).catch(() => fail('语音播放失败，请重试'));
         else if (message.type === 'task' && message.item?.id) {
           const selected = selection.current;
-          // A poll can show a text answer from another tab. Only the voice receipt settles our selected question.
-          if (selected?.taskId !== message.item.id || selected?.questionId === message.answeredQuestionId) selection.current = { taskId:message.item.id };
+          if (isTerminalVoiceTask(message.item)) {
+            if (selected?.taskId === message.item.id) selection.current = undefined;
+          } else if (selected?.taskId !== message.item.id || selected?.questionId === message.answeredQuestionId) {
+            // A poll can show a text answer from another tab. Only the voice receipt settles our selected question.
+            selection.current = { taskId: message.item.id };
+          }
           onTaskRef.current(message.item);
         }
         else if (message.type === 'ui_demo' && typeof message.prompt === 'string' && message.prompt.trim()) {
@@ -231,19 +265,20 @@ export function usePersonalAgentVoice(
       socket.onerror = () => fail('语音连接失败，请重试');
       socket.onclose = () => fail('语音已断开，已交办事项继续执行');
     } catch (e) {
-      if (current() && ticketBinding?.questionId && selection.current === ticketBinding && (e as {code?:string})?.code === 'AGENT_TASK_CHANGED') {
+      const code = (e as { code?: string })?.code;
+      if (current() && ticketBinding && selection.current === ticketBinding && typeof code === 'string' && STALE_BINDING_ERROR_CODES.has(code)) {
         selection.current = undefined;
       }
-      fail(formatVoiceErrorMessage(e), (e as {code?:string})?.code);
+      fail(formatVoiceErrorMessage(e), code);
     }
   }, [workspaceId, callScope, storedConversationId, dispose, clearPendingUiDemo, dispatchUiDemo, isDirty]);
   const toggleMute = React.useCallback(() => {
-    setMuted(prev => {
-      const next = !prev, r = resources.current;
-      r.stream?.getAudioTracks().forEach(track => { track.enabled = !next; });
-      if (r.socket?.readyState === WebSocket.OPEN) r.socket.send(JSON.stringify({ type: 'mute', muted: next }));
-      return next;
-    });
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    const r = resources.current;
+    r.stream?.getAudioTracks().forEach(track => { track.enabled = !next; });
+    if (r.socket?.readyState === WebSocket.OPEN) r.socket.send(JSON.stringify({ type: 'mute', muted: next }));
   }, []);
   const interrupt = React.useCallback(() => {
     clearPendingUiDemo();
@@ -253,6 +288,10 @@ export function usePersonalAgentVoice(
   }, [clearPendingUiDemo]);
   const followTask = React.useCallback((task: AgentTaskView) => {
     if (liveScope.current !== callScope || (conversationId && task.conversationId !== storedConversationId)) return;
+    if (isTerminalVoiceTask(task)) {
+      if (selection.current?.taskId === task.id) selection.current = undefined;
+      return;
+    }
     if (selection.current?.taskId !== task.id) selection.current = { taskId:task.id };
     const socket = resources.current.socket;
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'bind_task', taskId: task.id }));

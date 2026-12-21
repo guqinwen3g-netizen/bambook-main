@@ -386,3 +386,62 @@ it('W109: keeps completed tasks snapshot stable under StrictMode with real typew
     window.cancelAnimationFrame = origCancelRaf;
   }
 });
+
+it('Track C P0-2, P1-1 & P1-5: supports stop/release on paused & budget_exhausted, attachment retry on expired/budget_exhausted, inline batch bar for >=2 drafts, and expanded record VIEWs', async () => {
+  const f = { ...fns(), onBatchConfirm: vi.fn() };
+  const file = { id: 'att-1', name: 'spec.pdf', size: 120, mimeType: 'application/pdf' };
+  const pausedTask = task({ id: 't-paused', name: '暂停任务', state: 'paused', canControl: true, conversationId: 'conv-1' });
+  const exhaustedTask = task({ id: 't-exhaust', name: '超限任务', state: 'budget_exhausted', canControl: true, conversationId: 'conv-1', attachments: [file], checkpoint: '已达步数上限' });
+  const expiredTask = task({ id: 't-expired', name: '过期任务', state: 'expired', canControl: false, conversationId: 'conv-1', attachments: [file] });
+  const batchTask = task({
+    id: 't-batch',
+    name: '批量草稿任务',
+    state: 'waiting_human',
+    waitingProposalIds: ['bp-1', 'bp-2'],
+    conversationId: 'conv-1',
+    trail: [{ at: '', kind: 'read', label: '读取库存批次 LOT-1', ref: { type: 'stock', id: 'stk-1', label: 'LOT-1' } }],
+  });
+  const bp1 = proposal({ id: 'bp-1', ownerId: 'u-1', command: { type: 'development.saveDraft', payload: { values: { name: '草稿1' }, fileIds: [] } }, summary: ['保存草稿1'] });
+  const bp2 = proposal({ id: 'bp-2', ownerId: 'u-1', command: { type: 'development.saveDraft', payload: { values: { name: '草稿2' }, fileIds: [] } }, summary: ['保存草稿2'] });
+
+  await act(async () => root.render(
+    <MistRoot>
+      <XiaozhuThread
+        tasks={[pausedTask, exhaustedTask, expiredTask, batchTask]}
+        index={index}
+        proposals={[bp1, bp2]}
+        currentUserId="u-1"
+        controls={{ 't-exhaust': { busy: false, error: '释放重试失败' } }}
+        {...f}
+      />
+    </MistRoot>,
+  ));
+
+  // 1. paused has Stop button; budget_exhausted has "结束并释放名额" button & error; expired has NO stop button
+  await act(async () => getByRole(host, 'button', { name: '停止任务 暂停任务' }).click());
+  expect(f.onCancel).toHaveBeenCalledWith(expect.objectContaining({ id: 't-paused' }));
+  await act(async () => getByRole(host, 'button', { name: '结束并释放名额 超限任务' }).click());
+  expect(f.onCancel).toHaveBeenCalledWith(expect.objectContaining({ id: 't-exhaust' }));
+  expect(host.textContent).toContain('释放重试失败');
+  expect(queryByRole(host, 'button', { name: /过期任务/ })).toBeNull();
+
+  // 2. Both budget_exhausted and expired with attachments allow retry
+  const retryButtons = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="重新提问"]')];
+  expect(retryButtons.length).toBeGreaterThanOrEqual(3); // paused, exhausted, expired
+  await act(async () => retryButtons[1].click());
+  expect(f.onRetry).toHaveBeenCalledWith(expect.objectContaining({ id: 't-exhaust' }));
+  await act(async () => retryButtons[2].click());
+  expect(f.onRetry).toHaveBeenCalledWith(expect.objectContaining({ id: 't-expired' }));
+
+  // 3. Inline batch confirm bar appears for >= 2 batchable pending draft proposals
+  const batchBar = host.querySelector('[data-xiaozhu-thread-batch-bar="t-batch"]');
+  expect(batchBar).not.toBeNull();
+  expect(batchBar!.textContent).toContain('本轮有 2 条待确认草稿');
+  await act(async () => getByRole(batchBar as HTMLElement, 'button', { name: '批量确认草稿' }).click());
+  expect(f.onBatchConfirm).toHaveBeenCalledExactlyOnceWith([bp1, bp2]);
+
+  // 4. Expanded VIEW fallback routes `stock` trail ref without explicit ref.view to 'inventory'
+  await act(async () => getByRole(host, 'button', { name: '办理过程' }).click());
+  await act(async () => getByRole(host, 'button', { name: '读取库存批次 LOT-1' }).click());
+  expect(f.onOpenRecord).toHaveBeenCalledWith('inventory', 'stk-1', undefined);
+});

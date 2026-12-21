@@ -837,3 +837,82 @@ it('fences askTaskQuestion retries and finishTaskSession terminal retries by sta
   await expect(tx(d => finishTaskSession(d, actor, control, 'worker-1', { requestId: finishReqId, outcome: 'succeeded', result: '已核对完成。' }, now)))
     .rejects.toMatchObject({ code: 'AGENT_TASK_CONTROL_INVALID', status: 401 });
 });
+
+it('Track C P0-2 & P1-2: excludes budget_exhausted from active limit, sets expired canControl=false, resets failures on resume, pre-checks daily limit, and softens pause copy', async () => {
+  // 1. budget_exhausted tasks do NOT consume ACTIVE_TASK_LIMIT (10)
+  const exhaustedIds: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const t = i === 0
+      ? (await tx(d => taskRecord(d, workspaceId, taskId))).value
+      : await tx(d => createTask(d, actor, workspaceId, { requestId: randomUUID(), identityId, name: `限额任务-${i}`, instructions: '测试限额名额释放' }, now));
+    exhaustedIds.push(t.id);
+    await tx(async d => {
+      const rec = await taskRecord(d, workspaceId, t.id);
+      await d.mistCommandReceipt.updateMany({
+        where: { workspaceId, requestId: TASK_PREFIX + t.id },
+        data: { result: { ...rec.row.result, __agentTask: { ...rec.value, state: 'queued', stepsUsed: 200 } } },
+      });
+    });
+  }
+  const exhaustedView = taskView((await tx(d => taskRecord(d, workspaceId, exhaustedIds[0]))).value, actor, now);
+  expect(exhaustedView.state).toBe('budget_exhausted');
+  expect(exhaustedView.canControl).toBe(true);
+
+  // Creating an 11th task succeeds because all 10 existing tasks are budget_exhausted
+  const freshPlatform = await tx(d => createTask(d, actor, workspaceId, {
+    requestId: randomUUID(), identityId, name: '恢复验证', instructions: '验证恢复与限额', executor: 'platform',
+  }, now));
+  expect(freshPlatform.state).toBe('queued');
+
+  // 2. Expired tasks return canControl: false
+  const freshRec = (await tx(d => taskRecord(d, workspaceId, freshPlatform.id))).value;
+  expect(taskView(freshRec, actor, freshRec.expiresAt + 1)).toMatchObject({ state: 'expired', canControl: false });
+
+  // 3. Softened checkpoint copy on 3 model_response_invalid failures -> paused, then resume resets failures = 0
+  const platService: AgentActor = { ...service, agentExecutor: 'platform' };
+  const claimPlat = async () => {
+    const res = await tx(d => claimTask(d, platService, workspaceId, freshPlatform.id, { requestId: randomUUID(), workerId: 'plat-worker' }, make, now, []));
+    const cur = (await tx(d => taskRecord(d, workspaceId, freshPlatform.id))).value;
+    return { taskId: freshPlatform.id, workspaceId, runId: cur.lease!.id, grantHash: digest(res.token!), serviceLease: cur.authority } as AgentTaskLease;
+  };
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const lease = await claimPlat();
+    await tx(d => releasePlatformTask(d, platService, lease, 'model_response_invalid', now));
+    now += 120_000;
+  }
+  const pausedAfter3 = (await tx(d => taskRecord(d, workspaceId, freshPlatform.id))).value;
+  expect(pausedAfter3.state).toBe('paused');
+  expect(pausedAfter3.platform?.failures).toBe(3);
+  expect(pausedAfter3.checkpoint).toBe('小竹本轮处理遇到波动，已暂停；点击继续办理可从原步骤接着做。');
+
+  const resumedView = await tx(d => changeTask(d, actor, workspaceId, freshPlatform.id, 'resume', { requestId: randomUUID(), version: pausedAfter3.controlVersion }, now, []));
+  expect(resumedView.state).toBe('queued');
+  const resumedRec = (await tx(d => taskRecord(d, workspaceId, freshPlatform.id))).value;
+  expect(resumedRec.platform?.failures).toBe(0);
+
+  // One failure after resume should retry (queued, failures=1), NOT immediately re-pause
+  const leaseAfterResume = await claimPlat();
+  await tx(d => releasePlatformTask(d, platService, leaseAfterResume, 'model_unavailable', now));
+  const afterOneHiccup = (await tx(d => taskRecord(d, workspaceId, freshPlatform.id))).value;
+  expect(afterOneHiccup.state).toBe('queued');
+  expect(afterOneHiccup.platform?.failures).toBe(1);
+  expect(afterOneHiccup.checkpoint).toContain('小竹服务暂时繁忙');
+
+  // 4. resume pre-checks assertDailyRoom for platform tasks (returns 429 immediately when daily cap reached)
+  const pausedForLimit = await tx(d => changeTask(d, actor, workspaceId, freshPlatform.id, 'pause', { requestId: randomUUID(), version: afterOneHiccup.controlVersion }, now, []));
+  await tx(async d => {
+    const rec = await taskRecord(d, workspaceId, freshPlatform.id);
+    const fakeSteps = Array.from({ length: 400 }, (_, idx) => ({
+      id: `s-${idx}`,
+      at: new Date(now).toISOString(),
+      plan: { name: 'bambook_query', arguments: {} },
+      result: { results: [] },
+    }));
+    await d.mistCommandReceipt.updateMany({
+      where: { workspaceId, requestId: TASK_PREFIX + freshPlatform.id },
+      data: { result: { ...rec.row.result, __agentTask: { ...rec.value, platform: { ...rec.value.platform, steps: fakeSteps } } } },
+    });
+  });
+  await expect(tx(d => changeTask(d, actor, workspaceId, freshPlatform.id, 'resume', { requestId: randomUUID(), version: pausedForLimit.version }, now, [])))
+    .rejects.toMatchObject({ code: 'AGENT_DAILY_LIMIT', status: 429 });
+});

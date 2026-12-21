@@ -14,8 +14,19 @@ import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { mistApiRequest } from './workspace';
 import { useOptionalMistSession } from './auth';
 import { getAuthHeaders } from '../../../../services/authHeaders';
-import { splitTaskRequest as splitRequest, TASK_HISTORY_TURNS, TASK_INSTRUCTION_LIMIT } from '../../../../server/src/shared/mistTaskHistoryText';
-export { splitRequest, TASK_INSTRUCTION_LIMIT };
+import { splitTaskRequest, TASK_HISTORY_TURNS, TASK_INSTRUCTION_LIMIT } from '../../../../server/src/shared/mistTaskHistoryText';
+const FLOATING_DRAWER_HEADER = '【此前悬浮对话】\n';
+const FLOATING_DRAWER_MARK = '\n【本次继续要求】\n';
+export function splitRequest(instructions: string): string {
+  const base = splitTaskRequest(instructions);
+  const at = base.indexOf(FLOATING_DRAWER_MARK);
+  if (at < 0) return base;
+  const prefix = base.slice(0, at);
+  return base.startsWith(FLOATING_DRAWER_HEADER) || FLOATING_DRAWER_HEADER.startsWith(prefix)
+    ? base.slice(at + FLOATING_DRAWER_MARK.length)
+    : base;
+}
+export { TASK_INSTRUCTION_LIMIT };
 
 export const COWORK_ACTIVE: ReadonlyArray<AgentTaskView['state']> = ['queued', 'running', 'waiting_time', 'waiting_condition', 'waiting_human'];
 export const COWORK_POLLING_STATES: ReadonlyArray<AgentTaskView['state']> = ['queued', 'running'];
@@ -267,6 +278,15 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const sendError = visibleConversationId
     ? (sendFailures.get(visibleConversationId) ?? '')
     : (sendFailures.get('__default__') ?? ([...sendFailures.values()].at(-1) ?? ''));
+  const clearSendError = React.useCallback(() => {
+    setSendFailures(old => {
+      if (!old.size) return old;
+      if (visibleConversationId) return deleteFailureEntry(old, visibleConversationId);
+      if (old.has('__default__')) return deleteFailureEntry(old, '__default__');
+      const lastKey = [...old.keys()].at(-1);
+      return lastKey !== undefined ? deleteFailureEntry(old, lastKey) : old;
+    });
+  }, [visibleConversationId]);
   const historyRead = React.useRef<AbortController | undefined>(undefined);
   const capabilityRead = React.useRef<AbortController | undefined>(undefined);
   const moreRead = React.useRef<AbortController | undefined>(undefined);
@@ -645,15 +665,18 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
               cancelDeltaFrame();
               setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
             } else if (eventName === 'done') {
+              if (pendingDelta) flushDelta();
               streamDone = true;
               clearIdleTimer();
               cancelDeltaFrame();
-              setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
               setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
               void readCoworkTask(base, taskId, controller.signal)
                 .then(next => {
                   if (!controller.signal.aborted && live.current === scope) {
                     setTasks(old => old.map(t => mergeTaskUpdate(t, next)));
+                    if (next.result || next.contentRestricted || !COWORK_ACTIVE.includes(next.state) || next.state === 'waiting_human') {
+                      evictStreamed([taskId]);
+                    }
                     emitTaskUpdate();
                     if (COWORK_POLLING_STATES.includes(next.state)) markSse('degraded');
                   }
@@ -728,8 +751,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         .then(next => {
           if (controller.signal.aborted || live.current !== scope) return;
           retry = undefined;
-          if (next.contentRestricted) evictStreamed([next.id]);
           setTasks(old => old.map(task => mergeTaskUpdate(task, next)));
+          if (next.result || next.contentRestricted || !COWORK_ACTIVE.includes(next.state) || next.state === 'waiting_human') evictStreamed([next.id]);
           if (progressId === taskId) setStaleTask(old => old?.scope === scope && old.id === taskId ? undefined : old);
         })
         .catch(() => {
@@ -871,7 +894,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       }
       const {requestId,instructions,locale,historyTaskIds} = saved;
       const target = saved.conversationId;
-      const body = { requestId,instructions,locale,name: textPrefix(message,60), ...(target ? { conversationId:target } : {}),
+      const body = { requestId,instructions,locale,name: textPrefix(splitRequest(message) || message,60), ...(target ? { conversationId:target } : {}),
         ...(historyTaskIds !== undefined ? { historyTaskIds } : {}), ...(refs.length ? { intentRefs: refs } : {}), ...(attachmentRefs.length ? { attachmentRefs } : {}) };
       let submission: RequestInit = { method: 'POST', body: JSON.stringify(body) };
       if (files.length) {
@@ -1022,7 +1045,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       !!item.questions?.some(question=>question.id===questionId&&question.answeredAt&&question.answer===answer));
   };
   const cancel = (task:AgentTaskView) => controlTask(task,'cancel',{},item=>
-    !COWORK_ACTIVE.includes(item.state)&&item.state!=='paused');
+    !COWORK_ACTIVE.includes(item.state)&&item.state!=='paused'&&item.state!=='budget_exhausted');
   const resume = (task:AgentTaskView) => controlTask(task,'resume',{},item=>
     item.state!=='paused');
   const hasPendingSubmission = [...pending.current.values()].some(entry=>(entry.sourceConversationId??entry.conversationId)===visibleConversationId);
@@ -1037,7 +1060,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     }),
     [tasks, streamedResults, streamedStatuses],
   );
-  return { available, tasks: tasksWithStream.filter(t => !t.automationId), all: tasksWithStream, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts(false,visibleConversationId), controls, hasPendingSubmission, recoveredSubmissions, progressStale, busy, send, refreshTask, answer, cancel, resume, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track: (task: AgentTaskView) => {
+  return { available, tasks: tasksWithStream.filter(t => !t.automationId), all: tasksWithStream, loading, checkingAvailability, error, sendError, clearSendError, checkingReceipt, checkSubmission:()=>checkReceipts(false,visibleConversationId), controls, hasPendingSubmission, recoveredSubmissions, progressStale, busy, send, refreshTask, answer, cancel, resume, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track: (task: AgentTaskView) => {
     if (task.contentRestricted) evictStreamed([task.id]);
     setTasks(old => old.some(item=>item.id===task.id)
       ? old.map(item=>mergeTaskUpdate(item,task))

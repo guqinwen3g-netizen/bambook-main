@@ -238,3 +238,44 @@ it('W122 NIT-4/NIT-5: triggers @ reference picker after English punctuation (,;:
     host.remove();
   }
 });
+
+it('Track C P1-3: keeps one-click voice retry button available on error even when draft text is present', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const start = vi.fn();
+  try {
+    await act(async () => root.render(
+      <XiaozhuComposer
+        value="已输入半截草稿"
+        onChange={() => {}}
+        onSend={() => {}}
+        ready={true}
+        busy={false}
+        sources={[]}
+        onRemoveSource={() => {}}
+        onAttach={() => {}}
+        files={[]}
+        onAddFiles={() => {}}
+        onRemoveFile={() => {}}
+        attachmentRefs={[]}
+        onRemoveAttachmentRef={() => {}}
+        voice={{ state: 'error', error: '语音连接失败，请重试', start } as any}
+        voiceAvailable={true}
+        field={{ current: null }}
+        placeholder="向助手提问"
+      />,
+    ));
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe('语音连接失败，请重试');
+    const retryBtn = host.querySelector<HTMLButtonElement>('button[data-voice-retry]');
+    expect(retryBtn).not.toBeNull();
+    expect(retryBtn!.textContent).toContain('重试语音');
+    await act(async () => { retryBtn!.click(); });
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

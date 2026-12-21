@@ -845,9 +845,23 @@ export function BatchProposalConfirmDialog({
   if (!open) return null;
 
   const liveById = new Map(proposals.map(p => [p.id, p]));
-  const displayProposals = (sessionProposals.length ? sessionProposals : proposals).map(p => liveById.get(p.id) ?? p);
+  const baseProposals = sessionProposals.length ? sessionProposals : proposals;
+  const staleReasonById = new Map<string, string>();
+  const displayProposals = baseProposals.map(p => {
+    const live = liveById.get(p.id);
+    if (!confirmedSet.has(p.id)) {
+      if (!live || live.state !== 'pending') {
+        staleReasonById.set(p.id, '状态已变化，已跳过');
+      } else if (live.taskBlocked) {
+        staleReasonById.set(p.id, live.taskBlocked);
+      } else if (live.unavailable) {
+        staleReasonById.set(p.id, '提议暂不可执行，已跳过');
+      }
+    }
+    return live ?? p;
+  });
   const selectedSet = new Set(selectedIds);
-  const actionableProposals = displayProposals.filter(p => !confirmedSet.has(p.id));
+  const actionableProposals = displayProposals.filter(p => !confirmedSet.has(p.id) && !staleReasonById.has(p.id));
   const selectedProposals = actionableProposals.filter(p => selectedSet.has(p.id));
   const allSelected = actionableProposals.length > 0 && selectedProposals.length === actionableProposals.length;
   const groups = summarizeProposalGroups(displayProposals);
@@ -858,7 +872,7 @@ export function BatchProposalConfirmDialog({
     setSelectedIds(checked ? actionableProposals.map(p => p.id) : []);
   };
   const toggleOne = (id: string, checked: boolean) => {
-    if (running || confirmedSet.has(id)) return;
+    if (running || confirmedSet.has(id) || staleReasonById.has(id)) return;
     setSelectedIds(prev => (checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter(item => item !== id)));
   };
   const scrollToFailed = () => {
@@ -928,7 +942,7 @@ export function BatchProposalConfirmDialog({
         setProgress(prev => (prev ? { ...prev, completed: completedCount } : prev));
         setFailedState(null);
         setFailure('');
-        const allDone = displayProposals.every(p => nextConfirmed.has(p.id))
+        const allDone = displayProposals.every(p => nextConfirmed.has(p.id) || staleReasonById.has(p.id))
           || (remainingIds.length === 0 && !!progress && completedCount >= progress.total);
         if (allDone) {
           onDone(ui`已核对并确认 ${nextConfirmed.size} 条草稿提议`, [...nextConfirmed]);
@@ -1037,9 +1051,11 @@ export function BatchProposalConfirmDialog({
           {displayProposals.map((proposal, index) => {
             const display = formatProposalDisplay(proposal, state);
             const isConfirmed = confirmedSet.has(proposal.id);
+            const staleReason = staleReasonById.get(proposal.id);
+            const isSkipped = !isConfirmed && !!staleReason;
             const isRunningRow = running && activeId === proposal.id;
             const isFailed = failedState?.id === proposal.id;
-            const rowStatus = isConfirmed ? 'confirmed' : isFailed ? 'failed' : isRunningRow ? 'running' : 'pending';
+            const rowStatus = isConfirmed ? 'confirmed' : isSkipped ? 'skipped' : isFailed ? 'failed' : isRunningRow ? 'running' : 'pending';
             return (
               <div
                 key={proposal.id}
@@ -1059,15 +1075,17 @@ export function BatchProposalConfirmDialog({
                     ? 'var(--mist-bad-tint)'
                     : isConfirmed
                       ? 'var(--mist-ok-tint)'
-                      : isRunningRow
-                        ? 'var(--mist-accent-tint)'
-                        : 'var(--mist-card-2)',
+                      : isSkipped
+                        ? 'var(--mist-warn-tint)'
+                        : isRunningRow
+                          ? 'var(--mist-accent-tint)'
+                          : 'var(--mist-card-2)',
                 }}
               >
                 {displayProposals.length > 1 && (
                   <Checkbox
-                    checked={isConfirmed || selectedSet.has(proposal.id)}
-                    disabled={running || isConfirmed}
+                    checked={isConfirmed || (!isSkipped && selectedSet.has(proposal.id))}
+                    disabled={running || isConfirmed || isSkipped}
                     onChange={checked => toggleOne(proposal.id, checked)}
                     label={<span className="mist-sr-only">{ui`选择第 ${index + 1} 条`}</span>}
                   />
@@ -1078,6 +1096,7 @@ export function BatchProposalConfirmDialog({
                     <div className="mist-row" style={{ gap: 4, alignItems: 'center' }}>
                       {displayProposals.length > 1 && <Pill tone="neutral" plain>{proposalCategoryLabel(proposal.command.type)}</Pill>}
                       {isConfirmed && <Pill tone="ok">{uiText('已确认')}</Pill>}
+                      {isSkipped && <Pill tone="warn">{uiText('状态已变化，已跳过')}</Pill>}
                       {isRunningRow && <Pill tone="accent">{uiText('执行中')}</Pill>}
                       {isFailed && <Pill tone="bad">{uiText('失败')}</Pill>}
                     </div>
@@ -1085,6 +1104,9 @@ export function BatchProposalConfirmDialog({
                   {display.subtitleLines.map((line, lineIndex) => (
                     <span key={lineIndex} className="mist-sub">{line}</span>
                   ))}
+                  {isSkipped && staleReason && staleReason !== '状态已变化，已跳过' && (
+                    <span className="mist-sub" style={{ color: 'var(--mist-warn-ink)' }}>{uiText(staleReason)}</span>
+                  )}
                   {isFailed && failedState?.reason && (
                     <span className="mist-sub" style={{ color: 'var(--mist-bad-ink)' }}>{failedState.reason}</span>
                   )}

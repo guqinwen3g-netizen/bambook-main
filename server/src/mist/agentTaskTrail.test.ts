@@ -128,3 +128,16 @@ it('shows the physical page range when a PDF window has no readable text', () =>
   expect(last).toMatchObject({ label: '读取附件 scan.pdf', detail: '第 21 至 23 页无可提取文字', failed: true });
   expect(more).toMatchObject({ detail: '第 21 页无可提取文字；还有后续内容', failed: true });
 });
+
+it('Track C P1-5: counts bambook_manual result.guides and renders safe trail label for bambook_fabric_cost_calc', () => {
+  const [manual, manualFailed, calc] = platformTrail([
+    step('bambook_manual', { query: '退税' }, { guides: [{ id: 'g1', title: '出口退税' }, { id: 'g2', title: '报关核对' }] }),
+    step('bambook_manual', { query: '退税' }, { error: true, guides: [{ id: 'g1' }] }),
+    step('bambook_fabric_cost_calc', { standardId: 'std-1', rawMaterialPrice: 123.45 }, { finalExFactoryPriceCny: 88.88 }),
+  ]);
+  expect(manual).toMatchObject({ kind: 'read', label: '查阅操作手册 “退税” · 2 条', completed: true });
+  expect(manualFailed).toMatchObject({ kind: 'read', label: '查阅操作手册 “退税”', failed: true });
+  expect(calc).toMatchObject({ kind: 'read', label: '核算面料工艺成本', completed: true });
+  expect(JSON.stringify(calc)).not.toContain('123.45');
+  expect(JSON.stringify(calc)).not.toContain('88.88');
+});

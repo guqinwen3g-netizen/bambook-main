@@ -1429,7 +1429,9 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(summary.commands.every((c: any) => c.payload === undefined && c.types === undefined && typeof c.type === 'string' && typeof c.via === 'string')).toBe(true);
     expect(summary.availablePrefixes).toContain('order.');
     expect(summary.prefixCounts['fulfillment.']).toBeGreaterThan(50);
-    expect(summary.total).toBe(MIST_COMMAND_CATALOG.length);
+    const expectedAvailableTotal = MIST_COMMAND_CATALOG.filter(c => agentCommandSensitivity(c.type) !== 'blocked').length;
+    expect(summary.total).toBe(expectedAvailableTotal);
+    expect(summary.commands.every((c: any) => c.via !== 'blocked')).toBe(true);
     expect(summary.hasMore).toBe(true);
     expect(summary.truncated).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(summary), 'utf8')).toBeLessThanOrEqual(COMMANDS_MAX_BYTES);
@@ -2782,5 +2784,70 @@ describe('W176 MCP hardening: fabric cost error redaction, proposal summary sani
     const validDetail = await call(repo, actor, 'bambook_audit', { workspaceId: 'ws-w176', requestId: 'req-1', offset: 0, limit: 10, includeCommand: true });
     expect(validDetail.isError).toBeUndefined();
     expect(repo.agentAudit).toHaveBeenCalledTimes(1);
+  });
+
+  it('Track C P1-4: aligns bambook_preview/bambook_file_text descriptions, filters blocked commands & returns query types, and paginates bambook_query with offset', async () => {
+    const opActor = { userId: 'u-op', actorKind: 'agent', permissions: ['orders:read', 'orders:write'], agentMode: 'operate', agentSessionId: 's-1' } as any;
+    const tools = mcpToolsForActor(opActor);
+    const previewTool = tools.find(t => t.name === 'bambook_preview')!;
+    expect(previewTool.description).not.toContain('执行前先调用');
+    expect(previewTool.description).toContain('7 类安全草稿');
+    const fileTextTool = tools.find(t => t.name === 'bambook_file_text')!;
+    expect(fileTextTool.description).toContain('按分页窗口读取当前已授权附件的正文');
+    expect(fileTextTool.description).not.toMatch(/Read extractable text/i);
+    const queryTool = tools.find(t => t.name === 'bambook_query')!;
+    expect((queryTool.inputSchema as any).properties.offset).toBeDefined();
+
+    const state = {
+      orders: Array.from({ length: 5 }, (_, i) => ({
+        id: `ord-p-${i + 1}`,
+        code: `SO-PAGE-${i + 1}`,
+        customer: 'Mock Buyer',
+        status: 'confirmed',
+        createdAt: `2026-12-0${i + 1}T00:00:00Z`,
+      })),
+    };
+    const repo = {
+      ...makeRepo(opActor),
+      getForAgent: vi.fn(async () => ({ workspace: { id: 'ws-page', name: '测试公司', revision: 1, state }, actor: opActor })),
+    } as unknown as McpRepository;
+
+    // 1. bambook_commands excludes blocked commands and returns `types` on query matches too
+    const blockedCmd = MIST_COMMAND_CATALOG.find(c => agentCommandSensitivity(c.type) === 'blocked');
+    expect(blockedCmd).toBeDefined();
+    const blockedQuery = await call(repo, opActor, 'bambook_commands', { query: blockedCmd!.type });
+    expect(blockedQuery.isError).toBeUndefined();
+    expect(blockedQuery.structuredContent.commands).toEqual([]);
+    expect(blockedQuery.structuredContent.types).toBeUndefined();
+
+    const cmdWithTypes = MIST_COMMAND_CATALOG.find(c => agentCommandSensitivity(c.type) !== 'blocked' && c.types);
+    expect(cmdWithTypes).toBeDefined();
+    const matchedQuery = await call(repo, opActor, 'bambook_commands', { query: cmdWithTypes!.type });
+    expect(matchedQuery.isError).toBeUndefined();
+    const matchedEntry = matchedQuery.structuredContent.commands.find((c: any) => c.type === cmdWithTypes!.type);
+    expect(matchedEntry).toBeDefined();
+    expect(matchedEntry.types).toEqual(cmdWithTypes!.types);
+
+    // 2. bambook_query supports offset / nextOffset and rejects invalid offset
+    const page1 = await call(repo, opActor, 'bambook_query', { workspaceId: 'ws-page', type: 'order', limit: 2, offset: 0 });
+    expect(page1.isError).toBeUndefined();
+    expect(page1.structuredContent.results).toHaveLength(2);
+    expect(page1.structuredContent.offset).toBeUndefined();
+    expect(page1.structuredContent.nextOffset).toBe(2);
+
+    const page2 = await call(repo, opActor, 'bambook_query', { workspaceId: 'ws-page', type: 'order', limit: 2, offset: 2 });
+    expect(page2.isError).toBeUndefined();
+    expect(page2.structuredContent.results).toHaveLength(2);
+    expect(page2.structuredContent.offset).toBe(2);
+    expect(page2.structuredContent.nextOffset).toBe(4);
+    expect(page2.structuredContent.results.map((r: any) => r.id)).not.toEqual(page1.structuredContent.results.map((r: any) => r.id));
+
+    const page3 = await call(repo, opActor, 'bambook_query', { workspaceId: 'ws-page', type: 'order', limit: 2, offset: 4 });
+    expect(page3.isError).toBeUndefined();
+    expect(page3.structuredContent.results).toHaveLength(1);
+    expect(page3.structuredContent.nextOffset).toBeUndefined();
+
+    expect((await call(repo, opActor, 'bambook_query', { workspaceId: 'ws-page', type: 'order', offset: -1 })).isError).toBe(true);
+    expect((await call(repo, opActor, 'bambook_query', { workspaceId: 'ws-page', type: 'order', offset: 1.5 })).isError).toBe(true);
   });
 });

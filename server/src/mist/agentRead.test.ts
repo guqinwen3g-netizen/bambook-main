@@ -1785,4 +1785,160 @@ describe('agentRead Track M extensions', () => {
     expect(fullSnap.result.rawMaterialCostCny).toBe(60);
     expect(agentQuery(state, pricingWithCost, { type: 'fabric_cost_snapshot' }).results[0].summary.note).toBe('合成染织厂报 120 元/米，澳毛原料成本 60 元/米');
   });
+
+  it('Track C P1-4: supports offset pagination, high-priority read objects (pending_review/todo_task/workspace_member/company_settings_summary), and productionFacts merge', () => {
+    const state = createMistState({ id: () => 'tc-read', now: '2026-12-20T00:00:00Z', actorName: 'owner' }, 'empty');
+    state.settings = {
+      ...state.settings,
+      workspaceName: '测试公司',
+      companyProfile: {
+        legalName: '测试纺织有限公司',
+        englishName: 'Test Textile Co., Ltd.',
+        defaultCurrency: 'USD',
+        taxId: '91310000TEST001',
+        customsCode: '3100999999',
+        bankName: 'Mock Commercial Bank',
+        bankAccount: '6222 0011 2233 4455',
+        swiftCode: 'MOCKCNBJXXX',
+      } as any,
+    };
+    state.members = [
+      { id: 'u-sales', name: '业务小陈', role: 'sales', email: 'private-sales@example.com' } as any,
+      { id: 'u-mgr', name: '主管老周', role: 'manager', email: 'private-mgr@example.com' } as any,
+    ];
+    state.memberGroups = [{ userId: 'u-sales', groups: ['sales'] }, { userId: 'u-mgr', groups: ['manager'] }];
+
+    const salesActor: TokenPayload = { ...actorWith(['orders:read', 'production:read']), userId: 'u-sales' };
+    const mgrActor: TokenPayload = { ...actorWith(['orders:read', 'quotations:approve']), userId: 'u-mgr' };
+    const otherActor: TokenPayload = { ...actorWith(['orders:read']), userId: 'u-other' };
+
+    // 1. Empty overview still keeps coldStartHint (workspace_member & company_settings_summary excluded from empty overview)
+    const emptyOverview = agentQuery(state, salesActor, {});
+    expect(emptyOverview.total).toBe(0);
+    expect((emptyOverview as any).coldStartHint).toBeTruthy();
+
+    // 2. workspace_member returns safe summary without leaking email
+    const membersRes = agentQuery(state, salesActor, { type: 'workspace_member' });
+    expect(membersRes.total).toBe(2);
+    expect(JSON.stringify(membersRes)).not.toContain('private-sales@example.com');
+    const memberDetail = agentGet(state, salesActor, 'workspace_member', 'u-sales').data as any;
+    expect(memberDetail).toEqual({ id: 'u-sales', userId: 'u-sales', name: '业务小陈', groups: ['sales'] });
+
+    // 3. company_settings_summary masks bank account and never exposes taxId/swiftCode raw values
+    const settingsDetail = agentGet(state, salesActor, 'company_settings_summary', 'company-settings').data as any;
+    expect(settingsDetail.legalName).toBe('测试纺织有限公司');
+    expect(settingsDetail.hasTaxId).toBe(true);
+    expect(settingsDetail.bankAccountMasked).toBe('****4455');
+    expect(JSON.stringify(settingsDetail)).not.toContain('6222');
+    expect(JSON.stringify(settingsDetail)).not.toContain('MOCKCNBJXXX');
+    expect(JSON.stringify(settingsDetail)).not.toContain('91310000TEST001');
+
+    // 4. todo_task scopes personal/account-handover tasks to assigneeIds and strips raw permission field
+    state.tasks = [
+      { id: 'todo-own', kind: 'personal', title: '跟进客户确认', assigneeIds: ['u-sales'], status: 'open', permission: 'orders:write', due: '2026-12-25' } as any,
+      { id: 'todo-other', kind: 'personal', title: '他人私有待办', assigneeIds: ['u-mgr'], status: 'open', permission: 'vouchers:write' } as any,
+      { id: 'todo-open', kind: 'order', title: '公共待办', status: 'open' } as any,
+    ];
+    const salesTodos = agentQuery(state, salesActor, { type: 'todo_task' });
+    expect(salesTodos.results.map(r => r.id).sort()).toEqual(['todo-open', 'todo-own']);
+    expect(JSON.stringify(salesTodos)).not.toContain('orders:write');
+    expect(() => agentGet(state, salesActor, 'todo_task', 'todo-other')).toThrow();
+
+    // 5. pending_review scopes by reviewer/requester, strips requiredPermission, and tolerates malformed sibling domain
+    state.market.quotations = [{
+      id: 'qt-rev-1',
+      code: 'QT-REV-1',
+      customerId: 'c-1',
+      currency: 'USD',
+      season: 'AW26',
+      validUntil: '2026-12-31',
+      deliveryTerms: 'FOB',
+      paymentTerms: 'T/T',
+      status: 'Pending Approval',
+      total: '5000',
+      lines: [],
+      deliveryEvidence: '',
+      responseEvidence: '',
+      requiresApproval: true,
+      costingSnapshots: [],
+      feedback: [],
+      convertedOrderId: null,
+      approval: {
+        id: 'apr-1',
+        requesterId: 'u-sales',
+        reviewerId: 'u-mgr',
+        reviewerIds: ['u-mgr'],
+        status: 'pending',
+        submittedAt: '2026-12-20T00:00:00Z',
+        reason: '申请报价特批',
+        details: [{ label: '报价总额', value: 'USD 5000' }],
+        fileIds: [],
+      },
+      approvalHistory: [],
+    } as any];
+    // Inject a synthetic broken stockCount (missing approvals array) to verify per-source fault isolation
+    state.fulfillment.stockCounts = [{ id: 'broken-sc' } as any];
+
+    const mgrPending = agentQuery(state, mgrActor, { type: 'pending_review' });
+    expect(mgrPending.total).toBe(1);
+    const mgrItem = agentGet(state, mgrActor, 'pending_review', mgrPending.results[0].id).data as any;
+    expect(mgrItem).toMatchObject({ canReview: true, myRole: 'reviewer', isPrimaryReviewer: true });
+    expect(JSON.stringify(mgrItem)).not.toContain('quotations:approve');
+
+    const salesPending = agentQuery(state, salesActor, { type: 'pending_review' });
+    expect(salesPending.total).toBe(1);
+    const salesItem = agentGet(state, salesActor, 'pending_review', salesPending.results[0].id).data as any;
+    expect(salesItem).toMatchObject({ canReview: false, myRole: 'requester' });
+
+    expect(agentQuery(state, otherActor, { type: 'pending_review' }).total).toBe(0);
+
+    // 6. production merges productionFacts (hold status/reason/category + attachment IDs)
+    state.productions = [{
+      id: 'prod-1',
+      orderId: 'o-1',
+      code: 'PRD-001',
+      style: 'ST-01',
+      qty: 500,
+      stage: 'sewing',
+    } as any];
+    state.fulfillment.productionFacts = [{
+      productionId: 'prod-1',
+      revision: 2,
+      hold: {
+        category: 'fabric',
+        reason: '缸差待复核',
+        heldAt: '2026-12-20T02:00:00Z',
+        heldBy: '质检员',
+        fileIds: ['file-prod-1'],
+      },
+    } as any];
+    state.files = [{ id: 'file-prod-1', name: '缸差照片.jpg', mimeType: 'image/jpeg', size: 1024 } as any];
+    const prodList = agentQuery(state, salesActor, { type: 'production' });
+    expect(prodList.results[0].summary).toMatchObject({ onHold: true, holdCategory: 'fabric', holdReason: '缸差待复核' });
+    const prodDetail = agentGet(state, salesActor, 'production', 'prod-1');
+    expect((prodDetail as any).productionFact).toMatchObject({ onHold: true, hold: { category: 'fabric', reason: '缸差待复核' } });
+    expect(prodDetail.attachments?.some(a => a.fileId === 'file-prod-1')).toBe(true);
+
+    // 7. offset & nextOffset pagination
+    state.orders = Array.from({ length: 5 }, (_, i) => ({
+      id: `o-off-${i}`,
+      code: `SO-OFF-${i}`,
+      customer: 'Buyer',
+      status: 'confirmed',
+      createdAt: `2026-12-0${i + 1}T00:00:00Z`,
+    })) as any;
+    const p1 = agentQuery(state, salesActor, { type: 'order', limit: 2, offset: 0 });
+    expect(p1.results).toHaveLength(2);
+    expect(p1.offset).toBeUndefined();
+    expect(p1.nextOffset).toBe(2);
+    const p2 = agentQuery(state, salesActor, { type: 'order', limit: 2, offset: 2 });
+    expect(p2.results).toHaveLength(2);
+    expect(p2.offset).toBe(2);
+    expect(p2.nextOffset).toBe(4);
+    expect(p2.results[0].id).not.toBe(p1.results[0].id);
+    const p3 = agentQuery(state, salesActor, { type: 'order', limit: 2, offset: 4 });
+    expect(p3.results).toHaveLength(1);
+    expect(p3.nextOffset).toBeUndefined();
+    expect(() => agentQuery(state, salesActor, { type: 'order', offset: -1 })).toThrow(/offset/);
+  });
 });

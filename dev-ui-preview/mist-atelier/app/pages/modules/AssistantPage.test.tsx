@@ -2348,4 +2348,139 @@ describe('W149 AssistantPage saveDraft expectedRevision locking', () => {
     await act(async () => root!.render(view()));
     expect(document.body.querySelector('input[aria-label="标题"]')).toBeNull();
   });
+
+  it('Track C P2-2: avoids double thinking bubble and hides 保存草稿 while fallback SSE assistant reply is empty', async () => {
+    const encoder = new TextEncoder();
+    let resolveRead!: (v: ReadableStreamReadResult<Uint8Array>) => void;
+    let readCount = 0;
+    mock.fetch.mockImplementation((url: string) => {
+      if (url.endsWith('/status')) return Promise.resolve(response({ configured: true, models: ['test-model'] }));
+      return Promise.resolve({
+        ok: true,
+        headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+        body: {
+          getReader: () => ({
+            cancel: vi.fn().mockResolvedValue(undefined),
+            read: () => {
+              readCount++;
+              if (readCount === 1) return new Promise<ReadableStreamReadResult<Uint8Array>>(r => { resolveRead = r; });
+              return Promise.resolve({ done: true, value: undefined });
+            },
+          }),
+        },
+      });
+    });
+    await mount();
+    await question('查看本月交期');
+    await click('发送');
+    expect(host.querySelectorAll('.mist-xz-shimmer')).toHaveLength(1);
+    expect(button('保存草稿')).toBeUndefined();
+    await act(async () => {
+      resolveRead({ done: false, value: encoder.encode('event: done\ndata: {"text":"本月交期正常","mode":"read_only","revision":1,"sources":[]}\n\n') });
+    });
+    expect(host.textContent).toContain('本月交期正常');
+    expect(button('保存草稿')).toBeTruthy();
+  });
+
+  it('Track C P0-1 & P2-3: dismisses cowork sendError Banner and carries floating drawer context into first cowork task', async () => {
+    sessionStorage.setItem('mist.assistant.conversation:actor:workspace', JSON.stringify({
+      question: '',
+      selected: [],
+      messages: [
+        { role: 'user', content: '悬浮抽屉问：哪张订单快到期？' },
+        { role: 'assistant', content: 'SO-SELECTED 将在明天到期。' },
+      ],
+    }));
+    const postedBodies: any[] = [];
+    let failNextPost = true;
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'pa', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (url.endsWith('/agent-tasks')) return { items: [], nextCursor: null };
+      if (init?.method === 'POST' && url.endsWith('/personal-agent/tasks')) {
+        if (failNextPost) {
+          failNextPost = false;
+          throw Object.assign(new Error('当前提交受限，请稍后重试'), { status: 429 });
+        }
+        const body = JSON.parse(String(init.body));
+        postedBodies.push(body);
+        return {
+          item: {
+            id: 't-carry', identityId: 'pa', executor: 'platform', conversationId: body.conversationId,
+            name: body.name, instructions: body.instructions, state: 'succeeded', result: '已承接并排序',
+            version: 2, questions: [], waitingProposalIds: [], canControl: false,
+            createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:01:00Z',
+          },
+        };
+      }
+      return { items: [], nextCursor: null };
+    });
+    await mount();
+    await question('帮我按交期排优先级');
+    await click('发送');
+    expect(host.textContent).toContain('当前提交受限，请稍后重试');
+    expect(button('知道了')).toBeTruthy();
+    await click('知道了');
+    expect(host.textContent).not.toContain('当前提交受限，请稍后重试');
+
+    await click('发送');
+    expect(postedBodies).toHaveLength(1);
+    expect(postedBodies[0].instructions).toContain('【此前悬浮对话】');
+    expect(postedBodies[0].instructions).toContain('我：悬浮抽屉问：哪张订单快到期？');
+    expect(postedBodies[0].instructions).toContain('小竹：SO-SELECTED 将在明天到期。');
+    expect(postedBodies[0].instructions).toContain('【本次继续要求】\n帮我按交期排优先级');
+  });
+
+  it('Track C P1-1 & P1-5: strips retry footer unconditionally and wires inline thread batch confirm dialog', async () => {
+    const convId = 'c_trackc_cowork';
+    const dp1: any = {
+      id: 'dp-1', ownerId: 'actor', owner: 'Test', state: 'pending', createdAt: '2026-12-20T00:00:00Z',
+      command: { type: 'development.saveDraft', payload: { values: { name: '开发草稿1' }, fileIds: [] } },
+      summary: ['保存开发草稿1'],
+    };
+    const dp2: any = {
+      id: 'dp-2', ownerId: 'actor', owner: 'Test', state: 'pending', createdAt: '2026-12-20T00:00:00Z',
+      command: { type: 'development.saveDraft', payload: { values: { name: '开发草稿2' }, fileIds: [] } },
+      summary: ['保存开发草稿2'],
+    };
+    const retryableTask = {
+      id: 't-strip', identityId: 'pa', executor: 'platform', conversationId: convId,
+      name: '核对原交期', instructions: '核对原交期\n（引用业务记录：SO-SELECTED）',
+      state: 'succeeded', result: '已完成', version: 2, questions: [], waitingProposalIds: [],
+      canControl: false, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:01:00Z',
+    };
+    const waitingBatchTask = {
+      id: 't-batch-ui', identityId: 'pa', executor: 'platform', conversationId: convId,
+      name: '批量起草', instructions: '批量起草两款开发',
+      state: 'waiting_human', result: '', version: 1, questions: [], waitingProposalIds: ['dp-1', 'dp-2'],
+      canControl: true, createdAt: '2026-12-20T00:02:00Z', updatedAt: '2026-12-20T00:02:00Z',
+    };
+    sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convId);
+    mock.workspace.state.agentProposals = [dp1, dp2];
+    mock.workspace.isCurrent = () => true;
+    mock.workspace.run.mockResolvedValue({ revision: 2 });
+    let reloads = 0;
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'pa', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (url.endsWith('/agent-tasks')) { reloads++; return { items: [retryableTask, waitingBatchTask], nextCursor: null }; }
+      if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+      return { items: [], nextCursor: null };
+    });
+    await mount();
+
+    const batchBarBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '批量确认草稿')!;
+    expect(batchBarBtn).toBeTruthy();
+    await act(async () => { batchBarBtn.click(); });
+    expect(document.body.querySelector('[data-ai-guide="agent-proposal.batch-dialog"]')).not.toBeNull();
+    const reloadsBefore = reloads;
+    const confirmAllBtn = document.body.querySelector<HTMLButtonElement>('[data-ai-guide="agent-proposal.batch-confirm"]')!;
+    await act(async () => { confirmAllBtn.click(); });
+    expect(mock.workspace.run).toHaveBeenCalledTimes(2);
+    expect(reloads).toBeGreaterThan(reloadsBefore);
+
+    await click('重新提问');
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('核对原交期');
+  });
 });

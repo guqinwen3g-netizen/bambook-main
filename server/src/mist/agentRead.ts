@@ -16,13 +16,23 @@ import { quotationLegacyConverted } from '../shared/mistQuotationLineConversion'
 import { addToMap, mapNumber } from '../shared/numericMap';
 import { billAdvanceCreditMinor, billDeductedMinor, billHeld, billPaidMinor, billPrepaymentCreditMinor, roundHalfUpDivBig, supplierPaymentUnallocatedMinor } from '../shared/mistPayables';
 import { isActiveMistInvoice, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, mistMoneyMinor, platformCreditAppliedMinor, safeSumMinor } from '../shared/mistWorkspacePure';
+import { getFulfillmentReviews } from '../shared/mistFulfillment';
+import { getMarketReviews } from '../shared/mistMarket';
+import { getOrderGovernanceReviews } from '../shared/mistOrderGovernance';
+import { getPayableReviews } from '../shared/mistPayables';
+import { getPlatformReviews } from '../shared/mistPlatform';
+import { getProductionIntakeReviews } from '../shared/mistProductionIntake';
+import { getQcConcessionReviews } from '../shared/mistQcDisposition';
+import type { MistReviewTask } from '../shared/mistReview';
+import { getMistReviewTasks } from '../shared/mistReviewTasks';
+import { getStockCountReviews } from '../shared/mistStockOperations';
 import { maskQuotationCostText } from './access';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
 import { canMaintainCompany } from './companyLibrary';
 import { MistApiError } from './errors';
 
-type ObjectType = { type: string; label: string; scope: PermissionScope; extraScopes?: readonly PermissionScope[]; path: string[]; view: string; section?: string; linkId?: (row: any) => string | undefined; linkParams?: (row: any) => Record<string, string | undefined> | null; /** Rows that live inside parent records (generated documents) are flattened here instead of walked by `path`. */ flatten?: (state: MistState) => any[] };
+type ObjectType = { type: string; label: string; scope: PermissionScope; extraScopes?: readonly PermissionScope[]; path: string[]; view: string; section?: string; linkId?: (row: any) => string | undefined; linkParams?: (row: any) => Record<string, string | undefined> | null; /** Rows that live inside parent records (generated documents) are flattened here instead of walked by `path`. */ flatten?: (state: MistState, actor?: TokenPayload) => any[]; /** Exclude config/member singletons from empty-query overview scans so coldStartHint stays accurate. */ excludeFromOverview?: true };
 
 /** 首批可读对象。view 与前端路由一致，链接由页面用 go(view, id) 打开。 */
 export const AGENT_OBJECT_TYPES: ObjectType[] = [
@@ -105,6 +115,137 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'customs_classification', label: '商品归类档案', scope: 'customs:read', path: ['fulfillment', 'customsClassifications'], view: 'customs', section: 'classifications' },
   { type: 'crm_followup', label: '客户跟进', scope: 'crm:read', path: ['crm', 'followUps'], view: 'crm', linkId: r => r.customerId },
   { type: 'calendar_event', label: '日程', scope: 'orders:read', path: ['calendar'], view: 'calendar' },
+  {
+    type: 'pending_review',
+    label: '待审批事项',
+    scope: 'orders:read',
+    path: ['pendingReviews'],
+    view: 'approvals',
+    flatten: (state, actor) => {
+      const isAdminOrOwner = Boolean(
+        actor && (actor.permissions?.includes('*') || actor.roles?.includes('owner') || hasScope(actor, 'users:admin')),
+      );
+      let reviewTasks: MistReviewTask[];
+      const normalizedState = {
+        ...state,
+        orders: Array.isArray(state.orders) ? state.orders : [],
+        orderLines: Array.isArray(state.orderLines) ? state.orderLines : [],
+        productions: Array.isArray(state.productions) ? state.productions : [],
+        fulfillment: {
+          ...(state.fulfillment ?? {}),
+          purchases: Array.isArray(state.fulfillment?.purchases) ? state.fulfillment.purchases : [],
+          productionFacts: Array.isArray(state.fulfillment?.productionFacts) ? state.fulfillment.productionFacts : [],
+          qcTasks: Array.isArray(state.fulfillment?.qcTasks) ? state.fulfillment.qcTasks : [],
+          qcReports: Array.isArray(state.fulfillment?.qcReports) ? state.fulfillment.qcReports : [],
+          stockCounts: Array.isArray(state.fulfillment?.stockCounts) ? state.fulfillment.stockCounts : [],
+          shipments: Array.isArray(state.fulfillment?.shipments) ? state.fulfillment.shipments : [],
+        },
+        market: {
+          ...(state.market ?? {}),
+          quotations: Array.isArray(state.market?.quotations) ? state.market.quotations : [],
+        },
+        platform: {
+          ...(state.platform ?? {}),
+          risks: Array.isArray(state.platform?.risks) ? state.platform.risks : [],
+          claims: Array.isArray(state.platform?.claims) ? state.platform.claims : [],
+        },
+        payables: state.payables
+          ? {
+              ...state.payables,
+              requests: Array.isArray(state.payables.requests) ? state.payables.requests : [],
+            }
+          : undefined,
+      } as MistState;
+      try {
+        reviewTasks = getMistReviewTasks(normalizedState);
+      } catch {
+        reviewTasks = [];
+        for (const collect of [
+          getOrderGovernanceReviews,
+          getFulfillmentReviews,
+          getProductionIntakeReviews,
+          getQcConcessionReviews,
+          getStockCountReviews,
+          getMarketReviews,
+          getPlatformReviews,
+          getPayableReviews,
+        ]) {
+          try {
+            reviewTasks.push(...collect(normalizedState));
+          } catch {
+            // Isolate partial/malformed domain slices so healthy review sources still return.
+          }
+        }
+      }
+      return reviewTasks
+        .filter(task => task.status === 'pending')
+        .flatMap(task => {
+          const isReviewer = Boolean(actor && task.reviewerIds.includes(actor.userId) && hasScope(actor, task.requiredPermission as any));
+          const isRequester = Boolean(actor && task.requesterId === actor.userId);
+          if (actor && !isReviewer && !isRequester && !isAdminOrOwner) return [];
+          return [{
+            id: task.id,
+            kind: task.kind,
+            entityId: task.entityId,
+            title: task.title,
+            status: task.status,
+            requesterId: task.requesterId,
+            reviewerIds: task.reviewerIds,
+            submittedAt: task.submittedAt,
+            canReview: isReviewer,
+            myRole: isReviewer ? 'reviewer' : isRequester ? 'requester' : 'observer',
+            isPrimaryReviewer: isReviewer && task.reviewerIds[0] === actor?.userId,
+            ...(task.roundNumber !== undefined ? { roundNumber: task.roundNumber } : {}),
+            ...(task.signatureRequired ? { signatureRequired: true } : {}),
+            target: task.target,
+            details: task.details,
+            ...(task.fileIds?.length ? { fileIds: task.fileIds } : {}),
+          }];
+        });
+    },
+  },
+  { type: 'todo_task', label: '待办事项', scope: 'orders:read', path: ['tasks'], view: 'cockpit' },
+  { type: 'workspace_member', label: '团队成员', scope: 'orders:read', path: ['members'], view: 'settings', section: 'members', excludeFromOverview: true },
+  {
+    type: 'company_settings_summary',
+    label: '公司基础设置',
+    scope: 'orders:read',
+    path: ['settings'],
+    view: 'settings',
+    excludeFromOverview: true,
+    flatten: state => {
+      const profile = state.settings?.companyProfile;
+      const hasCompanyProfile = Boolean(profile?.legalName?.trim() || profile?.englishName?.trim());
+      const hasBankAccount = Boolean(profile?.bankName?.trim() || profile?.bankAccount?.trim());
+      const reviewerCount = Array.isArray(state.reviewerIds) ? state.reviewerIds.length : 0;
+      const sealCount = Array.isArray(state.seals) ? state.seals.length : 0;
+      const memberCount = Array.isArray(state.members) ? state.members.length : 0;
+      return [{
+        id: 'company-settings',
+        name: profile?.legalName?.trim() || state.settings?.workspaceName || '公司基础设置',
+        workspaceName: state.settings?.workspaceName ?? '',
+        locale: state.settings?.locale ?? 'zh-CN',
+        legalName: profile?.legalName ?? '',
+        englishName: profile?.englishName ?? '',
+        defaultCurrency: profile?.defaultCurrency ?? '',
+        hasCompanyProfile,
+        hasTaxId: Boolean(profile?.taxId?.trim()),
+        hasCustomsCode: Boolean(profile?.customsCode?.trim()),
+        hasBankAccount,
+        ...(profile?.bankName?.trim() ? { bankName: profile.bankName.trim() } : {}),
+        ...(profile?.bankAccount?.trim() ? { bankAccountMasked: maskAccountNo(profile.bankAccount) } : {}),
+        businessClock: state.settings?.businessClock ?? null,
+        reviewerCount,
+        hasApprovalReviewers: reviewerCount > 0,
+        sealCount,
+        memberCount,
+        customerCount: (state.customers ?? []).length,
+        supplierCount: (state.market?.suppliers ?? []).length,
+        productCount: (state.market?.products ?? []).length,
+        bankAccountCount: (state.bankAccounts ?? []).length,
+      }];
+    },
+  },
 ];
 
 const LABEL_FIELDS = ['code', 'sku', 'name', 'title', 'label', 'style', 'subject'];
@@ -117,7 +258,39 @@ const QUERY_RESULT_MAX = 20_000; // 留出公司等字段的空间，低于本�
 function deny(code: string, message: string, status = 400): never { throw new MistApiError(code, message, status); }
 
 function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
-  if (type.flatten) return type.flatten(state).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor));
+  if (type.flatten) return type.flatten(state, actor).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor));
+  if (type.type === 'workspace_member') {
+    const rawMembers = Array.isArray(state.members) ? state.members : [];
+    const groupMap = new Map<string, string[]>();
+    for (const assignment of state.memberGroups ?? []) {
+      if (assignment && typeof assignment.userId === 'string' && Array.isArray(assignment.groups)) {
+        groupMap.set(assignment.userId, [...assignment.groups]);
+      }
+    }
+    return rawMembers
+      .filter((m: any) => m && typeof m === 'object' && (typeof m.userId === 'string' || typeof m.id === 'string'))
+      .map((m: any) => {
+        const uid = typeof m.userId === 'string' && m.userId ? m.userId : String(m.id);
+        return {
+          id: uid,
+          userId: uid,
+          name: typeof m.name === 'string' ? m.name : uid,
+          groups: groupMap.get(uid) ?? [],
+        };
+      });
+  }
+  if (type.type === 'todo_task') {
+    const rawTasks = Array.isArray(state.tasks) ? state.tasks : [];
+    return rawTasks
+      .filter((task: any) => {
+        if (!task || typeof task !== 'object' || typeof task.id !== 'string') return false;
+        if (actor && (task.kind === 'personal' || task.kind === 'account-handover')) {
+          return Array.isArray(task.assigneeIds) && task.assigneeIds.includes(actor.userId);
+        }
+        return true;
+      })
+      .map((row: any) => mailReadRecord(type.type, row, actor));
+  }
   if (type.type === 'shipping_plan') {
     const list = (state.fulfillment as { shippingPlans?: unknown[] } | undefined)?.shippingPlans ?? [];
     return Array.isArray(list) ? list.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string').map(row => mailReadRecord(type.type, row, actor)) : [];
@@ -447,6 +620,16 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
   if((type==='order'||type==='purchase')&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
   if(type==='shipment_document')return documentReadRecord(row);
   if(type==='quotation_document'||type==='order_document')return generatedFileReadRecord(row);
+  if(type==='todo_task'){
+    const { permission, ...rest } = row;
+    const assignedToMe = Boolean(
+      actor && (
+        (Array.isArray(row.assigneeIds) && row.assigneeIds.includes(actor.userId))
+        || (typeof permission === 'string' && hasScope(actor, permission as any))
+      ),
+    );
+    return { ...rest, assignedToMe };
+  }
   if(!['email_draft','email_send'].includes(type))return row;
   const common={id:row.id,subject:row.subject,accountId:row.accountId,...(type==='email_send'?{status:row.status,effectiveStatus:emailSendEffectiveStatus(row)}:{}),from:row.from,to:row.to,cc:row.cc,bcc:row.bcc,createdAt:row.createdAt,updatedAt:row.updatedAt,body:row.body,replyToId:row.replyToId};
   if(type==='email_draft')return{...common,updatedBy:row.updatedBy,template:row.template,links:row.links,fileIds:row.fileIds};
@@ -1087,6 +1270,27 @@ function summary(row: any, type?: ObjectType, state?: MistState, index?: ReadInd
     return { ...base, ...extra };
   }
   if (!state) return base;
+  if (type.type === 'production') {
+    const fact = (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === row.id);
+    const extra: Record<string, unknown> = {
+      onHold: Boolean(fact?.hold),
+      released: Boolean(fact?.release),
+      completed: Boolean(fact?.completion),
+      customerAccepted: Boolean(fact?.customerAcceptance),
+      closed: Boolean(row.closed),
+    };
+    if (fact?.hold) {
+      extra.holdCategory = fact.hold.category;
+      extra.holdReason = compact(fact.hold.reason, 0);
+      extra.holdAt = fact.hold.at;
+      extra.holdActor = fact.hold.actor;
+    }
+    if (fact?.completion) {
+      extra.completedQty = fact.completion.quantity;
+      extra.completedDate = fact.completion.date;
+    }
+    return { ...base, ...extra };
+  }
   if (type.type === 'payable_bill') {
     const b = (financialReadBalance(state, 'payable_bill', row, index) as any).balance;
     if (b) return { ...base, paid: b.paid, deducted: b.deducted, ...(b.prepaymentCredit ? { prepaymentCredit: b.prepaymentCredit } : {}), ...(b.advanceCredit ? { advanceCredit: b.advanceCredit } : {}), open: b.open, balanceStatus: b.status };
@@ -1186,6 +1390,10 @@ const TYPE_QUERY_ALIASES: Record<string, readonly string[]> = {
   customs_classification: ['商品归类', '归类档案', 'hs编码', '税号', 'customs_classification'],
   crm_followup: ['客户跟进', '跟进记录', '催收记录', 'followup', 'followups', 'crm_followup'],
   calendar_event: ['日程', '日历', '排期提醒', 'calendar', 'calendar_event'],
+  pending_review: ['审批', '待审批', '待我审批', '审核', '待审', 'review', 'reviews', 'approval', 'approvals', 'pending_review'],
+  todo_task: ['待办', '待办事项', '任务清单', 'todo', 'todos', 'todo_task'],
+  workspace_member: ['成员', '同事', '团队成员', '员工名单', 'member', 'members', 'workspace_member'],
+  company_settings_summary: ['公司设置', '基础抬头', '公司抬头', '公司资料', '配置缺口', 'settings', 'company_settings', 'company_settings_summary'],
 };
 const CORE_OVERVIEW_PRIORITY = ['order', 'customer', 'purchase', 'production', 'development', 'quotation', 'shipment', 'invoice', 'supplier', 'sample', 'risk', 'claim'];
 
@@ -1279,7 +1487,7 @@ function buildColdStartHint(state: MistState, actor: TokenPayload, readableTypes
   };
 }
 
-export function agentQuery(state: MistState, actor: TokenPayload, input: { type?: unknown; q?: unknown; limit?: unknown },options:{excludeTypes?:readonly string[]}={}) {
+export function agentQuery(state: MistState, actor: TokenPayload, input: { type?: unknown; q?: unknown; limit?: unknown; offset?: unknown },options:{excludeTypes?:readonly string[]}={}) {
   if (input.q !== undefined && typeof input.q !== 'string') deny('INVALID_INPUT', 'q 须为查询文字');
   const q = typeof input.q === 'string' ? input.q.trim().toLowerCase().slice(0, 200) : '';
   if (input.limit !== undefined && typeof input.limit !== 'number' && typeof input.limit !== 'string') deny('INVALID_INPUT', 'limit 须为正整数');
@@ -1288,6 +1496,12 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
   const limitRaw = input.limit === undefined ? 10 : Number(limitStr ?? input.limit);
   if (!Number.isInteger(limitRaw) || limitRaw < 1) deny('INVALID_INPUT', 'limit 须为正整数');
   const limit = Math.min(limitRaw, QUERY_LIMIT_MAX);
+  if (input.offset !== undefined && typeof input.offset !== 'number' && typeof input.offset !== 'string') deny('INVALID_INPUT', 'offset 须为非负整数');
+  const offsetStr = typeof input.offset === 'string' ? input.offset.trim() : undefined;
+  if (offsetStr !== undefined && !/^\d+$/.test(offsetStr)) deny('INVALID_INPUT', 'offset 须为非负整数');
+  const offsetRaw = input.offset === undefined ? 0 : Number(offsetStr ?? input.offset);
+  if (!Number.isSafeInteger(offsetRaw) || offsetRaw < 0) deny('INVALID_INPUT', 'offset 须为非负整数');
+  const offset = offsetRaw;
   const explicitType = input.type !== undefined && input.type !== '';
   let types = explicitType ? [typeOf(input.type, actor)] : readable(actor, options.excludeTypes);
   const rawTerms = q.split(/\s+/).filter(Boolean);
@@ -1312,7 +1526,7 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
   }
   const overview = !explicitType && terms.length === 0;
   const scanTypes = overview
-    ? [...types].sort((a, b) => {
+    ? types.filter(t => !t.excludeFromOverview).sort((a, b) => {
         const ra = CORE_OVERVIEW_PRIORITY.indexOf(a.type), rb = CORE_OVERVIEW_PRIORITY.indexOf(b.type);
         return (ra < 0 ? 999 : ra) - (rb < 0 ? 999 : rb);
       })
@@ -1335,22 +1549,25 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
         if (!terms.every(term => hay.includes(term))) continue;
       }
       total++;
-      if (!budgetFull && matches.length < limit) {
+      if (total > offset && !budgetFull && matches.length < limit) {
         const result = { ...ref(type, row), summary: rowSummary ?? summary(row, type, state, readIndex) }, length = JSON.stringify(result).length + 1;
         if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
         else { budgetFull = true; }
       }
-      // Once terms are present and we know truncation happened (budget full or one overflow match past limit), stop scanning summaries; terms.length === 0 preserves exact totals.
-      if (terms.length > 0 && (budgetFull || total > matches.length)) {
+      // Once terms are present and we know truncation happened (budget full or one overflow match past offset+limit), stop scanning summaries; terms.length === 0 preserves exact totals.
+      if (terms.length > 0 && (budgetFull || total > offset + matches.length)) {
         totalApproximate = true;
         break outer;
       }
     }
   }
+  const hasMore = total > offset + matches.length;
   return {
     results: matches,
     total,
-    truncated: total > matches.length,
+    ...(offset > 0 ? { offset } : {}),
+    ...(hasMore ? { nextOffset: offset + matches.length } : {}),
+    truncated: hasMore,
     ...(totalApproximate ? { totalApproximate: true } : {}),
     readableTypes: types.map(t => t.type),
     ...(overview ? { countsByType } : {}),
@@ -1422,12 +1639,33 @@ function developmentReadMetadata(state:MistState,row:any):{reopenSource:{closure
   const source=developmentReopenSource(state,row),exact=(value:unknown):value is string=>typeof value==='string'&&!!value&&value===value.trim()&&value.length<=200&&!value.startsWith('data:');
   return{reopenSource:source&&exact(source.closureId)&&(source.expectedVersionId===null||exact(source.expectedVersionId))?{closureId:source.closureId,expectedVersionId:source.expectedVersionId}:null};
 }
-export function agentGet(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown,context:AgentGetContext={}):ReturnType<typeof ref>&AgentCommandSources&{data:Record<string,unknown>;truncated:boolean;readHint?:string;attachments?:Array<{fileId:string;name:string;mimeType:string;size:number}>;attachmentsTotal?:number;reopenSource?:{closureId:string;expectedVersionId:string|null}|null;balance?:Record<string,unknown>} {
+function productionReadFact(state: MistState, productionId: string) {
+  const fact = (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === productionId);
+  if (!fact) return undefined;
+  return {
+    revision: fact.revision,
+    onHold: Boolean(fact.hold),
+    ...(fact.hold ? { hold: fact.hold } : {}),
+    ...(fact.holdLog?.length ? { holdLogCount: fact.holdLog.length, latestHoldResume: fact.holdLog.at(-1) } : {}),
+    released: Boolean(fact.release),
+    ...(fact.release ? { release: fact.release } : {}),
+    completed: Boolean(fact.completion),
+    ...(fact.completion ? { completion: fact.completion } : {}),
+    customerAccepted: Boolean(fact.customerAcceptance),
+    ...(fact.customerAcceptance ? { customerAcceptance: fact.customerAcceptance } : {}),
+    ...(fact.sizes?.length ? { sizes: fact.sizes } : {}),
+    ...(fact.intakes?.length ? { intakes: fact.intakes } : {}),
+    ...(fact.observations?.length ? { observations: fact.observations } : {}),
+  };
+}
+export function agentGet(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown,context:AgentGetContext={}):ReturnType<typeof ref>&AgentCommandSources&{data:Record<string,unknown>;truncated:boolean;readHint?:string;attachments?:Array<{fileId:string;name:string;mimeType:string;size:number}>;attachmentsTotal?:number;reopenSource?:{closureId:string;expectedVersionId:string|null}|null;balance?:Record<string,unknown>;productionFact?:Record<string,unknown>} {
   const { type, row } = find(state, actor, typeName, id);
-  const files=attachmentsOf(state,row);
+  const rawProductionFact = type.type === 'production' ? (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === row.id) : undefined;
+  const files=attachmentsOf(state, rawProductionFact ? [row, rawProductionFact] : row);
   // Keep computed IDs outside data and preserve its existing source-fingerprint contract.
   // Computed identity consumes the existing record budget instead of enlarging it.
-  const existing={...(type.type==='development'?developmentReadMetadata(state,row):{}),...financialReadBalance(state,type.type,row)};
+  const prodFact = type.type === 'production' ? productionReadFact(state, row.id) : undefined;
+  const existing={...(type.type==='development'?developmentReadMetadata(state,row):{}),...financialReadBalance(state,type.type,row),...(prodFact?{productionFact:prodFact}:{})};
   const commandSources=agentCommandSources(state,actor,type.type,row,context);
   const totalAttachments = files.attachmentsTotal ?? files.attachments?.length ?? 0;
   const trimHint = '超出单次读取范围；当前结果不完整，请读取关联明细或交本人核对。';

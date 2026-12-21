@@ -551,3 +551,85 @@ it('does not produce an unhandled rejection when statusPromise rejects before me
     process.off('unhandledRejection', onUnhandled);
   }
 });
+
+it('Track C P1-3: clears selection on terminal tasks & stale binding errors, keeps toggleMute StrictMode-safe, and resumes suspended/interrupted AudioContext', async () => {
+  // 1. AudioContext suspended/interrupted triggers proactive resume()
+  const ctxAny = context as any;
+  const listeners = new Map<string, Set<() => void>>();
+  ctxAny.state = 'suspended';
+  ctxAny.resume = vi.fn(async () => { ctxAny.state = 'running'; });
+  ctxAny.addEventListener = vi.fn((ev: string, fn: () => void) => {
+    if (!listeners.has(ev)) listeners.set(ev, new Set());
+    listeners.get(ev)!.add(fn);
+  });
+  ctxAny.removeEventListener = vi.fn((ev: string, fn: () => void) => { listeners.get(ev)?.delete(fn); });
+
+  try {
+    // Mount inside React.StrictMode to verify toggleMute side effects are NOT doubled
+    await act(async () => { root.render(<React.StrictMode><Harness /></React.StrictMode>); });
+    await click('start');
+    expect(ctxAny.resume).toHaveBeenCalled();
+
+    const socket = Socket.instances[0];
+    act(() => socket.event({ type: 'ready' }));
+    await flush();
+
+    // Simulate OS interruption (e.g. iOS Safari) -> statechange triggers resume()
+    ctxAny.resume.mockClear();
+    ctxAny.state = 'interrupted';
+    act(() => { listeners.get('statechange')?.forEach(fn => fn()); });
+    expect(ctxAny.resume).toHaveBeenCalledTimes(1);
+
+    // toggleMute under StrictMode sends mute message exactly ONCE
+    socket.send.mockClear();
+    await click('mute');
+    expect(tracks[0].enabled).toBe(false);
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'mute', muted: true }));
+
+    // 2. Terminal task via WS task event clears selection so next parameterless start() does NOT rebind completed task
+    act(() => {
+      socket.event({ type: 'task', item: { id: 'done-task', state: 'running' } });
+      socket.event({ type: 'task', item: { id: 'done-task', state: 'succeeded' } });
+      socket.onclose?.();
+    });
+    await flush();
+    await click('start');
+    let posts = seam.api.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
+    expect(posts.at(-1)).not.toHaveProperty('taskId');
+
+    // 3. followTask with terminal state also clears selection
+    const socket2 = Socket.instances[1];
+    act(() => {
+      socket2.event({ type: 'ready' });
+      socket2.event({ type: 'task', item: { id: 'follow-done', state: 'running' } });
+      latestVoice.followTask({ id: 'follow-done', state: 'cancelled' } as any);
+      socket2.onclose?.();
+    });
+    await flush();
+    await click('start');
+    posts = seam.api.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
+    expect(posts.at(-1)).not.toHaveProperty('taskId');
+
+    // 4. Stale binding error code without questionId clears selection on POST failure
+    const socket3 = Socket.instances[2];
+    act(() => {
+      socket3.event({ type: 'ready' });
+      socket3.event({ type: 'task', item: { id: 'stale-no-q', state: 'running' } });
+      socket3.onclose?.();
+    });
+    await flush();
+    seam.api.mockImplementationOnce(async () => ({ configured: true }))
+      .mockImplementationOnce(async () => { throw Object.assign(new Error('任务已结束'), { code: 'AGENT_TASK_NOT_READY' }); });
+    await click('start');
+    expect(latestVoice.state).toBe('error');
+    await click('start');
+    posts = seam.api.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
+    expect(posts.at(-1)).not.toHaveProperty('taskId');
+  } finally {
+    delete ctxAny.state;
+    delete ctxAny.resume;
+    delete ctxAny.addEventListener;
+    delete ctxAny.removeEventListener;
+  }
+});

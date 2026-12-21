@@ -1099,4 +1099,73 @@ describe('W149 AgentProposalDialog single proposal expectedRevision locking', ()
       host.remove();
     }
   });
+
+  it('Track C P1-1: marks removed, non-pending, taskBlocked, and unavailable proposals as skipped instead of falling back to stale snapshots', async () => {
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    const mk = (id: string, extra: Record<string, unknown> = {}) => ({
+      id, ownerId: 'u', owner: '林舒', summary: [`草稿 ${id}`], state: 'pending' as const, createdAt: '2026-12-20T00:00:00Z',
+      command: { type: 'development.saveDraft', payload: { values: { name: id }, fileIds: [] } },
+      ...extra,
+    });
+    const pValid = mk('p-valid');
+    const pRemoved = mk('p-removed');
+    const pConfirmed = mk('p-confirmed');
+    const pBlocked = mk('p-blocked');
+    const pUnavailable = mk('p-unavail');
+
+    const run = vi.fn(async () => ({ revision: 10 }));
+    const onDone = vi.fn();
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      // Open with all 5 proposals pending
+      act(() => root.render(
+        <MistRoot>
+          <BatchProposalConfirmDialog open proposals={[pValid, pRemoved, pConfirmed, pBlocked, pUnavailable] as any} onClose={() => {}} run={run} onDone={onDone} />
+        </MistRoot>,
+      ));
+
+      // Live workspace updates before user clicks confirm:
+      // - pRemoved disappears from live list
+      // - pConfirmed becomes 'confirmed'
+      // - pBlocked gets taskBlocked
+      // - pUnavailable gets unavailable: true
+      act(() => root.render(
+        <MistRoot>
+          <BatchProposalConfirmDialog
+            open
+            proposals={[
+              pValid,
+              mk('p-confirmed', { state: 'confirmed' }),
+              mk('p-blocked', { taskBlocked: '原任务已取消' }),
+              mk('p-unavail', { unavailable: true }),
+            ] as any}
+            onClose={() => {}}
+            run={run}
+            onDone={onDone}
+          />
+        </MistRoot>,
+      ));
+
+      expect(document.body.querySelector('[data-batch-proposal-row="p-removed"]')?.getAttribute('data-batch-proposal-status')).toBe('skipped');
+      expect(document.body.querySelector('[data-batch-proposal-row="p-confirmed"]')?.getAttribute('data-batch-proposal-status')).toBe('skipped');
+      expect(document.body.querySelector('[data-batch-proposal-row="p-blocked"]')?.getAttribute('data-batch-proposal-status')).toBe('skipped');
+      expect(document.body.querySelector('[data-batch-proposal-row="p-unavail"]')?.getAttribute('data-batch-proposal-status')).toBe('skipped');
+      expect(document.body.textContent).toContain('状态已变化，已跳过');
+      expect(document.body.textContent).toContain('原任务已取消');
+      expect(document.body.textContent).toContain('提议暂不可执行，已跳过');
+
+      const confirmBtn = document.body.querySelector<HTMLButtonElement>('[data-ai-guide="agent-proposal.batch-confirm"]')!;
+      await act(async () => { confirmBtn.click(); });
+
+      // ONLY p-valid is executed
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0][0]).toEqual({ type: 'agent.proposal.confirm', payload: { id: 'p-valid' } });
+      expect(onDone).toHaveBeenCalledWith(expect.stringContaining('1 条草稿提议'), ['p-valid']);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
 });

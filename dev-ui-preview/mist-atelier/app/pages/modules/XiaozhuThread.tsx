@@ -11,7 +11,8 @@ import { COWORK_ACTIVE, splitRequest, type TaskControlState } from '../../runtim
 import type { RecordRef } from '../../runtime/xiaozhuRecords';
 import { commandRequiresSignature } from '../../runtime/signatureRules';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
-import { mailProposalDetails } from '../AgentProposalDialog';
+import { useOptionalMistSession } from '../../runtime/auth';
+import { isBatchConfirmableDraftProposal, mailProposalDetails } from '../AgentProposalDialog';
 import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { useTypewriterText } from '../../runtime/useTypewriterText';
 import { useImeEnterGuard } from './useImeEnterGuard';
@@ -50,7 +51,51 @@ export function dayLabel(iso: string, now = new Date()): string {
 }
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(interfaceLocale(), {timeZone:'Asia/Shanghai',  hour: '2-digit', minute: '2-digit', hour12: false });
 // 旧记录没有服务端给出的页面时按类型兜底；新记录用 ref.view / section。
-const VIEW: Record<string, string> = { order: 'orders/detail', customer: 'crm', development: 'development/detail', purchase: 'procurement', shipment: 'shipments', invoice: 'invoices', quotation: 'quotations', supplier: 'suppliers', email: 'emails', production: 'production-board', risk: 'risks', claim: 'claims' };
+const VIEW: Record<string, string> = {
+  order: 'orders/detail',
+  order_line: 'orders/detail',
+  customer: 'crm',
+  contact: 'crm',
+  opportunity: 'crm',
+  crm_followup: 'crm',
+  development: 'development/detail',
+  product: 'products',
+  sample_request: 'samples',
+  purchase: 'procurement',
+  rfq: 'procurement',
+  receipt: 'procurement',
+  shipment: 'shipments',
+  shipping_plan: 'shipments',
+  packing: 'shipments',
+  customs: 'customs',
+  letter_of_credit: 'customs',
+  rebate_claim: 'customs',
+  invoice: 'invoices',
+  receipt_record: 'payment-vouchers',
+  payable_bill: 'payment-vouchers',
+  payable_settlement: 'payment-vouchers',
+  payment_request: 'payment-vouchers',
+  payment_plan: 'payment-vouchers',
+  supplier_payment: 'payment-vouchers',
+  payable_deduction: 'payment-vouchers',
+  quotation: 'quotations',
+  supplier: 'suppliers',
+  email: 'emails',
+  production: 'production-board',
+  qc_task: 'qc-workbench',
+  qc_report: 'qc-workbench',
+  stock: 'inventory',
+  warehouse: 'inventory',
+  bom: 'bom',
+  fabric_cost_standard: 'pricing',
+  fabric_cost_snapshot: 'pricing',
+  risk: 'risks',
+  claim: 'claims',
+  pending_review: 'approvals',
+  todo_task: 'cockpit',
+  workspace_member: 'settings',
+  company_settings_summary: 'settings',
+};
 
 type OpenRecord = (view: string, id: string, target?: import('../../nav').RouteTarget) => void;
 function Elapsed({ since }: { since: string }) {
@@ -185,6 +230,7 @@ export type ThreadActions = {
   onAutomate: (text: string) => void;
   onOpenRecord: OpenRecord;
   onProposal: (id: string) => void;
+  onBatchConfirm?: (proposals: AgentProposal[]) => void;
   onDecide?: (id: string, confirm: boolean) => Promise<void>;
   proposalsBlocked?: boolean;
   pendingProposalId?: string;
@@ -219,9 +265,11 @@ export function XiaozhuTurnShell({ children, status }: { children: React.ReactNo
   return <div className="mist-xz-ai"><span className="mist-xz-avatar" aria-label={uiText('小竹')}><AIBadge icon={AssistantEyes} /></span><div className="mist-xz-ai-b">{status && <div className="mist-xz-ai-meta">{status}</div>}{children}</div></div>;
 }
 
-export function XiaozhuThread({ tasks, index, proposals, state: stateProp, ...actions }: { tasks: AgentTaskView[]; index: RecordRef[]; proposals: AgentProposal[]; state?: MistState | null } & ThreadActions) {
+export function XiaozhuThread({ tasks, index, proposals, state: stateProp, currentUserId: userIdProp, ...actions }: { tasks: AgentTaskView[]; index: RecordRef[]; proposals: AgentProposal[]; state?: MistState | null; currentUserId?: string } & ThreadActions) {
   const workspaceState = useOptionalMistWorkspace()?.state ?? null;
+  const session = useOptionalMistSession();
   const state = stateProp !== undefined ? stateProp : workspaceState;
+  const currentUserId = userIdProp ?? session?.user?.id;
   const convKey = tasks[0]?.conversationId ?? '';
   const [initialSnapshot, setInitialSnapshot] = React.useState<{ convKey: string; ids: Set<string> }>(() => ({
     convKey,
@@ -252,11 +300,12 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, ...ac
     const active = COWORK_ACTIVE.includes(t.state), asking = t.state === 'waiting_human' && !!openQuestion;
     const control = actions.controls?.[t.id];
     const pending = t.waitingProposalIds.map(id => proposals.find(p => p.id === id && p.state === 'pending')).filter((p): p is AgentProposal => !!p);
+    const batchablePending = pending.filter(p => isBatchConfirmableDraftProposal(p, currentUserId, state));
     const produced = proposals.filter(p => p.taskId === t.id && p.state === 'confirmed' && p.produced && !p.unavailable);
     const request = splitRequest(t.instructions), done = !active && t.state !== 'waiting_human', working = active && !asking && !pending.length;
     const shownResult = t.result || (active ? t.streamingResult : '') || '';
     const retryable = done && !!request.trim() && t.state !== 'access_changed'
-      && (!t.attachments?.length || (!!t.conversationId && ['succeeded','failed','cancelled'].includes(t.state)));
+      && (!t.attachments?.length || (!!t.conversationId && ['succeeded','failed','cancelled','expired','budget_exhausted'].includes(t.state)));
     const activeLabel = t.runnerStatus ? xiaozhuTaskStatusLabel(t) : t.state === 'queued' ? (t.executionIssue?.retryAt ? '模型重试中' : '待执行')
       : t.state === 'waiting_time' || t.state === 'waiting_condition' ? STATE[t.state][0]
       : t.streamingStatus ? t.streamingStatus
@@ -281,7 +330,17 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, ...ac
         {!active && t.state !== 'succeeded' && !shownResult && t.checkpoint && <p className="mist-xz-note">{t.checkpoint}</p>}
         {!!produced.length && actions.onOpenFile && <ProducedFiles proposals={produced} onOpen={actions.onOpenFile} />}
         {asking && <Question key={openQuestion?.id} task={t} onAnswer={actions.onAnswer} busy={control?.busy}/>}
-        {control?.error&&(active||t.state==='paused')&&<p className="mist-xz-note" role="status">{uiText(control.error)}</p>}
+        {control?.error&&(active||t.state==='paused'||t.state==='budget_exhausted')&&<p className="mist-xz-note" role="status">{uiText(control.error)}</p>}
+        {batchablePending.length >= 2 && actions.onBatchConfirm && (
+          <div className="mist-xz-card" data-tone="batch" data-xiaozhu-thread-batch-bar={t.id}>
+            <div className="mist-row" style={{ gap: 8, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+              <span>{ui`本轮有 ${batchablePending.length} 条待确认草稿`}</span>
+              <Button size="sm" variant="ai" disabled={actions.proposalsBlocked} onClick={() => actions.onBatchConfirm?.(batchablePending)}>
+                {uiText('批量确认草稿')}
+              </Button>
+            </div>
+          </div>
+        )}
         {pending.map(p => <ProposalCard key={p.id} proposal={p} state={state} onOpen={actions.onProposal} onDecide={actions.onDecide}
           blocked={actions.proposalsBlocked} onRecover={actions.pendingProposalId===p.id?actions.onRecoverProposal:undefined}/>)}
         <div className="mist-xz-acts">
@@ -292,9 +351,9 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, ...ac
           {actions.onVoiceTask && t.executor==='platform' && t.conversationId && t.canControl && (active || t.state==='paused') &&
             <Button size="sm" variant="quiet" icon={Mic} aria-label={t.name ? uiText('语音接续')+' '+t.name : uiText('语音接续')}
               disabled={control?.busy} onClick={() => actions.onVoiceTask?.(t,openQuestion?.id)}>{uiText('语音接续')}</Button>}
-          {active && t.canControl && actions.composerStopTaskId!==t.id && <Button size="sm" variant="quiet" icon={Square}
-            aria-label={t.name ? uiText('停止任务')+' '+t.name : undefined}
-            disabled={control?.busy} loading={control?.busy} onClick={() => actions.onCancel(t)}>{uiText('停止')}</Button>}
+          {t.canControl && (active || t.state === 'paused' || t.state === 'budget_exhausted') && actions.composerStopTaskId!==t.id && <Button size="sm" variant="quiet" icon={Square}
+            aria-label={t.name ? uiText(t.state === 'budget_exhausted' ? '结束并释放名额' : '停止任务')+' '+t.name : undefined}
+            disabled={control?.busy} loading={control?.busy} onClick={() => actions.onCancel(t)}>{uiText(t.state === 'budget_exhausted' ? '结束并释放名额' : '停止')}</Button>}
           {done && t.result && <><IconButton size="sm" icon={Copy} label={uiText('复制')} onClick={() => actions.onCopy(t.result)} /><IconButton size="sm" icon={FileText} label={uiText('保存草稿')} onClick={() => actions.onDraft(t.result)} /></>}
           {retryable && actions.onRetry && <IconButton size="sm" icon={RotateCcw} label={uiText('重新提问')} disabled={actions.retryBlocked} onClick={() => actions.onRetry?.(t)} />}
           {done && t.state === 'succeeded' && <IconButton size="sm" icon={Zap} label={uiText('设为自动规则')} onClick={() => actions.onAutomate(request)} />}

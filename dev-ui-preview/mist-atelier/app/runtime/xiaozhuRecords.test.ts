@@ -19,5 +19,44 @@ it('avoids catastrophic backtracking on repeated open brackets and stops bare UR
  const evil='['.repeat(50_000)+']';
  expect(linkRecords(evil,i)).toBe(evil);
  expect(performance.now()-start).toBeLessThan(100);
- expect(linkRecords('详见https://example.com/a，请核对SO-2026-001',i)).toBe(`详见https://example.com/a，请核对[SO-2026-001](bambook://r/${at('SO-2026-001')})`);
+  expect(linkRecords('详见https://example.com/a，请核对SO-2026-001',i)).toBe(`详见https://example.com/a，请核对[SO-2026-001](bambook://r/${at('SO-2026-001')})`);
+});
+
+it('Track C P1-5: indexes products, productions, stock, shippingPlans, payables, boms, sampleRequests, and opportunities', () => {
+  const fullState: any = {
+    ...state,
+    crm: { opportunities: [{ id: 'opp-1', code: 'OPP-2026-01', title: '欧洲秋冬女装商机' }] },
+    market: { ...state.market, products: [{ id: 'prd-1', sku: 'SKU-WOOL-450' }] },
+    productions: [{ id: 'prod-1', code: 'PRD-2026-01' }],
+    fulfillment: {
+      ...state.fulfillment,
+      stock: [{ id: 'stk-1', batchNumber: 'LOT-2026-A1' }],
+      shippingPlans: [{ id: 'sp-1', code: 'SHP-PLAN-01' }],
+    },
+    payables: {
+      requests: [{ id: 'pr-1', code: 'PR-2026-01' }],
+      plans: [{ id: 'pp-1', code: 'PP-2026-01' }],
+      prepaymentMoves: [{ id: 'pm-1', code: 'PM-2026-01', purchaseId: 'po-9' }],
+    },
+    platform: { boms: [{ id: 'bom-1', code: 'BOM-2026-01' }] },
+    sampleRequests: [{ id: 'sr-1', code: 'SR-2026-01' }],
+  };
+  const idx = recordIndex(fullState);
+  const byText = (t: string) => idx.find(r => r.text === t);
+  expect(byText('SKU-WOOL-450')).toEqual({ text: 'SKU-WOOL-450', view: 'products', id: 'prd-1' });
+  expect(byText('PRD-2026-01')).toEqual({ text: 'PRD-2026-01', view: 'production-board', id: 'prod-1' });
+  expect(byText('LOT-2026-A1')).toEqual({ text: 'LOT-2026-A1', view: 'inventory', id: 'stk-1' });
+  expect(byText('SHP-PLAN-01')).toEqual({ text: 'SHP-PLAN-01', view: 'shipments', id: 'sp-1', section: 'plans' });
+  expect(byText('PR-2026-01')).toEqual({ text: 'PR-2026-01', view: 'payment-vouchers', id: 'pr-1', section: 'payables' });
+  expect(byText('PP-2026-01')).toEqual({ text: 'PP-2026-01', view: 'payment-vouchers', id: 'pp-1', section: 'payables' });
+  expect(byText('PM-2026-01')).toEqual({ text: 'PM-2026-01', view: 'procurement', id: 'po-9' });
+  expect(byText('BOM-2026-01')).toEqual({ text: 'BOM-2026-01', view: 'bom', id: 'bom-1' });
+  expect(byText('SR-2026-01')).toEqual({ text: 'SR-2026-01', view: 'samples', id: 'sr-1', section: 'requests' });
+  expect(byText('OPP-2026-01')).toEqual({ text: 'OPP-2026-01', view: 'crm', id: 'opp-1' });
+  expect(byText('欧洲秋冬女装商机')).toEqual({ text: '欧洲秋冬女装商机', view: 'crm', id: 'opp-1' });
+
+  const linked = linkRecords('核对 SKU-WOOL-450、PRD-2026-01、LOT-2026-A1、SHP-PLAN-01、PR-2026-01、BOM-2026-01 和 SR-2026-01', idx);
+  for (const token of ['SKU-WOOL-450', 'PRD-2026-01', 'LOT-2026-A1', 'SHP-PLAN-01', 'PR-2026-01', 'BOM-2026-01', 'SR-2026-01']) {
+    expect(linked).toContain(`[${token}](bambook://r/${idx.findIndex(r => r.text === token)})`);
+  }
 });

@@ -1,7 +1,7 @@
 /** 小竹页的输入区、通话条和空对话：输入区始终在对话下方居中，空对话时和问候一起居中。 */
 import React from 'react';
 import { ArrowDown, ArrowUp, AtSign, AudioLines, Mic, MicOff, Paperclip, PhoneOff, Square, X, CalendarClock, Landmark, Mail, ListTodo, Sparkles } from 'lucide-react';
-import { AIBadge, AssistantEyes, Icon, IconButton, formatFileSize } from '../../../../../components/mist';
+import { AIBadge, AssistantEyes, Button, Icon, IconButton, formatFileSize } from '../../../../../components/mist';
 import { interfaceLocale, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { TASK_ATTACHMENT_ACCEPT } from '../../../../../server/src/shared/mistTaskAttachments';
 import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
@@ -104,7 +104,14 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       setDragging(false);
       if (acceptsFiles) onAddFiles?.(Array.from(event.dataTransfer.files));
     }}>
-    {voice.state === 'error' && voice.error && <p className="mist-xz-note" role="alert">{uiText(voice.error)}</p>}
+    {voice.state === 'error' && (voice.error || voiceAvailable) && (
+      <div className="mist-row" style={{ gap: 8, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+        <p className="mist-xz-note" role="alert" style={{ margin: 0 }}>{uiText(voice.error || '语音连接失败，请重试')}</p>
+        {voiceAvailable && !busy && !disabled && (
+          <Button size="sm" variant="quiet" data-voice-retry onClick={startVoice}>{uiText('重试语音')}</Button>
+        )}
+      </div>
+    )}
     {!!attachments.length && <div className="mist-xz-sources" aria-label={uiText('附件')}>{attachments.map(file =>
       <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={file.name}>{file.name}</span>{file.sizeLabel && <small className="mist-muted" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{file.sizeLabel}</small>}
         <IconButton size="sm" icon={X} label={uiText('移除附件')+' '+file.name} disabled={busy} onClick={file.remove} />
