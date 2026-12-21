@@ -1946,5 +1946,17 @@ describe('manualKnowledge software operation retrieval', () => {
       const hits = searchManualGuides(item.query, { currentView: item.view, limit: 3 });
       expect(hits.some(h => h.id === item.id), `${item.id} not retrieved`).toBe(true);
     }
+
+    // 4. Red Team B-P1-3: compound business / calc / status prompts must never misroute to static manual
+    for (const q of [
+      '怎么核价，顺便按 260g 算一版',
+      '报价单怎么还没审批通过',
+      '客户星辰的订单为什么卡住了',
+      '怎么解除客户星辰的冻结状态',
+      '报关流程怎么走，顺便建一票报关单',
+    ]) {
+      expect(isPureSoftwareGuideQuestion(q), `compound: ${q}`).toBe(false);
+      expect(isPureSoftwareGuideQuestion(q, 'pricing'), `compound(pricing): ${q}`).toBe(false);
+    }
   });
 });

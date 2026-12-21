@@ -648,8 +648,8 @@ describe('Wave 16: sources() hot-path optimization and SSE keep-alive heartbeat'
         { subscription: () => null },
       );
 
-      // Primary hangs; within the 45s default total timeout, fair budget split (22.5s) aborts primary and switches to backup
-      await vi.advanceTimersByTimeAsync(22_499);
+      // Primary hangs; with a healthy backup provider, 15s first-byte timeout aborts primary early and switches to backup
+      await vi.advanceTimersByTimeAsync(14_999);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
 
@@ -2951,5 +2951,65 @@ describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, a
 
     const outsiderRevRes = await runMistAssistant({ workspace: wsForMgr, actor: outsiderActor, body: { message: '有哪些待审批事项？' } }, f.deps);
     expect(outsiderRevRes.sources.some(s => s.id.startsWith('pendingReviews:'))).toBe(false);
+  });
+
+  it('Red Team W2-Backend: blocks malformed currentView lightweight fast-lane, tightens form intent, and masks offshore account numbers', async () => {
+    // B-P1-2: malformed currentView must match parseBody rejection and not enter lightweight fast-lane
+    expect(isAssistantLightweightAuthBody({ message: '为什么？', currentView: 'orders?tab=1' })).toBe(false);
+    expect(isAssistantLightweightAuthBody({ message: '为什么？', currentView: 'orders' })).toBe(true);
+
+    // B-P1-3: English questions and Chinese frozen/reference queries must not skip sources()
+    for (const q of [
+      'What is the new order delivery date for Acme?',
+      'Show me the latest update on Acme shipment',
+      '新建订单时客户星辰被冻结了吗',
+      '帮我新建客户星辰的报价，参考上次给它的价格',
+    ]) {
+      expect(isUiFormCreateOrEditCommand(q), q).toBe(false);
+    }
+
+    // B-P1-6: non-IBAN alphanumeric offshore account & personal handover task isolation
+    const f = fixture();
+    const reviewerActor: any = {
+      ...f.actor,
+      userId: 'mgr-rt',
+      displayName: '主管测试',
+      roles: ['sales_manager'],
+      permissions: ['ai:chat', 'orders:read', 'invoices:read', 'vouchers:read', 'finance:payment_request:approve'],
+    };
+    (f.workspace.state.payables as any).requests.push({
+      id: 'pr-offshore',
+      code: 'PR-26-OFF',
+      supplierId: 'sup-1',
+      supplier: '模拟离岸织厂',
+      currency: 'USD',
+      amount: 3200,
+      state: 'pending',
+      requesterId: 'emp-x',
+      requesterName: '业务员',
+      reviewerIds: ['mgr-rt'],
+      submittedAt: '2026-12-21T09:00:00Z',
+      fileIds: [],
+      payee: { accountName: 'Mock Offshore Ltd', bankName: 'Mock HK Bank', accountNo: 'OSA1234567', swift: 'MOCKHKHHXXX' },
+      snapshot: [
+        { label: '收款账户', value: 'Mock Offshore Ltd · Mock HK Bank · OSA1234567 · MOCKHKHHXXX' },
+      ],
+    } as never);
+    (f.workspace.state.tasks as any).push({
+      id: 't-handover-other',
+      title: '离职交接清点',
+      due: '2026-12-22',
+      done: false,
+      kind: 'account-handover',
+      assigneeIds: [],
+      permission: 'orders:read',
+    } as never);
+    const wsForMgr: MistWorkspaceEnvelope = { ...f.workspace, ownerId: 'owner-x', access: { role: 'member' } as any };
+    const revRes = await runMistAssistant({ workspace: wsForMgr, actor: reviewerActor, body: { message: '有哪些待审批事项和待办任务？' } }, f.deps);
+    expect(revRes.sources.map(s => s.id)).toContain('pendingReviews:payment:pr-offshore');
+    expect(revRes.sources.map(s => s.id)).not.toContain('tasks:t-handover-other');
+    const payload = f.complete.mock.calls.at(-1)![0].messages[0].content;
+    expect(payload).not.toContain('OSA1234567');
+    expect(payload).not.toContain('MOCKHKHHXXX');
   });
 });

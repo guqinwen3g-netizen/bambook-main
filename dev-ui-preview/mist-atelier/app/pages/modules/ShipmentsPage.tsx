@@ -2366,7 +2366,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
           return <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 4, flexWrap: 'wrap' }}>
             {canDocs && row.status === 'draft' && row.type === 'CI' && onEditDocExternalRef && <Button size="sm" variant="quiet" icon={Pencil} disabled={locked} onClick={() => onEditDocExternalRef(row)}>{uiText("外部号")}</Button>}
             {canPreview && <Button size="sm" variant="quiet" icon={Eye} disabled={locked} onClick={() => onPreviewDoc(row)}>{uiText("预览")}</Button>}
-            {staleGenerated && <Button size="sm" variant="quiet" icon={FilePlus2} disabled={locked || !!regenBlocker} title={regenBlocker ? uiText(regenBlocker) : undefined} onClick={() => onGenerateDoc(row.type as 'CI' | 'PL', row.orderId || undefined)}>{uiText("重新生成")}</Button>}
+            {staleGenerated && <Button size="sm" variant="quiet" icon={FilePlus2} data-ai-sensitive="true" disabled={locked || !!regenBlocker} title={regenBlocker ? uiText(regenBlocker) : undefined} onClick={() => onGenerateDoc(row.type as 'CI' | 'PL', row.orderId || undefined)}>{uiText("重新生成")}</Button>}
             {canIssueRow && <Button size="sm" variant="quiet" icon={Stamp} disabled={locked || !!issueProblem} title={issueProblem ? uiText(issueProblem) : undefined} onClick={() => onIssueDoc(row)}>{uiText("签发")}</Button>}
           </span>;
         } },

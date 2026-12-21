@@ -51,8 +51,8 @@ export const DEFAULT_AGENT_STEP_DELAY_MS = 480;
 
 const EXECUTABLE_ACTIONS = new Set<AiGuideAction>(['navigate', 'click', 'fill', 'select', 'confirm_gate']);
 
-const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|确定|执行|核准|签字|结算|转单|下单|结案|解冻|解除|清空|导入|导出|上传|删除|作废|付款|打款|收款|开票|发送|发信|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|移除|写入|认领|接手|发起.{0,6}申请|完成(?:单证|发货)准备|一键建|生成\s*(?:正式|草稿|(?:合并)?(?:采购单|加工合同)|CI|PL)|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
-const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|execute|delete|remove|void|pay|payment|send|release|reconcile|settle|revoke|disable|freeze|unfreeze|clear|import|export|upload|sign|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[\s._:/-])/i;
+const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|确定|执行|核准|签字|结算|转单|下单|结案|解冻|解除|清空|导入|导出|上传|删除|作废|付款|打款|收款|开票|发送|发信|重发|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|移除|写入|认领|接手|重新生成|授权进入|验证并绑定|发起.{0,6}申请|完成(?:单证|发货)准备|一键建|生成\s*(?:正式|草稿|(?:合并)?(?:采购单|加工合同)|CI|PL)|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
+const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|execute|delete|remove|void|pay|payment|send|resend|release|reconcile|settle|revoke|disable|freeze|unfreeze|clear|import|export|upload|sign|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[\s._:/-])/i;
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
 const BENIGN_OPENER_TEXT_RE = /^(?:(?:基于本版)?直接下单|凭证导出|批量导入(?:订单|原料参考价)?|(?:\+\s*)?(?:新建|手工新建|从.*新建|导入.*模板|下载.*模板))/;
 const HARD_WRITE_IN_OPENER_RE = /(?:提交|保存|批准|删除|作废|付款|打款|发送|发信|签发)/;
@@ -691,6 +691,7 @@ function applyRadioOptionElement(radio: HTMLElement): boolean {
 }
 
 function isNumericInputControl(control: HTMLInputElement): boolean {
+  if (control.hasAttribute('data-time-entry')) return false;
   const inputType = (control.type || 'text').toLowerCase();
   if (inputType === 'number') return true;
   const mode = (control.inputMode || control.getAttribute('inputmode') || '').toLowerCase();

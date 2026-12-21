@@ -2084,7 +2084,7 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     const res = await repo.authorizeAssistantContinuation(companyActor, companyWsId);
     expect(txSpy).toHaveBeenCalledTimes(1);
     expect(txSpy.mock.calls[0]?.[1]).toMatchObject({ isolationLevel: 'Serializable' });
-    expect(selectArg).toEqual({ id: true, companyId: true, ownerId: true, revision: true });
+    expect(selectArg).toEqual({ id: true, name: true, companyId: true, ownerId: true, revision: true });
     expect(res.id).toBe(companyWsId);
     expect(res.revision).toBe(7);
     expect(res.actor.userId).toBe('owner');

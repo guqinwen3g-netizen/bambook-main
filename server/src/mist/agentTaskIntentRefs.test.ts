@@ -28,7 +28,7 @@ it('requires completed exact MCP gets and preserves failed and compacted read bo
  expect(nextTaskIntentRead([...refs],[step('order','A',{truncated:true},true)]).plan?.arguments.id).toBe('B');expect(nextTaskIntentRead([...refs],[step('order','A',{error:true},true)])).toEqual({failed:true});
 });
 
-it('Track C P1-5: supports all 15 @reference intent kinds and enforces sensitive:cost on fabricCostStandards', () => {
+it('Track C P1-5: supports all 15 @reference intent kinds and enforces pricing:read on fabricCostStandards', () => {
   expect(AGENT_TASK_INTENT_KINDS).toHaveLength(15);
   const allRefs = AGENT_TASK_INTENT_KINDS.map(kind => ({ kind, id: `id-${kind}` }));
   expect(normalizeAgentTaskIntentRefs(allRefs.slice(0, 12))).toHaveLength(12);
@@ -43,13 +43,19 @@ it('Track C P1-5: supports all 15 @reference intent kinds and enforces sensitive
   visible.fulfillment.qcTasks = [{ id: 'qc-1', code: 'QC-01' } as any];
   visible.fulfillment.shippingPlans = [{ id: 'sp-1', code: 'SP-01' } as any];
 
+  const noPricing: any = { ...actor, permissions: ['qc:read', 'shipments:read'] };
   const pricingOnly: any = { ...actor, permissions: ['pricing:read', 'qc:read', 'shipments:read'] };
   const pricingAndCost: any = { ...actor, permissions: ['pricing:read', 'sensitive:cost', 'qc:read', 'shipments:read'] };
 
-  // Without sensitive:cost, fabricCostStandards must be rejected / invisible / denied by ceiling
-  expect(() => validateTaskIntentRefs([{ kind: 'fabricCostStandards', id: 'fcs-1' }], pricingOnly, visible)).toThrow('引用记录不存在');
-  expect(taskIntentRefsVisible([{ kind: 'fabricCostStandards', id: 'fcs-1' }], pricingOnly, visible)).toBe(false);
-  expect(taskIntentCeilingAllows([{ kind: 'fabricCostStandards', id: 'fcs-1' }], ['pricing:read'])).toBe(false);
+  // Without pricing:read, fabricCostStandards must be rejected / invisible / denied by ceiling
+  expect(() => validateTaskIntentRefs([{ kind: 'fabricCostStandards', id: 'fcs-1' }], noPricing, visible)).toThrow('引用记录不存在');
+  expect(taskIntentRefsVisible([{ kind: 'fabricCostStandards', id: 'fcs-1' }], noPricing, visible)).toBe(false);
+  expect(taskIntentCeilingAllows([{ kind: 'fabricCostStandards', id: 'fcs-1' }], ['qc:read'])).toBe(false);
+
+  // With pricing:read (even without sensitive:cost), sales can @reference fabricCostStandards (bambook_get returns redacted catalog)
+  expect(validateTaskIntentRefs([{ kind: 'fabricCostStandards', id: 'fcs-1' }], pricingOnly, visible)).toHaveLength(1);
+  expect(taskIntentRefsVisible([{ kind: 'fabricCostStandards', id: 'fcs-1' }], pricingOnly, visible)).toBe(true);
+  expect(taskIntentCeilingAllows([{ kind: 'fabricCostStandards', id: 'fcs-1' }], ['pricing:read'])).toBe(true);
 
   // With both pricing:read and sensitive:cost, fabricCostStandards passes along with new kinds (qcTasks, shippingPlans)
   expect(validateTaskIntentRefs([

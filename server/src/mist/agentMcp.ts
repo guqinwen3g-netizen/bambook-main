@@ -678,7 +678,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         throw new ToolInputError('q 须为不超过 200 字符的字符串');
       }
       if (args.status !== undefined) {
-        const validStr = (v: unknown) => typeof v === 'string' && v.trim().length > 0 && v.trim().length <= 64;
+        const validStr = (v: unknown) => typeof v === 'string' && v.length <= 128 && v.trim().length > 0 && v.trim().length <= 64;
         const okStatus = validStr(args.status)
           || (Array.isArray(args.status) && args.status.length >= 1 && args.status.length <= 20 && args.status.every(validStr));
         if (!okStatus) {

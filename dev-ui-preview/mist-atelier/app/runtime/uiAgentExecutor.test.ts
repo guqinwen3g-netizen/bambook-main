@@ -3335,4 +3335,57 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(host.querySelector('[data-testid="price-out"]')?.textContent).toBe('1250.50');
     executor.stop();
   });
+
+  it('Red Team W2-Frontend: blocks resend/regenerate/bind/sensitive-checkbox mutations and preserves HH:mm data-time-entry inputs', async () => {
+    const host = document.createElement('div');
+    host.className = 'mist-root';
+    document.body.append(host);
+
+    const resendBtn = document.createElement('button');
+    resendBtn.textContent = '重发';
+    const regenBtn = document.createElement('button');
+    regenBtn.textContent = '重新生成';
+    const authBtn = document.createElement('button');
+    authBtn.textContent = '授权进入';
+    const bindBtn = document.createElement('button');
+    bindBtn.textContent = '验证并绑定';
+    const sensitiveGroup = document.createElement('div');
+    sensitiveGroup.className = 'mist-wizard';
+    const sensitiveSpan = document.createElement('span');
+    sensitiveSpan.setAttribute('data-ai-sensitive', 'true');
+    const permCheckbox = document.createElement('input');
+    permCheckbox.type = 'checkbox';
+    sensitiveSpan.append(permCheckbox);
+    sensitiveGroup.append(sensitiveSpan);
+
+    const timeInput = document.createElement('input');
+    timeInput.type = 'text';
+    timeInput.setAttribute('data-time-entry', '');
+    timeInput.setAttribute('inputmode', 'numeric');
+    timeInput.setAttribute('aria-label', '时间');
+    timeInput.dataset.aiGuide = 'rt.time';
+    setBox(timeInput);
+
+    host.append(resendBtn, regenBtn, authBtn, bindBtn, sensitiveGroup, timeInput);
+
+    expect(isSensitiveElement(resendBtn)).toBe(true);
+    expect(isSensitiveElement(regenBtn)).toBe(true);
+    expect(isSensitiveElement(authBtn)).toBe(true);
+    expect(isSensitiveElement(bindBtn)).toBe(true);
+    expect(isSensitiveElement(permCheckbox)).toBe(true);
+
+    const executor = new UiAgentExecutor({
+      onStateChange: () => {},
+      stepDelayMs: 0,
+      waitTimeoutMs: 80,
+    });
+    await act(async () => {
+      executor.start([{ target: 'rt.time', title: '填写时间', tip: '保留冒号', action: 'fill', value: '14:30' }]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(timeInput.value).toBe('14:30');
+    executor.stop();
+    host.remove();
+  });
 });

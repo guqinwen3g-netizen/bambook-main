@@ -117,7 +117,7 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   /** 管理业务线（面料 / 成衣，可多选）：主管按线看到并管理本线全部业务；只有公司管理人员可改。 */
   const groupControl = (userId: string) => {
     const groups = directory.find(m => m.id === userId)?.groups ?? [];
-    return <span className="mist-row" style={{ flexWrap: 'wrap' }} role="group" aria-label={uiText("管理业务线")}>{MIST_BUSINESS_GROUPS.map(g => <Checkbox key={g} label={uiText(MIST_BUSINESS_GROUP_LABEL[g])} checked={groups.includes(g)} disabled={!manager || outerBusy || busy || !!workspace.pending}
+    return <span className="mist-row" style={{ flexWrap: 'wrap' }} role="group" aria-label={uiText("管理业务线")} data-ai-sensitive="true">{MIST_BUSINESS_GROUPS.map(g => <Checkbox key={g} label={uiText(MIST_BUSINESS_GROUP_LABEL[g])} checked={groups.includes(g)} disabled={!manager || outerBusy || busy || !!workspace.pending}
       onChange={on => void setGroups(userId, MIST_BUSINESS_GROUPS.filter(x => x === g ? on : groups.includes(x)))} />)}</span>;
   };
   const ownedSummary = (userId: string) => {
@@ -146,7 +146,7 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
           ? <Select aria-label={uiText("要授权的本地工作身份")} disabled={disabled || !candidates.length} value={account} onChange={event => setAccount(event.target.value)} placeholder={uiText(candidates.length ? '选择身份' : '没有可授权的身份')} options={candidates.map(p => ({ value: p.id, label: p.name }))} />
           : <TextInput aria-label={uiText("要授权的员工账号")} disabled={disabled} value={account} onChange={event => setAccount(event.target.value)} />}
       </Field>
-      <Button icon={UserPlus} disabled={disabled || !account.trim()} loading={busy} onClick={() => void change('add', account)}>{uiText("授权进入")}</Button>
+      <Button icon={UserPlus} data-ai-sensitive="true" disabled={disabled || !account.trim()} loading={busy} onClick={() => void change('add', account)}>{uiText("授权进入")}</Button>
     </div>}
     {log.length > 0 && <div className="mist-col"><b>{uiText("授权记录")}</b>{log.slice(0, 20).map(l => <small key={l.id}>{when(l.at)} · {l.actorName}{uiText(l.action === 'add' ? ' 授权 ' : ' 撤销 ')}{l.name}</small>)}</div>}
   </FormSection>}

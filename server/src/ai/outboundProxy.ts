@@ -427,9 +427,9 @@ export function aiFetch(
   const effectiveSignal = request.signal ?? (input instanceof Request ? input.signal : undefined);
   const acquiredProxy = useProxy ? acquireProxyAgent(proxy!) : null;
   const sendProxied = async (): Promise<Response> => {
-    const req = toUndiciRequest(input, init);
     const { agent, release } = acquiredProxy!;
     try {
+      const req = toUndiciRequest(input, init);
       return await (undiciFetch(req.url, { ...(req.init as any), dispatcher: agent }) as unknown as Promise<Response>);
     } finally {
       release();
@@ -440,8 +440,8 @@ export function aiFetch(
       return (options?.fetchImpl ?? fetch)(input, request);
     }
     const { agent: pinnedAgent, release } = acquiredPinned;
-    const req = toUndiciRequest(input, init);
     try {
+      const req = toUndiciRequest(input, init);
       if (options?.fetchImpl) {
         return await options.fetchImpl(req.url, { ...req.init, dispatcher: pinnedAgent } as RequestInit);
       }

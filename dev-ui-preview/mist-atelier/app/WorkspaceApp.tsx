@@ -539,7 +539,7 @@ export function resolveCurrentAiSource(
     return row ? { id: 'purchases:' + row.id, label: row.code, view: 'procurement', entityId: row.id } : null;
   }
   if ((routeBase === 'shipments' || routeBase === 'shipping-plans' || routeBase === 'shippingPlans') && session.canAccessView('shipments' as View) && session.hasPermission('shipments:read')) {
-    const row = state.fulfillment?.shipments.find(item => item.id === route.id && item.state !== 'cancelled');
+    const row = state.fulfillment?.shipments?.find(item => item.id === route.id && item.state !== 'cancelled');
     if (row) return { id: 'shipments:' + row.id, label: row.code, view: 'shipments', entityId: row.id };
     const plan = state.fulfillment?.shippingPlans?.find(item => item.id === route.id && item.state !== 'cancelled');
     return plan ? { id: 'shippingPlans:' + plan.id, label: plan.code, view: 'shipments', entityId: plan.id } : null;
@@ -1409,14 +1409,21 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const aiStorageScope = stableAssistantStorageScope(session.user?.id, workspace.workspace?.id);
   const conversation=useAssistantConversation(aiScope, aiStorageScope);
   // 抽屉是小竹的快捷形态；进入完整版时把这段对话、未发草稿、当前引用来源或刚拖入的附件接到小竹页并切到独立新会话，避免污染或覆盖历史对话。
-  const expandAI=(carryPending = false, draftText?: string, incomingFiles?: File[])=>{
+  const expandAI=(
+    carryPending = false,
+    draftText?: string,
+    incomingFiles?: File[],
+    options?: { carryHistory?: boolean; carrySource?: boolean },
+  )=>{
     continuationControllerRef.current?.abort();
     continuationControllerRef.current=null;
     coPilotActiveViewRef.current=null;
     aiGuide.dismissTakeover();
-    const history=aiHistory.current;
+    const shouldCarryHistory = options?.carryHistory !== false;
+    const shouldCarrySource = options?.carrySource !== false;
+    const history=shouldCarryHistory?aiHistory.current:[];
     const cleanDraft=draftText?.trim()||'';
-    const carrySource=aiUseRouteSource&&currentAiSource?currentAiSource:null;
+    const carrySource=shouldCarrySource&&aiUseRouteSource&&currentAiSource?currentAiSource:null;
     const hasCarry=Boolean(history.length||carryPending||cleanDraft||carrySource||(incomingFiles&&incomingFiles.length));
     let switchedDraft=false;
     if(hasCarry){
@@ -1435,7 +1442,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           }catch{/* 存储不可用时保持内存交接 */}
         }
       }catch{/* 内存会话仍可继续交接 */}
-      // 始终显式覆写或清空承接消息，避免仅带文件/草稿/来源切入完整版时把上一段旧悬浮聊天静默带入新任务。
+      // 始终显式覆写或清空承接消息，避免仅带文件/草稿/来源或首页快捷卡切入完整版时把上一段旧悬浮聊天静默带入新任务。
       conversation.setMessages(history.length?[...history]:[]);
       if(!switchedDraft){
         conversation.setFiles(incomingFiles?.length?[...incomingFiles]:[]);
@@ -1448,8 +1455,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(carrySource)conversation.setSelected([carrySource]);
       }
     }
-    aiHistory.current=[];
-    setMsgs([]);
+    if(shouldCarryHistory){
+      aiHistory.current=[];
+      setMsgs([]);
+    }
     setAI(false);
     setAiMinimized(false);
     go('assistant',undefined,hasCarry?{section:'drawer'}:undefined);
@@ -1681,7 +1690,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if (!prompt) return;
       if (detail?.mode === 'full') {
         if (!canAIRef.current) return;
-        expandAIRef.current(true, prompt);
+        expandAIRef.current(true, prompt, undefined, { carryHistory: false, carrySource: false });
         return;
       }
       const isVoiceSource = detail?.source === 'voice';
@@ -1768,6 +1777,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     ...organization.teams.flatMap(team => (team.members ?? []).map(person => ({ id: person.id, name: person.name, src: person.avatarUrl }))),
     ...(sessionUser ? [{ id: sessionUser.id, name: sessionUser.displayName || sessionUser.email, src: sessionUser.avatarUrl }] : []),
   ], [state?.members, organization.teams, sessionUser?.id, sessionUser?.displayName, sessionUser?.email, sessionUser?.avatarUrl]);
+  const sharedVoice = useOptionalSharedPersonalAgentVoice();
   if (publicMode) return <PublicEntry mode={publicMode} nav={nav} previousIdentity={previousIdentity.current} />;
   const base = routeBase, module = currentModule;
   // 空间设置只处理本公司；不能为此授予系统设置/后台管理权限。
@@ -1802,7 +1812,6 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const toastNotice = toastItems.length ? <NotificationToast key="toast" items={toastItems} onDismiss={() => setToastIds([])}
     onOpen={n => { setToastIds([]); void openMistNotice(workspace,n,target=>go(target.view,target.id,target)).catch(report); }}
     onOpenAll={() => { setToastIds([]); setNotifications(true); }} /> : null;
-  const sharedVoice = useOptionalSharedPersonalAgentVoice();
   const voiceCallActive = Boolean(
     sharedVoice
     && base !== 'assistant'

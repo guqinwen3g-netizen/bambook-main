@@ -597,6 +597,15 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       const innerInteractive = innerControl ?? findDirectInteractiveChild(node);
       if (innerControl) scannedNodes.add(innerControl);
       if (innerInteractive) scannedNodes.add(innerInteractive);
+      if (
+        (node.getAttribute('role') ?? '').toLowerCase() === 'radiogroup'
+        || (innerInteractive?.getAttribute('role') ?? '').toLowerCase() === 'radiogroup'
+      ) {
+        const rgRoot = (node.getAttribute('role') ?? '').toLowerCase() === 'radiogroup' ? node : innerInteractive!;
+        for (const radioChild of rgRoot.querySelectorAll<HTMLElement>('[role="radio"], input[type="radio"]')) {
+          scannedNodes.add(radioChild);
+        }
+      }
 
       const kind = inferTargetKind(node, innerInteractive);
       const label = collapseText(
@@ -685,6 +694,11 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
 
       seen.add(key);
       scannedNodes.add(node);
+      if ((node.getAttribute('role') ?? '').toLowerCase() === 'radiogroup') {
+        for (const radioChild of node.querySelectorAll<HTMLElement>('[role="radio"], input[type="radio"]')) {
+          scannedNodes.add(radioChild);
+        }
+      }
       const baseLabel = collapseText(labelRaw || baseKey.slice(6), 44, 90) || key;
       const label = duplicateIndex > 1 ? `${baseLabel} #${duplicateIndex}` : baseLabel;
       const kind = inferTargetKind(node);
@@ -1966,7 +1980,12 @@ export function AiGuideProvider({
         }
         if (!(await waitIfPausedDuringContinuation(token))) return;
 
-        const preValidationErrors = collectVisibleValidationErrors();
+        const readScopedValidationErrors = () => {
+          const root = typeof document !== 'undefined' ? (document.querySelector<HTMLElement>('.mist-root') ?? document) : null;
+          const topModal = root ? findTopmostModal(root) : null;
+          return collectVisibleValidationErrors(topModal ?? root, topModal ?? root);
+        };
+        const preValidationErrors = readScopedValidationErrors();
         const nextRawSteps = await handler({
           intent: session.intent,
           round: nextRound,
@@ -2006,15 +2025,18 @@ export function AiGuideProvider({
           return;
         }
 
-        // LIVE-2: 若当前页面存在可见表单校验错误，且续接计划未先填写/选择任何字段就盲目重试点击「下一步」，立即停下把具体校验错误交回用户而非空转触发熔断
-        const currentValidationErrors = collectVisibleValidationErrors();
+        // LIVE-2: 若当前作用域存在可见表单校验错误，且非人工干预后恢复、且首个「下一步」前未先填写/选择/勾选任何控件，立即停下把具体校验错误交回用户而非空转触发熔断
+        const currentValidationErrors = readScopedValidationErrors();
         const isNextRetryStep = (step: AiGuideStep): boolean => {
           const act = step.action ?? 'highlight';
           if (act !== 'click') return false;
           return /(?:^|\.)next$/i.test(step.target.trim()) || /^(?:下一步(?:\s*[：:].*)?|进入下一步|next(?:\s+step)?)$/i.test(step.title.trim());
         };
-        const hasFieldEditBeforeNext = nextSteps.some(step => step.action === 'fill' || step.action === 'select');
-        if (currentValidationErrors.length > 0 && !hasFieldEditBeforeNext && nextSteps.some(isNextRetryStep)) {
+        const firstNextIdx = nextSteps.findIndex(isNextRetryStep);
+        const hasModifyingStepBeforeNext = firstNextIdx > 0 && nextSteps.slice(0, firstNextIdx).some(
+          step => step.action === 'fill' || step.action === 'select' || (step.action === 'click' && !isNextRetryStep(step)),
+        );
+        if (currentValidationErrors.length > 0 && !resumedAfterHumanIntervention && firstNextIdx >= 0 && !hasModifyingStepBeforeNext) {
           const settledIntent = session.intent;
           const settledOrigin = session.origin;
           const validationSummary = `${uiText('当前步骤校验未通过，请先补齐或修正：')}${currentValidationErrors.slice(0, 2).join('；')}`;

@@ -19,6 +19,7 @@ import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { maskQuotationCostText } from './access';
+import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
 import { isPureSoftwareGuideQuestion, needsSoftwareGuide, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
@@ -330,9 +331,10 @@ export function isAssistantLightweightAuthBody(input: unknown): boolean {
   if (pageContext && pageContext.recordLabel !== undefined && typeof pageContext.recordLabel !== 'string') {
     return false;
   }
-  const currentView = typeof v.currentView === 'string' && v.currentView.trim()
+  const rawCurrentView = typeof v.currentView === 'string' && v.currentView.trim()
     ? v.currentView.trim()
     : (pageContext && typeof pageContext.view === 'string' && pageContext.view.trim() ? pageContext.view.trim() : undefined);
+  const currentView = rawCurrentView && GUIDE_STEP_VIEW_RE.test(rawCurrentView) ? rawCurrentView : undefined;
 
   if (isSimpleGreetingOrIdentityQuestion(message)) return true;
   if (isPureSoftwareGuideQuestion(message, currentView)) return true;
@@ -445,8 +447,8 @@ const DEST_FOLLOWUP_ACTION_RE = /(?:点开|打开|新建|创建|录入|填写|�
 const CROSS_PAGE_ACTION_INTENT_RE = /(?:点开|打开|录入|新建|创建|填写|填一下|填好|登记|新增|导入|编辑|演示.*(?:录入|新建|创建|填写|建单|开单|报关|出运|核价|报价|采购|审批|收款|付款|表单)|(?:进到|进入|去|切到|切换到).{1,16}(?:点开|打开|点击|录入|新建|创建|填写|填入|填好|新增|导入|编辑|登记|操作|演示|建单|开单|录单|筛选|切换)|\b(?:open|create|fill|record|enter)\b)/i;
 
 const FORM_RECORD_CODE_RE = /\b(?:SO|ORD|PO|QT|QUO|INV|CI|PL|SHP|SP|CD|CG|AP|BR|CLM|CN|RT|PV|PR|SMP|DVI|DD|PAY|DEV|CUS|SUP|RB|REB|RFQ|ST|SOA|SR|LOT)-[A-Z0-9-]{2,}\b/i;
-const FORM_ACTION_DATA_QUERY_RE = /(?:查|汇总|列出|统计|多少|几[张个件笔单封票份批]|逾期|已过交期|超期|进度|状态|分析|对比|盘点|总览|营收|收汇|毛利|利润|余额|欠款|核实|为什么|怎么|如何|区别|规则|政策|哪些|有哪些|所有|全部|待审批|待办|风险|预警|\b(?:query|list|summary|summarize|overview|status|progress|overdue|analyze|compare|how\s+many|count|total|check)\b)/i;
-const UI_FORM_CREATE_EDIT_RE = /(?:(?:帮我|请|带我|给我|替我)?(?:新建|创建|录入|新增|登记|建单|开单|起草|填写|填一下|填好|打开新建|点开新建)|(?:类别|品名|名称|客户|供应商|工厂|币种|单价|数量|交期|日期|克重|门幅|成分|颜色|尺码|款号|备注|条款|付款方式|贸易方式|起运港|目的港|税率|汇率|部门|岗位|角色|账号|姓名|邮箱|标题|品类|季节|系列)(?:选[择中]?为?|填[写写入]?为?|设[置定]?为?|改[成为]?)|(?:把|将).{1,24}(?:改[成为]?|修改为?|换成|填[写写入]?为?|选[择中]?为?|设[置定]?为?)|(?:^|[，,。；;\s])(?:选[择中]?|填[写写入]?|勾选|取消勾选)\s*[^，,。；;]{1,24}|\b(?:create|new|fill|set|select|change|update)\b)/i;
+const FORM_ACTION_DATA_QUERY_RE = /(?:[？?]|了吗|有没有|是否|冻结|参考|上次|历史|现在|当前|价格|查|汇总|列出|统计|多少|几[张个件笔单封票份批]|逾期|已过交期|超期|进度|状态|分析|对比|盘点|总览|营收|收汇|毛利|利润|余额|欠款|核实|为什么|怎么|如何|区别|规则|政策|哪些|有哪些|所有|全部|待审批|待办|风险|预警|\b(?:what|which|when|where|who|why|show|tell|latest|current|frozen|hold|history|last|query|list|summary|summarize|overview|status|progress|overdue|analyze|compare|how\s+many|count|total|check)\b)/i;
+const UI_FORM_CREATE_EDIT_RE = /(?:(?:帮我|请|带我|给我|替我)?(?:新建|创建|录入|新增|登记|建单|开单|起草|填写|填一下|填好|打开新建|点开新建)|(?:类别|品名|名称|客户|供应商|工厂|币种|单价|数量|交期|日期|克重|门幅|成分|颜色|尺码|款号|备注|条款|付款方式|贸易方式|起运港|目的港|税率|汇率|部门|岗位|角色|账号|姓名|邮箱|标题|品类|季节|系列)(?:选[择中]?为?|填[写写入]?为?|设[置定]?为?|改[成为]?)|(?:把|将).{1,24}(?:改[成为]?|修改为?|换成|填[写写入]?为?|选[择中]?为?|设[置定]?为?)|(?:^|[，,。；;\s])(?:选[择中]?|填[写写入]?|勾选|取消勾选)\s*[^，,。；;]{1,24}|^(?:please\s+)?(?:create|fill|set|select|change|update)\b)/i;
 
 /**
  * 判定是否为表单新建/填写/修改类界面协同指令且不含业务数据查询词（用于跳过 16 表扫描，避免无关订单芯片噪音并降延迟）。
@@ -1410,7 +1412,11 @@ function maskPaymentRequestForAssistantReview(row: any): any {
     ? row.snapshot.map((entry: any) => {
         if (!entry || typeof entry !== 'object' || typeof entry.value !== 'string') return entry;
         const label = typeof entry.label === 'string' ? entry.label : '';
-        return { ...entry, value: maskReviewDetailText(label, entry.value) };
+        const payeeForMask = rawPayee ? { ...rawPayee, accountNo: rawPayee.accountNo ?? rawPayee.account } : undefined;
+        const payeeMasked = /账户|账号|收款|银行|SWIFT|IBAN|Bank\s+Account|Account\s+No/i.test(label)
+          ? maskPayeeSnapshotValue(entry.value, payeeForMask)
+          : entry.value;
+        return { ...entry, value: maskReviewDetailText(label, payeeMasked) };
       })
     : row.snapshot;
   return { ...row, ...(rawPayee ? { payee } : {}), ...(Array.isArray(row.snapshot) ? { snapshot } : {}) };
@@ -1557,7 +1563,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     if (!orderId) return undefined;
     if (!orderCodeById) {
       orderCodeById = new Map();
-      for (const o of state.orders) orderCodeById.set(o.id, o.code);
+      for (const o of state.orders ?? []) orderCodeById.set(o.id, o.code);
     }
     return orderCodeById.get(orderId);
   };
@@ -1566,7 +1572,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const orderLinesOf = (orderId: string) => {
     if (!orderLinesByOrderId) {
       orderLinesByOrderId = new Map();
-      for (const l of state.orderLines) {
+      for (const l of state.orderLines ?? []) {
         let list = orderLinesByOrderId.get(l.orderId);
         if (!list) {
           list = [];
@@ -1583,7 +1589,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     if (!customerId) return undefined;
     if (!customerNameById) {
       customerNameById = new Map();
-      for (const c of state.customers) customerNameById.set(c.id, c.name);
+      for (const c of state.customers ?? []) customerNameById.set(c.id, c.name);
     }
     return customerNameById.get(customerId);
   };
@@ -1592,7 +1598,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const customerOrderCodesOf = (customerId: string) => {
     if (!orderCodesByCustomerId) {
       orderCodesByCustomerId = new Map();
-      for (const o of state.orders) {
+      for (const o of state.orders ?? []) {
         if (!o.customerId) continue;
         let list = orderCodesByCustomerId.get(o.customerId);
         if (!list) {
@@ -1638,7 +1644,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const receiptOrderCodesOf = (receiptId: string) => {
     if (!orderCodesByReceiptId) {
       const invoiceOrderById = new Map<string, string>();
-      for (const inv of state.invoices) {
+      for (const inv of state.invoices ?? []) {
         if (inv.order) invoiceOrderById.set(inv.id, inv.order);
       }
       const sets = new Map<string, Set<string>>();
@@ -2173,6 +2179,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const isTaskVisibleToActor = (t: MistWorkspaceEnvelope['state']['tasks'][number]): boolean => {
     const assignedDirect = Array.isArray(t.assigneeIds) && t.assigneeIds.includes(actor.userId);
+    if (t.kind === 'personal' || t.kind === 'account-handover') return assignedDirect;
     const assignedByRole = typeof t.permission === 'string' && Boolean(t.permission) && hasScope(actor, t.permission as any);
     const unassignedShared = (!Array.isArray(t.assigneeIds) || t.assigneeIds.length === 0) && !t.permission;
     return assignedDirect || assignedByRole || unassignedShared;
@@ -2181,7 +2188,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const buildTaskFact = (t: MistWorkspaceEnvelope['state']['tasks'][number]): Fact => {
     const oc = t.target?.view === 'orders/detail' ? orderCodeOf(t.target.id) : undefined;
     return {
-      source: { id: 'tasks:' + t.id, label: t.title, view: t.target?.view || 'cockpit', entityId: t.target?.id || t.id },
+      source: { id: 'tasks:' + t.id, label: t.title, view: 'cockpit', entityId: t.id },
       scope: 'ai:chat',
       matchKeys: [t.title, t.kind, oc].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
@@ -2232,11 +2239,11 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       if (!entityId) return undefined;
       switch (prefix) {
         case 'orders': {
-          const r = state.orders.find(item => item.id === entityId);
+          const r = (state.orders ?? []).find(item => item.id === entityId);
           return r ? buildOrderFact(r) : undefined;
         }
         case 'invoices': {
-          const r = state.invoices.find(item => item.id === entityId);
+          const r = (state.invoices ?? []).find(item => item.id === entityId);
           return r ? buildInvoiceFact(r) : undefined;
         }
         case 'risks': {
@@ -2248,7 +2255,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           return r ? buildClaimFact(r) : undefined;
         }
         case 'customers': {
-          const r = state.customers.find(item => item.id === entityId);
+          const r = (state.customers ?? []).find(item => item.id === entityId);
           return r ? buildCustomerFact(r) : undefined;
         }
         case 'quotations': {
@@ -2452,7 +2459,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
 
     if (want('orders') && hasScope(actor, 'orders:read')) {
-      for (const r of state.orders) {
+      for (const r of state.orders ?? []) {
         const contract = (r as any).governance?.contract;
         const receiver = contract?.internalSupply ? (contract.receiver as string | undefined) : undefined;
         const receiverName = receiverNameOf(receiver);
@@ -2485,7 +2492,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     }
     if (hasScope(actor, 'invoices:read')) {
       if (want('invoices')) {
-        for (const r of state.invoices) {
+        for (const r of state.invoices ?? []) {
           entries.push({
             id: 'invoices:' + r.id,
             view: 'invoices',
@@ -2578,7 +2585,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     }
     if (want('customers') && hasScope(actor, 'relations:read')) {
       const asksHold = /(?:冻结|停单|\bhold\b)/i.test(message);
-      for (const r of state.customers) {
+      for (const r of state.customers ?? []) {
         entries.push({
           id: 'customers:' + r.id,
           view: 'crm',

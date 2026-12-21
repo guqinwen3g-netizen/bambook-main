@@ -85,7 +85,7 @@ export const VIEW_ALLOWED_PREFIXES: Readonly<Record<string, readonly string[]>> 
   'production-board': ['productions'],
   samples: ['samples'],
   shipments: ['shipments', 'shippingPlans'],
-  'payment-vouchers': ['payableBills', 'paymentRequests', 'receipts'],
+  'payment-vouchers': ['payableBills', 'paymentRequests', 'receipts', 'bankAccounts'],
   'development/detail': ['developments'],
   emails: ['emails'],
   suppliers: ['suppliers'],
@@ -93,6 +93,12 @@ export const VIEW_ALLOWED_PREFIXES: Readonly<Record<string, readonly string[]>> 
   'qc-workbench': ['qcTasks'],
   inventory: ['stock'],
   pricing: ['fabricCostStandards'],
+  customs: ['customs', 'exportRebate'],
+  bom: ['boms'],
+  approvals: ['pendingReviews'],
+  cockpit: ['tasks'],
+  'document-center': ['documents'],
+  calendar: ['calendar'],
 };
 
 export function isValidAssistantSource(

@@ -645,7 +645,7 @@ export function BatchPurchaseEditor({
           <Banner tone="bad" title={uiText('请核对合并条件')}>{uiText(error || liveIssue)}</Banner>
         </div>
       )}
-      <form onSubmit={e => void handleSubmit(e)} className="mist-form mist-col" data-cols="1" data-ai-guide-form="true" style={{ gap: 16 }}>
+      <form onSubmit={e => void handleSubmit(e)} className="mist-col" data-ai-guide-form="true" style={{ gap: 16 }}>
         <Card>
           <FormSection title={uiText('1. 公共合同条件')}>
             <FormGrid>

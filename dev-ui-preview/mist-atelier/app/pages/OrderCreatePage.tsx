@@ -173,9 +173,9 @@ export function OrderCreatePage() {
       lockedRevisionRef.current = resolveLiveRevision(renderedRevisionRef.current);
     }
   };
-  const editForm: typeof setForm = update => { lockOnFirstEdit(); setForm(update); setDirty(true); };
-  const editContract: typeof setContract = update => { lockOnFirstEdit(); setContract(update); setDirty(true); };
-  const editLines: typeof setLines = update => { lockOnFirstEdit(); setLines(update); setDirty(true); };
+  const editForm: typeof setForm = update => { lockOnFirstEdit(); setForm(update); setDirty(true); setFailure(''); };
+  const editContract: typeof setContract = update => { lockOnFirstEdit(); setContract(update); setDirty(true); setFailure(''); };
+  const editLines: typeof setLines = update => { lockOnFirstEdit(); setLines(update); setDirty(true); setFailure(''); };
   const busy=working||loading||saving||!!pending;
   const index = STEPS.findIndex(item => item.id === step);
   const customer = state?.customers.find(item => item.id === form.customerId);

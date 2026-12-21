@@ -1720,7 +1720,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
             if(hasSingleTxContinuation){
               const auth=await repository.authorizeAssistantContinuation(current,req.params.id);
               return{
-                workspace:{id:auth.id,name:'',revision:auth.revision,ownerId:auth.actor.userId,access:{role:'member' as const,canManageMembers:false,hidden:[]},state:{} as any},
+                workspace:{id:auth.id,name:auth.name??'',revision:auth.revision,ownerId:auth.actor.userId,access:{role:'member' as const,canManageMembers:false,hidden:[]},state:{} as any},
                 actor:auth.actor,
               };
             }

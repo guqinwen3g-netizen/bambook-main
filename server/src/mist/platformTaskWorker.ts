@@ -118,7 +118,7 @@ export function resolveDefaultAgentConcurrency(env: NodeJS.ProcessEnv = process.
 }
 
 const FABRIC_COST_CALC_HINT_RE = /(?:核价|面料成本|米克重|纱支|工费|用毛率|fabric[\s_-]*cost)/i;
-const FABRIC_COST_CALC_ACTION_RE = /(?:测算|算一下|计算|核算|报价试算).{0,24}(?:米克重|纱支|面料成本|核价)|(?:米克重|纱支|克重)\s*\d/i;
+const FABRIC_COST_CALC_ACTION_RE = /(?:测算|算一下|算一[版下个]|计算|核算|报价试算|试算).{0,24}(?:米克重|纱支|面料成本|核价)|(?:米克重|纱支|克重)\s*\d|\d+\s*(?:g|gsm|克(?:重)?|支|s(?=\s|\/|$))|算一[版下个]/i;
 
 /** Keep the current Shanghai business clock explicit; never relabel UTC digits with +08:00. */
 export function platformTaskClock(now:number){return{now:new Date(now+8*60*60_000).toISOString().replace(/Z$/,'+08:00'),utc:new Date(now).toISOString(),timeZone:'Asia/Shanghai'};}
@@ -829,6 +829,7 @@ export class MistPlatformTaskWorker{
                 try { await this.repository.assertPlatformTaskActive(actor!); }
                 catch (error) { abort.abort(); throw error; }
               };
+              if (images?.length) await beforeFallback();
               if(abort.signal.aborted)return;
               platformTaskStream.reset(streamKey);
               platformTaskStream.setStatus(

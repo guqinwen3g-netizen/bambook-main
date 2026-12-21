@@ -416,6 +416,7 @@ type TaskJsonHeaderScan = {
   name?: string;
   action?: string;
   argsAction?: string;
+  argsOutcome?: string;
   argsResultStart?: number;
   shorthandValueStart?: number;
 };
@@ -545,6 +546,13 @@ function scanObjectHeader(src: string, openBraceIdx: number, inArgs: boolean, ou
         const val = readJsonString(src, i);
         if (!val.closed) return -1;
         out.argsAction = val.decoded;
+        i = val.end;
+        continue;
+      }
+      if (k === 'outcome' && valCh === '"') {
+        const val = readJsonString(src, i);
+        if (!val.closed) return -1;
+        out.argsOutcome = val.decoded;
         i = val.end;
         continue;
       }
@@ -823,11 +831,18 @@ export function createFinishResultStreamer(
       nameConfirmed = true;
       return true;
     }
-    // 兼容 "arguments" 先于 "name" 到达的键序：确认 arguments.action === 'finish' 后先行流式推送，随后核对末尾 "name" 与 verifyFinal，不符即 onDiscard()。
+    // 兼容 "arguments" 先于 "name" 到达的键序：仅在明确命中 bambook_task 专属签名（action === 'finish' 且 outcome 为 succeeded|stopped|failed）时先行流式推送，随后核对末尾 "name" 与 verifyFinal，不符即 onDiscard()。
     if (header.name === undefined && header.argsAction !== undefined) {
       if (header.argsAction !== 'finish') {
         discarded = true;
         onDiscard();
+        return false;
+      }
+      if (
+        header.argsOutcome !== 'succeeded'
+        && header.argsOutcome !== 'stopped'
+        && header.argsOutcome !== 'failed'
+      ) {
         return false;
       }
       if (header.argsResultStart === undefined) return false;
@@ -945,10 +960,11 @@ export function createFinishResultStreamer(
         }
         out += ch;
       }
-      flushJsonDecoded(out, finishedResult);
       if (finishedResult && !nameConfirmed) {
         checkDeferredNameHeader();
+        if (discarded) return;
       }
+      flushJsonDecoded(out, finishedResult);
     },
     verifyFinal(planOrBatch: { name: string; arguments: Record<string, unknown> } | ReadonlyArray<{ name: string; arguments: Record<string, unknown> }>) {
       if (discarded) return;

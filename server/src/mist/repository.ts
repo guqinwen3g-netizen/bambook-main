@@ -312,17 +312,27 @@ const fileOwner=(row:MistWorkspaceRow)=>companyRow(row)?undefined:row.ownerId;
 /** 本次读取时为该行解析的受限范围（undefined = 不裁剪）；随行对象存活，不写入状态。 */
 const ROW_SCOPE=new WeakMap<object,MistDataScope>();
 const ROW_FILE_PRIVACY = new WeakMap<object, FilePrivacyContext>();
-const ACCESS_VIEW_CACHE = new WeakMap<object, Map<string, ReturnType<typeof projectState>>>();
+type AccessViewCacheEntry = {
+  stateRef: MistState;
+  privacyRef: FilePrivacyContext | undefined;
+  projected: ReturnType<typeof projectState>;
+};
+type TaskProposalAccessCacheEntry = {
+  taskId?: string;
+  map: Map<string, { visible: boolean; blocked?: string }>;
+};
+const ACCESS_VIEW_CACHE = new WeakMap<object, Map<string, AccessViewCacheEntry>>();
 /** Exact state loaded under the write lock, before roster/normalization changes. Never serialized. */
 const ORIGINAL_WRITE_STATE = new WeakMap<object, MistState>();
 const OWN_TEAMS = new WeakMap<object, string[]>();
-const TASK_PROPOSAL_ACCESS = new WeakMap<object,Map<string,{visible:boolean;blocked?:string}>>();
+const TASK_PROPOSAL_ACCESS = new WeakMap<object, TaskProposalAccessCacheEntry>();
 const AGENT_READ_SNAPSHOT = new WeakMap<object,{workspaceId:string;userId:string;revision:number}>();
 const scopeOf=(row:MistWorkspaceRow)=>ROW_SCOPE.get(row);
 function accessViewCacheKey(row: MistWorkspaceRow, actor: TokenPayload, scope?: MistDataScope): string {
   const roles = [...(actor.roles ?? [])].sort();
   const perms = [...(actor.permissions ?? [])].sort();
   const ceiling = actor.permissionCeiling === undefined ? null : [...actor.permissionCeiling].sort();
+  const actorKind = (actor as { actorKind?: unknown }).actorKind === 'agent' ? 1 : 0;
   const scopeKey = scope
     ? {
         u: [...scope.userIds].sort(),
@@ -336,6 +346,7 @@ function accessViewCacheKey(row: MistWorkspaceRow, actor: TokenPayload, scope?: 
     actor.userId ?? '',
     actor.companyId ?? null,
     actor.authorizationLoaded === true ? 1 : 0,
+    actorKind,
     roles,
     perms,
     ceiling,
@@ -443,7 +454,7 @@ export class MistRepository {
         const history=await Promise.all(c.conversationHistory.taskIds.map(async id=>(await taskRecord(db,row.id,id)).value));
         task.instructions=composeTaskInstructions(history,task.instructions);
       }
-      const proposalAccess=TASK_PROPOSAL_ACCESS.get(row);
+      const proposalAccess=TASK_PROPOSAL_ACCESS.get(row)?.map;
       const decisions=(row.state.agentProposals??[]).filter(p=>p.taskId===c.id&&p.ownerId===actor.userId).map(p=>{
         const readable=this.proposalReadable(row,actor,p.command)&&proposalAccess?.get(p.id)?.visible===true;
         return{id:p.id,state:p.state,...(readable&&p.note?{note:p.note}:{}),...(readable&&p.produced?{produced:{fileId:p.produced.fileId,fileName:p.produced.fileName}}:{})};
@@ -677,16 +688,17 @@ export class MistRepository {
     if (state !== row.state) {
       return projectState(state, actor, this.emptyState(actor), fileOwner(row), scope, this.filePrivacy(row, state), row.id);
     }
+    const privacyRef = ROW_FILE_PRIVACY.get(row);
     const key = accessViewCacheKey(row, actor, scope);
     let bucket = ACCESS_VIEW_CACHE.get(row);
     const hit = bucket?.get(key);
-    if (hit) return hit;
+    if (hit && hit.stateRef === row.state && hit.privacyRef === privacyRef) return hit.projected;
     const projected = projectState(state, actor, this.emptyState(actor), fileOwner(row), scope, this.filePrivacy(row, state), row.id);
     if (!bucket) {
       bucket = new Map();
       ACCESS_VIEW_CACHE.set(row, bucket);
     }
-    bucket.set(key, projected);
+    bucket.set(key, { stateRef: row.state, privacyRef, projected });
     return projected;
   }
   private stripAuthorizedProposalSources(row: MistWorkspaceRow, actor: TokenPayload, visible: MistState, command: unknown): unknown {
@@ -913,7 +925,7 @@ export class MistRepository {
   }
   private async prepareTaskProposalAccess(db:any,row:MistWorkspaceRow,actor:TokenPayload,taskId?:string){
     const proposals=(row.state.agentProposals??[]).filter(p=>p.taskId&&p.ownerId===actor.userId&&(taskId===undefined||p.taskId===taskId)),access=new Map<string,{visible:boolean;blocked?:string}>();
-    TASK_PROPOSAL_ACCESS.set(row,access);if(!proposals.length)return;
+    TASK_PROPOSAL_ACCESS.set(row,{taskId,map:access});if(!proposals.length)return;
     const records=await db.mistCommandReceipt.findMany({where:{workspaceId:row.id,actorId:actor.userId,inputHash:TASK_HASH,requestId:{in:[...new Set(proposals.map(p=>TASK_PREFIX+p.taskId))]}}});
     const tasks=new Map<string,TaskRecord>();for(const r of records)try{const c=readTaskRecord(r,row.id);tasks.set(c.id,c);}catch(e){if(!(e instanceof MistApiError))throw e;}
     const visible=this.accessView(row, actor, scopeOf(row)).state;
@@ -931,7 +943,8 @@ export class MistRepository {
    * uses the same task/source authorization. A missing cache remains fail-closed. */
   private async preparedView(db:any,row:MistWorkspaceRow,actor:TokenPayload){
     if(!ROW_FILE_PRIVACY.has(row))await this.prepareFileAccess(row);
-    if(!TASK_PROPOSAL_ACCESS.has(row))await this.prepareTaskProposalAccess(db,row,actor);
+    const cachedProposalAccess = TASK_PROPOSAL_ACCESS.get(row);
+    if(!cachedProposalAccess || cachedProposalAccess.taskId !== undefined)await this.prepareTaskProposalAccess(db,row,actor);
     const view = this.view(row,actor), visible = new Set((view.state.decisionSignatures || []).map(item => item.id)), readable = new Set(view.state.files.map(item => item.id));
     const signatureReviewBindings: MistSignatureReviewBinding[] = [];
     if (visible.size) {
@@ -954,7 +967,7 @@ export class MistRepository {
       ? {
           ...projected.state,
           agentProposals: projected.state.agentProposals.map(p=>{
-            const access=p.taskId?TASK_PROPOSAL_ACCESS.get(row)?.get(p.id):undefined;
+            const access=p.taskId?TASK_PROPOSAL_ACCESS.get(row)?.map.get(p.id):undefined;
             if(this.proposalReadable(row,actor,p.command)&&(p.taskId?access?.visible:proposalSources?.(p.command)))return {...p,risk:p.state==='pending'?effectiveAgentCommandRisk(p.command,row.state):p.risk??agentCommandRisk(p.command.type),...(access?.blocked?{taskBlocked:access.blocked}:{})};
             return {id:p.id,ownerId:p.ownerId,owner:p.owner,createdAt:p.createdAt,state:p.state,...(p.taskId?{taskId:p.taskId}:{}),command:{type:'unavailable',payload:{}},summary:['提议来源已不可见'],unavailable:true,taskBlocked:p.taskId?'请停止任务或拒绝此提议':'请拒绝此提议后重新核对'};
           }),
@@ -1012,7 +1025,7 @@ export class MistRepository {
         viewState = {
           ...projected.state,
           agentProposals: projected.state.agentProposals.map(p => {
-            const access = p.taskId ? TASK_PROPOSAL_ACCESS.get(row)?.get(p.id) : undefined;
+            const access = p.taskId ? TASK_PROPOSAL_ACCESS.get(row)?.map.get(p.id) : undefined;
             if (this.proposalReadable(row, actor, p.command) && (p.taskId ? access?.visible : proposalSources?.(p.command))) {
               return {
                 ...p,
@@ -2016,22 +2029,22 @@ export class MistRepository {
   /** 轻量状态鉴权：校验登录态、公司归属与 ai:chat 权限，不读取整库 JSONB 与重型视图投影（供 /assistant/status 使用）。 */
   async authorizeAssistantStatus(prior:TokenPayload,id:string){await this.transact(db=>this.taskAccess(db,prior,id,'ai:chat'));}
   /** 轻量续接单事务鉴权：在单一 Serializable 事务内完成 ai:chat 权限、租约、公司/成员/回收站校验与版本号读取，避免多次鉴权重载与事务间 TOCTOU 窗口。 */
-  async authorizeAssistantContinuation(prior: TokenPayload, id: string): Promise<{ actor: TokenPayload; id: string; revision: number }> {
+  async authorizeAssistantContinuation(prior: TokenPayload, id: string): Promise<{ actor: TokenPayload; id: string; name?: string; revision: number }> {
     if (isAgentActor(prior) && prior.agentWorkspaceId !== id) fail('NOT_FOUND', '公司不存在或无权访问', 404);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) fail('INVALID_INPUT', '公司编号无效', 400);
     return this.transact(async db => {
       const actor = await this.authorize(db, prior, 'ai:chat');
       if (actor.companyId) {
-        const head: Pick<MistWorkspaceRow, 'id' | 'companyId' | 'ownerId' | 'revision'> | null = await db.mistWorkspace.findFirst({
+        const head: Pick<MistWorkspaceRow, 'id' | 'name' | 'companyId' | 'ownerId' | 'revision'> | null = await db.mistWorkspace.findFirst({
           where: { id, companyId: actor.companyId },
-          select: { id: true, companyId: true, ownerId: true, revision: true },
+          select: { id: true, name: true, companyId: true, ownerId: true, revision: true },
         });
         if (!head || (head.companyId ?? null) !== actor.companyId) fail('NOT_FOUND', '公司不存在或无权访问', 404);
         if (isAgentActor(prior) && prior.agentServiceLease) await assertServiceLease(db, actor, prior.agentServiceLease, Date.now());
         if (isAgentActor(prior) && prior.agentTaskControlLease) await assertTaskControl(db, actor, prior.agentTaskControlLease, Date.now());
         if (isAgentActor(prior) && prior.agentLease) await assertConnection(db, actor, prior.agentLease, Date.now());
         if (isAgentActor(prior) && prior.agentTaskLease) await assertTaskLease(db, await this.taskValidationActor(db, prior, actor), prior.agentTaskLease, Date.now());
-        return { actor, id: head!.id, revision: head!.revision };
+        return { actor, id: head!.id, ...(head!.name ? { name: head!.name } : {}), revision: head!.revision };
       }
       const row: MistWorkspaceRow | null = await db.mistWorkspace.findFirst({ where: { id } });
       if (!row || !sameTenant(row, actor) || companyRow(row) || !(isOwner(row, actor) || isMember(row, actor)) || archived(row)) {
@@ -2042,7 +2055,7 @@ export class MistRepository {
       if (isAgentActor(prior) && prior.agentTaskControlLease) await assertTaskControl(db, actor, prior.agentTaskControlLease, Date.now());
       const taskActor = await this.taskValidationActor(db, prior, actor);
       if (isAgentActor(prior) && prior.agentTaskLease) await assertTaskLease(db, taskActor, prior.agentTaskLease, Date.now());
-      return { actor, id: row!.id, revision: row!.revision };
+      return { actor, id: row!.id, ...(row!.name ? { name: row!.name } : {}), revision: row!.revision };
     });
   }
 

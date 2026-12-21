@@ -401,7 +401,7 @@ function splitInlineSwift(seg:string):string|null{
   if(kwStart<=0||!/\s/.test(seg[kwStart-1]))return null;
   return seg.slice(0,kwStart).trim();
 }
-function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankName?:unknown;accountNo?:unknown;swift?:unknown}){
+export function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankName?:unknown;accountNo?:unknown;swift?:unknown}){
   const [body,note]=splitTrailingNote(value);
   const acctCompact=typeof payee?.accountNo==='string'?payee.accountNo.replace(/[\s-]+/g,''):'';
   const swiftCompact=typeof payee?.swift==='string'?payee.swift.replace(/[\s-]+/g,''):'';
