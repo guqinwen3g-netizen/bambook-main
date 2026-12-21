@@ -556,10 +556,54 @@ export function AssistantDrawer({
     prevOpenRef.current = open;
   }, [open, controlledMinimized]);
 
+  const pinnedToBottomRef = React.useRef(true);
+  const scrollListToBottom = React.useCallback((force = false) => {
+    const el = listRef.current;
+    if (!el) return;
+    if (!force && !pinnedToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+    el.scrollTo?.({ top: el.scrollHeight });
+  }, []);
+
   React.useEffect(() => {
     if (!open || isMinimized) return;
-    listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight });
-  }, [messages, open, isMinimized]);
+    pinnedToBottomRef.current = true;
+    scrollListToBottom(true);
+    let rafId = 0;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame(() => scrollListToBottom(true));
+    }
+    return () => {
+      if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [open, isMinimized, scrollListToBottom]);
+
+  React.useEffect(() => {
+    if (!open || isMinimized) return;
+    scrollListToBottom(false);
+    let rafId = 0;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame(() => scrollListToBottom(false));
+    }
+    return () => {
+      if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [messages, open, isMinimized, scrollListToBottom]);
+
+  React.useEffect(() => {
+    if (!open || isMinimized) return;
+    const el = listRef.current;
+    if (!el || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => {
+      if (pinnedToBottomRef.current) scrollListToBottom(false);
+    });
+    observer.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, [open, isMinimized, scrollListToBottom]);
 
   // 浮窗呼出或从胶囊展开时记住原焦点并聚焦输入框；关闭或最小化时安全回归焦点（若原元素仍在 DOM 中）
   const restoreFocusRef = React.useRef<HTMLElement | null>(null);
@@ -1143,7 +1187,14 @@ export function AssistantDrawer({
           </div>
         )}
 
-        <div className="mist-ai-float-body" ref={listRef}>
+        <div
+          className="mist-ai-float-body"
+          ref={listRef}
+          onScroll={e => {
+            const el = e.currentTarget;
+            pinnedToBottomRef.current = (el.scrollHeight - el.scrollTop - el.clientHeight) <= 48;
+          }}
+        >
           <div className="mist-msgs">
             {messages.map((m, i) => m.role === 'user'
               ? <div key={i} className="mist-msg" data-role="user">{m.text}</div>

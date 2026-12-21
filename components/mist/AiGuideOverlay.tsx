@@ -1056,6 +1056,19 @@ export function AiGuideOverlay({
         height: window.innerHeight || 800,
       };
       const avoidRects = collectAvoidRects(baseRoot, viewport);
+      // 高亮居中确认弹窗（.mist-dialog）内按钮时，同步避让整个弹窗区域，防止浮窗展开后浮卡横移遮住「继续编辑」等兄弟按钮
+      const ownerDialog = visualEl.closest<HTMLElement>('.mist-dialog');
+      if (ownerDialog && isGuideElementVisible(ownerDialog, searchRoot)) {
+        const dr = ownerDialog.getBoundingClientRect();
+        if (dr.width > 0 && dr.height > 0) {
+          avoidRects.push({
+            left: Math.max(0, dr.left - 8),
+            top: Math.max(0, dr.top - 8),
+            width: dr.width + 16,
+            height: dr.height + 16,
+          });
+        }
+      }
       const badgeBelow = box.top < 32;
       const cardAnchorBox: AiGuideRect = agentMode
         ? badgeBelow

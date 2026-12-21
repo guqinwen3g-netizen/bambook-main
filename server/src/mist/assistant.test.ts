@@ -2061,7 +2061,7 @@ describe('W176 assistant redaction, markupPercent scope, and guide input cap', (
     expect(performance.now() - t0).toBeLessThan(100);
   });
 
-  it('auto-continues cross-page navigation steps when destination targets are omitted or unmounted while respecting RBAC and multi-page tours', () => {
+  it('auto-continues cross-page navigation steps when destination targets are omitted or unmounted while respecting RBAC and multi-page tours', async () => {
     const cockpitTargets = [
       { key: 'home.focus', label: '今日焦点', kind: 'button' },
       { key: 'nav.products', label: '数字档案', kind: 'button' },
@@ -2223,5 +2223,55 @@ describe('W176 assistant redaction, markupPercent scope, and guide input cap', (
     const stayByKey = new Map(stayCase.guideSteps.map(s => [s.target, s]));
     expect(stayByKey.get('unsaved.stay')?.action).toBe('click');
     expect(stayByKey.get('unsaved.discard')).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
+
+    // 9) Live QA 回归：
+    // (a) fill 批处理末尾多余的静态 highlight 步骤被剥离，不再遮挡表单
+    const fillWithTrailingHighlight = extractGuideSteps(
+      '已填入名称和款号，还缺产品编码。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'field:name', title: '填入名称', tip: '填名称', action: 'fill', value: '测试美利奴' },
+        { target: 'field:code', title: '补填编码', tip: '请补填', action: 'highlight' },
+      ])
+      + '\n```',
+      new Set(['field:name', 'field:code']),
+      [
+        { key: 'field:name', label: '名称', kind: 'input' },
+        { key: 'field:code', label: '公司产品编码', kind: 'input' },
+      ],
+      { currentView: 'products', message: '名称填测试美利奴' },
+    );
+    expect(fillWithTrailingHighlight.guideSteps).toEqual([
+      { target: 'field:name', title: '填入名称', tip: '填名称', action: 'fill', value: '测试美利奴' },
+    ]);
+
+    // (b) 单独点 unsaved.discard（未要求在目标页继续新建/填写）自动剥离冗余 continueAfterMount，且支持「放弃并返回」语义按钮
+    const discardReturnOnly = extractGuideSteps(
+      '已放弃并返回。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'unsaved.discard', title: '放弃并返回', tip: '离开开发案', action: 'click', inModal: true, continueAfterMount: true },
+      ])
+      + '\n```',
+      new Set(['unsaved.discard']),
+      [{ key: 'unsaved.discard', label: '放弃并返回', kind: 'button', inModal: true }],
+      { currentView: 'development/new', message: '不用保存了，放弃并返回' },
+    );
+    expect(discardReturnOnly.guideSteps).toEqual([
+      { target: 'unsaved.discard', title: '放弃并返回', tip: '离开开发案', action: 'click', inModal: true },
+    ]);
+
+    // (c) 纯界面切换命令（如「切换到成衣订单」）走轻量快车道，不附加无关订单来源 chips
+    const fPure = fixture();
+    fPure.complete.mockResolvedValueOnce('已为你切换到成衣订单。\n```bambook-guide\n[{"target":"orders.tab.garment","title":"成衣订单","tip":"切换页签","action":"click"}]\n```');
+    const pureRes = await runMistAssistant({
+      workspace: fPure.workspace,
+      actor: fPure.actor,
+      body: {
+        message: '切换到成衣订单',
+        currentView: 'orders',
+        pageTargets: [{ key: 'orders.tab.garment', label: '成衣订单', kind: 'tab' }],
+      },
+    }, fPure.deps);
+    expect(pureRes.sources).toEqual([]);
+    expect(pureRes.guideSteps?.[0]).toMatchObject({ target: 'orders.tab.garment', action: 'click' });
   });
 });

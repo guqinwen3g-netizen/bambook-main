@@ -2614,6 +2614,46 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       expect(leftToDevelopment).toBe(true);
       expect(window.location.search).toContain('view=development');
       currentDlg.dlg.remove();
+
+      // 5) 自定义开发案未保存弹窗「离开未保存的开发案？」/「放弃并返回」同样支持一句话自动离开，且非填表 confirm_gate 不误说「已填好」
+      let leftDevToOrders = false;
+      window.history.replaceState(null, '', '/?view=development/new');
+      const devDlg = document.createElement('div');
+      devDlg.setAttribute('role', 'dialog');
+      devDlg.setAttribute('aria-modal', 'true');
+      const devH2 = document.createElement('h2');
+      devH2.textContent = '离开未保存的开发案？';
+      const devDiscard = document.createElement('button');
+      devDiscard.type = 'button';
+      devDiscard.dataset.aiGuide = 'unsaved.discard';
+      devDiscard.textContent = '放弃并返回';
+      devDiscard.addEventListener('click', () => {
+        leftDevToOrders = true;
+        devDlg.remove();
+        window.history.replaceState(null, '', '/?view=orders');
+      });
+      setBox(devDlg, 380, 180, 100, 100);
+      setBox(devDiscard, 110, 34, 220, 220);
+      devDlg.append(devH2, devDiscard);
+      const devOneShotExec = new UiAgentExecutor({
+        stepDelayMs: 0,
+        waitTimeoutMs: 120,
+        getRoot: () => root,
+        onNavigate: () => {
+          document.body.append(devDlg);
+        },
+      });
+      await act(async () => {
+        devOneShotExec.start(
+          [{ target: 'nav.orders', title: '订单管理', tip: '切到订单管理', action: 'navigate', value: 'orders' }],
+          { allowAutoDiscardUnsaved: true },
+        );
+        await new Promise(resolve => setTimeout(resolve, 50));
+      });
+      expect(devOneShotExec.getState().status).toBe('completed');
+      expect(leftDevToOrders).toBe(true);
+      expect(window.location.search).toContain('view=orders');
+      devDlg.remove();
     } finally {
       root.remove();
       window.history.replaceState(null, '', prevUrl);

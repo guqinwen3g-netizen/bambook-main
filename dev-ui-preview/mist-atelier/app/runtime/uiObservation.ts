@@ -152,7 +152,7 @@ export function formatUiDemoResultSummary(obs: LiveUiObservation, outcome: LiveU
     }
     const isDowngradePrompt = Boolean(
       customStatus
-      && !/已填好，请核对后点击确认|请按提示操作/.test(customStatus),
+      && !/已填好，请核对后点击确认|请核对后点击确认|请按提示操作/.test(customStatus),
     );
     if (isDowngradePrompt) {
       return `在${locationLabel}需要你确认：${customStatus}。`;

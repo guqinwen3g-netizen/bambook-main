@@ -359,7 +359,18 @@ const EXPLICIT_UNSAVED_DISCARD_INTENT_RE =
   /(?:放弃|不保存|不用保存|别保存|不存了|不要保存|丢弃|直接离开|退出|离开|确认离开|去看看|去看|切换到|切到|前往|进入|好的|可以|是的|行|点掉|帮我点|discard|leave|exit|yes|go\s+ahead)/i;
 const STAY_EDITING_INTENT_RE = /(?:继续编辑|留在此页|留在当前页|先不走|别走|不离开|stay|keep\s+editing)/i;
 const PURE_TOUR_INTENT_RE = /(?:各个页面|所有页面|全部页面|全流程巡览|每个页面|逐页介绍|带我看一遍|页面巡览|tour\s+all|all\s+pages)/i;
+const TEACHING_GUIDED_INTENT_RE = /(?:教我怎么|一步步指导|带我熟悉|如何操作|怎么用|各个页面|所有页面|全流程巡览|逐页介绍|页面巡览|tour\s+all)/i;
+const PURE_UI_COMMAND_ACTION_RE = /(?:切换到|切到|去看看|去看|前往|进入|打开|点开|点击|点一下|返回列表|返回上一|上一步|下一步|放弃更改|放弃并返回|放弃离开|不用保存|不保存|别保存|继续编辑|关闭弹窗|取消关闭|填[写一下入]?|改成|修改为|改为|换成|选[择中]?为?|勾选|取消勾选)/;
+const BUSINESS_DATA_QUERY_RE = /(?:多少|几个|几张|几笔|统计|汇总|金额|余额|利润|成本|报价单价|核价|逾期|交期|进度|状态|明细|有哪些|查一下|查询|帮我查|核对|分析|报告|待审批|待办|客户名|供应商|为什么|怎么|如何|区别|规则|流程|政策|SO-|PO-|QT-|DEV-|INV-|SHP-|QC-|CLM-)/i;
+const DEST_FOLLOWUP_ACTION_RE = /(?:点开|打开|新建|创建|录入|填写|填一下|填好|编辑|新增|导入|筛选|搜索|切换)/;
 const CROSS_PAGE_ACTION_INTENT_RE = /(?:点开|打开|录入|新建|创建|填写|填一下|填好|登记|新增|导入|编辑|演示.*(?:录入|新建|创建|填写|建单|开单|报关|出运|核价|报价|采购|审批|收款|付款|表单)|(?:进到|进入|去|切到|切换到).{1,16}(?:点|开|录|建|填|创|新|导|编|登|查|看|操|演)|\b(?:open|create|fill|record|enter)\b)/i;
+
+function isPureUiActionCommand(message: string): boolean {
+  const clean = message.trim();
+  if (!clean || clean.length > 120) return false;
+  if (BUSINESS_DATA_QUERY_RE.test(clean)) return false;
+  return PURE_UI_COMMAND_ACTION_RE.test(clean);
+}
 const GUIDE_VIEW_CANONICAL_ALIASES: Readonly<Record<string, string>> = {
   home: 'cockpit',
   finance: 'payment-vouchers',
@@ -462,10 +473,16 @@ function isSensitiveGuideClick(target: string, title: string, targetLabel?: stri
 function isSafeGuideClick(target: string, title: string, pageTarget?: MistAssistantPageTarget, userMessage?: string): boolean {
   const normalized = target.trim();
   if (!normalized || isDisallowedPageTargetKey(normalized)) return false;
-  // 本地未保存离开弹窗的「放弃更改离开」(unsaved.discard)：仅在弹窗已打开且用户明确要求离开/放弃（未要求留页）时允许直接点击
+  // 本地未保存离开弹窗的「放弃更改离开 / 放弃并返回」(unsaved.discard 或弹窗内等价语义键)：仅在弹窗已打开且用户明确要求离开/放弃（未要求留页）时允许直接点击
+  const isModalUnsavedDiscard = Boolean(
+    pageTarget?.inModal === true
+    && (
+      normalized === 'unsaved.discard'
+      || (normalized.startsWith('field:') && /^(?:放弃更改离开|放弃并返回|放弃并离开|放弃草稿并继续|discard.*(?:leave|return|changes))$/i.test(pageTarget.label.trim()))
+    ),
+  );
   if (
-    normalized === 'unsaved.discard'
-    && pageTarget?.inModal === true
+    isModalUnsavedDiscard
     && Boolean(userMessage?.trim())
     && EXPLICIT_UNSAVED_DISCARD_INTENT_RE.test(userMessage!)
     && !STAY_EDITING_INTENT_RE.test(userMessage!)
@@ -849,6 +866,31 @@ export function extractGuideSteps(
 
       const currentViewBase = baseGuideViewKey(context?.currentView);
       const userMessage = (context?.message ?? '').trim();
+
+      // 协同填表模式下剥离末尾对空白输入字段冗余的静态 highlight 步骤（避免填完字段后还弹出「AI 引导 · 第 3/3 步」浮卡遮挡表单）
+      if (guideSteps.length > 1 && !TEACHING_GUIDED_INTENT_RE.test(userMessage)) {
+        const hasFormFill = guideSteps.some(s => s.action === 'fill' || s.action === 'select');
+        if (hasFormFill) {
+          while (guideSteps.length > 1) {
+            const tail = guideSteps[guideSteps.length - 1];
+            const tailTarget = pageTargetByKey.get(tail.target);
+            const isFormFieldHighlight = tail.action === 'highlight' && !tail.requiresConfirm && (tail.target.startsWith('field:') || tailTarget?.kind === 'input');
+            if (isFormFieldHighlight) {
+              guideSteps.pop();
+            } else {
+              break;
+            }
+          }
+        }
+      }
+
+      // 仅点击未保存弹窗「放弃离开/放弃并返回」完成既有切页，且用户未要求在目标页继续新建/填写时，剥离冗余 continueAfterMount，避免列表页多跑一轮空转续接
+      if (guideSteps.length === 1 && guideSteps[0].target === 'unsaved.discard' && guideSteps[0].continueAfterMount) {
+        if (!DEST_FOLLOWUP_ACTION_RE.test(userMessage)) {
+          delete guideSteps[0].continueAfterMount;
+        }
+      }
+
       const wantsCrossPageAction = Boolean(
         currentViewBase
         && userMessage
@@ -2280,7 +2322,7 @@ const FAST_CONTINUATION_SYSTEM = `你是 Bambook 人机实时界面协作续接�
 const PAGE_GUIDE_PROMPT = `当资料中包含 currentPageContext（当前所在页面、账号角色、正在处理的业务对象及 statusSummary 状态/阻塞摘要）与 currentPageTargets（当前页面真实可见、当前账号有权限操作的业务控件与表单字段清单，含 active 已激活、disabled 禁用原因、required 是否必填、currentValue 当前值、options 下拉候选项与 inModal 弹窗态）时，请优先结合员工当前岗位、所在界面与当前单据阻塞态给出可执行建议。
 双轨执行策略：
 - **界面协同轨（人机实时界面协作与教学指引双模式）**：
-  1) **直接协作模式（默认）**：当用户下达办事意图（如「新建一个数字档案」「帮我录入」「打开报价」「类别选面料、品名叫 XX」「把克重改成 300」「继续填」）且 currentPageTargets 非空时，系统会在真实界面用彩色光圈与 AI 指针**直接替员工操作**。请优先输出可执行动作（navigate / click / fill / select / confirm_gate）：先切页或点开表单，把用户已经说出的字段全部填上；**若信息不全，绝不胡乱编造假数据，也不要输出静态 highlight 卡片卡住界面——把能做的做到位后，直接用一句自然简短的话点名还缺哪些字段，方便用户边聊边填；若用户随时改口要修改某个已填字段（如「克重改成 300」），直接输出新值 fill/select 原地覆盖该字段！**
+  1) **直接协作模式（默认）**：当用户下达办事意图（如「新建一个数字档案」「帮我录入」「打开报价」「切换到成衣订单」「把名称改成 XX」「继续填」）且 currentPageTargets 非空时，系统会在真实界面用彩色光圈与 AI 指针**直接替员工操作**。请优先输出可执行动作（navigate / click / fill / select / confirm_gate）：先切页或点开表单，把用户已经说出的字段全部填上；**回复用第一人称实时执行口吻（如「已为你切换到成衣订单」「已把名称改为 XX」），不要写被动教学口吻（「点击标签即可查看」），字段名尽量沿用 currentPageTargets 里的真实标签；若信息不全，绝不胡乱编造假数据，也不要在 fill/select 后追加无意义的静态 highlight 步骤卡遮挡表单——把能做的做到位后，直接用一句自然简短的话点名还缺哪些字段，方便用户边聊边填；若用户随时改口要修改某个已填字段（如「把名称改成 XX」），直接输出新值 fill/select 原地覆盖该字段！**
   2) **教学引导模式（仅当用户明确要求教学/指导时）**：当用户说「教我怎么用 / 一步步指导我 / 带我熟悉这个页面 / 演示各个页面的操作」时，可按教学节奏输出带解说的步骤（例如多页巡览输出连续 4–6 步 action="navigate"，每步简述该页核心职责，末步不设 continueAfterMount: true；或本页分步 highlight 指引）。
   3) ${SELECT_OPTION_EXACT_RULE}4) 多步向导里的「下一步 / 上一步 / 返回列表 / 取消关闭」（如 editor.next、editor.prev、editor.back、page.back、dialog.close）与常规非破坏性操作按钮（页签、筛选、查看详情、新增明细行）均可直接 click；若当前弹出「离开此页面？」未保存确认框（currentPageTargets 含 unsaved.stay / unsaved.discard），用户明确要求放弃离开或前往其他模块时可直接 click unsaved.discard（需继续前往新模块时标 continueAfterMount:true），要求留在此页时直接 click unsaved.stay。必须在简明正文末尾另起一行附加一个 \`\`\`bambook-guide 代码块，内容为严格 JSON 数组（1 至 10 步），可按需声明 action（highlight / navigate / click / fill / select / confirm_gate）、value（fill/select 填写或选择的建议值，不超过 200 字）、requiresConfirm（高风险门禁标记）、inModal（弹窗内控件）与 continueAfterMount（跨页或开窗后自动二次扫描续接标记）：
 \`\`\`bambook-guide
@@ -2477,6 +2519,7 @@ export async function runMistAssistant(
   const body = parseBody(input.body);
   const hasPageTargets = Boolean(body.pageTargets?.length);
   const isFastContinuation = body.continuationMode === true && hasPageTargets;
+  const isPureUiAction = !isFastContinuation && hasPageTargets && body.sourceIds.length === 0 && isPureUiActionCommand(body.message);
   const assistantStatus = getMistAssistantStatus(deps);
   if (!assistantStatus.configured) deny('MIST_ASSISTANT_NOT_CONFIGURED', '服务器尚未配置可用模型，请联系管理员配置模型后重试', 503);
 
@@ -2495,13 +2538,13 @@ export async function runMistAssistant(
   timer.unref?.();
   let releaseSlot: (() => void) | undefined;
   try {
-    const context = isFastContinuation
+    const context = (isFastContinuation || isPureUiAction)
       ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: {} as Record<string, number> }
       : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext);
     releaseSlot = await lane.acquire(assistantCompanyKey(workspace, actor), controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     const manualView = body.currentView?.split(':')[0];
-    const softwareGuide = !isFastContinuation && needsSoftwareGuide(body.message, manualView)
+    const softwareGuide = !isFastContinuation && !isPureUiAction && needsSoftwareGuide(body.message, manualView)
       ? searchManualGuides(body.message, { currentView: manualView, limit: 3 })
       : [];
     const currentPage = viewDisplayLabel(body.currentView) ?? viewDisplayLabel(manualView);
@@ -2520,7 +2563,7 @@ export async function runMistAssistant(
       return Object.keys(next).length > 0 ? next : undefined;
     })();
     const allowedTargetKeys = new Set((body.pageTargets ?? []).map(t => t.key));
-    const rawFacts = isFastContinuation
+    const rawFacts = (isFastContinuation || isPureUiAction)
       ? {
           ...(mergedPageContext ? { currentPageContext: mergedPageContext } : currentPage ? { currentPage } : {}),
           currentPageTargets: body.pageTargets,

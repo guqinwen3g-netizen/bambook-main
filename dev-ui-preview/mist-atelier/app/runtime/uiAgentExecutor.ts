@@ -53,8 +53,8 @@ const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|execute|del
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
 const BENIGN_OPENER_TEXT_RE = /^(?:(?:基于本版)?直接下单|凭证导出|批量导入(?:订单|原料参考价)?)$/;
 const BENIGN_OPENER_TARGET_RE = /^(?:orders\.bulk-import|pricing\.fabric\.import-materials|finance\.voucher-export|dev-detail\.order|page\.back|editor\.(?:back|prev|next|close)|unsaved\.stay|dialog\.close|drawer\.close|pagination\.(?:prev|next|page))$/i;
-const UNSAVED_GUARD_DIALOG_RE = /离开此页面|离开当前页面|未保存的填写内容|放弃更改离开|放弃.*离开|leave this page|unsaved changes|discard changes|discard and leave/i;
-const UNSAVED_DISCARD_BTN_RE = /放弃更改离开|放弃.*离开|放弃.*继续|discard.*leave|discard.*changes/i;
+const UNSAVED_GUARD_DIALOG_RE = /离开未保存|离开此页面|离开当前页面|未保存的填写内容|未保存的.+[？?]|放弃更改离开|放弃并返回|放弃并离开|放弃.*离开|leave this page|unsaved changes|discard changes|discard and leave/i;
+const UNSAVED_DISCARD_BTN_RE = /放弃更改离开|放弃并返回|放弃并离开|放弃草稿|放弃.*离开|放弃.*返回|放弃.*继续|discard.*leave|discard.*return|discard.*changes/i;
 
 export function findVisibleUnsavedGuardDialog(): HTMLElement | null {
   if (typeof document === 'undefined') return null;
@@ -1719,6 +1719,10 @@ export class UiAgentExecutor {
 
   private async runLoop(token: number): Promise<void> {
     let lastStepSafetyDowngraded = false;
+    let didFillOrSelect = false;
+    const confirmStatusText = () => (
+      didFillOrSelect ? uiText('已填好，请核对后点击确认') : uiText('请核对后点击确认')
+    );
     let prefetchedNext: { target: string; el: HTMLElement | null; routeKey: string } | null = null;
     const isPureMultiPageTour = this.steps.length >= 2
       && this.steps.every(s => (s.action ?? 'highlight') === 'navigate' && !s.requiresConfirm);
@@ -1889,7 +1893,7 @@ export class UiAgentExecutor {
               status: 'waiting_confirm',
               activeIndex: i,
               currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
-              statusText: uiText('已填好，请核对后点击确认'),
+              statusText: confirmStatusText(),
               safetyDowngraded: true,
             });
             if (!(await this.waitForConfirmGate(token))) return;
@@ -2013,7 +2017,7 @@ export class UiAgentExecutor {
           activeIndex: i,
           currentStep: step,
           statusText: action === 'confirm_gate'
-            ? uiText('已填好，请核对后点击确认')
+            ? confirmStatusText()
             : uiText('请按提示操作'),
         });
         if (!(await this.waitForConfirmGate(token))) return;
@@ -2034,7 +2038,7 @@ export class UiAgentExecutor {
             status: 'waiting_confirm',
             activeIndex: i,
             currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
-            statusText: uiText('已填好，请核对后点击确认'),
+            statusText: confirmStatusText(),
             safetyDowngraded: true,
           });
           if (!(await this.waitForConfirmGate(token))) return;
@@ -2124,7 +2128,7 @@ export class UiAgentExecutor {
               status: 'waiting_confirm',
               activeIndex: i,
               currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
-              statusText: uiText('已填好，请核对后点击确认'),
+              statusText: confirmStatusText(),
               safetyDowngraded: true,
             });
             if (!(await this.waitForConfirmGate(token))) return;
@@ -2156,6 +2160,7 @@ export class UiAgentExecutor {
             if (!(await this.waitForConfirmGate(token))) return;
             continue;
           }
+          didFillOrSelect = true;
           if (!(await this.delay(this.options.stepDelayMs, token))) return;
           continue;
         }
@@ -2172,7 +2177,7 @@ export class UiAgentExecutor {
               status: 'waiting_confirm',
               activeIndex: i,
               currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
-              statusText: uiText('已填好，请核对后点击确认'),
+              statusText: confirmStatusText(),
               safetyDowngraded: true,
             });
             if (!(await this.waitForConfirmGate(token))) return;
@@ -2187,6 +2192,7 @@ export class UiAgentExecutor {
             });
             return;
           }
+          didFillOrSelect = true;
           if (!(await this.delay(this.options.stepDelayMs, token))) return;
           continue;
         }
@@ -2218,6 +2224,7 @@ export class UiAgentExecutor {
           }
           nativeControl.focus?.();
           applyNativeSelectOption(nativeControl, match.item);
+          didFillOrSelect = true;
           if (!(await this.delay(this.options.stepDelayMs, token))) return;
           continue;
         }
@@ -2247,6 +2254,7 @@ export class UiAgentExecutor {
             });
             return;
           }
+          didFillOrSelect = true;
           if (!(await this.delay(this.options.stepDelayMs, token))) return;
           continue;
         }
@@ -2268,6 +2276,7 @@ export class UiAgentExecutor {
           });
           return;
         }
+        didFillOrSelect = true;
         if (!(await this.delay(this.options.stepDelayMs, token))) return;
         continue;
       }
