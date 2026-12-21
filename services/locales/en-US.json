@@ -6868,5 +6868,22 @@
   "当前有 {0} 项 QC 检验任务、{1} 个返样版本待评审、{2} 项生产已过交期。": "{0} QC inspection tasks, {1} returned sample versions awaiting review, and {2} overdue production items.",
   "当前有 {0} 项业务审批待处理、{1} 项高风险预警、{2} 项待办未完成、{3} 项生产已过交期。": "{0} pending approvals, {1} high-priority risks, {2} open tasks, and {3} overdue production items.",
   "点击开启声音": "Tap to enable audio",
-  "松手添加附件": "Drop files to attach"
+  "松手添加附件": "Drop files to attach",
+  "选择或拖入 .xlsx / .xls / .csv 订单明细表": "Select or drop .xlsx / .xls / .csv order sheet",
+  "选择或拖入 .xlsx / .xls / .csv 原料参考价表": "Select or drop .xlsx / .xls / .csv material price sheet",
+  "探测表头第 {0} 行": "Detected header row {0}",
+  "已识别列": "Mapped columns",
+  "未识别列": "Unmapped columns",
+  "缺失必需列": "Missing required columns",
+  "交给小竹 AI 解析此表格": "Let Xiaozhu AI parse this spreadsheet",
+  "本次导入默认补全": "Defaults for this import",
+  "默认客户": "Default customer",
+  "默认季节": "Default season",
+  "默认交期": "Default due date",
+  "默认 PO 号": "Default PO #",
+  "表头匹配提醒": "Header matching notice",
+  "{0}「{1}」月日顺序不明确（请使用 YYYY-MM-DD）": "{0} \"{1}\" has ambiguous month/day order (use YYYY-MM-DD)",
+  "必需列「{0}」同时匹配到多列（{1}），请保留唯一一列": "Required column \"{0}\" matched multiple columns ({1}); keep only one",
+  "表头重复命中「{0}」，已优先采用「{1}」，次列「{2}」将归入条目备注": "Multiple columns matched \"{0}\"; using \"{1}\" and appending \"{2}\" to item notes",
+  "表头重复命中「{0}」，已优先采用「{1}」并忽略「{2}」": "Multiple columns matched \"{0}\"; using \"{1}\" and ignoring \"{2}\""
 }

@@ -8,6 +8,7 @@ import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { createOrderGovernance } from '../../../../server/src/shared/mistOrderGovernance';
 import { Nav } from '../nav';
+import { AssistantConversationProvider, stableAssistantStorageScope, useAssistantConversation } from '../runtime/assistantConversation';
 import { buildOrderImportTemplateWorkbook, ORDER_TEMPLATE_HEADERS } from '../runtime/orderExcelImport';
 
 const store = vi.hoisted(() => ({
@@ -15,6 +16,7 @@ const store = vi.hoisted(() => ({
   canWrite: true,
   canAccessCrm: true,
   canWriteRelations: true,
+  canAiChat: true,
   loading: false,
   saving: false,
   pending: null as any,
@@ -33,6 +35,7 @@ vi.mock('../runtime/auth', () => {
     user: { id: 'u-1', displayName: '林晓' },
     hasPermission: (scope: string) => {
       if (scope === 'relations:write') return store.canWriteRelations;
+      if (scope === 'ai:chat') return store.canAiChat;
       return scope.endsWith(':read') || store.canWrite;
     },
     canAccessView: (view: string) => (view === 'crm' ? store.canAccessCrm : true),
@@ -151,6 +154,7 @@ beforeEach(() => {
   store.canWrite = true;
   store.canAccessCrm = true;
   store.canWriteRelations = true;
+  store.canAiChat = true;
   store.state = makeState();
   store.workspace = { id: 'w-import', ownerId: 'u-1', revision: 0, state: store.state };
   store.loading = false;
@@ -723,5 +727,107 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     await flush();
     expect(store.run.mock.calls[0][1]).toEqual({ expectedRevision: 3 });
     expect(store.run.mock.calls[1][1]).toEqual({ expectedRevision: 4 });
+  });
+
+  it('W4-A P0-3: shows .xlsx/.xls/.csv prompt, structured diagnostics, live default-fill controls, and ai:chat-gated Xiaozhu handoff', async () => {
+    const scope = 'order-import-test:w-import';
+    const storageScope = stableAssistantStorageScope('u-1', 'w-import');
+    let capturedConv!: ReturnType<typeof useAssistantConversation>;
+    function ConvSpy() {
+      capturedConv = useAssistantConversation(scope, storageScope);
+      return null;
+    }
+
+    const renderWithAi = () => {
+      act(() => {
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <AssistantConversationProvider scope={scope} storageScope={storageScope}>
+                <Nav.Provider value={{ route: { view: 'orders' }, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+                  <ConvSpy />
+                  <OrderListPage />
+                </Nav.Provider>
+              </AssistantConversationProvider>
+            </ToastProvider>
+          </MistRoot>,
+        );
+      });
+    };
+
+    renderWithAi();
+    const dialog = await openImportDialog();
+    expect(dialog.textContent).toContain('.xlsx / .xls / .csv');
+
+    // 1) Upload a single-customer PO missing Customer, Season, Delivery Date, PO#
+    const singleCustCsv = [
+      'Mock Apparel PO Banner',
+      'Style#,Description,Qty (PCS),Unit Price ($),Extra Col',
+      'SC-100,Sample Wool Coat,120,$28.00,NoteA',
+    ].join('\n');
+    const singleFile = new File([singleCustCsv], 'single-customer-po.csv', { type: 'text/csv' });
+    (singleFile as any).text = async () => singleCustCsv;
+    await uploadToDialog(singleFile);
+
+    // Structured failure diagnostics visible
+    const diag = dialog.querySelector('[data-order-import-diagnostics]');
+    expect(diag).toBeTruthy();
+    expect(diag?.textContent).toContain('探测表头第 2 行');
+    expect(diag?.textContent).toContain('已识别列');
+    expect(diag?.textContent).toContain('未识别列');
+    expect(diag?.textContent).toContain('Extra Col');
+    expect(diag?.textContent).toContain('缺失必需列');
+
+    // In-place defaults panel allows live recovery without re-uploading
+    const custSelect = getByLabelText(dialog, '默认客户') as HTMLSelectElement;
+    await act(async () => {
+      custSelect.value = 'cust-a';
+      custSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(dialog.textContent).toContain('待修正 1 单'); // still missing season & due
+
+    const seasonInput = getByLabelText(dialog, '默认季节') as HTMLInputElement;
+    const dueInput = getByLabelText(dialog, '默认交期') as HTMLInputElement;
+    const poInput = getByLabelText(dialog, '默认 PO 号') as HTMLInputElement;
+    const setInput = (el: HTMLInputElement, val: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    await act(async () => {
+      setInput(seasonInput, 'AW26');
+      setInput(dueInput, '2026-12-20');
+      setInput(poInput, 'PO-INLINE-01');
+    });
+    expect(dialog.textContent).toContain('可导入 1 单');
+    expect(dialog.textContent).toContain('PO-INLINE-01');
+
+    // 2) Upload an unparseable non-standard table -> click「交给小竹 AI 解析此表格」hands off File + prompt and closes dialog without running order.create
+    const badCsv = 'RandomA,RandomB\nFoo,Bar\n';
+    const badFile = new File([badCsv], 'complex-po.xls', { type: 'application/vnd.ms-excel' });
+    (badFile as any).arrayBuffer = async () => new TextEncoder().encode(badCsv).buffer;
+    await act(async () => {
+      getByRole(dialog, 'button', { name: '重新选择文件' }).click();
+    });
+    await uploadToDialog(badFile);
+
+    const handoffBtn = getByRole(dialog, 'button', { name: '交给小竹 AI 解析此表格' });
+    await act(async () => {
+      handoffBtn.click();
+    });
+    expect(capturedConv.files).toHaveLength(1);
+    expect(capturedConv.files[0]).toBe(badFile);
+    expect(capturedConv.question).toContain('complex-po.xls');
+    expect(capturedConv.question).toContain('不要跳过确认直接建单');
+    expect(go).toHaveBeenCalledWith('assistant');
+    expect(store.run).not.toHaveBeenCalled();
+
+    // 3) Without ai:chat permission, Xiaozhu handoff button is hidden
+    store.canAiChat = false;
+    go.mockReset();
+    renderWithAi();
+    const dialogNoAi = await openImportDialog();
+    await uploadToDialog(badFile);
+    expect(queryByRole(dialogNoAi, 'button', { name: '交给小竹 AI 解析此表格' })).toBeNull();
   });
 });

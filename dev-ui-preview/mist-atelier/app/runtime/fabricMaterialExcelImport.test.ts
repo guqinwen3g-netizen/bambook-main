@@ -215,4 +215,30 @@ describe('fabricMaterialExcelImport 纯解析与零泄露模板', () => {
     expect(parsed.validRows).toHaveLength(1);
     expect(parsed.validRows[0]).toMatchObject({ name: '合成纤维A', pricePerKg: 105.5 });
   });
+
+  it('W4-A P0-1/P0-3: locates header row within first 30 rows after title banners and degrades duplicate columns to warnings', async () => {
+    const matrix: unknown[][] = [
+      ['模拟外贸原料报价清单'],
+      ['发布日期', '2026-10-15'],
+      [''],
+      ['Material Name (CN)', 'Spec', 'Fiber Key', 'Special Fiber', '含税单价(CNY/kg)', '参考价', '备注', '说明'],
+      ['合成纤维甲', '60S', 'fiber_alpha', '否', '112.50', '999.00', '主备注', '副说明'],
+    ];
+
+    expect(scoreFabricMaterialSheet(matrix)).toBeGreaterThan(500);
+    const parsed = parseFabricMaterialImportRows(matrix, []);
+    expect(parsed.fatalError).toBe('');
+    expect(parsed.detectedHeaderRow).toBe(4);
+    expect(parsed.warnings).toHaveLength(2);
+    expect(parsed.warnings.join(' | ')).toContain('含税单价(CNY/kg)');
+    expect(parsed.warnings.join(' | ')).toContain('备注');
+    expect(parsed.validRows).toHaveLength(1);
+    expect(parsed.validRows[0]).toMatchObject({
+      rowNumber: 5,
+      name: '合成纤维甲',
+      fiberKey: 'fiber_alpha',
+      pricePerKg: 112.5,
+      note: '主备注',
+    });
+  });
 });

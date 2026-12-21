@@ -114,3 +114,33 @@ it('W92-S8: rejects ambiguous duplicate supplier names and non-primitive cell va
   expect(() => mistImportEach('customer', [{ name: 'A', currency: 'USD', creditLimit: Number.NaN }], () => {}, m => { throw new Error(m); })).toThrow('列“creditLimit”值格式无效');
   expect(() => mistImportEach('customer', [{ name: 'A', currency: 'USD', creditLimit: Number.POSITIVE_INFINITY }], () => {}, m => { throw new Error(m); })).toThrow('列“creditLimit”值格式无效');
 });
+
+it('W4-A P0-3: matches case-insensitive English/Chinese shorthand headers across all 5 base-data import kinds', () => {
+  // customer
+  expect(mistImportHeaderKey('customer', 'Customer Name')).toBe('name');
+  expect(mistImportHeaderKey('customer', '客户')).toBe('name');
+  expect(mistImportHeaderKey('customer', 'CURRENCY (ISO)')).toBe('currency');
+  expect(mistImportHeaderKey('customer', '币种')).toBe('currency');
+  expect(mistImportHeaderKey('customer', 'Account Manager')).toBe('owner');
+  expect(mistImportHeaderKey('customer', 'Credit Limit ($)')).toBe('creditLimit');
+  expect(mistImportHeaderKey('customer', 'E-mail')).toBe('contactEmail');
+  // supplier
+  expect(mistImportHeaderKey('supplier', 'Vendor Name*')).toBe('name');
+  expect(mistImportHeaderKey('supplier', 'Factory Type')).toBe('type');
+  expect(mistImportHeaderKey('supplier', 'Lead Time (Days)')).toBe('leadDays');
+  // product
+  expect(mistImportHeaderKey('product', 'SKU')).toBe('sku');
+  expect(mistImportHeaderKey('product', '款号')).toBe('sku');
+  expect(mistImportHeaderKey('product', 'Style Name')).toBe('name');
+  expect(mistImportHeaderKey('product', 'Unit Cost ($)')).toBe('cost');
+  expect(mistImportHeaderKey('product', 'Unit Price (USD)')).toBe('refPrice');
+  expect(mistImportHeaderKey('product', 'UOM')).toBe('unit');
+  expect(mistImportHeaderKey('product', 'Vendor Style')).toBe('supplierCode');
+  // openingReceivable & openingPayable
+  expect(mistImportHeaderKey('openingReceivable', 'Invoice No.')).toBe('reference');
+  expect(mistImportHeaderKey('openingReceivable', 'Outstanding ($)')).toBe('amount');
+  expect(mistImportHeaderKey('openingReceivable', 'Due Date')).toBe('due');
+  expect(mistImportHeaderKey('openingPayable', 'Supplier Invoice No.')).toBe('invoiceNo');
+  expect(mistImportHeaderKey('openingPayable', 'VAT')).toBe('taxAmount');
+  expect(mistImportHeaderKey('openingPayable', 'Open Balance')).toBe('amount');
+});

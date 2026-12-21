@@ -93,11 +93,131 @@ export const MIST_IMPORT_FIELDS: Record<MistImportKind, MistImportField[]> = {
   ],
 };
 
-/** 表头（中文名或字段键）→ 字段键；忽略首尾空格、星号与全角括号说明。 */
-export function mistImportHeaderKey(kind: MistImportKind, header: string): string | undefined {
+const CONTACT_HEADER_ALIASES: Record<string, readonly string[]> = {
+  contactName: ['联系人', '联系人姓名', '主联系人', '对接人', 'contactname', 'contactperson', 'contact', 'attn', 'attention'],
+  contactRole: ['联系人岗位', '联系人职位', '岗位', '职位', '职务', 'contactrole', 'contacttitle', 'role', 'position', 'title'],
+  contactEmail: ['联系人邮箱', '邮箱', '电子邮箱', '电邮', 'contactemail', 'email', 'emailaddress', 'mail'],
+  contactPhone: ['联系人电话', '联系电话', '电话', '手机', '手机号', '座机', 'contactphone', 'phone', 'phonenumber', 'telephone', 'tel', 'mobile'],
+};
+
+const MIST_IMPORT_HEADER_ALIASES: Record<MistImportKind, Record<string, readonly string[]>> = {
+  customer: {
+    code: ['客户编码', '客户编号', '客户代码', '编码', '编号', 'customercode', 'customerno', 'customerid', 'clientcode', 'buyercode', 'accountcode', 'accountno', 'code'],
+    name: ['客户名称', '客户名', '客户', '买方', '买手', '公司名称', '名称', 'customername', 'customer', 'buyername', 'buyer', 'clientname', 'client', 'companyname', 'accountname', 'name'],
+    country: ['国家', '国家地区', '国家/地区', '国别', 'country', 'countryregion', 'region'],
+    city: ['城市', '所在城市', 'city', 'location'],
+    industry: ['行业', '所属行业', '客户类型', 'industry', 'sector', 'business'],
+    owner: ['客户经理', '负责人', '业务员', '跟单员', '跟单', '归属人', 'owner', 'ownername', 'accountmanager', 'salesrep', 'salesperson', 'sales', 'merchandiser'],
+    grade: ['等级', '客户等级', '级别', '评级', 'grade', 'tier', 'level', 'rating'],
+    currency: ['结算币种', '币种', '默认币种', '货币', '币别', 'currency', 'settlementcurrency', 'curr', 'ccy'],
+    terms: ['付款条款', '付款方式', '结算方式', '账期', 'paymentterms', 'paymentterm', 'terms', 'term'],
+    incoterm: ['贸易术语', '贸易条款', '价格条款', '交货条款', 'incoterm', 'incoterms', 'tradeterm', 'tradeterms'],
+    categories: ['主要品类', '品类', '主营品类', '产品品类', 'categories', 'category', 'productcategories', 'productlines'],
+    since: ['合作起始日', '合作日期', '起始日期', '建档日期', 'since', 'customersince', 'startdate', 'cooperationsince'],
+    creditLimit: ['信用额度', '授信额度', '额度', 'creditlimit', 'credit'],
+    ...CONTACT_HEADER_ALIASES,
+  },
+  supplier: {
+    code: ['供应商编码', '供应商编号', '供应商代码', '工厂编码', '编码', '编号', 'suppliercode', 'supplierno', 'supplierid', 'vendorcode', 'vendorno', 'factorycode', 'code'],
+    name: ['供应商名称', '供应商名', '供应商', '工厂名称', '工厂', '厂商', '名称', 'suppliername', 'supplier', 'vendorname', 'vendor', 'factoryname', 'factory', 'companyname', 'name'],
+    type: ['供应商类型', '工厂类型', '类型', '分类', 'suppliertype', 'vendortype', 'factorytype', 'suppliercategory', 'vendorcategory', 'type', 'category'],
+    country: ['国家地区', '国家/地区', '国家', '地区', '国别', 'country', 'countryregion', 'region'],
+    address: ['生产地址', '工厂地址', '地址', '详细地址', 'address', 'factoryaddress', 'location'],
+    capabilities: ['生产能力', '主营业务', '主营产品', '擅长品类', '能力', 'capabilities', 'capability', 'products', 'specialty'],
+    capacity: ['月产能', '产能', '月产量', 'capacity', 'monthlycapacity'],
+    capacityUnit: ['产能单位', '单位', 'capacityunit', 'unit', 'uom'],
+    leadDays: ['交付周期天', '交付周期', '生产周期', '交货周期', '交期', '货期', 'leaddays', 'leadtime', 'leadtimedays', 'productiondays'],
+    note: ['备注', '说明', 'note', 'notes', 'remark', 'remarks', 'memo'],
+    ...CONTACT_HEADER_ALIASES,
+  },
+  product: {
+    sku: ['公司产品编码', '产品编码', '产品编号', '款号', '品号', '货号', '布号', '编码', '编号', 'sku', 'skucode', 'skuno', 'productcode', 'itemcode', 'itemno', 'style', 'styleno', 'stylenumber', 'stylecode', 'article', 'articleno', 'fabricno', 'code'],
+    name: ['名称', '产品名称', '品名', '商品名称', '款式名称', '面料名称', '描述', 'name', 'productname', 'itemname', 'stylename', 'description', 'desc'],
+    category: ['类别', '产品类别', '品类', '分类', '类型', 'category', 'productcategory', 'type', 'itemtype'],
+    season: ['季节', '季度', '季别', 'season', 'seasoncode', 'collection'],
+    supplier: ['供应商', '供应商名称', '工厂', 'supplier', 'suppliername', 'vendor', 'vendorname', 'factory'],
+    supplierCode: ['供应商货号', '供应商编码', '供应商编号', '工厂货号', '厂号', '原厂编号', 'suppliercode', 'vendorsku', 'vendorstyle', 'supplieritemno', 'supplierref', 'factoryref', 'millcode', 'millno'],
+    composition: ['成分', '成份', '材质', '面料成分', 'composition', 'content', 'material', 'fibercontent'],
+    specification: ['规格', '规格型号', '克重门幅', '纱支密度', 'specification', 'spec', 'specs', 'construction'],
+    color: ['颜色', '色号', '花色', 'color', 'colour', 'colorway', 'colorcode', 'shade'],
+    unit: ['单位', '计量单位', 'unit', 'uom', 'unitofmeasure'],
+    cost: ['成本价', '成本单价', '成本', '采购价', '进价', 'cost', 'unitcost', 'costprice', 'purchaseprice'],
+    currency: ['成本币种', '币种', '货币', '币别', 'currency', 'costcurrency', 'curr', 'ccy'],
+    refPrice: ['参考售价', '售价', '销售价', '单价', '参考价', '报价', 'fob价', 'refprice', 'unitprice', 'price', 'sellingprice', 'saleprice', 'fobprice', 'quoteprice'],
+    note: ['备注', '说明', 'note', 'notes', 'remark', 'remarks', 'memo'],
+  },
+  openingReceivable: {
+    customer: ['客户', '客户名称', '客户编码', '买方', 'customer', 'customername', 'customercode', 'buyer', 'client'],
+    reference: ['原发票号', '发票号', '发票编号', 'ci号', '单据号', 'reference', 'invoiceno', 'invoicenumber', 'invoice', 'ci', 'cino', 'ref', 'refno'],
+    issuedAt: ['开票日期', '发票日期', '单据日期', 'issuedat', 'issuedate', 'invoicedate', 'billingdate', 'date'],
+    due: ['到期日', '到期日期', '应收日期', '付款到期日', 'due', 'duedate', 'maturitydate', 'paymentdue'],
+    currency: ['币种', '货币', '币别', 'currency', 'curr', 'ccy'],
+    originalAmount: ['票面金额', '原币金额', '发票金额', '总金额', 'originalamount', 'invoiceamount', 'totalamount', 'grossamount'],
+    amount: ['未收余额', '未收金额', '应收余额', '余额', '欠款金额', 'amount', 'balance', 'openbalance', 'outstanding', 'outstandingamount', 'unpaidamount', 'receivable'],
+    note: ['备注', '说明', 'note', 'notes', 'remark', 'remarks', 'memo'],
+  },
+  openingPayable: {
+    supplier: ['供应商', '供应商名称', '供应商编码', '工厂', 'supplier', 'suppliername', 'suppliercode', 'vendor', 'vendorname', 'factory'],
+    invoiceNo: ['供应商发票号', '发票号', '发票编号', '票号', 'invoiceno', 'invoicenumber', 'supplierinvoiceno', 'vendorinvoiceno', 'billno', 'invoice', 'refno'],
+    invoiceDate: ['发票日期', '开票日期', '单据日期', 'invoicedate', 'issuedate', 'billdate', 'date'],
+    due: ['到期日', '到期日期', '应付日期', '付款到期日', 'due', 'duedate', 'maturitydate', 'paymentdue'],
+    currency: ['币种', '货币', '币别', 'currency', 'curr', 'ccy'],
+    originalAmount: ['价税合计', '票面金额', '发票金额', '总金额', 'originalamount', 'invoiceamount', 'totalamount', 'grossamount'],
+    taxAmount: ['税额', '增值税额', '进项税额', 'taxamount', 'tax', 'vat', 'vatamount'],
+    amount: ['未付余额', '未付金额', '应付余额', '余额', '欠付金额', 'amount', 'balance', 'openbalance', 'outstanding', 'outstandingamount', 'unpaidamount', 'payable'],
+    note: ['备注', '说明', 'note', 'notes', 'remark', 'remarks', 'memo'],
+  },
+};
+
+function normalizeMistImportHeader(raw: string, stripParens: boolean): string {
+  let s = String(raw ?? '').replace(/^\uFEFF/, '').replace(/[*＊]/g, '');
+  if (stripParens) {
+    const stripped = s.replace(/\([^()]{1,40}\)|（[^（）]{1,40}）/g, '');
+    if (stripped.trim()) s = stripped;
+  }
+  return s
+    .replace(/[$€£¥￥\s_\u3000()（）:：#./／,，&-]+/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+const MIST_IMPORT_HEADER_INDEX: Record<MistImportKind, Map<string, { key: string; priority: number }>> = (() => {
+  const index = Object.create(null) as Record<MistImportKind, Map<string, { key: string; priority: number }>>;
+  for (const kind of Object.keys(MIST_IMPORT_FIELDS) as MistImportKind[]) {
+    const map = new Map<string, { key: string; priority: number }>();
+    const aliasesByField = MIST_IMPORT_HEADER_ALIASES[kind];
+    for (const field of MIST_IMPORT_FIELDS[kind]) {
+      const candidates = [field.label, field.key, ...(aliasesByField[field.key] ?? [])];
+      candidates.forEach((candidate, priority) => {
+        for (const norm of [normalizeMistImportHeader(candidate, false), normalizeMistImportHeader(candidate, true)]) {
+          if (!norm) continue;
+          const prev = map.get(norm);
+          if (!prev || priority < prev.priority) {
+            map.set(norm, { key: field.key, priority });
+          }
+        }
+      });
+    }
+    index[kind] = map;
+  }
+  return index;
+})();
+
+/** 表头（中英文名、简写别名或字段键）→ 字段键与匹配优先级；大小写无关，忽略星号、货币符号与括号说明。 */
+export function mistImportHeaderMatch(kind: MistImportKind, header: string): { key: string; priority: number } | undefined {
   if (!hasOwn(MIST_IMPORT_FIELDS, kind)) return undefined;
-  const clean = String(header ?? '').replace(/[*＊]/g, '').replace(/[（(].*[)）]$/, '').trim();
-  return MIST_IMPORT_FIELDS[kind].find(f => f.label === clean || f.key === clean)?.key;
+  const lookup = MIST_IMPORT_HEADER_INDEX[kind];
+  const raw = String(header ?? '');
+  const exact = normalizeMistImportHeader(raw, false);
+  if (exact && lookup.has(exact)) return lookup.get(exact);
+  const stripped = normalizeMistImportHeader(raw, true);
+  if (stripped && lookup.has(stripped)) return lookup.get(stripped);
+  return undefined;
+}
+
+/** 表头（中文名、英文别名或字段键）→ 字段键；忽略大小写、首尾空格、星号、货币符号与括号说明。 */
+export function mistImportHeaderKey(kind: MistImportKind, header: string): string | undefined {
+  return mistImportHeaderMatch(kind, header)?.key;
 }
 
 type Command = { type: string; payload: any };

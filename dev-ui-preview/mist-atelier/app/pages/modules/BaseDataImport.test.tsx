@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { getByLabelText, getByRole } from '@testing-library/dom';
+import { getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { Nav } from '../../nav';
+import { AssistantConversationProvider, stableAssistantStorageScope, useAssistantConversation } from '../../runtime/assistantConversation';
 
 const workspaceMock = vi.hoisted(() => ({
   workspace: { id: 'ws-a' } as { id: string } | undefined,
@@ -12,7 +14,24 @@ const workspaceMock = vi.hoisted(() => ({
   run: vi.fn(),
   dismissError: vi.fn(),
 }));
+const sessionMock = vi.hoisted(() => ({
+  enabled: false,
+  canAiChat: true,
+  sessionKey: 'base-import-sess',
+  user: { id: 'u-base', displayName: '林晓' },
+}));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => workspaceMock }));
+vi.mock('../../runtime/auth', () => ({
+  useOptionalMistSession: () =>
+    sessionMock.enabled
+      ? {
+          status: 'authenticated',
+          sessionKey: sessionMock.sessionKey,
+          user: sessionMock.user,
+          hasPermission: (scope: string) => (scope === 'ai:chat' ? sessionMock.canAiChat : true),
+        }
+      : null,
+}));
 
 import { BaseDataImportButton, decodeCsvBytes, parseImportTable, readImportFile } from './BaseDataImport';
 
@@ -275,6 +294,8 @@ afterEach(() => {
   workspaceMock.pending = null;
   workspaceMock.run.mockReset();
   workspaceMock.dismissError.mockReset();
+  sessionMock.enabled = false;
+  sessionMock.canAiChat = true;
   vi.restoreAllMocks();
 });
 
@@ -539,6 +560,108 @@ describe('BaseDataImport 并发与工作区切换', () => {
         expect(drawer.textContent).toContain(nonClientErr.message);
         expect(workspaceMock.dismissError).not.toHaveBeenCalled();
       }
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('W4-A: locates headers after preamble rows, supports English headers & 1904 dates, shows structured diagnostics, and hands off to Xiaozhu with ai:chat gate', async () => {
+    // 1) Pure parsing: 3 preamble rows + English headers + 1904 date serial 44848 -> 2026-10-15
+    const wb1904 = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['Mock Apparel Buyer Directory'],
+      ['Exported Date', '2026-10-15'],
+      [],
+      ['Customer Name', 'Currency', 'Start Date', 'Extra Memo'],
+      ['Mock Apparel Co', 'USD', 44848, 'Note 1'],
+    ]);
+    wb1904.Workbook = { WBProps: { date1904: true } };
+    XLSX.utils.book_append_sheet(wb1904, ws, 'Buyers');
+    const bytes = new Uint8Array(XLSX.write(wb1904, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+    const buyersFile = new File([bytes as unknown as BlobPart], 'buyers-1904.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    (buyersFile as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+
+    const parsed = await readImportFile('customer', buyersFile);
+    expect(parsed.detectedHeaderRow).toBe(4);
+    expect(parsed.missing).toEqual([]);
+    expect(parsed.ignored).toEqual(['Extra Memo']);
+    expect(parsed.rows).toEqual([
+      { name: 'Mock Apparel Co', currency: 'USD', since: '2026-10-15', __row: '5' },
+    ]);
+
+    // 2) UI structured diagnostics + one-click Xiaozhu handoff (gated by ai:chat)
+    sessionMock.enabled = true;
+    sessionMock.canAiChat = true;
+    const go = vi.fn();
+    const scope = `${sessionMock.sessionKey}:ws-a`;
+    const storageScope = stableAssistantStorageScope(sessionMock.user.id, 'ws-a');
+    let capturedConv!: ReturnType<typeof useAssistantConversation>;
+    function ConvSpy() {
+      capturedConv = useAssistantConversation(scope, storageScope);
+      return null;
+    }
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root: Root = createRoot(host);
+    const renderDrawer = () =>
+      act(() => {
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <AssistantConversationProvider scope={scope} storageScope={storageScope}>
+                <Nav.Provider value={{ route: { view: 'crm' }, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+                  <ConvSpy />
+                  <BaseDataImportButton kind="customer" />
+                </Nav.Provider>
+              </AssistantConversationProvider>
+            </ToastProvider>
+          </MistRoot>,
+        );
+      });
+
+    try {
+      renderDrawer();
+      await act(async () => { getByRole(host, 'button', { name: '批量导入' }).click(); });
+      const drawer = getByRole(document.body, 'dialog');
+
+      const badCsv = 'Mock Directory Title\nCustomer Name,UnknownCol\nMock Apparel Co,X\n';
+      const badBytes = new TextEncoder().encode(badCsv);
+      const badFile = new File([badBytes], 'missing-currency.csv', { type: 'text/csv' });
+      (badFile as any).arrayBuffer = async () => badBytes.buffer.slice(badBytes.byteOffset, badBytes.byteOffset + badBytes.byteLength);
+
+      const input = drawer.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { configurable: true, value: [badFile] });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+      for (let i = 0; i < 6; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+
+      const diag = drawer.querySelector('[data-base-import-diagnostics]');
+      expect(diag).toBeTruthy();
+      expect(diag?.textContent).toContain('探测表头第 2 行');
+      expect(diag?.textContent).toContain('Customer Name → 客户名称');
+      expect(diag?.textContent).toContain('UnknownCol');
+      expect(diag?.textContent).toContain('结算币种');
+
+      await act(async () => { getByRole(drawer, 'button', { name: '交给小竹 AI 解析此表格' }).click(); });
+      expect(capturedConv.files).toEqual([badFile]);
+      expect(capturedConv.question).toContain('missing-currency.csv');
+      expect(capturedConv.question).toContain('不要跳过确认直接写入');
+      expect(go).toHaveBeenCalledWith('assistant');
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+      // Without ai:chat, Xiaozhu handoff button is hidden
+      sessionMock.canAiChat = false;
+      renderDrawer();
+      await act(async () => { getByRole(host, 'button', { name: '批量导入' }).click(); });
+      const drawerNoAi = getByRole(document.body, 'dialog');
+      const input2 = drawerNoAi.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input2, 'files', { configurable: true, value: [badFile] });
+      await act(async () => { input2.dispatchEvent(new Event('change', { bubbles: true })); });
+      for (let i = 0; i < 6; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+      expect(queryByRole(drawerNoAi, 'button', { name: '交给小竹 AI 解析此表格' })).toBeNull();
     } finally {
       act(() => root.unmount());
       host.remove();

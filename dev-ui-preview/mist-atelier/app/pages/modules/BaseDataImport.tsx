@@ -1,11 +1,22 @@
 import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 基础资料批量导入：下载模板 → 选择 Excel/CSV → 预览 → 整批导入（任何一行不通过则不导入）。 */
 import React from 'react';
-import { FileSpreadsheet, Upload } from 'lucide-react';
+import { FileSpreadsheet, Sparkles, Upload } from 'lucide-react';
 import { Banner, Button, Drawer, Select } from '../../../../../components/mist';
-import { MIST_IMPORT_FIELDS, MIST_IMPORT_KIND_LABEL, MIST_IMPORT_MAX_ROWS, mistImportHeaderKey, type MistImportKind } from '../../../../../server/src/shared/mistImport';
+import { MIST_IMPORT_FIELDS, MIST_IMPORT_KIND_LABEL, MIST_IMPORT_MAX_ROWS, mistImportHeaderMatch, type MistImportKind } from '../../../../../server/src/shared/mistImport';
+import { Nav } from '../../nav';
+import { stableAssistantStorageScope, useAssistantConversation } from '../../runtime/assistantConversation';
+import { useOptionalMistSession } from '../../runtime/auth';
 import { downloadGeneratedBlob, sanitizeExportFilename } from '../../runtime/exportRequests';
-import { decodeCsvBytes, parseSpreadsheetDate, parseSpreadsheetWorkbook, readBrowserSpreadsheetFile } from '../../runtime/orderExcelImport';
+import {
+  decodeCsvBytes,
+  detectSpreadsheetHeaderRow,
+  inferSpreadsheetDateOrder,
+  parseSpreadsheetDate,
+  parseSpreadsheetWorkbook,
+  readBrowserSpreadsheetFile,
+  type ParseSpreadsheetDateOptions,
+} from '../../runtime/orderExcelImport';
 import { useMistWorkspace } from '../../runtime/workspace';
 
 export { decodeCsvBytes };
@@ -19,12 +30,22 @@ export type ImportDateIssue = {
   message: string;
 };
 
+type MappedBaseColumn = {
+  header: string;
+  key: string;
+  label: string;
+};
+
 type Parsed = {
   rows: Array<Record<string, string>>;
+  detectedHeaderRow: number;
+  mapped: MappedBaseColumn[];
   ignored: string[];
   missing: string[];
+  duplicateWarnings: string[];
   invalidDates: ImportDateIssue[];
   file: string;
+  date1904?: boolean;
   sheetNames?: string[];
   activeSheet?: string;
   selectSheet?: (name: string) => unknown[][];
@@ -57,20 +78,20 @@ const cell = (value: unknown): string => {
   return String(value).trim();
 };
 
-function dateCell(value: unknown, label: string): { value: string; error?: string } {
+function dateCell(value: unknown, label: string, options: ParseSpreadsheetDateOptions = {}): { value: string; error?: string } {
   if (value == null || value === '') return { value: '' };
   if (typeof value === 'string' && value.replace(/^\uFEFF/, '').trim() === '') return { value: '' };
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) {
       return { value: String(value), error: ui`${uiText(label)}日期数值无效` };
     }
-    const res = parseSpreadsheetDate(Number.isSafeInteger(value) ? value : Number(value.toPrecision(12)), label);
+    const res = parseSpreadsheetDate(Number.isSafeInteger(value) ? value : Number(value.toPrecision(12)), label, options);
     if (res.error) {
       return { value: res.value || String(value), error: res.error };
     }
     return { value: res.value };
   }
-  const res = parseSpreadsheetDate(value, label);
+  const res = parseSpreadsheetDate(value, label, options);
   if (res.error) {
     const fallback =
       value instanceof Date
@@ -134,12 +155,21 @@ export function formatBaseDataImportError(raw: string): string {
     .join('\n');
 }
 
-/** 按基础资料必填列命中程度为工作表打分（用于多 Sheet 工作簿自动探测）。 */
+function detectBaseDataHeaderRow(kind: MistImportKind, table: unknown[][]): number {
+  const requiredKeys = new Set(MIST_IMPORT_FIELDS[kind].filter(f => f.required).map(f => f.key));
+  return detectSpreadsheetHeaderRow(table, raw => {
+    const hit = mistImportHeaderMatch(kind, cell(raw));
+    if (!hit) return undefined;
+    return { key: hit.key, required: requiredKeys.has(hit.key) };
+  });
+}
+
+/** 按基础资料必填列命中程度为工作表打分（自动扫描前 30 行，用于多 Sheet 工作簿自动探测）。 */
 function scoreBaseDataSheet(kind: MistImportKind, table: unknown[][]): number {
-  const headerIndex = table.findIndex(r => r.some(v => cell(v) !== ''));
+  const headerIndex = detectBaseDataHeaderRow(kind, table);
   if (headerIndex < 0) return 0;
   const header = table[headerIndex] ?? [];
-  const keys = new Set(header.map(h => mistImportHeaderKey(kind, cell(h))).filter((k): k is string => Boolean(k)));
+  const keys = new Set(header.map(h => mistImportHeaderMatch(kind, cell(h))?.key).filter((k): k is string => Boolean(k)));
   if (!keys.size) return 0;
   const requiredFields = MIST_IMPORT_FIELDS[kind].filter(f => f.required);
   const reqHits = requiredFields.filter(f => keys.has(f.key)).length;
@@ -148,16 +178,69 @@ function scoreBaseDataSheet(kind: MistImportKind, table: unknown[][]): number {
   return reqHits * 100 + (requiredFields.length > 0 && reqHits === requiredFields.length ? 500 : 0) + optHits * 10 + (hasData ? 50 : 0);
 }
 
-/** 把表格（自动跳过前导空行，首个非空行为表头）解析为导入行；空行跳过并保留原行号，非法日期绝不静默清空。 */
-export function parseImportTable(kind: MistImportKind, table: unknown[][], file = ''): Parsed {
-  const headerIndex = table.findIndex(r => r.some(v => cell(v) !== ''));
+/** 把表格（自动扫描前 30 行定位表头）解析为导入行；空行跳过并保留原行号，非法日期绝不静默清空。 */
+export function parseImportTable(
+  kind: MistImportKind,
+  table: unknown[][],
+  file = '',
+  options: { date1904?: boolean } = {},
+): Parsed {
+  const headerIndex = detectBaseDataHeaderRow(kind, table);
+  const detectedHeaderRow = headerIndex >= 0 ? headerIndex + 1 : 0;
   const header = headerIndex >= 0 ? table[headerIndex] ?? [] : [];
   const body = headerIndex >= 0 ? table.slice(headerIndex + 1) : [];
-  const keys = header.map(h => mistImportHeaderKey(kind, cell(h)));
-  const ignored = header.map(cell).filter((h, i) => h && !keys[i]);
-  const missing = MIST_IMPORT_FIELDS[kind].filter(f => f.required && !keys.includes(f.key)).map(f => f.label);
   const fieldByKey = new Map(MIST_IMPORT_FIELDS[kind].map(f => [f.key, f.label]));
+  const sep = interfaceLocale() === 'en-US' ? ', ' : '、';
+
+  const candidates = new Map<string, Array<{ col: number; priority: number; rawHeader: string }>>();
+  const ignored: string[] = [];
+  for (let i = 0; i < header.length; i++) {
+    const rawHeader = cell(header[i]);
+    if (!rawHeader) continue;
+    const hit = mistImportHeaderMatch(kind, rawHeader);
+    if (!hit) {
+      ignored.push(rawHeader);
+      continue;
+    }
+    const list = candidates.get(hit.key) ?? [];
+    list.push({ col: i, priority: hit.priority, rawHeader });
+    candidates.set(hit.key, list);
+  }
+
+  const keys: Array<string | undefined> = new Array(header.length).fill(undefined);
+  const mapped: MappedBaseColumn[] = [];
+  const duplicateWarnings: string[] = [];
+  for (const [key, list] of candidates.entries()) {
+    list.sort((a, b) => a.priority - b.priority || a.col - b.col);
+    const primary = list[0];
+    keys[primary.col] = key;
+    const fieldLabel = fieldByKey.get(key) ?? key;
+    mapped.push({ header: primary.rawHeader, key, label: fieldLabel });
+    if (list.length > 1) {
+      const extraHeaders = list.slice(1).map(item => item.rawHeader).join(sep);
+      duplicateWarnings.push(
+        ui`表头重复命中「${uiText(fieldLabel)}」，已优先采用「${primary.rawHeader}」并忽略「${extraHeaders}」`,
+      );
+    }
+  }
+  mapped.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
+
+  const matchedKeySet = new Set(candidates.keys());
+  const missing = MIST_IMPORT_FIELDS[kind].filter(f => f.required && !matchedKeySet.has(f.key)).map(f => f.label);
   const dateKeys = IMPORT_DATE_KEYS[kind];
+  const dateSamples: unknown[] = [];
+  if (dateKeys.size > 0) {
+    for (const line of body) {
+      keys.forEach((key, i) => {
+        if (key && dateKeys.has(key)) dateSamples.push(line?.[i]);
+      });
+    }
+  }
+  const dateOpts: ParseSpreadsheetDateOptions = {
+    date1904: Boolean(options.date1904),
+    dateOrder: inferSpreadsheetDateOrder(dateSamples),
+  };
+
   const invalidDates: ImportDateIssue[] = [];
   const rows = body.flatMap((line, index) => {
     const rowNumber = headerIndex + index + 2;
@@ -168,7 +251,7 @@ export function parseImportTable(kind: MistImportKind, table: unknown[][], file 
       const raw = line?.[i];
       if (dateKeys.has(key)) {
         const fieldLabel = fieldByKey.get(key) ?? key;
-        const parsedDate = dateCell(raw, fieldLabel);
+        const parsedDate = dateCell(raw, fieldLabel, dateOpts);
         row[key] = parsedDate.value;
         if (parsedDate.error) {
           rowDateIssues.push({
@@ -188,7 +271,17 @@ export function parseImportTable(kind: MistImportKind, table: unknown[][], file 
     invalidDates.push(...rowDateIssues);
     return [{ ...row, __row: String(rowNumber) }];
   });
-  return { rows, ignored, missing, invalidDates, file };
+  return {
+    rows,
+    detectedHeaderRow,
+    mapped,
+    ignored,
+    missing,
+    duplicateWarnings,
+    invalidDates,
+    file,
+    date1904: Boolean(options.date1904),
+  };
 }
 
 export async function downloadBaseDataTemplate(kind: MistImportKind) {
@@ -212,7 +305,7 @@ export async function readImportFile(kind: MistImportKind, file: File): Promise<
     cellDates: false,
     scoreSheet: matrix => scoreBaseDataSheet(kind, matrix),
   });
-  const parsed = parseImportTable(kind, wb.matrix, file.name);
+  const parsed = parseImportTable(kind, wb.matrix, file.name, { date1904: wb.date1904 });
   return {
     ...parsed,
     sheetNames: wb.sheetNames,
@@ -226,7 +319,9 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const locale = useInterfaceLanguage();
   const sep = locale === 'en-US' ? ', ' : '、';
   const workspace = useMistWorkspace();
-  const [open, setOpen] = React.useState(false), [parsed, setParsed] = React.useState<Parsed | null>(null);
+  const session = useOptionalMistSession();
+  const nav = React.useContext(Nav);
+  const [open, setOpen] = React.useState(false), [parsed, setParsed] = React.useState<Parsed | null>(null), [lastFile, setLastFile] = React.useState<File | null>(null);
   const [busy, setBusy] = React.useState(false), [downloading, setDownloading] = React.useState(false), [error, setError] = React.useState(''), [doneCount, setDoneCount] = React.useState<number | null>(null);
   const input = React.useRef<HTMLInputElement>(null);
   const submitRef = React.useRef(false);
@@ -237,6 +332,10 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const mountedRef = React.useRef(true);
   const workspaceId = workspace.workspace?.id;
   const workspaceIdRef = React.useRef(workspaceId);
+  const aiScope = `${session?.sessionKey ?? ''}:${workspaceId ?? ''}`;
+  const aiStorageScope = stableAssistantStorageScope(session?.user?.id != null ? String(session.user.id) : '', workspaceId);
+  const conversation = useAssistantConversation(aiScope, aiStorageScope);
+  const canAiChat = Boolean(session?.hasPermission?.('ai:chat') && nav?.go);
   const clearDrawerError = React.useCallback(() => {
     const previousError = lastErrorRef.current;
     lastErrorRef.current = '';
@@ -255,6 +354,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     lastErrorRef.current = '';
     setOpen(false);
     setParsed(null);
+    setLastFile(null);
     setError('');
     setDoneCount(null);
     setBusy(false);
@@ -271,7 +371,24 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     };
   }, []);
   const label = MIST_IMPORT_KIND_LABEL[kind], fields = MIST_IMPORT_FIELDS[kind];
-  const close = () => { if (busy || submitRef.current) return; chooseEpochRef.current++; setOpen(false); setParsed(null); clearDrawerError(); setDoneCount(null); };
+  const close = () => { if (busy || submitRef.current) return; chooseEpochRef.current++; setOpen(false); setParsed(null); setLastFile(null); clearDrawerError(); setDoneCount(null); };
+  const handoffToXiaozhu = () => {
+    if (!canAiChat || !lastFile || busy || submitRef.current || !nav?.go) return;
+    const sheetNote = parsed?.activeSheet ? `（工作表：${parsed.activeSheet}）` : '';
+    const missingNote = parsed?.missing.length ? `常规导入缺少必需列：${parsed.missing.join('、')}。` : '';
+    const prompt = locale === 'en-US'
+      ? `Please parse the attached ${uiText(label)} import spreadsheet "${lastFile.name}"${parsed?.activeSheet ? ` (sheet: ${parsed.activeSheet})` : ''}, map its columns to Bambook fields, and summarize the rows for my confirmation without directly writing records.`
+      : `请帮我解析附件中的${label}导入表格「${lastFile.name}」${sheetNote}。${missingNote}请提取对应字段并整理为核对清单供我确认，不要跳过确认直接写入。`;
+    conversation.setFiles([lastFile]);
+    conversation.setQuestion(prompt);
+    chooseEpochRef.current++;
+    setOpen(false);
+    setParsed(null);
+    setLastFile(null);
+    clearDrawerError();
+    setDoneCount(null);
+    nav.go('assistant');
+  };
   const handleDownloadTemplate = async () => {
     if (downloading) return;
     const boundWorkspace = workspaceIdRef.current;
@@ -294,6 +411,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     if (!file) return;
     const boundWorkspace = workspaceIdRef.current;
     const token = ++chooseEpochRef.current;
+    setLastFile(file);
     clearDrawerError(); setDoneCount(null);
     try {
       const next = await readImportFile(kind, file);
@@ -345,17 +463,18 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     }
   };
   const invalidDateLines = parsed?.invalidDates.slice(0, 30).map(item => {
-    const localizedMsg = dateCell(item.raw, item.label).error || item.message;
+    const localizedMsg = dateCell(item.raw, item.label, { date1904: parsed.date1904 }).error || item.message;
     return ui`第 ${item.row} 行：${localizedMsg}`;
   }) ?? [];
   const preview = parsed?.rows.slice(0, 5) || [], shown = fields.filter(f => preview.some(r => r[f.key])).slice(0, 6);
+  const showStructuredDiagnostics = Boolean(parsed && (parsed.missing.length > 0 || !parsed.rows.length));
   return <>
     <Button icon={Upload} disabled={disabled} data-ai-sensitive="false" onClick={() => setOpen(true)}>{uiText(buttonLabel)}</Button>
     <Drawer open={open} size="xl" onClose={close} title={ui`批量导入${uiText(label)}`} sub={uiText(kind === 'openingReceivable' ? '期初未收客户欠款 · 整批校验' : kind === 'openingPayable' ? '期初未付供应商票据 · 整批校验' : '整批校验，全部通过才导入')}
       footer={<><Button onClick={close} disabled={busy}>{uiText("关闭")}</Button><Button variant="primary" disabled={!!blocked} title={blocked || undefined} onClick={() => void submit()}>{parsed?.rows.length ? ui`导入 ${parsed.rows.length} 行` : uiText('导入')}</Button></>}>
       <ol className="mist-import-steps" style={{ display: 'grid', gap: 12, margin: 0, paddingLeft: 18 }}>
         <li>{uiText("下载模板，按“填写说明”逐行填写（带 * 的列必填）。也可直接用已有表格，只要表头与模板列名一致。")}<div style={{ marginTop: 6 }}><Button icon={FileSpreadsheet} disabled={downloading} onClick={() => void handleDownloadTemplate()}>{ui`下载${uiText(label)}模板`}</Button></div></li>
-        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div style={{ marginTop: 6 }}><Button icon={Upload} disabled={busy} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span style={{ marginLeft: 8 }}>{parsed.file} · <span style={{ whiteSpace: 'nowrap' }}>{ui`共 ${parsed.rows.length} 行`}</span></span>}</div>
+        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div className="mist-row" style={{ marginTop: 6, gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><Button icon={Upload} disabled={busy} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span>{parsed.file} · <span style={{ whiteSpace: 'nowrap' }}>{ui`共 ${parsed.rows.length} 行`}</span></span>}{canAiChat && lastFile && !busy && !showStructuredDiagnostics && !error && <Button size="sm" variant="ai" icon={Sparkles} data-base-import-xiaozhu onClick={handoffToXiaozhu}>{uiText('交给小竹 AI 解析此表格')}</Button>}</div>
           {parsed && parsed.sheetNames && parsed.sheetNames.length >= 2 && (
             <div className="mist-row" style={{ gap: 8, marginTop: 8, alignItems: 'center' }} data-base-import-sheet-picker>
               <span className="mist-cell-sub">{uiText('工作表')}</span>
@@ -373,7 +492,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
                     try {
                       const matrix = parsed.selectSheet ? parsed.selectSheet(nextSheet) : parsed.sheets?.[nextSheet];
                       if (!matrix) return;
-                      const nextParsed = parseImportTable(kind, matrix, parsed.file);
+                      const nextParsed = parseImportTable(kind, matrix, parsed.file, { date1904: parsed.date1904 });
                       setParsed({
                         ...nextParsed,
                         sheetNames: parsed.sheetNames,
@@ -395,7 +514,14 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       {kind === 'product' && <p style={{ marginTop: 12 }}>{uiText("产品关联供应商时，请先导入供应商。")}</p>}
       {kind === 'openingPayable' && <p style={{ marginTop: 12 }}>{uiText("请先导入供应商。每张供应商发票一行，只填截至启用日仍未付的余额；已付清的不必登记。之后按票据照常申请付款、登记付款分配，计入应付账龄与期末调汇。启用前的出口退税不在本系统申报。")}</p>}
       {kind === 'openingReceivable' && <p style={{ marginTop: 12 }}>{uiText("请先导入客户。每张发票一行，只填截至启用日仍未收回的余额；已收清的不必登记。之后到账照常在“收款与核销”核销，催收、对账单、账龄与期末调汇一并计入。")}</p>}
-      {parsed?.ignored.length ? <Banner tone="warn" title={uiText("以下列不在模板中，将被忽略")}>{parsed.ignored.join(sep)}</Banner> : null}
+      {parsed?.duplicateWarnings.length ? (
+        <Banner tone="warn" title={uiText('表头匹配提醒')}>
+          <span className="mist-col" style={{ gap: 4 }}>
+            {parsed.duplicateWarnings.map((w, idx) => <span key={idx}>{w}</span>)}
+          </span>
+        </Banner>
+      ) : null}
+      {parsed?.ignored.length && !showStructuredDiagnostics ? <Banner tone="warn" title={uiText("以下列不在模板中，将被忽略")}>{parsed.ignored.join(sep)}</Banner> : null}
       {parsed && parsed.invalidDates.length > 0 && (
         <Banner tone="bad" title={ui`存在 ${parsed.invalidDates.length} 处无效日期，请修正后重新导入`}>
           <span style={{ whiteSpace: 'pre-wrap' }}>
@@ -406,12 +532,58 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
           </span>
         </Banner>
       )}
-      {parsed && blocked && !busy && (parsed.missing.length > 0 || !parsed.rows.length || parsed.rows.length > MIST_IMPORT_MAX_ROWS || !parsed.invalidDates.length) && <Banner tone="warn" title={blocked} />}
+      {parsed && blocked && !busy && (parsed.missing.length > 0 || !parsed.rows.length || parsed.rows.length > MIST_IMPORT_MAX_ROWS || !parsed.invalidDates.length) && (
+        <Banner
+          tone="warn"
+          title={blocked}
+          actions={
+            showStructuredDiagnostics && canAiChat && lastFile ? (
+              <Button size="sm" variant="ai" icon={Sparkles} data-base-import-xiaozhu onClick={handoffToXiaozhu}>
+                {uiText('交给小竹 AI 解析此表格')}
+              </Button>
+            ) : undefined
+          }
+        >
+          {showStructuredDiagnostics && (
+            <span className="mist-col" style={{ gap: 4 }} data-base-import-diagnostics>
+              {parsed.detectedHeaderRow > 0 && (
+                <span>{ui`探测表头第 ${parsed.detectedHeaderRow} 行`}</span>
+              )}
+              <span>
+                {uiText('已识别列')}：
+                {parsed.mapped.length > 0
+                  ? parsed.mapped.map(item => `${item.header} → ${uiText(item.label)}`).join(sep)
+                  : uiText('无')}
+              </span>
+              {parsed.ignored.length > 0 && (
+                <span>{uiText('未识别列')}：{parsed.ignored.join(sep)}</span>
+              )}
+              {parsed.missing.length > 0 && (
+                <span>{uiText('缺失必需列')}：{parsed.missing.map(name => uiText(name)).join(sep)}</span>
+              )}
+            </span>
+          )}
+        </Banner>
+      )}
       {preview.length > 0 && shown.length > 0 && <div style={{ marginTop: 12 }}><div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}><table className="mist-mini-table" aria-label={uiText("导入预览")} style={{ width: '100%', minWidth: 'max-content', borderCollapse: 'collapse' }}>
         <thead><tr><th style={{ textAlign: 'left', whiteSpace: 'nowrap', padding: '6px 10px' }}>{uiText("行")}</th>{shown.map(f => <th key={f.key} style={{ textAlign: 'left', whiteSpace: 'nowrap', padding: '6px 10px' }}>{uiText(f.label)}</th>)}</tr></thead>
         <tbody>{preview.map(r => <tr key={r.__row}><td style={{ whiteSpace: 'nowrap', padding: '6px 10px' }}>{r.__row}</td>{shown.map(f => <td key={f.key} style={{ whiteSpace: 'nowrap', padding: '6px 10px' }}>{r[f.key]}</td>)}</tr>)}</tbody>
       </table></div>{parsed!.rows.length > preview.length && <small style={{ display: 'block', marginTop: 6 }}>{ui`仅显示前 ${preview.length} 行`}</small>}</div>}
-      {error && <Banner tone="bad" title={uiText("导入未执行")}><span style={{ whiteSpace: 'pre-wrap' }}>{formatBaseDataImportError(error)}</span></Banner>}
+      {error && (
+        <Banner
+          tone="bad"
+          title={uiText("导入未执行")}
+          actions={
+            canAiChat && lastFile && !busy ? (
+              <Button size="sm" variant="ai" icon={Sparkles} data-base-import-xiaozhu onClick={handoffToXiaozhu}>
+                {uiText('交给小竹 AI 解析此表格')}
+              </Button>
+            ) : undefined
+          }
+        >
+          <span style={{ whiteSpace: 'pre-wrap' }}>{formatBaseDataImportError(error)}</span>
+        </Banner>
+      )}
       {doneCount !== null && <Banner tone="ok" title={ui`已导入 ${doneCount} 条${uiText(label)}`} />}
     </Drawer>
   </>;

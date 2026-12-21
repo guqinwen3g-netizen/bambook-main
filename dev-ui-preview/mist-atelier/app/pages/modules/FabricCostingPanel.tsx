@@ -2299,7 +2299,7 @@ export function FabricCostStandardsPanel() {
           {!matImportResults && !matImportParsed && (
             <UploadZone
               key={matImportPickerKey}
-              title={uiText('选择或拖入 .xlsx / .csv 原料参考价表')}
+              title={uiText('选择或拖入 .xlsx / .xls / .csv 原料参考价表')}
               accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
               multiple={false}
               onFiles={files => void handleMatImportFiles(files)}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, Download, ExternalLink, RotateCcw, Upload } from 'lucide-react';
+import { ArrowRight, Download, ExternalLink, RotateCcw, Sparkles, Upload } from 'lucide-react';
 import { ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { View } from '../../../../types';
 import {
@@ -8,16 +8,20 @@ import {
   DataTable,
   Dialog,
   EmptyState,
+  Field,
   Mono,
   Pill,
   Select,
   Tabs,
+  TextInput,
   UploadZone,
   useToast,
   type Column,
 } from '../../../../components/mist';
 import { fmt } from '../data';
 import { useNav } from '../nav';
+import { activeCustomers } from '../runtime/activeCustomers';
+import { stableAssistantStorageScope, useAssistantConversation } from '../runtime/assistantConversation';
 import { useOptionalMistSession } from '../runtime/auth';
 import { defaultMemberId, workspaceMembers } from '../runtime/members';
 import { useMistWorkspace } from '../runtime/workspace';
@@ -27,6 +31,8 @@ import {
   parseOrderImportRows,
   parseSpreadsheetWorkbook,
   readBrowserSpreadsheetFile,
+  type OrderImportDefaults,
+  type OrderImportDiagnostics,
   type OrderImportParseResult,
   type ParsedOrderGroup,
   type ParsedOrderRow,
@@ -73,6 +79,10 @@ export function OrderExcelImportDialog({
   const scopeKey = `${sessionKey}:${userId}:${workspaceId}`;
   const renderedRevision = validRevision(workspaceRevision ?? workspace.workspace?.revision);
   const canCreateCustomer = !!session?.canAccessView?.(View.CRM) && !!session?.hasPermission?.('relations:write');
+  const canAiChat = !!session?.hasPermission?.('ai:chat');
+  const aiScope = `${sessionKey}:${workspaceId}`;
+  const aiStorageScope = stableAssistantStorageScope(userId, workspaceId);
+  const conversation = useAssistantConversation(aiScope, aiStorageScope);
   const rowSep = locale === 'en-US' ? ', ' : '、';
   const members = React.useMemo(
     () => workspaceMembers(workspace.workspace, workspace.state, session?.user),
@@ -82,12 +92,27 @@ export function OrderExcelImportDialog({
     () => defaultMemberId(members, session?.user?.id),
     [members, session?.user?.id],
   );
+  const customerOptions = React.useMemo(
+    () =>
+      workspace.state
+        ? activeCustomers(workspace.state).map(c => ({
+            value: c.id,
+            label: c.code ? `${c.name} (${c.code})` : c.name,
+            preserveLabel: true,
+          }))
+        : [],
+    [workspace.state],
+  );
 
   const [pickerKey, setPickerKey] = React.useState(0);
   const [fileName, setFileName] = React.useState('');
+  const [lastFile, setLastFile] = React.useState<File | null>(null);
   const [workbook, setWorkbook] = React.useState<SpreadsheetWorkbookResult | null>(null);
   const [activeSheet, setActiveSheet] = React.useState('');
+  const [activeMatrix, setActiveMatrix] = React.useState<unknown[][] | null>(null);
+  const [defaults, setDefaults] = React.useState<OrderImportDefaults>({});
   const [readError, setReadError] = React.useState('');
+  const [failedDiagnostics, setFailedDiagnostics] = React.useState<OrderImportDiagnostics | null>(null);
   const [parsed, setParsed] = React.useState<OrderImportParseResult | null>(null);
   const [viewTab, setViewTab] = React.useState<'orders' | 'rows'>('orders');
   const [parsing, setParsing] = React.useState(false);
@@ -177,9 +202,13 @@ export function OrderExcelImportDialog({
       setImporting(false);
       setProgress(null);
       setFileName('');
+      setLastFile(null);
       setWorkbook(null);
       setActiveSheet('');
+      setActiveMatrix(null);
+      setDefaults({});
       setReadError('');
+      setFailedDiagnostics(null);
       setParsed(null);
       setViewTab('orders');
       setParsing(false);
@@ -224,9 +253,13 @@ export function OrderExcelImportDialog({
     if (recapture) openedRevisionRef.current = captureRevision();
     unsavedRestoreRef.current();
     setFileName('');
+    setLastFile(null);
     setWorkbook(null);
     setActiveSheet('');
+    setActiveMatrix(null);
+    setDefaults({});
     setReadError('');
+    setFailedDiagnostics(null);
     setParsed(null);
     setViewTab('orders');
     setParsing(false);
@@ -245,19 +278,23 @@ export function OrderExcelImportDialog({
   }, [open, reset]);
 
   const applyParsedMatrix = React.useCallback(
-    (matrix: unknown[][]) => {
+    (matrix: unknown[][], nextDefaults: OrderImportDefaults, date1904?: boolean) => {
       if (!workspace.state) return;
       const next = parseOrderImportRows(matrix, {
         state: workspace.state,
         members,
         defaultOwnerId,
         defaultType,
+        defaults: nextDefaults,
+        date1904,
       });
       if (next.fatalError) {
         setParsed(null);
+        setFailedDiagnostics(next.diagnostics);
         setReadError(uiText(next.fatalError));
       } else {
         setReadError('');
+        setFailedDiagnostics(null);
         unsavedRestoreRef.current();
         setParsed(next);
         setViewTab('orders');
@@ -273,9 +310,13 @@ export function OrderExcelImportDialog({
     parsingRef.current = true;
     setParsing(true);
     setFileName(file.name);
+    setLastFile(file);
     setWorkbook(null);
     setActiveSheet('');
+    setActiveMatrix(null);
+    setDefaults({});
     setReadError('');
+    setFailedDiagnostics(null);
     setResults(null);
     setProgress(null);
     try {
@@ -284,12 +325,15 @@ export function OrderExcelImportDialog({
       if (!alive.current || seq !== parseSeqRef.current) return;
       setWorkbook(wb);
       setActiveSheet(wb.activeSheet);
-      applyParsedMatrix(wb.matrix);
+      setActiveMatrix(wb.matrix);
+      applyParsedMatrix(wb.matrix, {}, wb.date1904);
     } catch (problem) {
       if (!alive.current || seq !== parseSeqRef.current) return;
       setWorkbook(null);
       setActiveSheet('');
+      setActiveMatrix(null);
       setParsed(null);
+      setFailedDiagnostics(null);
       setReadError(
         problem instanceof Error ? uiText(problem.message) : uiText('文件解析失败，请确认格式为 .xlsx / .xls / .csv'),
       );
@@ -309,13 +353,41 @@ export function OrderExcelImportDialog({
     try {
       const matrix = workbook.selectSheet(nextSheet);
       setActiveSheet(nextSheet);
+      setActiveMatrix(matrix);
+      setDefaults({});
       setResults(null);
       setProgress(null);
-      applyParsedMatrix(matrix);
+      applyParsedMatrix(matrix, {}, workbook.date1904);
     } catch (problem) {
+      setActiveMatrix(null);
       setParsed(null);
+      setFailedDiagnostics(null);
       setReadError(problem instanceof Error ? uiText(problem.message) : uiText('工作表切换失败'));
     }
+  };
+
+  const updateDefault = (patch: Partial<OrderImportDefaults>) => {
+    if (!activeMatrix || importing || parsing || parsingRef.current) return;
+    const nextDefaults = { ...defaults, ...patch };
+    setDefaults(nextDefaults);
+    applyParsedMatrix(activeMatrix, nextDefaults, workbook?.date1904);
+  };
+
+  const handoffToXiaozhu = () => {
+    if (!canAiChat || !lastFile || importing || parsing || parsingRef.current) return;
+    const domainLabel = defaultType === 'fabric' ? '面料' : '成衣';
+    const sheetNote = activeSheet ? `（工作表：${activeSheet}）` : '';
+    const missingNote = failedDiagnostics?.missingRequired.length
+      ? `常规导入缺少必需列：${failedDiagnostics.missingRequired.join('、')}。`
+      : '';
+    const prompt = locale === 'en-US'
+      ? `Please parse the attached ${defaultType} order spreadsheet "${lastFile.name}"${activeSheet ? ` (sheet: ${activeSheet})` : ''}, extract customer, PO#, season, delivery date, styles, descriptions, quantities, and unit prices into a structured summary for my confirmation without directly creating orders.`
+      : `请帮我解析附件中的${domainLabel}订单表格「${lastFile.name}」${sheetNote}。${missingNote}请提取客户、PO号、季节、交期、款号、品名、数量与单价明细，整理为结构化清单供我核对确认，不要跳过确认直接建单。`;
+    conversation.setFiles([lastFile]);
+    conversation.setQuestion(prompt);
+    unsaved.release();
+    onClose();
+    go('assistant');
   };
 
   const runImport = async () => {
@@ -423,6 +495,24 @@ export function OrderExcelImportDialog({
   };
 
   const duplicatePoCount = parsed?.groups.filter(g => g.duplicatePoOrderCodes.length > 0).length ?? 0;
+  const activeDiagnostics = parsed?.diagnostics ?? failedDiagnostics;
+  const blockedOnlyByCustomer =
+    !parsed &&
+    !!failedDiagnostics &&
+    failedDiagnostics.missingRequiredKeys.length === 1 &&
+    failedDiagnostics.missingRequiredKeys[0] === 'customer';
+  const showCustomerDefault =
+    Boolean(activeDiagnostics?.missingDefaultableKeys.includes('customer')) || Boolean(defaults.customerId);
+  const showSeasonDefault =
+    Boolean(activeDiagnostics?.missingDefaultableKeys.includes('season')) || Boolean(defaults.season);
+  const showDueDefault =
+    Boolean(activeDiagnostics?.missingDefaultableKeys.includes('due')) || Boolean(defaults.due);
+  const showPoDefault =
+    Boolean(activeDiagnostics?.missingDefaultableKeys.includes('poNumber')) || Boolean(defaults.poNumber);
+  const showDefaultsBar =
+    !results &&
+    !!activeMatrix &&
+    (blockedOnlyByCustomer || (!!parsed && (showCustomerDefault || showSeasonDefault || showDueDefault)));
 
   const orderColumns: Column<ParsedOrderGroup>[] = [
     {
@@ -809,10 +899,124 @@ export function OrderExcelImportDialog({
             {uiText('请先核对上一笔请求结果后再批量导入。')}
           </Banner>
         )}
-        {readError && <Banner tone="bad" title={uiText('表格无法解析')}>{readError}</Banner>}
+        {readError && (
+          <Banner
+            tone="bad"
+            title={uiText('表格无法解析')}
+            actions={
+              canAiChat && lastFile && !importing && !parsing ? (
+                <Button
+                  size="sm"
+                  variant="ai"
+                  icon={Sparkles}
+                  data-order-import-xiaozhu
+                  onClick={handoffToXiaozhu}
+                >
+                  {uiText('交给小竹 AI 解析此表格')}
+                </Button>
+              ) : undefined
+            }
+          >
+            <span className="mist-col" style={{ gap: 6 }}>
+              <span>{readError}</span>
+              {failedDiagnostics && failedDiagnostics.detectedHeaderRow > 0 && (
+                <span className="mist-col" style={{ gap: 4 }} data-order-import-diagnostics>
+                  <span>{ui`探测表头第 ${failedDiagnostics.detectedHeaderRow} 行`}</span>
+                  <span>
+                    {uiText('已识别列')}：
+                    {failedDiagnostics.mappedColumns.length > 0
+                      ? failedDiagnostics.mappedColumns.map(c => `${c.rawHeader} → ${c.targetLabel}`).join(rowSep)
+                      : uiText('无')}
+                  </span>
+                  {failedDiagnostics.unmappedColumns.length > 0 && (
+                    <span>{uiText('未识别列')}：{failedDiagnostics.unmappedColumns.join(rowSep)}</span>
+                  )}
+                  {failedDiagnostics.missingRequired.length > 0 && (
+                    <span>{uiText('缺失必需列')}：{failedDiagnostics.missingRequired.join(rowSep)}</span>
+                  )}
+                </span>
+              )}
+            </span>
+          </Banner>
+        )}
         {parsing && (
           <div className="mist-row" role="status" aria-live="polite" style={{ gap: 8 }} data-order-import-parsing>
             <span className="mist-muted">{uiText('正在解析表格…')}</span>
+          </div>
+        )}
+
+        {showDefaultsBar && (
+          <div
+            className="mist-col"
+            data-order-import-defaults
+            style={{
+              gap: 8,
+              padding: '10px 12px',
+              background: 'var(--mist-sunken)',
+              borderRadius: 'var(--mist-r-md)',
+            }}
+          >
+            <div className="mist-row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span style={{ fontWeight: 'var(--mist-fw-medium)' }}>{uiText('本次导入默认补全')}</span>
+              {activeDiagnostics && activeDiagnostics.detectedHeaderRow > 1 && (
+                <Pill tone="neutral">{ui`探测表头第 ${activeDiagnostics.detectedHeaderRow} 行`}</Pill>
+              )}
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                gap: 8,
+              }}
+            >
+              {showCustomerDefault && (
+                <Field label={uiText('默认客户')} required={blockedOnlyByCustomer}>
+                  <Select
+                    aria-label={uiText('默认客户')}
+                    value={defaults.customerId ?? ''}
+                    disabled={importing || parsing}
+                    options={[
+                      { value: '', label: uiText('请选择客户') },
+                      ...customerOptions,
+                    ]}
+                    onChange={e => updateDefault({ customerId: e.target.value })}
+                  />
+                </Field>
+              )}
+              {showSeasonDefault && (
+                <Field label={uiText('默认季节')}>
+                  <TextInput
+                    aria-label={uiText('默认季节')}
+                    placeholder="AW26"
+                    value={defaults.season ?? ''}
+                    disabled={importing || parsing}
+                    onChange={e => updateDefault({ season: e.target.value })}
+                  />
+                </Field>
+              )}
+              {showDueDefault && (
+                <Field label={uiText('默认交期')}>
+                  <TextInput
+                    aria-label={uiText('默认交期')}
+                    type="date"
+                    value={defaults.due ?? ''}
+                    disabled={importing || parsing}
+                    onChange={e => updateDefault({ due: e.target.value })}
+                  />
+                </Field>
+              )}
+              {showPoDefault && (
+                <Field label={uiText('默认 PO 号')}>
+                  <TextInput
+                    aria-label={uiText('默认 PO 号')}
+                    placeholder="PO-2026-001"
+                    value={defaults.poNumber ?? ''}
+                    disabled={importing || parsing}
+                    onChange={e => updateDefault({ poNumber: e.target.value })}
+                  />
+                </Field>
+              )}
+            </div>
           </div>
         )}
 
@@ -840,7 +1044,7 @@ export function OrderExcelImportDialog({
           <div data-ai-guide="order-import.upload" data-ai-guide-label={uiText('上传订单明细表')} data-ai-guide-kind="input">
             <UploadZone
               key={pickerKey}
-              title={uiText('选择或拖入 .xlsx / .csv 订单明细表')}
+              title={uiText('选择或拖入 .xlsx / .xls / .csv 订单明细表')}
               accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
               multiple={false}
               onFiles={files => void handleFiles(files)}
@@ -911,10 +1115,32 @@ export function OrderExcelImportDialog({
                 <Pill tone="neutral">{ui`已自动跳过 ${parsed.skippedSummaryRows} 行合计/小计行`}</Pill>
               )}
               <span className="mist-spacer" />
+              {canAiChat && lastFile && (
+                <Button
+                  size="sm"
+                  variant="ai"
+                  icon={Sparkles}
+                  disabled={importing}
+                  data-order-import-xiaozhu
+                  onClick={handoffToXiaozhu}
+                >
+                  {uiText('交给小竹 AI 解析此表格')}
+                </Button>
+              )}
               <Button size="sm" variant="quiet" icon={RotateCcw} disabled={importing} onClick={() => reset()}>
                 {uiText('重新选择文件')}
               </Button>
             </div>
+
+            {parsed.diagnostics.warnings.length > 0 && (
+              <Banner variant="notice" tone="warn" title={uiText('表头匹配提醒')}>
+                <span className="mist-col" style={{ gap: 4 }}>
+                  {parsed.diagnostics.warnings.map((w, idx) => (
+                    <span key={idx}>{w}</span>
+                  ))}
+                </span>
+              </Banner>
+            )}
 
             {parsed.invalidGroups.length > 0 && parsed.validGroups.length > 0 && (
               <Banner variant="notice" tone="warn" title={uiText('部分订单含校验错误')}>

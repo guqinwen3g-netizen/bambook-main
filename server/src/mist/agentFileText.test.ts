@@ -139,15 +139,88 @@ it('routes spoofed ZIP .xls and mislabeled text/plain .xlsx to bounded OOXML ext
   expect(workerConstructCalls).toHaveLength(0);
 });
 
-it('rejects HTML/XML markup .xls safely without spawning XLS worker and keeps CSV with xls MIME readable (P1-1)', async () => {
+it('extracts HTML table and SpreadsheetML 2003 XML .xls safely in-memory without spawning XLS worker and keeps CSV with xls MIME readable (W4-A P0-2)', async () => {
   workerConstructCalls.length = 0;
-  for (const content of ['<html><table><tr><td>1</td></tr></table></html>', '<?xml version="1.0"?><Workbook/>', '\uFEFF  <?xml version="1.0"?><Workbook/>']) {
-    const res = await extractFileText({ name: 'export.xls', mimeType: 'application/vnd.ms-excel' }, bytes(content), 2000);
-    expect(res).toMatchObject({ kind: 'unsupported', text: '', truncated: false });
-    expect(res.reason).toContain('HTML/XML');
-  }
+
+  // 1) Legacy ERP HTML <table> disguised as .xls (with style/script, <br>, entities, unclosed tags)
+  const htmlXls = [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><style>td{color:red}</style><script>alert(1)</script></head>',
+    '<body><table><caption>Mock Orders</caption>',
+    '<tr><th>PO#</th><th>Buyer</th><th>Qty &amp; Unit</th><th>Price</th></tr>',
+    '<tr><td>PO-HTML-01<td>Mock Apparel &lt;Co&gt;<br/>North<td>500&nbsp;PCS<td>&#36;18.50 &#x20AC;</tr>',
+    '</table></body></html>',
+  ].join('\n');
+  const htmlRes = await extractFileText({ name: 'export.xls', mimeType: 'application/vnd.ms-excel' }, bytes(htmlXls), 2000);
+  expect(htmlRes).toMatchObject({ kind: 'xlsx', truncated: false, sheets: ['Mock Orders'] });
+  expect(htmlRes.text).toContain('[Mock Orders]');
+  expect(htmlRes.text).toContain('PO#\tBuyer\tQty & Unit\tPrice');
+  expect(htmlRes.text).toContain('PO-HTML-01\tMock Apparel <Co> North\t500 PCS\t$18.50 €');
+  expect(htmlRes.text).not.toContain('alert(1)');
+  expect(htmlRes.text).not.toContain('color:red');
+
+  // 2) HTML .xls mislabeled with text/html MIME still routes through clean table extractor
+  const htmlMimeRes = await extractFileText({ name: 'erp-report.xls', mimeType: 'text/html' }, bytes('<table><tr><td>SKU-1</td><td>120</td></tr></table>'), 2000);
+  expect(htmlMimeRes).toMatchObject({ kind: 'xlsx', truncated: false, sheets: ['Sheet1'] });
+  expect(htmlMimeRes.text).toBe('[Sheet1]\nSKU-1\t120');
+
+  // 3) GB18030 Chinese HTML .xls exported by legacy domestic ERP
+  // "<table><tr><th>客户</th><th>数量</th></tr><tr><td>模拟买方</td><td>300</td></tr></table>"
+  const gbHtml = new Uint8Array([
+    ...bytes('<table><tr><th>'),
+    0xbf, 0xcd, 0xbb, 0xa7, // 客户
+    ...bytes('</th><th>'),
+    0xca, 0xfd, 0xc1, 0xbf, // 数量
+    ...bytes('</th></tr><tr><td>'),
+    0xc4, 0xa3, 0xc4, 0xe2, 0xc2, 0xf2, 0xb7, 0xbd, // 模拟买方
+    ...bytes('</td><td>300</td></tr></table>'),
+  ]);
+  const gbHtmlRes = await extractFileText({ name: 'cn-erp.xls', mimeType: 'application/vnd.ms-excel' }, gbHtml, 2000);
+  expect(gbHtmlRes).toMatchObject({ kind: 'xlsx', truncated: false, sheets: ['Sheet1'] });
+  expect(gbHtmlRes.text).toContain('客户\t数量');
+  expect(gbHtmlRes.text).toContain('模拟买方\t300');
+
+  // 4) SpreadsheetML 2003 XML .xls (with ss:Name, ss:Index, comments skipped, CDATA & entities)
+  const xmlXls = [
+    '\uFEFF<?xml version="1.0" encoding="UTF-8"?>',
+    '<?mso-application progid="Excel.Sheet"?>',
+    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">',
+    '  <Styles><Style ss:ID="Default"><Font ss:FontName="Arial"/></Style></Styles>',
+    '  <Worksheet ss:Name="PO &amp; Lines">',
+    '    <Table>',
+    '      <Row><Cell><Data ss:Type="String">PO#</Data></Cell><Cell ss:Index="3"><Data ss:Type="String">Qty</Data></Cell></Row>',
+    '      <Row><Cell><Data ss:Type="String"><![CDATA[PO-XML-88]]></Data><Comment><Data>Internal Note</Data></Comment></Cell><Cell ss:Index="3"><Data ss:Type="Number">650</Data></Cell></Row>',
+    '    </Table>',
+    '  </Worksheet>',
+    '</Workbook>',
+  ].join('\n');
+  const xmlRes = await extractFileText({ name: 'legacy-2003.xls', mimeType: 'application/vnd.ms-excel' }, bytes(xmlXls), 2000);
+  expect(xmlRes).toMatchObject({ kind: 'xlsx', truncated: false, sheets: ['PO & Lines'] });
+  expect(xmlRes.text).toContain('[PO & Lines]');
+  expect(xmlRes.text).toContain('PO#\t\tQty');
+  expect(xmlRes.text).toContain('PO-XML-88\t\t650');
+  expect(xmlRes.text).not.toContain('Internal Note');
+
+  // 5) Empty SpreadsheetML XML returns empty-text notice cleanly
+  const emptyXmlRes = await extractFileText({ name: 'empty.xls', mimeType: 'application/vnd.ms-excel' }, bytes('\uFEFF  <?xml version="1.0"?><Workbook/>'), 2000);
+  expect(emptyXmlRes).toMatchObject({ kind: 'xlsx', text: '', truncated: false });
+  expect(emptyXmlRes.reason).toContain('没有可提取的文字');
+
+  // 6) Bounded DoS protection: >2000 rows capped with truncated=true and malformed unclosed comment/tag never hangs
+  const manyRowsHtml = `<html><table>${Array.from({ length: 2050 }, (_, i) => `<tr><td>R-${i}</td></tr>`).join('')}</table></html>`;
+  const cappedRes = await extractFileText({ name: 'many-rows.xls', mimeType: 'application/vnd.ms-excel' }, bytes(manyRowsHtml), 20000);
+  expect(cappedRes.kind).toBe('xlsx');
+  expect(cappedRes.truncated).toBe(true);
+  expect(cappedRes.text).toContain('R-0');
+
+  const malformedHtml = '<html><table><tr><td>SAFE-VAL</td></tr><!-- unclosed comment ' + 'x'.repeat(2000);
+  const malformedRes = await extractFileText({ name: 'malformed.xls', mimeType: 'application/vnd.ms-excel' }, bytes(malformedHtml), 2000);
+  expect(malformedRes).toMatchObject({ kind: 'xlsx', truncated: false });
+  expect(malformedRes.text).toContain('SAFE-VAL');
+
+  // Zero SheetJS worker spawns for any markup .xls
   expect(workerConstructCalls).toHaveLength(0);
 
+  // CSV with legacy xls MIME stays plain text
   const csv = await extractFileText({ name: 'report.csv', mimeType: 'application/vnd.ms-excel' }, bytes('col1,col2\nA,1'), 2000);
   expect(csv).toMatchObject({ kind: 'text', text: 'col1,col2\nA,1', truncated: false });
   expect(workerConstructCalls).toHaveLength(0);

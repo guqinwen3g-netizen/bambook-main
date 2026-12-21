@@ -21,7 +21,10 @@ export const MAX_SPREADSHEET_FILE_MB = 16;
 export const MAX_SPREADSHEET_FILE_BYTES = MAX_SPREADSHEET_FILE_MB * 1024 * 1024;
 export const MAX_SPREADSHEET_ROWS = 20_000;
 export const MAX_SPREADSHEET_COLS = 200;
+export const HEADER_SCAN_MAX_ROWS = 30;
 const MAX_SPREADSHEET_CELLS = 1_000_000;
+const MAX_MERGE_CELLS_PER_RANGE = 500;
+const MAX_MERGE_CELLS_TOTAL = 10_000;
 const SHEET_SCORE_PREVIEW_ROWS = 50;
 const CELL_REF_RE = /^[A-Z]{1,4}[1-9]\d*$/;
 
@@ -45,7 +48,7 @@ export const ORDER_TEMPLATE_HEADERS = [
   '负责人姓名',
 ] as const;
 
-type OrderColumnKey =
+export type OrderColumnKey =
   | 'customer'
   | 'poNumber'
   | 'domain'
@@ -65,63 +68,118 @@ type OrderColumnKey =
   | 'note'
   | 'owner';
 
+const ORDER_COLUMN_LABELS: Record<OrderColumnKey, string> = {
+  customer: '客户名/编号',
+  poNumber: 'PO号',
+  domain: '业务板块',
+  tradeScope: '贸易类型',
+  season: '季节',
+  currency: '币种',
+  orderDate: '下单日期',
+  headerDue: '表头交期',
+  name: '品名',
+  nameEn: '英文品名',
+  style: '款号/品号',
+  qty: '数量',
+  unit: '单位',
+  price: '单价',
+  lineDue: '条目交期',
+  color: '颜色',
+  note: '条目备注/客户行号',
+  owner: '负责人姓名',
+};
+
 const ORDER_COLUMN_ALIASES: Record<OrderColumnKey, readonly string[]> = {
   customer: [
-    '客户名/编号', '客户', '客户名称', '客户名', '客户编号', '客户代码', '买手', '买方', '采购商',
-    'customer', 'customername', 'customercode', 'buyer', 'buyername', 'client', 'clientname', 'account', 'consignee',
+    '客户名/编号', '客户名称', '客户名', '客户编号', '客户代码', '客户', '买方', '买手', '采购商',
+    'customername', 'customercode', 'customer', 'buyername', 'buyer', 'clientname', 'client',
+    'accountname', 'account', 'billto', 'soldto', 'consignee', 'brand',
   ],
   poNumber: [
-    'po号', 'po', 'po#', 'po/合同号', '合同号', '客户po', '客户po号', '客户合同号',
-    'ponumber', 'pono', 'ponum', 'purchaseorder', 'purchaseorderno', 'purchaseordernumber',
-    'orderno', 'ordernumber', 'customerpo', 'buyerpo', 'contractno', 'contractnumber',
+    'po号', 'po/合同号', '客户po号', '客户po', '客户合同号', '合同号', 'po#', 'po',
+    'ponumber', 'pono', 'ponum', 'purchaseordernumber', 'purchaseorderno', 'purchaseorder',
+    'customerpo', 'buyerpo', 'contractnumber', 'contractno', 'ordernumber', 'orderno',
   ],
-  domain: ['业务板块', '板块', '订单类型', '类型', 'domain', 'type', 'businessunit', 'ordertype', 'category', 'producttype', 'division'],
+  domain: ['业务板块', '订单类型', '板块', '类型', 'domain', 'businessunit', 'ordertype', 'producttype', 'division', 'category', 'type'],
   tradeScope: ['贸易类型', '贸易范围', '内外贸', 'tradescope', 'tradetype'],
-  season: ['季节', '季节/批次', '批次', '季度', 'season', 'seasoncode', 'collection'],
-  currency: ['币种', '货币', '币别', 'currency', 'curr', 'ccy'],
-  orderDate: ['下单日期', 'po日期', '客户下单日期', '订单日期', 'orderdate', 'podate', 'issuedate'],
+  season: ['季节', '季节/批次', '季度', '批次', 'season', 'seasoncode', 'collection'],
+  currency: ['币种', '结算币种', '货币', '币别', 'currency', 'curr', 'ccy'],
+  orderDate: ['下单日期', 'po日期', '客户下单日期', '订单日期', 'orderdate', 'podate', 'issuedate', 'poissuedate'],
   headerDue: [
-    '表头交期', '交期', '订单交期', '主单交期', '出货日期', '出运日期', '出厂日期', '船期', '交货日期', '交货期',
-    'due', 'duedate', 'headerdue', 'deliverydate', 'exfactorydate', 'exfactory', 'xfd', 'xfdate',
-    'shipdate', 'shipmentdate', 'shippingdate', 'etd', 'handoverdate', 'requesteddeliverydate',
+    '表头交期', '订单交期', '主单交期', '交期', '交货日期', '交货期', '出货日期', '出运日期', '出厂日期', '船期', '最晚出货日', '取消日期',
+    'headerdue', 'duedate', 'due', 'deliverydate', 'delivery', 'deldate', 'del',
+    'exfactorydate', 'exfactory', 'exftydate', 'exfty', 'xfdate', 'xfd',
+    'shipdate', 'shipmentdate', 'shippingdate', 'shipwindow', 'etd', 'handoverdate',
+    'requesteddeliverydate', 'reqdeldate', 'canceldate', 'cancellationdate', 'indcdate', 'indc', 'inhousedate', 'ead',
   ],
   name: [
     '品名', '产品名称', '商品名称', '款式名称', '商品描述', '产品描述', '款式描述',
-    'name', 'itemname', 'productname', 'description', 'itemdescription', 'productdescription', 'styledescription', 'goodsdescription', 'desc',
+    'itemname', 'productname', 'stylename', 'garmentname', 'name',
+    'garmentdescription', 'garmentdesc', 'styledescription', 'styledesc',
+    'itemdescription', 'itemdesc', 'productdescription', 'productdesc', 'goodsdescription', 'description', 'desc',
   ],
   nameEn: ['英文品名', '英文描述', 'englishname', 'nameen', 'enname', 'englishdescription', 'descen'],
   style: [
     '款号/品号', '款号', '品号', '货号', '布号', '款式编号', '货品编号',
-    'style', 'style#', 'sku', 'styleno', 'styleno.', 'stylenumber', 'stylecode',
-    'itemno', 'itemcode', 'article', 'articleno', 'articlecode', 'refno', 'modelno', 'fabricno', 'fabriccode',
+    'styleno', 'styleno.', 'stylenumber', 'stylecode', 'style#', 'style',
+    'sku', 'skuno', 'skucode', 'itemno', 'itemcode', 'articleno', 'articlecode', 'article',
+    'refno', 'modelno', 'fabricno', 'fabriccode', 'vendorstyle', 'buyerstyle',
   ],
-  qty: ['数量', '订货数量', '下单数量', 'qty', 'quantity', 'orderqty', 'orderquantity', 'totalqty', 'pcs', 'pieces'],
+  qty: [
+    '数量', '订货数量', '下单数量', '订单数量', '总数量', '件数',
+    'orderquantity', 'orderqty', 'ordqty', 'quantity', 'qty',
+    'orderunits', 'totalunits', 'totalqty', 'units', 'pcs', 'pieces',
+  ],
   unit: ['单位', '计量单位', 'unit', 'uom', 'unitofmeasure'],
   price: [
-    '单价', '销售单价', '含税单价', 'fob单价', '单价usd',
-    'price', 'unitprice', 'unitpriceusd', 'unitpriceeur', 'unitpricecny', 'unitpricegbp',
-    'fobprice', 'fobpriceusd', 'fobpriceeur', 'fobunitprice', 'fobusd', 'fob', 'cifprice', 'exwprice', 'priceusd',
+    '单价', '销售单价', 'fob单价', '含税单价', '单价usd',
+    'unitprice', 'fobunitprice', 'fobprice', 'fobcost', 'unitcost', 'price', 'rate',
+    'unitpriceusd', 'unitpriceeur', 'unitpricecny', 'unitpricegbp',
+    'fobpriceusd', 'fobpriceeur', 'fobusd', 'cifprice', 'exwprice', 'priceusd', 'costprice', 'fob',
   ],
   lineDue: ['条目交期', '行交期', '分交期', '分批交期', 'linedue', 'itemdue', 'linedeliverydate', 'itemdeliverydate', 'lineetd', 'linexfd'],
-  color: ['颜色', '色号', '颜色/色号', '色号/颜色', '花色', 'color', 'colour', 'colorway', 'colorcode', 'shade'],
+  color: ['颜色/色号', '色号/颜色', '颜色', '色号', '花色', 'color', 'colour', 'colorway', 'colorcode', 'shade'],
   note: [
     '条目备注/客户行号', '条目备注', '客户行号', '备注', '说明',
     'linenote', 'note', 'notes', 'remark', 'remarks', 'comment', 'comments', 'memo', 'lineno', 'linenumber', 'customerlineno',
   ],
-  owner: ['负责人姓名', '负责人', '业务员', '跟单', '跟单员', 'owner', 'ownername', 'sales', 'salesrep', 'salesperson', 'merchandiser', 'accountmanager'],
+  owner: ['负责人姓名', '负责人', '业务员', '跟单员', '跟单', 'ownername', 'owner', 'salesrep', 'salesperson', 'sales', 'merchandiser', 'accountmanager'],
 };
 
-const PRICE_CURRENCY_HEADER_RE = /^(?:unit|fob|cif|exw|sale|selling)?price(usd|eur|gbp|cny|rmb|jpy|hkd|cad|aud)$/;
+const PRICE_CURRENCY_HEADER_RE = /^(?:unit|fob|cif|exw|sale|selling|cost)?(?:price|cost|rate)(usd|eur|gbp|cny|rmb|jpy|hkd|cad|aud)$/;
+const HEADER_CURRENCY_CODE_RE = /(?:^|[^a-z])(usd|eur|gbp|cny|rmb|jpy|hkd|cad|aud)(?:[^a-z]|$)/i;
 const LEADING_CURRENCY_TOKEN_RE = /^(US\$|HK\$|USD|CNY|RMB|EUR|GBP|HKD|JPY|CAD|AUD|[$¥￥€£元])\s*/i;
 const TRAILING_CURRENCY_TOKEN_RE = /\s*(US\$|HK\$|USD|CNY|RMB|EUR|GBP|HKD|JPY|CAD|AUD|[$¥￥€£元])$/i;
 const DATE_WITH_OPT_TIME_RE =
   /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/i;
 const COMPACT_DATE_WITH_OPT_TIME_RE =
   /^((?:19|2\d)\d{2})(\d{2})(\d{2})(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/i;
+const EN_DMY_MONTH_DATE_RE =
+  /^(\d{1,2})[\s\-/.]+([a-z]{3,9})\.?[\s\-/.,]+(\d{2}|\d{4})(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/i;
+const EN_MDY_MONTH_DATE_RE =
+  /^([a-z]{3,9})\.?[\s\-/]+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,\s*|[\s\-/]+)(\d{2}|\d{4})(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/i;
+const SLASH_END_YEAR_DATE_RE =
+  /^(\d{1,2})([/-])(\d{1,2})\2(\d{2}|\d{4})(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/i;
+const ENGLISH_MONTHS: Record<string, number> = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
 const SUMMARY_LABEL_RE =
   /^(?:合\s*计|小\s*计|总\s*计|总\s*金\s*额|总\s*数\s*量|汇\s*总|合\s*计\s*金\s*额|小\s*计\s*金\s*额|总\s*计\s*金\s*额|total|grand\s+total|sub\s*-?\s*total|sum|summary)(?:\s*(?:amount|qty|quantity|pcs|units?|金额|数量))?(?:\s*\([^)]{1,20}\))?\s*:?$/i;
 
 const ORDER_REQUIRED_COLUMN_KEYS: readonly OrderColumnKey[] = ['customer', 'name', 'style', 'qty', 'price'];
+const ORDER_REQUIRED_KEY_SET = new Set<OrderColumnKey>(ORDER_REQUIRED_COLUMN_KEYS);
+const ORDER_KV_HEADER_KEYS = new Set<OrderColumnKey>(['customer', 'poNumber', 'season', 'headerDue', 'orderDate', 'currency']);
 
 let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
 async function loadXlsx() {
@@ -194,6 +252,44 @@ export type ParsedOrderGroup = {
   payload: MistOrderInput | null;
 };
 
+export type OrderImportColumnMapping = {
+  columnIndex: number;
+  rawHeader: string;
+  targetKey: OrderColumnKey;
+  targetLabel: string;
+  role: 'primary' | 'secondary';
+};
+
+export type OrderImportExtractedDefaults = {
+  customerRaw?: string;
+  poNumber?: string;
+  season?: string;
+  due?: string;
+  orderDate?: string;
+  currency?: string;
+};
+
+export type OrderImportDiagnostics = {
+  /** 1-based 表头行号（空表为 0）。 */
+  detectedHeaderRow: number;
+  /** 探测表头行的非空原始列名。 */
+  rawHeaders: string[];
+  /** 已映射列清单（含主列与次列）。 */
+  mappedColumns: OrderImportColumnMapping[];
+  /** 未能映射的原始列名。 */
+  unmappedColumns: string[];
+  /** 缺失的必需列显示名。 */
+  missingRequired: string[];
+  /** 缺失的必需列内部键。 */
+  missingRequiredKeys: OrderColumnKey[];
+  /** 表格表头中缺失的可默认补齐字段键（customer / season / headerDue / poNumber）。 */
+  missingDefaultableKeys: Array<'customer' | 'season' | 'due' | 'poNumber'>;
+  /** 表头重复列降级等结构化告警。 */
+  warnings: string[];
+  /** 从表头行上方 KV 单据头自动提取的默认字段。 */
+  extractedDefaults: OrderImportExtractedDefaults;
+};
+
 export type OrderImportParseResult = {
   rows: ParsedOrderRow[];
   groups: ParsedOrderGroup[];
@@ -201,6 +297,7 @@ export type OrderImportParseResult = {
   invalidGroups: ParsedOrderGroup[];
   skippedSummaryRows: number;
   fatalError: string;
+  diagnostics: OrderImportDiagnostics;
 };
 
 export type SpreadsheetWorkbookResult = {
@@ -209,6 +306,8 @@ export type SpreadsheetWorkbookResult = {
   matrix: unknown[][];
   sheets: Record<string, unknown[][]>;
   selectSheet: (sheetName: string) => unknown[][];
+  /** Excel 工作簿是否采用 1904 日期纪元（Mac Excel / 老 .xls）。 */
+  date1904?: boolean;
 };
 
 export type ParseSpreadsheetWorkbookOptions = {
@@ -220,25 +319,183 @@ export type ParseSpreadsheetWorkbookOptions = {
   cellDates?: boolean;
 };
 
+export type OrderImportDefaults = {
+  customerId?: string;
+  season?: string;
+  due?: string;
+  poNumber?: string;
+};
+
 export type OrderImportContext = {
   state: Pick<MistState, 'customers' | 'orders' | 'market'>;
   members: readonly MistMemberOption[];
   defaultOwnerId: string;
   defaultType?: 'garment' | 'fabric';
+  /** 单客户 PO 表缺列时的默认补齐值（行内值优先，其次本字段，其次单据头 KV 提取值）。 */
+  defaults?: OrderImportDefaults;
+  /** Excel 1904 日期纪元标记（由 `parseSpreadsheetWorkbook` 读取 `WBProps.date1904` 传入）。 */
+  date1904?: boolean;
 };
+
+export type HeaderCellMatch = { key: string; required: boolean };
 
 function listSep(): string {
   return interfaceLocale() === 'en-US' ? ', ' : '、';
 }
 
-/** 去除空白与常见标点（含 `#`/`.`/`/`/`()`），用于中英文外贸表头匹配。 */
-export function normalizeHeaderKey(raw: unknown): string {
-  return String(raw ?? '')
+function normalizeHeaderCore(raw: unknown, stripParens: boolean): string {
+  let s = String(raw ?? '')
     .replace(/^\uFEFF/, '')
-    .replace(/[*＊]/g, '')
-    .replace(/[\s_\u3000()（）:：#./／,，&-]+/g, '')
+    .replace(/[*＊]/g, '');
+  if (stripParens) {
+    const stripped = s.replace(/\([^()]{1,28}\)|（[^（）]{1,28}）/g, '');
+    if (stripped.trim()) s = stripped;
+  }
+  return s
+    .replace(/[$€£¥￥\s_\u3000()（）:：#./／,，&-]+/g, '')
     .trim()
     .toLowerCase();
+}
+
+/** 去除空白、货币符号（$€£¥）、括号内单位（如 (PCS)/(USD)/($)）与常见标点，用于中英文外贸表头匹配。 */
+export function normalizeHeaderKey(raw: unknown): string {
+  return normalizeHeaderCore(raw, true);
+}
+
+/** 从单价表头原文提取币种提示（如 Unit Price (USD) / Unit Price ($) / FOB Cost (€) / 单价(¥)）。 */
+export function extractPriceHeaderCurrency(raw: unknown): string {
+  const text = String(raw ?? '').replace(/^\uFEFF/, '').trim();
+  if (!text) return '';
+  const compactNoParenStrip = normalizeHeaderCore(text, false);
+  const compactMatch = PRICE_CURRENCY_HEADER_RE.exec(compactNoParenStrip);
+  if (compactMatch) {
+    const code = compactMatch[1].toUpperCase();
+    return code === 'RMB' ? 'CNY' : code;
+  }
+  const tokenMatch = HEADER_CURRENCY_CODE_RE.exec(text);
+  if (tokenMatch) {
+    const code = tokenMatch[1].toUpperCase();
+    return code === 'RMB' ? 'CNY' : code;
+  }
+  if (/us\$/i.test(text)) return 'USD';
+  if (/hk\$/i.test(text)) return 'HKD';
+  if (/[$＄]/.test(text)) return 'USD';
+  if (/€/.test(text)) return 'EUR';
+  if (/[£￡]/.test(text)) return 'GBP';
+  if (/[¥￥]/.test(text)) return 'CNY';
+  return '';
+}
+
+const ORDER_ALIAS_INDEX: Map<string, { key: OrderColumnKey; priority: number }> = (() => {
+  const index = new Map<string, { key: OrderColumnKey; priority: number }>();
+  for (const [key, aliases] of Object.entries(ORDER_COLUMN_ALIASES) as Array<[OrderColumnKey, readonly string[]]>) {
+    aliases.forEach((alias, priority) => {
+      for (const norm of [normalizeHeaderCore(alias, true), normalizeHeaderCore(alias, false)]) {
+        if (!norm) continue;
+        const prev = index.get(norm);
+        if (!prev || priority < prev.priority) {
+          index.set(norm, { key, priority });
+        }
+      }
+    });
+  }
+  return index;
+})();
+
+function matchOrderHeaderCell(raw: unknown): { key: OrderColumnKey; priority: number; priceCurrency: string } | undefined {
+  const hStripped = normalizeHeaderCore(raw, true);
+  const hFull = normalizeHeaderCore(raw, false);
+  if (!hStripped && !hFull) return undefined;
+  const hit = (hStripped ? ORDER_ALIAS_INDEX.get(hStripped) : undefined) ?? (hFull ? ORDER_ALIAS_INDEX.get(hFull) : undefined);
+  if (hit) {
+    return {
+      key: hit.key,
+      priority: hit.priority,
+      priceCurrency: hit.key === 'price' ? extractPriceHeaderCurrency(raw) : '',
+    };
+  }
+  const priceMatch = PRICE_CURRENCY_HEADER_RE.exec(hFull) ?? PRICE_CURRENCY_HEADER_RE.exec(hStripped);
+  if (priceMatch) {
+    const code = priceMatch[1].toUpperCase();
+    return {
+      key: 'price',
+      priority: ORDER_COLUMN_ALIASES.price.length,
+      priceCurrency: code === 'RMB' ? 'CNY' : code,
+    };
+  }
+  return undefined;
+}
+
+/** 扫描前 30 行并按列别名命中分（必需列权重 > 可选列 > 非空列数）定位真正表头行。 */
+export function detectSpreadsheetHeaderRow(
+  matrix: unknown[][],
+  matchCell: (raw: unknown) => HeaderCellMatch | undefined,
+  maxScanRows = HEADER_SCAN_MAX_ROWS,
+): number {
+  const firstNonEmpty = matrix.findIndex(r => Array.isArray(r) && r.some(cell => cellText(cell) !== ''));
+  if (firstNonEmpty < 0) return -1;
+  const limit = Math.min(matrix.length, maxScanRows);
+  let bestIdx = firstNonEmpty;
+  let bestScore = -Infinity;
+
+  for (let r = 0; r < limit; r++) {
+    const row = matrix[r];
+    if (!Array.isArray(row)) continue;
+    const seenReq = new Set<string>();
+    const seenOpt = new Set<string>();
+    let nonEmptyCount = 0;
+    let kvColonHits = 0;
+    let numericNonHeaderCells = 0;
+    const distinctTexts = new Set<string>();
+
+    for (let c = 0; c < row.length; c++) {
+      const raw = row[c];
+      const txt = cellText(raw);
+      if (!txt) continue;
+      nonEmptyCount++;
+      distinctTexts.add(txt.toLowerCase());
+      const matched = matchCell(raw);
+      if (matched) {
+        if (matched.required) seenReq.add(matched.key);
+        else seenOpt.add(matched.key);
+        if (/[:：]\s*$/.test(txt)) kvColonHits++;
+      } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+        numericNonHeaderCells++;
+      }
+    }
+
+    if (nonEmptyCount === 0) continue;
+    const totalMatched = seenReq.size + seenOpt.size;
+    if (totalMatched === 0) continue;
+
+    const bannerPenalty = nonEmptyCount >= 2 && distinctTexts.size === 1 ? 80 : 0;
+    const kvPenalty = kvColonHits * 45;
+    const numericPenalty = Math.min(numericNonHeaderCells * 10, 60);
+    const multiColBonus = totalMatched >= 2 ? 30 : 0;
+
+    const score =
+      seenReq.size * 100 +
+      seenOpt.size * 15 +
+      Math.min(nonEmptyCount, 20) +
+      multiColBonus -
+      kvPenalty -
+      bannerPenalty -
+      numericPenalty;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = r;
+    }
+  }
+  return bestIdx;
+}
+
+function detectOrderHeaderRowIndex(matrix: unknown[][]): number {
+  return detectSpreadsheetHeaderRow(matrix, raw => {
+    const hit = matchOrderHeaderCell(raw);
+    if (!hit) return undefined;
+    return { key: hit.key, required: ORDER_REQUIRED_KEY_SET.has(hit.key) };
+  });
 }
 
 /** 文本规范化，用于名称去空白与大小写无关匹配。 */
@@ -336,30 +593,21 @@ export function isSpreadsheetSummaryLabel(raw: string): boolean {
   return SUMMARY_LABEL_RE.test(normalized);
 }
 
-/** 按订单导入必需表头命中程度为工作表打分（用于多 Sheet 工作簿自动探测最佳数据表）。 */
+/** 按订单导入必需表头命中程度为工作表打分（自动扫描前 30 行，用于多 Sheet 工作簿自动探测最佳数据表）。 */
 export function scoreOrderImportSheet(matrix: unknown[][]): number {
-  const headerIndex = matrix.findIndex(r => r.some(cell => cellText(cell) !== ''));
+  const headerIndex = detectOrderHeaderRowIndex(matrix);
   if (headerIndex < 0) return 0;
   const headerRow = matrix[headerIndex];
-  const aliasIndex = new Map<string, OrderColumnKey>();
-  for (const [key, aliases] of Object.entries(ORDER_COLUMN_ALIASES) as Array<[OrderColumnKey, readonly string[]]>) {
-    for (const alias of aliases) {
-      aliasIndex.set(normalizeHeaderKey(alias), key);
-    }
-  }
   const seen = new Set<OrderColumnKey>();
   let duplicatePenalty = 0;
   for (const cell of headerRow) {
-    const h = normalizeHeaderKey(cell);
-    if (!h) continue;
-    let key = aliasIndex.get(h);
-    if (!key && PRICE_CURRENCY_HEADER_RE.test(h)) key = 'price';
-    if (!key) continue;
-    if (seen.has(key)) {
-      duplicatePenalty += 40;
+    const hit = matchOrderHeaderCell(cell);
+    if (!hit) continue;
+    if (seen.has(hit.key)) {
+      duplicatePenalty += ORDER_REQUIRED_KEY_SET.has(hit.key) ? 40 : 10;
       continue;
     }
-    seen.add(key);
+    seen.add(hit.key);
   }
   let reqHits = 0;
   for (const k of ORDER_REQUIRED_COLUMN_KEYS) {
@@ -385,6 +633,7 @@ function makeSingleSheetWorkbookResult(matrix: unknown[][], sheetName = 'CSV'): 
     activeSheet: sheetName,
     matrix,
     sheets,
+    date1904: false,
     selectSheet: (name: string) => {
       if (!Object.prototype.hasOwnProperty.call(sheets, name)) {
         throw new Error(ui`未找到工作表「${name}」`);
@@ -481,6 +730,63 @@ export function computeCompactSheetBounds(
   return { maxRow, maxCol, hasOverflowRow, hasOverflowCol };
 }
 
+/** 有界展开 sheet['!merges']：将合并主格的非空值填充至空白从属格（单区 ≤ 500 格、总展开 ≤ 10,000 格）。 */
+function expandSheetMerges(
+  matrix: unknown[][],
+  merges: unknown,
+  maxRow: number,
+  maxCol: number,
+): unknown[][] {
+  if (!Array.isArray(merges) || !merges.length || !matrix.length) return matrix;
+  let totalExpanded = 0;
+  const rowCap = Math.min(maxRow, matrix.length - 1);
+  for (const item of merges) {
+    if (totalExpanded >= MAX_MERGE_CELLS_TOTAL) break;
+    if (!item || typeof item !== 'object') continue;
+    const range = item as { s?: { r?: unknown; c?: unknown }; e?: { r?: unknown; c?: unknown } };
+    const sr = Number(range.s?.r);
+    const sc = Number(range.s?.c);
+    const er = Number(range.e?.r);
+    const ec = Number(range.e?.c);
+    if (
+      !Number.isInteger(sr) || !Number.isInteger(sc) ||
+      !Number.isInteger(er) || !Number.isInteger(ec) ||
+      sr < 0 || sc < 0 || er < sr || ec < sc ||
+      sr > rowCap || sc > maxCol
+    ) {
+      continue;
+    }
+    const endR = Math.min(er, rowCap);
+    const endC = Math.min(ec, maxCol);
+    const area = (endR - sr + 1) * (endC - sc + 1);
+    if (area <= 1 || area > MAX_MERGE_CELLS_PER_RANGE) continue;
+    const masterRow = matrix[sr];
+    if (!Array.isArray(masterRow)) continue;
+    const masterValue = masterRow[sc];
+    if (cellText(masterValue) === '') continue;
+    for (let r = sr; r <= endR && totalExpanded < MAX_MERGE_CELLS_TOTAL; r++) {
+      let row = matrix[r];
+      if (!Array.isArray(row)) {
+        row = [];
+        matrix[r] = row;
+      }
+      if (row.length <= endC) {
+        const oldLen = row.length;
+        row.length = endC + 1;
+        row.fill('', oldLen);
+      }
+      for (let c = sc; c <= endC && totalExpanded < MAX_MERGE_CELLS_TOTAL; c++) {
+        if (r === sr && c === sc) continue;
+        if (cellText(row[c]) === '') {
+          row[c] = masterValue;
+          totalExpanded++;
+        }
+      }
+    }
+  }
+  return matrix;
+}
+
 function worksheetToSafeMatrix(XLSX: typeof import('xlsx'), sheet: import('xlsx').WorkSheet): unknown[][] {
   const bounds = computeCompactSheetBounds(XLSX.utils.decode_cell, sheet as Record<string, unknown>);
   if (!bounds) return [];
@@ -497,7 +803,8 @@ function worksheetToSafeMatrix(XLSX: typeof import('xlsx'), sheet: import('xlsx'
   }
   const range = { s: { r: 0, c: 0 }, e: { r: bounds.maxRow, c: bounds.maxCol } };
   sheet['!ref'] = XLSX.utils.encode_range(range);
-  return XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '', range });
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '', range });
+  return expandSheetMerges(matrix, sheet['!merges'], bounds.maxRow, bounds.maxCol);
 }
 
 function worksheetPreviewForScoring(
@@ -517,7 +824,12 @@ function worksheetPreviewForScoring(
   ) {
     const range = { s: { r: 0, c: 0 }, e: { r: bounds.maxRow, c: bounds.maxCol } };
     sheet['!ref'] = XLSX.utils.encode_range(range);
-    const fullMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '', range });
+    const fullMatrix = expandSheetMerges(
+      XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '', range }),
+      sheet['!merges'],
+      bounds.maxRow,
+      bounds.maxCol,
+    );
     return { preview: fullMatrix, fullMatrix };
   }
   // 大表或含超界单元格的辅助表：仅采样前若干非空行供表头打分，不对无关工作表做冗余全量展开
@@ -630,12 +942,14 @@ export async function parseSpreadsheetWorkbook(
       }
     }
   }
+  const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
   const matrix = materializeSheet(activeSheet);
   return {
     sheetNames: [...sheetNames],
     activeSheet,
     matrix,
     sheets,
+    date1904,
     selectSheet: (name: string) => {
       if (!sheetNameSet.has(name)) {
         throw new Error(ui`未找到工作表「${name}」`);
@@ -735,9 +1049,16 @@ function cellText(raw: unknown): string {
   return String(raw).trim();
 }
 
-/** 将 Excel 1900 序列号纯算法转为 YYYY-MM-DD（无 `xlsx` 静态依赖）。 */
-function excelSerialToIsoDate(serial: number): string {
+/** 将 Excel 1900 / 1904 日期序列号纯算法转为 YYYY-MM-DD（无 `xlsx` 静态依赖）。 */
+function excelSerialToIsoDate(serial: number, date1904 = false): string {
   const wholeDays = Math.floor(serial);
+  if (date1904) {
+    const dt = new Date(Date.UTC(1904, 0, 1) + wholeDays * 86400000);
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth() + 1;
+    const d = dt.getUTCDate();
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
   if (wholeDays === 60) return '1900-02-29';
   const epochMs = wholeDays < 60 ? Date.UTC(1899, 11, 31) : Date.UTC(1899, 11, 30);
   const dt = new Date(epochMs + wholeDays * 86400000);
@@ -763,20 +1084,68 @@ function normalizeSpreadsheetFullWidth(raw: string): string {
     .replace(/\uFFE1/g, '£');
 }
 
-/** 确定性解析日期单元格（支持 Excel 序列号、全角字符归一、ERP 时间戳尾缀、YYYY-MM-DD/YYYY/MM/DD/YYYY.MM.DD/YYYY年M月D日/YYYYMMDD）。 */
-export function parseSpreadsheetDate(raw: unknown, label: string): { value: string; error?: string } {
+function expandTwoDigitYear(rawYear: string): number {
+  const n = Number(rawYear);
+  if (rawYear.length === 2) {
+    return n <= 69 ? 2000 + n : 1900 + n;
+  }
+  return n;
+}
+
+function isValidTimeParts(hourStr?: string, minStr?: string, secStr?: string): boolean {
+  if (hourStr === undefined) return true;
+  const hour = Number(hourStr);
+  const minute = Number(minStr);
+  const second = secStr !== undefined ? Number(secStr) : 0;
+  return hour <= 23 && minute <= 59 && second <= 59;
+}
+
+/** 根据整张表的日期样本推断美式 (MDY) 或欧式 (DMY) 顺序；仅当全表方向一致时才返回推断结果。 */
+export function inferSpreadsheetDateOrder(samples: readonly unknown[]): 'mdy' | 'dmy' | undefined {
+  let mdyVotes = 0;
+  let dmyVotes = 0;
+  for (const raw of samples) {
+    if (typeof raw !== 'string') continue;
+    if (/[\t\r\n]/.test(raw)) continue;
+    const normalized = normalizeSpreadsheetFullWidth(raw).trim().replace(/^'/, '').trim();
+    const m = SLASH_END_YEAR_DATE_RE.exec(normalized);
+    if (!m) continue;
+    const p1 = Number(m[1]);
+    const p2 = Number(m[3]);
+    if (p1 >= 1 && p1 <= 12 && p2 >= 13 && p2 <= 31) mdyVotes++;
+    else if (p1 >= 13 && p1 <= 31 && p2 >= 1 && p2 <= 12) dmyVotes++;
+  }
+  if (mdyVotes > 0 && dmyVotes === 0) return 'mdy';
+  if (dmyVotes > 0 && mdyVotes === 0) return 'dmy';
+  return undefined;
+}
+
+export type ParseSpreadsheetDateOptions = {
+  date1904?: boolean;
+  dateOrder?: 'mdy' | 'dmy';
+};
+
+/** 确定性解析日期单元格（支持 Excel 1900/1904 序列号、全角归一、时间戳尾缀、YYYY-MM-DD/YYYYMMDD、DD-MMM-YYYY、MMM DD, YYYY、无歧义 MM/DD/YYYY 与 M/D/YY）。 */
+export function parseSpreadsheetDate(
+  raw: unknown,
+  label: string,
+  options: ParseSpreadsheetDateOptions = {},
+): { value: string; error?: string } {
   if (raw === null || raw === undefined || raw === '') return { value: '' };
   const field = uiText(label);
+  const date1904 = Boolean(options.date1904);
   if (typeof raw === 'number') {
     if (Number.isInteger(raw) && raw >= 19000101 && raw <= 29991231) {
       const s = String(raw);
       const iso = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
       return isCalendarDay(iso) ? { value: iso } : { value: s, error: ui`${field}「${s}」不是有效的日历日期` };
     }
-    if (!Number.isFinite(raw) || raw < 1 || raw > 2958465) {
+    const minSerial = date1904 ? 0 : 1;
+    const maxSerial = date1904 ? 2957003 : 2958465;
+    if (!Number.isFinite(raw) || raw < minSerial || raw > maxSerial) {
       return { value: String(raw), error: ui`${field}日期数值无效` };
     }
-    const iso = excelSerialToIsoDate(raw);
+    const iso = excelSerialToIsoDate(raw, date1904);
     if (!isCalendarDay(iso)) return { value: iso, error: ui`${field}不是有效的日历日期` };
     return { value: iso };
   }
@@ -793,23 +1162,88 @@ export function parseSpreadsheetDate(raw: unknown, label: string): { value: stri
     return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
   }
   const normalized = normalizeSpreadsheetFullWidth(rawStr).trim().replace(/^'/, '').trim();
-  const match = DATE_WITH_OPT_TIME_RE.exec(normalized) ?? COMPACT_DATE_WITH_OPT_TIME_RE.exec(normalized);
-  if (!match) {
-    return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
-  }
-  if (match[4] !== undefined) {
-    const hour = Number(match[4]);
-    const minute = Number(match[5]);
-    const second = match[6] !== undefined ? Number(match[6]) : 0;
-    if (hour > 23 || minute > 59 || second > 59) {
+
+  const ymdMatch = DATE_WITH_OPT_TIME_RE.exec(normalized) ?? COMPACT_DATE_WITH_OPT_TIME_RE.exec(normalized);
+  if (ymdMatch) {
+    if (!isValidTimeParts(ymdMatch[4], ymdMatch[5], ymdMatch[6])) {
       return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
     }
+    const iso = `${ymdMatch[1]}-${ymdMatch[2].padStart(2, '0')}-${ymdMatch[3].padStart(2, '0')}`;
+    if (!isCalendarDay(iso)) {
+      return { value: displayText, error: ui`${field}「${displayText}」不是有效的日历日期` };
+    }
+    return { value: iso };
   }
-  const iso = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
-  if (!isCalendarDay(iso)) {
-    return { value: displayText, error: ui`${field}「${displayText}」不是有效的日历日期` };
+
+  const enDmyMatch = EN_DMY_MONTH_DATE_RE.exec(normalized);
+  if (enDmyMatch) {
+    const month = ENGLISH_MONTHS[enDmyMatch[2].toLowerCase()];
+    if (month && isValidTimeParts(enDmyMatch[4], enDmyMatch[5], enDmyMatch[6])) {
+      const year = expandTwoDigitYear(enDmyMatch[3]);
+      const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${enDmyMatch[1].padStart(2, '0')}`;
+      return isCalendarDay(iso)
+        ? { value: iso }
+        : { value: displayText, error: ui`${field}「${displayText}」不是有效的日历日期` };
+    }
   }
-  return { value: iso };
+
+  const enMdyMatch = EN_MDY_MONTH_DATE_RE.exec(normalized);
+  if (enMdyMatch) {
+    const month = ENGLISH_MONTHS[enMdyMatch[1].toLowerCase()];
+    if (month && isValidTimeParts(enMdyMatch[4], enMdyMatch[5], enMdyMatch[6])) {
+      const year = expandTwoDigitYear(enMdyMatch[3]);
+      const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${enMdyMatch[2].padStart(2, '0')}`;
+      return isCalendarDay(iso)
+        ? { value: iso }
+        : { value: displayText, error: ui`${field}「${displayText}」不是有效的日历日期` };
+    }
+  }
+
+  const slashMatch = SLASH_END_YEAR_DATE_RE.exec(normalized);
+  if (slashMatch) {
+    if (!isValidTimeParts(slashMatch[5], slashMatch[6], slashMatch[7])) {
+      return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
+    }
+    const p1 = Number(slashMatch[1]);
+    const p2 = Number(slashMatch[3]);
+    const year = expandTwoDigitYear(slashMatch[4]);
+    if (p1 < 1 || p2 < 1 || p1 > 31 || p2 > 31 || (p1 > 12 && p2 > 12)) {
+      return { value: displayText, error: ui`${field}「${displayText}」不是有效的日历日期` };
+    }
+    let month: number;
+    let day: number;
+    if (p1 <= 12 && p2 > 12) {
+      if (options.dateOrder === 'dmy') {
+        return { value: displayText, error: ui`${field}「${displayText}」不是有效的日历日期` };
+      }
+      month = p1;
+      day = p2;
+    } else if (p1 > 12 && p2 <= 12) {
+      if (options.dateOrder === 'mdy') {
+        return { value: displayText, error: ui`${field}「${displayText}」不是有效的日历日期` };
+      }
+      day = p1;
+      month = p2;
+    } else if (p1 === p2) {
+      month = p1;
+      day = p2;
+    } else if (options.dateOrder === 'mdy') {
+      month = p1;
+      day = p2;
+    } else if (options.dateOrder === 'dmy') {
+      day = p1;
+      month = p2;
+    } else {
+      return { value: displayText, error: ui`${field}「${displayText}」月日顺序不明确（请使用 YYYY-MM-DD）` };
+    }
+    const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (!isCalendarDay(iso)) {
+      return { value: displayText, error: ui`${field}「${displayText}」不是有效的日历日期` };
+    }
+    return { value: iso };
+  }
+
+  return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
 }
 
 /** 确定性解析数字单元格（支持全角归一、千分位逗号、单侧货币标识剥离与 Excel 浮点精度归一，拒绝双货币与多格文本）。 */
@@ -995,48 +1429,263 @@ function activeOrderPoLookup(orders: readonly MistOrder[]) {
   return { byCustomerPo, byAnyPo };
 }
 
-function mapColumns(headerRow: unknown[]): {
+function matchCustomerById(
+  customerId: string,
+  state: Pick<MistState, 'customers' | 'market'>,
+): { customer: MistCustomer | null; error?: string; missing?: boolean } {
+  const trimmed = customerId.trim();
+  if (!trimmed) return { customer: null, error: uiText('缺少客户名/编号') };
+  const matched = (state.customers ?? []).find(c => c.id === trimmed);
+  if (!matched) {
+    return { customer: null, error: ui`未找到客户「${trimmed}」`, missing: true };
+  }
+  const activeSet = new Set(activeCustomers(state as MistState).map(c => c.id));
+  if (!activeSet.has(matched.id)) {
+    return { customer: null, error: ui`客户「${matched.name}」已停用归档，不能新建订单` };
+  }
+  const hold = relationHoldReason(state as MistState, { customerId: matched.id });
+  if (hold) {
+    return { customer: null, error: uiText(hold) };
+  }
+  return { customer: matched };
+}
+
+function matchKvHeaderKey(labelRaw: string): OrderColumnKey | undefined {
+  const cleaned = labelRaw.replace(/[:：]\s*$/, '').trim();
+  if (!cleaned) return undefined;
+  const direct = matchOrderHeaderCell(cleaned);
+  if (direct && ORDER_KV_HEADER_KEYS.has(direct.key)) return direct.key;
+  if (/[\/／]/.test(cleaned)) {
+    for (const part of cleaned.split(/[\/／]/)) {
+      const hit = matchOrderHeaderCell(part.trim());
+      if (hit && ORDER_KV_HEADER_KEYS.has(hit.key)) return hit.key;
+    }
+  }
+  return undefined;
+}
+
+type RawExtractedDocMeta = {
+  customerRaw?: string;
+  poNumber?: string;
+  season?: string;
+  headerDueRaw?: unknown;
+  orderDateRaw?: unknown;
+  currency?: string;
+};
+
+/** 从表头行上方的单据头 KV 区域提取客户、PO号、季节、交期、下单日期与币种。 */
+function extractOrderDocumentHeaderMeta(matrix: unknown[][], headerIndex: number): RawExtractedDocMeta {
+  const meta: RawExtractedDocMeta = {};
+  if (headerIndex <= 0) return meta;
+
+  const assign = (key: OrderColumnKey, rawVal: unknown) => {
+    const valText = cellText(rawVal);
+    if (!valText) return;
+    if (key === 'customer' && !meta.customerRaw) meta.customerRaw = valText;
+    else if (key === 'poNumber' && !meta.poNumber) meta.poNumber = valText;
+    else if (key === 'season' && !meta.season) meta.season = valText;
+    else if (key === 'headerDue' && meta.headerDueRaw === undefined) meta.headerDueRaw = rawVal;
+    else if (key === 'orderDate' && meta.orderDateRaw === undefined) meta.orderDateRaw = rawVal;
+    else if (key === 'currency' && !meta.currency) {
+      const upper = valText.toUpperCase() === 'RMB' ? 'CNY' : valText.toUpperCase();
+      if (/^[A-Z]{3}$/.test(upper)) meta.currency = upper;
+    }
+  };
+
+  for (let r = 0; r < headerIndex; r++) {
+    const row = matrix[r];
+    if (!Array.isArray(row)) continue;
+    const nonEmptyTexts: string[] = [];
+    for (const cell of row) {
+      const t = cellText(cell);
+      if (t) nonEmptyTexts.push(t.toLowerCase());
+    }
+    if (nonEmptyTexts.length === 0) continue;
+    // 跳过整行合并标题横幅（如 A1:H1 = "PURCHASE ORDER"）
+    if (nonEmptyTexts.length >= 2 && new Set(nonEmptyTexts).size === 1) continue;
+
+    for (let c = 0; c < row.length; c++) {
+      const txt = cellText(row[c]);
+      if (!txt) continue;
+
+      // 形态 1：单格内联 "PO#: PO-2026-888" / "Buyer: Mock Apparel Co"
+      const inlineMatch = /^([^:：]{1,48})[:：]\s*(.+)$/.exec(txt);
+      if (inlineMatch) {
+        const kvKey = matchKvHeaderKey(inlineMatch[1]);
+        if (kvKey) {
+          assign(kvKey, inlineMatch[2].trim());
+          // 跳过因横向合并产生的重复同文本单元格
+          while (c + 1 < row.length && cellText(row[c + 1]) === txt) c++;
+          continue;
+        }
+      }
+
+      // 形态 2：相邻格 "Buyer:" | "Mock Apparel Co"（允许合并标签重复与至多 1 个间隔空格）
+      const kvKey = matchKvHeaderKey(txt);
+      if (!kvKey) continue;
+      let cursor = c + 1;
+      while (cursor < row.length && cellText(row[cursor]) === txt) cursor++;
+      let emptyGaps = 0;
+      while (cursor < row.length && cellText(row[cursor]) === '' && emptyGaps < 1) {
+        emptyGaps++;
+        cursor++;
+      }
+      if (cursor >= row.length) continue;
+      const candidateRaw = row[cursor];
+      const candidateText = cellText(candidateRaw);
+      if (!candidateText) continue;
+      // 候选值本身若是另一 KV 标签（如 "Buyer:" | "" | "PO#:"），绝不误收为值
+      if (matchKvHeaderKey(candidateText) && !/^[^:：]{1,48}[:：]\s*.+$/.test(candidateText)) {
+        continue;
+      }
+      if (/^[^:：]{1,48}[:：]\s*.+$/.test(candidateText)) {
+        const inlineSub = /^([^:：]{1,48})[:：]\s*(.+)$/.exec(candidateText);
+        if (inlineSub && matchKvHeaderKey(inlineSub[1])) continue;
+      }
+      assign(kvKey, candidateRaw);
+      c = cursor;
+      while (c + 1 < row.length && cellText(row[c + 1]) === candidateText) c++;
+    }
+  }
+  return meta;
+}
+
+type SecondaryOrderColumn = {
+  index: number;
+  rawHeader: string;
+  targetKey: OrderColumnKey;
+};
+
+function mapColumns(
+  headerRow: unknown[],
+  options: { customerSatisfiedByDefault?: boolean } = {},
+): {
   map: Partial<Record<OrderColumnKey, number>>;
+  secondaryColumns: SecondaryOrderColumn[];
   priceHeaderCurrency: string;
+  rawHeaders: string[];
+  mappedColumns: OrderImportColumnMapping[];
+  unmappedColumns: string[];
+  missingRequired: string[];
+  missingRequiredKeys: OrderColumnKey[];
+  missingDefaultableKeys: Array<'customer' | 'season' | 'due' | 'poNumber'>;
+  warnings: string[];
   error?: string;
 } {
+  const rawHeaders: string[] = [];
+  const unmappedColumns: string[] = [];
+  const candidates = new Map<
+    OrderColumnKey,
+    Array<{ index: number; priority: number; rawHeader: string; priceCurrency: string }>
+  >();
+
+  for (let i = 0; i < headerRow.length; i++) {
+    const rawHeader = cellText(headerRow[i]);
+    if (!rawHeader) continue;
+    rawHeaders.push(rawHeader);
+    const hit = matchOrderHeaderCell(headerRow[i]);
+    if (!hit) {
+      unmappedColumns.push(rawHeader);
+      continue;
+    }
+    const list = candidates.get(hit.key) ?? [];
+    list.push({ index: i, priority: hit.priority, rawHeader, priceCurrency: hit.priceCurrency });
+    candidates.set(hit.key, list);
+  }
+
   const map: Partial<Record<OrderColumnKey, number>> = {};
+  const secondaryColumns: SecondaryOrderColumn[] = [];
+  const mappedColumns: OrderImportColumnMapping[] = [];
+  const warnings: string[] = [];
   let priceHeaderCurrency = '';
-  const normalizedHeaders = headerRow.map(normalizeHeaderKey);
-  const aliasIndex = new Map<string, OrderColumnKey>();
-  for (const [key, aliases] of Object.entries(ORDER_COLUMN_ALIASES) as Array<[OrderColumnKey, readonly string[]]>) {
-    for (const alias of aliases) {
-      aliasIndex.set(normalizeHeaderKey(alias), key);
+  let requiredConflictError = '';
+
+  for (const [key, list] of candidates.entries()) {
+    list.sort((a, b) => a.priority - b.priority || a.index - b.index);
+    const primary = list[0];
+    map[key] = primary.index;
+    mappedColumns.push({
+      columnIndex: primary.index,
+      rawHeader: primary.rawHeader,
+      targetKey: key,
+      targetLabel: uiText(ORDER_COLUMN_LABELS[key]),
+      role: 'primary',
+    });
+    if (key === 'price' && primary.priceCurrency) {
+      priceHeaderCurrency = primary.priceCurrency;
+    }
+    if (list.length > 1) {
+      if (ORDER_REQUIRED_KEY_SET.has(key)) {
+        if (!requiredConflictError) {
+          const dupNames = list.map(item => item.rawHeader).join(listSep());
+          requiredConflictError = ui`必需列「${uiText(ORDER_COLUMN_LABELS[key])}」同时匹配到多列（${dupNames}），请保留唯一一列`;
+        }
+        for (const extra of list.slice(1)) {
+          mappedColumns.push({
+            columnIndex: extra.index,
+            rawHeader: extra.rawHeader,
+            targetKey: key,
+            targetLabel: uiText(ORDER_COLUMN_LABELS[key]),
+            role: 'secondary',
+          });
+        }
+      } else {
+        const extraHeaders: string[] = [];
+        for (const extra of list.slice(1)) {
+          secondaryColumns.push({ index: extra.index, rawHeader: extra.rawHeader, targetKey: key });
+          mappedColumns.push({
+            columnIndex: extra.index,
+            rawHeader: extra.rawHeader,
+            targetKey: key,
+            targetLabel: uiText(ORDER_COLUMN_LABELS[key]),
+            role: 'secondary',
+          });
+          extraHeaders.push(extra.rawHeader);
+        }
+        warnings.push(
+          ui`表头重复命中「${uiText(ORDER_COLUMN_LABELS[key])}」，已优先采用「${primary.rawHeader}」，次列「${extraHeaders.join(listSep())}」将归入条目备注`,
+        );
+      }
     }
   }
-  for (let i = 0; i < normalizedHeaders.length; i++) {
-    const h = normalizedHeaders[i];
-    if (!h) continue;
-    let key = aliasIndex.get(h);
-    const priceCurrMatch = PRICE_CURRENCY_HEADER_RE.exec(h);
-    if (!key && priceCurrMatch) {
-      key = 'price';
-    }
-    if (!key) continue;
-    if (map[key] !== undefined) {
-      return { map, priceHeaderCurrency, error: ui`表头包含重复列「${cellText(headerRow[i])}」` };
-    }
-    map[key] = i;
-    if (key === 'price' && priceCurrMatch) {
-      const code = priceCurrMatch[1].toUpperCase();
-      priceHeaderCurrency = code === 'RMB' ? 'CNY' : code;
-    }
+
+  mappedColumns.sort((a, b) => a.columnIndex - b.columnIndex);
+  secondaryColumns.sort((a, b) => a.index - b.index);
+
+  const missingRequiredKeys: OrderColumnKey[] = [];
+  if (map.customer === undefined && !options.customerSatisfiedByDefault) missingRequiredKeys.push('customer');
+  if (map.name === undefined) missingRequiredKeys.push('name');
+  if (map.style === undefined) missingRequiredKeys.push('style');
+  if (map.qty === undefined) missingRequiredKeys.push('qty');
+  if (map.price === undefined) missingRequiredKeys.push('price');
+  const missingRequired = missingRequiredKeys.map(k => uiText(ORDER_COLUMN_LABELS[k]));
+
+  const missingDefaultableKeys: Array<'customer' | 'season' | 'due' | 'poNumber'> = [];
+  if (map.customer === undefined) missingDefaultableKeys.push('customer');
+  if (map.season === undefined) missingDefaultableKeys.push('season');
+  if (map.headerDue === undefined && map.lineDue === undefined) missingDefaultableKeys.push('due');
+  if (map.poNumber === undefined) missingDefaultableKeys.push('poNumber');
+
+  let error: string | undefined;
+  if (requiredConflictError) {
+    error = requiredConflictError;
+  } else if (missingRequired.length) {
+    error = ui`缺少必需列：${missingRequired.join(listSep())}。请先下载标准模板核对表头`;
   }
-  const missing: string[] = [];
-  if (map.customer === undefined) missing.push(uiText('客户名/编号'));
-  if (map.name === undefined) missing.push(uiText('品名'));
-  if (map.style === undefined) missing.push(uiText('款号/品号'));
-  if (map.qty === undefined) missing.push(uiText('数量'));
-  if (map.price === undefined) missing.push(uiText('单价'));
-  if (missing.length) {
-    return { map, priceHeaderCurrency, error: ui`缺少必需列：${missing.join(listSep())}。请先下载标准模板核对表头` };
-  }
-  return { map, priceHeaderCurrency };
+
+  return {
+    map,
+    secondaryColumns,
+    priceHeaderCurrency,
+    rawHeaders,
+    mappedColumns,
+    unmappedColumns,
+    missingRequired,
+    missingRequiredKeys,
+    missingDefaultableKeys,
+    warnings,
+    error,
+  };
 }
 
 function isOrderSummaryRow(cells: unknown[], map: Partial<Record<OrderColumnKey, number>>): boolean {
@@ -1058,25 +1707,52 @@ function isOrderSummaryRow(cells: unknown[], map: Partial<Record<OrderColumnKey,
   return !hasRealDetail('name') && !hasRealDetail('nameEn') && !hasRealDetail('style') && !hasRealDetail('customer');
 }
 
-/** 解析并校验订单批量导入表格（确定性分组聚合为草稿订单载荷）。 */
+function emptyDiagnostics(partial: Partial<OrderImportDiagnostics> = {}): OrderImportDiagnostics {
+  return {
+    detectedHeaderRow: partial.detectedHeaderRow ?? 0,
+    rawHeaders: partial.rawHeaders ?? [],
+    mappedColumns: partial.mappedColumns ?? [],
+    unmappedColumns: partial.unmappedColumns ?? [],
+    missingRequired: partial.missingRequired ?? [],
+    missingRequiredKeys: partial.missingRequiredKeys ?? [],
+    missingDefaultableKeys: partial.missingDefaultableKeys ?? [],
+    warnings: partial.warnings ?? [],
+    extractedDefaults: partial.extractedDefaults ?? {},
+  };
+}
+
+/** 解析并校验订单批量导入表格（确定性分组聚合为草稿订单载荷，支持前 30 行表头探测、KV 单据头提取、默认补齐与重复列降级）。 */
 export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContext): OrderImportParseResult {
-  const empty = (fatalError: string, skippedSummaryRows = 0): OrderImportParseResult => ({
+  const empty = (
+    fatalError: string,
+    skippedSummaryRows = 0,
+    diagnostics: OrderImportDiagnostics = emptyDiagnostics(),
+  ): OrderImportParseResult => ({
     rows: [],
     groups: [],
     validGroups: [],
     invalidGroups: [],
     skippedSummaryRows,
     fatalError,
+    diagnostics,
   });
 
   if (!matrix.length) return empty(uiText('表格为空，请先填写至少一条订单明细'));
 
-  const headerIndex = matrix.findIndex(r => r.some(cell => cellText(cell) !== ''));
+  const headerIndex = detectOrderHeaderRowIndex(matrix);
   if (headerIndex < 0) return empty(uiText('表格为空，请先填写至少一条订单明细'));
+  const detectedHeaderRow = headerIndex + 1;
+
+  const rawDocMeta = extractOrderDocumentHeaderMeta(matrix, headerIndex);
+  const defaultCustomerId = ctx.defaults?.customerId?.trim() ?? '';
+  const defaultSeason = ctx.defaults?.season?.trim() ?? '';
+  const defaultDueRaw = ctx.defaults?.due?.trim() ?? '';
+  const defaultPoNumber = ctx.defaults?.poNumber?.trim() ?? '';
+  const customerSatisfiedByDefault = Boolean(defaultCustomerId || rawDocMeta.customerRaw);
 
   const headerRow = matrix[headerIndex];
-  const { map, priceHeaderCurrency, error: headerError } = mapColumns(headerRow);
-  if (headerError) return empty(headerError);
+  const mapped = mapColumns(headerRow, { customerSatisfiedByDefault });
+  const { map, secondaryColumns, priceHeaderCurrency } = mapped;
 
   const dataSlice = matrix.slice(headerIndex + 1);
   const nonEmptyEntries: Array<{ rowNumber: number; cells: unknown[] }> = [];
@@ -1090,15 +1766,65 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     }
     nonEmptyEntries.push({ rowNumber: headerIndex + i + 2, cells });
   }
-  if (!nonEmptyEntries.length) return empty(uiText('表格中没有数据行，请至少填写一条订单明细'), skippedSummaryRows);
-  if (nonEmptyEntries.length > ORDER_IMPORT_MAX_ROWS) {
-    return empty(ui`单次最多导入 ${ORDER_IMPORT_MAX_ROWS} 行明细（当前 ${nonEmptyEntries.length} 行），请拆分文件后分批导入`, skippedSummaryRows);
-  }
 
   const getCell = (cells: unknown[], key: OrderColumnKey): unknown => {
     const idx = map[key];
     return idx === undefined ? '' : cells[idx];
   };
+
+  // 全表一致日期顺序推断（支持无歧义 MM/DD/YYYY 与 M/D/YY）
+  const dateSamples: unknown[] = [];
+  if (rawDocMeta.headerDueRaw !== undefined) dateSamples.push(rawDocMeta.headerDueRaw);
+  if (rawDocMeta.orderDateRaw !== undefined) dateSamples.push(rawDocMeta.orderDateRaw);
+  for (const { cells } of nonEmptyEntries) {
+    if (map.orderDate !== undefined) dateSamples.push(cells[map.orderDate]);
+    if (map.headerDue !== undefined) dateSamples.push(cells[map.headerDue]);
+    if (map.lineDue !== undefined) dateSamples.push(cells[map.lineDue]);
+  }
+  const dateOpts: ParseSpreadsheetDateOptions = {
+    date1904: Boolean(ctx.date1904),
+    dateOrder: inferSpreadsheetDateOrder(dateSamples),
+  };
+
+  const extractedDueParsed =
+    rawDocMeta.headerDueRaw !== undefined ? parseSpreadsheetDate(rawDocMeta.headerDueRaw, '表头交期', dateOpts) : null;
+  const extractedOrderDateParsed =
+    rawDocMeta.orderDateRaw !== undefined ? parseSpreadsheetDate(rawDocMeta.orderDateRaw, '下单日期', dateOpts) : null;
+  const extractedDefaults: OrderImportExtractedDefaults = {
+    ...(rawDocMeta.customerRaw ? { customerRaw: rawDocMeta.customerRaw } : {}),
+    ...(rawDocMeta.poNumber ? { poNumber: rawDocMeta.poNumber } : {}),
+    ...(rawDocMeta.season ? { season: rawDocMeta.season } : {}),
+    ...(extractedDueParsed && !extractedDueParsed.error && extractedDueParsed.value ? { due: extractedDueParsed.value } : {}),
+    ...(extractedOrderDateParsed && !extractedOrderDateParsed.error && extractedOrderDateParsed.value
+      ? { orderDate: extractedOrderDateParsed.value }
+      : {}),
+    ...(rawDocMeta.currency ? { currency: rawDocMeta.currency } : {}),
+  };
+
+  const diagnostics = emptyDiagnostics({
+    detectedHeaderRow,
+    rawHeaders: mapped.rawHeaders,
+    mappedColumns: mapped.mappedColumns,
+    unmappedColumns: mapped.unmappedColumns,
+    missingRequired: mapped.missingRequired,
+    missingRequiredKeys: mapped.missingRequiredKeys,
+    missingDefaultableKeys: mapped.missingDefaultableKeys,
+    warnings: mapped.warnings,
+    extractedDefaults,
+  });
+
+  if (mapped.error) return empty(mapped.error, 0, diagnostics);
+
+  if (!nonEmptyEntries.length) {
+    return empty(uiText('表格中没有数据行，请至少填写一条订单明细'), skippedSummaryRows, diagnostics);
+  }
+  if (nonEmptyEntries.length > ORDER_IMPORT_MAX_ROWS) {
+    return empty(
+      ui`单次最多导入 ${ORDER_IMPORT_MAX_ROWS} 行明细（当前 ${nonEmptyEntries.length} 行），请拆分文件后分批导入`,
+      skippedSummaryRows,
+      diagnostics,
+    );
+  }
 
   const parsedRows: ParsedOrderRow[] = [];
   const headerDueErrorRows = new Set<number>();
@@ -1109,11 +1835,23 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    const customerRaw = cellText(getCell(cells, 'customer'));
-    const customerRes = matchCustomer(customerRaw, ctx.state);
+    const rowCustomerRaw = cellText(getCell(cells, 'customer'));
+    let customerRaw = rowCustomerRaw;
+    let customerRes: { customer: MistCustomer | null; error?: string; missing?: boolean };
+    if (rowCustomerRaw) {
+      customerRes = matchCustomer(rowCustomerRaw, ctx.state);
+    } else if (defaultCustomerId) {
+      customerRes = matchCustomerById(defaultCustomerId, ctx.state);
+      customerRaw = customerRes.customer?.name ?? defaultCustomerId;
+    } else if (extractedDefaults.customerRaw) {
+      customerRaw = extractedDefaults.customerRaw;
+      customerRes = matchCustomer(extractedDefaults.customerRaw, ctx.state);
+    } else {
+      customerRes = matchCustomer('', ctx.state);
+    }
     if (customerRes.error) errors.push(customerRes.error);
 
-    const poNumber = cellText(getCell(cells, 'poNumber'));
+    const poNumber = cellText(getCell(cells, 'poNumber')) || defaultPoNumber || extractedDefaults.poNumber || '';
     if (poNumber.length > 120) errors.push(uiText('PO号最多 120 字'));
 
     const domainRaw = cellText(getCell(cells, 'domain'));
@@ -1124,15 +1862,29 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     const tradeScopeRes = parseTradeScope(tradeScopeRaw);
     if (tradeScopeRes.error) errors.push(tradeScopeRes.error);
 
-    const season = cellText(getCell(cells, 'season'));
+    const season = cellText(getCell(cells, 'season')) || defaultSeason || extractedDefaults.season || '';
     if (season.length > 60) errors.push(uiText('季节最多 60 字'));
 
-    const currencyRaw = cellText(getCell(cells, 'currency')).toUpperCase();
+    const currencyRaw = (cellText(getCell(cells, 'currency')) || extractedDefaults.currency || '').toUpperCase();
 
-    const orderDateRes = parseSpreadsheetDate(getCell(cells, 'orderDate'), '下单日期');
+    const rowOrderDateRaw = getCell(cells, 'orderDate');
+    const orderDateRes =
+      cellText(rowOrderDateRaw) !== ''
+        ? parseSpreadsheetDate(rowOrderDateRaw, '下单日期', dateOpts)
+        : extractedDefaults.orderDate
+          ? { value: extractedDefaults.orderDate }
+          : { value: '' };
     if (orderDateRes.error) errors.push(orderDateRes.error);
 
-    const headerDueRes = parseSpreadsheetDate(getCell(cells, 'headerDue'), '表头交期');
+    const rowHeaderDueRaw = getCell(cells, 'headerDue');
+    const headerDueRes =
+      cellText(rowHeaderDueRaw) !== ''
+        ? parseSpreadsheetDate(rowHeaderDueRaw, '表头交期', dateOpts)
+        : defaultDueRaw
+          ? parseSpreadsheetDate(defaultDueRaw, '表头交期', dateOpts)
+          : extractedDefaults.due
+            ? { value: extractedDefaults.due }
+            : { value: '' };
     if (headerDueRes.error) {
       errors.push(headerDueRes.error);
       headerDueErrorRows.add(rowNumber);
@@ -1187,14 +1939,34 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
       }
     }
 
-    const lineDueRes = parseSpreadsheetDate(getCell(cells, 'lineDue'), '条目交期');
+    const lineDueRes = parseSpreadsheetDate(getCell(cells, 'lineDue'), '条目交期', dateOpts);
     if (lineDueRes.error) errors.push(lineDueRes.error);
 
     const color = cellText(getCell(cells, 'color'));
     const rawNote = cellText(getCell(cells, 'note'));
     const colorSegment = color ? `${uiText('颜色')}: ${color}` : '';
-    const note = rawNote && colorSegment ? `${rawNote} · ${colorSegment}` : rawNote || colorSegment;
-    if (note.length > 300) errors.push(uiText('条目备注/客户行号最多 300 字'));
+    const baseNote = rawNote && colorSegment ? `${rawNote} · ${colorSegment}` : rawNote || colorSegment;
+    let note = baseNote;
+    if (baseNote.length > 300) {
+      errors.push(uiText('条目备注/客户行号最多 300 字'));
+    } else if (secondaryColumns.length > 0) {
+      for (const sec of secondaryColumns) {
+        const secRaw = cells[sec.index];
+        let secVal = cellText(secRaw);
+        if (!secVal) continue;
+        if (sec.targetKey === 'headerDue' || sec.targetKey === 'lineDue' || sec.targetKey === 'orderDate') {
+          const secDate = parseSpreadsheetDate(secRaw, sec.rawHeader, dateOpts);
+          if (!secDate.error && secDate.value) secVal = secDate.value;
+        }
+        const primaryVal = cellText(getCell(cells, sec.targetKey));
+        if (primaryVal && secVal.toLowerCase() === primaryVal.toLowerCase()) continue;
+        const segment = `${sec.rawHeader}: ${secVal}`;
+        const candidate = note ? `${note} · ${segment}` : segment;
+        if (candidate.length <= 300) {
+          note = candidate;
+        }
+      }
+    }
 
     const ownerRaw = cellText(getCell(cells, 'owner'));
     const ownerRes = ownerRaw
@@ -1490,6 +2262,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     invalidGroups: groups.filter(g => !g.valid),
     skippedSummaryRows,
     fatalError: '',
+    diagnostics,
   };
 }
 

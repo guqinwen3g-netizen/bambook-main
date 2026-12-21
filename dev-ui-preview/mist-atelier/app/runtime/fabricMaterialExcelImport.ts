@@ -14,6 +14,7 @@ import {
 import { downloadGeneratedBlob } from './exportRequests';
 import {
   decodeCsvBytes,
+  detectSpreadsheetHeaderRow,
   isSpreadsheetSummaryLabel,
   normalizeHeaderKey,
   normalizeLookupText,
@@ -45,16 +46,55 @@ export const MATERIAL_TEMPLATE_HEADERS = [
 
 type MaterialColumnKey = 'name' | 'spec' | 'fiberKey' | 'isSpecialFiber' | 'pricePerKg' | 'note';
 
+const MATERIAL_COLUMN_LABELS: Record<MaterialColumnKey, string> = {
+  name: '原料名称',
+  spec: '规格',
+  fiberKey: '纤维归类键',
+  isSpecialFiber: '特种纤维',
+  pricePerKg: '含税单价(CNY/kg)',
+  note: '备注',
+};
+
 const MATERIAL_COLUMN_ALIASES: Record<MaterialColumnKey, readonly string[]> = {
-  name: ['原料名称', '名称', '品名', '原料', 'name', 'materialname'],
-  spec: ['规格', '规格/支数/等级', '规格型号', '支数/等级', 'spec', 'specification'],
-  fiberKey: ['纤维归类键', '纤维键', '纤维key', 'fiberkey', 'key'],
-  isSpecialFiber: ['特种纤维', '是否特种纤维', '用毛分类', '特种', 'isspecialfiber', 'special', 'specialfiber'],
-  pricePerKg: ['含税单价(cny/kg)', '含税单价cny/kg', '含税单价', '单价', '参考单价', '参考价', '价格', 'priceperkg', 'price', 'cny/kg'],
-  note: ['备注', '说明', 'note', 'remarks'],
+  name: ['原料名称', '名称', '品名', '原料', 'materialname', 'material', 'name'],
+  spec: ['规格', '规格/支数/等级', '规格型号', '支数/等级', 'specification', 'spec'],
+  fiberKey: ['纤维归类键', '纤维键', '纤维key', 'fiberkey', 'fiber', 'key'],
+  isSpecialFiber: ['特种纤维', '是否特种纤维', '用毛分类', '特种', 'isspecialfiber', 'specialfiber', 'special'],
+  pricePerKg: ['含税单价(cny/kg)', '含税单价cny/kg', '含税单价', '单价', '参考单价', '参考价', '价格', 'priceperkg', 'unitprice', 'price', 'cost', 'cny/kg'],
+  note: ['备注', '说明', 'note', 'notes', 'remark', 'remarks', 'memo'],
 };
 
 const MATERIAL_REQUIRED_COLUMN_KEYS: readonly MaterialColumnKey[] = ['name', 'fiberKey', 'pricePerKg'];
+const MATERIAL_REQUIRED_KEY_SET = new Set<MaterialColumnKey>(MATERIAL_REQUIRED_COLUMN_KEYS);
+
+const MATERIAL_ALIAS_INDEX: Map<string, { key: MaterialColumnKey; priority: number }> = (() => {
+  const index = new Map<string, { key: MaterialColumnKey; priority: number }>();
+  for (const [key, aliases] of Object.entries(MATERIAL_COLUMN_ALIASES) as Array<[MaterialColumnKey, readonly string[]]>) {
+    aliases.forEach((alias, priority) => {
+      const norm = normalizeHeaderKey(alias);
+      if (!norm) return;
+      const prev = index.get(norm);
+      if (!prev || priority < prev.priority) {
+        index.set(norm, { key, priority });
+      }
+    });
+  }
+  return index;
+})();
+
+function matchMaterialHeaderCell(raw: unknown): { key: MaterialColumnKey; priority: number } | undefined {
+  const h = normalizeHeaderKey(raw);
+  if (!h) return undefined;
+  return MATERIAL_ALIAS_INDEX.get(h);
+}
+
+function detectMaterialHeaderRowIndex(matrix: unknown[][]): number {
+  return detectSpreadsheetHeaderRow(matrix, raw => {
+    const hit = matchMaterialHeaderCell(raw);
+    if (!hit) return undefined;
+    return { key: hit.key, required: MATERIAL_REQUIRED_KEY_SET.has(hit.key) };
+  });
+}
 
 export type ParsedFabricMaterialRow = {
   rowNumber: number;
@@ -77,6 +117,8 @@ export type FabricMaterialImportParseResult = {
   invalidRows: ParsedFabricMaterialRow[];
   skippedSummaryRows: number;
   fatalError: string;
+  warnings: string[];
+  detectedHeaderRow: number;
 };
 
 function cellText(raw: unknown): string {
@@ -99,33 +141,41 @@ function parseSpecialFiberFlag(raw: unknown): { value: boolean; error?: string }
   return { value: false, error: ui`特种纤维标记「${cellText(raw)}」无效（请填 是/否 或 常规纤维/特种纤维）` };
 }
 
-function mapMaterialColumns(headerRow: unknown[]): { map: Partial<Record<MaterialColumnKey, number>>; error?: string } {
-  const map: Partial<Record<MaterialColumnKey, number>> = {};
-  const aliasIndex = new Map<string, MaterialColumnKey>();
-  for (const [key, aliases] of Object.entries(MATERIAL_COLUMN_ALIASES) as Array<[MaterialColumnKey, readonly string[]]>) {
-    for (const alias of aliases) {
-      aliasIndex.set(normalizeHeaderKey(alias), key);
-    }
+function mapMaterialColumns(headerRow: unknown[]): {
+  map: Partial<Record<MaterialColumnKey, number>>;
+  warnings: string[];
+  error?: string;
+} {
+  const candidates = new Map<MaterialColumnKey, Array<{ index: number; priority: number; rawHeader: string }>>();
+  for (let i = 0; i < headerRow.length; i++) {
+    const hit = matchMaterialHeaderCell(headerRow[i]);
+    if (!hit) continue;
+    const rawHeader = cellText(headerRow[i]);
+    const list = candidates.get(hit.key) ?? [];
+    list.push({ index: i, priority: hit.priority, rawHeader });
+    candidates.set(hit.key, list);
   }
-  const normalizedHeaders = headerRow.map(normalizeHeaderKey);
-  for (let i = 0; i < normalizedHeaders.length; i++) {
-    const h = normalizedHeaders[i];
-    if (!h) continue;
-    const key = aliasIndex.get(h);
-    if (!key) continue;
-    if (map[key] !== undefined) {
-      return { map, error: ui`表头包含重复列「${cellText(headerRow[i])}」` };
+  const map: Partial<Record<MaterialColumnKey, number>> = {};
+  const warnings: string[] = [];
+  for (const [key, list] of candidates.entries()) {
+    list.sort((a, b) => a.priority - b.priority || a.index - b.index);
+    const primary = list[0];
+    map[key] = primary.index;
+    if (list.length > 1) {
+      const ignoredHeaders = list.slice(1).map(item => item.rawHeader).join(listSep());
+      warnings.push(
+        ui`表头重复命中「${uiText(MATERIAL_COLUMN_LABELS[key])}」，已优先采用「${primary.rawHeader}」并忽略「${ignoredHeaders}」`,
+      );
     }
-    map[key] = i;
   }
   const missing: string[] = [];
   if (map.name === undefined) missing.push(uiText('原料名称'));
   if (map.fiberKey === undefined) missing.push(uiText('纤维归类键'));
   if (map.pricePerKg === undefined) missing.push(uiText('含税单价(CNY/kg)'));
   if (missing.length) {
-    return { map, error: ui`缺少必需列：${missing.join(listSep())}。请先下载标准模板核对表头` };
+    return { map, warnings, error: ui`缺少必需列：${missing.join(listSep())}。请先下载标准模板核对表头` };
   }
-  return { map };
+  return { map, warnings };
 }
 
 function findExistingMaterial(
@@ -146,29 +196,21 @@ function findExistingMaterial(
   );
 }
 
-/** 按原料参考价导入必需表头命中程度为工作表打分（用于多 Sheet 工作簿自动探测）。 */
+/** 按原料参考价导入必需表头命中程度为工作表打分（自动扫描前 30 行，用于多 Sheet 工作簿自动探测）。 */
 export function scoreFabricMaterialSheet(matrix: unknown[][]): number {
-  const headerIndex = matrix.findIndex(r => r.some(cell => cellText(cell) !== ''));
+  const headerIndex = detectMaterialHeaderRowIndex(matrix);
   if (headerIndex < 0) return 0;
   const headerRow = matrix[headerIndex];
-  const aliasIndex = new Map<string, MaterialColumnKey>();
-  for (const [key, aliases] of Object.entries(MATERIAL_COLUMN_ALIASES) as Array<[MaterialColumnKey, readonly string[]]>) {
-    for (const alias of aliases) {
-      aliasIndex.set(normalizeHeaderKey(alias), key);
-    }
-  }
   const seen = new Set<MaterialColumnKey>();
   let duplicatePenalty = 0;
   for (const cell of headerRow) {
-    const h = normalizeHeaderKey(cell);
-    if (!h) continue;
-    const key = aliasIndex.get(h);
-    if (!key) continue;
-    if (seen.has(key)) {
-      duplicatePenalty += 40;
+    const hit = matchMaterialHeaderCell(cell);
+    if (!hit) continue;
+    if (seen.has(hit.key)) {
+      duplicatePenalty += 10;
       continue;
     }
-    seen.add(key);
+    seen.add(hit.key);
   }
   let reqHits = 0;
   for (const k of MATERIAL_REQUIRED_COLUMN_KEYS) {
@@ -205,25 +247,33 @@ function isFabricMaterialSummaryRow(cells: unknown[], map: Partial<Record<Materi
   return !hasRealDetail('name') && !hasRealDetail('fiberKey') && !hasRealDetail('spec');
 }
 
-/** 确定性解析并校验原料参考价导入表格。 */
+/** 确定性解析并校验原料参考价导入表格（自动扫描前 30 行定位表头，重复列降级为告警优先保留主列）。 */
 export function parseFabricMaterialImportRows(
   matrix: unknown[][],
   existingMaterials: readonly FabricCostMaterial[],
 ): FabricMaterialImportParseResult {
-  const empty = (fatalError: string, skippedSummaryRows = 0): FabricMaterialImportParseResult => ({
+  const empty = (
+    fatalError: string,
+    skippedSummaryRows = 0,
+    warnings: string[] = [],
+    detectedHeaderRow = 0,
+  ): FabricMaterialImportParseResult => ({
     rows: [],
     validRows: [],
     invalidRows: [],
     skippedSummaryRows,
     fatalError,
+    warnings,
+    detectedHeaderRow,
   });
 
   if (!matrix.length) return empty(uiText('表格为空，请至少填写一条原料参考价'));
-  const headerIndex = matrix.findIndex(r => r.some(cell => cellText(cell) !== ''));
+  const headerIndex = detectMaterialHeaderRowIndex(matrix);
   if (headerIndex < 0) return empty(uiText('表格为空，请至少填写一条原料参考价'));
+  const detectedHeaderRow = headerIndex + 1;
 
-  const { map, error: headerError } = mapMaterialColumns(matrix[headerIndex]);
-  if (headerError) return empty(headerError);
+  const { map, warnings, error: headerError } = mapMaterialColumns(matrix[headerIndex]);
+  if (headerError) return empty(headerError, 0, warnings, detectedHeaderRow);
 
   const dataSlice = matrix.slice(headerIndex + 1);
   const entries: Array<{ rowNumber: number; cells: unknown[] }> = [];
@@ -237,9 +287,14 @@ export function parseFabricMaterialImportRows(
     }
     entries.push({ rowNumber: headerIndex + i + 2, cells });
   }
-  if (!entries.length) return empty(uiText('表格中没有数据行，请至少填写一条原料参考价'), skippedSummaryRows);
+  if (!entries.length) return empty(uiText('表格中没有数据行，请至少填写一条原料参考价'), skippedSummaryRows, warnings, detectedHeaderRow);
   if (entries.length > MATERIAL_IMPORT_MAX_ROWS) {
-    return empty(ui`单次最多导入 ${MATERIAL_IMPORT_MAX_ROWS} 条原料参考价（当前 ${entries.length} 条）`, skippedSummaryRows);
+    return empty(
+      ui`单次最多导入 ${MATERIAL_IMPORT_MAX_ROWS} 条原料参考价（当前 ${entries.length} 条）`,
+      skippedSummaryRows,
+      warnings,
+      detectedHeaderRow,
+    );
   }
 
   const getCell = (cells: unknown[], key: MaterialColumnKey): unknown => {
@@ -340,6 +395,8 @@ export function parseFabricMaterialImportRows(
     invalidRows: rows.filter(r => !r.valid),
     skippedSummaryRows,
     fatalError: '',
+    warnings,
+    detectedHeaderRow,
   };
 }
 

@@ -601,4 +601,172 @@ describe('orderExcelImport 纯解析与确定性校验', () => {
     const withinByteLimit = '中'.repeat(Math.floor(MAX_SPREADSHEET_FILE_BYTES / 3));
     expect(() => assertSpreadsheetTextWithinLimit(withinByteLimit)).not.toThrow();
   });
+
+  it('W4-A P0-1: locates table header within first 30 rows and auto-extracts KV single-document PO header metadata', async () => {
+    const { importCtx } = makeFixture();
+    const matrix: unknown[][] = [
+      ['PURCHASE ORDER', 'PURCHASE ORDER', 'PURCHASE ORDER', 'PURCHASE ORDER', 'PURCHASE ORDER'],
+      ['Mock Apparel Co · External PO'],
+      ['Buyer:', '示例客户A', '', 'PO#:', 'PO-KV-2026-01'],
+      ['Season: AW26', '', 'Delivery Date: 15-Oct-2026', '', 'Currency: USD'],
+      [],
+      ['Style#', 'Style Name', 'Color', 'Ord Qty (PCS)', 'Unit Cost ($)', 'Total ($)'],
+      ['ST-KV-01', 'Sample Wool Coat', 'Navy', 300, '$28.50', 8550],
+      ['ST-KV-02', 'Sample Cashmere Vest', 'Camel', 200, '35.00', 7000],
+    ];
+
+    const parsed = parseOrderImportRows(matrix, importCtx);
+    expect(parsed.fatalError).toBe('');
+    expect(parsed.diagnostics.detectedHeaderRow).toBe(6);
+    expect(parsed.diagnostics.extractedDefaults).toEqual({
+      customerRaw: '示例客户A',
+      poNumber: 'PO-KV-2026-01',
+      season: 'AW26',
+      due: '2026-10-15',
+      currency: 'USD',
+    });
+    expect(parsed.diagnostics.unmappedColumns).toEqual(['Total ($)']);
+    expect(parsed.validGroups).toHaveLength(1);
+    const group = parsed.validGroups[0];
+    expect(group).toMatchObject({
+      customerId: 'cust-1',
+      poNumber: 'PO-KV-2026-01',
+      season: 'AW26',
+      due: '2026-10-15',
+      currency: 'USD',
+      lineCount: 2,
+      totalAmount: 300 * 28.5 + 200 * 35,
+    });
+  });
+
+  it('W4-A P0-2: expands bounded sheet !merges, respects Excel 1904 date epoch, and parses English/US/2-digit dates', async () => {
+    const { importCtx } = makeFixture();
+
+    // 1) Merged cells (vertical PO#/Customer/Delivery Date merge + horizontal title banner + oversized merge guard)
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['MOCK BUYER PURCHASE ORDER', '', '', '', '', '', ''],
+      ['Customer', 'PO#', 'Season', 'Del Date', 'Style#', 'Garment Desc', 'Total Units', 'FOB Cost (€)'],
+      ['C-001', 'PO-MERGE-01', 'AW26', 44848, 'M-01', 'Coat A', 100, 30],
+      ['', '', '', '', 'M-02', 'Coat B', 150, 40],
+      ['', '', '', '', 'M-03', 'Coat C', 50, 50],
+    ]);
+    ws['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } }, // banner
+      { s: { r: 2, c: 0 }, e: { r: 4, c: 0 } }, // Customer merged across 3 rows
+      { s: { r: 2, c: 1 }, e: { r: 4, c: 1 } }, // PO# merged across 3 rows
+      { s: { r: 2, c: 2 }, e: { r: 4, c: 2 } }, // Season merged across 3 rows
+      { s: { r: 2, c: 3 }, e: { r: 4, c: 3 } }, // 1904 serial 44848 merged across 3 rows
+      { s: { r: 0, c: 0 }, e: { r: 1000, c: 2 } }, // > 500 cells -> skipped safely
+    ];
+    wb.Workbook = { WBProps: { date1904: true } };
+    XLSX.utils.book_append_sheet(wb, ws, 'Orders1904');
+    const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+
+    const parsedWb = await parseSpreadsheetWorkbook(bytes, 'mac-1904-merged.xlsx');
+    expect(parsedWb.date1904).toBe(true);
+    const parsed = parseOrderImportRows(parsedWb.matrix, { ...importCtx, date1904: parsedWb.date1904 });
+    expect(parsed.fatalError).toBe('');
+    expect(parsed.diagnostics.detectedHeaderRow).toBe(2);
+    expect(parsed.validGroups).toHaveLength(1);
+    expect(parsed.validGroups[0]).toMatchObject({
+      customerId: 'cust-1',
+      poNumber: 'PO-MERGE-01',
+      season: 'AW26',
+      due: '2026-10-15', // 1904 serial 44848 -> 2026-10-15 (NOT 2022-10-14)
+      currency: 'EUR', // extracted from "FOB Cost (€)"
+      lineCount: 3,
+      totalAmount: 100 * 30 + 150 * 40 + 50 * 50,
+    });
+
+    // 2) Direct 1904 date serial checks
+    expect(parseSpreadsheetDate(44848, '交期', { date1904: true })).toEqual({ value: '2026-10-15' });
+    expect(parseSpreadsheetDate(0, '交期', { date1904: true })).toEqual({ value: '1904-01-01' });
+
+    // 3) English & US/EU/2-digit dates
+    expect(parseSpreadsheetDate('15-Oct-2026', '交期')).toEqual({ value: '2026-10-15' });
+    expect(parseSpreadsheetDate('5 Oct 2026', '交期')).toEqual({ value: '2026-10-05' });
+    expect(parseSpreadsheetDate('15-Oct-26', '交期')).toEqual({ value: '2026-10-15' });
+    expect(parseSpreadsheetDate('Oct 15, 2026', '交期')).toEqual({ value: '2026-10-15' });
+    expect(parseSpreadsheetDate('October 5, 2026', '交期')).toEqual({ value: '2026-10-05' });
+    expect(parseSpreadsheetDate('Oct 15, 26', '交期')).toEqual({ value: '2026-10-15' });
+    expect(parseSpreadsheetDate('10/15/2026', '交期')).toEqual({ value: '2026-10-15' });
+    expect(parseSpreadsheetDate('10/15/26', '交期')).toEqual({ value: '2026-10-15' });
+    expect(parseSpreadsheetDate('15/10/2026', '交期')).toEqual({ value: '2026-10-15' });
+    expect(parseSpreadsheetDate('10/10/26', '交期')).toEqual({ value: '2026-10-10' });
+    expect(parseSpreadsheetDate('05/06/2026', '交期').error).toContain('月日顺序不明确');
+
+    // 4) Table-consistent US date order disambiguates MM/DD/YYYY & M/D/YY across rows
+    const usDateMatrix: unknown[][] = [
+      ['Buyer', 'PO#', 'Season', 'Style#', 'Description', 'Units', 'Rate ($)', 'Ship Window'],
+      ['C-001', 'PO-US-1', 'AW26', 'US-1', 'Jacket A', 100, 20, '10/15/2026'],
+      ['C-001', 'PO-US-1', 'AW26', 'US-2', 'Jacket B', 100, 25, '10/15/2026'],
+      ['C-001', 'PO-US-2', 'AW26', 'US-3', 'Jacket C', 100, 30, '11/5/26'],
+    ];
+    const usParsed = parseOrderImportRows(usDateMatrix, importCtx);
+    expect(usParsed.fatalError).toBe('');
+    expect(usParsed.validGroups).toHaveLength(2);
+    expect(usParsed.validGroups[0].due).toBe('2026-10-15');
+    expect(usParsed.validGroups[1].due).toBe('2026-11-05');
+  });
+
+  it('W4-A P0-3: degrades optional duplicate columns into notes with warnings, blocks required conflicts, and supports defaults for single-customer POs', () => {
+    const { importCtx } = makeFixture();
+
+    // 1) Optional duplicate columns (Ex-Fty + Cancel Date + In-DC Date) -> primary kept, secondary merged into note + warning
+    const dupOptMatrix: unknown[][] = [
+      ['Buyer', 'PO#', 'Season', 'Style#', 'Description', 'Order Units', 'Rate (GBP)', 'Ex-Fty', 'Cancel Date', 'In-DC Date'],
+      ['C-001', 'PO-DUP-OPT', 'AW26', 'ST-D1', 'Sample Trench', 100, 42, '15-Oct-2026', '30-Oct-2026', '10-Nov-2026'],
+    ];
+    const dupOptRes = parseOrderImportRows(dupOptMatrix, importCtx);
+    expect(dupOptRes.fatalError).toBe('');
+    expect(dupOptRes.diagnostics.warnings).toHaveLength(1);
+    expect(dupOptRes.diagnostics.warnings[0]).toContain('Ex-Fty');
+    expect(dupOptRes.validGroups).toHaveLength(1);
+    expect(dupOptRes.validGroups[0].due).toBe('2026-10-15');
+    expect(dupOptRes.validGroups[0].currency).toBe('GBP');
+    expect(dupOptRes.validGroups[0].payload?.lines[0].note).toContain('Cancel Date: 2026-10-30');
+    expect(dupOptRes.validGroups[0].payload?.lines[0].note).toContain('In-DC Date: 2026-11-10');
+
+    // 2) Required duplicate columns (Qty + Order Units) -> blocked with structured diagnostics
+    const dupReqMatrix: unknown[][] = [
+      ['Buyer', 'PO#', 'Style#', 'Description', 'Qty', 'Order Units', 'Unit Price'],
+      ['C-001', 'PO-DUP-REQ', 'ST-1', 'Coat', 100, 200, 30],
+    ];
+    const dupReqRes = parseOrderImportRows(dupReqMatrix, importCtx);
+    expect(dupReqRes.fatalError).toContain('必需列「数量」同时匹配到多列');
+    expect(dupReqRes.diagnostics.detectedHeaderRow).toBe(1);
+    expect(dupReqRes.diagnostics.mappedColumns.filter(c => c.targetKey === 'qty')).toHaveLength(2);
+
+    // 3) Single-customer PO missing Customer/Season/Due/PO# -> blocked without defaults, succeeds with defaults
+    const singleCustMatrix: unknown[][] = [
+      ['Style#', 'Description', 'Qty (PCS)', 'Unit Price ($)', 'Extra Ref'],
+      ['SC-01', 'Mock Parka', 250, 38.5, 'REF-9'],
+    ];
+    const withoutDefaults = parseOrderImportRows(singleCustMatrix, importCtx);
+    expect(withoutDefaults.fatalError).toContain('缺少必需列');
+    expect(withoutDefaults.diagnostics.missingRequiredKeys).toEqual(['customer']);
+    expect(withoutDefaults.diagnostics.missingDefaultableKeys).toEqual(['customer', 'season', 'due', 'poNumber']);
+    expect(withoutDefaults.diagnostics.unmappedColumns).toEqual(['Extra Ref']);
+
+    const withDefaults = parseOrderImportRows(singleCustMatrix, {
+      ...importCtx,
+      defaults: {
+        customerId: 'cust-1',
+        season: 'AW26',
+        due: '2026-12-20',
+        poNumber: 'PO-SINGLE-01',
+      },
+    });
+    expect(withDefaults.fatalError).toBe('');
+    expect(withDefaults.validGroups).toHaveLength(1);
+    expect(withDefaults.validGroups[0]).toMatchObject({
+      customerId: 'cust-1',
+      poNumber: 'PO-SINGLE-01',
+      season: 'AW26',
+      due: '2026-12-20',
+      currency: 'USD',
+      totalAmount: 250 * 38.5,
+    });
+  });
 });
