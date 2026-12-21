@@ -10,14 +10,23 @@ import {
   AssistantDrawer,
   Button,
   Checkbox,
+  Field,
   MistRoot,
   Segmented,
+  Select,
+  Slider,
   Tabs,
   VerticalSteps,
   computeGuideCardPosition,
   type AiGuideStep,
 } from './index';
-import { isStepViewMismatched } from './AiGuideOverlay';
+import {
+  computeFieldGuideKey,
+  isGuideElementVisible,
+  isStepViewMismatched,
+  readGuideElementLabel,
+  resolveGuideElement,
+} from './AiGuideOverlay';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1928,5 +1937,108 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
 
     const host = render(<AliasOverlayDemo />);
     expect(host.querySelector('.mist-guide-spotlight')?.getAttribute('data-ai-guide-spotlight')).toBe('documents.register');
+  });
+
+  it('Track B P0-1 & P1-3: skips React useId auto IDs, unifies noise-free field labels across validation errors, supports Select/Slider opacity-0 spotlight, and resolves [role="option"]', () => {
+    const FakeSelectAndErrorDemo = ({ withError }: { withError: boolean }) => (
+      <MistRoot>
+        <div className="mist-canvas">
+          <Field label="贸易术语" required error={withError ? '请先选择贸易术语' : undefined} hint="出口常用条款">
+            <Select options={[{ value: 'FOB', label: 'FOB' }, { value: 'CIF', label: 'CIF' }]} value="FOB" onChange={() => {}} />
+          </Field>
+          <Field label="客户名称" required>
+            <input id=":r4:-input" type="text" defaultValue="" />
+          </Field>
+          <Field label="付款日期">
+            <input id="«r9»-input" type="date" defaultValue="" />
+          </Field>
+          <Field label="折扣比例">
+            <Slider value={30} onChange={() => {}} />
+          </Field>
+          <div className="mist-field" role="group">
+            <span id="custom-group-lbl" className="mist-field-label">审核方式<em>*</em></span>
+            <button type="button" role="combobox" aria-labelledby="custom-group-lbl">标准审核</button>
+          </div>
+          <label>
+            交期备注
+            <span className="mist-field-error">不能为空</span>
+            <span className="mist-select-value">旧值</span>
+            <span aria-hidden="true">隐藏图标</span>
+            <input id="_r_12_-input" type="text" />
+          </label>
+          <button type="button" role="option" className="mist-mail-item">客户确认样衣回信</button>
+        </div>
+      </MistRoot>
+    );
+
+    const hostNoErr = render(<FakeSelectAndErrorDemo withError={false} />);
+    const selectNoErr = hostNoErr.querySelector<HTMLSelectElement>('select.mist-select-native')!;
+    const selectWrapNoErr = hostNoErr.querySelector<HTMLElement>('.mist-select-field')!;
+    const sliderInput = hostNoErr.querySelector<HTMLInputElement>('input.mist-slider-input')!;
+    const sliderWrap = hostNoErr.querySelector<HTMLElement>('.mist-slider')!;
+    const r4Input = hostNoErr.querySelector<HTMLInputElement>('input[id=":r4:-input"]')!;
+    const r9Input = hostNoErr.querySelector<HTMLInputElement>('input[id="«r9»-input"]')!;
+    const r12Input = hostNoErr.querySelector<HTMLInputElement>('input[id="_r_12_-input"]')!;
+    const comboBtn = hostNoErr.querySelector<HTMLButtonElement>('button[role="combobox"]')!;
+    const mailItem = hostNoErr.querySelector<HTMLButtonElement>('button[role="option"]')!;
+
+    // React useId() 生成的 ID（React 18 :r4:、React 19 «r9»、React 19.2 _r_12_、真实 Select ID）均自动跳过，生成稳定语义键
+    expect(computeFieldGuideKey(selectNoErr)).toBe('field:贸易术语');
+    expect(computeFieldGuideKey(r4Input)).toBe('field:客户名称');
+    expect(computeFieldGuideKey(r9Input)).toBe('field:付款日期');
+    expect(computeFieldGuideKey(r12Input)).toBe('field:交期备注');
+    expect(readGuideElementLabel(comboBtn)).toBe('审核方式');
+    expect(computeFieldGuideKey(comboBtn)).toBe('field:审核方式');
+
+    // 验证校验错误出现后，同一 Select 的 key 和 label 保持完全不变
+    const hostWithErr = render(<FakeSelectAndErrorDemo withError={true} />);
+    const selectWithErr = hostWithErr.querySelector<HTMLSelectElement>('select.mist-select-native')!;
+    expect(readGuideElementLabel(selectWithErr)).toBe('贸易术语');
+    expect(computeFieldGuideKey(selectWithErr)).toBe('field:贸易术语');
+
+    // P1-3: opacity: 0 的 .mist-select-native 与 .mist-slider-input 可见性豁免，且 spotlight 落到可见外框 (.mist-select-field / .mist-slider)
+    selectNoErr.style.opacity = '0';
+    mockRect(selectNoErr, { left: 0, top: 0, width: 0, height: 0 });
+    mockRect(selectWrapNoErr, { left: 60, top: 100, width: 220, height: 38 });
+    expect(isGuideElementVisible(selectNoErr, hostNoErr)).toBe(true);
+
+    sliderInput.style.opacity = '0';
+    mockRect(sliderInput, { left: 0, top: 0, width: 0, height: 0 });
+    mockRect(sliderWrap, { left: 60, top: 160, width: 240, height: 28 });
+    expect(isGuideElementVisible(sliderInput, hostNoErr)).toBe(true);
+
+    // P1-3: FIELD_QUERY_SELECTOR 包含 [role="option"]，可按语义键反查邮件列表项
+    mockRect(mailItem, { left: 60, top: 220, width: 260, height: 48 });
+    expect(resolveGuideElement('field:客户确认样衣回信', hostNoErr)).toBe(mailItem);
+
+    // 验证 AiGuideOverlay 实际高亮 Slider 外框 .mist-slider（宽度 240 + 2*6 = 252）
+    const sliderOverlayHost = render(
+      <MistRoot>
+        <div ref={el => { if (el) mockRect(el, { left: 0, top: 0, width: 800, height: 600 }); }}>
+          <Field label="打样比例">
+            <Slider
+              value={50}
+              onChange={() => {}}
+              ref={el => {
+                if (!el) return;
+                el.style.opacity = '0';
+                mockRect(el, { left: 0, top: 0, width: 0, height: 0 });
+                const wrap = el.closest<HTMLElement>('.mist-slider');
+                if (wrap) mockRect(wrap, { left: 80, top: 140, width: 240, height: 28 });
+              }}
+            />
+          </Field>
+          <AiGuideOverlay
+            steps={[{ target: 'field:打样比例', title: '调整比例', tip: '拖动滑杆' }]}
+            activeIndex={0}
+            onStepChange={() => {}}
+            onClose={() => {}}
+          />
+        </div>
+      </MistRoot>,
+    );
+    const sliderSpot = sliderOverlayHost.querySelector<HTMLElement>('.mist-guide-spotlight');
+    expect(sliderSpot).not.toBeNull();
+    expect(sliderSpot?.style.width).toBe('252px');
   });
 });

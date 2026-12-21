@@ -219,7 +219,7 @@ function scoreCommandItem(item: CommandItem, query: string, tokens: readonly str
   return 20;
 }
 
-const AI_GUIDE_MAX_OPTIONS = 12;
+const AI_GUIDE_MAX_OPTIONS = 60;
 const AI_GUIDE_MAX_OPTION_LEN = 48;
 
 function serializeAiGuideOptions(labels: readonly string[]): string | undefined {

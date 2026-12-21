@@ -50,6 +50,15 @@ const ALLOWED_GUIDE_ACTIONS = new Set<AssistantGuideAction>([
 ]);
 const MAX_GUIDE_STEPS = 10;
 const MAX_GUIDE_STEP_VALUE_LENGTH = 200;
+const MAX_GUIDE_FILL_VALUE_LENGTH = 4000;
+const MAX_GUIDE_TITLE_LENGTH = 40;
+const MAX_GUIDE_TIP_LENGTH = 120;
+
+function normalizeGuideCopy(raw: string, maxLen: number): string {
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
 
 export function hasExecutableGuideActions(
   steps?: readonly Pick<AssistantGuideStep, 'action'>[],
@@ -121,12 +130,13 @@ export function isValidAssistantGuideStep(step: unknown): step is AssistantGuide
   if (typeof item.tip !== 'string') return false;
   const title = item.title.trim();
   const tip = item.tip.trim();
-  if (!title || title.length > 40) return false;
-  if (!tip || tip.length > 120) return false;
+  if (!title || !tip) return false;
   if (item.view !== undefined && (typeof item.view !== 'string' || !GUIDE_VIEW_RE.test(item.view.trim()))) return false;
   if (item.inModal !== undefined && typeof item.inModal !== 'boolean') return false;
   if (item.action !== undefined && (typeof item.action !== 'string' || !ALLOWED_GUIDE_ACTIONS.has(item.action.trim() as AssistantGuideAction))) return false;
-  if (item.value !== undefined && (typeof item.value !== 'string' || item.value.length > MAX_GUIDE_STEP_VALUE_LENGTH)) return false;
+  const action = typeof item.action === 'string' ? item.action.trim() : '';
+  const maxValLen = action === 'fill' ? MAX_GUIDE_FILL_VALUE_LENGTH : MAX_GUIDE_STEP_VALUE_LENGTH;
+  if (item.value !== undefined && (typeof item.value !== 'string' || item.value.length > maxValLen)) return false;
   if (item.requiresConfirm !== undefined && typeof item.requiresConfirm !== 'boolean') return false;
   if (item.continueAfterMount !== undefined && typeof item.continueAfterMount !== 'boolean') return false;
   return true;
@@ -164,19 +174,31 @@ export function parseAssistantGuideSteps(payload: Pick<AssistantResponsePayload,
     if (steps.length >= MAX_GUIDE_STEPS) break;
     if (!isValidAssistantGuideStep(step)) continue;
     const target = step.target.trim();
-    if (isDisallowedAssistantGuideTarget(target) || seen.has(target)) continue;
-    seen.add(target);
+    if (isDisallowedAssistantGuideTarget(target)) continue;
     const rawView = typeof step.view === 'string' ? step.view.trim() : '';
     const rawAction = typeof step.action === 'string' ? (step.action.trim() as AssistantGuideAction) : undefined;
     const action = rawAction && ALLOWED_GUIDE_ACTIONS.has(rawAction) ? rawAction : undefined;
-    const value = typeof step.value === 'string' ? step.value.trim().slice(0, MAX_GUIDE_STEP_VALUE_LENGTH) : '';
+    const maxValLen = action === 'fill' ? MAX_GUIDE_FILL_VALUE_LENGTH : MAX_GUIDE_STEP_VALUE_LENGTH;
+    const value = typeof step.value === 'string' ? step.value.trim().slice(0, maxValLen) : '';
+    const isExecutable = Boolean(step.requiresConfirm === true || (action && action !== 'highlight'));
+    const isRepeatableClick = action === 'click' && step.requiresConfirm !== true && !value;
+    if (!isRepeatableClick) {
+      const dedupeKey = isExecutable
+        ? `${rawView}|${action ?? ''}|${target}|${value}`
+        : target;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+    }
+    const title = normalizeGuideCopy(step.title, MAX_GUIDE_TITLE_LENGTH);
+    const tip = normalizeGuideCopy(step.tip, MAX_GUIDE_TIP_LENGTH);
+    if (!title || !tip) continue;
     const continueAfterMount = step.continueAfterMount === true
       && step.requiresConfirm !== true
       && action !== 'confirm_gate';
     steps.push({
       target,
-      title: step.title.trim(),
-      tip: step.tip.trim(),
+      title,
+      tip,
       ...(rawView && GUIDE_VIEW_RE.test(rawView) ? { view: rawView } : {}),
       ...(step.inModal === true ? { inModal: true } : {}),
       ...(action ? { action } : {}),

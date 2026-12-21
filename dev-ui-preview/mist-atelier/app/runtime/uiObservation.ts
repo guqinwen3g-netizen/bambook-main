@@ -19,6 +19,8 @@ export type LiveUiOutcome = {
 };
 
 const PLACEHOLDER_VALUE_RE = /^(?:请选择.*|选择.*|select\b.*|--|—)$/i;
+const MAX_OBSERVED_FIELDS = 12;
+const FULL_PAGE_FORM_SELECTOR = '.mist-wizard, .mist-mail-composer, form.mist-form, [data-ai-guide-form="true"]';
 
 function readModalTitle(modal: HTMLElement | null): string {
   if (!modal) return '';
@@ -27,25 +29,25 @@ function readModalTitle(modal: HTMLElement | null): string {
   return text.slice(0, 40);
 }
 
-/** 识别非模态全页新建/编辑表单（如 ModuleWorkbench .mist-wizard、OrderCreatePage、DevCreatePage）。 */
+/** 识别非模态全页新建/编辑表单（如 ModuleWorkbench .mist-wizard、OrderCreatePage、DevCreatePage、邮件撰写器 .mist-mail-composer 与标准 form.mist-form）。 */
 function findActiveFullPageForm(root?: HTMLElement | Document | null): { container: HTMLElement; title: string } | null {
   if (typeof document === 'undefined') return null;
   const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
   const canvas = scope.querySelector<HTMLElement>('.mist-canvas') ?? (scope instanceof HTMLElement ? scope : document.body);
   if (!canvas) return null;
-  const wizard = canvas.querySelector<HTMLElement>('.mist-wizard');
-  if (wizard && isGuideElementVisible(wizard, root)) {
-    const pageHead = canvas.querySelector<HTMLElement>('.mist-page-head .mist-h1, .mist-page-head h1, h1');
-    const stepTitle = wizard.querySelector<HTMLElement>('.mist-form-section-h .mist-h2, .mist-form-section h2')
-      ?? null;
-    const headText = (pageHead?.textContent ?? '').replace(/\s+/g, ' ').trim();
-    const stepText = (stepTitle?.textContent || wizard.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-    const combined = headText && stepText && stepText !== headText
-      ? `${headText}（${stepText}）`
-      : (headText || stepText);
-    return { container: wizard, title: combined.slice(0, 48) };
-  }
-  return null;
+  const candidates = Array.from(canvas.querySelectorAll<HTMLElement>(FULL_PAGE_FORM_SELECTOR));
+  const formEl = candidates.find(node => isGuideElementVisible(node, root));
+  if (!formEl) return null;
+  const pageHead = canvas.querySelector<HTMLElement>('.mist-page-head .mist-h1, .mist-page-head h1, h1');
+  const stepTitle = formEl.querySelector<HTMLElement>(
+    '.mist-form-section-h .mist-h2, .mist-form-section h2, .mist-mail-composer-head .mist-mail-listtitle, .mist-mail-composer-head h2',
+  ) ?? null;
+  const headText = (pageHead?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const stepText = (stepTitle?.textContent || formEl.dataset.aiGuideLabel || formEl.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+  const combined = headText && stepText && stepText !== headText
+    ? `${headText}（${stepText}）`
+    : (headText || stepText);
+  return { container: formEl, title: combined.slice(0, 48) };
 }
 
 /** 扫描当前真实 DOM 状态（页面、顶层弹窗或全页向导表单、已填字段、缺失必填项与可填项），为语音/文字人机协作提供真实屏幕回执。 */
@@ -61,7 +63,10 @@ export function collectLiveUiObservation(pageLabel = '', root?: HTMLElement | Do
   const scanRoot: ParentNode | null | undefined = topModal ?? fullPageForm?.container ?? root;
   const targets = scanVisibleGuideTargets(scanRoot);
   const scopedInputs = targets.filter(
-    t => t.kind === 'input' && !t.key.startsWith('nav.') && !t.disabled && (!topModal || t.inModal || topModal === scanRoot),
+    t => (t.kind === 'input' || Boolean(t.options?.length && t.currentValue))
+      && !t.key.startsWith('nav.')
+      && !t.disabled
+      && (!topModal || t.inModal || topModal === scanRoot),
   );
 
   // 对单选卡片组（.mist-field[role="group"] 内多个 role="radio"）按组聚合，杜绝把未选中的 "false" 当成已填值
@@ -88,11 +93,11 @@ export function collectLiveUiObservation(pageLabel = '', root?: HTMLElement | Do
     const checkedRadio = radios.find(r => (r instanceof HTMLInputElement ? r.checked : r.getAttribute('aria-checked') === 'true'));
     if (checkedRadio) {
       const chosenText = (checkedRadio.getAttribute('aria-label') || checkedRadio.textContent || '').replace(/\s+/g, ' ').trim();
-      if (chosenText && filledFields.length < 6) {
+      if (chosenText && filledFields.length < MAX_OBSERVED_FIELDS) {
         filledFields.push({ label: rawGroupLabel, value: chosenText.slice(0, 24) });
       }
     } else if (groupRequired) {
-      if (missingRequiredFields.length < 6) missingRequiredFields.push(rawGroupLabel);
+      if (missingRequiredFields.length < MAX_OBSERVED_FIELDS) missingRequiredFields.push(rawGroupLabel);
     } else if (emptyEditableFields.length < 6) {
       emptyEditableFields.push(rawGroupLabel);
     }
@@ -106,14 +111,14 @@ export function collectLiveUiObservation(pageLabel = '', root?: HTMLElement | Do
     const rawVal = (field.currentValue ?? '').trim();
     if (rawVal === 'false') {
       // 未勾选的 checkbox / switch / radio 不计入已填业务字段
-      if (field.required && missingRequiredFields.length < 6) missingRequiredFields.push(label);
+      if (field.required && missingRequiredFields.length < MAX_OBSERVED_FIELDS) missingRequiredFields.push(label);
       continue;
     }
     const val = PLACEHOLDER_VALUE_RE.test(rawVal) ? '' : (rawVal === 'true' ? '是' : rawVal);
     if (val) {
-      if (filledFields.length < 6) filledFields.push({ label, value: val.slice(0, 24) });
+      if (filledFields.length < MAX_OBSERVED_FIELDS) filledFields.push({ label, value: val.slice(0, 24) });
     } else if (field.required) {
-      if (missingRequiredFields.length < 6) missingRequiredFields.push(label);
+      if (missingRequiredFields.length < MAX_OBSERVED_FIELDS) missingRequiredFields.push(label);
     } else if (emptyEditableFields.length < 6) {
       emptyEditableFields.push(label);
     }

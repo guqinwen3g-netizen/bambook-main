@@ -221,4 +221,48 @@ describe('isValidAssistantResult', () => {
       }, []), `Should reject ${badTarget}`).toBe(false);
     }
   });
+
+  it('Track B P0-6: preserves repeated parameterless click steps, allows 4000-char fill values, and truncates overlong title/tip instead of rejecting the reply', () => {
+    const longBody = '尊敬的客户，请查收本批次样衣确认明细。'.repeat(120); // > 2000 chars, <= 4000
+    const longTitle = '这是一个超过四十个字符限制的详细步骤标题用于验证截断而非整条拒绝回复的稳健性处理';
+    const longTip = '这是一段超过一百二十个字符限制的提示说明文字，用来验证即使模型输出了较长的引导说明，前端也应当进行温和规范化与截断，而不是直接判定整条助手回复无效并丢弃全部内容与步骤。'.repeat(2);
+    const payload = {
+      mode: 'read_only' as const,
+      text: '已为你准备好新建明细与邮件正文填写步骤。',
+      revision: 3,
+      sources: [],
+      guideSteps: [
+        { target: 'order-create.add-line', title: '添加第一条明细', tip: '新增订单行', action: 'click' as const },
+        { target: 'order-create.add-line', title: '添加第二条明细', tip: '再次新增订单行', action: 'click' as const },
+        { target: 'order-create.next', title: '进入第2步', tip: '继续下一步', action: 'click' as const },
+        { target: 'order-create.next', title: '进入第3步', tip: '继续下一步', action: 'click' as const },
+        { target: 'field:body', title: longTitle, tip: longTip, action: 'fill' as const, value: longBody },
+      ],
+    };
+
+    expect(isValidAssistantResult(payload, [])).toBe(true);
+    const parsed = parseAssistantGuideSteps(payload);
+    expect(parsed).toHaveLength(5);
+    expect(parsed.filter(s => s.target === 'order-create.add-line')).toHaveLength(2);
+    expect(parsed.filter(s => s.target === 'order-create.next')).toHaveLength(2);
+    expect(parsed[4]?.value).toBe(longBody);
+    expect(parsed[4]?.title.length).toBeLessThanOrEqual(40);
+    expect(parsed[4]?.tip.length).toBeLessThanOrEqual(120);
+
+    // 超过 4000 字符的 fill 与超过 200 字符的非 fill 仍被拦截
+    expect(isValidAssistantResult({
+      mode: 'read_only',
+      text: 'ok',
+      revision: 1,
+      sources: [],
+      guideSteps: [{ target: 'field:body', title: '超长', tip: '超长', action: 'fill', value: 'x'.repeat(4001) }],
+    }, [])).toBe(false);
+    expect(isValidAssistantResult({
+      mode: 'read_only',
+      text: 'ok',
+      revision: 1,
+      sources: [],
+      guideSteps: [{ target: 'field:status', title: '超长选择', tip: '超长', action: 'select', value: 'x'.repeat(201) }],
+    }, [])).toBe(false);
+  });
 });

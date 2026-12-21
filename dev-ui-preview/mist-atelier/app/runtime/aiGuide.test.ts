@@ -188,7 +188,7 @@ describe('scanVisibleGuideTargets', () => {
     expect(targets).toHaveLength(MAX_GUIDE_TARGETS);
   });
 
-  it('prioritizes modal and .mist-canvas business anchors ahead of .mist-side nav.* even though sidebar precedes canvas in DOM', () => {
+  it('prioritizes .mist-canvas business anchors ahead of .mist-side nav.* when no modal is open, and strictly isolates blocking topModal targets (P1-1)', () => {
     const root = document.createElement('div');
     root.className = 'mist-root';
     document.body.append(root);
@@ -231,6 +231,19 @@ describe('scanVisibleGuideTargets', () => {
     setBox(pageCreate, 120, 38);
     canvas.append(pageCreate);
 
+    root.append(side, canvas);
+
+    // 无模态弹窗时：.mist-canvas 业务锚点排在 .mist-side nav.* 之前，且屏蔽元入口
+    const pageTargets = scanVisibleGuideTargets(root);
+    expect(pageTargets.map(t => t.key)).toEqual([
+      'orders.create',
+      'nav.orders',
+      'nav.customs',
+    ]);
+    expect(pageTargets.find(t => t.key === 'nav.orders')?.active).toBe(true);
+    expect(pageTargets.some(t => t.key === 'nav.assistant' || t.key === 'nav.manual')).toBe(false);
+
+    // P1-1: 打开阻塞式模态弹窗后，严格隔离只扫 topModal，绝不泄露被遮挡的底层 canvas 或 sidebar nav.*
     const modal = document.createElement('div');
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
@@ -239,18 +252,11 @@ describe('scanVisibleGuideTargets', () => {
     modalBtn.textContent = '手工新建订单';
     setBox(modalBtn, 160, 44);
     modal.append(modalBtn);
+    root.append(modal);
 
-    root.append(side, canvas, modal);
-
-    const targets = scanVisibleGuideTargets(root);
-    expect(targets.map(t => t.key)).toEqual([
-      'order-source.manual',
-      'orders.create',
-      'nav.orders',
-      'nav.customs',
-    ]);
-    expect(targets.find(t => t.key === 'nav.orders')?.active).toBe(true);
-    expect(targets.some(t => t.key === 'nav.assistant' || t.key === 'nav.manual')).toBe(false);
+    const modalTargets = scanVisibleGuideTargets(root);
+    expect(modalTargets.map(t => t.key)).toEqual(['order-source.manual']);
+    expect(modalTargets[0]?.inModal).toBe(true);
   });
 });
 
@@ -2554,5 +2560,248 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
     expect(modalTargets.find(t => t.key === 'unsaved.stay')).toMatchObject({ label: '继续编辑', inModal: true });
     expect(modalTargets.find(t => t.key === 'unsaved.discard')).toMatchObject({ label: '放弃更改离开', inModal: true });
     root.remove();
+  });
+
+  it('Track B P0-2/P0-3/P0-4/P2-2: excludes .mist-preset-chip, deduplicates wrapper controls & inherits Dropdown/Button metadata, tiers form controls ahead of actions/cards, reduces wizard nav reservation, and prioritizes 60-option Dropdown/Autocomplete lists by intentHint', () => {
+    const manyCustomers = Array.from({ length: 50 }, (_, idx) => ({
+      value: `cust-${idx + 1}`,
+      label: idx === 34 ? '北极星纺织贸易' : `模拟客户 ${idx + 1}`,
+    }));
+
+    function ComplexWizardProbe() {
+      const [status, setStatus] = React.useState('draft');
+      const [cust, setCust] = React.useState('cust-1');
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'aside',
+          { className: 'mist-side', style: { display: 'flex' } },
+          ...Array.from({ length: 24 }, (_, idx) =>
+            React.createElement('button', { key: idx, type: 'button', 'data-ai-guide': `nav.mod${idx}` }, `模块${idx}`),
+          ),
+        ),
+        React.createElement(
+          'main',
+          { className: 'mist-canvas' },
+          React.createElement(
+            'div',
+            { className: 'mist-toolbar' },
+            React.createElement(
+              'span',
+              { 'data-ai-guide': 'orders.status-filter', 'data-ai-guide-label': '按状态筛选' },
+              React.createElement(Dropdown, {
+                label: '状态',
+                value: status,
+                onChange: setStatus,
+                options: [
+                  { value: 'draft', label: '草稿' },
+                  { value: 'approved', label: '已批准' },
+                ],
+              }),
+            ),
+            React.createElement(
+              'span',
+              { 'data-ai-guide': 'orders.customer-filter', 'data-ai-guide-label': '客户筛选' },
+              React.createElement(Dropdown, {
+                label: '客户',
+                value: cust,
+                onChange: setCust,
+                options: manyCustomers,
+              }),
+            ),
+            React.createElement(
+              'span',
+              { 'data-ai-guide': 'invoices.import', 'data-ai-guide-label': '导入期初应收' },
+              React.createElement('button', { type: 'button', disabled: true, title: '正在加载台账' }, '导入期初应收'),
+            ),
+          ),
+          React.createElement(
+            'div',
+            { className: 'mist-wizard' },
+            React.createElement(
+              'nav',
+              { className: 'mist-vsteps' },
+              React.createElement('button', { type: 'button', 'aria-current': 'step' }, '基本信息'),
+              React.createElement('button', { type: 'button' }, '规格明细'),
+            ),
+            // 30 个预设尺码 chip 不得挤占表单字段配额
+            ...Array.from({ length: 30 }, (_, idx) =>
+              React.createElement('button', { key: `preset-${idx}`, type: 'button', className: 'mist-preset-chip' }, `尺码P${idx}`),
+            ),
+            // 42 个真实表单字段
+            ...Array.from({ length: 42 }, (_, idx) =>
+              React.createElement('input', {
+                key: `f-${idx}`,
+                type: 'text',
+                name: `wizardField${idx}`,
+                'aria-label': `向导字段 ${idx}`,
+                defaultValue: '',
+              }),
+            ),
+            React.createElement(
+              'div',
+              { className: 'mist-form-footer' },
+              React.createElement('button', { type: 'button', 'data-variant': 'white' }, '暂存草稿'),
+              React.createElement('button', { type: 'button', 'data-variant': 'primary' }, '创建开发案'),
+            ),
+          ),
+        ),
+      );
+    }
+
+    const host = render(React.createElement(ComplexWizardProbe));
+    const root = host.querySelector<HTMLElement>('.mist-root')!;
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>('.mist-side, .mist-wizard, span, button, input'))) {
+      setBox(el, 160, 36);
+    }
+
+    const targets = scanVisibleGuideTargets(root, '帮我筛选北极星纺织贸易');
+    const keys = targets.map(t => t.key);
+
+    // 1. P0-3: .mist-preset-chip 完全不进入扫描结果
+    expect(targets.some(t => t.label.startsWith('尺码P'))).toBe(false);
+
+    // 2. P0-2: Dropdown wrapper 识别为 kind='input'、继承 currentValue/options 且内部 button 不被重复扫成 field:状态
+    const statusFilter = targets.find(t => t.key === 'orders.status-filter');
+    expect(statusFilter).toMatchObject({ kind: 'input', currentValue: '草稿', options: ['草稿', '已批准'] });
+    expect(keys.filter(k => k === 'field:状态')).toHaveLength(0);
+
+    // 3. P0-2: Button wrapper 继承内部按钮 disabled + disabledReason 且内部按钮不被重复扫
+    const importWrap = targets.find(t => t.key === 'invoices.import');
+    expect(importWrap).toMatchObject({ kind: 'button', disabled: true, disabledReason: '正在加载台账' });
+    expect(keys.filter(k => k === 'field:导入期初应收')).toHaveLength(0);
+
+    // 4. P2-2: 超过 12 项（50 项）的 Dropdown 经 serializeAiGuideOptions(60) + selectPrioritizedOptions(intentHint) 将第 35 项置顶
+    const custFilter = targets.find(t => t.key === 'orders.customer-filter');
+    expect(custFilter?.options?.[0]).toBe('北极星纺织贸易');
+    expect(custFilter?.options).toHaveLength(12);
+
+    // 5. P0-3/P0-4: .mist-wizard 压低 nav 保留配额，全部 42 个表单字段（含底部 wizardField41）全部保留，且真实 .mist-vsteps > button 与 .mist-form-footer 按钮均被扫到
+    expect(keys).toContain('field:wizardfield0');
+    expect(keys).toContain('field:wizardfield41');
+    expect(keys).toContain('field:基本信息');
+    expect(keys).toContain('field:暂存草稿');
+    expect(keys).toContain('field:创建开发案');
+    // 尾部用剩余预算补齐 nav.*（总项数不超过 MAX_GUIDE_TARGETS）
+    expect(targets.length).toBeLessThanOrEqual(MAX_GUIDE_TARGETS);
+    expect(keys.filter(k => k.startsWith('nav.')).length).toBeGreaterThanOrEqual(10);
+  });
+
+  it('Track B P0-6 & P0-7: preserves repeated click steps & 4000-char fill, restores origin/allowAutoDiscardUnsaved on resumeFromTakeover, and re-scans on human edit during paused continuation (including switch/signature/file)', async () => {
+    vi.useFakeTimers();
+    try {
+      let api: ReturnType<typeof useAiGuide> | null = null;
+      const settled: Array<{ kind: string; origin: string }> = [];
+      let resolveFirstCont: ((steps: AiGuideStep[]) => void) | null = null;
+      const onRequestContinuation = vi.fn(async (ctx: AiGuideContinuationContext): Promise<AiGuideStep[]> => {
+        if (onRequestContinuation.mock.calls.length === 1) {
+          return await new Promise<AiGuideStep[]>(resolve => {
+            resolveFirstCont = resolve;
+          });
+        }
+        expect(ctx.resumedAfterHumanIntervention).toBe(true);
+        return [{ target: 'field:note', title: '补填备注', tip: '补充说明', action: 'fill', value: '最新续接值' }];
+      });
+
+      function Probe() {
+        api = useAiGuide();
+        return React.createElement(
+          'div',
+          { className: 'mist-root' },
+          React.createElement('button', { type: 'button', 'data-ai-guide': 'order-create.add-line' }, '添加一行'),
+          React.createElement('textarea', { name: 'body', 'data-ai-guide': 'field:body', 'aria-label': '邮件正文', defaultValue: '' }),
+          React.createElement('input', { name: 'note', 'data-ai-guide': 'field:note', 'aria-label': '备注', defaultValue: '' }),
+          React.createElement('button', { type: 'button', role: 'switch', 'aria-label': '含税开关', 'aria-checked': 'false' }),
+          React.createElement('div', { className: 'mist-signature', 'data-inked': 'false' }),
+        );
+      }
+
+      const host = render(
+        React.createElement(
+          AiGuideProvider,
+          {
+            currentView: 'orders/new',
+            renderOverlay: false,
+            agentStepDelayMs: 20,
+            continuationSettleMs: 0,
+            onRequestContinuation,
+            onAgentSettled: e => settled.push({ kind: e.kind, origin: e.origin }),
+          },
+          React.createElement(Probe),
+        ),
+      );
+      for (const el of Array.from(host.querySelectorAll<HTMLElement>('button, textarea, input'))) {
+        setBox(el, 160, 36);
+      }
+
+      // 1. P0-6: 连续两次无参 click（添加一行）不被去重吞掉，且 1200 字 fill 正文完整保留
+      const longBody = '正文段落'.repeat(300);
+      await act(async () => {
+        api!.startGuide([
+          { target: 'order-create.add-line', title: '添加第1行', tip: '新增明细', action: 'click' },
+          { target: 'order-create.add-line', title: '添加第2行', tip: '再新增明细', action: 'click' },
+          { target: 'field:body', title: '填写正文', tip: '写入邮件正文', action: 'fill', value: longBody },
+        ]);
+      });
+      expect(api!.activeGuide?.steps).toHaveLength(3);
+      expect(api!.activeGuide?.steps[2]?.value?.length).toBe(1200);
+      await act(async () => {
+        api!.stopGuide();
+      });
+
+      // 2. P0-7a: takeoverGuide 保存 origin='voice' 与 allowAutoDiscardUnsaved=true，resumeFromTakeover 完整恢复
+      await act(async () => {
+        api!.startGuide(
+          [{ target: 'order-create.add-line', title: '打开', tip: '点开', action: 'click', continueAfterMount: true }],
+          { intent: '语音建单', origin: 'voice', allowAutoDiscardUnsaved: true },
+        );
+      });
+      await act(async () => {
+        api!.takeoverGuide();
+      });
+      expect(api!.resumableTakeover).toMatchObject({
+        intent: '语音建单',
+        origin: 'voice',
+        allowAutoDiscardUnsaved: true,
+      });
+
+      // 3. P0-7b: 续接等待中暂停 -> 人工切换 role="switch" / 签字 data-inked -> resumeGuide 取消旧续接并重新发起新续接，绝不执行过期计划覆盖人工修改
+      settled.length = 0;
+      await act(async () => {
+        expect(api!.resumeFromTakeover()).toBe(true);
+      });
+      expect(onRequestContinuation).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        api!.pauseGuide();
+      });
+      // 旧的在途请求返回过期的覆盖计划，但此时处于暂停态
+      resolveFirstCont?.([{ target: 'field:note', title: '过期计划', tip: '不应执行', action: 'fill', value: '过期覆盖值' }]);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // 人工切换开关并手写签名（非原生 input）
+      const sw = host.querySelector<HTMLElement>('[role="switch"]')!;
+      sw.setAttribute('aria-checked', 'true');
+      const sig = host.querySelector<HTMLElement>('.mist-signature')!;
+      sig.setAttribute('data-inked', 'true');
+
+      await act(async () => {
+        api!.resumeGuide();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+
+      expect(onRequestContinuation).toHaveBeenCalledTimes(2);
+      const noteInput = host.querySelector<HTMLInputElement>('input[name="note"]')!;
+      expect(noteInput.value).toBe('最新续接值');
+      // 恢复后 onAgentSettled 保留了最初的 origin='voice'
+      expect(settled.some(e => e.kind === 'completed' && e.origin === 'voice')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

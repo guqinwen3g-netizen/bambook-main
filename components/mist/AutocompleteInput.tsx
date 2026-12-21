@@ -91,7 +91,7 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
     const out: string[] = [];
     const seen = new Set<string>();
     for (const item of allOptions) {
-      if (out.length >= 12) break;
+      if (out.length >= 60) break;
       const text = item.label.replace(/\s+/g, ' ').trim();
       if (!text) continue;
       const clipped = text.length > 48 ? `${text.slice(0, 47)}…` : text;

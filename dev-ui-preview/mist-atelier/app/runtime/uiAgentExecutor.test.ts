@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Checkbox, MistRoot } from '../../../../components/mist';
 import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput';
+import { OptionInput } from '../pages/OptionInput';
 import { AiGuideProvider, useAiGuide } from './aiGuide';
 import {
   DEFAULT_AGENT_STEP_DELAY_MS,
@@ -15,7 +16,9 @@ import {
   normalizeDateInputValue,
   normalizeDateTimeLocalInputValue,
   normalizeMonthInputValue,
+  normalizeNumberInputValue,
   normalizeTimeInputValue,
+  resolveClickableDescendant,
   setReactControlValue,
   type UiAgentExecutionState,
 } from './uiAgentExecutor';
@@ -2657,6 +2660,271 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     } finally {
       root.remove();
       window.history.replaceState(null, '', prevUrl);
+    }
+  });
+
+  it('Track B P0-2 & P2-1: drills down wrapper data-ai-guide clicks, allows benign import openers, protects modal/wizard footer primary write buttons, and surfaces real disabled reasons', async () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    document.body.append(root);
+    try {
+      // 1. Wrapper around benign import opener (invoices.import) delegates click to inner button
+      let importClicked = 0;
+      const importWrap = document.createElement('span');
+      importWrap.dataset.aiGuide = 'invoices.import';
+      importWrap.dataset.aiGuideLabel = '导入期初应收';
+      const importBtn = document.createElement('button');
+      importBtn.type = 'button';
+      importBtn.textContent = '导入期初应收';
+      importBtn.addEventListener('click', () => { importClicked += 1; });
+      importWrap.append(importBtn);
+      setBox(importWrap, 140, 36, 40, 60);
+      setBox(importBtn, 140, 36, 40, 60);
+
+      // 2. Wrapper around disabled StatCard button delegates disabled-check & surfaces real title/reason (P2-1)
+      const disabledWrap = document.createElement('div');
+      disabledWrap.dataset.aiGuide = 'dashboard.orders';
+      const disabledBtn = document.createElement('button');
+      disabledBtn.type = 'button';
+      disabledBtn.disabled = true;
+      disabledBtn.dataset.aiGuideDisabledReason = '需先配置公司抬头后方可操作';
+      disabledBtn.textContent = '履行中订单';
+      disabledWrap.append(disabledBtn);
+      setBox(disabledWrap, 180, 72, 40, 120);
+      setBox(disabledBtn, 180, 72, 40, 120);
+
+      // 3. Modal footer primary write button without explicit sensitive keywords is protected; wizard footer "下一步" remains allowed
+      const dlgFoot = document.createElement('div');
+      dlgFoot.className = 'mist-dialog-foot';
+      const createBtn = document.createElement('button');
+      createBtn.type = 'button';
+      createBtn.setAttribute('data-variant', 'primary');
+      createBtn.textContent = '新建档案';
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.setAttribute('data-variant', 'primary');
+      nextBtn.dataset.aiGuide = 'order-create.next';
+      nextBtn.textContent = '下一步';
+      dlgFoot.append(createBtn, nextBtn);
+
+      // 4. All new benign import openers are recognized
+      for (const openerKey of ['products.import', 'invoices.import', 'finance.payables.import-opening', 'data-center.import.customer']) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.aiGuide = openerKey;
+        b.textContent = '导入';
+        expect(isSensitiveElement(b), openerKey).toBe(false);
+        expect(isSensitiveActionTarget({ target: openerKey, title: '导入', tip: '打开导入', action: 'click' }, b), openerKey).toBe(false);
+      }
+      expect(isSensitiveElement(createBtn)).toBe(true);
+      expect(isSensitiveElement(nextBtn)).toBe(false);
+
+      root.append(importWrap, disabledWrap, dlgFoot);
+      expect(resolveClickableDescendant(importWrap)).toBe(importBtn);
+
+      const exec1 = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 120, getRoot: () => root });
+      await act(async () => {
+        exec1.start([{ target: 'invoices.import', title: '导入期初应收', tip: '打开导入弹窗', action: 'click' }]);
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(exec1.getState().status).toBe('completed');
+      expect(importClicked).toBe(1);
+      exec1.stop();
+
+      const exec2 = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 120, getRoot: () => root });
+      await act(async () => {
+        exec2.start([{ target: 'dashboard.orders', title: '履行中订单', tip: '打开列表', action: 'click' }]);
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(exec2.getState().status).toBe('waiting_confirm');
+      expect(exec2.getState().statusText).toBe('需先配置公司抬头后方可操作');
+      exec2.stop();
+    } finally {
+      root.remove();
+    }
+  });
+
+  it('Track B P0-5 & P1-2: re-filters pre-filled AutocompleteInput, sanitizes number units/currency, normalizes short/relative dates, and fills OptionInput __custom__ inputs', async () => {
+    // 1. P1-2 Number sanitization & invalid rejection
+    expect(normalizeNumberInputValue('$1,250.50')).toBe('1250.50');
+    expect(normalizeNumberInputValue('¥１，２００元')).toBe('1200');
+    expect(normalizeNumberInputValue('300米')).toBe('300');
+    expect(normalizeNumberInputValue('280g')).toBe('280');
+    expect(normalizeNumberInputValue('15.5 kg')).toBe('15.5');
+    expect(normalizeNumberInputValue('150cm')).toBe('150');
+    expect(normalizeNumberInputValue('12%')).toBe('12');
+    expect(normalizeNumberInputValue('200码')).toBe('200');
+    expect(normalizeNumberInputValue('50件')).toBe('50');
+    expect(normalizeNumberInputValue('待定数量')).toBeNull();
+
+    const numInput = document.createElement('input');
+    numInput.type = 'number';
+    numInput.dataset.aiGuide = 'order.qty';
+    setBox(numInput, 160, 36, 40, 60);
+    document.body.append(numInput);
+    expect(setReactControlValue(numInput, '￥1,500米')).toBe(true);
+    expect(numInput.value).toBe('1500');
+    expect(setReactControlValue(numInput, '待定')).toBe(false);
+    expect(numInput.value).toBe('1500');
+    numInput.remove();
+
+    // 2. P1-2 Extended date formats (M月D日, M/D, N天后, 月底/本月底/下月底)
+    const base = new Date(2026, 3, 10); // 2026-04-10
+    expect(normalizeDateInputValue('5月20日', base)).toBe('2026-05-20');
+    expect(normalizeDateInputValue('6/8', base)).toBe('2026-06-08');
+    expect(normalizeDateInputValue('7天后', base)).toBe('2026-04-17');
+    expect(normalizeDateInputValue('月底', base)).toBe('2026-04-30');
+    expect(normalizeDateInputValue('本月底', base)).toBe('2026-04-30');
+    expect(normalizeDateInputValue('下月底', base)).toBe('2026-05-31');
+    expect(normalizeDateInputValue('2月30日', base)).toBeNull();
+
+    // 3. P0-5 Pre-filled AutocompleteInput clears old filter to select another option, and restores on unmatched
+    function PreFilledAndOptionForm() {
+      const [customer, setCustomer] = React.useState('上海华纺');
+      const [paymentTerm, setPaymentTerm] = React.useState('');
+      const autoRef = React.useRef<HTMLInputElement>(null);
+      React.useLayoutEffect(() => {
+        if (autoRef.current) setBox(autoRef.current, 200, 36, 40, 60);
+      }, []);
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'div',
+          { className: 'mist-canvas' },
+          React.createElement(AutocompleteInput, {
+            ref: autoRef,
+            name: 'prefilledCustomer',
+            'aria-label': '签约客户',
+            list: 'trackb-prefilled-list',
+            value: customer,
+            onChange: (e: React.ChangeEvent<HTMLInputElement>) => setCustomer(e.target.value),
+          }),
+          React.createElement(
+            'datalist',
+            { id: 'trackb-prefilled-list' },
+            React.createElement('option', { value: '上海华纺' }),
+            React.createElement('option', { value: '杭州恒源纺织' }),
+            React.createElement('option', { value: '宁波瑞丰' }),
+          ),
+          React.createElement(
+            'label',
+            { className: 'mist-field' },
+            React.createElement('span', { className: 'mist-field-label' }, '付款条款'),
+            React.createElement(OptionInput, {
+              ariaLabel: '付款条款',
+              value: paymentTerm,
+              onChange: setPaymentTerm,
+              options: [
+                { value: 'T/T 30% 定金 + 70% 见提单', label: 'T/T 30% 定金 + 70% 见提单' },
+                { value: 'L/C 即期', label: 'L/C 即期' },
+              ],
+            }),
+          ),
+          React.createElement('output', { 'data-testid': 'payment-out' }, paymentTerm),
+        ),
+      );
+    }
+
+    const host = render(React.createElement(PreFilledAndOptionForm));
+    const mistRoot = host.querySelector<HTMLElement>('.mist-root')!;
+    for (const el of Array.from(mistRoot.querySelectorAll<HTMLElement>('input, select, .mist-select-field'))) {
+      setBox(el, 200, 36, 40, 60);
+    }
+
+    const executor = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 400, getRoot: () => mistRoot });
+    // Pre-filled '上海华纺' -> select '杭州恒源纺织' succeeds!
+    await act(async () => {
+      executor.start([
+        { target: 'field:prefilledCustomer', title: '切换客户', tip: '选择新客户', action: 'select', value: '杭州恒源纺织' },
+      ]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(host.querySelector<HTMLInputElement>('input[name="prefilledCustomer"]')?.value).toBe('杭州恒源纺织');
+
+    // Truly unmatched value restores '杭州恒源纺织' instead of corrupting field
+    await act(async () => {
+      executor.start([
+        { target: 'field:prefilledCustomer', title: '选不存在客户', tip: '应恢复原值', action: 'select', value: '火星纺织厂' },
+      ]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(host.querySelector<HTMLInputElement>('input[name="prefilledCustomer"]')?.value).toBe('杭州恒源纺织');
+
+    // 4. P1-2 OptionInput __custom__: selects __custom__ and fills newly mounted custom input
+    await act(async () => {
+      executor.start([
+        { target: 'field:付款条款', title: '填写自定义付款条款', tip: '切入自定义输入', action: 'select', value: '月结45天含税电汇' },
+      ]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(host.querySelector('[data-testid="payment-out"]')?.textContent).toBe('月结45天含税电汇');
+    executor.stop();
+  });
+
+  it('Track B P1-4 & P2-4: falls back to computeFieldGuideKey on untagged unsaved modal discard button, and uses auto scroll for far elements vs smooth for near', async () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    document.body.append(root);
+    try {
+      // 1. P1-4: custom unsaved dialog without data-ai-guide still spotlights field:放弃更改离开
+      const customDlg = document.createElement('div');
+      customDlg.setAttribute('role', 'dialog');
+      customDlg.setAttribute('aria-modal', 'true');
+      const h2 = document.createElement('h2');
+      h2.textContent = '离开此页面？';
+      const discardBtn = document.createElement('button');
+      discardBtn.type = 'button';
+      discardBtn.textContent = '放弃更改离开';
+      setBox(customDlg, 320, 160, 100, 100);
+      setBox(discardBtn, 120, 34, 200, 200);
+      customDlg.append(h2, discardBtn);
+
+      const navExec = new UiAgentExecutor({
+        stepDelayMs: 0,
+        waitTimeoutMs: 120,
+        getRoot: () => root,
+        onNavigate: () => { document.body.append(customDlg); },
+      });
+      await act(async () => {
+        navExec.start([{ target: 'nav.crm', title: '客户管理', tip: '跳转', action: 'navigate', value: 'crm' }]);
+        await new Promise(r => setTimeout(r, 40));
+      });
+      expect(navExec.getState().status).toBe('waiting_confirm');
+      expect(navExec.getState().currentStep?.target).toBe('field:放弃更改离开');
+      navExec.stop();
+      customDlg.remove();
+
+      // 2. P2-4: far element (> 0.8 * vh) scrolls with behavior='auto', near element scrolls with 'smooth'
+      const farInput = document.createElement('input');
+      farInput.name = 'farField';
+      setBox(farInput, 160, 34, 40, 2200);
+      const farScrollSpy = vi.fn();
+      farInput.scrollIntoView = farScrollSpy;
+
+      const nearInput = document.createElement('input');
+      nearInput.name = 'nearField';
+      setBox(nearInput, 160, 34, 40, 900);
+      const nearScrollSpy = vi.fn();
+      nearInput.scrollIntoView = nearScrollSpy;
+
+      root.append(farInput, nearInput);
+      const scrollExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 120, getRoot: () => root });
+      await act(async () => {
+        scrollExec.start([
+          { target: 'field:farField', title: '远端字段', tip: '填写', action: 'fill', value: 'A' },
+          { target: 'field:nearField', title: '近端字段', tip: '填写', action: 'fill', value: 'B' },
+        ]);
+        await new Promise(r => setTimeout(r, 50));
+      });
+      expect(farScrollSpy).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'auto' }));
+      expect(nearScrollSpy).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'smooth' }));
+      scrollExec.stop();
+    } finally {
+      root.remove();
     }
   });
 });

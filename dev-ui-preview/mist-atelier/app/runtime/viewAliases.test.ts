@@ -151,4 +151,20 @@ describe('viewAliases registry invariants', () => {
     expect(normalizeGuideAliasBase(':plans')).toBe('cockpit');
     expect(normalizeGuideAliasBase('orders/ORD-100:lines')).toBe('orders/ord-100');
   });
+
+  it('Track B P1-6: resolves newly added high-frequency singular/domain aliases to canonical routes', () => {
+    expect(resolveAgentNavigateTarget('order')).toEqual({ view: 'orders' });
+    expect(resolveAgentNavigateTarget('approval')).toEqual({ view: 'approvals' });
+    expect(resolveAgentNavigateTarget('notification')).toEqual({ view: 'notifications' });
+    expect(resolveAgentNavigateTarget('campaign')).toEqual({ view: 'marketing' });
+    expect(resolveAgentNavigateTarget('campaigns')).toEqual({ view: 'marketing' });
+    expect(resolveAgentNavigateTarget('schedule')).toEqual({ view: 'calendar' });
+    expect(resolveAgentNavigateTarget('processing-history')).toEqual({ view: 'mes' });
+    expect(resolveAgentNavigateTarget('payables')).toEqual({ view: 'payment-vouchers' });
+    expect(resolveAgentNavigateTarget('receipts')).toEqual({ view: 'payment-vouchers' });
+    expect(resolveAgentNavigateTarget('payments')).toEqual({ view: 'payment-vouchers' });
+    expect(resolveAgentNavigateTarget('company')).toEqual({ view: 'company-settings' });
+    expect(resolveAgentNavigateTarget('overview')).toEqual({ view: 'dashboard' });
+    expect(resolveAgentNavigateTarget('import')).toEqual({ view: 'data-center' });
+  });
 });

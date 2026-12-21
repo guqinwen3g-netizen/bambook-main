@@ -363,8 +363,8 @@ export function SettingsPage() {
         description={uiText('当前未保存的填写内容将会丢失')}
         footer={
           <>
-            <Button variant="quiet" onClick={stayLeave}>{uiText('继续编辑')}</Button>
-            <Button variant="danger" onClick={confirmLeave}>{uiText('放弃更改离开')}</Button>
+            <Button variant="quiet" data-ai-guide="unsaved.stay" data-ai-guide-label={uiText('继续编辑')} onClick={stayLeave}>{uiText('继续编辑')}</Button>
+            <Button variant="danger" data-ai-guide="unsaved.discard" data-ai-guide-label={uiText('放弃更改离开')} onClick={confirmLeave}>{uiText('放弃更改离开')}</Button>
           </>
         }
       />

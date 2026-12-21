@@ -172,4 +172,83 @@ describe('uiObservation', () => {
     expect(obsAfter.missingRequiredFields).toEqual(['款号/SKU']);
     expect(formatUiDemoResultSummary(obsAfter, { kind: 'completed' })).toContain('「新建数字档案（基础规格）」表单');
   });
+
+  it('Track B P1-5: recognizes .mist-mail-composer / form.mist-form / [data-ai-guide-form="true"], includes Dropdown filter values, and raises filled/missing caps to 12', () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    const canvas = document.createElement('main');
+    canvas.className = 'mist-canvas';
+
+    // 1) 邮件撰写器 .mist-mail-composer 被识别为活跃全页表单，且支持最多 12 个已填/缺失必填字段 + Dropdown 值
+    const composer = document.createElement('section');
+    composer.className = 'mist-mail-composer';
+    composer.setAttribute('aria-label', '撰写新邮件');
+    setBox(composer, 760, 520);
+    const head = document.createElement('header');
+    head.className = 'mist-mail-composer-head';
+    const h2 = document.createElement('h2');
+    h2.className = 'mist-mail-listtitle';
+    h2.textContent = '撰写新邮件';
+    head.append(h2);
+    composer.append(head);
+
+    // Dropdown 筛选控件
+    const dropdownBtn = document.createElement('button');
+    dropdownBtn.type = 'button';
+    dropdownBtn.className = 'mist-chip';
+    dropdownBtn.setAttribute('aria-haspopup', 'menu');
+    dropdownBtn.dataset.aiGuideLabel = '发件账号';
+    dropdownBtn.dataset.aiGuideOptions = JSON.stringify(['业务邮箱A', '业务邮箱B']);
+    dropdownBtn.dataset.aiGuideValue = '业务邮箱A';
+    dropdownBtn.textContent = '发件账号 业务邮箱A';
+    setBox(dropdownBtn, 160, 32);
+    composer.append(dropdownBtn);
+
+    // 10 个已填字段 + 10 个缺失必填字段（验证上限提升到 12，超过旧上限 6）
+    for (let i = 1; i <= 10; i++) {
+      const inp = document.createElement('input');
+      inp.name = `filled${i}`;
+      inp.setAttribute('aria-label', `已填项${i}`);
+      inp.value = `内容${i}`;
+      setBox(inp, 180, 32);
+      composer.append(inp);
+    }
+    for (let i = 1; i <= 10; i++) {
+      const req = document.createElement('input');
+      req.name = `missing${i}`;
+      req.required = true;
+      req.setAttribute('aria-label', `必填项${i}`);
+      req.value = '';
+      setBox(req, 180, 32);
+      composer.append(req);
+    }
+
+    canvas.append(composer);
+    root.append(canvas);
+    document.body.append(root);
+
+    const obs = collectLiveUiObservation('智能邮箱', root);
+    expect(obs.formTitle).toBe('撰写新邮件');
+    expect(obs.filledFields.some(f => f.label === '发件账号' && f.value === '业务邮箱A')).toBe(true);
+    expect(obs.filledFields).toHaveLength(11);
+    expect(obs.missingRequiredFields).toHaveLength(10);
+
+    // 2) form.mist-form 与 [data-ai-guide-form="true"] 同样被识别为活跃全页表单
+    composer.remove();
+    const formEl = document.createElement('form');
+    formEl.className = 'mist-form';
+    formEl.setAttribute('aria-label', '公司抬头资料');
+    setBox(formEl, 640, 320);
+    const legalInput = document.createElement('input');
+    legalInput.name = 'legalName';
+    legalInput.setAttribute('aria-label', '中文抬头');
+    legalInput.value = '示范纺织有限公司';
+    setBox(legalInput, 200, 32);
+    formEl.append(legalInput);
+    canvas.append(formEl);
+
+    const formObs = collectLiveUiObservation('公司管理', root);
+    expect(formObs.formTitle).toBe('公司抬头资料');
+    expect(formObs.filledFields).toEqual([{ label: '中文抬头', value: '示范纺织有限公司' }]);
+  });
 });

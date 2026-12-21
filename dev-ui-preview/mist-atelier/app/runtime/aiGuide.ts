@@ -33,7 +33,9 @@ const CROSS_PAGE_WAIT_MS = 2500;
 const SECTION_FALLBACK_WAIT_MS = 300;
 const MAX_CURRENT_VALUE_LEN = 40;
 const MAX_FIELD_OPTIONS = 12;
+const MAX_SERIALIZED_FIELD_OPTIONS = 60;
 const MAX_FIELD_OPTION_LEN = 48;
+const MAX_GUIDE_FILL_VALUE_LENGTH = 4000;
 const ALLOWED_GUIDE_ACTIONS = new Set<AiGuideAction>(['highlight', 'navigate', 'click', 'fill', 'select', 'confirm_gate']);
 
 export type GuideTargetKind = 'button' | 'tab' | 'input' | 'link' | 'section';
@@ -76,6 +78,8 @@ export type AiGuideResumableTakeover = {
   intent: string;
   round: number;
   completedSteps: number;
+  origin: AiGuideOrigin;
+  allowAutoDiscardUnsaved: boolean;
 };
 
 export type AiGuideOrigin = 'voice' | 'drawer';
@@ -148,7 +152,50 @@ function collapseText(raw: string | null | undefined, maxLen: number, latinMaxLe
   return cleaned.slice(0, limit);
 }
 
-function inferTargetKind(el: HTMLElement): GuideTargetKind {
+function isDropdownTrigger(el: HTMLElement): boolean {
+  if (el.getAttribute('aria-haspopup') !== 'menu') return false;
+  return (
+    el.hasAttribute('data-ai-guide-options')
+    || el.hasAttribute('data-ai-guide-value')
+    || el.classList.contains('mist-chip')
+  );
+}
+
+function findDirectInteractiveChild(el: HTMLElement): HTMLElement | null {
+  const tag = el.tagName.toLowerCase();
+  const role = (el.getAttribute('role') ?? '').toLowerCase();
+  if (
+    tag === 'input'
+    || tag === 'textarea'
+    || tag === 'select'
+    || tag === 'button'
+    || tag === 'a'
+    || role === 'button'
+    || role === 'tab'
+    || role === 'combobox'
+    || role === 'searchbox'
+    || role === 'switch'
+    || role === 'checkbox'
+    || role === 'radio'
+    || role === 'link'
+    || role === 'option'
+  ) {
+    return null;
+  }
+  const directForm = findDirectFormControl(el);
+  if (directForm) return directForm;
+  const candidates = Array.from(
+    el.querySelectorAll<HTMLElement>(
+      'button[aria-haspopup="menu"], button, [role="checkbox"], [role="switch"], [role="combobox"], [role="radio"], [role="button"]',
+    ),
+  ).filter(child => !child.closest('[data-ai-guide-ignore="true"]') && !child.classList.contains('mist-search-clear'));
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+function inferTargetKind(el: HTMLElement, innerControl?: HTMLElement | null): GuideTargetKind {
+  if (isDropdownTrigger(el) || (innerControl && isDropdownTrigger(innerControl))) {
+    return 'input';
+  }
   const explicit = el.dataset.aiGuideKind as GuideTargetKind | undefined;
   if (explicit && ALLOWED_KINDS.has(explicit)) return explicit;
   const role = el.getAttribute('role');
@@ -157,8 +204,12 @@ function inferTargetKind(el: HTMLElement): GuideTargetKind {
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'combobox' || role === 'searchbox' || role === 'switch' || role === 'checkbox' || role === 'radio') {
     return 'input';
   }
-  if (tag === 'button' || role === 'button' || role === 'row') return 'button';
+  if (tag === 'button' || role === 'button' || role === 'row' || role === 'option') return 'button';
   if (tag === 'a' || role === 'link') return 'link';
+  if (innerControl) {
+    const innerKind = inferTargetKind(innerControl);
+    if (innerKind !== 'section') return innerKind;
+  }
   if (el.querySelector('input, textarea, select')) return 'input';
   return 'section';
 }
@@ -208,11 +259,17 @@ function isSidebarNavTargetEligible(node: HTMLElement, root: HTMLElement | Docum
 }
 
 const DISALLOWED_FIELD_LABEL_RE = /^(?:问小竹|使用手册|帮助|help)$/i;
-const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button[role="radio"], [role="radio"]';
-const PRIMARY_BUTTON_SELECTOR = 'button[type="submit"], button.mist-btn-primary, button.mist-btn-ai, button.mist-btn-danger, button[data-variant="primary"], button[data-variant="ai"], button.mist-back, button.mist-vstep, button[aria-haspopup="menu"]';
-const INTERACTIVE_SEMANTIC_SELECTOR = '[role="tab"], button[aria-pressed], .mist-chip';
+const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button[role="radio"], [role="radio"], button.mist-chip[aria-haspopup="menu"], button[aria-haspopup="menu"][data-ai-guide-options]';
+const PRIMARY_BUTTON_SELECTOR = 'button[type="submit"], button[data-variant="primary"], button[data-variant="ai"], button[data-variant="danger"], button[data-variant="white"], button.mist-back, .mist-vsteps > button, button.mist-step, button[aria-haspopup="menu"], .mist-mail-navitem';
+const SCOPED_ACTION_BUTTON_SELECTOR = '.mist-page-head button, .mist-toolbar button, .mist-action-bar button, .mist-card-h button, .mist-form-foot button, .mist-form-footer button, .mist-sticky-foot button, .mist-mail-composer-foot button';
+const INTERACTIVE_SEMANTIC_SELECTOR = '[role="tab"], button[aria-pressed]:not(.mist-preset-chip), .mist-chip:not(.mist-preset-chip)';
+const CLICKABLE_CARD_SELECTOR = 'button.mist-task, button.mist-card.mist-stat, .mist-related > button';
+const MAIL_ITEM_SELECTOR = 'button[role="option"].mist-mail-item';
 const CLICKABLE_ROW_SELECTOR = 'div[role="row"][data-clickable="true"], tr[data-clickable="true"]';
+const FULL_PAGE_FORM_SELECTOR = '.mist-wizard, .mist-mail-composer, form.mist-form, [data-ai-guide-form="true"]';
 const MAX_CLICKABLE_ROWS = 5;
+const MAX_CLICKABLE_CARDS = 8;
+const MAX_MAIL_ITEMS = 5;
 const DYNAMIC_ADD_ROW_BUTTON_RE = /(?:添加|新增|增加)(?:一行|明细|条目|行|一笔|规格|尺码|颜色|卷号|成分|项目)|^(?:添加|新增|增加)\s*(?:行|明细|条目)$|^(?:上一步|下一步|返回.*|取消|关闭|继续编辑|放弃更改离开|编辑|查看.*|详情|展开.*|收起.*|筛选.*|重置.*|刷新|上一页|下一页|新建.*|新增.*|录入.*|试算.*|核算.*|预览.*)|\b(?:add\s+(?:row|line|item)|next|prev|previous|back|edit|cancel|close|filter|reset|refresh)\b/i;
 
 function truncateCurrentValue(raw: string): string {
@@ -248,22 +305,13 @@ function parseAiGuideOptions(raw: string | null | undefined): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const item of candidates) {
-    if (out.length >= MAX_FIELD_OPTIONS) break;
+    if (out.length >= MAX_SERIALIZED_FIELD_OPTIONS) break;
     const text = truncateFieldOption(item);
     if (!text || seen.has(text)) continue;
     seen.add(text);
     out.push(text);
   }
   return out;
-}
-
-function escapeSelectorAttr(value: string): string {
-  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value);
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}
-
-function cleanFieldLabelText(raw: string | null | undefined): string {
-  return String(raw ?? '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
 }
 
 function slugifySemanticFieldToken(raw: string): string {
@@ -277,57 +325,8 @@ function slugifySemanticFieldToken(raw: string): string {
     .slice(0, 64);
 }
 
-/** 增强版表单字段/控件标签推导：优先读取 data-ai-guide-label、aria-label、aria-labelledby、label[for]、外层 .mist-field 标签与去噪 wrapping label。 */
+/** 统一复用 AiGuideOverlay 的标签推导，保证扫描与定位语义 100% 一致。 */
 function readEnhancedGuideLabel(el: HTMLElement): string {
-  const explicit = cleanFieldLabelText(el.dataset.aiGuideLabel || el.getAttribute('aria-label'));
-  if (explicit) return explicit;
-
-  const labelledBy = el.getAttribute('aria-labelledby')?.trim();
-  if (labelledBy && typeof document !== 'undefined') {
-    const parts = labelledBy
-      .split(/\s+/)
-      .map(id => cleanFieldLabelText(document.getElementById(id)?.textContent))
-      .filter(Boolean);
-    if (parts.length) return parts.join(' ');
-  }
-
-  if (el.id && typeof document !== 'undefined') {
-    const linked = document.querySelector<HTMLLabelElement>(`label[for="${escapeSelectorAttr(el.id)}"]`);
-    const linkedText = cleanFieldLabelText(linked?.textContent);
-    if (linkedText) return linkedText;
-  }
-
-  const fieldWrap = el.closest('.mist-field, .mist-form-row, [data-field]');
-  if (fieldWrap) {
-    const fieldLabel = fieldWrap.querySelector<HTMLElement>('.mist-field-label, .mist-label');
-    if (fieldLabel && !fieldLabel.contains(el)) {
-      const text = cleanFieldLabelText(fieldLabel.textContent);
-      if (text) return text;
-    }
-    const nonWrappingLabel = fieldWrap.querySelector<HTMLElement>('label');
-    if (nonWrappingLabel && !nonWrappingLabel.contains(el)) {
-      const text = cleanFieldLabelText(nonWrappingLabel.textContent);
-      if (text) return text;
-    }
-  }
-
-  const wrappingLabel = el.closest('label');
-  if (wrappingLabel) {
-    const innerFieldLabel = wrappingLabel.querySelector<HTMLElement>('.mist-field-label, .mist-label');
-    if (innerFieldLabel && !innerFieldLabel.contains(el)) {
-      const text = cleanFieldLabelText(innerFieldLabel.textContent);
-      if (text) return text;
-    }
-    const clone = wrappingLabel.cloneNode(true) as HTMLElement;
-    for (const child of clone.querySelectorAll(
-      'input, textarea, select, button, [role="combobox"], [role="listbox"], .mist-select-value, .mist-field-hint, .mist-field-error, [aria-hidden="true"]',
-    )) {
-      child.remove();
-    }
-    const wrapText = cleanFieldLabelText(clone.textContent);
-    if (wrapText) return wrapText;
-  }
-
   return readGuideElementLabel(el);
 }
 
@@ -388,13 +387,19 @@ function selectPrioritizedOptions(allOpts: readonly string[], intentHint?: strin
   ];
 }
 
-function readFormControlMeta(el: HTMLElement, intentHint?: string): Pick<GuideTargetDescriptor, 'required' | 'currentValue' | 'options'> {
+function readFormControlMeta(
+  el: HTMLElement,
+  intentHint?: string,
+  innerControl?: HTMLElement | null,
+): Pick<GuideTargetDescriptor, 'required' | 'currentValue' | 'options'> {
   const control = findDirectFormControl(el);
   const meta: Pick<GuideTargetDescriptor, 'required' | 'currentValue' | 'options'> = {};
+  const sourceEl = (!control && innerControl) ? innerControl : el;
 
-  const fieldWrap = el.closest('.mist-field');
+  const fieldWrap = sourceEl.closest('.mist-field') ?? el.closest('.mist-field');
   const required = Boolean(
     el.getAttribute('aria-required') === 'true'
+    || sourceEl.getAttribute('aria-required') === 'true'
     || (control && ((control as HTMLInputElement).required === true || control.getAttribute('aria-required') === 'true'))
     || fieldWrap?.hasAttribute('data-required')
     || Boolean(fieldWrap?.querySelector('.mist-field-label em')),
@@ -455,41 +460,51 @@ function readFormControlMeta(el: HTMLElement, intentHint?: string): Pick<GuideTa
     return meta;
   }
 
-  if (el.getAttribute('role') === 'switch' || el.getAttribute('role') === 'checkbox' || el.getAttribute('role') === 'radio') {
-    const ariaChecked = el.getAttribute('aria-checked');
+  const sourceRole = sourceEl.getAttribute('role');
+  if (sourceRole === 'switch' || sourceRole === 'checkbox' || sourceRole === 'radio') {
+    const ariaChecked = sourceEl.getAttribute('aria-checked');
     const checked = ariaChecked === 'true'
-      || (ariaChecked === null && (el.getAttribute('data-state') === 'checked' || el.getAttribute('data-checked') === 'true'));
+      || (ariaChecked === null && (sourceEl.getAttribute('data-state') === 'checked' || sourceEl.getAttribute('data-checked') === 'true'));
     meta.currentValue = checked ? 'true' : 'false';
     return meta;
   }
 
-  if (el.getAttribute('role') === 'combobox' || el.hasAttribute('data-ai-guide-options') || el.hasAttribute('data-ai-guide-value')) {
-    const rawComboVal = el.dataset.aiGuideValue
-      || el.getAttribute('aria-valuetext')
-      || (el.getAttribute('aria-haspopup') === 'menu' ? '' : el.textContent)
+  if (
+    sourceRole === 'combobox'
+    || isDropdownTrigger(sourceEl)
+    || sourceEl.hasAttribute('data-ai-guide-options')
+    || sourceEl.hasAttribute('data-ai-guide-value')
+    || el.hasAttribute('data-ai-guide-options')
+    || el.hasAttribute('data-ai-guide-value')
+  ) {
+    const rawComboVal = sourceEl.dataset.aiGuideValue
+      || el.dataset.aiGuideValue
+      || sourceEl.getAttribute('aria-valuetext')
+      || (sourceEl.getAttribute('aria-haspopup') === 'menu' ? '' : sourceEl.textContent)
       || '';
     const cleanComboVal = truncateCurrentValue(rawComboVal);
     if (cleanComboVal && !/^(?:请选择.*|选择.*|select\b.*|--|—)$/i.test(cleanComboVal)) {
       meta.currentValue = cleanComboVal;
     }
-    const explicitOptions = parseAiGuideOptions(el.dataset.aiGuideOptions);
+    const explicitOptions = parseAiGuideOptions(sourceEl.dataset.aiGuideOptions ?? el.dataset.aiGuideOptions);
     if (explicitOptions.length) {
-      meta.options = explicitOptions;
+      meta.options = selectPrioritizedOptions(explicitOptions, intentHint);
     } else {
-      const listboxId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+      const listboxId = sourceEl.getAttribute('aria-controls') || sourceEl.getAttribute('aria-owns');
       const listbox = listboxId && typeof document !== 'undefined' ? document.getElementById(listboxId) : null;
       if (listbox) {
         const opts: string[] = [];
         const optSeen = new Set<string>();
         for (const opt of Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]'))) {
-          if (opts.length >= MAX_FIELD_OPTIONS) break;
+          if (opts.length >= MAX_SERIALIZED_FIELD_OPTIONS) break;
           if ((opt as HTMLButtonElement).disabled || opt.getAttribute('aria-disabled') === 'true') continue;
           const text = truncateFieldOption(opt.textContent ?? '');
           if (!text || optSeen.has(text)) continue;
           optSeen.add(text);
           opts.push(text);
         }
-        if (opts.length) meta.options = opts;
+        const picked = selectPrioritizedOptions(opts, intentHint);
+        if (picked.length) meta.options = picked;
       }
     }
   }
@@ -499,8 +514,9 @@ function readFormControlMeta(el: HTMLElement, intentHint?: string): Pick<GuideTa
 
 /**
  * 扫描当前可见的 [data-ai-guide] 业务控件元素与主区域/顶层弹窗真实表单控件（默认在 .mist-root 内）。
- * 优先扫描顶层 Modal 与主画布 .mist-canvas 页面业务锚点，同时采集表单控件语义（field:<name|id|slug>），
- * 最后追加 .mist-side 内有权限的 nav.*（含折叠分组），严禁包含 *.manual / *.ask / *.assistant 等元入口，上限 64 项。
+ * 1) 顶层阻塞式 Modal 打开时实行严格隔离：仅扫描 topModal 内部控件，绝不混入被遮挡的底层画布或侧栏；
+ * 2) 非模态场景按 Tier 1 表单控件 → Tier 2 业务操作/工具栏/步骤按钮 → Tier 3 页签/非预设筛选 chip → Tier 4 限量卡片/邮件/表格行分桶扫描，
+ *    自动排除 .mist-preset-chip，全页向导/表单内压低侧栏保留配额以防表单底部字段被挤掉，上限 64 项。
  */
 export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: string): GuideTargetDescriptor[] {
   if (typeof document === 'undefined') return [];
@@ -534,23 +550,43 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       seen.add(key);
       scannedNodes.add(node);
       const innerControl = findDirectFormControl(node);
+      const innerInteractive = innerControl ?? findDirectInteractiveChild(node);
       if (innerControl) scannedNodes.add(innerControl);
+      if (innerInteractive) scannedNodes.add(innerInteractive);
 
-      const kind = inferTargetKind(node);
+      const kind = inferTargetKind(node, innerInteractive);
       const label = collapseText(
         node.dataset.aiGuideLabel
-          || (kind === 'input' ? readEnhancedGuideLabel(node) : '')
+          || (kind === 'input' ? readEnhancedGuideLabel(innerInteractive ?? node) : '')
           || node.getAttribute('aria-label')
+          || innerInteractive?.dataset.aiGuideLabel
+          || innerInteractive?.getAttribute('aria-label')
           || node.textContent
           || node.getAttribute('title')
+          || innerInteractive?.getAttribute('title')
           || key,
         48,
         96,
       ) || key;
-      const active = readActiveState(node);
-      const disabledMeta = readDisabledState(node);
-      const formMeta = (kind === 'input' || node.hasAttribute('data-ai-guide-options') || node.hasAttribute('data-ai-guide-value'))
-        ? readFormControlMeta(node, intentHint)
+      const active = readActiveState(node) || Boolean(innerInteractive && readActiveState(innerInteractive));
+      const nodeDisabled = readDisabledState(node);
+      const innerDisabled = innerInteractive ? readDisabledState(innerInteractive) : {};
+      const disabledMeta: { disabled?: boolean; disabledReason?: string } = (nodeDisabled.disabled || innerDisabled.disabled)
+        ? {
+            disabled: true,
+            ...(nodeDisabled.disabledReason || innerDisabled.disabledReason
+              ? { disabledReason: nodeDisabled.disabledReason || innerDisabled.disabledReason }
+              : {}),
+          }
+        : {};
+      const hasFormMetaSource = (
+        kind === 'input'
+        || node.hasAttribute('data-ai-guide-options')
+        || node.hasAttribute('data-ai-guide-value')
+        || Boolean(innerInteractive?.hasAttribute('data-ai-guide-options') || innerInteractive?.hasAttribute('data-ai-guide-value'))
+      );
+      const formMeta = hasFormMetaSource
+        ? readFormControlMeta(node, intentHint, innerInteractive)
         : {};
       const inModal = Boolean(opts.inModal || (topModal && topModal.contains(node)));
 
@@ -566,12 +602,17 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     }
   };
 
-  const collectSemanticFields = (container: ParentNode, inModal: boolean, limit = MAX_GUIDE_TARGETS) => {
-    const pushSemanticNode = (node: HTMLElement, options: { allowRowSuffix?: boolean } = {}): boolean => {
-      if (results.length >= limit) return false;
+  const collectSemanticFields = (container: ParentNode, inModal: boolean, limit = MAX_GUIDE_TARGETS, tier1Limit = limit) => {
+    const pushSemanticNode = (
+      node: HTMLElement,
+      options: { allowRowSuffix?: boolean; cap?: number } = {},
+    ): boolean => {
+      const effectiveCap = options.cap ?? limit;
+      if (results.length >= effectiveCap) return false;
       if (scannedNodes.has(node)) return false;
-      // 任何已挂 data-ai-guide（含被拦截元入口/非法键/重复键）或显式忽略标记的元素均不走语义兜底重复采集
+      // 任何已挂 data-ai-guide（含被拦截元入口/非法键/重复键）、预设快捷 chip 或显式忽略标记的元素均不走语义兜底重复采集
       if (node.hasAttribute('data-ai-guide')) return false;
+      if (node.classList.contains('mist-preset-chip') || node.closest('.mist-preset-chip')) return false;
       if (node.closest('[data-ai-guide-ignore="true"], .mist-side, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) return false;
       if (!isGuideElementVisible(node, visibilityRoot)) return false;
 
@@ -621,32 +662,79 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       return true;
     };
 
-    const primarySelector = inModal
-      ? `${FORM_CONTROL_SELECTOR}, ${INTERACTIVE_SEMANTIC_SELECTOR}, button, [role="button"]`
-      : `${FORM_CONTROL_SELECTOR}, ${INTERACTIVE_SEMANTIC_SELECTOR}, ${PRIMARY_BUTTON_SELECTOR}`;
-    const fieldNodes = container.querySelectorAll<HTMLElement>(primarySelector);
-    for (const node of fieldNodes) {
-      if (results.length >= limit) break;
-      pushSemanticNode(node, { allowRowSuffix: true });
+    // Tier 1: 全部真实表单/筛选控件优先入队，绝不被预设 chip / 列表行挤掉
+    for (const node of container.querySelectorAll<HTMLElement>(FORM_CONTROL_SELECTOR)) {
+      if (results.length >= tier1Limit) break;
+      pushSemanticNode(node, { allowRowSuffix: true, cap: tier1Limit });
     }
 
-    // 非模态场景下额外纳入动态新增明细行按钮（如「添加一行」「新增明细」「增加条目」等普通按钮）
-    if (!inModal && results.length < limit) {
-      const buttons = container.querySelectorAll<HTMLElement>('button, [role="button"]');
-      for (const btn of buttons) {
-        if (results.length >= limit) break;
-        if (scannedNodes.has(btn) || btn.hasAttribute('data-ai-guide')) continue;
-        const label = readEnhancedGuideLabel(btn);
-        if (!label || !DYNAMIC_ADD_ROW_BUTTON_RE.test(label)) continue;
-        pushSemanticNode(btn, { allowRowSuffix: true });
+    // Tier 2: 真实业务主操作 / 向导步骤 / 页头 / 工具栏 / 操作栏 / 表单底栏 / 邮件目录按钮
+    if (results.length < limit) {
+      if (inModal) {
+        const modalButtons = container.querySelectorAll<HTMLElement>(
+          'button:not(.mist-preset-chip):not([role="tab"]):not([role="radio"]):not([role="checkbox"]):not([role="switch"]), [role="button"]:not(.mist-preset-chip)',
+        );
+        for (const btn of modalButtons) {
+          if (results.length >= limit) break;
+          pushSemanticNode(btn, { allowRowSuffix: true });
+        }
+      } else {
+        for (const btn of container.querySelectorAll<HTMLElement>(PRIMARY_BUTTON_SELECTOR)) {
+          if (results.length >= limit) break;
+          pushSemanticNode(btn, { allowRowSuffix: true });
+        }
+        if (results.length < limit) {
+          for (const btn of container.querySelectorAll<HTMLElement>(SCOPED_ACTION_BUTTON_SELECTOR)) {
+            if (results.length >= limit) break;
+            const role = (btn.getAttribute('role') ?? '').toLowerCase();
+            if (role === 'tab' || role === 'radio' || btn.classList.contains('mist-search-clear')) continue;
+            pushSemanticNode(btn, { allowRowSuffix: true });
+          }
+        }
+        // 非模态场景下额外纳入动态新增明细行 / 返回 / 取消 / 编辑等通用按钮
+        if (results.length < limit) {
+          const buttons = container.querySelectorAll<HTMLElement>('button, [role="button"]');
+          for (const btn of buttons) {
+            if (results.length >= limit) break;
+            if (scannedNodes.has(btn) || btn.hasAttribute('data-ai-guide') || btn.classList.contains('mist-preset-chip')) continue;
+            const label = readEnhancedGuideLabel(btn);
+            if (!label || !DYNAMIC_ADD_ROW_BUTTON_RE.test(label)) continue;
+            pushSemanticNode(btn, { allowRowSuffix: true });
+          }
+        }
       }
     }
 
-    // DataTable 可点击列表行：适度限额最多前 5 行，避免挤占 64 项配额
+    // Tier 3: 页签与非预设切换/筛选 chip
+    if (results.length < limit) {
+      for (const node of container.querySelectorAll<HTMLElement>(INTERACTIVE_SEMANTIC_SELECTOR)) {
+        if (results.length >= limit) break;
+        pushSemanticNode(node, { allowRowSuffix: true });
+      }
+    }
+
+    // Tier 4: 可点击任务/指标/关联卡片、邮件列表项与 DataTable 可点击列表行（均设配额上限，防挤占表单字段）
+    if (!inModal && results.length < limit) {
+      let cardCount = 0;
+      for (const card of container.querySelectorAll<HTMLElement>(CLICKABLE_CARD_SELECTOR)) {
+        if (results.length >= limit || cardCount >= MAX_CLICKABLE_CARDS) break;
+        if (pushSemanticNode(card, { allowRowSuffix: true })) {
+          cardCount += 1;
+        }
+      }
+    }
+    if (results.length < limit) {
+      let mailCount = 0;
+      for (const mailItem of container.querySelectorAll<HTMLElement>(MAIL_ITEM_SELECTOR)) {
+        if (results.length >= limit || mailCount >= MAX_MAIL_ITEMS) break;
+        if (pushSemanticNode(mailItem, { allowRowSuffix: true })) {
+          mailCount += 1;
+        }
+      }
+    }
     if (results.length < limit) {
       let rowCount = 0;
-      const rows = container.querySelectorAll<HTMLElement>(CLICKABLE_ROW_SELECTOR);
-      for (const row of rows) {
+      for (const row of container.querySelectorAll<HTMLElement>(CLICKABLE_ROW_SELECTOR)) {
         if (results.length >= limit || rowCount >= MAX_CLICKABLE_ROWS) break;
         if (pushSemanticNode(row, { allowRowSuffix: true })) {
           rowCount += 1;
@@ -655,10 +743,21 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     }
   };
 
-  // 非模态页面预先估算可用侧栏 nav.* 数量，为其保留尾部配额，防止画布语义字段挤掉跨模块导航锚点（同时保持 modal > canvas > nav.* 顺序不变）。
+  // 1. 顶层阻塞式模态弹窗严格隔离（P1-1）：仅扫描弹窗内部控件，绝不附带被遮挡的底层画布或侧边栏导航
+  if (topModal) {
+    collect(topModal.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, inModal: true });
+    collectSemanticFields(topModal, true, MAX_GUIDE_TARGETS, MAX_GUIDE_TARGETS);
+    return results;
+  }
+
+  // 非模态页面预先估算可用侧栏 nav.* 数量，为其保留尾部配额；全页向导/表单内压低 nav 保留额度，确保表单字段永不截断
+  const canvas = scope.querySelector<HTMLElement>('.mist-canvas');
+  const formSearchRoot: ParentNode = canvas ?? scope;
+  const hasActiveFullPageForm = Array.from(formSearchRoot.querySelectorAll<HTMLElement>(FULL_PAGE_FORM_SELECTOR))
+    .some(node => isGuideElementVisible(node, visibilityRoot));
   const side = scope.querySelector<HTMLElement>('.mist-side');
-  let reservedNavSlots = 0;
-  if (!topModal && side) {
+  let navCount = 0;
+  if (side) {
     const navSeen = new Set<string>();
     for (const node of side.querySelectorAll<HTMLElement>('[data-ai-guide]')) {
       const key = (node.dataset.aiGuide ?? '').trim();
@@ -666,25 +765,22 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       if (!isSidebarNavTargetEligible(node, visibilityRoot)) continue;
       navSeen.add(key);
     }
-    reservedNavSlots = Math.min(navSeen.size, 28);
+    navCount = navSeen.size;
   }
+  const reservedNavSlots = hasActiveFullPageForm ? Math.min(navCount, 10) : Math.min(navCount, 28);
   const nonNavSemanticLimit = Math.max(16, MAX_GUIDE_TARGETS - reservedNavSlots);
-
-  // 1. 优先扫描顶层阻塞式模态弹窗内业务控件与表单字段
-  if (topModal) {
-    collect(topModal.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, inModal: true });
-    collectSemanticFields(topModal, true);
-  }
+  const tier1Limit = hasActiveFullPageForm
+    ? Math.max(nonNavSemanticLimit, MAX_GUIDE_TARGETS - Math.min(navCount, 6))
+    : nonNavSemanticLimit;
 
   // 2. 扫描主画布 .mist-canvas 业务控件，再补充其余非侧栏区域控件（兼容无外壳的单测与浮层）
-  const canvas = scope.querySelector<HTMLElement>('.mist-canvas');
   if (canvas) {
     collect(canvas.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
-    collectSemanticFields(canvas, false, nonNavSemanticLimit);
+    collectSemanticFields(canvas, false, nonNavSemanticLimit, tier1Limit);
   }
   collect(scope.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
   if (!canvas) {
-    collectSemanticFields(scope, false, nonNavSemanticLimit);
+    collectSemanticFields(scope, false, nonNavSemanticLimit, tier1Limit);
   }
 
   // 3. 最后追加侧边栏 .mist-side 内有权限的 nav.* 跨模块导航锚点（含折叠分组，仍严格拦截元入口）
@@ -1128,6 +1224,10 @@ const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
   hr: '人事管理',
   bom: 'BOM 与成本',
   reports: '数据报表',
+  mes: '历史加工记录',
+  notifications: '通知中心',
+  search: '搜索结果',
+  assistant: '小竹',
 };
 
 const DETAIL_ID_VIEWS = new Set([
@@ -1451,18 +1551,20 @@ function sanitizeSteps(steps: readonly AiGuideStep[]): AiGuideStep[] {
     const tip = collapseText(step?.tip, 60, 140);
     const action = step?.action && ALLOWED_GUIDE_ACTIONS.has(step.action) ? step.action : undefined;
     const rawView = typeof step?.view === 'string' ? step.view.trim() : '';
-    const value = typeof step?.value === 'string' ? step.value.slice(0, 200) : undefined;
+    const maxValLen = action === 'fill' ? MAX_GUIDE_FILL_VALUE_LENGTH : 200;
+    const value = typeof step?.value === 'string' ? step.value.slice(0, maxValLen) : undefined;
     const isExecutable = Boolean(step?.requiresConfirm || (action && action !== 'highlight'));
+    const isRepeatableClick = action === 'click' && !step?.requiresConfirm && !(value && value.trim());
     const dedupeKey = isExecutable
       ? `${rawView}|${action ?? ''}|${target}|${value ?? ''}`
       : target;
-    if (!target || !GUIDE_TARGET_KEY_RE.test(target) || isDisallowedGuideTarget(target) || seen.has(dedupeKey) || !title || !tip) {
+    if (!target || !GUIDE_TARGET_KEY_RE.test(target) || isDisallowedGuideTarget(target) || (!isRepeatableClick && seen.has(dedupeKey)) || !title || !tip) {
       continue;
     }
     const continueAfterMount = step.continueAfterMount === true
       && !step.requiresConfirm
       && action !== 'confirm_gate';
-    seen.add(dedupeKey);
+    if (!isRepeatableClick) seen.add(dedupeKey);
     clean.push({
       target,
       title,
@@ -1566,21 +1668,41 @@ function computePageTargetsSignature(view: string | undefined): string {
   return `${view ?? ''}|${parts.join(';')}`;
 }
 
-/** 采集暂停时刻的视图、锚点与可见表单控件值签名，用于判断暂停期间是否发生人工修改。 */
+/** 采集暂停时刻的视图、锚点与可见表单/开关/签名/附件状态签名，用于判断暂停期间是否发生人工修改。 */
 function computePauseFormSignature(view: string | undefined): string {
   const base = computePageTargetsSignature(view);
   if (typeof document === 'undefined') return base;
   const scope: ParentNode = document.querySelector('.mist-root') ?? document;
-  const controls = scope.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select');
+  const controls = scope.querySelectorAll<HTMLElement>(
+    'input, textarea, select, [role="switch"], [role="checkbox"], [role="radio"], [data-inked], [data-file-id], [data-file-row]',
+  );
   const values: string[] = [];
-  for (let i = 0; i < controls.length && values.length < 120; i++) {
+  for (let i = 0; i < controls.length && values.length < 200; i++) {
     const el = controls[i];
     if (el.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
     if (el instanceof HTMLInputElement && (el.type === 'hidden' || el.type === 'password')) continue;
-    const key = el.name || el.id || el.getAttribute('aria-label') || el.dataset.aiGuide || `#${i}`;
-    const val = el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')
-      ? (el.checked ? '1' : '0')
-      : el.value;
+    const key = el.getAttribute('name')
+      || el.id
+      || el.getAttribute('aria-label')
+      || el.dataset.aiGuide
+      || el.getAttribute('data-file-id')
+      || el.getAttribute('data-file-row')
+      || `#${i}`;
+    let val = '';
+    if (el instanceof HTMLInputElement) {
+      val = (el.type === 'checkbox' || el.type === 'radio') ? (el.checked ? '1' : '0') : el.value;
+    } else if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+      val = el.value;
+    } else if (el.hasAttribute('data-inked')) {
+      val = `inked:${el.getAttribute('data-inked') ?? '1'}`;
+    } else if (el.hasAttribute('data-file-id') || el.hasAttribute('data-file-row')) {
+      val = `file:${el.getAttribute('data-file-id') || el.getAttribute('data-file-row') || '1'}`;
+    } else {
+      const ariaChecked = el.getAttribute('aria-checked');
+      const checked = ariaChecked === 'true'
+        || (ariaChecked === null && (el.getAttribute('data-state') === 'checked' || el.getAttribute('data-checked') === 'true'));
+      val = checked ? '1' : '0';
+    }
     values.push(`${key}=${val}`);
   }
   return `${base}||${values.join('|')}`;
@@ -2221,6 +2343,30 @@ export function AiGuideProvider({
     const prevPausedSignature = pausedDomSignatureRef.current;
     pausedDomSignatureRef.current = null;
     if (continuationPendingRef.current && pausedDuringContinuationRef.current) {
+      const humanModifiedDuringContinuationPause = Boolean(
+        prevPausedSignature !== null
+        && computePauseFormSignature(currentViewRef.current) !== prevPausedSignature
+        && typeof onRequestContinuationRef.current === 'function',
+      );
+      if (humanModifiedDuringContinuationPause) {
+        const prevSession = continuationSessionRef.current;
+        cancelContinuation();
+        continuationSessionRef.current = {
+          token: continuationTokenRef.current,
+          intent: prevSession.intent,
+          origin: prevSession.origin,
+          allowAutoDiscardUnsaved: prevSession.allowAutoDiscardUnsaved,
+          round: Math.min(prevSession.round, Math.max(0, MAX_CONTINUATION_ROUNDS - 1)),
+          completedSteps: prevSession.completedSteps,
+          cancelled: false,
+          lastActionFingerprints: new Map(),
+          notifiedConfirmSteps: new Set(),
+          lastWaitingConfirmIndex: null,
+          retrySource: null,
+        };
+        triggerContinuationRef.current(0, { resumedAfterHumanIntervention: true });
+        return;
+      }
       pausedDuringContinuationRef.current = false;
       setAgentStatus('continuing');
       setActiveGuide(prev => (prev?.agentMode ? { ...prev, agentStatusText: uiText('正在识别新页面表单…') } : prev));
@@ -2248,7 +2394,7 @@ export function AiGuideProvider({
       return;
     }
     executorRef.current?.resume();
-  }, []);
+  }, [cancelContinuation]);
 
   const dismissTakeover = React.useCallback(() => {
     resumableTakeoverRef.current = null;
@@ -2266,6 +2412,8 @@ export function AiGuideProvider({
           intent: prevSession.intent,
           round: prevSession.round,
           completedSteps: prevSession.completedSteps + completedInBatch,
+          origin: prevSession.origin,
+          allowAutoDiscardUnsaved: prevSession.allowAutoDiscardUnsaved,
         }
       : null;
     activeGuideRef.current = null;
@@ -2291,8 +2439,8 @@ export function AiGuideProvider({
     continuationSessionRef.current = {
       token: continuationTokenRef.current,
       intent: saved.intent,
-      origin: 'drawer',
-      allowAutoDiscardUnsaved: false,
+      origin: saved.origin,
+      allowAutoDiscardUnsaved: saved.allowAutoDiscardUnsaved,
       round: Math.min(saved.round, Math.max(0, MAX_CONTINUATION_ROUNDS - 1)),
       completedSteps: saved.completedSteps,
       cancelled: false,
@@ -2319,7 +2467,7 @@ export function AiGuideProvider({
         agentMode: true,
         agentStatusText: uiText('正在重试当前步骤…'),
       });
-      executorRef.current?.start(retry.steps);
+      executorRef.current?.start(retry.steps, { allowAutoDiscardUnsaved: session.allowAutoDiscardUnsaved });
       return;
     }
     if (retry.kind === 'continuation') {
