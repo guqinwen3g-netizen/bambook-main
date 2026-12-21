@@ -75,7 +75,7 @@ export type MistMailAction =
   | { kind: 'send'; requestKey: string; draftId?: string; input?: Record<string, unknown>; forwardOfId?: string }
   | { kind: 'retry'; sendId: string; confirmUnknown?: boolean }
   | { kind: 'verify'; sendId: string };
-export interface MistMailResult { sync?: { remaining?: number; failedFolders?: string[]; error?: string | null; [key: string]: unknown }; send?: { id: string; status: string; message?: string; replayed?: boolean; recovered?: boolean; recoveredFor?: string; found?: boolean; foundIn?: string[]; confirmed?: boolean; recipients?: Array<{ address: string; status: string }> } }
+export interface MistMailResult { sync?: { remaining?: number; failedFolders?: string[]; error?: string | null; [key: string]: unknown }; send?: { id: string; status: string; message?: string; replayed?: boolean; recovered?: boolean; recoveredFor?: string; found?: boolean; foundIn?: string[]; confirmed?: boolean; recipients?: Array<{ address: string; status: string }> }; persisted?: boolean }
 const Context = React.createContext<MistWorkspaceContext | null>(null);
 const BASE = '/api/mist/workspaces';
 const nonempty = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
@@ -816,7 +816,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       assertSource(authority,boundEpoch,boundWorkspaceId);const value=envelope(data.workspace,authority.userId!,boundWorkspaceId);
       if(intent)writeMailClaim(authority.userId!,mailSendAcknowledged(data,value,intent,authority.userId!));
       put(value,authority);if(intent)clearPending(authority);
-      return {...(data.sync?{sync:data.sync}:{}),...(data.send?{send:data.send}:{})};
+      return {...(data.sync?{sync:data.sync}:{}),...(data.send?{send:data.send}:{}),...(data.persisted===false?{persisted:false}:{})};
     }catch(failure){
       if(intent&&(pendingRef.current as Pending|null)?.requestId===intent.requestId&&mounted.current&&live.current.key===authority.key&&live.current.userId===authority.userId){
         if(mailReviewCode(failure)){holdForReview(intent,(failure as Error).message,authority);if(live.current.key===authority.key&&scopeEpoch.current===boundEpoch&&snapshot.current?.id===boundWorkspaceId)await load(authority,boundWorkspaceId).catch(()=>undefined);throw failure;}

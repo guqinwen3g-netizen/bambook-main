@@ -1009,9 +1009,11 @@ it('W4-C P0-1: masks purchaseCny & costCny on affected rows, ignores self-alloca
   const purchaseStat = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('采购成本'));
   expect(purchaseStat?.textContent).toContain('已隐藏');
 
-  // Detail drawer for affected order hides margin & shows 内部加成率: 已隐藏
+  // Detail drawer for affected order hides margin, hides purchase breakdown lines (anti-back-solve), & shows 内部加成率: 已隐藏
   await click(rowOf('SO-GAR-AFF'));
   const garDetail = document.querySelector('[data-order-cost-detail="gar-aff-w4c"]') as HTMLElement;
   expect(garDetail.textContent).toContain('内部加成率');
   expect(garDetail.textContent).toContain('已隐藏');
+  expect(garDetail.textContent).not.toContain('PO-IS');
+  expect(garDetail.querySelector('table[aria-label="采购成本"]')).toBeNull();
 });

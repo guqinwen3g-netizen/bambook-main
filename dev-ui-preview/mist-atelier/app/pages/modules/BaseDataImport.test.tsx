@@ -649,7 +649,7 @@ describe('BaseDataImport 并发与工作区切换', () => {
       expect(capturedConv.files).toEqual([badFile]);
       expect(capturedConv.question).toContain('missing-currency.csv');
       expect(capturedConv.question).toContain('不要跳过确认直接写入');
-      expect(go).toHaveBeenCalledWith('assistant');
+      expect(go).toHaveBeenCalledWith('assistant', undefined, { section: 'drawer' });
       expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 
       // Without ai:chat, Xiaozhu handoff button is hidden

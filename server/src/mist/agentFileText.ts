@@ -31,21 +31,21 @@ const MARKUP_XLS_BYTES_MAX = 4 * 1024 * 1024;
 const MARKUP_XLS_COLS_MAX = 64;
 const MARKUP_XLS_CELL_CHARS_MAX = 4_000;
 
-const MARKUP_NAMED_ENTITIES: Record<string, string> = {
+const MARKUP_NAMED_ENTITIES: Record<string, string> = Object.assign(Object.create(null), {
   amp: '&',
   lt: '<',
   gt: '>',
   quot: '"',
   apos: "'",
   nbsp: ' ',
-};
+});
 
 function decodeMarkupEntities(input: string): string {
   if (!input.includes('&')) return input;
   return input.replace(/&(?:#(\d{1,7})|#x([0-9a-fA-F]{1,6})|([a-zA-Z]{2,8}));/g, (full, dec, hex, named) => {
     if (named) {
-      const hit = MARKUP_NAMED_ENTITIES[String(named).toLowerCase()];
-      return hit ?? full;
+      const key = String(named).toLowerCase();
+      return Object.prototype.hasOwnProperty.call(MARKUP_NAMED_ENTITIES, key) ? MARKUP_NAMED_ENTITIES[key] : full;
     }
     const code = dec ? Number.parseInt(String(dec), 10) : Number.parseInt(String(hex), 16);
     if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return '';
@@ -105,7 +105,7 @@ function decodeBoundedMarkupBytes(bytes: Uint8Array): { text: string; byteTrunca
 }
 
 function isMarkupExcelHead(bytes: Uint8Array): boolean {
-  const sample = bytes.subarray(0, Math.min(bytes.length, 512));
+  const sample = bytes.subarray(0, Math.min(bytes.length, 2048));
   let head = '';
   if (sample.length >= 2 && sample[0] === 0xff && sample[1] === 0xfe) {
     const evenLen = (sample.length - 2) & ~1;
@@ -125,22 +125,27 @@ function isMarkupExcelHead(bytes: Uint8Array): boolean {
   return /^<(?:!doctype\b|\?xml\b|\?mso-application\b|html\b|head\b|meta\b|body\b|table\b|(?:[a-z0-9_-]+:)?(?:workbook|worksheet)\b)/i.test(cleanHead);
 }
 
-/** O(n) quote-aware scan for the closing `>` of a markup tag starting at `start`. */
+/** O(n) quote-aware scan for the closing `>` of a markup tag starting at `start` (only enters quote state immediately after `=`). */
 function findMarkupTagEnd(src: string, start: number): { end: number; selfClosing: boolean } | null {
   let quote = 0;
+  let lastNonSpace = 0;
   for (let i = start + 1; i < src.length; i++) {
     const ch = src.charCodeAt(i);
     if (quote) {
-      if (ch === quote) quote = 0;
+      if (ch === quote) {
+        quote = 0;
+        lastNonSpace = 0;
+      }
       continue;
     }
-    if (ch === 34 || ch === 39) {
+    if ((ch === 34 || ch === 39) && lastNonSpace === 61) {
       quote = ch;
       continue;
     }
     if (ch === 62) {
       return { end: i, selfClosing: i > start + 1 && src.charCodeAt(i - 1) === 47 };
     }
+    if (ch > 32) lastNonSpace = ch;
   }
   return null;
 }
@@ -226,18 +231,24 @@ function extractSpreadsheetMlText(markup: string, limit: number, byteTruncated: 
   let inCell = false;
   let inDataDepth = 0;
   let cellBuf = '';
+  let cellMergeAcross = 0;
   let skipDepth = 0;
 
   const flushCell = () => {
     if (!inRow || !inCell) return;
     if (colCursor < MARKUP_XLS_COLS_MAX) {
-      const normalized = decodeMarkupEntities(cellBuf).replace(/[\r\n\t]+/g, ' ').trim();
+      const normalized = cellBuf.replace(/[\r\n\t]+/g, ' ').trim();
       currentRow.push(normalized);
     }
     colCursor++;
+    for (let m = 0; m < cellMergeAcross; m++) {
+      if (colCursor < MARKUP_XLS_COLS_MAX) currentRow.push('');
+      colCursor++;
+    }
     inCell = false;
     inDataDepth = 0;
     cellBuf = '';
+    cellMergeAcross = 0;
   };
 
   const flushRow = (): boolean => {
@@ -297,7 +308,8 @@ function extractSpreadsheetMlText(markup: string, limit: number, byteTruncated: 
     const textEnd = lt === -1 ? n : lt;
     if (textEnd > pos && inCell && inDataDepth > 0 && skipDepth === 0 && cellBuf.length < MARKUP_XLS_CELL_CHARS_MAX) {
       const remain = MARKUP_XLS_CELL_CHARS_MAX - cellBuf.length;
-      cellBuf += markup.slice(pos, Math.min(textEnd, pos + remain));
+      const decoded = decodeMarkupEntities(markup.slice(pos, Math.min(textEnd, pos + remain * 2)));
+      cellBuf += decoded.slice(0, remain);
     }
     if (lt === -1) break;
 
@@ -376,13 +388,22 @@ function extractSpreadsheetMlText(markup: string, limit: number, byteTruncated: 
             colCursor = targetCol;
           }
         }
+        const mergeRaw = readMarkupAttr(attrs, 'mergeacross');
+        const parsedMerge = mergeRaw && /^\d{1,3}$/.test(mergeRaw)
+          ? Math.min(MARKUP_XLS_COLS_MAX, Math.max(0, Number.parseInt(mergeRaw, 10)))
+          : 0;
         if (tagEnd.selfClosing) {
           if (colCursor < MARKUP_XLS_COLS_MAX) currentRow.push('');
           colCursor++;
+          for (let m = 0; m < parsedMerge; m++) {
+            if (colCursor < MARKUP_XLS_COLS_MAX) currentRow.push('');
+            colCursor++;
+          }
         } else {
           inCell = true;
           inDataDepth = 0;
           cellBuf = '';
+          cellMergeAcross = parsedMerge;
         }
       }
     } else if (localName === 'data') {
@@ -431,20 +452,49 @@ function extractHtmlTableText(markup: string, limit: number, byteTruncated: bool
   let currentRow: string[] = [];
   let inCell = false;
   let cellBuf = '';
+  let cellColSpan = 1;
+  let cellRowSpan = 1;
+  let pendingRowSpans: number[] = [];
+
+  const fillRowSpanCarry = () => {
+    while (currentRow.length < MARKUP_XLS_COLS_MAX && (pendingRowSpans[currentRow.length] ?? 0) > 0) {
+      pendingRowSpans[currentRow.length]--;
+      currentRow.push('');
+    }
+  };
+
+  const commitCellSpans = (text: string, colSpan: number, rowSpan: number) => {
+    fillRowSpanCarry();
+    const startCol = currentRow.length;
+    if (startCol < MARKUP_XLS_COLS_MAX) {
+      currentRow.push(text);
+      if (rowSpan > 1) pendingRowSpans[startCol] = Math.max(pendingRowSpans[startCol] ?? 0, rowSpan - 1);
+    }
+    for (let k = 1; k < colSpan; k++) {
+      const col = startCol + k;
+      if (col >= MARKUP_XLS_COLS_MAX) break;
+      currentRow.push('');
+      if (rowSpan > 1) pendingRowSpans[col] = Math.max(pendingRowSpans[col] ?? 0, rowSpan - 1);
+    }
+  };
 
   const flushCell = () => {
     if (!inCell) return;
-    if (currentRow.length < MARKUP_XLS_COLS_MAX) {
-      const normalized = decodeMarkupEntities(cellBuf).replace(/[\s\u00A0]+/g, ' ').trim();
-      currentRow.push(normalized);
-    }
+    const normalized = decodeMarkupEntities(cellBuf).replace(/[\s\u00A0]+/g, ' ').trim();
+    commitCellSpans(normalized, cellColSpan, cellRowSpan);
     inCell = false;
     cellBuf = '';
+    cellColSpan = 1;
+    cellRowSpan = 1;
   };
 
   const flushRow = (): boolean => {
     if (!inRow) return false;
     flushCell();
+    fillRowSpanCarry();
+    for (let c = currentRow.length; c < pendingRowSpans.length; c++) {
+      if ((pendingRowSpans[c] ?? 0) > 0) pendingRowSpans[c]--;
+    }
     inRow = false;
     if (tableRowCount >= XLS_ROWS_MAX) {
       truncated = true;
@@ -478,6 +528,7 @@ function extractHtmlTableText(markup: string, limit: number, byteTruncated: bool
     tableRowCount = 0;
     inCaption = false;
     captionBuf = '';
+    pendingRowSpans = [];
   };
 
   const openTable = (): boolean => {
@@ -490,6 +541,7 @@ function extractHtmlTableText(markup: string, limit: number, byteTruncated: bool
     currentTableName = '';
     currentLines = [];
     tableRowCount = 0;
+    pendingRowSpans = [];
     return true;
   };
 
@@ -530,13 +582,23 @@ function extractHtmlTableText(markup: string, limit: number, byteTruncated: bool
 
     const header = parseMarkupTagHeader(markup, lt, tagEnd.end, tagEnd.selfClosing);
     if (!header) continue;
-    const { closing, localName } = header;
+    const { closing, localName, attrs } = header;
 
     if (!closing && !tagEnd.selfClosing && SKIP_RAW_ELEMENTS.has(localName)) {
       const closeNeedle = `</${localName}`;
-      let closePos = lowerMarkup.indexOf(closeNeedle, pos);
-      if (closePos === -1) break;
-      const closeGt = markup.indexOf('>', closePos + closeNeedle.length);
+      let searchFrom = pos;
+      let closeGt = -1;
+      while (searchFrom < n) {
+        const closePos = lowerMarkup.indexOf(closeNeedle, searchFrom);
+        if (closePos === -1) break;
+        const afterIdx = closePos + closeNeedle.length;
+        const afterCh = afterIdx < n ? markup.charCodeAt(afterIdx) : 62;
+        if (afterCh === 62 || afterCh <= 32 || afterCh === 47) {
+          closeGt = markup.indexOf('>', afterIdx);
+          break;
+        }
+        searchFrom = afterIdx;
+      }
       if (closeGt === -1) break;
       pos = closeGt + 1;
       continue;
@@ -551,6 +613,13 @@ function extractHtmlTableText(markup: string, limit: number, byteTruncated: bool
           if (!openTable()) break;
         }
         tableDepth++;
+      }
+    } else if (tableDepth > 1 && inCell) {
+      // 嵌套表格内部标签保留空格分隔，避免截断外层单元格或把子表行混入外层列。
+      if (localName === 'tr' || localName === 'td' || localName === 'th' || SPACE_BREAK_TAGS.has(localName)) {
+        if (cellBuf.length > 0 && cellBuf.length < MARKUP_XLS_CELL_CHARS_MAX && !/\s$/.test(cellBuf)) {
+          cellBuf += ' ';
+        }
       }
     } else if (localName === 'caption') {
       if (closing) {
@@ -591,11 +660,21 @@ function extractHtmlTableText(markup: string, limit: number, byteTruncated: bool
           inRow = true;
           currentRow = [];
         }
+        const csRaw = readMarkupAttr(attrs, 'colspan');
+        const rsRaw = readMarkupAttr(attrs, 'rowspan');
+        const colSpan = csRaw && /^\d{1,3}$/.test(csRaw)
+          ? Math.min(MARKUP_XLS_COLS_MAX, Math.max(1, Number.parseInt(csRaw, 10)))
+          : 1;
+        const rowSpan = rsRaw && /^\d{1,3}$/.test(rsRaw)
+          ? Math.min(MARKUP_XLS_COLS_MAX, Math.max(1, Number.parseInt(rsRaw, 10)))
+          : 1;
         if (tagEnd.selfClosing) {
-          if (currentRow.length < MARKUP_XLS_COLS_MAX) currentRow.push('');
+          commitCellSpans('', colSpan, rowSpan);
         } else {
           inCell = true;
           cellBuf = '';
+          cellColSpan = colSpan;
+          cellRowSpan = rowSpan;
         }
       }
     } else if (inCell && SPACE_BREAK_TAGS.has(localName)) {

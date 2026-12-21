@@ -819,7 +819,7 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     expect(capturedConv.files[0]).toBe(badFile);
     expect(capturedConv.question).toContain('complex-po.xls');
     expect(capturedConv.question).toContain('不要跳过确认直接建单');
-    expect(go).toHaveBeenCalledWith('assistant');
+    expect(go).toHaveBeenCalledWith('assistant', undefined, { section: 'drawer' });
     expect(store.run).not.toHaveBeenCalled();
 
     // 3) Without ai:chat permission, Xiaozhu handoff button is hidden

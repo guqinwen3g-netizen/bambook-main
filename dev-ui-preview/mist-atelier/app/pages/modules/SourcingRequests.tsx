@@ -335,7 +335,9 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
   const priceHidden = isRfqPriceMasked(r, canSeePrice);
   const cmp = rfqComparison(state, r, day), isOpen = r.state === 'open', history = r.quotes.filter(q => q.supersededAt);
   const displayRows: RfqComparisonRow[] = priceHidden
-    ? cmp.rows.map(x => ({ ...x, cnyUnit: null, comparable: false, lowest: false, rank: null }))
+    ? [...cmp.rows]
+        .sort((a, b) => Number(a.quote.declined) - Number(b.quote.declined) || a.quote.supplier.localeCompare(b.quote.supplier))
+        .map(x => ({ ...x, cnyUnit: null, comparable: false, lowest: false, rank: null }))
     : cmp.rows;
   const pendingIds = r.supplierIds.filter(id => !rfqCurrentQuotes(r).some(q => q.supplierId === id));
   const pendingSupplierRecords = pendingIds.map(id => state.market.suppliers.find(s => s.id === id)).filter((s): s is NonNullable<typeof s> => !!s);

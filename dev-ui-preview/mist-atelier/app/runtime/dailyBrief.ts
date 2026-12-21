@@ -142,11 +142,14 @@ export function useDailyBrief(
     }
   }, [scope, base, locale, request, clearPoll]);
 
+  const refreshingRef = React.useRef(false);
+
   React.useEffect(() => {
     generationRef.current += 1;
     clearPoll();
     controllerRef.current?.abort();
     controllerRef.current = null;
+    refreshingRef.current = false;
     setRefreshing(false);
     if (!scope || !base) return;
     void fetchBrief(0);
@@ -155,16 +158,18 @@ export function useDailyBrief(
       clearPoll();
       controllerRef.current?.abort();
       controllerRef.current = null;
+      refreshingRef.current = false;
     };
   }, [scope, base, fetchBrief, clearPoll]);
 
   const refresh = React.useCallback(async () => {
-    if (!scope || !base || refreshing) return;
+    if (!scope || !base || refreshingRef.current) return;
     clearPoll();
     const serial = ++generationRef.current;
     controllerRef.current?.abort();
     const abort = new AbortController();
     controllerRef.current = abort;
+    refreshingRef.current = true;
     setRefreshing(true);
     try {
       const result = await withRequestDeadline(
@@ -199,9 +204,12 @@ export function useDailyBrief(
       const status = (err as { status?: number })?.status;
       if (status === 401) onUnauthorizedRef.current?.(err);
     } finally {
-      if (activeScopeRef.current === scope) setRefreshing(false);
+      if (serial === generationRef.current && activeScopeRef.current === scope) {
+        refreshingRef.current = false;
+        setRefreshing(false);
+      }
     }
-  }, [scope, base, locale, request, refreshing, clearPoll, fetchBrief]);
+  }, [scope, base, locale, request, clearPoll, fetchBrief]);
 
   const isCurrent = Boolean(scope) && snapshot.scope === scope;
   return {

@@ -169,7 +169,7 @@ describe('W4-B MailReviewPanel UX, abort safety, retry, attachments & subject tr
     const state = createMistState({ id: () => 'id-2', now: '2026-12-20T00:00:00Z', actorName: '测试' }, 'empty');
     let latestQuestion = '';
     function Probe() {
-      latestQuestion = useAssistantConversation('sess-mail:ws-mail').question;
+      latestQuestion = useAssistantConversation('sess-mail:ws-mail', 'u-mail:ws-mail').question;
       return null;
     }
 
@@ -177,7 +177,7 @@ describe('W4-B MailReviewPanel UX, abort safety, retry, attachments & subject tr
       root.render(
         <MistRoot>
           <ToastProvider>
-            <AssistantConversationProvider scope="sess-mail:ws-mail">
+            <AssistantConversationProvider scope="sess-mail:ws-mail" storageScope="u-mail:ws-mail">
               <Probe />
               <MailReviewPanel message={msg} state={state} can locked={false} exec={vi.fn()} onOpen={vi.fn()} />
             </AssistantConversationProvider>
@@ -192,10 +192,10 @@ describe('W4-B MailReviewPanel UX, abort safety, retry, attachments & subject tr
     expect(match![1].length).toBeLessThanOrEqual(80);
     expect(match![1].endsWith('…')).toBe(true);
 
-    // 2) Direct attachment handoff button sets question with attachment name and navigates to assistant
+    // 2) Direct attachment handoff button sets question with attachment name and navigates to fresh assistant drawer
     await act(async () => getByRole(host, 'button', { name: '交给小竹核对附件' }).click());
     expect(latestQuestion).toContain('PO-2026-明细.xlsx');
-    expect(seam.go).toHaveBeenCalledWith('assistant');
+    expect(seam.go).toHaveBeenCalledWith('assistant', undefined, { section: 'drawer' });
 
     // 3) FailureNotice exposes retry button that re-invokes analyze
     await act(async () => getByRole(host, 'button', { name: '重新整理' }).click());
@@ -204,5 +204,68 @@ describe('W4-B MailReviewPanel UX, abort safety, retry, attachments & subject tr
     await act(async () => getByRole(host, 'button', { name: '重试' }).click());
     expect(calls).toBe(2);
     expect(host.textContent).not.toContain('模型服务暂时繁忙');
+  });
+
+  it('W4 Red Team P1-7 & P0-1: cancelAnalyze bumps generation so stale finally cannot unlock retry, and persisted=false marks ephemeral preview', async () => {
+    let resolveFirst!: () => void;
+    let resolveSecond!: (value: { persisted?: boolean }) => void;
+    let callNum = 0;
+    seam.mail = vi.fn((_action: any, opts?: { signal?: AbortSignal }) => {
+      callNum += 1;
+      if (callNum === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = () => resolve({});
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+
+    const msg = makeMessage({ id: 'm-race' });
+    const state = createMistState({ id: () => 'id-3', now: '2026-12-20T00:00:00Z', actorName: '测试' }, 'empty');
+    await act(async () => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <AssistantConversationProvider scope="sess-mail:ws-mail" storageScope="u-mail:ws-mail">
+              <MailReviewPanel message={msg} state={state} can locked={false} exec={vi.fn()} onOpen={vi.fn()} />
+            </AssistantConversationProvider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+
+    // Start #1 -> cancel -> immediately start #2 -> settle #1 late -> #2 must STILL be busy with cancel button visible
+    await act(async () => getByRole(host, 'button', { name: 'AI 整理' }).click());
+    await act(async () => getByRole(document.body, 'button', { name: '开始整理' }).click());
+    await act(async () => getByRole(host, 'button', { name: '取消' }).click());
+    await act(async () => getByRole(host, 'button', { name: 'AI 整理' }).click());
+    await act(async () => getByRole(document.body, 'button', { name: '开始整理' }).click());
+    await act(async () => { resolveFirst(); await Promise.resolve(); });
+    expect(getByRole(host, 'button', { name: '取消' })).toBeTruthy();
+
+    // Settle #2 with persisted=false -> ephemeral banner shown and 复核资料 disabled if analysis present
+    await act(async () => { resolveSecond({ persisted: false }); await Promise.resolve(); });
+    const msgWithAnalysis = makeMessage({
+      id: 'm-race',
+      analysis: {
+        id: 'ep-1', at: '2026-12-20T08:05:00Z', actor: '业务员', sourceHash: 'h', category: '询价',
+        summary: '已脱敏预览', fields: [], warnings: [], truncated: false, attachmentCount: 0,
+      },
+    });
+    await act(async () => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <AssistantConversationProvider scope="sess-mail:ws-mail" storageScope="u-mail:ws-mail">
+              <MailReviewPanel message={msgWithAnalysis} state={state} can locked={false} exec={vi.fn()} onOpen={vi.fn()} />
+            </AssistantConversationProvider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    expect(host.textContent).toContain('脱敏只读预览');
+    expect((getByRole(host, 'button', { name: '复核资料' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

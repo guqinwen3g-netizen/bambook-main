@@ -343,15 +343,22 @@ it('W4-B P0-5: passes disableThinking, dynamic locale Xiaozhu persona, validateR
   expect(savedMasked.summary).not.toContain('88.50');
   expect(savedMasked.summary).not.toContain('22%');
   expect(savedMasked.warnings[0]).not.toContain('22%');
+  // P0-1: Shared mailbox masked analysis returns ephemeral preview (persisted: false) and NEVER corrupts persistent DB row.analysis
+  expect((maskedRes as { persisted?: boolean }).persisted).toBe(false);
+  const dbAfterNoCost = await f.repo.get(f.actor, f.ws.id);
+  expect(dbAfterNoCost.state.email.messages.find(m => m.id === costMsg.id)?.analysis).toBeUndefined();
 
-  const withCostActor = { ...f.actor, permissionCeiling: ['ai:chat', 'emails:read', 'emails:write', 'pricing:read'] };
+  const withCostActor = { ...f.actor, permissionCeiling: ['ai:chat', 'emails:read', 'emails:write', 'pricing:read', 'procurement:write'] };
   const unmaskedSpy = vi.fn().mockResolvedValueOnce(JSON.stringify({
     category: '询价',
     summary: '核对 1,200 件及成本 88.50 USD',
     fields: [{ field: '数量', value: '1,200 件', source: 'body', quote: '双面羊毛城市大衣 1,200 件' }],
     warnings: [],
   }));
-  await analyzeEmail(f.repo, withCostActor, f.ws.id, costMsg.id, { consent: true }, undefined, { ...f.deps, complete: unmaskedSpy });
+  const fullRes = await analyzeEmail(f.repo, withCostActor, f.ws.id, costMsg.id, { consent: true }, undefined, { ...f.deps, complete: unmaskedSpy });
   const sentWithCost = JSON.stringify(unmaskedSpy.mock.calls[0][0].messages);
   expect(sentWithCost).toContain('88.50');
+  expect((fullRes as { persisted?: boolean }).persisted).not.toBe(false);
+  const dbAfterFull = await f.repo.get(f.actor, f.ws.id);
+  expect(dbAfterFull.state.email.messages.find(m => m.id === costMsg.id)?.analysis?.summary).toContain('88.50');
 });

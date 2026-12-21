@@ -2444,4 +2444,105 @@ describe('W177 internalSupply.markupPercent read-side redaction', () => {
     // Raw state untouched
     expect(state).toEqual(before);
   });
+
+  it('W4 Red Team P0/P1: masks otherReceipt stockMovements.note, receiveOther proposals/unitCost, quotation feedback extras, and granular shared mailbox prose', () => {
+    const state = empty();
+    state.fulfillment.stock = [
+      {
+        id: 'st-other-rt',
+        sourceKind: 'other',
+        name: '余料A',
+        unit: '米',
+        quantity: 20,
+        available: 20,
+        location: 'A-1',
+        otherReceipt: { reason: 'leftover', source: '退料', evidence: '单价 48.50 CNY/米 合计 970 CNY', unitCost: 48.5, currency: 'CNY' },
+      } as any,
+    ];
+    state.fulfillment.stockMovements = [
+      { id: 'mv-other-rt', stockId: 'st-other-rt', kind: 'receive', quantity: 20, at: '2026-10-10T00:00:00Z', actor: '仓管', note: '退料单 单价 48.50 CNY/米 合计 970 CNY' } as any,
+    ];
+    state.agentProposals = [
+      {
+        id: 'prop-receive-other',
+        ownerId: 'u-reader',
+        state: 'pending',
+        summary: ['其他入库 单价 48.50 CNY/米'],
+        command: { type: 'fulfillment.stock.receiveOther', payload: { name: '余料A', unitCost: 48.5, evidence: '单价 48.50 CNY/米' } },
+      } as any,
+    ];
+    state.market.quotations = [
+      {
+        id: 'q-rt',
+        code: 'QT-RT-1',
+        customerId: 'c-1',
+        currency: 'USD',
+        note: '备注：核算成本 28 USD，毛利率 33%，客户报价 USD 45/件',
+        responseEvidence: '客户反馈，底价 27 USD',
+        lines: [{ id: 'ql-rt', name: '外套', qty: '100', unit: '件', price: '45', cost: '28', skipped: { reason: '低于毛利率 20%' } }],
+        feedback: [
+          {
+            id: 'fb-rt',
+            input: {
+              receivedOn: '2026-10-14',
+              nextAction: '核实成本 28 USD 后再议',
+              lines: [{ lineId: 'ql-rt', conditions: '底价 26.5 USD 条件' }],
+            },
+          },
+        ],
+      } as any,
+    ];
+    state.email = {
+      accounts: [{ id: 'acc-sh', kind: 'shared', ownerId: 'owner', address: 'sales@example.test', displayName: '公共邮箱', memberIds: ['u-log', 'u-sales'] }],
+      messages: [
+        {
+          id: 'm-sh',
+          accountId: 'acc-sh',
+          folder: 'inbox',
+          subject: '海运费 USD 1800 与成本 36.50 CNY',
+          body: '客户报价 USD 45/件，海运费 USD 1800，工厂采购价 25 CNY，单件成本 36.50 CNY，毛利率 22%。',
+          analysis: { summary: '海运费 USD 1800，成本 36.50 CNY，毛利率 22%', fields: [{ field: '运费', value: 'USD 1800', quote: '海运费 USD 1800' }], warnings: [] },
+          submissions: [{ id: 's1', resolution: { outcome: 'handled', note: '已核对毛利率 22% 与海运费 USD 1800' } }],
+        },
+      ],
+      drafts: [],
+      sends: [],
+      templates: [],
+    } as any;
+
+    // 1. P0-1 & P0-2: otherReceipt movement note + receiveOther proposal unitCost masked for inventory-only reader
+    const inv = projectState(state, actor(['inventory:read'], 'u-reader'), empty, 'owner').state;
+    expect(inv.fulfillment.stockMovements[0].note).not.toContain('48.50');
+    expect(inv.fulfillment.stockMovements[0].note).not.toContain('970');
+    const prop = inv.agentProposals[0] as any;
+    expect(prop.command.payload.unitCost).toBeUndefined();
+    expect(JSON.stringify(prop)).not.toContain('48.50');
+
+    // 2. P1-5: quotation note / responseEvidence / skipped.reason / feedback.nextAction / feedback.lines[].conditions masked while preserving customer USD 45
+    const qView = projectState(state, actor(['quotations:read'], 'u-sales'), empty, 'owner').state.market.quotations[0] as any;
+    expect(qView.note).not.toContain('28');
+    expect(qView.note).not.toContain('33%');
+    expect(qView.note).toContain('USD 45');
+    expect(qView.responseEvidence).not.toContain('27');
+    expect(qView.lines[0].skipped.reason).not.toContain('20%');
+    expect(qView.feedback[0].input.nextAction).not.toContain('28');
+    expect(qView.feedback[0].input.lines[0].conditions).not.toContain('26.5');
+
+    // 3. P1-4: Logistics (procurement:write, no quotation cost) keeps freight USD 1800 & factory price 25 CNY, while masking explicit cost 36.50 & margin 22% across body/analysis/resolution
+    const logView = projectState(state, actor(['emails:read', 'procurement:write'], 'u-log'), empty, 'owner').state.email.messages[0] as any;
+    expect(logView.body).toContain('USD 1800');
+    expect(logView.body).toContain('25 CNY');
+    expect(logView.body).not.toContain('36.50');
+    expect(logView.body).not.toContain('22%');
+    expect(logView.analysis.summary).toContain('USD 1800');
+    expect(logView.analysis.summary).not.toContain('36.50');
+    expect(logView.submissions[0].resolution.note).not.toContain('22%');
+
+    // Sales (emails:read only) keeps customer quote USD 45 & freight USD 1800 in prose, while masking explicit factory price 25 CNY, cost 36.50, margin 22%
+    const salesView = projectState(state, actor(['emails:read'], 'u-sales'), empty, 'owner').state.email.messages[0] as any;
+    expect(salesView.body).toContain('USD 45');
+    expect(salesView.body).not.toContain('25 CNY');
+    expect(salesView.body).not.toContain('36.50');
+    expect(salesView.body).not.toContain('22%');
+  });
 });

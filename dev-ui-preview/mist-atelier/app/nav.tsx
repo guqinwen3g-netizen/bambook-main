@@ -23,6 +23,7 @@ export type NavCtx = {
 };
 export const Nav = React.createContext<NavCtx>(null as unknown as NavCtx);
 export const useNav = () => React.useContext(Nav);
+export const useOptionalNav = (): NavCtx | null => React.useContext(Nav);
 
 const ROUTE_KEYS = ['view','id','versionId','batchId','section','customerId','orderLineId','productionId','automationId','detail'] as const;
 export function readMistRoute(): Route {

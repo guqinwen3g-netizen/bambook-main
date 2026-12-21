@@ -224,8 +224,8 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
       return !!srcOrderId && srcOrderId !== r.orderId && internalSupplyOrderIds.has(srcOrderId);
     });
   };
-  const rows = orders.map(o => orderActualCost(state, o.id, basis, month, asOf,materialCostBasis,claimCostBasis)).sort((a, b) => (STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) || (rateOf(a) ?? 0) - (rateOf(b) ?? 0) || a.code.localeCompare(b.code));
   const marginHiddenForRow = (r: OrderActualCost) => profitHidden && rowUsesInternalSupply(r);
+  const rows = orders.map(o => orderActualCost(state, o.id, basis, month, asOf,materialCostBasis,claimCostBasis)).sort((a, b) => (STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) || ((marginHiddenForRow(a) ? -Infinity : (rateOf(a) ?? 0)) - (marginHiddenForRow(b) ? -Infinity : (rateOf(b) ?? 0))) || a.code.localeCompare(b.code));
   const ok = rows.filter(r => r.status === 'ok' && !r.internal), internalRows = rows.filter(r => r.status === 'ok' && r.internal), total = (pick: (r: OrderActualCost) => number | null, list = ok) => sumCny(list, pick);
   const anyMarginAffected = profitHidden && ok.some(rowUsesInternalSupply);
   const anyInternalCostAffected = profitHidden && internalRows.some(rowUsesInternalSupply);
@@ -346,7 +346,11 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     </Card></section>
     <Drawer open={!!detail} onClose={() => setOpen(null)} size="lg" title={uiText(detail ? `${detail.code} 实际核算` : '实际核算')} sub={detail?[detail.customer,uiText(FX_BASIS_LABEL[basis]),...(detail.estimated?[uiText('含暂估')]:[])].join(' · '):undefined}>
       {detail && <div className="mist-content-flow" data-order-cost-detail={detail.orderId}>
-        {(detail.internal ? (['purchases', 'expenses'] as const) : (['revenue', 'purchases', 'expenses'] as const)).map(k => <CostBlock key={k} title={uiText({ revenue: '收入', purchases: '采购成本', expenses: '分摊费用' }[k])} rows={k === 'purchases' && profitHidden ? detail.purchases.filter(line => !line.key.startsWith('mk:')) : detail[k]} />)}
+        {(detail.internal ? (['purchases', 'expenses'] as const) : (['revenue', 'purchases', 'expenses'] as const)).map(k => (
+          k === 'purchases' && marginHiddenForRow(detail)
+            ? <Card key={k}><CardHeader title={uiText('采购成本')} sub={uiText('已隐藏')} /><CardBody><span className="mist-note">{markupHiddenLabel}</span></CardBody></Card>
+            : <CostBlock key={k} title={uiText({ revenue: '收入', purchases: '采购成本', expenses: '分摊费用' }[k])} rows={k === 'purchases' && profitHidden ? detail.purchases.filter(line => !line.key.startsWith('mk:')) : detail[k]} />
+        ))}
         {!!detail.includedCredits?.length&&<CostBlock title={uiText('已含贷项')} rows={detail.includedCredits}/>}
         {detail.internal ? <Card><CardBody><Facts items={[{label:uiText('实际成本'),value:marginHiddenForRow(detail)?uiText('已隐藏'):cnyCell(detail.costCny)},...(!profitHidden&&detail.internalSale?[{label:ui`内部收入（加成 ${detail.internalSale.markupPercent}%）`,value:cnyCell(detail.internalSale.revenueCny)},{label:uiText('内部利润'),value:cnyCell(detail.internalSale.profitCny)}]:profitHidden&&(orderById.get(detail.orderId)?.governance?.contract?.internalSupply||marginHiddenForRow(detail))?[{label:uiText('内部加成率'),value:uiText('已隐藏')}]:[])]}/></CardBody></Card> : <>
         <Card><CardHeader title={uiText("出口退税")} sub={detail.domestic ? uiText('内销不适用') : shown ? ui`应退 ${money(detail.rebate.expected)} · 核准 ${money(detail.rebate.approved)} · 已到账 ${money(detail.rebate.received)}` : uiText(hiddenText)} /></Card>

@@ -395,8 +395,13 @@ export function buildDailyBriefFacts(
   for (const o of state.orders ?? []) {
     if (o.governance?.status === 'pending') {
       pendingApprovalLabels.push(cleanText(`${o.code} · ${o.customer}`, 60));
-      const gov = o.governance as { requesterId?: string; reviewerIds?: string[] };
-      if (isActionableApproval(gov.requesterId ?? o.ownerId, gov.reviewerIds, canApproveOrders)) {
+      const pendingRound = Array.isArray(o.governance.rounds)
+        ? [...o.governance.rounds].reverse().find(r => r.status === 'pending')
+        : undefined;
+      const legacyGov = o.governance as { requesterId?: string; reviewerIds?: string[] };
+      const requesterId = pendingRound?.requesterId ?? legacyGov.requesterId ?? o.ownerId;
+      const reviewerIds = pendingRound?.reviewerIds ?? legacyGov.reviewerIds;
+      if (isActionableApproval(requesterId, reviewerIds, canApproveOrders)) {
         hasActionableBusinessApproval = true;
       }
     }
@@ -429,12 +434,26 @@ export function buildDailyBriefFacts(
   if (pendingPurchases.length > 0) {
     const firstPurchase = pendingPurchases[0];
     const hasActionablePurchaseApproval = pendingPurchases.some(p => {
-      const rec = p as { requesterId?: string; reviewerIds?: string[]; approval?: { requesterId?: string; reviewerIds?: string[] } };
-      return isActionableApproval(
+      const rec = p as {
+        state?: string;
+        requesterId?: string;
+        reviewerIds?: string[];
+        approval?: { requesterId?: string; reviewerIds?: string[] };
+        amendments?: Array<{ state?: string; requesterId?: string; reviewerIds?: string[] }>;
+      };
+      if (rec.state === 'pending' && isActionableApproval(
         rec.approval?.requesterId ?? rec.requesterId,
         rec.approval?.reviewerIds ?? rec.reviewerIds,
         canApprovePurchases,
-      );
+      )) {
+        return true;
+      }
+      if (Array.isArray(rec.amendments)) {
+        return rec.amendments.some(
+          a => a.state === 'pending' && isActionableApproval(a.requesterId, a.reviewerIds, canApprovePurchases),
+        );
+      }
+      return false;
     });
     addFact(
       'purchase_approvals',
@@ -987,17 +1006,31 @@ export async function saveStoredDailyBrief(
     ...(lastRefreshAt !== undefined ? { lastRefreshAt } : existing.record?.lastRefreshAt ? { lastRefreshAt: existing.record.lastRefreshAt } : {}),
   };
   if (!existing.row) {
-    await db.mistCommandReceipt.create({
-      data: {
-        id: randomUUID(),
-        workspaceId,
-        requestId: reqId,
-        actorId: ownerId,
-        inputHash: DAILY_BRIEF_HASH,
-        expectedRevision: 0,
-        result: { revision: 0, [DAILY_BRIEF_FIELD]: nextRecord },
-      },
-    });
+    try {
+      await db.mistCommandReceipt.create({
+        data: {
+          id: randomUUID(),
+          workspaceId,
+          requestId: reqId,
+          actorId: ownerId,
+          inputHash: DAILY_BRIEF_HASH,
+          expectedRevision: 0,
+          result: { revision: 0, [DAILY_BRIEF_FIELD]: nextRecord },
+        },
+      });
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code !== 'P2002') throw err;
+      await db.mistCommandReceipt.updateMany({
+        where: {
+          workspaceId,
+          requestId: reqId,
+          inputHash: DAILY_BRIEF_HASH,
+        },
+        data: {
+          result: { revision: 0, [DAILY_BRIEF_FIELD]: nextRecord },
+        },
+      });
+    }
   } else {
     await db.mistCommandReceipt.updateMany({
       where: {

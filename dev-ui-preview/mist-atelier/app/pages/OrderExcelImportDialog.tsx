@@ -21,7 +21,7 @@ import {
 import { fmt } from '../data';
 import { useNav } from '../nav';
 import { activeCustomers } from '../runtime/activeCustomers';
-import { stableAssistantStorageScope, useAssistantConversation } from '../runtime/assistantConversation';
+import { handoffToFreshXiaozhuConversation, stableAssistantStorageScope, useAssistantConversation } from '../runtime/assistantConversation';
 import { useOptionalMistSession } from '../runtime/auth';
 import { defaultMemberId, workspaceMembers } from '../runtime/members';
 import { useMistWorkspace } from '../runtime/workspace';
@@ -383,11 +383,19 @@ export function OrderExcelImportDialog({
     const prompt = locale === 'en-US'
       ? `Please parse the attached ${defaultType} order spreadsheet "${lastFile.name}"${activeSheet ? ` (sheet: ${activeSheet})` : ''}, extract customer, PO#, season, delivery date, styles, descriptions, quantities, and unit prices into a structured summary for my confirmation without directly creating orders.`
       : `请帮我解析附件中的${domainLabel}订单表格「${lastFile.name}」${sheetNote}。${missingNote}请提取客户、PO号、季节、交期、款号、品名、数量与单价明细，整理为结构化清单供我核对确认，不要跳过确认直接建单。`;
-    conversation.setFiles([lastFile]);
-    conversation.setQuestion(prompt);
+    const res = handoffToFreshXiaozhuConversation({
+      conversation,
+      storageScope: aiStorageScope,
+      question: prompt,
+      files: [lastFile],
+      go,
+    });
+    if (!res.ok) {
+      toast(uiText(res.error), 'bad');
+      return;
+    }
     unsaved.release();
     onClose();
-    go('assistant');
   };
 
   const runImport = async () => {
@@ -512,7 +520,7 @@ export function OrderExcelImportDialog({
   const showDefaultsBar =
     !results &&
     !!activeMatrix &&
-    (blockedOnlyByCustomer || (!!parsed && (showCustomerDefault || showSeasonDefault || showDueDefault)));
+    (blockedOnlyByCustomer || (!!parsed && (showCustomerDefault || showSeasonDefault || showDueDefault || showPoDefault)));
 
   const orderColumns: Column<ParsedOrderGroup>[] = [
     {

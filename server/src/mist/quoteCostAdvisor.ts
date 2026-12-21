@@ -262,13 +262,33 @@ export async function runQuoteCostAdvisor(
   );
   if (response.truncated)
     fail("AI 返回过长，未采纳任何策略", 502, "MIST_AI_INVALID_RESULT");
-  const advice = parseAdvisorOutput(response.text);
-  const scenario = advice!.strategy
+  const parsedAdvice = parseAdvisorOutput(response.text)!;
+  const sourceLabelById = new Map(sources.map((s) => [s.id, s.label]));
+  const sanitizeNarrative = (text: string) => {
+    let out = text;
+    for (const [sid, label] of sourceLabelById.entries()) {
+      if (out.includes(sid)) out = out.split(sid).join(label);
+    }
+    out = out
+      .replace(/\b(?:quote-line|history):[0-9a-f-]{8,}(?::[0-9a-f-]{8,})?\b/gi, quote.code)
+      .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, quote.code);
+    return out;
+  };
+  const advice = {
+    ...parsedAdvice,
+    summary: sanitizeNarrative(parsedAdvice.summary),
+    risks: parsedAdvice.risks.map(sanitizeNarrative),
+    questions: parsedAdvice.questions.map(sanitizeNarrative),
+    strategy: parsedAdvice.strategy
+      ? { ...parsedAdvice.strategy, reason: sanitizeNarrative(parsedAdvice.strategy.reason) }
+      : null,
+  };
+  const scenario = advice.strategy
     ? calculateQuoteCosting({
         ...input,
-        method: advice!.strategy.method,
-        targetPercent: advice!.strategy.targetPercent,
-        strategyBasis: advice!.strategy.reason,
+        method: advice.strategy.method,
+        targetPercent: advice.strategy.targetPercent,
+        strategyBasis: advice.strategy.reason,
       }).result
     : null;
   return {
@@ -276,7 +296,7 @@ export async function runQuoteCostAdvisor(
     mode: "read_only",
     revision: workspace.revision,
     expectedTarget: b.expectedTarget,
-    advice: advice!,
+    advice,
     cost: result.cost,
     scenario,
     sources,

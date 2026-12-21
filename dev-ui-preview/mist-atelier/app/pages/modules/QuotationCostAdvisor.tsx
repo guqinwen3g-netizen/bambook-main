@@ -237,7 +237,7 @@ export function QuotationCostAdvisor(p: {
     >
       <div className="mist-col">
         {!p.permitted ? (
-          <Banner title={uiText("没有报价 AI 审阅权限")}>{uiText("需要助手及报价读取权限；人工核算仍可继续。")}</Banner>
+          <Banner title={uiText("没有报价 AI 审阅权限")}>{uiText("需要助手、报价编辑及报价成本查看权限；人工核算仍可继续。")}</Banner>
         ) : statusError ? (
           <FailureNotice title={"模型状态未读取"} detail={statusError} retry={() => setReload((x) => x + 1)} retryLabel="重试状态" />
         ) : configured === null ? (

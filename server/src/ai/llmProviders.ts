@@ -400,7 +400,11 @@ function resolveProviderAttemptTimeoutMs(params: {
       const remainingBudgetMs = input.deadlineAt - Date.now();
       if (remainingBudgetMs <= 0) return 1;
       const fairShareMs = Math.floor(remainingBudgetMs / (remaining.length + 1));
-      return Math.max(1, Math.min(defaultCap, fairShareMs));
+      // summary / quote-review 非流式长 JSON 输出需保留合理下限（≥15s 或一半剩余预算），防止 4+ 节点链过早超时误熔断健康主节点。
+      const guardedShareMs = profile === 'assistant-chat'
+        ? fairShareMs
+        : Math.max(fairShareMs, Math.min(Math.floor(remainingBudgetMs / 2), 15_000));
+      return Math.max(1, Math.min(defaultCap, remainingBudgetMs, guardedShareMs));
     }
     return step.kind === 'subscription' ? undefined : defaultCap;
   }

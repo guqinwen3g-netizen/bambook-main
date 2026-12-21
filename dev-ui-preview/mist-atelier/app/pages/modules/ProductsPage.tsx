@@ -216,12 +216,12 @@ export function ProductPage() {
       if (f.key === 'size') return marketField('spec_' + f.key, label, { type: 'preset', options: TRIM_SIZES, when });
       return marketField('spec_' + f.key, label, { when });
     };
-    const hideCost = Boolean(row && (row.costMasked || !canReadCost));
+    const hideCost = Boolean(row && !canReadCost);
     return {
       title: row ? '编辑数字档案' : '新建数字档案',
       initialValues: {
         ...(row ? marketFormValues(row) : { sku: '', name: '', category: initialCategory, season: '', supplierId: '', supplierCode: '', composition: '', specification: '', color: '', unit: units[initialCategory], cost: '0', currency: preferredMarketCurrency(w.state), note: '' }),
-        ...(hideCost ? { cost: '' } : {}),
+        ...(hideCost || (row?.costMasked && canReadCost) ? { cost: '' } : {}),
         refPrice: row?.refPrice || '', unitManuallySelected: !!row && row.unit !== units[initialCategory],
         ...Object.fromEntries(PRODUCT_SPEC_FIELDS[initialCategory].map(f => ['spec_' + f.key, row?.specs?.[f.key] || ''])),
       },

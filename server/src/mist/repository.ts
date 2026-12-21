@@ -2103,11 +2103,10 @@ export class MistRepository {
     const inAutoThrottle = !options.forceRefresh && staleFactsChange && isDailyBriefAutoRefreshThrottled(flightKey, now);
 
     if (aiEligible && !inFailureBackoff && !inAutoThrottle) {
+      const alreadyRunning = isDailyBriefGenerating(flightKey);
       if (options.forceRefresh) {
         clearDailyBriefFailure(flightKey);
         clearDailyBriefAutoRefreshThrottle(flightKey);
-      } else if (staleFactsChange) {
-        markDailyBriefAutoRefreshThrottled(flightKey, now);
       }
       const refreshStamp = options.forceRefresh ? now : undefined;
       generating = scheduleDailyBriefGeneration(flightKey, async () => {
@@ -2124,6 +2123,9 @@ export class MistRepository {
           if (!succeeded) recordDailyBriefFailure(flightKey);
         }
       });
+      if (!options.forceRefresh && staleFactsChange && !alreadyRunning && generating) {
+        markDailyBriefAutoRefreshThrottled(flightKey, now);
+      }
     }
 
     return {

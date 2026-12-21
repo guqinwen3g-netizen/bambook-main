@@ -6885,5 +6885,19 @@
   "{0}「{1}」月日顺序不明确（请使用 YYYY-MM-DD）": "{0} \"{1}\" has ambiguous month/day order (use YYYY-MM-DD)",
   "必需列「{0}」同时匹配到多列（{1}），请保留唯一一列": "Required column \"{0}\" matched multiple columns ({1}); keep only one",
   "表头重复命中「{0}」，已优先采用「{1}」，次列「{2}」将归入条目备注": "Multiple columns matched \"{0}\"; using \"{1}\" and appending \"{2}\" to item notes",
-  "表头重复命中「{0}」，已优先采用「{1}」并忽略「{2}」": "Multiple columns matched \"{0}\"; using \"{1}\" and ignoring \"{2}\""
+  "表头重复命中「{0}」，已优先采用「{1}」并忽略「{2}」": "Multiple columns matched \"{0}\"; using \"{1}\" and ignoring \"{2}\"",
+  "交给小竹核对附件": "Let Xiaozhu check attachments",
+  "AI 审阅超时，请重试": "AI review timed out, please retry",
+  "正在试跑…": "Running test...",
+  "试跑未完成": "Test run incomplete",
+  "已发起试跑，正在打开任务": "Test run started, opening task",
+  "今日 {0}/{1}": "Today {0}/{1}",
+  "下次：{0}": "Next: {0}",
+  "连续失败 {0} 次": "{0} consecutive failures",
+  "{0} 后可再次刷新": "Refresh available after {0}",
+  "仅支持 .xlsx、.xls 或 .csv 表格文件": "Only .xlsx, .xls, or .csv spreadsheet files are supported",
+  "脱敏只读预览": "Redacted read-only preview",
+  "该共享邮件含受限成本或采购价信息，仅展示脱敏预览，未覆写共享整理结果。": "This shared email contains restricted cost or procurement pricing; showing a redacted preview without overwriting the shared analysis.",
+  "当前为脱敏只读预览，需完整成本及采购价权限后才可保存复核": "Redacted read-only preview; full cost and procurement pricing permissions are required to save a review",
+  "需要助手、报价编辑及报价成本查看权限；人工核算仍可继续。": "Requires assistant, quotation edit, and quotation cost view permissions; manual costing can still proceed."
 }

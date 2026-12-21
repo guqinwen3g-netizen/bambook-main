@@ -411,12 +411,13 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
 };
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 const ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS = new Set(['报价', '客户', '金额', '贸易与付款', '有效期', '低于 MOQ']);
-const QUOTE_COST_TEXT = /(?:参考成本|单位成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|unit\s+cost|margin(?:\s+floor)?|markup|profit|cost)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*%|(?!(?:\d|[.,]\d))(?!\s+(?:exhibition|fair|show|season|event|campaign|collection|trip|pcs|pieces|units|sets|meters|metres|yards)\b))/gi;
+const QUOTE_COST_TEXT = /(?:参考成本|单位成本|单件成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|unit\s+cost|margin(?:\s+floor)?|markup|profit|cost)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币)|(?!(?:\d|[.,]\d))(?!\s+(?:exhibition|fair|show|season|event|campaign|collection|trip|pcs|pieces|units|sets|meters|metres|yards)\b))/gi;
+const EXPLICIT_PROCUREMENT_PRICE_TEXT = /(?:采购(?:单)?价|采购金额|采购总额|出厂(?:单)?价|加工(?:单)?价|加工费|工厂(?:报)?价|供应商(?:报)?价|进货(?:单)?价|进价|坯布(?:单)?价|(?<![A-Za-z-])(?:purchase\s+(?:unit\s+)?price|factory\s+price|supplier\s+(?:unit\s+)?price|procurement\s+price|ex-factory\s+price)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|为|是|约|调整为|降至|涨至|(?<![A-Za-z])(?:is|at|of)(?![A-Za-z]))){0,3}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币)(?:\s*\/\s*[\u4e00-\u9fa5A-Za-z]{1,6})?)?/gi;
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
 export const canReadProductCost = (actor: TokenPayload) => canReadProcurementPrice(actor) || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost');
 export const canReadProductSourcePrice = (actor: TokenPayload) => hasScope(actor, 'suppliers:read') && canReadProductCost(actor);
 export const canReadQuotationCost = (actor: TokenPayload) => hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
-export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer');
+export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer' || type === 'fulfillment.stock.receiveOther');
 const INTERNAL_SUPPLY_MARKUP_TEXT = /(?:内部(?:供料)?(?:加成|加价)(?:率|比例)?|markupPercent|internal\s+markup)\s*(?:[:：=]|为|是|调整为|至|→)?\s*-?\d+(?:\.\d+)?\s*%?/gi;
 const isInternalSupplyMarkupCommand = (type?: string) => type === 'order.create' || type === 'order.governance.saveDraft';
 export function hasExplicitInternalSupplyMarkup(command?: { type?: unknown; payload?: unknown }): boolean {
@@ -600,8 +601,12 @@ export function maskInternalSupplyMarkup(next: MistState) {
 }
 export const maskProcurementPriceText = (text: string) =>
   text.replace(PROCUREMENT_PRICE_PREFIX_TEXT, PROCUREMENT_PRICE_MASKED_TEXT).replace(PROCUREMENT_PRICE_SUFFIX_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
+export const maskExplicitProcurementPriceText = (text: string) =>
+  text.replace(EXPLICIT_PROCUREMENT_PRICE_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
+export const maskExplicitQuotationCostText = (text: string) =>
+  text.replace(QUOTE_COST_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
 export const maskQuotationCostText = (text: string) => maskProcurementPriceText(text).replace(QUOTE_COST_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
-const PROCUREMENT_PRICE_KEYS = new Set(['price', 'prepaid', 'unitPrice', 'targetPrice', 'amount', 'total']);
+const PROCUREMENT_PRICE_KEYS = new Set(['price', 'prepaid', 'unitPrice', 'unitCost', 'targetPrice', 'amount', 'total']);
 const PROCUREMENT_RETURN_PRICE_KEYS = new Set([...PROCUREMENT_PRICE_KEYS, 'freight', 'deduction']);
 type ProcurementMaskContext = {
   hiddenKeys: Set<string>;
@@ -1235,10 +1240,12 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       };
     }
     if (next.fulfillment?.stock?.some(s => s.otherReceipt)) {
+      const otherReceiptStockIds = new Set<string>();
       next.fulfillment = {
         ...next.fulfillment,
         stock: next.fulfillment.stock.map(s => {
           if (!s.otherReceipt) return s;
+          otherReceiptStockIds.add(s.id);
           const { unitCost: _unitCost, ...restOther } = s.otherReceipt;
           return {
             ...s,
@@ -1249,6 +1256,15 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             },
           };
         }),
+        ...(next.fulfillment.stockMovements?.some(m => otherReceiptStockIds.has(m.stockId) && typeof m.note === 'string' && m.note)
+          ? {
+              stockMovements: next.fulfillment.stockMovements.map(m => (
+                otherReceiptStockIds.has(m.stockId) && typeof m.note === 'string' && m.note
+                  ? { ...m, note: maskProcurementPriceText(m.note) }
+                  : m
+              )),
+            }
+          : {}),
       };
     }
     if (next.rfqs?.length) {
@@ -1409,9 +1425,30 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   // email 动态及指向 emails 的待办/通知/日程统一采用白名单 fail-closed，堵死 email.purge 后原邮件 ID 不在当前列表导致的历史私密内容跨账号泄漏。
   if (next.email && !hidden.some(section => section.key === 'email')) {
     const emailScope = emailVisibleScope(next.email, actor.userId);
-    const sharedAccountIds = new Set(emailScope.accounts.filter(a => a.kind === 'shared').map(a => a.id));
-    const shouldMaskSharedMailCost = sharedAccountIds.size > 0 && (!canReadQuotationCost(actor) || !canReadProcurementPrice(actor));
-    const maskText = (value: unknown) => typeof value === 'string' ? maskQuotationCostText(value) : value;
+    const sharedAccountIds = new Set(
+      emailScope.accounts
+        .filter(a => a.kind === 'shared' || !a.ownerId || a.ownerId !== actor.userId)
+        .map(a => a.id),
+    );
+    const missingQuoteCost = !canReadQuotationCost(actor);
+    const missingProcPrice = !canReadProcurementPrice(actor);
+    const shouldMaskSharedMailCost = sharedAccountIds.size > 0 && (missingQuoteCost || missingProcPrice);
+    // 拆分共享邮箱脱敏粒度：
+    // 1) 结构化抽取/复核字段按缺失权限严格脱敏；仅缺报价成本权时只脱敏显式成本/毛利关键词，不误伤后勤有权查看的运费/采购/商业发票币种金额。
+    // 2) 正文/主题/草稿/发件按显式成本/毛利与显式采购价关键词脱敏，既封堵原文旁路又不误抹共享收件箱中正常的客户报价、海运费或发票金额。
+    const maskStructuredSharedText = (value: unknown): unknown => {
+      if (typeof value !== 'string') return value;
+      if (missingQuoteCost && missingProcPrice) return maskQuotationCostText(value);
+      if (missingQuoteCost) return maskExplicitQuotationCostText(value);
+      return maskProcurementPriceText(value);
+    };
+    const maskProseSharedText = (value: unknown): unknown => {
+      if (typeof value !== 'string') return value;
+      let out = value;
+      if (missingQuoteCost) out = maskExplicitQuotationCostText(out);
+      if (missingProcPrice) out = maskExplicitProcurementPriceText(out);
+      return out;
+    };
     const maskReview = <T extends NonNullable<MistState['email']>['messages'][number]['extractionReview']>(review: T): T => {
       if (!review) return review;
       return {
@@ -1419,47 +1456,69 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         ...(Array.isArray(review.fields) ? {
           fields: review.fields.map(f => ({
             ...f,
-            value: maskText(f.value) as string,
-            quote: maskText(f.quote) as string,
+            value: maskStructuredSharedText(f.value) as string,
+            quote: maskStructuredSharedText(f.quote) as string,
           })),
         } : {}),
-        ...(typeof review.note === 'string' ? { note: maskQuotationCostText(review.note) } : {}),
+        ...(typeof review.note === 'string' ? { note: maskStructuredSharedText(review.note) as string } : {}),
       };
     };
     const projectedMessages = shouldMaskSharedMailCost
       ? emailScope.messages.map(m => {
         if (!sharedAccountIds.has(m.accountId)) return m;
-        const hasTarget = !!m.analysis || !!m.extractionReview || (Array.isArray(m.extracted) && m.extracted.length > 0) || (Array.isArray(m.submissions) && m.submissions.some(s => !!s.review));
-        if (!hasTarget) return m;
         return {
           ...m,
+          ...(typeof m.subject === 'string' ? { subject: maskProseSharedText(m.subject) as string } : {}),
+          ...(typeof m.body === 'string' ? { body: maskProseSharedText(m.body) as string } : {}),
           ...(m.analysis ? {
             analysis: {
               ...m.analysis,
-              summary: maskText(m.analysis.summary) as string,
+              summary: maskStructuredSharedText(m.analysis.summary) as string,
               fields: (m.analysis.fields || []).map(f => ({
                 ...f,
-                value: maskText(f.value) as string,
-                quote: maskText(f.quote) as string,
+                value: maskStructuredSharedText(f.value) as string,
+                quote: maskStructuredSharedText(f.quote) as string,
               })),
-              warnings: (m.analysis.warnings || []).map(w => maskText(w) as string),
+              warnings: (m.analysis.warnings || []).map(w => maskStructuredSharedText(w) as string),
             },
           } : {}),
           ...(m.extractionReview ? { extractionReview: maskReview(m.extractionReview) } : {}),
           ...(Array.isArray(m.extracted) && m.extracted.length > 0 ? {
             extracted: m.extracted.map(item => ({
               ...item,
-              value: maskText(item.value) as string,
+              value: maskStructuredSharedText(item.value) as string,
             })),
           } : {}),
-          ...(Array.isArray(m.submissions) && m.submissions.some(s => !!s.review) ? {
-            submissions: m.submissions.map(s => s.review ? { ...s, review: maskReview(s.review) } : s),
+          ...(Array.isArray(m.submissions) && m.submissions.some(s => !!s.review || !!s.resolution?.note) ? {
+            submissions: m.submissions.map(s => ({
+              ...s,
+              ...(s.review ? { review: maskReview(s.review) } : {}),
+              ...(s.resolution?.note ? { resolution: { ...s.resolution, note: maskStructuredSharedText(s.resolution.note) as string } } : {}),
+            })),
           } : {}),
         };
       })
       : emailScope.messages;
+    const projectedDrafts = shouldMaskSharedMailCost
+      ? emailScope.drafts.map(d => sharedAccountIds.has(d.accountId)
+        ? {
+            ...d,
+            ...(typeof d.subject === 'string' ? { subject: maskProseSharedText(d.subject) as string } : {}),
+            ...(typeof d.body === 'string' ? { body: maskProseSharedText(d.body) as string } : {}),
+          }
+        : d)
+      : emailScope.drafts;
+    const projectedSends = shouldMaskSharedMailCost
+      ? emailScope.sends.map(s => sharedAccountIds.has(s.accountId)
+        ? {
+            ...s,
+            ...(typeof s.subject === 'string' ? { subject: maskProseSharedText(s.subject) as string } : {}),
+            ...(typeof s.body === 'string' ? { body: maskProseSharedText(s.body) as string } : {}),
+          }
+        : s)
+      : emailScope.sends;
     const allowedEmailEventIds = new Set<string>([...emailScope.entityIds, ...(next.email.templates || []).map(t => t.id)]);
-    next.email = { ...next.email, accounts: emailScope.accounts, messages: projectedMessages, drafts: emailScope.drafts, sends: emailScope.sends };
+    next.email = { ...next.email, accounts: emailScope.accounts, messages: projectedMessages, drafts: projectedDrafts, sends: projectedSends };
     const allowed = (target?: { view?: string; id?: string }) => !(target?.view === 'emails' && target.id && !emailScope.entityIds.has(target.id));
     next.tasks = (next.tasks || []).filter(task => allowed(task.target));
     next.notifications = (next.notifications || []).filter(item => allowed(item.target as { view?: string; id?: string } | undefined));
@@ -1524,9 +1583,17 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         const quoteFileIds = new Set(q.fileIds || []);
         return {
           ...q,
+          ...(q.note ? { note: maskExplicitQuotationCostText(q.note) } : {}),
+          ...(q.deliveryEvidence ? { deliveryEvidence: maskExplicitQuotationCostText(q.deliveryEvidence) } : {}),
+          ...(q.responseEvidence ? { responseEvidence: maskExplicitQuotationCostText(q.responseEvidence) } : {}),
           requiresApproval: safeNeedsApproval(q),
           costMasked: true,
-          lines: (q.lines || []).map(({ marginFloor: _mf, pricingTrialId: _pt, ...l }) => ({ ...l, cost: '', costMasked: true })),
+          lines: (q.lines || []).map(({ marginFloor: _mf, pricingTrialId: _pt, ...l }) => ({
+            ...l,
+            cost: '',
+            costMasked: true,
+            ...(l.skipped?.reason ? { skipped: { ...l.skipped, reason: maskExplicitQuotationCostText(l.skipped.reason) } } : {}),
+          })),
           ...(q.costingSnapshots !== undefined ? { costingSnapshots: [] } : {}),
           ...(q.approval ? { approval: maskApproval(q.approval, quoteFileIds) } : {}),
           ...(q.approvalHistory?.length ? { approvalHistory: q.approvalHistory.map(a => maskApproval(a, quoteFileIds)) } : {}),
@@ -1539,6 +1606,14 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                 ...(fb.input.reasonDetail ? { reasonDetail: maskQuotationCostText(fb.input.reasonDetail) } : {}),
                 ...(fb.input.requestedTerms ? { requestedTerms: maskQuotationCostText(fb.input.requestedTerms) } : {}),
                 ...(fb.input.correctionReason ? { correctionReason: maskQuotationCostText(fb.input.correctionReason) } : {}),
+                ...(fb.input.nextAction ? { nextAction: maskQuotationCostText(fb.input.nextAction) } : {}),
+                ...(Array.isArray(fb.input.lines) ? {
+                  lines: fb.input.lines.map(fl => (
+                    fl && typeof fl.conditions === 'string' && fl.conditions
+                      ? { ...fl, conditions: maskQuotationCostText(fl.conditions) }
+                      : fl
+                  )),
+                } : {}),
               } : fb.input,
               ...(fb.target ? {
                 target: {
@@ -1552,6 +1627,9 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         };
       }),
     };
+  }
+  if (!quotationCostVisible && next.events?.some(e => e.entityType === 'quotation')) {
+    next.events = next.events.map(e => e.entityType === 'quotation' ? { ...e, text: maskExplicitQuotationCostText(e.text) } : e);
   }
   if (!quotationCostVisible && next.notifications?.some(n => (n.target as { view?: string } | undefined)?.view === 'quotations')) {
     next.notifications = next.notifications.map(n => (n.target as { view?: string } | undefined)?.view === 'quotations'

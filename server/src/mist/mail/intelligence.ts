@@ -6,7 +6,7 @@ import { emailAnalysisText, parseEmailAnalysis, safeSlice } from '../../shared/m
 import type { EmailMessage } from '../../shared/mistEmail';
 import { platformBusinessDate } from '../../shared/mistPlatform';
 import { MistApiError } from '../errors';
-import { canReadQuotationCost, maskQuotationCostText } from '../access';
+import { canReadProcurementPrice, canReadQuotationCost, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskProcurementPriceText, maskQuotationCostText } from '../access';
 import { runMistScopedCompletion, type MistAssistantDependencies } from '../assistant';
 import { redactCredentials, redactCredentialsDeep } from '../redactCredentials';
 import { responseLanguagePrompt, responseLocale, responseUserMessage, type ResponseLocale } from '../responseLanguage';
@@ -36,15 +36,32 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
   const sourceHash = emailAnalysisHash(message);
   const expectedAnalysisId = message.analysis?.id ?? null;
   const rawText = emailAnalysisText(message);
-  const maskCost = !canReadQuotationCost(context.actor);
-  const sanitizeInput = (value: string) => {
-    const redacted = redactCredentials(value);
-    return maskCost ? maskQuotationCostText(redacted) : redacted;
+  const account = context.workspace.state.email.accounts.find(a => a.id === message.accountId);
+  const isSharedAccount = !account || account.kind === 'shared' || !account.ownerId || account.ownerId !== context.actor.userId;
+  const missingQuoteCost = !canReadQuotationCost(context.actor);
+  const missingProcPrice = !canReadProcurementPrice(context.actor);
+  // 个人邮箱按报价成本权限脱敏；共享邮箱正文按显式成本/毛利与显式采购价关键词脱敏（保留客户报价/运费等正常币种金额），输出侧同步按缺失权限补强。
+  const maskProseForActor = (value: string): string => {
+    if (!isSharedAccount) return missingQuoteCost ? maskQuotationCostText(value) : value;
+    let out = value;
+    if (missingQuoteCost) out = maskExplicitQuotationCostText(out);
+    if (missingProcPrice) out = maskExplicitProcurementPriceText(out);
+    return out;
   };
+  const maskOutputForActor = (value: string): string => {
+    if (!isSharedAccount) return missingQuoteCost ? maskQuotationCostText(value) : value;
+    if (missingQuoteCost && missingProcPrice) return maskQuotationCostText(value);
+    if (missingQuoteCost) return maskExplicitQuotationCostText(value);
+    if (missingProcPrice) return maskProcurementPriceText(value);
+    return value;
+  };
+  const credRedactedSubject = redactCredentials(message.subject);
+  const credRedactedBody = redactCredentials(message.body);
   const redactedMessage = {
-    subject: sanitizeInput(message.subject),
-    body: sanitizeInput(message.body),
+    subject: maskProseForActor(credRedactedSubject),
+    body: maskProseForActor(credRedactedBody),
   };
+  const inputWasMasked = redactedMessage.subject !== credRedactedSubject || redactedMessage.body !== credRedactedBody;
   const text = emailAnalysisText(redactedMessage);
   const today = platformBusinessDate(new Date().toISOString());
   const materialPrefix = locale === 'en-US'
@@ -83,20 +100,44 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
   );
   const parsed = parseMailOutput(result.text);
   if (signal?.aborted) throw new MistApiError('MIST_ASSISTANT_CANCELLED', '整理已取消', 499);
-  const sanitizeOutputText = (value: string) => {
-    const redacted = redactCredentials(value);
-    return maskCost ? maskQuotationCostText(redacted) : redacted;
-  };
+  const sanitizeOutputText = (value: string) => maskOutputForActor(redactCredentials(value));
+  const rawFields = redactCredentialsDeep(parsed.fields);
+  const safeFields = rawFields.map(field => ({
+    ...field,
+    value: sanitizeOutputText(field.value),
+    quote: sanitizeOutputText(field.quote),
+  }));
+  const rawSummary = redactCredentials(parsed.summary);
+  const safeSummary = maskOutputForActor(rawSummary);
+  const rawWarnings = redactCredentialsDeep(parsed.warnings);
+  const safeWarnings = rawWarnings.map(w => safeSlice(maskOutputForActor(w), 300));
+  const outputWasMasked = safeSummary !== rawSummary
+    || safeFields.some((f, i) => f.value !== rawFields[i].value || f.quote !== rawFields[i].quote)
+    || safeWarnings.some((w, i) => w !== safeSlice(rawWarnings[i], 300));
   const sanitized = {
     ...parsed,
-    summary: sanitizeOutputText(parsed.summary),
-    fields: redactCredentialsDeep(parsed.fields),
-    warnings: redactCredentialsDeep(parsed.warnings).map(w => safeSlice(maskCost ? maskQuotationCostText(w) : w, 300)),
+    summary: safeSummary,
+    fields: safeFields,
+    warnings: safeWarnings,
   };
   const truncated = message.subject.length > rawText.subject.length
     || message.body.length > rawText.body.length
     || redactedMessage.subject.length > text.subject.length
     || redactedMessage.body.length > text.body.length;
   const analysis = { ...sanitized, id: randomUUID(), at: new Date().toISOString(), actor: context.actor.displayName || context.actor.userId, sourceHash, truncated, attachmentCount: message.attachments.length };
+  // P0 防护：共享邮箱中若本次整理因缺少成本/采购价权限发生了脱敏，严禁将脱敏结果写库覆盖高权限角色的真实共享分析，改为仅返回当前请求只读预览。
+  if (isSharedAccount && (missingQuoteCost || missingProcPrice) && (inputWasMasked || outputWasMasked)) {
+    const ephemeralWorkspace = {
+      ...context.workspace,
+      state: {
+        ...context.workspace.state,
+        email: {
+          ...context.workspace.state.email,
+          messages: context.workspace.state.email.messages.map(m => m.id === messageId ? { ...m, analysis } : m),
+        },
+      },
+    };
+    return { workspace: ephemeralWorkspace, persisted: false };
+  }
   return repository.executeMail(actor, workspaceId, { type: 'email.server.analysis', payload: { id: messageId, analysis, expectedAnalysisId } });
 }

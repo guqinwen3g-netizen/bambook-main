@@ -348,3 +348,23 @@ it('unrefs the timeout timer created by parseLegacyXlsInWorker', async () => {
     spy.mockRestore();
   }
 });
+
+it('W4 Red Team P1-2: handles HTML colspan/rowspan, unquoted apostrophe attrs, </header> boundary, and SpreadsheetML MergeAcross + CDATA without double-decoding', async () => {
+  const htmlXls = `<html><head><title>PO</title></head><body><header>Top</header><table>
+    <tr><th colspan="2">Item</th><th>Qty</th></tr>
+    <tr><td rowspan="2" title=Men's Coat>Wool Coat</td><td>Red</td><td>100</td></tr>
+    <tr><td>Blue</td><td>200</td></tr>
+  </table></body></html>`;
+  const htmlRes = await extractFileText({ name: 'po.xls', mimeType: 'application/vnd.ms-excel' }, bytes(htmlXls), 4000);
+  expect(htmlRes.kind).toBe('xlsx');
+  expect(htmlRes.text).toContain('Item\t\tQty');
+  expect(htmlRes.text).toContain('Wool Coat\tRed\t100');
+  expect(htmlRes.text).toContain('Blue\t200');
+
+  const xmlXls = `<?xml version="1.0"?><Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="PO"><Table>
+    <Row><Cell ss:MergeAcross="1"><Data ss:Type="String"><![CDATA[A&amp;B]]></Data></Cell><Cell><Data ss:Type="Number">500</Data></Cell></Row>
+  </Table></Worksheet></Workbook>`;
+  const xmlRes = await extractFileText({ name: 'po-xml.xls', mimeType: 'application/vnd.ms-excel' }, bytes(xmlXls), 4000);
+  expect(xmlRes.kind).toBe('xlsx');
+  expect(xmlRes.text).toContain('A&amp;B\t\t500');
+});

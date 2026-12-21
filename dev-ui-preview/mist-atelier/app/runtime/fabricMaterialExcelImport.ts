@@ -155,18 +155,30 @@ function mapMaterialColumns(headerRow: unknown[]): {
     list.push({ index: i, priority: hit.priority, rawHeader });
     candidates.set(hit.key, list);
   }
+  const REQUIRED_MATERIAL_KEYS = new Set<MaterialColumnKey>(['name', 'fiberKey', 'pricePerKg']);
   const map: Partial<Record<MaterialColumnKey, number>> = {};
   const warnings: string[] = [];
+  const duplicateRequiredErrors: string[] = [];
   for (const [key, list] of candidates.entries()) {
     list.sort((a, b) => a.priority - b.priority || a.index - b.index);
     const primary = list[0];
     map[key] = primary.index;
     if (list.length > 1) {
-      const ignoredHeaders = list.slice(1).map(item => item.rawHeader).join(listSep());
-      warnings.push(
-        ui`表头重复命中「${uiText(MATERIAL_COLUMN_LABELS[key])}」，已优先采用「${primary.rawHeader}」并忽略「${ignoredHeaders}」`,
-      );
+      if (REQUIRED_MATERIAL_KEYS.has(key)) {
+        const allHeaders = list.map(item => item.rawHeader).join(listSep());
+        duplicateRequiredErrors.push(
+          ui`必需列「${uiText(MATERIAL_COLUMN_LABELS[key])}」同时匹配到多列（${allHeaders}），请保留唯一一列`,
+        );
+      } else {
+        const ignoredHeaders = list.slice(1).map(item => item.rawHeader).join(listSep());
+        warnings.push(
+          ui`表头重复命中「${uiText(MATERIAL_COLUMN_LABELS[key])}」，已优先采用「${primary.rawHeader}」并忽略「${ignoredHeaders}」`,
+        );
+      }
     }
+  }
+  if (duplicateRequiredErrors.length) {
+    return { map, warnings, error: duplicateRequiredErrors.join('；') };
   }
   const missing: string[] = [];
   if (map.name === undefined) missing.push(uiText('原料名称'));

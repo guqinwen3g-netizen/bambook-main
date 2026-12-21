@@ -991,9 +991,19 @@ export async function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | s
   if (!firstSheetName) {
     throw new Error(uiText('表格中未找到工作表'));
   }
-  const sheet = workbook.Sheets[firstSheetName];
+  const sheet = Object.prototype.hasOwnProperty.call(workbook.Sheets, firstSheetName)
+    ? workbook.Sheets[firstSheetName]
+    : undefined;
   return sheet ? worksheetToSafeMatrix(XLSX, sheet) : [];
 }
+
+const SUPPORTED_SPREADSHEET_EXT_RE = /\.(?:xlsx|xls|csv)$/i;
+const SUPPORTED_SPREADSHEET_MIME_SET = new Set([
+  'text/csv',
+  'application/csv',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+]);
 
 function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   if (typeof file.arrayBuffer === 'function') return file.arrayBuffer();
@@ -1014,6 +1024,11 @@ function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
 
 /** 在浏览器 / jsdom 环境中读取 File：先校验 16 MB 上限，CSV 统一按 ArrayBuffer 读取并走 decodeCsvBytes，Excel 返回 ArrayBuffer。 */
 export async function readBrowserSpreadsheetFile(file: File): Promise<ArrayBuffer | string> {
+  const fileName = (file.name || '').trim();
+  const mime = (file.type || '').trim().toLowerCase();
+  if (fileName && !SUPPORTED_SPREADSHEET_EXT_RE.test(fileName) && (!mime || !SUPPORTED_SPREADSHEET_MIME_SET.has(mime))) {
+    throw new Error(uiText('仅支持 .xlsx、.xls 或 .csv 表格文件'));
+  }
   assertSpreadsheetBytesWithinLimit(file.size);
   const isCsv = file.name.trim().toLowerCase().endsWith('.csv') || file.type === 'text/csv';
   if (isCsv) {
@@ -1843,7 +1858,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     } else if (defaultCustomerId) {
       customerRes = matchCustomerById(defaultCustomerId, ctx.state);
       customerRaw = customerRes.customer?.name ?? defaultCustomerId;
-    } else if (extractedDefaults.customerRaw) {
+    } else if (map.customer === undefined && extractedDefaults.customerRaw) {
       customerRaw = extractedDefaults.customerRaw;
       customerRes = matchCustomer(extractedDefaults.customerRaw, ctx.state);
     } else {
@@ -1851,7 +1866,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     }
     if (customerRes.error) errors.push(customerRes.error);
 
-    const poNumber = cellText(getCell(cells, 'poNumber')) || defaultPoNumber || extractedDefaults.poNumber || '';
+    const poNumber = cellText(getCell(cells, 'poNumber')) || defaultPoNumber || (map.poNumber === undefined ? extractedDefaults.poNumber : '') || '';
     if (poNumber.length > 120) errors.push(uiText('PO号最多 120 字'));
 
     const domainRaw = cellText(getCell(cells, 'domain'));
@@ -1862,16 +1877,16 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     const tradeScopeRes = parseTradeScope(tradeScopeRaw);
     if (tradeScopeRes.error) errors.push(tradeScopeRes.error);
 
-    const season = cellText(getCell(cells, 'season')) || defaultSeason || extractedDefaults.season || '';
+    const season = cellText(getCell(cells, 'season')) || defaultSeason || (map.season === undefined ? extractedDefaults.season : '') || '';
     if (season.length > 60) errors.push(uiText('季节最多 60 字'));
 
-    const currencyRaw = (cellText(getCell(cells, 'currency')) || extractedDefaults.currency || '').toUpperCase();
+    const currencyRaw = (cellText(getCell(cells, 'currency')) || (map.currency === undefined ? extractedDefaults.currency : '') || '').toUpperCase();
 
     const rowOrderDateRaw = getCell(cells, 'orderDate');
     const orderDateRes =
       cellText(rowOrderDateRaw) !== ''
         ? parseSpreadsheetDate(rowOrderDateRaw, '下单日期', dateOpts)
-        : extractedDefaults.orderDate
+        : map.orderDate === undefined && extractedDefaults.orderDate
           ? { value: extractedDefaults.orderDate }
           : { value: '' };
     if (orderDateRes.error) errors.push(orderDateRes.error);
@@ -1882,7 +1897,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
         ? parseSpreadsheetDate(rowHeaderDueRaw, '表头交期', dateOpts)
         : defaultDueRaw
           ? parseSpreadsheetDate(defaultDueRaw, '表头交期', dateOpts)
-          : extractedDefaults.due
+          : map.headerDue === undefined && extractedDefaults.due
             ? { value: extractedDefaults.due }
             : { value: '' };
     if (headerDueRes.error) {

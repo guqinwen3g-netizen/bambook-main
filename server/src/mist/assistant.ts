@@ -913,9 +913,10 @@ function isValidGuideStep(step: MistAssistantGuideStep, allowedKeys: ReadonlySet
 }
 
 const PURE_NAVIGATION_VERB_RE = /(?:切[换到至]|去看看|去看|前往|进入|打开|带我(?:去|进|看)|转到|跳[转到]?|回到|返回|\b(?:go\s+to|open|switch\s+to|navigate\s+to|take\s+me\s+to|back\s+to)\b)/i;
-const PURE_NAVIGATION_EN_QUERY_RE = /\b(?:how\s+many|count|total|status|overdue|summary|summarize|analyze|compare|query|why|what|which|pending|check\s+status)\b/i;
-const ALREADY_EXECUTED_CLAIM_ZH_RE = /(?:已(?:经)?(?:为你|帮[你您]|替[你您])?(?:把.{0,30}?)?(?:改[成为]|修改[成为]?|更新[成为]?|换[成为]|调整[成为]?|设置[成为]?|设为|填[写好入]|选[择中好了]|提交|保存|批准|通过|确认|删除|作废|发送|放行|取消|执行|完成)|完成(?:了)?(?:修改|更新|提交|保存|删除|发送|操作))/;
-const ALREADY_EXECUTED_CLAIM_EN_RE = /\b(?:i(?:'ve| have)\s+)?(?:already\s+)?(?:changed|updated|modified|saved|submitted|deleted|approved|sent|confirmed|switched|set)\b/i;
+const PURE_NAVIGATION_EN_QUERY_RE = /\b(?:how\s+many|count|total|status|overdue|summary|summarize|analyze|compare|query|why|what|which|pending|check\s+status|list|show|tell|details|explain|report)\b/i;
+const PURE_NAVIGATION_ZH_QUERY_RE = /(?:待审|超期|逾期|列出|统计|汇总|核对|对比|分析|明细|多少|几[张条个项票笔]|为什么|怎么|如何)/;
+const ALREADY_EXECUTED_CLAIM_ZH_RE = /(?:已(?:经)?(?:为[你您]|帮[你您]|替[你您])?(?:[把将].{0,30}?)?(?:改[成为]|修改[成为]?|更新[成为]?|换[成为]|变更[成为]?|切换[成为]?|调整[成为]?|设置[成为]?|设为|写入|填[写好入]|选[择中好了]|提交|保存|批准|通过|确认|删除|作废|发送|放行|取消|执行|完成)|完成(?:了)?(?:修改|更新|提交|保存|删除|发送|操作))/;
+const ALREADY_EXECUTED_CLAIM_EN_RE = /\b(?:i(?:'ve| have)\s+)?(?:already\s+)?(?:changed|updated|modified|saved|submitted|deleted|approved|sent|confirmed|switched|set|applied|created|executed|completed|edited)\b/i;
 const ALREADY_MENTIONS_CONFIRM_GATE_RE = /(?:停在.{0,12}(?:确认|门禁|按钮)|待[你您]?.{0,12}(?:核对|确认|点击|审批)|请[你您]?.{0,12}(?:核对|确认|亲自)|尚未自动|review\s+and\s+confirm|awaiting\s+(?:your\s+)?confirmation|not\s+(?:been\s+)?applied\s+automatically)/i;
 
 function isPureNavigationCommand(message: string): boolean {
@@ -924,6 +925,7 @@ function isPureNavigationCommand(message: string): boolean {
   if (FORM_RECORD_CODE_RE.test(clean)) return false;
   if (BUSINESS_DATA_QUERY_RE.test(clean)) return false;
   if (PURE_NAVIGATION_EN_QUERY_RE.test(clean)) return false;
+  if (PURE_NAVIGATION_ZH_QUERY_RE.test(clean)) return false;
   if (/[？?]|了吗|有没有|是否/.test(clean)) return false;
   return PURE_NAVIGATION_VERB_RE.test(clean);
 }
@@ -3580,7 +3582,7 @@ export async function runMistAssistant(
             ? 'Highlighted the recommended actions on this page. Follow the spotlight to continue.'
             : '已为你标出当前页面的操作位置，可按页面光圈提示依次核对操作。');
     } else if (
-      extracted.downgradedConfirmGate
+      (extracted.downgradedConfirmGate || extracted.guideSteps.some(s => s.action === 'confirm_gate'))
       && finalText
       && !ALREADY_MENTIONS_CONFIRM_GATE_RE.test(finalText)
       && (ALREADY_EXECUTED_CLAIM_ZH_RE.test(finalText) || ALREADY_EXECUTED_CLAIM_EN_RE.test(finalText))

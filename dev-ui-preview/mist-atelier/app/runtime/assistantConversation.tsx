@@ -1,5 +1,14 @@
 import React from 'react';
-import type { TaskAttachment, TaskAttachmentRef } from '../../../../server/src/shared/mistTaskAttachments';
+import {
+  isTaskAttachment,
+  TASK_ATTACHMENT_BYTES,
+  TASK_ATTACHMENT_COUNT,
+  TASK_ATTACHMENT_TOTAL_BYTES,
+  type TaskAttachment,
+  type TaskAttachmentRef,
+} from '../../../../server/src/shared/mistTaskAttachments';
+import type { RouteTarget } from '../nav';
+import { newConversationId } from './xiaozhuCowork';
 
 export type AssistantReply = {
   role: 'user' | 'assistant'; content: string;
@@ -112,4 +121,61 @@ export function useAssistantConversation(scope: string, storageScope?: string) {
   const scoped = shared?.scope === scope && (storageScope === undefined || shared.storageScope === storageScope) ? shared : undefined;
   const local = useConversationState(scoped ? '' : scope, scoped ? '' : storageScope);
   return scoped ?? local;
+}
+
+export type XiaozhuHandoffResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * 统一跨模块交接至小竹完整版：校验附件扩展名与大小上限（8 MiB/单文件、24 MiB/总计），
+ * 切换到全新独立会话并清空残留消息/引用/关联来源，再跳至 `assistant`（`section: 'drawer'`）。
+ */
+export function handoffToFreshXiaozhuConversation(params: {
+  conversation: ReturnType<typeof useAssistantConversation>;
+  storageScope: string;
+  question: string;
+  files?: File[];
+  go: (view: string, id?: string, target?: RouteTarget) => void;
+}): XiaozhuHandoffResult {
+  const incomingFiles = params.files ?? [];
+  if (incomingFiles.length > 0) {
+    if (incomingFiles.some(file => !isTaskAttachment(file.name))) {
+      return { ok: false, error: '请选择图片、PDF、Excel 或其他受支持的文档' };
+    }
+    if (incomingFiles.some(file => file.size <= 0)) {
+      return { ok: false, error: '所选文件为空，请重新选择' };
+    }
+    const totalBytes = incomingFiles.reduce((sum, file) => sum + file.size, 0);
+    if (
+      incomingFiles.length > TASK_ATTACHMENT_COUNT
+      || incomingFiles.some(file => file.size > TASK_ATTACHMENT_BYTES)
+      || totalBytes > TASK_ATTACHMENT_TOTAL_BYTES
+    ) {
+      return { ok: false, error: '最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB' };
+    }
+  }
+  let switchedDraft = false;
+  try {
+    const convKey = params.storageScope ? 'mist.xiaozhu.conversation:' + params.storageScope : '';
+    const prevConvId = convKey && typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(convKey) : null;
+    const freshConvId = newConversationId();
+    if (prevConvId && prevConvId !== freshConvId) {
+      params.conversation.switchDraft(prevConvId, freshConvId);
+      switchedDraft = true;
+    }
+    if (convKey) {
+      try {
+        sessionStorage.setItem(convKey, freshConvId);
+        localStorage.setItem(convKey, freshConvId);
+      } catch { /* 存储不可用时保持内存交接 */ }
+    }
+  } catch { /* 内存会话仍可继续交接 */ }
+  params.conversation.setMessages([]);
+  if (!switchedDraft) {
+    params.conversation.setSelected([]);
+    params.conversation.setAttachmentRefs([]);
+  }
+  params.conversation.setFiles(incomingFiles.length ? [...incomingFiles] : []);
+  params.conversation.setQuestion(params.question);
+  params.go('assistant', undefined, { section: 'drawer' });
+  return { ok: true };
 }
