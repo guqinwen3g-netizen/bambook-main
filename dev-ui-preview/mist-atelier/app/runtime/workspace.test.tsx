@@ -2002,3 +2002,37 @@ it('W165: triggers session.refresh() on 401 in archiveWorkspace and createWorksp
     now.mockRestore();
   }
 });
+
+it('W4-B P0-5: injects X-Bambook-Locale header on workspace requests and forwards AbortSignal in mail() without redundant reload on caller abort', async () => {
+  await mount();
+  // Default locale header is sent on workspace requests
+  const initialHeaders = calls[0].init.headers as Record<string, string>;
+  expect(initialHeaders['X-Bambook-Locale']).toBe('zh-CN');
+
+  // mail() forwards caller AbortSignal and does not trigger an extra reload GET after caller aborts
+  const ctrl = new AbortController();
+  let seenSignal: AbortSignal | undefined;
+  const callsBefore = calls.length;
+  intercept = request => {
+    if (request.url.endsWith('/email/messages/mail-abort/analyze')) {
+      seenSignal = request.init.signal as AbortSignal | undefined;
+      return new Promise<ResponseData>((_resolve, reject) => {
+        seenSignal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })), { once: true });
+      });
+    }
+    return undefined;
+  };
+  let pending!: Promise<unknown>;
+  await act(async () => {
+    pending = capture(api.mail!({ kind: 'analyze', messageId: 'mail-abort', consent: true }, { signal: ctrl.signal }));
+  });
+  expect(seenSignal).toBeDefined();
+  expect(seenSignal!.aborted).toBe(false);
+  await act(async () => {
+    ctrl.abort();
+    await pending;
+  });
+  expect(seenSignal!.aborted).toBe(true);
+  // Only the 1 POST analyze call happened; no fallback GET reload was triggered on caller abort
+  expect(calls.length).toBe(callsBefore + 1);
+});

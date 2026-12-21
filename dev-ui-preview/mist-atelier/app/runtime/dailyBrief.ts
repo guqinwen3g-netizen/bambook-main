@@ -38,7 +38,7 @@ export type DailyBriefController = {
 type RequestFn = (path: string, init?: RequestInit) => Promise<any>;
 
 const BRIEF_REQUEST_TIMEOUT_MS = 10_000;
-const POLL_DELAYS_MS = [2500, 3500, 4500, 5500];
+const POLL_DELAYS_MS = [2500, 3500, 4500, 5500, 6000, 4000];
 
 export function dailyBriefScope(
   sessionKey: string,
@@ -118,14 +118,15 @@ export function useDailyBrief(
       );
       if (serial !== generationRef.current || activeScopeRef.current !== scope) return;
       if (!isValidBriefResponse(result)) return;
+      const canScheduleNextPoll = Boolean(result.generating) && pollAttempt < POLL_DELAYS_MS.length;
       setSnapshot({
         scope,
         brief: result.brief,
-        generating: Boolean(result.generating),
+        generating: canScheduleNextPoll,
         canRefresh: Boolean(result.canRefresh),
         suggestionsEnabled: result.suggestionsEnabled !== false,
       });
-      if (result.generating && pollAttempt < POLL_DELAYS_MS.length) {
+      if (canScheduleNextPoll) {
         const delay = POLL_DELAYS_MS[pollAttempt];
         pollTimerRef.current = setTimeout(() => {
           pollTimerRef.current = null;
@@ -136,6 +137,7 @@ export function useDailyBrief(
       if (serial !== generationRef.current || activeScopeRef.current !== scope) return;
       const status = (err as { status?: number })?.status;
       if (status === 401) onUnauthorizedRef.current?.(err);
+      setSnapshot(prev => prev.scope === scope && prev.generating ? { ...prev, generating: false } : prev);
       // 简报静默降级，不弹全局报错干扰用户
     }
   }, [scope, base, locale, request, clearPoll]);
@@ -188,7 +190,7 @@ export function useDailyBrief(
         if (result.generating) {
           pollTimerRef.current = setTimeout(() => {
             pollTimerRef.current = null;
-            if (activeScopeRef.current === scope) void fetchBrief(1);
+            if (activeScopeRef.current === scope) void fetchBrief(0);
           }, POLL_DELAYS_MS[0]);
         }
       }

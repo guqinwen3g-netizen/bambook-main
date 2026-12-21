@@ -1061,11 +1061,16 @@ export function QuotationCostingPage() {
                   quotationId={q.id}
                   lineId={line.id}
                   expectedTarget={quotationCostingTarget(q, line)}
-                  input={input}
+                  input={effective}
                   historyReference={historyReference}
                   permitted={
                     session.hasPermission("ai:chat") &&
-                    session.hasPermission("quotations:read")
+                    session.hasPermission("quotations:read") &&
+                    session.hasPermission("quotations:write") &&
+                    (session.hasPermission("pricing:read") ||
+                      session.hasPermission("reports:admin") ||
+                      session.hasPermission("quotations:approve") ||
+                      session.hasPermission("sensitive:cost"))
                   }
                   disabled={disabled}
                   onAdopt={(method, targetPercent, strategyBasis) =>

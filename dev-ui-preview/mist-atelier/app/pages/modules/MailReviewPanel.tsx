@@ -6,6 +6,8 @@ import { EMAIL_LINK_LABEL, emailLinkTarget, type EmailMessage, type EmailLink } 
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
+import { useAssistantConversation } from '../../runtime/assistantConversation';
+import { useNav } from '../../nav';
 import { ui, uiText } from '../../../../../services/interfaceLanguage';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { DetailBlock, shortWhen } from './pageKit';
@@ -18,8 +20,9 @@ const validRevision = (revision: unknown): number | undefined => typeof revision
 const keyOf = (l: EmailLink) => l.kind + ':' + l.id;
 export type ExecFailureSnapshot = { seq: number; message: string };
 export function MailReviewPanel({ message: m, state, can, locked, getLastExecFailure, exec, onOpen }: { message: EmailMessage; state: MistState; can: boolean; locked: boolean; getLastExecFailure?: () => ExecFailureSnapshot; exec: Exec; onOpen: (view: string, id: string) => void }) {
-  const { mail, workspace } = useMistWorkspace(), session = useMistSession(), toast = useToast();
-  const [consent, setConsent] = React.useState(false), [editing, setEditing] = React.useState(false), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
+  const { mail, workspace } = useMistWorkspace(), session = useMistSession(), toast = useToast(), { go } = useNav();
+  const conversation = useAssistantConversation(session.sessionKey + ':' + (workspace?.id ?? ''));
+  const [consent, setConsent] = React.useState(false), [editing, setEditing] = React.useState(false), [busy, setBusy] = React.useState(false), [analyzing, setAnalyzing] = React.useState(false), [failure, setFailure] = React.useState('');
   const [reviewFailure, setReviewFailure] = React.useState('');
   const [handlingFailure, setHandlingFailure] = React.useState('');
   const [submitFailure, setSubmitFailure] = React.useState('');
@@ -33,6 +36,7 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
   const [handling, setHandling] = React.useState<string | null>(null), [outcome, setOutcome] = React.useState<'handled' | 'not_applicable'>('handled'), [handlingNote, setHandlingNote] = React.useState('');
   const generation = React.useRef(0);
   const busyRef = React.useRef(false);
+  const analyzeControllerRef = React.useRef<AbortController | null>(null);
   const initialReviewRef = React.useRef<string | null>(null);
   const reviewRevisionRef = React.useRef<number | undefined>(undefined);
   const submitRevisionRef = React.useRef<number | undefined>(undefined);
@@ -71,6 +75,8 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
   const unsaved = useUnsavedGuard({ dirty: reviewDirty });
   React.useEffect(() => {
     generation.current++;
+    analyzeControllerRef.current?.abort();
+    analyzeControllerRef.current = null;
     busyRef.current = false;
     initialReviewRef.current = null;
     reviewRevisionRef.current = undefined;
@@ -90,30 +96,64 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
     setHandlingFailure('');
     setSubmitFailure('');
     setBusy(false);
+    setAnalyzing(false);
     setTarget('');
     setHandling(null);
     setOutcome('handled');
     setHandlingNote('');
-    return () => { generation.current++; busyRef.current = false; };
+    return () => {
+      generation.current++;
+      analyzeControllerRef.current?.abort();
+      analyzeControllerRef.current = null;
+      busyRef.current = false;
+    };
   }, [m.id, session.user?.id, workspace?.id]);
   const analysis = m.analysis, review = m.extractionReview, reviewed = !!review && review.analysisId === analysis?.id;
+  const trimmedSubject = (m.subject || '').trim();
+  const shortSubject = trimmedSubject.length > 80 ? `${trimmedSubject.slice(0, 79)}…` : trimmedSubject;
   const showSubmitPicker = (reviewed || m.example) && m.extracted.length > 0 && can;
   React.useEffect(() => { if (!showSubmitPicker) setSubmitFailure(''); }, [showSubmitPicker]);
   const disabled = locked || busy || !can || m.folder === 'trash';
   const disabledReason = m.folder === 'trash' ? '回收站邮件不可操作' : !can ? '无操作权限' : busy ? '正在处理' : locked ? '操作暂不可用，请稍候' : '';
+  const cancelAnalyze = () => {
+    const ctrl = analyzeControllerRef.current;
+    if (!ctrl) return;
+    analyzeControllerRef.current = null;
+    ctrl.abort();
+    busyRef.current = false;
+    setAnalyzing(false);
+    setBusy(false);
+    setFailure('');
+  };
   const analyze = async () => {
     if (busyRef.current || locked || !can || m.folder === 'trash') return;
     const epoch = generation.current;
     const usedRevision = liveRevision();
+    const controller = new AbortController();
+    analyzeControllerRef.current?.abort();
+    analyzeControllerRef.current = controller;
     busyRef.current = true;
-    setConsent(false); setBusy(true); setFailure('');
+    setConsent(false); setBusy(true); setAnalyzing(true); setFailure('');
     try {
       if (!mail) throw new Error('邮件服务不可用');
-      const result = await mail({ kind: 'analyze', messageId: m.id, consent: true });
-      if (epoch === generation.current) { noteReceiptRevision(result, usedRevision); submitRevisionRef.current = undefined; setSubmitFailure(''); setTarget(''); }
+      const result = await mail({ kind: 'analyze', messageId: m.id, consent: true }, { signal: controller.signal });
+      if (epoch === generation.current && !controller.signal.aborted) { noteReceiptRevision(result, usedRevision); submitRevisionRef.current = undefined; setSubmitFailure(''); setTarget(''); }
     }
-    catch (e) { if (epoch === generation.current) setFailure(e instanceof Error ? e.message : '整理失败，请重试'); }
-    finally { if (epoch === generation.current) { busyRef.current = false; setBusy(false); } }
+    catch (e) {
+      if (epoch === generation.current && !controller.signal.aborted) {
+        setFailure(e instanceof Error ? e.message : '整理失败，请重试');
+      }
+    }
+    finally {
+      if (analyzeControllerRef.current === controller) analyzeControllerRef.current = null;
+      if (epoch === generation.current) { busyRef.current = false; setAnalyzing(false); setBusy(false); }
+    }
+  };
+  const askXiaozhuAttachments = () => {
+    const names = m.attachments.map(a => a.name).filter(Boolean).slice(0, 5).join('、');
+    const attachmentPart = names ? `（${names}）` : '';
+    conversation.setQuestion(ui`帮我核对邮件「${shortSubject}」的附件${attachmentPart}内容。`);
+    go('assistant');
   };
   const openReview = () => {
     if (!analysis) return;
@@ -211,7 +251,7 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
   const saveReviewReason = disabledReason || (picked.some(id => !values[id]?.trim()) ? '请填写已勾选字段的值' : '');
   const resolveReason = disabledReason || (!handlingNote.trim() ? '请填写处理说明' : '');
   return <DetailBlock title={uiText('分类与抽取')} aside={<Pill tone={reviewed ? 'ok' : analysis ? 'ai' : 'neutral'}>{uiText(reviewed ? '已复核' : analysis ? '待复核' : '未整理')}</Pill>}>
-    {failure && <FailureNotice title="整理未完成" detail={failure} />}
+    {failure && <FailureNotice title="整理未完成" detail={failure} retry={!disabled && session.hasPermission('ai:chat') ? () => void analyze() : undefined} />}
     {analysis ? <>
       <p className="mist-sub">{analysis.summary}</p>
       {(analysis.attachmentCount > 0 || analysis.truncated) && <Banner tone="warn" title={uiText(analysis.truncated ? '仅整理了部分正文' : '附件未参与整理')}>{analysis.truncated ? uiText('请核对完整原文及附件。') : ui`请另行核对 ${analysis.attachmentCount} 份附件。`}</Banner>}
@@ -224,8 +264,10 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
     </> : m.example ? <>{m.extracted.map((f, i) => <span className="mist-sub" key={i}>{f.field} · {f.value}</span>)}<span className="mist-note">{uiText('示例整理结果')}</span></> : <span className="mist-sub">{uiText('尚未整理此邮件')}</span>}
     {can && <div className="mist-row" style={{ flexWrap: 'wrap' }}>
       {session.hasPermission('ai:chat') && <Button variant="ai" icon={Sparkles} disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => setConsent(true)}>{uiText(busy ? '正在整理…' : analysis ? '重新整理' : 'AI 整理')}</Button>}
+      {analyzing && <Button onClick={cancelAnalyze}>{uiText('取消')}</Button>}
       {analysis && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={openReview}>{uiText(reviewed ? '修改复核' : '复核资料')}</Button>}
-      {analysis && <XiaozhuLink question={ui`帮我处理邮件「${m.subject}」的下一步。`} />}
+      {analysis && <XiaozhuLink question={ui`帮我处理邮件「${shortSubject}」的下一步。`} />}
+      {m.attachments.length > 0 && m.folder !== 'trash' && session.hasPermission('ai:chat') && <Button size="sm" variant="quiet" icon={Sparkles} onClick={askXiaozhuAttachments}>{uiText('交给小竹核对附件')}</Button>}
     </div>}
     {showSubmitPicker && <div className="mist-row mist-mail-picker">
       <Select aria-label={uiText('提交到业务对象')} disabled={disabled} value={target} onChange={e => { const next = e.target.value; setTarget(next); setSubmitFailure(''); submitRevisionRef.current = next ? liveRevision() : undefined; }} placeholder={uiText(options.length ? '选择已关联对象' : m.links.length ? '已全部提交' : '请先关联业务对象')} options={options.map(l => ({ value: keyOf(l), label: `${uiText(EMAIL_LINK_LABEL[l.kind])} · ${emailLinkTarget(state, l)!.label}`, preserveLabel: true }))} />

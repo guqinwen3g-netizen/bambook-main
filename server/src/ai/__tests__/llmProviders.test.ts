@@ -1285,4 +1285,46 @@ describe('I. W118 链尾限时、流式 5xx/断连快切与受限非流式降级
       vi.useRealTimers();
     }
   });
+
+  it.each(['summary', 'quote-review'] as const)(
+    'W4-B P0-4: splits deadlineAt fairly across primary and backup for %s profile instead of letting a hung primary burn the whole deadline',
+    async (profile) => {
+      vi.useFakeTimers();
+      try {
+        process.env.ARK_API_KEY = 'primary-key';
+        process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+        process.env.BAMBOOK_LLM_BACKUP_KEY = 'backup-key';
+
+        const hangUntilAbort = (_url: unknown, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(init.signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+            }, { once: true });
+          });
+
+        const fetchMock = vi.fn()
+          .mockImplementationOnce(hangUntilAbort)
+          .mockResolvedValueOnce(okCompletion(`{"ok":"${profile}"}`));
+        vi.stubGlobal('fetch', fetchMock);
+
+        const deadlineAt = Date.now() + 20_000;
+        const pending = createLlmCompleter({ platformProfile: profile })({
+          ...BASE_INPUT,
+          deadlineAt,
+          jsonMode: true,
+          disableThinking: true,
+        });
+
+        // 2 providers with 20_000ms remaining -> fair slice is floor(20_000 / 2) = 10_000ms (capped well before 20_000ms)
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(pending).resolves.toBe(`{"ok":"${profile}"}`);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(String(fetchMock.mock.calls[1][0])).toBe('https://backup.example/v1/chat/completions');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });

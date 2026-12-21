@@ -212,19 +212,26 @@ export async function createTask(db: any, actor: TokenPayload, workspaceId: stri
   const previous = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: request } } });
   const locale=input.executor==='platform'?responseLocale(input.locale):undefined,inputHash = hash(JSON.stringify([identity.id, name, wireInstructions,...(input.executor==='platform'?['platform',locale]:[]),...(input.conversationId?[input.conversationId]:[]),...(intentRefs.length?[['intentRefs',intentRefs]]:[]),...(attachments?[['attachments',attachments.fingerprint]]:[]),...(personalHistory?.requestedIds!==undefined?[['historyTaskIds',personalHistory.requestedIds]]:[])]));
   if (previous) { if (previous.inputHash !== inputHash) fail('CONFLICT', '操作编号已用于其他任务', 409);const c=(await taskRecord(db, workspaceId, previous.result.id)).value;let valid=c.scopeHash===scopeHash;try{await assertTaskAuthority(db,actor,c,now);}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}return taskView(c, actor, now,valid); }
-  let activeCount = 0;
+  let manualActiveCount = 0;
+  let automationActiveCount = 0;
   await scanTaskReceipts(
     db,
     { workspaceId, actorId: actor.userId, inputHash: TASK_HASH, AND: [{ OR: UNFINISHED_TASK_STATES.map(state => ({ result: { path: [TASK_FIELD, 'state'], equals: state } })) }, { result: { path: [TASK_FIELD, 'expiresAt'], gte: now + 1 } }] },
     row => {
       let existing: TaskRecord;
       try { existing = record(row, workspaceId); } catch { return; }
-      if (existing.expiresAt > now && !isBudgetExhausted(existing, now)) activeCount++;
+      if (existing.expiresAt > now && !isBudgetExhausted(existing, now)) {
+        if (existing.automationId) automationActiveCount++;
+        else manualActiveCount++;
+      }
     },
     '任务数量统计超出安全扫描上限，请稍后重试',
   );
-  if (activeCount >= ACTIVE_TASK_LIMIT) fail('AGENT_TASK_LIMIT', '请先结束已有任务', 422);
-  if (input.executor === 'platform') assertDailyRoom(await agentDailyUsage(db, workspaceId, actor.userId, now), true);
+  const isAutomationTask = Boolean(automationId);
+  if (isAutomationTask ? automationActiveCount >= ACTIVE_TASK_LIMIT : manualActiveCount >= ACTIVE_TASK_LIMIT) {
+    fail('AGENT_TASK_LIMIT', isAutomationTask ? '进行中的自动规则任务已达上限，请稍后再试' : '请先结束已有任务', 422);
+  }
+  if (input.executor === 'platform') assertDailyRoom(await agentDailyUsage(db, workspaceId, actor.userId, now), true, isAutomationTask);
   const taskId = randomUUID(), at = new Date(now).toISOString();
   const c: TaskRecord = { schemaVersion: 1, id: taskId, workspaceId, identityId: identity.id, identityName: identity.name, ownerId: actor.userId, ownerName: actor.displayName || actor.userId, name, instructions, state: 'queued', version: 1, controlVersion: 1, createdAt: at, updatedAt: at, expiresAt: Math.min(now + TASK_TTL, key.expiresAt), authority: { id: identity.id, workspaceId, hash: key.hash, ownerId: actor.userId, issuedAt: key.issuedAt, expiresAt: key.expiresAt }, ceiling, credentialVersion: actor.credentialVersion, scopeHash, sources: trustedSources, mode:key.mode, stepsUsed: 0, runtimeUsedMs: 0, checkpoint: '', result: '', waitingProposalIds: [], operations: [], lastRequestId: requestId, lastAction: 'created', lastInputHash: inputHash };
   // Reserve the idempotency key before any filesystem writes. A losing
@@ -563,7 +570,7 @@ export async function changeTask(db: any, actor: TokenPayload, workspaceId: stri
   if (action === 'resume') {
     await assertTaskAuthority(db, actor, c, now);
     if (c.expiresAt <= now || c.stepsUsed >= STEP_LIMIT || usedRuntime(c, now) >= RUNTIME_LIMIT) fail('AGENT_TASK_BUDGET', '任务已达到执行限额', 409);
-    if (c.executor === 'platform') assertDailyRoom(await agentDailyUsage(db, workspaceId, actor.userId, now), false);
+    if (c.executor === 'platform') assertDailyRoom(await agentDailyUsage(db, workspaceId, actor.userId, now), false, Boolean(c.automationId));
   }
   const n = next(c, now, action, requestId, values); n.controlVersion++; n.runtimeUsedMs = usedRuntime(c, now); n.lease = undefined;
   n.state = action === 'cancel' ? 'cancelled' : action === 'pause' ? 'paused' : pendingProposalIds.length||hasUnansweredQuestion(c) ? 'waiting_human' : c.condition?'waiting_condition':c.resumeAt!==undefined&&c.resumeAt>now?'waiting_time':'queued';
@@ -720,7 +727,15 @@ export async function resolveTaskCredential(db: any, token: unknown, now: number
  * 个人 Agent 每日用量（上海营业日平台执行任务与模型轮次）；按账号与自然月汇总的计量见下方 platformTaskUsage。
  * 费用按 2026-11-04 定案记到公司；收费与结算本期不做，这里只提供计量。
  */
-export type AgentDailyUsage = { date: string; tasks: number; turns: number; companyTurns: number; limits: ReturnType<typeof agentDailyLimits> };
+export type AgentDailyUsage = {
+  date: string;
+  tasks: number;
+  turns: number;
+  automationTasks: number;
+  automationTurns: number;
+  companyTurns: number;
+  limits: ReturnType<typeof agentDailyLimits>;
+};
 const USAGE_SCAN_PAGE_SIZE = 200;
 const USAGE_SCAN_MAX_PAGES = 50;
 const CONVERSATION_ACTIVITY_SCAN_LIMIT = Math.max(100, ACTIVE_TASK_LIMIT);
@@ -786,19 +801,33 @@ async function scanTaskReceipts(db: any, where: Record<string, unknown>, onRow: 
 export async function agentDailyUsage(db: any, workspaceId: string, ownerId: string, now: number, env: NodeJS.ProcessEnv = process.env): Promise<AgentDailyUsage> {
   const date = mistBusinessDate(new Date(now)), limits = agentDailyLimits(env);
   const where = { workspaceId, inputHash: TASK_HASH, requestId: { startsWith: TASK_PREFIX }, createdAt: { gte: new Date(now - 2 * 86400_000 - TASK_TTL), lte: new Date(now + 86400_000) } };
-  let tasks = 0, turns = 0, companyTurns = 0;
+  let tasks = 0, turns = 0, automationTasks = 0, automationTurns = 0, companyTurns = 0;
   await scanTaskReceipts(db, where, row => {
     let c: TaskRecord; try { c = record(row, workspaceId); } catch { return; }
     if (c.executor !== 'platform') return;
     const today = (c.platform?.steps ?? []).filter(s => typeof s.at === 'string' && mistBusinessDate(s.at) === date).length;
     companyTurns += today;
-    if (c.ownerId === ownerId) { turns += today; if (mistBusinessDate(c.createdAt) === date) tasks++; }
+    if (c.ownerId === ownerId) {
+      if (c.automationId) {
+        automationTurns += today;
+        if (mistBusinessDate(c.createdAt) === date) automationTasks++;
+      } else {
+        turns += today;
+        if (mistBusinessDate(c.createdAt) === date) tasks++;
+      }
+    }
   }, '今日任务记录超出安全扫描上限，请稍后重试');
-  return { date, tasks, turns, companyTurns, limits };
+  return { date, tasks, turns, automationTasks, automationTurns, companyTurns, limits };
 }
-/** 达到每日上限时拒绝：新建任务同时检查任务数，继续执行只检查模型调用次数。 */
-export function assertDailyRoom(u: AgentDailyUsage, creating: boolean) {
+/** 达到每日上限时拒绝：手动任务与自动规则任务隔离个人日配额，共享全公司安全上限；新建任务同时检查任务数，继续执行只检查模型调用次数。 */
+export function assertDailyRoom(u: AgentDailyUsage, creating: boolean, isAutomation = false) {
   if (u.companyTurns >= u.limits.turnsPerCompany) fail('AGENT_DAILY_LIMIT', '公司今日小竹用量已达上限，明天再安排', 429);
+  if (isAutomation) {
+    if (u.automationTurns >= u.limits.turnsPerUser || creating && u.automationTasks >= u.limits.tasksPerUser) {
+      fail('AGENT_DAILY_LIMIT', '今日自动规则小竹用量已达上限，明天再安排', 429);
+    }
+    return;
+  }
   if (u.turns >= u.limits.turnsPerUser || creating && u.tasks >= u.limits.tasksPerUser) fail('AGENT_DAILY_LIMIT', '你今日的小竹用量已达上限，明天再安排', 429);
 }
 export async function platformTaskUsage(db: any, workspaceId: string, month: string, ownerId?: string) {

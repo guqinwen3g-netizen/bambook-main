@@ -714,3 +714,32 @@ it('W2-C: unifies platform group label in sidebar and breadcrumb as 数据与工
   expect(sidebarText).toContain('数据与工具');
   expect(topbarText).toContain('数据与工具');
 });
+
+it('W4-B P1-4: hides dailyBrief headline in floating Xiaozhu overview when workspace.dailyBrief.suggestionsEnabled is false', async () => {
+  history.replaceState({ mistDepth: 0 }, '', '/?view=cockpit');
+  state.workspace = {
+    ...makeWorkspace('ws-1'),
+    dailyBrief: {
+      brief: {
+        date: '2026-12-22',
+        locale: 'zh-CN',
+        source: 'ai',
+        headline: '仅在允许主动建议时可见的简报标题',
+        items: [{ strong: '重点', text: '不应展示', urgency: 'high', target: { view: 'orders' } }],
+        generatedAt: '2026-12-22T01:00:00Z',
+      },
+      generating: false,
+      refreshing: false,
+      canRefresh: false,
+      suggestionsEnabled: false,
+      refresh: vi.fn(async () => undefined),
+    },
+  };
+  await renderApp();
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', metaKey: true, bubbles: true, cancelable: true }));
+  });
+  const dialog = getByRole(document.body, 'dialog', { name: '小竹' });
+  expect(dialog).toBeTruthy();
+  expect(dialog.textContent).not.toContain('仅在允许主动建议时可见的简报标题');
+});

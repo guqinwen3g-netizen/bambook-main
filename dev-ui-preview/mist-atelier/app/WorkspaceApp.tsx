@@ -985,7 +985,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     if (!state) return {role:'assistant',content:uiText('公司数据尚未读取，请稍后再试。')};
     const dailyBrief = workspace.dailyBrief?.brief;
     const sourceToggle = currentAiSource ? <Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button> : null;
-    if (dailyBrief && dailyBrief.headline) {
+    if (dailyBrief && dailyBrief.headline && workspace.dailyBrief?.suggestionsEnabled !== false && state.settings.notifications.suggestions !== false) {
       const quickLinks = dailyBrief.items.filter(item => item.target).slice(0, 3);
       return {
         role: 'assistant',

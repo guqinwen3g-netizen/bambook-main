@@ -12,6 +12,7 @@ import { extractSingleJsonObject } from '../shared/jsonExtract';
 import { mistBusinessDate, shiftCalendarDay } from '../shared/mistBusinessClock';
 import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
 import type { MistState, MistWorkspaceEnvelope } from '../shared/mistWorkspace';
+import type { MistDataScope } from '../shared/mistDataScope';
 import { getMistAssistantStatus, resolveAssistantRoleFromActor, type MistAssistantDependencies, type MistAssistantRole } from './assistant';
 import { redactCredentials } from './redactCredentials';
 import { buildXiaozhuIdentityPrompt, resolveActorRoleLabels } from './xiaozhuPersona';
@@ -20,8 +21,11 @@ export const DAILY_BRIEF_PREFIX = 'mist-revision:daily-brief:';
 export const DAILY_BRIEF_HASH = 'mist-daily-brief:v1';
 export const DAILY_BRIEF_FIELD = '__dailyBrief';
 export const DAILY_BRIEF_REFRESH_COOLDOWN_MS = 15 * 60 * 1000;
+export const DAILY_BRIEF_FAILURE_BACKOFF_MS = 60_000;
+export const DAILY_BRIEF_AUTO_REFRESH_THROTTLE_MS = 60_000;
 const DAILY_BRIEF_LLM_TIMEOUT_MS = 20_000;
 const DAILY_BRIEF_MAX_IN_FLIGHT = 4;
+const DAILY_BRIEF_TRACKED_KEY_LIMIT = 500;
 
 export type DailyBriefLocale = 'zh-CN' | 'en-US';
 export type DailyBriefTarget = { view: string; id?: string; section?: string };
@@ -55,6 +59,7 @@ type StoredDailyBriefRecord = {
   date: string;
   locale: DailyBriefLocale;
   scopeHash: string;
+  factsHash?: string;
   version: number;
   brief: DailyBriefView;
   lastRefreshAt?: number;
@@ -105,6 +110,59 @@ type DailyBriefFacts = {
 };
 
 const inFlightByKey = new Map<string, Promise<void>>();
+const failureBackoffUntilByKey = new Map<string, number>();
+const autoRefreshThrottleUntilByKey = new Map<string, number>();
+
+function setBoundedDeadline(map: Map<string, number>, key: string, until: number, now: number) {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= DAILY_BRIEF_TRACKED_KEY_LIMIT) {
+    for (const [k, exp] of map) {
+      if (exp <= now) map.delete(k);
+    }
+    if (map.size >= DAILY_BRIEF_TRACKED_KEY_LIMIT) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }
+  map.set(key, until);
+}
+
+export function isDailyBriefInFailureBackoff(key: string, now = Date.now()): boolean {
+  const until = failureBackoffUntilByKey.get(key);
+  if (until === undefined) return false;
+  if (until > now) return true;
+  failureBackoffUntilByKey.delete(key);
+  return false;
+}
+
+export function recordDailyBriefFailure(key: string, now = Date.now()): void {
+  setBoundedDeadline(failureBackoffUntilByKey, key, now + DAILY_BRIEF_FAILURE_BACKOFF_MS, now);
+}
+
+export function clearDailyBriefFailure(key: string): void {
+  failureBackoffUntilByKey.delete(key);
+}
+
+export function isDailyBriefAutoRefreshThrottled(key: string, now = Date.now()): boolean {
+  const until = autoRefreshThrottleUntilByKey.get(key);
+  if (until === undefined) return false;
+  if (until > now) return true;
+  autoRefreshThrottleUntilByKey.delete(key);
+  return false;
+}
+
+export function markDailyBriefAutoRefreshThrottled(key: string, now = Date.now()): void {
+  setBoundedDeadline(autoRefreshThrottleUntilByKey, key, now + DAILY_BRIEF_AUTO_REFRESH_THROTTLE_MS, now);
+}
+
+export function clearDailyBriefAutoRefreshThrottle(key: string): void {
+  autoRefreshThrottleUntilByKey.delete(key);
+}
+
+export function resetDailyBriefProcessStateForTests(): void {
+  failureBackoffUntilByKey.clear();
+  autoRefreshThrottleUntilByKey.clear();
+}
 
 export function normalizeDailyBriefLocale(raw: unknown): DailyBriefLocale {
   return typeof raw === 'string' && raw.trim().toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN';
@@ -114,7 +172,11 @@ export function dailyBriefRequestId(ownerId: string, date: string, locale: Daily
   return DAILY_BRIEF_PREFIX + createHash('sha256').update(`${ownerId}:${date}:${locale}`).digest('hex').slice(0, 32);
 }
 
-export function computeDailyBriefScopeHash(actor: TokenPayload, locale: DailyBriefLocale): string {
+export function computeDailyBriefScopeHash(
+  actor: TokenPayload,
+  locale: DailyBriefLocale,
+  scope?: MistDataScope,
+): string {
   const payload = [
     actor.userId,
     actor.companyId ?? '',
@@ -123,8 +185,39 @@ export function computeDailyBriefScopeHash(actor: TokenPayload, locale: DailyBri
     [...(actor.permissions ?? [])].sort(),
     actor.permissionCeiling ? [...actor.permissionCeiling].sort() : null,
     [...(actor.departmentIds ?? [])].sort(),
+    [...(actor.businessAttributes ?? [])].sort(),
+    Boolean(actor.globalBusinessScope),
+    Boolean((actor as TokenPayload & { isDepartmentHead?: boolean }).isDepartmentHead),
+    scope
+      ? {
+          actorId: scope.actorId ?? null,
+          userIds: [...scope.userIds].sort(),
+          teamIds: [...scope.teamIds].sort(),
+          lines: scope.lines ? [...scope.lines].sort() : null,
+        }
+      : null,
     locale,
   ];
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32);
+}
+
+export function computeDailyBriefFactsHash(facts: DailyBriefFacts): string {
+  const payload = {
+    today: facts.today,
+    locale: facts.locale,
+    workspaceName: facts.workspaceName,
+    userName: facts.userName,
+    primaryRole: facts.primaryRole,
+    roleNames: facts.roleNames,
+    counts: facts.counts,
+    facts: facts.facts.map(f => ({
+      category: f.category,
+      urgency: f.urgency,
+      title: f.title,
+      detail: f.detail,
+      target: f.target,
+    })),
+  };
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32);
 }
 
@@ -276,30 +369,58 @@ export function buildDailyBriefFacts(
 
   const customerNameById = new Map((state.customers ?? []).map(c => [c.id, c.name]));
 
-  // 汇总当前员工可见且待审批事项（订单主单审批 / 报价审批 / 付款申请 / 采购合同审批）
+  const isActionableApproval = (
+    requesterId: string | undefined,
+    reviewerIds: readonly string[] | undefined,
+    hasApprovePerm: boolean,
+  ): boolean => {
+    if (requesterId && requesterId === actor.userId) return false;
+    const reviewers = Array.isArray(reviewerIds) ? reviewerIds.filter(Boolean) : [];
+    if (reviewers.length > 0) return reviewers.includes(actor.userId);
+    return hasApprovePerm;
+  };
+  const canApproveOrders =
+    hasScope(actor, 'orders:approve:change_delivery')
+    || hasScope(actor, 'orders:approve:change_qty')
+    || hasScope(actor, 'orders:approve:change_price')
+    || hasScope(actor, 'orders:approve:cancel')
+    || hasScope(actor, 'orders:approve' as any)
+    || hasScope(actor, 'orders:approve:order' as any);
+  const canApproveQuotes = hasScope(actor, 'quotations:approve');
+  const canApprovePurchases = hasScope(actor, 'procurement:approve');
+
+  // 汇总当前员工可见且待审批事项（订单主单审批 / 报价审批；付款申请单列 payments_pending，不再重复计入 approvals）
   const pendingApprovalLabels: string[] = [];
+  let hasActionableBusinessApproval = false;
   for (const o of state.orders ?? []) {
     if (o.governance?.status === 'pending') {
       pendingApprovalLabels.push(cleanText(`${o.code} · ${o.customer}`, 60));
+      const gov = o.governance as { requesterId?: string; reviewerIds?: string[] };
+      if (isActionableApproval(gov.requesterId ?? o.ownerId, gov.reviewerIds, canApproveOrders)) {
+        hasActionableBusinessApproval = true;
+      }
     }
   }
   for (const q of state.market?.quotations ?? []) {
     if (q.approval?.status === 'pending') {
       const cust = customerNameById.get(q.customerId) || '';
       pendingApprovalLabels.push(cleanText(`${q.code}${cust ? ` · ${cust}` : ''}`, 60));
+      const reviewers = q.approval.reviewerIds?.length
+        ? q.approval.reviewerIds
+        : (q.approval.reviewerId ? [q.approval.reviewerId] : []);
+      if (isActionableApproval(q.approval.requesterId, reviewers, canApproveQuotes)) {
+        hasActionableBusinessApproval = true;
+      }
     }
   }
   const pendingPayments = (state.payables?.requests ?? []).filter(r => r.state === 'pending');
-  for (const req of pendingPayments) {
-    pendingApprovalLabels.push(cleanText(req.code || '', 60));
-  }
   const pendingPurchases = (state.fulfillment?.purchases ?? []).filter(
     p => p.state === 'pending' || (Array.isArray(p.amendments) && p.amendments.some(a => a.state === 'pending')),
   );
   if (pendingApprovalLabels.length > 0) {
     addFact(
       'approvals',
-      'high',
+      hasActionableBusinessApproval ? 'high' : 'normal',
       locale === 'en-US' ? `${pendingApprovalLabels.length} approval${pendingApprovalLabels.length > 1 ? 's' : ''} pending` : `${pendingApprovalLabels.length} 项业务审批待处理`,
       pendingApprovalLabels[0] || (locale === 'en-US' ? 'Open Approvals to review.' : '前往审批中心查看详情。'),
       { view: 'approvals' },
@@ -307,9 +428,17 @@ export function buildDailyBriefFacts(
   }
   if (pendingPurchases.length > 0) {
     const firstPurchase = pendingPurchases[0];
+    const hasActionablePurchaseApproval = pendingPurchases.some(p => {
+      const rec = p as { requesterId?: string; reviewerIds?: string[]; approval?: { requesterId?: string; reviewerIds?: string[] } };
+      return isActionableApproval(
+        rec.approval?.requesterId ?? rec.requesterId,
+        rec.approval?.reviewerIds ?? rec.reviewerIds,
+        canApprovePurchases,
+      );
+    });
     addFact(
       'purchase_approvals',
-      'high',
+      hasActionablePurchaseApproval ? 'high' : 'normal',
       locale === 'en-US' ? `${pendingPurchases.length} purchase contract${pendingPurchases.length > 1 ? 's' : ''} pending approval` : `${pendingPurchases.length} 份采购合同待审批`,
       `${cleanText(firstPurchase.code, 30)}${firstPurchase.supplier ? ` · ${cleanText(firstPurchase.supplier, 36)}` : ''}`,
       { view: 'approvals' },
@@ -455,13 +584,20 @@ export function buildDailyBriefFacts(
     );
   }
   const unmatchedReceipts = (state.receipts ?? []).filter(r => typeof r.remaining === 'number' && Number.isFinite(r.remaining) && r.remaining > 0);
+  const canReadReceiptAmount =
+    hasScope(actor, 'vouchers:read')
+    || hasScope(actor, 'vouchers:write')
+    || hasScope(actor, 'invoices:reconcile')
+    || hasScope(actor, 'finance:read')
+    || hasScope(actor, 'reports:admin');
   if (unmatchedReceipts.length > 0) {
     const first = unmatchedReceipts[0];
+    const amountSuffix = canReadReceiptAmount ? ` (${first.remaining} ${cleanText(first.currency, 8)})` : '';
     addFact(
       'unmatched_receipts',
       'normal',
       locale === 'en-US' ? `${unmatchedReceipts.length} unmatched bank receipt${unmatchedReceipts.length > 1 ? 's' : ''}` : `${unmatchedReceipts.length} 笔银行到账待核销`,
-      `${cleanText(first.code, 30)}${first.payer ? ` · ${cleanText(first.payer, 36)}` : ''} (${first.remaining} ${cleanText(first.currency, 8)})`,
+      `${cleanText(first.code, 30)}${first.payer ? ` · ${cleanText(first.payer, 36)}` : ''}${amountSuffix}`,
       { view: 'payment-vouchers', id: first.id },
     );
   }
@@ -533,7 +669,7 @@ export function buildDailyBriefFacts(
 
   const activeDevs = (state.devs ?? []).filter(d => d.stage < 4);
   const activeOrders = (state.orders ?? []).filter(o => o.state !== '已取消' && o.state !== '已作废' && o.state !== '已完成' && o.state !== '履约完成');
-  if (candidates.length < 2 && activeDevs.length > 0) {
+  if (activeDevs.length > 0) {
     const first = activeDevs[0];
     addFact(
       'development',
@@ -543,7 +679,7 @@ export function buildDailyBriefFacts(
       { view: 'development/detail', id: first.id },
     );
   }
-  if (candidates.length < 3 && activeOrders.length > 0) {
+  if (activeOrders.length > 0) {
     const first = activeOrders[0];
     addFact(
       'orders',
@@ -833,6 +969,7 @@ export async function saveStoredDailyBrief(
   scopeHash: string,
   brief: DailyBriefView,
   lastRefreshAt?: number,
+  factsHash?: string,
 ): Promise<void> {
   const reqId = dailyBriefRequestId(ownerId, date, locale);
   const existing = await readStoredDailyBrief(db, workspaceId, ownerId, date, locale);
@@ -844,6 +981,7 @@ export async function saveStoredDailyBrief(
     date,
     locale,
     scopeHash,
+    ...(factsHash ? { factsHash } : {}),
     version: nextVersion,
     brief,
     ...(lastRefreshAt !== undefined ? { lastRefreshAt } : existing.record?.lastRefreshAt ? { lastRefreshAt: existing.record.lastRefreshAt } : {}),

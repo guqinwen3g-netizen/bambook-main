@@ -24,6 +24,39 @@ const SEEN_LIMIT = 3000, SAME_DAY_SEEN_CAP = 10_000, RUN_LOG = 20, FACT_LIMIT = 
 /** 新邮件 / 新到账按时间窗判断：比已见最新时间早出窗口的旧记录永远不算新；窗口内仍按编号去重，迟到的邮件不会漏。 */
 const FRESH_WINDOW_MS: Record<'new_mail' | 'new_receipt', number> = { new_mail: 7 * 86400_000, new_receipt: 45 * 86400_000 };
 export const AUTOMATION_FAILURE_LIMIT = 5, AUTOMATION_FAILURE_SPAN_MS = 30 * 60_000;
+/** 失败指数退避阶梯：1m → 2m → 5m → 10m → 15m，避免短暂抖动被 30s tick 高频打满。 */
+export const AUTOMATION_RETRY_BACKOFF_MS = [60_000, 120_000, 300_000, 600_000, 900_000] as const;
+export function automationRetryBackoffMs(failureCount: number): number {
+  const index = Math.max(0, Math.min(AUTOMATION_RETRY_BACKOFF_MS.length - 1, Math.floor(failureCount) - 1));
+  return AUTOMATION_RETRY_BACKOFF_MS[index];
+}
+export function isAutomationInRetryBackoff(rule: Pick<AutomationRecord, 'failures'>, now: number): boolean {
+  return typeof rule.failures?.nextRetryAt === 'number'
+    && Number.isFinite(rule.failures.nextRetryAt)
+    && rule.failures.nextRetryAt > now;
+}
+export type AutomationSkipRecord = { at: string; code: string; message: string };
+const AUTOMATION_SKIP_CACHE_LIMIT = 500;
+const automationSkipByKey = new Map<string, AutomationSkipRecord>();
+const skipKey = (workspaceId: string, id: string) => `${workspaceId}:${id}`;
+export function recordAutomationSkip(workspaceId: string, id: string, skip: AutomationSkipRecord): void {
+  const k = skipKey(workspaceId, id);
+  if (automationSkipByKey.has(k)) automationSkipByKey.delete(k);
+  else if (automationSkipByKey.size >= AUTOMATION_SKIP_CACHE_LIMIT) {
+    const oldest = automationSkipByKey.keys().next().value;
+    if (oldest !== undefined) automationSkipByKey.delete(oldest);
+  }
+  automationSkipByKey.set(k, skip);
+}
+export function getAutomationSkip(workspaceId: string, id: string): AutomationSkipRecord | undefined {
+  return automationSkipByKey.get(skipKey(workspaceId, id));
+}
+export function clearAutomationSkip(workspaceId: string, id: string): void {
+  automationSkipByKey.delete(skipKey(workspaceId, id));
+}
+export function resetAutomationSkipCacheForTests(): void {
+  automationSkipByKey.clear();
+}
 const ENDED_ORDER_STATES = ['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款', '内部交付完成', '已交接'];
 const ENDED_GOVERNANCE_STATUSES = new Set(['cancelled', 'void']);
 const AUTOMATION_INSTRUCTIONS_MAX = 4000;
@@ -104,12 +137,76 @@ export type AutomationRecord = {
   /** 已见记录的最新时间（毫秒）；旧规则没有时重新记起点。 */ since?: number;
   /** 超过 SEEN_LIMIT 时整组淘汰的严格下界时间戳（r.at < seenCursor.at），不含随机 ID 截断。 */ seenCursor?: SeenCursor;
   /** 单一时间戳内已见记录超过 SAME_DAY_SEEN_CAP 时记录溢出告警信息。 */ seenOverflow?: { at: number; dropped: number };
-  /** 连续无法运行的次数；成功一次清零，达到上限停用并写明原因。 */ failures?: { count: number; since: number };
+  /** 连续无法运行的次数与退避下次重试时间；成功一次清零，达到上限停用并写明原因。 */ failures?: { count: number; since: number; nextRetryAt?: number; lastError?: string };
   halted?: { code: string; message: string }; removed?: boolean;
 };
-export type AutomationView = Pick<AutomationRecord, 'id' | 'name' | 'trigger' | 'time' | 'instructions' | 'enabled' | 'version' | 'createdAt' | 'updatedAt' | 'runs' | 'halted'>;
+export type AutomationView = Pick<AutomationRecord, 'id' | 'name' | 'trigger' | 'time' | 'instructions' | 'enabled' | 'version' | 'createdAt' | 'updatedAt' | 'runs' | 'halted'> & {
+  dayCount: number;
+  dayLimit: number;
+  failureCount: number;
+  lastSkip?: AutomationSkipRecord;
+  nextRunHint?: string;
+};
 export type AutomationJob = { workspaceId: string; id: string; version: number; authority: AutomationAuthority };
-export const automationView = (c: AutomationRecord): AutomationView => ({ id: c.id, name: c.name, trigger: c.trigger, time: c.time, instructions: c.instructions, enabled: c.enabled, version: c.version, createdAt: c.createdAt, updatedAt: c.updatedAt, runs: c.runs, ...(c.halted ? { halted: c.halted } : {}) });
+export function automationView(c: AutomationRecord, now = Date.now(), recordedSkip?: AutomationSkipRecord): AutomationView {
+  const today = mistBusinessDate(new Date(now));
+  const dayCount = c.day?.date === today ? c.day.count : 0;
+  const failureCount = c.failures?.count ?? 0;
+  const inBackoff = isAutomationInRetryBackoff(c, now);
+  let lastSkip: AutomationSkipRecord | undefined;
+  if (c.enabled && !c.halted) {
+    if (inBackoff) {
+      const retryClock = clock(c.failures!.nextRetryAt!);
+      lastSkip = {
+        at: new Date(now).toISOString(),
+        code: 'RETRY_BACKOFF',
+        message: `失败退避中（第 ${failureCount} 次），${retryClock} 后重试${c.failures?.lastError ? `：${c.failures.lastError}` : ''}`,
+      };
+    } else if (dayCount >= AUTOMATION_DAY_LIMIT) {
+      lastSkip = {
+        at: new Date(now).toISOString(),
+        code: 'AUTOMATION_DAY_LIMIT',
+        message: `今日已达上限（${AUTOMATION_DAY_LIMIT} 次），明日继续`,
+      };
+    } else if (recordedSkip) {
+      lastSkip = recordedSkip;
+    }
+  }
+  let nextRunHint: string | undefined;
+  if (c.enabled && !c.halted) {
+    if (inBackoff) {
+      nextRunHint = `${clock(c.failures!.nextRetryAt!)} 重试`;
+    } else if (dayCount >= AUTOMATION_DAY_LIMIT) {
+      nextRunHint = '明日继续';
+    } else if (c.trigger === 'daily' || c.trigger === 'due_soon') {
+      nextRunHint = c.lastDay === today
+        ? `明日 ${c.time}`
+        : clock(now) < c.time
+          ? `今日 ${c.time}`
+          : '即将运行';
+    } else {
+      nextRunHint = c.primed ? '实时监听中' : '等待初始化水位';
+    }
+  }
+  return {
+    id: c.id,
+    name: c.name,
+    trigger: c.trigger,
+    time: c.time,
+    instructions: c.instructions,
+    enabled: c.enabled,
+    version: c.version,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+    runs: c.runs,
+    ...(c.halted ? { halted: c.halted } : {}),
+    dayCount,
+    dayLimit: AUTOMATION_DAY_LIMIT,
+    failureCount,
+    ...(lastSkip ? { lastSkip } : {}),
+    ...(nextRunHint ? { nextRunHint } : {}),
+  };
+}
 
 const key = (id: string) => { if (!/^[A-Za-z0-9-]{1,80}$/.test(id)) fail('INVALID_INPUT', '规则编号无效', 400); return AUTOMATION_PREFIX + id; };
 const text = (value: unknown, label: string, limit: number) => { if (typeof value !== 'string' || !value.trim() || value.length > limit || /\u0000/.test(value)) fail('INVALID_INPUT', `${label}须为 1–${limit} 字`, 400); return (value as string).trim(); };
@@ -210,11 +307,23 @@ function updatedAutomation(rule: AutomationRecord, settings: Partial<ReturnType<
   const reset = settings.trigger !== undefined && rule.trigger !== settings.trigger;
   const nextTrigger = settings.trigger ?? rule.trigger;
   const nextTime = settings.time ?? rule.time;
+  const timeChanged = settings.time !== undefined && settings.time !== rule.time;
+  const today = mistBusinessDate(new Date(now));
+  const clearTodayLastDay = !reset
+    && timeChanged
+    && (nextTrigger === 'daily' || nextTrigger === 'due_soon')
+    && rule.lastDay === today
+    && nextTime > clock(now);
   return {
     ...rule, ...settings, version: rule.version + 1, updatedAt: new Date(now).toISOString(),
     authority: enabled ? automationAuthority(actor, now) : undefined, halted: undefined, failures: undefined,
     // 改了触发条件就重新记起点，已有邮件和到账不算新事件；定时规则若已过当日设定时刻，次日再首次触发。
-    ...(reset ? { seen: [], primed: false, lastDay: initialScheduledLastDay(nextTrigger, nextTime, now), since: undefined, seenCursor: undefined, seenOverflow: undefined } : {}),
+    // 仅调晚当日定时时刻时清除当日 lastDay，让当天新时刻可以再次按点运行。
+    ...(reset
+      ? { seen: [], primed: false, lastDay: initialScheduledLastDay(nextTrigger, nextTime, now), since: undefined, seenCursor: undefined, seenOverflow: undefined }
+      : clearTodayLastDay
+        ? { lastDay: undefined }
+        : {}),
   };
 }
 
@@ -298,7 +407,7 @@ export async function removeAutomation(db: any, actor: TokenPayload, workspaceId
   };
   await writeAutomation(db, row, c, tombstoned, conflict, AUTOMATION_REMOVED_HASH);
 }
-export async function dueAutomations(db: any, take: number, after?: string): Promise<{ jobs: AutomationJob[]; next?: string }> {
+export async function dueAutomations(db: any, take: number, after?: string, now = Date.now()): Promise<{ jobs: AutomationJob[]; next?: string }> {
   const rows = await db.mistCommandReceipt.findMany({
     where: {
       inputHash: AUTOMATION_HASH,
@@ -312,6 +421,7 @@ export async function dueAutomations(db: any, take: number, after?: string): Pro
   const jobs = rows.flatMap((row: any) => {
     const rule = row.result?.[AUTOMATION_FIELD] as AutomationRecord;
     return rule?.schemaVersion === 1 && rule.enabled && rule.authority && !rule.halted
+      && !isAutomationInRetryBackoff(rule, now)
       && row.workspaceId === rule.workspaceId && row.actorId === rule.ownerId
       ? [{ workspaceId: rule.workspaceId, id: rule.id, version: rule.version, authority: rule.authority }] : [];
   });
@@ -393,6 +503,57 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
   const facts = orders.slice(0, FACT_LIMIT);
   return { next, fire: { detail: `${orders.length} 张订单交期临近`, facts: facts.map((o: any) => `order ${cleanFactText(o.id, 100)}：${cleanFactText(o.code, 40)} 交期 ${cleanFactText(o.due, 20)}`).join('\n'),
     sources: fullFactSources('orders', facts) } };
+}
+/** 真实试跑评估一次规则（不推进 seen/since/lastDay/runs/day 水位），返回可供试跑任务使用的事实与来源。 */
+export function evaluateAutomationTestRun(c: AutomationRecord, state: MistState, now: number): { detail: string; facts: string; sources: TaskSourceRef[] } {
+  const day = mistBusinessDate(new Date(now));
+  if (c.trigger === 'daily') {
+    return { detail: '试跑 · 每日定时', facts: `业务日期：${day}`, sources: [] };
+  }
+  if (c.trigger === 'due_soon') {
+    const limit = addDays(day, DUE_SOON_DAYS);
+    const orders = ((state as any).orders ?? []).filter((o: any) =>
+      typeof o.due === 'string' && o.due && o.due.slice(0, 10) <= limit
+      && !ENDED_ORDER_STATES.includes(o.state)
+      && !ENDED_GOVERNANCE_STATUSES.has(o.governance?.status),
+    ).sort((a: any, b: any) => {
+      const dueA = String(a.due ?? '').slice(0, 10);
+      const dueB = String(b.due ?? '').slice(0, 10);
+      if (dueA !== dueB) return dueA ? (dueB ? (dueA < dueB ? -1 : 1) : -1) : 1;
+      const idA = String(a.id ?? '');
+      const idB = String(b.id ?? '');
+      return idA < idB ? -1 : idA > idB ? 1 : 0;
+    });
+    if (!orders.length) {
+      return { detail: '试跑 · 暂无临期订单', facts: `业务日期：${day}\n当前暂无 ${DUE_SOON_DAYS} 天内临期订单`, sources: [] };
+    }
+    const facts = orders.slice(0, FACT_LIMIT);
+    return {
+      detail: `试跑 · ${orders.length} 张临期订单`,
+      facts: facts.map((o: any) => `order ${cleanFactText(o.id, 100)}：${cleanFactText(o.code, 40)} 交期 ${cleanFactText(o.due, 20)}`).join('\n'),
+      sources: fullFactSources('orders', facts),
+    };
+  }
+  // new_mail / new_receipt: prefer truly fresh records if any, otherwise sample up to 5 latest authorized records without mutating watermarks.
+  const live = evaluateAutomation(c, state, now);
+  if (live.fire) {
+    return { detail: `试跑 · ${live.fire.detail}`, facts: live.fire.facts, sources: live.fire.sources };
+  }
+  const time = (v: unknown) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : 0; };
+  const rows: Array<{ id: string; line: string; at: number }> = c.trigger === 'new_mail'
+    ? ((state as any).email?.messages ?? []).filter((m: any) => m.folder === 'inbox' && m.example !== true).map((m: any) => ({ id: m.id, at: time(m.at), line: `email ${cleanFactText(m.id, 100)}：${cleanFactText(m.subject, 80)}` }))
+    : ((state as any).receipts ?? []).map((r: any) => ({ id: r.id, at: time(r.date), line: `receipt_record ${cleanFactText(r.id, 100)}：${cleanFactText(r.payer, 80)} ${cleanFactText(r.amount, 40)} ${cleanFactText(r.currency, 16)}` }));
+  const sample = rows.slice().sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, 5);
+  if (!sample.length) {
+    const emptyLabel = c.trigger === 'new_mail' ? '收件箱暂无可评估邮件' : '暂无可评估到账记录';
+    return { detail: `试跑 · ${emptyLabel}`, facts: `业务日期：${day}\n当前${emptyLabel}`, sources: [] };
+  }
+  const unitLabel = c.trigger === 'new_mail' ? '封近期邮件' : '笔近期到账';
+  return {
+    detail: `试跑 · ${sample.length} ${unitLabel}`,
+    facts: sample.map(r => r.line).join('\n'),
+    sources: fullFactSources(c.trigger === 'new_mail' ? 'email.messages' : 'receipts', sample),
+  };
 }
 export const automationInstructions = (c: AutomationRecord, facts: string) => {
   const safeFacts = redactCredentials(facts);

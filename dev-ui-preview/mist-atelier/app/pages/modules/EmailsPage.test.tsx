@@ -26,7 +26,7 @@ afterEach(()=>{setInterfaceLanguage('zh-CN');act(()=>root.unmount());host.remove
 it('requires explicit AI consent and does not call the model when cancelled',async()=>{
   const m=store.state!.email.messages[0];m.example=false;render(m.id);await click(button('AI 整理')!);
   expect(store.mail).not.toHaveBeenCalled();expect(document.body.textContent).toContain('附件不参与');await click(button('取消')!);expect(store.mail).not.toHaveBeenCalled();
-  await click(button('AI 整理')!);await click(button('开始整理')!);expect(store.mail).toHaveBeenCalledWith({kind:'analyze',messageId:m.id,consent:true});
+  await click(button('AI 整理')!);await click(button('开始整理')!);expect(store.mail).toHaveBeenCalledWith({kind:'analyze',messageId:m.id,consent:true},{signal:expect.any(AbortSignal)});
 });
 it('displays evidence and attachment limits and only submits a human review of the opened draft',async()=>{
   const m=analysisMail();render(m.id);expect(document.body.textContent).toContain('附件未参与整理');expect(button('提交到业务对象')).toBeUndefined();

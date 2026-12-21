@@ -118,8 +118,9 @@ it("requires explicit consent, omits attachments, and adopts only human strategy
   });
   expect(call[1].headers["X-Test-Auth"]).toBe("verified");
   expect(call[1].headers["X-Bambook-Locale"]).toBe("zh-CN");
-  expect(JSON.parse(call[1].body)).not.toHaveProperty("locale");
+  expect(JSON.parse(call[1].body).locale).toBe("zh-CN");
   expect(host.textContent).toContain("13.33");
+  expect(host.textContent).not.toContain("quote-line:q:l");
   expect(p.onAdopt).not.toHaveBeenCalled();
   await click("采纳至人工策略草稿");
   expect(p.onAdopt).toHaveBeenCalledWith(
@@ -127,6 +128,10 @@ it("requires explicit consent, omits attachments, and adopts only human strategy
     "25",
     expect.stringContaining("人工采纳 AI"),
   );
+  const adoptedBasis = p.onAdopt.mock.calls[0][2] as string;
+  expect(adoptedBasis).toContain("QT 软件验收");
+  expect(adoptedBasis).not.toContain("quote-line:q:l");
+  expect(adoptedBasis).not.toContain("quote-cost-advisor-v1");
   expect(p.input.proposedPrice).toBe("14");
   expect(p.input.fileIds).toEqual(["private-file"]);
 });
@@ -215,4 +220,78 @@ it("does not send incomplete cost sources", async () => {
     true,
   );
   expect(host.textContent).toContain("先补齐成本来源");
+});
+
+it("W4-B: supports retry on FailureNotice, displays target FX currency, hides internal UUIDs, and enforces 60s request deadline", async () => {
+  // 1) FailureNotice retry button re-triggers advisory request
+  let attempts = 0;
+  fetcher.mockImplementation(async (url: string) => {
+    if (url.endsWith("/status")) return response({ configured: true });
+    attempts += 1;
+    return attempts === 1
+      ? response({ error: { message: "模型暂时繁忙" } }, false)
+      : response(result());
+  });
+  await render();
+  await consent();
+  await click("请求 AI 审阅");
+  expect(host.textContent).toContain("模型暂时繁忙");
+  await click("重试");
+  expect(attempts).toBe(2);
+  expect(host.textContent).toContain("软件测试 AI 审阅");
+
+  // 2) Target currency from FX conversion is displayed instead of source currency, and UUID in source ID is hidden
+  const uuidQuoteId = "11111111-2222-4333-8444-555555555555";
+  const expectedSourceId = `quote-line:${uuidQuoteId}:${p.lineId}`;
+  p = {
+    ...p,
+    quotationId: uuidQuoteId,
+    input: {
+      ...p.input,
+      currency: "CNY",
+      supplierPrice: "80",
+      conversion: {
+        currency: "USD",
+        unit: "件",
+        rate: "0.125",
+        unitFactor: "1",
+        basis: "CNY 折算 USD",
+      },
+    },
+  };
+  const fxRes = result();
+  fxRes.sources = [{ id: expectedSourceId, label: "QT-FX / ST-01" }];
+  fxRes.advice.evidenceIds = [expectedSourceId];
+  fetcher.mockImplementation(async (url: string) =>
+    response(url.endsWith("/status") ? { configured: true } : fxRes),
+  );
+  await render();
+  await consent();
+  await click("请求 AI 审阅");
+  expect(host.textContent).toContain("USD");
+  expect(host.textContent).toContain("QT-FX / ST-01");
+  expect(host.textContent).not.toContain(uuidQuoteId);
+
+  // 3) 60s deadline aborts stalled fetch and shows timeout message
+  vi.useFakeTimers();
+  try {
+    p = { ...p, sessionKey: "s-timeout" };
+    fetcher.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith("/status")) return Promise.resolve(response({ configured: true }));
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+      });
+    });
+    await render();
+    await consent();
+    await act(async () => {
+      getByRole(host, "button", { name: "请求 AI 审阅" }).click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_001);
+    });
+    expect(host.textContent).toContain("AI 审阅超时，请重试");
+  } finally {
+    vi.useRealTimers();
+  }
 });

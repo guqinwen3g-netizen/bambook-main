@@ -361,7 +361,7 @@ describe('Wave 35: quoteCostAdvisor 数字 targetPercent + validateResponse 降�
     const actor = {
       userId: 'sales-1',
       displayName: 'Sales',
-      permissions: ['ai:chat', 'quotations:read', 'suppliers:read'],
+      permissions: ['ai:chat', 'quotations:read', 'quotations:write', 'pricing:read', 'suppliers:read'],
     } as any;
     const sourceId = `quote-line:${quote.id}:${line.id}`;
     const body = {

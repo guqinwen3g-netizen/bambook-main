@@ -392,7 +392,7 @@ function resolveProviderAttemptTimeoutMs(params: {
     return kimiVision ? KIMI_VISION_ATTEMPT_MS : AGENT_PROVIDER_ATTEMPT_MS;
   }
 
-  if (profile === 'assistant-chat') {
+  if (profile === 'assistant-chat' || profile === 'summary' || profile === 'quote-review') {
     const defaultCap = step.kind === 'subscription'
       ? ASSISTANT_SUBSCRIPTION_ATTEMPT_MS
       : ASSISTANT_PROVIDER_ATTEMPT_MS;

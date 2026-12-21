@@ -26,9 +26,37 @@ export function safeSlice(value: string, maxUnits: number): string {
   return value.slice(0, end);
 }
 
+/** Slice from the end by UTF-16 code units without splitting a surrogate pair. */
+export function safeSliceTail(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  let start = value.length - maxUnits;
+  if (start < value.length) {
+    const code = value.charCodeAt(start);
+    if (code >= 0xdc00 && code <= 0xdfff) start++;
+  }
+  return value.slice(start);
+}
+
+export const EMAIL_BODY_MAX_CHARS = 12000;
+export const EMAIL_BODY_HEAD_CHARS = 9000;
+export const EMAIL_BODY_TAIL_CHARS = 3000;
+const EMAIL_BODY_TRUNCATE_SEP = '\n…\n';
+
+function sliceEmailBodyHeadTail(body: string): string {
+  if (body.length <= EMAIL_BODY_MAX_CHARS) return body;
+  const tailBudget = Math.max(0, EMAIL_BODY_TAIL_CHARS - EMAIL_BODY_TRUNCATE_SEP.length);
+  const head = safeSlice(body, EMAIL_BODY_HEAD_CHARS);
+  const tail = safeSliceTail(body, tailBudget);
+  return `${head}${EMAIL_BODY_TRUNCATE_SEP}${tail}`;
+}
+
+function normalizeReviewWhitespace(value: string): string {
+  return value.replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim();
+}
+
 // Only explicit text is sent. Attachments are not silently represented as read documents.
 export function emailAnalysisText(m: Pick<EmailMessage, 'subject' | 'body'>) {
-  return { subject: safeSlice(m.subject, 500), body: safeSlice(m.body, 12000) };
+  return { subject: safeSlice(m.subject, 500), body: sliceEmailBodyHeadTail(m.body) };
 }
 function object(v: unknown): v is Record<string, any> { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function text(v: unknown, max: number, empty = false): v is string { return typeof v === 'string' && (empty || !!v.trim()) && v.length <= max; }
@@ -39,11 +67,21 @@ export function parseEmailAnalysis(raw: string, m: Pick<EmailMessage, 'subject' 
   if (candidate === null) throw new Error('邮件整理结果格式无效，请重试');
   try { v = JSON.parse(candidate); } catch { throw new Error('邮件整理结果格式无效，请重试'); }
   if (!object(v) || Object.keys(v).some(k => !['category', 'summary', 'fields', 'warnings'].includes(k)) || !EMAIL_CATEGORIES.includes(v.category) || !text(v.summary, 800) || !Array.isArray(v.fields) || v.fields.length > 16 || !Array.isArray(v.warnings) || v.warnings.length > 8 || v.warnings.some((s: unknown) => !text(s, 300))) throw new Error('邮件整理结果格式无效，请重试');
-  const source = emailAnalysisText(m), fields: EmailAnalysisField[] = [], dropped: string[] = [];
+  const source = emailAnalysisText(m);
+  const normalizedSource = {
+    subject: normalizeReviewWhitespace(source.subject),
+    body: normalizeReviewWhitespace(source.body),
+  };
+  const fields: EmailAnalysisField[] = [], dropped: string[] = [];
   for (const f of v.fields) {
     if (!object(f) || Object.keys(f).some(k => !['field', 'value', 'source', 'quote'].includes(k)) || !text(f.field, 60) || !text(f.value, 500) || !text(f.quote, 1000) || !['subject', 'body'].includes(f.source)) throw new Error('邮件整理结果格式无效，请重试');
-    // A field whose value or quote is not verbatim in the email is dropped on its own; the verified fields stay usable.
-    if (!source[f.source as 'subject' | 'body'].includes(f.quote) || !f.quote.includes(f.value)) { dropped.push(f.field.trim()); continue; }
+    // Fold CRLF and consecutive whitespace during verification while preserving the original quote for display.
+    const normalizedQuote = normalizeReviewWhitespace(f.quote);
+    const normalizedValue = normalizeReviewWhitespace(f.value);
+    if (!normalizedQuote || !normalizedValue || !normalizedSource[f.source as 'subject' | 'body'].includes(normalizedQuote) || !normalizedQuote.includes(normalizedValue)) {
+      dropped.push(f.field.trim());
+      continue;
+    }
     fields.push({ id: 'field-' + (fields.length + 1), field: f.field.trim(), value: f.value.trim(), source: f.source, quote: f.quote });
   }
   if (dropped.length && !fields.length) throw new Error('邮件整理的原文依据无法核实，请重试');

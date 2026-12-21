@@ -1,6 +1,6 @@
 import { AssistantConversationProvider, stableAssistantStorageScope } from './assistantConversation';
 import type {CreditPrintCorrection} from '../../../../server/src/shared/mistCreditDocuments';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui } from '../../../../services/interfaceLanguage';
 import {bindBusinessClock} from './businessClock';
 import React from 'react';
 import { getAuthHeaders } from '../../../../services/authHeaders';
@@ -61,7 +61,7 @@ export interface MistWorkspaceContext {
   /** 所有者授权/撤销其他账号进入本公司；对方能看到什么仍由其自身岗位权限决定（服务端裁剪）。 */
   changeMember?:(action:'add'|'remove',account:string)=>Promise<void>;
   /** 智能邮箱真实收发：绑定/断开凭据、同步、发送、重发与核对；凭据只提交到服务端，不进入公司状态。 */
-  mail?:(action:MistMailAction)=>Promise<MistMailResult>;
+  mail?:(action:MistMailAction,options?:{signal?:AbortSignal})=>Promise<MistMailResult>;
   /** 待人工核对的发送意图：本人核对已发送 / 待发送后关闭本机记录；不会发送任何邮件。 */
   closeMailReview?:()=>Promise<void>;
   /** 放弃待核对操作：先向服务端核查回执，若确认未执行（404）则清除本机待核对记录并刷新最新快照；若已执行则自动采纳回执。 */
@@ -71,7 +71,7 @@ export type MistMailAction =
   | { kind: 'bind'; accountId: string; password: string }
   | { kind: 'disconnect'; accountId: string }
   | { kind: 'sync'; accountId: string }
-  | { kind: 'analyze'; messageId: string; consent: true }
+  | { kind: 'analyze'; messageId: string; consent: true; signal?: AbortSignal }
   | { kind: 'send'; requestKey: string; draftId?: string; input?: Record<string, unknown>; forwardOfId?: string }
   | { kind: 'retry'; sendId: string; confirmUnknown?: boolean }
   | { kind: 'verify'; sendId: string };
@@ -331,7 +331,7 @@ function createNotice(intent: MistPendingCreate) { return `公司“${intent.nam
 /** 公司库 API 请求（带会话头与统一错误）；小组范围设置等只读或预览接口复用。 */
 export async function mistApiRequest(path: string, init: RequestInit = {}): Promise<any> { return request(path, init); }
 async function request(path: string, init: RequestInit = {}): Promise<any> {
-  const headers = { ...getAuthHeaders(), ...(init.headers as Record<string, string> | undefined) };
+  const headers = { 'X-Bambook-Locale': interfaceLocale(), ...getAuthHeaders(), ...(init.headers as Record<string, string> | undefined) };
   if (init.body instanceof FormData) {
     for (const headerName of Object.keys(headers)) {
       if (headerName.toLowerCase() === 'content-type') delete headers[headerName];
@@ -492,7 +492,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     return runWithDeadline(init.signal, WORKSPACE_READ_TIMEOUT_MS, '公司数据读取超时，请检查网络后重试', async signal => {
       const attempt = async (allowConditional: boolean): Promise<WorkspaceReadResult> => {
         const cached = allowConditional ? etagCache.current.get(cacheKey) : undefined;
-        const headers: Record<string, string> = { ...getAuthHeaders(), ...(init.headers as Record<string, string> | undefined) };
+        const headers: Record<string, string> = { 'X-Bambook-Locale': interfaceLocale(), ...getAuthHeaders(), ...(init.headers as Record<string, string> | undefined) };
         if (cached?.etag) headers['If-None-Match'] = cached.etag;
         let response: Response;
         try { response = await fetch(path, { ...init, signal, cache: 'no-store', headers, credentials: 'include' }); }
@@ -792,11 +792,12 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       await perform(intent,JSON.stringify({requestId:intent.requestId,expectedRevision:intent.expectedRevision,action:intent.action,account:intent.account}),authority);}
     finally{unlock(token,authority);}
   },[authority.key,authority.userId,authority.status,boundEpoch,boundWorkspaceId,assertSource,lock,perform,unlock]);
-  const mail=React.useCallback(async(action:MistMailAction):Promise<MistMailResult>=>{
+  const mail=React.useCallback(async(action:MistMailAction,options?:{signal?:AbortSignal}):Promise<MistMailResult>=>{
     assertSource(authority,boundEpoch,boundWorkspaceId);
     if(pendingCreateRef.current)throw new RequestError(createNotice(pendingCreateRef.current));
     if(pendingRef.current)throw new RequestError('存在待核对的操作，请先核对原请求结果');
     const ws=encodeURIComponent(boundWorkspaceId!),id=(value:string)=>encodeURIComponent(value);
+    const signal=options?.signal??('signal' in action?action.signal:undefined);
     const call:{path:string;method:string;body?:unknown}=action.kind==='bind'?{path:'accounts/'+id(action.accountId)+'/credential',method:'PUT',body:{password:action.password}}
       :action.kind==='disconnect'?{path:'accounts/'+id(action.accountId)+'/credential',method:'DELETE'}
       :action.kind==='sync'?{path:'accounts/'+id(action.accountId)+'/sync',method:'POST',body:{}}
@@ -811,7 +812,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     const intent:Pending|null=action.kind==='send'?{workspaceId:boundWorkspaceId!,requestId:action.requestKey,expectedRevision:snapshot.current!.revision,actorId:authority.userId,kind:'mail-send',mail:JSON.parse(JSON.stringify({requestKey:action.requestKey,...(action.draftId?{draftId:action.draftId}:{}),...(action.forwardOfId?{forwardOfId:action.forwardOfId}:{}),input:action.input}))}:null;
     try{
       if(intent)persist(intent,authority);
-      const data=await request(BASE+'/'+ws+'/email/'+call.path,{method:call.method,...(call.body!==undefined?{body:JSON.stringify(call.body)}:{})});
+      const data=await request(BASE+'/'+ws+'/email/'+call.path,{method:call.method,...(call.body!==undefined?{body:JSON.stringify(call.body)}:{}),...(signal?{signal}:{})});
       assertSource(authority,boundEpoch,boundWorkspaceId);const value=envelope(data.workspace,authority.userId!,boundWorkspaceId);
       if(intent)writeMailClaim(authority.userId!,mailSendAcknowledged(data,value,intent,authority.userId!));
       put(value,authority);if(intent)clearPending(authority);
@@ -822,7 +823,8 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         if(mailSendSettled(failure))clearPending(authority);
         else{const message=(failure instanceof Error?failure.message:'发送未完成');const unsure=message.includes('发送结果尚未确认')?message:message+'；发送结果尚未确认，请核对原请求';if(live.current.key===authority.key&&scopeEpoch.current===boundEpoch&&snapshot.current?.id===boundWorkspaceId)await load(authority,boundWorkspaceId).catch(()=>undefined);throw new RequestError(unsure,failure instanceof RequestError?failure.status:0,failure instanceof RequestError?failure.code:undefined);}
       }
-      if(live.current.key===authority.key&&scopeEpoch.current===boundEpoch&&snapshot.current?.id===boundWorkspaceId)await load(authority,boundWorkspaceId).catch(()=>undefined);
+      const callerAborted=Boolean(signal?.aborted)||(failure as {name?:unknown})?.name==='AbortError';
+      if(!callerAborted&&live.current.key===authority.key&&scopeEpoch.current===boundEpoch&&snapshot.current?.id===boundWorkspaceId)await load(authority,boundWorkspaceId).catch(()=>undefined);
       throw failure;
     }finally{if(token)unlock(token,authority);}
   },[authority.key,authority.userId,authority.status,boundEpoch,boundWorkspaceId,assertSource,lock,load,put,unlock,persist,clearPending,holdForReview]);

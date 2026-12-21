@@ -4,14 +4,28 @@ import { PenLine, Play, Plus, Trash2 } from 'lucide-react';
 import { Banner, Button, Dialog, Drawer, EmptyState, Field, IconButton, Pill, Select, Switch, TextArea, TextInput, useToast } from '../../../../../components/mist';
 import { ui, uiText, interfaceLocale } from '../../../../../services/interfaceLanguage';
 import { mistApiRequest } from '../../runtime/workspace';
-import { useAssistantConversation } from '../../runtime/assistantConversation';
 import { useNav } from '../../nav';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { withRequestDeadline } from '../../runtime/requestDeadline';
 import { useUnsavedGuard } from './useUnsavedGuard';
 
 type Trigger = 'new_mail' | 'new_receipt' | 'due_soon' | 'daily';
-type Rule = { id: string; name: string; trigger: Trigger; time: string; instructions: string; enabled: boolean; version: number; runs: Array<{ at: string; taskId: string; detail: string }>; halted?: { message: string } };
+type Rule = {
+  id: string;
+  name: string;
+  trigger: Trigger;
+  time: string;
+  instructions: string;
+  enabled: boolean;
+  version: number;
+  runs: Array<{ at: string; taskId: string; detail: string }>;
+  halted?: { code?: string; message: string };
+  dayCount?: number;
+  dayLimit?: number;
+  failureCount?: number;
+  lastSkip?: { at: string; code: string; message: string };
+  nextRunHint?: string;
+};
 type RuleDraft = Pick<Rule,'trigger'|'name'|'instructions'|'time'>;
 type RuleIntent = {requestId:string;draft:RuleDraft};
 const TRIGGERS: Array<{ value: Trigger; label: string; name: string; presetTitle: string; instructions: string }> = [
@@ -39,7 +53,6 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
   const { go } = useNav(), toast = useToast(), base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/agent-automations' : '';
   const scope=scopeKey??workspaceId??'';
   const persistScope=storageScope!==undefined?storageScope:(scopeKey?'':workspaceId??'');
-  const conversation = useAssistantConversation(scope, storageScope);
   const liveScope=React.useRef(scope);liveScope.current=scope;
   const [rules, setRules] = React.useState<Rule[] | null>(null), [loading, setLoading] = React.useState(false), [readDenied, setReadDenied] = React.useState(false);
   const [expandedRuns, setExpandedRuns] = React.useState<Record<string,boolean>>({});
@@ -145,7 +158,17 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
       applySeed();
     }
   }, [open, seed]);
-  React.useEffect(() => { if (open && newRule && !activeIntent.current) start(); }, [open, newRule]);
+  const lastAppliedNewRule = React.useRef<number | undefined>(undefined);
+  React.useEffect(() => {
+    if (!open) { lastAppliedNewRule.current = undefined; return; }
+    if (!newRule || activeIntent.current || lastAppliedNewRule.current === newRule) return;
+    lastAppliedNewRule.current = newRule;
+    if (seedGuardRef.current.draftDirty) {
+      seedGuardRef.current.guard(start);
+    } else {
+      start();
+    }
+  }, [open, newRule]);
   React.useEffect(() => {
     if (!open || readDenied) return;
     const timer = setInterval(() => {
@@ -172,13 +195,22 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     setError(''); setEditing(rule); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
   });
   const tryRunRule = (rule: Rule) => {
-    const prompt = rule.instructions.trim();
-    if (!prompt) return;
+    if (!base || !rule.instructions.trim() || busy || activeIntent.current || mutation.current) return;
     unsaved.guard(() => {
-      conversation.setQuestion(prompt);
-      onClose();
-      go('assistant');
-      toast(uiText('已将规则指令带入小竹对话'));
+      void act(
+        signal => mistApiRequest(base + '/' + encodeURIComponent(rule.id) + '/test-run', {
+          method: 'POST',
+          signal,
+          body: JSON.stringify({}),
+        }) as Promise<{ item?: { id?: string } }>,
+        result => {
+          const taskId = result?.item?.id;
+          if (!taskId) throw new Error('试跑任务未创建，请重试');
+          onClose();
+          go('assistant', taskId, { section: 'tasks', automationId: rule.id });
+          toast(uiText('已发起试跑任务'));
+        },
+      );
     });
   };
   const pick = (value: Trigger) => {
@@ -327,6 +359,16 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
       {rules?.map(r => {
         const expanded = expandedRuns[r.id] ?? (r.id === returnRuleId), runsId = 'mist-rule-runs-' + r.id;
         const runs = expanded ? r.runs : r.runs.slice(0, 3);
+        const statusParts: string[] = [];
+        if (typeof r.dayCount === 'number' && typeof r.dayLimit === 'number') {
+          statusParts.push(`今日 ${r.dayCount}/${r.dayLimit}`);
+        }
+        if (r.nextRunHint) {
+          statusParts.push(`下次：${r.nextRunHint}`);
+        }
+        if (typeof r.failureCount === 'number' && r.failureCount > 0) {
+          statusParts.push(`连续失败 ${r.failureCount} 次`);
+        }
         return <div className="mist-col mist-section" key={r.id} ref={r.id===returnRuleId?returnedRule:undefined}>
           <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}><b>{r.name}</b><Pill tone="ai">{uiText(label(r.trigger))}{timed(r.trigger) ? ' ' + r.time : ''}</Pill><span className="mist-spacer" />
             {canChat && (
@@ -345,10 +387,12 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
             <IconButton icon={PenLine} label={ui`编辑 ${r.name}`} disabled={busy||!!pendingHere} onClick={() => startEdit(r)} />
             <IconButton icon={Trash2} label={ui`删除 ${r.name}`} disabled={busy||!!pendingHere} onClick={() => { setError(''); setDeleting(r); }} /></div>
           {r.halted && <Banner tone="warn" title={uiText(r.halted.message)} />}
+          {!r.halted && r.lastSkip?.message && <Banner tone="warn" title={uiText(r.lastSkip.message)} />}
           <p className="mist-sub">{r.instructions}</p>
+          {statusParts.length > 0 && <span className="mist-note" data-rule-status={r.id}>{statusParts.join(' · ')}</span>}
           {runs.length === 0 && <span className="mist-note" data-rule-no-runs={r.id}>{uiText('暂无触发记录')}</span>}
           {!!runs.length && <div className="mist-col" id={runsId}>
-            {runs.map(run => <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} key={run.taskId}><span className="mist-note" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{Number.isFinite(Date.parse(run.at)) ? new Date(run.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}) : '—'} · {run.detail}</span><span className="mist-spacer" /><Button size="sm" variant="quiet" onClick={() => go('assistant', run.taskId, { section: 'tasks', automationId:r.id })}>{uiText('查看')}</Button></div>)}
+            {runs.map(run => <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} key={run.taskId}><span className="mist-note" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{Number.isFinite(Date.parse(run.at)) ? new Date(run.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}) : '—'} · {run.detail}</span><span className="mist-spacer" /><Button size="sm" variant="quiet" onClick={() => unsaved.guard(() => { onClose(); go('assistant', run.taskId, { section: 'tasks', automationId:r.id }); })}>{uiText('查看')}</Button></div>)}
           </div>}
           {r.runs.length > 3 && <div className="mist-row">
             <Button size="sm" variant="quiet" aria-expanded={expanded} aria-controls={runsId}

@@ -153,18 +153,27 @@ it('renders 4 trade automation presets in empty state and prefills the form on c
   expect((getByLabelText(document.body, '规则要做什么') as HTMLTextAreaElement).value).toContain('交期临近');
 });
 
-it('scrolls form into view when editing a rule, shows empty-run hint, and supports try-run into Xiaozhu conversation', async () => {
+it('scrolls form into view when editing a rule, shows empty-run hint, and runs real test-run without overwriting chat draft', async () => {
   const scrollSpy = vi.fn();
   const originalScroll = Element.prototype.scrollIntoView;
   Element.prototype.scrollIntoView = scrollSpy;
   const onClose = vi.fn();
   let latestQuestion = '';
+  let setSeedQuestion!: (v: string) => void;
   function Probe() {
-    latestQuestion = useAssistantConversation('ws').question;
+    const conv = useAssistantConversation('ws');
+    latestQuestion = conv.question;
+    setSeedQuestion = conv.setQuestion;
     return null;
   }
   try {
     rules = [rule({ id: 'r-try', name: '交期临近提醒', trigger: 'due_soon', time: '09:00', instructions: '检查交期临近的订单风险', runs: [] })];
+    seam.api.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url.endsWith('/agent-automations/r-try/test-run')) {
+        return { item: { id: 'task-test-run-1', automationId: 'r-try', state: 'queued' } };
+      }
+      return { items: rules };
+    });
     await act(async () => root.render(
       <MistRoot>
         <ToastProvider>
@@ -176,6 +185,7 @@ it('scrolls form into view when editing a rule, shows empty-run hint, and suppor
       </MistRoot>,
     ));
     await flush();
+    await act(async () => setSeedQuestion('用户正在输入的原有草稿'));
 
     // 无触发历史时显示轻量提示
     expect(document.body.textContent).toContain('暂无触发记录');
@@ -184,11 +194,14 @@ it('scrolls form into view when editing a rule, shows empty-run hint, and suppor
     await act(async () => button('编辑 交期临近提醒').click());
     expect(scrollSpy).toHaveBeenCalled();
 
-    // 点击「立即试跑」带入规则指令到小竹对话并关闭抽屉留在 assistant，不触发 openAI 回退跳转
+    // 点击「立即试跑」调用真实 test-run 接口，不覆盖用户输入草稿，关闭抽屉并跳到试跑任务追踪
     await act(async () => button('立即试跑').click());
-    expect(latestQuestion).toBe('检查交期临近的订单风险');
+    await flush();
+    const testRunCall = seam.api.mock.calls.find(([u, i]) => i?.method === 'POST' && String(u).endsWith('/agent-automations/r-try/test-run'));
+    expect(testRunCall).toBeTruthy();
+    expect(latestQuestion).toBe('用户正在输入的原有草稿');
     expect(onClose).toHaveBeenCalled();
-    expect(seam.go).toHaveBeenCalledWith('assistant');
+    expect(seam.go).toHaveBeenCalledWith('assistant', 'task-test-run-1', { section: 'tasks', automationId: 'r-try' });
     expect(seam.openAI).not.toHaveBeenCalled();
   } finally {
     Element.prototype.scrollIntoView = originalScroll;
@@ -322,4 +335,49 @@ it('stops polling after readDenied, guards dirty draft against seed overwrite, a
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('W4-B P1-5: displays diagnostic status fields, guards newRule with unsaved dialog when dirty, and closes drawer when opening a run', async () => {
+  const onClose = vi.fn();
+  rules = [rule({
+    id: 'r-diag',
+    name: '到账巡检',
+    trigger: 'new_receipt',
+    dayCount: 3,
+    dayLimit: 24,
+    failureCount: 2,
+    nextRunHint: '退避至 14:35 后重试',
+    lastSkip: { at: '2026-12-22T06:30:00Z', code: 'BACKOFF', message: '失败退避中，稍后重试' },
+    runs: [{ at: '2026-12-22T01:00:00Z', taskId: 'task-diag-1', detail: '1 笔新到账' }],
+  })];
+  await act(async () => root.render(
+    <MistRoot><ToastProvider><XiaozhuAutomations open onClose={onClose} workspaceId="ws" /></ToastProvider></MistRoot>,
+  ));
+  await flush();
+
+  // Diagnostic metadata visible in list
+  expect(document.body.textContent).toContain('今日 3/24');
+  expect(document.body.textContent).toContain('退避至 14:35 后重试');
+  expect(document.body.textContent).toContain('连续失败 2 次');
+  expect(document.body.textContent).toContain('失败退避中，稍后重试');
+
+  // Clicking "查看" on run history closes drawer and navigates to exact task
+  await act(async () => button('查看').click());
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(seam.go).toHaveBeenCalledWith('assistant', 'task-diag-1', { section: 'tasks', automationId: 'r-diag' });
+
+  // Dirty form guarded by unsaved.guard when newRule prop increments
+  await act(async () => button('新建规则').click());
+  const nameInput = getByLabelText(document.body, '规则名称') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '未保存草稿');
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => root.render(
+    <MistRoot><ToastProvider><XiaozhuAutomations open onClose={onClose} workspaceId="ws" newRule={1} /></ToastProvider></MistRoot>,
+  ));
+  await flush();
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await act(async () => button('继续编辑').click());
+  expect((getByLabelText(document.body, '规则名称') as HTMLInputElement).value).toBe('未保存草稿');
 });

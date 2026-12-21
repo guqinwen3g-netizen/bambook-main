@@ -191,6 +191,9 @@ export type MistRouterRateLimits = {
   mailSyncMaxPerMin?: number;
   providerTestMaxPerMin?: number;
   subscriptionLoginMaxPerMin?: number;
+  dailyBriefMaxPerMin?: number;
+  dailyBriefRefreshMaxPerMin?: number;
+  automationTestRunMaxPerMin?: number;
   maxTrackedKeys?: number;
   sseMaxPerUser?: number;
   sseMaxGlobal?: number;
@@ -666,6 +669,21 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     options.rateLimits?.subscriptionLoginMaxPerMin ?? 10,
     'MIST_SUBSCRIPTION_LOGIN_RATE_LIMITED',
     '订阅登录请求过于频繁，请稍后再试',
+  );
+  const checkDailyBriefRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.dailyBriefMaxPerMin ?? 30,
+    'MIST_DAILY_BRIEF_RATE_LIMITED',
+    '今日简报读取过于频繁，请稍后再试',
+  );
+  const checkDailyBriefRefreshRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.dailyBriefRefreshMaxPerMin ?? 6,
+    'MIST_DAILY_BRIEF_REFRESH_RATE_LIMITED',
+    '今日简报刷新过于频繁，请稍后再试',
+  );
+  const checkAutomationTestRunRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.automationTestRunMaxPerMin ?? 10,
+    'MIST_AUTOMATION_TEST_RUN_RATE_LIMITED',
+    '自动规则试跑过于频繁，请稍后再试',
   );
   const authenticate = options.authenticate ?? requireAuth;
   const delegation = options.delegation ?? defaultAgentDelegation();
@@ -1308,6 +1326,15 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.setHeader('Cache-Control','private, no-store');
     res.json({removed:true});
   }));
+  router.post('/workspaces/:id/agent-automations/:automationId/test-run',run(async(req,res)=>{
+    const current=actor(req);
+    if(!current?.userId)fail('UNAUTHORIZED','请先登录',401);
+    checkAutomationTestRunRateLimit(current.userId);
+    const body=withResponseLocale(exactBody(req.body??{},['locale']),req.get('X-Bambook-Locale')) as {locale?:unknown};
+    const locale=responseLocale(body?.locale);
+    res.setHeader('Cache-Control','private, no-store');
+    res.status(201).json({item:await repository.testRunAutomation(current,req.params.id,req.params.automationId,delegation.makeServiceCredential,locale)});
+  }));
   router.get('/workspaces/:id/personal-agent/usage',run(async(req,res)=>{exactBody(req.query,['month']);res.setHeader('Cache-Control','private, no-store');res.json(await repository.personalAgentUsage(actor(req),req.params.id,req.query.month));}));
   router.get('/workspaces/:id/agent-task-capabilities',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json(await repository.platformTaskCapabilities(actor(req),req.params.id));}));
   router.get('/workspaces/:id/agent-task-notices',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json(await repository.listAgentTaskNotices(actor(req),req.params.id));}));
@@ -1737,14 +1764,20 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.post('/workspaces/:id/members',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','action','account']);res.json(await repository.changeMember(actor(req),req.params.id,body as any));}));
   router.get('/workspaces/:id/assistant/status',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');if(typeof repository.authorizeAssistantStatus==='function')await repository.authorizeAssistantStatus(actor(req),req.params.id);else await repository.getForAssistant(actor(req),req.params.id);res.json(getMistAssistantStatus(options.assistantDeps));}));
   router.get('/workspaces/:id/daily-brief',run(async(req,res)=>{
+    const current=actor(req);
+    if(!current?.userId)fail('UNAUTHORIZED','请先登录',401);
+    checkDailyBriefRateLimit(current.userId);
     exactBody(req.query,['locale']);
     res.setHeader('Cache-Control','private, no-store');
-    res.json(await repository.getDailyBrief(actor(req),req.params.id,req.query.locale,options.assistantDeps));
+    res.json(await repository.getDailyBrief(current,req.params.id,req.query.locale,options.assistantDeps));
   }));
   router.post('/workspaces/:id/daily-brief/refresh',run(async(req,res)=>{
+    const current=actor(req);
+    if(!current?.userId)fail('UNAUTHORIZED','请先登录',401);
+    checkDailyBriefRefreshRateLimit(current.userId);
     const body=exactBody(req.body ?? {},['locale']);
     res.setHeader('Cache-Control','private, no-store');
-    res.json(await repository.getDailyBrief(actor(req),req.params.id,body.locale,options.assistantDeps,{forceRefresh:true}));
+    res.json(await repository.getDailyBrief(current,req.params.id,body.locale,options.assistantDeps,{forceRefresh:true}));
   }));
   router.post('/workspaces/:id/assistant',run(async(req,res)=>{
     const current=actor(req);

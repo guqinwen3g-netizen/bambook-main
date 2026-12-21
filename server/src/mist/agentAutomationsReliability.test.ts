@@ -10,7 +10,7 @@ import { MemoryMistDatabase, testAuthority } from './__tests__/support';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
 import { DEFAULT_AUTOMATION_STOP_DRAIN_MS, MAX_GLOBAL_IN_FLIGHT, MistAutomationWorker } from './agentAutomationWorker';
-import { AUTOMATION_FIELD, AUTOMATION_HASH, AUTOMATION_PREFIX, AUTOMATION_REMOVED_HASH, AUTOMATION_RULE_LIMIT, automationInstructions, automationRecord, evaluateAutomation, listAutomations, parseAutomationInput, removeAutomation, saveAutomation, type AutomationRecord } from './agentAutomations';
+import { AUTOMATION_DAY_LIMIT, AUTOMATION_FIELD, AUTOMATION_HASH, AUTOMATION_PREFIX, AUTOMATION_REMOVED_HASH, AUTOMATION_RETRY_BACKOFF_MS, AUTOMATION_RULE_LIMIT, automationInstructions, automationRecord, automationRetryBackoffMs, automationView, evaluateAutomation, isAutomationInRetryBackoff, listAutomations, parseAutomationInput, removeAutomation, resetAutomationSkipCacheForTests, saveAutomation, type AutomationRecord } from './agentAutomations';
 import { TASK_FIELD } from './agentTasks';
 
 const DAY = 86400_000, t0 = Date.parse('2026-11-07T03:00:00Z');
@@ -159,7 +159,9 @@ it('rolls back task creation when the run history cannot commit', async () => {
   await expect(repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now)).rejects.toThrow('automation history write failed');
   expect(storedTasks()).toEqual([]);
   expect((await repo.listAutomations(clerk(), workspaceId)).items[0].runs).toEqual([]);
-  expect((await repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now)).fired).toBe(true);
+  // Immediate retry during 1-minute backoff is skipped; once backoff expires (+60s) it fires cleanly
+  expect((await repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now)).fired).toBe(false);
+  expect((await repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now + 60_000)).fired).toBe(true);
   expect(storedTasks()).toHaveLength(1);
 });
 
@@ -180,15 +182,32 @@ it('does not start another run while the last one waits for the owner, but an ex
   expect((await repo.runAutomation(actor, workspaceId, id, () => 'bma1_test', next)).fired).toBe(true);
 });
 
-it('keeps retrying through a short outage, then stops with a reason once failures persist', async () => {
+it('keeps retrying through a short outage with exponential backoff, then stops with a reason once failures persist', async () => {
   const saved = await repo.saveAutomation(clerk(), workspaceId, undefined, { name: '每日汇总', trigger: 'daily', time: '00:00', instructions: '汇总待办' });
   const [job] = (await repo.dueAutomations(10)).jobs, actor = await worker.actor(job.authority);
   const offline = () => { throw new Error('connection reset'); };
-  for (let i = 0; i < 6; i++) await expect(repo.runAutomation(actor, workspaceId, saved.id, offline, now + i * 30_000)).rejects.toThrow();
-  let [rule] = (await repo.listAutomations(clerk(), workspaceId)).items; expect(rule.enabled).toBe(true);
-  await expect(repo.runAutomation(actor, workspaceId, saved.id, offline, now + 31 * 60_000)).rejects.toThrow();
+  // Backoff schedule: 1m -> 2m -> 5m -> 10m -> 15m (total span 33m > 30m at 6th failure)
+  let t = now;
+  await expect(repo.runAutomation(actor, workspaceId, saved.id, offline, t)).rejects.toThrow();
+  // Before 1m backoff elapses, dueAutomations and runAutomation skip without counting another failure
+  expect((await repo.dueAutomations(10, t + 30_000)).jobs).toEqual([]);
+  expect((await repo.runAutomation(actor, workspaceId, saved.id, offline, t + 30_000)).fired).toBe(false);
+
+  // Advance along backoff schedule: +1m (2nd fail), +2m (3rd), +5m (4th), +10m (5th -> still <30m span so enabled)
+  for (const stepMs of [60_000, 120_000, 300_000, 600_000]) {
+    t += stepMs;
+    await expect(repo.runAutomation(actor, workspaceId, saved.id, offline, t)).rejects.toThrow();
+  }
+  let [rule] = (await repo.listAutomations(clerk(), workspaceId)).items;
+  expect(rule.enabled).toBe(true);
+  expect(rule.failureCount).toBe(5);
+
+  // +15m (total 33m >= 30m span, 6th failure >= 5) -> halts rule with clear reason
+  t += 900_000;
+  await expect(repo.runAutomation(actor, workspaceId, saved.id, offline, t)).rejects.toThrow();
   [rule] = (await repo.listAutomations(clerk(), workspaceId)).items;
-  expect(rule.enabled).toBe(false); expect(rule.halted?.message).toMatch(/持续无法运行.*系统暂时无法创建任务/);
+  expect(rule.enabled).toBe(false);
+  expect(rule.halted?.message).toMatch(/持续无法运行.*系统暂时无法创建任务/);
 });
 
 it('ignores example emails and preserves new emails beyond the 20-item batch limit for the next tick', () => {
@@ -761,8 +780,7 @@ it('W116-R2 cancels active timeout wait immediately on worker.stop() without emi
     });
 
     const tickPromise = worker.tick();
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 12; i++) await Promise.resolve();
     expect(vi.getTimerCount()).toBe(1);
 
     const stopPromise = worker.stop();
@@ -1251,4 +1269,120 @@ it('rejects NUL bytes in automation name, instructions, and requestId', async ()
   await expect(saveAutomation(db as any, actor, randomUUID(), undefined, {
     name: '每日汇总', trigger: 'daily', time: '09:00', instructions: '汇总待办', requestId: 'req\u00001',
   }, t0)).rejects.toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+});
+
+it('W4-B P0-7 & P1-5: exposes backoff schedule, clears today lastDay when moving time later, enriches AutomationView diagnostics, and runs real testRunAutomation without advancing watermarks', async () => {
+  resetAutomationSkipCacheForTests();
+  try {
+    // 1) Exponential backoff step schedule
+    expect(AUTOMATION_RETRY_BACKOFF_MS).toEqual([60_000, 120_000, 300_000, 600_000, 900_000]);
+    expect(automationRetryBackoffMs(1)).toBe(60_000);
+    expect(automationRetryBackoffMs(2)).toBe(120_000);
+    expect(automationRetryBackoffMs(3)).toBe(300_000);
+    expect(automationRetryBackoffMs(4)).toBe(600_000);
+    expect(automationRetryBackoffMs(5)).toBe(900_000);
+    expect(automationRetryBackoffMs(9)).toBe(900_000);
+    expect(isAutomationInRetryBackoff({ failures: { count: 1, firstAt: now, lastAt: now, nextRetryAt: now + 60_000 } }, now + 59_999)).toBe(true);
+    expect(isAutomationInRetryBackoff({ failures: { count: 1, firstAt: now, lastAt: now, nextRetryAt: now + 60_000 } }, now + 60_000)).toBe(false);
+
+    // 2) Editing daily rule `time` later than current Shanghai clock clears today's `lastDay`; moving earlier keeps `lastDay`
+    // 2026-11-07T02:00:00Z = 10:00 Asia/Shanghai
+    const tenAm = Date.parse('2026-11-07T02:00:00Z');
+    const created = await saveAutomation(db as any, clerk(), workspaceId, undefined, {
+      name: '早九点巡检', trigger: 'daily', time: '09:00', instructions: '汇总',
+    }, tenAm);
+    expect(created.lastDay).toBe('2026-11-07');
+    // Moving time earlier (08:30 < 10:00) keeps today's lastDay so it does not fire immediately for past time
+    const movedEarlier = await saveAutomation(db as any, clerk(), workspaceId, created.id, {
+      name: '早九点巡检', trigger: 'daily', time: '08:30', instructions: '汇总', expectedVersion: created.version,
+    }, tenAm);
+    expect(movedEarlier.lastDay).toBe('2026-11-07');
+    // Moving time later (14:00 > 10:00) clears today's lastDay so it CAN fire at 14:00 today
+    const movedLater = await saveAutomation(db as any, clerk(), workspaceId, created.id, {
+      name: '早九点巡检', trigger: 'daily', time: '14:00', instructions: '汇总', expectedVersion: movedEarlier.version,
+    }, tenAm);
+    expect(movedLater.lastDay).toBeUndefined();
+
+    // 3) Real testRunAutomation creates a task, returns { item }, does NOT advance seen/since/lastDay/runs/day
+    const wsBefore = db.workspaces.get(workspaceId)!;
+    wsBefore.state.email.messages.push({
+      id: 'mail-tr-1',
+      accountId: 'acc-1',
+      folder: 'inbox',
+      from: 'buyer@example.test',
+      to: ['sales@example.test'],
+      subject: '试跑测试询价',
+      body: '请报价 500 件',
+      at: new Date(now - 60_000).toISOString(),
+      attachments: [],
+      links: [],
+      extracted: [],
+      submissions: [],
+      example: false,
+    } as any);
+    const mailRule = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+      name: '新邮件试跑规则', trigger: 'new_mail', time: '09:00', instructions: '整理新邮件并提取核心事项',
+    });
+    const beforeRec = (await automationRecord(db as any, workspaceId, mailRule.id)).value;
+    const testRunRes = await repo.testRunAutomation(clerk(), workspaceId, mailRule.id, () => 'bma1_test', 'zh-CN', now);
+    expect(testRunRes.id).toBeTruthy();
+    expect(testRunRes.name).toContain('试跑');
+    expect(testRunRes.automationId).toBe(mailRule.id);
+    const afterRec = (await automationRecord(db as any, workspaceId, mailRule.id)).value;
+    expect(afterRec.seen).toEqual(beforeRec.seen);
+    expect(afterRec.since).toBe(beforeRec.since);
+    expect(afterRec.primed).toBe(beforeRec.primed);
+    expect(afterRec.lastDay).toBe(beforeRec.lastDay);
+    expect(afterRec.runs).toEqual(beforeRec.runs);
+    expect(afterRec.day).toEqual(beforeRec.day);
+
+    // 4) AutomationView includes dayCount, dayLimit, failureCount, nextRunHint, and lastSkip when skipped
+    const listed = (await repo.listAutomations(clerk(), workspaceId)).items;
+    const view = listed.find(r => r.id === mailRule.id)!;
+    expect(view.dayCount).toBe(0);
+    expect(view.dayLimit).toBe(AUTOMATION_DAY_LIMIT);
+    expect(view.failureCount).toBe(0);
+    expect(view.nextRunHint).toBeTruthy();
+
+    // Trigger a failure to check backoff nextRunHint + lastSkip
+    const dailyRule = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+      name: '每日诊断规则', trigger: 'daily', time: '00:00', instructions: '检查待办',
+    });
+    const [job] = (await repo.dueAutomations(10)).jobs.filter(j => j.id === dailyRule.id);
+    const runActor = await worker.actor(job.authority);
+    const origTx = db.$transaction.bind(db);
+    let injectedFail = false;
+    const txSpy = vi.spyOn(db, '$transaction').mockImplementation(run => origTx(tx => {
+      const origUpdate = tx.mistCommandReceipt.updateMany;
+      tx.mistCommandReceipt.updateMany = (args: any) => {
+        if (!injectedFail && args.where.inputHash === AUTOMATION_HASH) {
+          injectedFail = true;
+          throw new Error('temp err');
+        }
+        return origUpdate(args);
+      };
+      return run(tx);
+    }));
+    try {
+      await expect(repo.runAutomation(runActor, workspaceId, dailyRule.id, () => 'bma1_test', now)).rejects.toThrow('temp err');
+    } finally {
+      txSpy.mockRestore();
+    }
+    const failedRec = (await automationRecord(db as any, workspaceId, dailyRule.id)).value;
+    const backoffView = automationView(failedRec, now + 10_000);
+    expect(backoffView.failureCount).toBe(1);
+    expect(backoffView.nextRunHint).toContain('重试');
+    expect(backoffView.lastSkip?.code).toBe('RETRY_BACKOFF');
+
+    // Operational skip (platform runtime unavailable -> 503) is surfaced in AutomationView.lastSkip
+    repo.setPlatformTaskRuntime(() => false);
+    const skipRes = await repo.runAutomation(runActor, workspaceId, dailyRule.id, () => 'bma1_test', now + 60_000);
+    expect(skipRes.fired).toBe(false);
+    const skippedView = (await repo.listAutomations(clerk(), workspaceId)).items.find(r => r.id === dailyRule.id)!;
+    expect(skippedView.failureCount).toBe(1);
+    expect(skippedView.lastSkip?.code).toBe('RUNTIME_UNAVAILABLE');
+    repo.setPlatformTaskRuntime(() => true);
+  } finally {
+    resetAutomationSkipCacheForTests();
+  }
 });

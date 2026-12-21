@@ -14,6 +14,7 @@ import { XiaozhuLink } from "./XiaozhuLink";
 import { getAuthHeaders } from "../../../../../services/authHeaders";
 import {
   calculateQuoteCosting,
+  quoteCostTarget,
   type QuoteCostInput,
 } from "../../../../../server/src/shared/mistQuotationCosting";
 import {
@@ -23,6 +24,9 @@ import {
 } from "../../../../../server/src/shared/mistQuoteCostAdvisor";
 import type { QuoteHistoryReference } from "../../../../../server/src/shared/mistQuotationHistoryEvidence";
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { withRequestDeadline } from '../../runtime/requestDeadline';
+
+const ADVISOR_REQUEST_TIMEOUT_MS = 60_000;
 export function QuotationCostAdvisor(p: {
   workspaceId: string;
   revision: number;
@@ -141,24 +145,35 @@ export function QuotationCostAdvisor(p: {
     setResult(null);
     try {
       const input = normalized().input;
-      const r = await request(
-        `/api/mist/workspaces/${encodeURIComponent(p.workspaceId)}/quotation-cost-advisor`,
-        {
-          method: "POST",
-          signal: c.signal,
-          headers: { "Content-Type": "application/json", "X-Bambook-Locale": interfaceLocale() },
-          body: JSON.stringify({
-            quotationId: p.quotationId,
-            lineId: p.lineId,
-            expectedTarget: p.expectedTarget,
-            expectedRevision: p.revision,
-            consent: true,
-            input,
-            ...(p.historyReference
-              ? { historyReference: p.historyReference }
-              : {}),
-          }),
-        },
+      const locale = interfaceLocale();
+      const r = await withRequestDeadline(
+        c,
+        ADVISOR_REQUEST_TIMEOUT_MS,
+        "AI 审阅超时，请重试",
+        (signal) =>
+          request(
+            `/api/mist/workspaces/${encodeURIComponent(p.workspaceId)}/quotation-cost-advisor`,
+            {
+              method: "POST",
+              signal,
+              headers: {
+                "Content-Type": "application/json",
+                "X-Bambook-Locale": locale,
+              },
+              body: JSON.stringify({
+                locale,
+                quotationId: p.quotationId,
+                lineId: p.lineId,
+                expectedTarget: p.expectedTarget,
+                expectedRevision: p.revision,
+                consent: true,
+                input,
+                ...(p.historyReference
+                  ? { historyReference: p.historyReference }
+                  : {}),
+              }),
+            },
+          ),
       );
       if (bound !== current.current || seq !== serial.current) return;
       if (
@@ -206,11 +221,7 @@ export function QuotationCostAdvisor(p: {
         throw Error("AI 计算回执不一致，请重新审阅");
       setResult({ ...r, advice });
     } catch (e) {
-      if (
-        bound === current.current &&
-        seq === serial.current &&
-        !c.signal.aborted
-      )
+      if (bound === current.current && seq === serial.current)
         setError(e instanceof Error ? e.message : "AI 审阅未完成");
     } finally {
       if (bound === current.current && seq === serial.current) {
@@ -268,7 +279,11 @@ export function QuotationCostAdvisor(p: {
               )}
             </div>
             {error && (
-              <FailureNotice title={"AI 审阅未完成"} detail={error} />
+              <FailureNotice
+                title={"AI 审阅未完成"}
+                detail={error}
+                retry={!p.disabled && !busy && consent && valid ? () => void ask() : undefined}
+              />
             )}
             {result && (
               <>
@@ -279,14 +294,14 @@ export function QuotationCostAdvisor(p: {
                   items={[
                     {
                       label: "公式单位成本",
-                      value: result.cost + " " + p.input.currency,
+                      value: result.cost + " " + quoteCostTarget(p.input).currency,
                     },
                     {
                       label: "AI 策略公式建议价",
                       value: result.scenario
                         ? result.scenario.suggestedQuotePrice +
                           " " +
-                          p.input.currency
+                          quoteCostTarget(p.input).currency
                         : "依据不足，未给策略",
                     },
                   ]}
@@ -304,15 +319,16 @@ export function QuotationCostAdvisor(p: {
                   ))}
                   {!result.advice.risks.length &&
                     !result.advice.questions.length &&
-                    "模型未列出缺口，不等于核实完整。"}
+                    uiText("未列出风险或待补项。")}
                 </Banner>
                 <Banner title={uiText("本次实际资料范围")}>
                   {result.sources.map((s) => (
                     <React.Fragment key={s.id}>
-                      {uiText(s.label)} · {s.id}
+                      {uiText(s.label)}
                       <br />
                     </React.Fragment>
-                  ))}{uiText("政策版本 ")}{result.policyVersion}{uiText("。这是一份临时审阅，不是服务端持久化 AI 审计记录；更改输入或公司后必须重新请求。")}</Banner>
+                  ))}
+                </Banner>
                 {result.advice.strategy && (
                   <Banner
                     title={uiText("人工决定是否采纳策略")}
@@ -321,15 +337,19 @@ export function QuotationCostAdvisor(p: {
                         disabled={p.disabled || busy}
                         onClick={() => {
                           const s = result.advice.strategy!;
+                          const labelById = new Map(
+                            result.sources.map((src) => [src.id, src.label]),
+                          );
+                          const readableRefs = result.advice.evidenceIds
+                            .map((eid) => labelById.get(eid))
+                            .filter((label): label is string => Boolean(label));
+                          const refSuffix = readableRefs.length
+                            ? "；参考 " + readableRefs.join("、")
+                            : "";
                           p.onAdopt(
                             s.method,
                             s.targetPercent,
-                            "人工采纳 AI 审阅参考（" +
-                              result.policyVersion +
-                              "，非已核实模型审计）：" +
-                              s.reason +
-                              "；参考资料 " +
-                              result.advice.evidenceIds.join("、"),
+                            "人工采纳 AI 审阅参考：" + s.reason + refSuffix,
                           );
                         }}
                       >{uiText("采纳至人工策略草稿")}</Button>
@@ -339,7 +359,8 @@ export function QuotationCostAdvisor(p: {
                       ? "销售毛利目标"
                       : "成本加成率")}{uiText(" ")}
                     {result.advice.strategy.targetPercent}% ·{uiText(" ")}
-                    {result.advice.strategy.reason}{uiText("。只改本次草稿策略，不改人工拟报价；最终核对、保存快照和业务审批仍独立执行。")}</Banner>
+                    {result.advice.strategy.reason}
+                  </Banner>
                 )}
               </>
             )}

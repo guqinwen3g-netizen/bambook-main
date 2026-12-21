@@ -269,7 +269,23 @@ export function HomePage() {
     const d = new Date(serverBrief.generatedAt);
     if (!Number.isFinite(d.getTime())) return '';
     return d.toLocaleTimeString(interfaceLocale(), { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false });
-  }, [serverBrief?.generatedAt]);
+  }, [serverBrief?.generatedAt, locale]);
+  const briefCooldownText = React.useMemo(() => {
+    if (!serverBrief?.cooldownUntil) return '';
+    const d = new Date(serverBrief.cooldownUntil);
+    if (!Number.isFinite(d.getTime())) return '';
+    return d.toLocaleTimeString(interfaceLocale(), { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false });
+  }, [serverBrief?.cooldownUntil, locale]);
+  const briefRefreshVisible = Boolean(
+    canAI
+    && state?.settings.notifications.suggestions !== false
+    && workspace.dailyBrief
+    && (workspace.dailyBrief.canRefresh || Boolean(serverBrief?.cooldownUntil) || serverBriefGenerating),
+  );
+  const briefRefreshDisabled = !workspace.dailyBrief?.canRefresh || serverBriefGenerating;
+  const briefRefreshTitle = briefCooldownText && !workspace.dailyBrief?.canRefresh && !serverBriefGenerating
+    ? (interfaceLocale() === 'en-US' ? `Cooldown until ${briefCooldownText}` : `${briefCooldownText} 后可再次刷新`)
+    : undefined;
   const briefSub = serverBriefGenerating
     ? uiText('正在整理…')
     : briefTimeText
@@ -362,7 +378,7 @@ export function HomePage() {
           title={loading ? uiText('正在读取当前焦点') : focus ? dev ? <>{dev.name}<br />{uiText(version ? `${version.label} · ${dev.state}` : dev.state)}</> : focus.title : <span style={{ textWrap: 'balance', display: 'inline-block' }}>{uiText('当前没有待处理事项')}</span>} description={uiText(dev?.goal)}
           steps={dev ? STAGES.map((label, index) => ({ label, state: index < dev.stage ? 'done' : index === dev.stage ? 'now' : 'todo' })) : undefined}
           actions={focus ? <><Button variant="white" disabled={busy} iconRight={ArrowRight} onClick={() => openTarget(focus.target)} data-ai-guide="home.focus" data-ai-guide-label={uiText("打开事项")}>{uiText("打开事项")}</Button>{version?.qc&&<Button variant="glass" disabled={busy} icon={FileText} onClick={() => setReportVersion(version.id)}>{uiText("QC 报告")}</Button>}</> : !loading ? <><ManualLink variant="button" buttonVariant="white" label="按岗位上手" />{canAI && <Button variant="glass" icon={Sparkles} onClick={() => openAI(uiText('我是新入职员工，请按我当前的岗位权限，告诉我第一步应该做什么。'))}>{uiText("问小竹")}</Button>}</> : <Button variant="white" disabled iconRight={ArrowRight}>{uiText("打开事项")}</Button>} />
-        <div className="mist-col-4" data-home-brief><AIBrief icon={Sparkles} sub={canAI&&state?.settings.notifications.suggestions===false?undefined:briefSub} onRefresh={canAI&&workspace.dailyBrief?.canRefresh&&state?.settings.notifications.suggestions!==false?()=>void workspace.dailyBrief?.refresh():undefined} refreshing={serverBriefGenerating} onAsk={canAI?() => openAI(briefAskPrompt):undefined} askPlaceholder={serverBrief?.followUp || undefined} items={canAI&&state?.settings.notifications.suggestions===false&&!unread.length?[{strong:uiText('主动建议已关闭'),text:uiText('仍可手动打开小竹。'),onClick:()=>openAI(uiText('请根据当前可见业务记录，整理下一步行动建议。'))}]:effectiveBrief} /></div>
+        <div className="mist-col-4" data-home-brief><AIBrief icon={Sparkles} sub={canAI&&state?.settings.notifications.suggestions===false?undefined:briefSub} onRefresh={briefRefreshVisible?()=>{if(workspace.dailyBrief?.canRefresh)void workspace.dailyBrief.refresh();}:undefined} refreshing={serverBriefGenerating} refreshDisabled={briefRefreshDisabled} refreshTitle={briefRefreshTitle} onAsk={canAI?() => openAI(briefAskPrompt):undefined} askPlaceholder={serverBrief?.followUp || undefined} items={canAI&&state?.settings.notifications.suggestions===false&&!unread.length?[{strong:uiText('主动建议已关闭'),text:uiText('仍可手动打开小竹。'),onClick:()=>openAI(uiText('请根据当前可见业务记录，整理下一步行动建议。'))}]:effectiveBrief} /></div>
         <Card className="mist-col-8">
           <CardHeader title={uiText("接着完成")} tools={<><Dropdown<'due' | 'title'> label={uiText("排序")} value={sort} onChange={setSort} options={[{ value: 'due', label: '按期限' }, { value: 'title', label: '按名称' }]} />{reviews && <Button variant="quiet" size="sm" icon={BadgeCheck} onClick={() => go('approvals')} data-ai-guide="home.approvals" data-ai-guide-label={uiText("审批与放行")} data-ai-sensitive="false">{uiText(waitingReviews ? `待我审批 ${waitingReviews}` : '审批与放行')}</Button>}<Button variant="quiet" size="sm" icon={SlidersHorizontal} disabled={busy || !manageable.length} onClick={beginTask}>{uiText("管理任务")}</Button></>}><span className="mist-muted" style={{ fontSize: 13 }}>{taskRows.length}{uiText(" 项")}</span></CardHeader>
           {loading ? <CardBody><Skeleton height={72} /><Skeleton height={72} /></CardBody> : taskRows.length ? <TaskList items={taskRows} onOpen={item => { const target = queue.find(entry => entry.id === item.id)?.target ?? tasks.find(task => task.id === item.id)?.target; if (target) openTarget(target); }} /> : <EmptyState compact title={uiText("这个时间范围没有待办")} action={<ManualLink variant="button" buttonVariant="quiet" label="按岗位上手" />} />}

@@ -807,4 +807,34 @@ describe('W2-C P0-1 & P1-4 HomePage manual button & full-page quickstart cards',
       window.removeEventListener('mist:xiaozhu-prompt', onPrompt);
     }
   });
+
+  it('W4-B P1-4: keeps daily brief refresh button visible and disabled during cooldown with cooldownUntil tooltip', () => {
+    const refresh = vi.fn(async () => undefined);
+    seam.value = {
+      ...seam.value,
+      dailyBrief: {
+        brief: {
+          date: '2026-12-22',
+          locale: 'zh-CN',
+          source: 'ai',
+          headline: '今日重点平稳推进',
+          items: [{ strong: '重点跟进', text: '核对本周出运计划', urgency: 'normal' }],
+          generatedAt: '2026-12-22T01:00:00.000Z',
+          cooldownUntil: '2026-12-22T01:15:00.000Z',
+        },
+        generating: false,
+        refreshing: false,
+        canRefresh: false,
+        suggestionsEnabled: true,
+        refresh,
+      },
+    };
+    seam.session = { ...seam.session, hasPermission: () => true };
+    render();
+    const refreshBtn = host.querySelector<HTMLButtonElement>('button[aria-label="刷新简报"]');
+    expect(refreshBtn).not.toBeNull();
+    expect(refreshBtn!.disabled).toBe(true);
+    expect(refreshBtn!.title).toContain('后可再次刷新');
+    expect(refreshBtn!.title).toMatch(/\d{2}:\d{2}/);
+  });
 });

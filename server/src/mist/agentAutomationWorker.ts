@@ -7,10 +7,12 @@ import type { MistRepository } from './repository';
 export const DEFAULT_AUTOMATION_JOB_TIMEOUT_MS = 30_000;
 export const DEFAULT_AUTOMATION_STOP_DRAIN_MS = 5_000;
 export const MAX_GLOBAL_IN_FLIGHT = 8;
+export const MAX_PER_TENANT_IN_FLIGHT = 2;
 
 type InFlightEntry = {
   promise: Promise<'done' | 'error'>;
   controller: AbortController;
+  workspaceId: string;
 };
 
 function safeErrorTag(error: unknown): string {
@@ -28,14 +30,40 @@ export class MistAutomationWorker {
   private stopped = false;
   private scanDone: Promise<void> = Promise.resolve();
   private inFlight = new Map<string, InFlightEntry>();
-  private cancelActiveWait?: () => void;
+  private inFlightByTenant = new Map<string, number>();
+  private activeWaitCancels = new Set<() => void>();
 
   constructor(
     private repository: MistRepository,
-    private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; maxPages?: number; jobTimeoutMs?: number; stopDrainMs?: number; maxGlobalInFlight?: number; onError?: (code: string) => void; now?: () => number },
+    private options: {
+      make: MakeServiceCredential;
+      localActor?: (id: string) => Promise<TokenPayload> | TokenPayload;
+      tickMs?: number;
+      maxPages?: number;
+      jobTimeoutMs?: number;
+      stopDrainMs?: number;
+      maxGlobalInFlight?: number;
+      maxPerTenantInFlight?: number;
+      onError?: (code: string) => void;
+      now?: () => number;
+    },
   ) {}
 
   private now() { return this.options.now?.() ?? Date.now(); }
+
+  private tenantInFlightCount(workspaceId: string): number {
+    return this.inFlightByTenant.get(workspaceId) ?? 0;
+  }
+
+  private incrementTenantInFlight(workspaceId: string): void {
+    this.inFlightByTenant.set(workspaceId, (this.inFlightByTenant.get(workspaceId) ?? 0) + 1);
+  }
+
+  private decrementTenantInFlight(workspaceId: string): void {
+    const remaining = (this.inFlightByTenant.get(workspaceId) ?? 1) - 1;
+    if (remaining <= 0) this.inFlightByTenant.delete(workspaceId);
+    else this.inFlightByTenant.set(workspaceId, remaining);
+  }
 
   async actor(grant: AutomationAuthority): Promise<TokenPayload> {
     const base = this.options.localActor ? await this.options.localActor(grant.ownerId) : { userId: grant.ownerId, roles: [], permissions: [], departmentIds: [], authorizationLoaded: true as const };
@@ -53,10 +81,12 @@ export class MistAutomationWorker {
     this.stopped = true;
     clearInterval(this.timer);
     this.timer = undefined;
-    try {
-      this.cancelActiveWait?.();
-    } catch {
-      // Isolate synchronous abort listener errors so remaining jobs still abort and drain proceeds.
+    for (const cancel of [...this.activeWaitCancels]) {
+      try {
+        cancel();
+      } catch {
+        // Isolate synchronous abort listener errors so remaining jobs still abort and drain proceeds.
+      }
     }
     for (const entry of this.inFlight.values()) {
       try {
@@ -96,26 +126,24 @@ export class MistAutomationWorker {
       const maxGlobalInFlight = Number.isFinite(this.options.maxGlobalInFlight) && this.options.maxGlobalInFlight! >= 1
         ? Math.max(1, Math.floor(this.options.maxGlobalInFlight!))
         : MAX_GLOBAL_IN_FLIGHT;
+      const maxPerTenantInFlight = Number.isFinite(this.options.maxPerTenantInFlight) && this.options.maxPerTenantInFlight! >= 1
+        ? Math.max(1, Math.floor(this.options.maxPerTenantInFlight!))
+        : MAX_PER_TENANT_IN_FLIGHT;
       const seenCursors = new Set<string>();
       let after: string | undefined;
       let pages = 0;
       let saturationHit = false;
       do {
         if (this.stopped) break;
-        const page = await this.repository.dueAutomations(50, after);
+        const page = await this.repository.dueAutomations(50, after, this.now());
         pages++;
         const timeoutMs = Number.isFinite(this.options.jobTimeoutMs) && this.options.jobTimeoutMs! > 0
           ? Math.max(1, Math.floor(this.options.jobTimeoutMs!))
           : DEFAULT_AUTOMATION_JOB_TIMEOUT_MS;
-        for (const job of page.jobs) {
-          if (this.stopped) break;
-          const jobKey = JSON.stringify([job.workspaceId, job.id]);
-          if (this.inFlight.has(jobKey)) continue;
-          if (this.inFlight.size >= maxGlobalInFlight) {
-            saturationHit = true;
-            this.options.onError?.('AUTOMATION_GLOBAL_IN_FLIGHT_LIMIT');
-            break;
-          }
+        const pendingJobs = page.jobs.slice();
+        const activeRunners = new Set<Promise<void>>();
+
+        const launchJob = (job: typeof page.jobs[number], jobKey: string) => {
           const controller = new AbortController();
           let waitAbandoned: 'timeout' | 'stop' | undefined;
           let jobSettled = false;
@@ -145,14 +173,17 @@ export class MistAutomationWorker {
             )
             .finally(() => {
               this.inFlight.delete(jobKey);
+              this.decrementTenantInFlight(job.workspaceId);
             });
-          this.inFlight.set(jobKey, { promise: settledPromise, controller });
+          this.inFlight.set(jobKey, { promise: settledPromise, controller, workspaceId: job.workspaceId });
+          this.incrementTenantInFlight(job.workspaceId);
+
           let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
           let resolveWait: ((v: 'stopped') => void) | undefined;
           const waitCancelPromise = new Promise<'stopped'>(resolve => {
             resolveWait = resolve;
           });
-          this.cancelActiveWait = () => {
+          const cancelWait = () => {
             if (timeoutTimer !== undefined) {
               clearTimeout(timeoutTimer);
               timeoutTimer = undefined;
@@ -163,33 +194,70 @@ export class MistAutomationWorker {
               resolveWait?.('stopped');
             }
           };
-          try {
-            const timeoutPromise = new Promise<'timeout'>(resolve => {
-              timeoutTimer = setTimeout(() => {
-                try {
-                  abandonWait('timeout');
-                } catch (error) {
-                  console.warn(`[agent-automation] timeout abort failed: ${safeErrorTag(error)}`);
-                } finally {
-                  resolve('timeout');
-                }
-              }, timeoutMs);
-              (timeoutTimer as { unref?: () => void }).unref?.();
-            });
-            const outcome = await Promise.race([settledPromise, timeoutPromise, waitCancelPromise]);
-            if (outcome === 'stopped') {
-              abandonWait('stop');
-              break;
-            } else if (outcome === 'timeout') {
-              abandonWait('timeout');
-              this.options.onError?.('AUTOMATION_RUN_TIMEOUT');
-            } else if (outcome === 'error') {
-              this.options.onError?.('AUTOMATION_RUN_FAILED');
+          this.activeWaitCancels.add(cancelWait);
+
+          const runner = (async () => {
+            try {
+              const timeoutPromise = new Promise<'timeout'>(resolve => {
+                timeoutTimer = setTimeout(() => {
+                  try {
+                    abandonWait('timeout');
+                  } catch (error) {
+                    console.warn(`[agent-automation] timeout abort failed: ${safeErrorTag(error)}`);
+                  } finally {
+                    resolve('timeout');
+                  }
+                }, timeoutMs);
+                (timeoutTimer as { unref?: () => void }).unref?.();
+              });
+              const outcome = await Promise.race([settledPromise, timeoutPromise, waitCancelPromise]);
+              if (outcome === 'stopped') {
+                abandonWait('stop');
+              } else if (outcome === 'timeout') {
+                abandonWait('timeout');
+                this.options.onError?.('AUTOMATION_RUN_TIMEOUT');
+              } else if (outcome === 'error') {
+                this.options.onError?.('AUTOMATION_RUN_FAILED');
+              }
+            } finally {
+              this.activeWaitCancels.delete(cancelWait);
+              if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
             }
-          } finally {
-            this.cancelActiveWait = undefined;
-            if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
+          })().finally(() => {
+            activeRunners.delete(runner);
+          });
+          activeRunners.add(runner);
+        };
+
+        while (!this.stopped && (pendingJobs.length > 0 || activeRunners.size > 0)) {
+          // Prune already in-flight jobs before filling bounded concurrency slots.
+          for (let i = pendingJobs.length - 1; i >= 0; i--) {
+            const jobKey = JSON.stringify([pendingJobs[i].workspaceId, pendingJobs[i].id]);
+            if (this.inFlight.has(jobKey)) pendingJobs.splice(i, 1);
           }
+
+          while (!this.stopped && pendingJobs.length > 0 && this.inFlight.size < maxGlobalInFlight) {
+            const nextIdx = pendingJobs.findIndex(job => this.tenantInFlightCount(job.workspaceId) < maxPerTenantInFlight);
+            if (nextIdx < 0) break;
+            const [job] = pendingJobs.splice(nextIdx, 1);
+            const jobKey = JSON.stringify([job.workspaceId, job.id]);
+            if (this.inFlight.has(jobKey)) continue;
+            launchJob(job, jobKey);
+          }
+
+          if (activeRunners.size > 0) {
+            await Promise.race(activeRunners);
+          } else if (pendingJobs.length > 0) {
+            if (this.inFlight.size >= maxGlobalInFlight) {
+              saturationHit = true;
+              this.options.onError?.('AUTOMATION_GLOBAL_IN_FLIGHT_LIMIT');
+            }
+            // All remaining jobs are blocked by hung in-flight slots (global or per-tenant); defer them to the next tick.
+            break;
+          }
+        }
+        if (this.stopped && activeRunners.size > 0) {
+          await Promise.allSettled(activeRunners);
         }
         if (saturationHit) break;
         const next = page.next;

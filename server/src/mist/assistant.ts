@@ -912,6 +912,22 @@ function isValidGuideStep(step: MistAssistantGuideStep, allowedKeys: ReadonlySet
   return true;
 }
 
+const PURE_NAVIGATION_VERB_RE = /(?:切[换到至]|去看看|去看|前往|进入|打开|带我(?:去|进|看)|转到|跳[转到]?|回到|返回|\b(?:go\s+to|open|switch\s+to|navigate\s+to|take\s+me\s+to|back\s+to)\b)/i;
+const PURE_NAVIGATION_EN_QUERY_RE = /\b(?:how\s+many|count|total|status|overdue|summary|summarize|analyze|compare|query|why|what|which|pending|check\s+status)\b/i;
+const ALREADY_EXECUTED_CLAIM_ZH_RE = /(?:已(?:经)?(?:为你|帮[你您]|替[你您])?(?:把.{0,30}?)?(?:改[成为]|修改[成为]?|更新[成为]?|换[成为]|调整[成为]?|设置[成为]?|设为|填[写好入]|选[择中好了]|提交|保存|批准|通过|确认|删除|作废|发送|放行|取消|执行|完成)|完成(?:了)?(?:修改|更新|提交|保存|删除|发送|操作))/;
+const ALREADY_EXECUTED_CLAIM_EN_RE = /\b(?:i(?:'ve| have)\s+)?(?:already\s+)?(?:changed|updated|modified|saved|submitted|deleted|approved|sent|confirmed|switched|set)\b/i;
+const ALREADY_MENTIONS_CONFIRM_GATE_RE = /(?:停在.{0,12}(?:确认|门禁|按钮)|待[你您]?.{0,12}(?:核对|确认|点击|审批)|请[你您]?.{0,12}(?:核对|确认|亲自)|尚未自动|review\s+and\s+confirm|awaiting\s+(?:your\s+)?confirmation|not\s+(?:been\s+)?applied\s+automatically)/i;
+
+function isPureNavigationCommand(message: string): boolean {
+  const clean = message.trim();
+  if (!clean || clean.length > 120) return false;
+  if (FORM_RECORD_CODE_RE.test(clean)) return false;
+  if (BUSINESS_DATA_QUERY_RE.test(clean)) return false;
+  if (PURE_NAVIGATION_EN_QUERY_RE.test(clean)) return false;
+  if (/[？?]|了吗|有没有|是否/.test(clean)) return false;
+  return PURE_NAVIGATION_VERB_RE.test(clean);
+}
+
 /**
  * 强校验提取回答末尾的 ```bambook-guide``` 结构化步骤块，支持按 pageTargets 的 label 归一化自动纠偏，
  * 严禁放行非白名单及元入口 key，对敏感 click 强制降级为 confirm_gate，返回干净正文与有效步骤。
@@ -922,13 +938,23 @@ export function extractGuideSteps(
   pageTargets?: readonly MistAssistantPageTarget[],
   context?: { currentView?: string; message?: string },
 ): { text: string; guideSteps: MistAssistantGuideStep[] } {
+  const { text, guideSteps } = extractGuideStepsInternal(answer, allowedKeys, pageTargets, context);
+  return { text, guideSteps };
+}
+
+function extractGuideStepsInternal(
+  answer: string,
+  allowedKeys: ReadonlySet<string>,
+  pageTargets?: readonly MistAssistantPageTarget[],
+  context?: { currentView?: string; message?: string },
+): { text: string; guideSteps: MistAssistantGuideStep[]; downgradedConfirmGate: boolean } {
   // Hard-cap raw LLM output at 64,000 chars before regex scanning so runaway replies cannot stall parsing.
   // When over the cap, skip GUIDE_BLOCK_RE entirely and degrade safely to bounded plain text with empty guideSteps.
   if (answer.length > MAX_GUIDE_INPUT_LENGTH) {
-    return { text: answer.slice(0, MAX_GUIDE_INPUT_LENGTH).trim(), guideSteps: [] };
+    return { text: answer.slice(0, MAX_GUIDE_INPUT_LENGTH).trim(), guideSteps: [], downgradedConfirmGate: false };
   }
   if (!answer.toLowerCase().includes(GUIDE_FENCE_KEYWORD)) {
-    return { text: answer.trim(), guideSteps: [] };
+    return { text: answer.trim(), guideSteps: [], downgradedConfirmGate: false };
   }
   const blocks: string[] = [];
   GUIDE_BLOCK_RE.lastIndex = 0;
@@ -937,13 +963,14 @@ export function extractGuideSteps(
     blocks.push((match[1] ?? '').trim());
   }
   if (!blocks.length) {
-    return { text: answer.trim(), guideSteps: [] };
+    return { text: answer.trim(), guideSteps: [], downgradedConfirmGate: false };
   }
 
   GUIDE_BLOCK_RE.lastIndex = 0;
   const cleanText = answer.replace(GUIDE_BLOCK_RE, '').replace(/\n{3,}/g, '\n\n').trim();
   const guideSteps: MistAssistantGuideStep[] = [];
   const seen = new Set<string>();
+  let downgradedConfirmGate = false;
 
   if (allowedKeys.size > 0) {
     const allowedKeyByLower = new Map<string, string>();
@@ -1067,12 +1094,15 @@ export function extractGuideSteps(
         }
 
         // 后端安全白名单：显式 sensitive: true 控件一律强制降级 confirm_gate（含 fill / select / click）；其余 click 按白名单放行或降级
+        let stepDowngraded = false;
         if (matchedPageTarget?.sensitive === true && (action === 'click' || action === 'fill' || action === 'select')) {
           action = 'confirm_gate';
           requiresConfirm = true;
+          stepDowngraded = true;
         } else if (action === 'click' && !isSafeGuideClick(target, title, matchedPageTarget, context?.message)) {
           action = 'confirm_gate';
           requiresConfirm = true;
+          stepDowngraded = true;
         } else if (action === 'confirm_gate') {
           requiresConfirm = true;
         }
@@ -1093,6 +1123,7 @@ export function extractGuideSteps(
           ...(continueAfterMount ? { continueAfterMount: true } : {}),
         };
         if (!isValidGuideStep(candidateStep, allowedKeys)) continue;
+        if (stepDowngraded) downgradedConfirmGate = true;
         guideSteps.push(candidateStep);
       }
 
@@ -1206,7 +1237,7 @@ export function extractGuideSteps(
     }
   }
 
-  return { text: cleanText, guideSteps };
+  return { text: cleanText, guideSteps, downgradedConfirmGate };
 }
 
 function trailingGuideFenceHoldLength(lower: string): number {
@@ -3150,7 +3181,7 @@ function buildFastContinuationSystemPrompt(locale: ResponseLocale): string {
 2. 若目标表单已经打开，先把用户已明确告知的所有字段用 fill/select 填入；若用户尚未告知必填字段的具体值，**严禁胡乱编造假数据，也不要回退到无意义的静态 highlight**——此时不要输出 bambook-guide 代码块，只用一句简洁中文告知表单已打开并点名还缺哪些关键字段（请用户直接说出或输入即可边聊边填）。
 3. 随时改口规则：不擅自覆盖用户未提及的已填有效 currentValue；但用户明确要求修改/更正某字段时，必须直接用新值输出 fill/select 覆盖该字段。
 4. 严禁编造不在 currentPageTargets 白名单中的 target，严禁引导「使用手册」「帮助」「问小竹/AI 助手」等元入口；不重复点击 active:true。
-5. 安全门禁红线：任何涉及提交、保存、批准、通过、确认、删除、作废、付款、打款、收款、开票、发送、发信、放行等写库或对外动作的最终按钮，严禁使用 action:"click"，必须使用 action:"confirm_gate" 且 requiresConfirm:true。
+5. 安全门禁红线：任何涉及提交、保存、批准、通过、确认、删除、作废、付款、打款、收款、开票、发送、发信、放行等写库或对外动作的最终按钮，严禁使用 action:"click"，必须使用 action:"confirm_gate" 且 requiresConfirm:true；遇到 confirm_gate（含 sensitive:true 控件）时，回复严禁使用「已改为/已修改/已提交/已保存」等已执行口吻，必须写「准备修改/已定位，待你核对后修改确认」。
 6. 输出格式：若需执行界面动作，只输出一句不超过 20 字的极短中文进度 + 紧跟一个 \`\`\`bambook-guide JSON 数组代码块（1–10 步），绝不写长篇解释！JSON 字段：target、title（≤14字）、tip（≤36字）、action（highlight|navigate|click|fill|select|confirm_gate）、value（≤200字，fill/select 必填）、requiresConfirm、inModal、continueAfterMount。
 7. ${SELECT_OPTION_EXACT_RULE}`;
 }
@@ -3158,7 +3189,7 @@ function buildFastContinuationSystemPrompt(locale: ResponseLocale): string {
 const PAGE_GUIDE_PROMPT = `当资料中包含 currentPageContext（当前所在页面、账号角色、正在处理的业务对象及 statusSummary 状态/阻塞摘要）与 currentPageTargets（当前页面真实可见、当前账号有权限操作的业务控件与表单字段清单，含 active 已激活、disabled 禁用原因、required 是否必填、currentValue 当前值、options 下拉候选项与 inModal 弹窗态）时，请优先结合员工当前岗位、所在界面与当前单据阻塞态给出可执行建议。
 双轨执行策略：
 - **界面协同轨（人机实时界面协作与教学指引双模式）**：
-  1) **直接协作模式（默认）**：当用户下达办事意图（如「新建一个数字档案」「帮我录入」「打开报价」「切换到成衣订单」「把名称改成 XX」「继续填」）且 currentPageTargets 非空时，系统会在真实界面用彩色光圈与 AI 指针**直接替员工操作**。请优先输出可执行动作（navigate / click / fill / select / confirm_gate）：先切页或点开表单，把用户已经说出的字段全部填上；**回复用第一人称实时执行口吻（如「已为你切换到成衣订单」「已把名称改为 XX」），不要写被动教学口吻（「点击标签即可查看」），字段名尽量沿用 currentPageTargets 里的真实标签；若信息不全，绝不胡乱编造假数据，也不要在 fill/select 后追加无意义的静态 highlight 步骤卡遮挡表单——把能做的做到位后，直接用一句自然简短的话点名还缺哪些字段，方便用户边聊边填；若用户随时改口要修改某个已填字段（如「把名称改成 XX」），直接输出新值 fill/select 原地覆盖该字段！**
+  1) **直接协作模式（默认）**：当用户下达办事意图（如「新建一个数字档案」「帮我录入」「打开报价」「切换到成衣订单」「把名称改成 XX」「继续填」）且 currentPageTargets 非空时，系统会在真实界面用彩色光圈与 AI 指针**直接替员工操作**。请优先输出可执行动作（navigate / click / fill / select / confirm_gate）：先切页或点开表单，把用户已经说出的字段全部填上；**对普通可自动执行的动作（navigate / 安全 click / 普通 fill / select）用第一人称实时执行口吻（如「已为你切换到成衣订单」「已把名称改为 XX」），不要写被动教学口吻（「点击标签即可查看」）；但凡遇到待确认操作（confirm_gate，含 sensitive:true 控件或保存/提交/审批/关键设置改动），严禁使用「已改为」「已修改」「已提交」「已保存」等已执行口吻，必须用「准备修改/已定位，待你核对后修改」等待确认口吻！**字段名尽量沿用 currentPageTargets 里的真实标签；若信息不全，绝不胡乱编造假数据，也不要在 fill/select 后追加无意义的静态 highlight 步骤卡遮挡表单——把能做的做到位后，直接用一句自然简短的话点名还缺哪些字段，方便用户边聊边填；若用户随时改口要修改某个已填字段（如「把名称改成 XX」），直接输出新值 fill/select 原地覆盖该字段！
   2) **教学引导模式（仅当用户明确要求教学/指导时）**：当用户说「教我怎么用 / 一步步指导我 / 带我熟悉这个页面 / 演示各个页面的操作」时，可按教学节奏输出带解说的步骤（例如多页巡览输出连续 4–6 步 action="navigate"，每步简述该页核心职责，末步不设 continueAfterMount: true；或本页分步 highlight 指引）。
   3) ${SELECT_OPTION_EXACT_RULE}
   4) 多步向导里的「下一步 / 上一步 / 返回列表 / 取消关闭」（如 editor.next、editor.prev、editor.back、page.back、dialog.close）与常规非破坏性操作按钮（页签、筛选、查看详情、新增明细行）均可直接 click；若当前弹出「离开此页面？」/「离开未保存的开发案？」未保存确认框（currentPageTargets 含 unsaved.stay / unsaved.discard），仅当用户明确要求放弃/不保存离开时才可直接 click unsaved.discard（仅当用户还要求在目标页新建/填写时才标 continueAfterMount:true，单纯离页查看列表不要标），要求留在此页时直接 click unsaved.stay；若用户一句说完「不用保存了直接退出去 XX」，系统会自动替用户点击未保存确认框的放弃按钮，回复只需简洁写「明白，正在为你放弃未保存更改并前往 XX」，不要再让用户手动点击弹窗；在有已填表单的页面切页前未确认放弃时，用「正在为你前往 XX」而不要提前宣称「已切换完成」。必须在简明正文末尾另起一行附加一个 \`\`\`bambook-guide 代码块，内容为严格 JSON 数组（1 至 10 步），可按需声明 action（highlight / navigate / click / fill / select / confirm_gate）、value（fill/select 填写或选择的建议值，不超过 200 字）、requiresConfirm（高风险门禁标记）、inModal（弹窗内控件）与 continueAfterMount（跨页或开窗后自动二次扫描续接标记）：
@@ -3169,7 +3200,7 @@ const PAGE_GUIDE_PROMPT = `当资料中包含 currentPageContext（当前所在�
 硬性约束：
 1. 严禁编造不在 currentPageTargets 白名单中的 target；
 2. 严禁引导用户去点击「使用手册」「帮助」或「问小竹/AI 助手」等元入口，100% 聚焦真实业务操作控件；
-3. 安全门禁红线：任何涉及提交、保存、批准、通过、确认、删除、作废、付款、打款、收款、开票、发送、发信、放行等写库或对外动作的最终按钮，严禁使用 action: "click"，必须使用 action: "confirm_gate" 且 requiresConfirm: true，交由员工核对后亲自点击；
+3. 安全门禁红线：任何涉及提交、保存、批准、通过、确认、删除、作废、付款、打款、收款、开票、发送、发信、放行等写库或对外动作的最终按钮（及 sensitive: true 控件），严禁使用 action: "click"，必须使用 action: "confirm_gate" 且 requiresConfirm: true，交由员工核对后亲自点击；对应回复须使用「准备/待你核对后修改确认」口吻，严禁提前宣称「已改为/已修改/已完成」；
 4. 填写表单字段（fill / select）时优先参考 currentPageTargets 里的 required、currentValue 与 options 候选项，严格遵守上述下拉选项精确照抄规则；不擅自覆盖用户未提及的已填有效字段，但用户明确要求修改或更正某个字段时必须直接用新值覆盖；纯讲解或不需代填时省略 action 或使用 highlight；
 5. 尊重控件的 active: true（不要重复引导用户去点当前已激活的页签，优先高亮业务主动作）；
 6. 若目标处于 disabled: true，请在 tip 中简洁说明其前置条件或 disabledReason；纯数据统计类问答不涉及界面操作时无需附加该代码块；
@@ -3247,6 +3278,7 @@ export type MistScopedCompletionInput = {
   messages: LlmCompletionInput['messages'];
   temperature?: number;
   jsonMode?: boolean;
+  disableThinking?: boolean;
   maxOutputChars?: number;
   signal?: AbortSignal;
   onDelta?: (chunk: string) => void;
@@ -3302,6 +3334,7 @@ export async function runMistScopedCompletion(
       messages: input.messages,
       temperature: input.temperature ?? 0.1,
       ...(input.jsonMode !== undefined ? { jsonMode: input.jsonMode } : {}),
+      ...(input.disableThinking !== undefined ? { disableThinking: input.disableThinking } : {}),
       ...(input.validateResponse ? { validateResponse: input.validateResponse } : {}),
       signal: controller.signal,
       deadlineAt,
@@ -3529,8 +3562,8 @@ export async function runMistAssistant(
       && answer.length <= MAX_GUIDE_INPUT_LENGTH
       && GUIDE_FENCE_START_RE.test(answer);
     const extracted = usePageTargets
-      ? extractGuideSteps(answer, allowedTargetKeys, body.pageTargets, { currentView: body.currentView, message: rawIntentForExtract })
-      : { text: answer.trim(), guideSteps: [] };
+      ? extractGuideStepsInternal(answer, allowedTargetKeys, body.pageTargets, { currentView: body.currentView, message: rawIntentForExtract })
+      : { text: answer.trim(), guideSteps: [], downgradedConfirmGate: false };
     let finalText = extracted.text;
     if (hadGuideFence && extracted.guideSteps.length === 0) {
       const honestNote = body.locale === 'en-US'
@@ -3546,15 +3579,30 @@ export async function runMistAssistant(
         : (body.locale === 'en-US'
             ? 'Highlighted the recommended actions on this page. Follow the spotlight to continue.'
             : '已为你标出当前页面的操作位置，可按页面光圈提示依次核对操作。');
+    } else if (
+      extracted.downgradedConfirmGate
+      && finalText
+      && !ALREADY_MENTIONS_CONFIRM_GATE_RE.test(finalText)
+      && (ALREADY_EXECUTED_CLAIM_ZH_RE.test(finalText) || ALREADY_EXECUTED_CLAIM_EN_RE.test(finalText))
+    ) {
+      const gateNote = body.locale === 'en-US'
+        ? 'Note: This sensitive change was not applied automatically; the control has been highlighted for you to review and confirm.'
+        : '尚未自动改写，已高亮对应控件待你核对确认。';
+      finalText = body.locale === 'en-US' ? `${finalText}\n\n(${gateNote})` : `${finalText}\n\n（${gateNote}）`;
     }
     if (!finalText) deny('MIST_ASSISTANT_EMPTY', '模型没有返回可用内容，请重试', 502);
     const safeText = redactCredentials(finalText);
     const safeGuideSteps = redactCredentialsDeep(extracted.guideSteps);
+    const clearPureNavSources = safeGuideSteps.length === 1
+      && safeGuideSteps[0].action === 'navigate'
+      && body.sourceIds.length === 0
+      && !body.pageContext?.recordLabel
+      && isPureNavigationCommand(rawIntentForExtract);
     return {
       text: safeText.slice(0, 20000),
       mode: 'read_only',
       revision: workspace.revision,
-      sources: context.selected.map(f => f.source),
+      sources: clearPureNavSources ? [] : context.selected.map(f => f.source),
       modelConfigured: true,
       truncated: safeText.length > 20000,
       ...(safeGuideSteps.length > 0 ? { guideSteps: safeGuideSteps } : {}),

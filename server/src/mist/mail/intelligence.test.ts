@@ -257,12 +257,18 @@ it('redacts credentials before LLM call and persistence, preserves trade codes, 
   await expect(f.analyze()).rejects.toMatchObject({ status: 409, code: 'CONFLICT' });
 });
 
-it('slices emoji safely at UTF-16 boundary and sanitizes/bounds dropped field warnings to 300 chars', () => {
+it('slices emoji safely at UTF-16 boundary with head 9000 + tail 3000 strategy and sanitizes/bounds dropped field warnings to 300 chars', () => {
   const subject = 'a'.repeat(499) + '😀' + 'b';
-  const body = 'x'.repeat(11999) + '🚀' + 'y';
+  // Head boundary: index 8999 has leading surrogate of '🚀'; tail boundary: last 2997 chars also stay surrogate-safe
+  const body = 'h'.repeat(8999) + '🚀' + 'm'.repeat(2000) + 'TAIL_START_' + 't'.repeat(2980) + '🎉';
   const sliced = emailAnalysisText({ subject, body });
   expect(sliced.subject.length).toBe(499);
-  expect(sliced.body.length).toBe(11999);
+  expect(sliced.body.length).toBeLessThanOrEqual(12000);
+  expect(sliced.body.startsWith('h'.repeat(8999) + '\n…\n')).toBe(true);
+  expect(sliced.body).toContain('TAIL_START_');
+  expect(sliced.body.endsWith('🎉')).toBe(true);
+  // Ensure no lone UTF-16 surrogate halves exist anywhere in the sliced result
+  expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(sliced.body)).toBe(false);
 
   const mail = { subject: '真实主题 100 件', body: '真实正文内容' };
   const fields = [
@@ -278,4 +284,74 @@ it('slices emoji safely at UTF-16 boundary and sanitizes/bounds dropped field wa
   const droppedWarn = parsed.warnings.at(-1)!;
   expect(droppedWarn).not.toMatch(/[\r\n]/);
   expect(droppedWarn.length).toBeLessThanOrEqual(300);
+});
+
+it('W4-B P0-5: passes disableThinking, dynamic locale Xiaozhu persona, validateResponse failover, cost masking, and whitespace-tolerant quote verification', async () => {
+  const f = await fixture();
+
+  // 1) Whitespace / CRLF folding during verification while preserving original quote text
+  const wrappedMail = {
+    subject: 'PO-2026-88  Wool\r\nCoat',
+    body: 'Please confirm\r\n  1,200   pcs\tfor  FOB   Shanghai.',
+  };
+  const parsedWrapped = parseEmailAnalysis(JSON.stringify({
+    category: '订单往来',
+    summary: '核对数量与贸易条款',
+    fields: [
+      { field: '数量', value: '1,200 pcs', source: 'body', quote: 'Please confirm 1,200 pcs for FOB Shanghai.' },
+      { field: '款式', value: 'Wool Coat', source: 'subject', quote: 'PO-2026-88 Wool Coat' },
+    ],
+    warnings: [],
+  }), wrappedMail);
+  expect(parsedWrapped.fields).toHaveLength(2);
+  expect(parsedWrapped.fields[0].quote).toBe('Please confirm 1,200 pcs for FOB Shanghai.');
+
+  // 2) disableThinking: true + dynamic en-US Xiaozhu persona + validateResponse wired for failover
+  const complete = vi.fn(async (input: any) => {
+    expect(input.disableThinking).toBe(true);
+    expect(input.jsonMode).toBe(true);
+    expect(typeof input.validateResponse).toBe('function');
+    expect(() => input.validateResponse('not json')).toThrow();
+    expect(() => input.validateResponse(JSON.stringify(f.answer))).not.toThrow();
+    return JSON.stringify(f.answer);
+  });
+  await analyzeEmail(f.repo, f.actor, f.ws.id, f.m.id, { consent: true, locale: 'en-US' }, undefined, { ...f.deps, complete });
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect(complete.mock.calls[0][0].systemPrompt).toContain('You are Xiaozhu (Chinese name: 小竹)');
+  expect(complete.mock.calls[0][0].systemPrompt).toContain('Default response language: English');
+
+  // 3) Cost masking when caller lacks quotation cost read permission, and unmasked when caller holds pricing:read
+  const costBody = '请核对双面羊毛城市大衣 1,200 件，单件成本 88.50 USD，毛利率 22%。';
+  const latest = await f.repo.get(f.actor, f.ws.id);
+  const costMsg = latest.state.email.messages[0];
+  costMsg.subject = '成本核对邮件';
+  costMsg.body = costBody;
+  delete costMsg.analysis;
+  await f.local.database.mistWorkspace.update({ where: { id: f.ws.id }, data: { state: latest.state, revision: latest.revision + 1 } });
+  const noCostActor = { ...f.actor, permissionCeiling: ['ai:chat', 'emails:read', 'emails:write'] };
+  const costSpy = vi.fn().mockResolvedValueOnce(JSON.stringify({
+    category: '询价',
+    summary: '含单件成本 88.50 USD 与毛利率 22%',
+    fields: [{ field: '数量', value: '1,200 件', source: 'body', quote: '双面羊毛城市大衣 1,200 件' }],
+    warnings: ['注意毛利率 22% 待确认'],
+  }));
+  const maskedRes = await analyzeEmail(f.repo, noCostActor, f.ws.id, costMsg.id, { consent: true }, undefined, { ...f.deps, complete: costSpy });
+  const sentNoCost = JSON.stringify(costSpy.mock.calls[0][0].messages);
+  expect(sentNoCost).not.toContain('88.50');
+  expect(sentNoCost).not.toContain('22%');
+  const savedMasked = maskedRes.workspace.state.email.messages.find(m => m.id === costMsg.id)!.analysis!;
+  expect(savedMasked.summary).not.toContain('88.50');
+  expect(savedMasked.summary).not.toContain('22%');
+  expect(savedMasked.warnings[0]).not.toContain('22%');
+
+  const withCostActor = { ...f.actor, permissionCeiling: ['ai:chat', 'emails:read', 'emails:write', 'pricing:read'] };
+  const unmaskedSpy = vi.fn().mockResolvedValueOnce(JSON.stringify({
+    category: '询价',
+    summary: '核对 1,200 件及成本 88.50 USD',
+    fields: [{ field: '数量', value: '1,200 件', source: 'body', quote: '双面羊毛城市大衣 1,200 件' }],
+    warnings: [],
+  }));
+  await analyzeEmail(f.repo, withCostActor, f.ws.id, costMsg.id, { consent: true }, undefined, { ...f.deps, complete: unmaskedSpy });
+  const sentWithCost = JSON.stringify(unmaskedSpy.mock.calls[0][0].messages);
+  expect(sentWithCost).toContain('88.50');
 });

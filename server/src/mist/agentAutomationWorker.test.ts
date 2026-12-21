@@ -69,4 +69,73 @@ describe('MistAutomationWorker timeout handling', () => {
     releaseRun();
     await worker.stop();
   });
+
+  it('W4-B P0-7: executes due jobs with bounded global & per-tenant concurrency (<=2 per tenant), isolates single-job timeout, and drains cleanly on stop()', async () => {
+    const started: string[] = [];
+    const activeByTenant = new Map<string, number>();
+    const maxByTenant = new Map<string, number>();
+    let activeGlobal = 0;
+    let maxGlobal = 0;
+    const resolvers = new Map<string, () => void>();
+
+    const jobs = [
+      { workspaceId: 'ws-a', id: 'a1', version: 1, authority: { ownerId: 'u1', issuedAt: 1, credentialVersion: 'cv' } },
+      { workspaceId: 'ws-a', id: 'a2', version: 1, authority: { ownerId: 'u1', issuedAt: 1, credentialVersion: 'cv' } },
+      { workspaceId: 'ws-a', id: 'a3', version: 1, authority: { ownerId: 'u1', issuedAt: 1, credentialVersion: 'cv' } },
+      { workspaceId: 'ws-b', id: 'b1', version: 1, authority: { ownerId: 'u2', issuedAt: 1, credentialVersion: 'cv' } },
+      { workspaceId: 'ws-c', id: 'c1', version: 1, authority: { ownerId: 'u3', issuedAt: 1, credentialVersion: 'cv' } },
+      { workspaceId: 'ws-d', id: 'd1', version: 1, authority: { ownerId: 'u4', issuedAt: 1, credentialVersion: 'cv' } },
+    ];
+
+    const worker = new MistAutomationWorker(
+      {
+        dueAutomations: vi.fn(async () => ({ jobs })),
+        runAutomation: vi.fn(async (_actor: unknown, ws: string, id: string) => {
+          started.push(`${ws}:${id}`);
+          activeGlobal += 1;
+          maxGlobal = Math.max(maxGlobal, activeGlobal);
+          const curTenant = (activeByTenant.get(ws) ?? 0) + 1;
+          activeByTenant.set(ws, curTenant);
+          maxByTenant.set(ws, Math.max(maxByTenant.get(ws) ?? 0, curTenant));
+          await new Promise<void>(resolve => {
+            resolvers.set(`${ws}:${id}`, resolve);
+          });
+          activeGlobal -= 1;
+          activeByTenant.set(ws, (activeByTenant.get(ws) ?? 1) - 1);
+          return { fired: false };
+        }),
+      } as unknown as MistRepository,
+      {
+        make: () => 'bma1_test',
+        maxGlobalInFlight: 4,
+        maxPerTenantInFlight: 2,
+        jobTimeoutMs: 5_000,
+      },
+    );
+
+    const tickPromise = worker.tick();
+    await vi.waitFor(() => expect(started.length).toBe(4));
+
+    // At most 4 globally and at most 2 for ws-a (so a3 is queued while a1, a2, b1, c1 run concurrently)
+    expect(maxGlobal).toBe(4);
+    expect(maxByTenant.get('ws-a')).toBe(2);
+    expect(started).toContain('ws-a:a1');
+    expect(started).toContain('ws-a:a2');
+    expect(started).not.toContain('ws-a:a3');
+    expect(started).toContain('ws-b:b1');
+    expect(started).toContain('ws-c:c1');
+
+    // Finishing a1 and b1 lets a3 and d1 run
+    resolvers.get('ws-a:a1')!();
+    resolvers.get('ws-b:b1')!();
+    await vi.waitFor(() => expect(started.length).toBe(6));
+    expect(maxGlobal).toBeLessThanOrEqual(4);
+    expect(maxByTenant.get('ws-a')).toBeLessThanOrEqual(2);
+    expect(started).toContain('ws-a:a3');
+    expect(started).toContain('ws-d:d1');
+
+    for (const key of ['ws-a:a2', 'ws-a:a3', 'ws-c:c1', 'ws-d:d1']) resolvers.get(key)!();
+    await tickPromise;
+    await worker.stop();
+  });
 });

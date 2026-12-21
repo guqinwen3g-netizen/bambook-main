@@ -916,3 +916,89 @@ it('Track C P0-2 & P1-2: excludes budget_exhausted from active limit, sets expir
   await expect(tx(d => changeTask(d, actor, workspaceId, freshPlatform.id, 'resume', { requestId: randomUUID(), version: pausedForLimit.version }, now, [])))
     .rejects.toMatchObject({ code: 'AGENT_DAILY_LIMIT', status: 429 });
 });
+
+it('W4-B P1-5: isolates active task slots and personal daily quotas between automation tasks and manual tasks while sharing company turn safety cap', async () => {
+  // 1. Fill all 10 automation active slots (taskId in beforeEach is 1 manual active task)
+  let firstAutoTask!: Awaited<ReturnType<typeof createTask>>;
+  for (let i = 0; i < 10; i++) {
+    const createdAuto = await tx(d => createTask(d, actor, workspaceId, {
+      requestId: randomUUID(),
+      identityId,
+      name: `自动规则任务-${i}`,
+      instructions: '自动巡检',
+      executor: 'platform',
+    }, now, undefined, `auto-${i}`));
+    if (i === 0) firstAutoTask = createdAuto;
+  }
+  // 11th automation task hits ACTIVE_TASK_LIMIT for automation bucket
+  await expect(tx(d => createTask(d, actor, workspaceId, {
+    requestId: randomUUID(),
+    identityId,
+    name: '自动规则任务-溢出',
+    instructions: '自动巡检',
+    executor: 'platform',
+  }, now, undefined, 'auto-overflow'))).rejects.toMatchObject({ code: 'AGENT_TASK_LIMIT', status: 422 });
+
+  // Manual task creation STILL succeeds even though 10 automation tasks are active!
+  const manualTask = await tx(d => createTask(d, actor, workspaceId, {
+    requestId: randomUUID(),
+    identityId,
+    name: '手动问小竹',
+    instructions: '手动核对交期',
+    executor: 'platform',
+  }, now));
+  expect(manualTask.state).toBe('queued');
+
+  // 2. agentDailyUsage counts platform automationTasks/automationTurns separately from manual platform tasks/turns while companyTurns aggregates both
+  const usageBeforeSteps = await tx(d => agentDailyUsage(d, workspaceId, actor.userId, now));
+  expect(usageBeforeSteps.tasks).toBe(1); // manualTask (executor: 'platform'; initial taskId is external)
+  expect(usageBeforeSteps.automationTasks).toBe(10);
+
+  // Add 12 turns to one automation task and check personal manual quota vs automation quota vs company cap
+  const autoRec = firstAutoTask;
+  await tx(async d => {
+    const rec = await taskRecord(d, workspaceId, autoRec.id);
+    const fakeSteps = Array.from({ length: 12 }, (_, idx) => ({
+      id: `as-${idx}`,
+      at: new Date(now).toISOString(),
+      plan: { name: 'bambook_query', arguments: {} },
+      result: { results: [] },
+    }));
+    await d.mistCommandReceipt.updateMany({
+      where: { workspaceId, requestId: TASK_PREFIX + autoRec.id },
+      data: { result: { ...rec.row.result, __agentTask: { ...rec.value, platform: { ...rec.value.platform, steps: fakeSteps } } } },
+    });
+  });
+
+  const usageAfterSteps = await tx(d => agentDailyUsage(d, workspaceId, actor.userId, now));
+  expect(usageAfterSteps.turns).toBe(0);
+  expect(usageAfterSteps.automationTurns).toBe(12);
+  expect(usageAfterSteps.companyTurns).toBe(12);
+
+  // Set user turns cap to 10 (company cap stays 3000): pausing & resuming manualTask MUST succeed because manual turns=0 < 10
+  const savedUserTurns = process.env.MIST_AGENT_DAILY_TURNS_PER_USER;
+  const savedCompanyTurns = process.env.MIST_AGENT_DAILY_TURNS_PER_COMPANY;
+  process.env.MIST_AGENT_DAILY_TURNS_PER_USER = '10';
+  process.env.MIST_AGENT_DAILY_TURNS_PER_COMPANY = '3000';
+  try {
+    const pausedManual = await tx(d => changeTask(d, actor, workspaceId, manualTask.id, 'pause', { requestId: randomUUID(), version: manualTask.version }, now, []));
+    const resumedManual = await tx(d => changeTask(d, actor, workspaceId, manualTask.id, 'resume', { requestId: randomUUID(), version: pausedManual.version }, now, []));
+    expect(resumedManual.state).toBe('queued');
+
+    // Pausing & resuming the automation task hits its own personal automationTurns cap (12 >= 10)
+    const pausedAuto = await tx(d => changeTask(d, actor, workspaceId, autoRec.id, 'pause', { requestId: randomUUID(), version: autoRec.version }, now, []));
+    await expect(tx(d => changeTask(d, actor, workspaceId, autoRec.id, 'resume', { requestId: randomUUID(), version: pausedAuto.version }, now, [])))
+      .rejects.toMatchObject({ code: 'AGENT_DAILY_LIMIT', status: 429 });
+
+    // Lower company cap to 10: even manual task is now blocked by shared company safety cap (companyTurns=12 >= 10)
+    process.env.MIST_AGENT_DAILY_TURNS_PER_COMPANY = '10';
+    const pausedManualAgain = await tx(d => changeTask(d, actor, workspaceId, manualTask.id, 'pause', { requestId: randomUUID(), version: resumedManual.version }, now, []));
+    await expect(tx(d => changeTask(d, actor, workspaceId, manualTask.id, 'resume', { requestId: randomUUID(), version: pausedManualAgain.version }, now, [])))
+      .rejects.toMatchObject({ code: 'AGENT_DAILY_LIMIT', status: 429 });
+  } finally {
+    if (savedUserTurns === undefined) delete process.env.MIST_AGENT_DAILY_TURNS_PER_USER;
+    else process.env.MIST_AGENT_DAILY_TURNS_PER_USER = savedUserTurns;
+    if (savedCompanyTurns === undefined) delete process.env.MIST_AGENT_DAILY_TURNS_PER_COMPANY;
+    else process.env.MIST_AGENT_DAILY_TURNS_PER_COMPANY = savedCompanyTurns;
+  }
+});

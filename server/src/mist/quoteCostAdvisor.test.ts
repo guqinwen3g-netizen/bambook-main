@@ -71,7 +71,7 @@ function fixture() {
   const actor = {
     userId: "user",
     roles: [],
-    permissions: ["ai:chat", "quotations:read", "suppliers:read"],
+    permissions: ["ai:chat", "quotations:read", "quotations:write", "pricing:read", "suppliers:read"],
     authorizationLoaded: true,
     departmentIds: [],
   } as unknown as TokenPayload;
@@ -151,10 +151,10 @@ describe("quote cost AI advisory boundary", () => {
     expect(JSON.stringify(f.workspace.state)).toBe(before);
   });
 
-  it("allows a non-admin multi-tenant sales member (canManageCompany: false) with ai:chat and quotations:read, while blocking non-members and missing scopes (P0-1)", async () => {
+  it("allows a non-admin multi-tenant sales member (canManageCompany: false) with ai:chat, quotations:read/write and cost permission, while blocking non-members and missing scopes (P0-1 / W4-B)", async () => {
     const f = fixture();
     f.actor.userId = "sales-rep-1";
-    f.actor.permissions = ["ai:chat", "quotations:read"];
+    f.actor.permissions = ["ai:chat", "quotations:read", "quotations:write", "pricing:read"];
     f.workspace.ownerId = "company-creator";
     f.workspace.access = {
       role: "member",
@@ -189,8 +189,14 @@ describe("quote cost AI advisory boundary", () => {
       status: 403,
     });
 
-    // 多租户成员缺少 ai:chat 或 quotations:read 必须仍报 403
-    for (const permissions of [["quotations:read"], ["ai:chat"], []]) {
+    // 多租户成员缺少 ai:chat / quotations:read / quotations:write / cost permission 必须报 403
+    for (const permissions of [
+      ["quotations:read", "quotations:write", "pricing:read"],
+      ["ai:chat", "quotations:write", "pricing:read"],
+      ["ai:chat", "quotations:read", "pricing:read"],
+      ["ai:chat", "quotations:read", "quotations:write"],
+      [],
+    ]) {
       const denied = fixture();
       denied.actor.userId = "sales-rep-2";
       denied.actor.permissions = permissions;
@@ -500,4 +506,88 @@ it('skips full-workspace 16-table scanning and runs concurrently with an active 
 
   releaseChat();
   expect((await chatPromise).text).toBe('聊天回答');
+});
+
+it('W4-B P1-2/3: passes disableThinking, dynamic en-US persona, allows CNY->USD conversion, redacts credentials, and trims oldest feedback >60KB', async () => {
+  // 1) CNY -> USD FX conversion allowed via quoteCostTarget(input), plus disableThinking & dynamic en-US Xiaozhu identity
+  const f = fixture();
+  f.input.currency = "CNY";
+  f.input.components[0].unitPrice = "80";
+  f.input.conversion = {
+    currency: "USD",
+    unit: "件",
+    rate: "0.125",
+    unitFactor: "1",
+    basis: "外贸工厂 CNY 报价按 0.125 折算 USD",
+  };
+  f.input.basis = "汇率核对依据含 sk-secretquote1234567890 与 bma1_hidden_secret_token";
+  const fxRes = await runQuoteCostAdvisor(
+    { ...f, body: { ...f.body, input: f.input, locale: "en-US" } },
+    f.deps,
+  );
+  expect(fxRes.mode).toBe("read_only");
+  expect(fxRes.cost).toBe("10.0000");
+  const sentCall = f.complete.mock.calls[0][0];
+  expect(sentCall.disableThinking).toBe(true);
+  expect(sentCall.systemPrompt).toContain("You are Xiaozhu (Chinese name: 小竹)");
+  expect(sentCall.messages[0].content).not.toContain("sk-secretquote1234567890");
+  expect(sentCall.messages[0].content).not.toContain("bma1_hidden_secret_token");
+  expect(sentCall.messages[0].content).toContain("<redacted>");
+
+  // 2) Oversized >60KB facts with historical feedback trims oldest feedback first and marks feedbackTruncatedNotice
+  const fBig = fixture();
+  const makeFb = (idx: number, receivedOn: string, marker: string) => ({
+    id: `fb-${idx}`,
+    input: {
+      kind: "declined",
+      receivedOn,
+      channel: "email",
+      contact: "buyer",
+      evidence: `${marker}_${"A".repeat(14_000)}`,
+      reasonOrigin: "customer",
+      reasons: ["price"],
+      reasonDetail: `detail-${marker}`,
+      requestedTerms: "",
+      lines: [{ lineId: "historical-line", price: "12", quantity: "10", conditions: "" }],
+      fileIds: [],
+      correctionOfId: "",
+      correctionReason: "",
+    },
+    files: [],
+    target: { lines: [] },
+  });
+  const h = {
+    ...fBig.quote,
+    id: "history-big",
+    code: "QT-BIG",
+    status: "Sent" as const,
+    lines: [{ ...fBig.line, id: "historical-line" }],
+    feedback: [
+      makeFb(1, "2026-01-01", "OLDEST_FB_1"),
+      makeFb(2, "2026-02-01", "OLDEST_FB_2"),
+      makeFb(3, "2026-03-01", "MID_FB_3"),
+      makeFb(4, "2026-04-01", "NEWEST_FB_4"),
+      makeFb(5, "2026-05-01", "NEWEST_FB_5"),
+    ] as any,
+  };
+  fBig.workspace.state.market.quotations.push(h);
+  // expectedSource stays compact (without full feedback bloat in request body) by trimming only after history freeze:
+  // wait: expectedSource is serialized in body (body limit 80KB). Here 5 * 14KB = 70KB < 80KB request body, > 60KB facts!
+  const expectedSource = JSON.stringify(quotationHistorySource(fBig.workspace.state, h, h.lines[0]));
+  expect(expectedSource.length).toBeGreaterThan(60_000);
+  expect(expectedSource.length).toBeLessThan(78_000);
+  (fBig.body as any).historyReference = {
+    quotationId: h.id,
+    lineId: "historical-line",
+    expectedSource,
+    confirmed: true,
+    reason: "核对多轮历史报价",
+  };
+  await runQuoteCostAdvisor(fBig, fBig.deps);
+  const bigSent = JSON.parse(fBig.complete.mock.calls[0][0].messages[0].content);
+  expect(bigSent.history.feedbackTruncated).toBe(true);
+  expect(bigSent.history.feedbackTruncatedNotice).toContain("历史反馈超出 60KB 上限");
+  const keptIds = bigSent.history.source.feedback.map((x: any) => x.id);
+  expect(keptIds).not.toContain("fb-1");
+  expect(keptIds).toContain("fb-5");
 });

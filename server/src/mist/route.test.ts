@@ -2569,4 +2569,72 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+
+  it('W4-B: enforces sliding-window rate limits on /daily-brief, /daily-brief/refresh, and POST .../agent-automations/:id/test-run', async () => {
+    const db = new MemoryMistDatabase();
+    const repo = new MistRepository(db as any, mistContract as MistContract, new MistPrivateFiles(root), auth.authorize);
+    repo.setPlatformTaskRuntime(() => true);
+    auth.users.set('owner', {
+      active: true,
+      permissions: ['ai:chat', 'orders:read', 'emails:read', 'relations:read'],
+    });
+    const rlApp = express();
+    rlApp.use(express.json());
+    rlApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+      rateLimits: {
+        dailyBriefMaxPerMin: 2,
+        dailyBriefRefreshMaxPerMin: 1,
+        automationTestRunMaxPerMin: 1,
+      },
+    }));
+
+    const ws = (await request(rlApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
+    const base = `/api/mist/workspaces/${ws.id}`;
+
+    // 1) /daily-brief rate limit (2/min -> 3rd returns 429)
+    await request(rlApp).get(`${base}/daily-brief?locale=zh-CN`).set('x-test-user', 'owner').expect(200);
+    await request(rlApp).get(`${base}/daily-brief?locale=zh-CN`).set('x-test-user', 'owner').expect(200);
+    const brief429 = await request(rlApp).get(`${base}/daily-brief?locale=zh-CN`).set('x-test-user', 'owner').expect(429);
+    expect(brief429.body.error.code).toBe('MIST_DAILY_BRIEF_RATE_LIMITED');
+
+    // 2) /daily-brief/refresh rate limit (1/min -> 2nd returns 429)
+    await request(rlApp).post(`${base}/daily-brief/refresh`).set('x-test-user', 'owner').send({ locale: 'zh-CN' }).expect(200);
+    const refresh429 = await request(rlApp).post(`${base}/daily-brief/refresh`).set('x-test-user', 'owner').send({ locale: 'zh-CN' }).expect(429);
+    expect(refresh429.body.error.code).toBe('MIST_DAILY_BRIEF_REFRESH_RATE_LIMITED');
+
+    // 3) POST .../agent-automations/:automationId/test-run creates a real task without advancing rule runs/watermarks & respects rate limit
+    const createdRule = (await request(rlApp).post(`${base}/agent-automations`).set('x-test-user', 'owner').send({
+      name: '每日简报试跑规则',
+      trigger: 'daily',
+      time: '09:00',
+      instructions: '汇总今日重点订单',
+    }).expect(201)).body.item;
+
+    const testRunRes = await request(rlApp)
+      .post(`${base}/agent-automations/${createdRule.id}/test-run`)
+      .set('x-test-user', 'owner')
+      .send({})
+      .expect(201);
+    expect(testRunRes.body.item.id).toBeTruthy();
+    expect(testRunRes.body.item.automationId).toBe(createdRule.id);
+
+    // Rule run history stays untouched after test-run
+    const afterList = (await request(rlApp).get(`${base}/agent-automations`).set('x-test-user', 'owner').expect(200)).body.items;
+    expect(afterList.find((r: any) => r.id === createdRule.id)?.runs).toEqual([]);
+
+    // 2nd test-run in same window hits rate limit 429
+    const testRun429 = await request(rlApp)
+      .post(`${base}/agent-automations/${createdRule.id}/test-run`)
+      .set('x-test-user', 'owner')
+      .send({})
+      .expect(429);
+    expect(testRun429.body.error.code).toBe('MIST_AUTOMATION_TEST_RUN_RATE_LIMITED');
+  });
 });

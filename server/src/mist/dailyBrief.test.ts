@@ -9,8 +9,11 @@ import { createMistServer } from './server';
 import { SERVICE_KEY_HEADER } from './agentIdentities';
 import {
   buildDailyBriefFacts,
+  computeDailyBriefFactsHash,
   computeDailyBriefScopeHash,
+  DAILY_BRIEF_FAILURE_BACKOFF_MS,
   generateAiDailyBrief,
+  resetDailyBriefProcessStateForTests,
   waitDailyBriefInFlightForTests,
 } from './dailyBrief';
 import { createMistState, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
@@ -26,6 +29,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await waitDailyBriefInFlightForTests();
+  resetDailyBriefProcessStateForTests();
   vi.unstubAllEnvs();
   await rm(directory, { recursive: true, force: true });
 });
@@ -244,5 +248,160 @@ describe('backend AI daily brief (per user × day × scopeHash)', () => {
 
     const adminFacts = buildDailyBriefFacts(workspace, mkActor('u-admin', 'admin', 'role-admin'), '2026-12-22', 'zh-CN');
     expect(['approvals', 'purchase_approvals']).toContain(adminFacts.facts[0].category);
+  });
+
+  it('W4-B P0-6: hashes businessAttributes/globalBusinessScope/isDepartmentHead/scope, invalidates stale cache via factsHash, enforces failure backoff, deduplicates pendingPayments & self-submitted approvals, keeps activeDevs/activeOrders without pre-truncation, and gates unmatched_receipts amount', async () => {
+    // 1) computeDailyBriefScopeHash sensitivity to businessAttributes, globalBusinessScope, isDepartmentHead, and row-level scope
+    const baseActor = {
+      userId: 'u-scope-1',
+      companyId: 'c-1',
+      roles: ['sales_manager'],
+      roleIds: ['role-sales-manager'],
+      permissions: ['ai:chat', 'orders:read'],
+      departmentIds: ['d-1'],
+      businessAttributes: ['fabric_business'],
+      globalBusinessScope: false,
+      isDepartmentHead: false,
+      authorizationLoaded: true,
+    } as unknown as TokenPayload;
+    const hBase = computeDailyBriefScopeHash(baseActor, 'zh-CN');
+    expect(computeDailyBriefScopeHash({ ...baseActor, businessAttributes: ['garment_business'] }, 'zh-CN')).not.toBe(hBase);
+    expect(computeDailyBriefScopeHash({ ...baseActor, globalBusinessScope: true }, 'zh-CN')).not.toBe(hBase);
+    expect(computeDailyBriefScopeHash({ ...baseActor, isDepartmentHead: true }, 'zh-CN')).not.toBe(hBase);
+    const scopeSelf = { actorId: 'u-scope-1', userIds: new Set(['u-scope-1']), teamIds: new Set(['d-1']), lines: new Set(['fabric']) } as any;
+    const scopeTeam = { actorId: 'u-scope-1', userIds: new Set(['u-scope-1', 'u-scope-2']), teamIds: new Set(['d-1']), lines: new Set(['fabric']) } as any;
+    expect(computeDailyBriefScopeHash(baseActor, 'zh-CN', scopeSelf)).not.toBe(computeDailyBriefScopeHash(baseActor, 'zh-CN', scopeTeam));
+
+    // 2) Precision fixes in buildDailyBriefFacts
+    const state = createMistState({ id: () => 'w4b-brief', now: '2026-12-22T00:00:00Z', actorName: '测试' }, 'empty');
+    // Self-submitted pending payment request + pending order governance
+    state.orders.push({
+      id: 'ord-self', code: 'SO-26-SELF', type: 'garment', customerId: 'c-1', customer: '演示客户',
+      season: 'AW26', lines: 1, qty: 100, amount: 5000, currency: 'USD', due: '2026-12-30',
+      progress: 10, state: '生产中', tone: 'neutral', owner: '业务员', ownerId: 'u-sales',
+      governance: { status: 'pending', reviewerIds: ['u-boss'], requesterId: 'u-sales' },
+    } as never);
+    state.payables.requests.push({
+      id: 'pr-pending', code: 'PR-26-01', purpose: 'settlement', supplierId: 'sup-1', supplier: '演示织厂',
+      currency: 'CNY', amount: 8000, state: 'pending', requesterId: 'u-sales', reviewerIds: ['u-boss'],
+      submittedAt: '2026-12-21T00:00:00Z', paymentHistory: [],
+    } as never);
+    state.payables.requests.push({
+      id: 'pr-approved', code: 'PR-26-02', purpose: 'settlement', supplierId: 'sup-1', supplier: '演示织厂',
+      currency: 'CNY', amount: 6000, state: 'approved', requesterId: 'u-sales', reviewerIds: ['u-boss'],
+      submittedAt: '2026-12-21T00:00:00Z', paymentHistory: [],
+    } as never);
+    state.receipts.push({
+      id: 'rc-amt', code: 'BR-26-AMT', date: '2026-12-21', payer: '演示客户', amount: 9876,
+      remaining: 9876, currency: 'USD', ref: 'TT-99', state: 'open',
+    } as never);
+    state.devs.push({
+      id: 'dev-1', code: 'DEV-26-01', name: '精纺样品', customer: '演示客户', stage: 1,
+    } as never);
+    // Add 3 overdue productions to confirm activeDevs / activeOrders are still collected (not dropped by < 2 / < 3)
+    for (let i = 1; i <= 3; i++) {
+      state.productions.push({
+        id: `prd-${i}`, code: `PRD-${i}`, name: `大衣${i}`, orderId: 'ord-self', order: 'SO-26-SELF',
+        factory: '演示厂', due: '2026-12-10', progress: 20, state: '生产中', closed: false,
+      } as never);
+    }
+    const ws: MistWorkspaceEnvelope = { id: 'ws-w4b', ownerId: 'u-boss', name: '演示贸易公司', revision: 1, state };
+
+    // (a) Self-submitted requester without approval permission: approvals urgency is NOT high, and pendingPayments only counts approved unpaid (1, not pending 2)
+    const salesActor = {
+      userId: 'u-sales',
+      companyId: 'c-1',
+      displayName: '业务员',
+      roles: ['sales'],
+      roleIds: ['role-sales'],
+      permissions: ['ai:chat', 'orders:read', 'products:read', 'production:read', 'invoices:read', 'quotations:read'],
+      departmentIds: ['d-1'],
+      authorizationLoaded: true,
+    } as unknown as TokenPayload;
+    const salesFacts = buildDailyBriefFacts(ws, salesActor, '2026-12-22', 'zh-CN');
+    expect(salesFacts.counts.pendingPayments).toBe(1);
+    const salesApproval = salesFacts.facts.find(f => f.category === 'approvals');
+    expect(salesApproval?.urgency).toBe('normal');
+    // activeDevs/activeOrders remain collectible even when >=3 other facts already exist
+    expect(salesFacts.facts.map(f => f.category)).toContain('development');
+    // unmatched_receipts hides amount when caller lacks vouchers:read / invoices:reconcile / finance:read
+    const salesUnmatched = salesFacts.facts.find(f => f.category === 'unmatched_receipts');
+    expect(salesUnmatched).toBeDefined();
+    expect(salesUnmatched!.detail).not.toContain('9,876');
+    expect(salesUnmatched!.detail).not.toContain('9876');
+
+    // (b) Approver with finance/voucher scope gets high urgency on approvals and sees unmatched_receipts amount
+    const bossActor = {
+      userId: 'u-boss',
+      companyId: 'c-1',
+      displayName: '总经理',
+      roles: ['owner'],
+      roleIds: ['role-super-admin'],
+      permissions: ['ai:chat', 'orders:read', 'orders:approve:change_price', 'vouchers:read', 'invoices:read'],
+      departmentIds: ['d-1'],
+      authorizationLoaded: true,
+    } as unknown as TokenPayload;
+    const bossFacts = buildDailyBriefFacts(ws, bossActor, '2026-12-22', 'zh-CN');
+    expect(bossFacts.facts.find(f => f.category === 'approvals')?.urgency).toBe('high');
+    expect(bossFacts.facts.find(f => f.category === 'unmatched_receipts')?.detail).toContain('9876 USD');
+    expect(computeDailyBriefFactsHash(salesFacts)).not.toBe(computeDailyBriefFactsHash(bossFacts));
+
+    // 3) Live factsHash invalidation + failure backoff end-to-end via HTTP
+    let llmCall = 0;
+    const complete = vi.fn(async () => {
+      llmCall += 1;
+      if (llmCall === 1) {
+        return JSON.stringify({
+          headline: '第一版 AI 简报',
+          items: [{ strong: '首版摘要', text: '基于初始事实生成。', urgency: 'info' }],
+          followUp: '还有什么需要核对？',
+        });
+      }
+      if (llmCall === 2) {
+        throw new Error('simulated upstream timeout');
+      }
+      return JSON.stringify({
+        headline: '第二版 AI 简报',
+        items: [{ strong: '最新摘要', text: '基于最新业务事实生成。', urgency: 'info' }],
+        followUp: '需要继续跟进吗？',
+      });
+    });
+
+    const local = createMistLocalRuntime({ directory });
+    const app = createMistServer(undefined, { local, assistantDeps: { complete } });
+    const client = request.agent(app);
+    await client.get('/api/mist/session').expect(200);
+    const createdWs = (await client.get('/api/mist/workspaces/default').expect(200)).body.workspace;
+    const base = `/api/mist/workspaces/${createdWs.id}`;
+
+    // Warm up initial AI brief
+    await client.get(`${base}/daily-brief?locale=zh-CN`).expect(200);
+    await waitDailyBriefInFlightForTests();
+    const cachedHit = (await client.get(`${base}/daily-brief?locale=zh-CN`).expect(200)).body;
+    expect(cachedHit.brief.source).toBe('ai');
+    expect(cachedHit.brief.headline).toBe('第一版 AI 简报');
+    expect(complete).toHaveBeenCalledTimes(1);
+
+    // Mutate workspace business facts (create a new urgent task or order) -> factsHash changes!
+    await client.post(`${base}/commands`).send({
+      requestId: randomUUID(),
+      expectedRevision: createdWs.revision,
+      command: { type: 'task.save', payload: { title: '新增紧急待办核对', due: '2026-10-01', note: '触发简报鲜活度失效' } },
+    }).expect(200);
+
+    // Next GET detects factsHash mismatch -> immediately returns fresh rule brief & schedules 1 background AI refresh (which fails in call #2)
+    const stale = (await client.get(`${base}/daily-brief?locale=zh-CN`).expect(200)).body;
+    expect(stale.brief.source).toBe('rule');
+    expect(stale.brief.headline).not.toBe('第一版 AI 简报');
+    expect(stale.generating).toBe(true);
+    await waitDailyBriefInFlightForTests();
+    expect(complete).toHaveBeenCalledTimes(2);
+
+    // Because call #2 failed, 60s failure backoff prevents hammering the LLM on immediate retry GET
+    const backedOff = (await client.get(`${base}/daily-brief?locale=zh-CN`).expect(200)).body;
+    expect(backedOff.brief.source).toBe('rule');
+    expect(backedOff.generating).toBe(false);
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(DAILY_BRIEF_FAILURE_BACKOFF_MS).toBe(60_000);
   });
 });

@@ -3118,4 +3118,83 @@ describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, a
       expect(step, step.target).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
     }
   });
+
+  it('W4-B P0-4 & Live QA: passes disableThinking in runMistScopedCompletion, softens confirm_gate overclaim, and clears irrelevant sources on pure single-step navigate', async () => {
+    const f = fixture();
+
+    // 1) runMistScopedCompletion forwards disableThinking to complete()
+    f.complete.mockResolvedValueOnce('{"ok":true}');
+    await runMistScopedCompletion({
+      workspace: f.workspace,
+      actor: f.actor,
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      jsonMode: true,
+      disableThinking: true,
+    }, f.deps);
+    expect(f.complete.mock.calls.at(-1)?.[0]).toMatchObject({ jsonMode: true, disableThinking: true });
+
+    // 2) When backend downgrades a step to confirm_gate and model falsely claims "已为你把…改为…", append gentle clarification
+    f.complete.mockResolvedValueOnce(
+      '已为你把系统币种改为 EUR。\n```bambook-guide\n[{"target":"settings.currency","title":"默认币种","tip":"改为 EUR","action":"select","value":"EUR"}]\n```',
+    );
+    const overclaimRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '把默认币种改成 EUR',
+        currentView: 'settings',
+        pageTargets: [{ key: 'settings.currency', label: '默认币种', kind: 'select', sensitive: true }],
+      },
+    }, f.deps);
+    expect(overclaimRes.guideSteps?.[0]).toMatchObject({ target: 'settings.currency', action: 'confirm_gate', requiresConfirm: true });
+    expect(overclaimRes.text).toContain('尚未自动改写');
+    expect(overclaimRes.text).toContain('待你核对确认');
+    expect(f.complete.mock.calls.at(-1)?.[0].systemPrompt).toContain('confirm_gate');
+
+    // 2b) When model already uses honest phrasing ("停在提交确认" / "待你核对"), do NOT append duplicate clarification
+    f.complete.mockResolvedValueOnce(
+      '已定位默认币种控件，待你核对后修改为 EUR。\n```bambook-guide\n[{"target":"settings.currency","title":"默认币种","tip":"待核对","action":"select","value":"EUR"}]\n```',
+    );
+    const honestRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '把默认币种改成 EUR',
+        currentView: 'settings',
+        pageTargets: [{ key: 'settings.currency', label: '默认币种', kind: 'select', sensitive: true }],
+      },
+    }, f.deps);
+    expect(honestRes.guideSteps?.[0]).toMatchObject({ target: 'settings.currency', action: 'confirm_gate' });
+    expect(honestRes.text).not.toContain('尚未自动改写');
+
+    // 3) Pure single-step navigate command clears irrelevant sources: []
+    f.complete.mockResolvedValueOnce(
+      '好的，我带你前往订单管理。\n```bambook-guide\n[{"target":"nav.orders","title":"订单管理","tip":"前往订单管理","action":"navigate"}]\n```',
+    );
+    const navRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '带我去订单管理',
+        currentView: 'cockpit',
+        pageTargets: [{ key: 'nav.orders', label: '订单管理', kind: 'button' }],
+      },
+    }, f.deps);
+    expect(navRes.guideSteps).toEqual([
+      { target: 'nav.orders', title: '订单管理', tip: '前往订单管理', action: 'navigate' },
+    ]);
+    expect(navRes.sources).toEqual([]);
+
+    // 3b) When user asks a business data question alongside navigate, keep relevant sources
+    f.complete.mockResolvedValueOnce(
+      '订单 SO-TEST 当前待生产，我先带你去订单页查看。\n```bambook-guide\n[{"target":"nav.orders","title":"订单管理","tip":"查看订单","action":"navigate"}]\n```',
+    );
+    const queryNavRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '查一下 SO-TEST 订单进度并打开订单管理',
+        currentView: 'cockpit',
+        pageTargets: [{ key: 'nav.orders', label: '订单管理', kind: 'button' }],
+      },
+    }, f.deps);
+    expect(queryNavRes.sources.length).toBeGreaterThan(0);
+  });
 });

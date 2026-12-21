@@ -75,19 +75,50 @@ import { listConversationMeta, saveConversationMeta } from './agentConversations
 import {
   buildDailyBriefFacts,
   buildRuleDailyBrief,
+  clearDailyBriefAutoRefreshThrottle,
+  clearDailyBriefFailure,
+  computeDailyBriefFactsHash,
   computeDailyBriefScopeHash,
   DAILY_BRIEF_REFRESH_COOLDOWN_MS,
   dailyBriefInFlightKey,
   generateAiDailyBrief,
+  isDailyBriefAutoRefreshThrottled,
   isDailyBriefGenerating,
+  isDailyBriefInFailureBackoff,
+  markDailyBriefAutoRefreshThrottled,
   normalizeDailyBriefLocale,
   readStoredDailyBrief,
+  recordDailyBriefFailure,
   saveStoredDailyBrief,
   scheduleDailyBriefGeneration,
   type DailyBriefResponse,
 } from './dailyBrief';
 import { getMistAssistantStatus, type MistAssistantDependencies } from './assistant';
-import { AUTOMATION_FAILURE_LIMIT, AUTOMATION_FAILURE_SPAN_MS, automationInstructions, automationRecord, automationView, dueAutomations, evaluateAutomation, listAutomations, recordAutomationRun, removeAutomation, saveAutomation, setAutomationEnabled, shouldCommitAutomation, writeAutomation } from './agentAutomations';
+import {
+  AUTOMATION_DAY_LIMIT,
+  AUTOMATION_FAILURE_LIMIT,
+  AUTOMATION_FAILURE_SPAN_MS,
+  automationInstructions,
+  automationOverLimit,
+  automationRecord,
+  automationRetryBackoffMs,
+  automationView,
+  clearAutomationSkip,
+  dueAutomations,
+  evaluateAutomation,
+  evaluateAutomationTestRun,
+  getAutomationSkip,
+  isAutomationInRetryBackoff,
+  listAutomations,
+  ownAutomation,
+  recordAutomationRun,
+  recordAutomationSkip,
+  removeAutomation,
+  saveAutomation,
+  setAutomationEnabled,
+  shouldCommitAutomation,
+  writeAutomation,
+} from './agentAutomations';
 
 /** Bound provenance independently of the three turns that are sent to the model. */
 const TASK_HISTORY_AUTHORITY_LIMIT = 24;
@@ -470,7 +501,7 @@ export class MistRepository {
       const hasPendingStep=steps.length>0&&steps[steps.length-1].result===undefined;
       let dailyRoom:boolean|undefined;
       if(!hasPendingStep){
-        try{assertDailyRoom(await agentDailyUsage(db,row.id,actor.userId,Date.now()),false);dailyRoom=true;}
+        try{assertDailyRoom(await agentDailyUsage(db,row.id,actor.userId,Date.now()),false,Boolean(c.automationId));dailyRoom=true;}
         catch(e:any){if(e?.code==='AGENT_DAILY_LIMIT')dailyRoom=false;else throw e;}
       }
       const promptActor:TokenPayload={
@@ -569,7 +600,7 @@ export class MistRepository {
   async acknowledgePlatformTaskStepBatch(prior:AgentActor,entries:Array<{id:string;result:unknown}>){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return acknowledgePlatformStepBatch(db,{...prior,...actor},lease,entries,Date.now());});}
   async parkPlatformTaskForProposals(prior:AgentActor,requestId:string,summary?:unknown){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return parkTaskForPendingProposals(db,{...prior,...actor},lease,requestId,summary,Date.now());});}
   /** 执行器每次调用模型前核对今日用量；超出时返回 false，由执行器暂停任务。 */
-  async platformTaskDailyRoom(prior:AgentActor):Promise<boolean>{if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId);try{assertDailyRoom(await agentDailyUsage(db,lease.workspaceId,actor.userId,Date.now()),false);return true;}catch(e:any){if(e?.code==='AGENT_DAILY_LIMIT')return false;throw e;}});}
+  async platformTaskDailyRoom(prior:AgentActor):Promise<boolean>{if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId);const task=(await taskRecord(db,lease.workspaceId,lease.taskId)).value;try{assertDailyRoom(await agentDailyUsage(db,lease.workspaceId,actor.userId,Date.now()),false,Boolean(task.automationId));return true;}catch(e:any){if(e?.code==='AGENT_DAILY_LIMIT')return false;throw e;}});}
   async releasePlatformTask(prior:AgentActor,issue?:PlatformTaskReleaseIssue){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId);return releasePlatformTask(db,{...prior,...actor},lease,issue,Date.now());});}
   private mailStateWake?: () => void;
   setMailStateWake(wake: () => void) { this.mailStateWake = wake; }
@@ -1561,13 +1592,16 @@ export class MistRepository {
   }
   async listConversations(prior:TokenPayload,workspaceId:string){if(isAgentActor(prior))fail('FORBIDDEN','对话设置须由本人管理',403);return this.transact(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');return{items:await listConversationMeta(db,workspaceId,actor.userId)};});}
   async saveConversation(prior:TokenPayload,workspaceId:string,id:string,input:Record<string,unknown>){if(isAgentActor(prior))fail('FORBIDDEN','对话设置须由本人管理',403);return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');return saveConversationMeta(db,actor,workspaceId,id,input,Date.now());});}
-  async listAutomations(prior:TokenPayload,workspaceId:string){if(isAgentActor(prior))fail('FORBIDDEN','自动规则须由本人管理',403);return this.transact(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');return{items:(await listAutomations(db,workspaceId,actor.userId)).map(automationView)};});}
-  async saveAutomation(prior:TokenPayload,workspaceId:string,id:string|undefined,input:Record<string,unknown>){if(isAgentActor(prior))fail('FORBIDDEN','自动规则须由本人管理',403);return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');return automationView(await saveAutomation(db,actor,workspaceId,id,input,Date.now()));});}
+  async listAutomations(prior:TokenPayload,workspaceId:string){if(isAgentActor(prior))fail('FORBIDDEN','自动规则须由本人管理',403);return this.transact(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');const now=Date.now();return{items:(await listAutomations(db,workspaceId,actor.userId)).map(rule=>automationView(rule,now,getAutomationSkip(workspaceId,rule.id)))};});}
+  async saveAutomation(prior:TokenPayload,workspaceId:string,id:string|undefined,input:Record<string,unknown>){if(isAgentActor(prior))fail('FORBIDDEN','自动规则须由本人管理',403);return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');const now=Date.now();const saved=await saveAutomation(db,actor,workspaceId,id,input,now);clearAutomationSkip(workspaceId,saved.id);return automationView(saved,now);});}
   async setAutomationEnabled(prior:TokenPayload,workspaceId:string,id:string,input:Record<string,unknown>){
     if(isAgentActor(prior))fail('FORBIDDEN','自动规则须由本人管理',403);
     return this.connectionTransaction(async db=>{
       const {actor}=await this.own(db,prior,workspaceId,'ai:chat');
-      return automationView(await setAutomationEnabled(db,actor,workspaceId,id,input,Date.now()));
+      const now=Date.now();
+      const updated=await setAutomationEnabled(db,actor,workspaceId,id,input,now);
+      clearAutomationSkip(workspaceId,updated.id);
+      return automationView(updated,now);
     });
   }
   async removeAutomation(prior:TokenPayload,workspaceId:string,id:string,expectedVersion?:number){
@@ -1575,9 +1609,32 @@ export class MistRepository {
     return this.connectionTransaction(async db=>{
       const {actor}=await this.own(db,prior,workspaceId,'ai:chat');
       await removeAutomation(db,actor,workspaceId,id,expectedVersion);
+      clearAutomationSkip(workspaceId,id);
     });
   }
-  async dueAutomations(take:number,after?:string){return this.connectionTransaction(db=>dueAutomations(db,take,after));}
+  async dueAutomations(take:number,after?:string,now=Date.now()){return this.connectionTransaction(db=>dueAutomations(db,take,after,now));}
+  /** 立即试跑单条自动规则：按当前授权评估一次但不推进任何水位，创建真实试跑任务并唤醒执行器。 */
+  async testRunAutomation(prior:TokenPayload,workspaceId:string,id:string,make:MakeServiceCredential,locale:'zh-CN'|'en-US'='zh-CN',now=Date.now()){
+    if(isAgentActor(prior))fail('FORBIDDEN','自动规则须由本人管理',403);
+    if(!this.platformRuntimeAvailable())fail('PRECONDITION','平台执行器或模型暂不可用',503);
+    const task=await this.connectionTransaction(async db=>{
+      const {row:workspace,actor}=await this.own(db,prior,workspaceId,'ai:chat');
+      const {value:rule}=await ownAutomation(db,actor,workspaceId,id);
+      const evaluation=evaluateAutomationTestRun(rule,(await this.preparedView(db,workspace,actor)).state,now);
+      const createdAt=Date.now();
+      const identity=await ensurePersonalIdentity(db,actor,workspaceId,make,createdAt,workspace.companyId??undefined);
+      return createTask(db,actor,workspaceId,{
+        requestId:'auto-test-'+rule.id+'-'+randomUUID(),
+        identityId:identity.id,
+        name:(rule.name+' · '+evaluation.detail).slice(0,60),
+        instructions:automationInstructions(rule,evaluation.facts),
+        executor:'platform',
+        locale,
+      },createdAt,taskScopeHash(scopeOf(workspace),workspace.state),rule.id,[],undefined,evaluation.sources);
+    });
+    this.wakePlatformTasks();
+    return task;
+  }
   /** 按当前权限判断，再将同一规则版本的任务和运行记录原子提交。 */
   async runAutomation(prior:TokenPayload,workspaceId:string,id:string,make:MakeServiceCredential,now=Date.now(),scannedVersion?:number,signal?:AbortSignal){
     if (signal?.aborted) return {fired: false};
@@ -1586,7 +1643,7 @@ export class MistRepository {
       const read = await this.transact(async db => {
         if (signal?.aborted) return;
         const {value: rule} = await automationRecord(db, workspaceId, id);
-        if (!rule.enabled || rule.removed || scannedVersion !== undefined && rule.version !== scannedVersion) return;
+        if (!rule.enabled || rule.removed || isAutomationInRetryBackoff(rule, now) || scannedVersion !== undefined && rule.version !== scannedVersion) return;
         if (rule.ownerId !== prior.userId) fail('NOT_FOUND', '规则不存在', 404);
         observedVersion = rule.version;
         const {row, actor} = await this.own(db, prior, workspaceId, 'ai:chat');
@@ -1596,9 +1653,16 @@ export class MistRepository {
             if (error instanceof MistApiError && error.code === 'NOT_FOUND') return null;
             throw error;
           });
-          if (task && task.value.expiresAt > now && ['queued','running','waiting_time','waiting_condition','waiting_human'].includes(task.value.state)) return;
+          if (task && task.value.expiresAt > now && ['queued','running','waiting_time','waiting_condition','waiting_human'].includes(task.value.state)) {
+            recordAutomationSkip(workspaceId, id, { at: new Date(now).toISOString(), code: 'ACTIVE_TASK_RUNNING', message: '上一轮任务仍在进行中，本次跳过' });
+            return;
+          }
         }
         const decision = evaluateAutomation(rule, (await this.preparedView(db, row, actor)).state, now);
+        if (decision.fire && automationOverLimit(rule, now)) {
+          recordAutomationSkip(workspaceId, id, { at: new Date(now).toISOString(), code: 'AUTOMATION_DAY_LIMIT', message: `今日已达上限（${AUTOMATION_DAY_LIMIT} 次），明日继续` });
+          return;
+        }
         if (!shouldCommitAutomation(rule, decision, now)) return;
         return {rule, decision};
       });
@@ -1606,7 +1670,7 @@ export class MistRepository {
       const result = await this.connectionTransaction(async db => {
         if (signal?.aborted) return {fired: false};
         const {row, value} = await automationRecord(db, workspaceId, id);
-        if (!value.enabled || value.removed || value.version !== read.rule.version) return {fired: false};
+        if (!value.enabled || value.removed || isAutomationInRetryBackoff(value, now) || value.version !== read.rule.version) return {fired: false};
         const {row: workspace, actor} = await this.own(db, prior, workspaceId, 'ai:chat');
         // The first read is only a probe. Persist facts and watermarks from the
         // same authorized workspace snapshot as the task creation transaction.
@@ -1629,12 +1693,25 @@ export class MistRepository {
         }
         // The task and its receipts roll back if a different rule version was committed first.
         await writeAutomation(db, row, value, recordAutomationRun(value, decision, taskId, decision.fire?.detail ?? '', now), 'REVISION_CONFLICT');
+        clearAutomationSkip(workspaceId, id);
         return taskId ? {fired: true, taskId} : {fired: false};
       });
       if(result.fired && !signal?.aborted)this.wakePlatformTasks();
       return result;
     } catch (error: any) {
-      if (['AGENT_TASK_LIMIT','AGENT_DAILY_LIMIT','REVISION_CONFLICT'].includes(error?.code) || error?.status === 503) return {fired: false};
+      if (error?.code === 'AGENT_TASK_LIMIT') {
+        recordAutomationSkip(workspaceId, id, { at: new Date(now).toISOString(), code: 'AGENT_TASK_LIMIT', message: '进行中的自动任务过多，稍后重试' });
+        return {fired: false};
+      }
+      if (error?.code === 'AGENT_DAILY_LIMIT') {
+        recordAutomationSkip(workspaceId, id, { at: new Date(now).toISOString(), code: 'AGENT_DAILY_LIMIT', message: '今日自动规则用量已达上限，明天继续' });
+        return {fired: false};
+      }
+      if (error?.code === 'REVISION_CONFLICT') return {fired: false};
+      if (error?.status === 503) {
+        recordAutomationSkip(workspaceId, id, { at: new Date(now).toISOString(), code: 'RUNTIME_UNAVAILABLE', message: '平台执行器或模型暂不可用，稍后重试' });
+        return {fired: false};
+      }
       if (observedVersion !== undefined) {
         if ([401,403,422].includes(error?.status)) {
           const message = error?.status === 422 ? error.message || '规则无法运行，请重新启用' : '权限已变化，请重新启用规则';
@@ -1646,18 +1723,21 @@ export class MistRepository {
       throw error;
     }
   }
-  /** 只对实际发生故障的规则版本计次。 */
+  /** 只对实际发生故障的规则版本计次，并写入指数退避下次重试时刻。 */
   private async automationFailed(workspaceId:string,id:string,version:number,error:any,now:number){
     await this.connectionTransaction(async db => {
       const {row, value} = await automationRecord(db, workspaceId, id);
       if (!value.enabled || value.version !== version) return;
-      const failures = {count:(value.failures?.count ?? 0) + 1, since:value.failures?.since ?? now};
-      const stop = failures.count >= AUTOMATION_FAILURE_LIMIT && now - failures.since >= AUTOMATION_FAILURE_SPAN_MS;
+      const count = (value.failures?.count ?? 0) + 1;
+      const since = value.failures?.since ?? now;
       const reason = typeof error?.message === 'string' && error.message.length <= 120 && /[\u4e00-\u9fff]/.test(error.message) ? error.message : '系统暂时无法创建任务';
+      const failures = {count, since, nextRetryAt: now + automationRetryBackoffMs(count), lastError: reason};
+      const stop = failures.count >= AUTOMATION_FAILURE_LIMIT && now - failures.since >= AUTOMATION_FAILURE_SPAN_MS;
       await writeAutomation(db, row, value, {...value, version:value.version + 1, failures, ...(stop ? {
         enabled:false, authority:undefined, failures:undefined, updatedAt:new Date(now).toISOString(),
         halted:{code:'AUTOMATION_FAILED', message:`持续无法运行（${failures.count} 次）：${reason}`},
       } : {})});
+      if (stop) clearAutomationSkip(workspaceId, id);
     });
   }
   private async haltAutomation(workspaceId:string,id:string,version:number,message:string,now:number){
@@ -1972,12 +2052,13 @@ export class MistRepository {
     const snapshot = await this.transact(async db => {
       const { row, actor } = await this.own(db, prior, workspaceId, undefined, false, false, false, false, true);
       const workspace = this.aiReadView(row, actor, { includeAgentReadContext: false });
+      const scope = scopeOf(row);
       const stored = await readStoredDailyBrief(db, row.id, actor.userId, today, locale);
-      return { workspace, actor, stored: stored.record };
+      return { workspace, actor, scope, stored: stored.record };
     });
 
-    const { workspace, actor, stored } = snapshot;
-    const scopeHash = computeDailyBriefScopeHash(actor, locale);
+    const { workspace, actor, scope, stored } = snapshot;
+    const scopeHash = computeDailyBriefScopeHash(actor, locale, scope);
     const suggestionsEnabled = workspace.state.settings?.notifications?.suggestions !== false;
     const canAi = hasScope(actor, 'ai:chat');
     const modelConfigured = Boolean(getMistAssistantStatus(assistantDeps).configured || assistantDeps.complete);
@@ -1988,10 +2069,13 @@ export class MistRepository {
     const onCooldown = cooldownEnd > now;
     const cooldownUntil = onCooldown ? new Date(cooldownEnd).toISOString() : undefined;
 
-    const cachedValid = Boolean(stored && stored.scopeHash === scopeHash && stored.brief.source === 'ai');
+    const facts = buildDailyBriefFacts(workspace, actor, today, locale);
+    const factsHash = computeDailyBriefFactsHash(facts);
+    const storedScopeMatch = Boolean(stored && stored.scopeHash === scopeHash && stored.brief.source === 'ai');
+    const factsFresh = Boolean(storedScopeMatch && stored?.factsHash && stored.factsHash === factsHash);
     const flightKey = dailyBriefInFlightKey(workspace.id, actor.userId, today, locale, scopeHash);
 
-    if (!options.forceRefresh && cachedValid && stored) {
+    if (!options.forceRefresh && storedScopeMatch && factsFresh && stored) {
       return {
         brief: { ...stored.brief, ...(cooldownUntil ? { cooldownUntil } : {}) },
         generating: isDailyBriefGenerating(flightKey),
@@ -2000,8 +2084,7 @@ export class MistRepository {
       };
     }
 
-    const facts = buildDailyBriefFacts(workspace, actor, today, locale);
-    const fallbackBrief = cachedValid && stored
+    const fallbackBrief = storedScopeMatch && factsFresh && stored
       ? { ...stored.brief, ...(cooldownUntil ? { cooldownUntil } : {}) }
       : buildRuleDailyBrief(facts, new Date(now).toISOString(), cooldownUntil);
 
@@ -2014,15 +2097,32 @@ export class MistRepository {
       };
     }
 
-    let generating = false;
-    if (aiEligible) {
+    let generating = isDailyBriefGenerating(flightKey);
+    const staleFactsChange = storedScopeMatch && !factsFresh;
+    const inFailureBackoff = !options.forceRefresh && isDailyBriefInFailureBackoff(flightKey, now);
+    const inAutoThrottle = !options.forceRefresh && staleFactsChange && isDailyBriefAutoRefreshThrottled(flightKey, now);
+
+    if (aiEligible && !inFailureBackoff && !inAutoThrottle) {
+      if (options.forceRefresh) {
+        clearDailyBriefFailure(flightKey);
+        clearDailyBriefAutoRefreshThrottle(flightKey);
+      } else if (staleFactsChange) {
+        markDailyBriefAutoRefreshThrottled(flightKey, now);
+      }
       const refreshStamp = options.forceRefresh ? now : undefined;
       generating = scheduleDailyBriefGeneration(flightKey, async () => {
-        const aiBrief = await generateAiDailyBrief(facts, assistantDeps);
-        if (!aiBrief) return;
-        await this.connectionTransaction(async db => {
-          await saveStoredDailyBrief(db, workspace.id, actor.userId, today, locale, scopeHash, aiBrief, refreshStamp);
-        });
+        let succeeded = false;
+        try {
+          const aiBrief = await generateAiDailyBrief(facts, assistantDeps);
+          if (!aiBrief) return;
+          await this.connectionTransaction(async db => {
+            await saveStoredDailyBrief(db, workspace.id, actor.userId, today, locale, scopeHash, aiBrief, refreshStamp, factsHash);
+          });
+          clearDailyBriefFailure(flightKey);
+          succeeded = true;
+        } finally {
+          if (!succeeded) recordDailyBriefFailure(flightKey);
+        }
       });
     }
 
