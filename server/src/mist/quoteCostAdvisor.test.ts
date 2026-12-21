@@ -214,6 +214,10 @@ describe("quote cost AI advisory boundary", () => {
     });
     expect(JSON.stringify(f.workspace)).toBe(before);
     expect(f.complete.mock.calls[0][0].systemPrompt).toContain(QUOTE_COST_ADVISOR_SYSTEM);
+    expect(f.complete.mock.calls[0][0].systemPrompt).toContain("小竹");
+    expect(f.complete.mock.calls[0][0].systemPrompt).toContain("严禁输出原始 sourceId");
+    const sentFacts = JSON.parse(f.complete.mock.calls[0][0].messages[0].content);
+    expect(sentFacts.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(JSON.stringify(r)).not.toContain("not-a-real-key");
   });
   it("sends only exact selected quote evidence, not contacts or unrelated quotes", async () => {

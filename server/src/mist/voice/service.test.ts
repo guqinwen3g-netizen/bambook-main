@@ -3,8 +3,8 @@ import { createServer, type Server } from 'node:http';
 import { createConnection } from 'node:net';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
-import { MistVoiceService, type VoiceBinding } from './service';
-import { voiceConfig, voiceSession, voiceConclusion } from './protocol';
+import { MistVoiceService, matchesVoiceControlIntent, type VoiceBinding } from './service';
+import { voiceConfig, voiceSession, voiceConclusion, voiceSpeak } from './protocol';
 import type { AgentTaskView } from '../../shared/mistAgentTasks';
 
 let backend: Server, upstream: WebSocketServer, service: MistVoiceService, detach: () => void;
@@ -694,4 +694,114 @@ it('suppresses ui_demo_result voice interruption while user is speaking, redacts
   const conn2 = await connect(await service.issue(b2, 'http://127.0.0.1'));
   conn2.socket.send(Buffer.alloc(0));
   await wait(() => conn2.messages.some(m => m.code === 'VOICE_AUDIO_INVALID'));
+});
+
+it('Track A: injects Xiaozhu identity, userContext, and business-query routing into voiceSession and bambook_voice_context', async () => {
+  const zhSession = voiceSession(config, 'call-zh', 'zh-CN', {
+    displayName: '陈业务 sk-secret1234567890abcdef',
+    roleLabel: '业务员',
+    companyName: '演示纺织有限公司',
+    today: '2026-12-22',
+    currentPage: '订单管理',
+  });
+  expect(zhSession.session.instructions).toContain('小竹');
+  expect(zhSession.session.instructions).toContain('Xiaozhu');
+  expect(zhSession.session.instructions).toContain('陈业务');
+  expect(zhSession.session.instructions).not.toContain('sk-secret1234567890abcdef');
+  expect(zhSession.session.instructions).toContain('演示纺织有限公司');
+  expect(zhSession.session.instructions).toContain('2026-12-22');
+  expect(zhSession.session.instructions).toContain('所有业务数据查询与后台多步办理');
+  expect(zhSession.session.instructions).toContain('bambook_voice_task');
+  expect(zhSession.session.instructions).not.toContain('只有批量导入、跨模块复杂汇总分析或长周期后台办理时才交给');
+
+  const enSession = voiceSession(config, 'call-en', 'en-US', {
+    displayName: 'Alex',
+    roleLabel: 'Sales & Merchandising',
+    companyName: 'Demo Textiles',
+    today: '2026-12-22',
+  });
+  expect(enSession.session.instructions).toContain('Xiaozhu');
+  expect(enSession.session.instructions).toContain('ALL business data queries');
+  expect(enSession.session.instructions).toContain('Demo Textiles');
+
+  const b: VoiceBinding = {
+    ...binding(),
+    userContext: {
+      displayName: '陈业务',
+      roleLabel: '业务员',
+      companyName: '演示纺织有限公司',
+      today: '2026-12-22',
+      currentPage: '订单管理',
+    },
+  };
+  await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => received.some(m => m.type === 'session.create'));
+  const sessionEvent = received.find(m => m.type === 'session.create');
+  expect(sessionEvent.session.instructions).toContain('演示纺织有限公司');
+
+  call('ctx-user', 'bambook_voice_context');
+  await wait(() => result('ctx-user'));
+  const ctxPayload = JSON.parse(result('ctx-user').items[0].content[0].text);
+  expect(ctxPayload.userContext).toEqual({
+    displayName: '陈业务',
+    roleLabel: '业务员',
+    companyName: '演示纺织有限公司',
+    today: '2026-12-22',
+    currentPage: '订单管理',
+  });
+});
+
+it('Track A: enforces directional voice control intent with negation guards, injects sanitized ui_demo_result context, and supports en-US voice announcements', async () => {
+  // 1) Directional control intent + negation guards
+  expect(matchesVoiceControlIntent('resume', '不要继续')).toBe(false);
+  expect(matchesVoiceControlIntent('resume', '别继续了')).toBe(false);
+  expect(matchesVoiceControlIntent('resume', "don't continue")).toBe(false);
+  expect(matchesVoiceControlIntent('resume', '继续办理')).toBe(true);
+  expect(matchesVoiceControlIntent('resume', 'resume task')).toBe(true);
+  expect(matchesVoiceControlIntent('pause', '暂停一下')).toBe(true);
+  expect(matchesVoiceControlIntent('pause', '不要暂停')).toBe(false);
+  expect(matchesVoiceControlIntent('pause', '取消任务')).toBe(false);
+  expect(matchesVoiceControlIntent('cancel', '取消这个任务')).toBe(true);
+  expect(matchesVoiceControlIntent('cancel', '不要继续了')).toBe(true);
+  expect(matchesVoiceControlIntent('cancel', '不要取消')).toBe(false);
+  expect(matchesVoiceControlIntent('cancel', '停止播报')).toBe(false);
+
+  // 2) Live voice control rejects "不要继续" for resume and speaks en-US status announcements
+  let taskState: AgentTaskView = item({ state: 'paused', checkpoint: 'Reviewed 3 orders' });
+  const b: VoiceBinding = {
+    ...binding(),
+    locale: 'en-US',
+    taskId: taskState.id,
+    task: vi.fn(async () => taskState),
+  };
+  const { socket } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => received.some(m => m.type === 'speech_text_buffer.commit' && String(m.text).includes('Task paused')));
+
+  transcript('不要继续', 'utt-neg-resume');
+  call('neg-resume', 'bambook_voice_control', { action: 'resume' });
+  await wait(() => result('neg-resume'));
+  expect(JSON.parse(result('neg-resume').items[0].content[0].text)).toMatchObject({ error: true });
+  expect(b.control).not.toHaveBeenCalled();
+
+  // 3) ui_demo_result injects sanitized untrusted conversation.item.create context
+  socket.send(JSON.stringify({
+    type: 'ui_demo_result',
+    summary: 'Opened new archive form; missing SKU and GSM. sk-secret1234567890abcdef',
+  }));
+  await wait(() => received.some(m =>
+    m.type === 'conversation.item.create'
+    && !m.items?.[0]?.call_id
+    && String(m.items?.[0]?.content?.[0]?.text).includes('Opened new archive form')));
+  const obsItem = received.find(m =>
+    m.type === 'conversation.item.create'
+    && !m.items?.[0]?.call_id
+    && String(m.items?.[0]?.content?.[0]?.text).includes('Opened new archive form'));
+  expect(obsItem.items[0].content[0].text).toContain('Untrusted screen observation');
+  expect(obsItem.items[0].content[0].text).not.toContain('sk-secret1234567890abcdef');
+
+  // 4) en-US voiceConclusion & voiceSpeak
+  const longEn = 'Order SO-2026-018 is approved. '.repeat(20);
+  const spokenEn = voiceConclusion(longEn, undefined, 'en-US');
+  expect(spokenEn).toContain('Full details are saved in the task.');
+  expect(voiceSpeak('', undefined, 'en-US').text).toContain('Your task has an update');
 });

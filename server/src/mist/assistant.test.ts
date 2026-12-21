@@ -10,10 +10,19 @@ import {
   extractGuideSteps,
   getMistAssistantStatus,
   isAssistantFastContinuationBody,
+  isPureUiActionCommand,
+  resolveActorChineseRoleLabels,
+  resolveAssistantRoleFromActor,
   runMistAssistant,
   runMistScopedCompletion,
   type MistAssistantDependencies,
 } from './assistant';
+import {
+  buildActorWorkspaceSummary,
+  buildXiaozhuIdentityPrompt,
+  isSimpleGreetingOrIdentityQuestion,
+  type XiaozhuMode,
+} from './xiaozhuPersona';
 import { createMistRouter } from './route';
 function fixture(){let i=0;const state=createMistState({id:()=>`assistant-test-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'测试人'},'empty');state.orders.push({id:'order',code:'SO-TEST',type:'garment',customerId:'customer',customer:'测试客户',season:'AW',lines:1,qty:2,amount:20,currency:'USD',due:'2026-11-01',progress:0,state:'待生产',tone:'neutral',owner:'测试人',img:'coat',checklist:[],handoffAt:null,createdAt:'2026-10-13T00:00:00Z',updatedAt:'2026-10-13T00:00:00Z'});state.invoices.push({id:'invoice',code:'CI-TEST',orderId:'order',order:'SO-TEST',customer:'测试客户',due:'2026-11-01',amount:20,open:20,currency:'USD'});state.contacts.push({id:'private-contact',customerId:'customer',name:'不应发送的联系人',role:'采购',email:'private@example.test',phone:'secret-phone',tone:'neutral'});const workspace:MistWorkspaceEnvelope={id:'workspace',ownerId:'user',name:'测试公司',revision:7,state};const actor={userId:'user',roles:[],permissions:['ai:chat','orders:read','invoices:read','risk:read'],authorizationLoaded:true,departmentIds:[]} as unknown as TokenPayload;const complete=vi.fn(async(_input:any)=> '根据 SO-TEST，这里是可审阅建议。');const deps:MistAssistantDependencies={providers:()=>[{id:'primary',baseUrl:'https://model.invalid/v1',apiKey:'server-only-test-secret',model:'test-model'}],complete};return{workspace,actor,complete,deps};}
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
@@ -46,7 +55,7 @@ describe('Mist configured read-only assistant',()=>{
  it('returns safe configuration metadata without key or endpoint',()=>{const f=fixture();expect(getMistAssistantStatus(f.deps)).toEqual({configured:true,models:['test-model'],mode:'read_only'});expect(JSON.stringify(getMistAssistantStatus(f.deps))).not.toMatch(/server-only|model.invalid/);});
  it('uses only selected current-workspace facts and bounded plain history',async()=>{const f=fixture(),before=JSON.stringify(f.workspace.state);const result=await runMistAssistant({...f,body:{message:'请建议下一步',history:[{role:'user',content:'先看订单'}],sourceIds:['orders:order']}},f.deps);expect(result).toMatchObject({mode:'read_only',revision:7,modelConfigured:true,text:'根据 SO-TEST，这里是可审阅建议。',sources:[{id:'orders:order',view:'orders/detail',entityId:'order'}]});const sent=f.complete.mock.calls[0][0];expect(sent.systemPrompt).toContain('没有写权限');expect(JSON.stringify(sent.messages)).toContain('SO-TEST');expect(JSON.stringify(sent.messages)).toContain('测试人');expect(JSON.stringify(sent.messages)).not.toContain('CI-TEST');expect(JSON.stringify(sent.messages)).not.toContain('private@example.test');expect(JSON.stringify(f.workspace.state)).toBe(before);});
  it('cites a customer only with relations read access',async()=>{const f=fixture();f.workspace.state.customers.push({id:'cust-a',name:'Cedar Test',code:'C-1',country:'GB',city:'',industry:'',owner:'测试人',ownerId:'',grade:'A',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''} as never);await expect(runMistAssistant({workspace:f.workspace,actor:{...f.actor,permissions:['ai:chat','orders:read']} as never,body:{message:'客户情况',sourceIds:['customers:cust-a']}},f.deps)).rejects.toMatchObject({status:403});await runMistAssistant({workspace:f.workspace,actor:{...f.actor,permissions:[...((f.actor as {permissions?:string[]}).permissions||[]),'relations:read']} as never,body:{message:'客户情况',sourceIds:['customers:cust-a']}},f.deps);expect(JSON.stringify(f.complete.mock.calls.at(-1)![0].messages)).toContain('Cedar Test');});
- it('sends only scoped counts when no business source is selected',async()=>{const f=fixture();await runMistAssistant({...f,body:{message:'你能做什么'}},f.deps);const prompt=JSON.stringify(f.complete.mock.calls[0][0].messages);expect(prompt).not.toContain('SO-TEST');expect(prompt).not.toContain('CI-TEST');expect(prompt).toContain('orders');});
+ it('sends only scoped counts when no business source is selected',async()=>{const f=fixture();await runMistAssistant({...f,body:{message:'请给我一点当前日常跟进建议'}},f.deps);const prompt=JSON.stringify(f.complete.mock.calls[0][0].messages);expect(prompt).not.toContain('SO-TEST');expect(prompt).not.toContain('CI-TEST');expect(prompt).toContain('orders');});
  it('explicitly reports missing model configuration without making a model call',async()=>{const f=fixture();await expect(runMistAssistant({...f,body:{message:'test'}},{...f.deps,providers:()=>[]})).rejects.toMatchObject({code:'MIST_ASSISTANT_NOT_CONFIGURED',status:503});expect(f.complete).not.toHaveBeenCalled();});
  it('rejects another owner, no ai permission, and a scoped permission ceiling',async()=>{const f=fixture();for(const actor of [{...f.actor,userId:'other'},{...f.actor,permissions:['orders:read']},{...f.actor,permissionCeiling:['orders:read']}])await expect(runMistAssistant({workspace:f.workspace,actor,body:{message:'test'}},f.deps)).rejects.toMatchObject({status:403});expect(f.complete).not.toHaveBeenCalled();});
  it('rejects nonexistent sources or sources outside current module permissions',async()=>{const f=fixture();await expect(runMistAssistant({...f,body:{message:'test',sourceIds:['orders:other']}},f.deps)).rejects.toMatchObject({code:'SOURCE_NOT_FOUND'});await expect(runMistAssistant({workspace:f.workspace,actor:{...f.actor,permissions:['ai:chat']},body:{message:'test',sourceIds:['orders:order']}},f.deps)).rejects.toMatchObject({status:403});expect(f.complete).not.toHaveBeenCalled();});
@@ -945,7 +954,9 @@ describe('runMistScopedCompletion direct lane', () => {
     const sent = f.complete.mock.calls[0][0];
     expect(sent.systemPrompt).toContain('界面协同轨');
     expect(sent.systemPrompt).toContain('confirm_gate');
-    expect(sent.systemPrompt).toContain('后端 API / MCP 轨');
+    expect(sent.systemPrompt).toContain('后端任务与自动规则轨');
+    expect(sent.systemPrompt).toContain('完整版小竹的后台任务或自动规则');
+    expect(sent.systemPrompt).not.toContain('已接入的 MCP 能力');
     const facts = JSON.parse(sent.messages[0].content.split('\n').slice(1).join('\n'));
     expect(facts.currentPageTargets).toEqual([
       {
@@ -1201,10 +1212,16 @@ describe('runMistScopedCompletion direct lane', () => {
     expect(fastSent.systemPrompt).toContain('下拉选项精确照抄规则');
     expect(fastSent.systemPrompt).toContain('action:"highlight"');
     expect(fastSent.systemPrompt).toContain('confirm_gate');
-    expect(fastSent.messages).toHaveLength(2);
-    expect(JSON.stringify(fastSent.messages)).not.toContain('很长的历史记录');
+    expect(fastSent.systemPrompt).toContain('当前员工岗位为业务员');
+    expect(fastSent.messages).toHaveLength(3);
+    // 历史记录在快车道被裁剪限长（每条 <= 240 字），保留短期记忆同时避免膨胀
+    expect(JSON.stringify(fastSent.messages)).not.toContain('很长的历史记录'.repeat(50));
+    expect(JSON.stringify(fastSent.messages)).toContain('很长的历史记录');
     const fastFacts = JSON.parse(fastSent.messages[0].content.split('\n').slice(1).join('\n'));
-    expect(Object.keys(fastFacts).sort()).toEqual(['currentPageContext', 'currentPageTargets']);
+    expect(Object.keys(fastFacts).sort()).toEqual(['currentPageContext', 'currentPageTargets', 'currentUser', 'today', 'workspace']);
+    expect(fastFacts.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(fastFacts.workspace).toEqual({ name: '测试公司' });
+    expect(fastFacts.currentUser.roles).toContain('业务员');
     expect(fastFacts.currentPageContext).toEqual(pageContext);
     expect(fastFacts).not.toHaveProperty('softwareGuide');
     expect(fastFacts).not.toHaveProperty('sources');
@@ -2287,5 +2304,367 @@ describe('W176 assistant redaction, markupPercent scope, and guide input cap', (
     }, fPure.deps);
     expect(pureRes.sources).toEqual([]);
     expect(pureRes.guideSteps?.[0]).toMatchObject({ target: 'orders.tab.garment', action: 'click' });
+  });
+});
+
+describe('Track A: Xiaozhu persona, self-awareness, fast-paths, discard safety, and honest guide fallback', () => {
+  it('builds consistent Xiaozhu identity prompts for all 8 modes in zh-CN and en-US without self-contradiction', () => {
+    const modes: XiaozhuMode[] = [
+      'floating_copilot',
+      'floating_readonly',
+      'continuation',
+      'background_task',
+      'voice',
+      'brief',
+      'mail_review',
+      'quote_review',
+    ];
+    for (const mode of modes) {
+      const zh = buildXiaozhuIdentityPrompt(mode, 'zh-CN');
+      expect(zh, `zh ${mode}`).toContain('小竹');
+      expect(zh, `zh ${mode}`).toContain('Xiaozhu');
+      expect(zh, `zh ${mode}`).toContain('Bambook');
+      expect(zh, `zh ${mode}`).toContain('OpenAI');
+      expect(zh, `zh ${mode}`).toContain('DeepSeek');
+      expect(zh, `zh ${mode}`).toContain('ChatGPT');
+      expect(zh, `zh ${mode}`).toContain('平台业务执行器');
+      expect(zh, `zh ${mode}`).toContain('三种协作方式');
+
+      const en = buildXiaozhuIdentityPrompt(mode, 'en-US');
+      expect(en, `en ${mode}`).toContain('Xiaozhu');
+      expect(en, `en ${mode}`).toContain('小竹');
+      expect(en, `en ${mode}`).toContain('Bambook');
+      expect(en, `en ${mode}`).toContain('OpenAI');
+      expect(en, `en ${mode}`).toContain('DeepSeek');
+      expect(en, `en ${mode}`).toContain('ChatGPT');
+    }
+  });
+
+  it('builds clean redacted ActorWorkspaceSummary with zero UUIDs, permission codes, or credentials', () => {
+    const actor = {
+      userId: '11111111-2222-3333-4444-555555555555',
+      displayName: '林经理 sk-secretkey1234567890abcdef',
+      roles: ['owner', 'finance'],
+      roleIds: ['role-super-admin@ws1', 'role-finance@ws1'],
+      permissions: ['ai:chat', 'orders:write', 'finance:write'],
+      departmentIds: ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'],
+      businessAttributes: ['fabric_business', 'garment_business'],
+      globalBusinessScope: true,
+      authorizationLoaded: true,
+    } as unknown as TokenPayload;
+
+    const summary = buildActorWorkspaceSummary(actor, {
+      workspaceName: '演示织造公司 orders:write',
+      departmentNames: ['面料一部', 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', '质量部'],
+      today: '2026-12-22',
+    });
+
+    expect(summary.today).toBe('2026-12-22');
+    expect(summary.company.name).toBe('演示织造公司');
+    expect(summary.user.name).toContain('林经理');
+    expect(summary.user.name).not.toContain('sk-secretkey1234567890abcdef');
+    expect(summary.user.primaryRole).toBe('总经理');
+    expect(summary.user.roles).toEqual(['总经理', '财务']);
+    expect(summary.user.departments).toEqual(['面料一部', '质量部']);
+    expect(summary.user.businessLines).toEqual(['面料业务', '成衣业务', '全公司业务范围']);
+
+    const serialized = JSON.stringify(summary);
+    expect(serialized).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    expect(serialized).not.toContain('orders:write');
+    expect(serialized).not.toContain('finance:write');
+    expect(serialized).not.toContain('sk-secretkey');
+  });
+
+  it('classifies admin/owner/super_admin before finance in resolveAssistantRoleFromActor and preserves multi-role Chinese labels', () => {
+    const gmWithFinance = {
+      userId: 'gm-1',
+      displayName: '王总',
+      roles: ['finance', 'owner'],
+      roleIds: ['role-finance@ws1', 'role-super-admin@ws1'],
+      permissions: ['ai:chat', 'finance:write', 'orders:read'],
+      departmentIds: [],
+      authorizationLoaded: true,
+    } as unknown as TokenPayload;
+
+    expect(resolveAssistantRoleFromActor(gmWithFinance)).toBe('admin');
+    expect(resolveActorChineseRoleLabels(gmWithFinance)).toEqual(['总经理', '财务']);
+
+    const adminWithFinance = {
+      userId: 'admin-1',
+      roles: ['finance', 'platform_admin'],
+      roleIds: ['role-finance', 'role-admin'],
+      permissions: ['ai:chat'],
+      departmentIds: [],
+      authorizationLoaded: true,
+    } as unknown as TokenPayload;
+    expect(resolveAssistantRoleFromActor(adminWithFinance)).toBe('admin');
+    expect(resolveActorChineseRoleLabels(adminWithFinance)).toEqual(['管理员', '财务']);
+  });
+
+  it('matches pure greetings/identity questions cleanly while rejecting record numbers and concrete actions', () => {
+    for (const positive of [
+      '你好',
+      '小竹你好！',
+      '你叫什么名字？',
+      '你是谁',
+      '我是谁',
+      '你能做什么',
+      '你能帮我做什么？',
+      '今天几号',
+      'who are you?',
+      'what is your name',
+      'hi',
+      'hello xiaozhu',
+    ]) {
+      expect(isSimpleGreetingOrIdentityQuestion(positive), positive).toBe(true);
+    }
+
+    for (const negative of [
+      '你好，帮我查一下 SO-2026-001',
+      '你是谁？顺便帮我新建订单',
+      '今天有什么待办',
+      '我今天从哪开始',
+      '打开客户列表',
+      '帮我算一下 320 克羊毛面料成本',
+      'show me overdue invoices',
+      'create a new quotation',
+    ]) {
+      expect(isSimpleGreetingOrIdentityQuestion(negative), negative).toBe(false);
+    }
+  });
+
+  it('short-circuits simple greetings/identity questions without scanning 16 tables while still injecting today, workspace, and currentUser', async () => {
+    const f = fixture();
+    const touched: string[] = [];
+    const state = f.workspace.state as unknown as Record<string, unknown>;
+    for (const key of ['orders', 'invoices', 'customers', 'orderLines', 'fulfillment', 'payables', 'devs', 'market', 'productions']) {
+      const val = state[key];
+      Object.defineProperty(state, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          touched.push(key);
+          return val;
+        },
+      });
+    }
+
+    const gmActor = {
+      ...f.actor,
+      displayName: '测试主管',
+      roles: ['sales_manager'],
+      roleIds: ['role-sales-manager@ws1'],
+      businessAttributes: ['fabric_business'],
+    } as unknown as TokenPayload;
+
+    f.complete.mockResolvedValueOnce('你好！我是小竹（Xiaozhu）。');
+    const res = await runMistAssistant({
+      workspace: f.workspace,
+      actor: gmActor,
+      body: {
+        message: '你叫什么名字？我是谁？',
+        currentView: 'cockpit',
+        pageTargets: [{ key: 'nav.orders', label: '订单管理', kind: 'button' }],
+      },
+    }, f.deps);
+
+    expect(touched).toEqual([]);
+    expect(res.sources).toEqual([]);
+    expect(res.guideSteps).toBeUndefined();
+    const sent = f.complete.mock.calls[0][0];
+    expect(sent.systemPrompt).toContain('小竹');
+    expect(sent.systemPrompt).toContain('没有写权限');
+    expect(sent.systemPrompt).not.toContain('双轨执行策略');
+    const facts = JSON.parse(sent.messages[0].content.split('\n').slice(1).join('\n'));
+    expect(facts.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(facts.workspace).toEqual({ name: '测试公司' });
+    expect(facts.currentUser).toMatchObject({
+      name: '测试主管',
+      primaryRole: '部门主管',
+      roles: ['部门主管'],
+      businessLines: ['面料业务'],
+    });
+    expect(facts.currentPageTargets).toBeUndefined();
+
+    // When recordLabel is present, do NOT short-circuit greeting fast-path
+    f.complete.mockResolvedValueOnce('当前打开的是 SO-TEST。');
+    await runMistAssistant({
+      workspace: f.workspace,
+      actor: gmActor,
+      body: {
+        message: '你是谁',
+        pageContext: { view: 'orders/detail', recordLabel: 'SO-TEST' },
+      },
+    }, f.deps);
+    expect(touched.length).toBeGreaterThan(0);
+  });
+
+  it('tightens isPureUiActionCommand for entities/creation/dates/imports while supporting English pure-nav commands and injecting self-awareness facts', async () => {
+    for (const shouldNotSkip of [
+      '新建一个订单',
+      '打开新建订单',
+      '录入客户信息',
+      '打开报价单',
+      '进入合同页面',
+      '打开发票',
+      '选择产品',
+      '切换供应商',
+      '点开批量导入',
+      '把日期改成今天',
+      '把交期改成明天',
+      '改到下周',
+    ]) {
+      expect(isPureUiActionCommand(shouldNotSkip), shouldNotSkip).toBe(false);
+    }
+
+    for (const shouldSkip of [
+      'switch to overview',
+      'go to dashboard',
+      'close modal',
+      '关闭弹窗',
+      '返回列表',
+      '把克重改成 280',
+    ]) {
+      expect(isPureUiActionCommand(shouldSkip), shouldSkip).toBe(true);
+    }
+
+    // Pure UI action path still injects today, workspace.name, and currentUser
+    const f = fixture();
+    f.complete.mockResolvedValueOnce('Closed modal.\n```bambook-guide\n[{"target":"dialog.close","title":"Close","tip":"Close modal","action":"click"}]\n```');
+    await runMistAssistant({
+      workspace: f.workspace,
+      actor: { ...f.actor, displayName: '林同事', roleIds: ['role-sales'], roles: ['sales'] } as unknown as TokenPayload,
+      body: {
+        message: 'close modal',
+        locale: 'en-US',
+        pageTargets: [{ key: 'dialog.close', label: 'Close', kind: 'button', inModal: true }],
+      },
+    }, f.deps);
+    const sent = f.complete.mock.calls[0][0];
+    const facts = JSON.parse(sent.messages[0].content.split('\n').slice(1).join('\n'));
+    expect(facts.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(facts.workspace).toEqual({ name: '测试公司' });
+    expect(facts.currentUser).toMatchObject({ name: '林同事', primaryRole: '业务员' });
+  });
+
+  it('preserves QC rolePrompt, recent 4 history turns, and multiline original intent during fast continuation', async () => {
+    const f = fixture();
+    const qcActor = {
+      ...f.actor,
+      displayName: '质检员小赵',
+      roles: ['qc'],
+      roleIds: ['role-qc'],
+    } as unknown as TokenPayload;
+    const pageTargets = [
+      { key: 'unsaved.discard', label: '放弃更改离开', kind: 'button', inModal: true },
+      { key: 'nav.qc-workbench', label: '质检工作台', kind: 'button' },
+    ];
+    f.complete.mockResolvedValueOnce(
+      '好的，放弃草稿离开。\n```bambook-guide\n[{"target":"unsaved.discard","title":"放弃更改离开","tip":"确认放弃","action":"click","inModal":true}]\n```',
+    );
+    const res = await runMistAssistant({
+      workspace: f.workspace,
+      actor: qcActor,
+      body: {
+        continuationMode: true,
+        currentView: 'development/new',
+        message: '用户原始需求：检查这批面料样\n不用保存直接放弃离开\n上一步已完成页面跳转、开窗或翻页（已完成 1 步，第 1 轮续接）。',
+        history: [
+          { role: 'user', content: 'TURN-0-OLD-DROP' },
+          { role: 'assistant', content: 'TURN-1-KEEP' },
+          { role: 'user', content: 'TURN-2-KEEP' },
+          { role: 'assistant', content: 'TURN-3-KEEP' },
+          { role: 'user', content: 'TURN-4-KEEP' },
+        ],
+        pageTargets,
+      },
+    }, f.deps);
+
+    const sent = f.complete.mock.calls[0][0];
+    expect(sent.systemPrompt).toContain('不得引导 QC 越权修改订单');
+    expect(sent.systemPrompt).toContain('小竹');
+    expect(sent.systemPrompt).toContain('没有写权限');
+    const serializedMessages = JSON.stringify(sent.messages);
+    expect(serializedMessages).not.toContain('TURN-0-OLD-DROP');
+    expect(serializedMessages).toContain('TURN-1-KEEP');
+    expect(serializedMessages).toContain('TURN-4-KEEP');
+    // Multiline intent contained「不用保存直接放弃离开」-> unsaved.discard allowed as click
+    expect(res.guideSteps).toEqual([
+      { target: 'unsaved.discard', title: '放弃更改离开', tip: '确认放弃', action: 'click', inModal: true },
+    ]);
+  });
+
+  it('blocks auto-click on unsaved.discard for vague confirmations and navigation phrases while permitting explicit discard', () => {
+    const targets = [{ key: 'unsaved.discard', label: '放弃更改离开', kind: 'button', inModal: true }];
+    const allowed = new Set(['unsaved.discard']);
+    const block = '好的。\n```bambook-guide\n[{"target":"unsaved.discard","title":"放弃离开","tip":"离开","action":"click","inModal":true}]\n```';
+
+    for (const vague of ['好的', '可以', '是的', '行', '去看看订单', '切换到报价', '前往客户', '进入财务', 'yes', 'go ahead']) {
+      const res = extractGuideSteps(block, allowed, targets, { currentView: 'orders/new', message: vague });
+      expect(res.guideSteps[0], `vague phrase "${vague}" must downgrade unsaved.discard`).toMatchObject({
+        target: 'unsaved.discard',
+        action: 'confirm_gate',
+        requiresConfirm: true,
+      });
+    }
+
+    for (const explicit of ['放弃', '不用保存', '直接离开', '确认离开', 'discard', 'leave without saving', "don't save"]) {
+      const res = extractGuideSteps(block, allowed, targets, { currentView: 'orders/new', message: explicit });
+      expect(res.guideSteps[0], `explicit phrase "${explicit}" should allow unsaved.discard click`).toMatchObject({
+        target: 'unsaved.discard',
+        action: 'click',
+      });
+    }
+  });
+
+  it('hides vendor name ChatGPT from employee subscription errors, keeps newline before 4), and appends honest fallback when all guide steps are filtered out', async () => {
+    const f = fixture();
+    // 1) Vendor name hidden from employee errors
+    for (const [upstreamErr, expectedCode] of [
+      ['AI_SUBSCRIPTION_LIMITED: quota', 'MIST_ASSISTANT_SUBSCRIPTION_LIMITED'],
+      ['AI_SUBSCRIPTION_TOKEN_FAILED: expired', 'MIST_ASSISTANT_SUBSCRIPTION_EXPIRED'],
+    ] as const) {
+      f.complete.mockRejectedValueOnce(new Error('LLM_ALL_PROVIDERS_FAILED: ' + JSON.stringify([{ providerId: 'chatgpt-subscription', error: upstreamErr }])));
+      try {
+        await runMistAssistant({ ...f, body: { message: '查看当前概览' } }, f.deps);
+        throw new Error('expected rejection');
+      } catch (err: any) {
+        expect(err.code).toBe(expectedCode);
+        expect(err.message).not.toContain('ChatGPT');
+      }
+    }
+
+    // 2) Newline before 4) in PAGE_GUIDE_PROMPT + honest fallback when all bambook-guide steps are filtered out
+    const targets = [{ key: 'orders.create', label: '新建订单', kind: 'button' }];
+    f.complete.mockResolvedValueOnce(
+      '已为你打开不存在的窗口。\n```bambook-guide\n[{"target":"hallucinated.btn","title":"不存在","tip":"不存在","action":"click"}]\n```',
+    );
+    const filteredRes = await runMistAssistant({
+      ...f,
+      body: { message: '帮我打开页面操作一下', pageTargets: targets },
+    }, f.deps);
+    const sentPrompt = f.complete.mock.calls.at(-1)![0].systemPrompt;
+    expect(sentPrompt).toContain('\n  4) 多步向导');
+    expect(filteredRes.guideSteps).toBeUndefined();
+    expect(filteredRes.text).toContain('尚未自动执行任何界面动作');
+
+    // 3) Empty prose + active guide step uses execution wording; pure highlight uses highlight wording
+    f.complete.mockResolvedValueOnce(
+      '```bambook-guide\n[{"target":"orders.create","title":"新建订单","tip":"打开建单表单","action":"click"}]\n```',
+    );
+    const activeFallback = await runMistAssistant({
+      ...f,
+      body: { message: '帮我打开建单表单', pageTargets: targets },
+    }, f.deps);
+    expect(activeFallback.text).toContain('正在当前页面为你执行操作步骤');
+
+    f.complete.mockResolvedValueOnce(
+      '```bambook-guide\n[{"target":"orders.create","title":"新建订单","tip":"按钮在这里","action":"highlight"}]\n```',
+    );
+    const highlightFallback = await runMistAssistant({
+      ...f,
+      body: { message: '教我看看按钮位置', pageTargets: targets },
+    }, f.deps);
+    expect(highlightFallback.text).toContain('已为你标出当前页面的操作位置');
   });
 });

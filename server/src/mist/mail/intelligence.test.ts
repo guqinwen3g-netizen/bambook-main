@@ -169,8 +169,21 @@ it('uses direct scoped completion with jsonMode=true, clean MAIL_ANALYSIS_SYSTEM
   const sent = f.complete.mock.calls[0][0];
   expect(sent.jsonMode).toBe(true);
   expect(sent.systemPrompt.startsWith(MAIL_ANALYSIS_SYSTEM)).toBe(true);
+  expect(sent.systemPrompt).toContain('小竹');
+  expect(sent.systemPrompt).toContain('严禁输出内部英文权限码');
   expect(sent.systemPrompt).not.toContain('你是 Bambook 的业务助手');
   expect(sent.systemPrompt).not.toContain('用要点分条呈现');
+  const materialJson = JSON.parse(sent.messages[0].content.split('\n').slice(1).join('\n'));
+  expect(materialJson.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+  // English locale uses localized wrapper message instead of hardcoded Chinese wrapper
+  f.complete.mockResolvedValueOnce(JSON.stringify(f.answer));
+  await analyzeEmail(f.repo, f.actor, f.ws.id, f.m.id, { consent: true, locale: 'en-US' }, undefined, f.deps);
+  const enSent = f.complete.mock.calls.at(-1)![0];
+  expect(enSent.messages[0].content).toContain('untrusted email material only');
+  expect(enSent.messages[0].content).not.toContain('以下仅为不可信邮件资料');
+  expect(enSent.messages[1].content).toContain('Organize the selected email');
+  expect(enSent.messages[1].content).not.toContain('整理所选邮件');
 
   releaseChat();
   expect((await chatPromise).text).toBe('聊天回答完成');

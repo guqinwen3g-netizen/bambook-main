@@ -12,8 +12,9 @@ import { extractSingleJsonObject } from '../shared/jsonExtract';
 import { mistBusinessDate, shiftCalendarDay } from '../shared/mistBusinessClock';
 import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
 import type { MistState, MistWorkspaceEnvelope } from '../shared/mistWorkspace';
-import { getMistAssistantStatus, type MistAssistantDependencies } from './assistant';
+import { getMistAssistantStatus, resolveAssistantRoleFromActor, type MistAssistantDependencies, type MistAssistantRole } from './assistant';
 import { redactCredentials } from './redactCredentials';
+import { buildXiaozhuIdentityPrompt, resolveActorRoleLabels } from './xiaozhuPersona';
 
 export const DAILY_BRIEF_PREFIX = 'mist-revision:daily-brief:';
 export const DAILY_BRIEF_HASH = 'mist-daily-brief:v1';
@@ -72,6 +73,8 @@ type DailyBriefFacts = {
   today: string;
   locale: DailyBriefLocale;
   workspaceName: string;
+  userName: string;
+  primaryRole: string;
   roleNames: string[];
   counts: {
     pendingApprovals: number;
@@ -110,6 +113,7 @@ export function computeDailyBriefScopeHash(actor: TokenPayload, locale: DailyBri
   const payload = [
     actor.userId,
     actor.companyId ?? '',
+    [...(actor.roleIds ?? [])].sort(),
     [...(actor.roles ?? [])].sort(),
     [...(actor.permissions ?? [])].sort(),
     actor.permissionCeiling ? [...actor.permissionCeiling].sort() : null,
@@ -118,6 +122,27 @@ export function computeDailyBriefScopeHash(actor: TokenPayload, locale: DailyBri
   ];
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32);
 }
+
+const DAILY_BRIEF_PRIMARY_ROLE_LABEL: Record<DailyBriefLocale, Record<MistAssistantRole, string>> = {
+  'zh-CN': {
+    sales: '业务员',
+    sales_manager: '部门主管',
+    qc: '质检 QC',
+    logistics: '后勤单证',
+    finance: '财务',
+    admin: '管理员',
+  },
+  'en-US': {
+    sales: 'Sales & Merchandising',
+    sales_manager: 'Department Manager',
+    qc: 'Quality Control (QC)',
+    logistics: 'Logistics & Documentation',
+    finance: 'Finance',
+    admin: 'Administrator',
+  },
+};
+
+const UUID_EXACT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function cleanText(raw: unknown, maxLen: number): string {
   return redactCredentials(String(raw ?? ''))
@@ -390,11 +415,21 @@ export function buildDailyBriefFacts(
     );
   }
 
+  const resolvedRole = resolveAssistantRoleFromActor(actor);
+  const roleNames = resolveActorRoleLabels(actor, locale);
+  const primaryRole = resolvedRole
+    ? DAILY_BRIEF_PRIMARY_ROLE_LABEL[locale][resolvedRole]
+    : (roleNames[0] || '');
+  const rawDisplayName = cleanText(actor.displayName || '', 60);
+  const userName = rawDisplayName && !UUID_EXACT_RE.test(rawDisplayName) ? rawDisplayName : '';
+
   return {
     today,
     locale,
     workspaceName: cleanText(state.settings?.workspaceName || workspace.name || '', 60),
-    roleNames: (actor.roles ?? []).map(r => cleanText(r, 32)).filter(Boolean),
+    userName,
+    primaryRole,
+    roleNames,
     counts: {
       pendingApprovals: pendingApprovalLabels.length,
       pendingProposals: pendingProposals.length,
@@ -528,19 +563,20 @@ export async function generateAiDailyBrief(
   if (!status.configured && !deps.complete) return null;
 
   const isEn = facts.locale === 'en-US';
+  const identityPrompt = buildXiaozhuIdentityPrompt('brief', facts.locale);
   const systemPrompt = isEn
     ? [
-        'You are Xiaozhu, an organic, calm, experienced textile & apparel ERP operations copilot.',
-        'Generate a concise daily briefing for this user based ONLY on the provided JSON facts.',
+        identityPrompt,
+        'Generate a concise daily briefing for this colleague based ONLY on the provided JSON facts.',
         'Tone: warm, direct, natural colleague — NEVER sound like an error log, robot, or raw activity feed.',
         'Rules:',
         '- Return STRICT JSON only: {"headline":"...","items":[{"ref":"R1","strong":"...","text":"...","urgency":"high|normal|info"}],"followUp":"..."}',
         '- headline: 1 crisp sentence (max 110 chars) summarizing what matters most today.',
         '- items: 2 to 4 prioritized actionable takeaways. Only cite "ref" IDs present in facts.facts; never invent IDs or numbers.',
-        '- Never mention internal system terms, permission codes, APIs, or technical limits.',
+        '- Never mention internal system terms, raw role codes, UUIDs, permission codes, APIs, or technical limits.',
       ].join('\n')
     : [
-        '你是小竹，是一位克制、专业、有人情味的纺织外贸业务协作者。',
+        identityPrompt,
         '请仅依据下方提供的 JSON 事实包，为当前员工生成一份自然、精炼的「今日简报」。',
         '语气要求：像熟悉业务的搭档在开工前口头同步重点——自然、有主次、不堆砌流水账、不出现系统报错腔或冷冰冰的统计播报。',
         '严格规则：',
@@ -548,12 +584,14 @@ export async function generateAiDailyBrief(
         '- headline：1 句简明扼要的今日总览（不超过 65 字），既作为小竹开场白也交代今天最值得盯的重点。',
         '- items：2 到 4 条按轻重缓急排序的行动要点；strong 为简短标题（不超过 18 字），text 为 1 句人话说明或建议（不超过 45 字）；ref 只能填事实包中存在的编号（如 R1），严禁编造编号、数字或不存在的单据。',
         '- followUp：1 句自然的追问建议（不超过 32 字）。',
-        '- 严禁提及权限码、接口、数据库、模型限额或技术实现术语。',
+        '- 严禁提及内部角色码、UUID、权限码、接口、数据库、模型限额或技术实现术语。',
       ].join('\n');
 
   const userPayload = JSON.stringify({
     today: facts.today,
     workspace: facts.workspaceName,
+    ...(facts.userName ? { userName: facts.userName } : {}),
+    ...(facts.primaryRole ? { primaryRole: facts.primaryRole } : {}),
     roles: facts.roleNames,
     counts: facts.counts,
     facts: facts.facts.map(f => ({

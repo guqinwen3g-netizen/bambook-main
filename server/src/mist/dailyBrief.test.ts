@@ -7,7 +7,14 @@ import { randomUUID } from 'node:crypto';
 import { createMistLocalRuntime } from './local';
 import { createMistServer } from './server';
 import { SERVICE_KEY_HEADER } from './agentIdentities';
-import { waitDailyBriefInFlightForTests } from './dailyBrief';
+import {
+  buildDailyBriefFacts,
+  computeDailyBriefScopeHash,
+  generateAiDailyBrief,
+  waitDailyBriefInFlightForTests,
+} from './dailyBrief';
+import { createMistState, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
+import type { TokenPayload } from '../auth/service';
 
 let directory: string;
 
@@ -90,5 +97,63 @@ describe('backend AI daily brief (per user × day × scopeHash)', () => {
     await human.post(`${base}/agent-identities`).send({ id: identityId, name: '只读助理', ownerId: 'local-operator', mode: 'read' }).expect(201);
     const key = (await human.post(`${base}/agent-identities/${identityId}/issue`).send({ requestId: randomUUID(), version: 1 }).expect(200)).body.token;
     await request(app).get(`${base}/daily-brief`).set(SERVICE_KEY_HEADER, key).expect(403);
+  });
+
+  it('includes sorted roleIds in scopeHash, maps natural Chinese/English role labels, passes userName, and injects Xiaozhu identity', async () => {
+    const baseActor = {
+      userId: 'u-brief-1',
+      companyId: 'c-1',
+      displayName: '陈主管',
+      roles: ['finance', 'owner'],
+      roleIds: ['role-finance@c-1', 'role-super-admin@c-1'],
+      permissions: ['ai:chat', 'orders:read'],
+      departmentIds: ['d-1'],
+      authorizationLoaded: true,
+    } as unknown as TokenPayload;
+
+    const hashA = computeDailyBriefScopeHash(baseActor, 'zh-CN');
+    const hashOrderIndependent = computeDailyBriefScopeHash({
+      ...baseActor,
+      roleIds: ['role-super-admin@c-1', 'role-finance@c-1'],
+    }, 'zh-CN');
+    const hashChangedRoleId = computeDailyBriefScopeHash({
+      ...baseActor,
+      roleIds: ['role-sales-manager@c-1'],
+    }, 'zh-CN');
+
+    expect(hashA).toBe(hashOrderIndependent);
+    expect(hashA).not.toBe(hashChangedRoleId);
+
+    const state = createMistState({ id: () => 'db-id', now: '2026-12-22T00:00:00Z', actorName: '测试' }, 'empty');
+    const workspace: MistWorkspaceEnvelope = { id: 'ws-1', ownerId: 'u-brief-1', name: '演示贸易有限公司', revision: 1, state };
+
+    const zhFacts = buildDailyBriefFacts(workspace, baseActor, '2026-12-22', 'zh-CN');
+    expect(zhFacts.userName).toBe('陈主管');
+    expect(zhFacts.primaryRole).toBe('管理员');
+    expect(zhFacts.roleNames).toEqual(['总经理', '财务']);
+    expect(zhFacts.roleNames).not.toContain('owner');
+
+    const enFacts = buildDailyBriefFacts(workspace, {
+      ...baseActor,
+      roles: ['sales_manager'],
+      roleIds: ['role-sales-manager@c-1'],
+    }, '2026-12-22', 'en-US');
+    expect(enFacts.primaryRole).toBe('Department Manager');
+    expect(enFacts.roleNames).toEqual(['Department Manager']);
+    expect(enFacts.roleNames).not.toContain('sales_manager');
+
+    const complete = vi.fn(async () => JSON.stringify({
+      headline: '今天整体推进平稳。',
+      items: [{ strong: '保持节奏', text: '随时让小竹查进度。', urgency: 'info' }],
+      followUp: '今天想先看哪项？',
+    }));
+    await generateAiDailyBrief(zhFacts, { complete });
+    const sent = complete.mock.calls[0][0];
+    expect(sent.systemPrompt).toContain('小竹');
+    expect(sent.systemPrompt).toContain('Xiaozhu');
+    const payload = JSON.parse(sent.messages[0].content);
+    expect(payload.userName).toBe('陈主管');
+    expect(payload.primaryRole).toBe('管理员');
+    expect(payload.roles).toEqual(['总经理', '财务']);
   });
 });

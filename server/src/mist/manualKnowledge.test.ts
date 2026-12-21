@@ -1829,4 +1829,52 @@ describe('manualKnowledge software operation retrieval', () => {
       expect(line, line).toContain("'cockpit'");
     }
   });
+
+  it('Track A: adds builtin:xiaozhu-identity-and-modes, cleans staff-facing jargon, aligns platform-ai.md, and maps extended PERMISSION_CODE_LABELS', () => {
+    const byId = new Map(listBuiltinGuides().map(item => [item.id, item]));
+    const identityGuide = byId.get('builtin:xiaozhu-identity-and-modes');
+    expect(identityGuide).toBeTruthy();
+    expect(identityGuide!.content).toContain('小竹');
+    expect(identityGuide!.content).toContain('Xiaozhu');
+    expect(identityGuide!.content).toContain('方式一');
+    expect(identityGuide!.content).toContain('方式二');
+    expect(identityGuide!.content).toContain('方式三');
+    expect(identityGuide!.content).not.toContain('**');
+
+    const hits = searchManualGuides('悬浮小竹和完整版小竹有什么区别？三种协作方式怎么选？', { currentView: 'assistant', limit: 3 });
+    expect(hits.some(h => h.id === 'builtin:xiaozhu-identity-and-modes')).toBe(true);
+
+    // Employee-facing title, module, and content of builtin guides contain zero Personal Agent / UI-Agent / 租户 jargon
+    for (const guide of listBuiltinGuides()) {
+      const visible = `${guide.title}\n${guide.module}\n${guide.content}`;
+      expect(visible, `${guide.id} contains jargon`).not.toMatch(/Personal Agent|UI-Agent|租户/);
+    }
+
+    // All newly mapped permission codes translate to specific natural Chinese labels (not generic fallback)
+    const mappedCodes: Array<[string, string]> = [
+      ['ai:chat', '小竹助手使用权限'],
+      ['sensitive:cost', '成本敏感信息查看权限'],
+      ['sensitive:profit', '利润敏感信息查看权限'],
+      ['vouchers:read', '财务凭证查看权限'],
+      ['vouchers:write', '财务凭证办理权限'],
+      ['risk:read', '风险中心查看权限'],
+      ['tax:read', '税务与退税查看权限'],
+      ['emails:read', '智能邮箱查看权限'],
+      ['emails:write', '智能邮箱办理权限'],
+      ['products:read', '产品档案查看权限'],
+      ['suppliers:read', '供应商查看权限'],
+    ];
+    for (const [code, label] of mappedCodes) {
+      const sanitized = sanitizeGuideContentForStaff(`该操作需要 ${code} 权限。`);
+      expect(sanitized, code).toContain(label);
+      expect(sanitized, code).not.toContain(code);
+      expect(sanitized, code).not.toContain('对应业务权限');
+    }
+
+    // wiki/sop/platform-ai.md clearly separates floating Xiaozhu vs full-page Xiaozhu and avoids UI-Agent jargon
+    const platformAiSop = fs.readFileSync(path.resolve(__dirname, '../../../wiki/sop/platform-ai.md'), 'utf8');
+    expect(platformAiSop).toContain('右下角悬浮「小竹」');
+    expect(platformAiSop).toContain('左侧完整版「小竹」');
+    expect(platformAiSop).not.toContain('UI-Agent');
+  });
 });
