@@ -3,7 +3,18 @@ import { BookOpen } from 'lucide-react';
 import { Icon } from '../../../../components/mist';
 import { uiText } from '../../../../services/interfaceLanguage';
 import { getAuthApiBase, getAuthState, subscribe } from '../../../../services/authService';
+import * as mistAuth from '../runtime/auth';
 import { manualUrl, resolveManualRole, type ManualRoleKey } from '../runtime/manual';
+
+function readOptionalMistSession() {
+  let hook: typeof mistAuth.useOptionalMistSession | undefined;
+  try {
+    hook = typeof mistAuth.useOptionalMistSession === 'function' ? mistAuth.useOptionalMistSession : undefined;
+  } catch {
+    hook = undefined;
+  }
+  return hook ? hook() : null;
+}
 
 export function currentManualRole(): ManualRoleKey | null {
   return resolveManualRole(getAuthState().user);
@@ -31,11 +42,13 @@ export function ManualLink({
   label?: string;
   role?: ManualRoleKey | null;
 }) {
-  const [detectedRole, setDetectedRole] = useState<ManualRoleKey | null>(() => currentManualRole());
+  const session = readOptionalMistSession();
+  const [authUser, setAuthUser] = useState(() => getAuthState().user);
   useEffect(() => {
-    setDetectedRole(currentManualRole());
-    return subscribe(state => setDetectedRole(resolveManualRole(state.user)));
+    setAuthUser(getAuthState().user);
+    return subscribe(state => setAuthUser(state.user));
   }, []);
+  const detectedRole = resolveManualRole(session?.user ?? authUser);
   const effectiveRole = role === undefined ? detectedRole : role;
   const accessibleLabel = label || '使用手册';
   const buttonText = label || '打开手册';

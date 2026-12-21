@@ -397,7 +397,7 @@ describe('W50 role quickstart bar on HomePage', () => {
 
       await click(button('登记银行到账', bar!));
       expect(events).toEqual([
-        { prompt: '帮我登记一笔 10,000 USD 的银行到账并停在保存按钮让我确认', autoExecute: true },
+        { prompt: '带我打开财务管理登记银行到账弹窗，准备按银行水单填写入账信息并停在保存前让我核对', autoExecute: true },
       ]);
 
       await click(bar!.querySelector<HTMLButtonElement>('button[aria-label="关闭岗位快捷上手"]')!);
@@ -730,4 +730,81 @@ it('W122-R2: keeps weekDays accurate across leap-year/year boundaries and recomp
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+describe('W2-C P0-1 & P1-4 HomePage manual button & full-page quickstart cards', () => {
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it('P0-1: clicking empty-brief manual button opens the manual cleanly without SyntheticEvent crash', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      const emptyState = createMistState(ctx(), 'empty');
+      emptyState.events = [];
+      emptyState.notifications = [];
+      seam.value = { ...seam.value, state: emptyState, dailyBrief: undefined };
+      seam.session = {
+        ...seam.session,
+        user: { id: 'u-empty-1', displayName: '新同事', roles: ['sales'] },
+        hasPermission: () => true,
+      };
+      render();
+      const briefEl = host.querySelector<HTMLElement>('.mist-brief')!;
+      expect(briefEl.textContent).toContain('使用手册与岗位上手');
+      const clickable = [...briefEl.querySelectorAll<HTMLButtonElement>('button')]
+        .find(el => el.textContent?.includes('使用手册与岗位上手'))!;
+      expect(clickable).toBeTruthy();
+      await click(clickable);
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(String(openSpy.mock.calls[0][0])).toContain('/manual/#role-sales');
+      expect(String(openSpy.mock.calls[0][0])).not.toContain('[object');
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('P1-4: routes cross-table summary quickstart cards to full-page Xiaozhu and omits fake 10,000 USD drill text', async () => {
+    const cases: Array<{ role: string; user: Record<string, unknown>; fullButtons: string[]; drawerButton?: string }> = [
+      { role: 'sales_manager', user: { id: 'mgr-q', displayName: '主管', roleIds: ['role-sales-manager'] }, fullButtons: ['查风险与放行', '看本组进度'], drawerButton: '打开待我审批' },
+      { role: 'qc', user: { id: 'qc-q', displayName: '质检', roleIds: ['role-qc'] }, fullButtons: ['查待检验任务'], drawerButton: '填产前样评审' },
+      { role: 'logistics', user: { id: 'log-q', displayName: '船务', role: 'logistics' }, fullButtons: ['核对报关单证'], drawerButton: '协同出运计划' },
+      { role: 'finance', user: { id: 'fin-q', displayName: '财务', role: 'finance' }, fullButtons: ['查逾期应收'], drawerButton: '登记银行到账' },
+      { role: 'admin', user: { id: 'adm-q', displayName: '管理员', roles: ['admin'] }, fullButtons: ['看经营汇总'], drawerButton: '打开待我审批' },
+    ];
+    const events: Array<{ prompt: string; autoExecute: boolean; mode?: string }> = [];
+    const onPrompt = (event: Event) => {
+      events.push((event as CustomEvent<{ prompt: string; autoExecute: boolean; mode?: string }>).detail);
+    };
+    window.addEventListener('mist:xiaozhu-prompt', onPrompt);
+    try {
+      for (const item of cases) {
+        events.length = 0;
+        seam.session = { ...seam.session, user: item.user, hasPermission: () => true };
+        render();
+        const bar = host.querySelector<HTMLElement>(`[data-home-role-quickstart="${item.role}"]`)!;
+        expect(bar, item.role).toBeTruthy();
+        for (const label of item.fullButtons) {
+          events.length = 0;
+          await click(button(label, bar));
+          expect(events, `${item.role}:${label}`).toHaveLength(1);
+          expect(events[0].autoExecute, `${item.role}:${label}`).toBe(false);
+          expect(events[0].mode, `${item.role}:${label}`).toBe('full');
+          expect(events[0].prompt).not.toContain('10,000 USD');
+        }
+        if (item.drawerButton) {
+          events.length = 0;
+          await click(button(item.drawerButton, bar));
+          expect(events, `${item.role}:${item.drawerButton}`).toHaveLength(1);
+          expect(events[0].autoExecute, `${item.role}:${item.drawerButton}`).toBe(true);
+          expect(events[0].mode, `${item.role}:${item.drawerButton}`).toBeUndefined();
+          expect(events[0].prompt).not.toContain('10,000 USD');
+        }
+        act(() => root!.unmount());
+        host.remove();
+      }
+    } finally {
+      window.removeEventListener('mist:xiaozhu-prompt', onPrompt);
+    }
+  });
 });

@@ -7,7 +7,10 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {getByRole,queryByRole} from '@testing-library/dom';
 import {createMistState} from '../../../server/src/shared/mistWorkspace';
 const bridge=vi.hoisted(()=>({workspace:null as any,sessionKey:'session-a',canAsk:true,roles:['sales'] as string[],roleLabels:[] as Array<{id?:string;name:string}>,fetch:vi.fn(),activity:vi.fn()}));
-vi.mock('./runtime/auth',()=>({MistSessionProvider:({children}:any)=>children,useMistSession:()=>({status:'authenticated',sessionKey:bridge.sessionKey,user:{id:bridge.sessionKey,displayName:'Test user',email:'test@example.test',roles:bridge.roles,permissions:['*'],roleLabels:bridge.roleLabels},hasRole:()=>false,hasPermission:()=>bridge.canAsk,canAccessView:()=>true})}));
+vi.mock('./runtime/auth',()=>{
+  const session=()=>({status:'authenticated',sessionKey:bridge.sessionKey,user:{id:bridge.sessionKey,displayName:'Test user',email:'test@example.test',roles:bridge.roles,permissions:['*'],roleLabels:bridge.roleLabels},hasRole:()=>false,hasPermission:()=>bridge.canAsk,canAccessView:()=>true});
+  return {MistSessionProvider:({children}:any)=>children,useMistSession:session,useOptionalMistSession:session};
+});
 vi.mock('./runtime/workspace',()=>({MistWorkspaceProvider:({children}:any)=>children,useMistWorkspace:()=>bridge.workspace,mistApiRequest:bridge.activity}));
 vi.mock('../../../services/apiService',()=>({apiService:{getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}}));
 vi.mock('../../../services/authHeaders',()=>({getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}));
@@ -1322,6 +1325,87 @@ it('lets voice navigate out of a dirty form instead of deadlocking with unsaved-
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([
+  { view: 'customs', id: 'cus-w2c', expectedId: 'customs:cus-w2c', expectedLabel: 'CD-2026-009' },
+  { view: 'shipments', id: 'sp-w2c', expectedId: 'shippingPlans:sp-w2c', expectedLabel: 'SP-2026-009' },
+  { view: 'document-center', id: 'doc-w2c', expectedId: 'documents:doc-w2c', expectedLabel: 'CI-2026-009' },
+  { view: 'bom', id: 'bom-w2c', expectedId: 'boms:bom-w2c', expectedLabel: 'BOM-2026-009' },
+  { view: 'emails', id: 'em-w2c', expectedId: 'emails:em-w2c', expectedLabel: '关于面料交期确认' },
+  { view: 'calendar', id: 'cal-w2c', expectedId: 'calendar:cal-w2c', expectedLabel: '大货验货日程' },
+])('W2-C: resolves current AI source for $view in the floating drawer', async ({ view, id, expectedId, expectedLabel }) => {
+  const ws = workspace();
+  ws.state.fulfillment.customs.push({ id: 'cus-w2c', code: 'CD-2026-009', shipmentId: 'sh-1', status: 'draft' } as any);
+  ws.state.fulfillment.shippingPlans.push({ id: 'sp-w2c', code: 'SP-2026-009', state: 'planned', lines: [] } as any);
+  ws.state.fulfillment.documents.push({ id: 'doc-w2c', number: 'CI-2026-009', title: '商业发票', type: 'commercial_invoice' } as any);
+  ws.state.platform.boms.push({ id: 'bom-w2c', code: 'BOM-2026-009', description: '大衣物料清单' } as any);
+  ws.state.email.messages.push({ id: 'em-w2c', folder: 'inbox', subject: '关于面料交期确认', from: { address: 'buyer@example.test', name: 'Buyer' }, to: [{ address: 'sales@example.test' }] } as any);
+  ws.state.calendar.push({ id: 'cal-w2c', title: '大货验货日程', date: '2026-12-24' } as any);
+  bridge.workspace = ws;
+  bridge.fetch.mockResolvedValue(response({ mode: 'read_only', text: '已核对当前来源。', revision: 2, sources: [] }));
+  history.replaceState(null, '', `/?intro=0&theme=light&view=${encodeURIComponent(view)}&id=${encodeURIComponent(id)}`);
+  await mount();
+  const drawer = await open();
+  await click(getByRole(drawer, 'button', { name: `引用当前来源：${expectedLabel}` }));
+  await send('请检查当前记录');
+  expect(JSON.parse(bridge.fetch.mock.calls[0][1].body).sourceIds).toEqual([expectedId]);
+});
+
+it('W2-C: handles mode="full" mist:xiaozhu-prompt by expanding to full-page assistant without calling floating drawer fetch', async () => {
+  await mount();
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
+      detail: { prompt: '请按业务员与客户汇总本组订单进度', autoExecute: false, mode: 'full' },
+    }));
+  });
+  expect(new URLSearchParams(location.search).get('view')).toBe('assistant');
+  expect(queryByRole(document.body, 'dialog', { name: uiText('小竹') })).toBeNull();
+  const floatingChatPosts = bridge.fetch.mock.calls.filter(([url, init]) => String(url).endsWith('/assistant') && init?.method === 'POST');
+  expect(floatingChatPosts).toHaveLength(0);
+});
+
+it('W2-C: renders role-aware fallback drawer overview across finance, logistics, qc, and sales_manager without dailyBrief', async () => {
+  const ws = workspace();
+  ws.state.invoices.push({ id: 'inv-f1', code: 'INV-F1', customer: '买方A', open: 1000, due: '2020-01-01', financeStatus: 'confirmed' } as any);
+  ws.state.receipts.push({ id: 'rc-f1', code: 'BR-F1', payer: '买方A', amount: 500, remaining: 500, currency: 'USD', date: '2026-12-20', ref: 'TT', state: 'open' } as any);
+  ws.state.fulfillment.shipments.push({ id: 'shp-l1', code: 'SHP-L1', customer: '买方A', state: 'preparing', lines: [], handoff: { at: '2026-12-20', by: '业务员' } } as any);
+  ws.state.fulfillment.customs.push({ id: 'cus-l1', code: 'CD-L1', shipmentId: 'shp-l1', status: 'draft', declarationNo: 'DEC-L1' } as any);
+  ws.state.fulfillment.qcTasks.push({ id: 'qc-q1', code: 'QC-Q1', factory: '华东织厂', state: 'pending', reportIds: [], source: { kind: 'orderLine', orderId: 'order-a', lineId: 'l-1' } } as any);
+  ws.state.platform.risks.push({ id: 'rk-m1', title: '交期预警', state: 'Open', level: 'critical' } as any);
+  bridge.workspace = ws;
+
+  const expectations: Array<{ roles: string[]; expectedText: string }> = [
+    { roles: ['finance'], expectedText: '银行到账待核销' },
+    { roles: ['logistics'], expectedText: '出运单待物流接手' },
+    { roles: ['qc'], expectedText: 'QC 检验任务' },
+    { roles: ['sales_manager'], expectedText: '高风险预警' },
+  ];
+  for (const item of expectations) {
+    bridge.roles = item.roles;
+    bridge.sessionKey = `session-role-${item.roles[0]}`;
+    if (root) {
+      await act(async () => root!.unmount());
+      root = undefined;
+      host?.remove();
+    }
+    await mount();
+    const drawer = await open();
+    expect(drawer.textContent, item.roles.join(',')).toContain(item.expectedText);
+  }
+});
+
+it('W2-C: keeps ManualLink href synced with useOptionalMistSession role changes', async () => {
+  bridge.roles = ['sales'];
+  bridge.sessionKey = 'session-manual-sync-1';
+  await mount();
+  const findManualHref = () => host.querySelector<HTMLAnchorElement>('a[href*="/manual/"]')?.getAttribute('href') ?? '';
+  expect(findManualHref()).toContain('#role-sales');
+
+  bridge.roles = ['finance'];
+  bridge.sessionKey = 'session-manual-sync-2';
+  await act(async () => root!.render(<ReferenceApp />));
+  expect(findManualHref()).toContain('#role-finance');
 });
 
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

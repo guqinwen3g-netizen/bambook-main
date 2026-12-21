@@ -35,6 +35,7 @@ import { resolveManualRole, type ManualRoleKey } from '../runtime/manual';
 interface RoleQuickstartAction {
   label: string;
   prompt: string;
+  mode?: 'floating' | 'full';
 }
 
 const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly RoleQuickstartAction[] }> = {
@@ -50,15 +51,15 @@ const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly 
     label: '部门主管上手',
     actions: [
       { label: '打开待我审批', prompt: '带我打开审批与放行中心，先定位待我手写签字审批的报价、订单或采购合同' },
-      { label: '查风险与放行', prompt: '帮我汇总本组高风险预警、客户冻结状态与待审批的带风险放行申请' },
-      { label: '看本组进度', prompt: '汇总本组临期订单、待确认采购合同与未回款应收进度' },
+      { label: '查风险与放行', prompt: '帮我汇总本组高风险预警、客户冻结状态与待审批的带风险放行申请', mode: 'full' },
+      { label: '看本组进度', prompt: '汇总本组临期订单、待确认采购合同与未回款应收进度', mode: 'full' },
     ],
   },
   qc: {
     label: 'QC 质检上手',
     actions: [
       { label: '填产前样评审', prompt: '帮我打开产前样评审表单，准备填入检验结论与意见并停在提交前让我确认' },
-      { label: '查待检验任务', prompt: '列出当前待认领和进行中的样品评审、巡检与大货尾检 QC 任务' },
+      { label: '查待检验任务', prompt: '列出当前待认领和进行中的样品评审、巡检与大货尾检 QC 任务', mode: 'full' },
       { label: '登记尾期质检', prompt: '带我打开 QC 工作台的大货尾检检验单，准备填写 AQL 抽检结论并停在提交前让我确认' },
     ],
   },
@@ -67,15 +68,15 @@ const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly 
     actions: [
       { label: '协同出运计划', prompt: '帮我打开货运管理出运计划，按已批订单排期并停在保存前让我核对' },
       { label: '接手本票装箱', prompt: '带我查看待物流接手的出运单，核对装箱与运输安排并停在保存前让我确认' },
-      { label: '核对报关单证', prompt: '汇总待签发 CI/PL、待补充商品归类和待放行的报关单清单' },
+      { label: '核对报关单证', prompt: '汇总待签发 CI/PL、待补充商品归类和待放行的报关单清单', mode: 'full' },
     ],
   },
   finance: {
     label: '财务工作台上手',
     actions: [
-      { label: '登记银行到账', prompt: '帮我登记一笔 10,000 USD 的银行到账并停在保存按钮让我确认' },
+      { label: '登记银行到账', prompt: '带我打开财务管理登记银行到账弹窗，准备按银行水单填写入账信息并停在保存前让我核对' },
       { label: '复核采购结算', prompt: '带我打开采购结算复核页，核对供应商发票信息并停在提交前让我确认' },
-      { label: '查逾期应收', prompt: '汇总本月逾期应收账款与已批待打款申请清单' },
+      { label: '查逾期应收', prompt: '汇总本月逾期应收账款与已批待打款申请清单', mode: 'full' },
     ],
   },
   admin: {
@@ -83,7 +84,7 @@ const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly 
     actions: [
       { label: '打开待我审批', prompt: '带我打开审批与放行中心，先定位待审批的报价、订单或大额付款单据' },
       { label: '新建员工账号', prompt: '帮我打开新建员工账号页面，填好部门与岗位角色并停在保存前让我确认' },
-      { label: '看经营汇总', prompt: '帮我汇总本月各业务小组接单额、回款率与临期交货风险' },
+      { label: '看经营汇总', prompt: '帮我汇总本月各业务小组接单额、回款率与临期交货风险', mode: 'full' },
     ],
   },
 };
@@ -163,9 +164,12 @@ export function HomePage() {
   const [quickstartDismissed, setQuickstartDismissed] = React.useState(() => readQuickstartDismissed(quickstartKey));
   React.useEffect(() => { setQuickstartDismissed(readQuickstartDismissed(quickstartKey)); }, [quickstartKey]);
   const dismissQuickstart = () => { writeQuickstartDismissed(quickstartKey); setQuickstartDismissed(true); };
-  const launchXiaozhuPrompt = (prompt: string) => {
+  const launchXiaozhuPrompt = (prompt: string, mode: 'floating' | 'full' = 'floating') => {
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', { detail: { prompt, autoExecute: true } }));
+      const detail = mode === 'full'
+        ? { prompt, autoExecute: false, mode: 'full' as const }
+        : { prompt, autoExecute: true };
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', { detail }));
     }
   };
   const roleQuickstart = manualRole ? ROLE_QUICKSTART[manualRole] : null;
@@ -255,7 +259,7 @@ export function HomePage() {
   const canSeeGovernanceEvents = session.hasPermission('users:admin') || !!session.hasRole?.('owner', 'admin');
   if (!brief.length) (state?.events.filter(event => canSeeGovernanceEvents || !isAdminGovernanceEvent(event)).slice().sort((a, b) => b.at.localeCompare(a.at)).slice(0, 3) ?? []).forEach(event => brief.push({ strong: event.actor, text: mistActivityTitle(state,event.text,{view:({order:'orders/detail',production:'production-board',procurement:'procurement',qc:'qc-workbench'} as Record<string,string>)[event.entityType]||'cockpit',id:event.entityId}), onClick: canAI ? () => openAI(ui`说明这条工作记录：${event.text}`) : undefined }));
   if (!brief.length) {
-    brief.push({ strong: uiText('使用手册与岗位上手'), text: '', onClick: openManualWindow });
+    brief.push({ strong: uiText('使用手册与岗位上手'), text: '', onClick: () => openManualWindow(manualRole ?? undefined) });
     if (canAI) brief.push({ strong: uiText('问小竹寻路'), text: '', onClick: () => openAI(uiText('我是新入职员工，请按我当前的岗位权限，说明日常操作入口和第一步。')) });
   }
   const serverBrief = workspace.dailyBrief?.brief;
@@ -334,7 +338,7 @@ export function HomePage() {
             <span className="home-role-quickstart-label" title={uiText(roleQuickstart.label)}>{uiText(roleQuickstart.label)}</span>
             <div className="home-role-quickstart-actions">
               {canAI && roleQuickstart.actions.map(action => (
-                <Button key={action.label} variant="quiet" size="sm" icon={Sparkles} onClick={() => launchXiaozhuPrompt(uiText(action.prompt))}>
+                <Button key={action.label} variant="quiet" size="sm" icon={Sparkles} onClick={() => launchXiaozhuPrompt(uiText(action.prompt), action.mode)}>
                   {uiText(action.label)}
                 </Button>
               ))}

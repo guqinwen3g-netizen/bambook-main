@@ -28,6 +28,7 @@ vi.mock('../../../server/src/shared/bambookPublicOrigins', async (importOriginal
 vi.mock('./runtime/auth', () => ({
   MistSessionProvider: ({ children }: any) => children,
   useMistSession: () => state.session,
+  useOptionalMistSession: () => state.session,
 }));
 vi.mock('./runtime/workspace', () => ({
   MistWorkspaceProvider: ({ children }: any) => children,
@@ -703,4 +704,13 @@ it('W179: resolves URL view aliases directly on initial load', async () => {
     expect(host.textContent, rawView).not.toContain('没有找到此页面');
     expect(state.guideProps?.currentView, rawView).toBe(canonicalView);
   }
+});
+
+it('W2-C: unifies platform group label in sidebar and breadcrumb as 数据与工具', async () => {
+  history.replaceState({ mistDepth: 0 }, '', '/?view=business-tools');
+  await renderApp();
+  const sidebarText = host.querySelector('#mist-side')?.textContent ?? '';
+  const topbarText = host.querySelector('.mist-topbar')?.textContent ?? '';
+  expect(sidebarText).toContain('数据与工具');
+  expect(topbarText).toContain('数据与工具');
 });

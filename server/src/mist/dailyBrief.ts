@@ -78,16 +78,21 @@ type DailyBriefFacts = {
   roleNames: string[];
   counts: {
     pendingApprovals: number;
+    pendingPurchaseApprovals: number;
     pendingProposals: number;
     overdueProductions: number;
     dueSoonProductions: number;
     weekShipments: number;
+    pendingLogisticsShipments: number;
+    pendingCustoms: number;
     qcPending: number;
     openClaims: number;
     highRisks: number;
     openReceivables: number;
     overdueReceivables: number;
+    unmatchedReceipts: number;
     pendingPayments: number;
+    pendingExportRebates: number;
     expiringQuotes: number;
     unreadEmails: number;
     openTasks: number;
@@ -160,6 +165,84 @@ function safeDay(raw: unknown): string {
   return Number.isFinite(parsed) ? mistBusinessDate(new Date(parsed)) : '';
 }
 
+const ROLE_FACT_WEIGHTS: Record<MistAssistantRole, Readonly<Partial<Record<string, number>>>> = {
+  sales: {
+    production_overdue: 100,
+    quotations: 95,
+    orders: 90,
+    tasks_overdue: 88,
+    production_due_soon: 85,
+    emails: 82,
+    purchase_approvals: 78,
+    approvals: 75,
+    shipments: 72,
+    development: 70,
+    claims: 68,
+    risks: 65,
+    proposals: 60,
+  },
+  sales_manager: {
+    approvals: 112,
+    purchase_approvals: 110,
+    risks: 100,
+    production_overdue: 95,
+    claims: 90,
+    receivables_overdue: 85,
+    tasks_overdue: 80,
+    quotations: 75,
+    production_due_soon: 70,
+    orders: 65,
+  },
+  qc: {
+    qc: 115,
+    production_overdue: 100,
+    production_due_soon: 92,
+    claims: 88,
+    tasks_overdue: 82,
+    development: 78,
+    risks: 72,
+  },
+  logistics: {
+    shipments_pending_accept: 115,
+    customs_pending: 110,
+    shipments: 105,
+    production_due_soon: 85,
+    production_overdue: 80,
+    tasks_overdue: 78,
+    risks: 72,
+    export_rebates_pending: 65,
+  },
+  finance: {
+    receivables_overdue: 115,
+    unmatched_receipts: 110,
+    payments_pending: 105,
+    export_rebates_pending: 100,
+    approvals: 92,
+    claims: 80,
+    tasks_overdue: 75,
+    risks: 70,
+  },
+  admin: {
+    approvals: 112,
+    purchase_approvals: 108,
+    risks: 100,
+    receivables_overdue: 95,
+    production_overdue: 90,
+    claims: 88,
+    payments_pending: 85,
+    tasks_overdue: 80,
+    proposals: 75,
+    unmatched_receipts: 72,
+    customs_pending: 70,
+  },
+};
+
+const URGENCY_BONUS: Record<FactEntry['urgency'], number> = {
+  high: 20,
+  normal: 10,
+  info: 0,
+};
+
 export function buildDailyBriefFacts(
   workspace: MistWorkspaceEnvelope,
   actor: TokenPayload,
@@ -170,9 +253,9 @@ export function buildDailyBriefFacts(
   const dueSoonLimit = shiftCalendarDay(today, 3);
   const weekEnd = shiftCalendarDay(today, 6);
   const quoteSoonLimit = shiftCalendarDay(today, 7);
-  const facts: FactEntry[] = [];
-  const whitelist = new Map<string, DailyBriefTarget>();
-  let refSeq = 0;
+  type CandidateFact = Omit<FactEntry, 'ref'> & { order: number };
+  const candidates: CandidateFact[] = [];
+  let candidateSeq = 0;
 
   const addFact = (
     category: string,
@@ -181,11 +264,8 @@ export function buildDailyBriefFacts(
     detail: string,
     target: DailyBriefTarget,
   ) => {
-    if (facts.length >= 16) return;
-    const ref = `R${++refSeq}`;
-    whitelist.set(ref, target);
-    facts.push({
-      ref,
+    candidates.push({
+      order: ++candidateSeq,
       category,
       urgency,
       title: cleanText(title, 48),
@@ -196,7 +276,7 @@ export function buildDailyBriefFacts(
 
   const customerNameById = new Map((state.customers ?? []).map(c => [c.id, c.name]));
 
-  // 汇总当前员工可见且待审批事项（订单主单审批 / 报价审批 / 付款申请）
+  // 汇总当前员工可见且待审批事项（订单主单审批 / 报价审批 / 付款申请 / 采购合同审批）
   const pendingApprovalLabels: string[] = [];
   for (const o of state.orders ?? []) {
     if (o.governance?.status === 'pending') {
@@ -213,12 +293,25 @@ export function buildDailyBriefFacts(
   for (const req of pendingPayments) {
     pendingApprovalLabels.push(cleanText(req.code || '', 60));
   }
+  const pendingPurchases = (state.fulfillment?.purchases ?? []).filter(
+    p => p.state === 'pending' || (Array.isArray(p.amendments) && p.amendments.some(a => a.state === 'pending')),
+  );
   if (pendingApprovalLabels.length > 0) {
     addFact(
       'approvals',
       'high',
       locale === 'en-US' ? `${pendingApprovalLabels.length} approval${pendingApprovalLabels.length > 1 ? 's' : ''} pending` : `${pendingApprovalLabels.length} 项业务审批待处理`,
       pendingApprovalLabels[0] || (locale === 'en-US' ? 'Open Approvals to review.' : '前往审批中心查看详情。'),
+      { view: 'approvals' },
+    );
+  }
+  if (pendingPurchases.length > 0) {
+    const firstPurchase = pendingPurchases[0];
+    addFact(
+      'purchase_approvals',
+      'high',
+      locale === 'en-US' ? `${pendingPurchases.length} purchase contract${pendingPurchases.length > 1 ? 's' : ''} pending approval` : `${pendingPurchases.length} 份采购合同待审批`,
+      `${cleanText(firstPurchase.code, 30)}${firstPurchase.supplier ? ` · ${cleanText(firstPurchase.supplier, 36)}` : ''}`,
       { view: 'approvals' },
     );
   }
@@ -264,6 +357,17 @@ export function buildDailyBriefFacts(
   }
 
   const shipments = (state.fulfillment?.shipments ?? []).filter(s => s.state !== 'cancelled');
+  const pendingLogisticsShipments = shipments.filter(s => s.state === 'preparing' && Boolean(s.handoff) && !s.accepted);
+  if (pendingLogisticsShipments.length > 0) {
+    const first = pendingLogisticsShipments[0];
+    addFact(
+      'shipments_pending_accept',
+      'high',
+      locale === 'en-US' ? `${pendingLogisticsShipments.length} shipment${pendingLogisticsShipments.length > 1 ? 's' : ''} awaiting logistics acceptance` : `${pendingLogisticsShipments.length} 票出运单待物流接手`,
+      `${cleanText(first.code, 30)}${first.customer ? ` · ${cleanText(first.customer, 36)}` : ''}`,
+      { view: 'shipments', id: first.id },
+    );
+  }
   const weekShipments = shipments.filter(s => {
     const d = safeDay(s.plannedDate) || safeDay(s.departedAt);
     return d && d >= today && d <= weekEnd;
@@ -276,6 +380,18 @@ export function buildDailyBriefFacts(
       locale === 'en-US' ? `${weekShipments.length} shipment${weekShipments.length > 1 ? 's' : ''} scheduled this week` : `本周 ${weekShipments.length} 票计划出运`,
       `${cleanText(first.code, 30)} · ${cleanText(first.customer, 36)} (${safeDay(first.plannedDate) || today})`,
       { view: 'shipments', id: first.id },
+    );
+  }
+
+  const pendingCustoms = (state.fulfillment?.customs ?? []).filter(c => c.status === 'draft' || c.status === 'submitted');
+  if (pendingCustoms.length > 0) {
+    const first = pendingCustoms[0];
+    addFact(
+      'customs_pending',
+      'normal',
+      locale === 'en-US' ? `${pendingCustoms.length} customs declaration${pendingCustoms.length > 1 ? 's' : ''} pending` : `${pendingCustoms.length} 票报关单待申报/放行`,
+      `${cleanText(first.code, 30)}${first.declarationNo ? ` · ${cleanText(first.declarationNo, 36)}` : ''}`,
+      { view: 'customs', id: first.id },
     );
   }
 
@@ -337,13 +453,36 @@ export function buildDailyBriefFacts(
       `${cleanText(first.code, 30)} · ${cleanText(first.customer, 36)}`,
       { view: 'payment-vouchers', id: first.id },
     );
-  } else if (pendingPayments.length > 0) {
+  }
+  const unmatchedReceipts = (state.receipts ?? []).filter(r => typeof r.remaining === 'number' && Number.isFinite(r.remaining) && r.remaining > 0);
+  if (unmatchedReceipts.length > 0) {
+    const first = unmatchedReceipts[0];
+    addFact(
+      'unmatched_receipts',
+      'normal',
+      locale === 'en-US' ? `${unmatchedReceipts.length} unmatched bank receipt${unmatchedReceipts.length > 1 ? 's' : ''}` : `${unmatchedReceipts.length} 笔银行到账待核销`,
+      `${cleanText(first.code, 30)}${first.payer ? ` · ${cleanText(first.payer, 36)}` : ''} (${first.remaining} ${cleanText(first.currency, 8)})`,
+      { view: 'payment-vouchers', id: first.id },
+    );
+  }
+  if (pendingPayments.length > 0) {
     addFact(
       'payments_pending',
       'normal',
       locale === 'en-US' ? `${pendingPayments.length} payment request${pendingPayments.length > 1 ? 's' : ''} pending` : `${pendingPayments.length} 笔付款申请待办`,
       cleanText(pendingPayments[0]?.code || '', 40),
       { view: 'payment-vouchers' },
+    );
+  }
+  const pendingExportRebates = (state.exportRebate?.claims ?? []).filter(c => c.state === 'filed' || c.state === 'approved');
+  if (pendingExportRebates.length > 0) {
+    const first = pendingExportRebates[0];
+    addFact(
+      'export_rebates_pending',
+      'normal',
+      locale === 'en-US' ? `${pendingExportRebates.length} export rebate claim${pendingExportRebates.length > 1 ? 's' : ''} in progress` : `${pendingExportRebates.length} 笔出口退税待审核/待到账`,
+      `${cleanText(first.code, 30)}${first.customsCode ? ` · ${cleanText(first.customsCode, 30)}` : ''}`,
+      { view: 'customs', id: first.id, section: 'rebate' },
     );
   }
 
@@ -394,7 +533,7 @@ export function buildDailyBriefFacts(
 
   const activeDevs = (state.devs ?? []).filter(d => d.stage < 4);
   const activeOrders = (state.orders ?? []).filter(o => o.state !== '已取消' && o.state !== '已作废' && o.state !== '已完成' && o.state !== '履约完成');
-  if (facts.length < 2 && activeDevs.length > 0) {
+  if (candidates.length < 2 && activeDevs.length > 0) {
     const first = activeDevs[0];
     addFact(
       'development',
@@ -404,7 +543,7 @@ export function buildDailyBriefFacts(
       { view: 'development/detail', id: first.id },
     );
   }
-  if (facts.length < 3 && activeOrders.length > 0) {
+  if (candidates.length < 3 && activeOrders.length > 0) {
     const first = activeOrders[0];
     addFact(
       'orders',
@@ -416,6 +555,31 @@ export function buildDailyBriefFacts(
   }
 
   const resolvedRole = resolveAssistantRoleFromActor(actor);
+  const roleWeights = resolvedRole ? ROLE_FACT_WEIGHTS[resolvedRole] : undefined;
+  const sortedCandidates = roleWeights
+    ? candidates.slice().sort((a, b) => {
+        const wa = (roleWeights[a.category] ?? 40) + URGENCY_BONUS[a.urgency];
+        const wb = (roleWeights[b.category] ?? 40) + URGENCY_BONUS[b.urgency];
+        return wb - wa || a.order - b.order;
+      })
+    : candidates;
+
+  const facts: FactEntry[] = [];
+  const whitelist = new Map<string, DailyBriefTarget>();
+  let refSeq = 0;
+  for (const item of sortedCandidates.slice(0, 16)) {
+    const ref = `R${++refSeq}`;
+    whitelist.set(ref, item.target);
+    facts.push({
+      ref,
+      category: item.category,
+      urgency: item.urgency,
+      title: item.title,
+      detail: item.detail,
+      target: item.target,
+    });
+  }
+
   const roleNames = resolveActorRoleLabels(actor, locale);
   const primaryRole = resolvedRole
     ? DAILY_BRIEF_PRIMARY_ROLE_LABEL[locale][resolvedRole]
@@ -431,17 +595,22 @@ export function buildDailyBriefFacts(
     primaryRole,
     roleNames,
     counts: {
-      pendingApprovals: pendingApprovalLabels.length,
+      pendingApprovals: pendingApprovalLabels.length + pendingPurchases.length,
+      pendingPurchaseApprovals: pendingPurchases.length,
       pendingProposals: pendingProposals.length,
       overdueProductions: overdueProductions.length,
       dueSoonProductions: dueSoonProductions.length,
       weekShipments: weekShipments.length,
+      pendingLogisticsShipments: pendingLogisticsShipments.length,
+      pendingCustoms: pendingCustoms.length,
       qcPending,
       openClaims: openClaims.length,
       highRisks: highRisks.length,
       openReceivables: openInvoices.length,
       overdueReceivables: overdueInvoices.length,
+      unmatchedReceipts: unmatchedReceipts.length,
       pendingPayments: pendingPayments.length,
+      pendingExportRebates: pendingExportRebates.length,
       expiringQuotes: expiringQuotes.length,
       unreadEmails: unreadEmails.length,
       openTasks: openTasks.length,

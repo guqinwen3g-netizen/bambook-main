@@ -6,10 +6,19 @@ import { platformProviders } from '../ai/platformProviders';
 import { hasScope } from '../auth/permissionService';
 import type { TokenPayload } from '../auth/service';
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
-import { isPendingFinanceMistInvoice, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
+import { isPendingFinanceMistInvoice, type MistState, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import { internalDeliveryTotals } from '../shared/mistInternalDelivery';
-import { billOpenMinor } from '../shared/mistPayables';
-import { platformBusinessDate } from '../shared/mistPlatform';
+import { billOpenMinor, getPayableReviews } from '../shared/mistPayables';
+import { getPlatformReviews, platformBusinessDate } from '../shared/mistPlatform';
+import { getFulfillmentReviews } from '../shared/mistFulfillment';
+import { getMarketReviews } from '../shared/mistMarket';
+import { getOrderGovernanceReviews } from '../shared/mistOrderGovernance';
+import { getProductionIntakeReviews } from '../shared/mistProductionIntake';
+import { getQcConcessionReviews } from '../shared/mistQcDisposition';
+import { getStockCountReviews } from '../shared/mistStockOperations';
+import type { MistReviewTask } from '../shared/mistReview';
+import { getMistReviewTasks } from '../shared/mistReviewTasks';
+import { maskQuotationCostText } from './access';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
 import { isPureSoftwareGuideQuestion, needsSoftwareGuide, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
@@ -60,7 +69,7 @@ const ASSISTANT_ROLE_LABEL: Record<MistAssistantRole, string> = {
   admin: '管理员',
 };
 
-/** 仅依据服务端已验证的 actor 推导助手岗位口径，严禁信任客户端上报的 pageContext.role。 */
+/** 仅依据服务端已验证的 actor 推导助手岗位口径，严禁信任客户端上报的 pageContext.role；统一优先级：admin > finance > sales_manager > logistics > qc > sales。 */
 export function resolveAssistantRoleFromActor(actor: TokenPayload): MistAssistantRole | undefined {
   const roleTokens = [
     ...(actor.roleIds ?? []).flatMap(id => {
@@ -70,25 +79,31 @@ export function resolveAssistantRoleFromActor(actor: TokenPayload): MistAssistan
     ...(actor.roles ?? []).map(role => String(role ?? '').trim().toLowerCase()),
   ].filter(Boolean);
 
+  const ceiling = actor.permissionCeiling
+    ? actor.permissionCeiling.map(p => String(p ?? '').trim().toLowerCase()).filter(Boolean)
+    : null;
+  const effectivePerms = (actor.permissions ?? [])
+    .map(p => String(p ?? '').trim().toLowerCase())
+    .filter(p => Boolean(p) && (!ceiling || ceiling.includes('*') || ceiling.includes(p)));
+  const hasBusinessApprovalScope = effectivePerms.some(p => /^(orders|procurement|quotations):approve/.test(p));
+  const isDepartmentHead = (actor as TokenPayload & { isDepartmentHead?: boolean }).isDepartmentHead === true;
+  const isSalesToken = roleTokens.some(t => t === SYSTEM_ROLE_IDS.SALES || t === 'sales' || t === 'merchandiser');
+
   if (roleTokens.some(t => t === SYSTEM_ROLE_IDS.SUPER_ADMIN || t === SYSTEM_ROLE_IDS.ADMIN || t === 'owner' || t === 'admin' || t === 'super_admin' || t === 'platform_admin')) return 'admin';
   if (roleTokens.some(t => t === SYSTEM_ROLE_IDS.FINANCE || t === 'finance')) return 'finance';
-  if (roleTokens.some(t => t === SYSTEM_ROLE_IDS.SALES_MANAGER || t === 'sales_manager')) return 'sales_manager';
+  if (roleTokens.some(t => t === SYSTEM_ROLE_IDS.SALES_MANAGER || t === 'sales_manager' || t === 'manager')) return 'sales_manager';
   if (roleTokens.some(t => t === SYSTEM_ROLE_IDS.LOGISTICS || t === 'logistics')) return 'logistics';
   if (roleTokens.some(t => t === SYSTEM_ROLE_IDS.QC || t === 'qc' || t === 'production_qc')) return 'qc';
-  if (roleTokens.some(t => t === SYSTEM_ROLE_IDS.SALES || t === 'sales' || t === 'merchandiser')) return 'sales';
-
-  const effectivePerms = (actor.permissionCeiling
-    ? (actor.permissions ?? []).filter(p => actor.permissionCeiling!.includes(p) || p === '*')
-    : (actor.permissions ?? [])
-  ).map(p => String(p ?? '').trim().toLowerCase()).filter(Boolean);
+  if ((isDepartmentHead && hasBusinessApprovalScope) || (isSalesToken && hasBusinessApprovalScope)) return 'sales_manager';
+  if (isSalesToken) return 'sales';
 
   if (effectivePerms.some(p => /^(\*|admin:|roles:|users:|settings:(?!account$)|company:write|company:manage|permissions:)/.test(p))) return 'admin';
   if (effectivePerms.some(p => /^(finance|accounting|settlements|tax_refund|receivables|payables):(write|reconcile|admin)|^(vouchers|payments|invoices):(write|reconcile)|^(vat|tax):write|^tax:approve|^fx:lock/.test(p))) return 'finance';
-  if (effectivePerms.some(p => /^(orders|procurement|quotations):approve/.test(p))) return 'sales_manager';
+  if (hasBusinessApprovalScope) return 'sales_manager';
   if (effectivePerms.some(p => /^(logistics:handle|customs:(clear|admin))/.test(p))) return 'logistics';
   if (effectivePerms.some(p => /^qc:(inspect|fabric_chain:write|garment_chain:write)/.test(p))) return 'qc';
   if (effectivePerms.some(p => /^(orders|quotations|procurement|purchasing|purchase|purchase_orders|subcontract|sales):write/.test(p))) return 'sales';
-  if (effectivePerms.some(p => /^(finance|vouchers):read/.test(p))) return 'finance';
+  if (effectivePerms.some(p => /^(finance|accounting|settlements|tax_refund|receivables|payables):/.test(p)) || (effectivePerms.includes('invoices:read') && effectivePerms.includes('vouchers:read'))) return 'finance';
   return undefined;
 }
 
@@ -273,6 +288,59 @@ export function isAssistantFastContinuationBody(input: unknown): boolean {
   });
 }
 
+function extractLightweightValidPageTargets(rawTargets: unknown): MistAssistantPageTarget[] {
+  if (!Array.isArray(rawTargets) || rawTargets.length === 0 || rawTargets.length > MAX_PAGE_TARGETS) return [];
+  const valid: MistAssistantPageTarget[] = [];
+  for (const item of rawTargets) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.key !== 'string' || typeof obj.label !== 'string') continue;
+    const key = obj.key.trim();
+    const label = obj.label.trim();
+    if (!label || !PAGE_TARGET_KEY_RE.test(key) || isDisallowedPageTargetKey(key)) continue;
+    valid.push({
+      key,
+      label,
+      ...(typeof obj.kind === 'string' && obj.kind.trim() ? { kind: obj.kind.trim() } : {}),
+    });
+  }
+  return valid;
+}
+
+/**
+ * 轻量鉴权快车道判定：续接模式、简单问候/身份问答、纯 UI 指令（含有效 pageTargets）或纯软件操作指南问路，
+ * 且未指定 sourceIds / pageContext.recordLabel 时，可跳过整库 JSONB 读取与投影（仍执行严格成员/租户/权限单事务校验）。
+ */
+export function isAssistantLightweightAuthBody(input: unknown): boolean {
+  if (isAssistantFastContinuationBody(input)) return true;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const v = input as Record<string, unknown>;
+  if (typeof v.message !== 'string') return false;
+  const message = v.message.trim();
+  if (!message || v.message.length > 4000) return false;
+  if (v.sourceIds !== undefined) {
+    if (!Array.isArray(v.sourceIds) || v.sourceIds.length > 0) return false;
+  }
+  const pageContext = v.pageContext && typeof v.pageContext === 'object' && !Array.isArray(v.pageContext)
+    ? v.pageContext as Record<string, unknown>
+    : undefined;
+  if (pageContext && typeof pageContext.recordLabel === 'string' && pageContext.recordLabel.trim().length > 0) {
+    return false;
+  }
+  if (pageContext && pageContext.recordLabel !== undefined && typeof pageContext.recordLabel !== 'string') {
+    return false;
+  }
+  const currentView = typeof v.currentView === 'string' && v.currentView.trim()
+    ? v.currentView.trim()
+    : (pageContext && typeof pageContext.view === 'string' && pageContext.view.trim() ? pageContext.view.trim() : undefined);
+
+  if (isSimpleGreetingOrIdentityQuestion(message)) return true;
+  if (isPureSoftwareGuideQuestion(message, currentView)) return true;
+  const validTargets = extractLightweightValidPageTargets(v.pageTargets);
+  if (validTargets.length > 0 && isPureUiActionCommand(message, validTargets)) return true;
+  return false;
+}
+
 /** 提前占取单用户小竹并发槽位（返回与 userId 绑定的幂等释放函数），避免撞 429 忙拒时仍读取整库 JSONB 投影。 */
 export function acquireAssistantUserSlot(userId: string): () => void {
   const inFlight = activeByUser.get(userId) ?? 0;
@@ -375,6 +443,21 @@ const PURE_TAB_SWITCH_RE = /^(?:请|帮我)?(?:切换到|切到|切换至|switch
 const BUSINESS_DATA_QUERY_RE = /(?:多少|几个|几张|几笔|统计|汇总|金额|余额|利润|成本|报价单价|核价|逾期|交期|进度|状态|明细|有哪些|查一下|查询|帮我查|核对|分析|报告|待审批|待办|客户名|供应商|为什么|怎么|如何|区别|规则|流程|政策|SO-|PO-|QT-|DEV-|INV-|SHP-|QC-|CLM-)/i;
 const DEST_FOLLOWUP_ACTION_RE = /(?:点开|打开|新建|创建|录入|填写|填一下|填好|编辑|新增|导入|筛选|搜索|切换)/;
 const CROSS_PAGE_ACTION_INTENT_RE = /(?:点开|打开|录入|新建|创建|填写|填一下|填好|登记|新增|导入|编辑|演示.*(?:录入|新建|创建|填写|建单|开单|报关|出运|核价|报价|采购|审批|收款|付款|表单)|(?:进到|进入|去|切到|切换到).{1,16}(?:点开|打开|点击|录入|新建|创建|填写|填入|填好|新增|导入|编辑|登记|操作|演示|建单|开单|录单|筛选|切换)|\b(?:open|create|fill|record|enter)\b)/i;
+
+const FORM_RECORD_CODE_RE = /\b(?:SO|ORD|PO|QT|QUO|INV|CI|PL|SHP|SP|CD|CG|AP|BR|CLM|CN|RT|PV|PR|SMP|DVI|DD|PAY|DEV|CUS|SUP|RB|REB|RFQ|ST|SOA|SR|LOT)-[A-Z0-9-]{2,}\b/i;
+const FORM_ACTION_DATA_QUERY_RE = /(?:查|汇总|列出|统计|多少|几[张个件笔单封票份批]|逾期|已过交期|超期|进度|状态|分析|对比|盘点|总览|营收|收汇|毛利|利润|余额|欠款|核实|为什么|怎么|如何|区别|规则|政策|哪些|有哪些|所有|全部|待审批|待办|风险|预警|\b(?:query|list|summary|summarize|overview|status|progress|overdue|analyze|compare|how\s+many|count|total|check)\b)/i;
+const UI_FORM_CREATE_EDIT_RE = /(?:(?:帮我|请|带我|给我|替我)?(?:新建|创建|录入|新增|登记|建单|开单|起草|填写|填一下|填好|打开新建|点开新建)|(?:类别|品名|名称|客户|供应商|工厂|币种|单价|数量|交期|日期|克重|门幅|成分|颜色|尺码|款号|备注|条款|付款方式|贸易方式|起运港|目的港|税率|汇率|部门|岗位|角色|账号|姓名|邮箱|标题|品类|季节|系列)(?:选[择中]?为?|填[写写入]?为?|设[置定]?为?|改[成为]?)|(?:把|将).{1,24}(?:改[成为]?|修改为?|换成|填[写写入]?为?|选[择中]?为?|设[置定]?为?)|(?:^|[，,。；;\s])(?:选[择中]?|填[写写入]?|勾选|取消勾选)\s*[^，,。；;]{1,24}|\b(?:create|new|fill|set|select|change|update)\b)/i;
+
+/**
+ * 判定是否为表单新建/填写/修改类界面协同指令且不含业务数据查询词（用于跳过 16 表扫描，避免无关订单芯片噪音并降延迟）。
+ */
+export function isUiFormCreateOrEditCommand(message: string): boolean {
+  const clean = message.trim();
+  if (!clean || clean.length > 400) return false;
+  if (FORM_RECORD_CODE_RE.test(clean)) return false;
+  if (FORM_ACTION_DATA_QUERY_RE.test(clean)) return false;
+  return UI_FORM_CREATE_EDIT_RE.test(clean);
+}
 
 export function isPureUiActionCommand(message: string, pageTargets?: readonly MistAssistantPageTarget[]): boolean {
   const clean = message.trim();
@@ -1159,22 +1242,29 @@ type FactDomain =
   | 'samples'
   | 'developments'
   | 'shipments'
+  | 'customs'
+  | 'exportRebate'
   | 'emails'
   | 'suppliers'
   | 'products'
   | 'qc'
   | 'stock'
-  | 'pricing';
+  | 'pricing'
+  | 'bom'
+  | 'bankAccounts'
+  | 'pendingReviews'
+  | 'tasks';
 
 const DEFAULT_PRIORITY_VIEWS: ReadonlyArray<string> = [
-  'orders/detail', 'crm', 'suppliers', 'products', 'quotations', 'pricing',
-  'production-board', 'qc-workbench', 'procurement', 'inventory', 'shipments',
-  'invoices', 'payment-vouchers', 'claims', 'risks',
+  'orders/detail', 'approvals', 'crm', 'suppliers', 'products', 'development/detail',
+  'samples', 'quotations', 'pricing', 'bom', 'production-board', 'qc-workbench',
+  'procurement', 'inventory', 'shipments', 'customs', 'invoices',
+  'payment-vouchers', 'claims', 'risks', 'emails', 'cockpit',
 ];
 
 const DEFAULT_PRIORITY_VIEW_SET = new Set(DEFAULT_PRIORITY_VIEWS);
 
-const BROAD_FALLBACK_RE = /(所有|全部|盘点|汇总|总览|营收|收汇|应收|应付|付款|收款|在手|履约|风险|索赔|客诉|报表|订单|发票|出运|采购|业务|客户|开发|报价|生产|样品|邮件|内部供料|交付|供应商|工厂|产品|档案|出运计划|质检|验货|库存|仓存|核价|\b(?:summary|overview|revenue|risk|orders|invoices|customers|business|quotations|productions|samples|claims|payables|receipts|emails|suppliers|products|qc|inventory|stock|pricing)\b)/i;
+const BROAD_FALLBACK_RE = /(所有|全部|盘点|汇总|总览|营收|收汇|应收|应付|付款|收款|在手|履约|风险|索赔|客诉|报表|订单|发票|出运|报关|清关|退税|审批|待审|待办|任务|采购|业务|客户|冻结|停单|开发|报价|生产|暂停|样品|邮件|内部供料|交付|供应商|工厂|产品|档案|出运计划|质检|验货|库存|仓存|核价|银行账户|账户余额|bom|物料清单|\b(?:summary|overview|revenue|risk|orders|invoices|customers|business|quotations|productions|samples|claims|payables|receipts|emails|suppliers|products|qc|inventory|stock|pricing|customs|rebate|approval|approvals|bank|todo|tasks|bom)\b)/i;
 
 const BROAD_OR_CROSS_MODULE_INTENT_RE =
   /(所有|全部|盘点|汇总|总览|概览|待办|今天|风险|下一步|核实|异常|阻塞|进度|营收|收汇|在手|履约|报表|全局|跨模块|关联|全流程|闭环|\b(?:summary|overview|all|today|todo|risk|risks|next|revenue|verify|verified|status|report)\b)/i;
@@ -1185,21 +1275,27 @@ const DOMAIN_RULES: ReadonlyArray<{ domain: FactDomain; pattern: RegExp; views: 
   { domain: 'orders', pattern: /(订单|内部供料|交付|合同|这单|此单|该单|\b(?:order|orders)\b)/i, views: ['orders/detail'] },
   { domain: 'invoices', pattern: /(发票|应收|收汇|收款|开票|回款|水单|\b(?:invoice|invoices)\b)/i, views: ['invoices'] },
   { domain: 'payables', pattern: /(应付|付款|账单|收款|核销|凭证|到账|回款|水单|\b(?:payable|payables|receipt|receipts|voucher|payment)\b)/i, views: ['payment-vouchers'] },
+  { domain: 'bankAccounts', pattern: /(银行账户|公司账户|账户余额|开户行|结汇|锁汇|\b(?:bank\s*account|bank\s*accounts|treasury)\b)/i, views: ['payment-vouchers'] },
   { domain: 'risks', pattern: /(风险|预警|风控|\b(?:risk|risks)\b)/i, views: ['risks'] },
   { domain: 'claims', pattern: /(索赔|客诉|售后|\b(?:claim|claims)\b)/i, views: ['claims'] },
-  { domain: 'customers', pattern: /(客户|\b(?:crm|customer|customers|buyer)\b)/i, views: ['crm'] },
+  { domain: 'customers', pattern: /(客户|冻结|停单|\b(?:crm|customer|customers|buyer|hold)\b)/i, views: ['crm'] },
   { domain: 'quotations', pattern: /(报价|询价|\b(?:quotation|quotations|quote|quotes)\b)/i, views: ['quotations'] },
   { domain: 'purchases', pattern: /(采购|买布|下单|\b(?:purchase|purchases|procurement)\b)/i, views: ['procurement'] },
-  { domain: 'productions', pattern: /(生产|大货|排产|车间|裁剪|缝制|完工|\b(?:production|productions)\b)/i, views: ['production-board'] },
+  { domain: 'productions', pattern: /(生产|大货|排产|车间|裁剪|缝制|完工|暂停|异常暂停|\b(?:production|productions)\b)/i, views: ['production-board'] },
   { domain: 'samples', pattern: /(样品|样衣|产前样|船样|开发样|\b(?:sample|samples)\b)/i, views: ['samples'] },
   { domain: 'developments', pattern: /(开发|打样|立项|研发|\b(?:dev|developments)\b)/i, views: ['development/detail'] },
   { domain: 'shipments', pattern: /(出运|船务|发货|提单|订舱|报关|离港|装箱|出运计划|\b(?:shipment|shipments|shipping|customs)\b)/i, views: ['shipments'] },
+  { domain: 'customs', pattern: /(报关|清关|海关|归类|单证|退关|改单|\b(?:customs|hs|declaration)\b)/i, views: ['customs'] },
+  { domain: 'exportRebate', pattern: /(退税|出口退税|退税率|专票|\b(?:rebate|tax\s*refund)\b)/i, views: ['customs'] },
   { domain: 'emails', pattern: /(邮件|邮箱|来信|收件|发件|\b(?:email|emails|mail)\b)/i, views: ['emails'] },
   { domain: 'suppliers', pattern: /(供应商|工厂|织厂|染厂|\b(?:supplier|suppliers|factory)\b)/i, views: ['suppliers'] },
   { domain: 'products', pattern: /(产品|档案|面料档案|品名|\b(?:sku|product|products)\b)/i, views: ['products'] },
   { domain: 'qc', pattern: /(质检|验货|四分制|巡检|尾检|\b(?:aql|qc|inspection)\b)/i, views: ['qc-workbench'] },
   { domain: 'stock', pattern: /(库存|仓存|现货|批次|缸号|入库|出库|\b(?:stock|inventory)\b)/i, views: ['inventory'] },
   { domain: 'pricing', pattern: /(核价|报价标准|成本标准|原料价|工费|\b(?:pricing|cost\s*standard)\b)/i, views: ['pricing'] },
+  { domain: 'bom', pattern: /(bom|物料清单|成本核算|单耗|工费|损耗|\b(?:bom|boms)\b)/i, views: ['bom'] },
+  { domain: 'pendingReviews', pattern: /(审批|待审|待批|放行|签字|提级|审核|\b(?:approval|approvals|review|reviews)\b)/i, views: ['approvals'] },
+  { domain: 'tasks', pattern: /(待办|任务|超期|未办|督办|跟进|\b(?:todo|todos|task|tasks)\b)/i, views: ['cockpit'] },
 ];
 
 function resolveScanDomains(message: string, recordLabel?: string): { domains: ReadonlySet<FactDomain> | null; fallbackViews: ReadonlyArray<string> } {
@@ -1229,20 +1325,216 @@ function resolveScanDomains(message: string, recordLabel?: string): { domains: R
   return { domains: matched, fallbackViews: [...views] };
 }
 
+function maskBankAccountNo(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s) return '';
+  if (/^\*+$/.test(s)) return '****';
+  const compact = s.replace(/[\s-]+/g, '');
+  if (compact.length < 8) return '****';
+  return '****' + compact.slice(-4);
+}
+
+function isSensitiveMarginDetail(detail: { label?: unknown }): boolean {
+  const label = typeof detail?.label === 'string' ? detail.label : '';
+  return (
+    label === '适用最低毛利率'
+    || label === '低于最低毛利率'
+    || label.startsWith('条目毛利率')
+    || /毛利|利润率|成本加成|净成本|profit\s*margin|margin\s*floor|markup/i.test(label)
+  );
+}
+
+function maskReviewDetailText(label: string, value: string): string {
+  let next = value;
+  const sensitiveLabel = /账户|账号|收款|付款方|银行|SWIFT|IBAN|Bank\s+Account|Account\s+No/i.test(label);
+  const hasSwift = /SWIFT/i.test(label) || /SWIFT[:：\s]+[A-Za-z0-9-]+/i.test(next);
+  if (hasSwift) {
+    next = next.replace(/(SWIFT[:：\s]+)[A-Za-z0-9-]+/gi, '$1****');
+    if (/SWIFT/i.test(label) && !next.includes('****') && /^[A-Za-z0-9\s-]+$/.test(next.trim()) && next.trim()) {
+      return '****';
+    }
+  }
+  if (sensitiveLabel || /IBAN/i.test(next) || /\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b/.test(next)) {
+    // Mask IBAN patterns first
+    next = next.replace(/(?<![A-Za-z0-9-])[A-Za-z]{2}\d{2}(?:[A-Za-z0-9]{10,30}|(?:[ -][A-Za-z0-9]{4}){2,7}(?:[ -][A-Za-z0-9]{1,3})?)(?![A-Za-z0-9-])/g, match => {
+      const compact = match.replace(/[\s-]/g, '');
+      return compact.length >= 12 ? maskBankAccountNo(compact) : match;
+    });
+    // Mask 8+ digit bank account numbers while preserving ISO dates
+    next = next.replace(/(?<![A-Za-z0-9-])(?:\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?|\d[\d -]{6,}\d)(?![A-Za-z0-9-])/g, match => {
+      if (/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/.test(match)) return match;
+      const digits = match.replace(/[\s-]/g, '');
+      return digits.length >= 8 ? maskBankAccountNo(digits) : match;
+    });
+  }
+  return next;
+}
+
+function stripQuotationForAssistantReview(row: any, canViewProfit: boolean): any {
+  if (!row || typeof row !== 'object' || canViewProfit) return row;
+  const stripMarginFloor = (line: any) =>
+    line && typeof line === 'object' && 'marginFloor' in line
+      ? (({ marginFloor: _mf, ...rest }) => rest)(line)
+      : line;
+  const stripApproval = (approval: any) => {
+    if (!approval || typeof approval !== 'object' || Array.isArray(approval)) return approval;
+    return {
+      ...approval,
+      ...(Array.isArray(approval.details) ? { details: approval.details.filter((d: any) => !isSensitiveMarginDetail(d)) } : {}),
+      ...(typeof approval.note === 'string' && approval.note ? { note: maskQuotationCostText(approval.note) } : {}),
+      ...(typeof approval.reason === 'string' && approval.reason ? { reason: maskQuotationCostText(approval.reason) } : {}),
+    };
+  };
+  return {
+    ...row,
+    ...(Array.isArray(row.lines) ? { lines: row.lines.map(stripMarginFloor) } : {}),
+    ...(row.approval ? { approval: stripApproval(row.approval) } : {}),
+  };
+}
+
+function maskPaymentRequestForAssistantReview(row: any): any {
+  if (!row || typeof row !== 'object') return row;
+  const rawPayee = row.payee && typeof row.payee === 'object' ? row.payee : undefined;
+  const payee = rawPayee
+    ? (() => {
+        const { swift, accountNo, account, ...rest } = rawPayee;
+        return {
+          ...rest,
+          ...(accountNo !== undefined ? { accountNo: maskBankAccountNo(accountNo) } : {}),
+          ...(account !== undefined ? { account: maskBankAccountNo(account) } : {}),
+          ...(typeof swift === 'string' && swift.trim() ? { swift: '****' } : {}),
+        };
+      })()
+    : row.payee;
+  const snapshot = Array.isArray(row.snapshot)
+    ? row.snapshot.map((entry: any) => {
+        if (!entry || typeof entry !== 'object' || typeof entry.value !== 'string') return entry;
+        const label = typeof entry.label === 'string' ? entry.label : '';
+        return { ...entry, value: maskReviewDetailText(label, entry.value) };
+      })
+    : row.snapshot;
+  return { ...row, ...(rawPayee ? { payee } : {}), ...(Array.isArray(row.snapshot) ? { snapshot } : {}) };
+}
+
+type ScopedPendingReview = {
+  task: MistReviewTask;
+  isReviewer: boolean;
+  isRequester: boolean;
+  isPrimaryReviewer: boolean;
+  safeDetails: Array<{ label: string; value: string }>;
+};
+
+function collectScopedPendingReviews(state: MistState, actor: TokenPayload): ScopedPendingReview[] {
+  const canViewProfit = hasScope(actor, 'sensitive:profit');
+  const ceilingAllowsAdmin = !actor.permissionCeiling
+    || actor.permissionCeiling.includes('*')
+    || actor.permissionCeiling.includes('users:admin');
+  const isAdminOrOwner = Boolean(
+    ceilingAllowsAdmin && (hasScope(actor, 'users:admin') || actor.permissions?.includes('*')),
+  );
+  const normalizedState = {
+    ...state,
+    orders: Array.isArray(state.orders) ? state.orders : [],
+    orderLines: Array.isArray(state.orderLines) ? state.orderLines : [],
+    productions: Array.isArray(state.productions) ? state.productions : [],
+    fulfillment: {
+      ...(state.fulfillment ?? {}),
+      purchases: Array.isArray(state.fulfillment?.purchases) ? state.fulfillment.purchases : [],
+      productionFacts: Array.isArray(state.fulfillment?.productionFacts) ? state.fulfillment.productionFacts : [],
+      qcTasks: Array.isArray(state.fulfillment?.qcTasks) ? state.fulfillment.qcTasks : [],
+      qcReports: Array.isArray(state.fulfillment?.qcReports) ? state.fulfillment.qcReports : [],
+      stockCounts: Array.isArray(state.fulfillment?.stockCounts) ? state.fulfillment.stockCounts : [],
+      shipments: Array.isArray(state.fulfillment?.shipments) ? state.fulfillment.shipments : [],
+    },
+    market: {
+      ...(state.market ?? {}),
+      quotations: Array.isArray(state.market?.quotations)
+        ? state.market.quotations.map(q => stripQuotationForAssistantReview(q, canViewProfit))
+        : [],
+    },
+    platform: {
+      ...(state.platform ?? {}),
+      risks: Array.isArray(state.platform?.risks) ? state.platform.risks : [],
+      claims: Array.isArray(state.platform?.claims) ? state.platform.claims : [],
+    },
+    payables: state.payables
+      ? {
+          ...state.payables,
+          requests: Array.isArray(state.payables.requests)
+            ? state.payables.requests.map(maskPaymentRequestForAssistantReview)
+            : [],
+        }
+      : undefined,
+  } as MistState;
+
+  let reviewTasks: MistReviewTask[];
+  try {
+    reviewTasks = getMistReviewTasks(normalizedState);
+  } catch {
+    reviewTasks = [];
+    for (const collect of [
+      getOrderGovernanceReviews,
+      getFulfillmentReviews,
+      getProductionIntakeReviews,
+      getQcConcessionReviews,
+      getStockCountReviews,
+      getMarketReviews,
+      getPlatformReviews,
+      getPayableReviews,
+    ]) {
+      try {
+        reviewTasks.push(...collect(normalizedState));
+      } catch {
+        // Isolate malformed slices so healthy review sources remain visible.
+      }
+    }
+  }
+
+  const scoped: ScopedPendingReview[] = [];
+  for (const task of reviewTasks) {
+    if (task.status !== 'pending') continue;
+    const isReviewer = Boolean(task.reviewerIds.includes(actor.userId) && hasScope(actor, task.requiredPermission as any));
+    const isRequester = task.requesterId === actor.userId;
+    if (!isReviewer && !isRequester && !isAdminOrOwner) continue;
+    const safeDetails = (task.details ?? [])
+      .filter(d => canViewProfit || !isSensitiveMarginDetail(d))
+      .map(d => {
+        const label = String(d.label ?? '');
+        let value = maskReviewDetailText(label, String(d.value ?? ''));
+        if (!canViewProfit && task.kind === 'quotation') {
+          value = maskQuotationCostText(value);
+        }
+        return { label, value };
+      });
+    scoped.push({
+      task,
+      isReviewer,
+      isRequester,
+      isPrimaryReviewer: isReviewer && task.reviewerIds[0] === actor.userId,
+      safeDetails,
+    });
+  }
+  return scoped;
+}
+
 function buildSummary(state: MistWorkspaceEnvelope['state'], actor: TokenPayload): Record<string, number> {
   const summary: Record<string, number> = {};
-  if (hasScope(actor, 'orders:read')) summary.orders = state.orders.length;
-  if (hasScope(actor, 'invoices:read')) summary.invoices = state.invoices.length;
-  if (hasScope(actor, 'risk:read')) summary.unresolvedRisks = (state.platform?.risks ?? []).filter(r => r.state !== 'Resolved').length;
-  if (hasScope(actor, 'quotations:read') && (state.market?.quotations?.length ?? 0) > 0) summary.quotations = state.market!.quotations.length;
-  if (hasScope(actor, 'production:read')) {
-    const openProductions = (state.productions ?? []).filter(p => !p.closed).length;
+  if (hasScope(actor, 'orders:read') && Array.isArray(state?.orders)) summary.orders = state.orders.length;
+  if (hasScope(actor, 'invoices:read') && Array.isArray(state?.invoices)) summary.invoices = state.invoices.length;
+  if (hasScope(actor, 'risk:read') && Array.isArray(state?.platform?.risks)) summary.unresolvedRisks = state.platform!.risks.filter(r => r.state !== 'Resolved').length;
+  if (hasScope(actor, 'quotations:read') && Array.isArray(state?.market?.quotations) && state.market!.quotations.length > 0) summary.quotations = state.market!.quotations.length;
+  if (hasScope(actor, 'production:read') && Array.isArray(state?.productions)) {
+    const openProductions = state.productions.filter(p => !p.closed).length;
     if (openProductions > 0) summary.productions = openProductions;
   }
-  if (hasScope(actor, 'aftersales:read') && (state.platform?.claims?.length ?? 0) > 0) summary.claims = state.platform!.claims.length;
-  if (hasScope(actor, 'suppliers:read') && (state.market?.suppliers?.length ?? 0) > 0) summary.suppliers = state.market!.suppliers.length;
-  if (hasScope(actor, 'products:read') && (state.market?.products?.length ?? 0) > 0) summary.products = state.market!.products.length;
-  if (hasScope(actor, 'pricing:read') && Array.isArray(state.platform?.fabricCostStandards) && state.platform.fabricCostStandards.length > 0) summary.fabricCostStandards = state.platform.fabricCostStandards.length;
+  if (hasScope(actor, 'aftersales:read') && Array.isArray(state?.platform?.claims) && state.platform!.claims.length > 0) summary.claims = state.platform!.claims.length;
+  if (hasScope(actor, 'suppliers:read') && Array.isArray(state?.market?.suppliers) && state.market!.suppliers.length > 0) summary.suppliers = state.market!.suppliers.length;
+  if (hasScope(actor, 'products:read') && Array.isArray(state?.market?.products) && state.market!.products.length > 0) summary.products = state.market!.products.length;
+  if (hasScope(actor, 'pricing:read') && Array.isArray(state?.platform?.fabricCostStandards) && state.platform.fabricCostStandards.length > 0) summary.fabricCostStandards = state.platform.fabricCostStandards.length;
+  if (hasScope(actor, 'customs:read') && Array.isArray(state?.fulfillment?.customs) && state.fulfillment!.customs.length > 0) summary.customs = state.fulfillment!.customs.length;
+  if (hasScope(actor, 'tax:read') && Array.isArray(state?.exportRebate?.claims) && state.exportRebate!.claims.length > 0) summary.exportRebates = state.exportRebate!.claims.length;
+  if (hasScope(actor, 'vouchers:write') && Array.isArray(state?.bankAccounts) && state.bankAccounts!.length > 0) summary.bankAccounts = state.bankAccounts!.length;
+  if (hasScope(actor, 'bom:read') && Array.isArray(state?.platform?.boms) && state.platform!.boms.length > 0) summary.boms = state.platform!.boms.length;
   return summary;
 }
 
@@ -1438,14 +1730,78 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
   };
 
+  let customerHoldById: Map<string, { reason: string; at: string; actor: string }> | undefined;
+  const customerHoldOf = (customerId?: string) => {
+    if (!customerId) return undefined;
+    if (!customerHoldById) {
+      customerHoldById = new Map();
+      for (const rel of state.market?.relations ?? []) {
+        if (rel.customerId && rel.hold) {
+          customerHoldById.set(rel.customerId, { reason: rel.hold.reason, at: rel.hold.at, actor: rel.hold.actor });
+        }
+      }
+    }
+    return customerHoldById.get(customerId);
+  };
+
+  let productionFactById: Map<string, NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['productionFacts'][number]> | undefined;
+  const productionFactOf = (productionId?: string) => {
+    if (!productionId) return undefined;
+    if (!productionFactById) {
+      productionFactById = new Map();
+      for (const pf of state.fulfillment?.productionFacts ?? []) {
+        if (pf.productionId) productionFactById.set(pf.productionId, pf);
+      }
+    }
+    return productionFactById.get(productionId);
+  };
+
+  let qcReportById: Map<string, NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['qcReports'][number]> | undefined;
+  let latestQcReportByTaskId: Map<string, NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['qcReports'][number]> | undefined;
+  const latestQcReportOf = (t: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['qcTasks'][number]) => {
+    if (!qcReportById) {
+      qcReportById = new Map();
+      latestQcReportByTaskId = new Map();
+      for (const rep of state.fulfillment?.qcReports ?? []) {
+        qcReportById.set(rep.id, rep);
+        const prev = latestQcReportByTaskId.get(rep.taskId);
+        if (!prev || String(rep.reviewedAt ?? '').localeCompare(String(prev.reviewedAt ?? '')) >= 0) {
+          latestQcReportByTaskId.set(rep.taskId, rep);
+        }
+      }
+    }
+    const lastId = t.reportIds?.length ? t.reportIds[t.reportIds.length - 1] : undefined;
+    return (lastId ? qcReportById.get(lastId) : undefined) ?? latestQcReportByTaskId?.get(t.id);
+  };
+
+  let shipmentById: Map<string, NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['shipments'][number]> | undefined;
+  const shipmentOf = (shipmentId?: string) => {
+    if (!shipmentId) return undefined;
+    if (!shipmentById) {
+      shipmentById = new Map();
+      for (const shp of state.fulfillment?.shipments ?? []) shipmentById.set(shp.id, shp);
+    }
+    return shipmentById.get(shipmentId);
+  };
+
+  let cachedPendingReviews: ScopedPendingReview[] | undefined;
+  const scopedPendingReviews = () => {
+    if (!cachedPendingReviews) cachedPendingReviews = collectScopedPendingReviews(state, actor);
+    return cachedPendingReviews;
+  };
+
   const buildCustomerFact = (r: MistWorkspaceEnvelope['state']['customers'][number]): Fact => {
     const ocs = customerOrderCodesOf(r.id);
+    const hold = customerHoldOf(r.id);
     return {
       source: { id: 'customers:' + r.id, label: r.name, view: 'crm', entityId: r.id },
       scope: 'relations:read',
       matchKeys: [r.code, r.name].filter(Boolean) as string[],
       orderCodes: ocs,
-      data: { customer: r.name, code: r.code, country: r.country, grade: r.grade, currency: r.currency, terms: r.terms, owner: r.owner, orders: ocs },
+      data: {
+        customer: r.name, code: r.code, country: r.country, grade: r.grade, currency: r.currency, terms: r.terms, owner: r.owner, orders: ocs,
+        ...(hold ? { hold: { reason: hold.reason, at: hold.at, actor: hold.actor } } : {}),
+      },
     };
   };
 
@@ -1481,12 +1837,17 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildProductionFact = (p: MistWorkspaceEnvelope['state']['productions'][number]): Fact => {
     const oc = p.order || orderCodeOf(p.orderId);
+    const hold = productionFactOf(p.id)?.hold;
     return {
       source: { id: 'productions:' + p.id, label: p.code, view: 'production-board', entityId: p.id },
       scope: 'production:read',
       matchKeys: [p.code, p.name, oc, p.factory].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
-      data: { production: p.code, order: oc, name: p.name, factory: p.factory, qty: p.qty, due: p.due, pct: p.pct, stage: p.col, ...(p.risk ? { risk: p.risk } : {}) },
+      data: {
+        production: p.code, order: oc, name: p.name, factory: p.factory, qty: p.qty, due: p.due, pct: p.pct, stage: p.col,
+        ...(p.risk ? { risk: p.risk } : {}),
+        ...(hold ? { hold: { category: hold.category, reason: hold.reason, at: hold.at, actor: hold.actor } } : {}),
+      },
     };
   };
 
@@ -1662,6 +2023,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildQcTaskFact = (t: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['qcTasks'][number]): Fact => {
     const oc = t.source.kind === 'orderLine' ? orderCodeOf(t.source.orderId) : undefined;
+    const latestReport = latestQcReportOf(t);
     return {
       source: { id: 'qcTasks:' + t.id, label: t.code, view: 'qc-workbench', entityId: t.id },
       scope: 'qc:read',
@@ -1670,6 +2032,19 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       data: {
         qcTask: t.code, kind: t.kind, domain: t.domain, factory: t.factory, location: t.location,
         due: t.due, assignee: t.assignee, state: t.state, reportCount: t.reportIds?.length ?? 0,
+        ...(latestReport
+          ? {
+              latestReport: {
+                report: latestReport.report,
+                result: latestReport.result,
+                reviewer: latestReport.reviewer,
+                reviewedAt: latestReport.reviewedAt,
+                ...(latestReport.opinion ? { opinion: String(latestReport.opinion).slice(0, 160) } : {}),
+                ...(latestReport.aql?.outcome ? { aqlOutcome: latestReport.aql.outcome } : {}),
+                ...(latestReport.fabricInspection?.outcome ? { fabricOutcome: latestReport.fabricInspection.outcome } : {}),
+              },
+            }
+          : {}),
         ...(oc ? { order: oc } : {}),
       },
     };
@@ -1706,6 +2081,144 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       version: std.version, active: std.active, effectiveFrom: std.effectiveFrom,
       orderTierCount: std.orderTiers?.length ?? 0, finishAddonCount: std.finishAddons?.length ?? 0,
       ...(canViewCost && std.note ? { note: std.note.slice(0, 120) } : {}),
+    },
+  });
+
+  const buildCustomsFact = (c: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['customs'][number]): Fact => {
+    const shp = shipmentOf(c.shipmentId);
+    const ocs = [...new Set((shp?.lines ?? []).map(l => orderCodeOf(l.orderId)).filter(Boolean) as string[])];
+    return {
+      source: { id: 'customs:' + c.id, label: c.code, view: 'customs', entityId: c.id },
+      scope: 'customs:read',
+      matchKeys: [c.code, c.declarationNo, c.hsCode, c.broker, shp?.code, ...ocs].filter(Boolean) as string[],
+      orderCodes: ocs,
+      data: {
+        customs: c.code, status: c.status, declarationNo: c.declarationNo, hsCode: c.hsCode,
+        broker: c.broker, origin: c.origin, tradeMode: c.tradeMode, declaredAt: c.declaredAt, clearedAt: c.clearedAt,
+        ...(c.channel ? { channel: c.channel } : {}),
+        ...(shp?.code ? { shipment: shp.code } : {}),
+        ...(ocs.length ? { orders: ocs } : {}),
+        ...(c.note ? { note: String(c.note).slice(0, 120) } : {}),
+      },
+    };
+  };
+
+  const buildExportRebateFact = (c: NonNullable<MistWorkspaceEnvelope['state']['exportRebate']>['claims'][number]): Fact => {
+    const ocs = [...new Set((c.orderIds ?? []).map(oid => orderCodeOf(oid)).filter(Boolean) as string[])];
+    const canViewTaxBase = !c.taxMasked && hasScope(actor, 'sensitive:tax_base');
+    return {
+      source: { id: 'exportRebate:' + c.id, label: c.code, view: 'customs', entityId: c.id },
+      scope: 'tax:read',
+      matchKeys: [c.code, c.customsCode, c.declarationNo, c.shipmentCode, c.hsCode, ...ocs].filter(Boolean) as string[],
+      orderCodes: ocs,
+      data: {
+        rebateClaim: c.code, customs: c.customsCode, declarationNo: c.declarationNo,
+        shipment: c.shipmentCode, hsCode: c.hsCode, rate: c.rate, state: c.state,
+        filedAt: c.filedAt, exportDate: c.exportDate,
+        ...(canViewTaxBase ? { taxable: c.taxable, expected: c.expected } : { taxMasked: true }),
+        ...(ocs.length ? { orders: ocs } : {}),
+      },
+    };
+  };
+
+  const buildBankAccountFact = (a: NonNullable<MistWorkspaceEnvelope['state']['bankAccounts']>[number]): Fact => ({
+    source: { id: 'bankAccounts:' + a.id, label: `${a.code} ${a.name}`.trim(), view: 'payment-vouchers', entityId: a.id },
+    scope: 'vouchers:write',
+    matchKeys: [a.code, a.name, a.bankName, a.currency].filter(Boolean) as string[],
+    orderCodes: [],
+    data: {
+      accountCode: a.code, name: a.name, bankName: a.bankName, accountNoMasked: maskBankAccountNo(a.accountNo),
+      currency: a.currency, openingDate: a.openingDate, openingBalance: a.openingBalance,
+      ...(a.closed ? { closed: true, closedDate: a.closed.date } : { active: true }),
+    },
+  });
+
+  const buildBomFact = (b: NonNullable<MistWorkspaceEnvelope['state']['platform']>['boms'][number]): Fact => {
+    const oc = orderCodeOf(b.orderId);
+    return {
+      source: { id: 'boms:' + b.id, label: b.code, view: 'bom', entityId: b.id },
+      scope: 'bom:read',
+      matchKeys: [b.code, b.description, oc].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: {
+        bom: b.code, ...(oc ? { order: oc } : {}), description: String(b.description ?? '').slice(0, 120),
+        currency: b.currency, ...(b.unit ? { unit: b.unit } : {}), lineCount: b.lines?.length ?? 0, state: b.state,
+        ...(canViewCost ? { labor: b.labor, overhead: b.overhead, total: b.total } : { costMasked: true }),
+      },
+    };
+  };
+
+  const buildPendingReviewFact = (entry: ScopedPendingReview): Fact => {
+    const { task, isReviewer, isRequester, isPrimaryReviewer, safeDetails } = entry;
+    const oc = task.target?.view === 'orders/detail' ? orderCodeOf(task.target.id) : undefined;
+    return {
+      source: { id: 'pendingReviews:' + task.id, label: task.title, view: 'approvals', entityId: task.id },
+      scope: 'ai:chat',
+      matchKeys: [task.title, task.kind, oc].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: {
+        review: task.title,
+        kind: task.kind,
+        status: task.status,
+        submittedAt: task.submittedAt,
+        myRole: isReviewer ? 'reviewer' : isRequester ? 'requester' : 'observer',
+        canReview: isReviewer,
+        isPrimaryReviewer,
+        ...(task.signatureRequired ? { signatureRequired: true } : {}),
+        details: safeDetails.slice(0, 10),
+        ...(oc ? { order: oc } : {}),
+      },
+    };
+  };
+
+  const isTaskVisibleToActor = (t: MistWorkspaceEnvelope['state']['tasks'][number]): boolean => {
+    const assignedDirect = Array.isArray(t.assigneeIds) && t.assigneeIds.includes(actor.userId);
+    const assignedByRole = typeof t.permission === 'string' && Boolean(t.permission) && hasScope(actor, t.permission as any);
+    const unassignedShared = (!Array.isArray(t.assigneeIds) || t.assigneeIds.length === 0) && !t.permission;
+    return assignedDirect || assignedByRole || unassignedShared;
+  };
+
+  const buildTaskFact = (t: MistWorkspaceEnvelope['state']['tasks'][number]): Fact => {
+    const oc = t.target?.view === 'orders/detail' ? orderCodeOf(t.target.id) : undefined;
+    return {
+      source: { id: 'tasks:' + t.id, label: t.title, view: t.target?.view || 'cockpit', entityId: t.target?.id || t.id },
+      scope: 'ai:chat',
+      matchKeys: [t.title, t.kind, oc].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: {
+        task: t.title, due: t.due, done: t.done, kind: t.kind,
+        ...(t.note ? { note: String(t.note).slice(0, 140) } : {}),
+        ...(oc ? { order: oc } : {}),
+      },
+    };
+  };
+
+  const buildDocumentFact = (doc: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['documents'][number]): Fact => {
+    const oc = orderCodeOf(doc.orderId);
+    const shp = shipmentOf(doc.shipmentId);
+    return {
+      source: { id: 'documents:' + doc.id, label: doc.number || doc.title || doc.type, view: 'document-center', entityId: doc.id },
+      scope: 'customs:read',
+      matchKeys: [doc.number, doc.externalRef, doc.title, doc.type, oc, shp?.code].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: {
+        document: doc.number || doc.title || doc.type, type: doc.type, status: doc.status, version: doc.version,
+        ...(doc.externalRef ? { externalRef: doc.externalRef } : {}),
+        ...(doc.dueDate ? { dueDate: doc.dueDate } : {}),
+        ...(doc.issuedAt ? { issuedAt: doc.issuedAt } : {}),
+        ...(shp?.code ? { shipment: shp.code } : {}),
+        ...(oc ? { order: oc } : {}),
+      },
+    };
+  };
+
+  const buildCalendarFact = (ev: MistWorkspaceEnvelope['state']['calendar'][number]): Fact => ({
+    source: { id: 'calendar:' + ev.id, label: ev.title, view: 'calendar', entityId: ev.id },
+    scope: 'ai:chat',
+    matchKeys: [ev.title, ev.date].filter(Boolean) as string[],
+    orderCodes: [],
+    data: {
+      event: ev.title, date: ev.date, time: ev.time, ...(ev.note ? { note: String(ev.note).slice(0, 140) } : {}),
     },
   });
 
@@ -1805,6 +2318,38 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         case 'fabricCostStandards': {
           const r = (state.platform?.fabricCostStandards ?? []).find(item => item.id === entityId);
           return r ? buildFabricCostStandardFact(r) : undefined;
+        }
+        case 'customs': {
+          const r = (state.fulfillment?.customs ?? []).find(item => item.id === entityId);
+          return r ? buildCustomsFact(r) : undefined;
+        }
+        case 'exportRebate': {
+          const r = (state.exportRebate?.claims ?? []).find(item => item.id === entityId);
+          return r ? buildExportRebateFact(r) : undefined;
+        }
+        case 'bankAccounts': {
+          const r = (state.bankAccounts ?? []).find(item => item.id === entityId);
+          return r ? buildBankAccountFact(r) : undefined;
+        }
+        case 'boms': {
+          const r = (state.platform?.boms ?? []).find(item => item.id === entityId);
+          return r ? buildBomFact(r) : undefined;
+        }
+        case 'pendingReviews': {
+          const r = scopedPendingReviews().find(item => item.task.id === entityId);
+          return r ? buildPendingReviewFact(r) : undefined;
+        }
+        case 'tasks': {
+          const r = (state.tasks ?? []).find(item => item.id === entityId && isTaskVisibleToActor(item));
+          return r ? buildTaskFact(r) : undefined;
+        }
+        case 'documents': {
+          const r = (state.fulfillment?.documents ?? []).find(item => item.id === entityId);
+          return r ? buildDocumentFact(r) : undefined;
+        }
+        case 'calendar': {
+          const r = (state.calendar ?? []).find(item => item.id === entityId && (!item.ownerId || item.ownerId === actor.userId));
+          return r ? buildCalendarFact(r) : undefined;
         }
         default:
           return undefined;
@@ -2032,13 +2577,14 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       }
     }
     if (want('customers') && hasScope(actor, 'relations:read')) {
+      const asksHold = /(?:冻结|停单|\bhold\b)/i.test(message);
       for (const r of state.customers) {
         entries.push({
           id: 'customers:' + r.id,
           view: 'crm',
           label: () => r.name,
           matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.name, target),
-          matchesMessage: () => hitKey(r.code) || hitKey(r.name),
+          matchesMessage: () => hitKey(r.code) || hitKey(r.name) || (asksHold && Boolean(customerHoldOf(r.id))),
           matchesOrderCodes: codes => anyOrderCodeInSet(customerOrderCodesOf(r.id), oc => oc, codes),
           build: () => buildCustomerFact(r),
         });
@@ -2087,6 +2633,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       }
     }
     if (want('productions') && hasScope(actor, 'production:read')) {
+      const asksHold = /(?:暂停|异常|停产|\bhold\b)/i.test(message);
       for (const p of state.productions ?? []) {
         if (p.closed) continue;
         entries.push({
@@ -2096,7 +2643,8 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           matchesKeyExact: target =>
             exactKey(p.code, target) || exactKey(p.name, target) || exactKey(p.order || orderCodeOf(p.orderId), target) || exactKey(p.factory, target),
           matchesMessage: () =>
-            hitKey(p.code) || hitKey(p.name) || hitKey(p.order || orderCodeOf(p.orderId)) || hitKey(p.factory),
+            hitKey(p.code) || hitKey(p.name) || hitKey(p.order || orderCodeOf(p.orderId)) || hitKey(p.factory)
+            || (asksHold && Boolean(productionFactOf(p.id)?.hold)),
           matchesOrderCodes: codes => {
             const oc = p.order || orderCodeOf(p.orderId);
             return Boolean(oc && codes.has(oc));
@@ -2266,6 +2814,110 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         });
       }
     }
+    if (want('customs') && hasScope(actor, 'customs:read')) {
+      for (const c of state.fulfillment?.customs ?? []) {
+        const shp = shipmentOf(c.shipmentId);
+        entries.push({
+          id: 'customs:' + c.id,
+          view: 'customs',
+          label: () => c.code,
+          matchesKeyExact: target =>
+            exactKey(c.code, target) || exactKey(c.declarationNo, target) || exactKey(c.hsCode, target)
+            || exactKey(c.broker, target) || exactKey(shp?.code, target)
+            || exactAnyOrder(shp?.lines, l => orderCodeOf(l.orderId), target),
+          matchesMessage: () =>
+            hitKey(c.code) || hitKey(c.declarationNo) || hitKey(c.hsCode)
+            || hitKey(c.broker) || hitKey(shp?.code)
+            || hitAnyLineOrder(shp?.lines, l => orderCodeOf(l.orderId)),
+          matchesOrderCodes: codes => anyOrderCodeInSet(shp?.lines, l => orderCodeOf(l.orderId), codes),
+          build: () => buildCustomsFact(c),
+        });
+      }
+    }
+    if (want('exportRebate') && hasScope(actor, 'tax:read')) {
+      for (const c of state.exportRebate?.claims ?? []) {
+        entries.push({
+          id: 'exportRebate:' + c.id,
+          view: 'customs',
+          label: () => c.code,
+          matchesKeyExact: target =>
+            exactKey(c.code, target) || exactKey(c.customsCode, target) || exactKey(c.declarationNo, target)
+            || exactKey(c.shipmentCode, target) || exactKey(c.hsCode, target)
+            || exactAnyOrder(c.orderIds, oid => orderCodeOf(oid), target),
+          matchesMessage: () =>
+            hitKey(c.code) || hitKey(c.customsCode) || hitKey(c.declarationNo)
+            || hitKey(c.shipmentCode) || hitKey(c.hsCode)
+            || hitAnyLineOrder(c.orderIds, oid => orderCodeOf(oid)),
+          matchesOrderCodes: codes => anyOrderCodeInSet(c.orderIds, oid => orderCodeOf(oid), codes),
+          build: () => buildExportRebateFact(c),
+        });
+      }
+    }
+    if (want('bankAccounts') && hasScope(actor, 'vouchers:write')) {
+      for (const a of state.bankAccounts ?? []) {
+        entries.push({
+          id: 'bankAccounts:' + a.id,
+          view: 'payment-vouchers',
+          label: () => `${a.code} ${a.name}`.trim(),
+          matchesKeyExact: target => exactKey(a.code, target) || exactKey(a.name, target) || exactKey(a.bankName, target),
+          matchesMessage: () => hitKey(a.code) || hitKey(a.name) || hitKey(a.bankName),
+          matchesOrderCodes: () => false,
+          build: () => buildBankAccountFact(a),
+        });
+      }
+    }
+    if (want('bom') && hasScope(actor, 'bom:read')) {
+      for (const b of state.platform?.boms ?? []) {
+        entries.push({
+          id: 'boms:' + b.id,
+          view: 'bom',
+          label: () => b.code,
+          matchesKeyExact: target => exactKey(b.code, target) || exactKey(b.description, target) || exactKey(orderCodeOf(b.orderId), target),
+          matchesMessage: () => hitKey(b.code) || hitKey(b.description) || hitKey(orderCodeOf(b.orderId)),
+          matchesOrderCodes: codes => {
+            const oc = orderCodeOf(b.orderId);
+            return Boolean(oc && codes.has(oc));
+          },
+          build: () => buildBomFact(b),
+        });
+      }
+    }
+    if (want('pendingReviews')) {
+      const reviews = scopedPendingReviews();
+      if (reviews.length > 0) summary.pendingReviews = reviews.length;
+      const asksApprovals = /(?:审批|待审|待批|放行|签字|提级|\b(?:approval|approvals|review|reviews)\b)/i.test(message);
+      for (const rev of reviews) {
+        const oc = rev.task.target?.view === 'orders/detail' ? orderCodeOf(rev.task.target.id) : undefined;
+        entries.push({
+          id: 'pendingReviews:' + rev.task.id,
+          view: 'approvals',
+          label: () => rev.task.title,
+          matchesKeyExact: target => exactKey(rev.task.title, target) || exactKey(oc, target),
+          matchesMessage: () => hitKey(rev.task.title) || hitKey(oc) || asksApprovals,
+          matchesOrderCodes: codes => Boolean(oc && codes.has(oc)),
+          build: () => buildPendingReviewFact(rev),
+        });
+      }
+    }
+    if (want('tasks')) {
+      const asksTasks = /(?:待办|超期|未办|督办|\b(?:todo|todos|task|tasks)\b)/i.test(message);
+      let openMyTaskCount = 0;
+      for (const t of state.tasks ?? []) {
+        if (t.done || !isTaskVisibleToActor(t)) continue;
+        openMyTaskCount += 1;
+        const oc = t.target?.view === 'orders/detail' ? orderCodeOf(t.target.id) : undefined;
+        entries.push({
+          id: 'tasks:' + t.id,
+          view: 'cockpit',
+          label: () => t.title,
+          matchesKeyExact: target => exactKey(t.title, target) || exactKey(oc, target),
+          matchesMessage: () => hitKey(t.title) || hitKey(oc) || asksTasks,
+          matchesOrderCodes: codes => Boolean(oc && codes.has(oc)),
+          build: () => buildTaskFact(t),
+        });
+      }
+      if (openMyTaskCount > 0) summary.openTasks = openMyTaskCount;
+    }
   };
 
   registerDomains(shouldScan, explicitOrderDomain);
@@ -2384,7 +3036,8 @@ const PAGE_GUIDE_PROMPT = `当资料中包含 currentPageContext（当前所在�
 5. 尊重控件的 active: true（不要重复引导用户去点当前已激活的页签，优先高亮业务主动作）；
 6. 若目标处于 disabled: true，请在 tip 中简洁说明其前置条件或 disabledReason；纯数据统计类问答不涉及界面操作时无需附加该代码块；
 7. 跨模块导航规则：当用户目标业务不在当前页面，且 currentPageTargets 包含对应模块的侧栏导航锚点（nav.<view>，如 nav.products、nav.orders、nav.quotations、nav.customs 等）时，绝不要停在当前页只高亮「今日待办」，必须立刻将该 nav.<view> 作为第 1 步输出 \`action: "navigate"\`（并带 \`continueAfterMount: true\`）切页；若用户追问「界面没变化 / 卡在刚才那一步」，请结合对话历史中用户真正想去的目标模块立即输出对应 \`nav.<view>\` 的 \`navigate\` + \`continueAfterMount: true\`（严禁引导 nav.assistant 或 nav.manual）；
-8. 跨页/开窗自动二次扫描续接（continueAfterMount）：如果用户想在**另一个页面或尚未打开的弹窗**里点开新建/录入或填写表单，而当前 currentPageTargets 中尚未渲染出这些新控件，请先输出 \`navigate\`（切到目标页面，例如进入数字档案用 \`nav.products\`）或安全的开窗 \`click\`（如点击「新建」「打开向导」等非提交按钮）并在该步标记 \`"continueAfterMount": true\`；系统会在新页面/新弹窗挂载完成后自动重新扫描最新控件并继续点开新建弹窗、填写字段与停在 confirm_gate，切勿提前猜测未渲染的字段 key。`;
+8. 跨页/开窗自动二次扫描续接（continueAfterMount）：如果用户想在**另一个页面或尚未打开的弹窗**里点开新建/录入或填写表单，而当前 currentPageTargets 中尚未渲染出这些新控件，请先输出 \`navigate\`（切到目标页面，例如进入数字档案用 \`nav.products\`）或安全的开窗 \`click\`（如点击「新建」「打开向导」等非提交按钮）并在该步标记 \`"continueAfterMount": true\`；系统会在新页面/新弹窗挂载完成后自动重新扫描最新控件并继续点开新建弹窗、填写字段与停在 confirm_gate，切勿提前猜测未渲染的字段 key；
+9. 首页类别精确导航规则：若当前在「我的工作」（cockpit）且用户明确指定新建某一细分业务类别（如「面料开发」「成衣开发」「面料订单」「成衣订单」），而首页快捷按钮（如 home.new-dev）默认进入另一类别表单时，不要直接点击该快捷按钮；应先输出对应模块的 \`nav.development\` 或 \`nav.orders\` 导航动作（\`action: "navigate"\` 且 \`"continueAfterMount": true\`），进入目标模块后再切换准确类别页签并打开新建表单。`;
 
 // Provider text is used only for classification and is never returned or logged.
 function unavailableModelReason(error: unknown): 'subscription-expired' | 'model-unavailable' | null {
@@ -2591,6 +3244,20 @@ export async function runMistAssistant(
     && !body.pageContext?.recordLabel
     && isSimpleGreetingOrIdentityQuestion(body.message);
   const usePageTargets = hasPageTargets && !isSimpleGreeting;
+  const isPureSoftwareGuide = !isFastContinuation
+    && !isPureUiAction
+    && !isSimpleGreeting
+    && body.sourceIds.length === 0
+    && !body.pageContext?.recordLabel
+    && isPureSoftwareGuideQuestion(body.message, body.currentView);
+  const isUiFormAction = !isFastContinuation
+    && !isPureUiAction
+    && !isSimpleGreeting
+    && !isPureSoftwareGuide
+    && usePageTargets
+    && body.sourceIds.length === 0
+    && !body.pageContext?.recordLabel
+    && isUiFormCreateOrEditCommand(body.message);
   const assistantStatus = getMistAssistantStatus(deps);
   if (!assistantStatus.configured) deny('MIST_ASSISTANT_NOT_CONFIGURED', '服务器尚未配置可用模型，请联系管理员配置模型后重试', 503);
 
@@ -2609,13 +3276,15 @@ export async function runMistAssistant(
   timer.unref?.();
   let releaseSlot: (() => void) | undefined;
   try {
-    const context = (isFastContinuation || isPureUiAction || isSimpleGreeting)
+    const context = (isFastContinuation || isPureUiAction || isSimpleGreeting || isUiFormAction)
       ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: {} as Record<string, number> }
-      : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext);
+      : isPureSoftwareGuide
+        ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: buildSummary(workspace.state, actor) }
+        : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext);
     releaseSlot = await lane.acquire(assistantCompanyKey(workspace, actor), controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     const manualView = body.currentView?.split(':')[0];
-    const softwareGuide = !isFastContinuation && !isPureUiAction && !isSimpleGreeting && needsSoftwareGuide(body.message, manualView)
+    const softwareGuide = !isFastContinuation && !isPureUiAction && !isSimpleGreeting && !isUiFormAction && needsSoftwareGuide(body.message, manualView)
       ? searchManualGuides(body.message, { currentView: manualView, limit: 3 })
       : [];
     const currentPage = viewDisplayLabel(body.currentView) ?? viewDisplayLabel(manualView);
@@ -2645,7 +3314,7 @@ export async function runMistAssistant(
       return Object.keys(next).length > 0 ? next : undefined;
     })();
     const allowedTargetKeys = new Set((body.pageTargets ?? []).map(t => t.key));
-    const rawFacts = (isFastContinuation || isPureUiAction)
+    const rawFacts = (isFastContinuation || isPureUiAction || isUiFormAction)
       ? {
           today,
           workspace: { name: workspace.name },
@@ -2685,7 +3354,7 @@ export async function runMistAssistant(
           ? '\nLanguage: English for human-readable text only (<= 20 words progress sentence); keep JSON keys, target keys and exact option values unchanged.'
           : '\n语言：简体中文（仅人类可读文案用中文，JSON 键、target 与选项值保持原样）。')
       : buildAssistantSystemPrompt(hasPageTargets, body.locale)
-        + (!isSimpleGreeting && (usePageTargets || mergedPageContext) ? '\n' + PAGE_GUIDE_PROMPT : '')
+        + (usePageTargets ? '\n' + PAGE_GUIDE_PROMPT : '')
         + rolePrompt
         + '\n'
         + responseLanguagePrompt(body.locale);
@@ -2706,6 +3375,7 @@ export async function runMistAssistant(
       systemPrompt,
       messages,
       temperature: isFastContinuation ? 0.1 : 0.2,
+      disableThinking: true,
       signal: controller.signal,
       deadlineAt,
       ...(credFilter ? { onDelta: deltaFilter ? deltaFilter.push : credFilter.push } : {}),

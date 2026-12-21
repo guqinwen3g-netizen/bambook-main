@@ -231,4 +231,46 @@ describe('Wave 39 Track 4: Wave 38 offline manuals and BUILTIN_GUIDES sync', () 
     expect(isPureSoftwareGuideQuestion('跨币种核销怎么填付款方关系依据？', 'payment-vouchers')).toBe(true);
     expect(isPureSoftwareGuideQuestion('公共电脑上保持登录 30 天怎么保护会话？', 'account')).toBe(true);
   });
+
+  it('W2-C P1-2: aligns drifted module labels, counts (73/444), and real approval/export paths across 7 wiki files with zero permission codes', () => {
+    const salesMgr = readRepoFile('wiki/roles/sales_manager.md');
+    const admin = readRepoFile('wiki/roles/admin.md');
+    const finance = readRepoFile('wiki/roles/finance.md');
+    const indexGuide = readRepoFile('wiki/pages/00-阅读指引.md');
+    const platformAi = readRepoFile('wiki/sop/platform-ai.md');
+    const agentTasks = readRepoFile('wiki/sop/agent-tasks.md');
+    const agentConnections = readRepoFile('wiki/sop/agent-connections.md');
+
+    expect(salesMgr).toContain('业务全景');
+    expect(salesMgr).not.toContain('全景看板');
+    expect(admin).toContain('业务全景');
+    expect(admin).not.toContain('全景看板');
+    expect(admin).toContain('印章');
+    expect(admin).toContain('设置记录');
+    expect(admin).toContain('审计日志');
+    expect(finance).toContain('账户与余额 → 应付与账务 → 凭证导出');
+    expect(indexGuide).toContain('数字档案');
+    expect(indexGuide).toContain('公司管理 → 印章');
+    expect(platformAi).toContain('73 类');
+    expect(platformAi).toContain('444 条');
+    expect(platformAi).toContain('444 条');
+    expect(platformAi).toContain('待我确认的 Agent 提议');
+    expect(agentTasks).toContain('73 类');
+    expect(agentTasks).toContain('444 条');
+    expect(agentTasks).toContain('待我确认的 Agent 提议');
+    expect(agentConnections).toContain('73 类');
+    expect(agentConnections).toContain('444 条');
+
+    for (const [name, content] of [
+      ['wiki/roles/sales_manager.md', salesMgr],
+      ['wiki/roles/admin.md', admin],
+      ['wiki/roles/finance.md', finance],
+      ['wiki/pages/00-阅读指引.md', indexGuide],
+      ['wiki/sop/platform-ai.md', platformAi],
+      ['wiki/sop/agent-tasks.md', agentTasks],
+      ['wiki/sop/agent-connections.md', agentConnections],
+    ]) {
+      expect(content, `${name} leaked internal permission code`).not.toMatch(PERM_CODE_RE);
+    }
+  });
 });

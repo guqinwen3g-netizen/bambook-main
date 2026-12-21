@@ -78,3 +78,50 @@ it('derives the default manual role across all 6 real roles from roles, labels, 
  expect(resolveManualRole({permissions:getDefaultScopeListForRole(SYSTEM_ROLE_IDS.ADMIN)})).toBe('admin');
  expect(resolveManualRole({permissions:getDefaultScopeListForRole(SYSTEM_ROLE_IDS.SUPER_ADMIN)})).toBe('admin');
 });
+
+it('P0-1 & P1-1: guards normalizeManualRole against non-string inputs and enforces unified priority with isDepartmentHead support', () => {
+  // React SyntheticEvent-like object or arbitrary non-string must return null cleanly without throwing
+  expect(normalizeManualRole({ type: 'click', nativeEvent: {} } as unknown as string)).toBeNull();
+  expect(normalizeManualRole(123 as unknown as string)).toBeNull();
+  expect(normalizeManualRole(true as unknown as string)).toBeNull();
+  expect(normalizeManualRole(undefined)).toBeNull();
+  expect(normalizeManualRole(null)).toBeNull();
+  expect(manualUrl('https://bambook.sylway.cloud/', '/', '', { type: 'click' } as unknown as any)).toBe('https://bambook.sylway.cloud/manual/');
+
+  // Unified priority: admin > finance > sales_manager > logistics > qc > sales
+  expect(resolveManualRole({ roles: ['finance', 'admin'] })).toBe('admin');
+  expect(resolveManualRole({ roles: ['sales_manager', 'finance'] })).toBe('finance');
+  expect(resolveManualRole({ roles: ['logistics', 'sales_manager'] })).toBe('sales_manager');
+  expect(resolveManualRole({ roles: ['qc', 'logistics'] })).toBe('logistics');
+  expect(resolveManualRole({ roles: ['sales', 'qc'] })).toBe('qc');
+  expect(resolveManualRole({ permissions: ['*', 'finance:write'] })).toBe('admin');
+
+  // isDepartmentHead + approval scope promotes sales to sales_manager before falling back to sales
+  expect(resolveManualRole({
+    roles: ['sales'],
+    isDepartmentHead: true,
+    permissions: ['orders:write', 'orders:approve:change_delivery'],
+  })).toBe('sales_manager');
+  expect(resolveManualRole({
+    roles: ['sales'],
+    isDepartmentHead: true,
+    permissions: ['procurement:approve'],
+  })).toBe('sales_manager');
+  // Department head on non-sales specialist roles preserves their primary role
+  expect(resolveManualRole({
+    roles: ['qc'],
+    isDepartmentHead: true,
+    permissions: ['qc:inspect', 'orders:approve:change_delivery'],
+  })).toBe('qc');
+  expect(resolveManualRole({
+    roles: ['logistics'],
+    isDepartmentHead: true,
+    permissions: ['logistics:handle', 'orders:approve:change_delivery'],
+  })).toBe('logistics');
+  // isDepartmentHead without approval scope stays sales
+  expect(resolveManualRole({
+    roles: ['sales'],
+    isDepartmentHead: true,
+    permissions: ['orders:write'],
+  })).toBe('sales');
+});

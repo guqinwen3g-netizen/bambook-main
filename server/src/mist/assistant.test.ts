@@ -10,7 +10,9 @@ import {
   extractGuideSteps,
   getMistAssistantStatus,
   isAssistantFastContinuationBody,
+  isAssistantLightweightAuthBody,
   isPureUiActionCommand,
+  isUiFormCreateOrEditCommand,
   resolveActorChineseRoleLabels,
   resolveAssistantRoleFromActor,
   runMistAssistant,
@@ -1667,9 +1669,9 @@ describe('runMistScopedCompletion direct lane', () => {
     expect(codeRes.sources.map(s => s.id)).toEqual(expect.arrayContaining(['orders:order', 'invoices:invoice']));
     expect(touched).toContain('email');
 
-    // 6) NIT-2: zero-direct-hit email query must not dump unrelated emails via fallbackViews
-    const noHitEmailRes = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '有哪些邮件' } }, f.deps);
-    expect(noHitEmailRes.sources).toEqual([]);
+    // 6) Email domain query recalls workspace emails via DEFAULT_PRIORITY_VIEWS
+    const emailRes = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '有哪些邮件' } }, f.deps);
+    expect(emailRes.sources.map(s => s.id)).toContain('emails:em-w118');
   });
 
   it('W118 R2: preserves two-hop cross-module recall for entity/short-code + domain queries, matches contract.receiver, avoids slot leaks, and maps all-timeout to 504', async () => {
@@ -2666,5 +2668,288 @@ describe('Track A: Xiaozhu persona, self-awareness, fast-paths, discard safety, 
       body: { message: '教我看看按钮位置', pageTargets: targets },
     }, f.deps);
     expect(highlightFallback.text).toContain('已为你标出当前页面的操作位置');
+  });
+});
+
+describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, and floating sources blind spots', () => {
+  it('P1-1: unifies role priority (admin > finance > sales_manager > logistics > qc > sales) and promotes isDepartmentHead + approval scope to sales_manager', () => {
+    const mkActor = (patch: Record<string, unknown>) => ({
+      userId: 'u-role',
+      roles: [],
+      roleIds: [],
+      permissions: ['ai:chat'],
+      departmentIds: [],
+      authorizationLoaded: true,
+      ...patch,
+    }) as unknown as TokenPayload;
+
+    expect(resolveAssistantRoleFromActor(mkActor({ roles: ['finance', 'admin'] }))).toBe('admin');
+    expect(resolveAssistantRoleFromActor(mkActor({ roles: ['sales_manager', 'finance'] }))).toBe('finance');
+    expect(resolveAssistantRoleFromActor(mkActor({ roles: ['logistics', 'sales_manager'] }))).toBe('sales_manager');
+    expect(resolveAssistantRoleFromActor(mkActor({ roles: ['qc', 'logistics'] }))).toBe('logistics');
+    expect(resolveAssistantRoleFromActor(mkActor({ roles: ['sales', 'qc'] }))).toBe('qc');
+    expect(resolveAssistantRoleFromActor(mkActor({
+      roles: ['sales'],
+      isDepartmentHead: true,
+      permissions: ['ai:chat', 'orders:write', 'orders:approve:change_delivery'],
+    }))).toBe('sales_manager');
+    expect(resolveAssistantRoleFromActor(mkActor({
+      roles: ['qc'],
+      isDepartmentHead: true,
+      permissions: ['ai:chat', 'qc:inspect', 'orders:approve:change_delivery'],
+    }))).toBe('qc');
+    expect(resolveAssistantRoleFromActor(mkActor({
+      roles: ['sales'],
+      isDepartmentHead: true,
+      permissions: ['ai:chat', 'orders:write'],
+    }))).toBe('sales');
+  });
+
+  it('omits PAGE_GUIDE_PROMPT when pageTargets is absent, passes disableThinking: true, and includes Live Bug #3 category navigation rule when pageTargets is present', async () => {
+    const f = fixture();
+    // 1) Read-only call with pageContext only (no pageTargets) MUST NOT pay PAGE_GUIDE_PROMPT
+    await runMistAssistant({
+      ...f,
+      body: {
+        message: '查一下当前订单进度',
+        pageContext: { view: 'orders', pageLabel: '订单管理' },
+      },
+    }, f.deps);
+    const readOnlyCall = f.complete.mock.calls[0][0];
+    expect(readOnlyCall.systemPrompt).not.toContain('当前页面控件清单');
+    expect(readOnlyCall.systemPrompt).not.toContain('bambook-guide');
+    expect(readOnlyCall.disableThinking).toBe(true);
+
+    // 2) Call with pageTargets injects PAGE_GUIDE_PROMPT including Live Bug #3 rule (navigate to nav.development / nav.orders with continueAfterMount)
+    await runMistAssistant({
+      ...f,
+      body: {
+        message: '帮我新建一个面料开发案',
+        pageContext: { view: 'cockpit', pageLabel: '我的工作' },
+        pageTargets: [
+          { key: 'home.new-dev', label: '新建开发案', kind: 'button' },
+          { key: 'nav.development', label: '开发与寻样', kind: 'button' },
+        ],
+      },
+    }, f.deps);
+    const guideCall = f.complete.mock.calls[1][0];
+    expect(guideCall.systemPrompt).toContain('nav.development');
+    expect(guideCall.systemPrompt).toContain('continueAfterMount');
+    expect(guideCall.systemPrompt).toContain('面料开发');
+    expect(guideCall.disableThinking).toBe(true);
+  });
+
+  it('Live Bug #4: skips 16-table sources() scan on UI form create/edit commands without data query words, eliminating noisy order chips', async () => {
+    const f = fixture();
+    const touched: string[] = [];
+    const state = f.workspace.state as unknown as Record<string, unknown>;
+    for (const key of ['customers', 'fulfillment', 'payables', 'receipts', 'devs', 'email']) {
+      const value = state[key];
+      Object.defineProperty(state, key, {
+        configurable: true,
+        enumerable: true,
+        get() { touched.push(key); return value; },
+      });
+    }
+    const targets = [
+      { key: 'nav.development', label: '开发与寻样', kind: 'button' },
+      { key: 'field:品名', label: '品名', kind: 'input' },
+    ];
+
+    expect(isUiFormCreateOrEditCommand('帮我新建一个面料开发案，类别选面料开发，品名填纯棉斜纹布')).toBe(true);
+    expect(isUiFormCreateOrEditCommand('查一下逾期订单然后新建一个')).toBe(false);
+    expect(isUiFormCreateOrEditCommand('把 SO-TEST 的客户改成星辰贸易')).toBe(false);
+
+    const formRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '帮我新建一个面料开发案，类别选面料开发，品名填纯棉斜纹布',
+        currentView: 'cockpit',
+        pageTargets: targets,
+      },
+    }, f.deps);
+    expect(formRes.sources).toEqual([]);
+    expect(touched).toEqual([]);
+
+    // Adding a data query keyword restores normal business scan
+    const queryRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '先查一下当前有哪些订单，再帮我新建',
+        currentView: 'orders',
+        pageTargets: targets,
+      },
+    }, f.deps);
+    expect(queryRes.sources.map(s => s.id)).toContain('orders:order');
+  });
+
+  it('validates isAssistantLightweightAuthBody for greetings, pure UI actions, and pure software guides while rejecting recordLabel/sourceIds/business queries', () => {
+    expect(isAssistantLightweightAuthBody({ message: '你好' })).toBe(true);
+    expect(isAssistantLightweightAuthBody({ message: '怎么批量导入订单？', currentView: 'orders' })).toBe(true);
+    expect(isAssistantLightweightAuthBody({
+      message: '切换到面料订单页签',
+      pageTargets: [{ key: 'orders.tab.fabric', label: '面料订单', kind: 'tab' }],
+    })).toBe(true);
+    expect(isAssistantLightweightAuthBody({ message: '你好', sourceIds: ['orders:order'] })).toBe(false);
+    expect(isAssistantLightweightAuthBody({ message: '你好', pageContext: { recordLabel: 'SO-TEST' } })).toBe(false);
+    expect(isAssistantLightweightAuthBody({ message: '哪些本组订单已过交期，逐张说明原因和下一步？' })).toBe(false);
+  });
+
+  it('P0-2 & P0-4: covers customer/production holds, latest QC report, customs, exportRebate, masked bankAccounts, bom, tasks, and scoped/masked pendingReviews', async () => {
+    const f = fixture();
+    const reviewerActor = {
+      userId: 'mgr-1',
+      roles: ['sales_manager'],
+      roleIds: ['role-sales-manager'],
+      permissions: [
+        'ai:chat', 'orders:read', 'orders:write', 'orders:approve:order', 'invoices:read', 'vouchers:read', 'vouchers:write',
+        'relations:read', 'production:read', 'qc:read', 'shipments:read', 'customs:read', 'tax:read',
+        'bom:read', 'products:read', 'emails:read', 'procurement:read', 'procurement:approve',
+        'quotations:read', 'quotations:approve', 'finance:payment_request:approve',
+      ],
+      authorizationLoaded: true,
+      departmentIds: ['dept-1'],
+    } as unknown as TokenPayload;
+    const outsiderActor = {
+      userId: 'other-sales',
+      roles: ['sales'],
+      roleIds: ['role-sales'],
+      permissions: ['ai:chat', 'orders:read'],
+      authorizationLoaded: true,
+      departmentIds: ['dept-2'],
+    } as unknown as TokenPayload;
+
+    f.workspace.state.customers.push({
+      id: 'cust-hold', code: 'C-HOLD', name: '星辰贸易', country: 'DE', city: '', industry: '',
+      owner: '业务员A', ownerId: 'sales-1', grade: 'A', currency: 'USD', terms: 'TT', incoterm: 'FOB',
+      categories: '', creditLimit: 0, since: '2025-01-01',
+    } as never);
+    f.workspace.state.market.relations.push({
+      id: 'rel-hold', customerId: 'cust-hold', customer: '星辰贸易', level: 'A',
+      hold: { reason: '超期应收未清', at: '2026-12-20', actor: '财务主管' },
+    } as never);
+    f.workspace.state.productions.push({
+      id: 'prod-hold', code: 'PRD-HOLD', name: '精纺西装大货', orderId: 'order', order: 'SO-TEST',
+      factory: '华东织厂', due: '2026-12-25', progress: 40, state: '生产中', closed: false,
+    } as never);
+    f.workspace.state.fulfillment.productionFacts.push({
+      productionId: 'prod-hold',
+      hold: { reason: '色差超标返工', at: '2026-12-21', actor: 'QC质检' },
+    } as never);
+    f.workspace.state.fulfillment.qcTasks.push({
+      id: 'qc-1', code: 'QC-26-001', source: { kind: 'orderLine', orderId: 'order', lineId: 'l1' },
+      domain: 'garment', kind: 'final', factory: '华东织厂', location: '一车间', contact: '', due: '2026-12-22',
+      requestedBy: '业务员A', assignee: 'QC质检', state: 'done', reportIds: ['rep-1'], createdAt: '2026-12-18T00:00:00Z',
+    } as never);
+    f.workspace.state.fulfillment.qcReports.push({
+      id: 'rep-1', taskId: 'qc-1', result: 'conditional', opinion: '袖口针距偏差需整烫复核',
+      reviewedAt: '2026-12-21T08:00:00Z', reviewer: 'QC质检',
+    } as never);
+    f.workspace.state.fulfillment.shipments.push({
+      id: 'shp-c1', code: 'SHP-C1', customerId: 'cust-hold', customer: '星辰贸易', domain: 'garment',
+      consignee: 'Buyer', mode: 'sea', portOfLoading: 'Shanghai', portOfDischarge: 'Hamburg', incoterm: 'FOB',
+      plannedDate: '2026-12-28', booking: 'BK-1', lines: [{ lineId: 'l1', orderId: 'order', quantity: 20, factoryConfirmedAt: '' }],
+      note: '', fileIds: [], state: 'preparing', requestedBy: '业务员A', requesterId: 'sales-1', createdAt: '',
+    } as never);
+    f.workspace.state.fulfillment.customs.push({
+      id: 'cus-1', shipmentId: 'shp-c1', code: 'CD-26-001', status: 'submitted', declarationNo: 'DEC-2601',
+      hsCode: '62034200', broker: '申城报关行', fobAmount: 18000, currency: 'USD',
+    } as never);
+    (f.workspace.state.exportRebate ??= { claims: [] } as never).claims.push({
+      id: 'reb-1', code: 'RB-26-001', customsId: 'cus-1', customsCode: 'CD-26-001', declarationNo: 'DEC-2601',
+      shipmentCode: 'SHP-C1', orderIds: ['order'], hsCode: '62034200', state: 'filed',
+      rebateRate: 0.13, taxAmountCny: 9800, rebateAmountCny: 12740,
+    } as never);
+    (f.workspace.state.bankAccounts ??= []).push({
+      id: 'ba-1', code: 'BA-USD-1', name: '招商美元基本户', bankName: '招商银行上海分行',
+      currency: 'USD', accountNo: '6225880199998888', swiftCode: 'CMBCCNBSXXX', active: true, isDefault: true,
+    } as never);
+    (f.workspace.state.platform.boms ??= []).push({
+      id: 'bom-1', code: 'BOM-26-001', orderId: 'order', description: '羊毛大衣主辅料清单',
+      status: 'confirmed', totalCost: 48200, currency: 'CNY', lines: [{ name: '主面料', qty: 200 }],
+    } as never);
+    f.workspace.state.tasks.push(
+      { id: 't-my', title: '核对星辰贸易出运前文件', due: '2026-12-21', done: false, kind: 'general', assigneeIds: ['mgr-1'] } as never,
+      { id: 't-other', title: '他人私有待办', due: '2026-12-21', done: false, kind: 'general', assigneeIds: ['other-sales'] } as never,
+    );
+    // Add real pending quotation approval (with margin detail) & payment request approval (with bank/SWIFT)
+    f.workspace.state.market.quotations.push({
+      id: 'qt-rev-1', code: 'QT-26-009', customerId: 'cust-hold', status: 'Pending Approval',
+      currency: 'USD', total: 24000, validUntil: '2026-12-30', revision: 1, paymentTerms: 'TT', deliveryTerms: 'FOB',
+      lines: [],
+      approval: {
+        id: 'qapp-1', status: 'pending', requesterId: 'sales-1', reviewerId: 'mgr-1', reviewerIds: ['mgr-1'],
+        submittedAt: '2026-12-20T00:00:00Z', fileIds: [],
+        details: [
+          { label: '目标销售毛利率', value: '18.5%（底线 20%）' },
+          { label: '客户', value: '星辰贸易' },
+        ],
+      },
+    } as never);
+    f.workspace.state.payables.requests.push({
+      id: 'pr-rev-1', code: 'PR-26-009', supplierId: 'sup-1', supplier: '华东织厂',
+      currency: 'USD', amount: 8500, state: 'pending', requesterId: 'sales-1', reviewerIds: ['mgr-1'],
+      submittedAt: '2026-12-20T00:00:00Z', fileIds: [],
+      payee: { name: '华东织厂', bank: '招商银行上海分行', account: '6225880199998888', swift: 'CMBCCNBSXXX' },
+      snapshot: [
+        { label: '收款账号', value: '6225880199998888' },
+        { label: 'SWIFT', value: 'CMBCCNBSXXX' },
+      ],
+    } as never);
+
+    const wsForMgr: MistWorkspaceEnvelope = { ...f.workspace, ownerId: 'owner-x', access: { role: 'member' } as any };
+
+    // 1) Customer hold via 冻结/停单
+    const holdCust = await runMistAssistant({ workspace: wsForMgr, actor: reviewerActor, body: { message: '哪些客户被冻结或停单了？' } }, f.deps);
+    expect(holdCust.sources.map(s => s.id)).toContain('customers:cust-hold');
+    const holdCustFacts = JSON.parse(f.complete.mock.calls.at(-1)![0].messages[0].content.split('\n').slice(1).join('\n'));
+    expect(holdCustFacts.sources.find((s: any) => s.sourceId === 'customers:cust-hold').hold).toMatchObject({ reason: '超期应收未清' });
+
+    // 2) Production hold + QC latest report
+    const prodQc = await runMistAssistant({ workspace: wsForMgr, actor: reviewerActor, body: { message: '查看 PRD-HOLD 的暂停原因和 QC-26-001 质检结论' } }, f.deps);
+    expect(prodQc.sources.map(s => s.id)).toEqual(expect.arrayContaining(['productions:prod-hold', 'qcTasks:qc-1']));
+    const prodQcFacts = JSON.parse(f.complete.mock.calls.at(-1)![0].messages[0].content.split('\n').slice(1).join('\n'));
+    expect(prodQcFacts.sources.find((s: any) => s.sourceId === 'productions:prod-hold').hold).toMatchObject({ reason: '色差超标返工' });
+    expect(prodQcFacts.sources.find((s: any) => s.sourceId === 'qcTasks:qc-1').latestReport).toMatchObject({ result: 'conditional', opinion: '袖口针距偏差需整烫复核' });
+
+    // 3) Customs + export rebate (masked without sensitive:cost)
+    const customsRebate = await runMistAssistant({ workspace: wsForMgr, actor: reviewerActor, body: { message: '查一下报关单 CD-26-001 和出口退税 RB-26-001' } }, f.deps);
+    expect(customsRebate.sources.map(s => s.id)).toEqual(expect.arrayContaining(['customs:cus-1', 'exportRebate:reb-1']));
+    const customsFacts = JSON.parse(f.complete.mock.calls.at(-1)![0].messages[0].content.split('\n').slice(1).join('\n'));
+    expect(customsFacts.sources.find((s: any) => s.sourceId === 'customs:cus-1')).toMatchObject({ hsCode: '62034200', declarationNo: 'DEC-2601' });
+    const rebateFact = customsFacts.sources.find((s: any) => s.sourceId === 'exportRebate:reb-1');
+    expect(rebateFact.taxMasked).toBe(true);
+    expect(rebateFact).not.toHaveProperty('rebateAmountCny');
+
+    // 4) Bank accounts masked (never leak full account number or SWIFT)
+    const bankRes = await runMistAssistant({ workspace: wsForMgr, actor: reviewerActor, body: { message: '查一下公司银行账户余额与开户行' } }, f.deps);
+    expect(bankRes.sources.map(s => s.id)).toContain('bankAccounts:ba-1');
+    const bankPayload = f.complete.mock.calls.at(-1)![0].messages[0].content;
+    expect(bankPayload).not.toContain('6225880199998888');
+    expect(bankPayload).not.toContain('CMBCCNBSXXX');
+
+    // 5) BOM masked without sensitive:cost
+    const bomRes = await runMistAssistant({ workspace: wsForMgr, actor: reviewerActor, body: { message: '查一下 BOM-26-001 物料清单' } }, f.deps);
+    expect(bomRes.sources.map(s => s.id)).toContain('boms:bom-1');
+    const bomFacts = JSON.parse(f.complete.mock.calls.at(-1)![0].messages[0].content.split('\n').slice(1).join('\n'));
+    expect(bomFacts.sources.find((s: any) => s.sourceId === 'boms:bom-1').costMasked).toBe(true);
+    expect(bomFacts.sources.find((s: any) => s.sourceId === 'boms:bom-1')).not.toHaveProperty('totalCost');
+
+    // 6) Tasks strictly scoped to actor
+    const taskRes = await runMistAssistant({ workspace: wsForMgr, actor: reviewerActor, body: { message: '我有哪些待办任务？' } }, f.deps);
+    expect(taskRes.sources.map(s => s.id)).toContain('tasks:t-my');
+    expect(taskRes.sources.map(s => s.id)).not.toContain('tasks:t-other');
+
+    // 7) Pending reviews scoped to reviewerActor (and invisible to outsiderActor), with bank/SWIFT & margin masked
+    const revRes = await runMistAssistant({ workspace: wsForMgr, actor: reviewerActor, body: { message: '有哪些待审批事项？' } }, f.deps);
+    expect(revRes.sources.map(s => s.id)).toEqual(expect.arrayContaining(['pendingReviews:qapp-1', 'pendingReviews:payment:pr-rev-1']));
+    const revPayload = f.complete.mock.calls.at(-1)![0].messages[0].content;
+    expect(revPayload).not.toContain('6225880199998888');
+    expect(revPayload).not.toContain('CMBCCNBSXXX');
+    expect(revPayload).toContain('****8888');
+    expect(revPayload).not.toContain('18.5%');
+
+    const outsiderRevRes = await runMistAssistant({ workspace: wsForMgr, actor: outsiderActor, body: { message: '有哪些待审批事项？' } }, f.deps);
+    expect(outsiderRevRes.sources.some(s => s.id.startsWith('pendingReviews:'))).toBe(false);
   });
 });

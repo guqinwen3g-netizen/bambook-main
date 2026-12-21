@@ -6861,5 +6861,10 @@
   "来自任务 · {0}": "From task · {0}",
   "来自 {0}": "From {0}",
   "停止播报": "Stop speaking",
-  "小竹语音连接中断": "Xiaozhu voice disconnected"
+  "小竹语音连接中断": "Xiaozhu voice disconnected",
+  "带我打开财务管理登记银行到账弹窗，准备按银行水单填写入账信息并停在保存前让我核对": "Open the bank receipt dialog in Finance so I can enter the bank slip details and stop before saving for my review",
+  "当前有 {0} 张未结应收发票（其中 {1} 张已逾期）、{2} 笔银行到账待核销、{3} 笔付款申请待处理。": "{0} open receivable invoices ({1} overdue), {2} unmatched bank receipts, and {3} pending payment requests.",
+  "当前有 {0} 票出运单待物流接手、{1} 票在途出运、{2} 票报关单待办理、{3} 项出运计划排期中。": "{0} shipments awaiting logistics acceptance, {1} active shipments, {2} customs declarations pending, and {3} active shipping plans.",
+  "当前有 {0} 项 QC 检验任务、{1} 个返样版本待评审、{2} 项生产已过交期。": "{0} QC inspection tasks, {1} returned sample versions awaiting review, and {2} overdue production items.",
+  "当前有 {0} 项业务审批待处理、{1} 项高风险预警、{2} 项待办未完成、{3} 项生产已过交期。": "{0} pending approvals, {1} high-priority risks, {2} open tasks, and {3} overdue production items."
 }

@@ -305,7 +305,7 @@ export const BAMBOOK_MODULES: readonly BambookModuleDefinition[] = [
   {
     id: 'dashboard',
     view: View.Dashboard,
-    productLabel: '全景看板',
+    productLabel: '业务全景',
     internalName: 'Dashboard',
     icon: LayoutDashboard,
     nav: { primary: false, order: 10, group: 'overview' },
@@ -690,7 +690,7 @@ export const BAMBOOK_MODULES: readonly BambookModuleDefinition[] = [
   {
     id: 'data-center',
     view: View.DataCenter,
-    productLabel: '数据中心（开发中）',
+    productLabel: '数据中心',
     internalName: 'DataCenter',
     icon: Database,
     nav: { primary: true, order: 92, group: 'platform' },

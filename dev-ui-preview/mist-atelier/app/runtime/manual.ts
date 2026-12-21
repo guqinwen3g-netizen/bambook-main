@@ -14,12 +14,14 @@ export interface ManualRoleSubject {
   roleIds?: readonly string[] | null;
   roleLabels?: ReadonlyArray<{ id?: string | null; name?: string | null }> | null;
   permissions?: readonly string[] | null;
+  permissionCeiling?: readonly string[] | null;
   platformRole?: string | null;
   department?: string | null;
+  isDepartmentHead?: boolean | null;
 }
 
 export function normalizeManualRole(value: string | null | undefined): ManualRoleKey | null {
-  if (!value) return null;
+  if (typeof value !== 'string' || !value.trim()) return null;
   const normalized = value.trim().toLowerCase().replace(/-/g, '_');
   if (normalized in LEGACY_MANUAL_ROLE_ALIASES) return LEGACY_MANUAL_ROLE_ALIASES[normalized];
   return MANUAL_ROLE_SET.has(normalized) ? (normalized as ManualRoleKey) : null;
@@ -44,8 +46,8 @@ function isSalesManagerRoleToken(token: string): boolean {
 }
 
 /**
- * 根据当前登录用户的 role / roleLabels / permissions 推导离线手册默认岗位主页（真实 6 大岗位）：
- * 财务 -> finance，总经理/管理员 -> admin，部门主管 -> sales_manager，后勤/单证 -> logistics，质检 QC -> qc，业务员（含采购跟单） -> sales。
+ * 根据当前登录用户的 role / roleLabels / permissions / isDepartmentHead 推导离线手册默认岗位主页（真实 6 大岗位）：
+ * 统一优先级：admin > finance > sales_manager > logistics > qc > sales。
  */
 export function resolveManualRole(subject: ManualRoleSubject | null | undefined): ManualRoleKey | null {
   if (!subject) return null;
@@ -59,17 +61,29 @@ export function resolveManualRole(subject: ManualRoleSubject | null | undefined)
     .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
     .map(value => value.trim().toLowerCase());
 
-  if (hasAnyToken(roleTokens, /\b(finance|accountant|accounting|cashier|treasury)\b|role-finance|财务|会计|出纳/)) return 'finance';
+  const ceiling = Array.isArray(subject.permissionCeiling)
+    ? subject.permissionCeiling
+        .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        .map(value => value.trim().toLowerCase())
+    : null;
+  const permissions = (subject.permissions ?? [])
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .map(value => value.trim().toLowerCase())
+    .filter(perm => !ceiling || ceiling.includes('*') || ceiling.includes(perm));
+  const hasBusinessApprovalScope = hasAnyToken(permissions, /^(orders|procurement|quotations):approve/);
+  const isSalesToken = hasAnyToken(
+    roleTokens,
+    /\b(sales|salesperson|merchandiser|account_manager|procurement|purchasing|purchase|buyer|sourcing)\b|role-sales|业务|销售|采购|跟单/,
+  );
+
   if (hasAnyToken(roleTokens, /\b(owner|admin|super_admin|platform_admin|ceo|gm)\b|role-admin|role-super-admin|管理员|总经理|老板|总裁/)) return 'admin';
+  if (hasAnyToken(roleTokens, /\b(finance|accountant|accounting|cashier|treasury)\b|role-finance|财务|会计|出纳/)) return 'finance';
   if (roleTokens.some(isExplicitSalesManagerRoleToken)) return 'sales_manager';
   if (hasAnyToken(roleTokens, /\b(logistics|shipping|shipment|customs|doc|document|documentation)\b|role-logistics|船务|单证|报关|储运|物流|后勤/)) return 'logistics';
   if (hasAnyToken(roleTokens, /\b(production_qc|qc|qa|quality|inspector|inspection)\b|role-qc|质检|品控|检验员|跟厂/)) return 'qc';
   if (roleTokens.some(isSalesManagerRoleToken)) return 'sales_manager';
-  if (hasAnyToken(roleTokens, /\b(sales|salesperson|merchandiser|account_manager|procurement|purchasing|purchase|buyer|sourcing)\b|role-sales|业务|销售|采购|跟单/)) return 'sales';
-
-  const permissions = (subject.permissions ?? [])
-    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
-    .map(value => value.trim().toLowerCase());
+  if ((subject.isDepartmentHead === true && hasBusinessApprovalScope) || (isSalesToken && hasBusinessApprovalScope)) return 'sales_manager';
+  if (isSalesToken) return 'sales';
 
   if (permissions.length) {
     if (hasAnyToken(permissions, /^(\*|admin:|roles:|users:|settings:(?!account$)|company:write|company:manage|permissions:)/)) return 'admin';
@@ -78,7 +92,7 @@ export function resolveManualRole(subject: ManualRoleSubject | null | undefined)
       /^(finance|accounting|settlements|tax_refund|receivables|payables):(write|reconcile|admin)|^(vouchers|payments|invoices):(write|reconcile)|^(vat|tax):write|^tax:approve|^fx:lock/,
     );
     if (hasFinanceWriteScope) return 'finance';
-    if (hasAnyToken(permissions, /^(orders|procurement|quotations):approve/)) return 'sales_manager';
+    if (hasBusinessApprovalScope) return 'sales_manager';
     if (hasAnyToken(permissions, /^(logistics:handle|customs:(clear|admin))/)) return 'logistics';
     if (hasAnyToken(permissions, /^qc:(inspect|fabric_chain:write|garment_chain:write)/)) return 'qc';
     if (hasAnyToken(permissions, /^(orders|quotations|procurement|purchasing|purchase|purchase_orders|subcontract|sales):write/)) return 'sales';
@@ -94,11 +108,11 @@ export function resolveManualRole(subject: ManualRoleSubject | null | undefined)
 
   const department = typeof subject.department === 'string' ? subject.department.trim().toLowerCase() : '';
   if (department) {
+    if (/总经办|管理|行政|admin/.test(department)) return 'admin';
     if (/财务|会计|出纳|finance/.test(department)) return 'finance';
     if (/船务|单证|报关|物流|储运|后勤|logistics|shipping/.test(department)) return 'logistics';
     if (/qc|质检|品控|检验|production/.test(department)) return 'qc';
     if (/业务|销售|外贸|内销|采购|跟单|sales|procurement|purchasing/.test(department)) return 'sales';
-    if (/总经办|管理|行政|admin/.test(department)) return 'admin';
   }
 
   if (hasAnyToken(roleTokens, /经理/)) return 'sales_manager';

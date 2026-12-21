@@ -1877,4 +1877,74 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(platformAiSop).toContain('左侧完整版「小竹」');
     expect(platformAiSop).not.toContain('UI-Agent');
   });
+
+  it('W2-C P0-3 & P1-2: prevents misrouting real business queries as pure manuals, aligns VIEW_LABELS, and adds 3 new builtin guides', () => {
+    resetManualKnowledgeCache();
+    const PERM_CODE_RE = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+
+    // 1. P0-3 anti-blinding regression: real business queries with modifiers or operational verbs MUST NOT be treated as pure software guides
+    const realBusinessQueries = [
+      '哪些本组订单已过交期，逐张说明原因和下一步？',
+      '有 3 张订单已过交期，逐张说明原因和下一步',
+      '按岗位梳理待审批事项和超期未办任务',
+      '帮我登记一笔银行到账',
+      '帮我核对未匹配到账和即将到期应收',
+      '全公司有哪些配置缺口和单证齐套阻塞项',
+      '排程还没接手的出运单有哪些',
+      '哪些在手订单和报价单毛利异常？',
+    ];
+    for (const q of realBusinessQueries) {
+      expect(isPureSoftwareGuideQuestion(q), `no-view: ${q}`).toBe(false);
+      for (const view of ['cockpit', 'orders', 'approvals', 'payment-vouchers', 'shipments', 'customs', 'dashboard']) {
+        expect(isPureSoftwareGuideQuestion(q, view), `${view}: ${q}`).toBe(false);
+      }
+    }
+
+    // 2. P1-2 VIEW_LABELS additions & alignment
+    expect(viewDisplayLabel('dashboard')).toBe('业务全景');
+    expect(viewDisplayLabel('relations')).toBe('关系智库');
+    expect(viewDisplayLabel('seasons')).toBe('季节性与趋势');
+    expect(viewDisplayLabel('products')).toBe('数字档案');
+    expect(viewDisplayLabel('marketing')).toBe('营销推广');
+    expect(viewDisplayLabel('invoices')).toBe('发票管理');
+
+    // 3. P1-2 updated builtin counts, entry points, and 3 new builtin fallback guides
+    const byId = new Map(listBuiltinGuides().map(item => [item.id, item]));
+    const modeGuide = byId.get('builtin:xiaozhu-identity-and-modes')!;
+    expect(modeGuide.content).toContain('73 类');
+    expect(modeGuide.content).toContain('待我确认的 Agent 提议');
+    const mcpGuide = byId.get('builtin:external-mcp-clients')!;
+    expect(mcpGuide.content).toContain('73 类');
+    expect(mcpGuide.content).toContain('444 条');
+
+    const newGuides: Array<{ id: string; query: string; view: string; expectedSnippet: string }> = [
+      {
+        id: 'builtin:dashboard-team-weekly-report',
+        query: '业务全景团队周报和主管发出督办怎么操作？',
+        view: 'dashboard',
+        expectedSnippet: '业务全景',
+      },
+      {
+        id: 'builtin:qc-preproduction-and-four-inspections',
+        query: 'QC 产前样和四类检验任务以及异常暂停怎么做？',
+        view: 'qc-workbench',
+        expectedSnippet: '产前样',
+      },
+      {
+        id: 'builtin:logistics-handoff-and-customs-docs',
+        query: '后勤怎么接手本票、装箱分配、签发 CI/PL 和报关单证？',
+        view: 'shipments',
+        expectedSnippet: '接手本票',
+      },
+    ];
+    for (const item of newGuides) {
+      const entry = byId.get(item.id);
+      expect(entry, item.id).toBeTruthy();
+      expect(entry!.content).toContain(item.expectedSnippet);
+      expect(entry!.content).not.toContain('**');
+      expect(entry!.content).not.toMatch(PERM_CODE_RE);
+      const hits = searchManualGuides(item.query, { currentView: item.view, limit: 3 });
+      expect(hits.some(h => h.id === item.id), `${item.id} not retrieved`).toBe(true);
+    }
+  });
 });

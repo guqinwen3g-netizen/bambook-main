@@ -1265,8 +1265,8 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     const ws = (await request(limitedApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
     getForAssistantSpy.mockClear();
 
-    // 1) /assistant: 第 1 次调一次 getForAssistant，第 2 次 429 零调用 getForAssistant
-    await request(limitedApp).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: 'hi' }).expect(200);
+    // 1) /assistant: 真实业务提问第 1 次调一次 getForAssistant，第 2 次 429 零调用 getForAssistant
+    await request(limitedApp).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: '查一下当前订单进度' }).expect(200);
     expect(getForAssistantSpy).toHaveBeenCalledTimes(1);
     const assistant429 = await request(limitedApp).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: 'flood' });
     expect(assistant429.status).toBe(429);
@@ -2377,5 +2377,61 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('W2-C: routes simple greetings, pure UI actions, and pure software guides through lightweight authorizeAssistantContinuation (zero getForAssistant) while falling back for recordLabel/sourceIds/business queries', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), mistContract as MistContract, new MistPrivateFiles(root), auth.authorize);
+    auth.users.get('owner')!.permissions.push('ai:chat', 'orders:read');
+    const getForAssistantSpy = vi.spyOn(repo, 'getForAssistant');
+    const lightweightAuthSpy = vi.spyOn(repo, 'authorizeAssistantContinuation');
+
+    const fastApp = express();
+    fastApp.use(express.json());
+    fastApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      assistantDeps: {
+        providers: () => [{ id: 'mock', baseUrl: 'https://mock.invalid/v1', apiKey: 'test', model: 'mock' }],
+        subscription: () => null,
+        complete: async () => '好的，已收到。',
+      },
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+    }));
+
+    const ws = (await request(fastApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
+    getForAssistantSpy.mockClear();
+    lightweightAuthSpy.mockClear();
+
+    // 1) Greeting -> lightweight fast-lane
+    await request(fastApp).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: '你好，你是谁？' }).expect(200);
+    // 2) Pure UI action with valid pageTargets -> lightweight fast-lane
+    await request(fastApp).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({
+      message: '切换到面料订单页签',
+      pageTargets: [{ key: 'orders.tab.fabric', label: '面料订单', kind: 'tab' }],
+    }).expect(200);
+    // 3) Pure software guide -> lightweight fast-lane
+    await request(fastApp).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({
+      message: '新手第一步怎么在系统里批量导入订单？',
+      currentView: 'orders',
+    }).expect(200);
+
+    expect(lightweightAuthSpy).toHaveBeenCalledTimes(3);
+    expect(getForAssistantSpy).toHaveBeenCalledTimes(0);
+
+    // 4) Real business query -> full getForAssistant
+    await request(fastApp).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({
+      message: '哪些本组订单已过交期，逐张说明原因和下一步？',
+    }).expect(200);
+    // 5) Explicit pageContext.recordLabel -> full getForAssistant
+    await request(fastApp).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({
+      message: '你好',
+      pageContext: { view: 'orders/detail', recordLabel: 'SO-001' },
+    }).expect(200);
+
+    expect(getForAssistantSpy).toHaveBeenCalledTimes(2);
   });
 });

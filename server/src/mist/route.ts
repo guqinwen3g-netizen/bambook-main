@@ -19,7 +19,7 @@ import type { ImagePreviewMode } from './imagePreview';
 import { createSlidingWindowRateLimiter as createSharedSlidingWindowRateLimiter } from '../lib/slidingWindowRateLimiter';
 import { MistApiError, fail } from './errors';
 import { assertCurrentAccount } from './authority';
-import {acquireAssistantUserSlot,getMistAssistantStatus,isAssistantFastContinuationBody,runMistAssistant,type MistAssistantDependencies} from './assistant';
+import {acquireAssistantUserSlot,getMistAssistantStatus,isAssistantFastContinuationBody,isAssistantLightweightAuthBody,runMistAssistant,type MistAssistantDependencies} from './assistant';
 import {MAX_STREAM_BUFFER_CHARS,platformTaskStream,type PlatformTaskAbortReason}from './platformTaskStream';
 import { analyzeEmail } from './mail/intelligence';
 import { resolveActorChineseRoleLabels } from './xiaozhuPersona';
@@ -1713,7 +1713,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     try{
       const body=withResponseLocale(req.body,req.get('X-Bambook-Locale'));
       const hasSingleTxContinuation=typeof repository.authorizeAssistantContinuation==='function';
-      const canUseLightweightContinuation=isAssistantFastContinuationBody(body)
+      const canUseLightweightContinuation=(isAssistantFastContinuationBody(body)||isAssistantLightweightAuthBody(body))
         &&(hasSingleTxContinuation||(typeof repository.authorizeAssistantStatus==='function'&&typeof repository.revisionOf==='function'));
       const context=canUseLightweightContinuation
         ? await(async()=>{
