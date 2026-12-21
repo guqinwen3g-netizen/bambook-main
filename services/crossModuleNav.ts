@@ -81,7 +81,7 @@ function parseContext(raw: string | null): CrossModuleNavContext | null {
   try {
     const parsed = JSON.parse(raw) as CrossModuleNavContext;
     // View 是字符串枚举（types.ts：View.Orders = 'orders'），按非空字符串校验
-    if (!parsed || typeof parsed.view !== 'string' || !parsed.view) return null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.view !== 'string' || !parsed.view) return null;
     const ctx: CrossModuleNavContext = {
       view: parsed.view,
       tab: typeof parsed.tab === 'string' && parsed.tab ? parsed.tab : undefined,
@@ -91,7 +91,7 @@ function parseContext(raw: string | null): CrossModuleNavContext | null {
           : undefined,
       primedAt: Number(parsed.primedAt) || Date.now(),
     };
-    if (parsed.filter) {
+    if (parsed.filter && typeof parsed.filter === 'object' && !Array.isArray(parsed.filter)) {
       // A development anchor describes a list relationship, never a Sample
       // detail ID. Ambiguous/invalid stored anchors must not fall through to GET.
       if (parsed.filter.anchor === 'development') ctx.focusEntityId = undefined;
@@ -132,9 +132,9 @@ function parseContext(raw: string | null): CrossModuleNavContext | null {
         };
       }
     }
-    if (parsed.params && typeof parsed.params === 'object') {
+    if (parsed.params && typeof parsed.params === 'object' && !Array.isArray(parsed.params)) {
       const entries = Object.entries(parsed.params).filter(
-        ([key, value]) => typeof key === 'string' && key !== '' && typeof value === 'string' && value !== '',
+        ([key, value]) => typeof key === 'string' && key !== '' && !UNSAFE_PARAM_KEYS.has(key) && typeof value === 'string' && value !== '',
       );
       if (entries.length > 0) ctx.params = Object.fromEntries(entries);
     }
@@ -223,7 +223,21 @@ export interface ParsedNotificationLink {
   params: Record<string, string>;
 }
 
-const UNSAFE_PARAM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_PARAM_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+]);
 
 /**
  * 解析通知 link（后端模板渲染产物，形如 `/orders?id=xxx&tab=production`、
@@ -251,8 +265,10 @@ export function parseNotificationLink(link: string | null | undefined): ParsedNo
     if (key !== 'tab' && key !== 'id' && !UNSAFE_PARAM_KEYS.has(key) && value) rest[key] = value;
   });
   if (path === 'production') {
-    const orderId = params.get('orderId');
-    if (!orderId?.trim() || (id && id !== orderId) || (tab && tab !== 'production')) return null;
+    const orderId = params.get('orderId')?.trim() ?? '';
+    const trimmedId = id?.trim();
+    if (!orderId || (id !== undefined && trimmedId !== orderId) || (tab && tab !== 'production')) return null;
+    rest.orderId = orderId;
     return { view, tab: 'production', id: orderId, params: rest };
   }
   return { view, tab: tab || undefined, id: id || undefined, params: rest };

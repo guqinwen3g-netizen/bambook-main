@@ -25,7 +25,7 @@ export const platformLabel = {
 
 export const platformStatus = (s: string) => (
   <Pill tone={['Closed', 'Resolved', 'Confirmed', 'approved', 'Executed', 'Dispatched', 'HandedBack'].includes(s) ? 'ok' : ['pending', 'Open', 'AwaitingReturn'].includes(s) ? 'warn' : ['rejected', 'Cancelled', 'Voided'].includes(s) ? 'bad' : 'neutral'}>
-    {platformLabel[s as keyof typeof platformLabel] || s}
+    {Object.hasOwn(platformLabel, s) ? platformLabel[s as keyof typeof platformLabel] : s}
   </Pill>
 );
 

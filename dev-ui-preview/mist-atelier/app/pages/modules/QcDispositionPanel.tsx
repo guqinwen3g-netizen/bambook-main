@@ -35,11 +35,18 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   const [initialForm, setInitialForm] = React.useState('');
   const [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false);
   const mountedRef = React.useRef(true);
-  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-  const actionScope = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspace?.id ?? ''}\0${task.id}`;
+  const actionScope = `${session?.sessionKey ?? ''}\0${session?.user?.id ?? ''}\0${workspace?.id ?? ''}\0${task.id}`;
   const activeScopeRef = React.useRef(actionScope);
   const scopeEpochRef = React.useRef(0);
   const busyRef = React.useRef<symbol | null>(null);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      busyRef.current = null;
+    };
+  }, []);
   const openRevisionRef = React.useRef<number | undefined>(undefined);
   const workspaceRevision = validRevision(workspace?.revision);
   const liveRevisionRef = React.useRef<number | undefined>(workspaceRevision);
@@ -49,17 +56,16 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   const dirty = !!form && stableJson(form) !== initialForm;
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {
-    if (activeScopeRef.current !== actionScope) {
-      activeScopeRef.current = actionScope;
-      scopeEpochRef.current += 1;
-    }
+    if (activeScopeRef.current === actionScope) return;
+    activeScopeRef.current = actionScope;
+    scopeEpochRef.current += 1;
     busyRef.current = null;
     openRevisionRef.current = undefined;
     setForm(null);
     setInitialForm('');
     setError('');
     setBusy(false);
-    unsaved.restore();
+    unsaved.release();
   }, [actionScope]);
   if (!rows.length && !open) return null;
   if (!rows.length && open && !canDispose) {
@@ -78,15 +84,16 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     if (locked || busy || busyRef.current) return;
     const next: DispositionForm = { kind: chosen ? 'chargeback' : 'rework', note: '', factory: task.factory, due: today(), scope: '', customerEvidence: '', amount: '', fileIds: [] };
     openRevisionRef.current = validRevision(liveRevisionRef.current);
+    unsaved.restore();
     setError('');
     setInitialForm(stableJson(next));
     setForm(next);
   };
   const save = async () => {
     if (!form || locked || busy || busyRef.current) return;
-    if (!form.note.trim()) return setError('请填写处置说明');
-    if (form.kind === 'concession' && (!form.scope.trim() || !form.customerEvidence.trim() || !form.fileIds.length)) return setError('让步接收须写明范围、客户书面同意依据并附文件');
-    if (form.kind === 'chargeback' && !(Number(form.amount) > 0)) return setError('请填写大于零的扣款金额');
+    if (!form.note.trim()) return setError(uiText('请填写处置说明'));
+    if (form.kind === 'concession' && (!form.scope.trim() || !form.customerEvidence.trim() || !form.fileIds.length)) return setError(uiText('让步接收须写明范围、客户书面同意依据并附文件'));
+    if (form.kind === 'chargeback' && !(Number(form.amount) > 0)) return setError(uiText('请填写大于零的扣款金额'));
     const token = Symbol('qc-disposition-save');
     const capturedScope = actionScope;
     const capturedEpoch = scopeEpochRef.current;
@@ -109,7 +116,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     } catch (cause) {
       if (isCurrent()) {
         unsaved.restore();
-        setError(cause instanceof Error ? cause.message : '处置尚未保存');
+        setError(cause instanceof Error && cause.message.trim() ? cause.message.trim() : uiText('处置尚未保存'));
       }
     } finally {
       if (busyRef.current === token && scopeEpochRef.current === capturedEpoch) busyRef.current = null;
@@ -131,7 +138,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
         setForm(previous => previous && { ...previous, fileIds: [...previous.fileIds, added.id] });
       }
     } catch (cause) {
-      if (isCurrent()) setError(cause instanceof Error ? cause.message : '附件上传失败');
+      if (isCurrent()) setError(cause instanceof Error && cause.message.trim() ? cause.message.trim() : uiText('附件上传失败'));
     } finally {
       if (busyRef.current === token && scopeEpochRef.current === capturedEpoch) busyRef.current = null;
       if (isCurrent()) setBusy(false);
@@ -154,7 +161,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     {open && canDispose && <div className="mist-row"><Button disabled={disabled} onClick={start}>{uiText(chosen ? '登记工厂扣款' : '选择处置方式')}</Button></div>}
     <Dialog open={!!form} onClose={closeModal} title={uiText('不合格处置')} width={640} footer={<><Button variant="quiet" disabled={busy} onClick={closeModal}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={disabled} onClick={() => void save()}>{uiText(form?.kind === 'concession' ? '提交审批' : '保存')}</Button></>}>
       {form && <div className="mist-col">
-        {error && <Banner tone="bad" title={uiText('处置尚未保存')}>{error}</Banner>}
+        {error && <Banner tone="bad" title={uiText('处置尚未保存')}><span>{error}</span></Banner>}
         <ChoiceCards ariaLabel={uiText('处置方式')} disabled={disabled} cols={kinds.length} value={form.kind} onChange={kind => { if (!busy && !busyRef.current) setForm({ ...form, kind }); }} options={kinds.map(kind => ({ value: kind, title: QC_DISPOSITION_LABEL[kind], description: kind === 'rework' ? '工厂返修后复验' : kind === 'concession' ? '客户书面同意，经审批放行' : contract ? `${contract.code} 结算时扣除` : '工厂合同结算时扣除' }))} />
         <FormGrid>
           {form.kind === 'rework' && <><Field label={uiText('返工工厂')} required><TextInput aria-label={uiText('返工工厂')} disabled={disabled} value={form.factory} onChange={e => setForm({ ...form, factory: e.target.value })} /></Field>
@@ -170,7 +177,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
             const f = state.files.find(file => file.id === id);
             return <div className="mist-row" key={`${id}:${i}`}>
               {f ? <FileName file={f} files={form.fileIds.map(x => state.files.find(y => y.id === x))} /> : <span>{uiText('附件已不可见')}</span>}
-              {f && <TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setError(String(e)))}>{uiText('下载')}</TextLink>}
+              {f && <TextLink icon={Download} onClick={() => { const capturedScope = actionScope; const capturedEpoch = scopeEpochRef.current; void downloadFile(f).catch(e => { if (mountedRef.current && activeScopeRef.current === capturedScope && scopeEpochRef.current === capturedEpoch) setError(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('附件下载失败')); }); }}>{uiText('下载')}</TextLink>}
               <TextLink aria-label={ui`移除 ${f?.name || id}`} disabled={disabled} onClick={() => setForm(previous => previous && { ...previous, fileIds: previous.fileIds.filter((_, idx) => idx !== i) })}>{uiText('移除')}</TextLink>
             </div>;
           })}

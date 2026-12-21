@@ -522,4 +522,26 @@ describe('Audit deltas use current section, field and row visibility',()=>{
       expect(JSON.stringify(profitDetail.command.payload)).toContain('markupPercent');
     }
   });
+
+  it('W4-C P1: resists Object.prototype key lookups in mistAgentAudit and agentAuditRead field labels', async () => {
+    const { agentAuditActionLabel } = await import('../shared/mistAgentAudit');
+    expect(Object.getPrototypeOf(AGENT_AUDIT_FIELD_LABELS)).toBeNull();
+    expect((AGENT_AUDIT_FIELD_LABELS as Record<string, unknown>)['toString']).toBeUndefined();
+    expect((AGENT_AUDIT_FIELD_LABELS as Record<string, unknown>)['constructor']).toBeUndefined();
+    expect(typeof agentAuditActionLabel('custom.toString', 'zh-CN')).toBe('string');
+    expect(agentAuditActionLabel('custom.toString', 'zh-CN')).not.toContain('function');
+    expect(agentAuditActionLabel('custom.constructor', 'en-US')).not.toContain('function');
+
+    const before = empty();
+    before.orders = [{ id: 'ord-proto', code: 'SO-PROTO', type: 'garment', ownerId: 'sales' } as any];
+    const after = structuredClone(before);
+    (after.orders[0] as any).constructor = 'custom-value';
+    (after.orders[0] as any).valueOf = 'custom-val-2';
+    const rec = audit(before, after, { type: 'order.update', payload: { id: 'ord-proto' } }, 'sales');
+    const detail = view(rec, after, actor(['orders:read', 'audit:read'], 'sales'));
+    for (const ch of detail.changes) {
+      expect(typeof ch.label).toBe('string');
+      expect(ch.label).not.toContain('function');
+    }
+  });
 });

@@ -2313,4 +2313,135 @@ describe('W177 internalSupply.markupPercent read-side redaction', () => {
       governance: { internalSupply: { group: 'garment', receiverId: 'r' } },
     });
   });
+
+  it('W4-C P0: strips otherReceipt.unitCost, masks quotation feedback input and shared mailbox cost extractions', () => {
+    const state = empty();
+    state.fulfillment.stock = [
+      {
+        id: 'st-other-1',
+        sourceKind: 'other',
+        name: '合成样布余料',
+        unit: '米',
+        quantity: 20,
+        available: 20,
+        location: 'A-1',
+        otherReceipt: {
+          reason: 'leftover',
+          source: '合成工厂退料',
+          evidence: '退料单 单价 48.50 CNY/米 合计 970 CNY',
+          unitCost: 48.5,
+          currency: 'CNY',
+        },
+      } as any,
+    ];
+    state.market.quotations = [
+      {
+        id: 'q-fb-1',
+        code: 'QT-FB-1',
+        customerId: 'c-1',
+        currency: 'USD',
+        lines: [{ id: 'ql-1', name: '风衣', qty: '100', unit: '件', price: '42', cost: '28' }],
+        feedback: [
+          {
+            id: 'fb-1',
+            input: {
+              receivedOn: '2026-10-14',
+              evidence: '客户要求降价，原成本 28 USD / 毛利率 33%',
+              reasonDetail: '竞品底价 26.5 USD，成本依据 28 USD',
+              requestedTerms: '希望按成本 28 USD + 5% 执行',
+              correctionReason: '更正底价 27 USD 与毛利 18%',
+              lines: [],
+            },
+          },
+        ],
+      } as any,
+    ];
+    state.email = {
+      accounts: [
+        { id: 'acc-shared', kind: 'shared', ownerId: 'owner', address: 'shared@example.test', displayName: '公共邮箱', memberIds: ['u-reader'] },
+        { id: 'acc-personal', kind: 'personal', ownerId: 'u-reader', address: 'reader@example.test', displayName: '个人邮箱', memberIds: [] },
+      ],
+      messages: [
+        {
+          id: 'msg-shared-1',
+          accountId: 'acc-shared',
+          folder: 'inbox',
+          subject: '报价单同步',
+          analysis: {
+            summary: '面料成本 36.50 CNY/米，毛利率 22%',
+            warnings: ['低于底价 38 CNY'],
+            fields: [
+              { key: 'cost', label: '成本', value: '成本 36.50 CNY', quote: '原话：成本 36.50 CNY/米' },
+            ],
+          },
+          extractionReview: {
+            note: '核对成本 36.50 CNY',
+            fields: [{ key: 'cost', value: '底价 38 CNY', quote: '毛利 22%' }],
+          },
+          extracted: [{ key: 'cost', value: '成本 36.50 CNY' }],
+          submissions: [{ id: 'sub-1', review: { note: '毛利率 22% 复核', fields: [{ key: 'cost', value: '成本 36.50 CNY' }] } }],
+        },
+        {
+          id: 'msg-personal-1',
+          accountId: 'acc-personal',
+          folder: 'inbox',
+          subject: '个人记录',
+          analysis: { summary: '成本 36.50 CNY/米', warnings: [], fields: [{ key: 'cost', value: '成本 36.50 CNY', quote: '成本 36.50 CNY' }] },
+        },
+      ],
+      drafts: [],
+      sends: [],
+      templates: [],
+    } as any;
+
+    const before = structuredClone(state);
+
+    // 1. Inventory reader without procurement:write / reports:admin: otherReceipt.unitCost stripped & costMasked=true
+    const invOnly = projectState(state, actor(['inventory:read'], 'u-reader'), empty, 'owner').state;
+    expect(invOnly.fulfillment.stock[0].otherReceipt?.unitCost).toBeUndefined();
+    expect(invOnly.fulfillment.stock[0].otherReceipt?.costMasked).toBe(true);
+    expect(invOnly.fulfillment.stock[0].otherReceipt?.evidence).not.toContain('48.50');
+
+    // Inventory reader WITH procurement:write retains unitCost
+    const invBuyer = projectState(state, actor(['inventory:read', 'procurement:write'], 'u-buyer'), empty, 'owner').state;
+    expect(invBuyer.fulfillment.stock[0].otherReceipt?.unitCost).toBe(48.5);
+    expect(invBuyer.fulfillment.stock[0].otherReceipt?.costMasked).toBeUndefined();
+
+    // 2. Quotation reader without quotation cost permission: feedback.input text fields masked
+    const quoteOnly = projectState(state, actor(['quotations:read'], 'u-reader'), empty, 'owner').state;
+    const fbInput = (quoteOnly.market.quotations[0] as any).feedback[0].input;
+    expect(fbInput.evidence).not.toContain('28');
+    expect(fbInput.reasonDetail).not.toContain('26.5');
+    expect(fbInput.requestedTerms).not.toContain('28');
+    expect(fbInput.correctionReason).not.toContain('27');
+
+    // Actor with pricing:read keeps quotation feedback verbatim
+    const quotePricing = projectState(state, actor(['quotations:read', 'pricing:read'], 'u-pricing'), empty, 'owner').state;
+    expect((quotePricing.market.quotations[0] as any).feedback[0].input.evidence).toContain('28');
+
+    // 3. Shared mailbox masking when missing either quotation cost OR procurement price
+    const mailOnly = projectState(state, actor(['emails:read'], 'u-reader'), empty, 'owner').state;
+    const sharedMsg = mailOnly.email.messages.find((m: any) => m.id === 'msg-shared-1') as any;
+    expect(JSON.stringify(sharedMsg.analysis)).not.toContain('36.50');
+    expect(JSON.stringify(sharedMsg.analysis)).not.toContain('22%');
+    expect(JSON.stringify(sharedMsg.analysis)).not.toContain('38');
+    expect(JSON.stringify(sharedMsg.extractionReview)).not.toContain('36.50');
+    expect(JSON.stringify(sharedMsg.extractionReview)).not.toContain('38');
+    expect(JSON.stringify(sharedMsg.extracted)).not.toContain('36.50');
+    expect(JSON.stringify(sharedMsg.submissions)).not.toContain('36.50');
+    // Personal mailbox of actor retains own text
+    const personalMsg = mailOnly.email.messages.find((m: any) => m.id === 'msg-personal-1') as any;
+    expect(personalMsg.analysis.summary).toContain('36.50');
+
+    // Missing procurement price alone still masks shared mailbox
+    const pricingOnly = projectState(state, actor(['emails:read', 'pricing:read'], 'u-reader'), empty, 'owner').state;
+    expect(JSON.stringify((pricingOnly.email.messages.find((m: any) => m.id === 'msg-shared-1') as any).analysis)).not.toContain('36.50');
+
+    // Having both pricing:read and procurement:write retains shared mailbox values
+    const fullMailReader = projectState(state, actor(['emails:read', 'pricing:read', 'procurement:write'], 'u-reader'), empty, 'owner').state;
+    expect((fullMailReader.email.messages.find((m: any) => m.id === 'msg-shared-1') as any).analysis.summary).toContain('36.50');
+
+    // Raw state untouched
+    expect(state).toEqual(before);
+  });
 });

@@ -8,12 +8,12 @@ import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
 import {LocalMesPage} from './LocalMesPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
-const state=vi.hoisted(()=>({workspace:null as any,denyViews:new Set<string>()}));
-vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({canAccessView:(v:string)=>!state.denyViews.has(v)});return{useMistSession,useOptionalMistSession:useMistSession};});
+const state=vi.hoisted(()=>({workspace:null as any,denyViews:new Set<string>(),sessionKey:'mes-s1',userId:'mes-u1'}));
+vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({sessionKey:state.sessionKey,user:{id:state.userId},canAccessView:(v:string)=>!state.denyViews.has(v)});return{useMistSession,useOptionalMistSession:useMistSession};});
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>state.workspace}));
 let host:HTMLElement,root:Root;const go=vi.fn();
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
-beforeEach(()=>{state.denyViews.clear();const workspace=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T00:00:00Z',actorName:'业务'},'empty');state.workspace={state:workspace,loading:false,saving:false,pending:null,error:'',refresh:vi.fn()};go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{state.denyViews.clear();state.sessionKey='mes-s1';state.userId='mes-u1';const workspace=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T00:00:00Z',actorName:'业务'},'empty');state.workspace={state:workspace,loading:false,saving:false,pending:null,error:'',refresh:vi.fn()};go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 function render(id?:string){act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'mes',id},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><LocalMesPage/></Nav.Provider></ToastProvider></MistRoot>));}
 it('shows empty local history from workspace without calling legacy services',()=>{render();expect(host.textContent).toContain('暂无加工记录');expect(host.textContent).not.toContain('读取失败');});
@@ -173,4 +173,42 @@ it('W130: preserves dynamic processor names in en-US while translating All Proce
   act(() => { setInterfaceLanguage('zh-CN'); });
   localStorage.removeItem('bambook.device.locale');
  }
+});
+
+it('W4-C P1-5/P2-6: excludes reversed receipts from detail & rejected total, resets year on domain switch, and resets selection on sessionKey change', async () => {
+ const s = state.workspace.state;
+ s.orders.push({ id: 'o-rev', code: 'SO-REV' } as any);
+ s.fulfillment.purchases.push(
+  contract('p-g-25', 100, 40, { domain: 'garment', orderId: 'o-rev', due: '2025-11-01' }),
+  contract('p-g-26', 100, 40, { domain: 'garment', orderId: 'o-rev', due: '2026-11-01' }),
+  contract('p-f-26', 100, 40, { domain: 'fabric', orderId: 'o-rev', due: '2026-11-01' }),
+ );
+ s.fulfillment.receipts.push(
+  { id: 'r-ok', purchaseId: 'p-g-25', date: '2026-10-10', quantity: 40, rejected: 2, location: '一号仓', evidence: '有效交付单' } as any,
+  { id: 'r-rev', purchaseId: 'p-g-25', date: '2026-10-11', quantity: 50, rejected: 9, location: '一号仓', evidence: '误记已冲回', reversed: { at: '2026-10-12T00:00:00Z', actor: '采购', reason: '录入错误' } } as any,
+ );
+ state.workspace = { ...state.workspace, workspace: { id: 'ws-mes-1' } };
+ render('p-g-25');
+ const detailTable = getByRole(document.body, 'table', { name: '加工实际交付' });
+ expect(detailTable.textContent).toContain('有效交付单');
+ expect(detailTable.textContent).not.toContain('误记已冲回');
+ expect(host.textContent).toContain('2 米');
+ expect(host.textContent).not.toContain('11 米');
+
+ // Filter garment by 2025, then switch to fabric -> year resets so 2026 fabric contract is visible
+ const yearTrigger = [...host.querySelectorAll('button[aria-haspopup="menu"]')].find(b => b.textContent?.includes('交期年份')) as HTMLButtonElement;
+ await act(async () => yearTrigger.click());
+ const y2025 = [...document.querySelectorAll('[role="menuitemradio"]')].find(b => b.textContent?.trim() === '2025 年') as HTMLButtonElement;
+ await act(async () => y2025.click());
+ expect(getByRole(host, 'table', { name: '历史加工记录' }).textContent).not.toContain('PO-p-g-26');
+ const fabricBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('面料业务')) as HTMLButtonElement;
+ await act(async () => fabricBtn.click());
+ expect(getByRole(host, 'table', { name: '历史加工记录' }).textContent).toContain('PO-p-f-26');
+
+ // Switch sessionKey with same workspace.id -> clears picked detail
+ render('p-f-26');
+ expect(host.querySelector('[data-mes-detail="p-f-26"]')).not.toBeNull();
+ state.sessionKey = 'mes-s2';
+ render();
+ expect(host.querySelector('[data-mes-detail="p-f-26"]')).toBeNull();
 });

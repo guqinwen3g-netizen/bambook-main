@@ -2247,3 +2247,22 @@ it('W149: locks expectedRevision (incl. 0, failure retry, consumed revision) for
     { expectedRevision: 12 },
   );
 });
+
+it('W4-C P1: defensively hides price on priceMasked purchase and ignores reversed receipts in FinanceSettlements banner', async () => {
+  store.state!.fulfillment.purchases.push(
+    purchase('p-masked', approved({ price: 0, priceMasked: true, quantity: 50, received: 10 })),
+  );
+  store.state!.fulfillment.receipts.push(
+    { id: 'rc-rev-stl', purchaseId: 'p-masked', quantity: 0, rejected: 10, destination: 'warehouse', location: 'A-1', date: '2026-10-12', evidence: '已冲回', fileIds: [], actor: '经办人', at: '2026-10-12T00:00:00Z', reversed: { at: '2026-10-13T00:00:00Z', actor: '经办人', reason: '冲回' }, returns: [{ id: 'ret-1', quantity: 10, disposition: 'noReplace', date: '2026-10-12', evidence: '不再补发' }] } as any,
+    { id: 'rc-live-stl', purchaseId: 'p-masked', quantity: 10, rejected: 0, destination: 'warehouse', location: 'A-1', date: '2026-10-12', evidence: '有效实收', fileIds: [], actor: '经办人', at: '2026-10-12T00:00:00Z' } as any,
+  );
+  store.workspace = { id: 'ws-pm', revision: 1 };
+  render('p-masked');
+  expect(host.textContent).not.toContain('× 0');
+  expect(host.textContent).not.toContain('结算与付款概览');
+
+  // Open SettlementSubmitDialog -> reversed receipt must NOT trigger 拒收与退换 banner
+  await click(getByRole(host, 'button', { name: '提交结算' }));
+  const stDlg = getByRole(document.body, 'dialog', { name: '提交结算' });
+  expect(stDlg.textContent).not.toContain('拒收与退换');
+});

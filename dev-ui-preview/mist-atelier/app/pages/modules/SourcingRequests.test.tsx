@@ -7,15 +7,15 @@ import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {ModuleEditorSpec} from './ModuleWorkbench';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'workspace'} as {id:string;revision?:number},saving:false,pending:null,uploadFile:vi.fn(),downloadFile:vi.fn(),recover:vi.fn()}));
+const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'workspace'} as {id:string;revision?:number},denied:new Set<string>(),saving:false,pending:null,uploadFile:vi.fn(),downloadFile:vi.fn(),recover:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
-vi.mock('../../runtime/auth',()=>{const session=()=>({user:{id:'buyer',displayName:'Buyer'},sessionKey:'s',hasPermission:()=>true});return{useMistSession:session,useOptionalMistSession:session};});
+vi.mock('../../runtime/auth',()=>{const session=()=>({user:{id:'buyer',displayName:'Buyer'},sessionKey:'s',hasPermission:(p:string)=>!store.denied.has(p)});return{useMistSession:session,useOptionalMistSession:session};});
 import {RfqLedger,rfqLedgerExport} from './SourcingRequests';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const open=vi.fn(),run=vi.fn(),go=vi.fn();
 const now='2026-11-14T01:00:00Z';
 beforeEach(()=>{
- open.mockReset();run.mockReset();go.mockReset();store.downloadFile.mockReset();store.uploadFile.mockReset();
+ open.mockReset();run.mockReset();go.mockReset();store.downloadFile.mockReset();store.uploadFile.mockReset();store.denied=new Set();
  const state=createMistState({id:()=>crypto.randomUUID(),now,actorName:'Buyer'},'empty');
  state.orders=[{id:'order',code:'SO-G-1',type:'garment',customer:'Customer',ownerId:'buyer',governance:{status:'approved',contract:{kind:'external'}}}] as any;
  state.orderLines=[{id:'line',orderId:'order',name:'Coat',style:'C-01',qty:80,unit:'件',price:80} as any];
@@ -287,4 +287,37 @@ it('W146: locks open-moment expectedRevision across background advances, retries
  } finally {
   store.workspace = { id: 'workspace' };
  }
+});
+
+it('W4-C P0-3: masks prices across list, comparison table, history, award banner, and export when priceMasked or read-price permission absent', async () => {
+  const s = store.state!;
+  const r = s.rfqs[0];
+  r.priceMasked = true;
+  r.quotes = [
+    { ...r.quotes[0], id: 'hist-1', price: 0, supersededAt: now },
+    { ...r.quotes[0], id: 'cur-1', price: 0 },
+  ];
+  r.state = 'awarded';
+  r.award = { quoteId: 'cur-1', supplierId: 'supplier', supplier: 'Factory', reason: '已审核', flags: [], purchaseId: 'po', purchaseCode: 'PO-99', at: now, actor: 'Buyer' };
+  store.denied.add('procurement:write');
+  store.denied.add('reports:admin');
+
+  await render();
+  const listTable = getByRole(host, 'table', { name: '询价单列表' });
+  expect(listTable.textContent).toContain('已隐藏');
+  expect(listTable.textContent).not.toContain('0 CNY');
+  expect(document.body.textContent).not.toContain('0 CNY');
+  const cmpTable = getByRole(document.body, 'table', { name: 'RFQ-1 比价' });
+  expect(cmpTable.textContent).toContain('已隐藏');
+  expect(cmpTable.textContent).toContain('—');
+  expect(cmpTable.textContent).not.toContain('最低');
+  expect(queryByRole(cmpTable, 'button', { name: /选定|定标/ })).toBeNull();
+
+  // Ledger export with priceMasked or canSeePrice=false outputs 已隐藏
+  const expMasked = rfqLedgerExport(s, 'garment', '', '2026-11-14', undefined, false);
+  const rec = Object.fromEntries(expMasked.headers.map((k, i) => [k, expMasked.rows[0][i]]));
+  expect(rec['最低报价']).toBe('已隐藏');
+  const expMaskedFlag = rfqLedgerExport(s, 'garment', '', '2026-11-14', undefined, true);
+  const recFlag = Object.fromEntries(expMaskedFlag.headers.map((k, i) => [k, expMaskedFlag.rows[0][i]]));
+  expect(recFlag['最低报价']).toBe('已隐藏');
 });

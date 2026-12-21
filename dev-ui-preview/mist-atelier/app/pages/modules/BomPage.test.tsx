@@ -405,3 +405,49 @@ it('W147-R2: closes Create/Edit wizard on same-route A->B switch, locks Edit dra
   await act(async () => { rejectLate(new Error('公司A迟到错误')); });
   expect(document.body.textContent).not.toContain('公司A迟到错误');
 });
+
+it('W4-C P1-1: renders server errors raw without uiText mangling, localizes empty/fallback errors, and sets preserveLabel on anchor options', async () => {
+  state.orders[0].customer = '订单管理';
+  bridge.current = {
+    state,
+    workspace: { id: 'ws-bom-en', name: 'Test', revision: 1 },
+    loading: false,
+    saving: false,
+    pending: null,
+    pendingCreate: null,
+    error: '',
+    run: vi.fn(),
+    refresh: vi.fn(),
+    recover: vi.fn(),
+    uploadFile: vi.fn(),
+    downloadFile: vi.fn(),
+  };
+  try {
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    await act(async () => root.render(
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'bom', section: 'reference', id: 'bom-1' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><BomPage /></Nav.Provider></ToastProvider></MistRoot>,
+    ));
+
+    // Anchor options preserve dynamic customer name '订单管理'
+    await act(async () => getByRole(host, 'button', { name: 'Edit' }).click());
+    const anchorSel = host.querySelector('select') as HTMLSelectElement;
+    expect(anchorSel).toBeTruthy();
+    expect([...anchorSel.options].some(o => o.textContent?.includes('订单管理'))).toBe(true);
+    await act(async () => getByRole(host, 'button', { name: /Back|Cancel/i }).click());
+
+    // Server error with catalogue substring stays verbatim; whitespace-only error falls back to localized uiText('操作失败')
+    bridge.current.run
+      .mockRejectedValueOnce(new Error('订单管理'))
+      .mockRejectedValueOnce(new Error('   '));
+    await act(async () => getByRole(document.body, 'button', { name: /Confirm cost version/i }).click());
+    const dlg = getByRole(document.body, 'dialog', { name: /Confirm unit reference cost/i });
+    await act(async () => getByRole(dlg, 'button', { name: /Confirm/i }).click());
+    expect(dlg.textContent).toContain('订单管理');
+
+    await act(async () => getByRole(dlg, 'button', { name: /Confirm/i }).click());
+    expect(dlg.textContent).toContain('Action failed');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

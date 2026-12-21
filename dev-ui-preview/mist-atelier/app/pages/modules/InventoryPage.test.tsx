@@ -1320,3 +1320,59 @@ it('W149-R2 B2/B3: warehouse catalog captures revision on click (rev 5 -> 6) and
   await click(getByRole(mv2, 'button', { name: '登记移位' }));
   expect(store.run.mock.calls.at(-1)).toHaveLength(1);
 });
+
+it('W4-C P0-6/P1-2: narrows canCost to procurement:write|reports:admin, hides priceMasked recovery cost, guards MOVE_LABEL prototype keys, and translates return-goods template', async () => {
+  const s = store.state!;
+  s.fulfillment.purchases.push({
+    id: 'po-cost-1',
+    code: 'PO-COST-1',
+    orderId: 'og',
+    lineId: 'lg',
+    kind: 'material',
+    domain: 'garment',
+    supplier: '合成工厂',
+    description: '里布',
+    quantity: 100,
+    unit: '米',
+    price: 25,
+    currency: 'CNY',
+    state: 'approved',
+  } as any);
+  s.fulfillment.stock.push(stock('stk-cost-1', { purchaseId: 'po-cost-1', available: 100, quantity: 100, unit: '米' }));
+  s.fulfillment.stockMovements.push(movement('mv-proto', 'stk-cost-1', 'toString' as any, 5));
+
+  // Deny procurement:write & reports:admin (even with invoices:read / pricing:read granted) -> cost hidden
+  session.denied.add('procurement:write');
+  session.denied.add('reports:admin');
+  render('stk-cost-1');
+  expect(host.textContent).not.toContain('2,500');
+  expect(host.textContent).not.toContain('25 CNY');
+  expect(host.textContent).not.toContain('function toString');
+
+  // Grant procurement:write, but mark purchase.priceMasked=true -> cost still hidden
+  session.denied.delete('procurement:write');
+  (s.fulfillment.purchases[0] as any).priceMasked = true;
+  render('stk-cost-1');
+  expect(host.textContent).not.toContain('2,500');
+
+  // Return-goods select template in en-US uses en-US.json:3657 template with preserveLabel
+  s.platform = {
+    ...(s.platform || {}),
+    claims: [{ id: 'cl-1', code: 'CL-001', state: 'Open' }],
+    claimGoods: [{ id: 'rg-1', claimId: 'cl-1', returnReceiptId: 'rr-1', quantity: 10, receivedQuantity: 4, unit: '件', source: { orderId: 'og', lineId: 'lg', style: '订单管理' } }],
+  } as any;
+  s.fulfillment.returnReceipts = [{ id: 'rr-1', claimId: 'cl-1', code: 'RT-001' }] as any;
+  try {
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'inventory', section: 'claim:cl-1' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><InventoryPage /></Nav.Provider></ToastProvider></MistRoot>));
+    const rgSel = host.querySelector('select') as HTMLSelectElement;
+    expect(rgSel).toBeTruthy();
+    const rgOpt = [...rgSel.options].find(o => o.value === 'rg-1');
+    expect(rgOpt?.textContent).toContain('RT-001');
+    expect(rgOpt?.textContent).toContain('订单管理');
+    expect(rgOpt?.textContent).toMatch(/Approved/i);
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

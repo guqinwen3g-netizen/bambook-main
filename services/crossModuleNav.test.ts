@@ -332,4 +332,44 @@ describe('parseNotificationLink（通知 link → 结构化导航目标）', () 
     expect(Object.prototype.hasOwnProperty.call(r!.params, 'prototype')).toBe(false);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
+
+  it('W4-C P1: strips all 13 dangerous keys in query & stored params, rejects array filter/params, and trims /production orderId', () => {
+    const dangerousKeys = [
+      '__proto__', 'constructor', 'prototype',
+      'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString',
+      '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__',
+    ];
+    const qs = dangerousKeys.map(k => `${encodeURIComponent(k)}=evil`).join('&') + '&safe=ok';
+    const parsedLink = parseNotificationLink(`/orders?id=O-1&${qs}`)!;
+    expect(parsedLink.params).toEqual({ safe: 'ok' });
+    for (const k of dangerousKeys) {
+      expect(Object.prototype.hasOwnProperty.call(parsedLink.params, k)).toBe(false);
+    }
+
+    // Stored JSON in sessionStorage: array filter/params rejected, dangerous param keys stripped
+    const rawParamsObj = Object.create(null);
+    for (const k of dangerousKeys) rawParamsObj[k] = 'evil';
+    rawParamsObj.keep = 'yes';
+    sessionStorage.setItem(KEY, `{"view":"${View.Orders}","filter":["bad"],"params":{"__proto__":"evil","toString":"evil","__defineGetter__":"evil","keep":"yes"},"primedAt":1}`);
+    const ctx = consumeCrossModuleNav()!;
+    expect(ctx.filter).toBeUndefined();
+    expect(ctx.params).toEqual({ keep: 'yes' });
+    for (const k of dangerousKeys) {
+      expect(Object.prototype.hasOwnProperty.call(ctx.params!, k)).toBe(false);
+    }
+
+    sessionStorage.setItem(KEY, JSON.stringify({ view: View.Orders, params: ['a', 'b'], primedAt: 1 }));
+    expect(consumeCrossModuleNav()!.params).toBeUndefined();
+
+    sessionStorage.setItem(KEY, JSON.stringify(['not-a-record']));
+    expect(consumeCrossModuleNav()).toBeNull();
+
+    // /production orderId trimming
+    const prod = parseNotificationLink('/production?orderId=%20ORD-77%20&tab=production')!;
+    expect(prod.view).toBe(View.Orders);
+    expect(prod.tab).toBe('production');
+    expect(prod.id).toBe('ORD-77');
+    expect(prod.params.orderId).toBe('ORD-77');
+    expect(parseNotificationLink('/production?orderId=%20%20%20')).toBeNull();
+  });
 });

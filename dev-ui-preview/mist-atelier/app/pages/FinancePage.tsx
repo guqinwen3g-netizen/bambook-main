@@ -1,7 +1,8 @@
 import { interfaceLocale, uiText, ui } from '../../../../services/interfaceLanguage';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { MistPresentedErrorContext, usePendingRecoveryClaim, usePageFailure } from '../runtime/errorPresentation';
-import {businessDate,businessNow,businessToday} from '../runtime/businessClock';
+import {businessDate,businessNow,businessToday,safeBusinessDate} from '../runtime/businessClock';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 /** T6 收款核销：保留原 Mist 双栏，对账结果由公司共享数据保存。 */
 import { AccessHiddenNotice } from './AccessHiddenNotice';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
@@ -25,7 +26,7 @@ import type { OrderFundingAssignment,OrderFundingCommand } from '../../../../ser
 import { advanceBalances, createOrderFundingIndex, orderDepositCoverage, orderFundingReconciliationLimit } from '../../../../server/src/shared/mistOrderFunding';
 import { FinanceMultiAllocate } from './FinanceMultiAllocate';
 import { mistInvoiceCustomerId, mistPayerMatchesInvoice } from '../../../../server/src/shared/mistOpeningBalance';
-import { downloadMistCsv, mistDate } from './OrderListPage';
+import { downloadMistCsv } from './OrderListPage';
 import { FinanceDevBilling } from './FinanceDevBilling';
 import { DomesticInvoiceDialog } from './modules/DomesticInvoiceDialog';
 import { domesticInvoiceBadgeText, domesticInvoiceEligibleOrders, isDomesticVatInvoice } from '../../../../server/src/shared/mistDomesticTrade';
@@ -480,7 +481,7 @@ export function FinancePage() {
   const sourceInvoiceId=route.section?.startsWith('invoice:')?route.section.slice('invoice:'.length):undefined,sourceInvoice=sourceInvoiceId?stateMaps.invoiceById.get(sourceInvoiceId):undefined;
   const unclaimedCount=stateMaps.unclaimedCount;
   const now=businessNow();
-  const today=financeDay(now),nowYear=now.getFullYear(),nowMonth=now.getMonth();
+  const today=financeDay(now),currentYearMonth=today.slice(0,7);
   const overdueScope=route.section?.startsWith('overdue'),orderType=overdueScope?route.section?.split(':')[1]:undefined;
   const hasInvoiceFilter=route.section==='open'||overdueScope||!!route.customerId;
   const { customerInvoices, customerInvoiceById } = React.useMemo(() => {
@@ -640,7 +641,7 @@ export function FinancePage() {
   const openReceipt=(id:string)=>{setArea('receivables');setTab('recv');setSel(id);go('payment-vouchers',id);};
   const currencies=stateMaps.currencies;
   const displayCurrency=previewInvoice?.currency||receipt?.currency||(currencies.includes('USD')?'USD':currencies[0])||'USD';
-  const monthAllocations=React.useMemo(()=>allocations.filter(item=>{const date=mistDate(item.createdAt);return date&&date.getFullYear()===nowYear&&date.getMonth()===nowMonth;}),[allocations,nowYear,nowMonth]);
+  const monthAllocations=React.useMemo(()=>allocations.filter(item=>{const raw=item.createdAt;const normalized=/^\d{2}\/\d{2}$/.test(raw)?`${today.slice(0,4)}-${raw.replace('/','-')}`:raw;const day=safeBusinessDate(normalized);return isCalendarDay(day)&&day.slice(0,7)===currentYearMonth;}),[allocations,today,currentYearMonth]);
   // The overdue card follows the same scope as the list (e.g. only fabric orders when opened from the fabric order card).
   const overdueInvoices=React.useMemo(()=>(hasInvoiceFilter?visibleInvoices:invoices).filter(item=>isOverdueMistInvoice(item,today)),[hasInvoiceFilter,visibleInvoices,invoices,today]);
   const { pendingAmount, otherPending, otherMonthAllocations, otherOverdue } = React.useMemo(()=>({

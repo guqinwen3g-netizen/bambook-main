@@ -8,9 +8,9 @@ import {getByRole,getAllByRole,getByLabelText} from '@testing-library/dom';
 import {MistRoot} from '../../../../../components/mist';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({w:null as any,write:true,local:undefined as boolean|undefined,canAccessOrders:true,csv:vi.fn()}));
+const store=vi.hoisted(()=>({w:null as any,write:true,denied:new Set<string>(),sessionKey:'cost-s1',local:undefined as boolean|undefined,canAccessOrders:true,csv:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store.w}));
-vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'actor'},localMode:store.local,hasPermission:()=>store.write,canAccessView:(v:unknown)=>v==='orders'?store.canAccessOrders:true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'actor'},sessionKey:store.sessionKey,localMode:store.local,hasPermission:(p:string)=>store.write && !store.denied.has(p),canAccessView:(v:unknown)=>v==='orders'?store.canAccessOrders:true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('./ModuleWorkbench',()=>({downloadModuleCsv:store.csv}));
 import {CostPage} from './CostPage';
 import {costEvidenceRows,costOrderEvidence} from './CostEvidence';
@@ -20,7 +20,7 @@ function render(){act(()=>root.render(<MistRoot><Nav.Provider value={{route,go,t
 async function click(name:string){await act(async()=>getAllByRole(document.body,'button',{name,exact:true})[0].click());}
 function field(name:string,value:string){const e=getByLabelText(host,name) as HTMLInputElement;act(()=>{Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value')!.set!.call(e,value);e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));});}
 function search(value:string){const e=host.querySelector('input')!;act(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));});}
-beforeEach(()=>{let n=0;const state=createMistState({id:()=>`id-${++n}`,now:'2026-10-14T00:00:00Z',actorName:'验收'},'empty');state.orders=[{id:'order',code:'SO-ONE',customerId:'client',customer:'客户甲',amount:100,currency:'USD',owner:'负责人'},{id:'other',code:'SO-TWO',customerId:'other-client',customer:'客户乙',amount:999,currency:'EUR',owner:'其他'}] as any;state.platform.boms=[{id:'ref',code:'BOM-OLD',orderId:'order',description:'旧版单位参考 CNY/件',currency:'CNY',total:4,lines:[],labor:1,overhead:0,state:'Confirmed',createdAt:'2026-10-01'},{id:'draft',code:'BOM-DRAFT',orderId:'order',description:'草稿',currency:'CNY',total:999,lines:[],labor:0,overhead:0,state:'Draft',createdAt:'2026-10-01'}];state.fulfillment.purchases=[{id:'purchase',code:'PO-ONE',orderId:'order',quantity:3,price:0.1,currency:'CNY',state:'approved',supplier:'工厂',description:'已批'},{id:'draft-purchase',code:'PO-DRAFT',orderId:'order',quantity:1,price:999,currency:'CNY',state:'draft'},{id:'usd',code:'PO-USD',orderId:'order',quantity:2,price:5,currency:'USD',state:'approved'},{id:'other-po',code:'PO-OTHER',orderId:'other',quantity:1,price:999,currency:'USD',state:'approved'}] as any;state.invoices=[{id:'invoice',code:'INV-A',orderId:'order',order:'SO-ONE',customer:'客户甲',due:'2026-10-01',amount:100,open:10,currency:'USD'},{id:'voided',code:'INV-VOID',orderId:'order',order:'SO-ONE',customer:'客户甲',due:'2026-10-01',amount:999,open:0,currency:'USD',voidedAt:'2026-10-02'}];state.payments=[{id:'payment',code:'PAY-ONE',date:'2026-10-14',payee:'工厂',ref:'SO-ONE 同名不能匹配',amount:2,currency:'CNY'}];store.w={state,workspace:{id:'space'},loading:false,saving:false,pending:null,error:'',run:vi.fn(),refresh:vi.fn(),recover:vi.fn()};store.write=true;store.canAccessOrders=true;store.csv.mockReset();go.mockReset().mockImplementation((view,id,target)=>{route={view,id,...target};render();});route={view:'bom'};host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{let n=0;const state=createMistState({id:()=>`id-${++n}`,now:'2026-10-14T00:00:00Z',actorName:'验收'},'empty');state.orders=[{id:'order',code:'SO-ONE',customerId:'client',customer:'客户甲',amount:100,currency:'USD',owner:'负责人'},{id:'other',code:'SO-TWO',customerId:'other-client',customer:'客户乙',amount:999,currency:'EUR',owner:'其他'}] as any;state.platform.boms=[{id:'ref',code:'BOM-OLD',orderId:'order',description:'旧版单位参考 CNY/件',currency:'CNY',total:4,lines:[],labor:1,overhead:0,state:'Confirmed',createdAt:'2026-10-01'},{id:'draft',code:'BOM-DRAFT',orderId:'order',description:'草稿',currency:'CNY',total:999,lines:[],labor:0,overhead:0,state:'Draft',createdAt:'2026-10-01'}];state.fulfillment.purchases=[{id:'purchase',code:'PO-ONE',orderId:'order',quantity:3,price:0.1,currency:'CNY',state:'approved',supplier:'工厂',description:'已批'},{id:'draft-purchase',code:'PO-DRAFT',orderId:'order',quantity:1,price:999,currency:'CNY',state:'draft'},{id:'usd',code:'PO-USD',orderId:'order',quantity:2,price:5,currency:'USD',state:'approved'},{id:'other-po',code:'PO-OTHER',orderId:'other',quantity:1,price:999,currency:'USD',state:'approved'}] as any;state.invoices=[{id:'invoice',code:'INV-A',orderId:'order',order:'SO-ONE',customer:'客户甲',due:'2026-10-01',amount:100,open:10,currency:'USD'},{id:'voided',code:'INV-VOID',orderId:'order',order:'SO-ONE',customer:'客户甲',due:'2026-10-01',amount:999,open:0,currency:'USD',voidedAt:'2026-10-02'}];state.payments=[{id:'payment',code:'PAY-ONE',date:'2026-10-14',payee:'工厂',ref:'SO-ONE 同名不能匹配',amount:2,currency:'CNY'}];store.w={state,workspace:{id:'space'},loading:false,saving:false,pending:null,error:'',run:vi.fn(),refresh:vi.fn(),recover:vi.fn()};store.write=true;store.denied=new Set();store.sessionKey='cost-s1';store.canAccessOrders=true;store.csv.mockReset();go.mockReset().mockImplementation((view,id,target)=>{route={view,id,...target};render();});route={view:'bom'};host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 it.each(['orders','sources','period'])('does not turn unread %s cost data into empty evidence, zero accounting or an export',section=>{
  const original=store.w.state;route.section=section;store.w={...store.w,state:null,loading:false,error:'读取失败',refresh:vi.fn()};render();expect(host.textContent).toContain('核算数据未读取');expect(host.querySelector('[role="table"]')).toBeNull();expect(host.textContent).not.toContain('已核算订单');expect(getAllByRole(host,'button').some(b=>b.textContent==='导出当前证据')).toBe(false);
@@ -155,4 +155,47 @@ it('W96: localizes CostPage actualText, commitmentText, sourceColumns and period
  }finally{
   setInterfaceLanguage('zh-CN');
  }
+});
+
+it('W4-C P0-2/P2-5: masks internal supply profit without sensitive:profit, blocks period when materialBasis is null, filters non-approved orders, and resets on sessionKey change', () => {
+  // 1) Non-approved governance order excluded from orders list and period summary
+  store.w.state.orders.push({ id: 'draft-ord', code: 'SO-DRAFT', customerId: 'client', customer: '客户甲', amount: 8888, currency: 'CNY', owner: '负责人', governance: { status: 'draft', contract: { kind: 'external' } } } as any);
+  rates();
+  route = { view: 'bom', section: 'orders' };
+  render();
+  expect(host.textContent).toContain('SO-ONE');
+  expect(host.textContent).not.toContain('SO-DRAFT');
+
+  // 2) Missing costMaterialBasis when inventory hidden -> shows 暂不能核算 in orders Pill (NOT 缺汇率) and blocking Banner in period tab
+  store.w.workspace = { id: 'space', access: { hidden: [{ key: 'inventory' }] } };
+  route = { view: 'bom', section: 'orders' };
+  render();
+  const row = getByRole(host, 'row', { name: /SO-ONE/ });
+  expect(row.textContent).toContain('暂不能核算');
+  expect(row.textContent).not.toContain('缺汇率');
+  route = { view: 'bom', section: 'period' };
+  render();
+  expect(host.textContent).toContain('内部供料成本依据未读取');
+
+  // 3) Without sensitive:profit, internal-supply-affected orders hide purchase & margin in orders and period
+  const f = materialDeliveryFixture();
+  const id = f.issue(50);
+  f.run({ type: 'fulfillment.materials.confirm', payload: { kind: 'issue', id, evidence: 'Counted' } }, 'garment');
+  store.w.state = f.state;
+  store.w.workspace = { id: 'space', costMaterialBasis: financialMaterialCostBasis(f.state) };
+  store.denied.add('sensitive:profit');
+  route = { view: 'bom', section: 'period' };
+  render();
+  expect(host.textContent).toContain('内部加成率：已隐藏');
+  expect(host.textContent).toContain('已隐藏');
+
+  // 4) Switching sessionKey resets source filters even within same workspace.id
+  store.denied.clear();
+  route = { view: 'bom', section: 'sources' };
+  render();
+  field('核算证据口径', 'commitment');
+  expect((getByLabelText(host, '核算证据口径') as HTMLSelectElement).value).toBe('commitment');
+  store.sessionKey = 'cost-s2';
+  render();
+  expect((getByLabelText(host, '核算证据口径') as HTMLSelectElement).value).toBe('all');
 });

@@ -19,7 +19,8 @@ import { OptionInput } from './OptionInput';
 import { CompositionInput, PresetTextInput } from './modules/SpecInputs';
 import { DevSampleModeChoice, DevStageChainEditor, emptyStagePlan } from './DevStageChain';
 import { devStageChainText, devStagePlanError, devStagesOf } from '../../../../server/src/shared/mistDevelopmentStages';
-import { businessNow } from '../runtime/businessClock';
+import { businessDate, businessNow } from '../runtime/businessClock';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { COMMON_COLORS, CURRENCIES, DEV_SIZE_BASES, FABRIC_CATEGORIES, FABRIC_HANDLES, FABRIC_PRICE_UNITS, FABRIC_SAMPLE_FORMS, FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, FINISHES, GARMENT_CATEGORIES, WEAVES, WEIGHT_UNITS, WIDTH_UNITS, YARN_COUNTS, sampleFormUnit, seasonOptions } from '../runtime/tradeOptions';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { stableJson } from '../../../../server/src/shared/stableJson';
@@ -69,8 +70,7 @@ export function developmentFormErrors(values: DevelopmentFormValues, step: strin
   if(step==='plan'){
     if(values.stages){const problem=values.stages.some(row=>!row.factoryId)?'请为每道工序选择工厂':devStagePlanError(values.stages);if(problem)errors.factories=problem;}
     else if(!values.factories.length)errors.factories='请至少选择一家打样工厂';
-    const date=new Date(`${values.due}T12:00:00`);
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(values.due)||Number.isNaN(date.getTime())||date.getFullYear()!==Number(values.due.slice(0,4))||date.getMonth()+1!==Number(values.due.slice(5,7))||date.getDate()!==Number(values.due.slice(8)))errors.due='请选择有效的目标日期';
+    if(!isCalendarDay(values.due))errors.due='请选择有效的目标日期';
     if(developmentDomain(values)==='fabric'){if(!validFabricSample(Number(values.sampleQuantity),values.sampleForm||'',values.sampleUnit||''))errors.sampleQuantity='米样按米记录，其他剪片类按整数份；形态与单位须完整';}else if(!/^[1-9]\d*$/.test(values.sampleQuantity))errors.sampleQuantity='首样数量须为正整数';
   }
   return errors;
@@ -348,7 +348,7 @@ export function DevCreatePage(){
             </>:<Field label={uiText("内部需求方")} required error={err('requester')}><TextInput icon={Users} list="mist-dev-requesters" value={f.requester||''} onChange={event=>{const name=event.target.value,employee=(state?.platform?.employees||[]).find(item=>item.active&&item.name===name);setF(previous=>({...previous,requester:name,requesterId:employee?.id}));setDirty(true);setMessage('');}} placeholder={uiText("员工姓名")} /><datalist id="mist-dev-requesters">{(state?.platform?.employees||[]).filter(item=>item.active).map(item=><option key={item.id} value={item.name}>{item.department}</option>)}</datalist></Field>}
             <Field label={uiText("是否收费")}><Checkbox checked={developmentCharged(f)} label={uiText(developmentCharged(f)?'收费开发':'不收费')} onChange={checked=>set('charged',checked)} /></Field>
             <Field label={uiText(fabricDomain?'客户面料标识':'客户款号')} required={!fabricDomain} error={err('style')}><TextInput value={f.style} onChange={event=>set('style',event.target.value)} placeholder="CC-AW27-…" className="mist-mono" /></Field>
-            <Field label={uiText("季节")}><OptionInput ariaLabel="季节" options={seasonOptions(businessNow().getFullYear(),state?.market?.seasons)} value={f.season} onChange={value=>set('season',value)} /></Field>
+            <Field label={uiText("季节")}><OptionInput ariaLabel="季节" options={seasonOptions(Number(businessDate(businessNow()).slice(0, 4)),state?.market?.seasons)} value={f.season} onChange={value=>set('season',value)} /></Field>
             <Field label={uiText(fabricDomain?'面料分类':'品类')}><OptionInput ariaLabel={fabricDomain?'面料分类':'品类'} options={fabricDomain?FABRIC_CATEGORIES:GARMENT_CATEGORIES} value={f.category} onChange={value=>set('category',value)} /></Field>
             <Field label={uiText("参考开发案")} error={err('sourceDevId')} full><Select value={f.sourceDevId||''} onChange={event=>set('sourceDevId',event.target.value||undefined)} options={[{value:'',label:'不引用已有开发案'},...(state?.devs.filter(dev=>developmentDomain(dev.values)===domain).map(dev=>({value:dev.id,label:`${dev.code} · ${dev.name}`,preserveLabel:true}))||[])]} />{f.sourceDevId&&<Button size="sm" onClick={autofill}>{uiText("带入要求")}</Button>}</Field>
           </FormGrid></FormSection>

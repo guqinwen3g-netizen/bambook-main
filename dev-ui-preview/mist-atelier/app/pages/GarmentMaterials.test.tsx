@@ -107,4 +107,51 @@ describe('GarmentMaterials supplier status date gate (W29 P1-5)', () => {
     expect(values).toContain('sup-future-paused');
     expect(values).not.toContain('sup-effective-paused');
   });
+
+  it('W4-C P1-7: uses useRevisionLock across background revision bumps and closes dialog on workspace switch', async () => {
+    let n = 0;
+    const ctx: MistContext = { id: () => `gm-lock-${++n}`, actorName: '测试', now: '2026-10-14T04:00:00.000Z' };
+    const state: MistState = createMistState(ctx, 'empty');
+    const useRow: any = {
+      id: 'use-1',
+      nature: 'existing',
+      position: '门襟',
+      perPiece: '5',
+      unit: '颗',
+      provider: 'us',
+      colorMode: 'unspecified',
+      catalog: { id: 'trim-1', sku: 'TRM-1', name: '牛角扣', fileIds: [] },
+    };
+    const dev = { id: 'dev-lock', code: 'DEV-LOCK', name: '风衣开发', versionIds: ['ver-lock'], values: { domain: 'garment' }, trimTasks: [] } as unknown as MistDev;
+    const version = { id: 'ver-lock', devId: 'dev-lock', label: 'R1-A', factory: '成衣厂', materialUses: [useRow], confirmations: [] } as unknown as MistVersion;
+    const run = vi.fn(async () => ({ revision: 3, result: {} }));
+    bridge.current = { state, workspace: { id: 'w-gm-1', revision: 2 }, run, saving: false, pending: null };
+
+    const paint = () => act(async () => {
+      root!.render(
+        <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'development/detail', id: 'dev-lock' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+          <GarmentMaterials dev={dev} version={version} />
+        </Nav.Provider></ToastProvider></MistRoot>,
+      );
+    });
+
+    await paint();
+    await act(async () => getByRole(host, 'button', { name: '移除' }).click());
+    // Background revision advances to 8 -> submit still sends opened revision 2
+    bridge.current = { ...bridge.current, workspace: { id: 'w-gm-1', revision: 8 } };
+    await paint();
+    const dlg = getByRole(document.body, 'dialog', { name: '移除用料' });
+    await act(async () => getByRole(dlg, 'button', { name: '移除' }).click());
+    expect(run).toHaveBeenLastCalledWith(
+      { type: 'development.material.remove', payload: { devId: 'dev-lock', versionId: 'ver-lock', useId: 'use-1' } },
+      { expectedRevision: 2 },
+    );
+
+    // Workspace switch closes open dialog
+    await act(async () => getByRole(host, 'button', { name: '移除' }).click());
+    expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
+    bridge.current = { ...bridge.current, workspace: { id: 'w-gm-2', revision: 1 } };
+    await paint();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
 });

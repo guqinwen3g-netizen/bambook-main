@@ -1075,4 +1075,28 @@ describe('W145 Pack A: SuppliersPage optimistic locking', () => {
       { expectedRevision: 2 },
     );
   });
+
+  it('W4-C P1-9: supplierPerformance excludes reversed receipts from arrived quantity, completion, and receipt counts', () => {
+    const sup = state.market.suppliers[0];
+    state.fulfillment.purchases = [{
+      id: 'po-sup-rev',
+      code: 'PO-SUP-REV',
+      supplierId: sup.id,
+      supplier: sup.name,
+      quantity: 100,
+      unit: '米',
+      due: '2026-10-20',
+      state: 'approved',
+    } as any];
+    state.fulfillment.receipts = [
+      { id: 'rc-valid', purchaseId: 'po-sup-rev', date: '2026-10-15', quantity: 40, rejected: 0 } as any,
+      { id: 'rc-rev', purchaseId: 'po-sup-rev', date: '2026-10-16', quantity: 60, rejected: 5, reversed: { at: '2026-10-17T00:00:00Z', actor: '采购', reason: '冲回' } } as any,
+    ];
+    const perf = supplierPerformance(state, sup.id);
+    expect(perf.arrived(state.fulfillment.purchases[0])).toBe(40);
+    expect(perf.receipts).toBe(1);
+    expect(perf.clean).toBe(1);
+    expect(perf.completed).toHaveLength(0);
+    expect(perf.open).toHaveLength(1);
+  });
 });

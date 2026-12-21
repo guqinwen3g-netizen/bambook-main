@@ -713,3 +713,44 @@ it('W180-D: mistWorkQueue safely formats review submittedAt for empty, invalid, 
  expect(meta('r-cal')).toBe('甲公司 · 2026-12-20');
  expect(meta('r-utc')).toBe('甲公司 · 2026-12-21');
 });
+
+it('W4-C P1-9: ignores reversed receipts when generating settlement-close reminder for noReplace returns', () => {
+ const state = base();
+ state.fulfillment.purchases.push({
+  id: 'po-wq-rev',
+  code: 'PO-WQ-REV',
+  orderId: 'o-1',
+  lineId: 'l-1',
+  supplier: '合成工厂',
+  quantity: 100,
+  received: 0,
+  unit: '米',
+  price: 10,
+  currency: 'CNY',
+  state: 'approved',
+  requesterId: 'buyer-1',
+ } as any);
+ state.fulfillment.receipts.push({
+  id: 'rc-wq-rev',
+  purchaseId: 'po-wq-rev',
+  date: '2026-10-10',
+  quantity: 0,
+  rejected: 20,
+  reversed: { at: '2026-10-11T00:00:00Z', actor: '采购', reason: '误记冲回' },
+  returns: [{ id: 'ret-1', quantity: 20, disposition: 'noReplace', date: '2026-10-10', evidence: '不再补发' }],
+ } as any);
+ state.payables = {
+  ...(state.payables || {}),
+  bills: [],
+  payments: [],
+  allocations: [],
+  plans: [{ id: 'plan-1', purchaseId: 'po-wq-rev', stage: 'prepayment', state: 'active', amount: 100 } as any],
+  requests: [],
+  settlements: [{ id: 'st-ret', purchaseId: 'po-wq-rev', state: 'returned', receiptIds: [] } as any],
+  reversals: [],
+  deductions: [],
+  prepaymentMoves: [],
+ } as any;
+ const queue = mistWorkQueue(state, { canRead: all, can: all, me: 'buyer-1', today: '2026-10-15' });
+ expect(queue.some(t => t.id === 'settlement-close:po-wq-rev')).toBe(false);
+});

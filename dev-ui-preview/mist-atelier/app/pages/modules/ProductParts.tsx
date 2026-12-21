@@ -72,7 +72,7 @@ export function ProductThumb({ product }: { product: MarketProduct }) {
   return <span className="mist-product-thumb" data-category={product.category} data-compact-label={!src && compact ? '' : undefined} title={uiText(PRODUCT_CATEGORY_LABEL[product.category])} aria-label={!src ? uiText(PRODUCT_CATEGORY_LABEL[product.category] + '暂无图片') : undefined}>{src ? <img src={src} alt="" /> : label}</span>;
 }
 
-function productSaveInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, ...input } = row; return input; }
+function productSaveInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, costMasked: _costMasked, ...input } = row; return input; }
 
 /** 数字档案详情：规格、客户编码表、来源链、引用记录与后续动作。放在同一张详情卡内。 */
 export function ProductProfile({ product }: { product: MarketProduct }) {
@@ -238,7 +238,8 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     return receipt;
   };
   const canQuote=canWrite&&(!isTrim||session.hasPermission('suppliers:read'));
-  const purchases = (w.state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (sources.some(s => s.supplierId === p.supplierId) || p.supplierId === product.supplierId) && product.sku && p.description.toLowerCase().includes(product.sku.toLowerCase()));
+  const canSeePurchasePrice=session.hasPermission('procurement:write')||session.hasPermission('reports:admin');
+  const purchases = (w.state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (sources.some(s => s.supplierId === p.supplierId) || p.supplierId === product.supplierId) && product.sku && (p.description || '').toLowerCase().includes(product.sku.toLowerCase()));
   const spec = (src?: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => {
     const snap = revLock.capture();
     return { title: src ? `更新 ${name(src.supplierId)} 报价` : '添加供应来源', submitLabel: '保存',
@@ -263,15 +264,15 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
       { key: 'supplier', header: '供应商', width: 'minmax(140px,1fr)', render: r => <span>{name(r.supplierId)}{r.supplierCode ? <small className="mist-cell-sub">{r.supplierCode}</small> : null}</span> },
       { key: 'price', header: '报价', width: '150px', align: 'right', render: r => r.priceMasked ? <span className="mist-muted">{uiText('已隐藏')}</span> : r.quoteTerms?<Button size="sm" variant="quiet" onClick={()=>setViewingTerms(r.supplierId)}>{r.currency} {r.price} / {uiUnit(r.quoteTerms.unit)}</Button>:<span className="mist-num">{r.currency} {r.price}</span> },
       { key: 'terms', header: 'MOQ / 交期', width: '120px', render: r => { const moqUnit = uiUnit(r.quoteTerms?.moqUnit || product.unit); return <span>{[r.moq && (moqUnit ? `${r.moq} ${moqUnit}` : `${r.moq}`), r.leadDays ? ui`${r.leadDays} 天` : ''].filter(Boolean).join(' · ') || '—'}</span>; } },
-      { key: 'act', header: '', width: '140px', render: r => canQuote ? <span className="mist-row"><Button size="sm" variant="quiet" onClick={() => setEditing(spec(r))}>{uiText('更新报价')}</Button><Button size="sm" variant="quiet" onClick={() => setEditing(removeSpec(r))}>{uiText('移除')}</Button></span> : null },
+      { key: 'act', header: '', width: '140px', render: r => canQuote ? <span className="mist-row">{!r.priceMasked && <Button size="sm" variant="quiet" onClick={() => setEditing(spec(r))}>{uiText('更新报价')}</Button>}<Button size="sm" variant="quiet" onClick={() => setEditing(removeSpec(r))}>{uiText('移除')}</Button></span> : null },
     ]} /> : <EmptyState compact title={uiText('未登记其他供应来源')} />}
     {currentOffer&&terms&&<Dialog open title={name(currentOffer.supplierId)+' · '+uiText('供应报价')} onClose={()=>setViewingTerms(null)}>
-      <KeyValue items={[{label:'报价日期',value:terms.date},{label:'供应报价',value:currentOffer.currency+' '+currentOffer.price+' / '+uiUnit(terms.unit)},
-        ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+(uiUnit(terms.moqUnit)?' '+uiUnit(terms.moqUnit):'')}]:[]),...(terms.conditions?[{label:'适用条件',value:terms.conditions}]:[])]}/>
-      {terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file}/>:null;})}
+      <KeyValue items={[{label:'报价日期',value:terms.date},{label:'供应报价',value:currentOffer.priceMasked?uiText('已隐藏'):currentOffer.currency+' '+currentOffer.price+' / '+uiUnit(terms.unit)},
+        ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+(uiUnit(terms.moqUnit)?' '+uiUnit(terms.moqUnit):'')}]:[]),...(!currentOffer.priceMasked&&terms.conditions?[{label:'适用条件',value:terms.conditions}]:[])]}/>
+      {!currentOffer.priceMasked&&terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file}/>:null;})}
     </Dialog>}
     {!!product.priceHistory?.length && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => ({ label: `${safeBusinessDate(h.at)} · ${name(h.supplierId)}`, value: h.from ? `${h.from} → ${h.to}` : h.to }))} />}
-    {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {p.supplier} · {p.price} {p.currency}</Button>)}</div>}
+    {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {p.supplier}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</Button>)}</div>}
     <ModuleEditorDialog spec={editing} onClose={() => setEditing(null)} />
   </section>;
 }

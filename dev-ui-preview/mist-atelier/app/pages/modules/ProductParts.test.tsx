@@ -6,7 +6,7 @@ import {MARKET_PAGES} from './MarketPages';
 import {productReferences} from './ProductParts';
 import {Nav} from '../../nav';
 import {bindBusinessClock} from '../../runtime/businessClock';
-import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
+import {ensureEnglishCatalogue,setInterfaceLanguage,uiText} from '../../../../../services/interfaceLanguage';
 import {createMistState,type MistContext} from '../../../../../server/src/shared/mistWorkspace';
 import {createMarketState,applyMarketCommand} from '../../../../../server/src/shared/mistMarket';
 const bridge=vi.hoisted(()=>({current:null as any}));
@@ -251,4 +251,99 @@ it('W180-D: productReferences formats quotation and order dates in Shanghai time
   expect(dateOf('SO-BAD')).toBe('2026-01-ba');
   expect(dateOf('SO-EMPTY')).toBe('');
   expect(dateOf('SO-CAL')).toBe('2026-12-20');
+});
+
+it('W4-C P0-4/P0-5/P1-7: masks product source/purchase prices, prevents cost edit deadlock, and locks TrimCatalogDetails revision with preserveLabel', async () => {
+  const st = bridge.current.state;
+  st.market.suppliers.push(
+    { id: 'sup-mask', code: 'S-M', name: '合成供应商', type: '面料工厂', capabilities: '织造', country: 'CN', address: '', capacity: 0, capacityUnit: '', leadDays: 7, status: 'active', contacts: [], certificates: [], ratings: [], fileIds: [], note: '', createdAt: '2026-10-10T00:00:00Z', updatedAt: '2026-10-10T00:00:00Z' },
+  );
+  const fab = product('FAB-01');
+  fab.cost = '';
+  fab.costMasked = true;
+  fab.sources = [{
+    supplierId: 'sup-mask',
+    supplierCode: 'M-1',
+    price: '',
+    priceMasked: true,
+    currency: 'EUR',
+    moq: '100',
+    leadDays: 7,
+    quoteTerms: { date: '2026-10-10', unit: '米', moqUnit: '米', conditions: '原条件', fileIds: [] },
+  }];
+  st.fulfillment.purchases = [{
+    id: 'po-mask',
+    code: 'PO-MASK-1',
+    supplierId: 'sup-mask',
+    supplier: '合成供应商',
+    description: 'FAB-01 羊毛斜纹',
+    orderId: 'o1',
+    lineId: 'l1',
+    quantity: 100,
+    unit: '米',
+    price: 0,
+    priceMasked: true,
+    currency: 'EUR',
+    state: 'approved',
+  }];
+
+  // Deny all cost/procurement-price read permissions, keep products:write
+  for (const p of ['procurement:write', 'reports:admin', 'pricing:read', 'sensitive:cost']) access.denied.add(p);
+
+  await mount('products', fab.id, undefined, 'full');
+  // P0-4: 更新报价 hidden when source priceMasked; purchase link hides price
+  expect(button('更新报价')).toBeUndefined();
+  expect(host.textContent).toContain('PO-MASK-1');
+  expect(host.textContent).not.toContain('0 EUR/米');
+  expect(host.textContent).toContain('已隐藏');
+
+  // P0-5: Editing product with costMasked hides cost input and submits cost: '' without permission deadlock
+  await click('编辑');
+  for (let i = 0; i < 8 && !button('确认保存'); i++) {
+    expect(host.querySelector('[aria-label="参考成本"]')).toBeNull();
+    await click('下一步');
+  }
+  await click('确认保存');
+  expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'market.product.save',
+    payload: expect.objectContaining({
+      id: fab.id,
+      input: expect.objectContaining({ cost: '' }),
+    }),
+  }));
+  const sentInput = bridge.current.run.mock.calls.at(-1)![0].payload.input;
+  expect('costMasked' in sentInput).toBe(false);
+
+  // P1-7: TrimCatalogDetails uses useRevisionLock + preserveLabel on manufacturer options
+  access.denied.clear();
+  bridge.current.run.mockClear();
+  const trim = product('TRM-01');
+  st.market.relations.push({ id: 'rel-maker', name: '订单管理', category: 'Supplier', status: 'active', contacts: [], fileIds: [], aliases: [], customerId: '', supplierId: '', country: 'CN', address: '', note: '', createdAt: '', updatedAt: '' });
+  bridge.current.workspace = { id: 'ws-trim-1', revision: 4 };
+  await act(async () => root!.unmount());
+  host.remove();
+  await mount('products', trim.id, undefined, 'full');
+  await click('编辑辅料资料');
+  // Background revision bump to 9 -> submit MUST still send opened revision 4
+  bridge.current.workspace = { id: 'ws-trim-1', revision: 9 };
+  const Page = MARKET_PAGES.products;
+  await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'products', id: trim.id, detail: 'full' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+  await fill(document.querySelector('[role="dialog"] [aria-label="辅料分类"]') as HTMLSelectElement, 'buttons');
+  await click('保存');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'market.product.trimProfile.save' }),
+    { expectedRevision: 4 },
+  );
+
+  // preserveLabel in en-US preserves dynamic manufacturer name '订单管理'
+  try {
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    await click(uiText('编辑辅料资料'));
+    const makerSel = document.querySelector(`[role="dialog"] select[aria-label="${uiText('生产厂家')}"]`) as HTMLSelectElement;
+    expect(makerSel).toBeTruthy();
+    expect([...makerSel.options].map(o => o.textContent)).toContain('订单管理');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

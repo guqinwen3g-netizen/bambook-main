@@ -4,13 +4,14 @@ import {TRIMMING_CATEGORIES,trimmingParameterFields} from '../../../../server/sr
 import {uiText} from '../../../../services/interfaceLanguage';
 import {MATERIAL_COLORS,MATERIAL_NATURES,MATERIAL_PROVIDERS,materialChangeBlocker,type GarmentMaterialUse,type MaterialUseDetails} from '../../../../server/src/shared/mistGarmentMaterials';
 import {supplierBusinessDay,supplierStatusOn} from '../../../../server/src/shared/mistSupplierStatus';
-import type {MistDev,MistVersion} from '../../../../server/src/shared/mistWorkspace';
+import type {MistCommand,MistDev,MistVersion} from '../../../../server/src/shared/mistWorkspace';
 import {businessNow} from '../runtime/businessClock';
 import {useMistWorkspace} from '../runtime/workspace';
 import {useMistSession} from '../runtime/auth';
 import {useNav} from '../nav';
 import {FileName} from '../runtime/files';
 import {ModuleEditorDialog,type ModuleEditorSpec,type ModuleField,type ModuleValues} from './modules/ModuleWorkbench';
+import {useRevisionLock,validRevision,type RevisionLockSnapshot} from './modules/useRevisionLock';
 
 const options=(labels:Record<string,string>)=>Object.entries(labels).map(([value,label])=>({value,label}));
 const usageFields:ModuleField[]=[
@@ -51,11 +52,22 @@ export function GarmentMaterialRows({rows,edit,remove}:{rows:GarmentMaterialUse[
 }
 export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}){
   const w=useMistWorkspace(),session=useMistSession(),[editor,setEditor]=React.useState<ModuleEditorSpec|null>(null);
+  const scopeKey=`${session.sessionKey ?? ''}\0${session.user?.id ?? ''}\0${w.workspace?.id ?? ''}\0${dev.id}\0${version.id}`;
+  const lock=useRevisionLock(scopeKey,validRevision(w.workspace?.revision),()=>{setEditor(null);});
+  const runRef=React.useRef(w.run);
+  React.useLayoutEffect(()=>{runRef.current=w.run;},[w.run]);
+  const runLocked=async(command:MistCommand,snap:RevisionLockSnapshot)=>{
+    if(!lock.isCurrent(snap.scope,snap.epoch))throw new Error(uiText('当前上下文已切换，请重新操作'));
+    const options=snap.expectedRevision===undefined?undefined:{expectedRevision:snap.expectedRevision};
+    const receipt=await runRef.current(command,options);
+    lock.recordReceipt(snap.expectedRevision,receipt,snap.scope,snap.epoch);
+    return receipt;
+  };
   const products=(w.state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='trimming');
   const confirmedTasks=(dev.trimTasks ?? []).filter(task=>task.confirmed);
   const allowed=session.hasPermission('products:write'),stop=w.state?materialChangeBlocker(w.state,dev,version):'正在读取';
   const write=(use?:GarmentMaterialUse)=>{
-    const revision=w.workspace?.revision,base={devId:dev.id,versionId:version.id};
+    const snap=lock.capture(),base={devId:dev.id,versionId:version.id};
     const fields:ModuleField[]=use?[]:[
       {key:'nature',label:'材料来源',type:'select',required:true,options:options({
         existing:MATERIAL_NATURES.existing,substitute:MATERIAL_NATURES.substitute,
@@ -89,16 +101,15 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
       },
       submit:values=>{
         const usage=details(values),id=String(values.productId||''),supplier=String(values['quote_'+id]||'');
-        const options=revision===undefined?undefined:{expectedRevision:revision};
-        if (use) return w.run({type:'development.material.edit',payload:{...base,useId:use.id,...usage}},options);
-        if (values.nature==='developed') return w.run({type:'development.material.addDeveloped',
-          payload:{...base,trimTaskId:String(values.trimTaskId||''),...usage}},options);
-        return w.run({type:'development.material.add',payload:{...base,productId:id,nature:values.nature as 'existing'|'substitute',
-          ...(supplier?{offerSupplierId:supplier}:{}),...usage}},options);
+        if (use) return runLocked({type:'development.material.edit',payload:{...base,useId:use.id,...usage}},snap);
+        if (values.nature==='developed') return runLocked({type:'development.material.addDeveloped',
+          payload:{...base,trimTaskId:String(values.trimTaskId||''),...usage}},snap);
+        return runLocked({type:'development.material.add',payload:{...base,productId:id,nature:values.nature as 'existing'|'substitute',
+          ...(supplier?{offerSupplierId:supplier}:{}),...usage}},snap);
       }});
   };
-  const remove=(use:GarmentMaterialUse)=>{const revision=w.workspace?.revision;setEditor({title:'移除用料',description:use.position+' · '+use.catalog.name,submitLabel:'移除',submitVariant:'danger',fields:[],initialValues:{},
-    submit:()=>w.run({type:'development.material.remove',payload:{devId:dev.id,versionId:version.id,useId:use.id}},revision===undefined?undefined:{expectedRevision:revision})});};
+  const remove=(use:GarmentMaterialUse)=>{const snap=lock.capture();setEditor({title:'移除用料',description:use.position+' · '+use.catalog.name,submitLabel:'移除',submitVariant:'danger',fields:[],initialValues:{},
+    submit:()=>runLocked({type:'development.material.remove',payload:{devId:dev.id,versionId:version.id,useId:use.id}},snap)});};
   if(!version.materialUses?.length&&(!allowed||stop))return null;
   return <Card><CardHeader title={uiText('本版辅料')} tools={allowed?<Button size="sm" disabled={!!stop} title={stop?uiText(stop):undefined} onClick={()=>write()}>{uiText('选用辅料')}</Button>:undefined}/>
     <GarmentMaterialRows rows={version.materialUses||[]} edit={allowed&&!stop?write:undefined} remove={allowed&&!stop?remove:undefined}/>

@@ -196,7 +196,7 @@ function ReferenceCostPage() {
   const transition = async () => {
     if (!confirm || busy || lock.current || w.saving || w.pending || !w.isCurrent() || !w.session.hasPermission('bom:admin')) return;
     if (!isLockCurrent(confirm.scope, confirm.epoch)) {
-      setError('当前账号或公司已变化，请重新打开操作');
+      setError(uiText('当前账号或公司已变化，请重新打开操作'));
       return;
     }
     const token = Symbol('bom-transition');
@@ -209,11 +209,11 @@ function ReferenceCostPage() {
         ? await w.command(cmd, { expectedRevision: target.expectedRevision })
         : await w.command(cmd);
       recordReceipt(target.expectedRevision, r, target.scope, target.epoch);
-      if (!r.result.id) throw Error('回执缺少准确参考记录，请核对原请求');
+      if (!r.result.id) throw Error(uiText('回执缺少准确参考记录，请核对原请求'));
       if (w.isCurrent() && isLockCurrent(target.scope, target.epoch) && lockOwner.current === token) setConfirm(null);
     } catch (e) {
       if (w.isCurrent() && isLockCurrent(target.scope, target.epoch) && lockOwner.current === token) {
-        setError(e instanceof Error ? e.message : '操作失败');
+        setError(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('操作失败'));
       }
     } finally {
       if (lockOwner.current === token) {
@@ -224,12 +224,12 @@ function ReferenceCostPage() {
     }
   };
   const saveReference = async (c: PlatformCommand, openedRevision: number | undefined, boundScope: string, boundEpoch: number) => {
-    if (!isLockCurrent(boundScope, boundEpoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
+    if (!isLockCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前账号或公司已变化，请重新打开操作'));
     const result = openedRevision !== undefined
       ? await w.command(c, { expectedRevision: openedRevision })
       : await w.command(c);
     recordReceipt(openedRevision, result, boundScope, boundEpoch);
-    if (!result.result.id) throw Error('回执缺少准确参考记录，请核对原请求');
+    if (!result.result.id) throw Error(uiText('回执缺少准确参考记录，请核对原请求'));
     return result;
   };
   const rows = (w.platform?.boms ?? []).filter(r => !w.route.customerId || w.state?.orders.some(o => o.id === r.orderId && o.customerId === w.route.customerId));
@@ -272,7 +272,7 @@ function ReferenceCostPage() {
     setEditor({
       title: r ? '编辑参考成本草稿' : '新建参考成本表',
       fields: [
-        platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...entries.map(({ value, label }) => ({ value, label }))] }),
+        platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...entries.map(({ value, label }) => ({ value, label, preserveLabel: true }))] }),
         platformField('description', '参考成本依据', 'textarea'),
         platformField('currency', '成本币种', 'select', { options: withCurrent(CURRENCIES, r?.currency || defaultCurrency) }),
         platformField('lines', '物料明细', 'textarea', { hint: '每行：物料 | 数量 | 单位 | 损耗% | 单价。单价、数量支持四位小数。' }),
@@ -332,7 +332,7 @@ function ReferenceCostPage() {
       footer={<><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || w.saving || !!w.pending} onClick={() => void transition()}>{uiText("确认处理")}</Button></>}
     >
       <p>{uiText(confirm?.state === 'Confirmed' ? '确认后本条参考不可编辑；不等于批准报价或确认整单实际成本。' : '归档保留原始依据与历史，不删除记录，也不自动替换报价引用。')}</p>
-      {error && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(error)}</Banner>}
+      {error && <Banner tone="bad" title={uiText("操作未完成")}><span>{error}</span></Banner>}
     </Dialog>
   </>;
 }

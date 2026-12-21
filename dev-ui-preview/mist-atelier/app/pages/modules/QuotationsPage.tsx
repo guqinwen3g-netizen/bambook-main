@@ -1,5 +1,5 @@
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import {businessNow} from '../../runtime/businessClock';
+import {businessDate,businessNow} from '../../runtime/businessClock';
 /** 报价管理：成衣 / 面料两个板块分开；阶段流水线 + 报价单详情（版本链、审批、发送与客户反馈、转订单）。所有对外事实都登记真实依据。 */
 import React from 'react';
 import { Ban, Building2, CheckCircle2, CopyPlus, Download, FileText, Printer, Pencil, Plus, SearchX, Send, ShoppingBag, ThumbsDown, ThumbsUp, TimerOff, Undo2 } from 'lucide-react';
@@ -701,7 +701,7 @@ export function QuotationConvertDialog({
           <Select aria-label={uiText('业务负责人')} value={ownerId} disabled={disabled} options={memberSelectOptions(members)} onChange={e => setOwnerId(e.target.value)} />
         </Field>
         <Field label={uiText('季节')}>
-          <OptionInput ariaLabel="季节" options={seasonOptions(businessNow().getFullYear(), state?.market?.seasons)} value={season} disabled={disabled} onChange={setSeason} />
+          <OptionInput ariaLabel="季节" options={seasonOptions(Number(businessDate(businessNow()).slice(0, 4)), state?.market?.seasons)} value={season} disabled={disabled} onChange={setSeason} />
         </Field>
         <Field label={uiText('PO / 合同号')}>
           <TextInput aria-label={uiText('PO / 合同号')} value={poNumber} disabled={disabled} onChange={e => setPoNumber(e.target.value)} />

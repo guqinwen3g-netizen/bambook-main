@@ -1621,3 +1621,81 @@ it('W168: translates developmentIncoming source label and keeps manual business 
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W4-C P1-4: guards QcReportEditor & QcDispositionPanel across sessionKey/task scope switches, suppresses stale download/save errors, restores unsaved guard on start(), and localizes validation', async () => {
+  // 1) QcReportEditor: stale downloadFile rejection after scope change is suppressed & en-US validation is localized
+  const t1 = task('qc-w4c-1', { kind: 'production', domain: 'garment', state: 'working', assignee: 'QC甲', assigneeId: 'qc-a', source: { kind: 'orderLine', orderId: 'o-w4c', lineId: 'l-w4c', productionId: 'p-w4c' } });
+  const t2 = task('qc-w4c-2', { kind: 'production', domain: 'garment', state: 'blocked', assignee: 'QC甲', assigneeId: 'qc-a', reportIds: ['rep-w4c-2'], source: { kind: 'orderLine', orderId: 'o-w4c', lineId: 'l-w4c', productionId: 'p-w4c' } });
+  store.state!.orders.push({ id: 'o-w4c', code: 'SO-W4C', type: 'garment', ownerId: 'qc-a' } as any);
+  store.state!.orderLines.push({ id: 'l-w4c', orderId: 'o-w4c', name: '外套', unit: '件' } as any);
+  store.state!.productions.push({ id: 'p-w4c', orderId: 'o-w4c', lineId: 'l-w4c', qty: 100 } as any);
+  store.state!.fulfillment.productionFacts = [{ productionId: 'p-w4c', sizes: [{ size: 'M', quantity: 100 }] } as any];
+  store.state!.fulfillment.qcTasks.push(t1, t2);
+  store.state!.fulfillment.qcReports.push({ id: 'rep-w4c-2', taskId: 'qc-w4c-2', result: 'reject', report: 'R-2', opinion: '不合格', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-13T10:00:00Z' } as any);
+  store.state!.files.push({ id: 'f-qc-1', name: 'evidence.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'k/1', createdAt: '2026-10-13T10:00:00Z' });
+
+  let rejectDownload!: (e: Error) => void;
+  store.uploadFile.mockResolvedValueOnce(store.state!.files[0]);
+  store.downloadFile.mockImplementationOnce(() => new Promise((_, rej) => { rejectDownload = rej; }));
+
+  const { QcReportEditor } = await import('./QcWorkbenchPage');
+  const renderEditor = (t: FulfillmentQcTask) => act(() => root.render(
+    <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'qc-workbench', id: t.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+      <QcReportEditor task={t} onClose={vi.fn()} />
+    </Nav.Provider></ToastProvider></MistRoot>,
+  ));
+
+  renderEditor(t1);
+  // Upload file and click download, then switch sessionKey before download rejects
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  await act(async () => {
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['x'], 'evidence.pdf', { type: 'application/pdf' })] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await click(getByRole(host, 'button', { name: '下载' }));
+  session.sessionKey = 's-next';
+  renderEditor(t1);
+  await act(async () => { rejectDownload(new Error('旧会话下载失败')); });
+  expect(host.textContent).not.toContain('旧会话下载失败');
+
+  // 2) QcDispositionPanel: scope switch calls release(), then start() restores guard; localized error in en-US
+  act(() => root.unmount());
+  root = createRoot(host);
+  session.sessionKey = 's-disp-1';
+  render('qc-w4c-2');
+  await click(getByRole(host, 'button', { name: '选择处置方式' }));
+  const dlg1 = getByRole(document.body, 'dialog', { name: '不合格处置' });
+  typeInto(getByRole(dlg1, 'textbox', { name: '处置说明' }) as HTMLTextAreaElement, '修改草稿');
+  // Trigger unsaved guard dialog by clicking Cancel
+  await click(getByRole(dlg1, 'button', { name: '取消' }));
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+
+  // Switch sessionKey -> releases & closes both dialogs cleanly
+  session.sessionKey = 's-disp-2';
+  render('qc-w4c-2');
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '不合格处置' })).toBeNull();
+
+  // Reopen via start() -> unsaved guard must be restored so dirty edit blocks cancel again
+  await click(getByRole(host, 'button', { name: '选择处置方式' }));
+  const dlg2 = getByRole(document.body, 'dialog', { name: '不合格处置' });
+  typeInto(getByRole(dlg2, 'textbox', { name: '处置说明' }) as HTMLTextAreaElement, '新会话草稿');
+  await click(getByRole(dlg2, 'button', { name: '取消' }));
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click(getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '放弃更改离开' }));
+
+  // Validation & fallback errors in en-US run through uiText (e.g. '报告未保存' -> 'Report not saved')
+  try {
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    render('qc-w4c-2');
+    await click(getByRole(host, 'button', { name: uiText('选择处置方式') }));
+    const enDlg = getByRole(document.body, 'dialog', { name: uiText('不合格处置') });
+    await click(getByRole(enDlg, 'button', { name: uiText('保存') }));
+    expect(enDlg.textContent).toContain(uiText('处置尚未保存'));
+    expect(enDlg.textContent).toContain(uiText('请填写处置说明'));
+    expect(uiText('报告未保存')).toBe('Report not saved');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

@@ -547,16 +547,19 @@ export const stockInTransit = (root: MistState, stockId: string) => sum((root.fu
  * greige inputs, the blended material + processing unit cost.
  */
 export function stockUnitCost(root: MistState, stock: FulfillmentStock): { unitCost: number; currency: string } | undefined {
-  if (stock.sourceKind === 'other') return stock.otherReceipt?.unitCost !== undefined && stock.otherReceipt.currency ? { unitCost: stock.otherReceipt.unitCost, currency: stock.otherReceipt.currency } : undefined;
+  if (stock.sourceKind === 'other') {
+    if (stock.otherReceipt?.costMasked) return undefined;
+    return stock.otherReceipt?.unitCost !== undefined && stock.otherReceipt.currency ? { unitCost: stock.otherReceipt.unitCost, currency: stock.otherReceipt.currency } : undefined;
+  }
   if (stock.sourceKind === 'claimReturn') return undefined;
   const purchase = root.fulfillment.purchases.find(p => p.id === stock.purchaseId);
-  if (!purchase || purchase.unit !== stock.unit) return undefined;
+  if (!purchase || purchase.priceMasked || purchase.unit !== stock.unit) return undefined;
   if (purchase.kind !== 'processing') return purchase.price > 0 ? { unitCost: purchase.price, currency: purchase.currency } : undefined;
   if (purchase.domain !== 'fabric') return undefined;
   const balance = fabricStageBalance(root, purchase.id);
   if (!balance || !balance.inputs.length || !(balance.output > 0)) return undefined;
   const sources = balance.inputs.map(row => ({ row, po: root.fulfillment.purchases.find(p => p.id === row.purchaseId) }));
-  if (sources.some(x => !x.po || x.po.currency !== purchase.currency || !(x.po.price > 0))) return undefined;
+  if (sources.some(x => !x.po || x.po.priceMasked || x.po.currency !== purchase.currency || !(x.po.price > 0))) return undefined;
   const output4 = decimalToScale4(balance.output);
   const procPrice4 = decimalToScale4(Math.max(0, purchase.price));
   if (!output4 || output4 <= BigInt(0) || procPrice4 === null) return undefined;

@@ -659,4 +659,39 @@ describe('Wave 167 P1-6 & P2-6: atomic validation before mutation and safe stock
     expect(() => f.run({ type: 'fulfillment.stock.count.decide', payload: { id: countId, decision: 'approved', note: '批准' } }, reviewer)).toThrow('库位可用数量不足');
     expect(f.root).toEqual(beforeOver);
   });
+
+  it('W4-C P0: stockUnitCost returns undefined whenever purchase.priceMasked or otherReceipt.costMasked is true', () => {
+    const f = fixture();
+    Object.assign(f.root.fulfillment.purchases[0], { price: 0, currency: 'CNY', priceMasked: true });
+    expect(stockUnitCost(f.root, f.stock())).toBeUndefined();
+
+    const otherStock: any = {
+      id: 'st-other-masked',
+      sourceKind: 'other',
+      unit: '米',
+      quantity: 10,
+      available: 10,
+      otherReceipt: { reason: 'leftover', source: '测试退料', evidence: '单据', unitCost: 25, currency: 'CNY', costMasked: true },
+    };
+    expect(stockUnitCost(f.root, otherStock)).toBeUndefined();
+    otherStock.otherReceipt.costMasked = false;
+    expect(stockUnitCost(f.root, otherStock)).toEqual({ unitCost: 25, currency: 'CNY' });
+
+    // Blended fabric processing cost returns undefined when input greige purchase is priceMasked
+    f.root.fulfillment.purchases = [
+      { id: 'po-greige', orderId: 'o', lineId: 'l', unit: '米', kind: 'material', materialKind: 'greige', state: 'approved', price: 0, currency: 'CNY', priceMasked: true } as any,
+      { id: 'po-proc', orderId: 'o', lineId: 'l', unit: '米', kind: 'processing', domain: 'fabric', state: 'approved', price: 5, currency: 'CNY', stageInputPurchaseIds: ['po-greige'] } as any,
+    ];
+    f.root.fulfillment.receipts = [
+      { id: 'r-g', purchaseId: 'po-greige', quantity: 100, destination: 'factory', at: ctx.now, actor: '仓库' } as any,
+      { id: 'r-p', purchaseId: 'po-proc', quantity: 95, destination: 'warehouse', at: ctx.now, actor: '仓库' } as any,
+    ];
+    (f.root.fulfillment as any).fabricStageAllocations = [
+      { id: 'a1', inputPurchaseId: 'po-greige', outputPurchaseId: 'po-proc', quantity: 100, accepted: 100, at: ctx.now, actor: '仓库' },
+    ];
+    const blendedStock = f.stock();
+    blendedStock.purchaseId = 'po-proc';
+    blendedStock.receiptId = 'r-p';
+    expect(stockUnitCost(f.root, blendedStock)).toBeUndefined();
+  });
 });

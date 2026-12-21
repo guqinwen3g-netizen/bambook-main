@@ -1402,3 +1402,38 @@ it('W126: renders en-US pills, movement/delete/basis dialogs, and validation err
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W4-C P1-6: guards MOVE_LABEL & SAMPLE_SEND_PURPOSES prototype keys and suppresses stale synchronize errors after workspace switch', async () => {
+  const s = store.state!;
+  const smp = { ...fabric('smp-proto', '色样', '份', 2, 1), source: { kind: 'manual' as const, description: '测试' } };
+  s.fulfillment.samples.push(smp);
+  s.fulfillment.sampleMovements.push({
+    id: 'mv-proto-1',
+    sampleId: smp.id,
+    kind: 'toString' as any,
+    sendPurpose: 'constructor' as any,
+    quantity: 1,
+    person: '测试员',
+    location: 'A-1',
+    note: '原型键测试',
+    at: '2026-10-13T10:00:00Z',
+    actor: '业务员',
+  });
+
+  render(smp.id);
+  const detailText = host.querySelector('[data-sample-detail]')?.textContent || '';
+  expect(detailText).toContain('原型键测试');
+  expect(detailText).not.toContain('function toString');
+  expect(detailText).not.toContain('function Object');
+
+  // Stale synchronize rejection after workspace switch must NOT show error banner
+  let rejectSync!: (e: Error) => void;
+  store.run.mockImplementationOnce(() => new Promise((_, rej) => { rejectSync = rej; }));
+  store.workspace = { id: 'ws-smp-1', revision: 1 };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '同步已返样版本' }).click());
+  store.workspace = { id: 'ws-smp-2', revision: 2 };
+  render();
+  await act(async () => { rejectSync(new Error('旧工作区同步失败')); });
+  expect(host.textContent).not.toContain('旧工作区同步失败');
+});

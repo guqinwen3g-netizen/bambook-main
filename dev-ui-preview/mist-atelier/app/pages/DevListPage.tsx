@@ -3,7 +3,7 @@ import { LoadingRows } from '../PageLoading';
 import { FabricCandidates, type FabricCandidateDraft } from './FabricCandidates';
 import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../runtime/exportRequests';
-import {businessNow,businessToday} from '../runtime/businessClock';
+import {businessDate,businessNow,businessToday} from '../runtime/businessClock';
 /** T2: original list/preview and board compositions, using the shared Mist workspace. */
 import React from 'react';
 import {developmentDomain,developmentInitiator,developmentInitiatorLabel} from '../../../../server/src/shared/mistDevelopmentDomain';
@@ -48,7 +48,8 @@ export function developmentDueDays(value:string,now=businessNow()):number|null {
   const match=/^(\d{4})-(\d{2})-(\d{2})$/.exec(value);if(!match)return null;
   const [year,month,day]=match.slice(1).map(Number),date=new Date(Date.UTC(year,month-1,day));
   if(date.getUTCFullYear()!==year||date.getUTCMonth()!==month-1||date.getUTCDate()!==day)return null;
-  return Math.round((date.getTime()-Date.UTC(now.getFullYear(),now.getMonth(),now.getDate()))/86_400_000);
+  const [nowYear,nowMonth,nowDay]=businessDate(now).split('-').map(Number);
+  return Math.round((date.getTime()-Date.UTC(nowYear,nowMonth-1,nowDay))/86_400_000);
 }
 export function developmentDueText(value:string,now=businessNow()) {const days=developmentDueDays(value,now);return days===null?'日期待确认':days===0?'今天':days>0?`${days} 天后`:`逾期 ${-days} 天`;}
 const late=(value:string)=>{const days=developmentDueDays(value);return days!==null&&days<0;};

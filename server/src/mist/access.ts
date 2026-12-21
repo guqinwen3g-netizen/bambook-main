@@ -1234,6 +1234,23 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         } : r),
       };
     }
+    if (next.fulfillment?.stock?.some(s => s.otherReceipt)) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        stock: next.fulfillment.stock.map(s => {
+          if (!s.otherReceipt) return s;
+          const { unitCost: _unitCost, ...restOther } = s.otherReceipt;
+          return {
+            ...s,
+            otherReceipt: {
+              ...restOther,
+              costMasked: true,
+              ...(restOther.evidence ? { evidence: maskProcurementPriceText(restOther.evidence) } : {}),
+            },
+          };
+        }),
+      };
+    }
     if (next.rfqs?.length) {
       next.rfqs = next.rfqs.map(r => ({
         ...r,
@@ -1392,8 +1409,57 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   // email 动态及指向 emails 的待办/通知/日程统一采用白名单 fail-closed，堵死 email.purge 后原邮件 ID 不在当前列表导致的历史私密内容跨账号泄漏。
   if (next.email && !hidden.some(section => section.key === 'email')) {
     const emailScope = emailVisibleScope(next.email, actor.userId);
+    const sharedAccountIds = new Set(emailScope.accounts.filter(a => a.kind === 'shared').map(a => a.id));
+    const shouldMaskSharedMailCost = sharedAccountIds.size > 0 && (!canReadQuotationCost(actor) || !canReadProcurementPrice(actor));
+    const maskText = (value: unknown) => typeof value === 'string' ? maskQuotationCostText(value) : value;
+    const maskReview = <T extends NonNullable<MistState['email']>['messages'][number]['extractionReview']>(review: T): T => {
+      if (!review) return review;
+      return {
+        ...review,
+        ...(Array.isArray(review.fields) ? {
+          fields: review.fields.map(f => ({
+            ...f,
+            value: maskText(f.value) as string,
+            quote: maskText(f.quote) as string,
+          })),
+        } : {}),
+        ...(typeof review.note === 'string' ? { note: maskQuotationCostText(review.note) } : {}),
+      };
+    };
+    const projectedMessages = shouldMaskSharedMailCost
+      ? emailScope.messages.map(m => {
+        if (!sharedAccountIds.has(m.accountId)) return m;
+        const hasTarget = !!m.analysis || !!m.extractionReview || (Array.isArray(m.extracted) && m.extracted.length > 0) || (Array.isArray(m.submissions) && m.submissions.some(s => !!s.review));
+        if (!hasTarget) return m;
+        return {
+          ...m,
+          ...(m.analysis ? {
+            analysis: {
+              ...m.analysis,
+              summary: maskText(m.analysis.summary) as string,
+              fields: (m.analysis.fields || []).map(f => ({
+                ...f,
+                value: maskText(f.value) as string,
+                quote: maskText(f.quote) as string,
+              })),
+              warnings: (m.analysis.warnings || []).map(w => maskText(w) as string),
+            },
+          } : {}),
+          ...(m.extractionReview ? { extractionReview: maskReview(m.extractionReview) } : {}),
+          ...(Array.isArray(m.extracted) && m.extracted.length > 0 ? {
+            extracted: m.extracted.map(item => ({
+              ...item,
+              value: maskText(item.value) as string,
+            })),
+          } : {}),
+          ...(Array.isArray(m.submissions) && m.submissions.some(s => !!s.review) ? {
+            submissions: m.submissions.map(s => s.review ? { ...s, review: maskReview(s.review) } : s),
+          } : {}),
+        };
+      })
+      : emailScope.messages;
     const allowedEmailEventIds = new Set<string>([...emailScope.entityIds, ...(next.email.templates || []).map(t => t.id)]);
-    next.email = { ...next.email, accounts: emailScope.accounts, messages: emailScope.messages, drafts: emailScope.drafts, sends: emailScope.sends };
+    next.email = { ...next.email, accounts: emailScope.accounts, messages: projectedMessages, drafts: emailScope.drafts, sends: emailScope.sends };
     const allowed = (target?: { view?: string; id?: string }) => !(target?.view === 'emails' && target.id && !emailScope.entityIds.has(target.id));
     next.tasks = (next.tasks || []).filter(task => allowed(task.target));
     next.notifications = (next.notifications || []).filter(item => allowed(item.target as { view?: string; id?: string } | undefined));
@@ -1467,11 +1533,20 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...(q.feedback?.length ? {
             feedback: q.feedback.map(fb => ({
               ...fb,
-              target: {
-                ...fb.target,
-                lines: (fb.target.lines || []).map(({ marginFloor: _mf, pricingTrialId: _pt, ...l }) => ({ ...l, cost: '', costMasked: true })),
-                costingSnapshotIds: [],
-              },
+              input: fb.input ? {
+                ...fb.input,
+                ...(fb.input.evidence ? { evidence: maskQuotationCostText(fb.input.evidence) } : {}),
+                ...(fb.input.reasonDetail ? { reasonDetail: maskQuotationCostText(fb.input.reasonDetail) } : {}),
+                ...(fb.input.requestedTerms ? { requestedTerms: maskQuotationCostText(fb.input.requestedTerms) } : {}),
+                ...(fb.input.correctionReason ? { correctionReason: maskQuotationCostText(fb.input.correctionReason) } : {}),
+              } : fb.input,
+              ...(fb.target ? {
+                target: {
+                  ...fb.target,
+                  lines: (fb.target.lines || []).map(({ marginFloor: _mf, pricingTrialId: _pt, ...l }) => ({ ...l, cost: '', costMasked: true })),
+                  costingSnapshotIds: [],
+                },
+              } : {}),
             })),
           } : {}),
         };

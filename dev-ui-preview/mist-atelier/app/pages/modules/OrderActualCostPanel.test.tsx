@@ -869,3 +869,149 @@ it('W177: marks internal supply markup hidden and avoids silent inflated margins
   expect(fabDetail2.textContent).toContain('内部加成率');
   expect(fabDetail2.textContent).toContain('已隐藏');
 });
+
+it('W4-C P0-1: masks purchaseCny & costCny on affected rows, ignores self-allocations, and does not falsely mask unaffected internal orders', async () => {
+  const internalSrc = {
+    id: 'int-src-w4c',
+    code: 'SO-INT-SRC',
+    type: 'fabric',
+    customerId: '',
+    customer: '内部',
+    currency: 'CNY',
+    amount: 0,
+    createdAt: '2026-10-05T00:00:00Z',
+    state: '生产中',
+    governance: { status: 'approved', contract: { kind: 'internal', internalSupply: { group: 'garment', receiverId: 'u-1' } } },
+  } as any;
+  const unaffectedInt = {
+    id: 'int-plain-w4c',
+    code: 'SO-INT-PLAIN',
+    type: 'garment',
+    customerId: '',
+    customer: '内部',
+    currency: 'CNY',
+    amount: 0,
+    createdAt: '2026-10-05T00:00:00Z',
+    state: '生产中',
+    governance: { status: 'approved', contract: { kind: 'internal' } },
+  } as any;
+  const garAffected = {
+    id: 'gar-aff-w4c',
+    code: 'SO-GAR-AFF',
+    type: 'garment',
+    customerId: 'c-1',
+    customer: '合成客户',
+    currency: 'CNY',
+    amount: 5000,
+    createdAt: '2026-10-05T00:00:00Z',
+    state: '生产中',
+    governance: { status: 'approved', contract: { kind: 'external' } },
+  } as any;
+  const selfAllocOrder = {
+    id: 'ext-self-w4c',
+    code: 'SO-EXT-SELF',
+    type: 'fabric',
+    customerId: 'c-1',
+    customer: '合成客户',
+    currency: 'CNY',
+    amount: 3000,
+    createdAt: '2026-10-05T00:00:00Z',
+    state: '生产中',
+    governance: { status: 'approved', contract: { kind: 'external' } },
+  } as any;
+  state.orders = [internalSrc, unaffectedInt, garAffected, selfAllocOrder];
+  state.orderLines = [
+    { id: 'l-is', orderId: 'int-src-w4c', name: '面料', style: 'F1', qty: 100, unit: '米', price: 0 } as any,
+    { id: 'l-ip', orderId: 'int-plain-w4c', name: '内样', style: 'I1', qty: 10, unit: '件', price: 0 } as any,
+    { id: 'l-ga', orderId: 'gar-aff-w4c', name: '风衣', style: 'G1', qty: 50, unit: '件', price: 100 } as any,
+    { id: 'l-es', orderId: 'ext-self-w4c', name: '外销面料', style: 'E1', qty: 100, unit: '米', price: 30 } as any,
+  ];
+  state.fulfillment.purchases = [
+    { id: 'po-is', code: 'PO-IS', orderId: 'int-src-w4c', lineId: 'l-is', domain: 'fabric', kind: 'material', supplier: '合成面料厂', description: '面料', quantity: 100, unit: '米', price: 20, currency: 'CNY', state: 'approved', received: 100 } as any,
+    { id: 'po-ip', code: 'PO-IP', orderId: 'int-plain-w4c', lineId: 'l-ip', domain: 'garment', kind: 'processing', supplier: '合成制衣厂', description: '加工', quantity: 10, unit: '件', price: 50, currency: 'CNY', state: 'approved', received: 10 } as any,
+    { id: 'po-ga', code: 'PO-GA', orderId: 'gar-aff-w4c', lineId: 'l-ga', domain: 'garment', kind: 'processing', supplier: '合成制衣厂', description: '加工', quantity: 50, unit: '件', price: 30, currency: 'CNY', state: 'approved', received: 50 } as any,
+    { id: 'po-es', code: 'PO-ES', orderId: 'ext-self-w4c', lineId: 'l-es', domain: 'fabric', kind: 'material', supplier: '合成面料厂', description: '面料', quantity: 100, unit: '米', price: 15, currency: 'CNY', state: 'approved', received: 100 } as any,
+  ];
+  state.internalFabricAllocations = [
+    {
+      id: 'fa-aff-w4c',
+      orderId: 'gar-aff-w4c',
+      lineId: 'l-ga',
+      fabricOrderId: 'int-src-w4c',
+      fabricLineId: 'l-is',
+      metres: '100',
+      status: 'active',
+      revision: 1,
+      updatedAt: ctx.now,
+      updatedBy: 'u-1',
+      updatedByName: '业务',
+      history: [],
+    },
+    {
+      id: 'fa-self-w4c',
+      orderId: 'ext-self-w4c',
+      lineId: 'l-es',
+      fabricOrderId: 'ext-self-w4c',
+      fabricLineId: 'l-es',
+      metres: '100',
+      status: 'active',
+      revision: 1,
+      updatedAt: ctx.now,
+      updatedBy: 'u-1',
+      updatedByName: '业务',
+      history: [],
+    },
+  ] as any;
+  state.fulfillment.stock = [
+    { id: 'st-is', sourceKind: 'purchase', purchaseId: 'po-is', orderId: 'int-src-w4c', lineId: 'l-is', name: '面料', unit: '米', quantity: 100, available: 0, location: 'A1' } as any,
+    { id: 'st-es', sourceKind: 'purchase', purchaseId: 'po-es', orderId: 'ext-self-w4c', lineId: 'l-es', name: '外销面料', unit: '米', quantity: 100, available: 0, location: 'A1' } as any,
+  ];
+  state.fulfillment.stockMovements = [
+    { id: 'mv-aff', stockId: 'st-is', kind: 'issue', quantity: 100, targetOrderId: 'gar-aff-w4c', targetLineId: 'l-ga', at: '2026-10-08T00:00:00Z', actor: '仓管', materialDelivery: { orderId: 'gar-aff-w4c', lineId: 'l-ga', receivingChecks: [{ acceptedQuantity: '100', rejectedQuantity: '0', at: '2026-10-08T00:00:00Z' }] } } as any,
+    { id: 'mv-self', stockId: 'st-es', kind: 'issue', quantity: 100, targetOrderId: 'ext-self-w4c', targetLineId: 'l-es', at: '2026-10-08T00:00:00Z', actor: '仓管', materialDelivery: { orderId: 'ext-self-w4c', lineId: 'l-es', receivingChecks: [{ acceptedQuantity: '100', rejectedQuantity: '0', at: '2026-10-08T00:00:00Z' }] } } as any,
+  ];
+
+  act(() =>
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <OrderActualCostPanel state={state} asOf="2026-10-18" canWrite={false} busy={false} run={run} profitHidden />
+        </ToastProvider>
+      </MistRoot>,
+    ),
+  );
+
+  const table = getByRole(host, 'table', { name: '订单实际核算' });
+  const headers = [...table.querySelectorAll('[role="columnheader"]')].map(h => h.textContent);
+  const purchaseIdx = headers.findIndex(h => h?.includes('采购'));
+  const marginIdx = headers.findIndex(h => h?.includes('实际毛利'));
+  const rateIdx = headers.findIndex(h => h?.includes('毛利率'));
+
+  const rowOf = (code: string) => [...table.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes(code))!;
+  const cellsOf = (code: string) => rowOf(code).querySelectorAll('[role="cell"],[role="gridcell"]');
+
+  // Affected garment order masks purchaseCny, margin, and marginRate
+  expect(cellsOf('SO-GAR-AFF')[purchaseIdx]!.textContent).toBe('已隐藏');
+  expect(cellsOf('SO-GAR-AFF')[marginIdx]!.textContent).toBe('已隐藏');
+  expect(cellsOf('SO-GAR-AFF')[rateIdx]!.textContent).toBe('已隐藏');
+
+  // Self-allocated external order is NOT falsely masked
+  expect(cellsOf('SO-EXT-SELF')[purchaseIdx]!.textContent).not.toBe('已隐藏');
+  expect(cellsOf('SO-EXT-SELF')[marginIdx]!.textContent).not.toBe('已隐藏');
+
+  // Unaffected internal order is NOT falsely masked on purchase/cost; margin rate stays '—'
+  expect(cellsOf('SO-INT-PLAIN')[purchaseIdx]!.textContent).toContain('500.00');
+  expect(cellsOf('SO-INT-PLAIN')[marginIdx]!.textContent).toContain('500.00');
+  expect(cellsOf('SO-INT-PLAIN')[marginIdx]!.textContent).not.toContain('已隐藏');
+  expect(cellsOf('SO-INT-PLAIN')[rateIdx]!.textContent).toBe('—');
+
+  // StatCard purchaseCny shows 已隐藏
+  const purchaseStat = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('采购成本'));
+  expect(purchaseStat?.textContent).toContain('已隐藏');
+
+  // Detail drawer for affected order hides margin & shows 内部加成率: 已隐藏
+  await click(rowOf('SO-GAR-AFF'));
+  const garDetail = document.querySelector('[data-order-cost-detail="gar-aff-w4c"]') as HTMLElement;
+  expect(garDetail.textContent).toContain('内部加成率');
+  expect(garDetail.textContent).toContain('已隐藏');
+});

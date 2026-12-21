@@ -43,11 +43,17 @@ export function LocalMesPage() {
   const all = (state?.fulfillment?.purchases || []).filter(p => p.kind === 'processing' && p.state === 'approved');
   const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [stage, setStage] = React.useState<StageFilter>('all'), [supplier, setSupplier] = React.useState('all'), [year, setYear] = React.useState('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  const prevWorkspaceId = React.useRef<string | undefined>(workspace?.id);
+  const curSessionKey = session.sessionKey ?? '';
+  const curUserId = session.user?.id ?? '';
+  const curWorkspaceId = workspace?.id ?? '';
+  const scopeKey = `${curSessionKey}\0${curUserId}\0${curWorkspaceId}`;
+  const prevScopeRef = React.useRef({ sessionKey: curSessionKey, userId: curUserId, workspaceId: workspace?.id });
   React.useEffect(() => {
-    const prev = prevWorkspaceId.current;
-    prevWorkspaceId.current = workspace?.id;
-    if (prev !== undefined && prev !== workspace?.id) {
+    const prev = prevScopeRef.current;
+    prevScopeRef.current = { sessionKey: curSessionKey, userId: curUserId, workspaceId: workspace?.id };
+    const isColdHydrate = prev.workspaceId === undefined && workspace?.id !== undefined && prev.userId === curUserId && prev.sessionKey === curSessionKey;
+    const changed = prev.workspaceId !== workspace?.id || prev.userId !== curUserId || prev.sessionKey !== curSessionKey;
+    if (changed && !isColdHydrate) {
       setDomainChoice(null);
       setStage('all');
       setSupplier('all');
@@ -56,7 +62,7 @@ export function LocalMesPage() {
       setPicked(null);
       setDrawer(false);
     }
-  }, [workspace?.id]);
+  }, [curSessionKey, curUserId, workspace?.id]);
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); } }, [route.id]);
   const routed = all.find(p => p.id === route.id), day = today();
   const domain: Domain = domainChoice || routed?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (all.some(p => p.domain === 'garment') || !all.some(p => p.domain === 'fabric') ? 'garment' : 'fabric');
@@ -70,7 +76,6 @@ export function LocalMesPage() {
   const order: Record<Stage, number> = { variance: 0, open: 1, done: 2 };
   const rows = searched.filter(p => stage === 'all' || stageOf(p) === stage).sort((a, b) => order[stageOf(a)] - order[stageOf(b)] || (b.due || '').localeCompare(a.due || ''));
   const [page, setPage] = React.useState(1);
-  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scopeKey, domain, stage, supplier, year, query]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
@@ -107,7 +112,7 @@ export function LocalMesPage() {
         {session.canAccessView(View.ProductionBoard) && <Button icon={Factory} variant="primary" onClick={() => go('production-board')}>{uiText("前往生产进度")}</Button>}
       </>} />
     {error && <FailureNotice title={uiText('加工记录暂不可读')} detail={error} retry={() => void refresh()} retryLabel={uiText('重新读取')} />}
-    <div className="mist-section"><Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={value => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStage('all'); setSupplier('all'); setPicked(null); }} options={[{ value: 'garment', label: state ? `${uiText('成衣业务')} · ${all.filter(p => (p.domain || 'garment') === 'garment').length}` : uiText('成衣业务') }, { value: 'fabric', label: state ? `${uiText('面料业务')} · ${all.filter(p => p.domain === 'fabric').length}` : uiText('面料业务') }]} /></div>
+    <div className="mist-section"><Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={value => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStage('all'); setSupplier('all'); setYear('all'); setPicked(null); }} options={[{ value: 'garment', label: state ? `${uiText('成衣业务')} · ${all.filter(p => (p.domain || 'garment') === 'garment').length}` : uiText('成衣业务') }, { value: 'fabric', label: state ? `${uiText('面料业务')} · ${all.filter(p => p.domain === 'fabric').length}` : uiText('面料业务') }]} /></div>
     <Toolbar>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索加工合同、加工方、加工内容或来源订单")} />
       {suppliers.length > 1 && <Dropdown label={uiText("加工方")} value={supplier} onChange={setSupplier} options={[{ value: 'all', label: '全部加工方' }, ...suppliers.map(value => ({ value, label: value, preserveLabel: true }))]} />}
@@ -128,7 +133,7 @@ export function LocalMesPage() {
 
 function LocalMesDetail({ purchase: p, state, orderCode, go }: { purchase: FulfillmentPurchase; state: NonNullable<ReturnType<typeof useMistWorkspace>['state']>; orderCode: (id: string) => string; go: ReturnType<typeof useNav>['go'] }) {
   const session=useMistSession();
-  const receipts = state.fulfillment.receipts.filter(receipt => receipt.purchaseId === p.id), production = state.productions.find(row => row.sourcePurchaseId === p.id);
+  const receipts = state.fulfillment.receipts.filter(receipt => receipt.purchaseId === p.id && !receipt.reversed), production = state.productions.find(row => row.sourcePurchaseId === p.id);
   const rejected = receipts.reduce((sum, receipt) => sum + (receipt.rejected || 0), 0), st = STAGE[stageOfContract(p, state)];
   return <DetailBody data-mes-detail={p.id} heading={<div>
       <span className="mist-mono mist-muted">{p.code}</span>

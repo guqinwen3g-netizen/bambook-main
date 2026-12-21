@@ -12,7 +12,7 @@ import {stableJson} from '../../../../../server/src/shared/stableJson';
 import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask, FulfillmentSample, FulfillmentSampleSource } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentBranchCode, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker, qcTaskUsesFabricTool } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
-import { useMistSession } from '../../runtime/auth';
+import { useMistSession, useOptionalMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { useNav } from '../../nav';
 import { memberSelectOptions, workspaceMembers } from '../../runtime/members';
@@ -162,21 +162,25 @@ export function QcWorkbenchPage() {
   const curWorkspaceId = workspace?.id ?? '';
   const curUserId = session.user?.id ?? '';
   const curSessionKey = session.sessionKey ?? '';
-  const scopeKey = `${curSessionKey || curUserId}\0${curWorkspaceId}`;
+  const scopeKey = `${curSessionKey}\0${curUserId}\0${curWorkspaceId}`;
   const scopeEpochRef = React.useRef(0);
   const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey});
-  liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey};
+  React.useLayoutEffect(() => {
+    liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey};
+  }, [state, workspace?.id, workspace?.revision, scopeKey]);
   const [domain, setDomain] = React.useState<Domain>(() => session.hasPermission('qc:fabric_chain:write') && !session.hasPermission('qc:garment_chain:write') ? 'fabric' : (preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || 'garment')), [kind, setKind] = React.useState<Kind>('sample');
   const domainTabs = useTabNavigation(['fabric', 'garment'] as const, domain);
   const [query, setQuery] = React.useState(''), [stateFilter, setStateFilter] = React.useState<StateFilter>('all'), [owner, setOwner] = React.useState<Owner>('all'), [mode, setMode] = React.useState<'groups' | 'board'>('groups');
   const [selected, setSelected] = useRouteDraft(route.id || ''), [reportTaskId, setReportTaskId] = useRouteDraft(''), [failure, setFailure] = useRouteDraft('');
   const selectedRef = React.useRef(selected);
-  selectedRef.current = selected;
+  React.useLayoutEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [drawer, setDrawer] = React.useState(!!route.id), [collapsed, setCollapsed] = React.useState<string[]>([]), [busy, setBusy] = React.useState(false);
   const mountedRef = React.useRef(true);
   const actionLock = React.useRef<symbol | null>(null);
-  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; scopeEpochRef.current += 1; }; }, []);
+  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; scopeEpochRef.current += 1; actionLock.current = null; }; }, []);
   React.useEffect(() => {
     const prev = prevScopeRef.current;
     const isColdHydrate = !prev.workspaceId && !!curWorkspaceId && prev.userId === curUserId && prev.sessionKey === curSessionKey;
@@ -659,13 +663,18 @@ function qcReportSource(state:MistState|null,taskId:string){
 export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onClose: () => void }) {
   useInterfaceLanguage();
   const { state, workspace, run, uploadFile, downloadFile, pending, saving } = useMistWorkspace();
-  const [source, setSource]=React.useState(()=>({workspaceId:workspace?.id,basis:qcReportSource(state,task.id)}));
-  const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision};
+  const session = useOptionalMistSession();
+  const editorScopeKey = `${session?.sessionKey ?? ''}\0${session?.user?.id ?? ''}\0${workspace?.id ?? ''}\0${task.id}`;
+  const [source, setSource]=React.useState(()=>({scopeKey:editorScopeKey,workspaceId:workspace?.id,basis:qcReportSource(state,task.id)}));
+  const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey:editorScopeKey});
+  React.useLayoutEffect(() => {
+    liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey:editorScopeKey};
+  }, [state, workspace?.id, workspace?.revision, editorScopeKey]);
   const checkedSource=()=>{
     const checked=liveSource.current;
     const checkedRevision=validRevision(checked.revision);
-    if(!checked.state||!checked.workspaceId||checkedRevision===undefined)throw new Error('QC资料未读取，请重新打开后核对');
-    if(!source.basis||source.workspaceId!==checked.workspaceId||source.basis!==qcReportSource(checked.state,task.id))throw new Error('实物或QC任务已更新，请重新打开后核对');
+    if(!checked.state||!checked.workspaceId||checkedRevision===undefined)throw new Error(uiText('QC资料未读取，请重新打开后核对'));
+    if(!source.basis||source.scopeKey!==checked.scopeKey||source.workspaceId!==checked.workspaceId||source.basis!==qcReportSource(checked.state,task.id))throw new Error(uiText('实物或QC任务已更新，请重新打开后核对'));
     return {...checked,revision:checkedRevision};
   };
   const initialLotQty = (t: FulfillmentQcTask) => {
@@ -705,10 +714,17 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const [fabricMeasurements,setFabricMeasurements] = React.useState<FabricFactDraft[]>([]);
   const [measurements, setMeasurements] = React.useState<MeasurementDraft[]>([]), [ids, setIds] = React.useState<string[]>([]), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false), [confirming, setConfirming] = React.useState(false);
   const mountedRef = React.useRef(true);
-  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-  const taskIdRef = React.useRef(task.id);
-  taskIdRef.current = task.id;
+  const activeScopeRef = React.useRef(editorScopeKey);
+  const scopeEpochRef = React.useRef(0);
   const submitLock = React.useRef<symbol | null>(null);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      submitLock.current = null;
+    };
+  }, []);
   const fact = state?.fulfillment.productionFacts?.find(item => task.source.kind === 'orderLine' && item.productionId === task.source.productionId);
   const sampleConcerns = task.kind === 'production' ? fact?.release?.sampleChecks?.filter(sample => sample.result === 'conditional') || [] : [];
   const shippingSet=state?.fulfillment.samples.find(sample=>sample.id===task.sampleId)?.sizeQuantities;
@@ -718,11 +734,13 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     () => reportDraftSnapshot({ location, result, report, opinion, at, aql, fabricCheck, garmentChecks, sizeChecks, measurements, fabricMeasurements, ids }),
     [location, result, report, opinion, at, aql, fabricCheck, garmentChecks, sizeChecks, measurements, fabricMeasurements, ids],
   );
-  const [baseline, setBaseline] = React.useState<{ taskId: string; snapshot: string }>(() => ({ taskId: task.id, snapshot: currentSnapshot }));
-  const dirty = baseline.taskId === task.id && currentSnapshot !== baseline.snapshot;
+  const [baseline, setBaseline] = React.useState<{ scopeKey: string; snapshot: string }>(() => ({ scopeKey: editorScopeKey, snapshot: currentSnapshot }));
+  const dirty = baseline.scopeKey === editorScopeKey && currentSnapshot !== baseline.snapshot;
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {
-    if (baseline.taskId === task.id) return;
+    if (activeScopeRef.current === editorScopeKey) return;
+    activeScopeRef.current = editorScopeKey;
+    scopeEpochRef.current += 1;
     const nextLocation = task.location;
     const nextAt = localNow();
     const nextAql = emptyAql(initialLotQty(task));
@@ -745,9 +763,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     setConfirming(false);
     submitLock.current = null;
     setBusy(false);
-    setSource({ workspaceId: workspace?.id, basis: qcReportSource(state, task.id) });
+    setSource({ scopeKey: editorScopeKey, workspaceId: workspace?.id, basis: qcReportSource(state, task.id) });
     setBaseline({
-      taskId: task.id,
+      scopeKey: editorScopeKey,
       snapshot: reportDraftSnapshot({
         location: nextLocation,
         result: '',
@@ -763,8 +781,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
         ids: [],
       }),
     });
-    unsaved.restore();
-  }, [task.id]);
+    unsaved.release();
+    if (!dirty) unsaved.restore();
+  }, [editorScopeKey]);
   // Garment production QC checks real sizes; without the branch's size plan there is nothing to inspect against.
   const missingSizes = garmentProduction && !sizeChecks.length, productionId = task.source.kind === 'orderLine' ? (task.source as { productionId?: string }).productionId : undefined, { go } = useNav();
   const blocked = busy || saving || !!pending;
@@ -773,20 +792,20 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     ? [emptyOption, { value: 'pass', label: '通过' }, { value: 'conditional', label: '有保留通过 · 待业务确认' }, { value: 'reject', label: '不通过' }]
     : [emptyOption, { value: 'pass', label: '通过' }, { value: 'conditional', label: '有保留通过' }, { value: 'reject', label: '不通过' }];
   const validate = () => {
-    const sourceBlocker = state && fulfillmentQcSourceBlocker(state, task.source); if (sourceBlocker) return sourceBlocker;
-    if (!result) return '请选择本次专业结论';
-    if (!report.trim()) return '请填写报告编号';
-    if (!location.trim()) return '请填写实际检查地点';
-    if (!opinion.trim()) return '请填写专业意见与影响范围';
+    const sourceBlocker = state && fulfillmentQcSourceBlocker(state, task.source); if (sourceBlocker) return uiText(sourceBlocker);
+    if (!result) return uiText('请选择本次专业结论');
+    if (!report.trim()) return uiText('请填写报告编号');
+    if (!location.trim()) return uiText('请填写实际检查地点');
+    if (!opinion.trim()) return uiText('请填写专业意见与影响范围');
     const checked = sizeChecks.filter(check => check.result);
-    if(shippingSet&&result!=='reject'&&shippingSet.some(size=>!checked.some(check=>check.size===size.size&&check.inspected.trim()!==''&&Number(check.inspected)===size.quantity)))return '请完成本组船样全部尺码与件数的QC';
-    if (garmentProduction && !checked.length) return '请至少记录一个本次实际检查尺码';
+    if(shippingSet&&result!=='reject'&&shippingSet.some(size=>!checked.some(check=>check.size===size.size&&check.inspected.trim()!==''&&Number(check.inspected)===size.quantity)))return uiText('请完成本组船样全部尺码与件数的QC');
+    if (garmentProduction && !checked.length) return uiText('请至少记录一个本次实际检查尺码');
     for (const check of checked) {
       const inspectedQty = check.inspected.trim() === '' ? Number.NaN : Number(check.inspected);
-      if (!(inspectedQty > 0) || !check.evidence.trim()) return `尺码 ${check.size} 需填写实际检查件数和检查依据`;
+      if (!(inspectedQty > 0) || !check.evidence.trim()) return ui`尺码 ${check.size} 需填写实际检查件数和检查依据`;
     }
-    if (checked.some(check => check.result === 'reject') && result !== 'reject') return '存在尺码不通过时，总结论必须选择不通过';
-    if (fabricQc) { try { fabricQcFacts(fabricMeasurements); } catch (error) { return error instanceof Error ? error.message : '面料实测尚未完整'; } }
+    if (checked.some(check => check.result === 'reject') && result !== 'reject') return uiText('存在尺码不通过时，总结论必须选择不通过');
+    if (fabricQc) { try { fabricQcFacts(fabricMeasurements); } catch (error) { return error instanceof Error && error.message.trim() ? uiText(error.message.trim()) : uiText('面料实测尚未完整'); } }
     if (useAql) {
       const initialLot = initialLotQty(task) ? String(initialLotQty(task)) : '';
       const hasDefectCount = (raw: string) => {
@@ -807,11 +826,11 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
       );
       if (hasAnyAqlInput && (!aql.lotSize.trim() || !aql.inspected.trim() || !aqlFromDraft(aql))) {
         const missingFields = [
-          ...(!aql.lotSize.trim() ? ['批量'] : []),
-          ...(!aql.inspected.trim() ? [qcSamplingUnit(task, state) === '件' ? '实际抽检件数' : '实际抽检数量'] : []),
+          ...(!aql.lotSize.trim() ? [uiText('批量')] : []),
+          ...(!aql.inspected.trim() ? [uiText(qcSamplingUnit(task, state) === '件' ? '实际抽检件数' : '实际抽检数量')] : []),
         ];
-        if (missingFields.length) return `已填写 AQL 抽样或缺陷记录，请补全${missingFields.join('和')}`;
-        return 'AQL 抽样数值无效：批量须为大于等于 2 的整数，抽检数须为 0 到批量之间的整数，致命/严重/轻微缺陷须为非负整数';
+        if (missingFields.length) return ui`已填写 AQL 抽样或缺陷记录，请补全${missingFields.join(uiText('和'))}`;
+        return uiText('AQL 抽样数值无效：批量须为大于等于 2 的整数，抽检数须为 0 到批量之间的整数，致命/严重/轻微缺陷须为非负整数');
       }
     }
     if (useFabric) {
@@ -827,15 +846,15 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
       );
       if (hasAnyFabricInput && !fabricFromDraft(fabricCheck)) {
         if (!fabricCheck.widthInches.trim() || !hasAnyRollInput) {
-          return '已填写四分制验布或色差/缩水率/色牢度记录，请补全有效门幅（英寸）和至少一条验布卷号记录';
+          return uiText('已填写四分制验布或色差/缩水率/色牢度记录，请补全有效门幅（英寸）和至少一条验布卷号记录');
         }
-        return '四分制验布数值无效：有效门幅、允收分数、每卷验布长度须为大于零的有限数，扣分须为非负整数，缩率须为有限数';
+        return uiText('四分制验布数值无效：有效门幅、允收分数、每卷验布长度须为大于零的有限数，扣分须为非负整数，缩率须为有限数');
       }
     }
-    if (measurements.some(item => !item.point.trim())) return '请填写每个测量点的名称，或移除空白测量点';
+    if (measurements.some(item => !item.point.trim())) return uiText('请填写每个测量点的名称，或移除空白测量点');
     for (const item of measurements) {
       if (Number.isNaN(parseMeasurementNumber(item.standard)) || Number.isNaN(parseMeasurementNumber(item.actual)) || Number.isNaN(parseMeasurementNumber(item.tolerance))) {
-        return `测量点「${item.point.trim()}」的标准、实测与容差须为非负有限数值`;
+        return ui`测量点「${item.point.trim()}」的标准、实测与容差须为非负有限数值`;
       }
     }
     return '';
@@ -843,13 +862,14 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const review = () => {
     if (blocked || submitLock.current) return;
     try { checkedSource(); const problem = validate(); setFailure(problem); if (!problem) setConfirming(true); }
-    catch (error) { setFailure(error instanceof Error ? error.message : 'QC来源不可用'); }
+    catch (error) { setFailure(error instanceof Error && error.message.trim() ? error.message.trim() : uiText('QC来源不可用')); }
   };
   const save = async () => {
     if (!result || blocked || submitLock.current) return;
     const token = Symbol('qc-report-save');
-    const boundTaskId = task.id;
-    const isCurrent = () => mountedRef.current && taskIdRef.current === boundTaskId;
+    const boundScope = editorScopeKey;
+    const boundEpoch = scopeEpochRef.current;
+    const isCurrent = () => mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch;
     submitLock.current = token;
     setBusy(true); setFailure('');
     unsaved.release();
@@ -862,19 +882,20 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     } catch (e) {
       if (isCurrent()) {
         unsaved.restore();
-        setFailure(e instanceof Error ? e.message : '报告未保存');
+        setFailure(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('报告未保存'));
         setConfirming(false);
       }
     } finally {
-      if (submitLock.current === token) submitLock.current = null;
+      if (submitLock.current === token && scopeEpochRef.current === boundEpoch) submitLock.current = null;
       if (isCurrent()) setBusy(false);
     }
   };
   const uploadEvidence = (files: File[]) => {
     if (blocked || submitLock.current || !files.length) return;
     const token = Symbol('qc-report-upload');
-    const boundTaskId = task.id;
-    const isCurrent = () => mountedRef.current && taskIdRef.current === boundTaskId;
+    const boundScope = editorScopeKey;
+    const boundEpoch = scopeEpochRef.current;
+    const isCurrent = () => mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch;
     submitLock.current = token;
     setBusy(true);
     void (async () => {
@@ -888,10 +909,10 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
         if (isCurrent()) {
           const msg = e instanceof Error ? e.message.trim() : '';
           const technical = !msg || e instanceof TypeError || /Failed to fetch|NetworkError|Load failed|AbortError|HTTP \d+/i.test(msg);
-          setFailure(technical ? '上传证据失败，请检查网络或文件格式后重试' : msg);
+          setFailure(technical ? uiText('上传证据失败，请检查网络或文件格式后重试') : msg);
         }
       } finally {
-        if (submitLock.current === token) submitLock.current = null;
+        if (submitLock.current === token && scopeEpochRef.current === boundEpoch) submitLock.current = null;
         if (isCurrent()) setBusy(false);
       }
     })();
@@ -952,7 +973,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
                 const f = state?.files.find(file => file.id === id);
                 return <div className="mist-row" key={`${id}:${i}`}>
                   {f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /> : <span>{uiText('附件已不可见')}</span>}
-                  {f && <TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText('下载')}</TextLink>}
+                  {f && <TextLink icon={Download} onClick={() => { const boundScope = editorScopeKey; const boundEpoch = scopeEpochRef.current; void downloadFile(f).catch(e => { if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch) setFailure(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('附件下载失败')); }); }}>{uiText('下载')}</TextLink>}
                   <TextLink aria-label={ui`移除 ${f?.name || id}`} disabled={blocked} onClick={() => setIds(old => old.filter((_, idx) => idx !== i))}>{uiText('移除')}</TextLink>
                 </div>;
               })}

@@ -12,13 +12,14 @@ import { QuotationPage } from './QuotationModulePage';
 const bridge = vi.hoisted(() => ({
   current: null as any,
   canCreateCustomer: true,
+  denied: new Set<string>(),
 }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
 vi.mock('../../runtime/auth', () => {
   const useMistSession = () => ({
     user: { id: 'demo-sales', displayName: '顾言' },
     sessionKey: 'quote-mod-session',
-    hasPermission: (scope: string) => scope === 'relations:write' ? bridge.canCreateCustomer : true,
+    hasPermission: (scope: string) => (scope === 'relations:write' ? bridge.canCreateCustomer : true) && !bridge.denied.has(scope),
     hasRole: () => false,
     canAccessView: () => true,
   });
@@ -35,6 +36,7 @@ const go = vi.fn();
 beforeEach(() => {
   go.mockReset();
   bridge.canCreateCustomer = true;
+  bridge.denied = new Set();
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-10-14T04:00:00Z'));
   let n = 0;
@@ -407,5 +409,32 @@ describe('W27 QuotationModulePage cold deep-link hydration (state=null -> loaded
       act(() => { setInterfaceLanguage('zh-CN'); });
       localStorage.removeItem('bambook.device.locale');
     }
+  });
+
+  it('W4-C P1: hides cost input and sends empty cost on save when lacking quotation cost permissions', async () => {
+    const product = loadedState.market.products.find(p => p.status === 'active')!;
+    product.cost = '18.00';
+    product.refPrice = '30.00';
+    const customer = loadedState.customers[0];
+    for (const perm of ['pricing:read', 'reports:admin', 'quotations:approve', 'sensitive:cost']) bridge.denied.add(perm);
+    bridge.current = { ...bridge.current, state: loadedState, loading: false };
+    await renderRoute({ view: 'quotations', section: `product:${product.id}`, customerId: customer.id });
+    await fillControl('有效期', '2026-12-01');
+    await fillControl('贸易术语', 'FOB');
+    await fillControl('贸易术语指定地点', '上海');
+    await fillControl('付款条件', 'T/T 30% 定金，70% 发货前付清');
+    await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+
+    expect(host.querySelector('[aria-label="条目1成本"]')).toBeNull();
+    await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+    await act(async () => getByRole(host, 'button', { name: '保存报价草稿' }).click());
+    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'market.quotation.save',
+      payload: expect.objectContaining({
+        input: expect.objectContaining({
+          lines: [expect.objectContaining({ productId: product.id, cost: '' })],
+        }),
+      }),
+    }));
   });
 });

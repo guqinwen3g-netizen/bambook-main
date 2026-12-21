@@ -233,6 +233,8 @@ export type FulfillmentPurchase = {
     quantity: number;
     unit: string;
     price: number;
+    /** 服务端读投影脱敏标记（不落库）。 */
+    priceMasked?: boolean;
     currency: string;
     due: string;
     terms: string;
@@ -325,7 +327,7 @@ export type FulfillmentStock = {
     receiptId?: string;
     sourceKind?: 'purchase' | 'claimReturn' | 'other';
     /** Other receipts (customer-supplied material, sample cloth, leftover or production returns): reason and evidence. */
-    otherReceipt?: { reason: OtherReceiptReason; source: string; evidence: string; unitCost?: number; currency?: string };
+    otherReceipt?: { reason: OtherReceiptReason; source: string; evidence: string; unitCost?: number; currency?: string; /** 服务端读投影脱敏标记（不落库）。 */ costMasked?: boolean };
     /** Dye lot / shade and roll list (fabric packing list) as delivered. */
     dyeLot?: string;
     shade?: string;

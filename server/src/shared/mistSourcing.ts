@@ -35,6 +35,8 @@ export type MistRfq = {
   cancelled?: { reason: string; at: string; actor: string };
   /** mar42：发出后修改需求、撤销定标与重开都留痕。 */
   changes?: Array<{ kind: 'edit' | 'unaward' | 'reopen'; note: string; at: string; actor: string }>;
+  /** 服务端读投影脱敏标记（不落库）。 */
+  priceMasked?: boolean;
 };
 export type RfqInput = { devId?: string; orderId: string; lineId: string; kind: FulfillmentPurchase['kind']; materialKind?: MistMaterialKind; description: string; quantity: string | number; unit: string; currency: string; due: string; destination: string; deadline: string; supplierIds: string[]; note?: string };
 export type RfqCommand =

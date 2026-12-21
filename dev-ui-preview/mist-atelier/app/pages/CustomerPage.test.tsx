@@ -930,4 +930,33 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     await act(async () => resolveInflight({ requestId: 'stale-route', revision: 2, result: { id: 'a' } }));
     expect(saveBtn().disabled).toBe(false);
   });
+
+  it('W4-C P1-3: counts yearly orders by Shanghai calendar day, rejects invalid dates, and guards SHIPMENT_STATE_LABEL prototype keys', async () => {
+    const { bindBusinessClock } = await import('../runtime/businessClock');
+    try {
+      // 2026-12-31T16:30:00Z === 2027-01-01 00:30:00 Asia/Shanghai
+      bindBusinessClock({ mode: 'fixed', at: '2026-12-31T16:30:00.000Z', timezone: 'Asia/Shanghai' });
+      bridge.current.state.customers = [customer('tz-c')];
+      bridge.current.state.orders = [
+        { id: 'o-sh2027', code: 'SO-27', customerId: 'tz-c', currency: 'USD', amount: 120, createdAt: '2026-12-31T17:00:00Z', state: '生产中', due: '2027-02-01', img: 'coat', season: 'SS27' } as any,
+        { id: 'o-sh2026', code: 'SO-26', customerId: 'tz-c', currency: 'USD', amount: 300, createdAt: '2026-12-31T15:00:00Z', state: '生产中', due: '2027-02-01', img: 'coat', season: 'AW26' } as any,
+        { id: 'o-bad1', code: 'SO-BAD1', customerId: 'tz-c', currency: 'USD', amount: 400, createdAt: '2027-invalid', state: '生产中', due: '2027-02-01', img: 'coat', season: 'SS27' } as any,
+        { id: 'o-bad2', code: 'SO-BAD2', customerId: 'tz-c', currency: 'USD', amount: 500, createdAt: '2027-99-99', state: '生产中', due: '2027-02-01', img: 'coat', season: 'SS27' } as any,
+      ];
+      bridge.current.state.fulfillment.shipments = [
+        { id: 'sh-proto', code: 'SHP-PROTO', customerId: 'tz-c', domain: 'garment', consignee: 'DC', state: 'toString', plannedDate: '2027-02-10', lines: [] } as any,
+      ];
+      await mount('tz-c', undefined, 'shipments');
+      const card = [...host.querySelectorAll('.mist-stat')].find(e => e.textContent?.includes('今年下单'))!;
+      expect(card.textContent).toMatch(/120\.00\s*USD/);
+      expect(card.textContent).toContain('1 个订单');
+      expect(card.textContent).not.toContain('300');
+      expect(card.textContent).not.toContain('400');
+      expect(card.textContent).not.toContain('500');
+      expect(host.textContent).toContain('SHP-PROTO');
+      expect(host.textContent).not.toContain('function toString');
+    } finally {
+      bindBusinessClock(undefined);
+    }
+  });
 });

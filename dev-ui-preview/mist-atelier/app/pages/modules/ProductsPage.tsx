@@ -1,7 +1,7 @@
 import React from 'react';
 import { LoadingRows } from '../../PageLoading';
 import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import { businessNow } from '../../runtime/businessClock';
+import { businessDate, businessNow } from '../../runtime/businessClock';
 import { BaseDataImportButton } from './BaseDataImport';
 import { useRouteDraft } from './useRouteDraft';
 import { Plus } from 'lucide-react';
@@ -48,7 +48,7 @@ function ProductImage({ row }: { row: MarketProduct }) {
   </section>;
 }
 
-function productInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, ...input } = row; return input; }
+function productInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, costMasked: _costMasked, ...input } = row; return input; }
 function productSupplierOptions(suppliers: MarketSupplier[], currentId?: string) {
   const day = supplierBusinessDay(businessNow());
   return suppliers.filter(s => s.id === currentId || !productionSupplierUnavailableReason(s, day)).map(s => {
@@ -102,6 +102,11 @@ export function ProductPage() {
     prevEditorOpenRef.current = isOpen;
   }, [editor, routeKey]);
   const can = w.session.hasPermission('products:write');
+  const canReadCost =
+    w.session.hasPermission('procurement:write') ||
+    w.session.hasPermission('reports:admin') ||
+    w.session.hasPermission('pricing:read') ||
+    w.session.hasPermission('sensitive:cost');
   const workspaceScopeKey = JSON.stringify([w.session.sessionKey ?? '', w.session.user?.id ?? '', w.session.user?.companyId ?? '', w.workspace?.id ?? '']);
   const workspaceRevision = validRevision(w.workspace?.revision);
   const workspaceRevisionRef = React.useRef(workspaceRevision);
@@ -211,10 +216,12 @@ export function ProductPage() {
       if (f.key === 'size') return marketField('spec_' + f.key, label, { type: 'preset', options: TRIM_SIZES, when });
       return marketField('spec_' + f.key, label, { when });
     };
+    const hideCost = Boolean(row && (row.costMasked || !canReadCost));
     return {
       title: row ? '编辑数字档案' : '新建数字档案',
       initialValues: {
         ...(row ? marketFormValues(row) : { sku: '', name: '', category: initialCategory, season: '', supplierId: '', supplierCode: '', composition: '', specification: '', color: '', unit: units[initialCategory], cost: '0', currency: preferredMarketCurrency(w.state), note: '' }),
+        ...(hideCost ? { cost: '' } : {}),
         refPrice: row?.refPrice || '', unitManuallySelected: !!row && row.unit !== units[initialCategory],
         ...Object.fromEntries(PRODUCT_SPEC_FIELDS[initialCategory].map(f => ['spec_' + f.key, row?.specs?.[f.key] || ''])),
       },
@@ -222,11 +229,11 @@ export function ProductPage() {
         marketField('sku', '公司产品编码', { required: true }), marketField('name', '名称', { required: true }),
         marketField('category', '类别', { required: true, type: 'select', options: marketOpts([...categories]) }),
         ...categories.flatMap(category => PRODUCT_SPEC_FIELDS[category].map(f => productSpecField(category, f))),
-        marketField('season', '季节编码', { type: 'choice', options: seasonOptions(businessNow().getFullYear(), w.market.seasons) }),
+        marketField('season', '季节编码', { type: 'choice', options: seasonOptions(Number(businessDate(businessNow()).slice(0, 4)), w.market.seasons) }),
         marketField('supplierId', '供应商', { type: 'select', options: [{ value: '', label: '未指定' }, ...productSupplierOptions(w.market.suppliers, row?.supplierId)] }),
         marketField('supplierCode', '供应商产品编码'), marketField('composition', '材质与成分', { type: 'composition' }), marketField('specification', '规格', { type: 'textarea' }),
         marketField('color', '颜色', { type: 'preset', options: COMMON_COLORS }), marketField('unit', '计量单位', { required: true, type: 'choice', optionsOf: () => localizedUnitOptions(UNITS) }),
-        marketField('cost', '成本单价', { required: true }), marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
+        ...(hideCost ? [] : [marketField('cost', '成本单价', { required: true })]), marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
         marketField('refPrice', '参考价'), marketField('note', '备注', { type: 'textarea' }),
       ],
       derive: (key, value, values) => {
@@ -243,7 +250,7 @@ export function ProductPage() {
               ...(row ? productInput(row) : { sourceDevId: '', sourceVersionId: '', fileIds: [] }),
               sku: marketText(values, 'sku'), name: marketText(values, 'name'), category, season: marketText(values, 'season'), supplierId: marketText(values, 'supplierId'),
               supplierCode: marketText(values, 'supplierCode'), composition: marketText(values, 'composition'), specification: marketText(values, 'specification'),
-              color: marketText(values, 'color'), unit: marketText(values, 'unit'), cost: marketText(values, 'cost'), currency: marketText(values, 'currency'), note: marketText(values, 'note'), specs, refPrice: marketText(values, 'refPrice'),
+              color: marketText(values, 'color'), unit: marketText(values, 'unit'), cost: hideCost ? '' : marketText(values, 'cost'), currency: marketText(values, 'currency'), note: marketText(values, 'note'), specs, refPrice: marketText(values, 'refPrice'),
             },
           },
         });
@@ -308,7 +315,7 @@ export function ProductPage() {
       ],
     })}
     openLabel="打开产品档案"
-    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), r.supplierCode, (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.cost, r.currency, r.sourceVersionId ? '是' : '否', marketLabels[r.status]]))}
+    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), r.supplierCode, (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.costMasked || !canReadCost ? '已隐藏' : r.cost, r.currency, r.sourceVersionId ? '是' : '否', marketLabels[r.status]]))}
     rowActions={can ? [
       {
         label: '编辑',
@@ -342,7 +349,7 @@ export function ProductPage() {
           { label: '成分', value: r.composition || uiText('未填写') },
           { label: '规格', value: r.specification || uiText('未填写') },
           { label: '颜色 / 单位', value: [r.color, r.unit ? uiText(r.unit) : ''].filter(Boolean).join(' / ') || '—' },
-          { label: '参考成本', value: r.costMasked ? uiText('已隐藏') : Number(r.cost) > 0 ? r.currency + ' ' + r.cost : uiText('待核实') },
+          { label: '参考成本', value: r.costMasked || !canReadCost ? uiText('已隐藏') : Number(r.cost) > 0 ? r.currency + ' ' + r.cost : uiText('待核实') },
           { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
           { label: '供应商编码', value: r.supplierCode || uiText('未填写') },
           { label: '备注', value: r.note || '—' },

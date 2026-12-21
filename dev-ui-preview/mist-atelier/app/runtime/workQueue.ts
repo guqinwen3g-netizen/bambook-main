@@ -320,9 +320,9 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         if (settlementFacts.some(row => row.purchaseId === purchase.id && (row.state === 'pending' || row.state === 'confirmed' && row.final))) continue;
         const receipts = settlementReceipts(state, purchase.id).filter(row => !row.settled && row.receipt.quantity > 0);
         // 供应商已确认不再补发、实收已全部结算：提醒经办人提交最终结算结案，否则剩余预付无法退款或转抵。
-        if (!receipts.length && f.receipts.some(row => row.purchaseId === purchase.id && (row.returns || []).some(back => !back.reversed && back.disposition === 'noReplace')) && !shortClosureBlocker(state, purchase.id)) {
+        if (!receipts.length && f.receipts.some(row => row.purchaseId === purchase.id && !row.reversed && (row.returns || []).some(back => !back.reversed && back.disposition === 'noReplace')) && !shortClosureBlocker(state, purchase.id)) {
           push({ id: 'settlement-close:' + purchase.id, source: 'finance', title: `${purchase.code} · ${uiText('待最终结算')}`, meta: [purchase.supplier, uiText('供应商不再补发')].join(' · '),
-            when: '待结算', urgent: false, at: f.receipts.filter(row => row.purchaseId === purchase.id).flatMap(row => (row.returns || []).map(back => back.date)).sort().at(-1) || '',
+            when: '待结算', urgent: false, at: f.receipts.filter(row => row.purchaseId === purchase.id && !row.reversed).flatMap(row => (row.returns || []).filter(back => !back.reversed && back.disposition === 'noReplace').map(back => back.date)).sort().at(-1) || '',
             target: { view: 'payment-vouchers', id: purchase.id, section: 'payables' } });
           continue;
         }

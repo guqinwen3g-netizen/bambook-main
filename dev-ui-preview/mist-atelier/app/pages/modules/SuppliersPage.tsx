@@ -56,7 +56,7 @@ export function certificateState(c: SupplierCertificate, day: string): { tone: T
 /** 采购事实推导的供应表现：到货 = 合格 + 退回；准交按最后一次到货日对比供应商确认交期（无确认用要求交期）。 */
 export function supplierPerformance(state: MistState | null, supplierId: string) {
   const purchases = (state?.fulfillment.purchases || []).filter(p => p.supplierId === supplierId);
-  const receiptsOf = (p: FulfillmentPurchase) => (state?.fulfillment.receipts || []).filter(r => r.purchaseId === p.id);
+  const receiptsOf = (p: FulfillmentPurchase) => (state?.fulfillment.receipts || []).filter(r => r.purchaseId === p.id && !r.reversed);
   const arrived = (p: FulfillmentPurchase) => receiptsOf(p).reduce((n, r) => n + r.quantity + r.rejected, 0);
   const promised = (p: FulfillmentPurchase) => p.supplierConfirmation?.confirmedDue || p.due;
   // A confirmed final settlement ends further supply even when the original contract was short.
