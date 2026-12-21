@@ -58,7 +58,7 @@ export const AGENT_NAVIGATE_VIEW_ALIASES: Readonly<Record<string, string>> = {
   schedule: 'calendar',
   schedules: 'calendar',
   'processing-history': 'mes',
-  'fabric-rolls': 'mes',
+  'fabric-rolls': 'inventory',
   payables: 'payment-vouchers',
   payable: 'payment-vouchers',
   receipts: 'payment-vouchers',

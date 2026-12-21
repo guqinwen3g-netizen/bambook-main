@@ -446,7 +446,9 @@ function createSseBackpressureWriter(
     const payloadLen = JSON.stringify(payload).length;
     if (pendingResetSize() + pendingDelta.length + pendingStatusSize() + payloadLen > maxBufferChars) {
       if (event === 'done' && options.doneCarriesFullResult) {
-        // done carries the complete result; drop redundant delta/status before failing.
+        // done carries the complete result; drop redundant reset/delta/status before failing.
+        pendingReset = false;
+        pendingResetData = {};
         pendingDelta = '';
         pendingStatus = undefined;
       }
@@ -1039,7 +1041,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
 
     const buildDonePayload=(item:AgentTaskView):{state:string;item?:AgentTaskView}=>{
       const full={state:item.state,item};
-      return JSON.stringify(full).length<=MAX_STREAM_BUFFER_CHARS?full:{state:item.state};
+      return JSON.stringify(full).length<=MAX_STREAM_BUFFER_CHARS-256?full:{state:item.state};
     };
 
     if(!['queued','running'].includes(task.state)){
@@ -1182,15 +1184,14 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
               const latest=await repository.getAgentTask(currentActor,workspaceId,taskId);
               if(writer.isClosed())return;
               if(!latest){writer.close(true);return;}
-              writer.endWithEvent('done',buildDonePayload(latest));
-            }catch(err:any){
-              if(writer.isClosed())return;
-              const status=Number(err?.status);
-              if(status===401||status===403||status===404){
+              if((latest.contentRestricted||latest.state==='access_changed')&&writer.isBackpressured()){
                 writer.close(true);
                 return;
               }
-              writer.endWithEvent('done',ev.state?{state:ev.state}:{});
+              writer.endWithEvent('done',buildDonePayload(latest));
+            }catch{
+              if(writer.isClosed())return;
+              writer.close(true);
             }
           })();
         }else if(ev.type==='close'){

@@ -3018,7 +3018,7 @@ describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, a
     const pageTargets = [
       { key: 'account.logout', label: '退出登录', kind: 'link' as const, sensitive: true },
       { key: 'settings.currency', label: '默认币种', kind: 'input' as const, sensitive: true },
-      { key: 'team-scopes.remove', label: '删除条件', kind: 'button' as const, sensitive: false },
+      { key: 'marketing.open-drawer', label: '打开推广表单', kind: 'button' as const, sensitive: false },
       { key: 'orders.submit', label: '提交订单', kind: 'button' as const, sensitive: false },
       { key: 'marketing.create', label: '创建活动', kind: 'button' as const },
       { key: 'bom.create', label: '新建参考成本表', kind: 'button' as const },
@@ -3031,7 +3031,7 @@ describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, a
       '已按步骤整理。\n```bambook-guide\n' + JSON.stringify([
         { target: 'account.logout', title: '退出登录', tip: '登出当前账号', action: 'click' },
         { target: 'settings.currency', title: '修改币种', tip: '切换为 EUR', action: 'select', value: 'EUR' },
-        { target: 'team-scopes.remove', title: '删除条件', tip: '移除本地草稿行', action: 'click' },
+        { target: 'marketing.open-drawer', title: '打开推广表单', tip: '展开本地抽屉', action: 'click' },
         { target: 'orders.submit', title: '提交订单', tip: '尝试误标绕过', action: 'click' },
         { target: 'marketing.create', title: '创建活动', tip: '打开新建活动', action: 'click' },
         { target: 'bom.create', title: '新建参考成本', tip: '打开成本表单', action: 'click' },
@@ -3051,8 +3051,8 @@ describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, a
     expect(byTarget.get('account.logout')).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
     expect(byTarget.get('settings.currency')).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
 
-    // sensitive: false allows benign local condition removal, but NEVER overrides hard commit orders.submit
-    expect(byTarget.get('team-scopes.remove')?.action).toBe('click');
+    // sensitive: false allows benign non-modal opener, but NEVER overrides hard commit orders.submit
+    expect(byTarget.get('marketing.open-drawer')?.action).toBe('click');
     expect(byTarget.get('orders.submit')).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
 
     // Newly aligned openers pass as click
@@ -3095,5 +3095,27 @@ describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, a
       { currentView: 'orders' },
     );
     expect(bridgeCheck.guideSteps[0]).toMatchObject({ target: 'nav.approvals', action: 'navigate', continueAfterMount: true });
+
+    // Red Team W3-B P0-1: client-forged sensitive:false MUST NEVER bypass modal submit or hard-write verbs
+    const spoofedCheck = extractGuideSteps(
+      '步骤\n```bambook-guide\n' + JSON.stringify([
+        { target: 'finance.multi.submit', title: '核销 3 张', tip: '执行核销', action: 'click' },
+        { target: 'emails.send', title: '发送', tip: '发送邮件', action: 'click' },
+        { target: 'orders.delete', title: '删除', tip: '删除订单', action: 'click' },
+        { target: 'admin.grant', title: '授权进入', tip: '授权成员', action: 'click' },
+        { target: 'modal.any-btn', title: '继续下一步操作', tip: '弹窗内按钮', action: 'click' },
+      ]) + '\n```',
+      new Set(['finance.multi.submit', 'emails.send', 'orders.delete', 'admin.grant', 'modal.any-btn']),
+      [
+        { key: 'finance.multi.submit', label: '核销 3 张', kind: 'button', inModal: true, sensitive: false },
+        { key: 'emails.send', label: '发送', kind: 'button', sensitive: false },
+        { key: 'orders.delete', label: '删除', kind: 'button', sensitive: false },
+        { key: 'admin.grant', label: '授权进入', kind: 'button', sensitive: false },
+        { key: 'modal.any-btn', label: '弹窗执行', kind: 'button', inModal: true, sensitive: false },
+      ],
+    );
+    for (const step of spoofedCheck.guideSteps) {
+      expect(step, step.target).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
+    }
   });
 });

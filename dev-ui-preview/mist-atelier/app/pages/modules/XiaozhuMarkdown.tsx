@@ -14,45 +14,59 @@ const SAFE = /^(https?:|mailto:|bambook:)/i;
 const ATTACHMENT_LINK = 'bambook://task-attachment';
 const EMPTY_ATTACHMENTS: readonly TaskAttachment[] = [];
 const safeUrlTransform = (url: string) => (SAFE.test(url) ? url : '');
-const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
-const TABLE_SEP_RE = /^[ \t]*\|?(?:[ \t]*:?-{1,}:?[ \t]*\|)+[ \t]*:?-{1,}:?[ \t]*\|?[ \t]*$/;
+const FENCE_OPEN_RE = /^((?:[ \t]*>[ \t]?)*[ \t]*)(`{3,}|~{3,})/;
+const TABLE_SEP_RE = /^[ \t]*\|?(?:[ \t]*:?-{1,}:?[ \t]*\|)+[ \t]*(?::?-{1,}:?[ \t]*\|?)?[ \t]*$/;
 const TABLE_ROW_RE = /^[ \t]*\|.*\|[ \t]*$|^[ \t]*[^|\n]+\|[^|\n]+/;
+const REF_DEF_OR_FOOTNOTE_RE = /^[ \t]{0,3}\[[^\]]+\]:[ \t]|\[\^[^\]]+\]/m;
+const INDENTED_CONTINUATION_RE = /^(?: {2,}|\t)/;
+const LIST_ITEM_RE = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/;
+const BLOCKQUOTE_LINE_RE = /^[ \t]*>/;
 
 /**
- * 流式长回复 O(N) 块级切分：仅在安全块边界（空行 `\n\n` 且不在未闭合围栏代码块或 GFM 表格内）
- * 将已稳定的前序块冻结到 `frozenBlocks`，仅保留末尾活跃块 `tailBlock` 随每次 delta 重排。
+ * 流式长回复 O(N) 块级切分：仅在安全块边界（空行 `\n\n` 且不在未闭合围栏代码块、缩进/列表/引用续行或 GFM 表格内，
+ * 且正文不含引用式链接定义或脚注）将已稳定的前序块冻结到 `frozenBlocks`，仅保留末尾活跃块 `tailBlock` 随每次 delta 重排。
  */
 export function splitStreamingMarkdownBlocks(text: string): { frozenBlocks: string[]; tailBlock: string } {
   const normalized = text.replace(/\r\n/g, '\n');
-  if (!normalized.includes('\n\n')) {
+  if (!normalized.includes('\n\n') || REF_DEF_OR_FOOTNOTE_RE.test(normalized)) {
     return { frozenBlocks: [], tailBlock: normalized };
   }
   const lines = normalized.split('\n');
   let fenceChar: '`' | '~' | null = null;
   let fenceLen = 0;
+  let fenceQuoteDepth = 0;
   let inTable = false;
+  let inList = false;
   const splitPoints: number[] = [];
+
+  const quoteDepthOf = (line: string): number => {
+    const m = /^((?:[ \t]*>[ \t]?)*)/.exec(line);
+    return m ? (m[1].match(/>/g)?.length ?? 0) : 0;
+  };
 
   let offset = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
     if (fenceChar) {
+      const stripped = line.replace(/^(?:[ \t]*>[ \t]?)+/, '');
       const closeRe = fenceChar === '`'
-        ? new RegExp(`^[ \\t]{0,3}\`{${fenceLen},}[ \\t]*$`)
-        : new RegExp(`^[ \\t]{0,3}~{${fenceLen},}[ \\t]*$`);
-      if (closeRe.test(line)) {
+        ? new RegExp(`^[ \\t]*\`{${fenceLen},}[ \\t]*$`)
+        : new RegExp(`^[ \\t]*~{${fenceLen},}[ \\t]*$`);
+      if (quoteDepthOf(line) >= fenceQuoteDepth && closeRe.test(stripped)) {
         fenceChar = null;
         fenceLen = 0;
+        fenceQuoteDepth = 0;
       }
     } else {
       const open = FENCE_OPEN_RE.exec(line);
       if (open) {
-        const marker = open[1];
+        const marker = open[2];
         const rest = line.slice(open[0].length);
         if (marker[0] === '~' || !rest.includes('`')) {
           fenceChar = marker[0] as '`' | '~';
           fenceLen = marker.length;
+          fenceQuoteDepth = (open[1].match(/>/g)?.length ?? 0);
           inTable = false;
         }
       } else if (trimmed === '') {
@@ -63,8 +77,12 @@ export function splitStreamingMarkdownBlocks(text: string): { frozenBlocks: stri
           const hasNextContent = nextIdx < lines.length;
           const nextLine = hasNextContent ? lines[nextIdx] : '';
           const tableContinues = inTable && (TABLE_SEP_RE.test(nextLine) || TABLE_ROW_RE.test(nextLine));
-          if (hasNextContent && !tableContinues) {
+          const indentedContinues = INDENTED_CONTINUATION_RE.test(nextLine);
+          const listContinues = inList && LIST_ITEM_RE.test(nextLine);
+          const blockquoteContinues = BLOCKQUOTE_LINE_RE.test(prevLine) && BLOCKQUOTE_LINE_RE.test(nextLine);
+          if (hasNextContent && !tableContinues && !indentedContinues && !listContinues && !blockquoteContinues) {
             inTable = false;
+            inList = false;
             let splitAt = offset + line.length + 1;
             for (let k = i + 1; k < nextIdx; k++) {
               splitAt += lines[k].length + 1;
@@ -80,6 +98,10 @@ export function splitStreamingMarkdownBlocks(text: string): { frozenBlocks: stri
         inTable = false;
       } else if (!inTable && TABLE_ROW_RE.test(line) && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
         inTable = true;
+      }
+      if (trimmed !== '' && !fenceChar) {
+        if (LIST_ITEM_RE.test(line)) inList = true;
+        else if (!INDENTED_CONTINUATION_RE.test(line)) inList = false;
       }
     }
     offset += line.length + 1;

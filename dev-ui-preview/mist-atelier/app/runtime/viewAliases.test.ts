@@ -208,7 +208,7 @@ describe('viewAliases registry invariants', () => {
       ['company-profile', 'company-settings'],
       ['roles', 'company-settings'],
       ['seals', 'company-settings'],
-      ['fabric-rolls', 'mes'],
+      ['fabric-rolls', 'inventory'],
       ['data-import', 'data-center'],
       ['profile', 'account'],
     ];

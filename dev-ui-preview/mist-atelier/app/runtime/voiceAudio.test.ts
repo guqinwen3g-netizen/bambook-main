@@ -103,20 +103,72 @@ it('W3-A P0-1: throws named VOICE_AUTOPLAY_BLOCKED error, supports unlock(), and
   rejectResume = true;
   await expect(player.enqueue(btoa('\0\0'))).rejects.toMatchObject({ code: 'VOICE_AUTOPLAY_BLOCKED' });
 
-  // 3) User gesture unlock() recovers running state and drives playback listener true -> false
+  // 3) User gesture unlock() recovers running state, drains blocked frames, and drives playback listener true -> false
   rejectResume = false;
   resumeState = 'running';
+  const beforeUnlockSources = sources.length;
   await expect(player.unlock()).resolves.toBe(true);
-  const beforeSources = sources.length;
-  await expect(player.enqueue(btoa('\0\0'))).resolves.toBeUndefined();
+  // 2 blocked frames buffered during autoplay block + 1 silent gesture source
+  expect(sources.length - beforeUnlockSources).toBe(3);
   expect(events).toEqual([true]);
-  sources[beforeSources].finish();
+  sources.slice(beforeUnlockSources + 1).forEach(s => s.finish());
   expect(events).toEqual([true, false]);
 
-  // 4) stop() also transitions playing -> false immediately
-  await player.enqueue(btoa('\0\0'));
+  // 4) Subsequent enqueue plays and finishes cleanly
+  const beforeSources = sources.length;
+  await expect(player.enqueue(btoa('\0\0'))).resolves.toBeUndefined();
   expect(events).toEqual([true, false, true]);
-  player.stop();
+  sources[beforeSources].finish();
   expect(events).toEqual([true, false, true, false]);
+
+  // 5) stop() also transitions playing -> false immediately
+  await player.enqueue(btoa('\0\0'));
+  expect(events).toEqual([true, false, true, false, true]);
+  player.stop();
+  expect(events).toEqual([true, false, true, false, true, false]);
   await player.close();
+});
+
+it('Red Team W3-A P1-1: never deadlocks when non-gesture resume() hangs forever and unlocks cleanly on user gesture', async () => {
+  vi.useFakeTimers();
+  try {
+    let resumeCalls = 0;
+    const sources: Array<{ start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }> = [];
+    class HangingSafariAudio {
+      state: AudioContextState = 'suspended';
+      sampleRate = 24000;
+      currentTime = 0;
+      destination = {};
+      createAnalyser() { return { fftSize: 256, frequencyBinCount: 128, connect: vi.fn(), disconnect: vi.fn(), getByteFrequencyData: vi.fn() }; }
+      createBuffer(_c: number, length: number, sampleRate: number) { return { duration: length / sampleRate, copyToChannel: vi.fn() }; }
+      async close() { this.state = 'closed'; }
+      resume() {
+        resumeCalls += 1;
+        // First 2 calls (initial create + non-gesture enqueue) hang forever like Safari autoplay block
+        if (resumeCalls <= 2) return new Promise<void>(() => {});
+        this.state = 'running';
+        return Promise.resolve();
+      }
+      createBufferSource() {
+        const s = { buffer: null, connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: vi.fn(), addEventListener: vi.fn() };
+        sources.push(s);
+        return s;
+      }
+    }
+    vi.stubGlobal('AudioContext', HangingSafariAudio);
+    const player = RealtimePcmPlayer.create(24000);
+
+    const blockedPromise = player.enqueue(btoa('\0\0')).catch(err => err);
+    await vi.advanceTimersByTimeAsync(260);
+    const err = await blockedPromise;
+    expect(err).toMatchObject({ code: 'VOICE_AUTOPLAY_BLOCKED' });
+
+    // Gesture unlock bypasses hanging resumeInFlight, transitions to running, and drains buffered frame
+    const sourcesBeforeUnlock = sources.length;
+    await expect(player.unlock()).resolves.toBe(true);
+    expect(sources.length - sourcesBeforeUnlock).toBeGreaterThanOrEqual(2);
+    await player.close();
+  } finally {
+    vi.useRealTimers();
+  }
 });

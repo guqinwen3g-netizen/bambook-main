@@ -429,8 +429,8 @@ const ALLOWED_GUIDE_ACTIONS = new Set<MistAssistantGuideAction>([
 ]);
 const SENSITIVE_CLICK_CN_RE = /(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|重发|放行|冲回|红冲|冲正|冲抵|整体交接|提级上报|退出登录|全部标为已读|断开连接|存档|存为草稿|取消寻样|设为主图|同步(?:已返样|原邮箱)|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|重新生成|授权进入|验证并绑定|生成\s*(?:正式|草稿|(?:合并)?(?:采购单|加工合同)|报关|申报|画册|对账单|通知单|辅料通知单|CI|PL)|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
 const SENSITIVE_CLICK_EN_RE = /(?:^|[._\-\s:/])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|resend|release|reconcile|settle|revoke|disable|freeze|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[._\-\s:/])/i;
-const HARD_COMMIT_OVERRIDE_CN_RE = /(?:确认(?:提交|保存|删除|作废|付款|打款|发送|发信|批准|放行|核销|结账|反结账|退回|拒绝)|提交保存|提交订单|保存修改|保存更改|保存设置|保存范围|批准|退回|作废|永久删除|发送邮件|发信|立即(?:提交|付款|打款|发送|删除)|重置密码|退出登录|断开连接)/;
-const HARD_COMMIT_OVERRIDE_EN_RE = /(?:^|[._\-\s:/])(submit|save|approve|reject|void|delete|destroy|logout|disconnect|reset-password)(?:$|[._\-\s:/])/i;
+const HARD_COMMIT_OVERRIDE_CN_RE = /(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|重发|放行|冲回|红冲|冲正|冲抵|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|授权进入|整体交接|提级上报|退出登录|全部标为已读|断开连接|清空|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行|寻样))/;
+const HARD_COMMIT_OVERRIDE_EN_RE = /(?:^|[._\-\s:/])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|resend|release|reconcile|settle|revoke|disable|freeze|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|writeoff|write[\s_-]?off|deduct|post|archive|withdraw|clear|destroy|logout|disconnect|reset-password)(?:$|[._\-\s:/])/i;
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
 // 精确核实的纯导航与纯开窗白名单（仅切换页面或打开弹窗，实际写库受弹窗内 data-ai-sensitive="true" 保护）
 const EXPLICIT_SAFE_OPENER_OR_NAV_RE =
@@ -714,8 +714,8 @@ function isSafeGuideClick(target: string, title: string, pageTarget?: MistAssist
   }
   // 服务端精确核实过的纯导航 / 纯开窗白名单（先于敏感词正则，避免 nav.payment-vouchers / invoices.confirm / production.release 等纯开窗键误拦截）
   if (EXPLICIT_SAFE_OPENER_OR_NAV_RE.test(normalized)) return true;
-  // 前端显式声明 data-ai-sensitive="false" 的纯开窗/纯跳转（若未命中硬提交/危险词覆盖则放行）
-  if (pageTarget?.sensitive === false && !isHardCommitOrDangerOverride(target, title, pageTarget.label)) {
+  // 前端显式声明 data-ai-sensitive="false" 的纯开窗/纯跳转（禁止豁免弹窗/抽屉内提交按钮，且绝不放行命中写库/资金/外发硬动词的动作）
+  if (pageTarget?.sensitive === false && !pageTarget.inModal && !isHardCommitOrDangerOverride(target, title, pageTarget.label)) {
     return true;
   }
   if (isSensitiveGuideClick(target, title, pageTarget?.label)) return false;

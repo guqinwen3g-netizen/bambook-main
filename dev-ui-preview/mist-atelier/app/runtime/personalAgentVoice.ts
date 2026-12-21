@@ -197,12 +197,19 @@ export function usePersonalAgentVoice(
         }
         if ((ctxState === 'suspended' || ctxState === 'interrupted') && typeof context.resume === 'function') {
           resumingContext = true;
-          void Promise.resolve(context.resume())
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          void Promise.race([
+            Promise.resolve(context.resume()),
+            new Promise<void>(resolve => { timer = setTimeout(resolve, 250); }),
+          ])
             .then(() => {
               if (current() && (context.state as string) === 'running') setAudioBlocked(false);
             })
             .catch(() => undefined)
-            .finally(() => { resumingContext = false; });
+            .finally(() => {
+              if (timer !== undefined) clearTimeout(timer);
+              resumingContext = false;
+            });
         }
       };
       if (typeof context.addEventListener === 'function') {

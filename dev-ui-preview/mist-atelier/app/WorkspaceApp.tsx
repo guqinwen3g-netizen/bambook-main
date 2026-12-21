@@ -1110,8 +1110,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const STAY_IN_PAGE_RE = /(?:继续编辑|留在此页|留在当前页|先不走|别走|不离开|stay|keep\s+editing)/i;
   const MODAL_CONFIRM_LEAVE_RE = /(?:确认离开|直接离开|点放弃|放弃更改|放弃草稿|不保存|不用保存|丢弃|leave\s+without\s+saving|discard)/i;
   const RESUME_COPILOT_INTENT_RE = /^(?:继续|接着填|继续填|继续执行|继续刚才的|交回小竹|交给你继续|continue|resume)[。！!？?.\s]*$/i;
-  const NATURAL_RESUME_TAKEOVER_RE = /(?:(?:你|小竹|帮我|交给你|交回小竹|交回给你)?(?:继续|接着)(?:填|选|写|做|帮我|执行|处理|弄|走|操作|后面的|剩下的|往下)|(?:改好了|填好了|选好了|调好了|弄好了|搞定了|我改完了|我填完了|我选完了|我弄完了).{0,16}(?:继续|接着|交给你|交回|帮我)|(?:continue|resume)\s+(?:filling|the\s+rest|from\s+here|for\s+me))/i;
-  const CANCEL_OR_SWITCH_TAKEOVER_RE = /(?:不用继续|不要继续|别继续|算了不|放弃刚才|重新开始|换个|换一个|取消刚才)/i;
+  const NATURAL_RESUME_TAKEOVER_RE = /(?:(?:你|小竹|帮我|交给你|交回小竹|交回给你)?(?:继续|接着)(?:填|选|写|做|执行|弄|走|操作|后面的|剩下的|往下)|(?:改好了|填好了|选好了|调好了|弄好了|搞定了|我改完了|我填完了|我选完了|我弄完了).{0,16}(?:继续|接着|交给你|交回|帮我(?:继续|接着|填|选|把剩下))|(?:continue|resume)\s+(?:filling|the\s+rest|from\s+here|for\s+me))/i;
+  const CANCEL_OR_SWITCH_TAKEOVER_RE = /(?:(?:不[用要再想]|别|先不|先别|停止|暂停)(?:继续|接着|填|选|做|执行|操作)|不填了|别填了|算了|放弃|重新开始|换[个一]|取消刚才|查一下|查询|帮我查|帮我看看|多少|待审批|待办|切到|切换到|跳转到|去看看|前往)/i;
   const VOICE_NAV_OR_MODAL_INTENT_RE = /(?:去看看|去看|切到|切换到|跳转到|前往|进入|打开|返回|关闭|取消|继续编辑|退出|离开|放弃|下一步|上一步|不保存|不用保存|别保存)/i;
   const allowsAutoDiscardUnsaved = (promptText: string, modalOpenNow: boolean): boolean => {
     if (STAY_IN_PAGE_RE.test(promptText)) return false;
@@ -1133,10 +1133,14 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           return;
         }
       }
-    } else if (aiGuide.resumableTakeover && NATURAL_RESUME_TAKEOVER_RE.test(content) && !CANCEL_OR_SWITCH_TAKEOVER_RE.test(content)) {
-      if (aiGuide.resumeFromTakeover({ originOverride: origin, extraInstruction: content })) {
-        setAiMinimized(true);
-        return;
+    } else if (aiGuide.resumableTakeover) {
+      if (NATURAL_RESUME_TAKEOVER_RE.test(content) && !CANCEL_OR_SWITCH_TAKEOVER_RE.test(content)) {
+        if (aiGuide.resumeFromTakeover({ originOverride: origin, extraInstruction: content })) {
+          setAiMinimized(true);
+          return;
+        }
+      } else if (CANCEL_OR_SWITCH_TAKEOVER_RE.test(content)) {
+        aiGuide.dismissTakeover();
       }
     }
     const sourceIds=retrySources??(aiUseRouteSource&&currentAiSource?[currentAiSource.id]:[]);
@@ -1874,6 +1878,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       )}
       actions={
         <>
+          {sharedVoice.audioBlocked && (
+            <Button size="sm" variant="primary" data-voice-unlock="true" onClick={() => void sharedVoice.unlockAudio()}>
+              {uiText('点击开启声音')}
+            </Button>
+          )}
           {sharedVoice.state === 'speaking' && (
             <Button size="sm" variant="quiet" icon={Square} onClick={sharedVoice.interrupt}>
               {uiText('停止播报')}

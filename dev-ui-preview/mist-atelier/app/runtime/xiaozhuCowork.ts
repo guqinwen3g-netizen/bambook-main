@@ -719,6 +719,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
                 const applyDoneTask = (next: AgentTaskView) => {
                   if (!controller.signal.aborted && live.current === scope) {
                     setTasks(old => old.map(t => mergeTaskUpdate(t, next)));
+                    setStaleTask(old => (old?.scope === scope && old.id === taskId ? undefined : old));
                     if (next.result || next.contentRestricted || next.state === 'queued' || !COWORK_ACTIVE.includes(next.state) || next.state === 'waiting_human') {
                       evictStreamed([taskId]);
                     }

@@ -557,7 +557,7 @@ def public_version(revision):
             commit = value.get('commit', '')
             if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{7,40}', commit) and revision.startswith(commit) and value.get('localChanges') == 0:
                 return value
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             pass
         if attempt < 11:
             time.sleep(2)
@@ -575,7 +575,7 @@ def public_manual_version(revision):
             commit = build.get('commit', '') if isinstance(build, dict) else ''
             if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{7,40}', commit) and revision.startswith(commit) and build.get('localChanges') == 0:
                 return value
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             pass
         if attempt < 11:
             time.sleep(2)

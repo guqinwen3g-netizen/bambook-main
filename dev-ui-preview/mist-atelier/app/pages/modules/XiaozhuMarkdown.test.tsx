@@ -156,4 +156,24 @@ describe('W3-A P1-2: XiaozhuMarkdown O(N) block-level streaming', () => {
     expect(host.querySelector('.mist-xz-md')?.getAttribute('data-streaming')).toBeNull();
     expect(host.textContent).toContain('第三段BCDE');
   });
+
+  it('Red Team W3-A P1-5: preserves indented/blockquote fences, loose lists, and reference links during streaming', () => {
+    // Indented fence inside list
+    const indentedFence = '1. 第一步\n\n    ```json\n    {\n\n      "a": 1\n    }\n    ```\n\n2. 第二步';
+    const r1 = splitStreamingMarkdownBlocks(indentedFence);
+    expect(r1.frozenBlocks).toEqual([]);
+    expect(r1.tailBlock).toBe(indentedFence);
+
+    // Blockquote fence with blank line inside
+    const quotedFence = '> ```ts\n> const a = 1;\n>\n> const b = 2;\n> ```\n\n后续段落';
+    const r2 = splitStreamingMarkdownBlocks(quotedFence);
+    expect(r2.frozenBlocks).toEqual(['> ```ts\n> const a = 1;\n>\n> const b = 2;\n> ```']);
+    expect(r2.tailBlock).toBe('后续段落');
+
+    // Reference link definition falls back to single block so link stays clickable
+    const refLink = '详见[规则说明][1]。\n\n补充。\n\n[1]: https://example.com';
+    const r3 = splitStreamingMarkdownBlocks(refLink);
+    expect(r3.frozenBlocks).toEqual([]);
+    expect(r3.tailBlock).toBe(refLink);
+  });
 });

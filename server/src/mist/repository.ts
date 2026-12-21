@@ -412,7 +412,7 @@ export class MistRepository {
   private wakeQueuedPlatformTask(item: {id?:string;ownerId?:string;version?:number;executor?:string;state:string}, workspaceId?: string) {
     if(item.executor==='platform'&&item.state==='queued'){
       const hint=workspaceId&&item.id&&item.ownerId
-        ? {workspaceId,taskId:item.id,ownerId:item.ownerId,...(typeof item.version==='number'?{version:item.version}:{})}
+        ? {workspaceId,taskId:item.id,ownerId:item.ownerId}
         : undefined;
       this.wakePlatformTasks(hint);
     }

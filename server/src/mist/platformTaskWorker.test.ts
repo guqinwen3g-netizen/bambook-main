@@ -3005,7 +3005,8 @@ it('W3-A P1-1: dispatches wake(hint) directly via claimPlatformTask bypassing fu
   const created = (await f.human.post(f.base + '/personal-agent/tasks').send({
     requestId: randomUUID(), name: '核对报价', instructions: '帮我查一下全部报价记录。',
   }).expect(201)).body.item;
-  expect(wakeHints.at(-1)).toMatchObject({ workspaceId: f.workspace.id, taskId: created.id, ownerId: created.ownerId, version: created.version });
+  expect(wakeHints.at(-1)).toMatchObject({ workspaceId: f.workspace.id, taskId: created.id, ownerId: created.ownerId });
+  expect(wakeHints.at(-1)?.version).toBeUndefined();
   await f.drain();
   expect(capturedSystemPrompt).toContain('即使问题显式点名了某模块');
   expect(capturedSystemPrompt).toContain('直接结论为0条，绝不再调用bambook_query空查');

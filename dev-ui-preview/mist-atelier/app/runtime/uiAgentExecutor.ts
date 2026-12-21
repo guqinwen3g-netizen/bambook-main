@@ -57,7 +57,7 @@ const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sh
 const BENIGN_OPENER_TEXT_RE = /^(?:(?:基于本版)?直接下单|凭证导出|批量导入(?:订单|原料参考价)?|(?:\+\s*)?(?:新建|手工新建|从.*新建|导入.*模板|下载.*模板))/;
 const HARD_WRITE_IN_OPENER_RE = /(?:提交|保存|批准|删除|作废|付款|打款|发送|发信|签发)/;
 const BENIGN_FORM_OPENER_TARGET_RE = /^(?:cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|order-source\.manual|(?:orders|development|quotations|products|crm|calendar|customs|shipments|procurement|samples|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.import-opening)|invoices\.(?:confirm|collect|import)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|dev-detail\.order|products\.import|data-center\.import(?:\.[a-z0-9_-]+)?)$/i;
-const BENIGN_OPENER_TARGET_RE = /^(?:cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|home\.approvals|order-source\.manual|(?:orders|development|quotations|products|crm|calendar|customs|shipments|procurement|samples|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.import-opening)|invoices\.(?:confirm|collect|import)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|dev-detail\.order|products\.import|data-center\.import(?:\.[a-z0-9_-]+)?|page\.back|editor\.(?:back|prev|next|close)|unsaved\.stay|dialog\.close|drawer\.close|pagination\.(?:prev|next|page))$/i;
+const BENIGN_OPENER_TARGET_RE = /^(?:nav\.[a-z0-9._-]+|topbar\.search|emails\.compose|cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|home\.approvals|order-source\.manual|(?:orders|development|quotations|products|crm|calendar|customs|shipments|procurement|samples|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.import-opening)|invoices\.(?:confirm|collect|import)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|dev-detail\.order|products\.import|data-center\.import(?:\.[a-z0-9_-]+)?|page\.back|editor\.(?:back|prev|next|close)|unsaved\.stay|dialog\.close|drawer\.close|pagination\.(?:prev|next|page))$/i;
 const FORM_LOCAL_CONTAINER_SELECTOR = 'form, .mist-wizard, .mist-form, .mist-mail-composer, [data-ai-guide-form="true"], [role="dialog"][aria-modal="true"], .mist-dialog, .mist-drawer';
 const MODAL_WIZARD_FOOTER_SELECTOR = '.mist-dialog-foot, .mist-drawer-foot, .mist-form-footer, .mist-form-foot, .mist-form-dock, .mist-sticky-foot, .mist-mail-composer-foot';
 const BENIGN_FOOTER_NAV_TEXT_RE = /^(?:下一步(?:\s*[：:].*)?|进入下一步|上一步|返回.*|继续编辑|取消|关闭|next(?:\s+step)?|prev(?:ious)?(?:\s+step)?|back|cancel|close|stay)$/i;
@@ -212,7 +212,7 @@ function isExplicitlySensitiveElement(el?: HTMLElement | null): boolean {
 function isSubmitElement(el?: HTMLElement | null): boolean {
   if (!el) return false;
   const explicitType = el.getAttribute('type')?.toLowerCase();
-  if (explicitType === 'submit') return true;
+  if (explicitType === 'submit' || explicitType === 'image') return true;
   return el.tagName.toUpperCase() === 'BUTTON' && (el as HTMLButtonElement).type === 'submit' && Boolean((el as HTMLButtonElement).form);
 }
 
@@ -239,6 +239,8 @@ function isPlainValueInputControl(el?: HTMLElement | null): boolean {
       && type !== 'button'
       && type !== 'submit'
       && type !== 'reset'
+      && type !== 'file'
+      && type !== 'image'
       && role !== 'switch'
       && role !== 'checkbox'
       && role !== 'radio'
@@ -2723,7 +2725,12 @@ export class UiAgentExecutor {
 
         const customTrigger = findCustomDropdownTrigger(el);
         if (customTrigger) {
-          if (isSensitiveActionTarget(step, el) || isSensitiveActionTarget(step, customTrigger)) {
+          if (
+            isExplicitlySensitiveElement(el)
+            || isExplicitlySensitiveElement(customTrigger)
+            || step.requiresConfirm
+            || step.action === 'confirm_gate'
+          ) {
             if (i === this.steps.length - 1) {
               lastStepSafetyDowngraded = true;
             }
@@ -2782,7 +2789,13 @@ export class UiAgentExecutor {
             if (!(await this.waitForConfirmGate(token))) return;
             continue;
           }
-          if (isSensitiveActionTarget(step, el) || isSensitiveElement(match.item)) {
+          if (
+            isExplicitlySensitiveElement(el)
+            || isExplicitlySensitiveElement(radioGroup)
+            || isExplicitlySensitiveElement(match.item)
+            || step.requiresConfirm
+            || step.action === 'confirm_gate'
+          ) {
             if (i === this.steps.length - 1) {
               lastStepSafetyDowngraded = true;
             }
@@ -2834,7 +2847,12 @@ export class UiAgentExecutor {
           continue;
         }
         if (nativeControl instanceof HTMLSelectElement) {
-          if (isSensitiveActionTarget(step, el) || isSensitiveActionTarget(step, nativeControl)) {
+          if (
+            isExplicitlySensitiveElement(el)
+            || isExplicitlySensitiveElement(nativeControl)
+            || step.requiresConfirm
+            || step.action === 'confirm_gate'
+          ) {
             if (i === this.steps.length - 1) {
               lastStepSafetyDowngraded = true;
             }
@@ -2913,7 +2931,12 @@ export class UiAgentExecutor {
           ? el
           : (nativeControl && isInputCombobox(nativeControl) ? nativeControl : null);
         if (comboboxInput) {
-          if (isSensitiveActionTarget(step, el) || isSensitiveActionTarget(step, comboboxInput)) {
+          if (
+            isExplicitlySensitiveElement(el)
+            || isExplicitlySensitiveElement(comboboxInput)
+            || step.requiresConfirm
+            || step.action === 'confirm_gate'
+          ) {
             if (i === this.steps.length - 1) {
               lastStepSafetyDowngraded = true;
             }

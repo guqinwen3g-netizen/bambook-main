@@ -3616,6 +3616,68 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(executor.getState().status).toBe('waiting_confirm');
     expect(checkWrites).toBe(0);
 
+    // Red Team W3-B P1-1/P1-2/P1-3: wrapped <Select>, filter <Dropdown>, <ChoiceCards>, and nav.approvals are NOT falsely blocked
+    const activeRoot = document.querySelector('.mist-root') ?? document.body;
+    const extraHost = document.createElement('div');
+    const wrappedSpan = document.createElement('span');
+    wrappedSpan.dataset.aiGuide = 'reports.filter-currency';
+    const wrappedSel = document.createElement('select');
+    wrappedSel.innerHTML = '<option value="USD">结算美元</option><option value="CNY">结算人民币</option>';
+    wrappedSpan.append(wrappedSel);
+    setBox(wrappedSpan);
+    setBox(wrappedSel);
+
+    const navApprovals = document.createElement('button');
+    navApprovals.dataset.aiGuide = 'nav.approvals';
+    navApprovals.dataset.aiGuideLabel = '审批与放行';
+    navApprovals.textContent = '审批与放行';
+    setBox(navApprovals);
+    let navApprovalsClicked = 0;
+    navApprovals.addEventListener('click', () => { navApprovalsClicked += 1; });
+
+    const radioGroup = document.createElement('div');
+    radioGroup.setAttribute('role', 'radiogroup');
+    radioGroup.setAttribute('aria-label', '选择待核销发票');
+    radioGroup.dataset.aiGuide = 'finance.pick-inv';
+    const radioOpt = document.createElement('button');
+    radioOpt.setAttribute('role', 'radio');
+    radioOpt.setAttribute('aria-checked', 'false');
+    radioOpt.textContent = 'INV-001 核销发票';
+    let radioPicked = false;
+    radioOpt.addEventListener('click', () => { radioPicked = true; radioOpt.setAttribute('aria-checked', 'true'); });
+    radioGroup.append(radioOpt);
+    setBox(radioGroup);
+    setBox(radioOpt);
+
+    extraHost.append(wrappedSpan, navApprovals, radioGroup);
+    activeRoot.append(extraHost);
+
+    expect(isSensitiveActionTarget(
+      { target: 'nav.approvals', title: '前往审批与放行', tip: '打开审批中心', action: 'click' },
+      navApprovals,
+    )).toBe(false);
+
+    await act(async () => {
+      executor.start([
+        { target: 'reports.filter-currency', title: '选择结算币种', tip: '切币种', action: 'select', value: '结算人民币' },
+        { target: 'finance.pick-inv', title: '选择待核销发票', tip: '勾选发票', action: 'select', value: 'INV-001 核销发票' },
+      ]);
+      await new Promise(r => setTimeout(r, 80));
+    });
+    expect(executor.getState().status).toBe('completed');
+    expect(wrappedSel.value).toBe('CNY');
+    expect(radioPicked).toBe(true);
+
+    // Clicking nav.approvals fires click immediately (not blocked by confirm_gate)
+    await act(async () => {
+      executor.start([
+        { target: 'nav.approvals', title: '前往审批与放行', tip: '打开审批中心', action: 'click' },
+      ]);
+      await new Promise(r => setTimeout(r, 40));
+    });
+    expect(navApprovalsClicked).toBe(1);
+    extraHost.remove();
+
     executor.stop();
   });
 });

@@ -17,6 +17,8 @@ export function decodePcm16Base64(pcm16Base64: string): Float32Array {
 }
 
 export const VOICE_AUTOPLAY_BLOCKED_CODE = 'VOICE_AUTOPLAY_BLOCKED';
+const NON_GESTURE_RESUME_TIMEOUT_MS = 250;
+const MAX_BLOCKED_AUDIO_CHUNKS = 300;
 
 export class RealtimePcmPlayer {
   private readonly context: AudioContext;
@@ -30,6 +32,7 @@ export class RealtimePcmPlayer {
   private playbackEpoch = 0;
   private playbackListener: ((playing: boolean) => void) | null = null;
   private lastReportedPlaying = false;
+  private blockedQueue: Array<{ epoch: number; samples: Float32Array }> = [];
 
   private constructor(context: AudioContext, sampleRate: number) {
     this.context = context;
@@ -90,8 +93,10 @@ export class RealtimePcmPlayer {
     if (this.context.state === 'closed') return false;
     try {
       this.unlockFromUserGesture();
-      await this.ensureRunning();
-      return this.currentState() === 'running';
+      await this.ensureRunning({ fromUserGesture: true });
+      if (this.currentState() !== 'running') return false;
+      this.drainBlockedQueue();
+      return true;
     } catch {
       return false;
     }
@@ -113,7 +118,7 @@ export class RealtimePcmPlayer {
 
   private unlockFromUserGesture(): void {
     if (this.context.state !== 'running' && this.context.state !== 'closed') {
-      void this.ensureRunning().catch(() => undefined);
+      void this.ensureRunning({ fromUserGesture: true }).catch(() => undefined);
     }
 
     // Starting a silent source while the click activation is still live keeps
@@ -126,19 +131,42 @@ export class RealtimePcmPlayer {
     source.start();
   }
 
-  private async ensureRunning(): Promise<void> {
+  private async ensureRunning(options?: { fromUserGesture?: boolean }): Promise<void> {
     if (this.context.state === 'closed') {
       throw new Error('语音播放通道已关闭，请重新开启语音');
     }
     if (this.context.state === 'running') return;
-    if (!this.resumeInFlight) {
-      this.resumeInFlight = this.context.resume().finally(() => {
-        this.resumeInFlight = null;
+    const fromUserGesture = options?.fromUserGesture === true;
+    // Always invoke context.resume() freshly inside a live user gesture stack so
+    // an older non-gesture hanging resume() Promise can never deadlock iOS Safari.
+    if (fromUserGesture || !this.resumeInFlight) {
+      const pending = Promise.resolve(this.context.resume()).finally(() => {
+        if (this.resumeInFlight === pending) this.resumeInFlight = null;
       });
+      this.resumeInFlight = pending;
     }
+    const activeResume = this.resumeInFlight;
     try {
-      await this.resumeInFlight;
+      if (fromUserGesture) {
+        await activeResume;
+      } else {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            activeResume,
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => {
+                if (this.resumeInFlight === activeResume) this.resumeInFlight = null;
+                reject(Object.assign(new Error('浏览器阻止了语音自动播放，请点击页面后重试'), { code: VOICE_AUTOPLAY_BLOCKED_CODE }));
+              }, NON_GESTURE_RESUME_TIMEOUT_MS);
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      }
     } catch (err) {
+      if ((err as { code?: string })?.code === VOICE_AUTOPLAY_BLOCKED_CODE) throw err;
       const name = (err as { name?: string })?.name;
       if (name === 'NotAllowedError' || this.currentState() !== 'running') {
         throw Object.assign(new Error('浏览器阻止了语音自动播放，请点击页面后重试'), { code: VOICE_AUTOPLAY_BLOCKED_CODE });
@@ -155,19 +183,8 @@ export class RealtimePcmPlayer {
     return this.context.state;
   }
 
-  async enqueue(pcm16Base64: string): Promise<void> {
-    const epoch = this.playbackEpoch;
-    const samples = decodePcm16Base64(pcm16Base64);
-    if (!samples.length || this.context.state === 'closed') {
-      return;
-    }
-    // Provider synthesis can arrive faster than playback. Keep a bounded queue
-    // large enough for a normal spoken result, including a slower voice setting.
+  private scheduleSamples(samples: Float32Array): void {
     if (this.nextStartTime - this.context.currentTime > 90) throw new Error('语音播放缓冲已满');
-    await this.ensureRunning();
-    if (epoch !== this.playbackEpoch || this.currentState() === 'closed') return;
-    if (this.nextStartTime - this.context.currentTime > 90) throw new Error('语音播放缓冲已满');
-
     const buffer = this.context.createBuffer(1, samples.length, this.sourceSampleRate);
     buffer.copyToChannel(samples, 0);
     const source = this.context.createBufferSource();
@@ -193,8 +210,53 @@ export class RealtimePcmPlayer {
     if (this.currentState() === 'running') this.emitPlaybackState(true);
   }
 
+  private pushBlockedSamples(epoch: number, samples: Float32Array): void {
+    if (epoch !== this.playbackEpoch || this.currentState() === 'closed') return;
+    if (this.blockedQueue.length >= MAX_BLOCKED_AUDIO_CHUNKS) {
+      this.blockedQueue.shift();
+    }
+    this.blockedQueue.push({ epoch, samples });
+  }
+
+  private drainBlockedQueue(): void {
+    if (!this.blockedQueue.length || this.currentState() !== 'running') return;
+    const items = this.blockedQueue;
+    this.blockedQueue = [];
+    for (const item of items) {
+      if (item.epoch !== this.playbackEpoch || this.currentState() !== 'running') break;
+      try {
+        this.scheduleSamples(item.samples);
+      } catch {
+        break;
+      }
+    }
+  }
+
+  async enqueue(pcm16Base64: string): Promise<void> {
+    const epoch = this.playbackEpoch;
+    const samples = decodePcm16Base64(pcm16Base64);
+    if (!samples.length || this.context.state === 'closed') {
+      return;
+    }
+    // Provider synthesis can arrive faster than playback. Keep a bounded queue
+    // large enough for a normal spoken result, including a slower voice setting.
+    if (this.nextStartTime - this.context.currentTime > 90) throw new Error('语音播放缓冲已满');
+    try {
+      await this.ensureRunning();
+    } catch (err) {
+      if ((err as { code?: string })?.code === VOICE_AUTOPLAY_BLOCKED_CODE) {
+        this.pushBlockedSamples(epoch, samples);
+      }
+      throw err;
+    }
+    if (epoch !== this.playbackEpoch || this.currentState() === 'closed') return;
+    this.drainBlockedQueue();
+    this.scheduleSamples(samples);
+  }
+
   stop(): void {
     this.playbackEpoch += 1;
+    this.blockedQueue = [];
     this.sources.forEach(source => {
       try {
         source.stop();

@@ -586,7 +586,10 @@ export class MistPlatformTaskWorker{
   private enqueueHint(hint:PlatformTaskWakeHint){
     if(!hint.workspaceId||!hint.taskId||!hint.ownerId)return;
     const key=hint.workspaceId+':'+hint.taskId;
-    if(this.runs.has(key))return;
+    if(this.runs.has(key)){
+      this.wakeRequested=true;
+      return;
+    }
     const existing=this.hintQueue.get(key);
     if(existing){
       const version=hint.version!==undefined&&(existing.version===undefined||hint.version>=existing.version)?hint.version:existing.version;
@@ -599,6 +602,21 @@ export class MistPlatformTaskWorker{
     }
     this.hintQueue.set(key,hint);
   }
+  private scheduleTick(){
+    if(!this.enabled||this.initial||this.scanning||this.wakeTimer||this.runs.size>=this.capacity)return;
+    this.wakeTimer=setTimeout(()=>{this.wakeTimer=undefined;void this.tick();},0);
+    this.wakeTimer.unref?.();
+  }
+  private resumePending(){
+    if(!this.enabled||this.initial)return;
+    if(this.wakeRequested){
+      this.scheduleTick();
+      return;
+    }
+    if(this.hintQueue.size>0&&this.runs.size<this.capacity){
+      this.drainHints();
+    }
+  }
   private launchJob(job:PlatformTaskJob){
     const key=job.workspaceId+':'+job.taskId;
     const abort=new AbortController(),run={taskId:job.taskId,abort,done:Promise.resolve()};
@@ -609,7 +627,7 @@ export class MistPlatformTaskWorker{
     run.done=this.perform(job,abort).finally(()=>{
       unregisterAbort();
       if(this.runs.get(key)===run){this.runs.delete(key);this.owners.delete(key);}
-      if(this.hintQueue.size>0||this.wakeRequested)this.wake();
+      if(this.hintQueue.size>0||this.wakeRequested)this.resumePending();
     });
   }
   private drainHints():number{
@@ -647,21 +665,17 @@ export class MistPlatformTaskWorker{
   wake(hint?:PlatformTaskWakeHint){
     if(!this.enabled||this.initial)return;
     if(hint){
+      const key=hint.workspaceId+':'+hint.taskId;
+      const alreadyRunning=Boolean(hint.workspaceId&&hint.taskId&&this.runs.has(key));
       this.enqueueHint(hint);
-      if(this.hintQueue.size>0&&this.runs.size<this.capacity){
+      if(!alreadyRunning&&!this.wakeRequested&&this.hintQueue.size>0&&this.runs.size<this.capacity){
         this.drainHints();
         return;
       }
-      if(this.hintQueue.size>0)return;
-    }
-    if(this.hintQueue.size>0&&this.runs.size<this.capacity){
-      this.drainHints();
-      if(!this.wakeRequested)return;
+      if(!alreadyRunning&&!this.wakeRequested&&this.hintQueue.size>0)return;
     }
     this.wakeRequested=true;
-    if(this.scanning||this.wakeTimer||this.runs.size>=this.capacity)return;
-    this.wakeTimer=setTimeout(()=>{this.wakeTimer=undefined;void this.tick();},0);
-    this.wakeTimer.unref?.();
+    this.scheduleTick();
   }
   async stop(){
     this.enabled=false;this.wakeRequested=false;this.hintQueue.clear();
@@ -703,20 +717,20 @@ export class MistPlatformTaskWorker{
     if(this.runs.size<this.capacity)this.wakeRequested=false;
     let end!:()=>void;this.scanDone=new Promise<void>(resolve=>{end=resolve;});
     try{
-      this.drainHints();
       // Scheduling checks remain live even when every model slot is busy. A cyclic
       // keyset scan with bounded slice (10 items / 150ms budget) prevents condition checks from starving new conversations.
-      const conditionStartAt=Date.now();
-      let conditions=await this.repository.duePlatformTaskConditions(conditionStartAt,CONDITION_SLICE_LIMIT,this.conditionCursor);
+      let conditions=await this.repository.duePlatformTaskConditions(Date.now(),CONDITION_SLICE_LIMIT,this.conditionCursor);
       if(!conditions.length&&this.conditionCursor){this.conditionCursor=undefined;conditions=await this.repository.duePlatformTaskConditions(Date.now(),CONDITION_SLICE_LIMIT);}
+      const conditionStartAt=Date.now();
+      let checkedConditions=0;
       for(const job of conditions){
         if(!this.enabled)break;
-        if(Date.now()-conditionStartAt>=CONDITION_SLICE_BUDGET_MS)break;
+        if(checkedConditions>0&&Date.now()-conditionStartAt>=CONDITION_SLICE_BUDGET_MS)break;
         this.conditionCursor=job.scanCursor;
+        checkedConditions++;
         if(job.exhausted)await this.safeDefer(job);
         else await this.repository.checkPlatformTaskCondition(job).catch(()=>this.safeDefer(job));
       }
-      this.drainHints();
       const capacity=this.capacity;let startsLeft=capacity-this.runs.size;if(startsLeft<=0)return;
       const seen=new Set<string>();
       // Keep both metadata work and actual starts bounded. Spent grants consume
@@ -755,7 +769,8 @@ export class MistPlatformTaskWorker{
         for(const job of runnable)seen.delete(job.workspaceId+':'+job.taskId);
         if(!jobs.length||!progressed)break;
       }
-    }catch{this.safeOnError('PLATFORM_TASK_SCAN_FAILED');}finally{this.scanning=false;end();if(this.hintQueue.size>0||this.wakeRequested)this.wake();}
+      if(this.enabled&&this.runs.size<capacity)this.drainHints();
+    }catch{this.safeOnError('PLATFORM_TASK_SCAN_FAILED');}finally{this.scanning=false;end();if(this.hintQueue.size>0||this.wakeRequested)this.resumePending();}
   }
   private async model(input:Omit<LlmCompletionInput,'signal'>,signal:AbortSignal){
     if(signal.aborted)throw abortErrorFromSignal(signal);
