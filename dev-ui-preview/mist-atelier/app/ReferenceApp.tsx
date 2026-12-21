@@ -61,7 +61,7 @@ function Entry({ theme, locale, toggleTheme }: { theme: ThemeMode; locale: Inter
     writeMistRoute(next, options);
     setRoute(next);
   };
-  if (workspaceOpened || !mode) return <PageLoadBoundary resetKey="workspace" fallback={retry => <div className="mist-workspace-loading"><Banner tone="bad" title={uiText('页面未能加载')} actions={<Button onClick={retry}>{uiText('重新加载')}</Button>} /></div>}>
+  if (workspaceOpened || !mode) return <PageLoadBoundary resetKey="workspace" autoRecoverChunkError fallback={retry => <div className="mist-workspace-loading"><Banner tone="bad" title={uiText('页面未能加载')} actions={<Button onClick={retry}>{uiText('重新加载')}</Button>} /></div>}>
     <React.Suspense fallback={<WorkspaceLoading />}><WorkspaceApp theme={theme} locale={locale} toggleTheme={toggleTheme} /></React.Suspense>
   </PageLoadBoundary>;
   return <PublicEntry mode={mode} nav={{ route, go, theme, toggleTheme, openPalette: () => {}, openAI: () => {} }} warmWorkspace={warmWorkspace} />;

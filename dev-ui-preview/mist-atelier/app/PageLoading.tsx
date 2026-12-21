@@ -1,6 +1,7 @@
 import React from 'react';
 import { MistMark, MistPage, Skeleton } from '../../../components/mist';
 import { uiText } from '../../../services/interfaceLanguage';
+import { isChunkLoadError, tryRecoverFromChunkError } from './runtime/chunkRecovery';
 
 export function PageLoading() {
   return <MistPage>
@@ -24,10 +25,33 @@ export function LoadingRows({ label, rows = 3 }: { label: string; rows?: 1 | 2 |
   </div>;
 }
 
-/** 页面代码下载失败（断网或发布后旧标签页）时给出重新加载，不让整个外壳白屏。 */
-export class PageLoadBoundary extends React.Component<{ resetKey: string; fallback: (retry: () => void) => React.ReactNode; children: React.ReactNode }, { failed: boolean }> {
-  state = { failed: false };
+type PageLoadBoundaryProps = {
+  resetKey: string;
+  fallback: (retry: () => void) => React.ReactNode;
+  children: React.ReactNode;
+  /** 遇到发布替换导致的旧分包失效时，在无未保存草稿且未触发防循环冷却时静默自动重载一次。 */
+  autoRecoverChunkError?: boolean;
+  hasUnsavedChanges?: () => boolean;
+  onChunkReload?: () => void;
+};
+
+/** 页面代码下载失败（断网或发布后旧标签页）时优先无感自动恢复，无法恢复时给出重新加载，不让整个外壳白屏。 */
+export class PageLoadBoundary extends React.Component<PageLoadBoundaryProps, { failed: boolean; recovering: boolean }> {
+  state = { failed: false, recovering: false };
   static getDerivedStateFromError() { return { failed: true }; }
-  componentDidUpdate(previous: { resetKey: string }) { if (previous.resetKey !== this.props.resetKey && this.state.failed) this.setState({ failed: false }); }
-  render() { return this.state.failed ? this.props.fallback(() => location.reload()) : this.props.children; }
+  componentDidCatch(error: unknown) {
+    if (!this.props.autoRecoverChunkError || !isChunkLoadError(error)) return;
+    if (tryRecoverFromChunkError({ hasUnsavedChanges: this.props.hasUnsavedChanges, reload: this.props.onChunkReload })) {
+      this.setState({ recovering: true });
+    }
+  }
+  componentDidUpdate(previous: PageLoadBoundaryProps) {
+    if (previous.resetKey !== this.props.resetKey && (this.state.failed || this.state.recovering)) {
+      this.setState({ failed: false, recovering: false });
+    }
+  }
+  render() {
+    if (this.state.recovering) return <PageLoading />;
+    return this.state.failed ? this.props.fallback(() => location.reload()) : this.props.children;
+  }
 }

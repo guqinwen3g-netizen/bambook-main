@@ -1,4 +1,5 @@
 import React from 'react';
+import { isChunkLoadError } from './runtime/chunkRecovery';
 
 /** 页面按需加载：登录页与外壳先到，进入哪个页面再取哪个页面的代码。 */
 type PageModule = Record<string, unknown>;
@@ -16,6 +17,15 @@ const load = (loader: () => Promise<PageModule>) => {
   }
   return entry.pending;
 };
+const loadWithTransientRetry = async (loader: PageLoader): Promise<PageModule> => {
+  try {
+    return await load(loader);
+  } catch (failure) {
+    if (!isChunkLoadError(failure)) throw failure;
+    await new Promise<void>(resolve => { setTimeout(resolve, 250); });
+    return await load(loader);
+  }
+};
 export function page(loader: PageLoader, pick: (module: PageModule) => unknown): React.LazyExoticComponent<React.FC> {
   const component = React.lazy(() => {
     const ready = cache.get(loader)?.ready;
@@ -24,7 +34,7 @@ export function page(loader: PageLoader, pick: (module: PageModule) => unknown):
       // already completed, so its first render does not flash the Suspense fallback.
       return { then: (resolve: (value: { default: React.FC }) => void) => resolve({ default: pick(ready) as React.FC }) } as unknown as Promise<{ default: React.FC }>;
     }
-    return load(loader).then(module => ({ default: pick(module) as React.FC }));
+    return loadWithTransientRetry(loader).then(module => ({ default: pick(module) as React.FC }));
   });
   preloaders.set(component, loader);
   return component;

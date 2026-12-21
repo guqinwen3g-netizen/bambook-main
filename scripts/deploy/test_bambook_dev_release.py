@@ -962,5 +962,41 @@ class ReleaseSchemaGateTests(unittest.TestCase):
             assert_failed_cleanly('existing target', 'already exists', check_no_good=False)
             self.assertEqual(existing.read_bytes(), b'conflict')
 
+    def test_carries_only_previous_release_own_hashed_web_assets_without_accumulation(self):
+        release_tree(self.new, self.base)
+        old_assets = self.old / 'web/assets'
+        old_assets.mkdir(parents=True, exist_ok=True)
+        (old_assets / 'ProductsPage-OldHash1.js').write_bytes(b'old-products-chunk')
+        (old_assets / 'Shared-SameHash.js').write_bytes(b'old-same')
+        (old_assets / 'unhashed.js').write_bytes(b'ignore-me')
+        (old_assets / 'Escape-OldHash2.js').symlink_to(self.etc / 'backend.env')
+        # Simulate an even older 2-generations-ago carried chunk not listed in old's .web-assets-own.json
+        (old_assets / 'Ancient-Gen0Hash.js').write_bytes(b'ancient-chunk')
+        (self.old / '.web-assets-own.json').write_text(
+            json.dumps(['ProductsPage-OldHash1.js', 'Shared-SameHash.js', 'Escape-OldHash2.js']) + '\n',
+            encoding='utf-8',
+        )
+
+        new_assets = self.new / 'web/assets'
+        new_assets.mkdir(parents=True, exist_ok=True)
+        (new_assets / 'ProductsPage-NewHash1.js').write_bytes(b'new-products-chunk')
+        (new_assets / 'Shared-SameHash.js').write_bytes(b'new-same')
+
+        code, err = self.run_release()
+        self.assertEqual(code, 0, err)
+        # New chunk preserved, same-name chunk NOT overwritten
+        self.assertEqual((new_assets / 'ProductsPage-NewHash1.js').read_bytes(), b'new-products-chunk')
+        self.assertEqual((new_assets / 'Shared-SameHash.js').read_bytes(), b'new-same')
+        # Previous release's own hashed chunk carried over for open tabs
+        self.assertEqual((new_assets / 'ProductsPage-OldHash1.js').read_bytes(), b'old-products-chunk')
+        # Ancient 2-gen-old chunk, unhashed file, and symlink are NOT carried over
+        self.assertFalse((new_assets / 'Ancient-Gen0Hash.js').exists())
+        self.assertFalse((new_assets / 'unhashed.js').exists())
+        self.assertFalse((new_assets / 'Escape-OldHash2.js').exists())
+        # Manifest stays outside web/ and lists ONLY the new release's own chunks
+        self.assertFalse((self.new / 'web/.web-assets-own.json').exists())
+        own_manifest = json.loads((self.new / '.web-assets-own.json').read_text(encoding='utf-8'))
+        self.assertEqual(own_manifest, ['ProductsPage-NewHash1.js', 'Shared-SameHash.js'])
+
 if __name__ == '__main__':
     unittest.main()

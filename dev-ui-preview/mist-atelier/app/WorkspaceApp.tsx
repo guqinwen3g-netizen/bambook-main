@@ -12,6 +12,7 @@ import { PageLoading } from './PageLoading';
 import { CompanyManagementLoading } from './pages/CompanyManagementLoading';
 import { ExportConfirmHost } from './runtime/ExportConfirmHost';
 import { preloadPagesWhenIdle } from './pagePreload';
+import { setChunkRecoveryUnsavedGuard } from './runtime/chunkRecovery';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES } from '../../../server/src/shared/mistTaskAttachments';
 import { stableAssistantStorageScope, useAssistantConversation } from './runtime/assistantConversation';
@@ -78,6 +79,7 @@ const SEARCH_ICONS: Record<string, typeof Layers> = { 开发案: Layers, 订单:
 const REFERENCE_PREVIEW = import.meta.env.VITE_MIST_REFERENCE === 'true';
 
 const AI_HOT_PRELOAD_VIEWS = [
+  'products',
   'crm',
   'orders',
   'pricing',
@@ -97,6 +99,14 @@ const AI_HOT_PRELOAD_VIEWS = [
   'inventory',
   'qc-workbench',
   'samples',
+  'relations',
+  'invoices',
+  'claims',
+  'seasons',
+  'emails',
+  'calendar',
+  'dashboard',
+  'hr',
   'company-settings',
 ] as const;
 
@@ -756,8 +766,12 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const hasNavigationGuardRef = React.useRef(hasNavigationGuard);
   hasNavigationGuardRef.current = hasNavigationGuard;
   hasUnsavedGuardRef.current = hasNavigationGuard;
-  React.useEffect(() => () => {
-    hasUnsavedGuardRef.current = null;
+  React.useEffect(() => {
+    setChunkRecoveryUnsavedGuard(() => hasNavigationGuardRef.current());
+    return () => {
+      hasUnsavedGuardRef.current = null;
+      setChunkRecoveryUnsavedGuard(null);
+    };
   }, [hasUnsavedGuardRef]);
   const historyPosition=React.useRef({url:location.href,state:history.state,depth:Number(history.state?.mistDepth)||0});
   const commitNavigation = React.useCallback((view: string, id?: string, target: RouteTarget = {}, options: GoOptions & { replace?: boolean } = {}) => {
@@ -1603,7 +1617,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           : Page ? (
             <TeamViewScope teamId={COMPANY_ADMIN_VIEWS.has(base) || base === 'account' ? 'all' : teamView.teamId} actorId={user.id} teams={organization.teams}>
               <MistPresentedErrorContext.Provider value={workspace.error || undefined}>
-                <PageLoadBoundary resetKey={route.view} fallback={retry => <MistPage><Banner tone="bad" title={uiText('页面未能加载')} actions={<Button onClick={retry}>{uiText('重新加载')}</Button>} /></MistPage>}>
+                <PageLoadBoundary resetKey={route.view} autoRecoverChunkError hasUnsavedChanges={hasNavigationGuard} fallback={retry => <MistPage><Banner tone="bad" title={uiText('页面未能加载')} actions={<Button onClick={retry}>{uiText('重新加载')}</Button>} /></MistPage>}>
                   <React.Suspense fallback={pageLoading}>
                     <Page key={session.sessionKey + ':' + workspace.workspace?.id + ':' + (stablePageRoute ? route.view : JSON.stringify(route))} />
                     <PageIdlePreloads sections={sections} platformOnly={platformOnly} platformCompany={!!platformCompany} />

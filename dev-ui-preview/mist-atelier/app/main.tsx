@@ -7,7 +7,12 @@ import '@fontsource/urbanist/600.css';
 import '@fontsource/jetbrains-mono/400.css';
 import '../../../styles/mist/mist.css';
 import { ensureEnglishCatalogue, interfaceLocale } from '../../../services/interfaceLanguage';
+import { tryRecoverFromChunkError } from './runtime/chunkRecovery';
 import { ReferenceApp } from './ReferenceApp';
+
+window.addEventListener('vite:preloadError', event => {
+  if (tryRecoverFromChunkError()) event.preventDefault();
+});
 
 const style = document.createElement('style');
 style.textContent = 'html,body{margin:0;height:100%;overflow:hidden}@media (max-width:760px){html,body{overflow:auto}}';

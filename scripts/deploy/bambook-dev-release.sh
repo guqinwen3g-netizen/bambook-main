@@ -638,6 +638,128 @@ PY
 )
 step 'warm shared assets'
 /usr/bin/python3 -I -c "$warm_shared_assets" "$release" "$root"
+# Carry over only the previous active release's own content-hashed Vite bundles under web/assets/
+# via hard-links (no overwrite, strictly 1 generation via .web-assets-own.json outside web/) so
+# already-open browser tabs never hit 404 / "页面未能加载" on lazy route navigation across deploys.
+carry_prev_web_assets=$(cat <<'PY'
+import errno, json, os, re, shutil, signal, stat, sys, tempfile
+
+HASHED_ASSET_RE = re.compile(r'^[A-Za-z0-9._-]+-[A-Za-z0-9_-]{8}\.(?:js|css|mjs|woff2?|png|svg|webp)$')
+OWN_MANIFEST = '.web-assets-own.json'
+MAX_CARRY_FILES = 400
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+def list_hashed_regular(assets_dir):
+    out = []
+    if not os.path.isdir(assets_dir) or stat.S_ISLNK(os.lstat(assets_dir).st_mode):
+        return out
+    for name in sorted(os.listdir(assets_dir)):
+        if not HASHED_ASSET_RE.match(name):
+            continue
+        full = os.path.join(assets_dir, name)
+        try:
+            info = os.lstat(full)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            out.append(name)
+    return out
+
+def write_own_manifest(release, names):
+    path = os.path.join(release, OWN_MANIFEST)
+    fd, tmp = tempfile.mkstemp(dir=release, prefix='.tmp-own-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            fd = -1
+            json.dump(names, f)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())
+            os.fchmod(f.fileno(), 0o644)
+        os.replace(tmp, path)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+
+def read_prev_own(prev_release, prev_assets_dir):
+    manifest_path = os.path.join(prev_release, OWN_MANIFEST)
+    try:
+        info = os.lstat(manifest_path)
+        if stat.S_ISREG(info.st_mode):
+            with open(manifest_path, 'r', encoding='utf-8') as f:
+                parsed = json.load(f)
+            if isinstance(parsed, list):
+                return [n for n in parsed if isinstance(n, str) and HASHED_ASSET_RE.match(n)]
+    except (OSError, ValueError):
+        pass
+    return list_hashed_regular(prev_assets_dir)
+
+def carry(release, prev_release):
+    dst_dir = os.path.join(release, 'web', 'assets')
+    own_names = list_hashed_regular(dst_dir)
+    if not own_names:
+        return 0
+    write_own_manifest(release, own_names)
+    if not prev_release or prev_release == release:
+        return 0
+    prev_dir = os.path.join(prev_release, 'web', 'assets')
+    if not os.path.isdir(prev_dir) or stat.S_ISLNK(os.lstat(prev_dir).st_mode):
+        return 0
+    own_set = set(own_names)
+    carried = 0
+    for name in read_prev_own(prev_release, prev_dir)[:MAX_CARRY_FILES]:
+        if name in own_set:
+            continue
+        src = os.path.join(prev_dir, name)
+        dst = os.path.join(dst_dir, name)
+        if os.path.lexists(dst):
+            continue
+        try:
+            info = os.lstat(src)
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        try:
+            os.link(src, dst)
+            carried += 1
+        except OSError as exc:
+            if exc.errno == errno.EEXIST:
+                continue
+            if exc.errno in (errno.EXDEV, errno.EPERM, errno.EACCES):
+                fd, tmp = tempfile.mkstemp(dir=dst_dir, prefix='.tmp-carry-')
+                try:
+                    with open(src, 'rb') as reader, os.fdopen(fd, 'wb') as writer:
+                        fd = -1
+                        shutil.copyfileobj(reader, writer, length=1 << 20)
+                        writer.flush()
+                        os.fsync(writer.fileno())
+                        os.fchmod(writer.fileno(), 0o644)
+                    os.link(tmp, dst)
+                    carried += 1
+                except FileExistsError:
+                    pass
+                finally:
+                    if fd >= 0:
+                        os.close(fd)
+                    try:
+                        os.unlink(tmp)
+                    except FileNotFoundError:
+                        pass
+            else:
+                raise
+    return carried
+
+release, prev_release = sys.argv[1], sys.argv[2]
+print(f'carried_prev_chunks={carry(release, prev_release)}')
+PY
+)
+step 'carry previous hashed web assets'
+/usr/bin/python3 -I -c "$carry_prev_web_assets" "$release" "$active_release"
 # Root-owned application configuration must contain shell-compatible KEY=value lines.
 set -a
 source "$environment"
