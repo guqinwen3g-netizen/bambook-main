@@ -16,6 +16,8 @@ import {assertCustomerCommandFieldAuthority} from '../shared/mistCustomerFieldAu
 import {isCalendarDay, mistBusinessDate, mistBusinessInstant} from '../shared/mistBusinessClock';
 import { EMAIL_SERVER_COMMAND, emailAccountAccessible, emailBusinessOwner, emailLinkTarget, type EmailAccount } from '../shared/mistEmail';
 import { emailAnalysisHash } from './mail/intelligence';
+import { resolveActorChineseRoleLabels } from './xiaozhuPersona';
+import { platformBusinessDate } from '../shared/mistPlatform';
 import { createHash, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { TokenPayload } from '../auth/service';
@@ -428,6 +430,7 @@ export class MistRepository {
       }
       const promptActor:TokenPayload={
         userId:actor.userId,
+        ...(actor.displayName?{displayName:actor.displayName}:{}),
         roles:actor.roles??[],
         ...(actor.roleIds?{roleIds:[...actor.roleIds]}:{}),
         permissions:actor.permissions??[],
@@ -441,7 +444,15 @@ export class MistRepository {
           ...(prior.agentTaskLease?{agentTaskLease:{taskId:prior.agentTaskLease.taskId,workspaceId:prior.agentTaskLease.workspaceId,runId:prior.agentTaskLease.runId}}:{}),
         }:{}),
       } as TokenPayload;
-      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),steps,decisions,actor:promptActor,...(dailyRoom!==undefined?{dailyRoom}:{})};});
+      const roleLabels=resolveActorChineseRoleLabels(actor);
+      const companyName=(row.state?.settings?.workspaceName||row.name||'').trim();
+      const userName=(actor.displayName||'').trim();
+      const actorContext={
+        ...(userName?{userName}:{}),
+        ...(roleLabels.length?{roleLabels}:{}),
+        ...(companyName?{companyName}:{}),
+      };
+      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),steps,decisions,actor:promptActor,...(Object.keys(actorContext).length?{actorContext}:{}),...(dailyRoom!==undefined?{dailyRoom}:{})};});
   }
   async platformTaskReadRequirements(prior:AgentActor,options?:{lightweight?:boolean}){
     const lease=prior.agentTaskLease;
@@ -1201,6 +1212,21 @@ export class MistRepository {
   async ensurePersonalAgent(prior:TokenPayload,workspaceId:string,make:MakeServiceCredential,now=Date.now()){if(isAgentActor(prior))fail('FORBIDDEN','个人 Agent 须由本人开通',403);return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,workspaceId,'ai:chat');return ensurePersonalIdentity(db,actor,workspaceId,make,now,actor.companyId??undefined);});}
   /** Speech heartbeats recheck current identity/company without loading the business JSON. */
   async authorizePersonalAgentVoice(prior:TokenPayload,workspaceId:string){if(isAgentActor(prior))fail('FORBIDDEN','语音只供本人使用',403);await this.transact(async db=>{const actor=await this.taskAccess(db,prior,workspaceId,'ai:chat');await assertPersonalVoiceAvailable(db,actor,workspaceId);});}
+  async getPersonalVoiceUserContext(prior:TokenPayload,workspaceId:string){
+    if(isAgentActor(prior))fail('FORBIDDEN','语音只供本人使用',403);
+    return this.transact(async db=>{
+      const{actor,row}=await this.own(db,prior,workspaceId,'ai:chat');
+      const roleLabels=resolveActorChineseRoleLabels(actor);
+      const companyName=(row.state?.settings?.workspaceName||row.name||'').trim();
+      const displayName=(actor.displayName||'').trim();
+      return {
+        ...(displayName?{displayName}:{}),
+        ...(roleLabels.length?{roleLabel:roleLabels.join(' · ')}:{}),
+        ...(companyName?{companyName}:{}),
+        today:platformBusinessDate(this.context(actor,row.state).now),
+      };
+    });
+  }
   async assignPersonalAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,make:MakeServiceCredential,automationId?:string,files: MistFileInput[] = []){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人安排',403);
     if(Object.keys(input).some(k=>!['requestId','name','instructions','locale','conversationId','intentRefs','attachmentRefs','historyTaskIds'].includes(k)))fail('INVALID_INPUT','任务字段无效',400);

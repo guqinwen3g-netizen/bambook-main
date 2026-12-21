@@ -22,6 +22,8 @@ import { assertCurrentAccount } from './authority';
 import {acquireAssistantUserSlot,getMistAssistantStatus,isAssistantFastContinuationBody,runMistAssistant,type MistAssistantDependencies} from './assistant';
 import {MAX_STREAM_BUFFER_CHARS,platformTaskStream,type PlatformTaskAbortReason}from './platformTaskStream';
 import { analyzeEmail } from './mail/intelligence';
+import { resolveActorChineseRoleLabels } from './xiaozhuPersona';
+import { platformBusinessDate } from '../shared/mistPlatform';
 import {runQuoteCostAdvisor} from './quoteCostAdvisor';
 import { hasScope } from '../auth/permissionService';
 import { codexSubscriptions, CodexSubscriptionError, PLATFORM_SUBJECT, personalSubject, type CodexSubscriptionService } from '../ai/codexSubscription';
@@ -888,8 +890,28 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       return item;
     };
     res.setHeader('Cache-Control', 'private, no-store');
+    let userContext: { displayName?: string; roleLabel?: string; companyName?: string; today?: string } | undefined;
+    try {
+      if (typeof (repository as { getPersonalVoiceUserContext?: unknown }).getPersonalVoiceUserContext === 'function') {
+        userContext = await (repository as MistRepository).getPersonalVoiceUserContext(prior, workspaceId);
+      } else {
+        const roleLabels = resolveActorChineseRoleLabels(prior);
+        userContext = {
+          ...(prior.displayName?.trim() ? { displayName: prior.displayName.trim() } : {}),
+          ...(roleLabels.length ? { roleLabel: roleLabels.join(' · ') } : {}),
+          today: platformBusinessDate(new Date().toISOString()),
+        };
+      }
+    } catch {
+      const roleLabels = resolveActorChineseRoleLabels(prior);
+      userContext = {
+        ...(prior.displayName?.trim() ? { displayName: prior.displayName.trim() } : {}),
+        ...(roleLabels.length ? { roleLabel: roleLabels.join(' · ') } : {}),
+        today: platformBusinessDate(new Date().toISOString()),
+      };
+    }
     res.status(201).json(await voice!.issue({
-      owner: prior.userId, workspaceId, locale: responseLocale(body.locale), taskId, authorize, task,
+      owner: prior.userId, workspaceId, locale: responseLocale(body.locale), taskId, authorize, task, userContext,
       submit: async (text, requestId, current) => {
         const expected = pinnedQuestion;
         // An answer for a stale question cannot become an unrelated new task.

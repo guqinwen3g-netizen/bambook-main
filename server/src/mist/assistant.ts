@@ -345,7 +345,7 @@ const MAX_PAGE_TARGET_VALUE_LENGTH = 200;
 const MAX_PAGE_TARGET_OPTIONS = 30;
 const MAX_PAGE_TARGET_OPTION_LENGTH = 80;
 const MAX_GUIDE_STEPS = 10;
-const MAX_GUIDE_STEP_VALUE_LENGTH = 200;
+const MAX_GUIDE_STEP_VALUE_LENGTH = 4000;
 const MAX_GUIDE_INPUT_LENGTH = 64_000;
 const ALLOWED_GUIDE_ACTIONS = new Set<MistAssistantGuideAction>([
   'highlight',
@@ -820,14 +820,17 @@ export function extractGuideSteps(
           }
           continue;
         }
-        if (seen.has(target)) continue;
         const title = rawTitle;
         const tip = rawTip;
         if (!title || !tip) continue;
-        seen.add(target);
         let rawView = typeof item.view === 'string' ? item.view.trim() : '';
         let action: MistAssistantGuideAction | undefined = rawAction && ALLOWED_GUIDE_ACTIONS.has(rawAction) ? rawAction : undefined;
-        let rawValue = typeof item.value === 'string' ? item.value.trim().slice(0, MAX_GUIDE_STEP_VALUE_LENGTH) : '';
+        const maxValLen = action === 'fill' ? MAX_GUIDE_STEP_VALUE_LENGTH : 200;
+        let rawValue = typeof item.value === 'string' ? item.value.trim().slice(0, maxValLen) : '';
+        // 允许同目标连续无参 click（如连点两次「新增明细行」/「下一步」），其余动作仍按 target 去重防止覆盖。
+        const allowRepeatedClick = action === 'click' && !rawValue;
+        if (!allowRepeatedClick && seen.has(target)) continue;
+        if (!allowRepeatedClick) seen.add(target);
         let requiresConfirm = item.requiresConfirm === true;
         const matchedPageTarget = pageTargetByKey.get(target);
 

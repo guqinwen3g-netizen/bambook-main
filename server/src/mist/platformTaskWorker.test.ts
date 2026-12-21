@@ -1290,9 +1290,10 @@ it('queues 15 whitelisted safe drafts in a single turn (above previous cap of 10
   };
   const f0 = parseFacts(seenInputs[0]);
   const f1 = parseFacts(seenInputs[1]);
-  expect(Object.keys(f1).slice(0, 3)).toEqual(['task', 'history', 'taskState']);
+  expect(Object.keys(f1).slice(0, 4)).toEqual(['task', 'actorContext', 'history', 'taskState']);
   expect(Object.keys(f1).slice(-2)).toEqual(['businessClock', 'clock']);
   expect(f0.task).toEqual(f1.task);
+  expect(f0.actorContext).toEqual(f1.actorContext);
   for (const volatileKey of ['trail', 'updatedAt', 'stepsUsed', 'runtimeUsedMs', 'lastHeartbeatAt', 'version', 'executionStage']) {
     expect(f1.task).not.toHaveProperty(volatileKey);
   }

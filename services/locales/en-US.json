@@ -6857,8 +6857,9 @@
   "提议暂不可执行，已跳过": "Proposal unavailable, skipped",
   "重试语音": "Retry voice",
   "本轮有 {0} 条待确认草稿": "{0} draft proposals to confirm in this turn",
-  "批量确认草稿": "Batch confirm drafts",
   "自动规则 · {0}": "Automation · {0}",
   "来自任务 · {0}": "From task · {0}",
-  "来自 {0}": "From {0}"
+  "来自 {0}": "From {0}",
+  "停止播报": "Stop speaking",
+  "小竹语音连接中断": "Xiaozhu voice disconnected"
 }

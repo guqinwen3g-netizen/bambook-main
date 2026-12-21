@@ -55,8 +55,8 @@ export type AssistantDrawerProps = {
   title?: string;
   sub?: string;
   icon?: LucideIcon;
-  /** 点击标题栏「完整版」时触发。 */
-  onExpand?: () => void;
+  /** 点击标题栏「完整版」时触发（附带未发送草稿，便于完整版无缝承接）。 */
+  onExpand?: (draftText?: string) => void;
   /** 点击标题栏「使用手册」时触发（按当前岗位一键打开图文与动画实战手册）。 */
   onOpenManual?: () => void;
   /** 拖拽或点击添加附件时交接给完整版小竹办理（附带已输入的草稿；返回 false 时校验未通过，保留草稿）。 */
@@ -580,8 +580,20 @@ export function AssistantDrawer({
     };
   }, [open, isMinimized, scrollListToBottom]);
 
+  const messagesScrollSignature = React.useMemo(() => {
+    const last = messages[messages.length - 1];
+    const lastTail = !last
+      ? ''
+      : last.role === 'user'
+        ? last.text.length
+        : last.role === 'typing'
+          ? 'typing'
+          : (last.copyText?.length ?? 0);
+    return `${messages.length}:${lastTail}`;
+  }, [messages]);
+
   React.useEffect(() => {
-    if (!open || isMinimized) return;
+    if (!open || isMinimized || !pinnedToBottomRef.current) return;
     scrollListToBottom(false);
     let rafId = 0;
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
@@ -592,7 +604,7 @@ export function AssistantDrawer({
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [messages, open, isMinimized, scrollListToBottom]);
+  }, [messagesScrollSignature, open, isMinimized, scrollListToBottom]);
 
   React.useEffect(() => {
     if (!open || isMinimized) return;
@@ -931,8 +943,9 @@ export function AssistantDrawer({
           return;
         }
         setVoiceListening(false);
+        const spokenFinalText = finalText || interimText;
         const canAutoSend = Boolean(
-          finalText
+          spokenFinalText
           && !voiceBaseDraftRef.current
           && !voiceCanceledRef.current
           && !voiceHadErrorRef.current
@@ -945,8 +958,8 @@ export function AssistantDrawer({
         if (canAutoSend) {
           showVoiceNotice('');
           setDraft('');
-          onSendRef.current(finalText);
-        } else if (finalText && !voiceUserEditedRef.current) {
+          onSendRef.current(spokenFinalText);
+        } else if (spokenFinalText && !voiceUserEditedRef.current) {
           inputRef.current?.focus?.({ preventScroll: true });
         }
       };
@@ -1171,7 +1184,16 @@ export function AssistantDrawer({
             )}
             <IconButton icon={Minus} label="收起为胶囊" size="sm" onClick={() => setMinimized(true)} />
             {onExpand && (
-              <IconButton icon={Maximize2} label="完整版" size="sm" onClick={onExpand} />
+              <IconButton
+                icon={Maximize2}
+                label="完整版"
+                size="sm"
+                onClick={() => {
+                  const currentDraft = draft.trim();
+                  if (currentDraft) setDraft('');
+                  onExpand(currentDraft || undefined);
+                }}
+              />
             )}
             <IconButton icon={X} label="关闭" size="sm" onClick={onClose} />
           </div>

@@ -26,7 +26,7 @@ import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice, useOpt
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
 import { useTypewriterText } from './runtime/useTypewriterText';
-import { AudioLines, Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, LayoutDashboard, ListTodo, Mic, MicOff, Moon, PhoneOff, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
+import { AudioLines, Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, LayoutDashboard, ListTodo, Mic, MicOff, Moon, PhoneOff, Search, Settings2, ShieldCheck, Sparkles, Square, SquareDashed, Users } from 'lucide-react';
 const LazyXiaozhuMarkdown = React.lazy(() => import('./pages/modules/XiaozhuMarkdown').then(m => ({ default: m.XiaozhuMarkdown })));
 
 function FloatingTypewriterMarkdown({
@@ -680,6 +680,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const toastItems = toastIds.map(id => visibleNotifications.find(n => n.id === id)).filter((n): n is NonNullable<typeof n> => !!n && !n.readAt && !(route.view === 'assistant' && n.id.startsWith('agent-task:')));
   const [msgs, setMsgs] = React.useState<ChatMessage[]>([]);
   const [aiBusy,setAiBusy]=React.useState(false),[aiUseRouteSource,setAiUseRouteSource]=React.useState(false);
+  const [dismissedVoiceErr, setDismissedVoiceErr] = React.useState('');
   const aiScope=session.sessionKey+':'+(workspace.workspace?.id??'');
   React.useEffect(() => {
     const workspaceId = workspace.workspace?.id;
@@ -715,11 +716,15 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       ];
       for (const raw of candidates) {
         if (!raw) continue;
-        const baseView = raw.split(/[/:?]/)[0];
-        if (!baseView || seen.has(baseView)) continue;
-        seen.add(baseView);
-        const component = own(PAGES, baseView);
-        if (component) void preloadPage(component).catch(() => undefined);
+        const resolved = resolveAgentNavigateTarget(raw);
+        const exactView = resolved?.view ?? raw.split(/[?]/)[0];
+        const baseView = exactView.split('/')[0];
+        for (const key of [exactView, baseView]) {
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          const component = own(PAGES, key);
+          if (component) void preloadPage(component).catch(() => undefined);
+        }
       }
     }
   }, [platformOnly, platformCompany]);
@@ -897,10 +902,13 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const drawerRecordIndex = React.useMemo(() => recordIndex(state), [state]);
   const guideView = resolveGuideViewKey(route);
   React.useEffect(() => {
-    if (coPilotActiveViewRef.current && coPilotActiveViewRef.current !== guideView) {
+    if (!coPilotActiveViewRef.current || coPilotActiveViewRef.current === guideView) return;
+    if (aiGuide.agentStatus === 'running' || aiGuide.agentStatus === 'continuing') {
+      coPilotActiveViewRef.current = guideView;
+    } else {
       coPilotActiveViewRef.current = null;
     }
-  }, [guideView, coPilotActiveViewRef]);
+  }, [guideView, coPilotActiveViewRef, aiGuide.agentStatus]);
   const rawPageLabel = resolveGuideSectionLabel(guideView) || resolvePageLabel(route);
   const currentRecordStatus = deriveRecordStatusSummary(state, route, platformBusinessDate(businessNow()));
   const localizedRecordStatus = currentRecordStatus ? uiText(currentRecordStatus).trim().slice(0, 80) : '';
@@ -977,7 +985,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   };
   const EXPLICIT_DISCARD_UNSAVED_RE = /(?:放弃|不保存|不用保存|别保存|不存了|不要保存|丢弃|直接离开|退出去|退出当前|退出这个|算了不|别管草稿|点放弃|确认离开|放弃更改|discard|leave\s+without\s+saving|don'?t\s+save)/i;
   const STAY_IN_PAGE_RE = /(?:继续编辑|留在此页|留在当前页|先不走|别走|不离开|stay|keep\s+editing)/i;
-  const MODAL_CONFIRM_LEAVE_RE = /(?:去看看|去看|切换到|切到|前往|进入|打开|离开|退出|确认|好的|可以|是的|行|点掉|帮我点|继续走|yes|go\s+ahead|leave|continue)/i;
+  const MODAL_CONFIRM_LEAVE_RE = /(?:确认离开|直接离开|点放弃|放弃更改|放弃草稿|不保存|不用保存|丢弃|leave\s+without\s+saving|discard)/i;
+  const RESUME_COPILOT_INTENT_RE = /^(?:继续|接着填|继续填|继续执行|继续刚才的|交回小竹|交给你继续|continue|resume)[。！!？?.\s]*$/i;
   const VOICE_NAV_OR_MODAL_INTENT_RE = /(?:去看看|去看|切到|切换到|跳转到|前往|进入|打开|返回|关闭|取消|继续编辑|退出|离开|放弃|下一步|上一步|不保存|不用保存|别保存)/i;
   const allowsAutoDiscardUnsaved = (promptText: string, modalOpenNow: boolean): boolean => {
     if (STAY_IN_PAGE_RE.test(promptText)) return false;
@@ -987,6 +996,19 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;excludeNavTargets?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}) => {
     const content=question.trim();if(!content)return;
     const origin=options?.origin??'drawer';
+    if (RESUME_COPILOT_INTENT_RE.test(content)) {
+      if (aiGuide.agentStatus === 'paused') {
+        aiGuide.resumeGuide();
+        setAiMinimized(true);
+        return;
+      }
+      if (aiGuide.resumableTakeover) {
+        if (aiGuide.resumeFromTakeover()) {
+          setAiMinimized(true);
+          return;
+        }
+      }
+    }
     const sourceIds=retrySources??(aiUseRouteSource&&currentAiSource?[currentAiSource.id]:[]);
     const available=()=>aiMounted.current&&aiCurrent.current===aiScope;
     if(!available())return;
@@ -1234,7 +1256,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         }else if(aborted){
           upsertReply(errorMessage(uiText('已停止生成'),replyKey));
         }else{
-          upsertReply(errorMessage(formatAssistantErrorMessage(error,'模型服务暂不可用，请重试'),replyKey));
+          const errText=formatAssistantErrorMessage(error,'模型服务暂不可用，请重试');
+          upsertReply(errorMessage(errText,replyKey));
+          if(origin==='voice'){
+            dispatchVoiceUiResult(`刚才的界面操作未能完成：${errText}`);
+          }
         }
       }
     }
@@ -1263,19 +1289,41 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   };
   const aiStorageScope = stableAssistantStorageScope(session.user?.id, workspace.workspace?.id);
   const conversation=useAssistantConversation(aiScope, aiStorageScope);
-  // 抽屉是小竹的快捷形态；进入完整版时把这段对话或刚拖入的附件/草稿接到小竹页并切到独立新会话，避免被上次历史任务覆盖或切进幽灵草稿槽。
-  const expandAI=(carryPending = false)=>{
+  // 抽屉是小竹的快捷形态；进入完整版时把这段对话、未发草稿、当前引用来源或刚拖入的附件接到小竹页并切到独立新会话，避免污染或覆盖历史对话。
+  const expandAI=(carryPending = false, draftText?: string, incomingFiles?: File[])=>{
     continuationControllerRef.current?.abort();
     continuationControllerRef.current=null;
     coPilotActiveViewRef.current=null;
     aiGuide.dismissTakeover();
     const history=aiHistory.current;
-    if(history.length)conversation.setMessages(old=>[...old,...history]);
+    const cleanDraft=draftText?.trim()||'';
+    const carrySource=aiUseRouteSource&&currentAiSource?currentAiSource:null;
+    const hasCarry=Boolean(history.length||carryPending||cleanDraft||carrySource||(incomingFiles&&incomingFiles.length));
+    if(hasCarry){
+      try{
+        const convKey=aiStorageScope?'mist.xiaozhu.conversation:'+aiStorageScope:'';
+        const prevConvId=convKey&&typeof sessionStorage!=='undefined'?sessionStorage.getItem(convKey):null;
+        const freshConvId=newConversationId();
+        if(prevConvId&&prevConvId!==freshConvId){
+          conversation.switchDraft(prevConvId,freshConvId);
+        }
+        if(convKey){
+          try{
+            sessionStorage.setItem(convKey,freshConvId);
+            localStorage.setItem(convKey,freshConvId);
+          }catch{/* 存储不可用时保持内存交接 */}
+        }
+      }catch{/* 内存会话仍可继续交接 */}
+    }
+    if(history.length)conversation.setMessages([...history]);
+    if(incomingFiles?.length)conversation.setFiles([...incomingFiles]);
+    if(cleanDraft)conversation.setQuestion(cleanDraft);
+    if(carrySource)conversation.setSelected([carrySource]);
     aiHistory.current=[];
     setMsgs([]);
     setAI(false);
     setAiMinimized(false);
-    go('assistant',undefined,history.length||carryPending?{section:'drawer'}:undefined);
+    go('assistant',undefined,hasCarry?{section:'drawer'}:undefined);
   };
   const attachFromDrawer=(incoming:File[],draftText?:string):boolean=>{
     if(!incoming.length||aiBusy)return false;
@@ -1292,17 +1340,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       toast(uiText('最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB'),'bad');
       return false;
     }
-    try{
-      const convKey=aiStorageScope?'mist.xiaozhu.conversation:'+aiStorageScope:'';
-      const prevConvId=convKey&&typeof sessionStorage!=='undefined'?sessionStorage.getItem(convKey):null;
-      const freshConvId=newConversationId();
-      if(prevConvId&&prevConvId!==freshConvId){
-        conversation.switchDraft(prevConvId,freshConvId);
-      }
-    }catch{ /* 内存会话仍可继续交接 */ }
-    conversation.setFiles([...incoming]);
-    if(draftText)conversation.setQuestion(draftText);
-    expandAI(true);
+    expandAI(true,draftText,incoming);
     return true;
   };
   const requestGuideContinuation: GuideContinuationHandler = async (ctx) => {
@@ -1479,7 +1517,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       return;
     }
     setAI(true);
-    setAiMinimized(false);
+    setAiMinimized(options?.origin === 'voice' && !options?.manualGuideOnly);
     setPalette(false);
     if (prompt) void send(prompt, undefined, options);
   };
@@ -1518,6 +1556,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if (hasUnsaved) {
         if (routeBaseRef.current === 'assistant') {
           toastRef.current(uiText('检测到未保存草稿，已暂停自动演示，请先保存或放弃更改后再试'));
+          dispatchVoiceUiResult('当前页面存在未保存草稿，已暂停界面演示，请先确认保存或放弃草稿后再继续。');
           return;
         }
         toastRef.current(uiText('检测到未保存草稿，已改为待确认演示'));
@@ -1631,6 +1670,33 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     && base !== 'assistant'
     && (sharedVoice.state === 'connecting' || sharedVoice.state === 'listening' || sharedVoice.state === 'speaking'),
   );
+  const voiceCallErrorNotice = Boolean(
+    sharedVoice
+    && base !== 'assistant'
+    && sharedVoice.state === 'error'
+    && sharedVoice.error
+    && dismissedVoiceErr !== sharedVoice.error,
+  ) && sharedVoice ? (
+    <Banner
+      variant="inline"
+      key="voice-call-error"
+      tone="warn"
+      icon={AudioLines}
+      title={uiText('小竹语音连接中断')}
+      actions={
+        <>
+          <Button size="sm" variant="quiet" onClick={() => { setDismissedVoiceErr(''); void sharedVoice.start(); }}>
+            {uiText('重新连接')}
+          </Button>
+          <Button size="sm" variant="quiet" onClick={() => setDismissedVoiceErr(sharedVoice.error || 'dismissed')}>
+            {uiText('关闭')}
+          </Button>
+        </>
+      }
+    >
+      {sharedVoice.error}
+    </Banner>
+  ) : null;
   const voiceCallNotice = voiceCallActive && sharedVoice ? (
     <Banner
       variant="inline"
@@ -1648,6 +1714,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       )}
       actions={
         <>
+          {sharedVoice.state === 'speaking' && (
+            <Button size="sm" variant="quiet" icon={Square} onClick={sharedVoice.interrupt}>
+              {uiText('停止播报')}
+            </Button>
+          )}
           <Button size="sm" variant="quiet" icon={sharedVoice.muted ? MicOff : Mic} disabled={sharedVoice.state === 'connecting'} onClick={sharedVoice.toggleMute}>
             {uiText(sharedVoice.muted ? '取消静音' : '静音')}
           </Button>
@@ -1662,7 +1733,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     >
       <VoiceCallLiveText fallback={sharedVoice.transcript || sharedVoice.reply || undefined} />
     </Banner>
-  ) : null;
+  ) : voiceCallErrorNotice;
   const voiceDemoNotice = sharedVoice?.pendingUiDemo ? (
     <Banner
       variant="inline"
@@ -1768,7 +1839,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
               : undefined,
           );
         }}
-        onExpand={aiBusy ? undefined : () => expandAI(false)}
+        onExpand={aiBusy ? undefined : (draftText) => expandAI(Boolean(draftText), draftText)}
         onOpenManual={() => openManualWindow()}
         onAttachFiles={canAI&&!aiBusy?attachFromDrawer:undefined}
         attachmentAccept={TASK_ATTACHMENT_ACCEPT}

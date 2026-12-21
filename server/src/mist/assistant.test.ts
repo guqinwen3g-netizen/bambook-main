@@ -868,7 +868,7 @@ describe('runMistScopedCompletion direct lane', () => {
       'finance.invoice-issue',
       'finance.unknown-action',
     ]);
-    const longValue = '备注内容'.repeat(60); // > 200 chars
+    const longValue = '备注内容'.repeat(1100); // > 4000 chars (supports email body / contract terms up to 4000)
     const extracted = extractGuideSteps(
       '已为你规划界面操作步骤。\n```bambook-guide\n'
       + JSON.stringify([
@@ -890,7 +890,7 @@ describe('runMistScopedCompletion direct lane', () => {
       { target: 'nav.orders', title: '进入订单管理', tip: '切到订单列表页。', action: 'navigate' },
       { target: 'orders.create', title: '打开新建订单', tip: '进入建单向导。', action: 'click' },
       { target: 'order-create.customer', title: '选择签约客户', tip: '选择示例客户。', inModal: true, action: 'select', value: '测试客户A' },
-      { target: 'order-create.note', title: '填写订单备注', tip: '自动填入标准备注。', action: 'fill', value: longValue.slice(0, 200) },
+      { target: 'order-create.note', title: '填写订单备注', tip: '自动填入标准备注。', action: 'fill', value: longValue.slice(0, 4000) },
       // 命中英文 submit → 强制降级 confirm_gate + requiresConfirm: true
       { target: 'order-create.submit', title: '创建订单草稿', tip: '点击提交生成草稿。', action: 'confirm_gate', requiresConfirm: true },
       // 命中中文 确认 / 英文 reconcile-confirm → 强制降级 confirm_gate + requiresConfirm: true
