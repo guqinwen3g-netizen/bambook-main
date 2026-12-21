@@ -2441,6 +2441,39 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(escaped).toBeGreaterThan(0);
     popup.remove();
     plainCombo.remove();
+
+    // 9) Red Team [P1-2]: <Dropdown aria-haspopup="menu"> trigger selects matching menuitemradio cleanly
+    const menuTrigger = document.createElement('button');
+    menuTrigger.type = 'button';
+    menuTrigger.setAttribute('aria-haspopup', 'menu');
+    menuTrigger.setAttribute('aria-expanded', 'false');
+    menuTrigger.setAttribute('data-ai-guide', 'filter.status');
+    setBox(menuTrigger, 140, 34, 40, 40);
+    const menuPopup = document.createElement('div');
+    menuPopup.setAttribute('role', 'menu');
+    menuPopup.style.position = 'fixed';
+    setBox(menuPopup, 160, 90, 40, 78);
+    let chosenStatus = '';
+    const itemDraft = document.createElement('button');
+    itemDraft.type = 'button';
+    itemDraft.setAttribute('role', 'menuitemradio');
+    itemDraft.textContent = '待审核';
+    setBox(itemDraft, 150, 32, 42, 82);
+    itemDraft.addEventListener('click', () => {
+      chosenStatus = 'pending';
+      menuTrigger.setAttribute('aria-expanded', 'false');
+      menuPopup.remove();
+    });
+    menuPopup.append(itemDraft);
+    menuTrigger.addEventListener('click', () => {
+      menuTrigger.setAttribute('aria-expanded', 'true');
+      document.body.append(menuPopup);
+    });
+    document.body.append(menuTrigger);
+    expect(setReactControlValue(menuTrigger, '待审核')).toBe(true);
+    expect(chosenStatus).toBe('pending');
+    menuPopup.remove();
+    menuTrigger.remove();
   });
 
   it('W174: treats unified view aliases (including cost-accounting, finance, documents, tools, settings) as equivalent during navigate checks', async () => {

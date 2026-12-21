@@ -609,7 +609,7 @@ function VoiceCallLiveText({ fallback }: { fallback?: string }) {
   return text ? <>{text}</> : null;
 }
 
-function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef, agentSettledHandlerRef, navigateHandlerRef, pendingAgentRouteRef, hasUnsavedGuardRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>; agentSettledHandlerRef: React.MutableRefObject<((event: AiGuideSettledEvent) => void) | null>; navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>; pendingAgentRouteRef: React.MutableRefObject<Route | null>; hasUnsavedGuardRef: React.MutableRefObject<(() => boolean) | null> }) {
+function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef, agentSettledHandlerRef, navigateHandlerRef, pendingAgentRouteRef, hasUnsavedGuardRef, coPilotActiveViewRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>; agentSettledHandlerRef: React.MutableRefObject<((event: AiGuideSettledEvent) => void) | null>; navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>; pendingAgentRouteRef: React.MutableRefObject<Route | null>; hasUnsavedGuardRef: React.MutableRefObject<(() => boolean) | null>; coPilotActiveViewRef: React.MutableRefObject<string | null> }) {
   const activeLocale = useInterfaceLanguage() ?? locale;
   const session = useMistSession(), toast = useToast(), workspace = useMistWorkspace(), aiGuide = useAiGuide(), claimedUpload = useClaimedUploadRecovery(), pendingClaimed = usePendingRecoveryClaimed(), pageFailures = usePageFailures();
   usePageFailureHost();
@@ -698,10 +698,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   }, [session.sessionKey, session.user?.id, workspace.workspace?.id, workspace.loading, workspace.workspace?.revision]);
   React.useEffect(() => () => clearPrivateImages(), [session.sessionKey, workspace.workspace?.id]);
   const aiCurrent=React.useRef(aiScope);aiCurrent.current=aiScope;
-  const aiMounted=React.useRef(true),aiController=React.useRef<AbortController|null>(null),aiRun=React.useRef<symbol|null>(null);
+  const aiMounted=React.useRef(true),aiController=React.useRef<AbortController|null>(null),aiRun=React.useRef<symbol|null>(null),aiActiveReplyKeyRef=React.useRef<string|null>(null);
   const aiHistory=React.useRef<Array<{role:'user'|'assistant';content:string}>>([]);
   const lastUserIntentRef=React.useRef('');
-  const activeGuideOriginRef=React.useRef<'voice'|'drawer'>('drawer');
   const continuationControllerRef=React.useRef<AbortController|null>(null);
   const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}}|null>(null);
   const preloadGuideStepViews = React.useCallback((steps: readonly { action?: string; target?: string; view?: string; value?: string }[]) => {
@@ -750,15 +749,17 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if(timerId!==undefined)window.clearTimeout(timerId);
     };
   },[session.status,canAI,workspace.loading,platformOnly,platformCompany,warmAiHotPages]);
-  React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;};},[]);
-  React.useEffect(()=>{aiController.current?.abort();aiController.current=null;continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiHistory.current=[];lastUserIntentRef.current='';setAiBusy(false);setAiUseRouteSource(false);},[aiScope]);
+  React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiActiveReplyKeyRef.current=null;};},[]);
+  React.useEffect(()=>{aiController.current?.abort();aiController.current=null;continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiActiveReplyKeyRef.current=null;coPilotActiveViewRef.current=null;aiHistory.current=[];lastUserIntentRef.current='';setAiBusy(false);setAiUseRouteSource(false);},[aiScope,coPilotActiveViewRef]);
   React.useEffect(()=>{
     if(!aiGuide.activeGuide&&continuationControllerRef.current){
       continuationControllerRef.current.abort();
       continuationControllerRef.current=null;
     }
   },[aiGuide.activeGuide]);
-  React.useEffect(()=>setAiUseRouteSource(false),[route.view,route.id]);
+  React.useEffect(()=>{
+    setAiUseRouteSource(false);
+  },[route.view,route.id]);
   const canManageCompany = workspace.workspace?.access?.canManageCompany ?? workspace.workspace?.access?.role === 'owner';
   const canTeamDashboard = !platformOnly && !platformCompany && session.canAccessView(View.Dashboard) && (canManageCompany || session.hasPermission('relations:admin'));
   const sections = useSections(activeLocale, canTeamDashboard);
@@ -773,9 +774,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const {register:registerNavigationGuard,attempt:attemptNavigation,hasGuard:hasNavigationGuard}=usePageNavigationController();
   const hasNavigationGuardRef = React.useRef(hasNavigationGuard);
   hasNavigationGuardRef.current = hasNavigationGuard;
+  const aiBusyRef = React.useRef(aiBusy);
+  aiBusyRef.current = aiBusy;
   hasUnsavedGuardRef.current = hasNavigationGuard;
   React.useEffect(() => {
-    setChunkRecoveryUnsavedGuard(() => hasNavigationGuardRef.current());
+    setChunkRecoveryUnsavedGuard(() => Boolean(hasNavigationGuardRef.current() || aiBusyRef.current));
     return () => {
       hasUnsavedGuardRef.current = null;
       setChunkRecoveryUnsavedGuard(null);
@@ -892,6 +895,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const currentAiSource = resolveCurrentAiSource(route, state, session);
   const drawerRecordIndex = React.useMemo(() => recordIndex(state), [state]);
   const guideView = resolveGuideViewKey(route);
+  React.useEffect(() => {
+    if (coPilotActiveViewRef.current && coPilotActiveViewRef.current !== guideView) {
+      coPilotActiveViewRef.current = null;
+    }
+  }, [guideView, coPilotActiveViewRef]);
   const rawPageLabel = resolveGuideSectionLabel(guideView) || resolvePageLabel(route);
   const currentRecordStatus = deriveRecordStatusSummary(state, route, platformBusinessDate(businessNow()));
   const localizedRecordStatus = currentRecordStatus ? uiText(currentRecordStatus).trim().slice(0, 80) : '';
@@ -923,13 +931,13 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   ): ChatMessage => {
     const sourceButtons = sources?.length ? sources.map(source => <Button key={source.id} variant="quiet" onClick={() => openFromAi(source.view, source.entityId)}>{uiText(source.label)}</Button>) : null;
     const actions = sourceButtons || extra?.retryAction ? <>{sourceButtons}{extra?.retryAction}</> : undefined;
-    return {
-      role: 'assistant',
+    return Object.assign({
+      role: 'assistant' as const,
       ...(extra?.copyable === false ? {} : { copyText: text }),
       content: <><FloatingTypewriterMarkdown key={replyKey} text={text} streaming={Boolean(extra?.streaming)} index={drawerRecordIndex} onOpen={(view, id, target) => openFromAi(view, id, target)} />{truncated && <p className="mist-note">{uiText('回复过长，已截断；可缩小问题范围继续询问。')}</p>}{extra?.statusNote && <p className="mist-note" role="status">{extra.statusNote}</p>}</>,
       ...(actions ? { actions } : {}),
       ...(guideSteps?.length ? { guideSteps } : {}),
-    };
+    }, { _replyKey: replyKey });
   };
   const overview = (): ChatMessage => {
     if (!state) return {role:'assistant',content:uiText('公司数据尚未读取，请稍后再试。')};
@@ -959,37 +967,57 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
     return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || uiText('当前公司')],actions:sourceToggle ? <>{sourceToggle}</> : undefined};
   };
+  const dispatchVoiceUiResult = (summary: string) => {
+    const clean = summary.trim();
+    if (!clean) return;
+    window.dispatchEvent(new CustomEvent('mist:xiaozhu-ui-result', {
+      detail: { summary: clean, speak: true, scope: aiScope + ':' + session.hasPermission('ai:chat') },
+    }));
+  };
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;excludeNavTargets?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}) => {
     const content=question.trim();if(!content)return;
-    lastUserIntentRef.current=content;
-    activeGuideOriginRef.current=options?.origin??'drawer';
+    const origin=options?.origin??'drawer';
     const sourceIds=retrySources??(aiUseRouteSource&&currentAiSource?[currentAiSource.id]:[]);
     const available=()=>aiMounted.current&&aiCurrent.current===aiScope;
     if(!available())return;
-    const errorMessage=(message:string):ChatMessage=>({role:'assistant',content:<p>{uiText(message)}</p>,actions:<Button onClick={()=>void send(content,sourceIds,options)}>{uiText("重试此问题")}</Button>});
+    const errorMessage=(message:string,key?:string):ChatMessage=>Object.assign({role:'assistant' as const,content:<p>{uiText(message)}</p>,actions:<Button onClick={()=>void send(content,sourceIds,options)}>{uiText("重试此问题")}</Button>},key?{_replyKey:key}:{});
+    if(!workspace.workspace?.id||workspace.loading){setMsgs(items=>[...items,{role:'user',text:content},errorMessage('公司数据尚未读取，请完成读取后重试。')]);return;}
+    if(!canAI)return;
+    if(content.length>4000){setMsgs(items=>[...items,{role:'user',text:content},{role:'assistant',content:uiText('问题超过4000个字符，请缩短后重试。')}]);return;}
     let supersededInFlight=false;
+    let supersededReplyKey:string|null=null;
     if(aiRun.current){
       if(options?.supersede){
         // 新的语音/主动界面演示指令优先取代已停滞或尚未结束的旧请求，避免被「上一个问题仍在处理」挡死。
         supersededInFlight=true;
+        supersededReplyKey=aiActiveReplyKeyRef.current;
         const prevController=aiController.current;
         aiRun.current=null;
         aiController.current=null;
+        aiActiveReplyKeyRef.current=null;
         prevController?.abort();
       }else{
         setMsgs(items=>[...items,{role:'user',text:content},errorMessage('上一个问题仍在处理。内容已保留，请等待完成后重试。')]);
         return;
       }
     }
-    if(!workspace.workspace?.id||workspace.loading){setMsgs(items=>[...items,{role:'user',text:content},errorMessage('公司数据尚未读取，请完成读取后重试。')]);return;}
-    if(!canAI)return;
-    if(content.length>4000){setMsgs(items=>[...items,{role:'user',text:content},{role:'assistant',content:uiText('问题超过4000个字符，请缩短后重试。')}]);return;}
-    // 新一轮提问或演示开始时，立即清掉页面上残留的旧引导光晕与待续接任务，防止界面卡在上一步高亮卡片上。
+    lastUserIntentRef.current=content;
+    // 新一轮提问或演示开始时，立即清掉页面上残留的旧引导光晕、待续接任务与过期接管横幅，防止界面卡在上一步高亮卡片上。
     continuationControllerRef.current?.abort();
     continuationControllerRef.current=null;
-    if(aiGuide.activeGuide)aiGuide.stopGuide();
-    const token=Symbol('assistant-run'),controller=new AbortController();aiRun.current=token;aiController.current=controller;setAiBusy(true);setMsgs(items=>[...items,{role:'user',text:content}]);
+    if(aiGuide.activeGuide||aiGuide.resumableTakeover)aiGuide.stopGuide();
     const replyKey=`reply-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
+    const token=Symbol('assistant-run'),controller=new AbortController();aiRun.current=token;aiController.current=controller;aiActiveReplyKeyRef.current=replyKey;setAiBusy(true);
+    setMsgs(items=>{
+      const cleaned=supersededReplyKey
+        ?items.filter(m=>(m as ChatMessage&{_replyKey?:string})._replyKey!==supersededReplyKey||(m.role==='assistant'&&Boolean(m.copyText)))
+        :items;
+      return [...cleaned,{role:'user',text:content}];
+    });
+    const upsertReply=(nextMsg:ChatMessage)=>setMsgs(items=>{
+      const idx=items.findIndex(m=>(m as ChatMessage&{_replyKey?:string})._replyKey===replyKey);
+      return idx>=0?[...items.slice(0,idx),nextMsg,...items.slice(idx+1)]:[...items,nextMsg];
+    });
     let streamed=false;
     let streamedText='';
     let invalidDonePayload=false;
@@ -1032,7 +1060,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         streamed=true;
         let donePayload:unknown=null,streamErr='';
         let idleTimedOut=false;
-        if(available()&&aiRun.current===token)setMsgs(items=>[...items,{role:'assistant',content:<p>{uiText('正在整理回复…')}</p>}]);
+        if(available()&&aiRun.current===token)upsertReply(Object.assign({role:'assistant' as const,content:<p>{uiText('正在整理回复…')}</p>},{_replyKey:replyKey}));
         const reader=response.body.getReader(),decoder=new TextDecoder();
         const hasRaf=typeof requestAnimationFrame==='function'&&typeof cancelAnimationFrame==='function';
         let deltaRafId:number|null=null;
@@ -1040,7 +1068,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const flushStreamed=()=>{
           if(!available()||aiRun.current!==token)return;
           const snapshot=streamedText;
-          setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(snapshot,undefined,undefined,undefined,{copyable:false,streaming:true})]:items);
+          upsertReply(renderReply(snapshot,undefined,undefined,undefined,{copyable:false,streaming:true}));
         };
         const cancelDeltaFrame=()=>{
           if(deltaRafId!==null&&hasRaf)cancelAnimationFrame(deltaRafId);
@@ -1136,16 +1164,26 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(finalPayload);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
-        const shouldAutoStart=!options?.manualGuideOnly&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
+        const crossPageSteps=guideSteps.some(s=>s.action==='navigate'||s.target.startsWith('nav.'));
+        const blockedByUnsavedNav=origin==='voice'&&hasNavigationGuardRef.current()&&crossPageSteps;
+        if(blockedByUnsavedNav)toastRef.current(uiText('检测到未保存草稿，已改为待确认演示'));
+        const shouldAutoStart=!options?.manualGuideOnly&&!blockedByUnsavedNav&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
-        setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps)]:items);
+        upsertReply(renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps));
+        const isExecutable=hasExecutableGuideActions(guideSteps);
+        let started=false;
         if(shouldAutoStart&&guideSteps.length){
           preloadGuideStepViews(guideSteps);
-          if(aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
-        }else if(options?.origin==='voice'&&finalPayload.text.trim()){
+          started=aiGuide.startGuide(guideSteps,{intent:content,origin});
+          if(started){
+            setAiMinimized(true);
+            if(isExecutable)coPilotActiveViewRef.current=latestGuideViewRef.current;
+          }
+        }
+        if(origin==='voice'&&(!started||!isExecutable)){
           const obs=collectLiveUiObservation(latestPageContextRef.current.pageLabel);
           const summary=formatUiDemoResultSummary(obs,{kind:'awaiting_user_input',assistantMessage:finalPayload.text});
-          window.dispatchEvent(new CustomEvent('mist:xiaozhu-ui-result',{detail:{summary,speak:true}}));
+          dispatchVoiceUiResult(summary);
         }
       }else{
         const result=await response.json().catch(()=>null);
@@ -1154,16 +1192,26 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(result);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
-        const shouldAutoStart=!options?.manualGuideOnly&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
+        const crossPageSteps=guideSteps.some(s=>s.action==='navigate'||s.target.startsWith('nav.'));
+        const blockedByUnsavedNav=origin==='voice'&&hasNavigationGuardRef.current()&&crossPageSteps;
+        if(blockedByUnsavedNav)toastRef.current(uiText('检测到未保存草稿，已改为待确认演示'));
+        const shouldAutoStart=!options?.manualGuideOnly&&!blockedByUnsavedNav&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
-        setMsgs(items=>[...items,renderReply(result.text,result.truncated,result.sources,guideSteps)]);
+        upsertReply(renderReply(result.text,result.truncated,result.sources,guideSteps));
+        const isExecutable=hasExecutableGuideActions(guideSteps);
+        let started=false;
         if(shouldAutoStart&&guideSteps.length){
           preloadGuideStepViews(guideSteps);
-          if(aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
-        }else if(options?.origin==='voice'&&result.text.trim()){
+          started=aiGuide.startGuide(guideSteps,{intent:content,origin});
+          if(started){
+            setAiMinimized(true);
+            if(isExecutable)coPilotActiveViewRef.current=latestGuideViewRef.current;
+          }
+        }
+        if(origin==='voice'&&(!started||!isExecutable)){
           const obs=collectLiveUiObservation(latestPageContextRef.current.pageLabel);
           const summary=formatUiDemoResultSummary(obs,{kind:'awaiting_user_input',assistantMessage:result.text});
-          window.dispatchEvent(new CustomEvent('mist:xiaozhu-ui-result',{detail:{summary,speak:true}}));
+          dispatchVoiceUiResult(summary);
         }
       }
     }catch(error){
@@ -1176,20 +1224,18 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
             ?uiText('已停止生成')
             :(formattedError.startsWith(disconnectPrefix)?formattedError:`${disconnectPrefix}：${formattedError}`);
           const partialMsg=renderReply(streamedText,false,undefined,undefined,{copyable:true,statusNote,retry:true});
-          setMsgs(items=>items.length?[...items.slice(0,-1),partialMsg]:[...items,partialMsg]);
+          upsertReply(partialMsg);
         }else if(aborted){
-          const stoppedMsg=errorMessage(uiText('已停止生成'));
-          setMsgs(items=>streamed&&items.length?[...items.slice(0,-1),stoppedMsg]:[...items,stoppedMsg]);
+          upsertReply(errorMessage(uiText('已停止生成'),replyKey));
         }else{
-          const msg=errorMessage(formatAssistantErrorMessage(error,'模型服务暂不可用，请重试'));
-          setMsgs(items=>streamed&&items.length?[...items.slice(0,-1),msg]:[...items,msg]);
+          upsertReply(errorMessage(formatAssistantErrorMessage(error,'模型服务暂不可用，请重试'),replyKey));
         }
       }
     }
-    finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;setAiBusy(false);}}
+    finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;aiActiveReplyKeyRef.current=null;setAiBusy(false);}}
   };
   const stopAI=()=>{aiController.current?.abort();};
-  const clearAI=()=>{if(aiBusy)return;continuationControllerRef.current?.abort();continuationControllerRef.current=null;aiHistory.current=[];setMsgs([]);};
+  const clearAI=()=>{if(aiBusy)return;continuationControllerRef.current?.abort();continuationControllerRef.current=null;coPilotActiveViewRef.current=null;aiGuide.dismissTakeover();aiHistory.current=[];setMsgs([]);};
   const copyAiReply=(text:string)=>{
     if(!navigator.clipboard?.writeText){toast(uiText('复制失败，请手动选择文字'),'bad');return;}
     void navigator.clipboard.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));
@@ -1215,6 +1261,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const expandAI=(carryPending = false)=>{
     continuationControllerRef.current?.abort();
     continuationControllerRef.current=null;
+    coPilotActiveViewRef.current=null;
+    aiGuide.dismissTakeover();
     const history=aiHistory.current;
     if(history.length)conversation.setMessages(old=>[...old,...history]);
     aiHistory.current=[];
@@ -1355,8 +1403,6 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const replyKey = `cont-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         aiHistory.current = [...aiHistory.current.slice(-11), { role: 'assistant', content: fallbackText }];
         setMsgs(items => [...items, buildAssistantReplyMessage(replyKey, fallbackText, result.truncated, result.sources)]);
-        setAI(true);
-        setAiMinimized(false);
         return { kind: 'awaiting_user_input', message: fallbackText };
       }
       return null;
@@ -1375,23 +1421,32 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   continuationHandlerRef.current = requestGuideContinuation;
   agentSettledHandlerRef.current = (event: AiGuideSettledEvent) => {
     const obs = collectLiveUiObservation(latestPageContextRef.current.pageLabel);
+    const activeFormTitle = obs.modalTitle || obs.formTitle;
+    if (activeFormTitle || obs.filledFields.length > 0) {
+      coPilotActiveViewRef.current = latestGuideViewRef.current;
+    }
     const summary = formatUiDemoResultSummary(obs, event);
-    if (summary) {
+    if (summary && event.kind !== 'awaiting_user_input') {
       const note = `[当前界面状态] ${summary}`;
       const lastEntry = aiHistory.current[aiHistory.current.length - 1];
       if (!lastEntry || lastEntry.content !== note) {
         aiHistory.current = [...aiHistory.current.slice(-11), { role: 'assistant', content: note }];
       }
     }
-    if (activeGuideOriginRef.current === 'voice' && summary) {
-      window.dispatchEvent(new CustomEvent('mist:xiaozhu-ui-result', { detail: { summary, speak: true } }));
+    if (event.origin === 'voice' && summary) {
+      dispatchVoiceUiResult(summary);
     } else if (
-      activeGuideOriginRef.current === 'drawer'
-      && event.kind === 'completed'
-      && obs.modalTitle
-      && (obs.missingRequiredFields.length > 0 || obs.emptyEditableFields.length > 0)
+      event.origin === 'drawer'
+      && (
+        event.kind === 'awaiting_user_input'
+        || (
+          event.kind === 'completed'
+          && Boolean(activeFormTitle)
+          && (obs.missingRequiredFields.length > 0 || obs.emptyEditableFields.length > 0)
+        )
+      )
     ) {
-      // 刚点开表单且仍有待填项时，温和展开悬浮对话便于边聊边填、随时改口
+      // 文字抽屉发起了协作且表单仍有待填项或等待补充时，温和展开悬浮对话便于边聊边填；语音模式保持页面清爽不强弹抽屉
       setAI(true);
       setAiMinimized(false);
     }
@@ -1448,8 +1503,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       const prompt = typeof detail?.prompt === 'string' ? detail.prompt.trim() : '';
       if (!prompt) return;
       const isVoiceSource = detail?.source === 'voice';
-      const hasUnsaved = isVoiceSource && hasNavigationGuardRef.current();
-      const shouldManualOnly = hasUnsaved || (isVoiceSource && detail?.autoExecute === false);
+      const coEditingSameView = isVoiceSource && coPilotActiveViewRef.current !== null && coPilotActiveViewRef.current === latestGuideViewRef.current;
+      const hasUnsaved = isVoiceSource && hasNavigationGuardRef.current() && !coEditingSameView;
+      const shouldManualOnly = hasUnsaved || (isVoiceSource && detail?.autoExecute === false && !coEditingSameView);
       if (hasUnsaved) {
         if (routeBaseRef.current === 'assistant') {
           toastRef.current(uiText('检测到未保存草稿，已暂停自动演示，请先保存或放弃更改后再试'));
@@ -1729,6 +1785,7 @@ function WorkspaceGuideHost({
   navigateHandlerRef,
   pendingAgentRouteRef,
   hasUnsavedGuardRef,
+  coPilotActiveViewRef,
   children,
 }: {
   route: Route;
@@ -1737,6 +1794,7 @@ function WorkspaceGuideHost({
   navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>;
   pendingAgentRouteRef: React.MutableRefObject<Route | null>;
   hasUnsavedGuardRef: React.MutableRefObject<(() => boolean) | null>;
+  coPilotActiveViewRef: React.MutableRefObject<string | null>;
   children: React.ReactNode;
 }) {
   const session = useMistSession();
@@ -1744,6 +1802,8 @@ function WorkspaceGuideHost({
   const aiScope = session.sessionKey + ':' + (workspace.workspace?.id ?? '');
   const voiceScope = aiScope + ':' + session.hasPermission('ai:chat');
   const guideView = resolveGuideViewKey(route);
+  const guideViewRef = React.useRef(guideView);
+  guideViewRef.current = guideView;
   const rawPageLabel = resolveGuideSectionLabel(guideView) || resolvePageLabel(route);
   const currentPageLabel = rawPageLabel ? uiText(rawPageLabel).trim().slice(0, 80) : undefined;
   const handleAgentNavigate = React.useCallback((rawView: string) => {
@@ -1764,8 +1824,8 @@ function WorkspaceGuideHost({
     agentSettledHandlerRef.current?.(event);
   }, [agentSettledHandlerRef]);
   const checkUnsavedChanges = React.useCallback(
-    () => Boolean(hasUnsavedGuardRef.current?.()),
-    [hasUnsavedGuardRef],
+    () => Boolean(hasUnsavedGuardRef.current?.()) && coPilotActiveViewRef.current !== guideViewRef.current,
+    [hasUnsavedGuardRef, coPilotActiveViewRef],
   );
   return (
     <PersonalAgentVoiceProvider scope={voiceScope} workspaceId={workspace.workspace?.id} hasUnsavedChanges={checkUnsavedChanges}>
@@ -1790,10 +1850,11 @@ export default function WorkspaceApp(props: WorkspaceProps) {
   const navigateHandlerRef = React.useRef<((next: Route) => void) | null>(null);
   const pendingAgentRouteRef = React.useRef<Route | null>(null);
   const hasUnsavedGuardRef = React.useRef<(() => boolean) | null>(null);
+  const coPilotActiveViewRef = React.useRef<string | null>(null);
   return (
     <MistWorkspaceProvider>
-      <WorkspaceGuideHost route={route} continuationHandlerRef={continuationHandlerRef} agentSettledHandlerRef={agentSettledHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} hasUnsavedGuardRef={hasUnsavedGuardRef}>
-        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} agentSettledHandlerRef={agentSettledHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} hasUnsavedGuardRef={hasUnsavedGuardRef} />
+      <WorkspaceGuideHost route={route} continuationHandlerRef={continuationHandlerRef} agentSettledHandlerRef={agentSettledHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} hasUnsavedGuardRef={hasUnsavedGuardRef} coPilotActiveViewRef={coPilotActiveViewRef}>
+        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} agentSettledHandlerRef={agentSettledHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} hasUnsavedGuardRef={hasUnsavedGuardRef} coPilotActiveViewRef={coPilotActiveViewRef} />
       </WorkspaceGuideHost>
     </MistWorkspaceProvider>
   );

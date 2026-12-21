@@ -1214,7 +1214,9 @@ export function AiGuideOverlay({
     };
 
     const revealSignature = `${modalRelay ? 'modal' : 'page'}:${effectiveIndex}:${step.target}`;
-    if (isNavTarget && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    const isMobileViewport = typeof window !== 'undefined' && (window.innerWidth || 1280) <= 760;
+    const skipMobileDrawerReveal = Boolean(agentMode && step.action === 'navigate' && isMobileViewport);
+    if (isNavTarget && !skipMobileDrawerReveal && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       if (revealedKeyRef.current !== revealSignature) {
         revealedKeyRef.current = revealSignature;
         window.dispatchEvent(new CustomEvent(AI_GUIDE_REVEAL_EVENT, { detail: { target: step.target } }));
@@ -1526,7 +1528,7 @@ export function AiGuideOverlay({
                     ? uiText('小竹协同 · 待你确认')
                     : ui`AI 引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
                 </span>
-                <IconButton icon={X} label="结束引导" size="sm" onClick={handleTakeover} />
+                <IconButton icon={X} label="结束引导" size="sm" onClick={onClose} />
               </div>
               {effectiveBanner && <div className="mist-guide-banner">{effectiveBanner}</div>}
               <div className="mist-guide-title">{uiText(step.title)}</div>

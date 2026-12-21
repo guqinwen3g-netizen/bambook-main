@@ -7,11 +7,12 @@ import '@fontsource/urbanist/600.css';
 import '@fontsource/jetbrains-mono/400.css';
 import '../../../styles/mist/mist.css';
 import { ensureEnglishCatalogue, interfaceLocale } from '../../../services/interfaceLanguage';
-import { tryRecoverFromChunkError } from './runtime/chunkRecovery';
 import { ReferenceApp } from './ReferenceApp';
 
+// 仅抑制 Vite 默认抛出的未捕获 preloadError（尤其是后台空闲预加载无关页面分包失败时绝不静默整页刷新掐断语音或聊天）；
+// 真正访问前台目标页面时的 250ms 重试与无感恢复统一由 pageRegistry + PageLoadBoundary 接管。
 window.addEventListener('vite:preloadError', event => {
-  if (tryRecoverFromChunkError()) event.preventDefault();
+  event.preventDefault();
 });
 
 const style = document.createElement('style');

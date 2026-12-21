@@ -29,6 +29,7 @@ export function usePersonalAgentVoice(
   const demoTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDemoRef = React.useRef<PendingVoiceUiDemo | null>(null);
   const demoSeqRef = React.useRef(0);
+  const userSpeakingRef = React.useRef(false);
   const onTaskRef = React.useRef(onTask); onTaskRef.current = onTask;
   const hasUnsavedChangesRef = React.useRef(hasUnsavedChanges); hasUnsavedChangesRef.current = hasUnsavedChanges;
   const liveScope = React.useRef(callScope); liveScope.current = callScope;
@@ -64,6 +65,7 @@ export function usePersonalAgentVoice(
   }, [isDirty]);
   const dispose = React.useCallback(() => {
     generation.current++;
+    userSpeakingRef.current = false;
     clearDemoTimer();
     const r = resources.current; resources.current = {};
     if (r.timer) clearInterval(r.timer);
@@ -194,9 +196,9 @@ export function usePersonalAgentVoice(
             if (context.state === 'closed') { fail('语音设备已关闭，已交办事项继续执行'); return; }
             setState(r.player?.isPlaying() ? 'speaking' : 'listening');
           }, 150);
-        } else if (message.type === 'speech_started') { r.player?.stop(); setReply(''); clearPendingUiDemo(); }
+        } else if (message.type === 'speech_started') { userSpeakingRef.current = true; r.player?.stop(); setReply(''); clearPendingUiDemo(); }
         else if (message.type === 'speech_stopped') { r.player?.stop(); setReply(''); }
-        else if (message.type === 'transcript') setTranscript(String(message.text ?? ''));
+        else if (message.type === 'transcript') { if (message.final) userSpeakingRef.current = false; setTranscript(String(message.text ?? '')); }
         else if (message.type === 'reply') setReply(previous => message.final ? String(message.text ?? '') : previous + String(message.text ?? ''));
         else if (message.type === 'audio') void r.player?.enqueue(message.audio).catch(() => fail('语音播放失败，请重试'));
         else if (message.type === 'task' && message.item?.id) {
@@ -264,24 +266,28 @@ export function usePersonalAgentVoice(
   const cancelUiDemo = React.useCallback(() => {
     clearPendingUiDemo();
   }, [clearPendingUiDemo]);
-  const reportUiDemoResult = React.useCallback((summary: string, options?: { speak?: boolean }) => {
+  const reportUiDemoResult = React.useCallback((summary: string, options?: { speak?: boolean; scope?: string }) => {
+    if (options?.scope && options.scope !== scope) return;
     const clean = summary.replace(/\s+/g, ' ').trim().slice(0, 360);
     if (!clean) return;
     const socket = resources.current.socket;
     if (socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'ui_demo_result', summary: clean, ...(options?.speak === false ? { speak: false } : {}) }));
+      // 若用户正在开口说话，仅静默更新服务端屏幕上下文，绝不插嘴打断用户发言。
+      const shouldSpeak = options?.speak !== false && !userSpeakingRef.current;
+      socket.send(JSON.stringify({ type: 'ui_demo_result', summary: clean, ...(shouldSpeak ? {} : { speak: false }) }));
     }
-  }, []);
+  }, [scope]);
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
     const onUiResult = (event: Event) => {
-      const detail = (event as CustomEvent<{ summary?: unknown; speak?: unknown }>).detail;
+      const detail = (event as CustomEvent<{ summary?: unknown; speak?: unknown; scope?: unknown }>).detail;
       if (typeof detail?.summary !== 'string' || !detail.summary.trim()) return;
+      if (typeof detail.scope === 'string' && detail.scope && detail.scope !== scope) return;
       reportUiDemoResult(detail.summary, { speak: detail.speak === false ? false : true });
     };
     window.addEventListener('mist:xiaozhu-ui-result', onUiResult);
     return () => window.removeEventListener('mist:xiaozhu-ui-result', onUiResult);
-  }, [reportUiDemoResult]);
+  }, [reportUiDemoResult, scope]);
   return { state, error, muted, transcript, reply, pendingUiDemo, start, end, toggleMute, interrupt, followTask, confirmUiDemo, cancelUiDemo, reportUiDemoResult };
 }
 

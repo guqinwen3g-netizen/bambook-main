@@ -998,5 +998,35 @@ class ReleaseSchemaGateTests(unittest.TestCase):
         own_manifest = json.loads((self.new / '.web-assets-own.json').read_text(encoding='utf-8'))
         self.assertEqual(own_manifest, ['ProductsPage-NewHash1.js', 'Shared-SameHash.js'])
 
+        # Re-activating the same release is strictly idempotent: carried chunks are never laundered into own_manifest
+        code2, err2 = self.run_release()
+        self.assertEqual(code2, 0, err2)
+        own_manifest_after = json.loads((self.new / '.web-assets-own.json').read_text(encoding='utf-8'))
+        self.assertEqual(own_manifest_after, ['ProductsPage-NewHash1.js', 'Shared-SameHash.js'])
+        self.assertEqual((new_assets / 'ProductsPage-OldHash1.js').read_bytes(), b'old-products-chunk')
+
+    def test_carried_web_asset_with_restrictive_source_mode_is_copied_world_readable(self):
+        release_tree(self.new, self.base)
+        old_assets = self.old / 'web/assets'
+        old_assets.mkdir(parents=True, exist_ok=True)
+        restricted = old_assets / 'PrivateUmask-OldHash9.js'
+        restricted.write_bytes(b'umask-0077-chunk')
+        restricted.chmod(0o600)
+        (self.old / '.web-assets-own.json').write_text(
+            json.dumps(['PrivateUmask-OldHash9.js']) + '\n',
+            encoding='utf-8',
+        )
+        new_assets = self.new / 'web/assets'
+        new_assets.mkdir(parents=True, exist_ok=True)
+        (new_assets / 'Index-NewHash9.js').write_bytes(b'new-index')
+
+        code, err = self.run_release()
+        self.assertEqual(code, 0, err)
+        carried = new_assets / 'PrivateUmask-OldHash9.js'
+        self.assertEqual(carried.read_bytes(), b'umask-0077-chunk')
+        self.assertEqual(stat.S_IMODE(carried.stat().st_mode) & 0o444, 0o444)
+        # Source file permission in previous release was not mutated via shared inode
+        self.assertEqual(stat.S_IMODE(restricted.stat().st_mode), 0o600)
+
 if __name__ == '__main__':
     unittest.main()

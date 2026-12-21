@@ -729,8 +729,8 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
     if (roleToggle) {
       return applyRoleToggleValue(roleToggle, value);
     }
-    // 兼容无原生 input 的自定义 combobox：尝试展开并按智能同义词唯一匹配点击 option
-    if (el.getAttribute('role') === 'combobox') {
+    // 兼容无原生 input 的自定义 combobox 或 <Dropdown aria-haspopup="menu">：尝试展开并按智能同义词唯一匹配点击 option
+    if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup') === 'menu') {
       if (isControlUnavailable(el)) return false;
       el.focus?.();
       el.click();
@@ -859,10 +859,18 @@ function scrollIntoViewIfNeeded(el: HTMLElement) {
   }
 }
 
-function isCustomButtonCombobox(el: HTMLElement): boolean {
-  if (el.getAttribute('role') !== 'combobox') return false;
+function findCustomDropdownTrigger(el: HTMLElement): HTMLElement | null {
   const tag = el.tagName.toLowerCase();
-  return tag !== 'input' && tag !== 'textarea' && tag !== 'select';
+  if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+    if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup') === 'menu') {
+      return el;
+    }
+  }
+  return el.querySelector<HTMLElement>('button[role="combobox"], [role="combobox"]:not(input):not(textarea):not(select), button[aria-haspopup="menu"]');
+}
+
+function isCustomButtonCombobox(el: HTMLElement): boolean {
+  return findCustomDropdownTrigger(el) !== null;
 }
 
 function isInputCombobox(el: HTMLElement): el is HTMLInputElement {
@@ -904,25 +912,27 @@ function isOptionInFloatingOverlay(opt: HTMLElement): boolean {
 
 export function findComboboxOptions(trigger: HTMLElement): HTMLElement[] {
   if (typeof document === 'undefined') return [];
-  const listboxId = trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-owns');
+  const actualTrigger = findCustomDropdownTrigger(trigger) ?? trigger;
+  const optionSelector = '[role="option"], [role="menuitemradio"], [role="menuitem"]';
+  const listboxId = actualTrigger.getAttribute('aria-controls') || actualTrigger.getAttribute('aria-owns');
   if (listboxId) {
     const controlled = document.getElementById(listboxId);
     if (isElementVisibleInDoc(controlled)) {
-      const opts = Array.from(controlled.querySelectorAll<HTMLElement>('[role="option"]'))
+      const opts = Array.from(controlled.querySelectorAll<HTMLElement>(optionSelector))
         .filter(opt => isElementVisibleInDoc(opt) && !isOptionDisabled(opt));
       if (opts.length) return opts;
     }
   }
 
-  const listboxes = Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"]'))
+  const listboxes = Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"], [role="menu"]'))
     .filter(box => isFloatingRoleOverlay(box, COMBOBOX_OVERLAY_EXCLUDE));
   for (let i = listboxes.length - 1; i >= 0; i -= 1) {
-    const opts = Array.from(listboxes[i].querySelectorAll<HTMLElement>('[role="option"]'))
+    const opts = Array.from(listboxes[i].querySelectorAll<HTMLElement>(optionSelector))
       .filter(opt => isOverlayNodeVisible(opt) && !isOptionDisabled(opt));
     if (opts.length) return opts;
   }
 
-  return Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+  return Array.from(document.querySelectorAll<HTMLElement>(optionSelector))
     .filter(opt => isOverlayNodeVisible(opt) && !isOptionDisabled(opt) && isOptionInFloatingOverlay(opt));
 }
 
@@ -942,7 +952,8 @@ function matchComboboxOptionDetailed(
   const candidates: SelectOptionCandidate<HTMLElement>[] = options.map(opt => {
     const text = normalizeOptionText(opt.textContent);
     const value = readOptionValue(opt);
-    const isPlaceholder = !value && /^(?:请选择|select\b|全部|--)/i.test(text);
+    const isMenuRadio = (opt.getAttribute('role') ?? '').toLowerCase() === 'menuitemradio';
+    const isPlaceholder = !isMenuRadio && !value && /^(?:请选择|select\b|全部|--)/i.test(text);
     return { item: opt, text, value, isPlaceholder };
   });
   return resolveSelectOptionMatch(candidates, targetValue, mode);
@@ -1676,6 +1687,55 @@ export class UiAgentExecutor {
     let prefetchedNext: { target: string; el: HTMLElement | null; routeKey: string } | null = null;
     const isPureMultiPageTour = this.steps.length >= 2
       && this.steps.every(s => (s.action ?? 'highlight') === 'navigate' && !s.requiresConfirm);
+    const verifyPostNavigation = async (
+      targetView: string,
+      beforeViewParam: string,
+      step: AiGuideStep,
+      i: number,
+    ): Promise<'ok' | 'cancelled'> => {
+      if (this.options.stepDelayMs > 0) {
+        if (!(await this.delay(48, token))) return 'cancelled';
+      } else {
+        await Promise.resolve();
+        if (this.isCancelled(token)) return 'cancelled';
+      }
+      const unsavedDialog = this.findUnsavedGuardDialog();
+      if (unsavedDialog) {
+        if (i === this.steps.length - 1) {
+          lastStepSafetyDowngraded = true;
+        }
+        this.emit({
+          status: 'waiting_confirm',
+          activeIndex: i,
+          currentStep: { ...step, action: 'highlight', tip: uiText('当前页面有未保存内容，请先确认是否离开') },
+          statusText: uiText('当前页面有未保存内容，请先确认是否离开'),
+        });
+        if (!(await this.waitForConfirmGate(token))) return 'cancelled';
+      } else if (targetView && beforeViewParam && typeof window !== 'undefined') {
+        const afterViewParam = (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit';
+        const normalizedTargetPath = normalizeCompareViewPath(targetView);
+        const normalizedBeforePath = normalizeCompareViewPath(beforeViewParam);
+        const normalizedAfterPath = normalizeCompareViewPath(afterViewParam);
+        if (
+          normalizedAfterPath === normalizedBeforePath
+          && normalizedTargetPath
+          && normalizedTargetPath !== normalizedBeforePath
+        ) {
+          if (i === this.steps.length - 1) {
+            lastStepSafetyDowngraded = true;
+          }
+          this.emit({
+            status: 'waiting_confirm',
+            activeIndex: i,
+            currentStep: { ...step, action: 'highlight', tip: uiText('页面未能自动切换，请确认后再继续') },
+            statusText: uiText('页面未能自动切换，请确认后再继续'),
+          });
+          if (!(await this.waitForConfirmGate(token))) return 'cancelled';
+        }
+      }
+      return 'ok';
+    };
+
     for (let i = 0; i < this.steps.length; i++) {
       if (!(await this.waitIfPaused(token))) return;
 
@@ -1685,8 +1745,9 @@ export class UiAgentExecutor {
         lastStepSafetyDowngraded = false;
       }
 
+      // 定位到真实目标控件前统一发 running，仅在确认目标就绪并进入门禁等待时才发 waiting_confirm，杜绝单步双倍触发与未挂载误报
       this.emit({
-        status: action === 'confirm_gate' || action === 'highlight' ? 'waiting_confirm' : 'running',
+        status: 'running',
         activeIndex: i,
         totalSteps: this.steps.length,
         currentStep: step,
@@ -1769,46 +1830,7 @@ export class UiAgentExecutor {
         }
 
         // 切页后先给弹窗/路由状态一个渲染拍点，若检测到未保存离开确认弹窗或真实 URL 视图未切换，立即暂停等待用户确认而非在旧页盲续跑
-        if (this.options.stepDelayMs > 0) {
-          if (!(await this.delay(48, token))) return;
-        } else {
-          await Promise.resolve();
-          if (this.isCancelled(token)) return;
-        }
-        const unsavedDialog = this.findUnsavedGuardDialog();
-        if (unsavedDialog) {
-          if (i === this.steps.length - 1) {
-            lastStepSafetyDowngraded = true;
-          }
-          this.emit({
-            status: 'waiting_confirm',
-            activeIndex: i,
-            currentStep: { ...step, action: 'highlight', tip: uiText('当前页面有未保存内容，请先确认是否离开') },
-            statusText: uiText('当前页面有未保存内容，请先确认是否离开'),
-          });
-          if (!(await this.waitForConfirmGate(token))) return;
-        } else if (targetView && beforeViewParam && typeof window !== 'undefined') {
-          const afterViewParam = (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit';
-          const normalizedTargetPath = normalizeCompareViewPath(targetView);
-          const normalizedBeforePath = normalizeCompareViewPath(beforeViewParam);
-          const normalizedAfterPath = normalizeCompareViewPath(afterViewParam);
-          if (
-            normalizedAfterPath === normalizedBeforePath
-            && normalizedTargetPath
-            && normalizedTargetPath !== normalizedBeforePath
-          ) {
-            if (i === this.steps.length - 1) {
-              lastStepSafetyDowngraded = true;
-            }
-            this.emit({
-              status: 'waiting_confirm',
-              activeIndex: i,
-              currentStep: { ...step, action: 'highlight', tip: uiText('页面未能自动切换，请确认后再继续') },
-              statusText: uiText('页面未能自动切换，请确认后再继续'),
-            });
-            if (!(await this.waitForConfirmGate(token))) return;
-          }
-        }
+        if ((await verifyPostNavigation(targetView, beforeViewParam, step, i)) === 'cancelled') return;
 
         // 切页后若存在 .mist-skel 骨架屏或 aria-busy 加载态（含两阶段路由+数据加载），先等待真实业务页面稳定渲染完成（最多 3500ms），再开始巡览停留计时
         if (this.options.stepDelayMs > 0) {
@@ -1867,6 +1889,9 @@ export class UiAgentExecutor {
       if (!el && action === 'click' && step.target.startsWith('nav.') && this.options.onNavigate) {
         const navView = step.target.slice(4).trim();
         if (navView && /^[a-z0-9/_:-]{1,80}$/i.test(navView)) {
+          const beforeNavView = typeof window !== 'undefined'
+            ? ((new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit')
+            : '';
           try {
             await this.options.onNavigate(navView, step);
           } catch (err) {
@@ -1878,6 +1903,7 @@ export class UiAgentExecutor {
             });
             return;
           }
+          if ((await verifyPostNavigation(navView, beforeNavView, step, i)) === 'cancelled') return;
           if (this.options.stepDelayMs > 0) {
             if (!(await this.waitForCanvasSettled(token, 3500))) return;
             if (!(await this.waitIfPaused(token))) return;
@@ -1958,10 +1984,16 @@ export class UiAgentExecutor {
           if (!(await this.waitForConfirmGate(token))) return;
           continue;
         }
+        const beforeClickNavView = step.target.startsWith('nav.') && typeof window !== 'undefined'
+          ? ((new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit')
+          : '';
         el.click();
-        if (step.target.startsWith('nav.') && this.options.stepDelayMs > 0) {
-          if (!(await this.waitForCanvasSettled(token, 3500))) return;
-          if (!(await this.waitIfPaused(token))) return;
+        if (step.target.startsWith('nav.')) {
+          if ((await verifyPostNavigation(step.target.slice(4).trim(), beforeClickNavView, step, i)) === 'cancelled') return;
+          if (this.options.stepDelayMs > 0) {
+            if (!(await this.waitForCanvasSettled(token, 3500))) return;
+            if (!(await this.waitIfPaused(token))) return;
+          }
         } else if (!(await this.delay(Math.min(this.options.stepDelayMs, 240), token))) {
           return;
         }
@@ -1973,8 +2005,9 @@ export class UiAgentExecutor {
         if (!(await this.delay(Math.min(this.options.stepDelayMs, 260), token))) return;
         if (!(await this.waitIfPaused(token))) return;
 
-        if (isCustomButtonCombobox(el)) {
-          if (isSensitiveActionTarget(step, el)) {
+        const customTrigger = findCustomDropdownTrigger(el);
+        if (customTrigger) {
+          if (isSensitiveActionTarget(step, el) || isSensitiveActionTarget(step, customTrigger)) {
             if (i === this.steps.length - 1) {
               lastStepSafetyDowngraded = true;
             }
@@ -1988,7 +2021,7 @@ export class UiAgentExecutor {
             if (!(await this.waitForConfirmGate(token))) return;
             continue;
           }
-          const result = await this.selectCustomButtonCombobox(el, step.value ?? '', token);
+          const result = await this.selectCustomButtonCombobox(customTrigger, step.value ?? '', token);
           if (result.outcome === 'cancelled' || this.isCancelled(token)) return;
           if (result.outcome === 'unavailable') {
             if (i === this.steps.length - 1) {

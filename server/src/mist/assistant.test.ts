@@ -2135,5 +2135,39 @@ describe('W176 assistant redaction, markupPercent scope, and guide input cap', (
       { currentView: 'cockpit', message: '帮我演示各个页面的操作' },
     );
     expect(tour.guideSteps.every(step => step.continueAfterMount === undefined)).toBe(true);
+
+    // 6) Red Team [P0-2]: 防止通过 step.view / step.value 篡改跳转目标越权跳往 manual / 未授权模块，以及非 nav.* 伪造 navigate
+    const spoofedNav = extractGuideSteps(
+      '跳转测试。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'nav.orders', view: 'manual', value: 'assistant', title: '订单管理', tip: '进入订单', action: 'navigate' },
+        { target: 'nav.products', view: 'company-settings', value: 'company-settings', title: '数字档案', tip: '进入档案', action: 'navigate' },
+        { target: 'home.focus', view: 'company-settings', value: 'manual', title: '今日焦点', tip: '仅高亮', action: 'navigate' },
+      ])
+      + '\n```',
+      allowed,
+      cockpitTargets,
+      { currentView: 'cockpit', message: '看看菜单' },
+    );
+    expect(spoofedNav.guideSteps).toEqual([
+      { target: 'nav.orders', title: '订单管理', tip: '进入订单', action: 'navigate' },
+      { target: 'nav.products', title: '数字档案', tip: '进入档案', action: 'navigate' },
+      { target: 'home.focus', title: '今日焦点', tip: '仅高亮', action: 'highlight' },
+    ]);
+
+    // 7) Red Team [P1-6]: 视图别名等价（settings <-> company-settings）不触发自跳桥接；续接模板字面量「打开」不误触跨页升级
+    const settingsTargets = [
+      { key: 'nav.company-settings', label: '公司管理', kind: 'button' },
+      { key: 'nav.orders', label: '订单管理', kind: 'button' },
+    ];
+    const aliasSamePage = extractGuideSteps(
+      '在当前设置页。\n```bambook-guide\n'
+      + JSON.stringify([{ target: 'settings.unmounted', title: '设置项', tip: '未挂载', action: 'click' }])
+      + '\n```',
+      new Set(settingsTargets.map(t => t.key)),
+      settingsTargets,
+      { currentView: 'company-settings', message: '打开设置项' },
+    );
+    expect(aliasSamePage.guideSteps).toEqual([]);
   });
 });

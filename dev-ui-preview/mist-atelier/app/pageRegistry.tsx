@@ -17,27 +17,39 @@ const load = (loader: () => Promise<PageModule>) => {
   }
   return entry.pending;
 };
-const loadWithTransientRetry = async (loader: PageLoader): Promise<PageModule> => {
+export const loadWithTransientRetry = async <T,>(loader: () => Promise<T>): Promise<T> => {
   try {
-    return await load(loader);
+    return await loader();
   } catch (failure) {
     if (!isChunkLoadError(failure)) throw failure;
     await new Promise<void>(resolve => { setTimeout(resolve, 250); });
-    return await load(loader);
+    return await loader();
   }
 };
-export function page(loader: PageLoader, pick: (module: PageModule) => unknown): React.LazyExoticComponent<React.FC> {
-  const component = React.lazy(() => {
+export function page(loader: PageLoader, pick: (module: PageModule) => unknown): React.FC {
+  const buildLazy = () => React.lazy(() => {
     const ready = cache.get(loader)?.ready;
     if (ready) {
       // React.lazy accepts a thenable. Resolve immediately when idle preloading has
       // already completed, so its first render does not flash the Suspense fallback.
       return { then: (resolve: (value: { default: React.FC }) => void) => resolve({ default: pick(ready) as React.FC }) } as unknown as Promise<{ default: React.FC }>;
     }
-    return loadWithTransientRetry(loader).then(module => ({ default: pick(module) as React.FC }));
+    return loadWithTransientRetry(() => load(loader)).then(
+      module => ({ default: pick(module) as React.FC }),
+      failure => {
+        // Rotate the lazy wrapper after rejection so React's internal Rejected status never permanently poisons future navigation to this route.
+        currentLazy = buildLazy();
+        throw failure;
+      },
+    );
   });
-  preloaders.set(component, loader);
-  return component;
+  let currentLazy = buildLazy();
+  const LazyRouteHost: React.FC = () => {
+    const ActiveLazy = currentLazy;
+    return <ActiveLazy />;
+  };
+  preloaders.set(LazyRouteHost, loader);
+  return LazyRouteHost;
 }
 export function preloadPage(component: React.FC): Promise<unknown> { const loader = preloaders.get(component); return loader ? load(loader) : Promise.resolve(); }
 export function pagePreloadKey(component: React.FC): PageLoader | React.FC { return preloaders.get(component) ?? component; }

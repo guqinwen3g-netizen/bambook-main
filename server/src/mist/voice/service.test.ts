@@ -652,3 +652,46 @@ it('forwards grounded ui_demo_result back to voice speech and exposes latest uiO
   expect(ctxPayload.uiObservation).toContain('新建数字档案');
   expect(ctxPayload.uiObservation).toContain('款号/SKU');
 });
+
+it('suppresses ui_demo_result voice interruption while user is speaking, redacts credentials, and enforces control intent keywords', async () => {
+  const b = binding();
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => messages.some(m => m.type === 'ready'));
+  socket.send(JSON.stringify({ type: 'bind_task', taskId: 'task-1' }));
+  await wait(() => messages.some(m => m.type === 'task' && m.item?.id === 'task-1'));
+
+  // 1) 用户正在说话（transcription.started -> 未 completed）：ui_demo_result 只静默更新观测上下文，绝不抢麦播报
+  provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started', item_id: 'utt-speaking' }));
+  await wait(() => messages.some(m => m.type === 'speech_started'));
+
+  const commitsBefore = received.filter(m => m.type === 'speech_text_buffer.commit').length;
+  socket.send(JSON.stringify({
+    type: 'ui_demo_result',
+    summary: '已填好品名，密钥 sk-secret1234567890abcdef 不得外泄',
+  }));
+
+  call('ctx-while-speaking', 'bambook_voice_context');
+  await wait(() => result('ctx-while-speaking'));
+  const obsPayload = JSON.parse(result('ctx-while-speaking').items[0].content[0].text);
+  expect(obsPayload.uiObservation).toContain('已填好品名');
+  expect(obsPayload.uiObservation).not.toContain('sk-secret1234567890abcdef');
+  expect(received.filter(m => m.type === 'speech_text_buffer.commit').length).toBe(commitsBefore);
+
+  // 2) 用户本轮语音仅陈述表单内容（不含暂停/恢复/取消控制意图），模型若被诱导误调 bambook_voice_control 会被服务端拒绝
+  transcript('款号填 WL-2026-08，克重 320', 'utt-speaking');
+  call('ctrl-no-intent', 'bambook_voice_control', { action: 'cancel' });
+  await wait(() => result('ctrl-no-intent'));
+  const ctrlRejected = JSON.parse(result('ctrl-no-intent').items[0].content[0].text);
+  expect(ctrlRejected.error).toBe(true);
+  expect(ctrlRejected.message).toContain('未识别到明确的任务暂停');
+  expect(b.control).not.toHaveBeenCalled();
+
+  // 3) JSON null 帧与 0 字节空二进制帧分别被 VOICE_INPUT_INVALID / VOICE_AUDIO_INVALID 安全拒绝
+  socket.send('null');
+  await wait(() => messages.some(m => m.code === 'VOICE_INPUT_INVALID'));
+
+  const b2 = { ...binding(), owner: 'company:sales-2' };
+  const conn2 = await connect(await service.issue(b2, 'http://127.0.0.1'));
+  conn2.socket.send(Buffer.alloc(0));
+  await wait(() => conn2.messages.some(m => m.code === 'VOICE_AUDIO_INVALID'));
+});

@@ -649,9 +649,28 @@ OWN_MANIFEST = '.web-assets-own.json'
 MAX_CARRY_FILES = 400
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def is_real_dir(path):
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+
+def ensure_public_mode(path):
+    info = os.lstat(path)
+    if stat.S_IMODE(info.st_mode) != 0o755 and info.st_uid == os.geteuid():
+        os.chmod(path, 0o755)
+
 def list_hashed_regular(assets_dir):
     out = []
-    if not os.path.isdir(assets_dir) or stat.S_ISLNK(os.lstat(assets_dir).st_mode):
+    if not is_real_dir(assets_dir):
         return out
     for name in sorted(os.listdir(assets_dir)):
         if not HASHED_ASSET_RE.match(name):
@@ -664,6 +683,20 @@ def list_hashed_regular(assets_dir):
         if stat.S_ISREG(info.st_mode):
             out.append(name)
     return out
+
+def read_manifest_if_valid(release):
+    manifest_path = os.path.join(release, OWN_MANIFEST)
+    try:
+        info = os.lstat(manifest_path)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        with open(manifest_path, 'r', encoding='utf-8') as f:
+            parsed = json.load(f)
+        if isinstance(parsed, list) and all(isinstance(n, str) and HASHED_ASSET_RE.match(n) for n in parsed):
+            return sorted(set(parsed))
+    except (OSError, ValueError):
+        return None
+    return None
 
 def write_own_manifest(release, names):
     path = os.path.join(release, OWN_MANIFEST)
@@ -685,33 +718,80 @@ def write_own_manifest(release, names):
         except FileNotFoundError:
             pass
 
-def read_prev_own(prev_release, prev_assets_dir):
-    manifest_path = os.path.join(prev_release, OWN_MANIFEST)
+def copy_public_asset(src, dst_dir, dst):
+    fd, tmp = tempfile.mkstemp(dir=dst_dir, prefix='.tmp-carry-')
     try:
-        info = os.lstat(manifest_path)
-        if stat.S_ISREG(info.st_mode):
-            with open(manifest_path, 'r', encoding='utf-8') as f:
-                parsed = json.load(f)
-            if isinstance(parsed, list):
-                return [n for n in parsed if isinstance(n, str) and HASHED_ASSET_RE.match(n)]
-    except (OSError, ValueError):
-        pass
-    return list_hashed_regular(prev_assets_dir)
+        with open(src, 'rb') as reader, os.fdopen(fd, 'wb') as writer:
+            fd = -1
+            shutil.copyfileobj(reader, writer, length=1 << 20)
+            writer.flush()
+            os.fsync(writer.fileno())
+            os.fchmod(writer.fileno(), 0o644)
+        try:
+            os.link(tmp, dst)
+            return True
+        except FileExistsError:
+            return False
+    except OSError as exc:
+        print(f'Warning: skipped unreadable previous asset {os.path.basename(src)}: {exc}', file=sys.stderr)
+        return False
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
 
 def carry(release, prev_release):
-    dst_dir = os.path.join(release, 'web', 'assets')
-    own_names = list_hashed_regular(dst_dir)
-    if not own_names:
+    web_dir = os.path.join(release, 'web')
+    dst_dir = os.path.join(web_dir, 'assets')
+    if not is_real_dir(web_dir) or not is_real_dir(dst_dir):
         return 0
-    write_own_manifest(release, own_names)
-    if not prev_release or prev_release == release:
-        return 0
-    prev_dir = os.path.join(prev_release, 'web', 'assets')
-    if not os.path.isdir(prev_dir) or stat.S_ISLNK(os.lstat(prev_dir).st_mode):
-        return 0
+    ensure_public_mode(web_dir)
+    ensure_public_mode(dst_dir)
+
+    # Idempotency: preserve the original own-manifest across re-activations of the same release
+    # so previously carried chunks are never laundered into own chunks.
+    existing_own = read_manifest_if_valid(release)
+    if existing_own is not None:
+        own_names = [n for n in existing_own if os.path.isfile(os.path.join(dst_dir, n))]
+    else:
+        own_names = list_hashed_regular(dst_dir)
+        if not own_names:
+            return 0
+        write_own_manifest(release, own_names)
+
     own_set = set(own_names)
+    same_release = bool(prev_release and os.path.realpath(prev_release) == os.path.realpath(release))
+    mutated = False
+    for name in os.listdir(dst_dir):
+        is_tmp = name.startswith('.tmp-carry-')
+        is_stale_carried = (not same_release) and bool(HASHED_ASSET_RE.match(name)) and (name not in own_set)
+        if is_tmp or is_stale_carried:
+            stale_path = os.path.join(dst_dir, name)
+            try:
+                if stat.S_ISREG(os.lstat(stale_path).st_mode):
+                    os.unlink(stale_path)
+                    mutated = True
+            except OSError:
+                pass
+
+    if not prev_release or same_release:
+        if mutated:
+            fsync_dir(dst_dir)
+        return 0
+    prev_web = os.path.join(prev_release, 'web')
+    prev_dir = os.path.join(prev_web, 'assets')
+    if not is_real_dir(prev_web) or not is_real_dir(prev_dir):
+        if mutated:
+            fsync_dir(dst_dir)
+        return 0
+
+    prev_own = read_manifest_if_valid(prev_release)
+    candidates = prev_own if prev_own is not None else list_hashed_regular(prev_dir)
     carried = 0
-    for name in read_prev_own(prev_release, prev_dir)[:MAX_CARRY_FILES]:
+    for name in candidates[:MAX_CARRY_FILES]:
         if name in own_set:
             continue
         src = os.path.join(prev_dir, name)
@@ -724,34 +804,24 @@ def carry(release, prev_release):
             continue
         if not stat.S_ISREG(info.st_mode):
             continue
-        try:
-            os.link(src, dst)
-            carried += 1
-        except OSError as exc:
-            if exc.errno == errno.EEXIST:
+        world_readable = (stat.S_IMODE(info.st_mode) & 0o444) == 0o444
+        if world_readable:
+            try:
+                os.link(src, dst)
+                carried += 1
+                mutated = True
                 continue
-            if exc.errno in (errno.EXDEV, errno.EPERM, errno.EACCES):
-                fd, tmp = tempfile.mkstemp(dir=dst_dir, prefix='.tmp-carry-')
-                try:
-                    with open(src, 'rb') as reader, os.fdopen(fd, 'wb') as writer:
-                        fd = -1
-                        shutil.copyfileobj(reader, writer, length=1 << 20)
-                        writer.flush()
-                        os.fsync(writer.fileno())
-                        os.fchmod(writer.fileno(), 0o644)
-                    os.link(tmp, dst)
-                    carried += 1
-                except FileExistsError:
-                    pass
-                finally:
-                    if fd >= 0:
-                        os.close(fd)
-                    try:
-                        os.unlink(tmp)
-                    except FileNotFoundError:
-                        pass
-            else:
-                raise
+            except OSError as exc:
+                if exc.errno == errno.EEXIST:
+                    continue
+                if exc.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES):
+                    raise
+        if copy_public_asset(src, dst_dir, dst):
+            carried += 1
+            mutated = True
+
+    if mutated:
+        fsync_dir(dst_dir)
     return carried
 
 release, prev_release = sys.argv[1], sys.argv[2]

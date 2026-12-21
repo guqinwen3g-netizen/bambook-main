@@ -22,8 +22,8 @@ export function Field({ label, required, hint, error, full, children, htmlFor,gr
       {(error || hint) && <span className="mist-field-hint" role={error ? 'alert' : undefined}>{uiText(error || hint)}</span>}
     </>;
   // Multiple individually labelled controls must not sit inside an implicit single-control label.
-  return group?<div className="mist-field" data-full={full||undefined} data-error={error?true:undefined} role="group" aria-labelledby={labelId}>{content}</div>
-    :<label className="mist-field" data-full={full||undefined} data-error={error?true:undefined} htmlFor={htmlFor}>{content}</label>;
+  return group?<div className="mist-field" data-full={full||undefined} data-required={required||undefined} data-error={error?true:undefined} role="group" aria-labelledby={labelId}>{content}</div>
+    :<label className="mist-field" data-full={full||undefined} data-required={required||undefined} data-error={error?true:undefined} htmlFor={htmlFor}>{content}</label>;
 }
 
 const PASTE_CURRENCY_CODE_PREFIX_RE = /^(?:USD|CNY|RMB|EUR|GBP|HKD|JPY)(?=[\s¥￥$€£\-.,\d]|$)/i;

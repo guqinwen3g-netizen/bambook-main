@@ -362,10 +362,11 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
   const current = options.find(o => o.value === value);
   const aiGuideOptions = serializeAiGuideOptions(options.map(optionLabel));
   const aiGuideValue = current ? optionLabel(current).replace(/\s+/g, ' ').trim() || undefined : undefined;
+  const aiGuideLabel = typeof label === 'string' ? (preserveLabel ? label : uiText(label)).replace(/\s+/g, ' ').trim() || undefined : undefined;
   return (
     <div className="mist-menu-wrap">
       <button ref={trigger} id={`${id}-trigger`} type="button" className="mist-chip" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
-        data-ai-guide-options={aiGuideOptions} data-ai-guide-value={aiGuideValue}
+        data-ai-guide-label={aiGuideLabel} data-ai-guide-options={aiGuideOptions} data-ai-guide-value={aiGuideValue}
         onClick={() => open ? close() : show()} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); show(); } }}>{preserveLabel ? label : uiText(label)}<b>{current ? optionLabel(current) : undefined}</b><Icon icon={ChevronDown} size="xs" /></button>
       {open && <Portal><div ref={menu} id={id} tabIndex={-1} className="mist-menu" role="menu" aria-labelledby={`${id}-trigger`} style={position}
         data-mist-owner={trigger.current?.closest('[role="dialog"]')?.id || undefined}

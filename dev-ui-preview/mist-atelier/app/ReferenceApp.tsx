@@ -4,6 +4,7 @@ import { LegacyStartup } from '../../../components/mist/LegacyStartup';
 import { publicEntryForHost } from '../../../server/src/shared/bambookPublicOrigins';
 import { localizedPageTitle, uiText, useInterfaceLanguage, type InterfaceLocale } from '../../../services/interfaceLanguage';
 import { PageLoadBoundary, WorkspaceLoading } from './PageLoading';
+import { loadWithTransientRetry } from './pageRegistry';
 import { PublicEntry, publicEntryMode } from './PublicEntry';
 import { readMistRoute, writeMistRoute, type NavCtx } from './nav';
 import { pageDocumentTitle } from './pageTitle';
@@ -16,7 +17,7 @@ export { approverMissing, settingsGap } from './routeAccess';
 export { isListState, nextScrollKey, readMistRoute, writeMistRoute } from './nav';
 
 const loadWorkspace = () => import('./WorkspaceApp');
-const WorkspaceApp = React.lazy(loadWorkspace);
+const WorkspaceApp = React.lazy(() => loadWithTransientRetry(loadWorkspace));
 let workspacePreloadRequested = false;
 const warmWorkspace = () => {
   if (workspacePreloadRequested) return;

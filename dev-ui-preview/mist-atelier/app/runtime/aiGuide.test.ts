@@ -2458,18 +2458,21 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       expect(document.body.querySelector('.mist-ui-agent-bar[data-agent-status="error"]')).toBeNull();
       expect(settledEvents.some(e => e.kind === 'awaiting_user_input' && e.assistantMessage?.includes('品名和规格'))).toBe(true);
 
-      // 2) confirm_gate 模式下头部显示「小竹协同 · 待你确认」；教学模式 (!agentMode) 保留「AI 引导 · 第 1 / 2 步」
+      // 2) confirm_gate 模式下头部显示「小竹协同 · 待你确认」，且 waiting_confirm 严格只触发一次（无双倍播报）；教学模式 (!agentMode) 保留「AI 引导 · 第 1 / 2 步」
+      const confirmCountBefore = settledEvents.filter(e => e.kind === 'waiting_confirm').length;
       await act(async () => {
         api!.startGuide(
           [{ target: 'products.save', title: '核对并保存', tip: '确认无误后点击保存', action: 'confirm_gate', requiresConfirm: true }],
-          { intent: '保存档案' },
+          { intent: '保存档案', origin: 'voice' },
         );
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(80);
       });
       expect(document.body.querySelector('.mist-guide-card')?.textContent).toContain('小竹协同 · 待你确认');
-      expect(settledEvents.some(e => e.kind === 'waiting_confirm' && e.confirmTargetLabel === '核对并保存')).toBe(true);
+      const confirmEvents = settledEvents.slice(confirmCountBefore).filter(e => e.kind === 'waiting_confirm');
+      expect(confirmEvents).toHaveLength(1);
+      expect(confirmEvents[0]).toMatchObject({ kind: 'waiting_confirm', confirmTargetLabel: '核对并保存', origin: 'voice' });
 
       await act(async () => {
         api!.startGuide([

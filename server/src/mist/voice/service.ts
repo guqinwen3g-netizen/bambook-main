@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentTaskView } from '../../shared/mistAgentTasks';
 import { MistApiError } from '../errors';
+import { redactCredentials } from '../redactCredentials';
 import { samePublicOrigin } from '../../shared/bambookPublicOrigins';
 import { VOICE_ENDPOINT, VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, voiceConfig, voiceSession, voiceSpeak, voiceText, voiceToolResult, type VoiceConfig } from './protocol';
 
@@ -19,6 +20,9 @@ const isLoopbackHost = (host: string) => /^(localhost|127\.0\.0\.1)(:\d+)?$/.tes
 const TICKET_TTL = 30_000, CALL_TTL = 15 * 60_000, MAX_BUFFER = 1_048_576;
 const VOICE_MSG_RATE_PER_SEC = 120, VOICE_MSG_BURST = 300;
 const VOICE_BYTE_RATE_PER_SEC = 128_000, VOICE_BYTE_BURST = 320_000;
+const VOICE_OBSERVATION_TTL_MS = 5 * 60_000;
+const VOICE_USER_SPEAKING_MAX_MS = 15_000;
+const VOICE_CONTROL_INTENT_RE = /(?:暂停|停下|先停|停一下|等一下|停止|取消|终止|别做|算了|不用做|继续|恢复|接着|\b(?:pause|stop|cancel|abort|resume|continue)\b)/i;
 const ACCESS_CHANGED_CODE = 'VOICE_ACCESS_CHANGED';
 const ACCESS_CHANGED_MESSAGE = '语音授权已变化，请重新连接';
 export type VoiceBinding = {
@@ -127,7 +131,9 @@ export class MistVoiceService {
     try { provider = this.options.connect?.(config) ?? new WebSocket(VOICE_ENDPOINT, { headers: { 'X-Api-Key': config.apiKey, 'X-Api-Connect-Id': randomUUID() }, handshakeTimeout: 10_000, maxPayload: MAX_BUFFER, perMessageDeflate: false }); }
     catch { this.releaseOwner(binding.owner, ticket.id); browser.close(1011, '语音连接失败'); return; }
     let closed = false, ready = false, polling = false, taskId = binding.taskId;
-    let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', latestUiObservation = '', authAt = this.now(), utterance = 0;
+    let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', latestUiObservation = '', latestUiObservationAt = 0, authAt = this.now(), utterance = 0;
+    let userSpeaking = false, userSpeakingAt = 0;
+    let uiResultWindowAt = this.now(), uiResultCount = 0, lastSpokenUiSummary = '', lastSpokenUiAt = 0;
     let frameAt = this.now(), msgTokens = VOICE_MSG_BURST, byteTokens = VOICE_BYTE_BURST, lastPongAt = this.now(), pingAt = this.now();
     let bindWindowAt = this.now(), bindCount = 0, pendingBindTaskId: string | undefined;
     let bindingChange: Promise<void> = Promise.resolve();
@@ -234,9 +240,12 @@ export class MistVoiceService {
       if (closed || stopIfRestricted(task)) return;
       if (name === 'bambook_voice_context') {
         if (Object.keys(args).length) fail('INVALID_INPUT', '上下文不接受额外参数');
+        const freshObservation = latestUiObservation && this.now() - latestUiObservationAt <= VOICE_OBSERVATION_TTL_MS
+          ? latestUiObservation
+          : '';
         return {
           task: task ? { name: task.name, state: task.state, instructions: task.instructions, checkpoint: task.checkpoint, result: task.result, questions: task.questions, requiresPageConfirmation: task.waitingProposalIds.length > 0 } : null,
-          ...(latestUiObservation ? { uiObservation: latestUiObservation } : {}),
+          ...(freshObservation ? { uiObservation: freshObservation } : {}),
         };
       }
       if (name === 'bambook_voice_interrupt') {
@@ -255,6 +264,7 @@ export class MistVoiceService {
       if (name !== 'bambook_voice_task' && name !== 'bambook_voice_control') fail('FORBIDDEN', '语音工具不可用', 403);
       if (name === 'bambook_voice_task' && Object.keys(args).length) fail('INVALID_INPUT', '交办不接受改写后的内容');
       if (name === 'bambook_voice_control' && (!task || Object.keys(args).some(k => k !== 'action') || !['pause', 'resume', 'cancel'].includes(String(args.action)))) fail('INVALID_INPUT', '请指定当前任务和操作');
+      if (name === 'bambook_voice_control' && !VOICE_CONTROL_INTENT_RE.test(spokenText)) fail('INVALID_INPUT', '未识别到明确的任务暂停、继续或取消指令');
       if (!spokenText.trim() || !spokenKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要办理的事项');
       if (consumedTranscript === spokenKey) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
       // A provider cannot replace the user's actual final words with an invented
@@ -290,9 +300,9 @@ export class MistVoiceService {
       if (payload.type === 'session.created') { ready = true; clearTimeout(handshake); send({ type: 'ready', id: ticket.id, inputSampleRate: VOICE_INPUT_RATE, outputSampleRate: VOICE_OUTPUT_RATE }); return; }
       if (payload.type === 'error') { error('VOICE_PROVIDER_FAILED', '语音服务暂不可用，请稍后重试'); return; }
       if (payload.type === 'session.closed') { close(); return; }
-      if (payload.type === 'conversation.item.input_audio_transcription.started') { transcript = ''; transcriptKey = ''; utterance++; interrupt(); send({ type: 'speech_started' }); return; }
+      if (payload.type === 'conversation.item.input_audio_transcription.started') { transcript = ''; transcriptKey = ''; utterance++; userSpeaking = true; userSpeakingAt = this.now(); interrupt(); send({ type: 'speech_started' }); return; }
       if (payload.type === 'conversation.item.input_audio_transcription.delta') { send({ type: 'transcript', final: false, text: voiceText(payload) }); return; }
-      if (payload.type === 'conversation.item.input_audio_transcription.completed') { transcript = voiceText(payload); transcriptKey = digest(utterance + ':' + transcript); send({ type: 'transcript', final: true, text: transcript }); return; }
+      if (payload.type === 'conversation.item.input_audio_transcription.completed') { userSpeaking = false; transcript = voiceText(payload); transcriptKey = digest(utterance + ':' + transcript); send({ type: 'transcript', final: true, text: transcript }); return; }
       if (payload.type === 'response.function_call_arguments.done') {
         const items = Array.isArray(payload.items) ? payload.items : payload.items ? [payload.items] : [];
         for (const item of items.slice(0, 5)) {
@@ -338,19 +348,21 @@ export class MistVoiceService {
       else if (payload.type === 'response.output_audio.done') send({ type: 'audio_done' });
     });
     browser.on('message', (raw, binary) => {
-      if (!ready || closed) return;
+      if (closed) return;
       const data = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
       const now = this.now();
       const elapsedSec = Math.max(0, (now - frameAt) / 1000);
       frameAt = now;
       msgTokens = Math.min(VOICE_MSG_BURST, msgTokens + elapsedSec * VOICE_MSG_RATE_PER_SEC) - 1;
       byteTokens = Math.min(VOICE_BYTE_BURST, byteTokens + elapsedSec * VOICE_BYTE_RATE_PER_SEC) - data.length;
-      if (msgTokens < 0 || byteTokens < 0) { error('VOICE_RATE_LIMIT', '语音传输过快，请重新连接'); return; }
+      if (!(msgTokens >= 0 && byteTokens >= 0)) { error('VOICE_RATE_LIMIT', '语音传输过快，请重新连接'); return; }
+      if (!ready) return;
       if (binary) {
-        if (data.length % 2 || data.length > 6400) { error('VOICE_AUDIO_INVALID', '语音格式无效'); return; }
+        if (data.length === 0 || data.length % 2 || data.length > 6400) { error('VOICE_AUDIO_INVALID', '语音格式无效'); return; }
         upstream({ type: 'input_audio_buffer.append', event_id: randomUUID(), audio: data.toString('base64') }); return;
       }
       let message: any; try { message = JSON.parse(data.toString()); } catch { error('VOICE_INPUT_INVALID', '语音请求无效'); return; }
+      if (!message || typeof message !== 'object' || Array.isArray(message)) { error('VOICE_INPUT_INVALID', '语音请求无效'); return; }
       if (message.type === 'interrupt') interrupt();
       else if (message.type === 'mute' && typeof message.muted === 'boolean') upstream({ type: message.muted ? 'input_audio_mute.commit' : 'input_audio_unmute.commit', event_id: randomUUID() });
       else if (message.type === 'bind_task' && typeof message.taskId === 'string' && message.taskId.length <= 100 && !Object.keys(message).some(key => !['type', 'taskId'].includes(key))) {
@@ -371,9 +383,18 @@ export class MistVoiceService {
         });
       }
       else if (message.type === 'ui_demo_result' && typeof message.summary === 'string' && message.summary.trim().length > 0 && message.summary.length <= 400 && (message.speak === undefined || typeof message.speak === 'boolean') && !Object.keys(message).some(key => !['type', 'summary', 'speak'].includes(key))) {
-        const cleanSummary = message.summary.replace(/\s+/g, ' ').trim().slice(0, 300);
+        const ts = this.now();
+        if (ts - uiResultWindowAt >= 10_000) { uiResultWindowAt = ts; uiResultCount = 0; }
+        if (++uiResultCount > 8) return;
+        const cleanSummary = redactCredentials(message.summary.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 300);
+        if (!cleanSummary) return;
         latestUiObservation = cleanSummary;
-        if (message.speak !== false && ready) {
+        latestUiObservationAt = ts;
+        const activelySpeaking = userSpeaking && (ts - userSpeakingAt < VOICE_USER_SPEAKING_MAX_MS);
+        const duplicateRecentSpeech = cleanSummary === lastSpokenUiSummary && (ts - lastSpokenUiAt < 3000);
+        if (message.speak !== false && ready && !activelySpeaking && !duplicateRecentSpeech) {
+          lastSpokenUiSummary = cleanSummary;
+          lastSpokenUiAt = ts;
           upstream(voiceSpeak(cleanSummary, '界面操作已完成，请查看当前页面。'));
         }
       }

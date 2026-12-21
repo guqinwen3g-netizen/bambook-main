@@ -78,8 +78,11 @@ export type AiGuideResumableTakeover = {
   completedSteps: number;
 };
 
+export type AiGuideOrigin = 'voice' | 'drawer';
+
 export type StartGuideOptions = {
   intent?: string;
+  origin?: AiGuideOrigin;
 };
 
 export type AiGuideContextValue = {
@@ -387,9 +390,12 @@ function readFormControlMeta(el: HTMLElement, intentHint?: string): Pick<GuideTa
   const control = findDirectFormControl(el);
   const meta: Pick<GuideTargetDescriptor, 'required' | 'currentValue' | 'options'> = {};
 
+  const fieldWrap = el.closest('.mist-field');
   const required = Boolean(
     el.getAttribute('aria-required') === 'true'
-    || (control && ((control as HTMLInputElement).required === true || control.getAttribute('aria-required') === 'true')),
+    || (control && ((control as HTMLInputElement).required === true || control.getAttribute('aria-required') === 'true'))
+    || fieldWrap?.hasAttribute('data-required')
+    || Boolean(fieldWrap?.querySelector('.mist-field-label em')),
   );
   if (required) meta.required = true;
 
@@ -404,7 +410,8 @@ function readFormControlMeta(el: HTMLElement, intentHint?: string): Pick<GuideTa
 
       if (control instanceof HTMLSelectElement) {
         const selected = control.selectedOptions?.[0];
-        const val = explicitValue || truncateCurrentValue(selected?.textContent || control.value || '');
+        const isUnselectedPlaceholder = control.value === '' && (!selected || selected.value === '');
+        const val = explicitValue || (isUnselectedPlaceholder ? '' : truncateCurrentValue(selected?.textContent || control.value || ''));
         if (val) meta.currentValue = val;
         if (explicitOptions.length) {
           meta.options = selectPrioritizedOptions(explicitOptions, intentHint);
@@ -455,10 +462,14 @@ function readFormControlMeta(el: HTMLElement, intentHint?: string): Pick<GuideTa
   }
 
   if (el.getAttribute('role') === 'combobox' || el.hasAttribute('data-ai-guide-options') || el.hasAttribute('data-ai-guide-value')) {
-    const val = truncateCurrentValue(
-      el.dataset.aiGuideValue || el.getAttribute('aria-valuetext') || el.textContent || '',
-    );
-    if (val) meta.currentValue = val;
+    const rawComboVal = el.dataset.aiGuideValue
+      || el.getAttribute('aria-valuetext')
+      || (el.getAttribute('aria-haspopup') === 'menu' ? '' : el.textContent)
+      || '';
+    const cleanComboVal = truncateCurrentValue(rawComboVal);
+    if (cleanComboVal && !/^(?:请选择.*|选择.*|select\b.*|--|—)$/i.test(cleanComboVal)) {
+      meta.currentValue = cleanComboVal;
+    }
     const explicitOptions = parseAiGuideOptions(el.dataset.aiGuideOptions);
     if (explicitOptions.length) {
       meta.options = explicitOptions;
@@ -1492,7 +1503,9 @@ export type AiGuideContinuationResult =
 export type AiGuideSettledEvent = {
   kind: 'completed' | 'waiting_confirm' | 'awaiting_user_input' | 'error';
   intent: string;
+  origin: AiGuideOrigin;
   confirmTargetLabel?: string;
+  statusText?: string;
   errorMessage?: string;
   assistantMessage?: string;
 };
@@ -1528,11 +1541,16 @@ export type AiGuideProviderProps = {
 type ContinuationSession = {
   token: number;
   intent: string;
+  origin: AiGuideOrigin;
   round: number;
   completedSteps: number;
   cancelled: boolean;
   /** 本轮会话最近一次执行过动作的指纹及其对应的页面控件签名，用于跨轮死循环熔断。 */
   lastActionFingerprints: Map<string, string>;
+  /** 已派发过 waiting_confirm 回执的步骤标识集合，防止单步重复触发双倍语音播报。 */
+  notifiedConfirmSteps: Set<string>;
+  /** 最近一次停在 waiting_confirm 的步骤索引，用于用户亲自点击门禁收尾时抑制冗余 completed 播报。 */
+  lastWaitingConfirmIndex: number | null;
   /** 发生错误或熔断时的重试源（重跑续接或重试当前批次剩余步骤）。 */
   retrySource: { kind: 'continuation'; completedInBatch: number } | { kind: 'steps'; steps: AiGuideStep[] } | null;
 };
@@ -1577,10 +1595,13 @@ function createEmptyContinuationSession(token = 0): ContinuationSession {
   return {
     token,
     intent: '',
+    origin: 'drawer',
     round: 0,
     completedSteps: 0,
     cancelled: true,
     lastActionFingerprints: new Map(),
+    notifiedConfirmSteps: new Set(),
+    lastWaitingConfirmIndex: null,
     retrySource: null,
   };
 }
@@ -1654,6 +1675,7 @@ export function AiGuideProvider({
     onAgentSettledRef.current?.({
       kind: 'error',
       intent: continuationSessionRef.current.intent,
+      origin: continuationSessionRef.current.origin,
       errorMessage: message,
     });
   }, []);
@@ -1759,14 +1781,16 @@ export function AiGuideProvider({
           && typeof nextRawSteps === 'object'
           && nextRawSteps.kind === 'awaiting_user_input'
         ) {
-          session.round = nextRound;
-          session.completedSteps = totalCompleted;
-          session.retrySource = null;
+          const settledIntent = session.intent;
+          const settledOrigin = session.origin;
+          continuationSessionRef.current = createEmptyContinuationSession(continuationTokenRef.current);
+          executorRef.current?.stop();
           setAgentStatus('completed');
           setActiveGuide(prev => (prev?.agentMode ? null : prev));
           onAgentSettledRef.current?.({
             kind: 'awaiting_user_input',
-            intent: session.intent,
+            intent: settledIntent,
+            origin: settledOrigin,
             assistantMessage: nextRawSteps.message,
           });
           return;
@@ -1811,8 +1835,15 @@ export function AiGuideProvider({
           });
           executorRef.current?.start(nextSteps);
         } else {
+          const settledIntent = session.intent;
+          const settledOrigin = session.origin;
           setAgentStatus('idle');
           setActiveGuide({ steps: nextSteps, activeIndex: 0 });
+          onAgentSettledRef.current?.({
+            kind: 'completed',
+            intent: settledIntent,
+            origin: settledOrigin,
+          });
         }
       } catch (err) {
         if (unmountedRef.current || continuationTokenRef.current !== token || session.cancelled) return;
@@ -1857,25 +1888,38 @@ export function AiGuideProvider({
         }
         setAgentStatus(execState.status);
         if (execState.status === 'idle' || execState.status === 'completed' || execState.status === 'taken_over') {
+          const session = continuationSessionRef.current;
+          const finishedRightAfterConfirmGate = (
+            execState.status === 'completed'
+            && session.lastWaitingConfirmIndex !== null
+            && session.lastWaitingConfirmIndex === Math.max(0, execState.totalSteps - 1)
+          );
           setActiveGuide(prev => (prev?.agentMode ? null : prev));
-          if (execState.status === 'completed') {
+          if (execState.status === 'completed' && !finishedRightAfterConfirmGate) {
             onAgentSettledRef.current?.({
               kind: 'completed',
-              intent: continuationSessionRef.current.intent,
+              intent: session.intent,
+              origin: session.origin,
             });
           }
           return;
         }
-        if (
-          execState.status === 'waiting_confirm'
-          && execState.currentStep
-          && (execState.currentStep.action === 'confirm_gate' || execState.currentStep.requiresConfirm)
-        ) {
-          onAgentSettledRef.current?.({
-            kind: 'waiting_confirm',
-            intent: continuationSessionRef.current.intent,
-            confirmTargetLabel: execState.currentStep.title,
-          });
+        if (execState.status === 'waiting_confirm' && execState.currentStep) {
+          const session = continuationSessionRef.current;
+          const dedupeKey = `${session.token}:${session.round}:${execState.activeIndex}:${execState.statusText}`;
+          session.lastWaitingConfirmIndex = execState.activeIndex;
+          if (!session.notifiedConfirmSteps.has(dedupeKey)) {
+            session.notifiedConfirmSteps.add(dedupeKey);
+            onAgentSettledRef.current?.({
+              kind: 'waiting_confirm',
+              intent: session.intent,
+              origin: session.origin,
+              confirmTargetLabel: (execState.currentStep.action === 'confirm_gate' || execState.currentStep.requiresConfirm)
+                ? execState.currentStep.title
+                : undefined,
+              statusText: execState.statusText,
+            });
+          }
         }
         setActiveGuide(prev => {
           if (!prev || !prev.agentMode) return prev;
@@ -1949,6 +1993,8 @@ export function AiGuideProvider({
     const prevBase = baseGuideView(prevNormalized);
 
     if (nextBase === 'assistant') {
+      resumableTakeoverRef.current = null;
+      setResumableTakeover(null);
       setActiveGuide(null);
       return;
     }
@@ -2241,10 +2287,13 @@ export function AiGuideProvider({
     continuationSessionRef.current = {
       token: continuationTokenRef.current,
       intent: saved.intent,
+      origin: 'drawer',
       round: Math.min(saved.round, Math.max(0, MAX_CONTINUATION_ROUNDS - 1)),
       completedSteps: saved.completedSteps,
       cancelled: false,
       lastActionFingerprints: new Map(),
+      notifiedConfirmSteps: new Set(),
+      lastWaitingConfirmIndex: null,
       retrySource: null,
     };
     triggerContinuationRef.current(0, { resumedAfterHumanIntervention: true });
@@ -2292,10 +2341,13 @@ export function AiGuideProvider({
     continuationSessionRef.current = {
       token: continuationTokenRef.current,
       intent: typeof options?.intent === 'string' ? options.intent.trim() : '',
+      origin: options?.origin ?? 'drawer',
       round: 0,
       completedSteps: 0,
       cancelled: false,
       lastActionFingerprints: new Map(),
+      notifiedConfirmSteps: new Set(),
+      lastWaitingConfirmIndex: null,
       retrySource: null,
     };
     if (hasExecutableAgentSteps(steps)) {
