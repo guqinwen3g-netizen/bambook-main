@@ -14,8 +14,8 @@ export type Route = RouteTarget & { view: string; id?: string };
 export function rememberMistSource(route:Route, sourcePosition:SourcePosition) {
   if (route.view===sourcePosition.view) history.replaceState({...history.state,mistRoute:{...route,sourcePosition}},'');
 }
-/** keepScroll: selecting a row inside the same list (preview) must not jump the page back to the top. */
-export type GoOptions = { keepScroll?: boolean };
+/** keepScroll: selecting a row inside the same list (preview) must not jump the page back to the top. replace: replace current history entry instead of pushing. */
+export type GoOptions = { keepScroll?: boolean; replace?: boolean };
 export type NavCtx = {
   route: Route; go: (view: string, id?: string, target?: RouteTarget, options?: GoOptions) => void;
   theme: ThemeMode; toggleTheme: () => void;
@@ -54,8 +54,13 @@ export function writeMistRoute(route: Route, options: GoOptions = {}) {
     if (route[key]) url.searchParams.set(key, route[key]!); else url.searchParams.delete(key);
   }
   const rawDepth = Number(history.state?.mistDepth);
-  const nextDepth = (Number.isFinite(rawDepth) ? rawDepth : 0) + 1;
-  history.pushState({ ...history.state, mistRoute: route, mistListState: isListState(route, options), mistDepth: nextDepth }, '', url);
+  if (options.replace) {
+    const safeDepth = Number.isFinite(rawDepth) ? rawDepth : 0;
+    history.replaceState({ ...history.state, mistRoute: route, mistListState: isListState(route, options), mistDepth: safeDepth }, '', url);
+  } else {
+    const nextDepth = (Number.isFinite(rawDepth) ? rawDepth : 0) + 1;
+    history.pushState({ ...history.state, mistRoute: route, mistListState: isListState(route, options), mistDepth: nextDepth }, '', url);
+  }
 }
 /** A list position: the list itself or a row picked for its in-page preview (not a full page). */
 export function isListState(route: Route, options: GoOptions = {}) { return !route.detail && (!route.id || !!options.keepScroll); }

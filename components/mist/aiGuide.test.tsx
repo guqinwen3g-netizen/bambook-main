@@ -748,7 +748,7 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     expect(host.querySelector('.mist-guide-card')).toBeNull();
   });
 
-  it('W32/W76/W78 B1: hides capsule on palette, orders scrim (40) < capsule/float (41) < dialog/drawer/palette (42) < menu (43) < cursor (50), preserves scrollbar rule, and avoids mid-word EN truncation in modal relay', () => {
+  it('W32/W76/W78/W6-C B1: hides capsule on palette, orders scrim (40) < dialog/drawer/palette (42) < capsule/float (43) < menu/notices (44) < cursor (50), preserves scrollbar rule, and avoids mid-word EN truncation in modal relay', () => {
     const patternsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/patterns.css'), 'utf8');
     const componentsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/components.css'), 'utf8');
     expect(patternsCss).toContain('.mist-root:has(> .mist-palette) > .mist-ai-capsule');
@@ -759,8 +759,8 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     expect(patternsCss).toContain('z-index: calc(var(--mist-z-overlay) + 10);');
     expect(patternsCss).not.toContain('z-index: 12002');
     expect(componentsCss).toMatch(/\.mist-scrim\s*\{[^}]*z-index:\s*var\(--mist-z-overlay\)/);
-    expect(componentsCss).toMatch(/\.mist-ai-float\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*1\)/);
-    expect(componentsCss).toMatch(/\.mist-ai-capsule\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*1\)/);
+    expect(componentsCss).toMatch(/\.mist-ai-float\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*3\)/);
+    expect(componentsCss).toMatch(/\.mist-ai-capsule\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*3\)/);
     expect(componentsCss).toMatch(/\.mist-palette\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*2\)/);
     expect(componentsCss).toMatch(/\.mist-drawer\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*2\)/);
     expect(componentsCss).toMatch(/\.mist-dialog\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*2\)/);

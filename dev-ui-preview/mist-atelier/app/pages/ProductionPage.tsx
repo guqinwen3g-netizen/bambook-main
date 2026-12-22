@@ -151,7 +151,7 @@ export function ProductionPage() {
     setSelectedId(null);
     if (route.id || route.productionId || syncedProdRouteIdRef.current) {
       syncedProdRouteIdRef.current = null;
-      (go as (view: string, id?: string, target?: Record<string, unknown>, options?: { keepScroll?: boolean; replace?: boolean }) => void)('production-board', undefined, undefined, { keepScroll: true, replace: true });
+      go('production-board', undefined, undefined, { keepScroll: true, replace: true });
     }
   };
   const pendingDraftSyncRef = React.useRef<{ productionId: string; epoch: number; scope: string; targetRevision?: number } | null>(null);

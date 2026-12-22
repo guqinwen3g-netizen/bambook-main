@@ -694,7 +694,7 @@ export function EmailsPage() {
       if (followUpLockRef.current === token) followUpLockRef.current = null;
     }
   };
-  const selectedTitle = selected ? (selected.kind === 'draft' ? selected.draft.subject || '（无主题草稿）' : selected.kind === 'send' ? selected.send.subject : selected.message.subject) : '邮件';
+  const selectedTitle = selected ? (selected.kind === 'draft' ? selected.draft.subject || uiText('（无主题草稿）') : selected.kind === 'send' ? selected.send.subject : selected.message.subject) : uiText('邮件');
   const selectedSub = selected?.kind === 'message' ? addressText([selected.message.from], locale) : selected?.kind === 'send' ? '待发送' : selected ? '草稿' : undefined;
 
   return <div className="mist-mail-page">
