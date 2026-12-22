@@ -330,7 +330,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
       {basis !== 'quote' && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("核算暂估月份")} value={month} onChange={e => setMonth(e.target.value)} /></Field>}
     </Toolbar>
     {basis !== 'quote' && rows.some(r => r.status === 'norate') && <div className="mist-section"><Banner tone="warn" title={uiText("部分订单缺少折算汇率")} actions={onOpenFx ? <Button size="sm" data-ai-sensitive="false" onClick={onOpenFx}>{uiText("去维护汇率 / 结汇")}</Button> : undefined}>{uiText("在「财务管理 › 账户与余额」维护月末汇率或登记结汇后，即可自动核算人民币收入与毛利。")}</Banner></div>}
-    {profitHidden && hasInternalSupply && <div className="mist-section" data-internal-markup-hidden><Banner tone="warn" title={markupHiddenLabel} /></div>}
+    {profitHidden && hasInternalSupply && <div className="mist-section" data-internal-markup-hidden><Banner tone="warn" title={markupHiddenLabel} preserveTitle /></div>}
     <StatGrid cols={internalRows.length > 0 ? 5 : 4}>
       <StatCard icon={Wallet} label={ui`收入 CNY · ${ok.length} 单`} value={statCny(t.revenue)} />
       <StatCard icon={Receipt} label={uiText("采购成本")} value={anyMarginAffected ? uiText('已隐藏') : statCny(t.purchase)} />
@@ -344,7 +344,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     <section className="mist-section"><Card><CardHeader title={uiText("费用台账")} tools={<Checkbox checked={showVoided} onChange={setShowVoided} label={uiText("显示已作废")} />} />
       <DataTable ariaLabel={uiText("费用台账")} rows={expenses} rowKey={e => e.id} columns={expenseColumns} minWidth={900} empty={<EmptyState title={uiText("还没有登记费用")} compact />} />
     </Card></section>
-    <Drawer open={!!detail} onClose={() => setOpen(null)} size="lg" title={uiText(detail ? `${detail.code} 实际核算` : '实际核算')} sub={detail?[detail.customer,uiText(FX_BASIS_LABEL[basis]),...(detail.estimated?[uiText('含暂估')]:[])].join(' · '):undefined}>
+    <Drawer open={!!detail} onClose={() => setOpen(null)} size="lg" title={detail ? `${detail.code} ${uiText('实际核算')}` : uiText('实际核算')} preserveTitle sub={detail?[detail.customer,uiText(FX_BASIS_LABEL[basis]),...(detail.estimated?[uiText('含暂估')]:[])].join(' · '):undefined} preserveSub>
       {detail && <div className="mist-content-flow" data-order-cost-detail={detail.orderId}>
         {(detail.internal ? (['purchases', 'expenses'] as const) : (['revenue', 'purchases', 'expenses'] as const)).map(k => (
           k === 'purchases' && marginHiddenForRow(detail)
@@ -363,12 +363,12 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
       </div>}
     </Drawer>
     {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} busy={busy} openedRevision={registerRevisionRef.current} resolveSubmitRevision={resolveSubmitRevision} run={run} onCommitted={(usedRevision, receipt) => { recordCommitted(usedRevision, receipt); }} onErrorPresented={onErrorPresented} onClose={closeRegister} onDone={() => { registerRevisionRef.current = undefined; setRegister(false); toast('费用已登记并分摊'); }} />}
-    <Dialog open={!!voiding} onClose={requestCloseVoid} tone="bad" title={ui`作废 ${voiding?.code ?? ''}`} description={uiText("作废后不再计入订单成本，原记录保留。")} footer={<><Button disabled={busy || voidBusy} onClick={requestCloseVoid}>{uiText("取消")}</Button><Button variant="danger" loading={voidBusy} disabled={busy || voidBusy || !reason.trim()} onClick={() => void doVoid()}>{uiText("作废此条")}</Button></>}>
-      {voidError && <Banner tone="bad" title={uiText(voidError)} />}
+    <Dialog open={!!voiding} onClose={requestCloseVoid} tone="bad" title={ui`作废 ${voiding?.code ?? ''}`} preserveTitle description={uiText("作废后不再计入订单成本，原记录保留。")} footer={<><Button disabled={busy || voidBusy} onClick={requestCloseVoid}>{uiText("取消")}</Button><Button variant="danger" loading={voidBusy} disabled={busy || voidBusy || !reason.trim()} onClick={() => void doVoid()}>{uiText("作废此条")}</Button></>}>
+      {voidError && <Banner tone="bad" title={uiText(voidError)} preserveTitle />}
       <Field label={uiText("作废原因")}><TextInput aria-label={uiText("作废原因")} value={reason} onChange={e => setReason(e.target.value)} /></Field>
     </Dialog>
-    <Dialog open={!!paying} onClose={requestClosePaying} title={ui`转应付 ${paying?.code ?? ''}`} description={paying ? ui`${uiText(EXPENSE_CATEGORIES[paying.category])} · ${paying.amount} ${paying.currency}。生成应付票据后在「财务管理 › 应付待办」按票申请付款；成本仍按费用台账计，不重复计入。` : undefined} footer={<><Button disabled={busy || payableBusy} onClick={requestClosePaying}>{uiText("取消")}</Button><Button variant="primary" loading={payableBusy} disabled={busy || payableBusy || !payForm.supplierId || !payForm.invoiceNo.trim() || !payForm.due} onClick={() => void doPayable()}>{uiText("转应付")}</Button></>}>
-      {payError && <Banner tone="bad" title={uiText(payError)} />}
+    <Dialog open={!!paying} onClose={requestClosePaying} title={ui`转应付 ${paying?.code ?? ''}`} preserveTitle description={paying ? ui`${uiText(EXPENSE_CATEGORIES[paying.category])} · ${paying.amount} ${paying.currency}。生成应付票据后在「财务管理 › 应付待办」按票申请付款；成本仍按费用台账计，不重复计入。` : undefined} preserveDescription footer={<><Button disabled={busy || payableBusy} onClick={requestClosePaying}>{uiText("取消")}</Button><Button variant="primary" loading={payableBusy} disabled={busy || payableBusy || !payForm.supplierId || !payForm.invoiceNo.trim() || !payForm.due} onClick={() => void doPayable()}>{uiText("转应付")}</Button></>}>
+      {payError && <Banner tone="bad" title={uiText(payError)} preserveTitle />}
       <FormGrid>
         <Field label={uiText("收款供应商")} required hint={uiText("货代、报关行等须先在供应商管理建档")}><Select aria-label={uiText("收款供应商")} value={payForm.supplierId} onChange={e => setPayForm({ ...payForm, supplierId: e.target.value })} options={[{ value: '', label: '选择供应商' }, ...eligibleSuppliers.map(x => ({ value: x.id, label: `${x.code} · ${x.name}` }))]} /></Field>
         <Field label={uiText("发票号")} required><TextInput aria-label={uiText("发票号")} value={payForm.invoiceNo} onChange={e => setPayForm({ ...payForm, invoiceNo: e.target.value })} /></Field>
@@ -449,7 +449,7 @@ function RegisterExpense({ state, asOf, busy, openedRevision, resolveSubmitRevis
   };
   return <><Dialog open onClose={requestClose} title={uiText("登记费用")} width={640}
     footer={<><Button disabled={busy || submitting} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={submitting} disabled={busy || submitting || !v.amount.trim() || !scopeOrders.length} onClick={() => void submit()}>{uiText("登记并分摊")}</Button></>}>
-    {error && <Banner tone="bad" title={uiText(error)} />}
+    {error && <Banner tone="bad" title={uiText(error)} preserveTitle />}
     <FormGrid>
       <Field label={uiText("费用类别")}><Select aria-label={uiText("费用类别")} value={v.category} onChange={e => set({ category: e.target.value as ExpenseCategory })} options={Object.entries(EXPENSE_CATEGORIES).map(([value, label]) => ({ value, label }))} /></Field>
       <Field label={uiText("费用日期")}><TextInput type="date" aria-label={uiText("费用日期")} value={v.date} max={asOf} onChange={e => set({ date: e.target.value })} /></Field>
@@ -461,7 +461,7 @@ function RegisterExpense({ state, asOf, busy, openedRevision, resolveSubmitRevis
       <Field label={uiText("分摊口径")}><Select aria-label={uiText("分摊口径")} value={v.basis} onChange={e => set({ basis: e.target.value as AllocationBasis })} options={bases.map(b => ({ value: b, label: ALLOCATION_BASES[b] }))} /></Field>
     </FormGrid>
     {v.scope === 'shipment' ? <Field label={uiText("出运")} required><Select aria-label={uiText("出运")} value={v.shipmentId} onChange={e => set({ shipmentId: e.target.value })} options={[{value:'',label:'请选择出运'},...shipments.map(s => ({ value: s.id, label: `${s.code} · ${s.customer}` }))]} /></Field>
-      : <div className="mist-col" role="group" aria-label={uiText("选择订单")} style={{ gap: 4, maxHeight: 200, overflow: 'auto' }}>{orders.map(o => <Checkbox key={o.id} checked={picked.includes(o.id)} onChange={c => setPicked(p => c ? [...p, o.id] : p.filter(x => x !== o.id))} label={uiText(`${o.code} · ${o.customer} · ${o.currency}`)} />)}</div>}
+      : <div className="mist-col" role="group" aria-label={uiText("选择订单")} style={{ gap: 4, maxHeight: 200, overflow: 'auto' }}>{orders.map(o => <Checkbox key={o.id} checked={picked.includes(o.id)} onChange={c => setPicked(p => c ? [...p, o.id] : p.filter(x => x !== o.id))} label={`${o.code} · ${o.customer} · ${o.currency}`} preserveLabel />)}</div>}
     {v.basis === 'manual' && <div className="mist-col" style={{ gap: 4 }}>{scopeOrders.map(id => <Field key={id} label={ui`${code(id)} 分摊金额`}><TextInput aria-label={ui`${code(id)} 分摊金额`} inputMode="decimal" value={manual[id] ?? ''} onChange={e => setManual(m => ({ ...m, [id]: e.target.value }))} /></Field>)}</div>}
     <Field label={uiText("备注")}><TextInput aria-label={uiText("费用备注")} value={v.note} onChange={e => set({ note: e.target.value })} /></Field>
   </Dialog>{regUnsaved.dialog}</>;

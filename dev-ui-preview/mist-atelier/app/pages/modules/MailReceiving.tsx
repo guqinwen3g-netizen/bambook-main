@@ -90,7 +90,7 @@ export function useMailReceiving(accounts: EmailAccount[]) {
 
 export function MailReceivingNotice({ control }: { control: ReturnType<typeof useMailReceiving> }) {
   useInterfaceLanguage();
-  return control.error ? <Banner tone="warn" title={uiText(control.error)} actions={<><Button size="sm" disabled={control.busy} onClick={() => void control.refresh()}>{uiText('核对状态')}</Button>{control.pending && <Button size="sm" disabled={control.busy} data-ai-sensitive="true" onClick={() => void control.retry()}>{uiText('重试')}</Button>}</>} /> : null;
+  return control.error ? <Banner tone="warn" title={uiText(control.error)} preserveTitle actions={<><Button size="sm" disabled={control.busy} onClick={() => void control.refresh()}>{uiText('核对状态')}</Button>{control.pending && <Button size="sm" disabled={control.busy} data-ai-sensitive="true" onClick={() => void control.retry()}>{uiText('重试')}</Button>}</>} /> : null;
 }
 export function MailReceivingControl({ account, control, locked }: { account: EmailAccount; control: ReturnType<typeof useMailReceiving>; locked: boolean }) {
   const locale = useInterfaceLanguage();
@@ -98,7 +98,7 @@ export function MailReceivingControl({ account, control, locked }: { account: Em
   const row = control.page.items.find(r => r.accountId === account.id), pending = control.pending?.accountId === account.id;
   const disabled = locked || control.busy || !!control.pending || !row || (row.enabled ? !row.canDisable : !row.canEnable || !control.page.serviceAvailable);
   return <div className="mist-col" data-gap="sm">
-    <div className="mist-row" data-wrap><span>{uiText('自动收件')}</span><Switch ariaLabel={account.displayName + ' ' + uiText('自动收件')} data-ai-sensitive="true" checked={row?.enabled ?? false} disabled={disabled} onChange={enabled => control.toggle(account, enabled)} /><Pill tone={row?.state === 'blocked' || row?.state === 'retrying' ? 'warn' : 'neutral'}>{pending ? uiText('待核对') : !row ? uiText('正在读取') : !control.page.serviceAvailable ? uiText('收件服务未运行') : row.state === 'off' ? (locale === 'en-US' && isEnglishCatalogueLoaded() ? uiText('自动收件已关闭') : labels.off) : uiText(labels[row.state])}</Pill></div>
+    <div className="mist-row" data-wrap><span>{uiText('自动收件')}</span><Switch ariaLabel={account.displayName + ' ' + uiText('自动收件')} preserveAriaLabel data-ai-sensitive="true" checked={row?.enabled ?? false} disabled={disabled} onChange={enabled => control.toggle(account, enabled)} /><Pill tone={row?.state === 'blocked' || row?.state === 'retrying' ? 'warn' : 'neutral'}>{pending ? uiText('待核对') : !row ? uiText('正在读取') : !control.page.serviceAvailable ? uiText('收件服务未运行') : row.state === 'off' ? (locale === 'en-US' && isEnglishCatalogueLoaded() ? uiText('自动收件已关闭') : labels.off) : uiText(labels[row.state])}</Pill></div>
     {row?.lastSuccessAt && <span className="mist-note">{uiText('最近收件')} {time(row.lastSuccessAt)}{row.pending ? ` · ${uiText('待收取')} ${row.pending}` : ''}</span>}
     {row?.error && <span className="mist-note" data-tone="warn">{uiText(row.error.message)}</span>}
     {!account.credentialSet && <span className="mist-note">{uiText('请先绑定邮箱凭据')}</span>}

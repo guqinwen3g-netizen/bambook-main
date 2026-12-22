@@ -797,7 +797,7 @@ export function InventoryPage() {
         ]} />
       </div></Card></div>;
     })()}
-    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={closeDrawer} drawerTitle={selected && state ? stockName(state, selected) : uiText('库存详情')} drawerSub={selected ? ui`${selected.available} ${uiUnit(selected.unit)} 可用`.replace(/\s{2,}/g, ' ').trim() : undefined}
+    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={closeDrawer} drawerTitle={selected && state ? stockName(state, selected) : uiText('库存详情')} preserveDrawerTitle={!!selected} drawerSub={selected ? ui`${selected.available} ${uiUnit(selected.unit)} 可用`.replace(/\s{2,}/g, ' ').trim() : undefined} preserveDrawerSub={!!selected}
       list={<Card><DataTable ariaLabel={uiText("库存批次列表")} loading={loading} rows={pagedRows} rowKey={stock => stock.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} />
     </>}

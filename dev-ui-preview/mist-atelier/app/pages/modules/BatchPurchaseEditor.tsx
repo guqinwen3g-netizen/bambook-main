@@ -637,12 +637,12 @@ export function BatchPurchaseEditor({
       <BackLink onClick={() => unsaved.guard(onCancel)}>{uiText('采购管理')}</BackLink>
       <PageHeader
         eyebrow={uiText('订单履约 · 合并采购')}
-        title={ui`合并多条新建${domain === 'fabric' ? '面料' : '成衣'}${entry === 'processing' ? '委外加工单' : '采购订单'}`}
+        title={ui`合并多条新建${uiText(domain === 'fabric' ? '面料' : '成衣')}${uiText(entry === 'processing' ? '委外加工单' : '采购订单')}`}
         actions={<Button onClick={() => unsaved.guard(onCancel)} disabled={busy}>{uiText('取消')}</Button>}
       />
       {(error || liveIssue) && (
         <div className="mist-section">
-          <Banner tone="bad" title={uiText('请核对合并条件')}>{uiText(error || liveIssue)}</Banner>
+          <Banner tone="bad" title={uiText('请核对合并条件')} preserveText>{uiText(error || liveIssue)}</Banner>
         </div>
       )}
       <form onSubmit={e => void handleSubmit(e)} className="mist-col" data-ai-guide-form="true" style={{ gap: 16 }}>

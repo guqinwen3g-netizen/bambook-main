@@ -48,7 +48,8 @@ it('W72: guards non-finite opportunity amounts in list/detail and avoids transla
     wrap(<OpportunityPanel customer={{...s.customers[0],name:'客户'}} state={s} can />);
     expect(host.textContent).toContain('—');
     expect(host.textContent).not.toContain('NaN');
-    await act(async()=>{[...host.querySelectorAll('*')].find(el=>el.textContent==='商机')?.dispatchEvent(new MouseEvent('click',{bubbles:true}));});
+    expect(host.querySelector('.mist-status-line')?.textContent).toContain('商机');
+    await act(async()=>{[...host.querySelectorAll('*')].find(el=>!el.closest('.mist-status-line')&&el.textContent==='商机')?.dispatchEvent(new MouseEvent('click',{bubbles:true}));});
     const drawer=document.querySelector('[role="dialog"]')!;
     expect(drawer.querySelector('.mist-drawer-h b')?.textContent).toBe('商机');
     expect(drawer.querySelector('.mist-drawer-h small')?.textContent).toContain('客户');

@@ -34,8 +34,8 @@ export function DetailBody({ heading, children, style, ...rest }: { heading?: Re
 /** T2 list + sticky detail card. On compact layouts the same detail opens in a drawer after an explicit pick.
  * With `summary` (null while nothing is picked) the desktop column is the narrow T2 quick preview and the
  * complete detail moves to its own page (see useListDetailRoute / ListDetailPage); the compact drawer keeps the complete detail. */
-export function ListDetail({ list, detail, summary, drawerTitle, drawerSub, drawerOpen, onDrawerClose, freezeLayout = false }: {
-  list: React.ReactNode; detail: React.ReactNode; summary?: React.ReactNode | null; drawerTitle: React.ReactNode; drawerSub?: React.ReactNode; drawerOpen: boolean; onDrawerClose: () => void; freezeLayout?: boolean;
+export function ListDetail({ list, detail, summary, drawerTitle, preserveDrawerTitle = false, drawerSub, preserveDrawerSub = false, drawerOpen, onDrawerClose, freezeLayout = false }: {
+  list: React.ReactNode; detail: React.ReactNode; summary?: React.ReactNode | null; drawerTitle: React.ReactNode; preserveDrawerTitle?: boolean; drawerSub?: React.ReactNode; preserveDrawerSub?: boolean; drawerOpen: boolean; onDrawerClose: () => void; freezeLayout?: boolean;
 }) {
   const mediaCompact = useCompactLayout(), [compact,setCompact] = React.useState(mediaCompact), summaryMode = summary !== undefined;
   const surface=React.useRef<HTMLDivElement>(null), lastAction=React.useRef(''), wasFrozen=React.useRef(freezeLayout);
@@ -59,7 +59,7 @@ export function ListDetail({ list, detail, summary, drawerTitle, drawerSub, draw
   return <div ref={surface} onFocusCapture={event=>{const button=(event.target as HTMLElement).closest('button');if(button)lastAction.current=detailActionName(button);}} className={showAside ? 'mist-split' : 'mist-grid'} data-list-detail="" data-preview-summary={showAside && summaryMode ? '' : undefined}>
     {showAside ? list : <div className="mist-col-12">{list}</div>}
     {showAside && <Card as="aside" tabIndex={-1} className="mist-preview" aria-label={uiText(summaryMode ? '记录预览' : undefined)}>{uiText(summaryMode ? summary ?? detail : detail)}</Card>}
-    {compact && <Drawer open={drawerOpen} onClose={onDrawerClose} title={uiText(drawerTitle)} sub={uiText(drawerSub)} size="lg"><DetailSurface.Provider value="drawer">{detail}</DetailSurface.Provider></Drawer>}
+    {compact && <Drawer open={drawerOpen} onClose={onDrawerClose} title={preserveDrawerTitle ? drawerTitle : uiText(drawerTitle)} preserveTitle={preserveDrawerTitle} sub={preserveDrawerSub ? drawerSub : uiText(drawerSub)} preserveSub={preserveDrawerSub} size="lg"><DetailSurface.Provider value="drawer">{detail}</DetailSurface.Provider></Drawer>}
   </div>;
 }
 

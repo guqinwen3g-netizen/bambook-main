@@ -149,7 +149,7 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
   };
 
   if (!view) return <div className="mist-card-body">{error
-    ? <Banner tone="warn" title={uiText("平台 AI 配置暂不可读")} actions={<Button size="sm" onClick={() => void read()}>{uiText("重新读取")}</Button>}>{uiText(error)}</Banner>
+    ? <Banner tone="warn" title={uiText("平台 AI 配置暂不可读")} preserveText actions={<Button size="sm" onClick={() => void read()}>{uiText("重新读取")}</Button>}>{uiText(error)}</Banner>
     : <LoadingRows label="正在读取平台 AI 配置…" />}</div>;
 
   const providers = new Map(view.api.providers.map(p => [p.id, p]));
@@ -157,7 +157,7 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
   const valid = !!draft && !!draft.name.trim() && !!draft.baseUrl.trim() && !!draft.model.trim() && (!!draft.id || !!draft.apiKey.trim());
   const preset = draft ? PRESETS.find(p => p.value && p.value === draft.baseUrl)?.value ?? '' : '';
   return <>
-    <CardHeader title={uiText("平台 AI 模型")} sub={uiText("所有公司的平台 AI（小竹问答、报价审阅、自动汇总、财务对账）按下列顺序调用，前一项不可用时自动换下一项。")} />
+    <CardHeader title={uiText("平台 AI 模型")} />
     <div className="mist-card-body">
       {error && !draft && !removing && <FailureNotice title={"平台 AI 配置未保存"} detail={error} />}
       <ol className="mist-ai-chain" aria-label={uiText("平台 AI 调用顺序")}>
@@ -178,7 +178,7 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
           return <li key={id} className="mist-ai-chain-row" data-off={!p.enabled || undefined}>
             <span className="mist-ai-chain-n">{uiText(i + 1)}</span>
             <div className="mist-ai-chain-t"><b>{p.name}</b><span>{hostOf(p.baseUrl)} · {p.model} · Key {p.keyHint}</span>{t && t !== 'running' && <span className="mist-ai-chain-test" data-ok={t.ok || undefined} role="status">{t.text}</span>}</div>
-            <Switch name={`provider-enabled-${p.id}`} ariaLabel={p.enabled ? ui`停用 ${p.name}` : ui`启用 ${p.name}`} data-ai-sensitive="true" checked={p.enabled} disabled={busy} onChange={enabled => void mutate(`${BASE}/providers/${p.id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })} />
+            <Switch name={`provider-enabled-${p.id}`} ariaLabel={p.enabled ? ui`停用 ${p.name}` : ui`启用 ${p.name}`} preserveAriaLabel data-ai-sensitive="true" checked={p.enabled} disabled={busy} onChange={enabled => void mutate(`${BASE}/providers/${p.id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })} />
             <div className="mist-ai-chain-acts">
               <Button size="sm" variant="quiet" icon={Zap} loading={t === 'running'} disabled={busy || t === 'running'} data-ai-sensitive="true" onClick={() => void test(p.id)}>{uiText("测试")}</Button>
               <IconButton size="sm" icon={Pencil} label={ui`编辑 ${p.name}`} disabled={busy} onClick={() => openDraft({ id: p.id, keyHint: p.keyHint, name: p.name, baseUrl: p.baseUrl, model: p.model, apiKey: '' })} />
@@ -201,7 +201,7 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     <Drawer open={!!draft} onClose={requestCloseDraft} title={uiText(draft?.id ? '编辑 API 服务' : '添加 API 服务')} sub={uiText("Key 只保存在服务器，保存后不再显示。")}
       footer={<><Button disabled={busy} onClick={requestCloseDraft}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!valid || busy} onClick={() => void save()}>{uiText("保存")}</Button></>}>
       {draft && <>
-        {error && <Banner tone="bad" title={uiText("未能保存")}>{uiText(error)}</Banner>}
+        {error && <Banner tone="bad" title={uiText("未能保存")} preserveText>{uiText(error)}</Banner>}
         <FormGrid cols={1}>
           {!draft.id && <Field label={uiText("服务商")}><Select aria-label={uiText("服务商")} value={preset} options={PRESETS} disabled={busy} onChange={e => { const value = e.target.value, label = PRESETS.find(p => p.value === value)?.label ?? ''; setDraft(d => d && ({ ...d, baseUrl: value || d.baseUrl, name: d.name || (value ? label : '') })); }} /></Field>}
           <Field label={uiText("名称")}><TextInput aria-label={uiText("名称")} value={draft.name} maxLength={60} disabled={busy} onChange={e => setDraft(d => d && ({ ...d, name: e.target.value }))} /></Field>
@@ -212,9 +212,9 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
       </>}
     </Drawer>
     <PlatformVoicePanel sessionKey={sessionKey} />
-    <Dialog open={!!removing} tone="bad" onClose={() => { if (!busy) setRemoving(null); }} title={removing ? ui`删除「${removing.name}」？` : ''} description={uiText("删除后平台 AI 不再调用此服务，服务器上保存的 Key 一并删除。")}
+    <Dialog open={!!removing} tone="bad" onClose={() => { if (!busy) setRemoving(null); }} title={removing ? ui`删除「${removing.name}」？` : ''} preserveTitle description={uiText("删除后平台 AI 不再调用此服务，服务器上保存的 Key 一并删除。")}
       footer={<><Button disabled={busy} onClick={() => setRemoving(null)}>{uiText("取消")}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => void remove()}>{uiText("删除")}</Button></>}>
-      {error && removing && <Banner tone="bad" title={uiText("未能删除")}>{uiText(error)}</Banner>}
+      {error && removing && <Banner tone="bad" title={uiText("未能删除")} preserveText>{uiText(error)}</Banner>}
     </Dialog>
     {unsaved.dialog}
   </>;

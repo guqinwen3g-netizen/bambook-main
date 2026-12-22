@@ -165,17 +165,17 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
       if (dirtyRef.current) unsavedReleaseRef.current();
     });
   };
-  return <><Dialog open={open} onClose={requestClose} width={760} icon={Layers} title={ui`开启第 ${nextRoundNumber(state, dev)} 轮`} description={uiText(form.stages ? '工序链只由末道工厂出一个版本；之前各轮记录保持不变。' : '每家参与工厂在本轮形成一个版本；之前各轮记录保持不变。')} footer={<>
+  return <><Dialog open={open} onClose={requestClose} width={760} icon={Layers} title={ui`开启第 ${nextRoundNumber(state, dev)} 轮`} preserveTitle description={uiText(form.stages ? '工序链只由末道工厂出一个版本；之前各轮记录保持不变。' : '每家参与工厂在本轮形成一个版本；之前各轮记录保持不变。')} footer={<>
     <Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button>
     {step > 0 && <Button disabled={busy} onClick={() => setStep(step - 1)}>{uiText("上一步")}</Button>}
     {last ? <Button variant="primary" loading={busy} disabled={!!error} onClick={submit}>{uiText(error ? error : `建立 ${preview.join('、')}`)}</Button>
       : <Button variant="primary" disabled={busy || !!error} onClick={() => setStep(step + 1)}>{uiText(error ? error : `下一步：${NEW_ROUND_STEPS[step + 1]}`)}</Button>}</>}>
     <Stepper ariaLabel={uiText("开新一轮步骤")} steps={NEW_ROUND_STEPS.map((label, index) => ({ label, state: index < step ? 'done' : index === step ? 'now' : 'todo', caption: index === 1 && form.factories.length ? ui`${form.factories.length} 家` : undefined }))} onSelect={index => { if (!busy && reachable(index)) setStep(index); }} />
-    {failure && <Banner tone="bad" title={uiText("本轮尚未建立")}>{failure}</Banner>}
-    {source && <Banner tone="warn" title={ui`重新打样 · 来源 ${source.label} QC 不通过`}>{uiText("QC 意见已带入本轮共同要求，可修改；建立后 ")}{uiText(source.label)}{uiText(" 标记为已重新打样。")}</Banner>}
+    {failure && <Banner tone="bad" title={uiText("本轮尚未建立")} preserveText>{uiText(failure)}</Banner>}
+    {source && <Banner tone="warn" title={ui`重新打样 · 来源 ${source.label} QC 不通过`} preserveTitle>{uiText("QC 意见已带入本轮共同要求，可修改；建立后 ")}{uiText(source.label)}{uiText(" 标记为已重新打样。")}</Banner>}
     {step === 0 && <FormGrid>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("参考版本")}><span className="mist-field-label">{uiText("参考版本（可多选）")}</span>
-        {versions.map(version => <Checkbox key={version!.id} checked={form.referenceVersionIds.includes(version!.id)} label={uiText(`${version!.label} · ${version!.factory}`)} onChange={checked => toggle('referenceVersionIds', version!.id, checked)} />)}
+        {versions.map(version => <Checkbox key={version!.id} checked={form.referenceVersionIds.includes(version!.id)} label={`${version!.label} · ${version!.factory}`} preserveLabel onChange={checked => toggle('referenceVersionIds', version!.id, checked)} />)}
         {!versions.length && <p className="mist-note">{uiText("本案尚无可参考版本。")}</p>}</div>
     </FormGrid>}
     {step === 1 && fabric && <Field label={uiText('打样方式')} full><DevSampleModeChoice value={form.stages ? 'staged' : 'parallel'} disabled={!!form.resampleFromVersionId} onChange={mode => setForm(previous => { const next = { ...previous, factories: [] as string[] }; if (mode === 'staged') next.stages = previous.stages || emptyStagePlan(); else delete next.stages; return next; })} /></Field>}
@@ -185,7 +185,7 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
     </FormGrid>}
     {step === 1 && !form.stages && <FormGrid>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("参与工厂")}><span className="mist-field-label">{uiText("参与工厂（可留用、可新增）")}</span>
-        {factoryOptions.map(factory => { const letter = caseFactoryLetters(state, dev)[factory.id]; return <Checkbox key={factory.id} checked={form.factories.includes(factory.id)} disabled={factory.unavailable && !form.factories.includes(factory.id)} label={uiText(`${factory.name}${letter ? ` · 字母 ${letter}` : ' · 首次参与'}${factory.unavailable ? ' · 当前不可用' : ''}`)} onChange={checked => toggle('factories', factory.id, checked)} />; })}
+        {factoryOptions.map(factory => { const letter = caseFactoryLetters(state, dev)[factory.id]; return <Checkbox key={factory.id} checked={form.factories.includes(factory.id)} disabled={factory.unavailable && !form.factories.includes(factory.id)} label={`${factory.name}${letter ? ` · ${ui`字母 ${letter}`}` : ` · ${uiText('首次参与')}`}${factory.unavailable ? ` · ${uiText('当前不可用')}` : ''}`} preserveLabel onChange={checked => toggle('factories', factory.id, checked)} />; })}
         {!factoryOptions.length && <p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}<Button style={{ alignSelf: 'flex-start' }} onClick={onAddFactory}>{uiText("新增工厂")}</Button></div>
       <Field label={uiText("将建立的版本")}><p className="mist-note">{uiText(preview.length ? preview.join('、') : '选择工厂后显示')}</p></Field>
     </FormGrid>}
@@ -199,7 +199,7 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
     {step === 3 && <>
       <p className="mist-note" style={{ whiteSpace: 'pre-wrap' }}>{uiText("共同要求：")}{form.requirements}</p>
       {tasks.map((task, index) => <section key={task.factory} role="group" aria-label={ui`${factoryLabel(state, task.factory)} 逐厂要求`} className="mist-section" style={{ padding: '10px 0' }}>
-        <div className="mist-row"><Mono>{preview[index]}</Mono><b>{factoryLabel(state, task.factory)}</b></div>
+        <div className="mist-row"><Mono preserve>{preview[index]}</Mono><b>{factoryLabel(state, task.factory)}</b></div>
         <FormGrid>
           <Field label={uiText("差异要求")} full hint={uiText("只写本厂与共同要求不同的部分，可留空")}><TextArea value={task.extraRequirements} onChange={event => setTask(task, { extraRequirements: event.target.value })} /></Field>
           <Field label={uiText("样品形态")} required hint={uiText(fabric ? '米样按米或码；件数类单位为整数' : undefined)}><OptionInput ariaLabel="样品形态" options={fabric ? FABRIC_SAMPLE_FORMS : GARMENT_SAMPLE_FORMS} value={task.sampleForm} onChange={sampleForm => setTask(task, fabric ? { sampleForm, sampleUnit: sampleFormUnit(sampleForm) } : { sampleForm })} /></Field>
@@ -233,10 +233,10 @@ export function RoundRequirementsDialog({ round, busy, failure, onClose, onSubmi
   }, [round?.id]);
   const unchanged = !!round && value.trim() === round.requirements, error = !value.trim() ? '请填写本轮共同要求' : unchanged ? '共同要求没有变化' : null;
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
-  return <><Dialog open={!!round} onClose={requestClose} icon={Pencil} title={ui`修改第 ${round?.number || ''} 轮共同要求`} description={uiText("不会自动覆盖已有工厂任务；保存后需在各工厂任务上逐厂同步。")} footer={<>
+  return <><Dialog open={!!round} onClose={requestClose} icon={Pencil} title={ui`修改第 ${round?.number || ''} 轮共同要求`} preserveTitle description={uiText("不会自动覆盖已有工厂任务；保存后需在各工厂任务上逐厂同步。")} footer={<>
     <Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button>
     <Button variant="primary" loading={busy} disabled={!!error} onClick={() => onSubmit(value.trim())}>{error || '保存共同要求'}</Button></>}>
-    {failure && <Banner tone="bad" title={uiText("尚未保存")}>{failure}</Banner>}
+    {failure && <Banner tone="bad" title={uiText("尚未保存")} preserveText>{uiText(failure)}</Banner>}
     <Field label={uiText("本轮共同要求")} required full><TextArea value={value} onChange={event => setValue(event.target.value)} /></Field>
   </Dialog>{unsaved.dialog}</>;
 }

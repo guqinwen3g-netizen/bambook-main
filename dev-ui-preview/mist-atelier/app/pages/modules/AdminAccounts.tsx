@@ -504,7 +504,7 @@ export function AdminAccounts() {
   return <>
     {error && <FailureNotice title={uiText("账号读取失败")} detail={error} retry={() => void load()} />}
     {teamsError && !error && <FailureNotice title={uiText("小组归属读取未完成")} detail={teamsError} retry={() => void load()} />}
-    {pending.length > 0 && <Banner tone="warn" title={ui`${pending.length} 个注册申请待审批`}>{uiText("审批时确定任职部门与岗位；通过后对方才能登录。")}</Banner>}
+    {pending.length > 0 && <Banner tone="warn" title={ui`${pending.length} 个注册申请待审批`} preserveTitle>{uiText("审批时确定任职部门与岗位；通过后对方才能登录。")}</Banner>}
     <Toolbar right={canAdminAccounts ? <Button variant="primary" icon={UserPlus} disabled={!data} data-ai-guide="admin.create-account" data-ai-guide-label={uiText("新建账号")} data-ai-sensitive="false" onClick={() => openForm(blank())}>{uiText("新建账号")}</Button> : undefined}>
       <div style={{ minWidth: 'min(260px, 100%)', maxWidth: '100%' }}>
         <Field label={uiText("搜索")}><TextInput aria-label={uiText("搜索账号")} placeholder={uiText("姓名、邮箱或部门")} value={query} onChange={e => setQuery(e.target.value)} /></Field>
@@ -529,9 +529,9 @@ export function AdminAccounts() {
           { label: '创建时间', value: when(current.createdAt) },
           { label: '最近登录', value: when(current.lastLoginAt) },
         ]} />
-        {!companyMode && envelope && current.status === 'active' && <div className="mist-section">{envelope.ownerId === current.id ? <Banner tone="neutral" title={ui`「${envelope.name}」的所有者`} /> : memberIds.has(current.id)
-          ? <Banner tone="ok" title={ui`已授权进入「${envelope.name}」`}>{uiText("能办理哪些业务仍按其岗位与任职部门决定。")}</Banner>
-          : <Banner tone="warn" title={ui`尚未授权进入「${envelope.name}」`} actions={canGrant ? <Button size="sm" disabled={busy} data-ai-sensitive="true" onClick={async () => { if (busy || submitLock.current) return; const lockToken = captureRevision(); submitLock.current = true; setBusy(true); try { if (await grant(current.id, current.displayName, undefined, () => isTokenCurrent(lockToken)) && isTokenCurrent(lockToken)) toast(uiText('已授权进入本公司')); } finally { if (isTokenCurrent(lockToken)) { submitLock.current = false; setBusy(false); } } }}>{uiText("授权进入")}</Button> : undefined}>{uiText(canGrant ? '授权只让对方进入这家公司，不增加任何业务权限。' : '请公司所有者在“公司管理 · 数据访问”中授权。')}</Banner>}</div>}
+        {!companyMode && envelope && current.status === 'active' && <div className="mist-section">{envelope.ownerId === current.id ? <Banner tone="neutral" title={ui`「${envelope.name}」的所有者`} preserveTitle /> : memberIds.has(current.id)
+          ? <Banner tone="ok" title={ui`已授权进入「${envelope.name}」`} preserveTitle>{uiText("能办理哪些业务仍按其岗位与任职部门决定。")}</Banner>
+          : <Banner tone="warn" title={ui`尚未授权进入「${envelope.name}」`} preserveTitle actions={canGrant ? <Button size="sm" disabled={busy} data-ai-sensitive="true" onClick={async () => { if (busy || submitLock.current) return; const lockToken = captureRevision(); submitLock.current = true; setBusy(true); try { if (await grant(current.id, current.displayName, undefined, () => isTokenCurrent(lockToken)) && isTokenCurrent(lockToken)) toast(uiText('已授权进入本公司')); } finally { if (isTokenCurrent(lockToken)) { submitLock.current = false; setBusy(false); } } }}>{uiText("授权进入")}</Button> : undefined}>{uiText(canGrant ? '授权只让对方进入这家公司，不增加任何业务权限。' : '请公司所有者在“公司管理 · 数据访问”中授权。')}</Banner>}</div>}
       </>}
     </Drawer>
     <Drawer open={!!form && !confirmInitialManager} onClose={requestCloseForm} title={uiText(form?.mode === 'create' ? '新建账号' : form?.mode === 'approve' ? '审批注册申请' : '修改资料与岗位')} sub={form?.account?.email ? <span>{form.account.email}</span> : undefined}
@@ -556,12 +556,12 @@ export function AdminAccounts() {
               <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => { const nextRole = data.roles.find(r => r.id === roles[0]); setForm({ ...form, roles, ...(roleLayer(nextRole) === 'company' ? { isDepartmentHead: false } : {}) }); }} /></Field>
               <Field label={uiText("任职部门")} required={!optionalDept} hint={uiText(departmentHintForRole(formRole))}>{deptOptions.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={optionalDept ? undefined : uiText("选择部门")} onChange={e => { const nextDeptId = e.target.value; const nextDept = data.departments.find(d => d.id === nextDeptId); setForm({ ...form, departmentId: nextDeptId, isDepartmentHead: !!nextDept && !!form.account?.id && nextDept.headId === form.account.id }); }} options={deptOptions} />
                 : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => unsaved.guard(() => go('hr', undefined, { section: 'org' }))}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
-              {canAssignDeptHead && <Field label={uiText("部门主管")} full hint={currentDeptHeadName ? ui`当前主管为「${currentDeptHeadName}」，勾选后将替换为本账号` : undefined}><Checkbox checked={form.isDepartmentHead} disabled={busy} label={ui`设为「${formDeptName}」部门主管（保留上方岗位，自动叠加本部门全视野与主管审批权限）`} onChange={isDepartmentHead => setForm({ ...form, isDepartmentHead })} /></Field>}
+              {canAssignDeptHead && <Field label={uiText("部门主管")} full hint={currentDeptHeadName ? ui`当前主管为「${currentDeptHeadName}」，勾选后将替换为本账号` : undefined}><Checkbox checked={form.isDepartmentHead} disabled={busy} label={ui`设为「${formDeptName}」部门主管（保留上方岗位，自动叠加本部门全视野与主管审批权限）`} preserveLabel onChange={isDepartmentHead => setForm({ ...form, isDepartmentHead })} /></Field>}
               {formRole && <Field label={uiText("生效数据视野")} full><div className="mist-note" style={{ paddingTop: 6 }}>{dataScopePreview({ role: formRole, userId: form.account?.id, departmentName: formDeptName, departments: data.departments, teamNames: formTeamNames, isDepartmentHead: canAssignDeptHead ? form.isDepartmentHead : undefined })}</div></Field>}
             </>;
           })()}
           {hrWrite && availableTeams.length > 0 && <Field label={uiText("加入小组（选填，可多选）")} full><div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>{availableTeams.map(team => <Checkbox key={team.id} checked={form.teamIds.includes(team.id)} disabled={busy} label={<span>{team.department && team.departmentId !== form.departmentId ? `${team.name} · ${team.department}` : team.name}</span>} onChange={checked => setForm({ ...form, teamIds: checked ? [...form.teamIds, team.id] : form.teamIds.filter(id => id !== team.id) })} />)}</div></Field>}
-          {!companyMode && form.mode !== 'edit' && envelope && <Field label={uiText("公司")} full>{canGrant ? <Checkbox checked={form.grant} disabled={busy} onChange={grant => setForm({ ...form, grant })} label={ui`同时授权进入「${envelope.name}」`} /> : <span className="mist-note">{uiText("你不是「")}{envelope.name}{uiText("」的所有者；账号生效后请所有者授权。")}</span>}</Field>}
+          {!companyMode && form.mode !== 'edit' && envelope && <Field label={uiText("公司")} full>{canGrant ? <Checkbox checked={form.grant} disabled={busy} onChange={grant => setForm({ ...form, grant })} label={ui`同时授权进入「${envelope.name}」`} preserveLabel /> : <span className="mist-note">{uiText("你不是「")}{envelope.name}{uiText("」的所有者；账号生效后请所有者授权。")}</span>}</Field>}
         </FormGrid>
       </>}
     </Drawer>
@@ -578,10 +578,10 @@ export function AdminAccounts() {
       {confirm?.kind === 'reject' && <Field label={uiText("拒绝原因")} required><TextArea aria-label={uiText("拒绝原因")} maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></Field>}
     </Dialog>
     <Dialog open={!!invited} onClose={() => setInvited(null)} tone={invited?.invitation.status === 'sent' ? undefined : 'warn'} title={uiText(invited?.invitation.status === 'sent' ? '邀请邮件已提交发送' : '账号已创建，邀请邮件未发出')} description={invited?.invitation.message ? <span>{invited.invitation.message}</span> : undefined} footer={<Button variant="primary" onClick={() => setInvited(null)}>{uiText("知道了")}</Button>}>
-      <KeyValue items={[{ label: '账号', value: invited ? `${invited.name} · ${invited.email}` : '' }, { label: '邮件状态', value: invited?.invitation.status === 'sent' ? '已提交给邮件服务，请对方查收（含垃圾邮件）' : invited?.invitation.status === 'cooldown' ? '发送过于频繁，稍后可重发' : '未确认发出；可改用“重置密码”生成临时密码当面转交' }]} />
+      <KeyValue items={[{ label: '账号', value: invited ? `${invited.name} · ${invited.email}` : '' }, { label: '邮件状态', value: uiText(invited?.invitation.status === 'sent' ? '已提交给邮件服务，请对方查收（含垃圾邮件）' : invited?.invitation.status === 'cooldown' ? '发送过于频繁，稍后可重发' : '未确认发出；可改用“重置密码”生成临时密码当面转交') }]} />
     </Dialog>
     <Dialog open={!!temporary} onClose={() => setTemporary(null)} title={uiText("临时密码")} description={<span>{ui`请转交 ${temporary?.name ?? ''}；对方用它登录后会被要求先设置新密码。关闭后不再显示。`}</span>} footer={<Button variant="primary" onClick={() => setTemporary(null)}>{uiText("已转交")}</Button>}>
-      <Mono>{temporary?.password}</Mono>
+      <Mono preserve>{temporary?.password}</Mono>
     </Dialog>
     {unsaved.dialog}
   </>;
@@ -763,7 +763,7 @@ export function AdminRoles() {
       </>}
     </Drawer>
     <Dialog open={confirming} onClose={() => !busy && !submitLock.current && setConfirming(false)} tone="warn" title={editing ? <span>{ui`确认调整「${editing.role.name}」的权限`}</span> : ''}
-      description={editing ? ui`影响 ${counts(editing.role.id)} 名在岗人员。` : undefined}
+      description={editing ? ui`影响 ${counts(editing.role.id)} 名在岗人员。` : undefined} preserveDescription
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void save()}>{uiText("确认调整")}</Button><Button disabled={busy} onClick={() => setConfirming(false)}>{uiText("返回修改")}</Button></div>}>
       {added.length > 0 && <><b>{uiText("新增")}</b><ul>{added.map(sc => <li key={sc}>{describe(sc)}</li>)}</ul></>}
       {removed.length > 0 && <><b>{uiText("移除")}</b><ul>{removed.map(sc => <li key={sc}>{describe(sc)}</li>)}</ul></>}
@@ -839,7 +839,7 @@ export function AdminAuditLog() {
   const person = (id: string | null | undefined) => {
     if (!id) return '—';
     const name = directory?.sessionKey === sessionKey ? directory.names[id] : undefined;
-    return name ? <span title={id}>{name}</span> : <span title={directoryError ? uiText('操作人名单读取失败，暂显示编号') : undefined}><Mono>{id}</Mono></span>;
+    return name ? <span title={id}>{name}</span> : <span title={directoryError ? uiText('操作人名单读取失败，暂显示编号') : undefined}><Mono preserve>{id}</Mono></span>;
   };
 
   const [page, setPage] = React.useState(0), [targetType, setTargetType] = React.useState('');
@@ -911,7 +911,7 @@ export function AdminAuditLog() {
       { key: 'at', header: '时间', width: '170px', render: r => when(r.createdAt) },
       { key: 'actor', header: '操作人', width: 'minmax(140px,1fr)', render: r => person(r.actorId) },
       { key: 'action', header: '动作', width: 'minmax(120px,1fr)', render: r => Object.hasOwn(AUDIT_ACTIONS, r.action) ? AUDIT_ACTIONS[r.action] : r.action },
-      { key: 'target', header: '对象', width: 'minmax(180px,2fr)', render: r => <>{Object.hasOwn(AUDIT_TARGETS, r.targetType) ? AUDIT_TARGETS[r.targetType] : r.targetType} {r.targetType === 'UserAccount' ? person(r.targetId) : <Mono>{r.targetId ?? ''}</Mono>}</> },
+      { key: 'target', header: '对象', width: 'minmax(180px,2fr)', render: r => <>{Object.hasOwn(AUDIT_TARGETS, r.targetType) ? AUDIT_TARGETS[r.targetType] : r.targetType} {r.targetType === 'UserAccount' ? person(r.targetId) : <Mono preserve>{r.targetId ?? ''}</Mono>}</> },
     ]} empty={<EmptyState title={uiText("没有审计记录")} description={uiText("调整对象筛选后再看。")} />} /></Card>}
   </>;
 }

@@ -294,7 +294,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
               <Field label={uiText("当前设备时区")}><TextInput value={Intl.DateTimeFormat().resolvedOptions().timeZone} readOnly /></Field>
             </FormGrid>
           </FormSection>}
-          {section === 'local' && <FormSection title={uiText("本地开发模式")} description={uiText("用于在当前设备上录入与验证完整业务。")}>
+          {section === 'local' && <FormSection title={uiText("本地开发模式")}>
             <Banner variant="status" tone="neutral" title={uiText("资料保存在当前设备")}>{uiText("本地身份与公司资料独立于原服务器账号。业务记录保存到本机演示公司，切换设备不会自动带走这些资料。")}</Banner>
             <KeyValue items={[
               { label: '当前身份', value: session.user?.displayName || uiText('本地用户') },

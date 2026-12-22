@@ -387,8 +387,8 @@ export function ObjectCell({ thumb, name, meta }: { thumb?: React.ReactNode; nam
 export const Mono = ({ children, preserve = false, className, style }: { children: React.ReactNode; preserve?: boolean; className?: string; style?: React.CSSProperties }) => <span className={cx('mist-mono', className)} style={style}>{preserve ? children : uiText(children)}</span>;
 
 /* ───────────── Empty / Skeleton / Banner ───────────── */
-export function EmptyState({ icon, title, preserveTitle = false, description, action, compact }: { icon?: LucideIcon; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; action?: React.ReactNode; compact?: boolean }) {
-  return <div className="mist-empty" data-compact={compact || undefined}>{icon && <Tile icon={icon} />}<b>{preserveTitle ? title : uiText(title)}</b>{description && <span>{uiText(description)}</span>}{action}</div>;
+export function EmptyState({ icon, title, preserveTitle = false, description, preserveDescription = false, action, compact }: { icon?: LucideIcon; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; preserveDescription?: boolean; action?: React.ReactNode; compact?: boolean }) {
+  return <div className="mist-empty" data-compact={compact || undefined}>{icon && <Tile icon={icon} />}<b>{preserveTitle ? title : uiText(title)}</b>{description && <span>{preserveDescription ? description : uiText(description)}</span>}{action}</div>;
 }
 export function Skeleton({ width = '100%', height = 12, radius }: { width?: number | string; height?: number; radius?: number }) {
   return <span className="mist-skel" style={{ width, height, borderRadius: radius }} aria-hidden />;

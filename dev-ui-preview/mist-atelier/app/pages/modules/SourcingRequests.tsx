@@ -256,7 +256,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
     return {
     title: '登记报价', submitLabel: '登记报价', description: `${r.code} · ${r.description} ${r.quantity} ${r.unit}，需求交期 ${r.due}`,
     sections: [{id:'quote',label:'报价',fields:['supplierId','price','currency','moq']},{id:'delivery',label:'交付约定',fields:['promisedDue','terms','validUntil','note','files']}],
-    fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('price', uiUnit(r.unit) ? `单价（每${uiUnit(r.unit)}）` : '单价', 'number'), choiceField('currency', '报价币种', CURRENCIES, true, true), field('moq', uiUnit(r.unit) ? `MOQ（${uiUnit(r.unit)}）` : 'MOQ', 'number', false), field('promisedDue', '承诺交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('validUntil', '报价有效期', 'date'), field('note', '备注', 'textarea', false),field('files','报价原件','files',false)],
+    fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('price', uiUnit(r.unit) ? `单价（每${uiUnit(r.unit)}）` : '单价', 'number'), choiceField('currency', '报价币种', CURRENCIES, true, true), field('moq', uiUnit(r.unit) ? ui`MOQ（${uiUnit(r.unit)}）` : 'MOQ', 'number', false), field('promisedDue', '承诺交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('validUntil', '报价有效期', 'date'), field('note', '备注', 'textarea', false),field('files','报价原件','files',false)],
     initialValues: { supplierId: '', price: '', currency: r.currency, moq: '', promisedDue: r.due, terms: '', validUntil: '', note: '', files: '' },
     submit: v => runLocked({ type: 'rfq.quote', payload: { id: r.id, supplierId: text(v, 'supplierId'), price: num(v, 'price'), currency: text(v, 'currency'), moq: num(v, 'moq'), promisedDue: text(v, 'promisedDue'), terms: text(v, 'terms'), validUntil: text(v, 'validUntil'), note: text(v, 'note'), ...(moduleFileIds(v.files).length?{fileIds:moduleFileIds(v.files)}:{}) } }) };
   };
@@ -304,7 +304,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
 
   const canSeePrice = can || Boolean(session?.hasPermission('reports:admin'));
   const columns: Column<MistRfq>[] = [
-    { key: 'code', header: '询价单', width: 'minmax(200px,2fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span><Mono>{r.code}</Mono> · {r.description}</span><small className="mist-muted">{label(r)}</small></div> },
+    { key: 'code', header: '询价单', width: 'minmax(200px,2fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span><Mono preserve>{r.code}</Mono> · {r.description}</span><small className="mist-muted">{label(r)}</small></div> },
     { key: 'quotes', header: '报价', width: '120px', hideOnMobile: true, render: r => { const q = rfqCurrentQuotes(r); return <div className="mist-col" style={{ gap: 2 }}><span>{q.filter(x => !x.declined).length} / {r.supplierIds.length}{uiText(" 家")}</span><small className={r.state === 'open' && r.deadline < day ? 'mist-tone-bad' : 'mist-muted'}>{uiText("截止 ")}{r.deadline}</small></div>; } },
     { key: 'best', header: '最低报价', width: 'minmax(130px,1.2fr)', hideOnMobile: true, render: r => { if (isRfqPriceMasked(r, canSeePrice)) return <span className="mist-muted">{uiText('已隐藏')}</span>; const best = state ? rfqComparison(state, r, day).rows.find(x => x.lowest) : undefined; return best ? <div className="mist-col" style={{ gap: 2 }}><span>{price(best.quote.price)} {best.quote.currency}</span><small className="mist-muted">{best.quote.supplier}</small></div> : <span className="mist-muted">{uiText("暂无有效报价")}</span>; } },
     { key: 'state', header: '状态', width: '110px', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={STATE_TONE[r.state]}>{RFQ_STATE_LABEL[r.state]}</Pill>{r.award && <small className="mist-muted">{r.award.supplier}</small>}</div> },
@@ -313,12 +313,12 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       onQuote={() => open(quoteSpec(selected))} onDecline={() => open(declineSpec(selected))} onInvite={() => open(inviteSpec(selected))} onAward={row => open(awardSpec(selected, row))} onCancel={() => open(cancelSpec(selected))} onEdit={() => open(editSpec(selected))} onUnaward={() => open(unawardSpec(selected))} onReopen={() => open(reopenSpec(selected))} canInvite={available.some(s => !selected.supplierIds.includes(s.id))} />
     : <EmptyState icon={Scale} title={uiText("选择询价单")} compact />;
   return <>
-    {preset && productionSupplierUnavailableReason(preset,day) && <div className="mist-section"><Banner tone="warn" title={preset.name}>{uiText(productionSupplierUnavailableReason(preset,day))}</Banner></div>}
-    <ListDetail drawerOpen={(drawer||!!selectedId) && !!selected} onDrawerClose={closeRfq} drawerTitle={selected ? `${selected.code} · ${selected.description}` : '询价详情'} drawerSub={selected ? RFQ_STATE_LABEL[selected.state] : undefined}
+    {preset && productionSupplierUnavailableReason(preset,day) && <div className="mist-section"><Banner tone="warn" title={preset.name} preserveTitle preserveText>{uiText(productionSupplierUnavailableReason(preset,day))}</Banner></div>}
+    <ListDetail drawerOpen={(drawer||!!selectedId) && !!selected} onDrawerClose={closeRfq} drawerTitle={selected ? `${selected.code} · ${selected.description}` : '询价详情'} preserveDrawerTitle={!!selected} drawerSub={selected ? RFQ_STATE_LABEL[selected.state] : undefined}
       list={<Card>
         <CardHeader title={ui`询价比价 · ${all.length}`} tools={can ? <Button variant="primary" icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => open(createSpec())}>{uiText("发起询价")}</Button> : undefined} />
         <DataTable ariaLabel={uiText("询价单列表")} loading={loading} rows={rows.slice(pagination.start, pagination.end)} rowKey={r => r.id} selectedKey={selected?.id} density="comfy" onRowClick={selectRfq} columns={columns}
-          empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的询价单")} description={uiText("换个关键词试试。")} action={onClearFilter ? <Button onClick={onClearFilter}>{uiText("清除筛选")}</Button> : undefined} /> : <EmptyState icon={Scale} title={ui`还没有${domain === 'fabric' ? '面料' : '成衣'}询价`} />}
+          empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的询价单")} description={uiText("换个关键词试试。")} action={onClearFilter ? <Button onClick={onClearFilter}>{uiText("清除筛选")}</Button> : undefined} /> : <EmptyState icon={Scale} title={ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}询价`} preserveTitle />}
           footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} />
       </Card>}
       detail={detail} />
@@ -347,9 +347,9 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
   const emailReason = closedReason || (!pendingSupplierRecords.length ? '无待报价供应商' : !pendingEmails.length ? '待报价供应商未填邮箱' : false);
   return <DetailBody data-rfq-detail={r.id} heading={<div><span className="mist-mono mist-muted">{r.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.description}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{RFQ_STATE_LABEL[r.state]}</Pill>{isOpen && r.deadline < day && <Pill tone="warn">{uiText("已过报价截止日")}</Pill>}</div>
-    {r.award && r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`}>{priceHidden ? uiText('已隐藏') : <>{typeof r.award.price === 'number' ? price(r.award.price) : r.award.price} {r.award.currency}/{uiText(r.unit)}</>}{uiText(r.award.flags.length ? `；${r.award.flags.join('；')}；理由：${r.award.reason}` : '')}</Banner>}
-    {r.award && !r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`}>{uiText("生成采购草稿 ")}<TextLink onClick={() => onPurchase(r.award!.purchaseId)}>{r.award.purchaseCode}</TextLink>{uiText(r.award.flags.length ? `；${r.award.flags.join('；')}；理由：${r.award.reason}` : '')}。</Banner>}
-    {r.cancelled && <Banner variant="status" tone="neutral" title={uiText("询价已取消")}>{r.cancelled.reason}</Banner>}
+    {r.award && r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`} preserveTitle>{priceHidden ? uiText('已隐藏') : <>{typeof r.award.price === 'number' ? price(r.award.price) : r.award.price} {r.award.currency}/{uiText(r.unit)}</>}{uiText(r.award.flags.length ? `；${r.award.flags.join('；')}；理由：${r.award.reason}` : '')}</Banner>}
+    {r.award && !r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`} preserveTitle>{uiText("生成采购草稿 ")}<TextLink onClick={() => onPurchase(r.award!.purchaseId)}>{r.award.purchaseCode}</TextLink>{uiText(r.award.flags.length ? `；${r.award.flags.join('；')}；理由：${r.award.reason}` : '')}。</Banner>}
+    {r.cancelled && <Banner variant="status" tone="neutral" title={uiText("询价已取消")} preserveText>{r.cancelled.reason}</Banner>}
     {can && isOpen && <ActionBar busy={locked} actions={[
       { label: '登记报价', icon: MessageSquareQuote, onClick: onQuote, primary: true, reason: closedReason },
       { label: '登记谢绝', icon: XCircle, onClick: onDecline, reason: closedReason },

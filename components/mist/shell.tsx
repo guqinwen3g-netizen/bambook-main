@@ -362,7 +362,7 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
 }
 
 /* ───────────── Topbar ───────────── */
-export type Crumb = { label: React.ReactNode; onClick?: () => void; mono?: boolean; hideOnMobile?: boolean };
+export type Crumb = { label: React.ReactNode; preserveLabel?: boolean; onClick?: () => void; mono?: boolean; hideOnMobile?: boolean };
 function localizedBackLabel(label: string): string {
   if (label.startsWith('返回') && label.length > 2) {
     const target = label.slice(2).trim();
@@ -385,8 +385,10 @@ export function MistTopbar({ crumbs, scrolled, sync, theme, onToggleTheme, onSea
       <nav className="mist-crumbs" aria-label={uiText('当前位置')}>
         {crumbs.map((c, i) => {
           const last = i === crumbs.length - 1;
-          const content = c.mono ? <span className="mist-mono">{uiText(c.label)}</span> : uiText(c.label);
-          const crumbTitle = typeof c.label === 'string' ? uiText(c.label) : plainText(c.label) || undefined;
+          const preserve = Boolean(c.preserveLabel || c.mono);
+          const renderedLabel = preserve ? c.label : uiText(c.label);
+          const content = c.mono ? <span className="mist-mono">{renderedLabel}</span> : renderedLabel;
+          const crumbTitle = typeof c.label === 'string' ? (preserve ? c.label : uiText(c.label)) : plainText(c.label) || undefined;
           return <React.Fragment key={i}>
             {i > 0 && <span className="mist-crumb-sep" aria-hidden="true" data-hide-sm={crumbs[i - 1].hideOnMobile || undefined}><Icon icon={ChevronRight} size="xs" /></span>}
             {last ? <b aria-current="page" data-hide-sm={c.hideOnMobile || undefined} title={crumbTitle}>{content}</b> : c.onClick ? <button type="button" onClick={c.onClick} data-hide-sm={c.hideOnMobile || undefined} title={crumbTitle}>{content}</button> : <span data-hide-sm={c.hideOnMobile || undefined} title={crumbTitle}>{content}</span>}

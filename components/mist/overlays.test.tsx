@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ActionMenu, AssistantDrawer, CommandPalette, Dialog, Drawer, Dropdown, MistRoot, ToastProvider, useToast } from './index';
+import { ActionMenu, AssistantDrawer, CommandPalette, Dialog, Drawer, Dropdown, EmptyState, MistRoot, MistTopbar, Switch, ToastProvider, useToast } from './index';
 import { MoreHorizontal } from 'lucide-react';
 import { writeDevice } from '../../services/devicePreferences';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../services/interfaceLanguage';
@@ -1143,6 +1143,105 @@ it('W5-B: supports Dialog/Drawer preserveTitle, 100dvh dropdown maxHeight with f
     expect(patternsCss).toMatch(/\.mist-chat-pick-t span\s*\{[^}]*overflow-wrap:\s*anywhere/);
   } finally {
     Object.defineProperty(globalThis, 'CSS', { configurable: true, value: origCSS });
+    setInterfaceLanguage('zh-CN');
+  }
+});
+
+it('W6-C: floats Xiaozhu above Dialog/Drawer (+3) and below Menu (+4), with CommandPalette demotion (-1) and responsive CSS guards', () => {
+  const componentsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/components.css'), 'utf8');
+  const patternsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/patterns.css'), 'utf8');
+
+  expect(componentsCss).toMatch(/\.mist-drawer\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*2\)/);
+  expect(componentsCss).toMatch(/\.mist-dialog\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*2\)/);
+  expect(componentsCss).toMatch(/\.mist-ai-float\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*3\)/);
+  expect(componentsCss).toMatch(/\.mist-ai-capsule\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*3\)/);
+  expect(componentsCss).toMatch(/\.mist-menu\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*4\)/);
+  expect(componentsCss).toMatch(/\.mist-tip\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay(?:,\s*40)?\)\s*\+\s*13\)/);
+
+  expect(patternsCss).toMatch(/\.mist-palette\)[^}]*\.mist-ai-float\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*-\s*1\)/);
+  expect(patternsCss).toMatch(/\.mist-palette\)[^}]*\.mist-ai-capsule\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*-\s*1\)/);
+  expect(patternsCss).toContain('.mist-detail > .mist-detail-rail { grid-column: 1 / -1; display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); }');
+  expect(patternsCss).toContain('.mist-detail { grid-template-columns: minmax(0, 1fr); }');
+  expect(patternsCss).toContain('.mist-top-actions { gap: 4px; }');
+  expect(patternsCss).toMatch(/@media\(max-width:760px\)\s*\{[\s\S]*?\.mist-avatar-editor\s*\{\s*display:\s*flex;\s*flex-direction:\s*column;/);
+});
+
+it('W6-C: modal focus trap exempts .mist-ui-agent-bar and .mist-ai-takeover-dock while still trapping outside controls', () => {
+  const host = render(
+    <MistRoot>
+      <Dialog open onClose={() => {}} title="合同确认">
+        <button>弹窗内按钮</button>
+      </Dialog>
+      <div className="mist-ui-agent-bar">
+        <button type="button">暂停协同</button>
+      </div>
+      <div className="mist-ai-takeover-dock">
+        <button type="button">恢复小竹</button>
+      </div>
+      <button type="button">普通外部按钮</button>
+    </MistRoot>,
+  );
+
+  const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  const agentBtn = host.querySelector<HTMLButtonElement>('.mist-ui-agent-bar button')!;
+  const takeoverBtn = host.querySelector<HTMLButtonElement>('.mist-ai-takeover-dock button')!;
+  const outsideBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === '普通外部按钮')!;
+
+  act(() => agentBtn.focus());
+  expect(document.activeElement).toBe(agentBtn);
+
+  act(() => takeoverBtn.focus());
+  expect(document.activeElement).toBe(takeoverBtn);
+
+  act(() => outsideBtn.focus());
+  expect(dialog.contains(document.activeElement)).toBe(true);
+});
+
+it('W6-C: clamps Dialog width with safe-area insets and preserves dynamic entity text on primitives in en-US', async () => {
+  const overlaysSrc = fs.readFileSync(path.resolve(__dirname, './overlays.tsx'), 'utf8');
+  expect(overlaysSrc).toContain("min(${width}px, calc(92vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)))");
+
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  try {
+    const h = render(
+      <MistRoot>
+        <MistTopbar
+          crumbs={[
+            { label: '审批', onClick: () => {} },
+            { label: '审批', mono: true },
+            { label: '审批', preserveLabel: true },
+          ]}
+        />
+        <Dialog open onClose={() => {}} width={760} title="审批" preserveTitle description="审批" preserveDescription>
+          <EmptyState title="审批" preserveTitle description="审批" preserveDescription />
+          <Switch checked={false} onChange={() => {}} label="审批" preserveLabel />
+        </Dialog>
+        <Drawer open onClose={() => {}} title="审批" preserveTitle sub="审批" preserveSub>
+          <span>content</span>
+        </Drawer>
+      </MistRoot>,
+    );
+
+    const dialog = h.querySelector<HTMLElement>('.mist-dialog')!;
+    const drawer = h.querySelector<HTMLElement>('.mist-drawer')!;
+    const widthAttr = dialog.getAttribute('style') ?? '';
+    if (widthAttr) {
+      expect(widthAttr).toContain('760px');
+    }
+    expect(dialog.querySelector('.mist-h2')?.textContent).toBe('审批');
+    expect(document.getElementById(dialog.getAttribute('aria-describedby')!)?.textContent).toBe('审批');
+    expect(drawer.querySelector('.mist-drawer-h b')?.textContent).toBe('审批');
+    expect(document.getElementById(drawer.getAttribute('aria-describedby')!)?.textContent).toBe('审批');
+    expect(h.querySelector('.mist-empty b')?.textContent).toBe('审批');
+    expect(h.querySelector('.mist-empty span')?.textContent).toBe('审批');
+    expect(h.querySelector('.mist-switch')?.textContent).toBe('审批');
+
+    const crumbs = Array.from(h.querySelectorAll<HTMLElement>('.mist-crumbs > button, .mist-crumbs > span:not(.mist-crumb-sep), .mist-crumbs > b'));
+    expect(crumbs[0]?.textContent).toBe('Approval');
+    expect(crumbs[1]?.textContent).toBe('审批');
+    expect(crumbs[2]?.textContent).toBe('审批');
+  } finally {
     setInterfaceLanguage('zh-CN');
   }
 });

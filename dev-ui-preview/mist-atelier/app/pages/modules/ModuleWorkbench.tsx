@@ -108,10 +108,10 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
   };
   const change=(key:string,value:ModuleValue)=>{setValues(v=>{const next={...v,[key]:value};return spec?.derive?{...next,...spec.derive(key,value,next)} as ModuleValues:next;});clearError();};
   const requestClose=()=>{if(busy||lock.current)return;unsaved.guard(onClose);};
-  return <><Dialog open={!!spec} title={uiText(spec?.title||'编辑')} onClose={requestClose} width={760}
+  return <><Dialog open={!!spec} title={uiText(spec?.title||'编辑')} preserveTitle onClose={requestClose} width={760}
     footer={<><Button disabled={busy} data-ai-guide="dialog.close" onClick={requestClose}>{uiText(recovery.completed?"关闭":"取消")}</Button>{recovery.completed?<Button variant="primary" onClick={()=>{onClose();if(recovery.resultId)spec?.openRecoveredRecord?.(recovery.resultId);}}>{uiText("查看记录")}</Button>:<Button variant={spec?.submitVariant||'primary'} loading={busy} disabled={disabled} data-ai-sensitive="true" onClick={()=>void submit()}>{uiText(spec?.submitLabel||'保存')}</Button>}</>}>
     {spec?.description&&<p className="mist-sub" style={{margin:'0 0 12px'}}>{uiText(spec.description)}</p>}
-    {recovery.completed?<Banner variant="status" tone="ok" title={uiText("原操作已保存")}/>:error&&<Banner tone="bad" title={uiText(errorKind==='validate'?'操作未完成':'未能保存')}>{uiText(error)}</Banner>}
+    {recovery.completed?<Banner variant="status" tone="ok" title={uiText("原操作已保存")}/>:error&&<Banner tone="bad" title={uiText(errorKind==='validate'?'操作未完成':'未能保存')} preserveText>{uiText(error)}</Banner>}
     {(pending||pendingCreate)&&!saving&&<Banner tone="warn" title={uiText("请先核对上次操作的结果")}>{uiText("输入会保留；使用页面上的原请求核对入口后继续。")}</Banner>}
     <FormGrid>{visible.map(f=><Field key={f.key} label={f.type==='checkbox'?undefined:uiText(f.label)} required={fieldRequired(f,values)} hint={uiText(f.hint)} group={f.type==='radio'} full={f.type==='textarea'||f.type==='rolls'||f.type==='sizes'||f.type==='composition'||f.type==='files'||f.type==='signature'||f.type==='radio'}>
       {f.type==='choice'?<OptionInput ariaLabel={f.label} options={fieldOptions(f,values)} strict={f.strict} value={String(values[f.key]??'')} disabled={disabled||f.readonly} onChange={v=>change(f.key,v)} />
@@ -124,7 +124,7 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
       :f.type==='textarea'?<TextArea rows={4} maxLength={f.maxLength} aria-label={uiText(f.label)} value={String(values[f.key]??'')} disabled={disabled||f.readonly} onChange={e=>change(f.key,e.target.value)} />
       :f.type==='rolls'?<FabricRollsInput ariaLabel={f.label} value={String(values[f.key]??'')} disabled={disabled||f.readonly} onChange={v=>change(f.key,v)} currentQuantity={f.syncQuantityKey?Number(values[f.syncQuantityKey]):undefined} onSyncTotal={f.syncQuantityKey?total=>change(f.syncQuantityKey!,total):undefined} />
       :f.type==='sizes'?<SizeQuantitiesInput ariaLabel={f.label} value={String(values[f.key]??'')} disabled={disabled||f.readonly} onChange={v=>change(f.key,v)} currentQuantity={f.syncQuantityKey?Number(values[f.syncQuantityKey]):undefined} onSyncTotal={f.syncQuantityKey?total=>change(f.syncQuantityKey!,total):undefined} suggestedSizes={fieldOptions(f,values).map(o=>o.value).filter(Boolean)} defaultQuantity={f.defaultQuantity} />
-      :f.type==='checkbox'?<Checkbox label={uiText(f.label)} checked={!!values[f.key]} disabled={disabled||f.readonly} onChange={v=>change(f.key,v)} />
+      :f.type==='checkbox'?<Checkbox label={uiText(f.label)} preserveLabel checked={!!values[f.key]} disabled={disabled||f.readonly} onChange={v=>change(f.key,v)} />
       :f.type==='signature'?<SignaturePad ariaLabel={f.label} disabled={disabled||!!f.readonly} onChange={v=>change(f.key,v?.svg??'')} />
       :f.type==='files'?<ModuleFilesInput label={f.label} ids={moduleFileIds(values[f.key])} disabled={disabled||!!f.readonly} onChange={ids=>change(f.key,ids.join(','))} onError={message=>{if(message)reportValidationError(message);else clearError();}} />
       :<TextInput aria-label={uiText(f.label)} type={f.type||'text'} min={f.min} max={f.max} maxLength={f.maxLength} step={f.step} value={String(values[f.key]??'')} disabled={disabled||f.readonly} onChange={e=>change(f.key,e.target.value)} />}
@@ -174,7 +174,7 @@ export function ModuleWorkbench<T extends {id:string}>({title,eyebrow,descriptio
   if(editor&&editor.fields.length>3)return <ModuleEditorPage spec={editor} onClose={()=>setEditor(null)} />;
   if(fullDetail)return <MistPage>
     <BackLink onClick={returnToList}>{ui`返回${uiText(title)}`}</BackLink>
-    <PageHeader description={uiText(publicName?String(publicName):undefined)} eyebrow={publicCode?<Mono>{String(publicCode)}</Mono>:uiText(eyebrow)} title={uiText(title+'详情')} actions={controls}/>
+    <PageHeader description={uiText(publicName?String(publicName):undefined)} eyebrow={publicCode?<Mono preserve>{String(publicCode)}</Mono>:uiText(eyebrow)} title={uiText(title+'详情')} actions={controls}/>
     {failure&&!workspace.error?.startsWith(failure)&&<FailureNotice title={"操作未完成"} detail={failure} />}
     {showWorkspaceError&&workspace.error&&workspace.error!==presentedError&&<FailureNotice title="读取失败" detail={workspace.error} retry={()=>void workspace.refresh()} retryLabel="重新读取" />}
     {detailSurface==='sections'&&current?<div className="mist-col" data-module-detail data-detail-surface="sections">{recordDetail}</div>:<Card><div className="mist-card-body mist-col" data-module-detail>{recordDetail}</div></Card>}

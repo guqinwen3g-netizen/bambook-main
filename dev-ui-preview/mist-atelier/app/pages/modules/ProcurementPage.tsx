@@ -799,7 +799,7 @@ export function ProcurementPage() {
   const stageCount = (value: StageFilter) => stageCounts[value];
   const lineLabel = (p: FulfillmentPurchase) => procIndex.purchaseDerivedById.get(p.id)?.lineLabel ?? (state ? fulfillmentSourceLabel(state, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }) : '');
   const columns: Column<FulfillmentPurchase>[] = [
-    { key: 'code', header: ENTRY_LABEL[entry], width: 'minmax(200px,2.2fr)', render: p => { const d = procIndex.purchaseDerivedById.get(p.id), grpLen = d ? d.groupCount : state && p.groupId ? purchaseGroupMembers(state.fulfillment.purchases, p).length : 0; return <div className="mist-col" style={{ gap: 2 }}><span><Mono>{p.code}</Mono> · {d ? d.displayName : state ? purchaseName(state, p) : p.description}{grpLen > 1 && <> <Pill tone="accent">{ui`合单 ${p.groupCode || p.code} · ${grpLen} 项`}</Pill></>}</span><small className="mist-muted">{uiText(purchaseContent(p))} · {d ? d.lineLabel : lineLabel(p)}</small></div>; } },
+    { key: 'code', header: ENTRY_LABEL[entry], width: 'minmax(200px,2.2fr)', render: p => { const d = procIndex.purchaseDerivedById.get(p.id), grpLen = d ? d.groupCount : state && p.groupId ? purchaseGroupMembers(state.fulfillment.purchases, p).length : 0; return <div className="mist-col" style={{ gap: 2 }}><span><Mono preserve>{p.code}</Mono> · {d ? d.displayName : state ? purchaseName(state, p) : p.description}{grpLen > 1 && <> <Pill tone="accent">{ui`合单 ${p.groupCode || p.code} · ${grpLen} 项`}</Pill></>}</span><small className="mist-muted">{uiText(purchaseContent(p))} · {d ? d.lineLabel : lineLabel(p)}</small></div>; } },
     { key: 'supplier', header: '供应商', width: 'minmax(120px,1fr)', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2 }}><span>{p.supplier}</span></div> },
     { key: 'due', header: '要求 / 承诺交期', width: '128px', hideOnMobile: true, render: p => { const d = procIndex.purchaseDerivedById.get(p.id); return <div className="mist-col" style={{ gap: 2 }}><span className={(d ? d.isOverdue : purchaseFlags(p, day).some(flag => flag.key === 'overdue')) ? 'mist-tone-bad' : undefined}>{p.due || uiText('未填')}</span><small className="mist-muted">{p.supplierConfirmation ? ui`承诺 ${p.supplierConfirmation.confirmedDue}` : uiText('供应商未确认')}</small></div>; } },
     { key: 'received', header: entry === 'processing' ? '累计回交' : '累计交付', width: '136px', align: 'right', hideOnMobile: true, render: p => { const d = procIndex.purchaseDerivedById.get(p.id), vFlags = d ? d.varianceFlags : purchaseFlags(p, day).filter(flag => flag.key === 'variance'); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{p.received} / {p.quantity} {uiText(p.unit)}</span>{vFlags.map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div>; } },
@@ -809,7 +809,7 @@ export function ProcurementPage() {
   const createButton = can ? <Button variant="primary" icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} data-ai-guide="procurement.create" data-ai-guide-label={ui`新建${uiText(ENTRY_LABEL[entry])}`} onClick={() => editor.open(purchaseSpec())}>{ui`新建${uiText(ENTRY_LABEL[entry])}`}</Button> : undefined;
   const empty = entryRows.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
-    : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={sourceLine ? ui`本条目还没有${uiText(ENTRY_LABEL[entry])}` : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}${uiText(ENTRY_LABEL[entry])}`} action={can ? <Button icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => editor.open(purchaseSpec())}>{ui`新建${uiText(ENTRY_LABEL[entry])}`}</Button> : undefined} />;
+    : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={sourceLine ? ui`本条目还没有${uiText(ENTRY_LABEL[entry])}` : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}${uiText(ENTRY_LABEL[entry])}`} preserveTitle action={can ? <Button icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => editor.open(purchaseSpec())}>{ui`新建${uiText(ENTRY_LABEL[entry])}`}</Button> : undefined} />;
   const detail = selected && state
     ? <PurchaseDetail purchase={selected} state={state} workspaceId={workspace?.id} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can} canSeePrice={(can || session.hasPermission('reports:admin')) && !selected.priceMasked} canApprove={canApprove} inventory={session.hasPermission('inventory:read')} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onEdit={() => editor.open(purchaseSpec(selected))}
@@ -939,7 +939,7 @@ export function ProcurementPage() {
       <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScopeDomainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${inScopeDomainCounts.fabric}` }]} />
       <Dropdown<FlagFilter> label={uiText("异常")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'overdue', label: '已过要求交期' }, { value: 'variance', label: '数量差异' }, { value: 'returned', label: '审批退回' }]} />
     </Toolbar>
-    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.description}` : '单据详情'} drawerSub={selected?.supplier}
+    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.description}` : '单据详情'} preserveDrawerTitle={!!selected} drawerSub={selected?.supplier} preserveDrawerSub={!!selected}
       list={<Card><DataTable ariaLabel={ui`${uiText(ENTRY_LABEL[entry])}列表`} loading={loading} rows={pageRows} rowKey={p => p.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} summary={summary} />
     </>}
@@ -954,9 +954,9 @@ function FabricStageBalancePanel({ balance: b, canSeePrice }: { balance: FabricS
   const qty = (n: number | null) => n === null ? '—' : `${n} ${b.unit}`;
   const loss = b.lossPercent === null ? '—' : `${b.lossPercent}%`;
   return <DetailBlock title={uiText('投入与产出')}>
-    {b.input === null && <Banner variant="notice" tone="warn" title={ui`来料数量无法折算为${b.unit}`}>{uiText('来料单须按米、码或公斤计量')}</Banner>}
+    {b.input === null && <Banner variant="notice" tone="warn" title={ui`来料数量无法折算为${b.unit}`} preserveTitle>{uiText('来料单须按米、码或公斤计量')}</Banner>}
     {b.outputExceedsInput && <Banner variant="notice" tone="warn" title={uiText('回交多于投入来料')}>{uiText('核对点收和回交数量')}</Banner>}
-    {b.overAllowance && <Banner variant="notice" tone="warn" title={uiText('损耗超出约定')}>{ui`实际 ${loss}，约定 ${b.agreedLossPercent}%`}</Banner>}
+    {b.overAllowance && <Banner variant="notice" tone="warn" title={uiText('损耗超出约定')} preserveText>{ui`实际 ${loss}，约定 ${b.agreedLossPercent}%`}</Banner>}
     <Facts cols={2} items={[
       { label: '投入来料', value: qty(b.input) },
       { label: '回交成品', value: qty(b.output) },
@@ -966,7 +966,7 @@ function FabricStageBalancePanel({ balance: b, canSeePrice }: { balance: FabricS
       ...(b.lossCost && canSeePrice ? [{ label: '损耗货值', value: `${b.lossCost.amount.toLocaleString()} ${b.lossCost.currency}` }, ...(b.lossCost.overAmount > 0 ? [{ label: '超耗扣款建议', value: `${b.lossCost.overAmount.toLocaleString()} ${b.lossCost.currency}（${b.lossCost.overQuantity} ${b.unit} · 按实投 × (实耗% − 约定损耗%)）` }] : [])] : []),
     ]} />
     {b.inputs.length > 0 && <DataTable ariaLabel={uiText('投入来料')} rows={b.inputs} rowKey={row => row.purchaseId} columns={[
-      { key: 'code', header: '来料单', render: row => <Mono>{row.code}</Mono> },
+      { key: 'code', header: '来料单', render: row => <Mono preserve>{row.code}</Mono> },
       { key: 'supplier', header: '供应商', hideOnMobile: true, render: row => row.supplier },
       { key: 'accepted', header: '已点收', align: 'right', render: row => `${row.accepted} ${uiText(row.unit)}` },
       { key: 'converted', header: ui`折合${b.unit}`, align: 'right', render: row => row.converted === null ? '—' : `${row.converted} ${uiText(b.unit)}` },
@@ -1035,26 +1035,35 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const cancelReasonPart = normalizedCancelReason
     ? (/[。!！?？.]$/.test(normalizedCancelReason) ? normalizedCancelReason : `${normalizedCancelReason}。`)
     : '';
+  const sentenceSep = locale === 'en-US' ? ' ' : '';
   const cancelPrepaymentText = p.cancellation?.prepayment === 'refund'
     ? (showPrice
-      ? `已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择让工厂退款${prepay.available > 0 ? `，待退回 ${amt(prepay.available)}，到账后由财务登记。` : '，已全部退回。'}`
-      : `已付预付选择让工厂退款${prepay.available > 0 ? '，待退回，到账后由财务登记。' : '，已全部退回。'}`)
+      ? (prepay.available > 0
+        ? ui`已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择让工厂退款，待退回 ${amt(prepay.available)}，到账后由财务登记。`
+        : ui`已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择让工厂退款，已全部退回。`)
+      : uiText(prepay.available > 0 ? '已付预付选择让工厂退款，待退回，到账后由财务登记。' : '已付预付选择让工厂退款，已全部退回。'))
     : p.cancellation?.prepayment === 'transfer'
       ? (showPrice
-        ? `已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择转抵到 ${p.cancellation.targetPurchaseCode}${prepay.available > 0 ? '，待财务办理。' : '，已处理。'}`
-        : `已付预付选择转抵到 ${p.cancellation.targetPurchaseCode}${prepay.available > 0 ? '，待财务办理。' : '，已处理。'}`)
-      : '取消时没有已付预付。';
-  const next: { tone: Tone; title: string; text: string } = p.state === 'cancelled' ? { tone: 'neutral', title: p.transferredTo ? `已转给 ${p.transferredTo.supplier}（${p.transferredTo.purchaseCode}）` : '合同已取消', text: `${p.cancellation?.actor || ''} · ${p.cancellation ? shortWhen(p.cancellation.at) : ''} · ${cancelReasonPart}${cancelPrepaymentText}取消后不恢复，需要时重新建单。` }
-    : p.state === 'rejected' ? { tone: 'bad', title: '审批退回', text: `${p.decision?.actor || '审批人'}：${p.decision?.note || '未写明原因'}。修订草稿后重新提交。` }
-    : stage === 'draft' ? { tone: 'neutral', title: '草稿', text: '' }
-    : stage === 'pending' ? { tone: 'warn', title: '等待审批', text: p.submittedAt ? shortWhen(p.submittedAt) : '' }
-    : !p.offlineSend ? { tone: 'accent', title: '已批准 · 待线下发出', text: '' }
-    : !p.supplierConfirmation ? { tone: 'accent', title: '合同已发出 · 待供应商确认', text: '' }
-    : p.received > p.quantity ? { tone: 'warn', title: `超收 ${round(p.received - p.quantity)} ${p.unit}`, text: '不接受的部分在收货记录上转为拒收并登记退回；接受的须先变更合同数量，结算以合同金额为上限。' }
-    : stage === 'done' ? { tone: 'ok', title: processing ? '已全部回交' : '已全部交付', text: `${p.received} / ${p.quantity} ${p.unit}` }
-    : processing && !p.stageTerms?.intermediate && !state.fulfillment.productionFacts?.some(fact => state.productions.some(branch => branch.id === fact.productionId && branch.sourcePurchaseId === p.id) && fact.release) ? { tone: 'accent', title: '待放行', text: '' }
-    : held ? { tone: 'warn', title: '已暂停', text: '' }
-    : { tone: 'accent', title: processing ? '加工中' : '供应履约中', text: `供应商承诺 ${p.supplierConfirmation.confirmedDue}；已${processing ? '回交' : '交付'} ${p.received} / ${p.quantity} ${p.unit}。` };
+        ? (prepay.available > 0
+          ? ui`已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择转抵到 ${p.cancellation.targetPurchaseCode}，待财务办理。`
+          : ui`已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择转抵到 ${p.cancellation.targetPurchaseCode}，已处理。`)
+        : (prepay.available > 0
+          ? ui`已付预付选择转抵到 ${p.cancellation.targetPurchaseCode}，待财务办理。`
+          : ui`已付预付选择转抵到 ${p.cancellation.targetPurchaseCode}，已处理。`))
+      : uiText('取消时没有已付预付。');
+  const waitingRelease = processing && !p.stageTerms?.intermediate && !state.fulfillment.productionFacts?.some(fact => state.productions.some(branch => branch.id === fact.productionId && branch.sourcePurchaseId === p.id) && fact.release);
+  const displayUnit = uiUnit(p.unit);
+  const next: { tone: Tone; title: string; text: string } = p.state === 'cancelled' ? { tone: 'neutral', title: p.transferredTo ? ui`已转给 ${p.transferredTo.supplier}（${p.transferredTo.purchaseCode}）` : uiText('合同已取消'), text: `${p.cancellation?.actor || ''} · ${p.cancellation ? shortWhen(p.cancellation.at) : ''} · ${[cancelReasonPart, cancelPrepaymentText, uiText('取消后不恢复，需要时重新建单。')].filter(Boolean).join(sentenceSep)}` }
+    : p.state === 'rejected' ? { tone: 'bad', title: uiText('审批退回'), text: ui`${p.decision?.actor || uiText('审批人')}：${p.decision?.note || uiText('未写明原因')}。修订草稿后重新提交。` }
+    : stage === 'draft' ? { tone: 'neutral', title: uiText('草稿'), text: '' }
+    : stage === 'pending' ? { tone: 'warn', title: uiText('等待审批'), text: p.submittedAt ? shortWhen(p.submittedAt) : '' }
+    : !p.offlineSend ? { tone: 'accent', title: uiText('已批准 · 待线下发出'), text: '' }
+    : !p.supplierConfirmation ? { tone: 'accent', title: uiText('合同已发出 · 待供应商确认'), text: '' }
+    : p.received > p.quantity ? { tone: 'warn', title: ui`超收 ${round(p.received - p.quantity)} ${displayUnit}`, text: uiText('不接受的部分在收货记录上转为拒收并登记退回；接受的须先变更合同数量，结算以合同金额为上限。') }
+    : stage === 'done' ? { tone: 'ok', title: uiText(processing ? '已全部回交' : '已全部交付'), text: `${p.received} / ${p.quantity}${displayUnit ? ` ${displayUnit}` : ''}` }
+    : waitingRelease ? { tone: 'accent', title: uiText('待放行'), text: '' }
+    : held ? { tone: 'warn', title: uiText('已暂停'), text: '' }
+    : { tone: 'accent', title: uiText(processing ? '加工中' : '供应履约中'), text: processing ? ui`供应商承诺 ${p.supplierConfirmation.confirmedDue}；已回交 ${p.received} / ${p.quantity} ${displayUnit}。` : ui`供应商承诺 ${p.supplierConfirmation.confirmedDue}；已交付 ${p.received} / ${p.quantity} ${displayUnit}。` };
   const stageBalance = fabricStageBalance(state, p.id), links = fabricStageLinks(state, p.id);
   // A fabric intermediate contract both receives (from the previous step) and sends (to the next step).
   const deliveries = [...new Map([...materialDeliveryRows(state),...incoming].filter(row => processing ? deliveryContractId(state, row.delivery) === p.id || p.stageTerms?.intermediate && row.purchaseId === p.id : row.purchaseId === p.id).map(row=>[row.id,row])).values()];
@@ -1086,8 +1095,8 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{purchaseName(state, p)}</div>
     </div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={p.state === 'rejected' ? 'bad' : p.state === 'cancelled' ? 'neutral' : STAGE_TONE[stage]}>{uiText(p.state === 'rejected' ? '已退回' : p.state === 'cancelled' ? '已取消' : STAGE_LABEL[stage])}</Pill><Pill>{uiText(purchaseContent(p))}</Pill><Pill>{uiText(p.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>{flags.filter(flag => flag.key !== 'returned').map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div>
-    <Banner variant="status" tone={next.tone} title={uiText(next.title)} actions={p.transferredTo ? <Button variant="quiet" onClick={() => onOpenPurchase(p.transferredTo!.purchaseId)}>{uiText("查看 ")}{p.transferredTo.purchaseCode}</Button> : activeBranch && onProduction && (next.title === '待放行' || (p.state === 'approved' && !!p.supplierConfirmation && stage === 'fulfilling')) ? <Button size="sm" icon={Factory} iconRight={ArrowRight} onClick={() => onProduction(activeBranch.id, p.lineId)}>{uiText('进入生产进度')}</Button> : pendingIqc && onQc ? <Button size="sm" icon={BadgeCheck} iconRight={ArrowRight} onClick={() => onQc(pendingIqc.id, p.lineId)}>{uiText('查看来料 QC')}</Button> : stage === 'done' && ((canGoShipping && srcOrder) || canOpenPayables) ? <>{canGoShipping && srcOrder && <Button size="sm" icon={CalendarClock} iconRight={ArrowRight} onClick={() => onShipping!(srcOrder.id, srcOrder.customerId, p.lineId, isDomesticOrder(srcOrder), activeBranch?.id)}>{uiText(isDomesticOrder(srcOrder) ? '去安排发货' : '排入出运计划')}</Button>}{canOpenPayables && <Button size="sm" variant={canGoShipping && srcOrder ? 'quiet' : undefined} icon={Wallet} iconRight={ArrowRight} onClick={() => onOpenPayableTarget(settled[0]?.id ?? billed[0]?.bill.id ?? prepay.plans[0]?.id)}>{uiText('前往应付结算')}</Button>}</> : undefined}>{next.text}</Banner>
-    {pendingAmendment && <Banner variant="status" tone="warn" title={uiText('合同变更待审批')} actions={can && pendingAmendment.requesterId === me ? <Button variant="quiet" disabled={locked} onClick={() => onAmendWithdraw(pendingAmendment.id)}>{uiText('撤回')}</Button> : undefined}>{purchaseAmendmentText(p, pendingAmendment)}</Banner>}
+    <Banner variant="status" tone={next.tone} title={next.title} preserveTitle preserveText actions={p.transferredTo ? <Button variant="quiet" onClick={() => onOpenPurchase(p.transferredTo!.purchaseId)}>{uiText("查看 ")}{p.transferredTo.purchaseCode}</Button> : activeBranch && onProduction && (waitingRelease || (p.state === 'approved' && !!p.supplierConfirmation && stage === 'fulfilling')) ? <Button size="sm" icon={Factory} iconRight={ArrowRight} onClick={() => onProduction(activeBranch.id, p.lineId)}>{uiText('进入生产进度')}</Button> : pendingIqc && onQc ? <Button size="sm" icon={BadgeCheck} iconRight={ArrowRight} onClick={() => onQc(pendingIqc.id, p.lineId)}>{uiText('查看来料 QC')}</Button> : stage === 'done' && ((canGoShipping && srcOrder) || canOpenPayables) ? <>{canGoShipping && srcOrder && <Button size="sm" icon={CalendarClock} iconRight={ArrowRight} onClick={() => onShipping!(srcOrder.id, srcOrder.customerId, p.lineId, isDomesticOrder(srcOrder), activeBranch?.id)}>{uiText(isDomesticOrder(srcOrder) ? '去安排发货' : '排入出运计划')}</Button>}{canOpenPayables && <Button size="sm" variant={canGoShipping && srcOrder ? 'quiet' : undefined} icon={Wallet} iconRight={ArrowRight} onClick={() => onOpenPayableTarget(settled[0]?.id ?? billed[0]?.bill.id ?? prepay.plans[0]?.id)}>{uiText('前往应付结算')}</Button>}</> : undefined}>{next.text}</Banner>
+    {pendingAmendment && <Banner variant="status" tone="warn" title={uiText('合同变更待审批')} preserveText actions={can && pendingAmendment.requesterId === me ? <Button variant="quiet" disabled={locked} onClick={() => onAmendWithdraw(pendingAmendment.id)}>{uiText('撤回')}</Button> : undefined}>{purchaseAmendmentText(p, pendingAmendment)}</Banner>}
     {p.state === 'pending' && <InlineReviewBar entityIds={purchaseReviewIds} kinds={['procurement']} compact />}
     {pendingAmendment && <InlineReviewBar entityId={pendingAmendment.id} kinds={['procurementAmendment']} compact />}
     <ActionBar busy={locked} groupReasons actions={[
@@ -1111,7 +1120,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     ]} />
     {isGroup && <DetailBlock title={groupShowPrice ? ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${formatSafeMinor(groupTotalMinor)} ${p.currency}）` : ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项）`}>
       <DataTable ariaLabel={uiText('同合同明细')} rows={groupMembers} rowKey={item => item.id} columns={[
-        { key: 'code', header: '明细编号', render: item => item.id === p.id ? <b><Mono>{item.code}</Mono>{locale === 'en-US' ? ' (' : '（'}{uiText('当前')}{locale === 'en-US' ? ')' : '）'}</b> : <TextLink onClick={() => onOpenPurchase(item.id)}><Mono>{item.code}</Mono></TextLink> },
+        { key: 'code', header: '明细编号', render: item => item.id === p.id ? <b><Mono preserve>{item.code}</Mono>{locale === 'en-US' ? ' (' : '（'}{uiText('当前')}{locale === 'en-US' ? ')' : '）'}</b> : <TextLink onClick={() => onOpenPurchase(item.id)}><Mono preserve>{item.code}</Mono></TextLink> },
         { key: 'desc', header: '品名 / 规格', render: item => purchaseName(state, item) },
         { key: 'qty', header: showPrice ? '数量 × 单价' : '数量', align: 'right', render: item => showPrice && !item.priceMasked ? `${item.quantity} ${item.unit} × ${formatPurchaseUnitPrice(item.price)}` : `${item.quantity} ${item.unit}` },
         ...(showPrice ? [{ key: 'amt', header: '小计', align: 'right' as const, render: (item: FulfillmentPurchase) => { if (item.priceMasked) return uiText('已隐藏'); const m = safePurchaseLineMinor(item.quantity, item.price); return `${formatSafeMinor(m === null ? null : BigInt(m))} ${item.currency}`; } }] : []),
@@ -1124,8 +1133,8 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       const specText = srcLine?.breakdown ? breakdownSummary(srcLine.breakdown, srcLine.unit) : '';
       return [
       { label: '来源条目', value: <SourceLink source={{ kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }} /> },
-      ...(srcLine?.style ? [{ label: '品号 / 款号', value: <Mono>{srcLine.style}</Mono> }] : []),
-      ...(customerPo ? [{ label: '客户 PO 号', value: <Mono>{customerPo}</Mono> }] : []),
+      ...(srcLine?.style ? [{ label: '品号 / 款号', value: <Mono preserve>{srcLine.style}</Mono> }] : []),
+      ...(customerPo ? [{ label: '客户 PO 号', value: <Mono preserve>{customerPo}</Mono> }] : []),
       ...(specText ? [{ label: '色号与规格', value: specText }] : []),
       ...(p.kind !== 'material' && srcLine ? [{ label: '样品要求', value: orderLineSampleGateSummary(p.domain, srcLine.sampleGate) }] : []),
       { label: '供应商', value: p.supplier },
@@ -1134,14 +1143,14 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       ...(fabricStageTermsText(p) ? [{ label: '工序约定', value: fabricStageTermsText(p) }] : []),
       ...(links.feeds.length ? [{ label: '交给加工单', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.feeds.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {x.supplier}</TextLink>)}</span> }] : []),
       ...(links.fedBy.length ? [{ label: '来料坯布 / 前道', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.fedBy.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {x.supplier}</TextLink>)}</span> }] : []),
-      ...(closedBranches.length ? [{ label: '生产分支', value: <span className="mist-row" data-cancelled-branches={p.id} style={{ flexWrap: 'wrap', gap: 6 }}>{closedBranches.map(branch => <span key={branch.id}><Mono>{branch.code}</Mono> · {uiText('生产分支已关闭')}</span>)}</span> }] : []),
+      ...(closedBranches.length ? [{ label: '生产分支', value: <span className="mist-row" data-cancelled-branches={p.id} style={{ flexWrap: 'wrap', gap: 6 }}>{closedBranches.map(branch => <span key={branch.id}><Mono preserve>{branch.code}</Mono> · {uiText('生产分支已关闭')}</span>)}</span> }] : []),
       ...(p.iqcRequired ? [{ label: '来料检验', value: '入库前检验，合格后放行' }] : []),
       { label: '交付地点', value: p.destination || '未填' },
       { label: '要求交期', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || '未填'}</span> },
       { label: '供应商承诺日', value: p.supplierConfirmation?.confirmedDue || '未确认' },
-      { label: processing ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity} ${p.unit}${p.received > p.quantity ? ` · ${uiText('超出待处理')}` : p.received < p.quantity && p.received > 0 ? ` · 尚差 ${round(p.quantity - p.received)}` : ''}` },
+      { label: processing ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity}${displayUnit ? ` ${displayUnit}` : ''}${p.received > p.quantity ? ` · ${uiText('超出待处理')}` : p.received < p.quantity && p.received > 0 ? ` · ${ui`尚差 ${round(p.quantity - p.received)}`}` : ''}` },
     ]; })()} />
-    {p.transferredFrom && <Banner variant="status" tone="accent" title={ui`由 ${p.transferredFrom.purchaseCode}（${p.transferredFrom.supplier}）转入`} actions={<Button variant="quiet" onClick={() => onOpenPurchase(p.transferredFrom!.purchaseId)}>{uiText("查看原合同")}</Button>}>{p.transferredFrom.reason}</Banner>}
+    {p.transferredFrom && <Banner variant="status" tone="accent" title={ui`由 ${p.transferredFrom.purchaseCode}（${p.transferredFrom.supplier}）转入`} preserveTitle preserveText actions={<Button variant="quiet" onClick={() => onOpenPurchase(p.transferredFrom!.purchaseId)}>{uiText("查看原合同")}</Button>}>{p.transferredFrom.reason}</Banner>}
     {showPrice && p.state === 'approved' && (() => {
       const settledMinor = confirmedSt.reduce<bigint | null>((sum, x) => {
         if (sum === null) return null;

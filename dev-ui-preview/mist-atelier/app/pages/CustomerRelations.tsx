@@ -175,7 +175,7 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
   return <Card>
     <CardHeader title={uiText("商机")} sub={uiText(rows.length ? `${rows.filter(row => OPEN.includes(row.stage)).length} 个进行中` : undefined)} tools={can ? <Button size="sm" icon={Plus} onClick={() => setDialog(editSpec(undefined, lock.capture()))}>{uiText("新建商机")}</Button> : undefined} />
     {totals.length > 0 && <div style={{ padding: '0 20px 12px' }}><SummaryBar items={totals.map(t => ({ label: ui`进行中 · ${t.currency}`, value: Number.isFinite(t.amount) ? fmt(t.amount, 2) : '—', unit: t.currency, hint: ui`${t.count} 个商机` }))} /></div>}
-    {invalidOpen.length > 0 && <div style={{ padding: '0 20px 12px' }}><Banner variant="status" tone="warn" title={ui`${invalidOpen.length} 个进行中商机金额格式无效，未计入合计`}>{invalidOpen.map(row => row.title).join(interfaceLocale() === 'en-US' ? ', ' : '、')}</Banner></div>}
+    {invalidOpen.length > 0 && <div style={{ padding: '0 20px 12px' }}><Banner variant="status" tone="warn" title={ui`${invalidOpen.length} 个进行中商机金额格式无效，未计入合计`} preserveTitle preserveText>{invalidOpen.map(row => row.title).join(interfaceLocale() === 'en-US' ? ', ' : '、')}</Banner></div>}
     <DataTable ariaLabel={uiText("客户商机")} rows={rows} rowKey={row => row.id} selectedKey={selected?.id} onRowClick={row => setPicked(row.id)} density="comfy"
       empty={<EmptyState compact icon={Target} title={uiText("还没有商机")} />}
       columns={[
@@ -184,7 +184,7 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
         { key: 'amount', header: '预计金额', width: '130px', align: 'right', render: row => { const minor = parseMinorUnits(row.amount); const formatted = minor !== null ? formatMinorUnits(minor) : null; return <b className="mist-num">{formatted ?? '—'} <span className="mist-muted">{row.currency}</span></b>; } },
         { key: 'date', header: '预计成交', width: '96px', hideOnMobile: true, render: row => row.expectedDate },
       ]} />
-    <Drawer open={!!selected} onClose={() => setPicked(null)} title={selected ? <>{selected.title}</> : uiText('商机')} sub={selected ? <>{customer.name} · {uiText(CRM_STAGE_LABEL[selected.stage])}</> : undefined} size="lg">
+    <Drawer open={!!selected} onClose={() => setPicked(null)} title={selected ? selected.title : uiText('商机')} preserveTitle sub={selected ? `${customer.name} · ${uiText(CRM_STAGE_LABEL[selected.stage])}` : undefined} preserveSub size="lg">
       {selected && <OpportunityDetail row={selected} state={state} customer={customer} can={can} canDev={canDev} canQuote={canQuote} busy={saving} next={next(selected)}
         onEdit={() => setDialog(editSpec(selected, lock.capture()))} onStage={stage => setDialog(stageSpec(selected, stage, lock.capture()))} onReopen={() => setDialog(reopenSpec(selected, lock.capture()))}
         onDevelop={() => go('development/new', undefined, { customerId: customer.id, section: selected.domain })}
@@ -211,7 +211,7 @@ function OpportunityDetail({ row, state, customer, can, canDev, canQuote, busy, 
   const wonReason = next === 'won' && !row.orderIds.length ? '请先在编辑中关联实际订单' : '';
   return <div className="mist-col" style={{ gap: 16 }}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STAGE_TONE[row.stage]}>{uiText(CRM_STAGE_LABEL[row.stage])}</Pill><Pill>{uiText(row.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill></div>
-    {!open && <Banner variant="status" tone={row.stage === 'won' ? 'ok' : 'neutral'} title={uiText(row.stage === 'won' ? '已下单 · 商机结束' : '已流失 · 商机结束')}>{uiText(row.stage === 'lost' ? `流失原因：${row.lossReason}` : '后续请在关联订单中跟进。')}</Banner>}
+    {!open && <Banner variant="status" tone={row.stage === 'won' ? 'ok' : 'neutral'} title={uiText(row.stage === 'won' ? '已下单 · 商机结束' : '已流失 · 商机结束')} preserveText>{row.stage === 'lost' ? `${uiText('流失原因')}${interfaceLocale() === 'en-US' ? ': ' : '：'}${row.lossReason}` : uiText('后续请在关联订单中跟进。')}</Banner>}
     {can && !open && <div className="mist-row"><Button disabled={busy} onClick={onReopen}>{uiText('重新打开')}</Button></div>}
     {can && open && <div className="mist-col" style={{ gap: 6 }}>
       <div className="mist-row mist-module-actions" style={{ flexWrap: 'wrap' }}>
@@ -241,7 +241,7 @@ export function CustomerMailPanel({ customer, state }: { customer: MistCustomer;
   const emails = new Set(state.contacts.filter(c => c.customerId === customer.id && c.email).map(c => c.email.toLowerCase()));
   const rows = (state.email?.messages || []).filter(m => m.folder !== 'trash' && (m.links.some(link => link.kind === 'customer' && link.id === customer.id) || emails.has(m.from.address.toLowerCase()) || m.to.some(to => emails.has(to.address.toLowerCase())))).sort((a, b) => b.at.localeCompare(a.at));
   const connected = (state.email?.accounts || []).length > 0;
-  return <Card><CardHeader title={uiText("邮件")} sub={uiText("已关联该客户、或与其联系人往来的邮件")} tools={<Button size="sm" variant="quiet" icon={Mail} onClick={() => go('emails')}>{uiText("打开智能邮箱")}</Button>} />
+  return <Card><CardHeader title={uiText("邮件")} tools={<Button size="sm" variant="quiet" icon={Mail} onClick={() => go('emails')}>{uiText("打开智能邮箱")}</Button>} />
     <DataTable ariaLabel={uiText("客户邮件")} rows={rows} rowKey={m => m.id} onRowClick={m => go('emails', m.id)} density="comfy"
       empty={<EmptyState compact icon={Mail} title={uiText(connected ? '还没有往来邮件' : '未接入任何邮箱')} description={uiText(connected ? '在智能邮箱中把邮件关联到该客户，或为联系人填写邮箱。' : '管理员接入邮箱后，与该客户联系人的往来邮件会出现在这里。')} />}
       columns={[

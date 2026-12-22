@@ -125,7 +125,7 @@ export function LocalMesPage() {
       { value: 'variance', label: '数量差异', count: count('variance'), color: 'var(--mist-warn)' },
     ]} />}
     {route.id && !selected && !loading && !error && <Banner tone="bad" title={uiText('加工合同不存在或无权查看')} actions={<Button onClick={()=>go('mes')}>{uiText('返回列表')}</Button>}/> }
-    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.supplier}` : uiText('加工记录详情')} drawerSub={selected?.description}
+    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.supplier}` : uiText('加工记录详情')} preserveDrawerTitle={!!selected} drawerSub={selected?.description} preserveDrawerSub={!!selected}
       list={<Card><DataTable ariaLabel={uiText("历史加工记录")} loading={loading} rows={pagedRows} rowKey={p => p.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} />
   </MistPage>;

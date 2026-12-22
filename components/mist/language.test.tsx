@@ -4489,7 +4489,8 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       expect(uiText('拒收数量（pcs）')).toBe('Rejected quantity (pcs)');
       expect(uiText('退回数量（pcs）')).toBe('Returned quantity (pcs)');
       expect(uiText('单价（每m）')).toBe('Unit price (per m)');
-      expect(uiText('MOQ（m）')).toBe('MOQ (m)');
+      expect(ui`MOQ（${'m'}）`).toBe('MOQ (m)');
+      expect(uiText('MOQ（m）')).toBe('MOQ（m）');
       expect(uiText('需求数量（pcs）')).toBe('Required quantity (pcs)');
       expect(Object.prototype.hasOwnProperty.call(dialogsW111English, '请填写 {0}')).toBe(false);
       expect(ui`请填写${'Quantity (pcs)'}`).toBe('Please fill in Quantity (pcs)');
@@ -5051,7 +5052,7 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
         '客户：Acme',
         '审批权限',
         '发货受阻',
-        '每日汇总',
+        '每季度复盘',
         '条目A1',
         '成本A1',
         '第 2 单',
@@ -5065,6 +5066,7 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
         expect(uiText(s), `unexpected hijack for ${s}`).toBe(s);
       }
       expect(uiText('来源单位 / 单号')).toBe('Source / Ref no.');
+      expect(uiText('每日汇总')).toBe('Daily digest');
 
       // Explicit tagged-template ui`` callers remain fully functional
       expect(ui`请填写${'Amount'}`).toBe('Please fill in Amount');
@@ -5429,6 +5431,98 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
         expect(uiText(protoKey)).toBe(protoKey);
       }
       expect(uiText('请至少给一个合同行选择已确认结算。')).toBe('Select a confirmed settlement for at least one contract line.');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+
+  it('W6-C: completes Wave 6A dictionary gaps, guards broad regex templates, and keeps en-US.json duplicate/conflict-free', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const rawJson = fs.readFileSync(path.resolve(__dirname, '../../services/locales/en-US.json'), 'utf8');
+    // Check raw JSON has zero duplicate top-level keys
+    const keyMatches = [...rawJson.matchAll(/^\s*"((?:[^"\\]|\\.)+)"\s*:/gm)].map(m => JSON.parse(`"${m[1]}"`) as string);
+    const seen = new Set<string>();
+    const dupes: string[] = [];
+    for (const k of keyMatches) {
+      if (seen.has(k)) dupes.push(k);
+      else seen.add(k);
+    }
+    expect(dupes).toEqual([]);
+
+    const w6Static = [
+      'AQL 抽样数值无效：批量须为大于等于 2 的整数，抽检数须为 0 到批量之间的整数，致命/严重/轻微缺陷须为非负整数',
+      '外观缺陷数量须为非负整数',
+      '正在读取自动规则',
+      '当前账号没有查看该页面的权限',
+      '已留在当前页继续编辑',
+      '请先清空或发送当前输入后再重新提问',
+      '还没有线索。',
+      '每日汇总',
+      'API 服务已添加',
+      '让步接收已提交审批',
+      '业务接续历史',
+      '颜色核对记录',
+      '原审批结果已核对',
+      '未填证书编号',
+    ];
+    for (const key of w6Static) {
+      expect(Object.prototype.hasOwnProperty.call(english, key), `missing in en-US.json: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `conflicts with reviewedEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(opsW118English, key), `conflicts with opsW118English: ${key}`).toBe(false);
+      expect(HAS_ZH.test(english[key]), `CJK left in en-US value for ${key}`).toBe(false);
+    }
+
+    const guardedTemplates = ['{0}须为非负整数', 'MOQ（{0}）', '报价（每{0}）', '{0}%（HS {1}）'];
+    const bundle = getEnglishBundle();
+    const toRegexSource = (key: string) =>
+      '^' +
+      key
+        .split(/(\{\d+\})/)
+        .map(part => (/^\{\d+\}$/.test(part) ? '([\\s\\S]*?)' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+        .join('') +
+      '$';
+    const compiledSources = new Set(bundle.patterns.map(p => p.expression.source));
+    for (const tpl of guardedTemplates) {
+      expect(TEMPLATE_ONLY_PATTERN_KEYS.has(tpl), `expected template guard: ${tpl}`).toBe(true);
+      expect(compiledSources.has(toRegexSource(tpl)), `must not compile as loose regex: ${tpl}`).toBe(false);
+    }
+
+    setInterfaceLanguage('en-US');
+    try {
+      await ensureEnglishCatalogue();
+
+      // Anti-hijack: unguarded uiText calls do not trigger guarded regexes
+      expect(uiText('MOQ（m）')).toBe('MOQ（m）');
+      expect(uiText('报价（每m）')).toBe('报价（每m）');
+      expect(uiText('13%（HS 5112）')).toBe('13%（HS 5112）');
+      expect(uiText('样品数须为非负整数')).toBe('样品数须为非负整数');
+
+      // Explicit exact & ui`` tagged templates work cleanly
+      expect(uiText('外观缺陷数量须为非负整数')).toBe('Appearance defects count must be a non-negative integer');
+      expect(ui`MOQ（${'m'}）`).toBe('MOQ (m)');
+      expect(ui`报价（每${'m'}）`).toBe('Quote (per m)');
+      expect(ui`${13}%（HS ${'5112'}）`).toBe('13% (HS 5112)');
+      expect(ui`${'Defects'}须为非负整数`).toBe('Defects must be a non-negative integer');
+      expect(ui`成本${1}${uiText('名称')}`).toBe('Cost 1 Name');
+      expect(uiText('自动规则')).toBe('Automation rules');
+      expect(uiText('重新发送')).toBe('Resend');
+      expect(uiText('正在读取自动规则')).toBe('Loading automation rules');
+      expect(uiText('当前账号没有查看该页面的权限')).toBe('Your account does not have permission to view this page');
+      expect(uiText('已留在当前页继续编辑')).toBe('Stayed on this page to continue editing');
+      expect(uiText('请先清空或发送当前输入后再重新提问')).toBe('Clear or send the current input before asking again');
+      expect(ui`仅显示前 ${50} 行、${10} 列，完整内容请下载原件。`).toBe('Showing first 50 rows and 10 columns only. Download the original file for full content.');
+      expect(ui`已填写 AQL 抽样或缺陷记录，请补全${'Lot size and Inspected qty'}`).toBe('AQL sampling or defect records entered; please complete Lot size and Inspected qty');
+      expect(ui`确认退回将清除当前 ${3} 条草稿装箱`).toBe('Confirming return will clear the current 3 draft packing rows');
+      expect(ui`条目已全部排完 · ${'SO-1'} · ${'ST-1'}`).toBe('All line quantities scheduled · SO-1 · ST-1');
+      expect(ui`已定位条目 · ${'SO-1'} · ${'ST-1'}`).toBe('Located line · SO-1 · ST-1');
+      expect(ui`关联计划：${'SP-1'}`).toBe('Linked plans: SP-1');
+      expect(ui`尚差 ${12}`).toBe('Short by 12');
+
+      for (const key of w6Static) {
+        const translated = uiText(key);
+        expect(HAS_ZH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(translated.trim().length, `empty translation: ${key}`).toBeGreaterThan(0);
+      }
     } finally {
       setInterfaceLanguage('zh-CN');
     }

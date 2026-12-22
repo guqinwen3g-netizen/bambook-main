@@ -347,8 +347,8 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   const missing = lcOrders.filter(o => !covered(o).length && o.governance?.status === 'approved');
 
   return <>
-    {missing.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`未登记来证 · ${missing.length}`}>{missing.map(o => o.code).join(locale === 'en-US' ? ', ' : '、')}</Banner></div>}
-    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.lcNo} · ${selected.customer}` : uiText('信用证详情')} drawerSub={selected ? (() => { const st = safeLcStatus(selected, day); return st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常'); })() : undefined}
+    {missing.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`未登记来证 · ${missing.length}`} preserveTitle preserveText>{missing.map(o => o.code).join(locale === 'en-US' ? ', ' : '、')}</Banner></div>}
+    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.lcNo} · ${selected.customer}` : uiText('信用证详情')} preserveDrawerTitle={!!selected} drawerSub={selected ? (() => { const st = safeLcStatus(selected, day); return st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常'); })() : undefined} preserveDrawerSub={!!selected}
       list={<Card>
         <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant={selected ? undefined : 'primary'} icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '当前无合同约定以信用证付款的订单')} data-ai-guide="customs.lc-create" data-ai-guide-label={uiText("登记信用证")} data-ai-sensitive="false" onClick={() => open(createSpec(revLock.captureRevision()))}>{uiText("登记信用证")}</Button> : undefined} />
         <DataTable ariaLabel={uiText("信用证台账")} loading={loading} rows={rows.slice(ledgerPagination.start, ledgerPagination.end)} rowKey={lc => lc.id} selectedKey={selected?.id} density="comfy" onRowClick={lc => { setPicked(lc.id); setDrawer(true); }} columns={columns}
@@ -356,7 +356,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
           footer={ledgerPagination.pages > 1 ? <Pagination page={ledgerPagination.currentPage} pages={ledgerPagination.pages} onChange={ledgerPagination.setPage} /> : undefined} />
       </Card>}
       detail={detail} />
-    {partials.length > 0 && <div className="mist-section"><Card><CardHeader title={uiText('部分可见信用证')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见信用证')}>{partials.map(lc=><div className="mist-row" role="listitem" key={lc.id}><Mono>{lc.lcNo}</Mono><span>{lc.customer}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>)}</div></Card></div>}
+    {partials.length > 0 && <div className="mist-section"><Card><CardHeader title={uiText('部分可见信用证')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见信用证')}>{partials.map(lc=><div className="mist-row" data-wrap="" role="listitem" key={lc.id}><Mono preserve>{lc.lcNo}</Mono><span>{lc.customer}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>)}</div></Card></div>}
     <ExportedOrders orders={lcOrders} scopeKey={scopeKey} covered={covered} onOrder={onOrder} />
   </>;
 }
@@ -368,7 +368,7 @@ function ExportedOrders({ orders, scopeKey = '', covered, onOrder }: { orders: M
   return <div className="mist-section"><Card>
     <CardHeader title={uiText("信用证付款订单")} />
     <DataTable ariaLabel={uiText("信用证付款订单")} rows={orders.slice(pagination.start, pagination.end)} rowKey={o => o.id} onRowClick={onOrder} columns={[
-      { key: 'order', header: '订单', width: 'minmax(150px,1.2fr)', render: o => <div className="mist-col" style={{ gap: 2 }}><Mono>{o.code}</Mono><small className="mist-muted">{o.customer}</small></div> },
+      { key: 'order', header: '订单', width: 'minmax(150px,1.2fr)', render: o => <div className="mist-col" style={{ gap: 2 }}><Mono preserve>{o.code}</Mono><small className="mist-muted">{o.customer}</small></div> },
       { key: 'note', header: '合同付款约定', width: 'minmax(160px,1.6fr)', hideOnMobile: true, render: o => o.governance?.contract.paymentNote || <span className="mist-muted">{uiText("合同未写明信用证条款")}</span> },
       { key: 'due', header: '订单交期', width: '110px', hideOnMobile: true, render: o => o.due || uiText('未定') },
       { key: 'lc', header: '来证', width: 'minmax(140px,1.2fr)', render: o => { const list = covered(o); return list.length ? list.map(lc => lc.lcNo).join(locale === 'en-US' ? ', ' : '、') : <span className="mist-tone-bad">{uiText("未登记来证")}</span>; } },
@@ -386,8 +386,8 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
   const openPresentations = lc.presentations.some(p => !final(p));
   return <DetailBody data-lc-detail={lc.id} heading={<div><span className="mist-mono mist-muted">{lc.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{lc.lcNo}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={status ? STATUS_TONE[status] : 'bad'}>{status ? uiText(LC_STATUS_LABEL[status]) : uiText('金额数据异常')}</Pill><Pill>{lc.availableBy === 'sight' ? uiText('即期') : (lc.usanceDays != null && Number.isFinite(lc.usanceDays) && lc.usanceDays > 0 ? ui`远期 ${lc.usanceDays} 天` : uiText('远期'))}</Pill><Pill tone={lc.confirmed?"accent":"neutral"}>{uiText(lc.confirmed?"保兑":"未保兑")}</Pill></div>
-    {alerts.length > 0 && <Banner variant="notice" tone="warn" title={uiText("需要关注")}>{alerts.map(uiText).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
-    {lc.cancelled && <Banner variant="status" tone="neutral" title={ui`已于 ${lc.cancelled.date} 注销`}>{lc.cancelled.reason}</Banner>}
+    {alerts.length > 0 && <Banner variant="notice" tone="warn" title={uiText("需要关注")} preserveText>{alerts.map(uiText).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
+    {lc.cancelled && <Banner variant="status" tone="neutral" title={ui`已于 ${lc.cancelled.date} 注销`} preserveTitle preserveText>{lc.cancelled.reason}</Banner>}
     {can && <ActionBar busy={locked} actions={[
       { label: '登记交单', icon: Send, onClick: onPresent, primary: true, sensitive: false, reason: cancelled ? '信用证已注销' : available === null ? '金额数据异常' : available <= 0 ? '可用余额为零' : !presentable ? '须实际出运且含本证下可交单货物' : false },
       { label: '登记修改书', icon: FilePen, onClick: onAmend, sensitive: false, reason: cancelled ? '信用证已注销' : false },

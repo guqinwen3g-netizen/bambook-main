@@ -281,12 +281,12 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     const snap = revLock.capture();
     const scope = customerHandoverScope(state, c.id), lockedOrders = scope.orders.filter(o => scope.locked(o)), movable = scope.orders.filter(o => !scope.locked(o));
     return { adminOnly:true, title: '在手业务交接', submitLabel: '确认交接',
-      description: lockedOrders.length?ui`${c.name} · 当前负责人 ${c.owner||'未指定'}；待审批订单暂不交接：${lockedOrders.map(o=>o.code).join('、')}`:ui`${c.name} · 当前负责人 ${c.owner||'未指定'}`,
+      description: lockedOrders.length?ui`${c.name} · 当前负责人 ${c.owner||uiText('未指定')}；待审批订单暂不交接：${lockedOrders.map(o=>o.code).join(interfaceLocale() === 'en-US' ? ', ' : '、')}`:ui`${c.name} · 当前负责人 ${c.owner||uiText('未指定')}`,
       initialValues: { toUserId: '', reason: '', ...Object.fromEntries(movable.map(o => ['order:' + o.id, true])), ...Object.fromEntries(scope.opportunities.map(o => ['opp:' + o.id, true])) },
       fields: [
         { key: 'toUserId', label: '新负责人', type: 'select', required: true, options: [{ value: '', label: '选择成员' }, ...memberSelectOptions(members).filter(o => o.value !== c.ownerId || movable.some(order=>order.ownerId!==c.ownerId) || scope.opportunities.some(opportunity=>opportunity.ownerId!==c.ownerId))] },
-        ...movable.map(o => ({ key: 'order:' + o.id, label: ui`订单 ${o.code}`, hint: o.ownerId!==c.ownerId?ui`负责人 ${o.owner||'未指定'}`:undefined, type: 'checkbox' as const })),
-        ...scope.opportunities.map(o => ({ key: 'opp:' + o.id, label: `商机 ${o.title} · 负责人 ${o.owner || '未指定'}`, type: 'checkbox' as const })),
+        ...movable.map(o => ({ key: 'order:' + o.id, label: ui`订单 ${o.code}`, hint: o.ownerId!==c.ownerId?ui`负责人 ${o.owner||uiText('未指定')}`:undefined, type: 'checkbox' as const })),
+        ...scope.opportunities.map(o => ({ key: 'opp:' + o.id, label: `${uiText('商机')} ${o.title} · ${ui`负责人 ${o.owner || uiText('未指定')}`}`, type: 'checkbox' as const })),
         { key: 'reason', label: '交接原因', type: 'textarea', required: true },
       ],
       submit: v => runWithLock({ type: 'handover.customer', payload: { customerId: c.id, toUserId: String(v.toUserId ?? ''), reason: String(v.reason ?? ''), orderIds: movable.filter(o => v['order:' + o.id]).map(o => o.id), opportunityIds: scope.opportunities.filter(o => v['opp:' + o.id]).map(o => o.id) } }, snap) };
@@ -322,7 +322,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
         { label: '在手业务', value: b?.total ? ui`${b.total} 项` : uiText('无') },
         ...(b?.receivable.length ? [{ label: '未收款', value: b.receivable.map(([c, v]) => `${c} ${v.toLocaleString()}`).join('；') }] : []),
       ],
-      extra: selected.hold ? <Banner tone="bad" title={uiText("往来已冻结")}>{selected.hold.reason || '报价、订单、采购处不能新增业务。'}</Banner> : undefined,
+      extra: selected.hold ? <Banner tone="bad" title={uiText("往来已冻结")} preserveText>{selected.hold.reason || uiText('报价、订单、采购处不能新增业务。')}</Banner> : undefined,
     }} />;
   })() : null;
   const readOnlyBanner = !canCreateAny ? <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有关系档案写权限，可以查看组织、联系人与在手业务。")}</Banner></div> : null;
@@ -348,7 +348,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       <span data-ai-guide="relations.filter-flag" data-ai-guide-label={uiText("筛选异常与冻结")} style={{ display: 'inline-flex' }}><Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'hold', label: '已冻结' }, { value: 'dual', label: '既是客户也是供应商' }, { value: 'noContact', label: '没有联系人' }]} /></span>
       <Dropdown<StatusFilter> label={uiText("档案")} value={statusFilter} onChange={setStatusFilter} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'any', label: '全部' }]} />
     </Toolbar>
-    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.name || '组织档案'} drawerSub={selected ? relationIdentities(selected).length > 1 ? '客户 + 供应商' : CATEGORY_LABEL[selected.category] : undefined}
+    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.name || uiText('组织档案')} preserveDrawerTitle drawerSub={selected ? relationIdentities(selected).length > 1 ? '客户 + 供应商' : CATEGORY_LABEL[selected.category] : undefined}
       list={<Card><DataTable ariaLabel={uiText("关系档案列表")} loading={loading} rows={rows} rowKey={r => r.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
       detail={detail} summary={summary} />
   </MistPage><ModuleEditorDialog spec={allowedDialog} onClose={() => setDialog(null)} /></>;
@@ -374,7 +374,7 @@ function RelationDetail({ r, state, can, canAdmin, showDetailReadOnly, customerM
   return <DetailBody data-relation-detail={r.id} heading={<div><span className="mist-muted">{[customer?.code, supplier?.code].filter(Boolean).join(' · ') || CATEGORY_LABEL[r.category]}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.name}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}>{identityPills}{r.hold && <Pill tone="bad">{uiText("已冻结")}</Pill>}{r.status === 'archived' && <Pill>{uiText("已归档")}</Pill>}</div>
     {!canEditRelation && showDetailReadOnly && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有该组织档案写权限，档案与往来业务仍可阅读。")}</Banner>}
-    {r.hold && <Banner tone="bad" title={uiText("往来已冻结")}>{r.hold.reason}<span className="mist-row" style={{gap:16,marginTop:4,flexWrap:'wrap'}}><span>{r.hold.actor}</span><time>{shortWhen(r.hold.at)}</time></span></Banner>}
+    {r.hold && <Banner tone="bad" title={uiText("往来已冻结")} preserveText>{r.hold.reason}<span className="mist-row" style={{gap:16,marginTop:4,flexWrap:'wrap'}}><span>{r.hold.actor}</span><time>{shortWhen(r.hold.at)}</time></span></Banner>}
     <ActionBar busy={locked} actions={[
       { label: '编辑档案', icon: Pencil, onClick: onEdit, hidden: !canEditRelation, guideKey: 'relations.edit' },
       { label: '冻结往来', icon: Lock, onClick: () => onHold(true), hidden: !!r.hold||!canAdmin, guideKey: 'relations.hold' },
@@ -398,10 +398,10 @@ function RelationDetail({ r, state, can, canAdmin, showDetailReadOnly, customerM
     {r.note && <p className="mist-sub">{r.note}</p>}
     <DetailBlock title={ui`在手业务 · ${business.total}`}>
       {business.total ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={uiText("在手业务")} data-relation-business>
-        {business.orders.map(o => <div key={o.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.state}{uiText(" · 交期 ")}{o.due}</span><Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button></div>)}
-        {business.quotations.map(q => <div key={q.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("报价")}</Pill><Mono>{q.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted mist-num">{q.currency} {q.total}{uiText(" · 至 ")}{q.validUntil}</span><Button variant="quiet" onClick={() => onOpen('quotations', q.id)}>{uiText("打开")}</Button></div>)}
-        {business.opportunities.map(o => <div key={o.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("商机")}</Pill><span style={{ flex: '1 1 8em', minWidth: 0 }}>{o.title}<small className="mist-cell-sub">{o.owner || '未指定负责人'}{uiText(" · 预计 ")}{o.expectedDate || '—'}</small></span><Button variant="quiet" onClick={() => onOpen('crm', r.customerId, { customerId: r.customerId })}>{uiText("打开")}</Button></div>)}
-        {business.purchases.map(p => <div key={p.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="ok">{uiText("采购")}</Pill><Mono>{p.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{p.description}</span><Button variant="quiet" onClick={() => onOpen('procurement', p.id)}>{uiText("打开")}</Button></div>)}
+        {business.orders.map(o => <div key={o.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono preserve>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.state}{uiText(" · 交期 ")}{o.due}</span><Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button></div>)}
+        {business.quotations.map(q => <div key={q.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("报价")}</Pill><Mono preserve>{q.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted mist-num">{q.currency} {q.total}{uiText(" · 至 ")}{q.validUntil}</span><Button variant="quiet" onClick={() => onOpen('quotations', q.id)}>{uiText("打开")}</Button></div>)}
+        {business.opportunities.map(o => <div key={o.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("商机")}</Pill><span style={{ flex: '1 1 8em', minWidth: 0 }}>{o.title}<small className="mist-cell-sub">{o.owner || uiText('未指定负责人')}{uiText(" · 预计 ")}{o.expectedDate || '—'}</small></span><Button variant="quiet" onClick={() => onOpen('crm', r.customerId, { customerId: r.customerId })}>{uiText("打开")}</Button></div>)}
+        {business.purchases.map(p => <div key={p.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="ok">{uiText("采购")}</Pill><Mono preserve>{p.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{p.description}</span><Button variant="quiet" onClick={() => onOpen('procurement', p.id)}>{uiText("打开")}</Button></div>)}
       </div> : <span className="mist-muted">{uiText("没有在手业务。")}</span>}
     </DetailBlock>
     {!!r.screenings?.length && <DetailBlock title={uiText('合规筛查')}>{[...r.screenings].reverse().map(x => <div key={x.id} className="mist-row"><span>{x.screenedOn}</span><span>{({ sanctions: '制裁名单', export_control: '出口管制', annual: '年度合规检查', other: '其他' })[x.kind]}</span><Pill tone={x.result === 'clear' ? 'ok' : x.result === 'hit' ? 'bad' : 'warn'}>{uiText(({ clear: '未命中', hit: '命中', review: '待复核' })[x.result])}</Pill><span className="mist-note">{uiText('复查 ')}{x.nextReview} · {x.basis}</span></div>)}</DetailBlock>}

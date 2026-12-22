@@ -206,7 +206,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
       <StatCard icon={Receipt} label={uiText("逾期应收")} value={mainAr ? money(mainAr[1]) : '—'} unit={mainAr?.[0] || ''} foot={ar.size > 1 ? sums([...ar].map(([currency, amount]) => ({ currency, amount }))) : uiText('按订单负责人归属')} />
     </StatGrid>
     <section className="mist-section"><Card>
-      <CardHeader title={uiText("团队在手")} sub={uiText("点成员查看明细；需要推进的，对具体订单、客户、开发案或发票督办。")} />
+      <CardHeader title={uiText("团队在手")} />
       <DataTable ariaLabel={uiText("团队在手")} rows={rows} rowKey={r => r.id} selectedKey={open || undefined} onRowClick={r => setOpen(r.id)} columns={columns} minWidth={1040}
         empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} description={uiText("所有者可在 设置 · 公司 授权成员并设置业务组。")} action={viewer.owner ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("前往公司设置")}</Button> : undefined} compact />} />
     </Card></section>

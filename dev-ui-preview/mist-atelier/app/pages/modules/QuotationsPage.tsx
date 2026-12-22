@@ -339,7 +339,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   };
   const exportQuote = (q: MarketQuotation) => downloadModuleCsv(`${q.code}.csv`, ['产品', '款号 / 编码', '规格', '数量', '单位', '单价', '金额', '币种'], q.lines.map(l => [l.name, l.style, l.specification, l.qty, l.unit, l.price, l.amount, q.currency]));
   const columns: Column<MarketQuotation>[] = [
-    { key: 'code', header: '报价 / 客户', width: 'minmax(120px,1.1fr)', render: q => <ObjectCell name={<><Mono>{q.code.replace(/-V\d+$/, '')}</Mono> <Pill tone={q.revision ? 'accent' : 'neutral'}>{version(q)}</Pill></>} meta={customerName(q.customerId)} /> },
+    { key: 'code', header: '报价 / 客户', width: 'minmax(120px,1.1fr)', render: q => <ObjectCell name={<><Mono preserve>{q.code.replace(/-V\d+$/, '')}</Mono> <Pill tone={q.revision ? 'accent' : 'neutral'}>{version(q)}</Pill></>} meta={customerName(q.customerId)} /> },
     { key: 'lines', header: '条目', width: 'minmax(88px,1fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span><small className="mist-muted">{q.lines.length > 1 ? ui`等 ${q.lines.length} 项` : q.lines[0] ? formatQtyUnit(q.lines[0].qty, q.lines[0].unit) : ''}</small></span> },
     { key: 'total', header: '金额 / 术语', width: '104px', align: 'right', render: q => <span className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{q.currency} {quoteMoney(q.total)}</span><small className="mist-muted">{q.deliveryTerms}</small></span> },
     { key: 'valid', header: '有效期', width: '84px', render: q => { const f = (quoteIndex.flagsById.get(q.id) || []).find(x => x.key === 'overdue' || x.key === 'expiring'); return <span className="mist-col" style={{ gap: 2 }}><span className="mist-num">{q.validUntil}</span>{f && <small className={f.tone === 'bad' ? 'mist-tone-bad' : 'mist-tone-warn'}>{uiText(f.label)}</small>}</span>; } },
@@ -347,7 +347,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   ];
   const empty = domainRows.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报价")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
-    : <EmptyState icon={FileText} title={ui`还没有${domain === 'fabric' ? '面料' : '成衣'}报价`} description={uiText(domain === 'fabric' ? '面料报价按 米 / 码 / 公斤 计价，从数字档案的面料或面料开发版本选择条目。' : '成衣报价按 件 / 套 计价，从数字档案或准确开发版本选择条目。')} action={can ? <Button icon={Plus} onClick={onCreate}>{uiText("新建报价")}</Button> : undefined} />;
+    : <EmptyState icon={FileText} title={ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报价`} preserveTitle description={uiText(domain === 'fabric' ? '面料报价按 米 / 码 / 公斤 计价，从数字档案的面料或面料开发版本选择条目。' : '成衣报价按 件 / 套 计价，从数字档案或准确开发版本选择条目。')} action={can ? <Button icon={Plus} onClick={onCreate}>{uiText("新建报价")}</Button> : undefined} />;
   const detail = selected && state
     ? <QuotationDetail q={selected} state={state} canMaintainCompany={activeWorkspace?.access?.canManageCompany ?? activeWorkspace?.access?.role !== 'member'} all={all} day={day} me={me} can={can} canOrder={canOrder} canApprove={canApprove} locked={locked} customer={customerName(selected.customerId)}
         onEdit={() => onEdit(selected)} onRevise={() => onRevise(selected)} onSubmit={() => void act(() => runWithRevision({ type: 'market.quotation.submit', payload: { id: selected.id } }, renderedRevision))}
@@ -386,8 +386,8 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       {customerOnly && <Pill tone="accent">{customerName(customerOnly)} <TextLink onClick={() => setCustomerOnly('')}>{uiText('清除')}</TextLink></Pill>}
       <span data-ai-guide="quotations.flag-filter" data-ai-guide-label={uiText("提醒")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: `${NEAR_DAYS} 天内到期` }, { value: 'overdue', label: '已过有效期' }, { value: 'belowCost', label: '低于成本或成本待核' }, { value: 'returned', label: '审批退回' }, { value: 'superseded', label: '已有新版本' }]} /></span>
     </Toolbar>
-    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${customerName(selected.customerId)}` : '报价单详情'} drawerSub={selected ? `${selected.currency} ${quoteMoney(selected.total)}` : undefined}
-      list={<Card><DataTable ariaLabel={ui`${domain === 'fabric' ? '面料' : '成衣'}报价列表`} loading={loading} rows={pageRows} rowKey={q => q.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
+    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${customerName(selected.customerId)}` : uiText('报价单详情')} preserveDrawerTitle drawerSub={selected ? `${selected.currency} ${quoteMoney(selected.total)}` : undefined} preserveDrawerSub
+      list={<Card><DataTable ariaLabel={ui`${uiText(domain === 'fabric' ? '面料' : '成衣')}报价列表`} loading={loading} rows={pageRows} rowKey={q => q.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} summary={summary} />
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     {convertDialog}
@@ -669,6 +669,7 @@ export function QuotationConvertDialog({
     <Dialog
       open={!!activeQuotation}
       title={activeQuotation ? ui`从 ${activeQuotation.code} 创建订单` : uiText('创建订单')}
+      preserveTitle
       onClose={requestClose}
       width={760}
       footer={<>
@@ -676,12 +677,13 @@ export function QuotationConvertDialog({
         <Button variant="primary" loading={busy} disabled={disabled} onClick={() => void handleSubmit()}>{uiText('创建订单草稿')}</Button>
       </>}
     >
-      {error && <Banner tone="bad" title={uiText('未能创建订单')}>{uiText(error)}</Banner>}
+      {error && <Banner tone="bad" title={uiText('未能创建订单')} preserveText>{uiText(error)}</Banner>}
       <FormGrid>
         {choices.map(c => (
           <Field key={c.line.id} label={undefined} hint={uiText(c.blocked || undefined)} full>
             <Checkbox
               label={`${uiText(c.blocked ? '暂不能转' : '转入')}${colon}${c.line.name} · ${formatQtyUnit(c.line.qty, c.line.unit)} × ${c.line.price}`}
+              preserveLabel
               checked={!!selectedLines[c.line.id]}
               disabled={disabled || !!c.blocked}
               onChange={checked => setSelectedLines(prev => ({ ...prev, [c.line.id]: checked }))}
@@ -765,7 +767,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       : needsApproval && !approved ? { tone: 'warn', title: '草稿 · 须先审批' }
       : { tone: 'neutral', title: approved ? '草稿 · 审批已通过' : '草稿' })
     : stage === 'sent' ? { tone: expired ? 'bad' : 'accent', title: expired ? '已过有效期 · 待处理' : '已发送 · 等待客户反馈' }
-    : stage === 'accepted' ? { tone: started ? 'accent' : 'ok', title: started ? `部分已转订单 · ${pending.length} 个条目待处理` : '客户已接受 · 待转订单' }
+    : stage === 'accepted' ? { tone: started ? 'accent' : 'ok', title: started ? ui`部分已转订单 · ${pending.length} 个条目待处理` : uiText('客户已接受 · 待转订单') }
     : stage === 'converted' ? { tone: 'ok', title: '已转订单' }
     : { tone: 'neutral', title: q.status === 'Voided' ? '已作废' : q.status === 'Expired' ? '已失效' : '客户未接受' };
   const track = [
@@ -783,8 +785,8 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       {flags.filter(f => f.key !== 'superseded').map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}
     </div>
     {stage === 'draft' && q.approval?.status === 'rejected'
-      ? <div data-ai-guide="quotations.returned-banner" data-ai-guide-label={uiText("审批已退回")}><Banner variant="status" tone={banner.tone} title={uiText(banner.title)}>{banner.text}</Banner></div>
-      : <Banner variant="status" tone={banner.tone} title={uiText(banner.title)}>{banner.text}</Banner>}
+      ? <div data-ai-guide="quotations.returned-banner" data-ai-guide-label={uiText("审批已退回")}><Banner variant="status" tone={banner.tone} title={uiText(banner.title)} preserveTitle preserveText>{banner.text}</Banner></div>
+      : <Banner variant="status" tone={banner.tone} title={uiText(banner.title)} preserveTitle preserveText>{banner.text}</Banner>}
     {blockers.length > 0 && <Banner tone="warn" title={uiText(allBlocked ? '开发版本未获需求方认可 · 暂不能转订单' : '部分条目的开发版本未获需求方认可 · 这些条目暂不能转')}><span data-convert-blockers>{blockers.map(b => <span key={b.lineId} style={{ display: 'block' }}>{quotationConversionBlockerText(b)}</span>)}{uiText("请先在开发模块记录需求方认可后再转单；没有开发来源的产品档案条目不受此限制。")}</span></Banner>}
     <ActionBar busy={locked} actions={[
       { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: writeReason, hidden: stage !== 'draft', guideKey: 'quotations.edit', guideLabel: '编辑草稿' },
@@ -818,7 +820,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
     <DetailBlock title={uiText("报价条目")}>
       <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={ui`${q.code} 报价条目`}>{q.lines.map(l => { const m = margin(l.price, l.cost), family = state.market ? quoteLineFamily(state, state.market, l) : undefined, specItems = quoteSpecItems(family, l.specs), moq = quoteMoqStatus(family, l); return <div key={l.id} role="listitem" className="mist-col mist-quote-line" style={{ gap: 4, padding: '10px 0' }}>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><strong>{l.name}</strong><span className="mist-spacer" /><Button variant="quiet" onClick={() => l.productId ? onOpen('products', l.productId) : onOpen('development/detail', l.sourceDevId, { versionId: l.sourceVersionId })}>{uiText(l.productId ? '档案' : '开发版本')}</Button><Button onClick={()=>onOpen('quotations',q.id,{section:'costing:'+l.id})}>{uiText("条目核算")}</Button><Button onClick={()=>onOpen('quotations',q.id,{section:'compare:'+l.id})}>{uiText("历史条件对照")}</Button></div>
-        <small className="mist-muted"><Mono>{l.style}</Mono>{l.specification ? ' · ' + l.specification : ''}</small>
+        <small className="mist-muted"><Mono preserve>{l.style}</Mono>{l.specification ? ' · ' + l.specification : ''}</small>
         {specItems.length > 0 && <small className="mist-muted" data-quote-specs>{specItems.map((it, k) => <span key={it.label}>{uiText(k ? ' · ' : '')}{uiText(it.label)} <span className={it.missing ? 'mist-tone-warn' : undefined}>{it.value}</span></span>)}</small>}
         {(q.status === 'Accepted' || q.convertedOrderId) && (() => { const c = quoteLineConversionStatus(q, l, state.orders); return <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-line-conversion={c.state}><Pill tone={c.state === 'converted' ? 'ok' : c.state === 'skipped' ? 'neutral' : 'accent'}>{uiText(c.state === 'converted' ? '已转' : c.state === 'skipped' ? '不再转' : '未转')}</Pill><small className="mist-muted">{c.state === 'converted' ? `${ui`订单 ${c.orderCode || uiText('不可用')}`}${c.legacy ? ` · ${uiText('历史整单转单')}` : ''}` : c.state === 'skipped' ? `${quoteLineConversionText(c).slice(4)} · ${c.by} ${shortWhen(c.at)}` : uiText('尚未转单')}</small>{c.state === 'converted' && <Button variant="quiet" onClick={() => onOpen('orders/detail', c.orderId)}>{uiText("打开订单")}</Button>}</div>; })()}
         {moq.state !== 'none' && moq.state !== 'met' && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-quote-moq={moq.state}>{moq.state === 'below' && <Pill tone="warn">{uiText("低于 MOQ")}</Pill>}<small className="mist-muted">{moq.text}</small></div>}

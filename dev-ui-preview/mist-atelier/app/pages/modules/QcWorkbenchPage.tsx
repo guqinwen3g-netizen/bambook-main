@@ -1,6 +1,6 @@
 import { businessInputInstant } from '../../runtime/businessClock';
 import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
-import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** QC 工作台：先选面料 / 成衣专业板块，再分样品评审 / 生产检验；任务按工厂与检查地点分组，详情承接报告、门禁与业务恢复。 */
 import React from 'react';
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Download, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Ship, Shirt, UserRoundCheck } from 'lucide-react';
@@ -520,7 +520,7 @@ export function QcWorkbenchPage() {
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索任务号、来源、工厂或检查地点")} />
       <Dropdown<Owner> label={uiText("负责人")} value={owner} onChange={setOwner} options={[{ value: 'all', label: uiText('全部负责人') }, { value: 'mine', label: uiText('我认领的') }, { value: 'unclaimed', label: uiText('待认领') }]} />
     </Toolbar>
-    <ListDetail freezeLayout={!!dialog} list={list} detail={detail} summary={summary} drawerOpen={drawer && !!current} onDrawerClose={() => setDrawer(false)} drawerTitle={current ? `${current.code} · ${uiText(KIND_LABEL[current.kind])}` : uiText('QC任务')} drawerSub={current ? `${current.factory} · ${current.location}` : undefined} />
+    <ListDetail freezeLayout={!!dialog} list={list} detail={detail} summary={summary} drawerOpen={drawer && !!current} onDrawerClose={() => setDrawer(false)} drawerTitle={current ? `${current.code} · ${uiText(KIND_LABEL[current.kind])}` : uiText('QC任务')} preserveDrawerTitle={!!current} drawerSub={current ? `${current.factory} · ${current.location}` : undefined} preserveDrawerSub={!!current} />
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     </>}
   </MistPage>;
@@ -862,7 +862,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
           ...(!aql.lotSize.trim() ? [uiText('批量')] : []),
           ...(!aql.inspected.trim() ? [uiText(qcSamplingUnit(task, state) === '件' ? '实际抽检件数' : '实际抽检数量')] : []),
         ];
-        if (missingFields.length) return ui`已填写 AQL 抽样或缺陷记录，请补全${missingFields.join(uiText('和'))}`;
+        if (missingFields.length) return ui`已填写 AQL 抽样或缺陷记录，请补全${missingFields.join(interfaceLocale() === 'en-US' ? ' and ' : '和')}`;
         return uiText('AQL 抽样数值无效：批量须为大于等于 2 的整数，抽检数须为 0 到批量之间的整数，致命/严重/轻微缺陷须为非负整数');
       }
     }

@@ -98,7 +98,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   const archived = product.status === 'archived';
   const refColumns: Column<Reference>[] = [
     { key: 'kind', header: '类型', width: '64px', render: r => <Pill tone={r.kind === '订单' ? 'accent' : 'neutral'}>{r.kind}</Pill> },
-    { key: 'code', header: '单号', width: 'minmax(120px,1fr)', render: r => <Mono>{r.code}</Mono> },
+    { key: 'code', header: '单号', width: 'minmax(120px,1fr)', render: r => <Mono preserve>{r.code}</Mono> },
     { key: 'status', header: '状态', width: '96px', render: r => r.status },
     { key: 'basis', header: '依据', width: 'minmax(120px,1fr)', render: r => <span className="mist-product-basis">{r.basis}</span> },
     { key: 'date', header: '日期', width: '96px', render: r => r.date },
@@ -119,10 +119,10 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
     <section className="mist-product-section" aria-label={uiText("来源链")}>
       <CardHeader title={uiText("来源链")} />
       {product.sourceVersionId ? <ol className="mist-product-chain">
-        <li><span>{uiText("开发案")}</span><strong>{dev ? <Mono>{dev.code}</Mono> : '开发案已不存在'}</strong>{dev && <small>{dev.name}</small>}</li>
+        <li><span>{uiText("开发案")}</span><strong>{dev ? <Mono preserve>{dev.code}</Mono> : '开发案已不存在'}</strong>{dev && <small>{dev.name}</small>}</li>
         <li><span>{uiText("准确版本")}</span><strong>{uiText(version ? version.label : '版本已不存在')}</strong>{version && <small>{version.factory}</small>}</li>
         <li><span>{uiText("QC 结论")}</span><strong>{uiText(version?.qc ? ({ pass: '通过', conditional: '有保留通过 · 需关注', reject: '不通过' } as const)[version.qc.result] : '无记录')}</strong>{version?.qc && <small>{version.qc.reviewer} · {version.qc.report}</small>}{version?.qc?.result === 'conditional' && <small>{uiText("QC 意见：")}{version.qc.opinion || '见 QC 报告'}</small>}</li>
-        <li><span>{uiText("数字档案")}</span><strong><Mono>{product.sku}</Mono></strong><small>{safeBusinessDate(product.createdAt)}{uiText(" 建档")}</small></li>
+        <li><span>{uiText("数字档案")}</span><strong><Mono preserve>{product.sku}</Mono></strong><small>{safeBusinessDate(product.createdAt)}{uiText(" 建档")}</small></li>
       </ol> : <EmptyState compact title={uiText("手工建档")} />}
     </section>
     <section className="mist-product-section" aria-label={uiText("引用记录")}>
@@ -206,7 +206,7 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
         </div>)}
         {!rows.length && <EmptyState compact title={uiText("尚未登记")} />}
         <Button icon={Plus} disabled={busy || !free.length} title={uiText(free.length ? undefined : '所有客户均已登记')} onClick={() => setRows(old => [...old, { customerId: free[0].id, code: '' }])}>{uiText("添加客户编码")}</Button>
-        {error && <Banner tone="bad" title={uiText("未保存")}>{uiText(error)}</Banner>}
+        {error && <Banner tone="bad" title={uiText("未保存")} preserveText>{uiText(error)}</Banner>}
       </div>
     </Dialog>
     {unsaved.dialog}
@@ -245,8 +245,8 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     return { title: src ? `更新 ${name(src.supplierId)} 报价` : '添加供应来源', submitLabel: '保存',
       initialValues: { supplierId: src?.supplierId || '', supplierCode: src?.supplierCode || '', price: src?.price || '', currency: src?.currency || product.currency, moq: src?.moq || '', leadDays: src?.leadDays || '', note: '',quoteDate:src?.quoteTerms?.date||'',priceUnit:src?.quoteTerms?.unit||product.unit,moqUnit:src?.quoteTerms?.moqUnit||product.unit,conditions:src?.quoteTerms?.conditions||'',quoteFiles:(src?.quoteTerms?.fileIds||[]).join(',') },
       fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => supplierStatusOn(s, today) === 'active' || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))] },
-        { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':`报价（每${product.unit}）`, type: 'number', required: true, min: 0.01, step: '0.01' }, { key: 'currency', label: '币种', required: true },
-        { key: 'moq', label: isTrim?'起订量':`MOQ（${product.unit}）`, type: 'number', min: 0, step: '0.01' }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, max: 365, step: 1 }, ...(isTrim?[
+        { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':ui`报价（每${uiUnit(product.unit)}）`, type: 'number', required: true, min: 0.01, step: '0.01' }, { key: 'currency', label: '币种', required: true },
+        { key: 'moq', label: isTrim?'起订量':ui`MOQ（${uiUnit(product.unit)}）`, type: 'number', min: 0, step: '0.01' }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, max: 365, step: 1 }, ...(isTrim?[
           {key:'quoteDate',label:'报价日期',type:'date' as const,required:true},{key:'priceUnit',label:'计价单位',required:true},
           {key:'moqUnit',label:'起订量单位',requiredIf:(v:Record<string,unknown>)=>!!String(v.moq||'')},
           {key:'conditions',label:'适用条件',type:'textarea' as const},{key:'quoteFiles',label:'报价依据附件',type:'files' as const}
@@ -266,7 +266,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
       { key: 'terms', header: 'MOQ / 交期', width: '120px', render: r => { const moqUnit = uiUnit(r.quoteTerms?.moqUnit || product.unit); return <span>{[r.moq && (moqUnit ? `${r.moq} ${moqUnit}` : `${r.moq}`), r.leadDays ? ui`${r.leadDays} 天` : ''].filter(Boolean).join(' · ') || '—'}</span>; } },
       { key: 'act', header: '', width: '140px', render: r => canQuote ? <span className="mist-row">{!r.priceMasked && <Button size="sm" variant="quiet" onClick={() => setEditing(spec(r))}>{uiText('更新报价')}</Button>}<Button size="sm" variant="quiet" onClick={() => setEditing(removeSpec(r))}>{uiText('移除')}</Button></span> : null },
     ]} /> : <EmptyState compact title={uiText('未登记其他供应来源')} />}
-    {currentOffer&&terms&&<Dialog open title={name(currentOffer.supplierId)+' · '+uiText('供应报价')} onClose={()=>setViewingTerms(null)}>
+    {currentOffer&&terms&&<Dialog open title={name(currentOffer.supplierId)+' · '+uiText('供应报价')} preserveTitle onClose={()=>setViewingTerms(null)}>
       <KeyValue items={[{label:'报价日期',value:terms.date},{label:'供应报价',value:currentOffer.priceMasked?uiText('已隐藏'):currentOffer.currency+' '+currentOffer.price+' / '+uiUnit(terms.unit)},
         ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+(uiUnit(terms.moqUnit)?' '+uiUnit(terms.moqUnit):'')}]:[]),...(!currentOffer.priceMasked&&terms.conditions?[{label:'适用条件',value:terms.conditions}]:[])]}/>
       {!currentOffer.priceMasked&&terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file}/>:null;})}
