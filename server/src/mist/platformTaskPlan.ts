@@ -260,7 +260,7 @@ function commandCatalogKey(step: PlatformTaskStep): string {
   const query = typeof step.plan.arguments.query === 'string'
     ? step.plan.arguments.query.trim().toLowerCase()
     : '';
-  return `${prefix}\0${query}`;
+  return JSON.stringify([prefix, query]);
 }
 
 function foldedCommandCatalogResult(step: PlatformTaskStep): Record<string, unknown> | undefined {
@@ -323,7 +323,6 @@ const READ_DEDUP_TOOLS = new Set([
   'bambook_query',
   'bambook_related',
   'bambook_file_text',
-  'bambook_commands',
   'bambook_manual',
   'bambook_fabric_cost_calc',
 ]);
@@ -450,14 +449,15 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
   }
 
   // Safety budget fallback: if total serialized history exceeds PLATFORM_TASK_HISTORY_BUDGET,
-  // trim the oldest unfolded large `bambook_commands` catalogs first so business reads/drafts stay intact.
+  // trim the oldest unfolded large `bambook_commands` catalogs first (never folding the current active step at completedTotal - 1 or any duplicate target).
   let totalBuiltSize = built.reduce((sum, entry) => sum + entry.size, 0);
   if (totalBuiltSize > PLATFORM_TASK_HISTORY_BUDGET) {
-    for (let i = 0; i < completedTotal && totalBuiltSize > PLATFORM_TASK_HISTORY_BUDGET; i++) {
+    const referencedByDuplicate = new Set(built.map(entry => entry.duplicateOf).filter((id): id is string => Boolean(id)));
+    for (let i = 0; i < completedTotal - 1 && totalBuiltSize > PLATFORM_TASK_HISTORY_BUDGET; i++) {
       const step = completedSteps[i];
       if (step.plan.name !== 'bambook_commands') continue;
       const entry = built[i];
-      if (entry.duplicateOf) continue;
+      if (entry.duplicateOf || referencedByDuplicate.has(entry.item.operationId)) continue;
       const currentResult = entry.item.result as { compacted?: unknown } | undefined;
       if (currentResult?.compacted === true) continue;
       const folded = foldedCommandCatalogResult(step);

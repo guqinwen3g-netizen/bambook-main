@@ -208,13 +208,15 @@ type PlatformTaskContextWithActor = PlatformTaskContext & {
   actorContext?: PlatformTaskActorContext;
 };
 
-const ACTOR_PERM_CODE_RE = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system|export|import|delete|clear|handle|chat|salary|convert|lock|execute|apply|create|commission|cost|profit|tax_base|account)\b/gi;
+const ACTOR_PERM_CODE_RE = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|manage|reconcile|inspect|system|export|import|delete|clear|handle|chat|salary|convert|lock|execute|apply|create|commission|cost|profit|tax_base|account)\b/gi;
 const ACTOR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ACTOR_UUID_INLINE_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
 function cleanActorLabel(raw: unknown, maxLen: number): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const cleaned = redactCredentials(raw)
     .replace(ACTOR_PERM_CODE_RE, '')
+    .replace(ACTOR_UUID_INLINE_RE, '')
     .replace(/[\x00-\x1f\x7f\r\n\u2028\u2029]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

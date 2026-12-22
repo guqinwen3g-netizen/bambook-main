@@ -293,7 +293,7 @@ export function useAvatarSource(src?: string | null, onError?: () => void): stri
   return presetAvatarCache.get(src) ?? (resolved?.src === src ? resolved.url : undefined);
 }
 export function avatarInitials(name: string): string {
-  const trimmed = name.trim();
+  const trimmed = typeof name === 'string' ? name.trim() : '';
   if (!trimmed) return '';
   if (trimmed.startsWith('+')) return trimmed;
   if (/^[A-Za-z0-9]/.test(trimmed)) {
@@ -303,16 +303,17 @@ export function avatarInitials(name: string): string {
   return Array.from(trimmed)[0] || '';
 }
 export function Avatar({ name, preserveAlt = false, src, tone, size, identityKey }: { name: string; preserveAlt?: boolean; src?: string | null; tone?: Tone; size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'; identityKey?: string }) {
-  const person = useAvatarPerson(name, identityKey);
+  const safeName = typeof name === 'string' ? name : '';
+  const person = useAvatarPerson(safeName, identityKey);
   const source = src === undefined ? person?.src : src;
   const [failedSrc,setFailedSrc]=React.useState<string>();
   const shown = useAvatarSource(source);
-  const counter = name.startsWith('+');
+  const counter = safeName.startsWith('+');
   const hasTone = Boolean(toneAttr(tone));
-  const color = AVATAR_COLORS.find(color => color.id === (parseInitialsIdentity(source) ?? patternColorFromIdentity(source) ?? defaultAvatarColor(person?.id ?? identityKey ?? name)))!;
+  const color = AVATAR_COLORS.find(color => color.id === (parseInitialsIdentity(source) ?? patternColorFromIdentity(source) ?? defaultAvatarColor(person?.id ?? identityKey ?? safeName)))!;
   return (
-    <span className="mist-avatar" data-tone={toneAttr(tone)} data-counter={counter || undefined} data-size={size && size !== 'md' ? size : undefined} title={preserveAlt ? name : uiText(name)} style={counter || hasTone ? undefined : {backgroundColor:color.value,color:color.ink}}>
-      {shown && failedSrc!==shown ? <img onError={()=>setFailedSrc(shown)} src={shown} alt="" /> : counter ? name : avatarInitials(name)}
+    <span className="mist-avatar" data-tone={toneAttr(tone)} data-counter={counter || undefined} data-size={size && size !== 'md' ? size : undefined} title={preserveAlt ? safeName : uiText(safeName)} style={counter || hasTone ? undefined : {backgroundColor:color.value,color:color.ink}}>
+      {shown && failedSrc!==shown ? <img onError={()=>setFailedSrc(shown)} src={shown} alt="" /> : counter ? safeName : avatarInitials(safeName)}
     </span>
   );
 }

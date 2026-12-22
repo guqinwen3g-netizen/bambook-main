@@ -530,6 +530,8 @@ export class MistRepository {
         const deptRows:Array<{name?:string|null}>=await db.department.findMany({
           where:{id:{in:actor.departmentIds},companyId:actor.companyId,status:'active'},
           select:{name:true},
+          orderBy:{id:'asc'},
+          take:8,
         });
         departmentNames=deptRows.map(d=>typeof d?.name==='string'?d.name.trim():'').filter(Boolean);
       }

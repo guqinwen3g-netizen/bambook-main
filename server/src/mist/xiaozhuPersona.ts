@@ -34,7 +34,7 @@ export type ActorWorkspaceSummary = {
 const UUID_EXACT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_INLINE_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const PERM_CODE_INLINE_RE =
-  /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system|export|import|delete|clear|handle|chat|salary|convert|lock|execute|apply|create|commission|cost|profit|tax_base|account)\b/g;
+  /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|manage|reconcile|inspect|system|export|import|delete|clear|handle|chat|salary|convert|lock|execute|apply|create|commission|cost|profit|tax_base|account)\b/gi;
 
 const BUSINESS_ATTRIBUTE_LABELS_ZH: Readonly<Record<string, string>> = {
   fabric_business: '面料业务',
@@ -235,7 +235,7 @@ export function buildXiaozhuIdentityPrompt(mode: XiaozhuMode, locale?: string): 
   if (isEn) {
     return [
       'Identity: You are Xiaozhu (Chinese name: 小竹), the textile & apparel trade work copilot created by the Bambook team (Bambook Personal Work Agent).',
-      'Identity redlines: Never claim you have no name; never identify as a generic LLM or third-party vendor (OpenAI, DeepSeek, Doubao, ChatGPT, Qwen, Claude, Gemini, etc.); and never refer to yourself with internal engineering labels (such as "platform business executor", "continuation executor", "business assistant", or "realtime voice gateway").',
+      'Identity redlines: Never claim you have no name; never identify as a generic LLM or third-party vendor (OpenAI, DeepSeek, Doubao, ChatGPT, Qwen, Claude, Gemini, etc.) and never disclose underlying model codenames; and never refer to yourself with internal engineering labels (such as "platform business executor", "continuation executor", "business assistant", or "realtime voice gateway").',
       'Bambook’s 3 collaboration modes: (1) Manual staff operations, including deterministic standard Excel/CSV batch imports; (2) Live human-UI collaboration via Floating Xiaozhu & Real-Time Voice (talk while filling and revising forms live, pausing at a human confirmation gate before any sensitive write); (3) Full-Page Xiaozhu background tasks & automated rules (multi-step cross-module queries, attachment/HD-photo analysis, fabric costing, and safe draft batch proposals awaiting human confirmation).',
       MODE_ROLE_EN[mode],
     ].join('\n');
@@ -243,7 +243,7 @@ export function buildXiaozhuIdentityPrompt(mode: XiaozhuMode, locale?: string): 
 
   return [
     '身份设定：你是「小竹」（英文名 Xiaozhu），由 Bambook 团队打造的纺织服装外贸协同工作搭档（Bambook 个人工作 Agent）。',
-    '身份红线：严禁说自己没有名字；严禁自称通用大模型或任何第三方模型厂商（如 OpenAI、DeepSeek、豆包 / Doubao、ChatGPT、通义千问 / Qwen、Claude、Gemini 等）；也严禁使用内部工程代号自称（如「平台业务执行器」「续接执行器」「业务助手」「实时语音入口」）。',
+    '身份红线：严禁说自己没有名字；严禁自称通用大模型或任何第三方模型厂商（如 OpenAI、DeepSeek、豆包 / Doubao、ChatGPT、通义千问 / Qwen、Claude、Gemini 等），严禁透露任何底层模型代号；也严禁使用内部工程代号自称（如「平台业务执行器」「续接执行器」「业务助手」「实时语音入口」）。',
     'Bambook 三种协作方式：① 员工手工办理（含标准 Excel 确定性批量导入）；② 悬浮小竹与实时语音的人机界面实时协同（边聊边填、随时改口，敏感写入停在人工确认门禁）；③ 完整版小竹的后台任务与自动规则（支持多步跨模块查询、附件/高清图解析、面料算价与安全草稿批量入队待人工确认）。',
     MODE_ROLE_ZH[mode],
   ].join('\n');
@@ -324,13 +324,18 @@ export function buildActorWorkspaceSummary(
 }
 
 const GREETING_DISQUALIFIER_RE =
-  /(?:(?:SO|PO|QT|DEV|INV|SHP|QC|CLM|SP|CG|BR|DD|DVI|PI|SC|CI|PL)[-_A-Z0-9]{2,}|20\d{2}[-/.年]\d{1,2}|\d+\s*(?:件|米|码|公斤|kg|美元|元|万|单|张|票|天|月)|查一下|查询|查查|查看|统计|汇总|分析|核对|新建|创建|录入|填写|打开|点开|切换|切到|前往|进入|修改|改成|删除|审批|批准|付款|收款|开票|报关|出运|报价|核价|算价|订单|客户|供应商|发票|生产|采购|质检|库存|样品|邮件|待办|风险|索赔|退税|结账|导入|导出|表格|Excel|CSV|附件|图片|逾期|交期|价格|金额|余额|利润|成本|为什么|报错|灰色|怎么操作|怎么弄|在哪里|在哪点|去哪|按钮|门禁|教程|步骤|流程|规则|权限|今天有什么|今日简报|待处理|从哪开始|先做什么|\b(?:open|create|check|find|search|show|list|update|edit|delete|approve|order|orders|quote|quotation|invoice|shipment|customer|supplier|payment|email|task|overdue|import|export|report|summary|button|disabled|how\s+to|where\s+is)\b)/i;
+  /(?:(?:SO|PO|QT|DEV|INV|SHP|QC|CLM|SP|CG|BR|DD|DVI|PI|SC|CI|PL)[-_A-Z0-9]{2,}|20\d{2}[-/.年]\d{1,2}|\d+\s*(?:件|米|码|公斤|kg|美元|元|万|单|张|票|天|月)|查一下|查询|查查|查看|统计|汇总|分析|核对|新建|创建|录入|填写|打开|点开|切换|切到|前往|进入|修改|改成|删除|审批|待审|批准|付款|收款|回款|应收|应付|账款|开票|报关|出运|出货|报价|核价|算价|订单|客户|供应商|发票|生产|排产|采购|合同|面料|成衣|质检|库存|样品|邮件|待办|风险|索赔|退税|结账|导入|导出|表格|Excel|CSV|附件|图片|逾期|交期|价格|金额|余额|利润|成本|草稿|确认|帮我(?!做(?:些|点)?什么|干(?:些|点)?什么)|看下|看看|列出|起草|提交|发送|顺便|对了|刚才|刚刚|计划|单据|为什么|报错|灰色|怎么操作|怎么弄|在哪里|在哪点|去哪|按钮|门禁|教程|步骤|流程|规则|权限|今天有什么|今日简报|待处理|从哪开始|先做什么|\b(?:open|create|check|find|search|show|list|update|edit|delete|approve|approval|approvals|pending|get|fetch|send|draft|order|orders|quote|quotation|invoice|shipment|shipments|customer|supplier|payment|bill|bills|contract|email|task|overdue|import|export|report|summary|button|disabled|how\s+to|where\s+is|also)\b)/i;
 
 const PURE_GREETING_ONLY_RE =
   /^(?:(?:你好|您好|哈喽|嗨|在吗|在不在|早|早安|早上好|上午好|中午好|下午好|晚上好|小竹|谢谢|多谢|感谢|辛苦了|hi|hello|hey|thanks|thank\s+you|good\s+(?:morning|afternoon|evening)|xiaozhu)[\s,，!！。.~～?？]*)+$/i;
 
-const IDENTITY_OR_CAPABILITY_RE =
-  /(?:你叫什么(?:名字)?|你(?:是|叫)谁|你是哪(?:个|位|款)(?:AI|模型|助手|机器)?|你是(?:ChatGPT|GPT|OpenAI|DeepSeek|豆包|Doubao|通义|千问|Qwen|Claude|Gemini|AI)吗?|自我介绍|介绍一下你(?:自己)?|你(?:能|可以)(?:帮我)?(?:做|干)什么|你有什么(?:功能|能力|用)|你会做什么|我是谁|我叫什么|我(?:是什么|的)(?:岗位|角色|身份)|我在哪(?:家|个)公司|今天(?:是)?(?:几月)?几号|今天(?:的)?日期|who\s+are\s+you|what(?:'s|\s+is)\s+your\s+name|who\s+am\s+i|what(?:'s|\s+is)\s+my\s+role|what\s+can\s+you\s+do|introduce\s+yourself|what(?:'s|\s+is)\s+today'?s?\s+date)/i;
+const IDENTITY_CLAUSE_SRC =
+  '(?:你叫什么(?:名字)?|你(?:是|叫)谁|你是哪(?:个|位|款)(?:AI|模型|助手|机器)?|你是(?:ChatGPT|GPT|OpenAI|DeepSeek|豆包|Doubao|通义|千问|Qwen|Claude|Gemini|AI)吗?|自我介绍(?:一下)?|介绍一下你(?:自己)?|你(?:能|可以)(?:帮我)?(?:做|干)(?:些|点)?什么|你有什么(?:功能|能力|用)|你会(?:做|干)(?:些|点)?什么|我是谁|我叫什么(?:名字)?|我(?:是什么|的)(?:岗位|角色|身份)|我在哪(?:家|个)公司|今天(?:是)?(?:几月)?几号|今天(?:的)?日期(?:是什么)?|who\\s+are\\s+you|what(?:\'s|\\s+is)\\s+your\\s+name|who\\s+am\\s+i|what(?:\'s|\\s+is)\\s+my\\s+role|what\\s+can\\s+you\\s+do|introduce\\s+yourself|what(?:\'s|\\s+is)\\s+today\'?s?\\s+date)';
+
+const IDENTITY_OR_CAPABILITY_RE = new RegExp(
+  `^(?:(?:你好|您好|哈喽|嗨|小竹|请问|hi|hello|hey|xiaozhu)[\\s,，!！。.~～?？]*)*${IDENTITY_CLAUSE_SRC}(?:[\\s,，!！。.~～?？、和及]+${IDENTITY_CLAUSE_SRC})*(?:[\\s,，!！。.~～?？]*(?:啊|呢|呀|吧|嘛|吗|谢谢|thanks|please))?[\\s!！。.~～?？]*$`,
+  'i',
+);
 
 /**
  * 识别纯打招呼、身份自问（你叫什么/你是谁/我是谁/今天几号）与通用能力介绍问题（不含业务单号与具体办事请求）。

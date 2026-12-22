@@ -774,19 +774,20 @@ try {
         if (rawRow.length > maxCols) maxCols = rawRow.length;
         if (rawRow.length > 64) { colsTruncated = true; truncated = true; }
         if (!headerPreview) {
-          const nonEmpty = rawRow.slice(0, 8).map((cell) => (cell == null ? '' : String(cell).trim())).filter(Boolean);
+          const nonEmpty = rawRow.slice(0, 8).map((cell) => (cell == null ? '' : String(cell).replace(/[\\r\\n\\t]+/g, ' ').trim())).filter(Boolean);
           if (nonEmpty.length) headerPreview = nonEmpty.join(' / ').slice(0, 80);
         }
       }
+      const safeSheetName = String(sheetName).replace(/[\\r\\n\\t]+/g, ' ').trim() || 'Sheet';
       const rowNote = fullRowsExceeded || rows.length > rowsMax ? '（超过 ' + rowsMax + ' 行，已截断）' : '';
       const colNote = colsTruncated ? '（超过 64 列，右侧列已截断）' : '';
-      summaryLines.push('- ' + sheetName + '：' + rows.length + ' 行 × ' + maxCols + ' 列' + rowNote + colNote + (headerPreview ? ' | 表头：' + headerPreview : ''));
-      const lines = ['[' + sheetName + ']'];
+      summaryLines.push('- ' + safeSheetName + '：' + rows.length + ' 行 × ' + maxCols + ' 列' + rowNote + colNote + (headerPreview ? ' | 表头：' + headerPreview : ''));
+      const lines = ['[' + safeSheetName + ']'];
       const maxRows = Math.min(rows.length, rowsMax);
       if (rows.length > maxRows) truncated = true;
       for (let r = 0; r < maxRows; r++) {
         const row = Array.isArray(rows[r]) ? rows[r].slice(0, 64) : [];
-        const textRow = row.map((cell) => (cell == null ? '' : String(cell).trim())).join('\\t').trim();
+        const textRow = row.map((cell) => (cell == null ? '' : String(cell).replace(/[\\r\\n\\t]+/g, ' ').trim())).join('\\t').trim();
         if (!textRow) continue;
         lines.push(textRow);
         totalChars += textRow.length + 1;
@@ -798,6 +799,7 @@ try {
     const maxSummaryBudget = Math.min(Math.floor(limit * 0.4), 1500);
     if (chunks.length > 0 && maxSummaryBudget >= 32) {
       const fullSummary = summaryLines.join('\\n');
+      if (fullSummary.length > maxSummaryBudget) truncated = true;
       chunks.unshift(fullSummary.length <= maxSummaryBudget ? fullSummary : fullSummary.slice(0, maxSummaryBudget));
     }
     parentPort.postMessage(JSON.parse(JSON.stringify({

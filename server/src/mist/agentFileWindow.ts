@@ -76,7 +76,7 @@ function position(value:unknown,scope:Scope,source:string):Position{
 export async function readFileTextWindow(scope:Scope,file:{name:string;mimeType:string},bytes:Uint8Array,maxChars?:number,cursor?:unknown){
  // Bump the protocol tag and cursor version if extraction/normalization semantics change.
  const defaultLimit=isSpreadsheetFile(file)?FILE_TEXT_SPREADSHEET_DEFAULT:FILE_TEXT_DEFAULT;
- const limit=fileTextLimit(maxChars===undefined?defaultLimit:maxChars),sha256=hash(bytes),sourceHash=hash(JSON.stringify(['file-text-v1',sha256,file.name,file.mimeType])),p=position(cursor,scope,sourceHash);
+ const limit=fileTextLimit(maxChars===undefined?defaultLimit:maxChars),sha256=hash(bytes),sourceHash=hash(JSON.stringify(['file-text-v2',sha256,file.name,file.mimeType])),p=position(cursor,scope,sourceHash);
  const cacheKey=`${sourceHash}:${p.page}`;
  const now=Date.now();
  let raw=getCachedFileText(cacheKey,now);

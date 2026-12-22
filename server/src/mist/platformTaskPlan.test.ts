@@ -580,4 +580,17 @@ it('W7-B1 P0-2: keeps latest bambook_commands per distinct (prefix, query) key a
   const h3 = platformTaskHistory([hugeOrder, bigBusiness]);
   expect(h3.recent.find(e => e.operationId === hugeOrder.id)!.result).toMatchObject({ compacted: true, prefix: 'order.' });
   expect(h3.recent.find(e => e.operationId === bigBusiness.id)).toBeDefined();
+
+  // W7-B1 RT P1-2: Safety budget fallback MUST NOT fold the current active step at completedTotal - 1
+  const h4 = platformTaskHistory([bigBusiness, hugeOrder]);
+  expect(h4.recent.find(e => e.operationId === hugeOrder.id)!.result).not.toHaveProperty('compacted');
+
+  // W7-B1 RT P1-3: Identical S_old + S_new bambook_commands folds S_old while preserving FULL S_new (never duplicateOf S_old)
+  const orderSameNew = makeCatalog('order.', '', 4, 'v1');
+  const h5 = platformTaskHistory([orderOld, fulfillment, orderSameNew, ...tailQueries]);
+  expect(h5.recent.find(e => e.operationId === orderOld.id)!.result).toMatchObject({ compacted: true, prefix: 'order.' });
+  const latestSame = h5.recent.find(e => e.operationId === orderSameNew.id)!.result as Record<string, unknown>;
+  expect(latestSame).not.toHaveProperty('compacted');
+  expect(latestSame).not.toHaveProperty('duplicateOf');
+  expect(Array.isArray(latestSame.commands)).toBe(true);
 });

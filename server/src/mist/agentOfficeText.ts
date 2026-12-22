@@ -330,6 +330,7 @@ function serialDate(value: number, date1904: boolean): string {
 const columnIndex = (ref: string | undefined, fallback: number) => {
   const letters = /^([A-Z]+)/.exec(ref ?? '')?.[1];
   if (!letters) return fallback;
+  if (letters.length > 4) return COLUMNS_MAX;
   let n = 0; for (const ch of letters) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1;
 };
 const cellText = (s: string) => s.replace(/[\t\r\n]+/g, ' ').trim();
@@ -360,8 +361,11 @@ function parseSheetCellValue(
   return cellText(value);
 }
 
+const SHEET_META_SCAN_ROWS_MAX = 2_000;
+
 type SheetMeta = {
   totalRows: number;
+  rowsCapped: boolean;
   totalCols: number;
   headerPreview: string;
   columnsTruncated: boolean;
@@ -369,39 +373,51 @@ type SheetMeta = {
 
 function inspectSheetMeta(xml: string, shared: string[], dates: Set<number>, date1904: boolean): SheetMeta {
   let totalRows = 0;
+  let rowsCapped = false;
   let totalCols = 0;
   let headerPreview = '';
   let columnsTruncated = false;
+  let scannedRows = 0;
   forEachElement(xml, 'row', (_rowAttrs, rowBody) => {
+    if (scannedRows >= SHEET_META_SCAN_ROWS_MAX) {
+      rowsCapped = true;
+      return false;
+    }
+    scannedRows++;
     let next = 0;
     let rowMaxCol = 0;
     let hasValue = false;
     const headerCells: string[] = [];
+    const needHeader = !headerPreview;
     forEachElement(rowBody, 'c', (head, body) => {
       const col = columnIndex(attr(' ' + head, 'r'), next);
       next = col + 1;
       if (col >= COLUMNS_MAX) {
         columnsTruncated = true;
-        if (col + 1 > rowMaxCol) rowMaxCol = col + 1;
+        const boundedCol = Math.min(col + 1, 16_384);
+        if (boundedCol > rowMaxCol) rowMaxCol = boundedCol;
         return;
       }
-      const text = parseSheetCellValue(head, body, shared, dates, date1904);
-      if (text) {
+      if (needHeader) {
+        const text = parseSheetCellValue(head, body, shared, dates, date1904);
+        if (text) {
+          hasValue = true;
+          if (col + 1 > rowMaxCol) rowMaxCol = col + 1;
+          if (headerCells.length < 8) headerCells.push(text.slice(0, 24));
+        }
+      } else if (body && (body.includes('<v') || body.includes('<t'))) {
         hasValue = true;
         if (col + 1 > rowMaxCol) rowMaxCol = col + 1;
-        if (!headerPreview && headerCells.length < 8) {
-          headerCells.push(text.slice(0, 24));
-        }
       }
     }, true);
     if (!hasValue) return;
     totalRows++;
     if (rowMaxCol > totalCols) totalCols = rowMaxCol;
-    if (!headerPreview && headerCells.length) {
+    if (needHeader && headerCells.length) {
       headerPreview = headerCells.join(' / ').slice(0, 80);
     }
   }, false);
-  return { totalRows, totalCols, headerPreview, columnsTruncated };
+  return { totalRows, rowsCapped, totalCols, headerPreview, columnsTruncated };
 }
 
 export function sheetRows(xml: string, shared: string[], dates: Set<number>, date1904: boolean, budget: number): { lines: string[]; truncated: boolean } {
@@ -474,41 +490,51 @@ async function xlsxText(read: (p: string) => Promise<string | undefined>, limit:
     sheets.push({ name: attr(attrs, 'name') ?? '', rid: attr(attrs, 'r:id') });
   });
   const sheetsTruncated = sheets.length > SHEETS_MAX;
-  const loadedSheets: Array<{ name: string; xml: string; meta: SheetMeta }> = [];
+  const maxSummaryBudget = Math.min(Math.floor(limit * 0.4), 1_500);
+  const reserveSummary = sheets.length > 0 && maxSummaryBudget >= 32 ? maxSummaryBudget + 2 : 0;
+  const sheetMetas: Array<{ name: string; meta: SheetMeta }> = [];
+  const bodyBlocks: string[] = [];
+  let truncated = sheetsTruncated;
+  let bodyUsed = 0;
+  const bodyLimit = Math.max(0, limit - reserveSummary);
   for (const sheet of sheets.slice(0, SHEETS_MAX)) {
+    const safeName = cellText(sheet.name) || 'Sheet';
     const path = sheet.rid && target.get(sheet.rid);
     const xml = path ? await read(path) : undefined;
     if (!xml) throw new Error('Missing worksheet');
-    loadedSheets.push({ name: sheet.name, xml, meta: inspectSheetMeta(xml, shared, dates, date1904) });
+    const meta = inspectSheetMeta(xml, shared, dates, date1904);
+    sheetMetas.push({ name: safeName, meta });
+    truncated ||= meta.columnsTruncated;
+    if (bodyUsed < bodyLimit) {
+      const head = `## 工作表：${safeName}`;
+      const { lines, truncated: cut } = sheetRows(xml, shared, dates, date1904, Math.max(0, bodyLimit - bodyUsed - head.length - 2));
+      truncated ||= cut;
+      const block = [head, ...(lines.length ? lines : [cut ? '（正文超出本次摘录范围）' : '（空）'])].join('\n');
+      bodyBlocks.push(block);
+      bodyUsed += block.length + 2;
+      if (bodyUsed >= bodyLimit) truncated = true;
+    } else {
+      truncated = true;
+    }
   }
   const summaryLines = [
     `## 表格结构摘要（共 ${sheets.length} 个工作表${sheetsTruncated ? `，仅提取前 ${SHEETS_MAX} 个，其余已省略` : ''}）`,
-    ...loadedSheets.map(({ name, meta }) => {
+    ...sheetMetas.map(({ name, meta }) => {
+      const rowLabel = meta.rowsCapped ? `${meta.totalRows}+ 行` : `${meta.totalRows} 行`;
       const colNote = meta.columnsTruncated ? `（超过 ${COLUMNS_MAX} 列，右侧列已截断）` : '';
       const preview = meta.headerPreview ? ` | 表头：${meta.headerPreview}` : '';
-      return `- ${name}：${meta.totalRows} 行 × ${meta.totalCols} 列${colNote}${preview}`;
+      return `- ${name}：${rowLabel} × ${meta.totalCols} 列${colNote}${preview}`;
     }),
   ];
   const fullSummary = summaryLines.join('\n');
-  const maxSummaryBudget = Math.min(Math.floor(limit * 0.4), 1_500);
   const parts: string[] = [];
-  let truncated = sheetsTruncated;
-  let used = 0;
-  if (loadedSheets.length > 0 && maxSummaryBudget >= 32) {
+  if (sheetMetas.length > 0 && maxSummaryBudget >= 32) {
+    if (fullSummary.length > maxSummaryBudget) truncated = true;
     const summaryBlock = fullSummary.length <= maxSummaryBudget ? fullSummary : fullSummary.slice(0, maxSummaryBudget);
     parts.push(summaryBlock);
-    used += summaryBlock.length + 2;
   }
-  for (const sheet of loadedSheets) {
-    const head = `## 工作表：${sheet.name}`;
-    const { lines, truncated: cut } = sheetRows(sheet.xml, shared, dates, date1904, Math.max(0, limit - used - head.length - 2));
-    truncated ||= cut || sheet.meta.columnsTruncated;
-    const block = [head, ...(lines.length ? lines : [cut ? '（正文超出本次摘录范围）' : '（空）'])].join('\n');
-    parts.push(block);
-    used += block.length + 2;
-    if (used >= limit) { truncated = true; break; }
-  }
-  return { text: parts.join('\n\n'), truncated, sheets: sheets.map(s => s.name) };
+  parts.push(...bodyBlocks);
+  return { text: parts.join('\n\n'), truncated, sheets: sheets.map(s => cellText(s.name) || s.name) };
 }
 
 async function pptxText(read: (p: string) => Promise<string | undefined>, limit: number): Promise<OfficeText> {

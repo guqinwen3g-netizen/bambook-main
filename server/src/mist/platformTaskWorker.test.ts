@@ -3161,4 +3161,29 @@ it('W7-B1 P0-1/P1-5/P1-8: injects unified Xiaozhu identity (zh/en), enriched act
     companyName: 'Demo Textile Co.',
   });
   expect(JSON.stringify(facts.actorContext)).not.toContain('orders:write');
+
+  // W7-B1 RT P1-1: Compound business requests MUST NOT match isSimpleGreetingOrIdentityQuestion
+  const { isSimpleGreetingOrIdentityQuestion } = await import('./xiaozhuPersona');
+  for (const businessPrompt of [
+    '今天几号，顺便看下有哪些待审',
+    '今天几号？对了，帮我看下本周出货计划',
+    '你叫什么，顺便帮我看下本月回款',
+    '你叫什么，帮我看下应收账款',
+    '你好，你能帮我做什么？顺便帮我看下待审核',
+    '你叫什么？帮我把刚才的草稿确认一下',
+    'Who am I? Also get pending approvals',
+    "What is today's date? Send the draft to Alex",
+  ]) {
+    expect(isSimpleGreetingOrIdentityQuestion(businessPrompt), `should not short-circuit: ${businessPrompt}`).toBe(false);
+  }
+  for (const purePrompt of [
+    '你好',
+    '谢谢小竹',
+    '你叫什么名字？',
+    '我是谁，今天几号？',
+    'What is your name?',
+    "What's today's date?",
+  ]) {
+    expect(isSimpleGreetingOrIdentityQuestion(purePrompt), `should short-circuit: ${purePrompt}`).toBe(true);
+  }
 });

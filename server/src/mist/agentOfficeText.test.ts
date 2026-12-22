@@ -393,4 +393,18 @@ it('W7-B1 P1-8: prepends structured sheetSummary with counts, header preview, an
   const many = await extractFileText({ name: 'many.xlsx', mimeType: '' }, await zip(manyFiles), 16000);
   expect(many.truncated).toBe(true);
   expect(many.text).toContain('共 22 个工作表，仅提取前 20 个，其余已省略');
+
+  // W7-B1 RT P2-2 & P2-3: Hostile column ref r="ZZZZZZZZZZZ1" never overflows to Infinity & newline in sheet name is sanitized
+  const hostileFiles: Record<string, string> = {
+    'xl/workbook.xml': '<workbook><sheets><sheet name="恶&#10;意表" sheetId="1" r:id="r1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml':
+      '<worksheet><sheetData>' +
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>款号</t></is></c><c r="ZZZZZZZZZZZ1" t="inlineStr"><is><t>溢出</t></is></c></row>' +
+      '</sheetData></worksheet>',
+  };
+  const hostile = await extractFileText({ name: 'hostile.xlsx', mimeType: '' }, await zip(hostileFiles), 16000);
+  expect(hostile.truncated).toBe(true);
+  expect(hostile.text).not.toContain('Infinity');
+  expect(hostile.text).toContain('- 恶 意表：1 行 × 61 列（超过 60 列，右侧列已截断）');
 });
