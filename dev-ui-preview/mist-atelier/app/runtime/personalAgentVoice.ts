@@ -246,6 +246,9 @@ export function usePersonalAgentVoice(
         if (!current()) return;
         let message: any; try { message = JSON.parse(event.data); } catch { fail('语音响应无效，请重试'); return; }
         if (message.type === 'ready') {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('mist:xiaozhu-voice-session', { detail: { phase: 'started', scope } }));
+          }
           const selectedTaskId = selection.current?.taskId;
           if (selectedTaskId && selectedTaskId !== bound) socket.send(JSON.stringify({ type: 'bind_task', taskId: selectedTaskId }));
           lastSentPageRef.current = initialPage ?? '';

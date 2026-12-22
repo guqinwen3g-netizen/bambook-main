@@ -1028,6 +1028,17 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const aiCurrent=React.useRef(aiScope);aiCurrent.current=aiScope;
   const aiMounted=React.useRef(true),aiController=React.useRef<AbortController|null>(null),aiRun=React.useRef<symbol|null>(null),aiActiveReplyKeyRef=React.useRef<string|null>(null);
   const aiHistory=React.useRef<Array<{role:'user'|'assistant';content:string}>>([]);
+  const voiceUiHistory=React.useRef<Array<{role:'user'|'assistant';content:string}>>([]);
+  React.useEffect(()=>{
+    const onVoiceSession=(event:Event)=>{
+      const detail=(event as CustomEvent<{phase?:unknown;scope?:unknown}>).detail;
+      if(detail?.phase==='started'){
+        voiceUiHistory.current=[];
+      }
+    };
+    window.addEventListener('mist:xiaozhu-voice-session',onVoiceSession);
+    return()=>window.removeEventListener('mist:xiaozhu-voice-session',onVoiceSession);
+  },[]);
   const lastUserIntentRef=React.useRef('');
   const continuationControllerRef=React.useRef<AbortController|null>(null);
   const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}}|null>(null);
@@ -1082,7 +1093,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     };
   },[session.status,canAI,workspace.loading,platformOnly,platformCompany,warmAiHotPages]);
   React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiActiveReplyKeyRef.current=null;};},[]);
-  React.useEffect(()=>{aiController.current?.abort();aiController.current=null;continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiActiveReplyKeyRef.current=null;coPilotActiveViewRef.current=null;aiHistory.current=[];lastUserIntentRef.current='';setAiBusy(false);setAiUseRouteSource(false);},[aiScope,coPilotActiveViewRef]);
+  React.useEffect(()=>{aiController.current?.abort();aiController.current=null;continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiActiveReplyKeyRef.current=null;coPilotActiveViewRef.current=null;aiHistory.current=[];voiceUiHistory.current=[];lastUserIntentRef.current='';setAiBusy(false);setAiUseRouteSource(false);},[aiScope,coPilotActiveViewRef]);
   React.useEffect(()=>{
     if(!aiGuide.activeGuide&&continuationControllerRef.current){
       continuationControllerRef.current.abort();
@@ -1406,6 +1417,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const NATURAL_RESUME_TAKEOVER_RE = /(?:(?:你|小竹|帮我|交给你|交回小竹|交回给你)?(?:继续|接着)(?:填|选|写|做|执行|弄|走|操作|后面的|剩下的|往下)|(?:改好了|填好了|选好了|调好了|弄好了|搞定了|我改完了|我填完了|我选完了|我弄完了).{0,16}(?:继续|接着|交给你|交回|帮我(?:继续|接着|填|选|把剩下))|(?:continue|resume)\s+(?:filling|the\s+rest|from\s+here|for\s+me))/i;
   const CANCEL_OR_SWITCH_TAKEOVER_RE = /(?:(?:不[用要再想]|别|先不|先别|停止|暂停)(?:继续|接着|填|选|做|执行|操作)|不填了|别填了|算了|放弃|重新开始|换[个一]|取消刚才|查一下|查询|帮我查|帮我看看|多少|待审批|待办|切到|切换到|跳转到|去看看|前往)/i;
   const VOICE_NAV_OR_MODAL_INTENT_RE = /(?:去看看|去看|切到|切换到|跳转到|前往|进入|打开|返回|关闭|取消|继续编辑|退出|离开|放弃|下一步|上一步|不保存|不用保存|别保存)/i;
+  const VOICE_DEMO_FILL_INTENT_RE = /(?:你可以自己填|你自己填|自己填|随便填|随机填|用示例|用演示|反正是\s*demo|做个.{0,8}demo|继续演示|fill\s+it|demo\s+data|sample\s+data)/i;
   const allowsAutoDiscardUnsaved = (promptText: string, modalOpenNow: boolean): boolean => {
     if (STAY_IN_PAGE_RE.test(promptText)) return false;
     if (EXPLICIT_DISCARD_UNSAVED_RE.test(promptText)) return true;
@@ -1500,7 +1512,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         retryAction: extra?.retry ? <Button onClick={() => void send(content, sourceIds, options)}>{uiText('重试此问题')}</Button> : undefined,
       },
     );
-    const requestAssistant = () => fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace!.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:guideView,pageTargets,pageContext})});
+    const activeHistoryRef=origin==='voice'?voiceUiHistory:aiHistory;
+    const requestAssistant = () => fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace!.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:activeHistoryRef.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:guideView,pageTargets,pageContext})});
     try{
       let response=await requestAssistant();
       // 若刚刚中断了上一轮进行中的请求，服务端单用户并发槽位可能晚几十毫秒释放；遇到 429 自动短等重试一次。
@@ -1623,7 +1636,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const guideSteps=parseAssistantGuideSteps(finalPayload);
         const shouldAutoStart=!options?.manualGuideOnly&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         const allowAutoDiscardUnsaved=allowsAutoDiscardUnsaved(content,Boolean(findVisibleUnsavedGuardDialog()));
-        aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
+        activeHistoryRef.current=[...activeHistoryRef.current.slice(-10),{role:'user',content},{role:'assistant',content:finalPayload.text}];
         upsertReply(renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps));
         const isExecutable=hasExecutableGuideActions(guideSteps);
         let started=false;
@@ -1637,6 +1650,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         }
         if(origin==='voice'&&(!started||!isExecutable)){
           const obs=collectLiveUiObservation(latestPageContextRef.current.pageLabel);
+          if(obs.modalTitle||obs.formTitle||obs.filledFields.length>0){
+            coPilotActiveViewRef.current=latestGuideViewRef.current;
+          }
           const summary=formatUiDemoResultSummary(obs,{kind:'awaiting_user_input',assistantMessage:finalPayload.text});
           dispatchVoiceUiResult(summary);
         }
@@ -1648,7 +1664,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const guideSteps=parseAssistantGuideSteps(result);
         const shouldAutoStart=!options?.manualGuideOnly&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         const allowAutoDiscardUnsaved=allowsAutoDiscardUnsaved(content,Boolean(findVisibleUnsavedGuardDialog()));
-        aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
+        activeHistoryRef.current=[...activeHistoryRef.current.slice(-10),{role:'user',content},{role:'assistant',content:result.text}];
         upsertReply(renderReply(result.text,result.truncated,result.sources,guideSteps));
         const isExecutable=hasExecutableGuideActions(guideSteps);
         let started=false;
@@ -1662,6 +1678,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         }
         if(origin==='voice'&&(!started||!isExecutable)){
           const obs=collectLiveUiObservation(latestPageContextRef.current.pageLabel);
+          if(obs.modalTitle||obs.formTitle||obs.filledFields.length>0){
+            coPilotActiveViewRef.current=latestGuideViewRef.current;
+          }
           const summary=formatUiDemoResultSummary(obs,{kind:'awaiting_user_input',assistantMessage:result.text});
           dispatchVoiceUiResult(summary);
         }
@@ -1691,7 +1710,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;aiActiveReplyKeyRef.current=null;setAiBusy(false);}}
   };
   const stopAI=()=>{aiController.current?.abort();};
-  const clearAI=()=>{if(aiBusy)return;continuationControllerRef.current?.abort();continuationControllerRef.current=null;coPilotActiveViewRef.current=null;aiGuide.dismissTakeover();aiHistory.current=[];setMsgs([]);};
+  const clearAI=()=>{if(aiBusy)return;continuationControllerRef.current?.abort();continuationControllerRef.current=null;coPilotActiveViewRef.current=null;aiGuide.dismissTakeover();aiHistory.current=[];voiceUiHistory.current=[];setMsgs([]);};
   const copyAiReply=(text:string)=>{
     if(!navigator.clipboard?.writeText){toast(uiText('复制失败，请手动选择文字'),'bad');return;}
     void navigator.clipboard.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));
@@ -1801,9 +1820,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const CONTINUATION_REQUEST_TIMEOUT_MS = 35_000;
     const CONTINUATION_RETRY_DELAY_MS = 900;
     let timedOut = false;
+    const contHistoryRef = ctx.origin === 'voice' ? voiceUiHistory : aiHistory;
     const requestPayload = JSON.stringify({
       message: continuationPrompt,
-      history: aiHistory.current.slice(-8).map(m => ({ ...m, content: m.content.slice(0, 2000) })),
+      history: contHistoryRef.current.slice(-8).map(m => ({ ...m, content: m.content.slice(0, 2000) })),
       sourceIds: [],
       currentView: latestGuideView,
       pageTargets,
@@ -2065,7 +2085,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       }
       const fallbackText = result.text.trim();
       if (fallbackText) {
-        aiHistory.current = [...aiHistory.current.slice(-11), { role: 'assistant', content: fallbackText }];
+        contHistoryRef.current = [...contHistoryRef.current.slice(-11), { role: 'assistant', content: fallbackText }];
         upsertStreamingReply(fallbackText, {
           truncated: result.truncated,
           sources: result.sources,
@@ -2097,11 +2117,12 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       coPilotActiveViewRef.current = latestGuideViewRef.current;
     }
     const summary = formatUiDemoResultSummary(obs, event);
-    if (summary && event.kind !== 'awaiting_user_input') {
+    if (summary) {
       const note = `[当前界面状态] ${summary}`;
-      const lastEntry = aiHistory.current[aiHistory.current.length - 1];
+      const settledHistoryRef = event.origin === 'voice' ? voiceUiHistory : aiHistory;
+      const lastEntry = settledHistoryRef.current[settledHistoryRef.current.length - 1];
       if (!lastEntry || lastEntry.content !== note) {
-        aiHistory.current = [...aiHistory.current.slice(-11), { role: 'assistant', content: note }];
+        settledHistoryRef.current = [...settledHistoryRef.current.slice(-11), { role: 'assistant', content: note }];
       }
     }
     if (event.origin === 'voice' && summary) {
@@ -2185,7 +2206,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       const isVoiceSource = detail?.source === 'voice';
       const coEditingSameView = isVoiceSource && coPilotActiveViewRef.current !== null && coPilotActiveViewRef.current === latestGuideViewRef.current;
       const unsavedDialogOpen = Boolean(findVisibleUnsavedGuardDialog());
-      const isNavOrModalPrompt = EXPLICIT_DISCARD_UNSAVED_RE.test(prompt) || VOICE_NAV_OR_MODAL_INTENT_RE.test(prompt);
+      const isNavOrModalPrompt = EXPLICIT_DISCARD_UNSAVED_RE.test(prompt) || VOICE_NAV_OR_MODAL_INTENT_RE.test(prompt) || VOICE_DEMO_FILL_INTENT_RE.test(prompt);
       const bypassUnsavedDegrade = coEditingSameView || unsavedDialogOpen || isNavOrModalPrompt;
       const hasUnsaved = isVoiceSource && hasNavigationGuardRef.current() && !bypassUnsavedDegrade;
       const shouldManualOnly = hasUnsaved || (isVoiceSource && detail?.autoExecute === false && !bypassUnsavedDegrade);

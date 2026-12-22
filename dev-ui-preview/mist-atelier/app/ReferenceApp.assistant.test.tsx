@@ -1487,4 +1487,78 @@ it('W7-B2 P1-9: streams guide continuation turns via SSE while filtering split b
   }
 });
 
+it('isolates voice ui_demo history per call from prior floating-drawer chats and auto-fills demo data when user says "你可以自己填，因为反正是 demo"', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount();
+    const rootEl = host.querySelector('.mist-root')!;
+    const nameInput = document.createElement('input');
+    nameInput.dataset.aiGuide = 'field:name';
+    nameInput.dataset.aiGuideLabel = '客户名称';
+    nameInput.setAttribute('aria-label', '客户名称');
+    nameInput.setAttribute('required', 'true');
+    nameInput.getBoundingClientRect = () => ({ x: 120, y: 120, left: 120, top: 120, width: 220, height: 34, right: 340, bottom: 154, toJSON: () => ({}) });
+    rootEl.append(nameInput);
+
+    // 1) 先在悬浮窗里聊一段旧业务话题，填充 floating aiHistory
+    const drawer = await open();
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '之前讨论的待处理事项包括三笔逾期订单与两笔对账单。',
+      revision: 2,
+      sources: [],
+    }));
+    await send('之前要处理哪些内容？');
+    expect(drawer.textContent).toContain('之前讨论的待处理事项');
+
+    // 2) 开启新一通实时语音通话，隔离 voiceUiHistory，绝不带入悬浮窗旧对话
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-voice-session', { detail: { phase: 'started' } }));
+    });
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '已为你打开新建客户表单，请告诉我客户名称。',
+      revision: 2,
+      sources: [],
+      guideSteps: [],
+    }));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
+        detail: { prompt: '帮我做个全流程业务 demo', autoExecute: true, source: 'voice' },
+      }));
+      await Promise.resolve();
+    });
+    const voiceReq1 = JSON.parse(bridge.fetch.mock.calls[1][1].body);
+    expect(voiceReq1.history).toEqual([]);
+
+    // 3) 用户接着语音说「你可以自己填，因为反正是 demo」（即使前端携带 autoExecute:false, reason:'unsaved' 也应正常自动填表而非卡住）
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '已为你填入示例客户名称。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'field:name', title: '填写客户名称', tip: '填入示例客户名称', action: 'fill', value: '星海服饰演示有限公司' },
+      ],
+    }));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
+        detail: { prompt: '你可以自己填，因为反正是 demo', autoExecute: false, source: 'voice', reason: 'unsaved' },
+      }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1600);
+    });
+    const voiceReq2 = JSON.parse(bridge.fetch.mock.calls[2][1].body);
+    expect(JSON.stringify(voiceReq2.history)).toContain('全流程业务 demo');
+    expect(JSON.stringify(voiceReq2.history)).not.toContain('之前讨论的待处理事项');
+    expect(nameInput.value).toBe('星海服饰演示有限公司');
+
+    nameInput.remove();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

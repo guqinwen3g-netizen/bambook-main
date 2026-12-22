@@ -74,6 +74,8 @@ export type AiGuideContinuationContext = {
   intent: string;
   round: number;
   completedSteps: number;
+  /** 本轮协作触发来源：voice 为实时语音界面协同，drawer 为悬浮窗文字交互。 */
+  origin?: 'voice' | 'drawer';
   /** 是否在人工接管或暂停人工改动后重新交回小竹续接。 */
   resumedAfterHumanIntervention?: boolean;
   /** 当前页面可见的表单校验错误（如有），防止续接盲目重试「下一步」。 */
@@ -2052,6 +2054,7 @@ export function AiGuideProvider({
           intent: session.intent,
           round: nextRound,
           completedSteps: totalCompleted,
+          ...(session.origin === 'voice' ? { origin: 'voice' as const } : {}),
           ...(resumedAfterHumanIntervention ? { resumedAfterHumanIntervention: true } : {}),
           ...(preValidationErrors.length ? { validationErrors: preValidationErrors } : {}),
         });

@@ -57,6 +57,29 @@ const TERMINAL_TASK_STATES = new Set(['succeeded', 'failed', 'cancelled', 'expir
 const MAX_CONSECUTIVE_POLL_ERRORS = 3;
 const TERMINAL_AUDIO_PENDING_WAIT_MS = 20_000;
 const TERMINAL_AUDIO_PLAYING_GRACE_MS = 60_000;
+const VOICE_UI_FORM_OBS_RE = /(?:表单|弹窗|还缺|请核对|停在|已打开)/;
+const VOICE_BACKEND_TASK_INTENT_RE = /(?:查一下|查询|查查|查看.{0,12}(?:订单|审批|报价|库存|发票|应收|应付|生产|出运|客户|供应商|合同|邮件)|有多少|多少[张笔条个单票]|汇总|统计|报表|分析一下|批量导入|导入(?:表格|订单|客户|Excel)|Excel|\.xls|PDF|附件|高清图|自动规则|定时任务|待审批|待我确认|面料算价|算一下.{0,12}成本|核价|\b(?:query|check\s+(?:orders|invoices|approvals|stock)|summary|report|batch\s+import|excel|attachment|automation)\b)/i;
+const VOICE_UI_DEMO_EXPLICIT_RE = /(?:demo|演示|自己填|随便填|随机填|示例数据|虚拟数据|界面上|屏幕上|页面上|表单|填到|点一下|下一步|上一步|放弃离开|继续编辑|\b(?:demo|sample\s+data|fill\s+it|next\s+step)\b)/i;
+const VOICE_UI_DEMO_FOLLOWUP_RE = /(?:自己填|随便填|随机填|帮我填|替我填|填一下|填个|填入|改成|改为|选一下|选个|demo|演示|示例|下一步|上一步|继续填|继续演示|继续往下|往下走|跳过这步|关掉弹窗|关闭弹窗|返回列表|放弃离开|不保存|继续编辑|打开.{0,10}(?:新建|表单|页面|模块)|切到|切换到|跳转到|去看看|\b(?:fill\s+it|fill\s+in|demo|sample\s+data|next\s+step|continue\s+demo|switch\s+to)\b)/i;
+
+/**
+ * 语音实时界面演示期间的防误路由保护：当屏幕上正处于活跃表单/演示态，且本人说的是字段补充、
+ * 「你可以自己填/反正是 demo」或下一步演示等界面协作指令时，拦截误调 bambook_voice_task 并改派给 ui_demo，
+ * 避免后台任务携历史对话上下文跑出无关旧话题并抢播打断演示。
+ */
+export function shouldRedirectVoiceTaskToUiDemo(
+  spokenText: string,
+  uiObservation: string,
+  uiDemoActive: boolean,
+  hasPendingTaskQuestion = false,
+): boolean {
+  const clean = spokenText.trim();
+  if (!clean || !uiObservation.trim()) return false;
+  if (!uiDemoActive && !VOICE_UI_FORM_OBS_RE.test(uiObservation)) return false;
+  if (VOICE_BACKEND_TASK_INTENT_RE.test(clean)) return false;
+  if (hasPendingTaskQuestion) return VOICE_UI_DEMO_EXPLICIT_RE.test(clean);
+  return VOICE_UI_DEMO_FOLLOWUP_RE.test(clean);
+}
 
 export function isVoiceAuthInvalidationError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -186,6 +209,7 @@ export class MistVoiceService {
     const bargeInDebounceMs = Math.max(0, this.options.bargeInDebounceMs ?? VOICE_BARGE_IN_DEBOUNCE_MS);
     let closed = false, ready = false, polling = false, taskId = binding.taskId;
     let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', latestUiObservation = '', latestUiObservationAt = 0, lastInjectedUiSummary = '', lastInjectedUiAt = 0, authAt = this.now(), utterance = 0;
+    let uiDemoActive = false;
     let userSpeaking = false, userSpeakingAt = 0;
     let bargeInTimer: ReturnType<typeof setTimeout> | undefined, pendingBargeIn = false, bargeInFired = false;
     let uiResultWindowAt = this.now(), uiResultCount = 0, lastSpokenUiSummary = '', lastSpokenUiAt = 0;
@@ -355,7 +379,8 @@ export class MistVoiceService {
         speech = isEn ? 'The task reached its step or time limit. Progress has been saved; check the page or continue in smaller steps.' : '当前任务步数或时长额度已用完，已保留当前进度，请在页面查看或分段继续办理。';
         fallback = isEn ? 'Task step or time limit reached. Please check progress on the task page.' : '任务额度已用完，请在原事项查看进度。';
       }
-      const willSpeak = Boolean(ready && speech);
+      const skipDuringUiDemo = Boolean(uiDemoActive && TERMINAL_TASK_STATES.has(task.state) && !task.waitingProposalIds.length && !question);
+      const willSpeak = Boolean(ready && speech && !skipDuringUiDemo);
       markTerminalState(task, willSpeak);
       if (willSpeak) upstream(voiceSpeak(speech, fallback, binding.locale));
     };
@@ -420,8 +445,11 @@ export class MistVoiceService {
         const freshObservation = latestUiObservation && this.now() - latestUiObservationAt <= VOICE_OBSERVATION_TTL_MS
           ? latestUiObservation
           : '';
+        const focusOnUiDemo = Boolean(uiDemoActive && freshObservation);
+        const includeTask = Boolean(task && (!focusOnUiDemo || !TERMINAL_TASK_STATES.has(task.state)));
         return {
-          task: task ? { name: task.name, state: task.state, instructions: task.instructions, checkpoint: task.checkpoint, result: task.result, questions: task.questions, requiresPageConfirmation: task.waitingProposalIds.length > 0 } : null,
+          activeFocus: focusOnUiDemo ? 'ui_demo' : (task ? 'task' : 'idle'),
+          task: includeTask && task ? { name: task.name, state: task.state, instructions: task.instructions, checkpoint: task.checkpoint, result: task.result, questions: task.questions, requiresPageConfirmation: task.waitingProposalIds.length > 0 } : null,
           ...(sanitizedUserContext ? { userContext: sanitizedUserContext } : {}),
           ...(freshObservation ? { uiObservation: freshObservation } : {}),
         };
@@ -435,6 +463,7 @@ export class MistVoiceService {
         if (!spokenText.trim() || !spokenKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要演示的操作');
         if (consumedTranscript === spokenKey) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
         consumedTranscript = spokenKey;
+        uiDemoActive = true;
         const prompt = spokenText.trim().slice(0, 500);
         send({ type: 'ui_demo', prompt });
         return { started: true, mode: 'ui_demo', prompt: prompt.slice(0, 200), outcome_spoken: false };
@@ -452,9 +481,19 @@ export class MistVoiceService {
         }
         if (!spokenText.trim() || !spokenKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要办理的事项');
         if (consumedTranscript === spokenKey) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
+        const freshObs = latestUiObservation && this.now() - latestUiObservationAt <= VOICE_OBSERVATION_TTL_MS ? latestUiObservation : '';
+        const hasPendingQuestion = Boolean(latestTask && (latestTask.state === 'waiting_human' || latestTask.state === 'paused') && latestTask.questions?.some(q => !q.answer));
+        if (name === 'bambook_voice_task' && shouldRedirectVoiceTaskToUiDemo(spokenText, freshObs, uiDemoActive, hasPendingQuestion)) {
+          consumedTranscript = spokenKey;
+          uiDemoActive = true;
+          const prompt = spokenText.trim().slice(0, 500);
+          send({ type: 'ui_demo', prompt });
+          return { started: true, redirectedToUiDemo: true, mode: 'ui_demo', prompt: prompt.slice(0, 200), outcome_spoken: false };
+        }
         // A provider cannot replace the user's actual final words with an invented
         // instruction. One final utterance can cause at most one task/control action.
         consumedTranscript = spokenKey;
+        uiDemoActive = false;
         let result: AgentTaskView;
         const priorTaskId = taskId, priorBinding = bindingChange;
         const requestId = 'voice-' + digest(ticket.id + ':' + callId).slice(0, 56);
@@ -498,8 +537,6 @@ export class MistVoiceService {
       if (payload.type === 'error') { error('VOICE_PROVIDER_FAILED', '语音服务暂不可用，请稍后重试'); return; }
       if (payload.type === 'session.closed') { close(); return; }
       if (payload.type === 'conversation.item.input_audio_transcription.started') {
-        transcript = '';
-        transcriptKey = '';
         utterance++;
         userSpeaking = true;
         userSpeakingAt = this.now();
@@ -521,13 +558,16 @@ export class MistVoiceService {
       }
       if (payload.type === 'conversation.item.input_audio_transcription.completed') {
         userSpeaking = false;
-        transcript = voiceText(payload);
-        transcriptKey = digest(utterance + ':' + transcript);
+        const nextTranscript = voiceText(payload);
+        if (nextTranscript.trim().length > 0) {
+          transcript = nextTranscript;
+          transcriptKey = digest(utterance + ':' + transcript);
+        }
         if (pendingBargeIn) {
-          if (transcript.trim().length > 0) commitSpeechInterrupt();
+          if (nextTranscript.trim().length > 0) commitSpeechInterrupt();
           else clearBargeInTimer();
         }
-        send({ type: 'transcript', final: true, text: transcript });
+        send({ type: 'transcript', final: true, text: nextTranscript });
         return;
       }
       if (payload.type === 'response.function_call_arguments.done') {
@@ -627,6 +667,7 @@ export class MistVoiceService {
           const item = await binding.task(nextTaskId);
           if (closed) return;
           taskId = item.id; lastTask = '';
+          uiDemoActive = false;
           clearTerminalTracking();
           syncTaskStreamSubscription();
           if (!stopIfRestricted(item)) send({ type: 'task', item });
@@ -642,6 +683,7 @@ export class MistVoiceService {
         if (!cleanSummary) return;
         latestUiObservation = cleanSummary;
         latestUiObservationAt = ts;
+        if (VOICE_UI_FORM_OBS_RE.test(cleanSummary)) uiDemoActive = true;
         const duplicateRecentContext = cleanSummary === lastInjectedUiSummary && (ts - lastInjectedUiAt < 3000);
         if (ready && !duplicateRecentContext) {
           lastInjectedUiSummary = cleanSummary;

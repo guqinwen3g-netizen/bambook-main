@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { createConnection } from 'node:net';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
-import { MistVoiceService, isVoiceAuthInvalidationError, matchesVoiceControlIntent, type VoiceBinding } from './service';
+import { MistVoiceService, isVoiceAuthInvalidationError, matchesVoiceControlIntent, shouldRedirectVoiceTaskToUiDemo, type VoiceBinding } from './service';
 import { MistApiError } from '../errors';
 import { platformTaskStream } from '../platformTaskStream';
 import { voiceConfig, voiceSession, voiceConclusion, voiceSpeak } from './protocol';
@@ -1063,4 +1063,50 @@ it('W7-B1 P2-15: accepts ui_demo_result summary up to 650 chars, keeps up to 550
     socket.close();
     await once(socket, 'close');
   }
+});
+
+it('redirects mis-routed active UI-demo follow-ups from bambook_voice_task to ui_demo, preserves transcript across false-echo started, and isolates stale finished tasks', async () => {
+  expect(shouldRedirectVoiceTaskToUiDemo('你可以自己填，因为反正是 demo', '已打开「新建客户」表单；还缺：客户名称', true)).toBe(true);
+  expect(shouldRedirectVoiceTaskToUiDemo('顺便帮我查一下本月逾期订单有多少张', '已打开「新建客户」表单；还缺：客户名称', true)).toBe(false);
+  expect(shouldRedirectVoiceTaskToUiDemo('十一月二十日交货', '', false)).toBe(false);
+
+  // 1) Active UI demo starts on a call where an old finished task exists -> bambook_voice_context focuses on ui_demo and omits stale terminal task
+  const b = binding();
+  b.taskId = 'old-done-task';
+  vi.mocked(b.task).mockResolvedValue(item({ id: 'old-done-task', state: 'succeeded', result: '之前旧对话里要处理的五项历史事项结论' }));
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => messages.some(m => m.type === 'task' && m.item?.id === 'old-done-task'));
+
+  // 2) Active UI demo opens「新建客户」form -> bambook_voice_context focuses on ui_demo and omits stale terminal task
+  socket.send(JSON.stringify({
+    type: 'ui_demo_result',
+    summary: '已打开「新建客户」表单；还缺：客户名称；直接告诉我内容，我边听边帮你填',
+  }));
+  await wait(() => received.some(m => m.type === 'speech_text_buffer.commit' && String(m.text).includes('新建客户')));
+
+  call('ctx-during-demo', 'bambook_voice_context');
+  await wait(() => Boolean(result('ctx-during-demo')));
+  const demoCtx = JSON.parse(result('ctx-during-demo').items[0].content[0].text);
+  expect(demoCtx.activeFocus).toBe('ui_demo');
+  expect(demoCtx.task).toBeNull();
+  expect(demoCtx.uiObservation).toContain('新建客户');
+
+  // 3) User says "你可以自己填，因为反正是 demo", brief ambient noise fires transcription.started before tool call -> transcript stays intact AND mis-routed bambook_voice_task redirects to ui_demo without calling b.submit
+  transcript('你可以自己填，因为反正是 demo', 'utt-demo-fill');
+  provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started', item_id: 'utt-echo' }));
+  call('misrouted-task', 'bambook_voice_task');
+  await wait(() => Boolean(result('misrouted-task')));
+  const redirectedPayload = JSON.parse(result('misrouted-task').items[0].content[0].text);
+  expect(redirectedPayload).toMatchObject({ started: true, redirectedToUiDemo: true, mode: 'ui_demo' });
+  expect(b.submit).not.toHaveBeenCalled();
+  expect(messages.some(m => m.type === 'ui_demo' && m.prompt === '你可以自己填，因为反正是 demo')).toBe(true);
+
+  // 4) Explicit backend query during demo still routes normally to bambook_voice_task
+  transcript('帮我查一下本月逾期订单有多少张', 'utt-real-query');
+  call('real-query', 'bambook_voice_task');
+  await wait(() => Boolean(result('real-query')));
+  expect(b.submit).toHaveBeenCalledWith('帮我查一下本月逾期订单有多少张', expect.any(String), expect.objectContaining({ id: 'old-done-task' }));
+
+  socket.close();
+  await once(socket, 'close');
 });
