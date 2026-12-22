@@ -2036,3 +2036,50 @@ it('W4-B P0-5: injects X-Bambook-Locale header on workspace requests and forward
   // Only the 1 POST analyze call happened; no fallback GET reload was triggered on caller abort
   expect(calls.length).toBe(callsBefore + 1);
 });
+
+it('W7-A P1-6: fetches workspace detail and summary list in parallel on cold start and aborts list if detail fails', async () => {
+  const defaultRead = deferred<ResponseData>();
+  const listRead = deferred<ResponseData>();
+  let listStartedBeforeReadResolved = false;
+  let listSignal: AbortSignal | undefined;
+  intercept = request => {
+    if (request.url === BASE + '/default') return defaultRead.promise;
+    if (request.url === BASE + '?summary=1') {
+      listStartedBeforeReadResolved = true;
+      listSignal = request.init.signal as AbortSignal | undefined;
+      return listRead.promise;
+    }
+    return undefined;
+  };
+  await render();
+  await waitFor(() => calls.some(c => c.url === BASE + '/default') && calls.some(c => c.url === BASE + '?summary=1'));
+  expect(listStartedBeforeReadResolved).toBe(true);
+  await resolve(defaultRead, response({ workspace: stores.get(A)! }));
+  await resolve(listRead, response({ workspaces: [{ id: A, name: A, ownerId: 'actor-a' }, { id: B, name: B, ownerId: 'actor-a' }] }));
+  await waitFor(() => !api.loading && !!api.workspace && api.workspaces.length === 2);
+  expect(api.workspace!.id).toBe(A);
+  expect(listSignal?.aborted).toBe(false);
+
+  // If readWorkspace fails in non-fallback mode, the parallel list request is aborted and does not overwrite workspaces
+  const failingRead = deferred<ResponseData>();
+  const slowList = deferred<ResponseData>();
+  let failListSignal: AbortSignal | undefined;
+  intercept = request => {
+    if (request.url === BASE + '/' + B) return failingRead.promise;
+    if (request.url === BASE + '?summary=1') {
+      failListSignal = request.init.signal as AbortSignal | undefined;
+      return slowList.promise;
+    }
+    return undefined;
+  };
+  let switchPromise!: Promise<unknown>;
+  await act(async () => {
+    switchPromise = capture(api.switchWorkspace(B));
+  });
+  await waitFor(() => calls.filter(c => c.url === BASE + '?summary=1').length === 2);
+  await resolve(failingRead, failure(404));
+  await act(async () => { await switchPromise; });
+  expect(failListSignal?.aborted).toBe(true);
+  await resolve(slowList, response({ workspaces: [{ id: A, name: A, ownerId: 'actor-a' }, { id: B, name: B, ownerId: 'actor-a' }] }));
+  expect(api.workspaces.some(item => item.id === B)).toBe(false);
+});

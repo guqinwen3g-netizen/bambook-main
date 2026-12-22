@@ -8,7 +8,7 @@ const CHUNK_RELOAD_STORAGE_KEY = 'bambook.mist.chunk-reload-at';
 export const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
 
 const CHUNK_LOAD_ERROR_RE =
-  /failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|unable to preload css|chunkloaderror|loading chunk [\w-]+ failed|loading css chunk [\w-]+ failed/i;
+  /failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|failed to load module script|expected a javascript-or-wasm module script|mime type of ["']?text\/html|unable to preload css|chunkloaderror|loading chunk [\w-]+ failed|loading css chunk [\w-]+ failed/i;
 
 let registeredUnsavedGuard: (() => boolean) | null = null;
 

@@ -769,3 +769,43 @@ it('W74: organization menu Tab reuses sidebarFocusables when mobile drawer is op
     host.remove();
   }
 });
+
+it('W7-A P2-12: renders a skip-to-content link targeting the focusable main landmark and translates it in English', async () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  await ensureEnglishCatalogue();
+  try {
+    act(() => root.render(
+      <MistAppShell
+        sidebar={<aside className="mist-side" />}
+        topbar={() => <MistTopbar crumbs={[{ label: '我的工作' }]} />}
+      >
+        <p>正文内容</p>
+      </MistAppShell>,
+    ));
+    const skip = host.querySelector<HTMLAnchorElement>('.mist-skip-link');
+    const main = host.querySelector<HTMLElement>('main#mist-main-content');
+    expect(skip).not.toBeNull();
+    expect(skip!.getAttribute('href')).toBe('#mist-main-content');
+    expect(skip!.textContent).toBe('跳到主内容');
+    expect(main).not.toBeNull();
+    expect(main!.getAttribute('tabindex')).toBe('-1');
+
+    act(() => setInterfaceLanguage('en-US'));
+    act(() => root.render(
+      <MistAppShell
+        sidebar={<aside className="mist-side" />}
+        topbar={() => <MistTopbar crumbs={[{ label: '我的工作' }]} />}
+      >
+        <p>正文内容</p>
+      </MistAppShell>,
+    ));
+    expect(host.querySelector('.mist-skip-link')?.textContent).toBe('Skip to main content');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    act(() => root.unmount());
+    host.remove();
+  }
+});

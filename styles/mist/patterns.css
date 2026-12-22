@@ -2142,3 +2142,89 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
     transition: none;
   }
 }
+
+/* ════ Skip-to-content link (P2-12) ════ */
+.mist-skip-link {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: calc(var(--mist-z-overlay) + 20);
+  padding: 8px 14px;
+  border-radius: var(--mist-r-md);
+  background: var(--mist-accent-ink);
+  color: var(--mist-on-accent);
+  font-size: var(--mist-text-sm);
+  font-weight: var(--mist-fw-medium);
+  text-decoration: none;
+  box-shadow: var(--mist-shadow-overlay);
+  transform: translateY(-200%);
+  transition: transform var(--mist-dur-fast) var(--mist-ease);
+}
+.mist-skip-link:focus,
+.mist-skip-link:focus-visible {
+  transform: translateY(0);
+}
+.mist-canvas:focus {
+  outline: none;
+}
+
+/* ════ Order Excel import scroll container (P2-11) ════ */
+.order-import-scroll {
+  max-height: min(360px, 42vh);
+  max-height: min(360px, 42dvh);
+  overflow: auto;
+}
+[data-order-import-preview] .mist-tr {
+  align-items: start;
+}
+[data-order-import-preview] .mist-tr > [role="cell"] {
+  align-self: start;
+  vertical-align: top;
+}
+
+/* ════ Print layout (P0-3) ════ */
+@media print {
+  html,
+  body,
+  #root,
+  .mist-root,
+  .mist-app,
+  .mist-canvas,
+  .mist-scroll {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  html,
+  body {
+    background: #fff !important;
+    color: #111 !important;
+  }
+  .mist-app {
+    display: block !important;
+    background: transparent !important;
+  }
+  .mist-canvas {
+    margin: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+  .mist-scroll {
+    padding: 0 !important;
+  }
+  .mist-side,
+  .mist-topbar,
+  .mist-ai-capsule,
+  .mist-ai-float,
+  .mist-shell-notices,
+  .mist-page-head-acts,
+  .mist-ui-agent-bar,
+  .mist-ai-takeover-dock,
+  .mist-scrim,
+  .mist-skip-link {
+    display: none !important;
+  }
+  .mist-page {
+    max-width: none !important;
+  }
+}

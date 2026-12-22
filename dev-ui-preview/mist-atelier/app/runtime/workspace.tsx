@@ -556,31 +556,57 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     const isCurrent = () => mounted.current && live.current.key === bound.key && live.current.userId === userId && generation === readEpoch.current;
     try {
       let targetId = id, readResult: WorkspaceReadResult;
-      try { readResult = await readWorkspace(targetId ? BASE + '/' + encodeURIComponent(targetId) : BASE + '/default', bound, targetId, { signal: controller.signal }); }
+      let readFailed = false;
+      const listShouldApply = () => isCurrent() && !readFailed;
+      const initialReadPromise = readWorkspace(targetId ? BASE + '/' + encodeURIComponent(targetId) : BASE + '/default', bound, targetId, { signal: controller.signal });
+      const parallelListPromise = !fallbackMissingSelection
+        ? refreshWorkspaceList(bound, controller.signal, listShouldApply).then(
+            () => ({ ok: true as const }),
+            (listFailure: unknown) => ({ ok: false as const, error: listFailure }),
+          )
+        : null;
+      try { readResult = await initialReadPromise; }
       catch (failure) {
-        if (!fallbackMissingSelection || !targetId || !(failure instanceof RequestError) || failure.status !== 404 || !isCurrent() || controller.signal.aborted) throw failure;
+        if (!fallbackMissingSelection || !targetId || !(failure instanceof RequestError) || failure.status !== 404 || !isCurrent() || controller.signal.aborted) {
+          readFailed = true;
+          throw failure;
+        }
         forgetSelection(bound); targetId = undefined; wanted.current = undefined;
         readResult = await readWorkspace(BASE + '/default', bound, undefined, { signal: controller.signal });
       }
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        if (parallelListPromise) controller.abort();
+        return;
+      }
       const value = commitWorkspaceRead(readResult, bound, userId, targetId); wanted.current = value.id; rememberSelection(value.id, bound);
-      try {
-        await refreshWorkspaceList(bound, controller.signal, isCurrent);
-      } catch (listFailure) {
-        if (isCurrent() && !controller.signal.aborted) {
-          recheckSessionOnUnauthorized(listFailure, bound);
-          setError(listFailure instanceof Error ? listFailure.message : '公司列表读取失败');
+      if (parallelListPromise) {
+        const listOutcome = await parallelListPromise;
+        if (!listOutcome.ok && isCurrent() && !controller.signal.aborted) {
+          recheckSessionOnUnauthorized(listOutcome.error, bound);
+          setError(listOutcome.error instanceof Error ? listOutcome.error.message : '公司列表读取失败');
+        }
+      } else {
+        try {
+          await refreshWorkspaceList(bound, controller.signal, isCurrent);
+        } catch (listFailure) {
+          if (isCurrent() && !controller.signal.aborted) {
+            recheckSessionOnUnauthorized(listFailure, bound);
+            setError(listFailure instanceof Error ? listFailure.message : '公司列表读取失败');
+          }
         }
       }
-    } catch (failure) { if (isCurrent() && !controller.signal.aborted) {
-      if (failure instanceof RequestError && [401,403,404].includes(failure.status)) {
-        snapshot.current = null; setCurrent(null);
-        if (id) { latest.current.delete(id); invalidateEtagForWorkspace(id); setWorkspaces(previous => previous.filter(item => item.id !== id)); }
-        else etagCache.current.delete(workspaceEtagCacheKey(bound, BASE + '/default'));
+    } catch (failure) {
+      if (isCurrent() && !controller.signal.aborted) {
+        if (failure instanceof RequestError && [401,403,404].includes(failure.status)) {
+          snapshot.current = null; setCurrent(null);
+          if (id) { latest.current.delete(id); invalidateEtagForWorkspace(id); setWorkspaces(previous => previous.filter(item => item.id !== id)); }
+          else etagCache.current.delete(workspaceEtagCacheKey(bound, BASE + '/default'));
+        }
+        recheckSessionOnUnauthorized(failure, bound);
+        setError(failure instanceof Error ? failure.message : '公司读取失败');
       }
-      recheckSessionOnUnauthorized(failure, bound);
-      setError(failure instanceof Error ? failure.message : '公司读取失败');
-    } }
+      if (!controller.signal.aborted) controller.abort();
+    }
     finally { if (isCurrent()) { navigating.current = false; setLoading(false); const waiting = pendingCreateRef.current; if (waiting) setError(previous => previous || createNotice(waiting)); } }
   }, [assertIdentity, readWorkspace, commitWorkspaceRead, refreshWorkspaceList, invalidateEtagForWorkspace, rememberSelection, forgetSelection, recheckSessionOnUnauthorized]);
   React.useEffect(() => {

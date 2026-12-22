@@ -348,3 +348,38 @@ it('W5-B: forwards normalized accept to UploadZone file input and skips uiText o
   host.remove();
  }
 });
+
+it('W7-A P1-9: ignores UploadZone dragleave when moving onto a child element and clears over state when leaving outside',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement('div'),root=createRoot(host);
+ const outside=document.createElement('div');
+ document.body.append(host,outside);
+ try{
+  await act(async()=>root.render(<UploadZone onFiles={()=>{}}/>));
+  const zone=host.querySelector<HTMLElement>('.mist-upload')!;
+  const child=zone.querySelector<HTMLElement>('b')!;
+  await act(async()=>{
+   const over=new Event('dragover',{bubbles:true,cancelable:true});
+   zone.dispatchEvent(over);
+  });
+  expect(zone.getAttribute('data-over')).toBe('true');
+
+  // Moving pointer over a child element fires dragleave with relatedTarget inside zone -> keep data-over
+  await act(async()=>{
+   const leaveChild=new MouseEvent('dragleave',{bubbles:true,cancelable:true,relatedTarget:child});
+   zone.dispatchEvent(leaveChild);
+  });
+  expect(zone.getAttribute('data-over')).toBe('true');
+
+  // Leaving outside the zone -> clear data-over
+  await act(async()=>{
+   const leaveOutside=new MouseEvent('dragleave',{bubbles:true,cancelable:true,relatedTarget:outside});
+   zone.dispatchEvent(leaveOutside);
+  });
+  expect(zone.getAttribute('data-over')).toBeNull();
+ }finally{
+  act(()=>root.unmount());
+  host.remove();
+  outside.remove();
+ }
+});

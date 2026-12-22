@@ -3,7 +3,11 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../services/interface
 import React from 'react';
 import { KeyRound, LogOut, Mail, MonitorSmartphone } from 'lucide-react';
 import { BAMBOOK_BRAND } from '../../../../server/src/shared/brand';
-import { Banner, Button, Dialog, Field, FormGrid, MistMark, MistWordmark, SettingRow, TextInput, useToast } from '../../../../components/mist';
+import { MistMark, MistWordmark } from '../../../../components/mist/MistMark';
+import { Field, FormGrid, TextInput } from '../../../../components/mist/form';
+import { Dialog, useToast } from '../../../../components/mist/overlays';
+import { SettingRow } from '../../../../components/mist/patterns';
+import { Banner, Button } from '../../../../components/mist/primitives';
 import { changeEmail, changePassword, logoutAllSessions, mapAuthErrorMessage, sendVerificationCode } from '../../../../services/authService';
 import { useMistSession } from '../runtime/auth';
 import { passwordOk } from '../runtime/passwordRule';

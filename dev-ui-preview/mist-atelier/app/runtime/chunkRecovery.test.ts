@@ -18,6 +18,9 @@ describe('chunkRecovery', () => {
     expect(isChunkLoadError(new TypeError('Failed to fetch dynamically imported module: https://bambook.sylway.cloud/assets/ProductsPage-abc.js'))).toBe(true);
     expect(isChunkLoadError(new TypeError('Importing a module script failed.'))).toBe(true);
     expect(isChunkLoadError(new Error('error loading dynamically imported module'))).toBe(true);
+    expect(isChunkLoadError(new TypeError('Failed to load module script: Expected a JavaScript-or-Wasm module script but the server responded with a MIME type of "text/html".'))).toBe(true);
+    expect(isChunkLoadError(new Error('Expected a JavaScript-or-Wasm module script'))).toBe(true);
+    expect(isChunkLoadError(new Error("MIME type of 'text/html'"))).toBe(true);
     expect(isChunkLoadError(new Error('Unable to preload CSS for /assets/ProductsPage-abc.css'))).toBe(true);
     expect(isChunkLoadError(Object.assign(new Error('boom'), { name: 'ChunkLoadError' }))).toBe(true);
     expect(isChunkLoadError(new TypeError("Cannot read properties of undefined (reading 'id')"))).toBe(false);

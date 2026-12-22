@@ -5,7 +5,9 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../services/interface
 import React from 'react';
 import { BAMBOOK_BRAND } from '../../../../server/src/shared/brand';
 import { ArrowRight, KeyRound, Mail } from 'lucide-react';
-import { Banner, Button, Checkbox, Field, MistMark, MistWordmark, PasswordInput, TextInput, TextLink } from '../../../../components/mist';
+import { MistMark, MistWordmark } from '../../../../components/mist/MistMark';
+import { Checkbox, Field, PasswordInput, TextInput } from '../../../../components/mist/form';
+import { Banner, Button, TextLink } from '../../../../components/mist/primitives';
 import { useNav } from '../nav';
 import { useMistSession } from '../runtime/auth';
 import { mapAuthErrorMessage } from '../../../../services/authService';

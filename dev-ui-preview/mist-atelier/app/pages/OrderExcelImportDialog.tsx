@@ -1172,9 +1172,6 @@ export function OrderExcelImportDialog({
             />
 
             <div data-order-import-preview className="order-import-scroll">
-              <style>
-                {'.order-import-scroll { max-height: min(360px, 42vh); max-height: min(360px, 42dvh); overflow: auto; } [data-order-import-preview] .mist-tr { align-items: start; } [data-order-import-preview] .mist-tr > [role="cell"] { align-self: start; vertical-align: top; }'}
-              </style>
               {viewTab === 'orders' ? (
                 <DataTable
                   ariaLabel={uiText('待导入订单预览')}
@@ -1219,7 +1216,6 @@ export function OrderExcelImportDialog({
                 : undefined}
             </Banner>
             <div className="order-import-scroll">
-              <style>{'.order-import-scroll { max-height: min(360px, 42vh); max-height: min(360px, 42dvh); overflow: auto; }'}</style>
               <DataTable
                 ariaLabel={uiText('批量导入结果')}
                 density="compact"
