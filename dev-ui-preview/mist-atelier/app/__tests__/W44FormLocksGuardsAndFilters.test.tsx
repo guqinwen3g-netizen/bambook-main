@@ -89,11 +89,11 @@ function mount(element: React.ReactNode, route: Route = { view: 'orders' }) {
     return (
       <MistRoot>
         <ToastProvider>
-          <PageNavigationGuardContext.Provider value={navController.context}>
+          <PageNavigationGuardContext.Provider value={navController.register}>
             <Nav.Provider
               value={{
                 route,
-                go: (...args) => navController.navigate(() => go(...args)),
+                go: (...args) => navController.attempt(() => go(...args)),
                 openAI: vi.fn(),
                 theme: 'light',
                 toggleTheme: vi.fn(),
