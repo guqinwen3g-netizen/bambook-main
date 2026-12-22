@@ -381,3 +381,27 @@ it('W4-B P1-5: displays diagnostic status fields, guards newRule with unsaved di
   await act(async () => button('继续编辑').click());
   expect((getByLabelText(document.body, '规则名称') as HTMLInputElement).value).toBe('未保存草稿');
 });
+
+it('W6-B: uses 「自动规则」 drawer title and shows LoadingRows skeleton while initial rules are loading', async () => {
+  let resolveLoad!: (value: { items: typeof rules }) => void;
+  seam.api.mockImplementation(() => new Promise(resolve => { resolveLoad = resolve; }));
+
+  await act(async () => root.render(
+    <MistRoot><ToastProvider>
+      <XiaozhuAutomations open onClose={() => undefined} workspaceId="ws-loading" />
+    </ToastProvider></MistRoot>,
+  ));
+
+  const drawer = getByRole(document.body, 'dialog', { name: '自动规则' });
+  expect(drawer).toBeTruthy();
+  const loadingStatus = drawer.querySelector('[role="status"][aria-busy="true"]');
+  expect(loadingStatus).not.toBeNull();
+  expect(loadingStatus!.getAttribute('aria-label')).toBe('正在读取自动规则');
+
+  await act(async () => {
+    resolveLoad({ items: [] });
+  });
+  await flush();
+  expect(drawer.querySelector('[role="status"][aria-busy="true"]')).toBeNull();
+  expect(drawer.textContent).toContain('还没有规则');
+});

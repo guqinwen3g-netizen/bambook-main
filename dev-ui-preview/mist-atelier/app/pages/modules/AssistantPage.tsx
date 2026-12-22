@@ -12,19 +12,19 @@ import { stableAssistantStorageScope, useAssistantConversation } from '../../run
 import { isValidAssistantResult } from '../../runtime/assistantResponse';
 import { bindSubmissionStorageScope, submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
 import { ActionMenu, Banner, Button, Dialog, Drawer, EmptyState, FilePreview, IconButton, MistPage, Pill, Select, TextInput, Toolbar, useToast } from '../../../../../components/mist';
+import { formatAssistantErrorMessage } from '../../../../../components/mist/ai';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import type { useMistWorkspace } from '../../runtime/workspace';
 import { useNav } from '../../nav';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
 import { XiaozhuTasks } from './XiaozhuTasks';
 import { XiaozhuAutomations } from './XiaozhuAutomations';
-import { DownloadOriginal, PreviewOriginal, XiaozhuThread, XiaozhuTurnShell, xiaozhuTaskStatusLabel } from './XiaozhuThread';
+import { DownloadOriginal, PreviewOriginal, XiaozhuResultMarkdown, XiaozhuThread, XiaozhuTurnShell, xiaozhuTaskStatusLabel } from './XiaozhuThread';
 import { XiaozhuMoreHistory, TitleEditor, XiaozhuNav, XiaozhuProposalList, useAutomationRules } from './XiaozhuNav';
 import { AgentProposalDialog, BatchProposalConfirmDialog, pendingProposalConfirmMatches } from '../AgentProposalDialog';
 import type { AgentProposal } from '../../../../../server/src/shared/mistAgentProposals';
 import { recordIndex } from '../../runtime/xiaozhuRecords';
 import { XiaozhuComposer, XiaozhuEmpty, voiceInCall } from './XiaozhuShell';
-import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { COWORK_ACTIVE, conversationsOf, formatTaskQuestion, isCurrentTaskStatusQuestion, newConversationId, selectedTaskIntentRefs, splitRequest, SSE_IDLE_TIMEOUT_MS, TASK_INSTRUCTION_LIMIT, useConversationMeta, useXiaozhuCowork } from '../../runtime/xiaozhuCowork';
 import { useSharedPersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import { businessWhen } from './pageKit';
@@ -70,11 +70,66 @@ function composeFloatingDrawerCarryover(
     : trimmed;
 }
 
-function filterTaskIntentSources(selected: ReadonlyArray<{ id: string; label: string }>) {
-  return selected.filter(source => {
+const EXTRA_SOURCE_KIND_LABELS: Record<string, string> = {
+  payableBills: '应付账单',
+  paymentRequests: '付款申请',
+  payableSettlements: '供应商结算',
+  paymentPlans: '付款计划',
+  payments: '付款凭证',
+  receipts: '银行到账',
+  customs: '报关单',
+  exportRebate: '出口退税',
+  claims: '售后索赔',
+  samples: '样品申请',
+  emails: '邮件',
+  calendar: '日程',
+};
+
+export function partitionTaskIntentSources<T extends { id: string; label: string }>(selected: ReadonlyArray<T>): {
+  intentSources: T[];
+  extraContextSources: T[];
+} {
+  const intentSources: T[] = [];
+  const extraContextSources: T[] = [];
+  for (const source of selected) {
     const at = source.id.indexOf(':');
-    return at > 0 && TASK_INTENT_KIND_SET.has(source.id.slice(0, at));
+    if (at > 0 && TASK_INTENT_KIND_SET.has(source.id.slice(0, at))) {
+      intentSources.push(source);
+    } else {
+      extraContextSources.push(source);
+    }
+  }
+  return { intentSources, extraContextSources };
+}
+
+export function appendExtraSourceContext(
+  text: string,
+  extraSources: ReadonlyArray<{ id: string; label: string }>,
+): string {
+  const trimmed = text.trim();
+  if (!trimmed || !extraSources.length) return trimmed;
+  const entries = extraSources.map(source => {
+    const at = source.id.indexOf(':');
+    const kind = at > 0 ? source.id.slice(0, at) : '';
+    const kindLabel = EXTRA_SOURCE_KIND_LABELS[kind] || kind || '业务记录';
+    const label = source.label.trim() || (at > 0 ? source.id.slice(at + 1) : source.id);
+    return `[${kindLabel}] ${label}`;
   });
+  const block = `\n【关联参考记录】\n${entries.join('\n')}`;
+  if (trimmed.length + block.length <= TASK_INSTRUCTION_LIMIT) {
+    return `${trimmed}${block}`;
+  }
+  const compact = `\n【关联参考记录】${entries.join('；')}`;
+  if (trimmed.length + compact.length <= TASK_INSTRUCTION_LIMIT) {
+    return `${trimmed}${compact}`;
+  }
+  const prefix = '\n【关联参考记录】';
+  const avail = TASK_INSTRUCTION_LIMIT - trimmed.length - prefix.length;
+  return avail > 8 ? `${trimmed}${prefix}${entries.join('；').slice(0, avail - 1)}…` : trimmed;
+}
+
+function filterTaskIntentSources(selected: ReadonlyArray<{ id: string; label: string }>) {
+  return partitionTaskIntentSources(selected).intentSources;
 }
 
 const ROLE_XIAOZHU_PROMPTS: Record<ManualRoleKey, string[]> = {
@@ -136,7 +191,7 @@ export function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['s
 const XIAOZHU_PROMPTS = ['哪些订单交期临近，需要优先跟进？', '总结引用订单的当前进展和风险', '列出未收款发票，按金额从高到低', '起草一段给客户的出运进度说明'];
 
 export function formatAssistantErrorNotice(error: string): string {
-  const localizedError = uiText(error).trim();
+  const localizedError = error.trim() ? formatAssistantErrorMessage(error, '').trim() : '';
   const rawSuffix = uiText('问题已保留，可直接重试。');
   const en = interfaceLocale() === 'en-US';
   const fallbackSuffix = en && rawSuffix === '问题已保留，可直接重试。' ? uiText('。问题已保留，可直接重试。') : undefined;
@@ -235,6 +290,7 @@ export function AssistantPage() {
   const [interruptedReplies, setInterruptedReplies] = React.useState<Record<string, { question: string; sourceIds: string[]; reason: 'stopped' | 'disconnected'; detail?: string }>>({});
   const msgKeyMapRef = React.useRef(new WeakMap<object, string>());
   const msgKeySeqRef = React.useRef(0);
+  const streamedMsgKeysRef = React.useRef(new Set<string>());
   const getMsgKey = (msg: object) => {
     let key = msgKeyMapRef.current.get(msg);
     if (!key) {
@@ -455,7 +511,8 @@ export function AssistantPage() {
   const hasRestrictedAttachment = attachmentRefs.some(ref => restrictedTaskIds.has(ref.taskId));
   const handledRecoveries = React.useRef(new Set<string>());
   const recoveredSubmission = cowork.recoveredSubmissions.filter(entry => (entry.sourceConversationId ?? entry.conversationId) === conversationId).at(-1);
-  const taskText = formatTaskQuestion(question, selected);
+  const { intentSources, extraContextSources } = React.useMemo(() => partitionTaskIntentSources(selected), [selected]);
+  const taskText = appendExtraSourceContext(formatTaskQuestion(question, intentSources), extraContextSources);
   const showTaskHistory = canChat && (cowork.available || cowork.tasks.length > 0);
   const currentRole = resolveManualRole(w.session.user);
   const index = React.useMemo(() => recordIndex(w.state), [w.state]), automationRules = useAutomationRules(w.workspace?.id, showTaskHistory, rulesOpen), meta = useConversationMeta(w.workspace?.id, showTaskHistory), conversations = React.useMemo(() => conversationsOf(cowork.tasks, meta.items), [cowork.tasks, meta.items]), current = conversations.find(c => c.id === conversationId) ?? (openedOrigin?.scope === scope && openedOrigin.conversationId === conversationId ? conversationsOf(cowork.tasks.filter(task => task.conversationId === conversationId))[0] : undefined), visibleTasks = showTaskHistory ? (current?.tasks ?? []) : [], proposals = (w.state?.agentProposals ?? []).filter(p => p.state === 'pending'), voice = useSharedPersonalAgentVoice(scope + ':' + canChat, w.workspace?.id, cowork.track, conversationId), inCall = voiceInCall(voice);
@@ -744,7 +801,7 @@ export function AssistantPage() {
           }
         }
       } catch (problem) {
-        if (isCoworkCurrent()) setError(problem instanceof Error ? problem.message : '任务引用格式无效');
+        if (isCoworkCurrent()) setError(formatAssistantErrorMessage(problem, '任务引用格式无效'));
       } finally {
         if (live.current === boundScope && streamGenRef.current === streamGen && sendLock.current === token) {
           sendLock.current = null;
@@ -774,6 +831,7 @@ export function AssistantPage() {
           return;
         }
         streamed = true;
+        streamedMsgKeysRef.current.add(streamKey);
         setMessages(previous => {
           const assistantPlaceholder = { role: 'assistant' as const, content: '' };
           msgKeyMapRef.current.set(assistantPlaceholder, streamKey);
@@ -927,7 +985,7 @@ export function AssistantPage() {
               question: content,
               sourceIds: sent,
               reason: aborted ? 'stopped' : 'disconnected',
-              detail: aborted ? undefined : (e instanceof Error && e.message ? e.message : '回复未完成'),
+              detail: aborted ? undefined : formatAssistantErrorMessage(e, '回复未完成'),
             },
           }));
         } else {
@@ -935,7 +993,7 @@ export function AssistantPage() {
             setMessages(previous => previous.length && previous[previous.length - 1].role === 'assistant' && (!previous[previous.length - 1].content || invalidDonePayload) ? previous.slice(0, -2) : previous);
             if (!retry && liveConversation.current === boundConversationId) setQuestion(q => q || content);
           }
-          if (!aborted) setError(e instanceof Error ? e.message : '模型调用失败');
+          if (!aborted) setError(formatAssistantErrorMessage(e, '模型调用失败'));
         }
       }
     } finally { if (active.current === controller) active.current = null; if (live.current === bound && streamGenRef.current === streamGen && sendLock.current === token) { sendLock.current = null; setBusy(false); } }
@@ -944,7 +1002,7 @@ export function AssistantPage() {
   const retryTask = (task: AgentTaskView) => {
     if (retryBlocked || sendLock.current || !cowork.available) return;
     if (task.attachments?.length && task.conversationId !== conversationId) return;
-    const request = splitRequest(task.instructions);
+    const request = splitRequest(task.instructions).replace(/\n【关联参考记录】[\s\S]*$/u, '');
     const refs = task.intentRefs ?? [];
     const footer = /\n（引用业务记录：([^\n]+)）$/u.exec(request);
     const sourceLabels = footer?.[1].split('、');
@@ -1338,16 +1396,17 @@ export function AssistantPage() {
                     if (m.role === 'user') return <div key={msgKey} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div>;
                     const interrupted = interruptedReplies[msgKey];
                     const streamingEmpty = busy && msgIndex === messages.length - 1 && !m.content;
+                    const isActiveStream = busy && msgIndex === messages.length - 1;
                     const hasContent = m.content.trim().length > 0;
-                    return <div key={msgKey} className="mist-xz-turn"><XiaozhuTurnShell>{streamingEmpty ? <span className="mist-xz-shimmer" aria-label={uiText("小竹正在回复")}>{uiText('正在思考')}</span> : <XiaozhuMarkdown text={m.content} index={index} onOpen={(view, id, target) => w.go(view, id, target)} />}{m.truncated && <p className="mist-xz-note">{uiText("回复较长，已截断。可缩小问题范围继续询问。")}</p>}{interrupted && <p className="mist-xz-note" role="status">{interrupted.reason === 'stopped' ? uiText('已停止生成') : `${uiText('连接中断')}：${uiText(interrupted.detail || '回复未完成')}`}</p>}
+                    return <div key={msgKey} className="mist-xz-turn"><XiaozhuTurnShell>{streamingEmpty ? <span className="mist-xz-shimmer" aria-label={uiText("小竹正在回复")}>{uiText('正在思考')}</span> : <XiaozhuResultMarkdown text={m.content} active={isActiveStream} animate={streamedMsgKeysRef.current.has(msgKey)} index={index} onOpen={(view, id, target) => w.go(view, id, target)} />}{m.truncated && <p className="mist-xz-note">{uiText("回复较长，已截断。可缩小问题范围继续询问。")}</p>}{interrupted && <p className="mist-xz-note" role="status">{interrupted.reason === 'stopped' ? uiText('已停止生成') : `${uiText('连接中断')}：${uiText(interrupted.detail || '回复未完成')}`}</p>}
                     <div className="mist-xz-acts">{m.sources?.map(source => <Button key={source.id} size="sm" variant="quiet" iconRight={ArrowRight} onClick={() => w.go(source.view, source.entityId)}>{uiText(source.label)}</Button>)}{interrupted && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void send({ content: interrupted.question, sourceIds: interrupted.sourceIds })}>{uiText('重试此问题')}</Button>}{canChat && hasContent && <Button size="sm" variant="quiet" icon={FileText} onClick={() => draft(m.content)}>{uiText("保存草稿")}</Button>}</div></XiaozhuTurnShell></div>;
                   })}
                   {busy && messages.at(-1)?.role !== 'assistant' && <div className="mist-xz-turn"><XiaozhuTurnShell><span className="mist-xz-shimmer" aria-label={uiText("小竹正在回复")}>{uiText('正在思考')}</span></XiaozhuTurnShell></div>}</div>}
               <div ref={end} />
             </div>
           </div>
-          <div className="mist-xz-dock" ref={composerDock}><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")}>{formatAssistantErrorNotice(error)}</Banner>}{attachmentError && <Banner live variant="status" tone="warn" title={uiText(attachmentError)} />}{coworkOfflineNotice && <Banner variant="status" tone="warn" title={coworkOfflineNotice} />}{checkedTask && <p className="mist-xz-hint" role="status">{(statusCheck?.named ? checkedTask.name : uiText('当前任务')) + ' · ' + uiText(xiaozhuTaskStatusLabel(checkedTask))}</p>}{composer}{hint && <p className="mist-xz-hint">{hint}</p>}</div></div>
-        </> : <div className="mist-xz-scroll"><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")}>{formatAssistantErrorNotice(error)}</Banner>}{attachmentError && <Banner live variant="status" tone="warn" title={uiText(attachmentError)} />}{coworkOfflineNotice && <Banner variant="status" tone="warn" title={coworkOfflineNotice} />}<XiaozhuEmpty name={w.session.user?.displayName} briefHeadline={w.dailyBrief?.brief?.headline} suggestions={xiaozhuSuggestions(w.state, currentRole)} onPick={p => { setQuestion(uiText(p)); field.current?.focus(); }}>{composer}{hint && <p className="mist-xz-hint">{hint}</p>}</XiaozhuEmpty></div></div>}
+          <div className="mist-xz-dock" ref={composerDock}><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")} actions={<Button size="sm" disabled={busy || !question.trim()} onClick={() => void send()}>{uiText('重新发送')}</Button>}>{formatAssistantErrorNotice(error)}</Banner>}{attachmentError && <Banner live variant="status" tone="warn" title={uiText(attachmentError)} />}{coworkOfflineNotice && <Banner variant="status" tone="warn" title={coworkOfflineNotice} />}{checkedTask && <p className="mist-xz-hint" role="status">{(statusCheck?.named ? checkedTask.name : uiText('当前任务')) + ' · ' + uiText(xiaozhuTaskStatusLabel(checkedTask))}</p>}{composer}{hint && <p className="mist-xz-hint">{hint}</p>}</div></div>
+        </> : <div className="mist-xz-scroll"><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")} actions={<Button size="sm" disabled={busy || !question.trim()} onClick={() => void send()}>{uiText('重新发送')}</Button>}>{formatAssistantErrorNotice(error)}</Banner>}{attachmentError && <Banner live variant="status" tone="warn" title={uiText(attachmentError)} />}{coworkOfflineNotice && <Banner variant="status" tone="warn" title={coworkOfflineNotice} />}<XiaozhuEmpty name={w.session.user?.displayName} briefHeadline={w.dailyBrief?.brief?.headline} suggestions={xiaozhuSuggestions(w.state, currentRole)} onPick={p => { setQuestion(uiText(p)); field.current?.focus(); }}>{composer}{hint && <p className="mist-xz-hint">{hint}</p>}</XiaozhuEmpty></div></div>}
       </div>
     </div>
     <Drawer open={!!activeStatusChoices} onClose={() => setStatusChoices(undefined)} title={uiText('选择要核对的任务')}>
@@ -1390,13 +1449,13 @@ export function AssistantPage() {
           <div className="mist-chat-pick-t"><b>{file.name}</b><span>{task.name}</span></div>
           <PreviewOriginal name={file.name} onPreview={() => previewAttachment(task, file)} />
           <DownloadOriginal name={file.name} onDownload={() => downloadAttachment(task, file)} />
-          <Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={ui`${on ? '移除附件' : '引用附件'} ${file.name}`} disabled={viewBusy || !on && !cowork.available}
+          <Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={`${uiText(on ? '移除附件' : '引用附件')} ${file.name}`} disabled={viewBusy || !on && !cowork.available}
             onClick={() => { if (on) { setAttachmentRefs(refs => refs.filter(ref => ref.fileId !== file.id)); setAttachmentError(''); } else reuseAttachment(task, file); }}>{uiText(on ? '移除附件' : '加入问题')}</Button>
         </div>;
       })}</div> : <EmptyState title={uiText(cowork.loading ? '正在读取对话' : cowork.hasMore ? '已加载的对话中没有匹配附件' : query.trim() ? '没有匹配的附件' : '此对话暂无附件')} compact />}
         {cowork.hasMore && <XiaozhuMoreHistory loading={cowork.loadingMore} error={cowork.moreError} onLoad={() => void cowork.loadMore()} />}
       </>
-        : w.loading ? <EmptyState title={uiText("正在读取业务记录")} compact /> : data.length ? <div className="mist-chat-picks">{data.map(r => { const on = ids.includes(r.id); return <div key={r.id} className="mist-chat-pick" data-on={on || undefined}><div className="mist-chat-pick-t"><b>{uiText(r.label)}</b><span>{r.detail}</span></div><Button size="sm" variant="quiet" onClick={() => w.go(r.view, r.entityId)}>{uiText("打开来源")}</Button><Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={ui`${on ? '移除来源' : '加入问题'} ${r.label}`} disabled={viewBusy || (!on && selected.length >= 12)} onClick={() => toggle(r)}>{uiText(on ? '移除来源' : '加入问题')}</Button></div>; })}</div> : <EmptyState title={uiText(canReadSource ? '没有匹配的记录' : '无权查看此类记录')} description={uiText(canReadSource ? '调整检索对象或关键词后再试。' : '请切换检索对象，或联系管理员开通查看权限。')} compact />}
+        : w.loading ? <EmptyState title={uiText("正在读取业务记录")} compact /> : data.length ? <div className="mist-chat-picks">{data.map(r => { const on = ids.includes(r.id); return <div key={r.id} className="mist-chat-pick" data-on={on || undefined}><div className="mist-chat-pick-t"><b>{uiText(r.label)}</b><span>{r.detail}</span></div><Button size="sm" variant="quiet" onClick={() => w.go(r.view, r.entityId)}>{uiText("打开来源")}</Button><Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={`${uiText(on ? '移除来源' : '加入问题')} ${r.label}`} disabled={viewBusy || (!on && selected.length >= 12)} onClick={() => toggle(r)}>{uiText(on ? '移除来源' : '加入问题')}</Button></div>; })}</div> : <EmptyState title={uiText(canReadSource ? '没有匹配的记录' : '无权查看此类记录')} description={uiText(canReadSource ? '调整检索对象或关键词后再试。' : '请切换检索对象，或联系管理员开通查看权限。')} compact />}
     </Drawer>
     <Drawer open={drafts} onClose={() => setDrafts(false)} title={uiText("已保存草稿")} sub={uiText("审阅后保存的回复，尚未执行任何业务操作。")} footer={canChat ? <Button icon={FileText} onClick={() => { setDrafts(false); draft(''); }}>{uiText("新建草稿")}</Button> : undefined}>
       {saved.length ? <div className="mist-chat-picks">{saved.map(d => <div key={d.id} className="mist-chat-draft"><b>{d.title}</b><p className="mist-chat-text">{d.content}</p><div className="mist-row" style={{ flexWrap: 'wrap' }}>{d.orderId && <PlatformSourceOrder id={d.orderId} />}<span className="mist-note">{d.createdAt.slice(0, 10)}{uiText(" · 尚未执行")}</span></div></div>)}</div> : <EmptyState title={uiText("尚无草稿")} description={uiText("在小竹的回复下点“保存草稿”即可留存。")} compact />}

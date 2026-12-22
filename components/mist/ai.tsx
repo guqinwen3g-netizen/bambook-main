@@ -57,6 +57,8 @@ export type AssistantDrawerProps = {
   icon?: LucideIcon;
   /** 点击标题栏「完整版」时触发（附带未发送草稿，便于完整版无缝承接）。 */
   onExpand?: (draftText?: string) => void;
+  /** 是否暂时禁用「完整版」按钮（如回复生成中，保持按钮占位稳定不跳动）。 */
+  expandDisabled?: boolean;
   /** 点击标题栏「使用手册」时触发（按当前岗位一键打开图文与动画实战手册）。 */
   onOpenManual?: () => void;
   /** 拖拽或点击添加附件时交接给完整版小竹办理（附带已输入的草稿；返回 false 时校验未通过，保留草稿）。 */
@@ -95,6 +97,70 @@ export type AssistantDrawerProps = {
   /** 全局实时语音通话是否处于活跃状态；通话中禁用浮窗独立语音识别，避免争夺音频通道杀断通话。 */
   voiceCallActive?: boolean;
 };
+
+/** 将浏览器原始网络/限流/超时异常统一映射为清晰中文文案，并经 uiText 包装。 */
+export function formatAssistantErrorMessage(error: unknown, fallback = '模型服务暂不可用，请重试'): string {
+  const raw = error instanceof Error ? error.message.trim() : typeof error === 'string' ? error.trim() : '';
+  if (!raw) return uiText(fallback);
+  if (/failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(raw)) {
+    return uiText('网络连接异常，请稍后重试');
+  }
+  if (/timeout|timed\s*out|etimedout|gateway\s*timeout|\b504\b/i.test(raw)) {
+    return uiText('请求响应超时，请稍后重试');
+  }
+  if (/\b429\b|too many requests|rate\s*limit/i.test(raw)) {
+    return uiText('请求过于频繁，请稍后重试');
+  }
+  return uiText(raw);
+}
+
+const CLIPBOARD_MIME_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'application/pdf': 'pdf',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-excel': 'xls',
+  'text/csv': 'csv',
+};
+
+function formatClipboardTimestamp(now: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+
+/** 从剪贴板提取文件（优先 files，回退 file items），并为无名/无后缀截图按 MIME 补全时间戳文件名。 */
+export function extractClipboardFiles(clipboardData: DataTransfer | null | undefined, now = new Date()): File[] {
+  if (!clipboardData) return [];
+  let raw: File[] = Array.from(clipboardData.files ?? []);
+  if (!raw.length && clipboardData.items) {
+    const fromItems: File[] = [];
+    for (const item of Array.from(clipboardData.items)) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) fromItems.push(f);
+      }
+    }
+    raw = fromItems;
+  }
+  if (!raw.length) return [];
+  const stamp = formatClipboardTimestamp(now);
+  return raw.map((file, idx) => {
+    const name = (file.name || '').trim();
+    const hasExtension = Boolean(name && /\.[a-z0-9]{1,8}$/i.test(name) && !/^blob$/i.test(name));
+    if (hasExtension) return file;
+    const mime = (file.type || '').toLowerCase();
+    const ext = CLIPBOARD_MIME_EXT[mime] ?? (mime.startsWith('image/') || !mime ? 'png' : 'bin');
+    const suffix = idx > 0 ? `-${idx + 1}` : '';
+    const nextName = `screenshot-${stamp}${suffix}.${ext}`;
+    return new File([file], nextName, {
+      type: file.type || (ext === 'png' ? 'image/png' : ''),
+      lastModified: file.lastModified || now.getTime(),
+    });
+  });
+}
 
 function extractCopyText(message: Extract<ChatMessage, { role: 'assistant' }>): string {
   if (typeof message.copyText === 'string') return message.copyText.trim();
@@ -397,6 +463,7 @@ export function AssistantDrawer({
   sub,
   icon = AssistantEyes,
   onExpand,
+  expandDisabled = false,
   onOpenManual,
   contextSummary,
   onGuideCurrentPage,
@@ -1245,7 +1312,9 @@ export function AssistantDrawer({
                 icon={Maximize2}
                 label="完整版"
                 size="sm"
+                disabled={expandDisabled}
                 onClick={() => {
+                  if (expandDisabled) return;
                   const currentDraft = draft.trim();
                   if (currentDraft) setDraft('');
                   onExpand(currentDraft || undefined);
@@ -1402,6 +1471,13 @@ export function AssistantDrawer({
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = performance.now(); }}
             onBlur={() => { composingRef.current = false; }}
+            onPaste={e => {
+              if (!onAttachFiles || busy) return;
+              const pasted = extractClipboardFiles(e.clipboardData);
+              if (!pasted.length) return;
+              e.preventDefault();
+              deliverFiles(pasted);
+            }}
             onKeyDown={e => {
               const isIme = e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process' || composingRef.current || (compositionEndAtRef.current > 0 && performance.now() - compositionEndAtRef.current < 120);
               if (isIme) return;

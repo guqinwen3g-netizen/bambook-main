@@ -3126,4 +3126,87 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
     ]);
     expect(emailAiSteps.map(s => s.target)).toEqual(['emails.ai-analyze', 'emails.ai-review']);
   });
+
+  it('W6-B P0-1 & P2-3: passes voiceScope/scopeKey in takeoverGuide and notifies voice on executor unsaved-stay exit', async () => {
+    const events: Array<{ summary?: string; speak?: boolean; scope?: string }> = [];
+    const onUiResult = (ev: Event) => {
+      events.push((ev as CustomEvent<{ summary?: string; speak?: boolean; scope?: string }>).detail);
+    };
+    window.addEventListener('mist:xiaozhu-ui-result', onUiResult);
+
+    let api: ReturnType<typeof useAiGuide> | null = null;
+    function Harness() {
+      api = useAiGuide();
+      return React.createElement(
+        'div',
+        { className: 'mist-root' },
+        React.createElement('input', { type: 'text', 'data-ai-guide': 'field:qty', 'aria-label': '数量' }),
+      );
+    }
+
+    const dlg = document.createElement('div');
+    dlg.setAttribute('role', 'dialog');
+    dlg.setAttribute('aria-modal', 'true');
+    const h2 = document.createElement('h2');
+    h2.textContent = '离开此页面？';
+    const stayBtn = document.createElement('button');
+    stayBtn.type = 'button';
+    stayBtn.dataset.aiGuide = 'unsaved.stay';
+    stayBtn.textContent = '继续编辑';
+    stayBtn.addEventListener('click', () => { dlg.remove(); });
+    const discardBtn = document.createElement('button');
+    discardBtn.type = 'button';
+    discardBtn.dataset.aiGuide = 'unsaved.discard';
+    discardBtn.textContent = '放弃更改离开';
+    setBox(dlg, 360, 160, 100, 100);
+    setBox(stayBtn, 100, 34, 120, 210);
+    setBox(discardBtn, 120, 34, 240, 210);
+    dlg.append(h2, stayBtn, discardBtn);
+
+    try {
+      const host = render(
+        React.createElement(
+          AiGuideProvider,
+          {
+            scopeKey: 'session-a:ws-1',
+            voiceScope: 'session-a:ws-1:true',
+            currentView: 'orders/new',
+            pageLabel: '新建订单',
+            renderOverlay: false,
+            agentStepDelayMs: 0,
+            onNavigate: () => { document.body.append(dlg); },
+          },
+          React.createElement(Harness),
+        ),
+      );
+      const qtyEl = host.querySelector<HTMLElement>('[data-ai-guide="field:qty"]')!;
+      setBox(qtyEl, 140, 34);
+
+      // 1) takeoverGuide passes scope
+      await act(async () => {
+        api!.startGuide([{ target: 'field:qty', title: '填数量', tip: '填', action: 'confirm_gate', requiresConfirm: true }], { intent: '新建订单' });
+        await new Promise(r => setTimeout(r, 20));
+      });
+      act(() => { api!.takeoverGuide(); });
+      expect(events.some(e => e.scope === 'session-a:ws-1:true' && e.summary?.includes('人工接管'))).toBe(true);
+
+      // 2) Executor unsaved-stay exit closes activeGuide and notifies voice with scope
+      events.length = 0;
+      await act(async () => {
+        api!.startGuide([{ target: 'nav.crm', title: '客户管理', tip: '切页', action: 'navigate', value: 'crm' }], { intent: '去客户管理', origin: 'voice' });
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(api!.agentStatus).toBe('waiting_confirm');
+      await act(async () => {
+        stayBtn.click();
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(api!.agentStatus).toBe('taken_over');
+      expect(api!.activeGuide).toBeNull();
+      expect(events.some(e => e.scope === 'session-a:ws-1:true' && e.summary?.includes('已留在当前页继续编辑') && e.speak === true)).toBe(true);
+    } finally {
+      dlg.remove();
+      window.removeEventListener('mist:xiaozhu-ui-result', onUiResult);
+    }
+  });
 });

@@ -801,3 +801,75 @@ it('W3-A P0-3: sheds audio frames on >64KB congestion (fails only after >5s), th
     vi.useRealTimers();
   }
 });
+
+it('W6-B P1-7: forwards initial currentPage to /voice/sessions and silently syncs page_context over WS when route or focused record changes', async () => {
+  let sessionBody: any = null;
+  seam.api.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/voice/status')) return { configured: true };
+    if (url.endsWith('/voice/sessions')) {
+      sessionBody = JSON.parse(String(init?.body ?? '{}'));
+      return { id: 'vs-page', ticket: 'tk-page' };
+    }
+    return {};
+  });
+
+  function PageVoiceHost({ currentPage }: { currentPage?: string }) {
+    const shared = useSharedPersonalAgentVoice('u1:ws-page:true', 'ws-page', () => {}, 'conv-page');
+    return (
+      <div>
+        <span data-testid="page-state">{shared.state}</span>
+        <span data-testid="page-prop">{currentPage}</span>
+        <button type="button" onClick={() => void shared.start()}>start page voice</button>
+      </div>
+    );
+  }
+
+  await act(async () => {
+    root.render(
+      <PersonalAgentVoiceProvider scope="u1:ws-page:true" workspaceId="ws-page" currentPage="订单详情 · SO-2026-001">
+        <PageVoiceHost currentPage="订单详情 · SO-2026-001" />
+      </PersonalAgentVoiceProvider>,
+    );
+  });
+
+  await click('start page voice');
+  expect(sessionBody?.currentPage).toBe('订单详情 · SO-2026-001');
+
+  const ws = Socket.instances[0];
+  act(() => ws.event({ type: 'ready' }));
+  await flush();
+
+  // No redundant page_context immediately after ready if page hasn't changed
+  const sentBefore = ws.send.mock.calls.map(c => String(c[0]));
+  expect(sentBefore.some(msg => msg.includes('"page_context"'))).toBe(false);
+
+  // Switch page/focused record mid-call -> silently sends page_context without stopping audio playback
+  seam.stopAudio.mockClear();
+  await act(async () => {
+    root.render(
+      <PersonalAgentVoiceProvider scope="u1:ws-page:true" workspaceId="ws-page" currentPage="财务管理 · INV-2026-009">
+        <PageVoiceHost currentPage="财务管理 · INV-2026-009" />
+      </PersonalAgentVoiceProvider>,
+    );
+  });
+  await flush();
+  const pageFrames = ws.send.mock.calls
+    .map(c => { try { return JSON.parse(String(c[0])); } catch { return null; } })
+    .filter(m => m?.type === 'page_context');
+  expect(pageFrames).toEqual([{ type: 'page_context', currentPage: '财务管理 · INV-2026-009' }]);
+  expect(seam.stopAudio).not.toHaveBeenCalled();
+
+  // Re-render with identical currentPage -> no duplicate WS frame
+  await act(async () => {
+    root.render(
+      <PersonalAgentVoiceProvider scope="u1:ws-page:true" workspaceId="ws-page" currentPage="财务管理 · INV-2026-009">
+        <PageVoiceHost currentPage="财务管理 · INV-2026-009" />
+      </PersonalAgentVoiceProvider>,
+    );
+  });
+  await flush();
+  const pageFramesAfter = ws.send.mock.calls
+    .map(c => { try { return JSON.parse(String(c[0])); } catch { return null; } })
+    .filter(m => m?.type === 'page_context');
+  expect(pageFramesAfter).toHaveLength(1);
+});

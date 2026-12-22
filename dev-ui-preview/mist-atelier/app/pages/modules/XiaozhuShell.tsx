@@ -2,6 +2,7 @@
 import React from 'react';
 import { ArrowDown, ArrowUp, AtSign, AudioLines, Mic, MicOff, Paperclip, PhoneOff, Square, X, CalendarClock, Landmark, Mail, ListTodo, Sparkles } from 'lucide-react';
 import { AIBadge, AssistantEyes, Button, Icon, IconButton, formatFileSize } from '../../../../../components/mist';
+import { extractClipboardFiles } from '../../../../../components/mist/ai';
 import { interfaceLocale, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { TASK_ATTACHMENT_ACCEPT } from '../../../../../server/src/shared/mistTaskAttachments';
 import { useOptionalSharedPersonalAgentVoiceLiveText, type usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
@@ -141,6 +142,13 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       onCompositionStart={ime.onCompositionStart}
       onCompositionEnd={ime.onCompositionEnd}
       onBlur={ime.onBlur}
+      onPaste={e => {
+        if (!acceptsFiles) return;
+        const pasted = extractClipboardFiles(e.clipboardData);
+        if (!pasted.length) return;
+        e.preventDefault();
+        onAddFiles?.(pasted);
+      }}
       onKeyDown={e => {
       if (ime.isImeEvent(e)) return;
       const before=value.slice(0,e.currentTarget.selectionStart);

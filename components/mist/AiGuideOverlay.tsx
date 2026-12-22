@@ -415,12 +415,20 @@ export function computeFieldGuideKey(el: HTMLElement): string {
 
 /**
  * 双向目标定位器：同时支持 `[data-ai-guide="..."]` 与 `field:<name|id|slug>` 定位。
- * 若存在顶层阻塞式模态弹窗，优先在弹窗内查找可见匹配元素，再回退至整个容器。
+ * 若存在顶层阻塞式模态弹窗，优先在弹窗内查找可见匹配元素；当开启 `strictTopModal`（UI-Agent 模式）且目标非 `nav.` 时，拒绝穿透点击底层被遮挡元素。
  */
-export function resolveGuideElement(targetKey: string, root?: HTMLElement | Document | null): HTMLElement | null {
+export function resolveGuideElement(
+  targetKey: string,
+  root?: HTMLElement | Document | null,
+  options?: { strictTopModal?: boolean },
+): HTMLElement | null {
   const key = targetKey.trim();
   if (!key || typeof document === 'undefined') return null;
   const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
+  const topModal = scope instanceof HTMLElement && scope.matches('[role="dialog"][aria-modal="true"]')
+    ? null
+    : findTopmostModal(root);
+  const blockBehindModal = Boolean(options?.strictTopModal && topModal && !key.startsWith('nav.'));
 
   const findDataGuideIn = (container: ParentNode, visRoot: HTMLElement | Document | null | undefined): HTMLElement | null => {
     const nodes = container.querySelectorAll<HTMLElement>(`[data-ai-guide="${escapeAttrValue(key)}"]`);
@@ -431,12 +439,22 @@ export function resolveGuideElement(targetKey: string, root?: HTMLElement | Docu
   };
 
   if (!key.startsWith(FIELD_TARGET_PREFIX)) {
+    if (topModal) {
+      const inModal = findDataGuideIn(topModal, topModal);
+      if (inModal) return inModal;
+      if (blockBehindModal) return null;
+    }
     return findDataGuideIn(scope, root);
   }
 
-  // 先尝试直接挂载了 data-ai-guide="field:..." 的情况
-  const direct = findDataGuideIn(scope, root);
-  if (direct) return direct;
+  // 先尝试在顶层弹窗内定位直接挂载了 data-ai-guide="field:..." 的情况
+  if (topModal) {
+    const directInModal = findDataGuideIn(topModal, topModal);
+    if (directInModal) return directInModal;
+  } else {
+    const direct = findDataGuideIn(scope, root);
+    if (direct) return direct;
+  }
 
   const rawTokenFull = key.slice(FIELD_TARGET_PREFIX.length).trim();
   if (!rawTokenFull) return null;
@@ -473,21 +491,25 @@ export function resolveGuideElement(targetKey: string, root?: HTMLElement | Docu
     return null;
   };
 
-  // 若 scope 不是弹窗本身且当前打开了顶层模态弹窗，优先定位弹窗内字段
-  const topModal = scope instanceof HTMLElement && scope.matches('[role="dialog"][aria-modal="true"]')
-    ? null
-    : findTopmostModal(root);
+  // 若 scope 不是弹窗本身且当前打开了顶层模态弹窗，优先定位弹窗内字段；strictTopModal 下不穿透底层
   if (topModal) {
     const inModal = findFieldIn(topModal, topModal);
     if (inModal) return inModal;
+    if (blockBehindModal) return null;
+    const directOutside = findDataGuideIn(scope, root);
+    if (directOutside) return directOutside;
   }
 
   return findFieldIn(scope, root);
 }
 
 /** 在指定容器（默认 .mist-root 或 document）内查找首个可见的目标元素（兼容 [data-ai-guide] 与 field:）。 */
-export function findVisibleGuideElement(targetKey: string, root?: HTMLElement | Document | null): HTMLElement | null {
-  return resolveGuideElement(targetKey, root);
+export function findVisibleGuideElement(
+  targetKey: string,
+  root?: HTMLElement | Document | null,
+  options?: { strictTopModal?: boolean },
+): HTMLElement | null {
+  return resolveGuideElement(targetKey, root, options);
 }
 
 function buildModalRelaySteps(modal: HTMLElement): AiGuideStep[] {
@@ -1006,18 +1028,28 @@ export function AiGuideOverlay({
     ),
   );
 
-  // Esc 键随时退出可见引导或立即接管 UI-Agent；若正因顶层模态挂起、存在可见 tooltip / 页面内打开的下拉/菜单/日期弹层、等待切页抑制残留，或焦点位于悬浮小竹内，必须放行 Esc，绝不越层抢占
+  // Esc 键随时退出可见引导或立即接管 UI-Agent；
+  // 当 UI-Agent 顶部协同条处于 running/paused/continuing/error 时优先拦截 Esc 退出/接管协同条，避免按 Esc 关错误条时误关底层用户表单弹窗；
+  // 其余情形若正因顶层模态挂起、存在可见 tooltip / 页面内打开的下拉/菜单/日期弹层、等待切页抑制残留，或焦点位于悬浮小竹内，放行 Esc。
   React.useEffect(() => {
     if (!showAgentBar && (!step || suspendedByModal || suppressWhileAwaiting)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('.mist-ai-float, .mist-shell-notices')) return;
-      if (suspendedByModal || hasVisibleTooltip() || hasVisiblePageDropdown()) return;
-      const baseRoot: HTMLElement | Document = portalTarget ?? document.querySelector<HTMLElement>('.mist-root') ?? document;
-      const topModal = findTopmostModal(baseRoot);
-      if (topModal && (!step || (!step.inModal && !modalRelay && !findVisibleGuideElement(step.target, topModal)))) {
-        return;
+      if (hasVisibleTooltip() || hasVisiblePageDropdown()) return;
+      const isPriorityAgentEsc = Boolean(
+        agentMode
+        && showAgentBar
+        && (agentStatus === 'running' || agentStatus === 'paused' || agentStatus === 'continuing' || agentStatus === 'error'),
+      );
+      if (!isPriorityAgentEsc) {
+        if (suspendedByModal) return;
+        const baseRoot: HTMLElement | Document = portalTarget ?? document.querySelector<HTMLElement>('.mist-root') ?? document;
+        const topModal = findTopmostModal(baseRoot);
+        if (topModal && (!step || (!step.inModal && !modalRelay && !findVisibleGuideElement(step.target, topModal)))) {
+          return;
+        }
       }
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1318,10 +1350,11 @@ export function AiGuideOverlay({
       if (didScroll) scheduleMeasure();
     };
 
+    const resolveOpts = agentMode ? { strictTopModal: true } : undefined;
     const remeasureAfterReveal = () => {
       if (disposed) return;
       if (!currentEl) {
-        const appeared = findVisibleGuideElement(step.target, searchRoot);
+        const appeared = findVisibleGuideElement(step.target, searchRoot, resolveOpts);
         if (appeared) bindElement(appeared);
         return;
       }
@@ -1353,7 +1386,7 @@ export function AiGuideOverlay({
       }
     }
 
-    const initialEl = findVisibleGuideElement(step.target, searchRoot);
+    const initialEl = findVisibleGuideElement(step.target, searchRoot, resolveOpts);
     if (initialEl) {
       bindElement(initialEl);
       if (isNavTarget) scheduleMeasure();
@@ -1385,7 +1418,7 @@ export function AiGuideOverlay({
           mutationRafId = 0;
           if (disposed) return;
           if (!currentEl) {
-            const appeared = findVisibleGuideElement(step.target, searchRoot);
+            const appeared = findVisibleGuideElement(step.target, searchRoot, resolveOpts);
             if (appeared) bindElement(appeared);
             return;
           }

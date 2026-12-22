@@ -1764,6 +1764,8 @@ export type AiGuideProviderProps = {
   resetKey?: string;
   /** 账号/租户作用域隔离键；仅该键变化时清零引导，currentView 变化绝不销毁引导。 */
   scopeKey?: string;
+  /** 可选：语音通话作用域隔离键（透传到 mist:xiaozhu-ui-result 的 detail.scope，缺省回退至 scopeKey/resetKey）。 */
+  voiceScope?: string;
   /** 当前业务视图标识（如 orders / orders/new / orders/detail），用于跨页连续引导自动续接。 */
   currentView?: string;
   /** 当前页面显示名称（如「新建订单」），用于跨页续接浮卡头部标注。 */
@@ -1880,6 +1882,7 @@ export function AiGuideProvider({
   children,
   resetKey,
   scopeKey,
+  voiceScope,
   currentView,
   pageLabel,
   renderOverlay = true,
@@ -1891,6 +1894,9 @@ export function AiGuideProvider({
   agentWaitTimeoutMs,
 }: AiGuideProviderProps) {
   const effectiveScopeKey = scopeKey !== undefined ? scopeKey : resetKey;
+  const effectiveVoiceScope = voiceScope !== undefined ? voiceScope : effectiveScopeKey;
+  const voiceScopeRef = React.useRef(effectiveVoiceScope);
+  voiceScopeRef.current = effectiveVoiceScope;
   const prevScopeKeyRef = React.useRef(effectiveScopeKey);
   const scopeTokenRef = React.useRef(0);
   const scopeChanged = prevScopeKeyRef.current !== effectiveScopeKey;
@@ -2210,13 +2216,31 @@ export function AiGuideProvider({
         setAgentStatus(execState.status);
         if (execState.status === 'idle' || execState.status === 'completed' || execState.status === 'taken_over') {
           const session = continuationSessionRef.current;
+          const executorSelfTakeover = execState.status === 'taken_over' && Boolean(activeGuideRef.current?.agentMode);
           const finishedRightAfterConfirmGate = (
             execState.status === 'completed'
             && session.lastWaitingConfirmIndex !== null
             && session.lastWaitingConfirmIndex === Math.max(0, execState.totalSteps - 1)
           );
+          if (executorSelfTakeover) {
+            activeGuideRef.current = null;
+            pausedDomSignatureRef.current = null;
+            cancelContinuation();
+            continuationSessionRef.current = createEmptyContinuationSession(continuationTokenRef.current);
+          }
           setActiveGuide(prev => (prev?.agentMode ? null : prev));
-          if (execState.status === 'completed' && !finishedRightAfterConfirmGate) {
+          if (executorSelfTakeover && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            const pageText = pageLabelRef.current ? `（${pageLabelRef.current}）` : '';
+            const reasonText = execState.statusText || uiText('已留在当前页继续编辑');
+            const detailScope = voiceScopeRef.current;
+            window.dispatchEvent(new CustomEvent('mist:xiaozhu-ui-result', {
+              detail: {
+                summary: `${reasonText}${pageText}，已退出界面自动操作并保留当前页面内容。`,
+                speak: session.origin === 'voice',
+                ...(detailScope ? { scope: detailScope } : {}),
+              },
+            }));
+          } else if (execState.status === 'completed' && !finishedRightAfterConfirmGate) {
             onAgentSettledRef.current?.({
               kind: 'completed',
               intent: session.intent,
@@ -2622,10 +2646,12 @@ export function AiGuideProvider({
     setResumableTakeover(nextResumable);
     if (wasAgentSession && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       const pageText = pageLabelRef.current ? `（${pageLabelRef.current}）` : '';
+      const detailScope = voiceScopeRef.current;
       window.dispatchEvent(new CustomEvent('mist:xiaozhu-ui-result', {
         detail: {
           summary: `用户已在当前界面${pageText}人工接管，自动操作已暂停并保留已填内容，等待用户手动调整或发出继续指令。`,
           speak: false,
+          ...(detailScope ? { scope: detailScope } : {}),
         },
       }));
     }

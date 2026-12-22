@@ -5,7 +5,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {AssistantPage} from './PlatformPages';
-import {xiaozhuSuggestions} from './AssistantPage';
+import {appendExtraSourceContext, partitionTaskIntentSources, xiaozhuSuggestions} from './AssistantPage';
 import {Nav} from '../../nav';
 import {linkRecords, type RecordRef} from '../../runtime/xiaozhuRecords';
 import {useXiaozhuCowork} from '../../runtime/xiaozhuCowork';
@@ -2709,5 +2709,50 @@ describe('W149 AssistantPage saveDraft expectedRevision locking', () => {
 
     const salesSuggs = xiaozhuSuggestions(s, 'sales');
     expect(salesSuggs.some(item => item.includes('2 份客户已接受待转单的报价'))).toBe(true);
+  });
+
+  it('W6-B P1-5 & P1-6: preserves non-whitelist drawer sources in request body while keeping intentRefs clean, localizes degraded errors with retry action, and localizes picker aria-labels', async () => {
+    // 1) P1-5: partitionTaskIntentSources + appendExtraSourceContext
+    const mixed = [
+      { id: 'orders:ord-1', label: 'SO-2026-001' },
+      { id: 'payableBills:pb-1', label: 'AP-2026-001' },
+      { id: 'receipts:rc-1', label: 'RC-2026-001' },
+      { id: 'customs:cus-1', label: 'CUS-2026-001' },
+    ];
+    const { intentSources, extraContextSources } = partitionTaskIntentSources(mixed);
+    expect(intentSources.map(s => s.id)).toEqual(['orders:ord-1']);
+    expect(extraContextSources.map(s => s.id)).toEqual(['payableBills:pb-1', 'receipts:rc-1', 'customs:cus-1']);
+    const mergedText = appendExtraSourceContext('核对当前财务单据', extraContextSources);
+    expect(mergedText).toContain('【关联参考记录】');
+    expect(mergedText).toContain('[应付账单] AP-2026-001');
+    expect(mergedText).toContain('[银行到账] RC-2026-001');
+    expect(mergedText).toContain('[报关单] CUS-2026-001');
+
+    // 2) P1-6: Degraded mode raw "Failed to fetch" becomes Chinese and renders working 「重新发送」 button
+    let attempts = 0;
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: false };
+      return { items: [], nextCursor: null };
+    });
+    mock.fetch.mockImplementation(async (url: string) => {
+      if (url.includes('/assistant/status')) return response({ configured: true });
+      if (url.endsWith('/assistant')) {
+        attempts += 1;
+        if (attempts === 1) throw new TypeError('Failed to fetch');
+        return response({ mode: 'read_only', text: '重试成功答复', revision: 1, sources: [] });
+      }
+      return response({});
+    });
+    await mount();
+    await question('检查应收状态');
+    await click('发送');
+    expect(host.textContent).toContain('网络连接异常，请稍后重试');
+    expect(host.textContent).not.toContain('Failed to fetch');
+    const resendBtn = button('重新发送');
+    expect(resendBtn).toBeTruthy();
+    expect(resendBtn!.disabled).toBe(false);
+    await click('重新发送');
+    expect(attempts).toBe(2);
+    expect(host.textContent).toContain('重试成功答复');
   });
 });

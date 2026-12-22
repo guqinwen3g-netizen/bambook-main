@@ -122,15 +122,8 @@ export function resolveAgentNavigateRoute(rawView: string): Route | null {
   return resolveAgentNavigateTarget(rawView);
 }
 
-/** 将浏览器原始网络英文异常统一映射为清晰中文文案，并全部经 uiText 包装。 */
-export function formatAssistantErrorMessage(error: unknown, fallback = '模型服务暂不可用，请重试'): string {
-  const raw = error instanceof Error ? error.message.trim() : typeof error === 'string' ? error.trim() : '';
-  if (!raw) return uiText(fallback);
-  if (/failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(raw)) {
-    return uiText('网络连接异常，请稍后重试');
-  }
-  return uiText(raw);
-}
+import { formatAssistantErrorMessage } from '../../../components/mist/ai';
+export { formatAssistantErrorMessage };
 
 function isCanvasLoadingNodeVisible(el: HTMLElement): boolean {
   if (!el.isConnected || el.closest('[hidden], [inert]')) return false;
@@ -407,10 +400,51 @@ export function deriveRecordStatusSummary(state: MistState | null | undefined, r
     if (req) {
       if (req.state === 'pending') return '待付款审批';
       if (req.state === 'rejected') return '付款审批已退回';
+      if (req.state === 'approved') return '已批待付款';
+      if (req.state === 'paid') return '已付款';
       return '';
     }
     const bill = state.payables?.bills.find(item => item.id === route.id);
-    if (bill?.state === 'open') return '待付款核销';
+    if (bill) {
+      if (bill.state === 'open') return '待付款核销';
+      if (bill.state === 'void') return '已作废';
+      return '';
+    }
+    const settlement = state.payables?.settlements?.find(item => item.id === route.id);
+    if (settlement) {
+      if (settlement.state === 'pending') return '待财务复核确认';
+      if (settlement.state === 'confirmed') return '结算已确认';
+      if (settlement.state === 'returned') return '结算已退回';
+      if (settlement.state === 'reversed') return '结算已冲回';
+      return '';
+    }
+    const plan = state.payables?.plans?.find(item => item.id === route.id);
+    if (plan) {
+      if (plan.state === 'cancelled') return '付款计划已取消';
+      return '有效付款计划';
+    }
+    const receipt = state.receipts.find(item => item.id === route.id);
+    if (receipt) {
+      if (receipt.state === 'unmatched') return '未匹配待核销';
+      if (receipt.state === 'suggested') return '待确认匹配';
+      if (receipt.state === 'matched') return '已核销到账';
+      return '';
+    }
+    const inv = state.invoices.find(item => item.id === route.id);
+    if (inv) {
+      if (inv.voidedAt) return '已作废';
+      if (inv.financeStatus === 'pending') return '待财务确认';
+      if (inv.financeStatus === 'rejected') return '财务已驳回';
+      if (inv.open > 0 && inv.due && inv.due < today) return '已逾期未收款';
+      if (inv.open > 0) return '待收款核销';
+      return '';
+    }
+    const payment = state.payments.find(item => item.id === route.id);
+    if (payment) {
+      if (payment.reversalOf) return '已冲回凭证';
+      if (state.payments.some(p => p.reversalOf === payment.id)) return '已冲回';
+      return '';
+    }
     return '';
   }
   if (base === 'quotations') {
@@ -851,8 +885,16 @@ export function resolveCurrentAiSource(
     if (bill) return { id: 'payableBills:' + bill.id, label: bill.code, view: 'payment-vouchers', entityId: bill.id };
     const req = state.payables?.requests?.find(item => item.id === route.id && item.state !== 'cancelled' && item.state !== 'rejected');
     if (req) return { id: 'paymentRequests:' + req.id, label: req.code, view: 'payment-vouchers', entityId: req.id };
+    const settlement = state.payables?.settlements?.find(item => item.id === route.id && item.state !== 'cancelled' && item.state !== 'reversed');
+    if (settlement) return { id: 'payableSettlements:' + settlement.id, label: settlement.code, view: 'payment-vouchers', entityId: settlement.id };
+    const plan = state.payables?.plans?.find(item => item.id === route.id && item.state !== 'cancelled');
+    if (plan) return { id: 'paymentPlans:' + plan.id, label: plan.code, view: 'payment-vouchers', entityId: plan.id };
     const receipt = state.receipts.find(item => item.id === route.id);
     if (receipt) return { id: 'receipts:' + receipt.id, label: receipt.code, view: 'payment-vouchers', entityId: receipt.id };
+    const invoice = state.invoices.find(item => item.id === route.id && !item.voidedAt);
+    if (invoice) return { id: 'invoices:' + invoice.id, label: invoice.code, view: 'payment-vouchers', entityId: invoice.id };
+    const payment = state.payments.find(item => item.id === route.id);
+    if (payment) return { id: 'payments:' + payment.id, label: payment.code, view: 'payment-vouchers', entityId: payment.id };
   }
   if (routeBase === 'suppliers' && session.canAccessView('suppliers' as View) && session.hasPermission('suppliers:read')) {
     const row = state.market?.suppliers.find(item => item.id === route.id);
@@ -1684,6 +1726,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     continuationControllerRef.current?.abort();
     continuationControllerRef.current=null;
     coPilotActiveViewRef.current=null;
+    aiGuide.stopGuide();
     aiGuide.dismissTakeover();
     const shouldCarryHistory = options?.carryHistory !== false;
     const shouldCarrySource = options?.carrySource !== false;
@@ -2044,6 +2087,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     ...(sessionUser ? [{ id: sessionUser.id, name: sessionUser.displayName || sessionUser.email, src: sessionUser.avatarUrl }] : []),
   ], [state?.members, organization.teams, sessionUser?.id, sessionUser?.displayName, sessionUser?.email, sessionUser?.avatarUrl]);
   const sharedVoice = useOptionalSharedPersonalAgentVoice();
+  React.useEffect(() => {
+    if (sharedVoice?.state === 'connecting' || sharedVoice?.state === 'listening') {
+      setDismissedVoiceErr('');
+    }
+  }, [sharedVoice?.state]);
   if (publicMode) return <PublicEntry mode={publicMode} nav={nav} previousIdentity={previousIdentity.current} />;
   const base = routeBase, module = currentModule;
   // 空间设置只处理本公司；不能为此授予系统设置/后台管理权限。
@@ -2212,7 +2260,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           extra={<>{!(platformOnly || platformCompany) && !route.id && !route.view.includes('/') && <ModuleWorkButton view={route.view} />}{!(platformOnly || platformCompany) && <MistReviewButton/>}<ManualLink /></>} notifications={platformOnly || platformCompany ? undefined : { unread: visibleNotifications.some(n=>!n.readAt), onClick:()=>setNotifications(true) }} />}
       >
         {!Page ? <EmptyState title={uiText("没有找到此页面")} action={<Button onClick={() => go('cockpit')}>{uiText("返回我的工作")}</Button>} />
-          : !permitted ? <EmptyState icon={ShieldCheck} title={uiText("没有查看权限")} description={uiText("当前账号无法访问此业务。")} action={<Button onClick={() => go('cockpit')}>{uiText("返回我的工作")}</Button>} />
+          : !permitted ? <div data-ai-page-denied="true"><EmptyState icon={ShieldCheck} title={uiText("没有查看权限")} description={uiText("当前账号无法访问此业务。")} action={<Button onClick={() => go('cockpit')}>{uiText("返回我的工作")}</Button>} /></div>
           : Page ? (
             <TeamViewScope teamId={COMPANY_ADMIN_VIEWS.has(base) || base === 'account' ? 'all' : teamView.teamId} actorId={user.id} teams={organization.teams}>
               <MistPresentedErrorContext.Provider value={workspace.error || undefined}>
@@ -2260,7 +2308,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
               : undefined,
           );
         }}
-        onExpand={aiBusy ? undefined : (draftText) => expandAI(Boolean(draftText), draftText)}
+        onExpand={(draftText) => expandAI(Boolean(draftText), draftText)}
+        expandDisabled={aiBusy}
         onOpenManual={() => openManualWindow(currentRole ?? undefined)}
         onAttachFiles={canAI&&!aiBusy?attachFromDrawer:undefined}
         attachmentAccept={TASK_ATTACHMENT_ACCEPT}
@@ -2315,16 +2364,39 @@ function WorkspaceGuideHost({
   }, [guideView]);
   const rawPageLabel = resolveGuideSectionLabel(guideView) || resolvePageLabel(route);
   const currentPageLabel = rawPageLabel ? uiText(rawPageLabel).trim().slice(0, 80) : undefined;
+  const currentFocusSource = resolveCurrentAiSource(route, workspace.state, session);
+  const currentVoicePage = [currentPageLabel, currentFocusSource?.label?.trim()]
+    .filter((part): part is string => Boolean(part))
+    .join(' · ')
+    .slice(0, 60) || undefined;
   const handleAgentNavigate = React.useCallback((rawView: string) => {
     const next = resolveAgentNavigateRoute(rawView);
     if (!next) return;
+    const nextPersonalSection = personalSettingsSection(next);
+    const nextPlatformOnly = session.user?.platformRole === 'platform_admin' && !workspace.workspace;
+    const nextPermitted = Boolean(
+      nextPersonalSection
+      || canOpenMistView(
+        next,
+        {
+          canAccessView: session.canAccessView,
+          hasPermission: session.hasPermission,
+          platformOperator: session.user?.platformRole === 'platform_admin',
+        },
+        REFERENCE_PREVIEW,
+      )
+      || (nextPlatformOnly && ['system-settings', 'settings'].includes(next.view)),
+    );
+    if (!nextPermitted) {
+      throw new Error(uiText('当前账号没有查看该页面的权限'));
+    }
     if (navigateHandlerRef.current) {
       pendingAgentRouteRef.current = null;
       navigateHandlerRef.current(next);
       return;
     }
     pendingAgentRouteRef.current = next;
-  }, [navigateHandlerRef, pendingAgentRouteRef]);
+  }, [navigateHandlerRef, pendingAgentRouteRef, session.canAccessView, session.hasPermission, session.user?.platformRole, workspace.workspace]);
   const handleRequestContinuation = React.useCallback<GuideContinuationHandler>(
     async ctx => (await continuationHandlerRef.current?.(ctx)) ?? null,
     [continuationHandlerRef],
@@ -2337,9 +2409,10 @@ function WorkspaceGuideHost({
     [hasUnsavedGuardRef, coPilotActiveViewRef],
   );
   return (
-    <PersonalAgentVoiceProvider scope={voiceScope} workspaceId={workspace.workspace?.id} hasUnsavedChanges={checkUnsavedChanges}>
+    <PersonalAgentVoiceProvider scope={voiceScope} workspaceId={workspace.workspace?.id} hasUnsavedChanges={checkUnsavedChanges} currentPage={currentVoicePage}>
       <AiGuideProvider
         scopeKey={aiScope}
+        voiceScope={voiceScope}
         currentView={guideView}
         pageLabel={currentPageLabel}
         onNavigate={handleAgentNavigate}
