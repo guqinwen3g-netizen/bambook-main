@@ -174,12 +174,12 @@ describe('scanVisibleGuideTargets', () => {
     ]);
   });
 
-  it('caps scanned targets at MAX_GUIDE_TARGETS (64)', () => {
+  it('caps scanned targets at MAX_GUIDE_TARGETS (80)', () => {
     const root = document.createElement('div');
     root.className = 'mist-root';
     document.body.append(root);
-    expect(MAX_GUIDE_TARGETS).toBe(64);
-    for (let i = 0; i < 75; i++) {
+    expect(MAX_GUIDE_TARGETS).toBe(80);
+    for (let i = 0; i < 95; i++) {
       const btn = document.createElement('button');
       btn.dataset.aiGuide = `item.btn-${i}`;
       btn.textContent = `按钮 ${i}`;
@@ -1154,7 +1154,7 @@ describe('W48 UI-Agent form semantic scanner & bidirectional resolver', () => {
 describe('W50 cross-page & modal auto-continuation protocol', () => {
   it('validates and forwards continueAfterMount in assistantResponse helpers while stripping it from confirm_gate', () => {
     expect(DEFAULT_CONTINUATION_SETTLE_MS).toBe(120);
-    expect(MAX_CONTINUATION_ROUNDS).toBe(4);
+    expect(MAX_CONTINUATION_ROUNDS).toBe(6);
 
     expect(isValidAssistantGuideStep({
       target: 'nav.orders',
@@ -1328,10 +1328,10 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
     expect(submitClicked).not.toHaveBeenCalled();
   });
 
-  it('caps automatic continuation strictly at 4 rounds to prevent infinite loops', async () => {
+  it('caps automatic continuation strictly at 6 rounds to prevent infinite loops', async () => {
     vi.useFakeTimers();
     let api: ReturnType<typeof useAiGuide> | null = null;
-    const views = ['orders', 'crm', 'procurement', 'shipments', 'invoices'];
+    const views = ['orders', 'crm', 'procurement', 'shipments', 'invoices', 'customs', 'quotations'];
     const onRequestContinuation = vi.fn(async (ctx: AiGuideContinuationContext): Promise<AiGuideStep[]> => {
       const nextView = views[ctx.round % views.length];
       return [
@@ -1371,12 +1371,12 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
     });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(4500);
+      await vi.advanceTimersByTimeAsync(6500);
     });
 
-    // 严格封顶 4 轮（round 1..4），绝不进入第 5 轮
-    expect(onRequestContinuation).toHaveBeenCalledTimes(4);
-    expect(onRequestContinuation.mock.calls.map(c => c[0].round)).toEqual([1, 2, 3, 4]);
+    // 严格封顶 6 轮（round 1..6），绝不进入第 7 轮
+    expect(onRequestContinuation).toHaveBeenCalledTimes(6);
+    expect(onRequestContinuation.mock.calls.map(c => c[0].round)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(api!.agentStatus).toBe('completed');
     expect(api!.activeGuide).toBeNull();
   });
@@ -1767,8 +1767,8 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
           // Duplicate multi-row fields with the same aria-label
           React.createElement('input', { type: 'number', 'aria-label': '数量', defaultValue: '100' }),
           React.createElement('input', { type: 'number', 'aria-label': '数量', defaultValue: '250' }),
-          // 7 clickable DataTable rows -> capped at 5
-          ...Array.from({ length: 7 }, (_, i) =>
+          // 10 clickable DataTable rows -> capped at 8
+          ...Array.from({ length: 10 }, (_, i) =>
             React.createElement(
               'div',
               { key: `row-${i}`, role: 'row', 'data-clickable': 'true' },
@@ -1817,9 +1817,9 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
     expect(firstInput?.value).toBe('100');
     expect(secondInput?.value).toBe('250');
 
-    // P1-1: Clickable rows are scanned and capped at 5
+    // P1-1: Clickable rows are scanned and capped at 8
     const rowTargets = targets.filter(t => t.label.startsWith('模拟记录行 '));
-    expect(rowTargets).toHaveLength(5);
+    expect(rowTargets).toHaveLength(8);
   });
 
   it('P0-3: enters visible error state with Retry/Exit on empty continuation or thrown error, and clears activeGuide cleanly on Exit', async () => {
@@ -2390,7 +2390,7 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
 
     const canvas = document.createElement('main');
     canvas.className = 'mist-canvas';
-    for (let i = 0; i < 65; i++) {
+    for (let i = 0; i < 85; i++) {
       const inp = document.createElement('input');
       inp.name = `busyField${i}`;
       inp.setAttribute('aria-label', `业务字段 ${i}`);

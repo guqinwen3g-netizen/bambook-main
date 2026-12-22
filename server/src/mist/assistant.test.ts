@@ -334,7 +334,7 @@ describe('In-place AI spotlight guide protocol', () => {
 
   it('rejects invalid or oversized pageTargets and pageContext payloads, filters meta targets, and injects active + statusSummary into facts', async () => {
     const f = fixture();
-    const oversized = Array.from({ length: 65 }, (_, i) => ({ key: `k.${i}`, label: `项 ${i}` }));
+    const oversized = Array.from({ length: 97 }, (_, i) => ({ key: `k.${i}`, label: `项 ${i}` }));
     for (const badBody of [
       { message: '引导', pageTargets: oversized },
       { message: '引导', pageTargets: [{ key: 'invalid key!', label: '按钮' }] },
@@ -350,8 +350,8 @@ describe('In-place AI spotlight guide protocol', () => {
     }
     expect(f.complete).not.toHaveBeenCalled();
 
-    // 允许 64 个 pageTargets，且过滤 nav.assistant / nav.manual，保留合法 nav.customs
-    const sixtyFourTargets = [
+    // 允许 96 个 pageTargets（与前端 MAX_FORM_GUIDE_TARGETS 对齐），且过滤 nav.assistant / nav.manual，保留合法 nav.customs
+    const ninetySixTargets = [
       { key: 'orders.tab.fabric', label: '面料订单', kind: 'tab', active: true },
       { key: 'orders.create', label: '新建订单', kind: 'button' },
       { key: 'nav.customs', label: '外贸报关', kind: 'button' },
@@ -359,15 +359,15 @@ describe('In-place AI spotlight guide protocol', () => {
       { key: 'nav.manual', label: '使用手册', kind: 'button' },
       { key: 'home.manual', label: '使用手册', kind: 'link' },
       { key: 'home.ask', label: '问小竹', kind: 'button' },
-      ...Array.from({ length: 57 }, (_, i) => ({ key: `extra.item-${i}`, label: `项 ${i}`, kind: 'button' })),
+      ...Array.from({ length: 89 }, (_, i) => ({ key: `extra.item-${i}`, label: `项 ${i}`, kind: 'button' })),
     ];
-    expect(sixtyFourTargets).toHaveLength(64);
+    expect(ninetySixTargets).toHaveLength(96);
 
     await runMistAssistant({
       ...f,
       body: {
         message: '这张单下一步怎么去报关',
-        pageTargets: sixtyFourTargets,
+        pageTargets: ninetySixTargets,
         pageContext: {
           view: 'orders/detail',
           pageLabel: '订单详情',
@@ -3274,5 +3274,44 @@ describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, a
       requiresConfirm: true,
     });
     expect(changeSubmitRes.guideSteps?.[0]?.continueAfterMount).toBeUndefined();
+  });
+
+  it('allows safe read-only view / row-prefixed / non-modal opener clicks while downgrading compound write or row delete buttons to confirm_gate', async () => {
+    const f = fixture();
+    // 1. 行内带前缀的纯只读查看按钮（「SO-26-009 · 查看付款」）与「管理模板」放行安全 click
+    f.complete.mockResolvedValueOnce(
+      '正在查看付款明细。\n```bambook-guide\n[{"target":"field:查看付款#9","title":"查看付款","tip":"展开该单付款记录","action":"click","continueAfterMount":true}]\n```',
+    );
+    const rowViewRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '查看 SO-26-009 的付款',
+        currentView: 'payment-vouchers',
+        pageTargets: [
+          { key: 'field:查看付款#9', label: 'SO-26-009 · 查看付款', kind: 'button' },
+          { key: 'field:管理模板', label: '管理模板', kind: 'button' },
+        ],
+      },
+    }, f.deps);
+    expect(rowViewRes.guideSteps).toEqual([
+      { target: 'field:查看付款#9', title: '查看付款', tip: '展开该单付款记录', action: 'click', continueAfterMount: true },
+    ]);
+
+    // 2. 并列写动作（「查看并确认提交」）与行内危险按钮（「SO-26-009 · 删除」）必须强制降级 confirm_gate
+    f.complete.mockResolvedValueOnce(
+      '准备操作，待你确认。\n```bambook-guide\n[{"target":"field:查看并确认提交","title":"查看并确认提交","tip":"提交前核对","action":"click"},{"target":"field:删除#9","title":"删除","tip":"删除该行","action":"click"}]\n```',
+    );
+    const dangerRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '处理这两项',
+        currentView: 'payment-vouchers',
+        pageTargets: [
+          { key: 'field:查看并确认提交', label: '查看并确认提交', kind: 'button' },
+          { key: 'field:删除#9', label: 'SO-26-009 · 删除', kind: 'button' },
+        ],
+      },
+    }, f.deps);
+    expect(dangerRes.guideSteps?.every(s => s.action === 'confirm_gate' && s.requiresConfirm === true)).toBe(true);
   });
 });

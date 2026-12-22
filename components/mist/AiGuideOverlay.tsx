@@ -261,7 +261,7 @@ export function findTopmostModal(root?: HTMLElement | Document | null): HTMLElem
 }
 
 const FIELD_TARGET_PREFIX = 'field:';
-const FIELD_QUERY_SELECTOR = 'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="option"], [role="row"][data-clickable="true"], button, [role="button"]';
+const FIELD_QUERY_SELECTOR = 'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="row"][data-clickable="true"], button, [role="button"], a[href]';
 const REACT_AUTO_ID_RE = /^(?::[a-z0-9]+:|«[a-z0-9]+»|_r_[a-z0-9]+_)(?:-[a-z0-9_-]+)?$/i;
 const REQUIRED_ASTERISK_RE = /^[*＊]+$/;
 const WRAPPING_LABEL_NOISE_SELECTOR = 'input, textarea, select, button, [role="combobox"], [role="listbox"], .mist-select-value, .mist-field-hint, .mist-field-error, [aria-hidden="true"]';
@@ -350,8 +350,8 @@ export function readGuideElementLabel(el: HTMLElement): string {
 
   const tag = el.tagName.toLowerCase();
   const role = (el.getAttribute('role') ?? '').toLowerCase();
-  // 单选卡片 / 页签 / 邮件列表项本身携带独立业务选项文案，优先读取自身文本，避免被外层 .mist-field[role="group"] 组名覆盖
-  if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && (role === 'radio' || role === 'tab' || role === 'option')) {
+  // 单选卡片 / 页签 / 邮件列表项 / 浮动菜单项本身携带独立业务选项文案，优先读取自身文本，避免被外层容器或组名覆盖
+  if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && (role === 'radio' || role === 'tab' || role === 'option' || role === 'menuitem' || role === 'menuitemradio')) {
     const ownText = cleanGuideLabelText(el.textContent);
     if (ownText) return ownText;
   }
@@ -447,7 +447,24 @@ export function resolveGuideElement(
     return findDataGuideIn(scope, root);
   }
 
-  // 先尝试在顶层弹窗内定位直接挂载了 data-ai-guide="field:..." 的情况
+  const findOpenFloatingMenus = (): HTMLElement[] => {
+    if (typeof document === 'undefined') return [];
+    const menus = Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]')).filter(menu => {
+      if (isGuideIgnored(menu) || menu.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) return false;
+      if (!isGuideElementVisible(menu, document)) return false;
+      if (topModal) {
+        if (topModal.contains(menu)) return true;
+        const owner = menu.dataset.mistOwner;
+        if (owner) return owner === topModal.id;
+        // 挂在 Portal（非被遮挡的主画布内）且当前打开的浮动菜单允许定位
+        return !menu.closest('.mist-canvas, .mist-side');
+      }
+      return true;
+    });
+    return menus;
+  };
+
+  // 先尝试在顶层弹窗或当前打开的 Portal 浮动菜单内定位直接挂载了 data-ai-guide="field:..." 的情况
   if (topModal) {
     const directInModal = findDataGuideIn(topModal, topModal);
     if (directInModal) return directInModal;
@@ -490,6 +507,13 @@ export function resolveGuideElement(
     }
     return null;
   };
+
+  // 若存在当前打开的浮动 Portal 菜单（如 ActionMenu / Dropdown / 组织菜单），优先在其内部匹配菜单项
+  const openMenus = findOpenFloatingMenus();
+  for (let i = openMenus.length - 1; i >= 0; i -= 1) {
+    const inMenu = findFieldIn(openMenus[i], document);
+    if (inMenu) return inMenu;
+  }
 
   // 若 scope 不是弹窗本身且当前打开了顶层模态弹窗，优先定位弹窗内字段；strictTopModal 下不穿透底层
   if (topModal) {

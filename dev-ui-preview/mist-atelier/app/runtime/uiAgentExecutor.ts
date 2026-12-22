@@ -57,9 +57,11 @@ const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|确定|执行|核
 const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|execute|delete|remove|void|pay|payment|send|resend|release|reconcile|settle|revoke|disable|freeze|unfreeze|clear|import|export|upload|sign|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[\s._:/-])/i;
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
 const BENIGN_OPENER_TEXT_RE = /^(?:(?:基于本版)?直接下单|凭证导出|批量导入(?:订单|原料参考价)?|(?:\+\s*)?(?:新建|手工新建|从.*新建|导入.*模板|下载.*模板))/;
+const BENIGN_READONLY_VIEW_TEXT_RE = /^(?:查看|浏览|预览|展开|收起|筛选|回到|返回|前往|切换至?|跳转到?|去处理|去查看)[^，,。；;]{0,24}$/;
+const COMPOUND_WRITE_VERB_RE = /并\s*(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|放行|核销|结账|退回|驳回|签发|归档)/;
 const HARD_WRITE_IN_OPENER_RE = /(?:提交|保存|批准|删除|作废|付款|打款|发送|发信|签发)/;
-const BENIGN_FORM_OPENER_TARGET_RE = /^(?:cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|order-source\.manual|(?:orders|development|quotations|products|crm|calendar|customs|shipments|procurement|samples|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.import-opening)|invoices\.(?:confirm|collect|import)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|dev-detail\.order|products\.import|data-center\.import(?:\.[a-z0-9_-]+)?)$/i;
-const BENIGN_OPENER_TARGET_RE = /^(?:nav\.[a-z0-9._-]+|topbar\.search|emails\.compose|cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|home\.approvals|order-source\.manual|(?:orders|development|quotations|products|crm|calendar|customs|shipments|procurement|samples|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.import-opening)|invoices\.(?:confirm|collect|import)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|dev-detail\.order|products\.import|data-center\.import(?:\.[a-z0-9_-]+)?|page\.back|editor\.(?:back|prev|next|close)|unsaved\.stay|dialog\.close|drawer\.close|pagination\.(?:prev|next|page))$/i;
+const BENIGN_FORM_OPENER_TARGET_RE = /^(?:cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|order-source\.manual|(?:orders|development|quotations|products|crm|calendar|customs|shipments|procurement|samples|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.(?:import-opening|register-bill|register-plan|submit-settlement|request-payment))|invoices\.(?:confirm|collect|import)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|dev-detail\.(?:order|sample)|products\.import|data-center\.import(?:\.[a-z0-9_-]+)?)$/i;
+const BENIGN_OPENER_TARGET_RE = /^(?:nav\.[a-z0-9._-]+|topbar\.search|emails\.compose|cockpit\.new-dev|cockpit\.new-task|home\.new-dev|home\.new-todo|home\.approvals|order-source\.manual|(?:orders|development|quotations|products|crm|calendar|customs|shipments|procurement|samples|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register|orders\.bulk-import|pricing\.fabric\.import-materials|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.(?:import-opening|register-bill|register-plan|submit-settlement|request-payment))|invoices\.(?:confirm|collect|import)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|dev-detail\.(?:order|sample)|products\.import|data-center\.import(?:\.[a-z0-9_-]+)?|page\.back|editor\.(?:back|prev|next|close)|unsaved\.stay|dialog\.close|drawer\.close|pagination\.(?:prev|next|page))$/i;
 const FORM_LOCAL_CONTAINER_SELECTOR = 'form, .mist-wizard, .mist-form, .mist-mail-composer, [data-ai-guide-form="true"], [role="dialog"][aria-modal="true"], .mist-dialog, .mist-drawer';
 const MODAL_WIZARD_FOOTER_SELECTOR = '.mist-dialog-foot, .mist-drawer-foot, .mist-form-footer, .mist-form-foot, .mist-form-dock, .mist-sticky-foot, .mist-mail-composer-foot';
 const BENIGN_FOOTER_NAV_TEXT_RE = /^(?:下一步(?:\s*[：:].*)?|进入下一步|上一步|返回.*|继续编辑|取消|关闭|next(?:\s+step)?|prev(?:ious)?(?:\s+step)?|back|cancel|close|stay)$/i;
@@ -200,9 +202,21 @@ export function isBenignFormOpenerTarget(raw?: string | null): boolean {
   return BENIGN_FORM_OPENER_TARGET_RE.test(String(raw ?? '').trim());
 }
 
+function isBenignReadOnlyViewText(raw?: string | null): boolean {
+  const text = String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^field:/i, '')
+    .replace(/^.+?\s*·\s*/, '')
+    .replace(/\s*#\d{1,3}$/, '')
+    .trim();
+  if (!text) return false;
+  return BENIGN_READONLY_VIEW_TEXT_RE.test(text) && !COMPOUND_WRITE_VERB_RE.test(text);
+}
+
 function isSensitiveText(raw?: string | null): boolean {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
-  if (!text || BENIGN_DISMISS_TEXT_RE.test(text) || isBenignOpenerText(text) || BENIGN_OPENER_TARGET_RE.test(text)) return false;
+  if (!text || BENIGN_DISMISS_TEXT_RE.test(text) || isBenignOpenerText(text) || isBenignReadOnlyViewText(text) || BENIGN_OPENER_TARGET_RE.test(text)) return false;
   if (SENSITIVE_ZH_RE.test(text)) return true;
   const spaced = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
   return SENSITIVE_EN_RE.test(spaced);
@@ -236,7 +250,7 @@ function isSubmitElement(el?: HTMLElement | null): boolean {
 function isExemptReadOnlyElement(el?: HTMLElement | null): boolean {
   if (!el || isExplicitlySensitiveElement(el) || isSubmitElement(el)) return false;
   const role = (el.getAttribute('role') || '').toLowerCase();
-  if (role === 'tab') return true;
+  if (role === 'tab' || role === 'menuitemradio') return true;
   if ((role === 'row' || el.tagName.toLowerCase() === 'tr') && el.getAttribute('data-clickable') === 'true') return true;
   if (el.hasAttribute('data-date-apply')) return true;
   if (el.matches?.('.mist-vsteps > button, button.mist-step, button.mist-task, .mist-related > button, button[role="option"].mist-mail-item')) return true;
@@ -317,6 +331,15 @@ function isProtectedModalOrWizardFooterPrimary(el?: HTMLElement | null): boolean
   if (guide && BENIGN_FOOTER_NAV_TARGET_RE.test(guide)) return false;
   if (label && (BENIGN_DISMISS_TEXT_RE.test(label) || BENIGN_FOOTER_NAV_TEXT_RE.test(label))) return false;
   return true;
+}
+
+/** 判断 ActionMenu 弹出的 [role="menuitem"] 是否属于高风险写库/删除/审批动作，防止 select 路径绕过人工确认门禁。 */
+function isSensitiveActionMenuItem(opt: HTMLElement): boolean {
+  const role = (opt.getAttribute('role') ?? '').toLowerCase();
+  if (role !== 'menuitem') return false;
+  if (isExplicitlyNonSensitiveElement(opt)) return false;
+  if (opt.dataset?.tone === 'bad' || isExplicitlySensitiveElement(opt)) return true;
+  return isSensitiveElement(opt);
 }
 
 /**
@@ -1251,6 +1274,9 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
       const options = findComboboxOptions(el);
       const matched = matchComboboxOption(options, value, 'fuzzy');
       if (matched) {
+        if (isSensitiveActionMenuItem(matched)) {
+          return false;
+        }
         matched.click();
         return true;
       }
@@ -1533,40 +1559,49 @@ function resolveFieldByEnhancedLabel(target: string, root: HTMLElement | Documen
   const want = slugifyFallbackField(rawBase);
   if (!want) return null;
   const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
-  const nodes = scope.querySelectorAll<HTMLElement>(
-    'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="radiogroup"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="option"], [role="row"][data-clickable="true"], button, [role="button"]',
+  const labelQuerySelector = 'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="radiogroup"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="row"][data-clickable="true"], button, [role="button"], a[href]';
+  const openMenus = Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]')).filter(
+    menu => isElementVisibleInDoc(menu) && !menu.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float'),
   );
-  let matchedCount = 0;
-  for (const node of nodes) {
-    if (!isElementVisibleInDoc(node)) continue;
-    if (node.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
-    let labelMatched = false;
-    const directAria = (node.dataset?.aiGuideLabel || node.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
-    if (directAria && slugifyFallbackField(directAria) === want) labelMatched = true;
-    const labelledBy = !labelMatched ? node.getAttribute('aria-labelledby')?.trim() : undefined;
-    if (labelledBy) {
-      const text = labelledBy
-        .split(/\s+/)
-        .map(id => document.getElementById(id)?.textContent?.replace(/\s+/g, ' ').trim() ?? '')
-        .filter(Boolean)
-        .join(' ')
-        .replace(/[*＊:：]+$/, '')
-        .trim();
-      if (text && slugifyFallbackField(text) === want) labelMatched = true;
-    }
-    if (!labelMatched) {
-      const fieldWrap = node.closest('.mist-field, .mist-form-row, [data-field]');
-      if (fieldWrap) {
-        const labelEl = fieldWrap.querySelector<HTMLElement>('.mist-field-label, .mist-label');
-        if (labelEl && !labelEl.contains(node)) {
-          const text = (labelEl.textContent ?? '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
-          if (text && slugifyFallbackField(text) === want) labelMatched = true;
+  const scanContainers: ParentNode[] = [...openMenus.reverse(), scope];
+  for (const container of scanContainers) {
+    const nodes = container.querySelectorAll<HTMLElement>(labelQuerySelector);
+    let matchedCount = 0;
+    for (const node of nodes) {
+      if (!isElementVisibleInDoc(node)) continue;
+      if (node.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
+      let labelMatched = false;
+      const directAria = (node.dataset?.aiGuideLabel || node.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
+      if (directAria && slugifyFallbackField(directAria) === want) labelMatched = true;
+      if (!labelMatched && (node.getAttribute('role') === 'menuitem' || node.getAttribute('role') === 'menuitemradio')) {
+        const menuText = (node.textContent ?? '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
+        if (menuText && slugifyFallbackField(menuText) === want) labelMatched = true;
+      }
+      const labelledBy = !labelMatched ? node.getAttribute('aria-labelledby')?.trim() : undefined;
+      if (labelledBy) {
+        const text = labelledBy
+          .split(/\s+/)
+          .map(id => document.getElementById(id)?.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+          .filter(Boolean)
+          .join(' ')
+          .replace(/[*＊:：]+$/, '')
+          .trim();
+        if (text && slugifyFallbackField(text) === want) labelMatched = true;
+      }
+      if (!labelMatched) {
+        const fieldWrap = node.closest('.mist-field, .mist-form-row, [data-field]');
+        if (fieldWrap) {
+          const labelEl = fieldWrap.querySelector<HTMLElement>('.mist-field-label, .mist-label');
+          if (labelEl && !labelEl.contains(node)) {
+            const text = (labelEl.textContent ?? '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
+            if (text && slugifyFallbackField(text) === want) labelMatched = true;
+          }
         }
       }
-    }
-    if (labelMatched) {
-      matchedCount += 1;
-      if (matchedCount === occurrenceIndex) return node;
+      if (labelMatched) {
+        matchedCount += 1;
+        if (matchedCount === occurrenceIndex) return node;
+      }
     }
   }
   return null;
@@ -2174,7 +2209,11 @@ export class UiAgentExecutor {
     el: HTMLElement,
     value: string,
     token: number,
-  ): Promise<{ outcome: 'selected' | 'cancelled' | 'unavailable' } | { outcome: 'ambiguous' | 'unmatched'; suggestions: string[] }> {
+  ): Promise<
+    | { outcome: 'selected' | 'cancelled' | 'unavailable' }
+    | { outcome: 'sensitive'; item: HTMLElement }
+    | { outcome: 'ambiguous' | 'unmatched'; suggestions: string[] }
+  > {
     if (isControlUnavailable(el)) {
       return { outcome: 'unavailable' };
     }
@@ -2193,6 +2232,11 @@ export class UiAgentExecutor {
       // 未匹配或歧义时安全收起弹层防遮挡，且绝不误关外层模态表单
       this.closeCustomButtonCombobox(el, options);
       return { outcome: match.kind, suggestions: match.suggestions };
+    }
+
+    if (isSensitiveActionMenuItem(match.item)) {
+      match.item.focus?.();
+      return { outcome: 'sensitive', item: match.item };
     }
 
     match.item.click();
@@ -3071,6 +3115,26 @@ export class UiAgentExecutor {
           }
           const result = await this.selectCustomButtonCombobox(customTrigger, step.value ?? '', token);
           if (result.outcome === 'cancelled' || this.isCancelled(token)) return;
+          if (result.outcome === 'sensitive') {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            const itemLabel = (result.item.textContent ?? step.value ?? '').replace(/\s+/g, ' ').trim();
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: {
+                ...step,
+                action: 'confirm_gate',
+                requiresConfirm: true,
+                ...(itemLabel ? { tip: `${uiText('涉及敏感操作「')}${itemLabel}${uiText('」，请本人核对后点击确认')}` } : {}),
+              },
+              statusText: confirmStatusText(),
+              safetyDowngraded: true,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
           if (result.outcome === 'unavailable') {
             if (i === this.steps.length - 1) {
               lastStepSafetyDowngraded = true;

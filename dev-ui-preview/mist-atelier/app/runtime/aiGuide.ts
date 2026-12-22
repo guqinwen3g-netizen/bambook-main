@@ -24,10 +24,10 @@ import { normalizeGuideAliasBase } from './viewAliases';
 export { DEFAULT_AGENT_STEP_DELAY_MS, computeFieldGuideKey, resolveGuideElement };
 export type { AiGuideAction, AiGuideStep, UiAgentStatus };
 
-export const MAX_GUIDE_TARGETS = 64;
+export const MAX_GUIDE_TARGETS = 80;
 export const MAX_FORM_GUIDE_TARGETS = 96;
 export const MAX_GUIDE_STEPS = 10;
-export const MAX_CONTINUATION_ROUNDS = 4;
+export const MAX_CONTINUATION_ROUNDS = 6;
 export const DEFAULT_CONTINUATION_SETTLE_MS = 120;
 export const GUIDE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,64}(?:#\d{1,3})?|[a-z0-9][a-z0-9._-]{0,79})$/i;
 export const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
@@ -222,7 +222,7 @@ function inferTargetKind(el: HTMLElement, innerControl?: HTMLElement | null): Gu
   }
   if (tag === 'a' || role === 'link') return 'link';
   if ((role === 'row' || tag === 'tr') && el.getAttribute('data-clickable') === 'true') return 'link';
-  if (tag === 'button' || role === 'button' || role === 'row' || role === 'option') return 'button';
+  if (tag === 'button' || role === 'button' || role === 'row' || role === 'option' || role === 'menuitem' || role === 'menuitemradio') return 'button';
   if (innerControl) {
     const innerKind = inferTargetKind(innerControl);
     if (innerKind !== 'section') return innerKind;
@@ -247,6 +247,9 @@ function readExplicitSensitivity(el: HTMLElement, inner?: HTMLElement | null): b
     const direct = node.getAttribute('data-ai-sensitive') ?? node.dataset?.aiSensitive;
     if (direct === 'true') return true;
     if (direct === 'false') return false;
+    // ActionMenu 中的危险菜单项（data-tone="bad"）强制视为敏感动作，触发人工确认门禁
+    const role = (node.getAttribute('role') ?? '').toLowerCase();
+    if (role === 'menuitem' && node.dataset?.tone === 'bad') return true;
     return undefined;
   };
   const innerVal = check(inner);
@@ -303,11 +306,44 @@ const INTERACTIVE_SEMANTIC_SELECTOR = '[role="tab"], button[aria-pressed]:not(.m
 const CLICKABLE_CARD_SELECTOR = 'button.mist-task, button.mist-card.mist-stat, .mist-related > button';
 const MAIL_ITEM_SELECTOR = 'button[role="option"].mist-mail-item';
 const CLICKABLE_ROW_SELECTOR = 'div[role="row"][data-clickable="true"], tr[data-clickable="true"]';
+const OVERLAY_FIELD_QUERY_SELECTOR = 'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="option"], [role="menuitem"], [role="menuitemradio"], [role="row"][data-clickable="true"], button, [role="button"], a[href]';
 const FULL_PAGE_FORM_SELECTOR = '.mist-wizard, .mist-mail-composer, form.mist-form, [data-ai-guide-form="true"]';
-const MAX_CLICKABLE_ROWS = 5;
+const MAX_CLICKABLE_ROWS = 8;
 const MAX_CLICKABLE_CARDS = 8;
 const MAX_MAIL_ITEMS = 5;
 const MAX_RESERVED_FOOTER_BUTTONS = 6;
+const MAX_GENERAL_BODY_BUTTONS = 14;
+const MAX_ROW_ACTION_BUTTONS = 10;
+const MAX_FLOATING_MENU_ITEMS = 12;
+const INTENT_STOPWORDS_RE = /^(?:订单管理|订单列表|订单|操作|帮我|请帮我|进去|点进|点开|打开|提交|主单审批|审批|查看|一下|这个|那个|当前|页面|帮我点|给我|我想|需要|进行|处理|办理)$/;
+
+function extractIntentTokens(intentHint?: string): string[] {
+  const raw = (intentHint ?? '')
+    .toLowerCase()
+    .match(/[a-z]{2,4}-[a-z0-9-]{2,}|[a-z0-9]{4,}|[\u4e00-\u9fff]{2,}/gi) ?? [];
+  return Array.from(new Set(raw)).filter(t => !INTENT_STOPWORDS_RE.test(t));
+}
+
+function scoreTextByIntentTokens(text: string, tokens: readonly string[]): number {
+  if (!tokens.length || !text) return 0;
+  const lower = text.toLowerCase();
+  let score = 0;
+  for (const tok of tokens) {
+    if (lower.includes(tok)) score += /^[a-z]{2,4}-/.test(tok) ? 10 : 3;
+  }
+  return score;
+}
+
+/** 若按钮或下拉操作菜单位于 DataTable 表格行内，读取该行首列短名称作为展示上下文前缀，帮助模型区分不同行的同名按钮。 */
+function readTableRowContextPrefix(node: HTMLElement): string {
+  const row = node.closest<HTMLElement>('.mist-tr:not(.mist-thead), tbody tr, [role="row"]:not(.mist-thead)');
+  if (!row || row === node) return '';
+  const firstCell = row.querySelector<HTMLElement>(':scope > [role="cell"], :scope > td');
+  if (!firstCell || firstCell.contains(node)) return '';
+  const raw = (firstCell.textContent ?? '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  return collapseText(raw, 18, 32);
+}
 const DYNAMIC_ADD_ROW_BUTTON_RE = /(?:添加|新增|增加)(?:一行|明细|来源条目|条目|行|一笔|规格|尺码|颜色|卷号|成分|项目|纤维|工序|特殊加工|一?卷|装箱行|测量点|面料实测|实测|条件|候选|来样|参考样)|^(?:添加|新增|增加)\s*(?:行|明细|条目|条件|测量点|实测|候选|一?卷|工序|纤维|来样|参考样)$|^(?:上一步|下一步|返回.*|取消|关闭|继续编辑|放弃更改离开|编辑|查看.*|详情|展开.*|收起.*|筛选.*|重置.*|刷新|上一页|下一页|新建.*|新增.*|录入.*|试算.*|核算.*|预览.*|补齐余下.*|逐项配比|收起配比.*|按颜色.*|填写面料规格.*|分色分码.*|抄送.*|带入要求|按标准参数填入|同步到数量)|\b(?:add\s+(?:row|line|item|fiber|stage|roll|condition|point|sample)|next|prev|previous|back|edit|cancel|close|filter|reset|refresh)\b/i;
 
 function truncateCurrentValue(raw: string): string {
@@ -686,9 +722,23 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
   };
 
   const collectSemanticFields = (container: ParentNode, inModal: boolean, limit = MAX_GUIDE_TARGETS, tier1Limit = limit) => {
+    const intentTokens = extractIntentTokens(intentHint);
+    // 预计算与 AiGuideOverlay.resolveGuideElement 100% 同序的真实文档出现序号（1-based），确保意图重排后 field:<slug>#N 仍精准命中同一 DOM 节点
+    const docOccurrenceByNode = new Map<HTMLElement, number>();
+    const docKeyCounts = new Map<string, number>();
+    for (const candidate of container.querySelectorAll<HTMLElement>(OVERLAY_FIELD_QUERY_SELECTOR)) {
+      if (candidate.closest('[data-ai-guide-ignore="true"], .mist-side, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
+      if (!isGuideElementVisible(candidate, visibilityRoot)) continue;
+      const computed = computeFieldGuideKey(candidate);
+      if (!computed) continue;
+      const nextCount = (docKeyCounts.get(computed) ?? 0) + 1;
+      docKeyCounts.set(computed, nextCount);
+      docOccurrenceByNode.set(candidate, nextCount);
+    }
+
     const pushSemanticNode = (
       node: HTMLElement,
-      options: { allowRowSuffix?: boolean; cap?: number } = {},
+      options: { allowRowSuffix?: boolean; cap?: number; includeRowContext?: boolean } = {},
     ): boolean => {
       const effectiveCap = options.cap ?? limit;
       if (results.length >= effectiveCap) return false;
@@ -701,7 +751,8 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
 
       const labelRaw = readEnhancedGuideLabel(node);
       if (labelRaw && DISALLOWED_FIELD_LABEL_RE.test(labelRaw)) return false;
-      if (node.tagName.toLowerCase() === 'button' && node.getAttribute('role') !== 'combobox' && !labelRaw) return false;
+      const tagLower = node.tagName.toLowerCase();
+      if ((tagLower === 'button' || tagLower === 'a') && node.getAttribute('role') !== 'combobox' && !labelRaw) return false;
 
       let baseKey = computeFieldGuideKey(node);
       if (!baseKey && labelRaw) {
@@ -710,9 +761,16 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       }
       if (!baseKey || !GUIDE_TARGET_KEY_RE.test(baseKey) || isDisallowedGuideTarget(baseKey)) return false;
 
+      const docOccurrence = docOccurrenceByNode.get(node);
       let key = baseKey;
       let duplicateIndex = 1;
-      if (seen.has(baseKey)) {
+      if (docOccurrence && docOccurrence > 1) {
+        if (!options.allowRowSuffix) return false;
+        const exactSuffixed = `${baseKey}#${docOccurrence}`;
+        if (!GUIDE_TARGET_KEY_RE.test(exactSuffixed) || seen.has(exactSuffixed)) return false;
+        key = exactSuffixed;
+        duplicateIndex = docOccurrence;
+      } else if (seen.has(baseKey)) {
         if (!options.allowRowSuffix) return false;
         duplicateIndex = (fieldKeyCounts.get(baseKey) ?? 1) + 1;
         while (seen.has(`${baseKey}#${duplicateIndex}`)) duplicateIndex += 1;
@@ -720,7 +778,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
         if (!GUIDE_TARGET_KEY_RE.test(suffixed)) return false;
         key = suffixed;
       }
-      fieldKeyCounts.set(baseKey, duplicateIndex);
+      fieldKeyCounts.set(baseKey, Math.max(fieldKeyCounts.get(baseKey) ?? 0, duplicateIndex));
 
       seen.add(key);
       scannedNodes.add(node);
@@ -730,7 +788,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
         }
       }
       const explicitSensitive = readExplicitSensitivity(node);
-      const isClickableDataRow = (node.getAttribute('role') === 'row' || node.tagName.toLowerCase() === 'tr')
+      const isClickableDataRow = (node.getAttribute('role') === 'row' || tagLower === 'tr')
         && node.getAttribute('data-clickable') === 'true';
       let displayLabelRaw = labelRaw;
       if (isClickableDataRow) {
@@ -748,9 +806,14 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
               : compactHead;
           }
         }
+      } else if (options.includeRowContext || node.getAttribute('aria-haspopup') === 'menu') {
+        const rowPrefix = readTableRowContextPrefix(node);
+        if (rowPrefix && displayLabelRaw && !displayLabelRaw.includes(rowPrefix)) {
+          displayLabelRaw = `${rowPrefix} · ${displayLabelRaw}`;
+        }
       }
       const baseLabel = collapseText(displayLabelRaw || baseKey.slice(6), 44, 90) || key;
-      const label = duplicateIndex > 1 ? `${baseLabel} #${duplicateIndex}` : baseLabel;
+      const label = duplicateIndex > 1 && !baseLabel.includes(' · ') ? `${baseLabel} #${duplicateIndex}` : baseLabel;
       const kind = inferTargetKind(node);
       const active = readActiveState(node);
       const disabledMeta = readDisabledState(node);
@@ -830,7 +893,30 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
             if (scannedNodes.has(btn) || btn.hasAttribute('data-ai-guide') || btn.classList.contains('mist-preset-chip')) continue;
             const label = readEnhancedGuideLabel(btn);
             if (!label || !DYNAMIC_ADD_ROW_BUTTON_RE.test(label)) continue;
-            pushSemanticNode(btn, { allowRowSuffix: true });
+            pushSemanticNode(btn, { allowRowSuffix: true, includeRowContext: true });
+          }
+        }
+        // Tier 2B: 兜底覆盖卡片正文、详情面板等非表格区域中的默认/quiet 普通业务按钮与链接，消除隐形按钮盲区
+        if (results.length < limit) {
+          const bodyButtons = Array.from(
+            container.querySelectorAll<HTMLElement>(
+              'button:not(.mist-preset-chip):not([role="tab"]):not([role="radio"]):not([role="checkbox"]):not([role="switch"]), [role="button"]:not(.mist-preset-chip), a[href]',
+            ),
+          ).filter(btn => {
+            if (scannedNodes.has(btn) || btn.hasAttribute('data-ai-guide')) return false;
+            if (btn.classList.contains('mist-search-clear') || btn.classList.contains('mist-preset-chip')) return false;
+            if (btn.closest('.mist-tr, tbody tr, [role="row"], .mist-side, [data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) return false;
+            return isGuideElementVisible(btn, visibilityRoot);
+          });
+          const prioritizedBodyButtons = intentTokens.length > 0 && bodyButtons.length > MAX_GENERAL_BODY_BUTTONS
+            ? [...bodyButtons].sort((a, b) => scoreTextByIntentTokens(readEnhancedGuideLabel(b), intentTokens) - scoreTextByIntentTokens(readEnhancedGuideLabel(a), intentTokens))
+            : bodyButtons;
+          let bodyBtnCount = 0;
+          for (const btn of prioritizedBodyButtons) {
+            if (results.length >= limit || bodyBtnCount >= MAX_GENERAL_BODY_BUTTONS) break;
+            if (pushSemanticNode(btn, { allowRowSuffix: true })) {
+              bodyBtnCount += 1;
+            }
           }
         }
       }
@@ -844,7 +930,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       }
     }
 
-    // Tier 4: 可点击任务/指标/关联卡片、邮件列表项与 DataTable 可点击列表行（均设配额上限，防挤占表单字段）
+    // Tier 4: 可点击任务/指标/关联卡片、邮件列表项、DataTable 可点击列表行与表格行内操作按钮（均设配额上限，防挤占表单字段）
     if (!inModal && results.length < limit) {
       let cardCount = 0;
       for (const card of container.querySelectorAll<HTMLElement>(CLICKABLE_CARD_SELECTOR)) {
@@ -866,25 +952,8 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     if (results.length < limit) {
       let rowCount = 0;
       const rawRows = Array.from(container.querySelectorAll<HTMLElement>(CLICKABLE_ROW_SELECTOR));
-      const hintTokens = (intentHint ?? '')
-        .toLowerCase()
-        .match(/[a-z]{2,4}-[a-z0-9-]{2,}|[a-z0-9]{4,}|[\u4e00-\u9fff]{2,}/gi) ?? [];
-      const uniqueHintTokens = Array.from(new Set(hintTokens)).filter(
-        t => !/^(?:订单管理|订单列表|订单|操作|帮我|请帮我|进去|点进|点开|打开|提交|主单审批|审批|查看|一下|这个|那个|当前|页面)$/.test(t),
-      );
-      const prioritizedRows = uniqueHintTokens.length > 0 && rawRows.length > MAX_CLICKABLE_ROWS
-        ? [...rawRows].sort((a, b) => {
-            const textA = (a.textContent ?? '').toLowerCase();
-            const textB = (b.textContent ?? '').toLowerCase();
-            const scoreOf = (text: string) => {
-              let score = 0;
-              for (const tok of uniqueHintTokens) {
-                if (text.includes(tok)) score += /^[a-z]{2,4}-/.test(tok) ? 10 : 3;
-              }
-              return score;
-            };
-            return scoreOf(textB) - scoreOf(textA);
-          })
+      const prioritizedRows = intentTokens.length > 0 && rawRows.length > MAX_CLICKABLE_ROWS
+        ? [...rawRows].sort((a, b) => scoreTextByIntentTokens(b.textContent ?? '', intentTokens) - scoreTextByIntentTokens(a.textContent ?? '', intentTokens))
         : rawRows;
       for (const row of prioritizedRows) {
         if (results.length >= limit || rowCount >= MAX_CLICKABLE_ROWS) break;
@@ -893,10 +962,94 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
         }
       }
     }
+    // Tier 4B: 表格行内操作按钮（如非整行点击 DataTable 里的查看/编辑/核销/放行按钮），自动拼接行首单号上下文并按意图关键词优先入队
+    if (!inModal && results.length < limit) {
+      const rawRowButtons = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '.mist-tr:not(.mist-thead) button:not(.mist-preset-chip), .mist-tr:not(.mist-thead) [role="button"]:not(.mist-preset-chip), .mist-tr:not(.mist-thead) a[href], tbody tr button:not(.mist-preset-chip), tbody tr [role="button"]:not(.mist-preset-chip), tbody tr a[href]',
+        ),
+      ).filter(btn => {
+        if (scannedNodes.has(btn) || btn.hasAttribute('data-ai-guide')) return false;
+        if (btn.classList.contains('mist-search-clear')) return false;
+        if (btn.closest('thead, th, .mist-thead, [data-ai-guide-ignore="true"], .mist-side, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) return false;
+        return isGuideElementVisible(btn, visibilityRoot);
+      });
+      const prioritizedRowButtons = intentTokens.length > 0 && rawRowButtons.length > MAX_ROW_ACTION_BUTTONS
+        ? [...rawRowButtons].sort((a, b) => {
+            const rowA = a.closest<HTMLElement>('.mist-tr, tr');
+            const rowB = b.closest<HTMLElement>('.mist-tr, tr');
+            const scoreA = scoreTextByIntentTokens(`${rowA?.textContent ?? ''} ${readEnhancedGuideLabel(a)}`, intentTokens);
+            const scoreB = scoreTextByIntentTokens(`${rowB?.textContent ?? ''} ${readEnhancedGuideLabel(b)}`, intentTokens);
+            return scoreB - scoreA;
+          })
+        : rawRowButtons;
+      let rowBtnCount = 0;
+      for (const btn of prioritizedRowButtons) {
+        if (results.length >= limit || rowBtnCount >= MAX_ROW_ACTION_BUTTONS) break;
+        if (pushSemanticNode(btn, { allowRowSuffix: true, includeRowContext: true })) {
+          rowBtnCount += 1;
+        }
+      }
+    }
   };
 
-  // 1. 顶层阻塞式模态弹窗严格隔离（P1-1）：仅扫描弹窗内部控件，放宽表单配额至 96，绝不附带被遮挡的底层画布或侧边栏导航
+  // 0. 优先扫描当前打开的 Portal 浮动菜单（<ActionMenu> / <Dropdown> / 组织菜单等挂在 document.body 上的 [role="menu"]）
+  const collectOpenFloatingMenuItems = (inModalScope: boolean, cap: number) => {
+    if (typeof document === 'undefined' || results.length >= cap) return;
+    const menus = Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]')).filter(menu => {
+      if (menu.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) return false;
+      if (!isGuideElementVisible(menu, document)) return false;
+      if (topModal) {
+        if (topModal.contains(menu)) return true;
+        const owner = menu.dataset.mistOwner;
+        if (owner) return owner === topModal.id;
+        return !menu.closest('.mist-canvas, .mist-side');
+      }
+      return true;
+    });
+    let menuItemCount = 0;
+    for (const menu of menus) {
+      const items = menu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]');
+      for (const item of items) {
+        if (results.length >= cap || menuItemCount >= MAX_FLOATING_MENU_ITEMS) break;
+        if (scannedNodes.has(item) || !isGuideElementVisible(item, document)) continue;
+        const labelRaw = readEnhancedGuideLabel(item);
+        if (!labelRaw || DISALLOWED_FIELD_LABEL_RE.test(labelRaw)) continue;
+        const baseKey = computeFieldGuideKey(item) || `field:${slugifySemanticFieldToken(labelRaw)}`;
+        if (!baseKey || !GUIDE_TARGET_KEY_RE.test(baseKey) || isDisallowedGuideTarget(baseKey)) continue;
+        let key = baseKey;
+        let duplicateIndex = 1;
+        if (seen.has(baseKey)) {
+          duplicateIndex = (fieldKeyCounts.get(baseKey) ?? 1) + 1;
+          while (seen.has(`${baseKey}#${duplicateIndex}`)) duplicateIndex += 1;
+          const suffixed = `${baseKey}#${duplicateIndex}`;
+          if (!GUIDE_TARGET_KEY_RE.test(suffixed)) continue;
+          key = suffixed;
+        }
+        fieldKeyCounts.set(baseKey, duplicateIndex);
+        seen.add(key);
+        scannedNodes.add(item);
+        const sensitive = readExplicitSensitivity(item);
+        const active = readActiveState(item);
+        const disabledMeta = readDisabledState(item);
+        const label = collapseText(labelRaw, 44, 90) || key;
+        results.push({
+          key,
+          label: duplicateIndex > 1 ? `${label} #${duplicateIndex}` : label,
+          kind: 'button',
+          ...(active ? { active: true } : {}),
+          ...disabledMeta,
+          ...(inModalScope ? { inModal: true } : {}),
+          ...(sensitive !== undefined ? { sensitive } : {}),
+        });
+        menuItemCount += 1;
+      }
+    }
+  };
+
+  // 1. 顶层阻塞式模态弹窗严格隔离（P1-1）：仅扫描弹窗内部控件（含归属本弹窗的 Portal 浮动菜单），放宽表单配额至 96，绝不附带被遮挡的底层画布或侧边栏导航
   if (topModal) {
+    collectOpenFloatingMenuItems(true, MAX_FORM_GUIDE_TARGETS);
     collect(topModal.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, inModal: true, limit: MAX_FORM_GUIDE_TARGETS });
     collectSemanticFields(topModal, true, MAX_FORM_GUIDE_TARGETS, MAX_FORM_GUIDE_TARGETS);
     return results;
@@ -926,7 +1079,8 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     ? Math.max(nonNavSemanticLimit, effectiveMaxTargets - Math.min(navCount, 6))
     : nonNavSemanticLimit;
 
-  // 2. 扫描主画布 .mist-canvas 业务控件，再补充其余非侧栏区域控件（兼容无外壳的单测与浮层）
+  // 2. 先采集已打开的 Portal 浮动菜单，再扫描主画布 .mist-canvas 业务控件，补充其余非侧栏区域控件（兼容无外壳的单测与浮层）
+  collectOpenFloatingMenuItems(false, nonNavSemanticLimit);
   if (canvas) {
     collect(canvas.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, limit: effectiveMaxTargets });
     collectSemanticFields(canvas, false, nonNavSemanticLimit, tier1Limit);

@@ -733,7 +733,7 @@ export function ProductionPage() {
         return {
           label:item.label,
           done:item.ok,
-          note:hasActions?<>{item.detail}{canQuickRegister&&<> <Button variant="quiet" size="sm" onClick={()=>openQuickSample(meta!)}>{uiText('快捷登记')}</Button></>}{canInlineQc&&<> <Button variant="quiet" size="sm" onClick={()=>setQcReviewTaskId(task!.id)}>{uiText(needsConfirm?'查看报告并确认':'查看报告并继续')}</Button></>}{canGoTarget&&<> <Button variant="quiet" size="sm" onClick={()=>go(item.target!.view,item.target!.id,item.target!.view==='samples'&&selected?{productionId:selected.id}:undefined)}>{uiText('去处理')}</Button></>}</>:item.detail,
+          note:hasActions?<>{item.detail}{canQuickRegister&&<> <Button variant="quiet" size="sm" data-ai-sensitive="false" onClick={()=>openQuickSample(meta!)}>{uiText('快捷登记')}</Button></>}{canInlineQc&&<> <Button variant="quiet" size="sm" data-ai-sensitive="false" onClick={()=>setQcReviewTaskId(task!.id)}>{uiText(needsConfirm?'查看报告并确认':'查看报告并继续')}</Button></>}{canGoTarget&&<> <Button variant="quiet" size="sm" data-ai-sensitive="false" onClick={()=>go(item.target!.view,item.target!.id,item.target!.view==='samples'&&selected?{productionId:selected.id}:undefined)}>{uiText('去处理')}</Button></>}</>:item.detail,
           noteTone:item.ok?undefined:'bad',
         };
       })}/></div>}
