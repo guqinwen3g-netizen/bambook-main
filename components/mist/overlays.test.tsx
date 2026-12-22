@@ -1245,3 +1245,30 @@ it('W6-C: clamps Dialog width with safe-area insets and preserves dynamic entity
     setInterfaceLanguage('zh-CN');
   }
 });
+
+it('W7-B2 P1-10: exposes non-disabled ActionMenu labels via data-ai-guide-options respecting preserveLabel and locale', async () => {
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  try {
+    const h = render(
+      <MistRoot>
+        <ActionMenu
+          label="更多操作"
+          icon={MoreHorizontal}
+          items={[
+            { label: '查看', onSelect: vi.fn() },
+            { label: '确认关闭', preserveLabel: true, onSelect: vi.fn() },
+            { label: '禁用项', disabled: true, onSelect: vi.fn() } as any,
+          ]}
+        />
+      </MistRoot>,
+    );
+    const trigger = h.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    expect(trigger).not.toBeNull();
+    const rawOpts = trigger.getAttribute('data-ai-guide-options');
+    expect(rawOpts).not.toBeNull();
+    expect(JSON.parse(rawOpts!)).toEqual(['View', '确认关闭']);
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
+});

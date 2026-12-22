@@ -427,8 +427,11 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
     document.addEventListener('pointerdown', h); return () => document.removeEventListener('pointerdown', h);
   }, [open]);
   const move = (i: number) => { setActive(i); menu.current?.querySelectorAll<HTMLButtonElement>('button')[i]?.focus(); };
+  const aiGuideOptions = serializeAiGuideOptions(
+    items.filter(it => !(it as { disabled?: boolean }).disabled).map(it => it.preserveLabel ? it.label : uiText(it.label)),
+  );
   return <span ref={wrap} className={'mist-menu-wrap' + (className ? ' ' + className : '')} data-open={open || undefined}>
-    <IconButton size={size} icon={icon} label={label} preserveLabel={preserveLabel} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
+    <IconButton size={size} icon={icon} label={label} preserveLabel={preserveLabel} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} data-ai-guide-options={aiGuideOptions} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
     {open && <Portal><div ref={menu} id={id} className="mist-menu mist-action-menu" role="menu" tabIndex={-1} aria-label={preserveLabel ? label : uiText(label)} style={position}
       data-mist-owner={trigger()?.closest('[role="dialog"]')?.id || undefined}
       onKeyDown={e => { if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) { e.preventDefault(); if (!items.length) return; const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (() => { const down = e.key === 'ArrowDown'; return active < 0 ? (down ? 0 : items.length - 1) : (active + (down ? 1 : -1) + items.length) % items.length; })(); move(next); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); } }}>

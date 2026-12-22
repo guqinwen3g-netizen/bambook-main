@@ -3847,4 +3847,122 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       window.history.replaceState(null, '', prevUrl);
     }
   });
+
+  it('W7-B2 P1-10 & P2-14: selects Segmented/Tabs/direct option buttons, fills Slider range input, and animates wrapped text input typing', async () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    document.body.append(root);
+
+    // 1) Segmented control
+    const segGroup = document.createElement('div');
+    segGroup.className = 'mist-seg';
+    segGroup.setAttribute('role', 'group');
+    segGroup.setAttribute('aria-label', '视图模式');
+    segGroup.dataset.aiGuide = 'orders.view-seg';
+    const segClicks: string[] = [];
+    const segBtns = ['全部', '进行中', '已归档'].map((label, idx) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.setAttribute('aria-pressed', idx === 0 ? 'true' : 'false');
+      b.addEventListener('click', () => {
+        segClicks.push(label);
+        segBtns.forEach(item => item.setAttribute('aria-pressed', item === b ? 'true' : 'false'));
+      });
+      setBox(b, 72, 32, 20 + idx * 80, 20);
+      return b;
+    });
+    segGroup.append(...segBtns);
+    setBox(segGroup, 260, 36, 20, 20);
+
+    // 2) Tabs control (including .mist-tab-count badge)
+    const tabList = document.createElement('div');
+    tabList.className = 'mist-tabs';
+    tabList.setAttribute('role', 'tablist');
+    tabList.dataset.aiGuide = 'orders.tabs';
+    const tabClicks: string[] = [];
+    const tabDefs = [{ label: '待审批', count: 12 }, { label: '已完成', count: 4 }];
+    const tabBtns = tabDefs.map((def, idx) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', idx === 0 ? 'true' : 'false');
+      b.innerHTML = `${def.label}<span class="mist-tab-count">${def.count}</span>`;
+      b.addEventListener('click', () => {
+        tabClicks.push(def.label);
+        tabBtns.forEach(item => item.setAttribute('aria-selected', item === b ? 'true' : 'false'));
+      });
+      setBox(b, 96, 36, 20 + idx * 100, 72);
+      return b;
+    });
+    tabList.append(...tabBtns);
+    setBox(tabList, 240, 38, 20, 72);
+
+    // 3) Directly targeted single tab button
+    tabBtns[1].dataset.aiGuide = 'orders.tab-done';
+
+    // 4) Slider input[type="range"]
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = '100';
+    slider.value = '20';
+    slider.dataset.aiGuide = 'qc.threshold';
+    const sliderEvents: string[] = [];
+    slider.addEventListener('input', () => sliderEvents.push(`input:${slider.value}`));
+    slider.addEventListener('change', () => sliderEvents.push(`change:${slider.value}`));
+    setBox(slider, 200, 20, 20, 128);
+
+    // 5) Wrapped plain text input (.mist-field container with data-ai-guide)
+    const fieldWrap = document.createElement('div');
+    fieldWrap.className = 'mist-field';
+    fieldWrap.dataset.aiGuide = 'order.remark';
+    const innerInput = document.createElement('input');
+    innerInput.type = 'text';
+    const intermediateValues: string[] = [];
+    innerInput.addEventListener('input', () => intermediateValues.push(innerInput.value));
+    fieldWrap.append(innerInput);
+    setBox(fieldWrap, 220, 36, 20, 168);
+    setBox(innerInput, 220, 36, 20, 168);
+
+    root.append(segGroup, tabList, slider, fieldWrap);
+
+    try {
+      const exec = new UiAgentExecutor({ stepDelayMs: 0, getRoot: () => root });
+      await act(async () => {
+        exec.start([
+          { target: 'orders.view-seg', title: '切到进行中', tip: '筛选', action: 'select', value: '进行' },
+          // 再次选择已选中的「进行中」应幂等跳过，不重复点击
+          { target: 'orders.view-seg', title: '确认进行中', tip: '已选', action: 'select', value: '进行中' },
+          { target: 'orders.tabs', title: '切到已完成页签', tip: '页签', action: 'select', value: '已完成' },
+          { target: 'orders.tab-done', title: '直接选中已完成', tip: '已选', action: 'select', value: '已完成' },
+          { target: 'qc.threshold', title: '设置阈值', tip: '滑杆', action: 'fill', value: '75' },
+        ]);
+        await new Promise(r => setTimeout(r, 40));
+      });
+      expect(exec.getState().status).toBe('completed');
+      expect(segClicks).toEqual(['进行中']);
+      expect(segBtns[1].getAttribute('aria-pressed')).toBe('true');
+      expect(tabClicks).toEqual(['已完成']);
+      expect(tabBtns[1].getAttribute('aria-selected')).toBe('true');
+      expect(slider.value).toBe('75');
+      expect(sliderEvents).toEqual(['input:75', 'change:75']);
+
+      // P2-14: Wrapped input animates progressively when stepDelayMs > 0
+      const typingExec = new UiAgentExecutor({ stepDelayMs: 25, getRoot: () => root });
+      await act(async () => {
+        typingExec.start([
+          { target: 'order.remark', title: '填写备注', tip: '输入', action: 'fill', value: '优先安排打样' },
+        ]);
+        await new Promise(r => setTimeout(r, 700));
+      });
+      expect(typingExec.getState().status).toBe('completed');
+      expect(innerInput.value).toBe('优先安排打样');
+      expect(intermediateValues.length).toBeGreaterThan(1);
+      expect(intermediateValues[0]).not.toBe('优先安排打样');
+      expect(intermediateValues.at(-1)).toBe('优先安排打样');
+    } finally {
+      root.remove();
+    }
+  });
 });

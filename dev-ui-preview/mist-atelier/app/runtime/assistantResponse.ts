@@ -53,6 +53,65 @@ const MAX_GUIDE_STEP_VALUE_LENGTH = 200;
 const MAX_GUIDE_FILL_VALUE_LENGTH = 4000;
 const MAX_GUIDE_TITLE_LENGTH = 40;
 const MAX_GUIDE_TIP_LENGTH = 120;
+const GUIDE_FENCE_KEYWORD = 'bambook-guide';
+const GUIDE_FENCE_START_RE = /(?<!`)`{3,}[ \t]{0,16}bambook-guide/i;
+
+function trailingGuideFenceHoldLength(lower: string): number {
+  const trailingTicks = lower.match(/`{1,2}$/);
+  if (trailingTicks && !lower.endsWith('```')) {
+    return trailingTicks[0].length;
+  }
+  const tailMatch = lower.match(/`{3,}[ \t]{0,16}([a-z-]*)$/);
+  if (tailMatch) {
+    const after = tailMatch[1];
+    if (after.length < GUIDE_FENCE_KEYWORD.length && GUIDE_FENCE_KEYWORD.startsWith(after)) {
+      return tailMatch[0].length;
+    }
+  }
+  return 0;
+}
+
+/**
+ * 流式 SSE 缓冲过滤器：跨 chunk 精准识别并截断 ```bambook-guide 代码块，防止前端闪烁裸 JSON。
+ */
+export function createGuideBlockDeltaFilter(onDelta: (chunk: string) => void) {
+  let pending = '';
+  let suppressed = false;
+
+  const push = (chunk: string) => {
+    if (suppressed || !chunk) return;
+    const buf = pending + chunk;
+    const lower = buf.toLowerCase();
+    const fenceMatch = GUIDE_FENCE_START_RE.exec(lower);
+    if (fenceMatch) {
+      const before = buf.slice(0, fenceMatch.index).replace(/\n+$/, '');
+      if (before) onDelta(before);
+      pending = '';
+      suppressed = true;
+      return;
+    }
+
+    const hold = trailingGuideFenceHoldLength(lower);
+    if (hold > 0) {
+      const splitAt = buf.length - hold;
+      const safe = buf.slice(0, splitAt).replace(/\n+$/, '');
+      if (safe) onDelta(safe);
+      pending = buf.slice(safe.length);
+    } else {
+      onDelta(buf);
+      pending = '';
+    }
+  };
+
+  const flush = () => {
+    if (!suppressed && pending) {
+      onDelta(pending);
+      pending = '';
+    }
+  };
+
+  return { push, flush };
+}
 
 function normalizeGuideCopy(raw: string, maxLen: number): string {
   const cleaned = raw.replace(/\s+/g, ' ').trim();

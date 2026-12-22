@@ -1408,4 +1408,101 @@ it('W2-C: keeps ManualLink href synced with useOptionalMistSession role changes'
   expect(findManualHref()).toContain('#role-finance');
 });
 
+it('W7-B2 P1-9: streams guide continuation turns via SSE while filtering split bambook-guide fences and keeping JSON fallback', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount();
+    const rootEl = host.querySelector('.mist-root')!;
+    const canvasEl = rootEl.querySelector('.mist-canvas') ?? rootEl;
+    const openBtn = document.createElement('button');
+    openBtn.dataset.aiGuide = 'w7b2.open-form';
+    openBtn.dataset.aiGuideLabel = '打开续接表单';
+    openBtn.textContent = '打开续接表单';
+    openBtn.getBoundingClientRect = () => ({ x: 100, y: 100, left: 100, top: 100, width: 140, height: 34, right: 240, bottom: 134, toJSON: () => ({}) });
+    canvasEl.append(openBtn);
+
+    // 第 1 轮：点击开窗并声明 continueAfterMount: true
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '正在打开表单。',
+      revision: 4,
+      sources: [],
+      guideSteps: [
+        { target: 'w7b2.open-form', title: '打开表单', tip: '点击开窗', action: 'click', continueAfterMount: true },
+      ],
+    }));
+
+    // 第 2 轮（SSE 续接）：跨 chunk 推送纯文本与被截断的 ```bambook-guide 围栏，再发 done
+    const encoder = new TextEncoder();
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const sseStream = new ReadableStream<Uint8Array>({
+      start(ctrl) {
+        streamController = ctrl;
+      },
+    });
+    bridge.fetch.mockResolvedValueOnce(new Response(sseStream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    }));
+
+    await open();
+    await send('帮我打开续接表单');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    expect(bridge.fetch).toHaveBeenCalledTimes(2);
+    const contHeaders = bridge.fetch.mock.calls[1][1].headers as Record<string, string>;
+    expect(contHeaders.Accept).toBe('text/event-stream, application/json');
+
+    // 分片推送：先推送可见文案 + 半截围栏前缀 "```bam"，不得泄漏围栏或裸 JSON
+    await act(async () => {
+      streamController!.enqueue(encoder.encode('event: delta\ndata: {"chunk":"请补充"}\n\n'));
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    await act(async () => {
+      streamController!.enqueue(encoder.encode('event: delta\ndata: {"chunk":"客户名称。\\n```bam"}\n\n'));
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    await act(async () => {
+      streamController!.enqueue(encoder.encode('event: delta\ndata: {"chunk":"book-guide\\n[{\\"target\\":\\"x\\"}]\\n```"}\n\n'));
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    // 提前收起后展开或在 done 前检查已实时渲染的流式文本（且无 bambook-guide 泄漏）
+    const activeDrawerBeforeDone = document.body.querySelector<HTMLElement>('.mist-ai-float');
+    if (activeDrawerBeforeDone) {
+      expect(activeDrawerBeforeDone.textContent).toContain('请补充客户名称。');
+      expect(activeDrawerBeforeDone.textContent).not.toContain('bambook-guide');
+    }
+
+    await act(async () => {
+      streamController!.enqueue(encoder.encode(
+        `event: done\ndata: ${JSON.stringify({
+          mode: 'read_only',
+          text: '请补充客户名称。',
+          revision: 4,
+          sources: [],
+          guideSteps: [],
+        })}\n\n`,
+      ));
+      streamController!.close();
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    const expandBtn = queryByRole(document.body, 'button', { name: uiText('展开小竹') });
+    if (expandBtn) await click(expandBtn);
+    const expandedDrawer = document.body.querySelector<HTMLElement>('.mist-ai-float');
+    expect(expandedDrawer?.textContent).toContain('请补充客户名称。');
+    expect(expandedDrawer?.textContent).not.toContain('bambook-guide');
+    // 确保流式气泡原地收敛，不重复插入两条相同回复
+    const matches = (expandedDrawer?.textContent ?? '').match(/请补充客户名称。/g) ?? [];
+    expect(matches).toHaveLength(1);
+
+    openBtn.remove();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

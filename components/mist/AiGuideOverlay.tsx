@@ -1675,7 +1675,7 @@ export function AiGuideOverlay({
               ref={cardRef}
               className="mist-guide-card"
               role="region"
-              aria-label={uiText('AI 引导')}
+              aria-label={uiText('小竹引导')}
               data-placement={cardPos?.placement}
               data-ai-guide-modal={modalRelay ? 'true' : undefined}
               data-agent-status={agentMode ? agentStatus : undefined}
@@ -1686,7 +1686,7 @@ export function AiGuideOverlay({
                 <span className="mist-guide-step">
                   {agentMode && (step.action === 'confirm_gate' || step.requiresConfirm)
                     ? uiText('小竹协同 · 待你确认')
-                    : ui`AI 引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
+                    : ui`小竹引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
                 </span>
                 <IconButton icon={X} label="结束引导" size="sm" onClick={onClose} />
               </div>
