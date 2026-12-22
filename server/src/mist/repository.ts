@@ -16,7 +16,7 @@ import {assertCustomerCommandFieldAuthority} from '../shared/mistCustomerFieldAu
 import {isCalendarDay, mistBusinessDate, mistBusinessInstant} from '../shared/mistBusinessClock';
 import { EMAIL_SERVER_COMMAND, emailAccountAccessible, emailBusinessOwner, emailLinkTarget, type EmailAccount } from '../shared/mistEmail';
 import { emailAnalysisHash } from './mail/intelligence';
-import { resolveActorChineseRoleLabels } from './xiaozhuPersona';
+import { buildActorWorkspaceSummary, resolveActorChineseRoleLabels } from './xiaozhuPersona';
 import { platformBusinessDate } from '../shared/mistPlatform';
 import { createHash, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
@@ -512,6 +512,8 @@ export class MistRepository {
         ...(actor.roleIds?{roleIds:[...actor.roleIds]}:{}),
         permissions:actor.permissions??[],
         ...(actor.departmentIds?{departmentIds:[...actor.departmentIds]}:{}),
+        ...(actor.businessAttributes?.length?{businessAttributes:[...actor.businessAttributes]}:{}),
+        ...(actor.globalBusinessScope?{globalBusinessScope:true}:{}),
         authorizationLoaded:actor.authorizationLoaded,
         ...(actor.permissionCeiling!==undefined?{permissionCeiling:[...actor.permissionCeiling]}:{}),
         ...(isAgentActor(prior)?{
@@ -523,13 +525,30 @@ export class MistRepository {
       } as TokenPayload;
       const roleLabels=resolveActorChineseRoleLabels(actor);
       const companyName=(row.state?.settings?.workspaceName||row.name||'').trim();
-      const userName=(actor.displayName||'').trim();
+      let departmentNames:string[]|undefined;
+      if(actor.companyId&&actor.departmentIds?.length&&typeof db.department?.findMany==='function'){
+        const deptRows:Array<{name?:string|null}>=await db.department.findMany({
+          where:{id:{in:actor.departmentIds},companyId:actor.companyId,status:'active'},
+          select:{name:true},
+        });
+        departmentNames=deptRows.map(d=>typeof d?.name==='string'?d.name.trim():'').filter(Boolean);
+      }
+      const businessAt=this.context(actor,row.state).now;
+      const summary=buildActorWorkspaceSummary(actor,{
+        workspaceName:companyName,
+        roleLabels,
+        ...(departmentNames?.length?{departmentNames}:{}),
+        today:platformBusinessDate(businessAt),
+      });
       const actorContext={
-        ...(userName?{userName}:{}),
-        ...(roleLabels.length?{roleLabels}:{}),
-        ...(companyName?{companyName}:{}),
+        ...(summary.user.name?{userName:summary.user.name}:{}),
+        ...(summary.user.primaryRole?{primaryRole:summary.user.primaryRole}:{}),
+        ...(summary.user.roles.length?{roleLabels:summary.user.roles}:{}),
+        ...(summary.user.departments.length?{departments:summary.user.departments}:{}),
+        ...(summary.user.businessLines.length?{businessLines:summary.user.businessLines}:{}),
+        ...(summary.company.name?{companyName:summary.company.name}:{}),
       };
-      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),...(c.lastProposalDecision?.at?{lastProposalDecisionAt:c.lastProposalDecision.at}:{}),steps,decisions,actor:promptActor,...(Object.keys(actorContext).length?{actorContext}:{}),...(dailyRoom!==undefined?{dailyRoom}:{}),...(c.automationTestRun?{automationTestRun:true}:{})};});
+      return{task,locale:c.locale??'zh-CN',businessAt,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),...(c.lastProposalDecision?.at?{lastProposalDecisionAt:c.lastProposalDecision.at}:{}),steps,decisions,actor:promptActor,...(Object.keys(actorContext).length?{actorContext}:{}),...(dailyRoom!==undefined?{dailyRoom}:{}),...(c.automationTestRun?{automationTestRun:true}:{})};});
   }
   async platformTaskReadRequirements(prior:AgentActor,options?:{lightweight?:boolean}){
     const lease=prior.agentTaskLease;

@@ -28,6 +28,10 @@ export function officeKind(file: { name: string; mimeType: string }): OfficeKind
   const ext = /\.(docx|xlsx|pptx)$/i.exec(file.name)?.[1]?.toLowerCase() as OfficeKind | undefined;
   return ext ?? (Object.keys(OFFICE_MIME) as OfficeKind[]).find(k => OFFICE_MIME[k].test(file.mimeType));
 }
+export function isSpreadsheetFile(file: { name: string; mimeType?: string }): boolean {
+  return /\.(xlsx|xls)$/i.test(file.name)
+    || /spreadsheetml\.sheet|application\/vnd\.ms-excel/i.test(file.mimeType ?? '');
+}
 export const LEGACY_OFFICE = /\.(doc|ppt)$/i;
 
 class OfficeLimit extends Error {
@@ -330,6 +334,76 @@ const columnIndex = (ref: string | undefined, fallback: number) => {
 };
 const cellText = (s: string) => s.replace(/[\t\r\n]+/g, ' ').trim();
 
+function parseSheetCellValue(
+  head: string,
+  body: string,
+  shared: string[],
+  dates: Set<number>,
+  date1904: boolean,
+): string {
+  const type = attr(' ' + head, 't'), style = Number(attr(' ' + head, 's') ?? -1);
+  let raw: string | undefined;
+  if (body) forEachElement(body, 'v', (_vAttrs, vBody) => { raw = vBody; return false; }, false);
+  let value = '';
+  if (type === 's') value = shared[Number(raw)] ?? '';
+  else if (type === 'inlineStr') {
+    const textParts: string[] = [];
+    forEachElement(body, 't', (_tAttrs, tBody) => { textParts.push(decodeXml(tBody)); }, false);
+    value = textParts.join('');
+  }
+  else if (type === 'b') value = raw === '1' ? 'TRUE' : raw === '0' ? 'FALSE' : '';
+  else if (raw !== undefined) {
+    const v = decodeXml(raw);
+    const n = Number(v);
+    value = (!type || type === 'n') && dates.has(style) && Number.isFinite(n) ? serialDate(n, date1904) : v;
+  }
+  return cellText(value);
+}
+
+type SheetMeta = {
+  totalRows: number;
+  totalCols: number;
+  headerPreview: string;
+  columnsTruncated: boolean;
+};
+
+function inspectSheetMeta(xml: string, shared: string[], dates: Set<number>, date1904: boolean): SheetMeta {
+  let totalRows = 0;
+  let totalCols = 0;
+  let headerPreview = '';
+  let columnsTruncated = false;
+  forEachElement(xml, 'row', (_rowAttrs, rowBody) => {
+    let next = 0;
+    let rowMaxCol = 0;
+    let hasValue = false;
+    const headerCells: string[] = [];
+    forEachElement(rowBody, 'c', (head, body) => {
+      const col = columnIndex(attr(' ' + head, 'r'), next);
+      next = col + 1;
+      if (col >= COLUMNS_MAX) {
+        columnsTruncated = true;
+        if (col + 1 > rowMaxCol) rowMaxCol = col + 1;
+        return;
+      }
+      const text = parseSheetCellValue(head, body, shared, dates, date1904);
+      if (text) {
+        hasValue = true;
+        if (col + 1 > rowMaxCol) rowMaxCol = col + 1;
+        if (!headerPreview && headerCells.length < 8) {
+          headerCells.push(text.slice(0, 24));
+        }
+      }
+    }, true);
+    if (!hasValue) return;
+    totalRows++;
+    if (rowMaxCol > totalCols) totalCols = rowMaxCol;
+    if (!headerPreview && headerCells.length) {
+      headerPreview = headerCells.join(' / ').slice(0, 80);
+    }
+  }, false);
+  return { totalRows, totalCols, headerPreview, columnsTruncated };
+}
+
 export function sheetRows(xml: string, shared: string[], dates: Set<number>, date1904: boolean, budget: number): { lines: string[]; truncated: boolean } {
   const lines: string[] = []; let used = 0, truncated = false;
   forEachElement(xml, 'row', (_rowAttrs, rowBody) => {
@@ -337,19 +411,7 @@ export function sheetRows(xml: string, shared: string[], dates: Set<number>, dat
     forEachElement(rowBody, 'c', (head, body) => {
       const col = columnIndex(attr(' ' + head, 'r'), next); next = col + 1;
       if (col >= COLUMNS_MAX) { truncated = true; return; }
-      const type = attr(' ' + head, 't'), style = Number(attr(' ' + head, 's') ?? -1);
-      let raw: string | undefined;
-      if (body) forEachElement(body, 'v', (_vAttrs, vBody) => { raw = vBody; return false; }, false);
-      let value = '';
-      if (type === 's') value = shared[Number(raw)] ?? '';
-      else if (type === 'inlineStr') {
-        const textParts: string[] = [];
-        forEachElement(body, 't', (_tAttrs, tBody) => { textParts.push(decodeXml(tBody)); }, false);
-        value = textParts.join('');
-      }
-      else if (type === 'b') value = raw === '1' ? 'TRUE' : raw === '0' ? 'FALSE' : '';
-      else if (raw !== undefined) { const v = decodeXml(raw); const n = Number(v); value = (!type || type === 'n') && dates.has(style) && Number.isFinite(n) ? serialDate(n, date1904) : v; }
-      cells[col] = cellText(value);
+      cells[col] = parseSheetCellValue(head, body, shared, dates, date1904);
     }, true);
     while (cells.length && !cells[cells.length - 1]) cells.pop();
     if (!cells.length) return;
@@ -411,16 +473,39 @@ async function xlsxText(read: (p: string) => Promise<string | undefined>, limit:
     if (state === 'hidden' || state === 'veryHidden') return;
     sheets.push({ name: attr(attrs, 'name') ?? '', rid: attr(attrs, 'r:id') });
   });
-  const parts: string[] = []; let truncated = sheets.length > SHEETS_MAX, used = 0;
+  const sheetsTruncated = sheets.length > SHEETS_MAX;
+  const loadedSheets: Array<{ name: string; xml: string; meta: SheetMeta }> = [];
   for (const sheet of sheets.slice(0, SHEETS_MAX)) {
     const path = sheet.rid && target.get(sheet.rid);
     const xml = path ? await read(path) : undefined;
     if (!xml) throw new Error('Missing worksheet');
+    loadedSheets.push({ name: sheet.name, xml, meta: inspectSheetMeta(xml, shared, dates, date1904) });
+  }
+  const summaryLines = [
+    `## 表格结构摘要（共 ${sheets.length} 个工作表${sheetsTruncated ? `，仅提取前 ${SHEETS_MAX} 个，其余已省略` : ''}）`,
+    ...loadedSheets.map(({ name, meta }) => {
+      const colNote = meta.columnsTruncated ? `（超过 ${COLUMNS_MAX} 列，右侧列已截断）` : '';
+      const preview = meta.headerPreview ? ` | 表头：${meta.headerPreview}` : '';
+      return `- ${name}：${meta.totalRows} 行 × ${meta.totalCols} 列${colNote}${preview}`;
+    }),
+  ];
+  const fullSummary = summaryLines.join('\n');
+  const maxSummaryBudget = Math.min(Math.floor(limit * 0.4), 1_500);
+  const parts: string[] = [];
+  let truncated = sheetsTruncated;
+  let used = 0;
+  if (loadedSheets.length > 0 && maxSummaryBudget >= 32) {
+    const summaryBlock = fullSummary.length <= maxSummaryBudget ? fullSummary : fullSummary.slice(0, maxSummaryBudget);
+    parts.push(summaryBlock);
+    used += summaryBlock.length + 2;
+  }
+  for (const sheet of loadedSheets) {
     const head = `## 工作表：${sheet.name}`;
-    const { lines, truncated: cut } = sheetRows(xml, shared, dates, date1904, Math.max(0, limit - used - head.length - 2));
-    truncated ||= cut;
-    const block = [head, ...(lines.length ? lines : [cut?'（正文超出本次摘录范围）':'（空）'])].join('\n');
-    parts.push(block); used += block.length + 2;
+    const { lines, truncated: cut } = sheetRows(sheet.xml, shared, dates, date1904, Math.max(0, limit - used - head.length - 2));
+    truncated ||= cut || sheet.meta.columnsTruncated;
+    const block = [head, ...(lines.length ? lines : [cut ? '（正文超出本次摘录范围）' : '（空）'])].join('\n');
+    parts.push(block);
+    used += block.length + 2;
     if (used >= limit) { truncated = true; break; }
   }
   return { text: parts.join('\n\n'), truncated, sheets: sheets.map(s => s.name) };

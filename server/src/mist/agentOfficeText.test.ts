@@ -30,8 +30,10 @@ it('reads Excel sheets with shared strings, dates as dates, and skips hidden she
   const r = await extractFileText({ name: 'PL.xlsx', mimeType: '' }, await zip(files), 2000);
   expect(r.kind).toBe('xlsx');
   expect(r.sheets).toEqual(['装箱单']);
-  expect(r.text).toBe('## 工作表：装箱单\n箱号\t\t交期\n12\tCedar & Crown\t2026-12-01');
-  const small = await extractFileText({ name: 'PL.xlsx', mimeType: '' }, await zip(files), 200);
+  expect(r.text).toContain('## 表格结构摘要（共 1 个工作表）');
+  expect(r.text).toContain('- 装箱单：2 行 × 3 列 | 表头：箱号 / 交期');
+  expect(r.text).toContain('## 工作表：装箱单\n箱号\t\t交期\n12\tCedar & Crown\t2026-12-01');
+  const small = await extractFileText({ name: 'PL.xlsx', mimeType: '' }, await zip(files), 250);
   expect(small.truncated).toBe(false);
 });
 
@@ -254,7 +256,7 @@ it('handles 20,000 unclosed "[" in custom numFmt formatCode in <100ms and caches
   const elapsed = performance.now() - t0;
   console.log(`[ReDoS check] xlsx numFmt 20k '[' x200 xf: ${elapsed.toFixed(2)}ms`);
   expect(elapsed).toBeLessThan(100);
-  expect(result.text).toBe('## 工作表：S\n46357\t2026-12-01\t46357\t46357');
+  expect(result.text).toContain('## 工作表：S\n46357\t2026-12-01\t46357\t46357');
 });
 
 it('stops reading later PPTX slides once accumulated text reaches limit (W163)', async () => {
@@ -326,7 +328,8 @@ it('supports valid XML 1.0 single-quoted attributes and matches the opening quot
   const r = await extractFileText({ name: 'single-quote.xlsx', mimeType: '' }, await zip(files), 2000);
   expect(r.kind).toBe('xlsx');
   expect(r.sheets).toEqual(['客户 "A" 表']);
-  expect(r.text).toBe('## 工作表：客户 "A" 表\n品名\t含\'单"双引号\n2026-12-01\tok');
+  expect(r.text).toContain('## 表格结构摘要（共 1 个工作表）');
+  expect(r.text).toContain('## 工作表：客户 "A" 表\n品名\t含\'单"双引号\n2026-12-01\tok');
 
   // Red-team adversarial cases: attribute-like text inside quoted values must never hijack subsequent attributes,
   // and whitespace around '=' (e.g. name = 'v') must parse cleanly.
@@ -354,7 +357,40 @@ it('supports valid XML 1.0 single-quoted attributes and matches the opening quot
   const adv = await extractFileText({ name: 'adv-attrs.xlsx', mimeType: '' }, await zip(adversarialFiles), 2000);
   expect(adv.kind).toBe('xlsx');
   expect(adv.sheets).toEqual([`报告 state='hidden' r:id='rId2'`, `表 r:id="rId1"`]);
-  expect(adv.text).toBe(
+  expect(adv.text).toContain('## 表格结构摘要（共 2 个工作表）');
+  expect(adv.text).toContain(
     `## 工作表：报告 state='hidden' r:id='rId2'\n来自Sheet1\t2026-12-01\n\n## 工作表：表 r:id="rId1"\n来自Sheet2`,
   );
+});
+
+it('W7-B1 P1-8: prepends structured sheetSummary with counts, header preview, and SHEETS_MAX/COLUMNS_MAX truncation warnings', async () => {
+  // Exceeds COLUMNS_MAX (60) -> explicit column truncation warning & truncated=true
+  const wideFiles = {
+    'xl/workbook.xml': '<workbook><sheets><sheet name="宽表PO" sheetId="1" r:id="r1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml':
+      '<worksheet><sheetData>' +
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>款号</t></is></c><c r="B1" t="inlineStr"><is><t>品名</t></is></c><c r="BJ1" t="inlineStr"><is><t>超宽列</t></is></c></row>' +
+      '<row r="2"><c r="A2" t="inlineStr"><is><t>ST-100</t></is></c><c r="B2" t="inlineStr"><is><t>全棉斜纹</t></is></c></row>' +
+      '</sheetData></worksheet>',
+  };
+  const wide = await extractFileText({ name: 'wide.xlsx', mimeType: '' }, await zip(wideFiles), 16000);
+  expect(wide.kind).toBe('xlsx');
+  expect(wide.truncated).toBe(true);
+  expect(wide.text).toContain('## 表格结构摘要（共 1 个工作表）');
+  expect(wide.text).toContain('宽表PO：2 行 × 62 列（超过 60 列，右侧列已截断） | 表头：款号 / 品名');
+
+  // Exceeds SHEETS_MAX (20) -> explicit sheet truncation warning & truncated=true
+  const sheetEntries = Array.from({ length: 22 }, (_, i) => `<sheet name="S${i + 1}" sheetId="${i + 1}" r:id="r${i + 1}"/>`).join('');
+  const relEntries = Array.from({ length: 22 }, (_, i) => `<Relationship Id="r${i + 1}" Target="worksheets/sheet${i + 1}.xml"/>`).join('');
+  const manyFiles: Record<string, string> = {
+    'xl/workbook.xml': `<workbook><sheets>${sheetEntries}</sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': `<Relationships>${relEntries}</Relationships>`,
+  };
+  for (let i = 0; i < 22; i++) {
+    manyFiles[`xl/worksheets/sheet${i + 1}.xml`] = `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>V${i + 1}</t></is></c></row></sheetData></worksheet>`;
+  }
+  const many = await extractFileText({ name: 'many.xlsx', mimeType: '' }, await zip(manyFiles), 16000);
+  expect(many.truncated).toBe(true);
+  expect(many.text).toContain('共 22 个工作表，仅提取前 20 个，其余已省略');
 });

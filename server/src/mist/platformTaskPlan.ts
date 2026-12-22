@@ -253,6 +253,29 @@ function compactDraftPayloadHint(commandType: string, payload: unknown): Record<
   return out;
 }
 
+function commandCatalogKey(step: PlatformTaskStep): string {
+  const prefix = typeof step.plan.arguments.prefix === 'string'
+    ? step.plan.arguments.prefix.trim().toLowerCase()
+    : '';
+  const query = typeof step.plan.arguments.query === 'string'
+    ? step.plan.arguments.query.trim().toLowerCase()
+    : '';
+  return `${prefix}\0${query}`;
+}
+
+function foldedCommandCatalogResult(step: PlatformTaskStep): Record<string, unknown> | undefined {
+  if (step.plan.name !== 'bambook_commands' || step.compacted) return undefined;
+  const r = step.result as { commands?: unknown[] } | undefined;
+  if (!Array.isArray(r?.commands) || JSON.stringify(step.result).length <= 4000) return undefined;
+  const prefix = typeof step.plan.arguments.prefix === 'string' ? step.plan.arguments.prefix : '';
+  return {
+    compacted: true,
+    prefix,
+    commandCount: r.commands.length,
+    readHint: '早期命令目录已折叠；如需核对字段请按具体前缀重新调用 bambook_commands。',
+  };
+}
+
 function compactHistoryStepView(
   step: PlatformTaskStep,
   inFrozenChunk: boolean,
@@ -283,20 +306,12 @@ function compactHistoryStepView(
     }
   }
 
-  // Older large command-catalog dumps (> 4KB) inside frozen chunks are folded only when `options.canFoldCommands` is true
-  // (i.e. a newer `bambook_commands` or `bambook_execute` step exists after this step), preventing both amnesia loops
-  // mid-discovery and per-turn KV cache prefix invalidation.
-  if (inFrozenChunk && options.canFoldCommands && step.plan.name === 'bambook_commands' && !step.compacted) {
-    const r = displayedResult as { commands?: unknown[] } | undefined;
-    if (Array.isArray(r?.commands) && JSON.stringify(displayedResult).length > 4000) {
-      const prefix = typeof step.plan.arguments.prefix === 'string' ? step.plan.arguments.prefix : '';
-      displayedResult = {
-        compacted: true,
-        prefix,
-        commandCount: r.commands.length,
-        readHint: '早期命令目录已折叠；如需核对字段请按具体前缀重新调用 bambook_commands。',
-      };
-    }
+  // Older large command-catalog dumps (> 4KB) inside frozen chunks are folded ONLY when `options.canFoldCommands` is true
+  // (i.e. a newer `bambook_commands` step with the same normalized `(prefix, query)` key exists later in history),
+  // so distinct module schemas (e.g. `order.` vs `fulfillment.`) survive across multi-module workflows and writes.
+  if (inFrozenChunk && options.canFoldCommands) {
+    const folded = foldedCommandCatalogResult(step);
+    if (folded) displayedResult = folded;
   }
 
   return { args, result: displayedResult };
@@ -355,12 +370,11 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
   // Advance the folding boundary in fixed step-index chunks (always keeping at least the latest 4 completed steps unfolded)
   // so earlier serialized history stays byte-stable for prefix KV caching across turns.
   const frozenBefore = Math.floor(Math.max(0, completedTotal - PLATFORM_TASK_FOLD_CHUNK_SIZE) / PLATFORM_TASK_FOLD_CHUNK_SIZE) * PLATFORM_TASK_FOLD_CHUNK_SIZE;
-  let lastFoldTriggerIndex = -1;
-  for (let i = completedTotal - 1; i >= 0; i--) {
-    const name = completedSteps[i].plan.name;
-    if (name === 'bambook_commands' || name === 'bambook_execute') {
-      lastFoldTriggerIndex = i;
-      break;
+  const latestCommandsIndexByKey = new Map<string, number>();
+  for (let i = 0; i < completedTotal; i++) {
+    const step = completedSteps[i];
+    if (step.plan.name === 'bambook_commands') {
+      latestCommandsIndexByKey.set(commandCatalogKey(step), i);
     }
   }
 
@@ -391,8 +405,10 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
     const meta = cachedStepReadMeta(step);
     const key = meta.readKey;
     const duplicateOf = key ? firstByKey.get(key) : undefined;
+    const canFoldCommands = step.plan.name === 'bambook_commands'
+      && completedIndex < (latestCommandsIndexByKey.get(commandCatalogKey(step)) ?? -1);
     const compact = compactHistoryStepView(step, inFrozenChunk, {
-      canFoldCommands: completedIndex < lastFoldTriggerIndex,
+      canFoldCommands,
     });
     const amounts = !step.compacted && step.plan.name === 'bambook_get' && step.plan.arguments.type === 'quotation'
       ? quotationAmountScope(step.result) : undefined;
@@ -429,6 +445,33 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
         readKey: key,
         fullItem,
         fullSize,
+      };
+    }
+  }
+
+  // Safety budget fallback: if total serialized history exceeds PLATFORM_TASK_HISTORY_BUDGET,
+  // trim the oldest unfolded large `bambook_commands` catalogs first so business reads/drafts stay intact.
+  let totalBuiltSize = built.reduce((sum, entry) => sum + entry.size, 0);
+  if (totalBuiltSize > PLATFORM_TASK_HISTORY_BUDGET) {
+    for (let i = 0; i < completedTotal && totalBuiltSize > PLATFORM_TASK_HISTORY_BUDGET; i++) {
+      const step = completedSteps[i];
+      if (step.plan.name !== 'bambook_commands') continue;
+      const entry = built[i];
+      if (entry.duplicateOf) continue;
+      const currentResult = entry.item.result as { compacted?: unknown } | undefined;
+      if (currentResult?.compacted === true) continue;
+      const folded = foldedCommandCatalogResult(step);
+      if (!folded) continue;
+      const foldedItem: HistoryEntry = { ...entry.item, result: folded };
+      const foldedSize = JSON.stringify(foldedItem).length;
+      if (foldedSize >= entry.size) continue;
+      totalBuiltSize -= entry.size - foldedSize;
+      built[i] = {
+        ...entry,
+        item: foldedItem,
+        size: foldedSize,
+        fullItem: foldedItem,
+        fullSize: foldedSize,
       };
     }
   }

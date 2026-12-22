@@ -634,11 +634,11 @@ export class MistVoiceService {
           if (pendingBindTaskId === nextTaskId) pendingBindTaskId = undefined;
         });
       }
-      else if (message.type === 'ui_demo_result' && typeof message.summary === 'string' && message.summary.trim().length > 0 && message.summary.length <= 400 && (message.speak === undefined || typeof message.speak === 'boolean') && !Object.keys(message).some(key => !['type', 'summary', 'speak'].includes(key))) {
+      else if (message.type === 'ui_demo_result' && typeof message.summary === 'string' && message.summary.trim().length > 0 && message.summary.length <= 650 && (message.speak === undefined || typeof message.speak === 'boolean') && !Object.keys(message).some(key => !['type', 'summary', 'speak'].includes(key))) {
         const ts = this.now();
         if (ts - uiResultWindowAt >= 10_000) { uiResultWindowAt = ts; uiResultCount = 0; }
         if (++uiResultCount > 8) return;
-        const cleanSummary = redactCredentials(message.summary.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 300);
+        const cleanSummary = redactCredentials(message.summary.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 550);
         if (!cleanSummary) return;
         latestUiObservation = cleanSummary;
         latestUiObservationAt = ts;

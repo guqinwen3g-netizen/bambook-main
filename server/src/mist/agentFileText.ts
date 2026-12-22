@@ -5,9 +5,11 @@
  */
 import { Worker } from 'node:worker_threads';
 import { Semaphore } from '../ai/runtime';
-import { extractOfficeText, LEGACY_OFFICE, officeKind } from './agentOfficeText';
+import { extractOfficeText, isSpreadsheetFile, LEGACY_OFFICE, officeKind } from './agentOfficeText';
+export { isSpreadsheetFile };
 
 export const FILE_TEXT_DEFAULT = 8_000;
+export const FILE_TEXT_SPREADSHEET_DEFAULT = 16_000;
 export const FILE_TEXT_MAX = 20_000;
 const SOURCE_BYTES_MAX = 20 * 1024 * 1024;
 const PDF_PAGES_MAX = 20;
@@ -742,20 +744,43 @@ try {
     });
     const allNames = Array.isArray(workbook && workbook.SheetNames) ? workbook.SheetNames : [];
     const sheetNames = allNames.slice(0, sheetsMax).map(String);
+    const sheetsTruncated = allNames.length > sheetNames.length;
+    const summaryLines = [
+      '## 表格结构摘要（共 ' + allNames.length + ' 个工作表' + (sheetsTruncated ? '，仅提取前 ' + sheetsMax + ' 个，其余已省略' : '') + '）',
+    ];
     const chunks = [];
     let totalChars = 0;
-    let truncated = allNames.length > sheetNames.length;
+    let truncated = sheetsTruncated;
     for (const sheetName of sheetNames) {
       const sheet = workbook.Sheets && Object.prototype.hasOwnProperty.call(workbook.Sheets, sheetName)
         ? workbook.Sheets[sheetName]
         : undefined;
       if (!sheet) continue;
+      let fullRowsExceeded = false;
       if (typeof sheet['!fullref'] === 'string') {
         try {
-          if (XLSX.utils.decode_range(sheet['!fullref']).e.r >= rowsMax) truncated = true;
+          if (XLSX.utils.decode_range(sheet['!fullref']).e.r >= rowsMax) {
+            truncated = true;
+            fullRowsExceeded = true;
+          }
         } catch {}
       }
       const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', blankrows: false });
+      let maxCols = 0;
+      let colsTruncated = false;
+      let headerPreview = '';
+      for (let r = 0; r < rows.length; r++) {
+        const rawRow = Array.isArray(rows[r]) ? rows[r] : [];
+        if (rawRow.length > maxCols) maxCols = rawRow.length;
+        if (rawRow.length > 64) { colsTruncated = true; truncated = true; }
+        if (!headerPreview) {
+          const nonEmpty = rawRow.slice(0, 8).map((cell) => (cell == null ? '' : String(cell).trim())).filter(Boolean);
+          if (nonEmpty.length) headerPreview = nonEmpty.join(' / ').slice(0, 80);
+        }
+      }
+      const rowNote = fullRowsExceeded || rows.length > rowsMax ? '（超过 ' + rowsMax + ' 行，已截断）' : '';
+      const colNote = colsTruncated ? '（超过 64 列，右侧列已截断）' : '';
+      summaryLines.push('- ' + sheetName + '：' + rows.length + ' 行 × ' + maxCols + ' 列' + rowNote + colNote + (headerPreview ? ' | 表头：' + headerPreview : ''));
       const lines = ['[' + sheetName + ']'];
       const maxRows = Math.min(rows.length, rowsMax);
       if (rows.length > maxRows) truncated = true;
@@ -769,6 +794,11 @@ try {
       }
       if (lines.length > 1) chunks.push(lines.join('\\n'));
       if (totalChars > limit + 500) break;
+    }
+    const maxSummaryBudget = Math.min(Math.floor(limit * 0.4), 1500);
+    if (chunks.length > 0 && maxSummaryBudget >= 32) {
+      const fullSummary = summaryLines.join('\\n');
+      chunks.unshift(fullSummary.length <= maxSummaryBudget ? fullSummary : fullSummary.slice(0, maxSummaryBudget));
     }
     parentPort.postMessage(JSON.parse(JSON.stringify({
       status: 'ok',

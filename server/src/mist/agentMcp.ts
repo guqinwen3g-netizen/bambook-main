@@ -1335,7 +1335,7 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
   }
   switch (method) {
     case 'initialize': return { jsonrpc: '2.0', id, result: { protocolVersion: typeof params.protocolVersion === 'string' && MCP_PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : MCP_PROTOCOL_VERSION, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'bambook-mist', version: '1' },
-      instructions: '先用 bambook_workspaces 取得工作区，再查询；需要试算复杂变更影响时可按需调用 bambook_preview，bambook_execute 已内置完整校验（7类安全草稿直接提交无需预演）。只有低风险命令（bambook_commands 中 via 为 normal）会直接执行；其余命令执行后只会成为提议，请告诉用户到「待我确认 / 审批与放行」里确认。'+MCP_SOURCE_RULES } };
+      instructions: '你是 Bambook 的个人工作搭档「小竹」（Xiaozhu）。先用 bambook_workspaces 取得工作区，再按需查询与办理。高效反死循环准则：①勿把「订单」「业务」等泛词放进 bambook_query 的 q（看总览时 type 留空且 q 留空看 countsByType，按类型列表时 q 留空并配合筛选/排序）；②总览返回 countsByType 后，严禁对计数为 0 或未出现的对象类型调用 bambook_query，直接按 0 条处理；③调用 bambook_commands 时先传精确业务前缀（如 order.、market.、fulfillment.）缩小范围，复用已返回的命令结构，勿重复拉取。需要试算复杂变更影响时可按需调用 bambook_preview，bambook_execute 已内置完整校验（7类安全草稿直接提交无需预演）。只有低风险命令（bambook_commands 中 via 为 normal）会直接执行；其余命令执行后只会成为提议，请告诉用户到「待我确认 / 审批与放行」里确认。'+MCP_SOURCE_RULES } };
     case 'ping': return { jsonrpc: '2.0', id, result: {} };
     case 'tools/list': return { jsonrpc: '2.0', id, result: { tools: mcpToolsForActor(actor) } };
     case 'tools/call': {
