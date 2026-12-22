@@ -177,8 +177,8 @@ export function QuoteMarginFloorPanel() {
   return <div className="mist-col" data-margin-floors>
     <Banner title={uiText("报价底价线")}>{uiText("条目毛利率 =（单价 − 成本）/ 单价。低于所在板块的最低毛利率即“须审批”，与“低于成本 / 成本未核实”并存。报价保存时冻结当时适用的版本，之后修改参数不影响已保存报价。")}</Banner>
     <section className="mist-grid">{FAMILIES.map(f => { const cur = applicableMarginFloor(floors, f, today), next = floors.filter(x => x.family === f && x.effectiveFrom > today).sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
-      return <Card key={f} className="mist-col-6"><CardHeader title={ui`${MARGIN_FLOOR_FAMILY_LABEL[f]} · 当前适用`} sub={uiText(cur ? `V${cur.version}，${cur.effectiveFrom} 起生效` : '尚未设置：不按底价线判断')} /><div className="mist-card-body"><span className="mist-h2 mist-num" data-floor-current={f}>{uiText(cur ? cur.minMarginPercent + '%' : '未设置')}</span>{next && <p className="mist-sub">{uiText("待生效：V")}{next.version} {next.minMarginPercent}%（{next.effectiveFrom}{uiText(" 起）")}</p>}</div></Card>; })}</section>
-    <Card><CardHeader title={uiText("设置最低毛利率")} sub={uiText("新增一个版本，不改写旧版本；改动留痕。")} /><div className="mist-card-body mist-col">
+      return <Card key={f} className="mist-col-6"><CardHeader title={ui`${uiText(MARGIN_FLOOR_FAMILY_LABEL[f])} · 当前适用`} sub={uiText(cur ? `V${cur.version}，${cur.effectiveFrom} 起生效` : '尚未设置：不按底价线判断')} /><div className="mist-card-body"><span className="mist-h2 mist-num" data-floor-current={f}>{uiText(cur ? cur.minMarginPercent + '%' : '未设置')}</span>{next && <p className="mist-sub">{uiText("待生效：V")}{next.version} {next.minMarginPercent}%（{next.effectiveFrom}{uiText(" 起）")}</p>}</div></Card>; })}</section>
+    <Card><CardHeader title={uiText("设置最低毛利率")} /><div className="mist-card-body mist-col">
       {!canAdmin && <Banner variant="status" tone="warn" title={uiText("只读")}>{uiText("仅管理层（定价管理权限）可修改最低毛利率；你可以查看当前参数与版本记录。")}</Banner>}
       {error && <FailureNotice title={"未能保存"} detail={error} />}
       <FormGrid>

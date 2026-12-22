@@ -1,6 +1,6 @@
 import React from 'react';
 import {Button,Dialog,Facts,TextLink} from '../../../../../components/mist';
-import {uiText} from '../../../../../services/interfaceLanguage';
+import {uiText,uiUnit} from '../../../../../services/interfaceLanguage';
 import type {FulfillmentSample} from '../../../../../server/src/shared/mistFulfillment';
 import type {MistState} from '../../../../../server/src/shared/mistWorkspace';
 import {manualSampleProductId,type ManualSampleLinkEdit,type ManualSampleLinks} from '../../../../../server/src/shared/mistManualSample';
@@ -80,13 +80,13 @@ export function ManualSampleLinksView({state,sample}:{state:MistState;sample:Ful
 }
 function CandidateList({samples,onReuse}:{samples:FulfillmentSample[];onReuse:(id:string)=>void}){
   const [selected,setSelected]=React.useState<string>();const sample=samples.find(s=>s.id===selected);
-  return <div className="mist-col"><b>{uiText('可能重复的样品')}</b>{samples.map(s=><div key={s.id} className="mist-row">
-    <span>{s.code} · {s.name} · {s.source.kind==='manual'?s.source.description:''} · {s.form} · {s.location}</span>
+  return <div className="mist-col"><b>{uiText('可能重复的样品')}</b>{samples.map(s=><div key={s.id} className="mist-row" data-wrap="">
+    <span>{s.code} · {s.name} · {s.source.kind==='manual'?s.source.description:''} · {uiText(s.form)} · {s.location}</span>
     <Button size="sm" onClick={()=>setSelected(s.id)}>{uiText('打开候选')}</Button></div>)}
-    {sample&&<Dialog open title={sample.code+' · '+sample.name} onClose={()=>setSelected(undefined)} footer={sample.category==='面料'?<Button onClick={()=>onReuse(sample.manualLinks?.archiveId||sample.id)}>{uiText('沿用此档案')}</Button>:undefined}><Facts items={[
-      {label:'来源',value:sample.source.kind==='manual'?sample.source.description:''},{label:'形态',value:sample.form},
+    {sample&&<Dialog open title={sample.code+' · '+sample.name} preserveTitle onClose={()=>setSelected(undefined)} footer={sample.category==='面料'?<Button onClick={()=>onReuse(sample.manualLinks?.archiveId||sample.id)}>{uiText('沿用此档案')}</Button>:undefined}><Facts items={[
+      {label:'来源',value:sample.source.kind==='manual'?sample.source.description:''},{label:'形态',value:uiText(sample.form)},
       {label:'颜色',value:sample.color||'—'},{label:'尺码',value:sample.size||'—'},
-      {label:'存放位置',value:sample.location||'—'},{label:'可用数量',value:`${sample.available} ${sample.unit}`},
+      {label:'存放位置',value:sample.location||'—'},{label:'可用数量',value:`${sample.available} ${uiUnit(sample.unit)}`.trim()},
     ]}/></Dialog>}</div>;
 }
 export function manualSampleReview(values:ModuleValues,state:MistState|null,change:(key:string,value:string)=>void){

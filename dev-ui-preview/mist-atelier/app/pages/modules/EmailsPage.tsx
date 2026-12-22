@@ -701,11 +701,11 @@ export function EmailsPage() {
     <h1 className="mist-sr-only">{uiText("智能邮箱")}</h1>
     {!can && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有邮件编辑权限，可以阅读邮件与业务关联，不能标记、关联、跟进或写邮件。")}</Banner>}
     {error && <FailureNotice title={"邮箱未读取"} detail={error} retry={() => void refresh()} />}
-    {mailPending?.review && <Banner tone="bad" icon={AlertTriangle} title={ui`发送「${String(mailPending.input.subject || uiText('（无主题）'))}」待人工核对`} actions={<Button size="sm" data-ai-sensitive="true" loading={saving} disabled={saving || !closeMailReview} onClick={() => void closeReview()}>{uiText("已人工核对，关闭记录")}</Button>}>
+    {mailPending?.review && <Banner tone="bad" icon={AlertTriangle} title={ui`发送「${String(mailPending.input.subject || uiText('（无主题）'))}」待人工核对`} preserveTitle actions={<Button size="sm" data-ai-sensitive="true" loading={saving} disabled={saving || !closeMailReview} onClick={() => void closeReview()}>{uiText("已人工核对，关闭记录")}</Button>}>
       {mailPending.review}{uiText("。系统不会自动重发，请先在待发送或已发送中核对后再关闭记录。")}</Banner>}
-    {mailPending && !mailPending.review && <Banner tone="warn" icon={AlertTriangle} title={ui`上次发送「${String(mailPending.input.subject || uiText('（无主题）'))}」未收到服务器回执`} actions={<Button size="sm" variant="primary" loading={saving} disabled={saving} onClick={() => void checkPendingSend()}>{uiText("核对发送结果")}</Button>}>{uiText("收件人：")}{[mailPending.input.to, mailPending.input.cc, mailPending.input.bcc].map(value => String(value || '').trim()).filter(Boolean).join(locale === 'en-US' ? '; ' : '；') || uiText('未填写')}{uiText("。核对沿用原请求，已登记不会重复投递；完成前暂不发起新操作。")}</Banner>}
+    {mailPending && !mailPending.review && <Banner tone="warn" icon={AlertTriangle} title={ui`上次发送「${String(mailPending.input.subject || uiText('（无主题）'))}」未收到服务器回执`} preserveTitle actions={<Button size="sm" variant="primary" loading={saving} disabled={saving} onClick={() => void checkPendingSend()}>{uiText("核对发送结果")}</Button>}>{uiText("收件人：")}{[mailPending.input.to, mailPending.input.cc, mailPending.input.bcc].map(value => String(value || '').trim()).filter(Boolean).join(locale === 'en-US' ? '; ' : '；') || uiText('未填写')}{uiText("。核对沿用原请求，已登记不会重复投递；完成前暂不发起新操作。")}</Banner>}
     {failure && <FailureNotice title={"操作未完成"} detail={failure} />}
-    {notice && <Banner tone={notice.tone} title={uiText(notice.title)} actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{uiText(notice.text)}</Banner>}
+    {notice && <Banner tone={notice.tone} title={uiText(notice.title)} preserveTitle preserveText actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{uiText(notice.text)}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>
       {nav}
       {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} locked={locked} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
@@ -720,7 +720,7 @@ export function EmailsPage() {
           {!isDrafts && !isOutbox && <Dropdown<string> label={uiText("分类")} value={category} onChange={setCategory} options={[{ value: 'all', label: '全部' }, ...categories.map(value => ({ value, label: value })), { value: 'none', label: '未分类' }]} />}
         </div>
         {selecting && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} data-mail-bulk>
-          <Checkbox checked={visibleMessages.length > 0 && activeChosen.length === visibleMessages.length} onChange={on => setChosen(on ? visibleMessages.map(r => r.id) : [])} label={ui`已选 ${activeChosen.length}`} />
+          <Checkbox checked={visibleMessages.length > 0 && activeChosen.length === visibleMessages.length} onChange={on => setChosen(on ? visibleMessages.map(r => r.id) : [])} label={ui`已选 ${activeChosen.length}`} preserveLabel />
           <span className="mist-spacer" />
           {(scope.kind !== 'folder' || scope.value !== 'trash') ? <>
             <Button size="sm" data-ai-sensitive="true" disabled={!activeChosen.length || locked} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.bulk', payload: { ids: activeChosen, action: 'read' } }, '已标为已读').then(r => { if (r) setChosen([]); }); }}>{uiText('标为已读')}</Button>
@@ -736,16 +736,16 @@ export function EmailsPage() {
         {list}
       </section>
       {!compact && <section className="mist-mail-reader" aria-label={uiText("阅读邮件")}>{detail}</section>}
-      {compact && <Drawer open={drawer && !!selected} onClose={() => setDrawer(false)} title={uiText(selectedTitle)} sub={uiText(selectedSub)} size="lg"><DetailSurface.Provider value="drawer">{detail}</DetailSurface.Provider></Drawer>}
+      {compact && <Drawer open={drawer && !!selected} onClose={() => setDrawer(false)} title={selectedTitle} preserveTitle sub={selected?.kind === 'message' ? selectedSub : uiText(selectedSub)} preserveSub={selected?.kind === 'message'} size="lg"><DetailSurface.Provider value="drawer">{detail}</DetailSurface.Provider></Drawer>}
       </>}
     </div>
     {accountsOpen && state && <AccountsDrawer key={`${me}:${wsId}`} state={state} me={me} wsId={wsId} revision={currentRevision} can={can} canAdmin={canAdmin} locked={locked} run={run} mail={mail} onClose={() => setAccountsOpen(false)} />}
-    {confirmResend && <Dialog open onClose={() => setConfirmResend(null)} title={uiText("确认未送达后重发")} icon={AlertTriangle} tone="warn" description={ui`「${confirmResend.subject}」上次发送结果不确定。`}
+    {confirmResend && <Dialog open onClose={() => setConfirmResend(null)} title={uiText("确认未送达后重发")} icon={AlertTriangle} tone="warn" description={ui`「${confirmResend.subject}」上次发送结果不确定。`} preserveDescription
       footer={<><Button onClick={() => setConfirmResend(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={locked} onClick={() => void retrySend(confirmResend, true)}>{uiText("确认未送达，重新发送")}</Button></>}>
       <p className="mist-sub">{uiText("请先点“核对”在本邮箱的已发送中查找，或向收件人确认未收到。只会发给尚未被服务器接受的收件人（")}{emailSendRetryTargets(confirmResend).map(item => item.address).join(listSep)}{uiText("）；若对方其实已收到，会收到两封相同邮件。")}</p>
     </Dialog>}
-    <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }} footer={<><Button onClick={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(failure)}</Banner>}{uiText('草稿删除后不能恢复。')}</Dialog>
-    <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }} footer={<><Button onClick={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => void confirmPurge()}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(failure)}</Banner>}{uiText('删除后不能恢复。')}</Dialog>
+    <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }} footer={<><Button onClick={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')} preserveText>{uiText(failure)}</Banner>}{uiText('草稿删除后不能恢复。')}</Dialog>
+    <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }} footer={<><Button onClick={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => void confirmPurge()}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')} preserveText>{uiText(failure)}</Banner>}{uiText('删除后不能恢复。')}</Dialog>
     {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} sending={confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => { const epoch = scopeEpochRef.current; void confirmSend().catch(problem => { if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '操作未完成，请重试')); }); }} />}
     {followUp && state && <FollowUpDialog key={`${intentScope}:${followUp.id}`} message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name, preserveLabel: true }))} failure={failure} locked={locked} onClose={() => { if (followUpLockRef.current) return; followUpRevisionRef.current = undefined; setFollowUp(null); }} onSubmit={createFollowUp} />}
   </div>;
@@ -812,7 +812,7 @@ function MessageDetail({ message: m, state, can, locked, getLastExecFailure, exe
         ...(m.cc.length ? [{ label: '抄送', value: <Addresses rows={m.cc} /> }] : []), { label: '时间', value: when(m.at) },
       ]} /></details>
     </header>
-    {m.folder === 'sent' && <Banner variant="status" tone={record ? (emailSendEffectiveStatus(record) === 'sent' ? 'ok' : 'warn') : 'neutral'} title={uiText("发送记录")}>{m.example ? uiText('示例已发送邮件，没有真实投递或回执记录。')
+    {m.folder === 'sent' && <Banner variant="status" tone={record ? (emailSendEffectiveStatus(record) === 'sent' ? 'ok' : 'warn') : 'neutral'} title={uiText("发送记录")} preserveText>{m.example ? uiText('示例已发送邮件，没有真实投递或回执记录。')
       : record && emailSendEffectiveStatus(record) !== 'sent' ? sentPartialText(record, locale)
       : record ? ui`${record.createdBy} 于 ${when(record.updatedAt)} 发送，发件服务器已接受全部收件人${record.response ? (locale === 'en-US' ? ` (${record.response})` : `（${record.response}）`) : ''}。`
       : uiText('从邮箱服务器的已发送文件夹同步，不是经本系统发出，没有投递回执。')}</Banner>}
@@ -825,7 +825,7 @@ function MessageDetail({ message: m, state, can, locked, getLastExecFailure, exe
     </DetailBlock>}
     <div className="mist-mail-assist-title"><Sparkles size={14} />{uiText("业务关联与智能整理")}</div>
     <DetailBlock title={uiText("业务关联")}>
-      {suggestion && <Banner tone="accent" icon={Link2} title={ui`建议关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])}`} actions={can ? <Button size="sm" disabled={locked} onClick={() => void link({ kind: suggestion.kind, id: suggestion.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])} ${suggestion.name}`)}>{uiText("确认关联")}</Button> : undefined}>{ui`${uiText(suggestion.role)} `}{suggestion.address}{uiText(" 是 ")}{suggestion.name}{uiText(" 的联系人 ")}{suggestion.contact.name}</Banner>}
+      {suggestion && <Banner tone="accent" icon={Link2} title={ui`建议关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])}`} preserveTitle actions={can ? <Button size="sm" disabled={locked} onClick={() => void link({ kind: suggestion.kind, id: suggestion.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])} ${suggestion.name}`)}>{uiText("确认关联")}</Button> : undefined}>{ui`${uiText(suggestion.role)} `}{suggestion.address}{uiText(" 是 ")}{suggestion.name}{uiText(" 的联系人 ")}{suggestion.contact.name}</Banner>}
       {can && docSuggestions.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} data-doc-suggestions>{docSuggestions.map(s => (
         <Button key={`${s.kind}:${s.id}`} size="sm" variant="quiet" icon={Link2} data-ai-sensitive="true" disabled={locked} onClick={() => void link({ kind: s.kind, id: s.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`)}>{ui`关联 ${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`}</Button>
       ))}</div>}
@@ -894,7 +894,7 @@ function SendDetail({ send: row, state, can, me, locked, onRetry, onVerify, onCo
     <div className="mist-row"><Pill tone={tone.tone}>{uiText(tone.label)}</Pill></div>
     {status !== 'sending' && <ActionBar busy={locked} actions={actions} />}
     {status === 'unknown' && <Banner tone="warn" title={uiText("不会自动重发")}>{uiText("投递连接中断，请先核对已发送或向收件人确认后再重发。")}</Banner>}
-    {status === 'partial' && <Banner tone="warn" title={uiText("部分收件人未被接收")}>{ui`已接受 ${accepted.length} 位，未接收 ${open.length} 位；重发仅发给未接收收件人。`}</Banner>}
+    {status === 'partial' && <Banner tone="warn" title={uiText("部分收件人未被接收")} preserveText>{ui`已接受 ${accepted.length} 位，未接收 ${open.length} 位；重发仅发给未接收收件人。`}</Banner>}
     {status === 'failed' && <Banner tone="bad" title={uiText("服务器明确拒绝或未能连接")}>{row.response || row.attempts[row.attempts.length - 1]?.message || uiText('发送失败')}{uiText("。修正邮箱设置或收件人后可重发。")}</Banner>}
     {status === 'sending' && <Banner variant="status" tone="neutral" title={uiText("正在发送")}>{uiText("稍后刷新查看结果；超过 5 分钟仍无结果会转为“结果不确定”。")}</Banner>}
     <Facts items={[{ label: '发件身份', value: row.from }, { label: '发起人', value: `${row.createdBy} · ${when(row.createdAt)}` }]} />
@@ -1336,7 +1336,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, locked, run,
     footer={editing ? <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button disabled={savingNow} onClick={requestCancelEdit}>{uiText("返回")}</Button><Button variant="primary" disabled={savingNow || !canSubmit} onClick={() => void save()}>{uiText(f!.password ? '保存并验证登录' : '保存设置')}</Button></div>
       : <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button disabled={savingNow} onClick={requestCloseDrawer}>{uiText("关闭")}</Button>{can && <Button variant="primary" icon={Plus} disabled={savingNow} onClick={openNew}>{uiText("接入邮箱")}</Button>}</div>}>
     <MailReceivingNotice control={receiving}/>
-    {problem && <Banner tone="bad" title={uiText("未完成")}>{uiText(problem)}</Banner>}
+    {problem && <Banner tone="bad" title={uiText("未完成")} preserveText>{uiText(problem)}</Banner>}
     {editing && f ? <FormGrid>
       <Field label={uiText("邮箱服务商")} full>
         <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>
@@ -1348,7 +1348,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, locked, run,
       <Field label={uiText("邮箱地址")} required error={addressError} full={provider !== 'custom' && !showAdvanced}><TextInput aria-label={uiText("邮箱地址")} type="email" disabled={savingNow} value={f.address} onChange={event => onAddressChange(event.target.value)} placeholder="name@company.com" /></Field>
       <Field label={uiText(editing.id ? '密码 / 授权码（重新绑定时填写）' : '密码 / 授权码')} required={!editing.id} full={provider !== 'custom' && !showAdvanced} hint={uiText(activePreset.passwordHint)}><TextInput aria-label={uiText("密码或授权码")} type="password" disabled={savingNow} value={f.password} onChange={event => set('password', event.target.value)} autoComplete="new-password" /></Field>
       {provider !== 'custom' && (
-        <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <small className="mist-muted">{ui`已自动匹配 ${uiText(activePreset.label)} 安全连接`}</small>
           <Button size="sm" variant="quiet" disabled={savingNow} onClick={() => setShowAdvanced(v => !v)}>{uiText(showAdvanced ? '收起更多设置' : '更多设置')}</Button>
         </div>
@@ -1358,7 +1358,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, locked, run,
         <Field label={uiText("类型")} required hint={uiText(canAdmin ? '共享邮箱对所选成员可见' : '接入共享邮箱需要邮件账户管理权限')}><Select aria-label={uiText("邮箱类型")} disabled={savingNow} value={f.kind} onChange={event => set('kind', event.target.value as AccountForm['kind'])} options={[{ value: 'personal', label: '个人邮箱' }, ...(canAdmin || f.kind === 'shared' ? [{ value: 'shared', label: '共享邮箱' }] : [])]} /></Field>
         <Field label={uiText("别名")} hint={uiText("可用作发件身份的其他地址，逗号分隔")}><TextInput aria-label={uiText("别名")} disabled={savingNow} value={f.aliasText} onChange={event => set('aliasText', event.target.value)} /></Field>
         {editing.id && f.kind === 'shared' && canAdmin && allMembers.length > 0 && <Field label={uiText("接入人")} full><Select aria-label={uiText("接入人")} disabled={savingNow} value={f.ownerId || me} onChange={event => { const nextOwner = event.target.value; setEditing(prev => prev ? { ...prev, form: { ...prev.form, ownerId: nextOwner, memberIds: prev.form.memberIds.filter(mid => mid !== nextOwner) } } : prev); }} options={[...(f.ownerId && !allMembers.some(m => m.userId === f.ownerId) ? [{ value: f.ownerId, label: state.email.accounts.find(a => a.id === editing.id)?.ownerName || f.ownerId }] : []), ...allMembers.map(row => ({ value: row.userId, label: row.name }))]} /></Field>}
-        {f.kind === 'shared' && <Field label={uiText("共享成员")} full hint={uiText("只能选择本公司已授权的账号")}>{members.length ? <div className="mist-col">{members.map(row => <Checkbox key={row.userId} disabled={savingNow} checked={f.memberIds.includes(row.userId)} onChange={on => set('memberIds', on ? [...f.memberIds, row.userId] : f.memberIds.filter(id => id !== row.userId))} label={uiText(row.name)} />)}</div> : <span className="mist-note">{uiText("本公司还没有其他成员。")}</span>}</Field>}
+        {f.kind === 'shared' && <Field label={uiText("共享成员")} full hint={uiText("只能选择本公司已授权的账号")}>{members.length ? <div className="mist-col">{members.map(row => <Checkbox key={row.userId} disabled={savingNow} checked={f.memberIds.includes(row.userId)} onChange={on => set('memberIds', on ? [...f.memberIds, row.userId] : f.memberIds.filter(id => id !== row.userId))} label={row.name} preserveLabel />)}</div> : <span className="mist-note">{uiText("本公司还没有其他成员。")}</span>}</Field>}
         <Field label={uiText("收信服务器（IMAP）")} required><TextInput aria-label={uiText("IMAP 服务器")} disabled={savingNow} value={f.transport.imapHost} onChange={event => setT('imapHost', event.target.value)} placeholder="imap.company.com" /></Field>
         <Field label={uiText("IMAP 端口与加密")} error={imapPortError}><span style={PORT_ROW}><TextInput aria-label={uiText("IMAP 端口")} type="number" min={1} max={65535} step={1} disabled={savingNow} value={f.imapPortText} onChange={event => { const raw = event.target.value; setEditing(prev => prev ? { ...prev, form: { ...prev.form, imapPortText: raw, transport: { ...prev.form.transport, imapPort: parsePort(raw) ?? 0 } } } : prev); }} /><Select aria-label={uiText("IMAP 加密")} disabled={savingNow} value={f.transport.imapSecure ? 'ssl' : 'starttls'} onChange={event => setT('imapSecure', event.target.value === 'ssl')} options={[{ value: 'ssl', label: 'SSL/TLS' }, { value: 'starttls', label: 'STARTTLS' }]} /></span></Field>
         <Field label={uiText("发信服务器（SMTP）")} required><TextInput aria-label={uiText("SMTP 服务器")} disabled={savingNow} value={f.transport.smtpHost} onChange={event => setT('smtpHost', event.target.value)} placeholder="smtp.company.com" /></Field>
@@ -1388,7 +1388,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, locked, run,
     : <EmptyState icon={Mail} title={uiText("还没有邮箱")} description={can ? undefined : uiText('你的账号没有邮件编辑权限，不能接入邮箱。')} compact />}
     {canAdmin && !editing && <TemplateManager state={state} revision={revision} locked={savingNow} run={run} guardRef={templateGuardRef} savingRef={templateSavingRef} onSavingChange={setTemplateSaving} />}
     <Dialog open={!!confirming} title={uiText(confirming?.kind === 'remove' ? '移除邮箱' : '断开邮箱')} onClose={closeConfirm} footer={<><Button disabled={savingNow} onClick={closeConfirm}>{uiText('取消')}</Button><Button variant="danger" disabled={savingNow || confirming?.kind === 'remove' && !removeReason.trim()} onClick={() => { const c = confirming; if (!c || busyRef.current || locked) return; const epoch = epochRef.current; const reason = removeReason.trim(); const rev = validRevision(c.openedRevision ?? revision); const work = () => c.kind === 'disconnect' ? mail({ kind: 'disconnect', accountId: c.id }) : (() => { const cmd: MistCommand = { type: 'email.account.remove', payload: { id: c.id, reason } }; return rev !== undefined ? run(cmd, { expectedRevision: rev }) : run(cmd); })(); void attempt(work, c.kind === 'disconnect' ? '已断开，凭据已删除' : '邮箱已移除').then(ok => { if (ok && mountedRef.current && epochRef.current === epoch) { setConfirming(null); setRemoveReason(''); } }); }}>{uiText(confirming?.kind === 'remove' ? '移除' : '断开')}</Button></>}>
-      {problem && <Banner tone="bad" title={uiText("未完成")}>{uiText(problem)}</Banner>}
+      {problem && <Banner tone="bad" title={uiText("未完成")} preserveText>{uiText(problem)}</Banner>}
       {confirming?.kind === 'remove' ? <><p className="mist-sub">{ui`${confirming.name} 移除后不再收发，已有邮件保留。`}</p><Field label={uiText('移除原因')} required><TextInput aria-label={uiText('移除原因')} value={removeReason} onChange={e => setRemoveReason(e.target.value)} /></Field></> : <p className="mist-sub">{ui`${confirming?.name || ''} 断开后立即停止同步与发信，需重新绑定凭据。`}</p>}
     </Dialog>
     {unsaved.dialog}
@@ -1473,8 +1473,8 @@ function TemplateManager({ state, revision, locked, run, guardRef, savingRef, on
       <Field label={uiText('模板名称')} required><TextInput aria-label={uiText('模板名称')} value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} /></Field>
       <Field label={uiText('主题')}><TextInput aria-label={uiText('模板主题')} value={edit.subject} onChange={e => setEdit({ ...edit, subject: e.target.value })} /></Field>
       <Field label={uiText('正文')} required hint={uiText('{客户} {订单号} {款号} {交期} {报价号} {出运号}')}><TextArea aria-label={uiText('模板正文')} rows={8} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} /></Field>
-      <div className="mist-row"><Button disabled={submitting} onClick={cancelEdit}>{uiText('取消')}</Button>{edit.id && <Button variant="quiet" disabled={locked || submitting} onClick={() => void save(true)}>{uiText('停用')}</Button>}<span className="mist-spacer" /><Button variant="primary" disabled={locked || submitting || !edit.name.trim() || !edit.body.trim()} onClick={() => void save()}>{uiText('保存')}</Button></div>
-    </FormGrid> : list.length ? list.map(t => <div key={t.id} className="mist-row"><span>{t.name}</span><small className="mist-muted">{t.updatedBy}</small><span className="mist-spacer" /><Button size="sm" variant="quiet" disabled={locked} onClick={() => openEdit(t)}>{uiText('编辑')}</Button></div>) : <span className="mist-muted">{uiText('还没有公司模板。')}</span>}
+      <div className="mist-row" data-wrap=""><Button disabled={submitting} onClick={cancelEdit}>{uiText('取消')}</Button>{edit.id && <Button variant="quiet" disabled={locked || submitting} onClick={() => void save(true)}>{uiText('停用')}</Button>}<span className="mist-spacer" /><Button variant="primary" disabled={locked || submitting || !edit.name.trim() || !edit.body.trim()} onClick={() => void save()}>{uiText('保存')}</Button></div>
+    </FormGrid> : list.length ? list.map(t => <div key={t.id} className="mist-row" data-wrap=""><span>{t.name}</span><small className="mist-muted">{t.updatedBy}</small><span className="mist-spacer" /><Button size="sm" variant="quiet" disabled={locked} onClick={() => openEdit(t)}>{uiText('编辑')}</Button></div>) : <span className="mist-muted">{uiText('还没有公司模板。')}</span>}
     {unsaved.dialog}
   </Card>;
 }
@@ -1509,9 +1509,9 @@ function FollowUpDialog({ message: m, me, members, failure, locked, onClose, onS
       }
     }
   };
-  return <><Dialog open onClose={requestClose} title={uiText("生成跟进")} description={ui`为「${m.subject}」建立待办，同时写入日历。`} icon={CalendarPlus}
+  return <><Dialog open onClose={requestClose} title={uiText("生成跟进")} description={ui`为「${m.subject}」建立待办，同时写入日历。`} preserveDescription icon={CalendarPlus}
     footer={<><Button disabled={submitting} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={locked || submitting || !owner.trim() || !due} onClick={() => void handleSubmit()}>{uiText("生成跟进")}</Button></>}>
-    {failure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(failure)}</Banner>}
+    {failure && <Banner tone="bad" title={uiText('操作未完成')} preserveText>{uiText(failure)}</Banner>}
     <FormGrid cols={1}>
       <Field label={uiText("负责人")} required><Select aria-label={uiText("负责人")} value={owner} options={options} onChange={event => setOwner(event.target.value)} /></Field>
       <Field label={uiText("截止日")} required><TextInput aria-label={uiText("截止日")} type="date" value={due} onChange={event => setDue(event.target.value)} /></Field>
@@ -1526,7 +1526,7 @@ function SendConfirmDialog({ pending, state, locked, sending, onCancel, onConfir
   const files = v.fileIds.map(id => state.files.find(file => file.id === id)).filter((file): file is NonNullable<typeof file> => !!file);
   const groups = ([['收件人', v.to], ['抄送', v.cc], ['密送', v.bcc]] as const).map(([label, value]) => [label, parseAddresses(value)] as const).filter(([, list]) => list.length);
   const total = groups.reduce((sum, [, list]) => sum + list.length, 0), size = files.reduce((sum, file) => sum + (file.size === undefined ? 0 : file.size), 0);
-  return <Dialog open onClose={() => { if (!sending) onCancel(); }} title={uiText("确认发送")} icon={Send} width={560} description={ui`「${v.subject || uiText('（无主题）')}」将由发件服务器投递给 ${total} 位收件人。发出后无法撤回。`}
+  return <Dialog open onClose={() => { if (!sending) onCancel(); }} title={uiText("确认发送")} icon={Send} width={560} description={ui`「${v.subject || uiText('（无主题）')}」将由发件服务器投递给 ${total} 位收件人。发出后无法撤回。`} preserveDescription
     footer={<><Button disabled={sending} onClick={onCancel}>{uiText("取消")}</Button><Button variant="primary" icon={Send} loading={sending} disabled={locked || sending} onClick={onConfirm}>{uiText("确认发送")}</Button></>}>
     <Facts items={[
       { label: '发件邮箱', value: account ? `${account.displayName} · ${account.address}` : uiText('邮箱不可用') },

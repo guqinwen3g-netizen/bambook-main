@@ -151,7 +151,7 @@ export function ProductionPage() {
     setSelectedId(null);
     if (route.id || route.productionId || syncedProdRouteIdRef.current) {
       syncedProdRouteIdRef.current = null;
-      go('production-board', undefined, undefined, { keepScroll: true });
+      (go as (view: string, id?: string, target?: Record<string, unknown>, options?: { keepScroll?: boolean; replace?: boolean }) => void)('production-board', undefined, undefined, { keepScroll: true, replace: true });
     }
   };
   const pendingDraftSyncRef = React.useRef<{ productionId: string; epoch: number; scope: string; targetRevision?: number } | null>(null);
@@ -638,7 +638,7 @@ export function ProductionPage() {
   const pagedOfflineShown = offlineShown.slice(offlinePagination.start, offlinePagination.end);
   const ganttPaginationFooter = ganttPagination.pages > 1 ? <Pagination page={ganttPagination.page} pages={ganttPagination.pages} onChange={ganttPagination.setPage} /> : undefined;
   const offlinePaginationFooter = offlinePagination.pages > 1 ? <Pagination page={offlinePagination.page} pages={offlinePagination.pages} onChange={offlinePagination.setPage} /> : undefined;
-  if(!state)return <MistPage width="wide"><PageHeader eyebrow={uiText('订单履约 · 生产')} title={uiText('生产进度')}/><Card>{!loading&&error?<Banner variant="status" tone="bad" title={uiText('生产资料未读取')} actions={<Button size="sm" onClick={()=>{void refresh();}}>{uiText('重试')}</Button>}>{uiText(error)}</Banner>:<EmptyState title={uiText(loading?'正在读取生产资料':'生产资料未读取')} action={!loading?<Button onClick={()=>{void refresh();}}>{uiText('重试')}</Button>:undefined}/>}</Card></MistPage>;
+  if(!state)return <MistPage width="wide"><PageHeader eyebrow={uiText('订单履约 · 生产')} title={uiText('生产进度')}/><Card>{!loading&&error?<Banner variant="status" tone="bad" title={uiText('生产资料未读取')} preserveText actions={<Button size="sm" onClick={()=>{void refresh();}}>{uiText('重试')}</Button>}>{uiText(error)}</Banner>:<EmptyState title={uiText(loading?'正在读取生产资料':'生产资料未读取')} action={!loading?<Button onClick={()=>{void refresh();}}>{uiText('重试')}</Button>:undefined}/>}</Card></MistPage>;
   if(intakeMode&&selected)return <ProductionIntakeEditor key={`${workspace?.id}|${session.user?.id}|${selected.id}|${intakeMode}`} productionId={selected.id} initial={intakeMode==='initial'} onClose={()=>setIntakeMode(null)}/>;
   if(operation&&operation.fields.length>3)return <ModuleEditorPage spec={operation} onClose={()=>setOperation(null)}/>;
   return <MistPage width="wide">
@@ -646,13 +646,13 @@ export function ProductionPage() {
       actions={<><Segmented<ProductionRange> ariaLabel={uiText("范围")} value={range} onChange={setRange} options={[{ value: 'week', label: '本周' }, { value: 'month', label: '本月' },{ value:'all',label:'全部' }]} /><Button icon={CalendarRange} onClick={() => setGantt(value => !value)}>{uiText(gantt ? '看板' : '甘特图')}</Button></>} />
     <Tabs<ProductionDomainFilter> value={domain} onChange={changeDomain} options={[{ value: 'garment', label: '成衣业务', count: garmentCount, guideKey: 'production.tab.garment', guideLabel: uiText('成衣业务') }, { value: 'fabric', label: '面料业务', count: fabricCount, guideKey: 'production.tab.fabric', guideLabel: uiText('面料业务') }]} />
     <SummaryBar items={summaryItems} />
-    {risks.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`${risks.length} 个生产单有风险`} actions={<Button size="sm" onClick={() => { openProduction(risks[0].id); }}>{uiText("查看生产单")}</Button>} /></div>}
+    {risks.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`${risks.length} 个生产单有风险`} preserveTitle actions={<Button size="sm" onClick={() => { openProduction(risks[0].id); }}>{uiText("查看生产单")}</Button>} /></div>}
     <Toolbar>
       <SearchField value={q} onChange={setQ} placeholder={uiText(domain === 'fabric' ? "品名/品号、生产单或染整/织造厂" : "款式、生产单或工厂")} />
       <Dropdown label={uiText("订单")} value={orderId} onChange={setOrderId} options={domainOrderOptions} />
     </Toolbar>
     {!shown.length && !loading ? <Card><EmptyState title={uiText(q || orderId !== 'all' ? '没有匹配的生产单' : range==='all'?`暂无${domain==='fabric'?'面料':'成衣'}生产单`:`本${range === 'week' ? '周' : '月'}没有计划中的${domain==='fabric'?'面料':'成衣'}生产单`)} description={!(q || orderId !== 'all') && range === 'all' ? uiText('批准加工或成品采购合同后自动生成') : undefined} action={range!=='all'||q||orderId!=='all'?<Button onClick={() => { setQ(''); setOrderId('all'); setRange('all'); }}>{uiText("查看全部生产单")}</Button>:canProcurement?<Button onClick={() => go('procurement')}>{uiText("前往采购管理")}</Button>:undefined} /></Card> : gantt ? <Card><CardHeader title={uiText("生产计划")} sub={`${window.start.toLocaleDateString(interfaceLocale(), { timeZone: 'Asia/Shanghai' })} — ${new Date(window.end.getTime() - 1).toLocaleDateString(interfaceLocale(), { timeZone: 'Asia/Shanghai' })}`} /><DataTable density={density} ariaLabel={uiText("生产甘特图")} rows={pagedShown} loading={loading} rowKey={item => item.id} onRowClick={item => openProduction(item.id)} footer={ganttPaginationFooter} columns={[
-      { key: 'object', header: '生产单', width: 'minmax(180px,1fr)', render: item => <ObjectCell name={item.name} meta={<Mono>{item.code}</Mono>} /> },
+      { key: 'object', header: '生产单', width: 'minmax(180px,1fr)', render: item => <ObjectCell name={item.name} meta={<Mono preserve>{item.code}</Mono>} /> },
       { key: 'factory', header: '工厂', width: '120px', render: item => <span>{item.factory}</span> },
       { key: 'schedule', header: '计划时间', width: 'minmax(220px,2fr)', render: item => <><svg width="100%" height="28" viewBox="0 0 100 12" role="img" aria-label={item.startDate ? ui`${item.startDate} 至 ${item.due}` : uiText(`交期 ${item.due}，未记录开始日`)}>
         <rect x="0" y="4.5" width="100" height="3" rx="1.5" fill="var(--mist-fill)" />
@@ -677,17 +677,17 @@ export function ProductionPage() {
         const itemObs = itemFact?.observations?.at(-1);
         const itemRisk = productionRiskText(item);
         return <>
-        <div className="mist-row"><Thumb src={IMG[item.img]} icon={Layers} size="sm" /><div style={{ minWidth: 0 }}><b>{item.name}</b><div className="mist-obj-meta" title={`${displayCode} · ${item.order} · ${lineStyle}`}><Mono>{displayCode}</Mono> · {item.order} · {lineStyle}</div></div></div>
+        <div className="mist-row"><Thumb src={IMG[item.img]} icon={Layers} size="sm" /><div style={{ minWidth: 0 }}><b>{item.name}</b><div className="mist-obj-meta" title={`${displayCode} · ${item.order} · ${lineStyle}`}><Mono preserve>{displayCode}</Mono> · {item.order} · {lineStyle}</div></div></div>
         {itemFact?.completion?<div className="mist-cell-sub">{uiText('已完工')} · {fmtUnitQty(itemFact.completion.quantity, productionUnit(item))}</div>:itemFact?.intakes?.length?<div className="mist-cell-sub">{uiText(itemObs ? (itemObs.percent === null ? '进度待核' : `${itemObs.percent}%`) : `${item.pct}%`)} · {uiText(itemObs?.stage?observedProductionStages(prodIndex.orderById.get(item.orderId)?.type)[itemObs.stage]: '工序待核')} · {fmtUnitQty(item.qty, productionUnit(item))}</div>:<Meter segments={[{ value: item.pct, tone: item.pct === 100 ? 'ok' : 'accent' }]} caption={`${item.pct}% · ${fmtUnitQty(item.qty.toLocaleString(interfaceLocale(), { maximumFractionDigits: 4 }), productionUnit(item))}`} />}
         <div className="mist-kb-card-foot"><Factory className="mist-icon" data-size="xs" />{item.factory}<span className="mist-spacer" />{prodIndex.nokByProductionId.has(item.id) ? <Pill tone="bad">QC NOK</Pill> : prodIndex.awaitingBusinessByProductionId.has(item.id) ? <Pill tone="warn">{uiText("待业务确认")}</Pill> : prodIndex.conditionalQcByProductionId.has(item.id) ? <Pill tone="warn">{uiText("QC 有保留")}</Pill> : itemRisk ? <Pill tone="warn">{uiText(itemRisk.length>14?itemRisk.slice(0,14)+'…':itemRisk)}</Pill> : !itemFact?.release ? <Pill tone="neutral">{uiText("待放行")}</Pill> : <span>{item.due}</span>}</div>
       </>; }} /></div>}{offlineShown.length>0&&<Card className="mist-section"><CardHeader title={ui`线下在制 · ${offlineShown.length}`} sub={uiText('已登记线下承接、尚未完工的分支')} /><DataTable density={density} ariaLabel={uiText('线下在制生产')} rows={pagedOfflineShown} rowKey={item=>item.id} onRowClick={item=>openProduction(item.id)} footer={offlinePaginationFooter} columns={[
-      {key:'object',header:'生产单',width:'minmax(140px,1fr)',render:item=><ObjectCell name={item.name} meta={<><Mono>{item.code}</Mono> · {fmtUnitQty(item.qty, productionUnit(item))}</>}/>},
+      {key:'object',header:'生产单',width:'minmax(140px,1fr)',render:item=><ObjectCell name={item.name} meta={<><Mono preserve>{item.code}</Mono> · {fmtUnitQty(item.qty, productionUnit(item))}</>}/>},
       {key:'factory',header:'工厂',width:'140px',hideOnMobile:true,render:item=><span>{item.factory}</span>},
       {key:'observed',header:'工厂进度',width:'120px',render:item=>{const row=prodIndex.factByProductionId.get(item.id)?.observations?.at(-1);return <>{uiText(row ? (row.percent === null ? '进度待核' : `${row.percent}%`) : `${item.pct}%`)}<span className="mist-cell-sub">{uiText(row?.stage?observedProductionStages(prodIndex.orderById.get(item.orderId)?.type)[row.stage]:'工序待核')}</span></>;}},
       {key:'asOf',header:'截至日',width:'110px',hideOnMobile:true,render:item=>prodIndex.factByProductionId.get(item.id)?.observations?.at(-1)?.asOf||'—'},
       {key:'status',header:'状态',width:'100px',render:item=>{const r=prodIndex.factByProductionId.get(item.id)?.intakes?.at(-1),itemNok=prodIndex.nokByProductionId.get(item.id),itemAwaiting=prodIndex.awaitingBusinessByProductionId.get(item.id),conditional=prodIndex.conditionalQcByProductionId.get(item.id);return <Pill tone={itemNok?'bad':itemAwaiting||conditional||r?.status==='rejected'?'warn':'neutral'}>{uiText(itemNok?'QC NOK':itemAwaiting?'待业务确认':conditional?conditional.state==='awaiting_business'?'待业务确认':'QC 有保留':r?.status==='pending'?'承接待确认':r?.status==='rejected'?'承接已退回':'承接已确认')}</Pill>;}},
     ]}/></Card>}</>}
-    <Drawer open={!!selected} onClose={() => { if (!busy && !busyRef.current) unsaved.guard(() => closeProduction()); }} title={uiText(selected?.code ?? '生产单')} sub={uiText(selected?.name)} size="lg"
+    <Drawer open={!!selected} onClose={() => { if (!busy && !busyRef.current) unsaved.guard(() => closeProduction()); }} title={selected ? selected.code : uiText('生产单')} preserveTitle sub={selected?.name} preserveSub size="lg"
       footer={<><Button disabled={busy} data-ai-sensitive="false" onClick={() => selected && go('orders/detail', selected.orderId, { orderLineId: selected.lineId, productionId: selected.id })}>{uiText("打开关联订单")}</Button>{canPlan&&<Button variant={releasePrimary||nok||awaitingBusiness?undefined:"primary"} loading={busy} data-ai-sensitive="true" onClick={async () => {
         if (!selected || busy || busyRef.current) return;
         if (!fact?.completion && !fact?.hold && (draft.pct === '' || !Number.isFinite(draft.pct) || draft.pct < 0 || draft.pct > 100)) { setFailure(uiText('请填写 0 到 100 之间的生产进度')); return; }
@@ -713,11 +713,11 @@ export function ProductionPage() {
           }
         }
       }}>{uiText(intake||fact?.completion||fact?.hold?"保存计划与跟进":"保存进度")}</Button>}</>}>
-      <div className="mist-col" data-module-detail>{failure && <Banner tone="bad" title={uiText("保存失败")}>{failure}</Banner>}
+      <div className="mist-col" data-module-detail>{failure && <Banner tone="bad" title={uiText("保存失败")} preserveText>{uiText(failure)}</Banner>}
       {nok&&<Banner variant="notice" tone="bad" title={uiText(nok.kind==='sample'?"样品 QC NOK":nok.kind==='patrol'?"巡检 QC NOK":"生产 QC NOK")} actions={<Button onClick={()=>go('qc-workbench',nok.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:nok.kind})}>{uiText("查看 QC 结论")}</Button>}>{nok.code}{` · ${uiText("待复验与业务确认")}`}</Banner>}
       {!nok&&awaitingBusiness&&<Banner variant="notice" tone="warn" title={uiText("复验已回传 · 待业务确认继续")} actions={<>{canRelease&&<Button onClick={()=>setQcReviewTaskId(awaitingBusiness.id)}>{uiText("查看报告并继续")}</Button>}<Button onClick={()=>go('qc-workbench',awaitingBusiness.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:awaitingBusiness.kind})}>{uiText("查看 QC 结论")}</Button></>}>{awaitingBusiness.code}{` · ${uiText(conditionalQc?.id===awaitingBusiness.id?'QC 有保留':'待业务确认继续')}`}</Banner>}
       {!nok&&!awaitingBusiness&&conditionalQc&&<Banner variant="notice" tone="warn" title={uiText(conditionalQc.kind==='patrol'?"巡检 QC 有保留":"生产 QC 有保留")} actions={<Button onClick={()=>go('qc-workbench',conditionalQc.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:conditionalQc.kind})}>{uiText("查看 QC 结论")}</Button>}>{conditionalQc.code}{` · ${uiText('已由业务处理')}`}</Banner>}
-      {fact?.hold&&<Banner variant="status" tone="warn" title={uiText("生产已异常暂停")}>{PRODUCTION_HOLD_CATEGORIES[fact.hold.category]}：{fact.hold.reason}（{fact.hold.actor} · {safeBusinessDate(fact.hold.at)}{uiText("）")}</Banner>}
+      {fact?.hold&&<Banner variant="status" tone="warn" title={uiText("生产已异常暂停")} preserveText>{interfaceLocale()==='en-US'?`${uiText(PRODUCTION_HOLD_CATEGORIES[fact.hold.category])}: ${fact.hold.reason} (${fact.hold.actor} · ${safeBusinessDate(fact.hold.at)})`:`${uiText(PRODUCTION_HOLD_CATEGORIES[fact.hold.category])}：${fact.hold.reason}（${fact.hold.actor} · ${safeBusinessDate(fact.hold.at)}）`}</Banner>}
       {!nok&&!awaitingBusiness&&!conditionalQc&&!fact?.hold&&fact?.release&&fact?.completion&&!selectedQcPassed&&canQc&&<Banner variant="status" tone="accent" title={uiText('已登记完工 · 待完成尾期 QC')} actions={<Button size="sm" icon={BadgeCheck} iconRight={ArrowRight} onClick={()=>go('qc-workbench',pendingProdQc?.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:'production'})}>{uiText('进入尾期 QC')}</Button>} />}
       {!nok&&!awaitingBusiness&&!fact?.hold&&fact?.release&&fact?.completion&&selectedQcPassed&&!selectedInternal&&canShipments&&selectedOrder&&(!selectedOrderLine||lineShipping(state,selectedOrderLine).departed<selectedOrderLine.qty)&&<Banner variant="status" tone="ok" title={uiText(selectedDomestic?'已完工且 QC 放行 · 可安排发货':'已完工且 QC 放行 · 可排入出运')} actions={<>{!selectedDomestic&&<Button size="sm" icon={CalendarClock} iconRight={ArrowRight} onClick={()=>go('shipments',undefined,{section:'plans',customerId:selectedOrder.customerId,orderLineId:selected!.lineId,productionId:selected!.id})}>{uiText('排入出运计划')}</Button>}<Button size="sm" variant={selectedDomestic?undefined:'quiet'} icon={Ship} onClick={()=>go('shipments',undefined,{section:'order:'+selectedOrder.id,customerId:selectedOrder.customerId,orderLineId:selected!.lineId,productionId:selected!.id})}>{uiText(selectedDomestic?'安排国内发货':'发起正式出运')}</Button></>} />}
       {!fact?.release&&<div className="mist-col" style={{gap:6}} data-release-gate><div className="mist-row" style={{justifyContent:'space-between',alignItems:'center'}}><b className="mist-h3">{uiText(finishedSupply?'供货核对':selectedDomain==='fabric'?'量产核对':'开产核对')}</b>{canRelease&&<Button variant={releasePrimary?"primary":undefined} disabled={!!gateBlocked} title={uiText(gateBlocked?`${gateBlocked.label}：${gateBlocked.detail}`:undefined)} data-ai-guide="production.release" data-ai-guide-label={uiText(releaseLabel)} data-ai-sensitive="false" onClick={openRelease}>{uiText(releaseLabel)}</Button>}</div><Checklist items={gate.map(item=>{
@@ -843,7 +843,7 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onSubmit, onCl
   return <><Dialog open title={uiText('登记客户接受数量差异')} onClose={requestClose} width={640}
     footer={<><Button disabled={busy || uploading} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={disabled} data-ai-sensitive="true" onClick={() => void submit()}>{uiText('保存')}</Button></>}>
     <div className="mist-col" style={{ gap: 12 }}>
-      {error && <Banner tone="bad" title={uiText('未能保存')}>{uiText(error)}</Banner>}
+      {error && <Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(error)}</Banner>}
       <FormGrid>
         <Field label={uiText('客户明确接受最终数量的依据')} required full>
           <TextArea rows={4} aria-label={uiText('客户明确接受最终数量的依据')} value={note} disabled={busy || saving || !!pending} onChange={e => { setNote(e.target.value); setError(''); }} />
@@ -981,14 +981,14 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
       setError('QC资料已更新，请重新打开后核对');
     }
   }, [pendingConfirm, currentTaskFp, task, workspaceId]);
-  return <Dialog open title={ui`${task.code} · QC 报告与处理`} onClose={() => { if (!busy) onClose(); }} width={720}
+  return <Dialog open title={ui`${task.code} · QC 报告与处理`} preserveTitle onClose={() => { if (!busy) onClose(); }} width={720}
     footer={<><Button disabled={busy} onClick={onOpenWorkbench}>{uiText('前往 QC 工作台')}</Button><span className="mist-spacer" /><Button disabled={busy} onClick={onClose}>{uiText('关闭')}</Button></>}>
     <div className="mist-col" style={{ gap: 14 }} data-inline-qc-dialog={task.id}>
-      {error && <Banner tone="bad" title={uiText('未能保存')}>{uiText(error)}</Banner>}
+      {error && <Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(error)}</Banner>}
       {pendingConfirm && <Banner variant="status" tone="neutral" title={uiText('正在等待最新确认记录刷新')} />}
       {latestReport ? <>
         <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <Mono>{latestReport.report}</Mono>
+          <Mono preserve>{latestReport.report}</Mono>
           <Pill tone={QC_RESULT_TONE[latestReport.result]}>{uiText(QC_RESULT_LABEL[latestReport.result])}</Pill>
           {sample && <span className="mist-note">{sample.code} · {[sample.form, sample.color, sample.size].filter(Boolean).join(' · ')}</span>}
           <span className="mist-spacer" />

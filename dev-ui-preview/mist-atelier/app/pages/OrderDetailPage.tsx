@@ -168,9 +168,9 @@ function OrderLineDialog({order,line,lines,onClose}:{order:MistOrder;line:MistOr
   }catch(error){if(live.current&&ticket===generation.current){unsaved.restore();const message=error instanceof Error?error.message:'条目未保存，请重试';setFailure(message);workspace.dismissError?.(message);}}
   finally{if(live.current&&ticket===generation.current){lock.current=false;setBusy(false);}}
  };
- return <><Dialog open={!!line} onClose={requestClose} title={uiText("编辑订单条目")} description={uiText(line?`${order.code} · ${line.style} · ${line.name}`:undefined)} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={disabled} loading={busy} data-ai-guide="order-detail.line-dialog.save" data-ai-guide-label={uiText("保存条目")} onClick={()=>void save()}>{uiText("保存条目")}</Button></>}>
+ return <><Dialog open={!!line} onClose={requestClose} title={uiText("编辑订单条目")} description={line?`${order.code} · ${line.style} · ${line.name}`:undefined} preserveDescription footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={disabled} loading={busy} data-ai-guide="order-detail.line-dialog.save" data-ai-guide-label={uiText("保存条目")} onClick={()=>void save()}>{uiText("保存条目")}</Button></>}>
   <div className="mist-col mist-order-line-dialog" style={{gap:'var(--mist-space-3)'}}>
-  {failure&&<div ref={failureRef}><Banner tone="bad" title={uiText("条目未保存")}>{failure}</Banner></div>}
+  {failure&&<div ref={failureRef}><Banner tone="bad" title={uiText("条目未保存")} preserveText>{uiText(failure)}</Banner></div>}
   {approved&&<p className="mist-note">{uiText("保存为待审批变更；原批准数量与单价继续生效。")}</p>}
   <FormGrid>{(order.governance?.changeDraft?.contract||order.governance?.contract)?.kind!=='internal'&&!isDomesticOrder(order)&&<Field label={uiText("英文品名")} full><TextInput aria-label={uiText("英文品名")} maxLength={200} value={values.nameEn} disabled={disabled} onChange={event=>setValues(current=>({...current,nameEn:event.target.value}))}/></Field>}<Field label={uiText("订单数量")} required hint={<>{breakdown?uiText(order.type==='fabric'?'由面料规格与分色合计':'由分色分码合计'):unitLabel}{floor&&<span data-line-floor>{uiText(" · 不得低于 ")}{formatOrderQuantity(floor.floor)}{unitLabel?` ${unitLabel}`:''}{uiText("（已完工 ")}{formatOrderQuantity(floor.completed)}{uiText(" · 已排出运 ")}{formatOrderQuantity(floor.shipped)}）</span>}</>}><TextInput aria-label={uiText("订单数量")} data-ai-guide="order-detail.line-dialog.qty" data-ai-guide-label={uiText("订单数量")} readOnly={!!order.replacementSource} type="number" min="0" step={order.type==='garment'?'1':'any'} value={breakdown?String(breakdownTotal(breakdown)):values.quantity} disabled={disabled||quantityLocked||!!breakdown} onChange={event=>setValues(current=>({...current,quantity:event.target.value}))}/></Field><Field label={priceLabel} required hint={uiText(order.currency)}><TextInput aria-label={priceLabel} readOnly={!!order.replacementSource} type="number" min="0" step="0.01" value={values.price} disabled={disabled} onChange={event=>setValues(current=>({...current,price:event.target.value}))}/></Field><Field label={uiText("条目交期")}><TextInput aria-label={uiText("条目交期")} type="date" value={values.due} disabled={disabled} onChange={event=>setValues(current=>({...current,due:event.target.value}))}/></Field><Field label={uiText("条目备注 / 客户行号")} full><TextInput aria-label={uiText("条目备注 / 客户行号")} maxLength={300} placeholder={uiText("选填，如客户行号或参考去向")} value={values.note} disabled={disabled} onChange={event=>setValues(current=>({...current,note:event.target.value}))}/></Field>{order.type==='garment'&&<GarmentFulfillmentFields value={fulfillment} disabled={disabled} onChange={setFulfillment}/>}<div className="mist-field" role="group" aria-label={uiText("样品确认要求")} style={{gridColumn:'1 / -1'}}><span className="mist-field-label">{uiText("样品确认要求")}</span><div className="mist-col" style={{gap:8}}><div className="mist-row" style={{flexWrap:'wrap',gap:14}}>{order.type==='fabric'?<><Checkbox checked={sampleGate.pioneerRequired!==false} disabled={disabled} onChange={checked=>setSampleGate(current=>({...current,pioneerRequired:checked?undefined:false}))} label={uiText("需确认先锋样（放行大货）")} /><Checkbox checked={sampleGate.headSampleRequired===true} disabled={disabled} onChange={checked=>setSampleGate(current=>({...current,headSampleRequired:checked?true:undefined}))} label={uiText("需确认匹头样（放行发货）")} /></>:<Checkbox checked={sampleGate.ppRequired!==false} disabled={disabled} onChange={checked=>setSampleGate(current=>({...current,ppRequired:checked?undefined:false}))} label={uiText("需确认产前样（放行开产）")} />}<span className="mist-note">{uiText("船样默认必交")}</span></div><TextInput aria-label={uiText("样品要求说明")} maxLength={200} placeholder={uiText("豁免或补充说明（如：老客翻单免先锋样 / 免产前样）")} value={sampleGate.note||''} disabled={disabled} onChange={event=>setSampleGate(current=>({...current,note:event.target.value}))} /></div></div><div className="mist-field" role="group" aria-label={uiText(order.type==='fabric'?'面料规格与分色':'分色分码')} style={{gridColumn:'1 / -1'}}><span className="mist-field-label">{uiText(order.type==='fabric'?'面料规格与分色':'分色分码')}</span><OrderBreakdownEditor type={order.type} unit={unitLabel} value={breakdown} disabled={disabled||quantityLocked} onChange={setBreakdown}/></div>{approved&&<Field label={uiText("变更原因")} required full><TextArea aria-label={uiText("变更原因")} data-ai-guide="order-detail.line-dialog.reason" data-ai-guide-label={uiText("变更原因")} value={values.reason} disabled={disabled} onChange={event=>setValues(current=>({...current,reason:event.target.value}))}/></Field>}</FormGrid>
   </div>
@@ -446,7 +446,7 @@ export function OrderDetailPage() {
   };
 
   const columns = [
-    { key: 'n', header: order?.type === 'fabric' ? '品名 / 规格' : '款式', width: 'minmax(170px,1.6fr)', render: (line: MistOrderLine) => { const gateTags = order ? orderLineSampleGateTags(order.type, line.sampleGate) : []; return <ObjectCell thumb={<OrderProductThumb line={line} category={order?.type ?? 'garment'}/>} name={line.name} meta={<><Mono>{line.style}</Mono> · <span data-line-breakdown={line.id}>{uiText(breakdownShort((line as MistOrderLine&{breakdown?:OrderLineBreakdown}).breakdown))}</span>{gateTags.map(tag => <React.Fragment key={tag}> · <Pill tone="neutral">{uiText(tag)}</Pill></React.Fragment>)}{line.note&&<span className="mist-cell-sub" data-line-note={line.id}>{line.note}</span>}</>} />; } },
+    { key: 'n', header: order?.type === 'fabric' ? '品名 / 规格' : '款式', width: 'minmax(170px,1.6fr)', render: (line: MistOrderLine) => { const gateTags = order ? orderLineSampleGateTags(order.type, line.sampleGate) : []; return <ObjectCell thumb={<OrderProductThumb line={line} category={order?.type ?? 'garment'}/>} name={line.name} meta={<><Mono preserve>{line.style}</Mono> · <span data-line-breakdown={line.id}>{uiText(breakdownShort((line as MistOrderLine&{breakdown?:OrderLineBreakdown}).breakdown))}</span>{gateTags.map(tag => <React.Fragment key={tag}> · <Pill tone="neutral">{uiText(tag)}</Pill></React.Fragment>)}{line.note&&<span className="mist-cell-sub" data-line-note={line.id}>{line.note}</span>}</>} />; } },
     { key: 'q', header: '数量', width: '80px', align: 'right' as const, render: (line: MistOrderLine) => { const unitLabel = uiUnit(line.unit); return <span className="mist-num">{formatOrderQuantity(line.qty)}{unitLabel ? ` ${unitLabel}` : ''}</span>; } },
     { key: 'p', header: `单价 ${order?.currency ?? ''}`, width: '76px', align: 'right' as const, render: (line: MistOrderLine) => <span className="mist-num">{internal&&!line.price?uiText('未定价'):amountLabel(lineAmounts.get(line.id) == null ? null : line.price)}</span> },
     { key: 'd', header: '交期', width: '96px', render: (line: MistOrderLine) => { const due = order ? effectiveOrderLineDue(order, line) : line.due || ''; return line.due && line.due !== order?.due ? <Pill tone="accent">{due}</Pill> : <span className="mist-num">{due}</span>; } },
@@ -466,7 +466,7 @@ export function OrderDetailPage() {
   ];
   const calendarSource=route.sourcePosition?.view==='calendar'&&!!session?.sessionKey&&route.sourcePosition.scope===`${session.sessionKey}:${workspace.workspace?.id||''}`?route.sourcePosition:undefined;
   const backLabel=uiText(calendarSource?'返回日历':'订单管理');
-  if (!state || !order) return <MistPage><BackLink onClick={() => calendarSource ? go('calendar', undefined, { sourcePosition: calendarSource }) : go('orders')}>{backLabel}</BackLink><Banner tone={error ? 'bad' : 'neutral'} title={uiText(loading ? '正在读取订单' : !state ? '订单资料未读取' : '没有找到此订单')} actions={<Button onClick={() => void refresh()}>{uiText("重新读取")}</Button>}>{error || undefined}</Banner></MistPage>;
+  if (!state || !order) return <MistPage><BackLink onClick={() => calendarSource ? go('calendar', undefined, { sourcePosition: calendarSource }) : go('orders')}>{backLabel}</BackLink><Banner tone={error ? 'bad' : 'neutral'} title={uiText(loading ? '正在读取订单' : !state ? '订单资料未读取' : '没有找到此订单')} preserveText actions={<Button onClick={() => void refresh()}>{uiText("重新读取")}</Button>}>{error ? uiText(error) : undefined}</Banner></MistPage>;
   const lateDays = !locked && order.due && order.state !== '已出运' && (order.progress ?? 0) < 100 ? Math.round((Date.parse(businessToday() + 'T00:00:00Z') - Date.parse(order.due + 'T00:00:00Z')) / 86400000) : 0;
   const replacement=!!order.replacementSource;
   const quotationTrace=(()=>{
@@ -541,23 +541,24 @@ export function OrderDetailPage() {
       {
         label: replacement?'客户收款':internal?'内部预算':'订单金额',
         value: replacement ? (
-          <span className="whitespace-nowrap" style={{ whiteSpace: 'nowrap', fontSize: 'clamp(18px, 1.8vw, 26px)' }}>{uiText('无需收款')}</span>
+          <span className="whitespace-nowrap" style={{ whiteSpace: 'nowrap', display: 'inline-block', maxWidth: '100%', overflowX: 'auto', verticalAlign: 'bottom', fontSize: 'clamp(16px, 1.8vw, 26px)' }}>{uiText('无需收款')}</span>
         ) : internal && !amounts.total ? (
-          <span className="whitespace-nowrap" style={{ whiteSpace: 'nowrap', fontSize: 'clamp(18px, 1.8vw, 26px)' }}>{uiText('未定价')}</span>
+          <span className="whitespace-nowrap" style={{ whiteSpace: 'nowrap', display: 'inline-block', maxWidth: '100%', overflowX: 'auto', verticalAlign: 'bottom', fontSize: 'clamp(16px, 1.8vw, 26px)' }}>{uiText('未定价')}</span>
         ) : (
-          <span className="mist-num whitespace-nowrap" style={{ whiteSpace: 'nowrap', fontSize: 'clamp(18px, 1.8vw, 26px)' }}>
+          <span className="mist-num whitespace-nowrap" style={{ whiteSpace: 'nowrap', display: 'inline-block', maxWidth: '100%', overflowX: 'auto', verticalAlign: 'bottom', fontSize: 'clamp(15px, 1.6vw, 24px)' }}>
             {amountLabel(amounts.total)}
             <small className="mist-muted whitespace-nowrap" style={{ whiteSpace: 'nowrap', marginLeft: 4 }}>{uiText(order.currency)}</small>
           </span>
         ),
         hint: order.customer,
+        preserveHint: true,
       },
       {
         label: '总数量',
         value: quantities.length === 1 ? (() => {
           const unitLabel = uiUnit(quantities[0].unit);
           return (
-            <span className="mist-num whitespace-nowrap" style={{ whiteSpace: 'nowrap', fontSize: 'clamp(18px, 1.8vw, 26px)' }}>
+            <span className="mist-num whitespace-nowrap" style={{ whiteSpace: 'nowrap', display: 'inline-block', maxWidth: '100%', overflowX: 'auto', verticalAlign: 'bottom', fontSize: 'clamp(15px, 1.6vw, 24px)' }}>
               {formatOrderQuantity(quantities[0].quantity)}
               {unitLabel ? <small className="mist-muted whitespace-nowrap" style={{ whiteSpace: 'nowrap', marginLeft: 4 }}>{unitLabel}</small> : null}
             </span>
@@ -567,7 +568,7 @@ export function OrderDetailPage() {
       },
       ...(order.orderDate ? [{
         label: '下单日期',
-        value: <span className="mist-num whitespace-nowrap" style={{ whiteSpace: 'nowrap', fontSize: 'clamp(18px, 1.8vw, 24px)' }}>{order.orderDate}</span>,
+        value: <span className="mist-num whitespace-nowrap" style={{ whiteSpace: 'nowrap', display: 'inline-block', maxWidth: '100%', overflowX: 'auto', verticalAlign: 'bottom', fontSize: 'clamp(15px, 1.6vw, 24px)' }}>{order.orderDate}</span>,
       }] : []),
       {
         label: '交期',
@@ -576,7 +577,7 @@ export function OrderDetailPage() {
           const parts = dueText.split(' ~ ');
           if (parts.length > 1) {
             return (
-              <span className="mist-num" style={{ fontSize: 'clamp(16px, 1.5vw, 22px)' }}>
+              <span className="mist-num" style={{ fontSize: 'clamp(15px, 1.5vw, 22px)' }}>
                 {parts.map((part, idx) => (
                   <React.Fragment key={idx}>
                     {idx > 0 && ' ~ '}
@@ -586,7 +587,7 @@ export function OrderDetailPage() {
               </span>
             );
           }
-          return <span className="mist-num whitespace-nowrap" style={{ whiteSpace: 'nowrap', fontSize: 'clamp(18px, 1.8vw, 24px)' }}>{dueText}</span>;
+          return <span className="mist-num whitespace-nowrap" style={{ whiteSpace: 'nowrap', display: 'inline-block', maxWidth: '100%', overflowX: 'auto', verticalAlign: 'bottom', fontSize: 'clamp(15px, 1.6vw, 24px)' }}>{dueText}</span>;
         })(),
         hint: locked ? undefined : lateDays > 0 ? ui`已过交期 ${lateDays} 天` : internal ? governance?.contract.deliveryPlace||uiText('内部交接') : order.handoffAt ? ui`交接于 ${new Date(order.handoffAt).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})}` : undefined,
       },
@@ -597,7 +598,7 @@ export function OrderDetailPage() {
       <CardHeader
         title={uiText("来源报价与核价依据")}
         tools={<div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
-          {canReadQuotations&&quotationTrace.entries.map(entry=><Pill key={entry.quotationId} tone="accent"><Mono>{entry.quote?.code||entry.quotationId}</Mono></Pill>)}
+          {canReadQuotations&&quotationTrace.entries.map(entry=><Pill key={entry.quotationId} tone="accent"><Mono preserve>{entry.quote?.code||entry.quotationId}</Mono></Pill>)}
           {canReadQuotations&&quotationTrace.totalCostingSnapshots>0&&<Pill tone="neutral">{ui`专业核算 ${quotationTrace.totalCostingSnapshots} 份`}</Pill>}
           {canReadPricing&&quotationTrace.totalPricingTrials>0&&<Pill tone="neutral">{ui`退税定价 ${quotationTrace.totalPricingTrials} 份`}</Pill>}
           {canReadPricing&&quotationTrace.totalFabricSnapshots>0&&<Pill tone="neutral">{ui`面料核价 ${quotationTrace.totalFabricSnapshots} 份`}</Pill>}
@@ -608,7 +609,7 @@ export function OrderDetailPage() {
         {quotationTrace.entries.map(entry=><div key={entry.quotationId} className="mist-col" style={{gap:10}} data-quotation-trace-entry={entry.quotationId}>
           {canReadQuotations&&<div className="mist-col" style={{gap:6}}>
             <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
-              <b><Mono>{entry.quote?.code||entry.quotationId}</Mono></b>
+              <b><Mono preserve>{entry.quote?.code||entry.quotationId}</Mono></b>
               {entry.quote&&<Pill tone="neutral">V{entry.quote.revision||1}</Pill>}
               {entry.quote&&<span className="mist-num mist-muted">{entry.quote.currency} {safeDecimalText(entry.quote.total,2,2)}</span>}
               {entry.quote?.fxRate&&entry.quote.currency!=='CNY'&&<span className="mist-num mist-muted">{ui`报价汇率 ${entry.quote.fxRate}`}</span>}
@@ -618,7 +619,7 @@ export function OrderDetailPage() {
             <span className="mist-note">{ui`关联条目：${entry.orderLines.map(line=>`${line.style} · ${line.name}`).join('、')}`}</span>
             {entry.costingSnapshots.map(snap=>{const snapUnit=uiUnit(snap.target.line.unit),snapUnitSuffix=snapUnit?`/${snapUnit}`:'';return <div key={snap.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-card-2)'}} data-quote-costing-snapshot={snap.id}>
               <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
-                <Mono>{snap.id}</Mono>
+                <Mono preserve>{snap.id}</Mono>
                 <Pill tone="neutral">{uiText(snap.input.mode==='supplier'?'供应商直报':'分项成本拆解')}</Pill>
                 <span className="mist-muted">{snap.actor} · {snap.createdAt.slice(0,10)}</span>
               </div>
@@ -637,7 +638,7 @@ export function OrderDetailPage() {
               return <div key={trial.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-card-2)'}} data-pricing-trial={trial.id}>
                 <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
                   <b>{uiText('退税定价快照')}</b>
-                  <Mono>{trial.id}</Mono>
+                  <Mono preserve>{trial.id}</Mono>
                   <span className="mist-spacer"/>
                   <Button size="sm" variant="quiet" iconRight={ArrowRight} onClick={()=>go('pricing',trial.id,{section:'snapshots'})}>{uiText('查看定价快照')}</Button>
                 </div>
@@ -788,7 +789,7 @@ export function OrderDetailPage() {
     {state&&<LinkedEmailsBlock state={state} variant="card" className="mist-section" link={{kind:'order',id:order.id}} defaultTo={(state.contacts||[]).find(c=>c.customerId===order.customerId&&c.email)?.email||''} defaultSubject={`${order.code} · ${order.customer}`} extraLinks={order.customerId?[{kind:'customer',id:order.customerId}]:[]} />}
     {state&&<OrderHistory state={state} orderId={order.id} go={go}/>}
     {internal&&<InternalDeliveryPanel key={scope} order={order}/>}
-    <Drawer open={!!selectedLine} onClose={() => {setLineId(null);go('orders/detail',order.id,{customerId:route.customerId,section:order.type});}} title={uiText(selectedLine?.name ?? '订单条目')} sub={uiText(selectedLine?.style)} size="lg">
+    <Drawer open={!!selectedLine} onClose={() => {setLineId(null);go('orders/detail',order.id,{customerId:route.customerId,section:order.type});}} title={selectedLine ? selectedLine.name : uiText('订单条目')} preserveTitle sub={selectedLine?.style} preserveSub size="lg">
       {selectedLine && (() => {
         const draftLine = (changeDraftStatus === 'pending' || changeDraftRejected) ? governance?.changeDraft?.lines.find(item => item.id === selectedLine.id) : undefined;
         const baseLine = governance?.approvedSnapshot?.lines.find(item => item.id === selectedLine.id) || editableLineSnapshot(selectedLine);
@@ -804,28 +805,28 @@ export function OrderDetailPage() {
     {/* ord35：放弃变更草稿前确认，列出将丢弃的变更。 */}
     <Dialog open={canWriteOrders && discardOpen && !!governance?.changeDraft} onClose={() => { if (!busy) { discardRevisionRef.current = undefined; setDiscardOpen(false); setFailure(''); } }} title={uiText('放弃变更草稿')} width={560}
       footer={<><Button disabled={busy} onClick={() => { discardRevisionRef.current = undefined; setDiscardOpen(false); setFailure(''); }}>{uiText('取消')}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => { const expectedRevision = discardRevisionRef.current; void act({ type: 'order.governance.discardChange', payload: { orderId: order.id } }, () => { discardRevisionRef.current = undefined; setDiscardOpen(false); }, revisionOptions(expectedRevision)); }}>{uiText('放弃')}</Button></>}>
-      {failure && discardOpen && <Banner tone="bad" title={uiText('未能放弃变更草稿')}>{failure}</Banner>}
+      {failure && discardOpen && <Banner tone="bad" title={uiText('未能放弃变更草稿')} preserveText>{uiText(failure)}</Banner>}
       <div className="mist-col"><span>{governance?.changeDraft?.reason}</span>{changeRows.slice(0, 8).map(row => <span key={row.id} className="mist-note">{row.label}：{row.before} → {row.after}</span>)}</div>
     </Dialog>
-    <Dialog open={documentOpen} onClose={() => { if (!busy) { documentRevisionRef.current = undefined; setDocumentOpen(false); setFailure(''); } }} title={ui`客户单据 · ${order.code}`} width={760}>
-      {failure && documentOpen && <Banner tone="bad" title={uiText("未能生成")}>{failure}</Banner>}
+    <Dialog open={documentOpen} onClose={() => { if (!busy) { documentRevisionRef.current = undefined; setDocumentOpen(false); setFailure(''); } }} title={ui`客户单据 · ${order.code}`} preserveTitle width={760}>
+      {failure && documentOpen && <Banner tone="bad" title={uiText("未能生成")} preserveText>{uiText(failure)}</Banner>}
       <DataTable density={density} ariaLabel={uiText('客户单据')} rows={(['PI', 'SC'] as const).map(kind => ({ id: kind, kind, latest: ((order as MistOrder & { documents?: OrderDocumentRecord[] }).documents || []).filter(d => d.orderKind === kind).at(-1) }))} rowKey={row => row.id} columns={[
         { key: 'kind', header: '单据', render: row => uiText(ORDER_DOCUMENT_LABEL[row.kind].zh) },
-        { key: 'latest', header: '最近生成', render: row => row.latest ? <span><Mono>{row.latest.number}</Mono> · {row.latest.generatedBy}</span> : <span className="mist-muted">{uiText('未生成')}</span> },
+        { key: 'latest', header: '最近生成', render: row => row.latest ? <span><Mono preserve>{row.latest.number}</Mono> · {row.latest.generatedBy}</span> : <span className="mist-muted">{uiText('未生成')}</span> },
         { key: 'act', header: '', align: 'right' as const, render: row => { const file = row.latest && state?.files.find(f => f.id === row.latest!.fileId); return <span className="mist-row" style={{ justifyContent: 'flex-end' }}>{file && <Button size="sm" onClick={() => void workspace.downloadFile(file).catch(err => { const msg = err instanceof Error && err.message.trim() ? err.message : uiText('文件下载失败，请稍后重试'); setFailure(msg); toast(msg, 'bad'); })}>{uiText('下载')}</Button>}{canWriteOrders && <Button size="sm" variant={row.latest ? undefined : 'primary'} disabled={busy || !approved} title={uiText(approved ? undefined : '订单审批通过后生成')} data-ai-sensitive="true" onClick={() => { if (seals.length) { setFailure(''); setSealPick({ kind: row.kind, sealId: '', reason: '', revision: documentRevisionRef.current }); return; } void generateDocument(row.kind); }}>{uiText(row.latest ? '重新生成' : '生成')}</Button>}</span>; } },
       ]} />
       {canReadDocumentCenter && shipments.length ? shipments.map(shipment => <Button key={shipment.id} block onClick={() => go('document-center', undefined, { section: shipment.id })}>{uiText("出运单据 ")}{shipment.code}</Button>) : null}
     </Dialog>
     <Dialog open={!!sealPick} onClose={() => { if (!busy) { setSealPick(null); setFailure(''); } }} title={uiText(sealPick ? ORDER_DOCUMENT_LABEL[sealPick.kind].zh : '生成单据')} width={520}
       footer={<><Button disabled={busy} onClick={() => { setSealPick(null); setFailure(''); }}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !!sealPick?.sealId && !sealPick.reason.trim()} data-ai-sensitive="true" onClick={() => { const pick = sealPick!; void generateDocument(pick.kind, pick.sealId ? { sealId: pick.sealId, sealReason: pick.reason.trim() } : undefined, pick.revision, () => setSealPick(null)); }}>{uiText('生成')}</Button></>}>
-      {failure && sealPick && <Banner tone="bad" title={uiText('未能生成')}>{failure}</Banner>}
+      {failure && sealPick && <Banner tone="bad" title={uiText('未能生成')} preserveText>{uiText(failure)}</Banner>}
       {sealPick && <FormGrid cols={1}>
         <Field label={uiText('加盖印章')}><Select aria-label={uiText('加盖印章')} value={sealPick.sealId} disabled={busy} options={[{ value: '', label: uiText('不盖章') }, ...seals.map(seal => ({ value: seal.id, label: `${seal.name} · ${uiText(SEAL_KIND_LABEL[seal.kind])}` }))]} onChange={e => setSealPick({ ...sealPick, sealId: e.target.value })} /></Field>
         {sealPick.sealId && <Field label={uiText('用印事由')} required><TextInput aria-label={uiText('用印事由')} disabled={busy} maxLength={200} value={sealPick.reason} onChange={e => setSealPick({ ...sealPick, reason: e.target.value })} /></Field>}
       </FormGrid>}
     </Dialog>
     <Dialog open={editOpen} onClose={requestEditClose} title={uiText("编辑订单")} footer={<><Button onClick={requestEditClose} disabled={busy}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy||approvalPending} onClick={saveHeader}>{uiText("保存")}</Button></>}>
-      {failure && <Banner tone="bad" title={uiText("保存失败")}>{failure}</Banner>}<FormGrid><Field label={uiText("季节")}><OptionInput ariaLabel="季节" options={seasonOptions(Number(businessDate(businessNow()).slice(0, 4)), state?.market?.seasons)} value={edit.season} onChange={season => setEdit(value => ({ ...value, season }))} /></Field><Field label={uiText("下单日期")}><TextInput aria-label={uiText("下单日期")} type="date" value={edit.orderDate} onChange={event => setEdit(value => ({ ...value, orderDate: event.target.value }))} /></Field><Field label={uiText("交期")}><TextInput type="date" value={safeBusinessDate(edit.due)} onChange={event => setEdit(value => ({ ...value, due: event.target.value }))} /></Field><Field label={uiText("负责人")}><Select aria-label={uiText("负责人")} value={edit.ownerId} onChange={event => setEdit(value => ({ ...value, ownerId: event.target.value }))} options={memberSelectOptions(members, { current: { id: order.ownerId, name: order.owner } })} /></Field>{approved&&<Field label={uiText("实质变更原因")} full><TextArea value={edit.reason} onChange={event=>setEdit(value=>({...value,reason:event.target.value}))}/></Field>}</FormGrid>
+      {failure && <Banner tone="bad" title={uiText("保存失败")} preserveText>{uiText(failure)}</Banner>}<FormGrid><Field label={uiText("季节")}><OptionInput ariaLabel="季节" options={seasonOptions(Number(businessDate(businessNow()).slice(0, 4)), state?.market?.seasons)} value={edit.season} onChange={season => setEdit(value => ({ ...value, season }))} /></Field><Field label={uiText("下单日期")}><TextInput aria-label={uiText("下单日期")} type="date" value={edit.orderDate} onChange={event => setEdit(value => ({ ...value, orderDate: event.target.value }))} /></Field><Field label={uiText("交期")}><TextInput type="date" value={safeBusinessDate(edit.due)} onChange={event => setEdit(value => ({ ...value, due: event.target.value }))} /></Field><Field label={uiText("负责人")}><Select aria-label={uiText("负责人")} value={edit.ownerId} onChange={event => setEdit(value => ({ ...value, ownerId: event.target.value }))} options={memberSelectOptions(members, { current: { id: order.ownerId, name: order.owner } })} /></Field>{approved&&<Field label={uiText("实质变更原因")} full><TextArea value={edit.reason} onChange={event=>setEdit(value=>({...value,reason:event.target.value}))}/></Field>}</FormGrid>
     </Dialog>
     {editUnsaved.dialog}
     <Dialog open={!!selectedRound} onClose={()=>setReviewRoundId(null)} title={uiText("主单审批提交快照")}>{selectedRound&&<><KeyValue items={[{label:'合同',value:selectedRound.snapshot.contract.poNumber||selectedRound.snapshot.contract.internalPurpose},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'接收团队 / 负责人',value:selectedRound.snapshot.contract.receiver}]:[]),...(selectedRound.snapshot.orderDate?[{label:'下单日期',value:selectedRound.snapshot.orderDate}]:[]),{label:'交期',value:orderDueSummary(selectedRound.snapshot,selectedRound.snapshot.lines)},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'交接约定',value:selectedRound.snapshot.contract.paymentNote}]:replacement?[{label:'客户收款',value:uiText('无需收款')}]:[{label:'付款条件',value:(selectedRound.snapshot.contract.paymentMethod==='OTHER'?uiText('其他'):selectedRound.snapshot.contract.paymentMethod)+' · '+selectedRound.snapshot.contract.paymentNote},...(selectedRound.snapshot.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:selectedRound.snapshot.contract.preShipmentPercent==null?uiText('待核对'):selectedRound.snapshot.contract.preShipmentPercent+'%'}]:[])]),{label:'实际审批人',value:selectedRound.decidedName||selectedRound.decidedBy||'待决定'},...selectedRound.snapshot.lines.map(line=>{const unitLabel=uiUnit(line.unit);return {label:line.style+' · '+line.name,value:`${line.qty}${unitLabel?` ${unitLabel}`:''} × ${line.price} ${selectedRound.snapshot.currency}${line.due?` · ${uiText('交期')} ${line.due}`:''}${line.note?` · ${line.note}`:''}${order.type==='garment'?` · ${garmentFulfillmentLabel(line)} · CMT 包含：${cmtIncludedLabel(line)}`:''}`};})]}/>{selectedRound.snapshot.contract.confirmationFileIds.map(id=>{const file=state?.files.find(f=>f.id===id);return file?<div className="mist-file-row" key={id}><FileName file={file} files={selectedRound.snapshot.contract.confirmationFileIds.map(x=>state?.files.find(f=>f.id===x))}/><Button variant="quiet" onClick={()=>void workspace.downloadFile(file).catch(error=>setFailure(error.message))}>{uiText("下载")}</Button></div>:null;})}{!!selectedRound.snapshot.contract.confirmationEmailIds?.length&&<div className="mist-section"><span className="mist-field-label">{uiText("已关联确认邮件")}</span><ConfirmationEmailList state={state} ids={selectedRound.snapshot.contract.confirmationEmailIds} onOpenEmail={session?.hasPermission('emails:read')?id=>{setReviewRoundId(null);go('emails',id);}:undefined}/></div>}</>}</Dialog>

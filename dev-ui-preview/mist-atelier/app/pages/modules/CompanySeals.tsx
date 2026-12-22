@@ -275,7 +275,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     { key: 'doc', header: '单据', width: 'minmax(140px,1.2fr)', render: u => {
       // Review only the explicitly projected stamped PDF, never infer a newer file.
       const file=!workspace.loading&&u.fileId?state.files.find(file=>file.id===u.fileId&&file.mimeType==='application/pdf'):undefined;
-      return file?<FileName file={file} label={<Mono>{u.documentNumber}</Mono>} />:<Mono>{u.documentNumber}</Mono>;
+      return file?<FileName file={file} label={<Mono preserve>{u.documentNumber}</Mono>} />:<Mono preserve>{u.documentNumber}</Mono>;
     } },
     { key: 'actor', header: '用印人', width: '96px', render: u => <span>{u.actor}</span> },
     { key: 'reason', header: '事由', width: 'minmax(160px,2fr)', render: u => <span>{u.reason}</span> },
@@ -292,7 +292,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     <Dialog open={!!draft} onClose={closeDraft} title={uiText(draft?.id ? '编辑印章' : '登记印章')} icon={Stamp} width={620}
       footer={<><Button disabled={busy} onClick={closeDraft}>{uiText('取消')}</Button><Button variant="primary" loading={saving} disabled={busy} onClick={() => void save()}>{uiText('保存')}</Button></>}>
       {draft && <div className="mist-col">
-        {failure && <Banner tone="bad" title={uiText('未能保存')}>{uiText(failure)}</Banner>}
+        {failure && <Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(failure)}</Banner>}
         <FormGrid>
           <Field label={uiText('印章名称')} required><TextInput aria-label={uiText('印章名称')} value={draft.name} maxLength={60} disabled={busy} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
           <Field label={uiText('类型')} required><Select aria-label={uiText('印章类型')} value={draft.kind} disabled={busy} options={(Object.keys(SEAL_KIND_LABEL) as SealKind[]).map(k => ({ value: k, label: uiText(SEAL_KIND_LABEL[k]) }))} onChange={e => setDraft({ ...draft, kind: e.target.value as SealKind })} /></Field>
@@ -303,9 +303,9 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
               : <UploadZone title={uiText(uploading ? '上传中…' : '上传印章图片')} accept={ACCEPT} multiple={false} onFiles={files => void upload(files)} />}</Field>
           <Field group label={uiText('用印人')} required full>
             <div className="mist-col" style={{ gap: 6 }}>
-              {members.map(m => <Checkbox key={m.id} label={m.name} checked={draft.userIds.includes(m.id)} disabled={busy}
+              {members.map(m => <Checkbox key={m.id} label={m.name} preserveLabel checked={draft.userIds.includes(m.id)} disabled={busy}
                 onChange={on => setDraft({ ...draft, userIds: on ? [...draft.userIds, m.id] : draft.userIds.filter(id => id !== m.id) })} />)}
-              {draft.userIds.filter(id => !members.some(m => m.id === id)).map(id => <Checkbox key={id} label={nameOf(id)} checked disabled={busy}
+              {draft.userIds.filter(id => !members.some(m => m.id === id)).map(id => <Checkbox key={id} label={nameOf(id)} preserveLabel checked disabled={busy}
                 onChange={on => setDraft({ ...draft, userIds: on ? [...draft.userIds, id] : draft.userIds.filter(x => x !== id) })} />)}
             </div>
           </Field>
@@ -315,7 +315,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     <Dialog open={!!disable} onClose={closeDisableDialog} title={uiText('停用印章')} tone="bad" width={520}
       footer={<><Button disabled={busy} onClick={closeDisableDialog}>{uiText('取消')}</Button><Button variant="danger" loading={saving} disabled={busy} onClick={() => void confirmDisable()}>{uiText('停用')}</Button></>}>
       {disable && <div className="mist-col">
-        {failure && <Banner tone="bad" title={uiText('未能停用')}>{uiText(failure)}</Banner>}
+        {failure && <Banner tone="bad" title={uiText('未能停用')} preserveText>{uiText(failure)}</Banner>}
         <Field label={uiText('停用原因')} required><TextArea aria-label={uiText('停用原因')} rows={3} maxLength={200} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>
       </div>}
     </Dialog>

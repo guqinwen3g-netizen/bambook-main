@@ -24,7 +24,7 @@ import {
   type Column,
 } from '../../../../../components/mist';
 import { addToMap, addToMapRounded, mapNumber } from '../../../../../server/src/shared/numericMap';
-import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, ui, uiText, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import {
@@ -999,7 +999,8 @@ export function ShippingPlansPanel({
         <Banner
           variant="status"
           tone="accent"
-          title={ui`已定位待排条目 · ${focusedPoolRow.orderCode} · ${focusedPoolRow.style}（可排 ${focusedPoolRow.remainingOrdered} ${focusedPoolRow.unit}）`}
+          title={ui`已定位待排条目 · ${focusedPoolRow.orderCode} · ${focusedPoolRow.style}（可排 ${focusedPoolRow.remainingOrdered} ${uiUnit(focusedPoolRow.unit)}）`}
+          preserveTitle
           actions={
             <Button
               size="sm"
@@ -1022,6 +1023,8 @@ export function ShippingPlansPanel({
               ? ui`条目已全部排完 · ${focusedOrder?.code || ''} · ${focusedLine.style}`
               : ui`已定位条目 · ${focusedOrder?.code || ''} · ${focusedLine.style}`
           }
+          preserveTitle
+          preserveText
           actions={
             focusedExistingPlans.length > 0 && stateFilter !== 'all' && focusedExistingPlans.some(p => p.state !== stateFilter) ? (
               <Button size="sm" variant="quiet" onClick={() => setStateFilter('all')}>
@@ -1301,7 +1304,7 @@ function ShippingPlanEditorDialog({
       const suffix = [
         extra.due ? ui`交期 ${extra.due}` : '',
         cleanNote ? cleanNote.slice(0, 20) : '',
-        ui`可排 ${stats.remaining} ${line.unit}`,
+        ui`可排 ${stats.remaining} ${uiUnit(line.unit)}`,
       ].filter(Boolean).join(' · ');
       const branches = planIndex.activeProductionsByLineId.get(line.id) || [];
       if (branches.length > 0) {
@@ -1382,7 +1385,7 @@ function ShippingPlanEditorDialog({
       ...baseOptionData.baseOptions,
       {
         value: currentValue,
-        label: [order.customer, po || order.code, `${line.style} · ${line.name}`, branch?.factory || '', ui`可排 ${stats.remaining} ${line.unit}`].filter(Boolean).join(' · '),
+        label: [order.customer, po || order.code, `${line.style} · ${line.name}`, branch?.factory || '', ui`可排 ${stats.remaining} ${uiUnit(line.unit)}`].filter(Boolean).join(' · '),
         preserveLabel: true,
       },
     ];

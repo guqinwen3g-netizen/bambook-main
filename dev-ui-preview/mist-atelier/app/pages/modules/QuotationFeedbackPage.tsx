@@ -80,12 +80,12 @@ function Record({
         }
       />
       <div className="mist-card-body mist-col">
-        <Mono>{r.id}</Mono>
+        <Mono preserve>{r.id}</Mono>
         {corrected && (
           <Banner variant="status" title={uiText("已有后续更正")}>{uiText("原反馈保留供追溯，不将这条旧表述作为当前结论。")}</Banner>
         )}
         {r.input.correctionOfId && (
-          <Banner title={uiText("追加更正记录")}>
+          <Banner title={uiText("追加更正记录")} preserveText>
             {r.input.correctionOfId} · {r.input.correctionReason}
           </Banner>
         )}
@@ -531,7 +531,7 @@ export function QuotationFeedbackPage() {
     <MistPage>
       <Button icon={ArrowLeft} onClick={back}>{uiText("返回报价")}</Button>
       <PageHeader
-        eyebrow={<Mono>{q.code + " · V" + (q.revision || 1)}</Mono>}
+        eyebrow={<Mono preserve>{q.code + " · V" + (q.revision || 1)}</Mono>}
         title={
           uiText(editing
             ? correctionId
@@ -739,6 +739,7 @@ export function QuotationFeedbackPage() {
                             label={
                               `${uiText("记录还价 ·")} ${line.style} · ${line.name}`
                             }
+                            preserveLabel
                             disabled={disabled}
                             checked={!!r}
                             onChange={(v) =>

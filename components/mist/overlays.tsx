@@ -39,7 +39,7 @@ function ownedMenu(node: HTMLElement, target: Node | null) {
     .find(menu => menu.dataset.mistOwner === node.id && !!target && menu.contains(target));
 }
 
-const FLOATING_COPILOT_SELECTOR = '.mist-ai-float, .mist-ai-capsule, .mist-guide-card';
+const FLOATING_COPILOT_SELECTOR = '.mist-ai-float, .mist-ai-capsule, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-takeover-dock';
 
 function inFloatingCopilot(target: Node | null): boolean {
   const el = target instanceof Element ? target : target?.parentElement ?? null;
@@ -163,32 +163,32 @@ export function Portal({ children }: { children: React.ReactNode }) {
 }
 
 /* ───────────── Dialog ───────────── */
-export type DialogProps = { open: boolean; onClose: () => void; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; icon?: LucideIcon; tone?: 'accent' | 'bad' | 'warn' | 'ok'; children?: React.ReactNode; footer?: React.ReactNode; width?: number };
+export type DialogProps = { open: boolean; onClose: () => void; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; preserveDescription?: boolean; icon?: LucideIcon; tone?: 'accent' | 'bad' | 'warn' | 'ok'; children?: React.ReactNode; footer?: React.ReactNode; width?: number };
 /** 居中弹窗：只用于需要打断的确认（删除、提交不可撤回操作）。普通编辑用 Drawer 或页内表单。 */
-export function Dialog({ open, onClose, title, preserveTitle = false, description, icon, tone = 'accent', children, footer, width }: DialogProps) {
+export function Dialog({ open, onClose, title, preserveTitle = false, description, preserveDescription = false, icon, tone = 'accent', children, footer, width }: DialogProps) {
   const ref = React.useRef<HTMLDivElement>(null);
   const id = React.useId();
   useModalFocus(open, onClose, ref);
   if (!open) return null;
   return <Portal><div className="mist-scrim" onClick={onClose} />
-    <div ref={ref} id={id} tabIndex={-1} className="mist-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={description ? `${id}-description` : undefined} style={width ? { width: `min(${width}px, 92vw)` } : undefined}>
-      <div className="mist-dialog-h">{icon && <Tile icon={icon} tone={tone} />}<div style={{ flex: 1 }}><div id={`${id}-title`} className="mist-h2">{preserveTitle ? title : uiText(title)}</div>{description && <p id={`${id}-description`}>{uiText(description)}</p>}</div><IconButton icon={X} label="关闭" size="sm" onClick={onClose} /></div>
+    <div ref={ref} id={id} tabIndex={-1} className="mist-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={description ? `${id}-description` : undefined} style={width ? { width: `min(${width}px, calc(92vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)))` } : undefined}>
+      <div className="mist-dialog-h">{icon && <Tile icon={icon} tone={tone} />}<div style={{ flex: 1 }}><div id={`${id}-title`} className="mist-h2">{preserveTitle ? title : uiText(title)}</div>{description && <p id={`${id}-description`}>{preserveDescription ? description : uiText(description)}</p>}</div><IconButton icon={X} label="关闭" size="sm" onClick={onClose} /></div>
       {children && <div className="mist-dialog-body"><InModalContext.Provider value={true}>{uiText(children)}</InModalContext.Provider></div>}
       {footer && <div className="mist-dialog-foot">{footer}</div>}
     </div></Portal>;
 }
 
 /* ───────────── Drawer ───────────── */
-export type DrawerProps = { open: boolean; onClose: () => void; title: React.ReactNode; preserveTitle?: boolean; sub?: React.ReactNode; leading?: React.ReactNode; tone?: 'ai'; size?: 'md' | 'lg' | 'xl'; children: React.ReactNode; footer?: React.ReactNode; bodyless?: boolean };
+export type DrawerProps = { open: boolean; onClose: () => void; title: React.ReactNode; preserveTitle?: boolean; sub?: React.ReactNode; preserveSub?: boolean; leading?: React.ReactNode; tone?: 'ai'; size?: 'md' | 'lg' | 'xl'; children: React.ReactNode; footer?: React.ReactNode; bodyless?: boolean };
 /** 右侧抽屉：快速查看/编辑记录、AI 助手。不离开当前列表。 */
-export function Drawer({ open, onClose, title, preserveTitle = false, sub, leading, tone, size, children, footer, bodyless }: DrawerProps) {
+export function Drawer({ open, onClose, title, preserveTitle = false, sub, preserveSub = false, leading, tone, size, children, footer, bodyless }: DrawerProps) {
   const ref = React.useRef<HTMLElement>(null);
   const id = React.useId();
   useModalFocus(open, onClose, ref);
   if (!open) return null;
   return <Portal><div className="mist-scrim" onClick={onClose} />
     <aside ref={ref} id={id} tabIndex={-1} className="mist-drawer" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={sub ? `${id}-description` : undefined} data-size={size === 'lg' || size === 'xl' ? size : undefined}>
-      <div className="mist-drawer-h" data-tone={tone}>{leading}<div><b id={`${id}-title`}>{preserveTitle ? title : uiText(title)}</b>{sub && <small id={`${id}-description`}>{uiText(sub)}</small>}</div><IconButton icon={X} label="关闭" onClick={onClose} /></div>
+      <div className="mist-drawer-h" data-tone={tone}>{leading}<div><b id={`${id}-title`}>{preserveTitle ? title : uiText(title)}</b>{sub && <small id={`${id}-description`}>{preserveSub ? sub : uiText(sub)}</small>}</div><IconButton icon={X} label="关闭" onClick={onClose} /></div>
       <InModalContext.Provider value={true}>{bodyless ? children : <div className="mist-drawer-body">{uiText(children)}</div>}
       {footer && <div className="mist-drawer-foot">{footer}</div>}</InModalContext.Provider>
     </aside></Portal>;

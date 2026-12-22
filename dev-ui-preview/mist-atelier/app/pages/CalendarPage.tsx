@@ -316,7 +316,7 @@ export function CalendarPage() {
     <Dialog open={!!deleteId&&deleteId===activeEditing} onClose={()=>{if(!busy)setDeleteId(null);}} tone="bad"
       title={state?.calendar.find(e=>e.id===deleteId)?.repeat?uiText('删除整组重复日程？'):uiText('删除日程？')}
       footer={<><Button disabled={busy} onClick={()=>setDeleteId(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={busy||saving||!!pending} onClick={()=>void remove()}>{uiText('删除')}</Button></>}>
-      {state?.calendar.find(e=>e.id===deleteId)?.title}
+      <p>{state?.calendar.find(e=>e.id===deleteId)?.title}</p>
     </Dialog>
     {unsaved.dialog}
   </MistPage>;

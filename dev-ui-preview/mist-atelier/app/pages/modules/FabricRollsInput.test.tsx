@@ -75,3 +75,27 @@ it('supports packing 5-column mode and sync-to-quantity callback', async () => {
   await act(async () => getByRole(host, 'button', { name: '同步到数量' }).click());
   expect(synced).toBe(390);
 });
+
+it('W6-C: renders horizontal scroll wrapper with safe minWidth and responsive batch grid for narrow screens', async () => {
+  await act(async () => root.render(<Harness initial="R01 100 45" onUpdate={() => {}} />));
+  const stockScroll = host.querySelector<HTMLElement>('[data-rolls-scroll]');
+  expect(stockScroll).not.toBeNull();
+  expect(stockScroll!.style.overflowX).toBe('auto');
+  expect((stockScroll!.firstElementChild as HTMLElement).style.minWidth).toBe('300px');
+
+  await act(async () => getByRole(host, 'button', { name: '批量生成' }).click());
+  const batchGrid = host.querySelector<HTMLElement>('[data-rolls-batch]');
+  expect(batchGrid).not.toBeNull();
+  expect(batchGrid!.style.display).toBe('grid');
+  expect(batchGrid!.style.gridTemplateColumns).toBe('repeat(auto-fill, minmax(92px, 1fr))');
+
+  function PackingView() {
+    const [val, setVal] = React.useState('R01 195 88 90 0.18');
+    return <MistRoot><FabricRollsInput variant="packing" value={val} onChange={setVal} /></MistRoot>;
+  }
+  await act(async () => root.render(<PackingView />));
+  const packingScroll = host.querySelector<HTMLElement>('[data-rolls-scroll]');
+  expect(packingScroll).not.toBeNull();
+  expect(packingScroll!.style.overflowX).toBe('auto');
+  expect((packingScroll!.firstElementChild as HTMLElement).style.minWidth).toBe('420px');
+});

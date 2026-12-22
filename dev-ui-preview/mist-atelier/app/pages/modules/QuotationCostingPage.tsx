@@ -971,7 +971,7 @@ export function QuotationCostingPage() {
                             />
                           ) : (
                           <TextInput
-                            aria-label={ui`成本${i + 1}${["名称", "用量", "单位", "损耗", "单价", "依据"][j]}`}
+                            aria-label={ui`成本${i + 1}${uiText(["名称", "用量", "单位", "损耗", "单价", "依据"][j])}`}
                             value={r[field]}
                             disabled={disabled}
                             onChange={(e) =>

@@ -127,12 +127,12 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
         });
       };
       return <div className="mist-col" key={row.kind + row.id} data-material-delivery={row.id}>
-        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Mono>{purchase?.code || row.sourcePurchaseCode || uiText('来源采购')}</Mono><span>{row.kind === 'direct' ? row.quantity : row.outstanding} {uiText(row.unit)}</span><Pill tone={row.outstanding === '0' ? 'neutral' : row.pending !== '0' || row.rejected !== '0' ? 'warn' : 'ok'}>{uiText(status)}</Pill></div>
+        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Mono preserve>{purchase?.code || row.sourcePurchaseCode || uiText('来源采购')}</Mono><span>{row.kind === 'direct' ? row.quantity : row.outstanding} {uiText(row.unit)}</span><Pill tone={row.outstanding === '0' ? 'neutral' : row.pending !== '0' || row.rejected !== '0' ? 'warn' : 'ok'}>{uiText(status)}</Pill></div>
         <Facts cols={2} items={[{ label: '加工单', value: contract?.code || '来源不可用' }, { label: '加工厂', value: row.delivery.supplier }, { label: '接收负责人', value: receiver }, { label: '已接收', value: `${row.accepted} ${row.unit}` }, { label: '已拒收', value: `${row.rejected} ${row.unit}` }, { label: '待接收', value: `${row.pending} ${row.unit}` }, ...(row.returned !== '0' ? [{ label: '已退回', value: `${row.returned} ${row.unit}` }] : [])]} />
         <RecordDisclosure title="交接记录"><Facts cols={2} items={[{ label: '路径', value: row.kind === 'issue' ? '仓库发料' : '供应商直送' }, { label: '交接地点', value: row.location }, { label: '发料日期', value: shortWhen(row.at) }]} /><p>{row.evidence}</p>{!!row.fileIds?.length&&<RecordFiles ids={row.fileIds}/>}{row.delivery.confirmation && <><div>{row.delivery.confirmation.actor} · {shortWhen(row.delivery.confirmation.at)}</div><p>{row.delivery.confirmation.evidence}</p></>}{row.delivery.receivingChecks?.map(check => <div className="mist-col" key={check.id}><div>{check.actor} · {shortWhen(check.at)}</div><Facts cols={2} items={[{ label: '接收数量', value: `${check.acceptedQuantity} ${row.unit}` }, { label: '拒收数量', value: `${check.rejectedQuantity} ${row.unit}` }]} /><p>{check.evidence}</p></div>)}</RecordDisclosure>
         {canReceive
           ? <Button disabled={locked} onClick={receive}>{uiText(partial ? '登记点收' : '确认接收')}</Button>
-          : row.pending !== '0' && !row.delivery.confirmation && <span className="mist-note" data-receive-owner-hint>{ui`待订单负责人（${receiver || '指定接收人'}）登记点收`}</span>}
+          : row.pending !== '0' && !row.delivery.confirmation && <span className="mist-note" data-receive-owner-hint>{ui`待订单负责人（${receiver || uiText('指定接收人')}）登记点收`}</span>}
       </div>;
     })}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />

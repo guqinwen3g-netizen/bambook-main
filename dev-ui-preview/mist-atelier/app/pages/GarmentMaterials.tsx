@@ -1,7 +1,7 @@
 import React from 'react';
 import {Button,Card,CardHeader,Dialog,Facts,TextLink} from '../../../../components/mist';
 import {TRIMMING_CATEGORIES,trimmingParameterFields} from '../../../../server/src/_shared/trimmingFields';
-import {uiText} from '../../../../services/interfaceLanguage';
+import {uiText,uiUnit} from '../../../../services/interfaceLanguage';
 import {MATERIAL_COLORS,MATERIAL_NATURES,MATERIAL_PROVIDERS,materialChangeBlocker,type GarmentMaterialUse,type MaterialUseDetails} from '../../../../server/src/shared/mistGarmentMaterials';
 import {supplierBusinessDay,supplierStatusOn} from '../../../../server/src/shared/mistSupplierStatus';
 import type {MistCommand,MistDev,MistVersion} from '../../../../server/src/shared/mistWorkspace';
@@ -29,26 +29,26 @@ export function MaterialFacts({use}:{use:GarmentMaterialUse}){
   const q=use.offer,p=use.catalog,source=state?.market?.products?.find(s=>s.id===p.id);
   return <div className="mist-col"><Facts items={[
     {label:use.trimTaskId?'辅料任务':'辅料档案',value:source?<TextLink onClick={()=>go('products',p.id,{detail:'full'})}>{p.sku} · {p.name}</TextLink>:p.sku+' · '+p.name},
-    {label:'使用部位',value:use.position},{label:'每件用量',value:use.perPiece+' '+use.unit},
+    {label:'使用部位',value:use.position},{label:'每件用量',value:`${use.perPiece} ${uiUnit(use.unit)}`.trim()},
     {label:'选定规格',value:use.specification||p.specification||'—'},{label:'选定颜色',value:use.color||'—'},
-    {label:'配色要求',value:MATERIAL_COLORS[use.colorMode]},{label:'配色参照',value:use.colorReference||'—'},
-    {label:'提供方式',value:MATERIAL_PROVIDERS[use.provider]},{label:'材料来源',value:MATERIAL_NATURES[use.nature]},
+    {label:'配色要求',value:uiText(MATERIAL_COLORS[use.colorMode])},{label:'配色参照',value:use.colorReference||'—'},
+    {label:'提供方式',value:uiText(MATERIAL_PROVIDERS[use.provider])},{label:'材料来源',value:uiText(MATERIAL_NATURES[use.nature])},
     ...(p.composition?[{label:'材质与成分',value:p.composition}]:[]),
-    ...(p.profile?[{label:'辅料分类',value:TRIMMING_CATEGORIES.find(c=>c.value===p.profile?.category)?.label||p.profile.category},
+    ...(p.profile?[{label:'辅料分类',value:uiText(TRIMMING_CATEGORIES.find(c=>c.value===p.profile?.category)?.label||p.profile.category)},
       ...trimmingParameterFields(p.profile.category).filter(f=>p.profile!.parameters[f.key]).map(f=>({label:f.label,value:p.profile!.parameters[f.key]}))]:[]),
     ...(p.manufacturerName?[{label:'生产厂家',value:p.manufacturerName}]:[]),
     ...(q?[{label:'报价供应商',value:q.supplierName},{label:'供应商品号',value:q.supplierCode||'—'},
-      {label:'供应报价',value:q.currency+' '+q.price+' / '+q.terms.unit},{label:'报价日期',value:q.terms.date},
-      ...(q.moq?[{label:'起订量',value:q.moq+' '+(q.terms.moqUnit||'')}]:[]),...(q.terms.conditions?[{label:'适用条件',value:q.terms.conditions}]:[])]:[]),
+      {label:'供应报价',value:`${q.currency} ${q.price} / ${uiUnit(q.terms.unit)}`},{label:'报价日期',value:q.terms.date},
+      ...(q.moq?[{label:'起订量',value:`${q.moq} ${uiUnit(q.terms.moqUnit||'')}`.trim()}]:[]),...(q.terms.conditions?[{label:'适用条件',value:q.terms.conditions}]:[])]:[]),
   ]}/>{p.fileIds.map(id=>{const f=state?.files.find(x=>x.id===id);return f?<FileName key={id} file={f}/>:null;})}{q?.terms.fileIds.map(id=>{const f=state?.files.find(x=>x.id===id);return f?<FileName key={id} file={f}/>:null;})}</div>;
 }
 export function GarmentMaterialRows({rows,edit,remove}:{rows:GarmentMaterialUse[];edit?:(m:GarmentMaterialUse)=>void;remove?:(m:GarmentMaterialUse)=>void}){
   const [selected,setSelected]=React.useState<string|null>(null),detail=rows.find(m=>m.id===selected);
-  return <div className="mist-col">{rows.map(m=><div key={m.id} className="mist-row" data-material-use={m.id}>
+  return <div className="mist-col">{rows.map(m=><div key={m.id} className="mist-row" data-wrap="" data-material-use={m.id}>
     <TextLink onClick={()=>setSelected(m.id)}>{m.position} · {m.catalog.sku} · {m.catalog.name}</TextLink>
-    <span className="mist-num">{m.perPiece} {m.unit}</span><span>{uiText(MATERIAL_PROVIDERS[m.provider])}</span><span className="mist-spacer"/>
+    <span className="mist-num">{m.perPiece} {uiUnit(m.unit)}</span><span>{uiText(MATERIAL_PROVIDERS[m.provider])}</span><span className="mist-spacer"/>
     {edit&&<Button size="sm" onClick={()=>edit(m)}>{uiText('修改用法')}</Button>}{remove&&<Button size="sm" onClick={()=>remove(m)}>{uiText('移除')}</Button>}
-  </div>)}{detail&&<Dialog open title={detail.position+' · '+detail.catalog.name} onClose={()=>setSelected(null)}><MaterialFacts use={detail}/></Dialog>}</div>;
+  </div>)}{detail&&<Dialog open title={detail.position+' · '+detail.catalog.name} preserveTitle onClose={()=>setSelected(null)}><MaterialFacts use={detail}/></Dialog>}</div>;
 }
 export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}){
   const w=useMistWorkspace(),session=useMistSession(),[editor,setEditor]=React.useState<ModuleEditorSpec|null>(null);

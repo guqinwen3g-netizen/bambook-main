@@ -355,7 +355,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     { key: 'rate', header: ui`汇率（1 ${receipt.currency} =）`, align: 'right', render: i => i.currency === receipt.currency ? <span className="mist-muted">—</span> : <TextInput aria-label={ui`${i.code} 核销汇率`} type="number" min="0.000001" step="0.000001" value={lines[i.id]?.rate ?? ''} disabled={busy} onChange={e => set(i.id, { rate: e.target.value })} /> },
   ];
   return <>
-    <Dialog open title={ui`核销到多张发票 · ${receipt.code}`} width={920} onClose={requestClose}
+    <Dialog open title={ui`核销到多张发票 · ${receipt.code}`} preserveTitle width={920} onClose={requestClose}
       footer={<><span className="mist-note">{receiptBalanceInvalid ? uiText('余额资料无效，请刷新核对') : hasInvalidRate ? uiText('存在未填或无效汇率，请先填写有效的跨币种汇率') : hasUnavailable || !Number.isFinite(left) ? <>{uiText('到账未分配')} {fmt(receipt.remaining, 2)} {receipt.currency}</> : ui`到账未分配 ${fmt(receipt.remaining, 2)} → ${fmt(Math.max(0, left) / 100, 2)} ${receipt.currency}`}</span><span className="mist-spacer" /><Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || hasUnavailable || receiptBalanceInvalid || !chosen.length} onClick={submit}>{ui`核销 ${chosen.length} 张`}</Button></>}>
       <div className="mist-col" style={{ gap: 12 }}>
         {receiptBalanceInvalid && <Banner tone="bad" title={uiText('余额资料无效，请刷新核对')} />}
@@ -365,7 +365,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
           setLines(current => Object.fromEntries(Object.entries(current).filter(([id]) => available.has(id))));
           setError('');
         }}>{uiText('移除失效选择')}</Button>} />}
-        {error && <Banner tone="bad" title={uiText('未能核销')}>{uiText(error)}</Banner>}
+        {error && <Banner tone="bad" title={uiText('未能核销')} preserveText>{uiText(error)}</Banner>}
         <Toolbar>
           <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索发票号、客户或订单号')} />
           <Segmented<'prefer' | 'only'> ariaLabel={uiText('客户筛选')} value={scope} onChange={setScope} options={[{ value: 'prefer', label: uiText('优先显示本付款方 / 同客户') }, { value: 'only', label: ui`仅同客户 · ${matchedCount}` }]} />

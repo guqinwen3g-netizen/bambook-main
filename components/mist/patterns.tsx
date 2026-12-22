@@ -222,10 +222,10 @@ export function ObjectStage({ src, alt, preserveAlt = false, size, topLeft, topR
 }
 
 /** 单据汇总条（订单/发票/核销页顶部的 3–4 个大数字）。 */
-export function SummaryBar({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; unit?: React.ReactNode; hint?: React.ReactNode; hintTone?: Tone }> }) {
+export function SummaryBar({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; unit?: React.ReactNode; hint?: React.ReactNode; preserveHint?: boolean; hintTone?: Tone }> }) {
   return (
     <Card as="section" className="mist-sumbar" style={{ ['--mist-sum-cols' as string]: items.length }}>
-      {items.map((it, i) => <div key={i}><small>{uiText(it.label)}</small><div className="mist-sumbar-big">{it.value}{it.unit && <small className="mist-muted">{uiText(it.unit)}</small>}</div>{it.hint && <div className={`mist-sumbar-hint ${it.hintTone ? `mist-tone-${it.hintTone}` : ''}`}>{uiText(it.hint)}</div>}</div>)}
+      {items.map((it, i) => <div key={i}><small>{uiText(it.label)}</small><div className="mist-sumbar-big">{it.value}{it.unit && <small className="mist-muted">{uiText(it.unit)}</small>}</div>{it.hint && <div className={`mist-sumbar-hint ${it.hintTone ? `mist-tone-${it.hintTone}` : ''}`}>{it.preserveHint ? it.hint : uiText(it.hint)}</div>}</div>)}
     </Card>
   );
 }

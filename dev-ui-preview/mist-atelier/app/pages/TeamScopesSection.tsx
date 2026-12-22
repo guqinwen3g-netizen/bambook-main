@@ -351,15 +351,15 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     <FormSection title={uiText('小组范围')}>
       {rows === null && <Skeleton height={64} />}
       {error && <FailureNotice title="小组范围读取失败" detail={error} retry={() => void load()} retryLabel="重新读取" />}
-      {conflict && !team && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" onClick={() => { setConflict(''); setSaveError(''); void load(); }}>{uiText('重新读取')}</Button>} />}
+      {conflict && !team && <Banner tone="warn" title={uiText(conflict)} preserveTitle actions={<Button size="sm" variant="quiet" onClick={() => { setConflict(''); setSaveError(''); void load(); }}>{uiText('重新读取')}</Button>} />}
       {rows && !rows.length && !error && <p className="mist-note">{uiText('本公司还没有在用的小组。')}</p>}
       {rows?.map(row => <SettingRow key={row.id} title={uiText(row.name)} description={countText(row.counts)}
         control={<Button size="sm" aria-pressed={row.id === teamId} disabled={busy} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => selectTeam(row)}>{uiText(canEdit ? '调整范围' : '查看范围')}</Button>} />)}
     </FormSection>
     {team && <FormSection title={uiText(`${team.name} · 范围条件`)}>
       <div className="mist-col" style={{gap:20}}>
-      {conflict && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" disabled={busy} onClick={() => unsaved.guard(() => edit(team))}>{uiText('重新读取')}</Button>} />}
-      {saveError && !conflict && <Banner tone="bad" title={saveError} />}
+      {conflict && <Banner tone="warn" title={uiText(conflict)} preserveTitle actions={<Button size="sm" variant="quiet" disabled={busy} onClick={() => unsaved.guard(() => edit(team))}>{uiText('重新读取')}</Button>} />}
+      {saveError && !conflict && <Banner tone="bad" title={uiText(saveError)} preserveTitle />}
       {conditions.map((c, index) => <FormGrid key={index} cols={3}>
         <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={!canEdit || busy} options={customers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x)); }} /></Field>
         <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit || busy} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x)); }} /></Field>
@@ -374,7 +374,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
         <b>{uiText('当前匹配')}</b>
         {preview ? <><span>{countText(preview.counts)}</span>
           {KINDS.some(kind => preview.readonlyCounts[kind]) && <small className="mist-muted">{ui`只读带出：${countText(preview.readonlyCounts)}`}</small>}
-          {preview.warnings.map(text => <Banner key={text} tone="warn" title={uiText(text)} />)}
+          {preview.warnings.map(text => <Banner key={text} tone="warn" title={uiText(text)} preserveTitle />)}
           <span className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{preview.items.slice(0, 30).map(item => <Pill key={item.kind + item.id} tone={item.access === 'readonly' ? 'neutral' : 'accent'}>{uiText(`${KIND_LABEL[item.kind]} ${item.code || item.name}`)}</Pill>)}{preview.items.length > 30 && <small className="mist-muted">{uiText(`等 ${preview.items.length} 项`)}</small>}</span>
         </> : <small className="mist-muted">{uiText(previewError || '正在匹配')}</small>}
       </div>

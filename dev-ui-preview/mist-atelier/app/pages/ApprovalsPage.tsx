@@ -443,7 +443,7 @@ export function ApprovalsPage() {
           <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单号、供应商、客户或公司")} />
           {(query.trim().length > 0 || kind !== 'all') && <Button size="sm" variant="quiet" onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button>}
         </Toolbar>
-        <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} onDrawerClose={() => setDrawer(false)} detail={detail}
+        <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} preserveDrawerTitle={!!selected} onDrawerClose={() => setDrawer(false)} detail={detail}
           list={<Card className="mist-approvals-list"><DataTable ariaLabel={uiText("审批事项")} rows={pagedShown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}
             empty={<EmptyState title={uiText(inTab.length ? '没有符合条件的审批' : tab === 'mine' ? '没有待你审批的事项' : tab === 'standby' ? '没有下级待审事项' : tab === 'sent' ? '你还没有发起审批' : tab === 'done' ? '暂无已处理的审批' : '没有其他待审事项')} action={inTab.length ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : undefined} />}
             footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>} />

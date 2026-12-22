@@ -193,7 +193,7 @@ export function SampleRequests() {
 
   if (editor.spec) return editor.view;
   const columns: Column<MistSampleRequest>[] = [
-    { key: 'code', header: '索样单', width: 'minmax(200px,1.6fr)', render: r => <ObjectCell name={r.customer} meta={<><Mono>{r.code}</Mono> · {r.description}</>} />, sortValue: r => r.code },
+    { key: 'code', header: '索样单', width: 'minmax(200px,1.6fr)', render: r => <ObjectCell name={r.customer} meta={<><Mono preserve>{r.code}</Mono> · {r.description}</>} />, sortValue: r => r.code },
     { key: 'qty', header: '数量', width: '110px', align: 'right', render: r => `${sampleRequestSent(r)} / ${r.quantity} ${uiUnit(r.unit)}`.trim() },
     { key: 'due', header: '需要日期', width: '110px', hideOnMobile: true, render: r => <span className={r.state === 'open' && r.neededBy < today() ? 'mist-tone-bad' : undefined}>{r.neededBy}</span>, sortValue: r => r.neededBy },
     { key: 'state', header: '状态', width: '96px', render: r => <Pill tone={TONE[r.state]}>{uiText(SAMPLE_REQUEST_STATE_LABEL[r.state])}</Pill> },
@@ -231,7 +231,7 @@ export function SampleRequests() {
       { value: 'open', label: '待寄出', count: count('open'), color: 'var(--mist-warn)' }, { value: 'sent', label: '已寄出', count: count('sent'), color: 'var(--mist-ok)' },
       { value: 'cancelled', label: '已取消', count: count('cancelled'), color: 'var(--mist-ink-3)' }, { value: 'all', label: '全部', count: count('all'), color: 'var(--mist-ink-2)' },
     ]} />
-    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && (!!selected || !!route.id)} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.customer || uiText('索样申请')} drawerSub={selected?.code}
+    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && (!!selected || !!route.id)} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.customer || uiText('索样申请')} preserveDrawerTitle={!!selected} drawerSub={selected?.code} preserveDrawerSub={!!selected}
       list={<Card><DataTable ariaLabel={uiText('索样申请')} loading={loading} rows={pagedShown} rowKey={r => r.id} selectedKey={selected?.id} onRowClick={pick} columns={columns}
         sort={effectiveSort} onSortChange={next => { setSort(next); pagination.setPage(1); }} sortRowsExternally
         empty={<EmptyState title={uiText(rows.length ? '没有符合条件的申请' : '还没有索样申请')} action={rows.length && (query || filter !== 'all') ? <Button onClick={() => { setQuery(''); setFilter('all'); }}>{uiText('清除筛选')}</Button> : undefined} />}

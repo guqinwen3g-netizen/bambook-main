@@ -1562,7 +1562,7 @@ it('W5-C: syncs route.id with keepScroll on open/close, uses Shanghai business d
   const drawer = getByRole(document.body, 'dialog', { name: 'PROD-B' });
   go.mockClear();
   await act(async () => getByRole(drawer, 'button', { name: '关闭' }).click());
-  expect(go).toHaveBeenCalledWith('production-board', undefined, undefined, { keepScroll: true });
+  expect(go).toHaveBeenCalledWith('production-board', undefined, undefined, { keepScroll: true, replace: true });
 
   // 3. Empty state shows concise prerequisite and permission-gated procurement jump
   bridge.state!.productions = [];

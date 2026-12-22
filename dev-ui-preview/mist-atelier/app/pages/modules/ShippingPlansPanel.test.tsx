@@ -393,7 +393,7 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
       });
       const optEn = [...select.options].find(opt => opt.value === 'prod:o1:l1:p1')?.textContent || '';
       expect(optEn).toContain('Due 2027-01-10');
-      expect(optEn).toContain('Schedulable 60 件');
+      expect(optEn).toContain('Schedulable 60 pcs');
 
       await act(async () => {
         setInterfaceLanguage('zh-CN');

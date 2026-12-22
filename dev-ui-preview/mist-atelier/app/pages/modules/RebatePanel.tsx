@@ -279,14 +279,14 @@ export function RebateDeadlinesCard({ state, today: day, domain, selectedId, sco
   if (deadlineError) {
     return <Card>
       <CardHeader title={uiText('待申报退税')} />
-      <Banner tone="bad" title={uiText('待申报退税计算异常')}>{uiText(deadlineError)}</Banner>
+      <Banner tone="bad" title={uiText('待申报退税计算异常')} preserveText>{uiText(deadlineError)}</Banner>
     </Card>;
   }
   if (!rows.length) return null;
   return <Card>
     <CardHeader title={ui`待申报退税 · ${rows.length}`} />
     <DataTable ariaLabel={uiText("待申报退税")} rows={rows.slice(pagination.start, pagination.end)} rowKey={r => r.customsId} selectedKey={selectedId} onRowClick={onSelect ? r => onSelect(r.customsId) : undefined} columns={[
-      { key: 'code', header: '报关记录', width: '130px', render: r => <Mono>{r.code}</Mono> },
+      { key: 'code', header: '报关记录', width: '130px', render: r => <Mono preserve>{r.code}</Mono> },
       { key: 'ship', header: '出运', width: '120px', hideOnMobile: true, render: r => r.shipment },
       { key: 'exp', header: '出口日期', width: '110px', render: r => r.exportDate },
       { key: 'dl', header: '申报期限', width: '130px', render: r => <span>{r.deadline}<small className="mist-muted">{r.daysLeft >= 0 ? ui` · 剩 ${r.daysLeft} 天` : ui` · 超 ${-r.daysLeft} 天`}</small></span> },
@@ -315,7 +315,7 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
     <CardHeader title={ui`退税率版本 · ${rates.filter(r => !r.voided).length}`}
       tools={canWrite ? <TextLink icon={Plus} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(addSpec(revLock.captureRevision())); }}>{uiText("登记退税率")}</TextLink> : undefined} />
     <DataTable ariaLabel={uiText("退税率版本")} rows={rates.slice(pagination.start, pagination.end)} rowKey={r => r.id} empty={<EmptyState icon={Landmark} title={uiText("还没有退税率")} compact />} columns={[
-      { key: 'hs', header: 'HS 编码', width: '120px', render: r => <Mono>{r.hsCode}</Mono> },
+      { key: 'hs', header: 'HS 编码', width: '120px', render: r => <Mono preserve>{r.hsCode}</Mono> },
       { key: 'rate', header: '退税率', width: '80px', align: 'right', render: r => `${r.rate}%` },
       { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
       { key: 'basis', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.basis}</span>{r.voided && <small className="mist-muted">{uiText("作废：")}{r.voided.reason}</small>}</div> },
@@ -390,10 +390,10 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         { label: '可配专票', value: ui`${candidates.length} 张` },
         { label: '预计应退', value: masked ? uiText(MASKED) : previewKnown && candidates.length ? cny(preview) : '—' },
       ]} />
-      {planError && <Banner tone="bad" title={uiText('退税试算异常')}>{uiText(planError)}</Banner>}
-      {skippedCount > 0 && <Banner tone="warn" title={ui`有 ${skippedCount} 张专票金额异常，已跳过`} />}
+      {planError && <Banner tone="bad" title={uiText('退税试算异常')} preserveText>{uiText(planError)}</Banner>}
+      {skippedCount > 0 && <Banner tone="warn" title={ui`有 ${skippedCount} 张专票金额异常，已跳过`} preserveTitle />}
       {candidates.length > 0 && <DataTable ariaLabel={ui`${c.code} 可配专票`} minWidth={680} rows={candidates} rowKey={b => b.id} columns={[
-        { key: 'no', header: '发票号', render: b => onBill ? <TextLink onClick={() => onBill(b.id)}>{b.invoiceNo}</TextLink> : <Mono>{b.invoiceNo}</Mono> },
+        { key: 'no', header: '发票号', render: b => onBill ? <TextLink onClick={() => onBill(b.id)}>{b.invoiceNo}</TextLink> : <Mono preserve>{b.invoiceNo}</Mono> },
         { key: 'supplier', header: '供应商', hideOnMobile: true, render: b => <span>{b.supplier}</span> },
         ...(hasSplitCandidate ? [{
           key: 'split',
@@ -459,7 +459,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     {claim.approved?.reason && <p className="mist-sub">{uiText("核准差异：")}{claim.approved.reason}</p>}
     {claim.settled && <p className="mist-sub">{uiText("少收结清：")}{claim.settled.reason}{masked || !totals ? null : <>{uiText("（较应退 ")}{cny(totals.difference)}）</>}</p>}
     <DataTable ariaLabel={ui`${claim.code} 配单专票`} minWidth={claim.byItems || claim.lines.some(l => l.isSplit) ? 760 : 620} rows={claim.lines} rowKey={l => l.billId} columns={[
-      { key: 'no', header: '专票', render: l => onBill ? <TextLink onClick={() => onBill(l.billId)}>{l.invoiceNo}</TextLink> : <Mono>{l.invoiceNo}</Mono> },
+      { key: 'no', header: '专票', render: l => onBill ? <TextLink onClick={() => onBill(l.billId)}>{l.invoiceNo}</TextLink> : <Mono preserve>{l.invoiceNo}</Mono> },
       { key: 'supplier', header: '供应商', hideOnMobile: true, render: l => <span>{l.supplier}</span> },
       ...(claim.lines.some(l => l.isSplit) ? [{
         key: 'split',
@@ -484,7 +484,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       ...(claim.byItems ? [{ key: 'parts', header: '商品项明细', render: (l: typeof claim.lines[number]) => isLineMasked(l.billId) ? uiText(MASKED) : <span className="mist-sub">{(l.parts || []).map(x => ui`第 ${x.itemNo} 项 ${x.hsCode} · ${x.rate}% · 计税 ${fmt(x.taxable, 2)} → ${fmt(x.rebate, 2)}`).join(interfaceLocale() === 'en-US' ? '; ' : '；')}{l.excluded ? ui`；不在商品项 ${fmt(l.excluded, 2)} 不计` : ''}</span> }] : []),
     ]} />
     {claim.receipts.length > 0 && <DataTable ariaLabel={ui`${claim.code} 到账勾稽`} rows={claim.receipts} rowKey={r => r.id} columns={[
-      { key: 'receipt', header: '到账流水', render: r => onReceipt && r.receiptId ? <TextLink onClick={() => onReceipt(r.receiptId)}>{r.receiptCode}</TextLink> : <Mono>{r.receiptCode}</Mono> },
+      { key: 'receipt', header: '到账流水', render: r => onReceipt && r.receiptId ? <TextLink onClick={() => onReceipt(r.receiptId)}>{r.receiptCode}</TextLink> : <Mono preserve>{r.receiptCode}</Mono> },
       { key: 'date', header: '到账日', render: r => r.date },
       { key: 'amount', header: '金额', align: 'right', render: r => r.reversed ? <span className="mist-muted"><s>{amount(r.amount)}</s>{uiText(" 已冲回")}</span> : amount(r.amount) },
       ...(canReconcile ? [{ key: 'act', header: '', width: '72px', align: 'right' as const, render: (r: RebateClaim['receipts'][number]) => !r.reversed ? <TextLink icon={RotateCcw} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(reverseSpec(r.id, r.receiptCode, revLock.captureRevision())); }}>{uiText("冲回")}</TextLink> : null }] : []),

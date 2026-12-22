@@ -134,13 +134,13 @@ export function FabricRollsInput({ value, onChange, disabled, ariaLabel = '码�
       </div>
 
       {mode === 'batch' && (
-        <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 'var(--mist-radius-sm, 8px)', background: 'var(--mist-fill)' }}>
-          <TextInput aria-label={uiText('卷号前缀')} placeholder={uiText('前缀 R')} value={prefix} onChange={e => setPrefix(e.target.value)} style={{ maxWidth: 80 }} />
-          <TextInput aria-label={uiText('生成卷数')} type="number" min={1} max={200} placeholder={uiText('卷数')} value={count} onChange={e => setCount(e.target.value)} style={{ maxWidth: 80 }} />
-          <TextInput aria-label={uiText('每卷数量')} type="number" min={0} step="0.01" placeholder={uiText('每卷数量')} value={qtyPerRoll} onChange={e => setQtyPerRoll(e.target.value)} style={{ maxWidth: 104 }} />
-          <TextInput aria-label={uiText(packing ? '每卷净重' : '每卷重量')} type="number" min={0} step="0.01" placeholder={uiText(packing ? '净重 kg' : '每卷 kg（选填）')} value={weightPerRoll} onChange={e => setWeightPerRoll(e.target.value)} style={{ maxWidth: 112 }} />
-          {packing && <TextInput aria-label={uiText('每卷毛重')} type="number" min={0} step="0.01" placeholder={uiText('毛重 kg')} value={grossPerRoll} onChange={e => setGrossPerRoll(e.target.value)} style={{ maxWidth: 96 }} />}
-          {packing && <TextInput aria-label={uiText('每卷体积')} type="number" min={0} step="0.0001" placeholder={uiText('体积 m³')} value={volPerRoll} onChange={e => setVolPerRoll(e.target.value)} style={{ maxWidth: 96 }} />}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(92px, 1fr))', gap: 8, alignItems: 'center', padding: 10, borderRadius: 'var(--mist-radius-sm, 8px)', background: 'var(--mist-fill)' }} data-rolls-batch="">
+          <TextInput aria-label={uiText('卷号前缀')} placeholder={uiText('前缀 R')} value={prefix} onChange={e => setPrefix(e.target.value)} style={{ minWidth: 0 }} />
+          <TextInput aria-label={uiText('生成卷数')} type="number" min={1} max={200} placeholder={uiText('卷数')} value={count} onChange={e => setCount(e.target.value)} style={{ minWidth: 0 }} />
+          <TextInput aria-label={uiText('每卷数量')} type="number" min={0} step="0.01" placeholder={uiText('每卷数量')} value={qtyPerRoll} onChange={e => setQtyPerRoll(e.target.value)} style={{ minWidth: 0 }} />
+          <TextInput aria-label={uiText(packing ? '每卷净重' : '每卷重量')} type="number" min={0} step="0.01" placeholder={uiText(packing ? '净重 kg' : '每卷 kg（选填）')} value={weightPerRoll} onChange={e => setWeightPerRoll(e.target.value)} style={{ minWidth: 0 }} />
+          {packing && <TextInput aria-label={uiText('每卷毛重')} type="number" min={0} step="0.01" placeholder={uiText('毛重 kg')} value={grossPerRoll} onChange={e => setGrossPerRoll(e.target.value)} style={{ minWidth: 0 }} />}
+          {packing && <TextInput aria-label={uiText('每卷体积')} type="number" min={0} step="0.0001" placeholder={uiText('体积 m³')} value={volPerRoll} onChange={e => setVolPerRoll(e.target.value)} style={{ minWidth: 0 }} />}
           <Button size="sm" variant="primary" disabled={disabled} onClick={applyBatch}>{uiText('生成')}</Button>
         </div>
       )}
@@ -156,25 +156,27 @@ export function FabricRollsInput({ value, onChange, disabled, ariaLabel = '码�
       )}
 
       {rows.length > 0 && (
-        <div className="mist-col" style={{ gap: 6, maxHeight: 260, overflowY: 'auto', paddingRight: 2 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: 6, fontSize: 12, color: 'var(--mist-ink-3)' }}>
-            <span>{uiText('卷号')}</span>
-            <span>{uiText('数量')}</span>
-            <span>{uiText(packing ? '净重 (kg)' : '重量 (kg)')}</span>
-            {packing && <span>{uiText('毛重 (kg)')}</span>}
-            {packing && <span>{uiText('体积 (m³)')}</span>}
-            <span />
-          </div>
-          {rows.map((row, idx) => (
-            <div key={idx} style={{ display: 'grid', gridTemplateColumns: gridCols, gap: 6, alignItems: 'center' }}>
-              <TextInput aria-label={uiText(`第 ${idx + 1} 卷卷号`)} placeholder="R01" value={row.roll} disabled={disabled} onChange={e => updateRow(idx, { roll: e.target.value })} />
-              <TextInput aria-label={uiText(`第 ${idx + 1} 卷数量`)} type="number" min={0} step="0.01" placeholder="100" value={row.quantity} disabled={disabled} onChange={e => updateRow(idx, { quantity: e.target.value })} />
-              <TextInput aria-label={uiText(`第 ${idx + 1} 卷${packing ? '净重' : '重量'}`)} type="number" min={0} step="0.01" placeholder={uiText(packing ? '净重' : '选填')} value={row.weight} disabled={disabled} onChange={e => updateRow(idx, { weight: e.target.value })} />
-              {packing && <TextInput aria-label={uiText(`第 ${idx + 1} 卷毛重`)} type="number" min={0} step="0.01" placeholder={uiText('毛重')} value={row.gross} disabled={disabled} onChange={e => updateRow(idx, { gross: e.target.value })} />}
-              {packing && <TextInput aria-label={uiText(`第 ${idx + 1} 卷体积`)} type="number" min={0} step="0.0001" placeholder={uiText('选填')} value={row.volume} disabled={disabled} onChange={e => updateRow(idx, { volume: e.target.value })} />}
-              <Button size="sm" variant="quiet" icon={Trash2} aria-label={uiText(`删除第 ${idx + 1} 卷`)} disabled={disabled} onClick={() => removeRow(idx)} />
+        <div style={{ maxHeight: 260, overflowX: 'auto', overflowY: 'auto', paddingRight: 2 }} data-rolls-scroll="">
+          <div className="mist-col" style={{ gap: 6, minWidth: packing ? 420 : 300 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: gridCols, gap: 6, fontSize: 12, color: 'var(--mist-ink-3)' }}>
+              <span>{uiText('卷号')}</span>
+              <span>{uiText('数量')}</span>
+              <span>{uiText(packing ? '净重 (kg)' : '重量 (kg)')}</span>
+              {packing && <span>{uiText('毛重 (kg)')}</span>}
+              {packing && <span>{uiText('体积 (m³)')}</span>}
+              <span />
             </div>
-          ))}
+            {rows.map((row, idx) => (
+              <div key={idx} style={{ display: 'grid', gridTemplateColumns: gridCols, gap: 6, alignItems: 'center' }}>
+                <TextInput aria-label={uiText(`第 ${idx + 1} 卷卷号`)} placeholder="R01" value={row.roll} disabled={disabled} onChange={e => updateRow(idx, { roll: e.target.value })} />
+                <TextInput aria-label={uiText(`第 ${idx + 1} 卷数量`)} type="number" min={0} step="0.01" placeholder="100" value={row.quantity} disabled={disabled} onChange={e => updateRow(idx, { quantity: e.target.value })} />
+                <TextInput aria-label={uiText(`第 ${idx + 1} 卷${packing ? '净重' : '重量'}`)} type="number" min={0} step="0.01" placeholder={uiText(packing ? '净重' : '选填')} value={row.weight} disabled={disabled} onChange={e => updateRow(idx, { weight: e.target.value })} />
+                {packing && <TextInput aria-label={uiText(`第 ${idx + 1} 卷毛重`)} type="number" min={0} step="0.01" placeholder={uiText('毛重')} value={row.gross} disabled={disabled} onChange={e => updateRow(idx, { gross: e.target.value })} />}
+                {packing && <TextInput aria-label={uiText(`第 ${idx + 1} 卷体积`)} type="number" min={0} step="0.0001" placeholder={uiText('选填')} value={row.volume} disabled={disabled} onChange={e => updateRow(idx, { volume: e.target.value })} />}
+                <Button size="sm" variant="quiet" icon={Trash2} aria-label={uiText(`删除第 ${idx + 1} 卷`)} disabled={disabled} onClick={() => removeRow(idx)} />
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

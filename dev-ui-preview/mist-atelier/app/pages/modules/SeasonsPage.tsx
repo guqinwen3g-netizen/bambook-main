@@ -247,7 +247,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     <Tabs<Tab> value={tab} onChange={switchTab} options={[{ value: 'seasons', label: '季节', count: state ? seasons.length : undefined, guideKey: 'seasons.tab.seasons', guideLabel: uiText('季节') }, { value: 'trends', label: '趋势', count: state ? trends.length : undefined, guideKey: 'seasons.tab.trends', guideLabel: uiText('趋势') }, { value: 'shows', label: '展会与线索', count: state ? shows.length : undefined, guideKey: 'seasons.tab.shows', guideLabel: uiText('展会与线索') }]} />
     {state && tab === 'seasons' && <div className="mist-section"><SeasonTimeline seasons={seasons} day={day} selected={selSeason?.id} onPick={s => pick(s.id)} /></div>}
     {!state && loading && <div className="mist-col" style={{ gap: 12, padding: '16px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在加载…')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div>}
-    {state && <ListDetail drawerOpen={drawer && !!detail} onDrawerClose={() => setDrawer(false)} drawerTitle={selSeason ? `${selSeason.code} · ${selSeason.name}` : selTrend?.name || selShow?.name || ''}
+    {state && <ListDetail drawerOpen={drawer && !!detail} onDrawerClose={() => setDrawer(false)} drawerTitle={selSeason ? `${selSeason.code} · ${selSeason.name}` : selTrend?.name || selShow?.name || ''} preserveDrawerTitle={!!(selSeason || selTrend || selShow)}
       list={<Card>{tab === 'seasons' ? <DataTable ariaLabel={uiText("季节列表")} loading={loading} rows={pagedSeasonRows} rowKey={s => s.id} selectedKey={selSeason?.id} density="comfy" onRowClick={s => pick(s.id)} columns={seasonCols} empty={<EmptyState icon={CalendarRange} title={uiText("还没有季节")} />} footer={paginationFooter} />
         : tab === 'trends' ? <DataTable ariaLabel={uiText("趋势列表")} loading={loading} rows={pagedTrendRows} rowKey={t => t.id} selectedKey={selTrend?.id} density="comfy" onRowClick={t => pick(t.id)} columns={trendCols} empty={<EmptyState icon={Sparkles} title={uiText("还没有趋势记录")} />} footer={paginationFooter} />
         : <DataTable ariaLabel={uiText("展会列表")} loading={loading} rows={pagedShowRows} rowKey={x => x.id} selectedKey={selShow?.id} density="comfy" onRowClick={x => pick(x.id)} columns={showCols} empty={<EmptyState icon={Tent} title={uiText("还没有展会")} />} footer={paginationFooter} />}</Card>}
@@ -278,12 +278,12 @@ function SeasonDetail({ s, workspaceId, state, day, can, canReviewReports, canRe
       <div className="mist-col" style={{ gap: 12 }} data-season-business>
         {!!b.orders.length && <div className="mist-col" style={{ gap: 0 }} data-season-orders>
           <span className="mist-note" style={{ paddingBottom: 4 }}>{uiText("订单")} · {b.orders.length}</span>
-          {pagedOrders.map(o => <div key={o.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.customer} · {o.state}</span><Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button></div>)}
+          {pagedOrders.map(o => <div key={o.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono preserve>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.customer} · {o.state}</span><Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button></div>)}
           {ordersPagination.pages > 1 && <div className="mist-row" style={{ paddingTop: 8 }}><Pagination page={ordersPagination.page} pages={ordersPagination.pages} onChange={ordersPagination.setPage} /></div>}
         </div>}
         {!!b.quotations.length && <div className="mist-col" style={{ gap: 0 }} data-season-quotations>
           <span className="mist-note" style={{ paddingBottom: 4 }}>{uiText("报价")} · {b.quotations.length}</span>
-          {pagedQuotations.map(q => <div key={q.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("报价")}</Pill><Mono>{q.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted mist-num">{q.currency} {q.total}</span><Button variant="quiet" onClick={() => onOpen('quotations', q.id)}>{uiText("打开")}</Button></div>)}
+          {pagedQuotations.map(q => <div key={q.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("报价")}</Pill><Mono preserve>{q.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted mist-num">{q.currency} {q.total}</span><Button variant="quiet" onClick={() => onOpen('quotations', q.id)}>{uiText("打开")}</Button></div>)}
           {quotesPagination.pages > 1 && <div className="mist-row" style={{ paddingTop: 8 }}><Pagination page={quotesPagination.page} pages={quotesPagination.pages} onChange={quotesPagination.setPage} /></div>}
         </div>}
       </div>
@@ -305,7 +305,7 @@ function TrendDetail({ t, state, season, can, locked, onEdit, onOpen, attachment
     <ActionBar busy={locked} actions={[{ label: '编辑趋势', icon: Pencil, onClick: onEdit, reason: !can ? '没有季节写权限' : false }]} />
     <Facts items={[{ label: '来源依据', value: t.source }, { label: '季节', value: season }]} />
     {t.note && <p className="mist-sub">{t.note}</p>}
-    <DetailBlock title={ui`关联面料档案 · ${products.length}`}>{products.length ? <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{products.map(p => <Button key={p.id} variant="quiet" onClick={() => onOpen('products', p.id)}><Mono>{p.sku}</Mono> {p.name}</Button>)}</div> : <span className="mist-muted">{uiText("未关联面料档案。")}</span>}</DetailBlock>
+    <DetailBlock title={ui`关联面料档案 · ${products.length}`}>{products.length ? <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{products.map(p => <Button key={p.id} variant="quiet" onClick={() => onOpen('products', p.id)}><Mono preserve>{p.sku}</Mono> {p.name}</Button>)}</div> : <span className="mist-muted">{uiText("未关联面料档案。")}</span>}</DetailBlock>
     <DetailBlock title={ui`关联客户 · ${customers.length}`}>{customers.length ? <div className="mist-col" style={{ gap: 0 }} data-trend-customers>{customers.map(c => <div key={c.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><span style={{ flex: 1, minWidth: 0 }}>{c.name}<small className="mist-cell-sub">{uiText("报价 ")}{c.codes.join('、')}</small></span><Button variant="quiet" onClick={() => onOpen('crm', c.id, { customerId: c.id })}>{uiText("客户业务")}</Button></div>)}</div> : <span className="mist-muted">{uiText("还没有客户的报价引用这些面料。")}</span>}</DetailBlock>
     <DetailBlock title={uiText("附件")}>{attachments}</DetailBlock>
     <DetailBlock title={uiText("处理记录")}>{history}</DetailBlock>
@@ -339,7 +339,7 @@ function ShowDetail({ x, workspaceId, leads, day, season, can, canCrm, canMarket
         </div>
         {l.note && <small className="mist-note" style={{ whiteSpace: 'pre-line' }}>{l.note}</small>}
         {!!l.followUps?.length && <div className="mist-col" style={{ gap: 2 }} data-lead-followups>{l.followUps.map((f, i) => <small key={i} className="mist-note">{f.actor} · {businessWhen(f.at)} · {uiText(LEAD_STATUS[f.status as MarketLead['status']]?.label || f.status)}{f.note ? ' · ' + f.note : ''}</small>)}</div>}
-      </div>; })}</div> : <span className="mist-muted">{uiText("还没有线索。展会现场交换的名片可在这里录入。")}</span>}
+      </div>; })}</div> : <span className="mist-muted">{uiText("还没有线索。")}</span>}
       {leadsPagination.pages > 1 && <div className="mist-row" style={{ paddingTop: 8 }}><Pagination page={leadsPagination.page} pages={leadsPagination.pages} onChange={leadsPagination.setPage} /></div>}
       {!canCrm && <span className="mist-note">{uiText("转入 CRM 需要客户关系写权限。")}</span>}
       {canCrm && !canMarketing && <span className="mist-note">{uiText("需要营销写权限")}</span>}

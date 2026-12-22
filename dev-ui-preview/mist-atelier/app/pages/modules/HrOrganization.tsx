@@ -395,13 +395,13 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     return e.contractEnd && e.contractEnd <= soon && !['Resigned', 'Terminated'].includes(e.employmentStatus);
   }).sort((a, b) => (a.contractEnd || '').localeCompare(b.contractEnd || ''));
   return <>
-    {part === 'people' && expiring.length > 0 && <Banner tone="warn" title={ui`劳动合同 30 天内到期 · ${expiring.length} 人`}>{expiring.slice(0, 6).map(e => <span key={e.userId} className="mist-row" style={{ gap: 6 }}><TextLink onClick={() => setOpen({ kind: 'person', id: e.userId })}>{e.displayName || e.employeeNo}</TextLink><span className={e.contractEnd! < today ? 'mist-tone-bad' : 'mist-note'}>{e.contractEnd}</span></span>)}</Banner>}
+    {part === 'people' && expiring.length > 0 && <Banner tone="warn" title={ui`劳动合同 30 天内到期 · ${expiring.length} 人`} preserveTitle>{expiring.slice(0, 6).map(e => <span key={e.userId} className="mist-row" style={{ gap: 6 }}><TextLink onClick={() => setOpen({ kind: 'person', id: e.userId })}>{e.displayName || e.employeeNo}</TextLink><span className={e.contractEnd! < today ? 'mist-tone-bad' : 'mist-note'}>{e.contractEnd}</span></span>)}</Banner>}
     <section className="mist-section">{part === 'org' ? <>
       <Toolbar right={<>{refresh}{canWrite && <Button variant="primary" icon={Plus} disabled={!data} title={uiText(!data ? '正在读取组织架构' : undefined)} data-ai-guide="hr.create-dept" data-ai-guide-label={uiText("新建部门")} onClick={() => openForm({ kind: 'dept', name: '', attributes: [],headId:'',originalHeadId:null })}>{uiText("新建部门")}</Button>}</>}>
         <span />
       </Toolbar>
       <Card><DataTable ariaLabel={uiText("部门")} rows={sortedDepartments.slice(deptPagination.start, deptPagination.end)} rowKey={d => d.id} loading={loading && !data} selectedKey={openDept?.id ?? null} onRowClick={d => setOpen({ kind: 'dept', id: d.id })} columns={deptColumns} sort={effectiveDeptSort} onSortChange={next => { setDeptSort(next); deptPagination.setPage(1); }} sortRowsExternally
-        empty={<EmptyState title={uiText("还没有部门")} description={uiText(canWrite ? '用“新建部门”建立第一个部门。' : '请联系人事或管理员建立部门。')} />} footer={deptPagination.pages > 1 ? <Pagination page={deptPagination.page} pages={deptPagination.pages} onChange={deptPagination.setPage} /> : undefined} /></Card>
+        empty={<EmptyState title={uiText("还没有部门")} />} footer={deptPagination.pages > 1 ? <Pagination page={deptPagination.page} pages={deptPagination.pages} onChange={deptPagination.setPage} /> : undefined} /></Card>
 
     </> : <>
       <Toolbar right={<>{refresh}{session.hasPermission('users:admin') && <Button variant="primary" icon={Plus} onClick={() => go('company-settings', 'new', { section: 'accounts' })}>{uiText("新建账号")}</Button>}</>}>
@@ -409,7 +409,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         <Field label={uiText("部门")}><Select aria-label={uiText("部门筛选")} value={deptFilter} onChange={e => setDeptFilter(e.target.value)} options={[{ value: '', label: '全部部门' }, ...departmentOptions(data?.departments ?? [])]} /></Field>
       </Toolbar>
       <Card><DataTable ariaLabel={uiText("全部人员")} rows={sortedPeople.slice(peoplePagination.start, peoplePagination.end)} rowKey={p => p.id} loading={loading && !data} selectedKey={openPerson?.id ?? null} onRowClick={p => setOpen({ kind: 'person', id: p.id })} columns={personColumns} sort={effectivePeopleSort} onSortChange={next => { setPeopleSort(next); peoplePagination.setPage(1); }} sortRowsExternally
-        empty={<EmptyState title={uiText(data?.people.length ? '没有符合条件的人员' : '还没有公司人员')} description={uiText(data?.people.length ? '调整搜索或部门后再看。' : undefined)} />} footer={peoplePagination.pages > 1 ? <Pagination page={peoplePagination.page} pages={peoplePagination.pages} onChange={peoplePagination.setPage} /> : undefined} /></Card>
+        empty={<EmptyState title={uiText(data?.people.length ? '没有符合条件的人员' : '还没有公司人员')} />} footer={peoplePagination.pages > 1 ? <Pagination page={peoplePagination.page} pages={peoplePagination.pages} onChange={peoplePagination.setPage} /> : undefined} /></Card>
     </>}</section>
 
     <Drawer open={!!openDept && !form} onClose={() => setOpen(null)} title={openDept?.name ? <span>{openDept.name}</span> : ''} sub={uiText("部门")}
@@ -419,7 +419,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         <Button variant="danger" disabled={loading} onClick={() => setConfirm({ kind: 'retire', department: openDept, target: '' })}>{uiText("裁撤部门")}</Button>
       </div>}>
       {openDept && <>
-        {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
+        {operationError && <Banner tone="bad" title={uiText("操作未完成")} preserveText>{uiText(operationError)}</Banner>}
         <KeyValue items={[{ label: '业务属性', value: <AttributePills values={openDept.businessAttributes} /> },{label:'部门负责人',value:openDept.headId?person(openDept.headId)?.displayName||uiText('负责人已不可用'):uiText('未指定')}, { label: '启用人员', value: data?.people.filter(p => p.departmentId === openDept.id && p.status === 'active').length ?? 0 }]} />
         <CardHeader title={uiText("小组")} sub={ui`${teamsIn(openDept.id).length} 个`} />
         {teamsIn(openDept.id).length ? <DataTable ariaLabel={uiText("部门小组")} rows={teamsIn(openDept.id)} rowKey={t => t.id} onRowClick={t => setOpen({ kind: 'team', id: t.id })} columns={[
@@ -438,7 +438,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         <Button variant="quiet" onClick={() => setOpen({ kind: 'dept', id: openTeam.departmentId })}>{uiText("返回部门")}</Button>
       </div>}>
       {openTeam && <>
-        {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
+        {operationError && <Banner tone="bad" title={uiText("操作未完成")} preserveText>{uiText(operationError)}</Banner>}
         <KeyValue items={[{ label: '所属部门', value: openTeam.department ?? '—' }, { label: '业务属性', value: <AttributePills values={openTeam.businessAttributes} /> }, { label: '说明', value: openTeam.description || '—' }]} />
         {canWrite && workspace.workspace?.access?.companyLibrary && <>
           <CardHeader title={uiText('业务范围')} tools={<Button size="sm" variant="quiet" onClick={() => go('company-settings', openTeam.id, { section: 'teams' })}>{uiText('配置业务范围')}</Button>} />
@@ -450,7 +450,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         <CardHeader title={uiText("成员")} sub={ui`${openTeam.memberCount} 人`} />
         {activeMembers(openTeam).length ? activeMembers(openTeam).map(m => { const p = person(m.userId); const displayName = p?.displayName ?? uiText('已移除成员'); return <p key={m.id} className="mist-row"><b style={{ flexShrink: 0 }}>{displayName}</b><span className="mist-note" style={{ flex: 1 }}>{p?.email}</span>{canWrite && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setConfirm({ kind: 'remove', team: openTeam, person: p ?? { id: m.userId, displayName } })}>{uiText("移出")}</Button>}</p>; }) : <EmptyState compact title={uiText("还没有成员")} />}
         {canWrite && <div className="mist-section"><Field label={uiText("加入成员")}>
-          {candidatesError && <Banner tone="bad" title={uiText('候选成员读取失败，请重试')}>{candidatesError}</Banner>}
+          {candidatesError && <Banner tone="bad" title={uiText('候选成员读取失败，请重试')} preserveText>{uiText(candidatesError)}</Banner>}
           <div className="mist-row" style={{ flexWrap: 'wrap' }}><span style={{ display: 'flex', flexDirection: 'column', flex: '1 1 180px', minWidth: 0 }}><Select aria-label={uiText("选择成员")} value={candidate} disabled={busy || !candidates?.length} placeholder={uiText(candidates === null ? '读取中' : candidatesError ? '读取失败' : candidates.length ? '选择人员' : '没有可加入的人员')} onChange={e => setCandidate(e.target.value)} options={(candidates ?? []).map(c => ({ value: c.id, label: `${c.displayName}（${c.email}）`, preserveLabel: true }))} /></span>
             <Button icon={UserPlus} disabled={!candidate || busy} title={uiText(busy ? '正在处理' : !candidate ? '请先选择人员' : undefined)} data-ai-sensitive="true" onClick={() => void run(() => organizationApi.addMember(openTeam.id, candidate), '已加入小组')}>{uiText("加入")}</Button></div>
         </Field></div>}
@@ -460,7 +460,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
 
     <Drawer open={!!openPerson && !form} onClose={() => setOpen(null)} title={openPerson?.displayName ? <span>{openPerson.displayName}</span> : ''} sub={openPerson?.email ? <span>{openPerson.email}</span> : undefined}>
       {openPerson && <>
-        {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
+        {operationError && <Banner tone="bad" title={uiText("操作未完成")} preserveText>{uiText(operationError)}</Banner>}
         {session.hasPermission('users:admin') && <Button size="sm" onClick={() => go('company-settings', openPerson.id, { section: 'accounts' })}>{uiText("账号与岗位")}</Button>}
         <KeyValue items={[{ label: '任职部门', value: openPerson.department ?? uiText('未分配') }, { label: '小组', value: teamNamesOf(openPerson.id) || uiText('未入组') }, { label: '岗位', value: openPerson.roles.join(listSep) || uiText('未设岗位') }, { label: '账号状态', value: uiText(ACCOUNT_STATUS[openPerson.status]?.label ?? openPerson.status) }]} />
         <EmployeeFile person={openPerson} departments={data?.departments ?? []} jobs={data?.jobs ?? []} positionNames={data?.positionNames ?? {}} nameOf={id => person(id)?.displayName} onChanged={load} />
@@ -470,26 +470,26 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     <Drawer open={!!form} onClose={requestCloseForm} title={uiText(form?.kind === 'dept' ? (form.id ? '修改部门' : '新建部门') : form?.id ? '修改小组' : '新建小组')}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} disabled={loading} onClick={() => void submit()}>{uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseForm}>{uiText("取消")}</Button></div>}>
       {form && <>
-        {formError && <Banner tone="bad" title={uiText("未保存")}>{uiText(formError)}</Banner>}
-        {refreshNotice && <Banner tone="warn" title={uiText(refreshNotice)} />}
+        {formError && <Banner tone="bad" title={uiText("未保存")} preserveText>{uiText(formError)}</Banner>}
+        {refreshNotice && <Banner tone="warn" title={uiText(refreshNotice)} preserveTitle />}
         {form.kind === 'dept' ? <FormGrid>
           <Field label={uiText("部门名称")} required full><TextInput maxLength={100} value={form.name} disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
           {canAssignHead&&<Field label={uiText('部门负责人')} full hint={headHint||undefined}><Select aria-label={uiText('部门负责人')} value={form.headId} disabled={busy} placeholder={uiText('未指定')} options={headOptions} onChange={e=>setForm({...form,headId:e.target.value})}/></Field>}
           <Field group label={uiText("业务属性")} full hint={uiText("影响本部门全部成员")}><div className="mist-col">{BUSINESS_ATTRIBUTES.map(a => <Checkbox key={a.value} label={uiText(a.label)} checked={form.attributes.includes(a.value)} disabled={busy} onChange={on => setForm({ ...form, attributes: on ? [...form.attributes, a.value] : form.attributes.filter(v => v !== a.value) })} />)}</div></Field>
         </FormGrid> : <FormGrid>
           <Field label={uiText("小组名称")} required><TextInput maxLength={100} value={form.name} disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
-          <Field label={uiText("所属部门")} required hint={uiText(form.id ? '所属部门不可在此修改。' : undefined)}><Select aria-label={uiText("所属部门")} value={form.departmentId} disabled={busy || !!form.id} placeholder={uiText("选择部门")} onChange={e => setForm({ ...form, departmentId: e.target.value })} options={departmentOptions(data?.departments ?? [])} /></Field>
+          <Field label={uiText("所属部门")} required><Select aria-label={uiText("所属部门")} value={form.departmentId} disabled={busy || !!form.id} placeholder={uiText("选择部门")} onChange={e => setForm({ ...form, departmentId: e.target.value })} options={departmentOptions(data?.departments ?? [])} /></Field>
           <Field label={uiText("说明")} full><TextArea maxLength={200} value={form.description} disabled={busy} onChange={e => setForm({ ...form, description: e.target.value })} /></Field>
         </FormGrid>}
       </>}
     </Drawer>
 
     <Dialog open={!!confirm} onClose={() => !busy && setConfirm(null)} tone="bad"
-      title={confirm?.kind === 'retire' ? ui`裁撤「${confirm.department.name}」` : confirm?.kind === 'dissolve' ? ui`解散「${confirm.team.name}」` : confirm ? ui`把 ${confirm.person.displayName} 移出小组` : ''}
-      description={confirm?.kind === 'retire' ? uiText('有关联记录时请选择承接部门。') : confirm?.kind === 'dissolve' ? uiText('成员退出，撤销小组共享。') : confirm ? uiText('保留部门归属。') : undefined}
+      title={confirm?.kind === 'retire' ? ui`裁撤「${confirm.department.name}」` : confirm?.kind === 'dissolve' ? ui`解散「${confirm.team.name}」` : confirm ? ui`把 ${confirm.person.displayName} 移出小组` : ''} preserveTitle
+      description={confirm?.kind === 'retire' ? uiText('有关联记录时请选择承接部门。') : confirm?.kind === 'dissolve' ? uiText('成员退出，撤销小组共享。') : confirm ? uiText('保留部门归属。') : undefined} preserveDescription
       footer={<div className="mist-row"><Button variant="danger" loading={busy} disabled={loading || confirmConflict} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button></div>}>
-      {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
-      {confirmRefreshNotice && <Banner tone="warn" title={uiText(confirmRefreshNotice)} />}
+      {operationError && <Banner tone="bad" title={uiText("操作未完成")} preserveText>{uiText(operationError)}</Banner>}
+      {confirmRefreshNotice && <Banner tone="warn" title={uiText(confirmRefreshNotice)} preserveTitle />}
       {confirm?.kind === 'retire' && <Field label={uiText("承接部门")}><Select aria-label={uiText("承接部门")} value={confirm.target} onChange={e => setConfirm({ ...confirm, target: e.target.value })} options={[{ value: '', label: '不转入（仅限空部门）' }, ...departmentOptions(data?.departments ?? []).filter(o => o.value !== confirm.department.id)]} /></Field>}
     </Dialog>
     {unsaved.dialog}
