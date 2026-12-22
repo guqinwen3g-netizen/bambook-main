@@ -549,7 +549,7 @@ async function connectImapWithImplicitTls(options: Record<string, any>, signal: 
     imap.once('end', onEnd);
     signal.addEventListener('abort', onAbort, { once: true });
     if (signal.aborted) { failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' })); return; }
-    imap.connect();
+    try { imap.connect(); } catch (error) { failConnect(error); }
   });
 }
 

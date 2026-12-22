@@ -748,7 +748,7 @@ function collectLineQuantityOverlapBlockers(
       if (allowedLineIds && !allowedLineIds.has(entry.lineId)) continue;
       const qty = !alloc.isSplit
         ? (entry.effectivePurchaseQty > 0 ? entry.effectivePurchaseQty : entry.curQty)
-        : entry.curQty;
+        : (entry.effectivePurchaseQty > 0 ? Math.min(entry.effectivePurchaseQty, entry.curQty) : entry.curQty);
       const qtyMicros = qtyToMicros(qty, '采购申报数量');
       if (qtyMicros <= ZERO) continue;
       const purchasesForLine = byLine.get(entry.lineId) || new Map<string, bigint>();

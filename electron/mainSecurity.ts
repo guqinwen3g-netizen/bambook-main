@@ -691,26 +691,31 @@ export type MainWindowFrameNavigateDetails = {
  * Rejects `blob:null/...`, `blob:file://...`, userinfo credentials, control chars,
  * foreign origins, and malformed `blob:` URLs.
  */
+const BLOB_UUID_PATH_RE = /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function isAllowedSubframeBlobUrl(pageUrl: string, allowedOrigins: readonly string[]): boolean {
     if (
         typeof pageUrl !== 'string'
         || !pageUrl
-        || pageUrl.trim() !== pageUrl
+        || /\s/.test(pageUrl)
         || /[\u0000-\u001f\u007f]/.test(pageUrl)
-        || pageUrl.slice(0, 5).toLowerCase() !== 'blob:'
+        || !pageUrl.startsWith('blob:')
         || !Array.isArray(allowedOrigins)
         || allowedOrigins.length === 0
     ) {
         return false;
     }
     const embedded = pageUrl.slice(5);
-    if (!embedded) return false;
+    if (!embedded || embedded.includes('\\')) return false;
     try {
         const parsed = new URL(embedded);
         if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
             return false;
         }
-        if (parsed.username || parsed.password) {
+        if (parsed.username || parsed.password || parsed.search || parsed.pathname.includes('//')) {
+            return false;
+        }
+        if (!BLOB_UUID_PATH_RE.test(parsed.pathname)) {
             return false;
         }
         return isTrustedOrigin(parsed.href, allowedOrigins);

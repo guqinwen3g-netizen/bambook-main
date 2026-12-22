@@ -112,8 +112,9 @@ type DailyBriefFacts = {
 
 const inFlightByKey = new Map<string, Promise<void>>();
 const inFlightTenantByKey = new Map<string, string>();
+const inFlightFactsHashByKey = new Map<string, string | undefined>();
 const inFlightCountByTenant = new Map<string, number>();
-const pendingFollowUpByKey = new Map<string, { work: () => Promise<void>; tenantKey: string }>();
+const pendingFollowUpByKey = new Map<string, { work: () => Promise<void>; tenantKey: string; factsHash?: string }>();
 const failureBackoffUntilByKey = new Map<string, number>();
 const autoRefreshThrottleUntilByKey = new Map<string, number>();
 
@@ -439,7 +440,7 @@ export function buildDailyBriefFacts(
       overShips?: Array<{ status?: string; requesterId?: string; reviewerIds?: string[] }>;
     };
     const parentOrder = orderById.get(line.orderId);
-    if (parentOrder && (parentOrder.governance?.status === 'cancelled' || parentOrder.governance?.status === 'void')) continue;
+    if (parentOrder && (parentOrder.governance?.status === 'cancelled' || parentOrder.governance?.status === 'void' || parentOrder.state === '已取消' || parentOrder.state === '已作废')) continue;
     const orderPrefix = parentOrder?.code ? `${parentOrder.code} ` : '';
     const lineTitle = line.style || line.name || '';
     if (line.closure?.status === 'pending') {
@@ -1112,12 +1113,15 @@ export type ScheduleDailyBriefOptions = {
   tenantKey?: string;
   /** 命中同 key 运行中任务时，登记一次待补刷（用于手动强制刷新），当前任务完成后自动接力重算一次。 */
   enqueueIfRunning?: boolean;
+  /** 本次触发对应的事实摘要；与在途任务一致时跳过重复接力，避免连点刷新触发二次 LLM 调用。 */
+  factsHash?: string;
 };
 
 function releaseDailyBriefSlot(key: string): void {
   const tenantKey = inFlightTenantByKey.get(key);
   inFlightByKey.delete(key);
   inFlightTenantByKey.delete(key);
+  inFlightFactsHashByKey.delete(key);
   if (tenantKey !== undefined) {
     const remaining = (inFlightCountByTenant.get(tenantKey) ?? 1) - 1;
     if (remaining <= 0) inFlightCountByTenant.delete(tenantKey);
@@ -1125,7 +1129,8 @@ function releaseDailyBriefSlot(key: string): void {
   }
 }
 
-function runDailyBriefWithFollowUp(key: string, work: () => Promise<void>): void {
+function runDailyBriefWithFollowUp(key: string, work: () => Promise<void>, factsHash?: string): void {
+  inFlightFactsHashByKey.set(key, factsHash);
   const promise = Promise.resolve()
     .then(work)
     .catch(() => undefined)
@@ -1134,7 +1139,7 @@ function runDailyBriefWithFollowUp(key: string, work: () => Promise<void>): void
       const followUp = pendingFollowUpByKey.get(key);
       if (followUp) {
         pendingFollowUpByKey.delete(key);
-        runDailyBriefWithFollowUp(key, followUp.work);
+        runDailyBriefWithFollowUp(key, followUp.work, followUp.factsHash);
         return;
       }
       releaseDailyBriefSlot(key);
@@ -1150,8 +1155,8 @@ export function scheduleDailyBriefGeneration(
 ): boolean {
   const tenantKey = options?.tenantKey ?? (key.includes(':') ? key.slice(0, key.indexOf(':')) : key);
   if (inFlightByKey.has(key)) {
-    if (options?.enqueueIfRunning) {
-      pendingFollowUpByKey.set(key, { work, tenantKey });
+    if (options?.enqueueIfRunning && (!options.factsHash || inFlightFactsHashByKey.get(key) !== options.factsHash)) {
+      pendingFollowUpByKey.set(key, { work, tenantKey, factsHash: options.factsHash });
     }
     return true;
   }
@@ -1159,7 +1164,7 @@ export function scheduleDailyBriefGeneration(
   if ((inFlightCountByTenant.get(tenantKey) ?? 0) >= DAILY_BRIEF_MAX_TENANT_IN_FLIGHT) return false;
   inFlightTenantByKey.set(key, tenantKey);
   inFlightCountByTenant.set(tenantKey, (inFlightCountByTenant.get(tenantKey) ?? 0) + 1);
-  runDailyBriefWithFollowUp(key, work);
+  runDailyBriefWithFollowUp(key, work, options?.factsHash);
   return true;
 }
 

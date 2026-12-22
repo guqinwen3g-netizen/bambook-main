@@ -134,7 +134,7 @@ function initPreloadBridges(): void {
         publishActivity: (snapshot: AgentActivitySnapshot) =>
             ipcRenderer.invoke('agent-os:publish-activity', snapshot) as Promise<AgentActivitySnapshot>,
         openPetWindow: () =>
-            ipcRenderer.invoke('agent-os:open-pet-window') as Promise<{ ok: boolean }>,
+            ipcRenderer.invoke('agent-os:open-pet-window') as Promise<{ ok: boolean; reason?: string }>,
         focusView: (view: 'assistant' | 'system-settings') =>
             ipcRenderer.invoke('agent-os:focus-view', view) as Promise<{ ok: boolean }>,
         setPetMenuOpen: (open: boolean) =>
@@ -358,7 +358,7 @@ export type BambookLocalSTTBridge = {
 export type BambookAgentBridge = {
     getActivity: () => Promise<AgentActivitySnapshot>;
     publishActivity: (snapshot: AgentActivitySnapshot) => Promise<AgentActivitySnapshot>;
-    openPetWindow: () => Promise<{ ok: boolean }>;
+    openPetWindow: () => Promise<{ ok: boolean; reason?: string }>;
     focusView: (view: 'assistant' | 'system-settings') => Promise<{ ok: boolean }>;
     setPetMenuOpen: (open: boolean) => Promise<{ ok: boolean; offsetX?: number; offsetY?: number }>;
     setPetMousePassthrough: (passthrough: boolean) => Promise<{ ok: boolean }>;

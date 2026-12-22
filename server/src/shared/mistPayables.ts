@@ -548,7 +548,8 @@ export function settlementAdvanceRoomMinor(root: Root, settlementId: string, exc
   const uninvoiced = Math.min(settlementUninvoiced, contractUninvoiced);
   const prepayLeft = confirmedPrepaymentAppliedMinor(st) - sumMap(settlementCreditsMinor(root, st.id));
   const live = safeSumMinor(s.requests.filter(r => r.purpose === 'settlement' && r.settlementId === st.id && r.id !== exceptRequestId && LIVE_REQUEST.includes(r.state)).map(r => mistMoneyMinor(r.amount)), '结算在途先付申请金额');
-  return Math.max(0, uninvoiced - Math.max(0, prepayLeft) - (live - sumMap(settlementAdvanceCreditsMinor(root, st.id))));
+  const netLiveAdvance = Math.max(0, live - sumMap(settlementAdvanceCreditsMinor(root, st.id)));
+  return Math.max(0, uninvoiced - Math.max(0, prepayLeft) - netLiveAdvance);
 }
 /** 结算有在途或已付的不等票付款申请（冲回结算前须先撤回 / 冲回）。 */
 export function settlementHasLiveAdvance(root: Root, settlementId: string) { return read(root).requests.some(r => r.purpose === 'settlement' && r.settlementId === settlementId && LIVE_REQUEST.includes(r.state)); }

@@ -465,7 +465,16 @@ export function MistAppShell({ sidebar, topbar, collapsed, children, scrollKey, 
     <MobileNavCtx.Provider value={menu}>
       <FormFooterTargetContext.Provider value={footerTarget}>
       <div className="mist-app" data-collapsed={collapsed || undefined} data-menu-open={menuOpen || undefined} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-        <a className="mist-skip-link" href="#mist-main-content">{uiText('跳到主内容')}</a>
+        <a
+          className="mist-skip-link"
+          href="#mist-main-content"
+          inert={menuOpen}
+          aria-hidden={menuOpen || undefined}
+          onClick={e => {
+            e.preventDefault();
+            document.getElementById('mist-main-content')?.focus();
+          }}
+        >{uiText('跳到主内容')}</a>
         {sidebar}
         <main id="mist-main-content" tabIndex={-1} className="mist-canvas" inert={menuOpen} aria-hidden={menuOpen || undefined} style={{ '--mist-form-footer-height': `${footerHeight}px` } as React.CSSProperties}>
           {topbar(scrolled)}

@@ -2137,7 +2137,8 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   .mist-guide-spotlight[data-agent-status="waiting_confirm"][data-advancing="true"],
   .mist-guide-spotlight[data-agent-status="running"][data-agent-action="fill"],
   .mist-guide-spotlight[data-agent-status="running"][data-agent-action="select"],
-  .mist-guide-spotlight[data-agent-status="running"][data-agent-action="click"] {
+  .mist-guide-spotlight[data-agent-status="running"][data-agent-action="click"],
+  .mist-skip-link {
     animation: none;
     transition: none;
   }
@@ -2147,7 +2148,7 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
 .mist-skip-link {
   position: fixed;
   top: 12px;
-  left: 12px;
+  left: 84px;
   z-index: calc(var(--mist-z-overlay) + 20);
   padding: 8px 14px;
   border-radius: var(--mist-r-md);
@@ -2184,6 +2185,31 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
 
 /* ════ Print layout (P0-3) ════ */
 @media print {
+  .mist-root,
+  .mist-root[data-theme="dark"],
+  :is(.dark, [data-theme="dark"]) .mist-root:not([data-theme="light"]) {
+    --mist-canvas: #FFFFFF;
+    --mist-card: #FFFFFF;
+    --mist-card-2: #F7F9FA;
+    --mist-sunken: #EAF0F3;
+    --mist-fill: rgba(16,42,58,.045);
+    --mist-fill-2: rgba(16,42,58,.075);
+    --mist-line: rgba(16,42,58,.14);
+    --mist-line-2: rgba(16,42,58,.22);
+    --mist-ink: #0E1A21;
+    --mist-ink-2: rgba(14,26,33,.76);
+    --mist-ink-3: rgba(14,26,33,.64);
+    --mist-ink-4: rgba(14,26,33,.20);
+    --mist-accent: #34768D;
+    --mist-accent-ink: #275768;
+    --mist-ok-ink: #266B40;
+    --mist-warn-ink: #755C14;
+    --mist-bad-ink: #9F383F;
+    --mist-ai-ink: #2D625D;
+    color-scheme: light;
+    color: var(--mist-ink);
+    background: #FFFFFF;
+  }
   html,
   body,
   #root,
@@ -2197,10 +2223,14 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   html,
   body {
     background: #fff !important;
-    color: #111 !important;
+    color: #0E1A21 !important;
+  }
+  .mist-app,
+  .mist-canvas,
+  .mist-scroll {
+    display: block !important;
   }
   .mist-app {
-    display: block !important;
     background: transparent !important;
   }
   .mist-canvas {
@@ -2220,6 +2250,8 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   .mist-page-head-acts,
   .mist-ui-agent-bar,
   .mist-ai-takeover-dock,
+  .mist-form-dock,
+  .mist-toast-region,
   .mist-scrim,
   .mist-skip-link {
     display: none !important;

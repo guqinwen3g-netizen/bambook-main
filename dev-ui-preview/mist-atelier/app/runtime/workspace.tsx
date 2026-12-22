@@ -528,16 +528,22 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     }
     return stored;
   }, [adoptNotModified, put]);
-  const refreshWorkspaceList = React.useCallback(async (bound: Authority, signal?: AbortSignal, shouldApply?: () => boolean) => {
+  const fetchWorkspaceList = React.useCallback(async (bound: Authority, signal?: AbortSignal) => {
     const userId = assertIdentity(bound);
     const list = await request(BASE + '?summary=1', signal ? { signal } : {});
-    if (shouldApply ? !shouldApply() : (!mounted.current || live.current.key !== bound.key || live.current.userId !== userId)) return;
-    setWorkspaces(Array.isArray(list.workspaces)
+    return Array.isArray(list.workspaces)
       ? list.workspaces
           .filter((item: unknown) => object(item) && nonempty(item.id) && nonempty(item.name))
           .map((item: any) => ({ id: item.id, name: item.name, shared: item.access?.role === 'member' || nonempty(item.ownerId) && item.ownerId !== userId }))
-      : []);
+      : [];
   }, [assertIdentity]);
+  const refreshWorkspaceList = React.useCallback(async (bound: Authority, signal?: AbortSignal, shouldApply?: () => boolean) => {
+    const userId = assertIdentity(bound);
+    const items = await fetchWorkspaceList(bound, signal);
+    if (signal?.aborted) return;
+    if (shouldApply ? !shouldApply() : (!mounted.current || live.current.key !== bound.key || live.current.userId !== userId)) return;
+    setWorkspaces(items);
+  }, [assertIdentity, fetchWorkspaceList]);
   const rememberSelection = React.useCallback((id: string, bound: Authority) => {
     assertIdentity(bound);
     try { localStorage.setItem(recoveryStorageKey('selected-workspace', bound), id); }
@@ -556,19 +562,16 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     const isCurrent = () => mounted.current && live.current.key === bound.key && live.current.userId === userId && generation === readEpoch.current;
     try {
       let targetId = id, readResult: WorkspaceReadResult;
-      let readFailed = false;
-      const listShouldApply = () => isCurrent() && !readFailed;
       const initialReadPromise = readWorkspace(targetId ? BASE + '/' + encodeURIComponent(targetId) : BASE + '/default', bound, targetId, { signal: controller.signal });
       const parallelListPromise = !fallbackMissingSelection
-        ? refreshWorkspaceList(bound, controller.signal, listShouldApply).then(
-            () => ({ ok: true as const }),
+        ? fetchWorkspaceList(bound, controller.signal).then(
+            items => ({ ok: true as const, items }),
             (listFailure: unknown) => ({ ok: false as const, error: listFailure }),
           )
         : null;
       try { readResult = await initialReadPromise; }
       catch (failure) {
         if (!fallbackMissingSelection || !targetId || !(failure instanceof RequestError) || failure.status !== 404 || !isCurrent() || controller.signal.aborted) {
-          readFailed = true;
           throw failure;
         }
         forgetSelection(bound); targetId = undefined; wanted.current = undefined;
@@ -581,7 +584,10 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       const value = commitWorkspaceRead(readResult, bound, userId, targetId); wanted.current = value.id; rememberSelection(value.id, bound);
       if (parallelListPromise) {
         const listOutcome = await parallelListPromise;
-        if (!listOutcome.ok && isCurrent() && !controller.signal.aborted) {
+        if (!isCurrent() || controller.signal.aborted) return;
+        if (listOutcome.ok) {
+          setWorkspaces(listOutcome.items);
+        } else {
           recheckSessionOnUnauthorized(listOutcome.error, bound);
           setError(listOutcome.error instanceof Error ? listOutcome.error.message : '公司列表读取失败');
         }
@@ -608,7 +614,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       if (!controller.signal.aborted) controller.abort();
     }
     finally { if (isCurrent()) { navigating.current = false; setLoading(false); const waiting = pendingCreateRef.current; if (waiting) setError(previous => previous || createNotice(waiting)); } }
-  }, [assertIdentity, readWorkspace, commitWorkspaceRead, refreshWorkspaceList, invalidateEtagForWorkspace, rememberSelection, forgetSelection, recheckSessionOnUnauthorized]);
+  }, [assertIdentity, readWorkspace, commitWorkspaceRead, fetchWorkspaceList, refreshWorkspaceList, invalidateEtagForWorkspace, rememberSelection, forgetSelection, recheckSessionOnUnauthorized]);
   React.useEffect(() => {
     activeScope.current = authority;
     bindBusinessClock(undefined);

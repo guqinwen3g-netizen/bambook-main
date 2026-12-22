@@ -123,7 +123,8 @@ describe('Electron mainWindow subframe navigation & preload main-frame isolation
         // Trusted same-origin subframe blob: URLs (PDF preview/print) are allowed
         for (const allowedBlob of [
             'blob:https://bambook.sylway.cloud/12345678-1234-1234-1234-1234567890ab',
-            'blob:http://localhost:3000/preview-doc',
+            'blob:http://localhost:3000/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            'blob:https://bambook.sylway.cloud/12345678-1234-1234-1234-1234567890ab#toolbar=1',
         ]) {
             const preventDefault = vi.fn();
             expect(
@@ -157,7 +158,12 @@ describe('Electron mainWindow subframe navigation & preload main-frame isolation
             'blob:https://evil.example/12345678-1234-1234-1234-1234567890ab',
             'blob:http://bambook.sylway.cloud/downgraded',
             'blob:https://bambook.sylway.cloud:8443/wrong-port',
-            'blob:https://user:pass@bambook.sylway.cloud/creds',
+            'blob:https://user:pass@bambook.sylway.cloud/12345678-1234-1234-1234-1234567890ab',
+            'blob:https://bambook.sylway.cloud/injected-svg',
+            'blob: https://bambook.sylway.cloud/12345678-1234-1234-1234-1234567890ab',
+            'BLOB:https://bambook.sylway.cloud/12345678-1234-1234-1234-1234567890ab',
+            'blob:https://bambook.sylway.cloud/12345678-1234-1234-1234-1234567890ab?evil=1',
+            'blob:https://bambook.sylway.cloud//evil.com',
             'blob:null/12345678-1234-1234-1234-1234567890ab',
             'blob:file:///etc/passwd',
             'blob:not-a-valid-url',

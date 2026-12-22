@@ -2199,7 +2199,7 @@ export class MistRepository {
             if (!succeeded) recordDailyBriefFailure(flightKey);
           }
         },
-        { tenantKey: workspace.id, enqueueIfRunning: options.forceRefresh === true },
+        { tenantKey: workspace.id, enqueueIfRunning: options.forceRefresh === true, factsHash },
       );
       if (!options.forceRefresh && staleFactsChange && !alreadyRunning && generating) {
         markDailyBriefAutoRefreshThrottled(flightKey, now);
@@ -2583,7 +2583,8 @@ export class MistRepository {
           const rawMessage = row.state.email?.messages.find(m => m.id === input.command!.payload.id);
           if (!rawMessage) fail('NOT_FOUND', '邮件不存在或当前账号不可见', 404);
           const rawAccount = row.state.email?.accounts.find(a => a.id === rawMessage!.accountId);
-          if (rawAccount?.kind === 'shared' && (!canReadQuotationCost(actor) || !canReadProcurementPrice(actor))) {
+          const isSharedOrForeign = !rawAccount || rawAccount.kind === 'shared' || !rawAccount.ownerId || rawAccount.ownerId !== actor.userId;
+          if (isSharedOrForeign && (!canReadQuotationCost(actor) || !canReadProcurementPrice(actor))) {
             fail('FORBIDDEN', '当前账号缺少报价成本或采购单价权限，不能覆写共享邮箱的整理结果', 403);
           }
           const expected = input.command.type === 'email.server.analysis' ? input.command.payload.analysis.sourceHash : rawMessage!.analysis?.sourceHash;
@@ -2607,7 +2608,8 @@ export class MistRepository {
         }
         if(isAgentActor(prior)&&prior.agentTaskLease){
           const leaseTask=(await taskRecord(db,workspaceId,prior.agentTaskLease.taskId)).value;
-          if(leaseTask.automationTestRun||leaseTask.mode==='read')fail('FORBIDDEN','自动规则只读试跑模式禁止执行写入操作或提交待确认提议',403);
+          if(leaseTask.automationTestRun)fail('FORBIDDEN','自动规则只读试跑模式禁止执行写入操作或提交待确认提议',403);
+          if(leaseTask.mode==='read')fail('FORBIDDEN','只读模式任务禁止执行写入操作或提交待确认提议',403);
           assertTaskBusinessRead(leaseTask);
         }
         if(input.command?.type==='agent.task.cancel'){

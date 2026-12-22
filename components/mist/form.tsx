@@ -272,7 +272,7 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
     <>
       <div className="mist-upload" data-over={over || undefined} role="button" tabIndex={0} aria-label={label}
         onClick={() => ref.current?.click()} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { if (e.key === ' ') e.preventDefault(); ref.current?.click(); } }}
-        onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={e => { if (e.currentTarget.contains(e.relatedTarget as Node | null)) return; setOver(false); }}
+        onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={e => { if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return; setOver(false); }}
         onDrop={e => {
           e.preventDefault();
           setOver(false);

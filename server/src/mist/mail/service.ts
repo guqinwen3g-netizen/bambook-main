@@ -742,7 +742,7 @@ export class MistMailService {
         }
       }
     }
-    return this.exclusive(key, '该邮箱的连接操作', async () => {
+    const performDisconnect = async () => {
       const { actor, account } = await this.account(prior, workspaceId, accountId, { allowAdminShared: true });
       const canAdminShared = account.kind === 'shared' && hasScope(actor, 'emails:admin');
       if (account.ownerId !== actor.userId && !canAdminShared) fail('FORBIDDEN', '只有接入该邮箱的本人可以断开', 403);
@@ -755,7 +755,11 @@ export class MistMailService {
       } finally {
         this.endCredentialChange(key);
       }
-    });
+    };
+    if (activeReceive && inFlight && this.busy.get(key) === inFlight && !this.activeCredentialChanges.has(key)) {
+      return performDisconnect();
+    }
+    return this.exclusive(key, '该邮箱的连接操作', performDisconnect);
   }
 
   /** Internal protocol access; callers must hold and revalidate a current account I/O lease. */
