@@ -1008,13 +1008,43 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     host1.remove();
     cleanups.pop()?.();
 
-    // 2. Modal dialog open -> Escape MUST NOT close guide even when showAgentBar is true
-    const host2 = render(<EscapeGuardDemo showDropdown={false} showModal />);
+    // 2a. Non-agent guide with modal dialog open -> Escape MUST NOT close guide (yields to modal)
+    function NonAgentModalDemo() {
+      const btnRef = React.useRef<HTMLButtonElement>(null);
+      const modalRef = React.useRef<HTMLDivElement>(null);
+      React.useLayoutEffect(() => {
+        if (btnRef.current) mockRect(btnRef.current, { left: 100, top: 80, width: 120, height: 36 });
+        if (modalRef.current) mockRect(modalRef.current, { left: 200, top: 100, width: 420, height: 300 });
+      });
+      return (
+        <MistRoot>
+          <button ref={btnRef} type="button" data-ai-guide="orders.create">新建订单</button>
+          <div ref={modalRef} role="dialog" aria-modal="true"><button type="button">弹窗内按钮</button></div>
+          <AiGuideOverlay
+            steps={[{ target: 'orders.create', title: '新建订单', tip: '点此新建' }]}
+            activeIndex={0}
+            onStepChange={() => {}}
+            onClose={onClose}
+          />
+        </MistRoot>
+      );
+    }
+    const host2a = render(<NonAgentModalDemo />);
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     expect(onClose).not.toHaveBeenCalled();
-    host2.remove();
+    host2a.remove();
+    cleanups.pop()?.();
+
+    // 2b. W6-B P1-1: agentMode running bar + modal open -> Escape prioritizes stopping/taking over agent bar without closing modal
+    const host2b = render(<EscapeGuardDemo showDropdown={false} showModal />);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    onClose.mockClear();
+    host2b.remove();
     cleanups.pop()?.();
 
     // 3. No dropdown/modal open -> Escape cleanly closes guide

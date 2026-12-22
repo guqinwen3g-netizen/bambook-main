@@ -36,6 +36,7 @@ export function usePersonalAgentVoice(
   onTask: (task: AgentTaskView) => void,
   conversationId?: string,
   hasUnsavedChanges?: () => boolean,
+  currentPage?: string,
 ) {
   const callScope = JSON.stringify([scope, conversationId]);
   // Legacy groups have display IDs only; the older ticket behavior remains available.
@@ -51,6 +52,8 @@ export function usePersonalAgentVoice(
   const userSpeakingRef = React.useRef(false);
   const onTaskRef = React.useRef(onTask); onTaskRef.current = onTask;
   const hasUnsavedChangesRef = React.useRef(hasUnsavedChanges); hasUnsavedChangesRef.current = hasUnsavedChanges;
+  const currentPageRef = React.useRef(currentPage); currentPageRef.current = currentPage;
+  const lastSentPageRef = React.useRef('');
   const liveScope = React.useRef(callScope); liveScope.current = callScope;
   const clearDemoTimer = React.useCallback(() => {
     if (demoTimerRef.current !== null) {
@@ -85,6 +88,7 @@ export function usePersonalAgentVoice(
   const dispose = React.useCallback(() => {
     generation.current++;
     userSpeakingRef.current = false;
+    lastSentPageRef.current = '';
     clearDemoTimer();
     const r = resources.current; resources.current = {};
     if (r.timer) clearInterval(r.timer);
@@ -223,9 +227,16 @@ export function usePersonalAgentVoice(
       if (!current()) return;
       ticketBinding = selection.current;
       const bound = ticketBinding?.taskId;
+      const initialPage = currentPageRef.current?.trim().slice(0, 60) || undefined;
       const session = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/voice/sessions`, {
         method: 'POST',
-        body: JSON.stringify({ locale: interfaceLocale(), taskId: bound, conversationId: storedConversationId, questionId: ticketBinding?.questionId }),
+        body: JSON.stringify({
+          locale: interfaceLocale(),
+          taskId: bound,
+          conversationId: storedConversationId,
+          questionId: ticketBinding?.questionId,
+          ...(initialPage ? { currentPage: initialPage } : {}),
+        }),
       });
       if (!current()) return;
       const url = new URL('/api/mist/voice/stream', window.location.href); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -237,6 +248,12 @@ export function usePersonalAgentVoice(
         if (message.type === 'ready') {
           const selectedTaskId = selection.current?.taskId;
           if (selectedTaskId && selectedTaskId !== bound) socket.send(JSON.stringify({ type: 'bind_task', taskId: selectedTaskId }));
+          lastSentPageRef.current = initialPage ?? '';
+          const latestPage = currentPageRef.current?.trim().slice(0, 60) || '';
+          if (latestPage && latestPage !== lastSentPageRef.current && socket.readyState === WebSocket.OPEN) {
+            lastSentPageRef.current = latestPage;
+            socket.send(JSON.stringify({ type: 'page_context', currentPage: latestPage }));
+          }
           r.source = context.createMediaStreamSource(stream);
           r.capture = new AudioWorkletNode(context, 'bambook-voice-capture');
           // Microphone or capture loss ends the call; delegated tasks keep running server-side.
@@ -399,6 +416,16 @@ export function usePersonalAgentVoice(
     }
   }, [scope]);
   React.useEffect(() => {
+    if (state !== 'listening' && state !== 'speaking') return;
+    const nextPage = currentPage?.trim().slice(0, 60) || '';
+    if (!nextPage || nextPage === lastSentPageRef.current) return;
+    const socket = resources.current.socket;
+    if (socket?.readyState === WebSocket.OPEN) {
+      lastSentPageRef.current = nextPage;
+      socket.send(JSON.stringify({ type: 'page_context', currentPage: nextPage }));
+    }
+  }, [currentPage, state]);
+  React.useEffect(() => {
     if (typeof window === 'undefined') return;
     const onUiResult = (event: Event) => {
       const detail = (event as CustomEvent<{ summary?: unknown; speak?: unknown; scope?: unknown }>).detail;
@@ -435,11 +462,13 @@ export function PersonalAgentVoiceProvider({
   scope,
   workspaceId,
   hasUnsavedChanges,
+  currentPage,
   children,
 }: {
   scope: string;
   workspaceId: string | undefined;
   hasUnsavedChanges?: () => boolean;
+  currentPage?: string;
   children: React.ReactNode;
 }) {
   const [conversationId, setConversationIdState] = React.useState<string | undefined>(undefined);
@@ -454,7 +483,7 @@ export function PersonalAgentVoiceProvider({
     setConversationIdState(undefined);
     taskListenerRef.current = null;
   }, [scope]);
-  const voice = usePersonalAgentVoice(scope, workspaceId, onTask, conversationId, hasUnsavedChanges);
+  const voice = usePersonalAgentVoice(scope, workspaceId, onTask, conversationId, hasUnsavedChanges, currentPage);
   const setConversationId = React.useCallback((nextId: string | undefined) => {
     setConversationIdState(prev => (prev === nextId ? prev : nextId));
   }, []);

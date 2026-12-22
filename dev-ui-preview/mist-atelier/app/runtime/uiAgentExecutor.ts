@@ -1,6 +1,7 @@
 import {
   FLOATING_DROPDOWN_SELECTOR,
   computeFieldGuideKey,
+  findTopmostModal,
   isFloatingRoleOverlay,
   isOverlayNodeVisible,
   resolveGuideElement,
@@ -150,6 +151,20 @@ export function findVisibleUnsavedGuardDialog(): HTMLElement | null {
     if (matchedText && UNSAVED_GUARD_DIALOG_RE.test(matchedText)) {
       return dialog;
     }
+  }
+  return null;
+}
+
+const UNSAVED_STAY_BTN_RE = /^(?:继续编辑|留在此页|留在当前页|暂不离开|保持编辑|取消离开|keep\s+editing|stay(?:\s+here)?)$/i;
+
+export function findUnsavedStayButton(dialog: HTMLElement | null): HTMLElement | null {
+  if (!dialog) return null;
+  const tagged = dialog.querySelector<HTMLElement>('[data-ai-guide="unsaved.stay"]');
+  if (tagged && isElementVisibleInDoc(tagged)) return tagged;
+  for (const btn of Array.from(dialog.querySelectorAll<HTMLElement>('button, [role="button"]'))) {
+    if (!isElementVisibleInDoc(btn)) continue;
+    const text = (btn.dataset.aiGuideLabel || btn.getAttribute('aria-label') || btn.textContent || '').replace(/\s+/g, ' ').trim();
+    if (UNSAVED_STAY_BTN_RE.test(text)) return btn;
   }
   return null;
 }
@@ -1718,9 +1733,131 @@ export class UiAgentExecutor {
     return !this.isCancelled(token);
   }
 
+  private async waitForUnsavedDialogDecision(
+    unsavedDialog: HTMLElement,
+    token: number,
+    beforeRouteKey: string,
+  ): Promise<'confirmed' | 'stayed' | 'cancelled'> {
+    if (this.isCancelled(token)) return 'cancelled';
+    const stayBtn = findUnsavedStayButton(unsavedDialog);
+    const discardBtn = findUnsavedDiscardButton(unsavedDialog);
+    return await new Promise<'confirmed' | 'stayed' | 'cancelled'>(resolve => {
+      let settled = false;
+      let confirmedViaGate = false;
+      let stayClicked = false;
+      let discardClicked = false;
+      let verifyScheduled = false;
+      let observer: MutationObserver | null = null;
+
+      const isDialogGone = () => !unsavedDialog.isConnected || !isElementVisibleInDoc(unsavedDialog);
+
+      const finish = (outcome: 'confirmed' | 'stayed' | 'cancelled') => {
+        if (settled) return;
+        settled = true;
+        observer?.disconnect();
+        unsavedDialog.removeEventListener('click', onDialogClick, true);
+        this.cleanupWaiters.delete(onCancel);
+        const idx = this.confirmResolvers.indexOf(onGateAdvance);
+        if (idx >= 0) this.confirmResolvers.splice(idx, 1);
+        resolve(outcome);
+      };
+
+      const onCancel = () => finish('cancelled');
+      const onGateAdvance = () => {
+        confirmedViaGate = true;
+        finish(this.isCancelled(token) ? 'cancelled' : 'confirmed');
+      };
+
+      const runVerify = async () => {
+        if (settled) return;
+        if (this.options.stepDelayMs > 0) {
+          if (!(await this.waitFramesForUiCommit(token))) {
+            finish('cancelled');
+            return;
+          }
+        } else {
+          await Promise.resolve();
+          await Promise.resolve();
+          if (this.isCancelled(token)) {
+            finish('cancelled');
+            return;
+          }
+        }
+        verifyScheduled = false;
+        if (settled) return;
+        if (confirmedViaGate) {
+          finish('confirmed');
+          return;
+        }
+        const routeChanged = getCurrentRouteKey() !== beforeRouteKey;
+        if (stayClicked && !discardClicked && !routeChanged) {
+          finish('stayed');
+          return;
+        }
+        if (isDialogGone()) {
+          if (discardClicked || routeChanged) {
+            finish('confirmed');
+          } else {
+            finish('stayed');
+          }
+        }
+      };
+
+      const scheduleVerify = () => {
+        if (settled || verifyScheduled) return;
+        verifyScheduled = true;
+        void runVerify();
+      };
+
+      const onDialogClick = (event: MouseEvent) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return;
+        if (
+          (stayBtn && (target === stayBtn || stayBtn.contains(target)))
+          || Boolean(target.closest('[data-ai-guide="unsaved.stay"]'))
+        ) {
+          stayClicked = true;
+          scheduleVerify();
+          return;
+        }
+        if (
+          (discardBtn && (target === discardBtn || discardBtn.contains(target)))
+          || Boolean(target.closest('[data-ai-guide="unsaved.discard"]'))
+        ) {
+          discardClicked = true;
+          scheduleVerify();
+        }
+      };
+
+      this.confirmResolvers.push(onGateAdvance);
+      this.cleanupWaiters.add(onCancel);
+      unsavedDialog.addEventListener('click', onDialogClick, true);
+
+      if (typeof MutationObserver !== 'undefined') {
+        const observeRoot = document.body ?? document.documentElement;
+        if (observeRoot) {
+          observer = new MutationObserver(() => {
+            if (isDialogGone()) scheduleVerify();
+          });
+          observer.observe(observeRoot, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['hidden', 'style', 'class', 'aria-hidden', 'open'],
+          });
+        }
+      }
+
+      if (isDialogGone()) scheduleVerify();
+    });
+  }
+
   private resolveTarget(target: string): HTMLElement | null {
     const root = this.options.getRoot?.() ?? null;
-    const direct = resolveGuideElement(target, root) ?? resolveFieldByEnhancedLabel(target, root);
+    const topModal = findTopmostModal(root);
+    const strictTopModal = Boolean(topModal && !target.trim().startsWith('nav.'));
+    const direct = resolveGuideElement(target, root, { strictTopModal })
+      ?? resolveFieldByEnhancedLabel(target, strictTopModal ? topModal : root);
     if (direct) return direct;
     // 兼容挂载在 document.body 顶层 Portal 的未保存确认弹窗（如无 .mist-root 时）
     const unsavedDialog = findVisibleUnsavedGuardDialog();
@@ -2259,11 +2396,19 @@ export class UiAgentExecutor {
     let prefetchedNext: { target: string; el: HTMLElement | null; routeKey: string } | null = null;
     const isPureMultiPageTour = this.steps.length >= 2
       && this.steps.every(s => (s.action ?? 'highlight') === 'navigate' && !s.requiresConfirm);
+    const findPageDeniedNode = (): HTMLElement | null => {
+      if (typeof document === 'undefined') return null;
+      const root = this.options.getRoot?.() ?? document;
+      const node = root.querySelector<HTMLElement>('[data-ai-page-denied="true"]')
+        ?? (root !== document ? document.querySelector<HTMLElement>('[data-ai-page-denied="true"]') : null);
+      return node && isElementVisibleInDoc(node) ? node : null;
+    };
     const handleUnsavedGuardDialog = async (
       unsavedDialog: HTMLElement,
       step: AiGuideStep,
       i: number,
-    ): Promise<'discarded' | 'confirmed' | 'cancelled'> => {
+      navCheck?: { targetView: string; beforeViewParam: string },
+    ): Promise<'discarded' | 'confirmed' | 'stayed' | 'cancelled'> => {
       const discardBtn = findUnsavedDiscardButton(unsavedDialog);
       const resolvedDiscardTarget = discardBtn
         ? (discardBtn.dataset.aiGuide || computeFieldGuideKey(discardBtn))
@@ -2296,9 +2441,7 @@ export class UiAgentExecutor {
         }
         return 'discarded';
       }
-      if (i === this.steps.length - 1) {
-        lastStepSafetyDowngraded = true;
-      }
+      const beforeRouteKey = getCurrentRouteKey();
       const spotlightStep: AiGuideStep = resolvedDiscardTarget
         ? {
             target: resolvedDiscardTarget,
@@ -2315,7 +2458,42 @@ export class UiAgentExecutor {
         currentStep: spotlightStep,
         statusText: uiText('当前页面有未保存内容，请确认是否放弃并离开'),
       });
-      if (!(await this.waitForConfirmGate(token))) return 'cancelled';
+      const decision = await this.waitForUnsavedDialogDecision(unsavedDialog, token, beforeRouteKey);
+      if (decision === 'cancelled') return 'cancelled';
+      if (decision === 'stayed') {
+        this.emit({
+          status: 'taken_over',
+          activeIndex: i,
+          currentStep: null,
+          statusText: uiText('已留在当前页继续编辑'),
+          shouldContinueAfterMount: false,
+        });
+        return 'stayed';
+      }
+      if (this.options.stepDelayMs > 0) {
+        if (!(await this.waitFramesForUiCommit(token))) return 'cancelled';
+      } else {
+        await Promise.resolve();
+        await Promise.resolve();
+        if (this.isCancelled(token)) return 'cancelled';
+      }
+      let didNotLeavePage = Boolean(this.findUnsavedGuardDialog());
+      if (!didNotLeavePage && navCheck?.targetView && navCheck.beforeViewParam && typeof window !== 'undefined') {
+        const afterViewParam = (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit';
+        const normalizedTargetPath = normalizeCompareViewPath(navCheck.targetView);
+        const normalizedBeforePath = normalizeCompareViewPath(navCheck.beforeViewParam);
+        const normalizedAfterPath = normalizeCompareViewPath(afterViewParam);
+        if (
+          normalizedAfterPath === normalizedBeforePath
+          && normalizedTargetPath
+          && normalizedTargetPath !== normalizedBeforePath
+        ) {
+          didNotLeavePage = true;
+        }
+      }
+      if (i === this.steps.length - 1 && didNotLeavePage) {
+        lastStepSafetyDowngraded = true;
+      }
       return 'confirmed';
     };
     const verifyPostNavigation = async (
@@ -2330,10 +2508,32 @@ export class UiAgentExecutor {
         await Promise.resolve();
         if (this.isCancelled(token)) return 'cancelled';
       }
+      if (findPageDeniedNode()) {
+        const deniedMsg = uiText('当前账号没有查看该页面的权限');
+        this.emit({
+          status: 'error',
+          activeIndex: i,
+          currentStep: step,
+          statusText: deniedMsg,
+          errorMessage: deniedMsg,
+        });
+        return 'cancelled';
+      }
       const unsavedDialog = this.findUnsavedGuardDialog();
       if (unsavedDialog) {
-        const outcome = await handleUnsavedGuardDialog(unsavedDialog, step, i);
-        if (outcome === 'cancelled') return 'cancelled';
+        const outcome = await handleUnsavedGuardDialog(unsavedDialog, step, i, { targetView, beforeViewParam });
+        if (outcome === 'cancelled' || outcome === 'stayed') return 'cancelled';
+        if (findPageDeniedNode()) {
+          const deniedMsg = uiText('当前账号没有查看该页面的权限');
+          this.emit({
+            status: 'error',
+            activeIndex: i,
+            currentStep: step,
+            statusText: deniedMsg,
+            errorMessage: deniedMsg,
+          });
+          return 'cancelled';
+        }
       } else if (targetView && beforeViewParam && typeof window !== 'undefined') {
         const afterViewParam = (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit';
         const normalizedTargetPath = normalizeCompareViewPath(targetView);
@@ -2405,10 +2605,12 @@ export class UiAgentExecutor {
             await this.options.onNavigate(targetView, step);
           } catch (err) {
             if (this.isCancelled(token)) return;
+            const rawMsg = err instanceof Error ? err.message.trim() : '';
+            const localizedMsg = rawMsg && !/^[A-Za-z0-9\s:._-]+$/.test(rawMsg) ? rawMsg : uiText('页面跳转失败');
             this.emit({
               status: 'error',
-              statusText: uiText('页面跳转失败'),
-              errorMessage: err instanceof Error ? err.message : String(err),
+              statusText: localizedMsg,
+              errorMessage: localizedMsg,
             });
             return;
           }
@@ -2419,7 +2621,7 @@ export class UiAgentExecutor {
             this.emit({
               status: 'error',
               statusText: uiText('未找到目标导航入口，请手动切换'),
-              errorMessage: `Navigation target not found: ${step.target}`,
+              errorMessage: `${uiText('未找到目标导航入口')}（${step.target}）`,
             });
             return;
           }
@@ -2525,10 +2727,12 @@ export class UiAgentExecutor {
             await this.options.onNavigate(navView, step);
           } catch (err) {
             if (this.isCancelled(token)) return;
+            const rawMsg = err instanceof Error ? err.message.trim() : '';
+            const localizedMsg = rawMsg && !/^[A-Za-z0-9\s:._-]+$/.test(rawMsg) ? rawMsg : uiText('页面跳转失败');
             this.emit({
               status: 'error',
-              statusText: uiText('页面跳转失败'),
-              errorMessage: err instanceof Error ? err.message : String(err),
+              statusText: localizedMsg,
+              errorMessage: localizedMsg,
             });
             return;
           }
@@ -2545,7 +2749,7 @@ export class UiAgentExecutor {
         this.emit({
           status: 'error',
           statusText: uiText('未找到目标控件，请手动继续'),
-          errorMessage: `Target not found: ${step.target}`,
+          errorMessage: `${uiText('未找到目标控件')}（${step.target}）`,
         });
         return;
       }
@@ -2671,12 +2875,15 @@ export class UiAgentExecutor {
         const beforeClickNavView = step.target.startsWith('nav.') && typeof window !== 'undefined'
           ? ((new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit')
           : '';
+        const hadUnsavedBefore = Boolean(this.findUnsavedGuardDialog());
         const isNextStepClick = isWizardNextButton(step, el, clickTarget);
         const execRoot = this.options.getRoot?.() ?? null;
         const beforeWizardSig = isNextStepClick ? captureWizardStepSignature(clickTarget, execRoot) : '';
         clickTarget.click();
+        let waitedClickCommit = false;
         if (isNextStepClick && beforeWizardSig) {
           if (!(await this.waitFramesForUiCommit(token))) return;
+          waitedClickCommit = true;
           const afterWizardSig = captureWizardStepSignature(clickTarget.isConnected ? clickTarget : null, execRoot);
           const alertScope: ParentNode = (
             (clickTarget.isConnected ? clickTarget.closest<HTMLElement>('.mist-canvas, [role="dialog"][aria-modal="true"]') : null)
@@ -2714,24 +2921,27 @@ export class UiAgentExecutor {
             if (!(await this.waitForCanvasSettled(token, 3500))) return;
             if (!(await this.waitIfPaused(token))) return;
           }
-        } else if (/^(?:editor\.(?:back|close)|page\.back|dialog\.close|drawer\.close)$/i.test(step.target)) {
-          if (this.options.stepDelayMs > 0) {
-            if (!(await this.delay(48, token))) return;
-          } else {
-            await Promise.resolve();
-            if (this.isCancelled(token)) return;
+        } else {
+          if (!waitedClickCommit) {
+            if (this.options.stepDelayMs > 0) {
+              if (!(await this.waitFramesForUiCommit(token))) return;
+            } else {
+              await Promise.resolve();
+              await Promise.resolve();
+              if (this.isCancelled(token)) return;
+            }
           }
-          const poppedUnsaved = this.findUnsavedGuardDialog();
+          const poppedUnsaved = !hadUnsavedBefore ? this.findUnsavedGuardDialog() : null;
           if (poppedUnsaved) {
             const outcome = await handleUnsavedGuardDialog(poppedUnsaved, step, i);
-            if (outcome === 'cancelled') return;
-            if (outcome === 'discarded' && this.options.stepDelayMs > 0) {
+            if (outcome === 'cancelled' || outcome === 'stayed') return;
+            if ((outcome === 'discarded' || outcome === 'confirmed') && this.options.stepDelayMs > 0) {
               if (!(await this.waitForCanvasSettled(token, 3500))) return;
               if (!(await this.waitIfPaused(token))) return;
             }
+          } else if (!(await this.delay(Math.min(this.options.stepDelayMs, 240), token))) {
+            return;
           }
-        } else if (!(await this.delay(Math.min(this.options.stepDelayMs, 240), token))) {
-          return;
         }
         continue;
       }
@@ -2856,7 +3066,7 @@ export class UiAgentExecutor {
             this.emit({
               status: 'error',
               statusText: uiText('无法自动切换此选项，请手动确认'),
-              errorMessage: `Failed to toggle target: ${step.target}`,
+              errorMessage: `${uiText('无法自动切换此选项')}（${step.target}）`,
             });
             return;
           }
@@ -2985,7 +3195,7 @@ export class UiAgentExecutor {
             this.emit({
               status: 'error',
               statusText: uiText('无法自动填写此项，请手动输入'),
-              errorMessage: `Failed to ${action} target: ${step.target}`,
+              errorMessage: `${uiText('无法自动填写此项')}（${step.target}）`,
             });
             return;
           }
@@ -3025,14 +3235,15 @@ export class UiAgentExecutor {
           const inputType = nativeControl instanceof HTMLInputElement ? (nativeControl.type || '').toLowerCase() : '';
           const isTemporal = ['date', 'time', 'datetime-local', 'month'].includes(inputType);
           const isNumber = nativeControl instanceof HTMLInputElement && isNumericInputControl(nativeControl);
+          const fillErrText = isTemporal
+            ? uiText('日期或时间格式无效，请手动输入')
+            : isNumber
+              ? uiText('数字格式无效，请核对后手动输入')
+              : uiText('无法自动填写此项，请手动输入');
           this.emit({
             status: 'error',
-            statusText: isTemporal
-              ? uiText('日期或时间格式无效，请手动输入')
-              : isNumber
-                ? uiText('数字格式无效，请核对后手动输入')
-                : uiText('无法自动填写此项，请手动输入'),
-            errorMessage: `Failed to ${action} target: ${step.target}`,
+            statusText: fillErrText,
+            errorMessage: `${fillErrText}（${step.target}）`,
           });
           return;
         }

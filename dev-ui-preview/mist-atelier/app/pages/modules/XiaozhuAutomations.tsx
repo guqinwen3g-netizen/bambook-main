@@ -6,6 +6,7 @@ import { ui, uiText, interfaceLocale } from '../../../../../services/interfaceLa
 import { mistApiRequest } from '../../runtime/workspace';
 import { useNav } from '../../nav';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { LoadingRows } from '../../PageLoading';
 import { withRequestDeadline } from '../../runtime/requestDeadline';
 import { useUnsavedGuard } from './useUnsavedGuard';
 
@@ -304,10 +305,10 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
       setDeleting(null);
     });
   const requestCloseDrawer = () => { if (!busy) unsaved.guard(onClose); };
-  return <Drawer open={open} onClose={requestCloseDrawer} size="lg" title={uiText('自动')} tone="ai" footer={draft || !canChat || readDenied ? undefined : <Button icon={Plus} variant="primary" data-ai-sensitive="false" onClick={start}>{uiText('新建规则')}</Button>}>
+  return <Drawer open={open} onClose={requestCloseDrawer} size="lg" title={uiText('自动规则')} tone="ai" footer={draft || !canChat || readDenied ? undefined : <Button icon={Plus} variant="primary" data-ai-sensitive="false" onClick={start}>{uiText('新建规则')}</Button>}>
     <div className="mist-col">
       {readError && <FailureNotice title={uiText("规则读取失败")} detail={readError} retry={loading ? undefined : () => void load()} retryLabel="重新读取" />}
-      {error&&!pendingHere&&<Banner tone="bad" title={uiText(error)} />}
+      {error&&!pendingHere&&<Banner tone="bad" preserveTitle title={uiText(error)} />}
       {draft && <div className="mist-col" ref={formRef} data-automation-form>
         {pendingHere&&!busy&&<Banner tone="warn" title={uiText('规则开启结果待核对')}>
           {error&&error!=='规则开启结果待核对'?uiText(error):undefined}
@@ -318,6 +319,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
         <Field label={uiText('要做什么')} required><TextArea aria-label={uiText('规则要做什么')} disabled={!!pendingHere} rows={3} maxLength={2000} value={draft.instructions} onChange={e => setDraft({ ...draft, instructions: e.target.value })} /></Field>
         <div className="mist-row" style={{ flexWrap: 'wrap' }}><span className="mist-spacer" /><Button disabled={busy||!!pendingHere} onClick={() => unsaved.guard(() => { unsaved.release(); setDraft(null); setDraftBase(null); setEditing(null); })}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !draft.name.trim() || !draft.instructions.trim() || (!pendingHere && timeMissing)} data-ai-sensitive="true" onClick={() => void (editing ? update() : create())}>{uiText(pendingHere?'用原请求重试':editing?'保存':'开启')}</Button></div>
       </div>}
+      {loading && !rules && !readError && <LoadingRows label="正在读取自动规则" rows={3} />}
       {rules?.length === 0 && !draft && !loading && !readError && (
         <div className="mist-col" style={{ gap: 12 }}>
           <EmptyState title={uiText('还没有规则')} compact />
@@ -386,8 +388,8 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
             <Switch ariaLabel={ui`开启 ${r.name}`} preserveAriaLabel data-ai-sensitive="true" checked={r.enabled} disabled={busy||!!pendingHere} onChange={v => void toggle(r, v)} />
             <IconButton icon={PenLine} label={ui`编辑 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => startEdit(r)} />
             <IconButton icon={Trash2} label={ui`删除 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => { setError(''); setDeleting(r); }} /></div>
-          {r.halted && <Banner tone="warn" title={uiText(r.halted.message)} />}
-          {!r.halted && r.lastSkip?.message && <Banner tone="warn" title={uiText(r.lastSkip.message)} />}
+          {r.halted && <Banner tone="warn" preserveTitle title={uiText(r.halted.message)} />}
+          {!r.halted && r.lastSkip?.message && <Banner tone="warn" preserveTitle title={uiText(r.lastSkip.message)} />}
           <p className="mist-sub">{r.instructions}</p>
           {statusParts.length > 0 && <span className="mist-note" data-rule-status={r.id}>{statusParts.join(' · ')}</span>}
           {runs.length === 0 && <span className="mist-note" data-rule-no-runs={r.id}>{uiText('暂无触发记录')}</span>}
@@ -404,7 +406,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
       })}
     </div>
     <Dialog open={!!deleting} onClose={() => { if (!busy) setDeleting(null); }} title={uiText('删除自动规则')} description={deleting ? ui`确定删除「${deleting.name}」？删除后将不再自动执行，已产生的历史任务会保留。` : undefined} tone="warn" footer={<><Button variant="quiet" disabled={busy} onClick={() => setDeleting(null)}>{uiText('取消')}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => { if (deleting) void remove(deleting); }}>{uiText('确认删除')}</Button></>}>
-      {error && !pendingHere ? <Banner tone="bad" title={uiText(error)} /> : undefined}
+      {error && !pendingHere ? <Banner tone="bad" preserveTitle title={uiText(error)} /> : undefined}
     </Dialog>
     {unsaved.dialog}
   </Drawer>;

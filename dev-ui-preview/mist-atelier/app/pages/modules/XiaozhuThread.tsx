@@ -17,7 +17,7 @@ import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { useTypewriterText } from '../../runtime/useTypewriterText';
 import { useImeEnterGuard } from './useImeEnterGuard';
 
-function XiaozhuResultMarkdown({
+export function XiaozhuResultMarkdown({
   text, active, animate, index, onOpen, attachments, onOpenAttachment,
 }: {
   text: string;
@@ -355,7 +355,16 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
             aria-label={t.name ? uiText(t.state === 'budget_exhausted' ? '结束并释放名额' : '停止任务')+' '+t.name : undefined}
             disabled={control?.busy} loading={control?.busy} onClick={() => actions.onCancel(t)}>{uiText(t.state === 'budget_exhausted' ? '结束并释放名额' : '停止')}</Button>}
           {done && t.result && <><IconButton size="sm" icon={Copy} label={uiText('复制')} onClick={() => actions.onCopy(t.result)} /><IconButton size="sm" icon={FileText} label={uiText('保存草稿')} onClick={() => actions.onDraft(t.result)} /></>}
-          {retryable && actions.onRetry && <IconButton size="sm" icon={RotateCcw} label={uiText('重新提问')} disabled={actions.retryBlocked} onClick={() => actions.onRetry?.(t)} />}
+          {retryable && actions.onRetry && (
+            <IconButton
+              size="sm"
+              icon={RotateCcw}
+              label={uiText('重新提问')}
+              {...(actions.retryBlocked ? { title: uiText('请先清空当前输入或等待任务完成后重新提问') } : {})}
+              disabled={actions.retryBlocked}
+              onClick={() => actions.onRetry?.(t)}
+            />
+          )}
           {done && t.state === 'succeeded' && <IconButton size="sm" icon={Zap} label={uiText('设为自动规则')} onClick={() => actions.onAutomate(request)} />}
           {done && <time className="mist-xz-time" dateTime={t.updatedAt}>{clock(t.updatedAt || t.createdAt)}</time>}
         </div>

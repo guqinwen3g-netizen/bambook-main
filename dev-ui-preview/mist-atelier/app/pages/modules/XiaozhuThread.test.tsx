@@ -475,3 +475,11 @@ it('W3-A P1-4: marks write-action buttons with data-ai-sensitive="true" and rese
   });
   expect(f.onAnswer).toHaveBeenCalledWith(expect.objectContaining({ id: 't-ask' }), 'q1', '500米');
 });
+
+it('W6-B P2-2: exposes a clear Chinese disabled title hint on retry button when retryBlocked is true', async () => {
+  const f = fns();
+  await paint([task({ id: 't-done', state: 'succeeded', result: '已完成答复' })], { ...f, retryBlocked: true });
+  const retryBtn = getByRole(host, 'button', { name: '重新提问' }) as HTMLButtonElement;
+  expect(retryBtn.disabled).toBe(true);
+  expect(retryBtn.title).toContain('清空当前输入');
+});

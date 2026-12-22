@@ -3692,4 +3692,159 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(normalizeDateInputValue('3天后', crossYearUtc)).toBe('2027-01-04');
     expect(normalizeDateInputValue('5月20日', crossYearUtc)).toBe('2027-05-20');
   });
+
+  it('W6-B P0-1/P0-2/P0-3/P1-3/P2-3: cleanly exits unsaved stay, keeps continueAfterMount on discard, guards arbitrary clicks, fast-fails denied pages, and localizes errorMessage', async () => {
+    const prevUrl = window.location.pathname + window.location.search;
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    document.body.append(root);
+
+    const makeUnsavedModal = (onDiscard?: () => void) => {
+      const dlg = document.createElement('div');
+      dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('aria-modal', 'true');
+      const h2 = document.createElement('h2');
+      h2.textContent = '离开此页面？';
+      const stayBtn = document.createElement('button');
+      stayBtn.type = 'button';
+      stayBtn.dataset.aiGuide = 'unsaved.stay';
+      stayBtn.textContent = '继续编辑';
+      stayBtn.addEventListener('click', () => { dlg.remove(); });
+      const discardBtn = document.createElement('button');
+      discardBtn.type = 'button';
+      discardBtn.dataset.aiGuide = 'unsaved.discard';
+      discardBtn.textContent = '放弃更改离开';
+      discardBtn.addEventListener('click', () => {
+        dlg.remove();
+        onDiscard?.();
+      });
+      setBox(dlg, 360, 160, 100, 100);
+      setBox(stayBtn, 100, 34, 120, 210);
+      setBox(discardBtn, 120, 34, 240, 210);
+      dlg.append(h2, stayBtn, discardBtn);
+      return { dlg, stayBtn, discardBtn };
+    };
+
+    try {
+      // 1) P0-1: Clicking 「继续编辑」 on unsaved dialog exits waiting_confirm cleanly (never deadlocks)
+      window.history.replaceState(null, '', '/?view=orders/new');
+      const stayModal = makeUnsavedModal();
+      const stayExec = new UiAgentExecutor({
+        stepDelayMs: 0,
+        waitTimeoutMs: 120,
+        getRoot: () => root,
+        onNavigate: () => { document.body.append(stayModal.dlg); },
+      });
+      await act(async () => {
+        stayExec.start([{ target: 'nav.crm', title: '客户管理', tip: '切页', action: 'navigate', value: 'crm', continueAfterMount: true }]);
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(stayExec.getState().status).toBe('waiting_confirm');
+      await act(async () => {
+        stayModal.stayBtn.click();
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(stayExec.getState().status).toBe('taken_over');
+      expect(stayExec.getState().statusText).toBe('已留在当前页继续编辑');
+      expect(stayExec.getState().shouldContinueAfterMount).toBe(false);
+
+      // 2) P0-2: Clicking 「放弃更改离开」 closes dialog and navigates -> preserves shouldContinueAfterMount: true!
+      window.history.replaceState(null, '', '/?view=orders/new');
+      const discardModal = makeUnsavedModal(() => {
+        window.history.replaceState(null, '', '/?view=crm');
+      });
+      const discardExec = new UiAgentExecutor({
+        stepDelayMs: 0,
+        waitTimeoutMs: 120,
+        getRoot: () => root,
+        onNavigate: () => { document.body.append(discardModal.dlg); },
+      });
+      await act(async () => {
+        discardExec.start([{ target: 'nav.crm', title: '客户管理', tip: '切页', action: 'navigate', value: 'crm', continueAfterMount: true }]);
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(discardExec.getState().status).toBe('waiting_confirm');
+      await act(async () => {
+        discardModal.discardBtn.click();
+        await new Promise(r => setTimeout(r, 40));
+      });
+      expect(discardExec.getState().status).toBe('completed');
+      expect(discardExec.getState().shouldContinueAfterMount).toBe(true);
+
+      // 3) P0-3: Regular click on field:取消 that spawns a new unsaved dialog is uniformly intercepted
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = '取消';
+      setBox(cancelBtn, 90, 34, 40, 40);
+      const clickUnsaved = makeUnsavedModal();
+      cancelBtn.addEventListener('click', () => { document.body.append(clickUnsaved.dlg); });
+      root.append(cancelBtn);
+      const clickExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 120, getRoot: () => root });
+      await act(async () => {
+        clickExec.start([{ target: 'field:取消', title: '取消', tip: '点取消', action: 'click' }]);
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(clickExec.getState().status).toBe('waiting_confirm');
+      expect(clickExec.getState().currentStep?.target).toBe('unsaved.discard');
+      await act(async () => {
+        // Closing modal via unmount/X without discard also cleanly exits to taken_over
+        clickUnsaved.dlg.remove();
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(clickExec.getState().status).toBe('taken_over');
+      expect(clickExec.getState().statusText).toBe('已留在当前页继续编辑');
+      cancelBtn.remove();
+
+      // 4) P1-3: Fast-fail on unauthorized page via [data-ai-page-denied="true"] AND via onNavigate throw
+      const deniedThrowExec = new UiAgentExecutor({
+        stepDelayMs: 0,
+        waitTimeoutMs: 120,
+        getRoot: () => root,
+        onNavigate: () => { throw new Error('当前账号没有查看该页面的权限'); },
+      });
+      await act(async () => {
+        deniedThrowExec.start([{ target: 'nav.settings', title: '公司管理', tip: '跳转', action: 'navigate', value: 'settings' }]);
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(deniedThrowExec.getState().status).toBe('error');
+      expect(deniedThrowExec.getState().statusText).toBe('当前账号没有查看该页面的权限');
+
+      const deniedDom = document.createElement('div');
+      deniedDom.setAttribute('data-ai-page-denied', 'true');
+      deniedDom.textContent = '没有查看权限';
+      setBox(deniedDom, 400, 120, 40, 40);
+      const deniedDomExec = new UiAgentExecutor({
+        stepDelayMs: 0,
+        waitTimeoutMs: 5000,
+        getRoot: () => root,
+        onNavigate: () => {
+          window.history.replaceState(null, '', '/?view=settings');
+          root.append(deniedDom);
+        },
+      });
+      await act(async () => {
+        deniedDomExec.start([
+          { target: 'nav.settings', title: '公司管理', tip: '跳转', action: 'navigate', value: 'settings' },
+          { target: 'field:never-mounts', title: '不会出现', tip: '不应超时等待', action: 'click' },
+        ]);
+        await new Promise(r => setTimeout(r, 40));
+      });
+      expect(deniedDomExec.getState().status).toBe('error');
+      expect(deniedDomExec.getState().statusText).toBe('当前账号没有查看该页面的权限');
+      deniedDom.remove();
+
+      // 5) P2-3: Chinese errorMessage when target is missing
+      const missingExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 20, getRoot: () => root });
+      await act(async () => {
+        missingExec.start([{ target: 'field:不存在控件', title: '不存在', tip: '点', action: 'click' }]);
+        await new Promise(r => setTimeout(r, 50));
+      });
+      expect(missingExec.getState().status).toBe('error');
+      expect(missingExec.getState().errorMessage).toContain('未找到目标控件');
+      expect(missingExec.getState().errorMessage).not.toContain('Target not found');
+    } finally {
+      root.remove();
+      window.history.replaceState(null, '', prevUrl);
+    }
+  });
 });

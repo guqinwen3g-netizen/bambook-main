@@ -112,7 +112,7 @@ vi.mock('./pageRegistry', async () => {
   };
 });
 
-import WorkspaceApp, { buildAiSuggestions, deriveRecordStatusSummary } from './WorkspaceApp';
+import WorkspaceApp, { buildAiSuggestions, deriveRecordStatusSummary, formatAssistantErrorMessage, resolveCurrentAiSource } from './WorkspaceApp';
 
 let host: HTMLDivElement;
 let root: Root;
@@ -800,4 +800,49 @@ it('W5-B P0-2: derives record status summaries for quotations/claims/risks and b
   const qcOrderSuggs = buildAiSuggestions({ view: 'orders/detail', id: 'ord-1' }, '待下达采购/生产', 'qc');
   expect(qcOrderSuggs.some(x => x.includes('下达采购') || x.includes('出运计划'))).toBe(false);
   expect(qcOrderSuggs.some(x => x.includes('检验') || x.includes('AQL'))).toBe(true);
+});
+
+it('W6-B P1-3/P1-5/P1-6: marks unauthorized pages with data-ai-page-denied, blocks unauthorized agent navigation, completes payment-vouchers route.id context, and formats errors in Chinese', async () => {
+  // 1) P1-5: payment-vouchers route.id resolves invoices, payments, settlements, plans, receipts + status summaries
+  const s = createMistState({ id: () => 'w6b-fin', now: '2026-12-22T00:00:00Z', actorName: 'Finance' }, 'empty');
+  s.invoices = [{ id: 'inv-9', code: 'INV-2026-009', orderId: 'o1', order: 'SO-1', customer: 'Client', due: '2026-12-01', amount: 1000, open: 500, currency: 'USD', financeStatus: 'confirmed' } as any];
+  s.payments = [{ id: 'pay-9', code: 'PAY-2026-009', date: '2026-12-20', payee: 'Factory', amount: 300, currency: 'CNY', ref: 'REF-9' } as any];
+  s.receipts = [{ id: 'rc-9', code: 'RC-2026-009', date: '2026-12-20', payer: 'Client', amount: 800, remaining: 800, currency: 'USD', ref: 'TT-9', state: 'unmatched' } as any];
+  s.payables = {
+    bills: [],
+    payments: [],
+    allocations: [],
+    settlements: [{ id: 'stl-9', code: 'STL-2026-009', state: 'pending' } as any],
+    plans: [{ id: 'pln-9', code: 'PLN-2026-009', state: 'active' } as any],
+    requests: [],
+  };
+  const finSession = {
+    canAccessView: () => true,
+    hasPermission: () => true,
+  };
+  expect(resolveCurrentAiSource({ view: 'payment-vouchers', id: 'inv-9' }, s, finSession)).toMatchObject({ id: 'invoices:inv-9', label: 'INV-2026-009' });
+  expect(resolveCurrentAiSource({ view: 'payment-vouchers', id: 'pay-9' }, s, finSession)).toMatchObject({ id: 'payments:pay-9', label: 'PAY-2026-009' });
+  expect(resolveCurrentAiSource({ view: 'payment-vouchers', id: 'stl-9' }, s, finSession)).toMatchObject({ id: 'payableSettlements:stl-9', label: 'STL-2026-009' });
+  expect(resolveCurrentAiSource({ view: 'payment-vouchers', id: 'pln-9' }, s, finSession)).toMatchObject({ id: 'paymentPlans:pln-9', label: 'PLN-2026-009' });
+  expect(deriveRecordStatusSummary(s, { view: 'payment-vouchers', id: 'inv-9' }, '2026-12-22')).toBe('已逾期未收款');
+  expect(deriveRecordStatusSummary(s, { view: 'payment-vouchers', id: 'rc-9' }, '2026-12-22')).toBe('未匹配待核销');
+  expect(deriveRecordStatusSummary(s, { view: 'payment-vouchers', id: 'stl-9' }, '2026-12-22')).toBe('待财务复核确认');
+  expect(deriveRecordStatusSummary(s, { view: 'payment-vouchers', id: 'pln-9' }, '2026-12-22')).toBe('有效付款计划');
+
+  // 2) P1-6: formatAssistantErrorMessage maps network/timeout/429
+  expect(formatAssistantErrorMessage(new Error('Failed to fetch'))).toBe('网络连接异常，请稍后重试');
+  expect(formatAssistantErrorMessage('Request timeout')).toBe('请求响应超时，请稍后重试');
+  expect(formatAssistantErrorMessage('429 Too Many Requests')).toBe('请求过于频繁，请稍后重试');
+
+  // 3) P1-3: unauthorized view renders [data-ai-page-denied="true"] AND handleAgentNavigate fast-fails
+  window.history.replaceState(null, '', '/?view=settings');
+  state.session = makeSession({
+    canAccessView: (v: string) => !['settings', 'company-settings', 'system-settings', 'admin-panel'].includes(v),
+    hasPermission: (p: string) => p !== 'users:admin' && p !== 'settings:write',
+    hasRole: () => false,
+  });
+  state.workspace = makeWorkspace('ws-1');
+  await renderApp();
+  expect(host.querySelector('[data-ai-page-denied="true"]')).not.toBeNull();
+  expect(() => state.guideProps.onNavigate('settings')).toThrow('当前账号没有查看该页面的权限');
 });
