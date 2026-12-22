@@ -2326,6 +2326,9 @@ describe('Track A: Xiaozhu persona, self-awareness, fast-paths, discard safety, 
       expect(zh, `zh ${mode}`).toContain('小竹');
       expect(zh, `zh ${mode}`).toContain('Xiaozhu');
       expect(zh, `zh ${mode}`).toContain('Bambook');
+      expect(zh, `zh ${mode}`).toContain('纺织服装');
+      expect(zh, `zh ${mode}`).toContain('面料与成衣并重');
+      expect(zh, `zh ${mode}`).toContain('严禁简称为「纺织外贸」');
       expect(zh, `zh ${mode}`).toContain('OpenAI');
       expect(zh, `zh ${mode}`).toContain('DeepSeek');
       expect(zh, `zh ${mode}`).toContain('ChatGPT');
@@ -2336,6 +2339,8 @@ describe('Track A: Xiaozhu persona, self-awareness, fast-paths, discard safety, 
       expect(en, `en ${mode}`).toContain('Xiaozhu');
       expect(en, `en ${mode}`).toContain('小竹');
       expect(en, `en ${mode}`).toContain('Bambook');
+      expect(en, `en ${mode}`).toContain('textile & apparel');
+      expect(en, `en ${mode}`).toContain('both fabric and garment');
       expect(en, `en ${mode}`).toContain('OpenAI');
       expect(en, `en ${mode}`).toContain('DeepSeek');
       expect(en, `en ${mode}`).toContain('ChatGPT');
