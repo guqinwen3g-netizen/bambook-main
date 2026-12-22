@@ -465,8 +465,9 @@ export function MistAppShell({ sidebar, topbar, collapsed, children, scrollKey, 
     <MobileNavCtx.Provider value={menu}>
       <FormFooterTargetContext.Provider value={footerTarget}>
       <div className="mist-app" data-collapsed={collapsed || undefined} data-menu-open={menuOpen || undefined} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+        <a className="mist-skip-link" href="#mist-main-content">{uiText('跳到主内容')}</a>
         {sidebar}
-        <main className="mist-canvas" inert={menuOpen} aria-hidden={menuOpen || undefined} style={{ '--mist-form-footer-height': `${footerHeight}px` } as React.CSSProperties}>
+        <main id="mist-main-content" tabIndex={-1} className="mist-canvas" inert={menuOpen} aria-hidden={menuOpen || undefined} style={{ '--mist-form-footer-height': `${footerHeight}px` } as React.CSSProperties}>
           {topbar(scrolled)}
           {notices && <div className="mist-shell-notices" role="region" aria-label={uiText("系统状态")}>{React.Children.toArray(notices).map((notice, i) => <div key={i} className="mist-shell-notice">{notice}{i === 0 && onCloseNotices && <IconButton className="mist-shell-notices-close" icon={X} size="sm" label="收起" onClick={onCloseNotices} />}</div>)}</div>}
           <div className="mist-scroll" ref={ref} onScroll={e => setScrolled((e.target as HTMLDivElement).scrollTop > 4)}>{uiText(children)}</div>

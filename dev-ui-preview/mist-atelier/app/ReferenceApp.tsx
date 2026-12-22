@@ -1,5 +1,8 @@
 import React from 'react';
-import { Banner, Button, MistRoot, ToastProvider, type ThemeMode } from '../../../components/mist';
+import { Banner, Button } from '../../../components/mist/primitives';
+import { MistRoot } from '../../../components/mist/shell';
+import { ToastProvider } from '../../../components/mist/overlays';
+import type { ThemeMode } from '../../../components/mist/types';
 import { LegacyStartup } from '../../../components/mist/LegacyStartup';
 import { publicEntryForHost } from '../../../server/src/shared/bambookPublicOrigins';
 import { localizedPageTitle, uiText, useInterfaceLanguage, type InterfaceLocale } from '../../../services/interfaceLanguage';

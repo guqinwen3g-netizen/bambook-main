@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from 'node:fs';
+import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -849,8 +851,10 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     const preview = dialog.querySelector<HTMLElement>('[data-order-import-preview]');
     expect(preview).not.toBeNull();
     expect(preview!.classList.contains('order-import-scroll')).toBe(true);
-    const styleText = preview!.querySelector('style')?.textContent ?? '';
-    expect(styleText).toContain('min(360px, 42vh)');
-    expect(styleText).toContain('min(360px, 42dvh)');
+    expect(dialog.querySelector('style')).toBeNull();
+    const patternsCss = fs.readFileSync(path.resolve(process.cwd(), 'styles/mist/patterns.css'), 'utf8');
+    expect(patternsCss).toContain('.order-import-scroll');
+    expect(patternsCss).toContain('min(360px, 42vh)');
+    expect(patternsCss).toContain('min(360px, 42dvh)');
   });
 });

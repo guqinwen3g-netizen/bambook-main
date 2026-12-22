@@ -686,7 +686,42 @@ export type MainWindowFrameNavigateDetails = {
 };
 
 /**
+ * Allows `blob:` navigation strictly for trusted same-origin embedded subframes
+ * (e.g. in-app PDF preview/print iframes created via `URL.createObjectURL`).
+ * Rejects `blob:null/...`, `blob:file://...`, userinfo credentials, control chars,
+ * foreign origins, and malformed `blob:` URLs.
+ */
+export function isAllowedSubframeBlobUrl(pageUrl: string, allowedOrigins: readonly string[]): boolean {
+    if (
+        typeof pageUrl !== 'string'
+        || !pageUrl
+        || pageUrl.trim() !== pageUrl
+        || /[\u0000-\u001f\u007f]/.test(pageUrl)
+        || pageUrl.slice(0, 5).toLowerCase() !== 'blob:'
+        || !Array.isArray(allowedOrigins)
+        || allowedOrigins.length === 0
+    ) {
+        return false;
+    }
+    const embedded = pageUrl.slice(5);
+    if (!embedded) return false;
+    try {
+        const parsed = new URL(embedded);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            return false;
+        }
+        if (parsed.username || parsed.password) {
+            return false;
+        }
+        return isTrustedOrigin(parsed.href, allowedOrigins);
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Navigation guard for `mainWindow.webContents.on('will-frame-navigate')`.
+ * Allows trusted app origins and same-origin subframe `blob:` URLs (PDF preview/print).
  * Blocks any untrusted frame (main frame or embedded iframe/subframe) via `preventDefault()`.
  * Only top-level main-frame navigations may be handed off to the external system browser;
  * blocked subframes are silently denied so embedded content cannot spam external URLs.
@@ -697,6 +732,9 @@ export function handleMainWindowFrameNavigate(
     openMainFrameOutside?: (url: string) => void,
 ): boolean {
     if (isTrustedAppUrl(details.url, allowedOrigins)) {
+        return true;
+    }
+    if (details.isMainFrame === false && isAllowedSubframeBlobUrl(details.url, allowedOrigins)) {
         return true;
     }
     details.preventDefault();

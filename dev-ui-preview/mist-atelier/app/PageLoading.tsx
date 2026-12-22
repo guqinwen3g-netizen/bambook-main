@@ -1,5 +1,7 @@
 import React from 'react';
-import { MistMark, MistPage, Skeleton } from '../../../components/mist';
+import { MistMark } from '../../../components/mist/MistMark';
+import { Skeleton } from '../../../components/mist/primitives';
+import { MistPage } from '../../../components/mist/shell';
 import { uiText } from '../../../services/interfaceLanguage';
 import { isChunkLoadError, tryRecoverFromChunkError } from './runtime/chunkRecovery';
 

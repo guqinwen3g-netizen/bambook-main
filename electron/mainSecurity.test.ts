@@ -120,10 +120,48 @@ describe('Electron mainWindow subframe navigation & preload main-frame isolation
         expect(trustedPrevent).not.toHaveBeenCalled();
         expect(openOutside).not.toHaveBeenCalled();
 
+        // Trusted same-origin subframe blob: URLs (PDF preview/print) are allowed
+        for (const allowedBlob of [
+            'blob:https://bambook.sylway.cloud/12345678-1234-1234-1234-1234567890ab',
+            'blob:http://localhost:3000/preview-doc',
+        ]) {
+            const preventDefault = vi.fn();
+            expect(
+                handleMainWindowFrameNavigate(
+                    { url: allowedBlob, isMainFrame: false, preventDefault },
+                    trustedOrigins,
+                    openOutside,
+                ),
+                `allowed subframe blob url=${allowedBlob}`,
+            ).toBe(true);
+            expect(preventDefault).not.toHaveBeenCalled();
+            expect(openOutside).not.toHaveBeenCalled();
+        }
+
+        // Main-frame blob: navigation is ALWAYS rejected (even same-origin)
+        const mainBlobPrevent = vi.fn();
+        expect(
+            handleMainWindowFrameNavigate(
+                { url: 'blob:https://bambook.sylway.cloud/12345678-1234-1234-1234-1234567890ab', isMainFrame: true, preventDefault: mainBlobPrevent },
+                trustedOrigins,
+                openOutside,
+            ),
+        ).toBe(false);
+        expect(mainBlobPrevent).toHaveBeenCalledTimes(1);
+        expect(openOutside).toHaveBeenCalledTimes(1);
+        openOutside.mockClear();
+
         // Untrusted subframe navigations are blocked and must NEVER spawn external browser tabs
         for (const badUrl of [
             'https://evil.example/phish',
-            'blob:https://bambook.sylway.cloud/injected-svg',
+            'blob:https://evil.example/12345678-1234-1234-1234-1234567890ab',
+            'blob:http://bambook.sylway.cloud/downgraded',
+            'blob:https://bambook.sylway.cloud:8443/wrong-port',
+            'blob:https://user:pass@bambook.sylway.cloud/creds',
+            'blob:null/12345678-1234-1234-1234-1234567890ab',
+            'blob:file:///etc/passwd',
+            'blob:not-a-valid-url',
+            'blob:',
             'data:text/html,<iframe src="x">',
             'file:///etc/passwd',
             'javascript:alert(1)',
@@ -139,6 +177,18 @@ describe('Electron mainWindow subframe navigation & preload main-frame isolation
             ).toBe(false);
             expect(preventDefault).toHaveBeenCalledTimes(1);
         }
+        expect(openOutside).not.toHaveBeenCalled();
+
+        // Missing isMainFrame fails closed for blob: URLs
+        const unknownFrameBlobPrevent = vi.fn();
+        expect(
+            handleMainWindowFrameNavigate(
+                { url: 'blob:https://bambook.sylway.cloud/12345678-1234-1234-1234-1234567890ab', preventDefault: unknownFrameBlobPrevent },
+                trustedOrigins,
+                openOutside,
+            ),
+        ).toBe(false);
+        expect(unknownFrameBlobPrevent).toHaveBeenCalledTimes(1);
         expect(openOutside).not.toHaveBeenCalled();
 
         // Untrusted main-frame navigation is blocked and handed off to external browser opener

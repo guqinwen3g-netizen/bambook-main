@@ -1,7 +1,9 @@
 import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import React from 'react';
 import { BAMBOOK_BRAND } from '../../../../server/src/shared/brand';
-import { Banner, Button, Field, MistMark, MistWordmark, PasswordInput, TextInput, TextLink } from '../../../../components/mist';
+import { MistMark, MistWordmark } from '../../../../components/mist/MistMark';
+import { Field, PasswordInput, TextInput } from '../../../../components/mist/form';
+import { Banner, Button, TextLink } from '../../../../components/mist/primitives';
 import { useNav } from '../nav';
 import { accountAccessApi } from '../runtime/accountAccess';
 import { PASSWORD_HINT, passwordOk } from '../runtime/passwordRule';

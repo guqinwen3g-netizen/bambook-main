@@ -670,8 +670,7 @@ ipcMain.handle('agent-os:publish-activity', (event, snapshot: Partial<AgentActiv
 });
 ipcMain.handle('agent-os:open-pet-window', (event) => {
     requireTrustedMainFrame(event);
-    createAgentPetWindow('1', DEV_RENDERER_URL);
-    return { ok: true };
+    return { ok: false, reason: 'disabled' };
 });
 ipcMain.handle('agent-os:focus-view', (event, view: 'assistant' | 'system-settings') => {
     requireTrustedMainOrPetFrame(event);

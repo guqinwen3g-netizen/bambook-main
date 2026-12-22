@@ -531,7 +531,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
               </div>
             </div>
           )}
-          <input ref={input} hidden type="file" accept=".xlsx,.xls,.csv" aria-label={ui`${uiText(label)}导入文件`} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; void choose(file); }} /></li>
+          <input ref={input} hidden type="file" accept="text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,.xlsx,.xls,.csv" aria-label={ui`${uiText(label)}导入文件`} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; void choose(file); }} /></li>
         <li>{uiText("核对预览后导入。编码重复、必填缺失、负责人或供应商对不上时整批不导入，并逐行列出原因，改好后重新选择文件即可。")}</li>
       </ol>
       {kind === 'product' && <p style={{ marginTop: 12 }}>{uiText("产品关联供应商时，请先导入供应商。")}</p>}

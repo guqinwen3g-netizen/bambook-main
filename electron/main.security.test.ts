@@ -193,6 +193,11 @@ describe('Electron main security & UX hardening', () => {
         // 1b. P1-5 & P2-14 gates in electron/main.ts
         expect(mainSrc).toContain('resolveDevRendererUrl(app.isPackaged, process.env.ELECTRON_RENDERER_URL)');
         expect(mainSrc).not.toMatch(/createAgentPetWindow\('1',\s*process\.env\.ELECTRON_RENDERER_URL\)/);
+        // Legacy broken agent pet window IPC must stay disabled
+        const openPetMatch = mainSrc.match(/ipcMain\.handle\(\s*'agent-os:open-pet-window'[\s\S]*?\n\}\);/);
+        expect(openPetMatch).not.toBeNull();
+        expect(openPetMatch![0]).toContain("return { ok: false, reason: 'disabled' };");
+        expect(openPetMatch![0]).not.toContain('createAgentPetWindow(');
         expect(mainSrc).not.toContain("'npx'");
         expect(mainSrc).toContain('buildEmbeddedServerEnv(process.env');
         expect(mainSrc).toContain('process.kill(-pid');
