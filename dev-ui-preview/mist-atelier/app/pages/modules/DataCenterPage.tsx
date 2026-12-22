@@ -165,12 +165,26 @@ export function DataCenterPage() {
 
   const workspaceId = w.workspace?.id;
   const userId = w.session.user?.id;
-  const [noOpeningConfirmed, setNoOpeningConfirmed] = React.useState(() => readNoOpeningBalanceConfirmed(workspaceId, userId));
+  const scopeKey = `${userId ?? ''}:${workspaceId ?? ''}`;
+  const scopeEpochRef = React.useRef(0);
+  const aliveRef = React.useRef(true);
   React.useEffect(() => {
-    setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId, userId));
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
+  const [localNoOpeningConfirmed, setLocalNoOpeningConfirmed] = React.useState(() => readNoOpeningBalanceConfirmed(workspaceId, userId));
+  const [noOpeningSaving, setNoOpeningSaving] = React.useState(false);
+  const noOpeningSavingRef = React.useRef(false);
+  React.useEffect(() => {
+    scopeEpochRef.current += 1;
+    noOpeningSavingRef.current = false;
+    setNoOpeningSaving(false);
+  }, [scopeKey]);
+  React.useEffect(() => {
+    setLocalNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId, userId));
     const storageKey = workspaceId ? noOpeningBalanceStorageKey(workspaceId, userId) : '';
     if (!storageKey || typeof window === 'undefined') return;
-    const sync = () => setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId, userId));
+    const sync = () => setLocalNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId, userId));
     const onStorage = (event: StorageEvent) => {
       if (!event.key || event.key === storageKey) sync();
     };
@@ -227,7 +241,9 @@ export function DataCenterPage() {
   const openingReceivableCount = (w.state?.invoices ?? []).filter(i => isOpeningInvoice(i)).length;
   const openingPayableCount = (w.state?.payables?.bills ?? []).filter(b => Boolean((b as { opening?: unknown }).opening)).length;
   const hasOpeningLedger = hasOpeningLedgerRecords(w.state);
-  const canConfirmNoOpening = w.session.hasPermission('users:admin') || w.session.hasPermission('invoices:write');
+  const serverNoOpening = w.state?.settings?.onboarding?.noOpeningBalance;
+  const noOpeningConfirmed = typeof serverNoOpening === 'boolean' ? serverNoOpening : localNoOpeningConfirmed;
+  const canConfirmNoOpening = w.session.hasPermission('users:admin') || w.session.hasPermission('users:write');
   const importBusy = w.loading || w.saving || !!w.pending || !w.state;
 
   const importSteps: Array<{ step: string; kind: MistImportKind; name: string; buttonLabel: string; count: number; canWrite: boolean; view: View; target?: Record<string, string | undefined> }> = [
@@ -242,7 +258,7 @@ export function DataCenterPage() {
   const openingLedgerHidden = hiddenSections.has('receivables') || hiddenSections.has('receipts') || hiddenSections.has('payables');
   const openingLedgerIncomplete = !w.state || Boolean(issueScope.rowScoped) || openingLedgerHidden;
   const firstWritableImportKind = importSteps.find(step => step.canWrite)?.kind;
-  const noOpeningDisabled = !workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening;
+  const noOpeningDisabled = !workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening || noOpeningSaving || w.saving || !!w.pending;
   const noOpeningDisabledReason = !w.state
     ? uiText('数据尚未读取')
     : hasOpeningLedger
@@ -250,14 +266,35 @@ export function DataCenterPage() {
       : issueScope.rowScoped || openingLedgerHidden
         ? uiText('应收或应付数据当前不可见')
         : !canConfirmNoOpening
-          ? uiText('需要管理员或开票权限')
+          ? uiText('需要公司管理员权限')
           : undefined;
 
-  const toggleNoOpening = (confirmed: boolean) => {
-    if (!workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening) return;
-    writeNoOpeningBalanceConfirmed(workspaceId, confirmed, userId);
-    setNoOpeningConfirmed(confirmed);
-    toast(uiText(confirmed ? '已确认无历史未结旧账' : '已取消无旧账确认'));
+  const toggleNoOpening = async (confirmed: boolean) => {
+    if (!workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening || noOpeningSavingRef.current) return;
+    const boundEpoch = scopeEpochRef.current;
+    noOpeningSavingRef.current = true;
+    setNoOpeningSaving(true);
+    try {
+      await w.run(
+        { type: 'settings.update', payload: { onboarding: { noOpeningBalance: confirmed } } },
+        w.workspace?.revision !== undefined ? { expectedRevision: w.workspace.revision } : undefined,
+      );
+      if (aliveRef.current && scopeEpochRef.current === boundEpoch) {
+        writeNoOpeningBalanceConfirmed(workspaceId, confirmed, userId);
+        setLocalNoOpeningConfirmed(confirmed);
+        toast(uiText(confirmed ? '已确认无历史未结旧账' : '已取消无旧账确认'));
+      }
+    } catch (failure) {
+      if (aliveRef.current && scopeEpochRef.current === boundEpoch) {
+        const message = failure instanceof Error && failure.message ? failure.message : uiText('保存失败，请重试');
+        toast(message, 'bad');
+      }
+    } finally {
+      if (aliveRef.current && scopeEpochRef.current === boundEpoch) {
+        noOpeningSavingRef.current = false;
+        setNoOpeningSaving(false);
+      }
+    }
   };
 
   return <MistPage>
@@ -338,7 +375,7 @@ export function DataCenterPage() {
                 />
               </span>
               {(openingLedgerHidden || issueScope.rowScoped) && !hasOpeningLedger && w.state && <span className="mist-note">{uiText("应收或应付数据当前不可见")}</span>}
-              {!(openingLedgerHidden || issueScope.rowScoped) && !canConfirmNoOpening && !hasOpeningLedger && w.state && <span className="mist-note">{uiText("需要管理员或开票权限")}</span>}
+              {!(openingLedgerHidden || issueScope.rowScoped) && !canConfirmNoOpening && !hasOpeningLedger && w.state && <span className="mist-note">{uiText("需要公司管理员权限")}</span>}
               {noOpeningConfirmed && !hasOpeningLedger && <Button variant="quiet" size="sm" onClick={() => w.go('cockpit')}>{uiText("返回工作台")}</Button>}
             </div>
           </CardBody>

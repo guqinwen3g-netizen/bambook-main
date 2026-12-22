@@ -1103,9 +1103,9 @@ function lessonMain(doc) {
       openLightbox(lightboxOwner, zoomBtn);
     });
     const isEditable = el => !!el?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
-    const isNativeControl = el => !!el?.closest?.('button,a,summary,input,textarea,select,[contenteditable="true"],[role="tab"]');
+    const isNativeControl = el => !!el?.closest?.('button,a,summary,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="tab"]');
     const onKeydown = event => {
-      if (isLightboxOpen() || !isVisible(lesson) || event.metaKey || event.ctrlKey || event.altKey || isEditable(event.target)) return;
+      if (event.isComposing || isLightboxOpen() || !isVisible(lesson) || event.metaKey || event.ctrlKey || event.altKey || isEditable(event.target)) return;
       if (event.target?.closest?.('[role="tablist"]')) return;
       if (event.key === 'Escape') {
         if (playing) {
@@ -1128,6 +1128,7 @@ function lessonMain(doc) {
         }
         return;
       }
+      if (isNativeControl(event.target)) return;
       if (event.key === 'r' || event.key === 'R') {
         if (!replay.disabled) { event.preventDefault(); replay.click(); }
         return;
@@ -1140,8 +1141,9 @@ function lessonMain(doc) {
         if (!next.disabled) { event.preventDefault(); next.click(); }
         return;
       }
-      if ((event.key === ' ' || event.code === 'Space') && !isNativeControl(event.target)) {
-        if (!play.disabled) { event.preventDefault(); play.click(); }
+      if (event.key === ' ' || event.code === 'Space') {
+        const insideLesson = !isStandalone || !event.target || event.target === doc.body || event.target === doc.documentElement ? (doc.activeElement === lesson || lesson.contains(doc.activeElement)) : lesson.contains(event.target);
+        if (insideLesson && !play.disabled) { event.preventDefault(); play.click(); }
       }
     };
     if (!isStandalone) lesson.addEventListener('keydown', onKeydown);
@@ -1225,7 +1227,7 @@ function lessonMain(doc) {
   const standaloneLessons = units.filter(el => el.hasAttribute('data-lesson'));
   const isDocEditable = el => !!el?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
   doc.addEventListener('keydown', event => {
-    if (event.defaultPrevented || isLightboxOpen() || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.isComposing || event.defaultPrevented || isLightboxOpen() || event.metaKey || event.ctrlKey || event.altKey) return;
     if (isDocEditable(event.target) || isDocEditable(doc.activeElement)) return;
     if (event.target?.closest?.('[role="tablist"]') || event.target?.closest?.('[data-lesson-showcase]')) return;
     if (!['ArrowLeft', 'ArrowRight', ' ', 'r', 'R', 'Escape'].includes(event.key) && event.code !== 'Space') return;

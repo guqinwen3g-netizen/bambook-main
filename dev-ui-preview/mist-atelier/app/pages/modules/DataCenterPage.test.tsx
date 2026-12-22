@@ -791,4 +791,38 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     expect(statsGrid).not.toBeNull();
     expect(statsGrid.style.getPropertyValue('--mist-stat-cols')).toBe('3');
   });
+
+  it('W8 RT P1-1: reads/writes server onboarding.noOpeningBalance via settings.update and denies non-admin finance', async () => {
+    // 1) Reads server onboarding.noOpeningBalance=true even when localStorage is empty (cross-device / other admin)
+    state.settings = { ...state.settings, onboarding: { noOpeningBalance: true } };
+    await renderPage({ view: 'data-center', section: 'import' });
+    const switchEl = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(switchEl.checked).toBe(true);
+    expect(host.textContent).toContain('已确认无旧账');
+
+    // 2) Toggling OFF calls settings.update({ onboarding: { noOpeningBalance: false } })
+    await act(async () => {
+      switchEl.click();
+    });
+    expect(bridge.workspace.run).toHaveBeenCalledWith(
+      { type: 'settings.update', payload: { onboarding: { noOpeningBalance: false } } },
+      { expectedRevision: 1 },
+    );
+
+    // 3) Server error does NOT overwrite localStorage
+    localStorage.clear();
+    state.settings = { ...state.settings, onboarding: { noOpeningBalance: false } };
+    bridge.workspace.run.mockRejectedValueOnce(new Error('仅公司管理员可修改'));
+    await renderPage({ view: 'data-center', section: 'import' });
+    await act(async () => {
+      host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    });
+    expect(readNoOpeningBalanceConfirmed('ws-day1', 'admin-1')).toBe(false);
+
+    // 4) Non-admin finance with only invoices:write cannot toggle settings.update
+    bridge.permissions = new Set(['invoices:write', 'orders:read']);
+    await renderPage({ view: 'data-center', section: 'import' });
+    expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
+    expect(host.textContent).toContain('需要公司管理员权限');
+  });
 });

@@ -192,8 +192,7 @@ export function SetupChecklist({
   const revision = workspaceRevisionOf(workspace);
   const userId = providedUserId ?? session?.user?.id;
   const scopeKey = `${userId ?? ''}:${workspaceId ?? ''}`;
-  const activeScopeRef = React.useRef(scopeKey);
-  React.useLayoutEffect(() => { activeScopeRef.current = scopeKey; }, [scopeKey]);
+  const scopeEpochRef = React.useRef(0);
   const aliveRef = React.useRef(true);
   React.useEffect(() => {
     aliveRef.current = true;
@@ -209,6 +208,7 @@ export function SetupChecklist({
   const savingRef = React.useRef(false);
 
   React.useEffect(() => {
+    scopeEpochRef.current += 1;
     setSaveError('');
     setSavingKey(null);
     savingRef.current = false;
@@ -265,7 +265,7 @@ export function SetupChecklist({
       }
       return;
     }
-    const boundScope = scopeKey;
+    const boundEpoch = scopeEpochRef.current;
     savingRef.current = true;
     setSavingKey(key);
     setSaveError('');
@@ -274,20 +274,20 @@ export function SetupChecklist({
         { type: 'settings.update', payload: { onboarding: patch } },
         revision !== undefined ? { expectedRevision: revision } : undefined,
       );
-      if (aliveRef.current && activeScopeRef.current === boundScope) {
+      if (aliveRef.current && scopeEpochRef.current === boundEpoch) {
         if (typeof patch.noOpeningBalance === 'boolean' && workspaceId && userId) {
           writeNoOpeningBalanceConfirmed(workspaceId, patch.noOpeningBalance, userId);
         }
         toast(uiText(successMessage));
       }
     } catch (failure) {
-      if (aliveRef.current && activeScopeRef.current === boundScope) {
+      if (aliveRef.current && scopeEpochRef.current === boundEpoch) {
         const message = failure instanceof Error && failure.message ? failure.message : uiText('保存失败，请重试');
         setSaveError(message);
         toast(message, 'bad');
       }
     } finally {
-      if (aliveRef.current && activeScopeRef.current === boundScope) {
+      if (aliveRef.current && scopeEpochRef.current === boundEpoch) {
         savingRef.current = false;
         setSavingKey(null);
       }

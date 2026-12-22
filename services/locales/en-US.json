@@ -7253,5 +7253,6 @@
   "当前选项不可取消，请手动切换其他项": "This option cannot be deselected; please switch to another option manually",
   "无历史未结旧账": "No prior open balances",
   "暂仅本人使用": "Solo use for now",
-  "已确认暂仅本人使用": "Confirmed solo use for now"
+  "已确认暂仅本人使用": "Confirmed solo use for now",
+  "需要公司管理员权限": "Company admin permission required"
 }
