@@ -133,7 +133,7 @@ const start = `<section id="start" class="chapter manual-start"><p class="lesson
 
 const standaloneLessonsHtml = catalog.lessons.map(row => renderLesson(row.lesson, row.capture, { assetVersion: row.contentSha256 })).join('\n');
 const standaloneFramesById = new Map();
-for (const m of standaloneLessonsHtml.matchAll(/<section id="([^"]+)" class="chapter lesson" data-lesson data-frames="([^"]*)"/g)) {
+for (const m of standaloneLessonsHtml.matchAll(/<section id="([^"]+)" class="chapter lesson"(?:\s+tabindex="-1")?\s+data-lesson\s+data-frames="([^"]*)"/g)) {
   standaloneFramesById.set(m[1], m[2]);
 }
 
@@ -188,7 +188,7 @@ const html = `<!doctype html>
 <style>
 :root{
   color-scheme:light;
-  --ink:#242a33; --ink-2:#525e6d; --ink-3:#718091; --line:#e6eaf0; --bg:#ffffff; --bg-2:#f5f7fa; --surface:#ffffff;
+  --ink:#242a33; --ink-2:#525e6d; --ink-3:#566575; --line:#e6eaf0; --bg:#ffffff; --bg-2:#f5f7fa; --surface:#ffffff;
   --accent:#4b6a82; --ok:#35765b; --warn:#8a6839; --radius:12px;
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;
   --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
@@ -266,7 +266,7 @@ tbody th{background:var(--bg-2);width:180px;font-weight:600;color:var(--ink-2)}
 mark{background:#fff3b0;padding:0 2px}
 ${lessonStyles}
 ${sopStyles}
-.nav-reference-label{font-size:11px;color:var(--ink-3);margin:24px 8px 14px;border-top:1px solid var(--line);padding-top:20px}.manual-start h1{font-size:36px;line-height:1.3;margin:10px 0 16px}.start-intro{font-size:17px;color:var(--ink-2);max-width:650px}.learning-track{font-size:18px;margin:32px 0 12px}.learning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.learning-card:not(.lesson-media-card){display:block;padding:18px 20px;border-radius:14px;background:#eaf2f5;color:var(--ink)}.learning-card-tag{font-size:12px;color:#4f7689}.learning-card:not(.lesson-media-card) h2{margin:6px 0 8px;padding:0;font-size:17px;line-height:1.4}.learning-card:not(.lesson-media-card) h2 span{float:right;font-weight:400}.learning-card:not(.lesson-media-card) p{color:var(--ink-2);font-size:13px;margin:0 0 8px;line-height:1.6}.learning-card:not(.lesson-media-card)>span:last-child{font-size:12px;color:#5d7c8c}.start-standard{margin:32px 0}.start-standard h2{font-size:18px}.start-standard>div{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;font-size:14px;color:var(--ink-2)}.start-standard b{color:#7895a5;font-size:12px;margin-right:10px;font-weight:400}.reference-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.reference-cards a{display:flex;flex-direction:column;gap:8px;background:#f5f7f9;border-radius:12px;padding:18px;color:var(--ink)}.reference-cards a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.reference-cards span,.reference-cards small{font-size:12px;color:var(--ink-3)}.reference-cards strong{font-size:15px;font-weight:500}
+.nav-reference-label{font-size:11px;color:var(--ink-3);margin:24px 8px 14px;border-top:1px solid var(--line);padding-top:20px}.manual-start h1{font-size:36px;line-height:1.3;margin:10px 0 16px}.start-intro{font-size:17px;color:var(--ink-2);max-width:650px}.learning-track{font-size:18px;margin:32px 0 12px}.learning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.learning-card:not(.lesson-media-card){display:block;padding:18px 20px;border-radius:14px;background:#eaf2f5;color:var(--ink)}.learning-card-tag{font-size:12px;color:#365A6C}.learning-card:not(.lesson-media-card) h2{margin:6px 0 8px;padding:0;font-size:17px;line-height:1.4}.learning-card:not(.lesson-media-card) h2 span{float:right;font-weight:400}.learning-card:not(.lesson-media-card) p{color:var(--ink-2);font-size:13px;margin:0 0 8px;line-height:1.6}.learning-card:not(.lesson-media-card)>span:last-child{font-size:12px;color:#5d7c8c}.start-standard{margin:32px 0}.start-standard h2{font-size:18px}.start-standard>div{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;font-size:14px;color:var(--ink-2)}.start-standard b{color:#456272;font-size:12px;margin-right:10px;font-weight:400}.reference-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.reference-cards a{display:flex;flex-direction:column;gap:8px;background:#f5f7f9;border-radius:12px;padding:18px;color:var(--ink)}.reference-cards a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.reference-cards span,.reference-cards small{font-size:12px;color:var(--ink-3)}.reference-cards strong{font-size:15px;font-weight:500}
 
 /* 深色：画面截图保持应用浅色原样，只调整手册外框与说明。 */
 :root[data-theme=dark]{color-scheme:dark;--ink:#e6eaee;--ink-2:#b4bec8;--ink-3:#8b97a3;--line:#2c353d;--bg:#14191d;--bg-2:#1c2328;--surface:#232c33;--accent:#8fb3cb;--ok:#7cc29e;--warn:#d9b36f}

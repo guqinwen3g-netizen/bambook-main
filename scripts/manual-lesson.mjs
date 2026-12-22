@@ -71,7 +71,7 @@ export function renderLesson(lesson, capture, { assetVersion = '' } = {}) {
    </dl>
    ${s.failure ? `<details class="lesson-trouble"><summary>${esc(s.failure.title)}</summary><p>${esc(s.failure.text)}</p></details>` : ''}
   </div>`;
-  return `<section id="${esc(lesson.id)}" class="chapter lesson" data-lesson data-frames="${esc(JSON.stringify(frames))}" data-result="${esc(resultSrc)}" data-aspect="${H / W}">
+  return `<section id="${esc(lesson.id)}" class="chapter lesson" tabindex="-1" data-lesson data-frames="${esc(JSON.stringify(frames))}" data-result="${esc(resultSrc)}" data-aspect="${H / W}">
  <p class="lesson-kicker">${esc(lesson.role)} · 分步教学</p>
  <h1>${esc(lesson.title)}</h1>
  <div class="lesson-meta">
@@ -254,6 +254,7 @@ export function renderLessonMediaCards(lessonRows, {
 
 export const lessonStyles = `
 .lesson,.lesson-showcase{--l-accent:#34768D;--l-accent-ink:#275768;--l-tint:rgba(52,118,141,.09);--l-tint-2:rgba(52,118,141,.16);--l-fill:rgba(16,42,58,.045);--l-ring:#2f9bd0}
+.lesson:focus{outline:none}
 .lesson h1{font-size:32px;line-height:1.3;margin:8px 0 14px}.lesson-kicker{font-size:13px;letter-spacing:.06em;color:var(--l-accent);margin:0}
 .lesson-meta{display:flex;flex-wrap:wrap;gap:10px 28px;font-size:14px;color:var(--ink-2);margin:0 0 22px}.lesson-meta small{display:block;font-size:12px;color:var(--ink-3);line-height:1.6}
 .lesson-rail{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,172px),1fr));gap:8px;list-style:none;padding:0;margin:0 0 16px}.lesson-rail li{margin:0;padding:0;min-width:0}
@@ -1101,7 +1102,7 @@ function lessonMain(doc) {
       }
       openLightbox(lightboxOwner, zoomBtn);
     });
-    const isEditable = el => !!el?.closest?.('input,textarea,select,[contenteditable="true"]');
+    const isEditable = el => !!el?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
     const isNativeControl = el => !!el?.closest?.('button,a,summary,input,textarea,select,[contenteditable="true"],[role="tab"]');
     const onKeydown = event => {
       if (isLightboxOpen() || !isVisible(lesson) || event.metaKey || event.ctrlKey || event.altKey || isEditable(event.target)) return;
@@ -1143,7 +1144,7 @@ function lessonMain(doc) {
         if (!play.disabled) { event.preventDefault(); play.click(); }
       }
     };
-    lesson.addEventListener('keydown', onKeydown);
+    if (!isStandalone) lesson.addEventListener('keydown', onKeydown);
     const refresh = () => {
       syncPlayButton();
       if (!mediaFailed && !mediaLoading && !playing && !run && !finishing && (!img.complete || !img.naturalWidth || (done.hidden && img.getAttribute('src') !== frames[step].src))) {
@@ -1221,6 +1222,19 @@ function lessonMain(doc) {
       });
     });
   }
+  const standaloneLessons = units.filter(el => el.hasAttribute('data-lesson'));
+  const isDocEditable = el => !!el?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
+  doc.addEventListener('keydown', event => {
+    if (event.defaultPrevented || isLightboxOpen() || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isDocEditable(event.target) || isDocEditable(doc.activeElement)) return;
+    if (event.target?.closest?.('[role="tablist"]') || event.target?.closest?.('[data-lesson-showcase]')) return;
+    if (!['ArrowLeft', 'ArrowRight', ' ', 'r', 'R', 'Escape'].includes(event.key) && event.code !== 'Space') return;
+    const visibleStandalone = standaloneLessons.filter(el => isVisible(el));
+    if (visibleStandalone.length !== 1) return;
+    const activeLesson = visibleStandalone[0];
+    mount(activeLesson);
+    controllers.get(activeLesson)?.onKeydown?.(event);
+  });
   const changed = () => {
     closeLightbox(false);
     for (const unit of units) {

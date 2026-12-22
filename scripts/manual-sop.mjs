@@ -484,7 +484,7 @@ export const sopStyles = `
 .role-flow-note{color:var(--ink-2)}
 .role-flow-actions li{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);background:rgba(255,255,255,.78);padding:6px 9px;border-radius:9px;margin:0}
 .role-flow-step-n{display:inline-grid;place-items:center;width:19px;height:19px;border-radius:50%;background:#34768D;color:#fff;font-size:11px;flex-shrink:0}
-.role-flow-arrow{display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:600;color:#7295a6}
+.role-flow-arrow{display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:600;color:#4C6E80}
 .role-gallery{margin:20px 0 28px}
 .role-gallery-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px}
 .role-gallery-title{font-size:16px;font-weight:600;color:var(--ink)}
