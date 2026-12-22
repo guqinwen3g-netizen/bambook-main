@@ -17,7 +17,7 @@ import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { quotationPendingLines } from '../../../server/src/shared/mistQuotationLineConversion';
 import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES } from '../../../server/src/shared/mistTaskAttachments';
 import { stableAssistantStorageScope, useAssistantConversation } from './runtime/assistantConversation';
-import { hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
+import { createGuideBlockDeltaFilter, hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
 import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideContinuationResult, type AiGuideSettledEvent, type AiGuideStep } from './runtime/aiGuide';
 import { findVisibleUnsavedGuardDialog } from './runtime/uiAgentExecutor';
 import { collectLiveUiObservation, formatUiDemoResultSummary } from './runtime/uiObservation';
@@ -1838,6 +1838,33 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       controller.signal.addEventListener('abort', onAbort, { once: true });
     });
 
+    const replyKey = `cont-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    let streamedReplyInserted = false;
+    let streamedText = '';
+    const removeStreamingReply = () => {
+      if (!streamedReplyInserted) return;
+      streamedReplyInserted = false;
+      setMsgs(items => items.filter(m => (m as ChatMessage & { _replyKey?: string })._replyKey !== replyKey));
+    };
+    const upsertStreamingReply = (
+      text: string,
+      extra?: { truncated?: boolean; sources?: Array<{ id: string; label: string; view: string; entityId: string }>; guideSteps?: AssistantGuideStep[]; copyable?: boolean; streaming?: boolean },
+    ) => {
+      streamedReplyInserted = true;
+      const nextMsg = buildAssistantReplyMessage(
+        replyKey,
+        text,
+        extra?.truncated,
+        extra?.sources,
+        extra?.guideSteps,
+        { copyable: extra?.copyable, streaming: extra?.streaming },
+      );
+      setMsgs(items => {
+        const idx = items.findIndex(m => (m as ChatMessage & { _replyKey?: string })._replyKey === replyKey);
+        return idx >= 0 ? [...items.slice(0, idx), nextMsg, ...items.slice(idx + 1)] : [...items, nextMsg];
+      });
+    };
+
     try {
       let response: Response | null = null;
       let result: any = null;
@@ -1846,30 +1873,170 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const attemptController = new AbortController();
         const onOuterAbort = () => attemptController.abort(controller.signal.reason);
         controller.signal.addEventListener('abort', onOuterAbort, { once: true });
-        const timeoutTimer = setTimeout(() => {
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
           timedOut = true;
           attemptController.abort(new Error('continuation timeout'));
         }, CONTINUATION_REQUEST_TIMEOUT_MS);
+        const clearHeaderTimeout = () => {
+          if (timeoutTimer !== undefined) {
+            clearTimeout(timeoutTimer);
+            timeoutTimer = undefined;
+          }
+        };
         try {
           response = await fetch('/api/mist/workspaces/' + encodeURIComponent(workspace.workspace.id) + '/assistant', {
             method: 'POST',
             headers: {
               ...getAuthHeaders(),
               'Content-Type': 'application/json',
-              'Accept': 'application/json',
+              'Accept': 'text/event-stream, application/json',
               'X-Bambook-Locale': interfaceLocale(),
             },
             credentials: 'include',
             signal: attemptController.signal,
             body: requestPayload,
           });
-          result = await response.json().catch(() => null);
+          const contentType = response.headers?.get?.('content-type') || '';
+          if (response.ok && contentType.includes('text/event-stream') && response.body?.getReader) {
+            clearHeaderTimeout();
+            let donePayload: unknown = null;
+            let streamErr = '';
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            const hasRaf = typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function';
+            let deltaRafId: number | null = null;
+            let deltaDirty = false;
+            const isLive = () => aiMounted.current && aiCurrent.current === scopeAtStart && !attemptController.signal.aborted;
+            const flushStreamed = () => {
+              if (!isLive() || !streamedText) return;
+              upsertStreamingReply(streamedText, { copyable: false, streaming: true });
+            };
+            const cancelDeltaFrame = () => {
+              if (deltaRafId !== null && hasRaf) cancelAnimationFrame(deltaRafId);
+              deltaRafId = null;
+              deltaDirty = false;
+            };
+            const onDeltaFrame = () => {
+              deltaRafId = null;
+              if (!isLive()) { deltaDirty = false; return; }
+              if (deltaDirty) {
+                deltaDirty = false;
+                flushStreamed();
+                deltaRafId = requestAnimationFrame(onDeltaFrame);
+              }
+            };
+            const scheduleDeltaFlush = () => {
+              if (!hasRaf) { flushStreamed(); return; }
+              if (deltaRafId === null) {
+                deltaDirty = false;
+                flushStreamed();
+                deltaRafId = requestAnimationFrame(onDeltaFrame);
+              } else {
+                deltaDirty = true;
+              }
+            };
+            const deltaFilter = createGuideBlockDeltaFilter((filteredChunk) => {
+              if (!filteredChunk || !isLive()) return;
+              streamedText += filteredChunk;
+              scheduleDeltaFlush();
+            });
+            const cancelReader = () => { cancelDeltaFrame(); void reader.cancel?.().catch(() => {}); };
+            attemptController.signal.addEventListener('abort', cancelReader, { once: true });
+            let buf = '';
+            const processBlock = (block: string) => {
+              let eventName = 'message';
+              const dataLines: string[] = [];
+              for (const rawLine of block.split('\n')) {
+                const line = rawLine.replace(/\r$/, '');
+                if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+              }
+              if (!dataLines.length) return;
+              let parsed: any;
+              try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
+              if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk && isLive()) {
+                deltaFilter.push(parsed.chunk);
+              } else if (eventName === 'done') {
+                deltaFilter.flush();
+                cancelDeltaFrame();
+                donePayload = parsed;
+              } else if (eventName === 'error') {
+                cancelDeltaFrame();
+                streamErr = typeof parsed?.message === 'string' ? parsed.message : '模型服务暂不可用，请重试';
+              }
+            };
+            let idleTimer: ReturnType<typeof setTimeout> | undefined;
+            const clearIdleTimer = () => {
+              if (idleTimer !== undefined) {
+                clearTimeout(idleTimer);
+                idleTimer = undefined;
+              }
+            };
+            const resetIdleTimer = () => {
+              clearIdleTimer();
+              idleTimer = setTimeout(() => {
+                timedOut = true;
+                attemptController.abort(new Error('continuation timeout'));
+                cancelReader();
+              }, SSE_IDLE_TIMEOUT_MS);
+            };
+            const readChunkWithAbort = () => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+              if (attemptController.signal.aborted) { reject(attemptController.signal.reason ?? new Error('aborted')); return; }
+              const onAbort = () => reject(attemptController.signal.reason ?? new Error('aborted'));
+              attemptController.signal.addEventListener('abort', onAbort, { once: true });
+              void reader.read().then(
+                chunkResult => { attemptController.signal.removeEventListener('abort', onAbort); resolve(chunkResult); },
+                err => { attemptController.signal.removeEventListener('abort', onAbort); reject(err); },
+              );
+            });
+            try {
+              resetIdleTimer();
+              while (true) {
+                const { done, value } = await readChunkWithAbort();
+                if (!done) resetIdleTimer();
+                const chunk = (value ? decoder.decode(value, { stream: !done }) : '') + (done && !value ? decoder.decode() : '');
+                const combined = buf + chunk;
+                const holdTrailingCr = !done && combined.endsWith('\r');
+                let normalized = (holdTrailingCr ? combined.slice(0, -1) : combined).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+                let idx = normalized.indexOf('\n\n');
+                while (idx >= 0) {
+                  processBlock(normalized.slice(0, idx));
+                  normalized = normalized.slice(idx + 2);
+                  idx = normalized.indexOf('\n\n');
+                }
+                if (done) {
+                  if (normalized.trim()) processBlock(normalized);
+                  deltaFilter.flush();
+                  buf = '';
+                  break;
+                }
+                buf = holdTrailingCr ? normalized + '\r' : normalized;
+              }
+            } finally {
+              clearIdleTimer();
+              cancelDeltaFrame();
+              attemptController.signal.removeEventListener('abort', cancelReader);
+            }
+            if (timedOut) { removeStreamingReply(); throw new Error('continuation timeout'); }
+            if (!aiMounted.current || aiCurrent.current !== scopeAtStart || controller.signal.aborted) {
+              removeStreamingReply();
+              return null;
+            }
+            if (streamErr) { removeStreamingReply(); throw new Error(streamErr); }
+            if (donePayload === null) { removeStreamingReply(); throw new Error(uiText('连接中断，回复未完成')); }
+            result = donePayload;
+          } else {
+            result = await response.json().catch(() => null);
+          }
         } finally {
-          clearTimeout(timeoutTimer);
+          clearHeaderTimeout();
           controller.signal.removeEventListener('abort', onOuterAbort);
         }
-        if (!aiMounted.current || aiCurrent.current !== scopeAtStart || controller.signal.aborted) return null;
-        if (timedOut) throw new Error('continuation timeout');
+        if (!aiMounted.current || aiCurrent.current !== scopeAtStart || controller.signal.aborted) {
+          removeStreamingReply();
+          return null;
+        }
+        if (timedOut) { removeStreamingReply(); throw new Error('continuation timeout'); }
         if (response.status === 429 && attempt === 0) {
           const canRetry = await waitRetryDelay(CONTINUATION_RETRY_DELAY_MS);
           if (!canRetry || !aiMounted.current || aiCurrent.current !== scopeAtStart) return null;
@@ -1877,27 +2044,49 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         }
         break;
       }
-      if (!response) return null;
+      if (!response) { removeStreamingReply(); return null; }
       if (!response.ok) {
+        removeStreamingReply();
         throw new Error(formatAssistantErrorMessage(result?.error?.message, '界面续接请求未完成，请重试'));
       }
       if (!isValidAssistantResult(result, [])) {
+        removeStreamingReply();
         throw new Error(uiText('助手响应格式无效，请重试'));
       }
       const guideSteps = parseAssistantGuideSteps(result);
       if (guideSteps.length > 0) {
+        if (streamedReplyInserted) {
+          const finalizedText = result.text.trim() || streamedText.trim();
+          if (finalizedText) {
+            upsertStreamingReply(finalizedText, {
+              truncated: result.truncated,
+              sources: result.sources,
+              guideSteps,
+              copyable: true,
+              streaming: false,
+            });
+          } else {
+            removeStreamingReply();
+          }
+        }
         preloadGuideStepViews(guideSteps);
         return guideSteps;
       }
       const fallbackText = result.text.trim();
       if (fallbackText) {
-        const replyKey = `cont-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         aiHistory.current = [...aiHistory.current.slice(-11), { role: 'assistant', content: fallbackText }];
-        setMsgs(items => [...items, buildAssistantReplyMessage(replyKey, fallbackText, result.truncated, result.sources)]);
+        upsertStreamingReply(fallbackText, {
+          truncated: result.truncated,
+          sources: result.sources,
+          copyable: true,
+          streaming: false,
+        });
         return { kind: 'awaiting_user_input', message: fallbackText };
       }
+      removeStreamingReply();
       return null;
     } catch (error) {
+      removeStreamingReply();
       if (controller.signal.aborted || !aiMounted.current || aiCurrent.current !== scopeAtStart) return null;
       if (timedOut) {
         throw new Error(formatAssistantErrorMessage(new Error('界面续接请求超时，请重试'), '界面续接请求未完成，请重试'));
@@ -1933,11 +2122,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         || (
           event.kind === 'completed'
           && Boolean(activeFormTitle)
-          && (obs.missingRequiredFields.length > 0 || obs.emptyEditableFields.length > 0)
+          && obs.missingRequiredFields.length > 0
         )
       )
     ) {
-      // 文字抽屉发起了协作且表单仍有待填项或等待补充时，温和展开悬浮对话便于边聊边填；语音模式保持页面清爽不强弹抽屉
+      // 仅在等待补充输入或仍有必填字段未填时自动展开悬浮小竹；仅剩可选空字段时保持收起，避免打断核对与保存
       setAI(true);
       setAiMinimized(false);
     }

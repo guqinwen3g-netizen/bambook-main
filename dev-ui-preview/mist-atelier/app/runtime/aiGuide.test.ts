@@ -3,9 +3,10 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
-import { Checkbox, ChoiceCards, Dropdown, Field, MistRoot } from '../../../../components/mist';
+import { Checkbox, ChoiceCards, Dropdown, Field, MistRoot, Slider } from '../../../../components/mist';
 import { AiGuideOverlay, isStepViewMismatched } from '../../../../components/mist/AiGuideOverlay';
 import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput';
+import { createGuideBlockDeltaFilter } from './assistantResponse';
 import {
   AiGuideProvider,
   DEFAULT_AGENT_STEP_DELAY_MS,
@@ -2465,7 +2466,7 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       expect(document.body.querySelector('.mist-ui-agent-bar[data-agent-status="error"]')).toBeNull();
       expect(settledEvents.some(e => e.kind === 'awaiting_user_input' && e.assistantMessage?.includes('品名和规格'))).toBe(true);
 
-      // 2) confirm_gate 模式下头部显示「小竹协同 · 待你确认」，且 waiting_confirm 严格只触发一次（无双倍播报）；教学模式 (!agentMode) 保留「AI 引导 · 第 1 / 2 步」
+      // 2) confirm_gate 模式下头部显示「小竹协同 · 待你确认」，且 waiting_confirm 严格只触发一次（无双倍播报）；教学模式 (!agentMode) 显示「小竹引导 · 第 1 / 2 步」
       const confirmCountBefore = settledEvents.filter(e => e.kind === 'waiting_confirm').length;
       await act(async () => {
         api!.startGuide(
@@ -2490,7 +2491,8 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(80);
       });
-      expect(document.body.querySelector('.mist-guide-card')?.textContent).toContain('AI 引导 · 第 1 / 2 步');
+      expect(document.body.querySelector('.mist-guide-card')?.textContent).toContain('小竹引导 · 第 1 / 2 步');
+      expect(document.body.querySelector('.mist-guide-card')?.getAttribute('aria-label')).toBe('小竹引导');
 
       await act(async () => root.unmount());
       host.remove();
@@ -3208,5 +3210,63 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       dlg.remove();
       window.removeEventListener('mist:xiaozhu-ui-result', onUiResult);
     }
+  });
+
+  it('W7-B2 P1-10 & P1-9: discovers Slider range inputs & ActionMenu options, and filters split bambook-guide fences in createGuideBlockDeltaFilter', () => {
+    // 1) Slider discovery
+    const host = render(
+      React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'div',
+          { className: 'mist-canvas' },
+          React.createElement(
+            Field,
+            { label: '良率阈值' },
+            React.createElement(Slider, { 'aria-label': '良率阈值', min: 0, max: 100, value: 85, onChange: () => {} }),
+          ),
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              'aria-haspopup': 'menu',
+              'aria-label': '行操作',
+              'data-ai-guide': 'orders.row-menu',
+              'data-ai-guide-options': JSON.stringify(['查看详情', '复制单号']),
+            },
+            '更多',
+          ),
+        ),
+      ),
+    );
+    const slider = host.querySelector<HTMLInputElement>('input[type="range"]')!;
+    const menuBtn = host.querySelector<HTMLButtonElement>('button[data-ai-guide="orders.row-menu"]')!;
+    setBox(slider, 200, 20, 40, 60);
+    setBox(menuBtn, 40, 32, 260, 60);
+
+    const targets = scanVisibleGuideTargets(host);
+    const sliderTarget = targets.find(t => t.label === '良率阈值');
+    expect(sliderTarget).toMatchObject({ kind: 'input', currentValue: '85' });
+    const menuTarget = targets.find(t => t.key === 'orders.row-menu');
+    expect(menuTarget).toMatchObject({ kind: 'input', options: ['查看详情', '复制单号'] });
+
+    // 2) createGuideBlockDeltaFilter suppresses split ```bambook-guide fences across chunks
+    const emitted: string[] = [];
+    const filter = createGuideBlockDeltaFilter(chunk => emitted.push(chunk));
+    filter.push('已填好备注');
+    filter.push('，接下来');
+    filter.push('核对。\n``');
+    filter.push('` bambook-');
+    filter.push('guide\n[{"target":"orders.save"}]\n```');
+    filter.flush();
+    expect(emitted.join('')).toBe('已填好备注，接下来核对。');
+
+    // Non-guide trailing backticks flush cleanly
+    const plain: string[] = [];
+    const plainFilter = createGuideBlockDeltaFilter(chunk => plain.push(chunk));
+    plainFilter.push('示例：`code`');
+    plainFilter.flush();
+    expect(plain.join('')).toBe('示例：`code`');
   });
 });

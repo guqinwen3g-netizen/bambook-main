@@ -713,6 +713,85 @@ function findRadioGroupControl(el: HTMLElement): HTMLElement | null {
   return el.querySelector<HTMLElement>('[role="radiogroup"]');
 }
 
+type OptionButtonGroupMatch = {
+  group: HTMLElement;
+  buttons: HTMLButtonElement[];
+  kind: 'tablist' | 'segmented';
+};
+
+function isDirectOptionButton(el: HTMLElement): boolean {
+  if (el.tagName.toLowerCase() !== 'button') return false;
+  const role = (el.getAttribute('role') ?? '').toLowerCase();
+  if (role === 'tab') return true;
+  if (role === 'radio' || role === 'switch' || role === 'checkbox') return false;
+  if (el.getAttribute('aria-haspopup') === 'menu') return false;
+  return el.hasAttribute('aria-pressed');
+}
+
+function readOptionButtonLabel(btn: HTMLButtonElement): string {
+  const aria = btn.getAttribute('aria-label');
+  if (aria && aria.trim()) return normalizeOptionText(aria);
+  const clone = btn.cloneNode(true) as HTMLElement;
+  for (const noise of clone.querySelectorAll('.mist-tab-count, [aria-hidden="true"]')) {
+    noise.remove();
+  }
+  const clean = normalizeOptionText(clone.textContent);
+  return clean || normalizeOptionText(btn.textContent);
+}
+
+function findOptionButtonGroupControl(el: HTMLElement): OptionButtonGroupMatch | null {
+  if (isDirectOptionButton(el)) return null;
+  const role = (el.getAttribute('role') ?? '').toLowerCase();
+  const inspect = (candidate: HTMLElement): OptionButtonGroupMatch | null => {
+    const candRole = (candidate.getAttribute('role') ?? '').toLowerCase();
+    if (candRole === 'tablist') {
+      const tabs = Array.from(candidate.querySelectorAll<HTMLButtonElement>('button[role="tab"]'))
+        .filter(btn => isElementVisibleInDoc(btn) && !isControlUnavailable(btn));
+      if (tabs.length > 0) return { group: candidate, buttons: tabs, kind: 'tablist' };
+    }
+    if (candRole === 'group') {
+      const pressedBtns = Array.from(candidate.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'))
+        .filter(btn => isElementVisibleInDoc(btn) && !isControlUnavailable(btn) && !btn.hasAttribute('aria-haspopup'));
+      if (pressedBtns.length > 0) return { group: candidate, buttons: pressedBtns, kind: 'segmented' };
+    }
+    return null;
+  };
+
+  if (role === 'tablist' || role === 'group') {
+    const direct = inspect(el);
+    if (direct) return direct;
+  }
+
+  const tablists = Array.from(el.querySelectorAll<HTMLElement>('[role="tablist"]'));
+  if (tablists.length === 1) {
+    const match = inspect(tablists[0]);
+    if (match) return match;
+  }
+
+  const groups = Array.from(el.querySelectorAll<HTMLElement>('[role="group"]'))
+    .filter(grp => grp.querySelector('button[aria-pressed]'));
+  if (groups.length === 1) {
+    const match = inspect(groups[0]);
+    if (match) return match;
+  }
+
+  return null;
+}
+
+function buildOptionButtonCandidates(buttons: readonly HTMLButtonElement[]): SelectOptionCandidate<HTMLButtonElement>[] {
+  return buttons.map(btn => {
+    const text = readOptionButtonLabel(btn);
+    const value = normalizeOptionText(btn.dataset.value ?? btn.getAttribute('value') ?? '');
+    return { item: btn, text, value };
+  });
+}
+
+function isOptionButtonSelected(btn: HTMLButtonElement, kind: 'tablist' | 'segmented'): boolean {
+  return kind === 'tablist'
+    ? btn.getAttribute('aria-selected') === 'true'
+    : btn.getAttribute('aria-pressed') === 'true';
+}
+
 function readRadioOptionLabel(radio: HTMLElement): string {
   const aria = radio.getAttribute('aria-label');
   if (aria && aria.trim()) return normalizeOptionText(aria);
@@ -2120,13 +2199,14 @@ export class UiAgentExecutor {
     if (this.options.stepDelayMs <= 0 || value.length <= 1) {
       return setReactControlValue(el, value);
     }
+    const targetControl = findNativeControl(el) ?? el;
     const isPlainTextInput = (
       (
-        el instanceof HTMLInputElement
-        && !['number', 'date', 'datetime-local', 'month', 'time', 'week', 'range', 'color', 'checkbox', 'radio', 'file', 'password', 'hidden'].includes(el.type)
-        && !isNumericInputControl(el)
+        targetControl instanceof HTMLInputElement
+        && !['number', 'date', 'datetime-local', 'month', 'time', 'week', 'range', 'color', 'checkbox', 'radio', 'file', 'password', 'hidden'].includes(targetControl.type)
+        && !isNumericInputControl(targetControl)
       )
-      || el instanceof HTMLTextAreaElement
+      || targetControl instanceof HTMLTextAreaElement
     );
     if (!isPlainTextInput) {
       return setReactControlValue(el, value);
@@ -2139,7 +2219,7 @@ export class UiAgentExecutor {
     for (let idx = 0; idx < chars.length; idx += chunkSize) {
       if (this.isCancelled(token)) return false;
       current += chars.slice(idx, idx + chunkSize).join('');
-      if (!setReactControlValue(el, current)) return false;
+      if (!setReactControlValue(targetControl, current)) return false;
       if (idx + chunkSize < chars.length) {
         if (!(await this.delay(perStepMs, token))) return false;
       }
@@ -3041,6 +3121,52 @@ export class UiAgentExecutor {
           continue;
         }
 
+        if (action === 'select') {
+          const optionBtnGroup = findOptionButtonGroupControl(el);
+          if (optionBtnGroup) {
+            const candidates = buildOptionButtonCandidates(optionBtnGroup.buttons);
+            const match = resolveSelectOptionMatch(candidates, step.value ?? '', 'exact-or-unique');
+            if (match.kind !== 'matched') {
+              const promptText = formatUnmatchedSelectStatus(match.kind, match.suggestions);
+              this.emit({
+                status: 'waiting_confirm',
+                activeIndex: i,
+                currentStep: { ...step, action: 'highlight', tip: promptText },
+                statusText: promptText,
+              });
+              if (!(await this.waitForConfirmGate(token))) return;
+              continue;
+            }
+            if (
+              isExplicitlySensitiveElement(el)
+              || isExplicitlySensitiveElement(optionBtnGroup.group)
+              || isExplicitlySensitiveElement(match.item)
+              || step.requiresConfirm
+              || step.action === 'confirm_gate'
+            ) {
+              if (i === this.steps.length - 1) {
+                lastStepSafetyDowngraded = true;
+              }
+              this.emit({
+                status: 'waiting_confirm',
+                activeIndex: i,
+                currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
+                statusText: confirmStatusText(),
+                safetyDowngraded: true,
+              });
+              if (!(await this.waitForConfirmGate(token))) return;
+              continue;
+            }
+            match.item.focus?.();
+            if (!isOptionButtonSelected(match.item, optionBtnGroup.kind)) {
+              match.item.click();
+            }
+            didFillOrSelect = true;
+            if (!(await this.delay(this.options.stepDelayMs, token))) return;
+            continue;
+          }
+        }
+
         const nativeControl = findNativeControl(el);
         const roleToggle = nativeControl ? null : findRoleToggleControl(el);
         if (roleToggle || (nativeControl instanceof HTMLInputElement && (nativeControl.type === 'checkbox' || nativeControl.type === 'radio'))) {
@@ -3067,6 +3193,75 @@ export class UiAgentExecutor {
               errorMessage: `${uiText('无法自动切换此选项')}（${step.target}）`,
             });
             return;
+          }
+          didFillOrSelect = true;
+          if (!(await this.delay(this.options.stepDelayMs, token))) return;
+          continue;
+        }
+
+        if (action === 'select' && isDirectOptionButton(el)) {
+          const directBtn = el as HTMLButtonElement;
+          const kind = (directBtn.getAttribute('role') ?? '').toLowerCase() === 'tab' ? 'tablist' : 'segmented';
+          if (isControlUnavailable(directBtn)) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight' },
+              statusText: uiText('当前选项不可操作，请手动确认'),
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          if (
+            isExplicitlySensitiveElement(directBtn)
+            || step.requiresConfirm
+            || step.action === 'confirm_gate'
+          ) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
+              statusText: confirmStatusText(),
+              safetyDowngraded: true,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          const rawTargetValue = (step.value ?? '').trim();
+          const boolTarget = rawTargetValue ? parseBooleanValue(rawTargetValue) : null;
+          const alreadySelected = isOptionButtonSelected(directBtn, kind);
+          if (boolTarget === false) {
+            if (kind === 'segmented' && alreadySelected) {
+              directBtn.focus?.();
+              directBtn.click();
+            }
+            didFillOrSelect = true;
+            if (!(await this.delay(this.options.stepDelayMs, token))) return;
+            continue;
+          }
+          const selfMatches = !rawTargetValue
+            || boolTarget === true
+            || resolveSelectOptionMatch(buildOptionButtonCandidates([directBtn]), rawTargetValue, 'exact-or-unique').kind === 'matched';
+          if (!selfMatches) {
+            const promptText = formatUnmatchedSelectStatus('unmatched', [readOptionButtonLabel(directBtn)]);
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight', tip: promptText },
+              statusText: promptText,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          directBtn.focus?.();
+          if (!alreadySelected) {
+            directBtn.click();
           }
           didFillOrSelect = true;
           if (!(await this.delay(this.options.stepDelayMs, token))) return;

@@ -846,3 +846,43 @@ it('W6-B P1-3/P1-5/P1-6: marks unauthorized pages with data-ai-page-denied, bloc
   expect(host.querySelector('[data-ai-page-denied="true"]')).not.toBeNull();
   expect(() => state.guideProps.onNavigate('settings')).toThrow('当前账号没有查看该页面的权限');
 });
+
+it('W7-B2 P1-12: does not auto-expand floating Xiaozhu when only optional fields remain empty, but expands when required fields are missing', async () => {
+  state.session = makeSession();
+  state.workspace = makeWorkspace('ws-1');
+  window.history.replaceState(null, '', '/?view=cockpit');
+
+  // 场景 A：表单已打开且所有必填项已填，仅剩可选字段为空 -> 不强弹悬浮抽屉
+  state.homeExtra = (
+    <form className="mist-form" aria-label="测试订单表单">
+      <div className="mist-field" data-required="true">
+        <span className="mist-field-label">客户名称 <em>*</em></span>
+        <input name="customer" defaultValue="测试客户" required />
+      </div>
+      <div className="mist-field">
+        <span className="mist-field-label">备注</span>
+        <input name="note" defaultValue="" />
+      </div>
+    </form>
+  );
+  await renderApp();
+  const formEl = host.querySelector<HTMLElement>('form.mist-form')!;
+  formEl.getBoundingClientRect = () => ({ x: 40, y: 80, left: 40, top: 80, width: 420, height: 220, right: 460, bottom: 300, toJSON: () => ({}) });
+  for (const input of formEl.querySelectorAll<HTMLInputElement>('input')) {
+    input.getBoundingClientRect = () => ({ x: 40, y: 100, left: 40, top: 100, width: 220, height: 34, right: 260, bottom: 134, toJSON: () => ({}) });
+  }
+
+  await act(async () => {
+    state.guideProps.onAgentSettled({ kind: 'completed', origin: 'drawer' });
+  });
+  expect(queryByRole(document.body, 'dialog', { name: '小竹' })).toBeNull();
+
+  // 场景 B：存在未填必填项 -> 自动展开悬浮抽屉便于边聊边补
+  const requiredInput = formEl.querySelector<HTMLInputElement>('input[name="customer"]')!;
+  requiredInput.value = '';
+  await act(async () => {
+    state.guideProps.onAgentSettled({ kind: 'completed', origin: 'drawer' });
+  });
+  expect(queryByRole(document.body, 'dialog', { name: '小竹' })).not.toBeNull();
+  state.homeExtra = null;
+});
