@@ -1327,4 +1327,65 @@ describe('I. W118 链尾限时、流式 5xx/断连快切与受限非流式降级
       }
     },
   );
+
+  it('W7-B1 P0-3: streams deltas via SSE with multimodal image content blocks preserved', async () => {
+    process.env.ARK_API_KEY = 'primary-key';
+    const encoder = new TextEncoder();
+    const sseBody = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"看到色卡"}}]}\n\n'));
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"编号 A12"}}]}\n\n'));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(sseBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const deltas: string[] = [];
+    const result = await createLlmCompleter()({
+      ...BASE_INPUT,
+      images: [{ name: 'swatch.png', url: 'data:image/png;base64,iVBORw0KGgo=' }],
+      onDelta: chunk => deltas.push(chunk),
+    });
+
+    expect(result).toBe('看到色卡编号 A12');
+    expect(deltas).toEqual(['看到色卡', '编号 A12']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const reqBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body ?? '{}'));
+    expect(reqBody.stream).toBe(true);
+    const lastMsg = reqBody.messages.at(-1);
+    expect(lastMsg.role).toBe('user');
+    expect(lastMsg.content).toEqual([
+      { type: 'text', text: 'swatch.png' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+    ]);
+  });
+
+  it('W7-B1 P0-3: falls back to non-stream with image content blocks intact when multimodal stream fails before first delta', async () => {
+    process.env.ARK_API_KEY = 'primary-key';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":{"message":"streaming not supported"}}', { status: 400 }))
+      .mockResolvedValueOnce(okCompletion('fallback-vision-ok'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await createLlmCompleter()({
+      ...BASE_INPUT,
+      images: [{ name: 'po-scan.jpg', url: 'data:image/jpeg;base64,/9j/4AAQ' }],
+      onDelta: vi.fn(),
+    });
+
+    expect(result).toBe('fallback-vision-ok');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const streamReq = JSON.parse(String(fetchMock.mock.calls[0][1]?.body ?? '{}'));
+    const fallbackReq = JSON.parse(String(fetchMock.mock.calls[1][1]?.body ?? '{}'));
+    expect(streamReq.stream).toBe(true);
+    expect(fallbackReq.stream).toBe(false);
+    expect(fallbackReq.messages.at(-1).content).toEqual([
+      { type: 'text', text: 'po-scan.jpg' },
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,/9j/4AAQ' } },
+    ]);
+  });
 });

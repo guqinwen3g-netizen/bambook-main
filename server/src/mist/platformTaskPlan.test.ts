@@ -219,9 +219,10 @@ it('expands safe draft batch limit to 25 (accepting >60KB multi-order batch JSON
   const allSteps = [oldCmds, previewStep, ...draftSteps, latestQuery];
   const history = platformTaskHistory(allSteps);
 
-  // Older large command catalog (> 6 steps back) is folded to a compact hint once writes have occurred
+  // Single `order.` catalog survives even after queued writes and later steps when total history is within budget (W7-B1 P0-2)
   const cmdEntry = history.recent.find(e => e.operationId === oldCmds.id)!;
-  expect(cmdEntry.result).toMatchObject({ compacted: true, prefix: 'order.', commandCount: 40 });
+  expect(cmdEntry.result).not.toHaveProperty('compacted');
+  expect((cmdEntry.result as { commands?: unknown[] }).commands).toHaveLength(40);
 
   // During pure read/discovery (0 writes and no newer command catalog), keep the latest command catalog unfolded to prevent amnesia loops
   const readOnlySteps = [
@@ -526,4 +527,57 @@ it('W5-A P0-4 & P1-2: preserves file/object/locator fields during step compactio
   expect(hist.recent).toHaveLength(1);
   expect(hist.recent[0].operationId).toBe(hugeLatest.id);
   expect(hist.omitted).toBe(1);
+});
+
+it('W7-B1 P0-2: keeps latest bambook_commands per distinct (prefix, query) key across cross-module calls and writes; folds only superseded or over-budget catalogs', () => {
+  const makeCatalog = (prefix: string, query: string | undefined, at: number, tag: string) => ({
+    ...newPlatformTaskStep(
+      { name: 'bambook_commands', arguments: { prefix, ...(query !== undefined ? { query } : {}) } },
+      at,
+    ),
+    result: { commands: Array.from({ length: 40 }, (_, i) => ({ type: `${prefix}${tag}.${i}`, payload: 'x'.repeat(120) })) },
+  });
+  const orderOld = makeCatalog('order.', undefined, 1, 'v1');
+  const fulfillment = makeCatalog('fulfillment.', undefined, 2, 'v1');
+  const writeStep = {
+    ...newPlatformTaskStep({ name: 'bambook_execute', arguments: { command: { type: 'order.create', payload: {} } } }, 3),
+    result: { status: 'awaiting_confirmation', proposalId: 'prop-1' },
+  };
+  const tailQueries = Array.from({ length: 6 }, (_, i) => ({
+    ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: `Q-${i}` } }, 10 + i),
+    result: { revision: 10 + i, results: [] },
+  }));
+
+  // Case 1: `order.` survives after a later `fulfillment.` catalog and `bambook_execute` past frozen chunk boundary
+  const h1 = platformTaskHistory([orderOld, fulfillment, writeStep, ...tailQueries]);
+  const orderEntry1 = h1.recent.find(e => e.operationId === orderOld.id)!;
+  const fulfEntry1 = h1.recent.find(e => e.operationId === fulfillment.id)!;
+  expect(orderEntry1.result).not.toHaveProperty('compacted');
+  expect((orderEntry1.result as { commands?: unknown[] }).commands).toHaveLength(40);
+  expect(fulfEntry1.result).not.toHaveProperty('compacted');
+  expect((fulfEntry1.result as { commands?: unknown[] }).commands).toHaveLength(40);
+
+  // Case 2: A newer `order.` catalog (same normalized prefix/query) supersedes the older `order.` catalog, while `fulfillment.` remains intact
+  const orderNew = makeCatalog('ORDER.', '  ', 4, 'v2');
+  const h2 = platformTaskHistory([orderOld, fulfillment, orderNew, ...tailQueries]);
+  expect(h2.recent.find(e => e.operationId === orderOld.id)!.result).toMatchObject({
+    compacted: true,
+    prefix: 'order.',
+    commandCount: 40,
+  });
+  expect(h2.recent.find(e => e.operationId === orderNew.id)!.result).not.toHaveProperty('compacted');
+  expect(h2.recent.find(e => e.operationId === fulfillment.id)!.result).not.toHaveProperty('compacted');
+
+  // Case 3: Safety budget fallback trims the oldest distinct catalog when total history exceeds PLATFORM_TASK_HISTORY_BUDGET
+  const hugeOrder = {
+    ...newPlatformTaskStep({ name: 'bambook_commands', arguments: { prefix: 'order.' } }, 1),
+    result: { commands: Array.from({ length: 40 }, (_, i) => ({ type: `order.big.${i}`, payload: 'B'.repeat(1_200) })) },
+  };
+  const bigBusiness = {
+    ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: 'all' } }, 2),
+    result: { revision: 2, blob: 'D'.repeat(PLATFORM_TASK_HISTORY_BUDGET - 20_000) },
+  };
+  const h3 = platformTaskHistory([hugeOrder, bigBusiness]);
+  expect(h3.recent.find(e => e.operationId === hugeOrder.id)!.result).toMatchObject({ compacted: true, prefix: 'order.' });
+  expect(h3.recent.find(e => e.operationId === bigBusiness.id)).toBeDefined();
 });

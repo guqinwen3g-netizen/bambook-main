@@ -2665,12 +2665,19 @@ it('W169: createSharedReadSnapshotRepo clears pending after rejection so the nex
 });
 
 it('Track C P0-4: awaits releasePlatformTask before emitting SSE done, supports greeting fast-path, scrubs tool/permission labels, and renders actorContext & virtual reads safely', async () => {
-  // 1. Greeting/identity classifier positive & negative boundaries
+  // 1. Greeting/identity classifier positive & negative boundaries (deduplicated from xiaozhuPersona)
   expect(isSimpleGreetingOrIdentityQuestion('你好')).toBe(true);
   expect(isSimpleGreetingOrIdentityQuestion('你好，你叫什么名字？')).toBe(true);
   expect(isSimpleGreetingOrIdentityQuestion('你能做什么')).toBe(true);
+  expect(isSimpleGreetingOrIdentityQuestion('我是谁')).toBe(true);
+  expect(isSimpleGreetingOrIdentityQuestion('我叫什么')).toBe(true);
+  expect(isSimpleGreetingOrIdentityQuestion('我是什么岗位')).toBe(true);
+  expect(isSimpleGreetingOrIdentityQuestion('我在哪家公司')).toBe(true);
+  expect(isSimpleGreetingOrIdentityQuestion('今天几号')).toBe(true);
+  expect(isSimpleGreetingOrIdentityQuestion('谢谢')).toBe(true);
   expect(isSimpleGreetingOrIdentityQuestion('Who are you?')).toBe(true);
   expect(isSimpleGreetingOrIdentityQuestion('你好，帮我查一下本月订单')).toBe(false);
+  expect(isSimpleGreetingOrIdentityQuestion('今天几号交货的订单有多少？')).toBe(false);
   expect(isSimpleGreetingOrIdentityQuestion('怎么创建发票？')).toBe(false);
 
   // 2. scrubProgressLabel & toolStatusLabel remove internal tool names and raw permission codes
@@ -2697,8 +2704,10 @@ it('Track C P0-4: awaits releasePlatformTask before emitting SSE done, supports 
   }).expect(201)).body;
   await f1.drain();
   expect(completeGreeting).toHaveBeenCalledTimes(1);
-  expect(capturedInputs[0].systemPrompt).toContain('「小竹」（Xiaozhu）');
-  expect(capturedInputs[0].systemPrompt).toContain('严禁声称“我没有名字”');
+  expect(capturedInputs[0].systemPrompt).toContain('你是「小竹」');
+  expect(capturedInputs[0].systemPrompt).toContain('Xiaozhu');
+  expect(capturedInputs[0].systemPrompt).toContain('严禁说自己没有名字');
+  expect(capturedInputs[0].systemPrompt).toContain('三种协作方式');
   expect(capturedInputs[0].systemPrompt).toContain('effectiveStatus');
   const greetMsg = String(capturedInputs[0].messages[0].content);
   const greetFacts = JSON.parse(greetMsg.slice(greetMsg.indexOf('{"task":')));
@@ -3065,4 +3074,91 @@ it('W5-A P1-2: detects repeated error and no-progress read loops (warn at 3, bre
   expect(afterRead.state).toBe('waiting_human');
   expect(afterRead.questions.length).toBeGreaterThan(0);
   expect(completeReadLoop).toHaveBeenCalledTimes(5);
+});
+
+it('W7-B1 P0-1/P1-5/P1-8: injects unified Xiaozhu identity (zh/en), enriched actorContext without perm codes, and 16000 maxChars for spreadsheet pre-read', async () => {
+  // 1) Spreadsheet pre-read gets 16000 maxChars while non-spreadsheet keeps 8000
+  const savedPlans: any[] = [];
+  const { MistPlatformTaskWorker } = await import('./platformTaskWorker');
+  const xlsWorker = new MistPlatformTaskWorker({
+    duePlatformTaskConditions: async () => [],
+    duePlatformTasks: async () => [],
+    pulsePlatformTask: async () => {},
+    claimPlatformTask: async () => ({
+      userId: 'u-xls', actorKind: 'agent', agentSessionId: 's-xls',
+      roles: ['sales'], permissions: ['ai:chat', 'orders:read'], authorizationLoaded: true,
+      agentExecutor: 'platform', agentMode: 'read',
+      agentTaskLease: { workspaceId: 'w-xls', taskId: 't-xls', runId: 'r-xls', grantHash: 'h', serviceLease: {} as any },
+    }),
+    platformTaskContext: async () => ({
+      task: {
+        id: 't-xls', name: '核对PO表格', instructions: '读取随附 Excel PO 表', state: 'running', mode: 'read',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(), waitingProposalIds: [],
+        attachments: [
+          { id: 'f-xlsx', name: 'purchase-order.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 2048 },
+          { id: 'f-txt', name: 'notes.txt', mimeType: 'text/plain', size: 512 },
+        ],
+      },
+      locale: 'zh-CN', hasTaskHistory: false, requiresRead: false, steps: [], decisions: [], dailyRoom: true,
+    }),
+    savePlatformTaskPlanBatch: async (_actor: any, plans: any[]) => {
+      savedPlans.push(...plans);
+      return plans.map((plan, idx) => ({ id: `step-s-${idx}`, at: new Date().toISOString(), plan }));
+    },
+    releasePlatformTask: async () => {},
+  } as unknown as MistRepository, {
+    complete: async () => '',
+    makeCredential: () => 'tok',
+    configured: () => true,
+  });
+  workers.push(xlsWorker);
+  xlsWorker.start(3_600_000);
+  try {
+    await (xlsWorker as any).perform({ workspaceId: 'w-xls', taskId: 't-xls', ownerId: 'u-xls' }, new AbortController()).catch(() => {});
+  } finally {
+    await xlsWorker.stop();
+  }
+  expect(savedPlans).toEqual([
+    { name: 'bambook_file_text', arguments: { fileId: 'f-xlsx', maxChars: 16000 } },
+    { name: 'bambook_file_text', arguments: { fileId: 'f-txt', maxChars: 8000 } },
+  ]);
+
+  // 2) Enriched actorContext carries primaryRole & businessLines and strips leaked permission codes; en-US gets English unified identity
+  const seenInputs: LlmCompletionInput[] = [];
+  const fEn = await fixture(async (input: LlmCompletionInput) => {
+    seenInputs.push(input);
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: 'Done.' });
+  }, { mode: 'read' });
+  const origCtx = fEn.repository.platformTaskContext.bind(fEn.repository);
+  vi.spyOn(fEn.repository, 'platformTaskContext').mockImplementation(async (actorArg, opts) => ({
+    ...(await origCtx(actorArg, opts)),
+    locale: 'en-US',
+    actorContext: {
+      userName: 'Alex orders:write',
+      primaryRole: 'Department Manager',
+      roleLabels: ['Department Manager', 'Sales'],
+      departments: ['Apparel Team A'],
+      businessLines: ['面料业务', '全公司业务范围'],
+      companyName: 'Demo Textile Co.',
+    },
+  } as any));
+  fEn.worker.start(3_600_000);
+  await fEn.human.post(fEn.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(), name: 'Check orders', instructions: 'Check current orders status.',
+  }).expect(201);
+  await fEn.drain();
+  expect(seenInputs[0].systemPrompt).toContain('Identity: You are Xiaozhu (Chinese name: 小竹)');
+  expect(seenInputs[0].systemPrompt).toContain('3 collaboration modes');
+  expect(seenInputs[0].systemPrompt).toContain('Full-Page Xiaozhu Background Task');
+  const msgText = String(seenInputs[0].messages[0].content);
+  const facts = JSON.parse(msgText.slice(msgText.indexOf('{"task":')));
+  expect(facts.actorContext).toEqual({
+    userName: 'Alex',
+    primaryRole: 'Department Manager',
+    roleLabels: ['Department Manager', 'Sales'],
+    departments: ['Apparel Team A'],
+    businessLines: ['面料业务', '全公司业务范围'],
+    companyName: 'Demo Textile Co.',
+  });
+  expect(JSON.stringify(facts.actorContext)).not.toContain('orders:write');
 });

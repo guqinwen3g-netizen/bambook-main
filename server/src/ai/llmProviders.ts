@@ -591,11 +591,12 @@ async function completeWithProvider(
     ?? (timeouts.hasBackup ? STREAM_FIRST_BYTE_TIMEOUT_WITH_BACKUP_MS : STREAM_FIRST_BYTE_TIMEOUT_MS);
   let nonStreamTimeoutMs = DEFAULT_NON_STREAM_TIMEOUT_MS;
 
-  // 流式路径：有 onDelta 时走 stream:true；仅在尚未向 onDelta 输出任何字节时降级非流式。
-  if (input.onDelta && !input.images?.length) {
+  const providerMessages = buildProviderMessages(messages, input.images);
+  // 流式路径：有 onDelta 时走 stream:true（含多模态图片附件）；仅在尚未向 onDelta 输出任何字节时降级非流式。
+  if (input.onDelta) {
     let streamEmitted = false;
     const runStream = (jsonObject: boolean, disableThinkingFlag: boolean) => streamChatCompletion({
-      baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, messages,
+      baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, messages: providerMessages,
       temperature,
       jsonObject,
       disableThinking: disableThinkingFlag,
@@ -657,13 +658,7 @@ async function completeWithProvider(
       model,
       temperature,
       stream: false,
-      messages: input.images?.length ? [...messages, {
-        role:'user',
-        content:input.images.flatMap(image=>[
-          {type:'text',text:image.name},
-          {type:'image_url',image_url:{url:image.url}},
-        ]),
-      }] : messages,
+      messages: providerMessages,
     };
     if (maxTokens !== undefined) {
       body.max_tokens = maxTokens;
@@ -796,9 +791,29 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
   });
 }
 
+type ProviderContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
+type ProviderMessage = { role: string; content: string | ProviderContentPart[] };
+
+function buildProviderMessages(
+  messages: Array<{ role: string; content: string }>,
+  images?: LlmCompletionInput['images'],
+): ProviderMessage[] {
+  if (!images?.length) return messages;
+  return [
+    ...messages,
+    {
+      role: 'user',
+      content: images.flatMap<ProviderContentPart>(image => [
+        { type: 'text', text: image.name },
+        { type: 'image_url', image_url: { url: image.url } },
+      ]),
+    },
+  ];
+}
+
 async function streamChatCompletion(params: {
   baseUrl: string; apiKey: string; model: string;
-  messages: Array<{ role: string; content: string }>;
+  messages: ProviderMessage[];
   temperature: number; signal: AbortSignal;
   jsonObject?: boolean;
   disableThinking?: boolean;

@@ -1031,3 +1031,36 @@ it('Wave 6 Voice: page_context 静默更新 userContext.currentPage 而不打断
   socket.close();
   await once(socket, 'close');
 });
+
+it('W7-B1 P2-15: accepts ui_demo_result summary up to 650 chars, keeps up to 550 chars in uiObservation, and keeps TTS concise', async () => {
+  const b = binding();
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => messages.some(m => m.type === 'ready'));
+
+  const longSummary = '已打开「新建采购合同」弹窗；已填入：供应商A、币种USD、条款FOB、交期2026-12-30、备注含测试说明；仍缺必填字段：'
+    + Array.from({ length: 18 }, (_, i) => `字段${i + 1}示例值`).join('、')
+    + '。请逐项核对确认后再保存。' + '补'.repeat(240);
+  expect(longSummary.length).toBeGreaterThan(400);
+  expect(longSummary.length).toBeLessThanOrEqual(650);
+
+  socket.send(JSON.stringify({ type: 'ui_demo_result', summary: longSummary }));
+  await wait(() => received.some(m => m.type === 'speech_text_buffer.commit' && String(m.text).includes('新建采购合同')));
+
+  call('ctx-long-ui', 'bambook_voice_context');
+  await wait(() => Boolean(result('ctx-long-ui')));
+  const obs = JSON.parse(result('ctx-long-ui').items[0].content[0].text).uiObservation as string;
+  expect(obs.length).toBe(Math.min(longSummary.length, 550));
+  expect(obs).toContain('字段18示例值');
+  expect(obs).toContain('请逐项核对确认后再保存');
+
+  const spoken = received.find(m => m.type === 'speech_text_buffer.commit' && String(m.text).includes('新建采购合同'));
+  expect(String(spoken.text).length).toBeLessThanOrEqual(240);
+
+  // Over 650 chars is still rejected with VOICE_INPUT_INVALID
+  socket.send(JSON.stringify({ type: 'ui_demo_result', summary: '超'.repeat(651) }));
+  await wait(() => messages.some(m => m.code === 'VOICE_INPUT_INVALID'));
+  if (socket.readyState === WebSocket.OPEN) {
+    socket.close();
+    await once(socket, 'close');
+  }
+});

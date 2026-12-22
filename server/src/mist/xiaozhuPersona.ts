@@ -327,7 +327,7 @@ const GREETING_DISQUALIFIER_RE =
   /(?:(?:SO|PO|QT|DEV|INV|SHP|QC|CLM|SP|CG|BR|DD|DVI|PI|SC|CI|PL)[-_A-Z0-9]{2,}|20\d{2}[-/.年]\d{1,2}|\d+\s*(?:件|米|码|公斤|kg|美元|元|万|单|张|票|天|月)|查一下|查询|查查|查看|统计|汇总|分析|核对|新建|创建|录入|填写|打开|点开|切换|切到|前往|进入|修改|改成|删除|审批|批准|付款|收款|开票|报关|出运|报价|核价|算价|订单|客户|供应商|发票|生产|采购|质检|库存|样品|邮件|待办|风险|索赔|退税|结账|导入|导出|表格|Excel|CSV|附件|图片|逾期|交期|价格|金额|余额|利润|成本|为什么|报错|灰色|怎么操作|怎么弄|在哪里|在哪点|去哪|按钮|门禁|教程|步骤|流程|规则|权限|今天有什么|今日简报|待处理|从哪开始|先做什么|\b(?:open|create|check|find|search|show|list|update|edit|delete|approve|order|orders|quote|quotation|invoice|shipment|customer|supplier|payment|email|task|overdue|import|export|report|summary|button|disabled|how\s+to|where\s+is)\b)/i;
 
 const PURE_GREETING_ONLY_RE =
-  /^(?:(?:你好|您好|哈喽|嗨|在吗|在不在|早|早安|早上好|上午好|中午好|下午好|晚上好|小竹|hi|hello|hey|good\s+(?:morning|afternoon|evening)|xiaozhu)[\s,，!！。.~～?？]*)+$/i;
+  /^(?:(?:你好|您好|哈喽|嗨|在吗|在不在|早|早安|早上好|上午好|中午好|下午好|晚上好|小竹|谢谢|多谢|感谢|辛苦了|hi|hello|hey|thanks|thank\s+you|good\s+(?:morning|afternoon|evening)|xiaozhu)[\s,，!！。.~～?？]*)+$/i;
 
 const IDENTITY_OR_CAPABILITY_RE =
   /(?:你叫什么(?:名字)?|你(?:是|叫)谁|你是哪(?:个|位|款)(?:AI|模型|助手|机器)?|你是(?:ChatGPT|GPT|OpenAI|DeepSeek|豆包|Doubao|通义|千问|Qwen|Claude|Gemini|AI)吗?|自我介绍|介绍一下你(?:自己)?|你(?:能|可以)(?:帮我)?(?:做|干)什么|你有什么(?:功能|能力|用)|你会做什么|我是谁|我叫什么|我(?:是什么|的)(?:岗位|角色|身份)|我在哪(?:家|个)公司|今天(?:是)?(?:几月)?几号|今天(?:的)?日期|who\s+are\s+you|what(?:'s|\s+is)\s+your\s+name|who\s+am\s+i|what(?:'s|\s+is)\s+my\s+role|what\s+can\s+you\s+do|introduce\s+yourself|what(?:'s|\s+is)\s+today'?s?\s+date)/i;
