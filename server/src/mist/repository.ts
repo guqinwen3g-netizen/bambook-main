@@ -528,7 +528,7 @@ export class MistRepository {
         ...(roleLabels.length?{roleLabels}:{}),
         ...(companyName?{companyName}:{}),
       };
-      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),steps,decisions,actor:promptActor,...(Object.keys(actorContext).length?{actorContext}:{}),...(dailyRoom!==undefined?{dailyRoom}:{})};});
+      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),...(c.lastProposalDecision?.at?{lastProposalDecisionAt:c.lastProposalDecision.at}:{}),steps,decisions,actor:promptActor,...(Object.keys(actorContext).length?{actorContext}:{}),...(dailyRoom!==undefined?{dailyRoom}:{})};});
   }
   async platformTaskReadRequirements(prior:AgentActor,options?:{lightweight?:boolean}){
     const lease=prior.agentTaskLease;

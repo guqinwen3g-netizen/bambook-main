@@ -36,7 +36,7 @@ export const BATCHABLE_SAFE_DRAFT_COMMANDS:ReadonlySet<string>=new Set([
   'market.quotation.save',
   'development.saveDraft',
 ]);
-export type PlatformTaskContext={task:AgentTaskView;locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;requiresRead:boolean;requiresReadBeforeWrite?:boolean;steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>;actor?:TokenPayload;actorContext?:{userName?:string;roleLabels?:string[];departments?:string[];companyName?:string};dailyRoom?:boolean};
+export type PlatformTaskContext={task:AgentTaskView;locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;requiresRead:boolean;requiresReadBeforeWrite?:boolean;lastProposalDecisionAt?:string;steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>;actor?:TokenPayload;actorContext?:{userName?:string;roleLabels?:string[];departments?:string[];companyName?:string};dailyRoom?:boolean};
 const names=new Set(['bambook_task','bambook_query','bambook_get','bambook_get_orders','bambook_related','bambook_commands','bambook_manual','bambook_fabric_cost_calc','bambook_preview','bambook_execute','bambook_audit','bambook_mail_receiving','bambook_file_text']);
 
 export function isBatchableSafeDraftPlan(plan:PlatformTaskPlan):boolean{

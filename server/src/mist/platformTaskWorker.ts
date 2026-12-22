@@ -943,7 +943,10 @@ export class MistPlatformTaskWorker{
             if(waitingProposalCount>0){await this.repository.parkPlatformTaskForProposals(actor,'platform-limit-'+job.taskId);platformTaskStream.complete(streamKey);return;}
             await this.repository.agentTaskRuntime(actor,job.workspaceId,'finish',{requestId:'platform-limit-'+job.taskId,outcome:'failed',result:'本次执行已达轮次上限，请核对原业务和已办记录后接续。'});return;
           }
-          const lastAnsweredAt=(context.task.questions??[]).map(q=>q.answeredAt).filter((v):v is string=>typeof v==='string'&&!!v).sort().at(-1);
+          const lastAnsweredAt=[
+            ...(context.task.questions??[]).map(q=>q.answeredAt),
+            context.lastProposalDecisionAt,
+          ].filter((v):v is string=>typeof v==='string'&&!!v).sort().at(-1);
           const loopCheck=detectPlatformTaskLoop(context.steps,{lastAnsweredAt});
           if(loopCheck.status==='break'){
             this.safeOnError('PLATFORM_TASK_LOOP_BREAKER');

@@ -147,6 +147,10 @@ it('W156 Pack3: clamps active option and preserves focus when options shrink, an
 it('W5-B: applies 100dvh maxHeight to Select menu with 100vh fallback when dvh is unsupported', () => {
   const origCSS = globalThis.CSS;
   try {
+    Object.defineProperty(globalThis, 'CSS', {
+      configurable: true,
+      value: { supports: (_prop: string, val: string) => val === '100dvh' || val === '100vh' },
+    });
     const host = render(<MistRoot><Select aria-label="币种" value="USD" options={['USD', 'CNY']} onChange={() => {}} /></MistRoot>);
     pointer(host.querySelector('select')!);
     expect(host.querySelector<HTMLElement>('[role="listbox"]')?.style.maxHeight).toBe('min(360px, calc(100dvh - 16px))');
@@ -158,6 +162,11 @@ it('W5-B: applies 100dvh maxHeight to Select menu with 100vh fallback when dvh i
     const hostFallback = render(<MistRoot><Select aria-label="币种二" value="USD" options={['USD', 'CNY']} onChange={() => {}} /></MistRoot>);
     pointer(hostFallback.querySelector('select')!);
     expect(hostFallback.querySelector<HTMLElement>('[role="listbox"]')?.style.maxHeight).toBe('min(360px, calc(100vh - 16px))');
+
+    Object.defineProperty(globalThis, 'CSS', { configurable: true, value: undefined });
+    const hostNoCss = render(<MistRoot><Select aria-label="币种三" value="USD" options={['USD', 'CNY']} onChange={() => {}} /></MistRoot>);
+    pointer(hostNoCss.querySelector('select')!);
+    expect(hostNoCss.querySelector<HTMLElement>('[role="listbox"]')?.style.maxHeight).toBe('min(360px, calc(100vh - 16px))');
   } finally {
     Object.defineProperty(globalThis, 'CSS', { configurable: true, value: origCSS });
   }

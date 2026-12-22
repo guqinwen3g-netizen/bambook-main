@@ -35,13 +35,13 @@ const VOICE_CANCEL_NEGATION_RE = /(?:(?:不要|别|不用|不必)\s*(?:取消|�
 const VOICE_BUSINESS_OBJ_CN = '(?:销售订单|订单|采购合同|加工合同|采购单|采购|合同|报价单|报价|出运计划|出运单|出运|发货|发运|报关单|报关|退税单|退税|发票|票据|付款|请款|收款|水单|核销|结算|凭证|样品|开发案|客诉|索赔|售后|退货|补发|预留|入库|出库|库存|检验|质检|排产|生产|客户|供应商|产品|邮件|草稿|单据|审批)(?!(?:的)?(?:任务|事项|工作|交办))';
 const VOICE_BUSINESS_OBJ_EN = '(?:orders?|pos?|quotations?|quotes?|procurements?|purchases?|contracts?|shipments?|shipping|customs|invoices?|payments?|vouchers?|receipts?|samples?|claims?|returns?|inventory|stock|production|inspections?|customers?|suppliers?|products?|emails?|drafts?|approvals?)(?!(?:\\s+(?:task|job|work))\\b)';
 const VOICE_PAUSE_BUSINESS_OBJECT_RE = new RegExp(
-  `(?:暂停|先停|停一下|停下)\\s*(?:这[份个条张笔单票批家]?|那[份个条张笔单票批家]?|当前|这个|该|一下)?\\s*(?:[A-Za-z0-9#-]{1,24}\\s*)?${VOICE_BUSINESS_OBJ_CN}`
+  `(?:暂停|先停|停一下|停下)\\s*(?:一下)?\\s*(?:这[份个条张笔单票批家]?|那[份个条张笔单票批家]?|当前|这个|该)?\\s*(?:[A-Za-z0-9#-]{1,24}\\s*)?${VOICE_BUSINESS_OBJ_CN}`
   + `|(?:把|将)\\s*(?:这[份个条张笔单票批家]?|那[份个条张笔单票批家]?|当前|这个|该)?\\s*[^，。！？,.!?]{0,16}${VOICE_BUSINESS_OBJ_CN}[^，。！？,.!?]{0,12}(?:暂停|先停|停一下|停下)`
   + `|\\bpause\\b\\s+(?:the\\s+|this\\s+|that\\s+|my\\s+|our\\s+|current\\s+)?${VOICE_BUSINESS_OBJ_EN}\\b`,
   'i',
 );
 const VOICE_CANCEL_BUSINESS_OBJECT_RE = new RegExp(
-  `(?:取消|终止|停止|停掉|放弃)\\s*(?:这[份个条张笔单票批家]?|那[份个条张笔单票批家]?|当前|这个|该|一下|掉)?\\s*(?:[A-Za-z0-9#-]{1,24}\\s*)?${VOICE_BUSINESS_OBJ_CN}`
+  `(?:取消|终止|停止|停掉|放弃)\\s*(?:一下|掉)?\\s*(?:这[份个条张笔单票批家]?|那[份个条张笔单票批家]?|当前|这个|该)?\\s*(?:[A-Za-z0-9#-]{1,24}\\s*)?${VOICE_BUSINESS_OBJ_CN}`
   + `|(?:把|将)\\s*(?:这[份个条张笔单票批家]?|那[份个条张笔单票批家]?|当前|这个|该)?\\s*[^，。！？,.!?]{0,16}${VOICE_BUSINESS_OBJ_CN}[^，。！？,.!?]{0,12}(?:取消|终止|停掉|停止|放弃)`
   + `|\\b(?:cancel|abort|terminate|stop)\\b\\s+(?:the\\s+|this\\s+|that\\s+|my\\s+|our\\s+|current\\s+)?${VOICE_BUSINESS_OBJ_EN}\\b`,
   'i',

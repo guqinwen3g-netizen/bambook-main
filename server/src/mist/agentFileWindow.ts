@@ -81,7 +81,7 @@ export async function readFileTextWindow(scope:Scope,file:{name:string;mimeType:
  let raw=getCachedFileText(cacheKey,now);
  if(!raw){
   raw=await extractFileText(file,bytes,TEXT_WINDOW_MAX+1,p.page);
-  setCachedFileText(cacheKey,raw,Date.now());
+  if(raw.kind!=='unreadable')setCachedFileText(cacheKey,raw,Date.now());
  }
  const content=raw.text.slice(0,TEXT_WINDOW_MAX),pdf=raw.kind==='pdf',morePages=!!raw.window&&raw.window.end<(raw.pages??0);
  if(!pdf&&p.page!==1||p.offset>content.length||p.offset>0&&/[\uDC00-\uDFFF]/.test(content[p.offset]??''))throw new RangeError('附件续读位置超出当前正文');

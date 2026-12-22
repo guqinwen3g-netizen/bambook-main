@@ -1711,8 +1711,12 @@ it('W5-C: offers downstream shipment jump on passed production and released inco
     { id: 'l-qc-dom', orderId: 'o-qc-dom', name: '衬衫', style: 'DM-1', img: 'coat', qty: 50, unit: '件', price: 50, made: 50, qc: 50 } as any,
   );
   s.productions.push({ id: 'p-qc-exp', code: 'PR-QC-EXP', orderId: 'o-qc-exp', lineId: 'l-qc-exp', factory: '合成工厂', qty: 100, pct: 100, col: 'done', due: '2026-10-30' } as any);
+  s.fulfillment.productionFacts = [
+    ...(s.fulfillment.productionFacts ?? []),
+    { productionId: 'p-qc-exp', sizes: [{ size: 'M', quantity: 100 }], completion: { quantity: 100, date: '2026-10-11', evidence: '已完工', actor: '业务', at: '2026-10-11T00:00:00Z', sizeQuantities: [{ size: 'M', quantity: 100 }] } } as any,
+  ];
   s.fulfillment.qcReports.push(
-    { id: 'rep-prod-ok', taskId: 'qc-prod-ok', result: 'pass', report: 'OK', opinion: '合格', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any,
+    { id: 'rep-prod-ok', taskId: 'qc-prod-ok', scopeRevision: 1, result: 'pass', report: 'OK', opinion: '合格', measurements: [], sizeChecks: [{ size: 'M', checkedQuantity: 20, result: 'pass', note: '合格' }], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any,
     { id: 'rep-iqc-ok', taskId: 'qc-iqc-ok', result: 'pass', report: 'OK', opinion: '来料合格', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any,
   );
   s.fulfillment.qcTasks.push(
@@ -1738,7 +1742,14 @@ it('W5-C: offers downstream shipment jump on passed production and released inco
   expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
   session.denied.delete('shipments:read');
 
-  // 4) Once order is fully departed -> hidden
+  // 4) Held production branch hides shipment button
+  const factRow = s.fulfillment.productionFacts!.find(f => f.productionId === 'p-qc-exp') as any;
+  factRow.hold = { category: 'quality', reason: '暂停核验', actor: '业务', at: '2026-10-12T03:00:00Z' };
+  render('qc-prod-ok');
+  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+  delete factRow.hold;
+
+  // 5) Once order line is fully departed -> hidden
   s.fulfillment.shipments.push({ id: 'shp-done', code: 'SHP-DONE', state: 'departed', lines: [{ orderId: 'o-qc-exp', lineId: 'l-qc-exp', quantity: 100 }] } as any);
   render('qc-prod-ok');
   expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();

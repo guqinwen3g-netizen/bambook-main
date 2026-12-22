@@ -25,6 +25,7 @@ import { ModuleEditorPage, ModuleEditorDialog, type ModuleEditorSpec } from './m
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { PRODUCTION_HOLD_CATEGORIES, fulfillmentProductionColumn, fulfillmentProductionQcPassed, productionCompletionReversalBlocker, type FulfillmentQcTask, type FulfillmentSampleRole, type FulfillmentSizeQuantity } from '../../../../server/src/shared/mistFulfillment';
 import { isDomesticOrder } from '../../../../server/src/shared/mistDomesticTrade';
+import { lineShipping } from './orderLineTrack';
 import { mistDate } from './OrderListPage';
 import { productionReleaseGate, productionRiskText, type GateSampleMeta } from './productionGate';
 import { productionSampleRequirements } from '../../../../server/src/shared/mistProductionSamples';
@@ -131,15 +132,27 @@ export function ProductionPage() {
   const selectedIdRef = React.useRef<string | null>(selectedId);
   selectedIdRef.current = selectedId;
   const pickedFromBoardRef = React.useRef<string | null>(null);
+  const syncedProdRouteIdRef = React.useRef<string | null>(null);
   const openProduction = (id: string) => {
-    pickedFromBoardRef.current = id;
-    setSelectedId(id);
-    go('production-board', id, undefined, { keepScroll: true });
+    const apply = () => {
+      pickedFromBoardRef.current = id;
+      syncedProdRouteIdRef.current = id;
+      setSelectedId(id);
+      go('production-board', id, undefined, { keepScroll: true });
+    };
+    if (selectedIdRef.current && selectedIdRef.current !== id && draftDirtyRef.current) {
+      unsaved.guard(apply);
+      return;
+    }
+    apply();
   };
   const closeProduction = () => {
     pickedFromBoardRef.current = null;
     setSelectedId(null);
-    go('production-board', undefined, undefined, { keepScroll: true });
+    if (route.id || route.productionId || syncedProdRouteIdRef.current) {
+      syncedProdRouteIdRef.current = null;
+      go('production-board', undefined, undefined, { keepScroll: true });
+    }
   };
   const pendingDraftSyncRef = React.useRef<{ productionId: string; epoch: number; scope: string; targetRevision?: number } | null>(null);
   const runWithRevision = (command: Parameters<typeof run>[0], expectedRevision: number | undefined) => {
@@ -706,7 +719,7 @@ export function ProductionPage() {
       {!nok&&!awaitingBusiness&&conditionalQc&&<Banner variant="notice" tone="warn" title={uiText(conditionalQc.kind==='patrol'?"巡检 QC 有保留":"生产 QC 有保留")} actions={<Button onClick={()=>go('qc-workbench',conditionalQc.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:conditionalQc.kind})}>{uiText("查看 QC 结论")}</Button>}>{conditionalQc.code}{` · ${uiText('已由业务处理')}`}</Banner>}
       {fact?.hold&&<Banner variant="status" tone="warn" title={uiText("生产已异常暂停")}>{PRODUCTION_HOLD_CATEGORIES[fact.hold.category]}：{fact.hold.reason}（{fact.hold.actor} · {safeBusinessDate(fact.hold.at)}{uiText("）")}</Banner>}
       {!nok&&!awaitingBusiness&&!conditionalQc&&!fact?.hold&&fact?.release&&fact?.completion&&!selectedQcPassed&&canQc&&<Banner variant="status" tone="accent" title={uiText('已登记完工 · 待完成尾期 QC')} actions={<Button size="sm" icon={BadgeCheck} iconRight={ArrowRight} onClick={()=>go('qc-workbench',pendingProdQc?.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:'production'})}>{uiText('进入尾期 QC')}</Button>} />}
-      {!nok&&!awaitingBusiness&&!conditionalQc&&!fact?.hold&&fact?.release&&fact?.completion&&selectedQcPassed&&!selectedInternal&&canShipments&&selectedOrder&&<Banner variant="status" tone="ok" title={uiText(selectedDomestic?'已完工且 QC 放行 · 可安排发货':'已完工且 QC 放行 · 可排入出运')} actions={<>{!selectedDomestic&&<Button size="sm" icon={CalendarClock} iconRight={ArrowRight} onClick={()=>go('shipments',undefined,{section:'plans',customerId:selectedOrder.customerId,orderLineId:selected!.lineId,productionId:selected!.id})}>{uiText('排入出运计划')}</Button>}<Button size="sm" variant={selectedDomestic?undefined:'quiet'} icon={Ship} onClick={()=>go('shipments',undefined,{section:'order:'+selectedOrder.id,customerId:selectedOrder.customerId,orderLineId:selected!.lineId,productionId:selected!.id})}>{uiText(selectedDomestic?'安排国内发货':'发起正式出运')}</Button></>} />}
+      {!nok&&!awaitingBusiness&&!fact?.hold&&fact?.release&&fact?.completion&&selectedQcPassed&&!selectedInternal&&canShipments&&selectedOrder&&(!selectedOrderLine||lineShipping(state,selectedOrderLine).departed<selectedOrderLine.qty)&&<Banner variant="status" tone="ok" title={uiText(selectedDomestic?'已完工且 QC 放行 · 可安排发货':'已完工且 QC 放行 · 可排入出运')} actions={<>{!selectedDomestic&&<Button size="sm" icon={CalendarClock} iconRight={ArrowRight} onClick={()=>go('shipments',undefined,{section:'plans',customerId:selectedOrder.customerId,orderLineId:selected!.lineId,productionId:selected!.id})}>{uiText('排入出运计划')}</Button>}<Button size="sm" variant={selectedDomestic?undefined:'quiet'} icon={Ship} onClick={()=>go('shipments',undefined,{section:'order:'+selectedOrder.id,customerId:selectedOrder.customerId,orderLineId:selected!.lineId,productionId:selected!.id})}>{uiText(selectedDomestic?'安排国内发货':'发起正式出运')}</Button></>} />}
       {!fact?.release&&<div className="mist-col" style={{gap:6}} data-release-gate><div className="mist-row" style={{justifyContent:'space-between',alignItems:'center'}}><b className="mist-h3">{uiText(finishedSupply?'供货核对':selectedDomain==='fabric'?'量产核对':'开产核对')}</b>{canRelease&&<Button variant={releasePrimary?"primary":undefined} disabled={!!gateBlocked} title={uiText(gateBlocked?`${gateBlocked.label}：${gateBlocked.detail}`:undefined)} data-ai-guide="production.release" data-ai-guide-label={uiText(releaseLabel)} data-ai-sensitive="false" onClick={openRelease}>{uiText(releaseLabel)}</Button>}</div><Checklist items={gate.map(item=>{
         const meta=item.sampleMeta;
         const canQuickRegister=!item.ok&&!!meta&&!meta.sampleId&&canSample&&!!selected&&!selected.closed;

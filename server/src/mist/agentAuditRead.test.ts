@@ -613,4 +613,24 @@ describe('Audit deltas use current section, field and row visibility',()=>{
     expect(JSON.stringify(humanSetDetail.changes)).toContain('6222021098765432');
     expect(JSON.stringify(humanSetDetail.changes)).toContain('MOCKCNSHXXX');
   });
+
+  it('W5-A Red Team: masks single-element seriesAddons/finishAddons/compositions overrides and quotation profit deltas without sensitive:profit', () => {
+    const before = empty();
+    (before.platform as any).fabricCostStandards = [{ id: 'fcs-1', version: 1, active: true, seriesAddons: [{ id: 'sa-1', name: '提花', feePerMeter: 2.1 }], finishAddons: [{ id: 'fa-1', name: '防水', feePerMeter: 1.3 }] }];
+    (before.platform as any).fabricCostSnapshots = [{ id: 'snap-1', input: { compositions: [{ fiberKey: 'wool', pct: 100, overridePricePerKg: 95 }] } }];
+    (before.market as any).quotations = [{ id: 'q-1', code: 'QT-1', lines: [{ id: 'l-1', price: 32, cost: 20, marginFloor: 15 }], costingSnapshots: [{ id: 'cs-1', unitCost: 20, targetPercent: 25, marginPercent: 22 }], approval: { details: [{ label: '金额', value: 'USD 3200' }, { label: '毛利率', value: '22%' }] } }];
+
+    const after = structuredClone(before);
+    (after.platform as any).fabricCostStandards[0].seriesAddons.push({ id: 'sa-2', name: '色织', feePerMeter: 3.9 });
+    (after.platform as any).fabricCostSnapshots[0].input.compositions[0].overridePricePerKg = 118;
+    (after.market as any).quotations[0].costingSnapshots[0].marginPercent = 29;
+    (after.market as any).quotations[0].lines[0].marginFloor = 19;
+    (after.market as any).quotations[0].approval.details.push({ label: '核算依据', value: '目标毛利率 29%' });
+
+    const fabRec = audit(before, after, { type: 'platform.fabricCost.standard.save', payload: { id: 'fcs-1' } }, 'u-sales');
+    const pricingReader = actor(['pricing:read', 'quotations:read', 'audit:read'], 'u-sales');
+    const fabDetail = view(fabRec, after, pricingReader);
+    expect(JSON.stringify(fabDetail.changes)).not.toMatch(/3\.9|118|29%|marginPercent|marginFloor|核算依据/);
+    expect(JSON.stringify(fabDetail.changes)).toContain('色织');
+  });
 });

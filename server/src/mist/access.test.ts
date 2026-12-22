@@ -2673,4 +2673,77 @@ describe('W177 internalSupply.markupPercent read-side redaction', () => {
     expect(taxOutput).not.toContain('10000.00');
     expect(taxOutput).not.toContain('1300.00');
   });
+
+  it('W5-A Red Team: strips outer proposal sibling sensitive keys, masks quotation profit without sensitive:profit, covers market.import/email.followUp/email.server.send.begin, and masks fabricCost output text', () => {
+    const state = createMistState(context, 'empty');
+    state.email = {
+      accounts: [{ id: 'acc-shared', kind: 'shared', ownerId: 'owner', address: 'team@example.test', memberIds: ['u-sales'] }],
+      messages: [{ id: 'msg-s1', accountId: 'acc-shared', subject: '报价', bodyText: 'ok', from: 'c@example.test', to: ['team@example.test'], date: '2026-10-01T00:00:00Z' }],
+      drafts: [{ id: 'dr-s1', accountId: 'acc-shared', subject: '报价', body: 'ok', to: ['c@example.test'] }],
+      sends: [],
+      templates: [],
+    } as any;
+
+    const noCost = actor(['products:read', 'quotations:read', 'emails:read', 'ai:chat'], 'u-sales');
+    const pricingNoProfit = actor(['pricing:read', 'quotations:read', 'sensitive:cost', 'ai:chat'], 'u-pricing');
+    const pricingAdmin = actor(['pricing:read', 'pricing:admin', 'ai:chat'], 'u-admin');
+
+    // 1) Outer sibling scalar sensitive keys on agent.proposal.create are stripped
+    const outerSibling = maskSensitiveCommandInput(
+      noCost,
+      'agent.proposal.create',
+      {
+        pricePerKg: 120,
+        weavingFeePerMeter: 4.5,
+        command: {
+          type: 'platform.fabricCost.standard.save',
+          feePerMeter: 3.8,
+          payload: {
+            id: 'fcs-rt',
+            seriesAddons: [{ id: 's1', name: '提花 工费 2.5 元/米', feePerMeter: 2.5 }, '原始加工费 9.8 元/米'],
+            finishAddons: [{ id: 'f1', name: '防水 整理费 1.8 元/米', feePerMeter: 1.8, requiresBackingMaterialPrice: true }],
+          },
+        },
+      },
+      { state },
+    );
+    expect(outerSibling).not.toHaveProperty('pricePerKg');
+    expect(outerSibling).not.toHaveProperty('weavingFeePerMeter');
+    expect((outerSibling as any).command).not.toHaveProperty('feePerMeter');
+    expect(JSON.stringify(outerSibling)).not.toMatch(/120|4\.5|3\.8|2\.5|9\.8|1\.8/);
+
+    // 2) pricing:admin keeps fabricCost readable for proposal confirm, while pricing:read without sensitive:cost masks output
+    const adminFab = maskSensitiveCommandInput(pricingAdmin, 'platform.fabricCost.material.save', { name: '羊毛', pricePerKg: 120 }, { state });
+    expect(adminFab.pricePerKg).toBe(120);
+    const fabOut = maskCommandOutputText(noCost, 'platform.fabricCost.standard.save', '已保存核价标准「保密厂标准」：织造费 3.45 元/米（标准 合成厂A）');
+    expect(fabOut).not.toMatch(/3\.45|保密厂标准|合成厂A/);
+
+    // 3) pricing:read + sensitive:cost WITHOUT sensitive:profit masks quotation profit fields while preserving unit cost
+    const quoteProfitMasked = maskSensitiveCommandInput(
+      pricingNoProfit,
+      'market.quotation.costing.save',
+      { unitCost: 22.5, targetPercent: 28, marginPercent: 26, profitMargin: 24, markupPercent: 30, marginFloor: 18, strategyBasis: '目标毛利率 26%' },
+      { state },
+    );
+    expect(quoteProfitMasked.unitCost).toBe(22.5);
+    expect(quoteProfitMasked).not.toHaveProperty('targetPercent');
+    expect(quoteProfitMasked).not.toHaveProperty('marginPercent');
+    expect(quoteProfitMasked).not.toHaveProperty('profitMargin');
+    expect(quoteProfitMasked).not.toHaveProperty('markupPercent');
+    expect(quoteProfitMasked).not.toHaveProperty('marginFloor');
+    expect(quoteProfitMasked).not.toHaveProperty('strategyBasis');
+
+    // 4) market.import (product) strips cost, non-product import untouched; email.followUp / email.server.send.begin mask shared mailbox cost
+    const prodImport = maskSensitiveCommandInput(noCost, 'market.import', { kind: 'product', rows: [{ name: '测试面料', cost: 18.8 }] }, { state });
+    expect(JSON.stringify(prodImport)).not.toContain('18.8');
+    const custImport = maskSensitiveCommandInput(noCost, 'market.import', { kind: 'customer', rows: [{ name: '测试客户', cost: 18.8 }] }, { state });
+    expect(JSON.stringify(custImport)).toContain('18.8');
+
+    const followUp = maskSensitiveCommandInput(noCost, 'email.followUp', { id: 'msg-s1', note: '客户报价 USD 45，成本 22 CNY，采购价 19 CNY' }, { state });
+    expect((followUp as any).note).toContain('USD 45');
+    expect((followUp as any).note).not.toMatch(/22 CNY|19 CNY/);
+    const sendBegin = maskSensitiveCommandInput(noCost, 'email.server.send.begin', { draftId: 'dr-s1', body: '报价 USD 50，工厂价 28 CNY' }, { state });
+    expect((sendBegin as any).body).toContain('USD 50');
+    expect((sendBegin as any).body).not.toContain('28 CNY');
+  });
 });

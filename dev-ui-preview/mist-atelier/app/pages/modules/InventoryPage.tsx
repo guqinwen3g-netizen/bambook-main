@@ -344,15 +344,17 @@ export function InventoryPage() {
   const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [stateFilter, setStateFilter] = React.useState<StateFilter>('all'), [sourceFilter, setSourceFilter] = React.useState<SourceFilter>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(incomingStock ? incomingStock.id : null), [drawer, setDrawer] = React.useState(!!incomingStock);
   const pickedFromListRef = React.useRef<string | null>(null);
+  const syncedStockRouteIdRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (incomingStock) {
       setPicked(incomingStock.id);
+      setDrawer(true);
       if (pickedFromListRef.current === incomingStock.id) {
         pickedFromListRef.current = null;
       } else {
         setDomainChoice(null);
       }
-    } else if (!route.id) {
+    } else {
       pickedFromListRef.current = null;
       setPicked(null);
       setDrawer(false);
@@ -679,13 +681,19 @@ export function InventoryPage() {
     pickedFromListRef.current = stock.id;
     setPicked(stock.id);
     setDrawer(true);
-    go('inventory', stock.id, routeTarget, { keepScroll: true });
+    if (!receipt) {
+      syncedStockRouteIdRef.current = stock.id;
+      go('inventory', stock.id, routeTarget, { keepScroll: true });
+    }
   };
   const closeDrawer = () => {
     pickedFromListRef.current = null;
     setDrawer(false);
     setPicked(null);
-    go('inventory', undefined, routeTarget, { keepScroll: true });
+    if (!receipt && (route.id || syncedStockRouteIdRef.current)) {
+      syncedStockRouteIdRef.current = null;
+      go('inventory', undefined, routeTarget, { keepScroll: true });
+    }
   };
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStateFilter('all'); setPicked(null); setDrawer(false); if (route.id && !receipt) go('inventory', undefined, routeTarget, { keepScroll: true }); };
   const stateCount = (value: StateFilter) => stateCounts[value];

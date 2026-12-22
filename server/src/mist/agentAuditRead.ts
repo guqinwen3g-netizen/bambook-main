@@ -5,7 +5,7 @@ import type { MistState } from '../shared/mistWorkspace';
 import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import type { AgentAuditDetail, AgentAuditEntry, AgentAuditVisibleChange } from '../shared/mistAgentAudit';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel } from '../shared/mistAgentAudit';
-import { MIST_READ_SECTIONS, isPlainObject, maskAgentBankValue, maskSensitiveCommandInput, unwrapProposalCommand } from './access';
+import { MIST_READ_SECTIONS, canReadFabricCost, isPlainObject, maskAgentBankValue, maskQuotationProfitText, maskSensitiveCommandInput, unwrapProposalCommand } from './access';
 import { AGENT_OBJECT_TYPES, maskFabricCostCalcResult } from './agentRead';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, agentAuditReceiptId, redactAgentAuditValue, type AgentCommandAudit, type AgentAuditChange } from './agentAudit';
 
@@ -294,11 +294,15 @@ function projectFabricCostAuditChangeValue(path: string[], value: any, actor: To
     if (topField === 'finishAddons' && keySegments.length > 1) {
       return ['id', 'name', 'requiresBackingMaterialPrice'].includes(keySegments[1]) ? value : undefined;
     }
-    if (topField === 'seriesAddons' && Array.isArray(value)) {
-      return value.filter((a: any) => plain(a) && typeof a.id === 'string').map((a: any) => ({ id: a.id, ...(typeof a.name === 'string' ? { name: a.name } : {}) }));
+    if (topField === 'seriesAddons') {
+      if (Array.isArray(value)) return value.filter((a: any) => plain(a) && typeof a.id === 'string').map((a: any) => ({ id: a.id, ...(typeof a.name === 'string' ? { name: a.name } : {}) }));
+      if (plain(value)) return { ...(typeof value.id === 'string' ? { id: value.id } : {}), ...(typeof value.name === 'string' ? { name: value.name } : {}) };
+      return undefined;
     }
-    if (topField === 'finishAddons' && Array.isArray(value)) {
-      return value.filter((a: any) => plain(a) && typeof a.id === 'string').map((a: any) => ({ id: a.id, ...(typeof a.name === 'string' ? { name: a.name } : {}), ...(a.requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}) }));
+    if (topField === 'finishAddons') {
+      if (Array.isArray(value)) return value.filter((a: any) => plain(a) && typeof a.id === 'string').map((a: any) => ({ id: a.id, ...(typeof a.name === 'string' ? { name: a.name } : {}), ...(a.requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}) }));
+      if (plain(value)) return { ...(typeof value.id === 'string' ? { id: value.id } : {}), ...(typeof value.name === 'string' ? { name: value.name } : {}), ...(value.requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}) };
+      return undefined;
     }
     return value;
   }
@@ -313,12 +317,73 @@ function projectFabricCostAuditChangeValue(path: string[], value: any, actor: To
     const allowedResultFields = new Set(['standardId', 'standardVersion', 'finalExFactoryPriceCny', 'needsManualReview', 'reviewReasons', ...(canSeeSupplierQuote ? ['quoteComparison'] : [])]);
     return allowedResultFields.has(keySegments[1]) ? value : undefined;
   }
-  if (topField === 'input' && keySegments.length === 1 && plain(value)) {
-    return redactFabricCostSnapshotRow({ input: value }, canSeeSupplierQuote)?.input;
+  if (topField === 'input' && keySegments.length === 1) {
+    return plain(value) ? redactFabricCostSnapshotRow({ input: value }, canSeeSupplierQuote)?.input : undefined;
+  }
+  if (topField === 'input' && keySegments[1] === 'compositions') {
+    if (keySegments.length > 2) return keySegments[2] === 'overridePricePerKg' ? undefined : value;
+    if (Array.isArray(value)) return value.map((c: any) => (plain(c) ? (({ overridePricePerKg: _o, ...cr }) => cr)(c) : undefined)).filter((c: any) => c !== undefined);
+    if (plain(value)) return (({ overridePricePerKg: _o, ...cr }) => cr)(value);
+    return undefined;
   }
   if (topField === 'input' && keySegments[1] === 'customSpecialAddons') {
-    if (keySegments.length === 2 && Array.isArray(value)) return value.map((a: any) => (plain(a) ? { name: a.name } : a));
-    return keySegments[2] === 'name' ? value : undefined;
+    if (keySegments.length > 2) return keySegments[2] === 'name' ? value : undefined;
+    if (Array.isArray(value)) return value.map((a: any) => (plain(a) ? { ...(typeof a.name === 'string' ? { name: a.name } : {}) } : undefined)).filter((a: any) => a !== undefined);
+    if (plain(value)) return { ...(typeof value.name === 'string' ? { name: value.name } : {}) };
+    return undefined;
+  }
+  return value;
+}
+
+const QUOTE_PROFIT_AUDIT_KEYS = new Set([
+  'targetPercent', 'marginPercent', 'profitMargin', 'markupPercent',
+  'marginFloor', 'minMarginPercent', 'strategyBasis', 'pricingTrialId', 'pricingTrialRefs',
+]);
+const QUOTE_PROFIT_DETAIL_LABEL_RE = /(?:毛利|利润|加成|加价|底价|底线|核算依据|定价试算|margin|profit|markup)/i;
+
+function stripQuotationProfitAuditNode(value: any, parentKey?: string): any {
+  if (typeof value === 'string') return maskQuotationProfitText(value);
+  if (Array.isArray(value)) {
+    if (parentKey === 'details') {
+      return value
+        .filter((d: any) => !(plain(d) && typeof d.label === 'string' && QUOTE_PROFIT_DETAIL_LABEL_RE.test(d.label)))
+        .map((d: any) => stripQuotationProfitAuditNode(d));
+    }
+    return value.map((item: any) => stripQuotationProfitAuditNode(item));
+  }
+  if (!plain(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (QUOTE_PROFIT_AUDIT_KEYS.has(k)) continue;
+    out[k] = stripQuotationProfitAuditNode(v, k);
+  }
+  return out;
+}
+
+function projectQuotationProfitAuditChangeValue(path: string[], value: any): any {
+  if (value === undefined) return undefined;
+  if (path[0] !== 'k:market' || path[1] !== 'k:quotations') return value;
+  const keySegments = path.slice(2).filter(p => p.startsWith('k:')).map(p => p.slice(2));
+  if (keySegments.some(k => QUOTE_PROFIT_AUDIT_KEYS.has(k))) return undefined;
+  const topField = keySegments[0];
+  if ((topField === 'approval' || topField === 'approvalHistory') && keySegments[1] === 'details') {
+    if (Array.isArray(value)) {
+      return value
+        .filter((d: any) => !(plain(d) && typeof d.label === 'string' && QUOTE_PROFIT_DETAIL_LABEL_RE.test(d.label)))
+        .map((d: any) => stripQuotationProfitAuditNode(d));
+    }
+    if (plain(value) && typeof value.label === 'string' && QUOTE_PROFIT_DETAIL_LABEL_RE.test(value.label)) return undefined;
+    return stripQuotationProfitAuditNode(value);
+  }
+  if (
+    keySegments.length === 0
+    || topField === 'costingSnapshots'
+    || topField === 'lines'
+    || topField === 'approval'
+    || topField === 'approvalHistory'
+    || topField === 'feedback'
+  ) {
+    return stripQuotationProfitAuditNode(value, keySegments.at(-1));
   }
   return value;
 }
@@ -327,7 +392,8 @@ function projectFabricCostAuditChangeValue(path: string[], value: any, actor: To
 export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayload; current:MistState; visible:MistState; project:(s:MistState)=>MistState; permission:(c:any)=>string|readonly string[]|null; unrestricted:boolean; offset:number; limit:number; includeCommand:boolean }): AgentAuditDetail {
   const {actor,current}=input,visible=auditReadView(input.visible),project=(s:MistState)=>auditReadView(input.project(s));
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
-  const hideFabricCost = !hasScope(actor, 'sensitive:cost' as any);
+  const hideFabricCost = !canReadFabricCost(actor);
+  const hideQuoteProfit = !hasScope(actor, 'sensitive:profit' as any);
   const hasSnapshotChanges=a.changes.some(c=>c.operation!=='reorder' && !SYSTEM.has(c.path[0]?.slice(2)));
   const before=structuredClone(current),after=hasSnapshotChanges?structuredClone(current):before;
   if(hasSnapshotChanges){
@@ -357,6 +423,9 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
       } else projected=visibleHistoricalValue(c[side],projected);
       if(projected!==undefined&&hideFabricCost){
         projected=projectFabricCostAuditChangeValue(c.path,projected,actor);
+      }
+      if(projected!==undefined&&hideQuoteProfit){
+        projected=projectQuotationProfitAuditChangeValue(c.path,projected);
       }
       if(projected!==undefined&&isAgent){
         projected=maskAgentBankValue(projected,lastKey);

@@ -1101,7 +1101,11 @@ it('W5-B: supports Dialog/Drawer preserveTitle, 100dvh dropdown maxHeight with f
     expect(h.querySelector('.mist-drawer-h b')?.textContent).toBe('审批');
     cleanups.pop()!();
 
-    // Dropdown maxHeight uses 100dvh by default and falls back to 100vh when CSS.supports('height', '100dvh') is false
+    // Dropdown maxHeight uses 100dvh when supported and falls back to 100vh when unsupported or CSS is unavailable
+    Object.defineProperty(globalThis, 'CSS', {
+      configurable: true,
+      value: { supports: (_prop: string, val: string) => val === '100dvh' || val === '100vh' },
+    });
     const ddHost = render(<MistRoot><Dropdown label="状态" value="a" options={[{ value: 'a', label: '甲' }]} onChange={() => {}} /></MistRoot>);
     click(ddHost.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!);
     expect(ddHost.querySelector<HTMLElement>('[role="menu"]')?.style.maxHeight).toBe('calc(100dvh - 16px)');
@@ -1114,6 +1118,12 @@ it('W5-B: supports Dialog/Drawer preserveTitle, 100dvh dropdown maxHeight with f
     const ddFallbackHost = render(<MistRoot><Dropdown label="状态" value="a" options={[{ value: 'a', label: '甲' }]} onChange={() => {}} /></MistRoot>);
     click(ddFallbackHost.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!);
     expect(ddFallbackHost.querySelector<HTMLElement>('[role="menu"]')?.style.maxHeight).toBe('calc(100vh - 16px)');
+    cleanups.pop()!();
+
+    Object.defineProperty(globalThis, 'CSS', { configurable: true, value: undefined });
+    const ddNoCssHost = render(<MistRoot><Dropdown label="状态" value="a" options={[{ value: 'a', label: '甲' }]} onChange={() => {}} /></MistRoot>);
+    click(ddNoCssHost.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!);
+    expect(ddNoCssHost.querySelector<HTMLElement>('[role="menu"]')?.style.maxHeight).toBe('calc(100vh - 16px)');
     cleanups.pop()!();
 
     // Verify dual-viewport CSS rules

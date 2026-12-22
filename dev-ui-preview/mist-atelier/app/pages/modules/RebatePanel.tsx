@@ -333,6 +333,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   const optionalWorkspace = useOptionalMistWorkspace();
   const nav = useOptionalNav();
   const canOpenFinance = !!nav && (!session || session.canAccessView?.(View.PaymentVouchers) !== false);
+  const canRecordReceipt = canOpenFinance && (!session || session.hasPermission('vouchers:write'));
   const effectiveScopeKey = `${scopeKey ?? `${session?.sessionKey ?? session?.user?.id ?? ''}\0${optionalWorkspace?.workspace?.id ?? ''}`}`;
   const revLock = useLockedRevision(effectiveScopeKey, workspaceRevision ?? optionalWorkspace?.workspace?.revision);
   const { claim, candidates, skippedCount, exportDate, rate, plan, planError, byItems, preview, previewKnown } = rebateSummary(state, c);
@@ -494,7 +495,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       { label: '勾稽到账', icon: Landmark, primary: claim.state === 'approved', sensitive: false, onClick: () => open(receiveSpec(revLock.captureRevision())), reason: !receipts.length ? '没有未分配的人民币到账流水，请先导入退税到账水单' : false, hidden: masked||!canReconcile||done },
       { label: '撤回申报', icon: Undo2, danger: true, sensitive: false, onClick: () => open(withdrawSpec(revLock.captureRevision())), reason: live.length ? '已有到账勾稽，请先冲回' : false, hidden: !canWrite||done },
     ] as ReasonedAction[]} />}
-    {claim.state !== 'withdrawn' && !masked && canReconcile && !done && !receipts.length && canOpenFinance && (
+    {claim.state !== 'withdrawn' && !masked && canReconcile && !done && !receipts.length && canRecordReceipt && (
       <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
         <Button size="sm" variant="quiet" onClick={() => nav!.go('payment-vouchers')}>{uiText('前往登记退税到账')}</Button>
       </div>

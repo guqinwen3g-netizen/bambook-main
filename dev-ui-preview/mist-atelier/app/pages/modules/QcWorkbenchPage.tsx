@@ -548,16 +548,17 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, canShip
   const ownerId = task.source.kind === 'orderLine' ? state.orders.find(order => order.id === (task.source as { orderId: string }).orderId)?.ownerId : undefined;
   const continuable = task.state === 'awaiting_business' || (task.kind === 'sample' && task.businessConfirmation?.result === 'approved' && !task.businessContinued);
   const downstreamShipment = (() => {
-    if (!canShipments || task.source.kind !== 'orderLine') return null;
+    if (!canShipments || sourceBlocker || task.source.kind !== 'orderLine') return null;
     const src = task.source;
     const order = state.orders.find(o => o.id === src.orderId);
-    if (!order || order.governance?.contract?.kind === 'internal' || ['void', 'cancelled'].includes(order.governance?.status || '')) return null;
-    const openOrderLines = state.orderLines.filter(l => l.orderId === order.id && !isLineClosed(l));
-    if (!openOrderLines.length || openOrderLines.every(l => lineShipping(state, l).departed >= l.qty)) return null;
+    if (!order || order.governance?.contract?.kind === 'internal' || order.governance?.status !== 'approved') return null;
+    const currentLine = state.orderLines.find(l => l.id === src.lineId && l.orderId === order.id);
+    if (!currentLine || isLineClosed(currentLine) || lineShipping(state, currentLine).departed >= currentLine.qty) return null;
     const latestReport = reports[0];
     const prodPassed = task.kind === 'production' && (
-      (production && fulfillmentProductionQcPassed(state, production)) ||
-      (task.state === 'reported' && !!latestReport && (latestReport.result === 'pass' || (latestReport.result === 'conditional' && task.businessContinued?.reportId === latestReport.id)))
+      production
+        ? (!production.closed && !fact?.hold && !!fact?.completion && fulfillmentProductionQcPassed(state, production))
+        : (task.state === 'reported' && !!latestReport && (latestReport.result === 'pass' || (latestReport.result === 'conditional' && task.businessContinued?.reportId === latestReport.id)))
     );
     const incomingPassed = task.kind === 'incoming' && !!task.incoming?.releasedAt && isDirectIqcTaskPassed(state, task);
     if (!prodPassed && !incomingPassed) return null;

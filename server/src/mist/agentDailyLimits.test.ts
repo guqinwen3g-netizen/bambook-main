@@ -41,7 +41,7 @@ it('refuses a platform task past the daily task cap, keeps external tasks open, 
 
 it('pauses a running task before the model call that would pass the daily turn cap, then refuses new work until the next day',async()=>{
  vi.stubEnv('MIST_AGENT_DAILY_TURNS_PER_USER','10');
- let mail='';const complete=vi.fn(async()=>tool('bambook_get',{type:'email',id:mail}));const f=await fixture(complete);mail=f.workspace.state.email.messages[0].id;f.worker.start(3_600_000);
+ let turn=0;const complete=vi.fn(async()=>tool('bambook_query',{type:'email',q:`turn-${++turn}`}));const f=await fixture(complete);f.worker.start(3_600_000);
  const task=(await f.create('platform').expect(201)).body.item;
  await f.drain();
  expect(complete).toHaveBeenCalledTimes(10);
@@ -54,7 +54,7 @@ it('pauses a running task before the model call that would pass the daily turn c
 
 it('applies the company cap across everyone and shows it to the company admin',async()=>{
  vi.stubEnv('MIST_AGENT_DAILY_TURNS_PER_COMPANY','10');
- let mail='';const complete=vi.fn(async()=>tool('bambook_get',{type:'email',id:mail}));const f=await fixture(complete);mail=f.workspace.state.email.messages[0].id;f.worker.start(3_600_000);
+ let turn=0;const complete=vi.fn(async()=>tool('bambook_query',{type:'email',q:`turn-${++turn}`}));const f=await fixture(complete);f.worker.start(3_600_000);
  await f.create('platform').expect(201);await f.drain();
  expect(complete).toHaveBeenCalledTimes(10);
  expect(JSON.stringify((await f.create('platform').expect(429)).body)).toContain('公司今日小竹用量已达上限');

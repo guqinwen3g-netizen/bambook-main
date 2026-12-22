@@ -605,15 +605,16 @@ export function FinancePayables() {
   const billAllocations = bill ? (allocationsByBill.get(bill.id) || []) : [];
   const paymentAllocations = payment ? (allocationsByPayment.get(payment.id) || []) : [];
   const canOpenCustoms = session.canAccessView ? session.canAccessView(AppView.Customs) : true;
+  const canOpenRebate = canOpenCustoms && (session.hasPermission('tax:read') || session.hasPermission('tax:write'));
   const canOpenProcurement = session.canAccessView ? session.canAccessView(AppView.Procurement) : true;
   const billRebateCustoms = (() => {
-    if (!state || !bill || bill.status === 'void' || bill.dataError || bill.currency !== 'CNY' || bill.invoiceType !== 'vat-special') return undefined;
+    if (!state || !bill || bill.status === 'void' || bill.held || bill.dataError || bill.currency !== 'CNY' || bill.invoiceType !== 'vat-special') return undefined;
     const orderIds = new Set(bill.lines.map(l => purchaseById.get(l.purchaseId)?.orderId).filter((id): id is string => !!id));
     if (!orderIds.size) return undefined;
     return (state.fulfillment?.customs || []).find(c => {
       if (c.status !== 'cleared') return false;
       const shipment = (state.fulfillment?.shipments || []).find(s => s.id === c.shipmentId);
-      return !!shipment && !isDomesticShipment(state, shipment) && shipment.lines.some(line => orderIds.has(line.orderId));
+      return !!shipment && shipment.state !== 'cancelled' && !isDomesticShipment(state, shipment) && shipment.lines.some(line => orderIds.has(line.orderId));
     });
   })();
   const detail = bill ? <DetailBody data-payable-bill={bill.id} heading={<h2 className="mist-h2">{bill.code}</h2>}>
@@ -635,7 +636,7 @@ export function FinancePayables() {
       { label: '关联结算', onClick: () => { captureRevision('link'); setFailure(''); setLinkId(bill.id); }, reason: !canBill ? '需要票据登记权限' : undefined, hidden: !(canBill) || !bill.held || !!bill.dataError || bill.status === 'void' },
       { label: '申请付款', onClick: () => startRequest(bill.supplierId, bill.id), reason: !canRequest ? '需要付款申请权限' : bill.dataError ? '票据数据待核对，暂不能申请付款' : bill.held ? '待关联结算后才能申请付款' : bill.open <= 0 ? '本票已无未付余额' : availableMinor(bill) <= 0 ? '未付余额已全部在付款申请中' : undefined, hidden: !(canRequest) || bill.status === 'void' },
       { label: '登记索赔扣款', onClick: () => { captureRevision('deduct'); setFailure(''); setDeductId(bill.id); }, reason: !canAllocate ? '需要核销权限（财务）' : bill.dataError ? '票据数据待核对，暂不能扣款' : bill.held ? '待关联结算后才能扣款' : !state || !deductibleRecoveries(state, bill.supplierId, bill.currency).length ? (()=>{const other=state?[...new Set(deductibleRecoveries(state, bill.supplierId).map(x=>x.recovery.currency||''))].filter(Boolean):[];return other.length?`追偿为 ${other.join(' / ')}，本票为 ${bill.currency}，不能直接扣`:'这家供应商没有工厂已同意从货款中扣的追偿';})() : availableMinor(bill) <= 0 ? '本票没有可扣的未付余额' : undefined, hidden: !(canAllocate) || bill.status === 'void' || (!!state && !deductibleRecoveries(state, bill.supplierId).length) },
-      { label: '前往退税申报', onClick: () => go('customs', billRebateCustoms!.id, { section: 'rebate' }), hidden: !billRebateCustoms || !canOpenCustoms },
+      { label: '前往退税申报', onClick: () => go('customs', billRebateCustoms!.id, { section: 'rebate' }), hidden: !billRebateCustoms || !canOpenRebate },
       { label: '作废票据', onClick: () => askReason('void', bill.id), reason: !canBill ? '需要票据登记权限' : state&&billRebateLock(state,bill.id)|| (bill.paid > 0 ? '已有付款分配，请先冲回分配或付款再作废' : bill.deducted > 0 ? '已有索赔扣款，请先冲回扣款再作废' : undefined), hidden: !(canBill) || bill.status === 'void' },
     ]} />
     {!!bill.invoiceTypeHistory?.length&&<RecordDisclosure title="票种核对记录">{bill.invoiceTypeHistory.slice().reverse().map((row,index)=><div key={index}><span>{uiText(SUPPLIER_INVOICE_TYPES[row.invoiceType])} · {row.actor} · {fmtDay(row.at)}</span><p>{row.reason}</p></div>)}</RecordDisclosure>}

@@ -912,9 +912,11 @@ it('W3-A P2-1: subscribes to platformTaskStream for 0ms publishTask on done and 
 it('W5-A P1-5: guards business objects in control intent, backs off transient 5xx poll errors, stops terminal task polling after audio_done, and serializes/dedupes dispatch', async () => {
   // 1) Business-object exclusion in VOICE_CANCEL_INTENT_RE / VOICE_PAUSE_INTENT_RE
   expect(matchesVoiceControlIntent('cancel', '帮我取消订单 SO-123')).toBe(false);
+  expect(matchesVoiceControlIntent('cancel', '取消一下这个订单')).toBe(false);
   expect(matchesVoiceControlIntent('cancel', '把这份报价取消')).toBe(false);
   expect(matchesVoiceControlIntent('cancel', 'cancel the order')).toBe(false);
   expect(matchesVoiceControlIntent('pause', '暂停采购合同')).toBe(false);
+  expect(matchesVoiceControlIntent('pause', '暂停一下这笔付款')).toBe(false);
   expect(matchesVoiceControlIntent('pause', '把这笔发货先暂停')).toBe(false);
   expect(matchesVoiceControlIntent('pause', 'pause procurement')).toBe(false);
   // Genuine task control intents still match

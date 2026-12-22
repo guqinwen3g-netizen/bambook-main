@@ -4,7 +4,7 @@ import { LeadPool } from './LeadPool';
 import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessNow } from '../../runtime/businessClock';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
-import { BackLink, Banner, Button, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Skeleton, Tabs } from '../../../../../components/mist';
+import { BackLink, Banner, Button, EmptyState, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Skeleton, Tabs } from '../../../../../components/mist';
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { lookbookSnapshot, marketBusinessDate, type MarketCampaign, type MarketLead, type MarketLookbook, type MarketProduct } from '../../../../../server/src/shared/mistMarket';
 import { CampaignWorkbench, leadOverdue } from './MarketingPage';
@@ -145,6 +145,13 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
     };
   };
   if (editor) return <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />;
+  if (!w.state) {
+    return <MistPage>
+      <BackLink onClick={onBack}>{uiText('返回')}{uiText(source === 'campaign' ? '营销活动' : '展会')}</BackLink>
+      <PageHeader title={uiText('线索')} />
+      {w.error ? <FailureNotice title="读取失败" detail={w.error} retry={() => void w.refresh()} retryLabel="重新读取" /> : <EmptyState title={uiText('正在读取记录')} compact />}
+    </MistPage>;
+  }
   return <>
     <ModuleWorkbench
       title={ui`${parent?.name || uiText('来源未找到')} · 线索`}

@@ -2159,7 +2159,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
             if (!customs.length && canDocs && !closed) {
               bannerActions = <Button size="sm" icon={Stamp} disabled={locked} onClick={onCreateCustomsDraft}>{uiText('建立报关草稿')}</Button>;
             } else if (onCustoms) {
-              bannerActions = <Button size="sm" iconRight={ArrowRight} onClick={() => onCustoms(customs[0]?.id)}>{uiText(customs.length ? '去完成报关' : '去建立报关')}</Button>;
+              bannerActions = <Button size="sm" iconRight={ArrowRight} onClick={() => onCustoms(customs[0]?.id)}>{uiText(customs.length ? '去完成报关' : canDocs ? '去建立报关' : '查看报关')}</Button>;
             }
           } else if (paymentBlocker && departIssue === paymentBlocker && onFinance && firstOrderId) {
             bannerActions = <Button size="sm" icon={Wallet} iconRight={ArrowRight} onClick={() => onFinance(firstOrderId, s.customerId)}>{uiText('去核对收款')}</Button>;
