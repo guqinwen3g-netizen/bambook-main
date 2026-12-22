@@ -2011,8 +2011,21 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
                 }
                 if (donePayload !== null || streamErr) {
                   clearIdleTimer();
-                  cancelReader();
                   buf = '';
+                  // 等待服务端自然关闭 SSE 流（最多 250ms 兜底），避免提前 reader.cancel() 在浏览器网络层触发虚假 net::ERR_ABORTED
+                  if (!done) {
+                    let closeTimer: ReturnType<typeof setTimeout> | undefined;
+                    await Promise.race([
+                      reader.read().catch(() => ({ done: true, value: undefined })),
+                      new Promise<void>(resolve => {
+                        closeTimer = setTimeout(() => {
+                          cancelReader();
+                          resolve();
+                        }, 250);
+                      }),
+                    ]);
+                    if (closeTimer !== undefined) clearTimeout(closeTimer);
+                  }
                   break;
                 }
                 if (done) {

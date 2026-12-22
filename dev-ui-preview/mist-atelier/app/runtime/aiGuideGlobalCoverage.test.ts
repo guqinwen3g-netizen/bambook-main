@@ -311,4 +311,42 @@ describe('Global DOM coverage & safety guardrails for UI-Agent', () => {
       expect(payablesSrc).toMatch(new RegExp(`data-ai-guide="${key.replace(/\./g, '\\.')}"[^>]*data-ai-sensitive="false"`));
     }
   });
+
+  it('scans Portaled .mist-form-dock FormFooter buttons (including unannotated submit buttons) alongside .mist-canvas full-page forms', () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    const canvas = document.createElement('main');
+    canvas.className = 'mist-canvas';
+    const wizard = document.createElement('div');
+    wizard.className = 'mist-wizard';
+    setBox(wizard, 760, 480);
+
+    const nameInput = document.createElement('input');
+    nameInput.setAttribute('aria-label', '客户名称');
+    setBox(nameInput, 260, 34);
+    wizard.append(nameInput);
+    canvas.append(wizard);
+
+    const formDock = document.createElement('div');
+    formDock.className = 'mist-form-dock';
+    const footer = document.createElement('div');
+    footer.className = 'mist-form-footer';
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.dataset.variant = 'primary';
+    submitBtn.dataset.aiSensitive = 'true';
+    submitBtn.textContent = '创建客户档案';
+    setBox(submitBtn, 120, 36);
+    footer.append(submitBtn);
+    formDock.append(footer);
+
+    root.append(canvas, formDock);
+    document.body.append(root);
+
+    const targets = scanVisibleGuideTargets(root);
+    const submitTarget = targets.find(t => t.label === '创建客户档案');
+    expect(submitTarget).toBeDefined();
+    expect(submitTarget?.sensitive).toBe(true);
+    expect(resolveGuideElement(submitTarget!.key, root)).toBe(submitBtn);
+  });
 });

@@ -721,7 +721,13 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     }
   };
 
-  const collectSemanticFields = (container: ParentNode, inModal: boolean, limit = MAX_GUIDE_TARGETS, tier1Limit = limit) => {
+  const collectSemanticFields = (
+    container: ParentNode,
+    inModal: boolean,
+    limit = MAX_GUIDE_TARGETS,
+    tier1Limit = limit,
+    isFullPageForm = false,
+  ) => {
     const intentTokens = extractIntentTokens(intentHint);
     // 预计算与 AiGuideOverlay.resolveGuideElement 100% 同序的真实文档出现序号（1-based），确保意图重排后 field:<slug>#N 仍精准命中同一 DOM 节点
     const docOccurrenceByNode = new Map<HTMLElement, number>();
@@ -896,8 +902,8 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
             pushSemanticNode(btn, { allowRowSuffix: true, includeRowContext: true });
           }
         }
-        // Tier 2B: 兜底覆盖卡片正文、详情面板等非表格区域中的默认/quiet 普通业务按钮与链接，消除隐形按钮盲区
-        if (results.length < limit) {
+        // Tier 2B: 非全页向导/表单场景下兜底覆盖卡片正文、详情面板等非表格区域中的默认/quiet 普通业务按钮与链接，消除隐形按钮盲区（全页表单内避免无关正文按钮稀释字段与「下一步」权重）
+        if (!isFullPageForm && results.length < limit) {
           const bodyButtons = Array.from(
             container.querySelectorAll<HTMLElement>(
               'button:not(.mist-preset-chip):not([role="tab"]):not([role="radio"]):not([role="checkbox"]):not([role="switch"]), [role="button"]:not(.mist-preset-chip), a[href]',
@@ -1079,15 +1085,22 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     ? Math.max(nonNavSemanticLimit, effectiveMaxTargets - Math.min(navCount, 6))
     : nonNavSemanticLimit;
 
-  // 2. 先采集已打开的 Portal 浮动菜单，再扫描主画布 .mist-canvas 业务控件，补充其余非侧栏区域控件（兼容无外壳的单测与浮层）
+  // 2. 先采集已打开的 Portal 浮动菜单，再扫描主画布 .mist-canvas 与独立挂载的底栏 .mist-form-dock（FormFooter），补充其余非侧栏区域控件（兼容无外壳的单测与浮层）
   collectOpenFloatingMenuItems(false, nonNavSemanticLimit);
+  const formDock = scope.querySelector<HTMLElement>('.mist-form-dock');
   if (canvas) {
     collect(canvas.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, limit: effectiveMaxTargets });
-    collectSemanticFields(canvas, false, nonNavSemanticLimit, tier1Limit);
+    if (formDock) {
+      collect(formDock.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, limit: effectiveMaxTargets });
+    }
+    collectSemanticFields(canvas, false, nonNavSemanticLimit, tier1Limit, hasActiveFullPageForm);
+    if (formDock) {
+      collectSemanticFields(formDock, false, effectiveMaxTargets, effectiveMaxTargets, true);
+    }
   }
   collect(scope.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, limit: effectiveMaxTargets });
   if (!canvas) {
-    collectSemanticFields(scope, false, nonNavSemanticLimit, tier1Limit);
+    collectSemanticFields(scope, false, nonNavSemanticLimit, tier1Limit, hasActiveFullPageForm);
   }
 
   // 3. 最后追加侧边栏 .mist-side 内有权限的 nav.* 跨模块导航锚点（含折叠分组，仍严格拦截元入口）

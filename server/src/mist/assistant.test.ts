@@ -3314,4 +3314,49 @@ describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, a
     }, f.deps);
     expect(dangerRes.guideSteps?.every(s => s.action === 'confirm_gate' && s.requiresConfirm === true)).toBe(true);
   });
+
+  it('truncates stale-tab trailing clicks after an inactive tab switch and auto-appends editor.next after Demo wizard page fills', async () => {
+    const f = fixture();
+    // 1. 跨页签护栏：切到未激活页签「应付待办」后紧跟了旧页签按钮「登记付款」，必须截断尾步并补齐 continueAfterMount: true
+    f.complete.mockResolvedValueOnce(
+      '正在切到应付并打开登记。\n```bambook-guide\n[{"target":"finance.tab.payables","title":"切到应付待办","tip":"切换页签","action":"click"},{"target":"finance.register-payment","title":"登记付款","tip":"旧页签按钮","action":"click"}]\n```',
+    );
+    const tabRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '帮我打开应付里的登记供应商票据',
+        currentView: 'payment-vouchers',
+        pageTargets: [
+          { key: 'finance.tab.receivables', label: '应收待办', kind: 'tab', active: true },
+          { key: 'finance.tab.payables', label: '应付待办', kind: 'tab' },
+          { key: 'finance.register-payment', label: '登记付款', kind: 'button', sensitive: false },
+        ],
+      },
+    }, f.deps);
+    expect(tabRes.guideSteps).toEqual([
+      { target: 'finance.tab.payables', title: '切到应付待办', tip: '切换页签', action: 'click', continueAfterMount: true },
+    ]);
+
+    // 2. 多步向导 Demo 自动推进护栏：模型填完第 1 页必填字段但忘点 editor.next 时自动追加 click editor.next + continueAfterMount
+    f.complete.mockResolvedValueOnce(
+      '正在填入示例客户名称。\n```bambook-guide\n[{"target":"field:客户名称","title":"填写客户名称","tip":"输入示例名称","action":"fill","value":"星海服饰演示有限公司","continueAfterMount":true}]\n```',
+    );
+    const wizardRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '帮我演示新建客户，你可以自己填，因为反正是 demo',
+        currentView: 'crm',
+        continuationMode: true,
+        pageTargets: [
+          { key: 'field:客户名称', label: '客户名称', kind: 'input', required: true },
+          { key: 'field:客户经理', label: '客户经理', kind: 'input', required: true, currentValue: '演示经理' },
+          { key: 'editor.next', label: '下一步', kind: 'button' },
+        ],
+      },
+    }, f.deps);
+    expect(wizardRes.guideSteps).toEqual([
+      { target: 'field:客户名称', title: '填写客户名称', tip: '输入示例名称', action: 'fill', value: '星海服饰演示有限公司' },
+      { target: 'editor.next', title: '进入下一步', tip: '本页已填齐，进入下一步继续', action: 'click', continueAfterMount: true },
+    ]);
+  });
 });
