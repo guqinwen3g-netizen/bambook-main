@@ -499,7 +499,7 @@ const LESSONS = {
   ],
   'xiaozhu-ui-copilot': [
     { profile: 'demo-sales', target: p => p.locator('.mist-ai-capsule'), act: l => l.click() },
-    { target: p => p.getByRole('button', { name: '在当前页引导我' }), act: l => l.click() },
+    { target: p => p.getByRole('textbox', { name: '输入问题' }), act: l => l.fill('教我怎么用这个页面'), value: '教我怎么用这个页面' },
     { target: p => p.locator('.mist-guide-card').getByRole('button', { name: /下一步|结束引导/ }).first(), act: l => l.click() },
     { target: p => p.locator('.mist-ai-capsule'), act: l => l.click() },
     { target: p => p.getByRole('button', { name: '完整版' }), act: l => l.click() },

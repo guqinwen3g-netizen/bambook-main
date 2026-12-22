@@ -66,8 +66,6 @@ export type AssistantDrawerProps = {
   attachmentAccept?: string;
   /** 实时上下文感知摘要（当前页面、业务单据、账号角色）。 */
   contextSummary?: AiContextSummary;
-  /** 点击「在当前页引导我」时触发（浮窗会自动折收为右下角微光胶囊；返回 false 时保持展开）。 */
-  onGuideCurrentPage?: () => boolean | void;
   guideBusy?: boolean;
   /** 原地光晕引导是否正在进行，用于折收胶囊状态提示。 */
   guideActive?: boolean;
@@ -483,7 +481,6 @@ export function AssistantDrawer({
   expandDisabled = false,
   onOpenManual,
   contextSummary,
-  onGuideCurrentPage,
   guideBusy,
   guideActive,
   onStartGuide,
@@ -1147,11 +1144,6 @@ export function AssistantDrawer({
     startSpeechRecognition(Ctor, false);
   };
 
-  const triggerGuideCurrentPage = () => {
-    if (!onGuideCurrentPage || busy || guideBusy) return;
-    if (onGuideCurrentPage() !== false) setMinimized(true);
-  };
-
   const triggerMessageGuide = (steps: readonly AssistantChatGuideStep[]) => {
     if (!onStartGuide || busy || guideBusy) return;
     if (onStartGuide(steps) !== false) setMinimized(true);
@@ -1400,34 +1392,19 @@ export function AssistantDrawer({
           </div>
         </div>
 
-        {(onGuideCurrentPage || (onResumeTakeover && !guideActive)) && (
+        {onResumeTakeover && !guideActive && (
           <div className="mist-ai-float-bar">
-            {onResumeTakeover && !guideActive && (
-              <>
-                <button
-                  type="button"
-                  className="mist-ai-guide-trigger"
-                  disabled={busy || guideBusy}
-                  onClick={triggerResumeTakeover}
-                >
-                  <Icon icon={Sparkles} size="xs" />
-                  <span>{uiText('交回小竹继续')}</span>
-                </button>
-                {onDismissTakeover && (
-                  <IconButton icon={X} label="关闭" size="sm" onClick={onDismissTakeover} />
-                )}
-              </>
-            )}
-            {onGuideCurrentPage && (
-              <button
-                type="button"
-                className="mist-ai-guide-trigger"
-                disabled={busy || guideBusy}
-                onClick={triggerGuideCurrentPage}
-              >
-                <Icon icon={Sparkles} size="xs" />
-                <span>{uiText('在当前页引导我')}</span>
-              </button>
+            <button
+              type="button"
+              className="mist-ai-guide-trigger"
+              disabled={busy || guideBusy}
+              onClick={triggerResumeTakeover}
+            >
+              <Icon icon={Sparkles} size="xs" />
+              <span>{uiText('交回小竹继续')}</span>
+            </button>
+            {onDismissTakeover && (
+              <IconButton icon={X} label="关闭" size="sm" onClick={onDismissTakeover} />
             )}
           </div>
         )}

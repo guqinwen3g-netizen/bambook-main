@@ -739,7 +739,7 @@ describe('AiGuideProvider cross-page continuity and scope isolation', () => {
     expect(isArrivedNavStep({ target: 'nav.tools', title: '工具', tip: '进入工具' }, 'business-tools')).toBe(true);
     expect(isArrivedNavStep({ target: 'nav.orders', title: '订单', tip: '进入订单' }, 'development')).toBe(false);
 
-    // 「在当前页引导我」不含 nav.* 与 topbar.*
+    // 当前页主内容区过滤不含 nav.* 与 topbar.*
     const mixedTargets: GuideTargetDescriptor[] = [
       { key: 'nav.orders', label: '销售订单', kind: 'button' },
       { key: 'topbar.search', label: '全局搜索', kind: 'button' },

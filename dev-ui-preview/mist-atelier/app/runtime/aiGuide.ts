@@ -1666,12 +1666,12 @@ export function buildLocalPageGuideSteps(
   return fallbackSteps;
 }
 
-/** 过滤「在当前页引导我」发往后端的可见锚点：剔除侧栏 nav.* 与顶栏 topbar.*，防止引导打回左侧菜单。 */
+/** 过滤当前页主内容区可见锚点：剔除侧栏 nav.* 与顶栏 topbar.*，防止页内续接打回左侧菜单。 */
 export function filterCurrentPageGuideTargets(targets: readonly GuideTargetDescriptor[]): GuideTargetDescriptor[] {
   return targets.filter(target => !target.key.startsWith('nav.') && !target.key.startsWith('topbar.'));
 }
 
-/** 过滤「在当前页引导我」后端返回的引导步骤：剔除侧栏 nav.* 与顶栏 topbar.*，确保光晕落在主内容区。 */
+/** 过滤当前页主内容区引导步骤：剔除侧栏 nav.* 与顶栏 topbar.*，确保光晕落在主内容区。 */
 export function filterCurrentPageGuideSteps<T extends { target: string }>(steps: readonly T[]): T[] {
   return steps.filter(step => !step.target.startsWith('nav.') && !step.target.startsWith('topbar.'));
 }

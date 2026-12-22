@@ -896,12 +896,6 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   gap: 8px;
   padding: 0 16px 10px;
 }
-.mist-ai-guide-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 16px 10px;
-}
 .mist-ai-guide-trigger {
   display: inline-flex;
   align-items: center;

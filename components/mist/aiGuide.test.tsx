@@ -442,8 +442,7 @@ describe('AiGuideOverlay', () => {
 });
 
 describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-through', () => {
-  it('renders non-blocking floating copilot without scrim, shows context summary, collapses to capsule on guide trigger, and allows underlying clicks', () => {
-    const onGuideCurrentPage = vi.fn();
+  it('renders non-blocking floating copilot without scrim, omits persistent page-guide button, collapses to capsule on reply guide trigger, and allows underlying clicks', () => {
     const onStartGuide = vi.fn();
     const onPageClick = vi.fn();
     const onClose = vi.fn();
@@ -460,7 +459,6 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
           onClose={onClose}
           onSend={() => {}}
           contextSummary={{ pageLabel: '订单详情', recordLabel: 'SO-F-26-001', roleLabel: '跟单业务员' }}
-          onGuideCurrentPage={onGuideCurrentPage}
           onStartGuide={onStartGuide}
           messages={[
             { role: 'assistant', content: <p>已为你整理操作步骤。</p>, guideSteps: steps },
@@ -474,6 +472,10 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     const dialog = host.querySelector<HTMLElement>('.mist-ai-float[role="dialog"]')!;
     expect(dialog).not.toBeNull();
     expect(dialog.getAttribute('aria-modal')).toBe('false');
+
+    // 不在输入框上方常驻渲染「在当前页引导我」按钮，引导由自然对话触发
+    expect(dialog.querySelector('.mist-ai-float-bar')).toBeNull();
+    expect(Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('在当前页引导我'))).toBeUndefined();
 
     const underlying = Array.from(host.querySelectorAll('button')).find(b => b.textContent === '底层页面按钮')!;
     act(() => underlying.click());
@@ -496,13 +498,6 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     // 点击胶囊随时重新展开
     act(() => capsule.click());
     expect(host.querySelector('.mist-ai-float')).not.toBeNull();
-
-    // 点击「在当前页引导我」→ 触发引导且浮窗再次自动折收为胶囊
-    const currentPageBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('在当前页引导我'))!;
-    expect(currentPageBtn).toBeDefined();
-    act(() => currentPageBtn.click());
-    expect(onGuideCurrentPage).toHaveBeenCalledTimes(1);
-    expect(host.querySelector('.mist-ai-capsule')).not.toBeNull();
   });
 
   it('supports dragging header to move, double-click header to reset, minimize toggle, Escape to close, and closed floatingTrigger', () => {
@@ -669,14 +664,14 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     }
   });
 
-  it('keeps AssistantDrawer expanded when onStartGuide or onGuideCurrentPage returns false', () => {
+  it('keeps AssistantDrawer expanded when onStartGuide or onResumeTakeover returns false', () => {
     const steps: AiGuideStep[] = [
       { target: 'orders.create', title: '新建订单', tip: '开始录入销售订单。' },
     ];
     let allowStart = false;
-    let allowCurrentPage = false;
+    let allowResume = false;
     const onStartGuide = vi.fn(() => allowStart);
-    const onGuideCurrentPage = vi.fn(() => allowCurrentPage);
+    const onResumeTakeover = vi.fn(() => allowResume);
 
     const host = render(
       <MistRoot>
@@ -685,7 +680,7 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
           onClose={() => {}}
           onSend={() => {}}
           onStartGuide={onStartGuide}
-          onGuideCurrentPage={onGuideCurrentPage}
+          onResumeTakeover={onResumeTakeover}
           messages={[{ role: 'assistant', content: '操作说明', guideSteps: steps }]}
         />
       </MistRoot>,
@@ -700,9 +695,9 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     expect(host.querySelector('.mist-ai-float')).not.toBeNull();
     expect(host.querySelector('.mist-ai-capsule')).toBeNull();
 
-    const currentPageBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('在当前页引导我'))!;
-    act(() => currentPageBtn.click());
-    expect(onGuideCurrentPage).toHaveBeenCalledTimes(1);
+    const resumeBtn = Array.from(host.querySelectorAll('.mist-ai-float-bar button')).find(b => b.textContent?.includes('交回小竹继续'))!;
+    act(() => resumeBtn.click());
+    expect(onResumeTakeover).toHaveBeenCalledTimes(1);
     expect(host.querySelector('.mist-ai-float')).not.toBeNull();
 
     // 回调返回 true 时正常折收为微光胶囊
@@ -712,11 +707,11 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     const capsule = host.querySelector<HTMLButtonElement>('.mist-ai-capsule')!;
     expect(capsule).not.toBeNull();
 
-    // 重新展开并验证 onGuideCurrentPage 返回 true 时折收
+    // 重新展开并验证 onResumeTakeover 返回 true 时折收
     act(() => capsule.click());
-    allowCurrentPage = true;
-    const currentPageBtnAgain = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('在当前页引导我'))!;
-    act(() => currentPageBtnAgain.click());
+    allowResume = true;
+    const resumeBtnAgain = Array.from(host.querySelectorAll('.mist-ai-float-bar button')).find(b => b.textContent?.includes('交回小竹继续'))!;
+    act(() => resumeBtnAgain.click());
     expect(host.querySelector('.mist-ai-float')).toBeNull();
     expect(host.querySelector('.mist-ai-capsule')).not.toBeNull();
   });
@@ -1575,7 +1570,7 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
   it('W122 NIT-3: disables suggestion and guide triggers while busy, and disables guide triggers while guideBusy', () => {
     const onSend = vi.fn();
     const onStartGuide = vi.fn();
-    const onGuideCurrentPage = vi.fn();
+    const onResumeTakeover = vi.fn();
     const steps: AiGuideStep[] = [{ target: 'orders.create', title: '新建订单', tip: '点击按钮' }];
     const messages = [{ role: 'assistant' as const, content: '可以这样办理', guideSteps: steps }];
 
@@ -1588,25 +1583,25 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
           onSend={onSend}
           suggestions={['哪些订单逾期']}
           onStartGuide={onStartGuide}
-          onGuideCurrentPage={onGuideCurrentPage}
+          onResumeTakeover={onResumeTakeover}
           busy
         />
       </MistRoot>,
     );
     const suggBtnBusy = busyHost.querySelector<HTMLButtonElement>('.mist-sugg button')!;
-    const guidePageBtnBusy = busyHost.querySelector<HTMLButtonElement>('.mist-ai-guide-trigger')!;
+    const resumeBtnBusy = busyHost.querySelector<HTMLButtonElement>('.mist-ai-float-bar .mist-ai-guide-trigger')!;
     const msgGuideBtnBusy = Array.from(busyHost.querySelectorAll<HTMLButtonElement>('.mist-msg-acts button'))
       .find(b => b.textContent?.includes('开启原地光晕引导'))!;
     expect(suggBtnBusy.disabled).toBe(true);
-    expect(guidePageBtnBusy.disabled).toBe(true);
+    expect(resumeBtnBusy.disabled).toBe(true);
     expect(msgGuideBtnBusy.disabled).toBe(true);
     act(() => {
       suggBtnBusy.click();
-      guidePageBtnBusy.click();
+      resumeBtnBusy.click();
       msgGuideBtnBusy.click();
     });
     expect(onSend).not.toHaveBeenCalled();
-    expect(onGuideCurrentPage).not.toHaveBeenCalled();
+    expect(onResumeTakeover).not.toHaveBeenCalled();
     expect(onStartGuide).not.toHaveBeenCalled();
 
     const guideBusyHost = render(
@@ -1618,17 +1613,17 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
           onSend={onSend}
           suggestions={['哪些订单逾期']}
           onStartGuide={onStartGuide}
-          onGuideCurrentPage={onGuideCurrentPage}
+          onResumeTakeover={onResumeTakeover}
           guideBusy
         />
       </MistRoot>,
     );
     const suggBtnIdle = guideBusyHost.querySelector<HTMLButtonElement>('.mist-sugg button')!;
-    const guidePageBtnGuideBusy = guideBusyHost.querySelector<HTMLButtonElement>('.mist-ai-guide-trigger')!;
+    const resumeBtnGuideBusy = guideBusyHost.querySelector<HTMLButtonElement>('.mist-ai-float-bar .mist-ai-guide-trigger')!;
     const msgGuideBtnGuideBusy = Array.from(guideBusyHost.querySelectorAll<HTMLButtonElement>('.mist-msg-acts button'))
       .find(b => b.textContent?.includes('开启原地光晕引导'))!;
     expect(suggBtnIdle.disabled).toBe(false);
-    expect(guidePageBtnGuideBusy.disabled).toBe(true);
+    expect(resumeBtnGuideBusy.disabled).toBe(true);
     expect(msgGuideBtnGuideBusy.disabled).toBe(true);
   });
 

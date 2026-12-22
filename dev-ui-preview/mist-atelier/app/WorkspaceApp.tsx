@@ -18,7 +18,7 @@ import { quotationPendingLines } from '../../../server/src/shared/mistQuotationL
 import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES } from '../../../server/src/shared/mistTaskAttachments';
 import { stableAssistantStorageScope, useAssistantConversation } from './runtime/assistantConversation';
 import { createGuideBlockDeltaFilter, hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
-import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideContinuationResult, type AiGuideSettledEvent, type AiGuideStep } from './runtime/aiGuide';
+import { AiGuideProvider, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideContinuationResult, type AiGuideSettledEvent, type AiGuideStep } from './runtime/aiGuide';
 import { findVisibleUnsavedGuardDialog } from './runtime/uiAgentExecutor';
 import { collectLiveUiObservation, formatUiDemoResultSummary } from './runtime/uiObservation';
 import { resolveAgentNavigateTarget } from './runtime/viewAliases';
@@ -1411,7 +1411,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     if (EXPLICIT_DISCARD_UNSAVED_RE.test(promptText)) return true;
     return modalOpenNow && MODAL_CONFIRM_LEAVE_RE.test(promptText);
   };
-  const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;excludeNavTargets?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}) => {
+  const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}) => {
     const content=question.trim();if(!content)return;
     const origin=options?.origin??'drawer';
     if (RESUME_COPILOT_INTENT_RE.test(content)) {
@@ -1480,8 +1480,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     let streamed=false;
     let streamedText='';
     let invalidDonePayload=false;
-    const scannedTargets=scanVisibleGuideTargets(undefined,content);
-    const pageTargets=options?.excludeNavTargets?filterCurrentPageGuideTargets(scannedTargets):scannedTargets;
+    const pageTargets=scanVisibleGuideTargets(undefined,content);
     const renderReply=(
       text:string,
       truncated?:boolean,
@@ -1621,8 +1620,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(!isValidAssistantResult(donePayload,sourceIds)){invalidDonePayload=true;throw new Error(uiText('助手响应格式无效，请重试'));}
         const finalPayload=donePayload;
         if(!available()||aiRun.current!==token)return;
-        const parsedSteps=parseAssistantGuideSteps(finalPayload);
-        const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
+        const guideSteps=parseAssistantGuideSteps(finalPayload);
         const shouldAutoStart=!options?.manualGuideOnly&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         const allowAutoDiscardUnsaved=allowsAutoDiscardUnsaved(content,Boolean(findVisibleUnsavedGuardDialog()));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
@@ -1647,8 +1645,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(!response.ok)throw new Error(uiText(result?.error?.message??'模型请求未完成，请重试'));
         if(!isValidAssistantResult(result,sourceIds))throw new Error(uiText('助手响应格式无效，请重试'));
         if(!available()||aiRun.current!==token)return;
-        const parsedSteps=parseAssistantGuideSteps(result);
-        const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
+        const guideSteps=parseAssistantGuideSteps(result);
         const shouldAutoStart=!options?.manualGuideOnly&&Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         const allowAutoDiscardUnsaved=allowsAutoDiscardUnsaved(content,Boolean(findVisibleUnsavedGuardDialog()));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
@@ -1698,21 +1695,6 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const copyAiReply=(text:string)=>{
     if(!navigator.clipboard?.writeText){toast(uiText('复制失败，请手动选择文字'),'bad');return;}
     void navigator.clipboard.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));
-  };
-  const handleGuideCurrentPage = () => {
-    const pageTargets = filterCurrentPageGuideTargets(scanVisibleGuideTargets());
-    const guideView = resolveGuideViewKey(route);
-    const localSteps = pageTargets.length ? buildLocalPageGuideSteps(guideView, pageTargets) : [];
-    if (localSteps.length > 0 && aiGuide.startGuide(localSteps)) {
-      setAiMinimized(true);
-      return true;
-    }
-    setAiMinimized(false);
-    const prompt = activeLocale === 'en-US'
-      ? `Guide me step by step on this page (${pageContext.pageLabel || route.view}).`
-      : `请结合当前「${pageContext.pageLabel || route.view}」页面，为我梳理操作步骤并开启原地引导。`;
-    void send(prompt, undefined, { autoStartGuide: true, excludeNavTargets: true });
-    return false;
   };
   const aiStorageScope = stableAssistantStorageScope(session.user?.id, workspace.workspace?.id);
   const conversation=useAssistantConversation(aiScope, aiStorageScope);
@@ -2485,7 +2467,6 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         minimized={aiMinimized}
         onMinimizedChange={setAiMinimized}
         contextSummary={{ pageLabel: pageContext.pageLabel, recordLabel: pageContext.recordLabel, statusSummary: pageContext.statusSummary, roleLabel: pageContext.roleLabel }}
-        onGuideCurrentPage={canAI ? handleGuideCurrentPage : undefined}
         onResumeTakeover={canAI && aiGuide.resumableTakeover ? () => aiGuide.resumeFromTakeover() : undefined}
         onDismissTakeover={aiGuide.resumableTakeover ? aiGuide.dismissTakeover : undefined}
         guideBusy={aiBusy}

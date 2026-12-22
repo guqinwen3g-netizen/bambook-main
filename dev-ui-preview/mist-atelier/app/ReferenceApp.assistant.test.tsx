@@ -203,7 +203,7 @@ it('renders ManualLink in topbar and opens offline /manual/ in a new window from
   expect(new URLSearchParams(location.search).get('view')).toBe('orders/detail');
 });
 
-it('shows floating trigger capsule, toggles via Cmd/Ctrl+J, displays context summary, and starts local/AI in-place guide', async () => {
+it('shows floating trigger capsule, toggles via Cmd/Ctrl+J, displays context summary, omits persistent page-guide button, and starts AI in-place guide naturally from conversation', async () => {
   await mount();
   // Floating capsule visible when closed and user has AI permission
   const trigger = getByRole(document.body, 'button', { name: uiText('唤出小竹') });
@@ -212,53 +212,29 @@ it('shows floating trigger capsule, toggles via Cmd/Ctrl+J, displays context sum
   const drawer = getByRole(document.body, 'dialog', { name: uiText('小竹') });
   expect(drawer.textContent).toContain('订单详情 · SO-ONE');
   expect(drawer.textContent).toContain('业务员');
+  expect(queryByRole(drawer, 'button', { name: uiText('在当前页引导我') })).toBeNull();
+  expect(drawer.querySelector('.mist-ai-float-bar')).toBeNull();
 
   // Pressing Cmd+J again toggles the floating panel closed
   await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', metaKey: true, bubbles: true, cancelable: true })));
   expect(queryByRole(document.body, 'dialog', { name: uiText('小竹') })).toBeNull();
 
-  // Local 0-latency guide when visible page-level anchors exist
+  // Normal chat question forwards visible pageTargets + pageContext and lets user launch returned guideSteps
   const rootEl = host.querySelector('.mist-root')!;
   const targetBtn = document.createElement('button');
   targetBtn.dataset.aiGuide = 'order-detail.approval';
   targetBtn.dataset.aiGuideLabel = '提交审批';
   targetBtn.textContent = '提交审批';
   targetBtn.getBoundingClientRect = () => ({ x: 40, y: 80, left: 40, top: 80, width: 120, height: 36, right: 160, bottom: 116, toJSON: () => ({}) });
-  rootEl.append(targetBtn);
-
-  const reopened = await open();
-  await click(getByRole(reopened, 'button', { name: uiText('在当前页引导我') }));
-  expect(bridge.fetch).not.toHaveBeenCalled();
-  expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
-  expect(queryByRole(document.body, 'button', { name: uiText('展开小竹') })).not.toBeNull();
-
-  // End local guide, remove page target, verify "guide current page" AI fallback excludes topbar/nav anchors and returned topbar steps
-  await click(getByRole(document.body, 'button', { name: uiText('结束引导') }));
-  targetBtn.remove();
-  bridge.fetch.mockResolvedValueOnce(response({
-    mode: 'read_only',
-    text: '当前页面暂无可高亮的业务入口。',
-    revision: 2,
-    sources: [],
-    guideSteps: [{ target: 'topbar.search', title: '快速检索单据', tip: '随时按单号或客户检索跳转。' }],
-  }));
   const searchAnchor = document.createElement('button');
   searchAnchor.dataset.aiGuide = 'topbar.search';
   searchAnchor.dataset.aiGuideLabel = '快速检索';
   searchAnchor.textContent = '快速检索';
   searchAnchor.getBoundingClientRect = () => ({ x: 900, y: 12, left: 900, top: 12, width: 32, height: 32, right: 932, bottom: 44, toJSON: () => ({}) });
-  rootEl.append(searchAnchor);
+  rootEl.append(targetBtn, searchAnchor);
 
-  await click(getByRole(document.body, 'button', { name: uiText('展开小竹') }));
-  const expanded = getByRole(document.body, 'dialog', { name: uiText('小竹') });
-  await click(getByRole(expanded, 'button', { name: uiText('在当前页引导我') }));
-  expect(bridge.fetch).toHaveBeenCalledTimes(1);
-  const reqBody = JSON.parse(bridge.fetch.mock.calls[0][1].body);
-  expect(reqBody.pageContext).toEqual({ view: 'orders/detail', pageLabel: '订单详情', recordLabel: 'SO-ONE', roleLabel: '业务员', role: 'sales' });
-  expect(reqBody.pageTargets).toEqual([]);
-  expect(document.body.querySelector('.mist-guide-spotlight')).toBeNull();
-
-  // Normal chat question still forwards topbar/nav pageTargets and lets user launch returned guideSteps
+  const reopened = await open();
+  expect(queryByRole(reopened, 'button', { name: uiText('在当前页引导我') })).toBeNull();
   bridge.fetch.mockResolvedValueOnce(response({
     mode: 'read_only',
     text: '先使用顶栏快速检索定位单据。',
@@ -267,12 +243,18 @@ it('shows floating trigger capsule, toggles via Cmd/Ctrl+J, displays context sum
     guideSteps: [{ target: 'topbar.search', title: '快速检索单据', tip: '随时按单号或客户检索跳转。' }],
   }));
   await send('如何快速检索单据？');
-  expect(bridge.fetch).toHaveBeenCalledTimes(2);
-  const chatReqBody = JSON.parse(bridge.fetch.mock.calls[1][1].body);
-  expect(chatReqBody.pageTargets).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'topbar.search', label: '快速检索', kind: 'button' })]));
-  await click(getByRole(expanded, 'button', { name: /开启原地光晕引导/ }));
+  expect(bridge.fetch).toHaveBeenCalledTimes(1);
+  const chatReqBody = JSON.parse(bridge.fetch.mock.calls[0][1].body);
+  expect(chatReqBody.pageContext).toEqual({ view: 'orders/detail', pageLabel: '订单详情', recordLabel: 'SO-ONE', roleLabel: '业务员', role: 'sales' });
+  expect(chatReqBody.pageTargets).toEqual(expect.arrayContaining([
+    expect.objectContaining({ key: 'order-detail.approval', label: '提交审批', kind: 'button' }),
+    expect.objectContaining({ key: 'topbar.search', label: '快速检索', kind: 'button' }),
+  ]));
+  await click(getByRole(reopened, 'button', { name: /开启原地光晕引导/ }));
   expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
   expect(queryByRole(document.body, 'button', { name: uiText('展开小竹') })).not.toBeNull();
+  await click(getByRole(document.body, 'button', { name: uiText('结束引导') }));
+  targetBtn.remove();
   searchAnchor.remove();
 });
 
