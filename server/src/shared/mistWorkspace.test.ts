@@ -259,6 +259,35 @@ it('stores registered and contact addresses separately and preserves bank addres
  expect(state.settings.companyProfile).toMatchObject({...companyProfile,phone:'123'});
 });
 
+it('persists and strictly validates onboarding checklist confirmations in settings.update', () => {
+  const ctx = context();
+  let state = createMistState(ctx, 'empty');
+  const initialEvents = state.events.length;
+
+  // Empty onboarding object is a no-op and does not emit an audit event.
+  state = applyMistCommand(state, { type: 'settings.update', payload: { onboarding: {} } }, ctx).state;
+  expect(state.settings.onboarding).toBeUndefined();
+  expect(state.events.length).toBe(initialEvents);
+
+  // Setting noOpeningBalance persists and audits.
+  state = applyMistCommand(state, { type: 'settings.update', payload: { onboarding: { noOpeningBalance: true } } }, ctx).state;
+  expect(state.settings.onboarding).toEqual({ noOpeningBalance: true });
+  expect(state.events[0]?.text).toContain('开户清单确认');
+
+  // Partial update preserves previous flag.
+  state = applyMistCommand(state, { type: 'settings.update', payload: { onboarding: { soloAdmin: true } } }, ctx).state;
+  expect(state.settings.onboarding).toEqual({ noOpeningBalance: true, soloAdmin: true });
+
+  // Explicit false clears flag cleanly.
+  state = applyMistCommand(state, { type: 'settings.update', payload: { onboarding: { noOpeningBalance: false } } }, ctx).state;
+  expect(state.settings.onboarding).toEqual({ noOpeningBalance: false, soloAdmin: true });
+
+  // Strict validation rejects invalid shapes, unknown keys, and non-boolean values.
+  for (const invalid of [null, [], 'yes', 123, { extra: true }, { noOpeningBalance: 'true' }, { soloAdmin: 1 }, { noOpeningBalance: null }]) {
+    expect(() => applyMistCommand(state, { type: 'settings.update', payload: { onboarding: invalid } } as any, ctx)).toThrow();
+  }
+});
+
 it('unseals the returned CI draft immediately when finance rejects a pending receivable', () => {
   const ctx = { ...context(), actorId: 'fin' };
   const state = createMistState(ctx, 'empty');

@@ -372,8 +372,9 @@ export type MistNotification = { recipientIds: string[]; readBy?: Record<string,
 export type MistCalendarEvent = { id: string; sourceTaskId?: string; title: string; date: string; time: string; note: string; target?: MistTarget; ownerId?: string; owner?: string;
   participants?: Array<{ id: string; name: string }>; remindMinutes?: number; repeat?: { every: 'week' | 'month'; until: string } };
 export type MistCompanyProfile={legalName:string;englishName:string;address:string;englishAddress:string;registeredAddress?:string;registeredEnglishAddress?:string;phone:string;email:string;taxId:string;customsCode:string;bankName:string;bankAddress?:string;bankAccount:string;swift:string;defaultCurrency:string};
-export type MistSettings = { businessClock?: MistBusinessClock; companyProfile?:MistCompanyProfile; theme: 'light' | 'dark' | 'system'; density: 'compact' | 'default' | 'comfy'; reducedMotion: boolean; notifications: { qc: boolean; shipping: boolean; suggestions: boolean; digest: boolean }; workspaceName: string; profileName: string; profileEmail: string; locale: string; /** 仅演示公司：示例数据版本；客户端不可设置。 */ demoSeed?: { version: number; seededAt: string }; /** 开发 / 验收公司经营基线的内部版本；只由服务端种子写入。 */ companyBaseline?: { version: number; seededAt: string; dataset: string } };
-export type MistSettingsUpdatePayload = Partial<Omit<MistSettings,'companyProfile'|'businessClock'|'notifications'>> & { companyProfile?: Partial<MistCompanyProfile>; bankChangeReason?: string; notifications?: Partial<MistSettings['notifications']> };
+export type MistOnboardingSettings = { noOpeningBalance?: boolean; soloAdmin?: boolean };
+export type MistSettings = { businessClock?: MistBusinessClock; companyProfile?:MistCompanyProfile; onboarding?: MistOnboardingSettings; theme: 'light' | 'dark' | 'system'; density: 'compact' | 'default' | 'comfy'; reducedMotion: boolean; notifications: { qc: boolean; shipping: boolean; suggestions: boolean; digest: boolean }; workspaceName: string; profileName: string; profileEmail: string; locale: string; /** 仅演示公司：示例数据版本；客户端不可设置。 */ demoSeed?: { version: number; seededAt: string }; /** 开发 / 验收公司经营基线的内部版本；只由服务端种子写入。 */ companyBaseline?: { version: number; seededAt: string; dataset: string } };
+export type MistSettingsUpdatePayload = Partial<Omit<MistSettings,'companyProfile'|'businessClock'|'notifications'|'onboarding'>> & { companyProfile?: Partial<MistCompanyProfile>; bankChangeReason?: string; notifications?: Partial<MistSettings['notifications']>; onboarding?: Partial<MistOnboardingSettings> };
 export type MistState = {
   internalFabricAllocations?: MistInternalFabricAllocation[];
   internalDeliveries?: InternalDelivery[];
@@ -1971,8 +1972,24 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(patch.theme!==undefined)state.settings.theme=patch.theme;if(patch.density!==undefined)state.settings.density=patch.density;
       if(patch.reducedMotion!==undefined)state.settings.reducedMotion=!!patch.reducedMotion;
       if(patch.notifications)for(const key of ['qc','shipping','suggestions','digest'] as const)if(patch.notifications[key]!==undefined)state.settings.notifications[key]=!!patch.notifications[key];
+      if(patch.onboarding!==undefined){
+        const input=patch.onboarding;
+        if(!input||typeof input!=='object'||Array.isArray(input))throw new MistCommandError('VALIDATION','开户清单设置格式无效');
+        const keys=['noOpeningBalance','soloAdmin'] as const;
+        if(Object.keys(input).some(k=>!keys.includes(k as any)))throw new MistCommandError('VALIDATION','开户清单设置含未知字段');
+        const next:MistOnboardingSettings={...(state.settings.onboarding??{})};
+        let touched=false;
+        for(const key of keys){
+          if(input[key]!==undefined){
+            if(typeof input[key]!=='boolean')throw new MistCommandError('VALIDATION','开户清单确认项须为布尔值');
+            next[key]=input[key];
+            touched=true;
+          }
+        }
+        if(touched)state.settings.onboarding=next;
+      }
       if(beforeSettings!==JSON.stringify(state.settings)){
-        const names:Record<string,string>={companyProfile:'公司资料',workspaceName:'公司显示名称',profileName:'显示姓名',profileEmail:'显示邮箱',locale:'语言偏好',theme:'主题',density:'列表密度',reducedMotion:'动效',notifications:'通知偏好'};
+        const names:Record<string,string>={companyProfile:'公司资料',workspaceName:'公司显示名称',profileName:'显示姓名',profileEmail:'显示邮箱',locale:'语言偏好',theme:'主题',density:'列表密度',reducedMotion:'动效',notifications:'通知偏好',onboarding:'开户清单确认'};
         const changed=Object.keys(patch).filter(key=>names[key]).map(key=>names[key]);
         if(changed.length){
           const bankNote=bankAudit?`（银行信息变更：${bankAudit.fields.join('、')}；原因：${bankAudit.reason}）`:'';

@@ -226,4 +226,130 @@ describe('SetupChecklist permission filtering and department onboarding', () => 
     expect(hasOpeningLedgerRecords(withSupplierPayment)).toBe(true);
     expect(setupItems(withSupplierPayment, { id: 'ws-open' }, () => true).find(i => i.id === 'opening')?.done).toBe(true);
   });
+
+  it('prefers server state.settings.onboarding flags over localStorage for noOpeningBalance and soloAdmin', () => {
+    const state = emptyState();
+    // Cross-device: localStorage empty, server says true -> done
+    state.settings.onboarding = { noOpeningBalance: true, soloAdmin: true };
+    const itemsServerTrue = setupItems(state, { id: 'ws-srv' }, () => true, { userId: 'u-srv' });
+    expect(itemsServerTrue.find(i => i.id === 'opening')?.done).toBe(true);
+    expect(itemsServerTrue.find(i => i.id === 'accounts')?.done).toBe(true);
+
+    // Explicit server false overrides stale localStorage '1'
+    writeNoOpeningBalanceConfirmed('ws-srv', true, 'u-srv');
+    state.settings.onboarding = { noOpeningBalance: false, soloAdmin: false };
+    const itemsServerFalse = setupItems(state, { id: 'ws-srv' }, () => true, { userId: 'u-srv' });
+    expect(itemsServerFalse.find(i => i.id === 'opening')?.done).toBe(false);
+    expect(itemsServerFalse.find(i => i.id === 'accounts')?.done).toBe(false);
+  });
+
+  it('persists noOpeningBalance and soloAdmin via settings.update with busy lock and error banner on failure', async () => {
+    const state = emptyState();
+    const go = vi.fn();
+    let rejectRun: ((err: Error) => void) | undefined;
+    let resolveRun: (() => void) | undefined;
+    const run = vi.fn(() => new Promise<void>((res, rej) => { resolveRun = res; rejectRun = rej; }));
+
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <SetupChecklist
+            state={state}
+            workspace={{ id: 'ws-persist', revision: 7 }}
+            userId="u-admin"
+            canAdmin
+            canAccessView={() => true}
+            go={go}
+            departments={[{ id: 'root', parentId: null, status: 'active', businessAttributes: [] }]}
+            run={run}
+          />
+        </MistRoot>,
+      );
+    });
+
+    const buttons = () => [...host!.querySelectorAll('button')];
+    const soloBtn = buttons().find(b => b.textContent?.trim() === '暂仅本人使用')!;
+    const noOpenBtn = buttons().find(b => b.textContent?.trim() === '无历史未结旧账')!;
+    expect(soloBtn).toBeTruthy();
+    expect(noOpenBtn).toBeTruthy();
+
+    // First click triggers save and locks both buttons; double-click does not fire twice.
+    await act(async () => {
+      soloBtn.click();
+      soloBtn.click();
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith(
+      { type: 'settings.update', payload: { onboarding: { soloAdmin: true } } },
+      { expectedRevision: 7 },
+    );
+    expect(go).not.toHaveBeenCalled();
+    expect(noOpenBtn.disabled).toBe(true);
+
+    // Reject save -> error banner shown, NOT pretending saved.
+    await act(async () => {
+      rejectRun!(new Error('权限不足，无法保存'));
+    });
+    expect(host.textContent).toContain('保存未完成');
+    expect(host.textContent).toContain('权限不足，无法保存');
+
+    // Retry noOpeningBalance -> fails without writing localStorage
+    await act(async () => {
+      buttons().find(b => b.textContent?.trim() === '无历史未结旧账')!.click();
+    });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { onboarding: { noOpeningBalance: true } } },
+      { expectedRevision: 7 },
+    );
+    await act(async () => {
+      rejectRun!(new Error('网络中断'));
+    });
+    expect(readNoOpeningBalanceConfirmed('ws-persist', 'u-admin')).toBe(false);
+    expect(host.textContent).toContain('网络中断');
+
+    // Succeed -> clears error banner and mirrors localStorage
+    await act(async () => {
+      buttons().find(b => b.textContent?.trim() === '无历史未结旧账')!.click();
+    });
+    await act(async () => {
+      resolveRun!();
+    });
+    expect(readNoOpeningBalanceConfirmed('ws-persist', 'u-admin')).toBe(true);
+    expect(host.textContent).not.toContain('保存未完成');
+  });
+
+  it('hides solo button when multiple members exist and hides no-opening button when ledger scope is incomplete', async () => {
+    const state = emptyState();
+    state.members = [
+      { id: 'a', name: '张岚' } as any,
+      { id: 'b', name: '沈禾' } as any,
+    ];
+    const run = vi.fn().mockResolvedValue({});
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <SetupChecklist
+            state={state}
+            workspace={{ id: 'ws-multi', access: { hidden: [{ key: 'payables' }] } }}
+            userId="u-admin"
+            canAdmin
+            canAccessView={() => true}
+            go={vi.fn()}
+            departments={[{ id: 'root', parentId: null, status: 'active', businessAttributes: [] }]}
+            run={run}
+          />
+        </MistRoot>,
+      );
+    });
+    const labels = [...host.querySelectorAll('button')].map(b => b.textContent?.trim());
+    expect(labels).not.toContain('暂仅本人使用');
+    expect(labels).not.toContain('无历史未结旧账');
+  });
 });

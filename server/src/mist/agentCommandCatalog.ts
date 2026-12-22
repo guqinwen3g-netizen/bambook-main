@@ -2636,9 +2636,10 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "settings.update",
   "payload": "MistSettingsUpdatePayload",
   "types": {
-   "MistSettingsUpdatePayload": "Partial<Omit<MistSettings,'companyProfile'|'businessClock'|'notifications'>> & { companyProfile?: Partial<MistCompanyProfile>; bankChangeReason?: string; notifications?: Partial<MistSettings['notifications']> }",
-   "MistSettings": "{ businessClock?: MistBusinessClock; companyProfile?:MistCompanyProfile; theme: 'light' | 'dark' | 'system'; density: 'compact' | 'default' | 'comfy'; reducedMotion: boolean; notifications: { qc: boolean; shipping: boolean; suggestions: boolean; digest: boolean }; workspaceName: string; profileName: string; profileEmail: string; locale: string; demoSeed?: { version: number; seededAt: string }; companyBaseline?: { version: number; seededAt: string; dataset: string } }",
-   "MistCompanyProfile": "{legalName:string;englishName:string;address:string;englishAddress:string;registeredAddress?:string;registeredEnglishAddress?:string;phone:string;email:string;taxId:string;customsCode:string;bankName:string;bankAddress?:string;bankAccount:string;swift:string;defaultCurrency:string}"
+   "MistSettingsUpdatePayload": "Partial<Omit<MistSettings,'companyProfile'|'businessClock'|'notifications'|'onboarding'>> & { companyProfile?: Partial<MistCompanyProfile>; bankChangeReason?: string; notifications?: Partial<MistSettings['notifications']>; onboarding?: Partial<MistOnboardingSettings> }",
+   "MistSettings": "{ businessClock?: MistBusinessClock; companyProfile?:MistCompanyProfile; onboarding?: MistOnboardingSettings; theme: 'light' | 'dark' | 'system'; density: 'compact' | 'default' | 'comfy'; reducedMotion: boolean; notifications: { qc: boolean; shipping: boolean; suggestions: boolean; digest: boolean }; workspaceName: string; profileName: string; profileEmail: string; locale: string; demoSeed?: { version: number; seededAt: string }; companyBaseline?: { version: number; seededAt: string; dataset: string } }",
+   "MistCompanyProfile": "{legalName:string;englishName:string;address:string;englishAddress:string;registeredAddress?:string;registeredEnglishAddress?:string;phone:string;email:string;taxId:string;customsCode:string;bankName:string;bankAddress?:string;bankAccount:string;swift:string;defaultCurrency:string}",
+   "MistOnboardingSettings": "{ noOpeningBalance?: boolean; soloAdmin?: boolean }"
   },
   "source": "server/src/shared/mistWorkspace.ts"
  },
