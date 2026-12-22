@@ -5,6 +5,8 @@ import { JSDOM } from 'jsdom';
 import { marked } from 'marked';
 import { describe, expect, it } from 'vitest';
 import { buildWiki, dedupeShowcaseFrames, preprocessWikiMarkdown, renderWikiMarkdown } from './wiki-build.mjs';
+import { manualNavigationRuntime } from './manual-navigation.mjs';
+import { lessonRuntime } from './manual-lesson.mjs';
 
 const stripCode = (html: string) =>
   html.replace(/<pre>[\s\S]*?<\/pre>/g, '').replace(/<code>[\s\S]*?<\/code>/g, '');
@@ -237,6 +239,32 @@ describe('wiki-build full-site visual animation integration', () => {
         expect(btn.getAttribute('aria-label')).toBe('播放倍速 1x，点击切换');
       }
 
+      // 10. W8-A polish: zero leaked `route.id` identifiers in role & SOP docs/sections, WCAG AA light-mode contrast tokens,
+      //     standalone lesson keyboard focus/shortcut wiring, safe <mark> search highlighting, and mobile-nav auto-close.
+      for (const section of [...doc.querySelectorAll('.chapter.role-manual, .chapter.sop-text')]) {
+        expect(section.textContent || '', `${section.id} must not leak route.id`).not.toContain('route.id');
+      }
+      for (const dir of ['wiki/roles', 'wiki/sop']) {
+        const fullDir = path.resolve(process.cwd(), dir);
+        for (const file of fs.readdirSync(fullDir).filter(name => name.endsWith('.md'))) {
+          const text = fs.readFileSync(path.join(fullDir, file), 'utf8');
+          expect(text, `${dir}/${file} must not leak route.id`).not.toContain('route.id');
+        }
+      }
+      expect(html).toContain('--ink-3:#566575;');
+      expect(html).toContain('.learning-card-tag{font-size:12px;color:#365A6C}');
+      expect(html).toContain('.start-standard b{color:#456272;');
+      expect(html).toContain('.role-flow-arrow{display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:600;color:#4C6E80}');
+      expect(html).toContain(':root[data-theme=dark] .start-standard b{color:#9dbccd}');
+      expect(html).toContain('.lesson:focus{outline:none}');
+      expect(html).toContain('manual-search-hit');
+      expect(html).toContain('NodeFilter.SHOW_TEXT');
+      expect(html).toContain(".mobile-nav .nav-item");
+      expect(html).toContain("if (!isStandalone) lesson.addEventListener('keydown', onKeydown);");
+      for (const lessonSection of doc.querySelectorAll('section.chapter.lesson[data-lesson]')) {
+        expect(lessonSection.getAttribute('tabindex'), `${lessonSection.id} missing tabindex=-1`).toBe('-1');
+      }
+
       dom.window.close();
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
@@ -252,5 +280,98 @@ describe('wiki-build full-site visual animation integration', () => {
     expect(out).toContain('<div class="showcase-pane" data-showcase-pane="0" data-lesson-id="tutorial-a" data-result="r.webp"></div>');
     expect(out).toContain(diffTag);
     expect(out).toContain(unknownTag);
+  });
+
+  it('runs safe search highlighting, mobile-nav auto-close, and single-fire standalone lesson keyboard shortcuts in JSDOM', () => {
+    const dom = new JSDOM(`<!doctype html><html lang="zh-CN"><body>
+      <header class="topbar">
+        <input id="q" type="search">
+        <button type="button" data-theme-toggle><span data-theme-label>深色</span></button>
+        <button type="button" data-back-to-top hidden>顶部</button>
+      </header>
+      <details class="mobile-nav" open>
+        <summary>查看目录</summary>
+        <div class="nav-part">
+          <a class="nav-item" href="#start" data-target="start">首页</a>
+          <a class="nav-item" href="#tutorial-demo" data-target="tutorial-demo">示例课</a>
+        </div>
+      </details>
+      <main id="content">
+        <section id="start" class="chapter">
+          <h1>欢迎使用报关核对指南</h1>
+          <p>支持报关核对流程，<code>报关核对代码</code>与<button type="button">报关核对按钮</button>不会被高亮。</p>
+          <p>XSS 检查：&lt;img src=x onerror=alert(1)&gt;</p>
+        </section>
+        <section id="tutorial-demo" class="chapter lesson" tabindex="-1" data-lesson data-frames="${JSON.stringify([
+          { src: 'a.webp', x: 0.1, y: 0.1, w: 0.2, h: 0.1, kind: 'click', value: '', tip: '第一步' },
+          { src: 'b.webp', x: 0.2, y: 0.2, w: 0.2, h: 0.1, kind: 'click', value: '', tip: '第二步' },
+        ]).replace(/"/g, '&quot;')}" data-result="r.webp" data-aspect="0.625">
+          <div data-step-panel="0"><h2>第一步</h2></div>
+          <div data-step-panel="1" hidden><h2>第二步</h2></div>
+          <button type="button" data-step="0" aria-current="step">1</button>
+          <button type="button" data-step="1">2</button>
+          <div data-stage>
+            <p data-player-state></p>
+            <div data-media-error hidden><button type="button" data-media-reload>重载</button></div>
+            <div data-shot><div data-camera><img data-img><img data-img-next hidden><div data-spot></div><div data-value hidden></div><button type="button" data-hotspot></button><div data-cursor hidden></div></div><p data-tip hidden></p><p data-hint hidden></p></div>
+          </div>
+          <button type="button" data-lesson-prev disabled>上一步</button>
+          <button type="button" data-play>▶ 播放演示</button>
+          <button type="button" data-replay>重播</button>
+          <span data-step-status></span>
+          <button type="button" data-lesson-next>下一步</button>
+          <div data-lesson-done hidden><h2>完成</h2><button type="button" data-lesson-restart>重新学习</button></div>
+        </section>
+      </main>
+    </body></html>`, { runScripts: 'outside-only', url: 'https://example.test/manual/#start' });
+    const win = dom.window;
+    const doc = win.document;
+    // Stub scrollTo so JSDOM doesn't warn.
+    win.scrollTo = () => {};
+    win.eval(manualNavigationRuntime);
+    win.eval(lessonRuntime);
+
+    // 1. Mobile nav auto-closes even when clicking already-active anchor (#start).
+    const mobileNav = doc.querySelector('details.mobile-nav')!;
+    expect(mobileNav.hasAttribute('open')).toBe(true);
+    doc.querySelector('.mobile-nav a[href="#start"]')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+    expect(mobileNav.hasAttribute('open')).toBe(false);
+
+    // 2. Safe <mark class="manual-search-hit"> highlighting skips <code> and <button>, and unwraps on clear.
+    const q = doc.getElementById('q') as HTMLInputElement;
+    q.value = '报关核对';
+    q.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const marks = [...doc.querySelectorAll('mark.manual-search-hit')];
+    expect(marks.map(m => m.textContent)).toEqual(['报关核对', '报关核对']);
+    expect(doc.querySelector('code mark')).toBeNull();
+    expect(doc.querySelector('button mark')).toBeNull();
+    q.value = '';
+    q.dispatchEvent(new win.Event('input', { bubbles: true }));
+    expect(doc.querySelectorAll('mark.manual-search-hit')).toHaveLength(0);
+
+    // 3. Anchor navigation focuses standalone lesson with preventScroll and ArrowRight fires exactly once.
+    const lesson = doc.getElementById('tutorial-demo')!;
+    let focusOpts: unknown = null;
+    const origFocus = lesson.focus.bind(lesson);
+    lesson.focus = (opts?: FocusOptions) => { focusOpts = opts; origFocus(opts); };
+    win.location.hash = '#tutorial-demo';
+    win.dispatchEvent(new win.HashChangeEvent('hashchange'));
+    expect(focusOpts).toEqual({ preventScroll: true });
+    expect(doc.activeElement).toBe(lesson);
+
+    const nextBtn = lesson.querySelector('[data-lesson-next]') as HTMLButtonElement;
+    let nextClicks = 0;
+    nextBtn.addEventListener('click', () => { nextClicks++; });
+    // Force enabled so keyboard handler delegates to next.click().
+    nextBtn.disabled = false;
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(nextClicks).toBe(1);
+
+    // Typing inside search input must NOT trigger lesson keyboard shortcut.
+    q.focus();
+    q.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(nextClicks).toBe(1);
+
+    win.close();
   });
 });

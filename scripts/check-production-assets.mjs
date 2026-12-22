@@ -3,8 +3,8 @@
  * 生产静态资源冒烟 —— 抓页面 HTML，把它引用的**同源资源**逐个撞一遍（**只读**）
  *
  * ## 为什么需要
- * 第 1 批验收发现过一个**阻断级**缺陷：部署时「增量跳过」被误判 ⇒ **静默删掉前端文件**
- * （浏览器 `GET /fonts/Inter-300.woff2 → 404`，且**无任何报警**）。
+ * 第 1 批验收曾发现历史部署中「增量跳过」误判导致**静默删掉前端文件**
+ * （当时表现为静态资源 404 且**无任何报警**；旧地图/字体资源目录现已随旧版退役清理）。
  * 那个缺陷是「**页面能打开、但资源 404**」——**光看首页 200 是发现不了的**。
  *
  * ⇒ 判据必须是：**页面自己引用的每个同源资源都要能取到**。
@@ -60,10 +60,10 @@ function extractAssets(html, baseUrl) {
  * ★★ 本地 `public/` 清单 —— 这是**第 1 批缺陷的判据核心**。
  *
  * 为什么光看 HTML 不够：**字体是从 CSS 里引的，HTML 层看不到**。
- * 第 1 批那次「部署静默删文件」中招的正是 `data/glyphs/geo/fonts` 四个**目录**
- * ⇒ 必须拿**本地清单**去撞生产（而不是只看页面引用了什么）。
+ * 第 1 批那次「部署静默删文件」中招的正是旧版静态资源目录（历史 `data/glyphs/geo/fonts` 等现已随旧地图/地球页退役清理）
+ * ⇒ 必须拿当前**本地清单**去撞生产（而不是只看页面引用了什么）。
  *
- * 大目录（`glyphs/*` 各 258 个图集）**抽样**验，避免把生产打满。
+ * 子目录默认**抽样**验，避免把生产打满。
  */
 function localPublicInventory(samplePerDir = 6) {
   const root = LOCAL_PUBLIC;
@@ -103,7 +103,7 @@ const encodePath = (p) => p.split('/').map((s) => encodeURIComponent(s)).join('/
  * ## 判据
  * 对**非 content-hash 命名**的文件（`assets/` 之外 —— 那些名字里带 hash，同名即同内容，天然安全）
  * 逐个取生产内容与本地比对；**大小相同而内容不同 ⇒ 陈旧**。
- * 大文件跳过（`MAX_COMPARE_BYTES`），避免把 `*.pmtiles` 拉下来。
+ * 大文件跳过（`MAX_COMPARE_BYTES`），避免拉取过大的静态资源。
  */
 const MAX_COMPARE_BYTES = 1024 * 1024; // 只比对 ≤1MB 的文件
 async function compareContent(entry, relPaths) {
@@ -131,7 +131,7 @@ async function compareContent(entry, relPaths) {
 
 /**
  * 探测一个 URL 是否可取。
- * ⚠️ 不能一律用 GET：`public/data/*.pmtiles` 是**大文件**，GET 会把生产带宽吃满。
+ * ⚠️ 不能一律用 GET：若 `public/` 下将来放入大文件，GET 会把生产带宽吃满。
  * ⇒ 先 HEAD；若服务端不支持 HEAD（405/501）再退到 **`Range: bytes=0-0`**（只取 1 字节）。
  */
 async function probe(url) {
