@@ -1594,3 +1594,117 @@ describe('Wave 151 Pack B: fulfillment state machine & safety hardening', () => 
     expect(() => f.run({ type: 'fulfillment.procurement.return', payload: { receiptId: recId, quantity: 1, disposition: 'noReplace', date: '2026-10-13', evidence: '退货', deduction: 1e-8 } })).toThrow('扣款金额须为不小于零的金额，最多两位小数');
   });
 });
+
+describe('Wave 6 P1-7 & P1-9: QC 取消按真实来源校验权限与出运取消按业务域过滤审批人', () => {
+  it('P1-7: fulfillment.qc.cancel 拒绝矛盾 sourceKind，并按真实 t.source.kind 强制校验 products:write / orders:write', () => {
+    const f = setup();
+    const order = f.root.orders[0];
+    const line = f.root.orderLines[0];
+    f.root.fulfillment.qcTasks.push(
+      {
+        id: 'qc-order-1',
+        code: 'QC-W6-ORD',
+        source: { kind: 'orderLine', orderId: order.id, lineId: line.id, productionId: 'p-1' },
+        domain: 'garment',
+        kind: 'production',
+        factory: '虚构工厂',
+        location: '车间',
+        contact: '',
+        due: '2026-10-20',
+        requestedBy: '业务员',
+        requesterId: 'business',
+        assignee: '',
+        state: 'pending',
+        reportIds: [],
+        createdAt: f.ctx.now,
+      } as any,
+      {
+        id: 'qc-ver-1',
+        code: 'QC-W6-VER',
+        source: { kind: 'version', devId: 'dev-1', versionId: 'ver-1' },
+        domain: 'garment',
+        kind: 'sample',
+        factory: '打样间',
+        location: '样衣房',
+        contact: '',
+        due: '2026-10-20',
+        requestedBy: '业务员',
+        requesterId: 'business',
+        assignee: '',
+        state: 'pending',
+        reportIds: [],
+        createdAt: f.ctx.now,
+      } as any,
+    );
+
+    // 1) 传入与真实来源矛盾的 sourceKind 被拒绝
+    expect(() => f.run(
+      { type: 'fulfillment.qc.cancel', payload: { id: 'qc-order-1', sourceKind: 'version', reason: '误传来源' } as any },
+      { ...f.ctx, can: () => true },
+    )).toThrow(/来源类型不一致/);
+
+    // 2) 仅持 products:write 不能取消 orderLine 类型的 QC 任务（必须 orders:write）
+    expect(() => f.run(
+      { type: 'fulfillment.qc.cancel', payload: { id: 'qc-order-1', reason: '尝试越权取消' } },
+      { ...f.ctx, can: scope => scope === 'products:write' },
+    )).toThrow(/订单办理权限/);
+    // 缺 can 回调也 fail-closed
+    expect(() => f.run(
+      { type: 'fulfillment.qc.cancel', payload: { id: 'qc-order-1', reason: '缺权限回调' } },
+      { ...f.ctx, can: undefined },
+    )).toThrow(/订单办理权限/);
+
+    // 3) 仅持 orders:write 不能取消 version 类型的 QC 任务（必须 products:write）
+    expect(() => f.run(
+      { type: 'fulfillment.qc.cancel', payload: { id: 'qc-ver-1', reason: '尝试越权取消版本QC' } },
+      { ...f.ctx, can: scope => scope === 'orders:write' },
+    )).toThrow(/产品权限/);
+
+    // 4) 具备对应权限时正常取消
+    expect(f.run(
+      { type: 'fulfillment.qc.cancel', payload: { id: 'qc-order-1', reason: '正常取消' } },
+      { ...f.ctx, can: scope => scope === 'orders:write' },
+    )).toMatchObject({ id: 'qc-order-1', cancelled: true });
+    expect(f.run(
+      { type: 'fulfillment.qc.cancel', payload: { id: 'qc-ver-1', reason: '正常取消版本QC' } },
+      { ...f.ctx, can: scope => scope === 'products:write' },
+    )).toMatchObject({ id: 'qc-ver-1', cancelled: true });
+  });
+
+  it('P1-9: fulfillment.shipments.cancel 按涉及订单业务域过滤 orderReviewerIds，禁止跨业务域主管取消', () => {
+    const f = setup();
+    const garmentOrder = f.root.orders[0]; // type === 'garment'
+    const line = f.root.orderLines[0];
+    f.root.fulfillment.shipments.push({
+      id: 'shp-w6-dom',
+      code: 'SHP-W6-DOM',
+      domain: 'garment',
+      customerId: garmentOrder.customerId,
+      customer: garmentOrder.customer,
+      plannedDate: '2026-10-25',
+      state: 'preparing',
+      requesterId: 'business',
+      lines: [{ orderId: garmentOrder.id, lineId: line.id, quantity: 5 }],
+      fileIds: [],
+      createdAt: f.ctx.now,
+    } as any);
+
+    const domainAuthority = {
+      ...f.ctx.authority,
+      orderReviewerIds: { garment: ['garment-head'], fabric: ['fabric-head'] },
+    };
+    // 面料主管不能取消成衣出运
+    expect(() => f.run(
+      { type: 'fulfillment.shipments.cancel', payload: { id: 'shp-w6-dom', reason: '跨域取消尝试' } },
+      { ...f.ctx, actorId: 'fabric-head', actorName: '面料主管', authority: domainAuthority },
+    )).toThrow(/仅原业务发起人、订单负责人或对应业务主管可取消/);
+    expect(f.root.fulfillment.shipments.find(s => s.id === 'shp-w6-dom')!.state).toBe('preparing');
+
+    // 成衣主管可正常取消成衣出运
+    f.run(
+      { type: 'fulfillment.shipments.cancel', payload: { id: 'shp-w6-dom', reason: '成衣主管取消' } },
+      { ...f.ctx, actorId: 'garment-head', actorName: '成衣主管', authority: domainAuthority },
+    );
+    expect(f.root.fulfillment.shipments.find(s => s.id === 'shp-w6-dom')!.state).toBe('cancelled');
+  });
+});

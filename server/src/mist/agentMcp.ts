@@ -488,6 +488,8 @@ export type FormatTaskToolsOptions = {
   includeFabricCalcDetail?: boolean;
   /** Keep bambook_preview in prompt (hidden by default for platform tasks since bambook_execute already validates inline). */
   includePreview?: boolean;
+  /** Enforce read-only tool catalog (e.g. automation dry-run / read-mode task): strip bambook_execute and bambook_preview. */
+  readOnly?: boolean;
 };
 
 const COMPACT_TOOL_DESCRIPTIONS: Record<string, string> = {
@@ -553,9 +555,13 @@ function compactSchemaType(field: string, spec: any, hasSharedObjectTypes: boole
  * - bambook_fabric_cost_calc 默认仅给单行摘要，仅当任务涉及面料核价时展开完整嵌套参数说明。
  */
 export function formatTaskToolsForPrompt(actor?: TokenPayload, options?: FormatTaskToolsOptions): string {
-  const includePreview = options?.includePreview === true;
+  const readOnly = options?.readOnly === true;
+  const includePreview = !readOnly && options?.includePreview === true;
   const includeFabricCalcDetail = options?.includeFabricCalcDetail === true;
-  const tools = taskMcpTools(actor).filter(t => includePreview || t.name !== 'bambook_preview');
+  const tools = taskMcpTools(actor).filter(t => {
+    if (readOnly && (t.name === 'bambook_execute' || t.name === 'bambook_preview')) return false;
+    return includePreview || t.name !== 'bambook_preview';
+  });
   const queryTool = tools.find(t => t.name === 'bambook_query');
   const queryTypeEnum = (queryTool?.inputSchema?.properties as Record<string, any> | undefined)?.type?.enum;
   const objectTypes: string[] = Array.isArray(queryTypeEnum)

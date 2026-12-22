@@ -96,6 +96,8 @@ export type TaskRecord = {
   questions?:AgentTaskQuestion[];
   /** 由自动规则触发：遇到待确认提议时本次运行结束，提议留给本人。 */
   automationId?:string;
+  /** 自动规则只读试跑演练标记：强制只读（禁止写入与提交提议），并发与日配额与正式自动规则隔离。 */
+  automationTestRun?:boolean;
   /** 小竹对话分组：同一对话的多次提问共用，只用于列表归组，不影响权限与执行。 */
   conversationId?:string;
   /** Prior results are composed at execution time and inherit every upstream authorization. */
@@ -199,7 +201,7 @@ async function lockUserTaskCreation(db: any, workspaceId: string, actorId: strin
     throw error;
   }
 }
-export async function createTask(db: any, actor: TokenPayload, workspaceId: string, input: Record<string, unknown>, now: number, scopeHash = taskScopeHash(), automationId?: string, trustedIntentRefs:AgentTaskIntentRef[] = [], attachments?: { fingerprint: unknown; save: () => Promise<{ files: MistStoredFile[]; origins?: TaskAttachmentRef[] }> }, trustedSources:TaskSourceRef[] = [], personalHistory?:PersonalHistory) {
+export async function createTask(db: any, actor: TokenPayload, workspaceId: string, input: Record<string, unknown>, now: number, scopeHash = taskScopeHash(), automationId?: string, trustedIntentRefs:AgentTaskIntentRef[] = [], attachments?: { fingerprint: unknown; save: () => Promise<{ files: MistStoredFile[]; origins?: TaskAttachmentRef[] }> }, trustedSources:TaskSourceRef[] = [], personalHistory?:PersonalHistory, options?: { automationTestRun?: boolean }) {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => !['requestId', 'identityId', 'name', 'instructions','executor','locale','conversationId'].includes(k))||input.executor!==undefined&&!['platform','external'].includes(input.executor as string)||input.locale!==undefined&&input.executor!=='platform'||input.conversationId!==undefined&&(input.executor!=='platform'||!validConversationId(input.conversationId))) fail('INVALID_INPUT', '任务字段无效', 400);
   const requestId = rid(input.requestId), name = plain(input.name, 60, '任务名称'), wireInstructions = plain(input.instructions, 4000, '任务内容');
   const instructions = personalHistory && personalHistory.requestedIds === undefined ? splitTaskRequest(wireInstructions) : wireInstructions;
@@ -210,10 +212,12 @@ export async function createTask(db: any, actor: TokenPayload, workspaceId: stri
   await lockUserTaskCreation(db, workspaceId, actor.userId);
   const request = taskCreationReceiptKey(actor.userId, requestId);
   const previous = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: request } } });
-  const locale=input.executor==='platform'?responseLocale(input.locale):undefined,inputHash = hash(JSON.stringify([identity.id, name, wireInstructions,...(input.executor==='platform'?['platform',locale]:[]),...(input.conversationId?[input.conversationId]:[]),...(intentRefs.length?[['intentRefs',intentRefs]]:[]),...(attachments?[['attachments',attachments.fingerprint]]:[]),...(personalHistory?.requestedIds!==undefined?[['historyTaskIds',personalHistory.requestedIds]]:[])]));
+  const isTestRun = options?.automationTestRun === true;
+  const locale=input.executor==='platform'?responseLocale(input.locale):undefined,inputHash = hash(JSON.stringify([identity.id, name, wireInstructions,...(input.executor==='platform'?['platform',locale]:[]),...(input.conversationId?[input.conversationId]:[]),...(intentRefs.length?[['intentRefs',intentRefs]]:[]),...(attachments?[['attachments',attachments.fingerprint]]:[]),...(personalHistory?.requestedIds!==undefined?[['historyTaskIds',personalHistory.requestedIds]]:[]),...(isTestRun?[['automationTestRun',true]]:[])]));
   if (previous) { if (previous.inputHash !== inputHash) fail('CONFLICT', '操作编号已用于其他任务', 409);const c=(await taskRecord(db, workspaceId, previous.result.id)).value;let valid=c.scopeHash===scopeHash;try{await assertTaskAuthority(db,actor,c,now);}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}return taskView(c, actor, now,valid); }
   let manualActiveCount = 0;
   let automationActiveCount = 0;
+  let testRunActiveCount = 0;
   await scanTaskReceipts(
     db,
     { workspaceId, actorId: actor.userId, inputHash: TASK_HASH, AND: [{ OR: UNFINISHED_TASK_STATES.map(state => ({ result: { path: [TASK_FIELD, 'state'], equals: state } })) }, { result: { path: [TASK_FIELD, 'expiresAt'], gte: now + 1 } }] },
@@ -221,19 +225,22 @@ export async function createTask(db: any, actor: TokenPayload, workspaceId: stri
       let existing: TaskRecord;
       try { existing = record(row, workspaceId); } catch { return; }
       if (existing.expiresAt > now && !isBudgetExhausted(existing, now)) {
-        if (existing.automationId) automationActiveCount++;
+        if (existing.automationTestRun) testRunActiveCount++;
+        else if (existing.automationId) automationActiveCount++;
         else manualActiveCount++;
       }
     },
     '任务数量统计超出安全扫描上限，请稍后重试',
   );
-  const isAutomationTask = Boolean(automationId);
-  if (isAutomationTask ? automationActiveCount >= ACTIVE_TASK_LIMIT : manualActiveCount >= ACTIVE_TASK_LIMIT) {
+  const isAutomationTask = Boolean(automationId) && !isTestRun;
+  if (isTestRun) {
+    if (testRunActiveCount >= ACTIVE_TASK_LIMIT) fail('AGENT_TASK_LIMIT', '进行中的自动规则试跑任务已达上限，请稍后再试', 422);
+  } else if (isAutomationTask ? automationActiveCount >= ACTIVE_TASK_LIMIT : manualActiveCount >= ACTIVE_TASK_LIMIT) {
     fail('AGENT_TASK_LIMIT', isAutomationTask ? '进行中的自动规则任务已达上限，请稍后再试' : '请先结束已有任务', 422);
   }
-  if (input.executor === 'platform') assertDailyRoom(await agentDailyUsage(db, workspaceId, actor.userId, now), true, isAutomationTask);
+  if (input.executor === 'platform') assertDailyRoom(await agentDailyUsage(db, workspaceId, actor.userId, now), true, isTestRun ? 'test_run' : isAutomationTask ? 'automation' : 'manual');
   const taskId = randomUUID(), at = new Date(now).toISOString();
-  const c: TaskRecord = { schemaVersion: 1, id: taskId, workspaceId, identityId: identity.id, identityName: identity.name, ownerId: actor.userId, ownerName: actor.displayName || actor.userId, name, instructions, state: 'queued', version: 1, controlVersion: 1, createdAt: at, updatedAt: at, expiresAt: Math.min(now + TASK_TTL, key.expiresAt), authority: { id: identity.id, workspaceId, hash: key.hash, ownerId: actor.userId, issuedAt: key.issuedAt, expiresAt: key.expiresAt }, ceiling, credentialVersion: actor.credentialVersion, scopeHash, sources: trustedSources, mode:key.mode, stepsUsed: 0, runtimeUsedMs: 0, checkpoint: '', result: '', waitingProposalIds: [], operations: [], lastRequestId: requestId, lastAction: 'created', lastInputHash: inputHash };
+  const c: TaskRecord = { schemaVersion: 1, id: taskId, workspaceId, identityId: identity.id, identityName: identity.name, ownerId: actor.userId, ownerName: actor.displayName || actor.userId, name, instructions, state: 'queued', version: 1, controlVersion: 1, createdAt: at, updatedAt: at, expiresAt: Math.min(now + TASK_TTL, key.expiresAt), authority: { id: identity.id, workspaceId, hash: key.hash, ownerId: actor.userId, issuedAt: key.issuedAt, expiresAt: key.expiresAt }, ceiling, credentialVersion: actor.credentialVersion, scopeHash, sources: trustedSources, mode: isTestRun ? 'read' : key.mode, stepsUsed: 0, runtimeUsedMs: 0, checkpoint: '', result: '', waitingProposalIds: [], operations: [], lastRequestId: requestId, lastAction: 'created', lastInputHash: inputHash };
   // Reserve the idempotency key before any filesystem writes. A losing
   // concurrent transaction retries against the committed receipt.
   await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: request, actorId: actor.userId, inputHash, expectedRevision: 0, result: { revision: 0, id: taskId }, createdAt: new Date(now) } });
@@ -246,6 +253,7 @@ export async function createTask(db: any, actor: TokenPayload, workspaceId: stri
   if(personalHistory)c.conversationHistory=await personalHistory.prepare(instructions);
   if(input.executor==='platform'){c.executor='platform';c.locale=locale;c.platform={steps:[],nextRunAt:0};}
   if(automationId)c.automationId=automationId;
+  if(isTestRun)c.automationTestRun=true;
   if(typeof input.conversationId==='string')c.conversationId=input.conversationId;
   await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: TASK_PREFIX + taskId, actorId: actor.userId, inputHash: TASK_HASH, expectedRevision: 0, result: { revision: 0, [TASK_FIELD]: c }, createdAt: new Date(now) } });
   await event(db, c, actor, 'created', requestId, now); return taskView(c, actor, now);
@@ -592,7 +600,7 @@ export async function changeTask(db: any, actor: TokenPayload, workspaceId: stri
   if (action === 'resume') {
     await assertTaskAuthority(db, actor, c, now);
     if (c.expiresAt <= now || c.stepsUsed >= STEP_LIMIT || usedRuntime(c, now) >= RUNTIME_LIMIT) fail('AGENT_TASK_BUDGET', '任务已达到执行限额', 409);
-    if (c.executor === 'platform') assertDailyRoom(await agentDailyUsage(db, workspaceId, actor.userId, now), false, Boolean(c.automationId));
+    if (c.executor === 'platform') assertDailyRoom(await agentDailyUsage(db, workspaceId, actor.userId, now), false, c.automationTestRun ? 'test_run' : c.automationId ? 'automation' : 'manual');
   }
   const n = next(c, now, action, requestId, values); n.controlVersion++; n.runtimeUsedMs = usedRuntime(c, now); n.lease = undefined;
   n.state = action === 'cancel' ? 'cancelled' : action === 'pause' ? 'paused' : pendingProposalIds.length||hasUnansweredQuestion(c) ? 'waiting_human' : c.condition?'waiting_condition':c.resumeAt!==undefined&&c.resumeAt>now?'waiting_time':'queued';
@@ -643,6 +651,7 @@ export async function answerTaskQuestion(db:any,actor:TokenPayload,workspaceId:s
 export async function waitTaskForProposal(db: any, actor: TokenPayload, lease: AgentTaskLease, proposalId: string, requestId: string, now: number, options?: { keepRunning?: boolean; commandType?: string }) {
   await lockTaskRecord(db, lease.workspaceId, lease.taskId);
   const { row, value: c } = await assertTaskLease(db, actor, lease, now);
+  if (c.automationTestRun || c.mode === 'read') fail('FORBIDDEN', '当前任务为只读试跑模式，禁止提交待确认提议', 403);
   const proposalIds = c.waitingProposalIds.includes(proposalId) ? [...c.waitingProposalIds] : [...c.waitingProposalIds, proposalId];
   const keepRunning = options?.keepRunning === true
     && c.executor === 'platform'
@@ -756,6 +765,7 @@ export async function resolveTaskCredential(db: any, token: unknown, now: number
   const identity = (await identityRecord(db, workspaceId, c.identityId)).value;
   if (!identity.enabled || identity.ownerId !== c.ownerId || !identity.key || identity.key.revokedAt || identity.key.expiresAt <= now || !equal(identity.key.hash, c.authority.hash)) fail('AGENT_TASK_LEASE_INVALID', 'Agent连接已失效', 401);
   const raw = serviceActorFromIdentity(identity, c.authority.hash);
+  if (c.mode === 'read' || c.automationTestRun) raw.agentMode = 'read';
   raw.permissionCeiling = [...c.ceiling]; raw.agentTaskLease = { workspaceId, taskId, runId, grantHash: hash(token as string), serviceLease: c.authority };
   return raw;
 }
@@ -769,6 +779,8 @@ export type AgentDailyUsage = {
   turns: number;
   automationTasks: number;
   automationTurns: number;
+  testRunTasks: number;
+  testRunTurns: number;
   companyTurns: number;
   limits: ReturnType<typeof agentDailyLimits>;
 };
@@ -837,14 +849,17 @@ async function scanTaskReceipts(db: any, where: Record<string, unknown>, onRow: 
 export async function agentDailyUsage(db: any, workspaceId: string, ownerId: string, now: number, env: NodeJS.ProcessEnv = process.env): Promise<AgentDailyUsage> {
   const date = mistBusinessDate(new Date(now)), limits = agentDailyLimits(env);
   const where = { workspaceId, inputHash: TASK_HASH, requestId: { startsWith: TASK_PREFIX }, createdAt: { gte: new Date(now - 2 * 86400_000 - TASK_TTL), lte: new Date(now + 86400_000) } };
-  let tasks = 0, turns = 0, automationTasks = 0, automationTurns = 0, companyTurns = 0;
+  let tasks = 0, turns = 0, automationTasks = 0, automationTurns = 0, testRunTasks = 0, testRunTurns = 0, companyTurns = 0;
   await scanTaskReceipts(db, where, row => {
     let c: TaskRecord; try { c = record(row, workspaceId); } catch { return; }
     if (c.executor !== 'platform') return;
     const today = (c.platform?.steps ?? []).filter(s => typeof s.at === 'string' && mistBusinessDate(s.at) === date).length;
     companyTurns += today;
     if (c.ownerId === ownerId) {
-      if (c.automationId) {
+      if (c.automationTestRun) {
+        testRunTurns += today;
+        if (mistBusinessDate(c.createdAt) === date) testRunTasks++;
+      } else if (c.automationId) {
         automationTurns += today;
         if (mistBusinessDate(c.createdAt) === date) automationTasks++;
       } else {
@@ -853,12 +868,21 @@ export async function agentDailyUsage(db: any, workspaceId: string, ownerId: str
       }
     }
   }, '今日任务记录超出安全扫描上限，请稍后重试');
-  return { date, tasks, turns, automationTasks, automationTurns, companyTurns, limits };
+  return { date, tasks, turns, automationTasks, automationTurns, testRunTasks, testRunTurns, companyTurns, limits };
 }
-/** 达到每日上限时拒绝：手动任务与自动规则任务隔离个人日配额，共享全公司安全上限；新建任务同时检查任务数，继续执行只检查模型调用次数。 */
-export function assertDailyRoom(u: AgentDailyUsage, creating: boolean, isAutomation = false) {
+/** 达到每日上限时拒绝：手动任务、正式自动规则任务与自动规则试跑任务三路隔离个人日配额，共享全公司安全上限；新建任务同时检查任务数，继续执行只检查模型调用次数。 */
+export function assertDailyRoom(u: AgentDailyUsage, creating: boolean, kind: boolean | 'manual' | 'automation' | 'test_run' = false) {
   if (u.companyTurns >= u.limits.turnsPerCompany) fail('AGENT_DAILY_LIMIT', '公司今日小竹用量已达上限，明天再安排', 429);
-  if (isAutomation) {
+  const bucket = kind === true ? 'automation' : kind === false ? 'manual' : kind;
+  if (bucket === 'test_run') {
+    const testTasks = u.testRunTasks ?? 0;
+    const testTurns = u.testRunTurns ?? 0;
+    if (testTurns >= u.limits.turnsPerUser || creating && testTasks >= u.limits.tasksPerUser) {
+      fail('AGENT_DAILY_LIMIT', '今日自动规则试跑用量已达上限，明天再试', 429);
+    }
+    return;
+  }
+  if (bucket === 'automation') {
     if (u.automationTurns >= u.limits.turnsPerUser || creating && u.automationTasks >= u.limits.tasksPerUser) {
       fail('AGENT_DAILY_LIMIT', '今日自动规则小竹用量已达上限，明天再安排', 429);
     }

@@ -39,9 +39,12 @@ it('rejects cross-origin tickets and binding another employee’s task', async (
     await sales.client.post(sales.base + '/voice/sessions').set('Origin', 'https://attacker.invalid').send({}).expect(403);
     const own = (await sales.client.post(sales.base + '/personal-agent/tasks').send({ requestId: randomUUID(), name: '核对订单', instructions: '核对本人的订单' }).expect(201)).body.item;
     await buyer.client.post(buyer.base + '/voice/sessions').set('Origin', 'http://127.0.0.1').send({ taskId: own.id }).expect(404);
-    const issued = await sales.client.post(sales.base + '/voice/sessions').set('Origin', 'http://127.0.0.1').send({ taskId: own.id, locale: 'zh-CN' }).expect(201);
+    const issued = await sales.client.post(sales.base + '/voice/sessions').set('Origin', 'http://127.0.0.1').send({ taskId: own.id, locale: 'zh-CN', currentPage: 'orders/detail:ord-1' }).expect(201);
     expect(issued.body).toMatchObject({ expiresIn: 30 }); expect(issued.body.ticket).toHaveLength(43);
     expect(JSON.stringify(issued.body)).not.toContain('test-only');
+    // currentPage 超长或非字符串应返回 400
+    await sales.client.post(sales.base + '/voice/sessions').set('Origin', 'http://127.0.0.1').send({ locale: 'zh-CN', currentPage: 123 }).expect(400);
+    await sales.client.post(sales.base + '/voice/sessions').set('Origin', 'http://127.0.0.1').send({ locale: 'zh-CN', currentPage: 'x'.repeat(101) }).expect(400);
   } finally { await app.locals.platformTaskWorker.stop(); app.locals.voice.stopCalls(); }
 });
 it('reports access change when an explicit voice question is redacted before issuing the ticket', async () => {

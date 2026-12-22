@@ -88,7 +88,7 @@ export function resolveAssistantRoleFromActor(actor: TokenPayload): MistAssistan
     .map(p => String(p ?? '').trim().toLowerCase())
     .filter(p => Boolean(p) && (!ceiling || ceiling.includes('*') || ceiling.includes(p)));
   const hasBusinessApprovalScope = effectivePerms.some(p => /^(orders|procurement|quotations):approve/.test(p));
-  const isDepartmentHead = (actor as TokenPayload & { isDepartmentHead?: boolean }).isDepartmentHead === true;
+  const isDepartmentHead = actor.isDepartmentHead === true;
   const isSalesToken = roleTokens.some(t => t === SYSTEM_ROLE_IDS.SALES || t === 'sales' || t === 'merchandiser');
 
   if (roleTokens.some(t => t === SYSTEM_ROLE_IDS.SUPER_ADMIN || t === SYSTEM_ROLE_IDS.ADMIN || t === 'owner' || t === 'admin' || t === 'super_admin' || t === 'platform_admin')) return 'admin';

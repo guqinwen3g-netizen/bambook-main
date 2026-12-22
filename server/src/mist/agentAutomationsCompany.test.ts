@@ -16,7 +16,7 @@ let directory: string, db: MemoryMistDatabase, repo: MistRepository, auth: Retur
 const clerk = (): any => ({ userId: 'clerk', displayName: 'Clerk', roleIds: [SYSTEM_ROLE_IDS.SUPER_ADMIN + '@' + company], roles: [], companyId: company, authorizationLoaded: true, iat: Math.floor(now / 1000) - 60 });
 beforeEach(async () => {
   directory = await mkdtemp(path.join(tmpdir(), 'agent-automation-')); db = new MemoryMistDatabase(); auth = testAuthority();
-  auth.users.set('clerk', { active: true, permissions: ['ai:chat', 'orders:read', 'relations:read'] }); db.companyMembers.push({ companyId: company, userId: 'clerk', status: 'active' } as any);
+  auth.users.set('clerk', { active: true, permissions: ['ai:chat', 'orders:read', 'relations:read'], roleIdsByCompany: { [company]: [SYSTEM_ROLE_IDS.SUPER_ADMIN + '@' + company] } }); db.companyMembers.push({ companyId: company, userId: 'clerk', status: 'active' } as any);
   const state = createMistState({ id: randomUUID, now: new Date(now).toISOString(), actorId: 'clerk', actorName: 'Clerk' }, 'empty');
   workspaceId = randomUUID(); db.workspaces.set(workspaceId, { id: workspaceId, ownerId: 'other', companyId: company, slug: 'company@' + company, name: 'Company', revision: 1, state, createdAt: new Date(), updatedAt: new Date() });
   repo = new MistRepository(db as any, { createMistState, applyMistCommand, mistCommandPermission } as any, new MistPrivateFiles(directory), auth.authorize as any);
@@ -44,7 +44,7 @@ it('halts with a reason when the owner can no longer act, and never runs for the
 it('reaches later companies beyond the first 50 enabled rules and keeps the original run after restart', async () => {
   const firstCompanyActor = clerk();
   for (const userId of ['clerk', 'second', 'third']) {
-    auth.users.set(userId, { active: true, permissions: ['ai:chat'] });
+    auth.users.set(userId, { active: true, permissions: ['ai:chat'], roleIdsByCompany: { [company]: [SYSTEM_ROLE_IDS.SUPER_ADMIN + '@' + company] } });
     db.companyMembers.push({ companyId: company, userId, status: 'active' } as any);
     for (let index = 0; index < 20; index++) {
       await repo.saveAutomation({ ...firstCompanyActor, userId }, workspaceId, undefined, {
@@ -54,6 +54,7 @@ it('reaches later companies beyond the first 50 enabled rules and keeps the orig
   }
 
   const laterCompany = randomUUID(), laterWorkspace = randomUUID();
+  auth.users.get('clerk')!.roleIdsByCompany![laterCompany] = [SYSTEM_ROLE_IDS.SUPER_ADMIN + '@' + laterCompany];
   db.workspaces.set(laterWorkspace, {
     ...db.workspaces.get(workspaceId)!, id: laterWorkspace, companyId: laterCompany, slug: 'company@' + laterCompany,
   });

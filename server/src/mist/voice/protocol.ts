@@ -40,6 +40,9 @@ function cleanVoiceMeta(raw: unknown, maxLen: number): string {
     .trim()
     .slice(0, maxLen);
 }
+export function cleanVoicePageContext(raw: unknown): string {
+  return cleanVoiceMeta(raw, 60);
+}
 export function sanitizeVoiceUserContext(ctx?: VoiceUserContext): VoiceUserContext | undefined {
   if (!ctx || typeof ctx !== 'object') return undefined;
   const cleaned: VoiceUserContext = {

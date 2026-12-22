@@ -235,14 +235,24 @@ describe('白名单与显式公网接入策略', () => {
     for (const text of [stored, JSON.stringify(bound.body), await fs.readFile(path.join(directory, 'store.json'), 'utf8')]) expect(text).not.toContain(SECRET);
   });
 
-  it.each(['', '1'])('开关为 %s 时白名单内网邮箱仍允许自定义端口与原 TLS 例外', async flag => {
+  it.each(['', '1'])('开关为 %s 时白名单内网邮箱同样拒绝非标准端口（SSRF 端口前置校验）', async flag => {
+    vi.stubEnv('MIST_MAIL_ALLOW_PUBLIC_HOSTS', flag); vi.stubEnv('MIST_MAIL_INSECURE_TLS_HOSTS', trustedHost);
+    const resolveBlocked = vi.fn(async () => ['127.0.0.1']), recBlocked = recordingTransport();
+    const tBlocked = await setup(resolveBlocked, recBlocked.transport, trustedHost, { imapPort: 1993, smtpPort: 2525 });
+    const rejected = await tBlocked.owner.put(W + tBlocked.ws.id + '/email/accounts/' + tBlocked.id + '/credential').send({ password: SECRET }).expect(422);
+    expect(rejected.body.error.code).toBe('MAIL_HOST_NOT_ALLOWED');
+    expect(recBlocked.imap).toHaveLength(0);
+    expect(recBlocked.smtp).toHaveLength(0);
+  });
+
+  it.each(['', '1'])('开关为 %s 时白名单内网邮箱使用标准端口保留白名单直连与原 TLS 例外', async flag => {
     vi.stubEnv('MIST_MAIL_ALLOW_PUBLIC_HOSTS', flag); vi.stubEnv('MIST_MAIL_INSECURE_TLS_HOSTS', trustedHost);
     const resolve = vi.fn(async () => ['127.0.0.1']), rec = recordingTransport();
-    const t = await setup(resolve, rec.transport, trustedHost, { imapPort: 1993, smtpPort: 2525 });
+    const t = await setup(resolve, rec.transport, trustedHost, { imapPort: 993, smtpPort: 465 });
     await t.owner.put(W + t.ws.id + '/email/accounts/' + t.id + '/credential').send({ password: SECRET }).expect(200);
     expect(resolve).not.toHaveBeenCalled();
-    expect(rec.imap[0]).toMatchObject({ imapHost: trustedHost, imapPort: 1993, imapServername: trustedHost });
-    expect(rec.smtp[0]).toMatchObject({ smtpHost: trustedHost, smtpPort: 2525, smtpServername: trustedHost });
+    expect(rec.imap[0]).toMatchObject({ imapHost: trustedHost, imapPort: 993, imapServername: trustedHost });
+    expect(rec.smtp[0]).toMatchObject({ smtpHost: trustedHost, smtpPort: 465, smtpServername: trustedHost });
     expect(rec.insecureTls).toEqual([true, true]);
   });
 

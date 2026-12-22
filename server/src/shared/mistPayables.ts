@@ -1229,6 +1229,10 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (request.purpose === 'settlement') {
         const st = request.settlementId ? s.settlements.find(x => x.id === request.settlementId) : undefined;
         if (!st || st.state !== 'confirmed') fail(`${request.settlementCode || request.code} 关联结算不在已确认状态，不能登记先付款`, 'PRECONDITION');
+        const room = settlementAdvanceRoomMinor(root, st.id, request.id);
+        if (mistMoneyMinor(request.amount) > room) {
+          fail(`${request.settlementCode || request.code} 剩余可按结算先付余额不足（当前可付 ${major(room).toFixed(2)} ${request.currency}），请撤回申请并核对关联票据或已有先付`, 'PRECONDITION');
+        }
       }
       // M4：分档规则生效前批准的申请没有冻结档位，不能绕过分档付款；不在读取时改写状态，由申请人撤回后重新提交审批。
       if (!request.tier) fail(`${request.code} 在付款审批分档规则生效前批准，须由申请人撤回后重新提交审批`, 'PRECONDITION');
@@ -1254,9 +1258,33 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const fileIds = files(root, p.fileIds);
       const note = text(p.note, '备注', false);
       const id = c.id(), paymentId = c.id(), code = nextCode('PAY', root.payments, c.now);
+      const closedSnapshots = request.purpose === 'settlement' && request.settlementId
+        ? snapshotClosedSiblings(root, '', new Set([request.settlementId]))
+        : [];
       root.payments.push({ id: paymentId, code, date, payee: request.supplier, amount: major(amount), currency: request.currency, ref: reference, ...account } as MistPayment);
       const payment: SupplierPayment = { id, paymentId, code, supplierId: request.supplierId, supplier: request.supplier, date, amount: major(amount), currency: request.currency, reference, fileIds, note, createdAt: c.now, actor: c.actorName, requestId: request.id, purpose: request.purpose, ...(request.purpose === 'prepayment' ? { purchaseId: request.purchaseId, planId: request.planId } : request.purpose === 'settlement' ? { purchaseId: request.purchaseId, settlementId: request.settlementId } : request.planId ? { planId: request.planId } : {}) };
       s.payments.push(payment);
+      if (request.purpose === 'settlement' && request.settlementId) {
+        try {
+          assertClosedSiblingsUnchanged(root, closedSnapshots, '登记按结算先付');
+          for (const other of s.bills) {
+            if (other.state !== 'open') continue;
+            if (!other.lines.some(l => l.settlementId === request.settlementId)) continue;
+            const committed = BigInt(billPaidMinor(root, other.id))
+              + BigInt(billPrepaymentCreditMinor(root, other))
+              + BigInt(billAdvanceCreditMinor(root, other))
+              + BigInt(billDeductedMinor(root, other.id))
+              + BigInt(billRequestedUnpaidMinor(root, other.id));
+            if (committed > BigInt(mistMoneyMinor(other.amount))) {
+              fail(`登记按结算先付后关联票据 ${other.code} 的已付、抵扣与待付申请合计将超过票面金额，请先撤回申请或冲回已有付款`, 'PRECONDITION');
+            }
+          }
+        } catch (err) {
+          s.payments.pop();
+          root.payments.pop();
+          throw err;
+        }
+      }
       for (const row of plannedAllocations) {
         s.allocations.push({ id: c.id(), supplierPaymentId: payment.id, billId: row.bill.id, amount: major(row.amount), currency: payment.currency, at: c.now, actor: c.actorName });
       }
@@ -1467,6 +1495,23 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
             if (mistMoneyMinor(line.amount) > room) {
               cancelReason = `付款冲回且关联票据 ${bill.code} 剩余可申请余额不足`;
               break;
+            }
+          }
+          if (cancelReason) {
+            request.state = 'cancelled';
+            request.cancelled = { at: c.now, actor: c.actorName, reason: cancelReason };
+            requestCancelled = true;
+          } else {
+            request.state = 'approved';
+          }
+        } else if (request.purpose === 'settlement') {
+          const st = request.settlementId ? s.settlements.find(x => x.id === request.settlementId) : undefined;
+          if (!st || st.state !== 'confirmed') {
+            cancelReason = `付款冲回且关联结算 ${request.settlementCode || request.settlementId || ''} 已不在已确认状态`;
+          } else {
+            const room = settlementAdvanceRoomMinor(root, st.id, request.id);
+            if (mistMoneyMinor(request.amount) > room) {
+              cancelReason = `付款冲回且关联结算 ${st.code} 剩余可按结算先付余额不足`;
             }
           }
           if (cancelReason) {

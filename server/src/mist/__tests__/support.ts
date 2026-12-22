@@ -85,14 +85,16 @@ export class MemoryMistDatabase {
 export const requestReceiptCount = (db: MemoryMistDatabase) => [...db.receipts.values()].filter(row => !String(row.requestId).startsWith('mist-revision:')).length;
 export const testActor = (id = 'owner'): TokenPayload => ({ userId: id, displayName: id, roles: ['owner'], departmentIds: [], permissions: ['products:write', 'finance:write', 'vouchers:write', 'invoices:reconcile', 'invoices:write'] });
 export function testAuthority() {
-  const users = new Map([['owner', { active: true, permissions: ['products:write', 'finance:write', 'vouchers:write', 'invoices:reconcile', 'invoices:write'] }], ['other', { active: true, permissions: ['products:write'] }]]);
+  const users = new Map<string, { active: boolean; permissions: string[]; roleIds?: string[]; roleIdsByCompany?: Record<string, string[]> }>([['owner', { active: true, permissions: ['products:write', 'finance:write', 'vouchers:write', 'invoices:reconcile', 'invoices:write'] }], ['other', { active: true, permissions: ['products:write'] }]]);
   return { users, authorize: async (_db: any, prior: TokenPayload, permission?: string | readonly string[] | null) => {
     const current = users.get(prior?.userId);
     if (!current?.active) throw new MistApiError('ACCOUNT_DISABLED', '账号已失效', 401);
     const hasOne = (scope: string) => (current.permissions.includes(scope) || current.permissions.includes('*')) && (!prior.permissionCeiling || prior.permissionCeiling.includes(scope) || prior.permissionCeiling.includes('*'));
     const allowed = !permission || (Array.isArray(permission) ? permission.some(hasOne) : hasOne(permission));
     if (!allowed) throw new MistApiError('FORBIDDEN', '权限不足', 403);
-    return { ...prior, permissions: current.permissions };
+    const companyRoleIds = prior?.companyId ? current.roleIdsByCompany?.[prior.companyId] : undefined;
+    const resolvedRoleIds = companyRoleIds ?? current.roleIds ?? prior.roleIds;
+    return { ...prior, ...(resolvedRoleIds !== undefined ? { roleIds: resolvedRoleIds } : {}), permissions: current.permissions };
   } };
 }
 export const testContract: MistContract = {

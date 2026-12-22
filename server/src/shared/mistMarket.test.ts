@@ -1062,3 +1062,82 @@ describe('W156 Pack6 MarketP2 regressions (B3.2, B3.6, B3.7, B3.9)',()=>{
   expect(quot.status).toBe('Sent');
  });
 });
+
+describe('Wave 6 P1-8 & P2-3: 新建产品成本权限、报价 skipLines 权限与版本守卫、季节作废全表引用扫描', () => {
+  it('P1-8: market.product.save 新建产品无成本权限时拒绝非空非零 cost，允许空或 0 并落盘 0', () => {
+    const { ctx, s } = setup();
+    const noCostCtx: MistContext = { ...ctx, can: scope => scope === 'products:write' };
+    expect(() => run(s, {
+      type: 'market.product.save',
+      payload: { input: { ...productInput, sku: 'W6-COST-DENY', cost: '12.50' } },
+    }, noCostCtx)).toThrow(/没有产品成本修改权限/);
+    expect(s.market.products).toHaveLength(0);
+
+    const savedZero = run(s, {
+      type: 'market.product.save',
+      payload: { input: { ...productInput, sku: 'W6-COST-ZERO', cost: '0' } },
+    }, noCostCtx).id!;
+    expect(s.market.products.find(p => p.id === savedZero)?.cost).toBe('0');
+
+    const savedEmpty = run(s, {
+      type: 'market.product.save',
+      payload: { input: { ...productInput, sku: 'W6-COST-EMPTY', cost: '' } },
+    }, noCostCtx).id!;
+    expect(s.market.products.find(p => p.id === savedEmpty)?.cost).toBe('0');
+  });
+
+  it('P2-3: market.quotation.skipLines 归属 quotations:write 并在存在更新版本时拦截', () => {
+    expect(marketCommandPermission({ type: 'market.quotation.skipLines', payload: { id: 'q1', lineIds: ['l1'], reason: 'x' } })).toBe('quotations:write');
+    expect(marketCommandExtraPermissions({ type: 'market.quotation.skipLines' })).toEqual([]);
+
+    const { ctx, s } = setup();
+    const p = run(s, { type: 'market.product.save', payload: { input: productInput } }, ctx).id!;
+    const baseQuote = quoteInput(p);
+    baseQuote.lines[0].cost = '0.01';
+    const v1 = run(s, { type: 'market.quotation.save', payload: { input: baseQuote } }, ctx).id!;
+    run(s, { type: 'market.quotation.status', payload: { id: v1, status: 'Sent', evidence: '已发' } }, ctx);
+    run(s, { type: 'market.quotation.status', payload: { id: v1, status: 'Accepted', evidence: '已接受' } }, ctx);
+    const lineId = s.market.quotations.find(q => q.id === v1)!.lines[0].id;
+
+    // 无 quotations:write 权限拒绝
+    expect(() => run(s, {
+      type: 'market.quotation.skipLines',
+      payload: { id: v1, lineIds: [lineId], reason: '越权测试' },
+    }, { ...ctx, can: scope => scope === 'orders:write' })).toThrow(/报价办理权限/);
+
+    // 若已存在未作废新版本 V2，旧版本 V1 不允许 skipLines
+    const v2 = run(s, {
+      type: 'market.quotation.save',
+      payload: { input: { ...baseQuote, previousId: v1, validUntil: '2026-12-01' } },
+    }, ctx).id!;
+    expect(v2).toBeTruthy();
+    expect(() => run(s, {
+      type: 'market.quotation.skipLines',
+      payload: { id: v1, lineIds: [lineId], reason: '旧版操作' },
+    }, ctx)).toThrow(/已有新版本/);
+  });
+
+  it('P2-3: market.season.void 补扫 orders / quotations / products / devs 引用，存在任一引用均阻断作废', () => {
+    const { ctx, s } = setup();
+    const mkSeason = (code: string) => run(s, {
+      type: 'market.season.save',
+      payload: { input: { code, name: `季节-${code}`, startDate: '2027-01-01', endDate: '2027-06-30', status: 'Planning', milestones: [] } },
+    }, ctx).id!;
+
+    const sOrder = mkSeason('SS27');
+    s.orders.push({ id: 'ord-s1', code: 'SO-S1', season: 'ss27' } as any);
+    expect(() => run(s, { type: 'market.season.void', payload: { kind: 'season', id: sOrder, reason: '测试' } }, ctx)).toThrow(/订单 SO-S1/);
+
+    const sQuote = mkSeason('AW27');
+    s.market.quotations.push({ id: 'q-s1', code: 'QT-S1', season: 'AW27' } as any);
+    expect(() => run(s, { type: 'market.season.void', payload: { kind: 'season', id: sQuote, reason: '测试' } }, ctx)).toThrow(/报价 QT-S1/);
+
+    const sProd = mkSeason('SS28');
+    s.market.products.push({ id: 'p-s1', sku: 'SKU-S1', season: 'SS28' } as any);
+    expect(() => run(s, { type: 'market.season.void', payload: { kind: 'season', id: sProd, reason: '测试' } }, ctx)).toThrow(/产品 SKU-S1/);
+
+    const sDev = mkSeason('AW28');
+    s.devs.push({ id: 'd-s1', code: 'DEV-S1', name: '开发样', values: { season: 'aw28' } } as any);
+    expect(() => run(s, { type: 'market.season.void', payload: { kind: 'season', id: sDev, reason: '测试' } }, ctx)).toThrow(/开发案 DEV-S1/);
+  });
+});

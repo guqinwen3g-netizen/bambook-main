@@ -6,7 +6,7 @@ import type { AgentTaskView } from '../../shared/mistAgentTasks';
 import { MistApiError } from '../errors';
 import { redactCredentials } from '../redactCredentials';
 import { samePublicOrigin } from '../../shared/bambookPublicOrigins';
-import { VOICE_ENDPOINT, VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, sanitizeVoiceUserContext, voiceConfig, voiceSession, voiceSpeak, voiceText, voiceToolResult, type VoiceConfig, type VoiceUserContext } from './protocol';
+import { VOICE_ENDPOINT, VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, cleanVoicePageContext, sanitizeVoiceUserContext, voiceConfig, voiceSession, voiceSpeak, voiceText, voiceToolResult, type VoiceConfig, type VoiceUserContext } from './protocol';
 import { platformTaskStream } from '../platformTaskStream';
 
 const fail = (code: string, message: string, status = 400): never => { throw new MistApiError(code, message, status); };
@@ -182,7 +182,7 @@ export class MistVoiceService {
     try { provider = this.options.connect?.(config) ?? new WebSocket(VOICE_ENDPOINT, { headers: { 'X-Api-Key': config.apiKey, 'X-Api-Connect-Id': randomUUID() }, handshakeTimeout: 10_000, maxPayload: MAX_BUFFER, perMessageDeflate: false }); }
     catch { this.releaseOwner(binding.owner, ticket.id); browser.close(1011, '语音连接失败'); return; }
     const isEn = binding.locale === 'en-US';
-    const sanitizedUserContext = sanitizeVoiceUserContext(binding.userContext);
+    let sanitizedUserContext = sanitizeVoiceUserContext(binding.userContext);
     const bargeInDebounceMs = Math.max(0, this.options.bargeInDebounceMs ?? VOICE_BARGE_IN_DEBOUNCE_MS);
     let closed = false, ready = false, polling = false, taskId = binding.taskId;
     let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', latestUiObservation = '', latestUiObservationAt = 0, lastInjectedUiSummary = '', lastInjectedUiAt = 0, authAt = this.now(), utterance = 0;
@@ -667,6 +667,20 @@ export class MistVoiceService {
           lastSpokenUiSummary = cleanSummary;
           lastSpokenUiAt = ts;
           upstream(voiceSpeak(cleanSummary, isEn ? 'Screen action completed. Please check the current page.' : '界面操作已完成，请查看当前页面。', binding.locale));
+        }
+      }
+      else if (
+        message.type === 'page_context'
+        && typeof message.currentPage === 'string'
+        && message.currentPage.length <= 100
+        && !Object.keys(message).some(key => !['type', 'currentPage'].includes(key))
+      ) {
+        const nextPage = cleanVoicePageContext(message.currentPage);
+        if (nextPage) {
+          sanitizedUserContext = { ...(sanitizedUserContext ?? {}), currentPage: nextPage };
+        } else if (sanitizedUserContext?.currentPage) {
+          const { currentPage: _removed, ...rest } = sanitizedUserContext;
+          sanitizedUserContext = Object.keys(rest).length ? rest : undefined;
         }
       }
       else if (message.type === 'end') close();

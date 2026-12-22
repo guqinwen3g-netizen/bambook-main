@@ -520,6 +520,7 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
     const activePurchasesOnLine = lineId
       ? purchases.filter(p => p.lineId === lineId && p.state === 'approved' && !p.cancellation)
       : [];
+    const totalActivePurchaseQtyOnLine = sumQty(activePurchasesOnLine.map(p => effectivePurchaseQtyOf(p)));
     const hasAmbiguousMultiContract = activePurchasesOnLine.length > 1 && !branchFilter;
     const batchShipments = lineId
       ? activeShipments.filter(s => s.lines.some(sl => sl.lineId === lineId && (!branchFilter || (!!sl.productionId && branchFilter.has(sl.productionId))))).sort((a, b) => a.id.localeCompare(b.id))
@@ -535,17 +536,37 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
     if (curQty > 0 && effectivePurchaseQty > 0 && curQty < effectivePurchaseQty) {
       hasPartialPurchaseShipment = true;
     }
-    return { line, index: i, purchase, lineId, branchFilter, hasAmbiguousMultiContract, batchShipments, others, curGrossQty, curQty, curReturnedQty, effectivePurchaseQty };
+    if (!branchFilter && curQty > 0 && totalActivePurchaseQtyOnLine > 0 && qtyToMicros(curQty) < qtyToMicros(totalActivePurchaseQtyOnLine)) {
+      hasPartialPurchaseShipment = true;
+    }
+    return {
+      line,
+      index: i,
+      purchase,
+      lineId,
+      branchFilter,
+      hasAmbiguousMultiContract,
+      activePurchaseCount: activePurchasesOnLine.length,
+      totalActivePurchaseQtyOnLine,
+      batchShipments,
+      others,
+      curGrossQty,
+      curQty,
+      curReturnedQty,
+      effectivePurchaseQty,
+    };
   });
 
   const isSplit = hasOtherShipment || remaining.alreadyClaimedTaxable > 0 || hasPartialPurchaseShipment || hasReturnDeduction || hasExcludedBillLine;
-  const needsSplitRatio = hasOtherShipment || remaining.alreadyClaimedTaxable > 0 || hasPartialPurchaseShipment || hasReturnDeduction;
-  if (needsSplitRatio) {
-    for (const info of lineInfos) {
-      if (info.hasAmbiguousMultiContract && info.curQty > 0) {
-        blockers.push(`专票 ${bill.invoiceNo}：订单条目存在多张有效采购合同且缺少出运分支关联，无法自动按比例拆配，请补齐分支关联或人工核定`);
-        break;
-      }
+  for (const info of lineInfos) {
+    if (
+      info.curQty > 0 && (
+        info.hasAmbiguousMultiContract
+        || (!info.branchFilter && info.activePurchaseCount > 1 && qtyToMicros(info.curQty) < qtyToMicros(info.totalActivePurchaseQtyOnLine))
+      )
+    ) {
+      blockers.push(`专票 ${bill.invoiceNo}：订单条目存在多张有效采购合同且缺少出运分支关联（productionId），无法核验对应出口数量，请补录生产分支关联后再申报`);
+      break;
     }
   }
   const seenLineKeys = new Set<string>();
@@ -701,6 +722,56 @@ const capPairByRemaining = (
   return { taxable: scaledTax, inputTax: remainingInputTax, capped: true };
 };
 
+function collectLineQuantityOverlapBlockers(
+  root: Root,
+  currentShipment: FulfillmentShipment | undefined,
+  allocations: Array<{
+    isSplit: boolean;
+    remaining: { remainingTaxable: number; remainingInputTax: number };
+    perLine: Array<{
+      line: SupplierBill['lines'][number];
+      purchase: { id: string } | undefined;
+      lineId: string;
+      curQty: number;
+      effectivePurchaseQty: number;
+      taxable: number;
+    }>;
+  }>,
+  allowedLineIds?: Set<string>,
+): string[] {
+  if (!currentShipment) return [];
+  const byLine = new Map<string, Map<string, bigint>>();
+  for (const alloc of allocations) {
+    if (alloc.remaining.remainingTaxable <= 0 || alloc.remaining.remainingInputTax <= 0) continue;
+    for (const entry of alloc.perLine) {
+      if (!entry.lineId || !entry.purchase || entry.taxable <= 0) continue;
+      if (allowedLineIds && !allowedLineIds.has(entry.lineId)) continue;
+      const qty = !alloc.isSplit
+        ? (entry.effectivePurchaseQty > 0 ? entry.effectivePurchaseQty : entry.curQty)
+        : entry.curQty;
+      const qtyMicros = qtyToMicros(qty, '采购申报数量');
+      if (qtyMicros <= ZERO) continue;
+      const purchasesForLine = byLine.get(entry.lineId) || new Map<string, bigint>();
+      const prev = purchasesForLine.get(entry.purchase.id) || ZERO;
+      if (qtyMicros > prev) purchasesForLine.set(entry.purchase.id, qtyMicros);
+      byLine.set(entry.lineId, purchasesForLine);
+    }
+  }
+  const blockers: string[] = [];
+  for (const [lineId, purchaseMap] of byLine.entries()) {
+    let totalClaimedMicros = ZERO;
+    for (const q of purchaseMap.values()) totalClaimedMicros += q;
+    const netExportQty = netShipmentLineQty(root, currentShipment, lineId);
+    const netExportMicros = qtyToMicros(netExportQty, '净出口数量');
+    if (totalClaimedMicros > netExportMicros) {
+      const orderLine = root.orderLines.find(l => l.id === lineId);
+      const label = orderLine ? `${orderLine.style || orderLine.name || lineId}` : lineId;
+      blockers.push(`订单条目 ${label} 所选专票对应采购数量合计 ${microsToQty(totalClaimedMicros)} 超过本报关单净出口数量 ${netExportQty}，不能重复申报出口退税`);
+    }
+  }
+  return blockers;
+}
+
 export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: string, bills: SupplierBill[]): RebatePlan {
   const currentShipment = (root.fulfillment?.shipments || []).find(s => s.id === customs.shipmentId);
   const shipmentReturnInfo = currentShipment ? shipmentPhysicalReturnQty(root, currentShipment.id) : { returned: 0, unattributed: false };
@@ -720,8 +791,10 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
   const items = customs.items || [];
   if (!items.length) {
     const rate = exportDate ? rebateRateFor(root, customs.hsCode, exportDate) : undefined;
+    const headerAllocs: ReturnType<typeof allocateBillLinesForShipment>[] = [];
     const rows: RebateBillPlan[] = bills.map(bill => {
       const alloc = allocateBillLinesForShipment(root, customs, bill);
+      headerAllocs.push(alloc);
       const rem = alloc.remaining;
       const own: string[] = [...alloc.blockers];
       let taxable = 0;
@@ -768,13 +841,14 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
         remainingInputTax: rem.remainingInputTax,
       };
     });
+    const lineOverlapBlockers = collectLineQuantityOverlapBlockers(root, currentShipment, headerAllocs);
     const rawBlockers = !exportDate
-      ? [...shipmentReturnBlockers, ...rows.flatMap(r => r.blockers)]
+      ? [...shipmentReturnBlockers, ...rows.flatMap(r => r.blockers), ...lineOverlapBlockers]
       : !rate
         ? [...shipmentReturnBlockers, `没有适用于 HS ${customs.hsCode}（出口日期 ${exportDate}）的退税率，请先登记退税率版本`]
         : rebateRateBasisPoints(rate.rate) <= 0
           ? [...shipmentReturnBlockers, `HS ${customs.hsCode} 适用退税率为 0，不能申报退税`]
-          : [...shipmentReturnBlockers, ...rows.flatMap(r => r.blockers)];
+          : [...shipmentReturnBlockers, ...rows.flatMap(r => r.blockers), ...lineOverlapBlockers];
     const blockers = [...new Set(rawBlockers)];
     return {
       mode: 'header',
@@ -788,8 +862,11 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
     };
   }
   const rates = new Map<string, RebateRate>(), blockers = new Set<string>(shipmentReturnBlockers);
+  const itemAllocs: ReturnType<typeof allocateBillLinesForShipment>[] = [];
+  const itemAllowedLineIds = new Set(items.flatMap(it => it.lineKeys.map(k => k.split(':')[0]).filter(Boolean)));
   const rows: RebateBillPlan[] = bills.map(bill => {
     const alloc = allocateBillLinesForShipment(root, customs, bill);
+    itemAllocs.push(alloc);
     const rem = alloc.remaining;
     const parts: RebateLinePart[] = [], own: string[] = [...alloc.blockers];
     let excluded = 0, inputTaxCap = 0;
@@ -923,6 +1000,9 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
       if (rate) rates.set(rate.id, rate);
       else if (!bills.length) blockers.add(`商品项 ${item.no}（HS ${hs}）没有适用于出口日期 ${exportDate} 的退税率，请先登记退税率版本`);
     }
+  }
+  for (const b of collectLineQuantityOverlapBlockers(root, currentShipment, itemAllocs, itemAllowedLineIds)) {
+    blockers.add(b);
   }
   const rebate = safeSumMinor(rows.map(r => r.rebate), '应退税额合计');
   if (exportDate && rows.length && !blockers.size && rebate <= 0) blockers.add('本次无可退税额，不能申报退税');

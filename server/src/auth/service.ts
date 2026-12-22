@@ -31,6 +31,8 @@ export type TokenPayload = {
   /** Server-owned API-key session ceiling; never loaded from a tool input. */
   permissionCeiling?: string[];
   departmentIds: string[];
+  /** 当前公司维度下是否为任一部门（含主部门或角色挂载部门）的负责人。 */
+  isDepartmentHead?: boolean;
   /** 平台管理员所选公司；仅由平台入口签发，不属于公司角色授权。 */
   platformCompany?: PlatformCompanyContext;
   /** 登录会话（见 sessionLifetime.ts）：是否保持登录、会话标识、本次密码登录时间（秒）。 */

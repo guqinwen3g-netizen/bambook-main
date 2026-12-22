@@ -2197,7 +2197,13 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.qc.cancel': {
             const t = get(f.qcTasks, p.id, 'QC任务');
-            if (p.sourceKind && p.sourceKind !== t.source.kind) fail('QC 来源类型不一致');
+            if (p.sourceKind !== undefined && p.sourceKind !== null && p.sourceKind !== '' && p.sourceKind !== t.source.kind) {
+                fail('QC 来源类型不一致');
+            }
+            const requiredScope = t.source.kind === 'version' ? 'products:write' : 'orders:write';
+            if (!ctx.can?.(requiredScope)) {
+                throw new MistCommandError('FORBIDDEN', t.source.kind === 'version' ? '取消研发版本 QC 任务需要产品权限' : '取消订单 QC 任务需要订单办理权限', 403);
+            }
             const blocker = qcCancelBlocker(root, t);
             if (blocker) fail(blocker, 'PRECONDITION');
             const idx = f.qcTasks.findIndex(item => item.id === t.id);
@@ -3770,11 +3776,22 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const actorId = ctx.actorId!;
             const s = get(f.shipments, p.id, '出运');
             requireEditableShipment(s);
-            // sup47：原发起人、本票订单的当前负责人或订单审批人（主管）可取消。
+            // sup47：原发起人、本票订单的当前负责人或对应业务域订单审批人（主管）可取消。
             const owners = new Set(s.lines.flatMap(l => mistOrderOwnerIds(root, l.orderId)));
-            const reviewers = new Set(Object.values(ctx.authority?.orderReviewerIds || {}).flat());
+            const domains = [...new Set(
+                s.lines
+                    .map(l => root.orders.find(o => o.id === l.orderId)?.type)
+                    .filter((d): d is 'fabric' | 'garment' => d === 'fabric' || d === 'garment'),
+            )];
+            const reviewerDomains: Array<'fabric' | 'garment'> = domains.length
+                ? domains
+                : (s.domain === 'fabric' || s.domain === 'garment' ? [s.domain] : []);
+            const domainReviewerSets = reviewerDomains.map(d => new Set(ctx.authority?.orderReviewerIds?.[d] || []));
+            const reviewers = domainReviewerSets.length
+                ? new Set([...domainReviewerSets[0]].filter(id => domainReviewerSets.every(set => set.has(id))))
+                : new Set<string>();
             if (s.requesterId !== actorId && !owners.has(actorId) && !reviewers.has(actorId))
-                fail('仅原业务发起人、订单负责人或业务主管可取消');
+                fail('仅原业务发起人、订单负责人或对应业务主管可取消');
             const cancelBlockers = shipmentCancelBlockers(root, s);
             if (cancelBlockers.length)
                 fail(`不能取消：${cancelBlockers.join('；')}`);

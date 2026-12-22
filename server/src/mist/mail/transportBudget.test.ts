@@ -471,4 +471,43 @@ describe('IMAP raw receive resource budget', () => {
       vi.resetModules();
     }
   });
+
+  it('Wave 6 P1-6: IMAPS (imapSecure=true) 绑定 AbortSignal，abort 时立即销毁底层 socket 并拒绝 ETIMEDOUT', async () => {
+    const instances: any[] = [];
+    class FakeImplicitImap extends EventEmitter {
+      _sock = { encrypted: true, destroy: vi.fn() };
+      _parser = new EventEmitter();
+      destroy = vi.fn();
+      connect() {
+        instances.push(this);
+        // 永不 emit ready，模拟远端黑洞挂死
+      }
+    }
+    class FakeImapSimple extends EventEmitter {
+      constructor(public imap: any) { super(); }
+    }
+    vi.resetModules();
+    vi.doMock('imap', () => ({ default: FakeImplicitImap }));
+    vi.doMock('imap-simple', () => ({ default: { connect, ImapSimple: FakeImapSimple } }));
+    try {
+      const { imapSmtpTransport: freshTransport } = await import('./transport');
+      const ac = new AbortController();
+      const pending = freshTransport.imap(
+        { imapHost: 'imap.mock.test', imapPort: 993, imapSecure: true } as EmailTransport,
+        { username: 'u@mock.test', password: 'pw' },
+        false,
+        ac.signal,
+      );
+      for (let i = 0; i < 40 && instances.length === 0; i++) await new Promise(r => setTimeout(r, 5));
+      expect(instances).toHaveLength(1);
+      ac.abort();
+      await expect(pending).rejects.toMatchObject({ code: 'ETIMEDOUT' });
+      expect(instances[0]._sock.destroy).toHaveBeenCalled();
+      expect(instances[0].destroy).toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('imap');
+      vi.doUnmock('imap-simple');
+      vi.resetModules();
+    }
+  });
 });

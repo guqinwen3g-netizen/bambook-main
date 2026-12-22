@@ -46,6 +46,16 @@ export function collectPermissionScopes(roles: Array<{ role?: { permissions?: Ar
   return Array.from(scopes).sort();
 }
 
+export function deriveIsDepartmentHead(user: any): boolean {
+  return Boolean(
+    user?.id
+    && (
+      (user.primaryDepartment?.headId ?? user.primaryDepartment?.headUserId) === user.id
+      || (user.roles || []).some((entry: any) => (entry.department?.headId ?? entry.department?.headUserId) === user.id)
+    ),
+  );
+}
+
 export function serializeAuthUser(user: any, roles: AgentRole[], permissions: string[], departmentIds: string[], extra?: { companyId?: string | null; newRoleIds?: string[]; authorizationLoaded?: true; permissionCeiling?: string[] }) {
   const assignedCompany = extra?.companyId !== undefined ? extra.companyId : (user.roles || []).find((r: any) => extra?.newRoleIds?.includes(r.roleId))?.role?.companyId;
   user = companyScopedUser(user, assignedCompany);
@@ -55,9 +65,7 @@ export function serializeAuthUser(user: any, roles: AgentRole[], permissions: st
     const name = assigned?.role?.name;
     return typeof name === 'string' && name.trim() ? [{ id, name }] : [];
   });
-  const isDepartmentHead = Boolean(
-    user.id && ((user.primaryDepartment?.headId ?? user.primaryDepartment?.headUserId) === user.id || (user.roles || []).some((entry: any) => (entry.department?.headId ?? entry.department?.headUserId) === user.id)),
-  );
+  const isDepartmentHead = deriveIsDepartmentHead(user);
   return {
     id: user.id,
     companyId: assignedCompany ?? null,
@@ -108,6 +116,7 @@ export function companyScopedUser(user: any, companyId?: string | null) {
 export function buildAuthTokenPayload(user: any, companyId?: string | null): TokenPayload {
   // 指定公司时只取该公司的角色；显式传入 null 时仅匹配未归属公司的旧单库角色（严禁泄露任何真实公司 UUID 角色）。
   // 未指定公司（undefined，历史会话 / 兼容投影）保持原行为。
+  const scopedUser = companyScopedUser(user, companyId);
   const scopedRoles = companyId === null
     ? (user.roles || []).filter((ur: any) => (ur.role?.companyId ?? null) === null)
     : companyId
@@ -118,6 +127,7 @@ export function buildAuthTokenPayload(user: any, companyId?: string | null): Tok
   );
   const permissions = collectPermissionScopes(scopedRoles);
   const departmentIds = scopedRoles.map((ur: any) => ur.departmentId).filter(Boolean) as string[];
+  const isDepartmentHead = deriveIsDepartmentHead(scopedUser);
   return {
     userId: user.id,
     ...(typeof user.metadata?.credentialVersion === 'string' ? {credentialVersion:user.metadata.credentialVersion} : {}),
@@ -126,6 +136,7 @@ export function buildAuthTokenPayload(user: any, companyId?: string | null): Tok
     roles,
     roleIds: newRoleIds,
     permissions,
+    ...(isDepartmentHead ? { isDepartmentHead: true } : {}),
     departmentIds: companyId === null && scopedRoles.length === 0 ? [] : (departmentIds.length ? departmentIds : [user.primaryDeptId || 'company']),
   };
 }
@@ -151,7 +162,7 @@ export async function buildLoadedAuthTokenPayload(prisma: PrismaClient, user: an
   // 未显式指定公司时沿用请求级会话公司，避免各处重载把别家公司的角色也算进来。
   const scopedCompany = companyId !== undefined ? companyId : currentCompanyId();
   await validateCompanySession(prisma, user, scopedCompany);
-  const payload = buildAuthTokenPayload(!scopedCompany && user.platformRole === 'platform_admin' ? { ...user, roles: [] } : user, scopedCompany);
+  const payload = buildAuthTokenPayload(!scopedCompany && user.platformRole === 'platform_admin' ? { ...user, roles: [], primaryDepartment: null, primaryDeptId: null } : user, scopedCompany);
   user = companyScopedUser(user, scopedCompany);
   const platformOnly = !scopedCompany && user.platformRole === 'platform_admin';
   const permissions = platformOnly ? [] : await loadEffectivePermissionScopes(prisma, user.id, payload.permissions, scopedCompany);

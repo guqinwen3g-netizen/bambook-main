@@ -1639,3 +1639,338 @@ describe('智能邮箱真实收发（服务端）', () => {
     expect(appendCalls).toBe(0);
   });
 });
+
+describe('Wave 6 P0-1, P1-2, P1-6 & P2-4: 共享邮箱只读预览、原始 hash 校验、断连中止在途同步、畸形 Date、管理员维护与 cleanReply 脱敏', () => {
+  it('P0-1 & P1-2: 共享邮箱缺报价成本或采购单价权限时无条件只读预览 (persisted=false)，且 analyzeEmail 对齐固定经营时钟', async () => {
+    const { analyzeEmail } = await import('./intelligence');
+    const savedCalls: any[] = [];
+    const seenPrompts: string[] = [];
+    const sharedMessage = {
+      id: 'msg-w6-shared',
+      accountId: 'acc-w6-shared',
+      folder: 'inbox',
+      from: { name: '买家', address: 'buyer@mock.test' },
+      to: [{ name: '共享箱', address: 'shared@mock.test' }],
+      cc: [],
+      subject: '确认大货交期',
+      body: '你好，请确认下周发货安排，没有任何敏感成本数字。',
+      at: '2026-10-15T01:00:00.000Z',
+      attachments: [],
+      read: false,
+      starred: false,
+      important: false,
+      category: { label: '', source: 'none', detail: '' },
+      extracted: [],
+      links: [],
+      followUpTaskIds: [],
+      submissions: [],
+      example: false,
+    };
+    const ws = {
+      id: 'ws-w6-mail',
+      ownerId: 'u-admin',
+      revision: 3,
+      access: { role: 'member' as const, canManageMembers: false, canManageCompany: false, hidden: [] },
+      state: {
+        settings: { businessClock: { mode: 'fixed', at: '2026-10-15T04:00:00.000Z', timezone: 'Asia/Shanghai' } },
+        email: {
+          accounts: [{ id: 'acc-w6-shared', kind: 'shared', ownerId: 'u-admin', memberIds: ['u-admin', 'u-low'], address: 'shared@mock.test', displayName: '共享箱' }],
+          messages: [sharedMessage],
+          drafts: [],
+          sends: [],
+        },
+        orders: [],
+        customers: [],
+        devs: [],
+        market: { products: [], suppliers: [], relations: [], quotations: [] },
+        fulfillment: { purchases: [], shipments: [], customs: [] },
+      },
+    };
+    const makeFakeRepo = (actorObj: any) => ({
+      getForAssistant: async () => ({ actor: actorObj, workspace: ws }),
+      executeMail: async (_a: any, _ws: string, cmd: any) => {
+        savedCalls.push(cmd);
+        return { workspace: ws, receipt: { id: 'r-1' } };
+      },
+    }) as any;
+    const fakeComplete = async (input: any) => {
+      seenPrompts.push(String(input.messages?.map((m: any) => m.content).join('\n') ?? ''));
+      return JSON.stringify({
+        category: '订单往来',
+        summary: '买家确认下周发货安排',
+        fields: [],
+        warnings: [],
+      });
+    };
+
+    const aiDeps = {
+      complete: fakeComplete,
+      providers: () => [{ id: 'mock', name: 'mock', model: 'mock-model', baseUrl: 'https://mock.test', apiKey: 'test-only-key' }],
+    };
+
+    // 1) 缺采购单价权限 (仅 emails:write + pricing:read，无 procurement:write/reports:admin) -> 无条件只读 persisted: false，不落库
+    const actorLow = { userId: 'u-low', roles: [], permissions: ['emails:read', 'emails:write', 'ai:chat', 'pricing:read'], departmentIds: [], authorizationLoaded: true } as any;
+    const resLow = await analyzeEmail(
+      makeFakeRepo(actorLow),
+      actorLow,
+      ws.id,
+      'msg-w6-shared',
+      { consent: true },
+      undefined,
+      aiDeps,
+    );
+    expect(resLow.persisted).toBe(false);
+    expect(savedCalls).toHaveLength(0);
+    // 确认使用了固定经营时钟 2026-10-15
+    expect(seenPrompts[0]).toContain('2026-10-15');
+
+    // 2) 同时具备报价成本与采购单价权限 -> 正常持久化 persisted: true
+    const actorFull = { userId: 'u-admin', roles: [], permissions: ['emails:read', 'emails:write', 'ai:chat', 'pricing:read', 'procurement:write'], departmentIds: [], authorizationLoaded: true } as any;
+    const resFull = await analyzeEmail(
+      makeFakeRepo(actorFull),
+      actorFull,
+      ws.id,
+      'msg-w6-shared',
+      { consent: true },
+      undefined,
+      aiDeps,
+    );
+    expect(resFull.persisted).toBe(true);
+    expect(savedCalls).toHaveLength(1);
+    expect(savedCalls[0].type).toBe('email.server.analysis');
+  });
+
+  it('P0-1 & P2-4: 仓储拒绝缺权限用户覆写共享邮箱分析并按原始未脱敏报文校验 hash；emails:admin 可维护非成员共享邮箱元数据', async () => {
+    const { MistRepository } = await import('../repository');
+    const { MemoryMistDatabase, testAuthority } = await import('../__tests__/support');
+    const { MistPrivateFiles } = await import('../files');
+    const { applyMistCommand, createMistState, mistCommandPermission } = await import('../../shared/mistWorkspace');
+    const { emailAnalysisHash } = await import('./intelligence');
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const path = await import('node:path');
+    const { randomUUID } = await import('node:crypto');
+
+    const dir = await mkdtemp(path.join(tmpdir(), 'mail-w6-repo-'));
+    try {
+      const db = new MemoryMistDatabase();
+      const auth = testAuthority();
+      const companyId = randomUUID();
+      const workspaceId = randomUUID();
+      auth.users.set('u-low', { active: true, permissions: ['emails:read', 'emails:write', 'ai:chat'] });
+      auth.users.set('u-admin-nonmember', { active: true, permissions: ['emails:read', 'emails:write', 'emails:admin'] });
+      auth.users.set('u-full', { active: true, permissions: ['emails:read', 'emails:write', 'ai:chat', 'pricing:read', 'procurement:write'] });
+      for (const uid of ['u-low', 'u-admin-nonmember', 'u-full']) {
+        db.companyMembers.push({ companyId, userId: uid, status: 'active' } as any);
+      }
+      const state = createMistState({ id: randomUUID, now: '2026-10-15T02:00:00.000Z', actorId: 'u-full', actorName: '全权同事' }, 'empty');
+      state.email.accounts.push({
+        id: 'acc-sh',
+        address: 'team@mock.test',
+        displayName: '团队共享箱',
+        kind: 'shared',
+        ownerId: 'u-full',
+        ownerName: '全权同事',
+        memberIds: ['u-full', 'u-low'],
+        memberNames: ['全权同事', '受限同事'],
+        aliases: [],
+        signature: '',
+        transport: { imapHost: 'mail.mock.test', imapPort: 993, imapSecure: true, smtpHost: 'mail.mock.test', smtpPort: 465, smtpSecure: true, username: 'team@mock.test' },
+        connection: 'connected',
+        credentialSet: true,
+        lastError: null,
+        lastSyncAt: null,
+        failedFolders: [],
+        folders: [],
+        syncStartedAt: null,
+        sourceGeneration: 1,
+        example: false,
+      } as any);
+      const rawMsg = {
+        id: 'msg-sh-1',
+        accountId: 'acc-sh',
+        folder: 'inbox',
+        threadId: 'msg-sh-1',
+        from: { name: '工厂', address: 'factory@mock.test' },
+        to: [{ name: '团队共享箱', address: 'team@mock.test' }],
+        cc: [],
+        subject: '采购单价确认',
+        body: '采购单价 48.50 CNY/米，请确认报价成本。',
+        at: '2026-10-15T01:00:00.000Z',
+        attachments: [],
+        read: false,
+        starred: false,
+        important: false,
+        category: { label: '', source: 'none', detail: '' },
+        extracted: [],
+        links: [],
+        followUpTaskIds: [],
+        submissions: [],
+        example: false,
+      };
+      state.email.messages.push(rawMsg as any);
+      db.workspaces.set(workspaceId, { id: workspaceId, ownerId: 'u-full', companyId, slug: 'c@' + companyId, name: 'MockCo', revision: 1, state, createdAt: new Date(), updatedAt: new Date() });
+
+      const repo = new MistRepository(db as any, { createMistState, applyMistCommand, mistCommandPermission } as any, new MistPrivateFiles(dir), auth.authorize as any);
+      const mkActor = (userId: string): any => ({ userId, displayName: userId, roles: [], roleIds: [], permissions: [], departmentIds: [], companyId, authorizationLoaded: true });
+
+      const rawHash = emailAnalysisHash(rawMsg as any);
+      const sampleAnalysis = { id: 'ana-1', at: '2026-10-15T02:00:00.000Z', sourceHash: rawHash, category: '询价', summary: '摘要', extracted: [], links: [], suggestedReply: '' };
+
+      // 1) 缺报价成本/采购单价权限的用户试图写 email.server.analysis -> 403 FORBIDDEN
+      await expect(repo.executeMail(mkActor('u-low'), workspaceId, {
+        type: 'email.server.analysis',
+        payload: { id: 'msg-sh-1', analysis: sampleAnalysis },
+      })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+      // 2) 全权用户传入伪造/脱敏后的错误 hash -> 409 CONFLICT；传入原始未脱敏 hash -> 落库成功
+      await expect(repo.executeMail(mkActor('u-full'), workspaceId, {
+        type: 'email.server.analysis',
+        payload: { id: 'msg-sh-1', analysis: { ...sampleAnalysis, sourceHash: '0'.repeat(64) } },
+      })).rejects.toMatchObject({ code: 'CONFLICT', status: 409 });
+
+      const okAna = await repo.executeMail(mkActor('u-full'), workspaceId, {
+        type: 'email.server.analysis',
+        payload: { id: 'msg-sh-1', analysis: sampleAnalysis },
+      });
+      expect(okAna.workspace.revision).toBe(2);
+
+      // 3) 缺权限用户同样不能经 email.extraction.review 覆写共享邮箱复核
+      await expect(repo.execute(mkActor('u-low'), workspaceId, {
+        requestId: 'req-low-rev', expectedRevision: 2,
+        command: { type: 'email.extraction.review', payload: { id: 'msg-sh-1', extracted: [] } } as any,
+      })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+      // 4) 非成员但持 emails:admin 的管理员可通过 mailSnapshot(includeManagedSharedAccounts) 维护共享邮箱元数据与断开，且仍看不到共享邮箱正文邮件
+      const adminSnap = await repo.mailSnapshot(mkActor('u-admin-nonmember'), workspaceId, { includeManagedSharedAccounts: true });
+      expect(adminSnap.state.email.accounts.some(a => a.id === 'acc-sh')).toBe(true);
+      expect(adminSnap.state.email.messages.some(m => m.id === 'msg-sh-1')).toBe(false);
+      await expect(repo.invalidateMailReceiving(mkActor('u-admin-nonmember'), workspaceId, 'acc-sh')).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('P1-6 & P2-4: disconnect 提前 abort 卡住的在途同步；畸形 mail.date 回退 now() 不毒化同步；cleanReply 叠加凭据脱敏', async () => {
+    const { MistMailService } = await import('./service');
+    const { MistMailCredentials } = await import('./credentials');
+    const { cleanReply } = await import('./transport');
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const path = await import('node:path');
+
+    // 1) cleanReply 脱敏 Bearer Token 与 API 密钥
+    expect(cleanReply('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abcdef123456.sig789\r\n')).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+
+    const dir = await mkdtemp(path.join(tmpdir(), 'mail-w6-svc-'));
+    try {
+      vi.stubEnv('MIST_MAIL_ALLOWED_HOSTS', 'mail.mock.test');
+      const creds = new MistMailCredentials(dir);
+      await creds.save('ws-1', 'acc-w6', { username: 'u@mock.test', password: 'pw-mock-123' });
+      const account = {
+        id: 'acc-w6', address: 'u@mock.test', displayName: '测试箱', kind: 'personal',
+        ownerId: 'u1', ownerName: 'U1', memberIds: ['u1'], aliases: [], signature: '',
+        transport: { imapHost: 'mail.mock.test', imapPort: 993, imapSecure: true, smtpHost: 'mail.mock.test', smtpPort: 465, smtpSecure: true, username: 'u@mock.test' },
+        connection: 'connected', credentialSet: true, folders: [], failedFolders: [], sourceGeneration: 1, example: false,
+      };
+      const fakeRepo: any = {
+        mailSnapshot: vi.fn(async () => ({ actor: { userId: 'u1', permissions: ['emails:write'] }, revision: 1, state: { email: { accounts: [account], messages: [], drafts: [], sends: [] } } })),
+        claimMailSync: vi.fn(async (p: any) => ({ ...p, mailSyncLease: { id: 'l1', workspaceId: 'ws-1', accountId: 'acc-w6', expiresAt: Date.now() + 60_000 } })),
+        assertMailSync: vi.fn(async () => {}),
+        finishMailSync: vi.fn(async () => {}),
+        invalidateMailReceiving: vi.fn(async () => {}),
+        executeMail: vi.fn(async (_a: any, _ws: string, cmd: any) => ({ workspace: { id: 'ws-1', revision: 2 }, receipt: { id: 'r1', cmd } })),
+        mailFiles: () => ({ write: vi.fn(), read: vi.fn(), remove: vi.fn() }),
+      };
+
+      // 2a) 模拟在途同步卡住且监听 signal abort，验证 disconnect 主动 abort 并迅速完成断连
+      let syncAborted = false;
+      let syncStarted!: () => void;
+      const startedPromise = new Promise<void>(r => { syncStarted = r; });
+      const transportHang: any = {
+        imap: async (_cfg: any, _cred: any, _insec: any, signal?: AbortSignal) => {
+          syncStarted();
+          return await new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => {
+              syncAborted = true;
+              reject(Object.assign(new Error('aborted'), { code: 'ETIMEDOUT' }));
+            }, { once: true });
+          });
+        },
+        smtpVerify: vi.fn(),
+        smtpSend: vi.fn(),
+      };
+      const svcHang = new MistMailService(
+        fakeRepo,
+        creds,
+        transportHang,
+        { ...process.env, MIST_MAIL_ALLOWED_HOSTS: 'mail.mock.test' },
+        () => new Date('2026-10-15T03:00:00.000Z'),
+        {},
+        publicMailHost,
+      );
+      const syncPromise = svcHang.sync({ userId: 'u1' } as any, 'ws-1', 'acc-w6').catch(() => 'aborted');
+      await startedPromise;
+      const disc = await svcHang.disconnect({ userId: 'u1' } as any, 'ws-1', 'acc-w6');
+      expect(syncAborted).toBe(true);
+      expect(disc.receipt).toBeTruthy();
+      await syncPromise;
+
+      // 2b) 畸形/缺失 Date (含 Invalid Date 毒丸) 邮件同步时不抛出 RangeError，安全回退到 this.now()
+      await creds.save('ws-1', 'acc-w6', { username: 'u@mock.test', password: 'pw-mock-123' });
+      const badDateRaw = Buffer.from(
+        'From: sender@mock.test\r\nTo: u@mock.test\r\nSubject: Missing Date Mail\r\nMessage-ID: <bad-date-1@mock.test>\r\n\r\nHello body',
+      );
+      const transportBadDate: any = {
+        imap: async () => ({
+          folders: async () => [{ path: 'INBOX', attribs: [] }],
+          open: async () => ({ uidValidity: 1, uidNext: 2 }),
+          uidsAfter: async () => [1],
+          fetch: async () => [{ uid: 1, seen: false, starred: false, raw: badDateRaw }],
+          hasMessageId: async () => false,
+          append: async () => {},
+          close: async () => {},
+        }),
+        smtpVerify: vi.fn(),
+        smtpSend: vi.fn(),
+      };
+      // 直接注入返回 new Date('invalid') 的 simpleParser 验证 Invalid Date 毒丸防御不抛 RangeError
+      vi.resetModules();
+      vi.doMock('mailparser', () => ({
+        simpleParser: async () => ({
+          date: new Date('invalid'),
+          messageId: '<poison-date-1@mock.test>',
+          subject: 'Poison Date Mail',
+          text: 'Hello poison date',
+          attachments: [],
+          from: { value: [{ name: 'Sender', address: 'sender@mock.test' }] },
+          to: { value: [{ name: 'User', address: 'u@mock.test' }] },
+          cc: { value: [] },
+        }),
+      }));
+      try {
+        const { MistMailService: FreshMailService } = await import('./service');
+        const svcDate = new FreshMailService(
+          fakeRepo,
+          creds,
+          transportBadDate,
+          { ...process.env, MIST_MAIL_ALLOWED_HOSTS: 'mail.mock.test' },
+          () => new Date('2026-10-15T05:00:00.000Z'),
+          {},
+          publicMailHost,
+        );
+        const synced = await svcDate.sync({ userId: 'u1' } as any, 'ws-1', 'acc-w6');
+        expect(synced.sync.error).toBeNull();
+        const syncCmd = fakeRepo.executeMail.mock.calls.find((c: any[]) => c[2]?.type === 'email.server.sync')?.[2];
+        expect(syncCmd.payload.messages).toHaveLength(1);
+        expect(syncCmd.payload.messages[0].at).toBe('2026-10-15T05:00:00.000Z');
+      } finally {
+        vi.doUnmock('mailparser');
+        vi.resetModules();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
