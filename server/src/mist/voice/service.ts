@@ -57,15 +57,16 @@ const TERMINAL_TASK_STATES = new Set(['succeeded', 'failed', 'cancelled', 'expir
 const MAX_CONSECUTIVE_POLL_ERRORS = 3;
 const TERMINAL_AUDIO_PENDING_WAIT_MS = 20_000;
 const TERMINAL_AUDIO_PLAYING_GRACE_MS = 60_000;
-const VOICE_UI_FORM_OBS_RE = /(?:表单|弹窗|还缺|请核对|停在|已打开)/;
+const VOICE_UI_FORM_OBS_RE = /(?:表单|弹窗|还缺|请核对|停在|已打开|当前在「)/;
 const VOICE_BACKEND_TASK_INTENT_RE = /(?:查一下|查询|查查|查看.{0,12}(?:订单|审批|报价|库存|发票|应收|应付|生产|出运|客户|供应商|合同|邮件)|有多少|多少[张笔条个单票]|汇总|统计|报表|分析一下|批量导入|导入(?:表格|订单|客户|Excel)|Excel|\.xls|PDF|附件|高清图|自动规则|定时任务|待审批|待我确认|面料算价|算一下.{0,12}成本|核价|\b(?:query|check\s+(?:orders|invoices|approvals|stock)|summary|report|batch\s+import|excel|attachment|automation)\b)/i;
-const VOICE_UI_DEMO_EXPLICIT_RE = /(?:demo|演示|自己填|随便填|随机填|示例数据|虚拟数据|界面上|屏幕上|页面上|表单|填到|点一下|下一步|上一步|放弃离开|继续编辑|\b(?:demo|sample\s+data|fill\s+it|next\s+step)\b)/i;
-const VOICE_UI_DEMO_FOLLOWUP_RE = /(?:自己填|随便填|随机填|帮我填|替我填|填一下|填个|填入|改成|改为|选一下|选个|demo|演示|示例|下一步|上一步|继续填|继续演示|继续往下|往下走|跳过这步|关掉弹窗|关闭弹窗|返回列表|放弃离开|不保存|继续编辑|打开.{0,10}(?:新建|表单|页面|模块)|切到|切换到|跳转到|去看看|\b(?:fill\s+it|fill\s+in|demo|sample\s+data|next\s+step|continue\s+demo|switch\s+to)\b)/i;
+const VOICE_UI_DEMO_EXPLICIT_RE = /(?:demo|演示|自己填|随便填|随机填|示例数据|虚拟数据|界面上|屏幕上|页面上|表单|填到|点一下|点进|进去操作|下一步|上一步|放弃离开|继续编辑|\b(?:demo|sample\s+data|fill\s+it|next\s+step)\b)/i;
+const VOICE_UI_FIRST_TURN_SCREEN_RE = /(?:点进|点开|进去操作|在界面上|在页面上|帮我点|去操作.{0,8}(?:订单|报价|客户|采购|出运|开发|档案)|操作.{0,6}(?:这张|这个|该)?(?:订单|报价|客户|采购|出运)|提交主单审批|演示一下|做个.{0,8}demo|\b(?:click\s+into|open\s+on\s+screen|demo\s+the\s+workflow)\b)/i;
+const VOICE_UI_DEMO_FOLLOWUP_RE = /(?:自己填|随便填|随机填|帮我填|替我填|填一下|填个|填入|改成|改为|选一下|选个|demo|演示|示例|下一步|上一步|继续填|继续演示|继续往下|往下走|跳过这步|关掉弹窗|关闭弹窗|返回列表|放弃离开|不保存|继续编辑|打开.{0,10}(?:新建|表单|页面|模块|订单|报价|客户|详情)|点进|点开|进去操作|操作.{0,8}(?:订单|报价|客户|采购|出运)|提交主单审批|提交审批|切到|切换到|跳转到|去看看|\b(?:fill\s+it|fill\s+in|demo|sample\s+data|next\s+step|continue\s+demo|switch\s+to|open\s+the\s+order)\b)/i;
 
 /**
  * 语音实时界面演示期间的防误路由保护：当屏幕上正处于活跃表单/演示态，且本人说的是字段补充、
- * 「你可以自己填/反正是 demo」或下一步演示等界面协作指令时，拦截误调 bambook_voice_task 并改派给 ui_demo，
- * 避免后台任务携历史对话上下文跑出无关旧话题并抢播打断演示。
+ * 「你可以自己填/反正是 demo」、在列表页点进单据提交主单审批或下一步演示等界面协作指令时，
+ * 拦截误调 bambook_voice_task 并改派给 ui_demo，避免后台任务携历史对话上下文跑出无关旧话题或让界面无反应。
  */
 export function shouldRedirectVoiceTaskToUiDemo(
   spokenText: string,
@@ -74,9 +75,12 @@ export function shouldRedirectVoiceTaskToUiDemo(
   hasPendingTaskQuestion = false,
 ): boolean {
   const clean = spokenText.trim();
-  if (!clean || !uiObservation.trim()) return false;
-  if (!uiDemoActive && !VOICE_UI_FORM_OBS_RE.test(uiObservation)) return false;
+  if (!clean) return false;
   if (VOICE_BACKEND_TASK_INTENT_RE.test(clean)) return false;
+  if (!uiObservation.trim()) {
+    return !hasPendingTaskQuestion && VOICE_UI_FIRST_TURN_SCREEN_RE.test(clean);
+  }
+  if (!uiDemoActive && !VOICE_UI_FORM_OBS_RE.test(uiObservation)) return false;
   if (hasPendingTaskQuestion) return VOICE_UI_DEMO_EXPLICIT_RE.test(clean);
   return VOICE_UI_DEMO_FOLLOWUP_RE.test(clean);
 }

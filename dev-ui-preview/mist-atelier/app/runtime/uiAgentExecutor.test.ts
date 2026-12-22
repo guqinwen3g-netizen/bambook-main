@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Checkbox, MistRoot, Switch } from '../../../../components/mist';
 import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput';
 import { OptionInput } from '../pages/OptionInput';
-import { AiGuideProvider, useAiGuide } from './aiGuide';
+import { AiGuideProvider, scanVisibleGuideTargets, useAiGuide } from './aiGuide';
 import {
   DEFAULT_AGENT_STEP_DELAY_MS,
   UiAgentExecutor,
@@ -4053,6 +4053,40 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       });
       expect(okExec.getState().status).toBe('completed');
       expect(slider.value).toBe('60');
+    } finally {
+      root.remove();
+    }
+  });
+
+  it('clicks clickable DataTable order rows even when status pill text contains approval/payment words', async () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    document.body.appendChild(root);
+    try {
+      let opened = false;
+      const row = document.createElement('div');
+      row.className = 'mist-tr';
+      row.setAttribute('role', 'row');
+      row.setAttribute('data-clickable', 'true');
+      row.textContent = 'SO-G-26-001 示例客户 待主单审批';
+      row.addEventListener('click', () => { opened = true; });
+      Object.defineProperty(row, 'getBoundingClientRect', {
+        value: () => ({ left: 40, top: 100, width: 760, height: 44, right: 800, bottom: 144, x: 40, y: 100, toJSON: () => ({}) }),
+      });
+      root.appendChild(row);
+
+      expect(isSensitiveElement(row)).toBe(false);
+      const targets = scanVisibleGuideTargets(root);
+      const rowTarget = targets.find(t => t.label.includes('SO-G-26-001'))!;
+      expect(rowTarget).toBeDefined();
+
+      const exec = new UiAgentExecutor({ stepDelayMs: 0, getRoot: () => root });
+      await act(async () => {
+        exec.start([{ target: rowTarget.key, title: '打开订单', tip: '进入订单详情', action: 'click' }]);
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(exec.getState().status).toBe('completed');
+      expect(opened).toBe(true);
     } finally {
       root.remove();
     }

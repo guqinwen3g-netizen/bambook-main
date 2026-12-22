@@ -232,12 +232,14 @@ function isSubmitElement(el?: HTMLElement | null): boolean {
   return el.tagName.toUpperCase() === 'BUTTON' && (el as HTMLButtonElement).type === 'submit' && Boolean((el as HTMLButtonElement).form);
 }
 
-/** 仅豁免未显式标记敏感且非表单提交的只读标签页切换、向导步骤导航按钮与本地日期确认按钮。 */
+/** 仅豁免未显式标记敏感且非表单提交的只读标签页切换、向导步骤导航按钮、列表行/只读卡片导航项与本地日期确认按钮。 */
 function isExemptReadOnlyElement(el?: HTMLElement | null): boolean {
   if (!el || isExplicitlySensitiveElement(el) || isSubmitElement(el)) return false;
-  if ((el.getAttribute('role') || '').toLowerCase() === 'tab') return true;
+  const role = (el.getAttribute('role') || '').toLowerCase();
+  if (role === 'tab') return true;
+  if ((role === 'row' || el.tagName.toLowerCase() === 'tr') && el.getAttribute('data-clickable') === 'true') return true;
   if (el.hasAttribute('data-date-apply')) return true;
-  if (el.matches?.('.mist-vsteps > button, button.mist-step')) return true;
+  if (el.matches?.('.mist-vsteps > button, button.mist-step, button.mist-task, .mist-related > button, button[role="option"].mist-mail-item')) return true;
   return false;
 }
 

@@ -220,8 +220,9 @@ function inferTargetKind(el: HTMLElement, innerControl?: HTMLElement | null): Gu
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'combobox' || role === 'radiogroup' || role === 'searchbox' || role === 'switch' || role === 'checkbox' || role === 'radio') {
     return 'input';
   }
-  if (tag === 'button' || role === 'button' || role === 'row' || role === 'option') return 'button';
   if (tag === 'a' || role === 'link') return 'link';
+  if ((role === 'row' || tag === 'tr') && el.getAttribute('data-clickable') === 'true') return 'link';
+  if (tag === 'button' || role === 'button' || role === 'row' || role === 'option') return 'button';
   if (innerControl) {
     const innerKind = inferTargetKind(innerControl);
     if (innerKind !== 'section') return innerKind;
@@ -728,7 +729,27 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
           scannedNodes.add(radioChild);
         }
       }
-      const baseLabel = collapseText(labelRaw || baseKey.slice(6), 44, 90) || key;
+      const explicitSensitive = readExplicitSensitivity(node);
+      const isClickableDataRow = (node.getAttribute('role') === 'row' || node.tagName.toLowerCase() === 'tr')
+        && node.getAttribute('data-clickable') === 'true';
+      let displayLabelRaw = labelRaw;
+      if (isClickableDataRow) {
+        const cells = Array.from(node.querySelectorAll<HTMLElement>(':scope > [role="cell"], :scope > td'));
+        if (cells.length >= 2) {
+          const headText = (cells[0]?.textContent ?? '').replace(/\s+/g, ' ').trim();
+          const pillText = Array.from(node.querySelectorAll<HTMLElement>('.mist-pill'))
+            .map(p => (p.textContent ?? '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+            .slice(-1)[0] ?? '';
+          if (headText) {
+            const compactHead = collapseText(headText, 30, 56);
+            displayLabelRaw = pillText && !compactHead.includes(pillText)
+              ? `${compactHead}（${collapseText(pillText, 12, 24)}）`
+              : compactHead;
+          }
+        }
+      }
+      const baseLabel = collapseText(displayLabelRaw || baseKey.slice(6), 44, 90) || key;
       const label = duplicateIndex > 1 ? `${baseLabel} #${duplicateIndex}` : baseLabel;
       const kind = inferTargetKind(node);
       const active = readActiveState(node);
@@ -736,7 +757,9 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
       const formMeta = (kind === 'input' || node.hasAttribute('data-ai-guide-options') || node.hasAttribute('data-ai-guide-value'))
         ? readFormControlMeta(node, intentHint)
         : {};
-      const sensitive = readExplicitSensitivity(node);
+      const sensitive = explicitSensitive !== undefined
+        ? explicitSensitive
+        : (isClickableDataRow && !inModal ? false : undefined);
 
       results.push({
         key,
@@ -842,7 +865,28 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     }
     if (results.length < limit) {
       let rowCount = 0;
-      for (const row of container.querySelectorAll<HTMLElement>(CLICKABLE_ROW_SELECTOR)) {
+      const rawRows = Array.from(container.querySelectorAll<HTMLElement>(CLICKABLE_ROW_SELECTOR));
+      const hintTokens = (intentHint ?? '')
+        .toLowerCase()
+        .match(/[a-z]{2,4}-[a-z0-9-]{2,}|[a-z0-9]{4,}|[\u4e00-\u9fff]{2,}/gi) ?? [];
+      const uniqueHintTokens = Array.from(new Set(hintTokens)).filter(
+        t => !/^(?:订单管理|订单列表|订单|操作|帮我|请帮我|进去|点进|点开|打开|提交|主单审批|审批|查看|一下|这个|那个|当前|页面)$/.test(t),
+      );
+      const prioritizedRows = uniqueHintTokens.length > 0 && rawRows.length > MAX_CLICKABLE_ROWS
+        ? [...rawRows].sort((a, b) => {
+            const textA = (a.textContent ?? '').toLowerCase();
+            const textB = (b.textContent ?? '').toLowerCase();
+            const scoreOf = (text: string) => {
+              let score = 0;
+              for (const tok of uniqueHintTokens) {
+                if (text.includes(tok)) score += /^[a-z]{2,4}-/.test(tok) ? 10 : 3;
+              }
+              return score;
+            };
+            return scoreOf(textB) - scoreOf(textA);
+          })
+        : rawRows;
+      for (const row of prioritizedRows) {
         if (results.length >= limit || rowCount >= MAX_CLICKABLE_ROWS) break;
         if (pushSemanticNode(row, { allowRowSuffix: true })) {
           rowCount += 1;

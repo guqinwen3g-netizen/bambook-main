@@ -1067,7 +1067,10 @@ it('W7-B1 P2-15: accepts ui_demo_result summary up to 650 chars, keeps up to 550
 
 it('redirects mis-routed active UI-demo follow-ups from bambook_voice_task to ui_demo, preserves transcript across false-echo started, and isolates stale finished tasks', async () => {
   expect(shouldRedirectVoiceTaskToUiDemo('你可以自己填，因为反正是 demo', '已打开「新建客户」表单；还缺：客户名称', true)).toBe(true);
+  expect(shouldRedirectVoiceTaskToUiDemo('去操作订单，提交主单审批', '', false)).toBe(true);
+  expect(shouldRedirectVoiceTaskToUiDemo('帮我点进这张订单提交主单审批', '当前在「订单管理」页面', true)).toBe(true);
   expect(shouldRedirectVoiceTaskToUiDemo('顺便帮我查一下本月逾期订单有多少张', '已打开「新建客户」表单；还缺：客户名称', true)).toBe(false);
+  expect(shouldRedirectVoiceTaskToUiDemo('帮我查一下有哪些待审批订单', '当前在「订单管理」页面', true)).toBe(false);
   expect(shouldRedirectVoiceTaskToUiDemo('十一月二十日交货', '', false)).toBe(false);
 
   // 1) Active UI demo starts on a call where an old finished task exists -> bambook_voice_context focuses on ui_demo and omits stale terminal task

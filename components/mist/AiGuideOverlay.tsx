@@ -466,10 +466,10 @@ export function resolveGuideElement(
   const normalizedTarget = `${FIELD_TARGET_PREFIX}${slugifyFieldToken(rawToken)}`;
 
   const findFieldIn = (container: ParentNode, visRoot: HTMLElement | Document | null | undefined): HTMLElement | null => {
-    // 1. 优先精确命中 name 或 id 属性（仅当请求第 1 个或有多个同名控件时按序返回）
+    // 1. 优先精确命中 name 或 id 属性（使用 [id="..."] 避免含小数点如 101-775.00 或数字开头的语义键触发 CSS #id SyntaxError）
     const byNameOrId = Array.from(
       container.querySelectorAll<HTMLElement>(
-        `[name="${escapeAttrValue(rawToken)}"], #${escapeAttrValue(rawToken)}`,
+        `[name="${escapeAttrValue(rawToken)}"], [id="${escapeAttrValue(rawToken)}"]`,
       ),
     ).filter(node => isGuideElementVisible(node, visRoot) && !isGuideIgnored(node) && !node.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float'));
     if (byNameOrId.length >= occurrenceIndex) {

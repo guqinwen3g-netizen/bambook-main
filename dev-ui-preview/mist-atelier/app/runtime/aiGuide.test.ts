@@ -3283,4 +3283,41 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
     exFilter.flush();
     expect(ex.join('')).toBe('示例：\n```bambook-guide-example\nhello\n```');
   });
+
+  it('scans clickable DataTable rows as kind:link + sensitive:false with compact code+status labels and intent-based row prioritization', () => {
+    const host = render(
+      React.createElement(
+        'div',
+        { className: 'mist-root' },
+        React.createElement(
+          'div',
+          { className: 'mist-canvas' },
+          ...Array.from({ length: 7 }, (_, i) => {
+            const code = `SO-G-26-00${i + 1}`;
+            const status = i === 6 ? '草稿' : '已批准';
+            return React.createElement(
+              'div',
+              { key: code, className: 'mist-tr', role: 'row', 'data-clickable': 'true' },
+              React.createElement('div', { role: 'cell' }, `${code} 示例客户-${i + 1}`),
+              React.createElement('div', { role: 'cell' }, '1,200 件'),
+              React.createElement('div', { role: 'cell' }, '101,775.00 USD'),
+              React.createElement('div', { role: 'cell' }, React.createElement('span', { className: 'mist-pill' }, status)),
+            );
+          }),
+        ),
+      ),
+    );
+    const root = host.querySelector<HTMLElement>('.mist-root')!;
+    for (const row of Array.from(root.querySelectorAll<HTMLElement>('[role="row"]'))) {
+      setBox(row, 800, 44, 20, 20);
+    }
+
+    const targets = scanVisibleGuideTargets(root, '帮我点进 SO-G-26-007 提交主单审批');
+    const row7 = targets.find(t => t.label.includes('SO-G-26-007'));
+    expect(row7).toBeDefined();
+    expect(row7?.kind).toBe('link');
+    expect(row7?.sensitive).toBe(false);
+    expect(row7?.label).toContain('草稿');
+    expect(resolveGuideElement(row7!.key, root)?.textContent).toContain('SO-G-26-007');
+  });
 });

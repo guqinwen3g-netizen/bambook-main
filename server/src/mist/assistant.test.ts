@@ -3202,4 +3202,77 @@ describe('W2-C: unified role priority, speed/prompt fixes, live QA bugs #3/#4, a
     }, f.deps);
     expect(queryNavRes.sources.length).toBeGreaterThan(0);
   });
+
+  it('allows clicking DataTable rows with approval/payment status badges, keeps continueAfterMount on cross-page order approval commands, and gates changeDraft submit', async () => {
+    const f = fixture();
+
+    // 1) Clickable DataTable row (kind:'link', sensitive:false) with status badge「待主单审批」/「已批准」stays safe click + continueAfterMount
+    f.complete.mockResolvedValueOnce(
+      '正在为你打开订单详情。\n```bambook-guide\n[{"target":"field:so-g-26-001","title":"打开订单提交主单审批","tip":"进入订单详情办理主单审批","action":"click","continueAfterMount":true}]\n```',
+    );
+    const rowRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '帮我点进订单 SO-G-26-001 提交主单审批',
+        currentView: 'orders',
+        pageTargets: [
+          { key: 'field:so-g-26-001', label: 'SO-G-26-001 · 示例客户（待主单审批）', kind: 'link', sensitive: false },
+          { key: 'account.logout', label: '退出登录', kind: 'link', sensitive: true },
+        ],
+      },
+    }, f.deps);
+    expect(rowRes.guideSteps).toEqual([
+      { target: 'field:so-g-26-001', title: '打开订单提交主单审批', tip: '进入订单详情办理主单审批', action: 'click', continueAfterMount: true },
+    ]);
+
+    // 2) Cross-page order approval command preserves continueAfterMount on nav.orders
+    f.complete.mockResolvedValueOnce(
+      '好的，我先切到订单管理，再帮你进入订单提交主单审批。\n```bambook-guide\n[{"target":"nav.orders","title":"进入订单管理","tip":"前往订单列表","action":"navigate","continueAfterMount":true}]\n```',
+    );
+    const crossRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '去订单管理帮我提交主单审批',
+        currentView: 'crm',
+        pageTargets: [{ key: 'nav.orders', label: '订单管理', kind: 'button' }],
+      },
+    }, f.deps);
+    expect(crossRes.guideSteps).toEqual([
+      { target: 'nav.orders', title: '进入订单管理', tip: '前往订单列表', action: 'navigate', continueAfterMount: true },
+    ]);
+
+    // 3) order-detail.approval: sensitive:false (dialog opener) -> safe click + continueAfterMount; sensitive:true (direct changeDraft submit) -> confirm_gate
+    f.complete.mockResolvedValueOnce(
+      '正在打开合同与审批资料弹窗。\n```bambook-guide\n[{"target":"order-detail.approval","title":"提交主单审批","tip":"打开合同与审批资料核对","action":"click","continueAfterMount":true}]\n```',
+    );
+    const openDialogRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '提交主单审批',
+        currentView: 'orders/detail',
+        pageTargets: [{ key: 'order-detail.approval', label: '提交主单审批', kind: 'button', sensitive: false }],
+      },
+    }, f.deps);
+    expect(openDialogRes.guideSteps).toEqual([
+      { target: 'order-detail.approval', title: '提交主单审批', tip: '打开合同与审批资料核对', action: 'click', continueAfterMount: true },
+    ]);
+
+    f.complete.mockResolvedValueOnce(
+      '准备提交变更审批，待你核对后确认。\n```bambook-guide\n[{"target":"order-detail.approval","title":"提交变更审批","tip":"请核对变更后点击确认","action":"click","continueAfterMount":true}]\n```',
+    );
+    const changeSubmitRes = await runMistAssistant({
+      ...f,
+      body: {
+        message: '提交变更审批',
+        currentView: 'orders/detail',
+        pageTargets: [{ key: 'order-detail.approval', label: '提交变更审批', kind: 'button', sensitive: true }],
+      },
+    }, f.deps);
+    expect(changeSubmitRes.guideSteps?.[0]).toMatchObject({
+      target: 'order-detail.approval',
+      action: 'confirm_gate',
+      requiresConfirm: true,
+    });
+    expect(changeSubmitRes.guideSteps?.[0]?.continueAfterMount).toBeUndefined();
+  });
 });
