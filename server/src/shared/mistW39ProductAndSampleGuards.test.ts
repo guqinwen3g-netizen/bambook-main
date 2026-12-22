@@ -707,7 +707,7 @@ describe('W39-1.2 归档档案/终态附件与来源冻结、面料正数规格�
     specification: '',
     color: 'Navy',
     unit: '米',
-    cost: '12.50',
+    cost: '',
     currency: 'USD',
     sourceDevId: '',
     sourceVersionId: '',

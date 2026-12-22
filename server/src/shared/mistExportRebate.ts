@@ -490,6 +490,8 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
   const fullLineTaxables = splitByWeight(remaining.billTotalTaxable, lineWeights);
   const fullLineInputTaxes = splitByWeight(remaining.billTotalInputTax, lineWeights);
 
+  const rebateStageKey = (purchase: { kind?: string; materialKind?: string } | undefined) =>
+    purchase?.kind === 'material' ? `material:${purchase.materialKind || 'fabric'}` : 'output';
   const confirmedSettlements = (root.payables?.settlements || []).filter(st => st.state === 'confirmed');
   const effectivePurchaseQtyOf = (purchase: { id: string; quantity?: number } | undefined) => {
     if (!purchase) return 0;
@@ -517,8 +519,9 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
       && allLineShipmentLines.every(sl => !!sl.productionId)
       && allLineShipmentLines.some(sl => linkedBranchIds.has(sl.productionId!));
     const branchFilter = hasExplicitBranchLinks ? linkedBranchIds : undefined;
+    const stageKey = rebateStageKey(purchase);
     const activePurchasesOnLine = lineId
-      ? purchases.filter(p => p.lineId === lineId && p.state === 'approved' && !p.cancellation)
+      ? purchases.filter(p => p.lineId === lineId && p.state === 'approved' && !p.cancellation && rebateStageKey(p) === stageKey)
       : [];
     const totalActivePurchaseQtyOnLine = sumQty(activePurchasesOnLine.map(p => effectivePurchaseQtyOf(p)));
     const hasAmbiguousMultiContract = activePurchasesOnLine.length > 1 && !branchFilter;
@@ -730,7 +733,7 @@ function collectLineQuantityOverlapBlockers(
     remaining: { remainingTaxable: number; remainingInputTax: number };
     perLine: Array<{
       line: SupplierBill['lines'][number];
-      purchase: { id: string } | undefined;
+      purchase: { id: string; kind?: string; materialKind?: string } | undefined;
       lineId: string;
       curQty: number;
       effectivePurchaseQty: number;
@@ -740,25 +743,33 @@ function collectLineQuantityOverlapBlockers(
   allowedLineIds?: Set<string>,
 ): string[] {
   if (!currentShipment) return [];
-  const byLine = new Map<string, Map<string, bigint>>();
+  const stageKeyOf = (purchase: { kind?: string; materialKind?: string } | undefined) =>
+    purchase?.kind === 'material' ? `material:${purchase.materialKind || 'fabric'}` : 'output';
+  const byBucket = new Map<string, { lineId: string; purchases: Map<string, bigint> }>();
   for (const alloc of allocations) {
     if (alloc.remaining.remainingTaxable <= 0 || alloc.remaining.remainingInputTax <= 0) continue;
     for (const entry of alloc.perLine) {
       if (!entry.lineId || !entry.purchase || entry.taxable <= 0) continue;
       if (allowedLineIds && !allowedLineIds.has(entry.lineId)) continue;
+      const stageKey = stageKeyOf(entry.purchase);
+      const orderLine = root.orderLines.find(l => l.id === entry.lineId);
+      const parentOrder = orderLine ? root.orders.find(o => o.id === orderLine.orderId) : undefined;
+      // 成衣订单的 CMT 面/辅料采购合同（计量单位为米/套）与成衣净出口件数口径不同，不按件数累加封顶。
+      if (stageKey.startsWith('material:') && parentOrder?.type === 'garment') continue;
       const qty = !alloc.isSplit
         ? (entry.effectivePurchaseQty > 0 ? entry.effectivePurchaseQty : entry.curQty)
         : (entry.effectivePurchaseQty > 0 ? Math.min(entry.effectivePurchaseQty, entry.curQty) : entry.curQty);
       const qtyMicros = qtyToMicros(qty, '采购申报数量');
       if (qtyMicros <= ZERO) continue;
-      const purchasesForLine = byLine.get(entry.lineId) || new Map<string, bigint>();
-      const prev = purchasesForLine.get(entry.purchase.id) || ZERO;
-      if (qtyMicros > prev) purchasesForLine.set(entry.purchase.id, qtyMicros);
-      byLine.set(entry.lineId, purchasesForLine);
+      const bucketKey = `${entry.lineId}:${stageKey}`;
+      const bucket = byBucket.get(bucketKey) || { lineId: entry.lineId, purchases: new Map<string, bigint>() };
+      const prev = bucket.purchases.get(entry.purchase.id) || ZERO;
+      if (qtyMicros > prev) bucket.purchases.set(entry.purchase.id, qtyMicros);
+      byBucket.set(bucketKey, bucket);
     }
   }
   const blockers: string[] = [];
-  for (const [lineId, purchaseMap] of byLine.entries()) {
+  for (const { lineId, purchases: purchaseMap } of byBucket.values()) {
     let totalClaimedMicros = ZERO;
     for (const q of purchaseMap.values()) totalClaimedMicros += q;
     const netExportQty = netShipmentLineQty(root, currentShipment, lineId);

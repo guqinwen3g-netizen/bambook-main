@@ -850,7 +850,10 @@ describe('W38-2.2 & W38-2.3 仓储端到端：全员失活防死锁、安全底�
           internalPurpose: '', receiver: '', paymentMethod: 'OA', depositPercent: null,
           paymentNote: 'OA 30', incoterm: 'FOB', deliveryPlace: '上海', overPercent: 0, shortPercent: 0,
         },
-        lines: [{ name: '大衣', style: 'SKU-1', img: 'coat', qty: 100, unit: '件', price: 100, fulfillmentMode: 'cmt', cmtIncludedItems: [] }],
+        lines: [
+          { name: '大衣', style: 'SKU-1', img: 'coat', qty: 100, unit: '件', price: 100, fulfillmentMode: 'cmt', cmtIncludedItems: [] },
+          { name: '大衣余量款', style: 'SKU-1B', img: 'coat', qty: 100, unit: '件', price: 100, fulfillmentMode: 'cmt', cmtIncludedItems: [] },
+        ],
       },
     })).receipt.result.orderId as string;
     const orderSubmit = await exec('sales', { type: 'order.governance.submit', payload: { orderId } });
@@ -959,9 +962,10 @@ describe('W38-2.2 & W38-2.3 仓储端到端：全员失活防死锁、安全底�
     })).receipt.result.id as string;
     const countReviewId = `stock-count:${countId}`;
 
-    // 条目结案（实际 0 vs 订单 100 超短装范围）
+    // 条目结案（使用独立第 2 条目，避免与第 1 条目的待批超发申请触发同条目互斥守卫）
+    const closeLineId = db.workspaces.get(wid)!.state.orderLines.filter((l: any) => l.orderId === orderId)[1].id;
     const closeReviewId = (await exec('sales', {
-      type: 'order.governance.closeLine', payload: { orderId, lineId, reason: '客户取消余量结案' },
+      type: 'order.governance.closeLine', payload: { orderId, lineId: closeLineId, reason: '客户取消余量结案' },
     })).receipt.result.reviewId as string;
 
     // 另建一单测取消订单审批
