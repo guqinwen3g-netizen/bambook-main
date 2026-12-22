@@ -292,7 +292,7 @@ function isSidebarNavTargetEligible(node: HTMLElement, root: HTMLElement | Docum
 }
 
 const DISALLOWED_FIELD_LABEL_RE = /^(?:问小竹|使用手册|帮助|help)$/i;
-const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), input[type="range"], textarea, select, [role="combobox"], [role="radiogroup"], [role="switch"], [role="checkbox"], button[role="radio"], [role="radio"], button.mist-chip[aria-haspopup="menu"], button[aria-haspopup="menu"][data-ai-guide-options]';
+const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"], [role="radiogroup"], [role="switch"], [role="checkbox"], button[role="radio"], [role="radio"], button.mist-chip[aria-haspopup="menu"], button[aria-haspopup="menu"][data-ai-guide-options]';
 const RESERVED_FOOTER_BUTTON_SELECTOR = '.mist-form-footer button, .mist-form-foot button, .mist-form-dock button, .mist-sticky-foot button, .mist-dialog-foot button, .mist-drawer-foot button, .mist-mail-composer-foot button';
 const PRIMARY_BUTTON_SELECTOR = 'button[type="submit"], button[data-variant="primary"], button[data-variant="ai"], button[data-variant="danger"], button[data-variant="white"], button.mist-back, .mist-vsteps > button, button.mist-step, button[aria-haspopup="menu"], .mist-mail-navitem';
 const SCOPED_ACTION_BUTTON_SELECTOR = '.mist-page-head button, .mist-toolbar button, .mist-action-bar button, .mist-card-h button, .mist-form-foot button, .mist-form-footer button, .mist-sticky-foot button, .mist-mail-composer-foot button';

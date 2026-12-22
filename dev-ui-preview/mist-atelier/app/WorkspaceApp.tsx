@@ -1943,28 +1943,6 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
             const cancelReader = () => { cancelDeltaFrame(); void reader.cancel?.().catch(() => {}); };
             attemptController.signal.addEventListener('abort', cancelReader, { once: true });
             let buf = '';
-            const processBlock = (block: string) => {
-              let eventName = 'message';
-              const dataLines: string[] = [];
-              for (const rawLine of block.split('\n')) {
-                const line = rawLine.replace(/\r$/, '');
-                if (line.startsWith('event:')) eventName = line.slice(6).trim();
-                else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
-              }
-              if (!dataLines.length) return;
-              let parsed: any;
-              try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
-              if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk && isLive()) {
-                deltaFilter.push(parsed.chunk);
-              } else if (eventName === 'done') {
-                deltaFilter.flush();
-                cancelDeltaFrame();
-                donePayload = parsed;
-              } else if (eventName === 'error') {
-                cancelDeltaFrame();
-                streamErr = typeof parsed?.message === 'string' ? parsed.message : '模型服务暂不可用，请重试';
-              }
-            };
             let idleTimer: ReturnType<typeof setTimeout> | undefined;
             const clearIdleTimer = () => {
               if (idleTimer !== undefined) {
@@ -1979,6 +1957,30 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
                 attemptController.abort(new Error('continuation timeout'));
                 cancelReader();
               }, SSE_IDLE_TIMEOUT_MS);
+            };
+            const processBlock = (block: string) => {
+              let eventName = 'message';
+              const dataLines: string[] = [];
+              for (const rawLine of block.split('\n')) {
+                const line = rawLine.replace(/\r$/, '');
+                if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+              }
+              if (!dataLines.length) return;
+              let parsed: any;
+              try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
+              if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk && isLive()) {
+                deltaFilter.push(parsed.chunk);
+              } else if (eventName === 'done') {
+                clearIdleTimer();
+                deltaFilter.flush();
+                cancelDeltaFrame();
+                donePayload = parsed;
+              } else if (eventName === 'error') {
+                clearIdleTimer();
+                cancelDeltaFrame();
+                streamErr = typeof parsed?.message === 'string' ? parsed.message : '模型服务暂不可用，请重试';
+              }
             };
             const readChunkWithAbort = () => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
               if (attemptController.signal.aborted) { reject(attemptController.signal.reason ?? new Error('aborted')); return; }
@@ -2002,7 +2004,14 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
                 while (idx >= 0) {
                   processBlock(normalized.slice(0, idx));
                   normalized = normalized.slice(idx + 2);
+                  if (donePayload !== null || streamErr) break;
                   idx = normalized.indexOf('\n\n');
+                }
+                if (donePayload !== null || streamErr) {
+                  clearIdleTimer();
+                  cancelReader();
+                  buf = '';
+                  break;
                 }
                 if (done) {
                   if (normalized.trim()) processBlock(normalized);

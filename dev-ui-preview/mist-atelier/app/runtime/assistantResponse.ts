@@ -54,17 +54,20 @@ const MAX_GUIDE_FILL_VALUE_LENGTH = 4000;
 const MAX_GUIDE_TITLE_LENGTH = 40;
 const MAX_GUIDE_TIP_LENGTH = 120;
 const GUIDE_FENCE_KEYWORD = 'bambook-guide';
-const GUIDE_FENCE_START_RE = /(?<!`)`{3,}[ \t]{0,16}bambook-guide/i;
+const GUIDE_FENCE_START_RE = /(?<!`)`{3,}[ \t]{0,16}bambook-guide(?=[ \t]*(?:\r?\n|$))/i;
 
-function trailingGuideFenceHoldLength(lower: string): number {
-  const trailingTicks = lower.match(/`{1,2}$/);
-  if (trailingTicks && !lower.endsWith('```')) {
+function trailingGuideFenceHoldLength(text: string): number {
+  const trailingTicks = text.match(/`{1,2}$/);
+  if (trailingTicks && !text.endsWith('```')) {
     return trailingTicks[0].length;
   }
-  const tailMatch = lower.match(/`{3,}[ \t]{0,16}([a-z-]*)$/);
+  const tailMatch = text.match(/`{3,}[ \t]{0,16}([a-z-]*)[ \t]*$/i);
   if (tailMatch) {
-    const after = tailMatch[1];
-    if (after.length < GUIDE_FENCE_KEYWORD.length && GUIDE_FENCE_KEYWORD.startsWith(after)) {
+    const after = tailMatch[1].toLowerCase();
+    if (
+      (after.length < GUIDE_FENCE_KEYWORD.length && GUIDE_FENCE_KEYWORD.startsWith(after))
+      || after === GUIDE_FENCE_KEYWORD
+    ) {
       return tailMatch[0].length;
     }
   }
@@ -81,17 +84,19 @@ export function createGuideBlockDeltaFilter(onDelta: (chunk: string) => void) {
   const push = (chunk: string) => {
     if (suppressed || !chunk) return;
     const buf = pending + chunk;
-    const lower = buf.toLowerCase();
-    const fenceMatch = GUIDE_FENCE_START_RE.exec(lower);
+    const fenceMatch = GUIDE_FENCE_START_RE.exec(buf);
     if (fenceMatch) {
-      const before = buf.slice(0, fenceMatch.index).replace(/\n+$/, '');
-      if (before) onDelta(before);
-      pending = '';
-      suppressed = true;
-      return;
+      const afterFence = buf.slice(fenceMatch.index + fenceMatch[0].length);
+      if (/^[ \t]*\r?\n/.test(afterFence)) {
+        const before = buf.slice(0, fenceMatch.index).replace(/\n+$/, '');
+        if (before) onDelta(before);
+        pending = '';
+        suppressed = true;
+        return;
+      }
     }
 
-    const hold = trailingGuideFenceHoldLength(lower);
+    const hold = trailingGuideFenceHoldLength(buf);
     if (hold > 0) {
       const splitAt = buf.length - hold;
       const safe = buf.slice(0, splitAt).replace(/\n+$/, '');
@@ -105,7 +110,14 @@ export function createGuideBlockDeltaFilter(onDelta: (chunk: string) => void) {
 
   const flush = () => {
     if (!suppressed && pending) {
-      onDelta(pending);
+      const fenceMatch = GUIDE_FENCE_START_RE.exec(pending);
+      if (fenceMatch) {
+        const before = pending.slice(0, fenceMatch.index).replace(/\n+$/, '');
+        if (before) onDelta(before);
+        suppressed = true;
+      } else {
+        onDelta(pending);
+      }
       pending = '';
     }
   };

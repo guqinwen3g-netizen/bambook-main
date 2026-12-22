@@ -746,12 +746,12 @@ function findOptionButtonGroupControl(el: HTMLElement): OptionButtonGroupMatch |
     const candRole = (candidate.getAttribute('role') ?? '').toLowerCase();
     if (candRole === 'tablist') {
       const tabs = Array.from(candidate.querySelectorAll<HTMLButtonElement>('button[role="tab"]'))
-        .filter(btn => isElementVisibleInDoc(btn) && !isControlUnavailable(btn));
+        .filter(btn => isElementVisibleInDoc(btn));
       if (tabs.length > 0) return { group: candidate, buttons: tabs, kind: 'tablist' };
     }
     if (candRole === 'group') {
       const pressedBtns = Array.from(candidate.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'))
-        .filter(btn => isElementVisibleInDoc(btn) && !isControlUnavailable(btn) && !btn.hasAttribute('aria-haspopup'));
+        .filter(btn => isElementVisibleInDoc(btn) && !btn.hasAttribute('aria-haspopup'));
       if (pressedBtns.length > 0) return { group: candidate, buttons: pressedBtns, kind: 'segmented' };
     }
     return null;
@@ -836,7 +836,7 @@ function applyRadioOptionElement(radio: HTMLElement): boolean {
 function isNumericInputControl(control: HTMLInputElement): boolean {
   if (control.hasAttribute('data-time-entry')) return false;
   const inputType = (control.type || 'text').toLowerCase();
-  if (inputType === 'number') return true;
+  if (inputType === 'number' || inputType === 'range') return true;
   const mode = (control.inputMode || control.getAttribute('inputmode') || '').toLowerCase();
   return mode === 'decimal' || mode === 'numeric';
 }
@@ -1306,6 +1306,23 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
     } else if (isNumberInput) {
       const normalized = normalizeNumberInputValue(value);
       if (normalized === null) return false;
+      if (inputType === 'range') {
+        if (normalized === '') return false;
+        const numeric = Number(normalized);
+        if (!Number.isFinite(numeric)) return false;
+        const parsedMin = control.min !== '' ? Number(control.min) : 0;
+        const parsedMax = control.max !== '' ? Number(control.max) : 100;
+        const min = Number.isFinite(parsedMin) ? parsedMin : 0;
+        const max = Number.isFinite(parsedMax) ? parsedMax : 100;
+        if (numeric < min || numeric > max) return false;
+        const rawStep = (control.step || '').trim().toLowerCase();
+        if (rawStep !== 'any') {
+          const parsedStep = rawStep !== '' ? Number(rawStep) : 1;
+          const step = Number.isFinite(parsedStep) && parsedStep > 0 ? parsedStep : 1;
+          const units = (numeric - min) / step;
+          if (Math.abs(units - Math.round(units)) > 1e-6) return false;
+        }
+      }
       nextValue = normalized;
     }
 
@@ -3137,10 +3154,25 @@ export class UiAgentExecutor {
               if (!(await this.waitForConfirmGate(token))) return;
               continue;
             }
+            if (isControlUnavailable(match.item)) {
+              if (i === this.steps.length - 1) {
+                lastStepSafetyDowngraded = true;
+              }
+              this.emit({
+                status: 'waiting_confirm',
+                activeIndex: i,
+                currentStep: { ...step, action: 'highlight' },
+                statusText: uiText('当前选项不可操作，请手动确认'),
+              });
+              if (!(await this.waitForConfirmGate(token))) return;
+              continue;
+            }
             if (
               isExplicitlySensitiveElement(el)
               || isExplicitlySensitiveElement(optionBtnGroup.group)
-              || isExplicitlySensitiveElement(match.item)
+              || isSensitiveElement(match.item)
+              || isSubmitElement(match.item)
+              || isProtectedModalOrWizardFooterPrimary(match.item)
               || step.requiresConfirm
               || step.action === 'confirm_gate'
             ) {
@@ -3216,7 +3248,9 @@ export class UiAgentExecutor {
             continue;
           }
           if (
-            isExplicitlySensitiveElement(directBtn)
+            isSensitiveElement(directBtn)
+            || isSubmitElement(directBtn)
+            || isProtectedModalOrWizardFooterPrimary(directBtn)
             || step.requiresConfirm
             || step.action === 'confirm_gate'
           ) {
@@ -3240,6 +3274,19 @@ export class UiAgentExecutor {
             if (kind === 'segmented' && alreadySelected) {
               directBtn.focus?.();
               directBtn.click();
+              if (isOptionButtonSelected(directBtn, kind)) {
+                if (i === this.steps.length - 1) {
+                  lastStepSafetyDowngraded = true;
+                }
+                this.emit({
+                  status: 'waiting_confirm',
+                  activeIndex: i,
+                  currentStep: { ...step, action: 'highlight' },
+                  statusText: uiText('当前选项不可取消，请手动切换其他项'),
+                });
+                if (!(await this.waitForConfirmGate(token))) return;
+                continue;
+              }
             }
             didFillOrSelect = true;
             if (!(await this.delay(this.options.stepDelayMs, token))) return;

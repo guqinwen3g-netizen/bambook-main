@@ -403,7 +403,7 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
 
 /* ───────────── ActionMenu (IconButton + Menu) ───────────── */
 /** 行内“更多”菜单：图标按钮触发，portal 菜单；方向键导航，Esc 关闭并回到触发器。 */
-export type ActionMenuItem = { label: string; preserveLabel?: boolean; icon?: LucideIcon; tone?: 'bad'; onSelect: () => void };
+export type ActionMenuItem = { label: string; preserveLabel?: boolean; icon?: LucideIcon; tone?: 'bad'; disabled?: boolean; onSelect: () => void };
 export function ActionMenu({ label, preserveLabel = false, icon, items, className, size = 'sm' }: { label: string; preserveLabel?: boolean; icon: LucideIcon; items: ActionMenuItem[]; className?: string; size?: 'sm' | 'md' }) {
   const [open, setOpen] = React.useState(false), [active, setActive] = React.useState(0);
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
@@ -413,11 +413,12 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
   const byPointer = React.useRef(false);
   const trigger = () => wrap.current?.querySelector('button') ?? null;
   const close = (restore = true) => { setOpen(false); if (restore) trigger()?.focus(); };
+  const enabledIndices = items.map((it, idx) => (it.disabled ? -1 : idx)).filter(idx => idx >= 0);
   React.useLayoutEffect(() => {
     if (!open) return;
     const place = () => { const a = trigger()?.getBoundingClientRect(); if (!a) return; const h = menu.current?.getBoundingClientRect().height ?? 0, w = menu.current?.getBoundingClientRect().width ?? 200; setPosition({ left: Math.max(8, Math.min(a.right - w, window.innerWidth - w - 8)), top: a.bottom + 6 + h <= window.innerHeight - 8 ? a.bottom + 6 : Math.max(8, a.top - h - 6) }); };
     place();
-    if (byPointer.current) { menu.current?.focus(); setActive(-1); } else { menu.current?.querySelectorAll<HTMLButtonElement>('button')[0]?.focus(); setActive(0); }
+    if (byPointer.current || enabledIndices.length === 0) { menu.current?.focus(); setActive(-1); } else { const first = enabledIndices[0]; menu.current?.querySelectorAll<HTMLButtonElement>('button')[first]?.focus(); setActive(first); }
     window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
   }, [open, target]);
@@ -428,14 +429,14 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
   }, [open]);
   const move = (i: number) => { setActive(i); menu.current?.querySelectorAll<HTMLButtonElement>('button')[i]?.focus(); };
   const aiGuideOptions = serializeAiGuideOptions(
-    items.filter(it => !(it as { disabled?: boolean }).disabled).map(it => it.preserveLabel ? it.label : uiText(it.label)),
+    items.filter(it => !it.disabled).map(it => it.preserveLabel ? it.label : uiText(it.label)),
   );
   return <span ref={wrap} className={'mist-menu-wrap' + (className ? ' ' + className : '')} data-open={open || undefined}>
     <IconButton size={size} icon={icon} label={label} preserveLabel={preserveLabel} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} data-ai-guide-options={aiGuideOptions} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
     {open && <Portal><div ref={menu} id={id} className="mist-menu mist-action-menu" role="menu" tabIndex={-1} aria-label={preserveLabel ? label : uiText(label)} style={position}
       data-mist-owner={trigger()?.closest('[role="dialog"]')?.id || undefined}
-      onKeyDown={e => { if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) { e.preventDefault(); if (!items.length) return; const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (() => { const down = e.key === 'ArrowDown'; return active < 0 ? (down ? 0 : items.length - 1) : (active + (down ? 1 : -1) + items.length) % items.length; })(); move(next); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); } }}>
-      {items.map((it, i) => <button key={`${it.label}-${i}`} type="button" role="menuitem" tabIndex={i === active ? 0 : -1} data-tone={it.tone} onFocus={() => setActive(i)} onClick={e => { e.stopPropagation(); close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{it.preserveLabel ? it.label : uiText(it.label)}</button>)}
+      onKeyDown={e => { if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) { e.preventDefault(); if (!enabledIndices.length) return; const curPos = enabledIndices.indexOf(active); const nextPos = e.key === 'Home' ? 0 : e.key === 'End' ? enabledIndices.length - 1 : (() => { const down = e.key === 'ArrowDown'; return curPos < 0 ? (down ? 0 : enabledIndices.length - 1) : (curPos + (down ? 1 : -1) + enabledIndices.length) % enabledIndices.length; })(); move(enabledIndices[nextPos]); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); } }}>
+      {items.map((it, i) => <button key={`${it.label}-${i}`} type="button" role="menuitem" disabled={it.disabled} tabIndex={!it.disabled && i === active ? 0 : -1} data-tone={it.tone} onFocus={() => { if (!it.disabled) setActive(i); }} onClick={e => { e.stopPropagation(); if (it.disabled) return; close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{it.preserveLabel ? it.label : uiText(it.label)}</button>)}
     </div></Portal>}
   </span>;
 }

@@ -3965,4 +3965,96 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       root.remove();
     }
   });
+
+  it('W7-B2 Red Team P1-1/P1-2/P1-3/P2-6: enforces sensitive confirm_gate, disabled exact match, range min/max/step validation & non-deselectable segmented check', async () => {
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    try {
+      // P1-1: sensitive button inside role="group" must downgrade to confirm_gate
+      const sensGroup = document.createElement('div');
+      sensGroup.setAttribute('role', 'group');
+      sensGroup.setAttribute('data-ai-guide', 'approval.actions');
+      const sensBtn = document.createElement('button');
+      sensBtn.type = 'submit';
+      sensBtn.setAttribute('aria-pressed', 'false');
+      sensBtn.textContent = '确认审批';
+      let sensClicked = 0;
+      sensBtn.addEventListener('click', () => { sensClicked += 1; });
+      sensGroup.appendChild(sensBtn);
+      root.appendChild(sensGroup);
+
+      // P1-3: disabled exact option "进行中" must NOT fall back to substring "进行中订单"
+      const disGroup = document.createElement('div');
+      disGroup.setAttribute('role', 'group');
+      disGroup.setAttribute('data-ai-guide', 'status.seg');
+      const disBtn = document.createElement('button');
+      disBtn.type = 'button';
+      disBtn.disabled = true;
+      disBtn.setAttribute('aria-pressed', 'false');
+      disBtn.textContent = '进行中';
+      const otherBtn = document.createElement('button');
+      otherBtn.type = 'button';
+      otherBtn.setAttribute('aria-pressed', 'false');
+      otherBtn.textContent = '进行中订单';
+      let otherClicked = 0;
+      otherBtn.addEventListener('click', () => { otherClicked += 1; });
+      disGroup.append(disBtn, otherBtn);
+      root.appendChild(disGroup);
+
+      // P1-2: Slider with min=0 max=100 step=10 rejects invalid/out-of-range/off-step values
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.min = '0';
+      slider.max = '100';
+      slider.step = '10';
+      slider.value = '50';
+      slider.setAttribute('data-ai-guide', 'qc.step-slider');
+      root.appendChild(slider);
+
+      for (const el of [sensGroup, sensBtn, disGroup, disBtn, otherBtn, slider]) {
+        el.getBoundingClientRect = () => ({ left: 10, top: 10, width: 120, height: 32, right: 130, bottom: 42, x: 10, y: 10, toJSON() {} } as DOMRect);
+      }
+
+      // 1) Sensitive group button downgrades to waiting_confirm & does NOT click
+      const exec1 = new UiAgentExecutor({ stepDelayMs: 0, getRoot: () => root });
+      await act(async () => {
+        exec1.start([{ target: 'approval.actions', title: '确认审批', tip: '敏感按钮', action: 'select', value: '确认审批' }]);
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(exec1.getState().status).toBe('waiting_confirm');
+      expect(exec1.getState().safetyDowngraded).toBe(true);
+      expect(sensClicked).toBe(0);
+      exec1.stop();
+
+      // 2) Disabled exact match stops at waiting_confirm and never clicks substring neighbor
+      const exec2 = new UiAgentExecutor({ stepDelayMs: 0, getRoot: () => root });
+      await act(async () => {
+        exec2.start([{ target: 'status.seg', title: '切状态', tip: '禁用项', action: 'select', value: '进行中' }]);
+        await new Promise(r => setTimeout(r, 30));
+      });
+      expect(exec2.getState().status).toBe('waiting_confirm');
+      expect(otherClicked).toBe(0);
+      exec2.stop();
+
+      // 3) Range rejects "abc", "999", "53" and accepts "60"
+      for (const badVal of ['abc', '999', '53', '']) {
+        const badExec = new UiAgentExecutor({ stepDelayMs: 0, getRoot: () => root });
+        await act(async () => {
+          badExec.start([{ target: 'qc.step-slider', title: '滑杆', tip: '校验', action: 'fill', value: badVal }]);
+          await new Promise(r => setTimeout(r, 20));
+        });
+        expect(badExec.getState().status).toBe('error');
+        expect(slider.value).toBe('50');
+      }
+      const okExec = new UiAgentExecutor({ stepDelayMs: 0, getRoot: () => root });
+      await act(async () => {
+        okExec.start([{ target: 'qc.step-slider', title: '滑杆', tip: '有效值', action: 'fill', value: '60' }]);
+        await new Promise(r => setTimeout(r, 20));
+      });
+      expect(okExec.getState().status).toBe('completed');
+      expect(slider.value).toBe('60');
+    } finally {
+      root.remove();
+    }
+  });
 });

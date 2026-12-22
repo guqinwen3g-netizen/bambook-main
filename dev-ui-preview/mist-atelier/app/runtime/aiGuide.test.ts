@@ -3268,5 +3268,19 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
     plainFilter.push('示例：`code`');
     plainFilter.flush();
     expect(plain.join('')).toBe('示例：`code`');
+
+    // W7-B2 RT P2-5: Unicode case-expansion char (İ) does not skew fence slice, and ```bambook-guide-example stays visible
+    const uni: string[] = [];
+    const uniFilter = createGuideBlockDeltaFilter(chunk => uni.push(chunk));
+    uniFilter.push('İstanbul 正文\n```bambook-guide\n[{"target":"x"}]\n```');
+    uniFilter.flush();
+    expect(uni.join('')).toBe('İstanbul 正文');
+
+    const ex: string[] = [];
+    const exFilter = createGuideBlockDeltaFilter(chunk => ex.push(chunk));
+    exFilter.push('示例：\n```bambook-guide');
+    exFilter.push('-example\nhello\n```');
+    exFilter.flush();
+    expect(ex.join('')).toBe('示例：\n```bambook-guide-example\nhello\n```');
   });
 });

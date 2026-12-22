@@ -7249,5 +7249,6 @@
   "报价（每{0}）": "Quote (per {0})",
   "跳到主内容": "Skip to main content",
   "小竹引导": "Xiaozhu Guide",
-  "小竹引导 · 第 {0} / {1} 步": "Xiaozhu Guide · Step {0} / {1}"
+  "小竹引导 · 第 {0} / {1} 步": "Xiaozhu Guide · Step {0} / {1}",
+  "当前选项不可取消，请手动切换其他项": "This option cannot be deselected; please switch to another option manually"
 }

@@ -183,7 +183,7 @@
 | `CommandItem` | — | `type CommandItem = { id: string; group: string; label: string; hint?: string; hintMono?: boolean; icon?: LucideIcon; image?: string; keywords?: string; preserveLabel?: boolean; preserveHint?: boolean; run: () => void };` |
 | `CommandPalette` | ⌘K 命令面板：搜索跳转 + 操作。↑↓ / Home / End 选择，↵ 执行，Esc 关闭。 | `({ open, onClose, items, query, onQueryChange, placeholder = '搜索开发案、订单、客户，或输入命令…' }: { open: boolean; onClose: () => void; items: CommandItem[]; query?: string; onQueryChange?: (query: string) => void; placeholder?: string })` |
 | `Dropdown` | 筛选下拉：portal 菜单；方向键/Home/End 导航，Esc 回到触发器，Tab 接续下一控件。 | `({ label, preserveLabel = false, value, options, onChange }: { label: React.ReactNode; preserveLabel?: boolean; value: V; options: Array<{ value: V; label: string; preserveLabel?: boolean }>; onChange: (v: V) => void })` |
-| `ActionMenuItem` | 行内“更多”菜单：图标按钮触发，portal 菜单；方向键导航，Esc 关闭并回到触发器。 | `type ActionMenuItem = { label: string; preserveLabel?: boolean; icon?: LucideIcon; tone?: 'bad'; onSelect: () => void };` |
+| `ActionMenuItem` | 行内“更多”菜单：图标按钮触发，portal 菜单；方向键导航，Esc 关闭并回到触发器。 | `type ActionMenuItem = { label: string; preserveLabel?: boolean; icon?: LucideIcon; tone?: 'bad'; disabled?: boolean; onSelect: () => void };` |
 | `ActionMenu` | — | `({ label, preserveLabel = false, icon, items, className, size = 'sm' }: { label: string; preserveLabel?: boolean; icon: LucideIcon; items: ActionMenuItem[]; className?: string; size?: 'sm' \| 'md' })` |
 | `ToastProvider` | 在 MistRoot 内包一层即可，任何组件 useToast()('已保存') | `({ children }: { children: React.ReactNode })` |
 | `useToast` | — | `()` |
