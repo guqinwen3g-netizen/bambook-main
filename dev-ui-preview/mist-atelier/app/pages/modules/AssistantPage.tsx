@@ -108,13 +108,19 @@ export function appendExtraSourceContext(
 ): string {
   const trimmed = text.trim();
   if (!trimmed || !extraSources.length) return trimmed;
-  const entries = extraSources.map(source => {
+  const seen = new Set<string>();
+  const entries: string[] = [];
+  for (const source of extraSources) {
+    if (!source?.id || seen.has(source.id)) continue;
+    seen.add(source.id);
     const at = source.id.indexOf(':');
     const kind = at > 0 ? source.id.slice(0, at) : '';
     const kindLabel = EXTRA_SOURCE_KIND_LABELS[kind] || kind || '业务记录';
-    const label = source.label.trim() || (at > 0 ? source.id.slice(at + 1) : source.id);
-    return `[${kindLabel}] ${label}`;
-  });
+    const rawLabel = source.label.replace(/[\r\n\t\x00-\x1F\x7F]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    const label = rawLabel || (at > 0 ? source.id.slice(at + 1) : source.id);
+    entries.push(`[${kindLabel}] ${label}`);
+  }
+  if (!entries.length) return trimmed;
   const block = `\n【关联参考记录】\n${entries.join('\n')}`;
   if (trimmed.length + block.length <= TASK_INSTRUCTION_LIMIT) {
     return `${trimmed}${block}`;
@@ -1002,7 +1008,7 @@ export function AssistantPage() {
   const retryTask = (task: AgentTaskView) => {
     if (retryBlocked || sendLock.current || !cowork.available) return;
     if (task.attachments?.length && task.conversationId !== conversationId) return;
-    const request = splitRequest(task.instructions).replace(/\n【关联参考记录】[\s\S]*$/u, '');
+    const request = splitRequest(task.instructions).replace(/\n【关联参考记录】(?:\n\[[^\]]+\][^\n]*|\[[^\]]+\][^\n]*)+$/u, '');
     const refs = task.intentRefs ?? [];
     const footer = /\n（引用业务记录：([^\n]+)）$/u.exec(request);
     const sourceLabels = footer?.[1].split('、');

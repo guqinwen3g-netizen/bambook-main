@@ -1739,8 +1739,6 @@ export class UiAgentExecutor {
     beforeRouteKey: string,
   ): Promise<'confirmed' | 'stayed' | 'cancelled'> {
     if (this.isCancelled(token)) return 'cancelled';
-    const stayBtn = findUnsavedStayButton(unsavedDialog);
-    const discardBtn = findUnsavedDiscardButton(unsavedDialog);
     return await new Promise<'confirmed' | 'stayed' | 'cancelled'>(resolve => {
       let settled = false;
       let confirmedViaGate = false;
@@ -1790,11 +1788,11 @@ export class UiAgentExecutor {
           return;
         }
         const routeChanged = getCurrentRouteKey() !== beforeRouteKey;
-        if (stayClicked && !discardClicked && !routeChanged) {
-          finish('stayed');
-          return;
-        }
         if (isDialogGone()) {
+          if (stayClicked && !discardClicked && !routeChanged) {
+            finish('stayed');
+            return;
+          }
           if (discardClicked || routeChanged) {
             finish('confirmed');
           } else {
@@ -1812,6 +1810,7 @@ export class UiAgentExecutor {
       const onDialogClick = (event: MouseEvent) => {
         const target = event.target instanceof Element ? event.target : null;
         if (!target) return;
+        const stayBtn = findUnsavedStayButton(unsavedDialog);
         if (
           (stayBtn && (target === stayBtn || stayBtn.contains(target)))
           || Boolean(target.closest('[data-ai-guide="unsaved.stay"]'))
@@ -1820,6 +1819,7 @@ export class UiAgentExecutor {
           scheduleVerify();
           return;
         }
+        const discardBtn = findUnsavedDiscardButton(unsavedDialog);
         if (
           (discardBtn && (target === discardBtn || discardBtn.contains(target)))
           || Boolean(target.closest('[data-ai-guide="unsaved.discard"]'))
@@ -2922,14 +2922,12 @@ export class UiAgentExecutor {
             if (!(await this.waitIfPaused(token))) return;
           }
         } else {
-          if (!waitedClickCommit) {
-            if (this.options.stepDelayMs > 0) {
-              if (!(await this.waitFramesForUiCommit(token))) return;
-            } else {
-              await Promise.resolve();
-              await Promise.resolve();
-              if (this.isCancelled(token)) return;
-            }
+          if (this.options.stepDelayMs > 0) {
+            if (!(await this.waitFramesForUiCommit(token))) return;
+          } else {
+            await Promise.resolve();
+            await Promise.resolve();
+            if (this.isCancelled(token)) return;
           }
           const poppedUnsaved = !hadUnsavedBefore ? this.findUnsavedGuardDialog() : null;
           if (poppedUnsaved) {

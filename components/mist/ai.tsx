@@ -132,6 +132,9 @@ function formatClipboardTimestamp(now: Date): string {
 }
 
 /** 从剪贴板提取文件（优先 files，回退 file items），并为无名/无后缀截图按 MIME 补全时间戳文件名。 */
+let lastClipboardStamp = '';
+let clipboardStampSeq = 0;
+
 export function extractClipboardFiles(clipboardData: DataTransfer | null | undefined, now = new Date()): File[] {
   if (!clipboardData) return [];
   let raw: File[] = Array.from(clipboardData.files ?? []);
@@ -146,14 +149,28 @@ export function extractClipboardFiles(clipboardData: DataTransfer | null | undef
     raw = fromItems;
   }
   if (!raw.length) return [];
+  const plainText = typeof clipboardData.getData === 'function' ? clipboardData.getData('text/plain').trim() : '';
+  if (plainText) {
+    const allSyntheticImages = raw.every(file => {
+      const mime = (file.type || '').toLowerCase();
+      const name = (file.name || '').trim().toLowerCase();
+      return mime.startsWith('image/') && (!name || name === 'image.png' || name === 'blob' || !/\.[a-z0-9]{1,8}$/i.test(name));
+    });
+    if (allSyntheticImages) return [];
+  }
   const stamp = formatClipboardTimestamp(now);
-  return raw.map((file, idx) => {
+  if (stamp !== lastClipboardStamp) {
+    lastClipboardStamp = stamp;
+    clipboardStampSeq = 0;
+  }
+  return raw.map(file => {
     const name = (file.name || '').trim();
     const hasExtension = Boolean(name && /\.[a-z0-9]{1,8}$/i.test(name) && !/^blob$/i.test(name));
     if (hasExtension) return file;
     const mime = (file.type || '').toLowerCase();
     const ext = CLIPBOARD_MIME_EXT[mime] ?? (mime.startsWith('image/') || !mime ? 'png' : 'bin');
-    const suffix = idx > 0 ? `-${idx + 1}` : '';
+    clipboardStampSeq += 1;
+    const suffix = clipboardStampSeq > 1 ? `-${clipboardStampSeq}` : '';
     const nextName = `screenshot-${stamp}${suffix}.${ext}`;
     return new File([file], nextName, {
       type: file.type || (ext === 'png' ? 'image/png' : ''),
