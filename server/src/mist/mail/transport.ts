@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import SMTPConnection from 'nodemailer/lib/smtp-connection';
 import MailComposer from 'nodemailer/lib/mail-composer';
 import type { EmailTransport } from '../../shared/mistEmail';
+import { redactCredentials } from '../redactCredentials';
 import type { MistMailSecret } from './credentials';
 
 /** 远端文件夹与 IMAP 会话；接口刻意很小，测试可注入假实现，生产走 imap-simple / nodemailer。 */
@@ -27,7 +28,7 @@ export interface MailImapSession {
 }
 /** rejected 为服务器明确拒收的收件人及其回复原文（部分拒收时正文仍会提交给已接收的收件人）。 */
 export type MailSendResult = { response: string; accepted: string[]; rejected: string[]; rejectedReplies?: Array<{ address: string; reply: string }> };
-export const cleanReply = (value: unknown) => String(value || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 300);
+export const cleanReply = (value: unknown) => redactCredentials(String(value || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()).slice(0, 300);
 /** 从 SMTP 结果或信封错误中取出逐个收件人的拒收原文。 */
 export function smtpRejectedReplies(source: any): Array<{ address: string; reply: string }> {
   const errors: any[] = Array.isArray(source?.rejectedErrors) ? source.rejectedErrors : [];
@@ -493,6 +494,65 @@ async function connectImapWithRequiredStartTls(options: Record<string, any>, sig
   });
 }
 
+/** Connect implicit-TLS (IMAPS) with signal-bound abort that immediately destroys the underlying socket and timers. */
+async function connectImapWithImplicitTls(options: Record<string, any>, signal: AbortSignal): Promise<any> {
+  if (signal.aborted) throw Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' });
+  const imapModule: any = await import('imap');
+  const Imap = imapModule.default ?? imapModule;
+  const imap = new Imap({ ...options, tls: true, autotls: 'never' });
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      imap.removeListener?.('ready', onReady);
+      imap.removeListener?.('error', onError);
+      imap.removeListener?.('close', onClose);
+      imap.removeListener?.('end', onEnd);
+      signal.removeEventListener('abort', onAbort);
+    };
+    const clearTimers = () => {
+      if (imap._tmrConn) clearTimeout(imap._tmrConn);
+      if (imap._tmrAuth) clearTimeout(imap._tmrAuth);
+      if (imap._tmrKeepalive) clearTimeout(imap._tmrKeepalive);
+    };
+    const destroySocket = () => {
+      try { imap._sock?.destroy?.(); } catch { /* closed */ }
+      try { imap.destroy?.(); } catch { /* closed */ }
+    };
+    const failConnect = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      imap.on?.('error', () => undefined);
+      clearTimers();
+      destroySocket();
+      reject(error);
+    };
+    const onAbort = () => failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' }));
+    const onError = (error: unknown) => failConnect(error);
+    const onEnd = () => failConnect(new Error('Connection ended unexpectedly'));
+    const onClose = () => failConnect(new Error('Connection closed unexpectedly'));
+    const onReady = () => {
+      if (settled) return;
+      if (signal.aborted) {
+        failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' }));
+        return;
+      }
+      settled = true;
+      cleanup();
+      const connection = new (imaps as any).ImapSimple(imap);
+      (connection as any).on?.('error', () => undefined);
+      resolve(connection);
+    };
+    imap.once('ready', onReady);
+    imap.once('error', onError);
+    imap.once('close', onClose);
+    imap.once('end', onEnd);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) { failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' })); return; }
+    imap.connect();
+  });
+}
+
 export const imapSmtpTransport: MailTransport = {
   async imap(config, secret, insecureTls, signal) {
     return retryPreDataConnect(async () => {
@@ -501,11 +561,14 @@ export const imapSmtpTransport: MailTransport = {
         authTimeout: 15000, connTimeout: 15000, socketTimeout: 60000, tlsOptions: mailTls(config.imapServername || config.imapHost, insecureTls),
       };
       const connection = config.imapSecure
-        ? await imaps.connect({ imap: imapOptions } as any)
+        ? (signal
+            ? await connectImapWithImplicitTls(imapOptions, signal)
+            : await imaps.connect({ imap: imapOptions } as any))
         : await connectImapWithRequiredStartTls(imapOptions, signal);
       // 断线等异步错误不能让进程退出；当前操作会因连接失效而得到明确错误。
       (connection as any).on?.('error', () => undefined);
       if (signal?.aborted) {
+        try { connection.imap?._sock?.destroy?.(); } catch { /* closed */ }
         try { connection.imap?.destroy?.(); } catch { /* closed */ }
         throw Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' });
       }

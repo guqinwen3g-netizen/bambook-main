@@ -24,7 +24,8 @@ export const DAILY_BRIEF_REFRESH_COOLDOWN_MS = 15 * 60 * 1000;
 export const DAILY_BRIEF_FAILURE_BACKOFF_MS = 60_000;
 export const DAILY_BRIEF_AUTO_REFRESH_THROTTLE_MS = 60_000;
 const DAILY_BRIEF_LLM_TIMEOUT_MS = 20_000;
-const DAILY_BRIEF_MAX_IN_FLIGHT = 4;
+export const DAILY_BRIEF_MAX_GLOBAL_IN_FLIGHT = 12;
+export const DAILY_BRIEF_MAX_TENANT_IN_FLIGHT = 2;
 const DAILY_BRIEF_TRACKED_KEY_LIMIT = 500;
 
 export type DailyBriefLocale = 'zh-CN' | 'en-US';
@@ -110,6 +111,9 @@ type DailyBriefFacts = {
 };
 
 const inFlightByKey = new Map<string, Promise<void>>();
+const inFlightTenantByKey = new Map<string, string>();
+const inFlightCountByTenant = new Map<string, number>();
+const pendingFollowUpByKey = new Map<string, { work: () => Promise<void>; tenantKey: string }>();
 const failureBackoffUntilByKey = new Map<string, number>();
 const autoRefreshThrottleUntilByKey = new Map<string, number>();
 
@@ -160,6 +164,7 @@ export function clearDailyBriefAutoRefreshThrottle(key: string): void {
 }
 
 export function resetDailyBriefProcessStateForTests(): void {
+  pendingFollowUpByKey.clear();
   failureBackoffUntilByKey.clear();
   autoRefreshThrottleUntilByKey.clear();
 }
@@ -187,7 +192,7 @@ export function computeDailyBriefScopeHash(
     [...(actor.departmentIds ?? [])].sort(),
     [...(actor.businessAttributes ?? [])].sort(),
     Boolean(actor.globalBusinessScope),
-    Boolean((actor as TokenPayload & { isDepartmentHead?: boolean }).isDepartmentHead),
+    Boolean(actor.isDepartmentHead),
     scope
       ? {
           actorId: scope.actorId ?? null,
@@ -389,10 +394,15 @@ export function buildDailyBriefFacts(
   const canApproveQuotes = hasScope(actor, 'quotations:approve');
   const canApprovePurchases = hasScope(actor, 'procurement:approve');
 
-  // 汇总当前员工可见且待审批事项（订单主单审批 / 报价审批；付款申请单列 payments_pending，不再重复计入 approvals）
+  // 汇总当前员工可见且待审批事项（订单主单/变更/取消/条目结案/超装审批、报价审批；付款申请单列 payments_pending，不再重复计入 approvals）
+  const terminatedOrderStates = new Set(['已取消', '已作废', '已完成', '履约完成', '内部交付完成', '已交接']);
+  const isTerminatedOrder = (o: NonNullable<MistState['orders']>[number]): boolean =>
+    o.governance?.status === 'cancelled' || o.governance?.status === 'void' || terminatedOrderStates.has(o.state);
+  const orderById = new Map((state.orders ?? []).map(o => [o.id, o]));
   const pendingApprovalLabels: string[] = [];
   let hasActionableBusinessApproval = false;
   for (const o of state.orders ?? []) {
+    if (o.governance?.status === 'cancelled' || o.governance?.status === 'void') continue;
     if (o.governance?.status === 'pending') {
       pendingApprovalLabels.push(cleanText(`${o.code} · ${o.customer}`, 60));
       const pendingRound = Array.isArray(o.governance.rounds)
@@ -403,6 +413,48 @@ export function buildDailyBriefFacts(
       const reviewerIds = pendingRound?.reviewerIds ?? legacyGov.reviewerIds;
       if (isActionableApproval(requesterId, reviewerIds, canApproveOrders)) {
         hasActionableBusinessApproval = true;
+      }
+    }
+    const changeDraft = o.governance?.changeDraft;
+    if (changeDraft?.status === 'pending') {
+      pendingApprovalLabels.push(cleanText(`${o.code} 变更 · ${o.customer}`, 60));
+      const pendingChangeRound = Array.isArray(o.governance?.rounds)
+        ? [...o.governance.rounds].reverse().find(r => r.kind === 'change' && r.status === 'pending')
+        : undefined;
+      if (isActionableApproval(pendingChangeRound?.requesterId ?? o.ownerId, pendingChangeRound?.reviewerIds, canApproveOrders)) {
+        hasActionableBusinessApproval = true;
+      }
+    }
+    const cancellation = o.governance?.cancellation;
+    if (cancellation?.status === 'pending') {
+      pendingApprovalLabels.push(cleanText(`${o.code} 取消 · ${o.customer}`, 60));
+      if (isActionableApproval(cancellation.requesterId ?? o.ownerId, cancellation.reviewerIds, canApproveOrders)) {
+        hasActionableBusinessApproval = true;
+      }
+    }
+  }
+  for (const rawLine of state.orderLines ?? []) {
+    const line = rawLine as typeof rawLine & {
+      closure?: { status?: string; requesterId?: string; reviewerIds?: string[] };
+      overShips?: Array<{ status?: string; requesterId?: string; reviewerIds?: string[] }>;
+    };
+    const parentOrder = orderById.get(line.orderId);
+    if (parentOrder && (parentOrder.governance?.status === 'cancelled' || parentOrder.governance?.status === 'void')) continue;
+    const orderPrefix = parentOrder?.code ? `${parentOrder.code} ` : '';
+    const lineTitle = line.style || line.name || '';
+    if (line.closure?.status === 'pending') {
+      pendingApprovalLabels.push(cleanText(`${orderPrefix}结案${lineTitle ? ` · ${lineTitle}` : ''}`, 60));
+      if (isActionableApproval(line.closure.requesterId, line.closure.reviewerIds, canApproveOrders)) {
+        hasActionableBusinessApproval = true;
+      }
+    }
+    if (Array.isArray(line.overShips)) {
+      for (const req of line.overShips) {
+        if (req?.status !== 'pending') continue;
+        pendingApprovalLabels.push(cleanText(`${orderPrefix}超装${lineTitle ? ` · ${lineTitle}` : ''}`, 60));
+        if (isActionableApproval(req.requesterId, req.reviewerIds, canApproveOrders)) {
+          hasActionableBusinessApproval = true;
+        }
       }
     }
   }
@@ -464,7 +516,9 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const pendingProposals = (state.agentProposals ?? []).filter(p => p.state === 'pending');
+  const pendingProposals = (state.agentProposals ?? []).filter(
+    p => p.state === 'pending' && !(p as { blocked?: unknown }).blocked,
+  );
   if (pendingProposals.length > 0) {
     addFact(
       'proposals',
@@ -658,7 +712,7 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const unreadEmails = (state.email?.messages ?? []).filter(m => m.folder === 'inbox' && !m.read);
+  const unreadEmails = (state.email?.messages ?? []).filter(m => m.folder === 'inbox' && !m.read && m.example !== true);
   if (unreadEmails.length > 0) {
     const first = unreadEmails[0];
     addFact(
@@ -687,7 +741,7 @@ export function buildDailyBriefFacts(
   }
 
   const activeDevs = (state.devs ?? []).filter(d => d.stage < 4);
-  const activeOrders = (state.orders ?? []).filter(o => o.state !== '已取消' && o.state !== '已作废' && o.state !== '已完成' && o.state !== '履约完成');
+  const activeOrders = (state.orders ?? []).filter(o => !isTerminatedOrder(o));
   if (activeDevs.length > 0) {
     const first = activeDevs[0];
     addFact(
@@ -1053,27 +1107,70 @@ export function isDailyBriefGenerating(key: string): boolean {
   return inFlightByKey.has(key);
 }
 
-/** 去重后台静默生成，限制全局并发，绝不阻塞主请求或向用户抛出后台模型异常。 */
-export function scheduleDailyBriefGeneration(
-  key: string,
-  work: () => Promise<void>,
-): boolean {
-  if (inFlightByKey.has(key)) return true;
-  if (inFlightByKey.size >= DAILY_BRIEF_MAX_IN_FLIGHT) return false;
+export type ScheduleDailyBriefOptions = {
+  /** 单租户（工作区）并发隔离键；缺省从 flightKey 前缀推导。 */
+  tenantKey?: string;
+  /** 命中同 key 运行中任务时，登记一次待补刷（用于手动强制刷新），当前任务完成后自动接力重算一次。 */
+  enqueueIfRunning?: boolean;
+};
+
+function releaseDailyBriefSlot(key: string): void {
+  const tenantKey = inFlightTenantByKey.get(key);
+  inFlightByKey.delete(key);
+  inFlightTenantByKey.delete(key);
+  if (tenantKey !== undefined) {
+    const remaining = (inFlightCountByTenant.get(tenantKey) ?? 1) - 1;
+    if (remaining <= 0) inFlightCountByTenant.delete(tenantKey);
+    else inFlightCountByTenant.set(tenantKey, remaining);
+  }
+}
+
+function runDailyBriefWithFollowUp(key: string, work: () => Promise<void>): void {
   const promise = Promise.resolve()
     .then(work)
     .catch(() => undefined)
     .finally(() => {
-      if (inFlightByKey.get(key) === promise) inFlightByKey.delete(key);
+      if (inFlightByKey.get(key) !== promise) return;
+      const followUp = pendingFollowUpByKey.get(key);
+      if (followUp) {
+        pendingFollowUpByKey.delete(key);
+        runDailyBriefWithFollowUp(key, followUp.work);
+        return;
+      }
+      releaseDailyBriefSlot(key);
     });
   inFlightByKey.set(key, promise);
+}
+
+/** 去重后台静默生成，拆分全局并发上限（12）与单租户并发上限（2），支持 forceRefresh 命中运行中任务后接力补刷。 */
+export function scheduleDailyBriefGeneration(
+  key: string,
+  work: () => Promise<void>,
+  options?: ScheduleDailyBriefOptions,
+): boolean {
+  const tenantKey = options?.tenantKey ?? (key.includes(':') ? key.slice(0, key.indexOf(':')) : key);
+  if (inFlightByKey.has(key)) {
+    if (options?.enqueueIfRunning) {
+      pendingFollowUpByKey.set(key, { work, tenantKey });
+    }
+    return true;
+  }
+  if (inFlightByKey.size >= DAILY_BRIEF_MAX_GLOBAL_IN_FLIGHT) return false;
+  if ((inFlightCountByTenant.get(tenantKey) ?? 0) >= DAILY_BRIEF_MAX_TENANT_IN_FLIGHT) return false;
+  inFlightTenantByKey.set(key, tenantKey);
+  inFlightCountByTenant.set(tenantKey, (inFlightCountByTenant.get(tenantKey) ?? 0) + 1);
+  runDailyBriefWithFollowUp(key, work);
   return true;
 }
 
 export async function waitDailyBriefInFlightForTests(key?: string): Promise<void> {
   if (key) {
-    await inFlightByKey.get(key);
+    while (inFlightByKey.has(key)) {
+      await inFlightByKey.get(key);
+    }
     return;
   }
-  await Promise.all([...inFlightByKey.values()]);
+  while (inFlightByKey.size > 0) {
+    await Promise.all([...inFlightByKey.values()]);
+  }
 }

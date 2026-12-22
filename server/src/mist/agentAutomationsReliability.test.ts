@@ -1,5 +1,5 @@
 /** 自动规则的长期可靠性：大邮箱不重复触发、待本人回答时不叠加、过期任务不卡住规则、意外失败持续后停用并写明原因。 */
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import { MemoryMistDatabase, testAuthority } from './__tests__/support';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
 import { DEFAULT_AUTOMATION_STOP_DRAIN_MS, MAX_GLOBAL_IN_FLIGHT, MistAutomationWorker } from './agentAutomationWorker';
-import { AUTOMATION_DAY_LIMIT, AUTOMATION_FIELD, AUTOMATION_HASH, AUTOMATION_PREFIX, AUTOMATION_REMOVED_HASH, AUTOMATION_RETRY_BACKOFF_MS, AUTOMATION_RULE_LIMIT, automationInstructions, automationRecord, automationRetryBackoffMs, automationView, evaluateAutomation, isAutomationInRetryBackoff, listAutomations, parseAutomationInput, removeAutomation, resetAutomationSkipCacheForTests, saveAutomation, type AutomationRecord } from './agentAutomations';
+import { AUTOMATION_DAY_LIMIT, AUTOMATION_FIELD, AUTOMATION_HASH, AUTOMATION_PREFIX, AUTOMATION_REMOVED_HASH, AUTOMATION_RETRY_BACKOFF_MS, AUTOMATION_RULE_LIMIT, automationInstructions, automationRecord, automationRetryBackoffMs, automationView, evaluateAutomation, evaluateAutomationTestRun, isAutomationInRetryBackoff, listAutomations, parseAutomationInput, removeAutomation, resetAutomationSkipCacheForTests, saveAutomation, type AutomationRecord } from './agentAutomations';
 import { TASK_FIELD } from './agentTasks';
 
 const DAY = 86400_000, t0 = Date.parse('2026-11-07T03:00:00Z');
@@ -51,7 +51,7 @@ let directory: string, db: MemoryMistDatabase, repo: MistRepository, auth: Retur
 const clerk = (): any => ({ userId: 'clerk', displayName: 'Clerk', roleIds: [SYSTEM_ROLE_IDS.SUPER_ADMIN + '@' + company], roles: [], companyId: company, authorizationLoaded: true, iat: Math.floor(now / 1000) - 60 });
 beforeEach(async () => {
   directory = await mkdtemp(path.join(tmpdir(), 'agent-automation-')); db = new MemoryMistDatabase(); auth = testAuthority();
-  auth.users.set('clerk', { active: true, permissions: ['ai:chat', 'orders:read', 'relations:read'] }); db.companyMembers.push({ companyId: company, userId: 'clerk', status: 'active' } as any);
+  auth.users.set('clerk', { active: true, permissions: ['ai:chat', 'orders:read', 'relations:read', 'emails:read'], roleIds: [SYSTEM_ROLE_IDS.SUPER_ADMIN + '@' + company] }); db.companyMembers.push({ companyId: company, userId: 'clerk', status: 'active' } as any);
   const state = createMistState({ id: randomUUID, now: new Date(now).toISOString(), actorId: 'clerk', actorName: 'Clerk' }, 'empty');
   workspaceId = randomUUID(); db.workspaces.set(workspaceId, { id: workspaceId, ownerId: 'other', companyId: company, slug: 'company@' + company, name: 'Company', revision: 1, state, createdAt: new Date(), updatedAt: new Date() });
   repo = new MistRepository(db as any, { createMistState, applyMistCommand, mistCommandPermission } as any, new MistPrivateFiles(directory), auth.authorize as any);
@@ -1385,4 +1385,249 @@ it('W4-B P0-7 & P1-5: exposes backoff schedule, clears today lastDay when moving
   } finally {
     resetAutomationSkipCacheForTests();
   }
+});
+
+describe('Wave 6 P0-4, P1-1, P1-2 & P2-1: 只读试跑隔离、水位时间戳、触发器读权、scopeHash 漂移、404 停用、固定经营时钟与 Worker 轮转', () => {
+  it('P0-4: testRunAutomation 强制只读标记与配额/并发隔离，执行器与仓储均禁止写入和提议', async () => {
+    const { agentDailyUsage, assertDailyRoom, waitTaskForProposal } = await import('./agentTasks');
+    const { formatTaskToolsForPrompt } = await import('./agentMcp');
+    const { invokePlatformTaskTool } = await import('./platformTaskWorker');
+    const saved = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+      name: '每日分析规则', trigger: 'daily', time: '09:00', instructions: '汇总交期并列清单',
+    });
+
+    // 1) 创建只读试跑任务：mode='read' 且 JSON 中记录 automationTestRun=true，且不占用正式自动规则日配额
+    const testTask = await repo.testRunAutomation(clerk(), workspaceId, saved.id, () => 'bma1_test', 'zh-CN', now);
+    const stored = taskRow(testTask.id)!.result[TASK_FIELD];
+    expect(stored.mode).toBe('read');
+    expect(stored.automationTestRun).toBe(true);
+    expect(stored.instructions).toContain('只读试跑模式');
+
+    const usage = await agentDailyUsage(db as any, workspaceId, 'clerk', Date.now());
+    expect(usage.testRunTasks).toBe(1);
+    expect(usage.automationTasks).toBe(0);
+    expect(usage.tasks).toBe(0);
+
+    // 2) 试跑配额与正式自动规则配额完全隔离：试跑配额打满不影响正式自动规则，反之亦然
+    expect(() => assertDailyRoom({ ...usage, testRunTasks: usage.limits.tasksPerUser }, true, 'test_run')).toThrow(/试跑用量已达上限/);
+    expect(() => assertDailyRoom({ ...usage, testRunTasks: usage.limits.tasksPerUser }, true, 'automation')).not.toThrow();
+    expect(() => assertDailyRoom({ ...usage, automationTasks: usage.limits.tasksPerUser }, true, 'test_run')).not.toThrow();
+
+    // 3) 提示词工具清单在 readOnly 下彻底剥离 bambook_execute / bambook_preview
+    const roCatalog = formatTaskToolsForPrompt(clerk(), { readOnly: true });
+    expect(roCatalog).not.toContain('"bambook_execute"');
+    expect(roCatalog).not.toContain('"bambook_preview"');
+    expect(roCatalog).toContain('"bambook_commands"');
+    expect(roCatalog).toContain('"bambook_manual"');
+
+    // 4) 平台执行器工具调用层直接拦截只读试跑的写入/预演
+    const blockedExec = await invokePlatformTaskTool(
+      repo,
+      { ...clerk(), actorKind: 'agent', agentMode: 'read', agentTaskLease: { workspaceId, taskId: testTask.id, runId: 'run-1', grantHash: 'h', serviceLease: stored.authority } } as any,
+      { id: 'step-1', plan: { name: 'bambook_execute', arguments: { command: { type: 'order.create', payload: {} } } }, at: new Date(now).toISOString() },
+      { readOnly: true },
+    );
+    expect(blockedExec).toMatchObject({ error: true, message: expect.stringContaining('只读试跑模式') });
+
+    const blockedPreview = await invokePlatformTaskTool(
+      repo,
+      { ...clerk(), actorKind: 'agent', agentMode: 'operate', agentTaskLease: { workspaceId, taskId: testTask.id, runId: 'run-1', grantHash: 'h', serviceLease: stored.authority } } as any,
+      { id: 'step-2', plan: { name: 'bambook_preview', arguments: { command: { type: 'order.create', payload: {} } } }, at: new Date(now).toISOString() },
+      { readOnly: true },
+    );
+    expect(blockedPreview).toMatchObject({ error: true, message: expect.stringContaining('只读试跑模式') });
+
+    // 5) waitTaskForProposal 拒绝只读试跑任务提交待确认提议
+    const fakeLease = { workspaceId, taskId: testTask.id, runId: 'run-ro', grantHash: 'g', serviceLease: stored.authority };
+    stored.state = 'running';
+    stored.lease = { id: 'run-ro', nonce: 'n', grantHash: 'g', startedAt: Date.now(), heartbeatAt: Date.now(), sequence: 1, expiresAt: Date.now() + 60_000, claimRequestId: 'c1', workerId: 'w1' };
+    const authorizedClerk = { ...clerk(), permissions: [...(auth.users.get('clerk')?.permissions ?? [])], roleIds: [...(auth.users.get('clerk')?.roleIds ?? [])] };
+    await expect(
+      db.$transaction(tx => waitTaskForProposal(tx as any, authorizedClerk, fakeLease as any, 'prop-1', 'req-ro-1', Date.now())),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+  });
+
+  it('P1-1: boundSeen 保留时间戳防止邮件移出再移回重复触发，兼容历史纯字符串 ID', () => {
+    const t0 = Date.parse('2026-11-07T02:00:00Z');
+    const mail1 = { id: 'mail-move-1', folder: 'inbox', subject: '移出测试', at: new Date(t0).toISOString(), example: false };
+    const mail2 = { id: 'mail-stay-2', folder: 'inbox', subject: '留存测试', at: new Date(t0 + 1000).toISOString(), example: false };
+    const baseRule = {
+      schemaVersion: 1 as const, id: 'r-seen', workspaceId, ownerId: 'clerk', ownerName: 'Clerk', version: 1,
+      name: '新邮件', trigger: 'new_mail' as const, time: '09:00', instructions: '整理', enabled: true,
+      createdAt: new Date(t0).toISOString(), updatedAt: new Date(t0).toISOString(),
+      seen: [] as any[], primed: false, runs: [],
+    };
+    // 1) 首轮 prime 记录带时间戳的 seen
+    const primed = evaluateAutomation(baseRule, { email: { messages: [mail1, mail2] } } as any, t0 + 2000);
+    expect(primed.fire).toBeUndefined();
+    expect(primed.next.seen).toEqual([
+      { id: 'mail-move-1', at: t0 },
+      { id: 'mail-stay-2', at: t0 + 1000 },
+    ]);
+
+    // 2) mail-move-1 移出收件箱后评估一轮：因为保留了时间戳且在 7 天窗口内，不应被从 seen 中丢弃
+    const afterMovedOut = evaluateAutomation(
+      { ...baseRule, ...primed.next },
+      { email: { messages: [{ ...mail1, folder: 'archive' }, mail2] } } as any,
+      t0 + 3600_000,
+    );
+    expect(afterMovedOut.fire).toBeUndefined();
+    expect(afterMovedOut.next.seen).toEqual([
+      { id: 'mail-move-1', at: t0 },
+      { id: 'mail-stay-2', at: t0 + 1000 },
+    ]);
+
+    // 3) mail-move-1 重新移回收件箱：仍命中 seen，绝不重复触发！
+    const afterMovedBack = evaluateAutomation(
+      { ...baseRule, ...afterMovedOut.next },
+      { email: { messages: [mail1, mail2] } } as any,
+      t0 + 7200_000,
+    );
+    expect(afterMovedBack.fire).toBeUndefined();
+
+    // 4) 兼容历史纯字符串 ID：老规则 seen: ['mail-stay-2'] 正常识别为已见，不误触发
+    const legacy = evaluateAutomation(
+      { ...baseRule, primed: true, since: t0 + 1000, seen: ['mail-stay-2'] },
+      { email: { messages: [mail2] } } as any,
+      t0 + 8000_000,
+    );
+    expect(legacy.fire).toBeUndefined();
+    expect(legacy.next.seen).toEqual([{ id: 'mail-stay-2', at: t0 + 1000 }]);
+  });
+
+  it('P1-1: 校验触发器数据读权、scopeHash 漂移停用与 404 立即停用', async () => {
+    // 1) 缺对应数据读权时创建/启用被 403 拦截
+    auth.users.set('clerk', { active: true, permissions: ['ai:chat'], roleIds: [SYSTEM_ROLE_IDS.SUPER_ADMIN + '@' + company] });
+    await expect(repo.saveAutomation(clerk(), workspaceId, undefined, {
+      name: '无邮件权限', trigger: 'new_mail', time: '09:00', instructions: '整理',
+    })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(repo.saveAutomation(clerk(), workspaceId, undefined, {
+      name: '无收款权限', trigger: 'new_receipt', time: '09:00', instructions: '核对',
+    })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(repo.saveAutomation(clerk(), workspaceId, undefined, {
+      name: '无订单权限', trigger: 'due_soon', time: '09:00', instructions: '检查',
+    })).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // 2) 具备订单读权创建 due_soon，之后角色变化引起 scopeHash 漂移 -> runAutomation 立即停用不触发风暴
+    auth.users.set('clerk', { active: true, permissions: ['ai:chat', 'orders:read'], roleIds: [SYSTEM_ROLE_IDS.SUPER_ADMIN + '@' + company] });
+    const ruleDue = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+      name: '交期监控', trigger: 'due_soon', time: '00:00', instructions: '提醒交期',
+    });
+    const [jobDue] = (await repo.dueAutomations(10)).jobs;
+    // 管理员降权为普通成员导致 scopeHash 漂移
+    auth.users.set('clerk', { active: true, permissions: ['ai:chat', 'orders:read'], roleIds: [] });
+    const drifted = await repo.runAutomation(await worker.actor(jobDue.authority), workspaceId, ruleDue.id, () => 'bma1_test', now);
+    expect(drifted.fired).toBe(false);
+    const haltedDrift = (await automationRecord(db as any, workspaceId, ruleDue.id)).value;
+    expect(haltedDrift.enabled).toBe(false);
+    expect(haltedDrift.halted?.message).toContain('数据可见范围已变化');
+
+    // 3) 404 错误（工作区已归档/移除不可见）触发立即停用，不再进入指数退避重试
+    const rule404 = await repo.saveAutomation(
+      { ...clerk(), roleIds: [] },
+      workspaceId,
+      undefined,
+      { name: '每日巡检', trigger: 'daily', time: '00:00', instructions: '巡检' },
+    );
+    const job404 = (await repo.dueAutomations(10)).jobs.find(j => j.id === rule404.id)!;
+    // 移除工作区记录以触发真实 404 NOT_FOUND
+    db.workspaces.delete(workspaceId);
+    const res404 = await repo.runAutomation(await worker.actor(job404.authority), workspaceId, rule404.id, () => 'bma1_test', now);
+    expect(res404.fired).toBe(false);
+    const halted404 = (await automationRecord(db as any, workspaceId, rule404.id)).value;
+    expect(halted404.enabled).toBe(false);
+    expect(halted404.halted?.message).toContain('自动停用');
+  });
+
+  it('P1-2: 自动规则 daily / due_soon 与 testRun 使用固定经营时钟 (mistBusinessInstant)，定时去重保留墙上时钟', () => {
+    const wallNow = Date.parse('2026-11-07T03:00:00Z'); // 上海 11:00，墙上日 2026-11-07
+    const fixedState = {
+      settings: { businessClock: { mode: 'fixed', at: '2026-10-15T02:00:00.000Z', timezone: 'Asia/Shanghai' } },
+      orders: [
+        { id: 'ord-fixed-due', code: 'SO-FIXED-1', due: '2026-10-17', state: '生产中' },
+        { id: 'ord-wall-only', code: 'SO-WALL-1', due: '2026-11-09', state: '生产中' },
+      ],
+    } as any;
+    const dailyRule = {
+      schemaVersion: 1 as const, id: 'r-clk-d', workspaceId, ownerId: 'clerk', ownerName: 'Clerk', version: 1,
+      name: '经营日汇总', trigger: 'daily' as const, time: '09:00', instructions: '汇总', enabled: true,
+      createdAt: new Date(wallNow).toISOString(), updatedAt: new Date(wallNow).toISOString(),
+      seen: [], primed: false, runs: [],
+    };
+    const dailyDec = evaluateAutomation(dailyRule, fixedState, wallNow);
+    expect(dailyDec.next.lastDay).toBe('2026-11-07'); // 定时器去重保留墙上日
+    expect(dailyDec.fire?.facts).toContain('业务日期：2026-10-15'); // 业务日期取固定经营时钟
+
+    const dueDec = evaluateAutomation({ ...dailyRule, trigger: 'due_soon' }, fixedState, wallNow);
+    expect(dueDec.fire?.facts).toContain('SO-FIXED-1');
+    expect(dueDec.fire?.facts).not.toContain('SO-WALL-1');
+
+    const testEval = evaluateAutomationTestRun({ ...dailyRule, trigger: 'due_soon' }, fixedState, wallNow);
+    expect(testEval.facts).toContain('SO-FIXED-1');
+    expect(testEval.facts).not.toContain('SO-WALL-1');
+  });
+
+  it('P2-1: MistAutomationWorker 支持跨 tick 游标轮转，且单租户饱和时跳过本页剩余而不阻塞后续页其他租户', async () => {
+    // 1) 超过 maxPages 时跨 tick 轮转，不饿死后页租户
+    const executedPages: string[] = [];
+    const pagedDue = vi.fn(async (_limit: number, after?: string) => {
+      if (!after) return { jobs: [{ workspaceId: 'ws-p1', id: 'j-p1', version: 1, authority: { ownerId: 'u1', issuedAt: now } }], next: 'cur-1' };
+      if (after === 'cur-1') return { jobs: [{ workspaceId: 'ws-p2', id: 'j-p2', version: 1, authority: { ownerId: 'u2', issuedAt: now } }], next: 'cur-2' };
+      return { jobs: [{ workspaceId: 'ws-p3', id: 'j-p3', version: 1, authority: { ownerId: 'u3', issuedAt: now } }], next: undefined };
+    });
+    const pagedWorker = new MistAutomationWorker({
+      dueAutomations: pagedDue,
+      runAutomation: vi.fn(async (_actor: unknown, ws: string) => { executedPages.push(ws); return { fired: false }; }),
+    } as unknown as MistRepository, { make: () => 'bma1_test', maxPages: 1 });
+
+    await pagedWorker.tick();
+    await pagedWorker.tick();
+    await pagedWorker.tick();
+    expect(executedPages).toEqual(['ws-p1', 'ws-p2', 'ws-p3']);
+
+    // 2) 单租户饱和 (maxPerTenantInFlight=1) 但全局未满 (maxGlobalInFlight=4)：
+    //    第一页均为租户 A（挂起占满单租户槽位）时，不设 saturationHit，继续翻到第二页调度租户 B
+    vi.useFakeTimers();
+    try {
+      let releaseA!: () => void;
+      const started: string[] = [];
+      const tenantDue = vi.fn(async (_limit: number, after?: string) => {
+        if (!after) {
+          return {
+            jobs: [
+              { workspaceId: 'ws-A', id: 'j-a1', version: 1, authority: { ownerId: 'ua', issuedAt: now } },
+              { workspaceId: 'ws-A', id: 'j-a2', version: 1, authority: { ownerId: 'ua', issuedAt: now } },
+            ],
+            next: 'page-2',
+          };
+        }
+        return {
+          jobs: [{ workspaceId: 'ws-B', id: 'j-b1', version: 1, authority: { ownerId: 'ub', issuedAt: now } }],
+          next: undefined,
+        };
+      });
+      const tenantWorker = new MistAutomationWorker({
+        dueAutomations: tenantDue,
+        runAutomation: vi.fn(async (_actor: unknown, ws: string, id: string) => {
+          started.push(`${ws}:${id}`);
+          if (id === 'j-a1') await new Promise<void>(resolve => { releaseA = resolve; });
+          return { fired: false };
+        }),
+      } as unknown as MistRepository, {
+        make: () => 'bma1_test',
+        jobTimeoutMs: 20,
+        maxGlobalInFlight: 4,
+        maxPerTenantInFlight: 1,
+      });
+
+      const tickPromise = tenantWorker.tick();
+      await vi.advanceTimersByTimeAsync(25);
+      await tickPromise;
+      expect(started).toEqual(['ws-A:j-a1', 'ws-B:j-b1']);
+      releaseA();
+      await Promise.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

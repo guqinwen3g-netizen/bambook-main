@@ -1006,3 +1006,28 @@ it('W5-A P1-5: guards business objects in control intent, backs off transient 5x
   sockSerial.close();
   await once(sockSerial, 'close');
 });
+
+it('Wave 6 Voice: page_context 静默更新 userContext.currentPage 而不打断播报或向 provider 发取消帧', async () => {
+  const bPage = binding();
+  bPage.userContext = { displayName: '员工A', currentPage: 'orders' };
+  const { socket } = await connect(await service.issue(bPage, 'http://127.0.0.1'));
+
+  const cancelBefore = received.filter(m => m.type === 'response.cancel').length;
+  const commitsBefore = received.filter(m => m.type === 'speech_text_buffer.commit').length;
+
+  socket.send(JSON.stringify({ type: 'page_context', currentPage: 'production-board:prod-101' }));
+  await new Promise(resolve => setTimeout(resolve, 30));
+
+  // 绝不发 response.cancel 也不发多余播报
+  expect(received.filter(m => m.type === 'response.cancel').length).toBe(cancelBefore);
+  expect(received.filter(m => m.type === 'speech_text_buffer.commit').length).toBe(commitsBefore);
+
+  // bambook_voice_context 立即读到更新后的 currentPage
+  call('ctx-page-1', 'bambook_voice_context', {});
+  await wait(() => Boolean(result('ctx-page-1')));
+  const ctxPayload = JSON.parse(result('ctx-page-1').items[0].content[0].text);
+  expect(ctxPayload.userContext).toMatchObject({ displayName: '员工A', currentPage: 'production-board:prod-101' });
+
+  socket.close();
+  await once(socket, 'close');
+});

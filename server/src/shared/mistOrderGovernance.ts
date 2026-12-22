@@ -353,6 +353,7 @@ function closeLine(root:MistState,p:{orderId:string;lineId:string;reason:string}
  const order=getOrder(root,p.orderId),g=governance(order),line=closableLine(root,order,p.lineId);assertOrderWritable(order);
  if(g.status!=='approved')fail('订单主单尚未批准，不能结案','PRECONDITION');if(g.changeDraft?.status==='pending')fail('订单有待审批的变更，请先处理变更审批','PRECONDITION');
  if(line.closure?.status==='closed')fail('条目已结案','PRECONDITION');if(line.closure?.status==='pending')fail('条目已有待审批的结案申请','PRECONDITION');
+ if(pendingOverShip(line))fail('该条目有待审批的超量出运申请，请先处理超量审批后再结案','PRECONDITION');
  const reason=text(p.reason,'结案原因',true,500),facts=lineShipmentFacts(root,line.id);
  if(order.replacementSource&&Math.round(facts.departed*10000)!==Math.round(line.qty*10000))fail('补发货物尚未发齐，不能结案','PRECONDITION');
  if(facts.open.length)fail(`该条目还有未离港的有效出运（${facts.open.map(s=>s.code).join('、')}），须先离港或取消后再结案`,'PRECONDITION');
@@ -375,7 +376,7 @@ function decideClosure(root:MistState,p:{id:string;decision:'approved'|'rejected
  const effective=resolveEffectiveReviewers(c!.reviewerIds,reviewers(context,order.type),{excludedIds:[c!.requesterId]});
  if(!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
- const facts=lineShipmentFacts(root,line.id);if(order.replacementSource&&p.decision==='approved'&&Math.round(facts.departed*10000)!==Math.round(line.qty*10000))fail('补发货物尚未发齐，不能结案','PRECONDITION');const activePlans=activeLineShippingPlans(root,line.id);if(p.decision==='approved'&&activePlans.length)fail(`该条目还有活跃出运计划（${activePlans.map(s=>s.code).join('、')}），请先从对应出运计划移出或取消后再按实际结案`,'PRECONDITION');if(p.decision==='approved'&&(facts.open.length||facts.departed!==c!.quantity))fail('条目出运事实已变化，请退回后重新申请结案','CONFLICT');
+ const facts=lineShipmentFacts(root,line.id);const g=governance(order);if(p.decision==='approved'&&g.status!=='approved')fail('订单主单未处于已批准状态，不能通过结案','PRECONDITION');if(p.decision==='approved'&&g.changeDraft?.status==='pending')fail('订单有待审批的变更，请先处理变更审批','PRECONDITION');if(p.decision==='approved'&&pendingOverShip(line))fail('该条目有待审批的超量出运申请，请先处理超量审批后再结案','PRECONDITION');if(p.decision==='approved'&&Math.round(line.qty*10000)!==Math.round(c!.ordered*10000))fail('订单条目数量在结案申请后已变更，请退回后重新申请结案','CONFLICT');if(order.replacementSource&&p.decision==='approved'&&Math.round(facts.departed*10000)!==Math.round(line.qty*10000))fail('补发货物尚未发齐，不能结案','PRECONDITION');const activePlans=activeLineShippingPlans(root,line.id);if(p.decision==='approved'&&activePlans.length)fail(`该条目还有活跃出运计划（${activePlans.map(s=>s.code).join('、')}），请先从对应出运计划移出或取消后再按实际结案`,'PRECONDITION');if(p.decision==='approved'&&(facts.open.length||facts.departed!==c!.quantity))fail('条目出运事实已变化，请退回后重新申请结案','CONFLICT');
  if(effective.fallbackActive&&!c!.reviewerIds.includes(context.actorId))c!.reviewerIds=[...c!.reviewerIds,context.actorId];
  c!.status=p.decision==='approved'?'closed':'rejected';c!.decidedBy=context.actorId;c!.decidedName=context.actorName;c!.decidedAt=context.now;c!.note=note;
  event(root,context,order,`条目结案审批${p.decision==='approved'?'通过':'退回'}：${line.style}，${note}`);notifyMist(root,context,{title:`${order.code} · ${line.style} 结案审批${p.decision==='approved'?'通过':'退回'}`,detail:note,target:{view:'orders/detail',id:order.id}},[c!.requesterId]);order.updatedAt=context.now;
@@ -412,6 +413,7 @@ function decideOverShip(root:MistState,p:{id:string;decision:'approved'|'rejecte
  const effective=resolveEffectiveReviewers(r.reviewerIds,reviewers(context,order.type),{excludedIds:[r.requesterId]});
  if(!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
+ if(p.decision==='approved'){const g=governance(order);if(g.status!=='approved')fail('订单主单尚未批准，不能通过超量出运申请','PRECONDITION');if(g.changeDraft?.status==='pending')fail('订单有待审批的变更，请先处理变更审批','PRECONDITION');assertOrderLineOpen(line);if(Math.round(line.qty*10000)!==Math.round(r.ordered*10000))fail('订单条目数量在超量申请后已变更，请退回后重新申请','CONFLICT');}
  if(effective.fallbackActive&&!r.reviewerIds.includes(context.actorId))r.reviewerIds=[...r.reviewerIds,context.actorId];
  r.status=p.decision==='approved'?'approved':'rejected';r.decidedBy=context.actorId;r.decidedName=context.actorName;r.decidedAt=context.now;r.note=note;
  event(root,context,order,`超量出运审批${r.status==='approved'?'通过':'退回'}：${line.style} 累计可出 ${r.quantity} ${line.unit}，${note}`);notifyMist(root,context,{title:`${order.code} · ${line.style} 超量出运审批${r.status==='approved'?'通过':'退回'}`,detail:note,target:{view:'orders/detail',id:order.id}},[r.requesterId]);order.updatedAt=context.now;
@@ -446,7 +448,7 @@ export function orderCancelBlockers(root:MistState,order:Pick<MistOrder,'id'>){
  const shipmentIds=new Set(orderShipments.map(s=>s.id));
  const departed=orderShipments.filter(s=>s.state==='departed');
  const invoices=root.invoices.filter(i=>i.orderId===order.id&&!i.voidedAt);
- const clearedCustoms=(root.fulfillment?.customs||[]).filter(c=>c.status==='cleared'&&!c.amendments?.some(a=>a.kind==='withdraw')&&shipmentIds.has(c.shipmentId));
+ const clearedCustoms=(root.fulfillment?.customs||[]).filter(c=>c.status==='cleared'&&shipmentIds.has(c.shipmentId));
  const activeLcs=(root.letterOfCredits||[]).filter(lc=>!lc.cancelled&&lc.orderIds.includes(order.id));
  const activeFunding=(root.orderFunding?.assignments||[]).filter(a=>a.state==='active'&&a.orderId===order.id);
  const activeInternal=(root.internalFabricAllocations||[]).filter(a=>a.status==='active'&&(a.orderId===order.id||a.fabricOrderId===order.id));

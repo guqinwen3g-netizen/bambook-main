@@ -38,6 +38,7 @@ import { AGENT_DELEGATION_HEADER, agentRouteAllowed, createAgentDelegation, isAg
 import { agentCatalog, agentGet, agentQuery, agentRelated } from './agentRead';
 import {SERVICE_KEY_HEADER, personalIdentityId} from './agentIdentities';
 import type { MistVoiceService } from './voice/service';
+import { cleanVoicePageContext } from './voice/protocol';
 import { publicEntryForHost, publicOriginAllowed, samePublicOrigin } from '../shared/bambookPublicOrigins';
 import { responseLocale } from './responseLanguage';
 import type { PlatformVoiceStore } from '../ai/platformVoice';
@@ -1022,8 +1023,9 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     if (!prior?.userId) fail('UNAUTHORIZED', '请先登录', 401);
     if (isAgentActor(prior)) fail('FORBIDDEN', '语音只供本人使用', 403);
     checkVoiceSessionRateLimit(prior.userId);
-    const body = exactBody(req.body, ['locale', 'taskId', 'conversationId', 'questionId']);
+    const body = exactBody(req.body, ['locale', 'taskId', 'conversationId', 'questionId', 'currentPage']);
     if (body.taskId !== undefined && (typeof body.taskId !== 'string' || body.taskId.length > 100)) fail('INVALID_INPUT', '任务编号无效', 400);
+    if (body.currentPage !== undefined && (typeof body.currentPage !== 'string' || body.currentPage.length > 100)) fail('INVALID_INPUT', '当前页面标识无效', 400);
     const { conversationId, questionId } = body;
     if (conversationId !== undefined && !validConversationId(conversationId)) fail('INVALID_INPUT', '对话编号无效', 400);
     if (questionId !== undefined && (!body.taskId || typeof questionId !== 'string' || !questionId.length || questionId.length > 100)) fail('INVALID_INPUT', '请提供有效的任务和问题编号', 400);
@@ -1054,7 +1056,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       return item;
     };
     res.setHeader('Cache-Control', 'private, no-store');
-    let userContext: { displayName?: string; roleLabel?: string; companyName?: string; today?: string } | undefined;
+    let userContext: { displayName?: string; roleLabel?: string; companyName?: string; today?: string; currentPage?: string } | undefined;
     try {
       if (typeof (repository as { getPersonalVoiceUserContext?: unknown }).getPersonalVoiceUserContext === 'function') {
         userContext = await (repository as MistRepository).getPersonalVoiceUserContext(prior, workspaceId);
@@ -1073,6 +1075,10 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         ...(roleLabels.length ? { roleLabel: roleLabels.join(' · ') } : {}),
         today: platformBusinessDate(new Date().toISOString()),
       };
+    }
+    const initialCurrentPage = body.currentPage !== undefined ? cleanVoicePageContext(body.currentPage) : '';
+    if (initialCurrentPage) {
+      userContext = { ...(userContext ?? {}), currentPage: initialCurrentPage };
     }
     res.status(201).json(await voice!.issue({
       owner: prior.userId, workspaceId, locale: responseLocale(body.locale), taskId, authorize, task, userContext,
@@ -1932,7 +1938,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     checkDailyBriefRateLimit(current.userId);
     exactBody(req.query,['locale']);
     res.setHeader('Cache-Control','private, no-store');
-    res.json(await repository.getDailyBrief(current,req.params.id,req.query.locale,options.assistantDeps));
+    res.json(await repository.getDailyBrief(current,req.params.id,req.query.locale ?? req.get('X-Bambook-Locale'),options.assistantDeps));
   }));
   router.post('/workspaces/:id/daily-brief/refresh',run(async(req,res)=>{
     const current=actor(req);
@@ -1940,7 +1946,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     checkDailyBriefRefreshRateLimit(current.userId);
     const body=exactBody(req.body ?? {},['locale']);
     res.setHeader('Cache-Control','private, no-store');
-    res.json(await repository.getDailyBrief(current,req.params.id,body.locale,options.assistantDeps,{forceRefresh:true}));
+    res.json(await repository.getDailyBrief(current,req.params.id,body.locale ?? req.get('X-Bambook-Locale'),options.assistantDeps,{forceRefresh:true}));
   }));
   router.post('/workspaces/:id/assistant',run(async(req,res)=>{
     const current=actor(req);
@@ -2095,7 +2101,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   }));
   // 智能邮箱真实收发：凭据只写入服务端，响应只含公司投影与操作结果。
   const mail = options.mail ?? new MistMailService(repository, new MistMailCredentials(options.mailCredentialsRoot ?? process.env.MIST_MAIL_CREDENTIAL_DIR ?? path.resolve(__dirname, '../../private/mist-mail-credentials')), options.mailTransport);
-  const mailCall = (handler: (req: Request) => Promise<any>) => run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); const result = await handler(req); res.json({ workspace: result.workspace, receipt: result.receipt, ...(result.sync ? { sync: result.sync } : {}), ...(result.send ? { send: result.send } : {}) }); });
+  const mailCall = (handler: (req: Request) => Promise<any>) => run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); const result = await handler(req); res.json({ workspace: result.workspace, receipt: result.receipt, ...(result.sync ? { sync: result.sync } : {}), ...(result.send ? { send: result.send } : {}), ...(typeof result.persisted === 'boolean' ? { persisted: result.persisted } : {}) }); });
   router.get('/workspaces/:id/agent/files/:fileId/text',run(async(req,res)=>{
     const currentActor=applyAgentReadRateLimit(req);
     exactBody(req.query,['maxChars','cursor']);

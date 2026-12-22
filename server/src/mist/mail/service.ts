@@ -529,7 +529,7 @@ const sameAccountConfig = (a: EmailAccount, b: EmailAccount) =>
   && sameTransport(a.transport, b.transport);
 
 export class MistMailService {
-  private readonly busy = new Map<string, true>();
+  private readonly busy = new Map<string, Promise<unknown>>();
   private readonly receiving = new Map<string,{controller:AbortController;background:boolean}>();
   /**
    * Non-blocking single-process in-memory credential epoch & active-mutation guard to coordinate
@@ -588,8 +588,12 @@ export class MistMailService {
   private policy() { return mailPolicy(this.env); }
   private exclusive<T>(key: string, label: string, run: () => Promise<T>): Promise<T> {
     if (this.busy.has(key)) fail('MAIL_BUSY', `${label}正在进行，请稍后查看结果`, 409);
-    this.busy.set(key, true);
-    return run().finally(() => this.busy.delete(key));
+    const task = Promise.resolve().then(run);
+    const tracked = task.finally(() => {
+      if (this.busy.get(key) === tracked) this.busy.delete(key);
+    });
+    this.busy.set(key, tracked);
+    return tracked;
   }
   private credentialEpoch(key: string): number {
     return this.accountCredentialEpoch.get(key) ?? 0;
@@ -605,9 +609,9 @@ export class MistMailService {
     this.bumpCredentialEpoch(key);
     this.activeCredentialChanges.delete(key);
   }
-  /** 只在本人/授权成员可见范围内找真实账号；示例邮箱没有收发能力。 */
-  private async account(prior: TokenPayload, workspaceId: string, accountId: string) {
-    const snapshot = await this.repository.mailSnapshot(prior, workspaceId);
+  /** 只在本人/授权成员可见范围内找真实账号；共享邮箱管理操作（绑定凭据/断开）额外放行 emails:admin 维护共享账号元数据。 */
+  private async account(prior: TokenPayload, workspaceId: string, accountId: string, options?: { allowAdminShared?: boolean }) {
+    const snapshot = await this.repository.mailSnapshot(prior, workspaceId, options?.allowAdminShared ? { includeManagedSharedAccounts: true } : undefined);
     const account = snapshot.state.email.accounts.find(row => row.id === accountId);
     if (!account) fail('NOT_FOUND', '邮箱不存在或当前账号无权使用', 404);
     if (account!.example || !account!.transport) fail('PRECONDITION', '示例邮箱没有真实收发服务', 422);
@@ -615,8 +619,9 @@ export class MistMailService {
   }
   /**
    * 唯一的“检查并钉住地址”入口：所有 IMAP / SMTP 连接都用这里返回的目标，不再按主机名重新解析（防 DNS 重绑定）。
+   * - 所有主机（含运维白名单 MIST_MAIL_ALLOWED_HOSTS）均强制校验标准邮件端口 MAIL_PORTS，防止借白名单主机探测任意内网端口；
    * - 运维白名单 MIST_MAIL_ALLOWED_HOSTS 内的主机（如经 /etc/hosts 指向本机的自建邮件服务器）保持按名字连接；
-   * - 其余主机：仅白名单为空或显式启用 MIST_MAIL_ALLOW_PUBLIC_HOSTS=1 时允许，且端口须在 MAIL_PORTS 内；
+   * - 其余主机：仅白名单为空或显式启用 MIST_MAIL_ALLOW_PUBLIC_HOSTS=1 时允许；
    *   解析出的全部地址须为公网地址，连接固定使用第一个已校验地址，TLS servername 保持原主机名以校验证书；
    * - 主机本身就是 IP 时直接使用该 IP。
    */
@@ -627,8 +632,9 @@ export class MistMailService {
     for (const [kind, host, port, label] of [['imap', t.imapHost, t.imapPort, '收信'], ['smtp', t.smtpHost, t.smtpPort, '发信']] as const) {
       const trimmedHost = host.trim();
       const name = trimmedHost.toLowerCase();
+      if (!MAIL_PORTS.has(port)) fail('MAIL_HOST_NOT_ALLOWED', `${label}服务器 ${host}:${port} 不在允许范围内`, 422);
       if (policy.allowedHosts.includes(name)) { pinned[kind] = { host: trimmedHost, servername: trimmedHost }; continue; }
-      if ((policy.allowedHosts.length && !policy.allowPublicHosts) || !MAIL_PORTS.has(port)) fail('MAIL_HOST_NOT_ALLOWED', `${label}服务器 ${host}:${port} 不在允许范围内`, 422);
+      if (policy.allowedHosts.length && !policy.allowPublicHosts) fail('MAIL_HOST_NOT_ALLOWED', `${label}服务器 ${host}:${port} 不在允许范围内`, 422);
       const bare = name.replace(/^\[|\]$/g, '');
       const addresses = isIP(bare) ? [bare] : await resolve(name).catch(() => fail('MAIL_HOST_UNRESOLVED', `${label}服务器 ${host} 无法解析，请核对地址`, 422));
       if (!addresses.length || addresses.some(address => typeof address !== 'string' || !isIP(address) || isInternalAddress(address))) fail('MAIL_HOST_NOT_ALLOWED', `${label}服务器 ${host} 指向内部网络，不能使用`, 422);
@@ -654,7 +660,7 @@ export class MistMailService {
     if (typeof password !== 'string' || !password || password.length > 1024) fail('INVALID_INPUT', '请填写邮箱密码或授权码', 400);
     const key = `${workspaceId}:${accountId}`;
     return this.exclusive(key, '该邮箱的连接操作', async () => {
-      const { actor, account } = await this.account(prior, workspaceId, accountId);
+      const { actor, account } = await this.account(prior, workspaceId, accountId, { allowAdminShared: true });
       const canAdminShared = account.kind === 'shared' && hasScope(actor, 'emails:admin');
       if (account.ownerId !== actor.userId && !canAdminShared) fail('FORBIDDEN', '只有接入该邮箱的本人可以绑定凭据', 403);
       if (account.removed) fail('PRECONDITION', '该邮箱已移除', 422);
@@ -675,7 +681,7 @@ export class MistMailService {
         });
       } catch (error) {
         const reason = describeMailError(error, stage);
-        const latestSnapshot = await this.account(prior, workspaceId, accountId).catch(() => null);
+        const latestSnapshot = await this.account(prior, workspaceId, accountId, { allowAdminShared: true }).catch(() => null);
         if (latestSnapshot) {
           const { actor: latestActor, account: latest } = latestSnapshot;
           const latestCanAdminShared = latest.kind === 'shared' && hasScope(latestActor, 'emails:admin');
@@ -686,7 +692,7 @@ export class MistMailService {
         fail(reason.code, `${reason.message}；凭据未保存`, 422);
       }
       // 校验耗时较长，写入凭据前重新读取账号并复核归属、移除状态、地址/代际与传输配置。
-      const { actor: freshActor, account: freshAccount } = await this.account(prior, workspaceId, accountId);
+      const { actor: freshActor, account: freshAccount } = await this.account(prior, workspaceId, accountId, { allowAdminShared: true });
       const freshCanAdminShared = freshAccount.kind === 'shared' && hasScope(freshActor, 'emails:admin');
       if (freshAccount.ownerId !== freshActor.userId && !freshCanAdminShared) fail('FORBIDDEN', '只有接入该邮箱的本人可以绑定凭据', 403);
       if (freshAccount.removed) fail('PRECONDITION', '该邮箱已移除', 422);
@@ -712,8 +718,32 @@ export class MistMailService {
   }
   async disconnect(prior: TokenPayload, workspaceId: string, accountId: string) {
     const key = `${workspaceId}:${accountId}`;
+    // 获取账号独占锁前先鉴权并中止在途同步，避免长耗时/卡死的 sync 锁死紧急断连。
+    const { actor: preActor, account: preAccount } = await this.account(prior, workspaceId, accountId, { allowAdminShared: true });
+    const preCanAdminShared = preAccount.kind === 'shared' && hasScope(preActor, 'emails:admin');
+    if (preAccount.ownerId !== preActor.userId && !preCanAdminShared) fail('FORBIDDEN', '只有接入该邮箱的本人可以断开', 403);
+    const activeReceive = this.receiving.get(key);
+    const inFlight = this.busy.get(key);
+    if (activeReceive) {
+      await this.repository.invalidateMailReceiving(prior, workspaceId, accountId, this.now().getTime());
+      activeReceive.controller.abort();
+      if (inFlight) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            inFlight.catch(() => undefined),
+            new Promise<void>(resolve => {
+              timer = setTimeout(resolve, 5_000);
+              (timer as { unref?: () => void }).unref?.();
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      }
+    }
     return this.exclusive(key, '该邮箱的连接操作', async () => {
-      const { actor, account } = await this.account(prior, workspaceId, accountId);
+      const { actor, account } = await this.account(prior, workspaceId, accountId, { allowAdminShared: true });
       const canAdminShared = account.kind === 'shared' && hasScope(actor, 'emails:admin');
       if (account.ownerId !== actor.userId && !canAdminShared) fail('FORBIDDEN', '只有接入该邮箱的本人可以断开', 403);
       this.beginCredentialChange(key);
@@ -969,7 +999,8 @@ export class MistMailService {
     const references = Array.isArray(mail.references) ? mail.references : mail.references ? [mail.references] : [];
     const rawText = typeof mail.text === 'string' ? mail.text : '';
     const body = (rawText.trim() ? rawText.slice(0, BODY_LIMIT).replace(/\u00a0/g, ' ') : typeof mail.html === 'string' ? htmlToPlainText(mail.html) : '').slice(0, BODY_LIMIT);
-    return { ...base, messageId: mail.messageId || '', inReplyTo: mail.inReplyTo || '', references, from: addresses(mail.from)[0] || { name: '', address: '' }, to: addresses(mail.to), cc: addresses(mail.cc), subject: mail.subject || '（无主题）', body, at: (mail.date || this.now()).toISOString(), attachments };
+    const mailDate = mail.date instanceof Date && Number.isFinite(mail.date.getTime()) ? mail.date : this.now();
+    return { ...base, messageId: mail.messageId || '', inReplyTo: mail.inReplyTo || '', references, from: addresses(mail.from)[0] || { name: '', address: '' }, to: addresses(mail.to), cc: addresses(mail.cc), subject: mail.subject || '（无主题）', body, at: mailDate.toISOString(), attachments };
   }
 
   private checkRecipients(send: Pick<EmailSend, 'to' | 'cc' | 'bcc'>) {

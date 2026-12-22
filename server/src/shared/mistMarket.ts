@@ -202,7 +202,7 @@ export function marketCommandPermission(command:MarketCommand):string|null {
  if(command.type==='market.contact.delete')return command.payload?.kind==='supplier'?'suppliers:write':'relations:write';
  if(command.type==='market.attachment.set'){const scopes:Record<string,string>={product:'products',supplier:'suppliers',relation:'relations',season:'seasons',trend:'seasons',show:'seasons',campaign:'marketing',lead:'marketing',showLead:'seasons',quotation:'quotations',lookbook:'marketing'};const kind=command.payload?.kind;const scope=typeof kind==='string'&&Object.prototype.hasOwnProperty.call(scopes,kind)?scopes[kind]:undefined;if(!scope)throw new MistCommandError('VALIDATION','附件对象类型无效');return scope+':write';}
  if(command.type==='market.quotation.decide')return 'quotations:approve';
- if(command.type==='market.quotation.convert'||command.type==='market.quotation.skipLines')return 'orders:write';
+ if(command.type==='market.quotation.convert')return 'orders:write';
  if(command.type==='market.marginFloor.set')return 'pricing:admin';
  if(command.type.startsWith('market.quotation.'))return 'quotations:write';
  // 包 A / P6：评级、暂停、停用、恢复须 suppliers:admin（并须填原因）；档案、认证、联系人维护为 suppliers:write。
@@ -557,9 +557,15 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    const hasCan=typeof ctx.can==='function';
    const canEditProductCost=!hasCan||ctx.can!('procurement:write')||ctx.can!('reports:admin')||ctx.can!('pricing:read')||ctx.can!('sensitive:cost');
    let productCost:string;
-   if(old&&!canEditProductCost){
-    if(input.cost!==undefined&&input.cost!=='')throw new MistCommandError('FORBIDDEN','没有产品成本修改权限',403);
-    productCost=old.cost;
+   if(!canEditProductCost){
+    const rawCost=input.cost===undefined||input.cost===null?'':String(input.cost).trim();
+    if(old){
+     if(rawCost!=='')throw new MistCommandError('FORBIDDEN','没有产品成本修改权限',403);
+     productCost=old.cost;
+    }else{
+     if(rawCost!==''&&!/^0+(?:\.0+)?$/.test(rawCost))throw new MistCommandError('FORBIDDEN','没有产品成本修改权限',403);
+     productCost='0';
+    }
    }else{productCost=decimal(input.cost,'成本').text;}
    const row:MarketProduct={...base(root,ctx,input,old),sku,name:str(input.name,'名称'),category:one(input.category,['garment','fabric','trimming'],'类别'),status:old?.status||'active',season:str(input.season,'季节',false),supplierId:supplierRef(m,input.supplierId||'',ctx.now,retainedSupplierId),supplierCode:str(input.supplierCode,'供应商编码',false),composition:str(input.composition,'成分',false),specification:str(input.specification,'规格',false),color:str(input.color,'颜色',false),unit:str(input.unit,'单位'),cost:productCost,currency:currency(input.currency),sourceDevId,sourceVersionId};
    if(old?.materialUses?.length&&row.category!=='garment')fail('已有归档用料的成衣档案不能改类','PRECONDITION');
@@ -694,7 +700,17 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    const {kind,id}=command.payload,reason=str(command.payload.reason,'作废原因');
    const list=kind==='season'?m.seasons:kind==='trend'?m.trends:kind==='show'?m.shows:fail('作废对象无效');
    const row=find(list as Array<{id:string;name:string}>,id,kind==='season'?'季节':kind==='trend'?'趋势':'展会');
-   const refs=kind==='season'?[...m.trends.filter(t=>t.seasonId===id).map(t=>'趋势 '+t.name),...m.shows.filter(x=>x.seasonId===id).map(x=>'展会 '+x.name),...m.campaigns.filter(c=>c.seasonId===id).map(c=>'活动 '+c.name)]
+   const seasonCode=kind==='season'?(row as MarketSeason).code.toUpperCase():'';
+   const matchesSeason=(val:unknown)=>{if(typeof val!=='string')return false;const trimmed=val.trim();return trimmed===id||(!!seasonCode&&trimmed.toUpperCase()===seasonCode);};
+   const refs=kind==='season'?[
+    ...m.trends.filter(t=>t.seasonId===id).map(t=>'趋势 '+t.name),
+    ...m.shows.filter(x=>x.seasonId===id).map(x=>'展会 '+x.name),
+    ...m.campaigns.filter(c=>c.seasonId===id).map(c=>'活动 '+c.name),
+    ...root.orders.filter(o=>matchesSeason(o.season)).map(o=>'订单 '+o.code),
+    ...m.quotations.filter(q=>matchesSeason(q.season)).map(q=>'报价 '+q.code),
+    ...m.products.filter(p=>matchesSeason(p.season)).map(p=>'产品 '+p.sku),
+    ...root.devs.filter(d=>matchesSeason(d.values?.season)).map(d=>'开发案 '+(d.code||d.name)),
+   ]
      :kind==='show'?[...m.leads.filter(l=>l.source==='show'&&l.parentId===id).map(l=>'线索 '+l.name),...m.campaigns.filter(c=>c.showId===id).map(c=>'活动 '+c.name)]:[];
    if(refs.length)fail(`已被引用：${refs.slice(0,3).join('、')}${refs.length>3?' 等':''}，不能作废`,'PRECONDITION');
    (list as Array<{id:string}>).splice((list as Array<{id:string}>).findIndex(x=>x.id===id),1);
@@ -801,7 +817,7 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    if(!artifact||artifact.record.quotationId!==q.id||artifact.record.draft!==snapshot.draft||artifact.record.snapshotFingerprint!==quoteDocumentFingerprint(snapshot)||quoteDocumentFingerprint(artifact.record.snapshot)!==artifact.record.snapshotFingerprint||artifact.record.fileId!==artifact.file.id)fail('报价单须由服务端按当前报价版本生成并归档');
    const record=artifact!.record;if(m.quotations.some(other=>other.documents?.some(d=>d.id===record.id||d.fileId===record.fileId)))fail('报价单记录或文件已存在','CONFLICT');if(root.files.some(f=>f.id===artifact!.file.id))fail('报价单文件编号已被占用','CONFLICT');
    root.files.push(structuredClone(artifact!.file));q.documents=[...(q.documents||[]),structuredClone(record)];history(root,ctx,'quotation',q.id,`生成${record.draft?'草稿水印版':'正式'}报价单 ${q.code} ${quoteDocumentVersionLabel(q)}（${record.fileName}）`,[record.fileId]);result={id:q.id,documentId:record.id,fileId:record.fileId};break;}
-  case 'market.quotation.skipLines':{const q=find(m.quotations,command.payload.id,'报价');if(q.status!=='Accepted')fail('仅客户已接受的报价可标记条目不再转');const lines=pickQuoteLines(root,q,command.payload.lineIds),reason=str(command.payload.reason,'不再转原因');lines.forEach(l=>{l.skipped={reason,at:ctx.now,by:ctx.actorName,byId:ctx.actorId||''};});q.updatedAt=ctx.now;history(root,ctx,'quotation',q.id,`条目标记不再转：${lines.map(l=>l.name).join('、')}；原因：${reason}`);result={id:q.id};break;}
+  case 'market.quotation.skipLines':{if(typeof ctx.can==='function'&&!ctx.can('quotations:write'))throw new MistCommandError('FORBIDDEN','标记报价条目不再转需要报价办理权限',403);const q=find(m.quotations,command.payload.id,'报价');if(q.status!=='Accepted')fail('仅客户已接受的报价可标记条目不再转');const newer=m.quotations.find(x=>x.status!=='Voided'&&(x.previousId===q.id||((x.rootId||x.id)===(q.rootId||q.id)&&(x.revision||1)>(q.revision||1))));if(newer)fail(`此报价已有新版本 ${newer.code}，请基于最新版本标记条目不再转`,'PRECONDITION');const lines=pickQuoteLines(root,q,command.payload.lineIds),reason=str(command.payload.reason,'不再转原因');lines.forEach(l=>{l.skipped={reason,at:ctx.now,by:ctx.actorName,byId:ctx.actorId||''};});q.updatedAt=ctx.now;history(root,ctx,'quotation',q.id,`条目标记不再转：${lines.map(l=>l.name).join('、')}；原因：${reason}`);result={id:q.id};break;}
   case 'market.lookbook.save':{const {id,input}=command.payload;requireRecord(input,'画册信息');const old=id?find(m.lookbooks,id,'画册'):undefined;if(old&&old.status!=='Draft')fail('已准备或归档画册不可改写');if(input.customerId)find(root.customers,input.customerId,'客户');const row:MarketLookbook={...base(root,ctx,input,old),name:str(input.name,'画册名称'),customerId:input.customerId||'',productIds:productRefs(m,input.productIds,old?.productIds),status:'Draft',preparedAt:null,snapshots:[],...(old?.documents?{documents:structuredClone(old.documents)}:{})};put(m.lookbooks,row,old);result={id:row.id};break;}
   case 'market.lookbook.status':{const row=find(m.lookbooks,command.payload.id,'画册'),next=one(command.payload.status,['Draft','Prepared','Archived'],'画册状态');if(row.status==='Archived')fail('归档画册不可修改');if(next===row.status)return{id:row.id};if(next==='Prepared'){if(row.status!=='Draft')fail('请先退回草稿再重新准备画册');if(!row.productIds.length)fail('准备画册至少选择一个产品');productRefs(m,row.productIds);row.snapshots=row.productIds.map(id=>{const p=find(m.products,id,'产品');return lookbookSnapshot(p,row.customerId,primaryImageId(root.files??[],p.fileIds));});row.preparedAt=ctx.now;delete row.currentDocumentId;}if(next==='Draft'){row.preparedAt=null;row.snapshots=[];delete row.currentDocumentId;}row.status=next;row.updatedAt=ctx.now;result={id:row.id};break;}
  }

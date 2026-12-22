@@ -2653,3 +2653,148 @@ describe('Wave 154 BE Pack A: 应付资金守恒、跨月关联保护与状态�
     expect(payablesFxPositions(sFx, today).find(p => p.refId === bFx.id)?.amount).toBe(-200);
   });
 });
+
+describe('Wave 6 P0-2: 按结算先付 (purpose=settlement) 防 200% 超付、封闭月保护与冲回校验', () => {
+  function setupConfirmedSettlement() {
+    const { state, po1 } = demo();
+    // 给供应商添加银行账户以便提交付款申请
+    const sup = state.market.suppliers.find(x => x.id === po1.supplierId)!;
+    sup.bankAccounts = [{
+      id: 'ba-w6-cny',
+      currency: 'CNY',
+      accountName: '虚构供应商A',
+      bankName: '虚构银行',
+      accountNo: '6222000011112222',
+      verification: '已回签函核实',
+      addedAt: '2026-01-01T00:00:00.000Z',
+      addedBy: '财务-林',
+      state: 'active',
+    }];
+    // 找一条该采购合同的未结算实收记录提交结算并跨人确认
+    const rec = state.fulfillment.receipts.find(r => r.purchaseId === po1.id && !r.reversed && r.quantity > 0)!;
+    const sub = as('采购-陈', state, {
+      type: 'payable.settlement.submit',
+      payload: { purchaseId: po1.id, receiptIds: [rec.id], final: false, note: '首批验收结算' },
+    });
+    const stId = String(sub.result.id);
+    const conf = as('财务-林', sub.state, {
+      type: 'payable.settlement.confirm',
+      payload: { id: stId, prepaymentApplied: 0, deductionAmount: 0, note: '核对数量无误' },
+    });
+    const st = conf.state.payables!.settlements.find(x => x.id === stId)!;
+    return { state: conf.state, po1, st };
+  }
+
+  it('先批按结算先付后期间开具关联票据吃光额度：register 被 settlementAdvanceRoomMinor 拦截防 200% 超付', () => {
+    const { state, po1, st } = setupConfirmedSettlement();
+    const half = Math.round(st.amount * 50) / 100;
+    const req = as('业务-王', state, {
+      type: 'payable.request.submit',
+      payload: { purpose: 'settlement', settlementId: st.id, supplierId: po1.supplierId, currency: 'CNY', amount: half, reason: '先付半款不等票' },
+    });
+    const reqId = String(req.result.id);
+    const approved = review(req.state, reqId).state;
+
+    // 期间全额供应商票据到达并挂钩该结算 -> settlementAdvanceRoomMinor 降为 0
+    const billed = as('财务-林', approved, {
+      type: 'payable.bill.register',
+      payload: {
+        supplierId: po1.supplierId, invoiceNo: 'VAT-W6-FULL', invoiceDate: '2026-10-12', currency: 'CNY',
+        amount: st.amount, taxAmount: 0, taxRate: '13%',
+        lines: [{ purchaseId: po1.id, settlementId: st.id, amount: st.amount }],
+        due: '2026-11-12', dueBasis: '票到 30 天',
+      },
+    }).state;
+    expect(settlementAdvanceRoomMinor(billed, st.id, reqId)).toBe(0);
+
+    const snapPaymentsLen = billed.payables!.payments.length;
+    const snapRootPaymentsLen = billed.payments.length;
+    expect(() => as('财务-林', billed, {
+      type: 'payable.payment.register',
+      payload: { requestId: reqId, date: '2026-10-14', amount: half, reference: 'PAY-W6-OVER-1', allocations: [] },
+    })).toThrow(/剩余可按结算先付余额不足/);
+    expect(billed.payables!.payments).toHaveLength(snapPaymentsLen);
+    expect(billed.payments).toHaveLength(snapRootPaymentsLen);
+  });
+
+  it('按结算先付会改变已关账月兄弟票据或导致关联票据已承诺超额时拦截并干净回滚', () => {
+    const { state, po1, st } = setupConfirmedSettlement();
+    const half = Math.round(st.amount * 50) / 100;
+    const otherHalf = Math.round((st.amount - half) * 100) / 100;
+
+    // 1) 登记半额票据（2026-09 识别），并先批一个对剩余半额的按结算先付申请
+    let s = as('财务-林', state, {
+      type: 'payable.bill.register',
+      payload: {
+        supplierId: po1.supplierId, invoiceNo: 'VAT-W6-HALF', invoiceDate: '2026-09-20', currency: 'CNY',
+        amount: half, taxAmount: 0, taxRate: '13%',
+        lines: [{ purchaseId: po1.id, settlementId: st.id, amount: half }],
+        due: '2026-10-20', dueBasis: '票到 30 天',
+      },
+    }, '2026-09-20T02:00:00.000Z').state;
+    const halfBill = s.payables!.bills[0];
+    const req = as('业务-王', s, {
+      type: 'payable.request.submit',
+      payload: { purpose: 'settlement', settlementId: st.id, supplierId: po1.supplierId, currency: 'CNY', amount: otherHalf, reason: '剩余未开票部分先付' },
+    });
+    const reqId = String(req.result.id);
+    s = review(req.state, reqId).state;
+
+    // 2a) 若半额票据所在 2026-09 已关账：登记按结算先付会导致该票据先付抵扣变化，必须阻断且不留脏付款记录
+    const closedState = structuredClone(s);
+    (closedState as any).periodCloses = [{ month: '2026-09', closedAt: '2026-10-01T00:00:00.000Z', actor: '财务-林' }];
+    const paymentsBeforeClose = closedState.payables!.payments.length;
+    const rootBeforeClose = closedState.payments.length;
+    expect(() => as('财务-林', closedState, {
+      type: 'payable.payment.register',
+      payload: { requestId: reqId, date: '2026-10-14', amount: otherHalf, reference: 'PAY-W6-CLOSED', allocations: [] },
+    })).toThrow(/已结账|结账/);
+    expect(closedState.payables!.payments).toHaveLength(paymentsBeforeClose);
+    expect(closedState.payments).toHaveLength(rootBeforeClose);
+
+    // 2b) 若半额票据未关账但已有全额待付票据申请：登记按结算先付会自动抵扣该票据造成 committed > bill.amount，必须阻断并回滚
+    const withBillReq = as('业务-王', s, billRequest(po1.supplierId, [{ billId: halfBill.id, amount: half }])).state;
+    const paymentsBeforeOver = withBillReq.payables!.payments.length;
+    const rootBeforeOver = withBillReq.payments.length;
+    expect(() => as('财务-林', withBillReq, {
+      type: 'payable.payment.register',
+      payload: { requestId: reqId, date: '2026-10-14', amount: otherHalf, reference: 'PAY-W6-BILLOVER', allocations: [] },
+    })).toThrow(/超过票面金额/);
+    expect(withBillReq.payables!.payments).toHaveLength(paymentsBeforeOver);
+    expect(withBillReq.payments).toHaveLength(rootBeforeOver);
+  });
+
+  it('payable.payment.reverse 冲回按结算先付：结算有效且余量足回 approved，否则自动 cancelled', () => {
+    const { state, po1, st } = setupConfirmedSettlement();
+    const amount = 10000;
+    const req = as('业务-王', state, {
+      type: 'payable.request.submit',
+      payload: { purpose: 'settlement', settlementId: st.id, supplierId: po1.supplierId, currency: 'CNY', amount, reason: '先付部分' },
+    });
+    const reqId = String(req.result.id);
+    const approved = review(req.state, reqId).state;
+    const paid = as('财务-林', approved, {
+      type: 'payable.payment.register',
+      payload: { requestId: reqId, date: '2026-10-14', amount, reference: 'PAY-W6-REV-1', allocations: [] },
+    });
+    const payId = String(paid.result.id);
+
+    // 场景 A：结算仍 confirmed 且额度足够 -> 冲回后申请回到 approved
+    const revOk = as('财务-林', paid.state, {
+      type: 'payable.payment.reverse',
+      payload: { supplierPaymentId: payId, reason: '银行退票' },
+    }).state;
+    expect(revOk.payables!.requests.find(r => r.id === reqId)?.state).toBe('approved');
+
+    // 场景 B：重新模拟结算已非 confirmed（例如数据已冲回/失效）-> 冲回后申请自动 cancelled
+    const sBroken = structuredClone(paid.state);
+    sBroken.payables!.settlements.find(x => x.id === st.id)!.state = 'reversed';
+    const revCancelled = as('财务-林', sBroken, {
+      type: 'payable.payment.reverse',
+      payload: { supplierPaymentId: payId, reason: '结算冲回联动终止' },
+    }).state;
+    const reqAfter = revCancelled.payables!.requests.find(r => r.id === reqId)!;
+    expect(reqAfter.state).toBe('cancelled');
+    expect(reqAfter.cancelled?.reason).toContain('不在已确认状态');
+  });
+});

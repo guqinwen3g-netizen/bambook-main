@@ -405,3 +405,173 @@ describe('backend AI daily brief (per user × day × scopeHash)', () => {
     expect(DAILY_BRIEF_FAILURE_BACKOFF_MS).toBe(60_000);
   });
 });
+
+describe('Wave 6 P1-2, P1-3 & P1-4: 简报提议/治理审批/示例过滤、单租户并发拆分、写库前漂移守卫、forceRefresh 补刷与 Locale 回退', () => {
+  it('P1-3: 补扫订单变更/取消/结案/超装待审批，过滤示例邮件与终态订单，并保留本人可见未过期 pending agentProposals', async () => {
+    const actor: TokenPayload = {
+      userId: 'u-mgr',
+      displayName: '主管',
+      roles: ['owner'],
+      roleIds: ['role-sales-manager'],
+      permissions: ['orders:read', 'orders:approve:change_delivery', 'emails:read', 'ai:chat'],
+      departmentIds: ['dept-1'],
+      isDepartmentHead: true,
+      authorizationLoaded: true,
+    };
+    const state = createMistState({ id: (() => { let n = 0; return () => `db-w6-${++n}`; })(), now: '2026-10-15T02:00:00.000Z', actorName: '主管' }, 'empty');
+    state.orders.push(
+      {
+        id: 'ord-chg', code: 'SO-CHG-1', type: 'garment', customerId: 'c1', customer: '客户甲', season: 'AW26', lines: 1, qty: 100, amount: 1000, currency: 'USD', due: '2026-11-01', progress: 0, state: '生产中', tone: 'neutral', owner: '业务员', ownerId: 'u-sales', img: 'coat', checklist: [], handoffAt: null, createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z',
+        governance: {
+          status: 'approved',
+          contract: {} as any,
+          rounds: [{ id: 'rd-chg', kind: 'change', status: 'pending', requesterId: 'u-sales', reviewerIds: ['u-mgr'], submittedAt: '2026-10-14T00:00:00Z', snapshot: {} as any, reason: '改期' }],
+          effectiveVersion: 1,
+          changeDraft: { contract: {} as any, orderPatch: { season: 'AW26', currency: 'USD', due: '2026-11-10' }, lines: [], reason: '改期', status: 'pending' },
+        },
+      } as any,
+      {
+        id: 'ord-can', code: 'SO-CAN-1', type: 'garment', customerId: 'c1', customer: '客户甲', season: 'AW26', lines: 1, qty: 50, amount: 500, currency: 'USD', due: '2026-11-01', progress: 0, state: '取消审批中', tone: 'warn', owner: '业务员', ownerId: 'u-sales', img: 'coat', checklist: [], handoffAt: null, createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z',
+        governance: {
+          status: 'approved',
+          contract: {} as any,
+          rounds: [],
+          effectiveVersion: 1,
+          cancellation: { id: 'can-1', status: 'pending', reason: '客户取消', requesterId: 'u-sales', requesterName: '业务员', requestedAt: '2026-10-14T00:00:00Z', reviewerIds: ['u-mgr'] },
+        },
+      } as any,
+      {
+        id: 'ord-voided', code: 'SO-VOID-1', type: 'garment', customerId: 'c1', customer: '客户甲', season: 'AW26', lines: 1, qty: 10, amount: 100, currency: 'USD', due: '2026-11-01', progress: 0, state: '生产中', tone: 'neutral', owner: '业务员', ownerId: 'u-sales', img: 'coat', checklist: [], handoffAt: null, createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z',
+        governance: { status: 'void', contract: {} as any, rounds: [], effectiveVersion: 0 },
+      } as any,
+    );
+    state.orderLines.push({
+      id: 'ln-1', orderId: 'ord-chg', name: '外套', style: 'ST-1', img: 'coat', qty: 100, unit: '件', price: 10, made: 0, qc: 0,
+      closure: { id: 'cl-1', status: 'pending', requesterId: 'u-sales', reviewerIds: ['u-mgr'] },
+      overShips: [{ id: 'os-1', status: 'pending', requesterId: 'u-sales', reviewerIds: ['u-mgr'] }],
+    } as any);
+    state.email.messages.push(
+      { id: 'm-ex', accountId: 'a1', folder: 'inbox', read: false, example: true, subject: '示例邮件不应计入' } as any,
+      { id: 'm-real', accountId: 'a1', folder: 'inbox', read: false, example: false, subject: '真实未读业务邮件' } as any,
+    );
+    state.agentProposals = [
+      { id: 'p-live', ownerId: 'u-mgr', owner: '主管', state: 'pending', summary: ['待确认新建草稿'], createdAt: '2026-10-15T00:00:00Z', command: { type: 'order.create', payload: {} } } as any,
+    ];
+
+    const envelope = { id: 'ws-w6', name: '测试公司', revision: 1, ownerId: 'u-mgr', state, access: { role: 'owner', canManageMembers: true, canManageCompany: true, hidden: [] } } as unknown as MistWorkspaceEnvelope;
+    const facts = buildDailyBriefFacts(envelope, actor, '2026-10-15', 'zh-CN');
+    // 变更 + 取消 + 条目结案 + 超装 = 4 项审批，且终态 ord-voided 不计入 activeOrders
+    expect(facts.counts.pendingApprovals).toBe(4);
+    expect(facts.counts.activeOrders).toBe(2);
+    expect(facts.counts.unreadEmails).toBe(1);
+    expect(facts.counts.pendingProposals).toBe(1);
+    expect(facts.facts.some(f => f.category === 'approvals' && f.urgency === 'high')).toBe(true);
+    expect(facts.facts.some(f => f.category === 'proposals')).toBe(true);
+  });
+
+  it('P1-4: 并发上限拆分为单租户 2 + 全局 12，且 forceRefresh 命中运行中任务后自动接力补刷一次', async () => {
+    const {
+      DAILY_BRIEF_MAX_GLOBAL_IN_FLIGHT,
+      DAILY_BRIEF_MAX_TENANT_IN_FLIGHT,
+      scheduleDailyBriefGeneration,
+    } = await import('./dailyBrief');
+    expect(DAILY_BRIEF_MAX_GLOBAL_IN_FLIGHT).toBe(12);
+    expect(DAILY_BRIEF_MAX_TENANT_IN_FLIGHT).toBe(2);
+
+    const gates: Array<() => void> = [];
+    const makeJob = () => () => new Promise<void>(resolve => { gates.push(resolve); });
+
+    // 单租户 tA 最多占 2 个并发槽，第 3 个被拒绝，但租户 tB 仍可正常调度
+    expect(scheduleDailyBriefGeneration('tA:u1:d:zh:s', makeJob(), { tenantKey: 'tA' })).toBe(true);
+    expect(scheduleDailyBriefGeneration('tA:u2:d:zh:s', makeJob(), { tenantKey: 'tA' })).toBe(true);
+    expect(scheduleDailyBriefGeneration('tA:u3:d:zh:s', makeJob(), { tenantKey: 'tA' })).toBe(false);
+    expect(scheduleDailyBriefGeneration('tB:u1:d:zh:s', makeJob(), { tenantKey: 'tB' })).toBe(true);
+
+    // 同一 key 命中运行中任务时，enqueueIfRunning=true 会接力补刷一次
+    let followUpRan = 0;
+    expect(scheduleDailyBriefGeneration('tB:u1:d:zh:s', async () => { followUpRan++; }, { tenantKey: 'tB', enqueueIfRunning: true })).toBe(true);
+
+    for (let i = 0; i < 10 && gates.length < 3; i++) await Promise.resolve();
+    expect(gates.length).toBe(3);
+    while (gates.length) gates.shift()!();
+    await waitDailyBriefInFlightForTests();
+    expect(followUpRan).toBe(1);
+  });
+
+  it('P1-2, P1-3 & P1-4: 路由支持 X-Bambook-Locale 回退、固定经营时钟、数据变化不误拦冷却、且写库前权限漂移静默丢弃不写库', async () => {
+    let releaseLlm!: (value: string) => void;
+    let callCount = 0;
+    const complete = vi.fn(async () => {
+      callCount++;
+      if (callCount === 2) {
+        return new Promise<string>(resolve => { releaseLlm = resolve; });
+      }
+      return JSON.stringify({
+        headline: callCount === 1 ? 'English brief headline for today.' : 'Refreshed headline after restore.',
+        items: [{ ref: 'R1', strong: 'Top priority', text: 'Check active item.', urgency: 'high' }],
+        followUp: 'What next?',
+      });
+    });
+
+    const local = createMistLocalRuntime({ directory });
+    const allowAi = { value: true };
+    const origAuthorize = local.authorize;
+    local.authorize = (db, prior, permission) =>
+      origAuthorize(
+        db,
+        allowAi.value ? prior : { ...prior, permissionCeiling: ['orders:read'] },
+        permission,
+      );
+
+    const app = createMistServer(undefined, { local, assistantDeps: { complete } });
+    const human = request.agent(app);
+    await human.get('/api/mist/session').expect(200);
+    const ws = (await human.get('/api/mist/workspaces/default').expect(200)).body.workspace;
+    const base = `/api/mist/workspaces/${ws.id}`;
+
+    // 设置固定经营时钟 2026-10-15 并插入一条本人 pending agentProposal（使用空底板避免默认演示风险把 normal 提议挤出前 5 项）
+    const rawRow = await local.database.mistWorkspace.findUnique({ where: { id: ws.id } });
+    const cleanState = createMistState({ id: randomUUID, now: '2026-10-15T04:00:00.000Z', actorName: '本地操作员' }, 'empty');
+    cleanState.settings = { ...cleanState.settings, businessClock: { mode: 'fixed', at: '2026-10-15T04:00:00.000Z', timezone: 'Asia/Shanghai' } };
+    cleanState.agentProposals = [{
+      id: 'prop-w6-1', ownerId: 'local-operator', owner: '本地操作员', state: 'pending',
+      createdAt: '2026-10-15T03:00:00.000Z', summary: ['拟建采购草稿'],
+      command: { type: 'order.create', payload: {} },
+    } as any];
+    rawRow.state = cleanState;
+    await local.database.mistWorkspace.update({ where: { id: ws.id }, data: { state: rawRow.state } });
+
+    // 1) 通过 X-Bambook-Locale header 回退英文，且 date 对齐固定经营时钟 2026-10-15
+    const first = (await human.get(`${base}/daily-brief`).set('X-Bambook-Locale', 'en-US').expect(200)).body;
+    expect(first.brief.locale).toBe('en-US');
+    expect(first.brief.date).toBe('2026-10-15');
+    expect(first.brief.items.some((i: any) => /AI draft/i.test(i.strong))).toBe(true);
+    await waitDailyBriefInFlightForTests();
+    const cachedEn = (await human.get(`${base}/daily-brief`).set('X-Bambook-Locale', 'en-US').expect(200)).body;
+    expect(cachedEn.brief.source).toBe('ai');
+    expect(cachedEn.brief.date).toBe('2026-10-15');
+
+    // 2) 数据变化（新增紧急风险）后，即使在 15 分钟冷却期内，POST /daily-brief/refresh 也不应被旧冷却误拦
+    const rowAfterCache = await local.database.mistWorkspace.findUnique({ where: { id: ws.id } });
+    rowAfterCache.state.platform.risks.push({
+      id: 'risk-w6-new', code: 'RSK-W6', title: '新发紧急风险', basis: '交期预警', level: 'critical', state: 'Open', createdAt: '2026-10-15T04:00:00.000Z',
+    });
+    await local.database.mistWorkspace.update({ where: { id: ws.id }, data: { state: rowAfterCache.state } });
+    const refreshed = (await human.post(`${base}/daily-brief/refresh`).set('X-Bambook-Locale', 'en-US').send({}).expect(200)).body;
+    expect(refreshed.generating).toBe(true);
+    expect(complete).toHaveBeenCalledTimes(2);
+
+    // 3) 异步 LLM 返回前撤销 ai:chat 权限 -> 写库前复查发现漂移，静默丢弃不写库！
+    allowAi.value = false;
+    releaseLlm(JSON.stringify({
+      headline: 'STALE_SHOULD_NOT_BE_WRITTEN',
+      items: [{ ref: 'R1', strong: 'Stale', text: 'Should be discarded.', urgency: 'high' }],
+    }));
+    await waitDailyBriefInFlightForTests();
+
+    // 恢复权限读取缓存，确认 STALE_SHOULD_NOT_BE_WRITTEN 从未写入
+    allowAi.value = true;
+    const afterRestore = (await human.get(`${base}/daily-brief`).set('X-Bambook-Locale', 'en-US').expect(200)).body;
+    expect(afterRestore.brief.headline).not.toBe('STALE_SHOULD_NOT_BE_WRITTEN');
+  });
+});

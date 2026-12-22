@@ -930,3 +930,73 @@ describe('W177 internalSupply.markupPercent write-side governance guards', () =>
     }
   });
 });
+
+describe('Wave 6 P1-9: 退关重放行阻断整单取消 & closeLine / decideOverShip 并发状态复核', () => {
+  it('退关后重新放行（带 withdraw 历史且当前 status=cleared）的报关单仍阻断整单取消', async () => {
+    const { orderCancelBlockers } = await import('./mistOrderGovernance');
+    const f = fixture();
+    f.state.fulfillment = {
+      ...(f.state.fulfillment || {}),
+      shipments: [{ id: 'shp-c1', code: 'SHP-C1', state: 'preparing', lines: [{ orderId: 'order', lineId: 'line', quantity: 10 }] }],
+      customs: [{
+        id: 'cus-c1',
+        code: 'CUS-C1',
+        shipmentId: 'shp-c1',
+        status: 'cleared',
+        amendments: [{ id: 'am-1', kind: 'withdraw', reason: '曾退关更正', at: f.c.now, actor: '后勤' }],
+      }],
+    } as any;
+    const blockers = orderCancelBlockers(f.state, f.order);
+    expect(blockers.some(b => b.includes('CUS-C1'))).toBe(true);
+
+    // 若仍处于退关后的草稿状态 (status='draft') 则不阻断
+    (f.state.fulfillment as any).customs[0].status = 'draft';
+    expect(orderCancelBlockers(f.state, f.order).some(b => b.includes('CUS-C1'))).toBe(false);
+  });
+
+  it('closeLine 存在待批超装时拦截；decideOverShip 通过前复核条目未结案、无待批变更且数量未变', async () => {
+    const { overShipReviewEntity } = await import('./mistOrderGovernance');
+    const f = fixture();
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'order' } });
+    f.run({ type: 'order.governance.decide', payload: { id: 'order', decision: 'approved', note: '批准主单' } }, { ...f.c, actorId: 'leader' });
+
+    // 提交超量出运申请（待批）
+    const overRes = f.run({ type: 'order.governance.requestOverShip', payload: { orderId: 'order', lineId: 'line', quantity: 15, reason: '客户追加' } });
+    const reqId = String(overRes.reviewId).replace(/^order-overship:/, '');
+
+    // 1) 存在待批超装时禁止 closeLine
+    expect(() => f.run({ type: 'order.governance.closeLine', payload: { orderId: 'order', lineId: 'line', reason: '提前结案' } })).toThrow(/待审批的超量出运申请/);
+
+    // 2) 若订单条目数量在超装申请后被变更，decideOverShip 批准时必须拒绝（CONFLICT）
+    const prevQty = f.state.orderLines[0].qty;
+    f.state.orderLines[0].qty = 12;
+    expect(() => f.run(
+      { type: 'order.governance.decide', payload: { id: overShipReviewEntity('order', reqId), decision: 'approved', note: '批准超装' } },
+      { ...f.c, actorId: 'leader' },
+    )).toThrow(/数量在超量申请后已变更/);
+    f.state.orderLines[0].qty = prevQty;
+
+    // 3) 若期间订单有待审批变更，decideOverShip 批准时必须拒绝
+    f.order.governance.changeDraft = { contract: f.contract, orderPatch: { season: 'AW26', currency: 'USD', due: '2026-12-05' }, lines: [], reason: '改交期', status: 'pending' };
+    expect(() => f.run(
+      { type: 'order.governance.decide', payload: { id: overShipReviewEntity('order', reqId), decision: 'approved', note: '批准超装' } },
+      { ...f.c, actorId: 'leader' },
+    )).toThrow(/待审批的变更/);
+    delete f.order.governance.changeDraft;
+
+    // 4) 若条目已被结案，decideOverShip 批准时必须拒绝
+    (f.state.orderLines[0] as any).closure = { id: 'cl-1', status: 'closed', quantity: 10, ordered: 10 };
+    expect(() => f.run(
+      { type: 'order.governance.decide', payload: { id: overShipReviewEntity('order', reqId), decision: 'approved', note: '批准超装' } },
+      { ...f.c, actorId: 'leader' },
+    )).toThrow(/结案/);
+    delete (f.state.orderLines[0] as any).closure;
+
+    // 5) 恢复一致后批准通过
+    f.run(
+      { type: 'order.governance.decide', payload: { id: overShipReviewEntity('order', reqId), decision: 'approved', note: '核对一致通过' } },
+      { ...f.c, actorId: 'leader' },
+    );
+    expect((f.state.orderLines[0] as any).overShips[0].status).toBe('approved');
+  });
+});

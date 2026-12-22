@@ -32,6 +32,7 @@ export class MistAutomationWorker {
   private inFlight = new Map<string, InFlightEntry>();
   private inFlightByTenant = new Map<string, number>();
   private activeWaitCancels = new Set<() => void>();
+  private lastScannedId?: string;
 
   constructor(
     private repository: MistRepository,
@@ -130,12 +131,19 @@ export class MistAutomationWorker {
         ? Math.max(1, Math.floor(this.options.maxPerTenantInFlight!))
         : MAX_PER_TENANT_IN_FLIGHT;
       const seenCursors = new Set<string>();
-      let after: string | undefined;
+      let after: string | undefined = this.lastScannedId;
+      let wrapped = false;
       let pages = 0;
       let saturationHit = false;
       do {
         if (this.stopped) break;
         const page = await this.repository.dueAutomations(50, after, this.now());
+        if (pages === 0 && after !== undefined && page.jobs.length === 0 && !page.next && !wrapped) {
+          this.lastScannedId = undefined;
+          after = undefined;
+          wrapped = true;
+          continue;
+        }
         pages++;
         const timeoutMs = Number.isFinite(this.options.jobTimeoutMs) && this.options.jobTimeoutMs! > 0
           ? Math.max(1, Math.floor(this.options.jobTimeoutMs!))
@@ -252,20 +260,28 @@ export class MistAutomationWorker {
               saturationHit = true;
               this.options.onError?.('AUTOMATION_GLOBAL_IN_FLIGHT_LIMIT');
             }
-            // All remaining jobs are blocked by hung in-flight slots (global or per-tenant); defer them to the next tick.
+            // Global saturation stops the tick; per-tenant saturation only skips the remaining jobs on this page so later pages for other tenants still run.
             break;
           }
         }
         if (this.stopped && activeRunners.size > 0) {
           await Promise.allSettled(activeRunners);
         }
-        if (saturationHit) break;
-        const next = page.next;
-        if (!next) break;
-        if (next === after || seenCursors.has(next)) {
-          this.options.onError?.('AUTOMATION_SCAN_CURSOR_LOOP');
+        if (saturationHit) {
+          this.lastScannedId = after;
           break;
         }
+        const next = page.next;
+        if (!next) {
+          this.lastScannedId = undefined;
+          break;
+        }
+        if (next === after || seenCursors.has(next)) {
+          this.options.onError?.('AUTOMATION_SCAN_CURSOR_LOOP');
+          this.lastScannedId = undefined;
+          break;
+        }
+        this.lastScannedId = next;
         if (pages >= maxPages) {
           this.options.onError?.('AUTOMATION_SCAN_PAGE_LIMIT');
           break;

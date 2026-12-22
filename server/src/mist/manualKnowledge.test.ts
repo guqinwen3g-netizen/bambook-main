@@ -2007,4 +2007,26 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(isPureSoftwareGuideQuestion('帮我把这份 .xls 订单表解析建草稿')).toBe(false);
     expect(isPureSoftwareGuideQuestion('查一下 QT-2026-001 的成本审阅结果')).toBe(false);
   });
+
+  it('Wave 6 W6B: 自动规则只读无污染试跑与跨模块协同新入口同步且无内部权限码泄露', () => {
+    const autoGuide = listBuiltinGuides().find(g => g.id === 'builtin:xiaozhu-automations')!;
+    expect(autoGuide).toBeDefined();
+    expect(autoGuide.content).toContain('立即试跑');
+    expect(autoGuide.content).toContain('只读试跑');
+    expect(autoGuide.content).toContain('不推进');
+    expect(autoGuide.content).toContain('配额');
+
+    for (const q of [
+      '自动规则立即试跑会推进水位吗',
+      '退税缺专票怎么直达财务',
+      '报关放行怎么直达出运离港',
+      'QC放行后怎么去出运计划',
+      '采购完工怎么去应付结算',
+      '生产抽屉联动悬浮小竹怎么用',
+      '纯内销优先怎么开国内发票 DVI',
+    ]) {
+      expect(needsSoftwareGuide(q), `guide intent: ${q}`).toBe(true);
+      expect(searchManualGuides(q, { limit: 3 }).length, `hits for: ${q}`).toBeGreaterThan(0);
+    }
+  });
 });

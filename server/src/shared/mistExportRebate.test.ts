@@ -1257,3 +1257,85 @@ describe('Wave 154 Backend Pack B: P0/P1/P2 退税精度、退货分摊与权限
     expect(tinyPlan.blockers.some(b => b.includes('无可拆配数量'))).toBe(true);
   });
 });
+
+describe('Wave 6 P0-3: 同订单条目多采购合同 200% 重复申报阻断与跨专票采购量聚合校验', () => {
+  it('同订单条目存在 2 份采购合同各 100 且仅单一出运 100（无 productionId）时无条件阻断，不再因 needsSplitRatio=false 漏网', () => {
+    const f = setup();
+    const po1 = f.state.fulfillment.purchases.find(p => p.id === 'po-017')!;
+    po1.quantity = 100;
+    const po2 = { ...po1, id: 'po-w6-dup', code: 'PC-W6-DUP', quantity: 100 };
+    f.state.fulfillment.purchases.push(po2);
+
+    const shp = f.state.fulfillment.shipments.find(s => s.id === f.customs.shipmentId)!;
+    f.state.fulfillment.shipments = [shp];
+    shp.lines = [{ ...shp.lines[0], lineId: po1.lineId, orderId: po1.orderId, quantity: 100 }];
+    delete (shp.lines[0] as any).productionId;
+
+    const bill1 = f.state.payables!.bills.find(b => b.id === 'b1')!;
+    const bill2 = {
+      ...bill1,
+      id: 'b-w6-dup',
+      code: 'AP-W6-DUP',
+      invoiceNo: 'VAT-W6-DUP',
+      lines: [{ purchaseId: po2.id, purchaseCode: po2.code, kind: 'finished' as const, amount: bill1.amount }],
+    };
+    f.state.payables!.bills.push(bill2);
+
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '公告' } });
+    delete f.customs.items;
+
+    const plan = rebatePlan(f.state, f.customs, '2026-10-13', [bill1, bill2]);
+    expect(plan.blockers.some(b => b.includes('productionId'))).toBe(true);
+    expect(() => f.run({
+      type: 'rebate.claim.file',
+      payload: { customsId: f.customs.id, billIds: [bill1.id, bill2.id], filedAt: '2026-10-16', batchRef: 'RB-W6-DUP' },
+    })).toThrow(/productionId|分支关联/);
+  });
+
+  it('单次 rebate.claim.file 勾选两张不同采购合同专票，即使关联分支但对应采购数量合计超净出口量仍被按 lineId 聚合阻断', () => {
+    const f = setup();
+    const po1 = f.state.fulfillment.purchases.find(p => p.id === 'po-017')!;
+    po1.quantity = 100;
+    const po2 = { ...po1, id: 'po-w6-overlap', code: 'PC-W6-OVL', quantity: 100 };
+    f.state.fulfillment.purchases.push(po2);
+
+    // 构造两份采购合同各自绑定同一分支名义或总采购量 200 而本报关单仅净出口 100 的场景
+    f.state.productions.push(
+      { id: 'br-w6-1', sourcePurchaseId: po1.id, code: 'BR-W6-1', orderId: po1.orderId, lineId: po1.lineId, order: f.order.code, name: 'x', factory: 'F1', qty: 100, due: '2026-10-10', pct: 100, img: '', col: 'done' },
+      { id: 'br-w6-2', sourcePurchaseId: po2.id, code: 'BR-W6-2', orderId: po2.orderId, lineId: po2.lineId, order: f.order.code, name: 'x', factory: 'F2', qty: 100, due: '2026-10-10', pct: 100, img: '', col: 'done' },
+    );
+    const shp = f.state.fulfillment.shipments.find(s => s.id === f.customs.shipmentId)!;
+    f.state.fulfillment.shipments = [shp];
+    // 出运仅发了 br-w6-1(60) + br-w6-2(40) = 100，但两张采购合同都是 100，而其中若未进入 isSplit 或存在重叠申报量超净出口量，先验证合法 60+40=100 放行，再验证超量阻断
+    shp.lines = [
+      { ...shp.lines[0], lineId: po1.lineId, orderId: po1.orderId, productionId: 'br-w6-1', quantity: 60 },
+      { ...shp.lines[0], lineId: po2.lineId, orderId: po2.orderId, productionId: 'br-w6-2', quantity: 40 },
+    ];
+    const bill1 = f.state.payables!.bills.find(b => b.id === 'b1')!;
+    const bill2 = {
+      ...bill1,
+      id: 'b-w6-ovl',
+      code: 'AP-W6-OVL',
+      invoiceNo: 'VAT-W6-OVL',
+      lines: [{ purchaseId: po2.id, purchaseCode: po2.code, kind: 'finished' as const, amount: bill1.amount }],
+    };
+    f.state.payables!.bills.push(bill2);
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '公告' } });
+
+    // 合法拆分：br-w6-1 拆 60/100 + br-w6-2 拆 40/100 = 100 <= 净出口 100，允许申报
+    const okPlan = rebatePlan(f.state, f.customs, '2026-10-13', [bill1, bill2]);
+    expect(okPlan.blockers).toEqual([]);
+
+    // 异常/超额：两份采购均指向同一出运 100 且两票合计采购数量 200 > 净出口 100（items 模式同样拦截）
+    f.state.productions = [
+      { id: 'br-w6-1', sourcePurchaseId: po1.id, code: 'BR-W6-1', orderId: po1.orderId, lineId: po1.lineId, order: f.order.code, name: 'x', factory: 'F1', qty: 100, due: '2026-10-10', pct: 100, img: '', col: 'done' },
+    ];
+    shp.lines = [{ ...shp.lines[0], lineId: po1.lineId, orderId: po1.orderId, productionId: 'br-w6-1', quantity: 100 }];
+    const blockedItemsPlan = rebatePlan(f.state, f.customs, '2026-10-13', [bill1, bill2]);
+    expect(blockedItemsPlan.blockers.some(b => b.includes('超过本报关单净出口数量') || b.includes('productionId'))).toBe(true);
+    expect(() => f.run({
+      type: 'rebate.claim.file',
+      payload: { customsId: f.customs.id, billIds: [bill1.id, bill2.id], filedAt: '2026-10-16', batchRef: 'RB-W6-OVL' },
+    })).toThrow(/超过本报关单净出口数量|productionId/);
+  });
+});
