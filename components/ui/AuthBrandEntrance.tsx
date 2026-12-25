@@ -39,7 +39,7 @@ export default function AuthBrandEntrance({ onPhase, ready = true, dock = true }
       if (ended) return;
       setPhase('handoff'); onPhase('handoff');
     }, remaining);
-    const done = window.setTimeout(end, remaining + 880);
+    const done = window.setTimeout(end, remaining + 920);
     const hidden = () => { if (document.hidden) end(); };
     const quiet = () => { if (media.matches) end(); };
     window.addEventListener('resize', end);

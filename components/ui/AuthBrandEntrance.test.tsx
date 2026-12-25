@@ -78,9 +78,9 @@ describe('AuthBrandEntrance startup splash', () => {
     expect(entrance?.dataset.phase).toBe('handoff');
     expect(phases).toContain('handoff');
 
-    // 再过 880ms 完成卸载，不残留遮罩
+    // 再过 920ms 完成卸载，不残留遮罩
     act(() => {
-      vi.advanceTimersByTime(900);
+      vi.advanceTimersByTime(940);
     });
     expect(document.body.querySelector('.bds-auth-entrance')).toBeNull();
     expect(phases.at(-1)).toBe('done');
@@ -96,11 +96,12 @@ describe('AuthBrandEntrance startup splash', () => {
     expect(phases).toEqual(['done']);
   });
 
-  it('enforces overflow clipping and gentle center fade-out scale in startup.css', () => {
+  it('enforces overflow clipping and steady scale(1) pure fade-out without handoff scale jump in startup.css', () => {
     const css = readFileSync(resolve(__dirname, '../../styles/bds/startup.css'), 'utf8');
     expect(css).toContain('overflow:hidden');
     expect(css).toContain('position:absolute');
     expect(css).not.toContain('--bds-handoff-scale');
-    expect(css).toContain('transform:scale(1.05)');
+    expect(css).not.toContain('data-phase="handoff"] .bds-auth-entrance__breath');
+    expect(css).toContain('transform:scale(1)');
   });
 });
