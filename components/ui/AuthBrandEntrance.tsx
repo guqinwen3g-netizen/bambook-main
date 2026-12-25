@@ -33,12 +33,13 @@ export default function AuthBrandEntrance({ onPhase, ready = true, dock = true }
     onPhase('opening');
     if (!playbackReady) return;
     if (startedAt.current === null) startedAt.current = performance.now();
-    const remaining = Math.max(0, 1650 - (performance.now() - startedAt.current));
+    // 等待六叶构形描边（0~1.65s）并填实至接近完整（~2.45s）后再进入柔和退场，避免中途顿挫或暴力放大溢出四角。
+    const remaining = Math.max(0, 2450 - (performance.now() - startedAt.current));
     const handoff = window.setTimeout(() => {
       if (ended) return;
       setPhase('handoff'); onPhase('handoff');
     }, remaining);
-    const done = window.setTimeout(end, remaining + 2200);
+    const done = window.setTimeout(end, remaining + 880);
     const hidden = () => { if (document.hidden) end(); };
     const quiet = () => { if (media.matches) end(); };
     window.addEventListener('resize', end);
@@ -46,13 +47,11 @@ export default function AuthBrandEntrance({ onPhase, ready = true, dock = true }
     media.addEventListener('change', quiet);
     return () => { ended = true; clearTimeout(handoff); clearTimeout(done); window.removeEventListener('resize', end); document.removeEventListener('visibilitychange', hidden); media.removeEventListener('change', quiet); };
   }, [onPhase, playbackReady]);
-  const handoffScale = typeof window !== 'undefined' ? Math.hypot(window.innerWidth, window.innerHeight) / 140 : 12;
-  const breathStyle = { '--bds-handoff-scale': String(handoffScale) } as React.CSSProperties;
   return createPortal(<div className="bds-auth-entrance-anchor" role={phase !== 'done' ? 'status' : undefined} aria-label={phase !== 'done' ? '正在启动 Bambook' : undefined}>
     {phase !== 'done' && <div className="bds-auth-entrance" data-phase={phase} data-playback={playbackReady ? 'ready' : 'idle'}>
       <div className="bds-auth-entrance__curtain" />
       {!quietMode && <div className="bds-auth-entrance__mark" data-destination={dock ? 'login' : 'workspace'}>
-        <div className="bds-auth-entrance__breath" style={breathStyle}>
+        <div className="bds-auth-entrance__breath">
           <div className="bds-auth-entrance__line">
             <BambookBrandMark size={220} form="strands" motion="construct" state="starting" paused={!playbackReady} settleToSolid label="Bambook 六叶轻扣" />
           </div>
