@@ -201,10 +201,10 @@ export function ProcurementPage() {
   const [page, setPage] = React.useState(1);
   const full = useListDetailRoute();
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  const [batchOpen, setBatchOpen] = React.useState(false);
-  const [settlePurchaseId, setSettlePurchaseId] = React.useState<string | null>(null);
+  const [batchOpen, setBatchOpen] = useRouteDraft(false);
+  const [settlePurchaseId, setSettlePurchaseId] = useRouteDraft<string | null>(null);
   const [settleWorking, setSettleWorking] = React.useState(false);
-  const [settleFailure, setSettleFailure] = React.useState('');
+  const [settleFailure, setSettleFailure] = useRouteDraft('');
   const [dialog, setDialog] = useRouteDraft<ProcurementEditorSpec | null>(null), [failure, setFailure] = useRouteDraft('');
   const mountedRef = React.useRef(true);
   const busyRef = React.useRef(false);
@@ -223,9 +223,26 @@ export function ProcurementPage() {
   usePageFailure('采购操作未完成', failure);
   const [rfqTab, setRfqTab] = React.useState(!!route.section?.startsWith('rfq'));
   const routedRfq=state?readRfqs(state).find(r=>r.id===route.id):undefined;
-  React.useEffect(()=>{if(route.section?.startsWith('rfq')||routedRfq)setRfqTab(true);},[route.id,route.section,!!routedRfq]);
+  const routedPurchase=state&&route.id?(state.fulfillment.purchases||[]).find(p=>p.id===route.id):undefined;
+  const prevRouteIdRef = React.useRef(route.id);
+  const prevRouteSectionRef = React.useRef(route.section);
+  React.useEffect(()=>{
+    const prevSection = prevRouteSectionRef.current;
+    prevRouteSectionRef.current = route.section;
+    if(route.section?.startsWith('rfq')||routedRfq) setRfqTab(true);
+    else if(routedPurchase || (route.id && state && !routedRfq) || (prevSection?.startsWith('rfq') && !route.section?.startsWith('rfq'))) setRfqTab(false);
+  },[route.id,route.section,!!routedRfq,!!routedPurchase,!!state]);
   const presetSupplierId = route.section?.startsWith('rfq:') ? route.section.slice(4) : undefined;
-  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); setEntryChoice(null); } }, [route.id]);
+  React.useEffect(() => {
+    const prevId = prevRouteIdRef.current;
+    prevRouteIdRef.current = route.id;
+    settleLockRef.current = null;
+    if (route.id) {
+      setPicked(route.id); setDrawer(true); setDomainChoice(null); setEntryChoice(null);
+    } else if (prevId) {
+      setPicked(null); setDrawer(false);
+    }
+  }, [route.id]);
   const day = supplierBusinessDay(businessNow());
   const procIndex = React.useMemo(() => {
     const orderById = new Map<string, MistState['orders'][number]>();

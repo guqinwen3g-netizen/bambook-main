@@ -162,11 +162,14 @@ async function runWithDeadline<T>(
 
 function downloadBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = sanitizeExportFilename(name, 'download');
-  anchor.click();
-  window.setTimeout(()=>URL.revokeObjectURL(url),30_000);
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = sanitizeExportFilename(name, 'download');
+    anchor.click();
+  } finally {
+    window.setTimeout(()=>URL.revokeObjectURL(url),30_000);
+  }
 }
 function envelope(value: unknown, actorId: string, workspaceId?: string): MistWorkspaceEnvelope {
   const candidate = value as MistWorkspaceEnvelope;

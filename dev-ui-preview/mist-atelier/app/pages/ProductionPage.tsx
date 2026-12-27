@@ -310,7 +310,7 @@ export function ProductionPage() {
   const intake = selected ? fact?.intakes?.at(-1) : undefined;
   const observed = selected ? fact?.observations?.at(-1) : undefined;
   const intakeScopeChanged=!!intake&&!!selected&&(intake.scope.factory!==selected.factory||intake.scope.quantity!==selected.qty||intake.scope.orderId!==selected.orderId||intake.scope.lineId!==selected.lineId);
-  React.useEffect(()=>{setQuickDialog(null);setQcReviewTaskId(null);setAcceptSpec(null);},[selectedId]);
+  React.useEffect(()=>{setQuickDialog(null);setQcReviewTaskId(null);setAcceptSpec(null);setOperation(null);setIntakeMode(null);},[selectedId]);
   const quantityBasis=React.useMemo(()=>state&&selected?productionQuantityBasis(state,selected.orderId):null,[state,selected]);
   const selectedOrder=selected?prodIndex.orderById.get(selected.orderId):undefined;
   const selectedOrderLine=selected?(prodIndex.orderLineByOrderAndId.get(`${selected.orderId}\0${selected.lineId}`) as (MistOrderLine&{due?:string;note?:string})|undefined):undefined;

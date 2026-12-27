@@ -288,7 +288,7 @@ export function FinancePage() {
   const [paymentOpen, setPaymentOpen] = useRouteDraft(false);
   const [receiptOpen, setReceiptOpen] = useRouteDraft(false);
   const [domesticInvoiceOpen, setDomesticInvoiceOpen] = useRouteDraft(false);
-  const [fxSettle, setFxSettle] = React.useState<{ draft: FxDraft; links: Record<string, string> } | null>(null);
+  const [fxSettle, setFxSettle] = useRouteDraft<{ draft: FxDraft; links: Record<string, string> } | null>(null);
   const pendingManualReceipt = React.useRef<{ prevIds: Set<string>; date: string; payer: string; amount: number; currency: string; ref: string } | null>(null);
   const reconcileCardRef = React.useRef<HTMLDivElement>(null);
   const [reversal,setReversal]=useRouteDraft<{kind:'allocation'|'payment';id:string;title:string}|null>(null);
@@ -308,7 +308,7 @@ export function FinancePage() {
   const closePaymentDrawer = () => { if (!busy && !operation.current) paymentUnsaved.guard(() => { clearDialogRevision('payment'); setPaymentOpen(false); setPaymentInitialSnapshot(null); setPayment(value => ({ ...value, payee: '', amount: '', ref: '' })); }); };
   const fileInput = React.useRef<HTMLInputElement>(null);
   const [fundingDialog,setFundingDialog]=useRouteDraft<{receiptId:string;id?:string;release?:boolean}|null>(null);
-  const [multiReceiptId,setMultiReceiptId]=React.useState<string | null>(null),[suggestConfirm,setSuggestConfirm]=React.useState(false);
+  const [multiReceiptId,setMultiReceiptId]=useRouteDraft<string | null>(null),[suggestConfirm,setSuggestConfirm]=useRouteDraft(false);
   const [funding,setFunding]=useRouteDraft({customerId:'',orderId:'',amount:'',note:''});
   const [fundingInitialSnapshot, setFundingInitialSnapshot] = React.useState<string | null>(null);
   const fundingDirty = !!fundingDialog && fundingInitialSnapshot !== null && stableJson(funding) !== fundingInitialSnapshot;

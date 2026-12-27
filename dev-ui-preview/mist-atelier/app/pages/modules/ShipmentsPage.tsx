@@ -1004,7 +1004,7 @@ export function ShipmentsPage() {
   const [resumeDraft,setResumeDraft]=useRouteDraft<ShipmentEditorDraft|null>(null), [editing, setEditing] = useRouteDraft<FulfillmentShipment | 'new' | null>(null), [packing, setPacking] = useRouteDraft<FulfillmentShipment | null>(null);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [failure, setFailure] = useRouteDraft('');
   const [departure, setDeparture] = useRouteDraft<FulfillmentShipment | null>(null);
-  const [domesticInvoice, setDomesticInvoice] = React.useState<{ orderId: string; shipmentId: string; openedRevision: number | undefined; sourceScopeKey: string; sourceEpoch: number } | null>(null);
+  const [domesticInvoice, setDomesticInvoice] = useRouteDraft<{ orderId: string; shipmentId: string; openedRevision: number | undefined; sourceScopeKey: string; sourceEpoch: number } | null>(null);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -1027,7 +1027,7 @@ export function ShipmentsPage() {
     setPacking(null);
     setResumeDraft(null);
     editor.open(null);
-  }, [curWorkspaceId, curUserId, curSessionKey, setDialog, setDeparture, setEditing, setPacking, setResumeDraft, editor.open]);
+  }, [curWorkspaceId, curUserId, curSessionKey, setDialog, setDeparture, setDomesticInvoice, setEditing, setPacking, setResumeDraft, editor.open]);
   const visibleFailure = (failure && failure !== presentedError ? failure : '') || (error !== presentedError ? error : '');
   const full = useListDetailRoute();
   const [sectionTab, setSectionTab] = React.useState<'execution' | 'plans'>(route.section === 'plans' ? 'plans' : 'execution');
@@ -1058,8 +1058,17 @@ export function ShipmentsPage() {
   }, [filterScopeKey, filterDraft]);
   const [picked, setPicked] = React.useState<string | null>(route.section === 'plans' ? null : route.id || null);
   const [drawer, setDrawer] = React.useState(route.section !== 'plans' && !!route.id);
+  const prevRouteIdRef = React.useRef(route.id);
   React.useEffect(() => {
-    if (!route.id) return;
+    const prevId = prevRouteIdRef.current;
+    prevRouteIdRef.current = route.id;
+    if (!route.id) {
+      if (prevId) {
+        setPicked(null);
+        setDrawer(false);
+      }
+      return;
+    }
     if (route.section === 'plans') {
       setSectionTab('plans');
       setDrawer(false);

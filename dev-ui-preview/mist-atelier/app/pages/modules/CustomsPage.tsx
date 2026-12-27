@@ -137,10 +137,22 @@ export function CustomsPage() {
   const [lcLinkDialog, setLcLinkDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const routeTab: Tab | undefined = route.section === 'declarations' || route.section === 'lc' || route.section === 'rebate' || route.section === 'hs' ? route.section : undefined;
   const [tabChoice, setTab] = React.useState<Tab>(routeTab || 'declarations'), [domainChoice, setDomainChoice] = React.useState<Domain | null>(null);
-  React.useEffect(() => { if (routeTab) setTab(routeTab); }, [routeTab]);
+  React.useEffect(() => {
+    if (routeTab) setTab(routeTab);
+    else if (route.id) setTab(prev => (prev === 'lc' || prev === 'hs') ? 'declarations' : prev);
+  }, [routeTab, route.id]);
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id), [allPending, setAllPending] = React.useState(false);
-  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); } }, [route.id]);
+  const prevRouteIdRef = React.useRef(route.id);
+  React.useEffect(() => {
+    const prevId = prevRouteIdRef.current;
+    prevRouteIdRef.current = route.id;
+    if (route.id) {
+      setPicked(route.id); setDrawer(true); setDomainChoice(null);
+    } else if (prevId) {
+      setPicked(null); setDrawer(false);
+    }
+  }, [route.id]);
   const curWorkspaceId = workspace?.id ?? '';
   const curUserId = session.user?.id ?? '';
   const curSessionKey = session.sessionKey ?? '';

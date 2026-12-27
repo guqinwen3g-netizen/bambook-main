@@ -1046,6 +1046,8 @@ describe('W144 DevDetailPage expectedRevision locking',()=>{
 
     bridge.current.workspace={id:'ws-reopen-b',revision:3};
     await redraw('va');
+    expect(reopenBtn()).toBeUndefined();
+    await act(async()=>getByRole(host,'button',{name:'更多'}).click());
     expect(reopenBtn().disabled).toBe(false);
 
     // Clicking 恢复开发案 submits with expectedRevision 3

@@ -146,9 +146,12 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       abortPendingPrints();
     };
   }, [abortPendingPrints]);
+  const routeIdRef = React.useRef(route.id || '');
+  routeIdRef.current = route.id || '';
   const isScopeCurrent = (boundScope: string, boundEpoch: number) =>
     mountedRef.current && quoteScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch;
-  const pdfPreview = usePdfPreviewPrint(quoteScopeKey);
+  const pdfPreviewScopeKey = `${quoteScopeKey}\0${route.id || ''}`;
+  const pdfPreview = usePdfPreviewPrint(pdfPreviewScopeKey);
   const members = workspaceMembers(activeWorkspace, state, session.user);
   const [domainChoice, setDomainChoice] = React.useState<QuoteDomain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const [page, setPage] = React.useState(1);
@@ -161,7 +164,17 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     return rev !== undefined ? run(command, { expectedRevision: rev }) : run(command);
   };
   const full = useListDetailRoute();
-  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); } }, [route.id]);
+  const prevRouteIdRef = React.useRef(route.id);
+  React.useEffect(() => {
+    const prevId = prevRouteIdRef.current;
+    prevRouteIdRef.current = route.id;
+    if (prevId !== route.id) abortPendingPrints();
+    if (route.id) {
+      setPicked(route.id); setDrawer(true); setDomainChoice(null);
+    } else if (prevId) {
+      setPicked(null); setDrawer(false);
+    }
+  }, [route.id, abortPendingPrints]);
   const day = marketBusinessDate(businessNow());
   const all = state?.market.quotations || [];
   const quoteIndex = React.useMemo(() => {
@@ -315,13 +328,14 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     void act(async () => {
       const boundScope = quoteScopeRef.current;
       const boundEpoch = scopeEpochRef.current;
+      const boundRouteId = routeIdRef.current;
       const controller = new AbortController();
       printAbortRef.current.add(controller);
       try {
         await pdfPreview.open({
           title: file.name || '报价单',
           filename: file.name || 'quotation.pdf',
-          isCurrent: () => isScopeCurrent(boundScope, boundEpoch),
+          isCurrent: () => isScopeCurrent(boundScope, boundEpoch) && routeIdRef.current === boundRouteId,
           loadBlob: async () => {
             const response = await fetch(fileUrl(file), {
               headers: getAuthHeaders(),

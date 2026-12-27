@@ -175,9 +175,20 @@ export function DevDetailPage(){
   const closeDialog=()=>{dialogRevisionRef.current=undefined;setDialog(null);};
   const openReopen=()=>{const rev=liveRevision();if(!dev||!reopenSource||!canReopen||rev===undefined)return;setReopenForm({devId:dev.id,closureId:reopenSource.closureId,expectedVersionId:reopenSource.expectedVersionId,expectedRevision:rev,reason:''});setFailure('');setDialog('reopen');};
   React.useEffect(()=>{live.current=true;return()=>{live.current=false;scopeEpochRef.current+=1;};},[]);
-  React.useEffect(()=>{busyRef.current=false;setBusy(false);},[scopeKey]);
+  React.useEffect(()=>{
+    busyRef.current=false;
+    setBusy(false);
+    setDialog(null);
+    setReopenForm(null);
+    setFactoryDialog(false);
+    setRoundEdit(null);
+    setRoundInitial(undefined);
+    setIncomingEditing(false);
+    setReferenceEditing(false);
+    setFailure('');
+  },[scopeKey]);
   React.useEffect(()=>{if(dialog===null)dialogRevisionRef.current=undefined;},[dialog]);
-  const pdfPreview=usePdfPreviewPrint(`${qcSession?.sessionKey||''}:${workspace?.id||''}`);
+  const pdfPreview=usePdfPreviewPrint(scopeKey);
   React.useEffect(()=>{setVersionId(route.versionId||dev?.currentVersionId||'');},[route.id,route.versionId,dev?.id]);
   const [confirmSampleIds,setConfirmSampleIds]=React.useState<string[]>([]);
   const [confirmBaseline,setConfirmBaseline]=React.useState<{versionId:string;snapshot:string}|null>(null);

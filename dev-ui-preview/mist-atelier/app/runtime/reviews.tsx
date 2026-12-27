@@ -22,6 +22,7 @@ export async function reviewSignatureImage(row: MistReview, signal?: AbortSignal
   const response = await fetch(reviewFilePath(row, row.signatureFileId), { headers: getAuthHeaders(), credentials: 'include', signal });
   if (!response.ok) return null;
   const bytes = await response.arrayBuffer();
+  if (signal?.aborted) return null;
   return URL.createObjectURL(new Blob([bytes], { type: 'image/svg+xml' }));
 }
 /** signature 随恢复记录保存：网络中断后按同一请求重发时，服务端幂等摘要须与原请求一致。 */
@@ -310,7 +311,15 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
         return response.blob();
       });
       if (identity !== ref.current) return;
-      const url = URL.createObjectURL(bytes), link = document.createElement('a'); link.href = url; link.download = sanitizeExportFilename(file.name, 'download'); link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const url = URL.createObjectURL(bytes);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = sanitizeExportFilename(file.name, 'download');
+        link.click();
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
     } catch (e) { if (identity === ref.current) { recheckSessionOnUnauthorized(e); setError(e instanceof Error ? e.message : '附件读取失败'); } }
   };
   const value: MistReviewQueue = { rows, loaded, readError, error, busy, intent, refresh, clearError: () => setError(''), decide, escalate, recover, download };

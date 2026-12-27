@@ -165,11 +165,14 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
       const result = await developmentNoticeBundle(notice, w.state.files, w.readFile, scope.isCurrent);
       if (!scope.isCurrent()) return;
       const url = URL.createObjectURL(new Blob([new Uint8Array(result.bytes).buffer], { type: 'application/zip' }));
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = result.name;
-      anchor.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = result.name;
+        anchor.click();
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      }
     } catch (error) {
       if (scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
     } finally {

@@ -1423,7 +1423,12 @@ export function AiGuideOverlay({
         }, waitTimeoutMs);
       }
     } else {
+      for (const timerId of revealTimers) window.clearTimeout(timerId);
+      revealTimers.length = 0;
+      detachTransition?.();
+      detachTransition = null;
       skipOrClose();
+      disposed = true;
       return;
     }
 

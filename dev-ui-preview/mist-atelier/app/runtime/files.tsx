@@ -4,6 +4,7 @@ import { Download, Eye } from 'lucide-react';
 import { Button, FilePreview, Icon, TextLink, previewIcon, formatFileSize, type PreviewFile } from '../../../../components/mist';
 import type { MistFile } from '../../../../server/src/shared/mistWorkspace';
 import { useMistWorkspace } from './workspace';
+import { useOptionalNav } from '../nav';
 
 /**
  * 附件统一交互：点击附件名称先在线预览（PDF / 图片 / Word / Excel / 文本 / 音视频），
@@ -11,7 +12,10 @@ import { useMistWorkspace } from './workspace';
  */
 export function useFilePreview() {
   const ws = useMistWorkspace() as ReturnType<typeof useMistWorkspace> | null;
+  const nav = useOptionalNav();
+  const routeScope = nav ? `${nav.route.view}|${nav.route.id ?? ''}|${nav.route.versionId ?? ''}|${nav.route.section ?? ''}|${nav.route.detail ?? ''}` : '';
   const [open, setOpen] = React.useState<{ files: MistFile[]; index: number } | null>(null);
+  React.useEffect(() => { setOpen(null); }, [routeScope]);
   const show = React.useCallback((file: MistFile, files?: Array<MistFile | undefined | null>) => {
     const list = (files || []).filter((f): f is MistFile => !!f);
     const all = list.some(f => f.id === file.id) ? list : [file];
