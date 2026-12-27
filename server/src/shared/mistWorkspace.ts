@@ -1350,7 +1350,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const [dev,v]=versionOf(state,p.devId,p.versionId), row=(v.dispatches||[]).find(d=>d.id===p.dispatchId);
       if(!row)throw new MistCommandError('NOT_FOUND','寄样记录不存在',404);
       if(row.receipt)throw new MistCommandError('PRECONDITION','已登记签收，不能覆盖');
-      const day=date(p.date);if(day<row.recordedAt.slice(0,10))throw new MistCommandError('VALIDATION','签收日期不能早于寄出');if(day>platformBusinessDate(context.now))throw new MistCommandError('VALIDATION','签收日期不能在未来');
+      const recordedDay=/^\d{4}-\d{2}-\d{2}$/.test(row.recordedAt)?row.recordedAt:platformBusinessDate(row.recordedAt);
+      const day=date(p.date);if(day<recordedDay)throw new MistCommandError('VALIDATION','签收日期不能早于寄出');if(day>platformBusinessDate(context.now))throw new MistCommandError('VALIDATION','签收日期不能在未来');
       row.receipt={date:day,feedback:text(p.feedback||'','客户意见',false,2000),at:context.now,actor:context.actorName};dev.updatedAt=context.now;
       event(state,context,'development',dev.id,v.label+' 寄样 '+row.sampleCode+' 客户 '+day+' 签收'+(row.receipt.feedback?'：'+row.receipt.feedback:''),{view:'development/detail',id:dev.id,versionId:v.id},'general',notificationOwners(state,'development',dev.id));
       result={devId:dev.id,versionId:v.id,id:row.id};break;

@@ -1,10 +1,19 @@
 /** Platform-owned speech connection. Provider secrets are write-only to callers. */
-import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { voiceConfig, type VoiceConfig } from '../mist/voice/protocol';
 import { MistApiError } from '../mist/errors';
 import { withPrivateFileLock } from './ioHelpers';
+import {
+  isEncryptedEnvelopeCandidate,
+  openAiEnvelope,
+  parseAiCredentialKey,
+  readFileNoFollow,
+  sealAiPayload,
+  unlinkSafeNoFollow,
+  writeAtomicNoFollow,
+} from './credentialStorage';
+
+const VOICE_CREDENTIAL_AAD = Buffer.from('ai-platform-voice:v1', 'utf8');
 
 type Stored = { schema: 1; revision: number; enabled: boolean; apiKey: string; voice: string; speed: number; loudness: number };
 export type PlatformVoiceView = { revision: number; enabled: boolean; hasKey: boolean; configured: boolean; voice: string; speed: number; loudness: number };
@@ -18,9 +27,21 @@ export function createPlatformVoiceStore(options: { dir?: string; env?: NodeJS.P
   const withWriteLock = <T>(fn: () => T): T =>
     withPrivateFileLock(file, fn, () => new MistApiError('VOICE_CONFIG_BUSY', '实时语音配置正在更新，请稍后重试', 409));
   const read = (): Stored | null => {
-    let data: any;
-    try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
-    catch (e: any) { if (e.code === 'ENOENT') return null; throw new MistApiError('VOICE_CONFIG_UNAVAILABLE', '实时语音配置无法读取，请检查服务器配置', 503); }
+    let raw: string;
+    try { raw = readFileNoFollow(file); }
+    catch (e: any) { if (e?.code === 'ENOENT') return null; throw new MistApiError('VOICE_CONFIG_UNAVAILABLE', '实时语音配置无法读取，请检查服务器配置', 503); }
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); }
+    catch { throw new MistApiError('VOICE_CONFIG_UNAVAILABLE', '实时语音配置无法读取，请检查服务器配置', 503); }
+    let data: any = parsed;
+    if (isEncryptedEnvelopeCandidate(parsed)) {
+      try {
+        const key = parseAiCredentialKey(env.MIST_AI_CREDENTIAL_KEY);
+        data = JSON.parse(openAiEnvelope(parsed, key, VOICE_CREDENTIAL_AAD));
+      } catch {
+        throw new MistApiError('VOICE_CONFIG_UNAVAILABLE', '实时语音配置无法读取，请检查服务器配置', 503);
+      }
+    }
     if (data?.schema !== 1 || !Number.isSafeInteger(data.revision) || data.revision < 1 || typeof data.enabled !== 'boolean' || typeof data.apiKey !== 'string' || !/^[\x21-\x7e]{0,1024}$/.test(data.apiKey) || !/^[a-zA-Z0-9_-]{1,100}$/.test(data.voice) || ![data.speed, data.loudness].every((n: unknown) => Number.isInteger(n) && Number(n) >= -50 && Number(n) <= 100)) throw new MistApiError('VOICE_CONFIG_UNAVAILABLE', '实时语音配置无法读取，请检查服务器配置', 503);
     return data;
   };
@@ -30,10 +51,10 @@ export function createPlatformVoiceStore(options: { dir?: string; env?: NodeJS.P
     return { revision: stored?.revision ?? 0, enabled: stored?.enabled ?? !!fallback, hasKey: !!(stored ? stored.apiKey : fallback?.apiKey), configured: !!active, voice: stored?.voice ?? fallback?.voice ?? 'zh_female_qingchezizi_uranus_bigtts', speed: stored?.speed ?? fallback?.speed ?? 0, loudness: stored?.loudness ?? fallback?.loudness ?? 0 };
   };
   const write = (next: Stored) => {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.chmodSync(dir, 0o700);
-    const temporary = file + '.' + randomUUID() + '.tmp';
-    try { fs.writeFileSync(temporary, JSON.stringify(next), { mode: 0o600 }); fs.renameSync(temporary, file); }
-    finally { try { fs.unlinkSync(temporary); } catch { /* Atomic rename already removed the temporary path. */ } }
+    const key = parseAiCredentialKey(env.MIST_AI_CREDENTIAL_KEY);
+    const serialized = JSON.stringify(next);
+    const payload = key ? sealAiPayload(serialized, key, VOICE_CREDENTIAL_AAD) : serialized;
+    writeAtomicNoFollow(dir, file, payload);
   };
   const saveUnlocked = (input: Record<string, unknown>, old: Stored | null) => {
     if (!input || Object.keys(input).some(k => !['revision', 'enabled', 'apiKey', 'clearKey', 'voice', 'speed', 'loudness'].includes(k))) throw new MistApiError('INVALID_INPUT', '语音配置字段无效', 400);
@@ -85,7 +106,7 @@ export function createPlatformVoiceStore(options: { dir?: string; env?: NodeJS.P
               }
               if (old) write(old);
               else {
-                try { fs.unlinkSync(file); } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
+                unlinkSafeNoFollow(dir, file);
               }
             });
           } catch (rollbackError) {

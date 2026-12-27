@@ -437,6 +437,22 @@ const extractActorAuthView = (actor: TokenPayload) => ({
 
 export type PlatformTaskWakeHint = { workspaceId: string; taskId: string; ownerId: string; version?: number };
 
+const DAILY_BRIEF_FORCE_MIN_COOLDOWN_MS = 60_000;
+const DAILY_BRIEF_FORCE_MAX_KEYS = 2_048;
+const dailyBriefUserForceRefreshAt = new Map<string, number>();
+function recordDailyBriefUserForceRefresh(key: string, now: number): void {
+  dailyBriefUserForceRefreshAt.delete(key);
+  while (dailyBriefUserForceRefreshAt.size >= DAILY_BRIEF_FORCE_MAX_KEYS) {
+    const oldest = dailyBriefUserForceRefreshAt.keys().next().value;
+    if (oldest === undefined) break;
+    dailyBriefUserForceRefreshAt.delete(oldest);
+  }
+  dailyBriefUserForceRefreshAt.set(key, now);
+}
+export function __resetDailyBriefForceCooldownForTest(): void {
+  dailyBriefUserForceRefreshAt.clear();
+}
+
 export class MistRepository {
   private platformRuntimeAvailable:()=>boolean=()=>false;
   private platformActor:(actor:AgentActor)=>Promise<AgentActor>=async actor=>actor;
@@ -448,7 +464,7 @@ export class MistRepository {
   private wakeQueuedPlatformTask(item: {id?:string;ownerId?:string;version?:number;executor?:string;state:string}, workspaceId?: string) {
     if(item.executor==='platform'&&item.state==='queued'){
       const hint=workspaceId&&item.id&&item.ownerId
-        ? {workspaceId,taskId:item.id,ownerId:item.ownerId}
+        ? {workspaceId,taskId:item.id,ownerId:item.ownerId,...(typeof item.version==='number'?{version:item.version}:{})}
         : undefined;
       this.wakePlatformTasks(hint);
     }
@@ -466,7 +482,7 @@ export class MistRepository {
   async duePlatformTasks(now=Date.now(),take=2){return this.transact(db=>duePlatformTasks(db,now,take));}
   async duePlatformTasksPage(now=Date.now(),take=2,after?:PlatformTaskScanCursor){return this.transact(db=>duePlatformTasksPage(db,now,take,{after}));}
   async duePlatformTaskConditions(now=Date.now(),take=50,after?:PlatformTaskScanCursor){return this.transact(db=>duePlatformTasks(db,now,take,{conditionsOnly:true,after}));}
-  async deferPlatformTaskJob(job:PlatformTaskJob){return this.connectionTransaction(db=>deferPlatformJob(db,job,Date.now()));}
+  async deferPlatformTaskJob(job:PlatformTaskJob,delayMs?:number){return this.connectionTransaction(db=>deferPlatformJob(db,job,Date.now(),delayMs));}
   async checkPlatformTaskCondition(job:PlatformTaskJob){
     return this.connectionTransaction(async db=>{
       const c=(await taskRecord(db,job.workspaceId,job.taskId)).value;
@@ -2214,14 +2230,19 @@ export class MistRepository {
     const aiEligible = canAi && suggestionsEnabled && modelConfigured;
 
     const lastRefreshAt = stored?.lastRefreshAt ?? (stored?.brief.source === 'ai' ? Date.parse(stored.brief.generatedAt) : 0);
-    const cooldownEnd = lastRefreshAt > 0 ? lastRefreshAt + DAILY_BRIEF_REFRESH_COOLDOWN_MS : 0;
+    const crossLocaleLastRefresh = dailyBriefUserForceRefreshAt.get(`${workspace.id}:${actor.userId}`) ?? 0;
+    const crossLocaleCooldownEnd = crossLocaleLastRefresh > 0 ? crossLocaleLastRefresh + DAILY_BRIEF_FORCE_MIN_COOLDOWN_MS : 0;
+    const cooldownEnd = Math.max(
+      lastRefreshAt > 0 ? lastRefreshAt + DAILY_BRIEF_REFRESH_COOLDOWN_MS : 0,
+      crossLocaleCooldownEnd,
+    );
     const onCooldown = cooldownEnd > now;
 
     const facts = buildDailyBriefFacts(workspace, actor, today, locale);
     const factsHash = computeDailyBriefFactsHash(facts);
     const storedScopeMatch = Boolean(stored && stored.scopeHash === scopeHash && stored.brief.source === 'ai');
     const factsFresh = Boolean(storedScopeMatch && stored?.factsHash && stored.factsHash === factsHash);
-    const effectiveCooldown = storedScopeMatch && factsFresh && onCooldown;
+    const effectiveCooldown = (storedScopeMatch && factsFresh && onCooldown) || (Boolean(options.forceRefresh) && crossLocaleCooldownEnd > now);
     const cooldownUntil = effectiveCooldown ? new Date(cooldownEnd).toISOString() : undefined;
     const flightKey = dailyBriefInFlightKey(workspace.id, actor.userId, today, locale, scopeHash);
 
@@ -2257,6 +2278,7 @@ export class MistRepository {
       if (options.forceRefresh) {
         clearDailyBriefFailure(flightKey);
         clearDailyBriefAutoRefreshThrottle(flightKey);
+        recordDailyBriefUserForceRefresh(`${workspace.id}:${actor.userId}`, now);
       }
       const refreshStamp = options.forceRefresh ? now : undefined;
       generating = scheduleDailyBriefGeneration(
@@ -3226,7 +3248,7 @@ export class MistRepository {
           const review=reviews.find(task=>task.status==='pending'&&matches(task))??reviews.find(matches);
           const orderMain=input.command.type==='order.governance.submit'||input.command.type==='order.governance.decide'&&review?.id.startsWith('order:')===true;
           const submittedOrderMain=orderMain&&review?this.submittedMainReview(row,review):undefined;
-          const subject=submittedOrderMain?actor:review?await this.reviewSubject(db,actor,review.requesterId):actor;
+          const subject=submittedOrderMain?actor:review?await this.reviewSubjectOrFallback(db,actor,review.requesterId,{allowFallback:!orderMain&&review.kind!=='payment'}):actor;
           const excludedReviewerIds = review?.kind === 'payment'
             ? [...new Set((row.state.payables?.requests?.find(r => r.id === review.entityId)?.approvals || []).map(a => a.actorId).filter(Boolean))]
             : undefined;
@@ -3707,6 +3729,17 @@ export class MistRepository {
     try{return await buildLoadedAuthTokenPayload(db,requester,actor.companyId ?? null);}
     catch(error){if(error instanceof CompanyAccessError)fail('REQUESTER_UNAVAILABLE',`${label}当前不可核验，请联系管理员`,409);throw error;}
   }
+  private async reviewSubjectOrFallback(db:any,actor:TokenPayload,requesterId:string,opts:{allowFallback:boolean}):Promise<TokenPayload>{
+    try{return await this.reviewSubject(db,actor,requesterId);}
+    catch(error){
+      if(opts.allowFallback&&error instanceof MistApiError&&error.code==='REQUESTER_UNAVAILABLE'){
+        // 非主单且非资金付款审批（其余业务类）在原申请人离职/停用后允许回退至在任审批人/管理员兜底裁决（含驳回关闭），避免与账号交接形成永久循环死锁；
+        // 资金付款审批（payment）与历史缺 approvalSource 的旧主单仍严格保留 409 REQUESTER_UNAVAILABLE 门禁。
+        return actor;
+      }
+      throw error;
+    }
+  }
   private extractTaskEffectiveReviewers(state: MistState, task: MistReviewTask, authority: NonNullable<MistContext['authority']>): { reviewerIds: string[]; fallbackActive: boolean; covered: boolean } {
     switch (task.kind) {
       case 'procurement': {
@@ -3811,7 +3844,7 @@ export class MistRepository {
     let authority: NonNullable<MistContext['authority']> | null | undefined = cache?.get(key);
     if (!cache?.has(key)) {
       try {
-        const subject = submittedOrderMain ? actor : await this.reviewSubject(db, actor, task.requesterId);
+        const subject = submittedOrderMain ? actor : await this.reviewSubjectOrFallback(db, actor, task.requesterId, { allowFallback: !orderMain && task.kind !== 'payment' });
         authority = await mistApprovalAuthority(db, subject, type, rosterIds, { orderMain, submittedOrderMain, ...(excludedReviewerIds?.length ? { excludedReviewerIds } : {}) });
         cache?.set(key, authority);
       } catch (error) {
@@ -3938,11 +3971,16 @@ export class MistRepository {
       if(!task)fail('NOT_FOUND','该审批不属于当前账号',404);
       const isOwnerRead = !companyRow(row) && row.ownerId === actor.userId;
       const hasPerm = hasScope(actor, task!.requiredPermission as any);
-      let allowed = isOwnerRead || (task!.reviewerIds.includes(actor.userId) && hasPerm);
-      if (!allowed && hasPerm && task!.status === 'pending') {
-        const rosterIds = companyRow(row) ? (await companyRoster(db, row.companyId!)).map(e => e.userId) : candidateIds(row);
-        const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task!, rosterIds);
-        allowed = effective.fallbackActive && effective.reviewerIds.includes(actor.userId);
+      let allowed = isOwnerRead;
+      if (!allowed && hasPerm) {
+        if (task!.status === 'pending') {
+          // 在途待审单附件严禁失权/调离的原冻结审批人继续下载，仅放行实时有效审批人。
+          const rosterIds = companyRow(row) ? (await companyRoster(db, row.companyId!)).map(e => e.userId) : candidateIds(row);
+          const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task!, rosterIds);
+          allowed = effective.reviewerIds.includes(actor.userId);
+        } else {
+          allowed = task!.reviewerIds.includes(actor.userId);
+        }
       }
       if (!allowed) fail('NOT_FOUND', '该审批不属于当前账号', 404);
       await this.prepareFileAccess(row);
@@ -4018,7 +4056,8 @@ export class MistRepository {
           fallbackApprovedActor = true;
         }
         const submittedOrderMain = preResolvedSubmittedMain ?? this.submittedMainReview(row, task!);
-        const subject = preResolvedAuthority ? actor : (submittedOrderMain ? actor : await this.reviewSubject(db, actor, task!.requesterId));
+        const orderMain = task!.kind === 'order' && task!.id.startsWith('order:');
+        const subject = preResolvedAuthority ? actor : (submittedOrderMain ? actor : await this.reviewSubjectOrFallback(db, actor, task!.requesterId, { allowFallback: !orderMain && task!.kind !== 'payment' }));
         const type=REVIEW_COMMAND_BY_KIND[task!.kind];
         // 风险申请：审批结果回到原风险记录（target.id），并精确对应本次申请（entityId）。
         const command={type,payload:task!.kind==='risk'?{id:task!.target.id,escalationId:task!.entityId,decision:input.decision,note:input.note}:{id:task!.entityId,decision:input.decision,note:input.note}} as MistCommand;

@@ -1,5 +1,5 @@
 import {notifyMist} from './mistNotifications';
-import { isCalendarDay } from './mistBusinessClock';
+import { isCalendarDay, mistBusinessDate } from './mistBusinessClock';
 import {assertReplacementOrder} from './mistClaimReplacement';
 import {normalizeGarmentFulfillment,normalizeInternalSupply,assertInternalFabricOrderChange,GARMENT_FULFILLMENT_LABELS,CMT_INCLUDED_ITEM_LABELS,type InternalSupply} from './mistInternalFabric';
 /** Formal order approval and proposed commercial changes, independent of the Mist view layer. */
@@ -199,7 +199,8 @@ function confirmationEmailSummary(root:MistState,id:string):string{
  const message=root.email?.messages?.find(m=>m.id===id);
  if(!message)return '已关联确认邮件（当前不可查看）';
  const from=message.from?.name&&message.from?.address?`${message.from.name} <${message.from.address}>`:(message.from?.name||message.from?.address||'未知发件人');
- const day=(message.at||'').slice(0,10);
+ const rawAt=(message.at||'').trim();
+ const day=/^\d{4}-\d{2}-\d{2}$/.test(rawAt)?rawAt:(rawAt&&Number.isFinite(Date.parse(rawAt))?mistBusinessDate(new Date(rawAt)):rawAt.slice(0,10));
  return [message.subject||'（无主题）',from,day].filter(Boolean).join(' · ');
 }
 export function getOrderGovernanceReviews(root:MistState):MistReviewTask[]{

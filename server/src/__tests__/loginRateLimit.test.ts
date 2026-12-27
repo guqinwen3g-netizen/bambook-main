@@ -249,17 +249,17 @@ describe('生产防降级与 /send-code IP 限流与错误脱敏', () => {
       sendCodeRateLimit: { windowMs: 60_000, maxRequests: 2 },
     }));
 
-    const r1 = await request(app).post('/auth/send-code').send({ email: 'a1@example.test', purpose: 'reset_password' });
+    const r1 = await request(app).post('/auth/send-code').send({ email: 'a1@example.test', purpose: 'register' });
     expect(r1.status).toBe(502);
     expect(r1.body.error).toBe('EMAIL_FAILED');
     expect(JSON.stringify(r1.body)).not.toContain('535');
     expect(JSON.stringify(r1.body)).not.toContain('secret-user');
     expect(JSON.stringify(r1.body)).not.toContain('internal-smtp');
 
-    const r2 = await request(app).post('/auth/send-code').send({ email: 'a2@example.test', purpose: 'reset_password' });
+    const r2 = await request(app).post('/auth/send-code').send({ email: 'a2@example.test', purpose: 'register' });
     expect(r2.status).toBe(502);
 
-    const r3 = await request(app).post('/auth/send-code').send({ email: 'a3@example.test', purpose: 'reset_password' });
+    const r3 = await request(app).post('/auth/send-code').send({ email: 'a3@example.test', purpose: 'register' });
     expect(r3.status).toBe(429);
     expect(r3.body.error).toBe('RATE_LIMITED');
     expect(Number(r3.headers['retry-after'])).toBeGreaterThan(0);
@@ -277,7 +277,7 @@ describe('生产防降级与 /send-code IP 限流与错误脱敏', () => {
     const app = express();
     app.use(express.json());
     app.use('/auth', createAuthRouter({ prisma: buildPrismaMock(), email }));
-    const res = await request(app).post('/auth/send-code').send({ email: 'prod@example.test', purpose: 'reset_password' });
+    const res = await request(app).post('/auth/send-code').send({ email: 'prod@example.test', purpose: 'register' });
     expect(res.status).toBe(503);
     expect(res.body.error).toBe('EMAIL_NOT_CONFIGURED');
     expect(res.body.devCode).toBeUndefined();

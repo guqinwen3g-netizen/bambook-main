@@ -52,8 +52,8 @@ describe('落点普查 · 不许留第二份顺序', () => {
 
   it('原三处、refresh、当前设备及所有设备退出、公司列表、切换公司与换绑邮箱都调用同一份实现', () => {
     // 当前设备退出也必须沿同一凭据选择规则，不以被动 cookie 覆盖显式身份。
-    // 第 9 处落点是 80bc5465 新增的 POST /change-email，同样走 pickRequestToken，没有第二份顺序。
-    expect(routeSrc.match(/pickRequestToken\(req\)/g)?.length ?? 0).toBe(9);
+    // 第 9 处落点是 80bc5465 新增的 POST /change-email，第 10 处是 Wave G-A 为 POST /send-code(change_email) 补齐的登录态校验，同样走 pickRequestToken，没有第二份顺序。
+    expect(routeSrc.match(/pickRequestToken\(req\)/g)?.length ?? 0).toBe(10);
   });
 
   it('中间件自己也住在这份实现里（规则不再散在两个文件）', () => {

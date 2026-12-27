@@ -540,11 +540,12 @@ export interface RegisterInput {
 
 export async function sendVerificationCode(email: string, purpose: 'register' | 'reset_password' | 'change_email' = 'register'): Promise<{ message: string; cooldownMs: number; transport: string }> {
   const timeout = withTimeoutSignal(PUBLIC_AUTH_TIMEOUT_MS);
+  const authenticated = purpose === 'change_email';
   try {
     const res = await fetch(`${getAuthApiBase()}/auth/send-code`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'omit',
+      headers: authenticated ? authHeaders({ 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
+      credentials: authenticated ? 'include' : 'omit',
       body: JSON.stringify({ email, purpose }),
       signal: timeout.signal,
     });

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
+import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 
 export class CompanyAccountError extends Error {
   constructor(message: string, public statusCode: number, public code: string) { super(message); }
@@ -10,7 +11,7 @@ export class CompanyAccountError extends Error {
 
 /** Company access changes must not enable or disable an identity in another company. */
 export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
-  companyId: string; userId: string; actorId: string; enabled: boolean;
+  companyId: string; userId: string; actorId: string; enabled: boolean; isPlatformCompany?: boolean;
 }) {
   if (!input.enabled && input.userId === input.actorId) throw new CompanyAccountError('不能停用自己。', 400, 'SELF_DISABLE');
   const changed = await prisma.$transaction(async tx => {
@@ -36,6 +37,93 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
     }
     const status = input.enabled ? 'active' : 'suspended';
     if (member.status === status) return false;
+    if (!input.enabled) {
+      // 锁内复核非平台发起人仍为本公司在用成员，防止两位总经理并发互停导致双双被停用。
+      if (!input.isPlatformCompany && typeof tx.companyMember?.findUnique === 'function') {
+        const actorMember = await tx.companyMember.findUnique({
+          where: { companyId_userId: { companyId: input.companyId, userId: input.actorId } },
+          include: { user: true },
+        });
+        if (actorMember && (actorMember.status !== 'active' || (actorMember.user && (actorMember.user.status !== 'active' || actorMember.user.deletedAt !== null)))) {
+          throw new CompanyAccountError('当前账号已无权操作该公司成员。', 401, 'SESSION_REVOKED');
+        }
+      }
+      // 保护公司最后一位活跃总经理（LAST_OWNER）与最后一位管理员（LAST_ADMIN），防平台误停或并发互停锁死租户。
+      if (typeof tx.userRole?.findMany === 'function' && typeof tx.companyMember?.count === 'function') {
+        const targetRoles = await tx.userRole.findMany({
+          where: { userId: input.userId, role: { companyId: input.companyId } },
+          include: { role: true },
+        });
+        const isSuperAdminRole = (role: any) => role?.code === SYSTEM_ROLE_IDS.SUPER_ADMIN || role?.id === `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}`;
+        const isAdminRole = (role: any) => isSuperAdminRole(role) || role?.code === SYSTEM_ROLE_IDS.ADMIN || role?.id === `${SYSTEM_ROLE_IDS.ADMIN}@${input.companyId}`;
+        const isTargetSuperAdmin = targetRoles.some((ur: any) => ur.role && isSuperAdminRole(ur.role));
+        const isTargetAdmin = targetRoles.some((ur: any) => ur.role && isAdminRole(ur.role));
+        const rawSettings = (member.company as any)?.settings;
+        const administrators = Array.isArray(rawSettings?.administratorIds)
+          ? rawSettings.administratorIds.filter((v: unknown): v is string => typeof v === 'string')
+          : [];
+        const isConfiguredAdmin = administrators.includes(input.userId);
+        if (isTargetSuperAdmin) {
+          const otherSuperAdmins = await tx.companyMember.count({
+            where: {
+              companyId: input.companyId,
+              status: 'active',
+              userId: { not: input.userId },
+              user: {
+                status: 'active',
+                deletedAt: null,
+                roles: {
+                  some: {
+                    role: {
+                      companyId: input.companyId,
+                      OR: [
+                        { code: SYSTEM_ROLE_IDS.SUPER_ADMIN },
+                        { id: `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}` },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          });
+          if (otherSuperAdmins === 0) {
+            throw new CompanyAccountError('不能停用公司的最后一位总经理，请先安排接替人。', 409, 'LAST_OWNER');
+          }
+        }
+        if (isTargetAdmin || isConfiguredAdmin) {
+          const otherAdmins = await tx.companyMember.count({
+            where: {
+              companyId: input.companyId,
+              status: 'active',
+              userId: { not: input.userId },
+              user: {
+                status: 'active',
+                deletedAt: null,
+                OR: [
+                  ...(administrators.length ? [{ id: { in: administrators } }] : []),
+                  {
+                    roles: {
+                      some: {
+                        role: {
+                          companyId: input.companyId,
+                          OR: [
+                            { code: { in: [SYSTEM_ROLE_IDS.SUPER_ADMIN, SYSTEM_ROLE_IDS.ADMIN] } },
+                            { id: { in: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}`, `${SYSTEM_ROLE_IDS.ADMIN}@${input.companyId}`] } },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          });
+          if (otherAdmins === 0) {
+            throw new CompanyAccountError('不能停用公司的最后一位管理员或总经理，请先安排接替人。', 409, 'LAST_ADMIN');
+          }
+        }
+      }
+    }
     if (input.enabled && member.company.seatLimit !== null) {
       const used = await tx.companyMember.count({ where: { companyId: input.companyId, status: 'active', user: { status: 'active', deletedAt: null } } });
       if (used >= member.company.seatLimit) throw new CompanyAccountError('公司席位已用完。', 409, 'SEAT_LIMIT_REACHED');

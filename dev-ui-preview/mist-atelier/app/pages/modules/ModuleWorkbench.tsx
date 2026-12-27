@@ -228,10 +228,30 @@ export async function buildModuleXlsxFile(filename:string,sheets:Array<{name:str
   // Count wide characters when sizing raw export columns; do not stringify numbers
   // or truncate identifiers/content to make them fit. Excel limits column width.
   const textWidth=(value:unknown)=>String(value??'').split(/\r?\n/).reduce((max,line)=>Math.max(max,Array.from(line).reduce((n,char)=>n+(char==='\t'?4:char.codePointAt(0)!>255?2:1),0)),0);
-  for(const sheet of sheets){
+  const usedSheetNames = new Set<string>();
+  const safeUniqueSheetName = (raw: string, fallbackIndex: number): string => {
+    const cleaned = String(raw ?? '')
+      .replace(/[\\/?*[\]:]/g, '_')
+      .trim()
+      .replace(/^'+|'+$/g, '')
+      .slice(0, 31)
+      .replace(/^'+|'+$/g, '')
+      .trim() || `Sheet${fallbackIndex + 1}`;
+    let candidate = cleaned;
+    let suffix = 2;
+    while (usedSheetNames.has(candidate.toLowerCase())) {
+      const tag = ` (${suffix})`;
+      candidate = `${cleaned.slice(0, Math.max(1, 31 - tag.length)).replace(/'+$/, '')}${tag}`;
+      suffix += 1;
+    }
+    usedSheetNames.add(candidate.toLowerCase());
+    return candidate;
+  };
+  for (let sheetIndex = 0; sheetIndex < sheets.length; sheetIndex++) {
+    const sheet = sheets[sheetIndex];
     const values=[sheet.headers.map(safeSheetCell),...sheet.rows.map(row=>row.map(safeSheetCell))],worksheet=XLSX.utils.aoa_to_sheet(values);
     worksheet['!cols']=sheet.headers.map((_,index)=>({wch:Math.min(240,values.reduce((max,row)=>Math.max(max,textWidth(row[index])),10)+2)}));
-    XLSX.utils.book_append_sheet(book,worksheet,sheet.name.replace(/[\\/?*[\]:]/g,'_').slice(0,31)||'Sheet1');
+    XLSX.utils.book_append_sheet(book,worksheet,safeUniqueSheetName(sheet.name, sheetIndex));
   }
   const bytes=XLSX.write(book,{type:'array',bookType:'xlsx',cellStyles:true});
   return new File([bytes],sanitizeExportFilename(filename,'export.xlsx'),{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});

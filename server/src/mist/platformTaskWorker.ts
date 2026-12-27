@@ -871,8 +871,12 @@ export class MistPlatformTaskWorker{
   private safeOnError(code:string){
     callOnError(this.options.onError,code);
   }
-  private async safeDefer(job:PlatformTaskJob){
-    await this.repository.deferPlatformTaskJob(job).catch(()=>this.safeOnError('PLATFORM_TASK_DEFER_FAILED'));
+  private static isDeterministicAuthFailure(error: any): boolean {
+    const status = typeof error?.status === 'number' ? error.status : typeof error?.statusCode === 'number' ? error.statusCode : 0;
+    return status === 401 || status === 403 || status === 404;
+  }
+  private async safeDefer(job:PlatformTaskJob,delayMs?:number){
+    await this.repository.deferPlatformTaskJob(job,delayMs).catch(()=>this.safeOnError('PLATFORM_TASK_DEFER_FAILED'));
   }
   async tick(){
     if(!this.enabled||this.scanning)return;this.scanning=true;
@@ -892,7 +896,7 @@ export class MistPlatformTaskWorker{
         this.conditionCursor=job.scanCursor;
         checkedConditions++;
         if(job.exhausted)await this.safeDefer(job);
-        else await this.repository.checkPlatformTaskCondition(job).catch(()=>this.safeDefer(job));
+        else await this.repository.checkPlatformTaskCondition(job).catch((err)=>this.safeDefer(job,MistPlatformTaskWorker.isDeterministicAuthFailure(err)?3_600_000:undefined));
       }
       const capacity=this.capacity;let startsLeft=capacity-this.runs.size;if(startsLeft<=0)return;
       const seen=new Set<string>();
@@ -918,7 +922,7 @@ export class MistPlatformTaskWorker{
         for(const job of jobs){
           if(!this.enabled)break;const key=job.workspaceId+':'+job.taskId;if(this.runs.has(key)||seen.has(key))continue;seen.add(key);
           if(job.exhausted){await this.safeDefer(job);progressed=true;continue;}
-          if(job.waitingCondition){await this.repository.checkPlatformTaskCondition(job).catch(()=>this.safeDefer(job));progressed=true;continue;}
+          if(job.waitingCondition){await this.repository.checkPlatformTaskCondition(job).catch((err)=>this.safeDefer(job,MistPlatformTaskWorker.isDeterministicAuthFailure(err)?3_600_000:undefined));progressed=true;continue;}
           runnable.push(job);
         }
         while(runnable.length&&startsLeft>0&&this.runs.size<capacity&&this.enabled){
@@ -1236,7 +1240,10 @@ export class MistPlatformTaskWorker{
       }
     }catch(error:any){
       if(abort.signal.aborted||isTaskControlAbort(error))return;
-      if(!actor){if(job.version>0)await this.safeDefer(job);return;}
+      if(!actor){
+        if(job.version>0)await this.safeDefer(job,MistPlatformTaskWorker.isDeterministicAuthFailure(error)?3_600_000:undefined);
+        return;
+      }
       issue=/^MODEL_PLAN_/.test(String(error?.message))?'model_response_invalid':phase==='model'&&error instanceof PlatformModelTimeout?'model_timeout':phase==='model'||error?.message==='MODEL_UNAVAILABLE'?'model_unavailable':undefined;this.safeOnError(issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');
     }finally{
       stopped=true;

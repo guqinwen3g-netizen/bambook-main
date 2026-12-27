@@ -16,6 +16,18 @@ const TOP_LEVEL_ROLE_CODES = new Set<string>([
   SYSTEM_ROLE_IDS.LOGISTICS,
 ]);
 
+const MANAGEMENT_ROLE_CODES = new Set<string>([
+  SYSTEM_ROLE_IDS.SUPER_ADMIN,
+  SYSTEM_ROLE_IDS.ADMIN,
+  SYSTEM_ROLE_IDS.SALES_MANAGER,
+]);
+
+function isManagementRole(role: { id?: string | null; code?: string | null } | null | undefined): boolean {
+  if (!role) return false;
+  const code = role.code || (role.id ? systemRoleCode(role.id) : '');
+  return MANAGEMENT_ROLE_CODES.has(code);
+}
+
 function allowsCompanyTopLevel(role: { id: string; code?: string | null }): boolean {
   return TOP_LEVEL_ROLE_CODES.has(role.code || systemRoleCode(role.id));
 }
@@ -315,6 +327,24 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             await (tx as any).orderApprovalAuthority.updateMany({
               where: { companyId, userId: input.userId, active: true },
               data: { active: false },
+            });
+          }
+        } else if (jobChanged) {
+          // 同部门调岗/降职：取消原岗位绑定的主单审批资格；若新岗位非管理岗，同时卸任部门主管（含 25+ 派生权限）与小组长，避免降职权限残留。
+          if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
+            await (tx as any).orderApprovalAuthority.updateMany({
+              where: { companyId, userId: input.userId, active: true },
+              data: { active: false },
+            });
+          }
+          if (!isManagementRole(nextPosition ? { id: nextPosition } : null)) {
+            await tx.team.updateMany({
+              where: { leaderId: input.userId, department: { companyId } },
+              data: { leaderId: null },
+            });
+            await tx.department.updateMany({
+              where: { companyId, headId: input.userId },
+              data: { headId: null },
             });
           }
         }

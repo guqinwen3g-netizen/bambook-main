@@ -423,7 +423,40 @@ export function createAuthRouter(options: AuthRouterOptions) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
         return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', message: '邮箱格式不正确。' });
       }
-      const finalPurpose = purpose === 'reset_password' ? 'reset_password' : purpose === 'change_email' ? 'change_email' : 'register';
+      if (purpose === 'reset_password') {
+        return res.status(400).json({ ok: false, error: 'INVALID_PURPOSE', message: '请使用找回密码入口重置登录密码。' });
+      }
+      const finalPurpose = purpose === 'change_email' ? 'change_email' : 'register';
+      if (finalPurpose === 'change_email') {
+        const reqToken = pickRequestToken(req);
+        if (!reqToken) {
+          return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '修改邮箱前请先登录。' });
+        }
+        let callerPayload: ReturnType<typeof auth.verifyToken>;
+        try {
+          callerPayload = auth.verifyToken(reqToken);
+        } catch {
+          return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
+        }
+        if (!callerPayload || typeof callerPayload.userId !== 'string' || !callerPayload.userId || (callerPayload as any).kind === 'customer') {
+          return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
+        }
+        if (typeof options.prisma.userAccount?.findUnique === 'function') {
+          const caller = await options.prisma.userAccount.findUnique({
+            where: { id: callerPayload.userId },
+            select: { status: true, deletedAt: true, metadata: true },
+          });
+          if (!caller || caller.status !== 'active' || caller.deletedAt != null) {
+            return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
+          }
+          if (isTokenRevoked(caller.metadata, tokenIssuedAtSec(callerPayload as any), callerPayload.credentialVersion)) {
+            return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+          }
+          if ((caller.metadata as Record<string, unknown> | null)?.forceChangePassword === true) {
+            return res.status(403).json({ ok: false, error: 'PASSWORD_CHANGE_REQUIRED', message: '请先修改登录密码后再更换邮箱。' });
+          }
+        }
+      }
 
       if (finalPurpose === 'register' || finalPurpose === 'change_email') {
         const existing = await options.prisma.userAccount.findFirst({
@@ -616,7 +649,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
           where: { id: payload.companyId },
           select: { id: true, name: true, slug: true, status: true },
         });
-        if (!row || row.status !== 'active') {
+        if (!row || (!tokenPayload.platformCompany && row.status !== 'active')) {
           clearSessionCookie(res);
           return res.status(401).json({ ok: false, error: 'COMPANY_UNAVAILABLE', message: '所属公司已停用，请重新登录。' });
         }

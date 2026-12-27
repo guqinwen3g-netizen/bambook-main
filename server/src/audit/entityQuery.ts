@@ -73,11 +73,25 @@ export function buildAuditLogQuery(q: AuditLogQueryParams): AuditLogQueryBuild {
     return { ok: false, status: 400, error: 'INVALID_DATE_RANGE', message: 'createdFrom must be <= createdTo' };
   }
 
+  const MAX_FILTER_LEN = 128;
   const where: any = {};
-  if (action) where.action = action;
-  if (actorId) where.actorId = actorId;
-  if (targetType) where.targetType = targetType;
-  if (targetId) where.targetId = targetId;
+  for (const [key, raw] of [
+    ['action', action],
+    ['actorId', actorId],
+    ['targetType', targetType],
+    ['targetId', targetId],
+  ] as const) {
+    if (raw === undefined || raw === '') continue;
+    if (typeof raw !== 'string') {
+      return { ok: false, status: 400, error: 'INVALID_FILTER', message: `${key} must be a string` };
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed.length > MAX_FILTER_LEN) {
+      return { ok: false, status: 400, error: 'INVALID_FILTER', message: `${key} exceeds maximum length (${MAX_FILTER_LEN})` };
+    }
+    where[key] = trimmed;
+  }
   if (fromDate || toDate) {
     where.createdAt = {};
     if (fromDate) where.createdAt.gte = fromDate;

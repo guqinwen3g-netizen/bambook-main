@@ -49,7 +49,7 @@ describe('send-code 邮件通道守卫', () => {
     const email = makeEmail({ isReal: false });
     const res = await request(buildApp(email))
       .post('/auth/send-code')
-      .send({ email: 'someone@example.com', purpose: 'reset_password' });
+      .send({ email: 'someone@example.com', purpose: 'register' });
 
     expect(res.status).toBe(503);
     expect(res.body.error).toBe('EMAIL_NOT_CONFIGURED');
@@ -62,7 +62,7 @@ describe('send-code 邮件通道守卫', () => {
     const email = makeEmail({ isReal: false });
     const res = await request(buildApp(email))
       .post('/auth/send-code')
-      .send({ email: 'someone@example.com', purpose: 'reset_password' });
+      .send({ email: 'someone@example.com', purpose: 'register' });
 
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
@@ -76,7 +76,7 @@ describe('send-code 邮件通道守卫', () => {
     const email = makeEmail({ isReal: true });
     const res = await request(buildApp(email))
       .post('/auth/send-code')
-      .send({ email: 'someone@example.com', purpose: 'reset_password' });
+      .send({ email: 'someone@example.com', purpose: 'register' });
 
     expect(res.status).toBe(200);
     expect(res.body.devCode).toBeUndefined();
@@ -88,7 +88,7 @@ describe('send-code 邮件通道守卫', () => {
     const email = makeEmail({ isReal: true, fail: true });
     const res = await request(buildApp(email))
       .post('/auth/send-code')
-      .send({ email: 'someone@example.com', purpose: 'reset_password' });
+      .send({ email: 'someone@example.com', purpose: 'register' });
 
     expect(res.status).toBe(502);
     expect(res.body.error).toBe('EMAIL_FAILED');
@@ -99,7 +99,7 @@ describe('send-code 邮件通道守卫', () => {
     const email = makeEmail({ isReal: true });
     const res = await request(buildApp(email))
       .post('/auth/send-code')
-      .send({ email: 'someone@example.com', purpose: 'reset_password' });
+      .send({ email: 'someone@example.com', purpose: 'register' });
 
     expect(res.status).toBe(200);
     expect(res.body.devCode).toBeUndefined();
@@ -112,7 +112,7 @@ describe('send-code 邮件通道守卫', () => {
     const email = makeEmail({ isReal: true, fail: true });
     const res = await request(buildApp(email))
       .post('/auth/send-code')
-      .send({ email: 'someone@example.com', purpose: 'reset_password' });
+      .send({ email: 'someone@example.com', purpose: 'register' });
 
     expect(res.status).toBe(502);
     expect(res.body.error).toBe('EMAIL_FAILED');

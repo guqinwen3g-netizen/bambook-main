@@ -109,7 +109,7 @@ export function internalDeliverySources(root:MistState,orderId:string):InternalD
   try{assertOrderLineOpen(line);}catch{continue;}
   const branchRemaining=minor(fact.completion.quantity)-plus(active.filter(d=>d.productionId===branch.id).map(d=>internalDeliveryTotals(d).reserved));
   const lineRemaining=minor(line.qty)-plus(active.filter(d=>d.lineId===line.id).map(d=>internalDeliveryTotals(d).reserved));
-  const choices=[...root.fulfillment.receipts.filter(r=>r.purchaseId===branch.sourcePurchaseId&&!r.reversed&&r.destination==='supplier'&&!r.materialDelivery).map(r=>({source:{kind:'receipt' as const,id:r.id},date:r.date,location:r.location,evidence:r.evidence})),...root.fulfillment.stockMovements.filter(m=>m.kind==='issue'&&index.stock.get(m.stockId)?.purchaseId===branch.sourcePurchaseId).map(m=>({source:{kind:'stockIssue' as const,id:m.id},date:m.at.slice(0,10),location:m.location,evidence:m.note}))];
+  const choices=[...root.fulfillment.receipts.filter(r=>r.purchaseId===branch.sourcePurchaseId&&!r.reversed&&r.destination==='supplier'&&!r.materialDelivery).map(r=>({source:{kind:'receipt' as const,id:r.id},date:r.date,location:r.location,evidence:r.evidence})),...root.fulfillment.stockMovements.filter(m=>m.kind==='issue'&&index.stock.get(m.stockId)?.purchaseId===branch.sourcePurchaseId).map(m=>({source:{kind:'stockIssue' as const,id:m.id},date:/^\d{4}-\d{2}-\d{2}$/.test(m.at)?m.at:(Number.isFinite(Date.parse(m.at))?platformBusinessDate(new Date(m.at)):m.at.slice(0,10)),location:m.location,evidence:m.note}))];
   for(const choice of choices){
    const identity={orderId,lineId:line.id,productionId:branch.id,source:choice.source,unit:line.unit};let capacity:number;
    try{capacity=sourceCapacity(identity,index);}catch{continue;}

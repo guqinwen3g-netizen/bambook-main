@@ -80,16 +80,18 @@ describe('self-service change email (/auth/change-email)', () => {
       departmentIds: [],
     });
 
-    // Reject duplicate email on send-code
+    // Reject duplicate email on send-code (change_email requires active authenticated session)
     f.setDuplicate(target => (target === 'taken@panda.test' ? { id: 'user-2', email: 'taken@panda.test' } : null));
     await request(f.app)
       .post('/api/auth/send-code')
+      .set('Authorization', `Bearer ${token}`)
       .send({ email: 'taken@panda.test', purpose: 'change_email' })
       .expect(409);
 
     // Issue code for new email
     await request(f.app)
       .post('/api/auth/send-code')
+      .set('Authorization', `Bearer ${token}`)
       .send({ email: 'new@panda.test', purpose: 'change_email' })
       .expect(200);
     expect(f.email.send).toHaveBeenCalledTimes(1);
@@ -158,7 +160,7 @@ describe('self-service change email (/auth/change-email)', () => {
       permissions: [],
       departmentIds: [],
     });
-    await request(f.app).post('/api/auth/send-code').send({ email: 'race@panda.test', purpose: 'change_email' }).expect(200);
+    await request(f.app).post('/api/auth/send-code').set('Authorization', `Bearer ${token}`).send({ email: 'race@panda.test', purpose: 'change_email' }).expect(200);
     const code = /验证码：(\d{6})/.exec((f.email.send.mock.calls[0][0] as { text: string }).text)![1];
     f.prisma.userAccount.update.mockRejectedValueOnce(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }));
 

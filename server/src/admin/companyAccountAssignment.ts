@@ -15,6 +15,16 @@ const TOP_LEVEL_ROLE_CODES = new Set<string>([
   SYSTEM_ROLE_IDS.LOGISTICS,
 ]);
 
+const MANAGEMENT_ROLE_CODES = new Set<string>([
+  SYSTEM_ROLE_IDS.SUPER_ADMIN,
+  SYSTEM_ROLE_IDS.ADMIN,
+  SYSTEM_ROLE_IDS.SALES_MANAGER,
+]);
+
+function hasManagementRole(roles: Array<{ id: string; code?: string | null }>): boolean {
+  return roles.some(role => MANAGEMENT_ROLE_CODES.has(role.code || systemRoleCode(role.id)));
+}
+
 function allowsCompanyTopLevel(roles: Array<{ id: string; code?: string | null }>): boolean {
   return roles.length > 0 && roles.every(role => TOP_LEVEL_ROLE_CODES.has(role.code || systemRoleCode(role.id)));
 }
@@ -147,6 +157,18 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
           where: { companyId: input.companyId, userId: input.userId, active: true },
           data: { active: false },
         });
+      }
+    } else if (jobChanged) {
+      // 同部门变更岗位（含降职）：撤销旧岗位的主单审批资格；若新岗位非管理岗，同步卸任部门主管（25+ 派生权限）与小组长。
+      if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
+        await (tx as any).orderApprovalAuthority.updateMany({
+          where: { companyId: input.companyId, userId: input.userId, active: true },
+          data: { active: false },
+        });
+      }
+      if (!hasManagementRole(roles)) {
+        await tx.team.updateMany({ where: { leaderId: input.userId, department: { companyId: input.companyId } }, data: { leaderId: null } });
+        await tx.department.updateMany({ where: { companyId: input.companyId, headId: input.userId }, data: { headId: null } });
       }
     }
     await tx.auditLog.create({ data: { id: randomUUID(), actorId: input.actorId, action: 'update_account_assignment', targetType: 'UserAccount', targetId: input.userId, companyId: input.companyId,

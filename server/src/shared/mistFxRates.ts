@@ -277,11 +277,20 @@ export function fxCnyMinor(amountMinor: number, rate: string): number {
   const out = Number(outBig);
   return amountMinor < 0 && out > 0 ? -out : out;
 }
-/** 应收的开票日期（业务日，YYYY-MM-DD）：票据自带开票日，否则取来源 CI 的签发时间；缺失时返回空串，调汇时不纳入历史已结账月。 */
+function isoOrBusinessDay(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = Date.parse(trimmed);
+  if (Number.isFinite(parsed)) return platformBusinessDate(new Date(parsed));
+  return trimmed.slice(0, 10);
+}
+/** 应收的开票日期（业务日，YYYY-MM-DD）：票据自带开票日，否则取来源 CI 的签发时间（统一按北京时间换算，防 00:00–07:59 UTC 跨日跨月漂移）；缺失时返回空串。 */
 export function mistInvoiceDate(root: MistState, invoice: Pick<MistInvoice, 'issuedAt' | 'sourceDocumentId'>): string {
-  if (invoice.issuedAt) return invoice.issuedAt.slice(0, 10);
+  if (invoice.issuedAt) return isoOrBusinessDay(invoice.issuedAt);
   const doc = invoice.sourceDocumentId ? (root as any).fulfillment?.documents?.find((d: { id: string }) => d.id === invoice.sourceDocumentId) : undefined;
-  return typeof doc?.issuedAt === 'string' ? doc.issuedAt.slice(0, 10) : '';
+  return isoOrBusinessDay(doc?.issuedAt);
 }
 type FxRawPosition = Omit<FxRevalLine, 'bookRate' | 'closingRate' | 'bookCny' | 'closingCny' | 'diff'> & {
   fromCurrency?: string;

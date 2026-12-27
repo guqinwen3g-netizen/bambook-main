@@ -268,10 +268,10 @@ describe('W65-Fix-A accountAccess timing-safe hash check and change-email cleanu
       app.use(express.json());
       app.use('/api/auth', createAuthRouter({ prisma, verification, email, loginRateLimit: false }));
 
-      await request(app).post('/api/auth/send-code').send({ email: 'new@example.test', purpose: 'change_email' }).expect(200);
+      const token = auth.signToken({ userId: 'u-email', email: 'old@example.test', displayName: 'Test User', roles: [], permissions: [], departmentIds: [] });
+      await request(app).post('/api/auth/send-code').set('Authorization', `Bearer ${token}`).send({ email: 'new@example.test', purpose: 'change_email' }).expect(200);
       const sentText = (email.send.mock.calls[0][0] as { text: string }).text;
       const code = /验证码：(\d{6})/.exec(sentText)![1];
-      const token = auth.signToken({ userId: 'u-email', email: 'old@example.test', displayName: 'Test User', roles: [], permissions: [], departmentIds: [] });
 
       const res = await request(app)
         .post('/api/auth/change-email')

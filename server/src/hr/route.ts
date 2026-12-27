@@ -398,6 +398,15 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
       }
+      if (leaderCheck.value && departmentId && typeof prisma.userRole?.findFirst === 'function') {
+        const leaderInDept = await prisma.userRole.findFirst({
+          where: { userId: leaderCheck.value, departmentId },
+          select: { id: true },
+        });
+        if (!leaderInDept) {
+          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '组长必须隶属于该小组所属部门。' });
+        }
+      }
       const team = await prisma.team.create({
         data: {
           id: genId('team'),
@@ -471,7 +480,7 @@ export function createHRRouter(options: HRRouterOptions) {
         return rejectInvalidInput(res, leaderCheck);
       }
       const normalizedName = fieldCheck.normalizedName;
-      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true } });
+      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true, departmentId: true } });
       if (!existing) {
         return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
       }
@@ -485,6 +494,16 @@ export function createHRRouter(options: HRRouterOptions) {
       }
       if (departmentId !== undefined && !(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
+      }
+      const effectiveDeptId = departmentId !== undefined ? (departmentId || null) : existing.departmentId;
+      if (leaderCheck.value && effectiveDeptId && typeof prisma.userRole?.findFirst === 'function') {
+        const leaderInDept = await prisma.userRole.findFirst({
+          where: { userId: leaderCheck.value, departmentId: effectiveDeptId },
+          select: { id: true },
+        });
+        if (!leaderInDept) {
+          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '组长必须隶属于该小组所属部门。' });
+        }
       }
       const existingUpdatedAt = existing.updatedAt instanceof Date && Number.isFinite(existing.updatedAt.getTime())
         ? existing.updatedAt
@@ -593,6 +612,9 @@ export function createHRRouter(options: HRRouterOptions) {
       const companyId = ctxCompanyId !== undefined ? ctxCompanyId : actor?.companyId;
       if ((requireAuth && !companyId) || companyId === null || (typeof companyId === 'string' && !companyId.trim())) {
         return res.status(403).json({ ok: false, error: 'TENANT_ROUTE_UNAVAILABLE', message: '当前会话未绑定公司，无法访问小组授权数据。' });
+      }
+      if (requireAuth && !(hasScope(actor, 'hr:write') || hasScope(actor, 'relations:write'))) {
+        return res.status(403).json({ ok: false, error: 'INSUFFICIENT_SCOPE', message: '查看小组客户授权需要人事管理或客户管理权限。' });
       }
       const activeOnlyParam = asOptionalQueryString(req.query.activeOnly, 'activeOnly', 16);
       if (!activeOnlyParam.ok) {
@@ -758,11 +780,11 @@ export function createHRRouter(options: HRRouterOptions) {
           where: { teamId: id, userId, leftAt: null, team: { deletedAt: null, status: { not: 'dissolved' } } },
           data: { leftAt: new Date() },
         });
-        if (result.count === 0) return false;
         const cleared = await tx.team.updateMany({
           where: { id, leaderId: userId, deletedAt: null, status: { not: 'dissolved' } },
           data: { leaderId: null },
         });
+        if (result.count === 0 && cleared.count === 0) return false;
         await writeRouteAuditLog({
           prisma: tx as any,
           actorId: actorIdFromRequest(req),
@@ -771,7 +793,7 @@ export function createHRRouter(options: HRRouterOptions) {
           operation: 'remove_team_member',
           targetType: 'TeamMember',
           targetId: `${id}:${userId}`,
-          after: { teamId: id, userId, removed: true, ...(cleared.count > 0 ? { leaderCleared: true } : {}) },
+          after: { teamId: id, userId, removed: result.count > 0, ...(cleared.count > 0 ? { leaderCleared: true } : {}) },
           ip: req.ip || null,
         });
         return true;
@@ -834,6 +856,12 @@ export function createHRRouter(options: HRRouterOptions) {
     }
   }
 
+  const SENSITIVE_EVENT_TYPES = new Set(['Suspend', 'Terminate', 'Resign']);
+  const redactProfileIfReadOnly = <T extends Record<string, any>>(req: Request, profile: T): T => {
+    if (!requireAuth || hasScope(extractActorFromRequest(req), 'hr:write')) return profile;
+    return { ...profile, phone: null, emergencyContact: null, notes: null };
+  };
+
   // ── C3a 员工档案 ──
   router.get('/employees', async (req: Request, res: Response) => {
     try {
@@ -841,7 +869,8 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!parsed.ok) {
         return rejectInvalidInput(res, parsed);
       }
-      const employees = await employment(req).listProfiles(parsed.values);
+      const rawEmployees = await employment(req).listProfiles(parsed.values);
+      const employees = Array.isArray(rawEmployees) ? rawEmployees.map(item => redactProfileIfReadOnly(req, item)) : rawEmployees;
       res.json({ ok: true, employees });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_EMPLOYEES_FETCH_FAILED' });
@@ -853,7 +882,7 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const profile = await employment(req).getProfile(req.params.userId);
       if (!profile) return res.status(404).json({ ok: false, error: 'PROFILE_NOT_FOUND', message: '员工档案不存在' });
-      res.json({ ok: true, profile });
+      res.json({ ok: true, profile: redactProfileIfReadOnly(req, profile) });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_EMPLOYEE_FETCH_FAILED' });
       res.status(r.status).json({ ok: false, error: r.code, message: r.message });
@@ -888,7 +917,11 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!parsedLimit.ok) {
         return rejectInvalidInput(res, parsedLimit);
       }
-      const events = await employment(req).listEmploymentEvents({ ...parsed.values, limit: parsedLimit.value });
+      const rawEvents = await employment(req).listEmploymentEvents({ ...parsed.values, limit: parsedLimit.value });
+      const canSeeEventReason = !requireAuth || hasScope(extractActorFromRequest(req), 'hr:write');
+      const events = !canSeeEventReason && Array.isArray(rawEvents)
+        ? rawEvents.map((ev: any) => (SENSITIVE_EVENT_TYPES.has(ev?.type) ? { ...ev, reason: null } : ev))
+        : rawEvents;
       res.json({ ok: true, events });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_EVENTS_FETCH_FAILED' });

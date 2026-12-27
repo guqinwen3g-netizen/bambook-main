@@ -7,6 +7,7 @@ import { createAuthService } from '../auth/service';
 import { extractActorFromRequest } from '../auth/middleware';
 import { hasScopeOnRequest, requirePermission } from '../auth/permissionGuard';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
+import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { createModuleAuthGuard } from '../auth/moduleGuard';
 import { buildAuditLogQuery, sanitizeAuditLogsForSalaryAccess } from '../audit/entityQuery';
@@ -905,16 +906,38 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const weak = generated ? null : passwordProblem(finalPassword);
     if (weak) return res.status(400).json({ ok: false, error: 'WEAK_PASSWORD', message: weak });
     const passwordHash = await auth.hashPassword(finalPassword);
+    const companyId = actorCompanyId(req);
+    const isPlatformCompany = Boolean((req as any).actor?.platformCompany);
     let targetEmail: string | null | undefined;
     let notFound = false;
     const runReset = async (tx: any) => {
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
       }
-      const current = await tx.userAccount.findUnique({ where: { id }, select: { metadata: true, email: true } });
+      const current = await tx.userAccount.findUnique({ where: { id }, select: { metadata: true, email: true, status: true, deletedAt: true } });
       if (!current) {
         notFound = true;
         return;
+      }
+      if (current.deletedAt !== null && current.deletedAt !== undefined) {
+        throw new RoleWriteRejectedError('该账号已删除或已抹除，无法重置密码。', 404, 'NOT_FOUND');
+      }
+      if (current.status && !['active', 'disabled'].includes(current.status)) {
+        throw new RoleWriteRejectedError('待审批或已拒绝账号不能重置密码。', 409, 'ACCOUNT_NOT_READY');
+      }
+      if (companyId && typeof tx.companyMember?.findMany === 'function') {
+        const memberships = await tx.companyMember.findMany({ where: { userId: id } });
+        const own = memberships.find((m: any) => m.companyId === companyId);
+        if (!own || !['active', 'suspended'].includes(own.status)) {
+          throw new RoleWriteRejectedError(
+            own?.status === 'pending' ? '待审批注册申请不能重置密码。' : '用户不存在。',
+            own?.status === 'pending' ? 409 : 404,
+            own?.status === 'pending' ? 'ACCOUNT_NOT_READY' : 'NOT_FOUND',
+          );
+        }
+        if (!isPlatformCompany && memberships.some((m: any) => m.companyId !== companyId && ['active', 'pending', 'suspended'].includes(m.status))) {
+          throw new RoleWriteRejectedError('该账号同时属于其他公司，请联系平台管理员处理密码重置。', 409, 'SHARED_ACCOUNT_PROTECTED');
+        }
       }
       targetEmail = current.email;
       const nowIso = new Date().toISOString();
@@ -948,10 +971,17 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
       await createAdminAuditLog(tx, req, { action: 'reset_password', targetType: 'UserAccount', targetId: id });
     };
-    if (typeof options.prisma.$transaction === 'function') {
-      await options.prisma.$transaction(runReset);
-    } else {
-      await runReset(options.prisma);
+    try {
+      if (typeof options.prisma.$transaction === 'function') {
+        await options.prisma.$transaction(runReset);
+      } else {
+        await runReset(options.prisma);
+      }
+    } catch (e: any) {
+      if (e instanceof RoleWriteRejectedError) {
+        return sendRoleWriteRejected(res, e);
+      }
+      throw e;
     }
     if (notFound) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
@@ -972,7 +1002,13 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const companyId = actorCompanyId(req);
     if (companyId) {
       if (await rejectIfSuperAdminTarget(req, res, req.params.id)) return;
-      await setCompanyAccountAccess(options.prisma, { companyId, userId: req.params.id, actorId: (req as any).actor.userId, enabled: false });
+      await setCompanyAccountAccess(options.prisma, {
+        companyId,
+        userId: req.params.id,
+        actorId: (req as any).actor.userId,
+        enabled: false,
+        isPlatformCompany: Boolean((req as any).actor?.platformCompany),
+      });
       return res.json({ ok: true });
     }
     if (await rejectIfSuperAdminTarget(req, res, req.params.id)) return;
@@ -1178,6 +1214,55 @@ export function createAdminRouter(options: AdminRouterOptions) {
         if (companyId && typeof tx.companyMember?.updateMany === 'function') {
           await tx.companyMember.updateMany({ where: { companyId, userId: id }, data: { status: 'left' } });
         }
+        // 同步清除员工档案敏感 PII 及全部组织/审批治理指针，杜绝已抹除用户残留主管、组长、审批人或权限覆写。
+        if (typeof tx.employeeProfile?.updateMany === 'function') {
+          await tx.employeeProfile.updateMany({
+            where: { userId: id, ...(companyId ? { companyId } : {}) },
+            data: { phone: null, emergencyContact: null, workLocation: null, notes: null, employmentStatus: 'Resigned' },
+          });
+        }
+        if (typeof tx.department?.updateMany === 'function') {
+          await tx.department.updateMany({
+            where: { headId: id, ...(companyId ? { companyId } : {}) },
+            data: { headId: null },
+          });
+        }
+        if (typeof tx.team?.updateMany === 'function') {
+          await tx.team.updateMany({
+            where: { leaderId: id, ...(companyId ? { department: { companyId } } : {}) },
+            data: { leaderId: null },
+          });
+        }
+        if (typeof tx.teamMember?.updateMany === 'function') {
+          await tx.teamMember.updateMany({
+            where: { userId: id, leftAt: null, ...(companyId ? { team: { department: { companyId } } } : {}) },
+            data: { leftAt: new Date() },
+          });
+        }
+        if (typeof tx.orderApprovalAuthority?.updateMany === 'function') {
+          await tx.orderApprovalAuthority.updateMany({
+            where: { userId: id, active: true, ...(companyId ? { companyId } : {}) },
+            data: { active: false },
+          });
+        }
+        if (typeof tx.userPermissionOverrides?.updateMany === 'function') {
+          await tx.userPermissionOverrides.updateMany({
+            where: { userId: id, isActive: true, ...(companyId ? { companyId } : {}) },
+            data: { isActive: false },
+          });
+        }
+        if (companyId && typeof tx.company?.findUnique === 'function' && typeof tx.company?.update === 'function') {
+          const companyRow = await tx.company.findUnique({ where: { id: companyId }, select: { settings: true } });
+          const rawSettings = companyRow?.settings && typeof companyRow.settings === 'object' && !Array.isArray(companyRow.settings)
+            ? companyRow.settings as Record<string, unknown>
+            : null;
+          if (rawSettings && Array.isArray(rawSettings.administratorIds) && rawSettings.administratorIds.includes(id)) {
+            await tx.company.update({
+              where: { id: companyId },
+              data: { settings: { ...rawSettings, administratorIds: rawSettings.administratorIds.filter((v: unknown) => v !== id) } as any },
+            });
+          }
+        }
         await createAdminAuditLog(tx, req, {
           action: 'erase_personal_data',
           targetType: 'UserAccount',
@@ -1193,8 +1278,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
       throw e;
     }
 
-    // 即时失效账号状态缓存，杜绝 30s TTL 窗口内已签发 JWT 继续通行
+    // 即时失效账号状态缓存与小组共享缓存，杜绝 TTL 窗口内残留已抹除用户的权限或小组身份
     invalidateAccountStatusCache(id);
+    invalidateTeamMembershipCache();
     res.json({ ok: true });
   }));
 

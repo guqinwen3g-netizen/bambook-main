@@ -515,11 +515,12 @@ export async function releasePlatformTask(db:any,actor:AgentActor,lease:AgentTas
   return n.state;
 }
 /** Deferring metadata never authorizes execution. A spent grant cannot regain its budget. */
-export async function deferPlatformJob(db:any,job:PlatformTaskJob,now:number){
+export async function deferPlatformJob(db:any,job:PlatformTaskJob,now:number,delayMs=300_000){
   await lockTaskRecord(db,job.workspaceId,job.taskId);const{row,value:c}=await taskRecord(db,job.workspaceId,job.taskId);
   if(c.executor!=='platform'||!c.platform||c.ownerId!==job.ownerId||c.version!==job.version||!['queued','running','waiting_time','waiting_condition'].includes(c.state))return;
   const exhausted=usedRuntime(c,now)>=RUNTIME_LIMIT||c.stepsUsed>=STEP_LIMIT;
-  await save(db,row,c,{...c,version:c.version+1,platform:{...c.platform,nextRunAt:exhausted?c.expiresAt:now+300_000}});
+  const safeDelay=Math.max(300_000,Math.min(delayMs,3_600_000));
+  await save(db,row,c,{...c,version:c.version+1,platform:{...c.platform,nextRunAt:exhausted?c.expiresAt:Math.min(c.expiresAt,now+safeDelay)}});
 }
 async function pastOperation(db: any, c: TaskRecord, requestId: string, action: string, input: unknown) {
   if (replay(c, action, requestId, input)) return true;

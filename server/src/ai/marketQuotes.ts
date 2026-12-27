@@ -11,11 +11,11 @@
  * Values are reference only: they prefill pricing and quotations; accounting rates are still registered and confirmed by finance.
  * When a value cannot be read with its source and time, it is recorded as missing instead of being guessed.
  */
-import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { mistBusinessDate } from '../shared/mistBusinessClock';
 import { readResponseTextLimited, ResponseBodyTooLargeError, withPrivateFileLock } from './ioHelpers';
+import { readFileNoFollow, writeAtomicNoFollow } from './credentialStorage';
+import { aiFetch } from './outboundProxy';
 
 const EXA_REQUEST_TIMEOUT_MS = 20_000;
 const MAX_EXA_RESPONSE_BYTES = 1024 * 1024;
@@ -29,7 +29,7 @@ export type MarketSnapshot = { fetchedAt: string; fx: FxQuote[]; materials: Mate
 export type MarketStoreFile = { version: 1; snapshots: MarketSnapshot[] };
 
 /** One JSON-RPC tools/call to the Exa MCP endpoint; returns the joined text content. Responses may be JSON or an SSE stream. */
-export async function exaCall(tool: 'web_fetch_exa' | 'web_search_exa', args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, signal?: AbortSignal): Promise<string> {
+export async function exaCall(tool: 'web_fetch_exa' | 'web_search_exa', args: Record<string, unknown>, fetchImpl: typeof fetch = aiFetch, signal?: AbortSignal): Promise<string> {
   const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
   const key = process.env.EXA_API_KEY?.trim(); if (key) headers['x-api-key'] = key;
   const timeoutSignal = AbortSignal.timeout(EXA_REQUEST_TIMEOUT_MS);
@@ -181,7 +181,7 @@ function sanitizeMarketSnapshot(snapshot: MarketSnapshot): MarketSnapshot {
   return { ...snapshot, missing: cleaned };
 }
 
-export async function fetchMarketSnapshot(now: Date, fetchImpl: typeof fetch = fetch, signal?: AbortSignal): Promise<MarketSnapshot> {
+export async function fetchMarketSnapshot(now: Date, fetchImpl: typeof fetch = aiFetch, signal?: AbortSignal): Promise<MarketSnapshot> {
   const missing: string[] = [], today = mistBusinessDate(now);
   let fx: FxQuote[] = [];
   try { fx = parseBocFx(await exaCall('web_fetch_exa', { urls: [BOC_FX_URL], maxCharacters: 20000 }, fetchImpl, signal)); } catch (e) { missing.push(sanitizeMarketMissingEntry('中国银行外汇牌价：' + (e instanceof Error ? e.message : '外部行情数据源暂不可用'))); }
@@ -200,7 +200,7 @@ export function createMarketStore(dir = process.env.BAMBOOK_MARKET_DIR?.trim() |
   const read = (): MarketStoreFile => {
     let raw: string;
     try {
-      raw = fs.readFileSync(file, 'utf8');
+      raw = readFileNoFollow(file);
     } catch (e: any) {
       if (e?.code === 'ENOENT') return { version: 1, snapshots: [] };
       throw new Error('MARKET_STORE_UNAVAILABLE');
@@ -229,15 +229,7 @@ export function createMarketStore(dir = process.env.BAMBOOK_MARKET_DIR?.trim() |
       withPrivateFileLock(file, () => {
         const store = read();
         store.snapshots = [...store.snapshots, sanitizeMarketSnapshot(snapshot)].slice(-120);
-        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        fs.chmodSync(dir, 0o700);
-        const temp = `${file}.${randomUUID()}.tmp`;
-        try {
-          fs.writeFileSync(temp, JSON.stringify(store), { mode: 0o600 });
-          fs.renameSync(temp, file);
-        } finally {
-          try { fs.unlinkSync(temp); } catch { /* Atomic rename already removed the temporary path. */ }
-        }
+        writeAtomicNoFollow(dir, file, JSON.stringify(store));
       }, () => new Error('MARKET_STORE_BUSY'));
     },
   };

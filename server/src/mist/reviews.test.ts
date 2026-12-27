@@ -130,3 +130,28 @@ it('uses the dedicated claim approval scope for assigned reviewers without grant
  const rows=await repo.listReviews(reviewerActor);expect(rows).toHaveLength(1);expect(rows[0]).toMatchObject({requiredPermission:'aftersales:approve',canDecide:true,title:'CLM-2026-0001 · 退货退款'});await expect(repo.get(reviewerActor,wid)).rejects.toMatchObject({status:404});
  auth.users.get('reviewer')!.permissions=['aftersales:write'];expect(await repo.listReviews(reviewerActor)).toEqual([]);
 });
+
+it('[Wave G2 P1-3] keeps a pending non-main review decidable via active reviewer fallback when the original requester leaves',async()=>{
+ observed.unavailable.add('owner');
+ const list=await repo.listReviews(testActor('reviewer'));
+ expect(list).toHaveLength(1);
+ expect(list[0]).toMatchObject({id:'review-1',kind:'quotation',canDecide:true});
+ const decided=await repo.decideReview(testActor('reviewer'),wid,'review-1',{requestId:'fallback-non-main',expectedRevision:0,decision:'approved',note:'原申请人离职后由现审批人接续通过'});
+ expect(decided.receipt.revision).toBe(1);
+ expect(db.workspaces.get(wid).state.reviewTasks[0].status).toBe('approved');
+});
+
+it('[Wave G2 P1-4] blocks a revoked frozen reviewer from downloading pending reviewFile attachments while preserving completed history access',async()=>{
+ seedMainReview();
+ const uploaded=await repo.upload(testActor('owner'),wid,{requestId:'upload-rev-file',expectedRevision:0},{bytes:Buffer.from('confidential-order-pdf'),name:'po.pdf',mimeType:'application/pdf'});
+ const fileId=String(uploaded.receipt.result.fileId||uploaded.receipt.result.id);
+ db.workspaces.get(wid).state.reviewTasks[0].fileIds=[fileId];
+ // Active main reviewer still allowed
+ expect((await repo.reviewFile(testActor('reviewer'),wid,'order:round-1',fileId)).bytes.toString()).toBe('confidential-order-pdf');
+ // Revoke main approval authority -> pending reviewFile must be denied (404)
+ observed.mainReviewers=[];
+ await expect(repo.reviewFile(testActor('reviewer'),wid,'order:round-1',fileId)).rejects.toMatchObject({status:404});
+ // Once decided, frozen reviewerIds audit trail remains readable
+ db.workspaces.get(wid).state.reviewTasks[0].status='approved';
+ expect((await repo.reviewFile(testActor('reviewer'),wid,'order:round-1',fileId)).bytes.toString()).toBe('confidential-order-pdf');
+});

@@ -4,6 +4,7 @@
  * - 按「PO/合同号 + 客户」自动聚合多行条目为草稿订单，并生成可直接提交 `order.create` 的载荷。
  */
 import { addToMapRounded } from '../../../../server/src/shared/numericMap';
+import { assertSafeZipContainer } from '../../../../components/mist/zipSafety';
 import { interfaceLocale, ui, uiText } from '../../../../services/interfaceLanguage';
 import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { createOrderGovernance, type OrderGovernanceFields, type OrderGovernanceInput } from '../../../../server/src/shared/mistOrderGovernance';
@@ -21,6 +22,7 @@ export const MAX_SPREADSHEET_FILE_MB = 16;
 export const MAX_SPREADSHEET_FILE_BYTES = MAX_SPREADSHEET_FILE_MB * 1024 * 1024;
 export const MAX_SPREADSHEET_ROWS = 20_000;
 export const MAX_SPREADSHEET_COLS = 200;
+export const MAX_SPREADSHEET_SHEETS = 30;
 export const HEADER_SCAN_MAX_ROWS = 30;
 const MAX_SPREADSHEET_CELLS = 1_000_000;
 const MAX_MERGE_CELLS_PER_RANGE = 500;
@@ -902,6 +904,7 @@ export async function parseSpreadsheetWorkbook(
   if (lower.endsWith('.csv')) {
     return makeSingleSheetWorkbookResult(parseCsvText(decodeCsvBytes(bytes)), 'CSV');
   }
+  assertSafeZipContainer(bytes);
   const XLSX = await loadXlsx();
   let workbook: import('xlsx').WorkBook;
   try {
@@ -915,7 +918,7 @@ export async function parseSpreadsheetWorkbook(
   } catch {
     throw new Error(uiText('无法解析表格文件，请确认文件为有效的 .xlsx、.xls 或 .csv 格式'));
   }
-  const sheetNames = workbook.SheetNames ?? [];
+  const sheetNames = (workbook.SheetNames ?? []).slice(0, MAX_SPREADSHEET_SHEETS);
   if (!sheetNames.length) {
     throw new Error(uiText('表格中未找到工作表'));
   }
@@ -987,6 +990,7 @@ export async function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | s
   if (lower.endsWith('.csv')) {
     return parseCsvText(decodeCsvBytes(bytes));
   }
+  assertSafeZipContainer(bytes);
   const XLSX = await loadXlsx();
   let workbook: import('xlsx').WorkBook;
   try {

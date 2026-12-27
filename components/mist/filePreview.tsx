@@ -4,6 +4,7 @@ import type { LucideIcon } from 'lucide-react';
 import { ChevronLeft, ChevronRight, Download, File as FileIcon, FileQuestion, FileSpreadsheet, FileText, FileVideo, Image as ImageIcon, Maximize, Minus, Music, Plus, RotateCw, X } from 'lucide-react';
 import { Banner, Button, EmptyState, IconButton, Skeleton, Tile, useTabNavigation } from './primitives';
 import { Portal, useModalFocus } from './overlays';
+import { assertSafeZipContainer, ZipSafetyError } from './zipSafety';
 
 /* ═══════════════════════════════════════════════════════════════════
    附件在线预览：点击附件名称先预览，下载是旁边的独立动作。
@@ -1016,6 +1017,7 @@ function sanitizeDocxTree(root: HTMLElement) {
   walk(root);
 }
 
+const MAX_DOCX_BYTES = 20 * 1024 * 1024;
 function DocxView({ blob, onFail }: RendererProps) {
   const host = React.useRef<HTMLDivElement>(null), [ready, setReady] = React.useState(false);
   React.useEffect(() => {
@@ -1024,6 +1026,13 @@ function DocxView({ blob, onFail }: RendererProps) {
     el.replaceChildren();
     (async () => {
       try {
+        if (blob.size > MAX_DOCX_BYTES) {
+          if (live) onFail(uiText('Word 文档超过 20 MB，请下载后用 Word 打开'));
+          return;
+        }
+        const bytes = await readBlobBytes(blob);
+        if (!live) return;
+        assertSafeZipContainer(bytes);
         const { renderAsync } = await import('docx-preview'); if (!live) return;
         const offscreen = document.createElement('div');
         await renderAsync(blob, offscreen, undefined, {
@@ -1040,7 +1049,11 @@ function DocxView({ blob, onFail }: RendererProps) {
         if (!live) return;
         el.replaceChildren(...Array.from(offscreen.childNodes));
         setReady(true);
-      } catch { if (live) onFail(uiText('Word 文档无法解析，请下载后用 Word 打开')); }
+      } catch (err) {
+        if (live) {
+          onFail(err instanceof ZipSafetyError ? uiText(err.message) : uiText('Word 文档无法解析，请下载后用 Word 打开'));
+        }
+      }
     })();
     return () => { live = false; el.replaceChildren(); };
   }, [blob]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1091,7 +1104,7 @@ export function decodePreviewTextBytes(bytes: Uint8Array, options?: { stream?: b
   }
 }
 
-const MAX_ROWS = 1000, MAX_COLS = 60;
+const MAX_ROWS = 1000, MAX_COLS = 60, MAX_SHEET_BYTES = 16 * 1024 * 1024, MAX_PREVIEW_SHEETS = 30;
 const colName = (i: number) => { let s = ''; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
 function SheetView({ blob, name, mimeType, onFail }: RendererProps) {
   const [book, setBook] = React.useState<{ names: string[]; rows: Record<string, string[][]>; truncated: Record<string, boolean> } | null>(null), [sheet, setSheet] = React.useState('');
@@ -1101,7 +1114,10 @@ function SheetView({ blob, name, mimeType, onFail }: RendererProps) {
     setBook(null);
     (async () => {
       try {
-        const XLSX = await import('xlsx');
+        if (blob.size > MAX_SHEET_BYTES) {
+          if (live) onFail(uiText('表格文件超过 16 MB，请下载后用 Excel 打开'));
+          return;
+        }
         const ext = extOf(name);
         const mime = normalizeMime(mimeType || blob.type);
         const isBinarySheetExt = ext === 'xlsx' || ext === 'xlsm' || ext === 'xls' || ext === 'ods';
@@ -1109,17 +1125,24 @@ function SheetView({ blob, name, mimeType, onFail }: RendererProps) {
         const isDelimited = isTsv || ext === 'csv' || (!isBinarySheetExt && mime === 'text/csv');
         const bytes = await readBlobBytes(blob);
         if (!live) return;
+        if (!isDelimited) assertSafeZipContainer(bytes);
+        const XLSX = await import('xlsx');
+        if (!live) return;
         const wb = isDelimited
           ? XLSX.read(decodePreviewTextBytes(bytes), {
               type: 'string',
               raw: true,
+              cellHTML: false,
+              cellFormula: false,
               sheetRows: MAX_ROWS + 1,
               ...(isTsv ? { FS: '\t' } : {}),
             } as any)
-          : XLSX.read(bytes, { type: 'array', cellDates: false, sheetRows: MAX_ROWS + 1 });
-        const rows: Record<string, string[][]> = {}, truncated: Record<string, boolean> = {};
-        for (const n of wb.SheetNames) {
-          const ws = wb.Sheets[n];
+          : XLSX.read(bytes, { type: 'array', cellDates: false, cellHTML: false, cellFormula: false, sheetRows: MAX_ROWS + 1 });
+        const sheetNames = wb.SheetNames.slice(0, MAX_PREVIEW_SHEETS);
+        const rows: Record<string, string[][]> = Object.create(null);
+        const truncated: Record<string, boolean> = Object.create(null);
+        for (const n of sheetNames) {
+          const ws = wb.Sheets && Object.prototype.hasOwnProperty.call(wb.Sheets, n) ? wb.Sheets[n] : undefined;
           const ref = ws?.['!ref'];
           const fullRef = (ws as Record<string, unknown> | undefined)?.['!fullref'];
           const decodedRef = typeof ref === 'string' ? XLSX.utils.decode_range(ref) : null;
@@ -1155,8 +1178,12 @@ function SheetView({ blob, name, mimeType, onFail }: RendererProps) {
           truncated[n] = refHasMoreRows || refHasMoreCols || all.length > MAX_ROWS || used.length > MAX_ROWS || used.some(r => r.length > MAX_COLS);
           rows[n] = used.slice(0, MAX_ROWS).map(r => r.slice(0, MAX_COLS).map(v => String(v ?? '')));
         }
-        if (!live) return; setBook({ names: wb.SheetNames, rows, truncated }); setSheet(wb.SheetNames[0] || '');
-      } catch { if (live) onFail(uiText('表格无法解析，请下载后用 Excel 打开')); }
+        if (!live) return; setBook({ names: sheetNames, rows, truncated }); setSheet(sheetNames[0] || '');
+      } catch (err) {
+        if (live) {
+          onFail(err instanceof ZipSafetyError ? uiText(err.message) : uiText('表格无法解析，请下载后用 Excel 打开'));
+        }
+      }
     })();
     return () => { live = false; };
   }, [blob, name, mimeType]); // eslint-disable-line react-hooks/exhaustive-deps

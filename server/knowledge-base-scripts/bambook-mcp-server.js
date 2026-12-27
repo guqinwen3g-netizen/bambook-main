@@ -22,12 +22,18 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { execFile } = require('child_process');
 const readline = require('readline');
 
 // ========== 配置 ==========
-const WORKSPACE_ROOT = process.env.BAMBOOK_KB_DIR || path.resolve(__dirname, '../../knowledge-base');
+const WORKSPACE_ROOT = path.resolve(process.env.BAMBOOK_KB_DIR || path.resolve(__dirname, '../../knowledge-base'));
 const PROJECT_NAME = 'Bambook';
+const MAX_SEARCH_DEPTH = 12;
+const MAX_SEARCH_FILE_BYTES = 1024 * 1024;
+const MAX_SEARCH_RESULTS = 500;
+const MAX_PATTERN_LEN = 200;
+const MAX_STDOUT_BYTES = 10000;
+const MAX_STDERR_BYTES = 1000;
 // ==========================
 
 // MCP 协议处理
@@ -54,19 +60,85 @@ function sendNotification(method, params) {
 }
 
 // ========== 工具函数 ==========
-function normalizePath(inputPath) {
-  // 安全检查：防止路径遍历
-  let resolved = inputPath;
-  if (!path.isAbsolute(inputPath)) {
-    resolved = path.join(WORKSPACE_ROOT, inputPath);
+function isWithinRoot(rootPath, candidatePath) {
+  const rel = path.relative(rootPath, candidatePath);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function realWorkspaceRoot() {
+  try {
+    return fs.realpathSync(WORKSPACE_ROOT);
+  } catch {
+    return WORKSPACE_ROOT;
   }
-  
-  // 确保路径在 WORKSPACE_ROOT 内
-  const normalized = path.normalize(resolved);
-  if (!normalized.startsWith(WORKSPACE_ROOT)) {
-    throw new Error('路径必须在工作目录内: ' + WORKSPACE_ROOT);
+}
+
+function normalizePath(inputPath, { allowMissingLeaf = false } = {}) {
+  if (typeof inputPath !== 'string' || !inputPath.trim() || inputPath.includes('\0')) {
+    throw new Error('文件路径无效');
   }
-  return normalized;
+  const root = realWorkspaceRoot();
+  const resolved = path.isAbsolute(inputPath)
+    ? path.resolve(inputPath)
+    : path.resolve(root, inputPath);
+
+  if (!isWithinRoot(root, resolved)) {
+    throw new Error('路径必须在工作目录内: ' + root);
+  }
+
+  // 解析已存在祖先目录的真实路径，彻底拦截符号链接逃逸与兄弟目录前缀穿越。
+  if (fs.existsSync(resolved)) {
+    const real = fs.realpathSync(resolved);
+    if (!isWithinRoot(root, real)) {
+      throw new Error('符号链接目标越出工作目录边界');
+    }
+    return real;
+  }
+  if (!allowMissingLeaf) {
+    return resolved;
+  }
+  let cursor = path.dirname(resolved);
+  while (cursor && !fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  if (fs.existsSync(cursor)) {
+    const realAncestor = fs.realpathSync(cursor);
+    if (!isWithinRoot(root, realAncestor)) {
+      throw new Error('目标目录符号链接越出工作目录边界');
+    }
+  }
+  return resolved;
+}
+
+function escapeRegexLiteral(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function parseSafeArgv(command) {
+  if (typeof command !== 'string' || !command.trim() || command.length > 512) return null;
+  // 禁止一切 shell 控制/管道/重定向/命令替换元字符
+  if (/[;&|`$<>()\r\n\0\\]/.test(command)) return null;
+  const tokens = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) { tokens.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (quote) return null;
+  if (cur) tokens.push(cur);
+  return tokens.length ? tokens : null;
 }
 
 // ========== MCP 工具定义 ==========
@@ -110,7 +182,7 @@ const tools = {
       required: ['filePath', 'content']
     },
     handler: async ({ filePath, content, append }) => {
-      const fullPath = normalizePath(filePath);
+      const fullPath = normalizePath(filePath, { allowMissingLeaf: true });
       const dir = path.dirname(fullPath);
       
       // 确保目录存在
@@ -172,26 +244,29 @@ const tools = {
       required: ['pattern', 'target_directory']
     },
     handler: async ({ pattern, target_directory, recursive }) => {
+      if (typeof pattern !== 'string' || !pattern || pattern.length > MAX_PATTERN_LEN) {
+        throw new Error('搜索模式无效或过长');
+      }
       const results = [];
       const searchDir = normalizePath(target_directory);
-      
-      function matchesPattern(name, p) {
-        const regex = new RegExp('^' + p.replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
-        return regex.test(name);
-      }
-      
-      function walk(dir) {
+      const regex = new RegExp('^' + escapeRegexLiteral(pattern).replace(/\\\*/g, '[^/]*').replace(/\\\?/g, '[^/]') + '$');
+      const root = realWorkspaceRoot();
+
+      function walk(dir, depth) {
+        if (depth > MAX_SEARCH_DEPTH || results.length >= MAX_SEARCH_RESULTS) return;
         try {
           const entries = fs.readdirSync(dir, { withFileTypes: true });
           for (const entry of entries) {
+            if (results.length >= MAX_SEARCH_RESULTS) break;
+            if (entry.isSymbolicLink()) continue;
             const fullPath = path.join(dir, entry.name);
             if (entry.isDirectory() && recursive) {
-              walk(fullPath);
-            } else if (entry.isFile() && matchesPattern(entry.name, pattern)) {
+              walk(fullPath, depth + 1);
+            } else if (entry.isFile() && regex.test(entry.name)) {
               results.push({
                 name: entry.name,
                 path: fullPath,
-                relative: path.relative(WORKSPACE_ROOT, fullPath)
+                relative: path.relative(root, fullPath)
               });
             }
           }
@@ -199,9 +274,9 @@ const tools = {
           // 忽略权限错误
         }
       }
-      
-      walk(searchDir);
-      return { results, count: results.length };
+
+      walk(searchDir, 0);
+      return { results, count: results.length, truncated: results.length >= MAX_SEARCH_RESULTS };
     }
   },
 
@@ -217,29 +292,38 @@ const tools = {
       },
       required: ['pattern', 'target_directory']
     },
-    handler: async ({ pattern, target_directory, outputMode }) => {
+    handler: async ({ pattern, target_directory }) => {
+      if (typeof pattern !== 'string' || !pattern || pattern.length > MAX_PATTERN_LEN) {
+        throw new Error('搜索关键词无效或过长');
+      }
       const results = [];
-      const regex = new RegExp(pattern);
+      const needle = pattern.toLowerCase();
       const searchDir = normalizePath(target_directory);
-      
-      function walk(dir) {
+      const root = realWorkspaceRoot();
+
+      function walk(dir, depth) {
+        if (depth > MAX_SEARCH_DEPTH || results.length >= MAX_SEARCH_RESULTS) return;
         try {
           const entries = fs.readdirSync(dir, { withFileTypes: true });
           for (const entry of entries) {
+            if (results.length >= MAX_SEARCH_RESULTS) break;
+            if (entry.isSymbolicLink()) continue;
             const fullPath = path.join(dir, entry.name);
             if (entry.isDirectory()) {
-              walk(fullPath);
+              walk(fullPath, depth + 1);
             } else if (entry.isFile()) {
               try {
+                const st = fs.statSync(fullPath);
+                if (st.size > MAX_SEARCH_FILE_BYTES) continue;
                 const content = fs.readFileSync(fullPath, 'utf-8');
-                if (regex.test(content)) {
+                if (content.toLowerCase().includes(needle)) {
                   results.push({
                     path: fullPath,
-                    relative: path.relative(WORKSPACE_ROOT, fullPath)
+                    relative: path.relative(root, fullPath)
                   });
                 }
               } catch (e) {
-                // 忽略二进制文件
+                // 忽略二进制或不可读文件
               }
             }
           }
@@ -247,9 +331,9 @@ const tools = {
           // 忽略权限错误
         }
       }
-      
-      walk(searchDir);
-      return { results, count: results.length };
+
+      walk(searchDir, 0);
+      return { results, count: results.length, truncated: results.length >= MAX_SEARCH_RESULTS };
     }
   },
 
@@ -266,52 +350,87 @@ const tools = {
     },
     handler: async ({ command, cwd }) => {
       return new Promise((resolve) => {
-        const workDir = cwd ? normalizePath(cwd) : WORKSPACE_ROOT;
-        
-        // 安全检查：只允许特定命令
-        const allowedCommands = ['node', 'npm', 'git', 'ls', 'cat', 'grep', 'find', 'echo', 'pwd', 'cd', 'ls -la', 'git status'];
-        const cmdName = command.split(' ')[0];
-        
-        if (!allowedCommands.some(c => command.startsWith(c))) {
+        const workDir = cwd ? normalizePath(cwd) : realWorkspaceRoot();
+        const argv = parseSafeArgv(command);
+        const ALLOWED_BINS = new Map([
+          ['git', new Set(['status', 'log', 'diff', 'branch'])],
+          ['ls', null],
+          ['pwd', null],
+        ]);
+        if (!argv || !ALLOWED_BINS.has(argv[0])) {
           resolve({
             success: false,
-            error: '命令未在白名单中允许',
-            allowed: allowedCommands
+            error: '命令未在只读白名单中允许（仅支持 git status/log/diff/branch、ls、pwd，禁止 shell 元字符）',
+            allowed: ['git status', 'git log', 'git diff', 'git branch', 'ls', 'pwd']
           });
           return;
         }
-        
-        const child = spawn('/bin/zsh', ['-c', command], {
+        const allowedSubs = ALLOWED_BINS.get(argv[0]);
+        if (allowedSubs && !allowedSubs.has(argv[1])) {
+          resolve({
+            success: false,
+            error: '子命令未在只读白名单中允许',
+            allowed: [...allowedSubs].map(s => `${argv[0]} ${s}`)
+          });
+          return;
+        }
+        if (argv[0] === 'git' && argv.some(a => a === '-c' || a.startsWith('--exec-path') || a.startsWith('--git-dir') || a.startsWith('--work-tree') || a === '-C')) {
+          resolve({ success: false, error: '禁止传入可更改执行路径或配置的 git 参数' });
+          return;
+        }
+
+        const safeEnv = {
+          PATH: process.env.PATH || '/usr/bin:/bin:/usr/local/bin',
+          LANG: process.env.LANG || 'en_US.UTF-8',
+          HOME: workDir,
+        };
+        const child = execFile(argv[0], argv.slice(1), {
           cwd: workDir,
-          env: { ...process.env, HOME: process.env.HOME }
+          env: safeEnv,
+          shell: false,
+          maxBuffer: MAX_STDOUT_BYTES * 2,
         });
-        
+
         let stdout = '';
         let stderr = '';
-        
-        child.stdout.on('data', (data) => { stdout += data.toString(); });
-        child.stderr.on('data', (data) => { stderr += data.toString(); });
-        
+        let settled = false;
+        const finish = (payload) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(payload);
+        };
+
+        child.stdout?.on('data', (data) => {
+          if (stdout.length < MAX_STDOUT_BYTES) {
+            stdout += data.toString().slice(0, MAX_STDOUT_BYTES - stdout.length);
+          }
+        });
+        child.stderr?.on('data', (data) => {
+          if (stderr.length < MAX_STDERR_BYTES) {
+            stderr += data.toString().slice(0, MAX_STDERR_BYTES - stderr.length);
+          }
+        });
+
         child.on('close', (code) => {
-          resolve({
+          finish({
             success: code === 0,
             exitCode: code,
-            stdout: stdout.substring(0, 10000), // 限制输出长度
-            stderr: stderr.substring(0, 1000)
+            stdout,
+            stderr,
           });
         });
-        
+
         child.on('error', (err) => {
-          resolve({
+          finish({
             success: false,
             error: err.message
           });
         });
-        
-        // 超时保护
-        setTimeout(() => {
-          child.kill();
-          resolve({
+
+        const timer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+          finish({
             success: false,
             error: '命令执行超时（30秒）'
           });

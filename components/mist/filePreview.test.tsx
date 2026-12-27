@@ -254,7 +254,8 @@ describe('DocxView 同源 XSS 防护与离屏净化', () => {
       ].join('');
     });
 
-    const blob = new Blob(['PK\x03\x04'], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    const minimalEmptyZip = new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]);
+    const blob = new Blob([minimalEmptyZip], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
     mount([{ id: 'doc-1', name: '工艺说明.docx' }], async () => blob);
     await flush();
 
@@ -349,13 +350,22 @@ describe('DocxView 同源 XSS 防护与离屏净化', () => {
       await pending.promise;
       container.innerHTML = '<p>晚到内容</p>';
     });
-    const blob = new Blob(['PK\x03\x04']);
+    const minimalEmptyZip = new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]);
+    const blob = new Blob([minimalEmptyZip]);
     mount([{ id: 'doc-cancel', name: '延迟文档.docx' }], async () => blob);
     await flush();
     act(() => root.unmount());
     await act(async () => { pending.resolve(); });
     await flush();
     expect(document.body.textContent).not.toContain('晚到内容');
+  });
+
+  it('截断或损坏的 ZIP 魔数 DOCX 在调用 docx-preview 前即被预检拦截', async () => {
+    const blob = new Blob(['PK\x03\x04'], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    mount([{ id: 'doc-bad-zip', name: '损坏文档.docx' }], async () => blob);
+    await flush();
+    expect(docxMock.renderAsync).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('文档压缩结构不完整');
   });
 });
 
