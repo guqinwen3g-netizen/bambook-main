@@ -130,6 +130,18 @@ describe('Global DOM coverage & safety guardrails for UI-Agent', () => {
     expect(resolveGuideElement('field:关联单据链接', root)).toBe(detailLink);
     expect(isSensitiveElement(viewReceiptBtn)).toBe(false);
     expect(isSensitiveElement(compoundWriteBtn)).toBe(true);
+
+    // Phase 4: compound write-verb evasion variants must all remain behind confirm_gate
+    for (const evasionLabel of ['查看后直接删除', '查看且确认提交', '查看然后付款', '前往删除订单', '去处理作废单据']) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = evasionLabel;
+      expect(isSensitiveElement(btn), evasionLabel).toBe(true);
+    }
+    const navPayBtn = document.createElement('button');
+    navPayBtn.type = 'button';
+    navPayBtn.textContent = '前往付款与收款';
+    expect(isSensitiveElement(navPayBtn)).toBe(false);
   });
 
   it('scans & resolves Portal ActionMenu [role="menuitem"] and blocks dangerous menu items via confirm_gate in select flow', async () => {

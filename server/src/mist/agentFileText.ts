@@ -1128,7 +1128,16 @@ export async function extractFileText(file: { name: string; mimeType: string }, 
     return runOfficeExtract(office, bytes, limit);
   }
   if (isLegacyXls) {
-    const isOle2 = bytes.length >= 8 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+    const isOle2 =
+      bytes.length >= 8
+      && bytes[0] === 0xd0
+      && bytes[1] === 0xcf
+      && bytes[2] === 0x11
+      && bytes[3] === 0xe0
+      && bytes[4] === 0xa1
+      && bytes[5] === 0xb1
+      && bytes[6] === 0x1a
+      && bytes[7] === 0xe1;
     const isZip = isZipBytes(bytes);
     const isBiff = bytes.length >= 4 && bytes[0] === 0x09 && (bytes[1] === 0x00 || bytes[1] === 0x02 || bytes[1] === 0x04 || bytes[1] === 0x08);
     if (isZip) {

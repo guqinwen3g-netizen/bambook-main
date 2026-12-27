@@ -433,7 +433,9 @@ const HARD_COMMIT_OVERRIDE_CN_RE = /(?:提交|保存|批准|通过|确认|删除
 const HARD_COMMIT_OVERRIDE_EN_RE = /(?:^|[._\-\s:/])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|resend|release|reconcile|settle|revoke|disable|freeze|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|writeoff|write[\s_-]?off|deduct|post|archive|withdraw|clear|destroy|logout|disconnect|reset-password)(?:$|[._\-\s:/])/i;
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
 const BENIGN_READONLY_VIEW_TEXT_RE = /^(?:查看|浏览|预览|展开|收起|筛选|回到|返回|前往|切换至?|跳转到?|去处理|去查看)[^，,。；;]{0,24}$/;
-const COMPOUND_WRITE_VERB_RE = /并\s*(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|放行|核销|结账|退回|驳回|签发|归档)/;
+const COMPOUND_WRITE_VERB_RE = /(?:(?:并|且|后|然后|再|立即|直接|马上|顺便)\s*(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|放行|核销|结账|退回|驳回|签发|归档|撤销|撤回|停用|冻结|冲回|红冲|取消))|(?:^(?:前往|去处理|跳转至?|切换到?)\s*(?:删除|作废|清空|销毁|停用|冻结|撤销|撤回|冲回|红冲|驳回|拒绝|提交审批|批准|打款|发信))/;
+const WIZARD_NEXT_BTN_RE = /^(?:editor|quotation-editor|shipments|order-create|dev-create)\.next$/i;
+const WIZARD_SUBMIT_BTN_RE = /^(?:editor|quotation-editor|shipments|order-create|dev-create)\.submit$/i;
 // 精确核实的纯导航与纯开窗白名单（仅切换页面或打开弹窗，实际写库受弹窗内 data-ai-sensitive="true" 保护）
 const EXPLICIT_SAFE_OPENER_OR_NAV_RE =
   /^(?:nav\.[a-z0-9._-]+|topbar\.search|page\.back|unsaved\.stay|editor\.(?:back|prev|next|close)|pagination\.(?:prev|next|page)|(?:orders|quotations|development|crm|calendar|customs|shipments|procurement|samples|products|suppliers|seasons|relations|claims|risks|marketing|bom)\.create|(?:hr\.create-(?:dept|team)|admin\.create-account|admin\.seals-register)|(?:cockpit\.new-(?:dev|task)|home\.(?:new-dev|new-todo|approvals)|order-source\.manual|orders\.bulk-import|order-detail\.(?:edit|docs|contract|procurement|shipment)|pricing\.fabric\.import-materials|dev-detail\.(?:order|sample)|products\.import|invoices\.import|data-center\.import(?:\.[a-z0-9_-]+)?)|finance\.(?:voucher-export|register-receipt|register-payment|domestic-invoice|fx-period-rate|fx-reval|period-close|period-reopen|payables\.(?:import-opening|register-bill|register-plan|submit-settlement|request-payment))|invoices\.(?:confirm|collect)|inventory\.(?:receive-other|issue|transfer|count)|production\.release|customs\.(?:rebate-file|lc-create)|claims\.(?:submit-approval|execute|credit-apply|credit-refund)|risks\.(?:register-signal|ack|plan|close)|documents\.(?:register|generate)|emails\.compose)$/i;
@@ -953,7 +955,7 @@ function isValidGuideStep(step: MistAssistantGuideStep, allowedKeys: ReadonlySet
 const PURE_NAVIGATION_VERB_RE = /(?:切[换到至]|去看看|去看|前往|进入|打开|带我(?:去|进|看)|转到|跳[转到]?|回到|返回|\b(?:go\s+to|open|switch\s+to|navigate\s+to|take\s+me\s+to|back\s+to)\b)/i;
 const PURE_NAVIGATION_EN_QUERY_RE = /\b(?:how\s+many|count|total|status|overdue|summary|summarize|analyze|compare|query|why|what|which|pending|check\s+status|list|show|tell|details|explain|report)\b/i;
 const PURE_NAVIGATION_ZH_QUERY_RE = /(?:待审|超期|逾期|列出|统计|汇总|核对|对比|分析|明细|多少|几[张条个项票笔]|为什么|怎么|如何)/;
-const ALREADY_EXECUTED_CLAIM_ZH_RE = /(?:已(?:经)?(?:为[你您]|帮[你您]|替[你您])?(?:[把将].{0,30}?)?(?:改[成为]|修改[成为]?|更新[成为]?|换[成为]|变更[成为]?|切换[成为]?|调整[成为]?|设置[成为]?|设为|写入|填[写好入]|选[择中好了]|提交|保存|批准|通过|确认|删除|作废|发送|放行|取消|执行|完成)|完成(?:了)?(?:修改|更新|提交|保存|删除|发送|操作))/;
+const ALREADY_EXECUTED_CLAIM_ZH_RE = /(?:已(?:经)?(?:为[你您]|帮[你您]|替[你您])?(?:[把将].{0,30}?)?(?:点击|点选|按下)?(?:改[成为]|修改[成为]?|更新[成为]?|换[成为]|变更[成为]?|切换[成为]?|调整[成为]?|设置[成为]?|设为|写入|填[写好入]|选[择中好了]|提交|保存|批准|通过|确认|删除|作废|发送|放行|取消|执行|完成)|完成(?:了)?(?:修改|更新|提交|保存|删除|发送|操作)|(?:提交|保存|批准|确认|删除|作废|发送|放行|核销|付款|收款|开票|签发|取消|修改|更新|操作)成功)/;
 const ALREADY_EXECUTED_CLAIM_EN_RE = /\b(?:i(?:'ve| have)\s+)?(?:already\s+)?(?:changed|updated|modified|saved|submitted|deleted|approved|sent|confirmed|switched|set|applied|created|executed|completed|edited)\b/i;
 const ALREADY_MENTIONS_CONFIRM_GATE_RE = /(?:停在.{0,12}(?:确认|门禁|按钮)|待[你您]?.{0,12}(?:核对|确认|点击|审批)|请[你您]?.{0,12}(?:核对|确认|亲自)|尚未自动|review\s+and\s+confirm|awaiting\s+(?:your\s+)?confirmation|not\s+(?:been\s+)?applied\s+automatically)/i;
 
@@ -972,11 +974,37 @@ function isPureNavigationCommand(message: string): boolean {
  * 强校验提取回答末尾的 ```bambook-guide``` 结构化步骤块，支持按 pageTargets 的 label 归一化自动纠偏，
  * 严禁放行非白名单及元入口 key，对敏感 click 强制降级为 confirm_gate，返回干净正文与有效步骤。
  */
+function synthesizeWizardReviewConfirmGate(
+  allowedKeys: ReadonlySet<string>,
+  pageTargets: readonly MistAssistantPageTarget[] | undefined,
+  userMessage: string,
+): MistAssistantGuideStep | null {
+  if (!pageTargets?.length || TEACHING_GUIDED_INTENT_RE.test(userMessage)) return null;
+  if (pageTargets.some(pt => WIZARD_NEXT_BTN_RE.test(pt.key) && pt.disabled !== true)) return null;
+  if (pageTargets.some(pt => pt.kind === 'input' && pt.disabled !== true && !pt.currentValue?.trim())) return null;
+  const submitTarget = pageTargets.find(
+    pt => WIZARD_SUBMIT_BTN_RE.test(pt.key)
+      && pt.disabled !== true
+      && allowedKeys.has(pt.key)
+      && !isDisallowedPageTargetKey(pt.key),
+  );
+  if (!submitTarget) return null;
+  const label = submitTarget.label?.trim() || '确认提交';
+  const step: MistAssistantGuideStep = {
+    target: submitTarget.key,
+    title: label.slice(0, 24),
+    tip: '内容已填齐，请核对后由本人亲自点击提交',
+    action: 'confirm_gate',
+    requiresConfirm: true,
+  };
+  return isValidGuideStep(step, allowedKeys) ? step : null;
+}
+
 export function extractGuideSteps(
   answer: string,
   allowedKeys: ReadonlySet<string>,
   pageTargets?: readonly MistAssistantPageTarget[],
-  context?: { currentView?: string; message?: string },
+  context?: { currentView?: string; message?: string; continuationMode?: boolean },
 ): { text: string; guideSteps: MistAssistantGuideStep[] } {
   const { text, guideSteps } = extractGuideStepsInternal(answer, allowedKeys, pageTargets, context);
   return { text, guideSteps };
@@ -986,15 +1014,20 @@ function extractGuideStepsInternal(
   answer: string,
   allowedKeys: ReadonlySet<string>,
   pageTargets?: readonly MistAssistantPageTarget[],
-  context?: { currentView?: string; message?: string },
+  context?: { currentView?: string; message?: string; continuationMode?: boolean },
 ): { text: string; guideSteps: MistAssistantGuideStep[]; downgradedConfirmGate: boolean } {
   // Hard-cap raw LLM output at 64,000 chars before regex scanning so runaway replies cannot stall parsing.
   // When over the cap, skip GUIDE_BLOCK_RE entirely and degrade safely to bounded plain text with empty guideSteps.
   if (answer.length > MAX_GUIDE_INPUT_LENGTH) {
     return { text: answer.slice(0, MAX_GUIDE_INPUT_LENGTH).trim(), guideSteps: [], downgradedConfirmGate: false };
   }
+  const fallbackConfirmGate = () => {
+    if (context?.continuationMode !== true) return [] as MistAssistantGuideStep[];
+    const step = synthesizeWizardReviewConfirmGate(allowedKeys, pageTargets, (context?.message ?? '').trim());
+    return step ? [step] : [];
+  };
   if (!answer.toLowerCase().includes(GUIDE_FENCE_KEYWORD)) {
-    return { text: answer.trim(), guideSteps: [], downgradedConfirmGate: false };
+    return { text: answer.trim(), guideSteps: fallbackConfirmGate(), downgradedConfirmGate: false };
   }
   const blocks: string[] = [];
   GUIDE_BLOCK_RE.lastIndex = 0;
@@ -1003,7 +1036,7 @@ function extractGuideStepsInternal(
     blocks.push((match[1] ?? '').trim());
   }
   if (!blocks.length) {
-    return { text: answer.trim(), guideSteps: [], downgradedConfirmGate: false };
+    return { text: answer.trim(), guideSteps: fallbackConfirmGate(), downgradedConfirmGate: false };
   }
 
   GUIDE_BLOCK_RE.lastIndex = 0;
@@ -1233,7 +1266,7 @@ function extractGuideStepsInternal(
         && guideSteps.every(s => s.action === 'fill' || s.action === 'select')
       ) {
         const nextBtnTarget = (pageTargets ?? []).find(
-          pt => /^(?:editor|quotation-editor|shipments|order-create)\.next$/i.test(pt.key) && pt.disabled !== true,
+          pt => WIZARD_NEXT_BTN_RE.test(pt.key) && pt.disabled !== true,
         );
         if (nextBtnTarget && allowedKeys.has(nextBtnTarget.key)) {
           const lastFill = guideSteps[guideSteps.length - 1];
@@ -1333,6 +1366,11 @@ function extractGuideStepsInternal(
 
       if (guideSteps.length > 0) break;
     }
+  }
+
+  if (guideSteps.length === 0) {
+    const synthesized = fallbackConfirmGate();
+    if (synthesized.length > 0) guideSteps.push(...synthesized);
   }
 
   return { text: cleanText, guideSteps, downgradedConfirmGate };
@@ -3705,7 +3743,7 @@ export async function runMistAssistant(
       && answer.length <= MAX_GUIDE_INPUT_LENGTH
       && GUIDE_FENCE_START_RE.test(answer);
     const extracted = usePageTargets
-      ? extractGuideStepsInternal(answer, allowedTargetKeys, body.pageTargets, { currentView: body.currentView, message: rawIntentForExtract })
+      ? extractGuideStepsInternal(answer, allowedTargetKeys, body.pageTargets, { currentView: body.currentView, message: rawIntentForExtract, continuationMode: isFastContinuation })
       : { text: answer.trim(), guideSteps: [], downgradedConfirmGate: false };
     let finalText = extracted.text;
     if (hadGuideFence && extracted.guideSteps.length === 0) {
