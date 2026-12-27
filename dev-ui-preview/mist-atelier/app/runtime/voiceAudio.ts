@@ -32,7 +32,7 @@ export class RealtimePcmPlayer {
   private playbackEpoch = 0;
   private playbackListener: ((playing: boolean) => void) | null = null;
   private lastReportedPlaying = false;
-  private blockedQueue: Array<{ epoch: number; samples: Float32Array }> = [];
+  private blockedQueue: Array<{ epoch: number; samples: Float32Array; enqueuedAt: number; overflowError?: Error }> = [];
 
   private constructor(context: AudioContext, sampleRate: number) {
     this.context = context;
@@ -210,26 +210,37 @@ export class RealtimePcmPlayer {
     if (this.currentState() === 'running') this.emitPlaybackState(true);
   }
 
-  private pushBlockedSamples(epoch: number, samples: Float32Array): void {
-    if (epoch !== this.playbackEpoch || this.currentState() === 'closed') return;
+  private pushBlockedSamples(epoch: number, samples: Float32Array): { epoch: number; samples: Float32Array; enqueuedAt: number; overflowError?: Error } | null {
+    if (epoch !== this.playbackEpoch || this.currentState() === 'closed') return null;
     if (this.blockedQueue.length >= MAX_BLOCKED_AUDIO_CHUNKS) {
       this.blockedQueue.shift();
     }
-    this.blockedQueue.push({ epoch, samples });
+    const entry = { epoch, samples, enqueuedAt: Date.now() };
+    this.blockedQueue.push(entry);
+    return entry;
   }
 
   private drainBlockedQueue(): void {
     if (!this.blockedQueue.length || this.currentState() !== 'running') return;
     const items = this.blockedQueue;
     this.blockedQueue = [];
+    const now = Date.now();
     for (const item of items) {
       if (item.epoch !== this.playbackEpoch || this.currentState() !== 'running') break;
+      if (now - item.enqueuedAt > 15_000) continue;
       try {
         this.scheduleSamples(item.samples);
-      } catch {
-        break;
+      } catch (err) {
+        item.overflowError = err instanceof Error ? err : new Error(String(err));
       }
     }
+  }
+
+  /** 当外部 statechange/健康检查成功将 AudioContext 恢复至 running 时，立即排空此前暂存的音频帧，防止静默与跨轮错播。 */
+  flushBlockedIfRunning(): boolean {
+    if (this.currentState() !== 'running') return false;
+    this.drainBlockedQueue();
+    return true;
   }
 
   async enqueue(pcm16Base64: string): Promise<void> {
@@ -241,13 +252,14 @@ export class RealtimePcmPlayer {
     // Provider synthesis can arrive faster than playback. Keep a bounded queue
     // large enough for a normal spoken result, including a slower voice setting.
     if (this.nextStartTime - this.context.currentTime > 90) throw new Error('语音播放缓冲已满');
-    try {
+    if (this.currentState() !== 'running') {
+      // 先严格按到达序同步入队，再触发单飞 resume()，避免多帧并发等待恢复时乱序调度。
+      const entry = this.pushBlockedSamples(epoch, samples);
       await this.ensureRunning();
-    } catch (err) {
-      if ((err as { code?: string })?.code === VOICE_AUTOPLAY_BLOCKED_CODE) {
-        this.pushBlockedSamples(epoch, samples);
-      }
-      throw err;
+      if (epoch !== this.playbackEpoch || this.currentState() === 'closed') return;
+      this.drainBlockedQueue();
+      if (entry?.overflowError) throw entry.overflowError;
+      return;
     }
     if (epoch !== this.playbackEpoch || this.currentState() === 'closed') return;
     this.drainBlockedQueue();

@@ -442,7 +442,21 @@ const STATELESS_READ_TOOLS = new Set(['bambook_commands', 'bambook_manual']);
 const NON_READ_ONLY_TOOLS = new Set(['bambook_execute', 'bambook_task', 'bambook_preview']);
 const LOOP_WARN_THRESHOLD = 3;
 const LOOP_BREAK_THRESHOLD = 5;
+const LOOP_ANY_ERROR_WARN_THRESHOLD = 5;
+const LOOP_ANY_ERROR_BREAK_THRESHOLD = 8;
 const LOOP_WINDOW_STEPS = 10;
+
+/** 仅真正推进业务状态或等待状态的动作才视为“打破只读/空转循环窗口”；checkpoint/status 与 preview 均不重置。 */
+function isStateMutatingTaskTool(name: string, args: unknown): boolean {
+  if (name === 'bambook_execute') return true;
+  if (name === 'bambook_task') {
+    const action = typeof (args as Record<string, unknown> | undefined)?.action === 'string'
+      ? String((args as Record<string, unknown>).action)
+      : '';
+    return action !== '' && action !== 'checkpoint' && action !== 'status';
+  }
+  return false;
+}
 
 function stableLoopJson(value: unknown, depth = 0): string {
   if (depth > 8) return '"[Depth]"';
@@ -478,7 +492,7 @@ export function detectPlatformTaskLoop(
   options?: { lastAnsweredAt?: string },
 ): PlatformTaskLoopCheck {
   const answerMs = options?.lastAnsweredAt ? Date.parse(options.lastAnsweredAt) : NaN;
-  const completed: Array<{ name: string; argsKey: string; isError: boolean; resultSig: string; completedMs: number }> = [];
+  const completed: Array<{ name: string; argsKey: string; mutating: boolean; isError: boolean; resultSig: string; completedMs: number }> = [];
   for (const step of steps) {
     if (step.result === undefined) continue;
     const completedMs = step.completedAt ? Date.parse(step.completedAt) : Date.parse(step.at);
@@ -487,6 +501,7 @@ export function detectPlatformTaskLoop(
     completed.push({
       name: step.plan.name,
       argsKey: stableLoopJson(step.plan.arguments ?? {}),
+      mutating: isStateMutatingTaskTool(step.plan.name, step.plan.arguments),
       isError,
       resultSig: stepResultLoopSignature(step.result, isError),
       completedMs,
@@ -502,33 +517,41 @@ export function detectPlatformTaskLoop(
       consecutiveSameError++;
     }
     let windowSameError = 0;
+    let consecutiveAnyError = 0;
+    let countingConsecutiveAny = true;
     const start = Math.max(0, completed.length - LOOP_WINDOW_STEPS);
     for (let i = completed.length - 1; i >= start; i--) {
       const cur = completed[i];
-      if (!cur.isError && (cur.name === 'bambook_execute' || cur.name === 'bambook_task')) break;
+      if (countingConsecutiveAny) {
+        if (cur.isError) consecutiveAnyError++;
+        else countingConsecutiveAny = false;
+      }
+      if (!cur.isError && cur.mutating) break;
       if (cur.isError && cur.name === last.name && cur.argsKey === last.argsKey) windowSameError++;
     }
     const count = Math.max(consecutiveSameError, windowSameError);
-    if (count >= LOOP_BREAK_THRESHOLD) {
-      return { status: 'break', kind: 'error', count, toolName: last.name };
+    if (count >= LOOP_BREAK_THRESHOLD || consecutiveAnyError >= LOOP_ANY_ERROR_BREAK_THRESHOLD) {
+      return { status: 'break', kind: 'error', count: Math.max(count, consecutiveAnyError), toolName: last.name };
     }
-    if (count >= LOOP_WARN_THRESHOLD) {
+    if (count >= LOOP_WARN_THRESHOLD || consecutiveAnyError >= LOOP_ANY_ERROR_WARN_THRESHOLD) {
       return {
         status: 'warn',
         kind: 'error',
-        count,
+        count: Math.max(count, consecutiveAnyError),
         toolName: last.name,
-        hint: '检测到最近多次使用相同参数调用均返回错误。请立刻停止重复失败调用，核对参数或改用正确操作；若无法继续请直接向本人提问（question）或以失败收尾（finish）。',
+        hint: count >= LOOP_WARN_THRESHOLD
+          ? '检测到最近多次使用相同参数调用均返回错误。请立刻停止重复失败调用，核对参数或改用正确操作；若无法继续请直接向本人提问（question）或以失败收尾（finish）。'
+          : '检测到连续多步操作均返回错误且无有效进展。请立刻停止试错，先核对前置单据状态或向本人提问（question）确认，或以失败收尾（finish）。',
       };
     }
     return { status: 'ok' };
   }
-  if (!NON_READ_ONLY_TOOLS.has(last.name)) {
+  if (!last.mutating) {
     let sameNoProgressReads = 0;
     const start = Math.max(0, completed.length - LOOP_WINDOW_STEPS);
     for (let i = completed.length - 1; i >= start; i--) {
       const cur = completed[i];
-      if (NON_READ_ONLY_TOOLS.has(cur.name) && !cur.isError) break;
+      if (cur.mutating && !cur.isError) break;
       if (!cur.isError && cur.name === last.name && cur.argsKey === last.argsKey && cur.resultSig === last.resultSig) {
         sameNoProgressReads++;
       }
@@ -1182,6 +1205,7 @@ export class MistPlatformTaskWorker{
                   if(['waiting_time','waiting_condition','waiting_human','succeeded','failed','cancelled'].includes(result?.item?.state)){platformTaskStream.complete(streamKey);return;}
                   if(abort.signal.aborted)return;
                   phase='store';await this.repository.acknowledgePlatformTaskStep(actor,step.id,result);
+                  if(result?.error===true)break;
                 }
                 continue;
               }
@@ -1220,9 +1244,23 @@ export class MistPlatformTaskWorker{
       const controlAbort=isTaskControlAbort(abort.signal.reason)?abort.signal.reason.reason:undefined;
       if(controlAbort){
         platformTaskStream.complete(streamKey,controlAbort);
-      }else{
+      }else if(!this.enabled){
+        // 进程优雅停机：释放租约回 queued，不发 done/写墓碑，交由 platformTaskStream.closeAll() 通知前端无感重连。
         if(actor)await this.repository.releasePlatformTask(actor,issue).catch(()=>{});
-        platformTaskStream.complete(streamKey);
+      }else{
+        const releasedState=actor?await this.repository.releasePlatformTask(actor,issue).catch(()=>undefined):undefined;
+        if(releasedState==='queued'){
+          // 可重试瞬时故障已放回 queued：保留 SSE 订阅不断开且不写 60s 墓碑，仅重置残缺流缓冲并推送重试状态。
+          platformTaskStream.clear(streamKey);
+          if(issue){
+            platformTaskStream.setStatus(
+              streamKey,
+              issue==='model_response_invalid'?'小竹本轮处理遇到波动，稍后自动重试…':'小竹服务暂时繁忙，稍后自动重试…',
+            );
+          }
+        }else{
+          platformTaskStream.complete(streamKey,releasedState);
+        }
       }
     }
   }

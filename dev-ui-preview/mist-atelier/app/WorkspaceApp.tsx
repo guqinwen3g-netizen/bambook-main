@@ -1419,8 +1419,12 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     }
     lastUserIntentRef.current=content;
     // 新一轮提问或演示开始时，立即清掉页面上残留的旧引导光晕、待续接任务与过期接管横幅，防止界面卡在上一步高亮卡片上。
-    continuationControllerRef.current?.abort();
-    continuationControllerRef.current=null;
+    if(continuationControllerRef.current){
+      // 跨页续接请求同样占用服务端单用户并发槽位，中断续接后开启 429 自动短等重试。
+      supersededInFlight=true;
+      continuationControllerRef.current.abort();
+      continuationControllerRef.current=null;
+    }
     if(aiGuide.activeGuide||aiGuide.resumableTakeover)aiGuide.stopGuide();
     const replyKey=`reply-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
     const token=Symbol('assistant-run'),controller=new AbortController();aiRun.current=token;aiController.current=controller;aiActiveReplyKeyRef.current=replyKey;setAiBusy(true);
@@ -2445,7 +2449,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         minimized={aiMinimized}
         onMinimizedChange={setAiMinimized}
         contextSummary={{ pageLabel: pageContext.pageLabel, recordLabel: pageContext.recordLabel, statusSummary: pageContext.statusSummary, roleLabel: pageContext.roleLabel }}
-        onResumeTakeover={canAI && aiGuide.resumableTakeover ? () => aiGuide.resumeFromTakeover() : undefined}
+        onResumeTakeover={canAI && !aiBusy && aiGuide.resumableTakeover ? () => aiGuide.resumeFromTakeover() : undefined}
         onDismissTakeover={aiGuide.resumableTakeover ? aiGuide.dismissTakeover : undefined}
         guideBusy={aiBusy}
         guideActive={Boolean(aiGuide.activeGuide)}

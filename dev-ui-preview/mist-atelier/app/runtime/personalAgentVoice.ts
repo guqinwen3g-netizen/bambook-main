@@ -50,6 +50,7 @@ export function usePersonalAgentVoice(
   const pendingDemoRef = React.useRef<PendingVoiceUiDemo | null>(null);
   const demoSeqRef = React.useRef(0);
   const userSpeakingRef = React.useRef(false);
+  const userSpeakingAtRef = React.useRef(0);
   const onTaskRef = React.useRef(onTask); onTaskRef.current = onTask;
   const hasUnsavedChangesRef = React.useRef(hasUnsavedChanges); hasUnsavedChangesRef.current = hasUnsavedChanges;
   const currentPageRef = React.useRef(currentPage); currentPageRef.current = currentPage;
@@ -88,6 +89,7 @@ export function usePersonalAgentVoice(
   const dispose = React.useCallback(() => {
     generation.current++;
     userSpeakingRef.current = false;
+    userSpeakingAtRef.current = 0;
     lastSentPageRef.current = '';
     clearDemoTimer();
     const r = resources.current; resources.current = {};
@@ -196,6 +198,7 @@ export function usePersonalAgentVoice(
         if (!current() || resumingContext) return;
         const ctxState = context.state as string;
         if (ctxState === 'running') {
+          r.player?.flushBlockedIfRunning?.();
           setAudioBlocked(false);
           return;
         }
@@ -207,7 +210,10 @@ export function usePersonalAgentVoice(
             new Promise<void>(resolve => { timer = setTimeout(resolve, 250); }),
           ])
             .then(() => {
-              if (current() && (context.state as string) === 'running') setAudioBlocked(false);
+              if (current() && (context.state as string) === 'running') {
+                r.player?.flushBlockedIfRunning?.();
+                setAudioBlocked(false);
+              }
             })
             .catch(() => undefined)
             .finally(() => {
@@ -297,9 +303,9 @@ export function usePersonalAgentVoice(
             if (ctxState === 'suspended' || ctxState === 'interrupted') tryResumeContext();
             setState(r.player?.isPlaying() ? 'speaking' : 'listening');
           }, VOICE_HEALTH_CHECK_MS);
-        } else if (message.type === 'speech_started') { userSpeakingRef.current = true; r.player?.stop(); setState(prev => (prev === 'speaking' ? 'listening' : prev)); setReply(''); clearPendingUiDemo(); }
-        else if (message.type === 'speech_stopped') { r.player?.stop(); setState(prev => (prev === 'speaking' ? 'listening' : prev)); setReply(''); }
-        else if (message.type === 'transcript') { if (message.final) userSpeakingRef.current = false; setTranscript(String(message.text ?? '')); }
+        } else if (message.type === 'speech_started') { userSpeakingRef.current = true; userSpeakingAtRef.current = Date.now(); r.player?.stop(); setState(prev => (prev === 'speaking' ? 'listening' : prev)); setReply(''); clearPendingUiDemo(); }
+        else if (message.type === 'speech_stopped') { userSpeakingRef.current = false; userSpeakingAtRef.current = 0; r.player?.stop(); setState(prev => (prev === 'speaking' ? 'listening' : prev)); setReply(''); }
+        else if (message.type === 'transcript') { if (message.final) { userSpeakingRef.current = false; userSpeakingAtRef.current = 0; } setTranscript(String(message.text ?? '')); }
         else if (message.type === 'reply') setReply(previous => message.final ? String(message.text ?? '') : previous + String(message.text ?? ''));
         else if (message.type === 'audio') {
           void Promise.resolve(r.player?.enqueue(message.audio)).then(
@@ -359,6 +365,10 @@ export function usePersonalAgentVoice(
     const next = !mutedRef.current;
     mutedRef.current = next;
     setMuted(next);
+    if (next) {
+      userSpeakingRef.current = false;
+      userSpeakingAtRef.current = 0;
+    }
     const r = resources.current;
     r.stream?.getAudioTracks().forEach(track => { track.enabled = !next; });
     if (r.socket?.readyState === WebSocket.OPEN) r.socket.send(JSON.stringify({ type: 'mute', muted: next }));
@@ -415,8 +425,9 @@ export function usePersonalAgentVoice(
     if (!clean) return;
     const socket = resources.current.socket;
     if (socket?.readyState === WebSocket.OPEN) {
-      // 若用户正在开口说话，仅静默更新服务端屏幕上下文，绝不插嘴打断用户发言。
-      const shouldSpeak = options?.speak !== false && !userSpeakingRef.current;
+      // 若用户正在开口说话（与服务端 15s 超时自愈口径一致），仅静默更新服务端屏幕上下文，绝不插嘴打断用户发言。
+      const userActivelySpeaking = userSpeakingRef.current && Date.now() - userSpeakingAtRef.current < 15_000;
+      const shouldSpeak = options?.speak !== false && !userActivelySpeaking;
       socket.send(JSON.stringify({ type: 'ui_demo_result', summary: clean, ...(shouldSpeak ? {} : { speak: false }) }));
     }
   }, [scope]);
@@ -450,6 +461,7 @@ export type PersonalAgentVoiceLiveText = { transcript: string; reply: string };
 type SharedVoiceContextValue = {
   scope: string;
   voice: PersonalAgentVoiceController;
+  conversationId: string | undefined;
   setConversationId: (id: string | undefined) => void;
   setTaskListener: (listener: ((task: AgentTaskView) => void) | null, expected?: (task: AgentTaskView) => void) => void;
 };
@@ -489,8 +501,17 @@ export function PersonalAgentVoiceProvider({
     taskListenerRef.current = null;
   }, [scope]);
   const voice = usePersonalAgentVoice(scope, workspaceId, onTask, conversationId, hasUnsavedChanges, currentPage);
+  const voiceStateRef = React.useRef<VoiceState>(voice.state);
+  voiceStateRef.current = voice.state;
   const setConversationId = React.useCallback((nextId: string | undefined) => {
-    setConversationIdState(prev => (prev === nextId ? prev : nextId));
+    setConversationIdState(prev => {
+      if (prev === nextId) return prev;
+      // 显式清空（undefined）必须立即生效以保证会话隔离；仅在实时语音通话进行中忽略从一个具体会话被动覆写到另一个新会话（如展开完整版/受限存储返回小竹），防止静默掐断通话。
+      if (nextId !== undefined && prev !== undefined && voiceStateRef.current !== 'idle' && voiceStateRef.current !== 'error') {
+        return prev;
+      }
+      return nextId;
+    });
   }, []);
   const setTaskListener = React.useCallback((listener: ((task: AgentTaskView) => void) | null, expected?: (task: AgentTaskView) => void) => {
     if (listener === null && expected !== undefined && taskListenerRef.current !== expected) return;
@@ -520,8 +541,8 @@ export function PersonalAgentVoiceProvider({
     [voice.state, voice.error, voice.muted, voice.audioBlocked, voice.pendingUiDemo, voice.start, voice.end, voice.toggleMute, voice.interrupt, voice.unlockAudio, voice.followTask, voice.confirmUiDemo, voice.cancelUiDemo, voice.reportUiDemoResult],
   );
   const value = React.useMemo<SharedVoiceContextValue>(
-    () => ({ scope, voice: shellVoice, setConversationId, setTaskListener }),
-    [scope, shellVoice, setConversationId, setTaskListener],
+    () => ({ scope, voice: shellVoice, conversationId, setConversationId, setTaskListener }),
+    [scope, shellVoice, conversationId, setConversationId, setTaskListener],
   );
   const liveText = React.useMemo<PersonalAgentVoiceLiveText>(
     () => ({ transcript: voice.transcript, reply: voice.reply }),
@@ -544,6 +565,15 @@ export function useOptionalSharedPersonalAgentVoice(): PersonalAgentVoiceControl
 
 export function useOptionalSharedPersonalAgentVoiceLiveText(): PersonalAgentVoiceLiveText | null {
   return React.useContext(PersonalAgentVoiceLiveTextContext);
+}
+
+/** 返回当前作用域内活跃实时语音绑定的对话 ID（通话进行中用于受限存储下「返回小竹」优先对齐原会话）。 */
+export function useOptionalSharedVoiceConversationId(scope: string): string | undefined {
+  const shared = React.useContext(PersonalAgentVoiceContext);
+  if (!shared || shared.scope !== scope) return undefined;
+  return shared.voice.state === 'connecting' || shared.voice.state === 'listening' || shared.voice.state === 'speaking'
+    ? shared.conversationId
+    : undefined;
 }
 
 /** 优先复用 WorkspaceApp 顶层长连接语音实例；独立渲染页面（如单测）自动回退到本地实例。 */

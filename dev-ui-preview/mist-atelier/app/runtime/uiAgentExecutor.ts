@@ -870,6 +870,7 @@ function isControlUnavailable(el: HTMLElement): boolean {
   return (el as HTMLButtonElement).disabled === true
     || (el as HTMLInputElement).readOnly === true
     || el.getAttribute('aria-disabled') === 'true'
+    || el.getAttribute('aria-readonly') === 'true'
     || el.hasAttribute('data-disabled');
 }
 
@@ -3015,6 +3016,7 @@ export class UiAgentExecutor {
           if (!(await this.waitForConfirmGate(token))) return;
           continue;
         }
+        const beforeClickRouteKey = getCurrentRouteKey();
         const beforeClickNavView = step.target.startsWith('nav.') && typeof window !== 'undefined'
           ? ((new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit')
           : '';
@@ -3080,8 +3082,27 @@ export class UiAgentExecutor {
               if (!(await this.waitForCanvasSettled(token, 3500))) return;
               if (!(await this.waitIfPaused(token))) return;
             }
-          } else if (!(await this.delay(Math.min(this.options.stepDelayMs, 240), token))) {
-            return;
+          } else {
+            const routeChangedByClick = getCurrentRouteKey() !== beforeClickRouteKey;
+            if (routeChangedByClick) {
+              if (findPageDeniedNode()) {
+                const deniedMsg = uiText('当前账号没有查看该页面的权限');
+                this.emit({
+                  status: 'error',
+                  activeIndex: i,
+                  currentStep: step,
+                  statusText: deniedMsg,
+                  errorMessage: deniedMsg,
+                });
+                return;
+              }
+              if (this.options.stepDelayMs > 0) {
+                if (!(await this.waitForCanvasSettled(token, 3500))) return;
+                if (!(await this.waitIfPaused(token))) return;
+              }
+            } else if (!(await this.delay(Math.min(this.options.stepDelayMs, 240), token))) {
+              return;
+            }
           }
         }
         continue;
@@ -3279,6 +3300,18 @@ export class UiAgentExecutor {
               currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
               statusText: confirmStatusText(),
               safetyDowngraded: true,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          if (isControlUnavailable(el)) {
+            if (i === this.steps.length - 1) lastStepSafetyDowngraded = true;
+            const reason = readUnavailableReason(el);
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight', ...(reason ? { tip: reason } : {}) },
+              statusText: reason || uiText('当前选项不可修改，请手动确认'),
             });
             if (!(await this.waitForConfirmGate(token))) return;
             continue;
@@ -3525,6 +3558,22 @@ export class UiAgentExecutor {
             currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
             statusText: confirmStatusText(),
             safetyDowngraded: true,
+          });
+          if (!(await this.waitForConfirmGate(token))) return;
+          continue;
+        }
+
+        if (isControlUnavailable(el) || (nativeControl && isControlUnavailable(nativeControl))) {
+          if (i === this.steps.length - 1) lastStepSafetyDowngraded = true;
+          const targetControl = nativeControl ?? el;
+          const isReadOnlyControl = (targetControl as HTMLInputElement).readOnly === true || targetControl.getAttribute('aria-readonly') === 'true';
+          const reason = readUnavailableReason(targetControl, el !== targetControl ? el : null)
+            || (isReadOnlyControl ? uiText('该字段为只读字段，不可直接修改') : uiText('当前字段不可编辑，请手动核对'));
+          this.emit({
+            status: 'waiting_confirm',
+            activeIndex: i,
+            currentStep: { ...step, action: 'highlight', tip: reason },
+            statusText: reason,
           });
           if (!(await this.waitForConfirmGate(token))) return;
           continue;

@@ -264,10 +264,14 @@ function readExplicitSensitivity(el: HTMLElement, inner?: HTMLElement | null): b
 }
 
 function readDisabledState(el: HTMLElement): { disabled?: boolean; disabledReason?: string } {
+  const isReadOnly =
+    (el as HTMLInputElement).readOnly === true
+    || el.getAttribute('aria-readonly') === 'true';
   const disabled =
     (el as HTMLButtonElement).disabled === true
     || el.getAttribute('aria-disabled') === 'true'
-    || el.hasAttribute('data-disabled');
+    || el.hasAttribute('data-disabled')
+    || isReadOnly;
   if (!disabled) return {};
   const reason = collapseText(
     el.dataset.aiGuideDisabledReason
@@ -277,7 +281,8 @@ function readDisabledState(el: HTMLElement): { disabled?: boolean; disabledReaso
     100,
     180,
   );
-  return reason ? { disabled: true, disabledReason: reason } : { disabled: true };
+  if (reason) return { disabled: true, disabledReason: reason };
+  return isReadOnly ? { disabled: true, disabledReason: '只读字段不可修改' } : { disabled: true };
 }
 
 function isSidebarNavTargetEligible(node: HTMLElement, root: HTMLElement | Document): boolean {

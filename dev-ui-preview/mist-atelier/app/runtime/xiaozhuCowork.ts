@@ -732,6 +732,10 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
                   : undefined;
                 if (inlineItem) {
                   applyDoneTask(inlineItem);
+                  // 任务仍在 queued/running 时（如可重试瞬时故障），仅退出本轮流读取，允许外层退避重建 SSE 以继续接收重试流。
+                  if (COWORK_POLLING_STATES.includes(inlineItem.state)) {
+                    keepReconnectingAfterDone = true;
+                  }
                 } else {
                   void readCoworkTask(base, taskId, controller.signal)
                     .then(applyDoneTask)
@@ -739,6 +743,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
                 }
               }
             };
+            let keepReconnectingAfterDone = false;
             try {
               while (!streamDone) {
                 const { done, value } = await readChunkWithAbort(reader);
@@ -759,6 +764,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
               if (!streamDone && pendingDelta) flushDelta();
               cancelDeltaFrame();
             }
+            if (keepReconnectingAfterDone) streamDone = false;
             if (!streamDone) markSse('degraded');
           } catch {
             /* 流连接中断或 45s 无任何字节看门狗触发时静默退避重连，同时由下方 >=3s 轮询兜底 */

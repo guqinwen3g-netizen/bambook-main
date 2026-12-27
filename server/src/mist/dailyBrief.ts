@@ -733,7 +733,18 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const openTasks = (state.tasks ?? []).filter(t => !t.done);
+  const isTaskRelevantToActor = (t: MistState['tasks'][number]): boolean => {
+    const assignees = Array.isArray(t.assigneeIds) ? t.assigneeIds : [];
+    const assignedDirect = assignees.includes(actor.userId);
+    if (t.kind === 'personal' || t.kind === 'account-handover' || t.kind === 'supervision') return assignedDirect;
+    if (assignedDirect) return true;
+    const duty = t.permission && !t.permission.endsWith(':read') ? t.permission : undefined;
+    if (duty && hasScope(actor, duty as any)) return true;
+    if (assignees.length > 0) return false;
+    if (t.permission) return hasScope(actor, t.permission as any);
+    return true;
+  };
+  const openTasks = (state.tasks ?? []).filter(t => !t.done && isTaskRelevantToActor(t));
   const overdueTasks = openTasks.filter(t => {
     const d = safeDay(t.due);
     return d && d < today;

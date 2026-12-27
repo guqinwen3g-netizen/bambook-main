@@ -26,7 +26,7 @@ import type { AgentProposal } from '../../../../../server/src/shared/mistAgentPr
 import { recordIndex } from '../../runtime/xiaozhuRecords';
 import { XiaozhuComposer, XiaozhuEmpty, voiceInCall } from './XiaozhuShell';
 import { COWORK_ACTIVE, conversationsOf, formatTaskQuestion, isCurrentTaskStatusQuestion, newConversationId, selectedTaskIntentRefs, splitRequest, SSE_IDLE_TIMEOUT_MS, TASK_INSTRUCTION_LIMIT, useConversationMeta, useXiaozhuCowork } from '../../runtime/xiaozhuCowork';
-import { useSharedPersonalAgentVoice } from '../../runtime/personalAgentVoice';
+import { useOptionalSharedVoiceConversationId, useSharedPersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import { businessWhen } from './pageKit';
 import { status as fulfillmentStatus } from './fulfillmentKit';
 import { QC_STATE_LABEL } from './QcWorkbenchPage';
@@ -323,18 +323,19 @@ export function AssistantPage() {
   const [openedOrigin, setOpenedOrigin] = React.useState<{ scope: string; conversationId: string }>();
   live.current = scope;
   const ids = selected.map(s => s.id), canChat = w.session.hasPermission('ai:chat');
+  const activeVoiceConversationId = useOptionalSharedVoiceConversationId(scope + ':' + canChat);
   const toast = useToast(), convKey = storageScope ? 'mist.xiaozhu.conversation:' + storageScope : '';
   const readConv = () => {
     const fresh = newConversationId();
-    if (!convKey) return fresh;
+    if (!convKey) return !drawerExpand && activeVoiceConversationId ? activeVoiceConversationId : fresh;
     try {
       if (drawerExpand) { sessionStorage.setItem(convKey, fresh); localStorage.setItem(convKey, fresh); return fresh; }
       const own = sessionStorage.getItem(convKey);
       if (own) return own;
-      const remembered = localStorage.getItem(convKey) ?? fresh;
+      const remembered = localStorage.getItem(convKey) ?? activeVoiceConversationId ?? fresh;
       sessionStorage.setItem(convKey, remembered);
       return remembered;
-    } catch { return fresh; }
+    } catch { return !drawerExpand && activeVoiceConversationId ? activeVoiceConversationId : fresh; }
   };
   const [conversationId, setConversationIdState] = React.useState(readConv);
   const initializedForDrawerExpandRef = React.useRef(drawerExpand);
@@ -362,6 +363,7 @@ export function AssistantPage() {
     if (id !== conversationId) {
       abortActiveStream();
       setAttachmentError('');
+      if (messages.length) setMessages([]);
     }
     if (!fromTaskOrigin) {
       atBottomRef.current = true;
@@ -781,6 +783,7 @@ export function AssistantPage() {
         return;
       }
       const text = submittedTaskText;
+      const carriedMessages = visibleTasks.length === 0 && messages.length > 0 ? messages : null;
       try {
         const target = sendTarget();
         let refs = attachmentRefs.map(({ taskId, fileId }) => ({ taskId, fileId }));
@@ -796,8 +799,9 @@ export function AssistantPage() {
         atBottomRef.current = true;
         const sent = await cowork.send(text, visibleTasks, target, selectedTaskIntentRefs(filterTaskIntentSources(selected)), files, refs);
         if (sent && live.current === boundScope) {
+          if (carriedMessages) setMessages(prev => (prev === carriedMessages ? [] : prev));
           if (isCoworkCurrent()) {
-            if (messages.length) setMessages([]);
+            if (!carriedMessages && messages.length) setMessages([]);
             setInterruptedReplies({});
             voice.followTask(sent);
             clearDraft(boundConversationId, liveConversation.current, submittedDraft);
@@ -996,7 +1000,7 @@ export function AssistantPage() {
           }));
         } else {
           if (streamed) {
-            setMessages(previous => previous.length && previous[previous.length - 1].role === 'assistant' && (!previous[previous.length - 1].content || invalidDonePayload) ? previous.slice(0, -2) : previous);
+            setMessages(previous => previous.length && previous[previous.length - 1].role === 'assistant' && (!previous[previous.length - 1].content.trim() || invalidDonePayload) ? previous.slice(0, -2) : previous);
             if (!retry && liveConversation.current === boundConversationId) setQuestion(q => q || content);
           }
           if (!aborted) setError(formatAssistantErrorMessage(e, '模型调用失败'));

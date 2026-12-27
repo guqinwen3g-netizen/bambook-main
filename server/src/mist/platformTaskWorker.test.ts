@@ -2723,7 +2723,8 @@ it('Track C P0-4: awaits releasePlatformTask before emitting SSE done, supports 
     result: '你好，我是 Bambook 的个人工作助手「小竹」，可以帮你查询订单、核对单据和准备业务草稿。',
   });
 
-  // 4. SSE done race fix: releasePlatformTask MUST resolve strictly BEFORE platformTaskStream.complete fires
+  // 4. SSE retry lifecycle fix (Track C P0-4 + Wave E1 P1-2):
+  //    - Transient retry (queued) MUST persist releasePlatformTask BEFORE clearing/setting retry status and MUST NOT emit done/tombstone (keeps SSE alive for retry).
   const events: string[] = [];
   const f2 = await fixture(async () => { throw new Error('MODEL_UNAVAILABLE'); }, { mode: 'read' });
   const origRelease = f2.repository.releasePlatformTask.bind(f2.repository);
@@ -2737,15 +2738,18 @@ it('Track C P0-4: awaits releasePlatformTask before emitting SSE done, supports 
   const { item: raceTask } = (await f2.human.post(f2.base + '/personal-agent/tasks').send({
     requestId: randomUUID(), name: '竞态核验', instructions: '帮我查询当前订单进度。',
   }).expect(201)).body;
-  const unsub = platformTaskStream.subscribe(`${f2.workspace.id}:${raceTask.id}`, ev => {
+  const raceKey = `${f2.workspace.id}:${raceTask.id}`;
+  const unsub = platformTaskStream.subscribe(raceKey, ev => {
     if (ev.type === 'done') events.push('sse_done');
+    if (ev.type === 'status' && ev.label.includes('稍后自动重试')) events.push('sse_retry_status');
   });
   try {
     await f2.drain();
   } finally {
     unsub();
   }
-  expect(events).toEqual(['release_persisted', 'sse_done']);
+  expect(events).toEqual(['release_persisted', 'sse_retry_status']);
+  expect(platformTaskStream.isTombstoned(raceKey)).toBe(false);
   const afterRace = await f2.current(raceTask.id);
   expect(afterRace.state).toBe('queued');
   expect(afterRace.checkpoint).toContain('小竹服务暂时繁忙');
