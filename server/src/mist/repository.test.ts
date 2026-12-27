@@ -824,7 +824,7 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
     lockCalls.length = 0;
     await expect(lockedRepo.execute(actorB, wsA.id, command('cross-exec', 0, 10))).rejects.toMatchObject({ status: 404 });
     expect(lockCalls).toEqual([{
-      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" = $2::uuid FOR UPDATE',
+      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" = $2::uuid FOR NO KEY UPDATE',
       params: [wsA.id, companyB],
     }]);
 
@@ -832,7 +832,7 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
     lockCalls.length = 0;
     await expect(lockedRepo.execute(personalActor, wsA.id, command('personal-exec-co', 0, 10))).rejects.toMatchObject({ status: 404 });
     expect(lockCalls).toEqual([{
-      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" IS NULL FOR UPDATE',
+      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" IS NULL FOR NO KEY UPDATE',
       params: [wsA.id],
     }]);
 
@@ -840,7 +840,7 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
     lockCalls.length = 0;
     await expect(lockedRepo.decideReview(actorB, wsA.id, 'rev-1', { requestId: 'cross-rev', expectedRevision: 0, decision: 'approved', note: 'nope' })).rejects.toMatchObject({ status: 404 });
     expect(lockCalls).toEqual([{
-      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" = $2::uuid FOR UPDATE',
+      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" = $2::uuid FOR NO KEY UPDATE',
       params: [wsA.id, companyB],
     }]);
 
@@ -848,7 +848,7 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
     lockCalls.length = 0;
     await expect(lockedRepo.decideReview(actorA, wsPersonal.id, 'rev-1', { requestId: 'co-rev-personal', expectedRevision: 0, decision: 'approved', note: 'nope' })).rejects.toMatchObject({ status: 404 });
     expect(lockCalls).toEqual([{
-      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" = $2::uuid FOR UPDATE',
+      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" = $2::uuid FOR NO KEY UPDATE',
       params: [wsPersonal.id, companyA],
     }]);
 
@@ -856,11 +856,11 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
     lockCalls.length = 0;
     await expect(lockedRepo.decideReview(personalActor, wsA.id, 'rev-1', { requestId: 'personal-rev-co', expectedRevision: 0, decision: 'approved', note: 'nope' })).rejects.toMatchObject({ status: 404 });
     expect(lockCalls).toEqual([{
-      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" IS NULL FOR UPDATE',
+      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" IS NULL FOR NO KEY UPDATE',
       params: [wsA.id],
     }]);
 
-    // Same-tenant localMode preserves the MistLocalDatabase-compatible FOR UPDATE SQL shape.
+    // Same-tenant localMode preserves the MistLocalDatabase-compatible FOR NO KEY UPDATE SQL shape.
     vi.stubEnv('MIST_LOCAL_WORKSPACE', '1');
     vi.stubEnv('NODE_ENV', 'test');
     try {
@@ -868,7 +868,7 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
       lockCalls.length = 0;
       await lockedRepo.execute(localActor, wsPersonal.id, command('local-exec', 0, 5));
       expect(lockCalls).toEqual([{
-        sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid FOR UPDATE',
+        sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid FOR NO KEY UPDATE',
         params: [wsPersonal.id],
       }]);
     } finally {
@@ -883,7 +883,7 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
       lockCalls.length = 0;
       await expect(lockedRepo.execute(forgedActor, wsA.id, command('forged-local-prod', 0, 5))).rejects.toMatchObject({ status: 404 });
       expect(lockCalls).toEqual([{
-        sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" IS NULL FOR UPDATE',
+        sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" IS NULL FOR NO KEY UPDATE',
         params: [wsA.id],
       }]);
     } finally {

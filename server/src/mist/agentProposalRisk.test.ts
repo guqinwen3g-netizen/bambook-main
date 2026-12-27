@@ -117,7 +117,7 @@ describe('AI 提议三级确认',()=>{
   beforeEach(()=>{
    clock=Date.parse('2026-11-02T08:00:00Z');order=[];
    // 包一层事务：记录工作区行锁（FOR UPDATE）的时刻，与密码比对的时刻对照。
-   const wrapped:any=Object.create(db);wrapped.$transaction=(run:any)=>db.$transaction((tx:any)=>run({...tx,$queryRawUnsafe:async(sql:string)=>{if(/FOR UPDATE/.test(sql))order.push('lock');return [];}}));
+   const wrapped:any=Object.create(db);wrapped.$transaction=(run:any)=>db.$transaction((tx:any)=>run({...tx,$queryRawUnsafe:async(sql:string)=>{if(/FOR (?:NO KEY )?UPDATE/.test(sql))order.push('lock');return [];}}));
    limited=new MistRepository(wrapped,{createMistState,applyMistCommand,mistCommandPermission},new MistPrivateFiles(directory),auth.authorize,undefined,undefined,undefined,async(_db,userId,password)=>{checked.push(userId);order.push('verify');return userId==='staff'&&password===PASSWORD;},createLoginRateLimiter({now:()=>clock}));
   });
   const confirmLimited=(reauth?:{password:string})=>limited.execute(actor,workspaceId,{requestId:randomUUID(),expectedRevision:db.workspaces.get(workspaceId).revision,command:{type:'agent.proposal.confirm',payload:{id:'proposal'}} as any,...(reauth?{reauth}:{})});

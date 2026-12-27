@@ -77,6 +77,8 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
         where: { companyId, userId: { in: ids }, status: 'active' },
         include: { company: true },
       });
+      // 若内存测试适配器未实现 include:{company:true}，回退到逐员 loadUserWithRoles + buildLoadedAuthTokenPayload 以保证 100% 口径一致。
+      if (memberships.some(m => m?.company === undefined)) return null;
       const activeMembers = new Map<string, any>();
       for (const m of memberships) {
         if (m?.userId && m.company?.id === companyId && m.company?.status === 'active') {
@@ -94,6 +96,9 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
           primaryDepartment: true,
         },
       });
+      if (userRows.some(u => !Array.isArray(u?.roles) || u.roles.some((ur: any) => !Array.isArray(ur?.role?.permissions)))) {
+        return null;
+      }
       const users = new Map<string, any>(userRows.map(u => [u.id, u]));
       const overrides = new Map<string, string[]>();
       const ledDepts = new Map<string, Array<{ id: string; metadata?: unknown }>>();

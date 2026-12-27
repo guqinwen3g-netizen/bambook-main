@@ -223,8 +223,8 @@ it('does not infer a void fact or recover an unknown face value from a legacy ze
 it.each(['receipt','claim'] as const)('keeps the original void guard when a CI already has %s facts',kind=>{
  const f=setup();terms(f);const shipmentId=shipment(f),documentId=document(f,shipmentId,'CI');const invoiceId=String(f.run({type:'fulfillment.documents.issue',payload:{id:documentId}}).invoiceId);
  let state=f.root;
+ state=applyMistCommand(state,{type:'finance.receivable.confirm',payload:{invoiceId}},f.ctx).state;
  if(kind==='receipt'){
-  state=applyMistCommand(state,{type:'finance.receivable.confirm',payload:{invoiceId}},f.ctx).state;
   state=applyMistCommand(state,{type:'finance.importReceipts',payload:{receipts:[{date:'2026-10-13',payer:'真实客户',amount:10,currency:'USD',ref:'RECEIVED-NO-VOID'}]}},f.ctx).state;
   state=applyMistCommand(state,{type:'finance.reconcile',payload:{receiptId:state.receipts[0].id,invoiceId,amount:10}},f.ctx).state;
  }else state=applyMistCommand(state,{type:'platform.claim.create',payload:{orderId:state.orders[0].id,invoiceId,problem:'已存在真实客户问题',fileIds:[]}}, {...f.ctx,consumeBusinessNumber:(prefix:string)=>prefix+'-2026-00001'}).state;
