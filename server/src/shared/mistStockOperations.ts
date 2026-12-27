@@ -32,7 +32,8 @@ export const stockOperationPermission = (command: StockOperationCommand) => comm
 
 const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (v: unknown, label: string, max = 2000) => typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : fail(`${label}未填写或格式无效`);
-const qty = (v: unknown, label: string, zero = false) => typeof v === 'number' && Number.isFinite(v) && (zero ? v >= 0 : v > 0) && v <= 1e9 && Math.abs(v * 10000 - Math.round(v * 10000)) < 1e-6 ? v : fail(`${label}须为${zero ? '非负' : '正'}数，最多四位小数`);
+const EXACT_DEC4_RE = /^\d+(?:\.\d{1,4})?$/;
+const qty = (v: unknown, label: string, zero = false) => typeof v === 'number' && Number.isFinite(v) && (zero ? v >= 0 : v > 0) && v <= 1e9 && EXACT_DEC4_RE.test(String(v)) ? v : fail(`${label}须为${zero ? '非负' : '正'}数，最多四位小数`);
 const signedDecimalToScale4 = (value: number): bigint => {
   if (typeof value !== 'number' || !Number.isFinite(value)) fail('数量格式无效');
   const scaled = decimalToScale4(Math.abs(value));

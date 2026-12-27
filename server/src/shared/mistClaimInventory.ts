@@ -34,7 +34,8 @@ export type ClaimInventoryCommand=
 type NumberContext=MistContext&{consumeBusinessNumber?:(prefix:'RT')=>string};
 const fail=(message:string,code='VALIDATION'):never=>{throw new MistCommandError(code,message);};
 const text=(value:unknown,label:string,max=4000)=>typeof value==='string'&&!!value.trim()&&value.length<=max?value.trim():fail(label+'未填写或格式无效');
-const amount=(value:unknown,label='数量'):number=>typeof value==='number'&&Number.isFinite(value)&&value>0&&value<=1e9&&Math.abs(value*10000-Math.round(value*10000))<0.00001?value:fail(label+'须为正数，最多四位小数');
+const EXACT_DEC4_RE=/^\d+(?:\.\d{1,4})?$/;
+const amount=(value:unknown,label='数量'):number=>typeof value==='number'&&Number.isFinite(value)&&value>0&&value<=1e9&&EXACT_DEC4_RE.test(String(value))?value:fail(label+'须为正数，最多四位小数');
 const units=(value:number)=>Math.round(value*10000);
 const total=(values:number[])=>values.reduce((sum,value)=>sum+units(value),0)/10000;
 const same=(a:unknown,b:unknown)=>JSON.stringify(a&&typeof a==='object'?Object.entries(a).sort(([x],[y])=>x.localeCompare(y)):a)===JSON.stringify(b&&typeof b==='object'?Object.entries(b).sort(([x],[y])=>x.localeCompare(y)):b);

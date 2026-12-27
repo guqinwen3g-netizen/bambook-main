@@ -1463,9 +1463,11 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (payment.purpose === 'prepayment' && payment.purchaseId && purchasePrepaidMinor(root, payment.purchaseId) - mistMoneyMinor(payment.amount) < purchasePrepaymentAppliedMinor(root, payment.purchaseId) + purchasePrepaymentMovedOutMinor(root, payment.purchaseId)) fail(`${payment.code} 的预付款已被结算抵扣、退款或转抵，请先冲回相关记录再冲回付款`, 'PRECONDITION');
       if (payment.purpose === 'settlement' && payment.settlementId && settlementAdvancePaidMinor(root, payment.settlementId) - mistMoneyMinor(payment.amount) < sumMap(settlementAdvanceCreditsMinor(root, payment.settlementId))) fail(`${payment.code} 已抵到供应商票据，请先作废关联票据再冲回付款`, 'PRECONDITION');
       const reason = text(p.reason, '冲回原因', true, 500), rid = c.id();
+      const voucherAccount = root.payments.find(v => v.id === payment.paymentId)?.accountId;
+      const closedAccount = voucherAccount ? (root.bankAccounts || []).find(a => a.id === voucherAccount && a.closed) : undefined;
+      if (closedAccount) fail(`付款账户 ${closedAccount.code} 已销户，不能再记入反向凭证；如确需冲回请先恢复该账户`, 'PRECONDITION');
       for (const a of activeAllocations(root).filter(a => a.supplierPaymentId === payment.id)) s.reversals.push({ id: c.id(), kind: 'allocation', targetId: a.id, parentId: rid, amount: a.amount, currency: a.currency, reason, at: c.now, actor: c.actorName });
       s.reversals.push({ id: rid, kind: 'payment', targetId: payment.id, amount: payment.amount, currency: payment.currency, reason, at: c.now, actor: c.actorName });
-      const voucherAccount = root.payments.find(v => v.id === payment.paymentId)?.accountId;
       root.payments.push({ id: c.id(), code: nextCode('PAY', root.payments, c.now), date: today, payee: payment.supplier, amount: -payment.amount, currency: payment.currency, ref: `冲回 ${payment.code} · ${reason}`, ...(voucherAccount ? { accountId: voucherAccount } : {}), ...(payment.paymentId ? { reversalOf: payment.paymentId } : {}) } as MistPayment);
       const request = s.requests.find(r => r.id === payment.requestId && r.supplierPaymentId === payment.id);
       let requestCancelled = false;
@@ -1888,8 +1890,12 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (m.reversed) fail(`${m.code} 已冲回`, 'PRECONDITION');
       if (m.kind === 'transfer' && m.targetPurchaseId && purchasePrepaymentAvailableMinor(root, m.targetPurchaseId) < mistMoneyMinor(m.amount)) fail(`${m.targetPurchaseCode} 已使用转入的预付（结算抵扣、退款或再转出），请先冲回这些记录`, 'PRECONDITION');
       const reason = text(p.reason, '冲回原因', true, 500);
-      m.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason };
       const refundAccount = root.payments.find(v => v.id === m.paymentId)?.accountId;
+      if (m.kind === 'refund' && refundAccount) {
+        const closedAccount = (root.bankAccounts || []).find(a => a.id === refundAccount && a.closed);
+        if (closedAccount) fail(`退款账户 ${closedAccount.code} 已销户，不能再记入反向凭证；如确需冲回请先恢复该账户`, 'PRECONDITION');
+      }
+      m.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason };
       if (m.kind === 'refund') root.payments.push({ id: c.id(), code: nextCode('PAY', root.payments, c.now), date: today, payee: m.supplier, amount: m.amount, currency: m.currency, ref: `冲回退款登记 ${m.code} · ${reason}`, ...(refundAccount ? { accountId: refundAccount } : {}), ...(m.paymentId ? { reversalOf: m.paymentId } : {}) } as MistPayment);
       event(root, c, m.id, `冲回剩余预付${m.kind === 'refund' ? '退款' : '转抵'} ${m.code}：${reason}`);
       return { id: m.id };
