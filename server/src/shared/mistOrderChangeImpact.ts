@@ -54,9 +54,17 @@ export function orderChangeImpact(root:MistState,order:Pick<MistOrder,'id'>,prop
 }
 
 /** 保存变更草稿、提交审批、审批通过时都调用：期间可能又完工或出运，所以每次都用最新事实重核。 */
-export function assertOrderChangeAllowed(root:MistState,order:Pick<MistOrder,'id'|'currency'>,proposed:ChangeLine[],nextCurrency:string){
+export function assertOrderChangeAllowed(root:MistState,order:Pick<MistOrder,'id'|'currency'>,proposed:ChangeLine[],nextCurrency:string,nextPaymentMethod?:string){
  const impact=orderChangeImpact(root,order,proposed);
- if(nextCurrency!==order.currency){const open=impact.invoices.filter(i=>!i.voided);if(open.length||impact.receipts)fail(`已有发票${open.length?`（${open.map(i=>i.code).join('、')}）`:''}${impact.receipts?'或收款核销':''}，不能变更币种；如需更换币种请先作废发票并撤销核销`,'PRECONDITION');}
+ const activeLcs=(root.letterOfCredits||[]).filter(lc=>!lc.cancelled&&lc.orderIds.includes(order.id));
+ if(nextCurrency!==order.currency){
+  const open=impact.invoices.filter(i=>!i.voided);
+  if(open.length||impact.receipts)fail(`已有发票${open.length?`（${open.map(i=>i.code).join('、')}）`:''}${impact.receipts?'或收款核销':''}，不能变更币种；如需更换币种请先作废发票并撤销核销`,'PRECONDITION');
+  if(activeLcs.length)fail(`已有有效信用证（${activeLcs.map(lc=>lc.code).join('、')}），不能变更币种；请先注销对应信用证`,'PRECONDITION');
+ }
+ if(activeLcs.length&&nextPaymentMethod!==undefined&&nextPaymentMethod!=='LC'){
+  fail(`已有有效信用证（${activeLcs.map(lc=>lc.code).join('、')}），不能将付款方式改为非信用证；请先注销对应信用证`,'PRECONDITION');
+ }
  for(const line of impact.lines){
   if(line.removed){
    const facts=[

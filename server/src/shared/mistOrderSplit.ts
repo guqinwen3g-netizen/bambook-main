@@ -6,6 +6,7 @@
  * 已批准的订单拆分或合并后回到草稿，按新内容重新提交主单审批。审批中、已作废、已取消、补发、内部用途订单不办理。
  */
 import { MistCommandError, MIST_ORDER_CHECKLIST } from './mistWorkspacePure';
+import { orderTradeScope } from './mistDomesticTrade';
 import type { MistContext, MistOrder, MistOrderLine, MistState } from './mistWorkspace';
 import { isCalendarDay, nextYearCode } from './mistBusinessClock';
 import type { OrderGovernanceFields } from './mistOrderGovernance';
@@ -110,6 +111,7 @@ export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c
   if (target.customerId !== source.customerId) fail('只能合并同一客户的订单');
   if (target.type !== source.type) fail('只能合并同一业务类型的订单');
   if (target.currency !== source.currency) fail('只能合并同一币种的订单');
+  if (orderTradeScope(target) !== orderTradeScope(source)) fail('出口订单与纯内销订单不能合并');
   const tg = eligible(root, target, '目标订单'), sg = eligible(root, source, '来源订单'), reason = text(p.reason, '合并原因');
   const lines = root.orderLines.filter(l => l.orderId === source.id);
   if (root.orderLines.filter(l => l.orderId === target.id).length + lines.length > 200) fail('合并后条目超过 200 条');

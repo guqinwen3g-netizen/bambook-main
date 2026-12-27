@@ -368,6 +368,20 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
   }
   return { monthEnd, raw };
 }
+/** 任何业务命令不得绕过未作废的期末调汇直接改写该月外币余额/结汇事实；如需调整必须先作废对应期末调汇。 */
+export function assertOpenFxRevaluationsUntouched(before: Root, after: Root): void {
+  const liveBefore = readFxRevaluations(before).filter(r => !r.voided);
+  if (!liveBefore.length) return;
+  const liveAfterIds = new Set(readFxRevaluations(after).filter(r => !r.voided).map(r => r.id));
+  for (const rv of liveBefore) {
+    if (!liveAfterIds.has(rv.id)) continue;
+    const prevRaw = JSON.stringify(fxRawPositions(before, rv.month).raw);
+    const nextRaw = JSON.stringify(fxRawPositions(after, rv.month).raw);
+    if (prevRaw !== nextRaw) {
+      fail(`${rv.month} 已有未作废期末调汇 ${rv.code}，请先作废对应期末调汇后再调整该月外币业务`, 'PRECONDITION');
+    }
+  }
+}
 /** 截至月末的外币货币性项目与当月结汇/购汇/换汇，按“月初汇率记账、月末调汇”计算汇兑损益（不改动任何数据）。 */
 export function fxRevaluationPreview(root: Root, month: string, today: string): FxRevalPreview {
   assertValidMonth(month);

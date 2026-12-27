@@ -13,7 +13,7 @@ import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
 import { mistInvoiceCustomerId, mistPayerMatchesInvoice } from './mistOpeningBalance';
 import { relationHoldReason } from './mistRelationHold';
-import { lcPresentationNonLcBudget } from './mistOrderFunding';
+import { lcPresentationNonLcBudget, lcReceiptNonLcUsage } from './mistOrderFunding';
 
 export type LcAvailableBy = 'sight' | 'usance';
 export type LcPresentationResult = 'pending' | 'complying' | 'discrepant' | 'honoured' | 'refused';
@@ -193,6 +193,7 @@ function orderSet(root: Root, raw: unknown, currency: string) {
     if (o.governance?.contract?.kind === 'internal') fail(`内部订单 ${o.code} 不能登记对外信用证`, 'PRECONDITION');
     if (o.replacementSource) fail(`补发订单 ${o.code} 不能登记信用证`, 'PRECONDITION');
     if (o.governance?.status !== 'approved') fail(`订单 ${o.code} 尚未批准或已终止，不能登记信用证`, 'PRECONDITION');
+    if (o.governance?.cancellation?.status === 'pending') fail(`订单 ${o.code} 正在取消审批中，不能登记信用证`, 'PRECONDITION');
     if ((o as { governance?: { contract?: { paymentMethod?: string } } }).governance?.contract?.paymentMethod !== 'LC') fail(`订单 ${o.code} 合同付款方式不是信用证`);
     if ((o.currency || '').toUpperCase() !== currency) fail(`订单 ${o.code} 币种 ${o.currency} 与信用证币种 ${currency} 不同`);
   }
@@ -277,6 +278,8 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       if (!['complying', 'discrepant', 'honoured', 'refused'].includes(result)) fail('审单结果无效');
       if (row.result === 'honoured' || row.result === 'refused') fail('该交单已承付或拒付，不能再改结果', 'PRECONDITION');
       if (date > today || date < row.presentedAt) fail('银行通知日须在交单日与今天之间');
+      const earliestPriorDate = [row.resultAt || '', row.discrepancyAction?.date || ''].filter(Boolean).sort().at(-1) || '';
+      if (earliestPriorDate && date < earliestPriorDate) fail(`银行通知日不能早于前序审单或不符点处理日期 ${earliestPriorDate}`);
       const note = text(p.note, '说明', false, 2000);
       if (result === 'discrepant') { const d = text(p.discrepancies, '不符点', true, 4000); row.discrepancies = d; }
       if (result === 'refused' && !note) fail('拒付须写明银行拒付理由');
@@ -356,29 +359,23 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
           }
         }
       }
-      const receiptAppliedForLcMinor = (receiptId: string): bigint => {
+      const receiptNetLcMinor = (receiptId: string): bigint => {
         const r = root.receipts.find(x => x.id === receiptId);
         if (!r) return BigInt(0);
-        const rAllocs = (root.allocations || []).filter(a => a.receiptId === receiptId);
-        const lcOrderAllocs = rAllocs.filter(a => {
-          const inv = root.invoices.find(x => x.id === a.invoiceId);
-          return !!inv && !!inv.orderId && lcOrders.has(inv.orderId);
-        });
-        if (lcOrderAllocs.length) return lcOrderAllocs.reduce((sum, a) => sum + BigInt(mistAllocationReceiptMinor(a)), BigInt(0));
-        return BigInt(mistMoneyMinor(r.amount));
+        const receiptMinor = BigInt(mistMoneyMinor(r.amount));
+        const { nonLcUsed } = lcReceiptNonLcUsage(root, r, lc.customerId, lcOrders);
+        return receiptMinor > nonLcUsed ? receiptMinor - nonLcUsed : BigInt(0);
       };
       const honouredMinor = mistMoneyMinor(row.honouredAmount ?? row.amount);
-      const existingLinkedMinor = (row.receiptIds || []).reduce((sum, rid) => sum + receiptAppliedForLcMinor(rid), BigInt(0));
-      const addingMinor = receiptAppliedForLcMinor(receipt.id);
+      const existingLinkedMinor = (row.receiptIds || []).reduce((sum, rid) => sum + receiptNetLcMinor(rid), BigInt(0));
+      const addingMinor = receiptNetLcMinor(receipt.id);
+      if (addingMinor <= BigInt(0)) fail('该到账已用于非本信用证业务，剩余金额不足以覆盖信用证承付额度', 'PRECONDITION');
       if (!(existingLinkedMinor + addingMinor <= BigInt(honouredMinor))) fail(`关联到账累计金额超过承付金额 ${fmt(honouredMinor / 100)} ${lc.currency}`);
       const candidateReceiptIds = [...(row.receiptIds || []), receipt.id];
       const beforeBudget = lcPresentationNonLcBudget(root, lc, row);
       const afterBudget = lcPresentationNonLcBudget(root, lc, { ...row, receiptIds: candidateReceiptIds });
-      // 分批关联尚未挂满承付额时仅校验单笔自身非本证占用不超过该笔金额，避免多笔混合到账双向死锁；一旦挂满/超出承付额立即严守总预算。
       const incomingNonLc = afterBudget.totalNonLc - beforeBudget.totalNonLc;
-      if (afterBudget.totalLinkedMinor >= afterBudget.honouredMinor
-        ? afterBudget.totalNonLc > afterBudget.maxNonLc
-        : incomingNonLc > BigInt(mistMoneyMinor(receipt.amount))) {
+      if (incomingNonLc > BigInt(0) && afterBudget.totalLinkedMinor >= afterBudget.honouredMinor && afterBudget.totalNonLc > afterBudget.maxNonLc) {
         fail('该到账已用于非本信用证业务，剩余金额不足以覆盖信用证承付额度', 'PRECONDITION');
       }
       row.receiptIds = candidateReceiptIds;
@@ -400,6 +397,12 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       const lc = find(root, p.id); if (lc.cancelled) fail('信用证已注销', 'PRECONDITION');
       if (lc.presentations.some(x => x.result === 'pending' || x.result === 'complying' || x.result === 'discrepant')) fail('还有未承付或未拒付的交单，不能注销', 'PRECONDITION');
       const date = day(p.date, '注销日'); if (date > today) fail('注销日不能晚于今天');
+      const earliestCancelDate = [
+        lc.issueDate,
+        ...lc.amendments.map(a => a.date),
+        ...lc.presentations.flatMap(x => [x.presentedAt, x.resultAt || '', x.discrepancyAction?.date || '']),
+      ].filter(Boolean).sort().at(-1)!;
+      if (date < earliestCancelDate) fail(`注销日不能早于 ${earliestCancelDate}`);
       lc.cancelled = { date, reason: text(p.reason, '注销原因', true, 2000), at: c.now, actor: c.actorName };
       event(root, c, lc, `注销信用证 ${lc.lcNo}：${lc.cancelled.reason}`);
       return { id: lc.id };

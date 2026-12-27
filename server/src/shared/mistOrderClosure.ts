@@ -147,7 +147,7 @@ export function orderInvoiceCapProblem(root:MistState,order:InvoiceCapOrder,next
  if(!next.lines){
   const issued=root.invoices.filter(i=>i.orderId===order.id&&isActiveMistInvoice(i)).reduce((n,i)=>n+BigInt(mistMoneyMinor(i.amount)),BigInt(0));
   const cap=rows.reduce((n,row)=>{
-   const qty=next.allowShippedOverTolerance?r4(Math.max(row.qty,Math.min(lineShipmentFacts(root,row.id).planned,lineShipLimit(row,contract).limit))):row.qty;
+   const qty=next.allowShippedOverTolerance?r4(Math.max(row.qty,Math.min(lineShipmentFacts(root,row.id).departed,lineShipLimit(row,contract).limit))):row.qty;
    return n+BigInt(lineAmountMinor(qty,row.price));
   },BigInt(0));
   return issued+BigInt(mistMoneyMinor(next.amount))>cap?'total':null;
@@ -162,7 +162,7 @@ export function orderInvoiceCapProblem(root:MistState,order:InvoiceCapOrder,next
   if(totalScaled>tolScaled4(limit))return `条目「${row.style} · ${row.name}」累计开票 ${total} ${row.unit}，超过可开票上限 ${limit} ${row.unit}（${limit>toleranceRange(row.qty,contract).max?'已批准超量':'合同溢装上限'}）`;
   const usedAmount=used.amount.get(row.id)||BigInt(0);
   const lineRoom=BigInt(lineAmountMinor(limit,row.price))-usedAmount;
-  if(lineRoom>BigInt(0))room+=lineRoom;
+  room+=lineRoom;
  }
- return used.unattributed>TOL_MAX_SAFE||used.unattributed>room?'total':null;
+ return used.unattributed>TOL_MAX_SAFE||(used.unattributed>BigInt(0)&&used.unattributed>room)?'total':null;
 }

@@ -512,7 +512,25 @@ const advancePayments = (root: Root, settlementId: string, asOf = '') => read(ro
 export function settlementAdvancePaidMinor(root: Root, settlementId: string, asOf = '') {
   return safeSumMinor(advancePayments(root, settlementId, asOf).map(p => mistMoneyMinor(p.amount)), '按结算先付金额');
 }
-/** 先付款按票据登记顺序抵到关联本结算的票据：每张票最多抵到“本票对应额 − 本票预付抵扣”。 */
+/** 按截至日期计算单票已分配付款（不含冲回）。 */
+function billPaidMinorAsOf(root: Root, billId: string, asOf = ''): number {
+  if (!asOf) return billPaidMinor(root, billId);
+  const s = read(root);
+  const eligiblePaymentIds = new Set(s.payments.filter(p => !paymentReversed(root, p.id) && p.date <= asOf).map(p => p.id));
+  return safeSumMinor(
+    s.allocations.filter(a => a.billId === billId && eligiblePaymentIds.has(a.supplierPaymentId)).map(a => mistMoneyMinor(a.amount)),
+    '票据累计已付金额',
+  );
+}
+/** 按截至日期计算单票索赔扣款（不含冲回）。 */
+function billDeductedMinorAsOf(root: Root, billId: string, asOf = ''): number {
+  if (!asOf) return billDeductedMinor(root, billId);
+  return safeSumMinor(
+    activeDeductions(root).filter(d => d.billId === billId && billBusinessDay(d.at) <= asOf).map(d => mistMoneyMinor(d.amount)),
+    '票据累计扣款金额',
+  );
+}
+/** 先付款按票据登记顺序抵到关联本结算的票据：每张票最多抵到“本票对应额 − 预付抵扣”，且不得超过整票扣除已付、预付抵扣与扣款后的剩余未付额，避免已结清旧票吞噬后续按结算先付。 */
 export function settlementAdvanceCreditsMinor(root: Root, settlementId: string, asOf = '') {
   const s = read(root), out = new Map<string, number>(); let pool = settlementAdvancePaidMinor(root, settlementId, asOf);
   if (!pool) return out;
@@ -524,7 +542,17 @@ export function settlementAdvanceCreditsMinor(root: Root, settlementId: string, 
     const lines = b.lines.filter(l => l.settlementId === settlementId);
     if (!lines.length) continue;
     const billSettlementMinor = safeSumMinor(lines.map(l => mistMoneyMinor(l.amount)), '票据关联结算金额');
-    const credit = Math.min(pool, Math.max(0, billSettlementMinor - mapNumber(prepay, b.id)));
+    const prepayOnThisSettlement = mapNumber(prepay, b.id);
+    const lineCap = Math.max(0, billSettlementMinor - prepayOnThisSettlement);
+    const totalPrepayOnBill = safeSumMinor(
+      [...new Set(b.lines.map(l => l.settlementId).filter(Boolean) as string[])].map(id => mapNumber(id === settlementId ? prepay : settlementCreditsMinor(root, id, asOf), b.id)),
+      '票据预付抵扣合计',
+    );
+    const billRemainingBeforeAdvance = Math.max(
+      0,
+      mistMoneyMinor(b.amount) - billPaidMinorAsOf(root, b.id, asOf) - billDeductedMinorAsOf(root, b.id, asOf) - totalPrepayOnBill,
+    );
+    const credit = Math.min(pool, lineCap, billRemainingBeforeAdvance);
     if (credit <= 0) continue;
     addToMap(out, b.id, credit); pool -= credit;
   }

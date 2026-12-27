@@ -331,7 +331,7 @@ function lookupLcLink(root: Root, receiptId: string, index?: OrderFundingIndex) 
 }
 
 /** 统计单笔已关联 L/C 交单的到账流水中，被非本信用证订单/非订单应收/其他用途占用的金额（单位：分，BigInt 精确累加）。 */
-function lcReceiptNonLcUsage(
+export function lcReceiptNonLcUsage(
   root: Root,
   receipt: Root['receipts'][number],
   lcCustomerId: string,
@@ -749,8 +749,14 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
   if(!context.can?.('sensitive:tax_base')&&rebateReceiptUsedMinorBig(root,receipt!.id)>BigInt(0))fail('该到账不能用于客户资金归属','PRECONDITION');
   if(!root.customers.some(c=>c.id===p.customerId))fail('归属客户不存在','NOT_FOUND');cents(p.amount);const note=text(p.note,'资金归属依据');
   const orderId=p.orderId||null,order=orderId?root.orders.find(o=>o.id===orderId):null;if(orderId&&(!order||order.customerId!==p.customerId||order.currency!==receipt!.currency))fail('请选择同客户同币种订单');
+  if(order){
+   if(order.governance?.status==='void'||order.governance?.status==='cancelled')fail('已作废或已取消订单不能归属资金','PRECONDITION');
+   if(order.governance?.cancellation?.status==='pending')fail('订单正在取消审批中，不能归属资金','PRECONDITION');
+   if(order.governance?.contract?.kind==='internal')fail('内部订单不能归属客户资金','PRECONDITION');
+   if(order.replacementSource)fail('补发订单无需收款，不能归属资金','PRECONDITION');
+  }
   targetOrder=order||null;
-  const old=p.id?assignments.find(r=>r.id===p.id):undefined;if(p.id&&!old)fail('资金归属记录不存在','NOT_FOUND');if(old?.state==='released')fail('已释放的归属不能覆盖，请另建记录');if(old&&old.receiptId!==p.receiptId)fail('不能更换原到账来源');
+  const old=p.id?assignments.find(r=>r.id===p.id):undefined;if(p.id&&!old)fail('资金归属记录不存在','NOT_FOUND');if(old?.state==='released')fail('已释放的归属不能覆盖，请另建记录');if(old&&old.receiptId!==p.receiptId)fail('不能更换原到账来源');if(old&&old.customerId!==p.customerId)fail('不能直接更换原归属客户，请先释放原归属再重新登记','PRECONDITION');
   previousAssignment=old;
   if(assignments.some(row=>row.state==='active'&&row.id!==old?.id&&row.receiptId===p.receiptId&&row.customerId===p.customerId&&row.orderId===orderId))fail('此到账已存在相同归属，请调整原记录，不能重复登记');
   row={id:old?.id||context.id(),receiptId:receipt!.id,customerId:p.customerId,orderId,amount:p.amount,currency:receipt!.currency,note,state:'active',createdAt:old?.createdAt||context.now,updatedAt:context.now,actor:context.actorName,history:[...(old?.history||[]),{at:context.now,actor:context.actorName,orderId,amount:p.amount,note,state:'active'}]};

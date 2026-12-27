@@ -276,8 +276,8 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
   assertInternalFabricOrderChange(root,order,lines,contract);
   if(g.status==='approved'){
    const reason=text(p.reason||'','变更原因',true);
-   // BB-ORD-4：已有履约事实时允许改数量/单价/交期/新增条目，但守住下限、不删有事实的条目、有票/收款不改币种
-   assertOrderChangeAllowed(root,order,lines,orderPatch.currency);
+   // BB-ORD-4：已有履约事实时允许改数量/单价/交期/新增条目，但守住下限、不删有事实的条目、有票/收款/归属/有效信用证不改币种或非信用证付款方式
+   assertOrderChangeAllowed(root,order,lines,orderPatch.currency,contract.paymentMethod);
    assertClosureQuantities(root,id,lines);
    g.changeDraft={contract,orderPatch,lines,reason,status:'draft'};event(root,context,order,'保存订单变更草稿，原批准内容继续生效');
   }else{g.contract=contract;g.status='draft';const base=snapshot(root,order);delete base.orderDate;applySnapshot(root,order,{...base,...orderPatch,contract,lines});order.state='订单草稿';order.tone='neutral';event(root,context,order,'保存订单合同草稿');}
@@ -289,7 +289,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
   if(g.status==='pending'||g.changeDraft?.status==='pending')fail('订单已有待处理审批');if(g.status==='rejected'||g.changeDraft?.status==='rejected')fail('请先修订退回内容并保存草稿，再重新提交');if(g.status==='approved'&&!g.changeDraft)fail('订单已批准，请先建立变更草稿');
   const proposal=g.status==='approved'?g.changeDraft:undefined,s=snapshot(root,order,proposal);validateSubmission(root,s,context);
   // BB-ORD-2：主单提交审批时再核一次全部条目来源仍有效（版本未撤销认可 / 未归档，产品档案仍有效）
-  if(proposal)assertOrderChangeAllowed(root,order,s.lines,s.currency);
+  if(proposal)assertOrderChangeAllowed(root,order,s.lines,s.currency,s.contract.paymentMethod);
   if(!proposal)for(const line of s.lines)assertOrderLineSource(root,{type:order.type,customerId:order.customerId,internal:s.contract.kind==='internal'},line,line.name);const eligible=reviewers(context,order.type);if(!context.actorId||!eligible.length)fail('尚未配置当前业务域的有效订单审批负责人','PRECONDITION');
   const suppliedSource=context.authority?.orderMainApprovalSources?.[order.type],source=suppliedSource===undefined?undefined:parseOrderMainApprovalSource(suppliedSource,{requesterId:context.actorId,businessLine:order.type});
   if(suppliedSource!==undefined&&!source)fail('订单审批归属不可核验','PRECONDITION');
@@ -302,7 +302,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(!context.actorId||!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  const p=command.payload;if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
  if(!sameCommercialSnapshot(snapshot(root,order,round!.kind==='change'?g.changeDraft:undefined),round!.snapshot))fail('订单内容与提交快照不一致，请重新提交','CONFLICT');
- if(p.decision==='approved'){validateSubmission(root,round!.snapshot,context);const before=root.orderLines.filter(l=>l.orderId===id).map(snapshotLine),beforeDue=order.due;if(round!.kind==='change')assertOrderChangeAllowed(root,order,round!.snapshot.lines,round!.snapshot.currency);applySnapshot(root,order,round!.snapshot);if(round!.kind==='change')createOrderChangeTasks(root,context,order,before,round!.snapshot.lines,beforeDue);g.contract=structuredClone(round!.snapshot.contract);g.status='approved';g.effectiveVersion++;g.approvedAt=context.now;g.approvedBy=context.actorId;g.approvedSnapshot=structuredClone(round!.snapshot);delete g.changeDraft;if(round!.kind==='initial'){order.state='已批准待履约';order.tone='ok';}}
+ if(p.decision==='approved'){validateSubmission(root,round!.snapshot,context);const before=root.orderLines.filter(l=>l.orderId===id).map(snapshotLine),beforeDue=order.due;if(round!.kind==='change')assertOrderChangeAllowed(root,order,round!.snapshot.lines,round!.snapshot.currency,round!.snapshot.contract.paymentMethod);applySnapshot(root,order,round!.snapshot);if(round!.kind==='change')createOrderChangeTasks(root,context,order,before,round!.snapshot.lines,beforeDue);g.contract=structuredClone(round!.snapshot.contract);g.status='approved';g.effectiveVersion++;g.approvedAt=context.now;g.approvedBy=context.actorId;g.approvedSnapshot=structuredClone(round!.snapshot);delete g.changeDraft;if(round!.kind==='initial'){order.state='已批准待履约';order.tone='ok';}}
  else if(round!.kind==='change'){if(g.changeDraft)g.changeDraft.status='rejected';}else{g.status='rejected';order.state='主单已退回';order.tone='bad';}
  if(effective.fallbackActive&&!round!.reviewerIds.includes(context.actorId))round!.reviewerIds=[...round!.reviewerIds,context.actorId];
  const isChangeRound=round!.kind==='change',approvalWord=p.decision==='approved'?'通过':'退回';
@@ -469,6 +469,7 @@ function voidOrder(root:MistState,p:{orderId:string;reason:string},context:MistC
  if(g.status==='pending')fail('订单审批中，请先撤回或等待审批决定后再作废','PRECONDITION');
  if(g.status==='approved')fail('已批准订单不能作废，请发起取消订单申请','PRECONDITION');
  if(order.ownerId!==context.actorId)fail('仅订单负责人可作废','FORBIDDEN');
+ if((root.orderFunding?.assignments||[]).some(a=>a.state==='active'&&a.orderId===order.id))fail('订单已有未释放的客户预收归属，请先由财务释放归属后再作废','PRECONDITION');
  const reason=text(p.reason,'作废原因',true,500);
  g.status='void';g.termination={kind:'void',reason,at:context.now,byId:context.actorId||'',byName:context.actorName};delete g.changeDraft;
  order.state='已作废';order.tone='neutral';

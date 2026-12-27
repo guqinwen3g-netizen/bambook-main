@@ -778,6 +778,7 @@ export class MistRepository {
     if (command?.type === 'email.server.analysis' || command?.type.startsWith('email.extraction.')) await this.authorize(db, prior, 'emails:read');
     if (command?.type.startsWith('fulfillment.shipments.') && this.contract.mistCommandPermission(command) === MIST_LOGISTICS_DUTY) await this.authorize(db, prior, 'shipments:write');
     if(command?.type==='fulfillment.inventory.quarantine.recovery'||command?.type==='fulfillment.inventory.quarantine.recovery.revoke'||command?.type==='fulfillment.inventory.quarantine.noRecovery'||command?.type==='fulfillment.inventory.quarantine.noRecovery.revoke')await this.authorize(db,prior,'inventory:read');
+    if (command?.type === 'platform.credit.refund') await this.authorize(db, prior, 'vouchers:write');
     if (command?.type.startsWith('payable.')) for (const scope of payablesCommandPermissions(command as any).slice(1)) await this.authorize(db, prior, scope);
     if (command?.type.startsWith('market.')) for (const scope of marketCommandExtraPermissions(command)) await this.authorize(db, prior, scope);
     if (command?.type.startsWith('sample.request.')) for (const scope of sampleRequestCommandExtraPermissions(command)) {

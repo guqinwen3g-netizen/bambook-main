@@ -36,7 +36,7 @@ import type {MistDecisionSignature} from './mistSignatures';
 import {applyPeriodClose,assertClosedPeriodsUntouched,type PeriodClose,type PeriodCloseCommand} from './mistPeriodClose';
 import {devStageHandoverBlocker,devStagePendingHandovers,devStagePlanError,devStagesOf,normalizeDevStagePlan,type DevStage,type DevStageHandover,type DevStagePlan} from './mistDevelopmentStages';
 import {createEmailState,applyEmailCommand,emailCommandPermission,seedEmailExamples,type EmailState,type EmailCommand} from './mistEmail';
-import {createPlatformState,applyPlatformCommand,platformCommandPermission,platformCreditAppliedMinor,getRequiredBusinessNumberPlan as platformBusinessNumberPlan,platformBusinessDate,type PlatformState,type PlatformCommand} from './mistPlatform';
+import {createPlatformState,applyPlatformCommand,isCreditApplicationActive,platformCommandPermission,platformCreditAppliedMinor,getRequiredBusinessNumberPlan as platformBusinessNumberPlan,platformBusinessDate,type PlatformState,type PlatformCommand} from './mistPlatform';
 import type {MistCreditDocumentIssue} from './mistCreditDocuments';
 import {DEV_NOTICE_TEMPLATE_VERSION,developmentNoticeBlocker,developmentNoticeContent,developmentNoticeFingerprint,developmentNoticeNo,type DevNoticeArtifact,type DevNoticeRecord,type DevNoticeSnapshot} from './mistDevelopmentNotice';
 import {normalizeOrderLineSampleGate,type OrderLineSampleGate} from './mistOrderSampleGate';
@@ -66,7 +66,7 @@ import {applyOrderCostCommand,orderCostCommandPermission,type OrderCostCommand,t
 import {applyReportScheduleCommand,reportSchedulePermission,type ReportScheduleCommand,type MistReportSchedule} from './mistReportSchedules';
 import {applyOrderSplitCommand,orderDownstreamFacts,type OrderSplitCommand} from './mistOrderSplit';
 import {applySampleRequestCommand,sampleRequestCommandPermission,type SampleRequestCommand,type MistSampleRequest} from './mistSampleRequests';
-import {applyFxRateCommand,type FxPeriodRate,type FxRateCommand,type FxRevaluation} from './mistFxRates';
+import {applyFxRateCommand,assertOpenFxRevaluationsUntouched,type FxPeriodRate,type FxRateCommand,type FxRevaluation} from './mistFxRates';
 import {createExportRebateState,applyExportRebateCommand,rebateReceiptUsedMinor,type ExportRebateState,type ExportRebateCommand} from './mistExportRebate';
 import {applyDomesticTradeCommand,type DomesticTradeCommand} from './mistDomesticTrade';
 import {
@@ -978,6 +978,7 @@ export function applyMistCommand(original: MistState, command: MistCommand, cont
   }
   // Closed months stay final whatever command ran (reopening is the only way back).
   if(command.type!=='finance.period.reopen')assertClosedPeriodsUntouched(original,result.state);
+  if(!['fxrate.reval.post','fxrate.reval.void','finance.period.close','finance.period.reopen'].includes(command.type))assertOpenFxRevaluationsUntouched(original,result.state);
   syncClaimReplacementShipments(result.state,context);
   assertInternalDeliveryIntegrity(result.state);
   syncInternalDeliveryTasks(result.state,context);
@@ -1559,6 +1560,10 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         event(state,context,'invoice',i.id,'财务确认应收 '+i.code+'，计入应收余额'+(note?' · '+note:''),{view:'invoices',id:i.id},'general',notificationOwners(state,'invoice',i.id));result={id:i.id};break;
       }
       const reason=text(p.reason,'驳回原因',true,500),f=state.fulfillment;
+      const claimIds=new Set((state.platform?.claims||[]).filter(c=>c.invoiceId===i.id&&c.state!=='Cancelled').map(c=>c.id));
+      const hasCredit=(state.platform?.credits||[]).some(c=>claimIds.has(c.claimId)||c.sourceInvoiceId===i.id);
+      const hasCreditApplication=(state.platform?.creditApplications||[]).some(a=>a.invoiceId===i.id&&isCreditApplicationActive(state,a));
+      if(claimIds.size||hasCredit||hasCreditApplication)throw new MistCommandError('PRECONDITION','该应收已有未撤销客诉、贷项或贷项抵扣事实，不能驳回');
       if(i.sampleRequestId){
         Object.assign(i,{financeStatus:'rejected',financeRejectedAt:context.now,financeRejectedBy:context.actorName,financeRejectReason:reason,voidedAt:context.now,voidReason:'财务驳回：'+reason,voidedBy:context.actorName,open:0},context.actorId?{financeRejectedById:context.actorId,voidedById:context.actorId}:{});
         const request=(state.sampleRequests||[]).find(r=>r.id===i.sampleRequestId);
@@ -1800,6 +1805,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const openingBalance=(p.openingBalance<0?-1:1)*major(mistMoneyMinor(Math.abs(p.openingBalance)));
       if(accounts.some(a=>a.id!==old?.id&&a.accountNo===accountNo&&a.currency===currency))throw new MistCommandError('CONFLICT','该账号同币种账户已登记');
       if(old){
+        if(old.closed)throw new MistCommandError('PRECONDITION','账户 '+old.code+' 已销户，资料已锁定；如需修改请先恢复该账户');
         const used=state.receipts.some(r=>r.accountId===old.id)||state.payments.some(x=>x.accountId===old.id)||(state.fxRecords||[]).some(r=>!r.reversed&&(r.fromAccountId===old.id||r.toAccountId===old.id));
         if(used&&(old.currency!==currency||old.openingDate!==openingDate||old.openingBalance!==openingBalance))throw new MistCommandError('PRECONDITION','已有流水或结汇记入此账户，币种和期初不能修改；请先解除归属或冲回结汇');
         const before=old.openingBalance+' '+old.currency+' @'+old.openingDate;
@@ -1819,8 +1825,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const fx=(state.fxRecords||[]).filter(r=>!r.reversed&&r.kind==='settlement'&&(r.fromAccountId===a.id||r.toAccountId===a.id));
       const late=[...state.receipts.filter(r=>r.accountId===a.id),...state.payments.filter(x=>x.accountId===a.id),...fx].find(r=>r.date>day);
       if(late)throw new MistCommandError('PRECONDITION','销户日之后仍有流水 '+late.code+'（'+late.date+'），请核对销户日期或先解除归属');
-      const bal=mistBankAccountBalances(state).accounts.find(x=>x.account.id===a.id)!.balance;
-      if(Math.round(bal*100)!==0)throw new MistCommandError('PRECONDITION','账户余额 '+bal.toFixed(2)+' '+a.currency+' 不为零，须先转出或登记销户结息/手续费后再销户');
+      const balMinor=strictAccountBalanceMinorBigInt(state,a);
+      if(balMinor!==BigInt(0))throw new MistCommandError('PRECONDITION','账户余额 '+formatMinorBigInt(balMinor)+' '+a.currency+' 不为零，须先转出或登记销户结息/手续费后再销户');
       a.closed={date:day,at:context.now,actor:context.actorName,reason};a.updatedAt=context.now;
       event(state,context,'finance',a.id,'银行账户 '+a.code+' 销户（'+day+'）：'+reason);result={id:a.id};break;
     }
@@ -1839,8 +1845,16 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(account)assertAccountUsable(account,row.currency,row.date);
       const before=(state.bankAccounts||[]).find(a=>a.id===row.accountId);
       if(before?.closed)throw new MistCommandError('PRECONDITION','原账户 '+before.code+' 已销户，流水归属已锁定；如需调整请先恢复该账户');
+      if(kind==='payment'){
+        const pRow=row as MistPayment;
+        if(pRow.reversalOf||state.payments.some(x=>x.reversalOf===pRow.id))throw new MistCommandError('PRECONDITION','已冲回付款或反向冲回凭证的账户归属已锁定，不能单独调整');
+      }
       if(kind==='receipt'&&claimRecoveryReceiptUsedMinor(state,row.id)>0)throw new MistCommandError('PRECONDITION','该到账已有工厂补偿对应，请先冲回对应再调整账户');
       if(kind==='receipt'&&mistReceiptSettledMinor(state,row.id)>0)throw new MistCommandError('PRECONDITION',row.code+' 已有结汇分配，不能调整归属账户；如需调整请先冲回相关结汇');
+      if(kind==='receipt'&&before&&(state.fxRecords||[]).some(f=>f.kind==='settlement'&&!f.reversed&&f.fromAccountId===before.id)){
+        const receiptMinor=strictStoredMinorBigInt(row.amount,`到账 ${row.code} 金额`);
+        if(strictAccountBalanceMinorBigInt(state,before)-receiptMinor<BigInt(0))throw new MistCommandError('PRECONDITION','原账户 '+before.code+' 已有结汇卖出，移出该到账后余额将为负数，请先冲回相关结汇');
+      }
       if(account)row.accountId=account.id;else delete row.accountId;
       event(state,context,kind==='receipt'?'finance':'payment',row.id,(account?(before?'调整 '+row.code+' 归属账户 '+before.code+' → '+account.code:row.code+' 归属账户 '+account.code):'解除 '+row.code+' 的账户归属 '+(before?.code||''))+(reason?'：'+reason:''));
       result={id:row.id,accountId};break;
@@ -1854,7 +1868,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(!settle){
         const currency=text(p.currency,'原币币种',true,3).toUpperCase(),localCurrency=text(p.localCurrency,'本币币种',true,3).toUpperCase();
         if(!/^[A-Z]{3}$/.test(currency)||!/^[A-Z]{3}$/.test(localCurrency)||currency===localCurrency)throw new MistCommandError('VALIDATION','原币与本币须为不同的三位币种代码');
-        const rate=text(p.rate,'锁定汇率',true,20),localAmount=major(mistFxLocalMinor(amountMinor,rate)),settleBy=date(p.settleBy,'交割截止日');
+        const rate=text(p.rate,'锁定汇率',true,20),localMinor=mistFxLocalMinor(amountMinor,rate);
+        if(localMinor<=0)throw new MistCommandError('VALIDATION','锁定本币金额须大于零');
+        const localAmount=major(localMinor),settleBy=date(p.settleBy,'交割截止日');
         if(settleBy<day)throw new MistCommandError('VALIDATION','交割截止日不能早于锁汇日期');
         records.push({...base,kind:'lock',bankName:text(p.bankName,'银行',true,120),currency,localCurrency,localAmount,rate,settleBy});
         event(state,context,'finance',id,'登记锁汇 '+code+'：'+amount+' '+currency+' @ '+rate+' = '+localAmount+' '+localCurrency+'，交割截止 '+settleBy);
@@ -1890,6 +1906,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const r=find(state.fxRecords||[],text(p.id,'结汇记录'),'结汇记录');
       if(r.kind!=='settlement'||r.reversed)throw new MistCommandError('PRECONDITION','只能为未冲回的结汇补登对应到账');
       const from=find(state.bankAccounts||[],r.fromAccountId||'','卖出账户'),existing=r.receipts||[];
+      if(from.closed)throw new MistCommandError('PRECONDITION','卖出账户 '+from.code+' 已销户，不能调整结汇到账分配');
       const links=settlementLinks(state,from,r.date,p.receipts,mistMoneyMinor(r.amount),existing);
       for(const l of links){const same=existing.find(x=>x.receiptId===l.receiptId);if(same)same.amount=(mistMoneyMinor(same.amount)+mistMoneyMinor(l.amount))/100;else existing.push(l);}
       r.receipts=existing;
