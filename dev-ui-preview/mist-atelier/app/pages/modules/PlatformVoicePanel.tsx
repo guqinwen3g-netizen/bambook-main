@@ -4,6 +4,7 @@ import { Banner, Button, CardHeader, Dialog, Field, FormGrid, Pill, Switch, Text
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { uiText } from '../../../../../services/interfaceLanguage';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { requestMistAuthRecheck } from '../../runtime/authRecheck';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import type { PlatformVoiceView } from '../../../../../server/src/ai/platformVoice';
 
@@ -31,6 +32,7 @@ async function request(init?: RequestInit): Promise<PlatformVoiceView> {
     callerSignal?.removeEventListener('abort', onAbort);
   }
   const body = await response.json().catch(() => null);
+  if (response.status === 401) requestMistAuthRecheck();
   if (!response.ok || !body) throw new Error(body?.error?.message || '语音配置未完成，请重试');
   return body;
 }

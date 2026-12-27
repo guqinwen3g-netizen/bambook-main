@@ -119,17 +119,19 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const [query, setQuery] = React.useState(''), [deptFilter, setDeptFilter] = React.useState('');
   const [candidates, setCandidates] = React.useState<Array<{ id: string; displayName: string; email: string }> | null>(null), [candidate, setCandidate] = React.useState('');
   const serial = React.useRef(0);
-  const load = React.useCallback(async (): Promise<boolean> => {
-    const run = ++serial.current; setLoading(true); setError('');
+  const load = React.useCallback(async (opts?: { keepExistingOnError?: boolean }): Promise<boolean> => {
+    const run = ++serial.current; setLoading(true);
+    if (!opts?.keepExistingOnError) setError('');
     try {
       const [personnel, teams, employees] = await Promise.all([organizationApi.personnel(), organizationApi.teams(), organizationApi.employees()]);
       if (run === serial.current) {
+        setError('');
         setData({ people: personnel.personnel ?? [], departments: personnel.departments ?? [], jobs: personnel.jobs ?? [], positionNames: personnel.positionNames ?? {}, teams: (teams.teams ?? []).filter(t => t.status !== 'dissolved'), employees: employees.employees ?? [] });
         return true;
       }
       return false;
     } catch (e) {
-      if (run === serial.current) { setData(null); setError(message(e, '组织架构读取失败')); }
+      if (run === serial.current && !opts?.keepExistingOnError) { setData(null); setError(message(e, '组织架构读取失败')); }
       return false;
     }
     finally { if (run === serial.current) setLoading(false); }
@@ -321,13 +323,13 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       // 保留当前输入与版本并释放提交锁，允许在刷新期间取消关闭；load() 期间 loading=true 仍禁用保存与修改部门/小组。
       // finally 按 submitSeq 校验归属，避免旧刷新结束后误释放新一轮提交锁。
       setRefreshNotice('');
-      if (isEditingEntity) {
+      if (isEditingEntity && staleConflict) {
         if (seq === submitSeq.current) {
           submitLock.current = false;
           if (aliveRef.current) setBusy(false);
         }
-        await load();
-        if (staleConflict && !msg.includes('重新打开后核对') && aliveRef.current && seq === submitSeq.current) {
+        const refreshed = await load({ keepExistingOnError: true });
+        if (refreshed && !msg.includes('重新打开后核对') && aliveRef.current && seq === submitSeq.current) {
           setRefreshNotice('资料已刷新，请关闭后重新打开。');
         }
       }
@@ -368,7 +370,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
 
   if (session.localMode) return <Banner variant="status" tone="neutral" title={uiText("本机演示模式没有组织架构")}>{uiText("连接公司服务器后维护。")}</Banner>;
   if (!canRead) return <Banner variant="status" tone="neutral" title={uiText("当前账号没有人事查看权限")} />;
-  if (error) return <FailureNotice title="组织架构读取失败" detail={error} retry={() => void load()} />;
+  if (error) return <><FailureNotice title="组织架构读取失败" detail={error} retry={() => void load()} />{unsaved.dialog}</>;
   const refresh = <Button icon={RefreshCw} loading={loading} onClick={() => void load()}>{uiText("重新读取")}</Button>;
 
   const deptColumns: Column<OrgDepartment>[] = [

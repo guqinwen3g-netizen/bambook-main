@@ -47,6 +47,15 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     // 使用 FOR NO KEY UPDATE 串行化本公司写操作，同时避免与 AuditLog 等子表外键 INSERT 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
     await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${input.companyId}::uuid FOR NO KEY UPDATE`;
     await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+    if (!input.actorIsPlatform) {
+      const actorMember = await tx.companyMember.findUnique({
+        where: { companyId_userId: { companyId: input.companyId, userId: input.actorId } },
+        include: { user: { select: { status: true, deletedAt: true } } },
+      });
+      if (!actorMember || actorMember.status !== 'active' || (actorMember.user && (actorMember.user.status !== 'active' || actorMember.user.deletedAt !== null))) {
+        throw new CompanyAccountError('当前操作人公司访问已失效。', 403, 'FORBIDDEN');
+      }
+    }
     const target = await tx.userAccount.findUnique({ where: { id: input.userId } });
     const member = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: input.companyId, userId: input.userId } } });
     if (!target || !member || !['active', 'pending', 'suspended'].includes(member.status)) throw new CompanyAccountError('账号不存在。', 404, 'NOT_FOUND');
@@ -55,12 +64,44 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     const owns = (roles: string[]) => roles.some(role => systemRoleCode(role) === SYSTEM_ROLE_IDS.SUPER_ADMIN);
     const hadOwner = owns(previous.map(role => role.roleId));
     const wantsOwner = owns(roleIds);
+    let verifiedActorIsOwner = Boolean(input.actorIsPlatform && input.actorIsOwner);
+    if (!input.actorIsPlatform && input.actorIsOwner && (hadOwner || wantsOwner)) {
+      if (input.actorId === input.userId) {
+        verifiedActorIsOwner = hadOwner;
+      } else if (typeof tx.userRole?.findFirst === 'function') {
+        const actorOwnerRole = await tx.userRole.findFirst({
+          where: { userId: input.actorId, role: { companyId: input.companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } },
+          select: { id: true },
+        });
+        verifiedActorIsOwner = Boolean(actorOwnerRole);
+      } else {
+        const actorRoles = await tx.userRole.findMany({ where: { userId: input.actorId, role: { companyId: input.companyId } } });
+        verifiedActorIsOwner = owns(actorRoles.map(role => role.roleId));
+      }
+    }
     let initialGeneralManager = false;
-    if ((hadOwner || wantsOwner) && !input.actorIsOwner) {
+    if ((hadOwner || wantsOwner) && !verifiedActorIsOwner) {
       if (!hadOwner && wantsOwner && await initialGeneralManagerEligibility(tx, input.companyId, input.actorId) === 'allowed') {
         initialGeneralManager = true;
       } else {
         throw new CompanyAccountError('总经理账号只能由总经理维护。', 403, 'FORBIDDEN');
+      }
+    }
+    if (hadOwner && !wantsOwner && typeof tx.companyMember?.count === 'function') {
+      const otherOwners = await tx.companyMember.count({
+        where: {
+          companyId: input.companyId,
+          status: 'active',
+          userId: { not: input.userId },
+          user: {
+            status: 'active',
+            deletedAt: null,
+            roles: { some: { role: { companyId: input.companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } },
+          },
+        },
+      });
+      if (otherOwners === 0) {
+        throw new CompanyAccountError('不能移除公司的最后一位总经理，请先安排接替人。', 409, 'LAST_OWNER');
       }
     }
     const roles = await tx.role.findMany({ where: { id: { in: roleIds }, companyId: input.companyId } });

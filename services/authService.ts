@@ -750,7 +750,8 @@ async function fetchAuth(
   try {
     return await fetchWithTimeout(init);
   } catch (error) {
-    if (!options.fallbackToOmitCredentials || init.credentials === 'omit') {
+    // 仅在网络连接/CORS TypeError 时回退 credentials: 'omit'；AbortError（超时/主动取消）绝不重发非幂等 POST。
+    if (!options.fallbackToOmitCredentials || init.credentials === 'omit' || !(error instanceof TypeError)) {
       throw error;
     }
     return fetchWithTimeout({ ...init, credentials: 'omit' });
@@ -820,13 +821,12 @@ export async function changePassword(currentPassword: string, newPassword: strin
   }
   // 服务器改密后让其他设备的旧会话失效，并为当前设备换发新令牌：沿用原来的存放位置（“保持登录”与否不变）。
   // 若请求期间已发生登录/退出或切换了数据中心，不得用旧响应覆盖新会话凭据。
-  if (
-    typeof data.token === 'string' &&
-    data.token &&
-    epoch === authMutationEpoch &&
-    base === getAuthApiBase() &&
-    initialToken === getStoredAuthToken()
-  ) {
+  const sameContext = epoch === authMutationEpoch && base === getAuthApiBase() && initialToken === getStoredAuthToken();
+  if (sameContext && data.reloginRequired === true) {
+    forgetLocalSession(false);
+    return;
+  }
+  if (typeof data.token === 'string' && data.token && sameContext) {
     authMutationEpoch += 1;
     wakeRetryWaiters();
     storeAuthToken(data.token, tokenIsRemembered());
@@ -848,19 +848,27 @@ export async function changeEmail(currentPassword: string, newEmail: string, cod
   if (!res.ok) {
     throw new Error(data.message || `换绑邮箱失败（HTTP ${res.status}），请稍后重试`);
   }
-  if (
-    typeof data.token === 'string' &&
-    data.token &&
-    epoch === authMutationEpoch &&
-    base === getAuthApiBase() &&
-    initialToken === getStoredAuthToken()
-  ) {
-    authMutationEpoch += 1;
-    wakeRetryWaiters();
-    storeAuthToken(data.token, tokenIsRemembered());
-    if (currentState.user) storeLogoutCapability(base, data.logoutTicket, currentState.user.id);
+  const updatedEmail = String(data.email || newEmail);
+  const sameContext = epoch === authMutationEpoch && base === getAuthApiBase() && initialToken === getStoredAuthToken();
+  if (sameContext && data.reloginRequired === true) {
+    forgetLocalSession(false);
+    return updatedEmail;
   }
-  return String(data.email || newEmail);
+  if (sameContext) {
+    if (typeof data.token === 'string' && data.token) {
+      authMutationEpoch += 1;
+      wakeRetryWaiters();
+      storeAuthToken(data.token, tokenIsRemembered());
+      if (currentState.user) storeLogoutCapability(base, data.logoutTicket, currentState.user.id);
+    }
+    if (currentState.user && currentState.user.email !== updatedEmail) {
+      const nextUser = { ...currentState.user, email: updatedEmail };
+      currentState = { ...currentState, user: nextUser };
+      cacheAuthUser(nextUser);
+      notify();
+    }
+  }
+  return updatedEmail;
 }
 
 function tokenIsRemembered(): boolean {

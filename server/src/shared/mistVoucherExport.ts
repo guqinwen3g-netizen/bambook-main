@@ -629,20 +629,73 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       if (inMonth(revDate)) pair(revDate, `冲回预付抵扣 ${st.code} ${st.supplier}`, st.currency, r2(applied / 100), ACCOUNTS.prepayment, ACCOUNTS.payable, st.code);
     }
   }
-  // 2026-12-09 定案 + Wave 36：供应商票据计提分录——费用转应付（expenseId）按银行手续费借 6603 财务费用、其余订单费用借 6601 销售费用；采购借 1405 库存商品 / 1403 原材料、委外借 1408 委托加工物资；含税拆 2221.01.01 进项税，贷 2202 应付账款。
+  // 2026-12-09 定案 + Wave 36 + Wave K：供应商票据计提分录——费用转应付（expenseId）按银行手续费借 6603 财务费用、其余订单费用借 6601 销售费用；采购借 1405 库存商品 / 1403 原材料、委外借 1408 委托加工物资（多类型合并票据按各明细行金额比例拆借对应存货/委外科目）；仅增值税专票及未标注票种的历史数据拆 2221.01.01 进项税，普票/形式发票/其他不可抵扣票据全额计入存货或费用，贷 2202 应付账款。
   const purchasesById = new Map((root.fulfillment?.purchases || []).map(p => [p.id, p]));
   const expensesById = new Map((root.orderCosts?.expenses || []).map(e => [e.id, e]));
+  const purchaseDebitAccount = (kind: string | undefined): readonly [string, string] => (
+    kind === 'processing'
+      ? ACCOUNTS.outsourcedProcessing
+      : kind === 'material'
+        ? ACCOUNTS.rawMaterial
+        : ACCOUNTS.inventoryGoods
+  );
   const billDebitAccount = (b: NonNullable<MistState['payables']>['bills'][number]) => {
     if (b.expenseId) {
       const expense = expensesById.get(b.expenseId);
       return expense?.category === 'bank' ? ACCOUNTS.fee : ACCOUNTS.sellingExpense;
     }
     const firstPurchase = b.lines?.map(l => purchasesById.get(l.purchaseId)).find(Boolean);
-    return firstPurchase?.kind === 'processing'
-      ? ACCOUNTS.outsourcedProcessing
-      : firstPurchase?.kind === 'material'
-        ? ACCOUNTS.rawMaterial
-        : ACCOUNTS.inventoryGoods;
+    return purchaseDebitAccount(firstPurchase?.kind ?? (b.lines?.[0] as { kind?: string } | undefined)?.kind);
+  };
+  const billDebitBuckets = (
+    b: NonNullable<MistState['payables']>['bills'][number],
+    netMinor: number,
+    netCnyMinor: number | null,
+  ): Array<{ account: readonly [string, string]; minor: number; cnyMinor: number | null }> => {
+    if (b.expenseId || !b.lines?.length) {
+      return [{ account: billDebitAccount(b), minor: netMinor, cnyMinor: netCnyMinor }];
+    }
+    const weights = new Map<string, { account: readonly [string, string]; weight: bigint }>();
+    let totalWeight = BigInt(0);
+    for (const line of b.lines) {
+      const purchase = purchasesById.get(line.purchaseId);
+      const account = purchaseDebitAccount(purchase?.kind ?? (line as { kind?: string }).kind);
+      const weight = BigInt(mistMoneyMinor(line.amount));
+      if (weight <= BigInt(0)) continue;
+      totalWeight += weight;
+      const existing = weights.get(account[0]);
+      if (existing) existing.weight += weight;
+      else weights.set(account[0], { account, weight });
+    }
+    const entries = [...weights.values()];
+    if (entries.length <= 1 || totalWeight <= BigInt(0)) {
+      return [{ account: entries[0]?.account ?? billDebitAccount(b), minor: netMinor, cnyMinor: netCnyMinor }];
+    }
+    const half = totalWeight / BigInt(2);
+    let usedMinor = BigInt(0);
+    let usedCny = BigInt(0);
+    const result: Array<{ account: readonly [string, string]; minor: number; cnyMinor: number | null }> = [];
+    for (let idx = 0; idx < entries.length; idx += 1) {
+      const entry = entries[idx]!;
+      const isLast = idx === entries.length - 1;
+      const partMinorBig = isLast
+        ? BigInt(netMinor) - usedMinor
+        : (BigInt(netMinor) * entry.weight + half) / totalWeight;
+      usedMinor += partMinorBig;
+      let partCny: number | null = null;
+      if (netCnyMinor !== null) {
+        const partCnyBig = isLast
+          ? BigInt(netCnyMinor) - usedCny
+          : (BigInt(netCnyMinor) * entry.weight + half) / totalWeight;
+        usedCny += partCnyBig;
+        partCny = toSafeMinor(partCnyBig, `票据 ${b.code} 拆分人民币金额`);
+      }
+      const partMinor = toSafeMinor(partMinorBig, `票据 ${b.code} 拆分原币金额`);
+      if (partMinor > 0 || (partCny !== null && partCny > 0)) {
+        result.push({ account: entry.account, minor: partMinor, cnyMinor: partCny });
+      }
+    }
+    return result.length ? result : [{ account: entries[0]!.account, minor: netMinor, cnyMinor: netCnyMinor }];
   };
   for (const b of root.payables?.bills || []) {
     if (b.state === 'void' || b.taxMasked || b.opening) continue;
@@ -650,7 +703,6 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     if (!date || !inMonth(date)) continue;
     const totalMinor = mistMoneyMinor(b.amount);
     if (!totalMinor) continue;
-    const debitAccount = billDebitAccount(b);
     let taxMinor = 0;
     if (b.invoiceType === 'vat-special') {
       if (typeof b.taxAmount !== 'number' || !Number.isFinite(b.taxAmount) || b.taxAmount < 0) {
@@ -661,21 +713,30 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       if (typeof b.taxAmount !== 'number' || !Number.isFinite(b.taxAmount) || b.taxAmount < 0) {
         throw new MistCommandError('DATA_INVALID', `票据 ${b.code} 税额无效`);
       }
-      taxMinor = Math.min(totalMinor, requireMinor(b.taxAmount, `票据 ${b.code} 税额`));
+      // 仅增值税专票与历史未标注票据类型拆出进项税；普票/形式发票/其他不可抵扣票据全额计入存货或费用。
+      if (!b.invoiceType) {
+        taxMinor = Math.min(totalMinor, requireMinor(b.taxAmount, `票据 ${b.code} 税额`));
+      }
     }
     const summary = `供应商票据计提 ${b.code} ${b.supplier}${b.invoiceNo ? ' ' + b.invoiceNo : ''}`;
-    if (!taxMinor) {
-      pair(date, summary, b.currency, r2(totalMinor / 100), debitAccount, ACCOUNTS.payable, b.code);
+    const fxText = rateText(b.currency), fx = fxText ? Number(fxText) || null : null;
+    const totalCnyMinor = fx && fxText ? fxCnyMinor(totalMinor, fxText) : null;
+    const taxCnyMinor = taxMinor > 0 && fx && fxText ? fxCnyMinor(taxMinor, fxText) : null;
+    const netMinor = totalMinor - taxMinor;
+    const netCnyMinor = totalCnyMinor !== null
+      ? (taxMinor > 0 && taxCnyMinor !== null ? totalCnyMinor - taxCnyMinor : totalCnyMinor)
+      : null;
+    const buckets = netMinor > 0 ? billDebitBuckets(b, netMinor, netCnyMinor) : [];
+    if (!taxMinor && buckets.length === 1) {
+      pair(date, summary, b.currency, r2(totalMinor / 100), buckets[0]!.account, ACCOUNTS.payable, b.code);
     } else {
-      const no = `记-${String(++seq).padStart(4, '0')}`, fxText = rateText(b.currency), fx = fxText ? Number(fxText) || null : null;
-      const totalCnyMinor = fx && fxText ? fxCnyMinor(totalMinor, fxText) : null;
-      const taxCnyMinor = fx && fxText ? fxCnyMinor(taxMinor, fxText) : null;
-      const netMinor = totalMinor - taxMinor;
-      const netCnyMinor = totalCnyMinor !== null && taxCnyMinor !== null ? totalCnyMinor - taxCnyMinor : null;
-      if (netMinor > 0) {
-        out.push({ date, no, summary, account: debitAccount[0], accountName: debitAccount[1], currency: b.currency, amount: r2(netMinor / 100), rate: fx, debit: netCnyMinor !== null ? r2(netCnyMinor / 100) : null, credit: null, source: b.code });
+      const no = `记-${String(++seq).padStart(4, '0')}`;
+      for (const bucket of buckets) {
+        out.push({ date, no, summary, account: bucket.account[0], accountName: bucket.account[1], currency: b.currency, amount: r2(bucket.minor / 100), rate: fx, debit: bucket.cnyMinor !== null ? r2(bucket.cnyMinor / 100) : null, credit: null, source: b.code });
       }
-      out.push({ date, no, summary: `${summary} 进项税`, account: ACCOUNTS.inputVat[0], accountName: ACCOUNTS.inputVat[1], currency: b.currency, amount: r2(taxMinor / 100), rate: fx, debit: taxCnyMinor !== null ? r2(taxCnyMinor / 100) : null, credit: null, source: b.code });
+      if (taxMinor > 0) {
+        out.push({ date, no, summary: `${summary} 进项税`, account: ACCOUNTS.inputVat[0], accountName: ACCOUNTS.inputVat[1], currency: b.currency, amount: r2(taxMinor / 100), rate: fx, debit: taxCnyMinor !== null ? r2(taxCnyMinor / 100) : null, credit: null, source: b.code });
+      }
       out.push({ date, no, summary, account: ACCOUNTS.payable[0], accountName: ACCOUNTS.payable[1], currency: b.currency, amount: r2(totalMinor / 100), rate: fx, debit: null, credit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, source: b.code });
     }
   }
@@ -749,6 +810,7 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
         currency: 'CNY', amount: Math.abs(total) / 100, rate: 1, debit: total < 0 ? -total / 100 : null, credit: total > 0 ? total / 100 : null, source: rv.code });
     }
   }
+  // 结汇冲回受 mistWorkspace.ts 期末调汇前置门禁保护（仅允许未关账前撤回），故已冲回结汇不再出凭证（与 mistFinanceLifecycle.test.ts 同口径）。
   for (const f of root.fxRecords || []) if (f.kind === 'settlement' && !f.reversed && inMonth(f.date)) {
     exchange(f.date, `结汇 ${f.code}`, f.code,
       { account: [ACCOUNTS.bank[0], `${ACCOUNTS.bank[1]}-${f.localCurrency === 'CNY' ? '人民币' : f.localCurrency}`], currency: f.localCurrency, amount: f.localAmount },

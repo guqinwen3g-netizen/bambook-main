@@ -9,6 +9,7 @@ import { WorkspaceLoading } from './PageLoading';
 import { LoginPage } from './pages/LoginPage';
 import { loadWithTransientRetry } from './runtime/chunkRecovery';
 import { useMistSession, type MistSession } from './runtime/auth';
+import { getAuthState } from '../../../services/authService';
 
 const AccountAccessPage = React.lazy(() => loadWithTransientRetry(() => import('./pages/AccountAccessPage')).then(m => ({ default: m.AccountAccessPage })));
 const ForcedPasswordChangePage = React.lazy(() => loadWithTransientRetry(() => import('./pages/ChangePassword')).then(m => ({ default: m.ForcedPasswordChangePage })));
@@ -55,7 +56,7 @@ export function PublicEntry({ mode, nav, warmWorkspace, previousIdentity }: { mo
     const loginGo = (view: string, id?: string) => {
       if (view === 'cockpit' && !['login', 'platform-admin', 'platform-login'].includes(route.view)) {
         if (previousIdentity && route.view !== 'account') {
-          const currentUser = session.user;
+          const currentUser = getAuthState().user ?? session.user;
           const sameIdentity = Boolean(
             currentUser?.id
             && currentUser.id === previousIdentity.userId

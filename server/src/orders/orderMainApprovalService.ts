@@ -139,6 +139,9 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
 
   /** 只替换当前公司（或无公司历史配置）的名单；别家公司的授权不读不改，名单里只能是本公司在职成员。 */
   async function replaceAuthorityConfig(input: { businessLine: OrderApprovalBusinessLine; userIds: string[]; actorId: string; companyId?: string | null }) {
+    if (input.userIds.length > 200) {
+      throw new OrderMainApprovalError('VALIDATION_FAILED', 400, '单条业务线最多配置 200 位审批人。');
+    }
     const userIds = [...new Set(input.userIds)], companyId = orderApprovalCompanyScope(input.companyId);
     return prisma.$transaction(async (tx: any) => {
       if (!companyId && typeof tx.company?.count === 'function' && await tx.company.count() > 0) {
@@ -150,11 +153,35 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       const beforeAssignments = await tx.orderApprovalAuthority.findMany({ where: { businessLine: input.businessLine, active: true, companyId }, select: { userId: true }, orderBy: { userId: 'asc' } });
       const beforeUserIds = beforeAssignments.map((row: any) => row.userId);
       await tx.orderApprovalAuthority.updateMany({ where: { businessLine: input.businessLine, companyId }, data: { active: false } });
-      for (const userId of userIds) {
-        // 复合唯一键含可空 companyId，不能用 upsert 的复合 where；Serializable 事务内先查后写。
-        const existing = await tx.orderApprovalAuthority.findFirst({ where: { companyId, userId, businessLine: input.businessLine }, select: { id: true } });
-        if (existing) await tx.orderApprovalAuthority.update({ where: { id: existing.id }, data: { active: true, createdBy: input.actorId } });
-        else await tx.orderApprovalAuthority.create({ data: { companyId, userId, businessLine: input.businessLine, active: true, createdBy: input.actorId } });
+      if (userIds.length) {
+        const existingRows = await tx.orderApprovalAuthority.findMany({
+          where: { companyId, businessLine: input.businessLine, userId: { in: userIds } },
+          select: { id: true, userId: true },
+        });
+        const existingByUserId = new Map<string, string>(
+          existingRows
+            .filter((row: any) => typeof row?.id === 'string' && row.id)
+            .map((row: any) => [row.userId, row.id]),
+        );
+        const toReactivateIds = userIds.map(id => existingByUserId.get(id)).filter((id): id is string => Boolean(id));
+        const toCreateUserIds = userIds.filter(id => !existingByUserId.has(id));
+        if (toReactivateIds.length) {
+          await tx.orderApprovalAuthority.updateMany({
+            where: { id: { in: toReactivateIds } },
+            data: { active: true, createdBy: input.actorId },
+          });
+        }
+        if (toCreateUserIds.length) {
+          if (typeof tx.orderApprovalAuthority.createMany === 'function') {
+            await tx.orderApprovalAuthority.createMany({
+              data: toCreateUserIds.map(userId => ({ companyId, userId, businessLine: input.businessLine, active: true, createdBy: input.actorId })),
+            });
+          } else {
+            for (const userId of toCreateUserIds) {
+              await tx.orderApprovalAuthority.create({ data: { companyId, userId, businessLine: input.businessLine, active: true, createdBy: input.actorId } });
+            }
+          }
+        }
       }
       const assignments = await tx.orderApprovalAuthority.findMany({ where: { businessLine: input.businessLine, active: true, companyId }, include: { user: { select: { id: true, displayName: true, email: true } } }, orderBy: { userId: 'asc' } });
       await writeRouteAuditLog({ prisma: tx, actorId: input.actorId, source: 'admin:order-approval-authorities',

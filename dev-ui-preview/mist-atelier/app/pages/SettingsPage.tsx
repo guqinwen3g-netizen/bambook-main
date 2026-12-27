@@ -190,27 +190,35 @@ export function SettingsPage() {
     settingsAccess && !platformCompany && { id: 'seals', label: '印章', icon: Stamp, guideKey: 'admin.section.seals', guideLabel: uiText('印章') },
     settingsAccess && !platformCompany && { id: 'access', label: '数据访问', icon: ShieldCheck },
     settingsAccess && !platformCompany && !local && session.hasPermission('hr:write') && { id: 'teams', label: '小组范围', icon: UsersRound },
-    (session.hasPermission('users:write')||local&&access?.role==='owner')&&{id:'agents',label:'Agent服务',icon:Bot},
+    !platformCompany&&(session.hasPermission('users:write')||local&&access?.role==='owner')&&{id:'agents',label:'Agent服务',icon:Bot},
     settingsAccess && { id: 'notify', label: '通知', icon: Bell },
     settingsAccess && !member && { id: 'activity', label: '设置记录', icon: History },
     manager && { id: 'audit', label: '审计日志', icon: ScrollText },
     local && { id: 'local', label: '本机设置', icon: Laptop },
   ].filter(Boolean)) as Array<{ id: CompanySection; label: string; icon: typeof Users; guideKey?: string; guideLabel?: string }>;
   const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
-  const activeGuardsRef = React.useRef<Array<{ onConfirmedLeave?: () => void }>>([]);
+  const activeGuardsRef = React.useRef<Array<{ guard: ((proceed: () => void) => void) & { isActive?: () => boolean }; onConfirmedLeave?: () => void }>>([]);
   const unregisterParentRef = React.useRef<(() => void) | null>(null);
   const bypassParentOnceRef = React.useRef(false);
   const pendingLeaveRef = React.useRef<(() => void) | null>(null);
   const [leaveDialogOpen, setLeaveDialogOpen] = React.useState(false);
   const [profileResetKey, setProfileResetKey] = React.useState(0);
-  const aggregatedGuard = React.useCallback((proceed: () => void) => {
-    if (bypassParentOnceRef.current || activeGuardsRef.current.length === 0) {
-      proceed();
-      return;
-    }
-    pendingLeaveRef.current = proceed;
-    setLeaveDialogOpen(true);
-  }, []);
+  const hasActiveChildGuard = React.useCallback(
+    () => activeGuardsRef.current.some(entry => (entry.guard.isActive ? entry.guard.isActive() : true)),
+    [],
+  );
+  const aggregatedGuard = React.useMemo(() => {
+    const fn = ((proceed: () => void) => {
+      if (bypassParentOnceRef.current || !hasActiveChildGuard()) {
+        proceed();
+        return;
+      }
+      pendingLeaveRef.current = proceed;
+      setLeaveDialogOpen(true);
+    }) as ((proceed: () => void) => void) & { isActive?: () => boolean };
+    fn.isActive = () => !bypassParentOnceRef.current && hasActiveChildGuard();
+    return fn;
+  }, [hasActiveChildGuard]);
   const syncParentGuard = React.useCallback(() => {
     if (activeGuardsRef.current.length > 0) {
       if (!unregisterParentRef.current && parentRegisterGuard) {
@@ -258,8 +266,8 @@ export function SettingsPage() {
       bypassParentOnceRef.current = false;
     }
   }, []);
-  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void) => (_guard: (proceed: () => void) => void) => {
-    const entry = { onConfirmedLeave };
+  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void) => (guard: ((proceed: () => void) => void) & { isActive?: () => boolean }) => {
+    const entry = { guard, onConfirmedLeave };
     activeGuardsRef.current.push(entry);
     syncParentGuard();
     return () => {
@@ -302,7 +310,7 @@ export function SettingsPage() {
       setChosen(next);
       if (nav?.go) nav.go(nav.route?.view || 'company-settings', undefined, { section: next });
     };
-    if (activeGuardsRef.current.length > 0) {
+    if (hasActiveChildGuard()) {
       aggregatedGuard(apply);
       return;
     }

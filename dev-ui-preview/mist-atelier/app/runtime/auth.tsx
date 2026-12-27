@@ -172,9 +172,11 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
   const commandSequence = React.useRef(0);
   const publicStatus = React.useRef<MistSessionStatus>('loading');
   const wasAuthenticated = React.useRef(false);
-  const lastAuthenticatedUserId = React.useRef<string | null>(
-    auth.isAuthenticated && auth.user && typeof auth.user.id === 'string' && auth.user.id.trim() ? auth.user.id : null,
-  );
+  const scopeKeyOf = (state: AuthState): string | null => {
+    if (!state.isAuthenticated || !state.user || typeof state.user.id !== 'string' || !state.user.id.trim()) return null;
+    return JSON.stringify([state.user.id, state.user.companyId ?? null, state.user.platformCompany?.companyId ?? null]);
+  };
+  const lastAuthenticatedScope = React.useRef<string | null>(scopeKeyOf(auth));
 
   const publish = React.useCallback((next: AuthState) => {
     if (!mounted.current) return;
@@ -184,16 +186,16 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
     if (verificationBaseline.current !== undefined && (!next.isAuthenticated || next.user !== verificationBaseline.current)) {
       verificationBaseline.current = undefined; setContextUnverified(false);
     }
-    // 在 setAuth(next) 之前同步完成跨账号/退出清理，确保新账号子树挂载与子组件 useEffect 运行前不会误杀新请求或误删新会话键。
-    const nextUserId = next.isAuthenticated && next.user && typeof next.user.id === 'string' && next.user.id.trim() ? next.user.id : null;
-    if (nextUserId) {
-      if (lastAuthenticatedUserId.current && lastAuthenticatedUserId.current !== nextUserId) {
+    // 在 setAuth(next) 之前同步完成跨账号/切换公司/进出平台管理上下文/退出清理，确保新上下文子树挂载与子组件 useEffect 运行前不会误留旧公司草稿、签章缓存或跨模块导航态。
+    const nextScope = scopeKeyOf(next);
+    if (nextScope) {
+      if (lastAuthenticatedScope.current && lastAuthenticatedScope.current !== nextScope) {
         dropStoredSignatures();
         clearSessionAssistantDrafts();
       }
-      lastAuthenticatedUserId.current = nextUserId;
-    } else if (!next.isLoading && lastAuthenticatedUserId.current) {
-      lastAuthenticatedUserId.current = null;
+      lastAuthenticatedScope.current = nextScope;
+    } else if (!next.isLoading && lastAuthenticatedScope.current) {
+      lastAuthenticatedScope.current = null;
       dropStoredSignatures();
       clearSessionAssistantDrafts();
     }
@@ -365,8 +367,8 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
       wasAuthenticated.current = true;
     } else if (status === 'anonymous' && wasAuthenticated.current) {
       wasAuthenticated.current = false;
-      if (lastAuthenticatedUserId.current !== null) {
-        lastAuthenticatedUserId.current = null;
+      if (lastAuthenticatedScope.current !== null) {
+        lastAuthenticatedScope.current = null;
         dropStoredSignatures();
         clearSessionAssistantDrafts();
       }
@@ -538,16 +540,8 @@ export function clearSessionAssistantDrafts(storage?: Storage) {
     } catch { /* storage unavailable: nothing persisted to clean */ }
   }
 }
-const AUTH_RECHECK_COOLDOWN_MS = 5_000;
-let lastAuthRecheckDispatchedAt = 0;
-/** 独立接口层（organizationApi / MailReceiving 等）遇到 401 时触发冷却去重的会话复核。 */
-export function requestMistAuthRecheck(): void {
-  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
-  const now = Date.now();
-  if (now - lastAuthRecheckDispatchedAt < AUTH_RECHECK_COOLDOWN_MS) return;
-  lastAuthRecheckDispatchedAt = now;
-  try { window.dispatchEvent(new Event('bambook:mist:auth-recheck')); } catch { /* ignore */ }
-}
+import { requestMistAuthRecheck } from './authRecheck';
+export { requestMistAuthRecheck };
 export function useOptionalMistSession(): MistSession | null { return React.useContext(SessionContext); }
 export function useMistSession(): MistSession {
   const session = React.useContext(SessionContext);

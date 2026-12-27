@@ -11,6 +11,7 @@ import { ExternalLink, Link2, RefreshCw, Unlink } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, KeyValue, Pill, useToast } from '../../../../../components/mist';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { requestMistAuthRecheck } from '../../runtime/authRecheck';
 
 export type ChatgptSubscriptionStatus = { provider: 'chatgpt'; enabled: boolean; connected: boolean; email: string | null; plan: string | null; model: string; reasoning?: string; connectedAt: string | null };
 type LoginView = { loginId: string; state: 'pending' | 'connected' | 'failed' | 'expired' | 'cancelled'; userCode: string; verificationUrl: string; expiresAt: string; message: string | null };
@@ -37,6 +38,7 @@ async function call(path: string, init: RequestInit = {}) {
     callerSignal?.removeEventListener('abort', onAbort);
   }
   const body = await res.json().catch(() => null);
+  if (res.status === 401) requestMistAuthRecheck();
   if (!res.ok) throw new Error(body?.error?.message ?? body?.message ?? '订阅连接请求未完成');
   if (!body) throw new Error('订阅连接没有返回可核对的结果');
   return body;

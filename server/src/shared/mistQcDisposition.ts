@@ -64,7 +64,12 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     const task = f.qcTasks.find(t => qcDispositions(t).some(d => d.id === command.payload.id));
     const row = task && qcDispositions(task).find(d => d.id === command.payload.id);
     if (!task || !row || row.kind !== 'concession') return fail('让步接收申请不存在', 'NOT_FOUND');
-    if (task.source.kind === 'orderLine') assertMistOrderOpen(root, task.source.orderId);
+    if (task.source.kind === 'orderLine') {
+      assertMistOrderOpen(root, task.source.orderId);
+      const productionId = task.source.productionId;
+      const concessionBranch = productionId ? root.productions.find(job => job.id === productionId) : undefined;
+      if (concessionBranch?.closed) fail('生产分支已关闭，不能继续办理让步接收审批', 'CONFLICT');
+    }
     if (row.status !== 'pending' || row !== currentQcDisposition(task)) fail('该申请已处理或已有新的QC报告', 'CONFLICT');
     const effective = resolveEffectiveReviewers(row.reviewerIds || [], reviewersFor(root, task, { ...context, actorId: row.requesterId }), { excludedIds: [row.requesterId] });
     if (context.actorId === row.requesterId || !effective.reviewerIds.includes(context.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
@@ -89,12 +94,13 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
   if (report?.result !== 'reject' || task.state !== 'blocked' && !(chargeback && task.state === 'reported' && qcConcessionReleases(task))) fail('当前QC任务没有待处置的不通过报告', 'PRECONDITION');
   const order = root.orders.find(o => o.id === source.orderId);
   if (order?.ownerId && order.ownerId !== context.actorId) fail('由订单负责人选择不合格处置', 'FORBIDDEN');
-  if (!chargeback && existing && existing.kind !== 'chargeback' && existing.status !== 'rejected') fail(`本次不通过已选择${QC_DISPOSITION_LABEL[existing.kind]}`, 'CONFLICT');
   if (!['rework', 'concession', 'chargeback'].includes(p.kind)) fail('处置方式无效');
+  const branch = root.productions.find(job => job.id === source.productionId);
+  if (branch?.closed && p.kind !== 'chargeback') fail('生产分支已关闭，不能再办理返工或让步接收', 'CONFLICT');
+  if (!chargeback && existing && existing.kind !== 'chargeback' && existing.status !== 'rejected') fail(`本次不通过已选择${QC_DISPOSITION_LABEL[existing.kind]}`, 'CONFLICT');
   const fileIds = Array.isArray(p.fileIds) ? [...new Set(p.fileIds)] : [];
   if (fileIds.length > 50 || fileIds.some(id => typeof id !== 'string' || !root.files.some(file => file.id === id))) fail('附件不存在或不属于当前公司');
   const row: QcDisposition = { id: context.id(), kind: p.kind, reportId: report!.id, note: text(p.note, '处置说明'), fileIds, requesterId: context.actorId!, requester: context.actorName, at: context.now, status: 'open' };
-  const branch = root.productions.find(job => job.id === source.productionId);
   if (p.kind === 'rework') {
     row.factory = text(p.factory || task.factory, '返工工厂', 200);
     row.due = day(p.due, '返工完成日');
@@ -115,6 +121,8 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     const amount = money(p.amount, '扣款金额');
     const contractMinor = purchaseLineAmountMinor(purchase!.quantity, purchase!.price);
     if (mistMoneyMinor(amount) > contractMinor) fail(`扣款金额不能超过采购合同 ${purchase!.code} 金额（${(contractMinor / 100).toFixed(2)} ${purchase!.currency}）`);
+    const openChargebacks = openQcChargebacks(root, purchase!.id);
+    if (openChargebacks.length >= 20) fail(`采购合同 ${purchase!.code} 待结算质量扣款已达上限（20 条），请先合并结算后再登记`, 'PRECONDITION');
     row.purchaseId = purchase!.id; row.purchaseCode = purchase!.code; row.amount = amount; row.currency = purchase!.currency;
   }
   (task.dispositions ||= []).push(row);

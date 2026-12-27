@@ -4,6 +4,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 import React from 'react';
 import { Building2, History, RefreshCw, Shield, Sparkles, Users } from 'lucide-react';
 import { FormFooter, Banner, Button, Card, DataTable, Dialog, EmptyState, Field, FormGrid, FormSection, MistPage, PageHeader, Pill, KeyValue, Mono, TextInput, VerticalSteps } from '../../../../components/mist';
+import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../components/mist/pageNavigation';
 import { useMistSession } from '../runtime/auth';
 import { useNav } from '../nav';
 import { platformAdminApi, type PlatformAudit, type PlatformDefaults, type Invitation, type PlatformStaff } from '../runtime/platformAdmin';
@@ -42,6 +43,25 @@ export function PlatformSettingsPage(){
  const busyRef=React.useRef(false),busyToken=React.useRef(0);
  const defaultsDirty=!!defaults&&section==='defaults'&&(plan!==defaults.plan||seats!==(defaults.seatLimit===null?'':String(defaults.seatLimit)));
  const defaultsUnsaved=useUnsavedGuard({dirty:defaultsDirty});
+ const parentRegisterGuard=React.useContext(PageNavigationGuardContext);
+ const childGuardsRef=React.useRef<PageNavigationGuard[]>([]);
+ const registerChildGuard=React.useCallback((guard:PageNavigationGuard)=>{
+  childGuardsRef.current.push(guard);
+  const unregisterParent=parentRegisterGuard?.(guard);
+  return()=>{
+   childGuardsRef.current=childGuardsRef.current.filter(g=>g!==guard);
+   unregisterParent?.();
+  };
+ },[parentRegisterGuard]);
+ const guardSectionLeave=React.useCallback((proceed:()=>void)=>{
+  defaultsUnsaved.guard(()=>{
+   for(let i=childGuardsRef.current.length-1;i>=0;i--){
+    const g=childGuardsRef.current[i]!;
+    if(!g.isActive||g.isActive()){g(proceed);return;}
+   }
+   proceed();
+  });
+ },[defaultsUnsaved]);
  const reload=React.useCallback(async(signal?:AbortSignal)=>{if(!allowed||section==='security'||section==='ai')return;const key=session.sessionKey;setLoading(true);setError('');try{
   if(section==='defaults'){const r=await platformAdminApi.settings(signal);if(scope.current===key&&!signal?.aborted){setDefaults(r.defaults);setPlan(r.defaults.plan);setSeats(r.defaults.seatLimit===null?'':String(r.defaults.seatLimit));}}
   else if(section==='staff'){const r=await platformAdminApi.staff(signal);if(scope.current===key&&!signal?.aborted)setStaff(r.staff);}
@@ -56,13 +76,13 @@ export function PlatformSettingsPage(){
  if(!allowed)return <MistPage><EmptyState icon={Shield} title={uiText("需要平台管理员身份")} description={uiText("公司人员不能管理平台设置。")}/></MistPage>;
  return <MistPage><PageHeader eyebrow={uiText("Sylway Cloud · 平台运营")} title={uiText("平台设置")} actions={<Button onClick={()=>nav?.go('platform-admin')}>{uiText("公司服务管理")}</Button>}/>
   {error&&<FailureNotice title="平台设置未完成" detail={error} retry={busy?undefined:()=>void reload()} retryLabel="重新读取" />}{notice&&<Banner variant="status" tone="ok" title={uiText(notice)}/>}
-  <div className="mist-wizard"><VerticalSteps mode="page" current={section} onSelect={value=>{if(!busy&&value!==section)defaultsUnsaved.guard(()=>setSection(value));}} steps={[{id:'defaults',label:'开户默认设置',icon:Building2},{id:'ai',label:'平台 AI 模型',icon:Sparkles},{id:'staff',label:'平台人员',icon:Users},{id:'audit',label:'操作记录',icon:History},{id:'security',label:'账号安全',icon:Shield}]}/><Card>
+  <div className="mist-wizard"><VerticalSteps mode="page" current={section} onSelect={value=>{if(!busy&&value!==section)guardSectionLeave(()=>setSection(value));}} steps={[{id:'defaults',label:'开户默认设置',icon:Building2},{id:'ai',label:'平台 AI 模型',icon:Sparkles},{id:'staff',label:'平台人员',icon:Users},{id:'audit',label:'操作记录',icon:History},{id:'security',label:'账号安全',icon:Shield}]}/><PageNavigationGuardContext.Provider value={registerChildGuard}><Card>
    {section==='defaults'&&<><FormSection title={uiText("开户默认设置")} description={uiText("新开通公司时采用；已有公司的方案和席位保持原值，可在公司服务管理中逐家调整。")}>{defaults ? <FormGrid cols={2}><Field label={uiText("默认服务方案")}><TextInput aria-label={uiText("默认服务方案")} value={plan} disabled={busy||loading||!defaults} onChange={e=>setPlan(e.target.value)}/></Field><Field label={uiText("默认席位上限")} hint={uiText("留空表示不限，按有效公司成员计数。")}><TextInput aria-label={uiText("默认席位上限")} type="number" min={1} value={seats} disabled={busy||loading||!defaults} onChange={e=>setSeats(e.target.value)}/></Field></FormGrid> : !error ? <LoadingRows label="正在读取…" rows={2} /> : null}</FormSection>{defaults && <FormFooter><span className="mist-note">{uiText(loading?'正在读取…':'保存后对新开户生效')}</span><span className="mist-spacer"/><Button variant="primary" loading={busy} disabled={loading||!defaults} onClick={()=>void save()}>{uiText("保存开户设置")}</Button></FormFooter>}</>}
    {section==='ai'&&<PlatformAiProvidersPanel sessionKey={session.sessionKey}/>}
    {section==='staff'&&<FormSection title={uiText("平台人员")}><div className="mist-row"><Button size="sm" icon={RefreshCw} onClick={()=>void reload()} loading={loading}>{uiText("刷新人员")}</Button><span className="mist-spacer"/><Button variant="primary" disabled={busy} onClick={()=>{setStaffDraft({displayName:'',email:''});setModalError('');setCreating(true);}}>{uiText("新增平台人员")}</Button></div><DataTable ariaLabel={uiText("平台人员")} minWidth={680} rows={staff} rowKey={s=>s.id} loading={loading} columns={[{key:'name',header:'人员',render:s=><>{s.displayName}<div className="mist-caption">{s.email}</div></>},{key:'status',header:'状态',render:s=><Pill tone={s.status==='active'?'ok':'neutral'}>{uiText(s.status==='active'?'在用':'已停用')}</Pill>},{key:'invite',header:'邀请',render:s=>invitationRowLabel(s.invitation?.status)},{key:'login',header:'最近登录',hideOnMobile:true,render:s=>s.lastLoginAt?new Date(s.lastLoginAt).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}):'尚未登录'},{key:'mail',header:'',render:s=>s.id!==session.user?.id&&s.status==='active'?<Button size="sm" disabled={busy} onClick={()=>void resendStaff(s)}>{uiText("重发邀请")}</Button>:null},{key:'action',header:'',render:s=><Button size="sm" disabled={busy||s.id===session.user?.id} onClick={()=>{setModalError('');setTarget(s);}}>{uiText(s.id===session.user?.id?'当前账号':s.status==='active'?'停用':'启用')}</Button>}]} empty={<EmptyState title={uiText("暂无平台人员")} compact/>}/></FormSection>}
    {section==='audit'&&<FormSection title={uiText("平台操作记录")}><DataTable ariaLabel={uiText("平台操作记录")} rows={logs} rowKey={l=>l.id} loading={loading} columns={[{key:'time',header:'时间',render:l=>new Date(l.createdAt).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})},{key:'actor',header:'操作人',render:l=>l.actor.displayName},{key:'action',header:'操作',render:l=>Object.hasOwn(actions,l.action)?actions[l.action]:l.action},{key:'target',header:'对象编号',hideOnMobile:true,render:l=>l.targetId||'—'}]} empty={<EmptyState title={uiText("暂无平台操作记录")} compact/>}/><div className="mist-row"><span className="mist-note">{uiText("共 ")}{total}{uiText(" 条 · 第 ")}{page}{uiText(" 页")}</span><span className="mist-spacer"/><Button disabled={loading||page<=1} onClick={()=>setPage(p=>p-1)}>{uiText("上一页")}</Button><Button disabled={loading||page*30>=total} onClick={()=>setPage(p=>p+1)}>{uiText("下一页")}</Button></div></FormSection>}
    {section==='security'&&<FormSection title={uiText("当前平台账号安全")}><ChangePasswordRow/><LogoutAllRow/></FormSection>}
-  </Card></div><Dialog open={!!target} onClose={()=>{if(!busyRef.current){setTarget(null);setModalError('');}}} tone={target?.status==='active'?'bad':'warn'} title={uiText(target?.status==='active'?'停用平台人员':'启用平台人员')} description={uiText(target?.status==='active'?`停用 ${target.displayName} 后，其平台访问将立即失效。`:`确认恢复 ${target?.displayName} 的平台管理权限？`)} footer={<><Button disabled={busy} onClick={()=>{setTarget(null);setModalError('');}}>{uiText("取消")}</Button><Button variant={target?.status==='active'?'danger':'primary'} loading={busy} onClick={()=>void changeStaff()}>{uiText("确认")}</Button></>}>
+  </Card></PageNavigationGuardContext.Provider></div><Dialog open={!!target} onClose={()=>{if(!busyRef.current){setTarget(null);setModalError('');}}} tone={target?.status==='active'?'bad':'warn'} title={uiText(target?.status==='active'?'停用平台人员':'启用平台人员')} description={uiText(target?.status==='active'?`停用 ${target.displayName} 后，其平台访问将立即失效。`:`确认恢复 ${target?.displayName} 的平台管理权限？`)} footer={<><Button disabled={busy} onClick={()=>{setTarget(null);setModalError('');}}>{uiText("取消")}</Button><Button variant={target?.status==='active'?'danger':'primary'} loading={busy} onClick={()=>void changeStaff()}>{uiText("确认")}</Button></>}>
   {modalError&&<Banner tone="bad" title={uiText(modalError)}/>}</Dialog>
  <Dialog open={creating} onClose={()=>{if(!busyRef.current){setCreating(false);setModalError('');}}} title={uiText("新增平台人员")} description={uiText("新账号具有平台管理员权限。")} footer={<><Button disabled={busy} onClick={()=>{setCreating(false);setModalError('');}}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!staffDraft.displayName.trim()||!staffDraft.email.trim()} title={!staffDraft.displayName.trim()||!staffDraft.email.trim()?uiText('请填写姓名和独立工作邮箱'):undefined} onClick={()=>void createStaff()}>{uiText("创建平台账号")}</Button></>}>
  {modalError&&<Banner tone="bad" title={uiText(modalError)}/>}<FormGrid cols={1}><Field label={uiText("姓名")} required><TextInput aria-label={uiText("平台人员姓名")} value={staffDraft.displayName} onChange={e=>setStaffDraft({...staffDraft,displayName:e.target.value})}/></Field><Field label={uiText("独立工作邮箱")} required><TextInput aria-label={uiText("平台人员邮箱")} type="email" value={staffDraft.email} onChange={e=>setStaffDraft({...staffDraft,email:e.target.value})}/></Field></FormGrid></Dialog>

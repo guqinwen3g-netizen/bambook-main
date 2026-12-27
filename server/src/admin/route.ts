@@ -488,7 +488,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const businessLine = req.params.businessLine;
     if (businessLine !== 'fabric' && businessLine !== 'garment') return res.status(400).json({ ok: false, error: 'INVALID_BUSINESS_LINE', message: 'businessLine 须为 fabric 或 garment。' });
     const userIds = req.body?.userIds;
-    if (!Array.isArray(userIds) || userIds.some((id: unknown) => typeof id !== 'string' || !id.trim())) return res.status(400).json({ ok: false, error: 'INVALID_USER_IDS', message: 'userIds 必须是账号 ID 数组。' });
+    if (!Array.isArray(userIds) || userIds.length > 200 || userIds.some((id: unknown) => typeof id !== 'string' || !id.trim())) return res.status(400).json({ ok: false, error: 'INVALID_USER_IDS', message: 'userIds 必须是长度不超过 200 的账号 ID 数组。' });
     const actorId = (req as any).actor?.userId;
     if (!actorId) return res.status(401).json({ ok: false, error: 'AUTH_REQUIRED', message: '需要管理员登录。' });
     const assignments = await orderMainApprovals.replaceAuthorityConfig({ businessLine, userIds, actorId, companyId: actorCompanyId(req) });
@@ -1605,7 +1605,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const input = parseRoleText(req.body);
     if (!input.ok) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: input.message });
     const requested: unknown = req.body?.permissions;
-    if (!Array.isArray(requested) || requested.some(scope => typeof scope !== 'string' || !scope.trim())) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'permissions 必须是权限代码数组。' });
+    if (!Array.isArray(requested) || requested.length > 500 || requested.some(scope => typeof scope !== 'string' || !scope.trim())) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'permissions 必须是长度不超过 500 的权限代码数组。' });
     const scopes = [...new Set((requested as string[]).map(scope => scope.trim()))];
     if (!scopes.length) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请至少选择一项权限。' });
     if (scopes.includes('*')) return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '全部权限只属于“总经理”岗位，自定义岗位须逐项组合权限。' });
@@ -1629,7 +1629,14 @@ export function createAdminRouter(options: AdminRouterOptions) {
           }
         }
         await tx.role.create({ data: { id, companyId, name: input.name, description: input.description, isSystem: false } });
-        for (const perm of permissions) await tx.rolePermission.create({ data: { id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id } });
+        if (typeof (tx.rolePermission as any).createMany === 'function') {
+          await (tx.rolePermission as any).createMany({
+            data: permissions.map(perm => ({ id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id })),
+            skipDuplicates: true,
+          });
+        } else {
+          for (const perm of permissions) await tx.rolePermission.create({ data: { id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id } });
+        }
         await createAdminAuditLog(tx, req, {
           action: 'create_role',
           targetType: 'Role',
@@ -2019,8 +2026,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (!role) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '岗位不存在。' });
     }
-    if (addPermissions !== undefined && (!Array.isArray(addPermissions) || addPermissions.some((s: unknown) => typeof s !== 'string' || !s.trim()))) {
-      return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '包含未收录的权限项，请刷新权限目录后重试。' });
+    if (addPermissions !== undefined && (!Array.isArray(addPermissions) || addPermissions.length > 500 || addPermissions.some((s: unknown) => typeof s !== 'string' || !s.trim()))) {
+      return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '包含未收录的权限项或数量超过上限（500），请刷新权限目录后重试。' });
     }
     const addScopes = Array.isArray(addPermissions)
       ? [...new Set((addPermissions as string[]).map(s => s.trim()))]
@@ -2028,12 +2035,15 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (addScopes.includes('*') && !isSuperAdminRole(role)) {
       return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '全部权限只属于“总经理”岗位，其他岗位须逐项组合权限。' });
     }
-    if (removePermissions !== undefined && (!Array.isArray(removePermissions) || removePermissions.some((s: unknown) => typeof s !== 'string' || !s.trim()))) {
-      return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: 'removePermissions 须为有效的权限代码数组。' });
+    if (removePermissions !== undefined && (!Array.isArray(removePermissions) || removePermissions.length > 500 || removePermissions.some((s: unknown) => typeof s !== 'string' || !s.trim()))) {
+      return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: 'removePermissions 须为长度不超过 500 的有效权限代码数组。' });
     }
     const removeScopes = Array.isArray(removePermissions)
       ? [...new Set((removePermissions as string[]).map(s => s.trim()))]
       : [];
+    if (removeScopes.length > 0 && isSuperAdminRole(role)) {
+      return res.status(409).json({ ok: false, error: 'SYSTEM_ROLE', message: '「总经理」岗位拥有全部权限，不能移除其权限。' });
+    }
     const resolvedAddPerms: Array<{ id: string; scope: string }> = [];
     if (addScopes.length) {
       if (typeof options.prisma.permission.findMany === 'function') {
@@ -2065,23 +2075,44 @@ export function createAdminRouter(options: AdminRouterOptions) {
         if (!current || (companyId && current.companyId !== companyId)) {
           throw new RoleWriteRejectedError('岗位不存在。', 404, 'NOT_FOUND');
         }
+        if (removeScopes.length > 0 && isSuperAdminRole({ id, name: current.name ?? role.name })) {
+          throw new RoleWriteRejectedError('「总经理」岗位拥有全部权限，不能移除其权限。', 409, 'SYSTEM_ROLE');
+        }
         if (addScopes.includes('*') && !isSuperAdminRole({ id, name: current.name ?? role.name })) {
           throw new RoleWriteRejectedError('全部权限只属于“总经理”岗位，其他岗位须逐项组合权限。', 400, 'INVALID_PERMISSION');
         }
         if (expected.date && (!current.updatedAt || new Date(current.updatedAt).getTime() !== expected.date.getTime())) {
           throw new RoleWriteRejectedError('岗位权限已被其他操作更新，请刷新后重试。', 409, 'VERSION_CONFLICT');
         }
-        for (const perm of resolvedAddPerms) {
-          await tx.rolePermission.upsert({
-            where: { roleId_permissionId: { roleId: id, permissionId: perm.id } },
-            create: { id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id },
-            update: {},
-          });
+        if (resolvedAddPerms.length) {
+          if (typeof (tx.rolePermission as any).createMany === 'function') {
+            await (tx.rolePermission as any).createMany({
+              data: resolvedAddPerms.map(perm => ({ id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id })),
+              skipDuplicates: true,
+            });
+          } else {
+            for (const perm of resolvedAddPerms) {
+              await tx.rolePermission.upsert({
+                where: { roleId_permissionId: { roleId: id, permissionId: perm.id } },
+                create: { id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id },
+                update: {},
+              });
+            }
+          }
         }
-        for (const scope of removeScopes) {
-          const perm = await tx.permission.findUnique({ where: { scope } });
-          if (perm) {
-            await tx.rolePermission.deleteMany({ where: { roleId: id, permissionId: perm.id } });
+        if (removeScopes.length) {
+          if (typeof tx.permission?.findMany === 'function') {
+            const removePerms = await tx.permission.findMany({ where: { scope: { in: removeScopes } }, select: { id: true } });
+            if (removePerms.length) {
+              await tx.rolePermission.deleteMany({ where: { roleId: id, permissionId: { in: removePerms.map(p => p.id) } } });
+            }
+          } else {
+            for (const scope of removeScopes) {
+              const perm = await tx.permission.findUnique({ where: { scope } });
+              if (perm) {
+                await tx.rolePermission.deleteMany({ where: { roleId: id, permissionId: perm.id } });
+              }
+            }
           }
         }
         if (typeof tx.role?.update === 'function') {

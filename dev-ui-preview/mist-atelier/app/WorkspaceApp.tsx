@@ -1114,9 +1114,26 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   }, [platformOnly, platformCompany, personalSection, route.view, go]);
   // 公司管理会话保持在当前公司的管理页面。
   React.useEffect(() => { if (platformCompany && !personalSection && route.view !== 'account' && !COMPANY_MANAGEMENT_VIEWS.includes(route.view.split('/')[0])) go('company-settings', undefined, {}, { replace: true }); }, [platformCompany, personalSection, route.view, go]);
-  const exitManagement = async () => {
-    setExitingSupport(true);
-    try { await exitCompanyManagement(); go('platform-admin', platformCompany?.companyId); } catch (failure) { report(failure); } finally { setExitingSupport(false); }
+  const exitingSupportRef = React.useRef(false);
+  const exitManagement = () => {
+    if (exitingSupportRef.current) return;
+    const targetCompanyId = platformCompany?.companyId;
+    attemptNavigation(() => {
+      if (exitingSupportRef.current) return;
+      exitingSupportRef.current = true;
+      setExitingSupport(true);
+      void (async () => {
+        try {
+          await exitCompanyManagement();
+          commitNavigation('platform-admin', targetCompanyId);
+        } catch (failure) {
+          report(failure);
+        } finally {
+          exitingSupportRef.current = false;
+          setExitingSupport(false);
+        }
+      })();
+    });
   };
   React.useEffect(() => { if (personalSection && session.status === 'authenticated') go('account', undefined, { section: personalSection }, { replace: true }); }, [personalSection, session.status, go]);
   React.useEffect(()=>{

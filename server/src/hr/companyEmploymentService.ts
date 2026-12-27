@@ -6,6 +6,7 @@ import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
+import { companyAdministratorIds } from '../auth/companyAdministration';
 
 /** 允许归属公司顶层（toDeptId 为 null）的系统岗位：公司级与跨部门共享职能岗位（与 companyAccountAssignment.ts 同口径）。 */
 const TOP_LEVEL_ROLE_CODES = new Set<string>([
@@ -82,22 +83,41 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
     if (!company || company.status !== 'active') throw new HrError('COMPANY_UNAVAILABLE', '公司未启用。', 409);
     return company;
   }
-  async function member(tx: Tx, userId: string) {
+  async function member(tx: Tx, userId: string, opts?: { allowLeft?: boolean }) {
     const row = await tx.companyMember.findUnique({
       where: membership(userId), include: { user: { include: { roles: { where: { role: { companyId } }, include: { role: true, department: true } } } } },
     });
-    if (!row || !['active', 'suspended'].includes(row.status) || row.user.deletedAt !== null) {
+    const allowedStatuses = opts?.allowLeft ? ['active', 'suspended', 'left'] : ['active', 'suspended'];
+    if (!row || !allowedStatuses.includes(row.status) || row.user.deletedAt !== null) {
       throw new HrError('USER_NOT_FOUND', '员工不存在。', 404);
     }
     return row;
   }
-  async function assertCanManage(tx: Tx, userId: string) {
-    const target = await member(tx, userId);
-    const owner = (roles: typeof target.user.roles) => roles.some(r => r.roleId === 'role-super-admin@' + companyId);
-    if (owner(target.user.roles) && !options.actorIsPlatformCompany && !owner((await member(tx, actorId)).user.roles)) {
+  async function assertActiveActor(tx: Tx) {
+    if (options.actorIsPlatformCompany) return null;
+    const actorRow = await tx.companyMember.findUnique({
+      where: membership(actorId),
+      include: { user: { include: { roles: { where: { role: { companyId } }, include: { role: true, department: true } } } } },
+    });
+    if (!actorRow || actorRow.status !== 'active' || actorRow.user.status !== 'active' || actorRow.user.deletedAt !== null) {
+      throw new HrError('FORBIDDEN', '当前操作人公司访问已停用或失效。', 403);
+    }
+    return actorRow;
+  }
+  async function assertCanManage(tx: Tx, company: { settings?: unknown }, userId: string, opts?: { allowLeft?: boolean; restrictAdmin?: boolean }) {
+    const actorRow = await assertActiveActor(tx);
+    const target = await member(tx, userId, { allowLeft: opts?.allowLeft });
+    const isOwnerRoles = (roles: typeof target.user.roles) => roles.some(r => r.roleId === OWNER_ROLE || r.role?.code === SYSTEM_ROLE_IDS.SUPER_ADMIN);
+    const actorIsOwner = Boolean(options.actorIsPlatformCompany || (actorRow && isOwnerRoles(actorRow.user.roles)));
+    if (isOwnerRoles(target.user.roles) && !actorIsOwner) {
       throw new HrError('FORBIDDEN', '总经理账号只能由总经理维护。', 403);
     }
-    return target;
+    const administrators = companyAdministratorIds(company.settings);
+    const actorIsAdmin = actorIsOwner || administrators.includes(actorId);
+    if (opts?.restrictAdmin && administrators.includes(userId) && !actorIsAdmin) {
+      throw new HrError('FORBIDDEN', '公司管理员只能由总经理或公司管理员维护。', 403);
+    }
+    return { target, actorIsOwner, administrators, targetIsOwner: isOwnerRoles(target.user.roles) };
   }
   async function audit(tx: Tx, action: string, userId: string, detail: Record<string, unknown>) {
     await tx.auditLog.create({ data: { id: randomUUID(), actorId, action, targetType: 'EmployeeProfile', targetId: userId, companyId, detail: { ...detail, companyId } as Prisma.InputJsonValue } });
@@ -164,8 +184,8 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
     async upsertProfile(input: ProfileInput) {
       if (typeof input.userId !== 'string' || !input.userId) throw new HrError('VALIDATION_FAILED', '请选择员工。');
       const result = await prisma.$transaction(async tx => {
-        await lock(tx);
-        const person = await assertCanManage(tx, input.userId);
+        const company = await lock(tx);
+        const { target: person } = await assertCanManage(tx, company, input.userId);
         const existing = await tx.employeeProfile.findUnique({ where: profileWhere(input.userId) });
         const creating = !existing || existing.deletedAt !== null;
         if (person.user.status !== 'active' || creating && person.status !== 'active') throw new HrError('ACCOUNT_UNAVAILABLE', '请先启用员工账号。', 409);
@@ -207,7 +227,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
     },
     async deleteProfile(userId: string) {
       await prisma.$transaction(async tx => {
-        await lock(tx); await assertCanManage(tx, userId);
+        const company = await lock(tx); await assertCanManage(tx, company, userId, { allowLeft: true });
         const profile = await tx.employeeProfile.findUnique({ where: profileWhere(userId) });
         if (!profile) throw new HrError('PROFILE_NOT_FOUND', '员工档案不存在。', 404);
         if (!['Resigned', 'Terminated'].includes(profile.employmentStatus)) throw new HrError('INVALID_TRANSITION', '请先办理离职。', 409);
@@ -241,7 +261,12 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
         }
-        const person = await assertCanManage(tx, input.userId);
+        const { target: person, actorIsOwner, administrators, targetIsOwner } = await assertCanManage(
+          tx,
+          company,
+          input.userId,
+          { restrictAdmin: ['Suspend', 'Resign', 'Terminate'].includes(input.type) },
+        );
         const profile = await tx.employeeProfile.findUnique({ where: profileWhere(input.userId) });
         if (!profile || profile.deletedAt !== null) throw new HrError('PROFILE_NOT_FOUND', '请先建立员工档案。', 404);
         if (!ALLOWED[input.type].includes(profile.employmentStatus)) throw new HrError('INVALID_TRANSITION', '当前状态不能办理该变动。', 409);
@@ -251,6 +276,9 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         const currentJob = jobOf(person.user);
         if (input.fromDeptId !== undefined && input.fromDeptId !== currentDepartment || input.fromPositionId !== undefined && input.fromPositionId !== currentJob) throw new HrError('CONFLICT', '任职信息已更新，请重新打开。', 409);
         let nextDepartment = currentDepartment, nextPosition = currentJob, leftTeams = 0, jobChanged = false;
+        const ending = ['Resign', 'Terminate'].includes(input.type), suspending = input.type === 'Suspend';
+        const restoring = input.type === 'Onboard' || input.type === 'Resume';
+        if ((ending || suspending) && input.userId === actorId) throw new HrError('SELF_DISABLE', '不能停用自己的访问。', 400);
         if (input.type === 'Transfer' || input.type === 'Promote') {
           const role = await selectedRole(tx, input.toRoleId ?? input.toPositionId ?? currentJob);
           const topLevelTarget = allowsCompanyTopLevel(role);
@@ -259,23 +287,69 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
           jobChanged = role.id !== currentJob;
           if (!jobChanged && nextDepartment === currentDepartment) throw new HrError('VALIDATION_FAILED', '请选择新的岗位或部门。');
           if (jobChanged && !options.canAssignJobs) throw new HrError('FORBIDDEN', '调整岗位需要账号与岗位管理权限。', 403);
-          const owner = async () => options.actorIsPlatformCompany || (await member(tx, actorId)).user.roles.some(r => r.roleId === OWNER_ROLE);
-          if (jobChanged && role.id === OWNER_ROLE && !await owner()) throw new HrError('FORBIDDEN', '总经理岗位只能由总经理安排。', 403);
+          if (jobChanged && role.id === OWNER_ROLE && !actorIsOwner) throw new HrError('FORBIDDEN', '总经理岗位只能由总经理安排。', 403);
           if (jobChanged && input.userId === actorId && currentJob === OWNER_ROLE) throw new HrError('SELF_OWNER_REQUIRED', '不能调离自己的总经理岗位。', 409);
+          if (jobChanged && targetIsOwner && role.id !== OWNER_ROLE && typeof tx.companyMember?.count === 'function') {
+            const otherOwners = await tx.companyMember.count({
+              where: {
+                companyId, status: 'active', userId: { not: input.userId },
+                user: { status: 'active', deletedAt: null, roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } },
+              },
+            });
+            if (otherOwners === 0) throw new HrError('LAST_OWNER', '不能调离公司的最后一位总经理，请先安排接替人。', 409);
+          }
           nextPosition = role.id;
           // 一人一个岗位：调岗 / 晋升后只保留新岗位，权限随岗位立即生效。
           await tx.userRole.deleteMany({ where: { userId: input.userId, role: { companyId } } });
           await tx.userRole.create({ data: { id: randomUUID(), userId: input.userId, roleId: role.id, departmentId: nextDepartment } });
           await tx.companyMember.update({ where: membership(input.userId), data: { jobTitle: role.name } });
         }
-        const ending = ['Resign', 'Terminate'].includes(input.type), suspending = input.type === 'Suspend';
-        const restoring = input.type === 'Onboard' || input.type === 'Resume';
-        if ((ending || suspending) && input.userId === actorId) throw new HrError('SELF_DISABLE', '不能停用自己的访问。', 400);
+        if ((ending || suspending) && typeof tx.companyMember?.count === 'function') {
+          if (targetIsOwner) {
+            const otherOwners = await tx.companyMember.count({
+              where: {
+                companyId, status: 'active', userId: { not: input.userId },
+                user: { status: 'active', deletedAt: null, roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } },
+              },
+            });
+            if (otherOwners === 0) throw new HrError('LAST_OWNER', '不能停用公司的最后一位总经理，请先安排接替人。', 409);
+          }
+          if (administrators.includes(input.userId)) {
+            const otherAdmins = await tx.companyMember.count({
+              where: {
+                companyId, status: 'active', userId: { not: input.userId },
+                user: { status: 'active', deletedAt: null },
+                OR: [
+                  { userId: { in: administrators } },
+                  { user: { roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } } },
+                ],
+              },
+            });
+            if (otherAdmins === 0) throw new HrError('LAST_OWNER', '不能停用公司的最后一位管理员，请先安排接替人。', 409);
+          }
+        }
         if (restoring) {
           if (person.user.status !== 'active') throw new HrError('ACCOUNT_UNAVAILABLE', '账号已停用，无法恢复公司访问。', 409);
           await availableSeat(tx, company, input.userId);
           await tx.companyMember.update({ where: membership(input.userId), data: { status: 'active' } });
         } else if (ending || suspending) await tx.companyMember.update({ where: membership(input.userId), data: { status: 'suspended' } });
+        if (ending) {
+          if (typeof (tx as any).userPermissionOverrides?.updateMany === 'function') {
+            await (tx as any).userPermissionOverrides.updateMany({
+              where: { companyId, userId: input.userId, isActive: true },
+              data: { isActive: false },
+            });
+          }
+          if (administrators.includes(input.userId) && typeof tx.company?.update === 'function') {
+            const prevSettings = company.settings && typeof company.settings === 'object' && !Array.isArray(company.settings)
+              ? company.settings as Record<string, unknown>
+              : {};
+            await tx.company.update({
+              where: { id: companyId },
+              data: { settings: { ...prevSettings, administratorIds: administrators.filter(id => id !== input.userId) } as any },
+            });
+          }
+        }
         // Match account management: restoring access never revives old credentials.
         // Identity revocation requires a fresh login in every company; other memberships stay unchanged.
         const departmentChanged = nextDepartment !== currentDepartment;

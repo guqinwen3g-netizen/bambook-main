@@ -1,6 +1,7 @@
 import type { CompanySettingsSnapshot, CompanySettingsPatch } from '../../../../server/src/platform/companySettings';
 import { getAuthHeaders } from '../../../../services/authHeaders';
 import { adoptIssuedSession, type AuthUser } from '../../../../services/authService';
+import { requestMistAuthRecheck } from './authRecheck';
 export type Invitation = {status:'sent'|'unconfirmed'|'unavailable'|'cooldown'|'accepted'|'sending'|'manual';message?:string;at?:string};
 export type PlatformCompany = { id:string; slug:string; name:string; legalName?:string|null; status:'active'|'suspended'|'closed'; plan:string; seatLimit:number|null; members:number; workspaces:number; createdAt:string };
 export type PlatformMember = { userId:string; displayName:string; email:string; accountStatus:string; memberStatus:string; jobTitle:string|null; companyAdministrator?:boolean;joinedAt:string|null; invitation?:Invitation|null };
@@ -17,6 +18,7 @@ async function call<T>(path:string, method='GET', body?:unknown, signal?:AbortSi
  catch(error){if(timedOut)throw Object.assign(new Error('平台服务请求超时，请检查网络后重试。'),{status:0,code:'TIMEOUT'});if(error instanceof Error&&error.name==='AbortError')throw error;throw Object.assign(new Error('平台服务连接失败，请检查网络后重试。'),{status:0,code:'NETWORK_ERROR'});}
  finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);}
  let data:any;
+ if(response.status===401)requestMistAuthRecheck();
  try{data=await response.json();}catch{throw Object.assign(new Error(`平台服务返回异常（HTTP ${response.status}），请重新读取或稍后重试。`),{status:response.status});}
  if(!response.ok||data?.ok===false)throw Object.assign(new Error(data?.message||'操作未完成，请重试。'),{status:response.status,code:data?.error});return data;
 }

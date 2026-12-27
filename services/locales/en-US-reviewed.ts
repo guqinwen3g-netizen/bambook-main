@@ -7211,4 +7211,5 @@ export const reviewedEnglish: Record<string, string> = {
   "我已核对银行原件，确认本笔为独立到账": "I verified the bank statement and confirm this receipt is distinct.",
   "预付退款": "Prepayment refund",
   "分色分码未能保存，请重试": "Failed to save assortment breakdown. Please try again.",
+  "跨公司账号资料由本人或平台管理员维护。": "Cross-company account credentials are managed by the user or a platform administrator.",
 };

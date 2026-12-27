@@ -11,6 +11,7 @@ import { Banner, Button, CardHeader, Dialog, Drawer, Field, FormGrid, IconButton
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { AiSubscriptionPanel, type ChatgptSubscriptionStatus } from './AiSubscriptionPanel';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { requestMistAuthRecheck } from '../../runtime/authRecheck';
 import { PlatformVoicePanel } from './PlatformVoicePanel';
 import { useUnsavedGuard } from './useUnsavedGuard';
 
@@ -80,6 +81,7 @@ async function call(path: string, init: RequestInit = {}) {
     callerSignal?.removeEventListener('abort', onAbort);
   }
   const body = await res.json().catch(() => null);
+  if (res.status === 401) requestMistAuthRecheck();
   if (!res.ok) throw new Error(sanitizeProviderError(String(body?.error?.message ?? body?.message ?? ''), '平台 AI 配置请求未完成'));
   if (!body) throw new Error('平台 AI 配置没有返回可核对的结果');
   return body;

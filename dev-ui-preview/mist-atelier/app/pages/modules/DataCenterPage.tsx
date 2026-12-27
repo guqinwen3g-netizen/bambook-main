@@ -225,17 +225,18 @@ export function DataCenterPage() {
     () => issues.slice((currentIssuePage - 1) * ISSUE_PAGE_SIZE, currentIssuePage * ISSUE_PAGE_SIZE),
     [issues, currentIssuePage],
   );
+  const hiddenSections = new Set(issueScope.hidden ?? []);
   const rows = w.state ? [
-    { id: 'orders', name: '订单', count: w.state.orders.length, view: 'orders' },
-    { id: 'customers', name: '客户', count: w.state.customers.length, view: 'crm' },
-    { id: 'invoices', name: '发票', count: w.state.invoices.length, view: 'invoices' },
-    { id: 'receipts', name: '到账流水', count: w.state.receipts.length, view: 'payment-vouchers' },
-    { id: 'products', name: '数字档案（产品）', count: w.state.market?.products?.length ?? 0, view: 'products' },
-    { id: 'suppliers', name: '供应商', count: w.state.market?.suppliers?.length ?? 0, view: 'suppliers' },
-    { id: 'purchases', name: '采购合同', count: w.state.fulfillment?.purchases?.length ?? 0, view: 'procurement' },
-    { id: 'shipments', name: '出运', count: w.state.fulfillment?.shipments?.length ?? 0, view: 'shipments' },
-    { id: 'documents', name: '单据', count: w.state.fulfillment?.documents?.length ?? 0, view: 'document-center' },
-    { id: 'files', name: '附件', count: w.state.files.length, view: '' },
+    { id: 'orders', name: '订单', count: w.state.orders.length, view: 'orders', hidden: hiddenSections.has('orders') },
+    { id: 'customers', name: '客户', count: w.state.customers.length, view: 'crm', hidden: hiddenSections.has('relations') },
+    { id: 'invoices', name: '发票', count: w.state.invoices.length, view: 'invoices', hidden: hiddenSections.has('receivables') },
+    { id: 'receipts', name: '到账流水', count: w.state.receipts.length, view: 'payment-vouchers', hidden: hiddenSections.has('receipts') },
+    { id: 'products', name: '数字档案（产品）', count: w.state.market?.products?.length ?? 0, view: 'products', hidden: hiddenSections.has('products') },
+    { id: 'suppliers', name: '供应商', count: w.state.market?.suppliers?.length ?? 0, view: 'suppliers', hidden: hiddenSections.has('suppliers') },
+    { id: 'purchases', name: '采购合同', count: w.state.fulfillment?.purchases?.length ?? 0, view: 'procurement', hidden: hiddenSections.has('procurement') },
+    { id: 'shipments', name: '出运', count: w.state.fulfillment?.shipments?.length ?? 0, view: 'shipments', hidden: hiddenSections.has('shipments') },
+    { id: 'documents', name: '单据', count: w.state.fulfillment?.documents?.length ?? 0, view: 'document-center', hidden: hiddenSections.has('customs') },
+    { id: 'files', name: '附件', count: w.state.files.length, view: '', hidden: false },
   ] : [];
 
   const openingReceivableCount = (w.state?.invoices ?? []).filter(i => isOpeningInvoice(i)).length;
@@ -243,18 +244,19 @@ export function DataCenterPage() {
   const hasOpeningLedger = hasOpeningLedgerRecords(w.state);
   const serverNoOpening = w.state?.settings?.onboarding?.noOpeningBalance;
   const noOpeningConfirmed = typeof serverNoOpening === 'boolean' ? serverNoOpening : localNoOpeningConfirmed;
-  const canConfirmNoOpening = w.session.hasPermission('users:admin') || w.session.hasPermission('users:write');
+  const canConfirmNoOpening = w.workspace?.access
+    ? (w.workspace.access.canManageCompany ?? w.workspace.access.role === 'owner')
+    : (w.session.hasPermission('users:admin') || w.session.hasRole('owner', 'admin'));
   const importBusy = w.loading || w.saving || !!w.pending || !w.state;
 
-  const importSteps: Array<{ step: string; kind: MistImportKind; name: string; buttonLabel: string; count: number; canWrite: boolean; view: View; target?: Record<string, string | undefined> }> = [
-    { step: '01', kind: 'customer', name: '客户', buttonLabel: '导入客户', count: w.state?.customers.length ?? 0, canWrite: w.session.hasPermission(mistImportPermission('customer')), view: 'crm' as View },
-    { step: '02', kind: 'supplier', name: '供应商', buttonLabel: '导入供应商', count: w.state?.market?.suppliers?.length ?? 0, canWrite: w.session.hasPermission(mistImportPermission('supplier')), view: 'suppliers' as View },
-    { step: '03', kind: 'product', name: '产品档案', buttonLabel: '导入产品档案', count: w.state?.market?.products?.length ?? 0, canWrite: w.session.hasPermission(mistImportPermission('product')), view: 'products' as View },
-    { step: '04', kind: 'openingReceivable', name: '期初应收', buttonLabel: '导入期初应收', count: openingReceivableCount, canWrite: w.session.hasPermission(mistImportPermission('openingReceivable')), view: 'invoices' as View },
-    { step: '05', kind: 'openingPayable', name: '期初应付', buttonLabel: '导入期初应付', count: openingPayableCount, canWrite: w.session.hasPermission(mistImportPermission('openingPayable')), view: 'payment-vouchers' as View, target: { section: 'payables' } },
+  const importSteps: Array<{ step: string; kind: MistImportKind; name: string; buttonLabel: string; count: number; hidden: boolean; canWrite: boolean; view: View; target?: Record<string, string | undefined> }> = [
+    { step: '01', kind: 'customer', name: '客户', buttonLabel: '导入客户', count: w.state?.customers.length ?? 0, hidden: hiddenSections.has('relations'), canWrite: w.session.hasPermission(mistImportPermission('customer')), view: 'crm' as View },
+    { step: '02', kind: 'supplier', name: '供应商', buttonLabel: '导入供应商', count: w.state?.market?.suppliers?.length ?? 0, hidden: hiddenSections.has('suppliers'), canWrite: w.session.hasPermission(mistImportPermission('supplier')), view: 'suppliers' as View },
+    { step: '03', kind: 'product', name: '产品档案', buttonLabel: '导入产品档案', count: w.state?.market?.products?.length ?? 0, hidden: hiddenSections.has('products'), canWrite: w.session.hasPermission(mistImportPermission('product')), view: 'products' as View },
+    { step: '04', kind: 'openingReceivable', name: '期初应收', buttonLabel: '导入期初应收', count: openingReceivableCount, hidden: hiddenSections.has('receivables'), canWrite: w.session.hasPermission(mistImportPermission('openingReceivable')), view: 'invoices' as View },
+    { step: '05', kind: 'openingPayable', name: '期初应付', buttonLabel: '导入期初应付', count: openingPayableCount, hidden: hiddenSections.has('payables'), canWrite: w.session.hasPermission(mistImportPermission('openingPayable')), view: 'payment-vouchers' as View, target: { section: 'payables' } },
   ];
 
-  const hiddenSections = new Set(issueScope.hidden ?? []);
   const openingLedgerHidden = hiddenSections.has('receivables') || hiddenSections.has('receipts') || hiddenSections.has('payables');
   const openingLedgerIncomplete = !w.state || Boolean(issueScope.rowScoped) || openingLedgerHidden;
   const firstWritableImportKind = importSteps.find(step => step.canWrite)?.kind;
@@ -325,7 +327,7 @@ export function DataCenterPage() {
             columns={[
               { key: 'step', header: '顺序', width: '64px', render: step => <span style={{ whiteSpace: 'nowrap' }}><Mono preserve>{step.step}</Mono></span> },
               { key: 'name', header: '导入项', render: step => uiText(step.name) },
-              { key: 'count', header: '已建记录', align: 'right', width: '96px', render: step => step.count },
+              { key: 'count', header: '已建记录', align: 'right', width: '96px', render: step => step.hidden ? <span className="mist-note">—</span> : step.count },
               {
                 key: 'action',
                 header: '操作',
@@ -394,7 +396,7 @@ export function DataCenterPage() {
       <section className="mist-section mist-grid">
         <Card className="mist-col-6">
           <CardHeader title={uiText("业务数据")} tools={rowScoped ? <Pill tone="neutral">{uiText('仅当前可见范围')}</Pill> : undefined} />
-          <DataTable loading={w.loading} ariaLabel={uiText('业务数据')} minWidth={400} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', width: 'minmax(120px, 1fr)', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', width: '96px', render: r => <span className="mist-num">{r.count}</span> }, { key: 'view', header: '来源', align: 'right', width: '104px', render: r => r.view && w.session.canAccessView?.(r.view as View) ? <Button variant="quiet" size="sm" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
+          <DataTable loading={w.loading} ariaLabel={uiText('业务数据')} minWidth={400} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', width: 'minmax(120px, 1fr)', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', width: '96px', render: r => r.hidden ? <span className="mist-note">—</span> : <span className="mist-num">{r.count}</span> }, { key: 'view', header: '来源', align: 'right', width: '104px', render: r => !r.hidden && r.view && w.session.canAccessView?.(r.view as View) ? <Button variant="quiet" size="sm" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
         </Card>
         <Card className="mist-col-6">
           <CardHeader title={uiText("关联完整性")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} title={!issues.length ? uiText('当前无关联问题可导出') : undefined} onClick={() => downloadModuleCsv(sanitizeExportFilename(`${uiText('数据关联问题')}-${w.workspace?.revision ?? ''}.csv`, `${uiText('数据关联问题')}.csv`), ['对象', '标识', '问题'].map(uiText), issues.map(r => [uiText(r.kind), r.code, uiText(r.detail)]))}>{uiText('导出问题清单')}</Button>} />

@@ -35,13 +35,17 @@ export function useUnsavedGuard({
     }
   }, [dirty]);
 
-  const requestLeave = React.useCallback((proceed: () => void) => {
-    if (dirtyRef.current && !suppressedRef.current) {
-      pendingRef.current = proceed;
-      setOpen(true);
-    } else {
-      proceed();
-    }
+  const requestLeave = React.useMemo(() => {
+    const fn = ((proceed: () => void) => {
+      if (dirtyRef.current && !suppressedRef.current) {
+        pendingRef.current = proceed;
+        setOpen(true);
+      } else {
+        proceed();
+      }
+    }) as ((proceed: () => void) => void) & { isActive?: () => boolean };
+    fn.isActive = () => dirtyRef.current && !suppressedRef.current;
+    return fn;
   }, []);
 
   usePageNavigationGuard(requestLeave, dirty);

@@ -20,6 +20,7 @@ import { clearSessionCookie, SessionExpiredError, sessionLifetime, sessionOf, ty
 import {issueLogoutTicket} from '../auth/currentSessionRevocation';
 import { asyncHandler } from '../lib/asyncHandler';
 import { formatSafeErrorWithUrls } from '../mist/redactLogError';
+import { mistBusinessDate } from '../shared/mistBusinessClock';
 import { DEFAULT_LIST_TAKE, MAX_LIST_TAKE, parseListPagination, slicePaginatedRows } from '../shared/pagination';
 
 type PlatformRouterOptions = AccountAccessOptions & {
@@ -588,6 +589,33 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         await tx.department.updateMany({ where: { companyId, headId: userId }, data: { headId: null } });
         await tx.orderApprovalAuthority.updateMany({ where: { companyId, userId, active: true }, data: { active: false } });
         await tx.userPermissionOverrides.updateMany({ where: { companyId, userId, isActive: true }, data: { isActive: false } });
+        if (typeof (tx as any).employeeProfile?.findUnique === 'function') {
+          const profile = await (tx as any).employeeProfile.findUnique({ where: { companyId_userId: { companyId, userId } } });
+          if (profile && profile.deletedAt === null && !['Resigned', 'Terminated'].includes(profile.employmentStatus)) {
+            const todayDay = mistBusinessDate(now.toISOString());
+            const effectiveDate = profile.hireDate && profile.hireDate > todayDay ? profile.hireDate : todayDay;
+            await (tx as any).employeeProfile.update({ where: { id: profile.id }, data: { employmentStatus: 'Resigned' } });
+            if (typeof (tx as any).employmentEvent?.create === 'function') {
+              await (tx as any).employmentEvent.create({
+                data: {
+                  id: randomUUID(),
+                  companyId,
+                  userId,
+                  type: 'Resign',
+                  fromStatus: profile.employmentStatus,
+                  toStatus: 'Resigned',
+                  effectiveDate,
+                  fromDeptId: null,
+                  toDeptId: null,
+                  fromPositionId: null,
+                  toPositionId: null,
+                  reason: '平台管理员移出公司',
+                  operatorId: admin.userId,
+                },
+              });
+            }
+          }
+        }
         if (administrators.includes(userId)) {
           const prevSettings = company?.settings && typeof company.settings === 'object' && !Array.isArray(company.settings)
             ? company.settings as Record<string, unknown>
