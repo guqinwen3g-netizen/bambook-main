@@ -93,11 +93,11 @@ async function call<T>(path: string, init: { method?: string; body?: unknown; si
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });
   } catch (error) {
-    if (timedOut) {
-      throw new OrganizationRequestError('请求超时，请检查网络后重试', 0, 'TIMEOUT');
-    }
-    if (init.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+    if (init.signal?.aborted) {
       throw error;
+    }
+    if (timedOut || (error instanceof Error && error.name === 'AbortError')) {
+      throw new OrganizationRequestError('请求超时，请检查网络后重试', 0, 'TIMEOUT');
     }
     if (isOrgNetworkError(error)) {
       throw new OrganizationRequestError('无法连接到服务器，请检查网络后重试', 0, 'NETWORK_ERROR');

@@ -7130,7 +7130,6 @@ export const reviewedEnglish: Record<string, string> = {
   "该字段为只读字段，不可直接修改": "This field is read-only and cannot be edited directly",
   "当前字段不可编辑，请手动核对": "This field is currently not editable; please check manually",
   "待决定": "Pending decision",
-  "部分可见": "Partially visible",
   "入库前检验，合格后放行": "Pre-receipt inspection; release upon passing",
   "{0} 笔待复核": "{0} pending review",
   "含预付 {0}": "incl. prepayment {0}",

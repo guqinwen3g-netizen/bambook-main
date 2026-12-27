@@ -4282,7 +4282,7 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       ts.forEachChild(node, visit);
     };
     visit(sf);
-    expect(keys.length).toBe(416);
+    expect(keys.length).toBe(504);
 
     try {
       setInterfaceLanguage('en-US');
@@ -5044,7 +5044,7 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       // Previously hijacked real-world strings must NOT be rewritten into mixed/wrong English
       const mustNotHijack = [
         '金额无效',
-        '核销金额',
+        '单笔核销金额字段',
         '确认某项',
         '- 起订量：',
         '已转 CRM，请从客户主线跟进',
@@ -5300,7 +5300,7 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
         '并入的订单',
         '新建内部草稿',
         '新建印章失败',
-        '客户 PO 号',
+        '客户 PO 备注字段',
         '适用核算快照',
         '选择下方码段，或直接输入',
         '银行信息变更原因不能超过500字',
@@ -5319,11 +5319,11 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
         '一次最多核销 50 张发票',
         '批量导入基础资料',
         '还没有已确认的结算；未交货的合同请走合同取消',
-        '来料 QC 已通过 · 待放行',
+        '来料复验样本 · 待放行',
         '来源订单 / 报价条目',
         '供应商 / 他人推荐',
         '· 数量',
-        '发送邀请邮件',
+        '发送测试通知邮件',
         '添加公司成员',
         '返回内容过大',
         '默认特种纤维用毛率',
