@@ -9,6 +9,7 @@ import type { TokenPayload } from '../auth/service';
 import { hasScope } from '../auth/permissionService';
 import type { PermissionScope } from '../_shared/rolePermissionMatrix';
 import type { MistState } from '../shared/mistWorkspace';
+import { mistBusinessDate } from '../shared/mistBusinessClock';
 import { emailSendEffectiveStatus, emailSendRecipients } from '../shared/mistEmail';
 import { developmentReopenSource } from '../shared/mistDevelopmentLifecycle';
 import type { MarketQuotation } from '../shared/mistMarket';
@@ -1700,9 +1701,12 @@ const CLOSED_STATUS_VALUES = new Set([
 ]);
 
 function businessTodayDate(state: MistState): string {
-  const clockDate = (state.settings?.businessClock as { date?: unknown } | undefined)?.date;
-  if (typeof clockDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(clockDate)) return clockDate;
-  return new Date(Date.now() + 8 * 60 * 60_000).toISOString().slice(0, 10);
+  const clock = state.settings?.businessClock as { mode?: unknown; at?: unknown; date?: unknown } | undefined;
+  if (clock?.mode === 'fixed' && typeof clock.at === 'string' && Number.isFinite(Date.parse(clock.at))) {
+    return mistBusinessDate(clock.at);
+  }
+  if (typeof clock?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(clock.date)) return clock.date;
+  return mistBusinessDate(new Date());
 }
 
 function extractIsoDay(value: unknown): string | null {

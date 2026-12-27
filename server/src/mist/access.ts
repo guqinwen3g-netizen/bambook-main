@@ -2023,7 +2023,12 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   if (scope && !hidden.some(section => section.key === 'bankAccounts')) hidden.push(MIST_READ_SECTIONS.find(section => section.key === 'bankAccounts')!);
   // 无 sensitive:tax_base 时退税到账流水不下发；账户余额须完整流水，同时隐藏公司银行账户。
   const taxBaseHidden = !hasScope(actor, 'sensitive:tax_base' as PermissionScope);
-  if (taxBaseHidden && !hidden.some(section => section.key === 'bankAccounts') && (state.receipts || []).some(r => rebateReceiptIds(state).has(r.id))) hidden.push(MIST_READ_SECTIONS.find(section => section.key === 'bankAccounts')!);
+  if (taxBaseHidden && !hidden.some(section => section.key === 'bankAccounts')) {
+    const rebateIds = rebateReceiptIds(state);
+    if (rebateIds.size > 0 && (state.receipts || []).some(r => rebateIds.has(r.id))) {
+      hidden.push(MIST_READ_SECTIONS.find(section => section.key === 'bankAccounts')!);
+    }
+  }
   // Financial read metadata belongs to the response envelope, never to restorable business state.
   delete (next as MistState&{costMaterialBasis?:unknown}).costMaterialBasis;
   delete (next as MistState&{costClaimBasis?:unknown}).costClaimBasis;
@@ -2873,9 +2878,19 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   if(costVisible)try{costClaimBasis=financialClaimCostBasis(state,new Set((next.orders??[]).map(order=>order.id)));}catch(error){if(!(error instanceof MistCommandError))throw error;}
   if ('teamReports' in state) (next as MistState & {teamReports?:import('../shared/mistTeam').TeamWeeklyArchiveView[]}).teamReports = projectTeamReports(state,next,actor,scope,reportWorkspaceId);
   // Invoice readers need the payment anchor date, not unrestricted transport or POD evidence.
+  const hasDeliveryAcceptanceInvoice = (next.invoices || []).some(inv => inv.receivableDueCondition?.kind === 'deliveryAcceptance');
+  const ciDocsById = hasDeliveryAcceptanceInvoice
+    ? new Map((state.fulfillment?.documents || []).filter(d => d.type === 'CI').map(d => [d.id, d]))
+    : null;
+  const shipmentsById = hasDeliveryAcceptanceInvoice
+    ? new Map((state.fulfillment?.shipments || []).map(s => [s.id, s]))
+    : null;
   next.invoices=(next.invoices||[]).map(invoice=>{
     const {receivableDueSource:_untrusted,...safe}=invoice;if(invoice.receivableDueCondition?.kind!=='deliveryAcceptance')return safe;
-    const document=state.fulfillment.documents.find(d=>d.id===invoice.sourceDocumentId&&d.invoiceId===invoice.id&&d.orderId===invoice.orderId&&d.type==='CI'),shipment=state.fulfillment.shipments.find(s=>s.id===document?.shipmentId),condition=document?.receivableDueCondition;
+    const rawDoc = invoice.sourceDocumentId ? ciDocsById?.get(invoice.sourceDocumentId) : undefined;
+    const document = rawDoc && rawDoc.invoiceId === invoice.id && rawDoc.orderId === invoice.orderId ? rawDoc : undefined;
+    const shipment = document?.shipmentId ? shipmentsById?.get(document.shipmentId) : undefined;
+    const condition = document?.receivableDueCondition;
     const sourceCurrent=!invoice.voidedAt&&document?.status==='issued'&&!!shipment&&condition?.kind===invoice.receivableDueCondition.kind&&condition.days===invoice.receivableDueCondition.days&&condition.terms===invoice.receivableDueCondition.terms;
     return {...safe,receivableDueSource:{sourceCurrent,...(sourceCurrent?{shipmentId:shipment!.id,...(shipment!.delivered?{deliveryAt:shipment!.delivered.at}:{})}:{})}};
   });
@@ -2898,14 +2913,22 @@ function referencedFiles(state: MistState, remaining: Set<string>): Set<string> 
       found.add(value);
       return remaining.size === 0;
     }
-    if (value && typeof value === 'object') {
-      const children = Array.isArray(value) ? value : Object.values(value);
-      for (const child of children) if (walk(child)) return true;
+    if (!value || typeof value !== 'object') return false;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (walk(value[i])) return true;
+      }
+      return false;
+    }
+    const obj = value as Record<string, unknown>;
+    for (const k in obj) {
+      if (Object.prototype.hasOwnProperty.call(obj, k) && walk(obj[k])) return true;
     }
     return false;
   };
-  for (const [key, value] of Object.entries(state)) {
-    if (key !== 'files' && walk(value)) break;
+  const root = state as unknown as Record<string, unknown>;
+  for (const key in root) {
+    if (key !== 'files' && Object.prototype.hasOwnProperty.call(root, key) && walk(root[key])) break;
   }
   return found;
 }

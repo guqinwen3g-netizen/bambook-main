@@ -165,14 +165,37 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       { account: ACCOUNTS.advance, currency: a.receiptCurrency!, amount: a.receiptAmount! });
     else pair(date, summary, a.currency, a.amount, ACCOUNTS.receivable, ACCOUNTS.advance, source);
   }
-  for (const r of root.receipts || []) {
-    if (!inMonth(r.date)) continue;
+  const monthReceipts = (root.receipts || []).filter(r => inMonth(r.date));
+  const monthReceiptIds = new Set(monthReceipts.map(r => r.id));
+  const rebateUsedByReceiptId = new Map<string, bigint>();
+  const recoveryUsedByReceiptId = new Map<string, bigint>();
+  if (monthReceiptIds.size > 0) {
+    for (const claim of root.exportRebate?.claims || []) {
+      for (const row of claim.receipts || []) {
+        if (!row.reversed && monthReceiptIds.has(row.receiptId)) {
+          const prev = rebateUsedByReceiptId.get(row.receiptId) ?? BigInt(0);
+          rebateUsedByReceiptId.set(row.receiptId, prev + BigInt(mistMoneyMinor(row.amount)));
+        }
+      }
+    }
+    for (const claim of root.platform?.claims ?? []) {
+      for (const recovery of claim.coordination?.recoveries ?? []) {
+        for (const row of recovery.settlements ?? []) {
+          if (row.kind === 'receipt' && !row.reversed && typeof row.receiptId === 'string' && monthReceiptIds.has(row.receiptId)) {
+            const prev = recoveryUsedByReceiptId.get(row.receiptId) ?? BigInt(0);
+            recoveryUsedByReceiptId.set(row.receiptId, prev + BigInt(mistMoneyMinor(row.amount)));
+          }
+        }
+      }
+    }
+  }
+  for (const r of monthReceipts) {
     // Recognize the full bank receipt once. Applications only move the advance.
     // Cash tied to an export rebate claim settles 应收出口退税; factory claim recoveries settle 其他应收款; only the rest stays 预收账款.
     const amount = BigInt(mistMoneyMinor(r.amount));
-    const rebateRaw = BigInt(rebateReceiptUsedMinor(root, r.id));
+    const rebateRaw = BigInt(toSafeMinor(rebateUsedByReceiptId.get(r.id) ?? BigInt(0), '退税占用金额'));
     const rebate = rebateRaw < amount ? rebateRaw : amount;
-    const recoveryRaw = BigInt(claimRecoveryReceiptUsedMinor(root, r.id));
+    const recoveryRaw = BigInt(toSafeMinor(recoveryUsedByReceiptId.get(r.id) ?? BigInt(0), '追偿占用金额'));
     const afterRebate = amount - rebate;
     const recovery = recoveryRaw < afterRebate ? recoveryRaw : afterRebate;
     const customer = amount - rebate - recovery;

@@ -74,7 +74,8 @@ export function createCreditPrintSnapshot(input:{creditId:string;code:string;sou
 
 export type MistCreditDocumentIssue={creditId:string;versionId:string;requestId:string;file:MistFile;printVersion:MistCreditPrintVersion};
 type IssueContext=Pick<MistContext,'now'|'actorName'|'actorId'>;
-const businessDate=(now:string)=>{const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(now));return ['year','month','day'].map(k=>parts.find(p=>p.type===k)!.value).join('-');};
+const CREDIT_SHANGHAI_DAY_FORMAT=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'});
+const businessDate=(now:string)=>{const parts=CREDIT_SHANGHAI_DAY_FORMAT.formatToParts(new Date(now));return ['year','month','day'].map(k=>parts.find(p=>p.type===k)!.value).join('-');};
 export function assertCreditIssuePayload(payload:unknown):CreditIssuePayload{
  if(!payload||typeof payload!=='object'||Object.getPrototypeOf(payload)!==Object.prototype||Array.isArray(payload)||Object.keys(payload).some(k=>!['creditId','versionId','correctsPrintId','reason'].includes(k)))return fail('签发仅接受贷项、准确来源和更正信息');
  const p=payload as CreditIssuePayload;if(typeof p.creditId!=='string'||!p.creditId.trim()||typeof p.versionId!=='string'||!p.versionId.trim())return fail('请选择准确贷项和来源版本');

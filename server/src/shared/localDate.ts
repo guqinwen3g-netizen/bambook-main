@@ -33,9 +33,11 @@
 
 import { businessNowDate, BUSINESS_TIME_ZONE } from './businessClock';
 
+const LOCAL_DATE_KEY_FORMAT = new Intl.DateTimeFormat('en-CA', { timeZone: BUSINESS_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
+
 /** Date → 'YYYY-MM-DD'（显式 Asia/Shanghai；不依赖运行机器时区） */
 export function localDateKey(d: Date): string {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: BUSINESS_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d);
+  const parts = LOCAL_DATE_KEY_FORMAT.formatToParts(d);
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(row => row.type === type)!.value;
   return `${part('year')}-${part('month')}-${part('day')}`;
 }

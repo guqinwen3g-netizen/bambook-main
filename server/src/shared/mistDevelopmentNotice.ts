@@ -33,11 +33,12 @@ export type DevNoticeFile = { id: string; name: string; mimeType: string; size: 
 export type DevNoticeArtifact = { requestId: string; record: DevNoticeRecord; file: DevNoticeFile };
 
 export const developmentNoticeTitle = (domain: DevelopmentDomain) => domain === 'fabric' ? '面料试样通知单' : '服装开发通知单';
+const DEV_NOTICE_SHANGHAI_FORMAT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 /** Keep the stored instant intact; business-facing notice timestamps use Beijing time. */
 export function developmentNoticeTime(instant: string): string {
   const date = new Date(instant);
   if (!Number.isFinite(date.getTime())) return '—';
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const parts = DEV_NOTICE_SHANGHAI_FORMAT.formatToParts(date);
   const part = (type: string) => parts.find(value => value.type === type)?.value;
   return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`;
 }

@@ -45,11 +45,12 @@ export function occupiedMistBusinessNumbers(states:unknown[]):Set<string>{
  }
  return occupied;
 }
+const BUSINESS_YEAR_FORMAT = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', year: 'numeric' });
 export async function prepareMistBusinessNumbers(tx:any,state:unknown,needs:MistBusinessNumberNeed[],now:string,allocator:MistBusinessNumberAllocator=nextBusinessNumber){
  if(!Array.isArray(needs)||needs.length>20||needs.some(n=>!n||prefixes[n.kind]!==n.prefix))return fail('业务编号计划无效');if(!needs.length)return createMistBusinessNumberConsumer([]);
  // Guard even in NODE_ENV=test: the original test fallback must never enter a Mist command.
  if(!tx.businessSequence||typeof tx.businessSequence.upsert!=='function'||typeof tx.businessSequence.update!=='function')return fail('全局BusinessSequence未配置，不能分配正式业务编号');
- const date=new Date(now);if(!Number.isFinite(date.valueOf()))return fail('业务编号时间无效');const year=Number(new Intl.DateTimeFormat('en',{timeZone:'Asia/Shanghai',year:'numeric'}).format(date));
+ const date=new Date(now);if(!Number.isFinite(date.valueOf()))return fail('业务编号时间无效');const year=Number(BUSINESS_YEAR_FORMAT.format(date));
  // Only inspect the caller's current workspace state + global BusinessSequence / professional tables; never full-scan other tenants' JSONB inside a write-locked transaction.
  const occupied=occupiedMistBusinessNumbers([state]);const items:PreparedMistBusinessNumber[]=[];
  for(const need of needs){const code=await allocator(tx,need.prefix,year,{occupied:async code=>{if(occupied.has(code))return true;for(const [model,field] of professionalOccupancy[need.prefix]){const delegate=tx[model];if(delegate){if(typeof delegate.findFirst!=='function')fail('专业编号占用接口未配置');if(await delegate.findFirst({where:{[field]:code},select:{id:true}}))return true;}}return false;}});if(!new RegExp('^'+need.prefix+'-'+year+'-\\d{4,}$').test(code)||occupied.has(code))fail('编号分配器返回了非法或重复号码');occupied.add(code);items.push({...need,code});}

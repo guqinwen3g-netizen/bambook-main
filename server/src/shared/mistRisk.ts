@@ -78,8 +78,9 @@ const LEVEL_RANK: Record<RiskRecord['level'], number> = { critical: 0, warning: 
 export function isHighRisk(level: RiskRecord['level']) { return level === 'critical'; }
 /** 新申请走统一审批；早期自由填写审批人的升级仍按原规则答复。 */
 export function isReviewedEscalation(e: RiskEscalation) { return !!e.requesterId && Array.isArray(e.reviewerIds) && e.reviewerIds.length > 0; }
+const RISK_SHANGHAI_DAY_FORMAT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
 /** 上海业务日（与平台业务日同口径；此处不反向引用平台模块）。 */
-export function riskBusinessDay(instant: string | Date) { const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(instant)); const get = (k: string) => parts.find(p => p.type === k)!.value; return get('year') + '-' + get('month') + '-' + get('day'); }
+export function riskBusinessDay(instant: string | Date) { const parts = RISK_SHANGHAI_DAY_FORMAT.formatToParts(new Date(instant)); const get = (k: string) => parts.find(p => p.type === k)!.value; return get('year') + '-' + get('month') + '-' + get('day'); }
 /** 当前等级：登记等级与来源预警的当前等级取更严重者（例如逾期从 20 天变为 31 天，警告升为严重），不能靠旧等级绕过审批。 */
 export function riskEffectiveLevel(state: MistState | null, r: RiskRecord, day: string): RiskRecord['level'] {
   if (!r.signalKey || r.state === 'Resolved') return r.level;
@@ -139,10 +140,22 @@ export function riskOwnRefusal(b: RiskBusinessOwner, actorId: string | undefined
 export function riskSignals(state: MistState | null, day: string): RiskSignal[] {
   if (!state) return [];
   const out: RiskSignal[] = [];
+  const ordersById = new Map((state.orders || []).map(o => [o.id, o]));
+  const customersById = new Map((state.customers || []).map(c => [c.id, c]));
+  const devsById = new Map((state.devs || []).map(d => [d.id, d]));
+  const invoiceCustomerId = (inv: MistState['invoices'][number]): string | undefined => {
+    if (inv.customerId) return inv.customerId;
+    if (inv.devId) return devsById.get(inv.devId)?.customerId || undefined;
+    return ordersById.get(inv.orderId)?.customerId;
+  };
+  const invoiceCustomerName = (inv: MistState['invoices'][number]): string => {
+    const id = invoiceCustomerId(inv);
+    return (id && customersById.get(id)?.name) || inv.customer;
+  };
   for (const i of state.invoices) {
     if (!isRecognizedMistInvoice(i) || !(i.open > 0) || !i.due || toRiskDay(i.due) >= day) continue;
     const late = days(i.due, day);
-    out.push({ key: 'invoice-overdue:' + i.id, type: 'credit', level: late > 30 ? 'critical' : 'warning', title: `${mistInvoiceCustomerName(state, i)} 应收逾期 ${late} 天`, basis: `${i.code} 到期 ${i.due}，未收 ${i.currency} ${i.open.toFixed(2)}（原币，未换算）。`, source: { kind: 'invoice', id: i.id, label: i.code + ' · ' + i.customer }, orderId: i.orderId, since: i.due });
+    out.push({ key: 'invoice-overdue:' + i.id, type: 'credit', level: late > 30 ? 'critical' : 'warning', title: `${invoiceCustomerName(i)} 应收逾期 ${late} 天`, basis: `${i.code} 到期 ${i.due}，未收 ${i.currency} ${i.open.toFixed(2)}（原币，未换算）。`, source: { kind: 'invoice', id: i.id, label: i.code + ' · ' + i.customer }, orderId: i.orderId, since: i.due });
   }
   // fin40：合规筛查到期未复查、或结论命中 / 待复核时进预警。
   for (const r of state.market?.relations || []) {
@@ -159,6 +172,14 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
     if (!r.hold || r.status === 'archived') continue;
     out.push({ key: 'relation-hold:' + r.id, type: 'credit', level: 'warning', title: `${r.name} 往来已冻结`, basis: `冻结原因：${r.hold.reason}（${r.hold.actor} · ${riskBusinessDay(r.hold.at)}）。新报价、订单与采购会被拦截，已有业务需逐项确认。`, source: { kind: 'relation', id: r.id, label: r.name }, orderId: '', since: riskBusinessDay(r.hold.at) });
   }
+  const supplierPurchaseStats = new Map<string, { open: number; received: number }>();
+  for (const p of state.fulfillment?.purchases || []) {
+    if (p.state === 'rejected' || p.state === 'cancelled') continue;
+    let stat = supplierPurchaseStats.get(p.supplierId);
+    if (!stat) { stat = { open: 0, received: 0 }; supplierPurchaseStats.set(p.supplierId, stat); }
+    if (p.received < p.quantity) stat.open += 1;
+    if (p.received > 0) stat.received += 1;
+  }
   for (const s of state.market?.suppliers || []) {
     for (const c of s.certificates || []) {
       const left = days(day, c.validUntil);
@@ -166,20 +187,20 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
       else if (left <= CERT_NEAR_DAYS) out.push({ key: `cert-expiring:${s.id}:${c.id}`, type: 'compliance', level: 'warning', title: `${s.name} · ${c.name} ${left} 天后到期`, basis: `证书 ${c.number || '未填编号'} 有效至 ${c.validUntil}，请供应商提供续期文件。`, source: { kind: 'supplier', id: s.id, label: s.name }, orderId: '', since: day });
     }
     const now = supplierStatusOn(s, day);
+    const stat = supplierPurchaseStats.get(s.id);
     if (now !== 'active') {
-      const open = (state.fulfillment?.purchases || []).filter(p => p.supplierId === s.id && p.state !== 'rejected' && p.state !== 'cancelled' && p.received < p.quantity).length;
+      const open = stat?.open || 0;
       if (open) out.push({ key: `supplier-${now}:${s.id}`, type: 'compliance', level: now === 'blocked' ? 'critical' : 'warning', title: `${s.name} 已${now === 'blocked' ? '停用' : '暂停'}，仍有 ${open} 张在途采购`, basis: `${s.blockReason || '未填原因'}${s.statusFrom ? `（${s.statusFrom} 起）` : ''}。在途采购需逐张确认继续或转厂。`, source: { kind: 'supplier', id: s.id, label: s.name }, orderId: '', since: s.statusFrom || day });
     }
     // M14：合作中却没有任何认证记录时，认证到期规则永远无从触发；未登记本身必须可见。服务商不做货物 / 加工采购，不适用。
     else if (!isServiceSupplier(s) && !(s.certificates || []).length) {
-      const rows = (state.fulfillment?.purchases || []).filter(p => p.supplierId === s.id && p.state !== 'rejected' && p.state !== 'cancelled');
-      const open = rows.filter(p => p.received < p.quantity).length, received = rows.filter(p => p.received > 0).length;
+      const open = stat?.open || 0, received = stat?.received || 0;
       out.push({ key: 'cert-missing:' + s.id, type: 'compliance', level: open || received ? 'warning' : 'info', title: `${s.name} 未登记任何认证`, basis: open || received ? `合作中，未登记任何资质 / 认证；在手采购 ${open} 张、已收货合同 ${received} 张。请索取并登记认证后再继续下单。` : '合作中，未登记任何资质 / 认证；当前没有在手采购与收货，下单前请先登记。', source: { kind: 'supplier', id: s.id, label: s.name }, orderId: '', since: day });
     }
   }
   for (const p of state.productions) {
     if (p.closed) continue;
-    const order = state.orders.find(o => o.id === p.orderId), label = p.code + ' · ' + (order?.code || p.order);
+    const order = ordersById.get(p.orderId), label = p.code + ' · ' + (order?.code || p.order);
     if (p.risk?.startsWith('QC 不通过')) { out.push({ key: 'qc-nok:' + p.id, type: 'quality', level: 'critical', title: `${p.name} QC 不通过`, basis: p.risk, source: { kind: 'production', id: p.id, label }, orderId: p.orderId, since: day }); continue; }
     if (p.col === 'done') continue;
     const note: RiskSignal | null = p.risk?.trim() ? { key: 'production-risk:' + p.id, type: 'delivery', level: 'info', title: `${p.name} 生产风险说明`, basis: `${p.factory} · 交期 ${p.due} · ${p.risk}`, source: { kind: 'production', id: p.id, label }, orderId: p.orderId, since: day } : null;
@@ -206,7 +227,7 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
     const currencyOf = new Map(state.customers.map(c => [c.id, c.currency])), exposure = new Map<string, { cents: bigint; count: number }>();
     for (const i of state.invoices) {
       if (!isRecognizedMistInvoice(i) || !(i.open > 0)) continue;
-      const customerId = mistInvoiceCustomerId(state, i);
+      const customerId = invoiceCustomerId(i);
       if (!customerId || currencyOf.get(customerId) !== i.currency) continue;
       const openMinor = safeMinor(i.open);
       if (openMinor === null) continue;
@@ -220,28 +241,41 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
     }
   }
   // 委外超耗：与采购详情、结算复核同一口径（fabricStageBalance）。已带入待复核 / 已确认结算的超耗争议由财务在结算复核逐笔决策，这里不再重复报警。
+  const overLossDisputedPurchaseIds = new Set<string>();
+  for (const x of state.payables?.settlements || []) {
+    if ((x.state === 'pending' || x.state === 'confirmed') && (x.disputes || []).some(d => d.overLoss)) {
+      overLossDisputedPurchaseIds.add(x.purchaseId);
+    }
+  }
   for (const po of state.fulfillment?.purchases || []) {
     if (!isFabricProcessing(po) || po.state === 'rejected' || po.state === 'cancelled') continue;
+    if (overLossDisputedPurchaseIds.has(po.id)) continue;
     const b = fabricStageBalance(state, po.id);
     if (!b?.lossCost || !(b.lossCost.overAmount > 0)) continue;
-    if ((state.payables?.settlements || []).some(x => x.purchaseId === po.id && (x.state === 'pending' || x.state === 'confirmed') && (x.disputes || []).some(d => d.overLoss))) continue;
     out.push({ key: 'over-loss:' + po.id, type: 'quality', level: 'warning', title: `${po.code} 加工损耗 ${b.lossPercent}% 超出约定 ${b.agreedLossPercent}%`, basis: `超出 ${b.lossCost.overQuantity} ${b.unit}，建议扣款 ${b.lossCost.currency} ${b.lossCost.overAmount.toFixed(2)}；尚未带入任何结算，提交结算时须带出超耗争议由财务逐笔决策。`, source: { kind: 'supplier', id: po.supplierId, label: po.supplier }, orderId: po.orderId, since: day });
   }
   // 样品逾期未还：借出时登记的预计归还日已过且仍有未还量；只有订单来源的样品能登记为订单风险。
+  const samplesById = new Map((state.fulfillment?.samples || []).map(s => [s.id, s]));
+  const returnedByLoanId = new Map<string, number>();
+  for (const m of state.fulfillment?.sampleMovements || []) {
+    if (m.kind === 'return' && m.loanId) {
+      addToMapRounded(returnedByLoanId, m.loanId, m.quantity, 4);
+    }
+  }
   for (const m of state.fulfillment?.sampleMovements || []) {
     if (m.kind !== 'lend' || !isCalendarDay(m.expectedReturn) || m.expectedReturn >= day) continue;
-    const left = sampleLoanRemaining(state, m.id);
+    const left = r4(m.quantity - mapNumber(returnedByLoanId, m.id));
     if (!(left > 0)) continue;
-    const sample = (state.fulfillment?.samples || []).find(s => s.id === m.sampleId), src = sample?.source;
+    const sample = samplesById.get(m.sampleId), src = sample?.source;
     if (!sample || !src || src.kind !== 'orderLine') continue;
-    const order = state.orders.find(o => o.id === src.orderId);
+    const order = ordersById.get(src.orderId);
     if (!order) continue;
     out.push({ key: 'sample-overdue:' + m.id, type: 'other', level: 'warning', title: `${sample.name} 样品逾期未还 ${days(m.expectedReturn, day)} 天`, basis: `${riskBusinessDay(m.at)} 借出 ${m.quantity} ${sample.unit} 给 ${m.person}，预计归还日 ${m.expectedReturn}，仍有 ${left} ${sample.unit} 未还。`, source: { kind: 'order', id: order.id, label: order.code + ' · ' + order.customer }, orderId: order.id, since: m.expectedReturn });
   }
   // 客诉已登记但尚无任何处置：客户问题已成立而我方未给出折让 / 退货退款 / 换货补发 / 返修方案。
   for (const claim of state.platform?.claims || []) {
     if (claim.state !== 'Registered' || claim.dispositions.length) continue;
-    const order = state.orders.find(o => o.id === claim.orderId);
+    const order = ordersById.get(claim.orderId);
     if (!order) continue;
     const problem = claim.problem.length > 200 ? claim.problem.slice(0, 200) + '…' : claim.problem, since = riskBusinessDay(claim.createdAt);
     out.push({ key: 'claim-unhandled:' + claim.id, type: 'other', level: 'warning', title: `${claim.code} 客诉已登记但尚无处置`, basis: `${since} 登记：${problem}。尚未形成任何处置方案。`, source: { kind: 'order', id: order.id, label: order.code + ' · ' + order.customer }, orderId: order.id, since });
@@ -375,14 +409,16 @@ function letterOfCreditSignals(state: MistState, day: string): RiskSignal[] {
   for (const lc of lcs) if (!lc.cancelled || lc.presentations.some(p => p.result === 'honoured')) for (const id of lc.orderIds) covered.add(id);
   for (const partial of state.partialLettersOfCredit || []) if (!partial.cancelled) for (const id of partial.orderIds) covered.add(id);
   const received = new Map<string, { orderId: string; amount: number; currency: string; invoices: Set<string>; since: string }>();
+  const invoicesById = new Map((state.invoices || []).map(i => [i.id, i]));
+  const receiptsById = new Map((state.receipts || []).map(r => [r.id, r]));
   for (const a of state.allocations) {
-    const invoice = state.invoices.find(i => i.id === a.invoiceId);
+    const invoice = invoicesById.get(a.invoiceId);
     if (!invoice || !isRecognizedMistInvoice(invoice) || !invoice.orderId) continue;
     // 核销金额按发票币种记；同一订单不同币种的发票分开累计，不混算。
     const key = `${invoice.orderId}|${invoice.currency}`;
     const row = received.get(key) || { orderId: invoice.orderId, amount: 0, currency: invoice.currency, invoices: new Set<string>(), since: '' };
     row.amount += a.amount; row.invoices.add(invoice.code);
-    const receiptDay = state.receipts.find(r => r.id === a.receiptId)?.date || '';
+    const receiptDay = receiptsById.get(a.receiptId)?.date || '';
     if (receiptDay && (!row.since || receiptDay < row.since)) row.since = receiptDay;
     received.set(key, row);
   }

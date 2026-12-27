@@ -1,7 +1,8 @@
 /** 供应商合作状态的生效判断：暂停 / 停用自生效日（上海业务日）起阻止新增业务，生效前仍可正常使用。 */
 export type SupplierStatusFields = { status: 'active' | 'paused' | 'blocked'; statusFrom?: string; blockReason?: string };
+const SUPPLIER_SHANGHAI_DAY_FORMAT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
 export function supplierBusinessDay(instant: string | Date): string {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(instant));
+  const parts = SUPPLIER_SHANGHAI_DAY_FORMAT.formatToParts(new Date(instant));
   const get = (key: string) => parts.find(p => p.type === key)!.value;
   return get('year') + '-' + get('month') + '-' + get('day');
 }

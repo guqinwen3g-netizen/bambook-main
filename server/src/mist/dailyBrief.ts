@@ -603,8 +603,11 @@ export function buildDailyBriefFacts(
   }
 
   const qcTasks = (state.fulfillment?.qcTasks ?? []).filter(t => t.state === 'pending' || t.state === 'working');
+  const qcTaskVersionIds = new Set(
+    qcTasks.flatMap(t => (t.source.kind === 'version' && t.source.versionId ? [t.source.versionId] : [])),
+  );
   const qcVersions = (state.versions ?? []).filter(
-    v => v.returnedAt && !v.qc && !qcTasks.some(t => t.source.kind === 'version' && t.source.versionId === v.id),
+    v => v.returnedAt && !v.qc && !qcTaskVersionIds.has(v.id),
   );
   const qcPending = qcTasks.length + qcVersions.length;
   if (qcPending > 0) {

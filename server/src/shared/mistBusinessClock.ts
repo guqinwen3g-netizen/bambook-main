@@ -1,8 +1,9 @@
 /** Internal scenario metadata. Customer settings commands cannot enable or edit this field. */
 export type MistBusinessClock = { mode: 'fixed'; at: string; timezone: 'Asia/Shanghai' };
+const SHANGHAI_DAY_FORMAT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
 /** Business date only: the same Shanghai day on server and browser, independent of host timezone. */
 export function mistBusinessDate(instant: string | Date): string {
- const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(instant));
+ const parts = SHANGHAI_DAY_FORMAT.formatToParts(new Date(instant));
  const part = (key: string) => parts.find(value => value.type === key)!.value;
  return `${part('year')}-${part('month')}-${part('day')}`;
 }
