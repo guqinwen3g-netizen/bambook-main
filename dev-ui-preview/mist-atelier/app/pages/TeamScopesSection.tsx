@@ -13,6 +13,7 @@ import { mistApiRequest, useMistWorkspace } from '../runtime/workspace';
 import { businessWhen } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { useStableKeys } from './modules/useStableKeys';
 
 type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
 const validRevision = (value: unknown): number | undefined =>
@@ -86,6 +87,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       }),
     [],
   );
+  const conditionKeys = useStableKeys(conditions.length);
   const mountedRef = React.useRef(true);
   const loadSeqRef = React.useRef(0);
   const scopeRef = React.useRef(scopeKey);
@@ -126,6 +128,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       savingRef.current = false;
       setBusy(false);
       setTeamId('');
+      conditionKeys.reset(0);
       setConditions([]);
       setPicks([]);
       setExclusions([]);
@@ -256,6 +259,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     setConflict('');
     setSaveError('');
     setTeamId(row.id); setNote(''); setPreview(null); setPreviewError('');
+    conditionKeys.reset(nextConditions.length);
     setConditions(nextConditions);
     setPicks(nextPicks); setExclusions(nextExclusions);
     setInitialSnapshot({ teamId: row.id, snapshot: draftSnapshot(nextConditions, nextPicks, nextExclusions, '') });
@@ -360,12 +364,12 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       <div className="mist-col" style={{gap:20}}>
       {conflict && <Banner tone="warn" title={uiText(conflict)} preserveTitle actions={<Button size="sm" variant="quiet" disabled={busy} onClick={() => unsaved.guard(() => edit(team))}>{uiText('重新读取')}</Button>} />}
       {saveError && !conflict && <Banner tone="bad" title={uiText(saveError)} preserveTitle />}
-      {conditions.map((c, index) => <FormGrid key={index} cols={3}>
+      {conditions.map((c, index) => <FormGrid key={conditionKeys.keys[index]} cols={3}>
         <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={!canEdit || busy} options={customers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x)); }} /></Field>
         <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit || busy} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x)); }} /></Field>
         <Field label={uiText('季节')}><TextInput aria-label={uiText(`条件 ${index + 1} 季节`)} value={c.season} placeholder="SS27" disabled={!canEdit || busy} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, season: event.target.value } : x)); }} /></Field>
         <Field label={uiText('供应商 / 工厂')}><Select aria-label={uiText(`条件 ${index + 1} 供应商`)} value={c.supplierId} disabled={!canEdit || busy} options={suppliers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, supplierId: event.target.value } : x)); }} /></Field>
-        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={busy} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); setConditions(list => list.filter((_, i) => i !== index)); }}>{uiText('删除条件')}</Button></Field>}
+        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={busy} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); conditionKeys.removeAt(index); setConditions(list => list.filter((_, i) => i !== index)); }}>{uiText('删除条件')}</Button></Field>}
       </FormGrid>)}
       {canEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} disabled={busy} data-ai-guide="team-scopes.add-condition" data-ai-guide-label={uiText('添加条件')} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); setConditions(list => [...list, blank()]); }}>{uiText('添加条件')}</Button>}
       {refPicker('手选业务', picks, setPicks)}

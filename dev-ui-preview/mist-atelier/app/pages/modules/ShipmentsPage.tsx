@@ -33,6 +33,7 @@ import { fmt } from '../../data';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec, type ModuleField } from './ModuleWorkbench';
 import { SEAL_KIND_LABEL, usableSeals } from './CompanySeals';
 import {useEditorStepFocus} from '../../runtime/editorFocus';
+import {useStableKeys} from './useStableKeys';
 import { CUSTOMS_LABEL, CUSTOMS_TONE, documentStatus, choiceField, choices, documentTypeLabel, emptyOption, Events, exportRecords, field, localNow, parseSource, RecordFiles, SourceLink, sourceOptions, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
 import { useUnsavedGuard } from './useUnsavedGuard';
@@ -386,6 +387,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         const dispatchSource = uniqueDispatchSource(!!src.productionId, matchingLots);
         return [{ source: presetSource, quantity: remaining !== undefined && remaining > 0 ? remaining : '', factoryConfirmedAt: today(), dispatchSource }];
     });
+    const lineKeys = useStableKeys(lines.length);
     const [handoff, setHandoff] = React.useState(emptyHandoff);
     const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(() => {
         if (initialDraft?.form) return initialDraft.form;
@@ -635,7 +637,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         ]}/>
         <Card>
           {step === 0 ? <FormSection title={uiText("本次出运范围")}>
-            {lines.map((line, index) => <div className="mist-section" key={index}>
+            {lines.map((line, index) => <div className="mist-section" key={lineKeys.keys[index]}>
               <FormGrid>
                 <Field label={ui`来源条目 ${index + 1}`} required>
                   <Select aria-label={ui`来源条目 ${index + 1}`} value={line.source} options={lineOptions(index)} onChange={event => selectLine(index,event.target.value)}/>
@@ -662,7 +664,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
                   <TextInput type="date" value={line.factoryConfirmedAt} onChange={event => updateLine(index,{factoryConfirmedAt:event.target.value})}/>
                 </Field>}
               </FormGrid>
-              {lines.length > 1 && <Button onClick={() => setLines(all => all.filter((_, i) => i !== index))}>{uiText("移除此条目")}</Button>}
+              {lines.length > 1 && <Button onClick={() => { lineKeys.removeAt(index); setLines(all => all.filter((_, i) => i !== index)); }}>{uiText("移除此条目")}</Button>}
             </div>)}
             <Button icon={Plus} data-ai-guide="shipments.add-line" data-ai-guide-label={uiText("增加来源条目")} onClick={() => setLines(all => [...all,blankShipmentLine()])}>{uiText("增加来源条目")}</Button>
             {overNotice && <Banner variant="status" tone="ok" title={uiText("已提交审批")}>{overNotice}</Banner>}

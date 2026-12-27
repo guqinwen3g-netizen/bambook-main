@@ -3,6 +3,7 @@ import React from 'react';
 import { Button, DataTable, Field, Pill, Select, TextInput, TextLink } from '../../../../components/mist';
 import { uiText } from '../../../../services/interfaceLanguage';
 import type { MistFabricCandidate, MistState } from '../../../../server/src/shared/mistWorkspace';
+import { useStableKeys } from './modules/useStableKeys';
 
 export type FabricCandidateDraft = Omit<MistFabricCandidate, 'id' | 'supplier'>;
 export const blankFabricCandidate = (): FabricCandidateDraft => ({ supplierId: '', article: '', price: '', currency: 'CNY', moq: '', leadDays: '', note: '' });
@@ -12,6 +13,7 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
   state: MistState | null | undefined; rows: FabricCandidateDraft[]; saved: MistFabricCandidate[]; chosen: string; confirmedId?: string; readOnly: boolean;
   onChange: (rows: FabricCandidateDraft[]) => void; onChoose: (id: string) => void; go: Go;
 }) {
+  const rowKeys = useStableKeys(rows.length);
   const suppliers = (state?.market.suppliers || []).map(s => ({ value: s.id, label: s.name, preserveLabel: true }));
   const products = (state?.market.products || []).filter(p => p.category === 'fabric' && p.status === 'active').map(p => ({ value: p.id, label: `${p.sku} · ${p.name}`, preserveLabel: true }));
   const patch = (i: number, value: Partial<FabricCandidateDraft>) => onChange(rows.map((r, n) => n === i ? { ...r, ...value } : r));
@@ -30,7 +32,7 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
   }
   return <div className="mist-col">
     <div className="mist-row"><b>{uiText('候选面料')}</b><span className="mist-spacer" /><Button size="sm" onClick={() => onChange([...rows, blankFabricCandidate()])}>{uiText('添加候选')}</Button></div>
-    {rows.map((r, i) => <div key={i} data-fabric-candidate-row={i} style={{ display: 'grid', gap: 10, padding: 12, borderRadius: 'var(--mist-r-md)', background: 'var(--mist-fill)', minWidth: 0 }}>
+    {rows.map((r, i) => <div key={rowKeys.keys[i]} data-fabric-candidate-row={i} style={{ display: 'grid', gap: 10, padding: 12, borderRadius: 'var(--mist-r-md)', background: 'var(--mist-fill)', minWidth: 0 }}>
       <div data-fabric-candidate-grid="primary" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, alignItems: 'end', minWidth: 0 }}>
         <Field label={uiText('供应商')}><Select aria-label={uiText('候选供应商')} value={r.supplierId} placeholder={uiText('供应商')} options={suppliers} onChange={e => patch(i, { supplierId: e.target.value })} /></Field>
         <Field label={uiText('品号')}><TextInput aria-label={uiText('品号')} placeholder={uiText('品号')} value={r.article} onChange={e => patch(i, { article: e.target.value })} /></Field>
@@ -43,7 +45,7 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
           <Field label="MOQ"><TextInput aria-label={uiText('MOQ')} placeholder="MOQ" value={r.moq} onChange={e => patch(i, { moq: e.target.value })} /></Field>
           <Field label={uiText('交期')}><TextInput aria-label={uiText('交期')} placeholder={uiText('交期')} value={r.leadDays} onChange={e => patch(i, { leadDays: e.target.value })} /></Field>
         </div>
-        <Button size="sm" variant="quiet" style={{ flexShrink: 0, marginLeft: 'auto' }} onClick={() => onChange(rows.filter((_, n) => n !== i))}>{uiText('删除')}</Button>
+        <Button size="sm" variant="quiet" style={{ flexShrink: 0, marginLeft: 'auto' }} onClick={() => { rowKeys.removeAt(i); onChange(rows.filter((_, n) => n !== i)); }}>{uiText('删除')}</Button>
       </div>
     </div>)}
     {saved.length > 0 && <div className="mist-row"><span className="mist-note">{uiText('确认采用')}</span><Select aria-label={uiText('确认采用的候选')} value={chosen} options={saved.map(c => ({ value: c.id, label: `${c.supplier} · ${c.article}${c.price ? ` · ${c.price} ${c.currency}` : ''}`, preserveLabel: true }))} onChange={e => onChoose(e.target.value)} /></div>}

@@ -22,6 +22,7 @@ import { memberSelectOptions, workspaceMembers } from '../../runtime/members';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
 import { emptyOption, Events, field, localNow, parseSource, RecordFiles, SourceLink, sourceOptions, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
+import { useStableKeys } from './useStableKeys';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, RecordDisclosure, shortWhen, useListDetailRoute } from './pageKit';
 import { ProductionSampleNotes } from '../ProductionSampleNotes';
@@ -746,6 +747,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const fabricQc = task.domain === 'fabric';
   const [fabricMeasurements,setFabricMeasurements] = React.useState<FabricFactDraft[]>([]);
   const [measurements, setMeasurements] = React.useState<MeasurementDraft[]>([]), [ids, setIds] = React.useState<string[]>([]), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false), [confirming, setConfirming] = React.useState(false);
+  const measurementKeys = useStableKeys(measurements.length);
   const mountedRef = React.useRef(true);
   const activeScopeRef = React.useRef(editorScopeKey);
   const scopeEpochRef = React.useRef(0);
@@ -789,6 +791,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     setFabricCheck(nextFabricCheck);
     setGarmentChecks(nextGarmentChecks);
     setSizeChecks(nextSizeChecks);
+    measurementKeys.reset(0);
     setMeasurements([]);
     setFabricMeasurements([]);
     setIds([]);
@@ -983,9 +986,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
         </Card>}
         {!fabricQc && <Card>
           <CardHeader title={uiText("测量记录")} tools={<Button size="sm" icon={Plus} disabled={blocked} onClick={() => setMeasurements(rows => [...rows, { point: '', standard: '0', actual: '0', tolerance: '0' }])}>{uiText("增加测量点")}</Button>} />
-          <CardBody>{measurements.length ? <div className="mist-col">{measurements.map((item, i) => <FormGrid key={i}>
+          <CardBody>{measurements.length ? <div className="mist-col">{measurements.map((item, i) => <FormGrid key={measurementKeys.keys[i]}>
             {(['point', 'standard', 'actual', 'tolerance'] as const).map((key, j) => { const label = uiText(['测量点', '标准', '实测', '容差'][j]); return <Field key={key} label={label}><TextInput name={`measurement-${i}-${key}`} aria-label={ui`${label} ${i + 1}`} disabled={blocked} type={key === 'point' ? 'text' : 'number'} min={key === 'point' ? undefined : 0} step={key === 'point' ? undefined : '0.0001'} value={item[key]} onChange={e => setMeasurements(rows => rows.map((row, n) => n === i ? { ...row, [key]: e.target.value } : row))} /></Field>; })}
-            <Button size="sm" variant="quiet" disabled={blocked} data-ai-sensitive="false" onClick={() => setMeasurements(rows => rows.filter((_, n) => n !== i))}>{uiText("移除本点")}</Button>
+            <Button size="sm" variant="quiet" disabled={blocked} data-ai-sensitive="false" onClick={() => { measurementKeys.removeAt(i); setMeasurements(rows => rows.filter((_, n) => n !== i)); }}>{uiText("移除本点")}</Button>
           </FormGrid>)}</div> : <span className="mist-note">{uiText("还没有测量点")}</span>}</CardBody>
         </Card>}
         {fabricQc && <Card>

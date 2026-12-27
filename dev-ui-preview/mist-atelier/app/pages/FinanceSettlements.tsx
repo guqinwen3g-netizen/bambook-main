@@ -15,6 +15,7 @@ import { prepaymentMoves, purchaseContractMinor, purchasePrepaymentReadback, pay
 import { ActionBar, DetailBlock, DetailBody } from './modules/pageKit';
 import { DraftFiles, RecordFiles } from './modules/fulfillmentKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { useStableKeys } from './modules/useStableKeys';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../runtime/workspace';
 
@@ -157,6 +158,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
   execute: (command: PayablesCommand, done: (result: Record<string, unknown>) => void, local?: string) => void; onDone: (id: string) => void;
 }) {
   const [draft, setDraft] = React.useState<SubmitDraft>({ purchaseId: '', receipts: {}, final: false, disputes: [], note: '' }), [local, setLocal] = React.useState('');
+  const disputeKeys = useStableKeys(draft.disputes.length);
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const stateRef = React.useRef(state);
   stateRef.current = state;
@@ -187,13 +189,15 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
         disputes: manualDisputes,
         note: initialSettlement?.note || '',
       };
+      disputeKeys.reset(manualDisputes.length);
       setDraft(nextDraft);
       setInitialSnapshot(submitDraftSnapshot(nextDraft));
       setLocal('');
     } else {
+      disputeKeys.reset(0);
       setInitialSnapshot(null);
     }
-  }, [open, lockedPurchaseId, initialSettlement]);
+  }, [open, lockedPurchaseId, initialSettlement, disputeKeys.reset]);
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const purchases = (state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (!lockedPurchaseId || p.id === lockedPurchaseId));
   const unavailable = !!lockedPurchaseId && !purchases.some(purchase => purchase.id === lockedPurchaseId);
@@ -254,10 +258,10 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
       <FieldGroup label={uiText("争议 / 未确认扣款")}>
         <div className="mist-col">
           {autoOverLoss && po && <Banner variant="status" tone="warn" title={uiText('提交后将自动带入超耗扣款')} preserveText>{ui`实际损耗 ${autoOverLoss.lossPercent}%，约定 ${autoOverLoss.agreedLossPercent}%，超出 ${autoOverLoss.lossCost!.overQuantity} ${uiUnit(autoOverLoss.unit)} · ${money(autoOverLoss.lossCost!.overAmount, po.currency)}（按实投 × (实耗% − 约定损耗%) 核算，无需重复手填，由财务复核确认）。`.replace(/  +/g, ' ')}</Banner>}
-          {draft.disputes.map((d, i) => <div className="mist-row" data-wrap="" key={i} style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          {draft.disputes.map((d, i) => <div className="mist-row" data-wrap="" key={disputeKeys.keys[i]} style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ flex: '2 1 180px', minWidth: 0 }}><TextInput aria-label={ui`争议说明 ${i + 1}`} placeholder={uiText('争议或扣款说明')} value={d.description} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, description: e.target.value } : x) })} /></div>
           <div style={{ flex: '1 1 110px', minWidth: 110 }}><TextInput aria-label={ui`争议金额 ${i + 1}`} placeholder="0.00" type="number" min="0.01" step="0.01" value={d.amount} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, amount: e.target.value } : x) })} /></div>
-          <Button size="sm" variant="quiet" aria-label={ui`删除争议 ${i + 1}`} disabled={busy} onClick={() => setDraft({ ...draft, disputes: draft.disputes.filter((_, j) => j !== i) })}>{uiText('删除')}</Button>
+          <Button size="sm" variant="quiet" aria-label={ui`删除争议 ${i + 1}`} disabled={busy} onClick={() => { disputeKeys.removeAt(i); setDraft({ ...draft, disputes: draft.disputes.filter((_, j) => j !== i) }); }}>{uiText('删除')}</Button>
         </div>)}
           <div className="mist-row"><Button size="sm" disabled={draft.disputes.length >= 20} onClick={() => setDraft({ ...draft, disputes: [...draft.disputes, { description: '', amount: '' }] })}>{uiText("添加争议 / 扣款")}</Button></div></div>
       </FieldGroup>

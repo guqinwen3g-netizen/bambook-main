@@ -2,6 +2,7 @@ import React from 'react';
 import { ClipboardPaste, Layers, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Button, Mono, TextArea, TextInput } from '../../../../../components/mist';
 import { uiText } from '../../../../../services/interfaceLanguage';
+import { useStableKeys } from './useStableKeys';
 
 type RollRow = { roll: string; quantity: string; weight: string; gross: string; volume: string };
 
@@ -59,6 +60,7 @@ export function FabricRollsInput({ value, onChange, disabled, ariaLabel = '码�
   onSyncTotal?: (total: number) => void;
 }) {
   const [rows, setRows] = React.useState<RollRow[]>(() => parseRollRows(value));
+  const rowKeys = useStableKeys(rows.length);
   const [mode, setMode] = React.useState<'none' | 'batch' | 'paste'>('none');
   const [prefix, setPrefix] = React.useState('R');
   const [count, setCount] = React.useState('10');
@@ -73,9 +75,11 @@ export function FabricRollsInput({ value, onChange, disabled, ariaLabel = '码�
   React.useEffect(() => {
     if (value !== lastSerialized.current) {
       lastSerialized.current = value;
-      setRows(parseRollRows(value));
+      const parsed = parseRollRows(value);
+      rowKeys.reset(parsed.length);
+      setRows(parsed);
     }
-  }, [value]);
+  }, [value, rowKeys.reset]);
 
   const commit = (nextRows: RollRow[]) => {
     setRows(nextRows);
@@ -87,7 +91,10 @@ export function FabricRollsInput({ value, onChange, disabled, ariaLabel = '码�
   const addRow = () => commit([...rows, { roll: nextRollCode(rows), quantity: '', weight: '', gross: '', volume: '' }]);
   const updateRow = (index: number, patch: Partial<RollRow>) =>
     commit(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
-  const removeRow = (index: number) => commit(rows.filter((_, i) => i !== index));
+  const removeRow = (index: number) => {
+    rowKeys.removeAt(index);
+    commit(rows.filter((_, i) => i !== index));
+  };
 
   const applyBatch = () => {
     const parsedCount = Number(count);
@@ -130,7 +137,7 @@ export function FabricRollsInput({ value, onChange, disabled, ariaLabel = '码�
         <Button size="sm" icon={Plus} disabled={disabled} onClick={addRow}>{uiText('添加一卷')}</Button>
         <Button size="sm" variant={mode === 'batch' ? 'primary' : undefined} icon={Layers} disabled={disabled} onClick={() => setMode(m => m === 'batch' ? 'none' : 'batch')}>{uiText('批量生成')}</Button>
         <Button size="sm" variant={mode === 'paste' ? 'primary' : undefined} icon={ClipboardPaste} disabled={disabled} onClick={() => setMode(m => m === 'paste' ? 'none' : 'paste')}>{uiText('从表格粘贴')}</Button>
-        {rows.length > 0 && <Button size="sm" variant="quiet" disabled={disabled} onClick={() => commit([])}>{uiText('清空')}</Button>}
+        {rows.length > 0 && <Button size="sm" variant="quiet" disabled={disabled} onClick={() => { rowKeys.reset(0); commit([]); }}>{uiText('清空')}</Button>}
       </div>
 
       {mode === 'batch' && (
@@ -167,7 +174,7 @@ export function FabricRollsInput({ value, onChange, disabled, ariaLabel = '码�
               <span />
             </div>
             {rows.map((row, idx) => (
-              <div key={idx} style={{ display: 'grid', gridTemplateColumns: gridCols, gap: 6, alignItems: 'center' }}>
+              <div key={rowKeys.keys[idx]} style={{ display: 'grid', gridTemplateColumns: gridCols, gap: 6, alignItems: 'center' }}>
                 <TextInput aria-label={uiText(`第 ${idx + 1} 卷卷号`)} placeholder="R01" value={row.roll} disabled={disabled} onChange={e => updateRow(idx, { roll: e.target.value })} />
                 <TextInput aria-label={uiText(`第 ${idx + 1} 卷数量`)} type="number" min={0} step="0.01" placeholder="100" value={row.quantity} disabled={disabled} onChange={e => updateRow(idx, { quantity: e.target.value })} />
                 <TextInput aria-label={uiText(`第 ${idx + 1} 卷${packing ? '净重' : '重量'}`)} type="number" min={0} step="0.01" placeholder={uiText(packing ? '净重' : '选填')} value={row.weight} disabled={disabled} onChange={e => updateRow(idx, { weight: e.target.value })} />

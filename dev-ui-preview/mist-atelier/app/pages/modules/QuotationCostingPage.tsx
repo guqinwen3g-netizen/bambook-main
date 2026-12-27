@@ -1,4 +1,5 @@
 import {useEditorStepFocus} from '../../runtime/editorFocus';
+import {useStableKeys} from './useStableKeys';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** Quote-entry professional costing; internal, manual and auditable, not AI prediction. */
 import React from "react";
@@ -407,6 +408,7 @@ export function QuotationCostingPage() {
   const patchConv = (patch: Partial<NonNullable<QuoteCostInput["conversion"]>>) => patch && setInput((x) => ({ ...x, conversion: { ...conv, ...x.conversion, ...patch, currency: q?.currency || "", unit: line?.unit || "" } }));
   const effective: QuoteCostInput = toEffective(input);
   const isEditing = Boolean(hydrated && q && line && route.section !== "cost-history" && editing && can && !frozen);
+  const componentKeys = useStableKeys(input.components.length);
   const currentSnapshot = React.useMemo(
     () => stableJson({ input: effective, historyReference: historyReference ?? null, applyPrice }),
     [effective, historyReference, applyPrice],
@@ -416,6 +418,7 @@ export function QuotationCostingPage() {
     if (hydrated || !q || !line || route.section === "cost-history") return;
     const nextInput = initial();
     const nextEditing = !latest;
+    componentKeys.reset(nextInput.components.length);
     setInput(nextInput);
     setStep(0);
     setEditing(nextEditing);
@@ -514,6 +517,7 @@ export function QuotationCostingPage() {
           })),
         }
       : initial();
+    componentKeys.reset(nextInput.components.length);
     setInput(nextInput);
     setOrigin(quotationCostingTarget(q, line));
     setStep(0);
@@ -751,15 +755,16 @@ export function QuotationCostingPage() {
                         aria-label={uiText("核算路径")}
                         disabled={disabled}
                         value={input.mode}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          componentKeys.reset(0);
                           setInput((x) => ({
                             ...x,
                             mode: e.target.value as QuoteCostInput["mode"],
                             supplierId: "",
                             supplierPrice: "",
                             components: [],
-                          }))
-                        }
+                          }));
+                        }}
                         options={[
                           {
                             value: "supplier",
@@ -882,7 +887,7 @@ export function QuotationCostingPage() {
                   <Banner title={uiText("分摊数量绑定准确报价行")}>{uiText("当前")} {line.qty} {uiUnit(line.unit)}{uiText("，仅本行，不使用整份报价数量或将同一费用再次分给其他行。报价数量变化须重新核算；税费、MOQ、可否退还及费用范围仍须人工写入依据，不自动认定。")}</Banner>
                 )}
                 {input.components.map((r, i) => (
-                  <FormSection key={i} title={ui`第${i + 1}项成本`}>
+                  <FormSection key={componentKeys.keys[i]} title={ui`第${i + 1}项成本`}>
                     <FormGrid>
                       <Field label={uiText("费用计入范围")} required>
                         <Select
@@ -1005,12 +1010,13 @@ export function QuotationCostingPage() {
                     <div className="mist-card-body">
                       <Button
                         disabled={disabled}
-                        onClick={() =>
+                        onClick={() => {
+                          componentKeys.removeAt(i);
                           patch(
                             "components",
                             input.components.filter((_, n) => n !== i),
-                          )
-                        }
+                          );
+                        }}
                       >{uiText("移除此成本项")}</Button>
                     </div>
                   </FormSection>

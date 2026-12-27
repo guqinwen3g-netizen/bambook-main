@@ -3,6 +3,7 @@ import { Layers, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Button, Mono, TextInput } from '../../../../../components/mist';
 import { uiText } from '../../../../../services/interfaceLanguage';
 import { SIZE_RUN_PRESETS } from '../../runtime/tradeOptions';
+import { useStableKeys } from './useStableKeys';
 
 type SizeRow = { size: string; quantity: string };
 
@@ -40,6 +41,7 @@ export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '�
   defaultQuantity?: string;
 }) {
   const [rows, setRows] = React.useState<SizeRow[]>(() => parseSizeRows(value));
+  const rowKeys = useStableKeys(rows.length);
   const lastSerialized = React.useRef(value);
   const branchSizes = React.useMemo(() => {
     const out: string[] = [];
@@ -53,9 +55,11 @@ export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '�
   React.useEffect(() => {
     if (value !== lastSerialized.current) {
       lastSerialized.current = value;
-      setRows(parseSizeRows(value));
+      const parsed = parseSizeRows(value);
+      rowKeys.reset(parsed.length);
+      setRows(parsed);
     }
-  }, [value]);
+  }, [value, rowKeys.reset]);
 
   const commit = (nextRows: SizeRow[]) => {
     setRows(nextRows);
@@ -101,7 +105,10 @@ export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '�
   const updateRow = (index: number, patch: Partial<SizeRow>) =>
     commit(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
 
-  const removeRow = (index: number) => commit(rows.filter((_, i) => i !== index));
+  const removeRow = (index: number) => {
+    rowKeys.removeAt(index);
+    commit(rows.filter((_, i) => i !== index));
+  };
 
   const totalQty = rows.reduce((sum, r) => sum + (Number.isFinite(Number(r.quantity)) ? Number(r.quantity) : 0), 0);
   const canSyncTotal = !!onSyncTotal && totalQty > 0 && (!Number.isFinite(currentQuantity) || Math.abs(totalQty - Number(currentQuantity)) > 0.0001);
@@ -133,7 +140,7 @@ export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '�
             ))}
           </>
         )}
-        {rows.length > 0 && <Button size="sm" variant="quiet" aria-label={uiText('清空')} disabled={disabled} onClick={() => commit([])}>{uiText('清空')}</Button>}
+        {rows.length > 0 && <Button size="sm" variant="quiet" aria-label={uiText('清空')} disabled={disabled} onClick={() => { rowKeys.reset(0); commit([]); }}>{uiText('清空')}</Button>}
       </div>
 
       {rows.length > 0 && (
@@ -144,7 +151,7 @@ export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = '�
             <span />
           </div>
           {rows.map((row, idx) => (
-            <div key={idx} style={{ display: 'grid', gridTemplateColumns: 'minmax(88px, 1fr) minmax(100px, 1fr) 32px', gap: 6, alignItems: 'center' }}>
+            <div key={rowKeys.keys[idx]} style={{ display: 'grid', gridTemplateColumns: 'minmax(88px, 1fr) minmax(100px, 1fr) 32px', gap: 6, alignItems: 'center' }}>
               <TextInput aria-label={uiText(`第 ${idx + 1} 行尺码`)} placeholder="M" value={row.size} disabled={disabled} onChange={e => updateRow(idx, { size: e.target.value })} />
               <TextInput aria-label={uiText(`第 ${idx + 1} 行数量`)} type="number" min={0} step="1" placeholder="100" value={row.quantity} disabled={disabled} onChange={e => updateRow(idx, { quantity: e.target.value })} />
               <Button size="sm" variant="quiet" icon={Trash2} aria-label={uiText(`删除第 ${idx + 1} 行尺码`)} disabled={disabled} onClick={() => removeRow(idx)} />
