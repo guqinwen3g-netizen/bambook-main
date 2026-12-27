@@ -38,17 +38,24 @@ function usePasswordForm(onDone: () => void | Promise<void>, currentLabel = '当
     if (next === current) return setError('新密码不能与' + currentLabel + '相同');
     if (next !== confirm) return setError('两次输入的新密码不一致');
     busyRef.current = true; setBusy(true); setError('');
+    let changed = false;
     try {
       await changePassword(current, next);
+      changed = true;
       if (!mountedRef.current) return;
       reset();
-      await onDone();
     } catch (e) {
       if (mountedRef.current) setError(explain(e));
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
     }
+    if (changed && mountedRef.current) {
+      try {
+        await onDone();
+      } catch (e) {
+        if (mountedRef.current) setError(explain(e, '密码已修改，同步会话失败，请刷新页面后重试'));
+      }
+    }
+    busyRef.current = false;
+    if (mountedRef.current) setBusy(false);
   };
   const fields = <form onSubmit={e => { e.preventDefault(); void submit(); }}><FormGrid>
     <Field label={uiText(currentLabel)} required full><TextInput type="password" autoComplete="current-password" value={current} disabled={busy} onChange={e => setCurrent(e.target.value)} /></Field>
@@ -63,7 +70,29 @@ export function ForcedPasswordChangePage() {
   useInterfaceLanguage();
   const session = useMistSession(), toast = useToast();
   const firstLogin = session.user?.passwordChangeReason === 'initial';
-  const form = usePasswordForm(async () => { toast('登录密码已修改'); await session.refresh(); }, firstLogin ? '初始密码' : '临时密码');
+  const [logoutErr, setLogoutErr] = React.useState('');
+  const [syncNotice, setSyncNotice] = React.useState('');
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const form = usePasswordForm(async () => {
+    setSyncNotice('');
+    toast('登录密码已修改');
+    try {
+      await session.refresh();
+    } catch {
+      if (mountedRef.current) setSyncNotice('登录密码已修改，但刷新登录状态未完成，请重试刷新。');
+    }
+  }, firstLogin ? '初始密码' : '临时密码');
+  const doLogout = async () => {
+    if (form.busy || session.signingOut) return;
+    setLogoutErr('');
+    try {
+      await session.logout();
+    } catch (e) {
+      if (mountedRef.current) setLogoutErr(explain(e, '退出登录失败，请重试'));
+    }
+  };
+  const logoutUnconfirmed = session.logoutUnconfirmed === true || logoutErr.startsWith('服务器退出未确认');
   return <div className="mist-auth">
     <div className="mist-auth-brand">
       <MistMark className="mist-hero-ring" />
@@ -77,10 +106,13 @@ export function ForcedPasswordChangePage() {
       <div className="mist-auth-form">
         <h2 className="mist-h1 mist-auth-title">{uiText(firstLogin ? '首次登录，请先设置登录密码' : '密码已重置，请先修改登录密码')}</h2>
         {session.user?.email && <p className="mist-note" style={{ marginTop: -8 }}>{session.user.email}</p>}
+        {logoutUnconfirmed && <Banner variant="notice" tone="warn" title={uiText('服务器退出未确认')} actions={<Button loading={session.signingOut} disabled={form.busy} onClick={() => void doLogout()}>{uiText('重试退出')}</Button>} />}
+        {logoutErr && !logoutUnconfirmed && <Banner variant="notice" tone="bad" title={uiText('退出未完成')}>{logoutErr}</Banner>}
+        {syncNotice && <Banner variant="notice" tone="warn" title={uiText('会话待同步')} actions={<Button loading={session.refreshing} onClick={() => void session.refresh().then(() => { if (mountedRef.current) setSyncNotice(''); }).catch(() => undefined)}>{uiText('刷新状态')}</Button>}>{syncNotice}</Banner>}
         {/* The forced-password route precedes the workbench status-card host. */}
         {form.error && <Banner variant="notice" tone="bad" title={uiText("未修改")}>{form.error}</Banner>}
         {form.fields}
-        <div className="mist-row" style={{ marginTop: 4 }}><Button variant="primary" loading={form.busy} data-ai-sensitive="true" onClick={() => void form.submit()}>{uiText("修改并继续")}</Button><Button icon={LogOut} disabled={form.busy} data-ai-sensitive="true" onClick={() => void session.logout()}>{uiText("退出登录")}</Button></div>
+        <div className="mist-row" style={{ marginTop: 4 }}><Button variant="primary" loading={form.busy} disabled={session.signingOut} data-ai-sensitive="true" onClick={() => void form.submit()}>{uiText("修改并继续")}</Button><Button icon={LogOut} loading={session.signingOut} disabled={form.busy || session.signingOut} data-ai-sensitive="true" onClick={() => void doLogout()}>{uiText("退出登录")}</Button></div>
       </div>
     </div>
   </div>;
@@ -149,18 +181,24 @@ export function ChangeEmailRow() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setError('请填写有效的新邮箱');
     if (!code.trim()) return setError('请填写邮箱验证码');
     busyRef.current = true; setBusy(true); setError('');
+    let updatedEmail = '';
     try {
-      const updated = await changeEmail(currentPassword, email, code.trim());
+      updatedEmail = await changeEmail(currentPassword, email, code.trim());
       if (!mountedRef.current) return;
       setOpen(false); reset();
-      toast(`登录邮箱已换绑为 ${updated}`);
-      await session.refresh();
+      toast(`登录邮箱已换绑为 ${updatedEmail}`);
     } catch (e) {
       if (mountedRef.current) setError(explain(e, '邮箱未换绑，请重试'));
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
     }
+    if (updatedEmail && mountedRef.current) {
+      try {
+        await session.refresh();
+      } catch {
+        if (mountedRef.current) toast('登录邮箱已换绑，但刷新会话未完成，请刷新页面', 'bad');
+      }
+    }
+    busyRef.current = false;
+    if (mountedRef.current) setBusy(false);
   };
 
   return <>

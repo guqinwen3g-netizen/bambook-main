@@ -7212,4 +7212,8 @@ export const reviewedEnglish: Record<string, string> = {
   "预付退款": "Prepayment refund",
   "分色分码未能保存，请重试": "Failed to save assortment breakdown. Please try again.",
   "跨公司账号资料由本人或平台管理员维护。": "Cross-company account credentials are managed by the user or a platform administrator.",
+  "退出未完成": "Sign-out incomplete",
+  "会话待同步": "Session sync pending",
+  "刷新状态": "Refresh status",
+  "已签字": "Signed",
 };

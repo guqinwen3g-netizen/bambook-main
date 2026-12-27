@@ -18,7 +18,7 @@ import { createLoginRateLimiter } from './loginRateLimiter';
 import { pickRequestToken } from './middleware';
 import { invalidateAccountStatusCache } from './accountStatusGuard';
 import { isTokenRevoked,revokeAllSessions } from './sessionRevocation';
-import {createCurrentSessionGuard,currentSessionKey,currentLogoutTarget,issueLogoutTicket,targetFromLogoutTicket,revokeLogoutTarget} from './currentSessionRevocation';
+import {createCurrentSessionGuard,currentSessionKey,currentLogoutTarget,isCurrentSessionRevoked,issueLogoutTicket,targetFromLogoutTicket,revokeLogoutTarget} from './currentSessionRevocation';
 import { clearSessionCookie, newSession, sessionOf, writeSession, SessionExpiredError, SESSION_COOKIE, type SessionClaims } from './sessionLifetime';
 import { asyncHandler } from '../lib/asyncHandler';
 
@@ -451,6 +451,13 @@ export function createAuthRouter(options: AuthRouterOptions) {
           }
           if (isTokenRevoked(caller.metadata, tokenIssuedAtSec(callerPayload as any), callerPayload.credentialVersion)) {
             return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+          }
+          try {
+            if (await isCurrentSessionRevoked(options.prisma, callerPayload, reqToken)) {
+              return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '当前登录已退出，请重新登录。' });
+            }
+          } catch {
+            return res.status(503).json({ ok: false, error: 'SESSION_STATUS_UNAVAILABLE', message: '登录状态校验暂时不可用，请稍后重试。' });
           }
           if ((caller.metadata as Record<string, unknown> | null)?.forceChangePassword === true) {
             return res.status(403).json({ ok: false, error: 'PASSWORD_CHANGE_REQUIRED', message: '请先修改登录密码后再更换邮箱。' });

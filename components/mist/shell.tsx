@@ -226,6 +226,7 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
       return Boolean(el?.closest('.mist-ai-float, .mist-ai-capsule, .mist-guide-card'));
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return;
       if (e.defaultPrevented) return;
       if (organizationPanel.current?.contains(e.target as Node) || inFloatingCopilot(e.target as Node) || hasTopModal()) return;
       if (e.key === 'Escape') {

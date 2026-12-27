@@ -181,7 +181,17 @@ export function CodeInput({ length = 6, value, onChange, onComplete, disabled, a
           update(value.slice(0, pos) + typed, pos + typed.length);
         }
       }}
-      onPaste={event => { event.preventDefault(); update(value.slice(0, Math.min(index, value.length)) + event.clipboardData.getData('text')); }}
+      onPaste={event => {
+        event.preventDefault();
+        const pasted = event.clipboardData.getData('text').replace(/\D/g, '');
+        if (!pasted) return;
+        if (pasted.length >= length) {
+          update(pasted.slice(0, length), length - 1);
+        } else {
+          const start = Math.min(index, value.length);
+          update(value.slice(0, start) + pasted + value.slice(start + pasted.length), start + pasted.length);
+        }
+      }}
       onKeyDown={event => key(index, event)} onFocus={event => event.target.select()} />)}
   </div>;
 }

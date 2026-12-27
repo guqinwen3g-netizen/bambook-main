@@ -216,7 +216,7 @@ export function ProductPage() {
       if (f.key === 'size') return marketField('spec_' + f.key, label, { type: 'preset', options: TRIM_SIZES, when });
       return marketField('spec_' + f.key, label, { when });
     };
-    const hideCost = Boolean(row && !canReadCost);
+    const hideCost = !canReadCost;
     return {
       title: row ? '编辑数字档案' : '新建数字档案',
       initialValues: {
@@ -289,7 +289,7 @@ export function ProductPage() {
     filterKey={JSON.stringify([filter, supplierFilter, seasonFilter, statusFilter])}
     onClearFilters={() => { setFilter('all'); setSupplierFilter('all'); setSeasonFilter('all'); setStatusFilter('active'); }}
     preview
-    headerActions={can ? <><Button data-ai-guide="products.from-version" data-ai-guide-label={uiText("从开发版本建档")} disabled={locked} onClick={() => openEditor(fromVersion())}>{uiText("从开发版本建档")}</Button><span data-ai-guide="products.import" data-ai-guide-label={uiText("批量导入")} style={{ display: 'inline-flex' }}><BaseDataImportButton kind="product" /></span><Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="products.create" data-ai-guide-label={uiText("新建数字档案")} onClick={() => openEditor(input())}>{uiText("新建")}</Button></> : undefined}
+    headerActions={can ? <><Button data-ai-guide="products.from-version" data-ai-guide-label={uiText("从开发版本建档")} disabled={locked} onClick={() => openEditor(fromVersion())}>{uiText("从开发版本建档")}</Button><span data-ai-guide="products.import" data-ai-guide-label={uiText("批量导入")} style={{ display: 'inline-flex' }}><BaseDataImportButton kind="product" disabled={locked} /></span><Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="products.create" data-ai-guide-label={uiText("新建数字档案")} onClick={() => openEditor(input())}>{uiText("新建")}</Button></> : undefined}
     tabs={<Tabs value={filter} onChange={v => setFilter(v as typeof filter)} options={[{ value: 'all', label: '全部', count: statusRows.length, guideKey: 'products.tab.all', guideLabel: uiText('全部') }, ...(['fabric', 'garment', 'trimming'] as const).map(c => ({ value: c, label: PRODUCT_CATEGORY_LABEL[c], count: statusRows.filter(p => p.category === c).length, guideKey: `products.tab.${c}`, guideLabel: uiText(PRODUCT_CATEGORY_LABEL[c]) }))]} />}
     filters={<><span data-ai-guide="products.filter-supplier" data-ai-guide-label={uiText('供应商')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('供应商')} value={supplierFilter} onChange={setSupplierFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.supplierId).filter(Boolean))].map(id => ({ value: id, label: w.market.suppliers.find(s => s.id === id)?.name || id, preserveLabel: true }))]} /></span><Dropdown label={uiText('季节')} value={seasonFilter} onChange={setSeasonFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.season).filter(Boolean))].sort().map(v => ({ value: v, label: v, preserveLabel: true }))]} /><span data-ai-guide="products.filter-status" data-ai-guide-label={uiText('状态')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('状态')} value={statusFilter} onChange={v => setStatusFilter(v as 'active' | 'archived' | 'all')} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'all', label: '全部' }]} /></span></>}
     columns={[

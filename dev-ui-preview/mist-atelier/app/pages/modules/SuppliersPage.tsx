@@ -57,7 +57,7 @@ export function certificateState(c: SupplierCertificate, day: string): { tone: T
 export function supplierPerformance(state: MistState | null, supplierId: string) {
   const purchases = (state?.fulfillment.purchases || []).filter(p => p.supplierId === supplierId);
   const receiptsOf = (p: FulfillmentPurchase) => (state?.fulfillment.receipts || []).filter(r => r.purchaseId === p.id && !r.reversed);
-  const arrived = (p: FulfillmentPurchase) => receiptsOf(p).reduce((n, r) => n + r.quantity + r.rejected, 0);
+  const arrived = (p: FulfillmentPurchase) => Math.round(receiptsOf(p).reduce((n, r) => n + r.quantity + r.rejected, 0) * 10000) / 10000;
   const promised = (p: FulfillmentPurchase) => p.supplierConfirmation?.confirmedDue || p.due;
   // A confirmed final settlement ends further supply even when the original contract was short.
   // Keep the contracted quantity and full-delivery KPI unchanged; pending/reversed settlements do not close work.

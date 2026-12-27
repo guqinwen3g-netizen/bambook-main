@@ -1058,6 +1058,7 @@ export function AiGuideOverlay({
   React.useEffect(() => {
     if (!showAgentBar && (!step || suspendedByModal || suppressWhileAwaiting)) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('.mist-ai-float, .mist-shell-notices')) return;

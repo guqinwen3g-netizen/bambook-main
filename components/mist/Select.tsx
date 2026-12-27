@@ -37,7 +37,10 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
     const select = trigger.current, value = items[index]?.value;
     if (!select || value === undefined) return;
     if (rest.value === undefined) setUncontrolledValue(value);
-    if (select.value !== value) { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); }
+    if (select.value !== value || currentValue !== value) {
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     close();
   };
   const activeRef = React.useRef(active);

@@ -2,8 +2,7 @@ import { MistMailStateWorker } from './mail/stateWorker';
 import { samePublicOrigin, publicOriginAllowed, publicEntryForHost, publicHostname } from '../shared/bambookPublicOrigins';
 import { normalizeGuardPath } from '../auth/normalizeGuardPath';
 import { createAuthRouter } from '../auth/route';
-import { createAuthService } from '../auth/service';
-import { pickRequestToken } from '../auth/middleware';
+import { extractActorFromRequest } from '../auth/middleware';
 import { createAccountStatusGuard } from '../auth/accountStatusGuard';
 import { createPublicEntryHostGuard } from '../auth/publicEntryHostGuard';
 import {createCurrentSessionGuard} from '../auth/currentSessionRevocation';
@@ -284,8 +283,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     app.use('/api',createCurrentSessionGuard(prisma));
     app.use('/api',createAccountStatusGuard(prisma));
     // /api/mist/* 跨入口隔离已由上方的 pre-JSON 守卫（含放行 /api/mist/ai/platform-model*）与 mist/route.ts 认证后的 createPublicEntryHostGuard('mist') 完整承担；
-    // 此处仅对 /api/auth/* 等非 Mist 路由挂载 'main' 入口守卫，并轻量提取已签名 actor 以覆盖跨入口令牌拦截。
-    const authEntryService = createAuthService();
+    // 此处仅对 /api/auth/* 等非 Mist 路由挂载 'main' 入口守卫，复用 extractActorFromRequest（内置 try/catch 与 customer 令牌过滤）避免过期/损坏 Cookie 触发 500。
     const authEntryGuard = createPublicEntryHostGuard('main');
     app.use('/api', (req, res, next) => {
       if (/^\/mist(?:\/|$)/.test(normalizeGuardPath(req.path))) {
@@ -293,11 +291,8 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
         return;
       }
       if (!(req as any).actor) {
-        const token = pickRequestToken(req);
-        if (token) {
-          const verified = authEntryService.verifyToken(token);
-          if (verified) (req as any).actor = verified;
-        }
+        const verified = extractActorFromRequest(req);
+        if (verified) (req as any).actor = verified;
       }
       authEntryGuard(req, res, next);
     });

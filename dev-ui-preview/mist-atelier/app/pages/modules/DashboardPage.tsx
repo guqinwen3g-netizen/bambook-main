@@ -11,6 +11,11 @@ import { TeamBoard } from './TeamBoard';
 import { AGING_BUCKETS, buildOrderProgress, buildReceivableAging, ORDER_FINISHED_STATES } from './PlatformReports';
 import { PlatformErrorNotice, platformMoney, PlatformSourceOrder, platformToday, usePlatform } from './platformShared';
 
+const safeMinor = (value: unknown): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  try { return mistMoneyMinor(value); } catch { return Math.round(value * 100); }
+};
+
 export function buildPlatformReport(state: NonNullable<ReturnType<typeof useMistWorkspace>['state']>, from = '', to = '', currency = '') {
   const orders = state.orders.filter(o => (!from || o.createdAt.slice(0, 10) >= from) && (!to || o.createdAt.slice(0, 10) <= to) && (!currency || o.currency === currency));
   const invoices = state.invoices.filter(i => isRecognizedMistInvoice(i) && orders.some(o => o.id === i.orderId));
@@ -18,9 +23,9 @@ export function buildPlatformReport(state: NonNullable<ReturnType<typeof useMist
     id: currency,
     currency,
     orders: orders.filter(o => o.currency === currency).length,
-    amount: orders.filter(o => o.currency === currency).reduce((s, o) => s + mistMoneyMinor(o.amount), 0) / 100,
-    invoiced: invoices.filter(i => i.currency === currency).reduce((s, i) => s + mistMoneyMinor(i.amount), 0) / 100,
-    open: invoices.filter(i => i.currency === currency).reduce((s, i) => s + mistMoneyMinor(i.open), 0) / 100,
+    amount: orders.filter(o => o.currency === currency).reduce((s, o) => s + safeMinor(o.amount), 0) / 100,
+    invoiced: invoices.filter(i => i.currency === currency).reduce((s, i) => s + safeMinor(i.amount), 0) / 100,
+    open: invoices.filter(i => i.currency === currency).reduce((s, i) => s + safeMinor(i.open), 0) / 100,
   }));
 }
 
@@ -76,7 +81,7 @@ function DashboardOverview() {
   const availableLots = canInventory ? (w.state?.fulfillment.stock.filter(s => s.available > 0).length ?? 0) : 0;
   const late = canOrders && w.state ? buildOrderProgress(w.state, today).filter(r => r.status === 'overdue') : [];
   const aging = canReceivables && w.state ? buildReceivableAging(w.state, today) : [];
-  const agingByCurrency = [...new Set(aging.map(r => r.currency))].map(currency => ({ id: currency, currency, ...Object.fromEntries([...AGING_BUCKETS.map(b => b.key), 'total'].map(k => [k, aging.filter(r => r.currency === currency).reduce((s, r) => s + mistMoneyMinor((r as any)[k]), 0) / 100])) })) as Array<{ id: string; currency: string } & Record<string, number>>;
+  const agingByCurrency = [...new Set(aging.map(r => r.currency))].map(currency => ({ id: currency, currency, ...Object.fromEntries([...AGING_BUCKETS.map(b => b.key), 'total'].map(k => [k, aging.filter(r => r.currency === currency).reduce((s, r) => s + safeMinor((r as any)[k]), 0) / 100])) })) as Array<{ id: string; currency: string } & Record<string, number>>;
   const statCount = (canOrders ? 2 : 0) + (canReceivables ? 1 : 0) + (canRisks ? 1 : 0) + (canClaims ? 1 : 0) + (canProcurement ? 1 : 0) + (canShipments ? 1 : 0) + (canInventory ? 1 : 0);
 
   if (!statCount && !canOrders && !canReceivables) {

@@ -46,6 +46,7 @@ export type ButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'c
 function DisabledTip({ tip, tipId, block, children }: { tip: string; tipId: string; block?: boolean; children: React.ReactNode }) {
   const wrapRef = React.useRef<HTMLSpanElement>(null);
   const lastPointerTypeRef = React.useRef<string>('');
+  const lastTouchAtRef = React.useRef<number>(0);
   const openOnPointerDownRef = React.useRef(false);
   const [pos, setPos] = React.useState<{ left: number; top: number; placement: 'top' | 'bottom'; portal: Element } | null>(null);
   const show = () => {
@@ -63,6 +64,7 @@ function DisabledTip({ tip, tipId, block, children }: { tip: string; tipId: stri
     if (!pos) return;
     const outside = (e: PointerEvent) => { if (!wrapRef.current?.contains(e.target as Node)) hide(); };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return;
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -86,13 +88,19 @@ function DisabledTip({ tip, tipId, block, children }: { tip: string; tipId: stri
       data-block={block || undefined}
       tabIndex={0}
       aria-describedby={tipId}
-      onPointerDown={e => { lastPointerTypeRef.current = e.pointerType; openOnPointerDownRef.current = !!pos; }}
-      onMouseEnter={() => { if (lastPointerTypeRef.current !== 'touch') show(); }}
-      onMouseLeave={() => { if (lastPointerTypeRef.current !== 'touch') hide(); }}
+      onPointerDown={e => {
+        lastPointerTypeRef.current = e.pointerType;
+        if (e.pointerType === 'touch') lastTouchAtRef.current = Date.now();
+        openOnPointerDownRef.current = !!pos;
+      }}
+      onPointerEnter={e => { if (e.pointerType !== 'touch') { lastPointerTypeRef.current = e.pointerType; show(); } }}
+      onPointerLeave={e => { if (e.pointerType !== 'touch') hide(); }}
+      onMouseEnter={() => { if (Date.now() - lastTouchAtRef.current > 700) show(); }}
+      onMouseLeave={() => { if (Date.now() - lastTouchAtRef.current > 700) hide(); }}
       onFocus={show}
       onBlur={hide}
       onClick={() => { if (lastPointerTypeRef.current === 'touch' && openOnPointerDownRef.current) hide(); else show(); }}
-      onKeyDown={e => { if (e.key === 'Escape' && pos) { e.stopPropagation(); hide(); } }}
+      onKeyDown={e => { if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process') return; if (e.key === 'Escape' && pos) { e.stopPropagation(); hide(); } }}
     >
       {children}
       <span id={tipId} className="mist-sr-only">{tip}</span>

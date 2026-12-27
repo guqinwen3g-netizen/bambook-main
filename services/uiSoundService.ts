@@ -61,6 +61,7 @@ const activate = () => unlock();
 const recover = () => unlock(false);
 const visibility = () => { if (document.hidden) { pendingScroll = undefined; releaseScrollVoice(); } else recover(); };
 export function installUiSoundActivation() {
+  let active = true;
   if (++users === 1) {
     // Capture before page controls consume the gesture; wheel only resumes a context
     // already created by a legitimate click/key gesture.
@@ -74,7 +75,9 @@ export function installUiSoundActivation() {
     document.addEventListener('visibilitychange', visibility);
   }
   return () => {
-    if (--users === 0) {
+    if (!active) return;
+    active = false;
+    if (users > 0 && --users === 0) {
       window.removeEventListener('pointerdown', activate, true);
       window.removeEventListener('pointerup', activate, true);
       window.removeEventListener('click', activate, true);
@@ -116,20 +119,32 @@ function hold(param: AudioParam, at: number) {
 }
 function disposeVoice(voice: ScrollVoice) {
   clearTimeout(voice.idle); clearTimeout(voice.release);
-  voice.source.stop(); voice.oscillators.forEach(node => node.stop());
-  voice.nodes.forEach(node => node.disconnect());
-  if (scrollVoice === voice) scrollVoice = undefined;
+  try {
+    try { voice.source.stop(); } catch { /* already stopped or closed context */ }
+    for (const node of voice.oscillators) {
+      try { node.stop(); } catch { /* ignore */ }
+    }
+    for (const node of voice.nodes) {
+      try { node.disconnect(); } catch { /* ignore */ }
+    }
+  } finally {
+    if (scrollVoice === voice) scrollVoice = undefined;
+  }
 }
 function releaseScrollVoice(immediate = false) {
   const voice = scrollVoice;
   if (!voice) return;
   clearTimeout(voice.idle); clearTimeout(voice.release);
   if (immediate || voice.ctx.state === 'closed') { disposeVoice(voice); return; }
-  const at = voice.ctx.currentTime;
-  hold(voice.master.gain, at);
-  voice.master.gain.linearRampToValueAtTime(0, at + .08);
-  // Leave room for the two dark reflections after the zero-gain endpoint.
-  voice.release = setTimeout(() => disposeVoice(voice), 160);
+  try {
+    const at = voice.ctx.currentTime;
+    hold(voice.master.gain, at);
+    voice.master.gain.linearRampToValueAtTime(0, at + .08);
+    // Leave room for the two dark reflections after the zero-gain endpoint.
+    voice.release = setTimeout(() => disposeVoice(voice), 160);
+  } catch {
+    disposeVoice(voice);
+  }
 }
 function createScrollVoice(ctx: AudioContext): ScrollVoice {
   if (!noise) {
@@ -163,12 +178,16 @@ function createScrollVoice(ctx: AudioContext): ScrollVoice {
 function sustainScrollVoice(speed: number) {
   const voice = scrollVoice, prefs = getUiSoundPreferences();
   if (!voice || !prefs.scroll || !prefs.volume || document.hidden || voice.ctx.state !== 'running') return;
-  clearTimeout(voice.idle); clearTimeout(voice.release);
-  const at = voice.ctx.currentTime;
-  const strength = prefs.volume * (.025 + Math.min(2,Math.max(0,speed)) * .006);
-  hold(voice.master.gain, at);
-  voice.master.gain.setTargetAtTime(strength, at, .012);
-  voice.idle = setTimeout(() => releaseScrollVoice(), 180);
+  try {
+    clearTimeout(voice.idle); clearTimeout(voice.release);
+    const at = voice.ctx.currentTime;
+    const strength = prefs.volume * (.025 + Math.min(2,Math.max(0,speed)) * .006);
+    hold(voice.master.gain, at);
+    voice.master.gain.setTargetAtTime(strength, at, .012);
+    voice.idle = setTimeout(() => releaseScrollVoice(), 180);
+  } catch {
+    disposeVoice(voice);
+  }
 }
 export function playScrollTick(speed = .5) {
   const prefs = getUiSoundPreferences();
@@ -176,18 +195,22 @@ export function playScrollTick(speed = .5) {
   if (context.state !== 'running') {
     pendingScroll = {speed,time:performance.now()}; unlock(false); return;
   }
-  const ctx = context, at = ctx.currentTime;
-  const voice = scrollVoice ??= createScrollVoice(ctx);
-  sustainScrollVoice(speed);
-  // A quiet moving body bridges teeth; accent envelopes never reset to zero.
-  for (const [gain,peak,body] of [[voice.texture,.12,.02],[voice.low,.70,.06],[voice.high,.07,.006]] as const) {
-    hold(gain.gain, at);
-    gain.gain.linearRampToValueAtTime(peak, at + .006);
-    gain.gain.setTargetAtTime(body, at + .006, .018);
+  try {
+    const ctx = context, at = ctx.currentTime;
+    const voice = scrollVoice ??= createScrollVoice(ctx);
+    sustainScrollVoice(speed);
+    // A quiet moving body bridges teeth; accent envelopes never reset to zero.
+    for (const [gain,peak,body] of [[voice.texture,.12,.02],[voice.low,.70,.06],[voice.high,.07,.006]] as const) {
+      hold(gain.gain, at);
+      gain.gain.linearRampToValueAtTime(peak, at + .006);
+      gain.gain.setTargetAtTime(body, at + .006, .018);
+    }
+    const variation = .985 + Math.random() * .03;
+    voice.oscillators[0].frequency.setTargetAtTime(390 * variation, at, .014);
+    voice.oscillators[1].frequency.setTargetAtTime(680 * variation, at, .014);
+  } catch {
+    if (scrollVoice) disposeVoice(scrollVoice);
   }
-  const variation = .985 + Math.random() * .03;
-  voice.oscillators[0].frequency.setTargetAtTime(390 * variation, at, .014);
-  voice.oscillators[1].frequency.setTargetAtTime(680 * variation, at, .014);
 }
 let lastNotification = -Infinity;
 const heard = new Set<string>();

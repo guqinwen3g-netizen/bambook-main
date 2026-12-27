@@ -954,9 +954,10 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     })();
   };
   const updateSize = (index: number, patch: Partial<SizeCheck>) => setSizeChecks(rows => rows.map((row, i) => i === index ? { ...row, ...patch } : row));
+  const requestClose = () => { if (!busy && !submitLock.current) unsaved.guard(onClose); };
   const consequence = result === 'reject' ? (task.kind === 'production' ? '不通过将阻断生产，需复验。' : task.kind === 'quarantine' ? '退料继续隔离。' : '样品未通过，待复验。') : result === 'conditional' ? '有保留项待确认。' : '';
   return <MistPage>
-    <BackLink onClick={() => unsaved.guard(onClose)}>{uiText("返回QC工作台")}</BackLink>
+    <BackLink onClick={requestClose}>{uiText("返回QC工作台")}</BackLink>
     <PageHeader description={<span>{state ? `${task.code} · ${qcSourceDisplayLabel(state, task.source)}` : task.code}</span>} eyebrow={ui`${uiText(DOMAIN_LABEL[task.domain])} · ${uiText(KIND_LABEL[task.kind])}`} title={uiText("提交专业QC报告")} />
     {failure && <FailureNotice title={"报告未保存"} detail={failure} />}
     {missingSizes && <div className="mist-section"><Banner variant="notice" tone="warn" title={uiText("生产尺码未登记")} actions={productionId ? <Button onClick={() => unsaved.guard(() => go('production-board', productionId))}>{uiText("查看生产单")}</Button> : undefined}>{uiText("由业务员在生产进度登记尺码与数量后再提交报告。")}</Banner></div>}
@@ -1015,7 +1016,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
               })}
             </div>}
           </CardBody>
-          <FormFooter><span className="mist-spacer" /><Button onClick={() => unsaved.guard(onClose)}>{uiText("取消")}</Button><Button variant="primary" disabled={blocked || missingSizes} onClick={review}>{uiText("提交报告")}</Button></FormFooter>
+          <FormFooter><span className="mist-spacer" /><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={blocked || missingSizes} onClick={review}>{uiText("提交报告")}</Button></FormFooter>
         </Card>
       </div>
       <div>

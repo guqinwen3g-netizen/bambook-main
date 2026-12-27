@@ -134,7 +134,7 @@ export function LocalMesPage() {
 function LocalMesDetail({ purchase: p, state, orderCode, go }: { purchase: FulfillmentPurchase; state: NonNullable<ReturnType<typeof useMistWorkspace>['state']>; orderCode: (id: string) => string; go: ReturnType<typeof useNav>['go'] }) {
   const session=useMistSession();
   const receipts = state.fulfillment.receipts.filter(receipt => receipt.purchaseId === p.id && !receipt.reversed), production = state.productions.find(row => row.sourcePurchaseId === p.id);
-  const rejected = receipts.reduce((sum, receipt) => sum + (receipt.rejected || 0), 0), st = STAGE[stageOfContract(p, state)];
+  const rejected = Math.round(receipts.reduce((sum, receipt) => sum + (receipt.rejected || 0), 0) * 10000) / 10000, st = STAGE[stageOfContract(p, state)];
   return <DetailBody data-mes-detail={p.id} heading={<div>
       <span className="mist-mono mist-muted">{p.code}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{p.description}</div>

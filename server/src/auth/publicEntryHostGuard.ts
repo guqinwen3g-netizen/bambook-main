@@ -21,7 +21,13 @@ export function createPublicEntryHostGuard(surface: 'main' | 'mist' = 'main'): R
         return deny('COMPANY_ENTRY_ONLY', '请从公司入口操作。');
       }
       if (!/^\/(auth|platform|admin|hr)(?:\/|$)/.test(path)) return deny('COMPANY_ENTRY_ONLY', '请从公司入口操作。');
-      if (/^\/auth\/(register|send-code)(?:\/|$)/.test(path)) return deny('COMPANY_ENTRY_ONLY', '请从公司入口注册。');
+      if (/^\/auth\/register(?:\/|$)/.test(path)) return deny('COMPANY_ENTRY_ONLY', '请从公司入口注册。');
+      if (/^\/auth\/send-code(?:\/|$)/.test(path)) {
+        const bodyPurpose = req.body && typeof req.body === 'object' ? (req.body as { purpose?: unknown }).purpose : undefined;
+        if (bodyPurpose !== 'change_email' || !actor || (!actor.platformOnly && !actor.platformCompany)) {
+          return deny('COMPANY_ENTRY_ONLY', '请从公司入口注册。');
+        }
+      }
       if (actor && !actor.platformOnly && !actor.platformCompany) return deny('COMPANY_ENTRY_ONLY', '请从公司入口操作。');
     }
     next();

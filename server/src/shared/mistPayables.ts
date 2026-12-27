@@ -2057,6 +2057,8 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         return { id: po.id };
       }
       if (po.state !== 'approved') fail(po.state === 'cancelled' ? `${po.code} 已取消` : `${po.code} 待审批，请审批人先退回再作废`, 'PRECONDITION');
+      if (po.amendments?.some(a => a.state === 'pending')) fail(`${po.code} 有待审批的合同变更，请先处理或撤回后再取消`, 'PRECONDITION');
+      if (po.warehouseTransfers?.length) fail(`${po.code} 已有发往仓库的在途记录，请先核实处理后再取消`, 'PRECONDITION');
       if ((root.fulfillment?.receipts || []).some(r => r.purchaseId === po.id && !r.reversed)) fail(`${po.code} 已有收货记录，不能直接取消；请先冲回误登记收货，或走结算 / 拒收退换`, 'PRECONDITION');
       const branchIds = new Set(root.productions.filter(branch => branch.sourcePurchaseId === po.id).map(branch => branch.id));
       if ((root.fulfillment?.productionFacts || []).some(fact => branchIds.has(fact.productionId) && fact.completion)) fail(`${po.code} 已有最终完工记录，不能按未执行合同取消；请先处理履约与结算`, 'PRECONDITION');

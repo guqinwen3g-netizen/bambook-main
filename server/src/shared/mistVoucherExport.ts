@@ -349,8 +349,11 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     for (const a of root.platform?.creditApplications || []) {
       if (!a.invoiceId || !isCreditApplicationActive(root, a)) continue;
       const credit = creditsById.get(a.creditId), invoice = invoicesById.get(a.invoiceId);
-      if (!invoice || invoice.invoiceKind !== 'domestic_vat') continue;
-      const currency = invoice.currency || credit?.currency;
+      const sourceInvoice = creditSourceInvoice(a.creditId);
+      const hasExplicitSource = Boolean(credit?.sourceInvoiceId || (credit?.claimId && claimsById.get(credit.claimId)?.invoiceId));
+      const taxBasisInvoice = sourceInvoice ?? (hasExplicitSource ? undefined : invoice);
+      if (!taxBasisInvoice || taxBasisInvoice.invoiceKind !== 'domestic_vat') continue;
+      const currency = taxBasisInvoice.currency || invoice?.currency || credit?.currency;
       if (!currency || !(a.amount > 0)) continue;
       const date = tryBusinessDate(a.at, platformBusinessDate);
       pushEvent({
@@ -362,7 +365,7 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
         timeMs: parseTimeMs(a.at),
         rawAmount: a.amount,
         currency,
-        invoice,
+        invoice: taxBasisInvoice,
         inMonth: date !== null && inMonth(date),
       });
     }
@@ -577,9 +580,12 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     const date = platformBusinessDate(a.at);
     if (!inMonth(date)) continue;
     const credit = creditsById.get(a.creditId), invoice = invoicesById.get(a.invoiceId);
+    const sourceInvoice = creditSourceInvoice(a.creditId);
+    const hasExplicitSource = Boolean(credit?.sourceInvoiceId || (credit?.claimId && claimsById.get(credit.claimId)?.invoiceId));
+    const taxBasisInvoice = sourceInvoice ?? (hasExplicitSource ? undefined : invoice);
     const currency = invoice?.currency || credit?.currency;
     if (!currency || !(a.amount > 0)) continue;
-    splitVatRevenue(date, `贷项抵扣 ${credit?.code || a.creditId} → ${invoice?.code || a.invoiceId}`, currency, a.amount, ACCOUNTS.receivable, credit?.code || a.id, invoice, 'debitRevenue', `creditApp:${a.id}`);
+    splitVatRevenue(date, `贷项抵扣 ${credit?.code || a.creditId} → ${invoice?.code || a.invoiceId}`, currency, a.amount, ACCOUNTS.receivable, credit?.code || a.id, taxBasisInvoice, 'debitRevenue', `creditApp:${a.id}`);
   }
   for (const i of root.invoices || []) {
     for (const c of i.bankCharges || []) {

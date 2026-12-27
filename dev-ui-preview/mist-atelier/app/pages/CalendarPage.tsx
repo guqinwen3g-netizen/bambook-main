@@ -227,6 +227,7 @@ export function CalendarPage() {
       return false;
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (hasBlockingOverlay()) return;
       event.preventDefault();

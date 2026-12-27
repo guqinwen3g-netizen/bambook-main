@@ -48,7 +48,7 @@ export function LoginPage({ entry = 'company', onWorkspaceIntent }: { entry?: 'c
       if (failure?.code === 'COMPANY_SELECTION_REQUIRED' && Array.isArray(failure.companies)) {
         setCompanies(failure.companies); setErr(''); return;
       }
-      if (failure?.code === 'INVALID_CREDENTIALS') setPw('');
+      if (failure?.code === 'INVALID_CREDENTIALS') { setPw(''); setCompanies([]); }
       setErr(mapAuthErrorMessage(failure, '登录失败，请稍后重试'));
       if (typeof failure?.retryAfterMs === 'number' && failure.retryAfterMs > 0) {
         setCooldown(Math.max(1, Math.ceil(failure.retryAfterMs / 1000)));
@@ -87,6 +87,8 @@ export function LoginPage({ entry = 'company', onWorkspaceIntent }: { entry?: 'c
           {logoutUnconfirmed&&<Banner tone="warn" title={uiText('服务器退出未确认')} actions={<Button loading={session.signingOut} disabled={busy} onClick={()=>{setErr('');void session.logout().catch(()=>undefined);}}>{uiText('重试退出')}</Button>}/>}
           {companies.length > 0 ? (<>
             <div><h2 className="mist-h1" style={{ fontSize: 28 }}>{uiText("选择公司")}</h2><p className="mist-sub" style={{ marginTop: 6 }}>{uiText("请选择本次登录的公司。")}</p></div>
+            {shownError && !logoutError && <Banner tone="bad" title={uiText('登录未完成')}><span id="mist-login-error" role="alert">{shownError}</span></Banner>}
+            {cooldown > 0 && <p className="mist-note" role="status">{uiText(`请稍候 ${cooldown}s`)}</p>}
             <div style={{ display: 'grid', gap: 8 }}>
               {companies.map(company => {
                 const companyLoading = pendingCompanyId === company.id;

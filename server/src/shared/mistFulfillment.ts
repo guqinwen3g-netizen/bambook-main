@@ -1514,6 +1514,9 @@ export function qcCancelBlocker(root: { fulfillment: FulfillmentState }, task: F
     if (task.businessConfirmation || task.businessContinued || task.dispositions?.length) return '已有业务确认或处置记录的 QC 任务不能取消';
     return null;
 }
+const hasActiveDomesticShipmentInvoice = (root: MistState, shipmentId: string) =>
+    (root.invoices || []).some(i => i.domesticShipmentId === shipmentId && !i.voidedAt && i.financeStatus !== 'rejected');
+
 /** 取消出运前须先撤销的事实；服务端拦截与出运页按钮提示共用同一组文字。 */
 export function shipmentCancelBlockers(root: MistState, shipment: Pick<FulfillmentShipment, 'id' | 'booking' | 'factoryHandover' | 'warehouseIssues'>) {
     const f = root.fulfillment;
@@ -1522,6 +1525,7 @@ export function shipmentCancelBlockers(root: MistState, shipment: Pick<Fulfillme
         ...(shipment.factoryHandover ? ['已登记工厂交运，请先撤回工厂交运'] : []),
         ...(shipment.warehouseIssues?.some(issue => !issue.reversed) ? ['已登记仓库出库，请先冲回本票出库'] : []),
         ...(f.documents.some(d => d.shipmentId === shipment.id && d.status === 'issued') ? ['已有已出具的 CI / PL 等单据，请先作废'] : []),
+        ...(hasActiveDomesticShipmentInvoice(root, shipment.id) ? ['已关联有效国内含税发票，请先驳回或作废关联发票'] : []),
         ...(f.customs.some(c => c.shipmentId === shipment.id && c.status === 'cleared') ? ['报关已放行，不能取消'] : f.customs.some(c => c.shipmentId === shipment.id && c.status !== 'draft') ? ['已登记报关申报，请后勤先将报关改回草稿'] : []),
         ...(f.stockMovements.some(m => m.shipmentLink?.shipmentId === shipment.id && stockIssueRemaining(root, m.id) > 0) ? ['已关联库存出库，请先解除关联'] : []),
     ];
@@ -3404,6 +3408,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         case 'fulfillment.shipments.save': {
             if (!Array.isArray(p.lines) || !p.lines.length)
                 fail('请选准确订单条目');
+            if (p.lines.length > 200)
+                fail('单票出运最多包含 200 条明细');
             if(p.lines.some((line:ShipmentLine)=>get(root.orders,line.orderId,'订单').governance?.contract.kind==='internal'))fail('内部订单请登记库存交接');
             const scopeConflict = shipmentTradeScopeConflict(root, p.lines.map((line: ShipmentLine) => line.orderId));
             if (scopeConflict) fail(scopeConflict);
@@ -3517,6 +3523,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (old) {
                 if (old.factoryHandover || old.warehouseIssues?.some(issue => !issue.reversed)) fail('已有工厂交运或仓库出库记录，请先撤回后再修改出运');
                 if (f.stockMovements.some(m => m.shipmentLink?.shipmentId === id && stockIssueRemaining(root, m.id) > 0)) fail('已有库存出库关联，请先解除关联再修改出运');
+                if (hasActiveDomesticShipmentInvoice(root, id)) fail('已关联有效国内含税发票，请先驳回或作废关联发票后再修改出运');
                 if (f.packing.some(a => a.shipmentId === id) || f.documents.some(d => d.shipmentId === id && d.status === 'issued') || f.customs.some(c => c.shipmentId === id && c.status !== 'draft'))
                     fail('已有装箱/正式单据/申报事实，不能覆盖出运来源');
                 Object.assign(old, row);
@@ -3624,6 +3631,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (f.customs.some(record => record.shipmentId === s.id && record.status !== 'draft')) fail('已有实际申报或清关记录，请先完成外部更正后再处理装箱');
             if (!Array.isArray(p.lines) || !p.lines.length)
                 fail('请登记装箱分配');
+            if (p.lines.length > 2000)
+                fail('单票装箱最多包含 2000 条箱行');
             const allocation: FulfillmentPacking[] = p.lines.map((l: any) => { const candidates = s.lines.filter(i => i.lineId === l.lineId), line = candidates.find(i => i.productionId === l.productionId) || (l.productionId === undefined && candidates.length === 1 ? candidates[0] : undefined); if (!line)
                 fail('请选择本票准确条目与生产分支'); const netWeight = qty(l.netWeight, '净重', true), grossWeight = qty(l.grossWeight, '毛重', true); if (grossWeight < netWeight)
                 fail('毛重不能小于净重'); return { id: ctx.id(), shipmentId: s.id, lineId: l.lineId, ...(line!.productionId ? { productionId: line!.productionId } : {}), carton: text(l.carton, '箱号'), quantity: qty(l.quantity), netWeight, grossWeight, volume: qty(l.volume, '体积', true), note: text(l.note, '备注', false), ...(l.assortment!==undefined?{assortment:l.assortment}: {}), ...(l.fabricColor!==undefined?{fabricColor:text(l.fabricColor,'颜色',false)}:{}) }; });

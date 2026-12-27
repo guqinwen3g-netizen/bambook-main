@@ -265,12 +265,30 @@ export function applyCustomsDeclarationCommand(root: MistState, command: Customs
     const legalUnit = normalizeUnit(str(p.legalUnit, '法定第一单位', false, 10)) || defaults.legalUnit;
     const secondUnit = p.legalUnit === undefined && p.secondUnit === undefined ? defaults.secondUnit : normalizeUnit(str(p.secondUnit, '法定第二单位', false, 10));
     if (secondUnit && secondUnit === legalUnit) fail('法定第二单位不能与第一单位相同');
+    if (!old && list.length >= 5000) fail('商品归类记录已达上限（5000 条），请作废旧归类或联系管理员清理后再试', 'LIMIT_EXCEEDED');
+    if (Array.isArray(p.styles) && p.styles.length > 200) fail('单条商品归类最多填写 200 个款号');
     const styles = [...new Map((Array.isArray(p.styles) ? p.styles : []).map(s => str(s, '款号', false, 60)).filter(Boolean).map(s => [styleKey(s), s])).values()];
     if (!styles.length) fail('请至少填写一个款号');
     const colors=p.colors===undefined?(old?.colors||[]):[...new Map((Array.isArray(p.colors)?p.colors:fail('适用颜色无效')).map(color=>str(color,'颜色',true,60)).map(color=>[colorKey(color),color])).values()];
     if(colors.length>30)fail('适用颜色不能超过 30 个');
     if(family!=='fabric'&&colors.length)fail('按颜色限定仅适用于面料归类');
-    for (const s of styles) { const other = list.find(c => !c.voided && c.id !== old?.id && c.styles.some(x => styleKey(x) === styleKey(s)) && (!colors.length || !c.colors?.length || colors.some(color=>c.colors!.some(value=>colorKey(value)===colorKey(color))))); if (other) fail(`款号 ${s} 已在归类 ${other.code}（${other.declaredName}）中`); }
+    const incomingColorKeys = new Set(colors.map(colorKey));
+    const existingByStyle = new Map<string, CustomsClassification[]>();
+    for (const c of list) {
+      if (c.voided || c.id === old?.id) continue;
+      for (const existingStyle of c.styles) {
+        const key = styleKey(existingStyle);
+        const bucket = existingByStyle.get(key);
+        if (bucket) bucket.push(c);
+        else existingByStyle.set(key, [c]);
+      }
+    }
+    for (const s of styles) {
+      const candidates = existingByStyle.get(styleKey(s));
+      if (!candidates) continue;
+      const other = candidates.find(c => !incomingColorKeys.size || !c.colors?.length || c.colors.some(value => incomingColorKeys.has(colorKey(value))));
+      if (other) fail(`款号 ${s} 已在归类 ${other.code}（${other.declaredName}）中`);
+    }
     const row: CustomsClassification = { id: old?.id || ctx.id(), code: old?.code || nextSerialCode('HSC-', list.map(x => x.code)), family, hsCode: hs, declaredName, brandType, preference, elements, legalUnit, secondUnit, styles, ...(colors.length||old?.colors?.length?{colors}:{}), note: str(p.note, '备注', false, 500), createdAt: old?.createdAt || ctx.now, actor: old?.actor || ctx.actorName, ...(old ? { updatedAt: ctx.now } : {}) };
     if (old) Object.assign(old, row); else (f.customsClassifications ||= []).push(row);
     event(row.id, `${old ? '修改' : '建立'}商品归类 ${row.code}：${hs} ${declaredName}（款号 ${styles.join('、')}）`);

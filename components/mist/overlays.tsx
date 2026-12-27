@@ -108,6 +108,7 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
     const isTop = () => modalStack.at(-1) === node;
     const focusFirst = () => (focusableIn(node)[0] ?? node).focus();
     const h = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return;
       if (!isTop() || ownedMenu(node, e.target as Node)) return;
       if (e.key === 'Escape') {
         if (e.defaultPrevented || hasVisibleTooltip() || hasOtherVisibleFloatingDropdown(node)) return;
@@ -448,7 +449,7 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
         else if (e.key === 'Tab') {
           const btn = trigger();
           const scope = btn?.closest<HTMLElement>('[role="dialog"]') ?? document.body;
-          const focusable = Array.from(scope.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]')).filter(el => el.tabIndex >= 0 && !el.closest('[hidden], [inert]') && !menu.current?.contains(el));
+          const focusable = focusableIn(scope).filter(el => !menu.current?.contains(el));
           const idx = btn ? focusable.indexOf(btn) : -1;
           const next = focusable[idx + (e.shiftKey ? -1 : 1)] ?? (scope !== document.body ? (e.shiftKey ? focusable.at(-1) : focusable[0]) : undefined);
           if (next) { e.preventDefault(); close(false); next.focus(); } else close();

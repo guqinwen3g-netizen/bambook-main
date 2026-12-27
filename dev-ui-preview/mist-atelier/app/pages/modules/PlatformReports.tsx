@@ -26,7 +26,10 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { View } from '../../../../../types';
 
 const money = (n: number) => Number.isFinite(n) ? new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n) : '—';
-const minor = (n: number) => mistMoneyMinor(n);
+const minor = (n: unknown): number => {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return 0;
+  try { return mistMoneyMinor(n); } catch { return Math.round(n * 100); }
+};
 const signedMinor = (n: number): bigint | null => {
   if (!Number.isFinite(n)) return null;
   const abs = Math.abs(n);

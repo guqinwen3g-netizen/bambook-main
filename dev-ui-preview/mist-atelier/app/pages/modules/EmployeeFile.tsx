@@ -133,15 +133,30 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
           isCurrent,
         );
       } else {
-        if (!submittedForm.exists && !company) {
-          // 新建档案按入职事件写入（留下在职变动记录）；填了转正日期则同时记一次转正。
-          await organizationApi.recordEvent({ userId: targetPersonId, type: 'Onboard', effectiveDate: submittedForm.hireDate, fromDeptId: null, reason: '建立员工档案' });
-          if (submittedForm.regularDate) await organizationApi.recordEvent({ userId: targetPersonId, type: 'Regularize', effectiveDate: submittedForm.regularDate, reason: '建档时已转正' });
+        let onboarded = submittedForm.exists || Boolean((submittedForm as { onboarded?: boolean }).onboarded);
+        let regularized = submittedForm.exists || Boolean((submittedForm as { regularized?: boolean }).regularized);
+        try {
+          if (!company) {
+            // 新建档案按入职事件写入（留下在职变动记录）；填了转正日期则同时记一次转正；分步失败重试时跳过已完成阶段防止 409 死锁。
+            if (!onboarded) {
+              await organizationApi.recordEvent({ userId: targetPersonId, type: 'Onboard', effectiveDate: submittedForm.hireDate, fromDeptId: null, reason: '建立员工档案' });
+              onboarded = true;
+            }
+            if (!submittedForm.exists && submittedForm.regularDate && !regularized) {
+              await organizationApi.recordEvent({ userId: targetPersonId, type: 'Regularize', effectiveDate: submittedForm.regularDate, reason: '建档时已转正' });
+              regularized = true;
+            }
+          }
+          const { profile: saved } = await organizationApi.saveProfile(targetPersonId, { ...(submittedForm.hireDate ? { hireDate: submittedForm.hireDate } : {}), ...(!submittedForm.exists && submittedForm.regularDate ? { regularDate: submittedForm.regularDate } : {}), contractType: submittedForm.contractType || null, contractEnd: submittedForm.contractEnd || null, phone: submittedForm.phone || null, emergencyContact: submittedForm.emergencyContact || null, workLocation: submittedForm.workLocation || null, notes: submittedForm.notes || null });
+          if (!isCurrent()) return;
+          setProfile({ userId: targetPersonId, value: saved });
+          await done(uiText(submittedForm.exists ? '员工档案已保存' : '已建立员工档案'), isCurrent);
+        } catch (profileErr) {
+          if (isCurrent() && !submittedForm.exists && (onboarded || regularized)) {
+            setForm(prev => (prev && prev.kind === 'profile' ? { ...prev, exists: prev.exists || onboarded, ...(onboarded ? { onboarded: true } : {}), ...(regularized ? { regularized: true } : {}) } as typeof prev : prev));
+          }
+          throw profileErr;
         }
-        const { profile: saved } = await organizationApi.saveProfile(targetPersonId, { ...(submittedForm.hireDate ? { hireDate: submittedForm.hireDate } : {}), ...(!submittedForm.exists && submittedForm.regularDate ? { regularDate: submittedForm.regularDate } : {}), contractType: submittedForm.contractType || null, contractEnd: submittedForm.contractEnd || null, phone: submittedForm.phone || null, emergencyContact: submittedForm.emergencyContact || null, workLocation: submittedForm.workLocation || null, notes: submittedForm.notes || null });
-        if (!isCurrent()) return;
-        setProfile({ userId: targetPersonId, value: saved });
-        await done(uiText(submittedForm.exists ? '员工档案已保存' : '已建立员工档案'), isCurrent);
       }
     } catch (e) {
       if (!isCurrent()) return;
@@ -168,7 +183,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
       {(!value || ACTIVE_EMPLOYMENT.includes(value.employmentStatus)) && <Button size="sm" variant={value ? 'secondary' : 'primary'} onClick={() => openForm(profileForm(value))}>{uiText(value ? '修改员工档案' : '建立员工档案')}</Button>}
       {value && eventChoices(value.employmentStatus).length > 0 && <Button size="sm" onClick={() => { const first = eventChoices(value.employmentStatus)[0]; openForm({ kind: 'event', fromStatus: value.employmentStatus, type: first.value, effectiveDate: today(), toDeptId: person.departmentId ?? '', toRoleId: person.roleIds?.[0] ?? '', reason: '', acknowledged: false }); }}>{uiText("办理在职变动")}</Button>}
     </div> : undefined} />
-    {!current || current.pending ? <LoadingRows label={uiText("正在读取员工档案")} /> : current.error ? <FailureNotice title={"档案读取失败"} detail={current.error} /> : value ? <KeyValue items={[
+    {!current || current.pending ? <LoadingRows label={uiText("正在读取员工档案")} /> : current.error ? <FailureNotice title={"档案读取失败"} detail={current.error} retry={() => setTick(t => t + 1)} /> : value ? <KeyValue items={[
       { label: '在职状态', value: uiText(EMPLOYMENT_STATUS[value.employmentStatus] ?? value.employmentStatus) },
       { label: '入职日期', value: value.hireDate ?? '—' }, { label: '转正日期', value: value.regularDate ?? '—' },
       { label: '合同类型', value: uiText(CONTRACT_TYPES.find(c => c.value === value.contractType)?.label ?? '—') }, { label: '合同到期', value: value.contractEnd ?? '—' },

@@ -181,11 +181,12 @@ app.use((req, res, next) => {
                 return;
             }
             if (entry === 'platform') {
-                if (/^\/api\/(?:admin|hr|v1|dev)(?:\/|$)/.test(normPath)) {
+                // /api/admin/* 与 /api/hr/* 需放行至鉴权后的 createPublicEntryHostGuard，按 actor.platformCompany 精确放行并拒绝普通公司令牌。
+                if (/^\/api\/(?:v1|dev)(?:\/|$)/.test(normPath)) {
                     res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口操作。' });
                     return;
                 }
-                if (/^\/api\/auth\/(?:register|send-code)(?:\/|$)/.test(normPath)) {
+                if (/^\/api\/auth\/register(?:\/|$)/.test(normPath)) {
                     res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口注册。' });
                     return;
                 }
