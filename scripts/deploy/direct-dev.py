@@ -607,7 +607,7 @@ def already_live(revision):
         with urllib.request.urlopen(urllib.request.Request(PUBLIC + '/api/health', headers=PUBLIC_HEADERS), timeout=5) as response:
             health = json.load(response)
         return health.get('status') == 'ok' and health.get('database') == 'ok' and health.get('mode') != 'local'
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False
 
 def main():
@@ -660,6 +660,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as error:
         print('Direct development delivery stopped: ' + str(error), file=sys.stderr)
         sys.exit(1)

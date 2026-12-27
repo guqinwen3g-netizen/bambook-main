@@ -160,7 +160,7 @@ export async function createWorkbenchHost({ webRoot, getStatus, port = 1422 }) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'self' http://localhost:3000 http://127.0.0.1:3000 http://localhost:4173 http://127.0.0.1:4173 file:");
+    res.setHeader('Content-Security-Policy', "default-src 'self' http://127.0.0.1:8080 ws://127.0.0.1:8080; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self' http://localhost:3000 http://127.0.0.1:3000 http://localhost:4173 http://127.0.0.1:4173 file:");
     res.setHeader('Cache-Control', 'no-store');
     if (req.url === '/bambook/status') {
       const origin = req.headers.origin;
@@ -223,6 +223,20 @@ export async function readSharedWorkbench({ bundleRoot, workspace, requireDev = 
   } catch { return null; } // unavailable ownership diagnostics fail closed
 }
 
+const SAFE_CHILD_ENV_KEYS = [
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP',
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'NO_COLOR', 'TERM', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
+  'SystemRoot', 'COMSPEC', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE',
+];
+
+export function buildSafeOpenBitFunEnv(sourceEnv = process.env, extra = {}) {
+  const clean = {};
+  for (const key of SAFE_CHILD_ENV_KEYS) {
+    if (typeof sourceEnv[key] === 'string' && sourceEnv[key] !== '') clean[key] = sourceEnv[key];
+  }
+  return { ...clean, ...extra };
+}
+
 export class OpenBitFunRuntime {
   constructor({ bundleRoot, workspace, webDevRoot, webDevEntry, env = process.env }) {
     this.bundleRoot = bundleRoot;
@@ -237,6 +251,9 @@ export class OpenBitFunRuntime {
     this.starting = null;
     this.generation = 0;
     this.error = undefined;
+  }
+  hasOwnedProcess() {
+    return Boolean(this.child || this.webManaged || this.host);
   }
   async frontendReady() {
     if (!this.webDevRoot) return Boolean(this.host);
@@ -299,7 +316,7 @@ export class OpenBitFunRuntime {
       assertActive();
       const managed = await spawnGuarded(binary, ['--workspace', this.workspace, '--allowed-origin', WORKBENCH_URL], {
         cwd: this.workspace,
-        env: { ...this.env, PATH: `${path.join(this.bundleRoot, 'bin')}${path.delimiter}${this.env.PATH || ''}` },
+        env: buildSafeOpenBitFunEnv(this.env, { PATH: `${path.join(this.bundleRoot, 'bin')}${path.delimiter}${this.env.PATH || ''}` }),
         stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true,
         maxRssMiB: 2048, timeoutMs: 0,
         onLimit: () => { this.error = 'Agent 资源异常，已自动停止。'; this.stop(); },
@@ -319,7 +336,7 @@ export class OpenBitFunRuntime {
         const webManaged = await spawnGuarded(process.execPath,
           ['--max-old-space-size=1536', this.webDevEntry || path.join(import.meta.dirname, 'openbitfun-web-dev.mjs'), this.webDevRoot], {
             cwd: this.webDevRoot,
-            env: { ...this.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--max-old-space-size=1536', OPENBITFUN_DEV_PORT: '1422', OPENBITFUN_DEV_HMR_PORT: '1421' },
+            env: buildSafeOpenBitFunEnv(this.env, { ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--max-old-space-size=1536', OPENBITFUN_DEV_PORT: '1422', OPENBITFUN_DEV_HMR_PORT: '1421' }),
             stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true,
             maxRssMiB: 3072, timeoutMs: 0, gracefulRootOnly: true,
             onLimit: () => { this.error = 'Agent 开发前端资源异常，已自动停止。'; this.stop(); },

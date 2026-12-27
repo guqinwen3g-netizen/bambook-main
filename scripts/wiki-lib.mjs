@@ -5,10 +5,11 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import ts from 'typescript';
 
-export const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const WIKI = path.join(root, 'wiki');
 export const PAGES = path.join(WIKI, 'pages');
 export const SITE = path.join(WIKI, 'site');
@@ -106,6 +107,7 @@ function walk(dir) {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(item => {
     const abs = path.join(dir, item.name);
+    if (item.isSymbolicLink()) throw new Error(`拒绝读取符号链接手册文件：${path.relative(root, abs)}`);
     if (item.isDirectory()) return walk(abs);
     return item.name.endsWith('.md') ? [abs] : [];
   });

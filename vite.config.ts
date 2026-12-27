@@ -44,7 +44,6 @@ export default defineConfig(() => {
       //   用 VITE_API_PROXY_TARGET 指过去，不必动本机正在跑的那个 8081。
       target: process.env.VITE_API_PROXY_TARGET || 'http://localhost:8081',
       changeOrigin: true,
-      secure: false,
     },
 
   } as const;

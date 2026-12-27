@@ -2,28 +2,39 @@
 # Development mail for sylway.cloud on bambook-dev: Postfix (SMTP 25 / submission 587) + Dovecot (IMAP 143 / 993, LMTP).
 # Loopback only until DNS (MX/SPF/DKIM/DMARC), Tencent security group, port-25 unblock and PTR are arranged.
 # Idempotent; run as bambook-ops (sudo) via the ops channel. Generated passwords go only to
-# /srv/bambook-dev/shared/mail-accounts.txt (root, 0600) and are never printed.
-set -u
+# /etc/bambook-dev/mail-accounts.txt (root:root, 0600, outside shared/) and are never printed.
+set -euo pipefail
+umask 077
 export DEBIAN_FRONTEND=noninteractive
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
+APT_LOG="$TMP_DIR/apt.log"
+DC_ERR="$TMP_DIR/dc.err"
 echo "postfix postfix/main_mailer_type select No configuration" | sudo debconf-set-selections
 echo "postfix postfix/mailname string mail.sylway.cloud" | sudo debconf-set-selections
-sudo -E apt-get update -qq >/tmp/apt.log 2>&1
-sudo -E apt-get install -y -qq postfix dovecot-core dovecot-imapd dovecot-lmtpd ssl-cert >>/tmp/apt.log 2>&1 || { echo APT-FAIL; tail -30 /tmp/apt.log; exit 1; }
+sudo -E apt-get update -qq >"$APT_LOG" 2>&1
+sudo -E apt-get install -y -qq postfix dovecot-core dovecot-imapd dovecot-lmtpd ssl-cert >>"$APT_LOG" 2>&1 || { echo APT-FAIL; tail -30 "$APT_LOG"; exit 1; }
 echo apt-ok
 getent group vmail >/dev/null || sudo groupadd -r -g 5000 vmail
 id vmail >/dev/null 2>&1 || sudo useradd -r -u 5000 -g vmail -d /var/mail/vhosts -s /usr/sbin/nologin vmail
 sudo install -d -o vmail -g vmail -m 750 /var/mail/vhosts
-# accounts (passwords generated here, kept only in a root-only file)
-ACC=/srv/bambook-dev/shared/mail-accounts.txt
-sudo touch $ACC; sudo chmod 600 $ACC
-sudo touch /etc/dovecot/users; sudo chown root:dovecot /etc/dovecot/users; sudo chmod 640 /etc/dovecot/users
+# accounts (passwords generated here, kept only in a root-only directory outside shared/)
+sudo install -d -o root -g root -m 700 /etc/bambook-dev
+ACC=/etc/bambook-dev/mail-accounts.txt
+sudo install -o root -g root -m 600 /dev/null "$ACC" 2>/dev/null || true
+if [ ! -f "$ACC" ]; then sudo install -o root -g root -m 600 /dev/null "$ACC"; fi
+sudo chmod 600 "$ACC"
+sudo chown root:root "$ACC"
+if [ ! -f /etc/dovecot/users ]; then sudo install -o root -g dovecot -m 640 /dev/null /etc/dovecot/users; fi
+sudo chown root:dovecot /etc/dovecot/users; sudo chmod 640 /etc/dovecot/users
 for u in sales finance customer-demo factory-demo; do
   a="$u@sylway.cloud"
   if ! sudo grep -q "^$a:" /etc/dovecot/users; then
     pw=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 20)
-    h=$(doveadm pw -s SHA512-CRYPT -p "$pw")
-    echo "$a:$h" | sudo tee -a /etc/dovecot/users >/dev/null
-    echo "$a $pw" | sudo tee -a $ACC >/dev/null
+    h=$(printf '%s\n%s\n' "$pw" "$pw" | doveadm pw -s SHA512-CRYPT)
+    if [ -z "$h" ]; then echo "DOVEADM-PW-FAIL for $a" >&2; exit 1; fi
+    printf '%s:%s\n' "$a" "$h" | sudo tee -a /etc/dovecot/users >/dev/null
+    printf '%s %s\n' "$a" "$pw" | sudo tee -a "$ACC" >/dev/null
   fi
 done
 sudo awk -F: '{print $1" OK"}' /etc/dovecot/users | sudo tee /etc/postfix/vmailbox >/dev/null
@@ -93,7 +104,7 @@ service auth {
   }
 }
 EOF
-echo '== doveconf'; sudo doveconf -n >/dev/null 2>/tmp/dc.err && echo doveconf-ok || cat /tmp/dc.err
+echo '== doveconf'; sudo doveconf -n >/dev/null 2>"$DC_ERR" && echo doveconf-ok || { cat "$DC_ERR"; exit 1; }
 # postfix
 sudo tee /etc/postfix/main.cf >/dev/null <<'EOF'
 # bambook-dev mail (sylway.cloud) - managed via ops channel

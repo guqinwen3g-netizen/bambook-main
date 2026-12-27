@@ -40,8 +40,10 @@ const EXEMPT_RULES_IN_MIST = new Set(['no-rgba', 'no-tw-rounded']);
 function listFiles(p) {
   const abs = path.resolve(root, p);
   if (!fs.existsSync(abs)) { console.error(`✗ 找不到 ${p}`); process.exitCode = 1; return []; }
-  if (fs.statSync(abs).isFile()) return [abs];
-  return fs.readdirSync(abs, { withFileTypes: true }).flatMap(d => d.name === 'node_modules' || d.name.startsWith('.') ? [] : listFiles(path.join(abs, d.name)))
+  const lst = fs.lstatSync(abs);
+  if (lst.isSymbolicLink()) return [];
+  if (lst.isFile()) return [abs];
+  return fs.readdirSync(abs, { withFileTypes: true }).flatMap(d => d.name === 'node_modules' || d.name.startsWith('.') || d.isSymbolicLink() ? [] : listFiles(path.join(abs, d.name)))
     .filter(f => /\.(tsx?|jsx?)$/.test(f));
 }
 
@@ -109,8 +111,28 @@ function stripCommentsPreserveLines(src) {
           s += '${';
           i += 2;
           while (i < n && depth > 0) {
-            if (src[i] === '{') depth++;
-            else if (src[i] === '}') depth--;
+            const ch = src[i];
+            if (ch === "'" || ch === '"') {
+              s += ch; i++;
+              while (i < n) {
+                if (src[i] === '\\') { s += src[i] + (src[i + 1] ?? ''); i += 2; continue; }
+                const q = src[i++]; s += q;
+                if (q === ch || q === '\n') break;
+              }
+              continue;
+            }
+            if (ch === '/' && src[i + 1] === '/') {
+              while (i < n && src[i] !== '\n') i++;
+              continue;
+            }
+            if (ch === '/' && src[i + 1] === '*') {
+              i += 2;
+              while (i < n && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') s += '\n'; i++; }
+              if (i < n) i += 2;
+              continue;
+            }
+            if (ch === '{') depth++;
+            else if (ch === '}') depth--;
             s += src[i++];
           }
           continue;

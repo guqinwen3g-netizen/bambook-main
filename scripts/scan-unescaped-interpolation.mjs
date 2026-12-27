@@ -20,9 +20,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isCliEntry } from './lib/acceptance-selfcheck.mjs';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** 已知安全函数名：仅当整个 `${...}` 表达式是单个完整调用时才视作安全 */
 const SAFE_FN_NAMES = [

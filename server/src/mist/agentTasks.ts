@@ -89,7 +89,7 @@ export type TaskRecord = {
   attachmentOrigins?: TaskAttachmentRef[];
   mode: 'read'|'operate';
   lastHeartbeatAt?:number;
-  control?:{generation:string;hash:string;issuedAt:number};
+  control?:{generation:string;hash:string;issuedAt:number;revokedWorkerIds?:string[]};
   stepsUsed: number; runtimeUsedMs: number; checkpoint: string; result: string; waitingProposalIds: string[];
   lastProposalDecision?:{proposalId:string;outcome:'confirmed'|'rejected';at?:string;readBack?:boolean};
   stopReason?:'owner_declined';
@@ -283,9 +283,11 @@ export async function issueTaskControl(db:any,actor:TokenPayload,workspaceId:str
   if(n.state!=='paused')n.state=pendingProposalIds.length||hasUnansweredQuestion(c)?'waiting_human':c.state==='waiting_condition'?'waiting_condition':c.state==='waiting_time'?'waiting_time':'queued';
   await save(db,row,c,n);await event(db,n,actor,'connected',requestId,now);return{item:taskView(n,actor,now),token};
 }
-export async function assertTaskControl(db:any,actor:TokenPayload,lease:AgentTaskControlLease,now:number){
+const MAX_REVOKED_TASK_WORKERS = 64;
+export async function assertTaskControl(db:any,actor:TokenPayload,lease:AgentTaskControlLease,now:number,workerId?:string){
   const c=(await taskRecord(db,lease.workspaceId,lease.taskId)).value;owner(actor,c);await assertTaskAuthority(db,actor,c,now);
   if(!c.control||!equal(c.control.hash,lease.hash)||['succeeded','failed','cancelled'].includes(c.state)||c.expiresAt<=now)fail('AGENT_TASK_CONTROL_INVALID','任务连接已失效',401);
+  if(workerId&&Array.isArray(c.control.revokedWorkerIds)&&c.control.revokedWorkerIds.includes(workerId))fail('AGENT_TASK_SESSION_INVALID','任务会话已关闭，请重新连接',401);
   return c;
 }
 export async function resolveTaskControl(db:any,token:unknown,now:number):Promise<AgentActor>{
@@ -737,7 +739,7 @@ export async function finishTaskSession(db:any,actor:TokenPayload,control:AgentT
   // Intentionally no pastOperation replay: finishing moves the task to a terminal state and invalidates
   // the control credential, so resolveTaskControl and assertTaskControl reject retries with 401 by design.
   // Checking after assertTaskControl is unreachable for terminal replays; checking before would bypass invalidation.
-  await assertTaskControl(db,actor,control,now);
+  await assertTaskControl(db,actor,control,now,workerId);
   if(c.state==='waiting_time'||c.state==='waiting_condition')fail('AGENT_TASK_NOT_READY','请到约定时间后重新读取再报告',409);
   const completion=taskCompletion(c,input.outcome);
   if(c.state==='paused'||c.state==='waiting_human'||c.waitingProposalIds.length)fail('AGENT_TASK_NOT_READY','任务已暂停或等待本人确认',409);
@@ -749,14 +751,28 @@ export async function releaseTaskSession(db:any,actor:TokenPayload,control:Agent
   await lockTaskRecord(db,control.workspaceId,control.taskId);
   const{row,value:c}=await taskRecord(db,control.workspaceId,control.taskId);
   await assertTaskControl(db,actor,control,now);
-  if(c.state!=='running'||!c.lease||c.lease.workerId!==workerId)return false;
-  const requestId=randomUUID();
-  const n=next(c,now,'session_released',requestId,[workerId]);
-  n.runtimeUsedMs=usedRuntime(c,now);
-  n.lease=undefined;
-  n.state=c.waitingProposalIds.length||hasUnansweredQuestion(c)?'waiting_human':'queued';
-  await save(db,row,c,n);
-  await event(db,n,actor,'session_released',requestId,now);
+  const priorRevoked = Array.isArray(c.control?.revokedWorkerIds) ? c.control!.revokedWorkerIds : [];
+  const alreadyRevoked = priorRevoked.includes(workerId);
+  const holdsLease = c.state === 'running' && Boolean(c.lease) && c.lease!.workerId === workerId;
+  if (alreadyRevoked && !holdsLease) return false;
+  const requestId = randomUUID();
+  const n = next(c, now, 'session_released', requestId, [workerId]);
+  if (holdsLease) {
+    n.runtimeUsedMs = usedRuntime(c, now);
+    n.lease = undefined;
+    n.state = c.waitingProposalIds.length || hasUnansweredQuestion(c) ? 'waiting_human' : 'queued';
+  }
+  if (n.control && !alreadyRevoked) {
+    const nextRevoked = [...priorRevoked, workerId];
+    if (nextRevoked.length > MAX_REVOKED_TASK_WORKERS) {
+      // 超过吊销列表上限时直接失效整组 control，迫使重新签发控制令牌，不静默淘汰旧吊销记录。
+      n.control = undefined;
+    } else {
+      n.control = { ...n.control, revokedWorkerIds: nextRevoked };
+    }
+  }
+  await save(db, row, c, n);
+  await event(db, n, actor, 'session_released', requestId, now);
   return true;
 }
 export async function resolveTaskCredential(db: any, token: unknown, now: number): Promise<AgentActor> {

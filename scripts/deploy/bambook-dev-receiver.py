@@ -29,6 +29,10 @@ REQUIRED = {'.nvmrc', 'server/package.json', 'server/package-lock.json', 'server
 def validate_members(members):
     seen, total = set(), 0
     for member in members:
+        if '\x00' in member.name:
+            raise ValueError('unsafe archive path')
+        if member.size < 0 or (member.isdir() and member.size != 0) or member.issparse():
+            raise ValueError('unsafe archive member size or type')
         path = PurePosixPath(member.name)
         name = str(path)
         if path.is_absolute() or '..' in path.parts or name in seen:
@@ -43,6 +47,38 @@ def validate_members(members):
         seen.add(name)
     if not REQUIRED.issubset(seen):
         raise ValueError('incomplete backend bundle')
+
+def _is_protected_release(target):
+    resolved_target = target.resolve()
+    current = ROOT / 'current'
+    if current.is_symlink():
+        try:
+            if current.resolve() == resolved_target:
+                return True
+        except OSError:
+            pass
+    if MARKER.is_file():
+        try:
+            state = json.loads(MARKER.read_text())
+            for key in ('previous', 'release'):
+                val = state.get(key)
+                if isinstance(val, str) and val and Path(val).resolve() == resolved_target:
+                    return True
+        except (OSError, ValueError):
+            return True
+    return False
+
+def _copy_bounded(source, dest, remaining):
+    written = 0
+    while True:
+        chunk = source.read(256 * 1024)
+        if not chunk:
+            break
+        written += len(chunk)
+        if written > remaining:
+            raise ValueError('archive exceeds expansion limits')
+        dest.write(chunk)
+    return written
 
 def receive(sha):
     releases = ROOT / 'releases'
@@ -64,14 +100,20 @@ def receive(sha):
                 digest.update(chunk)
                 output.write(chunk)
         fingerprint = digest.hexdigest()
+        replacing_inactive = False
         if target.exists():
-            receipt = json.loads((target / '.delivery.json').read_text())
-            if receipt['sha256'] != fingerprint:
+            receipt_path = target / '.delivery.json'
+            if receipt_path.is_file():
+                receipt = json.loads(receipt_path.read_text())
+                if receipt.get('sha256') == fingerprint:
+                    print(json.dumps({'received': sha, 'replayed': True}))
+                    return
+            if _is_protected_release(target):
                 raise ValueError('revision already received with different bytes')
-            print(json.dumps({'received': sha, 'replayed': True}))
-            return
+            replacing_inactive = True
         unpacked = temp / 'release'
         unpacked.mkdir()
+        extracted_total = 0
         with tarfile.open(archive, 'r:gz') as bundle:
             members = bundle.getmembers()
             validate_members(members)
@@ -82,11 +124,20 @@ def receive(sha):
                 else:
                     output.parent.mkdir(parents=True, exist_ok=True)
                     with bundle.extractfile(member) as source, output.open('xb') as dest:
-                        shutil.copyfileobj(source, dest)
+                        extracted_total += _copy_bounded(source, dest, EXPANDED_LIMIT - extracted_total)
                     output.chmod(0o644)
         (unpacked / '.delivery.json').write_text(json.dumps({'revision': sha, 'sha256': fingerprint}))
-        unpacked.rename(target)
-        print(json.dumps({'received': sha, 'sha256': fingerprint}))
+        if replacing_inactive:
+            stale = temp / 'stale-release'
+            target.rename(stale)
+            try:
+                unpacked.rename(target)
+            except Exception:
+                stale.rename(target)
+                raise
+        else:
+            unpacked.rename(target)
+        print(json.dumps({'received': sha, 'sha256': fingerprint, **({'replaced': True} if replacing_inactive else {})}))
 
 def recover_interrupted(reason):
     """Undo a half-finished switch: point `current` back to the recorded previous release."""

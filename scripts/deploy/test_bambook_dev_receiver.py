@@ -46,6 +46,18 @@ class ArchiveBoundaryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             receiver.validate_members([entry('server/package.json')])
 
+    def test_negative_pax_size_nonzero_dir_and_nul_path_are_rejected(self):
+        neg_dir = entry('server/', tarfile.DIRTYPE, size=-600_000_000)
+        huge_file = entry('server/big.bin', tarfile.REGTYPE, size=receiver.EXPANDED_LIMIT + 10)
+        with self.assertRaises(ValueError):
+            receiver.validate_members([neg_dir, huge_file] + self.valid())
+        with self.assertRaises(ValueError):
+            receiver.validate_members([entry('server/', tarfile.DIRTYPE, size=10)] + self.valid())
+        with self.assertRaises(ValueError):
+            receiver.validate_members([entry('server/neg.bin', tarfile.REGTYPE, size=-1)] + self.valid())
+        with self.assertRaises(ValueError):
+            receiver.validate_members([entry('server/bad\x00name.js', tarfile.REGTYPE, size=1)] + self.valid())
+
 
 import os, tempfile, time
 from unittest import mock
@@ -96,6 +108,14 @@ sleep 30
         self.script('exit 3\n')
         with self.assertRaisesRegex(ValueError, 'exited with 3'):
             receiver.activate(self.new)
+
+    def test_is_protected_release_blocks_active_and_allows_inactive(self):
+        inactive = self.tmp / 'releases' / ('c' * 40)
+        inactive.mkdir(parents=True)
+        self.assertTrue(receiver._is_protected_release(self.old))
+        self.assertFalse(receiver._is_protected_release(inactive))
+        (self.tmp / '.activation.json').write_text(f'{{"previous": "{self.old}", "release": "{inactive}"}}')
+        self.assertTrue(receiver._is_protected_release(inactive))
 
 if __name__ == '__main__':
     unittest.main()

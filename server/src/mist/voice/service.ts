@@ -152,7 +152,23 @@ export class MistVoiceService {
   attach(server: Server) {
     const sockets = new WebSocketServer({ noServer: true, maxPayload: 32_768, perMessageDeflate: false, handleProtocols: protocols => protocols.has('bambook-voice-v1') ? 'bambook-voice-v1' : false });
     const upgrade = (req: any, socket: Duplex, head: Buffer) => {
-      const reject = (status: number) => { socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); };
+      // Node.js 派发 upgrade 事件时会移除默认 socket error 监听器；必须在首行立即挂接防未认证 EPIPE/ECONNRESET 击穿整进程。
+      const onUpgradeSocketError = () => {
+        try { socket.destroy(); } catch { /* ignore */ }
+      };
+      socket.on('error', onUpgradeSocketError);
+      const reject = (status: number) => {
+        if (socket.destroyed) return;
+        if (socket.writable && !socket.writableEnded) {
+          try {
+            socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => {
+              if (!socket.destroyed) socket.destroy();
+            });
+            return;
+          } catch { /* fall through to destroy */ }
+        }
+        try { socket.destroy(); } catch { /* ignore */ }
+      };
       let url: URL;
       try { url = new URL(req.url ?? '', 'http://localhost'); } catch { reject(400); return; }
       if (url.pathname !== '/api/mist/voice/stream') { reject(404); return; }
@@ -171,28 +187,34 @@ export class MistVoiceService {
         authorized = true;
         if (socket.destroyed || socket.readable === false || socket.writable === false || this.owners.get(ticket.binding.owner) !== ticket.id) {
           this.releaseOwner(ticket.binding.owner, ticket.id);
-          if (!socket.destroyed && socket.writable !== false && !socket.writableEnded) reject(403);
+          reject(403);
           return;
         }
         let started = false;
         let upgradedBrowser: WebSocket | undefined;
         try {
           sockets.handleUpgrade(req, socket, head, browser => {
+            socket.off('error', onUpgradeSocketError);
             upgradedBrowser = browser;
             this.start(browser, ticket);
             started = true;
           });
+        } catch {
+          try { socket.destroy(); } catch { /* ignore */ }
         } finally {
           if (!started) {
             this.releaseOwner(ticket.binding.owner, ticket.id);
             if (upgradedBrowser) {
               try { upgradedBrowser.close(1011, '语音连接失败'); } catch { upgradedBrowser.terminate(); }
+            } else if (!socket.destroyed) {
+              try { socket.destroy(); } catch { /* ignore */ }
             }
           }
         }
       }).catch(() => {
         this.releaseOwner(ticket.binding.owner, ticket.id);
-        if (!authorized && !socket.destroyed && socket.writable !== false && !socket.writableEnded) reject(403);
+        if (!authorized) reject(403);
+        else if (!socket.destroyed) { try { socket.destroy(); } catch { /* ignore */ } }
       });
     };
     server.on('upgrade', upgrade);
@@ -218,6 +240,7 @@ export class MistVoiceService {
     let userSpeaking = false, userSpeakingAt = 0;
     let bargeInTimer: ReturnType<typeof setTimeout> | undefined, pendingBargeIn = false, bargeInFired = false;
     let uiResultWindowAt = this.now(), uiResultCount = 0, lastSpokenUiSummary = '', lastSpokenUiAt = 0;
+    let pageContextWindowAt = this.now(), pageContextCount = 0;
     let frameAt = this.now(), msgTokens = VOICE_MSG_BURST, byteTokens = VOICE_BYTE_BURST, audioOverflowSince: number | null = null, lastPongAt = this.now(), pingAt = this.now();
     let bindWindowAt = this.now(), bindCount = 0, pendingBindTaskId: string | undefined;
     let bindingChange: Promise<void> = Promise.resolve();
@@ -773,6 +796,8 @@ export class MistVoiceService {
             latestUiObservationAt = 0;
           }
           if (nextPage && ready) {
+            if (ts - pageContextWindowAt >= 10_000) { pageContextWindowAt = ts; pageContextCount = 0; }
+            if (++pageContextCount > 10) return;
             upstream({
               type: 'conversation.item.create',
               event_id: randomUUID(),

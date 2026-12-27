@@ -9,7 +9,7 @@ import { getMistReviewTasks } from '../../../../server/src/shared/mistReviewTask
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { agentProposalRisk, AGENT_RISK_LABEL } from '../../../../server/src/shared/mistAgentProposals';
 import type { MistReviewTask } from '../../../../server/src/shared/mistReview';
-import { resolveReviewDecisionSignature, type MistSignatureReviewBinding } from '../../../../server/src/shared/mistSignatures';
+import { resolveReviewDecisionSignatures, type MistSignatureReviewBinding } from '../../../../server/src/shared/mistSignatures';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import type { View } from '../../../../types';
 import { useNav } from '../nav';
@@ -71,11 +71,17 @@ const isStackedDetailValue = (value: unknown): boolean =>
 const tierNote = (r: Pick<Row, 'details'>) => ['审批档位', '审批进度'].map(label => r.details.find(d => d.label === label)?.value).filter(Boolean).join('。');
 
 /** Local submissions use only evidence already present in this company's readable projection. */
-export function projectedReviewEvidence(task: MistReviewTask, state: Pick<MistState, 'files' | 'decisionSignatures'>, tasks: readonly MistReviewTask[], bindings?: readonly MistSignatureReviewBinding[]): Pick<MistReview, 'files' | 'signatureFileId'> {
+export function projectedReviewEvidence(task: MistReviewTask, state: Pick<MistState, 'files' | 'decisionSignatures'>, tasks: readonly MistReviewTask[], bindings?: readonly MistSignatureReviewBinding[]): Pick<MistReview, 'files' | 'signatureFileId' | 'signatureFileIds'> {
   const readable = new Map(state.files.map(file => [file.id, file]));
   const files = [...new Set(task.fileIds || [])].flatMap(id => { const file = readable.get(id); return file ? [{ id, name: file.name, size: file.size }] : []; });
-  const signature = task.decision ? resolveReviewDecisionSignature(state, task, tasks, { bindings }) : undefined;
-  return { files, ...(signature && readable.has(signature.fileId) ? { signatureFileId: signature.fileId } : {}) };
+  const signatures = (task.decision || task.kind === 'payment')
+    ? resolveReviewDecisionSignatures(state, task, tasks, { bindings }).filter(sig => readable.has(sig.fileId))
+    : [];
+  const signatureFileIds = signatures.map(sig => sig.fileId);
+  return {
+    files,
+    ...(signatureFileIds.length ? { signatureFileId: signatureFileIds.at(-1), signatureFileIds } : {}),
+  };
 }
 
 /** 打开原业务：按审批类型补齐目标页签/定位参数。 */
@@ -210,16 +216,38 @@ export function ApprovalsPage() {
       if (!reviewsIntentRef.current) clearReviewsErrorRef.current();
     }
   }, [selectedResetKey]);
-  const [signatureState, setSignatureState] = React.useState<{ key: string; url: string } | null>(null);
-  const signatureKey = selected ? selected.workspaceId + '|' + selected.id + '|' + (selected.local ? 'company' : 'review') + '|' + (selected.signatureFileId || '') : '';
+  const [signatureState, setSignatureState] = React.useState<{ key: string; items: Array<{ fileId: string; url: string }> } | null>(null);
+  const signatureIds = React.useMemo(
+    () => (selected ? (selected.signatureFileIds?.length ? selected.signatureFileIds : (selected.signatureFileId ? [selected.signatureFileId] : [])) : []),
+    [selected],
+  );
+  const signatureIdsKey = signatureIds.join(',');
+  const signatureKey = selected ? selected.workspaceId + '|' + selected.id + '|' + (selected.local ? 'company' : 'review') + '|' + signatureIdsKey : '';
   React.useEffect(() => {
     setSignatureState(null);
-    if (!selected?.signatureFileId) return;
-    const abort = new AbortController(); let url: string | null = null;
-    void reviewSignatureImage(selected, abort.signal).then(next => { if (abort.signal.aborted) { if (next) URL.revokeObjectURL(next); return; } url = next; setSignatureState(next ? { key: signatureKey, url: next } : null); }).catch(() => undefined);
-    return () => { abort.abort(); if (url) URL.revokeObjectURL(url); };
+    if (!selected || !signatureIds.length) return;
+    const abort = new AbortController(); let loaded: Array<{ fileId: string; url: string }> = [];
+    void (async () => {
+      const next: Array<{ fileId: string; url: string }> = [];
+      for (const fileId of signatureIds) {
+        if (abort.signal.aborted) break;
+        const url = await reviewSignatureImage(selected, abort.signal, fileId);
+        if (abort.signal.aborted) {
+          if (url) URL.revokeObjectURL(url);
+          break;
+        }
+        if (url) next.push({ fileId, url });
+      }
+      if (abort.signal.aborted) {
+        next.forEach(item => URL.revokeObjectURL(item.url));
+        return;
+      }
+      loaded = next;
+      setSignatureState(next.length ? { key: signatureKey, items: next } : null);
+    })().catch(() => undefined);
+    return () => { abort.abort(); loaded.forEach(item => URL.revokeObjectURL(item.url)); };
   }, [signatureKey]);
-  const signatureUrl = signatureState && signatureState.key === signatureKey ? signatureState.url : null;
+  const signatureItems = signatureState && signatureState.key === signatureKey ? signatureState.items : [];
   React.useEffect(() => { if (ready && kind !== 'all' && !kinds.includes(kind)) setKind('all'); }, [ready, tab, kinds.join(',')]);
   const open = (r: Row) => { setDrawer(true); go('approvals', rowKey(r), { section: tab }); };
   const requester = (r: Row): React.ReactNode => {
@@ -298,7 +326,8 @@ export function ApprovalsPage() {
       return isStackedDetailValue(value) ? { ...item, value, stacked: true } : { ...item, value };
     })} /> : <span className="mist-note">{uiText("缺少审批内容")}</span>}
       </DetailBlock>
-    {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '已批准' : '已退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? [{ label: '意见', value: selected.decision.note, ...(isStackedDetailValue(selected.decision.note) ? { stacked: true } : {}) }] : []), ...(signatureUrl ? [{ label: '签字', value: <img className="mist-signature-archive" src={signatureUrl} alt={uiText('批准签字')} data-approval-signature /> }] : [])]} /></DetailBlock>}
+    {selected.status === 'pending' && signatureItems.length > 0 && <DetailBlock title={uiText('已归档前置签字')}><div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>{signatureItems.map(item => <img key={item.fileId} className="mist-signature-archive" src={item.url} alt={uiText('批准签字')} data-approval-signature />)}</div></DetailBlock>}
+    {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '已批准' : '已退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? [{ label: '意见', value: selected.decision.note, ...(isStackedDetailValue(selected.decision.note) ? { stacked: true } : {}) }] : []), ...(signatureItems.length ? [{ label: '签字', value: <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>{signatureItems.map(item => <img key={item.fileId} className="mist-signature-archive" src={item.url} alt={uiText('批准签字')} data-approval-signature />)}</div> }] : [])]} /></DetailBlock>}
     {(!!selected.files?.length || unavailableEvidence > 0) && <DetailBlock title={uiText("随附依据")}>{unavailableEvidence > 0 && <Pill tone="neutral">{ui`${unavailableEvidence}份附件不可读`}</Pill>}{selected.files?.map(f => <div className="mist-row" key={f.id}><Button size="sm" icon={Paperclip} onClick={() => void reviews.download(selected, f)}>{f.name}</Button></div>)}</DetailBlock>}
     {selected.status === 'pending' && !decideReason && <Field label={uiText("审批意见")} required group>
       <TextArea

@@ -11,19 +11,40 @@ import { useMistWorkspace } from './workspace';
 import { sanitizeExportFilename } from './exportRequests';
 import { useNav } from '../nav';
 
-export type MistReview = MistReviewTask & { signatureRequired?: boolean; workspaceId: string; workspaceName: string; revision: number; canDecide: boolean; queueRole?: MistReviewQueueRole; escalation?: MistReviewEscalation; canEscalate?: boolean; files?: Array<{ id: string; name: string; size: number }>; signatureFileId?: string; /** 本公司投影补齐的本人提交记录，始终只读。 */ local?: boolean };
+export type MistReview = MistReviewTask & { signatureRequired?: boolean; workspaceId: string; workspaceName: string; revision: number; canDecide: boolean; queueRole?: MistReviewQueueRole; escalation?: MistReviewEscalation; canEscalate?: boolean; files?: Array<{ id: string; name: string; size: number }>; signatureFileId?: string; signatureFileIds?: string[]; /** 本公司投影补齐的本人提交记录，始终只读。 */ local?: boolean };
 function reviewFilePath(row: MistReview, fileId: string): string {
   const base = row.local ? '/api/mist/workspaces/' + encodeURIComponent(row.workspaceId) : '/api/mist/reviews/' + encodeURIComponent(row.workspaceId) + '/' + encodeURIComponent(row.id);
   return base + '/files/' + encodeURIComponent(fileId);
 }
 /** 读取这次决定归档的签字（SVG，按图片显示，不作为 HTML 解析）。 */
-export async function reviewSignatureImage(row: MistReview, signal?: AbortSignal): Promise<string | null> {
-  if (!row.signatureFileId) return null;
-  const response = await fetch(reviewFilePath(row, row.signatureFileId), { headers: getAuthHeaders(), credentials: 'include', signal });
+export async function reviewSignatureImage(row: MistReview, signal?: AbortSignal, fileId?: string): Promise<string | null> {
+  const targetId = fileId ?? row.signatureFileId;
+  if (!targetId) return null;
+  const response = await fetch(reviewFilePath(row, targetId), { headers: getAuthHeaders(), credentials: 'include', signal });
   if (!response.ok) return null;
   const bytes = await response.arrayBuffer();
   if (signal?.aborted) return null;
   return URL.createObjectURL(new Blob([bytes], { type: 'image/svg+xml' }));
+}
+/** 批量读取单级或多级审批的全部已归档手写签字图片（按审批顺序）。 */
+export async function reviewSignatureImages(row: MistReview, signal?: AbortSignal): Promise<Array<{ fileId: string; url: string }>> {
+  const ids = row.signatureFileIds?.length ? row.signatureFileIds : (row.signatureFileId ? [row.signatureFileId] : []);
+  if (!ids.length) return [];
+  const urls: Array<{ fileId: string; url: string }> = [];
+  for (const id of ids) {
+    if (signal?.aborted) break;
+    const url = await reviewSignatureImage(row, signal, id);
+    if (signal?.aborted) {
+      if (url) URL.revokeObjectURL(url);
+      break;
+    }
+    if (url) urls.push({ fileId: id, url });
+  }
+  if (signal?.aborted) {
+    for (const item of urls) URL.revokeObjectURL(item.url);
+    return [];
+  }
+  return urls;
 }
 /** signature 随恢复记录保存：网络中断后按同一请求重发时，服务端幂等摘要须与原请求一致。 */
 export type MistReviewIntent = { workspaceId: string; reviewId: string; requestId: string; expectedRevision: number; action?: 'decide' | 'escalate'; decision?: 'approved' | 'rejected'; note: string; signature?: { svg: string } };

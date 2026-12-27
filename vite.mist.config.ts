@@ -1,7 +1,12 @@
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, mergeConfig } from 'vite';
 import referenceConfig from './dev-ui-preview/mist-atelier/app/vite.config';
 import { mistDevelopmentProxy } from './scripts/mist-dev-target.mjs';
 import { walkNoDialogsPlugin } from './scripts/walk-no-dialogs';
+
+const worktreeHash = createHash('sha256').update(path.dirname(fileURLToPath(import.meta.url))).digest('hex').slice(0, 10);
 
 // Both Mist ports run the same approved frontend source. Business adapters attach here.
 export default defineConfig(
@@ -12,7 +17,7 @@ export default defineConfig(
       'import.meta.env.VITE_MIST_REFERENCE': JSON.stringify('false'),
       'import.meta.env.VITE_API_BASE_URL': JSON.stringify('/api'),
     },
-    cacheDir: '/tmp/bambook-mist-runtime-cache',
+    cacheDir: `/tmp/bambook-mist-runtime-cache-${worktreeHash}`,
     server: {
       port: 3001,
       host: '127.0.0.1',

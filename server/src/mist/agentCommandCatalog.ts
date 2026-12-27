@@ -687,7 +687,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "finance.importReceipts",
-  "payload": "{ accountId?: string; receipts: Array<{ date: string; payer: string; amount: number; currency: string; ref: string }> }",
+  "payload": "{ accountId?: string; confirmDuplicateEmptyRef?: boolean; receipts: Array<{ date: string; payer: string; amount: number; currency: string; ref: string }> }",
   "source": "server/src/shared/mistWorkspace.ts"
  },
  {

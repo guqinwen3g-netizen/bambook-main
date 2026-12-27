@@ -7202,4 +7202,11 @@ export const reviewedEnglish: Record<string, string> = {
   "文档单条目解压体积过大，已阻止解析以防页面卡死": "A single archive entry expands beyond safe limits and was blocked.",
   "文档解压后体积过大，已阻止解析以防页面卡死": "Expanded document size exceeds safe browser limits and was blocked.",
   "文档压缩目录条目计数不一致，已阻止解析": "Document archive entry count is inconsistent and was blocked.",
+  "已归档前置签字": "Archived prior signatures",
+  "发现 {0} 笔与已入账记录相同的无参考号流水": "Found {0} receipt(s) without a reference matching existing recorded receipts",
+  "请核对银行原件，确认非重复导入后再勾选继续。": "Check the original bank statement and confirm these are distinct receipts before proceeding.",
+  "我已核对银行原件，确认上述无参考号流水为独立到账": "I verified the bank statement and confirm these unreferenced receipts are distinct.",
+  "已存在同日期、付款方与金额的无参考号流水": "An unreferenced receipt with the same date, payer, and amount already exists",
+  "请核对银行原件，确认非重复登记后再勾选继续。": "Check the original bank statement and confirm this is not a duplicate entry before proceeding.",
+  "我已核对银行原件，确认本笔为独立到账": "I verified the bank statement and confirm this receipt is distinct.",
 };

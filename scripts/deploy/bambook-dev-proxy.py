@@ -29,7 +29,7 @@ def tls_block(params, host, default_on=False):
     if sec not in ('tls', 'reality', 'xtls') and not default_on:
         return None
     t = {'enabled': True, 'server_name': q(params, 'sni', 'peer', 'host', default=host),
-         'insecure': q(params, 'allowInsecure', 'insecure', 'allow_insecure', default='0') in ('1', 'true')}
+         'insecure': False}
     alpn = q(params, 'alpn')
     if alpn:
         t['alpn'] = alpn.split(',')
@@ -160,11 +160,26 @@ def from_shadowrocket(it):
                 'tls': {'enabled': True, 'server_name': it.get('peer') or host}}
     raise ValueError(f'Shadowrocket node type {it.get("type")!r} not supported; please export a share URL instead')
 
+ALLOWED_SINGBOX_OUTBOUND_TYPES = {'shadowsocks', 'vmess', 'vless', 'trojan', 'hysteria2', 'tuic', 'socks', 'http'}
+MAX_SUBSCRIPTION_BYTES = 1024 * 1024
+
+def _sanitize_singbox_outbound(ob):
+    if not isinstance(ob, dict):
+        return None
+    ob_type = ob.get('type')
+    if ob_type not in ALLOWED_SINGBOX_OUTBOUND_TYPES:
+        return None
+    if not isinstance(ob.get('server'), str) or not ob.get('server').strip():
+        return None
+    cleaned = dict(ob)
+    if isinstance(cleaned.get('tls'), dict):
+        cleaned['tls'] = {**cleaned['tls'], 'insecure': False}
+    return cleaned
+
 def from_json(data):
     if isinstance(data, dict) and isinstance(data.get('outbounds'), list):
-        obs = [o for o in data['outbounds'] if o.get('type') not in ('direct', 'block', 'dns', 'selector', 'urltest', None)
-               and o.get('protocol') not in ('freedom', 'blackhole', 'dns')]
-        if obs and 'type' in obs[0]:
+        obs = [c for o in data['outbounds'] if (c := _sanitize_singbox_outbound(o)) is not None]
+        if obs:
             return obs  # sing-box
         raise ValueError('Xray JSON is not supported; please export a share URL instead')
     items = data if isinstance(data, list) else [data]
@@ -189,8 +204,14 @@ def load_nodes():
         return from_json(json.loads(raw))
     lines = [l.strip() for l in raw.splitlines() if l.strip() and not l.startswith('#')]
     if len(lines) == 1 and lines[0].startswith(('http://', 'https://')):
+        if not lines[0].startswith('https://'):
+            raise ValueError('Subscription URL must use https://')
         req = urllib.request.Request(lines[0], headers={'User-Agent': 'Shadowrocket'})
-        body = urllib.request.urlopen(req, timeout=30).read().decode('utf-8', 'replace').strip()
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw_body = resp.read(MAX_SUBSCRIPTION_BYTES + 1)
+        if len(raw_body) > MAX_SUBSCRIPTION_BYTES:
+            raise ValueError('Subscription response exceeds 1 MiB limit')
+        body = raw_body.decode('utf-8', 'replace').strip()
         if body[:1] in '[{':
             return from_json(json.loads(body))
         lines = [l.strip() for l in (body if '://' in body else b64d(body)).splitlines() if '://' in l]

@@ -150,6 +150,7 @@ export function sensitiveOriginalFileIds(state: MistState): Set<string> {
     ...quotationCostFileIds(state),
     ...sharedMailAllSensitiveAttachmentFileIds(state),
     ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : []),
+    ...(state.decisionSignatures || []).flatMap(sig => sig.fileId ? [sig.fileId] : []),
   ]);
 }
 export function fileMaintainer(actor: TokenPayload, ownerId?: string): boolean {

@@ -255,7 +255,11 @@ export function readTextSops(wikiDir) {
   const directory = path.join(wikiDir, 'sop');
   if (!fs.existsSync(directory)) return [];
   const rank = name => TEXT_SOP_ORDER.includes(name) ? TEXT_SOP_ORDER.indexOf(name) : TEXT_SOP_ORDER.length;
-  return fs.readdirSync(directory).filter(file => file.endsWith('.md')).map(file => {
+  return fs.readdirSync(directory, { withFileTypes: true }).filter(ent => {
+    if (ent.isSymbolicLink()) throw new Error(`拒绝读取符号链接 SOP 文件：wiki/sop/${ent.name}`);
+    return ent.isFile() && ent.name.endsWith('.md');
+  }).map(ent => {
+    const file = ent.name;
     const name = file.replace(/\.md$/, '');
     const raw = fs.readFileSync(path.join(directory, file), 'utf8').replace(/^\uFEFF/, '');
     const heading = raw.match(/^#\s+(.+)$/m);
@@ -271,6 +275,7 @@ export function readRoleManuals(wikiDir = DEFAULT_WIKI_DIR) {
   return ROLE_MANUALS.flatMap(meta => {
     const filePath = path.join(directory, `${meta.key}.md`);
     if (!fs.existsSync(filePath)) return [];
+    if (fs.lstatSync(filePath).isSymbolicLink()) throw new Error(`拒绝读取符号链接岗位手册：wiki/roles/${meta.key}.md`);
     const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
     const heading = raw.match(/^#\s+(.+)$/m);
     if (!heading) throw new Error(`wiki/roles/${meta.key}.md：缺少一级标题`);

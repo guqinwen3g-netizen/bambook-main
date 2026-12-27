@@ -854,6 +854,7 @@ ipcMain.on('agent-os:pet-renderer-error', (event, payload: Partial<AgentPetRende
 // ── 后端健康检查 & 自动启动 ─────────────────────────────────────
 ipcMain.handle('server:health', async (event, host: unknown, port: unknown) => {
     requireTrustedMainFrame(event);
+    if (app.isPackaged) throw new Error('Server health probe IPC is disabled in packaged builds');
     return checkServerHealth(host, port);
 });
 
@@ -1207,7 +1208,10 @@ for (const operation of ['start', 'status'] as const) {
         if (!trustedMainFrame(event)) {
             throw new Error('Untrusted Agent runtime caller');
         }
-        if (operation === 'start' && !isOpenBitFunStartAllowed(app.isPackaged, process.env)) {
+        if (!isOpenBitFunStartAllowed(app.isPackaged, process.env)) {
+            if (operation === 'status') {
+                return { state: 'stopped', url: WORKBENCH_URL };
+            }
             throw new Error('OpenBitFun runtime start is disabled in packaged builds unless explicitly enabled locally');
         }
         return getOpenBitFunRuntime()[operation]();
@@ -1330,7 +1334,7 @@ app.on('will-quit', (event) => {
     clearActiveNotifications();
     notificationRateLimiter.clear();
     localSttManager.dispose();
-    const hadOpenBitFun = Boolean(openbitfunRuntime);
+    const hadOpenBitFun = Boolean(openbitfunRuntime?.hasOwnedProcess?.());
     openbitfunRuntime?.stop();
     const embeddedProc = stopEmbeddedServer();
     if ((embeddedProc && embeddedProc.exitCode === null) || hadOpenBitFun) {

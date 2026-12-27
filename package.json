@@ -38,7 +38,7 @@
     "electron:build": "electron-vite build",
     "electron:hmr": "bash scripts/electron-hmr.sh",
     "electron:hmr:shared": "bash scripts/electron-hmr.sh --shared",
-    "electron:dist": "electron-vite build && electron-builder --mac --publish never",
+    "electron:dist": "electron-vite build && node scripts/check-bundle-secret-leak.mjs --quiet --dir out && electron-builder --mac --publish never",
     "electron:preview": "env -u ELECTRON_RUN_AS_NODE electron-vite preview",
     "electron:start": "env -u ELECTRON_RUN_AS_NODE electron .",
     "electron:rebuild:native": "node node_modules/@electron/rebuild/lib/cli.js -f --only better-sqlite3",

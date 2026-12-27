@@ -147,7 +147,7 @@ import { bindDevelopmentNotice, buildDevelopmentNotice, prepareDevelopmentNotice
 import { bindCustomerStatement, buildCustomerStatement, prepareCustomerStatementSnapshot } from './customerStatementPrint';
 import { bindGeneratedDocument, buildGeneratedDocument, generatedDocumentImages } from './generatedDocumentPrint';
 import { GENERATING_COMMANDS, prepareGeneratedSnapshot, generatedDocumentIssueProblem } from '../shared/mistDocumentGeneration';
-import { mistCommandRequiresSignature, normalizeSignatureSvg, signatureEntityId, pendingSignatureReviewId, resolveReviewDecisionSignature, signatureReceiptFact, REVIEW_SIGNATURE_COMMANDS, type MistDecisionSignature, type MistSignatureReceiptFact, type MistSignatureReviewBinding } from '../shared/mistSignatures';
+import { mistCommandRequiresSignature, normalizeSignatureSvg, signatureEntityId, pendingSignatureReviewId, resolveReviewDecisionSignature, resolveReviewDecisionSignatures, signatureReceiptFact, REVIEW_SIGNATURE_COMMANDS, type MistDecisionSignature, type MistSignatureReceiptFact, type MistSignatureReviewBinding } from '../shared/mistSignatures';
 import { isValidSealPngBytes, prepareSeal, requestsSeal, sealFileIds, SEAL_COMMANDS, SEAL_IMAGE_MAX_BYTES, SEAL_IMAGE_MIME_TYPES, withoutSeal, type MistSealStamp } from '../shared/mistSeals';
 import type { PdfRenderResult } from '../templates/pdf';
 import { canonicalCreditDocument, creditDocumentFingerprint, creditSourceFingerprint, type MistBusinessNumberNeed, type MistCreditPrintSnapshot } from '../shared/mistCreditDocuments';
@@ -1084,9 +1084,11 @@ export class MistRepository {
     if (visible.size) {
       const facts = await this.signatureReceiptFacts(db, row), tasks = this.reviews(row.state), resolved = new Map<string, string | null>();
       for (const task of tasks) {
-        const signature = resolveReviewDecisionSignature(row.state, task, tasks, { receipts: facts });
-        if (!signature || !visible.has(signature.id) || !readable.has(signature.fileId)) continue;
-        resolved.set(signature.id, resolved.has(signature.id) && resolved.get(signature.id) !== task.id ? null : task.id);
+        const signatures = resolveReviewDecisionSignatures(row.state, task, tasks, { receipts: facts });
+        for (const signature of signatures) {
+          if (!visible.has(signature.id) || !readable.has(signature.fileId)) continue;
+          resolved.set(signature.id, resolved.has(signature.id) && resolved.get(signature.id) !== task.id ? null : task.id);
+        }
       }
       for (const [signatureId, reviewId] of resolved) if (reviewId) signatureReviewBindings.push({ signatureId, reviewId });
     }
@@ -1526,14 +1528,14 @@ export class MistRepository {
   }
   async taskSessionActor(prior:AgentActor,workerId:string,make:MakeTaskCredential){
     if(!prior.agentTaskControlLease)fail('FORBIDDEN','请使用任务专用连接',403);
-    return this.connectionTransaction(async db=>{const control=prior.agentTaskControlLease!,{actor,row}=await this.own(db,prior,control.workspaceId),c=await this.refreshTaskCondition(db,actor,row,(await taskRecord(db,control.workspaceId,control.taskId)).value,Date.now());this.assertTaskSources(row,actor,c);const pending=(row.state.agentProposals??[]).filter(p=>p.taskId===c.id&&p.ownerId===actor.userId&&p.state==='pending').map(p=>p.id);const requestId=c.lease?.workerId===workerId&&c.lease.expiresAt>Date.now()?c.lease.claimRequestId:randomUUID();
+    return this.connectionTransaction(async db=>{const control=prior.agentTaskControlLease!,{actor,row}=await this.own(db,prior,control.workspaceId);await assertTaskControl(db,actor,control,Date.now(),workerId);const c=await this.refreshTaskCondition(db,actor,row,(await taskRecord(db,control.workspaceId,control.taskId)).value,Date.now());this.assertTaskSources(row,actor,c);const pending=(row.state.agentProposals??[]).filter(p=>p.taskId===c.id&&p.ownerId===actor.userId&&p.state==='pending').map(p=>p.id);const requestId=c.lease?.workerId===workerId&&c.lease.expiresAt>Date.now()?c.lease.claimRequestId:randomUUID();
       const claim=await claimTask(db,{...prior,...actor},control.workspaceId,c.id,{requestId,workerId},make,Date.now(),pending);if(!claim.token)fail('AGENT_TASK_NOT_READY','任务等待本人确认',409);
       const raw=await resolveTaskCredential(db,claim.token,Date.now());raw.agentTaskControlLease=control;await heartbeatTask(db,actor,raw.agentTaskLease!,undefined,Date.now());return raw;
     });
   }
   async pulseTaskSession(prior:AgentActor,workerId:string){
     if(!prior.agentTaskControlLease)return;
-    return this.connectionTransaction(async db=>{const control=prior.agentTaskControlLease!,actor=await this.taskAccess(db,prior,control.workspaceId),c=await assertTaskControl(db,actor,control,Date.now());if(c.state!=='running'||c.lease?.workerId!==workerId||c.lease.expiresAt<=Date.now())return;await heartbeatTask(db,actor,{workspaceId:c.workspaceId,taskId:c.id,runId:c.lease.id,grantHash:c.lease.grantHash,serviceLease:c.authority},undefined,Date.now());});
+    return this.connectionTransaction(async db=>{const control=prior.agentTaskControlLease!,actor=await this.taskAccess(db,prior,control.workspaceId),c=await assertTaskControl(db,actor,control,Date.now(),workerId);if(c.state!=='running'||c.lease?.workerId!==workerId||c.lease.expiresAt<=Date.now())return;await heartbeatTask(db,actor,{workspaceId:c.workspaceId,taskId:c.id,runId:c.lease.id,grantHash:c.lease.grantHash,serviceLease:c.authority},undefined,Date.now());});
   }
   async releaseTaskSession(prior:AgentActor,workerId:string):Promise<boolean>{
     if(!prior.agentTaskControlLease)return false;
@@ -3097,10 +3099,26 @@ export class MistRepository {
           }
           const known = new Set(row.state.files.map(file => file.id));
           const allowed = new Set(readView().state.files.map(file => file.id));
-          // 印章图片不能被任何其他业务记录引用（邮件附件、审批附件等），只有维护印章本身可以引用。
+          // 印章图片与审批手写签字 SVG（含同摘要别名）均不得被任何业务命令（邮件附件、单据/订单附件等）引用或外发；
+          // 仅维护印章本身允许引用印章文件，手写签字一律经服务端顶层 signatureSvg 归档。
           const sealImages = input.command.type === 'seal.save' ? new Set<string>() : sealFileIds(row.state);
+          const signatureImages = new Set<string>((row.state.decisionSignatures || []).map(sig => sig.fileId).filter(Boolean));
+          if (signatureImages.size) {
+            const fp = this.filePrivacy(row);
+            const sigDigests = new Set<string>();
+            for (const fid of signatureImages) {
+              const digest = fp?.digests.get(fid) || row.state.files.find(f => f.id === fid)?.sha256;
+              if (digest) sigDigests.add(digest);
+            }
+            if (sigDigests.size) {
+              for (const file of row.state.files) {
+                const digest = fp?.digests.get(file.id) || file.sha256;
+                if (digest && sigDigests.has(digest)) signatureImages.add(file.id);
+              }
+            }
+          }
           const check = (value: unknown): void => {
-            if (typeof value === 'string' && known.has(value) && (!allowed.has(value) || sealImages.has(value))) fail('FILE_NOT_FOUND', '附件不存在或当前账号无权引用', 404);
+            if (typeof value === 'string' && known.has(value) && (!allowed.has(value) || sealImages.has(value) || signatureImages.has(value))) fail('FILE_NOT_FOUND', '附件不存在或当前账号无权引用', 404);
             else if (Array.isArray(value)) value.forEach(check);
             else if (value && typeof value === 'object') Object.values(value).forEach(check);
           };
@@ -3698,7 +3716,15 @@ export class MistRepository {
   }
   /** Exact review identity or a proven legacy association; never the latest signature of another round. */
   private reviewSignatureFileId(state:MistState,task:MistReviewTask,facts:readonly MistSignatureReceiptFact[]):string|undefined{
-    return resolveReviewDecisionSignature(state,task,this.reviews(state),{receipts:facts})?.fileId;
+    return this.reviewSignatureFileIds(state,task,facts).at(-1);
+  }
+  private reviewSignatureFileIds(state:MistState,task:MistReviewTask,facts:readonly MistSignatureReceiptFact[]):string[]{
+    return resolveReviewDecisionSignatures(state,task,this.reviews(state),{receipts:facts}).map(sig=>sig.fileId);
+  }
+  private paymentPriorApprover(state:MistState,task:MistReviewTask,userId:string):boolean{
+    if(task.kind!=='payment')return false;
+    const req=state.payables?.requests?.find(r=>r.id===task.entityId);
+    return Boolean(req?.approvals?.some(a=>a.actorId===userId&&a.decision==='approved'));
   }
   /** 把已写入私有存储的签字登记为附件与决定签字记录，返回签字记录编号。 */
   private archiveSignature(state: MistState, command: { type: string; payload?: any }, file: MistStoredFile, actor: TokenPayload, context: MistContext, requestId: string, reviewId: string | undefined): string {
@@ -3913,9 +3939,15 @@ export class MistRepository {
       for (const task of this.reviews(row.state)) {
         const hasPerm = hasScope(actor, task.requiredPermission as any);
         const inFrozen = task.reviewerIds.includes(actor.userId);
+        const isPriorPaymentSigner = this.paymentPriorApprover(row.state, task, actor.userId);
+        const usableSignatureIds = this.reviewSignatureFileIds(row.state, task, signatureFacts)
+          .filter(id => !denied.has(id) && row.state.files.some(f => f.id === id));
+        const signatureId = usableSignatureIds.at(-1);
+        const signatureFields = usableSignatureIds.length
+          ? { signatureFileId: signatureId!, signatureFileIds: usableSignatureIds }
+          : {};
         if (task.status !== 'pending') {
-          if (!isOwnerRead && !(inFrozen && hasPerm)) continue;
-          const signatureId = this.reviewSignatureFileId(row.state, task, signatureFacts);
+          if (!isOwnerRead && !((inFrozen || isPriorPaymentSigner) && hasPerm)) continue;
           const rawEsc = row.state.reviewEscalations?.[task.id];
           const escalation = rawEsc && Boolean(rawEsc.escalatedBy)
             && (!rawEsc.submittedAt || rawEsc.submittedAt === task.submittedAt)
@@ -3929,7 +3961,7 @@ export class MistRepository {
             canEscalate: false,
             signatureRequired: mistCommandRequiresSignature({ type: REVIEW_COMMAND_BY_KIND[task.kind], payload: { decision: 'approved' } }),
             files: (task.fileIds || []).filter(id => !denied.has(id)).flatMap(id => { const file = row.state.files.find(f => f.id === id); return file ? [{ id: file.id, name: file.name, size: file.size }] : []; }),
-            ...(signatureId && !denied.has(signatureId) && row.state.files.some(f => f.id === signatureId) ? { signatureFileId: signatureId } : {}),
+            ...signatureFields,
             ...projectedTask,
           });
           continue;
@@ -3937,8 +3969,7 @@ export class MistRepository {
         if (!isOwnerRead && !hasPerm) continue;
         const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task, rosterIds, authorities);
         const isFallbackReviewer = effective.fallbackActive && effective.reviewerIds.includes(actor.userId);
-        if (!isOwnerRead && !inFrozen && !isFallbackReviewer) continue;
-        const signatureId = this.reviewSignatureFileId(row.state, task, signatureFacts);
+        if (!isOwnerRead && !inFrozen && !isFallbackReviewer && !isPriorPaymentSigner) continue;
         const canDecide = hasPerm && effective.reviewerIds.includes(actor.userId);
         const effectiveTask = { ...task, reviewerIds: effective.reviewerIds };
         const rawEsc = row.state.reviewEscalations?.[task.id];
@@ -3954,7 +3985,7 @@ export class MistRepository {
           canEscalate,
           signatureRequired: mistCommandRequiresSignature({ type: REVIEW_COMMAND_BY_KIND[task.kind], payload: { decision: 'approved' } }),
           files: (task.fileIds || []).filter(id => !denied.has(id)).flatMap(id => { const file = row.state.files.find(f => f.id === id); return file ? [{ id: file.id, name: file.name, size: file.size }] : []; }),
-          ...(signatureId && !denied.has(signatureId) && row.state.files.some(f => f.id === signatureId) ? { signatureFileId: signatureId } : {}),
+          ...signatureFields,
           ...projectedTask,
           ...(effective.fallbackActive ? { reviewerIds: effective.reviewerIds } : {}),
         });
@@ -3973,21 +4004,26 @@ export class MistRepository {
       const hasPerm = hasScope(actor, task!.requiredPermission as any);
       let allowed = isOwnerRead;
       if (!allowed && hasPerm) {
+        const isPriorPaymentSigner = this.paymentPriorApprover(row.state, task!, actor.userId);
         if (task!.status === 'pending') {
-          // 在途待审单附件严禁失权/调离的原冻结审批人继续下载，仅放行实时有效审批人。
-          const rosterIds = companyRow(row) ? (await companyRoster(db, row.companyId!)).map(e => e.userId) : candidateIds(row);
-          const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task!, rosterIds);
-          allowed = effective.reviewerIds.includes(actor.userId);
+          if (isPriorPaymentSigner) {
+            allowed = true;
+          } else {
+            // 在途待审单附件严禁失权/调离的原冻结审批人继续下载，仅放行实时有效审批人。
+            const rosterIds = companyRow(row) ? (await companyRoster(db, row.companyId!)).map(e => e.userId) : candidateIds(row);
+            const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task!, rosterIds);
+            allowed = effective.reviewerIds.includes(actor.userId);
+          }
         } else {
-          allowed = task!.reviewerIds.includes(actor.userId);
+          allowed = task!.reviewerIds.includes(actor.userId) || isPriorPaymentSigner;
         }
       }
       if (!allowed) fail('NOT_FOUND', '该审批不属于当前账号', 404);
       await this.prepareFileAccess(row);
       if(restrictedSensitiveFiles(row.state,actor,fileOwner(row),this.filePrivacy(row),true).has(fileId))fail('FILE_NOT_FOUND','附件不在当前可读取的审批资料中',404);
-      // 审批快照附件，或这次决定归档的签字（与列表同一匹配规则）；印章图片永远不经此下载。
-      const signatureId=this.reviewSignatureFileId(row.state,task!,await this.signatureReceiptFacts(db,row));
-      if(!((task!.fileIds||[]).includes(fileId)||fileId===signatureId)||sealFileIds(row.state).has(fileId))fail('FILE_NOT_FOUND','附件不在提交的审批快照中',404);
+      // 审批快照附件，或这次决定归档的全部级次签字（与列表同一匹配规则）；印章图片永远不经此下载。
+      const signatureIds=this.reviewSignatureFileIds(row.state,task!,await this.signatureReceiptFacts(db,row));
+      if(!((task!.fileIds||[]).includes(fileId)||signatureIds.includes(fileId))||sealFileIds(row.state).has(fileId))fail('FILE_NOT_FOUND','附件不在提交的审批快照中',404);
       const file=row.state.files.find((f:MistStoredFile)=>f.id===fileId);if(!file)fail('FILE_NOT_FOUND','附件不存在',404);
       return file;
     });

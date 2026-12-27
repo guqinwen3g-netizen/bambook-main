@@ -917,10 +917,9 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           if(req.method==='GET'&&!req.get('Mcp-Session-Id')){precheckMcp(agent);res.status(405).set('Allow','POST').end();return;}
           if(req.method==='DELETE'){
             const sessionHeader=req.get('Mcp-Session-Id');
-            if(sessionHeader!==undefined){
-              agent.agentTaskWorkerId=delegation.verifyTaskSession(control.taskId,control.hash,sessionHeader);
-              (req as any).taskSession=sessionHeader;
-            }
+            if(!sessionHeader)fail('AGENT_TASK_SESSION_INVALID','缺少任务会话编号',400);
+            agent.agentTaskWorkerId=delegation.verifyTaskSession(control.taskId,control.hash,sessionHeader);
+            (req as any).taskSession=sessionHeader;
             precheckMcp(agent);
           }else if(req.method==='POST'&&mcpBodyItems(req.body).some(item=>item.method==='initialize')){
             if(req.get('Mcp-Session-Id'))fail('AGENT_TASK_SESSION_INVALID','请重新初始化任务连接',400);
@@ -1052,9 +1051,17 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     };
     if (await checkVoiceRevoked()) fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);
     const initialVoiceAuth = await repository.authorizePersonalAgentVoice(prior, workspaceId) as { scopeHash?: string; permHash?: string } | undefined;
+    const assertVoiceTokenNotExpired = () => {
+      const exp = (prior as { exp?: unknown }).exp;
+      if (typeof exp === 'number' && Number.isFinite(exp) && Date.now() >= exp * 1000) {
+        fail('UNAUTHORIZED', '登录状态已过期，请重新登录', 401);
+      }
+    };
+    assertVoiceTokenNotExpired();
     // Do not retain the Express req object across a 15-minute WebSocket lifetime in production.
     const authorize = customSessionRevoked
       ? async () => {
+        assertVoiceTokenNotExpired();
         if (await checkVoiceRevoked()) fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);
         const liveVoiceAuth = await repository.authorizePersonalAgentVoice(prior, workspaceId) as { scopeHash?: string; permHash?: string } | undefined;
         if (
@@ -1066,6 +1073,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         }
       }
       : async () => {
+        assertVoiceTokenNotExpired();
         if (!isAgentActor(prior) && options.prisma && typeof options.prisma.authSessionRevocation?.findUnique === 'function') {
           if (await isCurrentSessionRevoked(options.prisma, prior, voiceRequestToken || undefined)) {
             fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);

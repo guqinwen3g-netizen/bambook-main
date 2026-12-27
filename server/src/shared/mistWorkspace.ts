@@ -479,7 +479,7 @@ export type MistCommand = GarmentMaterialCommand | GarmentTrimTaskCommand | Deve
   | { type: 'production.move'; payload: { id: string; col: MistProduction['col']; note?: string } }
   | { type: 'production.update'; payload: { id: string; pct: number; risk?: string; note?: string; startDate?: string; due?: string } }
   | { type: 'order.files.add'; payload: { orderId: string; fileIds: string[] } }
-  | { type: 'finance.importReceipts'; payload: { accountId?: string; receipts: Array<{ date: string; payer: string; amount: number; currency: string; ref: string }> } }
+  | { type: 'finance.importReceipts'; payload: { accountId?: string; confirmDuplicateEmptyRef?: boolean; receipts: Array<{ date: string; payer: string; amount: number; currency: string; ref: string }> } }
   | { type: 'finance.receivable.confirm'; payload: { invoiceId: string; note?: string } }
   | { type: 'finance.receivable.due'; payload: { invoiceId:string; acceptanceDate:string; acceptanceBasis:string; reason?:string } }
   | { type: 'finance.receivable.reject'; payload: { invoiceId: string; reason: string } }
@@ -1603,11 +1603,23 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(!Array.isArray(p.receipts)||!p.receipts.length||p.receipts.length>2000)throw new MistCommandError('VALIDATION','流水数量无效');
       let imported=0,skipped=0;
       const into=p.accountId===undefined||p.accountId===''?undefined:find(state.bankAccounts||[],text(p.accountId,'入账账户'),'入账账户');
+      // 区分“已落库历史无参考号流水”与“同一批内两笔无参考号相同流水”：批内两笔仍保留放行，但命中既有已落库同五元组须显式二次确认防重复入账虚增现金。
+      const existingReceipts=state.receipts.slice();
+      const confirmedEmptyRefDup=p.confirmDuplicateEmptyRef===true;
+      const pendingToAdd: Array<{ date: string; payer: string; amount: number; currency: string; ref: string }> = [];
       for(const row of p.receipts){const amount=positive(row.amount,'到账金额');mistMoneyMinor(amount);const value={date:date(row.date),payer:text(row.payer,'付款方'),amount,currency:text(row.currency,'币种',true,3).toUpperCase(),ref:text(row.ref,'附言',false)};if(!/^[A-Z]{3}$/.test(value.currency))throw new MistCommandError('VALIDATION','币种无效');
         if(value.date>platformBusinessDate(context.now))throw new MistCommandError('VALIDATION',`到账日期 ${value.date} 晚于今天，请核对银行流水`);
         if(into)assertAccountUsable(into,value.currency,value.date);
-        if(value.ref&&state.receipts.some(r=>r.date===value.date&&r.payer===value.payer&&r.amount===value.amount&&r.currency===value.currency&&r.ref===value.ref&&(!into||!r.accountId||r.accountId===into.id))){skipped++;continue;}
-        const id=context.id();state.receipts.push({id,code:nextDayCode('BR',state.receipts.map(r=>r.code),context.now,2),...value,remaining:amount,state:'unmatched',...(into?{accountId:into.id}:{})});imported++;}
+        const matchesExisting=(r:MistReceipt)=>r.date===value.date&&r.payer===value.payer&&r.amount===value.amount&&r.currency===value.currency&&(!into||!r.accountId||r.accountId===into.id);
+        if(value.ref&&(existingReceipts.some(r=>matchesExisting(r)&&r.ref===value.ref)||pendingToAdd.some(r=>r.date===value.date&&r.payer===value.payer&&r.amount===value.amount&&r.currency===value.currency&&r.ref===value.ref))){skipped++;continue;}
+        if(!value.ref&&!confirmedEmptyRefDup&&existingReceipts.some(r=>matchesExisting(r)&&!r.ref)){
+          throw new MistCommandError('DUPLICATE_CONFIRM_REQUIRED',`发现与已入账无参考号流水相同的记录（${value.date} · ${value.payer} · ${value.amount} ${value.currency}），请核实后勾选确认再入账`,409);
+        }
+        pendingToAdd.push(value);
+      }
+      for(const value of pendingToAdd){
+        const id=context.id();state.receipts.push({id,code:nextDayCode('BR',state.receipts.map(r=>r.code),context.now,2),...value,remaining:value.amount,state:'unmatched',...(into?{accountId:into.id}:{})});imported++;
+      }
       event(state,context,'finance','receipts','导入 '+imported+' 笔到账流水'+(into?'（入账 '+into.code+'）':'')+'，跳过 '+skipped+' 笔已存在流水');result={imported,skipped};break;
     }
     case 'finance.reconcile':

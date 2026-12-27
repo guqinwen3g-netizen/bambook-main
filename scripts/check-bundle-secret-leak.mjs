@@ -42,6 +42,8 @@ export const SERVER_SECRET_KEYS = [
   'COOKIE_SECRET',
   'SYSTEM_CONFIG_ENCRYPTION_KEY',
   'MIST_MAIL_CREDENTIAL_KEY',
+  'MIST_AI_CREDENTIAL_KEY',
+  'BAMBOOK_ALERT_WEBHOOK_URL',
   'DATABASE_URL',
   'DIRECT_URL',
   'DB_PASSWORD',
@@ -77,15 +79,20 @@ export function parseEnvFile(filePath) {
   for (const line of raw.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
+    const withoutExport = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed;
+    const eq = withoutExport.indexOf('=');
     if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    let value = trimmed.slice(eq + 1).trim();
+    const key = withoutExport.slice(0, eq).trim();
+    let value = withoutExport.slice(eq + 1).trim();
     if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
     ) {
       value = value.slice(1, -1);
+    } else {
+      // 未加引号的 .env 值支持行尾空白后跟 `# comment`
+      const commentIdx = value.search(/\s+#/);
+      if (commentIdx >= 0) value = value.slice(0, commentIdx).trim();
     }
     if (value) out[key] = value;
   }
@@ -172,8 +179,12 @@ export function expandSecretValues(key, rawValue) {
  */
 export function collectSecrets({ root = ROOT, env = process.env } = {}) {
   const files = [
+    { file: path.join(root, 'server', '.env.production.local'), label: 'server/.env.production.local' },
+    { file: path.join(root, 'server', '.env.production'), label: 'server/.env.production' },
     { file: path.join(root, 'server', '.env.local'), label: 'server/.env.local' },
     { file: path.join(root, 'server', '.env'), label: 'server/.env' },
+    { file: path.join(root, '.env.production.local'), label: '.env.production.local' },
+    { file: path.join(root, '.env.production'), label: '.env.production' },
     { file: path.join(root, '.env.local'), label: '.env.local' },
     { file: path.join(root, '.env'), label: '.env' },
   ];
@@ -216,7 +227,7 @@ function listBundleFiles(dir, acc = []) {
     if (entry.isDirectory()) {
       if (entry.name === 'node_modules') continue;
       listBundleFiles(full, acc);
-    } else if (/\.(js|mjs|cjs|css|html|map)$/i.test(entry.name)) {
+    } else if (/\.(js|mjs|cjs|css|html|map|json|webmanifest|svg)$/i.test(entry.name)) {
       acc.push(full);
     }
   }

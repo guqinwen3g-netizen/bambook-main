@@ -123,6 +123,90 @@ export function resolveReviewDecisionSignature(state: SignatureState, task: Mist
   return index < 0 || !compatible.includes(signatures[index]) ? undefined : signatures[index];
 }
 
+/**
+ * 解析审批任务关联的全部有效手写签字（按级次/审批顺序）：
+ * - 多级付款审批（payment）：覆盖 pending（已签首级）、approved（全部级次）、rejected（此前已签级次），避免首签手写笔迹丢失或 404；
+ * - 其余审批沿用单签精确解析规则。
+ */
+export function resolveReviewDecisionSignatures(
+  state: SignatureState,
+  task: MistReviewTask,
+  tasks: readonly MistReviewTask[],
+  options: { receipts?: readonly MistSignatureReceiptFact[]; bindings?: readonly MistSignatureReviewBinding[] } = {},
+): MistDecisionSignature[] {
+  if (task.kind !== 'payment') {
+    const single = resolveReviewDecisionSignature(state, task, tasks, options);
+    return single ? [single] : [];
+  }
+  const command = REVIEW_SIGNATURE_COMMANDS.payment!;
+  const all = state.decisionSignatures || [];
+  const request = state.payables?.requests?.find(item => item.id === task.entityId);
+  if (!request) return [];
+  const approvedActors: string[] = [];
+  if (Array.isArray(request.approvals) && request.approvals.length) {
+    for (const approval of request.approvals) {
+      if (approval.decision === 'approved' && exactId(approval.actorId) && !approvedActors.includes(approval.actorId)) {
+        approvedActors.push(approval.actorId);
+      }
+    }
+  } else if (request.decision?.decision === 'approved' && exactId(request.decision.actorId)) {
+    approvedActors.push(request.decision.actorId);
+  }
+  if (!approvedActors.length) return [];
+  const counts = new Map<string, number>();
+  for (const row of all) {
+    for (const [kind, value] of [['id', row.id], ['file', row.fileId], ['request', row.requestId]]) {
+      addToMap(counts, kind + ':' + value, 1);
+    }
+  }
+  const allowedRoster = new Set<string>([
+    ...(Array.isArray(request.reviewerIds) ? request.reviewerIds : []),
+    ...(request.tier?.levels?.flatMap(l => l.reviewerIds) || []),
+    ...approvedActors,
+  ]);
+  const link = (row: MistDecisionSignature) => {
+    if (options.bindings !== undefined) {
+      if (!Array.isArray(options.bindings)) return { invalid: true };
+      const refs = options.bindings.filter(ref => ref.signatureId === row.id);
+      if (refs.length !== 1 || refs[0].reviewId !== task.id || (row.reviewId !== undefined && row.reviewId !== task.id)) {
+        return { invalid: true };
+      }
+      return { reviewId: task.id, invalid: false };
+    }
+    const facts = options.receipts?.filter(item => item.signatureId === row.id);
+    if (facts && (facts.length !== 1 || facts[0].unresolved || facts[0].requestId !== row.requestId || facts[0].actorId !== row.actorId)) {
+      return { invalid: true };
+    }
+    const fact = facts?.[0];
+    if (row.reviewId !== undefined && !exactId(row.reviewId) || row.reviewId !== undefined && fact?.reviewId !== undefined && row.reviewId !== fact.reviewId) {
+      return { invalid: true };
+    }
+    return { reviewId: row.reviewId ?? fact?.reviewId, invalid: false };
+  };
+  const matched: MistDecisionSignature[] = [];
+  for (const actorId of approvedActors) {
+    const candidates = all.filter(row =>
+      row.commandType === command
+      && row.entityId === task.entityId
+      && row.decision === 'approved'
+      && row.actorId === actorId
+      && allowedRoster.has(row.actorId)
+      && exactId(row.id) && exactId(row.fileId) && exactId(row.requestId)
+      && counts.get('id:' + row.id) === 1 && counts.get('file:' + row.fileId) === 1 && counts.get('request:' + row.requestId) === 1,
+    );
+    const exactBound = candidates.filter(row => { const ref = link(row); return !ref.invalid && ref.reviewId === task.id; });
+    if (exactBound.length === 1) {
+      matched.push(exactBound[0]);
+      continue;
+    }
+    if (options.bindings === undefined && exactBound.length === 0) {
+      const legacy = candidates.filter(row => { const ref = link(row); return !ref.invalid && ref.reviewId === undefined; });
+      if (legacy.length === 1) matched.push(legacy[0]);
+    }
+  }
+  return matched;
+}
+
 const DECIDE_COMMANDS: ReadonlySet<string> = new Set(['order.governance.decide', 'fulfillment.procurement.decide', 'fulfillment.procurement.amend.decide', 'payable.request.decide', 'fulfillment.stock.count.decide']);
 /** 需要签字的全部命令类型（批准类只在 approved 时需要，核销只在坏账 / 红冲时需要）。 */
 export const SIGNATURE_COMMAND_TYPES: readonly string[] = [...DECIDE_COMMANDS, 'payable.settlement.confirm', 'finance.receivable.writeoff', 'rebate.claim.approve'];

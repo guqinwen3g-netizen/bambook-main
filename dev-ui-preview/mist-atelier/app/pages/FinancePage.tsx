@@ -9,7 +9,7 @@ import { AccessHiddenNotice } from './AccessHiddenNotice';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
 import React from 'react';
 import { ArrowRight, Banknote, Download, Landmark, Link2, Sparkles, Upload } from 'lucide-react';
-import { Banner, Button, Card, CardFooter, CardHeader, DataTable, Dialog, Drawer, EmptyState, Facts, Field, FormGrid, KeyValue, MistPage, Mono, PageHeader, Pagination, Pill, SearchField, Segmented, Select, sortTableRows, SummaryBar, Tabs, TextInput, Tile, useToast, type Column, type DataTableSort } from '../../../../components/mist';
+import { Banner, Button, Card, CardFooter, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Facts, Field, FormGrid, KeyValue, MistPage, Mono, PageHeader, Pagination, Pill, SearchField, Segmented, Select, sortTableRows, SummaryBar, Tabs, TextInput, Tile, useToast, type Column, type DataTableSort } from '../../../../components/mist';
 import type { MistCommand, MistInvoice, MistReceipt, MistAllocation, MistOrder, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { isOverdueMistInvoice, isActiveMistInvoice, isRecognizedMistInvoice, isPendingFinanceMistInvoice, mistFinanceCommandPermission, mistPaymentReverseBlock, mistReceiptSettledMinor } from '../../../../server/src/shared/mistWorkspacePure';
 import { fmt } from '../data';
@@ -82,7 +82,7 @@ export function parseMistReceiptCsv(text: string): ImportedReceipt[] {
     payer: index(['payer', '付款方', '付款人'], ['对方户名']),
     amount: index(['amount', '金额', '到账金额']),
     currency: index(['currency', '币种']),
-    ref: index(['ref', 'reference', '附言', '参考号', '流水附言'], ['摘要']),
+    ref: index(['ref', 'reference', '附言', '参考号', '流水附言', '交易流水号', '银行流水号', '流水号', '凭证号'], ['摘要']),
   };
   if (Object.values(fields).some(idx => idx < 0)) throw new Error(uiText('请提供日期、付款方、金额、币种、附言五列。'));
   if (!rows.length || rows.length > 2000) throw new Error(uiText('流水数量须为1至2000行。'));
@@ -283,7 +283,8 @@ export function FinancePage() {
   const setServerFailure = (text: string) => { setRawFailure(text); setFailureIsServer(Boolean(text)); };
   const renderFailure = () => failure ? <span>{failureIsServer ? failure : uiText(failure)}</span> : null;
   const busy=working||loading||saving||!!pending;
-  const [importRows, setImportRows] = useRouteDraft<ImportedReceipt[]>([]), [fileName, setFileName] = React.useState(''), [importAccount, setImportAccount] = React.useState('');
+  const [importRows, setImportRows] = useRouteDraft<ImportedReceipt[]>([]), [fileName, setFileName] = React.useState(''), [importAccount, setImportAccount] = React.useState(''), [confirmImportEmptyRefDup, setConfirmImportEmptyRefDup] = React.useState(false);
+  const [confirmManualEmptyRefDup, setConfirmManualEmptyRefDup] = React.useState(false);
   const [invoiceId, setInvoiceId] = React.useState<string | null>(null);
   const [paymentOpen, setPaymentOpen] = useRouteDraft(false);
   const [receiptOpen, setReceiptOpen] = useRouteDraft(false);
@@ -303,8 +304,8 @@ export function FinancePage() {
   const paymentUnsaved = useUnsavedGuard({ dirty: paymentDirty });
   const importDirty = importRows.length > 0;
   const importUnsaved = useUnsavedGuard({ dirty: importDirty, title: '放弃待导入流水？', body: '已解析的银行流水尚未导入' });
-  const closeImportDialog = () => { if (!busy) importUnsaved.guard(() => { clearDialogRevision('import'); setImportRows([]); setImportAccount(''); }); };
-  const closeReceiptDrawer = () => { if (!busy && !operation.current) receiptUnsaved.guard(() => { clearDialogRevision('receipt'); setReceiptOpen(false); setReceiptInitialSnapshot(null); setManualReceipt(value => ({ ...value, payer: '', amount: '', ref: '' })); }); };
+  const closeImportDialog = () => { if (!busy) importUnsaved.guard(() => { clearDialogRevision('import'); setImportRows([]); setImportAccount(''); setConfirmImportEmptyRefDup(false); }); };
+  const closeReceiptDrawer = () => { if (!busy && !operation.current) receiptUnsaved.guard(() => { clearDialogRevision('receipt'); setReceiptOpen(false); setReceiptInitialSnapshot(null); setConfirmManualEmptyRefDup(false); setManualReceipt(value => ({ ...value, payer: '', amount: '', ref: '' })); }); };
   const closePaymentDrawer = () => { if (!busy && !operation.current) paymentUnsaved.guard(() => { clearDialogRevision('payment'); setPaymentOpen(false); setPaymentInitialSnapshot(null); setPayment(value => ({ ...value, payee: '', amount: '', ref: '' })); }); };
   const fileInput = React.useRef<HTMLInputElement>(null);
   const [fundingDialog,setFundingDialog]=useRouteDraft<{receiptId:string;id?:string;release?:boolean}|null>(null);
@@ -336,7 +337,7 @@ export function FinancePage() {
       fileSequence.current++;
       routed.current = '';
       pendingManualReceipt.current = null;
-      setWorking(false); setFailure(''); setImportRows([]); setFileName(''); setPaymentOpen(false); setReceiptOpen(false);
+      setWorking(false); setFailure(''); setImportRows([]); setFileName(''); setConfirmImportEmptyRefDup(false); setConfirmManualEmptyRefDup(false); setPaymentOpen(false); setReceiptOpen(false);
       setReceiptInitialSnapshot(null); setPaymentInitialSnapshot(null); setFundingInitialSnapshot(null); setFundingDialog(null);
       setFunding({ customerId: '', orderId: '', amount: '', note: '' }); setReversal(null); setReversalReason('');
       setSuggestConfirm(false); setDomesticInvoiceOpen(false); setFxSettle(null); setMultiReceiptId(null); setInvoiceId(null);
@@ -775,10 +776,17 @@ export function FinancePage() {
       {failure&&<Banner tone="bad" title={uiText("尚未冲回")}>{renderFailure()}</Banner>}{reversal?.kind==='payment'&&<Banner title={uiText("仅冲回账务记录，不发起银行退款")} />}
       <FormGrid><Field label={uiText("冲回原因")} required full><TextInput aria-label={uiText("冲回原因")} value={reversalReason} onChange={event=>setReversalReason(event.target.value)} placeholder={uiText("例如：核错发票、重复登记")}/></Field></FormGrid>
     </Dialog>
-    <Dialog open={importRows.length > 0} onClose={closeImportDialog} title={uiText("导入银行流水")} description={fileName ? <span>{fileName}</span> : undefined} width={860}
-      footer={<><Button onClick={closeImportDialog} disabled={busy}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy||!canVoucher} onClick={() => void execute({ type: 'finance.importReceipts', payload: { receipts: importRows, ...(importAccount ? { accountId: importAccount } : {}) } }, result => { setImportRows([]); setImportAccount(''); const imported = Number(result.imported ?? 0), skipped = Number(result.skipped ?? 0); toast(skipped ? ui`银行流水已导入 ${imported} 笔，跳过 ${skipped} 笔已存在流水` : ui`银行流水已导入 ${imported} 笔`); }, { dirty: importDirty, release: importUnsaved.release, restore: importUnsaved.restore }, 'import')}>{ui`确认导入 ${importRows.length} 笔`}</Button></>}>
-      {failure && <Banner tone="bad" title={uiText("导入失败")}>{renderFailure()}</Banner>}{importRows.some(row=>!row.ref)&&<Banner tone="warn" title={uiText("部分流水没有银行参考号")}>{uiText("无法据此识别跨文件重复；请核实确为独立到账后再确认导入。")}</Banner>}{(()=>{const curs=[...new Set(importRows.map(r=>r.currency))],first=importRows.reduce((m,r)=>r.date<m?r.date:m,importRows[0]?.date||''),opts=(state?.bankAccounts??[]).filter(a=>!a.closed&&curs.length===1&&a.currency===curs[0]&&a.openingDate<=first);return <FormGrid><Field label={uiText("入账账户")} hint={uiText(curs.length>1?'本批流水含多个币种，导入后逐笔归属账户':'同一对账单可直接归属到账户；也可导入后逐笔归属')}><Select aria-label={uiText("入账账户")} value={importAccount} disabled={curs.length!==1} onChange={e=>setImportAccount(e.target.value)} options={[{value:'',label:'暂不归属（导入后逐笔归属）'},...opts.map(a=>({value:a.id,label:`${a.code} · ${a.name} · ${a.currency}`,preserveLabel:true}))]}/></Field></FormGrid>;})()}<DataTable ariaLabel={uiText("导入银行流水")} density={density} rows={importRows.map((item, idx) => ({ ...item, _rowKey: String(idx) }))} rowKey={item => item._rowKey} columns={[{ key: 'payer', header: '付款方', render: item => <span>{item.payer}</span> }, { key: 'amount', header: '金额', align: 'right', render: item => <span className="mist-num">{fmt(item.amount, 2)} {item.currency}</span> }, { key: 'date', header: '日期', render: item => item.date }, { key: 'ref', header: '附言', render: item => <span>{item.ref}</span> }]} />
-    </Dialog>
+    {(() => {
+      const existingEmptyRefDupRows = importRows.filter(row => !row.ref && (state?.receipts ?? []).some(r => !r.ref && r.date === row.date && r.payer === row.payer && r.amount === row.amount && r.currency === row.currency && (!importAccount || !r.accountId || r.accountId === importAccount)));
+      const needEmptyRefConfirm = existingEmptyRefDupRows.length > 0;
+      return <Dialog open={importRows.length > 0} onClose={closeImportDialog} title={uiText("导入银行流水")} description={fileName ? <span>{fileName}</span> : undefined} width={860}
+      footer={<><Button onClick={closeImportDialog} disabled={busy}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy||!canVoucher||(needEmptyRefConfirm&&!confirmImportEmptyRefDup)} onClick={() => void execute({ type: 'finance.importReceipts', payload: { receipts: importRows, ...(importAccount ? { accountId: importAccount } : {}), ...(needEmptyRefConfirm && confirmImportEmptyRefDup ? { confirmDuplicateEmptyRef: true } : {}) } }, result => { setImportRows([]); setImportAccount(''); setConfirmImportEmptyRefDup(false); const imported = Number(result.imported ?? 0), skipped = Number(result.skipped ?? 0); toast(skipped ? ui`银行流水已导入 ${imported} 笔，跳过 ${skipped} 笔已存在流水` : ui`银行流水已导入 ${imported} 笔`); }, { dirty: importDirty, release: importUnsaved.release, restore: importUnsaved.restore }, 'import')}>{ui`确认导入 ${importRows.length} 笔`}</Button></>}>
+      {failure && <Banner tone="bad" title={uiText("导入失败")}>{renderFailure()}</Banner>}
+      {needEmptyRefConfirm ? <Banner tone="warn" title={ui`发现 ${existingEmptyRefDupRows.length} 笔与已入账记录相同的无参考号流水`}><div className="mist-col" style={{ gap: 8 }}><span>{uiText("请核对银行原件，确认非重复导入后再勾选继续。")}</span><Checkbox checked={confirmImportEmptyRefDup} onChange={setConfirmImportEmptyRefDup} label={uiText("我已核对银行原件，确认上述无参考号流水为独立到账")} /></div></Banner>
+        : importRows.some(row=>!row.ref)&&<Banner tone="warn" title={uiText("部分流水没有银行参考号")}>{uiText("无法据此识别跨文件重复；请核实确为独立到账后再确认导入。")}</Banner>}
+      {(()=>{const curs=[...new Set(importRows.map(r=>r.currency))],first=importRows.reduce((m,r)=>r.date<m?r.date:m,importRows[0]?.date||''),opts=(state?.bankAccounts??[]).filter(a=>!a.closed&&curs.length===1&&a.currency===curs[0]&&a.openingDate<=first);return <FormGrid><Field label={uiText("入账账户")} hint={uiText(curs.length>1?'本批流水含多个币种，导入后逐笔归属账户':'同一对账单可直接归属到账户；也可导入后逐笔归属')}><Select aria-label={uiText("入账账户")} value={importAccount} disabled={curs.length!==1} onChange={e=>setImportAccount(e.target.value)} options={[{value:'',label:'暂不归属（导入后逐笔归属）'},...opts.map(a=>({value:a.id,label:`${a.code} · ${a.name} · ${a.currency}`,preserveLabel:true}))]}/></Field></FormGrid>;})()}<DataTable ariaLabel={uiText("导入银行流水")} density={density} rows={importRows.map((item, idx) => ({ ...item, _rowKey: String(idx) }))} rowKey={item => item._rowKey} columns={[{ key: 'payer', header: '付款方', render: item => <span>{item.payer}</span> }, { key: 'amount', header: '金额', align:'right', render: item => <span className="mist-num">{fmt(item.amount, 2)} {item.currency}</span> }, { key: 'date', header: '日期', render: item => item.date }, { key: 'ref', header: '附言', render: item => <span>{item.ref}</span> }]} />
+    </Dialog>;
+    })()}
     <Dialog open={!!previewInvoice} onClose={() => {clearDialogRevision('previewInvoice');setInvoiceId(null);setFailure('');if(route.id||syncedFinanceRouteIdRef.current)syncFinanceRouteId(undefined);}} title={previewInvoice?.code ? <span>{previewInvoice.code}</span> : uiText('发票')} footer={previewInvoice && <>{isPendingFinanceMistInvoice(previewInvoice)&&(canFund||canInvoice)&&<Button variant="primary" loading={busy} disabled={busy} onClick={()=>{const id=previewInvoice.id,code=previewInvoice.code;void execute({type:'finance.receivable.confirm',payload:{invoiceId:id}},()=>{setInvoiceId(null);if(route.id||syncedFinanceRouteIdRef.current)syncFinanceRouteId(undefined);toast(ui`已确认应收 ${code}`);},undefined,'previewInvoice');}}>{uiText('确认应收')}</Button>}<Button onClick={()=>{const id=previewInvoice.id;clearDialogRevision('previewInvoice');setInvoiceId(null);setFailure('');go('invoices',id);}}>{uiText('查看发票')}</Button>{invoiceSourceButton}</>}>
       <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText('操作尚未完成')}>{renderFailure()}</Banner>}
@@ -808,16 +816,21 @@ export function FinancePage() {
       onClose={() => { clearDialogRevision('domestic'); setDomesticInvoiceOpen(false); setFailure(''); }}
       onSubmit={command => execute(command, () => { setDomesticInvoiceOpen(false); setTab('inv'); toast('国内含税发票已开具，待财务确认应收'); }, undefined, 'domestic')}
     />
-    <Drawer open={receiptOpen} onClose={closeReceiptDrawer} title={uiText("登记银行到账")} footer={<><Button disabled={busy} onClick={closeReceiptDrawer}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy||!canVoucher} data-ai-guide="finance.receipt.submit" data-ai-guide-label={uiText("保存收款")} onClick={() => {
+    {(() => {
+      const parsedManualAmt = parsePositiveMoney(manualReceipt.amount);
+      const manualEmptyRefDup = !manualReceipt.ref.trim() && parsedManualAmt !== null && Boolean(manualReceipt.date && manualReceipt.payer.trim())
+        && (state?.receipts ?? []).some(r => !r.ref && r.date === manualReceipt.date && r.payer === manualReceipt.payer.trim() && r.amount === parsedManualAmt && r.currency === manualReceipt.currency && (!manualReceipt.accountId || !r.accountId || r.accountId === manualReceipt.accountId));
+      return <Drawer open={receiptOpen} onClose={closeReceiptDrawer} title={uiText("登记银行到账")} footer={<><Button disabled={busy} onClick={closeReceiptDrawer}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy||!canVoucher||(manualEmptyRefDup&&!confirmManualEmptyRefDup)} data-ai-guide="finance.receipt.submit" data-ai-guide-label={uiText("保存收款")} onClick={() => {
       if (busy || operation.current) return;
       const amount = parsePositiveMoney(manualReceipt.amount);
       if (!manualReceipt.date || !manualReceipt.payer.trim() || amount === null) { setFailure('请填写到账日期、付款方和大于零、最多两位小数的金额。'); return; }
       const { accountId, ...fields } = manualReceipt;
       const entry = { date: fields.date, payer: fields.payer.trim(), amount, currency: fields.currency, ref: fields.ref.trim() };
       const prevIds = new Set(receiptsRef.current.map(r => r.id));
-      void execute({ type: 'finance.importReceipts', payload: { receipts: [entry], ...(accountId ? { accountId } : {}) } }, result => {
+      void execute({ type: 'finance.importReceipts', payload: { receipts: [entry], ...(accountId ? { accountId } : {}), ...(manualEmptyRefDup && confirmManualEmptyRefDup ? { confirmDuplicateEmptyRef: true } : {}) } }, result => {
         setReceiptOpen(false);
         setReceiptInitialSnapshot(null);
+        setConfirmManualEmptyRefDup(false);
         setManualReceipt(value => ({ ...value, payer: '', amount: '', ref: '' }));
         const imported = Number(result.imported ?? 0);
         toast(imported > 0 ? '银行到账已登记' : '该笔流水已存在，未重复登记');
@@ -844,6 +857,7 @@ export function FinancePage() {
       }, { dirty: receiptDirty, release: receiptUnsaved.release, restore: receiptUnsaved.restore }, 'receipt');
     }}>{uiText("保存收款")}</Button></>}>
       {failure && <Banner tone="bad" title={uiText("收款尚未保存")}>{renderFailure()}</Banner>}
+      {manualEmptyRefDup && <Banner tone="warn" title={uiText("已存在同日期、付款方与金额的无参考号流水")}><div className="mist-col" style={{ gap: 8 }}><span>{uiText("请核对银行原件，确认非重复登记后再勾选继续。")}</span><Checkbox checked={confirmManualEmptyRefDup} onChange={setConfirmManualEmptyRefDup} label={uiText("我已核对银行原件，确认本笔为独立到账")} /></div></Banner>}
       <FormGrid>
         <Field label={uiText("到账日期")} required><TextInput aria-label={uiText("到账日期")} data-ai-guide="finance.receipt.date" data-ai-guide-label={uiText("到账日期")} type="date" value={manualReceipt.date} onChange={event => {
           const date = event.target.value;
@@ -861,7 +875,8 @@ export function FinancePage() {
         <Field label={uiText("入账账户")} full hint={uiText("收款的公司银行账户；也可之后再归属")}><Select aria-label={uiText("收款入账账户")} value={manualReceipt.accountId || ''} onChange={event => setManualReceipt(value => ({ ...value, accountId: event.target.value }))} options={[{ value: '', label: '暂不归属' }, ...(state?.bankAccounts ?? []).filter(a => !a.closed && a.currency === manualReceipt.currency && a.openingDate <= manualReceipt.date).map(a => ({ value: a.id, label: `${a.code} · ${a.name}`, preserveLabel: true }))]} /></Field>
         <Field label={uiText("银行参考号 / 附言")} full><TextInput aria-label={uiText("银行参考号 / 附言")} value={manualReceipt.ref} placeholder={uiText("例如：TT-DEP-2026-001")} onChange={event => setManualReceipt(value => ({ ...value, ref: event.target.value }))} /></Field>
       </FormGrid>
-    </Drawer>
+    </Drawer>;
+    })()}
     <Drawer open={paymentOpen} onClose={closePaymentDrawer} title={uiText("登记付款凭证")} footer={<><Button disabled={busy} onClick={closePaymentDrawer}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy||!canVoucher} data-ai-guide="finance.payment.submit" data-ai-guide-label={uiText("保存付款")} onClick={() => {
       if (busy || operation.current) return;
       const amount = parsePositiveMoney(payment.amount);
