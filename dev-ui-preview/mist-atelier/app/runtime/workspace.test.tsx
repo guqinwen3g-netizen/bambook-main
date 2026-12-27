@@ -852,7 +852,7 @@ it('routes mail actions to the server mail endpoints and adopts the returned wor
   const sent = calls.filter(call => call.url.includes('/email/')).at(-1)!;
   expect(sent.url).toBe(BASE + '/' + A + '/email/sends');
   expect(JSON.parse(sent.init.body as string)).toEqual({ requestKey: 'abcdefgh12', input: { accountId: 'acc' } });
-  expect(result).toEqual({ send: { id: 'send-1', status: 'unknown', message: '连接中断' } });
+  expect(result).toEqual({ revision: 1, send: { id: 'send-1', status: 'unknown', message: '连接中断' } });
   expect(api.state?.settings.profileName).toBe('after-mail');
   await act(async () => { await api.mail!({ kind: 'retry', sendId: 'send 1', confirmUnknown: true }); });
   const retry = calls.filter(call => call.url.includes('/email/')).at(-1)!;

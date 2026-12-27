@@ -358,7 +358,9 @@ export function EmailsPage() {
       // 服务端拒绝（如意图冲突）时保留写信内容与草稿，便于修改后再发。
       if (!result) return;
       // fin63 等：邮件被服务器接受后才做业务登记；登记失败只提示，不影响已发出的邮件。
-      if (p.afterSent && result.send?.status === 'sent') await exec(p.afterSent, '已登记', p.openedRevision);
+      // 发信已推进工作区 revision（begin/finish），须优先使用发信返回的新 revision（缺省时再回退至打开写信面板前的 openedRevision），避免 409 冲突。
+      const postSendRevision = typeof result.revision === 'number' && Number.isSafeInteger(result.revision) && result.revision >= 0 ? result.revision : p.openedRevision;
+      if (p.afterSent && result.send?.status === 'sent') await exec(p.afterSent, '已登记', postSendRevision);
       if (epoch !== scopeEpochRef.current) return;
       if (p.source === 'compose') closeCompose();
       else if (!result.send?.replayed && (!result.send?.id || result.send?.status === 'sent')) { setPicked(null); setDrawer(false); }

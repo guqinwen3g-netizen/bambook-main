@@ -14,7 +14,7 @@ import type { MistStoredFile } from '../files';
 import { MIST_FILE_MAX_BYTES } from '../files';
 import { emailAddresses, emailSendEffectiveStatus, emailSendRecipients, type EmailAccount, type EmailAddress, type EmailDraftInput, type EmailFolderSync, type EmailMessage, type EmailMessageFolder, type EmailProblem, type EmailSend, type EmailSyncedMessage } from '../../shared/mistEmail';
 import type { MistState } from '../../shared/mistWorkspace';
-import { MistMailCredentials, PERMANENT_CREDENTIAL_CODES, TRANSIENT_CREDENTIAL_CODES, type MistMailSecret } from './credentials';
+import { MailCredentialError, MistMailCredentials, PERMANENT_CREDENTIAL_CODES, TRANSIENT_CREDENTIAL_CODES, type MistMailSecret } from './credentials';
 import { classifySmtpError, cleanReply, composeMail, describeMailError, imapSmtpTransport, MAIL_FETCH_BATCH_BYTES, MAIL_FETCH_MAX_BYTES, smtpRejectedReplies, type MailConnectTarget, type MailFetched, type MailFolderInfo, type MailImapSession, type MailTransport } from './transport';
 
 /** 每次同步每个文件夹最多拉取的邮件数；剩余部分下次同步继续（按 UID 递增，不重复）。 */
@@ -35,6 +35,7 @@ export const MAIL_APPEND_SENT_TIMEOUT_MS = 20_000;
 const BODY_LIMIT = 100_000;
 /** 入站 HTML 正文解析与纯文本剥离的安全字符上限，避免数十 MiB 载荷阻塞主线程。 */
 export const MAIL_HTML_MAX_CHARS = 512 * 1024;
+export const MAIL_DNS_TIMEOUT_MS = 8_000;
 const MAIL_PORTS = new Set([143, 465, 587, 993]);
 const list = (value: string | undefined) => (value || '').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
 
@@ -634,10 +635,33 @@ export class MistMailService {
    *   解析出的全部地址须为公网地址，连接固定使用第一个已校验地址，TLS servername 保持原主机名以校验证书；
    * - 主机本身就是 IP 时直接使用该 IP。
    */
-  private async checkHosts(account: EmailAccount): Promise<MailConnectTarget> {
+  private resolveHostBounded(name: string, signal?: AbortSignal): Promise<string[]> {
+    if (signal?.aborted) {
+      return Promise.reject(new MistApiError('MAIL_SYNC_STOPPED', '操作已取消或超时', 409));
+    }
+    return new Promise<string[]>((resolve, reject) => {
+      let settled = false;
+      const done = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        fn();
+      };
+      const onAbort = () => done(() => reject(new MistApiError('MAIL_SYNC_STOPPED', '操作已取消或超时', 409)));
+      const timer = setTimeout(() => done(() => reject(Object.assign(new Error('DNS lookup timed out'), { code: 'ETIMEDOUT' }))), MAIL_DNS_TIMEOUT_MS);
+      timer.unref?.();
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      this.resolveHost(name).then(
+        addrs => done(() => resolve(addrs)),
+        err => done(() => reject(err)),
+      );
+    });
+  }
+  private async checkHosts(account: EmailAccount, signal?: AbortSignal): Promise<MailConnectTarget> {
     const policy = this.policy(), t = account.transport!, pinned: Record<'imap' | 'smtp', { host: string; servername: string }> = {} as any;
     // 同一次检查内每个主机名只解析一次：收信与发信同名时钉住同一地址，不给第二次解析留出重绑定机会。
-    const resolved = new Map<string, Promise<string[]>>(), resolve = (name: string) => { if (!resolved.has(name)) resolved.set(name, this.resolveHost(name)); return resolved.get(name)!; };
+    const resolved = new Map<string, Promise<string[]>>(), resolve = (name: string) => { if (!resolved.has(name)) resolved.set(name, this.resolveHostBounded(name, signal)); return resolved.get(name)!; };
     for (const [kind, host, port, label] of [['imap', t.imapHost, t.imapPort, '收信'], ['smtp', t.smtpHost, t.smtpPort, '发信']] as const) {
       const trimmedHost = host.trim();
       const name = trimmedHost.toLowerCase();
@@ -645,7 +669,17 @@ export class MistMailService {
       if (policy.allowedHosts.includes(name)) { pinned[kind] = { host: trimmedHost, servername: trimmedHost }; continue; }
       if (policy.allowedHosts.length && !policy.allowPublicHosts) fail('MAIL_HOST_NOT_ALLOWED', `${label}服务器 ${host}:${port} 不在允许范围内`, 422);
       const bare = name.replace(/^\[|\]$/g, '');
-      const addresses = isIP(bare) ? [bare] : await resolve(name).catch(() => fail('MAIL_HOST_UNRESOLVED', `${label}服务器 ${host} 无法解析，请核对地址`, 422));
+      let addresses: string[];
+      if (isIP(bare)) {
+        addresses = [bare];
+      } else {
+        try {
+          addresses = await resolve(name);
+        } catch (err) {
+          if (err instanceof MistApiError) throw err;
+          fail('MAIL_HOST_UNRESOLVED', `${label}服务器 ${host} 无法解析，请核对地址`, 422);
+        }
+      }
       if (!addresses.length || addresses.some(address => typeof address !== 'string' || !isIP(address) || isInternalAddress(address))) fail('MAIL_HOST_NOT_ALLOWED', `${label}服务器 ${host} 指向内部网络，不能使用`, 422);
       pinned[kind] = { host: addresses[0], servername: bare };
     }
@@ -655,7 +689,17 @@ export class MistMailService {
   private async secret(workspaceId: string, account: EmailAccount): Promise<MistMailSecret> {
     if (account.removed) fail('PRECONDITION', '该邮箱已移除', 422);
     if (!account.credentialSet) fail('MAIL_CREDENTIAL_MISSING', '该邮箱尚未完成凭据绑定', 422);
-    const loaded = await this.credentials.load(workspaceId, account.id);
+    let loaded: MistMailSecret | null;
+    try {
+      loaded = await this.credentials.load(workspaceId, account.id);
+    } catch (error) {
+      if (error instanceof MailCredentialError) {
+        if (PERMANENT_CREDENTIAL_CODES.has(error.code)) fail(error.code, error.message, 422);
+        if (TRANSIENT_CREDENTIAL_CODES.has(error.code)) fail(error.code, error.message, 503);
+        fail(error.code, error.message, 422);
+      }
+      throw error;
+    }
     if (!loaded || loaded.username !== account.transport!.username) fail('MAIL_CREDENTIAL_MISSING', '服务器上没有该邮箱的有效凭据，请重新绑定', 422);
     return loaded;
   }
@@ -775,7 +819,10 @@ export class MistMailService {
   /** Internal protocol access; callers must hold and revalidate a current account I/O lease. */
   async openStateSession(prior:MailSyncActor,workspaceId:string,accountId:string,signal?:AbortSignal) {
     await this.repository.assertMailSync(prior,workspaceId);
-    const snapshot=await this.account(prior,workspaceId,accountId),target=await this.checkHosts(snapshot.account);
+    const snapshot=await this.account(prior,workspaceId,accountId);
+    let target:MailConnectTarget;
+    try{target=await this.checkHosts(snapshot.account,signal);}
+    catch(error){if(signal?.aborted)throw Object.assign(new Error('IMAP connection timed out'),{code:'ETIMEDOUT'});throw error;}
     const secret=await this.secret(workspaceId,snapshot.account);
     const session=await this.imap(snapshot.account,target,secret,signal);
     if(signal?.aborted){await session.close(true).catch(()=>undefined);throw Object.assign(new Error('IMAP connection timed out'),{code:'ETIMEDOUT'});}
@@ -812,7 +859,7 @@ export class MistMailService {
       let writeAttempted=false,committed=false;
       const close=()=>{void session?.close(true).catch(()=>undefined);};signal.addEventListener('abort',close,{once:true});
       try {
-        const {account,state}=await this.account(op,workspaceId,accountId);const connectTarget=await this.checkHosts(account);const secret=await this.secret(workspaceId,account);
+        const {account,state}=await this.account(op,workspaceId,accountId);const connectTarget=await wait(this.checkHosts(account,signal));const secret=await this.secret(workspaceId,account);
         const folders:EmailFolderSync[]=[],messages:EmailSyncedMessage[]=[];let observations:import('../../shared/mistMailState').MailStateObservation[]=[],stateCursor=lease.stateCursor||0;let lastError:EmailProblem|null=null,remaining=0;
         const openImap=async()=>{const connecting=this.imap(account,connectTarget,secret,signal);void connecting.then(value=>{if(signal.aborted)void value.close(true).catch(()=>undefined);},()=>undefined);return wait(connecting);};
         try{session=await openImap();}catch(error){check();const reason=describeMailError(error,'imap');lastError=problem(reason.code,reason.message);}

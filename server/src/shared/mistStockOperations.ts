@@ -118,6 +118,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       assertMistOrderOpen(root, order.id);
       if (typeof p.reason !== 'string' || !Object.prototype.hasOwnProperty.call(OTHER_RECEIPT_REASONS, p.reason)) fail('请选择入库来源类型');
       const quantity = qty(p.quantity, '入库数量'), unit = text(p.unit, '单位', 20), location = text(p.location, '库位', 200);
+      if (stripWarehousePrefix(root, location).warehouseId !== undefined) fail('库位不能包含仓库名称或编号前缀，请使用仓库字段选择归属仓');
       const warehouseId = p.warehouseId === undefined ? undefined : warehouseOf(root, p.warehouseId).id;
       let unitCost: number | undefined, currency: string | undefined;
       if (p.unitCost !== undefined) { unitCost = qty(p.unitCost, '单位成本', true); currency = text(p.currency, '成本币种', 3).toUpperCase(); if (!/^[A-Z]{3}$/.test(currency)) fail('成本币种须为三位字母'); }
@@ -166,6 +167,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const stock = stockOf(root, p.stockId); ordinary(stock);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
       const quantity = qty(p.quantity, '调拨数量'), to = warehouseOf(root, p.toWarehouseId);
       const toLocation = text(p.toLocation, '调入库位', 200), carrier = text(p.carrier, '承运 / 经手', 200), note = text(p.note, '调拨依据');
+      if (stripWarehousePrefix(root, toLocation).warehouseId !== undefined) fail('调入库位不能包含仓库名称或编号前缀，请填写纯库位');
       const activePositions = fulfillmentPositions(stock);
       let inferredFromWarehouseId: string | undefined;
       if (p.sourceLocation !== undefined) {
@@ -231,7 +233,12 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
         if (seen.has(key)) fail('同一批次同一库位只能登记一次'); seen.add(key);
         const book = (stock.positions ?? [{ location: stock.location, available: stock.available }]).find(pos => pos.location === location)?.available ?? 0;
         const counted = qty(row?.counted, '实盘数量', true);
-        return { stockId: stock.id, location, counted, book, difference: sum([counted, -book]) };
+        const difference = sum([counted, -book]);
+        if (difference > 0) {
+          const targetWhId = positionWarehouseId(root, stock, location);
+          if (targetWhId) warehouseOf(root, targetWhId);
+        }
+        return { stockId: stock.id, location, counted, book, difference };
       });
       const ops = stockOps(root), id = ctx.id(), differs = lines.some(l => l.difference !== 0);
       if (ops.stockCounts.length >= MAX_STOCK_COUNTS) fail(`盘点单数量已达上限（${MAX_STOCK_COUNTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
@@ -262,6 +269,10 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
           const posEntry = (stock.positions ?? [{ location: stock.location, available: stock.available }]).find(pos => pos.location === line.location);
           const now = posEntry === undefined ? 0 : posEntry.available;
           if (now !== line.book) fail(`${stock.name} 在 ${line.location} 的账面已变化，请重新盘点`, 'CONFLICT');
+          if (line.difference > 0) {
+            const targetWhId = positionWarehouseId(root, stock, line.location);
+            if (targetWhId) warehouseOf(root, targetWhId);
+          }
           if (line.difference < 0) {
             const diffScaled = signedDecimalToScale4(-line.difference);
             const nowScaled = signedDecimalToScale4(now);

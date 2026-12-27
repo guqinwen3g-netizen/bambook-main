@@ -85,6 +85,7 @@ const blankComponent = (): QuoteCostComponent => ({
 });
 /** A confirmed reference cost becomes cost lines (materials with loss, labour, overhead), each citing the reference code. */
 function referenceComponents(b: PlatformBom): QuoteCostComponent[] {
+  if (b.costMasked) return [];
   const cite = `参考成本 ${b.code}`;
   return [
     ...b.lines.map((l) => ({ ...blankComponent(), kind: "fabric" as const, description: l.description, quantity: String(l.quantity), unit: l.unit, lossPercent: String(l.wastagePercent), unitPrice: String(l.unitCost), basis: cite })),
@@ -495,7 +496,8 @@ export function QuotationCostingPage() {
     problem = e instanceof Error ? e.message : "待补齐核算输入";
   }
   // Confirmed reference costs that fit this exact line: same product or development version, or the line's unit and the quote currency.
-  const references = (w.state?.platform.boms || []).filter((b) => b.state === "Confirmed" && b.currency === input.currency && (!b.unit || b.unit === input.unit) && (b.productId ? b.productId === line?.productId : b.versionId ? b.versionId === line?.sourceVersionId : true));
+  // Exclude server-masked BOM records (`costMasked: true`) so hidden costs are never imported as 0.
+  const references = (w.state?.platform.boms || []).filter((b) => b.state === "Confirmed" && !b.costMasked && b.currency === input.currency && (!b.unit || b.unit === input.unit) && (b.productId ? b.productId === line?.productId : b.versionId ? b.versionId === line?.sourceVersionId : true));
   const back = () => unsaved.guard(() => go("quotations", q?.id || route.id, { detail: "full" }));
   const cancelEditing = () => {
     if (busy) return;

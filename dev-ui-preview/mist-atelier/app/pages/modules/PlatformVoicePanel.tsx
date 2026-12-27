@@ -1,6 +1,6 @@
 import { LoadingRows } from '../../PageLoading';
 import React from 'react';
-import { Button, CardHeader, Dialog, Field, FormGrid, Pill, Switch, TextInput, useToast } from '../../../../../components/mist';
+import { Banner, Button, CardHeader, Dialog, Field, FormGrid, Pill, Switch, TextInput, useToast } from '../../../../../components/mist';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { uiText } from '../../../../../services/interfaceLanguage';
 import { FailureNotice } from '../../runtime/FailureNotice';
@@ -83,7 +83,7 @@ export function PlatformVoicePanel({ sessionKey }: { sessionKey: string }) {
   return <section aria-label={uiText('实时语音')}>
     <CardHeader title={uiText('实时语音')} tools={view ? <Pill tone={view.configured ? 'ok' : 'neutral'}>{uiText(view.configured ? '已配置' : '未配置')}</Pill> : undefined} />
     <div className="mist-card-body">
-      {error && <FailureNotice title="语音配置未完成" detail={error} retry={() => unsaved.guard(() => void read())} />}
+      {error && !removing && <FailureNotice title="语音配置未完成" detail={error} retry={() => unsaved.guard(() => void read())} />}
       {!view && !error && <LoadingRows label="正在读取语音配置…" />}
       {view && <>
         <div className="mist-row"><Switch ariaLabel={uiText('启用实时语音')} checked={view.enabled} disabled={busy} onChange={enabled => setView({ ...view, enabled })} /><span>{uiText('豆包实时语音')}</span></div>
@@ -93,10 +93,12 @@ export function PlatformVoicePanel({ sessionKey }: { sessionKey: string }) {
           <Field label={uiText('语速')}><TextInput aria-label={uiText('语速')} type="number" min={-50} max={100} value={Number.isNaN(view.speed) ? '' : String(view.speed)} disabled={busy} onChange={e => setView({ ...view, speed: e.target.value === '' ? NaN : Number(e.target.value) })} /></Field>
           <Field label={uiText('音量')}><TextInput aria-label={uiText('音量')} type="number" min={-50} max={100} value={Number.isNaN(view.loudness) ? '' : String(view.loudness)} disabled={busy} onChange={e => setView({ ...view, loudness: e.target.value === '' ? NaN : Number(e.target.value) })} /></Field>
         </FormGrid>
-        <div className="mist-row" data-wrap=""><Button disabled={busy} onClick={() => unsaved.guard(() => void read())}>{uiText('刷新')}</Button>{view.hasKey && <Button disabled={busy} onClick={() => setRemoving(true)}>{uiText('移除连接')}</Button>}<span className="mist-spacer" /><Button disabled={busy || !valid} loading={busy} onClick={() => void save()}>{uiText('保存')}</Button></div>
+        <div className="mist-row" data-wrap=""><Button disabled={busy} onClick={() => unsaved.guard(() => void read())}>{uiText('刷新')}</Button>{view.hasKey && <Button disabled={busy} onClick={() => { setError(''); setRemoving(true); }}>{uiText('移除连接')}</Button>}<span className="mist-spacer" /><Button disabled={busy || !valid} loading={busy} onClick={() => void save()}>{uiText('保存')}</Button></div>
       </>}
     </div>
-    <Dialog open={removing} title={uiText('移除语音连接？')} tone="bad" onClose={() => { if (!busy) setRemoving(false); }} footer={<><Button disabled={busy} onClick={() => setRemoving(false)}>{uiText('取消')}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => void save(true)}>{uiText('移除')}</Button></>} />
+    <Dialog open={removing} title={uiText('移除语音连接？')} tone="bad" onClose={() => { if (!busy) { setError(''); setRemoving(false); } }} footer={<><Button disabled={busy} onClick={() => { setError(''); setRemoving(false); }}>{uiText('取消')}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => void save(true)}>{uiText('移除')}</Button></>}>
+      {error && <Banner tone="bad" title={uiText('语音配置未完成')} preserveText>{uiText(error)}</Banner>}
+    </Dialog>
     {unsaved.dialog}
   </section>;
 }

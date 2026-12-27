@@ -111,10 +111,44 @@ export function requestGeneratedExport(request: GeneratedExportRequest) {
   if (document.dispatchEvent(event)) throw new Error('导出确认不可用，请刷新后重试');
 }
 
+const pendingBlobRevokes = new Map<string, number>();
+let blobCleanupWired = false;
+
+/** 立即清理所有待延迟释放的下载 Blob URL 与定时器（会话切换、退出登录或页面卸载时调用）。 */
+export function flushPendingDownloadBlobs() {
+  for (const [url, timer] of pendingBlobRevokes) {
+    window.clearTimeout(timer);
+    URL.revokeObjectURL(url);
+  }
+  pendingBlobRevokes.clear();
+}
+
+function ensureBlobCleanupListeners() {
+  if (blobCleanupWired || typeof window === 'undefined') return;
+  blobCleanupWired = true;
+  window.addEventListener('bambook:mist:session-cleared', flushPendingDownloadBlobs);
+  window.addEventListener('pagehide', flushPendingDownloadBlobs);
+}
+
 /** Start a browser download after confirmation; existing file downloads use their own path. */
 export function downloadGeneratedBlob(blob: Blob, filename: string, options: { attach?: boolean; revokeAfter?: number } = {}) {
+  ensureBlobCleanupListeners();
   const url = URL.createObjectURL(blob), anchor = document.createElement('a');
   anchor.href = url; anchor.download = sanitizeExportFilename(filename);
   if (options.attach) document.body.append(anchor);
-  try { anchor.click(); } finally { anchor.remove(); if (options.revokeAfter === 0) URL.revokeObjectURL(url); else window.setTimeout(() => URL.revokeObjectURL(url), options.revokeAfter ?? 1000); }
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    const delay = options.revokeAfter ?? 1000;
+    if (delay <= 0) {
+      URL.revokeObjectURL(url);
+    } else {
+      const timer = window.setTimeout(() => {
+        pendingBlobRevokes.delete(url);
+        URL.revokeObjectURL(url);
+      }, delay);
+      pendingBlobRevokes.set(url, timer);
+    }
+  }
 }

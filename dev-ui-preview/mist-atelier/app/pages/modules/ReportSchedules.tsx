@@ -14,6 +14,7 @@ import { useNav } from '../../nav';
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { buildModuleXlsxFile, ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
 import { AGING_BUCKETS, buildCustomerSales, buildOrderMargin, buildOrderProgress, buildReceivableAging, PROGRESS_STATUS } from './PlatformReports';
+import { REBATE_ACCESS_TEXT, rebateAccess } from './RebatePanel';
 import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useTablePagination } from './pageKit';
@@ -29,12 +30,16 @@ const scheduleWhenLabel = (r: MistReportSchedule): string =>
 type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
 const validRevision = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-/** 与页面导出相同的列；毛利按原币口径（含成本，只给报表管理者）。 */
-export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: string): { name: string; headers: string[]; rows: unknown[][] } {
+/** 与页面导出相同的列；毛利按原币口径（含成本，只给报表管理者）；资金月报遵循退税权限，避免将裁剪后的 0 退税误发。 */
+export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: string, hidden?: ReadonlyArray<{ key: string }>): { name: string; headers: string[]; rows: unknown[][] } {
   if (kind === 'sales') return { name: uiText('客户销售额'), headers: ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '未收'].map(h => uiText(h)), rows: buildCustomerSales(state).map(r => [r.customer, r.currency, r.orders, r.amount, r.invoiced, r.received, r.open]) };
   if (kind === 'aging') return { name: uiText('应收账龄'), headers: ['客户', '币种', ...AGING_BUCKETS.map(b => b.label), '未收合计'].map(h => uiText(h)), rows: buildReceivableAging(state, asOf).map(r => [r.customer, r.currency, ...AGING_BUCKETS.map(b => (r as Record<string, unknown>)[b.key]), r.total]) };
   if (kind === 'orders') return { name: uiText('订单进度'), headers: ['订单', '客户', '交期', '进度%', '交期状态', '逾期天数', '当前环节'].map(h => uiText(h)), rows: buildOrderProgress(state, asOf).map(r => [r.code, r.customer, r.due, r.progress, uiText(PROGRESS_STATUS[r.status].label), r.lateDays, uiText(r.state)]) };
-  if (kind === 'cash') return { name: uiText('资金月报'), headers: ['月份', '币种', '收款', '付款', '净流入', '退税到账', '汇兑损益', '费用'].map(h => uiText(h)), rows: monthlyFinanceSummary(state, '', '').map(r => [r.month, r.currency, r.cashIn, r.cashOut, r.net, r.rebate, r.fx, r.expense]) };
+  if (kind === 'cash') {
+    const access = rebateAccess(state, hidden);
+    const rebateFallback = access === 'full' ? null : uiText(REBATE_ACCESS_TEXT[access]);
+    return { name: uiText('资金月报'), headers: ['月份', '币种', '收款', '付款', '净流入', '退税到账', '汇兑损益', '费用'].map(h => uiText(h)), rows: monthlyFinanceSummary(state, '', '').map(r => [r.month, r.currency, r.cashIn, r.cashOut, r.net, rebateFallback ?? r.rebate, r.fx, r.expense]) };
+  }
   return { name: uiText('订单毛利'), headers: ['订单', '客户', '币种', '销售收入', '采购成本', '毛利', '毛利率%'].map(h => uiText(h)), rows: buildOrderMargin(state).map(r => [r.code, r.customer, r.currency, r.revenue, r.purchases ? r.cost : '', r.margin ?? '', r.rate === null ? '' : Math.round(r.rate * 1000) / 10]) };
 }
 
@@ -168,7 +173,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     const targetScope = `${session.user?.id || ''}:${workspace?.id || ''}`;
     setBusy(s.id); setError('');
     try {
-      const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf);
+      const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf, workspace?.access?.hidden);
       const xlsx = await buildModuleXlsxFile(`${sheet.name}-${period}.xlsx`, [sheet]);
       if (!mountedRef.current || scopeRef.current !== boundScope || scopeEpochRef.current !== boundEpoch || runSeqRef.current !== seq) return;
       const file = await uploadFile(xlsx);

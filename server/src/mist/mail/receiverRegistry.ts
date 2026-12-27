@@ -92,6 +92,8 @@ export async function setReceiving(db: any, actor: TokenPayload, workspaceId: st
   const adminShared = account.kind === 'shared' && hasScope(actor, 'emails:admin');
   if (account.example || account.removed || (actor.userId !== account.ownerId && !adminShared)) fail('FORBIDDEN', '只有邮箱接入人可以设置自动收件', 403);
   if (Object.keys(input).some(k => !['enabled', 'version', 'requestId','sourceGeneration'].includes(k)) || typeof input.enabled !== 'boolean' || !Number.isSafeInteger(input.version) || !Number.isSafeInteger(input.sourceGeneration) || Number(input.sourceGeneration)<1 || typeof input.requestId !== 'string' || !input.requestId || input.requestId.trim() !== input.requestId || input.requestId.length > 116) fail('INVALID_INPUT', '自动收件设置无效', 400);
+  // 后台轮询与提交租约要求操作人具有该邮箱的访问成员身份；允许非成员 emails:admin 紧急停用，但开启须先成为邮箱成员。
+  if (input.enabled && !emailAccountAccessible(account, actor.userId)) fail('FORBIDDEN', '请先加入该共享邮箱成员，或由邮箱成员开启自动收件', 403);
   const { row, value } = await receivingRecord(db, workspaceId, account.id), c = value ?? base(workspaceId, account, now);
   if (c.lastRequestId === input.requestId) {
     if (input.enabled !== c.lastEnabled || input.version !== c.lastExpectedVersion || input.sourceGeneration!==c.lastSourceGeneration) fail('CONFLICT', '操作编号已用于其他设置', 409);

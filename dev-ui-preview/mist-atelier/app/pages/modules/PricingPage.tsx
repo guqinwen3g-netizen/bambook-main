@@ -247,7 +247,7 @@ export function PricingPage(){
   catch(e){if(scope.isCurrent()&&activeKey.current===bound){calcUnsaved.restore();setError(e instanceof Error?e.message:'保存失败');}}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}
  };
  const recover=async()=>{if(busy||w.loading||w.saving||lock.current)return;const token=Symbol('recover'),bound=workspaceKey;lock.current=token;setBusy(true);setError('');try{const recovered=await w.recover();if(!recovered)throw new Error('原请求仍待核对，请保留输入');if(scope.isCurrent()&&activeKey.current===bound)toast('原请求结果已核对');}catch(e){if(scope.isCurrent()&&activeKey.current===bound)setError(e instanceof Error?e.message:'原请求仍待核对');}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}};
- const exportScope=tab==='snapshots'?(current?[current]:shown):rows;
+ const exportScope=current?[current]:shown;
  const exportRows=()=>downloadModuleCsv('定价参数快照.csv',['记录ID','来源订单 / 报价条目','记录时间','采购成本CNY','退税%','试算币种','汇率（CNY / 试算币种）','成本加成%','佣金%','净成本','加成金额','佣金金额','建议单价','依据','标准参数版本','标准加成%','标准佣金%','偏离理由'],exportScope.map(r=>[r.id,origins.get(r.id)?.label||'来源不可见',r.createdAt,r.purchaseCostCny,r.refundRate,r.currency||'USD',r.exchangeRate,r.profitMargin,r.commissionRate,r.netUsdCost,r.profitAmount,r.commissionAmount,r.finalUnitPrice,r.basis,r.params?'V'+r.params.version:'',r.params?.profitMargin??'',r.params?.commissionRate??'',r.deviationReason||'']));
  const ordersPurchases=tab==='orders'?w.state?.fulfillment.purchases:undefined;
  const allEvidence=React.useMemo(()=>tab==='orders'?pricingOrderEvidence(w.state):EMPTY_EVIDENCE,[tab,w.state,orders,orders.length,ordersPurchases,ordersPurchases?.length,rows,rows.length]);
@@ -287,7 +287,7 @@ export function PricingPage(){
  const linkedFabricSnapshot=input.fabricCostSnapshotId?fabricSnapshots.find(s=>s.id===input.fabricCostSnapshotId):undefined;
  const currentFabricSnapshot=current?.fabricCostSnapshotId?fabricSnapshots.find(s=>s.id===current.fabricCostSnapshotId):undefined;
  const cols:Column<PlatformPricing>[]=React.useMemo(()=>[{key:'order',header:'来源 / 客户',render:r=>{const source=origins.get(r.id);return <ObjectCell name={<Mono>{source?.label||uiText('来源不可见')}</Mono>} meta={source?.customer}/>;}},{key:'price',header:'建议单价',align:'right',render:r=>money(r.finalUnitPrice,r.currency||'USD')},{key:'standard',header:'标准参数',hideOnMobile:true,render:r=>r.params?`V${r.params.version}${r.deviationReason?` · ${uiText('低于标准')}`:''}`:uiText('未设置')},{key:'basis',header:'参数依据',hideOnMobile:true,render:r=>r.basis},{key:'date',header:'记录日期',render:r=>businessDate(r.createdAt)}],[origins,locale,englishReady]);
- return <MistPage><PageHeader eyebrow={uiText("财务与成本 · 定价")} title={uiText("定价与利润")} actions={<Button icon={Download} disabled={!w.state||!exportScope.length} onClick={exportRows}>{uiText("导出记录")}</Button>}/>
+ return <MistPage><PageHeader eyebrow={uiText("财务与成本 · 定价")} title={uiText("定价与利润")} actions={<Button icon={Download} disabled={!w.state||tab!=='snapshots'||!exportScope.length} onClick={exportRows}>{uiText("导出记录")}</Button>}/>
   {w.error&&<FailureNotice title={"读取失败"} detail={w.error} retry={()=>void w.refresh()} />}
   {w.pending&&!w.saving&&<Banner tone="warn" title={uiText("上次提交结果待核对")} actions={<Button disabled={busy||w.loading} onClick={()=>void recover()}>{uiText("核对原请求")}</Button>}>{uiText("保留输入并核对原请求，不重新创建记录。")}</Banner>}
   {!canWrite&&<Banner variant="status" title={uiText("定价只读")}>{uiText("仅可查看，不能保存或修改试算。")}</Banner>}

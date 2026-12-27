@@ -7209,4 +7209,6 @@ export const reviewedEnglish: Record<string, string> = {
   "已存在同日期、付款方与金额的无参考号流水": "An unreferenced receipt with the same date, payer, and amount already exists",
   "请核对银行原件，确认非重复登记后再勾选继续。": "Check the original bank statement and confirm this is not a duplicate entry before proceeding.",
   "我已核对银行原件，确认本笔为独立到账": "I verified the bank statement and confirm this receipt is distinct.",
+  "预付退款": "Prepayment refund",
+  "分色分码未能保存，请重试": "Failed to save assortment breakdown. Please try again.",
 };

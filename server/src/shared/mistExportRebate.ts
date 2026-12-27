@@ -896,8 +896,17 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
     }
 
     for (const entry of alloc.perLine) {
-      const item = entry.purchase ? items.find(it => it.lineKeys.some(k => k.split(':')[0] === entry.purchase!.lineId)) : undefined;
-      if (!item) {
+      const purchase = entry.purchase;
+      const lineId = purchase?.lineId;
+      const rawMatched = lineId
+        ? items.filter(it => it.lineKeys.some(k => k.split(':')[0] === lineId))
+        : [];
+      const productionId = (purchase as { productionId?: string } | undefined)?.productionId;
+      const prodMatched = productionId && rawMatched.length > 1
+        ? rawMatched.filter(it => it.lineKeys.some(k => { const parts = k.split(':'); return parts[0] === lineId && parts[1] === productionId; }))
+        : [];
+      const matched = prodMatched.length ? prodMatched : rawMatched;
+      if (!matched.length) {
         excluded = safeSumMinor([excluded, entry.taxable, entry.excludedBySplit], '排除金额');
         continue;
       }
@@ -906,25 +915,45 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
         continue;
       }
       excluded = safeSumMinor([excluded, entry.excludedBySplit], '排除金额');
-      const hs = item.hsCode || customs.hsCode;
-      const rate = exportDate ? rebateRateFor(root, hs, exportDate) : undefined;
-      if (!rate) {
-        if (exportDate) own.push(`商品项 ${item.no}（HS ${hs}）没有适用于出口日期 ${exportDate} 的退税率，请先登记退税率版本`);
-        continue;
+      let shares: Array<{ item: typeof matched[number]; taxable: number; inputTax: number }>;
+      if (matched.length === 1) {
+        shares = [{ item: matched[0], taxable: entry.taxable, inputTax: entry.inputTax }];
+      } else {
+        const hasCrossLineMerge = matched.some(it => it.lineKeys.some(k => k.split(':')[0] !== lineId));
+        const weights = matched.map(it => {
+          try { return mistMoneyMinor(it.amount); } catch { return 0; }
+        });
+        const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+        if (hasCrossLineMerge || totalWeight <= 0) {
+          own.push(`专票 ${bill.invoiceNo}（合同 ${entry.line.purchaseCode}）对应条目在报关单中跨多个商品项且含其他条目混并，请按对应报关商品项拆清后申报`);
+          continue;
+        }
+        const taxSplit = splitByWeight(entry.taxable, weights);
+        const inputSplit = splitByWeight(entry.inputTax, weights);
+        shares = matched.map((item, idx) => ({ item, taxable: taxSplit[idx], inputTax: inputSplit[idx] }));
       }
-      rates.set(rate.id, rate);
-      parts.push({
-        purchaseId: entry.line.purchaseId,
-        purchaseCode: entry.line.purchaseCode,
-        itemNo: item.no,
-        hsCode: hs,
-        rateId: rate.id,
-        rate: rate.rate,
-        taxable: major(entry.taxable),
-        rebate: 0,
-        inputTaxShare: major(entry.inputTax),
-      });
-      inputTaxCap = safeSumMinor([inputTaxCap, entry.inputTax], '进项税上限');
+      for (const share of shares) {
+        if (share.taxable <= 0 && share.inputTax <= 0) continue;
+        const hs = share.item.hsCode || customs.hsCode;
+        const rate = exportDate ? rebateRateFor(root, hs, exportDate) : undefined;
+        if (!rate) {
+          if (exportDate) own.push(`商品项 ${share.item.no}（HS ${hs}）没有适用于出口日期 ${exportDate} 的退税率，请先登记退税率版本`);
+          continue;
+        }
+        rates.set(rate.id, rate);
+        parts.push({
+          purchaseId: entry.line.purchaseId,
+          purchaseCode: entry.line.purchaseCode,
+          itemNo: share.item.no,
+          hsCode: hs,
+          rateId: rate.id,
+          rate: rate.rate,
+          taxable: major(share.taxable),
+          rebate: 0,
+          inputTaxShare: major(share.inputTax),
+        });
+        inputTaxCap = safeSumMinor([inputTaxCap, share.inputTax], '进项税上限');
+      }
     }
 
     // 跨报关单守恒封顶：若本票拆配汇总超出该专票在其他申报扣减后的剩余计税额或进项税额，按同一最紧比例同步收敛 taxable 与 inputTaxShare。

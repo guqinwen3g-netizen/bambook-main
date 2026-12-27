@@ -17,6 +17,7 @@ import { ReportSchedules } from './ReportSchedules';
 import { OrderActualCostPanel } from './OrderActualCostPanel';
 import { REBATE_ACCESS_TEXT, rebateAccess } from './RebatePanel';
 import { FX_BASIS_LABEL, fxOrderActual, fxRateFor, fxUnallocatedSettlements, type FxBasis, type FxResolved } from '../../../../../server/src/shared/mistFxRates';
+import { fxMinorBig } from '../../../../../server/src/shared/mistOrderCost';
 import { orderRebate, orderRebateEffective } from '../../../../../server/src/shared/mistExportRebate';
 import { monthlyFinanceSummary, type FinanceMonthRow } from '../../../../../server/src/shared/mistFinanceReports';
 import { mistInvoiceCustomerId, mistInvoiceCustomerName } from '../../../../../server/src/shared/mistOpeningBalance';
@@ -178,14 +179,14 @@ export function buildOrderMarginCny(state: MistState, basis: FxBasis, month: str
     const costRate = (c: string) => basis === 'actual' && c === o.currency && c !== 'CNY' ? (rates.has(c + '（采购）') ? rates.get(c + '（采购）') : (rates.set(c + '（采购）', fxRateFor(state, c, basis, { month, asOf })), rates.get(c + '（采购）'))) : rateOf(c);
     for (const p of approved) {
       const r = costRate(p.currency);
-      if (r && Number.isFinite(r.rate)) {
+      if (r && Number.isFinite(r.rate) && r.rate > 0) {
         const value = p.quantity > 0 && p.price > 0 ? purchaseLineAmountMinor(p.quantity, p.price) : 0;
-        cost += Math.round(value * r.rate);
+        cost += Number(fxMinorBig(BigInt(value), r.rate));
       }
     }
-    const missing = [...rates.entries()].filter(([, r]) => !r || !Number.isFinite(r.rate)).map(([c]) => c), revenue = minor(o.amount);
+    const missing = [...rates.entries()].filter(([, r]) => !r || !Number.isFinite(r.rate) || r.rate <= 0).map(([c]) => c), revenue = minor(o.amount);
     const status: OrderMarginCnyRow['status'] = missing.length ? 'norate' : approved.length ? 'ok' : 'nocost';
-    const revenueCny = actual && Number.isFinite(actual.cnyMinor) ? actual.cnyMinor : fx && Number.isFinite(fx.rate) ? Math.round(revenue * fx.rate) : null, rebateBase = orderRebate(state, o.id), rebateUsed = orderRebateEffective(state, o.id), rebate = { ...rebateBase, used: rebateUsed }, rebateMinor = minor(rebateUsed);
+    const revenueCny = actual && Number.isFinite(actual.cnyMinor) ? actual.cnyMinor : fx && Number.isFinite(fx.rate) && fx.rate > 0 ? Number(fxMinorBig(BigInt(revenue), fx.rate)) : null, rebateBase = orderRebate(state, o.id), rebateUsed = orderRebateEffective(state, o.id), rebate = { ...rebateBase, used: rebateUsed }, rebateMinor = minor(rebateUsed);
     const marginEx = status === 'ok' && revenueCny !== null ? revenueCny - cost : null, marginIn = marginEx === null ? null : marginEx + rebateMinor;
     return { id: o.id, code: o.code, customer: o.customer, currency: o.currency, revenue: revenue / 100, fx, revenueCny: revenueCny === null ? null : revenueCny / 100, costCny: status === 'norate' ? null : cost / 100,
       marginEx: marginEx === null ? null : marginEx / 100, rateEx: marginEx === null || !revenueCny ? null : marginEx / revenueCny, rebate, marginIn: marginIn === null ? null : marginIn / 100, rateIn: marginIn === null || !revenueCny ? null : marginIn / revenueCny,

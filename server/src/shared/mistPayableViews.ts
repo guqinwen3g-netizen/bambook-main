@@ -9,7 +9,7 @@ import { addToMap, mapNumber } from './numericMap';
 import type { MistState } from './mistWorkspace';
 import { mistMoneyMinor } from './mistWorkspacePure';
 import { mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
-import { billHeld, billOpenMinor, billRecognizedDate, prepaymentPlans, purchaseContractMinor, type PayablesState } from './mistPayables';
+import { billHeld, billOpenMinor, billRecognizedDate, prepaymentPlans, purchaseContractMinor, settlementCreditsMinor, type PayablesState } from './mistPayables';
 
 type Root = MistState & { payables?: PayablesState };
 const pay = (root: Root): PayablesState => root.payables || ({ bills: [], payments: [], allocations: [], plans: [], requests: [], reversals: [], settlements: [], deductions: [] } as unknown as PayablesState);
@@ -57,10 +57,10 @@ const businessDay = (value: string | undefined): string => {
   return Number.isFinite(Date.parse(value)) ? mistBusinessDate(value) : '';
 };
 
-export type SupplierStatementLine = { date: string; kind: 'bill' | 'payment' | 'deduction'; ref: string; currency: string; debit: number; credit: number; balance: number };
+export type SupplierStatementLine = { date: string; kind: 'bill' | 'payment' | 'deduction' | 'refund'; ref: string; currency: string; debit: number; credit: number; balance: number };
 export function supplierStatement(root: Root, supplierId: string, from: string, to: string) {
   const p = pay(root), reversed = new Set((p.reversals || []).filter(r => r.kind === 'payment').map(r => r.targetId));
-  const raw: Array<{ date: string; kind: 'bill' | 'payment' | 'deduction'; ref: string; currency: string; debitMinor: number; creditMinor: number }> = [
+  const raw: Array<{ date: string; kind: 'bill' | 'payment' | 'deduction' | 'refund'; ref: string; currency: string; debitMinor: number; creditMinor: number }> = [
     ...p.bills.filter(b => b.supplierId === supplierId && b.state !== 'void' && !billHeld(b)).flatMap(b => {
       const date = billRecognizedDate(b);
       return date ? [{ date, kind: 'bill' as const, ref: `${b.code} · 发票 ${b.invoiceNo}`, currency: b.currency, debitMinor: 0, creditMinor: toMinor(b.amount) }] : [];
@@ -69,6 +69,10 @@ export function supplierStatement(root: Root, supplierId: string, from: string, 
     ...(p.deductions || []).filter(d => d.supplierId === supplierId && !d.reversed).flatMap(d => {
       const date = businessDay(d.at);
       return date ? [{ date, kind: 'deduction' as const, ref: `${d.code}${d.reference ? ' · ' + d.reference : ''}`, currency: d.currency, debitMinor: toMinor(d.amount), creditMinor: 0 }] : [];
+    }),
+    ...(p.prepaymentMoves || []).filter(m => m.supplierId === supplierId && m.kind === 'refund' && !m.reversed).flatMap(m => {
+      const date = m.date || businessDay(m.at);
+      return date ? [{ date, kind: 'refund' as const, ref: `${m.code}${m.reference ? ' · ' + m.reference : ''}`, currency: m.currency, debitMinor: 0, creditMinor: toMinor(m.amount) }] : [];
     }),
   ].sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));
   const currencies = [...new Set(raw.map(l => l.currency))].sort();
@@ -114,25 +118,33 @@ export function paymentOutlook(root: Root, today: string, weeks = 8): OutlookWee
   }
   const finalClosedByPurchase = new Set<string>();
   const settledMinorByPurchase = new Map<string, number>();
+  const unbilledPrepayByPurchase = new Map<string, number>();
   for (const st of p.settlements || []) {
     if (st.state !== 'confirmed') continue;
     if (st.final) finalClosedByPurchase.add(st.purchaseId);
     const deductionMinor = st.confirmation?.deductionAmount === undefined ? 0 : toMinor(st.confirmation.deductionAmount);
     const prepaymentMinor = st.confirmation?.prepaymentApplied === undefined ? 0 : toMinor(st.confirmation.prepaymentApplied);
-    const netMinor = toMinor(st.amount) - deductionMinor - prepaymentMinor;
+    const netMinor = Math.max(0, toMinor(st.amount) - deductionMinor);
     addToMap(settledMinorByPurchase, st.purchaseId, netMinor);
+    if (prepaymentMinor > 0) {
+      let creditUsed = 0;
+      for (const v of settlementCreditsMinor(root, st.id).values()) creditUsed += v;
+      const unbilled = Math.max(0, prepaymentMinor - creditUsed);
+      if (unbilled > 0) addToMap(unbilledPrepayByPurchase, st.purchaseId, unbilled);
+    }
   }
   const purchaseFullyPaidMap = new Map<string, boolean>();
   for (const po of root.fulfillment?.purchases || []) {
     const contractMinor = purchaseContractMinor(po);
     let fullyPaid = false;
-    if (contractMinor > 0 && hasBillByPurchase.has(po.id) && !hasOpenBillByPurchase.has(po.id)) {
+    if (contractMinor > 0 && !hasOpenBillByPurchase.has(po.id)) {
       const invoicedMinor = mapNumber(invoicedMinorByPurchase, po.id);
-      if (invoicedMinor >= contractMinor) {
+      if (hasBillByPurchase.has(po.id) && invoicedMinor >= contractMinor) {
         fullyPaid = true;
       } else if (finalClosedByPurchase.has(po.id)) {
         const settledMinor = mapNumber(settledMinorByPurchase, po.id);
-        fullyPaid = settledMinor > 0 && invoicedMinor >= settledMinor;
+        const unbilledPrepay = mapNumber(unbilledPrepayByPurchase, po.id);
+        fullyPaid = invoicedMinor + unbilledPrepay >= settledMinor;
       }
     }
     purchaseFullyPaidMap.set(po.id, fullyPaid);

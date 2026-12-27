@@ -13,6 +13,7 @@ import type {DevNoticeRecord} from '../../../../server/src/shared/mistDevelopmen
 import { developmentDomain } from '../../../../server/src/shared/mistDevelopmentDomain';
 import { PreviewButton } from '../runtime/files';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { downloadGeneratedBlob } from '../runtime/exportRequests';
 
 export function DevNoticeCard({ state, dev, version, busy, onGenerate, onDownload, onPrint }: {
   state: MistState; dev: MistDev; version: MistVersion; busy: boolean;
@@ -31,9 +32,7 @@ export function DevNoticeCard({ state, dev, version, busy, onGenerate, onDownloa
     try{
       if(!workspace.readFile)throw new Error('当前不能读取附件原件');
       const result=await developmentNoticeBundle(notice,state.files,workspace.readFile,current);if(!current())return;
-      const url=URL.createObjectURL(new Blob([new Uint8Array(result.bytes).buffer],{type:'application/zip'}));
-      try{const anchor=document.createElement('a');anchor.href=url;anchor.download=result.name;anchor.click();}
-      finally{window.setTimeout(()=>URL.revokeObjectURL(url),30000);}
+      downloadGeneratedBlob(new Blob([new Uint8Array(result.bytes).buffer],{type:'application/zip'}),result.name,{revokeAfter:30_000});
     }catch(error){if(current())setFailure(error instanceof Error?error.message:'附件包下载失败');}
     finally{if(lock.current===token)lock.current=null;if(current())setPackaging('');}
   };

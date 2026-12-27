@@ -1,5 +1,5 @@
 import React from 'react';
-import {Button,Checkbox,DataTable,Dialog,TextInput,type Column} from '../../../../../components/mist';
+import {Banner,Button,Checkbox,DataTable,Dialog,TextInput,type Column} from '../../../../../components/mist';
 import type {GarmentBreakdown} from '../../../../../server/src/shared/mistOrderBreakdown';
 import type {PackingSku} from '../../../../../server/src/shared/mistPackingBreakdown';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
@@ -13,6 +13,7 @@ export function PackingAssortmentDialog({carton,quantity,spec,value,readOnly=fal
  const [rows,setRows]=React.useState(()=>spec.rows.map(row=>({color:row.color,quantities:spec.sizes.map(size=>value?.find(cell=>cell.color===row.color&&cell.size===size)?.quantity||0)})));
  const [applyAll,setApplyAll]=React.useState(false);
  const [saving,setSaving]=React.useState(false);
+ const [error,setError]=React.useState('');
  const savingRef=React.useRef(false);
  const mountedRef=React.useRef(true);
  React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;};},[]);
@@ -27,6 +28,7 @@ export function PackingAssortmentDialog({carton,quantity,spec,value,readOnly=fal
   if(readOnly||!valid||saving||savingRef.current)return;
   const next=rows.flatMap(row=>spec.sizes.map((size,i)=>({color:row.color,size,quantity:row.quantities[i]}))).filter(cell=>cell.quantity>0);
   savingRef.current=true;
+  setError('');
   unsaved.release();
   let pending=false;
   try{
@@ -39,27 +41,29 @@ export function PackingAssortmentDialog({carton,quantity,spec,value,readOnly=fal
       savingRef.current=false;
       if(mountedRef.current)setSaving(false);
      },
-     ()=>{
+     (reason)=>{
       savingRef.current=false;
       if(mountedRef.current){
        setSaving(false);
+       setError(reason instanceof Error?reason.message:'分色分码未能保存，请重试');
        unsaved.restore();
       }
      },
     );
    }
-  }catch(error){
+  }catch(cause){
    unsaved.restore();
-   throw error;
+   if(mountedRef.current)setError(cause instanceof Error?cause.message:'分色分码未能保存，请重试');
   }finally{
    if(!pending)savingRef.current=false;
   }
  };
- const columns:Column<typeof rows[number]>[]=[{key:'color',header:'颜色',render:row=>row.color},...spec.sizes.map((size,index):Column<typeof rows[number]>=>({key:size,header:size,align:'right',render:row=><TextInput name={`assortment-${row.color}-${size}`} disabled={readOnly||saving} type="number" min={0} step={1} aria-label={ui`${row.color} · ${size} 数量`} value={row.quantities[index]} onChange={event=>setRows(current=>current.map(item=>item.color===row.color?{...item,quantities:item.quantities.map((q,i)=>i===index?Number(event.target.value):q)}:item))}/>}))];
+ const columns:Column<typeof rows[number]>[]=[{key:'color',header:'颜色',render:row=>row.color},...spec.sizes.map((size,index):Column<typeof rows[number]>=>({key:size,header:size,align:'right',render:row=><TextInput name={`assortment-${row.color}-${size}`} disabled={readOnly||saving} type="number" min={0} step={1} aria-label={ui`${row.color} · ${size} 数量`} value={row.quantities[index]} onChange={event=>{setError('');setRows(current=>current.map(item=>item.color===row.color?{...item,quantities:item.quantities.map((q,i)=>i===index?Number(event.target.value):q)}:item));}}/>}))];
  return <>
-  <Dialog open title={ui`箱 ${carton} · 分色分码`} width={760} onClose={requestClose} footer={<><span>{ui`合计 ${total} / ${quantity} 件`}</span><span className="mist-spacer"/>{!readOnly&&total>0&&<Button size="sm" variant="quiet" disabled={saving} onClick={()=>setRows(current=>current.map(item=>({...item,quantities:item.quantities.map(()=>0)})))}>{uiText('清空')}</Button>}<Button disabled={saving} onClick={requestClose}>{uiText(readOnly?'关闭':'取消')}</Button>{!readOnly&&<Button variant="primary" loading={saving} disabled={!valid||saving} onClick={handleSave}>{uiText('确定')}</Button>}</>}>
+  <Dialog open title={ui`箱 ${carton} · 分色分码`} width={760} onClose={requestClose} footer={<><span>{ui`合计 ${total} / ${quantity} 件`}</span><span className="mist-spacer"/>{!readOnly&&total>0&&<Button size="sm" variant="quiet" disabled={saving} onClick={()=>{setError('');setRows(current=>current.map(item=>({...item,quantities:item.quantities.map(()=>0)})));}}>{uiText('清空')}</Button>}<Button disabled={saving} onClick={requestClose}>{uiText(readOnly?'关闭':'取消')}</Button>{!readOnly&&<Button variant="primary" loading={saving} disabled={!valid||saving} onClick={handleSave}>{uiText('确定')}</Button>}</>}>
+   {error&&<Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(error)}</Banner>}
    <DataTable ariaLabel={uiText('本箱分色分码')} rows={rows} rowKey={row=>row.color} columns={columns}/>
-   {!readOnly&&similarCount>0&&<div style={{marginTop:12}}><Checkbox label={ui`同时应用到同条目其余 ${similarCount} 个同件数箱`} checked={applyAll} disabled={saving} onChange={setApplyAll}/></div>}
+   {!readOnly&&similarCount>0&&<div style={{marginTop:12}}><Checkbox label={ui`同时应用到同条目其余 ${similarCount} 个同件数箱`} checked={applyAll} disabled={saving} onChange={v=>{setError('');setApplyAll(v);}}/></div>}
   </Dialog>
   {unsaved.dialog}
  </>;

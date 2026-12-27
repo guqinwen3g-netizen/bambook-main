@@ -9,7 +9,7 @@ import { markNoticeSounds, newAudibleNotices } from './notificationSound';
 import {agentTaskNoticeScope,useAgentTaskNotices,type AgentTaskNotices} from './agentTaskNotices';
 import {dailyBriefScope,useDailyBrief,type DailyBriefController} from './dailyBrief';
 import { useMistSession } from './auth';
-import { sanitizeExportFilename } from './exportRequests';
+import { downloadGeneratedBlob, sanitizeExportFilename } from './exportRequests';
 import type { MistCommand, MistFile, MistRunReceipt, MistState, MistWorkspaceEnvelope } from '../../../../server/src/shared/mistWorkspace';
 import type { TaskAttachment } from '../../../../server/src/shared/mistTaskAttachments';
 
@@ -75,7 +75,7 @@ export type MistMailAction =
   | { kind: 'send'; requestKey: string; draftId?: string; input?: Record<string, unknown>; forwardOfId?: string }
   | { kind: 'retry'; sendId: string; confirmUnknown?: boolean }
   | { kind: 'verify'; sendId: string };
-export interface MistMailResult { sync?: { remaining?: number; failedFolders?: string[]; error?: string | null; [key: string]: unknown }; send?: { id: string; status: string; message?: string; replayed?: boolean; recovered?: boolean; recoveredFor?: string; found?: boolean; foundIn?: string[]; confirmed?: boolean; recipients?: Array<{ address: string; status: string }> }; persisted?: boolean }
+export interface MistMailResult { revision?: number; sync?: { remaining?: number; failedFolders?: string[]; error?: string | null; [key: string]: unknown }; send?: { id: string; status: string; message?: string; replayed?: boolean; recovered?: boolean; recoveredFor?: string; found?: boolean; foundIn?: string[]; confirmed?: boolean; recipients?: Array<{ address: string; status: string }> }; persisted?: boolean }
 const Context = React.createContext<MistWorkspaceContext | null>(null);
 const BASE = '/api/mist/workspaces';
 const nonempty = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
@@ -161,15 +161,7 @@ async function runWithDeadline<T>(
 }
 
 function downloadBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  try {
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = sanitizeExportFilename(name, 'download');
-    anchor.click();
-  } finally {
-    window.setTimeout(()=>URL.revokeObjectURL(url),30_000);
-  }
+  downloadGeneratedBlob(blob, sanitizeExportFilename(name, 'download'), { revokeAfter: 30_000 });
 }
 function envelope(value: unknown, actorId: string, workspaceId?: string): MistWorkspaceEnvelope {
   const candidate = value as MistWorkspaceEnvelope;
@@ -851,7 +843,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       assertSource(authority,boundEpoch,boundWorkspaceId);const value=envelope(data.workspace,authority.userId!,boundWorkspaceId);
       if(intent)writeMailClaim(authority.userId!,mailSendAcknowledged(data,value,intent,authority.userId!));
       put(value,authority);if(intent)clearPending(authority);
-      return {...(data.sync?{sync:data.sync}:{}),...(data.send?{send:data.send}:{}),...(data.persisted===false?{persisted:false}:{})};
+      return { ...(typeof value.revision === 'number' ? { revision: value.revision } : {}), ...(data.sync?{sync:data.sync}:{}),...(data.send?{send:data.send}:{}),...(data.persisted===false?{persisted:false}:{})};
     }catch(failure){
       recheckSessionOnUnauthorized(failure,authority);
       if(intent&&(pendingRef.current as Pending|null)?.requestId===intent.requestId&&mounted.current&&live.current.key===authority.key&&live.current.userId===authority.userId){

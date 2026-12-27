@@ -13,6 +13,7 @@ import { FileName } from '../runtime/files';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useNav } from '../nav';
 import { developmentNoticeBundle } from './developmentNoticeBundle';
+import { downloadGeneratedBlob } from '../runtime/exportRequests';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { useRouteScope } from './modules/useRouteDraft';
 import type { MistCommand } from '../../../../server/src/shared/mistWorkspace';
@@ -164,15 +165,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     try {
       const result = await developmentNoticeBundle(notice, w.state.files, w.readFile, scope.isCurrent);
       if (!scope.isCurrent()) return;
-      const url = URL.createObjectURL(new Blob([new Uint8Array(result.bytes).buffer], { type: 'application/zip' }));
-      try {
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = result.name;
-        anchor.click();
-      } finally {
-        window.setTimeout(() => URL.revokeObjectURL(url), 30000);
-      }
+      downloadGeneratedBlob(new Blob([new Uint8Array(result.bytes).buffer], { type: 'application/zip' }), result.name, { revokeAfter: 30_000 });
     } catch (error) {
       if (scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
     } finally {

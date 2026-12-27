@@ -507,26 +507,69 @@ export function billPrepaymentCreditMinor(root: Root, bill: SupplierBill) {
   if (bill.state === 'void') return 0;
   return safeSumMinor([...new Set(bill.lines.map(l => l.settlementId).filter(Boolean) as string[])].map(id => mapNumber(settlementCreditsMinor(root, id), bill.id)), '票据预付抵扣合计');
 }
-/** 按结算不等票先付的付款（未冲回）。 */
-const advancePayments = (root: Root, settlementId: string, asOf = '') => read(root).payments.filter(p => p.purpose === 'settlement' && p.settlementId === settlementId && !paymentReversed(root, p.id) && (!asOf || p.date <= asOf)).sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
+/** 按截止日构建冲回日期索引（空 asOf 表示按当前最新状态判断）。 */
+function reversalDayMaps(root: Root) {
+  const s = read(root);
+  const paymentRevDay = new Map<string, string>(), allocRevDay = new Map<string, string>();
+  for (const r of s.reversals) {
+    const revDay = platformBusinessDate(r.at);
+    if (r.kind === 'payment') paymentRevDay.set(r.targetId, revDay);
+    else if (r.kind === 'allocation') allocRevDay.set(r.targetId, revDay);
+  }
+  return { paymentRevDay, allocRevDay };
+}
+function isPaymentReversedAsOf(root: Root, paymentId: string, asOf: string, paymentRevDay?: Map<string, string>): boolean {
+  if (!asOf) return paymentReversed(root, paymentId);
+  const map = paymentRevDay ?? reversalDayMaps(root).paymentRevDay;
+  const rev = map.get(paymentId);
+  return !!rev && rev <= asOf;
+}
+/** 按结算不等票先付的付款（未冲回 / 截至 asOf 尚未冲回）。 */
+const advancePayments = (root: Root, settlementId: string, asOf = '') => {
+  const paymentRevDay = asOf ? reversalDayMaps(root).paymentRevDay : undefined;
+  return read(root).payments
+    .filter(p => p.purpose === 'settlement' && p.settlementId === settlementId && !isPaymentReversedAsOf(root, p.id, asOf, paymentRevDay) && (!asOf || p.date <= asOf))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
+};
 export function settlementAdvancePaidMinor(root: Root, settlementId: string, asOf = '') {
   return safeSumMinor(advancePayments(root, settlementId, asOf).map(p => mistMoneyMinor(p.amount)), '按结算先付金额');
 }
-/** 按截至日期计算单票已分配付款（不含冲回）。 */
+/** 按截至日期计算单票已分配付款（与 payablesFxPositions 同源：过滤分配冲回、付款冲回与晚于 asOf 的分配日期）。 */
 function billPaidMinorAsOf(root: Root, billId: string, asOf = ''): number {
   if (!asOf) return billPaidMinor(root, billId);
   const s = read(root);
-  const eligiblePaymentIds = new Set(s.payments.filter(p => !paymentReversed(root, p.id) && p.date <= asOf).map(p => p.id));
+  const { paymentRevDay, allocRevDay } = reversalDayMaps(root);
+  const eligiblePaymentIds = new Set(s.payments.filter(p => !isPaymentReversedAsOf(root, p.id, asOf, paymentRevDay) && p.date <= asOf).map(p => p.id));
   return safeSumMinor(
-    s.allocations.filter(a => a.billId === billId && eligiblePaymentIds.has(a.supplierPaymentId)).map(a => mistMoneyMinor(a.amount)),
+    s.allocations
+      .filter(a => {
+        if (a.billId !== billId || !eligiblePaymentIds.has(a.supplierPaymentId)) return false;
+        const rev = allocRevDay.get(a.id);
+        if (rev && rev <= asOf) return false;
+        if (a.at) {
+          const allocDay = billBusinessDay(a.at);
+          if (allocDay && allocDay > asOf) return false;
+        }
+        return true;
+      })
+      .map(a => mistMoneyMinor(a.amount)),
     '票据累计已付金额',
   );
 }
-/** 按截至日期计算单票索赔扣款（不含冲回）。 */
+/** 按截至日期计算单票索赔扣款（含截至 asOf 尚未冲回、asOf 之后才冲回的历史扣款）。 */
 function billDeductedMinorAsOf(root: Root, billId: string, asOf = ''): number {
   if (!asOf) return billDeductedMinor(root, billId);
   return safeSumMinor(
-    activeDeductions(root).filter(d => d.billId === billId && billBusinessDay(d.at) <= asOf).map(d => mistMoneyMinor(d.amount)),
+    read(root).deductions
+      .filter(d => {
+        if (d.billId !== billId) return false;
+        const atDay = billBusinessDay(d.at);
+        if (!atDay || atDay > asOf) return false;
+        if (!d.reversed) return true;
+        const revDay = billBusinessDay(d.reversed.at);
+        return !!revDay && revDay > asOf;
+      })
+      .map(d => mistMoneyMinor(d.amount)),
     '票据累计扣款金额',
   );
 }
@@ -1704,8 +1747,19 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (st.state !== 'confirmed') fail('只有已确认的结算可以冲回', 'PRECONDITION');
       if (settlementInvoicedMinor(root, st.id) > 0) fail(`${st.code} 已关联供应商票据，请先作废关联票据再冲回结算`, 'PRECONDITION');
       if (s.requests.some(r => r.purpose === 'settlement' && r.settlementId === st.id && LIVE_REQUEST.includes(r.state))) fail(`${st.code} 有按结算的付款申请或付款，请先撤回申请、冲回付款再冲回结算`, 'PRECONDITION');
+      if (!st.final && confirmedSettlements(root, st.purchaseId).some(x => x.final)) fail(`${st.purchaseCode} 已完成最终结算，请先冲回最终结算再冲回此前结算`, 'PRECONDITION');
       if (st.final && purchasePrepaymentMovedOutMinor(root, st.purchaseId) > 0) fail(`${st.purchaseCode} 的剩余预付已登记退款或转抵，请先冲回这些记录再冲回最终结算`, 'PRECONDITION');
       if (purchasePrepaidMinor(root, st.purchaseId) - purchasePrepaymentAppliedMinor(root, st.purchaseId, st.id) < purchasePrepaymentMovedOutMinor(root, st.purchaseId)) fail('冲回后可抵扣预付会小于已退款 / 转出金额，请先冲回相关记录', 'PRECONDITION');
+      const po = (root.fulfillment?.purchases || []).find(x => x.id === st.purchaseId);
+      if (po) {
+        const remainingConfirmed = confirmedSettlements(root, po.id).filter(x => x.id !== st.id);
+        const nextLimit = remainingConfirmed.some(x => x.final)
+          ? Math.max(0, safeSumMinor(remainingConfirmed.map(x => settlementNetMinor(x)), '最终结算净额'))
+          : Math.max(0, purchaseContractMinor(po) - safeSumMinor(remainingConfirmed.map(x => settlementDeductionMinor(x)), '确认扣款合计'));
+        if (BigInt(purchaseInvoicedMinor(root, po.id)) > BigInt(nextLimit)) {
+          fail(`${st.purchaseCode} 冲回后合同开票上限低于已开票金额，请先核对或作废关联票据`, 'PRECONDITION');
+        }
+      }
       st.state = 'reversed'; st.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason: text(p.reason, '冲回原因', true, 500) };
       event(root, c, st.id, `冲回结算 ${st.code}：${st.reversed.reason}；收货记录与预付抵扣释放`);
       return { id: st.id };

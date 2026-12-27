@@ -51,10 +51,10 @@ function StatementTableSection({ sec, supplierName, from, to, today, scopeKey }:
   const { page, pages, setPage, start, end } = useTablePagination(rows.length, JSON.stringify([scopeKey, sec.currency, supplierName ?? '', from, to]));
   return <div className="mist-col">
     <DataTable ariaLabel={ui`供应商对账 ${sec.currency}`} rows={rows.slice(start, end)} rowKey={l => l.id} density="comfy" columns={[
-      { key: 'd', header: '日期', render: l => l.date }, { key: 'k', header: '类型', render: l => ({ bill: '票据', payment: '付款', deduction: '扣款' }[l.kind]) }, { key: 'r', header: '单据', render: l => <span>{l.ref}</span> },
+      { key: 'd', header: '日期', render: l => l.date }, { key: 'k', header: '类型', render: l => uiText(({ bill: '票据', payment: '付款', deduction: '扣款', refund: '预付退款' } as Record<string, string>)[l.kind] ?? l.kind) }, { key: 'r', header: '单据', render: l => <span>{l.ref}</span> },
       { key: 'cr', header: '应付增加', align: 'right', render: l => l.credit ? fmt(l.credit, 2) : '' }, { key: 'dr', header: '支付 / 扣减', align: 'right', render: l => l.debit ? fmt(l.debit, 2) : '' }, { key: 'b', header: '余额', align: 'right', render: l => fmt(l.balance, 2) },
     ]} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} />
-    <div className="mist-row"><span className="mist-note">{ui`${sec.currency} 期初 ${fmt(sec.opening, 2)} · 期末 ${fmt(sec.closing, 2)}`}</span><span className="mist-spacer" /><Button size="sm" onClick={() => downloadModuleXlsx(supplierStatementFilename(supplierName, sec.currency, from, to, today), [{ name: '对账单', headers: ['日期', '类型', '单据', '应付增加', '支付/扣减', '余额'], rows: [['', '期初', '', '', '', sec.opening], ...sec.lines.map(l => [l.date, ({ bill: '票据', payment: '付款', deduction: '扣款' })[l.kind], l.ref, l.credit || '', l.debit || '', l.balance]), ['', '期末', '', '', '', sec.closing]] }])}>{uiText('导出 Excel')}</Button></div>
+    <div className="mist-row"><span className="mist-note">{ui`${sec.currency} 期初 ${fmt(sec.opening, 2)} · 期末 ${fmt(sec.closing, 2)}`}</span><span className="mist-spacer" /><Button size="sm" onClick={() => downloadModuleXlsx(supplierStatementFilename(supplierName, sec.currency, from, to, today), [{ name: '对账单', headers: ['日期', '类型', '单据', '应付增加', '支付/扣减', '余额'], rows: [['', '期初', '', '', '', sec.opening], ...sec.lines.map(l => [l.date, ({ bill: '票据', payment: '付款', deduction: '扣款', refund: '预付退款' })[l.kind], l.ref, l.credit || '', l.debit || '', l.balance]), ['', '期末', '', '', '', sec.closing]] }])}>{uiText('导出 Excel')}</Button></div>
   </div>;
 }
 

@@ -97,7 +97,7 @@ function parseNonNegativeDecimal(value: number): { digits: bigint; scale: number
 }
 
 /** 币种折算人民币（分，BigInt half-up）：优先复用 fxCnyMinor，多小数/超 6 位加权报价汇率退回 BigInt 定点乘除。 */
-function fxMinorBig(minor: bigint, rate: number): bigint {
+export function fxMinorBig(minor: bigint, rate: number): bigint {
   if (minor === BigInt(0)) return BigInt(0);
   if (rate === 1) return minor;
   if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) fail('汇率无效');
