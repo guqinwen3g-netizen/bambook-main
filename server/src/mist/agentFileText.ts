@@ -550,7 +550,8 @@ function extractHtmlTableText(markup: string, limit: number, byteTruncated: bool
 
   const SKIP_RAW_ELEMENTS = new Set(['script', 'style', 'head', 'noscript', 'title']);
   const SPACE_BREAK_TAGS = new Set(['br', 'p', 'div', 'li']);
-  const lowerMarkup = markup.toLowerCase();
+  // ASCII-only 小写映射，保证与原 markup 逐字符等长（规避 \u0130 等 Unicode 大小写变长导致切片错位）。
+  const lowerMarkup = markup.replace(/[A-Z]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 32));
   let pos = 0;
   const n = markup.length;
   while (pos < n) {
@@ -1110,20 +1111,51 @@ export async function extractFileText(file: { name: string; mimeType: string }, 
     return extractMarkupXlsText(bytes, limit);
   }
   if (TEXT_MIME.test(file.mimeType) || TEXT_EXT.test(file.name)) {
-    const utf8 = new TextDecoder('utf-8').decode(bytes);
-    const utf8Bad = (utf8.match(/\uFFFD/g) ?? []).length;
-    if (utf8Bad > 0) {
+    // 零数组分配统计替换符/控制符，并先在有界样本与窗口字节内解码，防止 20MiB 伪装二进制文件触发千万级正则数组分配 OOM。
+    const countBadUtf8 = (text: string, stopAt: number) => {
+      let count = 0;
+      for (let i = 0; i < text.length; i++) {
+        if (text.charCodeAt(i) === 0xfffd && ++count > stopAt) return count;
+      }
+      return count;
+    };
+    const countCtrlChars = (text: string, stopAt: number) => {
+      let count = 0;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text.charCodeAt(i);
+        if (((ch >= 0 && ch <= 8) || ch === 11 || ch === 12 || (ch >= 14 && ch <= 31)) && ++count > stopAt) return count;
+      }
+      return count;
+    };
+    const sampleLen = Math.min(bytes.length, 256 * 1024);
+    const sampleBytes = sampleLen < bytes.length ? bytes.subarray(0, sampleLen) : bytes;
+    const sampleUtf8 = new TextDecoder('utf-8').decode(sampleBytes);
+    const sampleUtf8Bad = countBadUtf8(sampleUtf8, Math.floor(sampleUtf8.length * 0.05) + 1);
+    let encoding: 'utf-8' | 'gb18030' = 'utf-8';
+    if (sampleUtf8Bad > 0) {
+      let choseGb = false;
       try {
-        const gb = new TextDecoder('gb18030').decode(bytes);
-        const gbBad = (gb.match(/\uFFFD/g) ?? []).length;
-        const gbCtrl = (gb.match(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g) ?? []).length;
-        if (gbBad < utf8Bad && gbBad <= gb.length * 0.05 && gbCtrl <= gb.length * 0.02) {
-          return { kind: 'text', encoding: 'gb18030', ...cut(clean(gb), limit) };
+        const sampleGb = new TextDecoder('gb18030').decode(sampleBytes);
+        const gbBadLimit = Math.floor(sampleGb.length * 0.05);
+        const gbCtrlLimit = Math.floor(sampleGb.length * 0.02);
+        const sampleGbBad = countBadUtf8(sampleGb, gbBadLimit);
+        const sampleGbCtrl = countCtrlChars(sampleGb, gbCtrlLimit);
+        if (sampleGbBad < sampleUtf8Bad && sampleGbBad <= gbBadLimit && sampleGbCtrl <= gbCtrlLimit) {
+          encoding = 'gb18030';
+          choseGb = true;
         }
       } catch { /* fallback to utf-8 check */ }
+      if (!choseGb && sampleUtf8Bad > sampleUtf8.length * 0.05) {
+        return { kind: 'unreadable', text: '', truncated: false, reason: '文本编码无法识别' };
+      }
     }
-    if (utf8Bad > utf8.length * 0.05) return { kind: 'unreadable', text: '', truncated: false, reason: '文本编码无法识别' };
-    return { kind: 'text', encoding: 'utf-8', ...cut(clean(utf8), limit) };
+    const maxDecodeBytes = Math.min(bytes.length, Math.max(limit * 4 + 65536, 256 * 1024));
+    const sliceBytes = maxDecodeBytes < bytes.length ? bytes.subarray(0, maxDecodeBytes) : bytes;
+    const decoded = new TextDecoder(encoding).decode(sliceBytes);
+    const cleaned = clean(decoded);
+    const sliced = cut(cleaned, limit);
+    const truncated = sliced.truncated || maxDecodeBytes < bytes.length;
+    return { kind: 'text', encoding, text: sliced.text, truncated };
   }
   if (office) {
     return runOfficeExtract(office, bytes, limit);

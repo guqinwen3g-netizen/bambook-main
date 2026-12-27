@@ -667,6 +667,7 @@ export class MistMailService {
   /** 绑定凭据：先真实登录收信与发信服务器，成功才写入服务端凭据目录；密码不回传、不落公司。 */
   async bindCredential(prior: TokenPayload, workspaceId: string, accountId: string, password: unknown) {
     if (typeof password !== 'string' || !password || password.length > 1024) fail('INVALID_INPUT', '请填写邮箱密码或授权码', 400);
+    if (/[\u0000-\u001f\u007f]/.test(password as string)) fail('INVALID_INPUT', '邮箱密码或授权码不能包含换行或控制字符', 400);
     const key = `${workspaceId}:${accountId}`;
     return this.exclusive(key, '该邮箱的连接操作', async () => {
       const { actor, account } = await this.account(prior, workspaceId, accountId, { allowAdminShared: true });
@@ -818,12 +819,14 @@ export class MistMailService {
         if(session){
           let targets:Array<{remote:string;folder:EmailMessageFolder}>=[];
           try{const listed=await wait(session.folders());targets=pickMailFolders(listed).filter(t=>!background||t.folder==='inbox'||t.folder==='sent');
-            const checked=await wait(observeMailState(session,state.email.messages.filter(m=>m.accountId===accountId&&(m.source||1)===(account.sourceGeneration||1)),stateFolders(listed),stateCursor,assertCurrent));observations=checked.observations.filter(o=>{const m=state.email.messages.find(m=>m.id===o.id);return m&&observationChanged(m,o);});stateCursor=checked.cursor;}catch(error){check();const reason=describeMailError(error,'imap');lastError=problem(reason.code,reason.message);}
+            const checked=await wait(observeMailState(session,state.email.messages.filter(m=>m.accountId===accountId&&(m.source||1)===(account.sourceGeneration||1)),stateFolders(listed),stateCursor,assertCurrent));observations=checked.observations.filter(o=>{const m=state.email.messages.find(m=>m.id===o.id);return m&&observationChanged(m,o);});stateCursor=checked.cursor;
+            if(session.destroyed){await session.close(true).catch(()=>undefined);session=undefined;}
+          }catch(error){check();if(session?.destroyed){await session.close(true).catch(()=>undefined);session=undefined;}const reason=describeMailError(error,'imap');lastError=problem(reason.code,reason.message);}
           const batchLimit=background?this.bgSyncBatch():MAIL_SYNC_BATCH;
           for(const target of targets){
             const known=account.folders?.find(f=>f.remote===target.remote),at=this.now().toISOString();
             try{
-              if(!session){session=await openImap();}
+              if(!session||session.destroyed){if(session)await session.close(true).catch(()=>undefined);session=await openImap();}
               await assertCurrent();const box=await wait(session.open(target.remote));
               const uidValidityReset=Boolean(known&&known.uidValidity>0&&known.uidValidity!==box.uidValidity);
               const after=known&&known.uidValidity===box.uidValidity?known.lastUid:0;
@@ -853,7 +856,12 @@ export class MistMailService {
                 for(const uid of batch){
                   if(rows.length>0&&totalRawBytes>=MAIL_FETCH_BATCH_BYTES)break;
                   await assertCurrent();
-                  if(!session){session=await openImap();await wait(session.open(target.remote));}
+                  if(!session||session.destroyed){
+                    if(session)await session.close(true).catch(()=>undefined);
+                    session=await openImap();
+                    const reopened=await wait(session.open(target.remote));
+                    if(reopened.uidValidity!==box.uidValidity)break;
+                  }
                   let single:MailFetched[];
                   try{
                     single=await wait(session.fetch([uid]));

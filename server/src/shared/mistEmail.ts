@@ -288,7 +288,9 @@ function transportOf(value: unknown): EmailTransport {
   const v = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
   const host = (key: string, label: string) => { const h = text(v[key], label, true, 253).toLowerCase(); if (!HOST_RE.test(h)) fail(`${label}格式无效`); return h; };
   const port = (key: string, label: string) => { const n = Number(v[key]); if (!Number.isInteger(n) || n < 1 || n > 65535) fail(`${label}无效`); return n; };
-  return { imapHost: host('imapHost', '收信服务器'), imapPort: port('imapPort', '收信端口'), imapSecure: v.imapSecure !== false, smtpHost: host('smtpHost', '发信服务器'), smtpPort: port('smtpPort', '发信端口'), smtpSecure: v.smtpSecure === true, username: text(v.username, '登录用户名', true, 254) };
+  const username = text(v.username, '登录用户名', true, 254);
+  if (/[\u0000-\u001f\u007f]/.test(username)) fail('登录用户名不能包含换行或控制字符');
+  return { imapHost: host('imapHost', '收信服务器'), imapPort: port('imapPort', '收信端口'), imapSecure: v.imapSecure !== false, smtpHost: host('smtpHost', '发信服务器'), smtpPort: port('smtpPort', '发信端口'), smtpSecure: v.smtpSecure === true, username };
 }
 function draftOf(root: MistState, input: EmailDraftInput, context: MistContext) {
   const owner = account(root, input?.accountId, context);

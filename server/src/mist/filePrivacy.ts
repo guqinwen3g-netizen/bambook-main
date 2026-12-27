@@ -98,27 +98,68 @@ export function quotationCostFileIds(state: MistState): Set<string> {
     }),
   );
 }
+const SHARED_MAIL_COST_FILE_RE = /(?:成本|核价|底价|毛利|利润|加成|cost|margin|profit|markup|costing)/i;
+const SHARED_MAIL_PROC_FILE_RE = /(?:采购|合同|出厂价|加工费|工厂报价|供应商报价|进价|坯布价|purchase|po\b|factory[\s_-]*price|supplier[\s_-]*quote|procurement)/i;
+const SHARED_MAIL_BANK_FILE_RE = /(?:水单|收款账户|银行账号|开户行|打款|付款回单|汇款|swift|iban|bank[\s_-]*account|remittance|wire[\s_-]*transfer)/i;
+const SHARED_MAIL_TAX_FILE_RE = /(?:专票|增值税|进项税|退税|税额|报关退税|vat[\s_-]*special|tax[\s_-]*base|rebate)/i;
+
+function sharedMailAllSensitiveAttachmentFileIds(state: MistState): Set<string> {
+  const sensitive = new Set<string>();
+  const email = state.email;
+  if (!email) return sensitive;
+  const sharedAccountIds = new Set(
+    (email.accounts || [])
+      .filter(a => a.kind === 'shared' || !a.ownerId)
+      .map(a => a.id),
+  );
+  if (!sharedAccountIds.size) return sensitive;
+  const fileNameById = new Map((state.files || []).map(f => [f.id, f.name || '']));
+  const isSensitiveSample = (sample: string) =>
+    SHARED_MAIL_COST_FILE_RE.test(sample)
+    || SHARED_MAIL_PROC_FILE_RE.test(sample)
+    || SHARED_MAIL_BANK_FILE_RE.test(sample)
+    || SHARED_MAIL_TAX_FILE_RE.test(sample);
+  for (const msg of email.messages || []) {
+    if (!sharedAccountIds.has(msg.accountId) || !msg.attachments?.length) continue;
+    const msgText = `${msg.subject || ''}\n${msg.body || ''}`;
+    for (const att of msg.attachments) {
+      if (att?.fileId && isSensitiveSample(`${att.name || ''}\n${msgText}`)) sensitive.add(att.fileId);
+    }
+  }
+  for (const draft of email.drafts || []) {
+    if (!sharedAccountIds.has(draft.accountId) || !draft.fileIds?.length) continue;
+    const draftText = `${draft.subject || ''}\n${draft.body || ''}`;
+    for (const fileId of draft.fileIds) {
+      if (fileId && isSensitiveSample(`${fileNameById.get(fileId) || ''}\n${draftText}`)) sensitive.add(fileId);
+    }
+  }
+  for (const send of email.sends || []) {
+    if (!sharedAccountIds.has(send.accountId) || !send.fileIds?.length) continue;
+    const sendText = `${send.subject || ''}\n${send.body || ''}`;
+    for (const fileId of send.fileIds) {
+      if (fileId && isSensitiveSample(`${fileNameById.get(fileId) || ''}\n${sendText}`)) sensitive.add(fileId);
+    }
+  }
+  return sensitive;
+}
 export function sensitiveOriginalFileIds(state: MistState): Set<string> {
   return new Set([
     ...taxOriginalFileIds(state),
     ...procurementDocumentFileIds(state),
     ...productSourceTermFileIds(state),
     ...quotationCostFileIds(state),
+    ...sharedMailAllSensitiveAttachmentFileIds(state),
     ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : []),
   ]);
 }
 export function fileMaintainer(actor: TokenPayload, ownerId?: string): boolean {
   return hasScope(actor, COMPANY_MAINTAIN_SCOPE as PermissionScope) || !!ownerId && ownerId === actor.userId;
 }
-const SHARED_MAIL_COST_FILE_RE = /(?:成本|核价|底价|毛利|利润|加成|cost|margin|profit|markup|costing)/i;
-const SHARED_MAIL_PROC_FILE_RE = /(?:采购|合同|出厂价|加工费|工厂报价|供应商报价|进价|坯布价|purchase|po\b|factory[\s_-]*price|supplier[\s_-]*quote|procurement)/i;
-const SHARED_MAIL_BANK_FILE_RE = /(?:水单|收款账户|银行账号|开户行|打款|付款回单|汇款|swift|iban|bank[\s_-]*account|remittance|wire[\s_-]*transfer)/i;
-const SHARED_MAIL_TAX_FILE_RE = /(?:专票|增值税|进项税|退税|税额|报关退税|vat[\s_-]*special|tax[\s_-]*base|rebate)/i;
 
 function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayload): Set<string> {
   const denied = new Set<string>();
   const email = state.email;
-  if (!email?.messages?.length) return denied;
+  if (!email || (!email.messages?.length && !email.drafts?.length && !email.sends?.length)) return denied;
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
   const missingTax = !hasScope(actor, 'sensitive:tax_base');
   const missingProc = !(hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin'));
@@ -133,19 +174,32 @@ function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayl
       .map(a => a.id),
   );
   if (!sharedAccountIds.size) return denied;
+  const fileNameById = new Map((state.files || []).map(f => [f.id, f.name || '']));
+  const isBlocked = (sample: string) =>
+    ((missingCost || missingProfit) && SHARED_MAIL_COST_FILE_RE.test(sample))
+    || (missingProc && SHARED_MAIL_PROC_FILE_RE.test(sample))
+    || (missingBank && SHARED_MAIL_BANK_FILE_RE.test(sample))
+    || (missingTax && SHARED_MAIL_TAX_FILE_RE.test(sample));
 
-  for (const msg of email.messages) {
+  for (const msg of email.messages || []) {
     if (!sharedAccountIds.has(msg.accountId) || !msg.attachments?.length) continue;
     const msgText = `${msg.subject || ''}\n${msg.body || ''}`;
     for (const att of msg.attachments) {
-      if (!att?.fileId) continue;
-      const sample = `${att.name || ''}\n${msgText}`;
-      const blocked =
-        ((missingCost || missingProfit) && SHARED_MAIL_COST_FILE_RE.test(sample))
-        || (missingProc && SHARED_MAIL_PROC_FILE_RE.test(sample))
-        || (missingBank && SHARED_MAIL_BANK_FILE_RE.test(sample))
-        || (missingTax && SHARED_MAIL_TAX_FILE_RE.test(sample));
-      if (blocked) denied.add(att.fileId);
+      if (att?.fileId && isBlocked(`${att.name || ''}\n${msgText}`)) denied.add(att.fileId);
+    }
+  }
+  for (const draft of email.drafts || []) {
+    if (!sharedAccountIds.has(draft.accountId) || !draft.fileIds?.length) continue;
+    const draftText = `${draft.subject || ''}\n${draft.body || ''}`;
+    for (const fileId of draft.fileIds) {
+      if (fileId && isBlocked(`${fileNameById.get(fileId) || ''}\n${draftText}`)) denied.add(fileId);
+    }
+  }
+  for (const send of email.sends || []) {
+    if (!sharedAccountIds.has(send.accountId) || !send.fileIds?.length) continue;
+    const sendText = `${send.subject || ''}\n${send.body || ''}`;
+    for (const fileId of send.fileIds) {
+      if (fileId && isBlocked(`${fileNameById.get(fileId) || ''}\n${sendText}`)) denied.add(fileId);
     }
   }
   return denied;

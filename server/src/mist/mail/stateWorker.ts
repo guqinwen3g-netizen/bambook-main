@@ -92,7 +92,7 @@ export class MistMailStateWorker {
       const connecting=this.mail.openStateSession(actor,job.workspaceId,job.accountId,signal);
       void connecting.then(value=>{if(signal.aborted)void value.session.close(true);},()=>undefined);
       const connected=await wait(connecting);session=connected.session;
-      const metadataFn=session.metadata;
+      const metadataFn=session.metadata?.bind(session);
       if(!metadataFn)throw problem('MAIL_STATE_UNSUPPORTED','邮箱服务器暂不支持状态同步');
       const account=connected.account??connected.state?.email?.accounts?.find(a=>a.id===job.accountId);
       if(account){
@@ -138,7 +138,7 @@ export class MistMailStateWorker {
         if(metadata.length!==1)throw problem('MAIL_STATE_MISSING','原邮箱中未找到邮件，请先同步邮箱');
         let attempt:MailStateAttempt={id:randomUUID(),origin:remote,messageId:m.messageId||'',issued:false};
         if(operation.kind==='move'){
-          const moveFn=session.move;
+          const moveFn=session.move?.bind(session);
           if(!session.canMove?.()||!moveFn)throw problem('MAIL_MOVE_UNSUPPORTED','原邮箱不支持安全移动，请在原邮箱办理或以原邮箱为准');
           const target=folders.find(f=>f.folder===operation.folder);
           if(!target)throw problem('MAIL_TARGET_MISSING','原邮箱未提供目标文件夹，请在原邮箱配置后重试');

@@ -2048,7 +2048,26 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const id=p.id||context.id();const existing=p.id?find(state.calendar,id,'日程'):undefined;
       if(existing && (existing.sourceTaskId || crmCalendarTaskLinks(state).has(id)))throw new MistCommandError('PRECONDITION','请在跟进待办中调整安排');
       if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.time))throw new MistCommandError('VALIDATION','时间无效');
+      const normalizeTarget=(raw:unknown):{view:string;id?:string;section?:string;tab?:string}=>{
+        if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new MistCommandError('VALIDATION','来源关联格式无效');
+        const obj=raw as Record<string,unknown>;
+        const allowedKeys=new Set(['view','id','section','tab']);
+        if(Object.keys(obj).some(k=>!allowedKeys.has(k)))throw new MistCommandError('VALIDATION','来源关联字段无效');
+        const view=text(obj.view,'来源视图',true,80);
+        const out:{view:string;id?:string;section?:string;tab?:string}={view};
+        if(obj.id!==undefined&&obj.id!=='')out.id=text(obj.id,'来源记录',true,160);
+        if(obj.section!==undefined&&obj.section!=='')out.section=text(obj.section,'来源分区',true,80);
+        if(obj.tab!==undefined&&obj.tab!=='')out.tab=text(obj.tab,'来源页签',true,80);
+        return out;
+      };
       const old=existing,mine=p.personal===undefined?old?.ownerId:p.personal?(old?.ownerId||context.actorId):undefined;
+      if(old?.target?.view==='emails'){
+        if(p.target!==undefined){
+          const nextT=normalizeTarget(p.target);
+          if(nextT.view!==old.target.view||nextT.id!==old.target.id)throw new MistCommandError('FORBIDDEN','不能更改邮件跟进日程的来源关联',403);
+        }
+      }
+      const nextTarget=p.target!==undefined?normalizeTarget(p.target):old?.target;
       if(old?.ownerId&&old.ownerId!==context.actorId){
         if(!old.participants?.some(x=>x.id===context.actorId))throw new MistCommandError('FORBIDDEN','只能修改本人或参与的个人日程',403);
         if(p.personal===false)throw new MistCommandError('FORBIDDEN','只能由本人将个人日程改为共享日程',403);
@@ -2062,7 +2081,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const remind=p.remindMinutes===undefined?old?.remindMinutes:p.remindMinutes;if(remind!==undefined&&remind!==0&&(!Number.isInteger(remind)||remind<0||remind>10080))throw new MistCommandError('VALIDATION','提醒时间无效');
       const repeat=p.repeat===undefined?old?.repeat:p.repeat||undefined;const day=date(p.date);
       if(repeat){if(!['week','month'].includes(repeat.every))throw new MistCommandError('VALIDATION','重复方式无效');const until=date(repeat.until);if(until<day)throw new MistCommandError('VALIDATION','重复结束日不能早于开始日期');if(Date.parse(until)-Date.parse(day)>366*86400000)throw new MistCommandError('VALIDATION','重复最长一年');}
-      state.calendar=state.calendar.filter(e=>e.id!==id);state.calendar.push({id,title:text(p.title,'日程'),date:day,time:p.time,note:text(p.note,'说明',false),...(p.target?{target:p.target}:{}),...(mine?{ownerId:mine,owner:mine===old?.ownerId?old.owner:context.actorName}:{}),...(participants?.length?{participants}:{}),...(remind?{remindMinutes:remind}:{}),...(repeat?{repeat:{every:repeat.every,until:repeat.until}}:{})});result={id};break;
+      state.calendar=state.calendar.filter(e=>e.id!==id);state.calendar.push({id,title:text(p.title,'日程'),date:day,time:p.time,note:text(p.note,'说明',false),...(nextTarget?{target:nextTarget}:{}),...(mine?{ownerId:mine,owner:mine===old?.ownerId?old.owner:context.actorName}:{}),...(participants?.length?{participants}:{}),...(remind?{remindMinutes:remind}:{}),...(repeat?{repeat:{every:repeat.every,until:repeat.until}}:{})});result={id};break;
     }
     case 'calendar.delete': {
       // mar59：删除日程（个人日程只能本人删）。派生的季节 / 展会日程不在 state.calendar 中，不能删。
@@ -2072,6 +2091,17 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'task.save': {
       // mar64：个人待办新建、改期、转派、加备注；系统生成的业务待办只改期限与指派，不改标题。
       const old=p.id?find(state.tasks,p.id,'事项'):undefined;if(old?.done)throw new MistCommandError('PRECONDITION','已完成的事项请先重开');if(old?.kind==='email-extraction-review')throw new MistCommandError('PRECONDITION','请在原邮件中记录处理结果');if(old&&isInternalDeliveryTask(old))throw new MistCommandError('PRECONDITION','请在内部交付记录中办理');
+      let validatedTarget:{view:string;id?:string;section?:string;tab?:string}|undefined;
+      if(p.target!==undefined){
+        if(!p.target||typeof p.target!=='object'||Array.isArray(p.target))throw new MistCommandError('VALIDATION','来源关联格式无效');
+        const obj=p.target as Record<string,unknown>;
+        const allowedKeys=new Set(['view','id','section','tab']);
+        if(Object.keys(obj).some(k=>!allowedKeys.has(k)))throw new MistCommandError('VALIDATION','来源关联字段无效');
+        validatedTarget={view:text(obj.view,'来源视图',true,80)};
+        if(obj.id!==undefined&&obj.id!=='')validatedTarget.id=text(obj.id,'来源记录',true,160);
+        if(obj.section!==undefined&&obj.section!=='')validatedTarget.section=text(obj.section,'来源分区',true,80);
+        if(obj.tab!==undefined&&obj.tab!=='')validatedTarget.tab=text(obj.tab,'来源页签',true,80);
+      }
       const assignee=p.assigneeId?resolveMember(context,p.assigneeId,'负责人'):{id:context.actorId||'',name:context.actorName};
       const due=date(p.due),note=text(p.note===undefined?'':p.note,'备注',false,1000);
       const clearingNote=p.note!==undefined&&!note&&!!old?.note;
@@ -2080,7 +2110,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         const links=crmCalendarTaskLinks(state);for(const e of state.calendar)if(links.get(e.id)?.id===old.id)e.sourceTaskId=old.id;
       }
       if(old){if(old.kind==='personal')old.title=text(p.title,'事项',true,200);old.due=due;old.assigneeIds=assignee.id?[assignee.id]:old.assigneeIds;if(p.note!==undefined){if(note)old.note=note;else delete old.note;}event(state,context,'task',old.id,`调整事项 ${old.title}：${due}${assignee.name?' · '+assignee.name:''}${note?' · '+note:clearingNote?' · 清空备注':''}`);notifyMist(state,context,{title:'指派事项 '+old.title,detail:context.actorName,target:old.target},[assignee.id]);result={id:old.id};}
-      else{const id=context.id();state.tasks.unshift({id,title:text(p.title,'事项',true,200),due,done:false,kind:'personal',target:p.target||{view:'cockpit'},assigneeIds:assignee.id?[assignee.id]:[],...(note?{note}:{})});notifyMist(state,context,{title:'指派事项 '+text(p.title,'事项',true,200),detail:context.actorName,target:p.target||{view:'cockpit'}},[assignee.id]);result={id};}
+      else{const id=context.id();state.tasks.unshift({id,title:text(p.title,'事项',true,200),due,done:false,kind:'personal',target:validatedTarget||{view:'cockpit'},assigneeIds:assignee.id?[assignee.id]:[],...(note?{note}:{})});notifyMist(state,context,{title:'指派事项 '+text(p.title,'事项',true,200),detail:context.actorName,target:validatedTarget||{view:'cockpit'}},[assignee.id]);result={id};}
       break;
     }
     case 'files.add': {

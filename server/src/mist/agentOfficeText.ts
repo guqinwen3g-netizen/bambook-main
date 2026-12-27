@@ -325,8 +325,11 @@ function dateStyles(styles: string | undefined): Set<number> {
   });
   return dates;
 }
-function serialDate(value: number, date1904: boolean): string {
+function serialDate(value: number, date1904: boolean): string | null {
+  // Excel 合理日期序列号范围（约公元 0001 年至 9999 年），防止条码/运单号误套日期格式触发 RangeError。
+  if (!Number.isFinite(value) || value < -693_594 || value > 2_958_465) return null;
   const ms = Date.UTC(date1904 ? 1904 : 1899, date1904 ? 0 : 11, date1904 ? 1 : 30) + Math.round(value * 86_400_000);
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return null;
   const iso = new Date(ms).toISOString();
   return value % 1 ? iso.slice(0, 16).replace('T', ' ') : iso.slice(0, 10);
 }
@@ -359,7 +362,8 @@ function parseSheetCellValue(
   else if (raw !== undefined) {
     const v = decodeXml(raw);
     const n = Number(v);
-    value = (!type || type === 'n') && dates.has(style) && Number.isFinite(n) ? serialDate(n, date1904) : v;
+    const formattedDate = (!type || type === 'n') && dates.has(style) && Number.isFinite(n) ? serialDate(n, date1904) : null;
+    value = formattedDate ?? v;
   }
   return cellText(value);
 }

@@ -170,7 +170,7 @@ export async function retryPreDataConnect<T>(
   }
 }
 
-class ImapSimpleSession implements MailImapSession {
+export class ImapSimpleSession implements MailImapSession {
   private _destroyed = false;
   constructor(private readonly connection: any) {}
   get destroyed() { return this._destroyed; }
@@ -195,6 +195,14 @@ class ImapSimpleSession implements MailImapSession {
   }
   open(path: string, writable = false) {
     return this.operation<{ uidValidity: number; uidNext: number }>(finish => {
+      // 直接调用 node-imap 的 openBox(path, readOnly, cb)，确保只读模式发出真实 IMAP EXAMINE 而非被 imap-simple 忽略的 SELECT。
+      if (typeof this.connection.imap?.openBox === 'function') {
+        this.connection.imap.openBox(path, !writable, (error: unknown, box: any) => {
+          if (error) finish(error);
+          else finish(undefined, { uidValidity: Number(box?.uidvalidity) || 0, uidNext: Number(box?.uidnext) || 0 });
+        });
+        return;
+      }
       Promise.resolve(this.connection.openBox(path, !writable)).then(
         box => finish(undefined, { uidValidity: Number(box?.uidvalidity) || 0, uidNext: Number(box?.uidnext) || 0 }),
         error => finish(error),
@@ -374,7 +382,26 @@ class ImapSimpleSession implements MailImapSession {
       Promise.resolve(this.connection.append(raw, { mailbox: path, flags: [SEEN] })).then(() => finish(), error => finish(error));
     });
   }
-  async close(force = false) { try { if (force) { this._destroyed = true; this.connection.imap.destroy(); } else this.connection.end(); } catch { /* already closed */ } }
+  async close(force = false) {
+    try {
+      if (force) {
+        this._destroyed = true;
+        this.connection.imap.destroy();
+      } else if (typeof this.connection.imap?.end === 'function') {
+        // 绕过 imap-simple.end()（其 self.ending=true 监听器对无 .code 错误会抛未捕获 TypeError 拖垮进程）。
+        this.connection.imap.end();
+      } else {
+        this.connection.end();
+      }
+    } catch { /* already closed */ }
+  }
+}
+
+const UNSAFE_CREDENTIAL_CTRL_RE = /[\u0000-\u001f\u007f]/;
+function assertSafeMailCredentials(secret: MistMailSecret): void {
+  if (UNSAFE_CREDENTIAL_CTRL_RE.test(secret.username) || UNSAFE_CREDENTIAL_CTRL_RE.test(secret.password)) {
+    throw new MailTransportError('MAIL_AUTH_FAILED', 'Mailbox credentials contain invalid control characters');
+  }
 }
 
 /** servername 显式取原主机名：连接地址被钉成 IP 时仍按原主机名做 SNI 与证书校验；原主机本身是 IP 时不发 SNI（按 IP 校验证书）。 */
@@ -388,6 +415,7 @@ export const mailTls = (servername: string, insecureTls: boolean) => ({ serverna
 type Stage = 'connect' | 'login' | 'send';
 function smtpSession(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, deliver?: { envelope: { from: string; to: string[] }; raw: Buffer }, signal?: AbortSignal): Promise<MailSendResult> {
   if (signal?.aborted) return Promise.reject(new MailTransportError('ETIMEDOUT', 'SMTP operation timed out', { mailStage: 'connect', mailReplied: false }));
+  try { assertSafeMailCredentials(secret); } catch (error) { return Promise.reject(Object.assign(error as Error, { mailStage: 'login', mailReplied: false })); }
   const connection = new SMTPConnection({ host: config.smtpHost, port: config.smtpPort, secure: config.smtpSecure, requireTLS: !config.smtpSecure, ...(config.smtpServername && !isIP(config.smtpServername) ? { servername: config.smtpServername } : {}), tls: mailTls(config.smtpServername || config.smtpHost, insecureTls), connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 60000, logger: false, debug: false } as any);
   let stage: Stage = 'connect', settled = false;
   return new Promise((resolve, reject) => {
@@ -504,7 +532,7 @@ async function connectImapWithRequiredStartTls(options: Record<string, any>, sig
     imap.once('end', onEnd);
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) { failConnect(new MailTransportError('ETIMEDOUT', 'IMAP connection timed out')); return; }
-    imap.connect();
+    try { imap.connect(); } catch (error) { failConnect(error); return; }
     parser = imap._parser;
     if (settled) return;
     // Fail closed immediately on unencrypted PREAUTH (node-imap otherwise stalls until authTimeout without emitting 'ready').
@@ -573,6 +601,7 @@ async function connectImapWithImplicitTls(options: Record<string, any>, signal: 
 
 export const imapSmtpTransport: MailTransport = {
   async imap(config, secret, insecureTls, signal) {
+    assertSafeMailCredentials(secret);
     return retryPreDataConnect(async () => {
       const imapOptions = {
         user: secret.username, password: secret.password, host: config.imapHost, port: config.imapPort, tls: config.imapSecure, autotls: config.imapSecure ? 'never' : 'always',

@@ -3159,7 +3159,32 @@ export class MistRepository {
           if (collection && !collection.some(item => item.id === payload?.id)) fail('NOT_FOUND', '记录不存在或当前账号无权访问', 404);
           // 可见不等于可办理：修改已有待办须是指派人、公共待办池的岗位办理人，或有调度他人待办的主管权限（见 canHandleTask）。
           if ((type === 'task.complete' || (type === 'task.save' && payload?.id)) && !canHandleTask(actor, visible.tasks.find(item => item.id === payload?.id)!)) fail('FORBIDDEN', '只能办理指派给本人的事项', 403);
-          if ((type === 'calendar.save' || type === 'task.save') && payload?.target && !canReadTarget(actor, payload.target)) fail('FORBIDDEN', '无权关联该业务来源', 403);
+          if ((type === 'calendar.save' || type === 'task.save') && payload?.target !== undefined) {
+            if (!plainRecord(payload.target) || typeof payload.target.view !== 'string' || !payload.target.view.trim()) fail('VALIDATION', '来源关联格式无效', 422);
+            if (!canReadTarget(actor, payload.target)) fail('FORBIDDEN', '无权关联该业务来源', 403);
+          }
+          if ((type === 'calendar.save' && payload?.id) || type === 'calendar.delete') {
+            const existingCal = visible.calendar.find(item => item.id === payload?.id);
+            if (existingCal?.target?.view === 'emails' && !hasScope(actor, 'emails:write')) {
+              fail('FORBIDDEN', '修改或删除邮件跟进日程需要邮件办理权限', 403);
+            }
+          }
+          if (type === 'task.save' && payload?.id && typeof payload?.assigneeId === 'string' && payload.assigneeId && payload.assigneeId !== actor.userId) {
+            const existingTask = visible.tasks.find(item => item.id === payload.id);
+            if (existingTask?.target?.view === 'emails') {
+              if (!hasScope(actor, 'emails:write') && !hasScope(actor, LINE_SUPERVISOR_SCOPE)) {
+                fail('FORBIDDEN', '转派邮件跟进待办需要邮件办理或主管权限', 403);
+              }
+              const msg = existingTask.target.id ? row.state.email?.messages.find(m => m.id === existingTask.target!.id) : undefined;
+              const acc = msg ? row.state.email?.accounts.find(a => a.id === msg.accountId) : undefined;
+              if (acc && !emailAccountAccessible(acc, payload.assigneeId)) {
+                fail('PRECONDITION', '目标负责人无权访问该邮箱，不能转派邮件待办', 422);
+              }
+            }
+            if (earlyScope && existingTask && existingTask.kind !== 'personal' && !hasScope(actor, LINE_SUPERVISOR_SCOPE) && !earlyScope.userIds.includes(payload.assigneeId)) {
+              fail('FORBIDDEN', '不能将业务待办转派给当前业务范围外的成员', 403);
+            }
+          }
           if (!isProposalCreate && type === 'notification.readAll') context.visibleNotificationIds = visible.notifications.map(item => item.id);
           if (type === 'review.escalate') {
             const reviewId = typeof payload?.reviewId === 'string' ? payload.reviewId.trim() : '';
@@ -4217,7 +4242,11 @@ export class MistRepository {
     return this.connectionTransaction(async db=>{
       const {actor,row}=await this.own(db,prior,workspaceId,'emails:write');
       const state=this.accessView(row, actor, scopeOf(row)).state;
-      const account=state.email?.accounts.find(a=>a.id===accountId);if(!account)fail('NOT_FOUND','邮箱不存在或无权查看',404);
+      const visibleAccount=state.email?.accounts.find(a=>a.id===accountId);
+      const managedShared=!visibleAccount&&hasScope(actor,'emails:admin')
+        ? row.state.email?.accounts.find(a=>a.id===accountId&&a.kind==='shared'&&!a.example&&!a.removed)
+        : undefined;
+      const account=visibleAccount??managedShared;if(!account)fail('NOT_FOUND','邮箱不存在或无权查看',404);
       return setReceiving(db,actor,workspaceId,account!,input,now,row.companyId??undefined);
     });
   }

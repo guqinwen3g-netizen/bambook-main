@@ -756,7 +756,7 @@ const QUOTATION_PROFIT_DROP_KEYS = new Set([
   'targetPercent', 'marginPercent', 'profitMargin', 'markupPercent',
   'marginFloor', 'minMarginPercent', 'strategyBasis', 'pricingTrialId', 'pricingTrialRefs',
 ]);
-const QUOTATION_PROFIT_TEXT_RE = /(?:目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|margin(?:\s+floor)?|markup|profit)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币))?/gi;
+const QUOTATION_PROFIT_TEXT_RE = /(?:(?:最低|目标)(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|margin(?:\s+floor)?|markup|profit)(?![A-Za-z-]))(?:\s*V\d+)?(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币))?/gi;
 const PRICING_STANDARD_DEVIATION_RE = /((?:低于|高于)(?:成衣|面料)?标准)\s*[+\-~≈]?\d[\d,]*(?:\.\d+)?%/g;
 export function maskQuotationProfitText(text: string): string {
   return text
@@ -1806,7 +1806,16 @@ export function maskTaxBase(next: MistState) {
     // 去掉到账流水 id：否则可凭 id 经资金归属等命令的提示拿到到账金额；勾稽编号与日期保留。
     receipts: (c.receipts || []).map(({ receiptId: _receipt, ...r }) => ({ ...r, receiptId: '', amount: 0, ...(r.reversed ? { reversed: { ...r.reversed, reason: '' } } : {}) })),
     lines: (c.lines || []).map(({ parts: _parts, inputTaxCap: _cap, excluded: _excluded, taxLimited: _limited, billTotalTaxable: _billTotal, ...l }) => ({ ...l, taxable: 0, rebate: 0 })) })) };
-  if (next.events?.some(e => e.entityType === 'rebate')) next.events = next.events.map(e => e.entityType === 'rebate' ? { ...e, text: maskTaxBaseText(e.text) } : e);
+  if (next.events?.some(e => e.entityType === 'rebate' || e.entityType === 'payable')) {
+    next.events = next.events.map(e => {
+      if (e.entityType === 'rebate') return { ...e, text: maskTaxBaseText(e.text) };
+      if (e.entityType === 'payable') {
+        const stripped = e.text.startsWith('核对票种：') ? e.text.replace(/\s*·\s*[\s\S]*$/, '') : e.text;
+        return { ...e, text: maskBillTaxBaseText(stripped) };
+      }
+      return e;
+    });
+  }
   // Agent 提议待执行命令参数均须剥离计税依据字段（taxAmount/taxRate）；退税提议说明与文本同步脱敏；应付票据提议说明按最小破坏原则脱敏税额/税率/未税口径（只改投影副本，不动原状态）。
   if (next.agentProposals?.length) next.agentProposals = next.agentProposals.map(p => {
     const cmd = isPlainObject(p.command) ? p.command : undefined;
@@ -2238,6 +2247,16 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     if (next.events?.some(isProcurementPriceEvent)) {
       next.events = next.events.map(e => isProcurementPriceEvent(e) ? { ...e, text: maskProcurementPriceText(e.text) } : e);
     }
+    const isProcurementPriceNotice = (n: MistState['notifications'][number]) => {
+      const view = (n.target as { view?: string } | undefined)?.view || '';
+      return view === 'procurement' || view === 'orders/detail' || view === 'inventory' || view === 'qc-workbench'
+        || /采购|委外|合同变更|退回供应商|供应商报价|询价/.test(n.title);
+    };
+    if (next.notifications?.some(isProcurementPriceNotice)) {
+      next.notifications = next.notifications.map(n => isProcurementPriceNotice(n)
+        ? { ...n, title: maskProcurementPriceText(n.title), ...(n.detail ? { detail: maskProcurementPriceText(n.detail) } : {}) }
+        : n);
+    }
     if (next.agentProposals?.length) {
       let changed = false;
       const projectedProposals = next.agentProposals.map(p => {
@@ -2427,6 +2446,13 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...(typeof m.subject === 'string' ? { subject: nextSubject } : {}),
           ...(typeof m.body === 'string' ? { body: nextBody } : {}),
           ...(contentMasked ? { contentMasked: true } : {}),
+          ...(Array.isArray(m.attachments) && m.attachments.length > 0 ? {
+            attachments: m.attachments.map(att => (
+              typeof att?.name === 'string'
+                ? { ...att, name: maskStructuredSharedText(att.name) as string }
+                : att
+            )),
+          } : {}),
           ...(m.analysis ? {
             analysis: {
               ...m.analysis,
@@ -2669,59 +2695,76 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       ? { ...n, title: maskQuotationCostText(n.title), ...(n.detail ? { detail: maskQuotationCostText(n.detail) } : {}) }
       : n);
   }
-  // 无 sensitive:profit 时与 agentRead 对齐：剥离报价审批定价试算引用、毛利详情、条目 marginFloor、核算快照毛利/加成字段与反馈 marginFloor。
-  if (!hasScope(actor, 'sensitive:profit' as PermissionScope) && next.market?.quotations?.length) {
-    const stripLineMarginFloor = <T extends Record<string, any>>(line: T): T => (
-      line && typeof line === 'object' && 'marginFloor' in line
-        ? (({ marginFloor: _mf, ...rest }) => rest)(line) as T
-        : line
-    );
-    const stripCostingSnapshotProfit = (snapshot: any) => {
-      if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return snapshot;
-      const out: any = { ...snapshot };
-      if (snapshot.input && typeof snapshot.input === 'object' && !Array.isArray(snapshot.input)) {
-        const { targetPercent: _tp, ...restInput } = snapshot.input;
-        out.input = {
-          ...restInput,
-          ...(typeof restInput.strategyBasis === 'string' && restInput.strategyBasis
-            ? { strategyBasis: maskQuotationProfitText(restInput.strategyBasis) }
-            : {}),
+  // 无 sensitive:profit 时与 agentRead 对齐：清空底线毛利率表、脱敏定价/报价动态与通知，并剥离报价审批定价试算引用、毛利详情、条目 marginFloor、核算快照毛利/加成字段与反馈 marginFloor。
+  if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
+    if (next.market) {
+      const stripLineMarginFloor = <T extends Record<string, any>>(line: T): T => (
+        line && typeof line === 'object' && 'marginFloor' in line
+          ? (({ marginFloor: _mf, ...rest }) => rest)(line) as T
+          : line
+      );
+      const stripCostingSnapshotProfit = (snapshot: any) => {
+        if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return snapshot;
+        const out: any = { ...snapshot };
+        if (snapshot.input && typeof snapshot.input === 'object' && !Array.isArray(snapshot.input)) {
+          const { targetPercent: _tp, ...restInput } = snapshot.input;
+          out.input = {
+            ...restInput,
+            ...(typeof restInput.strategyBasis === 'string' && restInput.strategyBasis
+              ? { strategyBasis: maskQuotationProfitText(restInput.strategyBasis) }
+              : {}),
+          };
+        }
+        if (snapshot.result && typeof snapshot.result === 'object' && !Array.isArray(snapshot.result)) {
+          const {
+            marginPercent: _mp,
+            profitMargin: _pm,
+            markupPercent: _mk,
+            targetPercent: _rtp,
+            ...restResult
+          } = snapshot.result;
+          out.result = restResult;
+        }
+        if (snapshot.target && typeof snapshot.target === 'object' && snapshot.target.line) {
+          out.target = { ...snapshot.target, line: stripLineMarginFloor(snapshot.target.line) };
+        }
+        return out;
+      };
+      if (next.market.quotations?.length) {
+        next.market = {
+          ...next.market,
+          quotations: next.market.quotations.map(q => ({
+            ...q,
+            ...(Array.isArray(q.lines) ? { lines: q.lines.map(stripLineMarginFloor) } : {}),
+            ...(Array.isArray(q.costingSnapshots) ? { costingSnapshots: q.costingSnapshots.map(stripCostingSnapshotProfit) } : {}),
+            ...(Array.isArray(q.feedback)
+              ? {
+                  feedback: q.feedback.map(entry => (
+                    entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+                      ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
+                      : entry
+                  )),
+                }
+              : {}),
+            ...(q.approval ? { approval: stripApprovalMarginDetails(q.approval) } : {}),
+            ...(Array.isArray(q.approvalHistory) ? { approvalHistory: q.approvalHistory.map(stripApprovalMarginDetails) } : {}),
+          })),
         };
       }
-      if (snapshot.result && typeof snapshot.result === 'object' && !Array.isArray(snapshot.result)) {
-        const {
-          marginPercent: _mp,
-          profitMargin: _pm,
-          markupPercent: _mk,
-          targetPercent: _rtp,
-          ...restResult
-        } = snapshot.result;
-        out.result = restResult;
-      }
-      if (snapshot.target && typeof snapshot.target === 'object' && snapshot.target.line) {
-        out.target = { ...snapshot.target, line: stripLineMarginFloor(snapshot.target.line) };
-      }
-      return out;
-    };
-    next.market = {
-      ...next.market,
-      quotations: next.market.quotations.map(q => ({
-        ...q,
-        ...(Array.isArray(q.lines) ? { lines: q.lines.map(stripLineMarginFloor) } : {}),
-        ...(Array.isArray(q.costingSnapshots) ? { costingSnapshots: q.costingSnapshots.map(stripCostingSnapshotProfit) } : {}),
-        ...(Array.isArray(q.feedback)
-          ? {
-              feedback: q.feedback.map(entry => (
-                entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
-                  ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
-                  : entry
-              )),
-            }
-          : {}),
-        ...(q.approval ? { approval: stripApprovalMarginDetails(q.approval) } : {}),
-        ...(Array.isArray(q.approvalHistory) ? { approvalHistory: q.approvalHistory.map(stripApprovalMarginDetails) } : {}),
-      })),
-    };
+    }
+    if (next.events?.some(e => e.entityType === 'pricing' || e.entityType === 'quotation')) {
+      next.events = next.events.map(e => (e.entityType === 'pricing' || e.entityType === 'quotation')
+        ? { ...e, text: maskQuotationProfitText(e.text) }
+        : e);
+    }
+    if (next.notifications?.some(n => { const view = (n.target as { view?: string } | undefined)?.view; return view === 'quotations' || view === 'pricing'; })) {
+      next.notifications = next.notifications.map(n => {
+        const view = (n.target as { view?: string } | undefined)?.view;
+        return view === 'quotations' || view === 'pricing'
+          ? { ...n, title: maskQuotationProfitText(n.title), ...(n.detail ? { detail: maskQuotationProfitText(n.detail) } : {}) }
+          : n;
+      });
+    }
   }
   // BOM 成本脱敏：仅对无 sensitive:cost 且无 bom:write / bom:admin / reports:admin 的只读岗位（如后勤）掩码单位成本、人工与总成本。
   if (!canReadBomCost(actor) && next.platform?.boms?.length) {

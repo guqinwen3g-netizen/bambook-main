@@ -15,9 +15,11 @@ export class MistFileIntegrityError extends MistApiError {
 export type MistStoredFile = { id: string; name: string; mimeType: string; size: number; storageKey: string; createdAt: string; uploadedBy?: string; /** Server-computed content identity; existing archived files may not have it. */ sha256?: string };
 export function validateFileInput(input: MistFileInput) {
   if (!Buffer.isBuffer(input.bytes) || input.bytes.length < 1 || input.bytes.length > MIST_FILE_MAX_BYTES) fail('INVALID_FILE', '请上传一个不超过50MiB的实际文件', 400);
-  const name = path.basename(input.name.replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
-  if (!name || name === '.' || name === '..' || name.length > 180) fail('INVALID_FILE', '文件名无效或过长', 400);
-  return { name, mimeType: typeof input.mimeType === 'string' && input.mimeType.length <= 160 && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(input.mimeType) ? input.mimeType : 'application/octet-stream', size: input.bytes.length, sha256: createHash('sha256').update(input.bytes).digest('hex') };
+  const rawName = path.basename(input.name.replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!rawName || rawName.length > 720) fail('INVALID_FILE', '文件名无效或过长', 400);
+  const displayName = input.multipartFilename ? multipartDisplayName(rawName) : rawName;
+  if (!displayName || displayName === '.' || displayName === '..' || displayName.length > 180) fail('INVALID_FILE', '文件名无效或过长', 400);
+  return { name: rawName, mimeType: typeof input.mimeType === 'string' && input.mimeType.length <= 160 && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(input.mimeType) ? input.mimeType : 'application/octet-stream', size: input.bytes.length, sha256: createHash('sha256').update(input.bytes).digest('hex') };
 }
 /** Decode only stored multipart display names; keep raw validation metadata stable for request replay. */
 function multipartDisplayName(name: string): string {

@@ -83,6 +83,7 @@ export async function observeMailState(session: MailImapSession, messages: Email
     else groups.set(m.remote!.folder, [m]);
   }
   for (const [path, group] of groups) {
+    if (session.destroyed) break;
     let box: { uidValidity: number; uidNext: number };
     let metadata: Array<{ uid: number; seen: boolean; starred: boolean }>;
     try {
@@ -94,10 +95,12 @@ export async function observeMailState(session: MailImapSession, messages: Email
       await check();
       if (isFatalObserveError(folderError)) throw folderError;
       console.warn('[mail-state] observe folder failed', { path, code: typeof folderError?.code === 'string' ? folderError.code : 'UNKNOWN' });
+      if (session.destroyed) break;
       continue;
     }
     const rows = new Map(metadata.map(r => [r.uid,r]));
     for (const m of group) {
+      if (session.destroyed) break;
       const r = rows.get(m.remote!.uid);
       if (m.remote!.uidValidity === box.uidValidity && r) {
         observations.push({id:m.id,expected:m.remote!,remote:m.remote!,folder:m.remoteState?.folder || folders.find(f=>f.remote===path)?.folder || m.folder,read:r.seen,starred:r.starred});
@@ -109,6 +112,7 @@ export async function observeMailState(session: MailImapSession, messages: Email
         } catch (locateError: any) {
           await check();
           if (isFatalObserveError(locateError)) throw locateError;
+          if (session.destroyed) break;
           if (locateError?.code === 'MAIL_OBSERVE_BUDGET') continue;
           console.warn('[mail-state] locate during observe failed', { path, code: typeof locateError?.code === 'string' ? locateError.code : 'UNKNOWN' });
         }
