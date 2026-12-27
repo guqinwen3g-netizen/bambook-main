@@ -1,3 +1,4 @@
+import http from 'node:http';
 import net from 'node:net';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -332,12 +333,48 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
     process.env.JWT_SECRET = 's'.repeat(48);
     const app = createMistServer(makeDb(), { build: 'precheck-build' });
 
-    // Oversized / malformed JSON on platform host hitting company Mist route (via /bambook prefix) -> 403 before 400/413
-    const crossEntry = await request(app)
-      .post('/bambook/api/mist/mcp')
-      .set('Host', 'bambook-admin.sylway.cloud')
-      .set('Content-Type', 'application/json')
-      .send('{"broken":' + 'x'.repeat(5 * 1024 * 1024));
+    // Oversized / malformed JSON (>4mb) on platform host hitting company Mist route (via /bambook prefix) -> 403 before 400/413.
+    // Use raw http.request so early server 403+close while client is still streaming >4MB never flakes with superagent write EPIPE/ECONNRESET.
+    const crossEntry = await new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const srv = app.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        const payload = Buffer.from('{"broken":' + 'x'.repeat(5 * 1024 * 1024));
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            method: 'POST',
+            path: '/bambook/api/mist/mcp',
+            headers: {
+              Host: 'bambook-admin.sylway.cloud',
+              'Content-Type': 'application/json',
+              'Content-Length': String(payload.length),
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c) => chunks.push(Buffer.from(c)));
+            res.on('end', () => {
+              srv.close(() => {
+                try {
+                  resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+                } catch (err) {
+                  reject(err);
+                }
+              });
+            });
+          },
+        );
+        req.on('error', (err: NodeJS.ErrnoException) => {
+          // Server may close the socket right after sending 403 before draining the 5MB body.
+          if (err.code !== 'EPIPE' && err.code !== 'ECONNRESET') {
+            srv.close(() => reject(err));
+          }
+        });
+        req.end(payload);
+      });
+    });
     expect(crossEntry.status).toBe(403);
     expect(crossEntry.body.error).toBe('COMPANY_ENTRY_ONLY');
 

@@ -355,10 +355,13 @@ export class CodexSubscriptionService {
 
   private scheduleTerminalPrune(session: LoginSession) {
     if (session.pruneTimer) return;
-    session.pruneTimer = this.schedule(() => {
+    // Use real wall-clock timer (not injected poll scheduler) so test poll loops do not prematurely evict terminal views.
+    const t = setTimeout(() => {
       session.pruneTimer = null;
       if (this.logins.get(session.id) === session) this.logins.delete(session.id);
     }, TERMINAL_LOGIN_TTL_MS);
+    t.unref?.();
+    session.pruneTimer = t;
   }
 
   private cancel(session: LoginSession) {
