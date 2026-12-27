@@ -36,8 +36,8 @@ function normalizedPath(url: string): string {
   return (url.split('?')[0] || '/').toLowerCase().replace(/\/{2,}/g, '/').replace(/^\/bambook(?=\/api(?:\/|$))/, '');
 }
 const API_PATH = /^\/api(?:\/|$)/;
-/** 待改密时 /api 下默认拒绝，仅放行 /api/auth/* 与 /api/health；/api 以外只有静态资源与 SPA。 */
-const PASSWORD_CHANGE_ALLOWED = /^\/api\/(?:auth(?:\/|$)|health\/?$)/;
+/** 待改密时 /api 下默认拒绝，仅放行登录/本人态/改密/登出/健康检查（严禁放行改邮箱等敏感修改接口）；/api 以外只有静态资源与 SPA。 */
+const PASSWORD_CHANGE_ALLOWED = /^\/api\/(?:auth\/(?:me|change-password|logout|logout-all|login|refresh|csrf-token)\/?$|health\/?$)/;
 export function passwordChangeRequiredMessage(reason: unknown): string {
   return reason === 'initial' || reason === 'invite' ? '首次登录请先修改初始密码。' : '管理员已重置你的密码，请先修改登录密码。';
 }

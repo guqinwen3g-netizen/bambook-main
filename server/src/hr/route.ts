@@ -258,11 +258,12 @@ export function createHRRouter(options: HRRouterOptions) {
       const departments = await prisma.department.findMany({
         where: { status: 'active' },
         orderBy: { name: 'asc' },
+        take: 1000,
       });
 
       // 公司岗位 = 权限角色；旧 JobPosition 只用于显示历史在职变动里的原岗位名称。
-      const jobs = companyId ? await options.prisma.role.findMany({ where: { companyId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }) : [];
-      const legacy = companyId ? await options.prisma.jobPosition.findMany({ where: { department: { companyId } }, select: { id: true, title: true } }) : [];
+      const jobs = companyId ? await options.prisma.role.findMany({ where: { companyId }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 1000 }) : [];
+      const legacy = companyId ? await options.prisma.jobPosition.findMany({ where: { department: { companyId } }, select: { id: true, title: true }, take: 1000 }) : [];
 
       res.json({
         ok: true,
@@ -698,13 +699,14 @@ export function createHRRouter(options: HRRouterOptions) {
       const memberships = await prisma.teamMember.findMany({
         where: { userId: actor.userId, leftAt: null, team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) } },
         include: { team: true },
+        take: 500,
       });
       const rows = memberships.map((m: any) => m.team).filter(Boolean);
-      const roster = rows.length ? await prisma.teamMember.findMany({ where: { teamId: { in: rows.map((t: any) => t.id) }, leftAt: null }, select: { teamId: true, userId: true, joinedAt: true }, orderBy: { joinedAt: 'asc' } }) : [];
+      const roster = rows.length ? await prisma.teamMember.findMany({ where: { teamId: { in: rows.map((t: any) => t.id) }, leftAt: null }, select: { teamId: true, userId: true, joinedAt: true }, orderBy: { joinedAt: 'asc' }, take: 2000 }) : [];
       // companyHrClient filters userAccount to active memberships in the current company.
       const userIds = [...new Set(roster.map((m: any) => m.userId as string))];
       const people = new Map<string, { id: string; name: string; avatarUrl?: string }>();
-      if (userIds.length) for (const u of await prisma.userAccount.findMany({ where: { id: { in: userIds }, status: 'active', deletedAt: null }, select: { id: true, displayName: true, avatarUrl: true } })) people.set(u.id, { id: u.id, name: u.displayName || u.id, ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}) });
+      if (userIds.length) for (const u of await prisma.userAccount.findMany({ where: { id: { in: userIds }, status: 'active', deletedAt: null }, select: { id: true, displayName: true, avatarUrl: true }, take: 2000 })) people.set(u.id, { id: u.id, name: u.displayName || u.id, ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}) });
       const teams = rows.map((t: any) => ({ id: t.id, name: t.name, description: t.description, leaderId: t.leaderId, status: t.status,
         members: roster.filter((m: any) => m.teamId === t.id && people.has(m.userId)).map((m: any) => people.get(m.userId)!) }));
       res.json({ ok: true, teams });
@@ -789,7 +791,7 @@ export function createHRRouter(options: HRRouterOptions) {
   const hr = createHrService(prisma);
   const employment = (req: Request) => {
     const actor = extractActorFromRequest(req);
-    return actor?.companyId ? createCompanyEmploymentService(options.prisma, actor.companyId, actor.userId, { canAssignJobs: hasScope(actor, 'users:admin') }) : hr;
+    return actor?.companyId ? createCompanyEmploymentService(options.prisma, actor.companyId, actor.userId, { canAssignJobs: hasScope(actor, 'users:admin'), actorIsPlatformCompany: actor.platformCompany?.companyId === actor.companyId }) : hr;
   };
 
   /**

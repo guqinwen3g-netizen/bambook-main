@@ -86,7 +86,7 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
       let row = await findWorkspace(db, companyId);
       const hash = createHash('sha256').update(stable({ actorId: user.id, companyId, revision: input.expectedRevision, patch: input.patch })).digest('hex');
       if (row) {
-        await db.$queryRawUnsafe('SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid FOR UPDATE', row.id);
+        await db.$queryRawUnsafe('SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid FOR NO KEY UPDATE', row.id);
         row = await db.mistWorkspace.findFirst({ where: { id: row.id, companyId } });
         const previous = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId: row.id, requestId: input.requestId } } });
         if (previous) {

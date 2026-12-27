@@ -568,12 +568,19 @@ export function createHrService(prisma: PrismaClient) {
       // K2 离职自动停账号（批次二）：进入终态（Resigned/Terminated）即停用系统账号。
       let disabled = false;
       if ((targetStatus === 'Resigned' || targetStatus === 'Terminated') && user.status !== 'disabled') {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+        }
+        const freshUser = typeof tx.userAccount.findUnique === 'function'
+          ? await tx.userAccount.findUnique({ where: { id: input.userId }, select: { status: true, metadata: true } })
+          : user;
+        const latestMeta = freshUser?.metadata ?? user.metadata;
         await tx.userAccount.update({
           where: { id: input.userId },
           data: {
             status: 'disabled',
             metadata: {
-              ...revokeAllSessions(user.metadata),
+              ...revokeAllSessions(latestMeta),
               disabledAt: new Date().toISOString(),
               disabledBy: actorId || 'system',
               disabledReason: input.type === 'Resign' ? 'resignation' : 'termination',
@@ -588,7 +595,13 @@ export function createHrService(prisma: PrismaClient) {
       let reenabled = false;
       if (input.type === 'Onboard' && (REHIRE_FROM as readonly string[]).includes(prevStatus)
           && user.status !== 'active') {
-        const { disabledAt: _disabledAt, disabledReason: _disabledReason, disabledBy: _disabledBy, ...cleanMeta } = revokeAllSessions(user.metadata);
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+        }
+        const freshUser = typeof tx.userAccount.findUnique === 'function'
+          ? await tx.userAccount.findUnique({ where: { id: input.userId }, select: { status: true, metadata: true } })
+          : user;
+        const { disabledAt: _disabledAt, disabledReason: _disabledReason, disabledBy: _disabledBy, ...cleanMeta } = revokeAllSessions(freshUser?.metadata ?? user.metadata);
         await tx.userAccount.update({
           where: { id: input.userId },
           data: {

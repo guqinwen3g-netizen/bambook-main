@@ -99,6 +99,9 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
       if (req.params.id === actor.userId && status !== 'active') { res.status(409).json({ ok: false, message: '不能停用当前登录的平台账号。' }); return; }
       const result = await db.$transaction(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${req.params.id} FOR NO KEY UPDATE`;
+        }
         const where = { platformRole: 'platform_admin', deletedAt: null, companyMembers: { none: {} }, roles: { none: {} } };
         const account = await tx.userAccount.findFirst({ where: { ...where, id: req.params.id } });
         if (!account) return 'missing';

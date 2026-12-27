@@ -521,7 +521,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       const joined = await options.prisma.$transaction(async tx => {
         // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', companyId);
-        await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 FOR UPDATE', user.id);
+        await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 FOR NO KEY UPDATE', user.id);
         const current = await tx.company.findUnique({ where: { id: companyId } });
         if (!current) return 'company_not_found';
         if (current.status !== 'active') return 'inactive';
@@ -566,7 +566,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       const outcome = await options.prisma.$transaction(async tx => {
         // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', companyId);
-        await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 FOR UPDATE', userId);
+        await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 FOR NO KEY UPDATE', userId);
         const membership = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId, userId } } });
         if (!membership) return 'not_found';
         if (membership.status === 'left') return 'already_left';

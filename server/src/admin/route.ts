@@ -469,7 +469,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
       const subPath = normalizeGuardPath(req.path);
       const restoreCompanyAccess = req.method === 'PATCH' && subPath === '/' && req.body?.status === 'active' && Object.keys(req.body).length === 1;
-      if (links.length > 1 && req.method !== 'GET' && !subPath.endsWith('/roles') && !subPath.endsWith('/disable-account') && !restoreCompanyAccess) return res.status(403).json({ ok: false, error: 'PLATFORM_ACCOUNT_REQUIRED', message: '跨公司账号的身份资料由本人或平台管理员维护。' });
+      const isPlatformCompanyActor = Boolean((req as any).actor?.platformCompany?.companyId === companyId);
+      if (links.length > 1 && !isPlatformCompanyActor && req.method !== 'GET' && !subPath.endsWith('/roles') && !subPath.endsWith('/disable-account') && !restoreCompanyAccess) return res.status(403).json({ ok: false, error: 'PLATFORM_ACCOUNT_REQUIRED', message: '跨公司账号的身份资料由本人或平台管理员维护。' });
       return next();
     } catch {
       return res.status(503).json({ ok: false, error: 'COMPANY_CHECK_FAILED', message: '暂时无法核对该账号所属公司，请稍后重试。' });
@@ -547,6 +548,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       where: { status: 'active', ...(companyId ? { companyId } : {}) },
       orderBy: { name: 'asc' },
       select: { id: true, name: true, parentId: true, headId: true, updatedAt: true },
+      take: 1000,
     });
     const capabilities = { canAppointInitialGeneralManager: !!companyId &&
       await initialGeneralManagerEligibility(options.prisma, companyId, extractActorFromRequest(req)!.userId) === 'allowed' };
@@ -656,7 +658,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
         }
         if (existing) {
           if (typeof (tx as any).$queryRaw === 'function') {
-            await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${existing.id} FOR UPDATE`;
+            await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${existing.id} FOR NO KEY UPDATE`;
           }
           currentExisting = typeof tx.userAccount?.findUnique === 'function'
             ? await tx.userAccount.findUnique({ where: { id: existing.id } })
@@ -837,7 +839,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     let duplicateEmail = false;
     const runUpdate = async (tx: any) => {
       if (typeof tx.$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
       }
       let previousEmail: string | null | undefined;
       const updateData: any = { ...data };
@@ -907,7 +909,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     let notFound = false;
     const runReset = async (tx: any) => {
       if (typeof tx.$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
       }
       const current = await tx.userAccount.findUnique({ where: { id }, select: { metadata: true, email: true } });
       if (!current) {
@@ -983,7 +985,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     let notFound = false;
     const runDisable = async (tx: any) => {
       if (typeof tx.$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
       }
       const target = await tx.userAccount.findUnique({ where: { id } });
       if (!target) {
@@ -1044,7 +1046,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
           await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
         }
         if (typeof tx.$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
         }
         // 公司最后管理员 / 总经理保护：锁定 Company 行后再计数，防并发抹除最后一位总经理或管理员账号
         if (companyId) {
@@ -1249,7 +1251,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
         await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${approvingCompanyId}::uuid FOR NO KEY UPDATE`;
       }
       if (typeof (tx as any).$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
       }
       const current = await tx.userAccount.findUnique({ where: { id } });
       if (current?.status !== 'pending') throw Object.assign(new Error('该用户不在待审批状态。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
@@ -1360,7 +1362,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const rejectingCompanyId = actorCompanyId(req);
     const runReject = async (tx: any) => {
       if (typeof tx.$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
       }
       const current = typeof tx.userAccount?.findUnique === 'function'
         ? await tx.userAccount.findUnique({ where: { id } })
@@ -1433,7 +1435,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     try {
       await options.prisma.$transaction(async (tx) => {
         if (typeof (tx as any).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
         }
         const current = typeof tx.userAccount?.findUnique === 'function'
           ? await tx.userAccount.findUnique({ where: { id }, select: { id: true, primaryDeptId: true } })

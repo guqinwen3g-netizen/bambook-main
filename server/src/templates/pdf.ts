@@ -96,6 +96,8 @@ export class Semaphore {
 }
 
 const renderSemaphore = new Semaphore(MAX_CONCURRENT_PDF_RENDERS, MAX_PDF_QUEUE, PDF_QUEUE_TIMEOUT_MS);
+/** 预览通道独立并发闸门：最多占 1 路渲染 + 4 排队，防止大量 preview.pdf 预览请求饿死写侧正式单据签发。 */
+const previewRenderSemaphore = new Semaphore(1, 4, 10_000);
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -251,6 +253,8 @@ export interface PdfRenderOptions {
   printBackground?: boolean;
   /** 单步渲染超时（毫秒），默认 25000ms */
   timeoutMs?: number;
+  /** 渲染通道：'preview' 受限于独立 1 并发预览闸门，防止读预览请求饿死写侧正式单据生成。 */
+  lane?: 'write' | 'preview';
 }
 
 export interface PdfRenderResult {
@@ -281,7 +285,14 @@ export async function renderHtmlToPdf(
       413,
     );
   }
-  const release = await renderSemaphore.acquire();
+  const releasePreview = options.lane === 'preview' ? await previewRenderSemaphore.acquire() : undefined;
+  let release: (() => void) | undefined;
+  try {
+    release = await renderSemaphore.acquire();
+  } catch (err) {
+    releasePreview?.();
+    throw err;
+  }
   const timeoutMs = options.timeoutMs ?? PDF_OPERATION_TIMEOUT_MS;
   let browser: any = null;
   let context: any = null;
@@ -367,6 +378,7 @@ export async function renderHtmlToPdf(
       if (context) await withTimeout(Promise.resolve().then(() => context.close?.()), PDF_CLOSE_TIMEOUT_MS, 'context.close').catch(() => {});
     } finally {
       release();
+      releasePreview?.();
       scheduleIdleClose();
     }
   }

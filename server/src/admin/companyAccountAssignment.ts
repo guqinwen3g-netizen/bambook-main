@@ -36,7 +36,7 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     if (input.actorIsPlatform && (!platformActor || platformActor.platformRole !== 'platform_admin' || platformActor.status !== 'active' || platformActor.deletedAt != null)) throw new CompanyAccountError('平台管理权限已失效。', 403, 'FORBIDDEN');
     // 使用 FOR NO KEY UPDATE 串行化本公司写操作，同时避免与 AuditLog 等子表外键 INSERT 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
     await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${input.companyId}::uuid FOR NO KEY UPDATE`;
-    await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
     const target = await tx.userAccount.findUnique({ where: { id: input.userId } });
     const member = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: input.companyId, userId: input.userId } } });
     if (!target || !member || !['active', 'pending', 'suspended'].includes(member.status)) throw new CompanyAccountError('账号不存在。', 404, 'NOT_FOUND');

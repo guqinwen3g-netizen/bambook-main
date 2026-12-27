@@ -121,7 +121,7 @@ describe('W175-BE-AdminHardening', () => {
     for (const [arg] of prisma.userAccount.findUnique.mock.calls) {
       expect(arg.select).toEqual({ platformRole: true });
     }
-    expect(callOrder[0]).toContain('FOR UPDATE');
+    expect(callOrder[0]).toContain('FOR NO KEY UPDATE');
     expect(callOrder[1]).toBe('tx.findUnique');
     expect(callOrder[2]).toBe('tx.update');
     expect(tx.userAccount.update).toHaveBeenCalledWith({
@@ -448,7 +448,7 @@ describe('W175-BE-AdminHardening', () => {
     expect(queries[0]).toContain('"Company"');
     expect(queries[0]).toContain('FOR NO KEY UPDATE');
     expect(queries[1]).toContain('"UserAccount"');
-    expect(queries[1]).toContain('FOR UPDATE');
+    expect(queries[1]).toContain('FOR NO KEY UPDATE');
   });
 
   it('[P2-10] POST /users/:id/reject validates reason and POST /permissions validates description', async () => {

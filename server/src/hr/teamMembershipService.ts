@@ -29,7 +29,7 @@ export async function addExistingTeamMember(prisma: PrismaClient, teamId: string
   if (typeof userId !== 'string' || !userId) throw new OrganizationError('请选择已有用户。');
   return prisma.$transaction(async tx => {
     // Serialize membership changes while preserving the unique user/team pair.
-    await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${userId} FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${userId} FOR NO KEY UPDATE`;
     const team = await activeTeam(tx, teamId);
     const companyId = currentCompanyId();
     const user = companyId ? await tx.userAccount.findFirst({where:{id:userId,companyMembers:{some:{companyId,status:'active'}}}}) : await tx.userAccount.findUnique({ where: { id: userId } });

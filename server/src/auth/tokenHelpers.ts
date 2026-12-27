@@ -154,7 +154,7 @@ export async function buildLoadedAuthTokenPayload(prisma: PrismaClient, user: an
   if (activeSupport) {
     const acting = await platformCompanyUser(prisma, user, activeSupport, companyId === undefined ? activeSupport.companyId : companyId);
     const payload = buildAuthTokenPayload(acting, activeSupport.companyId);
-    return { ...payload, platformCompany: activeSupport, ...departmentAuthorization(acting, payload.roleIds || [], payload.permissions), authorizationLoaded: true };
+    return { ...payload, platformCompany: activeSupport, ...departmentAuthorization(acting, payload.roleIds || [], payload.permissions, activeSupport.companyId), authorizationLoaded: true };
   }
   if (!Array.isArray(user.roles) || user.roles.some((ur: any) => !Array.isArray(ur.role?.permissions))) {
     throw new Error('AUTHORIZATION_ROLE_TREE_NOT_LOADED');
@@ -166,7 +166,7 @@ export async function buildLoadedAuthTokenPayload(prisma: PrismaClient, user: an
   user = companyScopedUser(user, scopedCompany);
   const platformOnly = !scopedCompany && user.platformRole === 'platform_admin';
   const permissions = platformOnly ? [] : await loadEffectivePermissionScopes(prisma, user.id, payload.permissions, scopedCompany);
-  return { ...payload, ...(platformOnly ? { platformOnly: true } : {}), ...departmentAuthorization(user, payload.roleIds || [], permissions), authorizationLoaded: true };
+  return { ...payload, ...(platformOnly ? { platformOnly: true } : {}), ...departmentAuthorization(user, payload.roleIds || [], permissions, scopedCompany), authorizationLoaded: true };
 }
 
 /**

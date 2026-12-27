@@ -347,7 +347,7 @@ describe('POST /admin/users/:id/approve 席位并发锁与有效用户口径', (
 
     expect(res.status).toBe(200);
     const companyLockIdx = f.rawSqlCalls.findIndex(sql => sql.includes('FROM "Company"') && sql.includes('FOR NO KEY UPDATE'));
-    const userLockIdx = f.rawSqlCalls.findIndex(sql => sql.includes('FROM "UserAccount"') && sql.includes('FOR UPDATE'));
+    const userLockIdx = f.rawSqlCalls.findIndex(sql => sql.includes('FROM "UserAccount"') && sql.includes('FOR NO KEY UPDATE'));
     expect(companyLockIdx).toBeGreaterThanOrEqual(0);
     expect(userLockIdx).toBeGreaterThan(companyLockIdx);
     expect(f.tx.companyMember.count).toHaveBeenCalledWith({

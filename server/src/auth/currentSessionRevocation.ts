@@ -37,9 +37,20 @@ export function targetFromLogoutTicket(signer:Signer,ticket:string):LogoutTarget
  if(typeof target.id!=='string'||!(/^[a-f0-9]{64}$/).test(target.id)||typeof target.userId!=='string'||!target.userId||!Number.isSafeInteger(target.until)||target.until<=0||!Number.isFinite(new Date(target.until*1000).getTime()))throw Error('invalid logout target');
  return{id:target.id,userId:target.userId,expiresAt:new Date(target.until*1000)};
 }
+const REVOCATION_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+let lastRevocationPruneAt = 0;
+
 export async function revokeLogoutTarget(store:Store,target:LogoutTarget):Promise<void>{
  // Native INSERT ... ON CONFLICT avoids read/create races between repeated logout requests.
  await store.authSessionRevocation.createMany({data:[target],skipDuplicates:true});
+ const now = Date.now();
+ if (now - lastRevocationPruneAt >= REVOCATION_PRUNE_INTERVAL_MS && typeof (store.authSessionRevocation as { deleteMany?: unknown }).deleteMany === 'function') {
+  lastRevocationPruneAt = now;
+  void Promise.resolve(
+   (store.authSessionRevocation as unknown as { deleteMany: (args: { where: { expiresAt: { lt: Date } } }) => unknown })
+    .deleteMany({ where: { expiresAt: { lt: new Date(now) } } }),
+  ).catch(() => undefined);
+ }
 }
 export async function revokeCurrentSession(store:Store,claims:Claims,token:string):Promise<void>{
  const target=currentLogoutTarget(claims,token);if(target)await revokeLogoutTarget(store,target);

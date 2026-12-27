@@ -101,8 +101,9 @@ describe('relation write handoff uses current membership when requested', () => 
   function sharedDb() {
     return makePrisma({
       relationFindFirst: vi.fn().mockResolvedValue({ ownerId: 'other', departmentId: 'other-dept', salesRepIds: [] }),
-      grantFindMany: vi.fn().mockResolvedValue([{ entityId: 'REL_SHARED' }]),
-      grantFindFirst: vi.fn().mockResolvedValue({ permission: 'read+followup' }),
+      grantFindMany: vi.fn().mockImplementation(async ({ select }: any) => (
+        select?.permission ? [{ permission: 'read+followup' }] : [{ entityId: 'REL_SHARED' }]
+      )),
     });
   }
   it('leaving a team blocks a fresh handoff even with a warm positive read cache and an active team grant', async () => {
@@ -556,8 +557,9 @@ describe('resolveRelationAccess 档位解析', () => {
     const prisma = makePrisma({
       relationFindFirst: vi.fn().mockResolvedValue({ id: 'REL__2', ownerId: 'user_x', departmentId: 'dept_9', salesRepIds: [] }),
       teamMemberFindMany: vi.fn().mockResolvedValue([{ teamId: 'team_1' }]),
-      grantFindMany: vi.fn().mockResolvedValue([{ entityId: 'REL__2' }]),
-      grantFindFirst: vi.fn().mockResolvedValue({ permission: 'read+followup' }),
+      grantFindMany: vi.fn().mockImplementation(async ({ select }: any) => (
+        select?.permission ? [{ permission: 'read+followup' }] : [{ entityId: 'REL__2' }]
+      )),
     });
     const svc = createTeamShareService(prisma);
     const mode = await svc.resolveRelationAccess(MANAGER, 'REL__2');
@@ -721,6 +723,7 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(teamMemberFindMany).toHaveBeenCalledWith({
       where: { userId: 'user_1', leftAt: null, team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } } },
       select: { teamId: true },
+      take: 2000,
     });
     expect(grantFindMany).not.toHaveBeenCalled();
   });
@@ -763,13 +766,13 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
   });
 
   it('W163 P2: getMyTeamSharesForEntities & resolveRelationAccess filter team.status=active', async () => {
-    const grantFindMany = vi.fn().mockResolvedValue([{ entityId: 'REL__2' }]);
-    const grantFindFirst = vi.fn().mockResolvedValue({ permission: 'read' });
+    const grantFindMany = vi.fn().mockImplementation(async ({ select }: any) => (
+      select?.permission ? [{ permission: 'read' }] : [{ entityId: 'REL__2' }]
+    ));
     const prisma = makePrisma({
       relationFindFirst: vi.fn().mockResolvedValue({ id: 'REL__2', ownerId: 'user_other', departmentId: 'dept_9', salesRepIds: [] }),
       teamMemberFindMany: vi.fn().mockResolvedValue([{ teamId: 'team_1' }]),
       grantFindMany,
-      grantFindFirst,
     });
     const svc = createTeamShareService(prisma);
 
@@ -785,7 +788,7 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     }));
 
     expect(await svc.resolveRelationAccess(MANAGER, 'REL__2', { fresh: true })).toBe('team-read');
-    expect(grantFindFirst).toHaveBeenCalledWith(expect.objectContaining({
+    expect(grantFindMany).toHaveBeenLastCalledWith(expect.objectContaining({
       where: {
         entityId: 'REL__2',
         entityType: 'relation',
@@ -793,6 +796,8 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
         team: { deletedAt: null, status: 'active' },
         teamId: { in: ['team_1'] },
       },
+      select: { permission: true },
+      take: 100,
     }));
   });
 
@@ -809,6 +814,7 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(teamMemberFindMany).toHaveBeenCalledWith({
       where: { userId: 'user_1', leftAt: null, team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } } },
       select: { teamId: true },
+      take: 2000,
     });
     expect(grantFindMany).toHaveBeenCalledWith({
       where: {
@@ -818,6 +824,7 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
         team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } },
       },
       select: { entityId: true },
+      take: 5000,
     });
   });
 });

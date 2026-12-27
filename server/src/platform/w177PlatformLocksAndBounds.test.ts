@@ -218,7 +218,7 @@ describe('W177 platform locks, bounds, races, pagination and redaction', () => {
       expect(res.status).toBe(200);
       expect(f.rawSqlCalls).toHaveLength(2);
       expect(f.rawSqlCalls[0]).toMatch(/FROM "Company".*FOR NO KEY UPDATE/);
-      expect(f.rawSqlCalls[1]).toMatch(/FROM "UserAccount".*FOR UPDATE/);
+      expect(f.rawSqlCalls[1]).toMatch(/FROM "UserAccount".*FOR NO KEY UPDATE/);
     });
 
     it('DELETE /companies/:id/members/:userId locks Company FOR NO KEY UPDATE then UserAccount FOR UPDATE', async () => {
@@ -227,7 +227,7 @@ describe('W177 platform locks, bounds, races, pagination and redaction', () => {
       expect(res.status).toBe(200);
       expect(f.rawSqlCalls).toHaveLength(2);
       expect(f.rawSqlCalls[0]).toMatch(/FROM "Company".*FOR NO KEY UPDATE/);
-      expect(f.rawSqlCalls[1]).toMatch(/FROM "UserAccount".*FOR UPDATE/);
+      expect(f.rawSqlCalls[1]).toMatch(/FROM "UserAccount".*FOR NO KEY UPDATE/);
     });
 
     it('companySettings.update locks Company FOR NO KEY UPDATE', async () => {

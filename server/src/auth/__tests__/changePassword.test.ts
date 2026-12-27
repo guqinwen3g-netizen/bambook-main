@@ -132,7 +132,7 @@ it('改密在事务内用 FOR UPDATE 重读合并并发 metadata（不将 bcrypt
     expect(events.indexOf('bcrypt:compare')).toBeLessThan(txBeginIdx);
     expect(events.indexOf('bcrypt:hash')).toBeGreaterThanOrEqual(0);
     expect(events.indexOf('bcrypt:hash')).toBeLessThan(txBeginIdx);
-    expect(events.some((e) => e.includes('FOR UPDATE') && e.includes('UserAccount'))).toBe(true);
+    expect(events.some((e) => e.includes('FOR NO KEY UPDATE') && e.includes('UserAccount'))).toBe(true);
   } finally {
     compareSpy.mockRestore();
     hashSpy.mockRestore();

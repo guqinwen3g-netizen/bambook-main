@@ -2,8 +2,13 @@ import { departmentBusinessAttributes } from '../hr/departmentBusinessAttributes
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
 
 /** Department eligibility constrains an existing action grant; it never creates one. */
-export function departmentAuthorization(user: any, roleIds: string[], grantedPermissions: string[]) {
-  const companyId = roleIds.find(id => id.includes('@'))?.split('@')[1];
+export function departmentAuthorization(user: any, roleIds: string[], grantedPermissions: string[], explicitCompanyId?: string | null) {
+  const inferredRoleCompanyId = Array.isArray(user?.roles)
+    ? user.roles.find((r: any) => roleIds.includes(r.roleId) && r.role?.companyId)?.role?.companyId
+    : undefined;
+  const companyId = explicitCompanyId !== undefined
+    ? (explicitCompanyId || undefined)
+    : (roleIds.find(id => id.includes('@'))?.split('@')[1] ?? inferredRoleCompanyId);
   const department = !companyId ? user.primaryDepartment : user.roles?.find((r: any) => roleIds.includes(r.roleId) && r.department?.companyId === companyId)?.department ?? (user.primaryDepartment?.companyId === companyId ? user.primaryDepartment : null);
   const businessAttributes = departmentBusinessAttributes(department);
   // 公司角色 id 带 `@<companyId>` 后缀，按角色码判断是否为老板。

@@ -194,6 +194,7 @@ export type MistRouterRateLimits = {
   mcpUserMaxPerMin?: number;
   agentReadMaxPerMin?: number;
   agentAuditMaxPerMin?: number;
+  pdfPreviewMaxPerMin?: number;
   agentTaskMaxPerMin?: number;
   agentConnectionMaxPerMin?: number;
   agentIssueMaxPerMin?: number;
@@ -640,6 +641,11 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     options.rateLimits?.agentAuditMaxPerMin ?? 120,
     'MIST_AGENT_AUDIT_RATE_LIMITED',
     '操作审计查询过于频繁，请稍后再试',
+  );
+  const checkPdfPreviewRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.pdfPreviewMaxPerMin ?? 15,
+    'MIST_PDF_PREVIEW_RATE_LIMITED',
+    '单据预览请求过于频繁，请稍后再试',
   );
   const checkAgentTaskRateLimit = createBoundedUserRateLimiter(
     options.rateLimits?.agentTaskMaxPerMin ?? 120,
@@ -2233,7 +2239,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/workspaces/:id/agent-audits', run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentAuditRateLimit);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudits(current,req.params.id,req.query as any));}));
   router.get('/workspaces/:id/agent-audits/:requestId', run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentAuditRateLimit);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudit(current,req.params.id,req.params.requestId,req.query as any));}));
   router.get('/workspaces/:id/credits/:creditId/versions/:versionId/preview.pdf', run(async (req, res) => {
-    const document = await repository.previewCreditDocument(actor(req), req.params.id, req.params.creditId, req.params.versionId);
+    const current = applyUserRateLimit(req, checkPdfPreviewRateLimit);
+    const document = await repository.previewCreditDocument(current, req.params.id, req.params.creditId, req.params.versionId);
     res.setHeader('Cache-Control', 'private, no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', attachmentDisposition(document.name));
     res.setHeader('X-Document-SHA256', document.sha256); res.type('application/pdf').send(Buffer.from(document.bytes));

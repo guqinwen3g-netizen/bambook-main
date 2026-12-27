@@ -16,6 +16,10 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
   const changed = await prisma.$transaction(async tx => {
     // Serialize capacity changes with platform member operations; use FOR NO KEY UPDATE to avoid AB-BA 40P01 deadlocks with AuditLog_companyId_fkey FOR KEY SHARE.
     await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${input.companyId}::uuid FOR NO KEY UPDATE`;
+    // 严格遵守 Company → UserAccount 加锁顺序，防止 metadata.credentialVersion / forceChangePassword 并发覆写丢失。
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+    }
     const member = await tx.companyMember.findUnique({
       where: { companyId_userId: { companyId: input.companyId, userId: input.userId } },
       include: { company: true, user: true },

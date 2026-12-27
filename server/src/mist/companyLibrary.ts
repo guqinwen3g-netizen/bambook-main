@@ -31,6 +31,7 @@ export async function companyRoster(db: any, companyId: string): Promise<Company
     where: { companyId, status: 'active', user: { status: 'active', deletedAt: null } },
     select: { userId: true, joinedAt: true, createdAt: true, user: { select: { displayName: true } } },
     orderBy: { createdAt: 'asc' },
+    take: 2000,
   });
   return rows.map(row => ({ userId: row.userId, name: row.user?.displayName || row.userId, joinedAt: new Date(row.joinedAt ?? row.createdAt ?? 0).toISOString() }));
 }
@@ -58,14 +59,14 @@ export function applyRoster(state: MistState, roster: CompanyRosterEntry[]) {
 /** 本公司在用的人事小组（小组经部门归属公司）；非公司库（本机演示）没有人事小组。 */
 export async function companyTeams(db: any, companyId: string | null | undefined): Promise<Array<{ id: string; name: string }>> {
   if (!companyId || typeof db.team?.findMany !== 'function') return [];
-  const rows: any[] = await db.team.findMany({ where: { deletedAt: null, status: 'active', department: { companyId } }, select: { id: true, name: true }, orderBy: { createdAt: 'asc' } });
+  const rows: any[] = await db.team.findMany({ where: { deletedAt: null, status: 'active', department: { companyId } }, select: { id: true, name: true }, orderBy: { createdAt: 'asc' }, take: 2000 });
   return rows.map(row => ({ id: row.id, name: row.name }));
 }
 
 /** Own active groups only; used for view metadata even by company-wide roles. */
 export async function companyTeamIds(db: any, companyId: string, userId: string): Promise<string[]> {
   if (typeof db.teamMember?.findMany !== 'function') return [];
-  const rows = await db.teamMember.findMany({ where: { userId, leftAt: null, team: { deletedAt: null, status: 'active', department: { companyId } } }, select: { teamId: true } });
+  const rows = await db.teamMember.findMany({ where: { userId, leftAt: null, team: { deletedAt: null, status: 'active', department: { companyId } } }, select: { teamId: true }, take: 500 });
   return rows.map((row: {teamId: string}) => row.teamId);
 }
 
@@ -86,7 +87,7 @@ export async function companyDataScope(db: any, row: { companyId?: string | null
   const companyId = row.companyId, userIds = new Set([actor.userId]), teamIds: string[] = [];
   teamIds.push(...await companyTeamIds(db, companyId, actor.userId));
   if (typeof db.department?.findMany === 'function') {
-    const departments: Array<{ id: string; parentId: string | null; headId: string | null }> = await db.department.findMany({ where: { companyId, status: 'active' }, select: { id: true, parentId: true, headId: true } });
+    const departments: Array<{ id: string; parentId: string | null; headId: string | null }> = await db.department.findMany({ where: { companyId, status: 'active' }, select: { id: true, parentId: true, headId: true }, take: 2000 });
     const led = new Set(departments.filter(d => d.headId === actor.userId).map(d => d.id));
     for (let grew = true; grew;) { grew = false; for (const d of departments) if (d.parentId && led.has(d.parentId) && !led.has(d.id)) { led.add(d.id); grew = true; } }
     if (led.size && typeof db.userAccount?.findMany === 'function') {
@@ -100,7 +101,7 @@ export async function companyDataScope(db: any, row: { companyId?: string | null
           { roles: { some: { departmentId: { in: ledIds }, role: { companyId } } } },
         ],
       };
-      for (const user of await db.userAccount.findMany({ where, select: { id: true } })) if (roster.has(user.id)) userIds.add(user.id);
+      for (const user of await db.userAccount.findMany({ where, select: { id: true }, take: 2000 })) if (roster.has(user.id)) userIds.add(user.id);
     }
   }
   // 业务线主管（R7，P4）：持主管权限且设置了管理业务线者，本线全部业务可见；

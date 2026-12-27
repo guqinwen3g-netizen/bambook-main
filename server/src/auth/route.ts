@@ -745,18 +745,30 @@ export function createAuthRouter(options: AuthRouterOptions) {
     }
     const userId = payload.userId;
     try {
-      const user = await options.prisma.userAccount.findUnique({ where: { id: userId }, select: { status: true, deletedAt: true, metadata: true } });
-      if (!user || user.status !== 'active' || user.deletedAt != null) {
+      const applyLogoutAll = async (tx: any) => {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${userId} FOR NO KEY UPDATE`;
+        }
+        const user = await tx.userAccount.findUnique({ where: { id: userId }, select: { status: true, deletedAt: true, metadata: true } });
+        if (!user || user.status !== 'active' || user.deletedAt != null) {
+          return { ok: false as const, status: 401, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' };
+        }
+        if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
+          return { ok: false as const, status: 401, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' };
+        }
+        const metadata = (user.metadata && typeof user.metadata === 'object' && !Array.isArray(user.metadata)) ? user.metadata as Record<string, unknown> : {};
+        const at = new Date().toISOString();
+        await tx.userAccount.update({ where: { id: userId }, data: { metadata: revokeAllSessions(metadata, new Date(at)) as any } });
+        return { ok: true as const, at };
+      };
+      const txResult = typeof options.prisma.$transaction === 'function'
+        ? await options.prisma.$transaction(applyLogoutAll)
+        : await applyLogoutAll(options.prisma);
+      if (!txResult.ok) {
         clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
+        return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.message });
       }
-      if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
-        clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
-      }
-      const metadata = (user.metadata && typeof user.metadata === 'object' && !Array.isArray(user.metadata)) ? user.metadata as Record<string, unknown> : {};
-      const at = new Date().toISOString();
-      await options.prisma.userAccount.update({ where: { id: userId }, data: { metadata: revokeAllSessions(metadata,new Date(at)) as any } });
+      const { at } = txResult;
       invalidateAccountStatusCache(userId);
       await options.prisma.auditLog.create({ data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: userId, action: 'logout_all_sessions', targetType: 'UserAccount', targetId: userId, ip: req.ip } });
       clearSessionCookie(res);
@@ -983,7 +995,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       // bcrypt 耗时计算已在事务外完成；锁内仅重读合并 metadata、复核凭据未并发变更并原子写回。
       const applyPasswordChange = async (tx: any) => {
         if (typeof tx.$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${payload.userId} FOR UPDATE`;
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${payload.userId} FOR NO KEY UPDATE`;
         }
         const latest = await tx.userAccount.findUnique({ where: { id: payload.userId } });
         if (!latest || latest.status !== 'active' || latest.deletedAt != null) {
@@ -1082,6 +1094,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
+      if ((user.metadata as any)?.forceChangePassword === true) {
+        return res.status(403).json({ ok: false, error: 'PASSWORD_CHANGE_REQUIRED', message: '请先修改登录密码后再修改绑定邮箱。' });
+      }
       if (!user.passwordHash) {
         return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '未找到该账号。' });
       }
@@ -1101,7 +1116,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
           });
         }
       }
-      const valid = await auth.verifyPassword(currentPassword, user.passwordHash);
+      const priorPasswordHash = user.passwordHash;
+      const priorCredentialVersion = (user.metadata && typeof user.metadata === 'object' && !Array.isArray(user.metadata))
+        ? (user.metadata as Record<string, unknown>).credentialVersion
+        : undefined;
+      const valid = await auth.verifyPassword(currentPassword, priorPasswordHash);
       if (!valid) {
         passwordVerifyRateLimiter?.recordFailure(pwdRateKey);
         return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '当前密码不正确。' });
@@ -1117,7 +1136,42 @@ export function createAuthRouter(options: AuthRouterOptions) {
       if (verifyResult.ok === false) {
         return res.status(400).json({ ok: false, error: verifyResult.error, message: verifyResult.message });
       }
-      await options.prisma.userAccount.update({ where: { id: payload.userId }, data: { email: normalizedEmail } });
+      // bcrypt 与验证码校验完成后持 UserAccount FOR NO KEY UPDATE 复核账号状态、凭据未并发变更及邮箱唯一性，消除 TOCTOU。
+      const applyEmailChange = async (tx: any) => {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${payload.userId} FOR NO KEY UPDATE`;
+        }
+        const latest = await tx.userAccount.findUnique({ where: { id: payload.userId } });
+        if (!latest || latest.status !== 'active' || latest.deletedAt != null) {
+          return { ok: false as const, status: 401, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。', clearCookie: true };
+        }
+        if (isTokenRevoked(latest.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
+          return { ok: false as const, status: 401, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。', clearCookie: true };
+        }
+        const latestMeta = (latest.metadata && typeof latest.metadata === 'object' && !Array.isArray(latest.metadata)) ? latest.metadata as Record<string, unknown> : {};
+        if (latestMeta.forceChangePassword === true) {
+          return { ok: false as const, status: 403, error: 'PASSWORD_CHANGE_REQUIRED', message: '请先修改登录密码后再修改绑定邮箱。', clearCookie: false };
+        }
+        if (latest.passwordHash !== priorPasswordHash || latestMeta.credentialVersion !== priorCredentialVersion) {
+          return { ok: false as const, status: 409, error: 'CREDENTIAL_CONFLICT', message: '密码或登录状态已被其他操作更新，请重新确认后再试。', clearCookie: false };
+        }
+        const dupInTx = await tx.userAccount.findFirst({
+          where: { email: { equals: normalizedEmail, mode: 'insensitive' }, deletedAt: null, id: { not: payload.userId } },
+        });
+        if (dupInTx) {
+          return { ok: false as const, status: 409, error: 'DUPLICATE', message: '该邮箱已被其他账号使用，请换一个邮箱。', clearCookie: false };
+        }
+        await tx.userAccount.update({ where: { id: payload.userId }, data: { email: normalizedEmail } });
+        return { ok: true as const };
+      };
+      const emailTxResult = typeof options.prisma.$transaction === 'function'
+        ? await options.prisma.$transaction(applyEmailChange)
+        : await applyEmailChange(options.prisma);
+      if (!emailTxResult.ok) {
+        if (emailTxResult.clearCookie) clearSessionCookie(res);
+        const { status, error, message } = emailTxResult;
+        return res.status(status).json({ ok: false, error, message });
+      }
       if (typeof options.prisma.auditLog?.create === 'function') {
         await options.prisma.auditLog.create({
           data: {

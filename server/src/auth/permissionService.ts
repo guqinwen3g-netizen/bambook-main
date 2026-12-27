@@ -272,7 +272,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     }
 
     const granted = await loadEffectivePermissionScopes(prisma, user.id, roleScopes, companyId);
-    const { permissions: scopes, businessAttributes, globalBusinessScope } = departmentAuthorization(user, roleIds, granted);
+    const { permissions: scopes, businessAttributes, globalBusinessScope } = departmentAuthorization(user, roleIds, granted, companyId);
 
     // SuperAdmin 安全网：即使 DB 中 scope 缺失，也补齐全部 scope（避免 seed 未完整跑导致全权限用户被意外拦截）
     if (roleIds.includes(SYSTEM_ROLE_IDS.SUPER_ADMIN)) {
@@ -294,7 +294,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
       scopes, businessAttributes, globalBusinessScope,
       authorizationLoaded: true,
       departmentIds,
-      primaryDeptId: user.primaryDeptId,
+      primaryDeptId: primaryDeptMatchesCompany ? user.primaryDeptId : null,
       departmentSubtreeIds,
     };
   }

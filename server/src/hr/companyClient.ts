@@ -42,7 +42,7 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
           }
           return fn.call(model, args);
         }
-        const member = { companyMembers: { some: { companyId, status: 'active' } } };
+        const member = { status: 'active', deletedAt: null, companyMembers: { some: { companyId, status: 'active' } } };
         const scopes: Record<string, any> = {
           department: { companyId }, role: { companyId }, userAccount: member,
           userRole: { role: { companyId } }, team: { department: { companyId } },
@@ -73,7 +73,7 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
           for (const [field, modelName, where] of [
             ['departmentId', 'department', { companyId }], ['parentId', 'department', { companyId }],
             ['teamId', 'team', { department: { companyId } }], ['userId', 'userAccount', member],
-            ['leaderId', 'userAccount', member], ['positionId', 'jobPosition', { department: { companyId } }],
+            ['leaderId', 'userAccount', member], ['headId', 'userAccount', member], ['positionId', 'jobPosition', { department: { companyId } }],
           ] as const) if (patched[field] && !await db[modelName].findFirst({ where: { id: patched[field], ...where } })) throw new CompanyAccessError('NOT_FOUND', '关联记录不属于当前公司。', 404);
           return patched;
         };

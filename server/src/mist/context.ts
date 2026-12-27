@@ -2,7 +2,10 @@ import type { TokenPayload } from '../auth/service';
 import { MistCommandError,type MistContext } from '../shared/mistWorkspace';
 import {parseOrderMainApprovalSource,type SubmittedOrderMain} from '../shared/mistOrderApprovalSource';
 import {CompanyAccessError} from '../auth/companyAccess';
-import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
+import { COMPANY_ADMINISTRATION_SCOPES, isCompanyAdministrator } from '../auth/companyAdministration';
+import { DEPARTMENT_HEAD_DERIVED_SCOPES } from '../_shared/rolePermissionMatrix';
+import { departmentAuthorization } from '../auth/departmentAuthorization';
+import { buildAuthTokenPayload, buildLoadedAuthTokenPayload, companyScopedUser, loadUserWithRoles } from '../auth/tokenHelpers';
 import { hasScope } from '../auth/permissionService';
 import { createApprovalRoutingService } from '../approvals/approvalRoutingService';
 import type { PaymentTierAuthority } from '../shared/mistPayables';
@@ -52,6 +55,135 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
     return authority;
   }
   const routing=createApprovalRoutingService({prisma:db,companyId:actor.companyId??null,eligibleReviewerIds});
+  // 单次 mistApprovalAuthority 调用级候选人权限缓存 + 公司级批量预加载（消除采购/订单/付款/索赔/风险/报价审批中的逐员 N+1 SQL）。
+  const candidatePayloadCache = new Map<string, Promise<TokenPayload | null>>();
+  let batchLoaded: Promise<{
+    activeMembers: Map<string, any>;
+    users: Map<string, any>;
+    overrides: Map<string, string[]>;
+    ledDepts: Map<string, Array<{ id: string; metadata?: unknown }>>;
+    canSynthesize: boolean;
+  } | null> | undefined;
+  const loadBatch = () => {
+    if (batchLoaded !== undefined) return batchLoaded;
+    const companyId = actor.companyId;
+    const ids = eligibleReviewerIds?.length ? [...new Set(eligibleReviewerIds)] : [];
+    if (!companyId || ids.length < 2 || typeof db.userAccount?.findMany !== 'function' || typeof db.companyMember?.findMany !== 'function') {
+      batchLoaded = Promise.resolve(null);
+      return batchLoaded;
+    }
+    batchLoaded = (async () => {
+      const memberships: any[] = await db.companyMember.findMany({
+        where: { companyId, userId: { in: ids }, status: 'active' },
+        include: { company: true },
+      });
+      const activeMembers = new Map<string, any>();
+      for (const m of memberships) {
+        if (m?.userId && m.company?.id === companyId && m.company?.status === 'active') {
+          activeMembers.set(m.userId, m);
+        }
+      }
+      const activeIds = [...activeMembers.keys()];
+      if (!activeIds.length) {
+        return { activeMembers, users: new Map(), overrides: new Map(), ledDepts: new Map(), canSynthesize: true };
+      }
+      const userRows: any[] = await db.userAccount.findMany({
+        where: { id: { in: activeIds }, status: 'active', deletedAt: null },
+        include: {
+          roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
+          primaryDepartment: true,
+        },
+      });
+      const users = new Map<string, any>(userRows.map(u => [u.id, u]));
+      const overrides = new Map<string, string[]>();
+      const ledDepts = new Map<string, Array<{ id: string; metadata?: unknown }>>();
+      const hasOverrideBatch = typeof db.userPermissionOverrides?.findMany === 'function';
+      const hasDeptBatch = typeof db.department?.findMany === 'function';
+      if (hasOverrideBatch) {
+        const rows: Array<{ userId: string; scope: string }> = await db.userPermissionOverrides.findMany({
+          where: {
+            userId: { in: activeIds },
+            isActive: true,
+            deletedAt: null,
+            companyId,
+            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+          },
+          select: { userId: true, scope: true },
+        });
+        for (const r of rows) {
+          if (!r.userId || !r.scope) continue;
+          const list = overrides.get(r.userId);
+          if (list) list.push(r.scope); else overrides.set(r.userId, [r.scope]);
+        }
+      }
+      if (hasDeptBatch) {
+        const depts: Array<{ id: string; headId: string | null; metadata?: unknown }> = await db.department.findMany({
+          where: { companyId, headId: { in: activeIds }, status: 'active', parentId: { not: null } },
+          select: { id: true, headId: true, metadata: true },
+        });
+        for (const d of depts) {
+          if (!d.headId) continue;
+          const list = ledDepts.get(d.headId);
+          if (list) list.push(d); else ledDepts.set(d.headId, [d]);
+        }
+      }
+      return { activeMembers, users, overrides, ledDepts, canSynthesize: hasOverrideBatch && hasDeptBatch };
+    })();
+    return batchLoaded;
+  };
+  const resolveCandidatePayload = (id: string, requireCompanyMember = false): Promise<TokenPayload | null> => {
+    const cacheKey = `${requireCompanyMember ? '1' : '0'}:${id}`;
+    const existing = candidatePayloadCache.get(cacheKey);
+    if (existing) return existing;
+    const work = (async (): Promise<TokenPayload | null> => {
+      const batch = await loadBatch();
+      if (batch && eligibleReviewerIds?.includes(id)) {
+        const membership = batch.activeMembers.get(id);
+        if (!membership) return null;
+        const user = batch.users.get(id);
+        if (!user || user.status !== 'active' || user.deletedAt || user.platformRole === 'platform_admin') return null;
+        if (batch.canSynthesize) {
+          const companyId = actor.companyId!;
+          const payload = buildAuthTokenPayload(user, companyId);
+          const scopedUser = companyScopedUser(user, companyId);
+          const scopes = new Set<string>(payload.permissions.filter(Boolean));
+          for (const s of batch.overrides.get(id) ?? []) scopes.add(s);
+          if (isCompanyAdministrator(membership, id)) {
+            for (const s of COMPANY_ADMINISTRATION_SCOPES) scopes.add(s);
+          }
+          const led = batch.ledDepts.get(id) ?? [];
+          if (led.length > 0) {
+            const isBiz = led.some(dept => {
+              const attrs = Array.isArray((dept.metadata as { businessAttributes?: unknown } | null)?.businessAttributes)
+                ? ((dept.metadata as { businessAttributes: unknown[] }).businessAttributes.filter((v): v is string => typeof v === 'string'))
+                : [];
+              return attrs.includes('fabric_business') || attrs.includes('garment_business');
+            });
+            for (const s of DEPARTMENT_HEAD_DERIVED_SCOPES) {
+              if (s === 'reports:admin' && !isBiz) continue;
+              scopes.add(s);
+            }
+          }
+          return {
+            ...payload,
+            ...departmentAuthorization(scopedUser, payload.roleIds || [], Array.from(scopes).sort(), companyId),
+            authorizationLoaded: true,
+          };
+        }
+        try { return await buildLoadedAuthTokenPayload(db, user, actor.companyId ?? null); }
+        catch (error) { if (error instanceof CompanyAccessError) return null; throw error; }
+      }
+      if (requireCompanyMember && actor.companyId && db.companyMember?.findFirst && !await db.companyMember.findFirst({ where: { companyId: actor.companyId, userId: id, status: 'active' } })) {
+        return null;
+      }
+      const user = await loadUserWithRoles(db, id);
+      if (!user || user.status !== 'active' || user.deletedAt) return null;
+      try { return await buildLoadedAuthTokenPayload(db, user, actor.companyId ?? null); }
+      catch (error) { if (error instanceof CompanyAccessError) return null; throw error; }
+    })();
+    candidatePayloadCache.set(cacheKey, work);
+    return work;
+  };
   // The decision command also carries cancellation/quantity exceptions; only the server's real main task opts in.
   const orderMain=kind==='order.governance.submit'||kind==='order.governance.decide'&&options?.orderMain===true;
   const submitted=options?.submittedOrderMain,submittedSource=submitted&&parseOrderMainApprovalSource(submitted.source,{companyId:actor.companyId??''});
@@ -71,8 +203,8 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
       let configured:string[]=[];try{configured=await service.resolveEligibleReviewerIds(db,domain,actor.companyId??null);}catch(error:any){if(error?.code!=='ORDER_APPROVAL_AUTHORITY_MISSING')throw error;}
       const current=async(id:string,checkDomain:boolean|'if_present'=false)=>{
         if(eligibleReviewerIds&&!eligibleReviewerIds.includes(id))return false;
-        const user=await loadUserWithRoles(db,id);if(!user||user.status!=='active'||user.deletedAt)return false;
-        let fresh:TokenPayload;try{fresh=await buildLoadedAuthTokenPayload(db,user,actor.companyId??null);}catch(error){if(error instanceof CompanyAccessError)return false;throw error;}
+        const fresh=await resolveCandidatePayload(id);
+        if(!fresh)return false;
         const domainOk=!checkDomain
           || fresh.globalBusinessScope===true
           || (checkDomain==='if_present' && !Array.isArray(fresh.businessAttributes))
@@ -142,9 +274,8 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
     const current=async(id:string,family:string,strictDomain=false)=>{
       if(id===actor.userId)return false;
       if(eligibleReviewerIds&&!eligibleReviewerIds.includes(id))return false;
-      if(actor.companyId&&db.companyMember?.findFirst&&!await db.companyMember.findFirst({where:{companyId:actor.companyId,userId:id,status:'active'}}))return false;
-      const user=await loadUserWithRoles(db,id);if(!user||user.status!=='active'||user.deletedAt)return false;
-      let fresh:TokenPayload;try{fresh=await buildLoadedAuthTokenPayload(db,user,actor.companyId??null);}catch(error){if(error instanceof CompanyAccessError)return false;throw error;}
+      const fresh=await resolveCandidatePayload(id,true);
+      if(!fresh)return false;
       return hasScope(fresh,'procurement:approve' as any)&&(strictDomain
         ? fresh.globalBusinessScope||fresh.businessAttributes?.includes(family+'_business')
         : fresh.globalBusinessScope||fresh.departmentIds.some(deptId=>actor.departmentIds.includes(deptId)));
@@ -194,9 +325,8 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
       const candidates:string[]=[];
       for(const id of new Set(eligibleReviewerIds)){
         if(id===actor.userId)continue;
-        const user=await loadUserWithRoles(db,id);if(!user||user.status!=='active'||user.deletedAt)continue;
-        let fresh:TokenPayload;try{fresh=await buildLoadedAuthTokenPayload(db,user,actor.companyId);}catch(error){if(error instanceof CompanyAccessError)continue;throw error;}
-        if(fresh.companyId===actor.companyId&&fresh.globalBusinessScope===true&&hasScope({...fresh,roles:[]},'aftersales:approve'))candidates.push(id);
+        const fresh=await resolveCandidatePayload(id);
+        if(fresh&&fresh.companyId===actor.companyId&&fresh.globalBusinessScope===true&&hasScope({...fresh,roles:[]},'aftersales:approve'))candidates.push(id);
       }
       if(candidates.length===1){
         const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:candidates});
@@ -209,8 +339,7 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
   // 审批人必须当前在职、同时持有付款申请审批权与该档权限，且不能是申请人本人。
   if(kind.startsWith('payable.request.')){
     const tiers={pay_lt5:'vouchers:approve:pay_lt5',pay_gt5:'vouchers:approve:pay_gt5',pay_new_supplier:'vouchers:approve:pay_new_supplier'} as const;
-    const holds=new Map<string,Promise<TokenPayload|null>>();
-    const fresh=(id:string)=>{if(!holds.has(id))holds.set(id,(async()=>{if(id===actor.userId||(eligibleReviewerIds&&!eligibleReviewerIds.includes(id)))return null;const user=await loadUserWithRoles(db,id);return user&&user.status==='active'&&!user.deletedAt?buildLoadedAuthTokenPayload(db,user,actor.companyId ?? null):null;})());return holds.get(id)!;};
+    const fresh=(id:string)=>{if(id===actor.userId||(eligibleReviewerIds&&!eligibleReviewerIds.includes(id)))return Promise.resolve(null);return resolveCandidatePayload(id);};
     const resolve=async(run:()=>Promise<{reviewerId:string}>)=>{try{return (await run()).reviewerId;}catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;return undefined;}};
     const resolveChain=async(run:()=>Promise<{reviewerIds:string[]}>)=>{try{return (await run()).reviewerIds;}catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;return [];}};
     const baseChain=await resolveChain(()=>routing.resolveReviewerChainByDepartment(actor.userId));let leader:string|undefined|null=null;
@@ -270,9 +399,8 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
     authority.riskReviewerIds=[];
     const qualifiedRisk=async(reviewerId:string)=>{
       if(!reviewerId||reviewerId===actor.userId)return false;
-      const user=await loadUserWithRoles(db,reviewerId);if(!user||user.status!=='active'||user.deletedAt)return false;
-      let fresh:TokenPayload;try{fresh=await buildLoadedAuthTokenPayload(db,user,actor.companyId??null);}catch(error){if(error instanceof CompanyAccessError)return false;throw error;}
-      return hasScope(fresh,'risk:write' as any);
+      const fresh=await resolveCandidatePayload(reviewerId);
+      return !!fresh&&hasScope(fresh,'risk:write' as any);
     };
     try{
       const chain=(await routing.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
@@ -295,9 +423,8 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
     authority.businessReviewerIds=[];
     const qualifiedQuote=async(reviewerId:string)=>{
       if(!reviewerId||reviewerId===actor.userId)return false;
-      const user=await loadUserWithRoles(db,reviewerId);if(!user||user.status!=='active'||user.deletedAt)return false;
-      let fresh:TokenPayload;try{fresh=await buildLoadedAuthTokenPayload(db,user,actor.companyId??null);}catch(error){if(error instanceof CompanyAccessError)return false;throw error;}
-      return hasScope(fresh,'quotations:approve' as any);
+      const fresh=await resolveCandidatePayload(reviewerId);
+      return !!fresh&&hasScope(fresh,'quotations:approve' as any);
     };
     try{
       const resolved=await routing.resolveReviewerChainByDepartment(actor.userId);

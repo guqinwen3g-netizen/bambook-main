@@ -158,6 +158,7 @@ export function createTeamShareService(prisma: PrismaClient) {
     const memberships = await prisma.teamMember.findMany({
       where: { userId, leftAt: null, team: teamScope },
       select: { teamId: true },
+      take: 2000,
     });
     const teamIds = memberships.map(m => m.teamId);
     if (teamIds.length === 0) return { teamIds: [], grantedRelationIds: [] };
@@ -171,6 +172,7 @@ export function createTeamShareService(prisma: PrismaClient) {
         team: teamScope,
       },
       select: { entityId: true },
+      take: 5000,
     });
     return { teamIds, grantedRelationIds: Array.from(new Set(grants.map(g => g.entityId))) };
   }
@@ -302,7 +304,13 @@ export function createTeamShareService(prisma: PrismaClient) {
   function hasManagerRole(actor: TokenPayload): boolean {
     const legacy = (actor.roles || []).some(r => MANAGER_LEGACY_ROLES.has(r as string));
     const rbac = (actor.roleIds || []).some(rid => MANAGER_ROLE_IDS.has(systemRoleCode(rid)));
-    return legacy || rbac;
+    if (legacy || rbac) return true;
+    // 自定义管理员/销售主管角色（无内置 roleId 编码）须显式持有管理类权限（admin:users:write 或 relations:admin），
+    // 不扩大到普通 hr:write 薪酬/人事专员（DR-042 §6.1）。
+    const perms = Array.isArray(actor.permissions) ? actor.permissions : [];
+    const ceiling = Array.isArray(actor.permissionCeiling) ? actor.permissionCeiling : null;
+    const allows = (scope: string) => (perms.includes(scope) || perms.includes('*')) && (!ceiling || ceiling.includes(scope) || ceiling.includes('*'));
+    return allows('admin:users:write') || allows('relations:admin');
   }
 
   async function isTeamLeader(actor: TokenPayload, teamId: string): Promise<boolean> {
@@ -706,7 +714,7 @@ export function createTeamShareService(prisma: PrismaClient) {
     const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
     const teams = await getUserTeams(actor.userId, { ...options, companyId });
     if (!teams.grantedRelationIds.includes(relationId)) return 'none';
-    const grant = await prisma.teamDataGrant.findFirst({
+    const grants = await prisma.teamDataGrant.findMany({
       where: {
         entityId: relationId,
         entityType: 'relation',
@@ -714,11 +722,11 @@ export function createTeamShareService(prisma: PrismaClient) {
         team: { deletedAt: null, status: 'active' },
         teamId: { in: teams.teamIds },
       },
-      orderBy: { grantedAt: 'desc' },
       select: { permission: true },
+      take: 100,
     });
-    if (!grant) return 'none';
-    return grant.permission === 'read+followup' ? 'team-followup' : 'team-read';
+    if (!grants.length) return 'none';
+    return grants.some(g => g.permission === 'read+followup') ? 'team-followup' : 'team-read';
   }
 
   return {

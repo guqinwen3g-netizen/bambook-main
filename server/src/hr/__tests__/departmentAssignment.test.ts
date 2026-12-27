@@ -37,7 +37,7 @@ describe('department assignment boundary', () => {
     const response = await request(app)[method]('/hr/teams' + (method === 'patch' ? '/local-team' : ''))
       .set('Authorization', companyAuthorization).send({ name: 'Group', departmentId: 'local-dept', leaderId: 'foreign-user' });
     expect(response.status).toBe(404);
-    expect(prisma.userAccount.findFirst).toHaveBeenCalledWith({ where: { id: 'foreign-user', companyMembers: { some: { companyId: 'company-a', status: 'active' } } } });
+    expect(prisma.userAccount.findFirst).toHaveBeenCalledWith({ where: { id: 'foreign-user', status: 'active', deletedAt: null, companyMembers: { some: { companyId: 'company-a', status: 'active' } } } });
     expect(write).not.toHaveBeenCalled();
   });
   it('the company-scoped department lookup prevents assigning a foreign department before any team write', async () => {

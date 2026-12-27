@@ -53,7 +53,7 @@ const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai'
 const PROFILE_INCLUDE = { user: { include: { roles: { include: { role: true, department: true } } } } } as const;
 
 /** 岗位与权限角色是同一对象：员工档案和在职变动里的“岗位”都指公司岗位（Role），旧 JobPosition 只保留历史名称。 */
-export function createCompanyEmploymentService(prisma: PrismaClient, companyId: string, actorId: string, options: { canAssignJobs?: boolean } = {}) {
+export function createCompanyEmploymentService(prisma: PrismaClient, companyId: string, actorId: string, options: { canAssignJobs?: boolean; actorIsPlatformCompany?: boolean } = {}) {
   const membership = (userId: string) => ({ companyId_userId: { companyId, userId } });
   const profileWhere = (userId: string) => ({ companyId_userId: { companyId, userId } });
   const view = (row: any) => {
@@ -82,7 +82,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
   async function assertCanManage(tx: Tx, userId: string) {
     const target = await member(tx, userId);
     const owner = (roles: typeof target.user.roles) => roles.some(r => r.roleId === 'role-super-admin@' + companyId);
-    if (owner(target.user.roles) && !owner((await member(tx, actorId)).user.roles)) {
+    if (owner(target.user.roles) && !options.actorIsPlatformCompany && !owner((await member(tx, actorId)).user.roles)) {
       throw new HrError('FORBIDDEN', '总经理账号只能由总经理维护。', 403);
     }
     return target;
@@ -224,7 +224,12 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
       const changesAccess = ['Suspend', 'Resume', 'Resign', 'Terminate', 'Onboard'].includes(input.type);
       let shouldInvalidateTeams = false;
       const result = await prisma.$transaction(async tx => {
-        const company = await lock(tx), person = await assertCanManage(tx, input.userId);
+        const company = await lock(tx);
+        // 严格遵守 Company → UserAccount 加锁顺序，防止 UserAccount.metadata 在并发改密/停用/返聘间发生 Lost Update。
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+        }
+        const person = await assertCanManage(tx, input.userId);
         const profile = await tx.employeeProfile.findUnique({ where: profileWhere(input.userId) });
         if (!profile || profile.deletedAt !== null) throw new HrError('PROFILE_NOT_FOUND', '请先建立员工档案。', 404);
         if (!ALLOWED[input.type].includes(profile.employmentStatus)) throw new HrError('INVALID_TRANSITION', '当前状态不能办理该变动。', 409);
@@ -242,7 +247,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
           jobChanged = role.id !== currentJob;
           if (!jobChanged && nextDepartment === currentDepartment) throw new HrError('VALIDATION_FAILED', '请选择新的岗位或部门。');
           if (jobChanged && !options.canAssignJobs) throw new HrError('FORBIDDEN', '调整岗位需要账号与岗位管理权限。', 403);
-          const owner = async () => (await member(tx, actorId)).user.roles.some(r => r.roleId === OWNER_ROLE);
+          const owner = async () => options.actorIsPlatformCompany || (await member(tx, actorId)).user.roles.some(r => r.roleId === OWNER_ROLE);
           if (jobChanged && role.id === OWNER_ROLE && !await owner()) throw new HrError('FORBIDDEN', '总经理岗位只能由总经理安排。', 403);
           if (jobChanged && input.userId === actorId && currentJob === OWNER_ROLE) throw new HrError('SELF_OWNER_REQUIRED', '不能调离自己的总经理岗位。', 409);
           nextPosition = role.id;

@@ -232,7 +232,7 @@ describe('W71-Fix-B admin/route.ts security and fail-closed hardening', () => {
       .set('Authorization', `Bearer ${makeToken({})}`)
       .send({});
     expect(rRes.status).toBe(200);
-    expect(rawCalls.some(sql => sql.includes('FOR UPDATE'))).toBe(true);
+    expect(rawCalls.some(sql => sql.includes('FOR NO KEY UPDATE'))).toBe(true);
     const resetMeta = resetTx.userAccount.update.mock.calls[0][0].data.metadata;
     expect(resetMeta.fromTx).toBe('keep');
     expect(resetMeta.stale).toBeUndefined();
