@@ -33,37 +33,23 @@ import {
 
 type ScopeArg = PermissionScope | PermissionScope[];
 
-// 写/审批/高危类 scope 判定（用于强制 JWT，不接受 API key）
-// 命中即表示必须是 user-session JWT 身份，不能只靠 API key
-const WRITE_SCOPE_SUFFIXES = [':write', ':delete', ':approve', ':admin', ':reconcile', ':lock'];
-const WRITE_SCOPE_EXACT = new Set<PermissionScope>([
-  'data:import',
-  'data:export:full',
-  'audit:export',
-  'dictionary:write',
-  'users:write',
-  'users:admin',
-  'quotations:convert',
-  'knowledge:approve',
-  'invoices:approve:writeoff',
-  'vouchers:approve:pay_lt5',
-  'vouchers:approve:pay_gt5',
-  'vouchers:approve:pay_new_supplier',
-  'customs:admin',
-  'bom:admin',
-  'risk:admin',
-  'pricing:admin',
-  'tax:approve',
-  'emails:admin',
-  'relations:admin',
-  'suppliers:admin',
-  'knowledge:admin',
-  'reports:admin',
+// 仅显式非敏感只读 scope 允许 API Key 读；其余所有写/审批/特权/敏感只读/自定义动作默认 fail-closed，必须为 user-session JWT。
+const SENSITIVE_OR_ADMIN_READ_SCOPES = new Set<string>([
+  'hr:salary:read',
+  'settings:system:read',
+  'audit:read',
+]);
+const API_KEY_ALLOWED_NON_READ_SCOPES = new Set<string>([
+  'ai:chat',
+  'tools:execute',
 ]);
 
 function isWriteOrHighRiskScope(scope: string): boolean {
-  for (const suf of WRITE_SCOPE_SUFFIXES) if (scope.endsWith(suf)) return true;
-  return WRITE_SCOPE_EXACT.has(scope as PermissionScope);
+  if (API_KEY_ALLOWED_NON_READ_SCOPES.has(scope)) return false;
+  if (scope.endsWith(':read') && !scope.startsWith('sensitive:') && !SENSITIVE_OR_ADMIN_READ_SCOPES.has(scope)) {
+    return false;
+  }
+  return true;
 }
 
 // actorFromRequest: 统一从 req 取 actor，兼容 moduleGuard 写入的 (req as any).actor 和 requireAuth 写入的

@@ -24,7 +24,7 @@ type PromiseState = 'pending' | 'kept' | 'broken' | 'settled' | 'voided' | 'need
 const allocationKey = (invoiceId: string, allocationId: string) => creditDocumentFingerprint([invoiceId, allocationId]);
 export type CrmLink = { kind: CrmLinkKind; id: string };
 /** voided：作废的跟进保留原文与原因，不计入统计。 */
-export type CrmFollowUp = { id: string; customerId: string; method: CrmFollowUpMethod; content: string; at: string; nextDate: string; nextTaskId: string; link: CrmLink | null; actor: string; actorId?: string; createdAt: string; collection?: CrmCollection; voided?: { reason: string; at: string; actor: string } };
+export type CrmFollowUp = { id: string; customerId: string; method: CrmFollowUpMethod; content: string; at: string; nextDate: string; nextTaskId: string; link: CrmLink | null; actor: string; actorId?: string; createdAt: string; collection?: CrmCollection; voided?: { reason: string; at: string; actor: string }; sourceEmailId?: string; sourceEmailAccountId?: string };
 export type CrmStage = 'intent' | 'sampling' | 'quoting' | 'won' | 'lost';
 export type CrmOpportunity = { id: string; customerId: string; title: string; domain: 'garment' | 'fabric'; stage: CrmStage; amount: string; currency: string; expectedDate: string; /** 负责人显示名快照；ownerId 为负责人账号。 */ owner: string; ownerId: string; note: string; lossReason: string; devIds: string[]; quotationIds: string[]; orderIds: string[]; history: Array<{ at: string; actor: string; from: CrmStage | null; to: CrmStage; note: string }>; createdAt: string; updatedAt: string };
 export type CrmState = { followUps: CrmFollowUp[]; opportunities: CrmOpportunity[] };

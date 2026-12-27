@@ -103,7 +103,11 @@ export async function companyDataScope(db: any, row: { companyId?: string | null
       for (const user of await db.userAccount.findMany({ where, select: { id: true } })) if (roster.has(user.id)) userIds.add(user.id);
     }
   }
-  // 业务线主管（R7，P4）：持主管权限且设置了管理业务线者，本线全部业务可见。
-  const lines = hasScope(actor, LINE_SUPERVISOR_SCOPE as any) ? memberGroups(row.state, actor.userId) : [];
+  // 业务线主管（R7，P4）：持主管权限且设置了管理业务线者，本线全部业务可见；
+  // 须与实时部门业务属性（actor.businessAttributes）取交集，避免调离业务线后残余 memberGroups 越权读取旧线数据。
+  const rawLines = hasScope(actor, LINE_SUPERVISOR_SCOPE as any) ? memberGroups(row.state, actor.userId) : [];
+  const lines = rawLines.length && actor.globalBusinessScope !== true && Array.isArray(actor.businessAttributes)
+    ? rawLines.filter(line => actor.businessAttributes!.includes(`${line}_business`))
+    : rawLines;
   return { actorId: actor.userId, userIds: [...userIds], teamIds, ...(lines.length ? { lines } : {}) };
 }

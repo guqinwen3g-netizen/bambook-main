@@ -38,3 +38,24 @@ export async function buildOrderListScopeWhere(
     ],
   };
 }
+
+/**
+ * 订单写侧行级范围：严格排除只读/仅跟进的 TeamDataGrant，避免被共享组只读查看的客户订单遭越权改写。
+ */
+export async function buildOrderWriteScopeWhere(
+  prisma: PrismaClient,
+  actor: TokenPayload | null | undefined,
+  options: { fresh?: boolean } = {},
+): Promise<Record<string, unknown>> {
+  if (!actor) return { ownerId: '__NOBODY__' };
+  const resolver = await createPermissionService({ prisma }).getDataScopeResolver(actor, 'orders');
+  if (resolver.rule.kind === 'all') return {};
+  const writableRelationIds = await createTeamShareService(prisma).resolveWritableRelationIds(actor, options);
+  return {
+    OR: [
+      { customerRelationId: { in: writableRelationIds } },
+      { AND: [{ customerRelationId: null }, { ownerId: actor.userId }] },
+      { AND: [{ customerRelationId: null }, { orderPurpose: 'internal_fabric_supply' }, buildScopeWhereFromResolver(resolver, actor.userId)] },
+    ],
+  };
+}

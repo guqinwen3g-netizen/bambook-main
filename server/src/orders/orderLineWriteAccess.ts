@@ -3,7 +3,7 @@ import type { TokenPayload } from '../auth/service';
 import { loadUserWithRoles, buildLoadedAuthTokenPayload } from '../auth/tokenHelpers';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import { hasScope } from '../auth/permissionService';
-import { buildOrderListScopeWhere } from './orderService';
+import { buildOrderWriteScopeWhere } from './orderService';
 import { businessError, lookupErrorCode, readBusinessErrorMint, type BusinessErrorMint } from '../shared/errorCodes';
 
 /** Current shared Orders actions authorize business work, including Sales.
@@ -50,7 +50,7 @@ export async function freshOrderLineScope(tx: any, actor: TokenPayload): Promise
         };
       } });
     } });
-    const scope = await buildOrderListScopeWhere(strict, actor, { fresh: true });
+    const scope = await buildOrderWriteScopeWhere(strict, actor, { fresh: true });
     if (resolverFault) throw Error('ORDER_SCOPE_LOADING_FAILED');
     return scope;
   } catch {

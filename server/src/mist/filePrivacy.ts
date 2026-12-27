@@ -110,6 +110,47 @@ export function sensitiveOriginalFileIds(state: MistState): Set<string> {
 export function fileMaintainer(actor: TokenPayload, ownerId?: string): boolean {
   return hasScope(actor, COMPANY_MAINTAIN_SCOPE as PermissionScope) || !!ownerId && ownerId === actor.userId;
 }
+const SHARED_MAIL_COST_FILE_RE = /(?:成本|核价|底价|毛利|利润|加成|cost|margin|profit|markup|costing)/i;
+const SHARED_MAIL_PROC_FILE_RE = /(?:采购|合同|出厂价|加工费|工厂报价|供应商报价|进价|坯布价|purchase|po\b|factory[\s_-]*price|supplier[\s_-]*quote|procurement)/i;
+const SHARED_MAIL_BANK_FILE_RE = /(?:水单|收款账户|银行账号|开户行|打款|付款回单|汇款|swift|iban|bank[\s_-]*account|remittance|wire[\s_-]*transfer)/i;
+const SHARED_MAIL_TAX_FILE_RE = /(?:专票|增值税|进项税|退税|税额|报关退税|vat[\s_-]*special|tax[\s_-]*base|rebate)/i;
+
+function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayload): Set<string> {
+  const denied = new Set<string>();
+  const email = state.email;
+  if (!email?.messages?.length) return denied;
+  const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
+  const missingTax = !hasScope(actor, 'sensitive:tax_base');
+  const missingProc = !(hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin'));
+  const missingCost = !(hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost'));
+  const missingProfit = !hasScope(actor, 'sensitive:profit');
+  const missingBank = !(hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write')) || isAgent;
+  if (!missingTax && !missingProc && !missingCost && !missingProfit && !missingBank) return denied;
+
+  const sharedAccountIds = new Set(
+    (email.accounts || [])
+      .filter(a => a.kind === 'shared' || !a.ownerId || a.ownerId !== actor.userId)
+      .map(a => a.id),
+  );
+  if (!sharedAccountIds.size) return denied;
+
+  for (const msg of email.messages) {
+    if (!sharedAccountIds.has(msg.accountId) || !msg.attachments?.length) continue;
+    const msgText = `${msg.subject || ''}\n${msg.body || ''}`;
+    for (const att of msg.attachments) {
+      if (!att?.fileId) continue;
+      const sample = `${att.name || ''}\n${msgText}`;
+      const blocked =
+        ((missingCost || missingProfit) && SHARED_MAIL_COST_FILE_RE.test(sample))
+        || (missingProc && SHARED_MAIL_PROC_FILE_RE.test(sample))
+        || (missingBank && SHARED_MAIL_BANK_FILE_RE.test(sample))
+        || (missingTax && SHARED_MAIL_TAX_FILE_RE.test(sample));
+      if (blocked) denied.add(att.fileId);
+    }
+  }
+  return denied;
+}
+
 function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string | undefined, review: boolean): Set<string> {
   const denied = hasScope(actor, 'sensitive:tax_base') ? new Set<string>() : taxOriginalFileIds(state);
   const canProcurementPrice = hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
@@ -124,6 +165,7 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   if (!canQuotationCost) {
     for (const fileId of quotationCostFileIds(state)) denied.add(fileId);
   }
+  for (const fileId of sharedMailSensitiveAttachmentFileIds(state, actor)) denied.add(fileId);
   const maintainer = fileMaintainer(actor, ownerId), agent = (actor as { actorKind?: string }).actorKind === 'agent';
   for (const seal of state.seals || []) if (seal.fileId && (review || !sealImageAllowed(seal, actor.userId, maintainer, agent))) denied.add(seal.fileId);
   return denied;

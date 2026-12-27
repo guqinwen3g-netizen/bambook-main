@@ -348,7 +348,22 @@ it('W4-B P0-5: passes disableThinking, dynamic locale Xiaozhu persona, validateR
   const dbAfterNoCost = await f.repo.get(f.actor, f.ws.id);
   expect(dbAfterNoCost.state.email.messages.find(m => m.id === costMsg.id)?.analysis).toBeUndefined();
 
-  const withCostActor = { ...f.actor, permissionCeiling: ['ai:chat', 'emails:read', 'emails:write', 'pricing:read', 'procurement:write'] };
+  // Sales with pricing:read + procurement:write (no sensitive:profit) masks 毛利率 22% on shared mail and returns persisted: false
+  const salesNoProfit = { ...f.actor, permissionCeiling: ['ai:chat', 'emails:read', 'emails:write', 'pricing:read', 'procurement:write'] };
+  const profitMaskedSpy = vi.fn().mockResolvedValueOnce(JSON.stringify({
+    category: '询价',
+    summary: '核对 1,200 件及成本 88.50 USD',
+    fields: [{ field: '数量', value: '1,200 件', source: 'body', quote: '双面羊毛城市大衣 1,200 件' }],
+    warnings: [],
+  }));
+  const profitMaskedRes = await analyzeEmail(f.repo, salesNoProfit, f.ws.id, costMsg.id, { consent: true }, undefined, { ...f.deps, complete: profitMaskedSpy });
+  expect(JSON.stringify(profitMaskedSpy.mock.calls[0][0].messages)).not.toContain('22%');
+  expect((profitMaskedRes as { persisted?: boolean }).persisted).toBe(false);
+
+  // Actor holding pricing:read + procurement:write + sensitive:profit sees full body and persists analysis
+  const bossActor = await f.local.actorForProfile('local-operator');
+  await f.repo.changeMember(f.actor, f.ws.id, { requestId: randomUUID(), expectedRevision: (await f.repo.get(f.actor, f.ws.id)).revision, action: 'add', account: bossActor.userId });
+  const withCostActor = { ...bossActor, permissionCeiling: ['ai:chat', 'emails:read', 'emails:write', 'pricing:read', 'procurement:write', 'sensitive:profit'] };
   const unmaskedSpy = vi.fn().mockResolvedValueOnce(JSON.stringify({
     category: '询价',
     summary: '核对 1,200 件及成本 88.50 USD',

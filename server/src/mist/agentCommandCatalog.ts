@@ -2431,7 +2431,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "payload": "FabricCostStandardInput",
   "types": {
    "FabricCostStandardInput": "Omit<FabricCostStandard, 'id' | 'version' | 'updatedAt' | 'updatedBy'> & { id?: string; version?: number; }",
-   "FabricCostStandard": "{ id: string; supplierId?: string; supplierName: string; version: number; active: boolean; effectiveFrom: string; note?: string; orderTiers: FabricCostOrderTier[]; baseFeeMatrix: FabricCostBaseFeeMatrix; weightRules: FabricCostWeightRules; selvedgeTextFee?: number; seriesAddons: FabricCostSeriesAddon[]; specialBlendAddons: FabricCostSpecialBlendRule[]; finishAddons: FabricCostFinishAddon[]; updatedAt: string; updatedBy: string; }"
+   "FabricCostStandard": "{ id: string; supplierId?: string; supplierName: string; version: number; active: boolean; effectiveFrom: string; note?: string; orderTiers: FabricCostOrderTier[]; baseFeeMatrix: FabricCostBaseFeeMatrix; weightRules: FabricCostWeightRules; selvedgeTextFee?: number; seriesAddons: FabricCostSeriesAddon[]; specialBlendAddons: FabricCostSpecialBlendRule[]; finishAddons: FabricCostFinishAddon[]; updatedAt: string; updatedBy: string; costCatalogRedacted?: boolean; }"
   },
   "source": "server/src/shared/mistPlatform.ts"
  },

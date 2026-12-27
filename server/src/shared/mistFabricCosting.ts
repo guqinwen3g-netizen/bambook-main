@@ -24,6 +24,7 @@ export type FabricCostMaterial = {
   note?: string;
   updatedAt: string;
   updatedBy: string;
+  costCatalogRedacted?: boolean;
 };
 
 export type FabricCostMaterialInput = {
@@ -138,6 +139,7 @@ export type FabricCostStandard = {
   finishAddons: FabricCostFinishAddon[];
   updatedAt: string;
   updatedBy: string;
+  costCatalogRedacted?: boolean;
 };
 
 export type FabricCostStandardInput = Omit<FabricCostStandard, 'id' | 'version' | 'updatedAt' | 'updatedBy'> & {
@@ -253,6 +255,7 @@ export type FabricCostCalcResult = {
   needsManualReview: boolean;
   reviewReasons: string[];
   quoteComparison?: FabricCostQuoteComparison;
+  costBreakdownMasked?: boolean;
 };
 
 export type FabricCostSnapshot = {
@@ -876,6 +879,27 @@ function matchOrderTier(
   // 若多个区间同命中，优先 minMeters 更高（更具体）的档位。
   matched.sort((a, b) => b.minMeters - a.minMeters);
   return matched[0];
+}
+
+export function sanitizeFabricReviewReason(reason: string): string {
+  if (typeof reason !== 'string' || !reason.trim()) return reason;
+  if (/^包含其它特殊加工（/.test(reason)) return reason;
+  if (/^纱支\s*[\d.]+\s*超过最高配置档位/.test(reason)) {
+    return '纱支超过标准最高配置档位，已按顶档封顶核算，请人工复核';
+  }
+  if (/^米克重\s*[\d.]+\s*g\/m\s*(?:低于轻克重最低配置档位|处于轻克重档位空隙|低于基准最小米克重|处于重克重档位空隙|超过重克重最高配置档位)/.test(reason)) {
+    return '米克重超出常规克重配置区间，已按就近档位核算，请人工核对';
+  }
+  if (/^超重克重/.test(reason)) {
+    return '超重克重，工费需单独人工复核';
+  }
+  if (/^「[^」]+」次纤维占比\s*[\d.]+%/.test(reason)) {
+    return '特种纤维混纺比例落于非精确配置档位，已按就高档位核算，请人工复核';
+  }
+  return reason
+    .replace(/「[^」]+」/g, '「内部规则」')
+    .replace(/（[^）]*\d+(?:\.\d+)?\s*(?:支|g\/m|%|元|CNY)[^）]*）/g, '（配置阈值已隐藏）')
+    .replace(/(?:>|>=|<|<=|按)\s*\d+(?:\.\d+)?(?:–\d+(?:\.\d+)?)?\s*(?:g\/m|支|%)/g, '超出配置档位');
 }
 
 export function calculateFabricCost(
@@ -1510,7 +1534,7 @@ export function calculateFabricCost(
     },
     notices,
     needsManualReview: reviewReasons.length > 0,
-    reviewReasons,
+    reviewReasons: redactSensitiveNames ? reviewReasons.map(sanitizeFabricReviewReason) : reviewReasons,
     ...(quoteComparison ? { quoteComparison } : {}),
   };
 }

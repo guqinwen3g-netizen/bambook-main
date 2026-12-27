@@ -6,7 +6,13 @@ import { emailAnalysisText, parseEmailAnalysis, safeSlice } from '../../shared/m
 import type { EmailMessage } from '../../shared/mistEmail';
 import { mistBusinessDate, mistBusinessInstant } from '../../shared/mistBusinessClock';
 import { MistApiError } from '../errors';
-import { canReadProcurementPrice, canReadQuotationCost, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskProcurementPriceText, maskQuotationCostText } from '../access';
+import {
+  canReadProcurementPrice,
+  canReadQuotationCost,
+  maskQuotationCostText,
+  maskSharedMailProseForActor,
+  maskSharedMailStructuredForActor,
+} from '../access';
 import { runMistScopedCompletion, type MistAssistantDependencies } from '../assistant';
 import { redactCredentials, redactCredentialsDeep } from '../redactCredentials';
 import { responseLanguagePrompt, responseLocale, responseUserMessage, type ResponseLocale } from '../responseLanguage';
@@ -40,20 +46,14 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
   const isSharedAccount = !account || account.kind === 'shared' || !account.ownerId || account.ownerId !== context.actor.userId;
   const missingQuoteCost = !canReadQuotationCost(context.actor);
   const missingProcPrice = !canReadProcurementPrice(context.actor);
-  // 个人邮箱按报价成本权限脱敏；共享邮箱正文按显式成本/毛利与显式采购价关键词脱敏（保留客户报价/运费等正常币种金额），输出侧同步按缺失权限补强。
+  // 个人邮箱按报价成本权限脱敏；共享邮箱按全 5 类敏感权限（报价成本/采购价/利润/银行账户/计税依据）统一脱敏，输出侧同步补强。
   const maskProseForActor = (value: string): string => {
     if (!isSharedAccount) return missingQuoteCost ? maskQuotationCostText(value) : value;
-    let out = value;
-    if (missingQuoteCost) out = maskExplicitQuotationCostText(out);
-    if (missingProcPrice) out = maskExplicitProcurementPriceText(out);
-    return out;
+    return maskSharedMailProseForActor(value, context.actor);
   };
   const maskOutputForActor = (value: string): string => {
     if (!isSharedAccount) return missingQuoteCost ? maskQuotationCostText(value) : value;
-    if (missingQuoteCost && missingProcPrice) return maskQuotationCostText(value);
-    if (missingQuoteCost) return maskExplicitQuotationCostText(value);
-    if (missingProcPrice) return maskProcurementPriceText(value);
-    return value;
+    return maskSharedMailStructuredForActor(value, context.actor);
   };
   const credRedactedSubject = redactCredentials(message.subject);
   const credRedactedBody = redactCredentials(message.body);
@@ -121,9 +121,18 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
     || redactedMessage.subject.length > text.subject.length
     || redactedMessage.body.length > text.body.length;
   const analysis = { ...sanitized, id: randomUUID(), at: new Date().toISOString(), actor: context.actor.displayName || context.actor.userId, sourceHash, truncated, attachmentCount: message.attachments.length };
-  // P0 防护：共享邮箱中只要当前用户缺少报价成本或采购单价权限，一律走只读预览（persisted: false），
-  // 绝不依赖已脱敏文本上的二次正则，也严禁写库覆盖高权限角色的真实共享分析。
-  if (isSharedAccount && (missingQuoteCost || missingProcPrice)) {
+  // P0 防护：共享邮箱中只要缺少报价成本/采购单价权限，或邮件原文/模型输出触发利润/银行账户/计税依据任一脱敏，
+  // 一律走只读预览（persisted: false），严禁写库覆盖高权限角色的真实共享分析。
+  const wasProjectedMasked = Boolean((message as { contentMasked?: boolean }).contentMasked);
+  const additionalScopeMasked = isSharedAccount && (
+    wasProjectedMasked
+    || redactedMessage.subject !== credRedactedSubject
+    || redactedMessage.body !== credRedactedBody
+    || safeSummary !== rawSummary
+    || rawFields.some((f, i) => safeFields[i].value !== f.value || safeFields[i].quote !== f.quote)
+    || rawWarnings.some((w, i) => safeWarnings[i] !== safeSlice(w, 300))
+  );
+  if (isSharedAccount && (missingQuoteCost || missingProcPrice || additionalScopeMasked)) {
     const ephemeralWorkspace = {
       ...context.workspace,
       state: {

@@ -6,7 +6,7 @@ import {MemoryMistDatabase,testAuthority} from './__tests__/support';
 import {MIST_COMMAND_CATALOG} from './agentCommandCatalog';
 import {MistRepository} from './repository';import {createLoginRateLimiter} from '../auth/loginRateLimiter';import {MistPrivateFiles} from './files';
 /** AI 写入三级确认：确认人须有该风险档的 ai:write:* 码；高风险须复验登录密码；原命令业务权限照常校验；等级按规则判定（见 mistAgentProposals.ts）。 */
-const REVIEWED_MEDIUM_BY_EXCEPTION=['finance.statement.generate','finance.importReceipts','lc.files','lc.save','rebate.claim.file','rebate.rate.save','payable.request.submit','payable.payment.plan','payable.plan.register','payable.bill.classify','payable.bill.link','payable.plan.cancel','payable.purchase.cancel','payable.request.cancel','payable.settlement.cancel','order.internal.reverseCheck','fulfillment.procurement.rejectReceived','fulfillment.procurement.return.reverse','fulfillment.customs.classify.void'];
+const REVIEWED_MEDIUM_BY_EXCEPTION=['finance.statement.generate','lc.files','lc.save','rebate.claim.file','rebate.rate.save','payable.request.submit','payable.payment.plan','payable.plan.register','payable.bill.classify','payable.bill.link','payable.plan.cancel','payable.purchase.cancel','payable.request.cancel','payable.settlement.cancel','order.internal.reverseCheck','fulfillment.procurement.rejectReceived','fulfillment.procurement.return.reverse','fulfillment.customs.classify.void'];
 let directory:string,db:MemoryMistDatabase,repo:MistRepository,auth:ReturnType<typeof testAuthority>,workspaceId:string,checked:string[];
 // 本人自己的空间：没有公司行级范围，只看权限码。
 const actor:any={userId:'staff',displayName:'Staff',roles:[],authorizationLoaded:true};
@@ -46,7 +46,8 @@ describe('AI 提议三级确认',()=>{
    ['high',['fulfillment.inventory.quarantine.dispose','fulfillment.claimInventory.scrap'],'库存报废处置'],
    ['high',['fulfillment.inventory.quarantine.noRecovery'],'放弃追偿属减免'],
    ['high',['email.account.save'],'修改邮箱成员与发信凭据属权限类'],
-   ['medium',['rfq.award','market.quotation.convert','cost.expense.register','development.charge.add','development.expense.add','development.sample.dispatchFee','development.billing.withdraw','platform.pricing.save','market.quotation.costing.save','order.governance.requestCancel','order.governance.requestOverShip','fulfillment.documents.issue','fulfillment.shipments.sent','market.import'],'普通业务写入，后续仍有审批或财务环节'],
+   ['high',['finance.importReceipts','sample.request.invoice','fulfillment.documents.issue','market.relation.hold','market.supplier.status'],'收款入账、对客开票/签发商业发票、客户冻结与供应商停用须高危二次验证'],
+   ['medium',['rfq.award','market.quotation.convert','cost.expense.register','development.charge.add','development.expense.add','development.sample.dispatchFee','development.billing.withdraw','platform.pricing.save','market.quotation.costing.save','order.governance.requestCancel','order.governance.requestOverShip','fulfillment.shipments.sent','market.import'],'普通业务写入，后续仍有审批或财务环节'],
   ];
   for(const [risk,types,reason] of cases)for(const type of types){expect([type,known.has(type)]).toEqual([type,true]);expect([type,reason,agentCommandRisk(type)]).toEqual([type,reason,risk]);}
   for(const type of MIST_COMMAND_CATALOG.map(c=>c.type).filter(t=>/^payable\..*\.cancel$/.test(t)))expect([type,agentCommandRisk(type)]).toEqual([type,'medium']);

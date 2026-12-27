@@ -69,19 +69,23 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
       if(submittedSource&&submittedSource.businessLine!==domain)continue;
       // 公司会话只取本公司显式配置的审批资格；未配置时下方按部门主管路由。
       let configured:string[]=[];try{configured=await service.resolveEligibleReviewerIds(db,domain,actor.companyId??null);}catch(error:any){if(error?.code!=='ORDER_APPROVAL_AUTHORITY_MISSING')throw error;}
-      const current=async(id:string,checkDomain=false)=>{
+      const current=async(id:string,checkDomain:boolean|'if_present'=false)=>{
         if(eligibleReviewerIds&&!eligibleReviewerIds.includes(id))return false;
         const user=await loadUserWithRoles(db,id);if(!user||user.status!=='active'||user.deletedAt)return false;
         let fresh:TokenPayload;try{fresh=await buildLoadedAuthTokenPayload(db,user,actor.companyId??null);}catch(error){if(error instanceof CompanyAccessError)return false;throw error;}
-        return hasScope({...fresh,roles:[]},'orders:write') && (!checkDomain || fresh.globalBusinessScope === true || fresh.businessAttributes?.includes(domain+'_business'));
+        const domainOk=!checkDomain
+          || fresh.globalBusinessScope===true
+          || (checkDomain==='if_present' && !Array.isArray(fresh.businessAttributes))
+          || Boolean(fresh.businessAttributes?.includes(domain+'_business'));
+        return hasScope({...fresh,roles:[]},'orders:write') && domainOk;
       };
       for(const id of configured){
-        if(!await current(id))continue;
+        if(!await current(id,'if_present'))continue;
         authority.orderReviewerIds[domain].push(id);
         // DR007: a configured supervisor's own request needs the existing company leadership route;
         // higher-level leaders in the chain may always proactively approve.
         try{const chain=(await routing.resolveReviewerChainByDepartment(id)).reviewerIds;
-          for(const leader of chain)if(leader&&leader!==id&&await current(leader))authority.orderReviewerIds[domain].push(leader);
+          for(const leader of chain)if(leader&&leader!==id&&await current(leader,'if_present'))authority.orderReviewerIds[domain].push(leader);
         }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
       }
       if(authority.orderReviewerIds[domain].length)await rememberSource(domain,'explicit');

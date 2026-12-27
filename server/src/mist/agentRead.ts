@@ -26,7 +26,8 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { maskExplicitQuotationCostText, maskQuotationCostText } from './access';
+import { maskExplicitQuotationCostText, maskQuotationCostText, projectBomRecord, projectReviewTask } from './access';
+import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
 import { canMaintainCompany } from './companyLibrary';
@@ -183,7 +184,8 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
       }
       return reviewTasks
         .filter(task => task.status === 'pending')
-        .flatMap(task => {
+        .flatMap(rawTask => {
+          const task = actor ? projectReviewTask(state, rawTask, actor) : rawTask;
           const isReviewer = Boolean(actor && task.reviewerIds.includes(actor.userId) && hasScope(actor, task.requiredPermission as any));
           const isRequester = Boolean(actor && task.requesterId === actor.userId);
           if (actor && !isReviewer && !isRequester && !isAdminOrOwner) return [];
@@ -539,7 +541,7 @@ export function maskFabricCostCalcResult(
     ...(result.standardVersion !== undefined ? { standardVersion: result.standardVersion } : {}),
     ...(result.finalExFactoryPriceCny !== undefined ? { finalExFactoryPriceCny: result.finalExFactoryPriceCny } : {}),
     ...(result.needsManualReview !== undefined ? { needsManualReview: result.needsManualReview } : {}),
-    ...(Array.isArray(result.reviewReasons) ? { reviewReasons: result.reviewReasons } : {}),
+    ...(Array.isArray(result.reviewReasons) ? { reviewReasons: result.reviewReasons.map((r: unknown) => (typeof r === 'string' ? sanitizeFabricReviewReason(r) : r)) } : {}),
     ...(includeQuoteComparison && result.quoteComparison !== undefined ? { quoteComparison: result.quoteComparison } : {}),
     costBreakdownMasked: true,
   };
@@ -727,6 +729,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
   if(type==='fabric_cost_standard')return fabricCostStandardReadRecord(row,actor);
   if(type==='fabric_cost_material')return fabricCostMaterialReadRecord(row,actor);
   if(type==='fabric_cost_snapshot')return fabricCostSnapshotReadRecord(row,actor);
+  if(type==='bom')return projectBomRecord(row,actor);
   if(type==='quotation')return quotationReadRecord(row,actor);
   // 报价、订单与采购记录里内嵌的生成文件都不带快照，和单独读取文件一致（同时避免采购合同快照向无单价权限岗位泄漏价格）。
   if((type==='order'||type==='purchase')&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};

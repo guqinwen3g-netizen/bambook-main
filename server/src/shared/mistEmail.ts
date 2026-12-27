@@ -467,8 +467,18 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       root.email.messages = root.email.messages.filter(row => !gone.has(row.id));
       const isPurgedEmailTarget = (target?: { view?: string; id?: string } | null) =>
         target?.view === 'emails' && typeof target.id === 'string' && gone.has(target.id);
+      const purgedTaskIds = new Set((root.tasks || []).filter(task => isPurgedEmailTarget(task.target)).map(task => task.id));
       root.tasks = (root.tasks || []).filter(task => !isPurgedEmailTarget(task.target));
       root.calendar = (root.calendar || []).filter(entry => !isPurgedEmailTarget(entry.target));
+      if (root.crm?.followUps?.length) {
+        root.crm.followUps = root.crm.followUps.filter(f =>
+          !(typeof f.sourceEmailId === 'string' && gone.has(f.sourceEmailId))
+          && !(f.nextTaskId && purgedTaskIds.has(f.nextTaskId)),
+        );
+      }
+      if (root.events?.length) {
+        root.events = root.events.filter(ev => !(typeof ev.sourceEmailId === 'string' && gone.has(ev.sourceEmailId)));
+      }
       // Mail attachments can also be evidence on business records. Check all remaining
       // references (not the file registry itself), matching the read projection's exact-ID rule.
       const stillUsed = new Set<string>();
@@ -521,8 +531,8 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       const id = context.id(), customerLink = row.links.map(l => emailLinkCustomerId(root, l)).find(Boolean), target = { view: 'emails', id: row.id };
       root.tasks.unshift({ id, title: `跟进邮件：${row.subject}`, due, done: false, kind: 'email-follow-up', target, assigneeIds: [ownerId!] });
       root.calendar.push({ id: context.id(), title: `邮件跟进 · ${row.subject}`, date: due, time: '', note: `${owner}${note ? ' · ' + note : ''} · 来源：${row.from.name || row.from.address}`, target });
-      // Linked to a customer: the follow-up also appears in the customer's follow-up history.
-      if (customerLink && root.crm) root.crm.followUps.unshift({ id: context.id(), customerId: customerLink, method: 'email', content: `邮件：${row.subject}${note ? '\n' + note : ''}`, at: row.at, nextDate: due, nextTaskId: id, link: null, actor: context.actorName, ...(context.actorId ? { actorId: context.actorId } : {}), createdAt: context.now });
+      // Linked to a customer: the follow-up also appears in the customer's follow-up history, tagged with source email ownership for read-side isolation & purge cleanup.
+      if (customerLink && root.crm) root.crm.followUps.unshift({ id: context.id(), customerId: customerLink, method: 'email', content: `邮件：${row.subject}${note ? '\n' + note : ''}`, at: row.at, nextDate: due, nextTaskId: id, link: null, actor: context.actorName, ...(context.actorId ? { actorId: context.actorId } : {}), createdAt: context.now, sourceEmailId: row.id, sourceEmailAccountId: row.accountId });
       row.followUpTaskIds.push(id); log(root, context, row.id, `生成邮件跟进（${owner}，${due}）`); return { id };
     }
     case 'email.submitExtraction': {
@@ -540,8 +550,8 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       root.tasks.unshift({ id, title: `处理邮件资料：${target.label}`.slice(0, 100), due: mistBusinessDate(context.now), done: false, kind: 'email-extraction-review', target: { view: 'emails', id: row.id }, assigneeIds: [ownerId!] });
       // The business record's own history shows the submission (customer communication timeline, order / supplier events).
       const customerId = emailLinkCustomerId(root, value), entity = value.kind === 'customer' ? 'customer' : value.kind;
-      root.events.unshift({ id: context.id(), entityType: entity, entityId: value.id, actor: context.actorName, at: context.now, text: `邮件资料：${row.subject}（来自 ${row.from.name || row.from.address}）`, fileIds: [] });
-      if (customerId && value.kind !== 'customer') root.events.unshift({ id: context.id(), entityType: 'customer', entityId: customerId, actor: context.actorName, at: context.now, text: `邮件资料提交到${EMAIL_LINK_LABEL[value.kind]} ${target.label}：${row.subject}`, fileIds: [] });
+      root.events.unshift({ id: context.id(), entityType: entity, entityId: value.id, actor: context.actorName, at: context.now, text: `邮件资料：${row.subject}（来自 ${row.from.name || row.from.address}）`, fileIds: [], sourceEmailId: row.id, sourceEmailAccountId: row.accountId });
+      if (customerId && value.kind !== 'customer') root.events.unshift({ id: context.id(), entityType: 'customer', entityId: customerId, actor: context.actorName, at: context.now, text: `邮件资料提交到${EMAIL_LINK_LABEL[value.kind]} ${target.label}：${row.subject}`, fileIds: [], sourceEmailId: row.id, sourceEmailAccountId: row.accountId });
       row.submissions.push({ at: context.now, actor: context.actorName, link: value, taskId: id, ...(row.extractionReview ? { review: JSON.parse(JSON.stringify(row.extractionReview)) } : {}) });
       log(root, context, row.id, `提交邮件资料到${EMAIL_LINK_LABEL[value.kind]} ${target.label}（待处理）`); return { id: row.id };
     }

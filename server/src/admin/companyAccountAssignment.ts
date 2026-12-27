@@ -142,6 +142,12 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
         where: { companyId: input.companyId, headId: input.userId, ...(departmentId ? { id: { not: departmentId } } : {}) },
         data: { headId: null },
       });
+      if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
+        await (tx as any).orderApprovalAuthority.updateMany({
+          where: { companyId: input.companyId, userId: input.userId, active: true },
+          data: { active: false },
+        });
+      }
     }
     await tx.auditLog.create({ data: { id: randomUUID(), actorId: input.actorId, action: 'update_account_assignment', targetType: 'UserAccount', targetId: input.userId, companyId: input.companyId,
       detail: { companyId: input.companyId, departmentId, roleIds, identityChanged: displayName !== target.displayName || email !== target.email, ...(initialGeneralManager ? { initialGeneralManager: true } : {}) } } });

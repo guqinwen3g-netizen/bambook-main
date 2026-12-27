@@ -1034,7 +1034,20 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     if (!samePublicOrigin(req.get('Host') ?? '', origin) && !(allowLoopback && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.get('Host') ?? ''))) fail('FORBIDDEN', '语音来源无效', 403);
     const voice = options.voice; if (!voice) fail('VOICE_NOT_CONFIGURED', '平台尚未配置实时语音', 503);
     if (!(await repository.platformTaskCapabilities(prior, workspaceId)).platformAvailable) fail('MIST_ASSISTANT_NOT_CONFIGURED', '平台模型暂不可用', 503);
-    const authorize = async () => { await repository.authorizePersonalAgentVoice(prior, workspaceId); };
+    const voiceRequestToken = pickRequestToken(req);
+    if (await checkSessionRevoked(prior, req, voiceRequestToken)) fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);
+    const initialVoiceAuth = await repository.authorizePersonalAgentVoice(prior, workspaceId) as { scopeHash?: string; permHash?: string } | undefined;
+    const authorize = async () => {
+      if (await checkSessionRevoked(prior, req, voiceRequestToken)) fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);
+      const liveVoiceAuth = await repository.authorizePersonalAgentVoice(prior, workspaceId) as { scopeHash?: string; permHash?: string } | undefined;
+      if (
+        initialVoiceAuth && liveVoiceAuth
+        && ((initialVoiceAuth.scopeHash && liveVoiceAuth.scopeHash !== initialVoiceAuth.scopeHash)
+          || (initialVoiceAuth.permHash && liveVoiceAuth.permHash !== initialVoiceAuth.permHash))
+      ) {
+        fail('FORBIDDEN', '当前账号权限或业务范围已变更，语音已断开', 403);
+      }
+    };
     const taskId = body.taskId ?? (conversationId === undefined ? undefined : await repository.personalVoiceResumeTaskId(prior, workspaceId, conversationId));
     const pendingQuestion = (item: AgentTaskView | undefined, id?: string) =>
       item && (item.state === 'waiting_human' || item.state === 'paused')
@@ -1568,8 +1581,16 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     options.voice?.stopCalls();
     res.json(saved);
   }));
-  // Platform market reference quotes: readable by any signed-in account; values are references with source and time.
-  router.get('/market/quotes', run(async (req, res) => { if (!actor(req)?.userId) fail('UNAUTHENTICATED', '请先登录', 401); const store = options.marketStore; res.set('Cache-Control', 'private, max-age=300').json({ latest: store?.latest() ?? null, history: (store?.history(30) ?? []).map(s => ({ fetchedAt: s.fetchedAt, fx: s.fx.map(q => ({ currency: q.currency, settlementBuy: q.settlementBuy })), materials: s.materials.map(m => ({ key: m.key, price: m.price, date: m.date })) })) }); }));
+  // Platform market reference quotes: readable by any signed-in active account; values are references with source and time.
+  router.get('/market/quotes', run(async (req, res) => {
+    const reqActor = actor(req);
+    if (!reqActor?.userId) fail('UNAUTHENTICATED', '请先登录', 401);
+    if (!isAgentActor(reqActor) && typeof repository.currentActor === 'function') {
+      await repository.currentActor(reqActor);
+    }
+    const store = options.marketStore;
+    res.set('Cache-Control', 'private, max-age=300').json({ latest: store?.latest() ?? null, history: (store?.history(30) ?? []).map(s => ({ fetchedAt: s.fetchedAt, fx: s.fx.map(q => ({ currency: q.currency, settlementBuy: q.settlementBuy })), materials: s.materials.map(m => ({ key: m.key, price: m.price, date: m.date })) })) });
+  }));
   router.get('/ai/platform-model', subscriptionCall(async (req, res) => { await platformAdmin(req); res.json(platformView()); }));
   router.post('/ai/platform-model/chatgpt/login', subscriptionCall(async (req, res) => { const admin = await platformAdmin(req); checkSubscriptionLoginRateLimit(admin.userId); exactBody(req.body ?? {}, []); res.status(201).json({ login: await subscriptions().startLogin(PLATFORM_SUBJECT) }); }));
   router.get('/ai/platform-model/chatgpt/login/:loginId', subscriptionCall(async (req, res) => { await platformAdmin(req); res.json({ login: subscriptions().getLogin(PLATFORM_SUBJECT, req.params.loginId), ...platformView() }); }));
@@ -1709,8 +1730,11 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   // 标准 MCP 接口（JSON-RPC）：读取、命令目录、预演与执行普通命令；高敏感命令须本人在系统中确认。
   const TASK_SESSION_INSTRUCTIONS = '此连接仅处理已绑定的公司任务。先用bambook_task的status读取任务内容，再查询当前业务；不必选择公司或填写任务编号。等待本人确认时停止业务操作，确认后重新读取结果再续办。任务结束报告不代替正式业务审批或收付款结果。' + MCP_SOURCE_RULES;
   router.post('/mcp', run(async (req, res) => {
-    const currentActor = (req as any).mcpPrechecked ? actor(req) : applyMcpRateLimit(req);
+    const rawActor = (req as any).mcpPrechecked ? actor(req) : applyMcpRateLimit(req);
     if (!(req as any).mcpPrechecked) checkMcpProtocol(req, res);
+    const currentActor = !isAgentActor(rawActor) && typeof repository.currentActor === 'function'
+      ? await repository.currentActor(rawActor)
+      : rawActor;
     const protocolVersion = typeof req.headers['mcp-protocol-version'] === 'string' ? req.headers['mcp-protocol-version'] : undefined;
     const describe = (error: any) => isTrustedPublicError(error) ? String(error.message) : '操作未完成，请稍后重试';
     const reply = await handleMcpMessage(repository as unknown as McpRepository, currentActor, req.body, describe, { protocolVersion });
@@ -1760,12 +1784,19 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.json(reply);
   }));
   router.get('/mcp', run(async (req, res) => {
-    if (!(req as any).mcpPrechecked) { applyMcpRateLimit(req); checkMcpProtocol(req, res); }
+    const rawActor = (req as any).mcpPrechecked ? actor(req) : applyMcpRateLimit(req);
+    if (!(req as any).mcpPrechecked) checkMcpProtocol(req, res);
+    if (!isAgentActor(rawActor) && typeof repository.currentActor === 'function') {
+      await repository.currentActor(rawActor);
+    }
     res.status(405).set('Allow', 'POST').end();
   }));
   router.delete('/mcp', run(async (req, res) => {
-    const currentActor = (req as any).mcpPrechecked ? actor(req) : applyMcpRateLimit(req);
+    const rawActor = (req as any).mcpPrechecked ? actor(req) : applyMcpRateLimit(req);
     if (!(req as any).mcpPrechecked) checkMcpProtocol(req, res);
+    const currentActor = !isAgentActor(rawActor) && typeof repository.currentActor === 'function'
+      ? await repository.currentActor(rawActor)
+      : rawActor;
     if (isAgentActor(currentActor) && currentActor.agentTaskControlLease && currentActor.agentTaskWorkerId && typeof repository.releaseTaskSession === 'function') {
       await repository.releaseTaskSession(currentActor, currentActor.agentTaskWorkerId);
     }
@@ -2031,6 +2062,14 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         if(writer.isClosed()||isResponseClosed(res)){writer.close(true);return;}
         writer.writeRaw(': ok\n\n');
         if(writer.isClosed()||isResponseClosed(res))return;
+        const assistantAuthorityKey = (a: TokenPayload | undefined) => JSON.stringify([
+          (a?.permissions ?? []).slice().sort(),
+          (a?.roleIds ?? []).slice().sort(),
+          (a?.departmentIds ?? []).slice().sort(),
+          (a?.businessAttributes ?? []).slice().sort(),
+          a?.globalBusinessScope === true,
+        ]);
+        const initialAuthorityKey = assistantAuthorityKey(context.actor);
         keepAlive=setInterval(()=>{
           if(verifying||writer.isClosed())return;
           if(isResponseClosed(res)){writer.close(true);return;}
@@ -2040,6 +2079,13 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
               if(!isAgentActor(current)&&await checkSessionRevoked(current,req,requestToken)){
                 writer.close(true);
                 return;
+              }
+              if(!isAgentActor(current)&&typeof repository.currentActor==='function'){
+                const live=await repository.currentActor(current,'ai:chat');
+                if(assistantAuthorityKey(live)!==initialAuthorityKey){
+                  writer.close(true);
+                  return;
+                }
               }
               if(writer.isClosed()||isResponseClosed(res)){writer.close(true);return;}
               if(!writer.isBackpressured())writer.writeRaw(': ping\n\n');
@@ -2145,6 +2191,10 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     checkMailSyncRateLimit(actor(req).userId);
     exactBody(req.body ?? {}, []);
     return mail.verify(actor(req), req.params.id, req.params.sendId);
+  }));
+  router.post('/workspaces/:id/fabric-cost/calc', run(async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json(await repository.fabricCostCalc(actor(req), req.params.id, exactBody(req.body ?? {}, ['standardId', 'input'])));
   }));
   router.get('/workspaces/:id/receipts/:requestId', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json({ receipt: await repository.receipt(actor(req), req.params.id, req.params.requestId) }); }));
   router.get('/workspaces/:id/agent-audits', run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentAuditRateLimit);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudits(current,req.params.id,req.query as any));}));

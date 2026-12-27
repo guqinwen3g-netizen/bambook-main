@@ -306,6 +306,12 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             },
             data: { headId: null },
           });
+          if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
+            await (tx as any).orderApprovalAuthority.updateMany({
+              where: { companyId, userId: input.userId, active: true },
+              data: { active: false },
+            });
+          }
         }
         if (ending || suspending || departmentChanged || jobChanged) shouldInvalidateTeams = true;
         let status = TARGET[input.type] ?? profile.employmentStatus;

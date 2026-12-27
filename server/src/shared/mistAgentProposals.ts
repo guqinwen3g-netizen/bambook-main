@@ -51,7 +51,8 @@ const MEDIUM_RISK = ['email.move', 'email.bulk', 'email.template.save', 'email.s
   // 动词规则的例外：把现有面料批次分配给订单行，是物料分配，不涉资金。
   'order.fabric.allocate',
   // 资金前缀或动词规则的例外（2026-11-02 复核裁定）：只生成文件、登记资料、提交复核、排计划或撤回本人申请，不付款、不核销、不审批。
-  'finance.statement.generate', 'finance.importReceipts', 'lc.files', 'lc.save', 'rebate.claim.file', 'rebate.rate.save',
+  // Phase 1B 红队加固：finance.importReceipts 批量写入收款流水账，移除中风险降级以强制走 ai:write:high + 密码复验。
+  'finance.statement.generate', 'lc.files', 'lc.save', 'rebate.claim.file', 'rebate.rate.save',
   'payable.request.submit', 'payable.payment.plan', 'payable.plan.register', 'payable.bill.classify', 'payable.bill.link',
   'payable.plan.cancel', 'payable.purchase.cancel', 'payable.request.cancel', 'payable.settlement.cancel',
   // platform.invoice.save / issue 不在 Agent 命令目录（gen-mist-command-catalog.mjs#AGENT_EXCLUDED_COMMANDS），不再登记风险档；若被调用按前缀规则为高。
@@ -80,7 +81,9 @@ export const HIGH_RISK_COMMANDS: ReadonlySet<string> = new Set(['cost.expense.pa
   // 坏账 / 尾差核销与预收冲抵改变应收余额（2026-11-03）。
   'finance.receivable.writeoff', 'finance.advance.apply',
   // 期末结账锁定当月及以前的财务事实，重开解除锁定（2026-11-04）。
-  'finance.period.close', 'finance.period.reopen']);
+  'finance.period.close', 'finance.period.reopen',
+  // Phase 1B 红队加固：对客开具收费样发票 / 签发正式商业发票（自动入应收账）/ 冻结客户出运 / 停用供应商（须 ai:write:high + 密码复验）。
+  'sample.request.invoice', 'fulfillment.documents.issue', 'market.relation.hold', 'market.supplier.status']);
 /** 审批、决定、驳回、减免、核销、放行、冲销、作废、退款、结清、分配、对账、清除。 */
 export const HIGH_RISK_VERB = /(^|\.)(approve|decide|reject|waive|writeoff|release|reverse|void|refund|settle|allocate|reconcile|purge)/i;
 export const agentCommandRisk = (type: string | undefined): AgentCommandRisk => {

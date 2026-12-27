@@ -914,7 +914,7 @@ export function resolveCurrentAiSource(
   }
   if (routeBase === 'pricing' && session.canAccessView('pricing' as View) && session.hasPermission('pricing:read')) {
     const row = state.platform?.fabricCostStandards?.find(item => item.id === route.id);
-    return row ? { id: 'fabricCostStandards:' + row.id, label: `${row.supplierName} v${row.version}`.trim(), view: 'pricing', entityId: row.id } : null;
+    return row ? { id: 'fabricCostStandards:' + row.id, label: row.supplierName ? `${row.supplierName} v${row.version}`.trim() : `核价标准 v${row.version}`, view: 'pricing', entityId: row.id } : null;
   }
   return null;
 }

@@ -29,7 +29,7 @@ export type MistBusinessNumberNeed={kind:'newCase'|'newCommonCN'|'newGoods'|'ref
 export type PlatformInvoiceDraft={id:string;orderId:string;due:string;amount:number;note:string;state:'Draft'|'Issued';invoiceId?:string;createdAt:string};
 export type PlatformBomLine={description:string;quantity:number;unit:string;wastagePercent:number;unitCost:number};
 /** Reference cost for one finished unit. Anchored to an order line, a product file or a development version (P1-8); old records only have orderId. */
-export type PlatformBom={id:string;code:string;orderId:string;lineId?:string;productId?:string;devId?:string;versionId?:string;unit?:string;description:string;currency:string;lines:PlatformBomLine[];labor:number;overhead:number;total:number;state:'Draft'|'Confirmed'|'Archived';createdAt:string};
+export type PlatformBom={id:string;code:string;orderId:string;lineId?:string;productId?:string;devId?:string;versionId?:string;unit?:string;description:string;currency:string;lines:PlatformBomLine[];labor:number;overhead:number;total:number;costMasked?:boolean;state:'Draft'|'Confirmed'|'Archived';createdAt:string};
 /** Pricing trial. Source is an order or one quotation line; price is in `currency` (default USD) at `exchangeRate` CNY per unit of it. */
 export type PlatformPricing={id:string;orderId:string;quotationId?:string;lineId?:string;unit?:string;currency?:string;appliedAt?:string;appliedBy?:string;purchaseCostCny:number;refundRate:number;exchangeRate:number;profitMargin:number;commissionRate:number;basis:string;netUsdCost:number;profitAmount:number;commissionAmount:number;finalUnitPrice:number;createdAt:string;
  /** 保存当天按订单类型适用的标准参数版本（冻结）；未设置标准参数时没有。 */
@@ -500,10 +500,14 @@ case'platform.fabricCost.snapshot.save':{
  const mats=p.fabricCostMaterials??(p.fabricCostMaterials=[]);
  const snapshots=p.fabricCostSnapshots??(p.fabricCostSnapshots=[]);
  const v=command.payload;
+ const canViewFabricCost=!c.can||c.can('sensitive:cost')||c.can('pricing:admin');
+ if(!canViewFabricCost&&Array.isArray(v?.input?.compositions)&&v.input.compositions.some((item:any)=>item&&typeof item==='object'&&item.overridePricePerKg!==undefined)){
+  fail('当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）','FORBIDDEN');
+ }
  const std=item(standards,text(v.standardId,'核价标准编号',true,120),'面料核价标准');
- if(!std.active)fail(`核价标准「${std.supplierName} V${std.version}」已停用，无法用于新建核价快照`,'PRECONDITION');
+ if(!std.active)fail(canViewFabricCost?`核价标准「${std.supplierName} V${std.version}」已停用，无法用于新建核价快照`:`核价标准「V${std.version}」已停用，无法用于新建核价快照`,'PRECONDITION');
  let result:ReturnType<typeof calculateFabricCost>;
- try{result=calculateFabricCost(std,mats,v.input);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
+ try{result=calculateFabricCost(std,mats,v.input,{redactSensitiveNames:!canViewFabricCost});}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
  if(snapshots.length>=MAX_FABRIC_COST_SNAPSHOTS){
   const referencedIds=new Set<string>();
   for(const row of p.pricing??[]){
@@ -538,7 +542,7 @@ case'platform.fabricCost.snapshot.save':{
  const input=projectFabricCostCalcInput(v.input,result);
  const snap:FabricCostSnapshot={id,code,standardId:std.id,standardName:std.supplierName,standardVersion:std.version,...(std.supplierId?{supplierId:std.supplierId}:{}),...(fabricName?{fabricName}:{}),input,result,createdAt:c.now,createdBy:c.actorName,createdById:actorId,...(note?{note}:{})};
  snapshots.unshift(snap);
- emit(root,c,'pricing',snap.id,`保存面料工艺核价 ${code}${fabricName?' · '+fabricName:''}：含税出厂价 ${result.finalExFactoryPriceCny.toFixed(2)} CNY/米（标准 ${std.supplierName} V${std.version}）`);
+ emit(root,c,'pricing',snap.id,`保存面料工艺核价 ${code}${fabricName?' · '+fabricName:''}：含税出厂价 ${result.finalExFactoryPriceCny.toFixed(2)} CNY/米（标准 ${canViewFabricCost?`${std.supplierName} `:''}V${std.version}）`);
  return{id:snap.id,code:snap.code,finalExFactoryPriceCny:result.finalExFactoryPriceCny};
 }
 case'platform.claim.notify':case'platform.claim.verify':case'platform.claim.recovery.open':case'platform.claim.recovery.agree':case'platform.claim.recovery.method':case'platform.claim.recovery.settle':case'platform.claim.recovery.receipt.allocate':case'platform.claim.recovery.settlement.reverse':case'platform.claim.recovery.withdraw':case'platform.claim.recovery.waive':return applyClaimCoordinationCommand(root,p.claims,command,trimmedCtx);

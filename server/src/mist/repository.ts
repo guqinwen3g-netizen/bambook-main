@@ -41,7 +41,9 @@ const REVIEW_COMMAND_BY_KIND = {
 const REVIEW_KIND_BY_COMMAND = new Map<string,MistReviewTask['kind']>(Object.entries(REVIEW_COMMAND_BY_KIND).map(([kind,type])=>[type,kind as MistReviewTask['kind']]));
 import { hasScope } from '../auth/permissionService';
 import {readFileTextWindow} from './agentFileWindow';
-import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, maskCommandOutputText, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, canReadQuotationCost, canReadProcurementPrice, type MistWorkspaceAccess, type MistMemberLog } from './access';
+import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, canReadFabricCost, maskCommandOutputResult, maskCommandOutputText, projectReviewTask, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, canReadQuotationCost, canReadProcurementPrice, type MistWorkspaceAccess, type MistMemberLog } from './access';
+import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, type FabricCostCalcInput } from '../shared/mistFabricCosting';
+import { maskFabricCostCalcResult } from './agentRead';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
 import { payablesCommandPermissions, financialDisposalViews, effectivePaymentRequestReviewers, type PaymentTierAuthority } from '../shared/mistPayables';
 import { MIST_FINANCE_SCOPES } from '../shared/mistFinancePermissions';
@@ -580,7 +582,59 @@ export class MistRepository {
   async pulsePlatformTask(prior:AgentActor){
     if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);
     const lease=prior.agentTaskLease;
-    return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return heartbeatTask(db,actor,lease,undefined,Date.now());});
+    return this.connectionTransaction(async db=>{
+      const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');
+      const {value:c}=await taskRecord(db,lease.workspaceId,lease.taskId);
+      if(actor.companyId&&c.scopeHash){
+        let liteRow:{id:string;companyId:string|null;ownerId:string;state:MistState}|null=null;
+        if(!this.isLocalDb()&&typeof db.$queryRawUnsafe==='function'){
+          const rows=await db.$queryRawUnsafe(
+            `SELECT "id", "companyId", "ownerId", ("state"->'workspaceArchive') AS "workspaceArchive", ("state"->'memberIds') AS "memberIds", ("state"->'memberGroups') AS "memberGroups", ("state"->'teamScopes') AS "teamScopes" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" = $2::uuid LIMIT 1`,
+            lease.workspaceId,
+            actor.companyId,
+          );
+          const hit=Array.isArray(rows)?rows[0]:null;
+          if(hit){
+            liteRow={
+              id:hit.id,
+              companyId:hit.companyId??null,
+              ownerId:hit.ownerId,
+              state:{
+                workspaceArchive:hit.workspaceArchive??undefined,
+                memberIds:Array.isArray(hit.memberIds)?hit.memberIds:[],
+                memberGroups:Array.isArray(hit.memberGroups)?hit.memberGroups:[],
+                teamScopes:Array.isArray(hit.teamScopes)?hit.teamScopes:[],
+              } as unknown as MistState,
+            };
+          }
+        }else if(typeof db.mistWorkspace?.findFirst==='function'){
+          const row=await db.mistWorkspace.findFirst({where:{id:lease.workspaceId}});
+          if(row){
+            liteRow={
+              id:row.id,
+              companyId:row.companyId??null,
+              ownerId:row.ownerId,
+              state:{
+                workspaceArchive:row.state?.workspaceArchive,
+                memberIds:Array.isArray(row.state?.memberIds)?[...row.state.memberIds]:[],
+                memberGroups:Array.isArray(row.state?.memberGroups)?row.state.memberGroups:[],
+                teamScopes:Array.isArray(row.state?.teamScopes)?row.state.teamScopes:[],
+              } as unknown as MistState,
+            };
+          }
+        }
+        if(liteRow){
+          if(archived(liteRow as any)||!sameTenant(liteRow as any,actor))fail('NOT_FOUND','公司不存在',404);
+          if(liteRow.companyId){
+            const roster=await companyRoster(db,liteRow.companyId);
+            if(roster.length)liteRow.state.memberIds=roster.map(entry=>entry.userId);
+          }
+          const liveScope=await companyDataScope(db,liteRow,actor);
+          if(c.scopeHash!==taskScopeHash(liveScope,liteRow.state))fail('AGENT_TASK_SCOPE_CHANGED','任务可见范围已变化',403);
+        }
+      }
+      return heartbeatTask(db,actor,lease,undefined,Date.now());
+    });
   }
   async savePlatformTaskPlan(prior:AgentActor,plan:PlatformTaskPlan){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return savePlatformPlan(db,{...prior,...actor},lease,plan,Date.now());});}
   async savePlatformTaskPlanBatch(prior:AgentActor,plans:PlatformTaskPlan[]){
@@ -1348,7 +1402,23 @@ export class MistRepository {
   /** 第二类个人 Agent：本人开通（或续期）并直接安排平台执行任务；已存在有效身份时走轻量 taskAccess 只读判断，不加载整库 JSONB。 */
   async ensurePersonalAgent(prior:TokenPayload,workspaceId:string,make:MakeServiceCredential,now=Date.now()){if(isAgentActor(prior))fail('FORBIDDEN','个人 Agent 须由本人开通',403);return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,workspaceId,'ai:chat');return ensurePersonalIdentity(db,actor,workspaceId,make,now,actor.companyId??undefined);});}
   /** Speech heartbeats recheck current identity/company without loading the business JSON. */
-  async authorizePersonalAgentVoice(prior:TokenPayload,workspaceId:string){if(isAgentActor(prior))fail('FORBIDDEN','语音只供本人使用',403);await this.transact(async db=>{const actor=await this.taskAccess(db,prior,workspaceId,'ai:chat');await assertPersonalVoiceAvailable(db,actor,workspaceId);});}
+  async authorizePersonalAgentVoice(prior:TokenPayload,workspaceId:string){
+    if(isAgentActor(prior))fail('FORBIDDEN','语音只供本人使用',403);
+    return this.transact(async db=>{
+      const {actor,row}=await this.own(db,prior,workspaceId,'ai:chat');
+      await assertPersonalVoiceAvailable(db,actor,workspaceId);
+      const scope=await companyDataScope(db,row,actor);
+      const scopeHash=taskScopeHash(scope,row.state);
+      const permHash=createHash('sha256').update(JSON.stringify([
+        (actor.permissions??[]).slice().sort(),
+        (actor.roleIds??[]).slice().sort(),
+        (actor.departmentIds??[]).slice().sort(),
+        (actor.businessAttributes??[]).slice().sort(),
+        actor.globalBusinessScope===true,
+      ])).digest('hex');
+      return {scopeHash,permHash};
+    });
+  }
   async getPersonalVoiceUserContext(prior:TokenPayload,workspaceId:string){
     if(isAgentActor(prior))fail('FORBIDDEN','语音只供本人使用',403);
     return this.transact(async db=>{
@@ -2806,6 +2876,18 @@ export class MistRepository {
             if (!shipment || !writable.get('fulfillment.shipments')!.has(shipmentId) || partialShipment) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
           }
         }
+        if (earlyScope && effectiveCommand?.type === 'fulfillment.procurement.document') {
+          const purchaseId = effectiveCommand.payload?.id;
+          if (typeof purchaseId === 'string' && purchaseId) {
+            const writable = scopedVisibility(row.state, earlyScope, false);
+            const purchase = row.state.fulfillment?.purchases?.find(item => item.id === purchaseId);
+            const groupMembers = purchase?.groupId
+              ? row.state.fulfillment.purchases.filter(item => item.groupId === purchase.groupId && item.state !== 'cancelled')
+              : purchase ? [purchase] : [];
+            const partialGroup = groupMembers.some(member => !writable.get('fulfillment.purchases')!.has(member.id) || !writable.get('orders')!.has(member.orderId));
+            if (!purchase || !writable.get('fulfillment.purchases')!.has(purchaseId) || partialGroup) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
+          }
+        }
         if(effectiveCommand?.type?.startsWith('development.reference.')&&developmentReferenceTargetViolation(row.state,readView().state,earlyScope,effectiveCommand as DevelopmentReferenceCommand))fail('NOT_FOUND','参考实物不存在或不在当前账号的业务范围内',404);
         const scopeManagement = effectiveCommand?.type?.startsWith('teamScope.') || REVIEW_KIND_BY_COMMAND.has(effectiveCommand?.type);
         const crossIssue=effectiveCommand?.type==='fulfillment.materials.issue'?effectiveCommand.payload:undefined;
@@ -3189,7 +3271,7 @@ export class MistRepository {
         }
         // 需要签字的批准：权限、范围、并发与业务门禁都已通过（结果仍在副本上）才要求签字；预演不落账，不要求签字。
         if (!dryRun) requireSignature(command, signatureSvg);
-        if (dryRun) throw new MistPreviewOutcome({ revision: row.revision, result: applied.result, events: (applied.state.events ?? []).filter((event: { id: string }) => !previousEvents.has(event.id)).map((event: { text: string }) => maskCommandOutputText(actor, outputCommandType, event.text)), changes: changeKeys ?? null });
+        if (dryRun) throw new MistPreviewOutcome({ revision: row.revision, result: maskCommandOutputResult(actor, outputCommandType, applied.result), events: (applied.state.events ?? []).filter((event: { id: string }) => !previousEvents.has(event.id)).map((event: { text: string }) => maskCommandOutputText(actor, outputCommandType, event.text)), changes: changeKeys ?? null });
         const nextRevision = row.revision + 1;
         const sourceTask=isAgentActor(prior)?prior.agentTaskLease?.taskId:humanTaskProposal?.taskId;
         if(sourceTask&&!EMAIL_SERVER_COMMAND.test(command?.type??''))await advanceTaskSources(db,actor,workspaceId,sourceTask,changeKeys,nextRevision);
@@ -3477,6 +3559,37 @@ export class MistRepository {
     const extracted = this.extractTaskEffectiveReviewers(row.state, task, authority);
     return { reviewerIds: extracted.reviewerIds, fallbackActive: extracted.fallbackActive, resolved: extracted.covered, authority, submittedOrderMain };
   }
+  async fabricCostCalc(prior: TokenPayload, workspaceId: string, body: { standardId?: unknown; input?: unknown }) {
+    return this.transact(async db => {
+      const { row, actor } = await this.own(db, prior, workspaceId, 'pricing:read');
+      const canViewCost = canReadFabricCost(actor);
+      const rawInput = body?.input as FabricCostCalcInput | undefined;
+      if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+        fail('INVALID_INPUT', '核价计算输入格式无效', 400);
+      }
+      if (!canViewCost && Array.isArray(rawInput.compositions) && rawInput.compositions.some((c: any) => c && typeof c === 'object' && c.overridePricePerKg !== undefined)) {
+        fail('FORBIDDEN', '当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）', 403);
+      }
+      const standards = row.state.platform?.fabricCostStandards ?? [];
+      const materials = row.state.platform?.fabricCostMaterials ?? [];
+      const standardId = typeof body?.standardId === 'string' && body.standardId.trim() ? body.standardId.trim() : undefined;
+      try {
+        const standard = selectActiveFabricCostStandard(standards, standardId ? { standardId } : {}, { redactSensitiveNames: !canViewCost });
+        const result = calculateFabricCost(standard, materials, rawInput, { redactSensitiveNames: !canViewCost });
+        const canSeeSupplierQuote = hasScope(actor, 'suppliers:read');
+        return {
+          revision: row.revision,
+          standard: canViewCost
+            ? { id: standard.id, supplierId: standard.supplierId, supplierName: standard.supplierName, version: standard.version, effectiveFrom: standard.effectiveFrom }
+            : { id: standard.id, version: standard.version, effectiveFrom: standard.effectiveFrom },
+          result: canViewCost ? result : maskFabricCostCalcResult(result, { includeQuoteComparison: canSeeSupplierQuote }),
+        };
+      } catch (error) {
+        if (error instanceof FabricCostError) fail(error.code || 'VALIDATION', error.message, error.code === 'NOT_FOUND' ? 404 : 422);
+        throw error;
+      }
+    });
+  }
   async listReviews(prior:TokenPayload){return this.transact(async db=>{
     const actor=await this.authorize(db,prior);
     const mine={state:{path:['reviewerIds'],array_contains:[actor.userId]}};
@@ -3502,6 +3615,7 @@ export class MistRepository {
             && (!rawEsc.submittedAt || rawEsc.submittedAt === task.submittedAt)
             && task.reviewerIds.includes(rawEsc.escalatedBy)
             ? rawEsc : undefined;
+          const projectedTask = projectReviewTask(row.state, task, actor);
           result.push({
             workspaceId: row.id, workspaceName: row.name, revision: row.revision,
             canDecide: false,
@@ -3510,7 +3624,7 @@ export class MistRepository {
             signatureRequired: mistCommandRequiresSignature({ type: REVIEW_COMMAND_BY_KIND[task.kind], payload: { decision: 'approved' } }),
             files: (task.fileIds || []).filter(id => !denied.has(id)).flatMap(id => { const file = row.state.files.find(f => f.id === id); return file ? [{ id: file.id, name: file.name, size: file.size }] : []; }),
             ...(signatureId && !denied.has(signatureId) && row.state.files.some(f => f.id === signatureId) ? { signatureFileId: signatureId } : {}),
-            ...task,
+            ...projectedTask,
           });
           continue;
         }
@@ -3525,6 +3639,7 @@ export class MistRepository {
         const escalation = rawEsc && isActiveReviewEscalation(effectiveTask, rawEsc, { strictPrimary: true }) ? rawEsc : undefined;
         const queueRole = canDecide ? resolveReviewQueueRole(effectiveTask, actor.userId, nowMs, escalation) : null;
         const canEscalate = canDecide && canEscalateReview(effectiveTask, actor.userId, escalation);
+        const projectedTask = projectReviewTask(row.state, task, actor);
         result.push({
           workspaceId: row.id, workspaceName: row.name, revision: row.revision,
           canDecide,
@@ -3534,7 +3649,7 @@ export class MistRepository {
           signatureRequired: mistCommandRequiresSignature({ type: REVIEW_COMMAND_BY_KIND[task.kind], payload: { decision: 'approved' } }),
           files: (task.fileIds || []).filter(id => !denied.has(id)).flatMap(id => { const file = row.state.files.find(f => f.id === id); return file ? [{ id: file.id, name: file.name, size: file.size }] : []; }),
           ...(signatureId && !denied.has(signatureId) && row.state.files.some(f => f.id === signatureId) ? { signatureFileId: signatureId } : {}),
-          ...task,
+          ...projectedTask,
           ...(effective.fallbackActive ? { reviewerIds: effective.reviewerIds } : {}),
         });
       }

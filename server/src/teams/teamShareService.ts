@@ -98,8 +98,15 @@ class TeamAlreadyDissolvedError extends Error {
 }
 
 /** Invalidate team data scopes after membership or organization changes. */
-export function invalidateTeamMembershipCache(): void {
-  userTeamsCache.clear();
+export function invalidateTeamMembershipCache(companyId?: string | null): void {
+  if (companyId === undefined) {
+    userTeamsCache.clear();
+    return;
+  }
+  const prefix = `${companyId ?? 'global'}:`;
+  for (const key of userTeamsCache.keys()) {
+    if (key.startsWith(prefix)) userTeamsCache.delete(key);
+  }
 }
 
 export const __clearTeamShareCacheForTests = invalidateTeamMembershipCache;
@@ -232,6 +239,38 @@ export function createTeamShareService(prisma: PrismaClient) {
     const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
     for (const id of await getActiveGrantedRelationIds(actor.userId, { ...options, companyId })) ids.add(id);
     return Array.from(ids);
+  }
+
+  /**
+   * 写侧客户 ID 集：严格排除只读/仅跟进的 TeamDataGrant（档案共享只有 read / read+followup，无写权）。
+   * 按 relations 写规则仅放行本人负责/协作跟进客户（self）或所辖部门/成员客户（department）。
+   */
+  async function resolveWritableRelationIds(actor: TokenPayload | null | undefined, options: { fresh?: boolean; companyId?: string | null } = {}): Promise<string[]> {
+    if (!actor) return [];
+    const resolver = await permSvc.getDataScopeResolver(actor, 'relations');
+    const writeKind = resolveWriteKind(resolver.rule);
+    if (writeKind === 'self') {
+      const rels = await prisma.relation.findMany({
+        where: {
+          deletedAt: null,
+          OR: [{ ownerId: actor.userId }, { salesRepIds: { has: actor.userId } }],
+        },
+        select: { id: true },
+      });
+      return rels.map(r => r.id);
+    }
+    const userIds = Array.from(new Set([...(resolver.allowedUserIds ?? []), actor.userId]));
+    const deptIds = resolver.allowedDepartmentIds ?? [];
+    const orClauses: Array<Record<string, unknown>> = [
+      { ownerId: { in: userIds } },
+      ...userIds.map(uid => ({ salesRepIds: { has: uid } })),
+    ];
+    if (deptIds.length > 0) orClauses.push({ departmentId: { in: deptIds } });
+    const rels = await prisma.relation.findMany({
+      where: { deletedAt: null, OR: orClauses },
+      select: { id: true },
+    });
+    return rels.map(r => r.id);
   }
 
   // ══════════════════════════════════════════════════════════════
@@ -393,8 +432,8 @@ export function createTeamShareService(prisma: PrismaClient) {
           entityId: item.entityId, permission: item.permission,
         }, ip);
       }
-      // 失效缓存（本进程；跨进程 ≤60s 上界可接受，§5.2）
-      userTeamsCache.delete(userTeamsCacheKey(actor.userId, effectiveCompanyId(actor.companyId)));
+      // 失效当前公司所有小组成员在本进程的共享缓存，避免撤销/变更后成员侧继续命中长达 60s 的旧授权缓存，同时不误清其他租户/全局桶
+      invalidateTeamMembershipCache(effectiveCompanyId(actor.companyId) ?? null);
 
       logger.info('[TeamShare] granted', { teamId, count: granted, by: actor.userId });
       return ok({ granted });
@@ -434,7 +473,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       await audit('team_grant_revoke', {
         operatorId: actor.userId, teamId, entityType, entityId, reason: reason.trim(),
       }, ip);
-      userTeamsCache.delete(userTeamsCacheKey(actor.userId, effectiveCompanyId(actor.companyId)));
+      invalidateTeamMembershipCache(effectiveCompanyId(actor.companyId) ?? null);
 
       logger.info('[TeamShare] revoked', { teamId, entityId, by: actor.userId });
       return ok({ revoked: true });
@@ -664,7 +703,8 @@ export function createTeamShareService(prisma: PrismaClient) {
     getActiveGrantedRelationIds,
     hasRelationWriteAccess,
     hasBizReadAccess,        // v2.2 L2 业务读锚（visibleBiz）
-    resolveVisibleRelationIds, // v2.2 L2 可见客户 ID 集（followedBy ∪ teamGranted）
+    resolveVisibleRelationIds,
+    resolveWritableRelationIds, // v2.2 L2 可见客户 ID 集（followedBy ∪ teamGranted）
     canManageTeam,
     grantEntitiesToTeam,
     revokeGrant,

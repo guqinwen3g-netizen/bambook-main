@@ -109,6 +109,10 @@ export async function assertClaimDecisionAuthority(
   if (!disposition) claimRefusal('索赔审批目标不存在');
   const claimCase = await tx.claimCase.findUnique({ where: { id: disposition.claimCaseId } });
   if (!claimCase) claimRefusal('索赔案件不存在');
+  if (approval.status && approval.status !== 'pending') claimRefusal('审批单已结束，不可重复决定');
+  if (approval.requesterId && approval.requesterId === actor.userId) {
+    throw Object.assign(new Error('不能审批本人提交的索赔申请'), { code: 'SELF_APPROVAL_FORBIDDEN', statusCode: 403 });
+  }
   assertClaimSnapshot(approval, disposition, claimCase);
   if (disposition.status !== 'Draft') claimRefusal('处置不再待批，不可生成新的批准决定');
   const companyScope = await resolveClaimCompanyScope(tx, options?.companyId);

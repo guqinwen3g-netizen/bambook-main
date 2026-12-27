@@ -779,7 +779,7 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
 
   if (toStatus === 'Confirmed') {
     const current = await (prisma as any).order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
-    if (current?.status === 'Pending' && !current.deletedAt) {
+    if (current && !current.deletedAt && current.status !== 'Confirmed') {
       if (!(await hasVerifiedMainApproval(prisma, current))) {
         return { ok: false, error: { code: 'ORDER_MAIN_APPROVAL_REQUIRED', message: '订单必须先通过业务域主单审批，且审批后订单内容未变更，才能确认。' } };
       }
@@ -801,7 +801,7 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
       if (!existing || existing.deletedAt) {
         throw Object.assign(new Error(`Order ${orderId} not found`), { code: 'ORDER_NOT_FOUND', statusCode: 404 });
       }
-      if (existing.status === 'Pending' && toStatus === 'Confirmed') {
+      if (toStatus === 'Confirmed' && existing.status !== 'Confirmed') {
         if (!(await hasVerifiedMainApproval(tx, existing))) {
           throw Object.assign(new Error('订单必须先通过业务域主单审批，且审批后订单内容未变更，才能确认。'), { code: 'ORDER_MAIN_APPROVAL_REQUIRED', statusCode: 409 });
         }
@@ -811,6 +811,15 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
       }
 
       const fromStatus = existing.status;
+      if (fromStatus === 'Pending' && toStatus === 'Alert' && typeof tx.approvalRequest?.findFirst === 'function') {
+        const pendingMain = await tx.approvalRequest.findFirst({
+          where: { actionType: 'order:main_approval', targetType: 'Order', targetId: orderId, status: 'pending' },
+          select: { id: true },
+        });
+        if (pendingMain) {
+          throw Object.assign(new Error('订单主单审批进行中，请先完成或撤回审批再变更状态'), { code: 'ORDER_LIFECYCLE_GUARDED', statusCode: 409 });
+        }
+      }
       // DR-010 守卫：取消/暂停申请中、结案处理中、暂停中、已关闭订单禁止常规 6 态推进
       if (DR010_GUARDED_STATUSES.has(fromStatus)) {
         throw Object.assign(new Error(`订单处于「${fromStatus}」（DR-010 守卫态），需先完成或撤回对应的变更/取消/暂停申请，禁止状态推进`), { code: 'ORDER_LIFECYCLE_GUARDED', statusCode: 409 });

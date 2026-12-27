@@ -135,6 +135,16 @@ function expandedScopes(id: string, input: Record<string, unknown>): PermissionS
   return scopes;
 }
 
+function hasUnmappedEntityType(id: string, input: Record<string, unknown>): boolean {
+  if (id === 'entities.search' && Array.isArray(input.entityTypes) && input.entityTypes.length > 0) {
+    return input.entityTypes.some(t => !entityScope(String(t || '')));
+  }
+  if (id === 'entities.hydrate' && Array.isArray(input.refs) && input.refs.length > 0) {
+    return input.refs.some(ref => !entityScope(String((ref as any)?.entityType || '')));
+  }
+  return false;
+}
+
 export function authorizeToolAction(actor: ActorContext, target: ToolAccessTarget): { allowed: boolean; reason?: string } {
   const declaration = AGENT_TOOL_ACTIONS[target.toolId];
   if (!declaration) return { allowed: false, reason: 'TOOL_ACTION_UNDECLARED' };
@@ -142,20 +152,33 @@ export function authorizeToolAction(actor: ActorContext, target: ToolAccessTarge
     && declaration.constraint !== 'actor-memory-write') {
     return { allowed: false, reason: 'TOOL_WRITE_SCOPE_UNDECLARED' };
   }
-  if (isTechnicalSuperAdmin(actor)) return { allowed: true };
+  // 显式禁用工具与个人记忆隔离优先于超管短路，避免超管绕过禁止声明或读写他人 personal:<other> 私有记忆。
   if (declaration.blockedReason) return { allowed: false, reason: declaration.blockedReason };
   const input = target.input ?? {};
   if (declaration.constraint === 'actor-memory-write') {
     const scope = String(input.scope || `personal:${actor.userId}`);
-    return actor.memoryScopes.includes(scope) && (!scope.startsWith('personal:') || scope === `personal:${actor.userId}`)
-      ? { allowed: true }
-      : { allowed: false, reason: 'MEMORY_SCOPE_NOT_ALLOWED' };
+    if (scope.startsWith('personal:') && scope !== `personal:${actor.userId}`) {
+      return { allowed: false, reason: 'MEMORY_SCOPE_NOT_ALLOWED' };
+    }
+    if (!isTechnicalSuperAdmin(actor) && !actor.memoryScopes.includes(scope)) {
+      return { allowed: false, reason: 'MEMORY_SCOPE_NOT_ALLOWED' };
+    }
+    return { allowed: true };
   }
   if (declaration.constraint === 'actor-memory-read') {
-    return !input.scope || actor.memoryScopes.includes(String(input.scope))
+    const scope = input.scope ? String(input.scope) : '';
+    if (scope.startsWith('personal:') && scope !== `personal:${actor.userId}`) {
+      return { allowed: false, reason: 'MEMORY_SCOPE_NOT_ALLOWED' };
+    }
+    if (isTechnicalSuperAdmin(actor)) return { allowed: true };
+    return !scope || actor.memoryScopes.includes(scope)
       ? { allowed: true }
       : { allowed: false, reason: 'MEMORY_SCOPE_NOT_ALLOWED' };
   }
+  if (hasUnmappedEntityType(target.toolId, input)) {
+    return { allowed: false, reason: 'ENTITY_TYPE_NOT_AUTHORIZED' };
+  }
+  if (isTechnicalSuperAdmin(actor)) return { allowed: true };
   if (declaration.constraint === 'authenticated-read') return { allowed: Boolean(actor.userId), reason: actor.userId ? undefined : 'ACTOR_REQUIRED' };
   if (declaration.constraint === 'entity-links') {
     const source = graphSource(input);

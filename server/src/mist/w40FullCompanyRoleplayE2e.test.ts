@@ -1592,7 +1592,7 @@ describe('Wave 40 Track 1 · 全公司 8 岗位空白租户端到端剧本演绎
           input: { ...baseCalcInput, finishAddonIds: ['fin-bond'] },
         },
       }),
-    ).rejects.toThrow('后整理“复合防风覆膜”需填写大于零的复合材料价');
+    ).rejects.toThrow('后整理（fin-bond）需填写大于零的复合材料价');
 
     // 填入正数复合底布价 24 元/米 -> raw = 0.4 * 100 * 1.15 = 46, baseFee = 20 -> base = 66; (66 + 24) * 10% = 9 -> 精确 75 元/米
     const calcResult = calculateFabricCost(standard, materials, {

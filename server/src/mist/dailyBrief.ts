@@ -385,13 +385,17 @@ export function buildDailyBriefFacts(
     if (reviewers.length > 0) return reviewers.includes(actor.userId);
     return hasApprovePerm;
   };
-  const canApproveOrders =
-    hasScope(actor, 'orders:approve:change_delivery')
-    || hasScope(actor, 'orders:approve:change_qty')
-    || hasScope(actor, 'orders:approve:change_price')
-    || hasScope(actor, 'orders:approve:cancel')
-    || hasScope(actor, 'orders:approve' as any)
-    || hasScope(actor, 'orders:approve:order' as any);
+  // 仅用于遗留演示数据（无显式 reviewerIds）的简报紧急度提示，不做审批强制门禁（遵守口径 B1）
+  const canApproveOrders = (() => {
+    const ceiling = actor.permissionCeiling
+      ? actor.permissionCeiling.map(p => String(p ?? '').trim().toLowerCase()).filter(Boolean)
+      : null;
+    const allowed = (p: string) => !ceiling || ceiling.includes('*') || ceiling.includes(p);
+    return (actor.permissions ?? []).some(raw => {
+      const p = String(raw ?? '').trim().toLowerCase();
+      return Boolean(p) && allowed(p) && (p === '*' || p === 'orders:approve' || p.startsWith('orders:approve:'));
+    });
+  })();
   const canApproveQuotes = hasScope(actor, 'quotations:approve');
   const canApprovePurchases = hasScope(actor, 'procurement:approve');
 

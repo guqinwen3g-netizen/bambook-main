@@ -517,7 +517,7 @@ describe('Wave 35: assistant.ts pageTargets 拉丁上限对齐（120 / 200）', 
       { message: 'Help', pageTargets: [{ key: 'shipment-detail.depart', label: 12345 }] },
       { message: 'Help', pageTargets: [{ key: 'shipment-detail.depart', label: '   ' }] },
       { message: 'Help', pageTargets: [{ key: 'shipment-detail.depart', label: 'Depart', disabledReason: { text: 'bad' } }] },
-      { message: 'Help', pageTargets: Array.from({ length: 65 }, (_, i) => ({ key: `btn.${i}`, label: `Button ${i}` })) },
+      { message: 'Help', pageTargets: Array.from({ length: 97 }, (_, i) => ({ key: `btn.${i}`, label: `Button ${i}` })) },
     ];
     for (const body of invalidBodies) {
       await expect(runMistAssistant({ workspace, actor, body }, deps)).rejects.toMatchObject({

@@ -5,7 +5,8 @@ import type { MistState } from '../shared/mistWorkspace';
 import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import type { AgentAuditDetail, AgentAuditEntry, AgentAuditVisibleChange } from '../shared/mistAgentAudit';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel } from '../shared/mistAgentAudit';
-import { MIST_READ_SECTIONS, canReadFabricCost, isPlainObject, maskAgentBankValue, maskQuotationProfitText, maskSensitiveCommandInput, unwrapProposalCommand } from './access';
+import { MIST_READ_SECTIONS, canReadBomCost, canReadFabricCost, isPlainObject, maskAgentBankValue, maskQuotationProfitText, maskSensitiveCommandInput, projectBomRecord, unwrapProposalCommand } from './access';
+import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import { AGENT_OBJECT_TYPES, maskFabricCostCalcResult } from './agentRead';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, agentAuditReceiptId, redactAgentAuditValue, type AgentCommandAudit, type AgentAuditChange } from './agentAudit';
 
@@ -314,6 +315,10 @@ function projectFabricCostAuditChangeValue(path: string[], value: any, actor: To
   if (!canSeeSupplierQuote && keySegments.includes('supplierQuoteCny')) return undefined;
   if (topField === 'result') {
     if (keySegments.length === 1) return maskFabricCostCalcResult(value, { includeQuoteComparison: canSeeSupplierQuote });
+    if (keySegments[1] === 'reviewReasons') {
+      if (Array.isArray(value)) return value.map((r: unknown) => (typeof r === 'string' ? sanitizeFabricReviewReason(r) : r));
+      return typeof value === 'string' ? sanitizeFabricReviewReason(value) : value;
+    }
     const allowedResultFields = new Set(['standardId', 'standardVersion', 'finalExFactoryPriceCny', 'needsManualReview', 'reviewReasons', ...(canSeeSupplierQuote ? ['quoteComparison'] : [])]);
     return allowedResultFields.has(keySegments[1]) ? value : undefined;
   }
@@ -388,11 +393,30 @@ function projectQuotationProfitAuditChangeValue(path: string[], value: any): any
   return value;
 }
 
+const BOM_COST_AUDIT_FIELDS = new Set(['labor', 'overhead', 'total', 'unitCost']);
+function projectBomAuditChangeValue(path: string[], value: any): any {
+  if (value === undefined) return undefined;
+  if (path[0] !== 'k:platform' || path[1] !== 'k:boms') return value;
+  const keySegments = path.slice(2).filter(p => p.startsWith('k:')).map(p => p.slice(2));
+  if (keySegments.some(k => BOM_COST_AUDIT_FIELDS.has(k))) return undefined;
+  if (keySegments.length === 0) {
+    return Array.isArray(value)
+      ? value.map((b: any) => projectBomRecord(b))
+      : projectBomRecord(value);
+  }
+  if (keySegments[0] === 'lines') {
+    if (Array.isArray(value)) return value.map((l: any) => (plain(l) ? { ...l, unitCost: 0 } : l));
+    if (plain(value)) return { ...value, unitCost: 0 };
+  }
+  return value;
+}
+
 /** Project historical deltas with today's authority AND today's live-record visibility. Never return raw internal JSON. */
 export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayload; current:MistState; visible:MistState; project:(s:MistState)=>MistState; permission:(c:any)=>string|readonly string[]|null; unrestricted:boolean; offset:number; limit:number; includeCommand:boolean }): AgentAuditDetail {
   const {actor,current}=input,visible=auditReadView(input.visible),project=(s:MistState)=>auditReadView(input.project(s));
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
   const hideFabricCost = !canReadFabricCost(actor);
+  const hideBomCost = !canReadBomCost(actor);
   const hideQuoteProfit = !hasScope(actor, 'sensitive:profit' as any);
   const hasSnapshotChanges=a.changes.some(c=>c.operation!=='reorder' && !SYSTEM.has(c.path[0]?.slice(2)));
   const before=structuredClone(current),after=hasSnapshotChanges?structuredClone(current):before;
@@ -423,6 +447,9 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
       } else projected=visibleHistoricalValue(c[side],projected);
       if(projected!==undefined&&hideFabricCost){
         projected=projectFabricCostAuditChangeValue(c.path,projected,actor);
+      }
+      if(projected!==undefined&&hideBomCost){
+        projected=projectBomAuditChangeValue(c.path,projected);
       }
       if(projected!==undefined&&hideQuoteProfit){
         projected=projectQuotationProfitAuditChangeValue(c.path,projected);

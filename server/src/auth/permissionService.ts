@@ -229,7 +229,9 @@ export function createPermissionService(opts: PermissionServiceOptions) {
         roles: {
           ...(companyId ? { where: { role: { companyId } } } : {}),
           select: {
+            roleId: true,
             departmentId: true,
+            department: true,
             role: {
               select: {
                 id: true,
@@ -254,7 +256,11 @@ export function createPermissionService(opts: PermissionServiceOptions) {
 
     const roleIds: string[] = [];
     const roleScopes = new Set<string>();
-    const directDeptIds = new Set<string>([user.primaryDeptId].filter(Boolean) as string[]);
+    const primaryDeptMatchesCompany = Boolean(
+      user.primaryDeptId
+      && (!companyId || !user.primaryDepartment || (user.primaryDepartment as { companyId?: string | null }).companyId === companyId),
+    );
+    const directDeptIds = new Set<string>(primaryDeptMatchesCompany && user.primaryDeptId ? [user.primaryDeptId] : []);
 
     for (const ur of user.roles) {
       roleIds.push(ur.role.id);
@@ -477,14 +483,26 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     if (rule.kind === 'department' && rule.includeDescendantDepartments && deptIds.length > 0) {
       deptIds = await collectSubtreeDeptIds(Array.from(new Set(deptIds)), companyId);
     }
-    // 然后查这些部门的 userId（active 状态，限定当前公司租户）
+    // 然后查这些部门的 userId（active 状态，限定当前公司租户；多公司任职以本公司 UserRole.departmentId 为真源，无本公司角色时才保守回退同司 primaryDeptId）
     const usersInDept = deptIds.length > 0
       ? await prisma.userAccount.findMany({
           where: {
             deletedAt: null,
             status: 'active',
-            primaryDeptId: { in: deptIds },
-            ...(companyId ? { companyMembers: { some: { companyId, status: 'active' } } } : {}),
+            ...(companyId
+              ? {
+                  companyMembers: { some: { companyId, status: 'active' } },
+                  OR: [
+                    { roles: { some: { departmentId: { in: deptIds }, role: { companyId } } } },
+                    { primaryDeptId: { in: deptIds }, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
+                  ],
+                }
+              : {
+                  OR: [
+                    { primaryDeptId: { in: deptIds } },
+                    { roles: { some: { departmentId: { in: deptIds } } } },
+                  ],
+                }),
           },
           select: { id: true },
         })

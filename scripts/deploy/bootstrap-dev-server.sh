@@ -193,11 +193,11 @@ cat > /etc/nginx/snippets/bambook-security-headers.conf <<'NGINX'
 # Requires $bambook_hsts map defined in sites-available/bambook-dev.
 # Include this snippet in every static location that defines add_header so headers are never dropped.
 add_header X-Content-Type-Options "nosniff" always;
-add_header X-Frame-Options "DENY" always;
+add_header X-Frame-Options "SAMEORIGIN" always;
 add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 add_header Permissions-Policy "camera=(), microphone=(self), geolocation=(), payment=(), usb=()" always;
 add_header Strict-Transport-Security $bambook_hsts always;
-add_header Content-Security-Policy-Report-Only "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob: https:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https: wss:" always;
+add_header Content-Security-Policy-Report-Only "default-src 'self'; base-uri 'self'; object-src 'none'; frame-src 'self' blob:; frame-ancestors 'self'; form-action 'self'; img-src 'self' data: blob: https:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https: wss:" always;
 NGINX
 cat > /etc/nginx/sites-available/bambook-dev <<'NGINX'
 map "$scheme:$http_x_forwarded_proto" $bambook_hsts {

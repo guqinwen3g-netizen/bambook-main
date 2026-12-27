@@ -319,6 +319,7 @@ export async function cancelClaimCase(
   const claimCase = await tx.claimCase.findUnique({ where: { id: caseId } });
   if (!claimCase || claimCase.deletedAt) return fail('NOT_FOUND', `售后案件 ${caseId} 不存在`);
   if (claimCase.status === 'Cancelled') return fail('INVALID_STATE', '案件已撤销');
+  if (claimCase.status === 'Closed') return fail('INVALID_STATE', '已结案案件不能撤销');
 
   const dispositions = await tx.claimDisposition.findMany({ where: { claimCaseId: caseId, deletedAt: null } });
   const executed = dispositions.filter((d: any) => d.status === 'Executed');

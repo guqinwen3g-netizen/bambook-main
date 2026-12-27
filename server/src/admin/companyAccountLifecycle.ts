@@ -40,6 +40,12 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
     if (!input.enabled) {
       await tx.department.updateMany({ where: { companyId: input.companyId, headId: input.userId }, data: { headId: null } });
       await tx.team.updateMany({ where: { leaderId: input.userId, department: { companyId: input.companyId } }, data: { leaderId: null } });
+      if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
+        await (tx as any).orderApprovalAuthority.updateMany({
+          where: { companyId: input.companyId, userId: input.userId, active: true },
+          data: { active: false },
+        });
+      }
     }
     // 停用与恢复都作废该账号已签发的令牌，否则停用前的令牌会在恢复后复活（账号级撤销，其他公司的会话也须重新登录）。
     await tx.userAccount.update({ where: { id: input.userId }, data: { metadata: revokeAllSessions(member.user.metadata) as any } });

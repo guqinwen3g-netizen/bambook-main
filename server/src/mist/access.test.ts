@@ -1461,7 +1461,7 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     expect(logiView.market.quotations[0].lines[0].cost).toBe('');
     expect(logiView.market.quotations[0].costingSnapshots).toEqual([]);
 
-    // 5) 正常业务员 / 定价员 / 财务 / 审批人：完整保留所需成本与核算详情
+    // 5) 正常业务员 / 定价员 / 审批人（无 sensitive:profit）：保留成本与 9 条非毛利详情，剥离 3 条毛利率/底价线详情
     for (const perms of [
       ['products:read', 'suppliers:read', 'quotations:read', 'pricing:read', 'procurement:write'],
       ['products:read', 'suppliers:read', 'quotations:read', 'pricing:read', 'reports:admin', 'sensitive:cost'],
@@ -1470,8 +1470,13 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
       const okView = projectState(state, actor(perms, 'ok-user'), empty, 'owner').state;
       expect(okView.market.quotations[0].lines[0].cost).toBe('7.55');
       expect(okView.market.quotations[0].costingSnapshots).toHaveLength(1);
-      expect(okView.market.quotations[0].approval?.details).toHaveLength(12);
+      expect(okView.market.quotations[0].approval?.details).toHaveLength(9);
+      expect(okView.market.quotations[0].approval?.pricingTrialRefs).toBeUndefined();
     }
+    // 持 sensitive:profit 的财务 / 领导：完整保留全部 12 条（含毛利率与底价线详情）
+    const profitView = projectState(state, actor(['quotations:read', 'quotations:approve', 'sensitive:profit'], 'boss-user'), empty, 'owner').state;
+    expect(profitView.market.quotations[0].approval?.details).toHaveLength(12);
+    expect(profitView.market.quotations[0].approval?.pricingTrialRefs).toHaveLength(1);
 
     // 原始状态零污染
     expect(state).toEqual(snapshot);
