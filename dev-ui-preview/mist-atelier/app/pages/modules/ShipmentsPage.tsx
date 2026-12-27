@@ -2221,7 +2221,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
         { label: domestic ? '登记到达目的地' : '登记到港', onClick: onArrive, primary: s.state === 'departed' && !s.arrival && !s.delivered, hidden: s.state !== 'departed' || !!s.arrival, guideKey:'shipment-detail.arrive', guideLabel: domestic ? '登记到达目的地' : '登记到港' },
         { label: '登记客户签收', onClick: onDeliver, primary: s.state === 'departed' && !!s.arrival && !s.delivered, hidden: s.state !== 'departed' || !!s.delivered, guideKey:'shipment-detail.deliver', guideLabel:'登记客户签收' },
         { label: domestic ? '撤回误登记到达' : '撤回误登记到港', onClick: onReverseArrive, reason: shipmentArrivalReversalBlocker(s) || false, hidden: s.state !== 'departed' || !s.arrival || !!s.delivered },
-        { label: '撤回客户签收', onClick: onReverseDeliver, reason: shipmentDeliveryReversalBlocker(s) || false, hidden: s.state !== 'departed' || !s.delivered },
+        { label: '撤回客户签收', onClick: onReverseDeliver, reason: shipmentDeliveryReversalBlocker(s, state || undefined) || false, hidden: s.state !== 'departed' || !s.delivered },
       ] as ReasonedAction[] : []),
       ...(business ? [
         { label: '编辑出运请求', icon: Pencil, onClick: onEdit, primary: stage === 'returned' && !editReason, reason: editReason, hidden: s.state !== 'preparing' },

@@ -2619,7 +2619,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "sample.request.fulfill",
-  "payload": "{ id: string; sampleId: string; quantity: number; carrier?: string; trackingNo?: string; sourceLocation?: string; complete: boolean }",
+  "payload": "{ id: string; sampleId?: string; quantity: number; carrier?: string; trackingNo?: string; sourceLocation?: string; complete: boolean }",
   "source": "server/src/shared/mistSampleRequests.ts"
  },
  {

@@ -451,6 +451,7 @@ export function prepareOrderDocumentSnapshot(root: MistState, payload: unknown, 
   const order = root.orders.find(o => o.id === p.orderId) || fail('订单不存在', 'NOT_FOUND');
   const g = order.governance, snap = g?.approvedSnapshot;
   if (g?.status !== 'approved' || !snap) fail('订单审批通过后才能生成' + ORDER_DOCUMENT_LABEL[p.kind].zh);
+  if (g?.cancellation?.status === 'pending') fail('订单取消审批中，不能生成' + ORDER_DOCUMENT_LABEL[p.kind].zh, 'PRECONDITION');
   if (snap!.contract.kind === 'internal' || order.replacementSource) fail('内部或补发订单不出具对客单据');
   if (isDomesticOrder(order)) fail('纯内销订单不生成外贸 PI/SC，请以国内销售合同为准');
   const issuer = issuerOf(root.settings.companyProfile) || fail('请先补全公司抬头');

@@ -23,7 +23,7 @@ export type MistSampleRequest = {
 };
 export type SampleRequestCommand =
   | { type: 'sample.request.save'; payload: { id?: string; customerId: string; orderId?: string; description: string; quantity: number; unit: string; recipient: string; address: string; neededBy: string; note?: string; feeAmount?: number; feeCurrency?: string } }
-  | { type: 'sample.request.fulfill'; payload: { id: string; sampleId: string; quantity: number; carrier?: string; trackingNo?: string; sourceLocation?: string; complete: boolean } }
+  | { type: 'sample.request.fulfill'; payload: { id: string; sampleId?: string; quantity: number; carrier?: string; trackingNo?: string; sourceLocation?: string; complete: boolean } }
   | { type: 'sample.request.cancel'; payload: { id: string; reason: string } }
   | { type: 'sample.request.invoice'; payload: { id: string; number: string; due: string; fileIds: string[] } };
 type Root = MistState & { sampleRequests?: MistSampleRequest[] };
@@ -85,7 +85,12 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       if (p.feeAmount !== undefined && p.feeAmount !== null && p.feeAmount !== 0) {
         const currency = text(p.feeCurrency, '样品费币种', true, 3).toUpperCase();
         if (!/^[A-Z]{3}$/.test(currency)) fail('样品费币种须为三位英文字母');
-        fee = { amount: round2(positive(p.feeAmount, '样品费')), currency };
+        const rawFee = p.feeAmount;
+        if (typeof rawFee !== 'number' || !Number.isFinite(rawFee) || rawFee <= 0 || rawFee > 1e9) return fail('样品费须为大于零的数字');
+        if (Math.abs(rawFee * 100 - Math.round(rawFee * 100)) > 1e-6) return fail('样品费最多保留两位小数');
+        const feeMinor = Math.round(rawFee * 100);
+        if (feeMinor <= 0) return fail('样品费须大于零');
+        fee = { amount: feeMinor / 100, currency };
       }
       const actorId = c.actorId?.trim() || '';
       const row: MistSampleRequest = {
@@ -106,6 +111,13 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       }
       const r = find(p.id);
       if (r.state !== 'open') fail('该申请已寄出或已取消', 'PRECONDITION');
+      if (p.complete === true && p.quantity === 0 && r.shipments.length > 0) {
+        r.state = 'sent';
+        for (const t of root.tasks) if (t.kind === `sample-request:${r.id}` && !t.done) { t.done = true; t.doneAt = c.now; t.doneBy = c.actorName; }
+        root.events.unshift({ id: c.id(), entityType: 'sampleRequest', entityId: r.id, actor: c.actorName, at: c.now, text: `索样 ${r.code} 按已寄出数量完成申请`, fileIds: [] });
+        if (r.fee && !r.fee.invoiceId && r.requesterId) root.tasks.unshift({ id: c.id(), title: `索样 ${r.code} 已寄出，开具样品费 ${r.fee.amount} ${r.fee.currency}`, due: platformBusinessDate(c.now), done: false, kind: `sample-request-fee:${r.id}`, target: { view: 'samples', section: 'requests', id: r.id }, assigneeIds: [r.requesterId] });
+        return { id: r.id };
+      }
       const customer = root.customers.find(x => x.id === r.customerId) || fail('客户不存在', 'NOT_FOUND');
       if (customerArchived(root, customer.id)) fail('客户已停用，不能寄出索样', 'PRECONDITION');
       const held = relationHoldReason(root, { customerId: customer.id });
@@ -147,7 +159,7 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
     case 'sample.request.invoice': {
       const r = find(p.id);
       if (r.state !== 'sent') fail('样品寄出后才能开具样品费', 'PRECONDITION');
-      if (!r.fee) fail('该申请不收样品费', 'PRECONDITION');
+      if (!r.fee || !(r.fee.amount > 0)) fail('该申请不收样品费或样品费金额无效', 'PRECONDITION');
       if (r.fee!.invoiceId && root.invoices.some(i => i.id === r.fee!.invoiceId && !i.voidedAt)) fail('样品费已开票', 'CONFLICT');
       const number = text(p.number, '发票编号', true, 60), due = day(p.due, '到期日');
       const issuedAt = platformBusinessDate(c.now);

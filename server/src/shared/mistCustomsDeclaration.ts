@@ -96,6 +96,18 @@ function decimalToScale4(value: number, label: string, exact = false): bigint {
   if (k > digits.length + 1) return BigInt(0);
   return roundHalfUpDiv(BigInt(digits), BigInt('1' + '0'.repeat(k)));
 }
+/** BigInt fixed-point weight totals aligned with mistDocumentGeneration (half-up from 4 decimals to 2 decimals). */
+function sumWeight4(values: number[], label: string): number {
+  const total4 = values.reduce((acc, v) => acc + (v > 0 ? decimalToScale4(v, label) : BigInt(0)), BigInt(0));
+  if (total4 > BigInt(Number.MAX_SAFE_INTEGER)) fail(`${label}超出安全范围`);
+  return Number(total4) / 10000;
+}
+function sumWeight2(values: number[], label: string): number {
+  const total4 = values.reduce((acc, v) => acc + (v > 0 ? decimalToScale4(v, label) : BigInt(0)), BigInt(0));
+  const rounded2 = roundHalfUpDiv(total4, BigInt(100));
+  if (rounded2 > BigInt(Number.MAX_SAFE_INTEGER)) fail(`${label}超出安全范围`);
+  return Number(rounded2) / 100;
+}
 /** Allocate the original line's rounded cents without negative items or rounding drift. */
 function splitAmountMinor(quantities:number[],price:number,totalQuantity:number,useDeclared4=false):number[]{
   const totalMinor=useDeclared4?declaredLineAmountMinor(totalQuantity,price):lineAmountMinor(totalQuantity,price);
@@ -142,7 +154,7 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
     }
     let price=ol.price;
     if(order.replacementSource){try{price=replacementDeclaredUnitPrice(root,shipment.id,order.id,ol.id)!;}catch(error){if(!(error instanceof MistCommandError))throw error;blockers.push(error.message);continue;}}
-    const portions=split?spec!.rows.map(color=>({color:color.color,quantity:round(linePacking.filter(row=>colorKey(row.fabricColor||'')===colorKey(color.color)).reduce((sum,row)=>sum+row.quantity,0)),net:round(linePacking.filter(row=>colorKey(row.fabricColor||'')===colorKey(color.color)).reduce((sum,row)=>sum+row.netWeight,0))})).filter(row=>row.quantity>0):[{color:'',quantity:line.quantity,net:linePacking.reduce((sum,row)=>sum+row.netWeight,0)}];
+    const portions=split?spec!.rows.map(color=>({color:color.color,quantity:round(linePacking.filter(row=>colorKey(row.fabricColor||'')===colorKey(color.color)).reduce((sum,row)=>sum+row.quantity,0)),net:sumWeight4(linePacking.filter(row=>colorKey(row.fabricColor||'')===colorKey(color.color)).map(row=>row.netWeight),'净重')})).filter(row=>row.quantity>0):[{color:'',quantity:line.quantity,net:sumWeight4(linePacking.map(row=>row.netWeight),'净重')}];
     const minor=splitAmountMinor(portions.map(row=>row.quantity),price,line.quantity,!!order.replacementSource);
     for(let i=0;i<portions.length;i++){
       const part=portions[i],cls=classificationForStyle(root,ol.style,part.color);
@@ -159,7 +171,7 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
   if (needsWeight && !packing.length) blockers.push('尚未装箱：法定数量（千克）须取装箱净重');
   const items: CustomsDeclarationItem[] = [];
   for (const g of groups.values()) {
-    const quantity = round(g.lines.reduce((s, l) => s + l.quantity, 0)), net = round(g.lines.reduce((s, l) => s + l.net, 0), 2), amountMinor = g.lines.reduce((s, l) => s + l.amountMinor, 0);
+    const quantity = round(g.lines.reduce((s, l) => s + l.quantity, 0)), net = sumWeight2(g.lines.map(l => l.net), '净重'), amountMinor = g.lines.reduce((s, l) => s + l.amountMinor, 0);
     const styles = [...new Set(g.lines.map(l => l.style).filter(Boolean))];
     const legalIsKg = normalizeUnit(g.cls.legalUnit) === '千克', secondIsKg = normalizeUnit(g.cls.secondUnit) === '千克';
     if ((legalIsKg || secondIsKg) && g.unit !== '千克' && packing.length && net > 0) {
@@ -195,7 +207,7 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
   }
   if (items.length > CUSTOMS_MAX_ITEMS) blockers.push(`商品项 ${items.length} 项，超过一份报关单 ${CUSTOMS_MAX_ITEMS} 项上限，请拆分出运`);
   const totals = new Map<string, number>(); for (const i of items) addToMap(totals, i.currency, mistMoneyMinor(i.amount));
-  return { items, blockers, packages: countPackingPackages(packing), netWeight: round(packing.reduce((s, r) => s + r.netWeight, 0), 2), grossWeight: round(packing.reduce((s, r) => s + r.grossWeight, 0), 2), totals: [...totals].map(([currency, minor]) => ({ currency, amount: minor / 100 })) };
+  return { items, blockers, packages: countPackingPackages(packing), netWeight: sumWeight2(packing.map(r => r.netWeight), '净重'), grossWeight: sumWeight2(packing.map(r => r.grossWeight), '毛重'), totals: [...totals].map(([currency, minor]) => ({ currency, amount: minor / 100 })) };
 }
 /** 已保存的商品项与当前出运 / 装箱是否仍一致（出运明细或装箱改了就要重新生成）。 */
 export function customsItemsStale(root: MistState, c: FulfillmentCustoms & { items?: CustomsDeclarationItem[] }) {

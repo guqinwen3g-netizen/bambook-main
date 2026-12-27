@@ -632,6 +632,7 @@ export function settlementReceipts(root: Root, purchaseId: string, exceptSettlem
 }
 function assertSettlementReceiptsCounted(root: Root, receiptIds: string[]) {
   if (materialDeliveryRows(root).some(row => row.kind === 'direct' && receiptIds.includes(row.id) && row.pending !== '0')) fail('直送物料仍有待点收数量，请先由接收人完成点收', 'PRECONDITION');
+  if ((root.fulfillment?.qcTasks || []).some(t => t.kind === 'incoming' && !!t.incoming && !t.incoming.releasedAt && receiptIds.includes(t.incoming.receiptId))) fail('来料检验尚未放行结案，请先完成来料 QC 放行后再提交结算', 'PRECONDITION');
 }
 /** 短交结案前提：已有确认结算、实收全部结算、拒收全部登记退换且没有待供应商补发的数量、累计结算数量小于合同数量。 */
 export function shortClosureBlocker(root: Root, purchaseId: string): string {

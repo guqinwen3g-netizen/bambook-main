@@ -22,8 +22,9 @@ export type QuoteDocumentArtifact = { requestId: string; record: QuoteDocumentRe
 
 export const quoteDocumentVersionLabel = (q: { revision?: number }) => 'V' + (q.revision || 1);
 
-/** 正式版的前置条件：须审批的报价必须已批准；审批中或已退回只能出草稿水印版。 */
-export function quotationFormalDocumentBlocker(q: Pick<MarketQuotation, 'approval'>, needsApproval: boolean): string | null {
+/** 正式版的前置条件：已作废报价不可出单；须审批的报价必须已批准；审批中或已退回只能出草稿水印版。 */
+export function quotationFormalDocumentBlocker(q: Pick<MarketQuotation, 'approval'> & { status?: MarketQuotation['status'] }, needsApproval: boolean): string | null {
+  if (q.status === 'Voided') return '已作废报价不能生成报价单';
   if (q.approval?.status === 'pending') return '报价审批中，审批通过前只能生成草稿水印版';
   if (q.approval?.status === 'rejected') return '审批已退回，修订并审批通过前只能生成草稿水印版';
   if (needsApproval && q.approval?.status !== 'approved') return '此报价须业务审批，未批准只能生成草稿水印版';

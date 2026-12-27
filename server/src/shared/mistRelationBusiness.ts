@@ -36,7 +36,7 @@ export function quotationOpen(q: MarketQuotation) {
 export function supplierOpenPurchases(state: MistState | null, supplierId: string) {
   const f = state?.fulfillment;
   return (f?.purchases || []).filter(p => p.supplierId === supplierId && p.state !== 'rejected' && p.state !== 'cancelled'
-    && (f?.receipts || []).filter(r => r.purchaseId === p.id).reduce((n, r) => n + r.quantity + r.rejected, 0) < p.quantity);
+    && Math.round((f?.receipts || []).filter(r => r.purchaseId === p.id && !r.reversed).reduce((n, r) => n + r.quantity, 0) * 10000) < Math.round(p.quantity * 10000));
 }
 export function supplierOpenPayableBills(state: MistState | null, supplierId: string): SupplierBill[] {
   if (!state?.payables?.bills?.length) return [];

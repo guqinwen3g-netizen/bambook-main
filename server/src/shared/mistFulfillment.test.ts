@@ -600,7 +600,7 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   f.run({type:'fulfillment.procurement.receive',payload:{id:poId,quantity:4,rejected:0,destination:'warehouse',location:'成品仓',date:'2026-10-13',evidence:'加工回交',fileIds:[]}});
   expect(f.root.fulfillment.stock[0]).toMatchObject({available:0,locked:4,pendingBranchQc:true});
   f.run({type:'fulfillment.production.complete',payload:{productionId:branch.id,quantity:10,sizeQuantities:[{size:'M',quantity:10}],date:'2026-10-13',evidence:'完工',fileIds:[]}});
-  const patrolId=f.run({type:'fulfillment.qc.patrol',payload:{productionId:branch.id,purpose:'突击巡检',location:'车间',contact:'',due:'2026-10-13'}}).id!;
+  const patrolId=f.run({type:'fulfillment.qc.patrol',payload:{productionId:branch.id,purpose:'突击巡检',location:'车间',contact:'',due:'2026-10-13'}},{...f.ctx,can:scope=>scope==='qc:inspect'||scope==='qc:garment_chain:write'}).id!;
   f.run({type:'fulfillment.qc.report',payload:{id:patrolId,domain:'garment',result:'reject',report:'PATROL-NOK',opinion:'车缝不良',measurements:[],fileIds:[],reviewedAt:f.ctx.now}});
 
   // Failed patrol blocks requireProductionQc even after production QC passes (keeps processing return stock locked)
