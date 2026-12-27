@@ -376,8 +376,31 @@ function nextNumber(root: MistState, s: FulfillmentShipment, type: OwnDocumentTy
   const family = root.fulfillment.documents.filter(d => d.shipmentId === s.id && d.type === type && d.orderId === (order && PER_ORDER_TYPES.includes(type) ? order.id : ''));
   const draft = family.find(d => d.status === 'draft');
   if (draft) return { number: draft.number, version: draft.version, draft };
-  const version = Math.max(0, ...family.map(d => d.version)) + 1, base = `${PREFIX[type]}-${s.code.replace(/^[A-Z]+-/, '')}${order && PER_ORDER_TYPES.includes(type) && shipmentOrders(root, s).length > 1 ? '-' + order.code.split('-').pop() : ''}`;
-  return { number: version > 1 ? `${base}-V${version}` : base, version, draft: undefined };
+  const ordersInShipment = order && PER_ORDER_TYPES.includes(type) ? shipmentOrders(root, s) : [];
+  let orderSuffix = '';
+  if (order && ordersInShipment.length > 1) {
+    const lastSeg = order.code.split('-').pop() || order.code;
+    const sameLastSeg = ordersInShipment.filter(item => (item.code.split('-').pop() || item.code) === lastSeg).length > 1;
+    if (!sameLastSeg) {
+      orderSuffix = '-' + lastSeg;
+    } else {
+      const yearAndSeq = order.code.replace(/^[A-Z]+-[A-Z]+-/, '');
+      const sameYearAndSeq = ordersInShipment.filter(item => item.code.replace(/^[A-Z]+-[A-Z]+-/, '') === yearAndSeq).length > 1;
+      orderSuffix = '-' + (sameYearAndSeq ? order.code : yearAndSeq);
+    }
+  }
+  const base = `${PREFIX[type]}-${s.code.replace(/^[A-Z]+-/, '')}${orderSuffix}`;
+  let version = Math.max(0, ...family.map(d => d.version)) + 1;
+  const usedNumbers = new Set<string>([
+    ...root.fulfillment.documents.filter(d => d.status !== 'void').map(d => d.number),
+    ...(type === 'CI' ? root.invoices.filter(inv => !inv.voidedAt).map(inv => inv.code) : []),
+  ]);
+  let candidate = version > 1 ? `${base}-V${version}` : base;
+  while (usedNumbers.has(candidate)) {
+    version += 1;
+    candidate = `${base}-V${version}`;
+  }
+  return { number: candidate, version, draft: undefined };
 }
 export function prepareShipmentDocumentSnapshot(root: MistState, payload: unknown, ctx: MistContext): { snapshot: GeneratedDocSnapshot; total?: number; externalRef?: string } {
   exact(payload, ['shipmentId', 'type', 'orderId', 'dueDate', 'externalRef']);
@@ -565,6 +588,10 @@ export function applyDocumentGeneration(root: MistState, command: DocumentGenera
   if (p.kind === 'original' && (p.release !== undefined || d.bl?.released)) fail('正本提单按正本交付，不登记电放', 'VALIDATION');
   const confirmDraft = p.confirmDraft !== undefined ? text(p.confirmDraft, '草稿核对依据') : undefined;
   const release = p.release !== undefined ? text(p.release, p.kind === 'telex' ? '电放依据' : '放货依据') : undefined;
+  if (confirmDraft !== undefined && d.bl?.draftConfirmed) fail('提单草稿核对记录已归档，不能覆写', 'CONFLICT');
+  if (release !== undefined && d.bl?.released) fail('提单放货记录已归档，不能覆写', 'CONFLICT');
+  if ((d.status === 'issued' || d.bl?.released) && p.siDocumentId !== undefined && (p.siDocumentId || '') !== (d.bl?.siDocumentId || ''))
+    fail('已归档或已放货提单不能修改或清空补料关联', 'CONFLICT');
   if (release !== undefined && !(d.bl?.draftConfirmed || confirmDraft !== undefined)) fail('请先核对提单草稿');
   const blNo = text(p.blNo, '提单号', 60);
   if (d.status === 'issued') {

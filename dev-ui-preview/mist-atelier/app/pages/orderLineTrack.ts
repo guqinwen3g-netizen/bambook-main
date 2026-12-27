@@ -9,7 +9,7 @@ import { materialDeliveryRows } from '../../../../server/src/shared/mistInternal
 import { fulfillmentProductionQcPassed } from '../../../../server/src/shared/mistFulfillment';
 import {internalDeliveryTotals} from '../../../../server/src/shared/mistInternalDelivery';
 import type { StepState } from '../../../../components/mist';
-import { productionIntake, productionObservation, observedProductionStages } from '../../../../server/src/shared/mistProductionIntake';
+import { activeProductionIntake, productionObservation, observedProductionStages } from '../../../../server/src/shared/mistProductionIntake';
 import { interfaceLocale, ui, uiText, uiUnit } from '../../../../services/interfaceLanguage';
 
 export type LineStageKey = 'pp' | 'material' | 'cut' | 'inspection' | 'completion' | 'shipment';
@@ -223,7 +223,7 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
     if (!jobs.length) return { ...base, state: 'todo', caption: uiText('未开立生产') };
     const held = jobs.find(job => f?.productionFacts?.some(fact => fact.productionId === job.id && fact.hold));
     if (held) return { ...base, state: 'blocked', caption: '已暂停', target: { view: 'production-board', id: held.id } };
-    const intakeJob=jobs.find(job=>productionIntake(state,job.id));
+    const intakeJob=jobs.find(job=>activeProductionIntake(state,job.id));
     if(intakeJob){const observation=productionObservation(state,intakeJob.id);return {...base,state:'now',caption:'线下在制 · '+(observation?.stage?observedProductionStages(order.type)[observation.stage]:'工序待核'),target:{view:'production-board',id:intakeJob.id}};}
     const waiting = jobs.find(job => !f?.productionFacts?.some(fact => fact.productionId === job.id && fact.release));
     if (waiting) return { ...base, state: 'now', caption: '待放行', target: { view: 'production-board', id: waiting.id } };

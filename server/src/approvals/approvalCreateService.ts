@@ -31,12 +31,41 @@ export const APPROVAL_CREATE_FAILED = 'APPROVAL_CREATE_FAILED';
 export type ApprovalDbClient = {
   approvalRequest: {
     findFirst: (args: unknown) => Promise<any>;
+    findMany?: (args: unknown) => Promise<any[]>;
     create: (args: unknown) => Promise<any>;
+  };
+  department?: {
+    findMany?: (args: unknown) => Promise<any[]>;
   };
   auditLog: { create: (args: unknown) => Promise<any> };
   $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
   $transaction?: <T>(fn: (tx: ApprovalDbClient) => Promise<T>) => Promise<T>;
 };
+
+const APPROVAL_SCOPE_COMPANY_KEY = '_scopeCompanyId';
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readScopeCompanyId(payload: unknown): string | null {
+  if (!isPlainRecord(payload)) return null;
+  const raw = payload[APPROVAL_SCOPE_COMPANY_KEY];
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
+function stripInternalApprovalScope(payload: unknown): unknown {
+  if (!isPlainRecord(payload) || !(APPROVAL_SCOPE_COMPANY_KEY in payload)) return payload;
+  const copy: Record<string, unknown> = { ...payload };
+  delete copy[APPROVAL_SCOPE_COMPANY_KEY];
+  return copy;
+}
+
+function stampApprovalPayload(payload: Record<string, unknown>, effectiveCompanyId: string | null | undefined): Record<string, unknown> {
+  const cleaned = stripInternalApprovalScope(payload) as Record<string, unknown>;
+  if (!effectiveCompanyId) return cleaned;
+  return { ...cleaned, [APPROVAL_SCOPE_COMPANY_KEY]: effectiveCompanyId };
+}
 
 export interface CreateBusinessApprovalInput {
   requesterId: string;
@@ -180,25 +209,80 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         }
 
         // 1.5 DR-007 单人单次防重：同公司 + requester + actionType + targetId 已有 pending 单 → 幂等返回
-        //     （修复前每次门禁重试都会建新单，导致同一豁免诉求出现多张挂起单）
-        const existing = await db.approvalRequest.findFirst({
-          where: {
-            requesterId,
-            actionType,
-            targetType,
-            targetId,
-            status: 'pending',
-            ...(effectiveCompanyId && resolution.departmentSnapshotId ? { departmentSnapshotId: resolution.departmentSnapshotId } : {}),
-            reviewer: {
-              status: 'active',
-              deletedAt: null,
-              ...(effectiveCompanyId ? { companyMembers: { some: { companyId: effectiveCompanyId, status: 'active' } } } : {}),
+        //     - 真实 Prisma 客户端（支持 findMany）不按单一 departmentSnapshotId 窄查，避免同公司调岗绕过防重，
+        //       并通过服务端落库的 _scopeCompanyId / 部门归属精确隔离跨租户 DEPT_NONE 哨兵碰撞；
+        //     - 仅提供 findFirst 的最小 mock 客户端保持兼容，并同样拒绝 _scopeCompanyId 跨司错配。
+        const reviewerScopeWhere = {
+          status: 'active',
+          deletedAt: null,
+          ...(effectiveCompanyId ? { companyMembers: { some: { companyId: effectiveCompanyId, status: 'active' } } } : {}),
+        };
+        let existing: any = null;
+        if (typeof db.approvalRequest.findMany === 'function') {
+          const candidates = await db.approvalRequest.findMany({
+            where: {
+              requesterId,
+              actionType,
+              targetType,
+              targetId,
+              status: 'pending',
+              reviewer: reviewerScopeWhere,
             },
-          },
-          orderBy: { createdAt: 'desc' },
-        });
+            orderBy: { createdAt: 'desc' },
+            take: 50,
+          });
+          if (!effectiveCompanyId) {
+            existing = candidates[0] ?? null;
+          } else {
+            const legacyDeptIds = new Set<string>();
+            for (const cand of candidates) {
+              if (readScopeCompanyId(cand?.payload)) continue;
+              const deptId = typeof cand?.departmentSnapshotId === 'string' ? cand.departmentSnapshotId.trim() : '';
+              if (deptId && deptId !== 'DEPT_NONE' && deptId !== resolution.departmentSnapshotId) {
+                legacyDeptIds.add(deptId);
+              }
+            }
+            const ownedLegacyDeptIds = new Set<string>();
+            if (legacyDeptIds.size > 0 && typeof db.department?.findMany === 'function') {
+              const deptRows = await db.department.findMany({
+                where: { id: { in: [...legacyDeptIds] }, companyId: effectiveCompanyId },
+                select: { id: true },
+              });
+              for (const row of deptRows || []) {
+                if (typeof row?.id === 'string') ownedLegacyDeptIds.add(row.id);
+              }
+            }
+            existing = candidates.find(cand => {
+              const candScope = readScopeCompanyId(cand?.payload);
+              if (candScope) return candScope === effectiveCompanyId;
+              const deptId = typeof cand?.departmentSnapshotId === 'string' ? cand.departmentSnapshotId.trim() : '';
+              if (!deptId || deptId === 'DEPT_NONE') return false;
+              return deptId === resolution.departmentSnapshotId || ownedLegacyDeptIds.has(deptId);
+            }) ?? null;
+          }
+        } else {
+          const cand = await db.approvalRequest.findFirst({
+            where: {
+              requesterId,
+              actionType,
+              targetType,
+              targetId,
+              status: 'pending',
+              ...(effectiveCompanyId && resolution.departmentSnapshotId ? { departmentSnapshotId: resolution.departmentSnapshotId } : {}),
+              reviewer: reviewerScopeWhere,
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+          if (cand) {
+            const candScope = readScopeCompanyId(cand.payload);
+            if (!effectiveCompanyId || !candScope || candScope === effectiveCompanyId) {
+              existing = cand;
+            }
+          }
+        }
+        const incomingCanonical = canonicalClaimJson(stripInternalApprovalScope(payload));
         if (existing) {
-          if (canonicalClaimJson(existing.payload) === canonicalClaimJson(payload)) {
+          if (canonicalClaimJson(stripInternalApprovalScope(existing.payload)) === incomingCanonical) {
             if (clientSupplied) {
               await writeIgnoredReviewerAudit(db, {
                 approvalId: existing.id,
@@ -217,6 +301,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
 
         // 2. 创建审批单：三个 createOnce 字段来自解析结果，绝不使用前端传入值
         const id = `ar_${randomUUID()}`;
+        const storedPayload = stampApprovalPayload(payload, effectiveCompanyId);
         const created = await db.approvalRequest.create({
           data: {
             id,
@@ -226,7 +311,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
             targetId,
             status: 'pending',
             risk,
-            payload: payload as any,
+            payload: storedPayload as any,
             reviewerId: resolution.reviewerId,
             reviewerResolverRoute: resolution.route,
             departmentSnapshotId: resolution.departmentSnapshotId,

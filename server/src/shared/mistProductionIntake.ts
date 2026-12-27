@@ -38,6 +38,11 @@ function day(value: unknown, label: string) {
 export function productionIntake(root: Pick<MistState, 'fulfillment'>, productionId: string) {
   return root.fulfillment?.productionFacts?.find(f => f.productionId === productionId)?.intakes?.at(-1);
 }
+/** 仅返回处于有效态（pending / approved）的在制承接；已退回（rejected）绝不视为有效承接或绕过生产放行门禁。 */
+export function activeProductionIntake(root: Pick<MistState, 'fulfillment'>, productionId: string) {
+  const latest = productionIntake(root, productionId);
+  return latest && latest.status !== 'rejected' ? latest : undefined;
+}
 export function productionObservation(root: Pick<MistState, 'fulfillment'>, productionId: string) {
   return root.fulfillment?.productionFacts?.find(f => f.productionId === productionId)?.observations?.at(-1);
 }
@@ -86,10 +91,15 @@ export function applyProductionIntake(root: MistState, command: ProductionIntake
   const initial = command.type === 'fulfillment.production.intake';
   if (initial && (prior?.release || latest && latest.status !== 'rejected' && !(latest.status==='approved'&&scopeChanged))) fail('已有承接申请或正常放行，请在原记录继续', 'PRECONDITION');
   if (!initial && !latest) fail('请先登记线下在制承接', 'PRECONDITION');
+  if (!initial && latest?.status === 'rejected') fail('原在制承接申请已退回，请重新登记线下在制承接', 'PRECONDITION');
   if (!initial && scopeChanged) fail('生产范围已变更，请重新核对在制承接', 'PRECONDITION');
   const asOf = day(p.asOf, '进度截至日');
   if (asOf > platformBusinessDate(context.now)) fail('进度截至日不能晚于今天');
-  if (prior?.observations?.length && asOf < prior.observations.at(-1)!.asOf) fail('请按截至日期顺序追加；更正时保留原记录');
+  const resubmittingAfterReject = initial && latest?.status === 'rejected';
+  const prevEffectiveAsOf = resubmittingAfterReject
+    ? prior?.intakes?.filter(r => r.status === 'approved').at(-1)?.snapshot.asOf
+    : prior?.observations?.at(-1)?.asOf;
+  if (prevEffectiveAsOf && asOf < prevEffectiveAsOf) fail('请按截至日期顺序追加；更正时保留原记录');
   const startedOn = p.startedOn ? day(p.startedOn, '实际开产日') : undefined;
   if (startedOn && startedOn > asOf) fail('实际开产日不能晚于进度截至日');
   if (p.stage !== null && !Object.prototype.hasOwnProperty.call(OBSERVED_PRODUCTION_STAGES, p.stage)) fail('工序无效');

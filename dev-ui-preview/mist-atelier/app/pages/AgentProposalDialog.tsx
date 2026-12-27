@@ -481,11 +481,11 @@ export function AgentProposalDialog(props: {
   React.useEffect(() => { busyLockRef.current=null; setNote(''); setFailure(''); setPassword(''); setSignature(null);setPendingFailure(false);setMissingReceiptId(undefined);setBusy(false); }, [proposal?.id,effectiveScopeKey]);
   const incoming=proposal?incomingProposalDetails(proposal.command,state,incomingAccess,businessNow().toISOString()):null;
   const sourceReview=proposal?(developmentReferenceProposalDetails(proposal.command,state,referenceAccess,businessNow().toISOString())||commercialSampleProposalDetails(proposal.command,state,commercialSampleLoanSources,canConfirmShippingBasis,businessNow().toISOString())||developmentTaskProposalDetails(proposal.command,state,taskClosePlans)||shippingSampleProposalDetails(proposal.command,state,canConfirmShippingBasis)):null;
-  const sourceBasis=React.useRef({key:'',fingerprint:''}),sourceKey=scopeKey+':'+proposal?.id;
+  const sourceBasis=React.useRef({key:'',fingerprint:''}),sourceKey=effectiveScopeKey+':'+proposal?.id;
   if(sourceBasis.current.key!==sourceKey)sourceBasis.current={key:sourceKey,fingerprint:''};
   if(sourceReview&&!sourceReview.reason&&!sourceBasis.current.fingerprint)sourceBasis.current.fingerprint=sourceReview.fingerprint;
   const sourceChanged=!!sourceReview?.fingerprint&&!!sourceBasis.current.fingerprint&&sourceReview.fingerprint!==sourceBasis.current.fingerprint;
-  const incomingBasis=React.useRef({key:'',fingerprint:''}),incomingKey=scopeKey+':'+proposal?.id;
+  const incomingBasis=React.useRef({key:'',fingerprint:''}),incomingKey=effectiveScopeKey+':'+proposal?.id;
   if(incomingBasis.current.key!==incomingKey)incomingBasis.current={key:incomingKey,fingerprint:''};
   if(incoming&&!incoming.reason&&!incomingBasis.current.fingerprint)incomingBasis.current.fingerprint=incoming.fingerprint;
   const incomingChanged=!!incoming?.fingerprint&&!!incomingBasis.current.fingerprint&&incomingBasis.current.fingerprint!==incoming.fingerprint;
@@ -600,7 +600,7 @@ export function AgentProposalDialog(props: {
         </>}
       </div>}
       {risk === 'high' && <Field label={uiText('本人登录密码')} required><PasswordInput data-ai-guide="agent-proposal.password" data-ai-guide-label={uiText('本人登录密码')} aria-label={uiText('本人登录密码')} autoComplete="current-password" value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></Field>}
-      {signing && <Field label={uiText('确认签字')} required group><div data-ai-guide="agent-proposal.signature" data-ai-guide-label={uiText('确认签字')}><SignaturePad key={scopeKey + ':' + proposal.id} ariaLabel="确认签字" disabled={busy} onChange={setSignature} /></div></Field>}
+      {signing && <Field label={uiText('确认签字')} required group><div data-ai-guide="agent-proposal.signature" data-ai-guide-label={uiText('确认签字')}><SignaturePad key={effectiveScopeKey + ':' + proposal.id} ariaLabel="确认签字" disabled={busy} onChange={setSignature} /></div></Field>}
       <Field label={uiText('拒绝原因')}><TextArea aria-label={uiText('拒绝原因')} rows={2} value={note} disabled={busy} onChange={event => setNote(event.target.value)} /></Field>
     </div>
   </Dialog>;
@@ -721,10 +721,14 @@ export async function executeBatchProposalConfirm(
   run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>,
   getRevision?: () => number | undefined,
   onProgress?: (progress: BatchProposalConfirmProgress) => void,
+  shouldContinue?: () => boolean,
 ): Promise<BatchProposalConfirmResult> {
   const confirmedIds: string[] = [];
   let liveRevision = validRevision(getRevision?.());
   for (let index = 0; index < proposals.length; index++) {
+    if (shouldContinue && !shouldContinue()) {
+      return { ok: true, confirmed: confirmedIds.length, confirmedIds };
+    }
     const proposal = proposals[index];
     onProgress?.({ completed: confirmedIds.length, total: proposals.length, currentIndex: index, currentProposal: proposal, confirmedIds: [...confirmedIds] });
     const refRevision = validRevision(getRevision?.());
@@ -736,6 +740,9 @@ export async function executeBatchProposalConfirm(
         { type: 'agent.proposal.confirm', payload: { id: proposal.id } },
         liveRevision !== undefined ? { expectedRevision: liveRevision } : undefined,
       );
+      if (shouldContinue && !shouldContinue()) {
+        return { ok: true, confirmed: confirmedIds.length, confirmedIds };
+      }
       confirmedIds.push(proposal.id);
       onProgress?.({ completed: confirmedIds.length, total: proposals.length, currentIndex: index, currentProposal: proposal, confirmedIds: [...confirmedIds] });
       const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
@@ -777,6 +784,7 @@ export function BatchProposalConfirmDialog({
   open,
   proposals,
   state,
+  scopeKey = '',
   busy = false,
   onClose,
   run,
@@ -788,6 +796,7 @@ export function BatchProposalConfirmDialog({
   open: boolean;
   proposals: AgentProposal[];
   state?: MistState | null;
+  scopeKey?: string;
   busy?: boolean;
   onClose: () => void;
   run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>;
@@ -796,6 +805,9 @@ export function BatchProposalConfirmDialog({
   onPartialFailure?: (confirmedIds: string[], message: string) => void;
   onRecoverOriginal?: (proposalId: string) => Promise<boolean>;
 }) {
+  const ws = useProposalWorkspaceHook();
+  const session = useProposalSessionHook();
+  const effectiveScopeKey = JSON.stringify([scopeKey, session?.sessionKey ?? '', session?.user?.id ?? '', ws?.workspace?.id ?? '']);
   const [running, setRunning] = React.useState(false);
   const [recovering, setRecovering] = React.useState(false);
   const [failure, setFailure] = React.useState('');
@@ -809,8 +821,28 @@ export function BatchProposalConfirmDialog({
   const wasOpenRef = React.useRef(open);
   const runningRef = React.useRef(false);
   const alive = React.useRef(true);
+  const activeScopeRef = React.useRef(effectiveScopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
 
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  React.useLayoutEffect(() => {
+    if (activeScopeRef.current === effectiveScopeKey) return;
+    activeScopeRef.current = effectiveScopeKey;
+    scopeEpochRef.current += 1;
+    runningRef.current = false;
+    setRunning(false);
+    setRecovering(false);
+    setSessionProposals([]);
+    setSelectedIds([]);
+    setConfirmedSet(new Set());
+    setActiveId('');
+    setProgress(null);
+    setFailedState(null);
+    setFailure('');
+    if (open) onCloseRef.current();
+  }, [effectiveScopeKey, open]);
   React.useEffect(() => {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = open;
@@ -883,6 +915,9 @@ export function BatchProposalConfirmDialog({
 
   const confirmAll = async () => {
     if (runningRef.current || running || busy || !selectedProposals.length) return;
+    const boundEpoch = scopeEpochRef.current;
+    const boundScope = activeScopeRef.current;
+    const sameScope = () => alive.current && scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope;
     runningRef.current = true;
     setRunning(true);
     setFailure('');
@@ -890,7 +925,7 @@ export function BatchProposalConfirmDialog({
     setProgress({ completed: 0, total: selectedProposals.length });
     try {
       const result = await executeBatchProposalConfirm(selectedProposals, run, getRevision, step => {
-        if (!alive.current) return;
+        if (!sameScope()) return;
         setActiveId(step.currentProposal.id);
         setProgress({ completed: step.completed, total: step.total });
         if (step.confirmedIds.length) {
@@ -900,8 +935,8 @@ export function BatchProposalConfirmDialog({
             return next;
           });
         }
-      });
-      if (!alive.current) return;
+      }, sameScope);
+      if (!sameScope()) return;
       setActiveId('');
       if (result.ok) {
         onDone(ui`已批量确认 ${result.confirmed} 条草稿提议`, result.confirmedIds);
@@ -920,18 +955,23 @@ export function BatchProposalConfirmDialog({
         onPartialFailure?.(result.confirmedIds, result.message);
       }
     } finally {
-      runningRef.current = false;
-      if (alive.current) setRunning(false);
+      if (sameScope()) {
+        runningRef.current = false;
+        setRunning(false);
+      }
     }
   };
 
   const recoverOriginal = async () => {
     if (!onRecoverOriginal || !failedState?.uncertain || recovering || running) return;
+    const boundEpoch = scopeEpochRef.current;
+    const boundScope = activeScopeRef.current;
+    const sameScope = () => alive.current && scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope;
     const failedId = failedState.id;
     setRecovering(true);
     try {
       const recovered = await onRecoverOriginal(failedId);
-      if (!alive.current) return;
+      if (!sameScope()) return;
       if (recovered === true) {
         const nextConfirmed = new Set(confirmedSet);
         nextConfirmed.add(failedId);

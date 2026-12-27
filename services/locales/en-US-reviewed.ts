@@ -7219,4 +7219,8 @@ export const reviewedEnglish: Record<string, string> = {
   "已达到单次连续协助轮次上限，请核对当前页面后继续或告诉我下一步": "Reached the continuous assistance round limit. Review the current page and continue or tell me the next step.",
   "日期时间不能为空": "Date and time are required",
   "日期时间格式无效": "Invalid date and time format",
+  "图片格式不受支持，请下载后查看": "Unsupported image format. Download to view.",
+  "视频格式不受支持，请下载后查看": "Unsupported video format. Download to view.",
+  "音频格式不受支持，请下载后查看": "Unsupported audio format. Download to view.",
+  "单价单元格币种（{0}）与订单币种（{1}）不一致": "Unit price cell currency ({0}) does not match order currency ({1})",
 };

@@ -62,14 +62,8 @@ export function statementAge(due: string, asOf: string): { days: number | null; 
   return { days, bucket: days === 0 ? 'not-due' : days <= 30 ? '1-30' : days <= 60 ? '31-60' : days <= 90 ? '61-90' : '90+' };
 }
 function invoiceOwner(root: MistState, inv: { devId?: string; orderId: string; customerId?: string }) { return mistInvoiceCustomerId(root, inv); }
-const openStatementInvoices = (root: MistState, customerId: string, asOf: string) => root.invoices.filter(i => isRecognizedMistInvoice(i) && minor(i.open) > 0 && invoiceOwner(root, i) === customerId && (!i.issuedAt || bizDay(i.issuedAt) <= asOf));
 
-/** 截至对账日的对账单内容（不含编号、生成人与时间）。 */
-export function customerStatementContent(root: MistState, customerId: string, asOf: string): StatementContent {
-  const c = root.customers.find(row => row.id === customerId) || fail('客户不存在', 'NOT_FOUND');
-  const issuer = root.settings.companyProfile;
-  const invoices = openStatementInvoices(root, c.id, asOf);
-  const receipts = root.receipts.filter(r => minor(r.remaining) > 0 && bizDay(r.date) <= asOf).map(r => ({ ...r, statementAmount: customerReceiptUnappliedMinor(root, r.id, c.id, mistPayerMatchesCustomer(root, c.id, r.payer)) })).filter(r => r.statementAmount > 0);
+function buildAsOfStatementContext(root: MistState, asOf: string) {
   const receiptDate = new Map(root.receipts.map(r => [r.id, r.date]));
   const allocReversedOn = new Map<string, string>();
   for (const rev of root.financeReversals || []) {
@@ -77,7 +71,8 @@ export function customerStatementContent(root: MistState, customerId: string, as
     const targetId = rev.targetId || rev.allocation?.id;
     if (targetId) allocReversedOn.set(targetId, bizDay(rev.at));
   }
-  const effectiveAllocations = allocationFacts(root).filter(a => {
+  const allAllocFacts = allocationFacts(root);
+  const effectiveAllocations = allAllocFacts.filter(a => {
     const aDay = allocationDate(a, receiptDate.get(a.receiptId) || '');
     if (aDay > asOf) return false;
     const revDay = allocReversedOn.get(a.id);
@@ -85,16 +80,103 @@ export function customerStatementContent(root: MistState, customerId: string, as
   });
   const effectiveEntry = (x: { at?: string; reversed?: { at: string } }) =>
     (!x.at || bizDay(x.at) <= asOf) && (!x.reversed || bizDay(x.reversed.at) > asOf);
-  const currencies = [...new Set([...invoices.map(i => i.currency), ...receipts.map(r => r.currency)])].sort();
-  const sections = currencies.map((currency): StatementSection => {
-    const lines = invoices.filter(i => i.currency === currency).sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.code.localeCompare(b.code)).map((i): StatementLine => {
-      const received = effectiveAllocations.filter(a => a.invoiceId === i.id && a.currency === currency).reduce((n, a) => n + minorBig(a.amount), BigInt(0));
-      const credited = platformCreditAppliedMinor(root, i.id, asOf), age = statementAge(i.due, asOf);
-      const bankCharges = (i.bankCharges || []).filter(effectiveEntry).reduce((n, row) => n + minorBig(row.amount), BigInt(0));
-      const writtenOff = (i.writeoffs || []).filter(effectiveEntry).reduce((n, row) => n + minorBig(row.amount), BigInt(0));
-      const reference = i.devId ? (root.devs.find(d => d.id === i.devId)?.code || '') : (i.order || root.orders.find(o => o.id === i.orderId)?.code || '');
-      return { invoiceId: i.id, code: i.code, reference, issuedAt: i.issuedAt || '', due: i.due || '', amount: fmtBig(minorBig(i.amount)), received: fmtBig(received), credited: fmt(credited), bankCharges: fmtBig(bankCharges), writtenOff: fmtBig(writtenOff), open: fmtBig(minorBig(i.open)), daysOverdue: age.days, bucket: age.bucket };
+  const liveActiveAllocIds = new Set((root.allocations || []).map(a => a.id));
+  const hasFutureAllocDelta = (root.allocations || []).some(a => allocationDate(a, receiptDate.get(a.receiptId) || '') > asOf)
+    || allAllocFacts.some(a => {
+      if (liveActiveAllocIds.has(a.id)) return false;
+      const aDay = allocationDate(a, receiptDate.get(a.receiptId) || '');
+      const revDay = allocReversedOn.get(a.id);
+      return aDay <= asOf && Boolean(revDay && revDay > asOf);
     });
+  return { receiptDate, allocReversedOn, effectiveAllocations, effectiveEntry, hasFutureAllocDelta };
+}
+
+function invoiceAsOfBreakdown(
+  root: MistState,
+  i: MistState['invoices'][number],
+  asOf: string,
+  ctx: ReturnType<typeof buildAsOfStatementContext>,
+) {
+  const amountBig = minorBig(i.amount);
+  const liveOpenBig = minorBig(i.open);
+  const received = ctx.effectiveAllocations
+    .filter(a => a.invoiceId === i.id && a.currency === i.currency)
+    .reduce((n, a) => n + minorBig(a.amount), BigInt(0));
+  const liveReceived = (root.allocations || [])
+    .filter(a => a.invoiceId === i.id && a.currency === i.currency)
+    .reduce((n, a) => n + minorBig(a.amount), BigInt(0));
+  const credited = BigInt(platformCreditAppliedMinor(root, i.id, asOf));
+  const liveCredited = BigInt(platformCreditAppliedMinor(root, i.id));
+  const bankCharges = (i.bankCharges || []).filter(ctx.effectiveEntry).reduce((n, row) => n + minorBig(row.amount), BigInt(0));
+  const liveBankCharges = (i.bankCharges || []).filter(row => !row.reversed).reduce((n, row) => n + minorBig(row.amount), BigInt(0));
+  const writtenOff = (i.writeoffs || []).filter(ctx.effectiveEntry).reduce((n, row) => n + minorBig(row.amount), BigInt(0));
+  const liveWrittenOff = (i.writeoffs || []).filter(row => !row.reversed).reduce((n, row) => n + minorBig(row.amount), BigInt(0));
+  const delta = (liveReceived - received) + (liveCredited - credited) + (liveBankCharges - bankCharges) + (liveWrittenOff - writtenOff);
+  let openBig = liveOpenBig + delta;
+  if (openBig < BigInt(0)) openBig = BigInt(0);
+  if (openBig > amountBig) openBig = amountBig;
+  return { amountBig, received, credited, bankCharges, writtenOff, openBig };
+}
+
+const openStatementInvoices = (root: MistState, customerId: string, asOf: string, ctx = buildAsOfStatementContext(root, asOf)) =>
+  root.invoices
+    .filter(i => isRecognizedMistInvoice(i) && invoiceOwner(root, i) === customerId && (!i.issuedAt || bizDay(i.issuedAt) <= asOf))
+    .map(invoice => ({ invoice, breakdown: invoiceAsOfBreakdown(root, invoice, asOf, ctx) }))
+    .filter(row => row.breakdown.openBig > BigInt(0));
+
+/** 截至对账日的对账单内容（不含编号、生成人与时间）。 */
+export function customerStatementContent(root: MistState, customerId: string, asOf: string): StatementContent {
+  const c = root.customers.find(row => row.id === customerId) || fail('客户不存在', 'NOT_FOUND');
+  const issuer = root.settings.companyProfile;
+  const ctx = buildAsOfStatementContext(root, asOf);
+  const invoiceRows = openStatementInvoices(root, c.id, asOf, ctx);
+  const receiptView: MistState = ctx.hasFutureAllocDelta
+    ? {
+        ...root,
+        allocations: ctx.effectiveAllocations,
+        receipts: root.receipts.map(r => {
+          const liveAllocated = (root.allocations || [])
+            .filter(a => a.receiptId === r.id)
+            .reduce((n, a) => n + minorBig(a.amount), BigInt(0));
+          const asOfAllocated = ctx.effectiveAllocations
+            .filter(a => a.receiptId === r.id)
+            .reduce((n, a) => n + minorBig(a.amount), BigInt(0));
+          const amountBig = minorBig(r.amount);
+          let remBig = minorBig(r.remaining) + (liveAllocated - asOfAllocated);
+          if (remBig < BigInt(0)) remBig = BigInt(0);
+          if (remBig > amountBig) remBig = amountBig;
+          return remBig === minorBig(r.remaining) ? r : { ...r, remaining: Number(remBig) / 100 };
+        }),
+      }
+    : root;
+  const receipts = receiptView.receipts
+    .filter(r => minor(r.remaining) > 0 && bizDay(r.date) <= asOf)
+    .map(r => ({ ...r, statementAmount: customerReceiptUnappliedMinor(receiptView, r.id, c.id, mistPayerMatchesCustomer(receiptView, c.id, r.payer)) }))
+    .filter(r => r.statementAmount > 0);
+  const currencies = [...new Set([...invoiceRows.map(row => row.invoice.currency), ...receipts.map(r => r.currency)])].sort();
+  const sections = currencies.map((currency): StatementSection => {
+    const lines = invoiceRows
+      .filter(row => row.invoice.currency === currency)
+      .sort((a, b) => (a.invoice.due || '9999').localeCompare(b.invoice.due || '9999') || a.invoice.code.localeCompare(b.invoice.code))
+      .map(({ invoice: i, breakdown }): StatementLine => {
+        const age = statementAge(i.due, asOf);
+        const reference = i.devId ? (root.devs.find(d => d.id === i.devId)?.code || '') : (i.order || root.orders.find(o => o.id === i.orderId)?.code || '');
+        return {
+          invoiceId: i.id,
+          code: i.code,
+          reference,
+          issuedAt: i.issuedAt || '',
+          due: i.due || '',
+          amount: fmtBig(breakdown.amountBig),
+          received: fmtBig(breakdown.received),
+          credited: fmtBig(breakdown.credited),
+          bankCharges: fmtBig(breakdown.bankCharges),
+          writtenOff: fmtBig(breakdown.writtenOff),
+          open: fmtBig(breakdown.openBig),
+          daysOverdue: age.days,
+          bucket: age.bucket,
+        };
+      });
     const unapplied = receipts.filter(r => r.currency === currency).sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code)).map(r => ({ receiptId: r.id, code: r.code, date: r.date, reference: r.ref || '', amount: fmt(r.statementAmount) }));
     const totalOpen = lines.reduce((n, l) => n + minorBig(l.open), BigInt(0)), totalUnapplied = unapplied.reduce((n, u) => n + minorBig(u.amount), BigInt(0));
     const aging = STATEMENT_AGE_BUCKETS.map(bucket => ({ bucket, amount: fmtBig(lines.filter(l => l.bucket === bucket).reduce((n, l) => n + minorBig(l.open), BigInt(0))) })).filter(a => a.bucket !== 'unknown' || a.amount !== '0.00');

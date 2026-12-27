@@ -57,12 +57,13 @@ function usePasswordForm(onDone: () => void | Promise<void>, currentLabel = '当
     busyRef.current = false;
     if (mountedRef.current) setBusy(false);
   };
-  const fields = <form onSubmit={e => { e.preventDefault(); void submit(); }}><FormGrid>
+  const formId = React.useId();
+  const fields = <form id={formId} onSubmit={e => { e.preventDefault(); void submit(); }}><FormGrid>
     <Field label={uiText(currentLabel)} required full><TextInput type="password" autoComplete="current-password" value={current} disabled={busy} onChange={e => setCurrent(e.target.value)} /></Field>
     <Field label={uiText("新密码")} required hint={ui`至少 ${MIN} 位`}><TextInput type="password" autoComplete="new-password" value={next} disabled={busy} onChange={e => setNext(e.target.value)} /></Field>
     <Field label={uiText("确认新密码")} required><TextInput type="password" autoComplete="new-password" value={confirm} disabled={busy} onChange={e => setConfirm(e.target.value)} /></Field>
   </FormGrid></form>;
-  return { busy, error, reset, submit, fields };
+  return { busy, error, reset, submit, fields, formId };
 }
 
 /** 首次登录（初始密码）或管理员重置密码后：改密前不进入工作台。 */
@@ -112,20 +113,21 @@ export function ForcedPasswordChangePage() {
         {/* The forced-password route precedes the workbench status-card host. */}
         {form.error && <Banner variant="notice" tone="bad" title={uiText("未修改")}>{form.error}</Banner>}
         {form.fields}
-        <div className="mist-row" style={{ marginTop: 4 }}><Button variant="primary" loading={form.busy} disabled={session.signingOut} data-ai-sensitive="true" onClick={() => void form.submit()}>{uiText("修改并继续")}</Button><Button icon={LogOut} loading={session.signingOut} disabled={form.busy || session.signingOut} data-ai-sensitive="true" onClick={() => void doLogout()}>{uiText("退出登录")}</Button></div>
+        <div className="mist-row" style={{ marginTop: 4 }}><Button type="submit" form={form.formId} variant="primary" loading={form.busy} disabled={session.signingOut} data-ai-sensitive="true">{uiText("修改并继续")}</Button><Button icon={LogOut} loading={session.signingOut} disabled={form.busy || session.signingOut} data-ai-sensitive="true" onClick={() => void doLogout()}>{uiText("退出登录")}</Button></div>
       </div>
     </div>
   </div>;
 }
 
 export function ChangePasswordRow() {
+  useInterfaceLanguage();
   const toast = useToast(), session = useMistSession();
   const [open, setOpen] = React.useState(false);
-  const { busy, error, reset, submit, fields } = usePasswordForm(async () => { toast('登录密码已修改，其他设备已退出登录'); setOpen(false); if (session.user?.mustChangePassword) await session.refresh(); });
+  const { busy, error, reset, fields, formId } = usePasswordForm(async () => { toast('登录密码已修改，其他设备已退出登录'); setOpen(false); if (session.user?.mustChangePassword) await session.refresh(); });
   return <>
     <SettingRow title={uiText("登录密码")} control={<Button size="sm" icon={KeyRound} onClick={() => { reset(); setOpen(true); }}>{uiText("修改密码")}</Button>} />
     <Dialog open={open} onClose={() => !busy && setOpen(false)} title={uiText("修改登录密码")} description={uiText("需要先验证当前密码；修改后其他设备上的登录会自动退出，当前设备保持登录。")}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit()}>{uiText("确认修改")}</Button><Button disabled={busy} onClick={() => setOpen(false)}>{uiText("取消")}</Button></div>}>
+      footer={<div className="mist-row"><Button type="submit" form={formId} variant="primary" loading={busy}>{uiText("确认修改")}</Button><Button disabled={busy} onClick={() => setOpen(false)}>{uiText("取消")}</Button></div>}>
       {error && <Banner tone="bad" title={uiText("未修改")}>{uiText(error)}</Banner>}
       {fields}
     </Dialog>
@@ -133,6 +135,8 @@ export function ChangePasswordRow() {
 }
 
 export function ChangeEmailRow() {
+  useInterfaceLanguage();
+  const formId = React.useId();
   const toast = useToast(), session = useMistSession();
   const [open, setOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false), [sending, setSending] = React.useState(false);
@@ -175,7 +179,7 @@ export function ChangeEmailRow() {
   };
 
   const submit = async () => {
-    if (busyRef.current || busy) return;
+    if (busyRef.current || busy || sendingRef.current || sending) return;
     const email = newEmail.trim().toLowerCase();
     if (!currentPassword) return setError('请填写当前密码');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setError('请填写有效的新邮箱');
@@ -203,11 +207,11 @@ export function ChangeEmailRow() {
 
   return <>
     <SettingRow title={uiText("登录邮箱")} description={session.user?.email} control={<Button size="sm" icon={Mail} onClick={() => { reset(); setOpen(true); }}>{uiText("换绑邮箱")}</Button>} />
-    <Dialog open={open} onClose={() => !busy && setOpen(false)} title={uiText("换绑登录邮箱")} description={uiText("需验证当前登录密码及新邮箱验证码。换绑后请使用新邮箱登录。")}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit()}>{uiText("确认换绑")}</Button><Button disabled={busy} onClick={() => setOpen(false)}>{uiText("取消")}</Button></div>}>
+    <Dialog open={open} onClose={() => !busy && !sending && !sendingRef.current && setOpen(false)} title={uiText("换绑登录邮箱")} description={uiText("需验证当前登录密码及新邮箱验证码。换绑后请使用新邮箱登录。")}
+      footer={<div className="mist-row"><Button type="submit" form={formId} variant="primary" loading={busy} disabled={sending}>{uiText("确认换绑")}</Button><Button disabled={busy || sending} onClick={() => setOpen(false)}>{uiText("取消")}</Button></div>}>
       {error && <Banner tone="bad" title={uiText("未换绑")}>{uiText(error)}</Banner>}
       {info && <Banner tone="ok" title={uiText("验证码已发送")}>{uiText(info)}</Banner>}
-      <form onSubmit={e => { e.preventDefault(); void submit(); }}><FormGrid>
+      <form id={formId} onSubmit={e => { e.preventDefault(); void submit(); }}><FormGrid>
         <Field label={uiText("当前密码")} required full><TextInput type="password" autoComplete="current-password" value={currentPassword} disabled={busy} onChange={e => setCurrentPassword(e.target.value)} /></Field>
         <Field label={uiText("新邮箱")} required full group>
           <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -227,6 +231,7 @@ export function ChangeEmailRow() {
 
 /** 设置 · 安全：退出所有设备（含当前设备），用于设备丢失或怀疑密码外泄。 */
 export function LogoutAllRow() {
+  useInterfaceLanguage();
   const [open, setOpen] = React.useState(false), [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
   const busyRef = React.useRef(false), mountedRef = React.useRef(true);
   React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);

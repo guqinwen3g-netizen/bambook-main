@@ -59,9 +59,22 @@ class DeviceDataCache {
     if (this.opening) return this.opening;
 
     this.opening = new Promise<IDBDatabase | null>((resolve) => {
-      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      let request: IDBOpenDBRequest;
+      try {
+        request = indexedDB.open(DB_NAME, DB_VERSION);
+      } catch (err) {
+        console.warn('[DeviceDataCache] open threw:', err);
+        this.opening = null;
+        resolve(null);
+        return;
+      }
       request.onerror = () => {
         console.warn('[DeviceDataCache] open failed:', request.error);
+        this.opening = null;
+        resolve(null);
+      };
+      request.onblocked = () => {
+        console.warn('[DeviceDataCache] open blocked by another tab');
         this.opening = null;
         resolve(null);
       };
@@ -69,6 +82,10 @@ class DeviceDataCache {
         this.db = request.result;
         this.db.onversionchange = () => {
           this.db?.close();
+          this.db = null;
+          this.opening = null;
+        };
+        this.db.onclose = () => {
           this.db = null;
           this.opening = null;
         };
@@ -94,7 +111,16 @@ class DeviceDataCache {
     const db = await this.open();
     if (!db) return null;
     return new Promise<T | null>((resolve) => {
-      const tx = db.transaction(stores, mode);
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(stores, mode);
+      } catch (err) {
+        console.warn('[DeviceDataCache] transaction open failed:', err);
+        this.db = null;
+        this.opening = null;
+        resolve(null);
+        return;
+      }
       let result: T | null = null;
       tx.oncomplete = () => resolve(result);
       tx.onerror = () => {
@@ -105,7 +131,12 @@ class DeviceDataCache {
         console.warn('[DeviceDataCache] transaction aborted:', tx.error);
         resolve(null);
       };
-      result = work(tx);
+      try {
+        result = work(tx);
+      } catch (err) {
+        console.warn('[DeviceDataCache] transaction work threw:', err);
+        resolve(null);
+      }
     });
   }
 
@@ -113,7 +144,16 @@ class DeviceDataCache {
     const db = await this.open();
     if (!db) return [];
     return new Promise<EntityRecordMap[K][]>((resolve) => {
-      const tx = db.transaction(entity, 'readonly');
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(entity, 'readonly');
+      } catch (err) {
+        console.warn(`[DeviceDataCache] list ${entity} transaction failed:`, err);
+        this.db = null;
+        this.opening = null;
+        resolve([]);
+        return;
+      }
       const request = tx.objectStore(entity).getAll();
       request.onsuccess = () => {
         const rows = Array.isArray(request.result) ? request.result : [];
@@ -155,13 +195,24 @@ class DeviceDataCache {
     await this.transact([entity, META_STORE], 'readwrite', (tx) => {
       const store = tx.objectStore(entity);
       for (const row of cleanRows) store.put(row);
-      tx.objectStore(META_STORE).put({
-        entity,
-        total: cleanRows.filter(row => !row.deletedAt).length,
-        lastSyncedAt: Date.now(),
-        cacheVersion: DB_VERSION,
-        ...meta,
-      });
+      const writeMeta = (total: number) => {
+        tx.objectStore(META_STORE).put({
+          entity,
+          total,
+          lastSyncedAt: Date.now(),
+          cacheVersion: DB_VERSION,
+          ...meta,
+        });
+      };
+      if (typeof store.getAll === 'function') {
+        const countReq = store.getAll();
+        countReq.onsuccess = () => {
+          const all = Array.isArray(countReq.result) ? countReq.result : [];
+          writeMeta(all.filter((row: any) => !row?.deletedAt).length);
+        };
+      } else {
+        writeMeta(cleanRows.filter(row => !row.deletedAt).length);
+      }
     });
   }
 
@@ -188,7 +239,15 @@ class DeviceDataCache {
     const db = await this.open();
     if (!db) return null;
     return new Promise<DeviceCacheMeta | null>((resolve) => {
-      const tx = db.transaction(META_STORE, 'readonly');
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(META_STORE, 'readonly');
+      } catch {
+        this.db = null;
+        this.opening = null;
+        resolve(null);
+        return;
+      }
       const request = tx.objectStore(META_STORE).get(entity);
       request.onsuccess = () => resolve(request.result || null);
       request.onerror = () => resolve(null);

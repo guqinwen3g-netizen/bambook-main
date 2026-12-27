@@ -17,7 +17,7 @@ import type { GeneratedDocRecord } from './mistGeneratedDocument';
 import { applyDocumentGeneration, type DocumentGenerationCommand } from './mistDocumentGeneration';
 import { applyStockOperation, autoIssueForDeparture, issueWarehouseShipment, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockOperationPermission, warehouseShipmentIssueBlocker, STOCK_OPERATION_COMMANDS, type StockCount, type StockOperationCommand, type StockTransfer } from './mistStockOperations';
 import { applyQcDispositionCommand, qcConcessionReleases, type QcDisposition, type QcDispositionCommand } from './mistQcDisposition';
-import { applyProductionIntake, productionIntake, type ProductionIntakeCommand, type ProductionIntakeRound, type ProductionObservation } from './mistProductionIntake';
+import { activeProductionIntake, applyProductionIntake, type ProductionIntakeCommand, type ProductionIntakeRound, type ProductionObservation } from './mistProductionIntake';
 import {garmentMaterialFingerprint,assertGarmentMaterial,assertGarmentProcurement,garmentFinishedPurchaseProblem,garmentDeliveryQuantityProblem,normalizeInternalSupply,materialDeliveryRequired,isFabricStageMaterial,isFabricIntermediateProcessing,isFabricStageSource,prepareMaterialDelivery,confirmMaterialDelivery,assertMaterialSender,assertMaterialReturnReversal,materialIssueReturnTotals,type MaterialDeliveryLink,type MistMaterialKind,type InternalFabricContext} from './mistInternalFabric';
 import {sampleSendPurpose,sampleSendBlocker,SAMPLE_SEND_PURPOSES,type SampleSendPurpose} from './mistSampleSending';
 import {assertOrderDepositCovered,assertOrderFundingAfterInvoiceRemoval,assertOrderShipmentPaymentCovered} from './mistOrderFunding';
@@ -2345,8 +2345,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             }
             if ((t.kind === 'production' || t.kind === 'patrol') && t.source.kind === 'orderLine') {
                 const branch = liveBranch(root, t.source.productionId!);
-                // An inspection documents physical facts; intake never authorizes supply or shipment.
-                if (productionIntake(root, branch.id)) assertMistOrderApproved(root, branch.orderId);
+                // An inspection documents physical facts; intake never authorizes supply or shipment, and rejected intake never bypasses release.
+                if (activeProductionIntake(root, branch.id)) assertMistOrderApproved(root, branch.orderId);
                 else requireProductionRelease(root, branch, ctx, true);
             }
             if (!['pass', 'conditional', 'reject'].includes(p.result))

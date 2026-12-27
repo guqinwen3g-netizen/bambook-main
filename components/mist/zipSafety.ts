@@ -35,12 +35,40 @@ export function isZipMagic(bytes: Uint8Array): boolean {
     );
 }
 
+export function isOle2Magic(bytes: Uint8Array): boolean {
+  return bytes.length >= 8
+    && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0
+    && bytes[4] === 0xa1 && bytes[5] === 0xb1 && bytes[6] === 0x1a && bytes[7] === 0xe1;
+}
+
+function findEocdOffset(bytes: Uint8Array): number {
+  if (bytes.length < 22) return -1;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // EOCD 位于末尾，最大注释长度 65535 + 22 字节
+  const minOffset = Math.max(0, bytes.length - 65_557);
+  for (let i = bytes.length - 22; i >= minOffset; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      const commentLen = view.getUint16(i + 20, true);
+      if (i + 22 + commentLen === bytes.length) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
 /**
- * 校验 ZIP 容器元数据是否安全；若 bytes 不是 ZIP 魔数，静默放行（例如旧版 OLE2 .xls 或纯文本 .csv）。
+ * 校验 ZIP 容器元数据是否安全；若 bytes 不是 ZIP 魔数（且尾部也不含 ZIP EOCD，例如旧版 OLE2 .xls 或纯文本 .csv），静默放行。
+ * 若头部缺失 ZIP 魔数但尾部存在 EOCD（前导垃圾字节绕过），直接拒绝；
  * 发现目录损坏、超条目数、ZIP64 巨型归档或累计解压字节超预算时抛出 Error。
  */
 export function assertSafeZipContainer(bytes: Uint8Array, limits: ZipSafetyLimits = {}): void {
-  if (!isZipMagic(bytes)) return;
+  if (!isZipMagic(bytes)) {
+    if (!isOle2Magic(bytes) && findEocdOffset(bytes) >= 0) {
+      throw new ZipSafetyError('文档压缩结构不完整，无法安全解析');
+    }
+    return;
+  }
   const maxEntries = limits.maxEntries ?? ZIP_DEFAULT_MAX_ENTRIES;
   const maxEntryBytes = limits.maxEntryBytes ?? ZIP_DEFAULT_MAX_ENTRY_BYTES;
   const maxTotalBytes = limits.maxTotalBytes ?? ZIP_DEFAULT_MAX_TOTAL_BYTES;
@@ -49,18 +77,7 @@ export function assertSafeZipContainer(bytes: Uint8Array, limits: ZipSafetyLimit
     throw new ZipSafetyError('文档压缩结构不完整，无法安全解析');
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  // EOCD 位于末尾，最大注释长度 65535 + 22 字节
-  const minOffset = Math.max(0, bytes.length - 65_557);
-  let eocdOffset = -1;
-  for (let i = bytes.length - 22; i >= minOffset; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      const commentLen = view.getUint16(i + 20, true);
-      if (i + 22 + commentLen === bytes.length) {
-        eocdOffset = i;
-        break;
-      }
-    }
-  }
+  const eocdOffset = findEocdOffset(bytes);
   if (eocdOffset < 0) {
     throw new ZipSafetyError('文档压缩目录缺失或已损坏，无法安全解析');
   }

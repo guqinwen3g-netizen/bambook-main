@@ -79,6 +79,8 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
   const open = !!file;
   useModalFocus(open, onClose, ref);
   const cache = React.useRef(new Map<string, Promise<Blob>>());
+  const MAX_BLOB_CACHE_ENTRIES = 8;
+  React.useEffect(() => () => { cache.current.clear(); }, []);
   const [blob, setBlob] = React.useState<Blob | null>(null), [error, setError] = React.useState(''), [downloadError, setDownloadError] = React.useState('');
   const [readAttempt, retryRead] = React.useReducer((attempt: number) => attempt + 1, 0);
   const [zoom, setZoom] = React.useState<Zoom>('fit'), [rotate, setRotate] = React.useState(0), [fitScale, setFitScale] = React.useState(1), [pages, setPages] = React.useState(0);
@@ -89,7 +91,20 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
     setBlob(null); setError(''); setDownloadError(''); setZoom('fit'); setRotate(0); setFitScale(1); setPages(0);
     if (info.kind === 'unsupported') return;
     if (svgTooLarge) { setError(uiText('SVG 文件超过 2 MB，请下载原件查看')); return; }
-    let p = cache.current.get(file.id); if (!p) { p = load(file); cache.current.set(file.id, p); p.catch(() => cache.current.delete(file.id)); }
+    let p = cache.current.get(file.id);
+    if (p) {
+      cache.current.delete(file.id);
+      cache.current.set(file.id, p);
+    } else {
+      p = load(file);
+      cache.current.set(file.id, p);
+      while (cache.current.size > MAX_BLOB_CACHE_ENTRIES) {
+        const oldest = cache.current.keys().next().value;
+        if (oldest === undefined || oldest === file.id) break;
+        cache.current.delete(oldest);
+      }
+      p.catch(() => { if (cache.current.get(file.id) === p) cache.current.delete(file.id); });
+    }
     p.then(b => { if (live) setBlob(b); }, e => { if (live) setError(e instanceof Error ? e.message : uiText('附件读取失败')); });
     return () => { live = false; };
   }, [file?.id, readAttempt, svgTooLarge]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -183,13 +198,53 @@ function useObjectUrl(blob: Blob | null) {
   return entry && entry.blob === blob ? entry.url : '';
 }
 
+const SAFE_RASTER_IMAGE_MIMES = new Set([
+  'image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif', 'image/x-icon', 'image/vnd.microsoft.icon',
+]);
+const SAFE_RASTER_EXT_MIME: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif', ico: 'image/x-icon',
+};
+const SAFE_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime']);
+const SAFE_VIDEO_EXT_MIME: Record<string, string> = { mp4: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime', m4v: 'video/mp4' };
+const SAFE_AUDIO_MIMES = new Set(['audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/webm', 'audio/aac', 'audio/flac']);
+const SAFE_AUDIO_EXT_MIME: Record<string, string> = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', webm: 'audio/webm', aac: 'audio/aac', flac: 'audio/flac' };
+const ACTIVE_DOCUMENT_MIME_RE = /(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|javascript|ecmascript)/i;
+
+function toSafePreviewBlob(blob: Blob, name: string, kind: 'image' | 'video' | 'audio'): Blob | null {
+  const rawMime = (blob.type || '').split(';')[0].trim().toLowerCase();
+  const ext = extOf(name);
+  if (kind === 'image') {
+    if (rawMime && SAFE_RASTER_IMAGE_MIMES.has(rawMime)) return blob;
+    const mapped = SAFE_RASTER_EXT_MIME[ext];
+    if (mapped) return new Blob([blob], { type: mapped });
+    if (!rawMime || ACTIVE_DOCUMENT_MIME_RE.test(rawMime)) return null;
+    return null;
+  }
+  const allow = kind === 'video' ? SAFE_VIDEO_MIMES : SAFE_AUDIO_MIMES;
+  const extMap = kind === 'video' ? SAFE_VIDEO_EXT_MIME : SAFE_AUDIO_EXT_MIME;
+  if (rawMime && allow.has(rawMime)) return blob;
+  const mapped = extMap[ext];
+  if (mapped) return new Blob([blob], { type: mapped });
+  if (!rawMime || ACTIVE_DOCUMENT_MIME_RE.test(rawMime)) return null;
+  return null;
+}
+
 function ImageView({ blob, name, mimeType, zoom, rotate, onFitScale, onFail }: RendererProps) {
   const isSvg = isSvgImage(name, mimeType, blob);
-  // 严禁为 SVG 创建 image/svg+xml 同源 blob: URL（防止右键新标签页顶层打开落入主站同源触发存储型 XSS）
-  const objectUrl = useObjectUrl(isSvg ? null : blob);
+  // 严禁为 SVG 或 text/html / xhtml / xml 活跃文档创建同源 blob: URL（防止右键新标签页顶层打开落入主站同源触发存储型 XSS）
+  const safeRasterBlob = React.useMemo(
+    () => (isSvg ? null : toSafePreviewBlob(blob, name, 'image')),
+    [blob, name, isSvg],
+  );
+  const objectUrl = useObjectUrl(safeRasterBlob);
   const [svgEntry, setSvgEntry] = React.useState<{ blob: Blob; url: string } | null>(null);
   const onFailRef = React.useRef(onFail);
   onFailRef.current = onFail;
+  React.useEffect(() => {
+    if (!isSvg && !safeRasterBlob) {
+      onFailRef.current(uiText('图片格式不受支持，请下载后查看'));
+    }
+  }, [isSvg, safeRasterBlob]);
   React.useEffect(() => {
     if (!isSvg) {
       setSvgEntry(null);
@@ -346,19 +401,29 @@ function PdfPage({ doc, n, scale, base, root, onLayout }: { doc: PdfDoc; n: numb
   React.useLayoutEffect(() => { onLayout?.(); }, [size.w, size.h, onLayout]);
   React.useEffect(() => {
     const el = wrap.current; if (!el || typeof IntersectionObserver === 'undefined') { setVisible(true); return; }
-    const io = new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting)) { setVisible(true); io.disconnect(); } }, { root: root.current, rootMargin: '600px 0px' });
+    const io = new IntersectionObserver(entries => {
+      const intersecting = entries.some(e => e.isIntersecting);
+      setVisible(prev => (prev === intersecting ? prev : intersecting));
+    }, { root: root.current, rootMargin: '1200px 0px' });
     io.observe(el); return () => io.disconnect();
   }, [root]);
   React.useEffect(() => {
-    if (!visible) { setSize({ w: base.w * scale, h: base.h * scale }); return; }
+    if (!visible) {
+      setSize({ w: base.w * scale, h: base.h * scale });
+      const c = canvas.current;
+      if (c && (c.width !== 0 || c.height !== 0)) { c.width = 0; c.height = 0; }
+      return;
+    }
     let live = true, task: { cancel: () => void; promise: Promise<void> } | null = null;
     (async () => {
-      const page = await doc.getPage(n); if (!live) return;
-      const vp = page.getViewport({ scale }), ratio = Math.min(window.devicePixelRatio || 1, 2), c = canvas.current; if (!c) return;
-      c.width = Math.floor(vp.width * ratio); c.height = Math.floor(vp.height * ratio); setSize({ w: vp.width, h: vp.height });
-      const ctx = c.getContext('2d'); if (!ctx) return;
-      task = page.render({ canvasContext: ctx, canvas: c, viewport: vp, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined });
-      try { await task!.promise; } catch { /* 切换缩放时取消上一轮渲染 */ }
+      try {
+        const page = await doc.getPage(n); if (!live) return;
+        const vp = page.getViewport({ scale }), ratio = Math.min(window.devicePixelRatio || 1, 2), c = canvas.current; if (!c) return;
+        c.width = Math.floor(vp.width * ratio); c.height = Math.floor(vp.height * ratio); setSize({ w: vp.width, h: vp.height });
+        const ctx = c.getContext('2d'); if (!ctx) return;
+        task = page.render({ canvasContext: ctx, canvas: c, viewport: vp, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined });
+        await task!.promise;
+      } catch { /* 快速切换附件、销毁文档或切换缩放时静默取消上一轮渲染 */ }
     })();
     return () => { live = false; task?.cancel(); };
   }, [visible, scale, doc, n, base.w, base.h]);
@@ -1002,7 +1067,8 @@ function sanitizeDocxTree(root: HTMLElement) {
       }
 
       if (tag === 'style') {
-        const safeCss = sanitizeCssText(el.textContent || '');
+        const strippedShadowHost = (el.textContent || '').replace(/(?:::?slotted|:host(?:-context)?)\s*(?:\([^)]*\))?/gi, '.docx-blocked-host');
+        const safeCss = sanitizeCssText(strippedShadowHost);
         if (!safeCss) {
           nativeRemoveChild.call(parent, el);
           continue;
@@ -1022,8 +1088,12 @@ function DocxView({ blob, onFail }: RendererProps) {
   const host = React.useRef<HTMLDivElement>(null), [ready, setReady] = React.useState(false);
   React.useEffect(() => {
     let live = true; const el = host.current; if (!el) return;
+    // 将 docx-preview 产出的 <style> 严密隔离在 ShadowRoot 内，根除未转义 w:styleId 注入全局 CSS 劫持主应用 UI。
+    const mountTarget: HTMLElement | ShadowRoot = typeof el.attachShadow === 'function'
+      ? (el.shadowRoot ?? el.attachShadow({ mode: 'open' }))
+      : el;
     setReady(false);
-    el.replaceChildren();
+    mountTarget.replaceChildren();
     (async () => {
       try {
         if (blob.size > MAX_DOCX_BYTES) {
@@ -1047,7 +1117,7 @@ function DocxView({ blob, onFail }: RendererProps) {
         if (!live) return;
         sanitizeDocxTree(offscreen);
         if (!live) return;
-        el.replaceChildren(...Array.from(offscreen.childNodes));
+        mountTarget.replaceChildren(...Array.from(offscreen.childNodes));
         setReady(true);
       } catch (err) {
         if (live) {
@@ -1055,7 +1125,7 @@ function DocxView({ blob, onFail }: RendererProps) {
         }
       }
     })();
-    return () => { live = false; el.replaceChildren(); };
+    return () => { live = false; mountTarget.replaceChildren(); };
   }, [blob]); // eslint-disable-line react-hooks/exhaustive-deps
   return <div className="mist-viewer-scroll mist-viewer-docx">{!ready && <Loading />}<div ref={host} /></div>;
 }
@@ -1222,7 +1292,19 @@ function TextView({ blob, onFail }: RendererProps) {
   return <div className="mist-viewer-scroll">{blob.size > MAX_TEXT && <p className="mist-note">{uiText("仅显示前 2 MB，完整内容请下载原件。")}</p>}<pre className="mist-viewer-text">{text}</pre></div>;
 }
 function MediaView({ blob, kind, name, onFail }: RendererProps) {
-  const url = useObjectUrl(blob);
+  const safeMediaBlob = React.useMemo(
+    () => toSafePreviewBlob(blob, name, kind === 'video' ? 'video' : 'audio'),
+    [blob, name, kind],
+  );
+  const url = useObjectUrl(safeMediaBlob);
+  const onFailRef = React.useRef(onFail);
+  onFailRef.current = onFail;
+  React.useEffect(() => {
+    if (!safeMediaBlob) {
+      onFailRef.current(uiText(kind === 'video' ? '视频格式不受支持，请下载后查看' : '音频格式不受支持，请下载后查看'));
+    }
+  }, [safeMediaBlob, kind]);
+  if (!safeMediaBlob) return null;
   if (!url) return <Loading />;
   return <div className="mist-viewer-center">{kind === 'video'
     ? <video className="mist-viewer-video" src={url} controls playsInline onError={() => onFail(uiText('视频无法播放，可能是浏览器不支持的编码，请下载后查看'))} aria-label={name} />

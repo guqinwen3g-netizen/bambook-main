@@ -19,9 +19,9 @@ export function AccountAccessPage(){
  const query=React.useMemo(()=>new URLSearchParams(urlSnapshot.search),[urlSnapshot.search]);
  const kind=query.get('kind')==='invite'?'invite':'recovery';
  const [email,setEmail]=React.useState(()=>new URLSearchParams(location.search).get('email')||''),[password,setPassword]=React.useState(''),[confirm,setConfirm]=React.useState('');
- const token=React.useRef(location.hash.slice(1)),lastUrlRef=React.useRef({search:location.search,hash:location.hash}),urlEpochRef=React.useRef(0),inFlight=React.useRef(false),heading=React.useRef<HTMLHeadingElement>(null);
+ const token=React.useRef(location.hash.slice(1)),lastUrlRef=React.useRef({search:location.search,hash:location.hash}),urlEpochRef=React.useRef(0),inFlightRef=React.useRef<symbol|null>(null),heading=React.useRef<HTMLHeadingElement>(null);
  const [busy,setBusy]=React.useState(false),[error,setError]=React.useState(''),[notice,setNotice]=React.useState(''),[accepted,setAccepted]=React.useState(false),[done,setDone]=React.useState(false);
- const [linkInvalid,setLinkInvalid]=React.useState(!requestMode&&!token.current),[attempted,setAttempted]=React.useState(false);
+ const [linkInvalid,setLinkInvalid]=React.useState(!requestMode&&(!token.current||!(new URLSearchParams(location.search).get('email')||'').trim())),[attempted,setAttempted]=React.useState(false);
  const {remaining,start}=useRecoveryCooldown(requestMode);
  const mounted=React.useRef(true);React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
  const syncFromLocation=React.useCallback(()=>{
@@ -29,12 +29,14 @@ export function AccountAccessPage(){
   if(nextSearch===lastUrlRef.current.search&&nextHash===lastUrlRef.current.hash)return;
   lastUrlRef.current={search:nextSearch,hash:nextHash};
   urlEpochRef.current+=1;
-  const nextQuery=new URLSearchParams(nextSearch),nextToken=nextHash.slice(1);
+  inFlightRef.current=null;
+  setBusy(false);
+  const nextQuery=new URLSearchParams(nextSearch),nextToken=nextHash.slice(1),nextEmail=(nextQuery.get('email')||'');
   token.current=nextToken;
   setUrlSnapshot({search:nextSearch,hash:nextHash});
-  setEmail(nextQuery.get('email')||'');setPassword('');setConfirm('');
+  setEmail(nextEmail);setPassword('');setConfirm('');
   setError('');setNotice('');setAccepted(false);setDone(false);setAttempted(false);
-  setLinkInvalid(!requestMode&&!nextToken);
+  setLinkInvalid(!requestMode&&(!nextToken||!nextEmail.trim()));
  },[requestMode]);
  React.useEffect(()=>{
   syncFromLocation();
@@ -50,18 +52,19 @@ export function AccountAccessPage(){
  const emailMissing=attempted&&!email.trim();
  const mismatch=attempted&&password!==confirm,weak=(attempted&&!passwordOk(password))||tooLong;
  async function submit(e:React.FormEvent){
-  e.preventDefault();if(inFlight.current||requestMode&&remaining>0)return;
+  e.preventDefault();if(inFlightRef.current||requestMode&&remaining>0)return;
   setError('');
   setAttempted(true);
   const trimmedEmail=email.trim();
   if(!requestMode){
-   if(!token.current){setLinkInvalid(true);return;}
-   if(!trimmedEmail||password!==confirm||!passwordOk(password))return;
+   if(!token.current||!trimmedEmail){setLinkInvalid(true);return;}
+   if(password!==confirm||!passwordOk(password))return;
   }else if(!trimmedEmail){
    return;
   }
   const epoch=urlEpochRef.current;
-  inFlight.current=true;setBusy(true);
+  const runToken=Symbol('account-access');
+  inFlightRef.current=runToken;setBusy(true);
   try{
    if(requestMode){
     const result=await accountAccessApi.requestRecovery(trimmedEmail);
@@ -79,7 +82,7 @@ export function AccountAccessPage(){
    if(requestMode&&issue?.retryAfterSeconds)start(issue.retryAfterSeconds);
    if(issue?.code==='ACCESS_LINK_INVALID')setLinkInvalid(true);
    else setError(e instanceof Error?e.message:'操作未完成，请重试。');
-  }}finally{inFlight.current=false;if(mounted.current)setBusy(false);}
+  }}finally{if(inFlightRef.current===runToken){inFlightRef.current=null;if(mounted.current)setBusy(false);}}
  }
  const title=done?(kind==='invite'?'登录密码已设置':'密码已更新'):linkInvalid?'链接已失效':requestMode?'找回密码':kind==='invite'?'设置登录密码':'设置新密码';
  const waitTime=String(Math.floor(remaining/60)).padStart(2,'0')+':'+String(remaining%60).padStart(2,'0');

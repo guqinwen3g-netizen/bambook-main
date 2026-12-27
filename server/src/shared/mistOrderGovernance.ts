@@ -511,7 +511,24 @@ function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected'
   // 仅含本单条目的活跃出运计划自动取消，含其他订单的拼单计划保留并派发核对调整待办；已生效的采购与已开工生产仍由负责人逐条处理。
   let voidedPurchases=0,closedBranches=0,cancelledPlans=0;
   for(const po of (root.fulfillment?.purchases||[]).filter(x=>x.orderId===order.id&&(x.state==='draft'||x.state==='rejected'))){po.state='cancelled';po.cancellation={at:context.now,actor:context.actorName,reason:`订单 ${order.code} 取消：${c!.reason}`,prepaid:0};voidedPurchases++;}
-  for(const job of root.productions.filter(x=>x.orderId===order.id&&!x.closed&&!(x.pct>0)&&!(root.fulfillment?.productionFacts||[]).some(f=>f.productionId===x.id&&f.completion!==undefined&&f.completion.quantity>0))){job.closed={at:context.now,actor:context.actorName,reason:`订单 ${order.code} 取消：${c!.reason}`};job.risk='订单已取消，生产分支关闭';closedBranches++;}
+  const hasActiveProductionCommitment=(branchId:string)=>{
+   const fact=(root.fulfillment?.productionFacts||[]).find(f=>f.productionId===branchId);
+   if(fact?.completion!==undefined&&fact.completion.quantity>0)return true;
+   if(fact?.release)return true;
+   if(fact?.intakes?.some(r=>r.status!=='rejected'))return true;
+   if(fact?.observations?.length)return true;
+   if((root.fulfillment?.receipts||[]).some(r=>!r.reversed&&r.materialDelivery?.productionId===branchId&&r.quantity>0))return true;
+   const stockMovements=root.fulfillment?.stockMovements||[];
+   if(stockMovements.some(m=>{
+    if(m.kind!=='issue'||m.materialDelivery?.productionId!==branchId)return false;
+    const returned=stockMovements.filter(r=>r.kind==='return'&&r.issueId===m.id).reduce((sum,r)=>sum+Number(r.quantity||0),0);
+    return Number(m.quantity||0)-returned>1e-6;
+   }))return true;
+   if((root.fulfillment?.qcTasks||[]).some(q=>(q.state as string)!=='cancelled'&&q.source?.kind==='orderLine'&&q.source.productionId===branchId))return true;
+   if((root.fulfillment?.shipments||[]).some(s=>s.state!=='cancelled'&&s.lines.some(l=>l.productionId===branchId)))return true;
+   return false;
+  };
+  for(const job of root.productions.filter(x=>x.orderId===order.id&&!x.closed&&!(x.pct>0)&&!hasActiveProductionCommitment(x.id))){job.closed={at:context.now,actor:context.actorName,reason:`订单 ${order.code} 取消：${c!.reason}`};job.risk='订单已取消，生产分支关闭';closedBranches++;}
   const orderLineIds=new Set(root.orderLines.filter(l=>l.orderId===order.id).map(l=>l.id));
   const lineBelongsToOrder=(l:{orderId?:string;lineId?:string})=>l.orderId===order.id||(!!l.lineId&&orderLineIds.has(l.lineId));
   const owners=mistOrderOwnerIds(root,order.id);

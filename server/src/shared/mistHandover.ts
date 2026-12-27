@@ -14,6 +14,7 @@ import { reassignInternalDeliveryReceiver } from './mistInternalDelivery';
 import { mistBusinessDate } from './mistBusinessClock';
 import { riskSource, type RiskRecord } from './mistRisk';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
+import { emailAccountAccessible } from './mistEmail';
 
 export type MistCustomerHandover = { id: string; at: string; actor: string; fromId: string; from: string; toId: string; to: string; reason: string; orders: string[]; opportunities: string[]; tasks: number };
 /** 成员离职 / 调岗：按账号把名下全部负责对象一次交给新负责人（所有者在成员管理办理）。 */
@@ -137,11 +138,25 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
   if (reason.length > 1000) fail('交接原因过长');
   const owned = accountOwnedObjects(root, fromId);
   const sharedMailboxes = (root.email?.accounts || []).filter(a => !a.example && !a.removed && a.kind === 'shared' && a.ownerId === fromId);
+  const handedOverSharedMailboxIds = new Set(sharedMailboxes.map(a => a.id));
   const openRisks = (root.platform?.risks || []).filter(r => isOpenRisk(r) && r.ownerId === fromId);
   const fabricSnapshots = (root.platform?.fabricCostSnapshots || []).filter(s => s.createdById === fromId);
   const openSampleRequests = (root.sampleRequests || []).filter(r => isOpenSampleRequest(root, r) && r.requesterId === fromId);
   const plannedShippingPlans = (root.fulfillment?.shippingPlans || []).filter(p => isPlannedShippingPlan(p) && p.ownerId === fromId);
-  const pendingTasks = root.tasks.filter(t => !t.done && t.assigneeIds.includes(fromId));
+  const canHandoverTask = (t: MistState['tasks'][number]): boolean => {
+    if (t.done || !t.assigneeIds.includes(fromId)) return false;
+    // 私人待办仅原员工可见，严禁通过整包交接泄露给继任者
+    if (t.kind === 'personal') return false;
+    // 邮件类待办仅在继任者交接后确实有权访问对应邮箱时改派，防止越权与永久死锁
+    if (t.target?.view === 'emails') {
+      const msg = t.target.id ? (root.email?.messages || []).find(m => m.id === t.target!.id) : undefined;
+      const acc = msg ? (root.email?.accounts || []).find(a => a.id === msg.accountId) : undefined;
+      if (!acc || acc.removed) return false;
+      if (!handedOverSharedMailboxIds.has(acc.id) && !emailAccountAccessible(acc, to.id)) return false;
+    }
+    return true;
+  };
+  const pendingTasks = root.tasks.filter(canHandoverTask);
   if (!owned.length && !pendingTasks.length && !sharedMailboxes.length && !openRisks.length && !fabricSnapshots.length && !openSampleRequests.length && !plannedShippingPlans.length) fail('该账号名下没有负责对象或未完成待办，无需交接');
   const entry = c.members?.find(m => m.id === to.id);
   const blockers = accountHandoverBlockers(root, fromId, { id: to.id, name: to.name, groups: entry?.groups || [] });

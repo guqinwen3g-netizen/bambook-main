@@ -105,7 +105,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`PDF render timed out (${label}, ${timeoutMs}ms)`)), timeoutMs);
+        timer = setTimeout(() => reject(createPdfError(`PDF render timed out (${label}, ${timeoutMs}ms)`, 'PDF_RENDER_TIMEOUT', 504)), timeoutMs);
         if (typeof timer.unref === 'function') timer.unref();
       }),
     ]);
@@ -298,29 +298,37 @@ export async function renderHtmlToPdf(
   let context: any = null;
   let page: any = null;
   try {
-    browser = await getBrowser();
-    context = await browser.newContext({ javaScriptEnabled: false, offline: true });
-    await context.route('**/*', (route: any) => {
-      const req = typeof route?.request === 'function' ? route.request() : null;
-      const url = req && typeof req.url === 'function' ? String(req.url() || '') : '';
-      if (isAllowedDocumentFontUrl(url)) {
-        const method = req && typeof req.method === 'function' ? String(req.method() || '').toUpperCase() : '';
-        const resourceType = req && typeof req.resourceType === 'function' ? String(req.resourceType() || '') : '';
-        const fontBytes = method === 'GET' && resourceType === 'font' ? getDocumentFontBuffer(url) : null;
-        if (fontBytes && typeof route?.fulfill === 'function') {
-          return Promise.resolve(route.fulfill({
-            status: 200,
-            contentType: 'font/woff2',
-            headers: { 'access-control-allow-origin': '*' },
-            body: fontBytes,
-          })).catch(() => {});
+    browser = await withTimeout(getBrowser(), timeoutMs, 'browser.launch');
+    context = await withTimeout(
+      Promise.resolve(browser.newContext({ javaScriptEnabled: false, offline: true })),
+      timeoutMs,
+      'browser.newContext',
+    );
+    await withTimeout(
+      Promise.resolve(context.route('**/*', (route: any) => {
+        const req = typeof route?.request === 'function' ? route.request() : null;
+        const url = req && typeof req.url === 'function' ? String(req.url() || '') : '';
+        if (isAllowedDocumentFontUrl(url)) {
+          const method = req && typeof req.method === 'function' ? String(req.method() || '').toUpperCase() : '';
+          const resourceType = req && typeof req.resourceType === 'function' ? String(req.resourceType() || '') : '';
+          const fontBytes = method === 'GET' && resourceType === 'font' ? getDocumentFontBuffer(url) : null;
+          if (fontBytes && typeof route?.fulfill === 'function') {
+            return Promise.resolve(route.fulfill({
+              status: 200,
+              contentType: 'font/woff2',
+              headers: { 'access-control-allow-origin': '*' },
+              body: fontBytes,
+            })).catch(() => {});
+          }
+          return Promise.resolve(route.abort('blockedbyclient')).catch(() => {});
         }
-        return Promise.resolve(route.abort('blockedbyclient')).catch(() => {});
-      }
-      const action = isAllowedPdfRequestUrl(url) ? route.continue() : route.abort('blockedbyclient');
-      return Promise.resolve(action).catch(() => {});
-    });
-    page = await context.newPage();
+        const action = isAllowedPdfRequestUrl(url) ? route.continue() : route.abort('blockedbyclient');
+        return Promise.resolve(action).catch(() => {});
+      })),
+      timeoutMs,
+      'context.route',
+    );
+    page = await withTimeout(Promise.resolve(context.newPage()), timeoutMs, 'context.newPage');
     await withTimeout(
       Promise.resolve(page.setContent(html, { waitUntil: 'load', timeout: timeoutMs })),
       timeoutMs,
@@ -368,7 +376,11 @@ export async function renderHtmlToPdf(
       format: options.format ?? 'A4',
     };
   } catch (err) {
-    if (browser && typeof browser.isConnected === 'function' && !browser.isConnected()) {
+    const timedOut = Boolean((err as { code?: unknown })?.code === 'PDF_RENDER_TIMEOUT');
+    if (timedOut) {
+      // Chromium 启动或 CDP 假死超时时强制重置单例句柄，防止后续请求继续卡死并锁死全局信号量
+      void closePdfBrowser().catch(() => {});
+    } else if (browser && typeof browser.isConnected === 'function' && !browser.isConnected()) {
       browserPromise = null;
     }
     throw err;

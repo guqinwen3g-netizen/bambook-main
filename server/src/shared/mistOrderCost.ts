@@ -436,12 +436,17 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     const sourceOrder = isOwnPurchase ? o : root.orders.find(ord => ord.id === p.orderId);
     const hasInternalSupply = Boolean(sourceOrder?.governance?.contract.internalSupply);
     if (!isOwnPurchase && !hasInternalSupply) continue;
-    let billedGross = BigInt(0), billedCost = BigInt(0), deducted = BigInt(0), billedVatDeducted = false;
+    const hasDomesticTarget = Boolean(
+      markupOwn
+      && isOwnPurchase
+      && root.orders.some(t => t.id !== orderId && t.governance?.contract.kind !== 'internal' && isDomesticOrder(t)),
+    );
+    let billedGross = BigInt(0), billedCostNetVat = BigInt(0), deducted = BigInt(0), billedVatDeducted = false;
     for (const b of bills) {
       const mine = b.lines.filter(l => l.purchaseId === p.id).reduce((n, l) => n + BigInt(mistMoneyMinor(l.amount)), BigInt(0));
       if (mine === BigInt(0)) continue;
       billedGross += mine; const total = mistMoneyMinor(b.amount), totalBig = BigInt(total);
-      if (domestic && b.invoiceType === 'vat-special' && !b.taxMasked && total) {
+      if ((domestic || hasDomesticTarget) && b.invoiceType === 'vat-special' && !b.taxMasked && total) {
         if (typeof b.taxAmount !== 'number' || !Number.isFinite(b.taxAmount) || b.taxAmount < 0) {
           throw new MistCommandError('DATA_INVALID', `增值税专票 ${b.code} 缺少有效税额，无法核算不含税成本`);
         }
@@ -451,13 +456,13 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
           const rawTaxShare = taxMap.get(p.id) ?? BigInt(0);
           const clampedTaxShare = rawTaxShare > BigInt(0) ? rawTaxShare : BigInt(0);
           const inputTaxShare = mine < clampedTaxShare ? mine : clampedTaxShare;
-          billedCost += mine - inputTaxShare;
-          if (inputTaxShare > BigInt(0)) billedVatDeducted = true;
+          billedCostNetVat += mine - inputTaxShare;
+          if (domestic && inputTaxShare > BigInt(0)) billedVatDeducted = true;
         } else {
-          billedCost += mine;
+          billedCostNetVat += mine;
         }
       } else {
-        billedCost += mine;
+        billedCostNetVat += mine;
       }
       if (total) {
         let dedMap = billDedCache.get(b.id);
@@ -469,6 +474,7 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
         deducted += dedMap.get(p.id) ?? BigInt(0);
       }
     }
+    const billedCost = domestic ? billedCostNetVat : billedGross;
     const settlements = root.payables?.settlements?.filter(s => s.purchaseId === p.id && s.state === 'confirmed') || [];
     // 已确认最终结算（含短交结案的零数量最终结算）后合同已按实际关闭：成本以已确认结算金额为准，不再暂估未交部分。
     const finalSettled = settlements.some(s => s.final);
@@ -490,10 +496,11 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     const markup = !isOwnPurchase ? sourceOrder?.governance?.contract.internalSupply?.markupPercent : undefined;
     if (markup) { const baseBig = BigInt(sharedBilledCost) - BigInt(sharedDeducted) + BigInt(sharedUnbilled), extraBig = mulPercentMinorBig(baseBig, markup); if (extraBig !== BigInt(0)) purchases.push(lineBig('mk:' + p.id, `${p.code} 内部面料加成 ${markup}%（面料组利润）`, p.currency, extraBig, { estimated: sharedUnbilled > 0 })); }
     if (markupOwn && isOwnPurchase) for (const target of root.orders.filter(t => t.id !== orderId)) {
-      // Mirror the recipient's cost components and per-line FX rounding exactly. Contract-only
-      // totals lose final settlement/deduction changes and introduce cross-destination cent drift.
+      // Mirror the recipient's cost components (including domestic VAT-special net-of-input-tax basis)
+      // and per-line FX rounding exactly so fabric internalSale matches garment internal fabric cost + markup.
+      const targetDomestic = target.governance?.contract.kind !== 'internal' && isDomesticOrder(target);
       const targetShare = (minor: bigint) => internalFabricCostShare(root, p.id, target.id, safeMinorNum(minor), materialCostBasis);
-      const targetBilled = targetShare(billedCost), targetDeducted = targetShare(deducted), targetUnbilled = targetShare(unbilled);
+      const targetBilled = targetShare(targetDomestic ? billedCostNetVat : billedGross), targetDeducted = targetShare(deducted), targetUnbilled = targetShare(unbilled);
       const parts = [BigInt(targetBilled), -BigInt(targetDeducted), BigInt(targetUnbilled)];
       const extra = mulPercentMinorBig(parts.reduce((n, v) => n + v, BigInt(0)), markupOwn);
       if (![...parts, extra].some(v => v !== BigInt(0))) continue;

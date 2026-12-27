@@ -15,6 +15,7 @@ import { MistCommandError, isRecord } from './mistWorkspacePure';
 import { assertMistOrderOpen } from './mistOrderGovernance';
 import type { MistContext, MistState } from './mistWorkspace';
 import { applyFulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
+import { toFabricStageTermsInput } from './mistFabricStage';
 import { applyPayablesCommand, purchasePrepaymentAvailableMinor } from './mistPayables';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from './mistSupplierStatus';
 import { relationHoldReason } from './mistRelationHold';
@@ -278,7 +279,8 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const cancelReason = safeSlice(`转给 ${target.name}：${reason}`, 1000);
       const prepaid = purchasePrepaymentAvailableMinor(root, po.id);
       applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: cancelReason, ...(prepaid > 0 ? { prepayment: 'refund' as const } : {}) } }, c);
-      const saved = applyFulfillmentCommand(root, { type: 'fulfillment.procurement.save', payload: { orderId: po.orderId, lineId: po.lineId, kind: po.kind, ...(po.materialKind?{materialKind:po.materialKind}:{}), ...(po.stageTerms?{stageTerms:{...po.stageTerms}}:{}), ...(po.iqcRequired?{iqcRequired:true}:{}), supplierId: target.id, supplier: target.name, description: po.description, quantity: po.quantity, unit: po.unit, price: positive(p.price, '新单价'), currency: currencyOf(p.currency), due, terms: text(p.terms, '付款条件', false, 200) || po.terms, destination: transferDestination(po, target.name),
+      const transferredStageTerms = toFabricStageTermsInput(po.stageTerms);
+      const saved = applyFulfillmentCommand(root, { type: 'fulfillment.procurement.save', payload: { orderId: po.orderId, lineId: po.lineId, kind: po.kind, ...(po.materialKind?{materialKind:po.materialKind}:{}), ...(transferredStageTerms?{stageTerms:transferredStageTerms}:{}), ...(po.iqcRequired?{iqcRequired:true}:{}), supplierId: target.id, supplier: target.name, description: po.description, quantity: po.quantity, unit: po.unit, price: positive(p.price, '新单价'), currency: currencyOf(p.currency), due, terms: text(p.terms, '付款条件', false, 200) || po.terms, destination: transferDestination(po, target.name),
         note: po.note, fileIds: carriedFileIds } }, c) as { id: string };
       const next = root.fulfillment.purchases.find(x => x.id === saved.id)!;
       next.transferredFrom = { purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, reason };

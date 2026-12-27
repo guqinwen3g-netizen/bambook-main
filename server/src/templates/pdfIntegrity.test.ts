@@ -509,3 +509,30 @@ it('wires closePdfBrowser into mist standalone graceful shutdown stopWorkers', (
   expect(standaloneSrc).toMatch(/export function createStandaloneStopWorkers\([\s\S]*?await deps\.closePdfBrowser\(\);/);
   expect(standaloneSrc).toMatch(/createGracefulShutdown\(\{[\s\S]*?stopWorkers:\s*createStandaloneStopWorkers\(\{[\s\S]*?\bclosePdfBrowser\b/);
 });
+
+it('Wave N2 P2-9: times out hung browser launch or newPage, resets wedged browser and frees semaphore slots', async () => {
+  // 1) 模拟 Chromium 启动永久挂死 → 超时后释放信号量并重置单例，下一次渲染自动拉起健康浏览器
+  launchMock.mockImplementationOnce(() => new Promise(() => {}));
+  await expect(renderHtmlToPdf('<p>wedged-launch</p>', { timeoutMs: 40 })).rejects.toMatchObject({
+    code: 'PDF_RENDER_TIMEOUT',
+  });
+  const afterLaunchTimeout = await renderHtmlToPdf('<p>recovered-after-launch</p>');
+  expect(afterLaunchTimeout.bytes).toBeGreaterThan(0);
+
+  // 2) 模拟已启动浏览器 newPage 永久挂死 → 超时后同样释放信号量并自愈
+  resetPdfBrowserForTest();
+  launchMock.mockImplementationOnce(async () => ({
+    newContext: async () => ({
+      ...context,
+      newPage: () => new Promise(() => {}),
+    }),
+    close: vi.fn(async () => {}),
+    isConnected: () => true,
+    on: vi.fn(),
+  }));
+  await expect(renderHtmlToPdf('<p>wedged-newpage</p>', { timeoutMs: 40 })).rejects.toMatchObject({
+    code: 'PDF_RENDER_TIMEOUT',
+  });
+  const afterPageTimeout = await renderHtmlToPdf('<p>recovered-after-newpage</p>');
+  expect(afterPageTimeout.bytes).toBeGreaterThan(0);
+});

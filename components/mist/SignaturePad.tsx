@@ -56,16 +56,23 @@ export function SignaturePad({ onChange, disabled, ariaLabel = '手写签字' }:
   const [, setVersion] = React.useState(0);
   const [cut, setCut] = React.useState<number | null>(null);
   const down = React.useRef(false), activePointerId = React.useRef<number | null>(null), last = React.useRef({ x: 0, y: 0, t: 0, w: 0 }), raf = React.useRef(0);
+  const rewindingRef = React.useRef(false);
   const disabledRef = React.useRef(disabled);
   disabledRef.current = disabled;
-  React.useEffect(() => () => cancelAnimationFrame(raf.current), []);
+  const onChangeRef = React.useRef(onChange);
+  onChangeRef.current = onChange;
+  React.useEffect(() => () => {
+    rewindingRef.current = false;
+    cancelAnimationFrame(raf.current);
+    raf.current = 0;
+  }, []);
   const redraw = () => setVersion(v => v + 1);
   const total = strokes.current.reduce((n, s) => n + s.length, 0), rewinding = cut !== null, inked = total > 0;
-  const emit = () => { const points = strokes.current.reduce((n, s) => n + s.length, 0); onChange(points ? { svg: signatureSvg(strokes.current), strokes: strokes.current.length, points } : null); };
+  const emit = () => { const points = strokes.current.reduce((n, s) => n + s.length, 0); onChangeRef.current(points ? { svg: signatureSvg(strokes.current), strokes: strokes.current.length, points } : null); };
   // A pad with no measured size (hidden pane, drawer mid-animation) yields no point rather than NaN ink.
   const local = (e: React.PointerEvent) => { const r = pad.current!.getBoundingClientRect(); if (!(r.width > 0 && r.height > 0)) return null; const x = ((e.clientX - r.left) * W) / r.width, y = ((e.clientY - r.top) * H) / r.height; return Number.isFinite(x) && Number.isFinite(y) ? { x: clamp(x, 0, W), y: clamp(y, 0, H) } : null; };
   const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (disabled || rewinding || down.current || e.button > 0 || strokes.current.reduce((n, s) => n + s.length, 0) >= SIGNATURE_MAX_POINTS) return;
+    if (disabled || rewinding || rewindingRef.current || down.current || e.button > 0 || strokes.current.reduce((n, s) => n + s.length, 0) >= SIGNATURE_MAX_POINTS) return;
     const p = local(e), w = (THIN + THICK) / 2;
     if (!p) return;
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
@@ -76,6 +83,11 @@ export function SignaturePad({ onChange, disabled, ariaLabel = '手写签字' }:
     redraw();
   };
   const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled || disabledRef.current) {
+      down.current = false;
+      activePointerId.current = null;
+      return;
+    }
     if (!down.current || (activePointerId.current !== null && e.pointerId !== activePointerId.current) || strokes.current.reduce((n, s) => n + s.length, 0) >= SIGNATURE_MAX_POINTS) return;
     const raw = local(e), l = last.current;
     if (!raw) return;
@@ -93,10 +105,11 @@ export function SignaturePad({ onChange, disabled, ariaLabel = '手写签字' }:
     if (activePointerId.current !== null && e.pointerId !== activePointerId.current) return;
     activePointerId.current = null;
     down.current = false;
+    if (disabled || disabledRef.current) return;
     emit();
   };
   const undo = () => {
-    if (!inked || rewinding || disabled) return;
+    if (!inked || rewinding || rewindingRef.current || disabled) return;
     activePointerId.current = null;
     down.current = false;
     strokes.current = strokes.current.slice(0, -1);
@@ -104,7 +117,7 @@ export function SignaturePad({ onChange, disabled, ariaLabel = '手写签字' }:
     emit();
   };
   const clear = () => {
-    if (!inked || rewinding || disabled) return;
+    if (!inked || rewinding || rewindingRef.current || disabled) return;
     activePointerId.current = null;
     down.current = false;
     const reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -112,19 +125,26 @@ export function SignaturePad({ onChange, disabled, ariaLabel = '手写签字' }:
       strokes.current = [];
       setCut(null);
       redraw();
-      onChange(null);
+      onChangeRef.current(null);
       return;
     }
+    if (raf.current) {
+      cancelAnimationFrame(raf.current);
+      raf.current = 0;
+    }
+    rewindingRef.current = true;
     const n = total, dur = clamp(n * 5, 320, 1800), t0 = performance.now();
+    setCut(n);
     const step = (t: number) => {
-      if (disabledRef.current) { raf.current = 0; setCut(null); return; }
+      if (disabledRef.current) { rewindingRef.current = false; raf.current = 0; setCut(null); return; }
       const k = Math.min(1, (t - t0) / dur);
       setCut(Math.round(n * (1 - ease(k))));
       if (k < 1) { raf.current = requestAnimationFrame(step); return; }
+      rewindingRef.current = false;
       raf.current = 0;
       if (disabledRef.current) { setCut(null); return; }
       // strokes live in a ref: force a render even when cut was already null (a one-frame rewind).
-      strokes.current = []; setCut(null); redraw(); onChange(null);
+      strokes.current = []; setCut(null); redraw(); onChangeRef.current(null);
     };
     raf.current = requestAnimationFrame(step);
   };

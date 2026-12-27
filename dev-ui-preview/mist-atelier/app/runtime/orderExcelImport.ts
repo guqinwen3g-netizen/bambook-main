@@ -201,6 +201,7 @@ export type ParsedOrderRow = {
   tradeScopeExplicit: boolean;
   season: string;
   currencyRaw: string;
+  priceCellCurrency: string;
   orderDate: string;
   headerDue: string;
   name: string;
@@ -1280,6 +1281,34 @@ export function parseSpreadsheetDate(
   return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
 }
 
+const DOLLAR_FAMILY_CURRENCIES = new Set(['USD', 'HKD', 'CAD', 'AUD']);
+
+function extractSpreadsheetCurrencyCode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let work = normalizeSpreadsheetFullWidth(raw).trim().replace(/^'/, '').trim();
+  if (!work) return '';
+  work = work.replace(/^[+-]\s*/, '');
+  const lead = LEADING_CURRENCY_TOKEN_RE.exec(work);
+  const trail = TRAILING_CURRENCY_TOKEN_RE.exec(work);
+  if (lead && trail) return '';
+  const token = (lead?.[1] || trail?.[1] || '').toUpperCase();
+  if (!token) return '';
+  if (token === 'US$' || token === 'USD') return 'USD';
+  if (token === 'HK$' || token === 'HKD') return 'HKD';
+  if (token === 'RMB' || token === 'CNY' || token === '¥' || token === '￥' || token === '元') return 'CNY';
+  if (token === '€' || token === 'EUR') return 'EUR';
+  if (token === '£' || token === 'GBP') return 'GBP';
+  if (token === 'JPY' || token === 'CAD' || token === 'AUD') return token;
+  if (token === '$') return '$';
+  return '';
+}
+
+function currencyMatchesCellToken(resolvedCurrency: string, cellCurrency: string): boolean {
+  if (!cellCurrency) return true;
+  if (cellCurrency === '$') return DOLLAR_FAMILY_CURRENCIES.has(resolvedCurrency);
+  return cellCurrency === resolvedCurrency;
+}
+
 /** 确定性解析数字单元格（支持全角归一、千分位逗号、单侧货币标识剥离与 Excel 浮点精度归一，拒绝双货币与多格文本）。 */
 export function parseSpreadsheetNumber(raw: unknown, label: string): { value: number | null; error?: string } {
   if (raw === null || raw === undefined || raw === '') return { value: null };
@@ -1899,7 +1928,8 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     const season = cellText(getCell(cells, 'season')) || defaultSeason || (map.season === undefined ? extractedDefaults.season : '') || '';
     if (season.length > 60) errors.push(uiText('季节最多 60 字'));
 
-    const currencyRaw = (cellText(getCell(cells, 'currency')) || (map.currency === undefined ? extractedDefaults.currency : '') || '').toUpperCase();
+    const rawCurrencyToken = (cellText(getCell(cells, 'currency')) || (map.currency === undefined ? extractedDefaults.currency : '') || '').toUpperCase();
+    const currencyRaw = rawCurrencyToken === 'RMB' ? 'CNY' : rawCurrencyToken;
 
     const rowOrderDateRaw = getCell(cells, 'orderDate');
     const orderDateRes =
@@ -1950,6 +1980,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     if (unit.length > 20) errors.push(uiText('单位最多 20 字'));
 
     const priceCellRaw = getCell(cells, 'price');
+    const priceCellCurrency = extractSpreadsheetCurrencyCode(priceCellRaw);
     const priceRes = parseSpreadsheetNumber(priceCellRaw, '单价');
     if (priceRes.error) {
       errors.push(priceRes.error);
@@ -2027,6 +2058,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
       tradeScopeExplicit: tradeScopeRes.value !== null,
       season,
       currencyRaw,
+      priceCellCurrency,
       orderDate: orderDateRes.error ? '' : orderDateRes.value,
       headerDue: headerDueRes.error ? '' : headerDueRes.value,
       name,
@@ -2152,7 +2184,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
 
     const customer = first.customerId ? customerById.get(first.customerId) ?? null : null;
 
-    // 币种规则：内销自动 CNY；外贸取填写币种或客户默认币种或 USD
+    // 币种规则：内销自动 CNY；外贸取填写币种、单价表头/单元格币种或客户默认币种或 USD
     let resolvedCurrency = '';
     if (resolvedTradeScope === 'domestic') {
       resolvedCurrency = 'CNY';
@@ -2164,9 +2196,19 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
       }
     } else {
       const explicitCurrency = pickConsistent('币种', r => r.currencyRaw);
-      resolvedCurrency = explicitCurrency || priceHeaderCurrency || (customer?.currency || 'USD').toUpperCase();
+      const cellCurrencies = [...new Set(rows.map(r => r.priceCellCurrency).filter(c => c && c !== '$'))];
+      const inferredCellCurrency = !explicitCurrency && !priceHeaderCurrency && cellCurrencies.length === 1 ? cellCurrencies[0] : '';
+      resolvedCurrency = explicitCurrency || priceHeaderCurrency || inferredCellCurrency || (customer?.currency || 'USD').toUpperCase();
       if (!/^[A-Z]{3}$/.test(resolvedCurrency)) {
         pushGroupLevelError(ui`币种「${resolvedCurrency}」无效（须为三位代码如 USD / EUR / CNY）`);
+      }
+    }
+    if (/^[A-Z]{3}$/.test(resolvedCurrency)) {
+      for (const r of rows) {
+        if (r.priceCellCurrency && !currencyMatchesCellToken(resolvedCurrency, r.priceCellCurrency)) {
+          const shownToken = r.priceCellCurrency === '$' ? '$' : r.priceCellCurrency;
+          r.errors.push(ui`单价单元格币种（${shownToken}）与订单币种（${resolvedCurrency}）不一致`);
+        }
       }
     }
 

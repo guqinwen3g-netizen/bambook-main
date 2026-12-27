@@ -268,8 +268,9 @@ describe('DocxView 同源 XSS 防护与离屏净化', () => {
       experimental: false,
     }));
 
-    const docxHost = document.querySelector('.mist-viewer-docx > div:last-child')!;
-    expect(docxHost).not.toBe(passedContainer);
+    const docxHostEl = document.querySelector('.mist-viewer-docx > div:last-child')!;
+    expect(docxHostEl).not.toBe(passedContainer);
+    const docxHost: ParentNode = docxHostEl.shadowRoot ?? docxHostEl;
 
     // 危险元素全部剥离
     for (const selector of ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'form', 'meta', 'base', 'link', 'foreignObject', 'foreignobject']) {

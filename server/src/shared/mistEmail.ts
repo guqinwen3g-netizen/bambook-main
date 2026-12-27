@@ -275,12 +275,21 @@ function send(root: MistState, id: unknown, context: MistContext) {
   if (!row) fail('发送记录不存在', 'NOT_FOUND');
   account(root, row!.accountId, context); return row!;
 }
-/** 不可见邮箱的私有附件不能被挂进草稿或发送。 */
+/** 不可见邮箱的私有附件不能被挂进草稿或发送（同步覆盖邮件、草稿与发送记录附件）。 */
 function privateMailFileIds(root: MistState, actorId?: string) {
   const ids = new Set<string>();
+  const isBlockedAccount = (accountId: string) => {
+    const owner = root.email.accounts.find(item => item.id === accountId);
+    return !owner || !emailAccountAccessible(owner, actorId);
+  };
   for (const row of root.email.messages) {
-    const owner = root.email.accounts.find(item => item.id === row.accountId);
-    if (!owner || !emailAccountAccessible(owner, actorId)) for (const file of row.attachments) if (file.fileId) ids.add(file.fileId);
+    if (isBlockedAccount(row.accountId)) for (const file of row.attachments) if (file.fileId) ids.add(file.fileId);
+  }
+  for (const row of root.email.drafts || []) {
+    if (isBlockedAccount(row.accountId)) for (const fileId of row.fileIds || []) if (fileId) ids.add(fileId);
+  }
+  for (const row of root.email.sends || []) {
+    if (isBlockedAccount(row.accountId)) for (const fileId of row.fileIds || []) if (fileId) ids.add(fileId);
   }
   return ids;
 }
@@ -297,6 +306,16 @@ function draftOf(root: MistState, input: EmailDraftInput, context: MistContext) 
   if (owner.removed) fail('该邮箱已移除', 'PRECONDITION');
   const from = text(input.from, '发件身份', true, 200); if (from !== owner.address && !owner.aliases.includes(from)) fail('发件身份不在该邮箱允许的别名中');
   const blocked = privateMailFileIds(root, context.actorId);
+  const rawLinks = input.links === undefined ? [] : Array.isArray(input.links) ? input.links : fail('关联对象格式无效');
+  if (rawLinks.length > 50) fail('关联业务对象过多，单封邮件最多 50 项');
+  const dedupedLinks: EmailLink[] = [];
+  for (const item of rawLinks) {
+    const parsed = link(root, item);
+    if (!dedupedLinks.some(existing => sameLink(existing, parsed))) dedupedLinks.push(parsed);
+  }
+  const rawFileIds = input.fileIds === undefined ? [] : Array.isArray(input.fileIds) ? input.fileIds : fail('附件列表格式无效');
+  const dedupedFileIds = [...new Set(rawFileIds.map(String))];
+  if (dedupedFileIds.length > 50) fail('附件过多，单封邮件最多 50 个');
   const draft = {
     accountId: owner.id,
     from,
@@ -306,8 +325,8 @@ function draftOf(root: MistState, input: EmailDraftInput, context: MistContext) 
     subject: text(input.subject, '主题', false, 300),
     body: text(input.body, '正文', false, 20000),
     template: text(input.template, '模板', false, 40),
-    links: (input.links || []).map(item => link(root, item)),
-    fileIds: [...new Set((input.fileIds || []).map(String))],
+    links: dedupedLinks,
+    fileIds: dedupedFileIds,
     ...(input.replyToId ? { replyToId: sameAccountMessage(root, String(input.replyToId), owner.id, context, '回复邮件不属于当前发件邮箱').id } : {}),
   };
   for (const fileId of draft.fileIds) if (!root.files.some(file => file.id === fileId) || blocked.has(fileId)) fail('附件不在本公司', 'NOT_FOUND');
@@ -426,7 +445,11 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       return { id: row.id };
     }
     case 'email.unlink': {
-      const row = message(root, String(p.id), context), value = command.payload.link;
+      const row = message(root, String(p.id), context), rawLink = command.payload.link as unknown;
+      if (!rawLink || typeof rawLink !== 'object' || Array.isArray(rawLink)) return fail('请指定要移除的关联对象');
+      const kind = (rawLink as { kind?: unknown }).kind, id = (rawLink as { id?: unknown }).id;
+      if (typeof kind !== 'string' || typeof id !== 'string' || !kind.trim() || !id.trim()) return fail('请指定要移除的关联对象');
+      const value: EmailLink = { kind: kind as EmailLink['kind'], id };
       if (row.submissions.some(item => sameLink(item.link, value))) fail('已向该对象提交过资料，关联不能移除', 'PRECONDITION');
       row.links = row.links.filter(item => !sameLink(item, value)); log(root, context, row.id, '移除邮件关联'); return { id: row.id };
     }
@@ -821,6 +844,10 @@ function beginSend(root: MistState, payload: Extract<EmailCommand, { type: 'emai
   if (!context.actorId) fail('需要登录账号才能发送', 'FORBIDDEN');
   if (payload?.mode === 'retry') {
     const row = send(root, payload.id, context), status = emailSendEffectiveStatus(row, Date.parse(context.now));
+    const retryOwner = account(root, row.accountId, context);
+    if (retryOwner.removed) fail('该邮箱已移除', 'PRECONDITION');
+    if (retryOwner.example) fail('示例邮箱不能发送真实邮件', 'PRECONDITION');
+    if (!retryOwner.credentialSet || retryOwner.connection === 'not_connected') fail('该邮箱尚未完成凭据绑定，不能发送', 'PRECONDITION');
     if (status === 'sent') fail('该邮件已发送，不能重复发送', 'PRECONDITION');
     if (row.supersededById) fail('该发送记录已由新的发送取代，不能再重发；请查看新的发送记录', 'PRECONDITION');
     if (status === 'sending') fail('该邮件正在发送，请稍后查看结果', 'PRECONDITION');

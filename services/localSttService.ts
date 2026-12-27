@@ -10,6 +10,7 @@ type LocalSttCallbacks = {
 
 type ActiveLocalSttSession = {
   sessionId: string;
+  callbacks: LocalSttCallbacks;
   audioContext: AudioContext;
   stream: MediaStream;
   source: MediaStreamAudioSourceNode;
@@ -52,7 +53,7 @@ const concatFloat32 = (chunks: Float32Array[], totalLength: number) => {
 };
 
 const downsampleTo16k = (input: Float32Array, inputSampleRate: number) => {
-  if (inputSampleRate === TARGET_SAMPLE_RATE) return input;
+  if (inputSampleRate === TARGET_SAMPLE_RATE) return input.slice();
   const ratio = inputSampleRate / TARGET_SAMPLE_RATE;
   const outputLength = Math.max(1, Math.floor(input.length / ratio));
   const output = new Float32Array(outputLength);
@@ -80,7 +81,7 @@ class LocalSttService {
 
   async start(callbacks: LocalSttCallbacks) {
     const epoch = ++this.epoch;
-    if (this.active) await this.stopActive(callbacks);
+    if (this.active) await this.stopActive(this.active.callbacks);
     if (epoch !== this.epoch) return;
     if (!window.bambookLocalSTT) {
       callbacks.onStatus?.('error', '当前环境不支持本地语音识别');
@@ -148,6 +149,7 @@ class LocalSttService {
 
     const session: ActiveLocalSttSession = {
       sessionId: started.sessionId,
+      callbacks,
       audioContext,
       stream,
       source,
@@ -165,7 +167,7 @@ class LocalSttService {
     const pushChunk = (chunk: Float32Array) => {
       session.pushQueue = session.pushQueue
         .then(async () => {
-          if (session.cancelled || !window.bambookLocalSTT) return;
+          if (session.cancelled || session.stopped || !window.bambookLocalSTT) return;
           const pcmBuffer = new Uint8Array(
             chunk.buffer,
             chunk.byteOffset,
@@ -176,6 +178,7 @@ class LocalSttService {
             pcmBuffer,
             TARGET_SAMPLE_RATE,
           );
+          if (session.cancelled || session.stopped) return;
           if (!result.ok) throw new Error(result.error || '本地 STT 识别失败');
           const corrected = applySttCorrections(result.text || '');
           if (corrected && corrected !== session.lastText) {
@@ -184,6 +187,7 @@ class LocalSttService {
           }
         })
         .catch((error) => {
+          if (session.cancelled) return;
           session.hadError = true;
           callbacks.onStatus?.('error', error?.message || '本地 STT 识别失败');
         });
@@ -235,12 +239,13 @@ class LocalSttService {
     }
     session.stream.getTracks().forEach(track => track.stop());
 
-    let finalResult: { text?: string } | undefined;
+    let finalResult: { ok?: boolean; text?: string; error?: string } | undefined;
     try {
       const rest = concatFloat32(session.pendingSamples, session.pendingLength);
       if (rest.length && window.bambookLocalSTT) {
         session.pushQueue = session.pushQueue
           .then(async () => {
+            if (session.cancelled) return;
             const result = await window.bambookLocalSTT?.pushPcm(
               session.sessionId,
               rest.buffer.slice(rest.byteOffset, rest.byteOffset + rest.byteLength),
@@ -249,6 +254,7 @@ class LocalSttService {
             if (result && !result.ok) throw new Error(result.error || '本地 STT 识别失败');
           })
           .catch((error) => {
+            if (session.cancelled) return;
             session.hadError = true;
             callbacks?.onStatus?.('error', error?.message || '本地 STT 识别失败');
           });
@@ -261,6 +267,11 @@ class LocalSttService {
       } finally {
         await session.audioContext.close().catch(() => undefined);
       }
+    }
+    if (finalResult && finalResult.ok === false && !session.hadError) {
+      session.hadError = true;
+      callbacks?.onStatus?.('error', finalResult.error || '本地 STT 识别失败');
+      return '';
     }
     const finalText = applySttCorrections(finalResult?.text || session.lastText || '');
     if (!session.hadError) {

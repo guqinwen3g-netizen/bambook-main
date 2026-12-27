@@ -75,12 +75,22 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
     if (!open) return;
     const place = () => {
       const anchor = input.current?.closest('.mist-input')?.getBoundingClientRect(); if (!anchor) return;
-      const width = Math.min(320, Math.max(0, window.innerWidth - 16)), height = picker.current?.getBoundingClientRect().height ?? 0, below = anchor.bottom + 6;
+      const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+      const vw = vv?.width ?? window.innerWidth;
+      const vh = vv?.height ?? window.innerHeight;
+      const vTop = vv?.offsetTop ?? 0;
+      const width = Math.min(320, Math.max(0, vw - 16)), height = picker.current?.getBoundingClientRect().height ?? 0, below = anchor.bottom + 6;
       const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100dvh') ? '100dvh' : '100vh';
-      setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), width, minWidth: 0, maxHeight: `calc(${viewportHeightUnit} - 16px)`, overflowY: 'auto' });
+      const maxH = vv && vv.height < window.innerHeight - 24 ? `${Math.max(180, Math.floor(vv.height - 16))}px` : `calc(${viewportHeightUnit} - 16px)`;
+      setPosition({ left: Math.max(8, Math.min(anchor.left, vw - width - 8)), top: below + height <= vTop + vh - 8 ? below : Math.max(vTop + 8, anchor.top - height - 6), width, minWidth: 0, maxHeight: maxH, overflowY: 'auto' });
     };
     place(); window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    vv?.addEventListener('resize', place); vv?.addEventListener('scroll', place);
+    return () => {
+      window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true);
+      vv?.removeEventListener('resize', place); vv?.removeEventListener('scroll', place);
+    };
   }, [open, portal, month]);
   React.useLayoutEffect(() => {
     if (!open) {
@@ -115,7 +125,35 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
   const weekdays = interfaceLocale() === 'en-US' ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : ['一', '二', '三', '四', '五', '六', '日'];
   const normalizedTime = normalizeTime(time);
   const candidate = validTime(normalizedTime) ? type === 'time' ? normalizedTime : selected ? `${selected}T${normalizedTime}` : '' : '';
-  const validCandidate = !!candidate && (!rest.min || candidate >= String(rest.min)) && (!rest.max || candidate <= String(rest.max));
+  const normalizeMinuteBound = (bound: string | number | undefined, mode: 'min' | 'max'): string => {
+    if (bound === undefined || bound === null || bound === '') return '';
+    const raw = String(bound);
+    const targetLen = type === 'time' ? 5 : 16;
+    if (raw.length <= targetLen) return raw;
+    // 带秒边界（如 09:00:00 或 2026-12-27T14:30:00）：秒部全 0 直接截断到分钟；min 若秒部 > 0 需向上进一分钟，max 截断到分钟即可。
+    const base = raw.slice(0, targetLen);
+    const extra = raw.slice(targetLen);
+    if (mode === 'min' && /^:(\d{2})(?:\.(\d+))?/.test(extra)) {
+      const m = /^:(\d{2})(?:\.(\d+))?/.exec(extra)!;
+      const hasSubMinute = Number(m[1]) > 0 || (m[2] && Number(m[2]) > 0);
+      if (hasSubMinute) {
+        if (type === 'time') {
+          const [hh, mm] = base.split(':').map(Number);
+          const totalMin = hh * 60 + mm + 1;
+          if (totalMin >= 24 * 60) return '24:00';
+          return `${String(Math.floor(totalMin / 60)).padStart(2, '0')}:${String(totalMin % 60).padStart(2, '0')}`;
+        }
+        const dt = new Date(`${base}:00Z`);
+        if (Number.isFinite(dt.getTime())) {
+          return new Date(dt.getTime() + 60_000).toISOString().slice(0, 16);
+        }
+      }
+    }
+    return base;
+  };
+  const minBound = normalizeMinuteBound(rest.min, 'min');
+  const maxBound = normalizeMinuteBound(rest.max, 'max');
+  const validCandidate = !!candidate && (!minBound || candidate >= minBound) && (!maxBound || candidate <= maxBound);
   const hasValue = !!displayValue;
   const activeInMonth = days.includes(active) && inRange(active, rest.min, rest.max) ? active : days.find(day => inRange(day, rest.min, rest.max));
   const months = Array.from({ length: 12 }, (_, index) => `${String(month.getFullYear()).padStart(4, '0')}-${String(index + 1).padStart(2, '0')}`);
@@ -223,7 +261,7 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
           const next = normalizeTime(time);
           if (next !== time) setTime(next);
           const nextCandidate = validTime(next) ? (type === 'time' ? next : selected ? `${selected}T${next}` : '') : '';
-          const nextValid = !!nextCandidate && (!rest.min || nextCandidate >= String(rest.min)) && (!rest.max || nextCandidate <= String(rest.max));
+          const nextValid = !!nextCandidate && (!minBound || nextCandidate >= minBound) && (!maxBound || nextCandidate <= maxBound);
           if (nextValid) apply(nextCandidate);
         }} /></span><button type="button" className="mist-btn" data-date-apply disabled={!validCandidate} onClick={() => apply(candidate)}>{uiText('确定')}</button></div>}
       {(canPickToday || hasValue) && <div className="mist-date-clear">{canPickToday && <button type="button" className="mist-btn mist-date-today" data-variant="quiet" onClick={() => apply(today)}>{uiText('今天')}</button>}{hasValue && <button type="button" className="mist-btn" data-variant="quiet" onClick={() => apply('')}>{uiText('清除')}</button>}</div>}

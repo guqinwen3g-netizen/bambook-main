@@ -70,6 +70,16 @@ export function normalizeFabricStageTerms(p: StagePurchase, input: unknown, supp
   }
   return Object.keys(terms).length ? terms : undefined;
 }
+/** 仅提取允许重新提交给 normalizeFabricStageTerms 的白名单字段，剔除派生展示字段（如 deliverToSupplier）。 */
+export function toFabricStageTermsInput(terms?: FabricStageTerms): Omit<FabricStageTerms, 'deliverToSupplier'> | undefined {
+  if (!terms) return undefined;
+  const out: Omit<FabricStageTerms, 'deliverToSupplier'> = {};
+  if (terms.kgPerMetre !== undefined) out.kgPerMetre = terms.kgPerMetre;
+  if (terms.lossPercent !== undefined) out.lossPercent = terms.lossPercent;
+  if (terms.intermediate !== undefined) out.intermediate = terms.intermediate;
+  if (terms.deliverToSupplierId !== undefined) out.deliverToSupplierId = terms.deliverToSupplierId;
+  return Object.keys(out).length ? out : undefined;
+}
 /** One line for reviews and contract documents, e.g. "每米重量 0.72 公斤" or "约定加工损耗 5%". */
 export function fabricStageTermsText(p: { stageTerms?: FabricStageTerms }): string {
   const t = p.stageTerms; if (!t) return '';
