@@ -177,11 +177,28 @@ const sopSections = dedupeShowcaseFrames([
   }),
 ].join('\n'), standaloneFramesById);
 
+const manualThemeRuntime = `/* 跟随应用里本机选择的深浅色（bambook.device.theme），未选时跟随系统。 */
+(() => {
+  const root = document.documentElement;
+  const media = matchMedia('(prefers-color-scheme: dark)');
+  const pick = () => {
+    let theme = 'system';
+    try { theme = JSON.parse(localStorage.getItem('bambook.device.theme') || '"system"'); } catch {}
+    root.dataset.theme = theme === 'dark' || (theme !== 'light' && media.matches) ? 'dark' : 'light';
+  };
+  pick();
+  media.addEventListener('change', pick);
+  addEventListener('storage', event => {
+    if (event.key === 'bambook.device.theme' || event.key === null) pick();
+  });
+})();
+`;
+
 const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta name="color-scheme" content="light dark">
-<script>/* 跟随应用里本机选择的深浅色（bambook.device.theme），未选时跟随系统。 */(()=>{const root=document.documentElement,media=matchMedia('(prefers-color-scheme: dark)');const pick=()=>{let theme='system';try{theme=JSON.parse(localStorage.getItem('bambook.device.theme')||'"system"');}catch{}root.dataset.theme=theme==='dark'||(theme!=='light'&&media.matches)?'dark':'light';};pick();media.addEventListener('change',pick);addEventListener('storage',event=>{if(event.key==='bambook.device.theme'||event.key===null)pick();});})();</script>
+<script src="./manual-theme.js"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bambook 员工使用手册 · v${esc(version)}</title>
@@ -365,10 +382,7 @@ ${sopStyles}
     ${sections}
   </main>
 </div>
-<script>
-${manualNavigationRuntime}
-${lessonRuntime}
-</script>
+<script src="./manual-runtime.js"></script>
 </body>
 </html>`;
 
@@ -379,6 +393,8 @@ for (const row of catalog.lessons) {
   fs.mkdirSync(destination, { recursive: true });
   for (const file of row.imageFiles) fs.copyFileSync(path.join(root, file), path.join(destination, path.basename(file)));
 }
+fs.writeFileSync(path.join(SITE, 'manual-theme.js'), manualThemeRuntime);
+fs.writeFileSync(path.join(SITE, 'manual-runtime.js'), `${manualNavigationRuntime}\n${lessonRuntime}\n`);
 fs.writeFileSync(path.join(SITE, 'index.html'), html);
 const git = (...args) => { try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
 const manifest = publicManualCatalog(catalog, { productVersion: version, commit: git('rev-parse', 'HEAD') || 'unknown', localChanges: git('status', '--porcelain', '--untracked-files=normal').split('\n').filter(Boolean).length, generatedAt: new Date().toISOString() });

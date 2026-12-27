@@ -257,10 +257,15 @@ describe('wiki-build full-site visual animation integration', () => {
       expect(html).toContain('.role-flow-arrow{display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:600;color:#4C6E80}');
       expect(html).toContain(':root[data-theme=dark] .start-standard b{color:#9dbccd}');
       expect(html).toContain('.lesson:focus{outline:none}');
-      expect(html).toContain('manual-search-hit');
-      expect(html).toContain('NodeFilter.SHOW_TEXT');
-      expect(html).toContain(".mobile-nav .nav-item");
-      expect(html).toContain("if (!isStandalone) lesson.addEventListener('keydown', onKeydown);");
+      // Manual scripts must be external same-origin files (zero inline <script> tags) for strict script-src 'self' CSP.
+      expect(doc.querySelectorAll('script:not([src])').length).toBe(0);
+      expect(doc.querySelector('script[src="./manual-theme.js"]')).not.toBeNull();
+      expect(doc.querySelector('script[src="./manual-runtime.js"]')).not.toBeNull();
+      const runtimeJs = fs.readFileSync(path.join(outDir, 'manual-runtime.js'), 'utf8');
+      expect(runtimeJs).toContain('manual-search-hit');
+      expect(runtimeJs).toContain('NodeFilter.SHOW_TEXT');
+      expect(runtimeJs).toContain(".mobile-nav .nav-item");
+      expect(runtimeJs).toContain("if (!isStandalone) lesson.addEventListener('keydown', onKeydown);");
       for (const lessonSection of doc.querySelectorAll('section.chapter.lesson[data-lesson]')) {
         expect(lessonSection.getAttribute('tabindex'), `${lessonSection.id} missing tabindex=-1`).toBe('-1');
       }
