@@ -1,5 +1,6 @@
 import React from 'react';
 import { createEmptyMistStateShell } from '../../../../server/src/shared/mistWorkspacePure';
+import { stableJson } from '../../../../server/src/shared/stableJson';
 import type { MistCommand, MistWorkspaceEnvelope } from '../../../../server/src/shared/mistWorkspace';
 import type { CompanySettingsSnapshot } from '../../../../server/src/platform/companySettings';
 import { platformAdminApi } from '../runtime/platformAdmin';
@@ -16,6 +17,7 @@ export function PlatformCompanySettingsPage() {
   const [loading, setLoading] = React.useState(true), [saving, setSaving] = React.useState(false), [error, setError] = React.useState('');
   const savingRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
+  const pendingRequestRef = React.useRef<{ fingerprint: string; requestId: string } | null>(null);
   const active = data?.key === key ? data.snapshot : null;
   const snapshot = React.useRef(active); snapshot.current = active;
   const refresh = React.useCallback(async (signal?: AbortSignal) => {
@@ -32,11 +34,12 @@ export function PlatformCompanySettingsPage() {
   React.useEffect(() => {
     opEpochRef.current++;
     savingRef.current = false;
+    pendingRequestRef.current = null;
     setData(null);
     setSaving(false);
     const controller = new AbortController();
     void refresh(controller.signal);
-    return () => { opEpochRef.current++; savingRef.current = false; controller.abort(); };
+    return () => { opEpochRef.current++; savingRef.current = false; pendingRequestRef.current = null; controller.abort(); };
   }, [refresh]);
   const run = async (command: MistCommand, options?: { expectedRevision?: number }) => {
     if (command.type !== 'settings.update' || !companyId || !snapshot.current) throw new Error('公司设置尚未就绪');
@@ -45,14 +48,25 @@ export function PlatformCompanySettingsPage() {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision > snapshot.current.revision) throw new Error('编辑版本无效，请重新打开后核对');
     const scope = key;
     const token = ++opEpochRef.current;
+    const fingerprint = stableJson({ companyId, expectedRevision, patch: command.payload });
+    const requestId = pendingRequestRef.current?.fingerprint === fingerprint
+      ? pendingRequestRef.current.requestId
+      : crypto.randomUUID();
+    pendingRequestRef.current = { fingerprint, requestId };
     savingRef.current = true;
     setSaving(true); setError('');
     try {
-      const input = { requestId: crypto.randomUUID(), expectedRevision, patch: command.payload };
+      const input = { requestId, expectedRevision, patch: command.payload };
       const result = await platformAdminApi.saveCompanySettings(companyId, input);
       if (result.snapshot?.companyId !== companyId || result.receipt?.requestId !== input.requestId || result.receipt.revision !== input.expectedRevision + 1 || result.snapshot.revision < result.receipt.revision) throw new Error('保存回执不一致，请重新读取核对');
+      pendingRequestRef.current = null;
       if (opEpochRef.current === token && current.current === scope) setData({ key: scope, snapshot: result.snapshot });
       return result.receipt;
+    } catch (e: any) {
+      const status = typeof e?.status === 'number' ? e.status : 0;
+      const settled = status >= 400 && status < 500 && status !== 408 && status !== 429 && e?.code !== 'REQUEST_CONFLICT';
+      if (settled && pendingRequestRef.current?.requestId === requestId) pendingRequestRef.current = null;
+      throw e;
     } finally { if (opEpochRef.current === token) { savingRef.current = false; setSaving(false); } }
   };
   const state = React.useMemo(() => {

@@ -850,6 +850,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       put(value,authority);if(intent)clearPending(authority);
       return {...(data.sync?{sync:data.sync}:{}),...(data.send?{send:data.send}:{}),...(data.persisted===false?{persisted:false}:{})};
     }catch(failure){
+      recheckSessionOnUnauthorized(failure,authority);
       if(intent&&(pendingRef.current as Pending|null)?.requestId===intent.requestId&&mounted.current&&live.current.key===authority.key&&live.current.userId===authority.userId){
         if(mailReviewCode(failure)){holdForReview(intent,(failure as Error).message,authority);if(live.current.key===authority.key&&scopeEpoch.current===boundEpoch&&snapshot.current?.id===boundWorkspaceId)await load(authority,boundWorkspaceId).catch(()=>undefined);throw failure;}
         if(mailSendSettled(failure))clearPending(authority);
@@ -859,7 +860,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       if(!callerAborted&&live.current.key===authority.key&&scopeEpoch.current===boundEpoch&&snapshot.current?.id===boundWorkspaceId)await load(authority,boundWorkspaceId).catch(()=>undefined);
       throw failure;
     }finally{if(token)unlock(token,authority);}
-  },[authority.key,authority.userId,authority.status,boundEpoch,boundWorkspaceId,assertSource,lock,load,put,unlock,persist,clearPending,holdForReview]);
+  },[authority.key,authority.userId,authority.status,boundEpoch,boundWorkspaceId,assertSource,lock,load,put,unlock,persist,clearPending,holdForReview,recheckSessionOnUnauthorized]);
   const dismissError = React.useCallback((message:string)=>{
     if(live.current.key!==authority.key||live.current.userId!==authority.userId||live.current.status!=='authenticated'||scopeEpoch.current!==boundEpoch||snapshot.current?.id!==boundWorkspaceId||pendingRef.current||pendingCreateRef.current)return;
     setError(current=>current===message?'':current);

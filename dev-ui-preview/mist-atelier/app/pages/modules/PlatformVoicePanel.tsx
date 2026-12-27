@@ -9,8 +9,27 @@ import type { PlatformVoiceView } from '../../../../../server/src/ai/platformVoi
 
 const BASE = '/api/mist/ai/platform-model/voice';
 const voiceSnapshot = (v: PlatformVoiceView, key: string) => JSON.stringify({ enabled: v.enabled, voice: v.voice, speed: v.speed, loudness: v.loudness, key });
+const VOICE_CONFIG_TIMEOUT_MS = 30_000;
 async function request(init?: RequestInit): Promise<PlatformVoiceView> {
-  const response = await fetch(BASE, { ...init, credentials: 'include', headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' } });
+  const controller = new AbortController();
+  let timedOut = false;
+  const callerSignal = init?.signal;
+  const onAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort(callerSignal.reason);
+    else callerSignal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, VOICE_CONFIG_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch(BASE, { ...init, signal: controller.signal, credentials: 'include', headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' } });
+  } catch (e) {
+    if (timedOut) throw new Error('语音配置请求超时，请检查网络后重试');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onAbort);
+  }
   const body = await response.json().catch(() => null);
   if (!response.ok || !body) throw new Error(body?.error?.message || '语音配置未完成，请重试');
   return body;

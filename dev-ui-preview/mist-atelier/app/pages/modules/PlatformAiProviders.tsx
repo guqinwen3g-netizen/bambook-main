@@ -60,12 +60,24 @@ const message = (e: unknown, fallback = '请求未完成，请重试') => {
   return fallback;
 };
 
+const PROVIDER_REQUEST_TIMEOUT_MS = 30_000;
 async function call(path: string, init: RequestInit = {}) {
+  const controller = new AbortController();
+  const callerSignal = init.signal;
+  const onAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort(callerSignal.reason);
+    else callerSignal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), PROVIDER_REQUEST_TIMEOUT_MS);
   let res: Response;
   try {
-    res = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, credentials: 'include' });
+    res = await fetch(path, { ...init, signal: controller.signal, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, credentials: 'include' });
   } catch (e) {
     throw new Error(message(e, '无法连接到服务器，请检查网络后重试'));
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onAbort);
   }
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(sanitizeProviderError(String(body?.error?.message ?? body?.message ?? ''), '平台 AI 配置请求未完成'));

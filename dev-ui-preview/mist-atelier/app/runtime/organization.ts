@@ -72,16 +72,26 @@ function sanitizeOrgMessage(raw: unknown, status: number): string {
   return text;
 }
 
-async function call<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+const ORG_REQUEST_TIMEOUT_MS = 30_000;
+
+async function call<T>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<T> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => controller.abort(init.signal?.reason);
+  if (init.signal) {
+    if (init.signal.aborted) controller.abort(init.signal.reason);
+    else init.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, init.timeoutMs ?? ORG_REQUEST_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch('/api' + path, {
-      method: init.method ?? 'GET', credentials: 'include', cache: 'no-store',
+      method: init.method ?? 'GET', credentials: 'include', cache: 'no-store', signal: controller.signal,
       headers: { ...getAuthHeaders(), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
+    if (timedOut || (error instanceof Error && error.name === 'AbortError')) {
       throw new OrganizationRequestError('请求超时，请检查网络后重试', 0, 'TIMEOUT');
     }
     if (isOrgNetworkError(error)) {
@@ -91,6 +101,9 @@ async function call<T>(path: string, init: { method?: string; body?: unknown } =
       throw new OrganizationRequestError(sanitizeOrgMessage(error.message, error.status), error.status, error.code);
     }
     throw new OrganizationRequestError(sanitizeOrgMessage(error instanceof Error ? error.message : '', 0), 0);
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener('abort', onCallerAbort);
   }
   const data: any = await response.json().catch(() => null);
   if (!response.ok || data?.ok === false) {

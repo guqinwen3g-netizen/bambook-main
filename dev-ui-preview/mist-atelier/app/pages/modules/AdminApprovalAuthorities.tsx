@@ -35,6 +35,7 @@ export function AdminApprovalAuthorities() {
   const activeSessionRef = React.useRef(session.sessionKey);
   activeSessionRef.current = session.sessionKey;
   const requestKeyRef = React.useRef<string | null>(null);
+  const requestSnapshotRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     aliveRef.current = true;
     return () => {
@@ -77,6 +78,7 @@ export function AdminApprovalAuthorities() {
     submitSeq.current += 1;
     submitLock.current = false;
     requestKeyRef.current = null;
+    requestSnapshotRef.current = null;
     setData(null);
     setError('');
     setEditing(null);
@@ -96,11 +98,12 @@ export function AdminApprovalAuthorities() {
     setReason('');
     setFormError(null);
     requestKeyRef.current = null;
+    requestSnapshotRef.current = null;
     setInitialSnapshot(stableJson({ picked: [...row.userIds].sort(), reason: '' }));
   };
   const requestClose = () => {
     if (busy || submitLock.current) return;
-    unsaved.guard(() => { setEditing(null); setInitialSnapshot(null); requestKeyRef.current = null; });
+    unsaved.guard(() => { setEditing(null); setInitialSnapshot(null); requestKeyRef.current = null; requestSnapshotRef.current = null; });
   };
   const save = async () => {
     if (!editing || busy || submitLock.current) return;
@@ -115,11 +118,16 @@ export function AdminApprovalAuthorities() {
     try {
       if (submittedEditing.area === 'order') await organizationApi.setOrderApprovalAuthorities(submittedEditing.line, picked);
       else {
-        if (!requestKeyRef.current) requestKeyRef.current = 'supplier-authority:' + crypto.randomUUID();
+        const payloadSnap = stableJson({ kind: submittedEditing.kind, line: submittedEditing.line, userIds: [...picked].sort(), version: submittedEditing.version ?? 0, reason: reason.trim() });
+        if (!requestKeyRef.current || requestSnapshotRef.current !== payloadSnap) {
+          requestKeyRef.current = 'supplier-authority:' + crypto.randomUUID();
+          requestSnapshotRef.current = payloadSnap;
+        }
         await organizationApi.setSupplierApprovalAuthority(submittedEditing.kind!, submittedEditing.line, { requestKey: requestKeyRef.current, userIds: picked, expectedConfigVersion: submittedEditing.version ?? 0, reason: reason.trim() });
       }
       if (!isCurrent()) return;
       requestKeyRef.current = null;
+      requestSnapshotRef.current = null;
       toast(uiText(submittedEditing.label) + uiText('审批人已保存'));
       setEditing(null); setInitialSnapshot(null); await load();
     } catch (e) {

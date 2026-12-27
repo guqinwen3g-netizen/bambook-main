@@ -182,6 +182,7 @@ export function EmailsPage() {
   const [accountsOpen, setAccountsOpen] = React.useState(false), [confirmResend, setConfirmResend] = React.useState<EmailSend | null>(null);
   /** 发送确认：新建 / 回复 / 转发 / 草稿发送都先在这里核对收件人与附件，确认后才投递；取消不发送、不关闭写信、不丢草稿。 */
   const [pendingSend, setPendingSend] = React.useState<PendingSend | null>(null);
+  const [sendKeyEpoch, setSendKeyEpoch] = React.useState(0);
   const pickedFromList = React.useRef<string | null>(null);
   const ready = !!state, compact = useCompactLayout(MAIL_COMPACT_QUERY);
   const accounts = email.accounts, inAccount = (id: string) => accountId === 'all' || id === accountId;
@@ -402,7 +403,11 @@ export function EmailsPage() {
     setFailure('');
     try {
       await closeMailReview?.();
-      if (epoch === scopeEpochRef.current) toast('已关闭待人工核对记录，未发送任何邮件');
+      if (epoch === scopeEpochRef.current) {
+        // 人工核对关闭后轮换写信抽屉的 requestKey，避免修改收件人/正文重发撞 SEND_INTENT_CONFLICT 死锁。
+        setSendKeyEpoch(n => n + 1);
+        toast('已关闭待人工核对记录，未发送任何邮件');
+      }
     } catch (problem) {
       if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '记录未关闭，请重试'));
     }
@@ -708,7 +713,7 @@ export function EmailsPage() {
     {notice && <Banner tone={notice.tone} title={uiText(notice.title)} preserveTitle preserveText actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{uiText(notice.text)}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>
       {nav}
-      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} locked={locked} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
+      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} locked={locked} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
       <section className="mist-mail-listpane" aria-label={uiText("邮件列表")}>
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
@@ -941,11 +946,18 @@ export function applyEmailTemplateBody(currentBody: string, templateBody: string
   return `${nextBody}${sigBlock}${quotePart}`;
 }
 
-function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; locked: boolean; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
+function ComposePane({ state, initial, locked, sendKeyEpoch = 0, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; locked: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
   const locale = useInterfaceLanguage();
   const [v, setV] = React.useState<EmailDraftInput>(initial.input), [showCc, setShowCc] = React.useState(!!(initial.input.cc || initial.input.bcc)), [picking, setPicking] = React.useState(false);
-  /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递。 */
-  const [requestKey] = React.useState(newRequestKey);
+  /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递；人工核对关闭后自动轮换。 */
+  const [requestKey, setRequestKey] = React.useState(newRequestKey);
+  const lastEpochRef = React.useRef(sendKeyEpoch);
+  React.useEffect(() => {
+    if (sendKeyEpoch !== lastEpochRef.current) {
+      lastEpochRef.current = sendKeyEpoch;
+      setRequestKey(newRequestKey());
+    }
+  }, [sendKeyEpoch]);
   const currentSnapshot = React.useMemo(() => stableJson(v), [v]);
   const initialSnapshotRef = React.useRef<string | null>(null);
   if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;

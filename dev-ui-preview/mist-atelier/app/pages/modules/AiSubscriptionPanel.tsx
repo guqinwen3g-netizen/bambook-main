@@ -15,8 +15,27 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 export type ChatgptSubscriptionStatus = { provider: 'chatgpt'; enabled: boolean; connected: boolean; email: string | null; plan: string | null; model: string; reasoning?: string; connectedAt: string | null };
 type LoginView = { loginId: string; state: 'pending' | 'connected' | 'failed' | 'expired' | 'cancelled'; userCode: string; verificationUrl: string; expiresAt: string; message: string | null };
 
+const SUBSCRIPTION_REQUEST_TIMEOUT_MS = 30_000;
 async function call(path: string, init: RequestInit = {}) {
-  const res = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' });
+  const controller = new AbortController();
+  let timedOut = false;
+  const callerSignal = init.signal;
+  const onAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort(callerSignal.reason);
+    else callerSignal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, SUBSCRIPTION_REQUEST_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, signal: controller.signal, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' });
+  } catch (e) {
+    if (timedOut) throw new Error('订阅连接请求超时，请检查网络后重试');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onAbort);
+  }
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(body?.error?.message ?? body?.message ?? '订阅连接请求未完成');
   if (!body) throw new Error('订阅连接没有返回可核对的结果');

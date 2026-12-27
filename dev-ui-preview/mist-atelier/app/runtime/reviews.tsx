@@ -25,7 +25,7 @@ export async function reviewSignatureImage(row: MistReview, signal?: AbortSignal
   return URL.createObjectURL(new Blob([bytes], { type: 'image/svg+xml' }));
 }
 /** signature 随恢复记录保存：网络中断后按同一请求重发时，服务端幂等摘要须与原请求一致。 */
-export type MistReviewIntent = { workspaceId: string; reviewId: string; requestId: string; expectedRevision: number; decision: 'approved' | 'rejected'; note: string; signature?: { svg: string } };
+export type MistReviewIntent = { workspaceId: string; reviewId: string; requestId: string; expectedRevision: number; action?: 'decide' | 'escalate'; decision?: 'approved' | 'rejected'; note: string; signature?: { svg: string } };
 export type MistReviewQueue = {
   rows: MistReview[]; loaded: boolean; readError: string; error: string; busy: boolean; intent: MistReviewIntent | null;
   refresh: () => Promise<void>; clearError: () => void;
@@ -101,6 +101,8 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
   const ref = React.useRef(identity); ref.current = identity;
   const currentWorkspace = React.useRef(workspace); currentWorkspace.current = workspace;
   const [rows, setRows] = React.useState<MistReview[]>([]), [loaded, setLoaded] = React.useState(false), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false), [intent, setIntent] = React.useState<MistReviewIntent | null>(null);
+  const intentRef = React.useRef<MistReviewIntent | null>(null);
+  const refreshAbortRef = React.useRef<AbortController | null>(null);
   const [readError, setReadError] = React.useState('');
   const userId = session.user?.id ?? '', companyId = session.user?.companyId ?? '';
   const locked = React.useRef(false), requestCounter = React.useRef(0), key = userId ? 'bambook.mist.review-pending:' + userId + (companyId ? ':' + companyId : '') : '';
@@ -127,24 +129,30 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
   }, [identity, session.status]);
   const refresh = React.useCallback(async () => {
     if (session.status !== 'authenticated') return; const sequence = ++requestCounter.current;
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
     try {
-      const data = await call('');
+      const data = await call('', undefined, controller.signal);
       if (!Array.isArray(data?.reviews)) throw new Error('审批记录读取失败');
-      if (identity === ref.current && sequence === requestCounter.current) {
+      if (identity === ref.current && sequence === requestCounter.current && !controller.signal.aborted) {
         lastRefreshedAt.current = Date.now();
         setRows(data.reviews);
         setLoaded(true);
         setReadError('');
       }
     } catch (e) {
+      if (controller.signal.aborted) return;
       if (identity === ref.current && sequence === requestCounter.current) {
         recheckSessionOnUnauthorized(e);
         setReadError(e instanceof Error ? e.message : '无法读取审批');
       }
+    } finally {
+      if (refreshAbortRef.current === controller) refreshAbortRef.current = null;
     }
   }, [identity, session.status, recheckSessionOnUnauthorized]);
   React.useEffect(() => {
-    ref.current = identity; setRows([]); setLoaded(false); setReadError(''); setIntent(null); setError(''); locked.current = false; setBusy(false); requestCounter.current++;
+    ref.current = identity; intentRef.current = null; refreshAbortRef.current?.abort(); refreshAbortRef.current = null; setRows([]); setLoaded(false); setReadError(''); setIntent(null); setError(''); locked.current = false; setBusy(false); requestCounter.current++;
     seenRevision.current = ''; syncedRevision.current = ''; syncingWorkspaceId.current = null; lastRefreshedAt.current = 0;
     authRecheckInFlight.current = null; lastAuthRecheckAt.current = 0;
     if (session.status !== 'authenticated') return;
@@ -153,7 +161,9 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
         const value = localStorage.getItem(key);
         if (value) {
           const saved = JSON.parse(value);
-          if (saved?.workspaceId && saved?.requestId && saved?.reviewId && ['approved', 'rejected'].includes(saved.decision)) setIntent(saved);
+          const validDecide = saved?.action !== 'escalate' && ['approved', 'rejected'].includes(saved?.decision);
+          const validEscalate = saved?.action === 'escalate';
+          if (saved?.workspaceId && saved?.requestId && saved?.reviewId && (validDecide || validEscalate)) { intentRef.current = saved; setIntent(saved); }
           else { try { localStorage.removeItem(key); } catch { /* ignore storage removal error */ } }
         }
       } catch {
@@ -181,6 +191,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      refreshAbortRef.current?.abort(); refreshAbortRef.current = null;
       authRecheckInFlight.current = null; lastAuthRecheckAt.current = 0;
       if (ref.current === identity) ref.current = '';
     };
@@ -201,6 +212,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     void refresh();
   }, [workspaceRevision, refresh]);
   const persist = (next: MistReviewIntent | null) => {
+    intentRef.current = next;
     setIntent(next);
     if (!key) return;
     try {
@@ -225,13 +237,21 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     finally { if (syncingWorkspaceId.current === workspaceId) syncingWorkspaceId.current = null; }
   };
   const execute = async (next: MistReviewIntent) => {
-    if (locked.current || identity !== ref.current) return false; locked.current = true; setBusy(true); setError('');
+    if (locked.current || identity !== ref.current) return false;
+    if (intentRef.current && intentRef.current.requestId !== next.requestId) {
+      setError('上一次审批结果待核对，请先核对原请求');
+      return false;
+    }
+    locked.current = true; setBusy(true); setError('');
     try {
       persist(next);
-      const result = await call('/' + encodeURIComponent(next.workspaceId) + '/' + encodeURIComponent(next.reviewId), { requestId: next.requestId, expectedRevision: next.expectedRevision, decision: next.decision, note: next.note, ...(next.signature ? { signature: next.signature } : {}) });
-      if (result.receipt?.requestId !== next.requestId) throw new Error('审批回执与原请求不符');
+      const isEscalate = next.action === 'escalate';
+      const result = isEscalate
+        ? await call('/' + encodeURIComponent(next.workspaceId) + '/' + encodeURIComponent(next.reviewId) + '/escalate', { requestId: next.requestId, expectedRevision: next.expectedRevision, reason: next.note })
+        : await call('/' + encodeURIComponent(next.workspaceId) + '/' + encodeURIComponent(next.reviewId), { requestId: next.requestId, expectedRevision: next.expectedRevision, decision: next.decision, note: next.note, ...(next.signature ? { signature: next.signature } : {}) });
+      if (result?.receipt?.requestId !== next.requestId) throw new Error(isEscalate ? '提级上报回执与原请求不符' : '审批回执与原请求不符');
       if (identity !== ref.current) return false;
-      persist(null); toast(next.decision === 'approved' ? '已批准，决定已保存' : '已退回，决定已保存'); await refresh(); await refreshCurrentWorkspace(next.workspaceId, result.receipt?.revision); return true;
+      persist(null); toast(isEscalate ? '已提级上报给上级审批' : next.decision === 'approved' ? '已批准，决定已保存' : '已退回，决定已保存'); await refresh(); await refreshCurrentWorkspace(next.workspaceId, result.receipt?.revision); return true;
     } catch (e: any) {
       if (identity === ref.current) {
         recheckSessionOnUnauthorized(e);
@@ -245,37 +265,31 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
   const decide = (row: MistReview, decision: 'approved' | 'rejected', note: string, signature?: { svg: string }) => {
     if (row.local) { setError('当前账号没有本次审批资格'); return Promise.resolve(false); }
     if (!loaded || readError) return Promise.resolve(false);
-    if (intent) { setError('上一次审批结果待核对，请先核对原请求'); return Promise.resolve(false); }
-    return execute({ workspaceId: row.workspaceId, reviewId: row.id, requestId: crypto.randomUUID(), expectedRevision: row.revision, decision, note: note.trim(), ...(signature ? { signature } : {}) });
+    if (intentRef.current) { setError('上一次审批结果待核对，请先核对原请求'); return Promise.resolve(false); }
+    return execute({ action: 'decide', workspaceId: row.workspaceId, reviewId: row.id, requestId: crypto.randomUUID(), expectedRevision: row.revision, decision, note: note.trim(), ...(signature ? { signature } : {}) });
   };
-  const escalate = async (row: MistReview, reason: string) => {
-    if (row.local || !row.canEscalate) { setError('当前不可提级上报'); return false; }
-    if (!loaded || readError || locked.current || identity !== ref.current) return false;
-    locked.current = true; setBusy(true); setError('');
-    try {
-      const result = await call('/' + encodeURIComponent(row.workspaceId) + '/' + encodeURIComponent(row.id) + '/escalate', { requestId: crypto.randomUUID(), expectedRevision: row.revision, reason: reason.trim() });
-      if (identity !== ref.current) return false;
-      toast('已提级上报给上级审批'); await refresh(); await refreshCurrentWorkspace(row.workspaceId, result?.receipt?.revision); return true;
-    } catch (e: any) {
-      if (identity === ref.current) { recheckSessionOnUnauthorized(e); setError(e instanceof Error ? e.message : '提级上报未完成'); }
-      return false;
-    } finally { if (identity === ref.current) { locked.current = false; setBusy(false); } }
+  const escalate = (row: MistReview, reason: string) => {
+    if (row.local || !row.canEscalate) { setError('当前不可提级上报'); return Promise.resolve(false); }
+    if (!loaded || readError) return Promise.resolve(false);
+    if (intentRef.current) { setError('上一次审批结果待核对，请先核对原请求'); return Promise.resolve(false); }
+    return execute({ action: 'escalate', workspaceId: row.workspaceId, reviewId: row.id, requestId: crypto.randomUUID(), expectedRevision: row.revision, note: reason.trim() });
   };
   const recover = async () => {
-    if (!intent || locked.current || identity !== ref.current) return;
+    const activeIntent = intentRef.current;
+    if (!activeIntent || locked.current || identity !== ref.current) return;
     locked.current = true; setBusy(true);
     let handedOff = false;
     try {
-      const data = await call('/' + encodeURIComponent(intent.workspaceId) + '/receipts/' + encodeURIComponent(intent.requestId));
-      if (data.receipt?.requestId !== intent.requestId) throw new Error('审批回执不一致');
-      if (identity === ref.current) { persist(null); await refresh(); await refreshCurrentWorkspace(intent.workspaceId, data.receipt?.revision); toast('原审批结果已核对'); }
+      const data = await call('/' + encodeURIComponent(activeIntent.workspaceId) + '/receipts/' + encodeURIComponent(activeIntent.requestId));
+      if (data.receipt?.requestId !== activeIntent.requestId) throw new Error('审批回执不一致');
+      if (identity === ref.current) { persist(null); await refresh(); await refreshCurrentWorkspace(activeIntent.workspaceId, data.receipt?.revision); toast('原审批结果已核对'); }
     } catch (e: any) {
       if (identity !== ref.current) return;
       recheckSessionOnUnauthorized(e);
       if (e?.status === 404) {
         handedOff = true;
         locked.current = false;
-        await execute(intent);
+        await execute(activeIntent);
       } else {
         setError(e instanceof Error ? e.message : '核对失败');
       }

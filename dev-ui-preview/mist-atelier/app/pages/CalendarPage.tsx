@@ -94,7 +94,7 @@ const matchesCalendarTarget = (a: MistTarget, b: MistTarget) =>
   && (a.productionId || undefined) === (b.productionId || undefined);
 export function CalendarPage() {
   useInterfaceLanguage();
-  const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,recover,saving,dismissError}=useMistWorkspace();const session=useMistSession();const toast=useToast();
+  const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,recover,discardPending,saving,dismissError}=useMistWorkspace();const session=useMistSession();const toast=useToast();
   const scopeKey=`${session.sessionKey}:${workspace?.id||''}`;
   const mineOnlyKey=mineOnlyStorageKey(session.sessionKey,session.user?.id,workspace?.id);
   const [selected,setSelected]=React.useState(()=>dayKey(businessNow()));
@@ -274,7 +274,7 @@ export function CalendarPage() {
   };
   const retry = async () => {if(locked.current||submitLock.current)return;const bound=scopeKey;setFailure('');try{await refresh();}catch(cause){if(live.current&&scope.current===bound)setFailure((cause instanceof Error?cause.message:'').trim()||'操作失败');}};
   const resolve = async () => {if(locked.current||submitLock.current||loading||saving)return;const original=pending,ticket=++sequence.current,lockToken=Symbol('calendar-recover'),owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;lockOwner.current=lockToken;submitLock.current=true;locked.current=true;setBusy(true);try{const receipt=await recover();if(receipt&&owns()){if(original?.command?.type==='calendar.save')setSelected(original.command.payload.date);if(original?.command?.type==='calendar.save'||original?.command?.type==='calendar.delete'){setEditing(undefined);setInitialDraftSnapshot(null);}setFailure('');toast('原操作结果已核对');}}catch(cause){if(owns())setFailure((cause instanceof Error?cause.message:'').trim()||'操作失败');}finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}};
-  const recovery=pending?<Button loading={busy||saving} onClick={()=>void resolve()}>{uiText("核对原操作结果")}</Button>:null;
+  const recovery=pending?<><Button loading={busy||saving} onClick={()=>void resolve()}>{uiText("核对原操作结果")}</Button>{pending.kind!=='mail-send'&&discardPending&&<Button variant="quiet" disabled={busy||saving} onClick={()=>void discardPending().catch(cause=>setFailure(cause instanceof Error?cause.message:'操作失败'))}>{uiText("放弃原请求")}</Button>}</>:null;
   return <MistPage>
     <PageHeader eyebrow={uiText("我的事务 · 日历")} title={uiText("日历")} actions={<Button ref={createBtnRef} variant={activeEditing===undefined?'primary':'quiet'} icon={Plus} disabled={!state||loading||saving||!!pending||busy||activeEditing!==undefined} data-ai-guide="calendar.create" data-ai-guide-label={uiText("新建日程")} onClick={e=>open(undefined,e.currentTarget)}>{uiText("新建日程")}</Button>} />
     <Toolbar right={<Button icon={RefreshCw} loading={loading} disabled={busy||saving} data-ai-guide="calendar.refresh" data-ai-guide-label={uiText("刷新")} onClick={()=>void retry()}>{uiText("刷新")}</Button>}>
