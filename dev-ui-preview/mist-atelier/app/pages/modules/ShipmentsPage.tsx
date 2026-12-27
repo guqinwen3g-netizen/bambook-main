@@ -12,6 +12,7 @@ import { Anchor, ArrowRight, Boxes, CalendarClock, CheckCircle2, Download, Eye, 
 import { View as AppView } from '../../../../../types';
 import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checkbox, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Select, Tabs, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistFile, MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
+import { lineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentDocument, FulfillmentSample, FulfillmentShipment, ShipmentLine } from '../../../../../server/src/shared/mistFulfillment';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
 import { addToMap, mapNumber } from '../../../../../server/src/shared/numericMap';
@@ -1702,7 +1703,15 @@ export function ShipmentsPage() {
     const order = state.orders.find(o => o.id === d.orderId), s = state.fulfillment.shipments.find(row => row.id === d.shipmentId);
     const ciLines = d.type === 'CI' && order && s && !order.replacementSource ? s.lines.filter(l => l.orderId === order.id) : null;
     const ciHasMissingPrice = !!ciLines && ciLines.some(l => { const price = state.orderLines.find(x => x.id === l.lineId)?.price; return typeof price !== 'number' || !Number.isFinite(price); });
-    const amount = ciLines && !ciHasMissingPrice ? ciLines.reduce((n, l) => n + Math.round(l.quantity * state.orderLines.find(x => x.id === l.lineId)!.price * 100), 0) / 100 : null;
+    const amount = (() => {
+      if (!ciLines || ciHasMissingPrice) return null;
+      try {
+        return Number(ciLines.reduce((n, l) => n + BigInt(lineAmountMinor(l.quantity, state.orderLines.find(x => x.id === l.lineId)!.price)), 0n)) / 100;
+      } catch {
+        return null;
+      }
+    })();
+    const ciAmountInvalid = !!ciLines && !ciHasMissingPrice && amount === null;
     const seals = d.generated?.length ? usableSeals(state, session.user?.id) : [];
     const sealFields: ModuleField[] = seals.length ? [field('sealId', '加盖印章', 'select', false, [{ value: '', label: '不盖章' }, ...seals.map(seal => ({ value: seal.id, label: `${seal.name} · ${SEAL_KIND_LABEL[seal.kind]}` }))]), { ...field('sealReason', '用印事由', 'text', true), when: { key: 'sealId', values: seals.map(seal => seal.id) } }] : [];
     const condition = d.receivableDueCondition;
@@ -1711,7 +1720,7 @@ export function ShipmentsPage() {
     setDialog({
       title: `签发 ${d.number} · V${d.version}`,
       submitLabel: '确认签发',
-      ...(ciLines ? { description: ciHasMissingPrice ? `将生成应收：${uiText('待核对（缺行单价）')}，${dueText}，${review}。` : `将生成应收 ${order!.currency} ${fmt(amount!, 2)}，${dueText}，${review}。` } : {}),
+      ...(ciLines ? { description: ciHasMissingPrice || ciAmountInvalid ? `将生成应收：${uiText('待核对（缺行单价）')}，${dueText}，${review}。` : `将生成应收 ${order!.currency} ${fmt(amount!, 2)}，${dueText}，${review}。` } : {}),
       fields: sealFields,
       initialValues: seals.length ? { sealId: '', sealReason: '' } : {},
       submit: v => {

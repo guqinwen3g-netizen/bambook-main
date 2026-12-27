@@ -1,5 +1,6 @@
 import { createPublicEntryHostGuard } from './auth/publicEntryHostGuard';
-import { samePublicOrigin, publicOriginAllowed } from './shared/bambookPublicOrigins';
+import { normalizeGuardPath } from './auth/normalizeGuardPath';
+import { samePublicOrigin, publicOriginAllowed, publicEntryForHost, publicHostname } from './shared/bambookPublicOrigins';
 import { tenantSurfaceGuard } from './auth/tenantSurfaceGuard';
 import { liveApiSurface } from './http/liveApiSurface';
 // Load env BEFORE Prisma is initialized.
@@ -15,7 +16,9 @@ import {
   createSecurityHeadersMiddleware,
   createGracefulShutdown,
   isLoopbackOrigin,
+  resolveSafeBuildId,
 } from './healthRoute';
+import { redactCredentials } from './mist/redactCredentials';
 import { assertBusinessClockConfiguration } from './shared/businessClock';
 
 import express from 'express';
@@ -147,10 +150,52 @@ const PORT = process.env.PORT || 8081;
 // Express 4 不捕获 async handler 的 rejection，任何未包装的 async 路由 reject
 // 都会打崩进程（Node 15+ 默认 throw）。此处只记日志不退出——路由层应优先经
 // asyncHandler → globalErrorHandler 管道处理，走到这里的是漏网调用点。
-registerUnhandledRejectionGuard();
+const disposeUnhandledRejectionGuard = registerUnhandledRejectionGuard();
 
 // Middlewares
 app.use(createSecurityHeadersMiddleware());
+// 最先归一化隧道前缀（在 Host 预检 / liveApiSurface / CORS / express.json 之前）。
+app.use((req, _res, next) => {
+    if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/') || req.url.startsWith('/bambook/api?')) {
+        req.url = req.url.slice('/bambook'.length);
+    }
+    next();
+});
+// 在 express.json 之前完成不依赖 actor 的 Host / Origin 预检，避免无效主机头或跨入口请求先行缓冲大请求体。
+app.use((req, res, next) => {
+    const requestHost = String(req.headers.host ?? '');
+    if (requestHost && !publicHostname(requestHost)) {
+        res.status(400).set('Cache-Control', 'no-store').json({ ok: false, error: 'INVALID_HOST', message: '请求主机头无效。' });
+        return;
+    }
+    const entry = publicEntryForHost(requestHost);
+    if (entry) {
+        if (!publicOriginAllowed(requestHost, req.headers.origin)) {
+            res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'PUBLIC_ORIGIN_DENIED', message: '请从当前入口操作。' });
+            return;
+        }
+        const normPath = normalizeGuardPath(req.path);
+        if (normPath !== '/api/health' && normPath !== '/api/auth/logout') {
+            if (entry === 'company' && /^\/api\/platform(?:\/|$)/.test(normPath)) {
+                res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'PLATFORM_ENTRY_ONLY', message: '请从平台管理入口操作。' });
+                return;
+            }
+            if (entry === 'platform') {
+                if (/^\/api\/(?:admin|hr|v1|dev)(?:\/|$)/.test(normPath)) {
+                    res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口操作。' });
+                    return;
+                }
+                if (/^\/api\/auth\/(?:register|send-code)(?:\/|$)/.test(normPath)) {
+                    res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口注册。' });
+                    return;
+                }
+            }
+        }
+    }
+    next();
+});
+// 主 API 只保留在用路径，其余旧接口在 CORS、JSON 解析与查库之前直接 404（见 http/liveApiSurface.ts）。
+app.use('/api', liveApiSurface);
 // CORS 显式白名单（P2 / P0-5 安全收紧）：
 // - 生产环境（NODE_ENV === 'production'）严禁 localhost / 127.0.0.1 跨域携带凭证；
 // - 非生产环境允许本地开发前端源，避免影响本地调试；
@@ -188,26 +233,12 @@ const corsWithCredentials: express.RequestHandler = (req, res, next) => cors({
     credentials: true,
 })(req, res, next);
 app.use(corsWithCredentials);
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '4mb' }));
 app.use(cookieParser());
-// REQ2-13（DR-056-③）：停用账号即时失效——JWT 只验签不查库的根因缺口在组合根拦截
+app.use('/api', createCurrentSessionGuard(prisma));
+// REQ2-13（DR-056-③）：停用账号即时失效——置于 liveApiSurface 与会话撤销校验之后，避免 404 或已撤销令牌多查库
 //（30s TTL 缓存；停用/交接路径调用 invalidateAccountStatusCache 同进程即时失效）
-app.use(createAccountStatusGuard(prisma));
-// 先归一化隧道前缀，再匹配 /api 的当前授权刷新守卫。
-// Cloudflare Tunnel routes /bambook/api/* to this 8081 service (without prefix rewrite).
-// Strip the /bambook prefix so existing /api/* handlers stay intact for the Electron
-// desktop client, which calls https://jiangsupanda.com/bambook/api/... via the tunnel.
-// (Web APP project已下线 — 不再有 /api/app 静态托管，仅保留 API 路由。)
-app.use((req, _res, next) => {
-    if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/') || req.url.startsWith('/bambook/api?')) {
-        req.url = req.url.slice('/bambook'.length);
-    }
-    next();
-});
-
-// 主 API 只保留在用路径，其余旧接口在鉴权与查库之前直接 404（见 http/liveApiSurface.ts）。
-app.use('/api', liveApiSurface);
-app.use('/api',createCurrentSessionGuard(prisma));
+app.use('/api', createAccountStatusGuard(prisma));
 app.use('/api', createAuthorizationSnapshotGuard({ prisma, apiKeys: SDK_CONFIG.apiKeys, apiKeyActors: AGENT_API_KEY_ACTORS }));
 app.use('/api', createPublicEntryHostGuard());
 app.use('/api', tenantSurfaceGuard);
@@ -231,32 +262,7 @@ if (Prisma.Decimal.prototype.toJSON === undefined || Prisma.Decimal.prototype.to
 }
 
 // Health Check
-/**
- * 构建标识 —— 回答「生产跑的到底是哪个提交」。
- *
- * 为什么需要（2026-09-19 实测缺口）：`version` 取的是 `package.json` 的版本号（写死 `1.0.0`），
- * **从外部无法判断生产部署的是哪一版**。当天实测：公开仓停在 09-01、本地 HEAD 是 09-19、
- * 生产健康检查只回 `1.0.0` ⇒ 只能靠**探测某个路由是否存在**来猜版本下界（脆弱且间接）。
- *
- * 优先级：`BUILD_SHA` 环境变量（打包/部署时注入，生产推荐）> 本地 `git rev-parse` > `'unknown'`。
- * ⚠️ 生产是**打包上传**、可能没有 git 仓库 ⇒ 必须 try/catch，
- *    绝不能因为取不到构建号而让 health 变成 500（健康检查比构建号重要）。
- */
-function resolveBuildSha(): string {
-  if (process.env.BUILD_SHA) return process.env.BUILD_SHA;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { execSync } = require('node:child_process') as typeof import('node:child_process');
-    const sha = execSync('git rev-parse --short HEAD', {
-      cwd: process.cwd(),
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).toString().trim();
-    return sha || 'unknown';
-  } catch {
-    return 'unknown';
-  }
-}
-const BUILD_SHA = resolveBuildSha();
+const BUILD_SHA = resolveSafeBuildId();
 
 // 公开健康检查：响应只含状态字段，错误原文只写服务端日志（见 healthRoute.ts）。
 app.get('/api/health', createHealthHandler({ prisma, build: BUILD_SHA, authRequired: SDK_CONFIG.requireAuth, tts: getMeloPrewarmStatus }));
@@ -334,15 +340,33 @@ loadAgentApiKeyActors(prisma, SDK_CONFIG.apiKeys)
                     });
             }
         });
+        server.on('error', (error: unknown) => {
+            logger.error('[main-api] http server error', {
+                error: redactCredentials(error instanceof Error ? error.message : String(error)),
+            });
+            process.exit(1);
+        });
         // Node 默认 keepAliveTimeout=5s 低于反代常见空闲超时；按要求保持 keepAliveTimeout < headersTimeout。
         // requestTimeout 仅约束接收请求头+请求体的时长（不截断 SSE 响应流），留足大文件上传余量。
         server.keepAliveTimeout = 61_000;
         server.headersTimeout = 65_000;
         server.requestTimeout = 300_000;
+        const onUncaughtException = (error: unknown) => {
+            logger.error('[main-api] uncaughtException (exiting)', {
+                error: redactCredentials(error instanceof Error ? error.message : String(error)),
+                stack: error instanceof Error && error.stack ? redactCredentials(error.stack) : undefined,
+            });
+            process.exit(1);
+        };
+        process.on('uncaughtException', onUncaughtException);
         const shutdown = createGracefulShutdown({
             label: 'main-api',
             server,
             disconnect: () => Promise.allSettled(prismaClientsToDisconnect.map((client) => client.$disconnect())),
+            onAfterShutdown: () => {
+                process.off('uncaughtException', onUncaughtException);
+                disposeUnhandledRejectionGuard();
+            },
             log: (msg) => logger.info(msg),
             logError: (msg) => logger.error(msg),
         });

@@ -10,7 +10,7 @@ import { addToMapRounded } from './numericMap';
  */
 import { isOrderTerminated } from './mistOrderGovernance';
 import { isCalendarDay, shiftCalendarDay } from './mistBusinessClock';
-import { MistCommandError, isActiveMistInvoice } from './mistWorkspacePure';
+import { MistCommandError, isOverdueMistInvoice } from './mistWorkspacePure';
 import type { MistContext, MistState, MistTarget, MistTask } from './mistWorkspace';
 import { accountOwnedObjects, resolveMember, type MistBusinessGroup } from './mistAccounts';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
@@ -51,10 +51,12 @@ export function teamMembers(directory: TeamMember[], _viewer: { id: string; owne
 
 const openTask = (t: MistTask, id: string) => !t.done && (t.assigneeIds || []).includes(id);
 function orderRow(state: MistState, o: MistState['orders'][number], today: string): TeamOrderRow {
-  const late = o.due ? daysBetween(o.due, today) : 0;
-  const status: TeamOrderRow['status'] = !o.due ? 'nodue' : late > 0 ? 'overdue' : late >= -TEAM_SOON_DAYS ? 'soon' : 'ontrack';
+  const validDue = Boolean(o.due && isCalendarDay(o.due));
+  const late = validDue ? daysBetween(o.due, today) : 0;
+  const safeLate = Number.isFinite(late) ? late : 0;
+  const status: TeamOrderRow['status'] = !validDue ? 'nodue' : safeLate > 0 ? 'overdue' : safeLate >= -TEAM_SOON_DAYS ? 'soon' : 'ontrack';
   const g = o.governance;
-  return { id: o.id, code: o.code, customer: o.customer, due: o.due, progress: o.progress, amount: o.amount, currency: o.currency, status, lateDays: Math.max(0, late), pending: g?.status === 'pending' || g?.changeDraft?.status === 'pending' };
+  return { id: o.id, code: o.code, customer: o.customer, due: o.due, progress: o.progress, amount: o.amount, currency: o.currency, status, lateDays: Math.max(0, safeLate), pending: g?.status === 'pending' || g?.changeDraft?.status === 'pending' };
 }
 
 /** 一个账号名下在手的事。 */
@@ -71,8 +73,8 @@ export function teamRow(state: MistState, member: { id: string; name: string; gr
     .sort((a, b) => Number(b.overdue) - Number(a.overdue) || (a.due || '9999').localeCompare(b.due || '9999'));
   const ownedOrders = new Set(state.orders.filter(o => o.ownerId === id).map(o => o.id));
   const ownedCustomers = new Set(state.customers.filter(c => c.ownerId === id).map(c => c.id));
-  const receivables = state.invoices.filter(i => (ownedOrders.has(i.orderId) || !!i.opening && !!i.customerId && ownedCustomers.has(i.customerId)) && isActiveMistInvoice(i) && i.open > 0 && i.due && i.due < today)
-    .map(i => ({ id: i.id, code: i.code, customer: mistInvoiceCustomerName(state, i), due: i.due, open: i.open, currency: i.currency, days: daysBetween(i.due, today) })).sort((a, b) => b.days - a.days);
+  const receivables = state.invoices.filter(i => (ownedOrders.has(i.orderId) || !!i.opening && !!i.customerId && ownedCustomers.has(i.customerId)) && isOverdueMistInvoice(i, today))
+    .map(i => ({ id: i.id, code: i.code, customer: mistInvoiceCustomerName(state, i), due: i.due, open: i.open, currency: i.currency, days: Math.max(0, daysBetween(i.due, today)) })).sort((a, b) => b.days - a.days);
   const followUps = state.crm?.followUps || [];
   const busy = new Set(orders.map(o => state.orders.find(x => x.id === o.id)?.customerId));
   const dormant = customers.filter(c => !busy.has(c.id)).map(c => ({ c, lastAt: followUps.filter(f => f.customerId === c.id).map(f => f.at).sort().at(-1) || null }))

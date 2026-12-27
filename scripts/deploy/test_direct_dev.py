@@ -248,7 +248,15 @@ class DirectDeliveryTests(unittest.TestCase):
         dist = root / 'dist'
         dist.mkdir(parents=True)
         (dist / 'index.html').write_text('<!doctype html>', encoding='utf-8')
+        (dist / 'boot-theme.js').write_text('/* boot theme */', encoding='utf-8')
+        (dist / 'voiceCapture.worklet.js').write_text('/* worklet */', encoding='utf-8')
         (dist / 'mist-version.json').write_text(json.dumps({'commit': revision[:7], 'localChanges': 0}), encoding='utf-8')
+        manual_dir = dist / 'manual'
+        manual_dir.mkdir(parents=True)
+        (manual_dir / 'index.html').write_text('<!doctype html>', encoding='utf-8')
+        (manual_dir / 'manual-version.json').write_text(json.dumps({'commit': revision[:7]}), encoding='utf-8')
+        (manual_dir / 'manual-theme.js').write_text('/* manual theme */', encoding='utf-8')
+        (manual_dir / 'manual-runtime.js').write_text('/* manual runtime */', encoding='utf-8')
         ls_tree = (
             '100644 blob ' + '0' * 40 + '\t.nvmrc\0'
             '100644 blob ' + '0' * 40 + '\tserver/package.json\0'
@@ -529,7 +537,13 @@ class DirectDeliveryTests(unittest.TestCase):
         dist = repo / 'dist'
         for rel, content in (
             ('index.html', b'<!doctype html>'),
+            ('boot-theme.js', b'/* boot theme */'),
+            ('voiceCapture.worklet.js', b'/* worklet */'),
             ('mist-version.json', json.dumps({'commit': next_commit[:7], 'localChanges': 0}).encode()),
+            ('manual/index.html', b'<!doctype html>'),
+            ('manual/manual-version.json', json.dumps({'commit': next_commit[:7]}).encode()),
+            ('manual/manual-theme.js', b'/* manual theme */'),
+            ('manual/manual-runtime.js', b'/* manual runtime */'),
             ('manual/assets/lessons/lesson-01/old.webp', old_webp),
             ('manual/assets/lessons/lesson-01/step.PNG', old_png),
             ('manual/assets/lessons/lesson-01/orphan.webp', orphan_webp),

@@ -18,6 +18,12 @@
 import type { Request, Response, NextFunction, RequestHandler, ErrorRequestHandler } from 'express';
 import { logger } from './logger';
 import { isBusinessError, resolveError } from '../shared/errorCodes';
+import { redactCredentials } from '../mist/redactCredentials';
+
+function safeRequestPath(req: Request | undefined): string {
+  const raw = String(req?.originalUrl ?? req?.url ?? '');
+  return redactCredentials(raw.split(/[?#]/, 1)[0]);
+}
 
 type AsyncRouteHandler = (req: Request, res: Response, next: NextFunction) => Promise<unknown>;
 
@@ -55,7 +61,20 @@ export function asyncHandler(handler: AsyncRouteHandler): RequestHandler {
 export const globalErrorHandler: ErrorRequestHandler = (err: any, req, res, next) => {
   if (res.headersSent) return next(err);
 
-  // body-parser 类 4xx（JSON 解析失败 / 请求体超限）：err.expose 已表明可安全外显
+  // body-parser 请求体超限 → 413 BODY_TOO_LARGE（静态中文提示，不透传底层字节数细节）
+  if (err?.type === 'entity.too.large' && !isBusinessError(err)) {
+    return res.status(413).json({ ok: false, error: 'BODY_TOO_LARGE', message: '请求超过大小限制' });
+  }
+
+  // body-parser JSON 语法解析失败 → 400 BAD_REQUEST + 静态文案（避免回显原始请求体片段）
+  if (
+    (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && (err as any)?.status === 400))
+    && !isBusinessError(err)
+  ) {
+    return res.status(400).json({ ok: false, error: 'BAD_REQUEST', message: '请求格式无效' });
+  }
+
+  // 其余 body-parser / http-errors 类 4xx（status 4xx + expose=true）：保留既有透传口径并对消息脱敏
   // 排除式：真业务错误自带 code+statusCode —— 若它恰好也带了 status/expose（如 http-errors 派生），
   // 不能被这里吞成 BAD_REQUEST，必须走下面的业务透传分支。
   // 判据用 shared/errorCodes 的 `isBusinessError`（Task 4 收口）：本仓「什么算业务错误」
@@ -64,10 +83,15 @@ export const globalErrorHandler: ErrorRequestHandler = (err: any, req, res, next
     typeof err?.status === 'number' && err.status >= 400 && err.status < 500 && err?.expose
     && !isBusinessError(err)
   ) {
-    return res.status(err.status).json({ ok: false, error: 'BAD_REQUEST', message: err.message });
+    return res.status(err.status).json({
+      ok: false,
+      error: 'BAD_REQUEST',
+      message: redactCredentials(typeof err.message === 'string' ? err.message : '请求无效'),
+    });
   }
 
   const r = resolveError(err, 'INTERNAL_ERROR');
+  const safePath = safeRequestPath(req);
 
   // 日志级别以**严重度为主判据**（任何 5xx 都必须落 error 级 + stack，
   // 因为 lib/logger 的 webhook 告警 transport 只吃 error 级 —— 漏判即漏告警），
@@ -79,15 +103,18 @@ export const globalErrorHandler: ErrorRequestHandler = (err: any, req, res, next
   // 本任务的约束只是这种情形**绝不静默少记一条 error 日志**。
   if (r.code === 'INTERNAL_ERROR' || r.status >= 500) {
     logger.error('[express] unhandled route error', {
-      method: req.method,
-      path: req.originalUrl,
-      error: err?.message || String(err),
+      method: req?.method,
+      path: safePath,
+      error: redactCredentials(err?.message || String(err)),
       code: err?.code,
-      stack: err?.stack,
+      stack: typeof err?.stack === 'string' ? redactCredentials(err.stack) : undefined,
     });
   } else {
     logger.warn('[express] business error', {
-      method: req.method, path: req.originalUrl, code: r.code, message: r.message,
+      method: req?.method,
+      path: safePath,
+      code: r.code,
+      message: redactCredentials(r.message),
     });
   }
 
@@ -117,8 +144,8 @@ export function registerUnhandledRejectionGuard(): () => void {
   const listener = (reason: unknown) => {
     const err = reason instanceof Error ? reason : null;
     logger.error('[process] unhandledRejection (process kept alive)', {
-      reason: err?.message || String(reason),
-      stack: err?.stack,
+      reason: redactCredentials(err?.message || String(reason)),
+      stack: typeof err?.stack === 'string' ? redactCredentials(err.stack) : undefined,
     });
   };
   process.on('unhandledRejection', listener);

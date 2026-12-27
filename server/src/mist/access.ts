@@ -2031,10 +2031,11 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   // Account balances require the complete company ledger; a row-scoped projection cannot compute them safely.
   if (scope && !hidden.some(section => section.key === 'bankAccounts')) hidden.push(MIST_READ_SECTIONS.find(section => section.key === 'bankAccounts')!);
   // 无 sensitive:tax_base 时退税到账流水不下发；账户余额须完整流水，同时隐藏公司银行账户。
+  // 须基于未裁剪的原 state 计算退税到账流水集合，防止后续 applyDataScope 或缺少 tax:read 清空 next.exportRebate 后漏滤。
   const taxBaseHidden = !hasScope(actor, 'sensitive:tax_base' as PermissionScope);
+  const originalRebateReceiptIds = taxBaseHidden ? rebateReceiptIds(state) : new Set<string>();
   if (taxBaseHidden && !hidden.some(section => section.key === 'bankAccounts')) {
-    const rebateIds = rebateReceiptIds(state);
-    if (rebateIds.size > 0 && (state.receipts || []).some(r => rebateIds.has(r.id))) {
+    if (originalRebateReceiptIds.size > 0 && (state.receipts || []).some(r => originalRebateReceiptIds.has(r.id))) {
       hidden.push(MIST_READ_SECTIONS.find(section => section.key === 'bankAccounts')!);
     }
   }
@@ -2116,6 +2117,10 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   }
   // 敏感字段 sensitive:tax_base：退税计税金额与供应商专票税额只给持码人；其余人按 0 返回并标 taxMasked，界面显示“已隐藏”。
   if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) maskTaxBase(next);
+  if (originalRebateReceiptIds.size > 0) {
+    if (next.receipts?.some(r => originalRebateReceiptIds.has(r.id))) next.receipts = next.receipts.filter(r => !originalRebateReceiptIds.has(r.id));
+    if (next.partialReceipts?.some(r => originalRebateReceiptIds.has(r.id))) next.partialReceipts = next.partialReceipts.filter(r => !originalRebateReceiptIds.has(r.id));
+  }
   // 敏感字段 sensitive:profit：内部供料加成率（markupPercent）只给持码人；其余人从订单治理快照与提议命令中剥离，不改原状态。
   if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) maskInternalSupplyMarkup(next);
   // 2026-12-09/10 H2 服务端读侧掩码：无采购写权限且无 reports:admin 的只读岗位（如 QC）在 API/MCP 层即脱敏采购单价、合同快照、询价报价及关联事件/提议，防止绕过界面读取。

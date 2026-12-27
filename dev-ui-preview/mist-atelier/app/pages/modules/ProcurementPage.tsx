@@ -839,18 +839,27 @@ export function ProcurementPage() {
           const snap = revLock.capture();
           const members = purchaseGroupMembers(state.fulfillment.purchases, selected);
           const customerPos = [...new Set(members.map(m => state.orders.find(o => o.id === m.orderId)?.governance?.contract.poNumber?.trim()).filter(Boolean) as string[])];
-          const generate = (includeCustomerPo?: boolean) => act(async () => {
+          const runGenerate = async (includeCustomerPo?: boolean) => {
             const receipt = await runWithLock({ type: 'fulfillment.procurement.document', payload: includeCustomerPo ? { id: selected.id, includeCustomerPo: true } : { id: selected.id } }, snap);
             const fileId = receipt.result.fileId;
             if (typeof fileId === 'string') await downloadFile({ id: fileId, name: `${selected.groupCode || selected.code}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' });
-          }, '采购单已生成');
-          if (!customerPos.length) { void generate(); return; }
+          };
+          if (!customerPos.length) { void act(() => runGenerate(false), '采购单已生成'); return; }
           setDialog({
             title: members.length > 1 ? `生成合并${ENTRY_LABEL[entryOf(selected)]}` : `生成${ENTRY_LABEL[entryOf(selected)]}`,
             submitLabel: '生成并下载',
             fields: [{ ...field('includeCustomerPo', '在合同中显示客户 PO 号（供工厂包装唛头）', 'checkbox', false), hint: `来源客户 PO：${customerPos.join(' / ')}` }],
             initialValues: { includeCustomerPo: false },
-            submit: values => generate(values.includeCustomerPo === true),
+            submit: async values => {
+              if (locked || busyRef.current) throw new Error('正在处理其他操作，请稍后重试');
+              const epoch = opEpochRef.current;
+              busyRef.current = true;
+              try {
+                await runGenerate(values.includeCustomerPo === true);
+              } finally {
+                if (opEpochRef.current === epoch) busyRef.current = false;
+              }
+            },
           });
         }}
         onAttach={async added => {

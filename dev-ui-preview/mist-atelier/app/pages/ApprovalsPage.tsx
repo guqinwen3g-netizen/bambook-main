@@ -226,26 +226,31 @@ export function ApprovalsPage() {
   React.useEffect(() => {
     setSignatureState(null);
     if (!selected || !signatureIds.length) return;
-    const abort = new AbortController(); let loaded: Array<{ fileId: string; url: string }> = [];
+    const abort = new AbortController();
+    let disposed = false;
+    const collected: Array<{ fileId: string; url: string }> = [];
+    const revokeAll = () => { while (collected.length) URL.revokeObjectURL(collected.pop()!.url); };
     void (async () => {
-      const next: Array<{ fileId: string; url: string }> = [];
-      for (const fileId of signatureIds) {
-        if (abort.signal.aborted) break;
-        const url = await reviewSignatureImage(selected, abort.signal, fileId);
-        if (abort.signal.aborted) {
-          if (url) URL.revokeObjectURL(url);
-          break;
+      try {
+        for (const fileId of signatureIds) {
+          if (disposed || abort.signal.aborted) break;
+          const url = await reviewSignatureImage(selected, abort.signal, fileId);
+          if (disposed || abort.signal.aborted) {
+            if (url) URL.revokeObjectURL(url);
+            break;
+          }
+          if (url) collected.push({ fileId, url });
         }
-        if (url) next.push({ fileId, url });
+        if (disposed || abort.signal.aborted) {
+          revokeAll();
+          return;
+        }
+        setSignatureState(collected.length ? { key: signatureKey, items: [...collected] } : null);
+      } catch {
+        revokeAll();
       }
-      if (abort.signal.aborted) {
-        next.forEach(item => URL.revokeObjectURL(item.url));
-        return;
-      }
-      loaded = next;
-      setSignatureState(next.length ? { key: signatureKey, items: next } : null);
-    })().catch(() => undefined);
-    return () => { abort.abort(); loaded.forEach(item => URL.revokeObjectURL(item.url)); };
+    })();
+    return () => { disposed = true; abort.abort(); revokeAll(); };
   }, [signatureKey]);
   const signatureItems = signatureState && signatureState.key === signatureKey ? signatureState.items : [];
   React.useEffect(() => { if (ready && kind !== 'all' && !kinds.includes(kind)) setKind('all'); }, [ready, tab, kinds.join(',')]);

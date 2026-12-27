@@ -660,13 +660,45 @@ export class CodexSubscriptionService {
           break;
       }
     };
+    const FIRST_BYTE_TIMEOUT_MS = 30_000;
+    const IDLE_TIMEOUT_MS = 20_000;
+    let receivedFirstChunk = false;
+    const readWithTimeout = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+      const waitMs = receivedFirstChunk ? IDLE_TIMEOUT_MS : FIRST_BYTE_TIMEOUT_MS;
+      return new Promise((resolve, reject) => {
+        if (input.signal.aborted) {
+          reject(input.signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          return;
+        }
+        let settled = false;
+        const done = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          input.signal.removeEventListener('abort', onAbort);
+          fn();
+        };
+        const onAbort = () => done(() => reject(input.signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' })));
+        const timer = setTimeout(
+          () => done(() => reject(new CodexSubscriptionError('AI_SUBSCRIPTION_TIMEOUT', 'ChatGPT 订阅流式响应超时，请稍后重试', 504))),
+          waitMs,
+        );
+        timer.unref?.();
+        input.signal.addEventListener('abort', onAbort, { once: true });
+        reader.read().then(
+          res => done(() => resolve(res)),
+          err => done(() => reject(err)),
+        );
+      });
+    };
     try {
       while (true) {
         if (input.signal.aborted) {
           throw input.signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
         }
-        const { done, value } = await reader.read();
+        const { done, value } = await readWithTimeout();
         if (done) break;
+        receivedFirstChunk = true;
         const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
         totalBytes += chunk.byteLength;
         if (totalBytes > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();

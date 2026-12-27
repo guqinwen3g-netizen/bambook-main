@@ -276,12 +276,40 @@ function toUndiciRequest(
   return { url: input.url, init: reqInit };
 }
 
-async function resolvePublicDnsRecords(cleanHost: string, lookup: DnsLookupAll): Promise<DnsRecord[]> {
+const DNS_LOOKUP_TIMEOUT_MS = 5_000;
+
+function makeAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  if (reason instanceof Error) return reason;
+  return Object.assign(new Error(typeof reason === 'string' && reason ? reason : 'Aborted'), { name: 'AbortError' });
+}
+
+async function resolvePublicDnsRecords(cleanHost: string, lookup: DnsLookupAll, signal?: AbortSignal): Promise<DnsRecord[]> {
+  if (signal?.aborted) throw makeAbortError(signal);
   let records: Array<{ address: string; family: number }>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   try {
-    records = await lookup(cleanHost, { all: true });
-  } catch {
+    records = await Promise.race([
+      lookup(cleanHost, { all: true }),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('DNS_LOOKUP_TIMEOUT')), DNS_LOOKUP_TIMEOUT_MS);
+        timer.unref?.();
+        if (signal) {
+          onAbort = () => reject(makeAbortError(signal));
+          if (signal.aborted) onAbort();
+          else signal.addEventListener('abort', onAbort, { once: true });
+        }
+      }),
+    ]);
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw err instanceof Error ? err : makeAbortError(signal);
+    }
     throw new Error('无法解析 AI 接口域名');
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
   if (!Array.isArray(records) || records.length === 0) {
     throw new Error('无法解析 AI 接口域名');
@@ -321,19 +349,20 @@ function validateProductionUrlSync(
 
 async function resolveSafeProductionTarget(
   url: string,
-  options: { lookup?: DnsLookupAll; production?: boolean; skipDns?: boolean } = {},
+  options: { lookup?: DnsLookupAll; production?: boolean; skipDns?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ hostname: string; pinnedRecords: DnsRecord[] } | null> {
   const validated = validateProductionUrlSync(url, options);
   if (!validated || !validated.needsDnsPinning) return null;
   const lookup = options.lookup ?? dnsLookupOverride ?? defaultDnsLookup;
-  const snapshot = await resolvePublicDnsRecords(validated.cleanHost, lookup);
+  const snapshot = await resolvePublicDnsRecords(validated.cleanHost, lookup, options.signal);
   return { hostname: validated.cleanHost, pinnedRecords: snapshot };
 }
 
 async function resolveAndAcquirePinnedAgent(
   url: string,
-  options: { lookup?: DnsLookupAll; production?: boolean; skipDns?: boolean } = {},
+  options: { lookup?: DnsLookupAll; production?: boolean; skipDns?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ agent: Agent; release: () => void } | null> {
+  if (options.signal?.aborted) throw makeAbortError(options.signal);
   const validated = validateProductionUrlSync(url, options);
   if (!validated || !validated.needsDnsPinning) return null;
   const cleanHost = validated.cleanHost;
@@ -348,9 +377,11 @@ async function resolveAndAcquirePinnedAgent(
   }
   let records: DnsRecord[];
   try {
-    records = await resolvePublicDnsRecords(cleanHost, activeLookup);
+    records = await resolvePublicDnsRecords(cleanHost, activeLookup, options.signal);
   } catch (err) {
-    if (existing) retirePinnedEntry(cleanHost, existing);
+    if (existing && !(options.signal?.aborted || (err instanceof Error && err.name === 'AbortError'))) {
+      retirePinnedEntry(cleanHost, existing);
+    }
     throw err;
   }
   const resolvedNow = Date.now();
@@ -425,6 +456,9 @@ export function aiFetch(
   // Force redirect: 'error' so malicious 307/308 responses can never downgrade to HTTP or leak Bearer tokens.
   const request: RequestInit = { ...init, credentials: 'omit', redirect: 'error' };
   const effectiveSignal = request.signal ?? (input instanceof Request ? input.signal : undefined);
+  if (effectiveSignal?.aborted) {
+    return Promise.reject(makeAbortError(effectiveSignal));
+  }
   const acquiredProxy = useProxy ? acquireProxyAgent(proxy!) : null;
   const sendProxied = async (): Promise<Response> => {
     const { agent, release } = acquiredProxy!;
@@ -457,11 +491,12 @@ export function aiFetch(
     lookup: options?.lookup,
     production: true,
     skipDns: useProxy,
+    signal: effectiveSignal,
   }).then(acquiredPinned => {
     if (effectiveSignal?.aborted) {
       acquiredProxy?.release();
       acquiredPinned?.release();
-      return Promise.reject(effectiveSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      return Promise.reject(makeAbortError(effectiveSignal));
     }
     return useProxy ? sendProxied() : sendDirect(acquiredPinned);
   }, err => {

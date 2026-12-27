@@ -2,6 +2,7 @@ import type { RequestHandler } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
+import { formatSafeErrorWithUrls } from './mist/redactLogError';
 
 type TtsPrewarm = { provider: string; ok: boolean; skipped?: boolean; elapsedMs?: number; at?: string; error?: string } | null;
 type HealthDeps = {
@@ -249,7 +250,7 @@ export function createHealthHandler(deps: HealthDeps): RequestHandler {
   const timeoutMs = deps.dbTimeoutMs ?? DEFAULT_HEALTH_DB_TIMEOUT_MS;
   return async (_req, res) => {
     const ttsPrewarm = deps.tts();
-    if (ttsPrewarm?.error) console.error('[health] tts prewarm failed', ttsPrewarm.error);
+    if (ttsPrewarm?.error) console.error('[health] tts prewarm failed', formatSafeErrorWithUrls(ttsPrewarm.error));
     const health = {
         status: "ok",
         node: "PandaAI-Sovereign-Node-Prisma",
@@ -273,7 +274,7 @@ export function createHealthHandler(deps: HealthDeps): RequestHandler {
         await withHealthTimeout(deps.prisma.$queryRaw`SELECT 1`, timeoutMs, 'main API database check');
         res.json(health);
     } catch (error: unknown) {
-        console.error('[health] database check failed', error instanceof Error ? error.message : error);
+        console.error('[health] database check failed', formatSafeErrorWithUrls(error));
         res.status(503).json({ ...health, status: 'error', database: 'unavailable' });
     }
   };

@@ -268,6 +268,8 @@ export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上�
     const mountedRef = React.useRef(true);
     const busyRef = React.useRef(false);
     const opEpochRef = React.useRef(0);
+    const idsRef = React.useRef(ids);
+    idsRef.current = ids;
     const [failure, setFailure] = React.useState(''), [busy, setBusy] = React.useState(false);
     const onBusyChangeRef = React.useRef(onBusyChange);
     onBusyChangeRef.current = onBusyChange;
@@ -296,7 +298,7 @@ export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上�
         if (mountedRef.current) setFailure(UPLOADING_WAIT_MSG);
         return;
       }
-      if (ids.length + files.length > max) { setFailure(`附件不得超过 ${max} 个`); return; }
+      if (idsRef.current.length + files.length > max) { setFailure(`附件不得超过 ${max} 个`); return; }
       const epoch = opEpochRef.current;
       busyRef.current = true;
       setBusy(true); onBusyChange?.(true); setFailure('');
@@ -320,11 +322,11 @@ export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上�
             onBusyChangeRef.current?.(false);
           }
         }
-        if (!stale && isCurrent(epoch) && added.length) onChange([...ids, ...added]);
+        if (!stale && isCurrent(epoch) && added.length) onChange([...new Set([...idsRef.current, ...added])]);
       }
     };
     return <div className="mist-col" style={{ gap: 6 }}>{failure && <FailureNotice title={"附件未上传"} detail={failure} />}
-        {ids.map(id => { const f = state?.files.find(file => file.id === id); return <div className="mist-row" key={id}>{f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /> : <span>{uiText("附件已不可见")}</span>}{f && <TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>}{!disabled && <TextLink onClick={() => onChange(ids.filter(x => x !== id))}>{uiText("移除")}</TextLink>}</div>; })}
+        {ids.map(id => { const f = state?.files.find(file => file.id === id); return <div className="mist-row" key={id}>{f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /> : <span>{uiText("附件已不可见")}</span>}{f && <TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>}{!disabled && !busy && <TextLink onClick={() => onChange(idsRef.current.filter(x => x !== id))}>{uiText("移除")}</TextLink>}</div>; })}
         {!disabled && <UploadZone hint={uiText(busy ? '正在上传…' : hint)} onFiles={files => { void add(files); }} />}</div>;
 }
 const CUSTOMS_EVENT_STATUS: Record<string, string> = {

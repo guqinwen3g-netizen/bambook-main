@@ -12,6 +12,7 @@ import {orderLocked} from './OrderTermination';
 import { ChevronRight, ClipboardList, Download, Plus, SearchX, Ship, Upload, Wallet, AlertTriangle } from 'lucide-react';
 import { Avatar, Banner, Button, Card, DataTable, Dropdown, EmptyState, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, sortTableRows, StatCard, StatGrid, Tabs, TextLink, Thumb, Toolbar, type Column, type DataTableSort } from '../../../../components/mist';
 import { fmt } from '../data';
+import { formatOrderQuantity } from './orderAmounts';
 import type { MistOrder, MistOrderLine } from '../../../../server/src/shared/mistWorkspace';
 import { isOverdueMistInvoice, orderDueSummary } from '../../../../server/src/shared/mistWorkspacePure';
 import { useMistWorkspace } from '../runtime/workspace';
@@ -262,7 +263,7 @@ export function OrderListPage() {
       setPage(pages);
     }
   }, [filterScopeKey, pageFilterKey, page, pages, ready, setPage]);
-  const quantityLabel=(order:MistOrder)=>{const totals=orderIndex.unitTotalsByOrderId.get(order.id);return totals?.length?totals.map(([unit,total])=>{const u=uiUnit(unit);return u?`${fmt(total)} ${u}`:fmt(total);}).join(' · '):uiText('未记录数量');};
+  const quantityLabel=(order:MistOrder)=>{const totals=orderIndex.unitTotalsByOrderId.get(order.id);return totals?.length?totals.map(([unit,total])=>{const u=uiUnit(unit);return u?`${formatOrderQuantity(total)} ${u}`:formatOrderQuantity(total);}).join(' · '):uiText('未记录数量');};
   const teamsOf = useTeamOriginLookup();
   const { incoming, incomingPending } = React.useMemo(() => {
     const list = (state?.internalDeliveries || []).filter(row => row.receiverId === session.user?.id);
@@ -291,7 +292,7 @@ export function OrderListPage() {
     {importOpen && <React.Suspense fallback={<div className="mist-row" role="status" aria-live="polite" style={{ padding: '8px 0' }}><span className="mist-muted">{uiText('正在加载批量导入…')}</span></div>}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} /></React.Suspense>}
     {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incomingPending}</Button>}
     <StatGrid>
-      <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => { const u = uiUnit(unit); return u ? `${fmt(quantity)} ${u}` : fmt(quantity); }).join(' · ') || '暂无在途条目'} />
+      <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => { const u = uiUnit(unit); return u ? `${formatOrderQuantity(quantity)} ${u}` : formatOrderQuantity(quantity); }).join(' · ') || '暂无在途条目'} />
       <StatCard icon={Ship} label={uiText("已出运")} value={shipped.length} unit={countUnit(shipped.length, '单', 'order', 'orders')} foot={[shipped.map(order => order.code).join(' · '), partialShipped === 1 ? uiText('另有 1 单部分出运') : partialShipped ? ui`另有 ${partialShipped} 单部分出运` : ''].filter(Boolean).join(' · ') || '暂无已出运订单'} />
       <StatCard icon={Wallet} label={uiText("在途金额")} value={amounts.length ? fmt(amounts[0].amount, 2) : '—'} unit={amounts.length ? uiText(amounts[0].currency) : ''} foot={amounts.length > 1 ? amounts.slice(1).map(item => `${fmt(item.amount, 2)} ${item.currency}`).join(' · ') : amounts.length ? uiText('按原币种统计') : uiText('暂无在途金额')} />
       <StatCard icon={AlertTriangle} label={uiText("逾期收款")} value={overdue.length} unit={countUnit(overdue.length, '笔', 'item', 'items')} foot={overdue.length ? '需跟进' : '暂无逾期'} onClick={() => go('payment-vouchers',undefined,{section:`overdue:${tab}`,customerId})} />

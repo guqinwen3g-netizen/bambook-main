@@ -76,12 +76,19 @@ function OrderContractDialog({order,open,submit=false,onClose}:{order:MistOrder&
  const w=useMistWorkspace(),toast=useToast(),session=useOptionalMistSession(),{go}=useNav(),members=workspaceMembers(w.workspace,w.state,session?.user);
  const canEditMarkup=!!session?.hasPermission('sensitive:profit');const [contract,setContract]=React.useState<OrderGovernanceInput>(()=>createOrderGovernance({id:()=>'',now:'',actorName:''}).contract),[reason,setReason]=React.useState(''),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[failure,setFailure]=React.useState(''),[saved,setSaved]=React.useState(false),[busy,setBusy]=React.useState(false);
  const active=React.useRef(true),lock=React.useRef(false);React.useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
- const source=React.useRef(''),liveSource=React.useRef({state:w.state,revision:w.workspace?.revision});
- React.useLayoutEffect(()=>{liveSource.current={state:w.state,revision:w.workspace?.revision};},[w.state,w.workspace?.revision]);
+ const source=React.useRef(''),savedRevisionRef=React.useRef<number|null>(null),liveSource=React.useRef({state:w.state,revision:w.workspace?.revision});
+ React.useLayoutEffect(()=>{
+  liveSource.current={state:w.state,revision:w.workspace?.revision};
+  if(open&&savedRevisionRef.current!==null&&w.workspace?.revision===savedRevisionRef.current&&w.state){
+   const refreshed=w.state.orders.find(row=>row.id===order.id);
+   if(refreshed)source.current=orderContractSource(refreshed,w.state.orderLines);
+   savedRevisionRef.current=null;
+  }
+ },[open,order.id,w.state,w.workspace?.revision]);
  const currentSnapshot=React.useMemo(()=>stableJson({contract,reason}),[contract,reason]);
  const dirty=open&&initialSnapshot!==null&&currentSnapshot!==initialSnapshot;
  const unsaved=useUnsavedGuard({dirty});
- React.useEffect(()=>{if(open){const nextContract=structuredClone(order.governance?.changeDraft?.contract||order.governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract);const nextReason=order.governance?.changeDraft?.reason||'';source.current=orderContractSource(order,w.state?.orderLines||[]);setContract(nextContract);setReason(nextReason);setInitialSnapshot(stableJson({contract:nextContract,reason:nextReason}));setFailure('');setSaved(false);unsaved.restore();}else{setInitialSnapshot(null);}},[open,order.id,unsaved.restore]);
+ React.useEffect(()=>{if(open){const nextContract=structuredClone(order.governance?.changeDraft?.contract||order.governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract);const nextReason=order.governance?.changeDraft?.reason||'';source.current=orderContractSource(order,w.state?.orderLines||[]);savedRevisionRef.current=null;setContract(nextContract);setReason(nextReason);setInitialSnapshot(stableJson({contract:nextContract,reason:nextReason}));setFailure('');setSaved(false);unsaved.restore();}else{savedRevisionRef.current=null;setInitialSnapshot(null);}},[open,order.id,unsaved.restore]);
  const domesticOrder=isDomesticOrder(order);
  const requiredFields=orderContractRequiredFields(contract,order.tradeScope),submitting=submit&&!order.governance?.changeDraft&&order.governance?.status!=='approved',missing=submitting?missingOrderSubmissionFields(contract,!!order.replacementSource,order.tradeScope):[];
  const disabled=busy||w.loading||w.saving||!!w.pending||orderLocked(order)||order.governance?.status==='pending'||order.governance?.changeDraft?.status==='pending';
@@ -89,6 +96,10 @@ function OrderContractDialog({order,open,submit=false,onClose}:{order:MistOrder&
  const save=async()=>{
   if(lock.current||disabled||!active.current)return;
   const checked=liveSource.current,current=checked.state?.orders.find(row=>row.id===order.id);
+  if(savedRevisionRef.current!==null&&checked.revision===savedRevisionRef.current&&current&&checked.state){
+   source.current=orderContractSource(current,checked.state.orderLines);
+   savedRevisionRef.current=null;
+  }
   // A synchronized workspace must not lend its new version to an older contract form.
   if(!current||!checked.state||source.current!==orderContractSource(current,checked.state.orderLines)){setFailure('订单合同资料已更新，请重新打开后核对');return;}
   if(typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)){setFailure('订单资料不可用，请重新打开后核对');return;}
@@ -99,13 +110,21 @@ function OrderContractDialog({order,open,submit=false,onClose}:{order:MistOrder&
    const safeContract=stripHiddenMarkupFromContract(contract,canEditMarkup);
    const receipt=await w.run({type:'order.governance.saveDraft',payload:{orderId:order.id,input:safeContract,...(current.governance?.changeDraft?{lines:current.governance.changeDraft.lines,orderPatch:current.governance.changeDraft.orderPatch}:{}),...(current.governance?.status==='approved'?{reason}: {})}},{expectedRevision:checked.revision});
    if(!active.current)return;
+   if(liveSource.current.revision===receipt.revision&&liveSource.current.state){
+    const refreshed=liveSource.current.state.orders.find(row=>row.id===order.id);
+    if(refreshed)source.current=orderContractSource(refreshed,liveSource.current.state.orderLines);
+    savedRevisionRef.current=null;
+   }else{
+    savedRevisionRef.current=receipt.revision;
+   }
    if(submitting){
     setSaved(true);
     setInitialSnapshot(stableJson({contract,reason}));
     try{await w.run({type:'order.governance.submit',payload:{orderId:order.id}},{expectedRevision:receipt.revision});}
     catch(e){if(active.current){unsaved.restore();const message=e instanceof Error?e.message:'主单审批未提交';setFailure(message);w.dismissError?.(message);}return;}
-    if(active.current){toast('已提交订单主单审批');onClose();}return;
+    if(active.current){savedRevisionRef.current=null;toast('已提交订单主单审批');onClose();}return;
    }
+   savedRevisionRef.current=null;
    toast(current.governance?.status==='approved'?'变更草稿已保存，原批准内容继续生效':'合同资料已保存');onClose();
   }catch(e){if(active.current){unsaved.restore();const message=e instanceof Error?e.message:'合同资料未保存';setFailure(message);w.dismissError?.(message);}}
   finally{lock.current=false;if(active.current)setBusy(false);}

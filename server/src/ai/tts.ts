@@ -344,6 +344,7 @@ async function synthesizeMeloWithService(input: TtsSpeechRequest, signal?: Abort
   const timeoutMs = meloRequestTimeoutMs();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
 
@@ -352,6 +353,8 @@ async function synthesizeMeloWithService(input: TtsSpeechRequest, signal?: Abort
     const response = await fetch(`${serviceUrl}/speech`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      redirect: 'error',
+      credentials: 'omit',
       body: JSON.stringify({
         input: meloInput.input,
         speed: meloInput.speed,

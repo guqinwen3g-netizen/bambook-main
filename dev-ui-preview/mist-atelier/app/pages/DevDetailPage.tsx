@@ -243,6 +243,8 @@ export function DevDetailPage(){
     ||(dialog==='sample'&&sampleBaseline!==null&&stableJson(sample)!==sampleBaseline)
     ||(dialog==='qc'&&qcBaseline!==null&&stableJson(qc)!==qcBaseline)
   );
+  const dialogDirtyRef=React.useRef(dialogDirty);
+  dialogDirtyRef.current=dialogDirty;
   const unsaved=useUnsavedGuard({dirty:confirmDirty||dialogDirty});
   const closeGuardedDialog=()=>{if(busy)return;if(dialogDirty)unsaved.guard(()=>{closeDialog();unsaved.restore();});else closeDialog();};
   React.useEffect(()=>{unsaved.restore();},[version?.id,unsaved.restore]);
@@ -283,12 +285,12 @@ export function DevDetailPage(){
         if(!note.trim())throw Error('请填写本次修改要求');
         receipt=await runWithRevision({type:'development.revise',payload:{devId:dev.id,versionId:version!.id,note}},usedRevision);
         if(isSameScope())noteReceiptRevision(receipt,usedRevision);
-        if(isSameScope()&&receipt.result.versionId){if(confirmDirtyRef.current)unsaved.release();setVersionId(receipt.result.versionId);go('development/detail',dev.id,{versionId:receipt.result.versionId,...(route.customerId?{customerId:route.customerId}:{})});}
+        if(isSameScope()&&receipt.result.versionId){if(confirmDirtyRef.current||dialogDirtyRef.current)unsaved.release();setVersionId(receipt.result.versionId);go('development/detail',dev.id,{versionId:receipt.result.versionId,...(route.customerId?{customerId:route.customerId}:{})});}
       }else if(kind==='minor'){
         if(!note.trim())throw Error('请写明本次调整了什么');
         receipt=await runWithRevision({type:'development.version.recordMinor',payload:{devId:dev.id,versionId:version!.id,change:note}},usedRevision);
         if(isSameScope())noteReceiptRevision(receipt,usedRevision);
-        if(isSameScope()&&receipt.result.versionId){if(confirmDirtyRef.current)unsaved.release();setVersionId(receipt.result.versionId);go('development/detail',dev.id,{versionId:receipt.result.versionId,...(route.customerId?{customerId:route.customerId}:{})});}
+        if(isSameScope()&&receipt.result.versionId){if(confirmDirtyRef.current||dialogDirtyRef.current)unsaved.release();setVersionId(receipt.result.versionId);go('development/detail',dev.id,{versionId:receipt.result.versionId,...(route.customerId?{customerId:route.customerId}:{})});}
       }else if(kind==='archive')receipt=await runWithRevision({type:'development.archive',payload:{devId:dev.id,versionId:version!.id}},usedRevision);
       else if(kind==='sample'){
         if(!sample.sample.trim()||(fabricDomain?!validFabricSample(Number(sample.quantity),sample.form,sample.unit):!/^[1-9]\d*$/.test(sample.quantity))||Number.isNaN(parseBusinessInputMs(sample.returnedAt)))throw Error(fabricDomain?'请填写准确实物编号、形态、数量、单位和返样时间；米样按米，剪片按整数份':'请填写实物编号、正整数数量和有效返样时间');
@@ -345,7 +347,7 @@ export function DevDetailPage(){
           setConfirmBaseline({versionId:version.id,snapshot:currentConfirmSnapshotRef.current});
           unsaved.restore();
         }
-        if((original.command?.type==='development.revise'||original.command?.type==='development.version.recordMinor')&&receipt.result.devId&&receipt.result.versionId){if(confirmDirtyRef.current)unsaved.release();setVersionId(receipt.result.versionId);go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...(route.customerId?{customerId:route.customerId}:{})});}
+        if((original.command?.type==='development.revise'||original.command?.type==='development.version.recordMinor')&&receipt.result.devId&&receipt.result.versionId){if(confirmDirtyRef.current||dialogDirtyRef.current)unsaved.release();setVersionId(receipt.result.versionId);go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...(route.customerId?{customerId:route.customerId}:{})});}
         toast('原操作已核对并更新');
       }
       if(isSameScope())setFailure(feedback);

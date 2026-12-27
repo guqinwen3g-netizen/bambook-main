@@ -2,6 +2,8 @@ import { MistMailStateWorker } from './mail/stateWorker';
 import { samePublicOrigin, publicOriginAllowed, publicEntryForHost, publicHostname } from '../shared/bambookPublicOrigins';
 import { normalizeGuardPath } from '../auth/normalizeGuardPath';
 import { createAuthRouter } from '../auth/route';
+import { createAuthService } from '../auth/service';
+import { pickRequestToken } from '../auth/middleware';
 import { createAccountStatusGuard } from '../auth/accountStatusGuard';
 import { createPublicEntryHostGuard } from '../auth/publicEntryHostGuard';
 import {createCurrentSessionGuard} from '../auth/currentSessionRevocation';
@@ -281,7 +283,24 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     if(!prisma)throw new Error('Mist server requires an explicit database outside local mode');
     app.use('/api',createCurrentSessionGuard(prisma));
     app.use('/api',createAccountStatusGuard(prisma));
-    app.use('/api',createPublicEntryHostGuard());
+    // /api/mist/* 跨入口隔离已由上方的 pre-JSON 守卫（含放行 /api/mist/ai/platform-model*）与 mist/route.ts 认证后的 createPublicEntryHostGuard('mist') 完整承担；
+    // 此处仅对 /api/auth/* 等非 Mist 路由挂载 'main' 入口守卫，并轻量提取已签名 actor 以覆盖跨入口令牌拦截。
+    const authEntryService = createAuthService();
+    const authEntryGuard = createPublicEntryHostGuard('main');
+    app.use('/api', (req, res, next) => {
+      if (/^\/mist(?:\/|$)/.test(normalizeGuardPath(req.path))) {
+        next();
+        return;
+      }
+      if (!(req as any).actor) {
+        const token = pickRequestToken(req);
+        if (token) {
+          const verified = authEntryService.verifyToken(token);
+          if (verified) (req as any).actor = verified;
+        }
+      }
+      authEntryGuard(req, res, next);
+    });
     const requireEmailVerification = process.env.AUTH_REQUIRE_EMAIL_VERIFY ? !/^(0|false|no)$/i.test(process.env.AUTH_REQUIRE_EMAIL_VERIFY.trim()) : true;
     app.use('/api/auth', createAuthRouter({ prisma, email: createEmailService(), verification: createDbVerificationStore({ prisma }), requireEmailVerification }));
     // The local-identity session exists only in local mode. Clients that send X-Mist-Session-Probe: 2 get an explicit

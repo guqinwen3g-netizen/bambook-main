@@ -32,7 +32,7 @@ const multiAllocateSnapshot = (lines: Record<string, Line>, rateBasis: string, p
     payerBasis: payerBasis.trim(),
   });
 
-export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, onSubmit }: { receipt: MistReceipt; invoices: MistInvoice[]; state?: MistState; busy: boolean; onClose: () => void; onSubmit: (command: MistCommand) => void | Promise<unknown> }) {
+export function FinanceMultiAllocate({ receipt, invoices, state, busy, failure, onClearFailure, onClose, onSubmit }: { receipt: MistReceipt; invoices: MistInvoice[]; state?: MistState; busy: boolean; failure?: string; onClearFailure?: () => void; onClose: () => void; onSubmit: (command: MistCommand) => void | Promise<unknown> }) {
   useInterfaceLanguage();
   const [query, setQuery] = React.useState(''), [scope, setScope] = React.useState<'prefer' | 'only'>('prefer');
   const [lines, setLines] = React.useState<Record<string, Line>>({}), [rateBasis, setRateBasis] = React.useState(''), [payerBasis, setPayerBasis] = React.useState(''), [error, setError] = React.useState('');
@@ -50,6 +50,8 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     prevBusyRef.current = busy;
   }, [busy, unsaved.restore]);
   const restoreAfterEdit = () => {
+    setError('');
+    onClearFailure?.();
     if (submittedRef.current) {
       submittedRef.current = false;
       unsaved.restore();
@@ -365,7 +367,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
           setLines(current => Object.fromEntries(Object.entries(current).filter(([id]) => available.has(id))));
           setError('');
         }}>{uiText('移除失效选择')}</Button>} />}
-        {error && <Banner tone="bad" title={uiText('未能核销')} preserveText>{uiText(error)}</Banner>}
+        {(error || failure) && <Banner tone="bad" title={uiText('未能核销')} preserveText>{uiText(error || failure || '')}</Banner>}
         <Toolbar>
           <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索发票号、客户或订单号')} />
           <Segmented<'prefer' | 'only'> ariaLabel={uiText('客户筛选')} value={scope} onChange={setScope} options={[{ value: 'prefer', label: uiText('优先显示本付款方 / 同客户') }, { value: 'only', label: ui`仅同客户 · ${matchedCount}` }]} />

@@ -591,8 +591,10 @@ def warm_manual_assets(release, root):
         dirs.sort()
         for name in sorted(files):
             src = os.path.join(folder, name)
-            if not stat.S_ISREG(os.lstat(src).st_mode):
+            info = os.lstat(src)
+            if not stat.S_ISREG(info.st_mode):
                 continue
+            ensure_file_mode(src, info)
             digest = sha256_file(src)
             ext = os.path.splitext(name)[1].lower()
             seen += 1

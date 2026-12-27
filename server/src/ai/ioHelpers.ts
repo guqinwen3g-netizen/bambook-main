@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { ensurePrivateDir, readFileNoFollow, sanitizeFsError } from './credentialStorage';
 
 export class ResponseBodyTooLargeError extends Error {
   constructor(readonly maxBytes: number) {
@@ -88,19 +89,19 @@ const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
 /**
  * Synchronous exclusive lock file around read-modify-write JSON state files in private directories.
- * Enforces directory permission 0o700 and lock file permission 0o600; cleans up stale locks (>10s).
+ * Enforces symlink-safe directory permission 0o700 and lock file permission 0o600; cleans up stale locks (>10s) atomically via rename.
  */
 export function withPrivateFileLock<T>(targetFile: string, fn: () => T, onBusy: () => Error): T {
   const dir = path.dirname(targetFile);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.chmodSync(dir, 0o700);
+  ensurePrivateDir(dir);
   const lockFile = `${targetFile}.lock`;
   const token = randomUUID();
   const deadline = Date.now() + LOCK_WAIT_MS;
   let acquired = false;
   while (!acquired) {
     try {
-      const fd = fs.openSync(lockFile, 'wx', 0o600);
+      const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+      const fd = fs.openSync(lockFile, flags, 0o600);
       try {
         fs.writeFileSync(fd, `${process.pid}:${token}:${Date.now()}`);
       } finally {
@@ -108,25 +109,38 @@ export function withPrivateFileLock<T>(targetFile: string, fn: () => T, onBusy: 
       }
       acquired = true;
     } catch (err: any) {
-      if (err?.code !== 'EEXIST') throw err;
+      if (err?.code !== 'EEXIST') throw sanitizeFsError(err);
       try {
-        const st = fs.statSync(lockFile);
+        const st = fs.lstatSync(lockFile);
+        if (st.isSymbolicLink() || !st.isFile()) {
+          throw sanitizeFsError(Object.assign(new Error('Unsafe lock file'), { code: 'ELOOP' }));
+        }
         if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          fs.unlinkSync(lockFile);
+          // 原子 rename 独占陈旧锁后再删除，避免多等待方同时观察到过期锁而误删胜出方刚新建的有效锁。
+          const reclaimed = `${lockFile}.stale.${process.pid}.${randomUUID()}`;
+          try {
+            fs.renameSync(lockFile, reclaimed);
+            try { fs.unlinkSync(reclaimed); } catch { /* ignore */ }
+          } catch (renameErr: any) {
+            if (renameErr?.code !== 'ENOENT') {
+              // 已被其他竞争方抢先移走或删除
+            }
+          }
           continue;
         }
       } catch (statErr: any) {
         if (statErr?.code === 'ENOENT') continue;
+        if (statErr?.code === 'ELOOP') throw statErr;
       }
       if (Date.now() >= deadline) throw onBusy();
-      Atomics.wait(SLEEP_BUFFER, 0, 0, 5);
+      Atomics.wait(SLEEP_BUFFER, 0, 0, 2);
     }
   }
   try {
     return fn();
   } finally {
     try {
-      const content = fs.readFileSync(lockFile, 'utf8');
+      const content = readFileNoFollow(lockFile);
       if (content.includes(`:${token}:`)) fs.unlinkSync(lockFile);
     } catch { /* Lock file already removed. */ }
   }

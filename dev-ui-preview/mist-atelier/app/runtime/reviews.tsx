@@ -31,17 +31,23 @@ export async function reviewSignatureImages(row: MistReview, signal?: AbortSigna
   const ids = row.signatureFileIds?.length ? row.signatureFileIds : (row.signatureFileId ? [row.signatureFileId] : []);
   if (!ids.length) return [];
   const urls: Array<{ fileId: string; url: string }> = [];
-  for (const id of ids) {
-    if (signal?.aborted) break;
-    const url = await reviewSignatureImage(row, signal, id);
-    if (signal?.aborted) {
-      if (url) URL.revokeObjectURL(url);
-      break;
+  const revokeAll = () => { while (urls.length) URL.revokeObjectURL(urls.pop()!.url); };
+  try {
+    for (const id of ids) {
+      if (signal?.aborted) break;
+      const url = await reviewSignatureImage(row, signal, id);
+      if (signal?.aborted) {
+        if (url) URL.revokeObjectURL(url);
+        break;
+      }
+      if (url) urls.push({ fileId: id, url });
     }
-    if (url) urls.push({ fileId: id, url });
+  } catch (err) {
+    revokeAll();
+    throw err;
   }
   if (signal?.aborted) {
-    for (const item of urls) URL.revokeObjectURL(item.url);
+    revokeAll();
     return [];
   }
   return urls;
