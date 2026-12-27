@@ -69,10 +69,30 @@ const sanitizeMailMimeType = (value: unknown): string => {
   const trimmed = value.trim();
   return trimmed.length <= MAIL_MIME_TYPE_MAX && MIME_TYPE_RE.test(trimmed) ? trimmed : 'application/octet-stream';
 };
+export class MailTransportError extends Error {
+  readonly code: string;
+  missingSize?: boolean;
+  uid?: number;
+  seen?: boolean;
+  starred?: boolean;
+  liedSize?: boolean;
+  expectedSize?: number;
+  mailStage?: Stage;
+  mailReplied?: boolean;
+  source?: string;
+
+  constructor(code: string, message: string, extra?: Partial<Omit<MailTransportError, keyof Error | 'code'>>) {
+    super(message);
+    this.name = 'MailTransportError';
+    this.code = code;
+    if (extra) Object.assign(this, extra);
+  }
+}
+
 /** 一次性生成原始 MIME：SMTP 投递与写入"已发送"使用同一份字节与 Message-ID。密送只进投递信封，不写入信头。 */
 export async function composeMail(input: MailComposeInput): Promise<Buffer> {
   const messageId = sanitizeMessageIdToken(input.messageId);
-  if (!messageId) throw Object.assign(new Error('Invalid Message-ID header'), { code: 'MAIL_INVALID_HEADER' });
+  if (!messageId) throw new MailTransportError('MAIL_INVALID_HEADER', 'Invalid Message-ID header');
   const inReplyTo = sanitizeMessageIdToken(input.inReplyTo);
   const references = input.references?.map(sanitizeMessageIdToken).filter((item): item is string => Boolean(item));
   const attachments = input.attachments.map(att => ({
@@ -123,10 +143,10 @@ function isTransientConnectError(error: any, requirePreDataStage = false): boole
 }
 
 async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) throw Object.assign(new Error('Mail operation timed out'), { code: 'ETIMEDOUT' });
+  if (signal?.aborted) throw new MailTransportError('ETIMEDOUT', 'Mail operation timed out');
   if (ms <= 0) return;
   await new Promise<void>((resolve, reject) => {
-    const onAbort = () => { clearTimeout(timer); reject(Object.assign(new Error('Mail operation timed out'), { code: 'ETIMEDOUT' })); };
+    const onAbort = () => { clearTimeout(timer); reject(new MailTransportError('ETIMEDOUT', 'Mail operation timed out')); };
     const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
     timer.unref?.();
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -140,7 +160,7 @@ export async function retryPreDataConnect<T>(
 ): Promise<T> {
   const delays = options.delaysMs ?? MAIL_CONNECT_RETRY_DELAYS_MS;
   for (let i = 0; ; i++) {
-    if (options.signal?.aborted) throw Object.assign(new Error('Mail operation timed out'), { code: 'ETIMEDOUT' });
+    if (options.signal?.aborted) throw new MailTransportError('ETIMEDOUT', 'Mail operation timed out');
     try {
       return await attempt();
     } catch (error) {
@@ -158,7 +178,7 @@ class ImapSimpleSession implements MailImapSession {
     return new Promise((resolve, reject) => {
       let settled = false;
       const imap = this.connection.imap;
-      const closed = () => { this._destroyed = true; finish(Object.assign(new Error('IMAP connection closed before acknowledgement'), { code: 'ECONNRESET' })); };
+      const closed = () => { this._destroyed = true; finish(new MailTransportError('ECONNRESET', 'IMAP connection closed before acknowledgement')); };
       const finish = (error?: unknown, value?: T) => {
         if (settled) return; settled = true;
         imap?.removeListener?.('end', closed); imap?.removeListener?.('close', closed); imap?.removeListener?.('error', finish);
@@ -189,7 +209,7 @@ class ImapSimpleSession implements MailImapSession {
         if (Number.isSafeInteger(attrs.uid) && Array.isArray(attrs.flags)) rows.push({ uid: attrs.uid, seen: attrs.flags.includes(SEEN), starred: attrs.flags.includes('\\Flagged') });
       }); });
       fetch.once('error', (error: unknown) => finish(error));
-      fetch.once('end', () => messages === rows.length ? finish(undefined, rows) : finish(Object.assign(new Error('原邮箱未返回完整状态，请稍后核对'), { code: 'MAIL_STATE_METADATA_INVALID' })));
+      fetch.once('end', () => messages === rows.length ? finish(undefined, rows) : finish(new MailTransportError('MAIL_STATE_METADATA_INVALID', '原邮箱未返回完整状态，请稍后核对')));
     });
   }
   updateFlag(uid: number, flag: 'read' | 'starred', value: boolean): Promise<void> {
@@ -198,7 +218,7 @@ class ImapSimpleSession implements MailImapSession {
   canMove() { return this.connection.imap.serverSupports('MOVE'); }
   move(uid: number, path: string): Promise<number | undefined> {
     // Never enter node-imap's COPY/STORE/EXPUNGE fallback: it may affect another client's deleted mail.
-    if (!this.canMove()) return Promise.reject(Object.assign(new Error('Safe IMAP MOVE unavailable'), { code: 'MAIL_MOVE_UNSUPPORTED' }));
+    if (!this.canMove()) return Promise.reject(new MailTransportError('MAIL_MOVE_UNSUPPORTED', 'Safe IMAP MOVE unavailable'));
     return this.operation<number | undefined>(finish => this.connection.imap.move(uid, path, (error: unknown, ids: unknown) => {
       if (error) return finish(error);
       const id = Number(Array.isArray(ids) && ids.length === 1 ? ids[0] : ids);
@@ -209,11 +229,11 @@ class ImapSimpleSession implements MailImapSession {
     return !!messageId && messageId.length <= 300 && !/[\r\n\0]/.test(messageId);
   }
   searchMessageId(messageId: string): Promise<number[]> {
-    if (!this.isValidMessageId(messageId)) return Promise.reject(Object.assign(new Error('邮件标识无效，请在原邮箱核对'), { code: 'MAIL_STATE_AMBIGUOUS' }));
+    if (!this.isValidMessageId(messageId)) return Promise.reject(new MailTransportError('MAIL_STATE_AMBIGUOUS', '邮件标识无效，请在原邮箱核对'));
     return this.operation<number[]>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: unknown, ids: number[]) => error ? finish(error) : finish(undefined, [...new Set((ids || []).map(Number).filter(uid => Number.isSafeInteger(uid) && uid > 0))].sort((a, b) => a - b).slice(0, MAIL_SEARCH_MAX_UIDS))));
   }
   uidsAfter(afterUid: number): Promise<number[]> {
-    if (!Number.isSafeInteger(afterUid) || afterUid < 0 || afterUid >= 0xffffffff) return Promise.reject(Object.assign(new Error('Invalid IMAP UID cursor'), { code: 'MAIL_INVALID_UID' }));
+    if (!Number.isSafeInteger(afterUid) || afterUid < 0 || afterUid >= 0xffffffff) return Promise.reject(new MailTransportError('MAIL_INVALID_UID', 'Invalid IMAP UID cursor'));
     return this.operation<number[]>(finish => this.connection.imap.search([['UID', `${afterUid + 1}:*`]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, [...new Set((uids || []).map(Number).filter(uid => Number.isSafeInteger(uid) && uid > afterUid))].sort((a, b) => a - b).slice(0, MAIL_SEARCH_MAX_UIDS))));
   }
   /** Query sizes first; messages exceeding 64MiB become omitted placeholders (advancing lastUid without wedging), and normal messages fetch within the per-request raw-byte budget. */
@@ -231,7 +251,7 @@ class ImapSimpleSession implements MailImapSession {
         });
       });
       fetch.once('error', (error: unknown) => finish(error));
-      fetch.once('end', () => { if (messages !== result.size) finish(Object.assign(new Error('Incomplete IMAP size metadata'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: false })); else finish(undefined, result); });
+      fetch.once('end', () => { if (messages !== result.size) finish(new MailTransportError('MAIL_MESSAGE_SIZE_UNKNOWN', 'Incomplete IMAP size metadata', { missingSize: false })); else finish(undefined, result); });
     });
     const chosen: number[] = [], oversized: MailFetched[] = []; let planned = 0;
     for (const uid of uids) {
@@ -239,8 +259,7 @@ class ImapSimpleSession implements MailImapSession {
       if (!info) continue; // A concurrently deleted UID has no body to import.
       const size = info.size;
       if (!Number.isSafeInteger(size) || size < 0) {
-        throw Object.assign(new Error('Missing RFC822.SIZE'), {
-          code: 'MAIL_MESSAGE_SIZE_UNKNOWN',
+        throw new MailTransportError('MAIL_MESSAGE_SIZE_UNKNOWN', 'Missing RFC822.SIZE', {
           missingSize: true,
           uid,
           seen: info.seen,
@@ -290,7 +309,7 @@ class ImapSimpleSession implements MailImapSession {
                 finish(undefined, [{ uid: chosen[0], seen: info?.seen ?? false, starred: info?.starred ?? false, raw: Buffer.alloc(0), size: received, omitted: OVERSIZED_OMITTED, omittedReason: 'oversized' }]);
                 return;
               }
-              stop(Object.assign(new Error('Raw fetch budget exceeded'), { code: 'MAIL_MESSAGE_TOO_LARGE', liedSize: true }));
+              stop(new MailTransportError('MAIL_MESSAGE_TOO_LARGE', 'Raw fetch budget exceeded', { liedSize: true }));
               return;
             }
             chunks.push(Buffer.from(chunk));
@@ -329,8 +348,7 @@ class ImapSimpleSession implements MailImapSession {
                     omittedReason: 'empty_body',
                   });
                 } else {
-                  stop(Object.assign(new Error('Unexpected empty IMAP message body'), {
-                    code: 'MAIL_EMPTY_BODY_UNEXPECTED',
+                  stop(new MailTransportError('MAIL_EMPTY_BODY_UNEXPECTED', 'Unexpected empty IMAP message body', {
                     uid,
                     expectedSize,
                   }));
@@ -348,7 +366,7 @@ class ImapSimpleSession implements MailImapSession {
     return [...oversized, ...fetched].sort((a, b) => a.uid - b.uid);
   }
   hasMessageId(messageId: string): Promise<boolean> {
-    if (!this.isValidMessageId(messageId)) return Promise.reject(Object.assign(new Error('邮件标识无效，请在原邮箱核对'), { code: 'MAIL_STATE_AMBIGUOUS' }));
+    if (!this.isValidMessageId(messageId)) return Promise.reject(new MailTransportError('MAIL_STATE_AMBIGUOUS', '邮件标识无效，请在原邮箱核对'));
     return this.operation<boolean>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, Array.isArray(uids) && uids.length > 0)));
   }
   append(path: string, raw: Buffer) {
@@ -369,11 +387,11 @@ export const mailTls = (servername: string, insecureTls: boolean) => ({ serverna
  */
 type Stage = 'connect' | 'login' | 'send';
 function smtpSession(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, deliver?: { envelope: { from: string; to: string[] }; raw: Buffer }, signal?: AbortSignal): Promise<MailSendResult> {
-  if (signal?.aborted) return Promise.reject(Object.assign(new Error('SMTP operation timed out'), { code: 'ETIMEDOUT', mailStage: 'connect' as Stage, mailReplied: false }));
+  if (signal?.aborted) return Promise.reject(new MailTransportError('ETIMEDOUT', 'SMTP operation timed out', { mailStage: 'connect', mailReplied: false }));
   const connection = new SMTPConnection({ host: config.smtpHost, port: config.smtpPort, secure: config.smtpSecure, requireTLS: !config.smtpSecure, ...(config.smtpServername && !isIP(config.smtpServername) ? { servername: config.smtpServername } : {}), tls: mailTls(config.smtpServername || config.smtpHost, insecureTls), connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 60000, logger: false, debug: false } as any);
   let stage: Stage = 'connect', settled = false;
   return new Promise((resolve, reject) => {
-    const onAbort = () => finish(Object.assign(new Error('SMTP operation timed out'), { code: 'ETIMEDOUT' }));
+    const onAbort = () => finish(new MailTransportError('ETIMEDOUT', 'SMTP operation timed out'));
     const finish = (error: any, info?: MailSendResult, replied = false) => {
       if (settled) return; settled = true;
       signal?.removeEventListener('abort', onAbort);
@@ -382,7 +400,7 @@ function smtpSession(config: MailConnectTarget, secret: MistMailSecret, insecure
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     connection.on('error', (error: any) => finish(error));
-    connection.once('end', () => finish(Object.assign(new Error('Connection closed unexpectedly'), { code: 'ECONNECTION' })));
+    connection.once('end', () => finish(new MailTransportError('ECONNECTION', 'Connection closed unexpectedly')));
     connection.connect(() => {
       if (settled) return;
       stage = 'login';
@@ -400,12 +418,12 @@ function smtpSession(config: MailConnectTarget, secret: MistMailSecret, insecure
 }
 
 function tlsRequiredError(): Error {
-  return Object.assign(new Error('IMAP server did not upgrade to TLS via STARTTLS; refusing plaintext login'), { code: 'MAIL_TLS_REQUIRED', source: 'tls' });
+  return new MailTransportError('MAIL_TLS_REQUIRED', 'IMAP server did not upgrade to TLS via STARTTLS; refusing plaintext login', { source: 'tls' });
 }
 
 /** Connect non-implicit-TLS IMAP with mandatory STARTTLS upgrade: refuses LOGIN/AUTHENTICATE and ready unless socket is TLS-encrypted. */
 async function connectImapWithRequiredStartTls(options: Record<string, any>, signal?: AbortSignal): Promise<any> {
-  if (signal?.aborted) throw Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' });
+  if (signal?.aborted) throw new MailTransportError('ETIMEDOUT', 'IMAP connection timed out');
   // Lazy load so implicit-TLS tests mocking only `imap-simple` do not require `imap` directly.
   const imapModule: any = await import('imap');
   const Imap = imapModule.default ?? imapModule;
@@ -449,7 +467,7 @@ async function connectImapWithRequiredStartTls(options: Record<string, any>, sig
       destroySocket();
       reject(error);
     };
-    const onAbort = () => failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' }));
+    const onAbort = () => failConnect(new MailTransportError('ETIMEDOUT', 'IMAP connection timed out'));
     const onError = (error: unknown) => failConnect(error);
     const onEnd = () => failConnect(new Error('Connection ended unexpectedly'));
     const onClose = () => failConnect(new Error('Connection closed unexpectedly'));
@@ -485,7 +503,7 @@ async function connectImapWithRequiredStartTls(options: Record<string, any>, sig
     imap.once('close', onClose);
     imap.once('end', onEnd);
     signal?.addEventListener('abort', onAbort, { once: true });
-    if (signal?.aborted) { failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' })); return; }
+    if (signal?.aborted) { failConnect(new MailTransportError('ETIMEDOUT', 'IMAP connection timed out')); return; }
     imap.connect();
     parser = imap._parser;
     if (settled) return;
@@ -496,7 +514,7 @@ async function connectImapWithRequiredStartTls(options: Record<string, any>, sig
 
 /** Connect implicit-TLS (IMAPS) with signal-bound abort that immediately destroys the underlying socket and timers. */
 async function connectImapWithImplicitTls(options: Record<string, any>, signal: AbortSignal): Promise<any> {
-  if (signal.aborted) throw Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' });
+  if (signal.aborted) throw new MailTransportError('ETIMEDOUT', 'IMAP connection timed out');
   const imapModule: any = await import('imap');
   const Imap = imapModule.default ?? imapModule;
   const imap = new Imap({ ...options, tls: true, autotls: 'never' });
@@ -527,14 +545,14 @@ async function connectImapWithImplicitTls(options: Record<string, any>, signal: 
       destroySocket();
       reject(error);
     };
-    const onAbort = () => failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' }));
+    const onAbort = () => failConnect(new MailTransportError('ETIMEDOUT', 'IMAP connection timed out'));
     const onError = (error: unknown) => failConnect(error);
     const onEnd = () => failConnect(new Error('Connection ended unexpectedly'));
     const onClose = () => failConnect(new Error('Connection closed unexpectedly'));
     const onReady = () => {
       if (settled) return;
       if (signal.aborted) {
-        failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' }));
+        failConnect(new MailTransportError('ETIMEDOUT', 'IMAP connection timed out'));
         return;
       }
       settled = true;
@@ -548,7 +566,7 @@ async function connectImapWithImplicitTls(options: Record<string, any>, signal: 
     imap.once('close', onClose);
     imap.once('end', onEnd);
     signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) { failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' })); return; }
+    if (signal.aborted) { failConnect(new MailTransportError('ETIMEDOUT', 'IMAP connection timed out')); return; }
     try { imap.connect(); } catch (error) { failConnect(error); }
   });
 }
@@ -570,7 +588,7 @@ export const imapSmtpTransport: MailTransport = {
       if (signal?.aborted) {
         try { connection.imap?._sock?.destroy?.(); } catch { /* closed */ }
         try { connection.imap?.destroy?.(); } catch { /* closed */ }
-        throw Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' });
+        throw new MailTransportError('ETIMEDOUT', 'IMAP connection timed out');
       }
       return new ImapSimpleSession(connection);
     }, { signal });

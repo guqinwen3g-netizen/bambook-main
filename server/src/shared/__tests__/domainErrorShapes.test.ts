@@ -751,6 +751,7 @@ describe('★ 全仓 error class 普查：所有类逐个核定，新增类必�
     'StreamTimeoutError', // LLM 流式首包/空闲超时控制错（内部未导出，固定枚举消息，同文件 instanceof 处理）。
     'ExceptionAbortError', // exceptionService 事务内回滚控制错（内部未导出，携带结构化 ExceptionResult，同文件捕获返回）。
     'MailCredentialError', // 邮箱凭据加解密与存储内部错（带 code 与安全中文文案，由邮件服务按码分类）。
+    'MailTransportError', // IMAP/SMTP 传输层协议/超时内部错（带 code 与阶段/元数据，由邮件服务按码分类，不直出 HTTP 边界）。
     'PlatformModelTimeout', // 平台任务 worker 模型超时控制错（内部未导出，同文件 instanceof 转为 model_timeout 重试状态）。
     'PlatformTaskAbortedError', // 平台任务中止控制错（name='AbortError'，携带固定枚举 reason，不出 HTTP 边界）。
     'FabricCostError', // 纯确定性面料核价校验错（带 code 与中文业务文案，由 mistPlatform/agentMcp 按 instanceof 捕获转业务失败）。

@@ -36,8 +36,8 @@ const SERVER = path.resolve(HERE, '..', '..', '..');       // server/
 // 收敛一个文件就删掉它那一行；新增站点会让这里对不上 = 红。
 const RAW_MESSAGE_LEAK_BASELINE: Record<string, number> = {
   // 2026-11-06 重新冻结：本守卫在 main 上因缺私有验收产物无法加载，期间以下保留文件的计数未被跟踪。逐处核对均为有意透传的业务拒绝文案（OrganizationError / CompanyAccessError / 校验结果 / 业务错误），不含驱动或 SQL 原文。
-  // 2026-12-19：核对 admin/route.ts（5）与 auth/route.ts（7）全部为受控业务/校验错误；platformTaskWorker.ts 与 secretPolicy.ts 已改为解构。
-  'src/admin/route.ts': 5,
+  // 2026-12-28：admin/route.ts 的 5 处 RoleWriteRejectedError 统一经 sendRoleWriteRejected 输出，降至 4（仅 parseRoleText(2) + buildAuditLogQuery(2)）。
+  'src/admin/route.ts': 4,
   'src/auth/route.ts': 7,
   'src/orders/orderLifecycleService.ts': 2,
 
@@ -104,7 +104,7 @@ const TRUTH_FILE_SITE_LEAKS: Record<string, number> = {
   // 2026-11-06 重新冻结：本守卫在 main 上因缺私有验收产物无法加载，期间以下保留文件的计数未被跟踪。逐处核对均为有意透传的业务拒绝文案（OrganizationError / CompanyAccessError / 校验结果 / 业务错误），不含驱动或 SQL 原文。
   // V1: existing deterministic validation results moved across classifications
   // after real safe catch integration. None reads a caught SQL/driver message.
-  'src/admin/route.ts': 5, // RoleWriteRejectedError(1), parseRoleText(2), buildAuditLogQuery(2) 均为受控业务/校验文案。
+  'src/admin/route.ts': 4, // parseRoleText(2), buildAuditLogQuery(2) 均为受控校验文案；RoleWriteRejectedError 已收口至 sendRoleWriteRejected。
   'src/auth/route.ts': 7, // 2026-12-19 移入：CompanyAccessError(4), verification.issueCode(1), verification.verifyCode(2) 均为受控业务文案。
   'src/platform/route.ts': 3, // 2026-12-19 移入：CompanyAccessError(2), SEAT_LIMIT_BELOW_USAGE(1) 均为受控业务文案。
   // ★ 2026-09-23 v3.03（S0-A2 文案线）：这两文件为接真源 import 了 shared/routeError ⇒ 从未接真源表挪到这里。
@@ -250,7 +250,7 @@ it('★ 未接真源的那一半（B22 欠债本体）只许减不许增，且�
     const stale = Object.entries(TRUTH_FILE_SITE_LEAKS).filter(([f, n]) => (actual[f] ?? 0) < n)
       .map(([f, n]) => `${f}: 基线 ${n} → 实际 ${actual[f] ?? 0}`);
     expect(stale, `已经核准/改接了就同步删掉那一行（留着会把下一次回潮算成正常）：${JSON.stringify(stale)}`).toEqual([]);
-    expect(Object.values(actual).reduce((a, b) => a + b, 0), '候选清单总数').toBe(21); // 2026-12-19 auth/route.ts(7)、platform/route.ts(3) 移入且 admin/route.ts 修正为 5（原 10）。
+    expect(Object.values(actual).reduce((a, b) => a + b, 0), '候选清单总数').toBe(20); // 2026-12-28 admin/route.ts 收口 RoleWriteRejectedError(5→4)，总量 21→20。
     // 阳性对照：**同一个文件里**既有收敛完成态又有原始取用时，本判据必须只放过前者、仍数到后者
     expect(countLeaksIn([
       "import { safeRouteError } from '../shared/routeError';",
@@ -274,7 +274,7 @@ it('★ 未接真源的那一半（B22 欠债本体）只许减不许增，且�
   it('★ 基线自身不是空表（空表 = 恒绿 = 没守卫）', () => {
     const total = Object.values(RAW_MESSAGE_LEAK_BASELINE).reduce((a, b) => a + b, 0);
     const unfiltered = Object.values(UNFILTERED_LEAK_BASELINE).reduce((a, b) => a + b, 0);
-    expect(total).toBe(28); // 2026-12-19 修正 admin(4→5) 与 auth(3→7) 基线（原 23）。
+    expect(total).toBe(27); // 2026-12-28 admin/route.ts 收口 RoleWriteRejectedError(5→4)，总量 28→27。
     expect(Object.keys(RAW_MESSAGE_LEAK_BASELINE).length).toBe(11); // 2026-11-09 五个旧服务文件删除（原 16）。
     // 114 / 38：2026-09-22 v2.73 清掉 `systemConfigRoute` 的 3 处后同步（那批只同步了根侧那把尺，server 侧这三份基线漏改 ⇒ server 全量当场红）。
 // 105 / 39：2026-09-21 G-4 起 原口径 ↓ `invoiceMutationService` 因 import 真源而被分类到另一侧

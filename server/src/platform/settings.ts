@@ -47,7 +47,7 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
     try {
       if (!await authorize(req, res)) return;
       const pagination = parseListPagination(req.query as Record<string, unknown>, DEFAULT_LIST_TAKE, MAX_LIST_TAKE);
-      if (!pagination.ok) { res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message: pagination.message }); return; }
+      if (!pagination.ok) { const { message } = pagination; res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message }); return; }
       const rows = await db.userAccount.findMany({
         where: { platformRole: 'platform_admin', deletedAt: null, companyMembers: { none: {} }, roles: { none: {} } },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],

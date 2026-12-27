@@ -42,6 +42,11 @@ function genId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function rejectInvalidInput(res: Response, failure: { message: string }, error = 'VALIDATION_FAILED') {
+  const { message } = failure;
+  return res.status(400).json({ ok: false, error, message });
+}
+
 function asOptionalQueryString(
   value: unknown,
   label: string,
@@ -383,11 +388,11 @@ export function createHRRouter(options: HRRouterOptions) {
       const { name, description, leaderId, departmentId } = req.body || {};
       const fieldCheck = validateTeamNameAndDescription(name, description, { nameRequired: true });
       if (!fieldCheck.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: fieldCheck.message });
+        return rejectInvalidInput(res, fieldCheck);
       }
       const leaderCheck = validateOptionalLeaderId(leaderId);
       if (!leaderCheck.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: leaderCheck.message });
+        return rejectInvalidInput(res, leaderCheck);
       }
       if (!(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
@@ -458,11 +463,11 @@ export function createHRRouter(options: HRRouterOptions) {
       }
       const fieldCheck = validateTeamNameAndDescription(name, description, { nameRequired: false });
       if (!fieldCheck.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: fieldCheck.message });
+        return rejectInvalidInput(res, fieldCheck);
       }
       const leaderCheck = validateOptionalLeaderId(leaderId);
       if (!leaderCheck.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: leaderCheck.message });
+        return rejectInvalidInput(res, leaderCheck);
       }
       const normalizedName = fieldCheck.normalizedName;
       const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true } });
@@ -540,7 +545,7 @@ export function createHRRouter(options: HRRouterOptions) {
     const extracted = extractDissolveExpectedUpdatedAt(req);
     if (!extracted.ok) {
       if (!actor) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '解散小组需登录' });
-      return res.status(400).json({ ok: false, error: 'INVALID_INPUT', message: extracted.message });
+      return rejectInvalidInput(res, extracted, 'INVALID_INPUT');
     }
     const result = await teamShareSvc.dissolveTeam(actor, req.params.id, req.ip, extracted.value);
     if (!result.ok) {
@@ -566,7 +571,7 @@ export function createHRRouter(options: HRRouterOptions) {
     const extracted = extractDissolveExpectedUpdatedAt(req);
     if (!extracted.ok) {
       if (!actor) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '解散小组需登录' });
-      return res.status(400).json({ ok: false, error: 'INVALID_INPUT', message: extracted.message });
+      return rejectInvalidInput(res, extracted, 'INVALID_INPUT');
     }
     const result = await teamShareSvc.dissolveTeam(actor, req.params.id, req.ip, extracted.value);
     if (!result.ok) {
@@ -590,14 +595,14 @@ export function createHRRouter(options: HRRouterOptions) {
       }
       const activeOnlyParam = asOptionalQueryString(req.query.activeOnly, 'activeOnly', 16);
       if (!activeOnlyParam.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: activeOnlyParam.message });
+        return rejectInvalidInput(res, activeOnlyParam);
       }
       if (activeOnlyParam.value !== undefined && activeOnlyParam.value !== 'true' && activeOnlyParam.value !== 'false') {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'activeOnly 参数仅支持 true 或 false。' });
       }
       const limitParam = parseOptionalPositiveIntQuery(req.query.limit, 'limit');
       if (!limitParam.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: limitParam.message });
+        return rejectInvalidInput(res, limitParam);
       }
       const team = await prisma.team.findFirst({
         where: { id: req.params.id },
@@ -832,7 +837,7 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['status', 'deptId', 'q']);
       if (!parsed.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+        return rejectInvalidInput(res, parsed);
       }
       const employees = await employment(req).listProfiles(parsed.values);
       res.json({ ok: true, employees });
@@ -875,11 +880,11 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['userId', 'type']);
       if (!parsed.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+        return rejectInvalidInput(res, parsed);
       }
       const parsedLimit = parseOptionalPositiveIntQuery(req.query.limit, 'limit');
       if (!parsedLimit.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsedLimit.message });
+        return rejectInvalidInput(res, parsedLimit);
       }
       const events = await employment(req).listEmploymentEvents({ ...parsed.values, limit: parsedLimit.value });
       res.json({ ok: true, events });
@@ -905,7 +910,7 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['userId', 'month', 'date', 'status']);
       if (!parsed.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+        return rejectInvalidInput(res, parsed);
       }
       const records = await hr.listAttendance(parsed.values);
       res.json({ ok: true, records });
@@ -919,7 +924,7 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const monthParam = asOptionalQueryString(req.query.month, 'month');
       if (!monthParam.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: monthParam.message });
+        return rejectInvalidInput(res, monthParam);
       }
       const summary = await hr.attendanceSummary(monthParam.value ?? '');
       res.json({ ok: true, summary });
@@ -957,7 +962,7 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['userId', 'status']);
       if (!parsed.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+        return rejectInvalidInput(res, parsed);
       }
       const requests = await hr.listLeaveRequests(parsed.values);
       res.json({ ok: true, requests });
@@ -1128,7 +1133,7 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['cycleId', 'userId', 'status']);
       if (!parsed.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+        return rejectInvalidInput(res, parsed);
       }
       const reviews = await hr.listPerformanceReviews(parsed.values);
       res.json({ ok: true, reviews });
@@ -1176,7 +1181,7 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const statusParam = asOptionalQueryString(req.query.status, 'status');
       if (!statusParam.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: statusParam.message });
+        return rejectInvalidInput(res, statusParam);
       }
       const courses = await hr.listTrainingCourses({ status: statusParam.value });
       res.json({ ok: true, courses });
@@ -1217,7 +1222,7 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['courseId', 'userId']);
       if (!parsed.ok) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+        return rejectInvalidInput(res, parsed);
       }
       const enrollments = await hr.listEnrollments(parsed.values);
       res.json({ ok: true, enrollments });

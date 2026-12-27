@@ -236,7 +236,8 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     if (!admin) return;
     const pagination = parseListPagination(req.query as Record<string, unknown>, PLATFORM_LIST_DEFAULT_TAKE, PLATFORM_LIST_MAX_TAKE);
     if (!pagination.ok) {
-      return res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message: pagination.message });
+      const { message } = pagination;
+      return res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message });
     }
     try {
       const rows = await options.prisma.company.findMany({
@@ -456,7 +457,8 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
     const pagination = parseListPagination(req.query as Record<string, unknown>, PLATFORM_LIST_DEFAULT_TAKE, PLATFORM_LIST_MAX_TAKE);
     if (!pagination.ok) {
-      return res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message: pagination.message });
+      const { message } = pagination;
+      return res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message });
     }
     try {
       const rows = await options.prisma.companyMember.findMany({

@@ -1008,7 +1008,8 @@ export function createAuthRouter(options: AuthRouterOptions) {
         : await applyPasswordChange(options.prisma);
       if (!txResult.ok) {
         if (txResult.clearCookie) clearSessionCookie(res);
-        return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.message });
+        const { status, error, message } = txResult;
+        return res.status(status).json({ ok: false, error, message });
       }
       invalidateAccountStatusCache(payload.userId);
       if (typeof options.prisma.auditLog?.create === 'function') {

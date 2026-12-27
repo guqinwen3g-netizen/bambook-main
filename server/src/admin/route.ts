@@ -62,6 +62,11 @@ function deletionStamp(): bigint {
   return BigInt(Date.now());
 }
 
+function sendRoleWriteRejected(res: Response, error: RoleWriteRejectedError) {
+  const { statusCode, code, message } = error;
+  return res.status(statusCode).json({ ok: false, error: code, message });
+}
+
 /**
  * async 路由统一错误兜底（P1 DoS 面修复）：
  * Express 4 不捕获 async handler 的 rejected promise，Prisma 异常（如假 ID 触发 P2025）
@@ -492,7 +497,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.get('/users', withRouteErrorGuard(async (req: Request, res: Response) => {
     const pagination = parseListPagination(req.query as Record<string, unknown>, ADMIN_USER_DEFAULT_TAKE, ADMIN_USER_MAX_TAKE);
     if (!pagination.ok) {
-      return res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message: pagination.message });
+      const { message } = pagination;
+      return res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message });
     }
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
     const companyId = actorCompanyId(req);
@@ -1180,7 +1186,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       });
     } catch (e: any) {
       if (e instanceof RoleWriteRejectedError) {
-        return res.status(e.statusCode).json({ ok: false, error: e.code, message: e.message });
+        return sendRoleWriteRejected(res, e);
       }
       throw e;
     }
@@ -1545,7 +1551,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       });
     } catch (e: any) {
       if (e instanceof RoleWriteRejectedError) {
-        return res.status(e.statusCode).json({ ok: false, error: e.code, message: e.message });
+        return sendRoleWriteRejected(res, e);
       }
       throw e;
     }
@@ -1608,7 +1614,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       });
     } catch (e: any) {
       if (e instanceof RoleWriteRejectedError) {
-        return res.status(e.statusCode).json({ ok: false, error: e.code, message: e.message });
+        return sendRoleWriteRejected(res, e);
       }
       throw e;
     }
@@ -1664,7 +1670,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       });
     } catch (e: any) {
       if (e instanceof RoleWriteRejectedError) {
-        return res.status(e.statusCode).json({ ok: false, error: e.code, message: e.message });
+        return sendRoleWriteRejected(res, e);
       }
       throw e;
     }
@@ -2003,7 +2009,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       });
     } catch (e: any) {
       if (e instanceof RoleWriteRejectedError) {
-        return res.status(e.statusCode).json({ ok: false, error: e.code, message: e.message });
+        return sendRoleWriteRejected(res, e);
       }
       throw e;
     }

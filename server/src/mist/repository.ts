@@ -25,6 +25,7 @@ import { createMistState as defaultCreateMistState, type MistState, type MistCom
 import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import { freshMistAuthority, type FreshAuthority } from './authority';
 import { fail, MistApiError } from './errors';
+import { httpStatusOfCode } from '../shared/errorCodes';
 import { mistApprovalAuthority, mistQcTransferAuthority } from './context';
 import {parseOrderMainApprovalSource,type SubmittedOrderMain} from '../shared/mistOrderApprovalSource';
 import {CompanyAccessError} from '../auth/companyAccess';
@@ -3585,7 +3586,10 @@ export class MistRepository {
           result: canViewCost ? result : maskFabricCostCalcResult(result, { includeQuoteComparison: canSeeSupplierQuote }),
         };
       } catch (error) {
-        if (error instanceof FabricCostError) fail(error.code || 'VALIDATION', error.message, error.code === 'NOT_FOUND' ? 404 : 422);
+        if (error instanceof FabricCostError) {
+          const code = error.code || 'VALIDATION';
+          fail(code, error.message, httpStatusOfCode(code));
+        }
         throw error;
       }
     });
