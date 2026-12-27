@@ -43,14 +43,20 @@ describe.runIf(url)('independent company administration and explicit onboarding'
   await db.permission.deleteMany({where:{id:'users-admin-'+key}});
   await db.role.deleteMany({where:{id:{in:templates}}});await db.$disconnect();
  });
- it('opens an ordinary company with a salesperson administrator and an explicitly supplied initial password',async()=>{
+ it('opens an ordinary company with an explicit administrator, rejects direct top-level salesperson binding, and assigns sales inside a business department',async()=>{
   const email='operator-'+key+'@example.invalid';
-  const result=await post({name:'青屿纺织服饰',slug:'operator-'+key,ownerName:'公司操作员',ownerEmail:email,ownerRoleCode:'role-sales',deliveryMode:'password',initialPassword:password});
+  const rejectedSales=await post({name:'青屿纺织服饰',slug:'operator-'+key,ownerName:'公司操作员',ownerEmail:email,ownerRoleCode:'role-sales',deliveryMode:'password',initialPassword:password});
+  expect(rejectedSales.status).toBe(400);expect(rejectedSales.body.error).toBe('INVALID_ROLE');
+  expect(await db.company.count({where:{slug:'operator-'+key}})).toBe(0);
+  const result=await post({name:'青屿纺织服饰',slug:'operator-'+key,ownerName:'公司操作员',ownerEmail:email,deliveryMode:'password',initialPassword:password});
   expect(result.status).toBe(201);operatorId=result.body.owner.id;operatorCompany=result.body.company.id;users.push(operatorId);companies.push(operatorCompany);
   expect(result.body.invitation.status).toBe('manual');expect(JSON.stringify(result.body)).not.toContain(password);
   const company=await db.company.findUnique({where:{id:operatorCompany}});expect(company?.settings).toMatchObject({administratorIds:[operatorId]});
+  const root=await db.department.findFirstOrThrow({where:{companyId:operatorCompany,parentId:null}});
+  const salesDept='sales-dept-'+key;
+  await db.department.create({data:{id:salesDept,name:'成衣业务部',companyId:operatorCompany,parentId:root.id,metadata:{businessAttributes:['garment_business','fabric_business']}}});
+  await db.userRole.create({data:{id:randomUUID(),userId:operatorId,roleId:'role-sales@'+operatorCompany,departmentId:salesDept}});
   const roles=await db.userRole.findMany({where:{userId:operatorId},include:{role:true}});expect(roles.map(row=>row.role.code)).toEqual(['role-sales']);
-  const member=await db.companyMember.findUnique({where:{companyId_userId:{companyId:operatorCompany,userId:operatorId}}});expect(member?.jobTitle).toBe('业务员');
   const login=await request(app).post('/auth/login').send({email,password});expect(login.status).toBe(200);operatorToken=login.body.token;
   const payload=auth.verifyToken(operatorToken);expect(payload.companyId).toBe(operatorCompany);expect(payload.globalBusinessScope).toBe(false);expect(payload.roles).not.toContain('owner');
   const audit=await db.auditLog.findFirst({where:{action:'platform.company.create',targetId:operatorCompany}});expect(JSON.stringify(audit)).not.toContain(password);

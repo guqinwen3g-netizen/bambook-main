@@ -34,8 +34,9 @@ describe.skipIf(!url)('company-scoped audit log and approval authority on Postgr
       await db.role.create({ data: { id: `role-super-admin@${companies[i]}`, companyId: companies[i], code: 'role-super-admin', name: `Owner ${i} ${key}`, isSystem: true } });
       for (const id of [owners[i], members[i]]) await db.companyMember.create({ data: { companyId: companies[i], userId: id } });
       await db.userRole.create({ data: { id: randomUUID(), userId: owners[i], roleId: `role-super-admin@${companies[i]}` } });
-      // 订单主审批资格要求订单写入权限：成员按业务岗位持有 orders:write。
+      // 订单主审批资格要求订单写入权限：总经理与业务员均按公司角色持有 orders:write（与真实 provisionCompanyRoles 一致）。
       const salesRole = `role-sales-${key}@${companies[i]}`, orderWrite = await db.permission.upsert({ where: { scope: 'orders:write' }, create: { id: 'perm-orders-write', scope: 'orders:write' }, update: {} });
+      await db.rolePermission.create({ data: { id: randomUUID(), roleId: `role-super-admin@${companies[i]}`, permissionId: orderWrite.id } });
       await db.role.create({ data: { id: salesRole, companyId: companies[i], name: `Sales ${i} ${key}`, isSystem: false } });
       await db.rolePermission.create({ data: { id: randomUUID(), roleId: salesRole, permissionId: orderWrite.id } });
       const root = `dept-root-${key}-${i}`, dept = `dept-sales-${key}-${i}`; await db.department.create({ data: { id: root, companyId: companies[i], name: `Root ${i} ${key}` } });
@@ -132,9 +133,13 @@ describe.skipIf(!url)('company-scoped audit log and approval authority on Postgr
     await expect(db.orderApprovalAuthority.create({ data: { companyId: companies[0], userId: members[0], businessLine: 'fabric', createdBy: legacy } })).rejects.toMatchObject({ code: 'P2002' });
     await db.companyMember.create({ data: { companyId: companies[1], userId: members[0] } });
     await db.orderApprovalAuthority.create({ data: { companyId: companies[1], userId: members[0], businessLine: 'fabric', createdBy: legacy, active: false } });
-    const r = await request(legacyApp).put('/api/admin/order-approval-authorities/garment').set('Authorization', bearer(null)).send({ userIds: [legacy] });
-    expect(r.status).toBe(200);
+    // 多租户环境下，无公司上下文的全局修改必须被 fail-closed 拒绝（403）；公司级重复保存保持幂等唯一。
+    const unscopedWrite = await request(legacyApp).put('/api/admin/order-approval-authorities/garment').set('Authorization', bearer(null)).send({ userIds: [legacy] });
+    expect(unscopedWrite.status).toBe(403);
     expect(await db.orderApprovalAuthority.count({ where: { userId: legacy, businessLine: 'garment', companyId: null } })).toBe(1);
+    const idempotent = await request(app).put('/api/admin/order-approval-authorities/fabric').set('Authorization', bearer(0)).send({ userIds: [members[0]] });
+    expect(idempotent.status).toBe(200);
+    expect(await db.orderApprovalAuthority.count({ where: { userId: members[0], businessLine: 'fabric', companyId: companies[0] } })).toBe(1);
   });
 });
 

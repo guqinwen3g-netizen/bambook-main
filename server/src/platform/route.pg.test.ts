@@ -17,9 +17,16 @@ describe.skipIf(!url)('platform lifecycle on PostgreSQL',()=>{
  it('suspended company cannot add members',async()=>{expect((await call('patch',`/companies/${companyId}`).send({status:'suspended'})).status).toBe(200);expect((await call('post',`/companies/${companyId}/members`).send({email:guest+'@example.invalid'})).status).toBe(409);expect((await call('patch',`/companies/${companyId}`).send({status:'active'})).status).toBe(200);});
  it('removal is reflected in effective member count and can be restored',async()=>{expect((await call('delete',`/companies/${companyId}/members/${guest}`)).status).toBe(200);const list=await call('get','/companies');expect(list.body.companies.find((c:any)=>c.id===companyId).members).toBe(1);expect((await call('post',`/companies/${companyId}/members`).send({email:guest+'@example.invalid'})).status).toBe(200);});
  it('platform staff cannot become a customer owner or member',async()=>{expect((await call('post','/companies').send({name:'Invalid mixed account',slug:'mixed-'+key,ownerEmail:admin+'@example.invalid'})).status).toBe(403);expect((await call('post',`/companies/${companyId}/members`).send({email:admin+'@example.invalid'})).status).toBe(403);});
- it('rejects malformed and non-platform credentials',async()=>{const t=createAuthService().signToken({userId:guest,roles:['owner'],permissions:['*'],departmentIds:[]});expect((await request(app).get('/api/platform/companies').set('Authorization','Bearer '+t)).status).toBe(403);});
+ it('rejects malformed, revoked and non-platform credentials',async()=>{
+  const stale=createAuthService().signToken({userId:guest,roles:['owner'],permissions:['*'],departmentIds:[]});
+  expect((await request(app).get('/api/platform/companies').set('Authorization','Bearer '+stale)).status).toBe(401);
+  const current=await db.userAccount.findUniqueOrThrow({where:{id:guest}});
+  const t=createAuthService().signToken({userId:guest,roles:['owner'],permissions:['*'],departmentIds:[],credentialVersion:(current.metadata as any)?.credentialVersion});
+  expect((await request(app).get('/api/platform/companies').set('Authorization','Bearer '+t)).status).toBe(403);
+ });
  it('protects platform settings, personnel and logs from company accounts',async()=>{
-  const t=createAuthService().signToken({userId:guest,roles:['owner'],permissions:['*'],departmentIds:[]});
+  const current=await db.userAccount.findUniqueOrThrow({where:{id:guest}});
+  const t=createAuthService().signToken({userId:guest,roles:['owner'],permissions:['*'],departmentIds:[],credentialVersion:(current.metadata as any)?.credentialVersion});
   expect((await request(app).post('/api/platform/staff').set('Authorization','Bearer '+t).send({displayName:'No',email:'no@example.invalid'})).status).toBe(403);
   for(const path of ['/settings','/staff','/audit'])expect((await request(app).get('/api/platform'+path).set('Authorization','Bearer '+t)).status).toBe(403);
   expect((await request(app).patch('/api/platform/settings').set('Authorization','Bearer '+t).send({plan:'no',seatLimit:null,version:0})).status).toBe(403);

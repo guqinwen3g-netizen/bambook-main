@@ -37,15 +37,17 @@ describe('W65-Fix-A normalizeGuardPath and guard parity', () => {
     expect((await request(app).get('/api/Platform/companies/').set('Host', 'bambook.sylway.cloud')).status).toBe(403);
   });
 
-  it('blocks mixed-case /Overview and /Grants in tenantSurfaceGuard', () => {
-    const run = (path: string) => {
+  it('blocks mixed-case /Overview and non-GET /Grants while allowing company-scoped GET /hr/teams/:id/grants', () => {
+    const run = (path: string, method = 'GET') => {
       const res: any = { status: vi.fn(() => res), json: vi.fn(() => res) };
       const next = vi.fn();
-      tenantSurfaceGuard({ path, method: 'GET', actor: { companyId: 'co-1' } } as any, res, next);
+      tenantSurfaceGuard({ path, method, actor: { companyId: 'co-1' } } as any, res, next);
       return next.mock.calls.length ? 'next' : res.json.mock.calls[0][0].error;
     };
     expect(run('/hr/teams/t1/Overview')).toBe('TENANT_ROUTE_UNAVAILABLE');
-    expect(run('/hr/teams/t1/Grants/')).toBe('TENANT_ROUTE_UNAVAILABLE');
+    expect(run('/hr/teams/t1/Grants/', 'POST')).toBe('TENANT_ROUTE_UNAVAILABLE');
+    expect(run('/hr/teams/t1/Grants', 'DELETE')).toBe('TENANT_ROUTE_UNAVAILABLE');
+    expect(run('/hr/teams/t1/Grants/', 'GET')).toBe('next');
     expect(run('/HR/Departments/')).toBe('next');
     expect(run('/Admin/Permissions/')).toBe('next');
   });

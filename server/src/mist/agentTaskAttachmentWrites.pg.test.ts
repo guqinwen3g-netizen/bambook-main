@@ -48,15 +48,13 @@ describe.skipIf(!url)('real PostgreSQL task attachment writes', () => {
   const taskInput = () => ({requestId:randomUUID(),name:'核对原件',instructions:'只读核对原件。'});
   const attachments = [{name:'source.txt',mimeType:'text/plain',bytes:Buffer.from('synthetic source')}];
 
-  it('stores one original when both submissions initially see no receipt', async () => {
+  it('stores one original when concurrent submissions share the same requestId under advisory lock', async () => {
     const prisma = database();
-    let reads=0, open!:()=>void;
-    const both=new Promise<void>(resolve=>{open=resolve;});
-    const extended=prisma.$extends({query:{mistCommandReceipt:{async findUnique({args,query}){
-      const result=await query(args);
-      if(!result&&args.where.workspaceId_requestId?.requestId.startsWith(TASK_PREFIX+'create:')&&reads<2){
-        if(++reads===2)open();
-        await both;
+    let reads = 0;
+    const extended = prisma.$extends({query:{mistCommandReceipt:{async findUnique({args,query}){
+      const result = await query(args);
+      if (args.where.workspaceId_requestId?.requestId.startsWith(TASK_PREFIX + 'create:')) {
+        reads += 1;
       }
       return result;
     }}}});
@@ -64,7 +62,7 @@ describe.skipIf(!url)('real PostgreSQL task attachment writes', () => {
       const input=taskInput();
       const submit=()=>repo.assignPersonalAgentTask(owner,workspaceId,input,()=> 'bma1_test',undefined,attachments);
       const [first,second]=await Promise.all([submit(),submit()]);
-      expect(reads).toBe(2);
+      expect(reads).toBeGreaterThanOrEqual(2);
       expect(first.id).toBe(second.id);
       const files=await readdir(path.join(directory,workspaceId));
       expect(files).toEqual([first.attachments![0].id]);

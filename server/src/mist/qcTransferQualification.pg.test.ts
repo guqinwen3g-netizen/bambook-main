@@ -39,7 +39,26 @@ describe.skipIf(!url)('QC transfers use current company professional grants on P
  const transfer=async(to:string,actor=sender,extra:Record<string,unknown>={})=>{const row=await raw();return request(app).post('/api/mist/workspaces/'+wid+'/commands').set('Authorization','Bearer '+tokens[actor]).send({requestId:randomUUID(),expectedRevision:row.revision,command:{type:'fulfillment.qc.transfer',payload:{id:taskId,domain:'garment',assigneeId:to,reason:'专业岗位交接',...extra}}});};
  it.each([sales,fabric])('rejects a member without the matching professional scope %s',async id=>{const before=await raw();const r=await transfer(id);expect(r.status).toBe(403);expect(r.body.error.message).toContain('成衣QC权限');expect(await raw()).toEqual(before);});
  it('accepts a qualified receiver and records its current identity and notification',async()=>{const r=await transfer(receiver);expect(r.status).toBe(200);const row=await raw(),state=row.state as any;expect(state.fulfillment.qcTasks.find((t:any)=>t.id===taskId)).toMatchObject({assigneeId:receiver,assignee:receiver,state:'working'});expect(state.notifications.some((n:any)=>n.recipientIds?.includes(receiver))).toBe(true);});
- it('rechecks revoked scope using current grants even with the same cached login',async()=>{expect((await transfer(receiver)).status).toBe(200);expect((await transfer(sender,receiver)).status).toBe(200);await db.rolePermission.deleteMany({where:{roleId:garmentRole,permissionId:garmentPermission}});try{const before=await raw();expect((await transfer(receiver)).status).toBe(403);expect(await raw()).toEqual(before);}finally{await db.rolePermission.create({data:{id:randomUUID(),roleId:garmentRole,permissionId:garmentPermission}});}});
+ it('rechecks revoked scope using current grants even with the same cached login',async()=>{
+  // 部门负责人会自动派生 DEPARTMENT_HEAD_DERIVED_SCOPES（含同域 QC 链），此处验证非负责人成员仅凭岗位持有的 QC 权限被收回后，旧令牌立即 403。
+  const row=await raw(),state=row.state as any,orderId=state.fulfillment.qcTasks[0].source.orderId;
+  state.orders.find((o:any)=>o.id===orderId).ownerId=receiver;
+  await db.mistWorkspace.update({where:{id:wid},data:{state}});
+  await db.department.update({where:{id:dept},data:{headId:null}});
+  try{
+   expect((await transfer(receiver)).status).toBe(200);
+   expect((await transfer(sender,receiver)).status).toBe(200);
+   await db.rolePermission.deleteMany({where:{roleId:garmentRole,permissionId:garmentPermission}});
+   const before=await raw();
+   const denied=await transfer(receiver);
+   expect(denied.status).toBe(403);
+   expect(denied.body.error.message).toContain('成衣QC权限');
+   expect(await raw()).toEqual(before);
+  }finally{
+   if(!await db.rolePermission.findFirst({where:{roleId:garmentRole,permissionId:garmentPermission}}))await db.rolePermission.create({data:{id:randomUUID(),roleId:garmentRole,permissionId:garmentPermission}});
+   await db.department.update({where:{id:dept},data:{headId:receiver}});
+  }
+ });
  it.each([inactive,foreign])('rejects unavailable or other-company receivers without changing the task %s',async id=>{const before=await raw();const r=await transfer(id);expect([403,404,422]).toContain(r.status);expect(await raw()).toEqual(before);});
  it('rejects a professional receiver whose current data scope cannot read the task source',async()=>{await db.department.update({where:{id:dept},data:{headId:null}});try{const before=await raw(),r=await transfer(receiver);expect(r.status).toBe(403);expect(r.body.error.message).toContain('无权访问本任务来源');expect(await raw()).toEqual(before);}finally{await db.department.update({where:{id:dept},data:{headId:receiver}});}});
  it('does not accept receiver qualification claimed in the command payload',async()=>{const before=await raw();const r=await transfer(sales,sender,{qcAssigneeIds:{garment:[sales],fabric:[sales]},permissions:['qc:garment_chain:write']});expect(r.status).toBe(403);expect(await raw()).toEqual(before);});
