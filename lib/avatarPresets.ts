@@ -2,28 +2,51 @@ import { mistPalette } from './avatarColor';
 import { AVATAR_COLORS, patternColorFromSeed } from '../server/src/shared/avatarAppearance';
 import { avatarVariantPreferences } from './avatarVariantPreferences';
 import { Avatar, Style } from '@dicebear/core';
-import definition0 from '@dicebear/styles/blobs.json';
-import definition1 from '@dicebear/styles/disco.json';
-import definition2 from '@dicebear/styles/glass.json';
-import definition3 from '@dicebear/styles/glyphs.json';
-import definition4 from '@dicebear/styles/squircles.json';
-import definition5 from '@dicebear/styles/slice.json';
-import definition6 from '@dicebear/styles/waves.json';
-import definition7 from '@dicebear/styles/weave.json';
-import definition8 from '@dicebear/styles/critters.json';
-import definition9 from '@dicebear/styles/cameo.json';
-import definition10 from '@dicebear/styles/line-face.json';
-import definition11 from '@dicebear/styles/thumbs.json';
-import definition12 from '@dicebear/styles/landscape.json';
 
-import additional0 from '@dicebear/styles/croodles-neutral.json';
-import additional1 from '@dicebear/styles/dylan.json';
-import additional2 from '@dicebear/styles/fun-emoji.json';
-import additional3 from '@dicebear/styles/gaze.json';
-import additional4 from '@dicebear/styles/pixelbot.json';
-import additional5 from '@dicebear/styles/rings.json';
-import additional6 from '@dicebear/styles/stripes.json';
-import additional7 from '@dicebear/styles/planets.json';
+type AvatarStyleDefinition = ConstructorParameters<typeof Style>[0] & {
+  colors?: Record<string, Record<string, unknown>>;
+  meta?: { license?: { name?: string }; creator?: { name?: string } };
+  components?: Parameters<typeof avatarVariantPreferences>[2];
+};
+
+const definitionLoaders: Record<string, () => Promise<{ default: AvatarStyleDefinition }>> = {
+  'blobs': () => import('@dicebear/styles/blobs.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'disco': () => import('@dicebear/styles/disco.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'glass': () => import('@dicebear/styles/glass.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'glyphs': () => import('@dicebear/styles/glyphs.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'squircles': () => import('@dicebear/styles/squircles.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'slice': () => import('@dicebear/styles/slice.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'waves': () => import('@dicebear/styles/waves.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'weave': () => import('@dicebear/styles/weave.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'critters': () => import('@dicebear/styles/critters.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'cameo': () => import('@dicebear/styles/cameo.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'line-face': () => import('@dicebear/styles/line-face.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'thumbs': () => import('@dicebear/styles/thumbs.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'landscape': () => import('@dicebear/styles/landscape.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'croodles-neutral': () => import('@dicebear/styles/croodles-neutral.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'dylan': () => import('@dicebear/styles/dylan.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'fun-emoji': () => import('@dicebear/styles/fun-emoji.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'gaze': () => import('@dicebear/styles/gaze.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'pixelbot': () => import('@dicebear/styles/pixelbot.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'rings': () => import('@dicebear/styles/rings.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'stripes': () => import('@dicebear/styles/stripes.json') as Promise<{ default: AvatarStyleDefinition }>,
+  'planets': () => import('@dicebear/styles/planets.json') as Promise<{ default: AvatarStyleDefinition }>,
+};
+
+const loadedDefinitions = new Map<string, Promise<AvatarStyleDefinition>>();
+async function loadDefinition(family: string): Promise<AvatarStyleDefinition> {
+  const loader = Object.prototype.hasOwnProperty.call(definitionLoaders, family) ? definitionLoaders[family] : undefined;
+  if (!loader) throw new Error('未知头像系列');
+  let pending = loadedDefinitions.get(family);
+  if (!pending) {
+    pending = loader().then(mod => mod.default).catch(err => {
+      loadedDefinitions.delete(family);
+      throw err;
+    });
+    loadedDefinitions.set(family, pending);
+  }
+  return pending;
+}
 
 // Avatar artwork palette: user-approved muted colors, independent of UI theme.
 // Each avatar uses one coherent tonal family, selected deterministically by seed.
@@ -67,33 +90,9 @@ const paletteIndexFor = (seed: string) => {
   for (const char of seed) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
   return (hash >>> 0) % palettes.length;
 };
-const definitions = {
-  'blobs': definition0,
-  'disco': definition1,
-  'glass': definition2,
-  'glyphs': definition3,
-  'squircles': definition4,
-  'slice': definition5,
-  'waves': definition6,
-  'weave': definition7,
-  'critters': definition8,
-  'cameo': definition9,
-  'line-face': definition10,
-  'thumbs': definition11,
-  'landscape': definition12,
-  'croodles-neutral': additional0,
-  'dylan': additional1,
-  'fun-emoji': additional2,
-  'gaze': additional3,
-  'pixelbot': additional4,
-  'rings': additional5,
-  'stripes': additional6,
-  'planets': additional7
-};
-
 const styles = new Map<string, Style>();
 
-export function generateAvatar(family: string, seed: string, animated = false): string {
+export async function generateAvatar(family: string, seed: string, animated = false): Promise<string> {
   const paletteIndex = paletteIndexFor(seed);
   // v2 adds bounded tonal variety, while old saved seeds retain their exact artwork.
   let tone = 0;
@@ -126,11 +125,10 @@ export function generateAvatar(family: string, seed: string, animated = false): 
   const [frost, mist, middle, gray, ink] = adjusted;
   const colors = [gray, middle, mist];
   const cacheKey = `${family}:${hue ? `h${hue[1]}` : paletteIndex}:${tone}:${shared ? `v${freshColors ? 14 : distinctCharacter ? 13 : naturalFeatures ? 12 : familyColors ? 11 : originalColors ? 10 : colorful ? 9 : 8}-${shared.id}` : deeper ? 'v7' : 'legacy'}`;
+  const definition = await loadDefinition(family);
   let style = styles.get(cacheKey);
   if (!style) {
-    const definition = definitions[family as keyof typeof definitions];
-    if (!definition) throw new Error('未知头像系列');
-    const themedColors = Object.fromEntries(Object.entries(definition.colors).map(([name, color]) => {
+    const themedColors = Object.fromEntries(Object.entries(definition.colors || {}).map(([name, color]) => {
       let values: string[] = colors;
       if (familyColors) {
         // Assign colors according to each drawing's structure, rather than
@@ -187,7 +185,6 @@ export function generateAvatar(family: string, seed: string, animated = false): 
     styles.set(cacheKey, style);
     if (styles.size > 96) styles.delete(styles.keys().next().value!);
   }
-  const definition = definitions[family as keyof typeof definitions];
   // v6 uses the unmodified DiceBear component distribution. Legacy avatars retain their appearance.
   const variants = shared || /^c\d{1,3}_v[67]_/.test(seed) ? {} : avatarVariantPreferences(family, seed, definition.components as Parameters<typeof avatarVariantPreferences>[2]);
   const shapeSeed = seed.replace(/^p[a-z]+_v(?:8|9|10|11|12|13|14)_/, 'v6_').replace(/^c(\d+)_v7_/, 'c$1_v6_').replace(/^p[0-5]_v4_/, 'v4_').replace(/^c\d{1,3}_v([56])_/, 'v$1_');
@@ -213,7 +210,8 @@ export function generateAvatar(family: string, seed: string, animated = false): 
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(accessibleSvg)}`;
 }
 
-export function avatarCredit(family: string) {
-  const meta = definitions[family as keyof typeof definitions]?.meta;
-  return meta?.license.name === 'CC BY 4.0' ? { family, creator: meta.creator.name, url: `https://www.dicebear.com/styles/${family}/` } : null;
+export async function avatarCredit(family: string) {
+  if (!Object.prototype.hasOwnProperty.call(definitionLoaders, family)) return null;
+  const meta = (await loadDefinition(family))?.meta;
+  return meta?.license?.name === 'CC BY 4.0' ? { family, creator: meta.creator?.name ?? '', url: `https://www.dicebear.com/styles/${family}/` } : null;
 }

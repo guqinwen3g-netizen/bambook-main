@@ -104,21 +104,28 @@ export function AvatarExplorer({ value, disabled, active=true, palette, onPalett
   latest.current = { family: result.family, palette, cellX, cellY, seed, key, shapeKey };
   React.useEffect(() => {
     if(!active)return;
-    let live = true, raf = 0, processedKey = '', processedShape = '', last = -Infinity;
+    let live = true, raf = 0, processedKey = '', processedShape = '', last = -Infinity, inFlight = false;
     import('../../../../lib/avatarPresets').then(({ generateAvatar }) => {
       if (!live) return;
       // 持续采样最新位置；移动不重置节拍，同形换色更快。
       const tick = (now: number) => {
         if (!live) return;
         const job = latest.current, interval = job.shapeKey === processedShape ? 24 : 80;
-        if (!document.hidden && job.key !== processedKey && now - last >= interval) {
-          try {
-            const id = `p${job.palette}_v14_${job.cellX + 12}_${job.cellY + 12}_${job.seed}-0`;
-            const animated = ANIMATED_AVATAR_FAMILIES.has(job.family);
-            setPreset({ src: generateAvatar(job.family, id, animated), identity: avatarIdentity(job.family, id, animated) });
+        if (!document.hidden && !inFlight && job.key !== processedKey && now - last >= interval) {
+          inFlight = true;
+          const id = `p${job.palette}_v14_${job.cellX + 12}_${job.cellY + 12}_${job.seed}-0`;
+          const animated = ANIMATED_AVATAR_FAMILIES.has(job.family);
+          void generateAvatar(job.family, id, animated).then(src => {
+            if (!live) return;
+            setPreset({ src, identity: avatarIdentity(job.family, id, animated) });
             setError(false); processedShape = job.shapeKey;
-          } catch { setError(true); }
-          processedKey = job.key; last = now; setReadyKey(job.key);
+          }, () => {
+            if (live) setError(true);
+          }).finally(() => {
+            inFlight = false;
+            if (!live) return;
+            processedKey = job.key; last = performance.now(); setReadyKey(job.key);
+          });
         }
         raf = window.requestAnimationFrame(tick);
       };

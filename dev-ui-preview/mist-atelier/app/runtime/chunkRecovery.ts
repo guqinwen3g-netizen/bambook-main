@@ -28,6 +28,16 @@ export function isChunkLoadError(error: unknown): boolean {
   return false;
 }
 
+export const loadWithTransientRetry = async <T,>(loader: () => Promise<T>): Promise<T> => {
+  try {
+    return await loader();
+  } catch (failure) {
+    if (!isChunkLoadError(failure)) throw failure;
+    await new Promise<void>(resolve => { setTimeout(resolve, 250); });
+    return await loader();
+  }
+};
+
 export function tryRecoverFromChunkError(options?: {
   hasUnsavedChanges?: () => boolean;
   reload?: () => void;

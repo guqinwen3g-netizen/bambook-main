@@ -110,6 +110,13 @@ export default defineConfig(() => {
     build: {
       // Bundles can be large in this Electron app — disk delivery, no CDN.
       chunkSizeWarningLimit: 700,
+      rollupOptions: {
+        output: {
+          // Rollup 4 safe micro-chunk coalescing: collapses tiny (<2KB) fragments
+          // without merging distinct lazy page chunks or creating cycles.
+          experimentalMinChunkSize: 4000,
+        },
+      },
       // NOTE: Previously had a manualChunks() config that split React /
       // three / charts / etc into named vendor chunks. It produced
       // "Circular chunk" warnings at build time (vendor-react ↔ vendor ↔

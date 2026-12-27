@@ -72,23 +72,37 @@ function useRecoveredModuleCommand(spec:ModuleEditorSpec|null,workspace:MistWork
 }
 function ModuleFilesInput({label,ids,disabled,onChange,onError}:{label:string;ids:string[];disabled:boolean;onChange:(ids:string[])=>void;onError:(message:string)=>void}){
   const {state,uploadFile}=useMistWorkspace(),[busy,setBusy]=React.useState(false);
-  const add=async(files:File[])=>{setBusy(true);onError('');const next=[...ids];try{for(const file of files)next.push((await uploadFile(file)).id);onChange(next);}catch(e){onChange(next);onError(e instanceof Error?e.message:'附件上传失败');}finally{setBusy(false);}};
+  const mounted=React.useRef(true),idsRef=React.useRef(ids);
+  idsRef.current=ids;
+  React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  const add=async(files:File[])=>{if(busy)return;setBusy(true);onError('');const added:string[]=[];try{for(const file of files)added.push((await uploadFile(file)).id);if(mounted.current&&added.length)onChange([...idsRef.current,...added]);}catch(e){if(mounted.current){if(added.length)onChange([...idsRef.current,...added]);onError(e instanceof Error?e.message:'附件上传失败');}}finally{if(mounted.current)setBusy(false);}};
   return <div className="mist-col">{!disabled&&!busy&&<UploadZone title={uiText(label)} onFiles={files=>void add(files)} />}{busy&&<span className="mist-note">{uiText('上传中…')}</span>}
-    {ids.map(id=><div key={id} className="mist-row"><span>{state?.files.find(f=>f.id===id)?.name||uiText('附件不可读')}</span><span className="mist-spacer" />{!disabled&&<Button size="sm" variant="quiet" onClick={()=>onChange(ids.filter(x=>x!==id))}>{uiText('移除')}</Button>}</div>)}</div>;
+    {ids.map(id=><div key={id} className="mist-row"><span>{state?.files.find(f=>f.id===id)?.name||uiText('附件不可读')}</span><span className="mist-spacer" />{!disabled&&!busy&&<Button size="sm" variant="quiet" onClick={()=>onChange(idsRef.current.filter(x=>x!==id))}>{uiText('移除')}</Button>}</div>)}</div>;
 }
 export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec|null;onClose:()=>void;onSaved?:()=>void}){
   useInterfaceLanguage();
   const workspace=useMistWorkspace(),{saving,pending,pendingCreate}=workspace,toast=useToast(),recovery=useRecoveredModuleCommand(spec,workspace);
-  const [values,setValues]=React.useState<ModuleValues>({}),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[error,setError]=React.useState(''),[errorKind,setErrorKind]=React.useState<'validate'|'save'>('save'),[busy,setBusy]=React.useState(false);
+  const [values,setValues]=React.useState<ModuleValues>(()=>(spec?{...spec.initialValues}:{})),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(()=>(spec?stableJson({...spec.initialValues}):null)),[error,setError]=React.useState(''),[errorKind,setErrorKind]=React.useState<'validate'|'save'>('save'),[busy,setBusy]=React.useState(false);
   const clearError=React.useCallback(()=>{setError('');setErrorKind('save');},[]);
   const reportValidationError=(message:string)=>{setError(message);setErrorKind('validate');};
   const reportSaveError=(message:string)=>{setError(message);setErrorKind('save');};
-  const mounted=React.useRef(true),lock=React.useRef(false),generation=React.useRef(0);
+  const mounted=React.useRef(true),lock=React.useRef(false),generation=React.useRef(0),prevSpec=React.useRef(spec);
   const currentSnapshot=React.useMemo(()=>stableJson(values),[values]);
   const dirty=!!spec&&!recovery.completed&&initialSnapshot!==null&&currentSnapshot!==initialSnapshot;
   const unsaved=useUnsavedGuard({dirty});
   React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;generation.current++;};},[]);
-  React.useEffect(()=>{generation.current++;const next=spec?{...spec.initialValues}:{};setValues(next);setInitialSnapshot(spec?stableJson(next):null);clearError();setBusy(false);lock.current=false;if(spec)unsaved.restore();},[spec,unsaved.restore,clearError]);
+  React.useEffect(()=>{
+    if(prevSpec.current===spec)return;
+    prevSpec.current=spec;
+    generation.current++;
+    const next=spec?{...spec.initialValues}:{};
+    setValues(next);
+    setInitialSnapshot(spec?stableJson(next):null);
+    clearError();
+    setBusy(false);
+    lock.current=false;
+    if(spec)unsaved.restore();
+  },[spec,unsaved.restore,clearError]);
   const visible=spec?moduleVisibleFields(spec,values):[];
   const disabled=busy||saving||!!pending||!!pendingCreate||recovery.completed;
   const submit=async()=>{

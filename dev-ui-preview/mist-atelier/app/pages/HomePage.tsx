@@ -1,5 +1,5 @@
 import { addToMap, mapNumber } from '../../../../server/src/shared/numericMap';
-import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
+import type { ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { businessWhen } from './modules/pageKit';
 import { SetupChecklist } from './SetupChecklist';
 import { memberSelectOptions, workspaceMembers } from '../runtime/members';
@@ -25,7 +25,10 @@ import {mistActivityTitle} from '../runtime/activityLabels';
 import { visibleMistNotifications } from '../runtime/notificationPreferences';
 import {openMistNotice,opensOriginalAgentTask} from '../runtime/agentTaskNotices';
 import { useOptionalMistReviews } from '../runtime/reviews';
-import { AgentProposalDialog } from './AgentProposalDialog';
+import { loadWithTransientRetry } from '../runtime/chunkRecovery';
+
+const LazyModuleEditorDialog = React.lazy(() => loadWithTransientRetry(() => import('./modules/ModuleWorkbench')).then(m => ({ default: m.ModuleEditorDialog })));
+const LazyAgentProposalDialog = React.lazy(() => loadWithTransientRetry(() => import('./AgentProposalDialog')).then(m => ({ default: m.AgentProposalDialog })));
 import { mistWorkQueue, mistMyTasks, isMyMistTask, mistEmailFollowUpTaskIds, accountHandoverPresentation, type MistWorkOptions } from '../runtime/workQueue';
 import type { View } from '../../../../types';
 import { firstWorkspaceImage, useWorkspaceImage } from '../runtime/useWorkspaceImage';
@@ -515,8 +518,13 @@ export function HomePage() {
           {!loading && !dayCalendar.length && <EmptyState compact title={uiText("这一天没有安排")} action={<TextLink onClick={() => go('calendar',undefined,{section:day})}>{uiText("添加日程")}</TextLink>} />}
         </Card>
       </section>
-      <ModuleEditorDialog spec={todoSpec} onClose={()=>setTodoSpec(null)} />
-      <AgentProposalDialog incomingAccess={workspace.workspace?.developmentIncomingAccess} referenceAccess={workspace.workspace?.developmentReferenceAccess} taskClosePlans={workspace.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={workspace.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={session.hasPermission('products:write')} state={workspace.state} scopeKey={workspace.workspace?.id+':'+session.user?.id} onRejection={workspace.dismissError} proposal={workspace.state?.agentProposals?.find(p => p.id === proposalId && p.state === 'pending')} onClose={() => setProposalId('')} run={(command, options) => workspace.run(command, options)} onDone={message => toast(uiText(message))} />
+      <React.Suspense fallback={null}>
+        {todoSpec ? <LazyModuleEditorDialog spec={todoSpec} onClose={()=>setTodoSpec(null)} /> : null}
+        {(() => {
+          const activeProposal = proposalId ? workspace.state?.agentProposals?.find(p => p.id === proposalId && p.state === 'pending') : undefined;
+          return activeProposal ? <LazyAgentProposalDialog incomingAccess={workspace.workspace?.developmentIncomingAccess} referenceAccess={workspace.workspace?.developmentReferenceAccess} taskClosePlans={workspace.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={workspace.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={session.hasPermission('products:write')} state={workspace.state} scopeKey={workspace.workspace?.id+':'+session.user?.id} onRejection={workspace.dismissError} proposal={activeProposal} onClose={() => setProposalId('')} run={(command, options) => workspace.run(command, options)} onDone={message => toast(uiText(message))} /> : null;
+        })()}
+      </React.Suspense>
       <Dialog open={taskDialog} onClose={() => setTaskDialog(false)} title={uiText("任务状态")} footer={<><Button variant="quiet" onClick={() => setTaskDialog(false)}>{uiText("关闭")}</Button>{chosenTask&&!chosenTask.done&&(chosenTask.kind==='crm-follow-up'||chosenTask.kind==='personal')&&<Button disabled={busy} onClick={()=>openTodo(chosenTask)}>{uiText("调整待办")}</Button>}{taskControlled?<Button variant="primary" disabled={busy||!chosenTask?.target} onClick={()=>{setTaskDialog(false);if(chosenTask?.target)openTarget(chosenTask.target);}}>{uiText("打开事项")}</Button>:<Button variant="primary" disabled={busy || !chosenTask || chosenTask.done === taskDone} onClick={() => void run(async () => { const checked = liveWorkspace.current, revision = checked.workspace?.revision; if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) throw new Error(uiText('待办资料不可用，请重新读取后核对')); await checked.run({ type: 'task.complete', payload: { id: selectedTask, done: taskDone } }, { expectedRevision: revision }); if (alive.current && activeScope.current === scope) setTaskDialog(false); }, taskDone ? uiText('已完成事项') : uiText('已重新打开事项'))}>{uiText("保存状态")}</Button>}</>}>
         <FormGrid cols={1}><Field label={uiText("事项")}><Select aria-label={uiText("选择事项")} value={selectedTask} onChange={event => { const task = manageable.find(item => item.id === event.target.value); setSelectedTask(event.target.value); setTaskDone(task?.done ?? false); }} options={manageable.map(task => ({ value: task.id, label: task.done ? `${uiText('已完成')} · ${task.title}` : task.title, preserveLabel: true }))} /></Field>{chosenTask&&<KeyValue items={[{label:uiText('期限'),value:chosenTask.due||uiText('未定期限')},...(chosenNudgeBy?[{label:uiText('发起人'),value:chosenNudgeBy}]:[]),...(chosenNudgeNote&&chosenNudgeNote!==chosenTaskNote?[{label:uiText('说明'),value:chosenNudgeNote}]:[]),...(chosenTaskNote?[{label:uiText('备注'),value:chosenTaskNote}]:[]),...(chosenTask.done&&chosenTask.doneBy?[{label:uiText('完成人'),value:chosenTask.doneBy}]:[]),...(chosenTask.done&&chosenTask.doneAt?[{label:uiText('完成时间'),value:businessWhen(chosenTask.doneAt)}]:[]),...(chosenHandover?[{label:uiText('交接范围'),value:chosenHandover.scope},{label:uiText('核对内容'),value:chosenHandover.checks}]:[])]}/>}<Switch label={uiText("已完成")} checked={taskDone} disabled={busy||taskControlled} onChange={setTaskDone} /></FormGrid>
       </Dialog>

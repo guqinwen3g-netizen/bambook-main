@@ -5,11 +5,14 @@ import { uiText } from '../../../services/interfaceLanguage';
 import { MistMark, MistWordmark } from '../../../components/mist/MistMark';
 import { Banner, Button } from '../../../components/mist/primitives';
 import { Nav, type NavCtx } from './nav';
-import { AccountAccessPage } from './pages/AccountAccessPage';
-import { ForcedPasswordChangePage } from './pages/ChangePassword';
+import { WorkspaceLoading } from './PageLoading';
 import { LoginPage } from './pages/LoginPage';
-import { RegisterPage } from './pages/RegisterPage';
+import { loadWithTransientRetry } from './runtime/chunkRecovery';
 import { useMistSession, type MistSession } from './runtime/auth';
+
+const AccountAccessPage = React.lazy(() => loadWithTransientRetry(() => import('./pages/AccountAccessPage')).then(m => ({ default: m.AccountAccessPage })));
+const ForcedPasswordChangePage = React.lazy(() => loadWithTransientRetry(() => import('./pages/ChangePassword')).then(m => ({ default: m.ForcedPasswordChangePage })));
+const RegisterPage = React.lazy(() => loadWithTransientRetry(() => import('./pages/RegisterPage')).then(m => ({ default: m.RegisterPage })));
 
 type Mode = 'account-access' | 'register' | 'loading' | 'connection' | 'login' | 'password';
 
@@ -25,8 +28,8 @@ export function publicEntryMode(view: string, session: MistSession): Mode | unde
 export function PublicEntry({ mode, nav, warmWorkspace, previousIdentity }: { mode: Mode; nav: NavCtx; warmWorkspace?: () => void; previousIdentity?: { userId: string; companyId?: string } | null }) {
   const session = useMistSession();
   const { route, go } = nav;
-  if (mode === 'account-access') return <Nav.Provider value={nav}><AccountAccessPage key={route.view}/></Nav.Provider>;
-  if (mode === 'register') return <Nav.Provider value={nav}><RegisterPage/></Nav.Provider>;
+  if (mode === 'account-access') return <Nav.Provider value={nav}><React.Suspense fallback={<WorkspaceLoading />}><AccountAccessPage key={route.view}/></React.Suspense></Nav.Provider>;
+  if (mode === 'register') return <Nav.Provider value={nav}><React.Suspense fallback={<WorkspaceLoading />}><RegisterPage/></React.Suspense></Nav.Provider>;
   if (mode === 'loading') return null;
   if (mode === 'connection') return <div className="mist-auth">
     <div className="mist-auth-brand">
@@ -67,5 +70,5 @@ export function PublicEntry({ mode, nav, warmWorkspace, previousIdentity }: { mo
     };
     return <Nav.Provider value={{ ...nav, go: loginGo }}><LoginPage key={platformEntry ? 'platform' : 'company'} entry={platformEntry ? 'platform' : 'company'} onWorkspaceIntent={warmWorkspace} /></Nav.Provider>;
   }
-  return <ForcedPasswordChangePage />;
+  return <React.Suspense fallback={<WorkspaceLoading />}><ForcedPasswordChangePage /></React.Suspense>;
 }

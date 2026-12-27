@@ -1,5 +1,6 @@
 import React from 'react';
-import { isChunkLoadError } from './runtime/chunkRecovery';
+import { loadWithTransientRetry } from './runtime/chunkRecovery';
+export { loadWithTransientRetry };
 
 /** 页面按需加载：登录页与外壳先到，进入哪个页面再取哪个页面的代码。 */
 type PageModule = Record<string, unknown>;
@@ -16,15 +17,6 @@ const load = (loader: () => Promise<PageModule>) => {
     cache.set(loader, current);
   }
   return entry.pending;
-};
-export const loadWithTransientRetry = async <T,>(loader: () => Promise<T>): Promise<T> => {
-  try {
-    return await loader();
-  } catch (failure) {
-    if (!isChunkLoadError(failure)) throw failure;
-    await new Promise<void>(resolve => { setTimeout(resolve, 250); });
-    return await loader();
-  }
 };
 export function page(loader: PageLoader, pick: (module: PageModule) => unknown): React.FC {
   const buildLazy = () => React.lazy(() => {

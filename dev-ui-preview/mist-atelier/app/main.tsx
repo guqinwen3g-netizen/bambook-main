@@ -1,10 +1,10 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import '@fontsource/urbanist/300.css';
-import '@fontsource/urbanist/400.css';
-import '@fontsource/urbanist/500.css';
-import '@fontsource/urbanist/600.css';
-import '@fontsource/jetbrains-mono/400.css';
+import '@fontsource/urbanist/latin-300.css';
+import '@fontsource/urbanist/latin-400.css';
+import '@fontsource/urbanist/latin-500.css';
+import '@fontsource/urbanist/latin-600.css';
+import '@fontsource/jetbrains-mono/latin-400.css';
 import '../../../styles/mist/mist.css';
 import { ensureEnglishCatalogue, interfaceLocale } from '../../../services/interfaceLanguage';
 import { ReferenceApp } from './ReferenceApp';

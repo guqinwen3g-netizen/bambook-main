@@ -7,7 +7,7 @@ import { LegacyStartup } from '../../../components/mist/LegacyStartup';
 import { publicEntryForHost } from '../../../server/src/shared/bambookPublicOrigins';
 import { localizedPageTitle, uiText, useInterfaceLanguage, type InterfaceLocale } from '../../../services/interfaceLanguage';
 import { PageLoadBoundary, WorkspaceLoading } from './PageLoading';
-import { loadWithTransientRetry } from './pageRegistry';
+import { loadWithTransientRetry } from './runtime/chunkRecovery';
 import { PublicEntry, publicEntryMode } from './PublicEntry';
 import { readMistRoute, writeMistRoute, type NavCtx } from './nav';
 import { pageDocumentTitle } from './pageTitle';
@@ -28,6 +28,19 @@ const warmWorkspace = () => {
   void loadWorkspace().catch(() => { workspacePreloadRequested = false; });
 };
 
+const hasStoredSessionHint = (): boolean => {
+  try {
+    if (localStorage.getItem('bambook_auth_signed_out') === '1') return false;
+    return Boolean(
+      localStorage.getItem('bambook_auth_token')
+      || sessionStorage.getItem('bambook_auth_token')
+      || localStorage.getItem('bambook_auth_user'),
+    );
+  } catch {
+    return false;
+  }
+};
+
 function StartupGate() {
   const session = useMistSession();
   return <LegacyStartup ready={session.status !== 'loading'} />;
@@ -43,12 +56,9 @@ function Entry({ theme, locale, toggleTheme }: { theme: ThemeMode; locale: Inter
   React.useEffect(() => { if (!mode) setWorkspaceOpened(true); }, [mode]);
   React.useEffect(() => {
     if (workspace) return;
-    if (session.status === 'loading') {
+    if (session.status === 'loading' && hasStoredSessionHint()) {
       warmWorkspace();
-      return;
     }
-    const timer = window.setTimeout(warmWorkspace, 600);
-    return () => window.clearTimeout(timer);
   }, [workspace, session.status]);
   React.useEffect(() => {
     if (workspace) return;

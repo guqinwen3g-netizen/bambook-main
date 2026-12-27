@@ -81,41 +81,8 @@ const SEARCH_ICONS: Record<string, typeof Layers> = { 开发案: Layers, 订单:
 // Running the business app through Vite does not make them client features.
 const REFERENCE_PREVIEW = import.meta.env.VITE_MIST_REFERENCE === 'true';
 
-const AI_HOT_PRELOAD_VIEWS = [
-  'products',
-  'crm',
-  'orders',
-  'pricing',
-  'quotations',
-  'payment-vouchers',
-  'procurement',
-  'shipments',
-  'production-board',
-  'development',
-  'data-center',
-  'document-center',
-  'customs',
-  'risks',
-  'reports',
-  'bom',
-  'suppliers',
-  'inventory',
-  'qc-workbench',
-  'samples',
-  'relations',
-  'invoices',
-  'claims',
-  'seasons',
-  'emails',
-  'calendar',
-  'dashboard',
-  'hr',
-  'company-settings',
-  'marketing',
-  'approvals',
-  'account',
-  'business-tools',
-] as const;
+const IDLE_PRELOAD_PRIORITY = ['orders', 'development', 'quotations', 'crm', 'approvals', 'assistant'] as const;
+const MAX_IDLE_PRELOAD_PAGES = 6;
 
 /** 解析 UI-Agent 导航目标：通过统一别名表映射为前端有效路由，防止切页落入 404。 */
 export function resolveAgentNavigateRoute(rawView: string): Route | null {
@@ -782,14 +749,19 @@ function PageIdlePreloads({ sections, platformOnly, platformCompany }: { section
   // Suspense removes layout effects while a new foreground page is still loading.
   React.useLayoutEffect(() => {
     if (session.status !== 'authenticated' || session.user?.mustChangePassword || (!platformOnly && loading)) return;
-    const views = sections.flatMap(section => section.items.map(item => item.id));
-    // Details and creation pages are prepared only when their parent module is visible.
-    if (views.includes('orders')) views.push('orders/detail', 'orders/new');
-    if (views.includes('development')) views.push('development/detail', 'development/new');
-    for (const view of ['approvals', 'notifications', 'search']) {
-      if (canOpenMistView({ view }, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin' }, REFERENCE_PREVIEW)) views.push(view);
+    const navViews = sections.flatMap(section => section.items.map(item => item.id));
+    const navSet = new Set(navViews);
+    const prioritized: string[] = [];
+    for (const view of IDLE_PRELOAD_PRIORITY) {
+      if (navSet.has(view) || (view === 'approvals' && canOpenMistView({ view }, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin' }, REFERENCE_PREVIEW))) {
+        prioritized.push(view);
+      }
     }
-    const pages = [AccountPage, ...views.map(view => own(PAGES, view)).filter((page): page is React.FC => !!page)];
+    for (const view of navViews) {
+      if (prioritized.length >= MAX_IDLE_PRELOAD_PAGES) break;
+      if (!prioritized.includes(view)) prioritized.push(view);
+    }
+    const pages = prioritized.slice(0, MAX_IDLE_PRELOAD_PAGES).map(view => own(PAGES, view)).filter((page): page is React.FC => !!page);
     if (platformOnly) pages.push(PlatformSettingsPage);
     if (platformCompany) pages.push(PlatformCompanySettingsPage);
     return preloadPagesWhenIdle(pages);
@@ -1065,33 +1037,6 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       }
     }
   }, [platformOnly, platformCompany]);
-  const aiHotPreloadedRef=React.useRef(false);
-  const warmAiHotPages=React.useCallback(()=>{
-    if(aiHotPreloadedRef.current||platformOnly||platformCompany)return;
-    aiHotPreloadedRef.current=true;
-    for(const view of AI_HOT_PRELOAD_VIEWS){
-      const component=own(PAGES,view);
-      if(component)void preloadPage(component).catch(()=>undefined);
-    }
-  },[platformOnly,platformCompany]);
-  React.useEffect(()=>{
-    if(ai&&!aiMinimized&&canAI)warmAiHotPages();
-  },[ai,aiMinimized,canAI,warmAiHotPages]);
-  React.useEffect(()=>{
-    if(aiHotPreloadedRef.current||session.status!=='authenticated'||!canAI||workspace.loading||platformOnly||platformCompany)return;
-    let idleId:number|undefined;
-    let timerId:number|undefined;
-    const run=()=>{warmAiHotPages();};
-    if(typeof window!=='undefined'&&typeof window.requestIdleCallback==='function'){
-      idleId=window.requestIdleCallback(run);
-    }else if(typeof window!=='undefined'){
-      timerId=window.setTimeout(run,800);
-    }
-    return()=>{
-      if(idleId!==undefined&&typeof window.cancelIdleCallback==='function')window.cancelIdleCallback(idleId);
-      if(timerId!==undefined)window.clearTimeout(timerId);
-    };
-  },[session.status,canAI,workspace.loading,platformOnly,platformCompany,warmAiHotPages]);
   React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiActiveReplyKeyRef.current=null;};},[]);
   React.useEffect(()=>{aiController.current?.abort();aiController.current=null;continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiActiveReplyKeyRef.current=null;coPilotActiveViewRef.current=null;aiHistory.current=[];voiceUiHistory.current=[];lastUserIntentRef.current='';setAiBusy(false);setAiUseRouteSource(false);},[aiScope,coPilotActiveViewRef]);
   React.useEffect(()=>{
@@ -2167,7 +2112,6 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   }
   const openAI = (prompt?: string, options?: { autoStartGuide?: boolean; manualGuideOnly?: boolean; supersede?: boolean; origin?:'voice'|'drawer' }) => {
     if (!canAI) return;
-    warmAiHotPages();
     if (routeBase === 'assistant') {
       if (!prompt) return;
       const target = lastBusinessRouteRef.current?.view && lastBusinessRouteRef.current.view !== 'assistant'

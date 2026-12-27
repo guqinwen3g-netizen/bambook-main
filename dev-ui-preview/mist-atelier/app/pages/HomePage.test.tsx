@@ -4,7 +4,7 @@ import {materialDeliveryFixture} from '../../../../server/src/mist/__tests__/mat
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getByRole } from '@testing-library/dom';
+import { getByRole, waitFor } from '@testing-library/dom';
 import { createMistState, applyMistCommand, type MistCommand } from '../../../../server/src/shared/mistWorkspace';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { Nav } from '../nav';
@@ -232,7 +232,7 @@ it('lets the assignee reopen a completed customer follow-up without putting comp
 it('opens the existing adjustment form with the selected CRM task and its due date',async()=>{
   seam.value.workspace.ownerId='owner';const task=seam.value.state.tasks[0];Object.assign(task,{kind:'crm-follow-up',due:'2026-11-19',assigneeIds:['owner']});
   render();await click(button('管理任务'));await click(button('调整待办',host.querySelector('[role="dialog"]')!));
-  const dialog=host.querySelector('[role="dialog"]')!;expect(dialog.textContent).toContain('调整待办');
+  const dialog=await waitFor(()=>{const d=host.querySelector('[role="dialog"]');expect(d?.textContent).toContain('调整待办');return d!;});
   expect(dialog.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe('2026-11-19');
   let finish!:()=>void;seam.value.run.mockImplementationOnce(async()=>{seam.value.saving=true;paint();await new Promise<void>(r=>{finish=r;});seam.value.saving=false;paint();return {result:{id:task.id}};});
   await click(button('保存',dialog));await act(async()=>finish());
@@ -250,11 +250,11 @@ it('lets the assignee reopen their completed personal task while excluding anoth
 });
 it('preserves an adjustment draft without submitting after the current task source changes',async()=>{
   seam.value.workspace.ownerId='owner';const task=seam.value.state.tasks[0];task.kind='personal';task.note='原始备注';render();await click(button('管理任务'));await click(button('调整待办',host.querySelector('[role="dialog"]')!));
-  const dialog=host.querySelector('[role="dialog"]')!,note=dialog.querySelector('textarea')!;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(note,'我的未保存输入');note.dispatchEvent(new Event('input',{bubbles:true}));});
+  const dialog=await waitFor(()=>{const d=host.querySelector('[role="dialog"]');expect(d?.querySelector('textarea')).not.toBeNull();return d!;});const note=dialog.querySelector('textarea')!;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(note,'我的未保存输入');note.dispatchEvent(new Event('input',{bubbles:true}));});
   seam.value={...seam.value,state:{...seam.value.state,tasks:[{...task,due:'2026-11-20',note:'同事保存的资料'}]},workspace:{...seam.value.workspace,revision:1}};await act(async()=>paint());await click(button('保存',dialog));expect(seam.value.run).not.toHaveBeenCalled();expect(dialog.textContent).toContain('待办资料已更新，请重新打开后核对');expect(note.value).toBe('我的未保存输入');expect(seam.value.state.tasks[0].note).toBe('同事保存的资料');
 });
 it('submits an unchanged task source with the checked current revision despite key order and unrelated updates',async()=>{
-  seam.value.workspace.ownerId='owner';const task=seam.value.state.tasks[0];task.kind='personal';task.note='原始备注';render();await click(button('管理任务'));await click(button('调整待办',host.querySelector('[role="dialog"]')!));const dialog=host.querySelector('[role="dialog"]')!;
+  seam.value.workspace.ownerId='owner';const task=seam.value.state.tasks[0];task.kind='personal';task.note='原始备注';render();await click(button('管理任务'));await click(button('调整待办',host.querySelector('[role="dialog"]')!));const dialog=await waitFor(()=>{const d=host.querySelector('[role="dialog"]');expect(d?.textContent).toContain('保存');return d!;});
   seam.value={...seam.value,state:{...seam.value.state,tasks:[Object.fromEntries(Object.entries(task).reverse())]},workspace:{...seam.value.workspace,revision:7}};await act(async()=>paint());await click(button('保存',dialog));expect(seam.value.run).toHaveBeenCalledWith({type:'task.save',payload:{id:task.id,title:task.title,due:task.due,assigneeId:'owner',note:'原始备注'}},{expectedRevision:7});
 });
 it('clears a status failure only after its exact request, person and company acknowledgement is recovered',async()=>{
