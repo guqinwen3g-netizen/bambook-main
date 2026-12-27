@@ -246,7 +246,10 @@ export type MarketStore = ReturnType<typeof createMarketStore>;
 
 /** Daily refresh after the Bank of China morning quotation; also on start if today's snapshot is missing. */
 export class MarketQuoteWorker {
-  private timer?: ReturnType<typeof setInterval>; private running = false;
+  private timer?: ReturnType<typeof setInterval>;
+  private running = false;
+  private inflight: Promise<void> | null = null;
+  private stopController: AbortController | null = null;
   constructor(private readonly store: MarketStore, private readonly options: { now?: () => Date; fetchImpl?: typeof fetch; hourBeijing?: number; onError?: (code: string) => void } = {}) {}
   private due(now: Date) {
     const last = this.store.latest(), beijing = new Date(now.getTime() + 8 * 3600000), day = mistBusinessDate(now);
@@ -256,21 +259,40 @@ export class MarketQuoteWorker {
   async tick() {
     if (this.running) return;
     const now = this.options.now?.() ?? new Date();
+    if (!this.due(now)) return;
     this.running = true;
-    try {
-      if (!this.due(now)) return;
-      const snapshot = await fetchMarketSnapshot(now, this.options.fetchImpl);
-      if (snapshot.fx.length === 0 && snapshot.materials.length === 0) {
-        this.options.onError?.('MARKET_FETCH_EMPTY');
-        return;
+    const controller = new AbortController();
+    this.stopController = controller;
+    const run = (async () => {
+      try {
+        if (controller.signal.aborted) return;
+        const snapshot = await fetchMarketSnapshot(now, this.options.fetchImpl, controller.signal);
+        if (controller.signal.aborted) return;
+        if (snapshot.fx.length === 0 && snapshot.materials.length === 0) {
+          this.options.onError?.('MARKET_FETCH_EMPTY');
+          return;
+        }
+        this.store.add(snapshot);
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        this.options.onError?.(e instanceof Error ? e.message : 'MARKET_FETCH_FAILED');
+      } finally {
+        this.running = false;
+        if (this.stopController === controller) this.stopController = null;
       }
-      this.store.add(snapshot);
-    } catch (e) {
-      this.options.onError?.(e instanceof Error ? e.message : 'MARKET_FETCH_FAILED');
+    })();
+    this.inflight = run;
+    try {
+      await run;
     } finally {
-      this.running = false;
+      if (this.inflight === run) this.inflight = null;
     }
   }
   start(intervalMs = 15 * 60 * 1000) { if (this.timer || process.env.BAMBOOK_MARKET_FETCH === '0') return; void this.tick(); this.timer = setInterval(() => void this.tick(), intervalMs); this.timer.unref?.(); }
-  stop() { if (this.timer) clearInterval(this.timer); this.timer = undefined; }
+  async stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    this.stopController?.abort();
+    if (this.inflight) await this.inflight.catch(() => undefined);
+  }
 }

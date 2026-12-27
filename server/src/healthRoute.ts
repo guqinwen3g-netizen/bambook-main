@@ -169,6 +169,8 @@ export type GracefulShutdownOptions = {
   stopWorkers?: () => Promise<unknown> | void;
   /** HTTP 与工作器收尾后执行的数据库/资源断开钩子。 */
   disconnect?: () => Promise<unknown> | void;
+  /** 所有停机收尾（含 disconnect）全部完成后、调用 exit(0) 之前执行的最终清理（如卸载未捕获拒绝保护）。 */
+  onAfterShutdown?: () => void;
   /** 强制退出兜底超时（毫秒，默认 15000ms）。 */
   forceExitMs?: number;
   exit?: (code: number) => void;
@@ -231,6 +233,7 @@ export function createGracefulShutdown(options: GracefulShutdownOptions): (signa
       })
       .finally(() => {
         clearTimeout(forceTimer);
+        try { options.onAfterShutdown?.(); } catch { /* ignore */ }
         log(`[${options.label}] shutdown complete`);
         exit(0);
       });

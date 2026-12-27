@@ -77,7 +77,24 @@ interface UserTeamsCacheEntry {
 }
 
 const CACHE_TTL_MS = 60_000;
+const MAX_USER_TEAMS_CACHE_ENTRIES = 5_000;
 const userTeamsCache = new Map<string, UserTeamsCacheEntry>();
+
+function setUserTeamsCache(cacheKey: string, entry: UserTeamsCacheEntry, now: number): void {
+  if (userTeamsCache.has(cacheKey)) {
+    userTeamsCache.delete(cacheKey);
+  } else if (userTeamsCache.size >= MAX_USER_TEAMS_CACHE_ENTRIES) {
+    for (const [k, v] of userTeamsCache) {
+      if (v.expiresAt <= now) userTeamsCache.delete(k);
+    }
+    while (userTeamsCache.size >= MAX_USER_TEAMS_CACHE_ENTRIES) {
+      const oldest = userTeamsCache.keys().next().value;
+      if (oldest === undefined) break;
+      userTeamsCache.delete(oldest);
+    }
+  }
+  userTeamsCache.set(cacheKey, entry);
+}
 
 function effectiveCompanyId(explicitCompanyId?: string | null): string | null | undefined {
   const ctxCompanyId = currentCompanyId();
@@ -165,12 +182,17 @@ export function createTeamShareService(prisma: PrismaClient) {
     const companyId = effectiveCompanyId(options.companyId);
     if (companyId === null || companyId === '') return { teamIds: [], grantedRelationIds: [] };
     const cacheKey = userTeamsCacheKey(userId, companyId);
+    const now = Date.now();
     const cached = userTeamsCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached && cached.expiresAt > now) {
+      // Refresh LRU recency on hit so hot users stay resident under load.
+      userTeamsCache.delete(cacheKey);
+      userTeamsCache.set(cacheKey, cached);
       return { teamIds: cached.teamIds, grantedRelationIds: cached.grantedRelationIds };
     }
+    if (cached) userTeamsCache.delete(cacheKey);
     const fresh = await loadUserTeamsUncached(userId, companyId);
-    userTeamsCache.set(cacheKey, { ...fresh, expiresAt: Date.now() + CACHE_TTL_MS });
+    setUserTeamsCache(cacheKey, { ...fresh, expiresAt: now + CACHE_TTL_MS }, now);
     return fresh;
   }
 

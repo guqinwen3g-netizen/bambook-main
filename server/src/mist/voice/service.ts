@@ -270,7 +270,7 @@ export class MistVoiceService {
             browser.send(JSON.stringify({ type: 'error', code: 'VOICE_BACKPRESSURE', message: '语音网络拥堵，请重新连接' }));
           }
         } catch { /* ignore best-effort slow-client notice */ }
-        close(1008, 'VOICE_BUFFER_OVERFLOW');
+        close(1008, 'VOICE_BUFFER_OVERFLOW', true);
       }
     };
     const upstream = (payload: unknown) => {
@@ -295,18 +295,36 @@ export class MistVoiceService {
       interrupt();
       send({ type: 'speech_started' });
     };
-    const close = (closeCode = 1000, closeReason?: string) => {
+    const terminateSocket = (socket: WebSocket) => {
+      try {
+        if (typeof socket.terminate === 'function') socket.terminate();
+        else socket.close();
+      } catch { /* ignore */ }
+    };
+    const close = (closeCode = 1000, closeReason?: string, force = false) => {
       if (closed) return; closed = true;
       clearTimeout(timeout); clearInterval(poll); clearTimeout(handshake);
       clearBargeInTimer();
       unsubscribeTaskStream();
       this.calls.delete(ticket.id); this.releaseOwner(binding.owner, ticket.id);
-      try { browser.close(closeCode, closeReason); } catch { browser.terminate(); }
-      try { provider.close(); } catch { provider.terminate(); }
+      if (force) {
+        terminateSocket(browser);
+        terminateSocket(provider);
+      } else {
+        try { browser.close(closeCode, closeReason); } catch { terminateSocket(browser); }
+        try { provider.close(); } catch { terminateSocket(provider); }
+        // Guard against half-open peers that never echo a Close frame (ws default timeout is 30s > 15s shutdown budget).
+        const fallbackTerminate = setTimeout(() => {
+          if (browser.readyState !== WebSocket.CLOSED) terminateSocket(browser);
+          if (provider.readyState !== WebSocket.CLOSED) terminateSocket(provider);
+        }, 2_000);
+        fallbackTerminate.unref?.();
+      }
       // Hanging up only closes speech. It never cancels a persistent work task.
     };
     const handleClose = () => close();
-    const error = (code: string, message: string) => { send({ type: 'error', code, message }); close(); };
+    const forceClose = () => close(1001, 'SERVER_SHUTDOWN', true);
+    const error = (code: string, message: string, force = false) => { send({ type: 'error', code, message }); close(1000, undefined, force); };
     const accessChanged = () => error(ACCESS_CHANGED_CODE, ACCESS_CHANGED_MESSAGE);
     const handleBackgroundTaskError = (failure: unknown) => {
       if (closed) return;
@@ -424,8 +442,8 @@ export class MistVoiceService {
       if (polling || closed || !ready) return; polling = true;
       void (async () => {
         const nowTs = this.now();
-        if (nowTs - lastPongAt > 45_000) { error('VOICE_DISCONNECTED', '语音已断开，已交办事项继续执行'); return; }
-        if (nowTs - pingAt >= 20_000) { browser.ping(); pingAt = nowTs; }
+        if (nowTs - lastPongAt > 45_000) { error('VOICE_DISCONNECTED', '语音已断开，已交办事项继续执行', true); return; }
+        if (nowTs - pingAt >= 20_000) { if (browser.readyState === WebSocket.OPEN) browser.ping(); pingAt = nowTs; }
         if (nowTs - authAt >= 10_000) { await binding.authorize(); authAt = this.now(); }
         if (terminalAudioPending && this.now() >= terminalAudioDeadlineAt) {
           terminalAudioPending = false;
@@ -438,7 +456,7 @@ export class MistVoiceService {
       })().catch(handleBackgroundTaskError).finally(() => { polling = false; });
     }, this.options.pollMs ?? VOICE_POLL_DEFAULT_MS);
     poll.unref?.();
-    this.calls.set(ticket.id, handleClose);
+    this.calls.set(ticket.id, forceClose);
     const dispatch = async (name: string, args: Record<string, unknown>, callId: string) => {
       const spokenText = transcript, spokenKey = transcriptKey;
       await binding.authorize();

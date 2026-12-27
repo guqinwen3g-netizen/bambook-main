@@ -1035,19 +1035,45 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const voice = options.voice; if (!voice) fail('VOICE_NOT_CONFIGURED', '平台尚未配置实时语音', 503);
     if (!(await repository.platformTaskCapabilities(prior, workspaceId)).platformAvailable) fail('MIST_ASSISTANT_NOT_CONFIGURED', '平台模型暂不可用', 503);
     const voiceRequestToken = pickRequestToken(req);
-    if (await checkSessionRevoked(prior, req, voiceRequestToken)) fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);
-    const initialVoiceAuth = await repository.authorizePersonalAgentVoice(prior, workspaceId) as { scopeHash?: string; permHash?: string } | undefined;
-    const authorize = async () => {
-      if (await checkSessionRevoked(prior, req, voiceRequestToken)) fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);
-      const liveVoiceAuth = await repository.authorizePersonalAgentVoice(prior, workspaceId) as { scopeHash?: string; permHash?: string } | undefined;
-      if (
-        initialVoiceAuth && liveVoiceAuth
-        && ((initialVoiceAuth.scopeHash && liveVoiceAuth.scopeHash !== initialVoiceAuth.scopeHash)
-          || (initialVoiceAuth.permHash && liveVoiceAuth.permHash !== initialVoiceAuth.permHash))
-      ) {
-        fail('FORBIDDEN', '当前账号权限或业务范围已变更，语音已断开', 403);
+    const customSessionRevoked = options.checkSessionRevoked;
+    const checkVoiceRevoked = async (): Promise<boolean> => {
+      if (isAgentActor(prior)) return false;
+      if (customSessionRevoked) return Boolean(await customSessionRevoked(prior, req));
+      if (options.prisma && typeof options.prisma.authSessionRevocation?.findUnique === 'function') {
+        return isCurrentSessionRevoked(options.prisma, prior, voiceRequestToken || undefined);
       }
+      return false;
     };
+    if (await checkVoiceRevoked()) fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);
+    const initialVoiceAuth = await repository.authorizePersonalAgentVoice(prior, workspaceId) as { scopeHash?: string; permHash?: string } | undefined;
+    // Do not retain the Express req object across a 15-minute WebSocket lifetime in production.
+    const authorize = customSessionRevoked
+      ? async () => {
+        if (await checkVoiceRevoked()) fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);
+        const liveVoiceAuth = await repository.authorizePersonalAgentVoice(prior, workspaceId) as { scopeHash?: string; permHash?: string } | undefined;
+        if (
+          initialVoiceAuth && liveVoiceAuth
+          && ((initialVoiceAuth.scopeHash && liveVoiceAuth.scopeHash !== initialVoiceAuth.scopeHash)
+            || (initialVoiceAuth.permHash && liveVoiceAuth.permHash !== initialVoiceAuth.permHash))
+        ) {
+          fail('FORBIDDEN', '当前账号权限或业务范围已变更，语音已断开', 403);
+        }
+      }
+      : async () => {
+        if (!isAgentActor(prior) && options.prisma && typeof options.prisma.authSessionRevocation?.findUnique === 'function') {
+          if (await isCurrentSessionRevoked(options.prisma, prior, voiceRequestToken || undefined)) {
+            fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);
+          }
+        }
+        const liveVoiceAuth = await repository.authorizePersonalAgentVoice(prior, workspaceId) as { scopeHash?: string; permHash?: string } | undefined;
+        if (
+          initialVoiceAuth && liveVoiceAuth
+          && ((initialVoiceAuth.scopeHash && liveVoiceAuth.scopeHash !== initialVoiceAuth.scopeHash)
+            || (initialVoiceAuth.permHash && liveVoiceAuth.permHash !== initialVoiceAuth.permHash))
+        ) {
+          fail('FORBIDDEN', '当前账号权限或业务范围已变更，语音已断开', 403);
+        }
+      };
     const taskId = body.taskId ?? (conversationId === undefined ? undefined : await repository.personalVoiceResumeTaskId(prior, workspaceId, conversationId));
     const pendingQuestion = (item: AgentTaskView | undefined, id?: string) =>
       item && (item.state === 'waiting_human' || item.state === 'paused')
@@ -1892,15 +1918,18 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     if (!reads) {
       // Full snapshots share the database and JS thread. Limit each company before
       // opening a transaction so a burst leaves room for others' reads.
-      reads = { lane: new Semaphore('mist-workspace-read', 3), pending: 0 };
+      reads = { lane: new Semaphore('mist-workspace-read', 3, { maxQueue: 48, queueTimeoutMs: 15_000 }), pending: 0 };
       workspaceReads.set(key, reads);
     }
     reads.pending++;
+    const abortController = new AbortController();
+    const onClose = () => { if (!res.writableEnded) abortController.abort(); };
+    res.once('close', onClose);
     try {
       await reads.lane.run(async () => {
-        if (res.destroyed) return;
+        if (res.destroyed || abortController.signal.aborted) return;
         const payload = await read();
-        if (res.destroyed) return;
+        if (res.destroyed || abortController.signal.aborted) return;
         if (conditional) {
           const serialized = JSON.stringify(payload);
           const workspace = (payload as { workspace?: Record<string, any> }).workspace;
@@ -1927,8 +1956,12 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           return;
         }
         res.json(payload);
-      });
+      }, { signal: abortController.signal });
+    } catch (error: any) {
+      if (error?.name === 'AbortError' && abortController.signal.aborted) return;
+      throw error;
     } finally {
+      res.off('close', onClose);
       if (--reads.pending === 0) workspaceReads.delete(key);
     }
   };

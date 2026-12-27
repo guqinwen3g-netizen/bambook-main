@@ -117,6 +117,7 @@ const inFlightCountByTenant = new Map<string, number>();
 const pendingFollowUpByKey = new Map<string, { work: () => Promise<void>; tenantKey: string; factsHash?: string }>();
 const failureBackoffUntilByKey = new Map<string, number>();
 const autoRefreshThrottleUntilByKey = new Map<string, number>();
+let dailyBriefShuttingDown = false;
 
 function setBoundedDeadline(map: Map<string, number>, key: string, until: number, now: number) {
   if (map.has(key)) map.delete(key);
@@ -1143,7 +1144,7 @@ function runDailyBriefWithFollowUp(key: string, work: () => Promise<void>, facts
     .catch(() => undefined)
     .finally(() => {
       if (inFlightByKey.get(key) !== promise) return;
-      const followUp = pendingFollowUpByKey.get(key);
+      const followUp = dailyBriefShuttingDown ? undefined : pendingFollowUpByKey.get(key);
       if (followUp) {
         pendingFollowUpByKey.delete(key);
         runDailyBriefWithFollowUp(key, followUp.work, followUp.factsHash);
@@ -1160,6 +1161,7 @@ export function scheduleDailyBriefGeneration(
   work: () => Promise<void>,
   options?: ScheduleDailyBriefOptions,
 ): boolean {
+  if (dailyBriefShuttingDown) return false;
   const tenantKey = options?.tenantKey ?? (key.includes(':') ? key.slice(0, key.indexOf(':')) : key);
   if (inFlightByKey.has(key)) {
     if (options?.enqueueIfRunning && (!options.factsHash || inFlightFactsHashByKey.get(key) !== options.factsHash)) {
@@ -1173,6 +1175,28 @@ export function scheduleDailyBriefGeneration(
   inFlightCountByTenant.set(tenantKey, (inFlightCountByTenant.get(tenantKey) ?? 0) + 1);
   runDailyBriefWithFollowUp(key, work, options?.factsHash);
   return true;
+}
+
+export async function stopDailyBriefs(timeoutMs = 3_000): Promise<void> {
+  dailyBriefShuttingDown = true;
+  pendingFollowUpByKey.clear();
+  if (inFlightByKey.size === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled([...inFlightByKey.values()]),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(0, timeoutMs));
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export function resetDailyBriefShutdownForTests(): void {
+  dailyBriefShuttingDown = false;
 }
 
 export async function waitDailyBriefInFlightForTests(key?: string): Promise<void> {

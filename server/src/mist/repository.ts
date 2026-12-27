@@ -3660,29 +3660,37 @@ export class MistRepository {
     }
     return result;
   });}
-  async reviewFile(prior:TokenPayload,workspaceId:string,reviewId:string,fileId:string){return this.transact(async db=>{
-    const actor=await this.authorize(db,prior),row=await db.mistWorkspace.findFirst({where:{id:workspaceId}});
-    if(row&&!sameTenant(row,actor))fail('NOT_FOUND','审批不存在',404);
-    if(!row||archived(row))fail('NOT_FOUND','审批不存在',404);
-    const task=this.reviews(row.state).find(t=>t.id===reviewId);
-    if(!task)fail('NOT_FOUND','该审批不属于当前账号',404);
-    const isOwnerRead = !companyRow(row) && row.ownerId === actor.userId;
-    const hasPerm = hasScope(actor, task!.requiredPermission as any);
-    let allowed = isOwnerRead || (task!.reviewerIds.includes(actor.userId) && hasPerm);
-    if (!allowed && hasPerm && task!.status === 'pending') {
-      const rosterIds = companyRow(row) ? (await companyRoster(db, row.companyId!)).map(e => e.userId) : candidateIds(row);
-      const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task!, rosterIds);
-      allowed = effective.fallbackActive && effective.reviewerIds.includes(actor.userId);
-    }
-    if (!allowed) fail('NOT_FOUND', '该审批不属于当前账号', 404);
-    await this.prepareFileAccess(row);
-    if(restrictedSensitiveFiles(row.state,actor,fileOwner(row),this.filePrivacy(row),true).has(fileId))fail('FILE_NOT_FOUND','附件不在当前可读取的审批资料中',404);
-    // 审批快照附件，或这次决定归档的签字（与列表同一匹配规则）；印章图片永远不经此下载。
-    const signatureId=this.reviewSignatureFileId(row.state,task!,await this.signatureReceiptFacts(db,row));
-    if(!((task!.fileIds||[]).includes(fileId)||fileId===signatureId)||sealFileIds(row.state).has(fileId))fail('FILE_NOT_FOUND','附件不在提交的审批快照中',404);
-    const file=row.state.files.find((f:MistStoredFile)=>f.id===fileId);if(!file)fail('FILE_NOT_FOUND','附件不存在',404);
-    const bytes=await this.files.read(workspaceId,file);await this.authorize(db,prior);return {file,bytes};
-  });}
+  async reviewFile(prior:TokenPayload,workspaceId:string,reviewId:string,fileId:string){
+    const authorizeReviewFile=()=>this.transact(async db=>{
+      const actor=await this.authorize(db,prior),row=await db.mistWorkspace.findFirst({where:{id:workspaceId}});
+      if(row&&!sameTenant(row,actor))fail('NOT_FOUND','审批不存在',404);
+      if(!row||archived(row))fail('NOT_FOUND','审批不存在',404);
+      const task=this.reviews(row.state).find(t=>t.id===reviewId);
+      if(!task)fail('NOT_FOUND','该审批不属于当前账号',404);
+      const isOwnerRead = !companyRow(row) && row.ownerId === actor.userId;
+      const hasPerm = hasScope(actor, task!.requiredPermission as any);
+      let allowed = isOwnerRead || (task!.reviewerIds.includes(actor.userId) && hasPerm);
+      if (!allowed && hasPerm && task!.status === 'pending') {
+        const rosterIds = companyRow(row) ? (await companyRoster(db, row.companyId!)).map(e => e.userId) : candidateIds(row);
+        const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task!, rosterIds);
+        allowed = effective.fallbackActive && effective.reviewerIds.includes(actor.userId);
+      }
+      if (!allowed) fail('NOT_FOUND', '该审批不属于当前账号', 404);
+      await this.prepareFileAccess(row);
+      if(restrictedSensitiveFiles(row.state,actor,fileOwner(row),this.filePrivacy(row),true).has(fileId))fail('FILE_NOT_FOUND','附件不在当前可读取的审批资料中',404);
+      // 审批快照附件，或这次决定归档的签字（与列表同一匹配规则）；印章图片永远不经此下载。
+      const signatureId=this.reviewSignatureFileId(row.state,task!,await this.signatureReceiptFacts(db,row));
+      if(!((task!.fileIds||[]).includes(fileId)||fileId===signatureId)||sealFileIds(row.state).has(fileId))fail('FILE_NOT_FOUND','附件不在提交的审批快照中',404);
+      const file=row.state.files.find((f:MistStoredFile)=>f.id===fileId);if(!file)fail('FILE_NOT_FOUND','附件不存在',404);
+      return file;
+    });
+    const file=await authorizeReviewFile();
+    const bytes=await this.files.read(workspaceId,file);
+    // 磁盘读完后再短事务复核审批权限与原件元数据，避免长时间持 Serializable 事务做文件 I/O。
+    const current=await authorizeReviewFile();
+    if(current.storageKey!==file.storageKey||current.size!==file.size||current.mimeType!==file.mimeType)fail('FILE_NOT_FOUND','附件不存在',404);
+    return {file:current,bytes};
+  }
   async reviewReceipt(prior:TokenPayload,workspaceId:string,requestId:string){return this.transact(async db=>{
     const actor=await this.authorize(db,prior);requestIdentifier(requestId);
     if(!/^[0-9a-f-]{36}$/i.test(workspaceId))fail('NOT_FOUND','原审批回执不存在',404);
@@ -3945,18 +3953,24 @@ export class MistRepository {
     return this.executeInternal(prior, workspaceId, {...input,claimId}, { upload: meta,...(claimId===undefined?{}:{claimId}) }, file);
   }
   async download(prior: TokenPayload, workspaceId: string, fileId: string, preview?: ImagePreviewMode) {
-    const result = await this.transact(async db => {
+    const authorizeDownload = () => this.transact(async db => {
       const { row, actor } = await this.own(db, prior, workspaceId);
       const file = Array.isArray(row.state.files) ? row.state.files.find((item: MistStoredFile) => item.id === fileId) : null;
       if (!file || !this.accessView(row, actor).state.files.some(item => item.id === fileId)) fail('FILE_NOT_FOUND', '附件不存在或不属于此公司', 404);
       // 只有主图提供抠图；补充图请求抠图尺寸时退回同尺寸普通预览，且不进入抠图队列。
       const cutoutRequested=!!preview?.startsWith('cutout-'),cutoutAllowed=cutoutRequested&&primaryImageIds(row.state).has(file.id),mode:ImagePreviewMode|undefined=cutoutRequested&&!cutoutAllowed?(preview==='cutout-thumb'?'thumb':'display'):preview;
-      const previewReady=mode?await this.files.previewReady(workspaceId,file,mode):undefined,bytes = mode ? await this.files.readPreview(workspaceId, file, mode) : await this.files.read(workspaceId, file);
-      const cutout:'ready'|'pending'|'none'|undefined=cutoutRequested?(cutoutAllowed?(previewReady?'ready':'pending'):'none'):undefined;
-      await this.authorize(db, prior);
-      return { file, bytes,previewReady,cutout };
+      return { file, cutoutRequested, cutoutAllowed, mode };
     });
-    return result;
+    const initial = await authorizeDownload();
+    // 磁盘 I/O 与 sharp 缩放移出 Serializable 事务，避免大图/慢盘占用数据库连接池。
+    const previewReady = initial.mode ? await this.files.previewReady(workspaceId, initial.file, initial.mode) : undefined;
+    const bytes = initial.mode ? await this.files.readPreview(workspaceId, initial.file, initial.mode) : await this.files.read(workspaceId, initial.file);
+    const cutout:'ready'|'pending'|'none'|undefined=initial.cutoutRequested?(initial.cutoutAllowed?(previewReady?'ready':'pending'):'none'):undefined;
+    const current = await authorizeDownload();
+    if (current.file.storageKey !== initial.file.storageKey || current.file.size !== initial.file.size || current.file.mimeType !== initial.file.mimeType) {
+      fail('FILE_NOT_FOUND', '附件不存在或不属于此公司', 404);
+    }
+    return { file: current.file, bytes, previewReady, cutout };
   }
   async downloadTaskAttachment(prior: TokenPayload, workspaceId: string, taskId: string, fileId: string) {
     if (isAgentActor(prior)) fail('FORBIDDEN', '任务附件只供本人下载', 403);
@@ -4055,19 +4069,24 @@ export class MistRepository {
 
   async previewCreditDocument(prior: TokenPayload, workspaceId: string, creditId: string, versionId: string) {
     identifier(creditId, '贷项编号'); identifier(versionId, '来源版本编号');
-    return this.transact(async db => {
+    const snapshot = await this.transact(async db => {
       const { actor, row } = await this.own(db, prior, workspaceId, 'aftersales:read');
       const scope = scopeOf(row);
       if (scope && !scopedVisibility(row.state, scope).get('platform.credits')?.has(creditId)) fail('CREDIT_DOCUMENT_NOT_FOUND', '该贷项没有所选版本', 404);
-      const snapshot = prepareCreditDocumentSnapshot(row.state, creditId, versionId, this.context(actor, row.state));
-      const prepared = await this.creditArchiveBuilder(snapshot, { draft: true });
-      await this.authorize(db, prior, 'aftersales:read');
-      return { name: prepared.file.name, bytes: Buffer.from(prepared.file.bytes), sha256: prepared.sha256 };
+      return prepareCreditDocumentSnapshot(row.state, creditId, versionId, this.context(actor, row.state));
     });
+    // Chromium PDF 渲染耗时可达数秒，严禁持有 Prisma 交互式事务连接。
+    const prepared = await this.creditArchiveBuilder(snapshot, { draft: true });
+    await this.transact(async db => {
+      const { row } = await this.own(db, prior, workspaceId, 'aftersales:read');
+      const scope = scopeOf(row);
+      if (scope && !scopedVisibility(row.state, scope).get('platform.credits')?.has(creditId)) fail('CREDIT_DOCUMENT_NOT_FOUND', '该贷项没有所选版本', 404);
+    });
+    return { name: prepared.file.name, bytes: Buffer.from(prepared.file.bytes), sha256: prepared.sha256 };
   }
   async downloadCreditDocument(prior: TokenPayload, workspaceId: string, creditId: string, versionId: string) {
     identifier(creditId, '贷项编号'); identifier(versionId, '已签版本编号');
-    return this.transact(async db => {
+    const authorizeCreditDownload = () => this.transact(async db => {
       const { row, actor } = await this.own(db, prior, workspaceId, 'aftersales:read');
       const scope = scopeOf(row);
       if (scope && !scopedVisibility(row.state, scope).get('platform.credits')?.has(creditId)) fail('CREDIT_DOCUMENT_NOT_FOUND', '该贷项没有所选版本', 404);
@@ -4079,9 +4098,14 @@ export class MistRepository {
       const file = row.state.files.find(item => item.id === version!.fileId);
       if (!file || file.name !== version!.fileName || file.mimeType !== 'application/pdf' || file.size !== version!.bytes) fail('CREDIT_DOCUMENT_INVALID', '正式CN缺少匹配原件', 422);
       if (!this.accessView(row, actor).state.files.some(item => item.id === file.id)) fail('CREDIT_DOCUMENT_NOT_FOUND', '该贷项没有可读取的已签发原件', 404);
-      const bytes = await this.issuedCreditBytes(workspaceId, file, version!);
-      await this.authorize(db, prior, 'aftersales:read');
-      return { name: version!.fileName, bytes, sha256: version!.sha256 };
+      return { file, version: version! };
     });
+    const initial = await authorizeCreditDownload();
+    const bytes = await this.issuedCreditBytes(workspaceId, initial.file, initial.version);
+    const current = await authorizeCreditDownload();
+    if (current.file.storageKey !== initial.file.storageKey || current.version.sha256 !== initial.version.sha256) {
+      fail('CREDIT_DOCUMENT_INVALID', '正式CN缺少匹配原件', 422);
+    }
+    return { name: current.version.fileName, bytes, sha256: current.version.sha256 };
   }
 }

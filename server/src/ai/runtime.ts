@@ -55,6 +55,12 @@ type QueueItem<T> = {
   task: () => Promise<T>;
   resolve: (value: T) => void;
   reject: (error: unknown) => void;
+  cleanup: () => void;
+};
+
+export type SemaphoreOptions = {
+  maxQueue?: number;
+  queueTimeoutMs?: number;
 };
 
 export class Semaphore {
@@ -63,13 +69,58 @@ export class Semaphore {
   private completed = 0;
   private failed = 0;
   private queue: Array<QueueItem<unknown>> = [];
+  private readonly maxQueue: number;
+  private readonly queueTimeoutMs: number;
 
-  constructor(public readonly name: AiLaneName | string, public readonly limit: number) {}
+  constructor(
+    public readonly name: AiLaneName | string,
+    public readonly limit: number,
+    options?: SemaphoreOptions,
+  ) {
+    this.maxQueue = options?.maxQueue ?? Infinity;
+    this.queueTimeoutMs = options?.queueTimeoutMs ?? 0;
+  }
 
-  run<T>(task: () => Promise<T>): Promise<T> {
+  run<T>(task: () => Promise<T>, options?: { signal?: AbortSignal }): Promise<T> {
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    }
+    if (this.running >= this.limit && this.queue.length >= this.maxQueue) {
+      return Promise.reject(Object.assign(new Error('服务繁忙，请稍后重试'), { code: 'SEMAPHORE_QUEUE_FULL', statusCode: 503 }));
+    }
     this.queued++;
     return new Promise<T>((resolve, reject) => {
-      this.queue.push({ task, resolve: resolve as (value: unknown) => void, reject });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
+      const item: QueueItem<unknown> = {
+        task,
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        cleanup: () => {
+          if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+          if (onAbort && signal) { signal.removeEventListener('abort', onAbort); onAbort = undefined; }
+        },
+      };
+      const cancelQueued = (reason: unknown) => {
+        const idx = this.queue.indexOf(item);
+        if (idx < 0) return;
+        this.queue.splice(idx, 1);
+        this.queued = Math.max(0, this.queued - 1);
+        item.cleanup();
+        reject(reason);
+      };
+      if (this.queueTimeoutMs > 0 && this.running >= this.limit) {
+        timer = setTimeout(() => {
+          cancelQueued(Object.assign(new Error('等待超时，请稍后重试'), { code: 'SEMAPHORE_QUEUE_TIMEOUT', statusCode: 503 }));
+        }, this.queueTimeoutMs);
+        timer.unref?.();
+      }
+      if (signal) {
+        onAbort = () => cancelQueued(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      this.queue.push(item);
       this.drain();
     });
   }
@@ -89,6 +140,7 @@ export class Semaphore {
     while (this.running < this.limit && this.queue.length > 0) {
       const item = this.queue.shift();
       if (!item) return;
+      item.cleanup();
       this.queued--;
       this.running++;
       item.task()

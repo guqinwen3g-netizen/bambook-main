@@ -4,7 +4,10 @@ import dotenv from 'dotenv';
 import { assertMistProductionConfig } from '../auth/secretPolicy';
 import { createGracefulShutdown } from '../healthRoute';
 import { registerUnhandledRejectionGuard } from '../lib/asyncHandler';
+import { attachPrismaSlowQueryLogger } from '../lib/requestTiming';
+import { closeAiOutboundAgents } from '../ai/outboundProxy';
 import { closePdfBrowser } from '../templates/pdf';
+import { stopDailyBriefs } from './dailyBrief';
 import { formatSafeErrorWithUrls } from './redactLogError';
 
 const SERVER_ROOT = path.resolve(__dirname, '../..');
@@ -69,18 +72,21 @@ export type StandaloneStopWorkersDeps = {
   closeTaskStreams: () => unknown;
   closeIdleConnections?: () => void;
   stopVoice: () => void;
-  stopMarketWorker: () => void;
+  stopMarketWorker: () => Promise<unknown> | unknown;
   stopMailReceiver: () => Promise<unknown> | unknown;
   stopPlatformTaskWorker: () => Promise<unknown> | unknown;
   stopAutomationWorker?: () => Promise<unknown> | unknown;
+  stopDailyBriefs?: () => Promise<unknown> | unknown;
+  closeAiOutboundAgents?: () => Promise<unknown> | unknown;
   closePdfBrowser: () => Promise<unknown> | unknown;
-  disposeUnhandledRejection: () => void;
+  /** 保留向后兼容；生产入口改由 createGracefulShutdown.onAfterShutdown 在 disconnect 后卸载。 */
+  disposeUnhandledRejection?: () => void;
 };
 
 /**
  * Mist 独立入口停机收尾编排：
  * 先毫秒级排空全部活跃 SSE（`/assistant` 与任务事件流）及空闲 keep-alive 连接，
- * 避免活跃 SSE 拖满 server.close() 15s 超时触发 exit(1)，再依次停止后台 worker 与 PDF 浏览器。
+ * 避免活跃 SSE 拖满 server.close() 15s 超时触发 exit(1)，再依次停止后台 worker、出站连接池与 PDF 浏览器。
  */
 export function createStandaloneStopWorkers(deps: StandaloneStopWorkersDeps): () => Promise<void> {
   return async () => {
@@ -88,14 +94,16 @@ export function createStandaloneStopWorkers(deps: StandaloneStopWorkersDeps): ()
     try { deps.closeTaskStreams(); } catch { /* ignore */ }
     try { deps.closeIdleConnections?.(); } catch { /* ignore */ }
     deps.stopVoice();
-    deps.stopMarketWorker();
     await Promise.allSettled([
+      Promise.resolve().then(() => deps.stopMarketWorker()),
       Promise.resolve().then(() => deps.stopMailReceiver()),
       Promise.resolve().then(() => deps.stopPlatformTaskWorker()),
       Promise.resolve().then(() => deps.stopAutomationWorker?.()),
+      Promise.resolve().then(() => deps.stopDailyBriefs?.()),
     ]);
+    await Promise.resolve().then(() => deps.closeAiOutboundAgents?.()).catch(() => undefined);
     await deps.closePdfBrowser();
-    deps.disposeUnhandledRejection();
+    deps.disposeUnhandledRejection?.();
   };
 }
 
@@ -116,7 +124,10 @@ async function main() {
     disconnect = () => app.locals.mistLocal.database.$disconnect();
   } else {
     const { PrismaClient } = await import('@prisma/client');
-    const prisma = new PrismaClient();
+    const prisma = new PrismaClient({
+      log: [{ emit: 'event', level: 'query' }],
+    });
+    attachPrismaSlowQueryLogger(prisma as unknown as Parameters<typeof attachPrismaSlowQueryLogger>[0]);
     (await import('../audit/auditCompanyStamp')).installAuditCompanyStamp(prisma as any);
     app = createMistServer(prisma, { host });
     disconnect = () => prisma.$disconnect();
@@ -150,13 +161,20 @@ async function main() {
       stopMailReceiver: () => app.locals.mailReceiver.stop(),
       stopPlatformTaskWorker: () => app.locals.platformTaskWorker.stop(),
       stopAutomationWorker: () => app.locals.automationWorker?.stop(),
+      stopDailyBriefs: () => stopDailyBriefs(),
+      closeAiOutboundAgents: () => closeAiOutboundAgents(),
       closePdfBrowser,
-      disposeUnhandledRejection,
     }),
     disconnect,
+    onAfterShutdown: disposeUnhandledRejection,
   });
   process.once('SIGINT', () => stop('SIGINT'));
   process.once('SIGTERM', () => stop('SIGTERM'));
+  process.once('uncaughtException', (error) => {
+    const { code, message } = formatSafeStartupError(error);
+    console.error(`[mist] uncaught exception [${code}]: ${message}`);
+    void closePdfBrowser().finally(() => process.exit(1));
+  });
 }
 
 const isDirectRun =

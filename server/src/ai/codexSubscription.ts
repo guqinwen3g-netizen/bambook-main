@@ -35,6 +35,9 @@ const DEVICE_REDIRECT_URI = `${ISSUER}/deviceauth/callback`;
 const TOKEN_URL = `${ISSUER}/oauth/token`;
 const RESPONSES_URL = 'https://chatgpt.com/backend-api/codex/responses';
 const LOGIN_TTL_MS = 15 * 60 * 1000;
+const TERMINAL_LOGIN_TTL_MS = 5 * 60 * 1000;
+const MAX_LOGINS = 256;
+const MAX_DISCONNECT_EPOCHS = 2_048;
 const REFRESH_LEEWAY_MS = 5 * 60 * 1000;
 const POLL_SAFETY_MARGIN_MS = 3000;
 const AUTH_REQUEST_TIMEOUT_MS = 15_000;
@@ -112,6 +115,7 @@ type LoginSession = {
   state: CodexLoginState;
   message: string | null;
   timer: NodeJS.Timeout | null;
+  pruneTimer?: NodeJS.Timeout | null;
 };
 
 export type CodexSubscriptionOptions = {
@@ -332,7 +336,13 @@ export class CodexSubscriptionService {
   }
 
   disconnect(subject: string) {
-    this.disconnectEpochs.set(subject, this.disconnectEpoch(subject) + 1);
+    const nextEpoch = this.disconnectEpoch(subject) + 1;
+    if (this.disconnectEpochs.has(subject)) this.disconnectEpochs.delete(subject);
+    else if (this.disconnectEpochs.size >= MAX_DISCONNECT_EPOCHS) {
+      const oldest = this.disconnectEpochs.keys().next().value;
+      if (oldest !== undefined) this.disconnectEpochs.delete(oldest);
+    }
+    this.disconnectEpochs.set(subject, nextEpoch);
     this.refreshing.delete(subject);
     for (const session of [...this.logins.values()]) if (session.subject === subject) this.cancel(session);
     try {
@@ -343,9 +353,19 @@ export class CodexSubscriptionService {
     return this.status(subject);
   }
 
+  private scheduleTerminalPrune(session: LoginSession) {
+    if (session.pruneTimer) return;
+    session.pruneTimer = this.schedule(() => {
+      session.pruneTimer = null;
+      if (this.logins.get(session.id) === session) this.logins.delete(session.id);
+    }, TERMINAL_LOGIN_TTL_MS);
+  }
+
   private cancel(session: LoginSession) {
     if (session.timer) clearTimeout(session.timer);
     session.timer = null;
+    if (session.pruneTimer) clearTimeout(session.pruneTimer);
+    session.pruneTimer = null;
     if (session.state === 'pending') session.state = 'cancelled';
     this.logins.delete(session.id);
   }
@@ -353,8 +373,10 @@ export class CodexSubscriptionService {
   private view(session: LoginSession): CodexLoginView {
     if (session.state === 'pending' && this.now() > session.expiresAt) {
       if (session.timer) clearTimeout(session.timer);
+      session.timer = null;
       session.state = 'expired';
       session.message = '验证码已过期，请重新发起连接';
+      this.scheduleTerminalPrune(session);
     }
     return {
       loginId: session.id,
@@ -374,7 +396,18 @@ export class CodexSubscriptionService {
     this.requireEnabled();
     for (const session of [...this.logins.values()]) {
       if (session.subject === subject) this.cancel(session);
-      else if (this.now() > session.expiresAt + LOGIN_TTL_MS) this.logins.delete(session.id);
+      else if (this.now() > session.expiresAt + LOGIN_TTL_MS) this.cancel(session);
+    }
+    if (this.logins.size >= MAX_LOGINS) {
+      for (const session of [...this.logins.values()]) {
+        if (session.state !== 'pending' || this.now() > session.expiresAt) this.cancel(session);
+        if (this.logins.size < MAX_LOGINS) break;
+      }
+      while (this.logins.size >= MAX_LOGINS) {
+        const oldest = this.logins.values().next().value;
+        if (!oldest) break;
+        this.cancel(oldest);
+      }
     }
     let res: Response;
     const signal = authRequestSignal();
@@ -442,10 +475,12 @@ export class CodexSubscriptionService {
       this.write(session.subject, credentials);
       session.state = 'connected';
       session.message = null;
+      this.scheduleTerminalPrune(session);
     } catch {
       if (session.state !== 'pending') return;
       session.state = 'failed';
       session.message = 'ChatGPT 授权未完成，请重新发起连接';
+      this.scheduleTerminalPrune(session);
     }
   }
 
@@ -543,6 +578,7 @@ export class CodexSubscriptionService {
     let credentials = await this.fresh(subject);
     let res = await this.send(credentials, input, reasoning);
     if (res.status === 401) {
+      void res.body?.cancel().catch(() => {});
       credentials = await this.fresh(subject, true);
       res = await this.send(credentials, input, reasoning);
     }

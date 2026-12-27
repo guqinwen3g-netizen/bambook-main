@@ -18,6 +18,7 @@ export const PDF_QUEUE_TIMEOUT_MS = 15_000;
 export const MAX_PDF_HTML_BYTES = 16 * 1024 * 1024;
 const PDF_OPERATION_TIMEOUT_MS = 25_000;
 const PDF_CLOSE_TIMEOUT_MS = 5_000;
+export const PDF_BROWSER_IDLE_MS = 2 * 60 * 1000;
 
 export type PdfRenderError = Error & { code: string; statusCode: number };
 
@@ -114,6 +115,29 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 let browserPromise: Promise<any> | null = null;
 let closingPromise: Promise<void> | null = null;
 let beforeExitRegistered = false;
+let idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
+let idleCloseMsOverride: number | null = null;
+
+function clearIdleCloseTimer() {
+  if (idleCloseTimer !== null) {
+    clearTimeout(idleCloseTimer);
+    idleCloseTimer = null;
+  }
+}
+
+function scheduleIdleClose() {
+  clearIdleCloseTimer();
+  if (!browserPromise || renderSemaphore.activeCount > 0 || renderSemaphore.queuedCount > 0) return;
+  const delayMs = idleCloseMsOverride ?? PDF_BROWSER_IDLE_MS;
+  if (delayMs <= 0) return;
+  idleCloseTimer = setTimeout(() => {
+    idleCloseTimer = null;
+    if (browserPromise && renderSemaphore.activeCount === 0 && renderSemaphore.queuedCount === 0) {
+      void closePdfBrowser();
+    }
+  }, delayMs);
+  if (typeof idleCloseTimer.unref === 'function') idleCloseTimer.unref();
+}
 
 function ensureBeforeExitHook() {
   if (beforeExitRegistered) return;
@@ -125,6 +149,7 @@ function ensureBeforeExitHook() {
 }
 
 async function getBrowser(): Promise<any> {
+  clearIdleCloseTimer();
   if (browserPromise) {
     const current = browserPromise;
     try {
@@ -174,6 +199,7 @@ async function getBrowser(): Promise<any> {
  * - 容错：launch/close 异常或超时均不向外抛错，避免阻塞停机流程
  */
 export async function closePdfBrowser(): Promise<void> {
+  clearIdleCloseTimer();
   if (closingPromise) return closingPromise;
   const pending = browserPromise;
   if (!pending) return;
@@ -207,10 +233,12 @@ export async function closePdfBrowser(): Promise<void> {
   return task;
 }
 
-/** 仅供测试重置单例浏览器句柄。 */
-export function resetPdfBrowserForTest() {
+/** 仅供测试重置单例浏览器句柄与空闲回收时长。 */
+export function resetPdfBrowserForTest(options?: { idleCloseMs?: number | null }) {
+  clearIdleCloseTimer();
   browserPromise = null;
   closingPromise = null;
+  idleCloseMsOverride = options?.idleCloseMs ?? null;
 }
 
 export interface PdfRenderOptions {
@@ -339,6 +367,7 @@ export async function renderHtmlToPdf(
       if (context) await withTimeout(Promise.resolve().then(() => context.close?.()), PDF_CLOSE_TIMEOUT_MS, 'context.close').catch(() => {});
     } finally {
       release();
+      scheduleIdleClose();
     }
   }
 }

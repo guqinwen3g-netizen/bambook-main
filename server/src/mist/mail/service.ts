@@ -539,6 +539,7 @@ export class MistMailService {
    */
   private readonly accountCredentialEpoch = new Map<string, number>();
   private readonly activeCredentialChanges = new Set<string>();
+  private credentialChangeSeq = 0;
   constructor(
     private readonly repository: MistRepository,
     private readonly credentials: MistMailCredentials,
@@ -600,7 +601,14 @@ export class MistMailService {
     return this.accountCredentialEpoch.get(key) ?? 0;
   }
   private bumpCredentialEpoch(key: string): void {
-    this.accountCredentialEpoch.set(key, this.credentialEpoch(key) + 1);
+    const next = this.credentialEpoch(key) + 1;
+    if (this.accountCredentialEpoch.has(key)) this.accountCredentialEpoch.delete(key);
+    else if (this.accountCredentialEpoch.size >= 5_000) {
+      const oldest = this.accountCredentialEpoch.keys().next().value;
+      if (oldest !== undefined) this.accountCredentialEpoch.delete(oldest);
+    }
+    this.accountCredentialEpoch.set(key, next);
+    this.credentialChangeSeq += 1;
   }
   private beginCredentialChange(key: string): void {
     this.activeCredentialChanges.add(key);
@@ -1030,14 +1038,14 @@ export class MistMailService {
   }
   async retry(prior: TokenPayload, workspaceId: string, sendId: string, confirmUnknown: unknown) {
     return this.exclusive(`send:${workspaceId}:${sendId}`, '该邮件的发送', async () => {
-      const preSnapshotEpochs = new Map(this.accountCredentialEpoch);
+      const preSnapshotSeq = this.credentialChangeSeq;
       const snapshot = await this.repository.mailSnapshot(prior, workspaceId), record = snapshot.state.email.sends.find(row => row.id === sendId);
       if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
       const account = snapshot.state.email.accounts.find(row => row.id === record.accountId);
       if (!account || account.removed || account.example || !account.transport) fail('PRECONDITION', '发信邮箱不可用，请核对邮箱设置', 422);
       const accountKey = `${workspaceId}:${account.id}`;
-      const credentialEpoch = preSnapshotEpochs.get(accountKey) ?? 0;
-      if (this.activeCredentialChanges.has(accountKey) || this.credentialEpoch(accountKey) !== credentialEpoch) {
+      const credentialEpoch = this.credentialEpoch(accountKey);
+      if (this.activeCredentialChanges.has(accountKey) || this.credentialChangeSeq !== preSnapshotSeq) {
         fail('MAIL_BUSY', '该邮箱的凭据正在变更，请稍后重试', 409);
       }
       const target = await this.checkHosts(account); this.checkRecipients(record); const secret = await this.secret(workspaceId, account);
@@ -1084,7 +1092,7 @@ export class MistMailService {
       secret: MistMailSecret;
     },
   ) {
-      const preSnapshotEpochs = preloaded ? undefined : new Map(this.accountCredentialEpoch);
+      const preSnapshotSeq = preloaded ? undefined : this.credentialChangeSeq;
       const { state } = await this.repository.mailSnapshot(prior, workspaceId);
       const record = state.email.sends.find(row => row.id === sendId);
       if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
@@ -1099,7 +1107,7 @@ export class MistMailService {
         resolvedAccount = account as EmailAccount & { transport: NonNullable<EmailAccount['transport']> };
         const t = resolvedAccount.transport;
         const currentEpoch = this.credentialEpoch(accountKey);
-        if (!preloaded && currentEpoch !== (preSnapshotEpochs!.get(accountKey) ?? 0)) {
+        if (!preloaded && this.credentialChangeSeq !== preSnapshotSeq) {
           fail('MAIL_CREDENTIAL_CHANGED', '邮箱凭据已变更，未发送，请重新核对后重试', 409);
         }
         const canReuse = !!preloaded
