@@ -53,7 +53,7 @@
 .mist-btn[data-variant="danger"]:hover { background: color-mix(in srgb, var(--mist-bad) 20%, transparent); }
 .mist-btn[data-variant="ai"] { background: var(--mist-ai-tint); color: var(--mist-ai-ink); }
 .mist-btn[data-variant="white"] { background: var(--mist-hero-cta-bg); color: var(--mist-hero-cta-ink); }
-.mist-btn[data-variant="glass"] { background: var(--mist-on-media-frost); color: var(--mist-on-media); backdrop-filter: blur(8px); }
+.mist-btn[data-variant="glass"] { background: var(--mist-on-media-frost); color: var(--mist-on-media); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 .mist-btn[data-variant="glass"]:hover { background: rgba(255,255,255,.28); }
 .mist-btn[data-size="sm"] { height: var(--mist-control-h-sm); padding: 0 12px; font-size: 12.5px; border-radius: 10px; }
 .mist-btn[data-size="lg"] { height: var(--mist-control-h-lg); padding: 0 20px; font-size: var(--mist-text-base); }
@@ -371,7 +371,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-signature-archive { display: block; max-width: 220px; max-height: 72px; padding: 6px 10px; border-radius: var(--mist-r-md); background: #FFFFFF; /* mist-allow: 存档签字为深色实墨，固定浅底保证深色主题可读 */ border: 1px solid var(--mist-line); object-fit: contain; }
 
 /* ── 浮层（唯一允许阴影的地方）── */
-.mist-scrim { position: fixed; inset: 0; background: var(--mist-scrim); backdrop-filter: blur(3px); z-index: var(--mist-z-overlay); animation: mist-fade .25s both; }
+.mist-scrim { position: fixed; inset: 0; background: var(--mist-scrim); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); z-index: var(--mist-z-overlay); animation: mist-fade .25s both; }
 @keyframes mist-fade { from { opacity: 0; } }
 .mist-palette, .mist-drawer, .mist-dialog, .mist-menu { background: var(--mist-overlay-bg); backdrop-filter: blur(24px) saturate(1.2); -webkit-backdrop-filter: blur(24px) saturate(1.2); box-shadow: var(--mist-shadow-overlay); color: var(--mist-ink); }
 .mist-palette { position: fixed; left: 50%; top: 14vh; top: 14dvh; transform: translateX(-50%); width: min(640px, calc(92vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px))); z-index: calc(var(--mist-z-overlay) + 2); border-radius: var(--mist-r-card); overflow: hidden; animation: mist-pop .3s var(--mist-ease) both; }

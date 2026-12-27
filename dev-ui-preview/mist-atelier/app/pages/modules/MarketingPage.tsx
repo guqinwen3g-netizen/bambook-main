@@ -104,7 +104,7 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
   };
   const columns: Column<MarketCampaign>[] = [
     { key: 'name', header: '活动 / 负责人', width: 'minmax(180px,1.4fr)', render: c => <ObjectCell name={c.name} meta={<><Mono>{c.code}</Mono> · {c.owner}</>} /> },
-    { key: 'dates', header: '期间', width: '126px', hideOnMobile: true, render: c => <span className={campaignReminder(c, leads, day).ended ? 'mist-num mist-tone-warn' : 'mist-num'}>{c.startDate} — {c.endDate}</span> },
+    { key: 'dates', header: '期间', width: 'minmax(168px,1.15fr)', hideOnMobile: true, render: c => <span className={campaignReminder(c, leads, day).ended ? 'mist-num mist-tone-warn' : 'mist-num'}>{c.startDate} — {c.endDate}</span> },
     { key: 'leads', header: '线索 / 转 CRM', width: '98px', align: 'right', render: c => { const ls = campaignLeads(leads, c.id); return `${ls.length} / ${ls.filter(l => l.status === 'Converted').length}`; } },
     { key: 'status', header: '状态与提醒', width: '130px', render: c => { const r = campaignReminder(c, leads, day); return <span className="mist-col"><Pill tone={CAMPAIGN_STATUS[c.status].tone}>{uiText(CAMPAIGN_STATUS[c.status].label)}</Pill>{r.overdue > 0 && <small className="mist-tone-bad">{r.overdue}{uiText(" 条跟进逾期")}</small>}{r.overBudget && <small className="mist-tone-warn">{uiText("费用超预算")}</small>}</span>; } },
   ];

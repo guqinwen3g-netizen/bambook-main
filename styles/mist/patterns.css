@@ -16,7 +16,7 @@
 .mist-brand-word small { font-size: 13px; margin-left: 4px; opacity: .9; }
 .mist-side-toggle { margin-left: auto; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: var(--mist-side-ink-2); }
 .mist-side-toggle:hover { background: var(--mist-side-hover); }
-.mist-ws { margin: 22px 4px 10px; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 14px; background: var(--mist-frost); backdrop-filter: var(--mist-blur); text-align: left; }
+.mist-ws { margin: 22px 4px 10px; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 14px; background: var(--mist-frost); -webkit-backdrop-filter: var(--mist-blur); backdrop-filter: var(--mist-blur); text-align: left; }
 .mist-ws-sym { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-weight: 600; font-size: 13px; background: var(--mist-side-badge); color: var(--mist-side-badge-ink); flex: none; }
 .mist-ws b { font-weight: var(--mist-fw-medium); font-size: 13.5px; display: block; line-height: 1.2; }
 .mist-ws small { color: var(--mist-side-ink-3); font-size: var(--mist-text-2xs); }
@@ -70,11 +70,11 @@
 .mist-nav-items > div { overflow: hidden; }
 .mist-nav-item { position: relative; width: 100%; display: flex; align-items: center; gap: 11px; height: 38px; padding: 0 10px; border-radius: var(--mist-r-md); color: var(--mist-side-ink-2); font-size: 13.5px; white-space: nowrap; transition: background .2s, color .2s; }
 .mist-nav-item:hover { background: var(--mist-side-hover); color: var(--mist-side-ink); }
-.mist-nav-item[aria-current="page"] { background: var(--mist-frost-2); color: var(--mist-side-ink); backdrop-filter: var(--mist-blur); }
+.mist-nav-item[aria-current="page"] { background: var(--mist-frost-2); color: var(--mist-side-ink); -webkit-backdrop-filter: var(--mist-blur); backdrop-filter: var(--mist-blur); }
 .mist-root[data-theme="dark"] .mist-nav-item[aria-current="page"], :is(.dark,[data-theme="dark"]) .mist-root:not([data-theme="light"]) .mist-nav-item[aria-current="page"] { color: var(--mist-brand-cyan); }
 .mist-nav-item > span:not(.mist-nav-count) { overflow: hidden; text-overflow: ellipsis; }
 .mist-nav-count { margin-left: auto; font-size: 11px; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 9px; display: grid; place-items: center; background: var(--mist-frost-2); }
-.mist-side-ai { margin: 10px 2px; padding: 14px; border-radius: 18px; background: var(--mist-frost); backdrop-filter: var(--mist-blur); text-align: left; }
+.mist-side-ai { margin: 10px 2px; padding: 14px; border-radius: 18px; background: var(--mist-frost); -webkit-backdrop-filter: var(--mist-blur); backdrop-filter: var(--mist-blur); text-align: left; }
 .mist-side-ai-t { display: flex; align-items: center; gap: 8px; font-size: var(--mist-text-sm); font-weight: var(--mist-fw-medium); }
 .mist-side-ai-t .mist-badge { width: 28px; height: 28px; border-radius: var(--mist-r-md); }
 .mist-side-ai p { margin-top: 6px; font-size: var(--mist-text-xs); color: var(--mist-side-ink-2); line-height: 1.45; }
@@ -297,7 +297,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-hero-media { position: absolute; right: 40px; bottom: -34px; height: 112%; filter: var(--mist-object-shadow); pointer-events: none; transition: transform .8s var(--mist-ease); }
 .mist-hero:hover .mist-hero-media { transform: translateY(-6px) rotate(-1deg); }
 .mist-hero-meta { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--mist-on-media-2); position: relative; flex-wrap: wrap; }
-.mist-hero-tag { padding: 4px 10px; border-radius: 999px; background: var(--mist-on-media-frost); backdrop-filter: blur(8px); color: var(--mist-on-media); }
+.mist-hero-tag { padding: 4px 10px; border-radius: 999px; background: var(--mist-on-media-frost); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); color: var(--mist-on-media); }
 .mist-hero h2 { position: relative; margin-top: 18px; font-size: 32px; font-weight: var(--mist-fw-regular); letter-spacing: -.01em; line-height: 1.15; max-width: 420px; }
 .mist-hero-desc { position: relative; margin-top: 10px; font-size: var(--mist-text-base); color: var(--mist-on-media-2); max-width: 360px; }
 .mist-hero-steps { position: relative; margin-top: auto; display: flex; gap: 6px; max-width: 430px; padding-top: 24px; }
@@ -409,7 +409,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-stage[data-size="lg"] { height: 320px; }
 .mist-stage-tl { position: absolute; left: 16px; top: 16px; }
 .mist-stage-tr { position: absolute; right: 16px; top: 16px; font-family: var(--mist-font-mono); font-size: var(--mist-text-2xs); color: var(--mist-ink-2); padding: 3px 8px; border-radius: var(--mist-r-xs); background: var(--mist-card); }
-.mist-stage-cap { position: absolute; left: 14px; bottom: 12px; font-size: var(--mist-text-2xs); color: var(--mist-ink-2); padding: 3px 8px; border-radius: var(--mist-r-xs); background: color-mix(in srgb, var(--mist-card) 60%, transparent); backdrop-filter: blur(8px); }
+.mist-stage-cap { position: absolute; left: 14px; bottom: 12px; font-size: var(--mist-text-2xs); color: var(--mist-ink-2); padding: 3px 8px; border-radius: var(--mist-r-xs); background: color-mix(in srgb, var(--mist-card) 60%, transparent); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 .mist-preview-b { padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 14px; }
 /* 列表 + 详情共用页面滚动；卡片按内容展开，不制造第二个纵向滚动区。 */
 @media (min-width: 1181px) {
@@ -721,7 +721,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-form-section .mist-form-section { padding: 20px 0 0; }
 .mist-form-section-h { margin-bottom: 16px; }
 .mist-form-section-h p { color: var(--mist-ink-3); font-size: var(--mist-text-sm); margin-top: 4px; }
-.mist-sticky-foot { position: static; display: flex; align-items: center; gap: 10px; padding: 14px 24px; background: color-mix(in srgb, var(--mist-card) 88%, transparent); backdrop-filter: blur(16px); border-radius: 0 0 var(--mist-r-card) var(--mist-r-card); border-top: 1px solid var(--mist-line); }
+.mist-sticky-foot { position: static; display: flex; align-items: center; gap: 10px; padding: 14px 24px; background: color-mix(in srgb, var(--mist-card) 88%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); border-radius: 0 0 var(--mist-r-card) var(--mist-r-card); border-top: 1px solid var(--mist-line); }
 .mist-sticky-foot[data-static] { position: static; }
 /* Form actions occupy their own shell row, never the scrolling fields' paint area. */
 .mist-form-dock { flex: none; }

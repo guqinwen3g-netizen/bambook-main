@@ -50,7 +50,7 @@ function maskBankAccountNo(accountNo: string): string {
 
 export function certificateState(c: SupplierCertificate, day: string): { tone: Tone; label: string; key: 'expired' | 'expiring' | 'valid' } {
   const left = daysBetween(day, c.validUntil);
-  return left < 0 ? { tone: 'bad', label: `已过期 ${-left} 天`, key: 'expired' } : left <= CERT_NEAR_DAYS ? { tone: 'warn', label: `${left} 天后到期`, key: 'expiring' } : { tone: 'neutral', label: `有效至 ${c.validUntil}`, key: 'valid' };
+  return left < 0 ? { tone: 'bad', label: ui`已过期 ${-left} 天`, key: 'expired' } : left <= CERT_NEAR_DAYS ? { tone: 'warn', label: ui`${left} 天后到期`, key: 'expiring' } : { tone: 'neutral', label: ui`有效至 ${c.validUntil}`, key: 'valid' };
 }
 
 /** 采购事实推导的供应表现：到货 = 合格 + 退回；准交按最后一次到货日对比供应商确认交期（无确认用要求交期）。 */

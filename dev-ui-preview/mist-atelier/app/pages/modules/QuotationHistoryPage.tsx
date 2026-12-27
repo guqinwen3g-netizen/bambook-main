@@ -74,7 +74,7 @@ export function QuotationHistoryPage() {
         : [],
     current = rows.find((x) => x.key === picked);
   const name = (id: string) =>
-    w.state?.customers.find((x) => x.id === id)?.name || "客户身份不可见";
+    w.state?.customers.find((x) => x.id === id)?.name || uiText("客户身份不可见");
   const back = () => {
     if (scope.isCurrent()) go("quotations", q?.id || route.id, { detail: "full" });
   };
@@ -88,7 +88,7 @@ export function QuotationHistoryPage() {
       await w.refresh();
     } catch (e) {
       if (scope.isCurrent())
-        setFailure(e instanceof Error ? e.message : "读取失败");
+        setFailure(e instanceof Error ? e.message : uiText("读取失败"));
     }
   };
   if (!allowed)
@@ -110,14 +110,14 @@ export function QuotationHistoryPage() {
       <MistPage>
         <PageHeader title={uiText("历史报价条件对照")} />
         {w.error && (
-          <FailureNotice title={"读取未完成"} detail={w.error} retry={() => void retry()} retryLabel="重试读取" />
+          <FailureNotice title={uiText("读取未完成")} detail={w.error} retry={() => void retry()} retryLabel="重试读取" />
         )}
         <EmptyState
           title={uiText(w.state ? "未找到指定报价条目" : "报价资料未读取")}
           action={<Button onClick={back}>{uiText("返回报价")}</Button>}
         />
         {failure && (
-          <FailureNotice title={"读取失败"} detail={failure} />
+          <FailureNotice title={uiText("读取失败")} detail={failure} />
         )}
       </MistPage>
     );
@@ -157,7 +157,7 @@ export function QuotationHistoryPage() {
             {r.line.price} {r.quote.currency}
           </span>
           <small className="mist-note">
-            /{r.line.unit || "单位未记录"} · {r.line.qty} {uiText(r.line.unit)}
+            /{r.line.unit ? uiUnit(r.line.unit) : uiText("单位未记录")} · {r.line.qty} {uiUnit(r.line.unit)}
           </small>
         </span>
       ),
@@ -166,20 +166,20 @@ export function QuotationHistoryPage() {
       key: "status",
       header: "主线状态",
       width: "115px",
-      render: (r) => <Pill>{quotationStageLabel(r.quote)}</Pill>,
+      render: (r) => <Pill>{uiText(quotationStageLabel(r.quote))}</Pill>,
     },
   ];
   const comparisonColumns: Column<HistoryFact>[] = [
-    { key: "label", header: "条件", width: "120px", render: (r) => r.label },
+    { key: "label", header: "条件", width: "120px", render: (r) => uiText(r.label) },
     { key: "current", header: "本次", render: (r) => <span>{uiText("本次：")}{r.current}</span> },
-    { key: "historical", header: "历史", render: (r) => <span className="mist-col"><span>{uiText("历史：")}{r.historical}</span><small className="mist-note">{uiText("核对：")}{r.result}</small></span> },
+    { key: "historical", header: "历史", render: (r) => <span className="mist-col"><span>{uiText("历史：")}{r.historical}</span><small className="mist-note">{uiText("核对：")}{uiText(r.result)}</small></span> },
     {
       key: "result",
       header: "核对",
       width: "90px",
       hideOnMobile: true,
       render: (r) => (
-        <Pill tone={r.result === "一致" ? "neutral" : "warn"}>{r.result}</Pill>
+        <Pill tone={r.result === "一致" ? "neutral" : "warn"}>{uiText(r.result)}</Pill>
       ),
     },
   ];
@@ -203,7 +203,7 @@ export function QuotationHistoryPage() {
                 value: l.price + " " + quote.currency + "/" + l.unit,
               },
               { label: "客户", value: name(quote.customerId) },
-              { label: "主线状态", value: quotationStageLabel(quote) },
+              { label: "主线状态", value: uiText(quotationStageLabel(quote)) },
             ]}
           />
           {quote.deliveryEvidence && (
@@ -218,16 +218,16 @@ export function QuotationHistoryPage() {
                 <Mono>{c.id}</Mono>
                 <p>
                   {c.modelVersion}{uiText(" · 参考成本 ")}{c.result.cost} {c.input.currency}
-                  /{uiText(c.input.unit)}
+                  /{uiUnit(c.input.unit)}
                 </p>
                 <p>{c.input.basis}</p>
                 <p>{uiText("来源日期 ")}{c.input.sourceDate}{uiText(" · 来源有效期")}{uiText(" ")}
-                  {c.input.sourceValidUntil || "未记录"} · {c.input.sourceTerms}
+                  {c.input.sourceValidUntil || uiText("未记录")} · {c.input.sourceTerms}
                 </p>
                 <p>{uiText("策略：")}{c.input.strategyBasis}</p>
               </>
             ) : (
-              "仅保留报价条目原成本字段，不将其当作已核实实际成本，也不把失效旧快照接到新行。"
+              uiText("仅保留报价条目原成本字段，不将其当作已核实实际成本，也不把失效旧快照接到新行。")
             )}
           </Banner>
           <div className="mist-row mist-module-actions">
@@ -257,7 +257,7 @@ export function QuotationHistoryPage() {
             <div className="mist-col" key={f.id}>
               <Mono>{f.id}</Mono>
               <span>
-                {QUOTE_FEEDBACK_KINDS[f.input.kind]} · {f.input.receivedOn}
+                {uiText(QUOTE_FEEDBACK_KINDS[f.input.kind])} · {f.input.receivedOn}
               </span>
               <span>
                 {uiText(f.input.reasonOrigin === "customer"
@@ -265,10 +265,10 @@ export function QuotationHistoryPage() {
                   : f.input.reasonOrigin === "business"
                     ? "业务判断"
                     : "未说明 / 未知")}
-                ：
+                {locale === "en-US" ? ": " : "："}
                 {f.input.reasons
-                  .map((x) => QUOTE_FEEDBACK_REASONS[x])
-                  .join("、")}
+                  .map((x) => uiText(QUOTE_FEEDBACK_REASONS[x]))
+                  .join(locale === "en-US" ? ", " : "、")}
               </span>
               <p>{f.input.evidence}</p>
               <p className="mist-note">{f.input.reasonDetail}</p>
@@ -321,8 +321,8 @@ export function QuotationHistoryPage() {
             onClick={() => {
               if (current && w.state && scope.isCurrent())
                 downloadModuleCsv(
-                  "历史报价条件对照.csv",
-                  ["字段", "本次", "历史", "核对结果 / 边界"],
+                  uiText("历史报价条件对照.csv"),
+                  [uiText("字段"), uiText("本次"), uiText("历史"), uiText("核对结果 / 边界")],
                   historyExport(w.state, q, line, current),
                 );
             }}
@@ -331,10 +331,10 @@ export function QuotationHistoryPage() {
       />
       <Banner title={uiText("人工证据对照，不是推荐报价")}>{uiText("标识相同不代表规格与商业条件相同；税费、MOQ、交期请按原始依据核对。")}</Banner>
       {w.error && (
-        <FailureNotice title={"历史读取未完成"} detail={w.error} retry={() => void retry()} retryLabel="重试读取" />
+        <FailureNotice title={uiText("历史读取未完成")} detail={w.error} retry={() => void retry()} retryLabel="重试读取" />
       )}
       {failure && (
-        <FailureNotice title={"读取失败"} detail={failure} />
+        <FailureNotice title={uiText("读取失败")} detail={failure} />
       )}
       <Card>
         <CardHeader title={uiText("本次准确条目")} sub={uiText(name(q.customerId))} />
@@ -342,11 +342,11 @@ export function QuotationHistoryPage() {
           <Facts
             items={[
               { label: "条目", value: line.name + " · " + line.style },
-              { label: "规格", value: line.specification || "未记录" },
-              { label: "数量 / 单位", value: line.qty + " " + line.unit },
+              { label: "规格", value: line.specification || uiText("未记录") },
+              { label: "数量 / 单位", value: line.qty + " " + uiUnit(line.unit) },
               {
                 label: "原报价单价",
-                value: line.price + " " + q.currency + "/" + line.unit,
+                value: line.price + " " + q.currency + "/" + uiUnit(line.unit),
               },
             ]}
           />

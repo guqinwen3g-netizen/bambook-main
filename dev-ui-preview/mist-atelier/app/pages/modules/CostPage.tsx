@@ -53,7 +53,7 @@ export function CostPage({reference}:{reference:React.ReactNode}){
  const MASKED='需报表管理权限查看';
  const commitmentText=(list:Array<{amount:number;currency:string}>)=>!list.length?uiText('尚无已批准采购'):canSeeMargin?list.map(x=>money(x.amount,x.currency)).join(semiSep):uiText(MASKED);
  const amountText=(r:CostEvidence)=>r.costMasked?uiText('已隐藏'):!canSeeMargin&&r.kind==='commitment'?uiText(MASKED):money(r.amount,r.currency,r.kind==='reference'||r.kind==='pricing'?4:2);
- const exportAmount=(r:CostEvidence)=>r.costMasked?'已隐藏':!canSeeMargin&&r.kind==='commitment'?MASKED:r.amount;
+ const exportAmount=(r:CostEvidence)=>r.costMasked?uiText('已隐藏'):!canSeeMargin&&r.kind==='commitment'?uiText(MASKED):r.amount;
  const openActual={label:'查看订单核算',onClick:()=>go('reports',current?.id,{section:'actual'}),reason:canSeeMargin?undefined:'订单核算含采购成本，仅报表管理者可查看'};
  const tab=tabOf(route.section,route.id),allOrders=costOrderEvidence(w.state).filter(o=>!route.customerId||o.customerId===route.customerId),orders=allOrders.filter(isApprovedOrder),sources=costEvidenceRows(w.state).filter(r=>!route.customerId||allOrders.some(o=>o.id===r.orderId));
  const filteredOrders=orders.filter(o=>(orderFilter==='all'||o.id===orderFilter)&&`${o.code} ${o.customer} ${o.owner}`.toLowerCase().includes(query.trim().toLowerCase()));

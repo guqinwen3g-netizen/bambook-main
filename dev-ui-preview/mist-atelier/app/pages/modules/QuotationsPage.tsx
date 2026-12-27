@@ -92,7 +92,7 @@ function quotationFlagsWithNext(q: MarketQuotation, day: string, next: MarketQuo
   const stage = quotationStage(q), flags: Array<{ key: Exclude<FlagFilter, 'all'>; label: string; tone: Tone }> = [];
   const open = stage === 'draft' || stage === 'pending' || stage === 'sent';
   if (open && q.validUntil < day) flags.push({ key: 'overdue', label: '已过有效期', tone: 'bad' });
-  else if (open && daysBetween(day, q.validUntil) <= NEAR_DAYS) flags.push({ key: 'expiring', label: `${daysBetween(day, q.validUntil)} 天后到期`, tone: 'warn' });
+  else if (open && daysBetween(day, q.validUntil) <= NEAR_DAYS) flags.push({ key: 'expiring', label: ui`${daysBetween(day, q.validUntil)} 天后到期`, tone: 'warn' });
   if ((stage === 'draft' || stage === 'pending') && quotationNeedsApproval(q) && q.approval?.status !== 'approved') flags.push({ key: 'belowCost', label: '低于成本或成本待核', tone: 'warn' });
   if (q.approval?.status === 'rejected' && stage === 'draft') flags.push({ key: 'returned', label: '审批退回', tone: 'bad' });
   if (next) flags.push({ key: 'superseded', label: `已有新版本 ${next.code}`, tone: 'neutral' });
