@@ -14,7 +14,8 @@ export const VOICE_CONGESTION_FAIL_MS = 5_000;
 export const VOICE_BURST_WINDOW_MS = 80;
 export const VOICE_BURST_MAX_FRAMES = 2;
 export const VOICE_HEALTH_CHECK_MS = 1_000;
-type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval>; cleanupContextListener?: () => void };
+export const VOICE_READY_TIMEOUT_MS = 15_000;
+type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval>; readyTimer?: ReturnType<typeof setTimeout>; cleanupContextListener?: () => void };
 type VoiceTaskBinding = { taskId: string; questionId?: string };
 const TERMINAL_VOICE_TASK_STATES = new Set(['succeeded', 'failed', 'cancelled', 'expired', 'budget_exhausted', 'access_changed']);
 const STALE_BINDING_ERROR_CODES = new Set([
@@ -93,6 +94,7 @@ export function usePersonalAgentVoice(
     lastSentPageRef.current = '';
     clearDemoTimer();
     const r = resources.current; resources.current = {};
+    if (r.readyTimer) clearTimeout(r.readyTimer);
     if (r.timer) clearInterval(r.timer);
     r.cleanupContextListener?.();
     r.stream?.getTracks().forEach(track => track.stop());
@@ -250,10 +252,21 @@ export function usePersonalAgentVoice(
       const url = new URL('/api/mist/voice/stream', window.location.href); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       url.searchParams.set('id', session.id);
       const socket = new WebSocket(url, ['bambook-voice-v1', 'bambook-ticket.' + session.ticket]); r.socket = socket; socket.binaryType = 'arraybuffer';
+      const clearReadyTimer = () => {
+        if (r.readyTimer) {
+          clearTimeout(r.readyTimer);
+          r.readyTimer = undefined;
+        }
+      };
+      r.readyTimer = setTimeout(() => {
+        r.readyTimer = undefined;
+        fail('语音连接超时，请重试');
+      }, VOICE_READY_TIMEOUT_MS);
       socket.onmessage = event => {
         if (!current()) return;
         let message: any; try { message = JSON.parse(event.data); } catch { fail('语音响应无效，请重试'); return; }
         if (message.type === 'ready') {
+          clearReadyTimer();
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('mist:xiaozhu-voice-session', { detail: { phase: 'started', scope } }));
           }
@@ -351,8 +364,8 @@ export function usePersonalAgentVoice(
         }
         else if (message.type === 'error') fail(message.message || '语音未完成，请重试', message.code);
       };
-      socket.onerror = () => fail('语音连接失败，请重试');
-      socket.onclose = () => fail('语音已断开，已交办事项继续执行');
+      socket.onerror = () => { clearReadyTimer(); fail('语音连接失败，请重试'); };
+      socket.onclose = () => { clearReadyTimer(); fail('语音已断开，已交办事项继续执行'); };
     } catch (e) {
       const code = (e as { code?: string })?.code;
       if (current() && ticketBinding && selection.current === ticketBinding && typeof code === 'string' && STALE_BINDING_ERROR_CODES.has(code)) {

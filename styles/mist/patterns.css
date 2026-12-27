@@ -157,7 +157,7 @@
 @media (max-width: 1080px) { .mist-root:has(> .mist-ui-agent-bar) .mist-shell-notices { right: 24px; bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 64px); } }
 .mist-root:has(> .mist-palette) > .mist-ai-capsule { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
 .mist-root:has(> .mist-palette) > .mist-ai-takeover-dock { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
-.mist-ai-takeover-dock { position: fixed; right: 20px; bottom: calc(76px + var(--mist-form-footer-height, 0px) + env(safe-area-inset-bottom, 0px)); z-index: 64; display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; border-radius: 999px; background: var(--mist-card); border: 1px solid var(--mist-line-strong); box-shadow: var(--mist-shadow-md); }
+.mist-ai-takeover-dock { position: fixed; right: calc(20px + env(safe-area-inset-right, 0px)); bottom: calc(76px + var(--mist-form-footer-height, 0px) + env(safe-area-inset-bottom, 0px)); z-index: calc(var(--mist-z-overlay) + 3); display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; border-radius: 999px; background: var(--mist-card); box-shadow: var(--mist-shadow-overlay); }
 .mist-root:has(> .mist-palette) > .mist-ai-float { z-index: calc(var(--mist-z-overlay) - 1); }
 .mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-float:not([data-positioned="custom"]) { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }
 /* 桌面/平板端存在可见小竹悬浮胶囊或吸底表单栏时，Toast 同步上抬避让（命令面板打开时胶囊已隐藏，不额外上抬）。 */
@@ -747,7 +747,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 }
 
 /* ════ 认证 ════ */
-.mist-auth { min-height: 100vh; height: 100dvh; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(440px, 1fr); background: var(--mist-shell); padding: var(--mist-canvas-inset); gap: var(--mist-canvas-inset); }
+.mist-auth { min-height: 100vh; min-height: 100dvh; height: auto; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(440px, 1fr); background: var(--mist-shell); padding: max(var(--mist-canvas-inset), env(safe-area-inset-top, 0px)) max(var(--mist-canvas-inset), env(safe-area-inset-right, 0px)) max(var(--mist-canvas-inset), env(safe-area-inset-bottom, 0px)) max(var(--mist-canvas-inset), env(safe-area-inset-left, 0px)); gap: var(--mist-canvas-inset); }
 .mist-auth-brand { position: relative; min-width: 0; color: var(--mist-on-media, #fff); padding: clamp(24px, 4vw, 48px); display: flex; flex-direction: column; overflow: hidden; }
 .mist-auth-brand .mist-hero-ring { width: 620px; height: 620px; right: -160px; top: auto; bottom: -200px; }
 .mist-auth-panel { min-width: 0; background: var(--mist-canvas); border-radius: var(--mist-r-canvas); display: grid; place-items: center; padding: clamp(24px, 4vw, 48px); }

@@ -30,6 +30,7 @@ export function useImeEnterGuard() {
     return Boolean(
       event.nativeEvent?.isComposing
       || event.keyCode === 229
+      || event.key === 'Process'
       || composingRef.current
       || (elapsed >= 0 && elapsed < IME_END_GUARD_MS),
     );

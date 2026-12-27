@@ -300,8 +300,12 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') renew();
     };
+    const onAuthRecheck = () => {
+      if (mounted.current && publicStatus.current === 'authenticated') void revalidate(false);
+    };
     const timer = window.setInterval(renew, RENEW_CHECK_MS);
     window.addEventListener('focus', renew);
+    window.addEventListener('bambook:mist:auth-recheck', onAuthRecheck);
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       mounted.current = false;
@@ -312,6 +316,7 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('focus', renew);
+      window.removeEventListener('bambook:mist:auth-recheck', onAuthRecheck);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [publish, revalidate]);
@@ -532,6 +537,16 @@ export function clearSessionAssistantDrafts(storage?: Storage) {
       }
     } catch { /* storage unavailable: nothing persisted to clean */ }
   }
+}
+const AUTH_RECHECK_COOLDOWN_MS = 5_000;
+let lastAuthRecheckDispatchedAt = 0;
+/** 独立接口层（organizationApi / MailReceiving 等）遇到 401 时触发冷却去重的会话复核。 */
+export function requestMistAuthRecheck(): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  const now = Date.now();
+  if (now - lastAuthRecheckDispatchedAt < AUTH_RECHECK_COOLDOWN_MS) return;
+  lastAuthRecheckDispatchedAt = now;
+  try { window.dispatchEvent(new Event('bambook:mist:auth-recheck')); } catch { /* ignore */ }
 }
 export function useOptionalMistSession(): MistSession | null { return React.useContext(SessionContext); }
 export function useMistSession(): MistSession {

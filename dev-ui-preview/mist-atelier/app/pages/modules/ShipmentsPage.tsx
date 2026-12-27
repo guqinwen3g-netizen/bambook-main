@@ -671,7 +671,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             {toleranceNotices}
             {missingTermsOrder
               ? <Banner tone="warn" title={uiText("来源订单尚未核对合同收货条款")} actions={onCheckTerms ? <Button size="sm" icon={ScrollText} disabled={blocked} data-ai-guide="shipments.check-terms" data-ai-guide-label={uiText("核对合同收货条款")} onClick={() => onCheckTerms(missingTermsOrder,{step,...(shippingPlanId?{shippingPlanId}:{}),lines:lines.map(row => ({...row})),form:{...form}})}>{uiText("核对合同收货条款")}</Button> : undefined}/>
-              : terms ? <KeyValue items={[{ label:'合同收货方', value:terms.consigneePerShipment ? `${terms.consignee}（允许每票单独指定）` : terms.consignee }, { label:domesticAnchor ? '国内交付方式' : '运输方式', value:domesticAnchor ? (terms.mode === 'land' ? '汽运 / 陆运' : terms.mode === 'air' ? '国内空运' : terms.mode === 'sea' ? '国内水运' : '国内物流直发') : (terms.mode === 'sea' ? '海运' : '空运') }, { label:'分批条款', value:terms.partialAllowed ? '允许分批' : terms.partialScope === 'order' ? '整个订单须一票发齐' : '同一条目须一票发齐' }, { label:domesticAnchor ? '合同 / 订单依据' : '合同依据', value:terms.evidence }]}/>
+              : terms ? <KeyValue items={[{ label:'合同收货方', value:terms.consigneePerShipment ? ui`${terms.consignee}（允许每票单独指定）` : terms.consignee }, { label:domesticAnchor ? '国内交付方式' : '运输方式', value:uiText(domesticAnchor ? (terms.mode === 'land' ? '汽运 / 陆运' : terms.mode === 'air' ? '国内空运' : terms.mode === 'sea' ? '国内水运' : '国内物流直发') : (terms.mode === 'sea' ? '海运' : '空运')) }, { label:'分批条款', value:uiText(terms.partialAllowed ? '允许分批' : terms.partialScope === 'order' ? '整个订单须一票发齐' : '同一条目须一票发齐') }, { label:domesticAnchor ? '合同 / 订单依据' : '合同依据', value:terms.evidence }]}/>
                 : <Banner tone="neutral" title={uiText("选择已核对合同条款的来源")}/>}
           </FormSection> : step === 1 ? <FormSection title={uiText(isDomesticOrder(sourceAnchor) ? "国内发货与物流要求" : "运输与后勤要求")}>
             <FormGrid>
@@ -712,7 +712,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             )}
           </FormSection> : <>
             <FormSection title={uiText("核对本次请求")}>
-              <KeyValue items={[{ label:'收货方', value:effectiveConsignee }, ...(isDomesticOrder(sourceAnchor) ? [{ label:'贸易类型', value:'国内贸易（内销）' }, ...(form.booking ? [{ label:'国内物流单号', value:form.booking }] : [])] : [{ label:'运输方式', value:MODE_LABEL[effectiveMode] }, { label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }]), { label:isDomesticOrder(sourceAnchor)?'计划发货日':'计划出运日', value:form.plannedDate || '未记录' }, { label:'后勤要求', value:form.note || '未记录' }]}/>
+              <KeyValue items={[{ label:'收货方', value:effectiveConsignee }, ...(isDomesticOrder(sourceAnchor) ? [{ label:'贸易类型', value:uiText('国内贸易（内销）') }, ...(form.booking ? [{ label:'国内物流单号', value:form.booking }] : [])] : [{ label:'运输方式', value:uiText(MODE_LABEL[effectiveMode]) }, { label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }]), { label:isDomesticOrder(sourceAnchor)?'计划发货日':'计划出运日', value:form.plannedDate || uiText('未记录') }, { label:'后勤要求', value:form.note || uiText('未记录') }]}/>
               {lines.map((line,index) => <p key={index}>
                 {editorIndex.sourceOptionLabelByValue.get(line.source)} · {line.quantity}
                 {explicit ? <> · {dispatchOptions(line).find(option => option.value === line.dispatchSource)?.label}</> : null}

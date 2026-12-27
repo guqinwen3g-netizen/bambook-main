@@ -12,8 +12,9 @@ type SelectProps = React.SelectHTMLAttributes<HTMLSelectElement> & {
 };
 
 /** Keep the real select for form semantics while presenting its options in Mist. */
-export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function Select({ icon, options, placeholder, disabled, onPointerDown, onMouseDown, onClick, onKeyDown, onChange, ...rest }, forwardedRef) {
+export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function Select({ icon, options, placeholder, disabled, onPointerDown, onPointerMove, onPointerCancel, onMouseDown, onClick, onKeyDown, onChange, ...rest }, forwardedRef) {
   const trigger = React.useRef<HTMLSelectElement>(null), menu = React.useRef<HTMLDivElement>(null);
+  const pointerStartRef = React.useRef<{ x: number; y: number; pointerType: string; moved: boolean } | null>(null);
   const setTrigger = React.useCallback((node: HTMLSelectElement | null) => {
     trigger.current = node;
     if (typeof forwardedRef === 'function') forwardedRef(node);
@@ -114,9 +115,41 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
     <span className="mist-select-value" data-placeholder={isPlaceholder || undefined} aria-hidden="true">{selectedItem?.label ?? ''}</span>
     <select {...rest} className="mist-select-native" id={selectId} ref={setTrigger} disabled={disabled} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? menuId : undefined}
       onChange={event => { if (rest.value === undefined) setUncontrolledValue(event.target.value); onChange?.(event); }}
-      onPointerDown={event => { onPointerDown?.(event); if (event.defaultPrevented || disabled || event.button !== 0) return; event.preventDefault(); trigger.current?.focus(); open ? close() : show(); }}
+      onPointerDown={event => {
+        onPointerDown?.(event);
+        if (event.defaultPrevented || disabled || event.button !== 0) return;
+        pointerStartRef.current = { x: event.clientX, y: event.clientY, pointerType: event.pointerType || 'mouse', moved: false };
+        if (event.pointerType !== 'touch') {
+          event.preventDefault();
+          trigger.current?.focus();
+          open ? close() : show();
+        }
+      }}
+      onPointerMove={event => {
+        onPointerMove?.(event);
+        const start = pointerStartRef.current;
+        if (start && !start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) {
+          start.moved = true;
+        }
+      }}
+      onPointerCancel={event => {
+        onPointerCancel?.(event);
+        pointerStartRef.current = null;
+      }}
       onMouseDown={event => { onMouseDown?.(event); if (!event.defaultPrevented) event.preventDefault(); }}
-      onClick={event => { onClick?.(event); event.preventDefault(); if (!disabled && event.detail === 0) open ? close() : show(); }}
+      onClick={event => {
+        onClick?.(event);
+        const start = pointerStartRef.current;
+        pointerStartRef.current = null;
+        event.preventDefault();
+        if (disabled || start?.moved) return;
+        if (start?.pointerType === 'touch') {
+          trigger.current?.focus();
+          open ? close() : show();
+        } else if (event.detail === 0) {
+          open ? close() : show();
+        }
+      }}
       onKeyDown={event => { onKeyDown?.(event); if (!event.defaultPrevented && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) { event.preventDefault(); show(); } }}>
       {items.map((item, index) => <option key={`${item.value}:${index}`} value={item.value}>{item.label}</option>)}
     </select>

@@ -9,8 +9,9 @@ import { cx } from './types';
 type Props = React.InputHTMLAttributes<HTMLInputElement> & { list: string; icon?: LucideIcon; suffix?: React.ReactNode };
 
 /** Existing datalist data, rendered in the same themed popup as other choices. */
-export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(function AutocompleteInput({ list, icon, suffix, className, disabled, readOnly, onFocus, onBlur, onChange, onKeyDown, ...rest }, forwardedRef) {
+export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(function AutocompleteInput({ list, icon, suffix, className, disabled, readOnly, onFocus, onBlur, onChange, onKeyDown, onCompositionStart, onCompositionEnd, ...rest }, forwardedRef) {
   const input = React.useRef<HTMLInputElement>(null), menu = React.useRef<HTMLDivElement>(null), activeOption = React.useRef<HTMLButtonElement>(null), portal = useMistPortalTarget();
+  const composingRef = React.useRef(false), compositionEndAtRef = React.useRef<number | null>(null);
   const generated = React.useId(), inputId = rest.id ?? `${generated}-input`, menuId = `${generated}-list`;
   const [open, setOpen] = React.useState(false), [query, setQuery] = React.useState(''), [active, setActive] = React.useState(-1);
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
@@ -177,10 +178,14 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
     {icon && <Icon icon={icon} size="sm" />}
     <input {...rest} id={inputId} ref={setInput} disabled={disabled} readOnly={readOnly} autoComplete={rest.autoComplete ?? 'off'} role="combobox" aria-autocomplete="list" aria-expanded={visible} aria-controls={visible ? menuId : undefined} aria-activedescendant={visible && safeActive >= 0 ? `${menuId}-${safeActive}` : undefined} data-ai-guide-options={aiGuideOptions} data-ai-free-text={freeTextAttr}
       onFocus={event => { onFocus?.(event); if (!disabled && !readOnly) { setDatalistVersion(v => v + 1); setQuery(event.currentTarget.value); setOpen(true); setActive(-1); } }}
-      onBlur={event => { onBlur?.(event); if (!menu.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}
+      onBlur={event => { composingRef.current = false; onBlur?.(event); if (!menu.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}
+      onCompositionStart={event => { composingRef.current = true; onCompositionStart?.(event); }}
+      onCompositionEnd={event => { composingRef.current = false; compositionEndAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now(); onCompositionEnd?.(event); }}
       onChange={event => { onChange?.(event); setQuery(event.currentTarget.value); setOpen(true); setActive(-1); }}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229 || event.nativeEvent.keyCode === 229 || event.key === 'Process') return;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const afterComposition = compositionEndAtRef.current !== null && now - compositionEndAtRef.current >= 0 && now - compositionEndAtRef.current < 120;
+        if (event.nativeEvent.isComposing || event.keyCode === 229 || event.nativeEvent.keyCode === 229 || event.key === 'Process' || composingRef.current || (event.key === 'Enter' && afterComposition)) return;
         onKeyDown?.(event); if (event.defaultPrevented || !visible) return;
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setActive(index => { const current = index >= 0 && index < values.length ? index : -1; return event.key === 'ArrowDown' ? Math.min(values.length - 1, current + 1) : current < 0 ? values.length - 1 : Math.max(0, current - 1); }); }
         else if (event.key === 'Enter' && safeActive >= 0) { event.preventDefault(); choose(safeActive); }

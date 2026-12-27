@@ -666,7 +666,7 @@ it('W91: lifts .mist-shell-notices clear of visible .mist-ai-capsule (>=12px gap
 
   // Verify numeric gap geometry on desktop: shell-notices bottom (inside canvas) vs capsule top
   const canvasInsetMatch = tokensCss.match(/--mist-canvas-inset:\s*(\d+)px;/);
-  const capsuleBottomMatch = componentsCss.match(/\.mist-ai-capsule\s*\{[^}]*bottom:\s*(\d+)px;/);
+  const capsuleBottomMatch = componentsCss.match(/\.mist-ai-capsule\s*\{[^}]*bottom:\s*(?:calc\()?(\d+)px(?:\s*\+\s*env\(safe-area-inset-bottom(?:,\s*0px)?\)\))?;/);
   const capsuleHeightMatch = componentsCss.match(/\.mist-ai-capsule\s*\{[^}]*height:\s*(\d+)px;/);
   const noticeOffsetMatch = patternsCss.match(
     /\.mist-root:has\(> \.mist-ai-capsule\):not\(:has\(> \.mist-palette, > \.mist-drawer\)\) \.mist-shell-notices\s*\{\s*bottom:\s*calc\(var\(--mist-form-footer-height,\s*0px\)\s*\+\s*(\d+)px\);/,

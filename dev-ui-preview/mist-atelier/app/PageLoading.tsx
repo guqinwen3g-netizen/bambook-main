@@ -38,10 +38,10 @@ type PageLoadBoundaryProps = {
 };
 
 /** 页面代码下载失败（断网或发布后旧标签页）时优先无感自动恢复，无法恢复时给出重新加载，不让整个外壳白屏。 */
-export class PageLoadBoundary extends React.Component<PageLoadBoundaryProps, { failed: boolean; recovering: boolean }> {
-  state = { failed: false, recovering: false };
+export class PageLoadBoundary extends React.Component<PageLoadBoundaryProps, { failed: boolean; recovering: boolean; isChunk: boolean }> {
+  state = { failed: false, recovering: false, isChunk: false };
   private recoverFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-  static getDerivedStateFromError() { return { failed: true }; }
+  static getDerivedStateFromError(error: unknown) { return { failed: true, isChunk: isChunkLoadError(error) }; }
   private clearRecoverTimer() {
     if (this.recoverFallbackTimer !== null) {
       clearTimeout(this.recoverFallbackTimer);
@@ -63,7 +63,7 @@ export class PageLoadBoundary extends React.Component<PageLoadBoundaryProps, { f
   componentDidUpdate(previous: PageLoadBoundaryProps) {
     if (previous.resetKey !== this.props.resetKey && (this.state.failed || this.state.recovering)) {
       this.clearRecoverTimer();
-      this.setState({ failed: false, recovering: false });
+      this.setState({ failed: false, recovering: false, isChunk: false });
     }
   }
   componentWillUnmount() {
@@ -71,6 +71,14 @@ export class PageLoadBoundary extends React.Component<PageLoadBoundaryProps, { f
   }
   render() {
     if (this.state.recovering) return <PageLoading />;
-    return this.state.failed ? this.props.fallback(() => location.reload()) : this.props.children;
+    const retry = () => {
+      if (this.state.isChunk) {
+        location.reload();
+      } else {
+        this.clearRecoverTimer();
+        this.setState({ failed: false, recovering: false, isChunk: false });
+      }
+    };
+    return this.state.failed ? this.props.fallback(retry) : this.props.children;
   }
 }

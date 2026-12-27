@@ -160,7 +160,7 @@ export function CodeInput({ length = 6, value, onChange, onComplete, disabled, a
     }
   };
   return <div className="mist-code" role="group" aria-label={uiText(ariaLabel)}>
-    {Array.from({ length }, (_, index) => <input key={index} ref={element => { refs.current[index] = element; }} value={value[index] ?? ''} inputMode="numeric" autoComplete={index === 0 ? 'one-time-code' : 'off'} aria-label={ui`${ariaLabel}第 ${index + 1} 位`} disabled={disabled}
+    {Array.from({ length }, (_, index) => <input key={index} ref={element => { refs.current[index] = element; }} value={value[index] ?? ''} inputMode="numeric" autoComplete={index === 0 ? 'one-time-code' : 'off'} aria-label={ui`${uiText(ariaLabel)}第 ${index + 1} 位`} disabled={disabled}
       onChange={event => {
         const raw = event.target.value;
         if (raw === '') {

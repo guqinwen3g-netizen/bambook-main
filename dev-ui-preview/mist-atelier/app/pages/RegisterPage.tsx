@@ -13,6 +13,7 @@ import { Banner, Button, CardButton, Icon, Segmented, TextLink } from '../../../
 import { useNav } from '../nav';
 import { useMistSession } from '../runtime/auth';
 import { passwordChecks, passwordOk } from '../runtime/passwordRule';
+import { useImeEnterGuard } from './modules/useImeEnterGuard';
 import { registerCompany, registerJoinCompany, searchRegistrationCompanies, sendVerificationCode, type CompanyBusiness, type CompanySearchResult, type CompanySize } from '../../../../services/authService';
 
 type Mode = 'choose' | 'company' | 'join';
@@ -49,6 +50,7 @@ export function RegisterPage() {
   useInterfaceLanguage();
   const { go } = useNav();
   const session = useMistSession();
+  const ime = useImeEnterGuard();
   const [mode, setMode] = React.useState<Mode>('choose'), [step, setStep] = React.useState<Step>('company');
   const [companyName, setCompanyName] = React.useState(''), [business, setBusiness] = React.useState<CompanyBusiness | ''>(''), [size, setSize] = React.useState<CompanySize | ''>('');
   const [composing, setComposing] = React.useState(false), [lookupAttempt, setLookupAttempt] = React.useState(0);
@@ -166,9 +168,9 @@ export function RegisterPage() {
     <h2 className="mist-h1 mist-auth-title">{uiText("公司信息")}</h2>
     {alert}
     <Field label={uiText("公司名称")}><TextInput icon={Building2} value={companyName} maxLength={60} autoFocus onChange={e => setCompanyName(e.target.value)} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} /></Field>
-    {existing && <div className="mist-register-note">「{existing.name}{uiText("」已开通公司账户 · ")}<TextLink onClick={() => { setSelected(existing); setQuery(existing.name); setUseCode(false); open('join', 'account'); }}>{uiText("申请加入")}</TextLink></div>}
-    <Field label={uiText("主营业务")}><Segmented<CompanyBusiness> ariaLabel={uiText("主营业务")} options={BUSINESS} value={business as CompanyBusiness} onChange={v => { setBusiness(v); setError(''); }} /></Field>
-    <Field label={uiText("公司规模（选填）")}><Segmented<CompanySize> ariaLabel={uiText("公司规模")} options={SIZE} value={size as CompanySize} onChange={v => setSize(v === size ? '' : v)} /></Field>
+    {existing && <div className="mist-register-note">{ui`「${existing.name}」已开通公司账户 · `}<TextLink onClick={() => { setSelected(existing); setQuery(existing.name); setUseCode(false); open('join', 'account'); }}>{uiText("申请加入")}</TextLink></div>}
+    <Field label={uiText("主营业务")} group><Segmented<CompanyBusiness> ariaLabel={uiText("主营业务")} options={BUSINESS} value={business as CompanyBusiness} onChange={v => { setBusiness(v); setError(''); }} /></Field>
+    <Field label={uiText("公司规模（选填）")} group><Segmented<CompanySize> ariaLabel={uiText("公司规模")} options={SIZE} value={size as CompanySize} onChange={v => setSize(v === size ? '' : v)} /></Field>
     {primary('下一步')}
   </>;
   else if (step === 'find') body = <>
@@ -224,8 +226,11 @@ export function RegisterPage() {
           className="mist-auth-form"
           aria-label={uiText("账户开通")}
           onSubmit={next}
+          onCompositionStart={ime.onCompositionStart}
+          onCompositionEnd={ime.onCompositionEnd}
+          onBlur={ime.onBlur}
           onKeyDown={event => {
-            if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.keyCode === 229)) {
+            if (event.key === 'Enter' && (ime.isImeEvent(event) || event.nativeEvent.keyCode === 229)) {
               event.preventDefault();
             }
           }}

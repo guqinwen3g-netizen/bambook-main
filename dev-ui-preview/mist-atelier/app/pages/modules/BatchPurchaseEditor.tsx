@@ -38,6 +38,7 @@ import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from 
 import { OptionInput } from '../OptionInput';
 import { PresetTextInput } from './SpecInputs';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { useImeEnterGuard } from './useImeEnterGuard';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import { parsePurchaseContent, purchaseChoices, sourceOrderBlocker } from './purchaseContent';
@@ -128,6 +129,7 @@ export function BatchPurchaseEditor({
   onCreated: (id: string, kind: 'material' | 'finished' | 'processing') => void;
 }) {
   useInterfaceLanguage();
+  const ime = useImeEnterGuard();
   const toast = useToast();
   const mistWorkspace = useOptionalMistWorkspace();
   const mistSession = useOptionalMistSession();
@@ -645,7 +647,18 @@ export function BatchPurchaseEditor({
           <Banner tone="bad" title={uiText('请核对合并条件')} preserveText>{uiText(error || liveIssue)}</Banner>
         </div>
       )}
-      <form onSubmit={e => void handleSubmit(e)} className="mist-col" data-ai-guide-form="true" style={{ gap: 16 }}>
+      <form
+        onSubmit={e => void handleSubmit(e)}
+        onCompositionStart={ime.onCompositionStart}
+        onCompositionEnd={ime.onCompositionEnd}
+        onBlur={ime.onBlur}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && ime.isImeEvent(e)) e.preventDefault();
+        }}
+        className="mist-col"
+        data-ai-guide-form="true"
+        style={{ gap: 16 }}
+      >
         <Card>
           <FormSection title={uiText('1. 公共合同条件')}>
             <FormGrid>

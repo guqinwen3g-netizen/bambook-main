@@ -461,7 +461,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-date-today { margin-right: auto; }
 
 .mist-toast-region { position: fixed; left: 0; right: 0; bottom: 0; pointer-events: none; z-index: var(--mist-z-toast); }
-.mist-toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: var(--mist-z-toast); pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 12px 16px 12px 14px; border-radius: 14px; background: var(--mist-ink); color: var(--mist-canvas); font-size: var(--mist-text-sm); animation: mist-toast .35s var(--mist-ease) both; max-width: 92vw; max-height: min(40vh, calc(100vh - 120px)); max-height: min(40vh, calc(100dvh - 120px)); overflow-y: auto; }
+.mist-toast { position: fixed; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: var(--mist-z-toast); pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 12px 16px 12px 14px; border-radius: 14px; background: var(--mist-ink); color: var(--mist-canvas); font-size: var(--mist-text-sm); animation: mist-toast .35s var(--mist-ease) both; max-width: 92vw; max-height: min(40vh, calc(100vh - 120px)); max-height: min(40vh, calc(100dvh - 120px)); overflow-y: auto; }
 .mist-toast > * { margin-block: auto; }
 .mist-toast > span { min-width: 0; overflow-wrap: anywhere; }
 .mist-toast > svg { flex: none; }
@@ -919,8 +919,8 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 }
 .mist-ai-capsule {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  right: calc(20px + env(safe-area-inset-right, 0px));
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
   z-index: calc(var(--mist-z-overlay) + 3);
   display: inline-flex;
   align-items: center;
@@ -993,7 +993,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-ai-float .mist-sugg { padding: 0 16px 10px; }
 .mist-ai-float .mist-composer { margin: 0 12px 12px; }
 .mist-msg-acts { flex-wrap: wrap; }
-@media (max-width: 768px) {
+@media (max-width: 760px) {
   .mist-ai-float {
     left: calc(8px + env(safe-area-inset-left, 0px)) !important;
     right: calc(8px + env(safe-area-inset-right, 0px)) !important;
@@ -1008,10 +1008,9 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
     border-radius: var(--mist-r-card);
   }
   .mist-ai-float-h { cursor: default; }
-  .mist-ai-capsule { right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); }
-}
-@media (max-width: 760px) {
   .mist-ai-capsule {
+    right: calc(12px + env(safe-area-inset-right, 0px));
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     height: 40px;
     padding: 0 12px 0 8px;
     gap: 7px;

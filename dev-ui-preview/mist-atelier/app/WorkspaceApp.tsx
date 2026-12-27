@@ -1170,8 +1170,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   React.useEffect(()=>{
     const id=workspace.workspace?.id, previous=previousSpace.current;
     if(previous.session!==session.sessionKey){previousSpace.current={session:session.sessionKey,id};return;}
-    if(id){if(previous.id&&previous.id!==id)go('cockpit');previousSpace.current={session:session.sessionKey,id};}
-  },[session.sessionKey,workspace.workspace?.id,go]);
+    if(id){if(previous.id&&previous.id!==id)commitNavigation('cockpit',undefined,{},{replace:true});previousSpace.current={session:session.sessionKey,id};}
+  },[session.sessionKey,workspace.workspace?.id,commitNavigation]);
   const density = useDevice('density');
   const report = (failure: unknown) => toast(failure instanceof Error ? failure.message : '操作未完成', 'bad');
   const routeBase=route.view.split('/')[0];
@@ -1463,17 +1463,27 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     );
     const activeHistoryRef=origin==='voice'?voiceUiHistory:aiHistory;
     const requestAssistant = () => fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace!.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:activeHistoryRef.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:guideView,pageTargets,pageContext})});
+    let headerTimedOut = false;
+    const headerTimer = window.setTimeout(() => { headerTimedOut = true; controller.abort(); }, 35_000);
     try{
-      let response=await requestAssistant();
-      // 若刚刚中断了上一轮进行中的请求，服务端单用户并发槽位可能晚几十毫秒释放；遇到 429 自动短等重试一次。
-      if(supersededInFlight&&response.status===429&&!controller.signal.aborted){
-        await new Promise<void>(resolve=>{
-          const timer=window.setTimeout(resolve,450);
-          controller.signal.addEventListener('abort',()=>{window.clearTimeout(timer);resolve();},{once:true});
-        });
-        if(!controller.signal.aborted&&available()&&aiRun.current===token){
-          response=await requestAssistant();
+      let response: Response;
+      try {
+        response = await requestAssistant();
+        // 若刚刚中断了上一轮进行中的请求，服务端单用户并发槽位可能晚几十毫秒释放；遇到 429 自动短等重试一次。
+        if(supersededInFlight&&response.status===429&&!controller.signal.aborted){
+          await new Promise<void>(resolve=>{
+            const timer=window.setTimeout(resolve,450);
+            controller.signal.addEventListener('abort',()=>{window.clearTimeout(timer);resolve();},{once:true});
+          });
+          if(!controller.signal.aborted&&available()&&aiRun.current===token){
+            response=await requestAssistant();
+          }
         }
+      } catch (headerErr) {
+        if (headerTimedOut) throw new Error(uiText('请求响应超时，请稍后重试'));
+        throw headerErr;
+      } finally {
+        window.clearTimeout(headerTimer);
       }
       const contentType=response.headers?.get?.('content-type')||'';
       if(response.ok&&contentType.includes('text/event-stream')&&response.body?.getReader){
@@ -2426,7 +2436,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           : Page ? (
             <TeamViewScope teamId={COMPANY_ADMIN_VIEWS.has(base) || base === 'account' ? 'all' : teamView.teamId} actorId={user.id} teams={organization.teams}>
               <MistPresentedErrorContext.Provider value={workspace.error || undefined}>
-                <PageLoadBoundary resetKey={route.view} autoRecoverChunkError hasUnsavedChanges={hasNavigationGuard} fallback={retry => <MistPage><Banner tone="bad" title={uiText('页面未能加载')} actions={<Button onClick={retry}>{uiText('重新加载')}</Button>} /></MistPage>}>
+                <PageLoadBoundary resetKey={`${session.sessionKey}:${workspace.workspace?.id ?? ''}:${route.view}:${route.id ?? ''}:${route.section ?? ''}`} autoRecoverChunkError hasUnsavedChanges={hasNavigationGuard} fallback={retry => <MistPage><Banner tone="bad" title={uiText('页面未能加载')} actions={<Button onClick={retry}>{uiText('重新加载')}</Button>} /></MistPage>}>
                   <React.Suspense fallback={pageLoading}>
                     <Page key={session.sessionKey + ':' + workspace.workspace?.id + ':' + (stablePageRoute ? route.view : JSON.stringify(route))} />
                     <PageIdlePreloads sections={sections} platformOnly={platformOnly} platformCompany={!!platformCompany} />

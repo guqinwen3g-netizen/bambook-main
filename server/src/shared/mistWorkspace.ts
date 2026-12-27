@@ -2048,15 +2048,20 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const id=p.id||context.id();const existing=p.id?find(state.calendar,id,'日程'):undefined;
       if(existing && (existing.sourceTaskId || crmCalendarTaskLinks(state).has(id)))throw new MistCommandError('PRECONDITION','请在跟进待办中调整安排');
       if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.time))throw new MistCommandError('VALIDATION','时间无效');
-      const normalizeTarget=(raw:unknown):{view:string;id?:string;section?:string;tab?:string}=>{
+      const normalizeTarget=(raw:unknown):MistTarget=>{
         if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new MistCommandError('VALIDATION','来源关联格式无效');
         const obj=raw as Record<string,unknown>;
-        const allowedKeys=new Set(['view','id','section','tab']);
+        const allowedKeys=new Set(['view','id','section','versionId','customerId','orderLineId','productionId','detail','tab']);
         if(Object.keys(obj).some(k=>!allowedKeys.has(k)))throw new MistCommandError('VALIDATION','来源关联字段无效');
         const view=text(obj.view,'来源视图',true,80);
-        const out:{view:string;id?:string;section?:string;tab?:string}={view};
+        const out:MistTarget&{detail?:string;tab?:string}={view};
         if(obj.id!==undefined&&obj.id!=='')out.id=text(obj.id,'来源记录',true,160);
         if(obj.section!==undefined&&obj.section!=='')out.section=text(obj.section,'来源分区',true,80);
+        if(obj.versionId!==undefined&&obj.versionId!=='')out.versionId=text(obj.versionId,'来源版本',true,160);
+        if(obj.customerId!==undefined&&obj.customerId!=='')out.customerId=text(obj.customerId,'来源客户',true,160);
+        if(obj.orderLineId!==undefined&&obj.orderLineId!=='')out.orderLineId=text(obj.orderLineId,'来源订单条目',true,160);
+        if(obj.productionId!==undefined&&obj.productionId!=='')out.productionId=text(obj.productionId,'来源生产单',true,160);
+        if(obj.detail!==undefined&&obj.detail!=='')out.detail=text(obj.detail,'来源详情模式',true,40);
         if(obj.tab!==undefined&&obj.tab!=='')out.tab=text(obj.tab,'来源页签',true,80);
         return out;
       };
@@ -2067,7 +2072,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
           if(nextT.view!==old.target.view||nextT.id!==old.target.id)throw new MistCommandError('FORBIDDEN','不能更改邮件跟进日程的来源关联',403);
         }
       }
-      const nextTarget=p.target!==undefined?normalizeTarget(p.target):old?.target;
+      const nextTarget=old?.target?.view==='emails'
+        ?(p.target!==undefined?normalizeTarget(p.target):old.target)
+        :(p.target!==undefined?normalizeTarget(p.target):undefined);
       if(old?.ownerId&&old.ownerId!==context.actorId){
         if(!old.participants?.some(x=>x.id===context.actorId))throw new MistCommandError('FORBIDDEN','只能修改本人或参与的个人日程',403);
         if(p.personal===false)throw new MistCommandError('FORBIDDEN','只能由本人将个人日程改为共享日程',403);
@@ -2091,16 +2098,22 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'task.save': {
       // mar64：个人待办新建、改期、转派、加备注；系统生成的业务待办只改期限与指派，不改标题。
       const old=p.id?find(state.tasks,p.id,'事项'):undefined;if(old?.done)throw new MistCommandError('PRECONDITION','已完成的事项请先重开');if(old?.kind==='email-extraction-review')throw new MistCommandError('PRECONDITION','请在原邮件中记录处理结果');if(old&&isInternalDeliveryTask(old))throw new MistCommandError('PRECONDITION','请在内部交付记录中办理');
-      let validatedTarget:{view:string;id?:string;section?:string;tab?:string}|undefined;
+      let validatedTarget:MistTarget|undefined;
       if(p.target!==undefined){
         if(!p.target||typeof p.target!=='object'||Array.isArray(p.target))throw new MistCommandError('VALIDATION','来源关联格式无效');
         const obj=p.target as Record<string,unknown>;
-        const allowedKeys=new Set(['view','id','section','tab']);
+        const allowedKeys=new Set(['view','id','section','versionId','customerId','orderLineId','productionId','detail','tab']);
         if(Object.keys(obj).some(k=>!allowedKeys.has(k)))throw new MistCommandError('VALIDATION','来源关联字段无效');
-        validatedTarget={view:text(obj.view,'来源视图',true,80)};
-        if(obj.id!==undefined&&obj.id!=='')validatedTarget.id=text(obj.id,'来源记录',true,160);
-        if(obj.section!==undefined&&obj.section!=='')validatedTarget.section=text(obj.section,'来源分区',true,80);
-        if(obj.tab!==undefined&&obj.tab!=='')validatedTarget.tab=text(obj.tab,'来源页签',true,80);
+        const out:MistTarget&{detail?:string;tab?:string}={view:text(obj.view,'来源视图',true,80)};
+        if(obj.id!==undefined&&obj.id!=='')out.id=text(obj.id,'来源记录',true,160);
+        if(obj.section!==undefined&&obj.section!=='')out.section=text(obj.section,'来源分区',true,80);
+        if(obj.versionId!==undefined&&obj.versionId!=='')out.versionId=text(obj.versionId,'来源版本',true,160);
+        if(obj.customerId!==undefined&&obj.customerId!=='')out.customerId=text(obj.customerId,'来源客户',true,160);
+        if(obj.orderLineId!==undefined&&obj.orderLineId!=='')out.orderLineId=text(obj.orderLineId,'来源订单条目',true,160);
+        if(obj.productionId!==undefined&&obj.productionId!=='')out.productionId=text(obj.productionId,'来源生产单',true,160);
+        if(obj.detail!==undefined&&obj.detail!=='')out.detail=text(obj.detail,'来源详情模式',true,40);
+        if(obj.tab!==undefined&&obj.tab!=='')out.tab=text(obj.tab,'来源页签',true,80);
+        validatedTarget=out;
       }
       const assignee=p.assigneeId?resolveMember(context,p.assigneeId,'负责人'):{id:context.actorId||'',name:context.actorName};
       const due=date(p.due),note=text(p.note===undefined?'':p.note,'备注',false,1000);

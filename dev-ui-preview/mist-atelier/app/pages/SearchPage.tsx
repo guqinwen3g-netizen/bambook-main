@@ -8,6 +8,7 @@ import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace } from '../runtime/workspace';
 import { rankSearchRecords, workspaceSearchRecords, type MistSearchHit } from '../runtime/search';
 import { useTablePagination } from './modules/pageKit';
+import { useImeEnterGuard } from './modules/useImeEnterGuard';
 import type { View } from '../../../../types';
 
 const PREVIEW = 8;
@@ -36,6 +37,7 @@ function SearchResultGroupCard({ groupName, rows, full, filterKey, onExpand, onO
 
 export function SearchPage() {
   const { route, go } = useNav(), session = useMistSession(), workspace = useMistWorkspace();
+  const ime = useImeEnterGuard();
   const locale = useInterfaceLanguage();
   const enLoaded = locale === 'en-US' ? isEnglishCatalogueLoaded() : false;
   const query = route.section ?? '';
@@ -50,7 +52,15 @@ export function SearchPage() {
   const open = (hit: MistSearchHit) => go(hit.view, hit.id, hit.target);
   return <MistPage>
     <PageHeader title={uiText("搜索结果")} />
-    <form onSubmit={submit}><Toolbar right={<Button type="submit" variant="primary" icon={Search}>{uiText("搜索")}</Button>}>
+    <form
+      onSubmit={submit}
+      onCompositionStart={ime.onCompositionStart}
+      onCompositionEnd={ime.onCompositionEnd}
+      onBlur={ime.onBlur}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && ime.isImeEvent(event)) event.preventDefault();
+      }}
+    ><Toolbar right={<Button type="submit" variant="primary" icon={Search}>{uiText("搜索")}</Button>}>
       <TextInput data-search-page-input aria-label={uiText("搜索关键词")} icon={Search} maxLength={200} placeholder={uiText("名称、编号、客户、供应商… 多个词用空格分开")} value={draft} onChange={e => setDraft(e.target.value)} />
     </Toolbar></form>
     {!state ? <Banner tone="neutral" title={uiText("还没有打开公司")}>{uiText("进入一个公司后再搜索。")}</Banner>

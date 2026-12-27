@@ -642,9 +642,33 @@ export function AssistantPage() {
     try { await w.downloadTaskAttachment(task.id, file); }
     catch (problem) { if (live.current === scope) toast(problem instanceof Error ? problem.message : uiText('附件读取失败'), 'bad'); }
   };
-  const request = async (path: string, init: RequestInit = {}) => { const result = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }); const body = await result.json().catch(() => null); if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成'); if (!body) throw new Error('助手没有返回可核对的结果'); return body; };
-  const check = React.useCallback(async () => { if (!w.workspace?.id) return; const epoch = ++generation.current, bound = scope; setChecking(true); setError(''); try { const result = await request('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant/status'); const status = result.status ?? result; if (typeof status.configured !== 'boolean') throw new Error('模型配置状态响应无效'); if (live.current === bound && generation.current === epoch) setConfiguration(status); } catch (e) { if (live.current === bound && generation.current === epoch) setError(e instanceof Error ? e.message : '无法读取模型配置'); } finally { if (live.current === bound && generation.current === epoch) setChecking(false); } }, [w.workspace?.id, scope]);
-  React.useEffect(() => { streamGenRef.current++; active.current?.abort(); active.current = null; proposalRefreshRef.current?.abort(); proposalRefreshRef.current = null; sendLock.current = null; proposalActionRef.current = null; removeActionRef.current = null; generation.current++; setConfiguration(null); setChecking(false); setError(''); setAttachmentError(''); setBusy(false); setPicker(false); setRemoving(undefined); setRemovingBusy(false); setRemoveError(''); setInterruptedReplies({}); setMainDragging(false); return () => { streamGenRef.current++; active.current?.abort(); proposalRefreshRef.current?.abort(); generation.current++; }; }, [scope]);
+  const request = async (path: string, init: RequestInit = {}, timeoutMs = 15_000) => {
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const external = init.signal;
+    const onExternalAbort = () => ctrl.abort(external?.reason);
+    if (external) {
+      if (external.aborted) ctrl.abort(external.reason);
+      else external.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const timer = window.setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+    try {
+      const result = await fetch(path, { ...init, signal: ctrl.signal, headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' });
+      const body = await result.json().catch(() => null);
+      if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成');
+      if (!body) throw new Error('助手没有返回可核对的结果');
+      return body;
+    } catch (err) {
+      if (timedOut) throw new Error(uiText('请求响应超时，请稍后重试'));
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+      external?.removeEventListener('abort', onExternalAbort);
+    }
+  };
+  const statusAbortRef = React.useRef<AbortController | null>(null);
+  const check = React.useCallback(async () => { if (!w.workspace?.id) return; statusAbortRef.current?.abort(); const statusCtrl = new AbortController(); statusAbortRef.current = statusCtrl; const epoch = ++generation.current, bound = scope; setChecking(true); setError(''); try { const result = await request('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant/status', { signal: statusCtrl.signal }); const status = result.status ?? result; if (typeof status.configured !== 'boolean') throw new Error('模型配置状态响应无效'); if (live.current === bound && generation.current === epoch) setConfiguration(status); } catch (e) { if (live.current === bound && generation.current === epoch && !statusCtrl.signal.aborted) setError(e instanceof Error ? e.message : '无法读取模型配置'); } finally { if (live.current === bound && generation.current === epoch) setChecking(false); } }, [w.workspace?.id, scope]);
+  React.useEffect(() => { streamGenRef.current++; active.current?.abort(); active.current = null; statusAbortRef.current?.abort(); statusAbortRef.current = null; proposalRefreshRef.current?.abort(); proposalRefreshRef.current = null; sendLock.current = null; proposalActionRef.current = null; removeActionRef.current = null; generation.current++; setConfiguration(null); setChecking(false); setError(''); setAttachmentError(''); setBusy(false); setPicker(false); setRemoving(undefined); setRemovingBusy(false); setRemoveError(''); setInterruptedReplies({}); setMainDragging(false); return () => { streamGenRef.current++; active.current?.abort(); statusAbortRef.current?.abort(); proposalRefreshRef.current?.abort(); generation.current++; }; }, [scope]);
   React.useEffect(() => {
     if (!w.workspace?.id || !canChat || cowork.checkingAvailability || cowork.available) return;
     void check();
@@ -832,8 +856,18 @@ export function AssistantPage() {
     let invalidDonePayload = false;
     let idleTimedOut = false;
     const streamKey = 'msg-' + (++msgKeySeqRef.current);
+    let headerTimedOut = false;
+    const headerTimer = window.setTimeout(() => { headerTimedOut = true; controller.abort(); }, 35_000);
     try {
-      const res = await fetch('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant', { method: 'POST', signal: controller.signal, headers: { ...getAuthHeaders(), 'Content-Type': 'application/json', 'Accept': 'text/event-stream, application/json', 'X-Bambook-Locale': interfaceLocale() }, credentials: 'include', body: JSON.stringify({ message: content, history: messages.slice(-8).map(m => ({ role: m.role, content: m.content.slice(0, 2000) })), sourceIds: sent }) });
+      let res: Response;
+      try {
+        res = await fetch('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant', { method: 'POST', signal: controller.signal, headers: { ...getAuthHeaders(), 'Content-Type': 'application/json', 'Accept': 'text/event-stream, application/json', 'X-Bambook-Locale': interfaceLocale() }, credentials: 'include', body: JSON.stringify({ message: content, history: messages.slice(-8).map(m => ({ role: m.role, content: m.content.slice(0, 2000) })), sourceIds: sent }) });
+      } catch (headerErr) {
+        if (headerTimedOut) throw new Error(uiText('请求响应超时，请稍后重试'));
+        throw headerErr;
+      } finally {
+        window.clearTimeout(headerTimer);
+      }
       const contentType = res.headers?.get?.('content-type') || '';
       if (res.ok && contentType.includes('text/event-stream') && res.body?.getReader) {
         if (!isStreamAlive()) {

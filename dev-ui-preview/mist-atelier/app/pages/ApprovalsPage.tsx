@@ -300,7 +300,7 @@ export function ApprovalsPage() {
       </DetailBlock>
     {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '已批准' : '已退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? [{ label: '意见', value: selected.decision.note, ...(isStackedDetailValue(selected.decision.note) ? { stacked: true } : {}) }] : []), ...(signatureUrl ? [{ label: '签字', value: <img className="mist-signature-archive" src={signatureUrl} alt={uiText('批准签字')} data-approval-signature /> }] : [])]} /></DetailBlock>}
     {(!!selected.files?.length || unavailableEvidence > 0) && <DetailBlock title={uiText("随附依据")}>{unavailableEvidence > 0 && <Pill tone="neutral">{ui`${unavailableEvidence}份附件不可读`}</Pill>}{selected.files?.map(f => <div className="mist-row" key={f.id}><Button size="sm" icon={Paperclip} onClick={() => void reviews.download(selected, f)}>{f.name}</Button></div>)}</DetailBlock>}
-    {selected.status === 'pending' && !decideReason && <Field label={uiText("审批意见")} required>
+    {selected.status === 'pending' && !decideReason && <Field label={uiText("审批意见")} required group>
       <TextArea
         aria-label={uiText("审批意见")}
         rows={3}
@@ -321,7 +321,7 @@ export function ApprovalsPage() {
         ))}
       </div>
     </Field>}
-    {selected.status === 'pending' && !decideReason && selected.signatureRequired && <Field label={uiText("批准签字")} required><div data-ai-guide="approvals.signature" data-ai-guide-label={uiText("批准签字")}><SignaturePad key={`${selectedResetKey}|${signKey}`} ariaLabel="批准签字" disabled={reviews.busy} onChange={next => { setSignature(next); if (local) setLocal(''); }} /></div></Field>}
+    {selected.status === 'pending' && !decideReason && selected.signatureRequired && <Field label={uiText("批准签字")} required group><div data-ai-guide="approvals.signature" data-ai-guide-label={uiText("批准签字")}><SignaturePad key={`${selectedResetKey}|${signKey}`} ariaLabel="批准签字" disabled={reviews.busy} onChange={next => { setSignature(next); if (local) setLocal(''); }} /></div></Field>}
     {local && <Banner variant="notice" tone="bad" title={uiText("还不能保存决定")}>{local}</Banner>}
     {!local && effectiveReviewsError && <div data-approval-error><Banner variant="notice" tone="bad" title={uiText("审批未完成")} actions={<Button size="sm" variant="quiet" onClick={reviews.clearError}>{uiText("知道了")}</Button>}>{effectiveReviewsError}</Banner></div>}
     <ActionBar busy={reviews.busy} actions={[

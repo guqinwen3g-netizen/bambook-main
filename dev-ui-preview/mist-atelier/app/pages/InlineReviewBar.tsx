@@ -246,7 +246,7 @@ export function InlineReviewBar({ entityId, entityIds, kinds, taskId, compact = 
               />
             </Field>
             {active.decision === 'approved' && active.task.signatureRequired && (
-              <Field label={uiText('批准签字')} required>
+              <Field label={uiText('批准签字')} required group>
                 <SignaturePad
                   key={signKey}
                   ariaLabel="批准签字"

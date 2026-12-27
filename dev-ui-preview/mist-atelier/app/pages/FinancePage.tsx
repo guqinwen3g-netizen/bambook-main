@@ -691,9 +691,9 @@ export function FinancePage() {
     {hasInvoiceFilter&&tab==='inv'&&<Banner variant="status" tone="neutral" title={uiText(overdueScope?'当前仅显示对应范围的逾期未结发票':'当前仅显示对应范围的未结发票')} actions={<Button data-ai-sensitive="false" onClick={()=>go('payment-vouchers')}>{uiText("查看全部发票")}</Button>}/>}
     {area==='receivables'?<>
     <SummaryBar items={[
-      { label: '待核销到账', value: state?.partialReceipts?.length ? '部分可见' : fmt(pendingAmount, 2), unit: state?.partialReceipts?.length ? undefined : displayCurrency, hint: state?.partialReceipts?.length ? '部分到账余额不可见' : otherPending || `${pendingReceipts.length} 笔流水` },
+      { label: '待核销到账', value: state?.partialReceipts?.length ? uiText('部分可见') : fmt(pendingAmount, 2), unit: state?.partialReceipts?.length ? undefined : displayCurrency, hint: state?.partialReceipts?.length ? '部分到账余额不可见' : otherPending || `${pendingReceipts.length} 笔流水` },
       { label: '本月已核销', value: fmt(cashTotal(monthAllocations.filter(item => item.currency === displayCurrency).map(item=>item.amount)),2), unit: displayCurrency, hint: [ui`${monthAllocations.length} 条本月核销记录`, otherMonthAllocations].filter(Boolean).join(' · ') },
-      { label: '未认领', value: state?.partialReceipts?.length ? '部分可见' : unclaimedCount, unit: state?.partialReceipts?.length ? undefined : '笔', hint: state?.partialReceipts?.length ? '部分到账余额不可见' : unclaimedCount?'待关联客户或核销发票':'暂无待认领流水', hintTone: unclaimedCount?'bad':undefined },
+      { label: '未认领', value: state?.partialReceipts?.length ? uiText('部分可见') : unclaimedCount, unit: state?.partialReceipts?.length ? undefined : '笔', hint: state?.partialReceipts?.length ? '部分到账余额不可见' : unclaimedCount?'待关联客户或核销发票':'暂无待认领流水', hintTone: unclaimedCount?'bad':undefined },
       { label: '逾期应收', value: fmt(cashTotal(overdueInvoices.filter(item=>item.currency===displayCurrency).map(item=>item.open)),2), unit: displayCurrency, hint: [orderType==='fabric'?'面料订单 · 按发票余额':orderType==='garment'?'成衣订单 · 按发票余额':route.customerId?'当前客户 · 按发票余额':'按发票余额统计', otherOverdue].filter(Boolean).join(' · '), hintTone: 'warn' }]} />
     {suggestions.length > 0 && <div className="mist-section"><Banner tone="ai" icon={Sparkles} title={ui`小竹匹配了 ${suggestions.length} 笔到账`} actions={<><XiaozhuLink question={`核对这 ${suggestions.length} 笔到账匹配建议，说明依据和需要人工确认的地方。`}/>{canFund&&<Button size="sm" variant="ai" disabled={busy} onClick={() => { setFailure(''); captureDialogRevision('suggest'); setSuggestConfirm(true); }}>{uiText("核对并采纳")}</Button>}</>} /></div>}
     {state&&<FinanceDevBilling state={state} canInvoice={session.hasPermission(MIST_FINANCE_SCOPES.invoice)} busy={busy} execute={execute} />}
@@ -785,7 +785,7 @@ export function FinancePage() {
         {previewInvoice && <KeyValue items={[
         { label: '客户', value: previewInvoice.customer },
         ...(invoiceExternalRef(previewInvoice) ? [{ label: uiText('外部发票号'), value: invoiceExternalRef(previewInvoice), mono: true }] : []),
-        { label: previewInvoice.opening?'来源':previewInvoice.devId?'来源开发案':previewInvoice.sampleRequestId?'来源索样单':'订单', value: previewInvoice.opening?'期初未结应收':previewInvoice.order, mono: true },
+        { label: previewInvoice.opening?'来源':previewInvoice.devId?'来源开发案':previewInvoice.sampleRequestId?'来源索样单':'订单', value: previewInvoice.opening?uiText('期初未结应收'):previewInvoice.order, mono: true },
         ...(isDomesticVatInvoice(previewInvoice) ? [
           { label: '发票类型', value: domesticInvoiceBadgeText(previewInvoice) },
           { label: '不含税金额', value: (() => { const totalMinor = exactSignedMinor(previewInvoice.amount), taxMinor = previewInvoice.taxAmount === undefined ? 0 : exactSignedMinor(previewInvoice.taxAmount); return totalMinor !== null && taxMinor !== null ? `${fmt((totalMinor - taxMinor) / 100, 2)} ${previewInvoice.currency}` : '—'; })() },

@@ -16,6 +16,7 @@ import { rememberMistSource, useNav, type SourcePosition } from '../nav';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { hasVisibleFloatingDropdown, hasVisibleTooltip, isOverlayNodeVisible } from '../../../../components/mist/AiGuideOverlay';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { useImeEnterGuard } from './modules/useImeEnterGuard';
 
 const dayKey = (date: Date) => businessDate(date);
 const utcDayKey = (date: Date) => `${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,'0')}-${String(date.getUTCDate()).padStart(2,'0')}`;
@@ -94,6 +95,7 @@ const matchesCalendarTarget = (a: MistTarget, b: MistTarget) =>
   && (a.productionId || undefined) === (b.productionId || undefined);
 export function CalendarPage() {
   useInterfaceLanguage();
+  const ime = useImeEnterGuard();
   const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,recover,discardPending,saving,dismissError}=useMistWorkspace();const session=useMistSession();const toast=useToast();
   const scopeKey=`${session.sessionKey}:${workspace?.id||''}`;
   const mineOnlyKey=mineOnlyStorageKey(session.sessionKey,session.user?.id,workspace?.id);
@@ -294,7 +296,15 @@ export function CalendarPage() {
     </Card>
     {activeEditing!==undefined&&<Card as="section" id="mist-calendar-editor" className="mist-section" aria-label={uiText(activeEditing?'编辑日程':'新建日程')} data-calendar-editor data-ai-guide-form="true">
       <CardHeader title={uiText(activeEditing?'编辑日程':'新建日程')} />
-      <form onSubmit={event=>{event.preventDefault();void save();}}><CardBody>
+      <form
+        onSubmit={event=>{event.preventDefault();void save();}}
+        onCompositionStart={ime.onCompositionStart}
+        onCompositionEnd={ime.onCompositionEnd}
+        onBlur={ime.onBlur}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && ime.isImeEvent(event)) event.preventDefault();
+        }}
+      ><CardBody>
       {visibleFailure&&!pending&&<Banner tone="bad" title={uiText('日程未保存')}>{visibleFailure}</Banner>}
       <fieldset disabled={busy||saving||!!pending} style={{border:0,padding:0,margin:0}}><FormGrid>
         <Field label={uiText("日程名称")} required full><TextInput aria-label={uiText("日程名称")} maxLength={200} value={form.title} onChange={event=>setForm(previous=>({...previous,title:event.target.value}))} /></Field>

@@ -281,6 +281,8 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
     if (!open || safeActive < 0) return;
     activeItemRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [open, safeActive, activeId]);
+  const composingRef = React.useRef(false);
+  const compositionEndAtRef = React.useRef<number | null>(null);
   if (!open) return null;
   const listboxId = `${id}-listbox`;
   const activeOptionId = safeActive >= 0 ? `${id}-opt-${safeActive}` : undefined;
@@ -291,9 +293,14 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
       <div className="mist-palette-q"><Icon icon={Search} /><input autoFocus value={q} placeholder={uiText(placeholder)} aria-label={uiText(placeholder)}
         role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={listboxId} aria-activedescendant={activeOptionId}
         data-ai-guide-options={aiGuideOptions}
+        onCompositionStart={() => { composingRef.current = true; }}
+        onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now(); }}
+        onBlur={() => { composingRef.current = false; }}
         onChange={e => { setQ(e.target.value); setActive(0); }}
         onKeyDown={e => {
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const afterComposition = compositionEndAtRef.current !== null && now - compositionEndAtRef.current >= 0 && now - compositionEndAtRef.current < 120;
+          if (e.nativeEvent.isComposing || e.keyCode === 229 || e.nativeEvent.keyCode === 229 || e.key === 'Process' || composingRef.current || (e.key === 'Enter' && afterComposition)) return;
           if (e.key === 'ArrowDown') { e.preventDefault(); if (flat.length) setActive(a => Math.min(flat.length - 1, a + 1)); }
           else if (e.key === 'ArrowUp') { e.preventDefault(); if (flat.length) setActive(a => Math.max(0, a - 1)); }
           else if (e.key === 'Home') { if (flat.length) { e.preventDefault(); setActive(0); } }
@@ -416,7 +423,7 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
   const enabledIndices = items.map((it, idx) => (it.disabled ? -1 : idx)).filter(idx => idx >= 0);
   React.useLayoutEffect(() => {
     if (!open) return;
-    const place = () => { const a = trigger()?.getBoundingClientRect(); if (!a) return; const h = menu.current?.getBoundingClientRect().height ?? 0, w = menu.current?.getBoundingClientRect().width ?? 200; setPosition({ left: Math.max(8, Math.min(a.right - w, window.innerWidth - w - 8)), top: a.bottom + 6 + h <= window.innerHeight - 8 ? a.bottom + 6 : Math.max(8, a.top - h - 6) }); };
+    const place = () => { const a = trigger()?.getBoundingClientRect(); if (!a) return; const h = menu.current?.getBoundingClientRect().height ?? 0, w = menu.current?.getBoundingClientRect().width ?? 200; setPosition({ left: Math.max(8, Math.min(a.right - w, window.innerWidth - w - 8)), top: a.bottom + 6 + h <= window.innerHeight - 8 ? a.bottom + 6 : Math.max(8, a.top - h - 6), maxHeight: 'calc(100dvh - 16px)', maxWidth: 'calc(100vw - 16px)', overflowY: 'auto' }); };
     place();
     if (byPointer.current || enabledIndices.length === 0) { menu.current?.focus(); setActive(-1); } else { const first = enabledIndices[0]; menu.current?.querySelectorAll<HTMLButtonElement>('button')[first]?.focus(); setActive(first); }
     window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
@@ -435,7 +442,18 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
     <IconButton size={size} icon={icon} label={label} preserveLabel={preserveLabel} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} data-ai-guide-options={aiGuideOptions} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
     {open && <Portal><div ref={menu} id={id} className="mist-menu mist-action-menu" role="menu" tabIndex={-1} aria-label={preserveLabel ? label : uiText(label)} style={position}
       data-mist-owner={trigger()?.closest('[role="dialog"]')?.id || undefined}
-      onKeyDown={e => { if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) { e.preventDefault(); if (!enabledIndices.length) return; const curPos = enabledIndices.indexOf(active); const nextPos = e.key === 'Home' ? 0 : e.key === 'End' ? enabledIndices.length - 1 : (() => { const down = e.key === 'ArrowDown'; return curPos < 0 ? (down ? 0 : enabledIndices.length - 1) : (curPos + (down ? 1 : -1) + enabledIndices.length) % enabledIndices.length; })(); move(enabledIndices[nextPos]); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); } }}>
+      onKeyDown={e => {
+        if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) { e.preventDefault(); if (!enabledIndices.length) return; const curPos = enabledIndices.indexOf(active); const nextPos = e.key === 'Home' ? 0 : e.key === 'End' ? enabledIndices.length - 1 : (() => { const down = e.key === 'ArrowDown'; return curPos < 0 ? (down ? 0 : enabledIndices.length - 1) : (curPos + (down ? 1 : -1) + enabledIndices.length) % enabledIndices.length; })(); move(enabledIndices[nextPos]); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+        else if (e.key === 'Tab') {
+          const btn = trigger();
+          const scope = btn?.closest<HTMLElement>('[role="dialog"]') ?? document.body;
+          const focusable = Array.from(scope.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]')).filter(el => el.tabIndex >= 0 && !el.closest('[hidden], [inert]') && !menu.current?.contains(el));
+          const idx = btn ? focusable.indexOf(btn) : -1;
+          const next = focusable[idx + (e.shiftKey ? -1 : 1)] ?? (scope !== document.body ? (e.shiftKey ? focusable.at(-1) : focusable[0]) : undefined);
+          if (next) { e.preventDefault(); close(false); next.focus(); } else close();
+        }
+      }}>
       {items.map((it, i) => <button key={`${it.label}-${i}`} type="button" role="menuitem" disabled={it.disabled} tabIndex={!it.disabled && i === active ? 0 : -1} data-tone={it.tone} onFocus={() => { if (!it.disabled) setActive(i); }} onClick={e => { e.stopPropagation(); if (it.disabled) return; close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{it.preserveLabel ? it.label : uiText(it.label)}</button>)}
     </div></Portal>}
   </span>;

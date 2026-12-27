@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, interfaceLocale } from '../../../../services/interfaceLanguage';
 /** 审批队列：跨公司读取服务端派生的审批事项（仅提交快照），决定按原请求编号幂等保存并可核对。
  *  顶栏按钮和“审批与放行”页面共用同一份队列与恢复记录，避免两处各自轮询、各自决定。 */
 import React from 'react';
@@ -74,7 +74,7 @@ export async function withReviewTimeout<T>(callerSignal: AbortSignal | undefined
 
 async function call(path: string, body?: unknown, signal?: AbortSignal) {
   return withReviewTimeout(signal, '审批记录读取失败', async abortSignal => {
-    const response = await fetch('/api/mist/reviews' + path, { method: body ? 'POST' : 'GET', headers: getAuthHeaders(), credentials: 'include', signal: abortSignal, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const response = await fetch('/api/mist/reviews' + path, { method: body ? 'POST' : 'GET', headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale() }, credentials: 'include', signal: abortSignal, ...(body ? { body: JSON.stringify(body) } : {}) });
     const data = await response.json().catch(() => null);
     if (!response.ok) throw Object.assign(new Error(data?.error?.message || '审批记录读取失败'), { status: response.status, code: data?.error?.code });
     return data;

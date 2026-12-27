@@ -253,7 +253,7 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
           </Field>
         )}
         {lotOptions.length > 0 && <Field label={uiText('从库存码单带入')} full><Select aria-label={uiText('从库存码单带入')} value="" options={[{ value: '', label: uiText('请选择') }, ...lotOptions.map(l => ({ value: l.stock.id, label: l.label }))]} onChange={e => { const lot = lotOptions.find(l => l.stock.id === e.target.value); if (lot) setRolls(rollsText(lot.stock)); }} /></Field>}
-        <Field label={uiText('码单（逐卷明细）')} required full><FabricRollsInput ariaLabel="码单" variant="packing" value={rolls} onChange={setRolls} /></Field>
+        <Field label={uiText('码单（逐卷明细）')} required full group><FabricRollsInput ariaLabel="码单" variant="packing" value={rolls} onChange={setRolls} /></Field>
       </> : <>
         <Field label={uiText('开始箱号')} required><TextInput aria-label={uiText('开始箱号')} value={range.from} onChange={set('from')} /></Field>
         <Field label={uiText('结束箱号')} required group>

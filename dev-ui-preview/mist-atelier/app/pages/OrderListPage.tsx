@@ -20,7 +20,8 @@ import type {OrderGovernanceFields} from '../../../../server/src/shared/mistOrde
 import { useMistSession } from '../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { OrderSourceDialog } from './OrderSourceDialog';
-const LazyOrderExcelImportDialog = React.lazy(() => import('./OrderExcelImportDialog').then(module => ({ default: module.OrderExcelImportDialog })));
+import { loadWithTransientRetry } from '../runtime/chunkRecovery';
+const LazyOrderExcelImportDialog = React.lazy(() => loadWithTransientRetry(() => import('./OrderExcelImportDialog').then(module => ({ default: module.OrderExcelImportDialog }))));
 import { InternalDeliveryInbox } from './InternalDeliveryPanel';
 import { currentLineStage, orderLineFlags } from './orderLineTrack';
 import { useDevice } from '../runtime/devicePreferences';

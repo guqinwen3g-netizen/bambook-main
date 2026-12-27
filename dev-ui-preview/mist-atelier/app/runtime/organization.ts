@@ -1,5 +1,7 @@
 /** Company accounts and organization live in the main API (UserAccount / Department / Team), not in a Mist workspace. */
 import { getAuthHeaders } from '../../../../services/authHeaders';
+import { interfaceLocale } from '../../../../services/interfaceLanguage';
+import { requestMistAuthRecheck } from './auth';
 
 export const BUSINESS_ATTRIBUTES = [
   { value: 'fabric_business', label: '面料业务' }, { value: 'garment_business', label: '成衣业务' },
@@ -87,12 +89,15 @@ async function call<T>(path: string, init: { method?: string; body?: unknown; si
   try {
     response = await fetch('/api' + path, {
       method: init.method ?? 'GET', credentials: 'include', cache: 'no-store', signal: controller.signal,
-      headers: { ...getAuthHeaders(), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale(), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });
   } catch (error) {
-    if (timedOut || (error instanceof Error && error.name === 'AbortError')) {
+    if (timedOut) {
       throw new OrganizationRequestError('请求超时，请检查网络后重试', 0, 'TIMEOUT');
+    }
+    if (init.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      throw error;
     }
     if (isOrgNetworkError(error)) {
       throw new OrganizationRequestError('无法连接到服务器，请检查网络后重试', 0, 'NETWORK_ERROR');
@@ -105,6 +110,7 @@ async function call<T>(path: string, init: { method?: string; body?: unknown; si
     clearTimeout(timer);
     init.signal?.removeEventListener('abort', onCallerAbort);
   }
+  if (response.status === 401) requestMistAuthRecheck();
   const data: any = await response.json().catch(() => null);
   if (!response.ok || data?.ok === false) {
     // 供应商合同接口以 { error: 中文说明, code } 返回；其余接口以 { error: 代码, message } 返回。
@@ -147,18 +153,29 @@ export const organizationApi = {
   /** 审计日志导出（audit:export）：服务端按同一筛选返回 CSV。 */
   exportAuditLogs: async (query: { targetType?: string }) => {
     const q = new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]));
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, ORG_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await fetch('/api/admin/audit-logs/export' + (q.size ? '?' + q : ''), { credentials: 'include', cache: 'no-store', headers: { ...getAuthHeaders() } });
+      response = await fetch('/api/admin/audit-logs/export' + (q.size ? '?' + q : ''), {
+        credentials: 'include',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale() },
+      });
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
+      if (timedOut || (error instanceof Error && error.name === 'AbortError')) {
         throw new Error('请求超时，审计日志导出失败，请检查网络后重试');
       }
       if (isOrgNetworkError(error)) {
         throw new Error('无法连接到服务器，审计日志导出失败，请检查网络后重试');
       }
       throw new Error(sanitizeOrgMessage(error instanceof Error ? error.message : '', 0));
+    } finally {
+      clearTimeout(timer);
     }
+    if (response.status === 401) requestMistAuthRecheck();
     if (!response.ok) throw new Error(response.status === 403 ? '当前账号没有导出审计日志的权限' : '审计日志导出未完成，请重试');
     return response.blob();
   },

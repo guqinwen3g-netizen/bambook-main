@@ -2713,7 +2713,7 @@ export function FabricCostStandardsPanel() {
                     }
                   />
                 </Field>
-                <Field label={uiText('最少颜色 / 最多颜色')}>
+                <Field label={uiText('最少颜色 / 最多颜色')} group>
                   <div className="mist-row" style={{ gap: 6 }}>
                     <TextInput
                       aria-label={ui`阶梯 ${idx + 1} 最少颜色`}
@@ -2743,7 +2743,7 @@ export function FabricCostStandardsPanel() {
                     />
                   </div>
                 </Field>
-                <Field label={uiText('最小米数 / 最大米数')}>
+                <Field label={uiText('最小米数 / 最大米数')} group>
                   <div className="mist-row" style={{ gap: 6 }}>
                     <TextInput
                       aria-label={ui`阶梯 ${idx + 1} 最小米数`}
@@ -2787,7 +2787,7 @@ export function FabricCostStandardsPanel() {
                     />
                   </div>
                 </Field>
-                <Field label={uiText('工费调整 / 常规用毛率')}>
+                <Field label={uiText('工费调整 / 常规用毛率')} group>
                   <div className="mist-row" style={{ gap: 6 }}>
                     <TextInput
                       aria-label={ui`阶梯 ${idx + 1} 工费调整`}

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Banner, Button, Pill, Switch } from '../../../../../components/mist';
 import { uiText, interfaceLocale, isEnglishCatalogueLoaded, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import { useMistSession } from '../../runtime/auth';
+import { requestMistAuthRecheck, useMistSession } from '../../runtime/auth';
 import { mistApiRequest, useMistWorkspace } from '../../runtime/workspace';
 import type { EmailAccount } from '../../../../../server/src/shared/mistEmail';
 import type { MailReceivingPage, MailReceivingView } from '../../../../../server/src/shared/mistMailReceiving';
@@ -37,6 +37,7 @@ export function useMailReceiving(accounts: EmailAccount[]) {
       if (plan && result.items.some((item: MailReceivingView) => item.accountId === plan.accountId && item.lastChangeId === plan.requestId)) { setPending(null); setError(''); }
       return result;
     } catch (failure) {
+      if (Number((failure as { status?: unknown })?.status) === 401) requestMistAuthRecheck();
       if (mounted.current && live.current === scope && serial === reads.current && !abort.signal.aborted) { readFailure.current = true; setError(failure instanceof Error ? failure.message : '收件状态读取失败'); }
       return null;
     }
@@ -66,8 +67,10 @@ export function useMailReceiving(accounts: EmailAccount[]) {
       setPending(null); void load();
       return true;
     } catch (failure) {
+      const status = Number((failure as { status?: unknown })?.status);
+      if (status === 401) requestMistAuthRecheck();
       if (mounted.current && live.current === scope && serial === writes.current && !abort.signal.aborted) {
-        const known = Number((failure as any)?.status) >= 400 && Number((failure as any)?.status) < 500;
+        const known = status >= 400 && status < 500 && status !== 408 && status !== 429;
         if (known) setPending(null);
         setError(known && failure instanceof Error ? failure.message : '自动收件设置结果待核对');
         void load();

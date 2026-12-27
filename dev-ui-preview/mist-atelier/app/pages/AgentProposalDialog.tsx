@@ -600,7 +600,7 @@ export function AgentProposalDialog(props: {
         </>}
       </div>}
       {risk === 'high' && <Field label={uiText('本人登录密码')} required><PasswordInput data-ai-guide="agent-proposal.password" data-ai-guide-label={uiText('本人登录密码')} aria-label={uiText('本人登录密码')} autoComplete="current-password" value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></Field>}
-      {signing && <Field label={uiText('确认签字')} required><div data-ai-guide="agent-proposal.signature" data-ai-guide-label={uiText('确认签字')}><SignaturePad key={scopeKey + ':' + proposal.id} ariaLabel="确认签字" disabled={busy} onChange={setSignature} /></div></Field>}
+      {signing && <Field label={uiText('确认签字')} required group><div data-ai-guide="agent-proposal.signature" data-ai-guide-label={uiText('确认签字')}><SignaturePad key={scopeKey + ':' + proposal.id} ariaLabel="确认签字" disabled={busy} onChange={setSignature} /></div></Field>}
       <Field label={uiText('拒绝原因')}><TextArea aria-label={uiText('拒绝原因')} rows={2} value={note} disabled={busy} onChange={event => setNote(event.target.value)} /></Field>
     </div>
   </Dialog>;

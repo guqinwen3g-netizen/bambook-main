@@ -978,7 +978,7 @@ function FabricStageBalancePanel({ balance: b, canSeePrice }: { balance: FabricS
       { label: '投入来料', value: qty(b.input) },
       { label: '回交成品', value: qty(b.output) },
       { label: '实际损耗', value: loss },
-      { label: '约定损耗', value: b.agreedLossPercent === undefined ? '未约定' : `${b.agreedLossPercent}%` },
+      { label: '约定损耗', value: b.agreedLossPercent === undefined ? uiText('未约定') : `${b.agreedLossPercent}%` },
       ...(b.plannedInput !== null ? [{ label: '按约定应投来料', value: b.input !== null && b.input < b.plannedInput ? `${qty(b.plannedInput)}（当前已投 ${qty(b.input)}，尚差 ${qty(Math.round((b.plannedInput - b.input) * 100) / 100)}）` : qty(b.plannedInput) }] : []),
       ...(b.lossCost && canSeePrice ? [{ label: '损耗货值', value: `${b.lossCost.amount.toLocaleString()} ${b.lossCost.currency}` }, ...(b.lossCost.overAmount > 0 ? [{ label: '超耗扣款建议', value: `${b.lossCost.overAmount.toLocaleString()} ${b.lossCost.currency}（${b.lossCost.overQuantity} ${b.unit} · 按实投 × (实耗% − 约定损耗%)）` }] : [])] : []),
     ]} />
@@ -1156,15 +1156,15 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       ...(p.kind !== 'material' && srcLine ? [{ label: '样品要求', value: orderLineSampleGateSummary(p.domain, srcLine.sampleGate) }] : []),
       { label: '供应商', value: p.supplier },
       { label: showPrice ? '数量 × 单价' : '数量', value: showPrice ? `${p.quantity} ${p.unit} × ${formatPurchaseUnitPrice(p.price)} ${p.currency}` : `${p.quantity} ${p.unit}` },
-      { label: '付款条件', value: p.terms || '未填' },
+      { label: '付款条件', value: p.terms || uiText('未填') },
       ...(fabricStageTermsText(p) ? [{ label: '工序约定', value: fabricStageTermsText(p) }] : []),
       ...(links.feeds.length ? [{ label: '交给加工单', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.feeds.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {x.supplier}</TextLink>)}</span> }] : []),
       ...(links.fedBy.length ? [{ label: '来料坯布 / 前道', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.fedBy.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {x.supplier}</TextLink>)}</span> }] : []),
       ...(closedBranches.length ? [{ label: '生产分支', value: <span className="mist-row" data-cancelled-branches={p.id} style={{ flexWrap: 'wrap', gap: 6 }}>{closedBranches.map(branch => <span key={branch.id}><Mono preserve>{branch.code}</Mono> · {uiText('生产分支已关闭')}</span>)}</span> }] : []),
-      ...(p.iqcRequired ? [{ label: '来料检验', value: '入库前检验，合格后放行' }] : []),
-      { label: '交付地点', value: p.destination || '未填' },
-      { label: '要求交期', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || '未填'}</span> },
-      { label: '供应商承诺日', value: p.supplierConfirmation?.confirmedDue || '未确认' },
+      ...(p.iqcRequired ? [{ label: '来料检验', value: uiText('入库前检验，合格后放行') }] : []),
+      { label: '交付地点', value: p.destination || uiText('未填') },
+      { label: '要求交期', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || uiText('未填')}</span> },
+      { label: '供应商承诺日', value: p.supplierConfirmation?.confirmedDue || uiText('未确认') },
       { label: processing ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity}${displayUnit ? ` ${displayUnit}` : ''}${p.received > p.quantity ? ` · ${uiText('超出待处理')}` : p.received < p.quantity && p.received > 0 ? ` · ${ui`尚差 ${round(p.quantity - p.received)}`}` : ''}` },
     ]; })()} />
     {p.transferredFrom && <Banner variant="status" tone="accent" title={ui`由 ${p.transferredFrom.purchaseCode}（${p.transferredFrom.supplier}）转入`} preserveTitle preserveText actions={<Button variant="quiet" onClick={() => onOpenPurchase(p.transferredFrom!.purchaseId)}>{uiText("查看原合同")}</Button>}>{p.transferredFrom.reason}</Banner>}
@@ -1208,9 +1208,9 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
         <div className="mist-col" data-procurement-finance-summary={p.id} style={{ gap: 10 }}>
           <Facts cols={3} items={[
             { label: '合同总额', value: `${formatSafeMinor(contractMinor)} ${p.currency}` },
-            { label: '已结算', value: `${formatSafeMinor(settledMinor)} ${p.currency}${pendingSt ? ` · ${pendingSt} 笔待复核` : finalSt ? ' · 最终结算' : ''}` },
-            { label: '已收票', value: `${formatSafeMinor(invoicedMinor)} ${p.currency}${billed.length ? ` · ${billed.length} 张` : ''}` },
-            { label: '已付（含预付）', value: `${formatSafeMinor(paidTotalMinor)} ${p.currency}${prepayNetMinor !== null && prepayNetMinor > BigInt(0) ? `（含预付 ${formatSafeMinor(prepayNetMinor)}）` : ''}` },
+            { label: '已结算', value: `${formatSafeMinor(settledMinor)} ${p.currency}${pendingSt ? ` · ${ui`${pendingSt} 笔待复核`}` : finalSt ? ` · ${uiText('最终结算')}` : ''}` },
+            { label: '已收票', value: `${formatSafeMinor(invoicedMinor)} ${p.currency}${billed.length ? ` · ${ui`${billed.length} 张`}` : ''}` },
+            { label: '已付（含预付）', value: `${formatSafeMinor(paidTotalMinor)} ${p.currency}${prepayNetMinor !== null && prepayNetMinor > BigInt(0) ? (locale === 'en-US' ? ` (${ui`含预付 ${formatSafeMinor(prepayNetMinor)}`})` : `（${ui`含预付 ${formatSafeMinor(prepayNetMinor)}`}）`) : ''}` },
             { label: '未付余额', value: `${formatSafeMinor(unpaidMinor)} ${p.currency}` },
             ...(prepay.planned > 0 ? [{ label: '预付计划', value: `${amt(prepay.planned)} ${p.currency} · ${uiText('已付')} ${amt(prepay.paid)}` }] : []),
           ]} />
