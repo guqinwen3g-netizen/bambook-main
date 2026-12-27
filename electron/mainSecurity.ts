@@ -455,8 +455,9 @@ export function normalizeAgentPetHitRegions(
 
 /**
  * Default-deny permission request policy for Electron sessions:
- * only explicit audio capture (`media` with non-empty `mediaTypes` containing solely `audio`)
- * and `clipboard-sanitized-write` are granted, strictly for the trusted main window origin.
+ * only explicit audio capture (`media` with non-empty `mediaTypes` containing solely `audio`),
+ * `clipboard-sanitized-write`, and `fullscreen` (for in-app `<video controls>` preview)
+ * are granted, strictly for the trusted main window origin and main frame.
  */
 export function isAllowedPermissionRequest(
     permission: string,
@@ -468,6 +469,7 @@ export function isAllowedPermissionRequest(
     if (options.isMainFrame === false) return false;
     if (!isTrustedAppUrl(requestUrl, allowedOrigins)) return false;
     if (permission === 'clipboard-sanitized-write') return true;
+    if (permission === 'fullscreen') return true;
     if (permission === 'media') {
         const types = options.mediaTypes;
         if (Array.isArray(types) && types.length > 0) {
@@ -774,4 +776,34 @@ export function isTrustedAgentPetUrl(
         return isTrustedAppUrl(pageUrl, [devOrigin]);
     }
     return isAllowedFilePathUrl(pageUrl, options.rendererHtmlPath);
+}
+
+/**
+ * Enforced fallback Content-Security-Policy applied in packaged Electron builds
+ * for trusted-origin HTML documents whenever the origin does not already send an
+ * enforced `Content-Security-Policy` header (e.g. while web Nginx is in Report-Only).
+ * Disallows inline scripts, eval, and data: script/worklet URLs while preserving
+ * same-origin modules/worklets, blob: PDF/media previews, and Cloudflare beacon.
+ */
+export const PACKAGED_FALLBACK_CSP =
+    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-src 'self' blob:; frame-ancestors 'self'; form-action 'self'; img-src 'self' data: blob: https:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https: wss:";
+
+export function mergePackagedFallbackCspHeaders(
+    url: string,
+    responseHeaders: Record<string, string[]> | undefined,
+    allowedOrigins: readonly string[],
+): Record<string, string[]> | undefined {
+    if (!responseHeaders || !isTrustedAppUrl(url, allowedOrigins)) {
+        return responseHeaders;
+    }
+    const hasEnforcedCsp = Object.keys(responseHeaders).some(
+        (key) => key.toLowerCase() === 'content-security-policy',
+    );
+    if (hasEnforcedCsp) {
+        return responseHeaders;
+    }
+    return {
+        ...responseHeaders,
+        'Content-Security-Policy': [PACKAGED_FALLBACK_CSP],
+    };
 }

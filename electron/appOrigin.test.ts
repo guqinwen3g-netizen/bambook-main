@@ -9,6 +9,10 @@ describe('desktop app origin', () => {
     expect(desktopAppOrigin({ BAMBOOK_DESKTOP_ORIGIN: 'https://bambook-dev.sylway.cloud/' })).toBe('https://bambook-dev.sylway.cloud');
     for (const bad of ['http://bambook.sylway.cloud', 'https://u:p@evil.example', 'https://evil.example/path', 'https://evil.example/?x=1', 'file:///tmp/index.html', 'not a url'])
       expect(desktopAppOrigin({ BAMBOOK_DESKTOP_ORIGIN: bad })).toBe(DESKTOP_DEFAULT_ORIGIN);
+    // Packaged mode restricts overrides to sylway.cloud subdomains
+    expect(desktopAppOrigin({ BAMBOOK_DESKTOP_ORIGIN: 'https://bambook-dev.sylway.cloud' }, true)).toBe('https://bambook-dev.sylway.cloud');
+    expect(desktopAppOrigin({ BAMBOOK_DESKTOP_ORIGIN: 'https://evil.example' }, true)).toBe(DESKTOP_DEFAULT_ORIGIN);
+    expect(desktopAppOrigin({ BAMBOOK_DESKTOP_ORIGIN: 'https://evil-sylway.cloud' }, true)).toBe(DESKTOP_DEFAULT_ORIGIN);
   });
 
   it('trusts only exact origins, never file:// or look-alike hosts', () => {

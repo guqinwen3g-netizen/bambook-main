@@ -11,7 +11,7 @@
 // The Express backend (server/) and IPC handlers will be wired in B5/B8.
 // This file deliberately stays minimal so the skeleton is auditable.
 
-import { app, BrowserWindow, globalShortcut, ipcMain, nativeTheme, Notification, screen, session, shell, type Rectangle } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, Notification, screen, session, shell, systemPreferences, type Rectangle } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fsSync from 'node:fs';
 import http from 'node:http';
@@ -34,6 +34,7 @@ import {
     isOpenBitFunStartAllowed,
     isTrustedAgentPetUrl,
     isTrustedAppUrl,
+    mergePackagedFallbackCspHeaders,
     NATIVE_NOTIFICATION_TTL_MS,
     normalizeAgentPetHitRegions,
     parseSafeExternalHttpUrl,
@@ -218,7 +219,11 @@ if (process.env[BAMBOOK_UI_LAB_ELECTRON_FLAG] !== '1') {
         app.quit();
     } else {
         app.on('second-instance', () => {
-            focusMainWindow();
+            if (!mainWindow || mainWindow.isDestroyed()) {
+                if (app.isReady()) createWindow();
+            } else {
+                focusMainWindow();
+            }
             if (agentPetWindow && !agentPetWindow.isDestroyed()) {
                 agentPetMousePinned.set(agentPetWindow, false);
                 updateAgentPetMousePassthrough(agentPetWindow);
@@ -244,14 +249,15 @@ function lockRendererZoom(window: BrowserWindow) {
     });
 }
 
-function normalizeAgentActivity(snapshot: Partial<AgentActivitySnapshot>): AgentActivitySnapshot {
+function normalizeAgentActivity(snapshot: unknown): AgentActivitySnapshot {
+    const data = snapshot && typeof snapshot === 'object' ? (snapshot as Partial<AgentActivitySnapshot>) : {};
     return {
-        active: Boolean(snapshot.active),
-        source: snapshot.source === 'assistant' || snapshot.source === 'pet-preview' || snapshot.source === 'system'
-            ? snapshot.source
+        active: Boolean(data.active),
+        source: data.source === 'assistant' || data.source === 'pet-preview' || data.source === 'system'
+            ? data.source
             : 'system',
-        label: typeof snapshot.label === 'string' ? snapshot.label.slice(0, 120) : undefined,
-        detail: typeof snapshot.detail === 'string' ? snapshot.detail.slice(0, 180) : undefined,
+        label: typeof data.label === 'string' ? data.label.slice(0, 120) : undefined,
+        detail: typeof data.detail === 'string' ? data.detail.slice(0, 180) : undefined,
     };
 }
 
@@ -283,13 +289,14 @@ function broadcastAgentActivity(snapshot: Partial<AgentActivitySnapshot>) {
     return agentActivitySnapshot;
 }
 
-function normalizeAgentPetRendererError(payload: Partial<AgentPetRendererErrorPayload>): AgentPetRendererErrorPayload {
+function normalizeAgentPetRendererError(payload: unknown): AgentPetRendererErrorPayload {
+    const data = payload && typeof payload === 'object' ? (payload as Partial<AgentPetRendererErrorPayload>) : {};
     return {
-        message: typeof payload.message === 'string' && payload.message.trim()
-            ? payload.message.trim().slice(0, 600)
+        message: typeof data.message === 'string' && data.message.trim()
+            ? data.message.trim().slice(0, 600)
             : 'Agent 浮窗渲染错误',
-        stack: typeof payload.stack === 'string' ? payload.stack.slice(0, 1800) : undefined,
-        source: typeof payload.source === 'string' ? payload.source.slice(0, 80) : undefined,
+        stack: typeof data.stack === 'string' ? data.stack.slice(0, 1800) : undefined,
+        source: typeof data.source === 'string' ? data.source.slice(0, 80) : undefined,
     };
 }
 
@@ -497,9 +504,9 @@ function createAgentPetWindow(version: '1', devUrl?: string): void {
         if (isTrustedAgentPetUrl(details.url, { rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH, devUrl })) return;
         details.preventDefault();
     });
-    win.webContents.on('will-redirect', (event, url) => {
-        if (isTrustedAgentPetUrl(url, { rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH, devUrl })) return;
-        event.preventDefault();
+    win.webContents.on('will-redirect', (details) => {
+        if (isTrustedAgentPetUrl(details.url, { rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH, devUrl })) return;
+        details.preventDefault();
     });
     win.webContents.on('did-fail-load', (_event, code, desc, url) => {
         reportAgentPetRendererError(win, {
@@ -556,24 +563,47 @@ function startEmbeddedServer() {
     child.stderr?.on('data', (d: Buffer) => process.stderr.write(d));
 }
 
-function stopEmbeddedServer() {
-    const proc = serverProcess;
-    serverProcess = null;
-    if (!proc || proc.exitCode !== null) return;
+function terminateEmbeddedServer(proc: ChildProcess, force: boolean) {
+    if (proc.exitCode !== null) return;
     const pid = proc.pid;
-    if (pid && process.platform !== 'win32') {
+    if (process.platform === 'win32') {
+        if (pid && force) {
+            try {
+                spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+                return;
+            } catch {
+                // Fall back to direct kill below.
+            }
+        }
         try {
-            process.kill(-pid, 'SIGTERM');
+            proc.kill(force ? 'SIGKILL' : 'SIGTERM');
+        } catch {
+            // already exited
+        }
+        return;
+    }
+    const signal = force ? 'SIGKILL' : 'SIGTERM';
+    if (pid) {
+        try {
+            process.kill(-pid, signal);
             return;
         } catch {
             // Process group may already have exited; fall back to direct termination.
         }
     }
     try {
-        proc.kill('SIGTERM');
+        proc.kill(signal);
     } catch {
         // already exited
     }
+}
+
+function stopEmbeddedServer(): ChildProcess | null {
+    const proc = serverProcess;
+    serverProcess = null;
+    if (!proc || proc.exitCode !== null) return null;
+    terminateEmbeddedServer(proc, false);
+    return proc;
 }
 
 // 检测后端是否可连（给前端 IPC 用，严格限制仅回环地址 + 合法端口防 SSRF）
@@ -612,12 +642,13 @@ async function checkServerHealth(host: unknown, port: unknown): Promise<{ ok: bo
 // scoped to whichever BrowserWindow is currently `mainWindow`).
 // Main-window pages come from the company HTTPS site (or the electron-vite dev server). A page from any other
 // origin, e.g. after a redirect or a navigated link, must not reach privileged bridges.
-const APP_ORIGIN = desktopAppOrigin();
+const APP_ORIGIN = desktopAppOrigin(process.env, app.isPackaged);
 const DEV_RENDERER_URL = resolveDevRendererUrl(app.isPackaged, process.env.ELECTRON_RENDERER_URL);
 const TRUSTED_ORIGINS = trustedOrigins(APP_ORIGIN, DEV_RENDERER_URL);
 const AGENT_PET_RENDERER_HTML_PATH = path.resolve(__dirname, '../renderer/index.html');
 function trustedMainFrame(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
-    return !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame
+    return !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
+        && Boolean(event.senderFrame) && event.senderFrame === mainWindow.webContents.mainFrame
         && isTrustedAppUrl(event.senderFrame.url, TRUSTED_ORIGINS);
 }
 function requireTrustedMainFrame(event: Electron.IpcMainInvokeEvent): void {
@@ -627,6 +658,7 @@ function trustedAgentPetFrame(event: Electron.IpcMainInvokeEvent | Electron.IpcM
     return !!agentPetWindow
         && !agentPetWindow.isDestroyed()
         && event.sender === agentPetWindow.webContents
+        && Boolean(event.senderFrame)
         && event.senderFrame === agentPetWindow.webContents.mainFrame
         && isTrustedAgentPetUrl(event.senderFrame.url, {
             rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH,
@@ -946,10 +978,29 @@ function createWindow(): void {
         handleMainWindowFrameNavigate(details, TRUSTED_ORIGINS, openMainFrameOutside);
     });
     // The company site redirecting elsewhere (e.g. a captive portal): never follow it, show the retry page instead.
-    mainWindow.webContents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
-        if (isTrustedAppUrl(url, TRUSTED_ORIGINS)) return;
-        event.preventDefault();
-        if (isMainFrame) showLoadError('网络被重定向到其他站点');
+    mainWindow.webContents.on('will-redirect', (details) => {
+        if (isTrustedAppUrl(details.url, TRUSTED_ORIGINS)) return;
+        details.preventDefault();
+        if (details.isMainFrame) showLoadError('网络被重定向到其他站点');
+    });
+    // Dirty-form `beforeunload` handlers silently block Electron window close unless we surface a native confirm dialog.
+    mainWindow.webContents.on('will-prevent-unload', (event) => {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+            event.preventDefault();
+            return;
+        }
+        const choice = dialog.showMessageBoxSync(mainWindow, {
+            type: 'question',
+            buttons: ['继续编辑', '放弃更改并离开'],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+            title: '尚有未保存更改',
+            message: '当前页面仍有未保存的更改，确定要放弃更改并关闭吗？',
+        });
+        if (choice === 1) {
+            event.preventDefault();
+        }
     });
     // Reclaim any local STT native streams immediately on reload/cross-document navigation,
     // renderer crash, webContents destruction, or window close.
@@ -968,7 +1019,7 @@ function createWindow(): void {
     // electron-vite injects ELECTRON_RENDERER_URL during `electron-vite dev`.
     // In prod it is undefined and we load the bundled renderer.
     if (devUrl) {
-        mainWindow.loadURL(isUiLabElectron && uiLabDevUrl ? uiLabDevUrl : devUrl);
+        mainWindow.loadURL(isUiLabElectron && uiLabDevUrl ? uiLabDevUrl : devUrl).catch(() => undefined);
         mainWindow.webContents.openDevTools({ mode: 'detach' });
         // Reminder banner so dev-mode jank (StrictMode double-render +
         // unminified JS + sourcemap overhead) is never confused with a real
@@ -1185,15 +1236,42 @@ if (hasSingleInstanceLock) {
             const mediaTypes = details && 'mediaTypes' in details ? details.mediaTypes : undefined;
             const securityOrigin = details && 'securityOrigin' in details ? details.securityOrigin : undefined;
             const securityOriginAllowed = !securityOrigin || isTrustedAppUrl(securityOrigin, TRUSTED_ORIGINS);
-            callback(
-                securityOriginAllowed
+            const allowed = securityOriginAllowed
                 && isAllowedPermissionRequest(permission, requestUrl, TRUSTED_ORIGINS, {
                     isMainWindow,
                     isMainFrame: details?.isMainFrame === true,
                     mediaTypes,
-                }),
-            );
+                });
+            if (!allowed) {
+                callback(false);
+                return;
+            }
+            if (permission === 'media' && process.platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
+                const status = systemPreferences.getMediaAccessStatus('microphone');
+                if (status === 'denied' || status === 'restricted') {
+                    callback(false);
+                    return;
+                }
+                if (status === 'not-determined' && typeof systemPreferences.askForMediaAccess === 'function') {
+                    void systemPreferences.askForMediaAccess('microphone').then(
+                        (granted) => callback(Boolean(granted)),
+                        () => callback(false),
+                    );
+                    return;
+                }
+            }
+            callback(true);
         });
+        if (!DEV_RENDERER_URL) {
+            session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+                if (details.resourceType !== 'mainFrame' && details.resourceType !== 'subFrame') {
+                    callback({});
+                    return;
+                }
+                const merged = mergePackagedFallbackCspHeaders(details.url, details.responseHeaders, TRUSTED_ORIGINS);
+                callback(merged && merged !== details.responseHeaders ? { responseHeaders: merged } : {});
+            });
+        }
         session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
             const isMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);
             return isAllowedPermissionCheck(permission, requestingOrigin, TRUSTED_ORIGINS, {
@@ -1237,8 +1315,13 @@ app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
 });
 
-// 清理：退出时停掉内嵌后端 + 注销已注册的开发全局快捷键
-app.on('before-quit', () => {
+// 清理：在所有窗口确认关闭（will-quit，不会被脏表单 beforeunload 取消）后再释放 STT/快捷键与子进程，
+// 并对运行中的开发子进程做有界优雅等待后兜底强杀，避免僵尸进程滞留。
+let didWillQuitCleanup = false;
+let drainingSubprocesses = false;
+app.on('will-quit', (event) => {
+    if (didWillQuitCleanup) return;
+    didWillQuitCleanup = true;
     if (devGlobalShortcutRegistered) {
         globalShortcut.unregisterAll();
         devGlobalShortcutRegistered = false;
@@ -1247,6 +1330,27 @@ app.on('before-quit', () => {
     clearActiveNotifications();
     notificationRateLimiter.clear();
     localSttManager.dispose();
+    const hadOpenBitFun = Boolean(openbitfunRuntime);
     openbitfunRuntime?.stop();
-    stopEmbeddedServer();
+    const embeddedProc = stopEmbeddedServer();
+    if ((embeddedProc && embeddedProc.exitCode === null) || hadOpenBitFun) {
+        if (!drainingSubprocesses) {
+            drainingSubprocesses = true;
+            event.preventDefault();
+            let finished = false;
+            const finishExit = () => {
+                if (finished) return;
+                finished = true;
+                clearTimeout(killTimer);
+                if (embeddedProc && embeddedProc.exitCode === null) {
+                    terminateEmbeddedServer(embeddedProc, true);
+                }
+                app.exit(0);
+            };
+            const killTimer = setTimeout(finishExit, 1200);
+            if (embeddedProc && embeddedProc.exitCode === null && !hadOpenBitFun) {
+                embeddedProc.once('exit', finishExit);
+            }
+        }
+    }
 });

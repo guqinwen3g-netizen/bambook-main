@@ -16,6 +16,8 @@ import {
     isAllowedFilePathUrl,
     isAllowedPermissionCheck,
     isAllowedPermissionRequest,
+    mergePackagedFallbackCspHeaders,
+    PACKAGED_FALLBACK_CSP,
     isOpenBitFunStartAllowed,
     isTrustedAgentPetUrl,
     MAC_TRAFFIC_LIGHT_POSITION,
@@ -637,6 +639,10 @@ describe('Electron main security & UX hardening', () => {
         expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true })).toBe(false);
         expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, isMainFrame: false, mediaTypes: ['audio'] })).toBe(false);
         expect(isAllowedPermissionRequest('clipboard-sanitized-write', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, isMainFrame: true })).toBe(true);
+        expect(isAllowedPermissionRequest('fullscreen', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, isMainFrame: true })).toBe(true);
+        expect(isAllowedPermissionRequest('fullscreen', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, isMainFrame: false })).toBe(false);
+        expect(isAllowedPermissionRequest('fullscreen', 'https://evil.example/', allowed, { isMainWindow: true, isMainFrame: true })).toBe(false);
+        expect(isAllowedPermissionRequest('fullscreen', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: false, isMainFrame: true })).toBe(false);
         expect(isAllowedPermissionRequest('geolocation', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true })).toBe(false);
         expect(isAllowedPermissionRequest('media', 'https://evil.example/', allowed, { isMainWindow: true, mediaTypes: ['audio'] })).toBe(false);
         expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: false, mediaTypes: ['audio'] })).toBe(false);
@@ -811,5 +817,38 @@ describe('Electron main security & UX hardening', () => {
             const safeHtml = buildLoadErrorHtml({ heading: 'err', reason: 'r', retryUrl: badUrl });
             expect(safeHtml, `badUrl=${badUrl}`).toContain('<a data-retry href="#"');
         }
+    });
+
+    it('Wave D1: wires macOS mic entitlements/TCC, will-prevent-unload, will-quit cleanup, and packaged CSP fallback', () => {
+        const mainSrc = fs.readFileSync(path.resolve(__dirname, 'main.ts'), 'utf8');
+        const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
+        const entitlements = fs.readFileSync(path.resolve(__dirname, '../build/entitlements.mac.plist'), 'utf8');
+
+        // macOS TCC mic description + Hardened Runtime audio-input entitlement
+        expect(pkg.build.mac.hardenedRuntime).toBe(true);
+        expect(pkg.build.mac.entitlements).toBe('build/entitlements.mac.plist');
+        expect(pkg.build.mac.extendInfo.NSMicrophoneUsageDescription).toBeTruthy();
+        expect(entitlements).toContain('com.apple.security.device.audio-input');
+        expect(mainSrc).toContain("askForMediaAccess('microphone')");
+
+        // Dirty-form unload confirmation & teardown moved from before-quit to will-quit
+        expect(mainSrc).toContain("mainWindow.webContents.on('will-prevent-unload'");
+        expect(mainSrc).toContain("app.on('will-quit'");
+        expect(mainSrc).not.toContain("app.on('before-quit'");
+        expect(mainSrc).toContain('Boolean(event.senderFrame)');
+        expect(mainSrc).toContain('mergePackagedFallbackCspHeaders');
+
+        // Packaged CSP fallback injects enforced header only for trusted origins lacking one
+        const allowed = ['https://bambook.sylway.cloud'];
+        const headers = { 'content-type': ['text/html'] };
+        const merged = mergePackagedFallbackCspHeaders('https://bambook.sylway.cloud/', headers, allowed);
+        expect(merged?.['Content-Security-Policy']).toEqual([PACKAGED_FALLBACK_CSP]);
+        expect(PACKAGED_FALLBACK_CSP).not.toContain("'unsafe-eval'");
+        expect(PACKAGED_FALLBACK_CSP).toContain("script-src 'self'");
+        expect(PACKAGED_FALLBACK_CSP).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+
+        const existing = { 'content-security-policy': ["default-src 'self'"] };
+        expect(mergePackagedFallbackCspHeaders('https://bambook.sylway.cloud/', existing, allowed)).toBe(existing);
+        expect(mergePackagedFallbackCspHeaders('https://evil.example/', headers, allowed)).toBe(headers);
     });
 });

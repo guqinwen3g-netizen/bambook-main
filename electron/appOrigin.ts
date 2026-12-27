@@ -8,13 +8,19 @@ import { BAMBOOK_PUBLIC_ORIGINS } from '../server/src/shared/bambookPublicOrigin
 
 export const DESKTOP_DEFAULT_ORIGIN = BAMBOOK_PUBLIC_ORIGINS.company;
 
-/** `BAMBOOK_DESKTOP_ORIGIN` may point the desktop app at another company host; only a bare https origin is accepted. */
-export function desktopAppOrigin(env: NodeJS.ProcessEnv = process.env): string {
+/** `BAMBOOK_DESKTOP_ORIGIN` may point the desktop app at another company host; only a bare https origin is accepted.
+ *  In packaged builds, overrides are restricted to `sylway.cloud` subdomains so an ambient env var cannot redirect
+ *  the privileged desktop shell to an arbitrary third-party origin. */
+export function desktopAppOrigin(env: NodeJS.ProcessEnv = process.env, isPackaged = false): string {
   const raw = env.BAMBOOK_DESKTOP_ORIGIN?.trim();
   if (!raw) return DESKTOP_DEFAULT_ORIGIN;
   try {
     const url = new URL(raw);
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || (url.pathname && url.pathname !== '/')) return DESKTOP_DEFAULT_ORIGIN;
+    if (isPackaged) {
+      const host = url.hostname.toLowerCase();
+      if (host !== 'sylway.cloud' && !host.endsWith('.sylway.cloud')) return DESKTOP_DEFAULT_ORIGIN;
+    }
     return url.origin;
   } catch {
     return DESKTOP_DEFAULT_ORIGIN;

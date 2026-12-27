@@ -197,7 +197,7 @@ add_header X-Frame-Options "SAMEORIGIN" always;
 add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 add_header Permissions-Policy "camera=(), microphone=(self), geolocation=(), payment=(), usb=()" always;
 add_header Strict-Transport-Security $bambook_hsts always;
-add_header Content-Security-Policy-Report-Only "default-src 'self'; base-uri 'self'; object-src 'none'; frame-src 'self' blob:; frame-ancestors 'self'; form-action 'self'; img-src 'self' data: blob: https:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https: wss:" always;
+add_header Content-Security-Policy-Report-Only "default-src 'self'; base-uri 'self'; object-src 'none'; frame-src 'self' blob:; frame-ancestors 'self'; form-action 'self'; img-src 'self' data: blob: https:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https: wss:" always;
 NGINX
 cat > /etc/nginx/sites-available/bambook-dev <<'NGINX'
 map "$scheme:$http_x_forwarded_proto" $bambook_hsts {
@@ -208,13 +208,14 @@ map "$scheme:$http_x_forwarded_proto" $bambook_hsts {
 server {
     listen 127.0.0.1:8080;
     server_name _;
+    server_tokens off;
     root /srv/bambook-dev/current/web;
     client_max_body_size 64m;
     gzip on;
     gzip_comp_level 5;
     gzip_min_length 1024;
     gzip_vary on;
-    gzip_types text/plain text/css application/javascript application/json application/manifest+json image/svg+xml;
+    gzip_types text/plain text/css text/javascript application/javascript application/json application/manifest+json image/svg+xml;
     # Cloudflare Tunnel connects from loopback; restore real client IP from CF-Connecting-IP
     # so backend req.ip / rate limiting / audit logs never collapse to 127.0.0.1 or trust spoofed XFF.
     set_real_ip_from 127.0.0.1;
@@ -255,8 +256,27 @@ server {
         add_header Cache-Control "public, max-age=86400";
         try_files $uri =404;
     }
+    location = /manifest.webmanifest {
+        default_type application/manifest+json;
+        include snippets/bambook-security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+        try_files $uri =404;
+    }
+    location = /boot-theme.js {
+        include /etc/nginx/mime.types;
+        include snippets/bambook-security-headers.conf;
+        add_header Cache-Control "no-cache, no-transform" always;
+        try_files $uri =404;
+    }
+    location = /voiceCapture.worklet.js {
+        include /etc/nginx/mime.types;
+        include snippets/bambook-security-headers.conf;
+        add_header Cache-Control "no-cache, no-transform" always;
+        try_files $uri =404;
+    }
     location = /manual {
-        return 308 /manual/;
+        include snippets/bambook-security-headers.conf;
+        return 308 /manual/$is_args$args;
     }
     location ^~ /manual/assets/lessons/ {
         include /etc/nginx/mime.types;

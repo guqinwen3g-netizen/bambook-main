@@ -501,7 +501,21 @@ def package(revision, tree, full_assets=False):
     version = json.loads(files['web/mist-version.json'])
     if not revision.startswith(version['commit']) or version['localChanges'] != 0:
         raise ValueError('Frontend version does not match the committed source.')
-    required = {'.nvmrc', 'server/package.json', 'server/package-lock.json', 'server/src/index.ts', 'server/src/mist/standalone.ts', 'scripts/deploy/bambook-dev-release.sh', 'web/index.html'}
+    required = {
+        '.nvmrc',
+        'server/package.json',
+        'server/package-lock.json',
+        'server/src/index.ts',
+        'server/src/mist/standalone.ts',
+        'scripts/deploy/bambook-dev-release.sh',
+        'web/index.html',
+        'web/boot-theme.js',
+        'web/voiceCapture.worklet.js',
+        'web/manual/index.html',
+        'web/manual/manual-version.json',
+        'web/manual/manual-theme.js',
+        'web/manual/manual-runtime.js',
+    }
     if not required.issubset(files):
         raise ValueError('Incomplete runtime bundle.')
     build_log = directory / 'build.log'

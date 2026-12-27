@@ -87,7 +87,7 @@ export function manualSitePlugin(repoRoot: string, options: { build?: Builder } 
     const output = fs.mkdtempSync(path.join(os.tmpdir(), 'bambook-manual-')); owned.add(output);
     try {
       build(output);
-      for (const required of ['index.html', 'manual-version.json']) if (!fs.statSync(path.join(output, required)).isFile()) throw new Error(`Manual build missing ${required}`);
+      for (const required of ['index.html', 'manual-version.json', 'manual-theme.js', 'manual-runtime.js']) if (!fs.statSync(path.join(output, required)).isFile()) throw new Error(`Manual build missing ${required}`);
       const previous = current; current = output; stale = false;
       if (previous) { fs.rmSync(previous, { recursive: true, force: true }); owned.delete(previous); }
       return current;

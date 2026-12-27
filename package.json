@@ -138,7 +138,13 @@
     "productName": "Bambook",
     "artifactName": "${productName}-${version}-${arch}.${ext}",
     "mac": {
-      "icon": "build/bambook-v3.icns"
+      "icon": "build/bambook-v3.icns",
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Bambook 需要使用麦克风进行实时语音助手与本地语音听写。"
+      }
     },
     "win": {
       "icon": "build/bambook-v3.ico"

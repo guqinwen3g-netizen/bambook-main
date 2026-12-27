@@ -223,8 +223,9 @@ export function usePersonalAgentVoice(
         };
       }
       tryResumeContext();
-      // Serve worklet from same-origin /voiceCapture.worklet.js so Vite never inlines it as a data: URL blocked by strict script-src 'self' CSP.
-      await context.audioWorklet.addModule(new URL('/voiceCapture.worklet.js', window.location.href));
+      // Serve worklet from same-origin voiceCapture.worklet.js under BASE_URL so Vite never inlines it as a data: URL blocked by strict script-src 'self' CSP.
+      const workletBase = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
+      await context.audioWorklet.addModule(new URL(`${workletBase}voiceCapture.worklet.js`, window.location.href));
       if (!current()) return;
       ticketBinding = selection.current;
       const bound = ticketBinding?.taskId;

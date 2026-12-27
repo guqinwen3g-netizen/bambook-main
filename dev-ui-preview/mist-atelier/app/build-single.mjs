@@ -8,6 +8,12 @@ const out = process.argv[2] || path.join(here, '..', 'bambook-mist-atelier-refer
 execSync(`npx vite build --config ${path.join(here, 'vite.config.ts')}`, { stdio: 'inherit', cwd: path.join(here, '../../..') });
 const dist = '/tmp/bambook-mist-build';
 let html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
+html = html.replace(/<script\s+src="([^"]*boot-theme\.js)"><\/script>/, (_, src) => {
+  const bootPath = path.join(dist, src.replace(/^\/+/, ''));
+  return fs.existsSync(bootPath)
+    ? `<script>${fs.readFileSync(bootPath, 'utf8').replace(/<\/script/g, '<\\/script')}</script>`
+    : '';
+});
 html = html.replace(/<script type="module" crossorigin src="([^"]+)"><\/script>/, (_, src) => '');
 html = html.replace(/<link rel="stylesheet" crossorigin href="([^"]+)">/, (_, href) => `<style>${fs.readFileSync(path.join(dist, href), 'utf8')}</style>`);
 const js = fs.readdirSync(path.join(dist, 'assets')).find(f => f.endsWith('.js'));

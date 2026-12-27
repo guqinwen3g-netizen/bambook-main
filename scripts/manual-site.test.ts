@@ -11,7 +11,7 @@ import {JSDOM} from 'jsdom';
 
 const repo=fileURLToPath(new URL('..',import.meta.url));
 let root:string,server:ViteDevServer,port:number,buildCount=0;
-const fakeBuild=(output:string)=>{buildCount++;fs.mkdirSync(path.join(output,'assets'),{recursive:true});fs.writeFileSync(path.join(output,'index.html'),'<h1>Employee manual</h1>');fs.writeFileSync(path.join(output,'manual-version.json'),JSON.stringify({build:buildCount}));fs.writeFileSync(path.join(output,'assets','step.webp'),'image-bytes');};
+const fakeBuild=(output:string)=>{buildCount++;fs.mkdirSync(path.join(output,'assets'),{recursive:true});fs.writeFileSync(path.join(output,'index.html'),'<h1>Employee manual</h1>');fs.writeFileSync(path.join(output,'manual-version.json'),JSON.stringify({build:buildCount}));fs.writeFileSync(path.join(output,'manual-theme.js'),'/* theme */');fs.writeFileSync(path.join(output,'manual-runtime.js'),'/* runtime */');fs.writeFileSync(path.join(output,'assets','step.webp'),'image-bytes');};
 const request=(url:string,method='GET')=>new Promise<{status:number;headers:http.IncomingHttpHeaders;body:string}>((resolve,reject)=>{
  const r=http.request({host:'127.0.0.1',port,path:url,method},res=>{let body='';res.setEncoding('utf8');res.on('data',data=>body+=data);res.on('end',()=>resolve({status:res.statusCode!,headers:res.headers,body}));});r.on('error',reject);r.end();
 });
@@ -27,6 +27,8 @@ it('serves the standalone manual under the application base with correct MIME, q
  const page=await request('/app/manual/?from=help');expect(page.status).toBe(200);expect(page.body).toContain('Employee manual');expect(page.body).not.toContain('Business application');expect(page.headers['content-type']).toContain('text/html');
  const image=await request('/app/manual/assets/step.webp?v=capture');expect(image.status).toBe(200);expect(image.headers['content-type']).toBe('image/webp');
  const head=await request('/app/manual/manual-version.json','HEAD');expect(head.status).toBe(200);expect(head.body).toBe('');expect(head.headers['content-type']).toContain('application/json');expect(buildCount).toBe(1);
+ const themeJs=await request('/app/manual/manual-theme.js');expect(themeJs.status).toBe(200);expect(themeJs.headers['content-type']).toContain('text/javascript');
+ const runtimeJs=await request('/app/manual/manual-runtime.js');expect(runtimeJs.status).toBe(200);expect(runtimeJs.headers['content-type']).toContain('text/javascript');
  const roleRedirect=await request('/app/manual/roles/finance');expect(roleRedirect.status).toBe(308);expect(roleRedirect.headers.location).toBe('/app/manual/#role-finance');
  const unknownRole=await request('/app/manual/roles/unknown');expect(unknownRole.status).toBe(404);
 });
