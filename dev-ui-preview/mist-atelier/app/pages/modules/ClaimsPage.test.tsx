@@ -291,8 +291,9 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     expect(usdBal?.balance).toBe(485);
 
     // Add a second active USD account with later openingDate; verify empty default + date-driven fallback + optional omission
+    context = { ...context, now: '2026-10-20T02:00:00.000Z' };
     bridge.current.state.bankAccounts.push({
-      id: 'ba-usd-2', code: 'BA-USD-2', name: '美元副户', bankName: '汇丰银行', accountNo: '45670003', currency: 'USD', openingDate: '2026-05-01', openingBalance: 300, createdAt: context.now, actor: '财务',
+      id: 'ba-usd-2', code: 'BA-USD-2', name: '美元副户', bankName: '汇丰银行', accountNo: '45670003', currency: 'USD', openingDate: '2026-10-15', openingBalance: 300, createdAt: context.now, actor: '财务',
     });
     await act(async () => publish());
     await click('登记实际退款');
@@ -304,8 +305,8 @@ describe('ClaimsPage credit apply & refund alignment', () => {
 
     await setControl(accountSelect2, 'ba-usd-2');
     expect(accountSelect2.value).toBe('ba-usd-2');
-    // Move date before ba-usd-2 openingDate -> ba-usd-2 removed, sole remaining ba-usd-1 auto-selected
-    await setControl(dialog2.querySelector<HTMLInputElement>('input[type="date"]')!, '2026-04-01');
+    // Move date before ba-usd-2 openingDate (still >= credit creation date 2026-10-14 and <= business date 2026-10-20) -> ba-usd-2 removed, sole remaining ba-usd-1 auto-selected
+    await setControl(dialog2.querySelector<HTMLInputElement>('input[type="date"]')!, '2026-10-14');
     expect([...accountSelect2.options].map(o => o.value)).toEqual(['', 'ba-usd-1']);
     expect(accountSelect2.value).toBe('ba-usd-1');
 
@@ -316,7 +317,7 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     await click('保存', dialog2);
     expect(bridge.current.run).toHaveBeenLastCalledWith({
       type: 'platform.credit.refund',
-      payload: { creditId, amount: 5, date: '2026-04-01', reference: 'TT-REFUND-2' },
+      payload: { creditId, amount: 5, date: '2026-10-14', reference: 'TT-REFUND-2' },
     }, { expectedRevision: secondRefundRev });
     expect(queryByRole(document.body, 'dialog')).toBeNull();
   });
