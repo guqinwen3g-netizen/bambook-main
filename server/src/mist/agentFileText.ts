@@ -51,7 +51,8 @@ function decodeMarkupEntities(input: string): string {
     }
     const code = dec ? Number.parseInt(String(dec), 10) : Number.parseInt(String(hex), 16);
     if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return '';
-    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return '';
+    if (code >= 0xd800 && code <= 0xdfff) return '';
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) return '';
     try {
       return String.fromCodePoint(code);
     } catch {

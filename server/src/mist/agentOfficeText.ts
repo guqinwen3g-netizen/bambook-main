@@ -157,7 +157,10 @@ export function decodeXml(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (whole, code: string) => {
     if (code[0] !== '#') return ENTITY[code.toLowerCase()] ?? whole;
     const n = code[1] === 'x' || code[1] === 'X' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
-    return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    if (!Number.isInteger(n) || n <= 0 || n > 0x10ffff) return '';
+    if (n >= 0xd800 && n <= 0xdfff) return '';
+    if ((n < 0x20 && n !== 0x09 && n !== 0x0a && n !== 0x0d) || n === 0x7f) return '';
+    return String.fromCodePoint(n);
   });
 }
 function attr(tag: string, name: string): string | undefined {

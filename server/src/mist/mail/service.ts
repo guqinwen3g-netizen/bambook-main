@@ -114,7 +114,8 @@ function findRawTextCloseEnd(input: string, from: number, tag: 'style' | 'script
 }
 function decodeNumericCodePoint(code: number, fallback: string): string {
   if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return fallback;
-  if (code < 0x20 && code !== 0x09 && code !== 0x0a) return ' ';
+  if (code >= 0xd800 && code <= 0xdfff) return '';
+  if ((code < 0x20 && code !== 0x09 && code !== 0x0a) || code === 0x7f) return ' ';
   try { return String.fromCodePoint(code); } catch { return fallback; }
 }
 function normalizePlainText(text: string): string {
@@ -1004,7 +1005,10 @@ export class MistMailService {
     const rawText = typeof mail.text === 'string' ? mail.text : '';
     const body = (rawText.trim() ? rawText.slice(0, BODY_LIMIT).replace(/\u00a0/g, ' ') : typeof mail.html === 'string' ? htmlToPlainText(mail.html) : '').slice(0, BODY_LIMIT);
     const mailDate = mail.date instanceof Date && Number.isFinite(mail.date.getTime()) ? mail.date : this.now();
-    return { ...base, messageId: mail.messageId || '', inReplyTo: mail.inReplyTo || '', references, from: addresses(mail.from)[0] || { name: '', address: '' }, to: addresses(mail.to), cc: addresses(mail.cc), subject: mail.subject || '（无主题）', body, at: mailDate.toISOString(), attachments };
+    const cleanSubject = typeof mail.subject === 'string'
+      ? mail.subject.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 300)
+      : '';
+    return { ...base, messageId: mail.messageId || '', inReplyTo: mail.inReplyTo || '', references, from: addresses(mail.from)[0] || { name: '', address: '' }, to: addresses(mail.to), cc: addresses(mail.cc), subject: cleanSubject || '（无主题）', body, at: mailDate.toISOString(), attachments };
   }
 
   private checkRecipients(send: Pick<EmailSend, 'to' | 'cc' | 'bcc'>) {

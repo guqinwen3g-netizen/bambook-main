@@ -561,8 +561,21 @@ export function parseCsvText(text: string): string[][] {
   return rows;
 }
 
-/** 解码 CSV 字节：优先严格 UTF-8（去 BOM），遇到非法 UTF-8 字节流自动回退 GB18030 → GBK → 非严格 UTF-8 兜底。 */
+/** 解码 CSV 字节：支持 UTF-16 LE/BE BOM（Excel Unicode 文本导出），否则优先严格 UTF-8（去 BOM），遇到非法 UTF-8 自动回退 GB18030 → GBK → 非严格 UTF-8。 */
 export function decodeCsvBytes(bytes: Uint8Array): string {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    const evenLen = (bytes.length - 2) & ~1;
+    return new TextDecoder('utf-16le').decode(bytes.subarray(2, 2 + evenLen)).replace(/^\uFEFF/, '');
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const evenLen = (bytes.length - 2) & ~1;
+    const swapped = new Uint8Array(evenLen);
+    for (let i = 0; i < evenLen; i += 2) {
+      swapped[i] = bytes[2 + i + 1];
+      swapped[i + 1] = bytes[2 + i];
+    }
+    return new TextDecoder('utf-16le').decode(swapped).replace(/^\uFEFF/, '');
+  }
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '');
   } catch {
@@ -1056,12 +1069,14 @@ function normalizeSpreadsheetNumeric(raw: number): number {
   return raw;
 }
 
+const ZERO_WIDTH_CHARS_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
+
 function cellText(raw: unknown): string {
   if (raw === null || raw === undefined) return '';
-  if (typeof raw === 'string') return raw.replace(/^\uFEFF/, '').trim();
+  if (typeof raw === 'string') return raw.replace(ZERO_WIDTH_CHARS_RE, '').trim();
   if (typeof raw === 'number') return Number.isFinite(raw) ? String(normalizeSpreadsheetNumeric(raw)) : '';
   if (typeof raw === 'boolean') return raw ? 'true' : 'false';
-  return String(raw).trim();
+  return String(raw).replace(ZERO_WIDTH_CHARS_RE, '').trim();
 }
 
 /** 将 Excel 1900 / 1904 日期序列号纯算法转为 YYYY-MM-DD（无 `xlsx` 静态依赖）。 */
@@ -1083,10 +1098,10 @@ function excelSerialToIsoDate(serial: number, date1904 = false): string {
   return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
-/** 将全角数字、字母、常见数值/日期分隔符与全角空白归一为半角。 */
+/** 将全角数字、字母、常见数值/日期分隔符与全角空白归一为半角，并剥离零宽不可见字符。 */
 function normalizeSpreadsheetFullWidth(raw: string): string {
   return raw
-    .replace(/^\uFEFF/, '')
+    .replace(ZERO_WIDTH_CHARS_RE, '')
     .replace(/[\u00A0\u202F\u3000]/g, ' ')
     .replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
     .replace(/\uFF0C/g, ',')
