@@ -1261,11 +1261,49 @@ export function AiGuideOverlay({
     };
     scheduleMeasureRef.current = scheduleMeasure;
 
-    const handleTargetInteraction = () => {
+    const isElementDisabled = (node: HTMLElement | null): boolean => {
+      if (!node) return false;
+      if ((node as HTMLButtonElement | HTMLInputElement).disabled) return true;
+      if (node.getAttribute('aria-disabled') === 'true' || node.getAttribute('data-disabled') === 'true') return true;
+      return false;
+    };
+    const isInteractiveFieldControl = (node: HTMLElement | null, eventTarget: Element | null): boolean => {
+      const check = (el: Element | null): boolean => {
+        if (!el) return false;
+        const tag = el.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+          if (tag === 'INPUT') {
+            const type = ((el as HTMLInputElement).type || '').toLowerCase();
+            if (type === 'submit' || type === 'button' || type === 'reset') return false;
+          }
+          return true;
+        }
+        const role = (el.getAttribute('role') ?? '').toLowerCase();
+        if (role === 'combobox' || role === 'listbox' || role === 'textbox' || role === 'spinbutton') return true;
+        const popup = (el.getAttribute('aria-haspopup') ?? '').toLowerCase();
+        if (popup === 'listbox' || popup === 'menu' || popup === 'grid' || popup === 'tree') return true;
+        if (el instanceof HTMLElement && el.isContentEditable) return true;
+        return false;
+      };
+      if (check(eventTarget) || check(node)) return true;
+      if (node && node.querySelector('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]), textarea, select, [role="combobox"]')) {
+        return true;
+      }
+      return false;
+    };
+
+    const handleTargetInteraction = (event?: Event) => {
       if (disposed || advancingRef.current) return;
+      const eventTarget = event?.target instanceof Element ? event.target : null;
+      if (isElementDisabled(currentEl) || (eventTarget instanceof HTMLElement && isElementDisabled(eventTarget))) return;
       // UI-Agent 模式下仅在 waiting_confirm 时允许手动点击触发确认推进；running/continuing/paused/error 均由执行器掌控，避免状态错位
       if (agentMode && agentStatus !== 'waiting_confirm') return;
       if (agentMode && agentStatus === 'waiting_confirm') {
+        const isExplicitConfirmButton = step.action === 'confirm_gate' || Boolean(step.requiresConfirm);
+        // 降级等待人工补选/补填的输入/下拉控件，不应在用户刚点开下拉或聚焦输入时 180ms 抢断推进；仅在 change（完成选择）或点浮卡「继续下一步」时推进。
+        if (!isExplicitConfirmButton && event?.type !== 'change' && isInteractiveFieldControl(currentEl, eventTarget)) {
+          return;
+        }
         advancingRef.current = true;
         setAdvancing(true);
         clearAdvanceTimer();

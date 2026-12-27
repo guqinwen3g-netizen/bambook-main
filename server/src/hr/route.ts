@@ -480,7 +480,7 @@ export function createHRRouter(options: HRRouterOptions) {
         return rejectInvalidInput(res, leaderCheck);
       }
       const normalizedName = fieldCheck.normalizedName;
-      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true, departmentId: true } });
+      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true, departmentId: true, leaderId: true } });
       if (!existing) {
         return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
       }
@@ -496,9 +496,10 @@ export function createHRRouter(options: HRRouterOptions) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
       }
       const effectiveDeptId = departmentId !== undefined ? (departmentId || null) : existing.departmentId;
-      if (leaderCheck.value && effectiveDeptId && typeof prisma.userRole?.findFirst === 'function') {
+      const effectiveLeaderId = leaderCheck.value !== undefined ? leaderCheck.value : existing.leaderId;
+      if ((leaderCheck.value !== undefined || departmentId !== undefined) && effectiveLeaderId && effectiveDeptId && typeof prisma.userRole?.findFirst === 'function') {
         const leaderInDept = await prisma.userRole.findFirst({
-          where: { userId: leaderCheck.value, departmentId: effectiveDeptId },
+          where: { userId: effectiveLeaderId, departmentId: effectiveDeptId },
           select: { id: true },
         });
         if (!leaderInDept) {

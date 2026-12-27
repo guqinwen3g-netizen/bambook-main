@@ -1070,7 +1070,9 @@ export function AssistantDrawer({
           return;
         }
         setVoiceListening(false);
-        const spokenText = finalText || interimText;
+        const combinedSpoken = finalText && interimText
+          ? composeVoiceDraft(finalText, interimText)
+          : (finalText || interimText);
         const canAutoSend = Boolean(
           finalText
           && !voiceBaseDraftRef.current
@@ -1086,8 +1088,8 @@ export function AssistantDrawer({
         if (canAutoSend) {
           showVoiceNotice('');
           setDraft('');
-          onSendRef.current(finalText);
-        } else if (spokenText && !voiceUserEditedRef.current) {
+          onSendRef.current(combinedSpoken);
+        } else if (combinedSpoken && !voiceUserEditedRef.current) {
           if (!finalText && interimText) {
             setDraft(composeVoiceDraft(voiceBaseDraftRef.current, interimText));
           }

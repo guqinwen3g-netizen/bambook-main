@@ -20,7 +20,8 @@ import { stableAssistantStorageScope, useAssistantConversation } from './runtime
 import { createGuideBlockDeltaFilter, hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
 import { AiGuideProvider, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideContinuationResult, type AiGuideSettledEvent, type AiGuideStep } from './runtime/aiGuide';
 import { findVisibleUnsavedGuardDialog } from './runtime/uiAgentExecutor';
-import { collectLiveUiObservation, formatUiDemoResultSummary } from './runtime/uiObservation';
+import { collectLiveUiObservation, formatUiDemoResultSummary, formatUiObservationForContinuation } from './runtime/uiObservation';
+import { requestMistAuthRecheck } from './runtime/authRecheck';
 import { resolveAgentNavigateTarget } from './runtime/viewAliases';
 import { newConversationId, SSE_IDLE_TIMEOUT_MS } from './runtime/xiaozhuCowork';
 import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice, useOptionalSharedPersonalAgentVoiceLiveText } from './runtime/personalAgentVoice';
@@ -30,15 +31,32 @@ import { useTypewriterText } from './runtime/useTypewriterText';
 import { AudioLines, Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, LayoutDashboard, ListTodo, Mic, MicOff, Moon, PhoneOff, Search, Settings2, ShieldCheck, Sparkles, Square, SquareDashed, Users } from 'lucide-react';
 const LazyXiaozhuMarkdown = React.lazy(() => import('./pages/modules/XiaozhuMarkdown').then(m => ({ default: m.XiaozhuMarkdown })));
 
+const COMPLETED_FLOATING_REPLIES = new Set<string>();
+function rememberCompletedFloatingReply(replyKey: string) {
+  COMPLETED_FLOATING_REPLIES.delete(replyKey);
+  COMPLETED_FLOATING_REPLIES.add(replyKey);
+  if (COMPLETED_FLOATING_REPLIES.size > 200) {
+    const oldest = COMPLETED_FLOATING_REPLIES.values().next().value;
+    if (oldest !== undefined) COMPLETED_FLOATING_REPLIES.delete(oldest);
+  }
+}
+
 function FloatingTypewriterMarkdown({
-  text, streaming, index, onOpen,
+  replyKey, text, streaming, index, onOpen,
 }: {
+  replyKey: string;
   text: string;
   streaming: boolean;
   index: ReturnType<typeof recordIndex>;
   onOpen: (view: string, id: string, target?: RouteTarget) => void;
 }) {
-  const { displayed, typing } = useTypewriterText(text, { animate: true, streaming });
+  const animate = streaming || !COMPLETED_FLOATING_REPLIES.has(replyKey);
+  const { displayed, typing } = useTypewriterText(text, { animate, streaming });
+  React.useEffect(() => {
+    if (!streaming && !typing) {
+      rememberCompletedFloatingReply(replyKey);
+    }
+  }, [replyKey, streaming, typing]);
   return (
     <React.Suspense fallback={<p>{displayed}</p>}>
       <LazyXiaozhuMarkdown text={displayed} index={index} onOpen={onOpen} streaming={typing} />
@@ -1006,6 +1024,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       const detail=(event as CustomEvent<{phase?:unknown;scope?:unknown}>).detail;
       if(detail?.phase==='started'){
         voiceUiHistory.current=[];
+      } else if(detail?.phase==='ended'||detail?.phase==='error'){
+        pendingAssistantPromptRef.current=null;
       }
     };
     window.addEventListener('mist:xiaozhu-voice-session',onVoiceSession);
@@ -1013,7 +1033,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   },[]);
   const lastUserIntentRef=React.useRef('');
   const continuationControllerRef=React.useRef<AbortController|null>(null);
-  const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}}|null>(null);
+  const PENDING_ASSISTANT_PROMPT_TTL_MS = 15_000;
+  const pendingAssistantPromptRef=React.useRef<{prompt:string;createdAt:number;options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}}|null>(null);
   const preloadGuideStepViews = React.useCallback((steps: readonly { action?: string; target?: string; view?: string; value?: string }[]) => {
     if (platformOnly || platformCompany) return;
     const seen = new Set<string>();
@@ -1242,7 +1263,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     return Object.assign({
       role: 'assistant' as const,
       ...(extra?.copyable === false ? {} : { copyText: text }),
-      content: <><FloatingTypewriterMarkdown key={replyKey} text={text} streaming={Boolean(extra?.streaming)} index={drawerRecordIndex} onOpen={(view, id, target) => openFromAi(view, id, target)} />{truncated && <p className="mist-note">{uiText('回复过长，已截断；可缩小问题范围继续询问。')}</p>}{extra?.statusNote && <p className="mist-note" role="status">{extra.statusNote}</p>}</>,
+      content: <><FloatingTypewriterMarkdown key={replyKey} replyKey={replyKey} text={text} streaming={Boolean(extra?.streaming)} index={drawerRecordIndex} onOpen={(view, id, target) => openFromAi(view, id, target)} />{truncated && <p className="mist-note">{uiText('回复过长，已截断；可缩小问题范围继续询问。')}</p>}{extra?.statusNote && <p className="mist-note" role="status">{extra.statusNote}</p>}</>,
       ...(actions ? { actions } : {}),
       ...(guideSteps?.length ? { guideSteps } : {}),
     }, { _replyKey: replyKey });
@@ -1385,16 +1406,27 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     if (EXPLICIT_DISCARD_UNSAVED_RE.test(promptText)) return true;
     return modalOpenNow && MODAL_CONFIRM_LEAVE_RE.test(promptText);
   };
+  const abortInFlightAssistant = () => {
+    if (!aiController.current && !aiRun.current) return;
+    const prev = aiController.current;
+    aiRun.current = null;
+    aiController.current = null;
+    aiActiveReplyKeyRef.current = null;
+    setAiBusy(false);
+    prev?.abort();
+  };
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;manualGuideOnly?:boolean;supersede?:boolean;origin?:'voice'|'drawer'}) => {
     const content=question.trim();if(!content)return;
     const origin=options?.origin??'drawer';
     if (RESUME_COPILOT_INTENT_RE.test(content)) {
       if (aiGuide.agentStatus === 'paused') {
+        abortInFlightAssistant();
         aiGuide.resumeGuide();
         setAiMinimized(true);
         return;
       }
       if (aiGuide.resumableTakeover) {
+        abortInFlightAssistant();
         if (aiGuide.resumeFromTakeover({ originOverride: origin })) {
           setAiMinimized(true);
           return;
@@ -1402,6 +1434,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       }
     } else if (aiGuide.resumableTakeover) {
       if (NATURAL_RESUME_TAKEOVER_RE.test(content) && !CANCEL_OR_SWITCH_TAKEOVER_RE.test(content)) {
+        abortInFlightAssistant();
         if (aiGuide.resumeFromTakeover({ originOverride: origin, extraInstruction: content })) {
           setAiMinimized(true);
           return;
@@ -1502,6 +1535,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       } finally {
         window.clearTimeout(headerTimer);
       }
+      if (response.status === 401) requestMistAuthRecheck();
       const contentType=response.headers?.get?.('content-type')||'';
       if(response.ok&&contentType.includes('text/event-stream')&&response.body?.getReader){
         streamed=true;
@@ -1785,13 +1819,21 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const latestGuideView = latestGuideViewRef.current;
     const latestPageContext = latestPageContextRef.current;
     const pageTargets = currentPageTargets.length > 0 ? currentPageTargets : scannedTargets;
-    const continuationPrompt = ctx.resumedAfterHumanIntervention
+    const liveObservationText = formatUiObservationForContinuation(collectLiveUiObservation(latestPageContext.pageLabel)).slice(0, 800);
+    const validationErrorsText = ctx.validationErrors?.length
+      ? `当前表单可见校验提示（请优先修正或补齐后再推进，切勿盲目重复点击下一步）：${ctx.validationErrors.slice(0, 6).join('；').slice(0, 400)}`
+      : '';
+    const extraObservationBlock = [validationErrorsText, liveObservationText].filter(Boolean).join('\n');
+    const baseContinuationPrompt = ctx.resumedAfterHumanIntervention
       ? (intentText
         ? `用户原始需求：${intentText}\n用户中途人工干预并调整了当前页面或表单（此前已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接），现已交回给你继续推进。请先对照当前最新 pageTargets 与已填字段，跳过人工已完成或修改好的部分、切勿覆盖人工改动；若还有未填字段或下一步按钮请继续协助，所有字段齐备后停在 confirm_gate 确认按钮。`
         : `用户中途人工干预并调整了当前页面或表单（此前已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接），现已交回给你继续推进。请对照当前最新 pageTargets，切勿覆盖人工改动，继续完成剩余步骤。`)
       : (intentText
         ? `用户原始需求：${intentText}\n上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请优先输出安全开窗 click 并标 continueAfterMount: true；若在多步向导中填完本页且用户还要填后续步骤的字段并存在「下一步」按钮，可直接输出安全 click「下一步」并标 continueAfterMount: true 进入下一页续填；若所有字段已齐请最后停在 confirm_gate 确认按钮，不要重复已完成步骤。`
         : `上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets 并继续完成用户需求。`);
+    const continuationPrompt = extraObservationBlock
+      ? `${baseContinuationPrompt}\n${extraObservationBlock}`
+      : baseContinuationPrompt;
 
     const CONTINUATION_REQUEST_TIMEOUT_MS = 35_000;
     const CONTINUATION_RETRY_DELAY_MS = 900;
@@ -1874,6 +1916,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
             signal: attemptController.signal,
             body: requestPayload,
           });
+          if (response.status === 401) requestMistAuthRecheck();
           const contentType = response.headers?.get?.('content-type') || '';
           if (response.ok && contentType.includes('text/event-stream') && response.body?.getReader) {
             clearHeaderTimeout();
@@ -2148,7 +2191,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       const target = lastBusinessRouteRef.current?.view && lastBusinessRouteRef.current.view !== 'assistant'
         ? lastBusinessRouteRef.current
         : { view: 'cockpit' };
-      pendingAssistantPromptRef.current = { prompt, options };
+      pendingAssistantPromptRef.current = { prompt, createdAt: Date.now(), options };
       go(target.view, target.id, target);
       return;
     }
@@ -2170,11 +2213,16 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   React.useEffect(() => {
     if (routeBase === 'assistant' || !canAI || !pendingAssistantPromptRef.current) return;
     const pending = pendingAssistantPromptRef.current;
+    if (Date.now() - pending.createdAt > PENDING_ASSISTANT_PROMPT_TTL_MS) {
+      pendingAssistantPromptRef.current = null;
+      return;
+    }
     const controller = new AbortController();
     void waitForGuideTargetsReady(pending.prompt, controller.signal, 2500).then(() => {
       if (controller.signal.aborted || !aiMounted.current) return;
       if (pendingAssistantPromptRef.current !== pending) return;
       pendingAssistantPromptRef.current = null;
+      if (Date.now() - pending.createdAt > PENDING_ASSISTANT_PROMPT_TTL_MS) return;
       openAIRef.current(pending.prompt, pending.options);
     });
     return () => {
@@ -2506,7 +2554,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         onStop={stopAI}
         onClear={clearAI}
         onCopy={copyAiReply}
-        messages={[overview(),...msgs,...(aiBusy?[{role:'typing'} as ChatMessage]:[])]}
+        messages={[overview(),...msgs,...(aiBusy&&!(aiActiveReplyKeyRef.current&&msgs.some(m=>(m as ChatMessage&{_replyKey?:string})._replyKey===aiActiveReplyKeyRef.current))?[{role:'typing'} as ChatMessage]:[])]}
         onSend={question=>void send(question)}
         sub={uiText(aiBusy?'正在生成':undefined)}
         suggestions={aiBusy || msgs.length > 0 ? [] : buildAiSuggestions(route, currentRecordStatus, currentRole).map(uiText)}

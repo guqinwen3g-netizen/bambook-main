@@ -2523,7 +2523,12 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const isTaskVisibleToActor = (t: MistWorkspaceEnvelope['state']['tasks'][number]): boolean => {
     const assignedDirect = Array.isArray(t.assigneeIds) && t.assigneeIds.includes(actor.userId);
     if (t.kind === 'personal' || t.kind === 'account-handover') return assignedDirect;
-    const assignedByRole = typeof t.permission === 'string' && Boolean(t.permission) && hasScope(actor, t.permission as any);
+    if (t.kind === 'supervision') {
+      return assignedDirect || (t as { nudge?: { byId?: string } }).nudge?.byId === actor.userId || hasScope(actor, 'relations:admin');
+    }
+    const assignedByRole = typeof t.permission === 'string' && Boolean(t.permission)
+      && !t.permission.endsWith(':read')
+      && hasScope(actor, t.permission as any);
     const unassignedShared = (!Array.isArray(t.assigneeIds) || t.assigneeIds.length === 0) && !t.permission;
     return assignedDirect || assignedByRole || unassignedShared;
   };

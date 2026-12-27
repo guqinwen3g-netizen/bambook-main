@@ -149,14 +149,18 @@ export function clearPrivateImages() {
 export function usePrivateImageResourceForScope(path: string | undefined, scope: string, sessionScope?: string) {
   const resolvedSessionScope = sessionScope ?? sessionScopeOf(scope);
   const key = `${scope}:${path || ''}`;
-  const [image, setImage] = React.useState<{ key: string; url: string }>();
+  const [image, setImage] = React.useState<{ key: string; url: string; entry: Entry }>();
   const [failure, setFailure] = React.useState<string>();
   const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
-    if (!path) return;
+    if (!path) {
+      setImage(prev => (prev && prev.entry.revoked ? undefined : prev));
+      return;
+    }
     setFailure(undefined);
     let active = true, retryTimer: ReturnType<typeof setTimeout> | undefined, pollCount = 0;
     const held = new Set<Entry>();
+    let displayedEntry: Entry | undefined;
     const releaseOthers = (keep?: Entry) => {
       for (const entry of [...held]) {
         if (entry === keep) continue;
@@ -164,7 +168,7 @@ export function usePrivateImageResourceForScope(path: string | undefined, scope:
         release(entry);
       }
     };
-    const load = () => {
+    const load = (isCutoutPoll = false) => {
       const acquired = acquire(scope, path, false, resolvedSessionScope);
       acquired.entry.users++;
       held.add(acquired.entry);
@@ -173,8 +177,9 @@ export function usePrivateImageResourceForScope(path: string | undefined, scope:
           releaseOthers();
           return;
         }
+        displayedEntry = acquired.entry;
         releaseOthers(acquired.entry);
-        setImage({ key, url });
+        setImage({ key, url, entry: acquired.entry });
         setFailure(undefined);
         if (acquired.entry.pending && pollCount < MAX_CUTOUT_POLL_ATTEMPTS) {
           const delay = CUTOUT_POLL_DELAYS_MS[Math.min(pollCount, CUTOUT_POLL_DELAYS_MS.length - 1)];
@@ -182,23 +187,31 @@ export function usePrivateImageResourceForScope(path: string | undefined, scope:
           retryTimer = setTimeout(() => {
             if (!active) return;
             markStale(acquired.key, acquired.entry);
-            load();
+            load(true);
           }, delay);
         }
       }).catch(() => {
+        // 抠图后台轮询单次瞬断时，仅丢弃失败的新探测 entry，保留已展示的原图不闪破图报错。
+        if (isCutoutPoll && displayedEntry && !displayedEntry.revoked) {
+          held.delete(acquired.entry);
+          release(acquired.entry);
+          remove(acquired.key, acquired.entry);
+          return;
+        }
         remove(acquired.key, acquired.entry);
         releaseOthers();
         if (active) { setImage(undefined); setFailure(key); }
       });
     };
-    load();
+    load(false);
     return () => {
       active = false;
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       releaseOthers();
+      setImage(prev => (prev && prev.entry.revoked ? undefined : prev));
     };
   }, [key, path, scope, resolvedSessionScope, attempt]);
-  return { src: image?.key === key ? image.url : undefined, failed: failure === key, retry: () => setAttempt(value => value + 1) };
+  return { src: image?.key === key && !image.entry.revoked ? image.url : undefined, failed: failure === key, retry: () => setAttempt(value => value + 1) };
 }
 export function usePrivateImageResource(path: string | undefined, scopeHint = '') {
   const session = useMistSession();

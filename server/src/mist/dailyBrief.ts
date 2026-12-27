@@ -1080,31 +1080,19 @@ export async function saveStoredDailyBrief(
     ...(lastRefreshAt !== undefined ? { lastRefreshAt } : existing.record?.lastRefreshAt ? { lastRefreshAt: existing.record.lastRefreshAt } : {}),
   };
   if (!existing.row) {
-    try {
-      await db.mistCommandReceipt.create({
-        data: {
-          id: randomUUID(),
-          workspaceId,
-          requestId: reqId,
-          actorId: ownerId,
-          inputHash: DAILY_BRIEF_HASH,
-          expectedRevision: 0,
-          result: { revision: 0, [DAILY_BRIEF_FIELD]: nextRecord },
-        },
-      });
-    } catch (err: unknown) {
-      if ((err as { code?: string })?.code !== 'P2002') throw err;
-      await db.mistCommandReceipt.updateMany({
-        where: {
-          workspaceId,
-          requestId: reqId,
-          inputHash: DAILY_BRIEF_HASH,
-        },
-        data: {
-          result: { revision: 0, [DAILY_BRIEF_FIELD]: nextRecord },
-        },
-      });
-    }
+    // 事务内发生唯一键冲突（P2002）时严禁在 PG Serializable 事务内捕获续跑（会触发 25P02），
+    // 直接上抛交由外层 connectionTransaction（已将 P2002 列为可重试事务码）在新事务重读后更新。
+    await db.mistCommandReceipt.create({
+      data: {
+        id: randomUUID(),
+        workspaceId,
+        requestId: reqId,
+        actorId: ownerId,
+        inputHash: DAILY_BRIEF_HASH,
+        expectedRevision: 0,
+        result: { revision: 0, [DAILY_BRIEF_FIELD]: nextRecord },
+      },
+    });
   } else {
     await db.mistCommandReceipt.updateMany({
       where: {

@@ -19,6 +19,7 @@ import { isAgentActor } from './agentDelegation';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
 import { searchManualGuides } from './manualKnowledge';
 import { AGENT_OBJECT_TYPES, MCP_QUERY_LIMIT_MAX, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated, maskFabricCostCalcResult } from './agentRead';
+import { canReadFabricCost } from './access';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { stableJson } from '../shared/stableJson';
 import { FILE_PRODUCING_COMMANDS, fileCommandSummary, proposalFallbackSummary } from './agentCommandLabel';
@@ -65,6 +66,7 @@ export type McpRepository = {
   agentTaskRuntime?(actor:TokenPayload,id:string,action:'heartbeat'|'checkpoint'|'question'|'wait'|'finish',input:Record<string,unknown>):Promise<unknown>;
   agentTaskExpectedRevision?(actor:TokenPayload,id:string,command:{type:string;payload:Record<string,unknown>}):Promise<{ revision: number; staleOrderLineIds: string[] }|undefined>;
   finishAgentTaskSession?(actor:TokenPayload,id:string,input:Record<string,unknown>):Promise<unknown>;
+  fabricCostCalc?(actor:TokenPayload,id:string,body:{standardId?:unknown;supplierId?:unknown;supplierName?:unknown;input?:unknown;preserveCallerQuoteComparison?:boolean}):Promise<unknown>;
 };
 
 const str = (description: string) => ({ type: 'string', description });
@@ -956,10 +958,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         : { guides, hint: '未命中手册条目；请改用更简短的业务关键词（如 新员工上手、订单履约、批量导入、面料核价、出运计划、退税）或补充 currentView 重试。' };
     }
     case 'bambook_fabric_cost_calc': {
-      const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId'));
-      if (!hasScope(current, 'pricing:read')) {
-        throw new MistApiError('FORBIDDEN', '当前账号无权读取面料核价标准与执行核价计算（需核价查看权限）', 403);
-      }
+      const workspaceId = need(args, 'workspaceId');
       const missingCalc: string[] = [];
       if (typeof args.meterWeightGsm !== 'number' || !Number.isFinite(args.meterWeightGsm) || args.meterWeightGsm <= 0) missingCalc.push('meterWeightGsm（正数，米克重 g/m）');
       if (typeof args.yarnCount !== 'number' || !Number.isFinite(args.yarnCount) || args.yarnCount <= 0) missingCalc.push('yarnCount（正数，纱支）');
@@ -969,28 +968,11 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       else if (args.compositions.length > MAX_FABRIC_COMPOSITIONS) missingCalc.push(`compositions（最多 ${MAX_FABRIC_COMPOSITIONS} 项）`);
       if (Array.isArray(args.finishAddonIds) && args.finishAddonIds.length > MAX_FABRIC_FINISH_ADDON_IDS) missingCalc.push(`finishAddonIds（最多 ${MAX_FABRIC_FINISH_ADDON_IDS} 项）`);
       if (Array.isArray(args.customSpecialAddons) && args.customSpecialAddons.length > MAX_FABRIC_CUSTOM_SPECIAL_ADDONS) missingCalc.push(`customSpecialAddons（最多 ${MAX_FABRIC_CUSTOM_SPECIAL_ADDONS} 项）`);
-      if (missingCalc.length) {
-        throw new ToolInputError(`面料核价参数不完整或无效：${missingCalc.join('、')}`);
-      }
-      const standards = workspace.state.platform?.fabricCostStandards ?? [];
-      const materials = workspace.state.platform?.fabricCostMaterials ?? [];
-      const canViewCost = hasScope(current, 'sensitive:cost');
       const selector = {
         ...(typeof args.standardId === 'string' && args.standardId.trim() ? { standardId: args.standardId.trim() } : {}),
         ...(typeof args.supplierId === 'string' && args.supplierId.trim() ? { supplierId: args.supplierId.trim() } : {}),
         ...(typeof args.supplierName === 'string' && args.supplierName.trim() ? { supplierName: args.supplierName.trim() } : {}),
       };
-      if (!canViewCost) {
-        if (selector.supplierId || selector.supplierName) {
-          throw new MistApiError('FORBIDDEN', '当前账号无权按供应商筛选核价标准（需核价成本查看权限）', 403);
-        }
-        const hasOverridePrice = (args.compositions as unknown[]).some(
-          c => c && typeof c === 'object' && (c as Record<string, unknown>).overridePricePerKg !== undefined,
-        );
-        if (hasOverridePrice) {
-          throw new MistApiError('FORBIDDEN', '当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）', 403);
-        }
-      }
       if (args.finishAddonBackingPrices !== undefined && (!args.finishAddonBackingPrices || typeof args.finishAddonBackingPrices !== 'object' || Array.isArray(args.finishAddonBackingPrices))) {
         throw new ToolInputError('finishAddonBackingPrices 须为以后整理 id 为键、复合材料价（CNY/米）为值的对象');
       }
@@ -1010,6 +992,53 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         ...(Array.isArray(args.customSpecialAddons) ? { customSpecialAddons: args.customSpecialAddons as FabricCostCalcInput['customSpecialAddons'] } : {}),
         ...(args.supplierQuoteCny !== undefined ? { supplierQuoteCny: args.supplierQuoteCny as number } : {}),
       };
+      // 优先走仓储基于未裁剪原始状态的计算（避免无核价成本查看权限时读投影清空标准与原料价导致实机必崩），
+      // 若测试替身未实现 fabricCostCalc 则安全回退至本地状态并补齐成本查看权限门禁。
+      if (typeof repository.fabricCostCalc === 'function') {
+        if (missingCalc.length) {
+          // 仍需保持权限检查在输入错误之前：若无核价查看权限，先走仓储鉴权或抛 403。
+          const { actor: current } = await repository.getForAgent(actor, workspaceId);
+          if (!hasScope(current, 'pricing:read')) {
+            throw new MistApiError('FORBIDDEN', '当前账号无权读取面料核价标准与执行核价计算（需核价查看权限）', 403);
+          }
+          throw new ToolInputError(`面料核价参数不完整或无效：${missingCalc.join('、')}`);
+        }
+        try {
+          return await repository.fabricCostCalc(actor, workspaceId, {
+            ...(selector.standardId ? { standardId: selector.standardId } : {}),
+            ...(selector.supplierId ? { supplierId: selector.supplierId } : {}),
+            ...(selector.supplierName ? { supplierName: selector.supplierName } : {}),
+            input: calcInput,
+            preserveCallerQuoteComparison: true,
+          });
+        } catch (error) {
+          if (error instanceof MistApiError && error.status === 400 && error.code !== 'INVALID_INPUT') {
+            throw new ToolInputError(`${error.message}；可检查本公司「定价与利润 → 面料工艺核价」中的启用标准、原料参考价、复合类后整理的复合材料价（须大于零）或核对 compositions 占比之和是否为 100%`);
+          }
+          throw error;
+        }
+      }
+      const { workspace, actor: current } = await repository.getForAgent(actor, workspaceId);
+      if (!hasScope(current, 'pricing:read')) {
+        throw new MistApiError('FORBIDDEN', '当前账号无权读取面料核价标准与执行核价计算（需核价查看权限）', 403);
+      }
+      if (missingCalc.length) {
+        throw new ToolInputError(`面料核价参数不完整或无效：${missingCalc.join('、')}`);
+      }
+      const standards = workspace.state.platform?.fabricCostStandards ?? [];
+      const materials = workspace.state.platform?.fabricCostMaterials ?? [];
+      const canViewCost = canReadFabricCost(current);
+      if (!canViewCost) {
+        if (selector.supplierId || selector.supplierName) {
+          throw new MistApiError('FORBIDDEN', '当前账号无权按供应商筛选核价标准（需核价成本查看权限）', 403);
+        }
+        const hasOverridePrice = (args.compositions as unknown[]).some(
+          c => c && typeof c === 'object' && (c as Record<string, unknown>).overridePricePerKg !== undefined,
+        );
+        if (hasOverridePrice) {
+          throw new MistApiError('FORBIDDEN', '当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）', 403);
+        }
+      }
       try {
         const standard = selectActiveFabricCostStandard(standards, selector, { redactSensitiveNames: !canViewCost });
         const result = calculateFabricCost(standard, materials, calcInput, { redactSensitiveNames: !canViewCost });

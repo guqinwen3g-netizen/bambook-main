@@ -313,15 +313,22 @@ export function createTeamShareService(prisma: PrismaClient) {
     return allows('admin:users:write') || allows('relations:admin');
   }
 
+  const MAX_TEAM_GRANT_ITEMS = 200;
+
   async function isTeamLeader(actor: TokenPayload, teamId: string): Promise<boolean> {
+    const companyId = effectiveCompanyId(actor.companyId);
+    if (companyId === null) return false;
+    const teamScope = companyId
+      ? { deletedAt: null, status: 'active', department: { companyId } }
+      : { deletedAt: null, status: 'active' };
     // TeamMember.role='leader' 为准（headId 类权威字段是 leaderId）；已解散/停用组不再授予组长管理资格
     const leaderMembership = await prisma.teamMember.findFirst({
-      where: { teamId, userId: actor.userId, role: 'leader', leftAt: null, team: { deletedAt: null, status: 'active' } },
+      where: { teamId, userId: actor.userId, role: 'leader', leftAt: null, team: teamScope },
       select: { id: true },
     });
     if (leaderMembership) return true;
     const team = await prisma.team.findFirst({
-      where: { id: teamId, leaderId: actor.userId, deletedAt: null, status: 'active' },
+      where: { id: teamId, leaderId: actor.userId, ...teamScope },
       select: { id: true },
     });
     return Boolean(team);
@@ -370,6 +377,7 @@ export function createTeamShareService(prisma: PrismaClient) {
     try {
       if (!actor) return fail('UNAUTHORIZED', '共享数据需登录');
       if (!Array.isArray(items) || items.length === 0) return fail('INVALID_GRANT', 'items 不能为空');
+      if (items.length > MAX_TEAM_GRANT_ITEMS) return fail('INVALID_GRANT', `单次最多共享 ${MAX_TEAM_GRANT_ITEMS} 条记录`);
 
       // 校验 items
       for (const item of items) {
@@ -387,8 +395,12 @@ export function createTeamShareService(prisma: PrismaClient) {
         return fail('FORBIDDEN', '仅组长、销售主管或管理员可管理该组的共享授权');
       }
 
-      // 组状态校验（防向已解散/已停用组建授权，T-25）
-      const team = await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true, status: true } });
+      // 租户隔离与组状态校验（防跨租户与向已解散/已停用组建授权，T-25）
+      const companyId = effectiveCompanyId(actor.companyId);
+      if (companyId === null) return fail('TEAM_NOT_FOUND', '小组不存在');
+      const team = companyId
+        ? await prisma.team.findFirst({ where: { id: teamId, department: { companyId } }, select: { id: true, deletedAt: true, status: true } })
+        : await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true, status: true } });
       if (!team) return fail('TEAM_NOT_FOUND', '小组不存在');
       if ((team.deletedAt !== null && team.deletedAt !== undefined) || team.status === 'dissolved') {
         return fail('TEAM_DISSOLVED', '小组已解散，无法授权');
@@ -422,8 +434,26 @@ export function createTeamShareService(prisma: PrismaClient) {
         }
       }
 
-      // 事务：整批 upsert（幂等锚点 @@unique([teamId, entityType, entityId])）
-      const granted = await prisma.$transaction(async (tx) => {
+      // 事务：先锁并重检小组活跃状态（防与 dissolveTeam 并发 TOCTOU 复活僵尸授权），再整批 upsert
+      const grantResult = await prisma.$transaction(async (tx) => {
+        if (typeof (tx as any).$queryRaw === 'function') {
+          await (tx as any).$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} FOR SHARE`;
+        }
+        const liveTeam = typeof tx.team?.findFirst === 'function'
+          ? await tx.team.findFirst({
+              where: { id: teamId, ...(companyId ? { department: { companyId } } : {}) },
+              select: { id: true, deletedAt: true, status: true },
+            })
+          : typeof tx.team?.findUnique === 'function'
+            ? await tx.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true, status: true } })
+            : team;
+        if (!liveTeam) return fail('TEAM_NOT_FOUND', '小组不存在');
+        if ((liveTeam.deletedAt !== null && liveTeam.deletedAt !== undefined) || liveTeam.status === 'dissolved') {
+          return fail('TEAM_DISSOLVED', '小组已解散，无法授权');
+        }
+        if (liveTeam.status !== 'active') {
+          return fail('INVALID_GRANT', '小组已停用，无法授权');
+        }
         let count = 0;
         for (const item of uniqueItems) {
           await tx.teamDataGrant.upsert({
@@ -452,8 +482,10 @@ export function createTeamShareService(prisma: PrismaClient) {
           });
           count += 1;
         }
-        return count;
+        return ok({ granted: count });
       });
+      if (!grantResult.ok) return grantResult;
+      const granted = grantResult.data?.granted ?? 0;
 
       // 审计（事务外，失败不阻断主流程）
       for (const item of uniqueItems) {
@@ -463,7 +495,7 @@ export function createTeamShareService(prisma: PrismaClient) {
         }, ip);
       }
       // 失效当前公司所有小组成员在本进程的共享缓存，避免撤销/变更后成员侧继续命中长达 60s 的旧授权缓存，同时不误清其他租户/全局桶
-      invalidateTeamMembershipCache(effectiveCompanyId(actor.companyId) ?? null);
+      invalidateTeamMembershipCache(companyId ?? null);
 
       logger.info('[TeamShare] granted', { teamId, count: granted, by: actor.userId });
       return ok({ granted });
@@ -490,6 +522,16 @@ export function createTeamShareService(prisma: PrismaClient) {
         return fail('FORBIDDEN', '仅组长、销售主管或管理员可撤销该组的共享授权');
       }
 
+      const companyId = effectiveCompanyId(actor.companyId);
+      if (companyId === null) return fail('TEAM_NOT_FOUND', '小组不存在');
+      if (companyId) {
+        const team = await prisma.team.findFirst({
+          where: { id: teamId, department: { companyId } },
+          select: { id: true },
+        });
+        if (!team) return fail('TEAM_NOT_FOUND', '小组不存在');
+      }
+
       const existing = await prisma.teamDataGrant.findUnique({
         where: { teamId_entityType_entityId: { teamId, entityType, entityId } },
       });
@@ -503,7 +545,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       await audit('team_grant_revoke', {
         operatorId: actor.userId, teamId, entityType, entityId, reason: reason.trim(),
       }, ip);
-      invalidateTeamMembershipCache(effectiveCompanyId(actor.companyId) ?? null);
+      invalidateTeamMembershipCache(companyId ?? null);
 
       logger.info('[TeamShare] revoked', { teamId, entityId, by: actor.userId });
       return ok({ revoked: true });

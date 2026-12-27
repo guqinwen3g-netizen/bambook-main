@@ -984,22 +984,25 @@ export function createHrService(prisma: PrismaClient) {
 
   /** 按当前生效薪资结构生成明细（仅 Draft；已存在明细的人员跳过 → 幂等） */
   async function generatePayrollItems(runId: string) {
-    const run = await db.payrollRun.findUnique({ where: { id: runId } });
-    if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
-    if (run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 状态可生成明细（当前 ${run.status}）`);
+    const runInTx = async (tx: any) => {
+      const run = await tx.payrollRun.findUnique({ where: { id: runId } });
+      if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
+      if (run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 状态可生成明细（当前 ${run.status}）`);
 
-    const profiles = await db.employeeProfile.findMany({
-      where: { deletedAt: null, employmentStatus: { in: ['Probation', 'Regular', 'Suspended'] } },
-    });
-    let generated = 0;
-    for (const p of profiles) {
-      const structure = await db.salaryStructure.findFirst({ where: { userId: p.userId, effectiveTo: null } });
-      if (!structure) continue; // 无薪资结构者不进入工资单
-      const base = structure.baseSalary;
-      const allowance = structure.positionAllowance ?? 0;
-      const net = Math.round((base + allowance) * 100) / 100;
-      try {
-        await db.payrollItem.create({
+      const existingItems = await tx.payrollItem.findMany({ where: { runId }, select: { userId: true } });
+      const existingUserIds = new Set(existingItems.map((i: any) => i.userId));
+      const profiles = await tx.employeeProfile.findMany({
+        where: { deletedAt: null, employmentStatus: { in: ['Probation', 'Regular', 'Suspended'] } },
+      });
+      let generated = 0;
+      for (const p of profiles) {
+        if (existingUserIds.has(p.userId)) continue;
+        const structure = await tx.salaryStructure.findFirst({ where: { userId: p.userId, effectiveTo: null } });
+        if (!structure) continue; // 无薪资结构者不进入工资单
+        const base = structure.baseSalary;
+        const allowance = structure.positionAllowance ?? 0;
+        const net = Math.round((base + allowance) * 100) / 100;
+        await tx.payrollItem.create({
           data: {
             id: genId('payitem'),
             runId,
@@ -1009,13 +1012,19 @@ export function createHrService(prisma: PrismaClient) {
             net,
           },
         });
+        existingUserIds.add(p.userId);
         generated += 1;
-      } catch (e: any) {
-        if (e?.code !== 'P2002') throw e; // 已生成 → 跳过（幂等）
       }
-    }
-    const totals = await recalcRunTotals(runId);
-    return { generated, ...totals };
+      const totals = await computeRunTotals(runId, tx);
+      if (typeof tx.payrollRun?.updateMany === 'function') {
+        const updated = await tx.payrollRun.updateMany({ where: { id: runId, status: 'Draft' }, data: totals });
+        if (updated.count !== 1) throw new HrError('INVALID_TRANSITION', '工资单状态已变化，仅 Draft 状态可生成明细');
+      } else {
+        await tx.payrollRun.update({ where: { id: runId }, data: totals });
+      }
+      return { generated, ...totals };
+    };
+    return typeof db.$transaction === 'function' ? db.$transaction(runInTx) : runInTx(db);
   }
 
   async function computeRunTotals(runId: string, client: any = db) {
@@ -1178,70 +1187,93 @@ export function createHrService(prisma: PrismaClient) {
     comment?: string | null;
     reviewerId?: string | null;
   }) {
-    const cycle = await db.performanceCycle.findUnique({ where: { id: input.cycleId } });
-    if (!cycle) throw new HrError('CYCLE_NOT_FOUND', `考核周期 ${input.cycleId} 不存在`);
-    if (cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', `周期已关闭，不可录入`);
     if (input.selfScore !== undefined && input.selfScore !== null && (typeof input.selfScore !== 'number' || !Number.isFinite(input.selfScore) || input.selfScore < 0 || input.selfScore > 100)) {
       throw new HrError('VALIDATION_FAILED', '评分须在 0-100');
     }
     // KPI 列表结构化校验：name 非空、weight 0-100、sum(weight)<=100、projectId 可选
     const validatedKpi = input.kpi !== undefined ? validateKpiItems(input.kpi) : undefined;
-
-    const existing = await db.performanceReview.findUnique({
-      where: { cycleId_userId: { cycleId: input.cycleId, userId: input.userId } },
-    });
-    if (existing && existing.status !== 'Draft') {
-      throw new HrError('INVALID_TRANSITION', `评定已 ${existing.status}，不可修改自评`);
-    }
     const data: any = {
       ...(input.selfScore !== undefined && { selfScore: input.selfScore }),
       ...(validatedKpi !== undefined && { kpi: validatedKpi }),
       ...(input.comment !== undefined && { comment: input.comment }),
       ...(input.reviewerId !== undefined && { reviewerId: input.reviewerId }),
     };
-    const review = existing
-      ? await db.performanceReview.update({ where: { id: existing.id }, data })
-      : await db.performanceReview.create({
+    const runInTx = async (tx: any) => {
+      const cycle = await tx.performanceCycle.findUnique({ where: { id: input.cycleId } });
+      if (!cycle) throw new HrError('CYCLE_NOT_FOUND', `考核周期 ${input.cycleId} 不存在`);
+      if (cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', `周期已关闭，不可录入`);
+      const existing = await tx.performanceReview.findUnique({
+        where: { cycleId_userId: { cycleId: input.cycleId, userId: input.userId } },
+      });
+      if (existing && existing.status !== 'Draft') {
+        throw new HrError('INVALID_TRANSITION', `评定已 ${existing.status}，不可修改自评`);
+      }
+      if (existing) {
+        if (typeof tx.performanceReview?.updateMany === 'function') {
+          const changed = await tx.performanceReview.updateMany({ where: { id: existing.id, status: 'Draft' }, data });
+          if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '评定状态已变化，仅 Draft 可修改自评');
+          return { review: await tx.performanceReview.findUnique({ where: { id: existing.id } }) };
+        }
+        return { review: await tx.performanceReview.update({ where: { id: existing.id }, data }) };
+      }
+      return {
+        review: await tx.performanceReview.create({
           data: { id: genId('review'), cycleId: input.cycleId, userId: input.userId, ...data },
-        });
-    return { review };
+        }),
+      };
+    };
+    return typeof db.$transaction === 'function' ? db.$transaction(runInTx) : runInTx(db);
   }
 
   async function submitPerformanceReview(reviewId: string) {
-    const review = await db.performanceReview.findUnique({ where: { id: reviewId } });
-    if (!review) throw new HrError('REVIEW_NOT_FOUND', `评定 ${reviewId} 不存在`);
-    if (review.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 可提交（当前 ${review.status}）`);
-    const changed = await db.performanceReview.updateMany({ where: { id: reviewId, status: 'Draft' }, data: { status: 'Submitted' } });
-    if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '评定状态已变化，仅 Draft 可提交');
-    const updated = await db.performanceReview.findUnique({ where: { id: reviewId } });
-    return { review: updated };
+    const runInTx = async (tx: any) => {
+      const review = await tx.performanceReview.findUnique({ where: { id: reviewId } });
+      if (!review) throw new HrError('REVIEW_NOT_FOUND', `评定 ${reviewId} 不存在`);
+      if (review.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 可提交（当前 ${review.status}）`);
+      if (review.cycleId && typeof tx.performanceCycle?.findUnique === 'function') {
+        const cycle = await tx.performanceCycle.findUnique({ where: { id: review.cycleId } });
+        if (cycle && cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', '考核周期已关闭，不可提交评定');
+      }
+      const changed = await tx.performanceReview.updateMany({ where: { id: reviewId, status: 'Draft' }, data: { status: 'Submitted' } });
+      if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '评定状态已变化，仅 Draft 可提交');
+      const updated = await tx.performanceReview.findUnique({ where: { id: reviewId } });
+      return { review: updated };
+    };
+    return typeof db.$transaction === 'function' ? db.$transaction(runInTx) : runInTx(db);
   }
 
   /** 主管终评：Submitted → Confirmed，写入 managerScore/finalScore/grade */
   async function confirmPerformanceReview(reviewId: string, input: {
     managerScore: number; finalScore: number; grade: string; comment?: string | null; reviewerId?: string | null;
   }) {
-    const review = await db.performanceReview.findUnique({ where: { id: reviewId } });
-    if (!review) throw new HrError('REVIEW_NOT_FOUND', `评定 ${reviewId} 不存在`);
-    if (review.status !== 'Submitted') throw new HrError('INVALID_TRANSITION', `仅 Submitted 可终评（当前 ${review.status}）`);
     for (const [k, v] of [['managerScore', input.managerScore], ['finalScore', input.finalScore]] as const) {
       if (!Number.isFinite(v) || v < 0 || v > 100) throw new HrError('VALIDATION_FAILED', `${k} 须在 0-100`);
     }
     if (!(REVIEW_GRADES as readonly string[]).includes(input.grade)) throw new HrError('VALIDATION_FAILED', `非法评级：${input.grade}`);
-    const changed = await db.performanceReview.updateMany({
-      where: { id: reviewId, status: 'Submitted' },
-      data: {
-        status: 'Confirmed',
-        managerScore: input.managerScore,
-        finalScore: input.finalScore,
-        grade: input.grade,
-        ...(input.comment !== undefined && { comment: input.comment }),
-        ...(input.reviewerId !== undefined && { reviewerId: input.reviewerId }),
-      },
-    });
-    if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '评定状态已变化，仅 Submitted 可终评');
-    const updated = await db.performanceReview.findUnique({ where: { id: reviewId } });
-    return { review: updated };
+    const runInTx = async (tx: any) => {
+      const review = await tx.performanceReview.findUnique({ where: { id: reviewId } });
+      if (!review) throw new HrError('REVIEW_NOT_FOUND', `评定 ${reviewId} 不存在`);
+      if (review.status !== 'Submitted') throw new HrError('INVALID_TRANSITION', `仅 Submitted 可终评（当前 ${review.status}）`);
+      if (review.cycleId && typeof tx.performanceCycle?.findUnique === 'function') {
+        const cycle = await tx.performanceCycle.findUnique({ where: { id: review.cycleId } });
+        if (cycle && cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', '考核周期已关闭，不可终评');
+      }
+      const changed = await tx.performanceReview.updateMany({
+        where: { id: reviewId, status: 'Submitted' },
+        data: {
+          status: 'Confirmed',
+          managerScore: input.managerScore,
+          finalScore: input.finalScore,
+          grade: input.grade,
+          ...(input.comment !== undefined && { comment: input.comment }),
+          ...(input.reviewerId !== undefined && { reviewerId: input.reviewerId }),
+        },
+      });
+      if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '评定状态已变化，仅 Submitted 可终评');
+      const updated = await tx.performanceReview.findUnique({ where: { id: reviewId } });
+      return { review: updated };
+    };
+    return typeof db.$transaction === 'function' ? db.$transaction(runInTx) : runInTx(db);
   }
 
   async function listPerformanceReviews(query: { cycleId?: string; userId?: string; status?: string } = {}) {
@@ -1271,7 +1303,13 @@ export function createHrService(prisma: PrismaClient) {
     if (!input.title?.trim()) throw new HrError('VALIDATION_FAILED', 'title 必填');
     if (input.startDate) assertDate(input.startDate, 'startDate');
     if (input.endDate) assertDate(input.endDate, 'endDate');
+    if (input.startDate && input.endDate && input.startDate > input.endDate) {
+      throw new HrError('VALIDATION_FAILED', '结束日期不能早于开始日期');
+    }
     if (input.type && !['Internal', 'External'].includes(input.type)) throw new HrError('VALIDATION_FAILED', `非法课程类型：${input.type}`);
+    if (input.capacity !== undefined && input.capacity !== null && (!Number.isInteger(input.capacity) || input.capacity < 1 || input.capacity > 100_000)) {
+      throw new HrError('VALIDATION_FAILED', '课程容量须为正整数');
+    }
     const course = await db.trainingCourse.create({
       data: {
         id: genId('course'),
@@ -1293,13 +1331,29 @@ export function createHrService(prisma: PrismaClient) {
   }) {
     const course = await db.trainingCourse.findUnique({ where: { id } });
     if (!course || course.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${id} 不存在`);
+    if (patch.title !== undefined && !String(patch.title).trim()) {
+      throw new HrError('VALIDATION_FAILED', 'title 不能为空');
+    }
+    if (patch.type !== undefined && !['Internal', 'External'].includes(patch.type)) {
+      throw new HrError('VALIDATION_FAILED', `非法课程类型：${patch.type}`);
+    }
+    if (patch.startDate) assertDate(patch.startDate, 'startDate');
+    if (patch.endDate) assertDate(patch.endDate, 'endDate');
+    const effectiveStart = patch.startDate !== undefined ? patch.startDate : course.startDate;
+    const effectiveEnd = patch.endDate !== undefined ? patch.endDate : course.endDate;
+    if (effectiveStart && effectiveEnd && effectiveStart > effectiveEnd) {
+      throw new HrError('VALIDATION_FAILED', '结束日期不能早于开始日期');
+    }
+    if (patch.capacity !== undefined && patch.capacity !== null && (!Number.isInteger(patch.capacity) || patch.capacity < 1 || patch.capacity > 100_000)) {
+      throw new HrError('VALIDATION_FAILED', '课程容量须为正整数');
+    }
     if (patch.status && !['Planned', 'Ongoing', 'Completed', 'Cancelled'].includes(patch.status)) {
       throw new HrError('VALIDATION_FAILED', `非法课程状态：${patch.status}`);
     }
     const updated = await db.trainingCourse.update({
       where: { id },
       data: {
-        ...(patch.title !== undefined && { title: patch.title }),
+        ...(patch.title !== undefined && { title: patch.title.trim() }),
         ...(patch.type !== undefined && { type: patch.type }),
         ...(patch.instructor !== undefined && { instructor: patch.instructor }),
         ...(patch.startDate !== undefined && { startDate: patch.startDate }),

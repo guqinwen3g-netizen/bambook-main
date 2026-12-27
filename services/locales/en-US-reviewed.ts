@@ -7216,4 +7216,7 @@ export const reviewedEnglish: Record<string, string> = {
   "会话待同步": "Session sync pending",
   "刷新状态": "Refresh status",
   "已签字": "Signed",
+  "已达到单次连续协助轮次上限，请核对当前页面后继续或告诉我下一步": "Reached the continuous assistance round limit. Review the current page and continue or tell me the next step.",
+  "日期时间不能为空": "Date and time are required",
+  "日期时间格式无效": "Invalid date and time format",
 };

@@ -348,6 +348,7 @@ function isSensitiveActionMenuItem(opt: HTMLElement): boolean {
  */
 export function isSensitiveElement(el?: HTMLElement | null): boolean {
   if (!el) return false;
+  if (el.classList?.contains('mist-input-reveal') || el.closest?.('[data-ai-guide-ignore="true"]')) return true;
   if (isExplicitlyNonSensitiveElement(el)) return false;
   if (isExplicitlySensitiveElement(el)) return true;
   if (isSubmitElement(el)) return true;
@@ -432,11 +433,41 @@ export function isSensitiveActionTarget(step: AiGuideStep, el?: HTMLElement | nu
 }
 
 const UNSUPPORTED_INPUT_TYPES = new Set(['hidden', 'file', 'password']);
+const PASSWORD_SEMANTIC_EN_RE = /(?:^|\s)(?:api\s*keys?|secret|password|passwd|passphrase|pwd)(?:\s|$)/i;
+const PASSWORD_TOKEN_EN_RE = /(?:^|\s)token(?:\s|$)/i;
+const NON_SECRET_TOKEN_EN_RE = /\btoken\s*(?:count|usage|limit|quota|budget|cost|price|size|length|len|rate|num|number|ttl|expir\w*|type|format)\b/i;
+const PASSWORD_SEMANTIC_ZH_RE = /(?:密码|口令|密钥|授权码|凭据)/;
+
+function isSecretLikeInputText(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  if (PASSWORD_SEMANTIC_ZH_RE.test(raw)) return true;
+  const normalized = raw
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_./:-]+/g, ' ')
+    .trim();
+  if (!normalized) return false;
+  if (PASSWORD_SEMANTIC_EN_RE.test(normalized)) return true;
+  return PASSWORD_TOKEN_EN_RE.test(normalized) && !NON_SECRET_TOKEN_EN_RE.test(normalized);
+}
 
 function isUnsupportedInputControl(el: Element): boolean {
   if (el.tagName.toLowerCase() !== 'input') return false;
   const type = ((el as HTMLInputElement).type || el.getAttribute('type') || '').toLowerCase();
-  return UNSUPPORTED_INPUT_TYPES.has(type);
+  if (UNSUPPORTED_INPUT_TYPES.has(type)) return true;
+  if (el.getAttribute('data-password-input') === 'true') return true;
+  const autoComplete = (el.getAttribute('autocomplete') ?? '').toLowerCase();
+  if (autoComplete.includes('password') || autoComplete.includes('one-time-code')) return true;
+  if (
+    isSecretLikeInputText(el.getAttribute('name'))
+    || isSecretLikeInputText(el.getAttribute('id'))
+    || isSecretLikeInputText(el.getAttribute('aria-label'))
+  ) {
+    return true;
+  }
+  const fieldLabel = el.closest?.('.mist-field')?.querySelector?.('.mist-field-label')?.textContent
+    ?? el.closest?.('label')?.textContent;
+  if (isSecretLikeInputText(fieldLabel)) return true;
+  return false;
 }
 
 function findNativeControl(el: HTMLElement): HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null {
@@ -448,7 +479,7 @@ function findNativeControl(el: HTMLElement): HTMLInputElement | HTMLTextAreaElem
     return el as HTMLTextAreaElement | HTMLSelectElement;
   }
   const inner = el.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-    'input:not([type="hidden"]):not([type="file"]):not([type="password"]), textarea, select',
+    'input:not([type="hidden"]):not([type="file"]):not([type="password"]):not([data-password-input="true"]), textarea, select',
   );
   if (!inner || isUnsupportedInputControl(inner)) return null;
   return inner;
@@ -3170,6 +3201,7 @@ export class UiAgentExecutor {
             continue;
           }
           if (result.outcome === 'ambiguous' || result.outcome === 'unmatched') {
+            if (i === this.steps.length - 1) lastStepSafetyDowngraded = true;
             const promptText = formatUnmatchedSelectStatus(result.outcome, result.suggestions);
             this.emit({
               status: 'waiting_confirm',
@@ -3189,6 +3221,7 @@ export class UiAgentExecutor {
         if (radioGroup) {
           const match = matchRadioGroupOption(radioGroup, step.value ?? '');
           if (match.kind !== 'matched') {
+            if (i === this.steps.length - 1) lastStepSafetyDowngraded = true;
             const promptText = formatUnmatchedSelectStatus(match.kind, match.suggestions);
             this.emit({
               status: 'waiting_confirm',
@@ -3231,6 +3264,7 @@ export class UiAgentExecutor {
             const candidates = buildOptionButtonCandidates(optionBtnGroup.buttons);
             const match = resolveSelectOptionMatch(candidates, step.value ?? '', 'exact-or-unique');
             if (match.kind !== 'matched') {
+              if (i === this.steps.length - 1) lastStepSafetyDowngraded = true;
               const promptText = formatUnmatchedSelectStatus(match.kind, match.suggestions);
               this.emit({
                 status: 'waiting_confirm',
@@ -3304,9 +3338,9 @@ export class UiAgentExecutor {
             if (!(await this.waitForConfirmGate(token))) return;
             continue;
           }
-          if (isControlUnavailable(el)) {
+          if (isControlUnavailable(el) || isControlUnavailable(toggleTarget)) {
             if (i === this.steps.length - 1) lastStepSafetyDowngraded = true;
-            const reason = readUnavailableReason(el);
+            const reason = readUnavailableReason(toggleTarget, toggleTarget !== el ? el : null);
             this.emit({
               status: 'waiting_confirm',
               activeIndex: i,
@@ -3395,6 +3429,7 @@ export class UiAgentExecutor {
             || boolTarget === true
             || resolveSelectOptionMatch(buildOptionButtonCandidates([directBtn]), rawTargetValue, 'exact-or-unique').kind === 'matched';
           if (!selfMatches) {
+            if (i === this.steps.length - 1) lastStepSafetyDowngraded = true;
             const promptText = formatUnmatchedSelectStatus('unmatched', [readOptionButtonLabel(directBtn)]);
             this.emit({
               status: 'waiting_confirm',
@@ -3477,6 +3512,7 @@ export class UiAgentExecutor {
                 }
               }
             }
+            if (i === this.steps.length - 1) lastStepSafetyDowngraded = true;
             const promptText = formatUnmatchedSelectStatus(match.kind, match.suggestions);
             this.emit({
               status: 'waiting_confirm',
@@ -3520,6 +3556,7 @@ export class UiAgentExecutor {
           const result = await this.fillInputCombobox(comboboxInput, step.value ?? '', token, action);
           if (result.outcome === 'cancelled' || this.isCancelled(token)) return;
           if (result.outcome === 'ambiguous' || result.outcome === 'unmatched') {
+            if (i === this.steps.length - 1) lastStepSafetyDowngraded = true;
             const promptText = formatUnmatchedSelectStatus(result.outcome, result.suggestions);
             this.emit({
               status: 'waiting_confirm',

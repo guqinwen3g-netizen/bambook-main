@@ -316,16 +316,20 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       actorId: input.actor.userId, requestKey: input.requestKey, reviewContentVersion: input.reviewContentVersion, reason });
     try { return await prisma.$transaction(async (tx: any) => {
       let actor = await currentOrderLineWriteActor(tx, input.actor, 'update');
+      if (!hasScope({ ...actor, roles: [] }, 'orders:write')) throw new OrderMainApprovalError('FORBIDDEN', 403, '当前账号没有订单写权限。');
       const candidate = await tx.approvalRequest.findUnique({ where: { id: input.approvalId } });
       if (!candidate?.targetId || candidate.actionType !== ORDER_MAIN_APPROVAL_ACTION || candidate.targetType !== 'Order')
         throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
+      // 锁前先校验目标订单可见性与租户范围，消除跨租户 FOR UPDATE 锁探测与存在性预言机（对齐 decide）。
+      const preVisible = await tx.order.findFirst({ where: { id: candidate.targetId, deletedAt: null, AND: [await freshOrderLineScope(tx, actor)] }, select: { id: true } });
+      if (!preVisible) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${candidate.targetId} FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "ApprovalRequest" WHERE "id" = ${input.approvalId} FOR UPDATE`;
       actor = await currentOrderLineWriteActor(tx, input.actor, 'update');
       if (!hasScope({ ...actor, roles: [] }, 'orders:write')) throw new OrderMainApprovalError('FORBIDDEN', 403, '当前账号没有订单写权限。');
       const approval = await tx.approvalRequest.findUnique({ where: { id: input.approvalId } });
       const order = await tx.order.findFirst({ where: { id: candidate.targetId, deletedAt: null, AND: [await freshOrderLineScope(tx, actor)] } });
-      if (!order || !approval || approval.targetId !== order.id) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不在当前可操作范围。');
+      if (!order || !approval || approval.targetId !== order.id) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       if (approval.requesterId !== actor.userId && !(await resolveEligibleReviewerIds(tx, orderApprovalBusinessLine(order), actor?.companyId ?? input.actor.companyId)).includes(actor.userId))
         throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '只有原提交人或当前同域审批负责人可撤回。');
       const original = await tx.auditLog.findFirst({ where: { actorId: actor.userId, action: 'withdraw_order_main_approval',
@@ -353,7 +357,17 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         companyId: actor?.companyId ?? input.actor.companyId });
       return { ok: true, item: await tx.approvalRequest.findUnique({ where: { id: approval.id } }), commandAck, replayed: false };
     }, { isolationLevel: 'Serializable' }); }
-    catch (error) { if (isOrderLineStorageConflict(error)) throw new OrderMainApprovalError('ORDER_APPROVAL_CONFLICT', 409, '审批正在被处理，请使用原请求重试撤回或读回实际结果。'); throw error; }
+    catch (error) {
+      if (!isOrderLineStorageConflict(error)) throw error;
+      const conflictActor = await currentOrderLineWriteActor(prisma, input.actor, 'update');
+      if (!hasScope({ ...conflictActor, roles: [] }, 'orders:write')) throw new OrderMainApprovalError('FORBIDDEN', 403, '当前账号没有订单写权限。');
+      const current = await prisma.approvalRequest.findUnique({ where: { id: input.approvalId } });
+      if (!current?.targetId || current.actionType !== ORDER_MAIN_APPROVAL_ACTION || current.targetType !== 'Order')
+        throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
+      const visible = await prisma.order.findFirst({ where: { id: current.targetId, deletedAt: null, AND: [await freshOrderLineScope(prisma, conflictActor)] }, select: { id: true } });
+      if (!visible) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
+      throw new OrderMainApprovalError('ORDER_APPROVAL_CONFLICT', 409, '审批正在被处理，请使用原请求重试撤回或读回实际结果。');
+    }
   }
 
   const readAccess = (tx: any, approval: any, actor: TokenPayload) => readOrderMainApprovalAccess(tx, approval, actor, (db, line) => resolveEligibleReviewerIds(db, line, actor.companyId));

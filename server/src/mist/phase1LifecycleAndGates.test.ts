@@ -138,6 +138,7 @@ describe('Phase 1B 红队加固回归：离职调岗撤销、Mist 8082 全局守
       },
       team: {
         findUnique: vi.fn(async () => ({ id: 't-1', leaderId: 'u-leader', status: 'active', deletedAt: null, department: { companyId: 'co-1' } })),
+        findFirst: vi.fn(async () => ({ id: 't-1', leaderId: 'u-leader', status: 'active', deletedAt: null, department: { companyId: 'co-1' } })),
       },
       auditLog: { create: vi.fn(async () => ({})) },
     };

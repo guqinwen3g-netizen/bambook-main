@@ -262,10 +262,13 @@ export function usePersonalAgentVoice(
         r.readyTimer = undefined;
         fail('语音连接超时，请重试');
       }, VOICE_READY_TIMEOUT_MS);
+      let readyHandled = false;
       socket.onmessage = event => {
         if (!current()) return;
         let message: any; try { message = JSON.parse(event.data); } catch { fail('语音响应无效，请重试'); return; }
         if (message.type === 'ready') {
+          if (readyHandled) return;
+          readyHandled = true;
           clearReadyTimer();
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('mist:xiaozhu-voice-session', { detail: { phase: 'started', scope } }));

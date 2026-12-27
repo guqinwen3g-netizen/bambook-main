@@ -29,5 +29,15 @@ export function businessInputValue(date: Date = businessNow()): string {
   return new Date(date.getTime() + 8 * 3600_000).toISOString().slice(0, 16);
 }
 export function businessInputInstant(value: string): string {
-  return new Date(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) ? value + ':00+08:00' : value).toISOString();
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed) throw new Error('日期时间不能为空');
+  let normalized = trimmed;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
+    normalized = `${trimmed}:00+08:00`;
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?$/.test(trimmed)) {
+    normalized = `${trimmed}+08:00`;
+  }
+  const parsed = new Date(normalized);
+  if (!Number.isFinite(parsed.getTime())) throw new Error('日期时间格式无效');
+  return parsed.toISOString();
 }

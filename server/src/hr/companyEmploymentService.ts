@@ -265,7 +265,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
           tx,
           company,
           input.userId,
-          { restrictAdmin: ['Suspend', 'Resign', 'Terminate'].includes(input.type) },
+          { restrictAdmin: ['Suspend', 'Resign', 'Terminate', 'Transfer', 'Promote'].includes(input.type) },
         );
         const profile = await tx.employeeProfile.findUnique({ where: profileWhere(input.userId) });
         if (!profile || profile.deletedAt !== null) throw new HrError('PROFILE_NOT_FOUND', '请先建立员工档案。', 404);
@@ -275,21 +275,23 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         const currentDepartment = departmentOf(person.user);
         const currentJob = jobOf(person.user);
         if (input.fromDeptId !== undefined && input.fromDeptId !== currentDepartment || input.fromPositionId !== undefined && input.fromPositionId !== currentJob) throw new HrError('CONFLICT', '任职信息已更新，请重新打开。', 409);
-        let nextDepartment = currentDepartment, nextPosition = currentJob, leftTeams = 0, jobChanged = false;
+        let nextDepartment = currentDepartment, nextPosition = currentJob, nextRole: { id: string; code?: string | null } | null = null, leftTeams = 0, jobChanged = false;
         const ending = ['Resign', 'Terminate'].includes(input.type), suspending = input.type === 'Suspend';
         const restoring = input.type === 'Onboard' || input.type === 'Resume';
+        const isOwnerRole = (r: { id: string; code?: string | null } | null | undefined) => !!r && (r.id === OWNER_ROLE || r.code === SYSTEM_ROLE_IDS.SUPER_ADMIN);
         if ((ending || suspending) && input.userId === actorId) throw new HrError('SELF_DISABLE', '不能停用自己的访问。', 400);
         if (input.type === 'Transfer' || input.type === 'Promote') {
           const role = await selectedRole(tx, input.toRoleId ?? input.toPositionId ?? currentJob);
+          nextRole = role;
           const topLevelTarget = allowsCompanyTopLevel(role);
           nextDepartment = input.toDeptId === undefined ? currentDepartment : await selectedDepartment(tx, input.toDeptId, topLevelTarget);
           if (!nextDepartment && !topLevelTarget) throw new HrError('INVALID_DEPARTMENT', '请选择任职部门。', 400);
           jobChanged = role.id !== currentJob;
           if (!jobChanged && nextDepartment === currentDepartment) throw new HrError('VALIDATION_FAILED', '请选择新的岗位或部门。');
           if (jobChanged && !options.canAssignJobs) throw new HrError('FORBIDDEN', '调整岗位需要账号与岗位管理权限。', 403);
-          if (jobChanged && role.id === OWNER_ROLE && !actorIsOwner) throw new HrError('FORBIDDEN', '总经理岗位只能由总经理安排。', 403);
-          if (jobChanged && input.userId === actorId && currentJob === OWNER_ROLE) throw new HrError('SELF_OWNER_REQUIRED', '不能调离自己的总经理岗位。', 409);
-          if (jobChanged && targetIsOwner && role.id !== OWNER_ROLE && typeof tx.companyMember?.count === 'function') {
+          if (jobChanged && isOwnerRole(role) && !actorIsOwner) throw new HrError('FORBIDDEN', '总经理岗位只能由总经理安排。', 403);
+          if (jobChanged && input.userId === actorId && targetIsOwner && !isOwnerRole(role)) throw new HrError('SELF_OWNER_REQUIRED', '不能调离自己的总经理岗位。', 409);
+          if (jobChanged && targetIsOwner && !isOwnerRole(role) && typeof tx.companyMember?.count === 'function') {
             const otherOwners = await tx.companyMember.count({
               where: {
                 companyId, status: 'active', userId: { not: input.userId },
@@ -411,7 +413,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
               data: { active: false },
             });
           }
-          if (!isManagementRole(nextPosition ? { id: nextPosition } : null)) {
+          if (!isManagementRole(nextRole ? { id: nextRole.id, code: nextRole.code } : (nextPosition ? { id: nextPosition } : null))) {
             await tx.team.updateMany({
               where: { leaderId: input.userId, department: { companyId } },
               data: { leaderId: null },

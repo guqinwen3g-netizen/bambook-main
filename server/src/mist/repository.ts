@@ -734,6 +734,32 @@ export class MistRepository {
     return created;
   }
   private context(actor: TokenPayload, state?: MistState, fixedAuditNow?: string): MistContext { const auditNow=fixedAuditNow??this.now().toISOString();return { id: randomUUID, now: mistBusinessInstant(state,auditNow), auditNow, actorName: actor.displayName || actor.userId, actorId:actor.userId, can: scope => hasScope(actor, scope as any) }; }
+  /** 收集电子公章与审批手写签字图片 ID（含工作区内同 SHA-256 摘要别名），防止命令引用外发或混入单据图片。 */
+  private protectedSealAndSignatureIds(row: MistWorkspaceRow, options?: { includeSeals?: boolean }): Set<string> {
+    const includeSeals = options?.includeSeals !== false;
+    const ids = new Set<string>();
+    if (includeSeals) {
+      for (const fid of sealFileIds(row.state)) if (fid) ids.add(fid);
+    }
+    for (const sig of row.state.decisionSignatures || []) {
+      if (sig.fileId) ids.add(sig.fileId);
+    }
+    if (ids.size) {
+      const fp = this.filePrivacy(row);
+      const digests = new Set<string>();
+      for (const fid of ids) {
+        const digest = fp?.digests.get(fid) || row.state.files.find(f => f.id === fid)?.sha256;
+        if (digest) digests.add(digest);
+      }
+      if (digests.size) {
+        for (const file of row.state.files) {
+          const digest = fp?.digests.get(file.id) || file.sha256;
+          if (digest && digests.has(digest)) ids.add(file.id);
+        }
+      }
+    }
+    return ids;
+  }
   /** 上传只落私有文件；公司管理员还需上传印章等公司资料。关联或办理业务仍由各自命令独立校验。 */
   private async uploadPermission(db: any, prior: TokenPayload) {
     const actor = await this.authorize(db, prior);
@@ -1385,10 +1411,16 @@ export class MistRepository {
   }
   async get(prior: TokenPayload, id: string) { return this.transact(async db => { const { actor, row } = await this.own(db, prior, id); return await this.preparedView(db,row, actor); }); }
   /** 页面定时同步用的轻量查询：只返回当前版本号（同样核验账号、成员与回收站状态），版本变了页面再读取完整内容。 */
-  async revisionOf(prior: TokenPayload, id: string) {
+  async revisionOf(prior: TokenPayload, id: string, options?: { requireUploadPermission?: boolean }) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) fail('INVALID_INPUT', '公司编号无效', 400);
     return this.transact(async db => {
       const actor = await this.authorize(db, prior);
+      if (options?.requireUploadPermission && actor.companyId) {
+        const canUpload = (!isAgentActor(prior) && canMaintainCompany(actor))
+          || hasScope(actor, 'aftersales:write')
+          || MIST_UPLOAD_SCOPES.some(scope => hasScope(actor, scope as any));
+        if (!canUpload) fail('FORBIDDEN', '当前账号没有上传文件权限', 403);
+      }
       if (actor.companyId) {
         // Company membership is checked by authorize. Company libraries have no
         // personal grants or recycle bin, so polling only needs the identity and revision.
@@ -2735,9 +2767,9 @@ export class MistRepository {
         {
           const known = new Set(row.state.files.map(file => file.id));
           const allowed = new Set(readView().state.files.map(file => file.id));
-          const sealImages = sealFileIds(row.state);
+          const protectedFiles = this.protectedSealAndSignatureIds(row, { includeSeals: true });
           const check = (value: unknown): void => {
-            if (typeof value === 'string' && known.has(value) && (!allowed.has(value) || sealImages.has(value))) fail('FILE_NOT_FOUND', '附件不存在或当前账号无权引用', 404);
+            if (typeof value === 'string' && known.has(value) && (!allowed.has(value) || protectedFiles.has(value))) fail('FILE_NOT_FOUND', '附件不存在或当前账号无权引用', 404);
             else if (Array.isArray(value)) value.forEach(check);
             else if (value && typeof value === 'object') Object.values(value).forEach(check);
           };
@@ -2839,9 +2871,8 @@ export class MistRepository {
         if (GENERATING_COMMANDS.has(input.command.type)) {
           const snapshot = prepareGeneratedSnapshot(row.state, sealPlan ? withoutSeal(input.command) : input.command, context);
           const excludedImages = new Set<string>([
-            ...sealFileIds(row.state),
+            ...this.protectedSealAndSignatureIds(row, { includeSeals: true }),
             ...restrictedSensitiveFiles(row.state, actor, fileOwner(row), this.filePrivacy(row), true),
-            ...(row.state.decisionSignatures || []).map(sig => sig.fileId),
           ]);
           const visibleFiles = readView().state.files.filter(file => !excludedImages.has(file.id));
           const imgKeys = snapshot.table?.columns.filter(c => c.image).map(c => c.key) ?? [];
@@ -3108,24 +3139,9 @@ export class MistRepository {
           const allowed = new Set(readView().state.files.map(file => file.id));
           // 印章图片与审批手写签字 SVG（含同摘要别名）均不得被任何业务命令（邮件附件、单据/订单附件等）引用或外发；
           // 仅维护印章本身允许引用印章文件，手写签字一律经服务端顶层 signatureSvg 归档。
-          const sealImages = input.command.type === 'seal.save' ? new Set<string>() : sealFileIds(row.state);
-          const signatureImages = new Set<string>((row.state.decisionSignatures || []).map(sig => sig.fileId).filter(Boolean));
-          if (signatureImages.size) {
-            const fp = this.filePrivacy(row);
-            const sigDigests = new Set<string>();
-            for (const fid of signatureImages) {
-              const digest = fp?.digests.get(fid) || row.state.files.find(f => f.id === fid)?.sha256;
-              if (digest) sigDigests.add(digest);
-            }
-            if (sigDigests.size) {
-              for (const file of row.state.files) {
-                const digest = fp?.digests.get(file.id) || file.sha256;
-                if (digest && sigDigests.has(digest)) signatureImages.add(file.id);
-              }
-            }
-          }
+          const protectedFiles = this.protectedSealAndSignatureIds(row, { includeSeals: input.command.type !== 'seal.save' });
           const check = (value: unknown): void => {
-            if (typeof value === 'string' && known.has(value) && (!allowed.has(value) || sealImages.has(value) || signatureImages.has(value))) fail('FILE_NOT_FOUND', '附件不存在或当前账号无权引用', 404);
+            if (typeof value === 'string' && known.has(value) && (!allowed.has(value) || protectedFiles.has(value))) fail('FILE_NOT_FOUND', '附件不存在或当前账号无权引用', 404);
             else if (Array.isArray(value)) value.forEach(check);
             else if (value && typeof value === 'object') Object.values(value).forEach(check);
           };
@@ -3403,9 +3419,8 @@ export class MistRepository {
           const snapshot = prepareGeneratedSnapshot(row.state, sealPlan ? withoutSeal(input.command) : input.command, context);
           // 仅允许嵌入当前操作人可见的非敏感图片，且一律剔除电子公章与手写签字图片（含同摘要别名）。
           const excludedImages = new Set<string>([
-            ...sealFileIds(row.state),
+            ...this.protectedSealAndSignatureIds(row, { includeSeals: true }),
             ...restrictedSensitiveFiles(row.state, actor, fileOwner(row), this.filePrivacy(row), true),
-            ...(row.state.decisionSignatures || []).map(sig => sig.fileId),
           ]);
           const visibleFiles = readView().state.files.filter(file => !excludedImages.has(file.id));
           const imgKeys = snapshot.table?.columns.filter(c => c.image).map(c => c.key) ?? [];
@@ -3895,7 +3910,7 @@ export class MistRepository {
     const extracted = this.extractTaskEffectiveReviewers(row.state, task, authority);
     return { reviewerIds: extracted.reviewerIds, fallbackActive: extracted.fallbackActive, resolved: extracted.covered, authority, submittedOrderMain };
   }
-  async fabricCostCalc(prior: TokenPayload, workspaceId: string, body: { standardId?: unknown; input?: unknown }) {
+  async fabricCostCalc(prior: TokenPayload, workspaceId: string, body: { standardId?: unknown; supplierId?: unknown; supplierName?: unknown; input?: unknown; preserveCallerQuoteComparison?: boolean }) {
     return this.transact(async db => {
       const { row, actor } = await this.own(db, prior, workspaceId, 'pricing:read');
       const canViewCost = canReadFabricCost(actor);
@@ -3903,16 +3918,25 @@ export class MistRepository {
       if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
         fail('INVALID_INPUT', '核价计算输入格式无效', 400);
       }
-      if (!canViewCost && Array.isArray(rawInput.compositions) && rawInput.compositions.some((c: any) => c && typeof c === 'object' && c.overridePricePerKg !== undefined)) {
-        fail('FORBIDDEN', '当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）', 403);
+      const selector = {
+        ...(typeof body?.standardId === 'string' && body.standardId.trim() ? { standardId: body.standardId.trim() } : {}),
+        ...(typeof body?.supplierId === 'string' && body.supplierId.trim() ? { supplierId: body.supplierId.trim() } : {}),
+        ...(typeof body?.supplierName === 'string' && body.supplierName.trim() ? { supplierName: body.supplierName.trim() } : {}),
+      };
+      if (!canViewCost) {
+        if (selector.supplierId || selector.supplierName) {
+          fail('FORBIDDEN', '当前账号无权按供应商筛选核价标准（需核价成本查看权限）', 403);
+        }
+        if (Array.isArray(rawInput.compositions) && rawInput.compositions.some((c: any) => c && typeof c === 'object' && c.overridePricePerKg !== undefined)) {
+          fail('FORBIDDEN', '当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）', 403);
+        }
       }
       const standards = row.state.platform?.fabricCostStandards ?? [];
       const materials = row.state.platform?.fabricCostMaterials ?? [];
-      const standardId = typeof body?.standardId === 'string' && body.standardId.trim() ? body.standardId.trim() : undefined;
       try {
-        const standard = selectActiveFabricCostStandard(standards, standardId ? { standardId } : {}, { redactSensitiveNames: !canViewCost });
+        const standard = selectActiveFabricCostStandard(standards, selector, { redactSensitiveNames: !canViewCost });
         const result = calculateFabricCost(standard, materials, rawInput, { redactSensitiveNames: !canViewCost });
-        const canSeeSupplierQuote = hasScope(actor, 'suppliers:read');
+        const canSeeSupplierQuote = body?.preserveCallerQuoteComparison === true || hasScope(actor, 'suppliers:read');
         return {
           revision: row.revision,
           standard: canViewCost

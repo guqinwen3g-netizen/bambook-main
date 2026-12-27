@@ -423,22 +423,31 @@ function findDirectFormControl(el: HTMLElement): HTMLInputElement | HTMLTextArea
 const SENSITIVE_FIELD_KEYWORD_RE = /(?:^|\s)(?:api\s*keys?|secret|password|passwd|passphrase|pwd)(?:\s|$)/i;
 const SENSITIVE_TOKEN_RE = /(?:^|\s)token(?:\s|$)/i;
 const NON_SECRET_TOKEN_RE = /\btoken\s*(?:count|usage|limit|quota|budget|cost|price|size|length|len|rate|num|number|ttl|expir\w*|type|format)\b/i;
+const SENSITIVE_ZH_FIELD_RE = /(?:密码|口令|密钥|授权码|凭据)/;
 
 function isPasswordField(control: HTMLElement): boolean {
   if (control instanceof HTMLInputElement && (control.type || '').toLowerCase() === 'password') {
+    return true;
+  }
+  if (control.getAttribute('data-password-input') === 'true') {
     return true;
   }
   const autoComplete = (control.getAttribute('autocomplete') ?? '').toLowerCase();
   if (autoComplete.includes('password') || autoComplete.includes('one-time-code')) {
     return true;
   }
+  const fieldLabel = control.closest?.('.mist-field')?.querySelector?.('.mist-field-label')?.textContent
+    ?? control.closest?.('label')?.textContent;
   const attrs = [
     control.getAttribute('name'),
     control.getAttribute('id'),
     control.getAttribute('aria-label'),
+    readGuideElementLabel(control),
+    fieldLabel,
   ];
   for (const raw of attrs) {
     if (!raw) continue;
+    if (SENSITIVE_ZH_FIELD_RE.test(raw)) return true;
     const normalized = raw
       .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
       .replace(/[_./:-]+/g, ' ')
@@ -2044,7 +2053,8 @@ function computePauseFormSignature(view: string | undefined): string {
   for (let i = 0; i < controls.length && values.length < 200; i++) {
     const el = controls[i];
     if (el.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
-    if (el instanceof HTMLInputElement && (el.type === 'hidden' || el.type === 'password')) continue;
+    if (el instanceof HTMLInputElement && el.type === 'hidden') continue;
+    if (isPasswordField(el)) continue;
     const key = el.getAttribute('name')
       || el.id
       || el.getAttribute('aria-label')
@@ -2156,23 +2166,29 @@ export function AiGuideProvider({
     }
   }, []);
 
+  const commitActiveGuide = React.useCallback((next: ActiveAiGuide | null) => {
+    activeGuideRef.current = next;
+    setActiveGuide(next);
+  }, []);
+
   const enterAgentError = React.useCallback((message: string, retrySource: ContinuationSession['retrySource']) => {
     continuationSessionRef.current.retrySource = retrySource;
     setAgentStatus('error');
-    setActiveGuide(prev => ({
+    const prev = activeGuideRef.current;
+    commitActiveGuide({
       steps: prev?.steps ?? [],
       activeIndex: prev?.activeIndex ?? 0,
       agentMode: true,
       awaitingViewMount: false,
       agentStatusText: message,
-    }));
+    });
     onAgentSettledRef.current?.({
       kind: 'error',
       intent: continuationSessionRef.current.intent,
       origin: continuationSessionRef.current.origin,
       errorMessage: message,
     });
-  }, []);
+  }, [commitActiveGuide]);
 
   const cancelContinuation = React.useCallback(() => {
     continuationTokenRef.current += 1;
@@ -2220,8 +2236,23 @@ export function AiGuideProvider({
       || session.round >= MAX_CONTINUATION_ROUNDS
       || unmountedRef.current
     ) {
+      const hitRoundLimit = Boolean(handler && !session.cancelled && session.round >= MAX_CONTINUATION_ROUNDS && !unmountedRef.current);
+      const settledIntent = session.intent;
+      const settledOrigin = session.origin;
       setAgentStatus('completed');
-      setActiveGuide(prev => (prev?.agentMode ? null : prev));
+      setActiveGuide(prev => {
+        const next = prev?.agentMode ? null : prev;
+        activeGuideRef.current = next;
+        return next;
+      });
+      if (hitRoundLimit) {
+        onAgentSettledRef.current?.({
+          kind: 'awaiting_user_input',
+          intent: settledIntent,
+          origin: settledOrigin,
+          assistantMessage: uiText('已达到单次连续协助轮次上限，请核对当前页面后继续或告诉我下一步'),
+        });
+      }
       return;
     }
 
@@ -2373,7 +2404,7 @@ export function AiGuideProvider({
 
         if (hasExecutableAgentSteps(nextSteps)) {
           recordBatchFingerprints(nextSteps);
-          setActiveGuide({
+          commitActiveGuide({
             steps: nextSteps,
             activeIndex: 0,
             agentMode: true,
@@ -2384,7 +2415,7 @@ export function AiGuideProvider({
           const settledIntent = session.intent;
           const settledOrigin = session.origin;
           setAgentStatus('idle');
-          setActiveGuide({ steps: nextSteps, activeIndex: 0 });
+          commitActiveGuide({ steps: nextSteps, activeIndex: 0 });
           onAgentSettledRef.current?.({
             kind: 'completed',
             intent: settledIntent,
@@ -2416,10 +2447,26 @@ export function AiGuideProvider({
           const session = continuationSessionRef.current;
           if (
             !session.cancelled
-            && session.round < MAX_CONTINUATION_ROUNDS
             && typeof onRequestContinuationRef.current === 'function'
           ) {
-            triggerContinuationRef.current(execState.completedSteps ?? 0);
+            if (session.round < MAX_CONTINUATION_ROUNDS) {
+              triggerContinuationRef.current(execState.completedSteps ?? 0);
+              return;
+            }
+            const settledIntent = session.intent;
+            const settledOrigin = session.origin;
+            setAgentStatus('completed');
+            setActiveGuide(prev => {
+              const next = prev?.agentMode ? null : prev;
+              activeGuideRef.current = next;
+              return next;
+            });
+            onAgentSettledRef.current?.({
+              kind: 'awaiting_user_input',
+              intent: settledIntent,
+              origin: settledOrigin,
+              assistantMessage: uiText('已达到单次连续协助轮次上限，请核对当前页面后继续或告诉我下一步'),
+            });
             return;
           }
         }
@@ -2914,7 +2961,7 @@ export function AiGuideProvider({
     session.retrySource = null;
     if (retry.kind === 'steps' && retry.steps.length > 0) {
       recordBatchFingerprints(retry.steps);
-      setActiveGuide({
+      commitActiveGuide({
         steps: retry.steps,
         activeIndex: 0,
         agentMode: true,
@@ -2959,15 +3006,15 @@ export function AiGuideProvider({
     };
     if (hasExecutableAgentSteps(steps)) {
       recordBatchFingerprints(steps);
-      setActiveGuide({ steps, activeIndex: 0, agentMode: true });
+      commitActiveGuide({ steps, activeIndex: 0, agentMode: true });
       executorRef.current?.start(steps, { allowAutoDiscardUnsaved: Boolean(options?.allowAutoDiscardUnsaved) });
       return true;
     }
     executorRef.current?.stop();
     setAgentStatus('idle');
-    setActiveGuide({ steps, activeIndex: 0 });
+    commitActiveGuide({ steps, activeIndex: 0 });
     return true;
-  }, [cancelContinuation, recordBatchFingerprints]);
+  }, [cancelContinuation, commitActiveGuide, recordBatchFingerprints]);
 
   const startLocalPageGuide = React.useCallback((view: string): boolean => {
     const targets = scanVisibleGuideTargets();

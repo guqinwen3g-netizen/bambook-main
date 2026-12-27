@@ -22,7 +22,10 @@ const UNSCOPED_ALLOWED_OPS: Readonly<Record<string, ReadonlySet<string>>> = {
 /** Enforce company ownership for the organizational models used by HR. */
 export function companyHrClient(client: PrismaClient): PrismaClient {
   const wrap = (db: any): any => new Proxy(db, { get(target, key) {
-    if (key === '$transaction') return (work: any, options: any) => typeof work === 'function' ? target.$transaction((tx: any) => work(wrap(tx)), options) : target.$transaction(work, options);
+    if (key === '$transaction') {
+      if (typeof target.$transaction !== 'function') return undefined;
+      return (work: any, options: any) => typeof work === 'function' ? target.$transaction((tx: any) => work(wrap(tx)), options) : target.$transaction(work, options);
+    }
     const delegate = target[key];
     if (!delegate || typeof delegate !== 'object') return typeof delegate === 'function' ? delegate.bind(target) : delegate;
     return new Proxy(delegate, { get(model, operation) {

@@ -2024,8 +2024,17 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   });
   // 私人日程只给本人与参与人，不论账号权限多大或有无行级范围（日程原文不进入他人的任何读投影、预演和命令可见性校验）。
   next.calendar = (next.calendar || []).filter(item => calendarVisibleTo(item, actor.userId));
-  // 个人待办只给本人，不论账号权限多大或有无行级范围；关联 task 事件同步按过滤后待办白名单收敛，防止全权限/管理员看到他人个人待办内容。
-  next.tasks = (next.tasks || []).filter(task => task.kind !== 'personal' || !!task.assigneeIds?.includes(actor.userId));
+  // 个人待办只给本人，督办待办仅给被督办人、督办人或主管（relations:admin），不论账号权限多大或有无行级范围；
+  // 关联 task 事件同步按过滤后待办白名单收敛，防止全权限/跨岗位账号看到他人个人待办或私密督办评语。
+  const isSupervisionVisible = (task: MistState['tasks'][number]) =>
+    !!task.assigneeIds?.includes(actor.userId)
+    || (task as { nudge?: { byId?: string } }).nudge?.byId === actor.userId
+    || hasScope(actor, 'relations:admin');
+  next.tasks = (next.tasks || []).filter(task => {
+    if (task.kind === 'personal') return !!task.assigneeIds?.includes(actor.userId);
+    if (task.kind === 'supervision') return isSupervisionVisible(task);
+    return true;
+  });
   const personalVisibleTaskIds = new Set(next.tasks.map(task => task.id));
   next.events = (next.events || []).filter(event => event.entityType !== 'task' || personalVisibleTaskIds.has(event.entityId));
   // Account balances require the complete company ledger; a row-scoped projection cannot compute them safely.

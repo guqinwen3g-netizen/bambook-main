@@ -14,6 +14,7 @@ import { bindSubmissionStorageScope, submissionDraftKey, submissionFingerprint }
 import { ActionMenu, Banner, Button, Dialog, Drawer, EmptyState, FilePreview, IconButton, MistPage, Pill, Select, TextInput, Toolbar, useToast } from '../../../../../components/mist';
 import { formatAssistantErrorMessage } from '../../../../../components/mist/ai';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
+import { requestMistAuthRecheck } from '../../runtime/authRecheck';
 import type { useMistWorkspace } from '../../runtime/workspace';
 import { useNav } from '../../nav';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
@@ -339,8 +340,19 @@ export function AssistantPage() {
   };
   const [conversationId, setConversationIdState] = React.useState(readConv);
   const initializedForDrawerExpandRef = React.useRef(drawerExpand);
+  const prevConvKeyRef = React.useRef(convKey);
   React.useEffect(() => {
+    if (prevConvKeyRef.current === convKey) return;
+    prevConvKeyRef.current = convKey;
     initializedForDrawerExpandRef.current = drawerExpand;
+    // 若当前因从悬浮窗展开进入且刚完成工作区加载，保留刚分配的新会话 ID 并同步持久化，不再误从旧 storage 覆盖。
+    if (drawerExpand && convKey) {
+      try {
+        sessionStorage.setItem(convKey, liveConversation.current);
+        localStorage.setItem(convKey, liveConversation.current);
+      } catch { /* 本页状态仍可切换 */ }
+      return;
+    }
     setConversationIdState(readConv());
   }, [convKey]);
   const abortActiveStream = () => {
@@ -353,6 +365,7 @@ export function AssistantPage() {
     setBusy(false);
     setInterruptedReplies({});
   };
+  const voiceRef = React.useRef<ReturnType<typeof useSharedPersonalAgentVoice> | null>(null);
   const openConversation = (id: string, fromTaskOrigin = false) => {
     if (originRead.current && originTaskId) originHandled.current = JSON.stringify([scope, originTaskId, originAttempt]);
     originRead.current?.abort();
@@ -361,6 +374,10 @@ export function AssistantPage() {
     setOriginFocus(undefined);
     setOpenedOrigin(undefined);
     if (id !== conversationId) {
+      // 用户主动点击侧栏切对话或新对话时，若当前有绑定在旧对话的活跃实时语音通话，先结束旧会话通话，避免后续语音交办写入不可见的旧对话。
+      if (!fromTaskOrigin && voiceRef.current && voiceInCall(voiceRef.current)) {
+        voiceRef.current.end();
+      }
       abortActiveStream();
       setAttachmentError('');
       if (messages.length) setMessages([]);
@@ -425,9 +442,17 @@ export function AssistantPage() {
       initializedForDrawerExpandRef.current = false;
       return;
     }
+    // 若工作区尚未完成首轮加载（convKey 尚未就绪），先保留 section=drawer，待 convKey 就绪后再落盘并清理参数，避免旧 storage 覆盖刚交接的新对话。
+    if (!convKey && w.loading) return;
     // 首次挂载已由 readConv() 分配独立新会话；切勿再调用 switchDraft 把悬浮窗刚带入的 files/question 切进幽灵槽。
     if (initializedForDrawerExpandRef.current) {
       initializedForDrawerExpandRef.current = false;
+      if (convKey) {
+        try {
+          sessionStorage.setItem(convKey, liveConversation.current);
+          localStorage.setItem(convKey, liveConversation.current);
+        } catch { /* 本页状态仍可切换 */ }
+      }
       drawerExpandRef.current.go('assistant');
       return;
     }
@@ -486,7 +511,7 @@ export function AssistantPage() {
     setBatchProposalIds(null);
     setStatusChoices(undefined);
     cur.go('assistant');
-  }, [drawerExpand]);
+  }, [drawerExpand, convKey, w.loading]);
   const attachmentScope = scope + ':' + conversationId;
   const [taskPreview, setTaskPreview] = React.useState<{ scope: string; taskId: string; fileId: string; pdfPage?: number }>();
   React.useEffect(() => { setTaskPreview(undefined); }, [attachmentScope]);
@@ -524,6 +549,7 @@ export function AssistantPage() {
   const showTaskHistory = canChat && (cowork.available || cowork.tasks.length > 0);
   const currentRole = resolveManualRole(w.session.user);
   const index = React.useMemo(() => recordIndex(w.state), [w.state]), automationRules = useAutomationRules(w.workspace?.id, showTaskHistory, rulesOpen), meta = useConversationMeta(w.workspace?.id, showTaskHistory), conversations = React.useMemo(() => conversationsOf(cowork.tasks, meta.items), [cowork.tasks, meta.items]), current = conversations.find(c => c.id === conversationId) ?? (openedOrigin?.scope === scope && openedOrigin.conversationId === conversationId ? conversationsOf(cowork.tasks.filter(task => task.conversationId === conversationId))[0] : undefined), visibleTasks = showTaskHistory ? (current?.tasks ?? []) : [], proposals = (w.state?.agentProposals ?? []).filter(p => p.state === 'pending'), voice = useSharedPersonalAgentVoice(scope + ':' + canChat, w.workspace?.id, cowork.track, conversationId), inCall = voiceInCall(voice);
+  voiceRef.current = voice;
   React.useEffect(() => {
     for (const task of visibleTasks) {
       if (task.contentRestricted || !COWORK_ACTIVE.includes(task.state) && task.state !== 'paused') {
@@ -654,6 +680,7 @@ export function AssistantPage() {
     const timer = window.setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
     try {
       const result = await fetch(path, { ...init, signal: ctrl.signal, headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' });
+      if (result.status === 401) requestMistAuthRecheck();
       const body = await result.json().catch(() => null);
       if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成');
       if (!body) throw new Error('助手没有返回可核对的结果');
@@ -868,6 +895,7 @@ export function AssistantPage() {
       } finally {
         window.clearTimeout(headerTimer);
       }
+      if (res.status === 401) requestMistAuthRecheck();
       const contentType = res.headers?.get?.('content-type') || '';
       if (res.ok && contentType.includes('text/event-stream') && res.body?.getReader) {
         if (!isStreamAlive()) {

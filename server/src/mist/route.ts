@@ -190,6 +190,7 @@ export type MistRouterRateLimits = {
   quoteAdvisorMaxPerMin?: number;
   emailAnalyzeMaxPerMin?: number;
   fileUploadMaxPerMin?: number;
+  fileDownloadMaxPerMin?: number;
   mcpMaxPerMin?: number;
   mcpUserMaxPerMin?: number;
   agentReadMaxPerMin?: number;
@@ -620,6 +621,11 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     options.rateLimits?.fileUploadMaxPerMin ?? 60,
     'MIST_FILE_UPLOAD_RATE_LIMITED',
     '文件上传过于频繁，请稍后再试',
+  );
+  const checkFileDownloadRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.fileDownloadMaxPerMin ?? 240,
+    'MIST_FILE_DOWNLOAD_RATE_LIMITED',
+    '附件读取过于频繁，请稍后再试',
   );
   const mcpMaxPerMin = options.rateLimits?.mcpMaxPerMin ?? 120;
   const checkMcpRateLimit = createBoundedUserRateLimiter(
@@ -1099,6 +1105,11 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       const item = await repository.getAgentTask(prior, workspaceId, id);
       if (item.executor !== 'platform' || item.identityId !== personalIdentityId(workspaceId, prior.userId)) fail('FORBIDDEN', '只能接续本人的个人 Agent 事项', 403);
       if (conversationId !== undefined && item.conversationId !== conversationId) fail('FORBIDDEN', '只能接续当前对话的事项', 403);
+      // bind_task 切换到其他任务后，清除旧任务的 pinnedQuestion，防止后续口头指令永久报 409 AGENT_TASK_CHANGED。
+      if (pinnedQuestion && pinnedQuestion.taskId !== id) {
+        pinnedQuestion = undefined;
+        captureInitialQuestion = false;
+      }
       // A restricted view omits questions. Let the voice service report the access change.
       if (!item.contentRestricted && captureInitialQuestion && id === taskId) {
         captureInitialQuestion = false;
@@ -2287,7 +2298,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     void (async () => {
       let authorized = false;
       try {
-        await repository.revisionOf(current, req.params.id);
+        await (repository as MistRepository).revisionOf(current, req.params.id, { requireUploadPermission: true });
         authorized = true;
       } catch (error) {
         if (!earlyClosed && !isResponseClosed(res)) publicError(res, error);
@@ -2311,6 +2322,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.status(201).json(await repository.upload(actor(req), req.params.id, { requestId: body.requestId, expectedRevision: Number(body.expectedRevision),...(Object.prototype.hasOwnProperty.call(body,'claimId')?{claimId:body.claimId}:{}) }, { bytes: req.file!.buffer, name: req.file!.originalname, multipartFilename: true, mimeType: req.file!.mimetype }));
   }));
   router.get('/workspaces/:id/files/:fileId', run(async (req, res) => {
+    const current = actor(req);
+    if (current?.userId) checkFileDownloadRateLimit(current.userId);
     const preview = req.query.preview === undefined ? undefined : req.query.preview;
     if (preview !== undefined && !['thumb','display','cutout-thumb','cutout-display'].includes(String(preview))) fail('INVALID_INPUT', '图片预览尺寸无效', 400);
     const { file, bytes,cutout } = await repository.download(actor(req), req.params.id, req.params.fileId, preview as ImagePreviewMode | undefined);

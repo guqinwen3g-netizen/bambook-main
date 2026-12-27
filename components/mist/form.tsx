@@ -129,8 +129,8 @@ export const TextInput = React.forwardRef<HTMLInputElement, React.InputHTMLAttri
 /** 密码输入：右侧眼睛按钮切换明文显示。按下按钮不夺走输入焦点，光标位置保持不变。 */
 export const PasswordInput = React.forwardRef<HTMLInputElement, Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> & Omit<InputBase, 'suffix'>>(function PasswordInput({ icon, className, disabled, ...rest }, ref) {
   const [shown, setShown] = React.useState(false);
-  return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>{icon && <Icon icon={icon} size="sm" />}<input ref={ref} type={shown ? 'text' : 'password'} disabled={disabled} {...rest} />
-    <button type="button" className="mist-input-reveal" aria-label={uiText(shown ? '隐藏密码' : '显示密码')} title={uiText(shown ? '隐藏密码' : '显示密码')} aria-pressed={shown} disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={() => setShown(v => !v)}><Icon icon={shown ? EyeOff : Eye} size="sm" /></button></span>;
+  return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>{icon && <Icon icon={icon} size="sm" />}<input ref={ref} type={shown ? 'text' : 'password'} data-password-input="true" disabled={disabled} {...rest} />
+    <button type="button" className="mist-input-reveal" data-ai-guide-ignore="true" aria-label={uiText(shown ? '隐藏密码' : '显示密码')} title={uiText(shown ? '隐藏密码' : '显示密码')} aria-pressed={shown} disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={() => setShown(v => !v)}><Icon icon={shown ? EyeOff : Eye} size="sm" /></button></span>;
 });
 /** 分格验证码：逐位输入自动跳格，可整段粘贴，退格回到上一格；填满时触发 onComplete。 */
 export function CodeInput({ length = 6, value, onChange, onComplete, disabled, autoFocus, ariaLabel = '验证码' }: { length?: number; value: string; onChange: (value: string) => void; onComplete?: (value: string) => void; disabled?: boolean; autoFocus?: boolean; ariaLabel?: string }) {

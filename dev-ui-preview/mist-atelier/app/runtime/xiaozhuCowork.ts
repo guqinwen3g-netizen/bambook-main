@@ -91,6 +91,7 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
       mountedRef.current = false;
     };
   }, []);
+  const serverItemsRef = React.useRef<Map<string, ConversationMeta>>(new Map());
   React.useLayoutEffect(() => {
     liveBaseRef.current = base;
     const prev = prevScopeRef.current;
@@ -98,16 +99,28 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
       prevScopeRef.current = { base, enabled };
       epochRef.current += 1;
       latestOpRef.current.clear();
+      serverItemsRef.current.clear();
     }
   }, [base, enabled]);
   React.useEffect(() => {
     const epoch = ++epochRef.current;
     latestOpRef.current.clear();
+    serverItemsRef.current.clear();
     setItems([]);
     if (!base || !enabled) return () => { latestOpRef.current.clear(); };
     let live = true;
     void (mistApiRequest(base) as Promise<{ items: ConversationMeta[] }>).then(r => {
-      if (live && mountedRef.current && epochRef.current === epoch) setItems(r.items);
+      if (!live || !mountedRef.current || epochRef.current !== epoch) return;
+      serverItemsRef.current = new Map(r.items.map(item => [item.id, item]));
+      setItems(prev => {
+        if (latestOpRef.current.size === 0) return r.items;
+        // 保留存在在途写操作的本地乐观条目，仅合并其余来自服务端的条目。
+        const merged = r.items.filter(item => !latestOpRef.current.has(item.id));
+        for (const item of prev) {
+          if (latestOpRef.current.has(item.id)) merged.push(item);
+        }
+        return merged;
+      });
     }, () => { /* 读不到时按默认标题显示 */ });
     return () => { live = false; latestOpRef.current.clear(); };
   }, [base, enabled]);
@@ -115,23 +128,30 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
     const capturedBase = base;
     const capturedEpoch = epochRef.current;
     const capturedOp = Symbol('meta-save');
-    let prevEntry: ConversationMeta | undefined;
     latestOpRef.current.set(id, capturedOp);
+    let nextEntry: ConversationMeta | undefined;
     setItems(list => {
       const old = list.find(m => m.id === id);
-      prevEntry = old;
       const title = change.title === undefined ? old?.title : change.title || undefined;
       const hidden = (change.hidden ?? old?.hidden) || undefined;
       const rest = list.filter(m => m.id !== id);
-      return title || hidden ? [...rest, { id, ...(title ? { title } : {}), ...(hidden ? { hidden: true as const } : {}) }] : rest;
+      nextEntry = title || hidden ? { id, ...(title ? { title } : {}), ...(hidden ? { hidden: true as const } : {}) } : undefined;
+      return nextEntry ? [...rest, nextEntry] : rest;
     });
     try {
       await mistApiRequest(capturedBase + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(change) });
+      if (mountedRef.current && liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch) {
+        if (nextEntry) serverItemsRef.current.set(id, nextEntry);
+        else serverItemsRef.current.delete(id);
+        if (latestOpRef.current.get(id) === capturedOp) latestOpRef.current.delete(id);
+      }
     } catch (e) {
       if (mountedRef.current && liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch && latestOpRef.current.get(id) === capturedOp) {
+        latestOpRef.current.delete(id);
+        const confirmed = serverItemsRef.current.get(id);
         setItems(list => {
           const rest = list.filter(m => m.id !== id);
-          return prevEntry ? [...rest, prevEntry] : rest;
+          return confirmed ? [...rest, confirmed] : rest;
         });
       }
       throw e;
@@ -744,10 +764,14 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
               }
             };
             let keepReconnectingAfterDone = false;
+            let receivedValidFrame = false;
             try {
               while (!streamDone) {
                 const { done, value } = await readChunkWithAbort(reader);
-                if (value?.byteLength) resetIdleTimer();
+                if (value?.byteLength) {
+                  resetIdleTimer();
+                  receivedValidFrame = true;
+                }
                 if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
                 let idx = buf.indexOf('\n\n');
                 while (idx >= 0) {
@@ -765,6 +789,10 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
               cancelDeltaFrame();
             }
             if (keepReconnectingAfterDone) streamDone = false;
+            // 连接曾稳定收到有效事件帧或服务端主动切换重试流时重置连续失败计数，避免长任务经历 4 次正常切流后永久失活。
+            if (!streamDone && (receivedValidFrame || keepReconnectingAfterDone)) {
+              attempt = 0;
+            }
             if (!streamDone) markSse('degraded');
           } catch {
             /* 流连接中断或 45s 无任何字节看门狗触发时静默退避重连，同时由下方 >=3s 轮询兜底 */

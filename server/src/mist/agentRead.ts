@@ -305,10 +305,18 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
     return rawTasks
       .filter((task: any) => {
         if (!task || typeof task !== 'object' || typeof task.id !== 'string') return false;
-        if (actor && (task.kind === 'personal' || task.kind === 'account-handover')) {
-          return Array.isArray(task.assigneeIds) && task.assigneeIds.includes(actor.userId);
+        if (!actor) return true;
+        const assignedDirect = Array.isArray(task.assigneeIds) && task.assigneeIds.includes(actor.userId);
+        if (task.kind === 'personal' || task.kind === 'account-handover') return assignedDirect;
+        if (task.kind === 'supervision') {
+          return assignedDirect || task.nudge?.byId === actor.userId || hasScope(actor, 'relations:admin');
         }
-        return true;
+        const assignedByRole = typeof task.permission === 'string' && Boolean(task.permission)
+          && !task.permission.endsWith(':read')
+          && hasScope(actor, task.permission as PermissionScope);
+        const hasSpecificAssignees = Array.isArray(task.assigneeIds) && task.assigneeIds.length > 0;
+        if (hasSpecificAssignees) return assignedDirect || assignedByRole;
+        return assignedByRole || !task.permission;
       })
       .map((row: any) => mailReadRecord(type.type, row, actor));
   }

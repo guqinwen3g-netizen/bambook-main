@@ -33,6 +33,7 @@ function multipartDisplayName(name: string): string {
 export class MistPrivateFiles {
   private readonly digestCache = new Map<string, string>();
   private readonly digestReads = new Map<string, Promise<string>>();
+  private readonly previewReads = new Map<string, Promise<Buffer>>();
   private digestReaders = 0;
   private readonly digestWaiters: Array<() => void> = [];
   constructor(private readonly root: string,private readonly cutoutQueue=process.env.BAMBOOK_IMAGE_CUTOUT_QUEUE?.trim()||'') {}
@@ -152,15 +153,26 @@ export class MistPrivateFiles {
       if (existing) return existing;
     } catch (error: any) { if (error?.code !== 'ENOENT') throw error; }
     if(mode.startsWith('cutout-')){await this.enqueueCutout(workspaceId,file);return this.readPreview(workspaceId,file,mode.endsWith('thumb')?'thumb':'display');}
-    const original = await this.read(workspaceId, file);
-    try { return await this.writePreview(target.file, original, file.mimeType, mode); }
-    catch (error: any) {
-      if (error?.code === 'EEXIST') {
-        const existing = await readDerivative();
-        if (existing) return existing;
-        fail('FILE_NOT_FOUND', '附件预览文件无效', 404);
+    const inflightKey = `${workspaceId}/${file.id}:${mode}`;
+    const inflight = this.previewReads.get(inflightKey);
+    if (inflight) return inflight;
+    const task = (async () => {
+      const original = await this.read(workspaceId, file);
+      try { return await this.writePreview(target.file, original, file.mimeType, mode); }
+      catch (error: any) {
+        if (error?.code === 'EEXIST') {
+          const existing = await readDerivative();
+          if (existing) return existing;
+          fail('FILE_NOT_FOUND', '附件预览文件无效', 404);
+        }
+        throw error;
       }
-      throw error;
+    })();
+    this.previewReads.set(inflightKey, task);
+    try {
+      return await task;
+    } finally {
+      if (this.previewReads.get(inflightKey) === task) this.previewReads.delete(inflightKey);
     }
   }
   async previewReady(workspaceId:string,file:MistStoredFile,mode:ImagePreviewMode){if(file.storageKey!==`${workspaceId}/${file.id}`)return false;try{const target=this.checked(workspaceId,file.id);if(!(await this.checkDirectoryRealpath(workspaceId,target)))return false;const info=await fs.lstat(this.previewPath(target.file,mode));return info.isFile()&&info.size>0;}catch{return false;}}
