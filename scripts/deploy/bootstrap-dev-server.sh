@@ -261,7 +261,7 @@ server {
     location ^~ /manual/assets/lessons/ {
         include /etc/nginx/mime.types;
         include snippets/bambook-security-headers.conf;
-        add_header Cache-Control "public, max-age=31536000, immutable, no-transform" always;
+        add_header Cache-Control "public, max-age=31536000, immutable, no-transform";
         try_files $uri =404;
     }
     location ^~ /manual/ {
