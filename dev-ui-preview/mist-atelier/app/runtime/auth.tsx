@@ -252,8 +252,11 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
           setError('');
           void revalidate(true);
         } else {
-          verificationBaseline.current = undefined;
-          void revalidate(false);
+          if (verificationBaseline.current !== undefined) {
+            void revalidate(true);
+          } else {
+            void revalidate(false);
+          }
         }
         return;
       }
@@ -334,6 +337,7 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
       if (!user || typeof user.id !== 'string' || !user.id.trim()) throw new Error('登录响应未包含有效账号，请重新登录');
       if (!mounted.current || sequence !== commandSequence.current) throw new Error('登录操作已被新的会话操作替代');
       refreshSequence.current += 1; setInitializing(false); setRefreshing(false);
+      verificationBaseline.current = undefined; setContextUnverified(false);
       publish(getAuthState());
       return user;
     } catch (failure) {
@@ -523,7 +527,7 @@ export function clearSessionAssistantDrafts(storage?: Storage) {
     if (target) {
       for (let i = target.length - 1; i >= 0; i--) {
         const key = target.key(i);
-        if (!key || !/^(?:(?:mist\.assistant\.conversation|mist\.xiaozhu\.(?:submissions|rule-submission|conversation)|bambook:mist:quote-origin):|mist\.dev\.compare\.|bambook_cross_module_nav$)/.test(key)) continue;
+        if (!key || !/^(?:(?:mist\.assistant\.conversation|mist\.xiaozhu\.(?:submissions|rule-submission|conversation)|bambook:mist:quote-origin):|mist\.(?:dev\.compare|shipments\.filters|orders\.filters)\.|bambook_cross_module_nav$)/.test(key)) continue;
         target.removeItem(key);
       }
     }

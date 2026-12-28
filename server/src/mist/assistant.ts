@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { maskExplicitQuotationCostText, maskQuotationCostText, projectReviewTask } from './access';
+import { canReadBomCost, canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, projectReviewTask } from './access';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
@@ -2429,22 +2429,23 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
   };
 
-  const canViewCost = hasScope(actor, 'sensitive:cost');
+  const canViewFabricCost = canReadFabricCost(actor);
+  const canViewBomCost = canReadBomCost(actor);
   const buildFabricCostStandardFact = (std: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['platform']>['fabricCostStandards']>[number]): Fact => ({
     source: {
       id: 'fabricCostStandards:' + std.id,
-      label: canViewCost ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`,
+      label: canViewFabricCost ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`,
       view: 'pricing',
       entityId: std.id,
     },
     scope: 'pricing:read',
-    matchKeys: (canViewCost ? [std.supplierName, `v${std.version}`, std.effectiveFrom] : [`v${std.version}`, std.effectiveFrom]).filter(Boolean) as string[],
+    matchKeys: (canViewFabricCost ? [std.supplierName, `v${std.version}`, std.effectiveFrom] : [`v${std.version}`, std.effectiveFrom]).filter(Boolean) as string[],
     orderCodes: [],
     data: {
-      ...(canViewCost ? { supplierName: std.supplierName } : {}),
+      ...(canViewFabricCost ? { supplierName: std.supplierName } : {}),
       version: std.version, active: std.active, effectiveFrom: std.effectiveFrom,
       orderTierCount: std.orderTiers?.length ?? 0, finishAddonCount: std.finishAddons?.length ?? 0,
-      ...(canViewCost && std.note ? { note: std.note.slice(0, 120) } : {}),
+      ...(canViewFabricCost && std.note ? { note: std.note.slice(0, 120) } : {}),
     },
   });
 
@@ -2507,7 +2508,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       data: {
         bom: b.code, ...(oc ? { order: oc } : {}), description: String(b.description ?? '').slice(0, 120),
         currency: b.currency, ...(b.unit ? { unit: b.unit } : {}), lineCount: b.lines?.length ?? 0, state: b.state,
-        ...(canViewCost ? { labor: b.labor, overhead: b.overhead, total: b.total } : { costMasked: true }),
+        ...(canViewBomCost ? { labor: b.labor, overhead: b.overhead, total: b.total } : { costMasked: true }),
       },
     };
   };
@@ -3176,9 +3177,9 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         entries.push({
           id: 'fabricCostStandards:' + std.id,
           view: 'pricing',
-          label: () => (canViewCost ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`),
-          matchesKeyExact: target => (canViewCost && exactKey(std.supplierName, target)) || exactKey(`v${std.version}`, target) || exactKey(std.effectiveFrom, target),
-          matchesMessage: () => (canViewCost && hitKey(std.supplierName)) || hitKey(`v${std.version}`) || hitKey(std.effectiveFrom),
+          label: () => (canViewFabricCost ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`),
+          matchesKeyExact: target => (canViewFabricCost && exactKey(std.supplierName, target)) || exactKey(`v${std.version}`, target) || exactKey(std.effectiveFrom, target),
+          matchesMessage: () => (canViewFabricCost && hitKey(std.supplierName)) || hitKey(`v${std.version}`) || hitKey(std.effectiveFrom),
           matchesOrderCodes: () => false,
           build: () => buildFabricCostStandardFact(std),
         });

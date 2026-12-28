@@ -422,7 +422,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const initialSnapshotRef = React.useRef<string | null>(null);
     if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
     const editorDirty = currentSnapshot !== initialSnapshotRef.current;
-    const unsaved = useUnsavedGuard({ dirty: editorDirty });
+    const unsaved = useUnsavedGuard({ dirty: editorDirty && !pending });
     const shippingPlanId = initialDraft?.shippingPlanId;
     const first = lines[0]?.source ? editorIndex.parsedSourceByValue.get(lines[0].source) : undefined;
     const termsFor = (orderId:string) => editorIndex.termsByOrderId.get(orderId);
@@ -815,7 +815,7 @@ function PackingEditor({ shipment, onClose }: {
     const initialSnapshotRef = React.useRef<string | null>(null);
     if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
     const packingDirty = currentSnapshot !== initialSnapshotRef.current;
-    const unsaved = useUnsavedGuard({ dirty: packingDirty });
+    const unsaved = useUnsavedGuard({ dirty: packingDirty && !pending });
     const signed=!!state?.fulfillment.documents.some(d=>d.shipmentId===shipment.id&&d.status==='issued'&&['CI','PL'].includes(d.type));
     const declared=!!state?.fulfillment.customs.some(c=>c.shipmentId===shipment.id&&c.status!=='draft');
     const supplement=!!state&&canSupplementPacking(state,shipment);
@@ -1042,6 +1042,7 @@ export function ShipmentsPage() {
   const full = useListDetailRoute();
   const [sectionTab, setSectionTab] = React.useState<'execution' | 'plans'>(route.section === 'plans' ? 'plans' : 'execution');
   const filterScopeKey = `${session.user?.id || 'anon'}:${workspace?.id || 'default'}`;
+  const filterResetKey = `${session.sessionKey}:${filterScopeKey}`;
   const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null);
   const [filterDraft, setFilterDraft] = React.useState<ShipmentsFilterDraft>(() => {
     const saved = readShipmentsFilters(filterScopeKey);
@@ -1053,19 +1054,16 @@ export function ShipmentsPage() {
   const setCustomerFilter = React.useCallback((value: string) => setFilterDraft(prev => ({ ...prev, customerFilter: value })), []);
   const setFactoryFilter = React.useCallback((value: string) => setFilterDraft(prev => ({ ...prev, factoryFilter: value })), []);
   const setQuery = React.useCallback((value: string) => setFilterDraft(prev => ({ ...prev, query: value })), []);
-  const prevFilterScopeRef = React.useRef(filterScopeKey);
+  const prevFilterResetRef = React.useRef(filterResetKey);
   React.useEffect(() => {
-    if (prevFilterScopeRef.current !== filterScopeKey) {
-      prevFilterScopeRef.current = filterScopeKey;
+    if (prevFilterResetRef.current !== filterResetKey) {
+      prevFilterResetRef.current = filterResetKey;
       const saved = readShipmentsFilters(filterScopeKey);
       setFilterDraft(route.customerId && !route.section?.startsWith('order:') ? { ...saved, customerFilter: route.customerId } : saved);
-    }
-  }, [filterScopeKey, route.customerId, route.section]);
-  React.useEffect(() => {
-    if (prevFilterScopeRef.current === filterScopeKey) {
+    } else if (state && !loading && session.user?.id) {
       writeShipmentsFilters(filterScopeKey, filterDraft);
     }
-  }, [filterScopeKey, filterDraft]);
+  }, [filterResetKey, filterScopeKey, filterDraft, route.customerId, route.section, state, loading, session.user?.id]);
   const [picked, setPicked] = React.useState<string | null>(route.section === 'plans' ? null : route.id || null);
   const [drawer, setDrawer] = React.useState(route.section !== 'plans' && !!route.id);
   const prevRouteIdRef = React.useRef(route.id);
@@ -2042,6 +2040,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
   onAccept:() => void; onReturn:() => void; onFactoryHandover:() => void; onReverseFactoryHandover:() => void; onWarehouseIssue:(stockId:string) => void; onReverseWarehouseIssue:(stockId:string) => void;
 }) {
   const { go } = useNav();
+  const session = useMistSession();
   const locale = useInterfaceLanguage();
   if (s.hiddenCount) return <DetailBody data-shipment-detail={s.id} heading={<div><span className="mist-mono mist-muted">{s.code}</span><div className="mist-h2">{s.customer}</div></div>}>
     <Pill>{uiText('部分可见')}</Pill><DetailBlock title={uiText('来源范围')} aside={<span>{uiText('另含其他范围业务')}</span>}>
@@ -2280,11 +2279,13 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
               <Pill tone="warn">{uiText(req.label || '样品')}</Pill>
               <span className="mist-note">{branch.name} · {uiText(req.reason)}</span>
               <span className="mist-spacer" />
-              <Button size="sm" variant="quiet" onClick={() => {
-                if (req.taskId) { go('qc-workbench', req.taskId, { section: 'sample', productionId: branch.id, orderLineId: branch.lineId }); return; }
-                if (req.sampleId) { go('samples', req.sampleId, { productionId: branch.id, orderLineId: branch.lineId }); return; }
-                go('samples', undefined, { productionId: branch.id, orderLineId: branch.lineId, ...(req.key === 'shipping' ? { section: 'shipment:' + s.id } : {}) });
-              }}>{uiText(req.taskId ? '去处理 QC' : req.sampleId ? '去送检样品' : '去登记样品')}</Button>
+              {((req.taskId && (!session.canAccessView || session.canAccessView(AppView.QcWorkbench))) || (!req.taskId && (!session.canAccessView || session.canAccessView(AppView.Samples)))) && (
+                <Button size="sm" variant="quiet" onClick={() => {
+                  if (req.taskId) { go('qc-workbench', req.taskId, { section: 'sample', productionId: branch.id, orderLineId: branch.lineId }); return; }
+                  if (req.sampleId) { go('samples', req.sampleId, { productionId: branch.id, orderLineId: branch.lineId }); return; }
+                  go('samples', undefined, { productionId: branch.id, orderLineId: branch.lineId, ...(req.key === 'shipping' ? { section: 'shipment:' + s.id } : {}) });
+                }}>{uiText(req.taskId ? '去处理 QC' : req.sampleId ? '去送检样品' : '去登记样品')}</Button>
+              )}
             </div>
           ))}
           {batchShippingSamples.map(sample => {

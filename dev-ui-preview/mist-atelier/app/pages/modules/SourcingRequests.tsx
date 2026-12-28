@@ -67,7 +67,7 @@ const validRevision = (revision: unknown): number | undefined =>
 
 export function RfqLedger({ state, day, domain, needle, can, locked, loading, open, run, presetSupplierId, sourceLineId, blockedSource, onPurchase, onSupplier, selectedId, onClearFilter }: {
   state: MistState | undefined; day: string; domain: FulfillmentPurchase['domain']; needle: string; can: boolean; locked: boolean; loading: boolean; presetSupplierId?: string; sourceLineId?: string; blockedSource?: string; selectedId?:string;
-  open: (spec: ModuleEditorSpec) => void; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>; onPurchase: (id: string) => void; onSupplier: (id: string) => void; onClearFilter?: () => void;
+  open: (spec: ModuleEditorSpec) => void; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>; onPurchase: (id: string) => void; onSupplier?: (id: string) => void; onClearFilter?: () => void;
 }) {
   useInterfaceLanguage();
   const {route,go}=useNav();
@@ -330,7 +330,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
 
 function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote, onDecline, onInvite, onAward, onCancel, onEdit, onUnaward, onReopen, onPurchase, onSupplier }: {
   rfq: MistRfq; state: MistState; day: string; can: boolean; locked: boolean; label: string; canInvite: boolean;
-  onQuote: () => void; onDecline: () => void; onInvite: () => void; onAward: (row: RfqComparisonRow) => void; onCancel: () => void; onEdit: () => void; onUnaward: () => void; onReopen: () => void; onPurchase: (id: string) => void; onSupplier: (id: string) => void;
+  onQuote: () => void; onDecline: () => void; onInvite: () => void; onAward: (row: RfqComparisonRow) => void; onCancel: () => void; onEdit: () => void; onUnaward: () => void; onReopen: () => void; onPurchase: (id: string) => void; onSupplier?: (id: string) => void;
 }) {
   useInterfaceLanguage();
   const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace();
@@ -374,7 +374,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
     {r.note && <p className="mist-sub">{uiText("技术要求：")}{r.note}</p>}
     <DetailBlock title={ui`比价 · ${displayRows.length}`}>
       {displayRows.length ? <DataTable ariaLabel={ui`${r.code} 比价`} rows={displayRows} rowKey={x => x.quote.id} columns={[
-        { key: 'supplier', header: '供应商', render: x => <div className="mist-col" style={{ gap: 2 }}><TextLink preserveLabel onClick={() => onSupplier(x.quote.supplierId)}>{x.quote.supplier}</TextLink><small className="mist-muted">{uiText("评级 ")}{x.grade}</small></div> },
+        { key: 'supplier', header: '供应商', render: x => <div className="mist-col" style={{ gap: 2 }}>{onSupplier ? <TextLink preserveLabel onClick={() => onSupplier(x.quote.supplierId)}>{x.quote.supplier}</TextLink> : <span>{x.quote.supplier}</span>}<small className="mist-muted">{uiText("评级 ")}{x.grade}</small></div> },
         { key: 'price', header: '单价', align: 'right', render: x => x.quote.declined ? <span className="mist-muted">{uiText("谢绝：")}{x.quote.declineReason}</span> : priceHidden ? <span className="mist-muted">{uiText('已隐藏')}</span> : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{price(x.quote.price)} {x.quote.currency}</span><small className="mist-muted">{uiText(x.cnyUnit !== null && x.quote.currency !== 'CNY' ? `≈ ${price(x.cnyUnit)} CNY` : x.comparable ? '' : '缺汇率，未比价')}</small></div> },
         { key: 'terms', header: '交期 / 条件', render: x => x.quote.declined ? null : <div className="mist-col" style={{ gap: 2 }}><span className={x.late ? 'mist-tone-bad' : undefined}>{x.quote.promisedDue}{uiText(x.late ? '（晚于需求）' : '')}</span><small className={x.moqOver ? 'mist-tone-bad' : 'mist-muted'}>MOQ {x.quote.moq || '无'} · {x.quote.terms}</small><small className={x.valid ? 'mist-muted' : 'mist-tone-bad'}>{uiText("有效至 ")}{x.quote.validUntil}</small></div> },
         { key: 'rank', header: '排名', render: x => priceHidden ? <span className="mist-muted">—</span> : x.lowest ? <Pill tone="ok">{uiText("最低价")}</Pill> : x.rank ? `第 ${x.rank}` : <span className="mist-muted">—</span> },

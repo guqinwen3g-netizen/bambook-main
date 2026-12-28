@@ -1,4 +1,4 @@
-import {PayableDialog as Dialog} from './PayableDialog';
+import {PayableDialog as Dialog, usePayableDialogPending} from './PayableDialog';
 import { interfaceLocale, uiText, ui, uiUnit } from '../../../../services/interfaceLanguage';
 /** 供应商结算：业务员按实际收货提交 → 财务复核确认并决定预付抵扣 → 发票到后关联结算登记票据。
  *  拒收不计结算；争议 / 未确认扣款单列，不自动抵减。抵扣建议按结算数量比例，最后一次结算扫尾；调整须写原因。 */
@@ -174,7 +174,8 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
     const picked = Object.fromEntries(receiptIds.filter(id => available.has(id)).map(id => [id, true]));
     return Object.keys(picked).length ? picked : defaultReceiptsFor(currentState, purchaseId);
   };
-  const unsaved = useUnsavedGuard({ dirty: open && initialSnapshot !== null && submitDraftSnapshot(draft) !== initialSnapshot });
+  const pendingRecovery = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && open && initialSnapshot !== null && submitDraftSnapshot(draft) !== initialSnapshot });
   React.useEffect(() => {
     if (open) {
       const purchaseId = lockedPurchaseId || '';
@@ -282,7 +283,8 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
   const [decisions, setDecisions] = React.useState<Record<string, { decision: '' | 'adopted' | 'declined'; reason: string }>>({});
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const confirmSnapshot = stableJson({ applied, adjust, note, deduction, deductionFiles, decisions, sig: signature?.svg || '' });
-  const unsaved = useUnsavedGuard({ dirty: !!st && initialSnapshot !== null && confirmSnapshot !== initialSnapshot });
+  const pendingRecovery = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && !!st && initialSnapshot !== null && confirmSnapshot !== initialSnapshot });
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const message = st ? (local || failure) : '';
   React.useEffect(() => {

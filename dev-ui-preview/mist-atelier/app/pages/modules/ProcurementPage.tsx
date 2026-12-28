@@ -994,7 +994,7 @@ export function ProcurementPage() {
         <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScopeDomainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${inScopeDomainCounts.fabric}` }]} />
       </Toolbar>
       <RfqLedger key={JSON.stringify([workspace?.id,session.sessionKey,session.user?.id,domain,route.orderLineId])} selectedId={route.id} state={state || undefined} day={day} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={setDialog} run={childRun} presetSupplierId={presetSupplierId} sourceLineId={route.orderLineId} blockedSource={blockedSource || sourceHint}
-        onPurchase={id => { setRfqTab(false); setPicked(id); setDrawer(true); setEntryChoice(null); go('procurement', id); }} onSupplier={id => go('suppliers', id)} onClearFilter={() => setQuery('')} />
+        onPurchase={id => { setRfqTab(false); setPicked(id); setDrawer(true); setEntryChoice(null); go('procurement', id); }} onSupplier={canSuppliers ? id => go('suppliers', id) : undefined} onClearFilter={() => setQuery('')} />
     </> : <>
     <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
       { value: 'all', label: '全部', count: stageCount('all'), color: 'var(--mist-ink-2)' },
@@ -1188,7 +1188,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       { label: '转给其他供应商', onClick: onTransfer, reason: transferReason, hidden: !can || p.state !== 'approved' || stage === 'done' || activeReceipts.length > 0 },
       // 交付后由采购发起结算（按实收），财务复核确认后才能关联票据付款。
       { label: '提交结算', icon: FileSignature, onClick: () => onSettle?.(), primary: stage === 'done' && !settled.length, hidden: !onSettle || p.state !== 'approved' || p.received <= 0 || finalSt },
-      { label: '查看预付去向', onClick: onPayables, hidden: p.state !== 'cancelled' || !(prepay.plans.length || prepay.moves.length || p.cancellation?.prepaid) },
+      { label: '查看预付去向', onClick: onPayables, hidden: !canOpenPayables || p.state !== 'cancelled' || !(prepay.plans.length || prepay.moves.length || p.cancellation?.prepaid) },
       { label: '删除', icon: Trash2, onClick: onDelete, reason: writeReason || purchaseDeleteBlocker(state, p) || false, hidden: !can || p.state !== 'cancelled', hoverOnly: true },
     ]} />
     {isGroup && <DetailBlock title={groupShowPrice ? ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${formatSafeMinor(groupTotalMinor)} ${p.currency}）` : ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项）`}>

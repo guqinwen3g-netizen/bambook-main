@@ -166,7 +166,7 @@ function referencesVisible(value: any, known: Set<string>, visible: Set<string>,
   return true;
 }
 function scopeReadable(actor: TokenPayload, scope: string): boolean {
-  if (scope === 'ai:chat' || scope === 'relations:admin') return hasScope(actor, scope);
+  if (scope === 'ai:chat' || scope.endsWith(':admin')) return hasScope(actor, scope as any);
   if (scope === MIST_LOGISTICS_DUTY) return hasScope(actor, 'shipments:read');
   return hasScope(actor, (scope.split(':')[0] + ':read') as any);
 }

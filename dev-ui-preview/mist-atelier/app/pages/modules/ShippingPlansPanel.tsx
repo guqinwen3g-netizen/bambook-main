@@ -662,7 +662,7 @@ export function ShippingPlansPanel({
     openEditor({ presetLines });
   };
 
-  const cancelUnsaved = useUnsavedGuard({ dirty: !!cancelTarget && cancelReason.trim().length > 0 });
+  const cancelUnsaved = useUnsavedGuard({ dirty: !pending && !!cancelTarget && cancelReason.trim().length > 0 });
   const requestCloseCancel = () => {
     if (cancelBusy || cancelBusyRef.current) return;
     cancelUnsaved.guard(() => {
@@ -1269,7 +1269,7 @@ function ShippingPlanEditorDialog({
   );
   const initialSnapshotRef = React.useRef<string | null>(null);
   if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
-  const unsaved = useUnsavedGuard({ dirty: currentSnapshot !== initialSnapshotRef.current });
+  const unsaved = useUnsavedGuard({ dirty: !pending && currentSnapshot !== initialSnapshotRef.current });
   const requestClose = () => {
     if (!busy && !busyRef.current) unsaved.guard(onClose);
   };

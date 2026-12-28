@@ -307,8 +307,8 @@ export function FabricCostCalculatorPanel({
   const [savedSnapshot, setSavedSnapshot] = React.useState<{ id: string; code: string } | null>(null);
   const [viewingSnapshotId, setViewingSnapshotId] = React.useState<string>('');
   const [calcDirty, setCalcDirty] = React.useState(false);
-  const calcUnsaved = useUnsavedGuard({ dirty: calcDirty && !savedSnapshot });
-  const workspaceKey = `${session.user?.id || ''}:${w.workspace?.id || ''}`;
+  const calcUnsaved = useUnsavedGuard({ dirty: calcDirty && !savedSnapshot && !w.pending });
+  const workspaceKey = `${session.sessionKey || ''}:${session.user?.id || ''}:${w.workspace?.id || ''}`;
   const validRevision = (revision: unknown): number | undefined =>
     typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
   const aliveRef = React.useRef(true);
@@ -1597,7 +1597,7 @@ export function FabricCostStandardsPanel() {
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [matDeleteTarget, setMatDeleteTarget] = React.useState<FabricCostMaterial | null>(null);
-  const workspaceKey = `${session.user?.id || ''}:${w.workspace?.id || ''}`;
+  const workspaceKey = `${session.sessionKey || ''}:${session.user?.id || ''}:${w.workspace?.id || ''}`;
   const aliveRef = React.useRef(true);
   const activeWorkspaceRef = React.useRef(workspaceKey);
   const busyRef = React.useRef<symbol | null>(null);
@@ -1871,8 +1871,8 @@ export function FabricCostStandardsPanel() {
   const [stdDraft, setStdDraft] = React.useState<StandardEditorDraft>(() => blankStandardDraft(today));
   const [stdInitialSnapshot, setStdInitialSnapshot] = React.useState('');
 
-  const matDirty = matOpen && JSON.stringify(matDraft) !== matInitialSnapshot;
-  const stdDirty = stdOpen && JSON.stringify(stdDraft) !== stdInitialSnapshot;
+  const matDirty = matOpen && !w.pending && JSON.stringify(matDraft) !== matInitialSnapshot;
+  const stdDirty = stdOpen && !w.pending && JSON.stringify(stdDraft) !== stdInitialSnapshot;
   const matUnsaved = useUnsavedGuard({ dirty: matDirty });
   const stdUnsaved = useUnsavedGuard({ dirty: stdDirty });
 

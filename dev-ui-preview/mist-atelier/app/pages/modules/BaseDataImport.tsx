@@ -347,12 +347,13 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const importLockRef = React.useRef<RevisionLockSnapshot | null>(null);
   const mountedRef = React.useRef(true);
   const workspaceId = workspace.workspace?.id;
-  const workspaceIdRef = React.useRef(workspaceId);
+  const scopeKey = `${session?.sessionKey ?? ''}:${session?.user?.id ?? ''}:${workspaceId ?? ''}`;
+  const scopeKeyRef = React.useRef(scopeKey);
   const aiScope = `${session?.sessionKey ?? ''}:${workspaceId ?? ''}`;
   const revLock = useRevisionLock(aiScope, validRevision(workspace.workspace?.revision), () => {
     importLockRef.current = null;
   });
-  const unsaved = useUnsavedGuard({ dirty: open && !!parsed && doneCount === null && !busy });
+  const unsaved = useUnsavedGuard({ dirty: open && !!parsed && doneCount === null && !busy && !workspace.pending });
   const aiStorageScope = stableAssistantStorageScope(session?.user?.id != null ? String(session.user.id) : '', workspaceId);
   const conversation = useAssistantConversation(aiScope, aiStorageScope);
   const canAiChat = Boolean(session?.hasPermission?.('ai:chat') && nav?.go);
@@ -365,8 +366,8 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     }
   }, [workspace.dismissError]);
   React.useEffect(() => {
-    if (workspaceIdRef.current === workspaceId) return;
-    workspaceIdRef.current = workspaceId;
+    if (scopeKeyRef.current === scopeKey) return;
+    scopeKeyRef.current = scopeKey;
     opEpochRef.current++;
     chooseEpochRef.current++;
     downloadEpochRef.current++;
@@ -381,7 +382,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     setDoneCount(null);
     setBusy(false);
     setDownloading(false);
-  }, [workspaceId]);
+  }, [scopeKey]);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -436,36 +437,36 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   };
   const handleDownloadTemplate = async () => {
     if (downloading) return;
-    const boundWorkspace = workspaceIdRef.current;
+    const boundScope = scopeKeyRef.current;
     const token = ++downloadEpochRef.current;
     setDownloading(true);
     clearDrawerError();
     try {
       await downloadBaseDataTemplate(kind);
     } catch (problem) {
-      if (mountedRef.current && downloadEpochRef.current === token && workspaceIdRef.current === boundWorkspace) {
+      if (mountedRef.current && downloadEpochRef.current === token && scopeKeyRef.current === boundScope) {
         setError(problem instanceof Error && problem.message ? problem.message : '模板下载失败');
       }
     } finally {
-      if (mountedRef.current && downloadEpochRef.current === token && workspaceIdRef.current === boundWorkspace) {
+      if (mountedRef.current && downloadEpochRef.current === token && scopeKeyRef.current === boundScope) {
         setDownloading(false);
       }
     }
   };
   const choose = async (file?: File) => {
     if (!file) return;
-    const boundWorkspace = workspaceIdRef.current;
+    const boundScope = scopeKeyRef.current;
     const token = ++chooseEpochRef.current;
     setLastFile(file);
     clearDrawerError(); setDoneCount(null);
     try {
       const next = await readImportFile(kind, file);
-      if (!mountedRef.current || chooseEpochRef.current !== token || workspaceIdRef.current !== boundWorkspace) return;
+      if (!mountedRef.current || chooseEpochRef.current !== token || scopeKeyRef.current !== boundScope) return;
       importLockRef.current = revLock.capture();
       unsaved.restore();
       setParsed(next);
     } catch (problem) {
-      if (!mountedRef.current || chooseEpochRef.current !== token || workspaceIdRef.current !== boundWorkspace) return;
+      if (!mountedRef.current || chooseEpochRef.current !== token || scopeKeyRef.current !== boundScope) return;
       setParsed(null);
       setError(problem instanceof Error ? problem.message : '文件读取失败');
     }
@@ -501,13 +502,13 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       const runOpts = expectedRevision !== undefined ? { expectedRevision } : undefined;
       const receipt = await (runOpts ? workspace.run(cmd, runOpts) : workspace.run(cmd));
       if (snap) revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
-      if (opEpochRef.current !== token) return;
+      if (!mountedRef.current || opEpochRef.current !== token) return;
       const count = (receipt as { result?: { imported?: number } })?.result?.imported ?? parsed.rows.length;
       importLockRef.current = null;
       unsaved.release();
       setDoneCount(count); setParsed(null);
     } catch (problem) {
-      if (opEpochRef.current === token) {
+      if (mountedRef.current && opEpochRef.current === token) {
         const message = problem instanceof Error ? problem.message : '导入未完成';
         setError(message);
         const isPending = Boolean((problem as { mistPendingCommand?: unknown })?.mistPendingCommand);

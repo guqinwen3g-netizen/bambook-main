@@ -490,6 +490,8 @@ function voidOrder(root:MistState,p:{orderId:string;reason:string},context:MistC
  if((root.letterOfCredits||[]).some(lc=>!lc.cancelled&&lc.orderIds.includes(order.id)))fail('订单已有有效信用证，请先注销后再作废','PRECONDITION');
  if((root.sampleRequests||[]).some(r=>r.state!=='cancelled'&&r.orderId===order.id))fail('订单已有未取消的索样申请，请先取消后再作废','PRECONDITION');
  if((root.fulfillment?.purchases||[]).some(po=>po.state!=='cancelled'&&po.orderId===order.id))fail('订单已有未取消的采购单，请先取消后再作废','PRECONDITION');
+ if((((root as unknown as {rfqs?:Array<{orderId?:string;state?:string}>}).rfqs)||[]).some(r=>r.state!=='cancelled'&&r.orderId===order.id))fail('订单已有未取消的询价单，请先取消后再作废','PRECONDITION');
+ if((((root as unknown as {orderCosts?:{expenses?:Array<{orderId?:string;voided?:unknown;shares?:Array<{orderId?:string}>}>}}).orderCosts?.expenses)||[]).some(e=>!e.voided&&(e.orderId===order.id||(Array.isArray(e.shares)&&e.shares.some(sh=>sh.orderId===order.id)))))fail('订单已有未作废的订单费用，请先作废费用后再作废订单','PRECONDITION');
  const reason=text(p.reason,'作废原因',true,500);
  g.status='void';g.termination={kind:'void',reason,at:context.now,byId:context.actorId||'',byName:context.actorName};delete g.changeDraft;
  order.state='已作废';order.tone='neutral';
@@ -520,12 +522,26 @@ function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected'
  if(!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
  if(order.replacementSource&&p.decision==='approved')fail('补发订单不能单独取消','PRECONDITION');
- if(p.decision==='approved'){const blockers=orderCancelBlockers(root,order);if(blockers.length)fail(`${blockers.join('；')}，${ORDER_CANCEL_ALTERNATIVE}；请退回本申请`,'CONFLICT');}
+ if(p.decision==='approved'){
+  const blockers=orderCancelBlockers(root,order);if(blockers.length)fail(`${blockers.join('；')}，${ORDER_CANCEL_ALTERNATIVE}；请退回本申请`,'CONFLICT');
+ }
  if(effective.fallbackActive&&!c!.reviewerIds.includes(context.actorId))c!.reviewerIds=[...c!.reviewerIds,context.actorId];
  c!.status=p.decision;c!.decidedBy=context.actorId;c!.decidedName=context.actorName;c!.decidedAt=context.now;c!.note=note;
  let created=0;
  if(p.decision==='approved'){
   g.status='cancelled';g.termination={kind:'cancelled',reason:c!.reason,at:context.now,byId:context.actorId,byName:context.actorName};delete g.changeDraft;order.state='已取消';order.tone='bad';
+  // 订单取消后同步关闭条目上挂起的结案/超量出运审批，避免已取消订单在审批中心永久残留无法处理的待审任务。
+  for(const line of root.orderLines as ClosableLine[]){
+   if(line.orderId!==order.id)continue;
+   if(line.closure?.status==='pending'){
+    line.closure.status='rejected';line.closure.decidedBy=context.actorId;line.closure.decidedName=context.actorName;line.closure.decidedAt=context.now;line.closure.note='订单已取消，原申请自动失效';
+   }
+   for(const overShip of line.overShips||[]){
+    if(overShip.status==='pending'){
+     overShip.status='rejected';overShip.decidedBy=context.actorId;overShip.decidedName=context.actorName;overShip.decidedAt=context.now;overShip.note='订单已取消，原申请自动失效';
+    }
+   }
+  }
   // ord33：批准取消时冻结尚未生效的采购草稿 / 退回单，关闭尚未开工（未登记进度与完工）的生产分支；
   // 仅含本单条目的活跃出运计划自动取消，含其他订单的拼单计划保留并派发核对调整待办；已生效的采购与已开工生产仍由负责人逐条处理。
   let voidedPurchases=0,closedBranches=0,cancelledPlans=0,releasedReservations=0;

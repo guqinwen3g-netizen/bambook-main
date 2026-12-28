@@ -102,7 +102,13 @@ function assertRfqSourceOpen(root: Root, r: MistRfq) {
     const dev = root.devs.find(d => d.id === r.devId) || fail('开发案不存在', 'NOT_FOUND');
     if (dev.closure) fail('开发案已结案，不能再询价', 'PRECONDITION');
   }
-  if (r.orderId) assertMistOrderOpen(root, r.orderId);
+  if (r.orderId) {
+    assertMistOrderOpen(root, r.orderId);
+    if (r.lineId) {
+      const line = root.orderLines.find(l => l.id === r.lineId && l.orderId === r.orderId) || fail('订单条目不存在', 'NOT_FOUND');
+      assertOrderLineOpen(line);
+    }
+  }
 }
 function supplierOk(root: Root, id: string, today: string) {
   const s = root.market.suppliers.find(x => x.id === id) || fail('供应商不存在', 'NOT_FOUND');

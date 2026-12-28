@@ -650,6 +650,12 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
       localStorage.removeItem('bambook.device.locale');
     }
 
+    // Wave AB1 P1-7: stale 409 locks Save and lets user close cleanly without unsaved guard before reopening
+    expect((getByRole(document.body, 'button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => getByRole(document.body, 'button', { name: '取消' }).click());
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    await act(async () => getByRole(document.body, 'button', { name: '修改部门' }).click());
+
     // Generic 409 without reopen hint renders a separate refresh notice banner without altering the error string
     mocks.updateDepartment.mockRejectedValueOnce(new OrganizationRequestError('版本冲突', 409));
     await act(async () => {
@@ -659,6 +665,7 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
     expect(document.body.textContent).toContain('版本冲突');
     expect(document.body.textContent).toContain('资料已刷新，请关闭后重新打开。');
     expect(document.body.textContent).not.toContain('。；');
+    expect((getByRole(document.body, 'button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('W142 Pack C: passes expectedUpdatedAt for team edit, dept retire, and team dissolve; handles 409 refresh recovery and old mocks without updatedAt', async () => {

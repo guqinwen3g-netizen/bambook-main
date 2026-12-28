@@ -218,6 +218,12 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
       }
       if (!hasManagementRole(roles)) {
         await tx.team.updateMany({ where: { leaderId: input.userId, department: { companyId: input.companyId } }, data: { leaderId: null } });
+        if (typeof (tx as any).teamMember?.updateMany === 'function') {
+          await (tx as any).teamMember.updateMany({
+            where: { userId: input.userId, role: 'leader', leftAt: null, team: { department: { companyId: input.companyId } } },
+            data: { role: 'member' },
+          });
+        }
         await tx.department.updateMany({ where: { companyId: input.companyId, headId: input.userId }, data: { headId: null } });
       }
     }

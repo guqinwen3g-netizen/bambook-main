@@ -27,6 +27,7 @@ import { useRecordAttachment, choiceField, choices, emptyOption, exportRecords, 
 import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen, useTablePagination } from './pageKit';
 import { COMMON_COLORS, FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, GARMENT_SINGLE_SIZES, SAMPLE_FORMS, localizedUnitOptions } from '../../runtime/tradeOptions';
+import { View as AppView } from '../../../../../types';
 import { SampleRequests } from './SampleRequests';
 import { manualLinkFields,newManualLinks,changedManualLinks,manualLinkInitial,ManualSampleLinksView,manualSampleReview } from './SampleManualLinks';
 import { readSampleRequests } from '../../../../../server/src/shared/mistSampleRequests';
@@ -832,7 +833,7 @@ export function SamplesPage() {
     const source = sample.source; if (source.kind !== 'version' && source.kind !== 'orderLine' || !state) return;
     const existing = state.fulfillment.qcTasks.find(task => task.sampleId === sample.id);
     const qcTarget = sample.role === 'shipping' && sample.shipmentId ? { section: 'shipment:' + sample.shipmentId, productionId: source.kind === 'orderLine' ? source.productionId : undefined } : { section: 'sample', ...(source.kind === 'orderLine' ? { orderLineId: source.lineId, productionId: source.productionId } : { versionId: source.versionId }) };
-    if (existing) { go('qc-workbench', existing.id, qcTarget); return; }
+    if (existing) { if (session.canAccessView && !session.canAccessView(AppView.QcWorkbench)) return; go('qc-workbench', existing.id, qcTarget); return; }
     const expectedRevision = workspace?.revision;
     const boundScope = scopeKey;
     const boundEpoch = scopeEpochRef.current;
@@ -937,6 +938,8 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
 }) {
   const locale = useInterfaceLanguage();
   const { go } = useNav(), session = useMistSession();
+  const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
+  const canProduction = canOpenView(AppView.ProductionBoard), canProcurement = canOpenView(AppView.Procurement), canShipments = canOpenView(AppView.Shipments), canQcView = canOpenView(AppView.QcWorkbench);
   const primary = row.primary, status = rowStatusById.get(row.id) ?? rowStatusFromFacts(row, factsBySampleId);
   const shipment = primary.shipmentId ? sampleIndex.shipmentById.get(primary.shipmentId) : undefined;
   const sourceProductionId = primary.source.kind === 'orderLine' ? primary.source.productionId : undefined;
@@ -969,11 +972,11 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill>{formatSampleCategoryLabel(primary.category)}</Pill><Pill tone={status.tone}>{uiText(status.label)}</Pill>{primary.role && <Pill tone="accent">{uiText(fulfillmentSampleRoleLabel(primary.role))}</Pill>}</div>
     <Facts items={[
       { label: '来源', value: <SourceLink source={primary.source} sampleId={primary.id} /> },
-      ...(prod ? [{ label: '生产单', value: <TextLink preserveLabel onClick={() => go('production-board', undefined, { productionId: prod.id, orderLineId: prod.lineId })}><Mono>{prod.code}</Mono>{prod.factory ? ` · ${prod.factory}` : ''}</TextLink> }] : []),
-      ...(po ? [{ label: '对应采购', value: <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> }] : []),
+      ...(prod ? [{ label: '生产单', value: canProduction ? <TextLink preserveLabel onClick={() => go('production-board', undefined, { productionId: prod.id, orderLineId: prod.lineId })}><Mono>{prod.code}</Mono>{prod.factory ? ` · ${prod.factory}` : ''}</TextLink> : <span><Mono>{prod.code}</Mono>{prod.factory ? ` · ${prod.factory}` : ''}</span> }] : []),
+      ...(po ? [{ label: '对应采购', value: canProcurement ? <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> : <Mono>{po.code}</Mono> }] : []),
       ...(primary.source.kind==='developmentIncoming'&&primary.incoming?[{label:'实际收样日',value:primary.incoming.receivedAt}]:[]),
       { label: row.shelf === 'fabric' ? '样品数' : '规格', value: row.shelf === 'fabric' ? `${row.samples.length}` : [primary.size, primary.color].filter(Boolean).join(' · ') || uiText('未记录') },
-      ...(shipment ? [{ label: '出运批次', value: <TextLink onClick={()=>go('shipments',shipment.id,{detail:'full'})}><Mono>{shipment.code}</Mono></TextLink> }] : []),
+      ...(shipment ? [{ label: '出运批次', value: canShipments ? <TextLink onClick={()=>go('shipments',shipment.id,{detail:'full'})}><Mono>{shipment.code}</Mono></TextLink> : <Mono>{shipment.code}</Mono> }] : []),
       ...(row.samples.length===1?[{ label: '登记', value: shortWhen(primary.createdAt) }]:[]),
     ]} />
     <DevelopmentReferenceBacklinks state={state} sampleIds={row.samples.map(sample=>sample.id)}/>
@@ -1004,7 +1007,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
           ]} />;
         })()}
         {(() => {
-          const showQc = (sample.source.kind === 'version'||sample.source.kind==='orderLine') && (sampleQcTasks.length > 0 || session.hasPermission(sample.source.kind==='version'?'products:write':'orders:write'));
+          const showQc = (sample.source.kind === 'version'||sample.source.kind==='orderLine') && ((sampleQcTasks.length > 0 && canQcView) || session.hasPermission(sample.source.kind==='version'?'products:write':'orders:write'));
           const showEdit = row.samples.length>1&&can;
           return (showQc || showEdit) ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>
             {showQc && <Button onClick={() => onQc(sample)}>{uiText("查看 / 发起本样品QC")}</Button>}

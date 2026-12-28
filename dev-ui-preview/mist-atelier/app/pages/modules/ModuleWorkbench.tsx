@@ -116,7 +116,7 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
   const mounted=React.useRef(true),lock=React.useRef(false),generation=React.useRef(0),prevSpec=React.useRef(spec);
   const handleUploadBusy=React.useCallback((next:boolean)=>{setUploadingCount(c=>Math.max(0,c+(next?1:-1)));},[]);
   const currentSnapshot=React.useMemo(()=>stableJson(values),[values]);
-  const dirty=!!spec&&!recovery.completed&&initialSnapshot!==null&&currentSnapshot!==initialSnapshot;
+  const dirty=!!spec&&!recovery.completed&&!pending&&!pendingCreate&&initialSnapshot!==null&&currentSnapshot!==initialSnapshot;
   const unsaved=useUnsavedGuard({dirty});
   React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;generation.current++;};},[]);
   React.useEffect(()=>{
@@ -139,9 +139,11 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
     if(!spec||disabled||lock.current)return;
     for(const f of visible){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()==='')){reportValidationError(f.type==='signature'?'请先手写签字':ui`请填写${uiText(f.label)}`);return;}const invalid=selectError(f,values[f.key],values);if(invalid){reportValidationError(invalid);return;}const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue){reportValidationError(fieldIssue);return;}}
     {const issue=spec.issue?.(values);if(issue){reportValidationError(issue);return;}}
+    const isBlank=(v:unknown)=>v===undefined||v===null||(typeof v==='string'&&v.trim()==='');
     const converted=applicableValues(spec,values);for(const f of visible)if(f.type==='number'){
-      if(converted[f.key]===''&&!fieldRequired(f,values))continue; const n=Number(converted[f.key]);
-      if(!Number.isFinite(n)||(f.min!==undefined&&n<f.min)||(f.max!==undefined&&n>f.max)){reportValidationError(ui`${uiText(f.label)}无效`);return;}converted[f.key]=n;
+      const val=converted[f.key];
+      if(isBlank(val)&&!fieldRequired(f,values))continue; const raw=typeof val==='string'?val.trim():val; const n=Number(raw);
+      if(raw===''||!Number.isFinite(n)||(f.min!==undefined&&n<f.min)||(f.max!==undefined&&n>f.max)){reportValidationError(ui`${uiText(f.label)}无效`);return;}converted[f.key]=n;
     }
     const run=++generation.current;lock.current=true;setBusy(true);clearError();
     const wasDirty=dirty;
@@ -299,7 +301,7 @@ export function ModuleEditorPage({spec,onClose}:{spec:ModuleEditorSpec;onClose:(
   const clearError=React.useCallback(()=>{setError('');setErrorKind('save');},[]);
   const reportValidationError=(message:string)=>{setError(message);setErrorKind('validate');};
   const reportSaveError=(message:string)=>{setError(message);setErrorKind('save');};
-  const unsaved=useUnsavedGuard({dirty:dirty&&!recovery.completed});
+  const unsaved=useUnsavedGuard({dirty:dirty&&!recovery.completed&&!workspace.pending&&!workspace.pendingCreate});
   const specKey=React.useMemo(()=>JSON.stringify([spec.title,spec.initialValues]),[spec.title,spec.initialValues]);
   const live=React.useRef(true),lock=React.useRef(false),generation=React.useRef(0),prevSpecKey=React.useRef(specKey);
   const handleUploadBusy=React.useCallback((next:boolean)=>{setUploadingCount(c=>Math.max(0,c+(next?1:-1)));},[]);
@@ -322,8 +324,9 @@ export function ModuleEditorPage({spec,onClose}:{spec:ModuleEditorSpec;onClose:(
   const uploading=uploadingCount>0;
   const current=groups[shownStep],last=shownStep===groups.length-1,blocked=busy||uploading||workspace.saving||!!workspace.pending||!!workspace.pendingCreate||recovery.completed;
   const stepRef=useEditorStepFocus(shownStep);
-  const validate=(fields:ModuleField[])=>{for(const f of fields){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()===''))return f.type==='signature'?'请先手写签字':ui`请填写${uiText(f.label)}`;const invalid=selectError(f,values[f.key],values);if(invalid)return invalid;if(f.type==='number'&&values[f.key]!==''&&values[f.key]!==undefined&&(!Number.isFinite(Number(values[f.key]))||(f.min!==undefined&&Number(values[f.key])<f.min)||(f.max!==undefined&&Number(values[f.key])>f.max)))return ui`${uiText(f.label)}无效`;const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue)return fieldIssue;}return spec.issue?.({...spec.initialValues,...values})||'';};
-  const save=async()=>{if(blocked||lock.current)return;const problem=validate(visible);if(problem){reportValidationError(problem);return;}const run=++generation.current;lock.current=true;setBusy(true);clearError();const converted=applicableValues(spec,values);for(const f of visible)if(f.type==='number'&&values[f.key]!==''&&values[f.key]!==undefined)converted[f.key]=Number(values[f.key]);unsaved.release();try{await spec.submit(converted);if(live.current&&run===generation.current){setDirty(false);onClose();toast('已保存');}}catch(e){if(live.current&&run===generation.current){unsaved.restore();recovery.failed(e);reportSaveError(e instanceof Error?e.message:'保存未完成');}}finally{if(live.current&&run===generation.current){lock.current=false;setBusy(false);}}};
+  const isBlankNumber=(v:unknown)=>v===undefined||v===null||(typeof v==='string'&&v.trim()==='');
+  const validate=(fields:ModuleField[])=>{for(const f of fields){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()===''))return f.type==='signature'?'请先手写签字':ui`请填写${uiText(f.label)}`;const invalid=selectError(f,values[f.key],values);if(invalid)return invalid;if(f.type==='number'&&!isBlankNumber(values[f.key])){const raw=typeof values[f.key]==='string'?String(values[f.key]).trim():values[f.key];const n=Number(raw);if(!Number.isFinite(n)||(f.min!==undefined&&n<f.min)||(f.max!==undefined&&n>f.max))return ui`${uiText(f.label)}无效`;}const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue)return fieldIssue;}return spec.issue?.({...spec.initialValues,...values})||'';};
+  const save=async()=>{if(blocked||lock.current)return;const problem=validate(visible);if(problem){reportValidationError(problem);return;}const run=++generation.current;lock.current=true;setBusy(true);clearError();const converted=applicableValues(spec,values);for(const f of visible)if(f.type==='number'&&!isBlankNumber(values[f.key]))converted[f.key]=Number(typeof values[f.key]==='string'?String(values[f.key]).trim():values[f.key]);unsaved.release();try{await spec.submit(converted);if(live.current&&run===generation.current){setDirty(false);onClose();toast('已保存');}}catch(e){if(live.current&&run===generation.current){unsaved.restore();recovery.failed(e);reportSaveError(e instanceof Error?e.message:'保存未完成');}}finally{if(live.current&&run===generation.current){lock.current=false;setBusy(false);}}};
   const set=(key:string,v:ModuleValue)=>{setDirty(true);setValues(old=>{const next={...old,[key]:v};return spec.derive?{...next,...spec.derive(key,v,next)} as ModuleValues:next;});clearError();};
   const review=last&&!recovery.completed?spec.review?.(values,workspace.state,set):undefined;
   const requestClose=()=>{if(busy||uploading||lock.current)return;unsaved.guard(onClose);};

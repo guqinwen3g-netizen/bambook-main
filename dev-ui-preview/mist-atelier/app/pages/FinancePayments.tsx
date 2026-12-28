@@ -1,4 +1,4 @@
-import {PayableDialog as Dialog} from './PayableDialog';
+import {PayableDialog as Dialog, usePayableDialogPending} from './PayableDialog';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
 import {businessNow} from '../runtime/businessClock';
 /** 付款收尾：发票未到时按已确认结算先付（已付未收票）、系统上线前历史付款补登到计划、审批规则前的旧付款对应计划。
@@ -57,7 +57,8 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, al
       setInitialSnapshot(stableJson({ amount: nextAmount, reason: '' }));
     }
   }, [st.id, state]);
-  const unsaved = useUnsavedGuard({ dirty: stableJson({ amount, reason }) !== initialSnapshot });
+  const pendingRecovery = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && stableJson({ amount, reason }) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => {
@@ -96,7 +97,8 @@ export function BackfillDialog({ state, plan, busy, inFlight, allowed, failure, 
       setInitialSnapshot(stableJson({ amount: nextAmount, date: '', reference: '', billId: nextBillId, note: '', accountId: '' }));
     }
   }, [plan.id, plan.stage, plan.available, state]);
-  const unsaved = useUnsavedGuard({ dirty: stableJson({ amount, date, reference, billId, note, accountId }) !== initialSnapshot });
+  const pendingRecovery = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && stableJson({ amount, date, reference, billId, note, accountId }) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => {
@@ -142,7 +144,8 @@ export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, failur
       setInitialSnapshot(stableJson({ planId: nextPlanId, note: '' }));
     }
   }, [payment.id, payment, state]);
-  const unsaved = useUnsavedGuard({ dirty: stableJson({ planId, note }) !== initialSnapshot });
+  const pendingRecovery = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && stableJson({ planId, note }) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => { if (busy || !allowed || !options.length) return; if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, r => { unsaved.release(); onDone(r); }); };

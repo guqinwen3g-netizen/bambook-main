@@ -11,7 +11,10 @@ const valid = (key: DeviceKey, value: unknown) => key === 'locale' ? ['system', 
 function invalidateFromStorage(event: StorageEvent) {
   if (event.key === null) {
     cache.clear();
-    for (const k of Object.keys(DEFAULTS) as DeviceKey[]) delete transient[k];
+    for (const k of Object.keys(DEFAULTS) as DeviceKey[]) {
+      delete transient[k];
+      window.dispatchEvent(new CustomEvent(EVENT, { detail: k }));
+    }
     return;
   }
   if (event.key.startsWith(PREFIX)) {
@@ -19,6 +22,7 @@ function invalidateFromStorage(event: StorageEvent) {
     if (key in DEFAULTS) {
       cache.delete(key);
       delete transient[key];
+      window.dispatchEvent(new CustomEvent(EVENT, { detail: key }));
     }
   }
 }

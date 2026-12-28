@@ -91,11 +91,13 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       runLock.current = false;
     };
   }, []);
+  const [formConflict, setFormConflict] = React.useState(false);
   const currentFormSnapshot = React.useMemo(() => (form ? formSnapshot(form) : null), [form]);
-  const dirty = Boolean(form && initialFormSnapshot !== null && currentFormSnapshot !== initialFormSnapshot);
+  const dirty = Boolean(form && !formConflict && initialFormSnapshot !== null && currentFormSnapshot !== initialFormSnapshot);
   const unsaved = useUnsavedGuard({ dirty });
   const openForm = (next: Form) => {
     if (busy || submitLock.current || runLock.current) return;
+    setFormConflict(false);
     setFormError('');
     setRefreshNotice('');
     setForm(next);
@@ -107,6 +109,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     submitLock.current = false;
     runLock.current = false;
     setBusy(false);
+    setFormConflict(false);
     setForm(null);
     setInitialFormSnapshot(null);
     setFormError('');
@@ -148,6 +151,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     setError('');
     setData(null);
     setOpen(null);
+    setFormConflict(false);
     setForm(null);
     setInitialFormSnapshot(null);
     setFormError('');
@@ -324,6 +328,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       // finally 按 submitSeq 校验归属，避免旧刷新结束后误释放新一轮提交锁。
       setRefreshNotice('');
       if (isEditingEntity && staleConflict) {
+        setFormConflict(true);
         if (seq === submitSeq.current) {
           submitLock.current = false;
           if (aliveRef.current) setBusy(false);
@@ -470,18 +475,18 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     </Drawer>
 
     <Drawer open={!!form} onClose={requestCloseForm} title={uiText(form?.kind === 'dept' ? (form.id ? '修改部门' : '新建部门') : form?.id ? '修改小组' : '新建小组')}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} disabled={loading} onClick={() => void submit()}>{uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseForm}>{uiText("取消")}</Button></div>}>
+      footer={<div className="mist-row"><Button variant="primary" loading={busy} disabled={loading || formConflict} onClick={() => void submit()}>{uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseForm}>{uiText("取消")}</Button></div>}>
       {form && <>
         {formError && <Banner tone="bad" title={uiText("未保存")} preserveText>{uiText(formError)}</Banner>}
         {refreshNotice && <Banner tone="warn" title={uiText(refreshNotice)} preserveTitle />}
         {form.kind === 'dept' ? <FormGrid>
-          <Field label={uiText("部门名称")} required full><TextInput maxLength={100} value={form.name} disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
-          {canAssignHead&&<Field label={uiText('部门负责人')} full hint={headHint||undefined}><Select aria-label={uiText('部门负责人')} value={form.headId} disabled={busy} placeholder={uiText('未指定')} options={headOptions} onChange={e=>setForm({...form,headId:e.target.value})}/></Field>}
-          <Field group label={uiText("业务属性")} full hint={uiText("影响本部门全部成员")}><div className="mist-col">{BUSINESS_ATTRIBUTES.map(a => <Checkbox key={a.value} label={uiText(a.label)} checked={form.attributes.includes(a.value)} disabled={busy} onChange={on => setForm({ ...form, attributes: on ? [...form.attributes, a.value] : form.attributes.filter(v => v !== a.value) })} />)}</div></Field>
+          <Field label={uiText("部门名称")} required full><TextInput maxLength={100} value={form.name} disabled={busy || formConflict} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
+          {canAssignHead&&<Field label={uiText('部门负责人')} full hint={headHint||undefined}><Select aria-label={uiText('部门负责人')} value={form.headId} disabled={busy || formConflict} placeholder={uiText('未指定')} options={headOptions} onChange={e=>setForm({...form,headId:e.target.value})}/></Field>}
+          <Field group label={uiText("业务属性")} full hint={uiText("影响本部门全部成员")}><div className="mist-col">{BUSINESS_ATTRIBUTES.map(a => <Checkbox key={a.value} label={uiText(a.label)} checked={form.attributes.includes(a.value)} disabled={busy || formConflict} onChange={on => setForm({ ...form, attributes: on ? [...form.attributes, a.value] : form.attributes.filter(v => v !== a.value) })} />)}</div></Field>
         </FormGrid> : <FormGrid>
-          <Field label={uiText("小组名称")} required><TextInput maxLength={100} value={form.name} disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
-          <Field label={uiText("所属部门")} required><Select aria-label={uiText("所属部门")} value={form.departmentId} disabled={busy || !!form.id} placeholder={uiText("选择部门")} onChange={e => setForm({ ...form, departmentId: e.target.value })} options={departmentOptions(data?.departments ?? [])} /></Field>
-          <Field label={uiText("说明")} full><TextArea maxLength={200} value={form.description} disabled={busy} onChange={e => setForm({ ...form, description: e.target.value })} /></Field>
+          <Field label={uiText("小组名称")} required><TextInput maxLength={100} value={form.name} disabled={busy || formConflict} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
+          <Field label={uiText("所属部门")} required><Select aria-label={uiText("所属部门")} value={form.departmentId} disabled={busy || formConflict || !!form.id} placeholder={uiText("选择部门")} onChange={e => setForm({ ...form, departmentId: e.target.value })} options={departmentOptions(data?.departments ?? [])} /></Field>
+          <Field label={uiText("说明")} full><TextArea maxLength={200} value={form.description} disabled={busy || formConflict} onChange={e => setForm({ ...form, description: e.target.value })} /></Field>
         </FormGrid>}
       </>}
     </Drawer>

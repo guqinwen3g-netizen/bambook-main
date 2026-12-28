@@ -193,7 +193,10 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
       const hasOrigin = typeof req.headers.origin === 'string' && req.headers.origin.length > 0;
       const methodUpper = req.method.toUpperCase();
       const stateChanging = methodUpper !== 'GET' && methodUpper !== 'HEAD' && methodUpper !== 'OPTIONS';
-      if (!publicOriginAllowed(requestHost, req.headers.origin) || (!hasOrigin && stateChanging && req.headers.referer && !publicOriginAllowed(requestHost, req.headers.referer))) {
+      const refererOrigin = !hasOrigin && stateChanging && typeof req.headers.referer === 'string' && req.headers.referer.length > 0
+        ? (() => { try { return new URL(req.headers.referer).origin; } catch { return 'null'; } })()
+        : undefined;
+      if (!publicOriginAllowed(requestHost, req.headers.origin) || (refererOrigin !== undefined && !publicOriginAllowed(requestHost, refererOrigin))) {
         res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'PUBLIC_ORIGIN_DENIED', message: '请从当前入口操作。' });
         return;
       }

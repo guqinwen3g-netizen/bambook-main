@@ -126,6 +126,7 @@ export function OrderListPage() {
   const { state, loading, error, refresh, workspace } = useMistWorkspace();
   const session = useMistSession(), canWrite = session.hasPermission('orders:write');
   const filterScopeKey = `${session.user?.id || 'anon'}:${workspace?.id || 'default'}`;
+  const filterResetKey = `${session.sessionKey}:${filterScopeKey}`;
   const [tab, setTab] = React.useState<'garment' | 'fabric'>(() => route.section === 'fabric' ? 'fabric' : route.section === 'garment' ? 'garment' : (preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || 'garment'));
   const [filterDraft, setFilterDraft] = React.useState<OrderListFilterDraft>(() => readOrderListFilters(filterScopeKey));
   const [sort, setSort] = React.useState<DataTableSort | null>(null);
@@ -137,19 +138,19 @@ export function OrderListPage() {
   const [createOpen, setCreateOpen] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
   const allOrders = state?.orders ?? EMPTY_ORDERS;
-  const prevFilterScopeRef = React.useRef(filterScopeKey);
+  const prevFilterResetRef = React.useRef(filterResetKey);
   const ready = Boolean(state) && !loading;
   React.useEffect(() => {
-    if (prevFilterScopeRef.current !== filterScopeKey) {
-      prevFilterScopeRef.current = filterScopeKey;
+    if (prevFilterResetRef.current !== filterResetKey) {
+      prevFilterResetRef.current = filterResetKey;
       setFilterDraft(readOrderListFilters(filterScopeKey));
       setSort(null);
       setCreateOpen(false);
       setImportOpen(false);
-    } else if (ready) {
+    } else if (ready && session.user?.id) {
       writeOrderListFilters(filterScopeKey, filterDraft);
     }
-  }, [filterScopeKey, filterDraft, ready]);
+  }, [filterResetKey, filterScopeKey, filterDraft, ready, session.user?.id]);
   React.useEffect(() => {
     if (!canWrite) {
       setCreateOpen(false);

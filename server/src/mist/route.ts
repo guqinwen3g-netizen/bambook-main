@@ -874,7 +874,10 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       const hasOrigin = typeof req.headers.origin === 'string' && req.headers.origin.length > 0;
       const methodUpper = req.method.toUpperCase();
       const stateChanging = methodUpper !== 'GET' && methodUpper !== 'HEAD' && methodUpper !== 'OPTIONS';
-      if (!publicOriginAllowed(host, req.headers.origin) || (!hasOrigin && stateChanging && req.headers.referer && !publicOriginAllowed(host, req.headers.referer))) {
+      const refererOrigin = !hasOrigin && stateChanging && typeof req.headers.referer === 'string' && req.headers.referer.length > 0
+        ? (() => { try { return new URL(req.headers.referer).origin; } catch { return 'null'; } })()
+        : undefined;
+      if (!publicOriginAllowed(host, req.headers.origin) || (refererOrigin !== undefined && !publicOriginAllowed(host, refererOrigin))) {
         res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'PUBLIC_ORIGIN_DENIED', message: '请从当前入口操作。' });
         return;
       }

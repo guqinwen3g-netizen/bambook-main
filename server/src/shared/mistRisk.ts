@@ -436,14 +436,8 @@ function optionalDay(v: unknown, label: string) { if (v === undefined || v === '
 function find(rows: RiskRecord[], id: string) { const r = rows.find(x => x.id === id); if (!r) fail('风险不存在', 'NOT_FOUND'); return r!; }
 /** 处理权（前后端同口径）：持风险写权限者（主管、财务等）不限来源；其他账号只能处理来源为本人客户 / 订单、且持有对应现有写权限的风险。 */
 export type RiskHandleAccess = { all?: boolean; orders?: boolean; customers?: boolean };
-function handleRefusal(root: MistState, c: MistContext, kind: RiskSourceKind, id: string): string | false {
-  const a = c.authority?.risk; if (!a) return '当前账号没有风险处理权限'; if (a.all) return false;
-  return riskOwnRefusal(riskBusinessOwner(root, kind, id), c.actorId, a);
-}
-export function riskHandleBlocker(root: MistState | null, row: RiskRecord, actorId: string | undefined, access: RiskHandleAccess | undefined): string | false {
-  const src = riskSource(root, row);
-  const why = !src ? '风险来源未记录' : !access ? '当前账号没有风险处理权限' : access.all ? false : riskOwnRefusal(riskBusinessOwner(root, src.kind, src.id), actorId, { orders: Boolean(access.orders), customers: Boolean(access.customers) });
-  const standaloneInvoice = src?.kind === 'invoice' && root ? (root.invoices || []).find(x => x.id === src.id) : undefined;
+function standaloneCustomerInvoiceContext(root: MistState | null, kind: RiskSourceKind | undefined, id: string | undefined) {
+  const standaloneInvoice = kind === 'invoice' && id && root ? (root.invoices || []).find(x => x.id === id) : undefined;
   const standaloneSampleOrderId = standaloneInvoice?.sampleRequestId && root
     ? (root.sampleRequests || []).find(r => r.id === standaloneInvoice.sampleRequestId)?.orderId
     : undefined;
@@ -454,6 +448,20 @@ export function riskHandleBlocker(root: MistState | null, row: RiskRecord, actor
         return cid ? (root.customers || []).find(x => x.id === cid) : undefined;
       })()
     : undefined;
+  return { standaloneInvoice, isStandaloneCustomerInvoice, standaloneCustomer };
+}
+function handleRefusal(root: MistState, c: MistContext, kind: RiskSourceKind, id: string): string | false {
+  const a = c.authority?.risk; if (!a) return '当前账号没有风险处理权限'; if (a.all) return false;
+  const { standaloneInvoice, isStandaloneCustomerInvoice, standaloneCustomer } = standaloneCustomerInvoiceContext(root, kind, id);
+  if (isStandaloneCustomerInvoice && standaloneInvoice?.sampleRequestId && standaloneCustomer?.ownerId) {
+    return riskOwnRefusal({ domain: 'customers', ownerId: standaloneCustomer.ownerId, owner: standaloneCustomer.owner || '' }, c.actorId, a);
+  }
+  return riskOwnRefusal(riskBusinessOwner(root, kind, id), c.actorId, a);
+}
+export function riskHandleBlocker(root: MistState | null, row: RiskRecord, actorId: string | undefined, access: RiskHandleAccess | undefined): string | false {
+  const src = riskSource(root, row);
+  const why = !src ? '风险来源未记录' : !access ? '当前账号没有风险处理权限' : access.all ? false : riskOwnRefusal(riskBusinessOwner(root, src.kind, src.id), actorId, { orders: Boolean(access.orders), customers: Boolean(access.customers) });
+  const { standaloneInvoice, isStandaloneCustomerInvoice, standaloneCustomer } = standaloneCustomerInvoiceContext(root, src?.kind, src?.id);
   if (!why) {
     // 已闭环的收费索样单保留历史申请人，但客户与风险均已移交他人后，原申请人不能再凭历史 requesterId 操作。
     if (!access?.all && isStandaloneCustomerInvoice && standaloneInvoice?.sampleRequestId

@@ -770,7 +770,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     [location, result, report, opinion, at, aql, fabricCheck, garmentChecks, sizeChecks, measurements, fabricMeasurements, ids],
   );
   const [baseline, setBaseline] = React.useState<{ scopeKey: string; snapshot: string }>(() => ({ scopeKey: editorScopeKey, snapshot: currentSnapshot }));
-  const dirty = baseline.scopeKey === editorScopeKey && currentSnapshot !== baseline.snapshot;
+  const dirty = !pending && baseline.scopeKey === editorScopeKey && currentSnapshot !== baseline.snapshot;
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {
     if (activeScopeRef.current === editorScopeKey) return;

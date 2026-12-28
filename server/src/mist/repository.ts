@@ -975,8 +975,25 @@ export class MistRepository {
         await this.authorizeCompoundCommand(db,prior,original as MistCommand,row);
       }
     }
+    if (command?.type === 'email.account.save') {
+      const existing = row?.state?.email?.accounts?.find(a => a.id === (command.payload as { id?: unknown } | undefined)?.id);
+      if (existing?.kind === 'shared') await this.authorize(db, prior, 'emails:admin');
+    }
+    if (command?.type === 'email.server.analysis' || command?.type === 'email.extraction.review') {
+      await this.authorize(db, prior, 'emails:read');
+      const emailActor = await this.authorize(db, prior);
+      const msgId = (command.payload as { id?: unknown } | undefined)?.id;
+      const rawMessage = row?.state?.email?.messages?.find(m => m.id === msgId);
+      if (rawMessage) {
+        const rawAccount = row?.state?.email?.accounts?.find(a => a.id === rawMessage.accountId);
+        const isSharedOrForeign = !rawAccount || rawAccount.kind === 'shared' || !rawAccount.ownerId || rawAccount.ownerId !== emailActor.userId;
+        if (isSharedOrForeign && (!canReadQuotationCost(emailActor) || !canReadProcurementPrice(emailActor))) {
+          fail('FORBIDDEN', '当前账号缺少报价成本或采购单价权限，不能覆写共享邮箱的整理结果', 403);
+        }
+      }
+    }
     if (command?.type === 'email.server.analysis') await this.authorize(db, prior, 'ai:chat');
-    if (command?.type === 'email.server.analysis' || command?.type.startsWith('email.extraction.')) await this.authorize(db, prior, 'emails:read');
+    if (command?.type.startsWith('email.extraction.') && command.type !== 'email.extraction.review') await this.authorize(db, prior, 'emails:read');
     if (command?.type.startsWith('fulfillment.shipments.') && this.contract.mistCommandPermission(command) === MIST_LOGISTICS_DUTY) await this.authorize(db, prior, 'shipments:write');
     if(command?.type==='fulfillment.inventory.quarantine.recovery'||command?.type==='fulfillment.inventory.quarantine.recovery.revoke'||command?.type==='fulfillment.inventory.quarantine.noRecovery'||command?.type==='fulfillment.inventory.quarantine.noRecovery.revoke')await this.authorize(db,prior,'inventory:read');
     if (command?.type === 'platform.pricing.apply') await this.authorize(db, prior, 'quotations:write');
@@ -4358,6 +4375,7 @@ export class MistRepository {
         const actor=await this.authorize(db,prior);
         await this.lockWorkspace(db, actor, workspaceId);
         const row=await db.mistWorkspace.findFirst({where:{id:workspaceId}});if(row&&!sameTenant(row,actor))fail('NOT_FOUND','审批对象不存在',404);if(!row||archived(row))fail('NOT_FOUND','审批对象不存在',404);if(companyRow(row))await applyCompanyRoster(db, row, row.companyId!);
+        this.contract.normalizeMistState?.(row.state,this.context(actor));
         const previous=await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:input.requestId}}});
         if(previous){if(previous.actorId!==actor.userId||previous.inputHash!==hash)fail('REQUEST_CONFLICT','原请求编号用于另一项决定',409);return {receipt:{requestId:previous.requestId,...publicCommandReceiptResult(previous.result)},replayed:true};}
         const task=this.reviews(row.state).find(t=>t.id===reviewId);
@@ -4396,7 +4414,9 @@ export class MistRepository {
           : undefined;
         const context=this.context(actor,row.state);context.authority=preResolvedAuthority??await mistApprovalAuthority(db,subject,type,candidateIds(row),{orderMain:task!.kind==='order'&&task!.id.startsWith('order:'),submittedOrderMain,...(decideExcluded?.length?{excludedReviewerIds:decideExcluded}:{})});
         if(MIST_MEMBER_DIRECTORY_COMMANDS.includes(type))context.members=await this.memberDirectory(db,row,actor);
-        const applied=this.contract.applyMistCommand(structuredClone(row.state),command,context);
+        let applied:ReturnType<MistContract['applyMistCommand']>;
+        try { applied=this.contract.applyMistCommand(structuredClone(row.state),command,context); }
+        catch (error) { if (error instanceof Error && typeof error.message === 'string') error.message = maskCommandOutputText(actor, type, error.message); throw error; }
         requireSignature(command,signatureSvg);
         if(signatureSvg){
           const signatureTasks=fallbackApprovedActor

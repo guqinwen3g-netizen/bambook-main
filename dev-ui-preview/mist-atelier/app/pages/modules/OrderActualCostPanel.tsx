@@ -137,8 +137,9 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const [payableBusy, setPayableBusy] = React.useState(false), [voidBusy, setVoidBusy] = React.useState(false);
   const voidDirty = !!voiding && reason !== '';
   const payDirty = !!paying && payInitialSnapshot !== null && JSON.stringify(payForm) !== payInitialSnapshot;
-  const voidUnsaved = useUnsavedGuard({ dirty: voidDirty });
-  const payUnsaved = useUnsavedGuard({ dirty: payDirty });
+  const wsPending = Boolean(optionalWorkspace?.pending);
+  const voidUnsaved = useUnsavedGuard({ dirty: voidDirty && !wsPending });
+  const payUnsaved = useUnsavedGuard({ dirty: payDirty && !wsPending });
   const voidReleaseRef = React.useRef(voidUnsaved.release);
   const payReleaseRef = React.useRef(payUnsaved.release);
   const live = React.useRef(true);
@@ -417,8 +418,9 @@ function RegisterExpense({ state, asOf, busy, inFlight, openedRevision, resolveS
   const [v, setV] = React.useState({ category: 'freight' as ExpenseCategory, vendor: '', ref: '', date: asOf, currency: 'USD', amount: '', note: '', scope: (shipments.length ? 'shipment' : 'orders') as 'shipment' | 'orders', shipmentId: '', basis: 'volume' as AllocationBasis });
   const [picked, setPicked] = React.useState<string[]>([]), [manual, setManual] = React.useState<Record<string, string>>({}), [error, setError] = React.useState('');
   const [initialSnapshot] = React.useState(() => expenseDraftSnapshot(v, picked, manual));
+  const wsPending = Boolean(useOptionalMistWorkspace()?.pending);
   const dirty = expenseDraftSnapshot(v, picked, manual) !== initialSnapshot;
-  const regUnsaved = useUnsavedGuard({ dirty });
+  const regUnsaved = useUnsavedGuard({ dirty: dirty && !wsPending });
   const set = (patch: Partial<typeof v>) => setV(x => ({ ...x, ...patch }));
   const bases = v.scope === 'shipment' ? SHIPMENT_BASES : ORDER_BASES;
   const scopeOrders = v.scope === 'shipment' ? [...new Set(shipments.find(s => s.id === v.shipmentId)?.lines.map(l => l.orderId) ?? [])] : picked;

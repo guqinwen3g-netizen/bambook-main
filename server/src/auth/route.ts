@@ -751,9 +751,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!companyId) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择公司。' });
     const user = await loadUserWithRoles(options.prisma, prior.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) {
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
     }
     if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) {
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
     }
     const hostEntry = publicEntryForHost(String(req.headers.host ?? ''));
@@ -785,7 +787,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     return res.json({
       ok: true,
       ...issuedSession(next),
-      user: serializeAuthUser(user, current.roles, current.permissions, current.departmentIds, { companyId: current.companyId, newRoleIds: current.roleIds, authorizationLoaded: true }),
+      user: serializeAuthUser(user, current.roles, current.permissions, current.departmentIds, { companyId: current.companyId, newRoleIds: current.roleIds, authorizationLoaded: true, permissionCeiling: prior.permissionCeiling }),
       company: { id: membership.company.id, name: membership.company.name, slug: membership.company.slug },
     });
   }));

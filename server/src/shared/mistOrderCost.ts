@@ -570,19 +570,43 @@ export function orderRevenueSplit(root: MistState, orderId: string, basis: FxBas
   const cnyOf = (cur: string, minor: bigint) => { const r = rateOf(cur); return r ? fxMinorBig(minor, r.rate) : null; };
   // 内部订单金额是预算，不计对外收入，也不计在手订单金额。
   const invoices = internal ? [] : root.invoices.filter(i => i.orderId === orderId && isRecognizedMistInvoice(i));
-  const invoiceNetMinor = (i: typeof invoices[number]) => {
+  const invoiceRevenueAdjustments = (i: typeof invoices[number]) => {
     const gross = mistMoneyMinor(i.amount);
-    if (!domestic || !isDomesticVatInvoice(i)) return gross;
-    const taxAmount = i.taxAmount;
-    if (typeof taxAmount !== 'number' || !Number.isFinite(taxAmount) || taxAmount < 0) {
-      throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 缺少有效税额，无法核算不含税收入`);
+    let net = gross;
+    if (domestic && isDomesticVatInvoice(i)) {
+      const taxAmount = i.taxAmount;
+      if (typeof taxAmount !== 'number' || !Number.isFinite(taxAmount) || taxAmount < 0) {
+        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 缺少有效税额，无法核算不含税收入`);
+      }
+      if (taxAmount > 0) net = gross - Math.min(gross, mistMoneyMinor(taxAmount));
     }
-    if (!(taxAmount > 0)) return gross;
-    return gross - Math.min(gross, mistMoneyMinor(taxAmount));
+    const corrections = (i.writeoffs || []).filter(w => !w.reversed && w.kind === 'correction');
+    let correctionGross = BigInt(0);
+    let correctionNet = BigInt(0);
+    if (corrections.length) {
+      const tracker = domestic && isDomesticVatInvoice(i)
+        ? createDomesticInvoiceAdjustmentTracker(i, `国内增值税发票 ${i.code} 缺少有效税率，无法核算红冲不含税收入`)
+        : null;
+      for (const w of corrections) {
+        const woMinor = mistMoneyMinor(w.amount);
+        const woNetMinor = tracker ? tracker.next(woMinor).netMinor : woMinor;
+        correctionGross += BigInt(woMinor);
+        correctionNet += BigInt(woNetMinor);
+      }
+    }
+    const netAfter = BigInt(net) - correctionNet;
+    const grossAfter = BigInt(gross) - correctionGross;
+    return {
+      netAfter: netAfter > BigInt(0) ? netAfter : BigInt(0),
+      grossAfter: grossAfter > BigInt(0) ? grossAfter : BigInt(0),
+    };
   };
-  const invoicedRows = invoices.map(i => cnyOf(i.currency, BigInt(invoiceNetMinor(i))));
+  const adjustedInvoices = invoices.map(i => ({ invoice: i, ...invoiceRevenueAdjustments(i) }));
+  const invoicedRows = adjustedInvoices.map(({ invoice: i, netAfter }) => cnyOf(i.currency, netAfter));
   const invoiced = invoicedRows.some(v => v === null) ? null : invoicedRows.reduce<bigint>((n, v) => n + v!, BigInt(0));
-  const invoicedSame = invoices.filter(i => i.currency === o.currency).reduce((n, i) => n + BigInt(mistMoneyMinor(i.amount)), BigInt(0));
+  const invoicedSame = adjustedInvoices
+    .filter(({ invoice: i }) => i.currency === o.currency)
+    .reduce((n, { grossAfter }) => n + grossAfter, BigInt(0));
   const orderAmt = BigInt(mistMoneyMinor(o.amount));
   const rest = internal ? BigInt(0) : (orderAmt > invoicedSame ? orderAmt - invoicedSame : BigInt(0));
   const uninvoiced = rest > BigInt(0) ? cnyOf(o.currency, rest) : BigInt(0);

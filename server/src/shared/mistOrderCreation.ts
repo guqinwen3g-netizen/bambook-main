@@ -89,6 +89,11 @@ function recordOrderEvent(
 export function createMistOrderRecords(state: MistState, p: MistOrderInput, context: MistContext): MistCommandResult {
   const governance = createOrderGovernance(context, p.governance);
   assertOrderConfirmationEmails(state, governance.contract, context, new Set());
+  for (const fileId of governance.contract.confirmationFileIds || []) {
+    if (!state.files.some(file => file.id === fileId)) {
+      throw new MistCommandError('NOT_FOUND', '确认附件不存在');
+    }
+  }
   const c = governance.contract.kind === 'internal' ? null : find(state.customers, p.customerId, '客户');
   if (c) {
     const archived = (state.market?.relations || []).some(r => r.customerId === c.id && r.status === 'archived');

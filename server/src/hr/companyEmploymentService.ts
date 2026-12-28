@@ -208,8 +208,23 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         if (nextContractType === 'FixedTerm' && !nextContractEnd) throw new HrError('VALIDATION_FAILED', '固定期限合同请填写合同到期日。');
         if (nextContractEnd && nextHireDate && nextContractEnd <= nextHireDate) throw new HrError('VALIDATION_FAILED', '合同到期日须晚于入职日期。');
         if (input.positionId !== undefined && input.positionId !== null && input.positionId !== jobOf(person.user)) throw new HrError('STATUS_VIA_EVENT_ONLY', '请通过调岗调整岗位。');
-        const fields = ['hireDate', 'regularDate', 'contractType', 'contractEnd', 'phone', 'emergencyContact', 'workLocation', 'notes'] as const;
-        const patch = Object.fromEntries(fields.filter(k => input[k] !== undefined).map(k => [k, input[k] || null]));
+        const optionalText = (value: unknown, label: string, max: number) => {
+          if (value === undefined || value === null || value === '') return null;
+          if (typeof value !== 'string') throw new HrError('VALIDATION_FAILED', `${label}格式无效。`);
+          const trimmed = value.trim();
+          if (trimmed.length > max) throw new HrError('VALIDATION_FAILED', `${label}长度不能超过 ${max} 字。`);
+          return trimmed || null;
+        };
+        const validatedText: Record<string, string | null> = {};
+        if (input.phone !== undefined) validatedText.phone = optionalText(input.phone, '联系电话', 100);
+        if (input.emergencyContact !== undefined) validatedText.emergencyContact = optionalText(input.emergencyContact, '紧急联系人', 100);
+        if (input.workLocation !== undefined) validatedText.workLocation = optionalText(input.workLocation, '工作地点', 200);
+        if (input.notes !== undefined) validatedText.notes = optionalText(input.notes, '备注', 2000);
+        const fields = ['hireDate', 'regularDate', 'contractType', 'contractEnd'] as const;
+        const patch = {
+          ...Object.fromEntries(fields.filter(k => input[k] !== undefined).map(k => [k, input[k] || null])),
+          ...validatedText,
+        };
         let saved;
         if (creating) {
           const existingNumbers = await tx.employeeProfile.findMany({ where: { companyId }, select: { employeeNo: true } });
@@ -430,11 +445,17 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
           }
         }
         if (jobChanged) {
-          // 岗位变更/降职：取消原岗位绑定的主单审批资格；若新岗位非管理岗，无论是否同时跨部门，均全公司清零部门主管（含 25+ 派生权限）与小组长，避免跨部门降职权限残留。
+          // 岗位变更/降职：取消原岗位绑定的主单审批资格与个人权限覆写；若新岗位非管理岗，无论是否同时跨部门，均全公司清零部门主管（含 25+ 派生权限）与小组长，避免跨部门降职权限残留。
           if (!ending && !suspending && !departmentChanged && typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
             await (tx as any).orderApprovalAuthority.updateMany({
               where: { companyId, userId: input.userId, active: true },
               data: { active: false },
+            });
+          }
+          if (!ending && typeof (tx as any).userPermissionOverrides?.updateMany === 'function') {
+            await (tx as any).userPermissionOverrides.updateMany({
+              where: { companyId, userId: input.userId, isActive: true },
+              data: { isActive: false },
             });
           }
           if (!isManagementRole(nextRole ? { id: nextRole.id, code: nextRole.code } : (nextPosition ? { id: nextPosition } : null))) {

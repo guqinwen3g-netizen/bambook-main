@@ -6,6 +6,7 @@ import {uiText} from '../../../../services/interfaceLanguage';
 // uses the workspace request identity; it must never submit the edited form again.
 const Recovery=React.createContext<{pending:boolean;busy:boolean;failure:string;recover:()=>void}|null>(null);
 export const PayableDialogRecovery=Recovery.Provider;
+export function usePayableDialogPending(){return Boolean(React.useContext(Recovery)?.pending);}
 export function PayableDialog(props:React.ComponentProps<typeof Dialog>){
  const recovery=React.useContext(Recovery);
  // While a command is in flight the form stays readable but cannot be edited.
