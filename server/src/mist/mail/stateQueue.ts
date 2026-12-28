@@ -422,7 +422,9 @@ export async function planMailState(db: any, job: MailStateRecord, attempt: Mail
 }
 export async function rememberMailState(db: any, job: MailStateRecord, observation: MailStateObservation) {
   const { row, record } = await readMailState(db, job.workspaceId, job.id);
-  if (!record.attempt?.issued || record.attempt.id !== job.attempt?.id || !active(record)) return;
+  if (record.phase !== 'running' || record.leaseId !== job.leaseId || !record.attempt?.issued || record.attempt.id !== job.attempt?.id) {
+    fail('MAIL_STATE_CHANGED', '邮件同步任务已变化', 409);
+  }
   return save(db, row, record, { attempt: { ...record.attempt, result: observation } });
 }
 export async function failMailState(db: any, job: MailStateRecord, phase: 'pending' | 'failed' | 'unknown' | 'blocked', error: string, now: number, confirmedNotApplied = false) {

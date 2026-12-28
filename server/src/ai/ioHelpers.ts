@@ -50,12 +50,30 @@ export async function readResponseTextLimited(
   const decoder = new TextDecoder();
   let totalBytes = 0;
   let text = '';
+  const abortError = () => signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+  let onAbort: (() => void) | undefined;
+  const abortPromise = signal
+    ? new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          // 先触发 reject 再取消底层流，防止 reader.cancel() 抢先让 reader.read() 解析成 { done: true } 伪装正常 EOF。
+          reject(abortError());
+          void reader.cancel().catch(() => {});
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : undefined;
+  // Prevent unhandledRejection if the loop exits before signal aborts.
+  abortPromise?.catch(() => {});
   try {
     while (true) {
       if (signal?.aborted) {
-        throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+        throw abortError();
       }
-      const { done, value } = await reader.read();
+      const { done, value } = abortPromise ? await Promise.race([reader.read(), abortPromise]) : await reader.read();
+      if (signal?.aborted) {
+        throw abortError();
+      }
       if (done) break;
       const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
       const remaining = maxBytes - totalBytes;
@@ -79,6 +97,7 @@ export async function readResponseTextLimited(
     void reader.cancel().catch(() => {});
     throw err;
   } finally {
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
 }

@@ -603,11 +603,16 @@ export function AssistantDrawer({
     }, 4500);
   }, []);
 
-  React.useEffect(() => () => {
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    if (voiceNoticeTimerRef.current) clearTimeout(voiceNoticeTimerRef.current);
-    dragCleanupRef.current?.(false);
-    stopVoiceSession(true);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (voiceNoticeTimerRef.current) clearTimeout(voiceNoticeTimerRef.current);
+      dragCleanupRef.current?.(false);
+      stopVoiceSession(true);
+    };
   }, [stopVoiceSession]);
 
   React.useEffect(() => {
@@ -632,8 +637,8 @@ export function AssistantDrawer({
     }
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).then(
-        () => markCopied(index),
-        () => showVoiceNotice(uiText('复制失败，请手动选中复制')),
+        () => { if (mountedRef.current) markCopied(index); },
+        () => { if (mountedRef.current) showVoiceNotice(uiText('复制失败，请手动选中复制')); },
       );
     } else {
       showVoiceNotice(uiText('复制失败，请手动选中复制'));

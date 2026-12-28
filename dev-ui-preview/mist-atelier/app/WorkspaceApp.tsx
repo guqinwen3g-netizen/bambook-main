@@ -245,7 +245,7 @@ function useSections(locale: InterfaceLocale, canTeamDashboard: boolean): NavSec
 /** 侧栏数字、模块页「待我处理」、首页合计共用同一口径（见 runtime/workQueue）。 */
 function useMyWorkOptions(): MistWorkOptions {
   const session = useMistSession(), { workspace } = useMistWorkspace(), reviews = useOptionalMistReviews();
-  return { canRead: view => session.canAccessView(view as View), can: permission => session.hasPermission(permission), me: session.user?.id ?? '', reviews: reviews?.rows, today: platformBusinessDate(businessNow()), now: businessNow().toISOString(), workspaceId: workspace?.id, financialDisposals: workspace?.financialDisposals };
+  return { canRead: view => session.canAccessView(view as View), can: permission => session.hasPermission(permission), me: session.user?.id ?? '', reviews: reviews?.readError ? [] : reviews?.rows, today: platformBusinessDate(businessNow()), now: businessNow().toISOString(), workspaceId: workspace?.id, financialDisposals: workspace?.financialDisposals };
 }
 function CountedSidebar({ sections, ...rest }: React.ComponentProps<typeof MistSidebarPresentation>) {
   useInterfaceLanguage();
@@ -255,13 +255,13 @@ function CountedSidebar({ sections, ...rest }: React.ComponentProps<typeof MistS
 }
 /** 顶栏「待我处理」：本模块等我处理的事项（条数与侧栏数字一致），打开抽屉后可直接进入原业务。放在顶栏而不是页面内，页面标题位置不随待办有无而变化。 */
 function ModuleWorkButton({ view }: { view: string }) {
-  const { state } = useMistWorkspace(), { go } = useNav(), [open, setOpen] = React.useState(false), today = platformBusinessDate(businessNow());
+  const { state } = useMistWorkspace(), { go } = useNav(), [open, setOpen] = React.useState(false);
   const module = mistWorkModule(view), items = mistMyWork(state, useMyWorkOptions()).filter(item => item.module === module);
   React.useEffect(() => setOpen(false), [module]);
   if (!items.length || module === 'cockpit') return null;
   return <><span data-mist-module-work={module}><IconButton icon={ListTodo} label={ui`本模块待我处理 ${items.length} 项`} count={items.length} onClick={() => setOpen(true)} /></span>
     <Drawer open={open} onClose={() => setOpen(false)} title={ui`待我处理 · ${items.length} 项`}>
-      <TaskList items={items.map(item => ({ id: item.id, when: item.when, urgent: item.urgent || (!!item.at && item.at.slice(0, 10) < today && item.source === 'task'), title: item.title, meta: item.meta }))}
+      <TaskList items={items.map(item => ({ id: item.id, when: item.when, urgent: item.urgent, title: item.title, meta: item.meta }))}
         onOpen={row => { const item = items.find(entry => entry.id === row.id); if (item) { setOpen(false); go(item.target.view, item.target.id, item.target); } }} />
     </Drawer></>;
 }
@@ -1396,6 +1396,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       detail: { summary: clean, speak: true, scope: aiScope + ':' + session.hasPermission('ai:chat') },
     }));
   };
+  const dispatchVoiceUiResultRef = React.useRef(dispatchVoiceUiResult);
+  dispatchVoiceUiResultRef.current = dispatchVoiceUiResult;
   const EXPLICIT_DISCARD_UNSAVED_RE = /(?:放弃|不保存|不用保存|别保存|不存了|不要保存|丢弃|直接离开|退出去|退出当前|退出这个|算了不|别管草稿|点放弃|确认离开|放弃更改|discard|leave\s+without\s+saving|don'?t\s+save)/i;
   const STAY_IN_PAGE_RE = /(?:继续编辑|留在此页|留在当前页|先不走|别走|不离开|stay|keep\s+editing)/i;
   const MODAL_CONFIRM_LEAVE_RE = /(?:确认离开|直接离开|点放弃|放弃更改|放弃草稿|不保存|不用保存|丢弃|leave\s+without\s+saving|discard)/i;
@@ -1867,6 +1869,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const removeStreamingReply = () => {
       if (!streamedReplyInserted) return;
       streamedReplyInserted = false;
+      if (!aiMounted.current || aiCurrent.current !== scopeAtStart) return;
       setMsgs(items => items.filter(m => (m as ChatMessage & { _replyKey?: string })._replyKey !== replyKey));
     };
     const upsertStreamingReply = (
@@ -2252,7 +2255,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if (hasUnsaved) {
         if (routeBaseRef.current === 'assistant') {
           toastRef.current(uiText('检测到未保存草稿，已暂停自动演示，请先保存或放弃更改后再试'));
-          dispatchVoiceUiResult('当前页面存在未保存草稿，已暂停界面演示，请先确认保存或放弃草稿后再继续。');
+          dispatchVoiceUiResultRef.current('当前页面存在未保存草稿，已暂停界面演示，请先确认保存或放弃草稿后再继续。');
           return;
         }
         toastRef.current(uiText('检测到未保存草稿，已改为待确认演示'));

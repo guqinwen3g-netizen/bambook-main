@@ -430,17 +430,20 @@ export function usePersonalAgentVoice(
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'interrupt' }));
   }, [clearPendingUiDemo]);
   const unlockAudio = React.useCallback(async () => {
+    const epoch = generation.current;
     const player = resources.current.player;
     if (!player) return false;
     try {
       if (typeof player.unlock === 'function') {
         const ok = await player.unlock();
+        if (generation.current !== epoch || resources.current.player !== player) return false;
         if (ok) setAudioBlocked(false);
         return ok;
       }
       const ctx = player.getAudioContext();
       if (ctx && typeof ctx.resume === 'function') {
         await ctx.resume();
+        if (generation.current !== epoch || resources.current.player !== player) return false;
       }
       const running = !ctx || (ctx.state as string) === 'running' || ctx.state === undefined;
       if (running) setAudioBlocked(false);

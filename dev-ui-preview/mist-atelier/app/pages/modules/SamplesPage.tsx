@@ -889,7 +889,7 @@ export function SamplesPage() {
     : <EmptyState icon={shelf === 'garment' ? Shirt : Layers} title={uiText("样品详情")} description={uiText(loading ? '正在读取样品' : '从列表选择一条样品记录')} compact />;
 
   return <MistPage>
-    <PageHeader description={sourceHint || sourceShipment?.code || (hasProductionContext && contextProduction ? `${contextProduction.code} · ${contextProduction.factory}` : hasOrderLineContext && contextOrderLine ? `${contextOrder?.code || '订单'} · ${contextOrderLine.style} · ${contextOrderLine.name}` : undefined)} eyebrow={uiText("订单履约 · 实体样品")} title={uiText("样品仓库")}
+    <PageHeader description={sourceHint ? uiText(sourceHint) : (sourceShipment?.code || (hasProductionContext && contextProduction ? `${contextProduction.code} · ${contextProduction.factory}` : hasOrderLineContext && contextOrderLine ? `${contextOrder?.code || uiText('订单')} · ${contextOrderLine.style} · ${contextOrderLine.name}` : undefined))} preserveDescription eyebrow={uiText("订单履约 · 实体样品")} title={uiText("样品仓库")}
       actions={<>
         {sourceShipment && <Button onClick={() => go('shipments', sourceShipment.id, shipmentReturnTarget(state, sourceShipment))}>{uiText("返回本票出运")}</Button>}
         {hasProductionContext && contextProduction && <Button onClick={() => go('production-board', undefined, {productionId:contextProduction.id,orderLineId:contextProduction.lineId})}>{uiText("返回生产单")}</Button>}

@@ -539,7 +539,8 @@ export class MistMailService {
    * Multi-replica deployments would require DB-backed credential versioning/locking.
    */
   private readonly accountCredentialEpoch = new Map<string, number>();
-  private readonly activeCredentialChanges = new Set<string>();
+  private readonly activeCredentialChanges = new Map<string, number>();
+  private readonly emergencyDisconnecting = new Set<string>();
   private credentialChangeSeq = 0;
   constructor(
     private readonly repository: MistRepository,
@@ -568,20 +569,29 @@ export class MistMailService {
     signal.addEventListener('abort', closeActive, { once: true });
     const timer = setTimeout(() => controller.abort(), ms);
     timer.unref?.();
-    let onAbort: (() => void) | undefined;
-    const waitAbort = new Promise<never>((_resolve, reject) => {
-      onAbort = () => reject(Object.assign(new Error('邮件服务器操作超时'), { code: 'ETIMEDOUT' }));
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    });
     const track = (session: MailImapSession | undefined) => {
       activeSession = session;
       if (signal.aborted && session) void session.close(true).catch(() => undefined);
     };
+    // 先触发 run(signal) 注册其自身的 abort 监听（如 smtpSession 精确附带 mailStage），再注册兜底超时。
+    // 超时后留出短宽限窗口等待底层传输抛出带阶段的精确异常，防止连接/登录阶段超时被裸 ETIMEDOUT 吞没误判为 unknown。
+    const runPromise = Promise.resolve().then(() => run(signal, track));
+    let onAbort: (() => void) | undefined;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    const waitAbort = new Promise<never>((_resolve, reject) => {
+      const rejectTimeout = () => reject(Object.assign(new Error('邮件服务器操作超时'), { code: 'ETIMEDOUT' }));
+      onAbort = () => {
+        fallbackTimer = setTimeout(rejectTimeout, 250);
+        fallbackTimer.unref?.();
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    });
     try {
-      return await Promise.race([run(signal, track), waitAbort]);
+      return await Promise.race([runPromise, waitAbort]);
     } finally {
       clearTimeout(timer);
+      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
       signal.removeEventListener('abort', closeActive);
       if (onAbort) signal.removeEventListener('abort', onAbort);
       if (signal.aborted) closeActive();
@@ -612,12 +622,14 @@ export class MistMailService {
     this.credentialChangeSeq += 1;
   }
   private beginCredentialChange(key: string): void {
-    this.activeCredentialChanges.add(key);
+    this.activeCredentialChanges.set(key, (this.activeCredentialChanges.get(key) ?? 0) + 1);
     this.bumpCredentialEpoch(key);
   }
   private endCredentialChange(key: string): void {
     this.bumpCredentialEpoch(key);
-    this.activeCredentialChanges.delete(key);
+    const left = (this.activeCredentialChanges.get(key) ?? 0) - 1;
+    if (left > 0) this.activeCredentialChanges.set(key, left);
+    else this.activeCredentialChanges.delete(key);
   }
   /** 只在本人/授权成员可见范围内找真实账号；共享邮箱管理操作（绑定凭据/断开）额外放行 emails:admin 维护共享账号元数据。 */
   private async account(prior: TokenPayload, workspaceId: string, accountId: string, options?: { allowAdminShared?: boolean }) {
@@ -811,7 +823,13 @@ export class MistMailService {
       }
     };
     if (activeReceive && inFlight && this.busy.get(key) === inFlight && !this.activeCredentialChanges.has(key)) {
-      return performDisconnect();
+      if (this.emergencyDisconnecting.has(key)) fail('MAIL_BUSY', '该邮箱的连接操作正在进行，请稍后查看结果', 409);
+      this.emergencyDisconnecting.add(key);
+      try {
+        return await performDisconnect();
+      } finally {
+        this.emergencyDisconnecting.delete(key);
+      }
     }
     return this.exclusive(key, '该邮箱的连接操作', performDisconnect);
   }

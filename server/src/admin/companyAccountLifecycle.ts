@@ -132,10 +132,22 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
     if (!input.enabled) {
       await tx.department.updateMany({ where: { companyId: input.companyId, headId: input.userId }, data: { headId: null } });
       await tx.team.updateMany({ where: { leaderId: input.userId, department: { companyId: input.companyId } }, data: { leaderId: null } });
+      if (typeof (tx as any).teamMember?.updateMany === 'function') {
+        await (tx as any).teamMember.updateMany({
+          where: { userId: input.userId, leftAt: null, team: { department: { companyId: input.companyId } } },
+          data: { leftAt: new Date() },
+        });
+      }
       if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
         await (tx as any).orderApprovalAuthority.updateMany({
           where: { companyId: input.companyId, userId: input.userId, active: true },
           data: { active: false },
+        });
+      }
+      if (typeof (tx as any).userPermissionOverrides?.updateMany === 'function') {
+        await (tx as any).userPermissionOverrides.updateMany({
+          where: { companyId: input.companyId, userId: input.userId, isActive: true },
+          data: { isActive: false },
         });
       }
     }

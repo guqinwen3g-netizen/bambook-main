@@ -203,11 +203,17 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
       }
     }
     if (jobChanged) {
-      // 变更岗位（无论是否同时调整部门）：撤销旧岗位的主单审批资格；若新岗位非管理岗，同步卸任本公司内全部部门主管（25+ 派生权限）与小组长。
+      // 变更岗位（无论是否同时调整部门）：撤销旧岗位的主单审批资格与个人权限覆写；若新岗位非管理岗，同步卸任本公司内全部部门主管（25+ 派生权限）与小组长。
       if (!departmentChanged && typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
         await (tx as any).orderApprovalAuthority.updateMany({
           where: { companyId: input.companyId, userId: input.userId, active: true },
           data: { active: false },
+        });
+      }
+      if (typeof (tx as any).userPermissionOverrides?.updateMany === 'function') {
+        await (tx as any).userPermissionOverrides.updateMany({
+          where: { companyId: input.companyId, userId: input.userId, isActive: true },
+          data: { isActive: false },
         });
       }
       if (!hasManagementRole(roles)) {

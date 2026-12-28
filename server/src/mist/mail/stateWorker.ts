@@ -171,7 +171,7 @@ export class MistMailStateWorker {
       if(!job.attempt?.issued){job=await this.repository.planMailState(job,{id:randomUUID(),origin:remote,messageId:m.messageId||'',issued:true});}
       const attemptId=job.attempt?.id;
       if(!attemptId||!result)throw problem('MAIL_STATE_AMBIGUOUS','原邮箱位置或副本不明确，请先人工核对');
-      await this.repository.rememberMailState(job,result);await check();
+      job=(await this.repository.rememberMailState(job,result))??job;await check();
       await this.repository.executeMail(actor,job.workspaceId,{type:'email.server.state',payload:{accountId:job.accountId,source:job.source,operationId:job.id,attemptId,observation:result}});
       this.clearBackoff(job.id);
     }catch(e:any){

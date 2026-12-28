@@ -4,6 +4,7 @@ import { normalizeGuardPath } from '../auth/normalizeGuardPath';
 import { createAuthRouter } from '../auth/route';
 import { extractActorFromRequest } from '../auth/middleware';
 import { createAccountStatusGuard } from '../auth/accountStatusGuard';
+import { createAuthorizationSnapshotGuard } from '../auth/authorizationSnapshotGuard';
 import { createPublicEntryHostGuard } from '../auth/publicEntryHostGuard';
 import {createCurrentSessionGuard} from '../auth/currentSessionRevocation';
 import { createDbVerificationStore } from '../auth/verificationDb';
@@ -189,7 +190,10 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     }
     const entry = publicEntryForHost(requestHost);
     if (entry) {
-      if (!publicOriginAllowed(requestHost, req.headers.origin)) {
+      const hasOrigin = typeof req.headers.origin === 'string' && req.headers.origin.length > 0;
+      const methodUpper = req.method.toUpperCase();
+      const stateChanging = methodUpper !== 'GET' && methodUpper !== 'HEAD' && methodUpper !== 'OPTIONS';
+      if (!publicOriginAllowed(requestHost, req.headers.origin) || (!hasOrigin && stateChanging && req.headers.referer && !publicOriginAllowed(requestHost, req.headers.referer))) {
         res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'PUBLIC_ORIGIN_DENIED', message: '请从当前入口操作。' });
         return;
       }
@@ -292,7 +296,8 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     // 独立 Mist 进程（8082）不承载 8081 的 auth/admin 写入口，关闭进程内 30s 状态缓存以杜绝双进程改密/复启/停用竞态。
     app.use('/api',createAccountStatusGuard(prisma, { cacheTtlMs: 0 }));
     // /api/mist/* 跨入口隔离已由上方的 pre-JSON 守卫（含放行 /api/mist/ai/platform-model*）与 mist/route.ts 认证后的 createPublicEntryHostGuard('mist') 完整承担；
-    // 此处仅对 /api/auth/* 等非 Mist 路由挂载 'main' 入口守卫，复用 extractActorFromRequest（内置 try/catch 与 customer 令牌过滤）避免过期/损坏 Cookie 触发 500。
+    // 此处对 /api/auth/* 等非 Mist 路由对齐 8081：先按已验签 JWT 拦截明显跨入口请求，再经 authorizationSnapshotGuard 查库刷新实时身份并绑定 runWithCompanyContext，最后以最新 DB actor 复核入口。
+    const authSnapshotGuard = createAuthorizationSnapshotGuard({ prisma });
     const authEntryGuard = createPublicEntryHostGuard('main');
     app.use('/api', (req, res, next) => {
       if (/^\/mist(?:\/|$)/.test(normalizeGuardPath(req.path))) {
@@ -303,7 +308,13 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
         const verified = extractActorFromRequest(req);
         if (verified) (req as any).actor = verified;
       }
-      authEntryGuard(req, res, next);
+      authEntryGuard(req, res, (entryErr?: unknown) => {
+        if (entryErr) { next(entryErr); return; }
+        void authSnapshotGuard(req, res, (snapErr?: unknown) => {
+          if (snapErr) { next(snapErr); return; }
+          authEntryGuard(req, res, next);
+        });
+      });
     });
     const requireEmailVerification = process.env.AUTH_REQUIRE_EMAIL_VERIFY ? !/^(0|false|no)$/i.test(process.env.AUTH_REQUIRE_EMAIL_VERIFY.trim()) : true;
     app.use('/api/auth', createAuthRouter({ prisma, email: createEmailService(), verification: createDbVerificationStore({ prisma }), requireEmailVerification }));

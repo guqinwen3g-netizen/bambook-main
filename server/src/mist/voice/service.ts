@@ -747,7 +747,11 @@ export class MistVoiceService {
           }
           clearTerminalTracking();
           syncTaskStreamSubscription();
-          if (!stopIfRestricted(item)) send({ type: 'task', item });
+          if (!stopIfRestricted(item)) {
+            lastTask = taskKeyOf(item);
+            if (TERMINAL_TASK_STATES.has(item.state)) markTerminalState(item, false);
+            send({ type: 'task', item });
+          }
         }).catch(err => {
           const candidate = err as { status?: unknown; code?: unknown } | null;
           if (candidate?.status === 401 || candidate?.code === 'SESSION_REVOKED' || candidate?.code === 'VOICE_ACCESS_CHANGED') {

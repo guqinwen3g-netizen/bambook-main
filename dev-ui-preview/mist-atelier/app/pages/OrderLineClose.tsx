@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit } from '../../../../services/interfaceLanguage';
 /** BB-ORD-5：条目按实际结案的确认弹窗。结案数量 = 已离港数量；范围内直接结案，超出范围提交审批。 */
 import React from 'react';
 import { Banner, Button, Dialog, Field, KeyValue, TextArea } from '../../../../components/mist';
@@ -58,7 +58,7 @@ export function LineCloseDialog({ open, line, status, onClose, onSubmit }: { ope
     }
   };
   return <><Dialog open={open} onClose={requestClose} title={uiText("按实际完工结案")} description={`${line.style} · ${line.name}`} preserveDescription footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy} onClick={() => void submit()}>{uiText(within ? '确认结案' : '提交结案审批')}</Button></>}>
-    <KeyValue items={[{ label: '订单数量', value: `${q(line.qty)} ${line.unit}` }, { label: '溢短装条款', value: status.text }, { label: '允许范围', value: `${q(status.min)} – ${q(status.max)} ${line.unit}` }, { label: '结案数量（已离港）', value: `${q(status.departed)} ${line.unit}` }]} />
+    <KeyValue items={[{ label: '订单数量', value: `${q(line.qty)} ${uiUnit(line.unit)}` }, { label: '溢短装条款', value: status.text }, { label: '允许范围', value: `${q(status.min)} – ${q(status.max)} ${uiUnit(line.unit)}` }, { label: '结案数量（已离港）', value: `${q(status.departed)} ${uiUnit(line.unit)}` }]} />
     {within ? <Banner variant="notice" tone="ok" title={uiText("在允许范围内")}>{uiText("确认后直接结案。")}</Banner> : <Banner variant="notice" tone="warn" title={uiText("超出允许范围")}>{uiText("将提交订单审批人审批，批准后才结案；申请人不能自批。")}</Banner>}
     <Field label={uiText("结案原因")} required full><TextArea aria-label={uiText("结案原因")} value={reason} disabled={busy} onChange={event => setReason(event.target.value)} /></Field>
     {failure && <Banner tone="bad" title={uiText("未能结案")} preserveText>{uiText(failure)}</Banner>}

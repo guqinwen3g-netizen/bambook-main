@@ -306,7 +306,7 @@ export function ProductPage() {
       title: r.name,
       description: uiText(marketLabels[r.category]),
       facts: [
-        { label: '关键规格', value: uiText(productSpecSummary(r)) || uiText('未填写') },
+        { label: '关键规格', value: (() => { const s = productSpecSummary(r); return s === '规格未登记' ? uiText(s) : s || uiText('未填写'); })() },
         { label: '颜色 / 单位', value: (r.color || '—') + ' / ' + (r.unit ? uiUnit(r.unit) : '—') },
         { label: '参考价', value: productPriceText(r) },
         { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
@@ -315,7 +315,7 @@ export function ProductPage() {
       ],
     })}
     openLabel="打开产品档案"
-    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), r.supplierCode, (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.costMasked || !canReadCost ? '已隐藏' : r.cost, r.currency, r.sourceVersionId ? '是' : '否', marketLabels[r.status]]))}
+    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), r.supplierCode, (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.costMasked || !canReadCost ? uiText('已隐藏') : r.cost, r.currency, r.sourceVersionId ? uiText('是') : uiText('否'), uiText(marketLabels[r.status])]))}
     rowActions={can ? [
       {
         label: '编辑',
@@ -329,7 +329,7 @@ export function ProductPage() {
           const actionLabel = r.status === 'active' ? '归档' : '恢复';
           const nextStatus = r.status === 'active' ? 'archived' : 'active';
           openEditor({
-            title: `${actionLabel} ${r.name}`,
+            title: `${uiText(actionLabel)} ${r.name}`,
             submitLabel: uiText(actionLabel),
             fields: [],
             initialValues: {},

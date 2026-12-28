@@ -2425,6 +2425,8 @@ export function AiGuideProvider({
       } catch (err) {
         if (unmountedRef.current || continuationTokenRef.current !== token || session.cancelled) return;
         continuationPendingRef.current = false;
+        pausedDuringContinuationRef.current = false;
+        pausedDomSignatureRef.current = null;
         const rawMsg = err instanceof Error ? err.message.trim() : '';
         const friendlyMsg = rawMsg && !/failed to fetch|load failed|networkerror/i.test(rawMsg)
           ? rawMsg
@@ -2443,6 +2445,7 @@ export function AiGuideProvider({
       waitTimeoutMs: agentWaitTimeoutMs,
       onNavigate: (view, step) => onNavigateRef.current?.(view, step),
       onStateChange: (execState: UiAgentExecutionState) => {
+        if (unmountedRef.current) return;
         if (execState.status === 'completed' && execState.shouldContinueAfterMount) {
           const session = continuationSessionRef.current;
           if (

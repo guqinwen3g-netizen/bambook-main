@@ -869,8 +869,12 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.use((req, res, next) => {
     const host = String(req.headers.host ?? '');
     const hasAgentHeader = [AGENT_DELEGATION_HEADER, SERVICE_KEY_HEADER, TASK_HEADER, TASK_CONTROL_HEADER].some(h => req.headers[h] !== undefined);
+    // 平台入口豁免仅严格放行规范路径 /ai/platform-model*（双斜杠/混写大小写交由 publicEntryHostGuard 403 拒绝）
     if (!hasAgentHeader && publicEntryForHost(host) === 'platform' && /^\/ai\/platform-model(?:\/|$)/.test(req.path)) {
-      if (!publicOriginAllowed(host, req.headers.origin)) {
+      const hasOrigin = typeof req.headers.origin === 'string' && req.headers.origin.length > 0;
+      const methodUpper = req.method.toUpperCase();
+      const stateChanging = methodUpper !== 'GET' && methodUpper !== 'HEAD' && methodUpper !== 'OPTIONS';
+      if (!publicOriginAllowed(host, req.headers.origin) || (!hasOrigin && stateChanging && req.headers.referer && !publicOriginAllowed(host, req.headers.referer))) {
         res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'PUBLIC_ORIGIN_DENIED', message: '请从当前入口操作。' });
         return;
       }

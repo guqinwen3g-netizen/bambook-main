@@ -548,6 +548,7 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
     await click('取消');
 
     bridge.current.pending=null;
+    await act(async()=>root!.render(<Nav.Provider value={{route:{view:'development/detail',id:'dev-a',versionId:'va'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><DevDetailPage/></Nav.Provider>));
     bridge.current.run.mockRejectedValueOnce(new Error('前道交接被拒绝'));
     await click('登记 织造厂 交接');
     const set=async(name:string,value:string)=>{const el=host.querySelector(`[aria-label="${name}"]`) as HTMLInputElement;await act(async()=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')!.set!.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));});};

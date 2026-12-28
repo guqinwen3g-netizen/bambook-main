@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit } from '../../../../services/interfaceLanguage';
 /** BB-DEV-2：开发轮次（共同要求、参考版本、参与工厂、目标日期）与固定工厂字母；BB-DEV-3：分步开新一轮、逐厂任务与共同要求同步。 */
 import React from 'react';
 import { FileText, Layers, Pencil, Plus, RefreshCw } from 'lucide-react';
@@ -76,20 +76,21 @@ export function roundTasks(dev: MistDev, form: Pick<NewRoundInput, 'factories' |
   const outputs = form.stages?.length ? [form.stages[form.stages.length - 1].factoryId].filter(Boolean) : form.factories;
   return outputs.map(factory => edited[factory] || defaultFactoryTask(dev, factory, form.targetDate));
 }
-const taskSummary = (task: NonNullable<MistVersion['task']>) => `${task.sampleForm} ${task.sampleQuantity} ${task.sampleUnit} · 要求 ${task.dueDate}`;
+const taskSummary = (task: NonNullable<MistVersion['task']>) => `${uiText(task.sampleForm)} ${task.sampleQuantity} ${uiUnit(task.sampleUnit)} · ${uiText('要求')} ${task.dueDate}`;
 
 /** BB-DEV-11 轮次时间线：一轮一行，横排该轮各工厂版本卡（状态只来自已记录事实）；点卡片打开准确版本详情，勾选加入同案对比。 */
-export function DevRoundsCard({ state, dev, versionId, busy, onSelect, onCreate, onEditRequirements, onSync, compareIds = [], onToggleCompare, onCompare, onClearCompare }: { state: MistState; dev: MistDev; versionId?: string; busy: boolean; onSelect: (id: string) => void; onCreate?: () => void; onEditRequirements?: (round: MistRound) => void; onSync?: (version: MistVersion) => void; compareIds?: string[]; onToggleCompare?: (id: string, checked: boolean) => void; onCompare?: () => void; onClearCompare?: () => void }) {
+export function DevRoundsCard({ state, dev, versionId, busy, writeLocked, onSelect, onCreate, onEditRequirements, onSync, compareIds = [], onToggleCompare, onCompare, onClearCompare }: { state: MistState; dev: MistDev; versionId?: string; busy: boolean; writeLocked?: boolean; onSelect: (id: string) => void; onCreate?: () => void; onEditRequirements?: (round: MistRound) => void; onSync?: (version: MistVersion) => void; compareIds?: string[]; onToggleCompare?: (id: string, checked: boolean) => void; onCompare?: () => void; onClearCompare?: () => void }) {
+  const actionLocked = busy || Boolean(writeLocked);
   const closure = developmentClosure(state, dev), editBlocker = closure ? `开发案${closure.label}，不能再改共同要求` : null;
   const views = developmentRoundViews(state, dev), letters = caseFactoryLetters(state, dev);
   const label = (id: string) => state.versions.find(version => version.id === id)?.label || '已不可见版本';
   return <Card id="mist-dev-rounds">
-    <CardHeader title={uiText("开发轮次")} sub={Object.keys(letters).length ? `${Object.entries(letters).map(([factory, letter]) => `${letter} ${factoryLabel(state, factory)}`).join(' · ')}` : uiText('尚无参与工厂')} preserveSub tools={onCreate ? (blocker => <><Button size="sm" icon={Plus} disabled={busy || !!blocker} title={uiText(blocker || undefined)} onClick={onCreate}>{uiText("开新一轮")}</Button>{blocker && <span className="mist-note">{blocker}</span>}</>)(developmentRoundBlocker(state, dev)) : undefined} />
+    <CardHeader title={uiText("开发轮次")} sub={Object.keys(letters).length ? `${Object.entries(letters).map(([factory, letter]) => `${letter} ${factoryLabel(state, factory)}`).join(' · ')}` : uiText('尚无参与工厂')} preserveSub tools={onCreate ? (blocker => <><Button size="sm" icon={Plus} disabled={actionLocked || !!blocker} title={uiText(blocker || undefined)} onClick={onCreate}>{uiText("开新一轮")}</Button>{blocker && <span className="mist-note">{uiText(blocker)}</span>}</>)(developmentRoundBlocker(state, dev)) : undefined} />
     {views.length ? views.map(view => <div key={view.number} className="mist-section" style={{ padding: '10px 22px' }} data-round={view.number}>
       <div className="mist-row mist-rtl-head"><Pill tone={view.round ? 'accent' : 'neutral'}>{uiText(view.number ? `R${view.number}` : '未编号')}</Pill>
         <span className="mist-muted" style={{ fontSize: 12.5 }}>{ui`${view.versions.length} 个版本 · `}{uiText(view.round ? `目标 ${view.round.targetDate}${view.round.referenceVersionIds.length ? ` · 参考 ${view.round.referenceVersionIds.map(label).join('、')}` : ''}${view.round.fileIds.length ? ` · 附件 ${view.round.fileIds.length}` : ''}` : '历史记录 · 按原版本号只读展示')}</span></div>
       {view.round && <p className="mist-sub" style={{ fontSize: 13, margin: '6px 0', whiteSpace: 'pre-wrap' }}>{view.round.requirements}</p>}
-      {view.round && onEditRequirements && <div className="mist-row" style={{ margin: '0 0 6px' }}><Button size="sm" variant="quiet" icon={Pencil} disabled={busy || !!editBlocker} title={uiText(editBlocker || undefined)} onClick={() => onEditRequirements(view.round!)}>{uiText("修改共同要求")}</Button>{editBlocker && <span className="mist-note">{editBlocker}</span>}</div>}
+      {view.round && onEditRequirements && <div className="mist-row" style={{ margin: '0 0 6px' }}><Button size="sm" variant="quiet" icon={Pencil} disabled={actionLocked || !!editBlocker} title={uiText(editBlocker || undefined)} onClick={() => onEditRequirements(view.round!)}>{uiText("修改共同要求")}</Button>{editBlocker && <span className="mist-note">{uiText(editBlocker)}</span>}</div>}
       <div className="mist-rtl-row" role="list" aria-label={ui`第 ${view.number} 轮版本`}>{view.versions.map(version => {
         const status = versionTimelineStatus(version, state), current = versionId === version.id;
         return <div key={version.id} role="listitem" className="mist-rtl-card" data-version={version.label} aria-current={current || undefined}>
@@ -103,11 +104,11 @@ export function DevRoundsCard({ state, dev, versionId, busy, onSelect, onCreate,
       {view.round && <ul className="mist-list" aria-label={ui`第 ${view.number} 轮工厂任务`} style={{ margin: '6px 0 0', padding: 0, listStyle: 'none' }}>{view.versions.filter(version => !version.minor).map(version => {
         const sync = factoryTaskSync(state, version), blocker = sync && !sync.inSync ? factoryTaskSyncBlocker(state, dev, version) : null;
         return <li key={version.id} data-task={version.label} className="mist-row" style={{ fontSize: 12.5, padding: '3px 0', flexWrap: 'wrap', gap: 6 }}>
-          <Mono>{uiText(version.label)}</Mono><span className="mist-muted">{uiText(version.task ? taskSummary(version.task) : '历史任务')}</span>
+          <Mono>{uiText(version.label)}</Mono><span className="mist-muted">{version.task ? taskSummary(version.task) : uiText('历史任务')}</span>
           {version.task?.extraRequirements && <span>{uiText("差异：")}{version.task.extraRequirements}</span>}
           {sync && !sync.inSync && <><Pill tone="warn">{uiText(blocker || !onSync ? "与共同要求不一致" : "与共同要求不一致，可同步")}</Pill>
-            {onSync && <Button size="sm" icon={RefreshCw} disabled={busy || !!blocker} title={uiText(blocker || undefined)} data-ai-sensitive="true" onClick={() => onSync(version)}>{uiText("同步 ")}{uiText(version.label)}</Button>}
-            {blocker && <span className="mist-note">{blocker}</span>}</>}
+            {onSync && <Button size="sm" icon={RefreshCw} disabled={actionLocked || !!blocker} title={uiText(blocker || undefined)} data-ai-sensitive="true" onClick={() => onSync(version)}>{uiText("同步 ")}{uiText(version.label)}</Button>}
+            {blocker && <span className="mist-note">{uiText(blocker)}</span>}</>}
         </li>;
       })}</ul>}
     </div>) : <p className="mist-note" style={{ padding: '10px 22px 18px' }}>{uiText("尚未开始打样轮次。")}</p>}
@@ -119,10 +120,11 @@ export function DevRoundsCard({ state, dev, versionId, busy, onSelect, onCreate,
   </Card>;
 }
 
-export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions, initial, onClose, onAddFactory, onSubmit, onUpload }: {
-  open: boolean; initial?: Partial<NewRoundInput>; state: MistState; dev: MistDev; busy: boolean; failure: string; factoryOptions: FactoryOption[];
+export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFactory = true, failure, factoryOptions, initial, onClose, onAddFactory, onSubmit, onUpload }: {
+  open: boolean; initial?: Partial<NewRoundInput>; state: MistState; dev: MistDev; busy: boolean; writeLocked?: boolean; canAddFactory?: boolean; failure: string; factoryOptions: FactoryOption[];
   onClose: () => void; onAddFactory: () => void; onSubmit: (input: NewRoundInput, releaseGuard?: () => void) => void; onUpload: (files: File[]) => Promise<string[]>;
 }) {
+  const submitLocked = busy || Boolean(writeLocked);
   const versions = dev.versionIds.map(id => state.versions.find(version => version.id === id)).filter(version => !!version);
   const fabric = developmentDomain(dev.values) === 'fabric';
   const [form, setForm] = React.useState<NewRoundInput>({ factories: [], requirements: '', fileIds: [], referenceVersionIds: [], targetDate: dev.due || '' });
@@ -160,7 +162,7 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
   const reachable = (index: number) => index <= step || NEW_ROUND_STEPS.slice(0, index).every((_, previous) => !stepError(previous));
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const submit = () => {
-    if (busy || error) return;
+    if (submitLocked || error) return;
     onSubmit(input, () => {
       if (dirtyRef.current) unsavedReleaseRef.current();
     });
@@ -168,7 +170,7 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
   return <><Dialog open={open} onClose={requestClose} width={760} icon={Layers} title={ui`开启第 ${nextRoundNumber(state, dev)} 轮`} preserveTitle description={uiText(form.stages ? '工序链只由末道工厂出一个版本；之前各轮记录保持不变。' : '每家参与工厂在本轮形成一个版本；之前各轮记录保持不变。')} footer={<>
     <Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button>
     {step > 0 && <Button disabled={busy} onClick={() => setStep(step - 1)}>{uiText("上一步")}</Button>}
-    {last ? <Button variant="primary" loading={busy} disabled={!!error} onClick={submit}>{uiText(error ? error : `建立 ${preview.join('、')}`)}</Button>
+    {last ? <Button variant="primary" loading={busy} disabled={submitLocked || !!error} onClick={submit}>{uiText(error ? error : `建立 ${preview.join('、')}`)}</Button>
       : <Button variant="primary" disabled={busy || !!error} onClick={() => setStep(step + 1)}>{uiText(error ? error : `下一步：${NEW_ROUND_STEPS[step + 1]}`)}</Button>}</>}>
     <Stepper ariaLabel={uiText("开新一轮步骤")} steps={NEW_ROUND_STEPS.map((label, index) => ({ label, state: index < step ? 'done' : index === step ? 'now' : 'todo', caption: index === 1 && form.factories.length ? ui`${form.factories.length} 家` : undefined }))} onSelect={index => { if (!busy && reachable(index)) setStep(index); }} />
     {failure && <Banner tone="bad" title={uiText("本轮尚未建立")} preserveText>{uiText(failure)}</Banner>}
@@ -186,7 +188,7 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
     {step === 1 && !form.stages && <FormGrid>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("参与工厂")}><span className="mist-field-label">{uiText("参与工厂（可留用、可新增）")}</span>
         {factoryOptions.map(factory => { const letter = caseFactoryLetters(state, dev)[factory.id]; return <Checkbox key={factory.id} checked={form.factories.includes(factory.id)} disabled={factory.unavailable && !form.factories.includes(factory.id)} label={`${factory.name}${letter ? ` · ${ui`字母 ${letter}`}` : ` · ${uiText('首次参与')}`}${factory.unavailable ? ` · ${uiText('当前不可用')}` : ''}`} preserveLabel onChange={checked => toggle('factories', factory.id, checked)} />; })}
-        {!factoryOptions.length && <p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}<Button style={{ alignSelf: 'flex-start' }} onClick={onAddFactory}>{uiText("新增工厂")}</Button></div>
+        {!factoryOptions.length && <p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}{canAddFactory && <Button disabled={submitLocked} style={{ alignSelf: 'flex-start' }} onClick={onAddFactory}>{uiText("新增工厂")}</Button>}</div>
       <Field label={uiText("将建立的版本")}><p className="mist-note">{uiText(preview.length ? preview.join('、') : '选择工厂后显示')}</p></Field>
     </FormGrid>}
     {step === 2 && <FormGrid>
@@ -194,7 +196,7 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
       <Field label={uiText("本轮目标日期")} required hint={uiText("各工厂要求日期默认取此日期")}><TextInput type="date" value={form.targetDate} onChange={event => setForm(previous => ({ ...previous, targetDate: event.target.value }))} /></Field>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("共同要求附件")}><span className="mist-field-label">{uiText("共同要求附件")}</span>
         {form.fileIds.map(id => <div key={id} className="mist-row">{state.files.find(file => file.id === id) ? <FileName file={state.files.find(file => file.id === id)!} files={form.fileIds.map(x => state.files.find(file => file.id === x))} /> : <span>{id}</span>}<ImageRoleTag files={state.files} ids={form.fileIds} id={id} /><span className="mist-spacer" />{imageRole(state.files, form.fileIds, id) === 'supplement' && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setForm(previous => ({ ...previous, fileIds: withPrimaryImage(previous.fileIds, id) }))}>{uiText("设为主图")}</Button>}<Button size="sm" variant="quiet" disabled={busy} onClick={() => setForm(previous => ({ ...previous, fileIds: previous.fileIds.filter(item => item !== id) }))}>{uiText("移除")}</Button></div>)}
-        <UploadZone title={uiText(imageUploadTitle(state.files, form.fileIds))} hint={uiText("可附参考图、工艺单等")} onFiles={files => { if (!busy) void onUpload(files).then(ids => setForm(previous => ({ ...previous, fileIds: [...new Set([...previous.fileIds, ...ids])] }))); }} /></div>
+        <UploadZone title={uiText(imageUploadTitle(state.files, form.fileIds))} hint={uiText("可附参考图、工艺单等")} onFiles={files => { if (!submitLocked) void onUpload(files).then(ids => setForm(previous => ({ ...previous, fileIds: [...new Set([...previous.fileIds, ...ids])] }))); }} /></div>
     </FormGrid>}
     {step === 3 && <>
       <p className="mist-note" style={{ whiteSpace: 'pre-wrap' }}>{uiText("共同要求：")}{form.requirements}</p>
@@ -204,7 +206,7 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
           <Field label={uiText("差异要求")} full hint={uiText("只写本厂与共同要求不同的部分，可留空")}><TextArea value={task.extraRequirements} onChange={event => setTask(task, { extraRequirements: event.target.value })} /></Field>
           <Field label={uiText("样品形态")} required hint={uiText(fabric ? '米样按米或码；件数类单位为整数' : undefined)}><OptionInput ariaLabel="样品形态" options={fabric ? FABRIC_SAMPLE_FORMS : GARMENT_SAMPLE_FORMS} value={task.sampleForm} onChange={sampleForm => setTask(task, fabric ? { sampleForm, sampleUnit: sampleFormUnit(sampleForm) } : { sampleForm })} /></Field>
           <Field label={uiText("数量")} required><TextInput type="number" min={sampleUnitAllowsDecimal(task.sampleUnit) ? 0.0001 : 1} step={sampleUnitAllowsDecimal(task.sampleUnit) ? '0.0001' : 1} value={String(task.sampleQuantity)} onChange={event => setTask(task, { sampleQuantity: event.target.value === '' ? 0 : Number(event.target.value) })} /></Field>
-          <Field label={uiText("单位")} required><OptionInput ariaLabel="单位" strict options={(fabric ? sampleUnitsFor('fabric', task.sampleForm) : SAMPLE_UNITS.garment.map(o => o.value)).map(u => ({ value: u, label: u }))} value={task.sampleUnit} onChange={sampleUnit => setTask(task, { sampleUnit })} /></Field>
+          <Field label={uiText("单位")} required><OptionInput ariaLabel="单位" strict options={(fabric ? sampleUnitsFor('fabric', task.sampleForm) : SAMPLE_UNITS.garment.map(o => o.value)).map(u => ({ value: u, label: uiUnit(u) }))} value={task.sampleUnit} onChange={sampleUnit => setTask(task, { sampleUnit })} /></Field>
           <Field label={uiText("要求日期")} required><TextInput type="date" value={task.dueDate} onChange={event => setTask(task, { dueDate: event.target.value })} /></Field>
         </FormGrid>
       </section>)}
@@ -213,7 +215,8 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
 }
 
 /** 修改本轮共同要求：只改轮次，不覆盖已有工厂任务；保存后各厂显示“与共同要求不一致，可同步”。 */
-export function RoundRequirementsDialog({ round, busy, failure, onClose, onSubmit }: { round: MistRound | null; busy: boolean; failure: string; onClose: () => void; onSubmit: (requirements: string) => void }) {
+export function RoundRequirementsDialog({ round, busy, writeLocked, failure, onClose, onSubmit }: { round: MistRound | null; busy: boolean; writeLocked?: boolean; failure: string; onClose: () => void; onSubmit: (requirements: string) => void }) {
+  const submitLocked = busy || Boolean(writeLocked);
   const [value, setValue] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const dirty = !!round && initialSnapshot !== null && value !== initialSnapshot;
@@ -235,8 +238,8 @@ export function RoundRequirementsDialog({ round, busy, failure, onClose, onSubmi
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   return <><Dialog open={!!round} onClose={requestClose} icon={Pencil} title={ui`修改第 ${round?.number || ''} 轮共同要求`} preserveTitle description={uiText("不会自动覆盖已有工厂任务；保存后需在各工厂任务上逐厂同步。")} footer={<>
     <Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button>
-    <Button variant="primary" loading={busy} disabled={!!error} onClick={() => onSubmit(value.trim())}>{error || '保存共同要求'}</Button></>}>
+    <Button variant="primary" loading={busy} disabled={submitLocked || !!error} onClick={() => onSubmit(value.trim())}>{uiText(error || '保存共同要求')}</Button></>}>
     {failure && <Banner tone="bad" title={uiText("尚未保存")} preserveText>{uiText(failure)}</Banner>}
-    <Field label={uiText("本轮共同要求")} required full><TextArea value={value} onChange={event => setValue(event.target.value)} /></Field>
+    <Field label={uiText("本轮共同要求")} required full><TextArea disabled={submitLocked} value={value} onChange={event => setValue(event.target.value)} /></Field>
   </Dialog>{unsaved.dialog}</>;
 }

@@ -329,9 +329,17 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return true;
     }
     if (actorIsOwner(req)) return false;
+    const companyId = actorCompanyId(req);
     let links: any[] = [];
-    try { links = await options.prisma.userRole.findMany({ where: { userId }, include: { role: true } }); }
-    catch { res.status(503).json({ ok: false, error: 'ROLE_CHECK_FAILED', message: '暂时无法核对目标账号的岗位，请稍后重试。' }); return true; }
+    try {
+      links = await options.prisma.userRole.findMany({
+        where: companyId ? { userId, role: { companyId } } : { userId },
+        include: { role: true },
+      });
+    } catch {
+      res.status(503).json({ ok: false, error: 'ROLE_CHECK_FAILED', message: '暂时无法核对目标账号的岗位，请稍后重试。' });
+      return true;
+    }
     if (links.some(link => link.role && isSuperAdminRole(link.role))) {
       res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '老板账号只能由老板本人维护。' });
       return true;
@@ -591,7 +599,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择有效部门。' });
     }
     const normalizedDeptId = typeof departmentId === 'string' ? departmentId.trim() : null;
-    if (!(await departmentExists(options.prisma, normalizedDeptId, companyId))) {
+    if (!companyId && !(await departmentExists(options.prisma, normalizedDeptId, companyId))) {
       return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '部门不存在或已停用。' });
     }
     const existing =
@@ -619,7 +627,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
     }
     if (companyId && requestedRoles.length > 1) return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '每个账号只设一个岗位。' });
-    const resolvedRoles: Array<{ id: string }> = [];
+    const resolvedRoles: Array<{ id: string; code?: string | null }> = [];
     for (const roleNameOrId of requestedRoles) {
         const role = companyId ? await roleInCompany(req, roleNameOrId) : await resolveRoleByNameOrId(options.prisma, roleNameOrId);
         if (!role) {
@@ -634,6 +642,41 @@ export function createAdminRouter(options: AdminRouterOptions) {
         }
         resolvedRoles.push(role);
       }
+
+    const TOP_LEVEL_CREATE_ROLES = new Set<string>([
+      SYSTEM_ROLE_IDS.SUPER_ADMIN,
+      SYSTEM_ROLE_IDS.ADMIN,
+      SYSTEM_ROLE_IDS.FINANCE,
+      SYSTEM_ROLE_IDS.QC,
+      SYSTEM_ROLE_IDS.LOGISTICS,
+    ]);
+    const topLevelCreate = resolvedRoles.length > 0
+      && resolvedRoles.every(role => TOP_LEVEL_CREATE_ROLES.has(role.code || systemRoleCode(role.id)));
+    let effectiveDeptId: string | null = normalizedDeptId;
+    if (companyId) {
+      if (effectiveDeptId) {
+        if (typeof options.prisma.department?.findFirst === 'function') {
+          const activeSubDept = await options.prisma.department.findFirst({
+            where: { id: effectiveDeptId, companyId, status: 'active', parentId: { not: null } },
+            select: { id: true },
+          });
+          if (!activeSubDept) {
+            const isRootDept = topLevelCreate && Boolean(await options.prisma.department.findFirst({
+              where: { id: effectiveDeptId, companyId, status: 'active', parentId: null },
+              select: { id: true },
+            }));
+            if (!isRootDept) {
+              return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '部门不存在或已停用。' });
+            }
+            effectiveDeptId = null;
+          }
+        } else if (!(await departmentExists(options.prisma, effectiveDeptId, companyId))) {
+          return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '部门不存在或已停用。' });
+        }
+      } else if (resolvedRoles.length > 0 && !topLevelCreate) {
+        return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择本公司部门。' });
+      }
+    }
 
     const passwordHash = await auth.hashPassword(password);
 
@@ -651,6 +694,21 @@ export function createAdminRouter(options: AdminRouterOptions) {
           if (typeof (tx as any).$queryRaw === 'function') {
             // 使用 FOR NO KEY UPDATE 串行化席位与首位总经理校验，避免与 AuditLog 等外键 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
             await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+          }
+          if (resolvedRoles.length > 0 && typeof tx.role?.findMany === 'function') {
+            const txRoles = await tx.role.findMany({ where: { id: { in: resolvedRoles.map(r => r.id) }, companyId }, select: { id: true } });
+            if (txRoles.length !== resolvedRoles.length) {
+              throw new RoleWriteRejectedError('岗位不存在。', 400, 'INVALID_ROLE');
+            }
+          }
+          if (effectiveDeptId && typeof tx.department?.findFirst === 'function') {
+            const txDept = await tx.department.findFirst({
+              where: { id: effectiveDeptId, companyId, status: 'active', parentId: { not: null } },
+              select: { id: true },
+            });
+            if (!txDept) {
+              throw new RoleWriteRejectedError('部门不存在或已停用。', 400, 'INVALID_DEPARTMENT');
+            }
           }
           if (initialAppointment) {
             const eligibility = await initialGeneralManagerEligibility(tx, companyId, extractActorFromRequest(req)!.userId);
@@ -738,7 +796,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
             email,
             passwordHash,
             status: 'active',
-            primaryDeptId: normalizedDeptId,
+            primaryDeptId: effectiveDeptId,
             deletedAt: null,
             metadata: {
               ...revokeAllSessions(reactivatedMetadata),
@@ -748,7 +806,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
           },
         })
         : await tx.userAccount.create({
-          data: { id: await generateUserAccountId(tx, email, displayName), displayName, email, passwordHash, primaryDeptId: normalizedDeptId, metadata: firstLogin },
+          data: { id: await generateUserAccountId(tx, email, displayName), displayName, email, passwordHash, primaryDeptId: effectiveDeptId, metadata: firstLogin },
         });
         await tx.userRole.deleteMany({
           where: companyId ? { userId: created.id, role: { companyId } } : { userId: created.id },
@@ -774,7 +832,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
             }
           }
         }
-        for (const role of resolvedRoles) await tx.userRole.create({ data: { id: `ur_${created.id}_${role.id}`, userId: created.id, roleId: role.id, departmentId: normalizedDeptId } });
+        for (const role of resolvedRoles) await tx.userRole.create({ data: { id: `ur_${created.id}_${role.id}`, userId: created.id, roleId: role.id, departmentId: effectiveDeptId } });
         // 公司管理员新建的账号直接成为本公司成员。
         if (companyId) {
           await tx.companyMember.upsert({

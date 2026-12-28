@@ -144,10 +144,18 @@ export function OrderListPage() {
       prevFilterScopeRef.current = filterScopeKey;
       setFilterDraft(readOrderListFilters(filterScopeKey));
       setSort(null);
+      setCreateOpen(false);
+      setImportOpen(false);
     } else if (ready) {
       writeOrderListFilters(filterScopeKey, filterDraft);
     }
   }, [filterScopeKey, filterDraft, ready]);
+  React.useEffect(() => {
+    if (!canWrite) {
+      setCreateOpen(false);
+      setImportOpen(false);
+    }
+  }, [canWrite]);
   React.useEffect(() => {
     if ((route.section === 'fabric' || route.section === 'garment') && route.section !== tab) {
       setTab(route.section);
@@ -286,7 +294,7 @@ export function OrderListPage() {
   if(!state)return <MistPage><PageHeader eyebrow={uiText('订单履约 · 订单')} title={uiText('订单管理')} actions={<>{canWrite&&<Button icon={Upload} disabled>{uiText('批量导入')}</Button>}<Button icon={Download} disabled>{uiText('导出')}</Button>{canWrite&&<Button variant="primary" icon={Plus} disabled>{uiText('新建订单')}</Button>}</>}/><Card><EmptyState title={uiText(loading?'正在读取订单资料':'订单资料未读取')}/></Card></MistPage>;
   if(route.section==='internal-deliveries')return <InternalDeliveryInbox/>;
   return <MistPage>
-    <PageHeader description={uiText(customerId ? orderIndex.customerNameById.get(customerId) : undefined)} eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
+    <PageHeader description={customerId ? orderIndex.customerNameById.get(customerId) : undefined} preserveDescription eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
       actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv(`订单台账-${businessToday()}.csv`, ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], rows.map(order => [order.code, order.customer, order.season, quantityLabel(order), order.currency, order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
     <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} />
     {importOpen && <React.Suspense fallback={<div className="mist-row" role="status" aria-live="polite" style={{ padding: '8px 0' }}><span className="mist-muted">{uiText('正在加载批量导入…')}</span></div>}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} /></React.Suspense>}

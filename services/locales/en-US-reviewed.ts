@@ -7284,4 +7284,7 @@ export const reviewedEnglish: Record<string, string> = {
   "{0}驳回": "Rejected by {0}",
   "待 {0} 答复": "Awaiting {0}",
   "经审批关闭": "Closed with approval",
+  "共同要求没有变化": "No changes to shared requirements",
+  "请填写本轮共同要求": "Please enter shared requirements for this round",
+  "要求": "Required",
 };

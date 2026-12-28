@@ -1,4 +1,5 @@
 import {AUTOMATION_HASH,AUTOMATION_PREFIX} from './agentAutomations';
+import { DAILY_BRIEF_PREFIX } from './dailyBrief';
 import { MAIL_STATE_PREFIX, MAIL_STATE_HASH } from './mail/stateQueue';
 import { RECEIVING_PREFIX, RECEIVING_HASH } from './mail/receiverRegistry';
 import {TASK_HASH,TASK_PREFIX} from './agentTasks';
@@ -56,7 +57,7 @@ export class MistLocalDatabase{
       findUnique:async({where}:any)=>{const pair=where.workspaceId_requestId;if(!pair)invalid('本地回执查询无效',500);return clone(store.receipts[JSON.stringify([pair.workspaceId,pair.requestId])]??null);},
       findMany:async(args:any)=>{if(typeof args.where?.workspaceId!=='string'&&!((args.where?.inputHash===AUTOMATION_HASH&&args.where?.requestId?.startsWith===AUTOMATION_PREFIX || args.where?.inputHash===RECEIVING_HASH&&args.where?.requestId?.startsWith===RECEIVING_PREFIX || args.where?.inputHash===MAIL_STATE_HASH&&args.where?.requestId?.startsWith===MAIL_STATE_PREFIX || args.where?.inputHash===TASK_HASH&&args.where?.requestId?.startsWith===TASK_PREFIX)))invalid('本地回执查询无效',500);return queryMistReceipts(Object.values(store.receipts),args);},
       create:async({data}:any)=>{const key=JSON.stringify([data.workspaceId,data.requestId]);if(store.receipts[key]||Object.values(store.receipts).some(row=>row.id===data.id))duplicate();store.receipts[key]=clone(data);onWrite?.();return clone(data);},
-      updateMany:async({where,data}:any)=>{let count=0;for(const [key,row] of Object.entries(store.receipts))if(queryMistReceipts([row],{where}).length){if(!['mist-revision:agent-connection:','mist-revision:agent-identity:','mist-revision:agent-task:','mist-revision:agent-conversation:',AUTOMATION_PREFIX,RECEIVING_PREFIX,MAIL_STATE_PREFIX].some(prefix=>row.requestId.startsWith(prefix)))invalid('业务回执不可修改',500);store.receipts[key]={...row,...clone(data)};count++;}if(count>0)onWrite?.();return{count};},
+      updateMany:async({where,data}:any)=>{let count=0;for(const [key,row] of Object.entries(store.receipts))if(queryMistReceipts([row],{where}).length){if(!['mist-revision:agent-connection:','mist-revision:agent-identity:','mist-revision:agent-task:','mist-revision:agent-conversation:',AUTOMATION_PREFIX,DAILY_BRIEF_PREFIX,RECEIVING_PREFIX,MAIL_STATE_PREFIX].some(prefix=>row.requestId.startsWith(prefix)))invalid('业务回执不可修改',500);store.receipts[key]={...row,...clone(data)};count++;}if(count>0)onWrite?.();return{count};},
     },
     businessSequence:{
       findUnique:async({where,select}:any)=>selected(store.businessSequences[where.id]??null,select),
@@ -67,7 +68,7 @@ export class MistLocalDatabase{
   async $transaction<T>(operation:(db:ReturnType<MistLocalDatabase['delegates']>)=>Promise<T>,_options?:unknown):Promise<T>{await this.ready;return serialized(this.directory,async()=>{const {store:draft,raw}=await this.readStoreRaw();let dirty=false;const result=await operation(this.delegates(draft,()=>{dirty=true;}));if(dirty){const nextRaw=JSON.stringify(draft);if(nextRaw!==raw)await this.persist(draft,nextRaw);}return structuredClone(result);});}
   private async read<T>(operation:(db:ReturnType<MistLocalDatabase['delegates']>)=>Promise<T>){await this.ready;return serialized(this.directory,async()=>operation(this.delegates(await this.readStore())));}
   get mistWorkspace(){return{findFirst:(args:any)=>this.read(db=>db.mistWorkspace.findFirst(args)),findMany:(args:any={})=>this.read(db=>db.mistWorkspace.findMany(args)),findUnique:(args:any)=>this.read(db=>db.mistWorkspace.findUnique(args)),create:(args:any)=>this.$transaction(db=>db.mistWorkspace.create(args)),update:(args:any)=>this.$transaction(db=>db.mistWorkspace.update(args))};}
-  get mistCommandReceipt(){return{findUnique:(args:any)=>this.read(db=>db.mistCommandReceipt.findUnique(args)),findMany:(args:any)=>this.read(db=>db.mistCommandReceipt.findMany(args)),create:(args:any)=>this.$transaction(db=>db.mistCommandReceipt.create(args))};}
+  get mistCommandReceipt(){return{findUnique:(args:any)=>this.read(db=>db.mistCommandReceipt.findUnique(args)),findMany:(args:any)=>this.read(db=>db.mistCommandReceipt.findMany(args)),create:(args:any)=>this.$transaction(db=>db.mistCommandReceipt.create(args)),updateMany:(args:any)=>this.$transaction(db=>db.mistCommandReceipt.updateMany(args))};}
   get businessSequence(){return{findUnique:(args:any)=>this.read(db=>db.businessSequence.findUnique(args)),upsert:(args:any)=>this.$transaction(db=>db.businessSequence.upsert(args)),update:(args:any)=>this.$transaction(db=>db.businessSequence.update(args))};}
   async $queryRawUnsafe(sql:string,..._parameters:unknown[]){return this.read(db=>db.$queryRawUnsafe(sql));}
   async health(){return this.read(async()=>({storage:'local-file',status:'ok'}));}

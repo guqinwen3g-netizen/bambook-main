@@ -1,7 +1,7 @@
 import { isAvatarIdentity } from '../shared/avatarAppearance';
 import { publicEntryForHost } from '../shared/bambookPublicOrigins';
 import { accountAccessRouter } from './accountAccess';
-import { CompanyAccessError } from './companyAccess';
+import { CompanyAccessError, validateCompanySession } from './companyAccess';
 import { selfRegistrationRouter } from './selfRegistration';
 import { passwordProblem } from './passwordPolicy';
 import { Router, Request, Response } from 'express';
@@ -16,7 +16,7 @@ import { ROLE_ID_TO_LEGACY_AGENT_ROLE } from './permissionService';
 import { buildLoadedAuthTokenPayload, platformCompanyUser, loadUserWithRoles, serializeAuthUser } from './tokenHelpers';
 import { createLoginRateLimiter } from './loginRateLimiter';
 import { pickRequestToken } from './middleware';
-import { invalidateAccountStatusCache } from './accountStatusGuard';
+import { invalidateAccountStatusCache, passwordChangeRequiredMessage } from './accountStatusGuard';
 import { isTokenRevoked,revokeAllSessions } from './sessionRevocation';
 import {createCurrentSessionGuard,currentSessionKey,currentLogoutTarget,isCurrentSessionRevoked,issueLogoutTicket,targetFromLogoutTicket,revokeLogoutTarget} from './currentSessionRevocation';
 import { clearSessionCookie, newSession, sessionOf, writeSession, SessionExpiredError, SESSION_COOKIE, type SessionClaims } from './sessionLifetime';
@@ -882,7 +882,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     try {
       const currentAccount = await options.prisma.userAccount.findUnique({
         where: { id: payload.userId },
-        select: { status: true, deletedAt: true, metadata: true },
+        include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
       });
       if (!currentAccount || currentAccount.status !== 'active' || currentAccount.deletedAt != null) {
         clearSessionCookie(res);
@@ -891,6 +891,13 @@ export function createAuthRouter(options: AuthRouterOptions) {
       if (isTokenRevoked(currentAccount.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+      }
+      if ((currentAccount.metadata as any)?.forceChangePassword === true) {
+        return res.status(403).json({
+          ok: false,
+          error: 'PASSWORD_CHANGE_REQUIRED',
+          message: passwordChangeRequiredMessage((currentAccount.metadata as any)?.forceChangeReason),
+        });
       }
       const data: any = {};
       const { avatarUrl, displayName } = req.body || {};
@@ -911,16 +918,23 @@ export function createAuthRouter(options: AuthRouterOptions) {
         data.avatarUrl = avatarUrl;
       }
 
+      // 先核验当前公司会话与平台代管边界，确认放行后再落库更新资料，杜绝被拒请求仍改写 displayName/avatarUrl。
+      const requestedCompanyId = payload.companyId === '' ? null : payload.companyId;
+      if (payload.platformCompany) {
+        await platformCompanyUser(options.prisma, currentAccount, payload.platformCompany, requestedCompanyId ?? null);
+      } else {
+        await validateCompanySession(options.prisma, currentAccount, requestedCompanyId);
+      }
       const user = await options.prisma.userAccount.update({
         where: { id: payload.userId },
         data,
         include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
       });
-      const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, payload.companyId === '' ? null : payload.companyId, payload.platformCompany);
+      const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, requestedCompanyId, payload.platformCompany);
       const { roles, permissions, departmentIds, roleIds: newRoleIds } = tokenPayload;
       const shownUser = tokenPayload.platformCompany ? await platformCompanyUser(options.prisma, user, tokenPayload.platformCompany, tokenPayload.platformCompany.companyId) : user;
       await options.prisma.auditLog.create({
-        data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: user.id, action: 'update_profile', targetType: 'UserAccount', targetId: user.id, ip: req.ip },
+        data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: user.id, action: 'update_profile', targetType: 'UserAccount', targetId: user.id, companyId: tokenPayload.companyId ?? null, ip: req.ip },
       }).catch((err: unknown) => {
         logger.warn('[auth] update_profile auditLog create failed', {
           userId: user.id,

@@ -143,10 +143,10 @@ function isTransientConnectError(error: any, requirePreDataStage = false): boole
 }
 
 async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) throw new MailTransportError('ETIMEDOUT', 'Mail operation timed out');
+  if (signal?.aborted) throw new MailTransportError('ETIMEDOUT', 'Mail operation timed out', { mailStage: 'connect', mailReplied: false });
   if (ms <= 0) return;
   await new Promise<void>((resolve, reject) => {
-    const onAbort = () => { clearTimeout(timer); reject(new MailTransportError('ETIMEDOUT', 'Mail operation timed out')); };
+    const onAbort = () => { clearTimeout(timer); reject(new MailTransportError('ETIMEDOUT', 'Mail operation timed out', { mailStage: 'connect', mailReplied: false })); };
     const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
     timer.unref?.();
     signal?.addEventListener('abort', onAbort, { once: true });

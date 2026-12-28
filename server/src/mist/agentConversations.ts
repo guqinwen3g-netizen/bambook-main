@@ -28,8 +28,13 @@ export function runConversationWriteSerialized<T>(workspaceId: string, ownerId: 
   return next;
 }
 
+const RESERVED_CONVERSATION_IDS = new Set([
+  '__proto__', 'prototype', 'constructor', 'toString', 'valueOf',
+  'hasOwnProperty', 'toLocaleString', 'isPrototypeOf', 'propertyIsEnumerable',
+]);
 const key = (ownerId: string) => CONVERSATION_PREFIX + createHash('sha256').update(ownerId).digest('hex').slice(0, 32);
-export const validConversationId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(id);
+export const validConversationId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(id) && !RESERVED_CONVERSATION_IDS.has(id);
 
 async function read(db: any, workspaceId: string, ownerId: string) {
   const row = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: key(ownerId) } } });
@@ -65,9 +70,10 @@ export async function saveConversationMeta(db: any, actor: TokenPayload, workspa
     );
   }
   const { row, value } = await read(db, workspaceId, actor.userId);
-  const prev = value.items[id], at = new Date(now).toISOString();
+  const prev = Object.prototype.hasOwnProperty.call(value.items, id) ? value.items[id] : undefined;
+  const at = new Date(now).toISOString();
   const nextMeta: ConversationMeta = { at, ...(prev?.title && title === undefined ? { title: prev.title } : {}), ...(title ? { title } : {}), ...((input.hidden ?? prev?.hidden) ? { hidden: true as const } : {}) };
-  const items = { ...value.items };
+  const items: Record<string, ConversationMeta> = Object.assign(Object.create(null), value.items);
   if (!nextMeta.title && !nextMeta.hidden) delete items[id]; else items[id] = nextMeta;
   // hidden 记录与仅 title 记录分开管控，避免超过 300 条重命名后把已隐藏对话挤出滑窗静默复活。
   const sorted = Object.entries(items).sort((a, b) => b[1].at.localeCompare(a[1].at));
