@@ -177,9 +177,22 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   const ar = new Map<string, number>(); for (const r of rows) for (const x of r.overdueReceivable) addToMapRounded(ar, x.currency, x.amount, 2);
   const mainAr = [...ar].sort((a, b) => b[1] - a[1])[0];
   const nudgeable = (r: TeamRow) => can && !r.former && !r.self;
+  const [dialogTargetRowId, setDialogTargetRowId] = React.useState<string | null>(null);
+  const canNudgeRowRef = React.useRef<(rowId: string) => boolean>(() => false);
+  canNudgeRowRef.current = (rowId: string) => can && rows.some(item => item.id === rowId && !item.former && !item.self);
+  React.useEffect(() => {
+    if (!dialog || busy) return;
+    if (!dialogTargetRowId || !canNudgeRowRef.current(dialogTargetRowId)) {
+      setDialog(null);
+      setDialogTargetRowId(null);
+    }
+  }, [dialog, dialogTargetRowId, busy, can, rows]);
   const nudge = (r: TeamRow, n: Nudge) => {
+    if (!canNudgeRowRef.current(r.id)) return;
     const token = captureRevision();
+    setDialogTargetRowId(r.id);
     setDialog(nudgeSpec(r, n, today, command => {
+      if (!canNudgeRowRef.current(r.id)) return Promise.reject(new Error('当前无权发起督办'));
       if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
       return runWithLock(run, command, token);
     }));
@@ -273,7 +286,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
       </div>}
     </Drawer>
     </>}
-    <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={dialog} onClose={() => { setDialog(null); setDialogTargetRowId(null); }} />
   </>;
 }
 

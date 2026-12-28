@@ -804,7 +804,7 @@ function isPayableRowFullyOwned(state: MistState, visible: ScopedVisibility, pat
   return pids.every(pid => isPurchaseGroupFullyOwned(state, visible, pid));
 }
 
-function writableScopeCustomers(state: MistState, scope: MistDataScope, visible: ScopedVisibility): Set<string> {
+export function writableScopeCustomers(state: MistState, scope: MistDataScope, visible: ScopedVisibility): Set<string> {
   const users = new Set(scope.userIds);
   const teams = new Set(scope.teamIds ?? []);
   const customers = new Set<string>();
@@ -862,23 +862,49 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
     if (typeof payload.teamId === 'string' && payload.teamId && scope.teamIds.includes(payload.teamId)) {
       return { path: 'orders', id: payload.teamId };
     }
+    const visible = scopedVisibility(state, scope, false);
+    const allowedCustomers = writableScopeCustomers(state, scope, visible);
+    const kindMap: Record<string, ScopedCollection> = {
+      opportunity: 'crm.opportunities',
+      development: 'devs',
+      quotation: 'market.quotations',
+      order: 'orders',
+    };
+    const isVisibleCondition = (cond: any): boolean => {
+      const cid = typeof cond?.customerId === 'string' ? cond.customerId.trim() : '';
+      return Boolean(cid && allowedCustomers.has(cid));
+    };
+    const isVisibleRef = (ref: any): boolean => {
+      if (!ref || typeof ref !== 'object') return true;
+      const refPath = typeof ref.kind === 'string' ? kindMap[ref.kind] : undefined;
+      return Boolean(refPath && typeof ref.id === 'string' && ref.id && visible.get(refPath)?.has(ref.id));
+    };
+    if (Array.isArray(payload.conditions)) {
+      for (const cond of payload.conditions) {
+        if (!cond || typeof cond !== 'object') continue;
+        if (!isVisibleCondition(cond)) {
+          return { path: 'orders', id: String(cond.customerId || payload.teamId || 'team-scope-condition') };
+        }
+      }
+    }
     const refs = [
       ...(Array.isArray(payload.picks) ? payload.picks : []),
       ...(Array.isArray(payload.exclusions) ? payload.exclusions : []),
     ];
-    if (refs.length > 0) {
-      const visible = scopedVisibility(state, scope, false);
-      const kindMap: Record<string, ScopedCollection> = {
-        opportunity: 'crm.opportunities',
-        development: 'devs',
-        quotation: 'market.quotations',
-        order: 'orders',
-      };
-      for (const ref of refs) {
-        if (!ref || typeof ref !== 'object') continue;
-        const refPath = typeof ref.kind === 'string' ? kindMap[ref.kind] : undefined;
-        if (refPath && typeof ref.id === 'string' && ref.id && !visible.get(refPath)?.has(ref.id)) {
-          return { path: refPath, id: ref.id };
+    for (const ref of refs) {
+      if (!ref || typeof ref !== 'object') continue;
+      const refPath = typeof ref.kind === 'string' ? kindMap[ref.kind] : undefined;
+      if (refPath && typeof ref.id === 'string' && ref.id && !visible.get(refPath)?.has(ref.id)) {
+        return { path: refPath, id: ref.id };
+      }
+    }
+    if (typeof payload.teamId === 'string' && payload.teamId) {
+      const existing = (state.teamScopes ?? []).find(ts => ts.teamId === payload.teamId);
+      if (existing) {
+        const hasHiddenCondition = (existing.conditions ?? []).some(c => !isVisibleCondition(c));
+        const hasHiddenRef = [...(existing.picks ?? []), ...(existing.exclusions ?? [])].some(r => !isVisibleRef(r));
+        if (hasHiddenCondition || hasHiddenRef) {
+          return { path: 'orders', id: payload.teamId };
         }
       }
     }
@@ -1484,15 +1510,30 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
       }
       if (Array.isArray(payload.billIds)) {
         for (const bid of payload.billIds) {
-          if (typeof bid === 'string' && bid && !visible.get('payables.bills')?.has(bid)) {
-            return { path: 'payables.bills', id: bid };
+          if (typeof bid === 'string' && bid) {
+            if (!visible.get('payables.bills')?.has(bid)) return { path: 'payables.bills', id: bid };
+            const bill = (state.payables?.bills ?? []).find((row: any) => row?.id === bid);
+            if (bill && !isPayableRowFullyOwned(state, visible, 'payables.bills', bill)) {
+              return { path: 'payables.bills', id: bid };
+            }
           }
         }
       }
       return null;
     }
-    if (typeof payload.id === 'string' && payload.id && !visible.get('exportRebate.claims')?.has(payload.id)) {
-      return { path: 'exportRebate.claims', id: payload.id };
+    if (typeof payload.id === 'string' && payload.id) {
+      if (!visible.get('exportRebate.claims')?.has(payload.id)) {
+        return { path: 'exportRebate.claims', id: payload.id };
+      }
+      const claim = (state.exportRebate?.claims ?? []).find((row: any) => row?.id === payload.id);
+      if (claim && Array.isArray(claim.lines) && claim.lines.some((l: any) => {
+        if (typeof l?.billId !== 'string' || !l.billId) return false;
+        if (!visible.get('payables.bills')?.has(l.billId)) return true;
+        const bill = (state.payables?.bills ?? []).find((row: any) => row?.id === l.billId);
+        return Boolean(bill && !isPayableRowFullyOwned(state, visible, 'payables.bills', bill));
+      })) {
+        return { path: 'exportRebate.claims', id: payload.id };
+      }
     }
     if (type === 'rebate.claim.receive' && typeof payload.receiptId === 'string' && payload.receiptId) {
       if (!visible.get('receipts')?.has(payload.receiptId) || partialReceipt(state, visible, payload.receiptId).partial) {
@@ -2149,6 +2190,19 @@ export function scopedWriteViolation(before: MistState, after: MistState, scope:
           !isPayableRowFullyOwned(before, pre!, path, left.find(row => rowKey(path, row) === id))
           || !isPayableRowFullyOwned(after, (post ??= scopedVisibility(after, scope, false)), path, right.find(row => rowKey(path, row) === id))
         );
+        const isRebateClaimBillsOwned = (st: MistState, vis: ScopedVisibility, claim: any): boolean => {
+          if (!claim || !Array.isArray(claim.lines)) return true;
+          return claim.lines.every((l: any) => {
+            if (typeof l?.billId !== 'string' || !l.billId) return true;
+            if (!vis.get('payables.bills')?.has(l.billId)) return false;
+            const bill = (st.payables?.bills ?? []).find((b: any) => b?.id === l.billId);
+            return !bill || isPayableRowFullyOwned(st, vis, 'payables.bills', bill);
+          });
+        };
+        const partialRebateClaimBills = path === 'exportRebate.claims' && (
+          !isRebateClaimBillsOwned(before, pre!, left.find(row => rowKey(path, row) === id))
+          || !isRebateClaimBillsOwned(after, (post ??= scopedVisibility(after, scope, false)), right.find(row => rowKey(path, row) === id))
+        );
         const beforeExpense = path === 'orderCosts.expenses' ? left.find(row => rowKey(path, row) === id) : null;
         const afterExpense = path === 'orderCosts.expenses' ? right.find(row => rowKey(path, row) === id) : null;
         const partialExpenseShipment = path === 'orderCosts.expenses' && (
@@ -2225,7 +2279,7 @@ export function scopedWriteViolation(before: MistState, after: MistState, scope:
         // Receiving recalculates both the source order's status and its display tone.
         const sourceStateOnly=path==='orders'&&(id===incoming?.sourceOrderId&&(!!incoming?.issueId||directRejected!==null)||id===internalIncoming?.sourceOrderId)&&(()=>{const a=structuredClone(left.find(row=>rowKey(path,row)===id)),b=structuredClone(right.find(row=>rowKey(path,row)===id));if(!a||!b)return false;delete a.state;delete b.state;delete a.tone;delete b.tone;return JSON.stringify(a)===JSON.stringify(b);})();
         const internalReceivingOnly=path==='internalDeliveries'&&id===internalIncoming?.deliveryId&&(()=>{const a=structuredClone(left.find(row=>rowKey(path,row)===id)),b=structuredClone(right.find(row=>rowKey(path,row)===id));if(!a||!b)return false;delete a.checks;delete b.checks;return JSON.stringify(a)===JSON.stringify(b);})();
-        if ((!pre.get(path)!.has(id) && !derivedOnly && !receivingOnly && !directReceivingOnly && !directPurchaseOnly && !sourceStateOnly && !internalReceivingOnly) || path === 'receipts' && partialReceipt(before, pre, id).partial || partialShipment || partialLinkedShipment || partialMovementShipment || partialLc || partialPurchaseGroup || partialReceiptPurchaseGroup || partialClaimReceipt || partialQcChargebackGroup || partialStockReservation || partialDomesticInvoiceShipment || partialInvoiceBankCharge || partialPayablePurchaseGroup || partialExpenseShipment || partialQuarantinePurchaseGroup) return { path, id };
+        if ((!pre.get(path)!.has(id) && !derivedOnly && !receivingOnly && !directReceivingOnly && !directPurchaseOnly && !sourceStateOnly && !internalReceivingOnly) || path === 'receipts' && partialReceipt(before, pre, id).partial || partialShipment || partialLinkedShipment || partialMovementShipment || partialLc || partialPurchaseGroup || partialReceiptPurchaseGroup || partialClaimReceipt || partialQcChargebackGroup || partialStockReservation || partialDomesticInvoiceShipment || partialInvoiceBankCharge || partialPayablePurchaseGroup || partialRebateClaimBills || partialExpenseShipment || partialQuarantinePurchaseGroup) return { path, id };
       }
       else {
         post ??= scopedVisibility(after, scope, false);
@@ -2237,6 +2291,15 @@ export function scopedWriteViolation(before: MistState, after: MistState, scope:
         if (createdInvoice?.domesticShipmentId && !isShipmentFullyOwned(after, post.get('orders')!, createdInvoice.domesticShipmentId)) return { path, id };
         if (createdInvoice?.bankCharges?.some((c: any) => typeof c?.receiptId === 'string' && c.receiptId && (!post!.get('receipts')?.has(c.receiptId) || partialReceipt(after, post!, c.receiptId).partial))) return { path, id };
         if (path.startsWith('payables.') && !isPayableRowFullyOwned(after, post, path, right.find(row => rowKey(path, row) === id))) return { path, id };
+        if (path === 'exportRebate.claims') {
+          const createdRebate = right.find(row => rowKey(path, row) === id);
+          if (createdRebate && Array.isArray(createdRebate.lines) && createdRebate.lines.some((l: any) => {
+            if (typeof l?.billId !== 'string' || !l.billId) return false;
+            if (!post!.get('payables.bills')?.has(l.billId)) return true;
+            const bill = (after.payables?.bills ?? []).find((b: any) => b?.id === l.billId);
+            return Boolean(bill && !isPayableRowFullyOwned(after, post!, 'payables.bills', bill));
+          })) return { path, id };
+        }
         const createdExpense = path === 'orderCosts.expenses' ? right.find(row => rowKey(path, row) === id) : null;
         if (createdExpense?.shipmentId && !isShipmentFullyOwned(after, post.get('orders')!, createdExpense.shipmentId)) return { path, id };
         if (path === 'fulfillment.purchases' && !isPurchaseGroupFullyOwned(after, post, id)) return { path, id };

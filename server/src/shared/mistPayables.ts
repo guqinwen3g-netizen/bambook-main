@@ -959,12 +959,26 @@ export function supplierPayableSummary(root: Root, today: string) {
   return [...groups.values()].map(({ dataErrorCount, ...r }) => ({ ...r, billed: major(r.billed), paid: major(r.paid), open: major(r.open), unallocated: major(r.unallocated), prepaid: major(r.prepaid), held: major(r.held), ahead: major(r.ahead), refundDue: major(r.refundDue), ...(dataErrorCount ? { dataErrorCount } : {}) })).sort((a, b) => a.supplier.localeCompare(b.supplier) || a.currency.localeCompare(b.currency));
 }
 /** 已批准合同里还没登记票据的部分 = 财务待登记来源（不是应付）。 */
-export function payableSources(root: Root): Array<{ purchase: NonNullable<MistState['fulfillment']>['purchases'][number]; contract: number; invoiced: number; uninvoiced: number; accepted?: number; acceptedUninvoiced?: number; dataError?: string }> {
+export function payableSources(root: Root): Array<{ purchase: NonNullable<MistState['fulfillment']>['purchases'][number]; contract: number; invoiced: number; uninvoiced: number; accepted?: number; acceptedUninvoiced?: number; priceMasked?: boolean; ceilingMasked?: boolean; dataError?: string }> {
   return (root.fulfillment?.purchases || []).filter(p => p.state === 'approved').map(p => {
     try {
-      const contract = purchaseContractMinor(p), ceiling = purchaseBillingLimitMinor(root, p), invoiced = purchaseInvoicedMinor(root, p.id), accepted = purchaseAcceptedMinor(root, p);
-      return { purchase: p, contract: major(contract), invoiced: major(invoiced), uninvoiced: major(Math.max(0, ceiling - invoiced)),
-        ...(accepted === null ? {} : { accepted: major(accepted), acceptedUninvoiced: major(Math.max(0, Math.min(ceiling, accepted) - invoiced)) }) };
+      const priceMasked = Boolean((p as { priceMasked?: boolean }).priceMasked);
+      const finalSettled = read(root).settlements.some(s => s.purchaseId === p.id && s.state === 'confirmed' && s.final);
+      const invoiced = purchaseInvoicedMinor(root, p.id);
+      if (priceMasked && !finalSettled) {
+        return { purchase: p, contract: 0, invoiced: major(invoiced), uninvoiced: 0, priceMasked: true, ceilingMasked: true };
+      }
+      const contract = priceMasked ? 0 : purchaseContractMinor(p);
+      const ceiling = purchaseBillingLimitMinor(root, p);
+      const accepted = priceMasked ? null : purchaseAcceptedMinor(root, p);
+      return {
+        purchase: p,
+        contract: major(contract),
+        invoiced: major(invoiced),
+        uninvoiced: major(Math.max(0, ceiling - invoiced)),
+        ...(priceMasked ? { priceMasked: true } : {}),
+        ...(accepted === null ? {} : { accepted: major(accepted), acceptedUninvoiced: major(Math.max(0, Math.min(ceiling, accepted) - invoiced)) }),
+      };
     } catch (err) {
       return { purchase: p, contract: 0, invoiced: 0, uninvoiced: 0, dataError: errMessage(err) };
     }

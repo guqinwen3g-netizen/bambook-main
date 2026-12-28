@@ -21,7 +21,7 @@ export type QcDisposition = {
   requesterId: string; requester: string; at: string;
   /** rework */ factory?: string; due?: string;
   /** concession: what is accepted and the customer's written acceptance */ scope?: string; customerEvidence?: string;
-  /** chargeback */ purchaseId?: string; purchaseCode?: string; amount?: number; currency?: string;
+  /** chargeback */ purchaseId?: string; purchaseCode?: string; amount?: number; amountMasked?: boolean; currency?: string;
   status: 'open' | 'pending' | 'approved' | 'rejected';
   reviewerIds?: string[];
   decision?: { actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string };

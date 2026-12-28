@@ -16,7 +16,7 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 import { InlineReviewBar } from '../InlineReviewBar';
 
 const STATUS: Record<QcDisposition['status'], { label: string; tone: Tone }> = { open: { label: '已登记', tone: 'neutral' }, pending: { label: '待审批', tone: 'warn' }, approved: { label: '已批准', tone: 'ok' }, rejected: { label: '已退回', tone: 'bad' } };
-const detail = (d: QcDisposition) => d.kind === 'rework' ? `${d.factory} · ${d.due} 前完成` : d.kind === 'concession' ? `${d.scope} · ${d.customerEvidence}` : `${d.purchaseCode} · ${d.amount} ${d.currency}`;
+const detail = (d: QcDisposition) => d.kind === 'rework' ? `${d.factory} · ${d.due} 前完成` : d.kind === 'concession' ? `${d.scope} · ${d.customerEvidence}` : d.amountMasked ? `${d.purchaseCode} · ${uiText('已隐藏')}` : `${d.purchaseCode} · ${d.amount} ${d.currency}`;
 type DispositionForm = { kind: QcDispositionKind; note: string; factory: string; due: string; scope: string; customerEvidence: string; amount: string; fileIds: string[] };
 
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;

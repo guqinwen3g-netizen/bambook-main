@@ -53,9 +53,16 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
       setFailure(isDomestic ? '发货附件已更新，请重新打开后核对' : '出运附件已更新，请重新打开后核对');
       return;
     }
+    let departureInstant: string;
+    try {
+      departureInstant = businessInputInstant(at);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : '请输入有效时间');
+      return;
+    }
     const boundWorkspaceId = sourceWorkspace.current;
     const expectedRevision = validRevision(openedRevisionRef.current);
-    const command = { type: 'fulfillment.shipments.depart' as const, payload: { id: shipment.id, at: businessInputInstant(at), evidence: evidence.trim(), fileIds } };
+    const command = { type: 'fulfillment.shipments.depart' as const, payload: { id: shipment.id, at: departureInstant, evidence: evidence.trim(), fileIds } };
     lock.current = true; setBusy(true); setFailure('');
     try {
       await (expectedRevision !== undefined ? workspace.run(command, { expectedRevision }) : workspace.run(command));

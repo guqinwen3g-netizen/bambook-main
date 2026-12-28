@@ -60,9 +60,22 @@ export function QuotationHistoryPage() {
     session = useMistSession(),
     { route, go } = useNav(),
     scope = useRouteScope();
+  const scopeKey = `${session.sessionKey ?? ''}\0${session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
   const [filter, setFilter] = React.useState(initial),
     [picked, setPicked] = React.useState(""),
     [failure, setFailure] = React.useState("");
+  const prevQuoteScopeRef = React.useRef(scopeKey);
+  React.useEffect(() => {
+    setPicked("");
+    setFailure("");
+  }, [route.id, route.section]);
+  React.useEffect(() => {
+    if (prevQuoteScopeRef.current === scopeKey) return;
+    prevQuoteScopeRef.current = scopeKey;
+    setFilter(initial);
+    setPicked("");
+    setFailure("");
+  }, [scopeKey]);
   const q = w.state?.market.quotations.find((x) => x.id === route.id),
     line = q?.lines.find(
       (x) => x.id === route.section?.slice("compare:".length),

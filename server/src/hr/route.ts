@@ -19,6 +19,7 @@ import { parseOptionalExpectedUpdatedAt } from '../shared/expectedUpdatedAt';
 import { orderAmountOf } from '../shared/orderAmount';
 import { invalidateTeamMembershipCache, createTeamShareService } from '../teams/teamShareService';
 import { asyncHandler } from '../lib/asyncHandler';
+import { getDataScopeRule, SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 
 type HRRouterOptions = {
   prisma: PrismaClient;
@@ -385,6 +386,33 @@ export function createHRRouter(options: HRRouterOptions) {
     return { ok: true, normalizedName, normalizedDescription };
   }
 
+  const isGlobalTeamAdmin = (actor: ReturnType<typeof extractActorFromRequest>): boolean => {
+    if (!requireAuth || !actor) return true;
+    if (actor.globalBusinessScope === true) return true;
+    if (actor.roles?.some(r => r === 'owner' || r === 'admin' || (r as string) === SYSTEM_ROLE_IDS.SUPER_ADMIN || (r as string) === SYSTEM_ROLE_IDS.ADMIN)) return true;
+    if (hasScope(actor, 'users:admin') || actor.permissions?.includes('*')) return true;
+    return (actor.roleIds ?? []).some(id => getDataScopeRule(id, 'orders').kind === 'all');
+  };
+  const managedDepartmentIdsOf = async (actor: NonNullable<ReturnType<typeof extractActorFromRequest>>, dbClient: any): Promise<Set<string>> => {
+    const allowed = new Set((actor.departmentIds ?? []).filter((d): d is string => typeof d === 'string' && d.trim().length > 0));
+    if (allowed.size === 0 || typeof dbClient.department?.findMany !== 'function') return allowed;
+    const rows: Array<{ id: string; parentId: string | null }> = await dbClient.department.findMany({
+      where: { status: 'active' },
+      select: { id: true, parentId: true },
+      take: 2000,
+    });
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const d of rows) {
+        if (d.parentId && allowed.has(d.parentId) && !allowed.has(d.id)) {
+          allowed.add(d.id);
+          grew = true;
+        }
+      }
+    }
+    return allowed;
+  };
+
   router.post('/teams', async (req: Request, res: Response) => {
     try {
       const { name, description, leaderId, departmentId } = req.body || {};
@@ -396,10 +424,17 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!leaderCheck.ok) {
         return rejectInvalidInput(res, leaderCheck);
       }
-      const companyId = extractActorFromRequest(req)?.companyId;
+      const actor = extractActorFromRequest(req);
+      const companyId = actor?.companyId;
       const runTeamCreate = async (dbClient: any) => {
         if (!(await isAssignableDepartment(departmentId, dbClient))) {
           return { status: 400, body: { ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' } };
+        }
+        if (actor && !isGlobalTeamAdmin(actor) && (actor.departmentIds?.length ?? 0) > 0) {
+          const allowedDepts = await managedDepartmentIdsOf(actor, dbClient);
+          if (!departmentId || !allowedDepts.has(departmentId)) {
+            return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '无权在非本人所属部门下新建小组。' } };
+          }
         }
         if (leaderCheck.value && departmentId && typeof dbClient.userRole?.findFirst === 'function') {
           const leaderInDept = await dbClient.userRole.findFirst({
@@ -519,11 +554,21 @@ export function createHRRouter(options: HRRouterOptions) {
         return rejectInvalidInput(res, leaderCheck);
       }
       const normalizedName = fieldCheck.normalizedName;
-      const companyId = extractActorFromRequest(req)?.companyId;
+      const actor = extractActorFromRequest(req);
+      const companyId = actor?.companyId;
       const runTeamPatch = async (dbClient: any) => {
         const existing = await dbClient.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true, departmentId: true, leaderId: true } });
         if (!existing) {
           return { status: 404, body: { ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' } };
+        }
+        if (actor && !isGlobalTeamAdmin(actor) && (actor.departmentIds?.length ?? 0) > 0) {
+          const allowedDepts = await managedDepartmentIdsOf(actor, dbClient);
+          if (!existing.departmentId || !allowedDepts.has(existing.departmentId)) {
+            return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '无权维护非本人所属部门的小组。' } };
+          }
+          if (departmentId !== undefined && (!departmentId || !allowedDepts.has(departmentId))) {
+            return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '无权将小组调整至非本人所属部门。' } };
+          }
         }
         if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
           return { status: 409, body: { ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' } };
@@ -853,6 +898,21 @@ export function createHRRouter(options: HRRouterOptions) {
       if (typeof userId !== 'string' || !userId.trim() || userId.length > 200) {
         return res.status(400).json({ ok: false, error: 'INVALID_MEMBERSHIP', message: '请选择已有用户。' });
       }
+      const actor = extractActorFromRequest(req);
+      if (actor && !isGlobalTeamAdmin(actor)) {
+        if (userId.trim() === actor.userId) {
+          return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '不能将本人加入小组，请由管理员或总经理操作。' });
+        }
+        if ((actor.departmentIds?.length ?? 0) > 0) {
+          const targetTeam = await prisma.team.findFirst({ where: { id: req.params.id }, select: { id: true, departmentId: true } });
+          if (targetTeam) {
+            const allowedDepts = await managedDepartmentIdsOf(actor, prisma);
+            if (!targetTeam.departmentId || !allowedDepts.has(targetTeam.departmentId)) {
+              return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '无权向非本人所属部门的小组添加成员。' });
+            }
+          }
+        }
+      }
       const member = await addExistingTeamMember(prisma, req.params.id, userId, async (tx, member) => {
         await writeRouteAuditLog({ prisma: tx as any, actorId: actorIdFromRequest(req), companyId: extractActorFromRequest(req)?.companyId, source: 'route:hr:add_team_member', operation: 'add_team_member', targetType: 'TeamMember', targetId: member.id, after: { teamId: member.teamId, userId: member.userId }, ip: req.ip || null });
       });
@@ -868,9 +928,16 @@ export function createHRRouter(options: HRRouterOptions) {
   router.delete('/teams/:id/members/:userId', async (req: Request, res: Response) => {
     try {
       const { id, userId } = req.params;
-      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
+      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, departmentId: true } });
       if (!existing) {
         return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+      }
+      const actor = extractActorFromRequest(req);
+      if (actor && !isGlobalTeamAdmin(actor) && (actor.departmentIds?.length ?? 0) > 0) {
+        const allowedDepts = await managedDepartmentIdsOf(actor, prisma);
+        if (!existing.departmentId || !allowedDepts.has(existing.departmentId)) {
+          return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '无权从非本人所属部门的小组移除成员。' });
+        }
       }
       if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
         return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，无法移除成员。' });

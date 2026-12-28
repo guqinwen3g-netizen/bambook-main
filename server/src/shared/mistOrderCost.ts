@@ -160,6 +160,7 @@ export function shipmentOrderBases(root: MistState, shipmentId: string) {
   const rows = new Map<string, { orderId: string; volume: number; weight: number; value: number; quantity: number; currency: string }>();
   for (const line of shipment.lines) {
     const order = root.orders.find(o => o.id === line.orderId); if (!order) continue;
+    if (order.governance?.status === 'void') return fail(`作废订单 ${order.code || order.id} 不能参与费用分摊`, 'PRECONDITION');
     const ol = root.orderLines.find(l => l.id === line.lineId);
     if (!ol) return fail(`出运明细对应的订单条目 ${line.lineId} 不存在`, 'DATA_INVALID');
     if (typeof ol.price !== 'number' || !Number.isFinite(ol.price) || ol.price < 0) return fail(`订单条目 ${ol.style || ol.id} 缺少有效单价，无法按货值核算`, 'DATA_INVALID');
@@ -186,6 +187,7 @@ export function shipmentOrderBases(root: MistState, shipmentId: string) {
 function orderBases(root: MistState, orderIds: string[]) {
   return orderIds.map(id => {
     const order = root.orders.find(o => o.id === id); if (!order) return fail('订单不存在或不可见', 'NOT_FOUND');
+    if (order!.governance?.status === 'void') return fail(`作废订单 ${order!.code || order!.id} 不能分摊费用`, 'PRECONDITION');
     return { orderId: order!.id, volume: 0, weight: 0, value: mistMoneyMinor(order!.amount), quantity: order!.qty, currency: order!.currency };
   });
 }
@@ -305,6 +307,8 @@ export type OrderActualCost = {
   internal: boolean; costCny: number | null;
   /** 纯内销订单：收入与可抵扣专票成本按双边不含税核算，不适用出口退税。 */
   domestic?: boolean;
+  /** 关联已批准采购合同单价被权限脱敏且尚未完成最终结算：成本与毛利不得按 0 暂估。 */
+  costMasked?: boolean;
   /**
    * ord39 跨组供布（用户 2026-11-02 定案）：面料组按本组成本 + 约定加成定内部价交给成衣组。
    * 成衣订单的内部面料成本按内部价计；面料订单记内部收入（按内部价）与内部利润。没有约定加成时按成本价，内部收入、利润为空。
@@ -434,6 +438,7 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
   };
   const billTaxCache = new Map<string, Map<string, bigint>>(), billDedCache = new Map<string, Map<string, bigint>>();
   const purchases: OrderCostLine[] = [];
+  let costMasked = false;
   const markupOwn = internal ? o.governance?.contract.internalSupply?.markupPercent : undefined;
   let internalRevenueMinor = BigInt(0), internalProfitMinor = BigInt(0);
   const transferMissing = new Set<string>();
@@ -485,13 +490,18 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     const settlements = root.payables?.settlements?.filter(s => s.purchaseId === p.id && s.state === 'confirmed') || [];
     // 已确认最终结算（含短交结案的零数量最终结算）后合同已按实际关闭：成本以已确认结算金额为准，不再暂估未交部分。
     const finalSettled = settlements.some(s => s.final);
+    const priceMasked = Boolean((p as { priceMasked?: boolean }).priceMasked);
+    const maskedForOrder = !finalSettled && priceMasked && (isOwnPurchase || internalFabricCostShare(root, p.id, orderId, 100, materialCostBasis) > 0);
+    if (maskedForOrder) costMasked = true;
     const contract = finalSettled
       ? settlements.reduce((sum, s) => sum + BigInt(settlementNetMinor(s)), BigInt(0))
-      : (() => {
-          const dedSum = settlements.reduce((sum, s) => sum + BigInt(settlementDeductionMinor(s)), BigInt(0));
-          const poAmt = BigInt(purchaseLineAmountMinor(p.quantity, p.price));
-          return poAmt > dedSum ? poAmt - dedSum : BigInt(0);
-        })();
+      : priceMasked
+        ? BigInt(0)
+        : (() => {
+            const dedSum = settlements.reduce((sum, s) => sum + BigInt(settlementDeductionMinor(s)), BigInt(0));
+            const poAmt = BigInt(purchaseLineAmountMinor(p.quantity, p.price));
+            return poAmt > dedSum ? poAmt - dedSum : BigInt(0);
+          })();
     // Staged fabric costs read as 坯布 + 染整 on the same item, so both stages are named on their cost lines.
     const stage = p.domain === 'fabric' ? p.kind === 'processing' ? p.stageTerms?.intermediate ? '前道加工 ' : '染整加工 ' : p.materialKind === 'greige' ? '坯布 ' : '' : '';
     const unbilled = contract > billedGross ? contract - billedGross : BigInt(0), share = (minor: bigint) => internalFabricCostShare(root, p.id, orderId, safeMinorNum(minor), materialCostBasis), suffix = isOwnPurchase ? '' : ' 内部面料';
@@ -542,19 +552,19 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     }
     return total;
   };
-  const rv = sumBig(revenue), pc = sumBig(purchases), ex = sumBig(expenses);
-  const missing = [...new Set([...rates.entries()].filter(([, r]) => !r).map(([cur]) => cur).concat([...transferMissing]))], status: OrderActualCost['status'] = missing.length ? 'norate' : !internal && !purchases.length ? 'nocost' : 'ok';
+  const rv = sumBig(revenue), pc = costMasked ? null : sumBig(purchases), ex = sumBig(expenses);
+  const missing = [...new Set([...rates.entries()].filter(([, r]) => !r).map(([cur]) => cur).concat([...transferMissing]))], status: OrderActualCost['status'] = missing.length ? 'norate' : !internal && !costMasked && !purchases.length ? 'nocost' : 'ok';
   const pendingPurchases = (root.fulfillment?.purchases || []).filter(p => p.orderId === orderId && !p.cancellation && (p.state === 'draft' || p.state === 'pending')).length;
-  const cost = status === 'ok' && pc !== null && ex !== null ? pc + ex : null;
-  const marginEx = internal ? null : status === 'ok' && rv !== null && cost !== null ? rv - cost : null, marginIn = marginEx === null ? null : marginEx + BigInt(mistMoneyMinor(used));
+  const cost = !costMasked && status === 'ok' && pc !== null && ex !== null ? pc + ex : null;
+  const marginEx = internal || costMasked ? null : status === 'ok' && rv !== null && cost !== null ? rv - cost : null, marginIn = marginEx === null ? null : marginEx + BigInt(mistMoneyMinor(used));
   // Internal revenue is separate from external sales/margins; never add it to company sales.
-  const internalSale: OrderActualCost['internalSale'] = markupOwn && status === 'ok' && internalRevenueMinor !== BigInt(0)
+  const internalSale: OrderActualCost['internalSale'] = !costMasked && markupOwn && status === 'ok' && internalRevenueMinor !== BigInt(0)
     ? { revenueCny: majorBig(internalRevenueMinor), profitCny: majorBig(internalProfitMinor), markupPercent: markupOwn } : null;
   return { orderId, code: o.code, customer: o.customer, currency: o.currency, revenue, includedCredits, purchases, expenses, rebate: { ...rebateRaw, used },
     revenueCny: rv === null ? null : majorBig(rv), purchaseCny: pc === null ? null : majorBig(pc), expenseCny: ex === null ? null : majorBig(ex),
     marginEx: marginEx === null ? null : majorBig(marginEx), marginIn: marginIn === null ? null : majorBig(marginIn), rateIn: marginIn === null || rv === null || rv <= BigInt(0) ? null : Number(marginIn) / Number(rv),
     estimated: transferEstimated || [...revenue, ...purchases].some(r => r.estimated) || [...rates.values()].some(r => r?.estimated), missing, status, pendingPurchases,
-    internal, ...(domestic ? { domestic: true } : {}), costCny: cost === null ? null : majorBig(cost), internalSale };
+    internal, ...(domestic ? { domestic: true } : {}), ...(costMasked ? { costMasked: true } : {}), costCny: cost === null ? null : majorBig(cost), internalSale };
 }
 
 /**

@@ -503,7 +503,7 @@ describe('Wave AN2 — teamScope isolation, agent mail/bank ceilings, bankCharge
       const owner: any = { ...testActor('owner'), companyId: COMPANY_ID };
       const cur = () => db.workspaces.get(wid)!;
       cur().state.teamScopes = [{
-        teamId: 'team-c', teamName: '服装组 C', conditions: [{ line: 'fabric' }],
+        teamId: 'team-c', teamName: '服装组 C', conditions: [{ id: 'c1', customerId: 'cust-a', line: 'fabric' }],
         picks: [{ kind: 'order', id: 'ord-a' }, { kind: 'order', id: 'ord-b' }],
         exclusions: [{ kind: 'order', id: 'ord-b' }],
         updatedAt: '2026-10-20T08:00:00Z', updatedById: 'owner', updatedBy: 'Owner', history: [],
@@ -517,16 +517,22 @@ describe('Wave AN2 — teamScope isolation, agent mail/bank ceilings, bankCharge
       expect(tc.counts?.order).toBe(1);
 
       // previewTeamScope blocks own team with 403, counts only in-scope, and rejects foreign order without existence oracle
-      await expect(repo.previewTeamScope(scopedHr, wid, { teamId: 'team-a', conditions: [{ line: 'fabric' }], picks: [], exclusions: [] })).rejects.toMatchObject({ status: 403 });
-      const prev = await repo.previewTeamScope(scopedHr, wid, { teamId: 'team-c', conditions: [{ line: 'fabric' }], picks: [], exclusions: [] });
+      await expect(repo.previewTeamScope(scopedHr, wid, { teamId: 'team-a', conditions: [{ customerId: 'cust-a', line: 'fabric' }], picks: [], exclusions: [] })).rejects.toMatchObject({ status: 403 });
+      const prev = await repo.previewTeamScope(scopedHr, wid, { teamId: 'team-c', conditions: [{ customerId: 'cust-a', line: 'fabric' }], picks: [], exclusions: [] });
       expect(prev.preview.counts.order).toBe(1);
       expect(prev.preview.items.map(i => i.id)).toEqual(['ord-a']);
       await expect(repo.previewTeamScope(scopedHr, wid, { teamId: 'team-c', conditions: [], picks: [], exclusions: [{ kind: 'order', id: 'ord-b' }] })).rejects.toMatchObject({ status: 422 });
 
-      // teamScope.save returns scoped counts in receipt, not full-company counts (2 orders)
+      // teamScope.save returns scoped counts in receipt, not full-company counts (2 orders); use a clean team without hidden foreign picks
+      cur().state.teamScopes = [{
+        teamId: 'team-c', teamName: '服装组 C', conditions: [{ id: 'c1', customerId: 'cust-a', line: 'fabric' }],
+        picks: [{ kind: 'order', id: 'ord-a' }],
+        exclusions: [],
+        updatedAt: '2026-10-20T08:00:00Z', updatedById: 'owner', updatedBy: 'Owner', history: [],
+      }];
       const saved = await repo.execute(scopedHr, wid, {
         requestId: randomUUID(), expectedRevision: cur().revision,
-        command: { type: 'teamScope.save', payload: { teamId: 'team-c', conditions: [{ line: 'fabric' }], picks: [], exclusions: [] } },
+        command: { type: 'teamScope.save', payload: { teamId: 'team-c', conditions: [{ customerId: 'cust-a', line: 'fabric' }], picks: [], exclusions: [] } },
       } as any);
       expect((saved.receipt.result as any).order).toBe(1);
 

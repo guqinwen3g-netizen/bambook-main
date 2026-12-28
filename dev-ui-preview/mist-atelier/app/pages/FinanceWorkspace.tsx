@@ -96,7 +96,9 @@ export function FinanceEntrances({ state, area, onChange, accounts = true }: { s
   const foot = (totals: ReturnType<typeof financeCurrencyTotals>, fallback: string) => totals.length ? '' : fallback;
   // 待登记票据与「待登记来源」列表同源：同一份 payableSources 行，取同一列 uninvoiced。
   const partialPayable = !!state?.partialPayableBills?.length;
-  const unregistered = state && !payablesHidden ? payableSources(state).filter(s => s.uninvoiced > 0) : [];
+  const allPayableSources = state && !payablesHidden ? payableSources(state) : [];
+  const hasMaskedPayableSource = allPayableSources.some(s => s.ceilingMasked);
+  const unregistered = allPayableSources.filter(s => s.uninvoiced > 0);
   const unregisteredTotals = financeCurrencyTotals(unregistered.map(s => ({ currency: s.purchase.currency, amount: s.uninvoiced })));
   return <div className="mist-section" data-finance-entrances>
     <StatGrid cols={(accounts ? 4 : 3) + (payablesHidden ? 0 : 1)}>
@@ -104,7 +106,7 @@ export function FinanceEntrances({ state, area, onChange, accounts = true }: { s
       <StatCard icon={ArrowUpRight} label={uiText("应付未付")} value={partialPayable ? uiText('部分可见') : stat(payable)} unit={uiText(!partialPayable && payable.length === 1 ? payable[0].currency : undefined)} foot={partialPayable ? uiText('部分票据余额不可完整核对') : foot(payable, '按已登记的供应商票据计算')} onClick={() => onChange('payables')} />
       <StatCard icon={ArrowDownLeft} label={uiText("到账待核销")} value={state?.partialReceipts?.length ? uiText('部分可见') : stat(unallocated)} unit={uiText(!state?.partialReceipts?.length && unallocated.length === 1 ? unallocated[0].currency : undefined)} foot={state?.partialReceipts?.length ? uiText('部分到账余额不可见') : foot(unallocated, totalsText(unallocated))} onClick={() => onChange('records')} />
       {accounts && <StatCard icon={Landmark} label={uiText("公司账户余额")} value={bank?.accounts.length ? stat(balances) : '—'} unit={uiText(balances.length === 1 ? balances[0].currency : undefined)} foot={bank?.accounts.length ? (unassigned ? ui`待归属 · ${unassigned}` : undefined) : uiText('未登记账户')} onClick={() => onChange('accounts')} />}
-      {!payablesHidden && <StatCard icon={FileText} label={uiText("待登记票据")} value={partialPayable ? uiText('部分可见') : stat(unregisteredTotals)} unit={uiText(!partialPayable && unregisteredTotals.length === 1 ? unregisteredTotals[0].currency : undefined)} foot={partialPayable ? uiText('部分票据余额不可完整核对') : unregistered.length ? ui`${unregistered.length} 张合同` : uiText('暂无')} onClick={() => onChange('payables', 'payables:sources')} />}
+      {!payablesHidden && <StatCard icon={FileText} label={uiText("待登记票据")} value={partialPayable ? uiText('部分可见') : hasMaskedPayableSource ? uiText('已隐藏') : stat(unregisteredTotals)} unit={uiText(!partialPayable && !hasMaskedPayableSource && unregisteredTotals.length === 1 ? unregisteredTotals[0].currency : undefined)} foot={partialPayable ? uiText('部分票据余额不可完整核对') : hasMaskedPayableSource ? uiText('部分合同金额已隐藏，请按发票核对') : unregistered.length ? ui`${unregistered.length} 张合同` : uiText('暂无')} onClick={() => onChange('payables', 'payables:sources')} />}
     </StatGrid>
     <Tabs<FinanceArea> value={area} onChange={onChange} options={[{ value: 'receivables', label: '应收待办' }, { value: 'payables', label: '应付待办' }, { value: 'records', label: '收付款记录' }, ...(accounts ? [{ value: 'accounts' as const, label: '账户与余额' }] : [])]} />
   </div>;

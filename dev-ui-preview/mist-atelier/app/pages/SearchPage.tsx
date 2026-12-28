@@ -41,8 +41,9 @@ export function SearchPage() {
   const locale = useInterfaceLanguage();
   const enLoaded = locale === 'en-US' ? isEnglishCatalogueLoaded() : false;
   const query = route.section ?? '';
+  const scopeKey = `${session.sessionKey ?? ''}\0${session.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}`;
   const [draft, setDraft] = React.useState(query), [group, setGroup] = React.useState('all'), [expanded, setExpanded] = React.useState<string | null>(null);
-  React.useEffect(() => { setDraft(query); setGroup('all'); setExpanded(null); }, [query]);
+  React.useEffect(() => { setDraft(query); setGroup('all'); setExpanded(null); }, [query, scopeKey]);
   const state = workspace.state;
   const canCreateDevelopment = Boolean(session.hasPermission?.('products:write'));
   const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View), { canCreateDevelopment }), query) : [], [state, query, session, canCreateDevelopment, locale, enLoaded]);
@@ -70,7 +71,7 @@ export function SearchPage() {
         <Tabs value={group} onChange={setGroup} options={[{ value: 'all', label: '全部', count: hits.length }, ...groups.map(g => ({ value: g, label: g, count: hits.filter(h => h.group === g).length }))]} />
         {shown.map(g => {
           const rows = hits.filter(h => h.group === g), full = group !== 'all' || expanded === g;
-          return <SearchResultGroupCard key={g} groupName={g} rows={rows} full={full} filterKey={JSON.stringify([query, group, g, full])} onExpand={() => setExpanded(g)} onOpen={open} />;
+          return <SearchResultGroupCard key={g} groupName={g} rows={rows} full={full} filterKey={JSON.stringify([scopeKey, query, group, g, full])} onExpand={() => setExpanded(g)} onOpen={open} />;
         })}
       </>}
   </MistPage>;

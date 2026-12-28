@@ -30,7 +30,20 @@ const warmWorkspace = () => {
 
 const hasStoredSessionHint = (): boolean => {
   try {
-    if (localStorage.getItem('bambook_auth_signed_out') === '1') return false;
+    const rawSignedOut = localStorage.getItem('bambook_auth_signed_out');
+    if (rawSignedOut === '1') return false;
+    if (rawSignedOut) {
+      try {
+        const parsed = JSON.parse(rawSignedOut);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (Object.values(parsed as Record<string, unknown>).some(v => v === 'pending' || v === 'confirmed')) {
+            return false;
+          }
+        }
+      } catch {
+        // Ignore malformed legacy marker
+      }
+    }
     return Boolean(
       localStorage.getItem('bambook_auth_token')
       || sessionStorage.getItem('bambook_auth_token')

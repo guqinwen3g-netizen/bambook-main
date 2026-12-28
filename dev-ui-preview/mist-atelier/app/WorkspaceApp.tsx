@@ -902,7 +902,7 @@ export function resolveCurrentAiSource(
     const row = state.fulfillment?.stock.find(item => item.id === route.id);
     return row ? { id: 'stock:' + row.id, label: row.batchNumber ? `${row.batchNumber} ${row.name}`.trim() : row.name, view: 'inventory', entityId: row.id } : null;
   }
-  if (routeBase === 'pricing' && session.canAccessView('pricing' as View) && session.hasPermission('pricing:read')) {
+  if (routeBase === 'pricing' && session.canAccessView('pricing' as View) && session.hasPermission('pricing:read') && (session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin'))) {
     const row = state.platform?.fabricCostStandards?.find(item => item.id === route.id);
     return row ? { id: 'fabricCostStandards:' + row.id, label: row.supplierName ? `${row.supplierName} v${row.version}`.trim() : `核价标准 v${row.version}`, view: 'pricing', entityId: row.id } : null;
   }
@@ -1399,18 +1399,19 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
 
     if (currentRole === 'sales_manager' || currentRole === 'admin') {
       const pendingApprovalsCount =
-        visibleOrders.filter(o => o.governance?.status === 'pending').length
-        + (state.market?.quotations ?? []).filter(q => q.approval?.status === 'pending').length
-        + (state.fulfillment?.purchases ?? []).filter(p => p.state === 'pending').length
-        + (state.payables?.requests ?? []).filter(r => r.state === 'pending').length;
+        (canOrders ? visibleOrders.filter(o => o.governance?.status === 'pending').length : 0)
+        + (session.hasPermission('quotations:read') ? (state.market?.quotations ?? []).filter(q => q.approval?.status === 'pending').length : 0)
+        + (session.hasPermission('procurement:read') ? (state.fulfillment?.purchases ?? []).filter(p => p.state === 'pending').length : 0)
+        + (session.hasPermission('vouchers:read') ? (state.payables?.requests ?? []).filter(r => r.state === 'pending').length : 0);
       const highRisks = session.hasPermission('risk:read')
         ? (state.platform?.risks ?? []).filter(r => r.state !== 'Resolved' && (r.level === 'warning' || r.level === 'critical'))
         : [];
-      const links: Array<{ key: string; label: string; view: string; id?: string }> = [
+      const rawLinks: Array<{ key: string; label: string; view: string; id?: string }> = [
         ...(pendingApprovalsCount > 0 ? [{ key: 'approvals', label: `${uiText('审批与放行')} (${pendingApprovalsCount})`, view: 'approvals' }] : []),
         ...highRisks.slice(0, 2).map(r => ({ key: 'risk:' + r.id, label: r.title, view: 'risks', id: r.id })),
         ...late.slice(0, 2).map(p => ({ key: 'prod:' + p.id, label: `${p.code} · ${p.name}`, view: 'production-board', id: p.id })),
-      ].slice(0, 4);
+      ];
+      const links = rawLinks.filter(item => canOpenAiTarget(item.view, item.id)).slice(0, 4);
       return {
         role: 'assistant',
         content: <div><p>{ui`当前有 ${pendingApprovalsCount} 项业务审批待处理、${highRisks.length} 项高风险预警、${openTaskCount} 项待办未完成、${late.length} 项生产已过交期。`}</p>{links.map(item => <p key={item.key}><Button variant="quiet" onClick={() => openFromAi(item.view, item.id)}><span>{item.label}</span></Button></p>)}</div>,

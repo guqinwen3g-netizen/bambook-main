@@ -49,8 +49,18 @@ export function PlatformSettingsPage(){
  const manualAbortRef=React.useRef<AbortController|null>(null);
  const busyRef=React.useRef(false),busyToken=React.useRef(0);
  React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;busyToken.current++;busyRef.current=false;manualAbortRef.current?.abort();manualAbortRef.current=null;};},[]);
- const defaultsDirty=!!defaults&&section==='defaults'&&(plan!==defaults.plan||seats!==(defaults.seatLimit===null?'':String(defaults.seatLimit)));
+ const defaultsDirty=allowed&&!!defaults&&section==='defaults'&&(plan!==defaults.plan||seats!==(defaults.seatLimit===null?'':String(defaults.seatLimit)));
  const defaultsUnsaved=useUnsavedGuard({dirty:defaultsDirty});
+ const prevAuthScopeRef=React.useRef(`${session.sessionKey}\0${allowed?1:0}`);
+ React.useEffect(()=>{
+  const nextAuthScope=`${session.sessionKey}\0${allowed?1:0}`;
+  if(prevAuthScopeRef.current===nextAuthScope&&allowed)return;
+  prevAuthScopeRef.current=nextAuthScope;
+  manualAbortRef.current?.abort();manualAbortRef.current=null;
+  busyToken.current++;busyRef.current=false;setBusy(false);setLoading(false);
+  setCreating(false);setCredentials(null);setDefaults(null);setStaff([]);setLogs([]);setTarget(null);setNotice('');setError('');setModalError('');
+  defaultsUnsaved.release();
+ },[session.sessionKey,allowed,defaultsUnsaved.release]);
  const parentRegisterGuard=React.useContext(PageNavigationGuardContext);
  const childGuardsRef=React.useRef<PageNavigationGuard[]>([]);
  const registerChildGuard=React.useCallback((guard:PageNavigationGuard)=>{
@@ -75,13 +85,13 @@ export function PlatformSettingsPage(){
   else if(section==='staff'){const r=await platformAdminApi.staff(activeSignal);if(live())setStaff(r.staff);}
   else{const r=await platformAdminApi.audit(page,activeSignal);if(live()){setLogs(r.logs);setTotal(r.total);}}
  }catch(e){if(live())setError(errorText(e));}finally{if(localController&&manualAbortRef.current===localController)manualAbortRef.current=null;if(live())setLoading(false);}},[allowed,section,page,session.sessionKey]);
- React.useEffect(()=>{if(busyRef.current)return;busyToken.current++;busyRef.current=false;setBusy(false);setCreating(false);setCredentials(null);setDefaults(null);setStaff([]);setLogs([]);setTarget(null);setNotice('');setError('');setModalError('');const c=new AbortController();void reload(c.signal);return()=>c.abort();},[reload]);
+ React.useEffect(()=>{if(!allowed)return;if(busyRef.current)return;busyToken.current++;busyRef.current=false;setBusy(false);setCreating(false);setCredentials(null);setDefaults(null);setStaff([]);setLogs([]);setTarget(null);setNotice('');setError('');setModalError('');const c=new AbortController();void reload(c.signal);return()=>c.abort();},[reload,allowed]);
  async function save(){if(!defaults||busyRef.current)return;if(!plan.trim()||plan.trim().length>80||(seats!==''&&(!/^\d+$/.test(seats)||!Number.isSafeInteger(Number(seats))||Number(seats)<1))){setError('请填写服务方案，席位须为正整数，留空表示不限。');return;}
   const token=++busyToken.current;busyRef.current=true;const key=session.sessionKey;setBusy(true);setError('');setNotice('');defaultsUnsaved.release();try{const r=await platformAdminApi.saveSettings({...defaults,plan:plan.trim(),seatLimit:seats===''?null:Number(seats)});if(mountedRef.current&&scope.current===key){setDefaults(r.defaults);setPlan(r.defaults.plan);setSeats(r.defaults.seatLimit===null?'':String(r.defaults.seatLimit));setNotice('开户默认设置已保存，仅用于之后新开通的公司。');}}catch(e){if(mountedRef.current&&scope.current===key){defaultsUnsaved.restore();setError(errorText(e));}}finally{if(busyToken.current===token)busyRef.current=false;if(mountedRef.current&&scope.current===key)setBusy(false);}}
  async function createStaff(){if(busyRef.current)return;const token=++busyToken.current;busyRef.current=true;const key=session.sessionKey;setBusy(true);setModalError('');try{const r=await platformAdminApi.createStaff(staffDraft);if(mountedRef.current&&scope.current===key){setCreating(false);setStaffDraft({displayName:'',email:''});setCredentials({id:r.staff.id,email:r.staff.email!,invitation:r.invitation});const list=await platformAdminApi.staff();if(mountedRef.current&&scope.current===key)setStaff(list.staff);}}catch(e){if(mountedRef.current&&scope.current===key)setModalError(errorText(e));}finally{if(busyToken.current===token)busyRef.current=false;if(mountedRef.current&&scope.current===key)setBusy(false);}}
  async function changeStaff(){if(!target||busyRef.current)return;const token=++busyToken.current;busyRef.current=true;const key=session.sessionKey;setBusy(true);setModalError('');try{await platformAdminApi.updateStaff(target.id,target.status==='active'?'disabled':'active');if(mountedRef.current&&scope.current===key){setTarget(null);await reload();}}catch(e){if(mountedRef.current&&scope.current===key)setModalError(errorText(e));}finally{if(busyToken.current===token)busyRef.current=false;if(mountedRef.current&&scope.current===key)setBusy(false);}}
  async function resendStaff(s:PlatformStaff){if(busyRef.current)return;const token=++busyToken.current;busyRef.current=true;const key=session.sessionKey;setBusy(true);setError('');try{const r=await platformAdminApi.resendStaff(s.id);if(mountedRef.current&&scope.current===key)setCredentials({id:s.id,email:s.email!,invitation:r.invitation});}catch(e){if(mountedRef.current&&scope.current===key)setError(errorText(e));}finally{if(busyToken.current===token)busyRef.current=false;if(mountedRef.current&&scope.current===key)setBusy(false);}}
- if(!allowed&&!busy&&!busyRef.current)return <MistPage><EmptyState icon={Shield} title={uiText("需要平台管理员身份")} description={uiText("公司人员不能管理平台设置。")}/></MistPage>;
+ if(!allowed)return <MistPage><EmptyState icon={Shield} title={uiText("需要平台管理员身份")} description={uiText("公司人员不能管理平台设置。")}/></MistPage>;
  return <MistPage><PageHeader eyebrow={uiText("Sylway Cloud · 平台运营")} title={uiText("平台设置")} actions={<Button onClick={()=>nav?.go('platform-admin')}>{uiText("公司服务管理")}</Button>}/>
   {error&&<FailureNotice title="平台设置未完成" detail={error} retry={busy?undefined:()=>void reload()} retryLabel="重新读取" />}{notice&&<Banner variant="status" tone="ok" title={uiText(notice)}/>}
   <div className="mist-wizard"><VerticalSteps mode="page" current={section} onSelect={value=>{if(!busy&&value!==section)guardSectionLeave(()=>setSection(value));}} steps={[{id:'defaults',label:'开户默认设置',icon:Building2},{id:'ai',label:'平台 AI 模型',icon:Sparkles},{id:'staff',label:'平台人员',icon:Users},{id:'audit',label:'操作记录',icon:History},{id:'security',label:'账号安全',icon:Shield}]}/><PageNavigationGuardContext.Provider value={registerChildGuard}><Card>

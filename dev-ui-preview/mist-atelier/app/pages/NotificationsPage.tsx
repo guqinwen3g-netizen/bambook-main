@@ -48,6 +48,15 @@ export function NotificationsPage() {
   const tab: NotificationTab = route.section === 'all' ? 'all' : 'unread';
   const [kind, setKind] = React.useState<'all' | Category>('all'), [query, setQuery] = React.useState(''), [error, setError] = React.useState('');
   const [failedCommand, setFailedCommand] = React.useState<Omit<MistCommandRecovery, 'revision'> | null>(null);
+  const prevResetScopeRef = React.useRef(scopeKey);
+  React.useEffect(() => {
+    if (prevResetScopeRef.current === scopeKey) return;
+    prevResetScopeRef.current = scopeKey;
+    setKind('all');
+    setQuery('');
+    setError('');
+    setFailedCommand(null);
+  }, [scopeKey]);
   const recovered = workspace.commandRecovery;
   // An acknowledgement settles only the failed read which produced this notice.
   React.useEffect(() => {

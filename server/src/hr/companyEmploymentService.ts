@@ -433,7 +433,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             || Boolean(await tx.department.findFirst({ where: { id: person.user.primaryDeptId, companyId }, select: { id: true } }));
           if (canSyncPrimary) primaryDeptPatch = { primaryDeptId: nextDepartment };
         }
-        const revokeSessions = changesAccess || jobChanged;
+        const revokeSessions = changesAccess || jobChanged || departmentChanged;
         if (revokeSessions || primaryDeptPatch) {
           await tx.userAccount.update({
             where: { id: input.userId },

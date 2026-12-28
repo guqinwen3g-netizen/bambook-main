@@ -2234,6 +2234,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
     }
     const companyId = actorCompanyId(req);
+    const revokedUserIds: string[] = [];
     try {
       await options.prisma.$transaction(async tx => {
         if (typeof (tx as any).$queryRaw === 'function') {
@@ -2284,6 +2285,27 @@ export function createAdminRouter(options: AdminRouterOptions) {
               }
             }
           }
+          if (
+            typeof tx.userRole?.findMany === 'function'
+            && typeof tx.userAccount?.findMany === 'function'
+            && typeof tx.userAccount?.update === 'function'
+          ) {
+            const assigned = await tx.userRole.findMany({ where: { roleId: id }, select: { userId: true } });
+            const affectedIds = [...new Set(assigned.map(r => r.userId).filter(Boolean))].sort();
+            if (affectedIds.length) {
+              const usersToRevoke = await tx.userAccount.findMany({
+                where: { id: { in: affectedIds }, deletedAt: null },
+                select: { id: true, metadata: true },
+              });
+              for (const u of usersToRevoke) {
+                await tx.userAccount.update({
+                  where: { id: u.id },
+                  data: { metadata: revokeAllSessions(u.metadata) as any },
+                });
+                revokedUserIds.push(u.id);
+              }
+            }
+          }
         }
         if (typeof tx.role?.update === 'function') {
           await tx.role.update({ where: { id }, data: { updatedAt: new Date() } });
@@ -2301,6 +2323,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
         return sendRoleWriteRejected(res, e);
       }
       throw e;
+    }
+    for (const uid of revokedUserIds) {
+      invalidateAccountStatusCache(uid);
     }
     res.json({ ok: true });
   }));

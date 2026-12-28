@@ -11,7 +11,7 @@ import { MemoryMistDatabase, testActor, testAuthority } from './__tests__/suppor
 const COMPANY = '11111111-1111-4111-8111-111111111111';
 const contract: MistContract = { createMistState, applyMistCommand, mistCommandPermission };
 let root: string, db: MemoryMistDatabase, auth: ReturnType<typeof testAuthority>, repo: MistRepository;
-const member = (id: string) => ({ ...testActor(id), roles: [], companyId: COMPANY });
+const member = (id: string) => ({ ...testActor(id), roles: [], ...(id === 'hr' ? { roleIds: ['role-admin'] } : {}), companyId: COMPANY });
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'mist-team-scope-'));
   db = new MemoryMistDatabase(); auth = testAuthority();

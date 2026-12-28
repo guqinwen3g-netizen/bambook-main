@@ -81,7 +81,26 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
   const cache = React.useRef(new Map<string, Promise<Blob>>());
   const MAX_BLOB_CACHE_ENTRIES = 8;
   React.useEffect(() => () => { cache.current.clear(); }, []);
-  const [blob, setBlob] = React.useState<Blob | null>(null), [error, setError] = React.useState(''), [downloadError, setDownloadError] = React.useState('');
+  const [blob, setBlob] = React.useState<Blob | null>(null), [error, setError] = React.useState(''), [downloadError, setDownloadError] = React.useState(''), [downloading, setDownloading] = React.useState(false);
+  const mountedRef = React.useRef(true);
+  const downloadingRef = React.useRef(false);
+  const downloadTokenRef = React.useRef(0);
+  const currentFileIdRef = React.useRef<string | undefined>(file?.id);
+  currentFileIdRef.current = file?.id;
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      downloadTokenRef.current++;
+      downloadingRef.current = false;
+    };
+  }, []);
+  React.useEffect(() => {
+    downloadTokenRef.current++;
+    downloadingRef.current = false;
+    setDownloading(false);
+    setDownloadError('');
+  }, [file?.id, open]);
   const [readAttempt, retryRead] = React.useReducer((attempt: number) => attempt + 1, 0);
   const [zoom, setZoom] = React.useState<Zoom>('fit'), [rotate, setRotate] = React.useState(0), [fitScale, setFitScale] = React.useState(1), [pages, setPages] = React.useState(0);
   const info = file ? previewKind(file) : { kind: 'unsupported' as PreviewKind };
@@ -134,7 +153,26 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
   }, [open, many, go, zoomable, fitScale]);
   if (!file) return null;
-  const download = async () => { if (!onDownload) return; setDownloadError(''); try { await onDownload(file); } catch (e) { setDownloadError(e instanceof Error ? e.message : uiText('下载失败')); } };
+  const download = async () => {
+    if (!onDownload || !file || downloadingRef.current) return;
+    const token = ++downloadTokenRef.current;
+    const targetId = file.id;
+    downloadingRef.current = true;
+    setDownloading(true);
+    setDownloadError('');
+    try {
+      await onDownload(file);
+    } catch (e) {
+      if (mountedRef.current && downloadTokenRef.current === token && currentFileIdRef.current === targetId) {
+        setDownloadError(e instanceof Error ? e.message : uiText('下载失败'));
+      }
+    } finally {
+      if (downloadTokenRef.current === token) {
+        downloadingRef.current = false;
+        if (mountedRef.current) setDownloading(false);
+      }
+    }
+  };
   const retry = () => { ref.current?.focus(); retryRead(); };
   const sub = [KIND_LABEL[info.kind], formatFileSize(file.size), info.kind === 'pdf' && pages ? `共 ${pages} 页` : ''].filter(Boolean).join(' · ');
   const currentScale = zoom === 'fit' ? fitScale : zoom;
@@ -155,16 +193,16 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
             <span className="mist-viewer-count">{index + 1} / {files.length}</span>
             <IconButton icon={ChevronRight} label="下一个附件" size="sm" onClick={() => go(1)} />
           </div>}
-          {onDownload && <Button icon={Download} size="sm" onClick={() => void download()}>下载</Button>}
+          {onDownload && <Button icon={Download} size="sm" loading={downloading} disabled={downloading} onClick={() => void download()}>下载</Button>}
         </div>
         <span className="mist-viewer-close"><IconButton icon={X} label="关闭" size="sm" onClick={onClose} /></span>
       </div>
       {downloadError && <div className="mist-viewer-note"><Banner tone="bad" title="下载失败" preserveText>{downloadError}</Banner></div>}
       <div className="mist-viewer-stage" data-kind={info.kind}>
-        {info.kind === 'unsupported' ? <Unsupported reason={info.reason} onDownload={onDownload ? download : undefined} />
+        {info.kind === 'unsupported' ? <Unsupported reason={info.reason} downloading={downloading} onDownload={onDownload ? download : undefined} />
           : error ? <div className="mist-viewer-center"><EmptyState icon={FileQuestion} title="预览未能打开" description={<>{error}</>} action={((!blob && !svgTooLarge) || onDownload) && <div className="mist-row">
             {!blob && !svgTooLarge && <Button onClick={retry}>重试</Button>}
-            {onDownload && <Button icon={Download} onClick={() => void download()}>下载原件</Button>}
+            {onDownload && <Button icon={Download} loading={downloading} disabled={downloading} onClick={() => void download()}>下载原件</Button>}
           </div>} /></div>
           : !blob ? <Loading />
           : <Renderer key={file.id} kind={info.kind} blob={blob} name={file.name} mimeType={file.mimeType} zoom={zoom} rotate={rotate} onFitScale={setFitScale} onPages={setPages} onFail={setError} initialPdfPage={initialPdfPage} />}
@@ -173,8 +211,8 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
 }
 
 function Loading() { return <div className="mist-viewer-center" aria-busy="true"><div className="mist-col" style={{ gap: 10, width: 'min(420px, 80%)' }}><Skeleton height={14} width="60%" /><Skeleton height={12} /><Skeleton height={12} width="85%" /><span className="mist-muted">{uiText("正在加载预览…")}</span></div></div>; }
-function Unsupported({ reason, onDownload }: { reason?: string; onDownload?: () => void }) {
-  return <div className="mist-viewer-center"><EmptyState icon={FileQuestion} title="此格式暂不支持在线预览" description={reason} action={onDownload ? <Button icon={Download} onClick={onDownload}>下载原件</Button> : undefined} /></div>;
+function Unsupported({ reason, downloading, onDownload }: { reason?: string; downloading?: boolean; onDownload?: () => void }) {
+  return <div className="mist-viewer-center"><EmptyState icon={FileQuestion} title="此格式暂不支持在线预览" description={reason} action={onDownload ? <Button icon={Download} loading={downloading} disabled={downloading} onClick={onDownload}>下载原件</Button> : undefined} /></div>;
 }
 
 type RendererProps = { kind: PreviewKind; blob: Blob; name: string; mimeType?: string; zoom: Zoom; rotate: number; onFitScale: (v: number) => void; onPages: (n: number) => void; onFail: (msg: string) => void; initialPdfPage?: number };

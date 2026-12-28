@@ -243,7 +243,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
       return !!srcOrderId && srcOrderId !== r.orderId && internalSupplyOrderIds.has(srcOrderId);
     });
   };
-  const marginHiddenForRow = (r: OrderActualCost) => profitHidden && rowUsesInternalSupply(r);
+  const marginHiddenForRow = (r: OrderActualCost) => Boolean(r.costMasked) || (profitHidden && rowUsesInternalSupply(r));
   const rowErrors: Array<{ orderId: string; code: string; message: string }> = [];
   const rows = orders.flatMap(o => {
     try {
@@ -254,8 +254,8 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     }
   }).sort((a, b) => (STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) || ((marginHiddenForRow(a) ? -Infinity : (rateOf(a) ?? 0)) - (marginHiddenForRow(b) ? -Infinity : (rateOf(b) ?? 0))) || a.code.localeCompare(b.code));
   const ok = rows.filter(r => r.status === 'ok' && !r.internal), internalRows = rows.filter(r => r.status === 'ok' && r.internal), total = (pick: (r: OrderActualCost) => number | null, list = ok) => sumCny(list, pick);
-  const anyMarginAffected = profitHidden && ok.some(rowUsesInternalSupply);
-  const anyInternalCostAffected = profitHidden && internalRows.some(rowUsesInternalSupply);
+  const anyMarginAffected = ok.some(r => Boolean(r.costMasked)) || (profitHidden && ok.some(rowUsesInternalSupply));
+  const anyInternalCostAffected = internalRows.some(r => Boolean(r.costMasked)) || (profitHidden && internalRows.some(rowUsesInternalSupply));
   const t = { revenue: total(r => r.revenueCny), purchase: total(r => r.purchaseCny), expense: total(r => r.expenseCny), margin: total(marginOf), internalCost: total(r => r.costCny, internalRows) };
   const expenses = showVoided ? orderExpenses(state) : activeExpenses(state);
   const detail = rows.find(r => r.orderId === open);
@@ -267,7 +267,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     { key: 'rebate', header: '退税', width: 'minmax(88px, 0.9fr)', align: 'right', render: r => r.internal ? '—' : r.domestic ? <span className="mist-note" style={{ whiteSpace: 'normal' }}>{uiText('内销不适用')}</span> : !shown ? <span className="mist-note" style={{ whiteSpace: 'normal' }}>{uiText(hiddenText)}</span> : r.rebate.used ? money(r.rebate.used) : '—' },
     { key: 'margin', header: shown ? '实际毛利（含退税）' : '实际毛利（不含退税）', width: 'minmax(110px, 1.15fr)', align: 'right', render: r => { if (r.internal) return <span className="mist-note">{uiText("成本 ")}{marginHiddenForRow(r) ? uiText('已隐藏') : cnyCell(r.costCny)}</span>; if (marginHiddenForRow(r)) return <span className="mist-note">{uiText('已隐藏')}</span>; const m = marginOf(r); return m === null ? <span className="mist-note">—</span> : <b className={m < 0 ? 'mist-tone-bad' : undefined}>{money(m)}</b>; }, sortValue: r => r.internal || marginHiddenForRow(r) ? -Infinity : marginOf(r) ?? -Infinity },
     { key: 'rate', header: '毛利率', width: '68px', align: 'right', render: r => r.internal ? '—' : marginHiddenForRow(r) ? <span className="mist-note">{uiText('已隐藏')}</span> : pct(rateOf(r)) },
-    { key: 'status', header: '状态', width: 'minmax(150px, 1.6fr)', render: r => <>{r.status === 'norate' ? <Pill tone="warn">{ui`缺 ${r.missing.join(listSep)} 汇率`}</Pill> : r.status === 'nocost' ? <Pill tone="neutral">{uiText("无已批准采购")}</Pill> : r.estimated ? <Pill tone="neutral">{uiText("含暂估")}</Pill> : <Pill tone="ok">{uiText("无暂估")}</Pill>}{r.pendingPurchases > 0 && <div className="mist-note">{ui`${r.pendingPurchases} 张采购未批准，未计入`}</div>}</> },
+    { key: 'status', header: '状态', width: 'minmax(150px, 1.6fr)', render: r => <>{r.status === 'norate' ? <Pill tone="warn">{ui`缺 ${r.missing.join(listSep)} 汇率`}</Pill> : r.costMasked ? <Pill tone="neutral">{uiText("采购价已隐藏")}</Pill> : r.status === 'nocost' ? <Pill tone="neutral">{uiText("无已批准采购")}</Pill> : r.estimated ? <Pill tone="neutral">{uiText("含暂估")}</Pill> : <Pill tone="ok">{uiText("无暂估")}</Pill>}{r.pendingPurchases > 0 && <div className="mist-note">{ui`${r.pendingPurchases} 张采购未批准，未计入`}</div>}</> },
   ];
   const expenseColumns: Column<OrderExpense>[] = [
     { key: 'code', header: '编号', width: 'minmax(112px, 1.05fr)', render: e => <div className="mist-col" style={{ gap: 2 }}><b>{e.code}</b><small className="mist-muted">{e.date}</small></div> },
@@ -279,7 +279,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     { key: 'state', header: '', width: 'minmax(84px, 0.8fr)', render: e => e.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite && !expensePayableBill(state, e) ? <Button size="sm" variant="quiet" disabled={busy || voidBusy} aria-label={ui`作废此条 ${e.code}`} data-ai-sensitive="false" onClick={() => { voidingRevisionRef.current = captureRevision(); voidUnsaved.restore(); setVoidError(''); setReason(''); setVoiding(e); }}>{uiText("作废此条")}</Button> : null },
   ];
   const exportCsv = (format: 'csv' | 'xlsx' = 'csv') => (format === 'xlsx' ? (name: string, headers: string[], rows: unknown[][]) => downloadModuleXlsx(name.replace(/\.csv$/, '.xlsx'), [{ name: '订单核算', headers, rows }]) : downloadModuleCsv)(`订单核算-${FX_BASIS_LABEL[basis]}-${asOf}.csv`, ['订单', '客户', '类型', '收入CNY', '采购CNY', '费用CNY', '退税CNY', '毛利不含退税', '毛利含退税', '毛利率%', '状态'],
-    rows.map(r => { const mHidden = marginHiddenForRow(r); return [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', mHidden ? '已隐藏' : r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, mHidden ? '已隐藏' : r.marginEx ?? '', mHidden ? '已隐藏' : shown ? r.marginIn ?? '' : hiddenText, mHidden ? '已隐藏' : rateOf(r) === null ? '' : (rateOf(r)! * 100).toFixed(1), r.status === 'norate' ? '缺汇率' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
+    rows.map(r => { const mHidden = marginHiddenForRow(r); return [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', mHidden ? '已隐藏' : r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, mHidden ? '已隐藏' : r.marginEx ?? '', mHidden ? '已隐藏' : shown ? r.marginIn ?? '' : hiddenText, mHidden ? '已隐藏' : rateOf(r) === null ? '' : (rateOf(r)! * 100).toFixed(1), r.status === 'norate' ? '缺汇率' : r.costMasked ? '采购价已隐藏' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
   const closeVoid = () => { voidUnsaved.release(); voidingRevisionRef.current = undefined; setVoiding(null); setReason(''); setVoidError(''); };
   const closePaying = () => { payUnsaved.release(); payingRevisionRef.current = undefined; setPaying(null); setPayInitialSnapshot(null); setPayError(''); };
   const requestCloseVoid = () => { if (closeBlocked || voidBusy || voidLockRef.current) return; voidUnsaved.guard(closeVoid); };

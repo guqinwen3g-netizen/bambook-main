@@ -111,6 +111,9 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
     if (!reason || reason.length > 500) return fail('请填写作废原因');
     if (state.allocations.some(a => a.invoiceId === invoice.id)) return fail('已有收款核销，须先冲回核销再作废', 'PRECONDITION');
     if ((state.platform?.creditApplications || []).some(a => a.invoiceId === invoice.id && isCreditApplicationActive(state, a))) return fail('已有贷项抵扣，不能作废', 'PRECONDITION');
+    if ((state.platform?.claims || []).some(c => c.invoiceId === invoice.id && c.state !== 'Cancelled')) return fail('已有未取消的售后索赔关联该期初应收，请先取消或处理售后案件后再作废', 'PRECONDITION');
+    if ((state.platform?.credits || []).some(cr => cr.sourceInvoiceId === invoice.id)) return fail('已有以该期初应收为来源的贷项记录，不能作废', 'PRECONDITION');
+    if ((state.fxRevaluations || []).some(rv => !rv.voided && (rv.lines || []).some(l => l.kind === 'receivable' && l.refId === invoice.id))) return fail('该期初应收已纳入未作废的期末调汇，请先作废对应期末调汇再作废期初应收', 'PRECONDITION');
     const adjustmentBlock = openingAdjustmentVoidBlock(invoice);
     if (adjustmentBlock) return fail(adjustmentBlock, 'PRECONDITION');
     Object.assign(invoice, { voidedAt: context.now, voidReason: reason, voidedBy: context.actorName, voidedById: actorId, open: 0 });

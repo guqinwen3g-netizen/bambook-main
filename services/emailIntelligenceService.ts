@@ -260,8 +260,8 @@ export function extractTemplateVariables(...texts: string[]): string[] {
 /** 变量渲染：{{var}} → vars[var]，缺失变量保留占位符便于用户识别补填 */
 export function renderEmailTemplate(text: string, vars: Record<string, string>): string {
   return text.replace(/\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g, (raw, name) => {
-    const v = vars[name];
-    return v !== undefined && v !== '' ? v : raw;
+    const v = Object.prototype.hasOwnProperty.call(vars, name) ? vars[name] : undefined;
+    return typeof v === 'string' && v !== '' ? v : raw;
   });
 }
 

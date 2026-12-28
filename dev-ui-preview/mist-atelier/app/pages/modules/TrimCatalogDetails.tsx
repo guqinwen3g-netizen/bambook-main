@@ -16,8 +16,13 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
   const runRef=React.useRef(workspace.run);
   React.useLayoutEffect(()=>{runRef.current=workspace.run;},[workspace.run]);
   const relations=workspace.state?.market?.relations||[],canSeeMaker=session.hasPermission('relations:read');
+  const canEdit=session.hasPermission('products:write')&&product.status==='active';
+  const canEditRef=React.useRef(canEdit);
+  React.useLayoutEffect(()=>{canEditRef.current=canEdit;},[canEdit]);
+  React.useEffect(()=>{if(!canEdit&&!workspace.saving)setEditor(null);},[canEdit,workspace.saving]);
   const maker=profile?.manufacturerRelationId?relations.find(r=>r.id===profile.manufacturerRelationId):undefined;
   const edit=()=>{
+    if(!canEditRef.current)return;
     const snap=lock.capture();
     setEditor({title:'编辑辅料资料',submitLabel:'保存',
       initialValues:{category:profile?.category||'',manufacturer:maker?.id||'',
@@ -28,6 +33,7 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
         ...TRIMMING_CATEGORIES.flatMap(c=>trimmingParameterFields(c.value).map(f=>({key:c.value+'_'+f.key,label:f.label,when:{key:'category',values:[c.value]}}))),
       ],
       submit:async values=>{
+        if(!canEditRef.current)throw new Error(uiText('当前无权编辑辅料资料'));
         if(!lock.isCurrent(snap.scope,snap.epoch))throw new Error(uiText('当前上下文已切换，请重新操作'));
         const category=values.category as TrimmingCategory,parameters:Record<string,string>={};
         for(const f of trimmingParameterFields(category)){const v=String(values[category+'_'+f.key]||'').trim();if(v)parameters[f.key]=v;}
@@ -42,7 +48,7 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
   const items=profile?[{label:'辅料分类',value:TRIMMING_CATEGORIES.find(c=>c.value===profile.category)?.label||profile.category},
     ...(maker?[{label:'生产厂家',value:maker.name}]:[]),
     ...trimmingParameterFields(profile.category).filter(f=>profile.parameters[f.key]).map(f=>({label:f.label,value:profile.parameters[f.key]}))]:[];
-  return <section className="mist-product-section" aria-label={uiText('辅料资料')}><CardHeader title={uiText('辅料资料')} tools={session.hasPermission('products:write')&&product.status==='active'?<Button size="sm" onClick={edit}>{uiText('编辑辅料资料')}</Button>:undefined}/>
-    {items.length>0&&<KeyValue items={items}/>}<ModuleEditorDialog spec={editor} onClose={()=>setEditor(null)}/>
+  return <section className="mist-product-section" aria-label={uiText('辅料资料')}><CardHeader title={uiText('辅料资料')} tools={canEdit?<Button size="sm" onClick={edit}>{uiText('编辑辅料资料')}</Button>:undefined}/>
+    {items.length>0&&<KeyValue items={items}/>}<ModuleEditorDialog spec={canEdit||workspace.saving?editor:null} onClose={()=>setEditor(null)}/>
   </section>;
 }

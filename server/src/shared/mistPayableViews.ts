@@ -135,16 +135,17 @@ export function paymentOutlook(root: Root, today: string, weeks = 8): OutlookWee
   }
   const purchaseFullyPaidMap = new Map<string, boolean>();
   for (const po of root.fulfillment?.purchases || []) {
-    const contractMinor = purchaseContractMinor(po);
+    const priceMasked = Boolean((po as { priceMasked?: boolean }).priceMasked);
+    const contractMinor = priceMasked ? 0 : purchaseContractMinor(po);
     let fullyPaid = false;
-    if (contractMinor > 0 && !hasOpenBillByPurchase.has(po.id)) {
+    if (!hasOpenBillByPurchase.has(po.id)) {
       const invoicedMinor = mapNumber(invoicedMinorByPurchase, po.id);
-      if (hasBillByPurchase.has(po.id) && invoicedMinor >= contractMinor) {
-        fullyPaid = true;
-      } else if (finalClosedByPurchase.has(po.id)) {
+      if (finalClosedByPurchase.has(po.id)) {
         const settledMinor = mapNumber(settledMinorByPurchase, po.id);
         const unbilledPrepay = mapNumber(unbilledPrepayByPurchase, po.id);
         fullyPaid = invoicedMinor + unbilledPrepay >= settledMinor;
+      } else if (!priceMasked && contractMinor > 0 && hasBillByPurchase.has(po.id) && invoicedMinor >= contractMinor) {
+        fullyPaid = true;
       }
     }
     purchaseFullyPaidMap.set(po.id, fullyPaid);

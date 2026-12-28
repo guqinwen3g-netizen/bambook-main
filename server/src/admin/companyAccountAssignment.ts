@@ -6,6 +6,7 @@ import { initialGeneralManagerEligibility } from './initialGeneralManager';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
+import { companyAdministratorIds } from '../auth/companyAdministration';
 
 /** 允许归属公司顶层（departmentId 为 null）的系统岗位：公司级与跨部门共享职能岗位。 */
 const MAX_USER_ROLES = 50;
@@ -64,9 +65,18 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     if (!target || !member || !['active', 'pending', 'suspended'].includes(member.status)) throw new CompanyAccountError('账号不存在。', 404, 'NOT_FOUND');
     const previous = await tx.userRole.findMany({ where: { userId: input.userId, role: { companyId: input.companyId } } });
     const roleIds = input.roles === undefined ? previous.map(role => role.roleId) : [...new Set(input.roles as string[])];
+    if (input.roles !== undefined && roleIds.length === 0) {
+      throw new CompanyAccountError('请为账号选择一个有效岗位。', 400, 'INVALID_ROLE');
+    }
     const owns = (roles: string[]) => roles.some(role => systemRoleCode(role) === SYSTEM_ROLE_IDS.SUPER_ADMIN);
+    const isAdminRole = (roles: string[]) => roles.some(role => {
+      const code = systemRoleCode(role);
+      return code === SYSTEM_ROLE_IDS.SUPER_ADMIN || code === SYSTEM_ROLE_IDS.ADMIN;
+    });
     const hadOwner = owns(previous.map(role => role.roleId));
     const wantsOwner = owns(roleIds);
+    const hadAdmin = isAdminRole(previous.map(role => role.roleId));
+    const wantsAdmin = isAdminRole(roleIds);
     let verifiedActorIsOwner = Boolean(input.actorIsPlatform && input.actorIsOwner);
     if (!input.actorIsPlatform && input.actorIsOwner && (hadOwner || wantsOwner)) {
       if (input.actorId === input.userId) {
@@ -107,6 +117,44 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
         throw new CompanyAccountError('不能移除公司的最后一位总经理，请先安排接替人。', 409, 'LAST_OWNER');
       }
     }
+    if (hadAdmin && !wantsAdmin && typeof tx.companyMember?.count === 'function') {
+      const companyRow = typeof tx.company?.findUnique === 'function'
+        ? await tx.company.findUnique({ where: { id: input.companyId }, select: { settings: true } })
+        : null;
+      const administrators = companyAdministratorIds(companyRow?.settings);
+      if (!administrators.includes(input.userId)) {
+        const otherAdmins = await tx.companyMember.count({
+          where: {
+            companyId: input.companyId,
+            status: 'active',
+            userId: { not: input.userId },
+            user: {
+              status: 'active',
+              deletedAt: null,
+              OR: [
+                ...(administrators.length ? [{ id: { in: administrators } }] : []),
+                {
+                  roles: {
+                    some: {
+                      role: {
+                        companyId: input.companyId,
+                        OR: [
+                          { code: { in: [SYSTEM_ROLE_IDS.SUPER_ADMIN, SYSTEM_ROLE_IDS.ADMIN] } },
+                          { id: { in: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}`, `${SYSTEM_ROLE_IDS.ADMIN}@${input.companyId}`] } },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        });
+        if (otherAdmins === 0) {
+          throw new CompanyAccountError('不能移除公司的最后一位管理员或总经理，请先安排接替人。', 409, 'LAST_ADMIN');
+        }
+      }
+    }
     const roles = await tx.role.findMany({ where: { id: { in: roleIds }, companyId: input.companyId } });
     if (roles.length !== roleIds.length) throw new CompanyAccountError('岗位不存在。', 400, 'INVALID_ROLE');
     if (roleIds.length > 1) throw new CompanyAccountError('每个账号只设一个岗位。', 400, 'INVALID_ROLE');
@@ -135,12 +183,15 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     }
     if (input.userId === input.actorId && owns(previous.map(role => role.roleId)) && !owns(roleIds)) throw new CompanyAccountError('不能移除自己的总经理权限。', 409, 'SELF_OWNER_REQUIRED');
     const jobChanged = [...previous.map(role => role.roleId)].sort().join() !== [...roleIds].sort().join();
+    const departmentChanged = departmentId !== beforeDepartment;
     // 已建员工档案的人，部门与岗位都经人事“调岗 / 晋升”办理，留下在职变动记录。
-    if ((beforeDepartment !== departmentId || jobChanged) && await tx.employeeProfile.findFirst({ where: { companyId: input.companyId, userId: input.userId, deletedAt: null } })) throw new CompanyAccountError('请在人事管理中办理调岗。', 409, 'EMPLOYMENT_TRANSFER_REQUIRED');
+    if ((departmentChanged || jobChanged) && await tx.employeeProfile.findFirst({ where: { companyId: input.companyId, userId: input.userId, deletedAt: null } })) throw new CompanyAccountError('请在人事管理中办理调岗。', 409, 'EMPLOYMENT_TRANSFER_REQUIRED');
     const displayName = suppliedName ? (input.displayName as string).trim() : target.displayName;
     const normalizedEmail = suppliedEmail ? (input.email as string).trim().toLowerCase() : target.email;
     const email = normalizedEmail === target.email?.toLowerCase() ? target.email : normalizedEmail;
     const emailChanged = email !== target.email;
+    const shouldRevokeSessions = emailChanged || jobChanged || departmentChanged;
+    let sessionsRevoked = false;
     if (displayName !== target.displayName || emailChanged) {
       const companies = await tx.companyMember.count({ where: { userId: input.userId, status: { in: ['active', 'pending', 'suspended'] } } });
       if (companies > 1 && !platformActor) throw new CompanyAccountError('跨公司账号资料由本人或平台管理员维护。', 403, 'PLATFORM_ACCOUNT_REQUIRED');
@@ -157,14 +208,15 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
           data: {
             displayName,
             email,
-            ...(emailChanged ? { metadata: revokeAllSessions(target.metadata) as any } : {}),
+            ...(shouldRevokeSessions ? { metadata: revokeAllSessions(target.metadata) as any } : {}),
           },
         });
+        if (shouldRevokeSessions) sessionsRevoked = true;
       } catch (err: any) {
         if (err?.code === 'P2002') throw new CompanyAccountError('该邮箱已被其他账号使用，请换一个邮箱。', 409, 'DUPLICATE');
         throw err;
       }
-      if (emailChanged) shouldInvalidateAuthCache = true;
+      if (shouldRevokeSessions) shouldInvalidateAuthCache = true;
       if (emailChanged && typeof (tx as any)?.userVerificationCode?.deleteMany === 'function') {
         const oldEmail = target.email?.trim().toLowerCase();
         await tx.userVerificationCode.deleteMany({
@@ -188,15 +240,32 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
         data: { settings: { ...prevSettings, generalManagerAppointedAt: new Date().toISOString() } },
       });
     }
-    const departmentChanged = departmentId !== beforeDepartment;
     const currentPrimaryDeptId = target.primaryDeptId ?? null;
     if ((departmentChanged || rawBeforeDepartment !== departmentId) && currentPrimaryDeptId !== departmentId) {
       // 多公司账号不可覆盖归属他司的 primaryDeptId：仅当原 primaryDeptId 为空或属于当前公司时同步更新。
       const canSyncPrimary = !currentPrimaryDeptId
         || Boolean(await tx.department.findFirst({ where: { id: currentPrimaryDeptId, companyId: input.companyId }, select: { id: true } }));
       if (canSyncPrimary) {
-        await tx.userAccount.update({ where: { id: input.userId }, data: { primaryDeptId: departmentId } });
+        await tx.userAccount.update({
+          where: { id: input.userId },
+          data: {
+            primaryDeptId: departmentId,
+            ...(shouldRevokeSessions && !sessionsRevoked ? { metadata: revokeAllSessions(target.metadata) as any } : {}),
+          },
+        });
+        if (shouldRevokeSessions && !sessionsRevoked) {
+          sessionsRevoked = true;
+          shouldInvalidateAuthCache = true;
+        }
       }
+    }
+    if (shouldRevokeSessions && !sessionsRevoked && typeof tx.userAccount?.update === 'function') {
+      await tx.userAccount.update({
+        where: { id: input.userId },
+        data: { metadata: revokeAllSessions(target.metadata) as any },
+      });
+      sessionsRevoked = true;
+      shouldInvalidateAuthCache = true;
     }
     if (departmentChanged) {
       const elsewhere = { department: { companyId: input.companyId }, ...(departmentId ? { departmentId: { not: departmentId } } : {}) };

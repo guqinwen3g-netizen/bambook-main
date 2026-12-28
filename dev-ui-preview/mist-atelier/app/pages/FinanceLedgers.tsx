@@ -58,8 +58,9 @@ function StatementTableSection({ sec, supplierName, from, to, today, scopeKey }:
   </div>;
 }
 
-function VoucherPreviewSection({ lines, month, onMonthChange, today, scopeKey }: {
+function VoucherPreviewSection({ lines, error, month, onMonthChange, today, scopeKey }: {
   lines: ReturnType<typeof monthlyVouchers>;
+  error?: string;
   month: string;
   onMonthChange: (next: string) => void;
   today: string;
@@ -89,9 +90,9 @@ function VoucherPreviewSection({ lines, month, onMonthChange, today, scopeKey }:
     <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
       <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => onMonthChange(e.target.value)} /></Field>
       <span className="mist-spacer" />
-      <Button variant="primary" disabled={!lines.length} title={uiText(!lines.length ? '当月暂无可导出的财务分录' : undefined)} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
+      <Button variant="primary" disabled={Boolean(error) || !lines.length} title={uiText(error || (!lines.length ? '当月暂无可导出的财务分录' : undefined))} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
     </div>
-    {lines.length ? <>
+    {error ? <Banner tone="warn" title={uiText(error)} /> : lines.length ? <>
       <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>
         <span className="mist-note">{ui`${month} 共 ${lines.length} 条分录 · 借方合计 ${hasInvalidAmount ? '—' : fmt(debitMinor / 100, 2)} CNY · 贷方合计 ${hasInvalidAmount ? '—' : fmt(creditMinor / 100, 2)} CNY`}</span>
         <Pill tone={balanced ? 'ok' : 'bad'}>{uiText(hasInvalidAmount ? '存在无效金额' : balanced ? '借贷平衡' : '存在借贷差额')}</Pill>
@@ -142,6 +143,15 @@ export function FinanceLedgers() {
     }
   }, [scopeKey, today, lastMonth]);
   const invalidDateRange = Boolean(from && to && from > to);
+  const voucherPreview = React.useMemo<{ lines: ReturnType<typeof monthlyVouchers>; error: string }>(() => {
+    if (!state || tab !== 'vouchers') return { lines: [], error: '' };
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return { lines: [], error: '请选择有效月份（YYYY-MM）' };
+    try {
+      return { lines: monthlyVouchers(state, month), error: '' };
+    } catch (err) {
+      return { lines: [], error: err instanceof Error ? err.message : '凭证数据暂不可导出，请检查当月单据' };
+    }
+  }, [state, tab, month]);
   if (!session.hasPermission('vouchers:read' as never)) {
     return <Card><CardHeader title={uiText('应付与账务')} /><EmptyState compact title={uiText('当前账号无权查看应付与账务')} /></Card>;
   }
@@ -167,7 +177,7 @@ export function FinanceLedgers() {
         {statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={suppliers.find(([id]) => id === effectiveSupplierId)?.[1]} from={from} to={to} today={today} scopeKey={`${scopeKey}\0${effectiveSupplierId}`} />)}
         {effectiveSupplierId && !invalidDateRange && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
-      {tab === 'vouchers' && <VoucherPreviewSection lines={monthlyVouchers(state, month)} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
+      {tab === 'vouchers' && <VoucherPreviewSection lines={voucherPreview.lines} error={voucherPreview.error} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
     </div>
   </Card>;
 }

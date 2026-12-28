@@ -14,7 +14,7 @@ import type { TokenPayload } from '../auth/service';
 import { hasScope } from '../auth/permissionService';
 import type { PermissionScope } from '../_shared/rolePermissionMatrix';
 import { emailVisibleScope } from '../shared/mistEmail';
-import { applyDataScope, scopedHiddenFiles, scopedMaterialDeliveryFileIds, scopedVisibility, visibleApprovalEntityIds, type MistDataScope } from '../shared/mistDataScope';
+import { applyDataScope, scopedHiddenFiles, scopedMaterialDeliveryFileIds, scopedVisibility, visibleApprovalEntityIds, writableScopeCustomers, type MistDataScope } from '../shared/mistDataScope';
 import type { MistCalendarEvent, MistState, MistShipmentReleaseGate, MistTask, MistWorkspaceMember, MistWorkspaceMemberLog, MistWorkspaceAccess as SharedAccess } from '../shared/mistWorkspace';
 import { MIST_BUSINESS_GROUPS, MIST_BUSINESS_GROUP_LABEL, type MistOwnedObject } from '../shared/mistAccounts';
 import { accountHandovers, type MistAccountHandover } from '../shared/mistHandover';
@@ -269,7 +269,7 @@ function collectSupplierBankHints(root: unknown): { accountNos: string[]; swifts
   walk(root, 0);
   return { accountNos: [...accountNos], swifts: [...swifts] };
 }
-function maskSupplierBankTextWithHints(text: string, accountNos: string[], swifts: string[]): string {
+export function maskSupplierBankTextWithHints(text: string, accountNos: string[], swifts: string[]): string {
   const count = Math.max(1, accountNos.length, swifts.length);
   let out = text;
   for (let i = 0; i < count; i++) out = maskSupplierBankSwiftAndAccountHints(out, accountNos[i], swifts[i]);
@@ -2273,21 +2273,34 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     next.events = (next.events || []).filter(event => event.entityType !== 'teamScope');
   } else if (scope && next.teamScopes?.length) {
     const visibleForScopes = scopedVisibility(state, scope, false);
+    const allowedCustomers = writableScopeCustomers(state, scope, visibleForScopes);
     const kindToCollection: Record<string, string> = {
       opportunity: 'crm.opportunities',
       development: 'devs',
       quotation: 'market.quotations',
       order: 'orders',
     };
+    const keepCondition = (cond: { customerId?: string }) =>
+      Boolean(typeof cond?.customerId === 'string' && cond.customerId.trim() && allowedCustomers.has(cond.customerId.trim()));
     const keepRef = (ref: { kind?: string; id?: string }) => {
       const col = typeof ref?.kind === 'string' ? kindToCollection[ref.kind] : undefined;
       return Boolean(col && typeof ref?.id === 'string' && visibleForScopes.get(col as any)?.has(ref.id));
     };
-    next.teamScopes = next.teamScopes.map(ts => ({
-      ...ts,
-      picks: (ts.picks || []).filter(keepRef),
-      exclusions: (ts.exclusions || []).filter(keepRef),
-    }));
+    next.teamScopes = next.teamScopes.map(ts => {
+      const conditions = (ts.conditions || []).filter(keepCondition);
+      const picks = (ts.picks || []).filter(keepRef);
+      const exclusions = (ts.exclusions || []).filter(keepRef);
+      const hadHidden = conditions.length !== (ts.conditions || []).length
+        || picks.length !== (ts.picks || []).length
+        || exclusions.length !== (ts.exclusions || []).length;
+      return {
+        ...ts,
+        conditions,
+        picks,
+        exclusions,
+        ...(hadHidden ? { history: [] } : {}),
+      };
+    });
   }
   if (hidden.length) {
     const blank = empty();
@@ -2612,6 +2625,13 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   const isAgentPrincipal = (actor as { actorKind?: unknown }).actorKind === 'agent';
   const supplierBankVisible = canReadSupplierBank(actor) && !isAgentPrincipal;
   if (isAgentPrincipal) {
+    const companyAccountNos = [
+      ...(state.bankAccounts || []).map(acc => acc.accountNo).filter((v): v is string => typeof v === 'string' && v.trim().length > 0),
+      ...(state.settings?.companyProfile?.bankAccount ? [state.settings.companyProfile.bankAccount] : []),
+    ];
+    const companySwifts = [
+      ...(state.settings?.companyProfile?.swift ? [state.settings.companyProfile.swift] : []),
+    ];
     if (next.bankAccounts?.length) {
       next.bankAccounts = next.bankAccounts.map(acc => ({
         ...acc,
@@ -2626,6 +2646,74 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...(next.settings.companyProfile.bankAccount ? { bankAccount: maskSupplierAccountNo(next.settings.companyProfile.bankAccount) } : {}),
           swift: '',
         },
+      };
+    }
+    if (next.customerStatements?.length) {
+      next.customerStatements = next.customerStatements.map(st => {
+        if (!st.snapshot?.sections?.some(sec => sec.remit?.length)) return st;
+        return {
+          ...st,
+          snapshot: {
+            ...st.snapshot,
+            sections: st.snapshot.sections.map(sec => sec.remit?.length ? {
+              ...sec,
+              remit: sec.remit.map(r => ({
+                ...r,
+                accountNo: maskSupplierAccountNo(r.accountNo),
+                swift: '',
+              })),
+            } : sec),
+          },
+        };
+      });
+    }
+    if (next.platform?.credits?.some(c => c.printVersions?.some(v => v.snapshot?.issuer?.bankAccount || v.snapshot?.issuer?.swift))) {
+      next.platform = {
+        ...next.platform,
+        credits: next.platform.credits.map(c => c.printVersions?.some(v => v.snapshot?.issuer?.bankAccount || v.snapshot?.issuer?.swift) ? {
+          ...c,
+          printVersions: c.printVersions.map(v => (v.snapshot?.issuer?.bankAccount || v.snapshot?.issuer?.swift) ? {
+            ...v,
+            snapshot: {
+              ...v.snapshot,
+              issuer: {
+                ...v.snapshot.issuer,
+                ...(v.snapshot.issuer.bankAccount ? { bankAccount: maskSupplierAccountNo(v.snapshot.issuer.bankAccount) } : {}),
+                swift: '',
+              },
+            },
+          } : v),
+        } : c),
+      };
+    }
+    const maskDocParagraphs = <T extends { snapshot?: { paragraphs?: Array<{ title?: any; text: string }> } }>(doc: T): T => {
+      if (!doc?.snapshot?.paragraphs?.length) return doc;
+      return {
+        ...doc,
+        snapshot: {
+          ...doc.snapshot,
+          paragraphs: doc.snapshot.paragraphs.map(para => (
+            typeof para?.text === 'string'
+              ? { ...para, text: maskSupplierBankTextWithHints(para.text, companyAccountNos, companySwifts) }
+              : para
+          )),
+        },
+      };
+    };
+    const ordersWithDocs = next.orders as Array<(typeof next.orders)[number] & { documents?: Array<{ snapshot?: { paragraphs?: Array<{ title?: any; text: string }> } }> }> | undefined;
+    if (ordersWithDocs?.some(o => o.documents?.some(d => d.snapshot?.paragraphs?.length))) {
+      next.orders = ordersWithDocs.map(o => o.documents?.some(d => d.snapshot?.paragraphs?.length) ? {
+        ...o,
+        documents: o.documents.map(maskDocParagraphs),
+      } : o);
+    }
+    if (next.fulfillment?.documents?.some(d => d.generated?.some(g => g.snapshot?.paragraphs?.length))) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        documents: next.fulfillment.documents.map(d => d.generated?.some(g => g.snapshot?.paragraphs?.length) ? {
+          ...d,
+          generated: d.generated.map(maskDocParagraphs),
+        } : d),
       };
     }
   }

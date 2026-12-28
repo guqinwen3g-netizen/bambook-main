@@ -286,6 +286,8 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       .then(data => { if (live) { setPreview(data.preview); setPreviewError(''); } }).catch(failure => { if (live) { setPreview(null); setPreviewError(failure instanceof Error ? failure.message : '预览失败'); } }); }, 300);
     return () => { live = false; clearTimeout(timer); };
   }, [id, input, workspace.workspace?.revision]);
+  const canEditRef = React.useRef(canEdit);
+  canEditRef.current = canEdit;
   if (!state) return null;
   const customers = [{ value: '', label: '不限客户' }, ...state.customers.map(c => ({ value: c.id, label: `${c.code ? c.code + ' · ' : ''}${c.name}`, preserveLabel: true }))];
   const suppliers = [{ value: '', label: '不限供应商/工厂' }, ...(state.market?.suppliers ?? []).map(s => ({ value: s.id, label: `${s.code} · ${s.name}`, preserveLabel: true }))];
@@ -303,8 +305,6 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
         onChange={event => { const r = records.find(x => refKey(x) === event.target.value); if (r) { ensureEditRevision(); set([...list, { kind: r.kind, id: r.id }]); } }} />}
     </div>
   </Field>;
-  const canEditRef = React.useRef(canEdit);
-  canEditRef.current = canEdit;
   const save = async () => {
     if (!canEditRef.current || busy || savingRef.current || !id || !teamId) return;
     if (conflict) {
