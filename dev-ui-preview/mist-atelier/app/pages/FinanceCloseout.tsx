@@ -181,10 +181,10 @@ export function PrepaymentResidual({ state, purchaseId, busy, canRefund, canMove
     <Facts items={[{ label: '已付预付', value: money(r.paid, cur) }, ...(r.transferredIn ? [{ label: '其他合同转入', value: money(r.transferredIn, cur) }] : []), { label: '结算已抵扣', value: money(r.applied, cur) }, ...(r.refunded ? [{ label: '供应商已退回', value: money(r.refunded, cur) }] : []), ...(r.transferredOut ? [{ label: '已转抵到其他合同', value: money(r.transferredOut, cur) }] : []), { label: '剩余预付', value: money(r.available, cur) }]} />
     {r.cancelled && <Banner variant="status" tone={r.available > 0 ? 'warn' : 'neutral'} title={uiText("合同已取消")}>{r.cancelled.actor} · {fmtDay(r.cancelled.at)} · {r.cancelled.reason.replace(/[.。]+$/, '')}{interfaceLocale() === 'en-US' ? '. ' : '。'}{r.cancelled.prepayment === 'refund' ? (r.available > 0 ? ui`业务员选择让工厂退款：待退回 ${money(r.available, cur)}，到账后登记退款。` : uiText('业务员选择让工厂退款：已全部退回。')) : r.cancelled.prepayment === 'transfer' ? (r.available > 0 ? ui`业务员选择转抵到 ${r.cancelled.targetPurchaseCode}，请财务办理转抵 ${money(r.available, cur)}。` : ui`业务员选择转抵到 ${r.cancelled.targetPurchaseCode}，已处理完毕。`) : uiText('取消时没有已付预付。')}</Banner>}
     {r.residualAfterFinal > 0 && !r.cancelled && <Banner variant="notice" tone="warn" title={uiText("最终结算后仍有剩余预付")}>{uiText("请确认退款到账后登记，或转抵其他合同。")}</Banner>}
-    {r.moves.map(m => { const out = m.purchaseId === purchaseId; return <div className="mist-row mist-module-actions" key={m.id} data-prepayment-move={m.id}><Mono>{m.code}</Mono>
+    {r.moves.map(m => { const out = m.purchaseId === purchaseId; const allowReverse = m.kind === 'refund' ? canRefund : canMove; return <div className="mist-row mist-module-actions" key={m.id} data-prepayment-move={m.id}><Mono>{m.code}</Mono>
       <span className="mist-note">{m.kind === 'refund' ? ui`退款 · ${m.date} · ${m.reference}` : out ? ui`转抵到 ${m.targetPurchaseCode}` : ui`由 ${m.purchaseCode} 转入`} · {m.actor} · {fmtDay(m.at)}</span><span className="mist-spacer" />
       <span className="mist-num">{out ? '−' : '+'}{money(m.amount, m.currency)}</span>
-      {m.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : out && <Button size="sm" disabled={busy || !canMove} title={uiText(!canMove ? '需要核销权限（财务）' : undefined)} onClick={() => onReverse(m)}>{uiText("冲回")}</Button>}</div>; })}
+      {m.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : out && <Button size="sm" disabled={busy || !allowReverse} title={uiText(!allowReverse ? (m.kind === 'refund' ? '需要付款登记和核销权限' : '需要核销权限（财务）') : undefined)} onClick={() => onReverse(m)}>{uiText("冲回")}</Button>}</div>; })}
     {closed && r.available > 0 && <div className="mist-row" style={{ flexWrap: 'wrap' }}>
       <Button size="sm" disabled={busy || !canRefund} title={uiText(!canRefund ? '需要付款登记和核销权限' : undefined)} onClick={onRefund}>{uiText("登记退款")}</Button>
       <Button size="sm" disabled={busy || !canMove} title={uiText(!canMove ? '需要核销权限（财务）' : undefined)} onClick={onTransfer}>{uiText("转抵到其他合同")}</Button></div>}
@@ -192,9 +192,9 @@ export function PrepaymentResidual({ state, purchaseId, busy, canRefund, canMove
 }
 
 /** 票据上的索赔扣款明细。 */
-export function DeductionList({ rows, busy, canReverse, onReverse, onClaim }: { rows: SupplierDeduction[]; busy: boolean; canReverse: boolean; onReverse: (d: SupplierDeduction) => void; onClaim: (claimId: string) => void }) {
+export function DeductionList({ rows, busy, canReverse, onReverse, onClaim }: { rows: SupplierDeduction[]; busy: boolean; canReverse: boolean; onReverse: (d: SupplierDeduction) => void; onClaim?: (claimId: string) => void }) {
   if (!rows.length) return null;
   return <DetailBlock title={uiText("索赔扣款")}>{rows.map(d => <div className="mist-row mist-module-actions" key={d.id} data-deduction={d.id} style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}><div className="mist-row" style={{ flex: '1 1 240px', minWidth: 0, gap: 8 }}><Mono>{d.code}</Mono><span className="mist-note">{d.claimCode} · {d.reference} · {d.actor} · {fmtDay(d.at)}</span></div><div className="mist-row" style={{ flex: '0 0 auto', marginLeft: 'auto', gap: 8, flexWrap: 'nowrap' }}><span className="mist-num">{money(d.amount, d.currency)}</span>
     {d.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : <Button size="sm" disabled={busy || !canReverse} title={uiText(!canReverse ? '需要核销权限（财务）' : undefined)} onClick={() => onReverse(d)}>{uiText("冲回扣款")}</Button>}
-    <Button size="sm" onClick={() => onClaim(d.claimId)}>{uiText("查看案件")}</Button></div></div>)}</DetailBlock>;
+    {onClaim && <Button size="sm" onClick={() => onClaim(d.claimId)}>{uiText("查看案件")}</Button>}</div></div>)}</DetailBlock>;
 }

@@ -149,7 +149,7 @@ export function applyTeamCommand(root: MistState, command: TeamCommand, c: MistC
   const id = c.id();
   const task: TeamTask = { id, title: `督办：${title}`, due, done: false, kind: 'supervision', target: t.target, assigneeIds: [member.id], nudge: { byId: c.actorId || '', by: c.actorName, at: c.now, note } };
   root.tasks.unshift(task);
-  root.events.unshift({ id: c.id(), entityType: t.entityType, entityId: t.entityId, actor: c.actorName, at: c.now, text: `督办 ${member.name}：${title}（${due} 前）${note ? '。' + note : ''}`, fileIds: [] });
+  root.events.unshift({ id: c.id(), entityType: t.entityType, entityId: t.entityId, actor: c.actorName, at: c.now, text: `督办 ${member.name}：${title}（${due} 前）${note ? '。' + note : ''}`, fileIds: [], supervisionTaskId: id });
   return { id };
 }
 

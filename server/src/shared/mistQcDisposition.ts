@@ -65,13 +65,11 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     const task = f.qcTasks.find(t => qcDispositions(t).some(d => d.id === command.payload.id));
     const row = task && qcDispositions(task).find(d => d.id === command.payload.id);
     if (!task || !row || row.kind !== 'concession') return fail('让步接收申请不存在', 'NOT_FOUND');
-    if (task.source.kind === 'orderLine') {
+    if (task.source.kind === 'orderLine' && command.payload.decision === 'approved') {
       const orderSource = task.source;
       assertMistOrderOpen(root, orderSource.orderId);
-      if (command.payload.decision === 'approved') {
-        const line = root.orderLines.find(l => l.id === orderSource.lineId && l.orderId === orderSource.orderId);
-        if (line) assertOrderLineOpen(line);
-      }
+      const line = root.orderLines.find(l => l.id === orderSource.lineId && l.orderId === orderSource.orderId);
+      if (line) assertOrderLineOpen(line);
       const productionId = orderSource.productionId;
       const concessionBranch = productionId ? root.productions.find(job => job.id === productionId) : undefined;
       if (concessionBranch?.closed) fail('生产分支已关闭，不能继续办理让步接收审批', 'CONFLICT');

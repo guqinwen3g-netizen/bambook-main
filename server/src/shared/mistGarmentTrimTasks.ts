@@ -21,7 +21,7 @@ export type TrimNotice = { fileId: string; noticeNo: string; generatedAt: string
 export type TrimNoticeArtifact = { file: MistFile; snapshot: TrimNoticeSnapshot };
 export type GarmentTrimTask = TrimRequest & {
   id: string; code: string; supplierName: string; notices: TrimNotice[];
-  confirmed?: ConfirmedTrim; catalogProductId?: string;
+  confirmed?: ConfirmedTrim; catalogProductId?: string; supplierMasked?: boolean;
 };
 export type GarmentTrimTaskCommand =
   | { type: 'development.trimTask.save'; payload: TrimRequest & { devId: string; taskId?: string } }

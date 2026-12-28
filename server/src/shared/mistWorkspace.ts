@@ -361,7 +361,7 @@ export type MistFinanceReversal = { id: string; kind: 'allocation' | 'payment'; 
   allocation?: MistAllocation; receiptId?: string; invoiceId?: string; voucherId?: string };
 export type MistCustomer = { id: string; name: string; code: string; country: string; city: string; industry: string; owner: string; /** 同 MistOrder.ownerId。 */ ownerId: string; grade: string; currency: string; terms: string; incoterm: string; categories: string; creditLimit: number; since: string };
 export type MistContact = { id: string; customerId: string; name: string; role: string; email: string; phone: string; tone: MistTone };
-export type MistEvent = { id: string; entityType: string; entityId: string; actor: string; at: string; text: string; fileIds: string[]; businessRef?: { kind: 'opportunity' | 'followUp'; id: string };developmentLifecycle?:DevelopmentLifecycleEvent;orderFlow?:MistOrderFlow;developmentTaskLifecycle?:DevelopmentTaskLifecycleEvent; sourceEmailId?: string; sourceEmailAccountId?: string };
+export type MistEvent = { id: string; entityType: string; entityId: string; actor: string; at: string; text: string; fileIds: string[]; businessRef?: { kind: 'opportunity' | 'followUp'; id: string };developmentLifecycle?:DevelopmentLifecycleEvent;orderFlow?:MistOrderFlow;developmentTaskLifecycle?:DevelopmentTaskLifecycleEvent; sourceEmailId?: string; sourceEmailAccountId?: string; supervisionTaskId?: string };
 export type MistTarget = { view: string; id?: string; section?: string; versionId?: string; customerId?: string; orderLineId?: string; productionId?: string };
 /**
  * 工作事项必须写明由谁处理：assigneeIds 为指定账号；permission 为「持有该权限的任何人」（岗位事项，如财务开票、后勤接手）。
@@ -736,12 +736,13 @@ function assertRequester(state: MistState, v: DevelopmentValues) {
 type RoundInput = { factories: unknown; requirements: unknown; fileIds?: unknown; referenceVersionIds?: unknown; targetDate: unknown; factoryTasks?: unknown; stages?: unknown };
 /** 开发工厂的供应商显示名（按供应商 ID 取当前名称）。 */
 export function factoryName(state: Pick<MistState,'market'>, supplierId: string): string { return state.market?.suppliers.find(s=>s.id===supplierId)?.name || supplierId; }
-/** 开发工厂按供应商 ID 引用（包 A）：须为现有供应商，新引用时不能已暂停/停用；面料开发须为面料类工厂。 */
+/** 开发工厂按供应商 ID 引用（包 A）：须为现有供应商，新引用时不能已暂停/停用或往来冻结；面料开发须为面料类工厂。 */
 function assertDevelopmentFactories(state: MistState, factories: string[], fabric: boolean, context: MistContext) {
   for(const id of factories){
     const supplier=state.market.suppliers.find(s=>s.id===id);
     if(!supplier)throw new MistCommandError('VALIDATION','请从供应商档案选择工厂'+(id.length<=60?'：'+id:''));
     const unavailable=productionSupplierUnavailableReason(supplier,supplierBusinessDay(context.now));if(unavailable)throw new MistCommandError('PRECONDITION',unavailable);
+    const held=relationHoldReason(state,{supplierId:supplier.id});if(held)throw new MistCommandError('PRECONDITION',held);
     if(fabric&&!/面料|纺织|织造|染整|fabric|textile|weav|dye/i.test(supplier.type+' '+supplier.capabilities))throw new MistCommandError('VALIDATION',`${supplier.name} 不是面料工厂，请选择面料工厂`);
   }
 }
@@ -1155,6 +1156,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       assertDevelopmentFactories(state,v.factories,developmentDomain(v)==='fabric',context);
       const owner=resolveMember(context,context.actorId,'开发负责人');
       const customer=developmentCustomer(state,v);assertRequester(state,v);
+      if(customer&&(state.market?.relations||[]).some(r=>r.customerId===customer.id&&r.status==='archived'))throw new MistCommandError('PRECONDITION','客户已停用，不能创建开发案');
       const id=context.id(), code=nextYearCode('DEV-'+(developmentDomain(v)==='fabric'?'F':'G'),state.devs.map(d=>d.code),context.now,3);
       const dev:MistDev={id,code,name:v.name,style:v.style,owner:owner.name,ownerId:owner.id,due:v.due,dueRel:'',stage:0,state:'开发计划',tone:'neutral',ver:'—',fac:v.factories.length,img:developmentDomain(v)==='fabric'?'clay':v.category.includes('西装')?'suit':v.category.includes('Blazer')?'blazer':'coat',factory:v.factories[0]?factoryName(state,v.factories[0]):'待定',sample:'—',fabric:v.fabric,goal:v.goal,customer:customer?.name||'',customerId:customer?.id||'',currentVersionId:null,versionIds:[],values:{...v,customer:customer?.name||''},fileIds,createdAt:context.now,updatedAt:context.now};
       state.devs.unshift(dev); if(v.factories.length)createRound(state,dev,{factories:v.factories,requirements:v.goal||v.name,targetDate:v.due||mistBusinessDate(context.now),fileIds:[],...(v.stages?{stages:v.stages}:{})},context); updateDev(state,dev,context);
@@ -1169,6 +1171,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const v=values({...dev.values,domain:developmentDomain(dev.values),...p.patch},true);
       if(developmentInitiator(v)!==developmentInitiator(dev.values))throw new MistCommandError('PRECONDITION','已立项开发案不能改变发起方，请另建案');
       const customer=developmentCustomer(state,v);assertRequester(state,v);
+      if(customer&&customer.id!==dev.customerId&&(state.market?.relations||[]).some(r=>r.customerId===customer.id&&r.status==='archived'))throw new MistCommandError('PRECONDITION','客户已停用，不能改挂至已停用客户');
       if(developmentDomain(v)!==developmentDomain(dev.values))throw new MistCommandError('PRECONDITION','已有开发案不能改变业务域，请另建案');
       {const added=v.factories.filter(f=>!dev.values.factories.includes(f));if(added.length)assertDevelopmentFactories(state,added,developmentDomain(v)==='fabric',context);}
       dev.values={...v,customer:customer?.name||''}; dev.name=v.name;dev.style=v.style;dev.customer=customer?.name||'';dev.customerId=customer?.id||'';dev.goal=v.goal;dev.fabric=v.fabric;dev.due=v.due;
@@ -1280,6 +1283,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'development.reopen': {
       const dev=find(state.devs,p.devId,'开发案');if(!dev.closure)throw new MistCommandError('PRECONDITION','开发案尚未结束');
+      if(dev.customerId&&(state.market?.relations||[]).some(r=>r.customerId===dev.customerId&&r.status==='archived'))throw new MistCommandError('PRECONDITION','客户已停用，不能恢复该客户名下的开发案');
       const reason=text(p.reason,'恢复原因'),source=developmentReopenSource(state,dev);if(!source)throw new MistCommandError('PRECONDITION','关闭记录无法核对，暂不能恢复');
       if(text(p.closureId,'关闭记录')!==source.closureId)throw new MistCommandError('REVISION_CONFLICT','开发案关闭记录已变化，请重新核对后恢复',409);
       if(p.expectedVersionId!==null&&typeof p.expectedVersionId!=='string')throw new MistCommandError('VALIDATION','请核对当前开发版本');
@@ -2182,6 +2186,11 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'task.save': {
       // mar64：个人待办新建、改期、转派、加备注；系统生成的业务待办只改期限与指派，不改标题。
       const old=p.id?find(state.tasks,p.id,'事项'):undefined;if(old?.done)throw new MistCommandError('PRECONDITION','已完成的事项请先重开');if(old?.kind==='email-extraction-review')throw new MistCommandError('PRECONDITION','请在原邮件中记录处理结果');if(old&&isInternalDeliveryTask(old))throw new MistCommandError('PRECONDITION','请在内部交付记录中办理');
+      if(old?.kind==='supervision'){
+        const byId=(old as {nudge?:{byId?:string}}).nudge?.byId;
+        const canAdjustSupervision=(!!context.actorId&&byId===context.actorId)||context.can?.('relations:admin');
+        if(!canAdjustSupervision)throw new MistCommandError('FORBIDDEN','督办事项仅发起人或主管可调整，被督办人请直接办理完成',403);
+      }
       let validatedTarget:MistTarget|undefined;
       if(p.target!==undefined){
         if(!p.target||typeof p.target!=='object'||Array.isArray(p.target))throw new MistCommandError('VALIDATION','来源关联格式无效');

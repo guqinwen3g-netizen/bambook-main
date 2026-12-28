@@ -168,7 +168,7 @@ export function fabricStageBalance(root: MistState, processingId: string): Fabri
   // 来料按投入占比的加权单价（每加工单位）；直接以未二次舍入的真实超耗量核定超耗米数与扣款金额。
   let lossCost: FabricStageBalance['lossCost'] = null;
   const sources = inputs.map(row => ({ row, po: root.fulfillment.purchases.find(p => p.id === row.purchaseId)! }));
-  if (hasValidLoss && sources.length && sources.every(x => x.row.converted && x.row.converted > 0 && x.po.currency === contract.currency)) {
+  if (hasValidLoss && !contract.priceMasked && sources.length && sources.every(x => !x.po.priceMasked && x.po.price > 0 && x.row.converted && x.row.converted > 0 && x.po.currency === contract.currency)) {
     let value8 = BigInt(0);
     let validPrices = true;
     for (const x of sources) {

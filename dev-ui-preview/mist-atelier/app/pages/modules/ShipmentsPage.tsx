@@ -598,7 +598,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         return () => { mountedRef.current = false; };
     }, []);
     const save = async () => { if (blocked || busyRef.current)
-        return; const boundWorkspaceId = baseline.current.workspaceId; busyRef.current = true; setFailure(''); setBusy(true); let released = false; try {
+        return; if (!canRequestOverShip) { setFailureTitle('save'); setFailure('没有维护出运请求的权限'); return; } const boundWorkspaceId = baseline.current.workspaceId; busyRef.current = true; setFailure(''); setBusy(true); let released = false; try {
         const values = validate();
         const checked=liveSource.current,sources=lines.map(line=>line.source);
         const checkedRevision=validRevision(checked.revision);
@@ -773,6 +773,8 @@ function PackingEditor({ shipment, onClose }: {
 }) {
     const presentedError=React.useContext(MistPresentedErrorContext);
     const { state, workspace, run, saving, pending } = useMistWorkspace();
+    const session = useMistSession();
+    const canPack = session.hasPermission('shipments:write') && session.hasPermission('logistics:handle');
     const [packingBaseline]=React.useState(()=>({workspaceId:workspace?.id,basis:packingSourceBasis(state,shipment.id)}));
     const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision};
     const [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false);
@@ -827,6 +829,7 @@ function PackingEditor({ shipment, onClose }: {
     const update = (index: number, patch: Partial<typeof rows[number]>) => setRows(all => all.map((r, i) => i === index ? { ...r, ...patch } : r));
     const save=async()=>{
         if(busy || saving || !!pending || detailsLocked || !!detailError || (supplement&&!supplementEvidence.trim()) || busyRef.current)return;
+        if(!canPack){setFailure('没有编辑装箱的权限');return;}
         const hasBlankNum=rows.some(r=>(['quantity','netWeight','grossWeight','volume'] as const).some(key=>{const draft=numDrafts[`${r.id}:${key}`];return draft!==undefined&&draft.trim()==='';}));
         if(hasBlankNum){setFailure('请填写每行的数量、净重、毛重和体积');return;}
         const boundWorkspaceId=workspace?.id;
@@ -1271,7 +1274,43 @@ export function ShipmentsPage() {
   const incomingOrder = sourceOrderId ? shipmentIndex.orderById.get(sourceOrderId) : undefined;
   const sourceOrder = incomingOrder && (!route.customerId || incomingOrder.customerId === route.customerId) ? incomingOrder : undefined;
   const invalidSource = hasOrderContext && !!state && !sourceOrder;
-  const business = session.hasPermission('orders:write'), canLogisticsPlan = session.hasPermission('logistics:handle'), logistics = session.hasPermission('shipments:write') && canLogisticsPlan, canDocs = session.hasPermission('customs:write'), canSampleWrite = session.hasPermission('products:write'), canInvoiceWrite = session.hasPermission('invoices:write'), me = session.user?.id || '';
+  const business = session.hasPermission('orders:write'), canLogisticsPlan = session.hasPermission('logistics:handle'), logistics = session.hasPermission('shipments:write') && canLogisticsPlan, canDocs = session.hasPermission('customs:write'), canSampleWrite = session.hasPermission('products:write'), canInvoiceWrite = session.hasPermission('invoices:write'), warehouse = session.hasPermission('inventory:write'), me = session.user?.id || '';
+  const dialogPermRef = React.useRef<'business' | 'logistics' | 'docs' | 'sample' | 'warehouse' | null>(null);
+  const openDialog = (perm: NonNullable<typeof dialogPermRef.current>, spec: ModuleEditorSpec) => {
+    dialogPermRef.current = perm;
+    setDialog(spec);
+  };
+  const closeDialog = () => {
+    dialogPermRef.current = null;
+    setDialog(null);
+  };
+  React.useEffect(() => {
+    if (saving) return;
+    if (packing && !logistics) {
+      setPacking(null);
+    }
+    if (departure && !logistics) {
+      setDeparture(null);
+    }
+    if (domesticInvoice && !canInvoiceWrite) {
+      setDomesticInvoice(null);
+    }
+    if (editor.spec && !business) {
+      editor.open(null);
+    }
+    const perm = dialogPermRef.current;
+    if (dialog && perm) {
+      const allowed = perm === 'business' ? business
+        : perm === 'logistics' ? logistics
+        : perm === 'docs' ? canDocs
+        : perm === 'sample' ? canSampleWrite
+        : warehouse;
+      if (!allowed) {
+        dialogPermRef.current = null;
+        setDialog(null);
+      }
+    }
+  }, [saving, packing, departure, domesticInvoice, editor.spec, editor.open, dialog, business, logistics, canDocs, canSampleWrite, canInvoiceWrite, warehouse, setPacking, setDeparture, setDomesticInvoice, setDialog]);
   const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
   const canReadDocuments = canOpenView(AppView.DocumentCenter), canReadCustoms = canOpenView(AppView.Customs), canReadSamples = canOpenView(AppView.Samples), canReadFinance = canOpenView(AppView.PaymentVouchers), canReadOrders = canOpenView(AppView.Orders), canReadInventory = canOpenView(AppView.Inventory), canReadInvoices = session.hasPermission('invoices:read') && canOpenView(AppView.Invoices);
   const scopedData = React.useMemo(() => {
@@ -1637,7 +1676,7 @@ export function ShipmentsPage() {
       return (ordered.find(d => d.status !== 'void') || ordered[0])?.externalRef || '';
     };
     const orderOptions = orderIds.map(id => ({ value: id, label: state.orders.find(o => o.id === id)?.code || '订单不可用' }));
-    setDialog({
+    openDialog('docs', {
       title: '生成 CI',
       submitLabel: '生成 CI',
       fields: [
@@ -1677,7 +1716,7 @@ export function ShipmentsPage() {
     const openedRevision = validRevision(liveSource.current.revision);
     const boundScopeKey = liveSource.current.scopeKey;
     const boundEpoch = scopeEpochRef.current;
-    setDialog({
+    openDialog('docs', {
       title: `编辑外部/自编发票号 · ${d.number}`,
       submitLabel: '保存',
       fields: [{ ...field('externalRef', '外部/自编发票号', 'text', false), placeholder: '如 PRLS2612005' }],
@@ -1722,7 +1761,7 @@ export function ShipmentsPage() {
     const condition = d.receivableDueCondition;
     const dueText = condition?.terms || `到期 ${d.dueDate}`;
     const review = condition?.kind === 'deliveryAcceptance' ? '待财务核对验收资料' : '待财务确认金额';
-    setDialog({
+    openDialog('docs', {
       title: `签发 ${d.number} · V${d.version}`,
       submitLabel: '确认签发',
       ...(ciLines ? { description: ciHasMissingPrice || ciAmountInvalid ? `将生成应收：${uiText('待核对（缺行单价）')}，${dueText}，${review}。` : `将生成应收 ${order!.currency} ${fmt(amount!, 2)}，${dueText}，${review}。` } : {}),
@@ -1778,7 +1817,7 @@ export function ShipmentsPage() {
     const shipment = state.fulfillment.shipments.find(row => row.id === sample.shipmentId);
     if (!shipment) { setFailure('船样对应出运不可用'); return; }
     const departed = shipmentHasDeparted(shipment);
-    setDialog({
+    openDialog('sample', {
       title: departed ? '补记样品数量口径' : sample.shippingQuantityBasis ? '修改船样数量口径' : '确认样品数量口径',
       fields: [
         { ...field('batch', '出运批次', 'text', false), readonly: true },
@@ -1840,8 +1879,8 @@ export function ShipmentsPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的出运")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setFilterDraft(DEFAULT_SHIPMENTS_FILTERS); writeShipmentsFilters(filterScopeKey, DEFAULT_SHIPMENTS_FILTERS); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Ship} title={uiText(invalidSource ? '来源不匹配' : sourceOrder ? '本订单还没有出运' : `还没有${domain === 'fabric' ? '面料' : '成衣'}出运`)} description={invalidSource ? uiText('请返回来源订单重新进入。') : undefined} action={canCreate && !invalidSource ? <Button icon={Plus} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined} />;
   const detail = selected && state
-    ? <ShipmentDetail shipment={selected} releaseGate={workspace?.shipmentReleaseGates?.[selected.id]} state={state} day={day} me={me} business={business} logistics={logistics} canDocs={canDocs} canSampleWrite={canSampleWrite} canInvoiceWrite={canInvoiceWrite} inventory={session.hasPermission('inventory:read')} warehouse={session.hasPermission('inventory:write')} stockOptions={workspace?.shipmentStockOptions || []} locked={locked} canReviewOrders={session.hasPermission('orders:approve:cancel')}
-        onEdit={() => setEditing(selected)} onPack={() => setPacking(selected)} onTransport={() => setDialog(transportSpec(selected))}
+    ? <ShipmentDetail shipment={selected} releaseGate={workspace?.shipmentReleaseGates?.[selected.id]} state={state} day={day} me={me} business={business} logistics={logistics} canDocs={canDocs} canSampleWrite={canSampleWrite} canInvoiceWrite={canInvoiceWrite} inventory={session.hasPermission('inventory:read')} warehouse={warehouse} stockOptions={workspace?.shipmentStockOptions || []} locked={locked} canReviewOrders={session.hasPermission('orders:approve:cancel')}
+        onEdit={() => setEditing(selected)} onPack={() => setPacking(selected)} onTransport={() => openDialog('logistics', transportSpec(selected))}
         onAccept={() => {
           const openedRevision = validRevision(liveSource.current.revision);
           const boundScopeKey = liveSource.current.scopeKey;
@@ -1853,7 +1892,7 @@ export function ShipmentsPage() {
           const boundScopeKey = liveSource.current.scopeKey;
           const boundEpoch = scopeEpochRef.current;
           const draftPackingCount = state.fulfillment.packing.filter(row => row.shipmentId === selected.id).length;
-          setDialog({
+          openDialog('logistics', {
             title:'退回业务员修改', submitLabel:'确认退回', submitVariant:'danger',
             ...(draftPackingCount > 0 ? { description: ui`确认退回将清除当前 ${draftPackingCount} 条草稿装箱` } : {}),
             fields:[field('reason','退回原因','textarea')], initialValues:{reason:''},
@@ -1864,7 +1903,7 @@ export function ShipmentsPage() {
           const openedRevision = validRevision(liveSource.current.revision);
           const boundScopeKey = liveSource.current.scopeKey;
           const boundEpoch = scopeEpochRef.current;
-          setDialog({
+          openDialog('logistics', {
             title:'登记工厂交运', submitLabel:'确认交运',
             fields:[field('at','交运时间','datetime-local'),field('evidence','交运依据','textarea')],
             initialValues:{at:localNow(),evidence:''},
@@ -1875,7 +1914,7 @@ export function ShipmentsPage() {
           const openedRevision = validRevision(liveSource.current.revision);
           const boundScopeKey = liveSource.current.scopeKey;
           const boundEpoch = scopeEpochRef.current;
-          setDialog({
+          openDialog('logistics', {
             title:'撤回工厂交运', submitLabel:'确认撤回', submitVariant:'danger',
             fields:[field('evidence','更正依据','textarea')],initialValues:{evidence:''},
             submit:values => runLockedAt({type:'fulfillment.shipments.factoryHandover.reverse',payload:{id:selected.id,evidence:text(values,'evidence')}}, openedRevision, boundScopeKey, boundEpoch),
@@ -1885,7 +1924,7 @@ export function ShipmentsPage() {
           const openedRevision = validRevision(liveSource.current.revision);
           const boundScopeKey = liveSource.current.scopeKey;
           const boundEpoch = scopeEpochRef.current;
-          setDialog({
+          openDialog('warehouse', {
             title:'登记本票出库', submitLabel:'确认出库',
             fields:[field('evidence','出库依据','textarea')],initialValues:{evidence:''},
             submit:values => runLockedAt({type:'fulfillment.shipments.warehouseIssue',payload:{id:selected.id,stockId,evidence:text(values,'evidence')}}, openedRevision, boundScopeKey, boundEpoch),
@@ -1895,7 +1934,7 @@ export function ShipmentsPage() {
           const openedRevision = validRevision(liveSource.current.revision);
           const boundScopeKey = liveSource.current.scopeKey;
           const boundEpoch = scopeEpochRef.current;
-          setDialog({
+          openDialog('warehouse', {
             title:'冲回本票出库', submitLabel:'确认冲回', submitVariant:'danger',
             fields:[field('evidence','更正依据','textarea')],initialValues:{evidence:''},
             submit:values => runLockedAt({type:'fulfillment.shipments.warehouseIssue.reverse',payload:{id:selected.id,stockId,evidence:text(values,'evidence')}}, openedRevision, boundScopeKey, boundEpoch),
@@ -1908,8 +1947,8 @@ export function ShipmentsPage() {
           void act(() => runLockedAt({ type: 'fulfillment.shipments.ready', payload: { id: selected.id } }, openedRevision, boundScopeKey, boundEpoch), isDomesticShipment(state, selected) ? '内销发货准备已完成' : '单证准备已完成，已交回业务发送');
         }}
         onDomesticInvoice={orderId => setDomesticInvoice({ orderId, shipmentId: selected.id, openedRevision: validRevision(liveSource.current.revision), sourceScopeKey: liveSource.current.scopeKey, sourceEpoch: scopeEpochRef.current })}
-        onArrive={() => setDialog(arriveSpec(selected))} onReverseArrive={() => setDialog(reverseArriveSpec(selected))} onDeliver={() => setDialog(deliverSpec(selected))} onReverseDeliver={() => setDialog(reverseDeliverSpec(selected))}
-        onSent={() => setDialog(sentSpec(selected))} onDepart={() => setDeparture(selected)} onCancel={() => setDialog(cancelSpec(selected))}
+        onArrive={() => openDialog('logistics', arriveSpec(selected))} onReverseArrive={() => openDialog('logistics', reverseArriveSpec(selected))} onDeliver={() => openDialog('logistics', deliverSpec(selected))} onReverseDeliver={() => openDialog('logistics', reverseDeliverSpec(selected))}
+        onSent={() => openDialog('business', sentSpec(selected))} onDepart={() => setDeparture(selected)} onCancel={() => openDialog('business', cancelSpec(selected))}
         onGenerateDoc={(type, orderId) => openGenerateDocument(selected, type, orderId)}
         onEditDocExternalRef={doc => openEditCiExternalRef(doc)}
         onPreviewDoc={doc => previewDocument(doc)}
@@ -1940,13 +1979,13 @@ export function ShipmentsPage() {
       ],
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div> : undefined }} />;
   })() : null;
-  if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} domestic={isDomesticShipment(state, departure)} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} inFlight={saving} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={submitDomesticInvoice} />}{filePreview.node}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
+  if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={closeDialog} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} domestic={isDomesticShipment(state, departure)} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} inFlight={saving} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={submitDomesticInvoice} />}{filePreview.node}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
 
   const plansSourceOrder = sectionTab === 'plans' ? routedLineOrder : undefined;
   return <MistPage width="wide">
     <PageHeader description={invalidSource ? uiText('订单来源不匹配') : sourceOrder ? <span>{sourceOrder.code} · {sourceOrder.customer}</span> : undefined} eyebrow={uiText("订单履约 · 出运")} title={uiText("货运管理")}
       actions={<>
-        {(sourceOrder || plansSourceOrder) && (() => {
+        {canReadOrders && (sourceOrder || plansSourceOrder) && (() => {
           const origin = sourceOrder || plansSourceOrder!;
           return <Button onClick={() => go('orders/detail', origin.id, { customerId: origin.customerId, section: origin.type, ...(plansSourceOrder && route.orderLineId ? { orderLineId: route.orderLineId } : {}) })}>{uiText("返回来源订单")}</Button>;
         })()}
@@ -2027,7 +2066,7 @@ export function ShipmentsPage() {
     <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.customer}` : '出运详情'} preserveDrawerTitle={!!selected} drawerSub={selected ? (selectedDerived?.domestic ? [uiText('国内物流'), selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ') : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`) : undefined} preserveDrawerSub={!!selected}
       list={<Card><DataTable ariaLabel={uiText("出运列表")} loading={loading} rows={pagedRows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} summary={summary} /></>}</>}
-    <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={dialog} onClose={closeDialog} />
     {departure && state && <ShipmentDepartureDialog key={departure.id} shipment={departure} domestic={isDomesticShipment(state, departure)} onClose={() => setDeparture(null)} />}
     {state && domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} inFlight={saving} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={submitDomesticInvoice} />}
     {filePreview.node}

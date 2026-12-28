@@ -760,10 +760,8 @@ function collectLineQuantityOverlapBlockers(
       if (!entry.lineId || !entry.purchase || entry.taxable <= 0) continue;
       if (allowedLineIds && !allowedLineIds.has(entry.lineId)) continue;
       const stageKey = stageKeyOf(entry.purchase);
-      const orderLine = root.orderLines.find(l => l.id === entry.lineId);
-      const parentOrder = orderLine ? root.orders.find(o => o.id === orderLine.orderId) : undefined;
-      // 成衣订单的 CMT 面/辅料采购合同（计量单位为米/套）与成衣净出口件数口径不同，不按件数累加封顶。
-      if (stageKey.startsWith('material:') && parentOrder?.type === 'garment') continue;
+      // 成衣 CMT 辅料/面料与面料委外坯布/纱线采购的计量单位或含损耗投入量与成品净出口数量口径不同，不按成品净出口数量累加封顶。
+      if (stageKey.startsWith('material:')) continue;
       const qty = !alloc.isSplit
         ? (entry.effectivePurchaseQty > 0 ? entry.effectivePurchaseQty : entry.curQty)
         : (entry.effectivePurchaseQty > 0 ? Math.min(entry.effectivePurchaseQty, entry.curQty) : entry.curQty);

@@ -215,11 +215,50 @@ export function QcWorkbenchPage() {
     && (owner === 'all' || (owner === 'mine' ? t.assigneeId === session.user?.id : !t.assigneeId)));
   const rows = searched.filter(t => stateFilter === 'all' || t.state === stateFilter);
   const current = all.find(t => t.id === selected);
-  const canQc = (d: Domain) => session.hasPermission(`qc:${d}_chain:write`);
-  const canRequest = session.hasPermission('orders:write') || session.hasPermission('products:write');
-  const canPatrol = session.hasPermission('qc:inspect') && canQc(domain);
+  const canFabricQc = session.hasPermission('qc:fabric_chain:write');
+  const canGarmentQc = session.hasPermission('qc:garment_chain:write');
+  const canQc = (d: Domain) => (d === 'fabric' ? canFabricQc : canGarmentQc);
+  const canBusiness = session.hasPermission('orders:write');
+  const canProductsWrite = session.hasPermission('products:write');
+  const canRelease = session.hasPermission('inventory:write');
+  const canInspect = session.hasPermission('qc:inspect');
+  const canRequest = canBusiness || canProductsWrite;
+  const canPatrol = canInspect && canQc(domain);
+  const dialogPermRef = React.useRef<'business' | 'fabricQc' | 'garmentQc' | 'patrolFabric' | 'patrolGarment' | 'release' | 'cancelVersion' | 'cancelOrder' | null>(null);
+  const openDialog = (perm: NonNullable<typeof dialogPermRef.current>, spec: ModuleEditorSpec) => {
+    dialogPermRef.current = perm;
+    setDialog(spec);
+  };
+  const closeDialog = () => {
+    dialogPermRef.current = null;
+    setDialog(null);
+  };
   const locked = !state || busy || saving || !!pending;
   const reportTask = all.find(t => t.id === reportTaskId);
+  React.useEffect(() => {
+    if (busy || saving) return;
+    if (reportTask && !canQc(reportTask.domain)) {
+      setReportTaskId('');
+    }
+    if (editor.spec && !canRequest) {
+      editor.open(null);
+    }
+    const perm = dialogPermRef.current;
+    if (dialog && perm) {
+      const allowed = perm === 'business' ? canBusiness
+        : perm === 'fabricQc' ? canFabricQc
+        : perm === 'garmentQc' ? canGarmentQc
+        : perm === 'patrolFabric' ? (canInspect && canFabricQc)
+        : perm === 'patrolGarment' ? (canInspect && canGarmentQc)
+        : perm === 'release' ? canRelease
+        : perm === 'cancelVersion' ? canProductsWrite
+        : canBusiness;
+      if (!allowed) {
+        dialogPermRef.current = null;
+        setDialog(null);
+      }
+    }
+  }, [busy, saving, reportTask, canFabricQc, canGarmentQc, editor.spec, editor.open, canRequest, dialog, canBusiness, canInspect, canRelease, canProductsWrite, setReportTaskId, setDialog]);
   if (reportTask) return <QcReportEditor key={`${scopeKey}:${reportTask.id}`} task={reportTask} onClose={() => setReportTaskId('')} />;
   if (editor.spec) return editor.view;
 
@@ -432,7 +471,7 @@ export function QcWorkbenchPage() {
   const incomingReceipt = current?.kind === 'incoming' && current.incoming ? state?.fulfillment.receipts.find(r => r.id === current.incoming!.receiptId) : undefined;
   const incomingPurchaseId = incomingReceipt?.purchaseId;
   const backTarget = (() => {
-    if (sourceSample) {
+    if (sourceSample && session.canAccessView?.(AppView.Samples) !== false) {
       return {
         label: sourceSample.role === 'shipping' ? '返回本票船样' : '返回实物样品',
         onClick: () => go('samples', sourceSample.id, sourceSample.role === 'shipping' && sourceSample.shipmentId ? { section: 'shipment:' + sourceSample.shipmentId, productionId: sourceSample.source.kind === 'orderLine' ? sourceSample.source.productionId : undefined } : sourceSample.source.kind === 'orderLine' ? { productionId: sourceSample.source.productionId } : {}),
@@ -462,16 +501,16 @@ export function QcWorkbenchPage() {
   })();
   const canShipments = session.hasPermission('shipments:read') && session.canAccessView?.(AppView.Shipments) !== false;
   const detail = current && state
-    ? <QcTaskDetail task={current} state={state} me={session.user?.id || ''} canQc={canQc(current.domain)} canBusiness={session.hasPermission('orders:write')} canShipments={canShipments} locked={locked}
+    ? <QcTaskDetail task={current} state={state} me={session.user?.id || ''} canQc={canQc(current.domain)} canBusiness={canBusiness} canShipments={canShipments} locked={locked}
         onClaim={() => void act({ type: 'fulfillment.qc.claim', payload: { id: current.id, domain: current.domain } }, ui`已认领 ${current.code}`)}
         onReport={() => setReportTaskId(current.id)}
-        onConfirm={() => setDialog(confirmSpec(current))}
-        onContinue={() => setDialog(continueSpec(current))}
-        onTransfer={() => setDialog(transferSpec(current))}
-        onReschedule={() => setDialog(rescheduleSpec(current))}
-        onCancel={!qcCancelBlocker(state, current) && (current.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write')) ? () => setDialog(cancelSpec(current)) : undefined}
-        canRelease={session.hasPermission('inventory:write')}
-        onRelease={() => setDialog(releaseSpec(current))}
+        onConfirm={() => openDialog('business', confirmSpec(current))}
+        onContinue={() => openDialog('business', continueSpec(current))}
+        onTransfer={() => openDialog(current.domain === 'fabric' ? 'fabricQc' : 'garmentQc', transferSpec(current))}
+        onReschedule={() => openDialog(current.domain === 'fabric' ? 'fabricQc' : 'garmentQc', rescheduleSpec(current))}
+        onCancel={!qcCancelBlocker(state, current) && (current.source.kind === 'version' ? canProductsWrite : canBusiness) ? () => openDialog(current.source.kind === 'version' ? 'cancelVersion' : 'cancelOrder', cancelSpec(current)) : undefined}
+        canRelease={canRelease}
+        onRelease={() => openDialog('release', releaseSpec(current))}
         onBack={backTarget?.onClick}
         backLabel={backTarget?.label || '返回实物样品'} />
     : <EmptyState icon={ClipboardCheck} title={uiText("任务详情")} compact />;
@@ -489,12 +528,12 @@ export function QcWorkbenchPage() {
       ],
       extra: <Banner variant="status" tone={gate.tone} title={uiText(gate.title)} />,
     }} />; })() : null;
-  if (full.active && current && state) return <ListDetailPage backLabel="QC 工作台" onBack={full.back} after={<ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />}>{detail}</ListDetailPage>;
+  if (full.active && current && state) return <ListDetailPage backLabel="QC 工作台" onBack={full.back} after={<ModuleEditorDialog spec={dialog} onClose={closeDialog} />}>{detail}</ListDetailPage>;
   return <MistPage width="wide">
     <PageHeader eyebrow={uiText("订单履约 · 专业检验")} title={uiText("QC 工作台")}
       actions={<>
         <Button icon={RefreshCw} disabled={loading} onClick={() => void refresh()}>{uiText("刷新")}</Button>
-        {canPatrol && <Button icon={Plus} disabled={locked} data-ai-guide="qc.create-patrol" data-ai-guide-label={uiText('新建巡检')} onClick={() => setDialog(patrolSpec())}>{uiText('新建巡检')}</Button>}
+        {canPatrol && <Button icon={Plus} disabled={locked} data-ai-guide="qc.create-patrol" data-ai-guide-label={uiText('新建巡检')} onClick={() => openDialog(domain === 'fabric' ? 'patrolFabric' : 'patrolGarment', patrolSpec())}>{uiText('新建巡检')}</Button>}
         {canRequest && <Button variant="primary" icon={Plus} disabled={locked} onClick={request}>{uiText("从来源发起QC")}</Button>}
       </>} />
     {(failure || error&&error!==presentedError) && <FailureNotice title="QC操作未完成" detail={failure || error} retry={error ? () => void refresh() : undefined} />}
@@ -522,7 +561,7 @@ export function QcWorkbenchPage() {
       <Dropdown<Owner> label={uiText("负责人")} value={owner} onChange={setOwner} options={[{ value: 'all', label: uiText('全部负责人') }, { value: 'mine', label: uiText('我认领的') }, { value: 'unclaimed', label: uiText('待认领') }]} />
     </Toolbar>
     <ListDetail freezeLayout={!!dialog} list={list} detail={detail} summary={summary} drawerOpen={drawer && !!current} onDrawerClose={() => setDrawer(false)} drawerTitle={current ? `${current.code} · ${uiText(KIND_LABEL[current.kind])}` : uiText('QC任务')} preserveDrawerTitle={!!current} drawerSub={current ? `${current.factory} · ${current.location}` : undefined} preserveDrawerSub={!!current} />
-    <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={dialog} onClose={closeDialog} />
     </>}
   </MistPage>;
 }
@@ -822,7 +861,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   }, [editorScopeKey]);
   // Garment production QC checks real sizes; without the branch's size plan there is nothing to inspect against.
   const missingSizes = garmentProduction && !sizeChecks.length, productionId = task.source.kind === 'orderLine' ? (task.source as { productionId?: string }).productionId : undefined, { go } = useNav();
-  const blocked = busy || saving || !!pending;
+  const canWriteQc = session ? session.hasPermission(`qc:${task.domain}_chain:write`) : true;
+  const canOpenProductionBoard = session?.canAccessView?.(AppView.ProductionBoard) !== false;
+  const blocked = busy || saving || !!pending || !canWriteQc;
   const previous = state?.fulfillment.qcReports.filter(item => item.taskId === task.id) || [];
   const resultOptions = task.kind === 'production'
     ? [emptyOption, { value: 'pass', label: '通过' }, { value: 'conditional', label: '有保留通过 · 待业务确认' }, { value: 'reject', label: '不通过' }]
@@ -960,7 +1001,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     <BackLink onClick={requestClose}>{uiText("返回QC工作台")}</BackLink>
     <PageHeader description={<span>{state ? `${task.code} · ${qcSourceDisplayLabel(state, task.source)}` : task.code}</span>} eyebrow={ui`${uiText(DOMAIN_LABEL[task.domain])} · ${uiText(KIND_LABEL[task.kind])}`} title={uiText("提交专业QC报告")} />
     {failure && <FailureNotice title={"报告未保存"} detail={failure} />}
-    {missingSizes && <div className="mist-section"><Banner variant="notice" tone="warn" title={uiText("生产尺码未登记")} actions={productionId ? <Button onClick={() => unsaved.guard(() => go('production-board', productionId))}>{uiText("查看生产单")}</Button> : undefined}>{uiText("由业务员在生产进度登记尺码与数量后再提交报告。")}</Banner></div>}
+    {missingSizes && <div className="mist-section"><Banner variant="notice" tone="warn" title={uiText("生产尺码未登记")} actions={productionId && canOpenProductionBoard ? <Button onClick={() => unsaved.guard(() => go('production-board', productionId))}>{uiText("查看生产单")}</Button> : undefined}>{uiText("由业务员在生产进度登记尺码与数量后再提交报告。")}</Banner></div>}
     {sampleConcerns.length > 0 && <div className="mist-section"><ProductionSampleNotes checks={sampleConcerns} /></div>}
     <div className="mist-detail" data-layout="main-rail" data-ai-guide-form="true" data-ai-guide-label={uiText("提交专业QC报告")}>
       <div>
@@ -1004,7 +1045,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
         <Card>
           <CardHeader title={uiText("现场照片与完整报告")} />
           <CardBody>
-            <UploadZone hint={uiText("上传现场照片或完整报告")} onFiles={uploadEvidence} />
+            <UploadZone hint={uiText("上传现场照片或完整报告")} disabled={blocked} onFiles={uploadEvidence} />
             {ids.length > 0 && <div className="mist-col" style={{ gap: 6 }}>
               {ids.map((id, i) => {
                 const f = state?.files.find(file => file.id === id);

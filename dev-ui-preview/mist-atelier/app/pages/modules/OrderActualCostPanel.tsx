@@ -268,8 +268,24 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const requestCloseVoid = () => { if (closeBlocked || voidBusy || voidLockRef.current) return; voidUnsaved.guard(closeVoid); };
   const requestClosePaying = () => { if (closeBlocked || payableBusy || payableLockRef.current) return; payUnsaved.guard(closePaying); };
   const closeRegister = () => { registerRevisionRef.current = undefined; setRegister(false); };
+  React.useEffect(() => {
+    if (!canWrite && !closeBlocked && !voidBusy && !payableBusy && !voidLockRef.current && !payableLockRef.current) {
+      voidUnsaved.release();
+      payUnsaved.release();
+      registerRevisionRef.current = undefined;
+      voidingRevisionRef.current = undefined;
+      payingRevisionRef.current = undefined;
+      setRegister(false);
+      setVoiding(null);
+      setReason('');
+      setVoidError('');
+      setPaying(null);
+      setPayInitialSnapshot(null);
+      setPayError('');
+    }
+  }, [canWrite, closeBlocked, voidBusy, payableBusy, voidUnsaved, payUnsaved]);
   const doPayable = async () => {
-    if (!paying || busy || payableBusy || payableLockRef.current) return;
+    if (!canWrite || !paying || busy || payableBusy || payableLockRef.current) return;
     const token = Symbol('doPayable');
     const boundScope = activeScopeRef.current;
     const epoch = epochRef.current;
@@ -302,7 +318,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     }
   };
   const doVoid = async () => {
-    if (!voiding || busy || voidBusy || voidLockRef.current) return;
+    if (!canWrite || !voiding || busy || voidBusy || voidLockRef.current) return;
     const token = Symbol('doVoid');
     const boundScope = activeScopeRef.current;
     const epoch = epochRef.current;
@@ -373,7 +389,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
         ]}/></CardBody></Card></>}
       </div>}
     </Drawer>
-    {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} busy={busy} inFlight={closeBlocked} openedRevision={registerRevisionRef.current} resolveSubmitRevision={resolveSubmitRevision} run={run} onCommitted={(usedRevision, receipt) => { recordCommitted(usedRevision, receipt); }} onErrorPresented={onErrorPresented} onClose={closeRegister} onDone={() => { registerRevisionRef.current = undefined; setRegister(false); toast('费用已登记并分摊'); }} />}
+    {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} canWrite={canWrite} busy={busy} inFlight={closeBlocked} openedRevision={registerRevisionRef.current} resolveSubmitRevision={resolveSubmitRevision} run={run} onCommitted={(usedRevision, receipt) => { recordCommitted(usedRevision, receipt); }} onErrorPresented={onErrorPresented} onClose={closeRegister} onDone={() => { registerRevisionRef.current = undefined; setRegister(false); toast('费用已登记并分摊'); }} />}
     <Dialog open={!!voiding} onClose={requestCloseVoid} tone="bad" title={ui`作废 ${voiding?.code ?? ''}`} preserveTitle description={uiText("作废后不再计入订单成本，原记录保留。")} footer={<><Button disabled={closeBlocked || voidBusy} onClick={requestCloseVoid}>{uiText("取消")}</Button><Button variant="danger" loading={voidBusy} disabled={busy || voidBusy || !reason.trim()} onClick={() => void doVoid()}>{uiText("作废此条")}</Button></>}>
       {voidError && <Banner tone="bad" title={uiText(voidError)} preserveTitle />}
       <Field label={uiText("作废原因")}><TextInput aria-label={uiText("作废原因")} value={reason} onChange={e => setReason(e.target.value)} /></Field>
@@ -402,7 +418,7 @@ function CostBlock({ title, rows }: { title: string; rows: OrderCostLine[] }) {
   return <section className="mist-section"><Card><CardHeader title={uiText(title)} />{sources.length>0&&<CardBody><Facts items={sources.map(r=>({label:uiText("汇率依据"),value:r.currency+" · "+uiText(r.fx!.label.replace(/（暂估）$/,''))}))}/></CardBody>}<DataTable ariaLabel={uiText(title)} rows={rows} rowKey={r => r.key} columns={cols} empty={<EmptyState title={uiText("无")} compact />} /></Card></section>;
 }
 
-function RegisterExpense({ state, asOf, busy, inFlight, openedRevision, resolveSubmitRevision, run, onCommitted, onErrorPresented, onClose, onDone }: { state: MistState; asOf: string; busy: boolean; inFlight?: boolean; openedRevision?: number; resolveSubmitRevision: (rev: number | undefined) => number | undefined; run: CostRun; onCommitted: (usedRevision: number | undefined, receipt: unknown) => void; onErrorPresented?:(message:string)=>void; onClose: () => void; onDone: () => void }) {
+function RegisterExpense({ state, asOf, canWrite = true, busy, inFlight, openedRevision, resolveSubmitRevision, run, onCommitted, onErrorPresented, onClose, onDone }: { state: MistState; asOf: string; canWrite?: boolean; busy: boolean; inFlight?: boolean; openedRevision?: number; resolveSubmitRevision: (rev: number | undefined) => number | undefined; run: CostRun; onCommitted: (usedRevision: number | undefined, receipt: unknown) => void; onErrorPresented?:(message:string)=>void; onClose: () => void; onDone: () => void }) {
   const live = React.useRef(true);
   const submitLockRef = React.useRef<symbol | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
@@ -415,7 +431,7 @@ function RegisterExpense({ state, asOf, busy, inFlight, openedRevision, resolveS
   }, []);
   const shipments = state.fulfillment.shipments.filter(s => s.state !== 'cancelled');
   const orders = state.orders.filter(o => !o.governance || o.governance.status === 'approved');
-  const [v, setV] = React.useState({ category: 'freight' as ExpenseCategory, vendor: '', ref: '', date: asOf, currency: 'USD', amount: '', note: '', scope: (shipments.length ? 'shipment' : 'orders') as 'shipment' | 'orders', shipmentId: '', basis: 'volume' as AllocationBasis });
+  const [v, setV] = React.useState({ category: 'freight' as ExpenseCategory, vendor: '', ref: '', date: asOf, currency: 'USD', amount: '', note: '', scope: (shipments.length ? 'shipment' : 'orders') as 'shipment' | 'orders', shipmentId: '', basis: (shipments.length ? 'volume' : 'value') as AllocationBasis });
   const [picked, setPicked] = React.useState<string[]>([]), [manual, setManual] = React.useState<Record<string, string>>({}), [error, setError] = React.useState('');
   const [initialSnapshot] = React.useState(() => expenseDraftSnapshot(v, picked, manual));
   const wsPending = Boolean(useOptionalMistWorkspace()?.pending);
@@ -431,7 +447,7 @@ function RegisterExpense({ state, asOf, busy, inFlight, openedRevision, resolveS
     regUnsaved.guard(onClose);
   };
   const submit = async () => {
-    if (busy || submitting || submitLockRef.current) return;
+    if (!canWrite || busy || submitting || submitLockRef.current) return;
     const trimmedAmount = v.amount.trim();
     if (!/^\d{1,12}(\.\d{1,2})?$/.test(trimmedAmount)) {
       setError('金额须为最多两位小数的非负数');

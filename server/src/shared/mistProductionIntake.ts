@@ -68,13 +68,14 @@ export function applyProductionIntake(root: MistState, command: ProductionIntake
     const round = fact?.intakes?.find(r => r.id === command.payload.id);
     if (!fact || !round) return fail('承接申请不存在', 'NOT_FOUND');
     const branch = root.productions.find(p => p.id === fact.productionId);
-    if (!branch || branch.closed) fail('生产分支已关闭', 'PRECONDITION');
-    assertMistOrderOpen(root, branch!.orderId);
+    if (!branch) fail('生产分支不存在', 'NOT_FOUND');
     if (round !== fact.intakes!.at(-1) || round.status !== 'pending') fail('该承接申请已处理或已有新版', 'PRECONDITION');
     const effective = resolveEffectiveReviewers(round.reviewerIds, reviewers(root, fact.productionId, context), { excludedIds: [round.requesterId] });
     if (context.actorId === round.requesterId || !effective.reviewerIds.includes(context.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
     if (!['approved', 'rejected'].includes(command.payload.decision)) fail('请选择承接结论');
     if (command.payload.decision === 'approved') {
+      if (branch!.closed) fail('生产分支已关闭', 'PRECONDITION');
+      assertMistOrderOpen(root, branch!.orderId);
       assertMistOrderApproved(root, branch!.orderId);
       if (fact.release || fact.completion) fail('生产分支已正常放行或完工，不能批准在制承接，请退回', 'PRECONDITION');
     }

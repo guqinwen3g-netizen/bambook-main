@@ -82,7 +82,7 @@ function SettlementContractContext({ state, purchaseId, compact = false }: { sta
 
 export function SettlementDetail({ settlement: st, state, me, busy, canSettle, canConfirm, canBill, onConfirm, onReason, onResubmit, onBill, onLinkBill, onPurchase, children }: {
   settlement: SettlementView; state: MistState; me: string; busy: boolean; canSettle: boolean; canConfirm: boolean; canBill: boolean;
-  onConfirm: () => void; onReason: (kind: 'return-settlement' | 'cancel-settlement' | 'reverse-settlement') => void; onResubmit?: () => void; onBill: () => void; onLinkBill: (id:string) => void; onPurchase: () => void; children?: React.ReactNode;
+  onConfirm: () => void; onReason: (kind: 'return-settlement' | 'cancel-settlement' | 'reverse-settlement') => void; onResubmit?: () => void; onBill: () => void; onLinkBill: (id:string) => void; onPurchase?: () => void; children?: React.ReactNode;
 }) {
   const moved = st.final && st.state === 'confirmed' && prepaymentMoves(state).some(m => !m.reversed && m.purchaseId === st.purchaseId);
   const receipts = state.fulfillment.receipts.filter(r => st.receiptIds.includes(r.id));
@@ -121,7 +121,7 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
       { label: '重新提交结算', onClick: () => onResubmit?.(), primary: true, guideKey: 'settlement.resubmit', hidden: !canSettle || st.state !== 'returned' || !onResubmit },
       { label: '按结算登记票据', onClick: onBill, primary: !st.dataError && st.uninvoiced > 0 && !hasPendingAdvance, reason: !canBill ? '需要票据登记权限' : st.dataError ? '结算数据待核对，暂不能登记票据' : st.uninvoiced <= 0 ? '本结算已全部开票' : undefined, hidden: !canBill || st.state !== 'confirmed' || unregisteredMinor<=0 || st.amount <= 0 },
       { label: '冲回结算', onClick: () => onReason('reverse-settlement'), reason: !canConfirm ? '需要核销权限（财务）' : st.dataError ? '结算数据待核对，请先核对原始记录后再冲回' : st.invoiced > 0 ? '已关联票据，请先作废关联票据' : settlementHasLiveAdvance(state, st.id) ? '有不等票付款申请或付款，请先撤回申请、冲回付款' : moved ? '剩余预付已退款或转抵，请先冲回这些记录' : undefined, hidden: !canConfirm || st.state !== 'confirmed' },
-      { label: '查看合同', onClick: onPurchase },
+      { label: '查看合同', onClick: () => onPurchase?.(), hidden: !onPurchase },
     ]} />
     <SettlementContractContext state={state} purchaseId={st.purchaseId} />
     {st.state==='confirmed'&&heldBills.length>0&&<DetailBlock title={uiText('待关联票据')}>

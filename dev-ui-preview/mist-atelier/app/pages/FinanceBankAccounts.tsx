@@ -227,6 +227,15 @@ export function BankAccountDialog({ draft, used, openingLocked = false, onClose 
   const initialSnapshotRef = React.useRef(accountDraftSnapshot(draft));
   const dirty = !pending && accountDraftSnapshot(form) !== initialSnapshotRef.current;
   const unsaved = useUnsavedGuard({ dirty });
+  const prevCanWriteRef = React.useRef(canWrite);
+  React.useEffect(() => {
+    const hadPerm = prevCanWriteRef.current;
+    prevCanWriteRef.current = canWrite;
+    if (hadPerm && !canWrite && !inFlight) {
+      unsaved.release();
+      onClose();
+    }
+  }, [canWrite, inFlight, onClose]);
   const requestClose = () => { if (!inFlight) unsaved.guard(onClose); };
   const openingDisabled = used || openingLocked;
   const set = (key: keyof AccountDraft) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [key]: e.target.value });
@@ -274,6 +283,15 @@ export function AccountAssignDialog({ state, kind, row, onClose }: { state: Mist
   const [accountId, setAccountId] = React.useState(initialAccountId), [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
   const dirty = !pending && (accountId !== initialAccountId || reason.trim() !== '');
   const unsaved = useUnsavedGuard({ dirty });
+  const prevCanWriteRef = React.useRef(canWrite);
+  React.useEffect(() => {
+    const hadPerm = prevCanWriteRef.current;
+    prevCanWriteRef.current = canWrite;
+    if (hadPerm && !canWrite && !inFlight) {
+      unsaved.release();
+      onClose();
+    }
+  }, [canWrite, inFlight, onClose]);
   const requestClose = () => { if (!inFlight) unsaved.guard(onClose); };
   const changing = !!row.accountId, same = (row.accountId || '') === accountId;
   const submit = () => {
@@ -334,6 +352,15 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
   const initialSnapshotRef = React.useRef(fxDialogSnapshot(draft, initialLinksState));
   const dirty = !pending && fxDialogSnapshot(form, links) !== initialSnapshotRef.current;
   const unsaved = useUnsavedGuard({ dirty });
+  const prevCanWriteRef = React.useRef(canWrite);
+  React.useEffect(() => {
+    const hadPerm = prevCanWriteRef.current;
+    prevCanWriteRef.current = canWrite;
+    if (hadPerm && !canWrite && !inFlight) {
+      unsaved.release();
+      onClose();
+    }
+  }, [canWrite, inFlight, onClose]);
   const requestClose = () => { if (!inFlight) unsaved.guard(onClose); };
   const set = (key: keyof FxDraft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm({ ...form, [key]: e.target.value });
   const handleLinksChange = (next: Links) => {
@@ -466,7 +493,7 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
       footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite} onClick={submit}>{uiText(settle ? '保存结汇' : '保存锁汇')}</Button></>}>
       <div className="mist-col">
         {message && <Banner tone="bad" title={uiText("还不能保存")}>{uiText(message)}</Banner>}
-        {!canWrite && <Banner tone="warn" title={uiText("只读")}>{uiText("需要付款凭证权限才能登记。")}</Banner>}
+        {!canWrite && <Banner tone="warn" title={uiText("只读")}>{uiText(settle ? "需要付款凭证权限才能登记。" : "需要锁汇权限才能登记。")}</Banner>}
         <FormGrid>
           <Field label={uiText(settle ? '结汇日期' : '锁汇日期')} required><TextInput aria-label={uiText(settle ? '结汇日期' : '锁汇日期')} type="date" value={form.date} onChange={handleDateChange} /></Field>
           <Field label={uiText(settle ? '银行水单号' : '锁汇合同号')} required><TextInput aria-label={uiText(settle ? '银行水单号' : '锁汇合同号')} value={form.ref} onChange={set('ref')} /></Field>
@@ -523,6 +550,15 @@ export function FxAllocateDialog({ state, record, onClose }: { state: MistState;
   const [links, setLinks] = React.useState<Links>({}), [local, setLocal] = React.useState(''), left = fxUnallocatedMinor(record);
   const dirty = !pending && normalizedLinks(links).length > 0;
   const unsaved = useUnsavedGuard({ dirty });
+  const prevCanWriteRef = React.useRef(canWrite);
+  React.useEffect(() => {
+    const hadPerm = prevCanWriteRef.current;
+    prevCanWriteRef.current = canWrite;
+    if (hadPerm && !canWrite && !inFlight) {
+      unsaved.release();
+      onClose();
+    }
+  }, [canWrite, inFlight, onClose]);
   const requestClose = () => { if (!inFlight) unsaved.guard(onClose); };
   const submit = () => {
     const { rows, error } = linkRows(links); if (error) return setLocal(error);
@@ -546,6 +582,15 @@ export function FxReverseDialog({ record, onClose }: { record: MistFxRecord; onC
   const [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
   const dirty = !pending && reason.trim() !== '';
   const unsaved = useUnsavedGuard({ dirty });
+  const prevCanWriteRef = React.useRef(canWrite);
+  React.useEffect(() => {
+    const hadPerm = prevCanWriteRef.current;
+    prevCanWriteRef.current = canWrite;
+    if (hadPerm && !canWrite && !inFlight) {
+      unsaved.release();
+      onClose();
+    }
+  }, [canWrite, inFlight, onClose]);
   const requestClose = () => { if (!inFlight) unsaved.guard(onClose); };
   const submit = () => {
     if (!reason.trim()) return setLocal('请填写冲回原因。');
@@ -575,6 +620,9 @@ export function FxPeriodRatesCard() {
   const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const revLock = useLockedRevision(scope, workspace?.revision, () => setSpec(null));
+  React.useEffect(() => {
+    if (!canWrite && !saving && spec) setSpec(null);
+  }, [canWrite, saving, spec]);
   const rows = [...readFxPeriodRates(state || {})].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || b.month.localeCompare(a.month) || a.currency.localeCompare(b.currency));
   const { page, pages, setPage, start, end } = useTablePagination(rows.length, scopeKey);
   const currencies = [...new Set([...(state?.orders || []).map(o => o.currency), ...(state?.bankAccounts || []).map(a => a.currency)])].filter(c => c && c !== 'CNY').sort();
@@ -658,6 +706,9 @@ export function FxRevaluationCard() {
     manualMonth.current = false;
     setMonth(last);
   });
+  React.useEffect(() => {
+    if (!canWrite && !saving && spec) setSpec(null);
+  }, [canWrite, saving, spec]);
   const months = Array.from({ length: 12 }, (_, i) => { let m = curMonth; for (let k = 0; k < i; k++) m = fxPrevMonth(m); return m; });
   const view = state ? fxRevaluationPreview(state, month, today) : null;
   const history = [...readFxRevaluations(state || {})].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || b.month.localeCompare(a.month));
@@ -702,6 +753,9 @@ export function AccountStatusCell({ account, balance }: { account: MistBankAccou
   const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const revLock = useLockedRevision(scope, workspace?.revision, () => setSpec(null));
+  React.useEffect(() => {
+    if (!canWrite && !saving && spec) setSpec(null);
+  }, [canWrite, saving, spec]);
   const closeSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: `销户 ${account.code} · ${account.name}`, submitLabel: '销户', description: '须余额为零，销户日后无流水；销户后不再记入新流水、结汇或归属。',
     fields: [{ key: 'date', label: '销户日期', type: 'date', required: true }, { key: 'reason', label: '销户依据', type: 'textarea', required: true, hint: '如：中行销户回执编号' }], initialValues: { date: platformBusinessDate(businessNow()), reason: '' },
     submit: v => revLock.runLocked(run, { type: 'finance.account.close', payload: { id: account.id, date: String(v.date || ''), reason: String(v.reason || '') } }, openedRevision) });
@@ -725,14 +779,22 @@ export function PeriodCloseCard() {
   };
   const canClose = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canReopen = session.hasPermission('invoices:approve:writeoff' as never), busy = loading || saving || !!pending;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
-  const revLock = useLockedRevision(scope, workspace?.revision, () => setSpec(null));
+  const specModeRef = React.useRef<'close' | 'reopen' | null>(null);
+  const revLock = useLockedRevision(scope, workspace?.revision, () => { specModeRef.current = null; setSpec(null); });
+  React.useEffect(() => {
+    if (saving || !spec) return;
+    if ((specModeRef.current === 'close' && !canClose) || (specModeRef.current === 'reopen' && !canReopen)) {
+      specModeRef.current = null;
+      setSpec(null);
+    }
+  }, [canClose, canReopen, saving, spec]);
   const rows = [...(state?.periodCloses || [])].sort((a, b) => b.month.localeCompare(a.month) || b.closedAt.localeCompare(a.closedAt));
   const latest = latestClosedMonth(state || {}), today = platformBusinessDate(businessNow()).slice(0, 7);
   const next = latest ? (() => { const [y, m] = latest.split('-').map(Number); return `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}`; })() : fxPrevMonth(today);
   const closeSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: latest ? `结账 ${next}` : '首次期末结账', submitLabel: '结账', description: latest ? `结账后 ${next} 及以前日期的到账、核销、付款、结汇、票据、费用、退税、期末调汇和月末汇率不能再补登或修改。` : '首次结账可选择任一已过去月份；结账后该月及以前日期的财务记录全部锁定。', fields: [...(!latest ? [{ key: 'month', label: '结账月份', type: 'month' as const, required: true }] : []), { key: 'note', label: '结账核对说明', type: 'textarea' as const, required: true }], initialValues: { ...(!latest ? { month: next } : {}), note: '' }, submit: v => revLock.runLocked(run, { type: 'finance.period.close', payload: { month: latest ? next : String(v.month || next), note: String(v.note ?? '') } }, openedRevision) });
   const reopenSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: `反结账 ${latest}`, submitLabel: '反结账', submitVariant: 'danger', fields: [{ key: 'reason', label: '反结账原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => revLock.runLocked(run, { type: 'finance.period.reopen', payload: { month: latest, reason: String(v.reason ?? '') } }, openedRevision) });
   return <Card>
-    <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} data-ai-guide="finance.period-reopen" data-ai-guide-label={uiText('反结账')} data-ai-sensitive="false" onClick={() => setSpec(reopenSpec(revLock.captureRevision()))}>{ui`反结账 ${latest}`}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} data-ai-guide="finance.period-close" data-ai-guide-label={uiText('期末结账')} data-ai-sensitive="false" onClick={() => setSpec(closeSpec(revLock.captureRevision()))}>{ui`结账 ${next}`}</Button>}</span>} />
+    <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} data-ai-guide="finance.period-reopen" data-ai-guide-label={uiText('反结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'reopen'; setSpec(reopenSpec(revLock.captureRevision())); }}>{ui`反结账 ${latest}`}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} data-ai-guide="finance.period-close" data-ai-guide-label={uiText('期末结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'close'; setSpec(closeSpec(revLock.captureRevision())); }}>{ui`结账 ${next}`}</Button>}</span>} />
     {rows.length ? <DataTable ariaLabel={uiText('结账记录')} rows={rows} rowKey={r => r.month + r.closedAt} density="comfy" columns={[
       { key: 'm', header: '月份', render: r => r.month },
       { key: 's', header: '状态', render: r => <Pill tone={r.reopened ? 'neutral' : 'ok'}>{uiText(r.reopened ? '已反结账' : '已结账')}</Pill> },
@@ -743,6 +805,6 @@ export function PeriodCloseCard() {
         return <span>{r.note}{isEn ? '; ' : '；'}{uiText('反结账')}{isEn ? ': ' : '：'}{r.reopened.reason}{isEn ? ' (' : '（'}{r.reopened.actor}{isEn ? ')' : '）'}</span>;
       } },
     ]} /> : <EmptyState compact title={uiText('还没有结账月份')} />}
-    <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
+    <ModuleEditorDialog spec={spec} onClose={() => { specModeRef.current = null; setSpec(null); }} />
   </Card>;
 }

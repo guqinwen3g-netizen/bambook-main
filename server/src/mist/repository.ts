@@ -22,7 +22,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { TokenPayload } from '../auth/service';
 import { createMistState as defaultCreateMistState, type MistState, type MistCommand, type MistContext, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
-import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
+import { isRecognizedMistInvoice, MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import { freshMistAuthority, type FreshAuthority } from './authority';
 import { fail, MistApiError } from './errors';
 import { httpStatusOfCode } from '../shared/errorCodes';
@@ -998,13 +998,28 @@ export class MistRepository {
     if(command?.type==='fulfillment.inventory.quarantine.recovery'||command?.type==='fulfillment.inventory.quarantine.recovery.revoke'||command?.type==='fulfillment.inventory.quarantine.noRecovery'||command?.type==='fulfillment.inventory.quarantine.noRecovery.revoke')await this.authorize(db,prior,'inventory:read');
     if (command?.type === 'platform.pricing.apply') await this.authorize(db, prior, 'quotations:write');
     if (command?.type === 'platform.credit.refund') await this.authorize(db, prior, 'vouchers:write');
+    if (command?.type === 'crm.followUp.save') {
+      const link = (command.payload as { link?: { kind?: unknown } | null } | undefined)?.link;
+      if (link && typeof link === 'object') {
+        if (link.kind === 'invoice') await this.authorize(db, prior, 'invoices:read');
+        else if (link.kind === 'order') await this.authorize(db, prior, 'orders:read');
+        else if (link.kind === 'quotation') await this.authorize(db, prior, 'quotations:read');
+        else if (link.kind === 'development') await this.authorize(db, prior, 'products:read');
+      }
+    }
+    if (command?.type === 'crm.opportunity.save') {
+      const input = (command.payload as { input?: { orderIds?: unknown; quotationIds?: unknown; devIds?: unknown } } | undefined)?.input;
+      if (Array.isArray(input?.orderIds) && input.orderIds.length > 0) await this.authorize(db, prior, 'orders:read');
+      if (Array.isArray(input?.quotationIds) && input.quotationIds.length > 0) await this.authorize(db, prior, 'quotations:read');
+      if (Array.isArray(input?.devIds) && input.devIds.length > 0) await this.authorize(db, prior, 'products:read');
+    }
     if (command?.type === 'fulfillment.documents.void') {
       const docId = typeof (command.payload as { id?: unknown } | undefined)?.id === 'string'
         ? (command.payload as { id: string }).id.trim()
         : '';
       const doc = (row?.state?.fulfillment?.documents || []).find(d => d.id === docId);
       const inv = doc?.invoiceId ? (row?.state?.invoices || []).find(i => i.id === doc.invoiceId) : undefined;
-      if (inv?.financeStatus === 'confirmed') await this.authorize(db, prior, 'invoices:write');
+      if (inv && isRecognizedMistInvoice(inv)) await this.authorize(db, prior, 'invoices:write');
     }
     if (command?.type === 'payable.prepayment.reverse') {
       const moveId = typeof (command.payload as { id?: unknown } | undefined)?.id === 'string'
@@ -3140,14 +3155,22 @@ export class MistRepository {
         await this.authorizeCompoundCommand(db, prior, input.command, row);
         if (input.command?.type === 'email.server.analysis' || input.command?.type === 'email.extraction.review') {
           const visible = readView().state;
-          const visibleMessage = visible.email.messages.find(m => m.id === input.command!.payload.id);
+          const visibleMessage = visible.email.messages.find(m => m.id === input.command!.payload.id) as (MistState['email']['messages'][number] & { contentMasked?: boolean }) | undefined;
           if (!visibleMessage) fail('NOT_FOUND', '邮件不存在或当前账号不可见', 404);
           const rawMessage = row.state.email?.messages.find(m => m.id === input.command!.payload.id);
           if (!rawMessage) fail('NOT_FOUND', '邮件不存在或当前账号不可见', 404);
           const rawAccount = row.state.email?.accounts.find(a => a.id === rawMessage!.accountId);
           const isSharedOrForeign = !rawAccount || rawAccount.kind === 'shared' || !rawAccount.ownerId || rawAccount.ownerId !== actor.userId;
-          if (isSharedOrForeign && (!canReadQuotationCost(actor) || !canReadProcurementPrice(actor))) {
-            fail('FORBIDDEN', '当前账号缺少报价成本或采购单价权限，不能覆写共享邮箱的整理结果', 403);
+          if (isSharedOrForeign) {
+            if (!canReadQuotationCost(actor) || !canReadProcurementPrice(actor)) {
+              fail('FORBIDDEN', '当前账号缺少报价成本或采购单价权限，不能覆写共享邮箱的整理结果', 403);
+            }
+            if (
+              visibleMessage!.contentMasked === true
+              || JSON.stringify(rawMessage!.analysis ?? null) !== JSON.stringify(visibleMessage!.analysis ?? null)
+            ) {
+              fail('FORBIDDEN', '共享邮件包含当前账号无权查看的脱敏内容，不能覆写共享邮箱的整理结果', 403);
+            }
           }
           const expected = input.command.type === 'email.server.analysis' ? input.command.payload.analysis.sourceHash : rawMessage!.analysis?.sourceHash;
           if (!expected || emailAnalysisHash(rawMessage!) !== expected) fail('CONFLICT', '邮件原文已变化，请重新整理', 409);
@@ -3342,6 +3365,39 @@ export class MistRepository {
             }
           }
         }
+        // Wave AE2-01: CRM 跟进/催收与商机关联跨模块对象前按读投影校验可见性，防止无权关联或通过 422 余额报错探测他人发票未收余额。
+        if (effectiveCommand?.type === 'crm.followUp.save') {
+          const link = effectiveCommand.payload?.link;
+          if (link && typeof link === 'object' && typeof link.kind === 'string' && typeof link.id === 'string' && link.id.trim()) {
+            const visible = readView().state;
+            const id = link.id.trim();
+            if (link.kind === 'invoice' && !visible.invoices.some(i => i.id === id)) fail('NOT_FOUND', '关联的应收票据不存在或当前账号无权访问', 404);
+            if (link.kind === 'order' && !visible.orders.some(o => o.id === id)) fail('NOT_FOUND', '关联的订单不存在或当前账号无权访问', 404);
+            if (link.kind === 'quotation' && !visible.market.quotations.some(q => q.id === id)) fail('NOT_FOUND', '关联的报价不存在或当前账号无权访问', 404);
+            if (link.kind === 'development' && !visible.devs.some(d => d.id === id)) fail('NOT_FOUND', '关联的开发案不存在或当前账号无权访问', 404);
+            if (link.kind === 'opportunity' && !visible.crm.opportunities.some(o => o.id === id)) fail('NOT_FOUND', '关联的商机不存在或当前账号无权访问', 404);
+          }
+        } else if (effectiveCommand?.type === 'crm.opportunity.save') {
+          const inp = effectiveCommand.payload?.input;
+          const orderIds = Array.isArray(inp?.orderIds) ? inp.orderIds : [];
+          const quotationIds = Array.isArray(inp?.quotationIds) ? inp.quotationIds : [];
+          const devIds = Array.isArray(inp?.devIds) ? inp.devIds : [];
+          if (orderIds.length || quotationIds.length || devIds.length) {
+            const visible = readView().state;
+            for (const rawId of orderIds) {
+              const id = String(rawId);
+              if (!visible.orders.some(o => o.id === id)) fail('NOT_FOUND', '关联的订单不存在或当前账号无权访问', 404);
+            }
+            for (const rawId of quotationIds) {
+              const id = String(rawId);
+              if (!visible.market.quotations.some(q => q.id === id)) fail('NOT_FOUND', '关联的报价不存在或当前账号无权访问', 404);
+            }
+            for (const rawId of devIds) {
+              const id = String(rawId);
+              if (!visible.devs.some(d => d.id === id)) fail('NOT_FOUND', '关联的开发案不存在或当前账号无权访问', 404);
+            }
+          }
+        }
         // Wave U2 P0-2 + Wave AC2: 订单、报价转单与商机负责人指定/改派的权限、范围与接手人岗位校验（与客户改派/线索新建一致）。
         if (effectiveCommand && ['order.create', 'order.update', 'order.governance.saveDraft', 'market.quotation.convert', 'crm.opportunity.save'].includes(effectiveCommand.type)) {
           const isOrderCmd = effectiveCommand.type !== 'crm.opportunity.save';
@@ -3510,6 +3566,15 @@ export class MistRepository {
           if (collection && !collection.some(item => item.id === payload?.id)) fail('NOT_FOUND', '记录不存在或当前账号无权访问', 404);
           // 可见不等于可办理：修改已有待办须是指派人、公共待办池的岗位办理人，或有调度他人待办的主管权限（见 canHandleTask）。
           if ((type === 'task.complete' || (type === 'task.save' && payload?.id)) && !canHandleTask(actor, visible.tasks.find(item => item.id === payload?.id)!)) fail('FORBIDDEN', '只能办理指派给本人的事项', 403);
+          if (type === 'task.save' && payload?.id) {
+            const existingTask = visible.tasks.find(item => item.id === payload.id);
+            if (existingTask?.kind === 'supervision') {
+              const isNudgeSender = (existingTask as { nudge?: { byId?: string } }).nudge?.byId === actor.userId;
+              if (!isNudgeSender && !hasScope(actor, 'relations:admin')) {
+                fail('FORBIDDEN', '督办事项仅发起人或主管可调整，被督办人请直接办理完成', 403);
+              }
+            }
+          }
           if ((type === 'calendar.save' || type === 'task.save') && payload?.target !== undefined) {
             if (!plainRecord(payload.target) || typeof payload.target.view !== 'string' || !payload.target.view.trim()) fail('VALIDATION', '来源关联格式无效', 422);
             if (!canReadTarget(actor, payload.target)) fail('FORBIDDEN', '无权关联该业务来源', 403);

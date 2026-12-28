@@ -136,7 +136,7 @@ export function accountOwners(root: MistState): Array<{ id: string; name: string
 /** 整体交接的阻断项：审批中的订单内容锁定（业务员通用，不再按业务组阻断）。 */
 export function accountHandoverBlockers(root: MistState, fromId: string, to?: { id: string; name: string; groups: string[] }) {
   const out: string[] = [];
-  for (const o of root.orders) if ((o.ownerId === fromId || o.governance?.contract?.internalSupply?.receiverId === fromId) && (o.governance?.status === 'pending' || o.governance?.changeDraft?.status === 'pending' || o.governance?.cancellation?.status === 'pending')) out.push(`订单 ${o.code} 审批中，审批完成后再交接`);
+  for (const o of root.orders) if ((o.ownerId === fromId || o.governance?.contract?.internalSupply?.receiverId === fromId || o.governance?.changeDraft?.contract?.internalSupply?.receiverId === fromId) && (o.governance?.status === 'pending' || o.governance?.changeDraft?.status === 'pending' || o.governance?.cancellation?.status === 'pending')) out.push(`订单 ${o.code} 审批中，审批完成后再交接`);
   return out;
 }
 export const accountHandovers = (root: MistState) => (root as MistState & { memberHandovers?: MistAccountHandover[] }).memberHandovers || [];

@@ -143,12 +143,18 @@ function sharedMailAllSensitiveAttachmentFileIds(state: MistState): Set<string> 
   }
   return sensitive;
 }
+export function garmentTrimNoticeFileIds(state: MistState): Set<string> {
+  return new Set(
+    (state.devs || []).flatMap(d => (d.trimTasks || []).flatMap(t => (t.notices || []).map(n => n.fileId))).filter(Boolean),
+  );
+}
 export function sensitiveOriginalFileIds(state: MistState): Set<string> {
   return new Set([
     ...taxOriginalFileIds(state),
     ...procurementDocumentFileIds(state),
     ...productSourceTermFileIds(state),
     ...quotationCostFileIds(state),
+    ...garmentTrimNoticeFileIds(state),
     ...sharedMailAllSensitiveAttachmentFileIds(state),
     ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : []),
     ...(state.decisionSignatures || []).flatMap(sig => sig.fileId ? [sig.fileId] : []),
@@ -220,6 +226,9 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   const canQuotationCost = hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
   if (!canQuotationCost) {
     for (const fileId of quotationCostFileIds(state)) denied.add(fileId);
+  }
+  if (!hasScope(actor, 'suppliers:read')) {
+    for (const fileId of garmentTrimNoticeFileIds(state)) denied.add(fileId);
   }
   for (const fileId of sharedMailSensitiveAttachmentFileIds(state, actor)) denied.add(fileId);
   const maintainer = fileMaintainer(actor, ownerId), agent = (actor as { actorKind?: string }).actorKind === 'agent';

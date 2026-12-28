@@ -663,6 +663,18 @@ export function ShippingPlansPanel({
   };
 
   const cancelUnsaved = useUnsavedGuard({ dirty: !pending && !!cancelTarget && cancelReason.trim().length > 0 });
+  const prevCanPlanRef = React.useRef(canPlan);
+  React.useEffect(() => {
+    const hadPerm = prevCanPlanRef.current;
+    prevCanPlanRef.current = canPlan;
+    if (!hadPerm || canPlan || cancelBusy || cancelBusyRef.current || saving) return;
+    cancelUnsaved.release();
+    cancelRevisionRef.current = undefined;
+    setEditorState(null);
+    setCancelTarget(null);
+    setCancelReason('');
+    setCancelError('');
+  }, [canPlan, cancelBusy, saving]);
   const requestCloseCancel = () => {
     if (cancelBusy || cancelBusyRef.current) return;
     cancelUnsaved.guard(() => {
@@ -674,6 +686,10 @@ export function ShippingPlansPanel({
   };
   const confirmCancelPlan = async () => {
     if (!cancelTarget || cancelBusy || cancelBusyRef.current || locked) return;
+    if (!canPlan) {
+      setCancelError('没有取消出运计划的权限');
+      return;
+    }
     if (!cancelReason.trim()) {
       setCancelError('请填写取消原因');
       return;
@@ -1121,6 +1137,7 @@ export function ShippingPlansPanel({
           state={state}
           planIndex={planIndex}
           domain={domain}
+          canPlan={canPlan}
           plan={editorState.plan}
           presetLines={editorState.presetLines}
           openedRevision={editorState.openedRevision}
@@ -1145,7 +1162,7 @@ export function ShippingPlansPanel({
         footer={
           <>
             <Button disabled={cancelBusy} onClick={requestCloseCancel}>{uiText('返回')}</Button>
-            <Button variant="danger" loading={cancelBusy} disabled={cancelBusy || locked || !cancelReason.trim()} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => void confirmCancelPlan()}>
+            <Button variant="danger" loading={cancelBusy} disabled={cancelBusy || locked || !canPlan || !cancelReason.trim()} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => void confirmCancelPlan()}>
               {uiText('确认取消')}
             </Button>
           </>
@@ -1171,6 +1188,7 @@ function ShippingPlanEditorDialog({
   state,
   planIndex,
   domain,
+  canPlan = true,
   plan,
   presetLines,
   openedRevision,
@@ -1183,6 +1201,7 @@ function ShippingPlanEditorDialog({
   state: MistState;
   planIndex: ShippingPlanIndex;
   domain: 'garment' | 'fabric';
+  canPlan?: boolean;
   plan?: FulfillmentShippingPlan;
   presetLines?: EditorLine[];
   openedRevision?: number;
@@ -1422,6 +1441,10 @@ function ShippingPlanEditorDialog({
 
   const submit = async () => {
     if (busy || busyRef.current || saving || !!pending) return;
+    if (!canPlan) {
+      setFailure('没有保存出运计划的权限');
+      return;
+    }
     setFailure('');
     if (!targetDate.trim()) {
       setFailure(domesticPlan ? '请填写目标发货日' : '请填写目标船期');
@@ -1518,7 +1541,7 @@ function ShippingPlanEditorDialog({
         footer={
           <>
             <Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button>
-            <Button variant="primary" loading={busy} disabled={busy || saving || !!pending} title={saving || !!pending ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
+            <Button variant="primary" loading={busy} disabled={busy || saving || !!pending || !canPlan} title={saving || !!pending ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
               {uiText(plan ? '保存修改' : '保存计划')}
             </Button>
           </>

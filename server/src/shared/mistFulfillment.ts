@@ -3010,7 +3010,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const note = text(p.note, '审批意见');
             const fallbackByPurchase = new Map<string, boolean>();
             for (const purchase of members) {
-                assertMistOrderApproved(root, purchase.orderId);
+                if (p.decision === 'approved') {
+                    assertMistOrderApproved(root, purchase.orderId);
+                }
                 if (purchase.state !== 'pending')
                     fail('采购已处理或不在待审批状态', 'CONFLICT');
                 const key = Object.keys(purchase.configVersions)[0], config = ctx.authority?.supplier?.[key];

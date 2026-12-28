@@ -12,7 +12,8 @@ import { customerHandoverScope } from './mistHandover';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
 import { billHeld, billOpenMinor, type SupplierBill } from './mistPayables';
 import { quotationConversionComplete } from './mistQuotationLineConversion';
-import { isPendingFinanceMistInvoice, mistMoneyMinor } from './mistWorkspacePure';
+import { isCreditApplicationActive, isPendingFinanceMistInvoice, mistMoneyMinor } from './mistWorkspacePure';
+import { platformCreditEffectiveAmount } from './mistPlatform';
 
 function invoiceCustomerId(state: MistState, inv: MistInvoice): string | undefined {
   return mistInvoiceCustomerId({ orders: state.orders || [], devs: state.devs || [] }, inv)
@@ -97,10 +98,10 @@ export function relationBusiness(state: MistState | null, r: MarketRelation) {
   const credits = state && r.customerId
     ? (state.platform?.credits || []).filter(cr => {
       if (cr.customerId !== r.customerId) return false;
-      const base = cr.currentAmount ?? cr.amount;
+      const base = platformCreditEffectiveAmount(cr);
       try {
         const used = (state.platform?.creditApplications || [])
-          .filter(app => app.creditId === cr.id)
+          .filter(app => app.creditId === cr.id && isCreditApplicationActive(state, app))
           .reduce((sum, app) => sum + mistMoneyMinor(app.amount), 0);
         return mistMoneyMinor(base) - used > 0;
       } catch {

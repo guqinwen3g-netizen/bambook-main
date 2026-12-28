@@ -2157,7 +2157,23 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     return true;
   });
   const personalVisibleTaskIds = new Set(next.tasks.map(task => task.id));
-  next.events = (next.events || []).filter(event => event.entityType !== 'task' || personalVisibleTaskIds.has(event.entityId));
+  const canAdminRelations = hasScope(actor, 'relations:admin');
+  const rawSupervisionTasks = (state.tasks || []).filter(task => task.kind === 'supervision');
+  next.events = (next.events || []).filter(event => {
+    if (event.entityType === 'task') return personalVisibleTaskIds.has(event.entityId);
+    if (event.supervisionTaskId) return personalVisibleTaskIds.has(event.supervisionTaskId);
+    if (!canAdminRelations && typeof event.text === 'string' && event.text.startsWith('督办 ')) {
+      const matched = rawSupervisionTasks.filter(t => {
+        const nudgeAt = (t as { nudge?: { at?: string } }).nudge?.at;
+        return t.target?.id === event.entityId && (!nudgeAt || nudgeAt === event.at);
+      });
+      if (matched.length > 0) return matched.some(t => personalVisibleTaskIds.has(t.id));
+      const actorName = (actor.displayName || '').trim();
+      if (!actorName) return false;
+      return event.actor === actorName || event.text.startsWith(`督办 ${actorName}：`);
+    }
+    return true;
+  });
   // Account balances require the complete company ledger; a row-scoped projection cannot compute them safely.
   if (scope && !hidden.some(section => section.key === 'bankAccounts')) hidden.push(MIST_READ_SECTIONS.find(section => section.key === 'bankAccounts')!);
   // 无 sensitive:tax_base 时退税到账流水不下发；账户余额须完整流水，同时隐藏公司银行账户。
@@ -2452,7 +2468,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       if (changed) next.agentProposals = projectedProposals;
     }
   }
-  // 面料寻样候选供应商目录隔离：无 suppliers:read 时遮蔽候选供应商标识与名称，并脱敏 fabric.confirm 事件中的供应商名称。
+  // 面料寻样候选与成衣辅料开发供应商目录隔离：无 suppliers:read 时遮蔽供应商标识、名称、联系人及通知单快照，并脱敏 fabric.confirm 事件中的供应商名称。
   if (!hasScope(actor, 'suppliers:read')) {
     if (next.fabrics?.some(f => f.candidates?.length)) {
       next.fabrics = next.fabrics.map(f => f.candidates?.length ? {
@@ -2464,6 +2480,26 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           supplierMasked: true,
         })),
       } : f);
+    }
+    if (next.devs?.some(d => d.trimTasks?.length)) {
+      next.devs = next.devs.map(d => d.trimTasks?.length ? {
+        ...d,
+        trimTasks: d.trimTasks.map(task => ({
+          ...task,
+          supplierId: '',
+          supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+          contact: '',
+          supplierMasked: true,
+          notices: (task.notices || []).map(notice => ({
+            ...notice,
+            snapshot: {
+              ...notice.snapshot,
+              supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+              contact: '',
+            },
+          })),
+        })),
+      } : d);
     }
     if (next.events?.some(e => e.entityType === 'fabric' && e.text.startsWith('确认寻样答复：采用 '))) {
       next.events = next.events.map(e => e.entityType === 'fabric' && e.text.startsWith('确认寻样答复：采用 ')

@@ -2190,12 +2190,13 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildPurchaseFact = (p: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['purchases'][number]): Fact => {
     const oc = orderCodeOf(p.orderId);
+    const priceMasked = Boolean((p as { priceMasked?: boolean }).priceMasked);
     return {
       source: { id: 'purchases:' + p.id, label: p.code, view: 'procurement', entityId: p.id },
       scope: 'procurement:read',
       matchKeys: [p.code, oc, p.supplier].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
-      data: { purchase: p.code, supplier: p.supplier, order: oc, description: p.description, quantity: p.quantity, unit: p.unit, price: p.price, currency: p.currency, due: p.due, received: p.received, state: p.state },
+      data: { purchase: p.code, supplier: p.supplier, order: oc, description: p.description, quantity: p.quantity, unit: p.unit, ...(priceMasked ? { priceMasked: true } : { price: p.price }), currency: p.currency, due: p.due, received: p.received, state: p.state },
     };
   };
 

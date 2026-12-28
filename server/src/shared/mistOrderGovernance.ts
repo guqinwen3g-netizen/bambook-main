@@ -542,6 +542,15 @@ function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected'
     }
    }
   }
+  for(const task of root.fulfillment?.qcTasks||[]){
+   if(task.source.kind!=='orderLine'||task.source.orderId!==order.id)continue;
+   for(const disp of task.dispositions||[]){
+    if(disp.kind==='concession'&&disp.status==='pending'){
+     disp.status='rejected';
+     disp.decision={actorId:context.actorId,actor:context.actorName,at:context.now,decision:'rejected',note:'订单已取消，原申请自动失效'};
+    }
+   }
+  }
   // ord33：批准取消时冻结尚未生效的采购草稿 / 退回单，关闭尚未开工（未登记进度与完工）的生产分支；
   // 仅含本单条目的活跃出运计划自动取消，含其他订单的拼单计划保留并派发核对调整待办；已生效的采购与已开工生产仍由负责人逐条处理。
   let voidedPurchases=0,closedBranches=0,cancelledPlans=0,releasedReservations=0;
