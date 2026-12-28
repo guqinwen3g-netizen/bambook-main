@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { maskExplicitQuotationCostText, maskQuotationCostText, projectBomRecord, projectReviewTask } from './access';
+import { canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, projectBomRecord, projectReviewTask } from './access';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
@@ -556,7 +556,7 @@ export function maskFabricCostCalcResult(
   };
 }
 function fabricCostStandardReadRecord(row: any, actor?: TokenPayload) {
-  if (actor && hasScope(actor, 'sensitive:cost')) return row;
+  if (actor && canReadFabricCost(actor)) return row;
   return {
     id: row.id,
     version: row.version,
@@ -584,7 +584,7 @@ function fabricCostStandardReadRecord(row: any, actor?: TokenPayload) {
   };
 }
 function fabricCostMaterialReadRecord(row: any, actor?: TokenPayload) {
-  if (actor && hasScope(actor, 'sensitive:cost')) return row;
+  if (actor && canReadFabricCost(actor)) return row;
   return {
     id: row.id,
     ...(typeof row.name === 'string' && row.name ? { name: row.name } : {}),
@@ -595,7 +595,7 @@ function fabricCostMaterialReadRecord(row: any, actor?: TokenPayload) {
   };
 }
 function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
-  if (actor && hasScope(actor, 'sensitive:cost')) return row;
+  if (actor && canReadFabricCost(actor)) return row;
   const canSeeSupplierQuote = Boolean(actor && hasScope(actor, 'suppliers:read'));
   const rawInput = row.input && typeof row.input === 'object' ? row.input : undefined;
   const maskedInput = rawInput

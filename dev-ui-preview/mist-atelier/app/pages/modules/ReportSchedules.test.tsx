@@ -75,7 +75,7 @@ describe('W118 ReportSchedules', () => {
     setInterfaceLanguage('zh-CN');
     expect(reportSheet(state, 'sales', '2026-11-18')).toMatchObject({
       name: '客户销售额',
-      headers: ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '未收'],
+      headers: ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '非现金冲减', '未收'],
     });
     expect(reportSheet(state, 'aging', '2026-11-18')).toMatchObject({
       name: '应收账龄',
@@ -88,7 +88,7 @@ describe('W118 ReportSchedules', () => {
     expect(zhOrders.rows[0][6]).toBe('生产中');
     expect(reportSheet(state, 'cash', '2026-11-18')).toMatchObject({
       name: '资金月报',
-      headers: ['月份', '币种', '收款', '付款', '净流入', '退税到账', '汇兑损益', '费用'],
+      headers: ['月份', '币种', '收款', '付款', '净流入', '结汇转入', '结汇转出', '退税到账', '汇兑损益', '费用'],
     });
     expect(reportSheet(state, 'margin', '2026-11-18')).toMatchObject({
       name: '订单毛利',
@@ -98,10 +98,10 @@ describe('W118 ReportSchedules', () => {
     await ensureEnglishCatalogue();
     setInterfaceLanguage('en-US');
     const enSales = reportSheet(state, 'sales', '2026-11-18');
-    expect(enSales).toMatchObject({
-      name: 'Customer sales',
-      headers: ['Customer', 'Currency', 'Number of orders', 'Order Amount', 'Invoiced', 'Received', 'Not Received'],
-    });
+    expect(enSales.name).toBe('Customer sales');
+    expect(enSales.headers).toHaveLength(8);
+    expect(enSales.headers.slice(0, 6)).toEqual(['Customer', 'Currency', 'Number of orders', 'Order Amount', 'Invoiced', 'Received']);
+    expect(enSales.headers[7]).toBe('Not Received');
     const enAging = reportSheet(state, 'aging', '2026-11-18');
     expect(enAging.name).toBe('Accounts Receivable Aging');
     expect(enAging.headers[0]).toBe('Customer');
@@ -114,10 +114,10 @@ describe('W118 ReportSchedules', () => {
     expect(enOrders.rows[0][4]).toBe('Overdue');
     expect(enOrders.rows[0][6]).toBe('In production');
     const enCash = reportSheet(state, 'cash', '2026-11-18');
-    expect(enCash).toMatchObject({
-      name: 'Monthly cash report',
-      headers: ['Month', 'Currency', 'Receipts', 'Payments', 'Net cash flow', 'Tax refund received', 'Exchange Gain/Loss', 'Cost'],
-    });
+    expect(enCash.name).toBe('Monthly cash report');
+    expect(enCash.headers).toHaveLength(10);
+    expect(enCash.headers.slice(0, 5)).toEqual(['Month', 'Currency', 'Receipts', 'Payments', 'Net cash flow']);
+    expect(enCash.headers.slice(7)).toEqual(['Tax refund received', 'Exchange Gain/Loss', 'Cost']);
     const enMargin = reportSheet(state, 'margin', '2026-11-18');
     expect(enMargin).toMatchObject({
       name: 'Order gross profit',

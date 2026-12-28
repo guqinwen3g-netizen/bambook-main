@@ -1272,6 +1272,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const tax = invoiceType === 'vat-special'
         ? minor(p.taxAmount, '税额', true)
         : (p.taxAmount === undefined || p.taxAmount === null ? 0 : minor(p.taxAmount, '税额', true));
+      if (currency !== 'CNY' && tax > 0) fail('仅人民币票据可登记中国增值税进项税额，外币票据税额须为 0');
       if (tax > amount) fail('税额不能大于价税合计');
       if (s.bills.some(b => b.state === 'open' && b.supplierId === supplierId && key(b.invoiceNo) === key(invoiceNo))) fail(`该供应商的发票号 ${invoiceNo} 已登记过，请核对是否重复`, 'CONFLICT');
       if (!Array.isArray(p.lines) || !p.lines.length || p.lines.length > 50) fail('请至少选择一张来源合同，并写明本票对应金额');
@@ -1324,7 +1325,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (invoiceType === 'vat-special') {
         if (typeof bill.taxAmount !== 'number' || !Number.isFinite(bill.taxAmount)) fail('增值税专票须明确填写税额');
         const taxMinor = minor(bill.taxAmount, '税额', true);
-        if (taxMinor > mistMoneyMinor(bill.amount)) fail('税额不能大于价税合计');
+        if (taxMinor > mistMoneyMinor(bill.opening?.originalAmount ?? bill.amount)) fail('税额不能大于价税合计');
       }
       invoiceOriginals(invoiceType,bill.currency,fileIds);
       bill.invoiceTypeHistory||=[];bill.invoiceTypeHistory.push({previousType:bill.invoiceType,invoiceType,fileIds,reason,at:c.now,actor:c.actorName,actorId:c.actorId});
@@ -1905,12 +1906,12 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         for (const other of s.bills) {
           if (other.state !== 'open') continue;
           if (!other.lines.some(l => l.settlementId && affectedSettlementIds.has(l.settlementId))) continue;
-          const committed = billPaidMinor(root, other.id)
-            + billPrepaymentCreditMinor(root, other)
-            + billAdvanceCreditMinor(root, other)
-            + billDeductedMinor(root, other.id)
-            + billRequestedUnpaidMinor(root, other.id);
-          if (committed > mistMoneyMinor(other.amount)) {
+          const committed = BigInt(billPaidMinor(root, other.id))
+            + BigInt(billPrepaymentCreditMinor(root, other))
+            + BigInt(billAdvanceCreditMinor(root, other))
+            + BigInt(billDeductedMinor(root, other.id))
+            + BigInt(billRequestedUnpaidMinor(root, other.id));
+          if (committed > BigInt(mistMoneyMinor(other.amount))) {
             fail(`关联后结算预付或先付抵扣将导致 ${other.code} 超付，请先冲回相关付款、扣款或撤回付款申请再关联`, 'PRECONDITION');
           }
         }

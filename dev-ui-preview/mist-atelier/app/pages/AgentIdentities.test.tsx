@@ -27,7 +27,7 @@ it('lets the real owner issue a long credential and copy only the Agent-key auth
  await act(async()=>getByRole(document.body,'button',{name:'复制配置'}).click());
  expect(seam.copy.mock.calls[2][0]).toContain('claude mcp add --transport http bambook ');
  expect(seam.copy.mock.calls[2][0]).toContain('--header "x-bambook-agent-key: private-long-key"');
- await act(async()=>getAllByRole(document.body,'button',{name:'关闭',exact:true})[1].click());expect(document.body.innerHTML).not.toContain('private-long-key');expect(JSON.stringify(sessionStorage)).not.toContain('private-long-key');
+ await act(async()=>getAllByRole(document.body,'button',{name:'关闭',exact:true})[1].click());await act(async()=>getByRole(document.body,'button',{name:'确认关闭',exact:true}).click());expect(document.body.innerHTML).not.toContain('private-long-key');expect(JSON.stringify(sessionStorage)).not.toContain('private-long-key');
 });
 it('gives company managers configuration controls without an issue control for another owner',async()=>{
  seam.userId='admin';seam.api.mockResolvedValue(page(false));act(()=>paint(true));await flush();expect(getByRole(host,'button',{name:'新建Agent身份'})).toBeTruthy();expect(getByRole(host,'button',{name:'配置',exact:true})).toBeTruthy();expect(queryByRole(host,'button',{name:'启用凭据'})).toBeNull();expect(seam.api.mock.calls[0][0]).toContain('scope=company');

@@ -65,12 +65,20 @@ export const normalizeUnit = (u: string) => {
 };
 const COUNT_UNITS = new Set(['件', '套', '条', '双', '个']);
 export const customsQuantityStep = (unit: string) => COUNT_UNITS.has(normalizeUnit(unit)) ? 1 : 0.0001;
+export const CUSTOMS_MAX_QUANTITY = 1e9;
 /** Validate the actual legal unit, including a count unit in the second position. */
 export function customsQuantityProblem(quantity: number, unit: string, label = '数量'): string {
   if (!Number.isFinite(quantity) || quantity <= 0) return `${label}须大于 0`;
+  if (quantity > CUSTOMS_MAX_QUANTITY) return `${label}不能超过 ${CUSTOMS_MAX_QUANTITY.toLocaleString('en-US')}`;
   if (customsQuantityStep(unit) === 1) return Number.isSafeInteger(quantity) ? '' : `${label}按${normalizeUnit(unit)}计，须为整数`;
   const stored = round(quantity, 4);
-  return Number.isFinite(stored) && stored > 0 ? '' : `${label}须大于 0`;
+  if (!Number.isFinite(stored) || stored <= 0) return `${label}须大于 0`;
+  try {
+    const scaled = decimalToScale4(quantity, label, true);
+    return scaled > BigInt(0) ? '' : `${label}须大于 0`;
+  } catch {
+    return `${label}最多四位小数`;
+  }
 }
 const styleKey = (s: string) => (s || '').trim().toUpperCase();
 const colorKey = (s:string) => (s || '').normalize('NFC').trim().toLowerCase();

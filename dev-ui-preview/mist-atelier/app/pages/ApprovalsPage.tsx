@@ -290,7 +290,8 @@ export function ApprovalsPage() {
   const sameSpace = !!selected && selected.workspaceId === current?.id;
   const openReason = !selected ? '' : !sameSpace ? ui`该审批属于公司“${selected.workspaceName}”，请先切换到该公司再打开原业务` : !session.canAccessView(targetBase as View) ? '当前账号没有原业务的查看权限' : undefined;
   const decideReason = !selected ? '' : selected.status !== 'pending' ? '这项审批已处理' : selected.local ? '当前账号没有本次审批资格' : !selected.canDecide ? '你不在本次审批人名单中，或缺少该类审批权限' : reviews.intent&&!reviews.busy ? '上一次审批结果待核对，请先核对原请求' : undefined;
-  const approvalDirty = Boolean(selected?.status === 'pending' && !decideReason && (note.trim() || signature));
+  const escalateReason = !selected ? '' : selected.status !== 'pending' ? '这项审批已处理' : !selected.canEscalate ? '当前审批不可提级' : reviews.intent && !reviews.busy ? '上一次审批结果待核对，请先核对原请求' : undefined;
+  const approvalDirty = Boolean(selected?.status === 'pending' && (!decideReason || !escalateReason) && (note.trim() || signature));
   const approvalUnsaved = useUnsavedGuard({ dirty: approvalDirty });
   const decide = async (decision: 'approved' | 'rejected') => {
     if (!selected || reviews.busy || decideReason || selected.status !== 'pending' || !selected.canDecide) return;
@@ -314,7 +315,7 @@ export function ApprovalsPage() {
     }
   };
   const escalate = async () => {
-    if (!selected || reviews.busy) return;
+    if (!selected || reviews.busy || escalateReason || selected.status !== 'pending' || !selected.canEscalate) return;
     if (!note.trim()) { setLocal('请先在意见框填写提级说明。'); return; }
     if (note.trim().length > 2000) { setLocal('提级说明不能超过 2000 字。'); return; }
     const submitted = selected;
@@ -385,7 +386,7 @@ export function ApprovalsPage() {
     <ActionBar busy={reviews.busy} actions={[
       { label: '批准', icon: Check, primary: true, sensitive: true, onClick: () => void decide('approved'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide, guideKey: 'approvals.approve', guideLabel: '批准' },
       { label: '退回', icon: CornerUpLeft, danger: true, sensitive: true, onClick: () => void decide('rejected'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide },
-      { label: '提级上报', icon: ArrowUpCircle, sensitive: true, onClick: () => void escalate(), hidden: selected.status !== 'pending' || !selected.canEscalate },
+      { label: '提级上报', icon: ArrowUpCircle, sensitive: true, onClick: () => void escalate(), reason: escalateReason, hidden: selected.status !== 'pending' || !selected.canEscalate },
       { label: '打开原业务', icon: ArrowUpRight, onClick: () => approvalUnsaved.guard(() => openApprovalOrigin(go, selected)), reason: openReason },
     ]} />
   </DetailBody> : <EmptyState title={uiText("选择一项审批")} />;

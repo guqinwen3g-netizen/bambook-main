@@ -279,7 +279,9 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
    if(existingMarkup!=null&&!rawSupply)throw new MistCommandError('FORBIDDEN','当前订单已配置内部加成率，无权取消内部供料',403);
    if(existingMarkup!=null&&rawSupply)effectiveInput={...p.input,internalSupply:{...rawSupply,markupPercent:existingMarkup} as OrderGovernanceInput['internalSupply']};
   }
-  const contract=normalizeInternalSupply(normalize(effectiveInput),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);const existingEmailIds=new Set([...(g.contract.confirmationEmailIds||[]),...(g.changeDraft?.contract.confirmationEmailIds||[])]);idsExist(root,contract,context,existingEmailIds);
+  if((p.orderPatch as Record<string,unknown>|undefined)?.owner!==undefined)fail('负责人须按账号选择');
+  if(g.status==='approved'&&p.orderPatch?.ownerId!==undefined&&p.orderPatch.ownerId!==order.ownerId)fail('已批准订单不能在变更草稿中直接修改负责人，请使用独立的负责人变更操作','PRECONDITION');
+  const contract=normalizeInternalSupply(normalize(effectiveInput),{type:order.type,ownerId:g.status==='approved'?order.ownerId:(p.orderPatch?.ownerId??order.ownerId)},context);assertOrderPurposeChangeAllowed(root,order,contract);const existingEmailIds=new Set([...(g.contract.confirmationEmailIds||[]),...(g.changeDraft?.contract.confirmationEmailIds||[])]);idsExist(root,contract,context,existingEmailIds);
   const nextOrderDate=p.orderPatch&&'orderDate' in p.orderPatch?normalizeOptionalOrderDate(p.orderPatch.orderDate,'下单日期'):order.orderDate;
   const orderPatch={season:p.orderPatch?.season===undefined?order.season:text(p.orderPatch.season,'季节'),currency:p.orderPatch?.currency===undefined?order.currency:currency(p.orderPatch.currency),due:p.orderPatch?.due===undefined?order.due:date(p.orderPatch.due),...(nextOrderDate?{orderDate:nextOrderDate}:{})};
   if(order.tradeScope==='domestic'&&orderPatch.currency!=='CNY')fail('纯内销订单币种须为人民币（CNY）');
@@ -292,9 +294,9 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
    assertOrderChangeAllowed(root,order,lines,orderPatch.currency,contract.paymentMethod);
    assertClosureQuantities(root,id,lines);
    g.changeDraft={contract,orderPatch,lines,reason,status:'draft'};event(root,context,order,'保存订单变更草稿，原批准内容继续生效');
-  }else{g.contract=contract;g.status='draft';const base=snapshot(root,order);delete base.orderDate;applySnapshot(root,order,{...base,...orderPatch,contract,lines});order.state='订单草稿';order.tone='neutral';event(root,context,order,'保存订单合同草稿');}
-  if((p.orderPatch as Record<string,unknown>|undefined)?.owner!==undefined)fail('负责人须按账号选择');
-  if(p.orderPatch?.ownerId!==undefined&&p.orderPatch.ownerId!==order.ownerId){const next=resolveMember(context,p.orderPatch.ownerId,'订单负责人');event(root,context,order,ownerChangeText('负责人',order.owner,next.name));order.owner=next.name;order.ownerId=next.id;notifyMist(root,context,{title:order.code+' 负责人已变更',detail:context.actorName,target:{view:'orders/detail',id:order.id}},[next.id]);}order.updatedAt=context.now;return{id,orderId:id};
+  }else{g.contract=contract;g.status='draft';const base=snapshot(root,order);delete base.orderDate;applySnapshot(root,order,{...base,...orderPatch,contract,lines});order.state='订单草稿';order.tone='neutral';event(root,context,order,'保存订单合同草稿');
+   if(p.orderPatch?.ownerId!==undefined&&p.orderPatch.ownerId!==order.ownerId){const next=resolveMember(context,p.orderPatch.ownerId,'订单负责人');event(root,context,order,ownerChangeText('负责人',order.owner,next.name));order.owner=next.name;order.ownerId=next.id;notifyMist(root,context,{title:order.code+' 负责人已变更',detail:context.actorName,target:{view:'orders/detail',id:order.id}},[next.id]);}}
+  order.updatedAt=context.now;return{id,orderId:id};
  }
  if(command.type==='order.governance.discardChange'){if(g.changeDraft?.status==='pending')fail('审批中的变更不能直接删除');delete g.changeDraft;event(root,context,order,'放弃尚未生效的变更草稿');return{id,orderId:id};}
  if(command.type==='order.governance.submit'){

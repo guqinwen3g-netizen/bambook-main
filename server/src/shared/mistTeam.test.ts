@@ -153,19 +153,30 @@ describe('主管团队视角', () => {
     expect(mine1.some(r => r.id === 'desc-519')).toBe(false);
     expect(mine1.some(r => r.id === 'newest')).toBe(true);
 
-    // 全局硬上限 2000：多作者共 2000 条时再存 1 条，总数封顶 2000 且淘汰全局最旧 weekStart
-    const globalSeed = Array.from({ length: 2000 }, (_, i) => ({
-      id: `g-${i}`, weekStart: i === 0 ? '2026-10-05' : i === 1500 ? '1999-01-04' : wk(i % 400), weekEnd: '2026-10-11',
+    // 全局硬上限 2000（Wave AA2-08 隔离加固）：多作者共 2000 条时绝不跨作者淘汰他人周报；仅可淘汰当前作者自身最旧周，若无自身旧周则以 LIMIT_EXCEEDED 拒绝
+    const globalOtherOnly = Array.from({ length: 2000 }, (_, i) => ({
+      id: `g-${i}`, weekStart: i === 0 ? '2026-10-05' : wk(i % 400), weekEnd: '2026-10-11',
       generatedAt: '2020-01-01T00:00:00Z', generatedById: `author-${i % 10}`, generatedBy: `主管${i % 10}`, scope: '全部成员', report: {} as any, text: '',
     }));
+    expect(() => applyMistCommand(
+      { ...f.state, teamReports: globalOtherOnly } as MistState,
+      { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand,
+      { id: () => 'g-new', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext,
+    )).toThrow(/全公司上限/);
+
+    const globalWithOwnOldest = globalOtherOnly.map((row, idx) => (
+      idx === 1500
+        ? { ...row, id: 'own-oldest', weekStart: '2000-01-03', generatedById: 'demo-reviewer', generatedBy: '周敏' }
+        : row
+    ));
     const res2 = applyMistCommand(
-      { ...f.state, teamReports: globalSeed } as MistState,
+      { ...f.state, teamReports: globalWithOwnOldest } as MistState,
       { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand,
       { id: () => 'g-new', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext,
     );
     const all2 = teamReports(res2.state);
     expect(all2).toHaveLength(2000);
-    expect(all2.some(r => r.id === 'g-1500')).toBe(false);
+    expect(all2.some(r => r.id === 'own-oldest')).toBe(false);
     expect(all2.some(r => r.id === 'g-0')).toBe(true);
     expect(all2.some(r => r.id === 'g-new')).toBe(true);
   });

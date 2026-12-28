@@ -37,9 +37,11 @@ describe('Wave J1 frontend precision, masking, dialog error and blob cleanup gua
     ];
     const hiddenSheet = reportSheet(state, 'cash', '2026-12-28', [{ key: 'exportRebate' }]);
     expect(hiddenSheet.rows.length).toBeGreaterThan(0);
-    // Column index 5 is 退税到账: must NOT leak misleading numeric 0 when exportRebate is hidden
-    expect(hiddenSheet.rows[0][5]).not.toBe(0);
-    expect(typeof hiddenSheet.rows[0][5]).toBe('string');
+    const rebateIdx = hiddenSheet.headers.indexOf('退税到账');
+    expect(rebateIdx).toBeGreaterThan(-1);
+    // 退税到账 column must NOT leak misleading numeric 0 when exportRebate is hidden
+    expect(hiddenSheet.rows[0][rebateIdx]).not.toBe(0);
+    expect(typeof hiddenSheet.rows[0][rebateIdx]).toBe('string');
   });
 
   it('[J1 P1-4] buildOrderMarginCny uses exact BigInt half-up FX math (11.00 USD * 7.145 -> 78.60 CNY, not 78.59)', () => {

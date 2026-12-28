@@ -1901,7 +1901,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   }));
   router.get('/reviews', run(async (req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json({reviews:await repository.listReviews(actor(req))});}));
   router.get('/reviews/:workspaceId/receipts/:requestId', run(async (req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json({receipt:await repository.reviewReceipt(actor(req),req.params.workspaceId,req.params.requestId)});}));
-  router.get('/reviews/:workspaceId/:reviewId/files/:fileId',run(async(req,res)=>{const {file,bytes}=await repository.reviewFile(actor(req),req.params.workspaceId,req.params.reviewId,req.params.fileId);res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Disposition',attachmentDisposition(file.name));res.type('application/octet-stream').send(Buffer.from(bytes));}));
+  router.get('/reviews/:workspaceId/:reviewId/files/:fileId',run(async(req,res)=>{const current=applyUserRateLimit(req,checkFileDownloadRateLimit);const {file,bytes}=await repository.reviewFile(current,req.params.workspaceId,req.params.reviewId,req.params.fileId);res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Disposition',attachmentDisposition(file.name));res.type('application/octet-stream').send(Buffer.from(bytes));}));
   router.post('/reviews/:workspaceId/:reviewId/escalate', run(async (req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','reason']);res.json(await repository.escalateReview(actor(req),req.params.workspaceId,req.params.reviewId,body as any));}));
   router.post('/reviews/:workspaceId/:reviewId', run(async (req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','decision','note','signature']);if(body.signature!==undefined&&typeof exactBody(body.signature,['svg']).svg!=='string')fail('INVALID_INPUT','签字格式无效',400);res.json(await repository.decideReview(actor(req),req.params.workspaceId,req.params.reviewId,body as any));}));
   const weakEtagToken = (tag: string): string | null => {
@@ -2305,8 +2305,9 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     return mail.verify(actor(req), req.params.id, req.params.sendId);
   }));
   router.post('/workspaces/:id/fabric-cost/calc', run(async (req, res) => {
+    const current = applyUserRateLimit(req, checkFileDownloadRateLimit);
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json(await repository.fabricCostCalc(actor(req), req.params.id, exactBody(req.body ?? {}, ['standardId', 'input'])));
+    res.json(await repository.fabricCostCalc(current, req.params.id, exactBody(req.body ?? {}, ['standardId', 'input'])));
   }));
   router.get('/workspaces/:id/receipts/:requestId', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json({ receipt: await repository.receipt(actor(req), req.params.id, req.params.requestId) }); }));
   router.get('/workspaces/:id/agent-audits', run(async(req,res)=>{const current=applyUserRateLimit(req,checkAgentAuditRateLimit);res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudits(current,req.params.id,req.query as any));}));
@@ -2319,7 +2320,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.setHeader('X-Document-SHA256', document.sha256); res.type('application/pdf').send(Buffer.from(document.bytes));
   }));
   router.get('/workspaces/:id/credits/:creditId/versions/:versionId/document.pdf', run(async (req, res) => {
-    const document = await repository.downloadCreditDocument(actor(req), req.params.id, req.params.creditId, req.params.versionId);
+    const current = applyUserRateLimit(req, checkFileDownloadRateLimit);
+    const document = await repository.downloadCreditDocument(current, req.params.id, req.params.creditId, req.params.versionId);
     res.setHeader('Cache-Control', 'private, no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', attachmentDisposition(document.name));
     res.setHeader('X-Document-SHA256', document.sha256); res.type('application/pdf').send(Buffer.from(document.bytes));

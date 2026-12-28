@@ -65,11 +65,19 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
   const [sort, setSort] = React.useState<DataTableSort | null>(null);
   const nextScope = scopeKey ?? '';
   const prevScopeRef = React.useRef(nextScope);
-  const effectiveSort = prevScopeRef.current !== nextScope ? null : sort;
+  const scopeChanged = prevScopeRef.current !== nextScope;
+  const effectiveSort = scopeChanged ? null : sort;
+  const effectiveOwner = scopeChanged ? 'all' : owner;
+  const effectiveMonth = scopeChanged ? 'all' : month;
+  const effectiveStage: 'open' | CrmStage = scopeChanged ? 'open' : stage;
   React.useEffect(() => {
     if (prevScopeRef.current !== nextScope) {
       prevScopeRef.current = nextScope;
       setSort(null);
+      setOwner('all');
+      setMonth('all');
+      setStage('open');
+      setPage(1);
     }
   }, [nextScope]);
   const all = state.crm?.opportunities || [];
@@ -81,15 +89,15 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
     return map;
   }, [state.customers]);
   const name = (id: string) => customerNameById.get(id) || '—';
-  const filtered = owner !== 'all' || month !== 'all' || stage !== 'open';
+  const filtered = effectiveOwner !== 'all' || effectiveMonth !== 'all' || effectiveStage !== 'open';
   const clearFilters = () => { setOwner('all'); setMonth('all'); setStage('open'); };
   const rows = React.useMemo(
-    () => all.filter(o => (owner === 'all' || o.ownerId === owner) && (month === 'all' || o.expectedDate.slice(0, 7) === month) && (stage === 'open' ? !['won', 'lost'].includes(o.stage) : o.stage === stage)),
-    [all, owner, month, stage],
+    () => all.filter(o => (effectiveOwner === 'all' || o.ownerId === effectiveOwner) && (effectiveMonth === 'all' || o.expectedDate.slice(0, 7) === effectiveMonth) && (effectiveStage === 'open' ? !['won', 'lost'].includes(o.stage) : o.stage === effectiveStage)),
+    [all, effectiveOwner, effectiveMonth, effectiveStage],
   );
   const sortedRows = React.useMemo(() => sortTableRows(rows, OPPORTUNITY_SORT_COLS, effectiveSort), [rows, effectiveSort]);
   const pages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
-  const pageFilterKey = JSON.stringify([scopeKey ?? '', owner, month, stage]);
+  const pageFilterKey = JSON.stringify([scopeKey ?? '', effectiveOwner, effectiveMonth, effectiveStage]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
   const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
   React.useEffect(() => {
@@ -151,11 +159,23 @@ export function CustomerList({ state, actions, createAction, onCreate, createDis
   const [page, setPage] = React.useState(1);
   const [sort, setSort] = React.useState<DataTableSort | null>(null);
   const prevScopeRef = React.useRef(scopeKey);
-  const effectiveSort = prevScopeRef.current !== scopeKey ? null : sort;
+  const scopeChanged = prevScopeRef.current !== scopeKey;
+  const effectiveSort = scopeChanged ? null : sort;
+  const effectiveQuery = scopeChanged ? '' : query;
+  const effectiveCountry = scopeChanged ? 'all' : country;
+  const effectiveGrade = scopeChanged ? 'all' : grade;
+  const effectiveOwner = scopeChanged ? 'all' : owner;
+  const effectiveStatus = scopeChanged ? 'active' : status;
   React.useEffect(() => {
     if (prevScopeRef.current !== scopeKey) {
       prevScopeRef.current = scopeKey;
       setSort(null);
+      setQuery('');
+      setCountry('all');
+      setGrade('all');
+      setOwner('all');
+      setStatus('active');
+      setPage(1);
     }
   }, [scopeKey]);
   const all = React.useMemo(() => customerRows(state), [state]);
@@ -164,18 +184,18 @@ export function CustomerList({ state, actions, createAction, onCreate, createDis
     for (const c of all) map.set(c.id, `${c.code} ${c.name} ${c.city} ${c.industry} ${c.categories}`.toLowerCase());
     return map;
   }, [all]);
-  const needle = query.trim().toLowerCase();
-  const filtered = !!needle || country !== 'all' || grade !== 'all' || owner !== 'all' || status !== 'active';
+  const needle = effectiveQuery.trim().toLowerCase();
+  const filtered = !!needle || effectiveCountry !== 'all' || effectiveGrade !== 'all' || effectiveOwner !== 'all' || effectiveStatus !== 'active';
   const clearFilters = () => { setQuery(''); setCountry('all'); setGrade('all'); setOwner('all'); setStatus('active'); };
   const rows = React.useMemo(() => {
-    const ownerMatches = (c: Row) => owner === 'all' || (owner === '__mine__' ? !!currentUserId && c.ownerId === currentUserId : c.ownerId === owner);
+    const ownerMatches = (c: Row) => effectiveOwner === 'all' || (effectiveOwner === '__mine__' ? !!currentUserId && c.ownerId === currentUserId : c.ownerId === effectiveOwner);
     return all
-      .filter(c => (!needle || (searchTextById.get(c.id) || '').includes(needle)) && (country === 'all' || c.country === country) && (grade === 'all' || c.grade === grade) && ownerMatches(c) && (status === 'all' || (status === 'archived') === c.archived))
+      .filter(c => (!needle || (searchTextById.get(c.id) || '').includes(needle)) && (effectiveCountry === 'all' || c.country === effectiveCountry) && (effectiveGrade === 'all' || c.grade === effectiveGrade) && ownerMatches(c) && (effectiveStatus === 'all' || (effectiveStatus === 'archived') === c.archived))
       .sort((a, b) => Number(!!currentUserId && b.ownerId === currentUserId) - Number(!!currentUserId && a.ownerId === currentUserId) || b.lastOrder.localeCompare(a.lastOrder) || a.name.localeCompare(b.name, 'zh-CN'));
-  }, [all, searchTextById, needle, country, grade, owner, status, currentUserId]);
+  }, [all, searchTextById, needle, effectiveCountry, effectiveGrade, effectiveOwner, effectiveStatus, currentUserId]);
   const sortedRows = React.useMemo(() => sortTableRows(rows, CUSTOMER_SORT_COLS, effectiveSort), [rows, effectiveSort]);
   const pages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
-  const pageFilterKey = JSON.stringify([scopeKey, view, query, country, grade, owner, status]);
+  const pageFilterKey = JSON.stringify([scopeKey, view, effectiveQuery, effectiveCountry, effectiveGrade, effectiveOwner, effectiveStatus]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
   const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
   React.useEffect(() => {

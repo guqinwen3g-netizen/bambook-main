@@ -981,6 +981,14 @@ export class MistRepository {
     if(command?.type==='fulfillment.inventory.quarantine.recovery'||command?.type==='fulfillment.inventory.quarantine.recovery.revoke'||command?.type==='fulfillment.inventory.quarantine.noRecovery'||command?.type==='fulfillment.inventory.quarantine.noRecovery.revoke')await this.authorize(db,prior,'inventory:read');
     if (command?.type === 'platform.pricing.apply') await this.authorize(db, prior, 'quotations:write');
     if (command?.type === 'platform.credit.refund') await this.authorize(db, prior, 'vouchers:write');
+    if (command?.type === 'fulfillment.documents.void') {
+      const docId = typeof (command.payload as { id?: unknown } | undefined)?.id === 'string'
+        ? (command.payload as { id: string }).id.trim()
+        : '';
+      const doc = (row?.state?.fulfillment?.documents || []).find(d => d.id === docId);
+      const inv = doc?.invoiceId ? (row?.state?.invoices || []).find(i => i.id === doc.invoiceId) : undefined;
+      if (inv?.financeStatus === 'confirmed') await this.authorize(db, prior, 'invoices:write');
+    }
     if (command?.type === 'payable.prepayment.reverse') {
       const moveId = typeof (command.payload as { id?: unknown } | undefined)?.id === 'string'
         ? (command.payload as { id: string }).id.trim()

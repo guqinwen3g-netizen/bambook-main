@@ -116,12 +116,14 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
   const fromOptions = [...owners.filter(o => o.count > 0), ...directory.filter(m => taskOwners.has(m.id) && !owners.some(o => o.id === m.id && o.count > 0)).map(m => ({ id: m.id, name: m.name, count: 0 }))];
   const member = (id: string) => directory.find(m => m.id === id);
   const owned = fromId ? accountOwnedObjects(state, fromId) : [];
+  const selectedOwnerCount = fromId ? (owners.find(o => o.id === fromId)?.count ?? owned.length) : 0;
+  const extraOwnedCount = Math.max(0, selectedOwnerCount - owned.length);
   const tasks = fromId ? state.tasks.filter(t => !t.done && t.assigneeIds.includes(fromId)).length : 0;
   const deliveries = fromId ? (state.internalDeliveries || []).filter(row => row.receiverId === fromId && !row.cancelled && internalDeliveryTotals(row).pending > 0).length : 0;
   const to = member(toId);
   const blockers = fromId ? accountHandoverBlockers(state, fromId, to ? { id: to.id, name: to.name, groups: to.groups } : undefined) : [];
   const counts = owned.reduce<Record<string, number>>((m, o) => { addToRecord(m, o.kind, 1); return m; }, {});
-  const blocked = !fromId ? '请选择原负责人' : !toId ? '请选择新负责人' : toId === fromId ? '新负责人不能与原负责人相同' : !owned.length && !tasks ? '该账号名下没有负责对象或未完成待办' : blockers.length ? '先处理下列阻断项' : !reason.trim() ? '请填写交接原因' : outerBusy || busy || workspace.pending ? '正在处理，请稍候' : '';
+  const blocked = !fromId ? '请选择原负责人' : !toId ? '请选择新负责人' : toId === fromId ? '新负责人不能与原负责人相同' : !selectedOwnerCount && !tasks ? '该账号名下没有负责对象或未完成待办' : blockers.length ? '先处理下列阻断项' : !reason.trim() ? '请填写交接原因' : outerBusy || busy || workspace.pending ? '正在处理，请稍候' : '';
   const submit = async () => {
     if (blocked || busyRef.current) return;
     const token = draftRevisionRef.current ?? captureRevision();
@@ -143,8 +145,8 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
       <Field label={uiText("新负责人")} hint={uiText("须为在用成员")}><Select aria-label={uiText("交接新负责人")} value={toId} disabled={busy} placeholder={uiText("选择成员")} options={directory.filter(m => m.id !== fromId).map(m => ({ value: m.id, label: m.name, preserveLabel: true }))} onChange={e => { if (draftRevisionRef.current === null && e.target.value) draftRevisionRef.current = captureRevision(); setToId(e.target.value); }} /></Field>
     </div>
     {fromId && <div className="mist-col" data-handover-preview>
-      <span className="mist-note">{uiText("将交接：")}{Object.entries(counts).map(([k, n]) => `${uiText(MIST_OWNED_KIND_LABEL[k as keyof typeof MIST_OWNED_KIND_LABEL])} ${n}`).join(locale === 'en-US' ? ', ' : '、') || uiText('无负责对象')}{uiText("；未完成待办 ")}{tasks}{uiText(" 条")}{deliveries > 0 && ui`；待接收内部交付 ${deliveries} 笔`}</span>
-      {owned.slice(0, 12).map(o => <small key={o.kind + o.id + o.role}>{uiText(o.role)} · {uiText(o.label)}</small>)}
+      <span className="mist-note">{uiText("将交接：")}{[...Object.entries(counts).map(([k, n]) => `${uiText(MIST_OWNED_KIND_LABEL[k as keyof typeof MIST_OWNED_KIND_LABEL])} ${n}`), ...(extraOwnedCount > 0 ? [ui`其他协作资产 ${extraOwnedCount}`] : [])].join(locale === 'en-US' ? ', ' : '、') || uiText('无负责对象')}{uiText("；未完成待办 ")}{tasks}{uiText(" 条")}{deliveries > 0 && ui`；待接收内部交付 ${deliveries} 笔`}</span>
+      {owned.slice(0, 12).map(o => <small key={o.kind + o.id + o.role}>{uiText(o.role)} · {o.label}</small>)}
       {owned.length > 12 && <small>{locale === 'en-US' ? `…and ${owned.length - 12} more` : `…另有 ${owned.length - 12} 项`}</small>}
       {blockers.length > 0 && <Banner tone="warn" title={uiText("须先处理")}>{blockers.map(b => uiText(b)).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
     </div>}

@@ -22,7 +22,7 @@ it('creates through the real API contract, masks credentials and copies a usable
  await act(async()=>getByRole(document.body,'button',{name:'创建连接'}).click());await flush();
  const secret=getByLabelText(document.body,'连接凭据',{selector:'input'}) as HTMLInputElement;expect(secret.type).toBe('password');expect(secret.value).toBe('private-test-token');expect(document.body.textContent).not.toContain('private-test-token');
  await act(async()=>getByRole(document.body,'button',{name:'复制配置'}).click());const endpoint=new URL('/api/mist/mcp',location.origin).href;expect(seam.copy.mock.calls[0][0]).toBe(`claude mcp add --transport http bambook ${endpoint} --header "Authorization: Bearer private-test-token"`);
- await act(async()=>getAllByRole(document.body,'button',{name:'关闭',exact:true})[1].click());expect(queryByRole(document.body,'dialog')).toBeNull();expect(document.body.innerHTML).not.toContain('private-test-token');expect(JSON.stringify(localStorage)).not.toContain('private-test-token');
+ await act(async()=>getAllByRole(document.body,'button',{name:'关闭',exact:true})[1].click());await act(async()=>getByRole(document.body,'button',{name:'确认关闭',exact:true}).click());expect(queryByRole(document.body,'dialog')).toBeNull();expect(document.body.innerHTML).not.toContain('private-test-token');expect(JSON.stringify(localStorage)).not.toContain('private-test-token');
 });
 it('retries a renewal with the same request id and version after an unknown network outcome',async()=>{
  let attempt=0;seam.api.mockImplementation((url:string,init:any)=>{if(init?.method!=='POST')return Promise.resolve(page());if(++attempt===1)return Promise.reject(new Error('网络超时'));return Promise.resolve({connection:row(2),delegation:{token:'rotated-token',expiresAt:row().expiresAt}});});

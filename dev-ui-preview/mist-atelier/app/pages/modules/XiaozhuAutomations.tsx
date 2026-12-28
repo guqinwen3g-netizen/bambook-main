@@ -246,7 +246,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     }
   };
   const create = async () => {
-    if(!base||!draft||busy||mutation.current)return;
+    if(!canChat||!base||!draft||busy||mutation.current)return;
     const original=activeIntent.current;
     if(!original&&timed(draft.trigger)&&!TIME_RE.test(draft.time.trim())){setError('请选择触发时间');return;}
     const intent=original??{requestId:crypto.randomUUID(),draft};
@@ -266,15 +266,37 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     } catch (problem) {
       if(!isCurrent())return;
       const {status=0,code}=(problem as {status?:number;code?:string})??{};
-      if(code==='AGENT_AUTOMATION_CREATED_RULE_GONE'||!original&&status>=400&&status<500&&![408,409,429].includes(status))remember();
+      if(code==='AGENT_AUTOMATION_CREATED_RULE_GONE'||status===403||(!original&&status>=400&&status<500&&![408,409,429].includes(status)))remember();
       setError(problem instanceof Error?problem.message:'规则开启结果待核对');
     } finally {
       if(isCurrent()){mutation.current=undefined;setBusy(false);}
     }
   };
+  const discardPendingIntent = () => {
+    if (busy) return;
+    remember();
+    unsaved.release();
+    setDraft(null);
+    setDraftBase(null);
+    setEditing(null);
+    setEditConflict(false);
+    setError('');
+    void load();
+  };
+  React.useEffect(() => {
+    if (!canChat && !busy) {
+      if (activeIntent.current) remember();
+      unsaved.release();
+      setDraft(null);
+      setDraftBase(null);
+      setEditing(null);
+      setEditConflict(false);
+      setDeleting(null);
+    }
+  }, [canChat, busy]);
   const update = (overrideTarget?: Rule) => {
     const target = overrideTarget ?? editing;
-    if (!base || !target || !draft) return;
+    if (!canChat || !base || !target || !draft) return;
     if (timed(draft.trigger) && !TIME_RE.test(draft.time.trim())) { setError('请选择触发时间'); return; }
     const body = { name: draft.name, trigger: draft.trigger, time: draft.time, instructions: draft.instructions, enabled: target.enabled, expectedVersion: target.version };
     return act(signal =>
@@ -293,7 +315,9 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
         setEditConflict(true);
       });
   };
-  const toggle = (rule:Rule,enabled:boolean) => act(signal=>
+  const toggle = (rule:Rule,enabled:boolean) => {
+    if (!canChat) return;
+    return act(signal=>
     mistApiRequest(base+'/'+encodeURIComponent(rule.id),{
       method:'PATCH',signal,body:JSON.stringify({enabled,expectedVersion:rule.version}),
     }) as Promise<{item:Rule}>,result=>{
@@ -301,7 +325,10 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
       setRules(old=>old?.map(item=>item.id===rule.id&&item.version<=result.item.version?result.item:item)??old);
       setEditing(cur => (cur?.id === result.item.id && cur.version <= result.item.version ? result.item : cur));
     });
-  const remove = (rule:Rule) => act(signal=>
+  };
+  const remove = (rule:Rule) => {
+    if (!canChat) return;
+    return act(signal=>
     mistApiRequest(base+'/'+encodeURIComponent(rule.id)+'?expectedVersion='+encodeURIComponent(rule.version),{
       method:'DELETE',signal,
     }) as Promise<{removed?:boolean}>,result=>{
@@ -311,6 +338,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     }, () => {
       setDeleting(null);
     });
+  };
   const latestEditingRule = editing ? (rules?.find(r => r.id === editing.id) ?? null) : null;
   const requestCloseDrawer = () => { if (!busy) unsaved.guard(onClose); };
   return <Drawer open={open} onClose={requestCloseDrawer} size="lg" title={uiText('自动规则')} tone="ai" footer={draft || !canChat || readDenied ? undefined : <Button icon={Plus} variant="primary" data-ai-sensitive="false" onClick={start}>{uiText('新建规则')}</Button>}>
@@ -318,7 +346,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
       {readError && <FailureNotice title={uiText("规则读取失败")} detail={readError} retry={loading ? undefined : () => void load()} retryLabel="重新读取" />}
       {error&&!pendingHere&&<Banner tone="bad" preserveTitle title={uiText(error)} />}
       {draft && <div className="mist-col" ref={formRef} data-automation-form>
-        {pendingHere&&!busy&&<Banner tone="warn" title={uiText('规则开启结果待核对')}>
+        {pendingHere&&!busy&&<Banner tone="warn" title={uiText('规则开启结果待核对')} actions={<Button size="sm" variant="quiet" onClick={discardPendingIntent}>{uiText('刷新并放弃草稿')}</Button>}>
           {error&&error!=='规则开启结果待核对'?uiText(error):undefined}
         </Banner>}
         {editing && editConflict && !busy && (
@@ -401,20 +429,22 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
         return <div className="mist-col mist-section" key={r.id} ref={r.id===returnRuleId?returnedRule:undefined}>
           <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}><b style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{r.name}</b><Pill tone="ai">{uiText(label(r.trigger))}{timed(r.trigger) ? ' ' + r.time : ''}</Pill><span className="mist-spacer" />
             {canChat && (
-              <Button
-                size="sm"
-                variant="quiet"
-                icon={Play}
-                disabled={busy || !!pendingHere || !r.instructions.trim()}
-                title={ui`立即试跑 ${r.name}`}
-                onClick={() => tryRunRule(r)}
-              >
-                {uiText('立即试跑')}
-              </Button>
-            )}
-            <Switch ariaLabel={ui`开启 ${r.name}`} preserveAriaLabel data-ai-sensitive="true" checked={r.enabled} disabled={busy||!!pendingHere} onChange={v => void toggle(r, v)} />
-            <IconButton icon={PenLine} label={ui`编辑 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => startEdit(r)} />
-            <IconButton icon={Trash2} label={ui`删除 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => { setError(''); setDeleting(r); }} /></div>
+              <>
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  icon={Play}
+                  disabled={busy || !!pendingHere || !r.instructions.trim()}
+                  title={ui`立即试跑 ${r.name}`}
+                  onClick={() => tryRunRule(r)}
+                >
+                  {uiText('立即试跑')}
+                </Button>
+                <Switch ariaLabel={ui`开启 ${r.name}`} preserveAriaLabel data-ai-sensitive="true" checked={r.enabled} disabled={busy||!!pendingHere} onChange={v => void toggle(r, v)} />
+                <IconButton icon={PenLine} label={ui`编辑 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => startEdit(r)} />
+                <IconButton icon={Trash2} label={ui`删除 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => { setError(''); setDeleting(r); }} />
+              </>
+            )}</div>
           {r.halted && <Banner tone="warn" preserveTitle title={uiText(r.halted.message)} />}
           {!r.halted && r.lastSkip?.message && <Banner tone="warn" preserveTitle title={uiText(r.lastSkip.message)} />}
           <p className="mist-sub">{r.instructions}</p>

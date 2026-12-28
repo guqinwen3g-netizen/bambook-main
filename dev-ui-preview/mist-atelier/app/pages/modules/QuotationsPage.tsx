@@ -156,7 +156,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const [domainChoice, setDomainChoice] = React.useState<QuoteDomain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const [page, setPage] = React.useState(1);
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [convertState, setConvertState] = useRouteDraft<{ quotation: MarketQuotation; revision?: number } | null>(null), [failure, setFailure] = useRouteDraft('');
+  const [dialog, setDialog] = useRouteDraft<(ModuleEditorSpec & { requiredPerm?: 'write' | 'approve' | 'order' }) | null>(null), [convertState, setConvertState] = useRouteDraft<{ quotation: MarketQuotation; revision?: number } | null>(null), [failure, setFailure] = useRouteDraft('');
   React.useEffect(() => { setDialog(null); setConvertState(null); setFailure(''); }, [quoteScopeKey]);
   const renderedRevision = validRevision(activeWorkspace?.revision);
   const runWithRevision = (command: Parameters<typeof run>[0], expectedRevision?: number) => {
@@ -261,6 +261,14 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   }, [pageFilterKey, page, pages]);
   const selected = rows.find(q => q.id === picked) || (picked ? domainRows.find(q => q.id === picked) : undefined);
   const can = session.hasPermission('quotations:write'), canOrder = session.hasPermission('orders:write'), canApprove = session.hasPermission('quotations:approve'), me = session.user?.id || '';
+  React.useEffect(() => {
+    if (!dialog) return;
+    const allowed = dialog.requiredPerm === 'approve' ? canApprove : dialog.requiredPerm === 'order' ? canOrder : can;
+    if (!allowed) setDialog(null);
+  }, [dialog, can, canApprove, canOrder, setDialog]);
+  React.useEffect(() => {
+    if (!canOrder && convertState) setConvertState(null);
+  }, [canOrder, convertState, setConvertState]);
   const locked = saving || !!pending;
   const pick = (q: MarketQuotation) => { setPicked(q.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, q.id, target, { keepScroll: true }); };
   const changeDomain = (value: QuoteDomain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: activeWorkspace?.id }); setStageFilter('all'); setPicked(null); };
@@ -293,7 +301,8 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       return runWithRevision({ type: 'market.quotation.status', payload: { id: q.id, status: next, evidence: String(v.evidence ?? ''), ...(picked && picked.length < q.lines.length ? { acceptLineIds: picked } : {}) } }, expectedRevision);
     },
   });
-  const decideSpec = (q: MarketQuotation, decision: 'approved' | 'rejected', expectedRevision = renderedRevision): ModuleEditorSpec => ({
+  const decideSpec = (q: MarketQuotation, decision: 'approved' | 'rejected', expectedRevision = renderedRevision): ModuleEditorSpec & { requiredPerm: 'approve' } => ({
+    requiredPerm: 'approve',
     title: decision === 'approved' ? `批准报价 ${q.code}` : `退回报价 ${q.code}`, submitLabel: decision === 'approved' ? '批准' : '退回', submitVariant: decision === 'rejected' ? 'danger' : undefined,
     initialValues: { note: '' }, fields: [{ key: 'note', label: '审批意见', type: 'textarea', required: true }],
     submit: v => runWithRevision({ type: 'market.quotation.decide', payload: { id: q.id, decision, note: String(v.note ?? '') } }, expectedRevision),
@@ -308,8 +317,9 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   };
   const checkedLines = (v: Record<string, unknown>) => Object.keys(v).filter(k => k.startsWith('line:') && v[k]).map(k => k.slice(5));
   const liveConvertQuotation = convertState ? (quoteIndex.quotationById.get(convertState.quotation.id) ?? convertState.quotation) : null;
-  const convertDialog = <QuotationConvertDialog quotation={liveConvertQuotation} openedRevision={convertState?.revision} currentRevision={renderedRevision} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} uploadFile={uploadFile} onClose={() => setConvertState(null)} onSubmit={async (payload, release, expectedRevision) => { const r = await runWithRevision({ type: 'market.quotation.convert', payload }, expectedRevision); release(); setConvertState(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
-  const skipSpec = (q: MarketQuotation, expectedRevision = renderedRevision): ModuleEditorSpec => ({
+  const convertDialog = <QuotationConvertDialog quotation={liveConvertQuotation} openedRevision={convertState?.revision} currentRevision={renderedRevision} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} canOrder={canOrder} uploadFile={uploadFile} onClose={() => setConvertState(null)} onSubmit={async (payload, release, expectedRevision) => { const r = await runWithRevision({ type: 'market.quotation.convert', payload }, expectedRevision); release(); setConvertState(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
+  const skipSpec = (q: MarketQuotation, expectedRevision = renderedRevision): ModuleEditorSpec & { requiredPerm: 'order' } => ({
+    requiredPerm: 'order',
     title: `${q.code} 条目标记不再转`, submitLabel: '标记不再转',
     description: '标记后这些条目不能再转单。',
     initialValues: { reason: '', ...Object.fromEntries(quotationPendingLines(q).map(l => ['line:' + l.id, false])) },
@@ -398,7 +408,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     <Toolbar>
       <span data-ai-guide="quotations.search" data-ai-guide-label={uiText("搜索报价")} style={{ display: 'inline-flex', maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索报价号、客户、款号或季节")} /></span>
       {customerOnly && <Pill tone="accent">{customerName(customerOnly)} <TextLink onClick={() => setCustomerOnly('')}>{uiText('清除')}</TextLink></Pill>}
-      <span data-ai-guide="quotations.flag-filter" data-ai-guide-label={uiText("提醒")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: `${NEAR_DAYS} 天内到期` }, { value: 'overdue', label: '已过有效期' }, { value: 'belowCost', label: '低于成本或成本待核' }, { value: 'returned', label: '审批退回' }, { value: 'superseded', label: '已有新版本' }]} /></span>
+      <span data-ai-guide="quotations.flag-filter" data-ai-guide-label={uiText("提醒")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: ui`${NEAR_DAYS} 天内到期`, preserveLabel: true }, { value: 'overdue', label: '已过有效期' }, { value: 'belowCost', label: '低于成本或成本待核' }, { value: 'returned', label: '审批退回' }, { value: 'superseded', label: '已有新版本' }]} /></span>
     </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${customerName(selected.customerId)}` : uiText('报价单详情')} preserveDrawerTitle drawerSub={selected ? `${selected.currency} ${quoteMoney(selected.total)}` : undefined} preserveDrawerSub
       list={<Card><DataTable ariaLabel={ui`${uiText(domain === 'fabric' ? '面料' : '成衣')}报价列表`} loading={loading} rows={pageRows} rowKey={q => q.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
@@ -420,6 +430,7 @@ export function QuotationConvertDialog({
   domainOf,
   lineChoices,
   locked,
+  canOrder = true,
   uploadFile,
   onClose,
   onSubmit,
@@ -433,6 +444,7 @@ export function QuotationConvertDialog({
   domainOf: (q: MarketQuotation) => QuoteDomain;
   lineChoices: (q: MarketQuotation) => Array<{ line: MarketQuotation['lines'][number]; family: QuoteDomain | undefined; blocked: string }>;
   locked: boolean;
+  canOrder?: boolean;
   uploadFile: (file: File) => Promise<{ id: string }>;
   onClose: () => void;
   onSubmit: (payload: {
@@ -607,7 +619,13 @@ export function QuotationConvertDialog({
     unsaved.guard(onClose);
   };
 
-  const disabled = busy || uploading || locked;
+  React.useEffect(() => {
+    if (canOrder !== false || !activeQuotation || busy || uploading || submitLockRef.current || uploadLockRef.current) return;
+    unsaved.release();
+    onClose();
+  }, [canOrder, activeQuotation, busy, uploading, unsaved, onClose]);
+
+  const disabled = busy || uploading || locked || canOrder === false;
   const handleUpload = async (files: File[]) => {
     if (!activeQuotation || disabled || submitLockRef.current || uploadLockRef.current || !files.length) return;
     const token = Symbol('quotation-convert-upload');
@@ -868,7 +886,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
     })()}
     {versions.length > 1 && <DetailBlock title={uiText("版本")}>
       <div className="mist-col" style={{ gap: 6 }} data-quotation-versions>{versions.map(v => <Button key={v.id} variant={v.id === q.id ? 'secondary' : 'quiet'} aria-current={v.id === q.id || undefined} onClick={() => onOpen('quotations', v.id)}>
-        <span className="mist-row" data-wrap style={{ gap: 8, rowGap: 4, width: '100%' }}><Pill tone={v.id === q.id ? 'accent' : 'neutral'}>{version(v)}</Pill><span className="mist-num">{v.currency} {quoteMoney(v.total)}</span><span className="mist-muted">{uiText("至 ")}{v.validUntil.slice(5)}</span><span className="mist-spacer" /><span>{quotationStageLabel(v)}</span></span>
+        <span className="mist-row" data-wrap style={{ gap: 8, rowGap: 4, width: '100%' }}><Pill tone={v.id === q.id ? 'accent' : 'neutral'}>{version(v)}</Pill><span className="mist-num">{v.currency} {quoteMoney(v.total)}</span><span className="mist-muted">{uiText("至 ")}{v.validUntil.slice(5)}</span><span className="mist-spacer" /><span>{uiText(quotationStageLabel(v))}</span></span>
       </Button>)}</div>
     </DetailBlock>}
     <DetailBlock title={uiText("客户反馈记录")}><div className="mist-row" style={{ alignItems: 'center', gap: 12, flexWrap: 'wrap' }}><span>{q.feedback?.length||0} {uiText("条")}</span><Button onClick={()=>onOpen('quotations',q.id,{section:'feedback'})}>{uiText("查看客户反馈")}</Button></div></DetailBlock>

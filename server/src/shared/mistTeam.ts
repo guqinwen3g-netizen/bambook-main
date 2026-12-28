@@ -305,9 +305,11 @@ export function pendingWeeklyArchive(root: MistState, viewerId: string, today: s
 }
 export const MAX_TEAM_REPORTS_PER_AUTHOR = 520;
 export const MAX_TEAM_REPORTS_GLOBAL = 2000;
+const MIN_TEAM_REPORT_WEEK_START = '2000-01-03';
 function archiveWeekly(root: MistState, p: { weekStart?: unknown }, c: MistContext): { id: string } {
   const weekStart = typeof p?.weekStart === 'string' ? p.weekStart : '';
   if (!isCalendarDay(weekStart) || weekStartOf(weekStart) !== weekStart) fail('周报须从周一开始');
+  if (weekStart < MIN_TEAM_REPORT_WEEK_START) fail(`周报起始日期不能早于 ${MIN_TEAM_REPORT_WEEK_START}`);
   const today = platformBusinessDate(c.now), weekEnd = addBusinessDays(weekStart, 6);
   if (weekEnd >= today) fail('这一周还没结束，结束后才能存档');
   if (!c.actorId) fail('无法确认生成人', 'PRECONDITION');
@@ -335,8 +337,12 @@ function archiveWeekly(root: MistState, p: { weekStart?: unknown }, c: MistConte
   }
   let kept = dropped.size ? next.filter(r => !dropped.has(r)) : next;
   if (kept.length > MAX_TEAM_REPORTS_GLOBAL) {
-    const sortedAll = [...kept].sort(byOldestWeek);
-    for (let i = 0; i < sortedAll.length - MAX_TEAM_REPORTS_GLOBAL; i++) dropped.add(sortedAll[i]);
+    const excess = kept.length - MAX_TEAM_REPORTS_GLOBAL;
+    const ownEvictable = kept.filter(r => r.generatedById === c.actorId && r !== row).sort(byOldestWeek);
+    if (ownEvictable.length < excess) {
+      fail(`团队周报存档已达全公司上限（${MAX_TEAM_REPORTS_GLOBAL} 份），无法继续存档`, 'LIMIT_EXCEEDED');
+    }
+    for (let i = 0; i < excess; i++) dropped.add(ownEvictable[i]);
     kept = kept.filter(r => !dropped.has(r));
   }
   all.teamReports = kept;

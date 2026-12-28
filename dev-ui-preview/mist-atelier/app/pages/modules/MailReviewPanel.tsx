@@ -129,8 +129,12 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
     setBusy(false);
     setFailure('');
   };
+  const canAiChat = session.hasPermission('ai:chat');
+  React.useEffect(() => {
+    if (!canAiChat || !can) setConsent(false);
+  }, [canAiChat, can]);
   const analyze = async () => {
-    if (busyRef.current || locked || !can || m.folder === 'trash') return;
+    if (busyRef.current || locked || !can || !canAiChat || m.folder === 'trash') return;
     const epoch = generation.current;
     const usedRevision = liveRevision();
     const controller = new AbortController();
@@ -296,7 +300,7 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
       <span className="mist-note">{s.actor} · {shortWhen(s.at)}</span>{s.review?.fields.map(f => <span key={f.id} className="mist-sub">{f.field} · {f.value}</span>)}{s.review?.note && <span className="mist-sub">{s.review.note}</span>}
       {s.resolution ? <span className="mist-sub">{s.resolution.note} · {s.resolution.actor}</span> : mine && can && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => { handlingRevisionRef.current = liveRevision(); setHandlingFailure(''); setHandling(s.taskId); setOutcome('handled'); setHandlingNote(''); }}>{uiText('记录处理结果')}</Button>}
     </div>; })}
-    <Dialog open={consent} title={uiText('使用平台 AI 整理？')} onClose={() => setConsent(false)} footer={<><Button onClick={() => setConsent(false)}>{uiText('取消')}</Button><Button variant="ai" disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} data-ai-sensitive="true" onClick={() => void analyze()}>{uiText('开始整理')}</Button></>}>
+    <Dialog open={consent} title={uiText('使用平台 AI 整理？')} onClose={() => setConsent(false)} footer={<><Button onClick={() => setConsent(false)}>{uiText('取消')}</Button><Button variant="ai" disabled={disabled || !canAiChat} title={disabledReason ? uiText(disabledReason) : undefined} data-ai-sensitive="true" onClick={() => void analyze()}>{uiText('开始整理')}</Button></>}>
       <p className="mist-sub">{uiText('将此邮件的主题和正文交给平台配置的模型。附件不参与；结果须复核后才能提交业务。')}</p>
     </Dialog>
     <Drawer open={editing} title={uiText('复核邮件资料')} onClose={closeReviewDrawer} footer={<><Button disabled={busy} onClick={closeReviewDrawer}>{uiText('取消')}</Button><Button variant="primary" disabled={disabled || picked.some(id => !values[id]?.trim())} title={saveReviewReason ? uiText(saveReviewReason) : undefined} onClick={() => void save()}>{uiText('保存复核')}</Button></>}>

@@ -1,7 +1,7 @@
 import { addToMapRounded } from '../../../../server/src/shared/numericMap';
 /** Finance overviews: payment outlook, payables aging, supplier statement and the monthly voucher export. Read-only. */
 import React from 'react';
-import { Button, Card, CardHeader, DataTable, EmptyState, Field, FormGrid, Pagination, Pill, Select, Tabs, TextInput } from '../../../../components/mist';
+import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Field, FormGrid, Pagination, Pill, Select, Tabs, TextInput } from '../../../../components/mist';
 import { ui, uiText } from '../../../../services/interfaceLanguage';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
@@ -131,11 +131,23 @@ export function FinanceLedgers() {
   const suppliers = [...supplierMap.entries()];
   const [supplierId, setSupplierId] = React.useState(''), [from, setFrom] = React.useState(today.slice(0, 4) + '-01-01'), [to, setTo] = React.useState(today);
   const lastMonth = (() => { const [y, m] = today.split('-').map(Number); return `${m === 1 ? y - 1 : y}-${String(m === 1 ? 12 : m - 1).padStart(2, '0')}`; })(), [month, setMonth] = React.useState(lastMonth);
+  const prevScopeRef = React.useRef(scopeKey);
+  React.useEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      setSupplierId('');
+      setFrom(today.slice(0, 4) + '-01-01');
+      setTo(today);
+      setMonth(lastMonth);
+    }
+  }, [scopeKey, today, lastMonth]);
+  const invalidDateRange = Boolean(from && to && from > to);
   if (!session.hasPermission('vouchers:read' as never)) {
     return <Card><CardHeader title={uiText('应付与账务')} /><EmptyState compact title={uiText('当前账号无权查看应付与账务')} /></Card>;
   }
   if (!state) return null;
-  const outlook = paymentOutlook(state, today), aging = payablesAging(state, today), statement = supplierId ? supplierStatement(state, supplierId, from, to) : [];
+  const effectiveSupplierId = prevScopeRef.current === scopeKey ? supplierId : '';
+  const outlook = paymentOutlook(state, today), aging = payablesAging(state, today), statement = effectiveSupplierId && !invalidDateRange ? supplierStatement(state, effectiveSupplierId, from, to) : [];
   const totals = (items: Array<{ currency: string; amount: number }>) => { const m = new Map<string, number>(); for (const i of items) addToMapRounded(m, i.currency, i.amount, 2); return [...m].map(([c, n]) => `${fmt(n, 2)} ${c}`).join(' / ') || '—'; };
   return <Card>
     <CardHeader title={uiText('应付与账务')} />
@@ -150,9 +162,10 @@ export function FinanceLedgers() {
       ]} />}
       {tab === 'aging' && <AgingTableSection aging={aging} scopeKey={scopeKey} />}
       {tab === 'statement' && <>
-        <FormGrid><Field label={uiText('供应商')}><Select aria-label={uiText('对账供应商')} value={supplierId} onChange={e => setSupplierId(e.target.value)} options={[{ value: '', label: '请选择' }, ...suppliers.map(([id, name]) => ({ value: id, label: name, preserveLabel: true }))]} /></Field><Field label={uiText('起')}><TextInput aria-label={uiText('对账起始日')} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText('止')}><TextInput aria-label={uiText('对账截止日')} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field></FormGrid>
-        {statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={suppliers.find(([id]) => id === supplierId)?.[1]} from={from} to={to} today={today} scopeKey={`${scopeKey}\0${supplierId}`} />)}
-        {supplierId && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
+        <FormGrid><Field label={uiText('供应商')}><Select aria-label={uiText('对账供应商')} value={effectiveSupplierId} onChange={e => setSupplierId(e.target.value)} options={[{ value: '', label: '请选择' }, ...suppliers.map(([id, name]) => ({ value: id, label: name, preserveLabel: true }))]} /></Field><Field label={uiText('起')}><TextInput aria-label={uiText('对账起始日')} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText('止')}><TextInput aria-label={uiText('对账截止日')} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field></FormGrid>
+        {invalidDateRange && <Banner tone="warn" title={uiText('对账起始日不能晚于截止日')} />}
+        {statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={suppliers.find(([id]) => id === effectiveSupplierId)?.[1]} from={from} to={to} today={today} scopeKey={`${scopeKey}\0${effectiveSupplierId}`} />)}
+        {effectiveSupplierId && !invalidDateRange && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
       {tab === 'vouchers' && <VoucherPreviewSection lines={monthlyVouchers(state, month)} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
     </div>

@@ -1222,6 +1222,24 @@ type PositionedStock = { location: string; available: number; positions?: Fulfil
 export function fulfillmentPositions(row: PositionedStock): FulfillmentPosition[] {
     return (row.positions ?? [{ location: row.location, available: row.available }]).filter(position => position.available > 0).map(position => ({ ...position }));
 }
+function directFabricShipmentBlocker(root: MistState, purchase: FulfillmentPurchase, reduceQty: number): string | null {
+    if (purchase.kind !== 'material' || purchase.materialKind !== 'fabric') return null;
+    if (root.productions.some(branch => branch.lineId === purchase.lineId && !branch.closed)) return null;
+    const directShipmentQty = sum(
+        root.fulfillment.shipments
+            .filter(s => s.state !== 'cancelled')
+            .flatMap(s => s.lines.filter(l => l.lineId === purchase.lineId && !l.productionId).map(l => l.quantity)),
+    );
+    if (directShipmentQty <= 0) return null;
+    const currentCapacity = directFabricFinishedCapacity(root, purchase.lineId);
+    const blocked = reduceQty > 0
+        ? sum([currentCapacity, -reduceQty]) < directShipmentQty
+        : currentCapacity <= directShipmentQty;
+    if (blocked) {
+        return `来源成品面料已被有效出运单占用 ${directShipmentQty} ${purchase.unit}，变动后可出运余量不足，请先调整或取消对应出运`;
+    }
+    return null;
+}
 export function receiptRejectionBlocker(root: MistState, receipt: FulfillmentReceipt): string | null {
     if (receipt.reversed) return '该收货记录已冲回';
     const purchase = root.fulfillment.purchases.find(row => row.id === receipt.purchaseId);
@@ -1235,7 +1253,10 @@ export function receiptRejectionBlocker(root: MistState, receipt: FulfillmentRec
     const stocks = root.fulfillment.stock.filter(row => row.receiptId === receipt.id && row.purchaseId === purchase.id);
     if (stocks.length !== 1) return '请先核对本次收货对应的库存批次';
     if (stocks[0].available <= 0) return '本次收货已无可用库存';
+    if ((root.fulfillment.stockCounts || []).some(c => c.state === 'pending' && c.lines.some(l => l.stockId === stocks[0].id))) return '本次收货库存有待审批的盘点调整，请先处理盘点单';
     if (freeQuantity(stocks[0]) <= 0) return '本次收货库存已被预留，请先释放预留';
+    const directBlocker = directFabricShipmentBlocker(root, purchase, 0);
+    if (directBlocker) return directBlocker;
     return null;
 }
 /** 误登记收货冲回的前置条件校验：须未最终完工、未结算、未开票、无未冲回退换、且入库批次或下道交接未被后续动用。 */
@@ -1263,6 +1284,11 @@ export function receiptReversalBlocker(root: MistState, receipt: FulfillmentRece
             if ((stock.locked ?? 0) !== receipt.quantity || stock.available !== 0) return '本次收货待检库存余额已变化，不能冲回';
         } else if (stock.available !== receipt.quantity || (stock.locked ?? 0) > 0) {
             return '本次收货库存余额已变化，不能冲回';
+        }
+        const contributes = Math.max(0, sum([stock.quantity, -(stock.locked || 0)]));
+        if (contributes > 0) {
+            const directBlocker = directFabricShipmentBlocker(root, purchase, contributes);
+            if (directBlocker) return directBlocker;
         }
     }
     return null;
@@ -3184,6 +3210,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
             if (quantity > stock.available) fail('本次收货的可用库存不足');
             if (quantity > freeQuantity(stock)) fail(`本次收货的未预留可用库存不足（可转拒收 ${Math.max(0, freeQuantity(stock))} ${stock.unit}，已预留 ${stockReservedQuantity(stock)} ${stock.unit}）`, 'PRECONDITION');
+            const directBlocker = directFabricShipmentBlocker(root, purchase, quantity);
+            if (directBlocker) fail(directBlocker, 'PRECONDITION');
             const sourceLocation = removeAtPosition(stock, quantity, p.sourceLocation);
             if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, -quantity]);
             const id = ctx.id(), stockMovementId = ctx.id();
@@ -4145,8 +4173,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const claimIds = new Set((root.platform?.claims || []).filter(c => c.invoiceId === inv.id && c.state !== 'Cancelled').map(c => c.id));
                 const hasCredit = (root.platform?.credits || []).some(c => claimIds.has(c.claimId) || c.sourceInvoiceId === inv.id);
                 const hasCreditApplication = (root.platform?.creditApplications || []).some(a => a.invoiceId === inv.id && isCreditApplicationActive(root, a));
-                if ((isRecognizedMistInvoice(inv) && inv.open !== inv.amount) || root.allocations.some(a => a.invoiceId === inv.id) || claimIds.size || hasCredit || hasCreditApplication)
-                    fail('CI已有收款、索赔或贷项事实，请先走财务更正');
+                const hasFinanceFacts = Boolean(inv.bankCharges?.length)
+                    || Boolean(inv.writeoffs?.length)
+                    || (root.financeReversals || []).some(r => r.kind === 'allocation' && r.invoiceId === inv.id);
+                if ((isRecognizedMistInvoice(inv) && inv.open !== inv.amount) || root.allocations.some(a => a.invoiceId === inv.id) || hasFinanceFacts || claimIds.size || hasCredit || hasCreditApplication)
+                    fail('CI已有收款、索赔或贷项事实，或已登记费用与冲减，请先走财务更正');
                 assertOrderFundingAfterInvoiceRemoval(root, inv.id);
                 inv.voidedAt = ctx.now;
                 inv.voidReason = reason;

@@ -10,6 +10,7 @@ import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { businessToday } from '../../runtime/businessClock';
+import { downloadGeneratedBlob, flushPendingDownloadBlobs, sanitizeExportFilename } from '../../runtime/exportRequests';
 import { ACCOUNT_STATUS, departmentOptions, organizationApi, type AccountInvitation, type AdminAccount, type AdminRole, type AuditLogRow, type OrgDepartment, type OrgTeam } from '../../runtime/organization';
 import { passwordOk } from '../../runtime/passwordRule';
 import { JOB_TEMPLATES } from '../../runtime/jobPermissions';
@@ -807,27 +808,19 @@ export function AdminAuditLog() {
   liveSession.current = sessionKey;
   const mountedRef = React.useRef(true);
   const exportLockRef = React.useRef<string | undefined>(undefined);
-  const pendingRevokesRef = React.useRef<Set<{ timer: ReturnType<typeof setTimeout>; url: string }>>(new Set());
-  const clearPendingRevokes = React.useCallback(() => {
-    for (const entry of pendingRevokesRef.current) {
-      clearTimeout(entry.timer);
-      URL.revokeObjectURL(entry.url);
-    }
-    pendingRevokesRef.current.clear();
-  }, []);
   React.useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       exportLockRef.current = undefined;
-      clearPendingRevokes();
+      flushPendingDownloadBlobs();
     };
-  }, [clearPendingRevokes]);
+  }, []);
   React.useLayoutEffect(() => {
-    clearPendingRevokes();
+    flushPendingDownloadBlobs();
     setPage(0);
     setTargetType('');
-  }, [sessionKey, clearPendingRevokes]);
+  }, [sessionKey]);
   // Keep actor names bound to the directory of the active session.
   const [directory, setDirectory] = React.useState<{ sessionKey: string; names: Record<string, string>; error?: NoticeText }>();
   React.useEffect(() => {
@@ -876,24 +869,8 @@ export function AdminAuditLog() {
     try {
       const blob = await organizationApi.exportAuditLogs({ targetType });
       if (!mountedRef.current || liveSession.current !== sessionKey) return;
-      const filename = `审计日志-${businessToday()}.csv`;
-      const url = URL.createObjectURL(blob), link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      try {
-        link.click();
-      } catch (clickErr) {
-        URL.revokeObjectURL(url);
-        throw clickErr;
-      }
-      const entry: { timer: ReturnType<typeof setTimeout>; url: string } = {
-        url,
-        timer: setTimeout(() => {
-          pendingRevokesRef.current.delete(entry);
-          URL.revokeObjectURL(url);
-        }, 0),
-      };
-      pendingRevokesRef.current.add(entry);
+      const filename = sanitizeExportFilename(`审计日志-${businessToday()}.csv`, 'audit-log.csv');
+      downloadGeneratedBlob(blob, filename, { attach: true });
     } catch (failure) {
       if (mountedRef.current && liveSession.current === sessionKey) setExportError({ key: readKey, error: message(failure, '审计日志导出未完成') });
     } finally {

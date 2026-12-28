@@ -64,6 +64,9 @@ const recipients = (v: unknown) => {
   return out.join(', ');
 };
 
+export const MAX_REPORT_SCHEDULES_PER_OWNER = 100;
+export const MAX_REPORT_SCHEDULES_GLOBAL = 2000;
+
 export function applyReportScheduleCommand(root: Root, command: ReportScheduleCommand, c: MistContext): { id: string } {
   const list = root.reportSchedules ||= [], p = command.payload as Record<string, unknown>;
   const own = (id: unknown) => { const s = list.find(x => x.id === id) || fail('报表订阅不存在', 'NOT_FOUND'); if (s.ownerId !== c.actorId) fail('只能管理本人的报表订阅', 'FORBIDDEN'); return s; };
@@ -82,7 +85,32 @@ export function applyReportScheduleCommand(root: Root, command: ReportScheduleCo
       const old = p.id ? own(p.id) : undefined;
       if (old && REPORT_SCHEDULE_ADMIN_KINDS.includes(old.kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
       if ((!old || !old.active) && list.filter(x => x.ownerId === c.actorId && x.active).length >= 20) fail('本人有效订阅最多 20 个');
-      const row: MistReportSchedule = { id: old?.id || c.id(), ownerId: c.actorId!, owner: c.actorName, kind, every, day, to: recipients(p.to), note, active: true, createdAt: old?.createdAt || c.now, ...(old?.lastPeriod ? { lastPeriod: old.lastPeriod } : {}), ...(old?.lastSentAt ? { lastSentAt: old.lastSentAt } : {}) };
+      const to = recipients(p.to);
+      if (!old) {
+        const pruneOwnInactive = (needed: number) => {
+          const removable = list
+            .filter(x => x.ownerId === c.actorId && !x.active)
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+          if (removable.length < needed) return false;
+          const drop = new Set(removable.slice(0, needed));
+          let write = 0;
+          for (let read = 0; read < list.length; read++) {
+            if (!drop.has(list[read])) list[write++] = list[read];
+          }
+          list.length = write;
+          return true;
+        };
+        const ownCount = list.filter(x => x.ownerId === c.actorId).length;
+        if (ownCount >= MAX_REPORT_SCHEDULES_PER_OWNER) {
+          const needed = ownCount - MAX_REPORT_SCHEDULES_PER_OWNER + 1;
+          if (!pruneOwnInactive(needed)) fail(`本人报表订阅记录已达上限（${MAX_REPORT_SCHEDULES_PER_OWNER} 条），请复用现有订阅`, 'LIMIT_EXCEEDED');
+        }
+        if (list.length >= MAX_REPORT_SCHEDULES_GLOBAL) {
+          const needed = list.length - MAX_REPORT_SCHEDULES_GLOBAL + 1;
+          if (!pruneOwnInactive(needed)) fail(`全公司报表订阅记录已达上限（${MAX_REPORT_SCHEDULES_GLOBAL} 条），无法继续新建`, 'LIMIT_EXCEEDED');
+        }
+      }
+      const row: MistReportSchedule = { id: old?.id || c.id(), ownerId: c.actorId!, owner: c.actorName, kind, every, day, to, note, active: true, createdAt: old?.createdAt || c.now, ...(old?.lastPeriod ? { lastPeriod: old.lastPeriod } : {}), ...(old?.lastSentAt ? { lastSentAt: old.lastSentAt } : {}) };
       if (old) Object.assign(old, row); else list.push(row);
       root.events.unshift({ id: c.id(), entityType: 'reportSchedule', entityId: row.id, actor: c.actorName, at: c.now, text: `${old ? '修改' : '新建'}报表订阅：${REPORT_SCHEDULE_KINDS[kind]} · ${every === 'week' ? '每周' : '每月'} → ${row.to}`, fileIds: [] });
       return { id: row.id };

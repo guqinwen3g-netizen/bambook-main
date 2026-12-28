@@ -36,7 +36,7 @@ export function developmentCsvFilename(label='开发案',date=businessToday()):s
   const name=base.endsWith('案')?base:`${base}案`;
   return sanitizeExportFilename(`Bambook-${name}-${date}.csv`,`Bambook-开发案-${date}.csv`);
 }
-function downloadDevelopmentCsv(rows:CsvDev[],label='开发案'){const filename=developmentCsvFilename(label), data=developmentCsv(rows);requestGeneratedExport({filename,rowCount:rows.length,run:()=>downloadGeneratedBlob(new Blob([data],{type:'text/csv;charset=utf-8'}),filename,{attach:true,revokeAfter:0})});}
+function downloadDevelopmentCsv(rows:CsvDev[],label='开发案'){const filename=developmentCsvFilename(label), data=developmentCsv(rows);requestGeneratedExport({filename,rowCount:rows.length,run:()=>downloadGeneratedBlob(new Blob([data],{type:'text/csv;charset=utf-8'}),filename,{attach:true})});}
 const shortDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)?value.slice(5).replace('-','/'):value||'未定';
 const DEV_SORT_COLUMNS: readonly Pick<Column<MistDev>, 'key' | 'sortValue'>[] = [
   { key: 'obj', sortValue: dev => dev.name },

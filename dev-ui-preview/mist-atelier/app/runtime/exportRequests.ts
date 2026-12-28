@@ -136,12 +136,14 @@ export function downloadGeneratedBlob(blob: Blob, filename: string, options: { a
   const url = URL.createObjectURL(blob), anchor = document.createElement('a');
   anchor.href = url; anchor.download = sanitizeExportFilename(filename);
   if (options.attach) document.body.append(anchor);
+  let clicked = false;
   try {
     anchor.click();
+    clicked = true;
   } finally {
     anchor.remove();
     const delay = options.revokeAfter ?? 1000;
-    if (delay <= 0) {
+    if (!clicked || delay <= 0) {
       URL.revokeObjectURL(url);
     } else {
       const timer = window.setTimeout(() => {

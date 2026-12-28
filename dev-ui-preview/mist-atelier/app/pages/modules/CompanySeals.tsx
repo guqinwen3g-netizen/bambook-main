@@ -219,8 +219,21 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     if (inFlight || busyRef.current) return;
     unsaved.guard(closeDisableNow);
   };
+  React.useEffect(() => {
+    if (!canManage && !busyRef.current) {
+      if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
+      draftRevisionRef.current = null;
+      disableRevisionRef.current = null;
+      setInitialDraftSnapshot(null);
+      setInitialDisableSnapshot(null);
+      setDraft(null);
+      setDisable(null);
+      setReason('');
+      setFailure('');
+    }
+  }, [canManage]);
   const upload = async (files: File[]) => {
-    const file = files[0]; if (!file || !draft || busyRef.current || busy) return;
+    const file = files[0]; if (!canManage || !file || !draft || busyRef.current || busy) return;
     if (draft.id) { setFailure('更换印章图片请停用原章后新建'); return; }
     if (file.type !== 'image/png') { setFailure('印章图片须为透明底 PNG'); return; }
     if (file.size > SEAL_IMAGE_MAX_BYTES) { setFailure('印章图片须为不超过 2 MB 的透明底 PNG'); return; }
@@ -233,7 +246,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     finally { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && opEpochRef.current === token) { busyRef.current = false; setUploading(false); } }
   };
   const save = async () => {
-    if (!draft || busyRef.current || busy) return;
+    if (!canManage || !draft || busyRef.current || busy) return;
     if (!draft.name.trim()) return setFailure('请填写印章名称');
     if (!draft.fileId) return setFailure('请上传印章图片');
     if (!draft.userIds.length) return setFailure('请至少指定一名用印人');
@@ -249,7 +262,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     finally { if (isTokenCurrent(lockToken) && opEpochRef.current === token) busyRef.current = false; }
   };
   const confirmDisable = async () => {
-    if (!disable || busyRef.current || busy) return;
+    if (!canManage || !disable || busyRef.current || busy) return;
     if (!reason.trim()) return setFailure('请填写停用原因');
     const lockToken = disableRevisionRef.current ?? captureRevision();
     const token = ++opEpochRef.current;

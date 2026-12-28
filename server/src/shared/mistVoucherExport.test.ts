@@ -276,7 +276,7 @@ describe('暂挂供应商票据（billHeld）月度凭证归属三账合一', ()
     // 1) 11 月登记的暂挂票据（未关联结算）
     state.payables!.bills.push({
       id: 'bill-held', code: 'AP-HELD-1', supplierId: 'sup-1', supplier: '华盛面料', invoiceNo: 'VAT-H-1',
-      invoiceDate: '2026-11-12', currency: 'CNY', amount: 11300, taxAmount: 1300, taxRate: '13%',
+      invoiceType: 'vat-special', invoiceDate: '2026-11-12', currency: 'CNY', amount: 11300, taxAmount: 1300, taxRate: '13%',
       lines: [{ purchaseId: 'po-mat', purchaseCode: 'PO-MAT-1', kind: 'material', amount: 11300, awaitingSettlement: true }],
       terms: [], due: '2026-12-12', dueBasis: '月结', fileIds: [], note: '', state: 'open',
       registeredAt: '2026-11-12T04:00:00.000Z', registeredBy: '林舒',
@@ -284,7 +284,7 @@ describe('暂挂供应商票据（billHeld）月度凭证归属三账合一', ()
     // 2) 11 月登记的正常非暂挂票据
     state.payables!.bills.push({
       id: 'bill-normal', code: 'AP-NORM-1', supplierId: 'sup-1', supplier: '华盛面料', invoiceNo: 'VAT-N-1',
-      invoiceDate: '2026-11-15', currency: 'CNY', amount: 5650, taxAmount: 650, taxRate: '13%',
+      invoiceType: 'vat-special', invoiceDate: '2026-11-15', currency: 'CNY', amount: 5650, taxAmount: 650, taxRate: '13%',
       lines: [{ purchaseId: 'po-mat', purchaseCode: 'PO-MAT-1', kind: 'material', amount: 5650 }],
       terms: [], due: '2026-12-15', dueBasis: '月结', fileIds: [], note: '', state: 'open',
       registeredAt: '2026-11-15T04:00:00.000Z', registeredBy: '林舒',
@@ -588,7 +588,7 @@ describe('Wave 36 Track 3: 费用转应付科目归位、跨月索赔扣款与�
     po.kind = 'finished';
     state.payables!.bills.push({
       id: 'bill-po-normal', code: 'AP-PO-NORMAL', supplierId: po.supplierId, supplier: po.supplier,
-      invoiceNo: 'PO-INV-1', invoiceDate: '2026-10-15', currency: 'CNY', amount: 2260, taxAmount: 260, taxRate: '13%',
+      invoiceType: 'vat-special', invoiceNo: 'PO-INV-1', invoiceDate: '2026-10-15', currency: 'CNY', amount: 2260, taxAmount: 260, taxRate: '13%',
       lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: 'finished', amount: 2260 }],
       terms: [], due: '2026-11-15', dueBasis: '月结', fileIds: [], note: '', state: 'open',
       registeredAt: runCtx.now, registeredBy: '林舒',

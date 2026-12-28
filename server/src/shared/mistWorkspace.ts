@@ -1913,6 +1913,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'finance.account.assign': {
       const kind=p.kind==='receipt'||p.kind==='payment'?p.kind:(()=>{throw new MistCommandError('VALIDATION','流水类型无效');})();
       const row:MistReceipt|MistPayment=kind==='receipt'?find(state.receipts,text(p.id,'到账流水'),'到账流水'):find(state.payments,text(p.id,'付款凭证'),'付款凭证');
+      if(kind==='receipt'&&rebateReceiptUsedMinor(state,row.id)>0){
+        throw new MistCommandError('PRECONDITION',context.can?.('sensitive:tax_base')?`${row.code} 已用于出口退税勾稽，不能调整归属账户；如需调整请先撤回退税到账勾稽`:'该到账不能调整归属账户');
+      }
       const accountId=p.accountId===null?null:text(p.accountId,'银行账户'),account=accountId?find(state.bankAccounts||[],accountId,'银行账户'):undefined;
       if((row.accountId||null)===accountId)throw new MistCommandError('PRECONDITION','该流水已归属此账户');
       const reason=row.accountId?text(p.reason,'调整原因',true,500):(p.reason===undefined?'':text(p.reason,'调整原因',false,500));

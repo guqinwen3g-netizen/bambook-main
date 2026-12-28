@@ -165,6 +165,14 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
     if (busy || busyRef.current) return;
     unsaved.guard(closeDialog);
   };
+  React.useEffect(() => {
+    if (!disabled || !dialog || busy || busyRef.current) return;
+    if (dirtyRef.current) unsavedReleaseRef.current();
+    dialogRevisionRef.current = undefined;
+    setInitialSnapshot(null);
+    setDialog(null);
+    setFailure('');
+  }, [disabled, dialog, busy]);
   React.useLayoutEffect(() => {
     mountedRef.current = true;
     workspaceRevisionRef.current = workspaceRevision;
@@ -212,7 +220,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
     || (dispatch.purpose !== 'confirmation' && !dispatch.note.trim() ? uiText('请填写本次寄送用途说明') : null);
   const formError = !validFabricSample(Number(form.quantity), form.form, form.unit) ? uiText('请填写形态、数量和单位：米样按米或码，按份 / 张 / 个 / 色位计须为整数') : null;
   const submit = async (kind: 'form' | 'dispatch' | 'fee' | 'receipt') => {
-    if (busyRef.current || busy) return;
+    if (disabled || busyRef.current || busy) return;
     const capturedRevision = dialogRevisionRef.current;
     const capturedEpoch = scopeEpochRef.current;
     const capturedScope = activeScopeRef.current;
@@ -273,7 +281,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
         { key: 'fee', header: '寄样费', render: row => row.fee ? `${row.fee.amount} ${row.fee.currency}` : <TextLink disabled={off} onClick={() => { const nextFee = { row, amount: '', currency: 'CNY' }; setFee(nextFee); openDialog('fee', sampleDialogSnapshot('fee', form, dispatch, nextFee, receipt)); }}>{uiText("补登费用")}</TextLink> },
         { key: 'receipt', header: '客户签收', render: row => row.receipt ? <span title={row.receipt.feedback || undefined}>{row.receipt.date}{row.receipt.feedback ? ` · ${row.receipt.feedback}` : ''}</span> : <TextLink disabled={off} onClick={() => { const nextReceipt = { row, date: '', feedback: '' }; setReceipt(nextReceipt); openDialog('receipt', sampleDialogSnapshot('receipt', form, dispatch, fee, nextReceipt)); }}>{uiText("登记签收")}</TextLink> },
       ]} /></div>}
-    <Dialog open={dialog === 'receipt'} onClose={requestClose} title={uiText("登记客户签收")} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!receipt.date} onClick={() => void submit('receipt')}>{uiText("保存")}</Button></>}>
+    <Dialog open={dialog === 'receipt'} onClose={requestClose} title={uiText("登记客户签收")} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={off || !receipt.date} onClick={() => void submit('receipt')}>{uiText("保存")}</Button></>}>
       {failure && dialog === 'receipt' && <Banner tone="bad" title={uiText("尚未保存")}>{uiText(failure)}</Banner>}
       <FormGrid>
         <Field label={uiText("签收日期")} required><TextInput type="date" value={receipt.date} onChange={event => setReceipt(previous => ({ ...previous, date: event.target.value }))} /></Field>
@@ -285,7 +293,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
       {fabric && <Button size="sm" icon={PackagePlus} disabled={off || !!formBlocker} title={uiText(formBlocker || undefined)} onClick={() => { const nextForm = emptyForm(); setForm(nextForm); openDialog('form', sampleDialogSnapshot('form', nextForm, dispatch, fee, receipt)); }}>{uiText("追加形态")}</Button>}
       <Button size="sm" icon={Send} disabled={off || !!dispatchBlocker} title={uiText(dispatchBlocker || undefined)} onClick={() => { const nextDispatch = { ...emptyDispatch(), sampleId: samples.find(sample => sample.available > 0)?.id || '' }; setDispatch(nextDispatch); openDialog('dispatch', sampleDialogSnapshot('dispatch', form, nextDispatch, fee, receipt)); }}>{uiText("寄样")}</Button>
     </CardFooter>
-    <Dialog open={dialog === 'form'} onClose={requestClose} title={ui`为 ${version.label} 追加实物形态`} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!!formError} onClick={() => void submit('form')}>{uiText("保存形态")}</Button></>}>
+    <Dialog open={dialog === 'form'} onClose={requestClose} title={ui`为 ${version.label} 追加实物形态`} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={off || !!formError} onClick={() => void submit('form')}>{uiText("保存形态")}</Button></>}>
       {failure && dialog === 'form' && <Banner tone="bad" title={uiText("形态尚未保存")}>{uiText(failure)}</Banner>}
       <FormGrid>
         <Field label={uiText("实物形态")} required><Select value={FORMS.includes(form.form) ? form.form : ''} options={FORMS.map(value => ({ value, label: uiText(value) }))} onChange={event => { const value = event.target.value; setForm(previous => ({ ...previous, form: value, unit: value === '米样' ? '米' : '份' })); }} /></Field>
@@ -295,7 +303,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
         <Field label={uiText("颜色")}><TextInput value={form.color} placeholder={version.sampleColor || dev.values.color || ''} onChange={event => setForm(previous => ({ ...previous, color: event.target.value }))} /></Field>
       </FormGrid>
     </Dialog>
-    <Dialog open={dialog === 'dispatch'} onClose={requestClose} title={ui`从 ${version.label} 寄样`} description={uiText("确认后扣减库存")} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!!dispatchError} onClick={() => void submit('dispatch')}>{uiText("确认寄出")}</Button></>}>
+    <Dialog open={dialog === 'dispatch'} onClose={requestClose} title={ui`从 ${version.label} 寄样`} description={uiText("确认后扣减库存")} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={off || !!dispatchError} onClick={() => void submit('dispatch')}>{uiText("确认寄出")}</Button></>}>
       {qualityBlocker&&dialog==='dispatch'&&<Banner tone="warn" title={uiText(qualityBlocker)}/>}
       {failure && dialog === 'dispatch' && <Banner tone="bad" title={uiText("尚未寄出")}>{uiText(failure)}</Banner>}
       <FormGrid>
@@ -310,7 +318,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
         <Field label={uiText("用途说明")} required={dispatch.purpose!=='confirmation'} full><TextInput value={dispatch.note} onChange={event => setDispatch(previous => ({ ...previous, note: event.target.value }))} /></Field>
       </FormGrid>
     </Dialog>
-    <Dialog open={dialog === 'fee'} onClose={requestClose} title={uiText("补登寄样费")} description={fee.row ? (uiUnit(fee.row.unit) ? ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} ${uiUnit(fee.row.unit)} → ${fee.row.recipient}；只补费用，不改寄出数量。` : ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} → ${fee.row.recipient}；只补费用，不改寄出数量。`) : undefined} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} onClick={() => void submit('fee')}>{uiText("保存费用")}</Button></>}>
+    <Dialog open={dialog === 'fee'} onClose={requestClose} title={uiText("补登寄样费")} description={fee.row ? (uiUnit(fee.row.unit) ? ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} ${uiUnit(fee.row.unit)} → ${fee.row.recipient}；只补费用，不改寄出数量。` : ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} → ${fee.row.recipient}；只补费用，不改寄出数量。`) : undefined} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={off} onClick={() => void submit('fee')}>{uiText("保存费用")}</Button></>}>
       {failure && dialog === 'fee' && <Banner tone="bad" title={uiText("费用尚未保存")}>{uiText(failure)}</Banner>}
       <FormGrid>
         <Field label={uiText("寄样费")} required><TextInput inputMode="decimal" value={fee.amount} onChange={event => setFee(previous => ({ ...previous, amount: event.target.value }))} /></Field>

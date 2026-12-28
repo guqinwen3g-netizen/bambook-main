@@ -25,39 +25,51 @@ function explain(error: unknown, fallback = '密码未修改，请重试') {
   return text && !isRawProtocolError ? text : fallback;
 }
 
-function usePasswordForm(onDone: () => void | Promise<void>, currentLabel = '当前密码') {
+function usePasswordForm(onDone: () => void | Promise<void>, currentLabel = '当前密码', sessionKey?: string) {
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
   const [current, setCurrent] = React.useState(''), [next, setNext] = React.useState(''), [confirm, setConfirm] = React.useState('');
   const busyRef = React.useRef(false), mountedRef = React.useRef(true);
+  const epochRef = React.useRef(0), liveSessionRef = React.useRef(sessionKey);
+  liveSessionRef.current = sessionKey;
   React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const reset = () => { setCurrent(''); setNext(''); setConfirm(''); setError(''); };
+  React.useEffect(() => {
+    epochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    reset();
+  }, [sessionKey]);
   const submit = async () => {
     if (busyRef.current || busy) return;
     if (!current) return setError(ui`请填写${uiText(currentLabel)}`);
-    if (!passwordOk(next)) return setError(`新密码须包含字母和数字，至少 ${MIN} 位`);
-    if (next === current) return setError('新密码不能与' + currentLabel + '相同');
-    if (next !== confirm) return setError('两次输入的新密码不一致');
+    if (!passwordOk(next)) return setError(ui`新密码须包含字母和数字，至少 ${MIN} 位`);
+    if (next === current) return setError(ui`新密码不能与${uiText(currentLabel)}相同`);
+    if (next !== confirm) return setError(uiText('两次输入的新密码不一致'));
+    const boundEpoch = epochRef.current, boundSession = liveSessionRef.current;
+    const isCurrent = () => mountedRef.current && epochRef.current === boundEpoch && liveSessionRef.current === boundSession;
     busyRef.current = true; setBusy(true); setError('');
     try {
       let changed = false;
       try {
         await changePassword(current, next);
         changed = true;
-        if (!mountedRef.current) return;
+        if (!isCurrent()) return;
         reset();
       } catch (e) {
-        if (mountedRef.current) setError(explain(e));
+        if (isCurrent()) setError(explain(e));
       }
-      if (changed && mountedRef.current) {
+      if (changed && isCurrent()) {
         try {
           await onDone();
         } catch (e) {
-          if (mountedRef.current) setError(explain(e, '密码已修改，同步会话失败，请刷新页面后重试'));
+          if (isCurrent()) setError(explain(e, '密码已修改，同步会话失败，请刷新页面后重试'));
         }
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (epochRef.current === boundEpoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   const formId = React.useId();
@@ -86,7 +98,7 @@ export function ForcedPasswordChangePage() {
     } catch {
       if (mountedRef.current) setSyncNotice('登录密码已修改，但刷新登录状态未完成，请重试刷新。');
     }
-  }, firstLogin ? '初始密码' : '临时密码');
+  }, firstLogin ? '初始密码' : '临时密码', session.sessionKey);
   const doLogout = async () => {
     if (form.busy || session.signingOut) return;
     setLogoutErr('');
@@ -114,7 +126,7 @@ export function ForcedPasswordChangePage() {
         {logoutErr && !logoutUnconfirmed && <Banner variant="notice" tone="bad" title={uiText('退出未完成')}>{logoutErr}</Banner>}
         {syncNotice && <Banner variant="notice" tone="warn" title={uiText('会话待同步')} actions={<Button loading={session.refreshing} onClick={() => void session.refresh().then(() => { if (mountedRef.current) setSyncNotice(''); }).catch(() => undefined)}>{uiText('刷新状态')}</Button>}>{syncNotice}</Banner>}
         {/* The forced-password route precedes the workbench status-card host. */}
-        {form.error && <Banner variant="notice" tone="bad" title={uiText("未修改")}>{form.error}</Banner>}
+        {form.error && <Banner variant="notice" tone="bad" title={uiText("未修改")}>{uiText(form.error)}</Banner>}
         {form.fields}
         <div className="mist-row" style={{ marginTop: 4 }}><Button type="submit" form={form.formId} variant="primary" loading={form.busy} disabled={session.signingOut} data-ai-sensitive="true">{uiText("修改并继续")}</Button><Button icon={LogOut} loading={session.signingOut} disabled={form.busy || session.signingOut} data-ai-sensitive="true" onClick={() => void doLogout()}>{uiText("退出登录")}</Button></div>
       </div>
@@ -126,7 +138,8 @@ export function ChangePasswordRow() {
   useInterfaceLanguage();
   const toast = useToast(), session = useMistSession();
   const [open, setOpen] = React.useState(false);
-  const { busy, error, reset, fields, formId } = usePasswordForm(async () => { toast('登录密码已修改，其他设备已退出登录'); setOpen(false); if (session.user?.mustChangePassword) await session.refresh(); });
+  const { busy, error, reset, fields, formId } = usePasswordForm(async () => { toast('登录密码已修改，其他设备已退出登录'); setOpen(false); if (session.user?.mustChangePassword) await session.refresh(); }, '当前密码', session.sessionKey);
+  React.useEffect(() => { setOpen(false); }, [session.sessionKey]);
   return <>
     <SettingRow title={uiText("登录密码")} control={<Button size="sm" icon={KeyRound} onClick={() => { reset(); setOpen(true); }}>{uiText("修改密码")}</Button>} />
     <Dialog open={open} onClose={() => !busy && setOpen(false)} title={uiText("修改登录密码")} description={uiText("需要先验证当前密码；修改后其他设备上的登录会自动退出，当前设备保持登录。")}
@@ -148,6 +161,8 @@ export function ChangeEmailRow() {
   const [newEmail, setNewEmail] = React.useState(''), [code, setCode] = React.useState('');
   const [cooldown, setCooldown] = React.useState(0);
   const busyRef = React.useRef(false), sendingRef = React.useRef(false), mountedRef = React.useRef(true);
+  const epochRef = React.useRef(0), liveSessionRef = React.useRef(session.sessionKey);
+  liveSessionRef.current = session.sessionKey;
   React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
 
   React.useEffect(() => {
@@ -157,27 +172,41 @@ export function ChangeEmailRow() {
   }, [cooldown]);
 
   const reset = () => { setCurrentPassword(''); setNewEmail(''); setCode(''); setError(''); setInfo(''); };
+  React.useEffect(() => {
+    epochRef.current += 1;
+    busyRef.current = false;
+    sendingRef.current = false;
+    setOpen(false);
+    setBusy(false);
+    setSending(false);
+    setCooldown(0);
+    reset();
+  }, [session.sessionKey]);
 
   const sendCode = async () => {
     if (sendingRef.current || busyRef.current || sending || cooldown > 0) return;
     const email = newEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setError('请先填写有效的新邮箱');
     if (email === (session.user?.email || '').toLowerCase()) return setError('新邮箱不能与当前邮箱相同');
+    const boundEpoch = epochRef.current, boundSession = liveSessionRef.current;
+    const isCurrent = () => mountedRef.current && epochRef.current === boundEpoch && liveSessionRef.current === boundSession;
     sendingRef.current = true; setSending(true); setError(''); setInfo('');
     try {
       const r = await sendVerificationCode(email, 'change_email');
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       setInfo(r.message);
       setCooldown(Math.max(1, Math.ceil((r.cooldownMs || 60000) / 1000)));
     } catch (e: any) {
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       setError(explain(e, '验证码发送失败，请稍后重试'));
       if (typeof e?.retryAfterMs === 'number' && e.retryAfterMs > 0) {
         setCooldown(Math.max(1, Math.ceil(e.retryAfterMs / 1000)));
       }
     } finally {
-      sendingRef.current = false;
-      if (mountedRef.current) setSending(false);
+      if (epochRef.current === boundEpoch) {
+        sendingRef.current = false;
+        if (mountedRef.current) setSending(false);
+      }
     }
   };
 
@@ -187,27 +216,31 @@ export function ChangeEmailRow() {
     if (!currentPassword) return setError('请填写当前密码');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setError('请填写有效的新邮箱');
     if (!code.trim()) return setError('请填写邮箱验证码');
+    const boundEpoch = epochRef.current, boundSession = liveSessionRef.current;
+    const isCurrent = () => mountedRef.current && epochRef.current === boundEpoch && liveSessionRef.current === boundSession;
     busyRef.current = true; setBusy(true); setError('');
     try {
       let updatedEmail = '';
       try {
         updatedEmail = await changeEmail(currentPassword, email, code.trim());
-        if (!mountedRef.current) return;
+        if (!isCurrent()) return;
         setOpen(false); reset();
-        toast(`登录邮箱已换绑为 ${updatedEmail}`);
+        toast(ui`登录邮箱已换绑为 ${updatedEmail}`);
       } catch (e) {
-        if (mountedRef.current) setError(explain(e, '邮箱未换绑，请重试'));
+        if (isCurrent()) setError(explain(e, '邮箱未换绑，请重试'));
       }
-      if (updatedEmail && mountedRef.current) {
+      if (updatedEmail && isCurrent()) {
         try {
           await session.refresh();
         } catch {
-          if (mountedRef.current) toast('登录邮箱已换绑，但刷新会话未完成，请刷新页面', 'bad');
+          if (isCurrent()) toast('登录邮箱已换绑，但刷新会话未完成，请刷新页面', 'bad');
         }
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (epochRef.current === boundEpoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
 
@@ -238,20 +271,34 @@ export function ChangeEmailRow() {
 /** 设置 · 安全：退出所有设备（含当前设备），用于设备丢失或怀疑密码外泄。 */
 export function LogoutAllRow() {
   useInterfaceLanguage();
+  const session = useMistSession();
   const [open, setOpen] = React.useState(false), [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
   const busyRef = React.useRef(false), mountedRef = React.useRef(true);
+  const epochRef = React.useRef(0), liveSessionRef = React.useRef(session.sessionKey);
+  liveSessionRef.current = session.sessionKey;
   React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  React.useEffect(() => {
+    epochRef.current += 1;
+    busyRef.current = false;
+    setOpen(false);
+    setBusy(false);
+    setError('');
+  }, [session.sessionKey]);
   const submit = async () => {
     if (busyRef.current || busy) return;
+    const boundEpoch = epochRef.current, boundSession = liveSessionRef.current;
+    const isCurrent = () => mountedRef.current && epochRef.current === boundEpoch && liveSessionRef.current === boundSession;
     busyRef.current = true; setBusy(true); setError('');
     try {
       await logoutAllSessions();
-      if (mountedRef.current) setOpen(false);
+      if (isCurrent()) setOpen(false);
     } catch (e) {
-      if (mountedRef.current) setError(explain(e, '未能退出所有设备，请重试'));
+      if (isCurrent()) setError(explain(e, '未能退出所有设备，请重试'));
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (epochRef.current === boundEpoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   return <>

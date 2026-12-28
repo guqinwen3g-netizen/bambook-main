@@ -15,7 +15,7 @@ import {recoveryOtherFulfilledMinor,type ClaimRecoverySettlement} from './mistCl
  * - 工厂追偿：协商中 → 已同意（金额与方式）→ 已落实（实际扣款 / 收款凭据）；放弃追偿须负责人（aftersales:approve）且不能自批。
  * - 客户处理完、工厂补偿落实或经批准放弃，案件才能关闭。
  */
-import { MistCommandError, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, mistMoneyMinor, rebateReceiptUsedMinor } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { recoveryDeductedMinor } from './mistPayables';
 import { lcReceiptLinkedTo } from './mistLetterOfCredit';
@@ -253,6 +253,9 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
       if(row.method==='payment'||row.method==='mixed'){
         const receiptId=text(v.receiptId,'对应到账'),receipt=root.receipts.find(item=>item.id===receiptId);
         if(!receipt)fail('对应到账不存在','NOT_FOUND');
+        if(rebateReceiptUsedMinor(root,receiptId)>0){
+          fail(c.can?.('sensitive:tax_base')?'该到账已用于出口退税勾稽，不能用于工厂补偿':'该到账不能用于工厂补偿','PRECONDITION');
+        }
         const lcLink=lcReceiptLinkedTo(root,receiptId);
         if(lcLink)fail(`该到账已关联信用证 ${lcLink.lc.lcNo} 第 ${lcLink.presentation.no} 次交单，不能用于工厂补偿`,'PRECONDITION');
         if(receipt!.currency!==row.currency)fail('到账与工厂补偿币种不同');

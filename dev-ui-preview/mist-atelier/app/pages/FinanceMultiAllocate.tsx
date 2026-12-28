@@ -32,8 +32,9 @@ const multiAllocateSnapshot = (lines: Record<string, Line>, rateBasis: string, p
     payerBasis: payerBasis.trim(),
   });
 
-export function FinanceMultiAllocate({ receipt, invoices, state, busy, failure, onClearFailure, onClose, onSubmit }: { receipt: MistReceipt; invoices: MistInvoice[]; state?: MistState; busy: boolean; failure?: string; onClearFailure?: () => void; onClose: () => void; onSubmit: (command: MistCommand) => void | Promise<unknown> }) {
+export function FinanceMultiAllocate({ receipt, invoices, state, busy, inFlight, canFund = true, failure, onClearFailure, onClose, onSubmit }: { receipt: MistReceipt; invoices: MistInvoice[]; state?: MistState; busy: boolean; inFlight?: boolean; canFund?: boolean; failure?: string; onClearFailure?: () => void; onClose: () => void; onSubmit: (command: MistCommand) => void | Promise<unknown> }) {
   useInterfaceLanguage();
+  const effectiveInFlight = inFlight ?? busy;
   const [query, setQuery] = React.useState(''), [scope, setScope] = React.useState<'prefer' | 'only'>('prefer');
   const [lines, setLines] = React.useState<Record<string, Line>>({}), [rateBasis, setRateBasis] = React.useState(''), [payerBasis, setPayerBasis] = React.useState(''), [error, setError] = React.useState('');
   const initialSnapshotRef = React.useRef(multiAllocateSnapshot({}, '', ''));
@@ -54,6 +55,12 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, failure, 
     };
   }, []);
   React.useEffect(() => {
+    if (!canFund && !effectiveInFlight && !submitLockRef.current) {
+      unsaved.release();
+      onClose();
+    }
+  }, [canFund, effectiveInFlight, onClose, unsaved.release]);
+  React.useEffect(() => {
     if (prevBusyRef.current && !busy && submittedRef.current) {
       submittedRef.current = false;
       submitLockRef.current = false;
@@ -70,7 +77,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, failure, 
       unsaved.restore();
     }
   };
-  const requestClose = () => { if (!busy && !submitLockRef.current) unsaved.guard(onClose); };
+  const requestClose = () => { if (!effectiveInFlight && !submitLockRef.current) unsaved.guard(onClose); };
   const assignments = (state?.orderFunding?.assignments ?? []).filter(a => a.receiptId === receipt.id && a.state === 'active');
   const assignedOrderIds = new Set(assignments.map(a => a.orderId).filter(Boolean) as string[]);
   const assignedCustomerIds = new Set(assignments.map(a => a.customerId).filter(Boolean));
@@ -394,7 +401,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, failure, 
   ];
   return <>
     <Dialog open title={ui`核销到多张发票 · ${receipt.code}`} preserveTitle width={920} onClose={requestClose}
-      footer={<><span className="mist-note">{receiptBalanceInvalid ? uiText('余额资料无效，请刷新核对') : hasInvalidRate ? uiText('存在未填或无效汇率，请先填写有效的跨币种汇率') : hasUnavailable || !Number.isFinite(left) ? <>{uiText('到账未分配')} {fmt(receipt.remaining, 2)} {receipt.currency}</> : ui`到账未分配 ${fmt(receipt.remaining, 2)} → ${fmt(Math.max(0, left) / 100, 2)} ${receipt.currency}`}</span><span className="mist-spacer" /><Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || hasUnavailable || receiptBalanceInvalid || !chosen.length} onClick={submit}>{ui`核销 ${chosen.length} 张`}</Button></>}>
+      footer={<><span className="mist-note">{receiptBalanceInvalid ? uiText('余额资料无效，请刷新核对') : hasInvalidRate ? uiText('存在未填或无效汇率，请先填写有效的跨币种汇率') : hasUnavailable || !Number.isFinite(left) ? <>{uiText('到账未分配')} {fmt(receipt.remaining, 2)} {receipt.currency}</> : ui`到账未分配 ${fmt(receipt.remaining, 2)} → ${fmt(Math.max(0, left) / 100, 2)} ${receipt.currency}`}</span><span className="mist-spacer" /><Button disabled={effectiveInFlight} onClick={requestClose}>{uiText(busy && !effectiveInFlight ? '关闭' : '取消')}</Button><Button variant="primary" loading={effectiveInFlight} disabled={busy || !canFund || hasUnavailable || receiptBalanceInvalid || !chosen.length} onClick={submit}>{ui`核销 ${chosen.length} 张`}</Button></>}>
       <div className="mist-col" style={{ gap: 12 }}>
         {receiptBalanceInvalid && <Banner tone="bad" title={uiText('余额资料无效，请刷新核对')} />}
         {hasInvalidRate && <Banner tone="warn" title={uiText('存在未填或无效汇率')} >{uiText('请为所选跨币种发票填写大于零的有效汇率后再核销。')}</Banner>}
