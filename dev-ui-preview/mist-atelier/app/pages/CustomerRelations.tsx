@@ -18,6 +18,7 @@ import { useNav } from '../nav';
 import { fmt } from '../data';
 import { CURRENCIES, withCurrent } from '../runtime/tradeOptions';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './modules/useRevisionLock';
+import { View } from '../../../../types';
 
 export function quoteOriginStorageKey(userId: string | null | undefined, workspaceId: string | null | undefined): string | null {
   const uid = typeof userId === 'string' ? userId.trim() : '';
@@ -160,8 +161,9 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
     fields: [{ ...field('note', stage === 'lost' ? '流失原因' : '说明', 'textarea', stage === 'lost' || (stage === 'quoting' && !row.quotationIds.length)), ...(stage === 'quoting' && !row.quotationIds.length ? { hint: '未关联报价时须说明报价依据' } : {}) }], initialValues: { note: '' },
     submit: v => runWithLock({ type: 'crm.opportunity.stage', payload: { id: row.id, stage, note: text(v, 'note') } }, snap) });
   const next = (row: CrmOpportunity): CrmStage | null => row.stage === 'intent' ? 'sampling' : row.stage === 'sampling' ? 'quoting' : row.stage === 'quoting' ? 'won' : null;
-  const canDev = session ? session.hasPermission('products:write') : true;
-  const canQuote = session ? session.hasPermission('quotations:write') : true;
+  const canOpenView = (view: string) => !session?.canAccessView || session.canAccessView(view.split('/')[0] as View);
+  const canDev = session ? session.hasPermission('products:write') && canOpenView(View.Development) : true;
+  const canQuote = session ? session.hasPermission('quotations:write') && canOpenView(View.Quotations) : true;
   const approvedVersionFor = (row: CrmOpportunity) => {
     for (const devId of [...row.devIds].reverse()) {
       const dev = state.devs.find(d => d.id === devId);
@@ -207,6 +209,8 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
 }
 
 function OpportunityDetail({ row, state, customer, can, canDev, canQuote, busy, next, onEdit, onStage, onReopen, onDevelop, onQuote, onOpen }: { row: CrmOpportunity; state: MistState; customer: MistCustomer; can: boolean; canDev: boolean; canQuote: boolean; busy: boolean; next: CrmStage | null; onEdit: () => void; onStage: (stage: CrmStage) => void; onReopen: () => void; onDevelop: () => void; onQuote: () => void; onOpen: (view: string, id: string) => void }) {
+  const session = useOptionalMistSession();
+  const canOpenView = (view: string) => !session?.canAccessView || session.canAccessView(view.split('/')[0] as View);
   const open = OPEN.includes(row.stage);
   const links: CrmLink[] = [...row.devIds.map(id => ({ kind: 'development' as const, id })), ...row.quotationIds.map(id => ({ kind: 'quotation' as const, id })), ...row.orderIds.map(id => ({ kind: 'order' as const, id }))];
   const wonReason = next === 'won' && !row.orderIds.length ? '请先在编辑中关联实际订单' : '';
@@ -228,7 +232,7 @@ function OpportunityDetail({ row, state, customer, can, canDev, canQuote, busy, 
     {row.note && <p className="mist-sub" style={{ whiteSpace: 'pre-wrap' }}>{row.note}</p>}
     <section className="mist-col" style={{ gap: 6 }}>
       <span className="mist-eyebrow">{uiText("关联业务")}</span>
-      {links.length ? links.map(link => { const t = crmLinkTarget(state, customer.id, link); return <div key={link.kind + link.id} className="mist-row" style={{ gap: 8 }}><Pill>{uiText(CRM_LINK_LABEL[link.kind])}</Pill>{t ? <Button variant="quiet" size="sm" onClick={() => onOpen(t.view, t.id)}>{t.label}</Button> : <span className="mist-muted">{uiText("对象已不可用")}</span>}</div>; }) : <span className="mist-note">{uiText("尚未关联开发案、报价或订单。")}</span>}
+      {links.length ? links.map(link => { const t = crmLinkTarget(state, customer.id, link); return <div key={link.kind + link.id} className="mist-row" style={{ gap: 8 }}><Pill>{uiText(CRM_LINK_LABEL[link.kind])}</Pill>{t ? (canOpenView(t.view) ? <Button variant="quiet" size="sm" onClick={() => onOpen(t.view, t.id)}>{t.label}</Button> : <span className="mist-note">{t.label}</span>) : <span className="mist-muted">{uiText("对象已不可用")}</span>}</div>; }) : <span className="mist-note">{uiText("尚未关联开发案、报价或订单。")}</span>}
     </section>
     <section className="mist-col" style={{ gap: 6 }}>
       <span className="mist-eyebrow">{uiText("阶段记录")}</span>
@@ -238,12 +242,13 @@ function OpportunityDetail({ row, state, customer, can, canDev, canQuote, busy, 
 }
 
 export function CustomerMailPanel({ customer, state }: { customer: MistCustomer; state: MistState }) {
-  const { go } = useNav();
+  const { go } = useNav(), session = useOptionalMistSession();
+  const canOpenEmails = !session?.canAccessView || session.canAccessView(View.Emails);
   const emails = new Set(state.contacts.filter(c => c.customerId === customer.id && c.email).map(c => c.email.toLowerCase()));
   const rows = (state.email?.messages || []).filter(m => m.folder !== 'trash' && (m.links.some(link => link.kind === 'customer' && link.id === customer.id) || emails.has(m.from.address.toLowerCase()) || m.to.some(to => emails.has(to.address.toLowerCase())))).sort((a, b) => b.at.localeCompare(a.at));
   const connected = (state.email?.accounts || []).length > 0;
-  return <Card><CardHeader title={uiText("邮件")} tools={<Button size="sm" variant="quiet" icon={Mail} onClick={() => go('emails')}>{uiText("打开智能邮箱")}</Button>} />
-    <DataTable ariaLabel={uiText("客户邮件")} rows={rows} rowKey={m => m.id} onRowClick={m => go('emails', m.id)} density="comfy"
+  return <Card><CardHeader title={uiText("邮件")} tools={canOpenEmails ? <Button size="sm" variant="quiet" icon={Mail} onClick={() => go('emails')}>{uiText("打开智能邮箱")}</Button> : undefined} />
+    <DataTable ariaLabel={uiText("客户邮件")} rows={rows} rowKey={m => m.id} onRowClick={canOpenEmails ? m => go('emails', m.id) : undefined} density="comfy"
       empty={<EmptyState compact icon={Mail} title={uiText(connected ? '还没有往来邮件' : '未接入任何邮箱')} description={uiText(connected ? '在智能邮箱中把邮件关联到该客户，或为联系人填写邮箱。' : '管理员接入邮箱后，与该客户联系人的往来邮件会出现在这里。')} />}
       columns={[
         { key: 'subject', header: '主题', width: 'minmax(200px,2fr)', render: m => <div className="mist-col" style={{ gap: 2 }}><span className="mist-mail-strong" data-unread={!m.read || undefined}>{m.subject}</span><small className="mist-muted">{m.folder === 'sent' ? ui`致 ${m.to.map(to => to.name || to.address).join(interfaceLocale() === 'en-US' ? ', ' : '、')}` : m.from.name || m.from.address}</small></div> },

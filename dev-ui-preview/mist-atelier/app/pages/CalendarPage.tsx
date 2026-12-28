@@ -17,6 +17,7 @@ import { FailureNotice } from '../runtime/FailureNotice';
 import { hasVisibleFloatingDropdown, hasVisibleTooltip, isOverlayNodeVisible } from '../../../../components/mist/AiGuideOverlay';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { useImeEnterGuard } from './modules/useImeEnterGuard';
+import type { View } from '../../../../types';
 
 const dayKey = (date: Date) => businessDate(date);
 const utcDayKey = (date: Date) => `${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,'0')}-${String(date.getUTCDate()).padStart(2,'0')}`;
@@ -236,7 +237,9 @@ export function CalendarPage() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeEditing, deleteId]);
+  const canOpenTarget = (target?: MistTarget) => !target || !session.canAccessView || session.canAccessView(target.view.split('/')[0] as View);
   const link = (target:MistTarget) => {
+    if (!canOpenTarget(target)) return;
     unsaved.guard(()=>{
       const sourcePosition:SourcePosition={view:'calendar',scope:scopeKey,date:selected,mode,mineOnly};
       rememberMistSource(route,sourcePosition);
@@ -294,7 +297,7 @@ export function CalendarPage() {
     <Card>
       <CardHeader title={parseDay(selected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'})} tools={<span className="mist-muted mist-num">{ui`${events.length} 项安排`}</span>} />
       {mode==='week'?<WeekStrip days={week} value={selected} onChange={d=>{userAdjustedRef.current=true;setSelected(d);}} />:<MonthGrid selected={selected} today={dayKey(businessNow())} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={d=>{userAdjustedRef.current=true;setSelected(d);}} />}
-      {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>({time:event.time,title:isDerivedCalendarEvent(event)?(event.target?<TextLink preserveLabel onClick={()=>link(event.target!)}>{event.title}</TextLink>:<span>{event.title}</span>):<TextLink preserveLabel disabled={activeEditing!==undefined||saving||!!pending} onClick={e=>open(event,e.currentTarget)}>{event.title}</TextLink>,meta:<><span>{event.note}</span>{event.target&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>}))} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||!!pending||activeEditing!==undefined} onClick={e=>open(undefined,e.currentTarget)}>{uiText("添加日程")}</Button>} />}
+      {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>{const openable=Boolean(event.target&&canOpenTarget(event.target));return {time:event.time,title:isDerivedCalendarEvent(event)?(openable?<TextLink preserveLabel onClick={()=>link(event.target!)}>{event.title}</TextLink>:<span>{event.title}</span>):<TextLink preserveLabel disabled={activeEditing!==undefined||saving||!!pending} onClick={e=>open(event,e.currentTarget)}>{event.title}</TextLink>,meta:<><span>{event.note}</span>{openable&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>};})} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||!!pending||activeEditing!==undefined} onClick={e=>open(undefined,e.currentTarget)}>{uiText("添加日程")}</Button>} />}
     </Card>
     {activeEditing!==undefined&&<Card as="section" id="mist-calendar-editor" className="mist-section" aria-label={uiText(activeEditing?'编辑日程':'新建日程')} data-calendar-editor data-ai-guide-form="true">
       <CardHeader title={uiText(activeEditing?'编辑日程':'新建日程')} />

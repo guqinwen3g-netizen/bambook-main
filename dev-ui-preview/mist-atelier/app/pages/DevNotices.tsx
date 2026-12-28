@@ -17,7 +17,7 @@ import { downloadGeneratedBlob } from '../runtime/exportRequests';
 
 export function DevNoticeCard({ state, dev, version, busy, onGenerate, onDownload, onPrint }: {
   state: MistState; dev: MistDev; version: MistVersion; busy: boolean;
-  onGenerate: () => void; onDownload: (fileId: string) => void; onPrint: (fileId: string) => void;
+  onGenerate?: () => void; onDownload: (fileId: string) => void; onPrint: (fileId: string) => void;
 }) {
   useInterfaceLanguage();
   const workspace=useMistWorkspace(),session=useOptionalMistSession(),routeScope=useRouteScope();
@@ -40,7 +40,7 @@ export function DevNoticeCard({ state, dev, version, busy, onGenerate, onDownloa
   const blocker = developmentNoticeBlocker(state, dev, version), outdated = developmentNoticeOutdated(state, dev, version);
   return <Card id="mist-dev-notice">
     {failure&&<FailureNotice title={uiText("附件包下载失败")} detail={uiText(failure)} />}
-    <CardHeader title={uiText(title)} sub={ui`${version.label} · ${version.factory}`} tools={<Button size="sm" icon={notices.length ? RefreshCw : FileText} disabled={busy || !!blocker} title={uiText(blocker || undefined)} data-ai-sensitive="true" onClick={onGenerate}>{uiText(notices.length ? '重新生成' : '生成通知单')}</Button>} />
+    <CardHeader title={uiText(title)} sub={ui`${version.label} · ${version.factory}`} tools={onGenerate ? <Button size="sm" icon={notices.length ? RefreshCw : FileText} disabled={busy || !!blocker} title={uiText(blocker || undefined)} data-ai-sensitive="true" onClick={onGenerate}>{uiText(notices.length ? '重新生成' : '生成通知单')}</Button> : undefined} />
     {(blocker || outdated) && <div className="mist-row" style={{ padding: '0 22px 8px', gap: 8, flexWrap: 'wrap' }}>
       {outdated && <Pill tone="warn">{uiText("工厂任务已更新，可重新生成")}</Pill>}{blocker && <span className="mist-note">{uiText(blocker)}</span>}</div>}
     <div role="list" aria-label={`${version.label} ${uiText(title)}`} style={{ padding: '0 22px 14px' }}>

@@ -60,7 +60,16 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
   const expectedRevisionRef = React.useRef<number | undefined>(undefined);
   const mountedRef = React.useRef(true);
   const prevTargetRef = React.useRef({ workspaceId, sessionScope, orderId: order.id });
-  const unsaved = useUnsavedGuard({ dirty: open && reason.trim() !== '' && !working });
+  const mode: 'void' | 'cancel' | null =
+    order.replacementSource || !g || g.status === 'void' || g.status === 'cancelled' || g.cancellation?.status === 'pending'
+      ? null
+      : g.status === 'draft' || g.status === 'rejected'
+        ? 'void'
+        : g.status === 'approved'
+          ? 'cancel'
+          : null;
+  const canTerminate = Boolean(mode && !(mode === 'cancel' && orderFulfilled(state, order)));
+  const unsaved = useUnsavedGuard({ dirty: canTerminate && open && reason.trim() !== '' && !working });
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -84,9 +93,16 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
     setReason('');
     setFailure('');
   }, [workspaceId, sessionScope, order.id]);
-  if (order.replacementSource || !g || g.status === 'void' || g.status === 'cancelled' || g.cancellation?.status === 'pending') return null;
-  const mode: 'void' | 'cancel' | null = g.status === 'draft' || g.status === 'rejected' ? 'void' : g.status === 'approved' ? 'cancel' : null;
-  if (!mode || (mode === 'cancel' && orderFulfilled(state, order))) return null;
+  React.useEffect(() => {
+    if (!canTerminate && !working && !busyRef.current) {
+      expectedRevisionRef.current = undefined;
+      unsaved.release();
+      setOpen(false);
+      setReason('');
+      setFailure('');
+    }
+  }, [canTerminate, working, unsaved.release]);
+  if (!canTerminate || !mode || !g) return null;
   const blockers = mode === 'cancel' ? orderCancelBlockers(state, order) : [], changePending = g.changeDraft?.status === 'pending';
   const requestClose = () => {
     if (working || busyRef.current) return;

@@ -112,6 +112,21 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
     ? root.fulfillment.purchases.filter(item => item.groupId === p.groupId && item.state !== 'cancelled')
     : [p];
   if (groupMembers.length > 1) {
+    const primary = groupMembers[0];
+    if (primary.state !== 'approved' || primary.decision?.decision !== 'approved') return fail('合并合同内尚有未批准明细');
+    assertMistOrderApproved(root, primary.orderId);
+    const primaryRev = primary.revisionHistory?.at(-1);
+    if (!primaryRev || primaryRev.decision?.decision !== 'approved') return fail('合并合同缺少已批准版本');
+    const primarySupplier = root.market.suppliers.find(s => s.id === primaryRev.snapshot.supplierId);
+    const primaryContact = primarySupplier?.contacts?.find(item => item.primary) ?? primarySupplier?.contacts?.[0];
+    const groupContract = structuredClone(primaryRev.snapshot);
+    cleanPurchaseNote(root, primary.id, groupContract);
+    const groupSupplierInfo = {
+      name: primaryRev.snapshot.supplier,
+      address: primarySupplier?.address || '',
+      ...(primaryContact?.name ? { contact: primaryContact.name } : {}),
+      ...(primaryContact?.phone ? { phone: primaryContact.phone } : {}),
+    };
     const lines: PurchaseDocumentLine[] = [];
     let grandTotalMinor = BigInt(0);
     const orderCodes = new Set<string>();
@@ -126,8 +141,19 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
       const mLine = root.orderLines.find(l => l.id === rev.snapshot.lineId && l.orderId === mOrder?.id) as (MistOrderLine & { breakdown?: OrderLineBreakdown }) | undefined;
       if (!mOrder || !mLine) return fail('无法核对合并合同明细来源');
       const snap = structuredClone(rev.snapshot);
-      if (!snap.currency || !contract.currency || snap.currency !== contract.currency) {
+      if (!snap.currency || !groupContract.currency || snap.currency !== groupContract.currency) {
         return fail('合并合同内明细币种不一致，无法合并生成采购单据');
+      }
+      if (
+        snap.supplierId !== groupContract.supplierId
+        || snap.kind !== groupContract.kind
+        || member.domain !== primary.domain
+        || snap.terms !== groupContract.terms
+        || snap.due !== groupContract.due
+        || snap.destination !== groupContract.destination
+        || Boolean(snap.iqcRequired) !== Boolean(groupContract.iqcRequired)
+      ) {
+        return fail('合并合同内明细的供应商、类型、付款条件、交付地点、交期或来料检验要求不一致，无法合并生成采购单据');
       }
       cleanPurchaseNote(root, member.id, snap);
       const amtMinor = BigInt(purchaseLineAmountMinor(snap.quantity, snap.price));
@@ -153,17 +179,17 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
         price: snap.price,
         amount: formatMinorCents(amtMinor),
         ...(stageTerms ? { stageTerms } : {}),
-        ...(snap.note && snap.note !== contract.note ? { note: snap.note } : {}),
+        ...(snap.note && snap.note !== groupContract.note ? { note: snap.note } : {}),
       });
     }
     return {
-      purchaseId: p.id, code: p.groupCode || p.code, revision: revision.revision, templateVersion: 1, date: platformBusinessDate(ctx.now),
+      purchaseId: p.id, code: primary.groupCode || p.groupCode || primary.code, revision: revision.revision, templateVersion: 1, date: platformBusinessDate(ctx.now),
       issuer: { legalName: c.legalName, englishName: c.englishName || '', address: c.address || '', englishAddress: c.englishAddress || '', phone: c.phone || '', email: c.email || '', taxId: c.taxId || '' },
-      supplier: supplierInfo,
+      supplier: groupSupplierInfo,
       orderCode: [...orderCodes].join(' / '),
       ...(customerPos.size ? { customerPo: [...customerPos].join(' / ') } : {}),
       style: styles.size <= 3 ? [...styles].join(' / ') : `${[...styles].slice(0, 3).join(' / ')} 等 ${styles.size} 款`,
-      contract, total: formatMinorCents(grandTotalMinor), lines,
+      contract: groupContract, total: formatMinorCents(grandTotalMinor), lines,
       generatedAt: ctx.now, generatedBy: ctx.actorName, generatedById: ctx.actorId,
     };
   }

@@ -33,7 +33,7 @@ export function ConnectionList({workspaceId,endpoint}:{workspaceId:string;endpoi
   finally{if(alive.current&&serial===sequence.current)setLoading(false);}
  },[base]);
  React.useEffect(()=>{alive.current=true;void load();const timer=setInterval(()=>setClock(Date.now()),30_000);return()=>{alive.current=false;busyRef.current=false;sequence.current++;operation.current++;readAbort.current?.abort();writeAbort.current?.abort();clearInterval(timer);};},[load]);
- React.useEffect(()=>{if(!canConnect&&!busyRef.current)setAction(cur=>cur&&(cur.kind==='create'||cur.kind==='renew')?null:cur);},[canConnect]);
+ React.useEffect(()=>{if(!canConnect&&!busy&&!busyRef.current)setAction(cur=>cur&&(cur.kind==='create'||cur.kind==='renew')?null:cur);},[canConnect,busy]);
  const begin=(next:Action)=>{setFailure('');setAttempted(false);setAction(next);setIssued(null);setConfirmCloseIssued(false);};
  const close=()=>{if(busyRef.current||busy)return;operation.current++;writeAbort.current?.abort();setAction(null);setFailure('');setIssued(null);setConfirmCloseIssued(false);if(attempted)void load();};
  const dismissIssued=()=>{setConfirmCloseIssued(false);setIssued(null);setFailure('');};

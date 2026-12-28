@@ -158,7 +158,7 @@ export type MistContext = {
   sealStamp?: MistSealStamp;
   /** 服务端按本次执行时的所有者、授权成员、账号状态与业务组构建（包 A）；负责人/经手人只能从这里按账号 ID 选，缺省一律拒绝。 */
   members?: MistMemberDirectoryEntry[];
-  authority?: { supplier: Record<string,{version:number;userIds:string[]}>; /** Current server-verified professional QC transfer recipients; never accepted from a command payload. */ qcAssigneeIds?:{garment:string[];fabric:string[]}; claimReviewerId?:string; businessReviewerId?:string; businessReviewerIds?:string[]; orderReviewerIds?:{garment:string[];fabric:string[]}; orderMainApprovalSources?:Partial<Record<'garment'|'fabric',OrderMainApprovalSource>>; /** 付款申请分档审批人：服务端按申请人与各档权限重建（见 mistPayables 付款审批分档）。 */ paymentTierReviewerIds?:Partial<Record<'pay_lt5'|'pay_gt5'|'pay_new_supplier',string[]>>; /** 风险处理与审批：服务端按当前账号岗位权限与部门主管路由重建，不接受 payload。 */ risk?:{ all:boolean; orders:boolean; customers:boolean }; riskReviewerIds?:string[] };
+  authority?: { supplier: Record<string,{version:number;userIds:string[]}>; /** Current server-verified professional QC transfer recipients; never accepted from a command payload. */ qcAssigneeIds?:{garment:string[];fabric:string[]}; claimReviewerId?:string; claimReviewerIds?:string[]; businessReviewerId?:string; businessReviewerIds?:string[]; orderReviewerIds?:{garment:string[];fabric:string[]}; orderMainApprovalSources?:Partial<Record<'garment'|'fabric',OrderMainApprovalSource>>; /** 付款申请分档审批人：服务端按申请人与各档权限重建（见 mistPayables 付款审批分档）。 */ paymentTierReviewerIds?:Partial<Record<'pay_lt5'|'pay_gt5'|'pay_new_supplier',string[]>>; /** 风险处理与审批：服务端按当前账号岗位权限与部门主管路由重建，不接受 payload。 */ risk?:{ all:boolean; orders:boolean; customers:boolean }; riskReviewerIds?:string[] };
 };
 export type DevelopmentValues = {
   domain?:DevelopmentDomain; sampleForm?:string; sampleUnit?:string; targetCurrency?:string; targetUnit?:string; fabricRequirements?:FabricDevelopmentRequirements;
@@ -1648,6 +1648,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(docs.length!==1)throw new MistCommandError('PRECONDITION','未找到唯一的来源 CI，不能驳回');
       const d=docs[0],s=f.shipments.find(x=>x.id===d.shipmentId);
       if(!s||s.state==='departed'||s.state==='cancelled')throw new MistCommandError('PRECONDITION','来源出运已离港或已取消，CI 不能退回修正，请走财务更正');
+      if((f?.customs||[]).some(c=>c.shipmentId===d.shipmentId&&c.status!=='draft'))throw new MistCommandError('PRECONDITION','该出运已有非草稿报关记录，CI 不能退回修正，请先核对报关记录或走财务更正');
       if((f?.documents||[]).some(o=>o.shipmentId===d.shipmentId&&o.orderId===d.orderId&&o.type==='DFT'&&o.status==='issued'))throw new MistCommandError('PRECONDITION','该订单已有已签发汇票，请先作废对应汇票后再驳回应收');
       assertOrderFundingAfterInvoiceRemoval(state,i.id);
       Object.assign(i,{financeStatus:'rejected',financeRejectedAt:context.now,financeRejectedBy:context.actorName,financeRejectReason:reason,voidedAt:context.now,voidReason:'财务驳回：'+reason,voidedBy:context.actorName,voidSourceDocumentId:d.id,open:0},context.actorId?{financeRejectedById:context.actorId,voidedById:context.actorId}:{});

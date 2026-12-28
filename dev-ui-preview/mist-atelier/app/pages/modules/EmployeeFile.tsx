@@ -67,13 +67,13 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
     if (!busy && !submitLock.current) unsaved.guard(closeFormImmediate);
   };
   React.useEffect(() => {
-    if (!canWrite && !submitLock.current) {
+    if (!canWrite && !busy && !submitLock.current) {
       unsaved.release();
       setForm(null);
       setInitialFormSnapshot(null);
       setFormError('');
     }
-  }, [canWrite, unsaved]);
+  }, [canWrite, busy, unsaved]);
   React.useEffect(() => {
     let live = true;
     setProfile({ userId: person.id, value: null, pending: true });

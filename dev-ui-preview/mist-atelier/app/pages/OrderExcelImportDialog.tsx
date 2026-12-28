@@ -1053,10 +1053,11 @@ export function OrderExcelImportDialog({
           <div data-ai-guide="order-import.upload" data-ai-guide-label={uiText('上传订单明细表')} data-ai-guide-kind="input">
             <UploadZone
               key={pickerKey}
+              disabled={importing || parsing || !canWrite}
               title={uiText('选择或拖入 .xlsx / .xls / .csv 订单明细表')}
               accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
               multiple={false}
-              onFiles={files => void handleFiles(files)}
+              onFiles={files => { if (!importing && !parsing && canWrite) void handleFiles(files); }}
             />
           </div>
         )}

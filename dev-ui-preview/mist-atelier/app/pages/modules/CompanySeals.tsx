@@ -53,8 +53,8 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   const [initialDraftSnapshot, setInitialDraftSnapshot] = React.useState<string | null>(null);
   const [initialDisableSnapshot, setInitialDisableSnapshot] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState(''), [uploading, setUploading] = React.useState(false);
-  const draftDirty = !!draft && (uploading || (initialDraftSnapshot !== null && sealDraftSnapshot(draft) !== initialDraftSnapshot));
-  const disableDirty = !!disable && initialDisableSnapshot !== null && reason !== initialDisableSnapshot;
+  const draftDirty = Boolean(state) && !!draft && (uploading || (initialDraftSnapshot !== null && sealDraftSnapshot(draft) !== initialDraftSnapshot));
+  const disableDirty = Boolean(state) && !!disable && initialDisableSnapshot !== null && reason !== initialDisableSnapshot;
   const dirty = draftDirty || disableDirty;
   const unsaved = useUnsavedGuard({ dirty });
   const dirtyRef = React.useRef(dirty);
@@ -160,7 +160,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     return receipt;
   };
   React.useEffect(() => {
-    if (!canManage && !busyRef.current) {
+    if ((!canManage || !state) && !busyRef.current && !saving && !uploading) {
       if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
       draftRevisionRef.current = null;
       disableRevisionRef.current = null;
@@ -171,7 +171,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       setReason('');
       setFailure('');
     }
-  }, [canManage]);
+  }, [canManage, state, saving, uploading]);
   if (!state) return null;
   // 与负责人选择同一份公司名册（含公司库创建人），只能从在册成员中指定用印人。
   const seals = sealsOf(state), uses = sealUsesOf(state), members = workspaceMembers(workspace.workspace, state, session?.user);

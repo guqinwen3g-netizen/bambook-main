@@ -106,14 +106,14 @@ export function AdminApprovalAuthorities() {
     unsaved.guard(() => { setEditing(null); setInitialSnapshot(null); requestKeyRef.current = null; requestSnapshotRef.current = null; });
   };
   React.useEffect(() => {
-    if (editing?.area === 'supplier' && !supplierWriter && !submitLock.current) {
+    if (editing?.area === 'supplier' && !supplierWriter && !busy && !submitLock.current) {
       unsaved.release();
       setEditing(null);
       setInitialSnapshot(null);
       requestKeyRef.current = null;
       requestSnapshotRef.current = null;
     }
-  }, [editing, supplierWriter, unsaved]);
+  }, [editing, supplierWriter, busy, unsaved]);
   const save = async () => {
     if (!editing || busy || submitLock.current) return;
     if (editing.area === 'supplier' && !supplierWriter) return;

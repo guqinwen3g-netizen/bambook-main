@@ -10,7 +10,18 @@ import type { MarketQuotation, MarketRelation } from './mistMarket';
 import type { MistSampleRequest } from './mistSampleRequests';
 import { customerHandoverScope } from './mistHandover';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
-import { billHeld, billOpenMinor, type SupplierBill } from './mistPayables';
+import {
+  billHeld,
+  billOpenMinor,
+  purchasePrepaymentAvailableMinor,
+  settlementInvoicedMinor,
+  settlementNetMinor,
+  supplierPaymentUnallocatedMinor,
+  type PaymentRequest,
+  type SupplierBill,
+  type SupplierSettlement,
+} from './mistPayables';
+import type { MistRfq } from './mistSourcing';
 import { quotationConversionComplete } from './mistQuotationLineConversion';
 import { isCreditApplicationActive, isPendingFinanceMistInvoice, mistMoneyMinor } from './mistWorkspacePure';
 import { platformCreditEffectiveAmount } from './mistPlatform';
@@ -114,10 +125,77 @@ export function relationBusiness(state: MistState | null, r: MarketRelation) {
       sp.state === 'planned' && (sp.customerId === r.customerId || (sp.lines || []).some(l => customerOrderIds.has(l.orderId))))
     : [];
   const orderFundings = state && r.customerId
-    ? (state.orderFunding?.assignments || []).filter(a => a.state === 'active' && !!a.orderId && customerOrderIds.has(a.orderId))
+    ? (state.orderFunding?.assignments || []).filter(a => a.state === 'active' && (a.customerId === r.customerId || (!!a.orderId && customerOrderIds.has(a.orderId))))
     : [];
   const purchases = r.supplierId ? supplierOpenPurchases(state, r.supplierId) : [];
   const payableBills = r.supplierId ? supplierOpenPayableBills(state, r.supplierId) : [];
+  const payablesRoot = state
+    ? {
+        ...state,
+        payables: {
+          bills: [],
+          payments: [],
+          allocations: [],
+          plans: [],
+          requests: [],
+          settlements: [],
+          deductions: [],
+          prepaymentMoves: [],
+          reversals: [],
+          ...(state.payables || {}),
+        },
+      }
+    : null;
+  const payableSettlements: SupplierSettlement[] = payablesRoot && r.supplierId
+    ? (payablesRoot.payables.settlements || []).filter(st => {
+        if (st.supplierId !== r.supplierId) return false;
+        if (st.state === 'pending') return true;
+        if (st.state !== 'confirmed') return false;
+        try {
+          return settlementNetMinor(st) - settlementInvoicedMinor(payablesRoot, st.id) > 0;
+        } catch {
+          return true;
+        }
+      })
+    : [];
+  const payableRequests: PaymentRequest[] = payablesRoot && r.supplierId
+    ? (payablesRoot.payables.requests || []).filter(req => req.supplierId === r.supplierId && (req.state === 'pending' || req.state === 'approved'))
+    : [];
+  const supplierPrepayments: Array<{ kind: 'payment' | 'purchase'; id: string }> = [];
+  if (payablesRoot && r.supplierId) {
+    for (const pay of payablesRoot.payables.payments || []) {
+      if (pay.supplierId !== r.supplierId) continue;
+      try {
+        if (supplierPaymentUnallocatedMinor(payablesRoot, pay) > 0) {
+          supplierPrepayments.push({ kind: 'payment', id: pay.id });
+        }
+      } catch {
+        supplierPrepayments.push({ kind: 'payment', id: pay.id });
+      }
+    }
+    for (const po of state?.fulfillment?.purchases || []) {
+      if (po.supplierId !== r.supplierId) continue;
+      try {
+        if (purchasePrepaymentAvailableMinor(payablesRoot, po.id) > 0) {
+          supplierPrepayments.push({ kind: 'purchase', id: po.id });
+        }
+      } catch {
+        supplierPrepayments.push({ kind: 'purchase', id: po.id });
+      }
+    }
+  }
+  const rfqs: MistRfq[] = state && r.supplierId
+    ? (state.rfqs || []).filter(rfq =>
+        rfq.state === 'open'
+        && ((rfq.supplierIds || []).includes(r.supplierId) || (rfq.quotes || []).some(q => q.supplierId === r.supplierId)))
+    : [];
+  const supplierRecoveries: Array<{ claimId: string; recoveryId: string }> = state && r.supplierId
+    ? (state.platform?.claims || [])
+        .filter(c => c.state !== 'Closed' && c.state !== 'Cancelled')
+        .flatMap(c => (c.coordination?.recoveries || [])
+          .filter(rec => rec.supplierId === r.supplierId && (rec.state === 'Negotiating' || rec.state === 'Agreed'))
+          .map(rec => ({ claimId: c.id, recoveryId: rec.id })))
+    : [];
   return {
     orders,
     quotations,
@@ -133,8 +211,14 @@ export function relationBusiness(state: MistState | null, r: MarketRelation) {
     receivable: [...receivable.entries()],
     purchases,
     payableBills,
+    payableSettlements,
+    payableRequests,
+    supplierPrepayments,
+    rfqs,
+    supplierRecoveries,
     total: orders.length + quotations.length + opportunities.length + invoices.length + sampleRequests.length
       + devs.length + letterOfCredits.length + claims.length + credits.length + shippingPlans.length + orderFundings.length
-      + purchases.length + payableBills.length,
+      + purchases.length + payableBills.length + payableSettlements.length + payableRequests.length
+      + supplierPrepayments.length + rfqs.length + supplierRecoveries.length,
   };
 }

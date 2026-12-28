@@ -31,8 +31,10 @@ export async function mistQcTransferAuthority(db:any,actor:TokenPayload,eligible
 }
 
 /** Execution authority is rebuilt in the same DB transaction as the business command. */
-export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:string,eligibleReviewerIds?:readonly string[],options?:{orderMain?:boolean;submittedOrderMain?:SubmittedOrderMain;excludedReviewerIds?:readonly string[]}):Promise<NonNullable<MistContext['authority']>>{
+export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:string,eligibleReviewerIds?:readonly string[],options?:{orderMain?:boolean;submittedOrderMain?:SubmittedOrderMain;excludedReviewerIds?:readonly string[];inactiveRequesterId?:string}):Promise<NonNullable<MistContext['authority']>>{
   const authority:NonNullable<MistContext['authority']>={supplier:{}};
+  const inactiveRequesterId=typeof options?.inactiveRequesterId==='string'&&options.inactiveRequesterId.trim()?options.inactiveRequesterId.trim():undefined;
+  const excludedSelfId=inactiveRequesterId??actor.userId;
   if(kind==='fulfillment.qc.transfer')return authority;
   // 风险处理权：按当前账号此刻的岗位权限重建（risk:write 不限来源；否则只认本人客户/订单 + 现有订单写/客户档案写权限）。
   if(kind.startsWith('platform.risk.'))authority.risk={all:hasScope(actor,'risk:write' as any),orders:hasScope(actor,'orders:write' as any),customers:hasScope(actor,'relations:write' as any)};
@@ -41,7 +43,11 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
     const demo=String(actor.userId||'').startsWith('demo-'),single=demo?'demo-reviewer':'local-reviewer',managers=demo?['demo-reviewer']:['local-manager','local-reviewer'];
     for(const contract of ['purchase','processing'])for(const family of ['fabric','garment'])authority.supplier[`supplierCommitment.approvers.${contract}.${family}`]={version:1,userIds:demo?managers:['local-reviewer','local-manager']};
     // 本地测试审批人：原全权限审批员 + 按现有岗位持有 procurement:approve / orders:write 的业务主管测试身份。
-    authority.claimReviewerId=single;authority.businessReviewerId=single;const orderReviewers=demo?managers:['local-operator','local-reviewer','local-manager'];authority.orderReviewerIds={garment:[...orderReviewers],fabric:[...orderReviewers]};
+    authority.claimReviewerId=single===excludedSelfId?(demo?undefined:'local-manager'):single;
+    authority.claimReviewerIds=[...new Set(managers.filter(id=>id!==excludedSelfId))];
+    authority.businessReviewerId=single===excludedSelfId?(demo?undefined:'local-manager'):single;
+    authority.businessReviewerIds=[...new Set(managers.filter(id=>id!==excludedSelfId))];
+    const orderReviewers=demo?managers:['local-operator','local-reviewer','local-manager'];authority.orderReviewerIds={garment:[...orderReviewers],fabric:[...orderReviewers]};
     // 付款申请分档：业务主管岗只有 5 万元及以下档；5 万元以上与首笔付款加签由全权限审批员 / 公司管理员（总领导）办理。
     const leaders=demo?['demo-admin']:['local-reviewer'];
     authority.paymentTierReviewerIds={pay_lt5:[...managers],pay_gt5:leaders,pay_new_supplier:leaders};
@@ -232,11 +238,17 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
       if(actor.companyId && !authority.orderReviewerIds[domain].length && eligibleReviewerIds){
         const candidates:string[]=[];
         const ids=submittedSource?.mode==='organization'?submitted!.reviewerIds:eligibleReviewerIds;
-        for(const id of new Set(ids))if((orderMain||id!==actor.userId)&&await current(id,true))candidates.push(id);
+        for(const id of new Set(ids))if((orderMain||id!==excludedSelfId)&&await current(id,true))candidates.push(id);
         if(candidates.length){
           if(submittedSource?.mode==='organization'){
             // The assignment belongs to this submitted round. Head/department edits only affect new rounds;
             // membership, module permission, domain qualification and explicit overrides remain current.
+            authority.orderReviewerIds[domain].push(...candidates);
+            continue;
+          }
+          if(inactiveRequesterId&&!orderMain){
+            // 原申请人已离职/停用且非主单审批：不再沿当前操作人部门链向上查找（会误排当前操作人并锁死顶级管理员），
+            // 直接汇总本公司当前在职且具备该板块订单审批资格的候选人（已排除原申请人）。
             authority.orderReviewerIds[domain].push(...candidates);
             continue;
           }
@@ -248,7 +260,7 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
               if(authority.orderReviewerIds[domain].length)await rememberSource(domain,'organization',resolved.departmentSnapshotId);
             }else{
               const chain=(await companyRouting.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
-              for(const id of chain)if(id&&id!==actor.userId&&candidates.includes(id))authority.orderReviewerIds[domain].push(id);
+              for(const id of chain)if(id&&id!==excludedSelfId&&candidates.includes(id))authority.orderReviewerIds[domain].push(id);
             }
           }catch(error:any){if(error?.sourceFailure)throw new MistCommandError('PRECONDITION','申请人的部门归属不可核验，请联系管理员',409);if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
         }else if(submittedSource?.mode==='organization'){
@@ -277,11 +289,12 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
   // receipt records must not reload unrelated global reviewer accounts.
   if(['fulfillment.procurement.submit','fulfillment.procurement.decide','fulfillment.procurement.amend','fulfillment.procurement.amend.decide'].includes(kind)){
     const current=async(id:string,family:string,strictDomain=false)=>{
-      if(id===actor.userId)return false;
+      if(id===excludedSelfId)return false;
       if(eligibleReviewerIds&&!eligibleReviewerIds.includes(id))return false;
       const fresh=await resolveCandidatePayload(id,true);
       if(!fresh)return false;
-      return hasScope(fresh,'procurement:approve' as any)&&(strictDomain
+      const useStrict=strictDomain||Boolean(inactiveRequesterId);
+      return hasScope(fresh,'procurement:approve' as any)&&(useStrict
         ? fresh.globalBusinessScope||fresh.businessAttributes?.includes(family+'_business')
         : fresh.globalBusinessScope||fresh.departmentIds.some(deptId=>actor.departmentIds.includes(deptId)));
     };
@@ -297,24 +310,35 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
       }
       if(!userIds.length&&actor.companyId&&eligibleReviewerIds){
         const candidates:string[]=[];
-        for(const id of eligibleReviewerIds)if(id!==actor.userId&&await current(id,family,true))candidates.push(id);
+        for(const id of eligibleReviewerIds)if(id!==excludedSelfId&&await current(id,family,true))candidates.push(id);
         if(candidates.length){
-          const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:candidates});
-          try{
-            const chain=(await companyRouting.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
-            for(const id of chain)if(id&&id!==actor.userId&&candidates.includes(id))userIds.push(id);
-          }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+          if(inactiveRequesterId){
+            userIds.push(...candidates);
+          }else{
+            const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:candidates});
+            try{
+              const chain=(await companyRouting.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
+              for(const id of chain)if(id&&id!==excludedSelfId&&candidates.includes(id))userIds.push(id);
+            }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+          }
         }
       }else if(userIds.length&&actor.companyId&&eligibleReviewerIds){
         // 显式配置名单时，仍容许沿组织汇报链的更高层主管/总经理主动审批（保留原显式名单在前）。
         const candidates:string[]=[];
-        for(const id of eligibleReviewerIds)if(id!==actor.userId&&!userIds.includes(id)&&await current(id,family,true))candidates.push(id);
+        for(const id of eligibleReviewerIds)if(id!==excludedSelfId&&!userIds.includes(id)&&await current(id,family,true))candidates.push(id);
         if(candidates.length){
-          const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:[...userIds,...candidates]});
-          try{
-            const chain=(await companyRouting.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
-            for(const id of chain)if(id&&id!==actor.userId&&!userIds.includes(id)&&candidates.includes(id))userIds.push(id);
-          }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+          if(inactiveRequesterId){
+            for(const id of candidates){
+              const fresh=await resolveCandidatePayload(id,true);
+              if(fresh?.globalBusinessScope===true)userIds.push(id);
+            }
+          }else{
+            const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:[...userIds,...candidates]});
+            try{
+              const chain=(await companyRouting.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
+              for(const id of chain)if(id&&id!==excludedSelfId&&!userIds.includes(id)&&candidates.includes(id))userIds.push(id);
+            }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+          }
         }
       }
       authority.supplier[key]={version:valid?row.version:0,userIds:[...new Set(userIds)]};
@@ -322,22 +346,36 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
   }
   if(kind==='platform.claim.submit'||kind==='platform.claim.decide'){
     authority.claimReviewerId=undefined;
-    try{const reviewerId=(await routing.resolveClaimLeader(actor.userId)).reviewerId;const user=reviewerId&&reviewerId!==actor.userId?await loadUserWithRoles(db,reviewerId):null;if(user&&user.status==='active'&&!user.deletedAt){let fresh:TokenPayload|null=null;try{fresh=await buildLoadedAuthTokenPayload(db,user,actor.companyId??null);}catch(error){if(!(error instanceof CompanyAccessError))throw error;}if(fresh&&hasScope(fresh,'aftersales:approve'))authority.claimReviewerId=reviewerId;}}catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
-    if(!authority.claimReviewerId&&actor.companyId&&eligibleReviewerIds){
-      // Tenant general managers need not have the legacy ADMIN role. Require a
-      // unique, currently granted company-wide approver; department supervisors
-      // and ambiguous leadership must not become the claim leader by fallback.
-      const candidates:string[]=[];
+    authority.claimReviewerIds=[];
+    if(inactiveRequesterId&&eligibleReviewerIds){
       for(const id of new Set(eligibleReviewerIds)){
-        if(id===actor.userId)continue;
+        if(id===excludedSelfId)continue;
         const fresh=await resolveCandidatePayload(id);
-        if(fresh&&fresh.companyId===actor.companyId&&fresh.globalBusinessScope===true&&hasScope({...fresh,roles:[]},'aftersales:approve'))candidates.push(id);
+        const companyOk=!actor.companyId||fresh?.companyId===actor.companyId;
+        const isLeader=Boolean(fresh&&(fresh.globalBusinessScope===true||fresh.roles?.some(r=>['admin','owner','super_admin'].includes(String(r).toLowerCase()))));
+        if(fresh&&companyOk&&isLeader&&hasScope(fresh,'aftersales:approve'))authority.claimReviewerIds.push(id);
       }
-      if(candidates.length===1){
-        const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:candidates});
-        try{const id=(await companyRouting.resolveReviewerByDepartment(actor.userId))?.reviewerId;if(id&&candidates.includes(id))authority.claimReviewerId=id;}
-        catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+      authority.claimReviewerIds=[...new Set(authority.claimReviewerIds)];
+      authority.claimReviewerId=authority.claimReviewerIds[0];
+    }else{
+      try{const reviewerId=(await routing.resolveClaimLeader(actor.userId)).reviewerId;const user=reviewerId&&reviewerId!==excludedSelfId?await loadUserWithRoles(db,reviewerId):null;if(user&&user.status==='active'&&!user.deletedAt){let fresh:TokenPayload|null=null;try{fresh=await buildLoadedAuthTokenPayload(db,user,actor.companyId??null);}catch(error){if(!(error instanceof CompanyAccessError))throw error;}if(fresh&&hasScope(fresh,'aftersales:approve'))authority.claimReviewerId=reviewerId;}}catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+      if(!authority.claimReviewerId&&actor.companyId&&eligibleReviewerIds){
+        // Tenant general managers need not have the legacy ADMIN role. Require a
+        // unique, currently granted company-wide approver; department supervisors
+        // and ambiguous leadership must not become the claim leader by fallback.
+        const candidates:string[]=[];
+        for(const id of new Set(eligibleReviewerIds)){
+          if(id===excludedSelfId)continue;
+          const fresh=await resolveCandidatePayload(id);
+          if(fresh&&fresh.companyId===actor.companyId&&fresh.globalBusinessScope===true&&hasScope({...fresh,roles:[]},'aftersales:approve'))candidates.push(id);
+        }
+        if(candidates.length===1){
+          const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:candidates});
+          try{const id=(await companyRouting.resolveReviewerByDepartment(actor.userId))?.reviewerId;if(id&&candidates.includes(id))authority.claimReviewerId=id;}
+          catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+        }
       }
+      if(authority.claimReviewerId)authority.claimReviewerIds=[authority.claimReviewerId];
     }
   }
   // 付款申请分档：每一档先找申请人所在部门主管，主管没有该档权限时上抬到总领导；
@@ -403,23 +441,27 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
   if(kind.startsWith('platform.risk.')){
     authority.riskReviewerIds=[];
     const qualifiedRisk=async(reviewerId:string)=>{
-      if(!reviewerId||reviewerId===actor.userId)return false;
+      if(!reviewerId||reviewerId===excludedSelfId)return false;
       const fresh=await resolveCandidatePayload(reviewerId);
       return !!fresh&&hasScope(fresh,'risk:write' as any);
     };
-    try{
-      const chain=(await routing.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
-      for(const reviewerId of chain)if(await qualifiedRisk(reviewerId))authority.riskReviewerIds.push(reviewerId);
-    }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
-    if(!authority.riskReviewerIds.length&&actor.companyId&&eligibleReviewerIds){
-      const candidates:string[]=[];
-      for(const id of new Set(eligibleReviewerIds))if(await qualifiedRisk(id))candidates.push(id);
-      if(candidates.length){
-        const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:candidates});
-        try{
-          const chain=(await companyRouting.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
-          for(const reviewerId of chain)if(reviewerId&&candidates.includes(reviewerId))authority.riskReviewerIds.push(reviewerId);
-        }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+    if(inactiveRequesterId&&eligibleReviewerIds){
+      for(const id of new Set(eligibleReviewerIds))if(await qualifiedRisk(id))authority.riskReviewerIds.push(id);
+    }else{
+      try{
+        const chain=(await routing.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
+        for(const reviewerId of chain)if(await qualifiedRisk(reviewerId))authority.riskReviewerIds.push(reviewerId);
+      }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+      if(!authority.riskReviewerIds.length&&actor.companyId&&eligibleReviewerIds){
+        const candidates:string[]=[];
+        for(const id of new Set(eligibleReviewerIds))if(await qualifiedRisk(id))candidates.push(id);
+        if(candidates.length){
+          const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:candidates});
+          try{
+            const chain=(await companyRouting.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
+            for(const reviewerId of chain)if(reviewerId&&candidates.includes(reviewerId))authority.riskReviewerIds.push(reviewerId);
+          }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+        }
       }
     }
     authority.riskReviewerIds=[...new Set(authority.riskReviewerIds)];
@@ -427,23 +469,27 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
   if(kind==='market.quotation.submit'||kind==='market.quotation.decide'){
     authority.businessReviewerIds=[];
     const qualifiedQuote=async(reviewerId:string)=>{
-      if(!reviewerId||reviewerId===actor.userId)return false;
+      if(!reviewerId||reviewerId===excludedSelfId)return false;
       const fresh=await resolveCandidatePayload(reviewerId);
       return !!fresh&&hasScope(fresh,'quotations:approve' as any);
     };
-    try{
-      const resolved=await routing.resolveReviewerChainByDepartment(actor.userId);
-      for(const reviewerId of resolved.reviewerIds)if(await qualifiedQuote(reviewerId))authority.businessReviewerIds.push(reviewerId);
-    }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
-    if(!authority.businessReviewerIds.length&&actor.companyId&&eligibleReviewerIds){
-      const candidates:string[]=[];
-      for(const id of new Set(eligibleReviewerIds))if(await qualifiedQuote(id))candidates.push(id);
-      if(candidates.length){
-        const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:candidates});
-        try{
-          const chain=(await companyRouting.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
-          for(const reviewerId of chain)if(reviewerId&&candidates.includes(reviewerId))authority.businessReviewerIds.push(reviewerId);
-        }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+    if(inactiveRequesterId&&eligibleReviewerIds){
+      for(const id of new Set(eligibleReviewerIds))if(await qualifiedQuote(id))authority.businessReviewerIds.push(id);
+    }else{
+      try{
+        const resolved=await routing.resolveReviewerChainByDepartment(actor.userId);
+        for(const reviewerId of resolved.reviewerIds)if(await qualifiedQuote(reviewerId))authority.businessReviewerIds.push(reviewerId);
+      }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+      if(!authority.businessReviewerIds.length&&actor.companyId&&eligibleReviewerIds){
+        const candidates:string[]=[];
+        for(const id of new Set(eligibleReviewerIds))if(await qualifiedQuote(id))candidates.push(id);
+        if(candidates.length){
+          const companyRouting=createApprovalRoutingService({prisma:db,companyId:actor.companyId,eligibleReviewerIds:candidates});
+          try{
+            const chain=(await companyRouting.resolveReviewerChainByDepartment(actor.userId)).reviewerIds;
+            for(const reviewerId of chain)if(reviewerId&&candidates.includes(reviewerId))authority.businessReviewerIds.push(reviewerId);
+          }catch(error:any){if(error?.code!=='NO_REVIEWER_RESOLVED')throw error;}
+        }
       }
     }
     authority.businessReviewerIds=[...new Set(authority.businessReviewerIds)];

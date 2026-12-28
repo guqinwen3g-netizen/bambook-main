@@ -16,6 +16,8 @@ import { DetailBlock } from './modules/pageKit';
 import { isDomesticShipment } from '../../../../server/src/shared/mistDomesticTrade';
 import { OrderClosureHistory } from './OrderClosureHistory';
 import { shipmentStage, shipmentStageLabel } from './modules/ShipmentsPage';
+import { useOptionalMistSession } from '../runtime/auth';
+import type { View } from '../../../../types';
 
 const STATE_LABEL: Record<LineStage['state'], string> = { done: '已完成', now: '进行中', todo: '未开始', blocked: '受阻' };
 
@@ -30,6 +32,8 @@ function localizedOverShipLabel(r: OverShipRequest, unit?: string): string {
 
 export function OrderLineFulfillment({ state, order, line, go, canReadShipping = true, workspaceRevision, onCloseLine }: { state: MistState; order: MistOrder & { governance?: OrderGovernanceFields }; line: MistOrderLine; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void; canReadShipping?: boolean; workspaceRevision?: number; onCloseLine?: (reason: string, expectedRevision?: number) => Promise<unknown> }) {
   const locale = useInterfaceLanguage();
+  const session = useOptionalMistSession();
+  const canOpenView = (view: string) => !session?.canAccessView || session.canAccessView(view.split('/')[0] as View);
   const isEn = locale === 'en-US';
   const listSep = isEn ? ', ' : '、';
   const stages = lineStages(state, order, line), shipping = lineShipping(state, line);
@@ -47,7 +51,7 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   const contract = order.governance?.contract, displayUnit = uiUnit(line.unit), q = formatOrderQuantity;
   const unitSuffix = displayUnit ? ` ${displayUnit}` : '';
   const fmtQty = (n: number) => `${q(n)}${unitSuffix}`;
-  const sourceTarget = (stage: LineStage) => stage.target && (() => go(stage.target!.view, stage.target!.view === 'production-board' ? undefined : stage.target!.id, { orderLineId: line.id, ...(stage.target!.section ? { section: stage.target!.section } : {}), ...(stage.target!.view === 'production-board' ? { productionId: stage.target!.id } : {}) }));
+  const sourceTarget = (stage: LineStage) => stage.target && canOpenView(stage.target.view) ? (() => go(stage.target!.view, stage.target!.view === 'production-board' ? undefined : stage.target!.id, { orderLineId: line.id, ...(stage.target!.section ? { section: stage.target!.section } : {}), ...(stage.target!.view === 'production-board' ? { productionId: stage.target!.id } : {}) })) : undefined;
   const variance = shipping.departed
     ? `${uiText(shipping.variance > 0 ? '溢装 +' : shipping.variance < 0 ? '短装 ' : '足量 ')}${shipping.variance ? fmtQty(shipping.variance) : ''}${shipping.variancePercent !== null && shipping.variance ? `${isEn ? ' (' : '（'}${shipping.variancePercent > 0 ? '+' : ''}${shipping.variancePercent}%${isEn ? ')' : '）'}` : ''}`
     : uiText('尚未离港');

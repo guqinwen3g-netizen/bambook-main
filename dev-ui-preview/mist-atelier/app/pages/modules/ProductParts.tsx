@@ -244,7 +244,11 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     return receipt;
   };
   const canQuote=canWrite&&(!isTrim||session.hasPermission('suppliers:read'));
+  const canQuoteRef=React.useRef(canQuote);
+  canQuoteRef.current=canQuote;
+  React.useEffect(()=>{if(!canQuote&&!w.saving)setEditing(null);},[canQuote,w.saving]);
   const canSeePurchasePrice=session.hasPermission('procurement:write')||session.hasPermission('reports:admin');
+  const canOpenProcurement=!session.canAccessView||session.canAccessView('procurement' as Parameters<NonNullable<typeof session.canAccessView>>[0]);
   const purchases = (w.state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (sources.some(s => s.supplierId === p.supplierId) || p.supplierId === product.supplierId) && product.sku && (p.description || '').toLowerCase().includes(product.sku.toLowerCase()));
   const spec = (src?: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => {
     const snap = revLock.capture();
@@ -257,12 +261,18 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
           {key:'moqUnit',label:'起订量单位',requiredIf:(v:Record<string,unknown>)=>!!String(v.moq||'')},
           {key:'conditions',label:'适用条件',type:'textarea' as const},{key:'quoteFiles',label:'报价依据附件',type:'files' as const}
         ]:[]),{ key: 'note', label: '说明', type: 'textarea' }],
-      submit: v => runWithLock({ type: 'market.product.source.save', payload: { ...(isTrim?{quoteTerms:{date:String(v.quoteDate||''),unit:String(v.priceUnit||''),moqUnit:String(v.moqUnit||''),conditions:String(v.conditions||''),fileIds:moduleFileIds(v.quoteFiles)}}:{}), productId: product.id, supplierId: String(v.supplierId ?? ''), supplierCode: String(v.supplierCode ?? ''), price: String(v.price ?? ''), currency: String(v.currency ?? ''), moq: String(v.moq ?? ''), leadDays: Number(v.leadDays) || 0, note: String(v.note ?? '') } }, snap) };
+      submit: v => {
+        if (!canQuoteRef.current) throw new Error('没有维护供应来源报价的权限');
+        return runWithLock({ type: 'market.product.source.save', payload: { ...(isTrim?{quoteTerms:{date:String(v.quoteDate||''),unit:String(v.priceUnit||''),moqUnit:String(v.moqUnit||''),conditions:String(v.conditions||''),fileIds:moduleFileIds(v.quoteFiles)}}:{}), productId: product.id, supplierId: String(v.supplierId ?? ''), supplierCode: String(v.supplierCode ?? ''), price: String(v.price ?? ''), currency: String(v.currency ?? ''), moq: String(v.moq ?? ''), leadDays: Number(v.leadDays) || 0, note: String(v.note ?? '') } }, snap);
+      } };
   };
   const removeSpec = (src: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => {
     const snap = revLock.capture();
     return { title: `移除 ${name(src.supplierId)}`, submitLabel: '移除', submitVariant: 'danger', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '移除原因', type: 'textarea', required: true }],
-      submit: v => runWithLock({ type: 'market.product.source.remove', payload: { productId: product.id, supplierId: src.supplierId, reason: String(v.reason ?? '') } }, snap) };
+      submit: v => {
+        if (!canQuoteRef.current) throw new Error('没有移除供应来源的权限');
+        return runWithLock({ type: 'market.product.source.remove', payload: { productId: product.id, supplierId: src.supplierId, reason: String(v.reason ?? '') } }, snap);
+      } };
   };
   return <section className="mist-product-section" aria-label={uiText('供应来源')}>
     <CardHeader title={uiText('供应来源')} tools={canQuote ? <Button size="sm" icon={Plus} onClick={() => setEditing(spec())}>{uiText('添加')}</Button> : undefined} />
@@ -278,8 +288,8 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
       {!currentOffer.priceMasked&&terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file}/>:null;})}
     </Dialog>}
     {!!product.priceHistory?.length && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => ({ label: `${safeBusinessDate(h.at)} · ${name(h.supplierId)}`, value: h.from ? `${h.from} → ${h.to}` : h.to }))} />}
-    {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {p.supplier}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</Button>)}</div>}
-    <ModuleEditorDialog spec={editing} onClose={() => setEditing(null)} />
+    {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => canOpenProcurement ? <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {p.supplier}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</Button> : <span key={p.id} className="mist-note">{p.code} · {p.supplier}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</span>)}</div>}
+    <ModuleEditorDialog spec={canQuote ? editing : null} onClose={() => setEditing(null)} />
   </section>;
 }
 

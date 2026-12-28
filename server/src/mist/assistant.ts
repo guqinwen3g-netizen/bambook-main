@@ -2728,7 +2728,47 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       }
     };
 
+    const SOURCE_PREFIX_SCOPE: Record<string, Fact['scope']> = {
+      orders: 'orders:read',
+      invoices: 'invoices:read',
+      risks: 'risk:read',
+      claims: 'aftersales:read',
+      customers: 'relations:read',
+      quotations: 'quotations:read',
+      purchases: 'procurement:read',
+      productions: 'production:read',
+      internalDeliveries: 'orders:read',
+      samples: 'products:read',
+      shipments: 'shipments:read',
+      payableBills: ['invoices:read', 'vouchers:read'],
+      paymentRequests: ['invoices:read', 'vouchers:read'],
+      receipts: ['invoices:read', 'vouchers:read'],
+      developments: 'products:read',
+      emails: 'emails:read',
+      suppliers: 'suppliers:read',
+      products: 'products:read',
+      shippingPlans: 'shipments:read',
+      qcTasks: 'qc:read',
+      stock: 'inventory:read',
+      fabricCostStandards: 'pricing:read',
+      customs: 'customs:read',
+      exportRebate: 'tax:read',
+      bankAccounts: 'vouchers:write',
+      boms: 'bom:read',
+      pendingReviews: 'ai:chat',
+      tasks: 'ai:chat',
+      documents: 'customs:read',
+      calendar: 'ai:chat',
+    };
     const selected = requested.map(id => {
+      const sep = id.indexOf(':');
+      const prefix = sep > 0 ? id.slice(0, sep) : '';
+      const requiredScope = Object.prototype.hasOwnProperty.call(SOURCE_PREFIX_SCOPE, prefix)
+        ? SOURCE_PREFIX_SCOPE[prefix]
+        : undefined;
+      if (requiredScope && !hasFactScope(requiredScope)) {
+        deny('FORBIDDEN', '当前账号无权将所选来源用于助手', 403);
+      }
       const fact = lookupFactById(id);
       if (!fact) deny('SOURCE_NOT_FOUND', '选择的业务来源已不存在，请刷新后重选', 404);
       if (!hasFactScope(fact.scope)) deny('FORBIDDEN', '当前账号无权将所选来源用于助手', 403);

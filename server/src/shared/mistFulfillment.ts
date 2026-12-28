@@ -1209,11 +1209,17 @@ export function purchaseDeleteBlocker(root: MistState, purchase: FulfillmentPurc
     if (pay?.requests?.some(r => r.purchaseId === purchase.id)) return '该采购单已关联付款申请，不能删除';
     if (pay?.prepaymentMoves?.some(m => m.purchaseId === purchase.id || m.targetPurchaseId === purchase.id)) return '该采购单已关联预付退款或转抵记录，不能删除';
     if (root.fulfillment.purchases.some(other => other.id !== purchase.id && other.transferredFrom?.purchaseId === purchase.id)) return '该采购单已转给其他供应商，需保留原单溯源';
+    if ((root.rfqs || []).some(rfq => rfq.award?.purchaseId === purchase.id)) return '该采购单来源于比价定标记录，需保留溯源不能删除';
+    if (purchase.warehouseTransfers?.length) return '该采购单存在发往仓库流转记录，不能删除';
+    const amendIds = new Set((purchase.amendments || []).map(a => a.id));
+    if ((root.decisionSignatures || []).some(sig => sig.entityId === purchase.id || amendIds.has(sig.entityId))) return '该采购单存在已归档审批签署记录，不能删除';
     const branches = root.productions.filter(b => b.sourcePurchaseId === purchase.id);
     if (branches.length) {
         const branchIds = new Set(branches.map(b => b.id));
         if (root.fulfillment.shipments.some(sh => sh.lines.some(l => l.productionId && branchIds.has(l.productionId)))) return '该采购单关联的生产分支已有出运记录，不能删除';
+        if ((root.fulfillment.shippingPlans || []).some(pl => pl.lines.some(l => l.productionId && branchIds.has(l.productionId)))) return '该采购单关联的生产分支已关联出运计划，不能删除';
         if (root.fulfillment.productionFacts?.some(fact => branchIds.has(fact.productionId) && fact.completion)) return '该采购单关联的生产分支已有完工记录，不能删除';
+        if (root.fulfillment.qcTasks.some(t => t.source.kind === 'orderLine' && t.source.productionId && branchIds.has(t.source.productionId) && (t.dispositions?.length || 0) > 0)) return '该采购单关联的生产分支存在质量处置或扣款记录，不能删除';
     }
     return null;
 }
@@ -1302,8 +1308,20 @@ export function productionCompletionReversalBlocker(root: MistState, productionI
     if (!fact?.completion) return '尚未登记最终完工';
     const shipment = root.fulfillment.shipments.find(s => s.state !== 'cancelled' && s.lines.some(line => line.productionId === branch.id));
     if (shipment) return `生产分支已被出运单 ${shipment.code} 引用，请先取消或移出对应出运`;
-    if (branch.sourcePurchaseId && root.fulfillment.purchases.find(row => row.id === branch.sourcePurchaseId)?.warehouseTransfers?.length) return '来源采购单已有发往仓库记录，不能撤回最终完工';
-    if (branch.sourcePurchaseId && root.payables?.settlements?.some(row => row.purchaseId === branch.sourcePurchaseId && row.final && ['pending', 'confirmed'].includes(row.state))) return '来源采购单已有待复核或已确认的最终结算，请先撤回或冲回结算';
+    const plan = (root.fulfillment.shippingPlans || []).find(pl => pl.state === 'planned' && pl.lines.some(line => line.productionId === branch.id));
+    if (plan) return `生产分支已被出运计划 ${plan.code} 引用，请先取消或调整对应出运计划`;
+    if (branch.sourcePurchaseId) {
+        if (root.fulfillment.purchases.find(row => row.id === branch.sourcePurchaseId)?.warehouseTransfers?.length) return '来源采购单已有发往仓库记录，不能撤回最终完工';
+        if (root.payables?.settlements?.some(row => row.purchaseId === branch.sourcePurchaseId && row.final && ['pending', 'confirmed'].includes(row.state))) return '来源采购单已有待复核或已确认的最终结算，请先撤回或冲回结算';
+        const purchaseStocks = root.fulfillment.stock.filter(stock => stock.purchaseId === branch.sourcePurchaseId);
+        for (const stock of purchaseStocks) {
+            const receipt = stock.receiptId ? root.fulfillment.receipts.find(r => r.id === stock.receiptId) : undefined;
+            if (receipt?.reversed) continue;
+            if ((stock.reservations || []).some(r => !r.releasedAt)) return '来源采购库存批次存在未释放预留，请先释放预留后再撤回最终完工';
+            if ((root.fulfillment.stockCounts || []).some(c => c.state === 'pending' && c.lines.some(l => l.stockId === stock.id))) return '来源采购库存批次存在待审批盘点调整，请先处理盘点单后再撤回最终完工';
+            if (root.fulfillment.stockMovements.some(m => m.stockId === stock.id && !['receive', 'unlock', 'lock'].includes(m.kind))) return '来源采购库存批次已发生出库或后续流转，不能撤回最终完工';
+        }
+    }
     return null;
 }
 export function shipmentArrivalReversalBlocker(s: FulfillmentShipment): string | null {
@@ -1942,16 +1960,26 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
                     ...(first.revision ? [{ label: '送审版本', value: `V${first.revision.revision}` }] : []),
                     { label: '合并合同号', value: `${groupCode}（共 ${entries.length} 项明细）` },
                     { label: '供应商', value: first.snapshot.supplier },
-                    ...entries.map((entry, idx) => ({
-                        label: `明细 ${idx + 1}`,
-                        value: entry.snapshot
-                            ? `${entry.item.code} · ${fulfillmentSourceLabel(root, { kind: 'orderLine', orderId: entry.snapshot.orderId, lineId: entry.snapshot.lineId })} · ${entry.snapshot.description} · ${entry.snapshot.quantity} ${entry.snapshot.unit} × ${entry.snapshot.price} = ${reviewMoney(purchaseLineAmount(entry.snapshot.quantity, entry.snapshot.price))} ${entry.snapshot.currency}`
-                            : `${entry.item.code} · 原审批快照不可用`,
-                    })),
+                    ...entries.map((entry, idx) => {
+                        if (!entry.snapshot) return { label: `明细 ${idx + 1}`, value: `${entry.item.code} · 原审批快照不可用` };
+                        const stageTerms = fabricStageTermsText(entry.snapshot);
+                        const diffs = [
+                            entry.snapshot.terms !== first.snapshot!.terms ? `付款条件 ${entry.snapshot.terms}` : '',
+                            entry.snapshot.destination !== first.snapshot!.destination ? `交付地点 ${entry.snapshot.destination}` : '',
+                            entry.snapshot.due !== first.snapshot!.due ? `交期 ${entry.snapshot.due}` : '',
+                            Boolean(entry.snapshot.iqcRequired) !== Boolean(first.snapshot!.iqcRequired) ? (entry.snapshot.iqcRequired ? '需来料检验' : '免来料检验') : '',
+                            stageTerms ? `工序 ${stageTerms}` : '',
+                        ].filter(Boolean);
+                        return {
+                            label: `明细 ${idx + 1}`,
+                            value: `${entry.item.code} · ${fulfillmentSourceLabel(root, { kind: 'orderLine', orderId: entry.snapshot.orderId, lineId: entry.snapshot.lineId })} · ${entry.snapshot.description} · ${entry.snapshot.quantity} ${entry.snapshot.unit} × ${entry.snapshot.price} = ${reviewMoney(purchaseLineAmount(entry.snapshot.quantity, entry.snapshot.price))} ${entry.snapshot.currency}${diffs.length ? `（${diffs.join('；')}）` : ''}`,
+                        };
+                    }),
                     { label: '合并总金额', value: `${reviewMoney(total)} ${first.snapshot.currency}` },
                     { label: '付款条件', value: first.snapshot.terms },
                     { label: '交付地点', value: first.snapshot.destination },
                     { label: '交期', value: first.snapshot.due },
+                    ...(first.snapshot.iqcRequired ? [{ label: '来料检验', value: '入库前检验，合格后放行' }] : []),
                     ...(first.snapshot.note.trim() ? [{ label: '规格与交付要求', value: first.snapshot.note }] : []),
                 ] : [{ label: '送审快照', value: '原审批快照不可用' }],
             });
@@ -2614,6 +2642,18 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             delete fact.customerAcceptance;
             fact.revision++;
             const purchase = branch.sourcePurchaseId ? f.purchases.find(row => row.id === branch.sourcePurchaseId) : undefined;
+            if (purchase?.kind === 'processing') {
+                for (const stock of f.stock.filter(row => row.purchaseId === purchase.id && !row.pendingBranchQc && row.available > 0)) {
+                    const receipt = stock.receiptId ? f.receipts.find(r => r.id === stock.receiptId) : undefined;
+                    if (receipt?.reversed) continue;
+                    const relockQty = stock.available;
+                    stock.locked = sum([stock.locked || 0, relockQty]);
+                    stock.available = 0;
+                    stock.pendingBranchQc = true;
+                    stock.positions = [{ location: stock.location, available: 0 }];
+                    f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'lock', quantity: relockQty, location: stock.location, person: ctx.actorName, note: `撤回最终完工，加工回交成品重新锁定待终期 QC：${reason}`, at: ctx.now, actor: ctx.actorName });
+                }
+            }
             branch.pct = purchase && purchase.quantity > 0 ? Math.min(100, Math.round(purchase.received / purchase.quantity * 100)) : Math.min(branch.pct, 90);
             if (branch.col === 'qc' && branch.pct < 100) branch.col = branch.pct <= 0 ? 'cut' : 'sew';
             audit(root, ctx, 'production', branch.id, `撤回误登记最终完工（原数量 ${prior.quantity}）：${reason}`, { view: 'production-board', id: branch.id, productionId: branch.id }, notificationOwners(root, 'production', branch.id));
@@ -2794,11 +2834,21 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     f.qcTasks = f.qcTasks.filter(t => !droppedQcIds.has(t.id));
                     f.qcReports = f.qcReports.filter(r => !droppedQcIds.has(r.taskId));
                 }
+                const referencedSamples = new Set<string>();
+                for (const dev of root.devs || []) {
+                    for (const ref of dev.sampleReferences || []) if (ref.sampleId) referencedSamples.add(ref.sampleId);
+                }
+                for (const sr of root.sampleRequests || []) {
+                    for (const sh of sr.shipments || []) if (sh.sampleId) referencedSamples.add(sh.sampleId);
+                }
+                for (const task of f.qcTasks) if (task.sampleId) referencedSamples.add(task.sampleId);
                 const nextSamples: FulfillmentSample[] = [];
                 for (const sample of f.samples) {
                     if (sample.source.kind === 'orderLine' && sample.source.productionId && droppedBranches.has(sample.source.productionId)) {
-                        const hasMoves = f.sampleMovements.some(m => m.sampleId === sample.id);
-                        if (!hasMoves) continue;
+                        const keepSample = f.sampleMovements.some(m => m.sampleId === sample.id)
+                            || referencedSamples.has(sample.id)
+                            || Boolean(sample.shipmentId);
+                        if (!keepSample) continue;
                         nextSamples.push({ ...sample, source: { kind: 'orderLine', orderId: sample.source.orderId, lineId: sample.source.lineId } });
                         continue;
                     }
@@ -2836,15 +2886,18 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (!/^[A-Z]{3}$/.test(currency)) fail('采购币种须为三位英文字母');
             const currencyProblem = procurementCurrencyProblem(supplierRecord, currency);
             if (currencyProblem) fail(currencyProblem);
+            const due = day(p.due, '交期'), terms = text(p.terms, '付款条件'), destination = text(p.destination, '交付地点');
+            if (p.iqcRequired !== undefined && typeof p.iqcRequired !== 'boolean') fail('来料检验标记无效');
+            if (p.iqcRequired && p.kind !== 'material') fail('只有物料采购设置来料检验');
             if (existing?.groupId) {
                 const sibling = f.purchases.find(item => item.groupId === existing.groupId && item.id !== existing.id && item.state !== 'cancelled');
                 if (sibling && (sibling.supplierId !== supplierId || sibling.currency !== currency || sibling.kind !== p.kind || sibling.domain !== order.type))
                     fail('合并采购单内的明细须保持同一供应商、币种、采购类型与业务板块');
+                if (sibling && (sibling.terms !== terms || sibling.due !== due || sibling.destination !== destination || Boolean(sibling.iqcRequired) !== Boolean(p.iqcRequired)))
+                    fail('合并采购单内的明细须保持同一付款条件、交付地点、交期与来料检验要求');
             }
             const stageTerms = normalizeFabricStageTerms({ domain: order.type, kind: p.kind, materialKind, unit: text(p.unit, '单位') }, p.stageTerms, root.market.suppliers);
-            if (p.iqcRequired !== undefined && typeof p.iqcRequired !== 'boolean') fail('来料检验标记无效');
-            if (p.iqcRequired && p.kind !== 'material') fail('只有物料采购设置来料检验');
-            const record: FulfillmentPurchase = { id, code: existing?.code || nextPurchaseCode(f.purchases, order.type, ctx), ...(existing?.groupId ? { groupId: existing.groupId, groupCode: existing.groupCode } : {}), orderId: order.id, lineId: s.kind === 'orderLine' ? s.lineId : '', kind: p.kind, ...(materialKind?{materialKind}:{}), ...(stageTerms?{stageTerms}:{}), ...(p.iqcRequired?{iqcRequired:true}:{}), domain: order.type, supplierId, supplier, description: text(p.description, '采购内容'), quantity, unit: text(p.unit, '单位'), price, currency, due: day(p.due, '交期'), terms: text(p.terms, '付款条件'), destination: text(p.destination, '交付地点'), note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'draft', requesterId: ctx.actorId || '', createdBy: existing?.createdBy || ctx.actorName, createdAt: existing?.createdAt || ctx.now, reviewerIds: [], configVersions: {}, received: existing?.received || 0 };
+            const record: FulfillmentPurchase = { id, code: existing?.code || nextPurchaseCode(f.purchases, order.type, ctx), ...(existing?.groupId ? { groupId: existing.groupId, groupCode: existing.groupCode } : {}), orderId: order.id, lineId: s.kind === 'orderLine' ? s.lineId : '', kind: p.kind, ...(materialKind?{materialKind}:{}), ...(stageTerms?{stageTerms}:{}), ...(p.iqcRequired?{iqcRequired:true}:{}), domain: order.type, supplierId, supplier, description: text(p.description, '采购内容'), quantity, unit: text(p.unit, '单位'), price, currency, due, terms, destination, note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'draft', requesterId: ctx.actorId || '', createdBy: existing?.createdBy || ctx.actorName, createdAt: existing?.createdAt || ctx.now, reviewerIds: [], configVersions: {}, received: existing?.received || 0 };
             if (existing) {
                 Object.assign(existing, record);
                 if (!materialKind) delete existing.materialKind;
@@ -2956,6 +3009,19 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 assertMistOrderApproved(root, purchase.orderId);
                 const memberKey = `supplierCommitment.approvers.${purchase.kind === 'processing' ? 'processing' : 'purchase'}.${purchase.domain}`;
                 if (memberKey !== key) fail('合并采购单内所有明细须属于同一审批链路');
+                if (
+                    members.length > 1
+                    && (purchase.supplierId !== primary.supplierId
+                        || purchase.currency !== primary.currency
+                        || purchase.kind !== primary.kind
+                        || purchase.domain !== primary.domain
+                        || purchase.terms !== primary.terms
+                        || purchase.due !== primary.due
+                        || purchase.destination !== primary.destination
+                        || Boolean(purchase.iqcRequired) !== Boolean(primary.iqcRequired))
+                ) {
+                    fail('合并采购单内所有明细须保持同一供应商、币种、类型、付款条件、交付地点、交期与来料检验要求');
+                }
                 const stageProblem = fabricStageSubmitProblem(purchase);
                 if (stageProblem) fail(stageProblem);
                 const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
@@ -3650,6 +3716,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (s.returned) fail('本票已退回业务，请等待业务重新提交', 'CONFLICT');
             if (s.factoryHandover || s.warehouseIssues?.some(issue => !issue.reversed)) fail('已有工厂交运或仓库出库记录，请先撤回后再退回业务', 'PRECONDITION');
             if (f.documents.some(d => d.shipmentId === s.id && d.status === 'issued') || f.customs.some(c => c.shipmentId === s.id && c.status !== 'draft')) fail('已有正式单据或非草稿报关记录，不能退回业务', 'PRECONDITION');
+            if (hasActiveDomesticShipmentInvoice(root, s.id)) fail('已关联有效国内含税发票，请先驳回或作废关联发票后再退回业务', 'PRECONDITION');
             const reason = text(p.reason, '退回原因');
             const clearedPacking = f.packing.filter(a => a.shipmentId === s.id).length;
             if (clearedPacking) f.packing = f.packing.filter(a => a.shipmentId !== s.id);
@@ -4173,6 +4240,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 return { id: d.id };
             }
             if (POST_DEPARTURE_TYPES.includes(d.type) || !isOwnDocumentType(d.type)) { if (s.state === 'cancelled') fail('出运已取消'); } else requireEditableShipment(s);
+            if (['CI', 'PL'].includes(d.type) && f.customs.some(c => c.shipmentId === d.shipmentId && c.status !== 'draft'))
+                fail('该出运已有非草稿报关记录，CI/PL 不能直接作废，请先处理报关记录', 'PRECONDITION');
             if (d.type === 'CI' && f.documents.some(o => o.shipmentId === d.shipmentId && o.orderId === d.orderId && o.type === 'DFT' && o.status === 'issued'))
                 fail('该订单已有已签发汇票，请先作废对应汇票', 'PRECONDITION');
             if (d.invoiceId) {

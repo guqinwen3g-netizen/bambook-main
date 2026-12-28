@@ -574,7 +574,7 @@ case'platform.claim.updateDraft':{
 }
 case'platform.claim.submit':{
  const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.supersededById)fail('原处置已修订，请提交新处置');if(!['Draft','rejected'].includes(row.state))fail('当前处置不能提交');
- const reviewerId=c.authority?.claimReviewerId;if(!reviewerId)fail('当前未配置可核实的索赔审批人');
+ const reviewerId=c.authority?.claimReviewerId;if(!reviewerId)fail('当前未配置可核实的索赔审批人');if(reviewerId===actorId)fail('当前未配置除申请人外的可核实索赔审批人','PRECONDITION');
  const order=source(root,claim.orderId),invoice=item(root.invoices,claim.invoiceId,'发票');if(!isActiveMistInvoice(invoice)||!isRecognizedMistInvoice(invoice)||invoice.orderId!==order.id)fail('来源发票已作废、未确认应收或与订单不一致','PRECONDITION');
  if(row.kind!=='Allowance'){assertClaimReturnDispositionSupported(row.kind,row.returnDisposition);row.goodsSource=freezeGoodsSource(root,claim,row);}
  delete row.reviewDecision;delete row.decisionNote;delete row.decidedById;delete row.decidedBy;delete row.decidedAt;
@@ -584,7 +584,7 @@ case'platform.claim.submit':{
 }
 case'platform.claim.decide':{
  const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.state!=='pending')fail('处置不在待审批状态');
- const currentClaimReviewers=c.authority?.claimReviewerId?[c.authority.claimReviewerId]:[];
+ const currentClaimReviewers=c.authority?.claimReviewerIds?.length?c.authority.claimReviewerIds:(c.authority?.claimReviewerId?[c.authority.claimReviewerId]:[]);
  const effective=resolveEffectiveReviewers(row.reviewerId?[row.reviewerId]:[],currentClaimReviewers,{excludedIds:[row.requesterId]});
  if(actorId===row.requesterId||!effective.reviewerIds.includes(actorId))fail('仅当前有效的指定审批人可决定','FORBIDDEN');frozenDisposition(row);
  if(effective.fallbackActive&&row.reviewerId!==actorId)row.reviewerId=actorId;

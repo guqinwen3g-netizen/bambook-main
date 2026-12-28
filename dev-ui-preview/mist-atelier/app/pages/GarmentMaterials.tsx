@@ -7,7 +7,8 @@ import {supplierBusinessDay,supplierStatusOn} from '../../../../server/src/share
 import type {MistCommand,MistDev,MistVersion} from '../../../../server/src/shared/mistWorkspace';
 import {businessNow} from '../runtime/businessClock';
 import {useMistWorkspace} from '../runtime/workspace';
-import {useMistSession} from '../runtime/auth';
+import {useMistSession,useOptionalMistSession} from '../runtime/auth';
+import {View} from '../../../../types';
 import {useNav} from '../nav';
 import {FileName} from '../runtime/files';
 import {ModuleEditorDialog,type ModuleEditorSpec,type ModuleField,type ModuleValues} from './modules/ModuleWorkbench';
@@ -25,10 +26,11 @@ function details(values:ModuleValues):MaterialUseDetails{
     unit:String(values.unit||''),provider:values.provider as MaterialUseDetails['provider'],colorMode:values.colorMode as MaterialUseDetails['colorMode'],colorReference:String(values.colorReference||'')};
 }
 export function MaterialFacts({use}:{use:GarmentMaterialUse}){
-  const {state}=useMistWorkspace(),{go}=useNav();
+  const {state}=useMistWorkspace(),session=useOptionalMistSession(),{go}=useNav();
+  const canOpenProducts=!session?.canAccessView||session.canAccessView(View.Products);
   const q=use.offer,p=use.catalog,source=state?.market?.products?.find(s=>s.id===p.id);
   return <div className="mist-col"><Facts items={[
-    {label:use.trimTaskId?'辅料任务':'辅料档案',value:source?<TextLink onClick={()=>go('products',p.id,{detail:'full'})}>{p.sku} · {p.name}</TextLink>:p.sku+' · '+p.name},
+    {label:use.trimTaskId?'辅料任务':'辅料档案',value:source&&canOpenProducts?<TextLink onClick={()=>go('products',p.id,{detail:'full'})}>{p.sku} · {p.name}</TextLink>:p.sku+' · '+p.name},
     {label:'使用部位',value:use.position},{label:'每件用量',value:`${use.perPiece} ${uiUnit(use.unit)}`.trim()},
     {label:'选定规格',value:use.specification||p.specification||'—'},{label:'选定颜色',value:use.color||'—'},
     {label:'配色要求',value:uiText(MATERIAL_COLORS[use.colorMode])},{label:'配色参照',value:use.colorReference||'—'},
@@ -66,6 +68,10 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
   const products=(w.state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='trimming');
   const confirmedTasks=(dev.trimTasks ?? []).filter(task=>task.confirmed);
   const allowed=session.hasPermission('products:write'),stop=w.state?materialChangeBlocker(w.state,dev,version):'正在读取';
+  const canEditMaterials=allowed&&!stop;
+  const canEditMaterialsRef=React.useRef(canEditMaterials);
+  canEditMaterialsRef.current=canEditMaterials;
+  React.useEffect(()=>{if(!canEditMaterials&&!w.saving)setEditor(null);},[canEditMaterials,w.saving]);
   const write=(use?:GarmentMaterialUse)=>{
     const snap=lock.capture(),base={devId:dev.id,versionId:version.id};
     const fields:ModuleField[]=use?[]:[
@@ -100,6 +106,7 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
         return {unit:product?.unit??'',specification:product?.specification??'',color:product?.color??''};
       },
       submit:values=>{
+        if(!canEditMaterialsRef.current)throw new Error('当前不能维护本版辅料');
         const usage=details(values),id=String(values.productId||''),supplier=String(values['quote_'+id]||'');
         if (use) return runLocked({type:'development.material.edit',payload:{...base,useId:use.id,...usage}},snap);
         if (values.nature==='developed') return runLocked({type:'development.material.addDeveloped',
@@ -109,10 +116,13 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
       }});
   };
   const remove=(use:GarmentMaterialUse)=>{const snap=lock.capture();setEditor({title:'移除用料',description:use.position+' · '+use.catalog.name,submitLabel:'移除',submitVariant:'danger',fields:[],initialValues:{},
-    submit:()=>runLocked({type:'development.material.remove',payload:{devId:dev.id,versionId:version.id,useId:use.id}},snap)});};
+    submit:()=>{
+      if(!canEditMaterialsRef.current)throw new Error('当前不能移除本版辅料');
+      return runLocked({type:'development.material.remove',payload:{devId:dev.id,versionId:version.id,useId:use.id}},snap);
+    }});};
   if(!version.materialUses?.length&&(!allowed||stop))return null;
   return <Card><CardHeader title={uiText('本版辅料')} tools={allowed?<Button size="sm" disabled={!!stop} title={stop?uiText(stop):undefined} onClick={()=>write()}>{uiText('选用辅料')}</Button>:undefined}/>
     <GarmentMaterialRows rows={version.materialUses||[]} edit={allowed&&!stop?write:undefined} remove={allowed&&!stop?remove:undefined}/>
-    <ModuleEditorDialog spec={editor} onClose={()=>setEditor(null)}/>
+    <ModuleEditorDialog spec={canEditMaterials?editor:null} onClose={()=>setEditor(null)}/>
   </Card>;
 }

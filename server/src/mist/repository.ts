@@ -3688,11 +3688,11 @@ export class MistRepository {
           const review=reviews.find(task=>task.status==='pending'&&matches(task))??reviews.find(matches);
           const orderMain=input.command.type==='order.governance.submit'||input.command.type==='order.governance.decide'&&review?.id.startsWith('order:')===true;
           const submittedOrderMain=orderMain&&review?this.submittedMainReview(row,review):undefined;
-          const subject=submittedOrderMain?actor:review?await this.reviewSubjectOrFallback(db,actor,review.requesterId,{allowFallback:!orderMain&&review.kind!=='payment'}):actor;
+          const subjectInfo=submittedOrderMain?{subject:actor}:review?await this.reviewSubjectOrFallback(db,actor,review.requesterId,{allowFallback:!orderMain&&review.kind!=='payment'}):{subject:actor};
           const excludedReviewerIds = review?.kind === 'payment'
             ? [...new Set((row.state.payables?.requests?.find(r => r.id === review.entityId)?.approvals || []).map(a => a.actorId).filter(Boolean))]
             : undefined;
-          context.authority = await mistApprovalAuthority(db,subject,input.command.type,candidateIds(row),{orderMain,submittedOrderMain,...(excludedReviewerIds?.length?{excludedReviewerIds}:{})});
+          context.authority = await mistApprovalAuthority(db,subjectInfo.subject,input.command.type,candidateIds(row),{orderMain,submittedOrderMain,...(subjectInfo.inactiveRequesterId?{inactiveRequesterId:subjectInfo.inactiveRequesterId}:{}),...(excludedReviewerIds?.length?{excludedReviewerIds}:{})});
           if (review && review.status === 'pending') {
             if (input.command.type === 'fulfillment.procurement.decide' && review.entityId !== payload?.id) {
               commandSignatureEntityId = review.entityId;
@@ -4178,13 +4178,14 @@ export class MistRepository {
     try{return await buildLoadedAuthTokenPayload(db,requester,actor.companyId ?? null);}
     catch(error){if(error instanceof CompanyAccessError)fail('REQUESTER_UNAVAILABLE',`${label}当前不可核验，请联系管理员`,409);throw error;}
   }
-  private async reviewSubjectOrFallback(db:any,actor:TokenPayload,requesterId:string,opts:{allowFallback:boolean}):Promise<TokenPayload>{
-    try{return await this.reviewSubject(db,actor,requesterId);}
+  private async reviewSubjectOrFallback(db:any,actor:TokenPayload,requesterId:string,opts:{allowFallback:boolean}):Promise<{subject:TokenPayload;inactiveRequesterId?:string}>{
+    try{return {subject:await this.reviewSubject(db,actor,requesterId)};}
     catch(error){
       if(opts.allowFallback&&error instanceof MistApiError&&error.code==='REQUESTER_UNAVAILABLE'){
-        // 非主单且非资金付款审批（其余业务类）在原申请人离职/停用后允许回退至在任审批人/管理员兜底裁决（含驳回关闭），避免与账号交接形成永久循环死锁；
+        // 非主单且非资金付款审批（其余业务类）在原申请人离职/停用后允许回退至本公司在任有资格审批人兜底裁决（含驳回关闭），
+        // 通过 inactiveRequesterId 显式传递已离职原申请人 ID，避免 mistApprovalAuthority 误将当前审批人当作申请人排除或沿其部门链死锁；
         // 资金付款审批（payment）与历史缺 approvalSource 的旧主单仍严格保留 409 REQUESTER_UNAVAILABLE 门禁。
-        return actor;
+        return {subject:actor,inactiveRequesterId:requesterId};
       }
       throw error;
     }
@@ -4210,8 +4211,8 @@ export class MistRepository {
         return { ...resolveEffectiveReviewers(task.reviewerIds, current, { excludedIds: [task.requesterId] }), covered: true };
       }
       case 'claim': {
-        if (!('claimReviewerId' in authority)) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
-        const current = authority.claimReviewerId ? [authority.claimReviewerId] : [];
+        if (!('claimReviewerId' in authority) && !('claimReviewerIds' in authority)) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        const current = authority.claimReviewerIds?.length ? authority.claimReviewerIds : (authority.claimReviewerId ? [authority.claimReviewerId] : []);
         return { ...resolveEffectiveReviewers(task.reviewerIds, current, { excludedIds: [task.requesterId] }), covered: true };
       }
       case 'order': {
@@ -4293,8 +4294,8 @@ export class MistRepository {
     let authority: NonNullable<MistContext['authority']> | null | undefined = cache?.get(key);
     if (!cache?.has(key)) {
       try {
-        const subject = submittedOrderMain ? actor : await this.reviewSubjectOrFallback(db, actor, task.requesterId, { allowFallback: !orderMain && task.kind !== 'payment' });
-        authority = await mistApprovalAuthority(db, subject, type, rosterIds, { orderMain, submittedOrderMain, ...(excludedReviewerIds?.length ? { excludedReviewerIds } : {}) });
+        const subjectInfo = submittedOrderMain ? { subject: actor } : await this.reviewSubjectOrFallback(db, actor, task.requesterId, { allowFallback: !orderMain && task.kind !== 'payment' });
+        authority = await mistApprovalAuthority(db, subjectInfo.subject, type, rosterIds, { orderMain, submittedOrderMain, ...(subjectInfo.inactiveRequesterId ? { inactiveRequesterId: subjectInfo.inactiveRequesterId } : {}), ...(excludedReviewerIds?.length ? { excludedReviewerIds } : {}) });
         cache?.set(key, authority);
       } catch (error) {
         if (!options?.strictRequester && error instanceof MistApiError && error.code === 'REQUESTER_UNAVAILABLE') {
@@ -4526,7 +4527,7 @@ export class MistRepository {
         }
         const submittedOrderMain = preResolvedSubmittedMain ?? this.submittedMainReview(row, task!);
         const orderMain = task!.kind === 'order' && task!.id.startsWith('order:');
-        const subject = preResolvedAuthority ? actor : (submittedOrderMain ? actor : await this.reviewSubjectOrFallback(db, actor, task!.requesterId, { allowFallback: !orderMain && task!.kind !== 'payment' }));
+        const subjectInfo = preResolvedAuthority ? { subject: actor } : (submittedOrderMain ? { subject: actor } : await this.reviewSubjectOrFallback(db, actor, task!.requesterId, { allowFallback: !orderMain && task!.kind !== 'payment' }));
         const type=REVIEW_COMMAND_BY_KIND[task!.kind];
         // 风险申请：审批结果回到原风险记录（target.id），并精确对应本次申请（entityId）。
         const command={type,payload:task!.kind==='risk'?{id:task!.target.id,escalationId:task!.entityId,decision:input.decision,note:input.note}:{id:task!.entityId,decision:input.decision,note:input.note}} as MistCommand;
@@ -4536,7 +4537,7 @@ export class MistRepository {
         const decideExcluded = task!.kind === 'payment'
           ? [...new Set(((row.state as MistState).payables?.requests?.find(r => r.id === task!.entityId)?.approvals || []).map(a => a.actorId).filter((id): id is string => typeof id === 'string' && !!id))]
           : undefined;
-        const context=this.context(actor,row.state);context.authority=preResolvedAuthority??await mistApprovalAuthority(db,subject,type,candidateIds(row),{orderMain:task!.kind==='order'&&task!.id.startsWith('order:'),submittedOrderMain,...(decideExcluded?.length?{excludedReviewerIds:decideExcluded}:{})});
+        const context=this.context(actor,row.state);context.authority=preResolvedAuthority??await mistApprovalAuthority(db,subjectInfo.subject,type,candidateIds(row),{orderMain:task!.kind==='order'&&task!.id.startsWith('order:'),submittedOrderMain,...(subjectInfo.inactiveRequesterId?{inactiveRequesterId:subjectInfo.inactiveRequesterId}:{}),...(decideExcluded?.length?{excludedReviewerIds:decideExcluded}:{})});
         if(MIST_MEMBER_DIRECTORY_COMMANDS.includes(type))context.members=await this.memberDirectory(db,row,actor);
         let applied:ReturnType<MistContract['applyMistCommand']>;
         try { applied=this.contract.applyMistCommand(structuredClone(row.state),command,context); }

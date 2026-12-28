@@ -102,6 +102,11 @@ export function ProductPage() {
     prevEditorOpenRef.current = isOpen;
   }, [editor, routeKey]);
   const can = w.session.hasPermission('products:write');
+  const canRef = React.useRef(can);
+  canRef.current = can;
+  React.useEffect(() => {
+    if (!can && !w.saving) setEditor(null);
+  }, [can, w.saving, setEditor]);
   const canReadCost =
     w.session.hasPermission('procurement:write') ||
     w.session.hasPermission('reports:admin') ||
@@ -242,6 +247,7 @@ export function ProductPage() {
         return {};
       },
       submit: async values => {
+        if (!canRef.current) throw new Error('没有编辑数字档案的权限');
         const category = marketText(values, 'category') as MarketProduct['category'];
         const specs = Object.fromEntries(PRODUCT_SPEC_FIELDS[category].map(f => [f.key, marketText(values, 'spec_' + f.key)]));
         return runLocked({
@@ -269,6 +275,7 @@ export function ProductPage() {
       marketField('name', '产品名称', { required: true }),
     ],
     submit: async v => {
+      if (!canRef.current) throw new Error('没有新建数字档案的权限');
       const version = versions.find(x => x.id === v.versionId);
       if (!version) throw new Error('请选择一个 QC 通过或有保留通过的版本');
       const r = await runLocked({ type: 'market.product.fromVersion', payload: { devId: version.devId, versionId: version.id, sku: marketText(v, 'sku'), name: marketText(v, 'name') } });
@@ -334,6 +341,7 @@ export function ProductPage() {
             fields: [],
             initialValues: {},
             submit: async () => {
+              if (!canRef.current) throw new Error('没有修改数字档案状态的权限');
               await runLocked({ type: 'market.product.status', payload: { id: r.id, status: nextStatus } });
             },
           });
@@ -360,5 +368,5 @@ export function ProductPage() {
       <MarketAttachments kind="product" row={r} locked={!can || r.status === 'archived'} />
       <MarketHistory id={r.id} />
     </>}
-  /></div>{editor && <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />}</>;
+  /></div>{can && editor && <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />}</>;
 }

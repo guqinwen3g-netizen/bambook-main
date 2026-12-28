@@ -157,9 +157,45 @@ export function scopedVisibility(state: MistState, scope: MistDataScope, include
     }
   }
   for (const row of get(state, 'platform.boms')) if (!row.orderId && row.devId && devs.has(row.devId)) add('platform.boms', row.id);
-  // 客户跟进与对账单：本人跟进的客户，或可见业务所属的客户。
+  // 客户跟进、客户级风险与对账单：与 Wave U2 保持同一收口——仅本人客户、小组显式授权客户、授权商机、
+  // 已批准订单（或无 governance 历史订单）与已批准/已发送/已接受报价解锁客户级记录；
+  // 仅在只读投影（includeReadonly === true）中，允许可见有效订单引用的上游开发案解锁其客户只读风险，
+  // 禁止借自建未批草稿订单、未批报价或无关开发案越权读取他客风险与对账单。
   const customers = new Set(ownedCustomers);
-  for (const path of ['crm.opportunities', 'devs', 'market.quotations', 'orders'] as const) for (const row of get(state, path)) if (out.get(path)!.has(row.id) && row.customerId) customers.add(row.customerId);
+  for (const team of (state.teamScopes ?? []) as MistTeamScope[]) {
+    if (!teams.has(team.teamId)) continue;
+    for (const cond of team.conditions ?? []) {
+      if (typeof cond.customerId === 'string' && cond.customerId) customers.add(cond.customerId);
+    }
+  }
+  for (const row of get(state, 'crm.opportunities')) {
+    if (out.get('crm.opportunities')!.has(row.id) && row.customerId) customers.add(row.customerId);
+  }
+  const approvedVisibleOrders = new Set<string>();
+  for (const row of get(state, 'orders')) {
+    if (out.get('orders')!.has(row.id) && (!row.governance || row.governance.status === 'approved')) {
+      approvedVisibleOrders.add(row.id);
+      if (row.customerId) customers.add(row.customerId);
+    }
+  }
+  for (const row of get(state, 'market.quotations')) {
+    if (out.get('market.quotations')!.has(row.id) && row.customerId && (row.approval?.status === 'approved' || row.status === 'Sent' || row.status === 'Accepted')) {
+      customers.add(row.customerId);
+    }
+  }
+  if (includeReadonly && approvedVisibleOrders.size > 0) {
+    const referencedDevIds = new Set<string>();
+    for (const row of get(state, 'orders')) {
+      if (approvedVisibleOrders.has(row.id) && typeof row.sourceDevId === 'string' && row.sourceDevId) referencedDevIds.add(row.sourceDevId);
+    }
+    for (const line of state.orderLines ?? []) {
+      const sourceDevId = (line as { sourceDevId?: unknown }).sourceDevId;
+      if (approvedVisibleOrders.has(line.orderId) && typeof sourceDevId === 'string' && sourceDevId) referencedDevIds.add(sourceDevId);
+    }
+    for (const row of get(state, 'devs')) {
+      if (devs.has(row.id) && referencedDevIds.has(row.id) && row.customerId) customers.add(row.customerId);
+    }
+  }
   // Customer / relation / orderless-invoice risks have no orderId. Follow their actual customer business
   // or visible source invoice, not the shared relation directory or a freely assigned risk owner.
   const knownCustomers = new Set((state.customers ?? []).map(row => row.id));
@@ -670,6 +706,124 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
     }
     if (typeof payload.sourceOrderId === 'string' && payload.sourceOrderId && !visibleOrders?.has(payload.sourceOrderId)) {
       return { path: 'orders', id: payload.sourceOrderId };
+    }
+    return null;
+  }
+  if (type === 'lc.save') {
+    const visibleOrders = scopedVisibility(state, scope, false).get('orders')!;
+    const orderIds = Array.isArray(payload.input?.orderIds) ? payload.input.orderIds : [];
+    for (const oid of orderIds) {
+      if (typeof oid === 'string' && oid && !visibleOrders.has(oid)) return { path: 'orders', id: oid };
+    }
+    return null;
+  }
+  if (type.startsWith('lc.')) {
+    const visible = scopedVisibility(state, scope, false);
+    const visibleOrders = visible.get('orders')!;
+    if (typeof payload.id === 'string' && payload.id) {
+      const lc = (state.letterOfCredits ?? []).find((row: any) => row?.id === payload.id);
+      if (!lc || !Array.isArray(lc.orderIds) || !lc.orderIds.length || !lc.orderIds.every((oid: any) => typeof oid === 'string' && visibleOrders.has(oid))) {
+        return { path: 'letterOfCredits', id: payload.id };
+      }
+    }
+    if (type === 'lc.present' && typeof payload.shipmentId === 'string' && payload.shipmentId && !isShipmentFullyOwned(state, visibleOrders, payload.shipmentId)) {
+      return { path: 'fulfillment.shipments', id: payload.shipmentId };
+    }
+    if (type === 'lc.receipt.link' && typeof payload.receiptId === 'string' && payload.receiptId) {
+      if (!visible.get('receipts')?.has(payload.receiptId) || partialReceipt(state, visible, payload.receiptId).partial) {
+        return { path: 'receipts', id: payload.receiptId };
+      }
+    }
+    return null;
+  }
+  if (type.startsWith('fulfillment.shipments.')) {
+    const visible = scopedVisibility(state, scope, false);
+    const visibleOrders = visible.get('orders')!;
+    if (type === 'fulfillment.shipments.sourceTerms') {
+      if (typeof payload.orderId === 'string' && payload.orderId && !visibleOrders.has(payload.orderId)) {
+        return { path: 'orders', id: payload.orderId };
+      }
+      return null;
+    }
+    if (type === 'fulfillment.shipments.save') {
+      if (typeof payload.id === 'string' && payload.id && !isShipmentFullyOwned(state, visibleOrders, payload.id)) {
+        return { path: 'fulfillment.shipments', id: payload.id };
+      }
+      if (Array.isArray(payload.lines)) {
+        for (const line of payload.lines) {
+          if (typeof line?.orderId === 'string' && line.orderId && !visibleOrders.has(line.orderId)) {
+            return { path: 'orders', id: line.orderId };
+          }
+        }
+      }
+      if (typeof payload.planId === 'string' && payload.planId && !visible.get('fulfillment.shippingPlans')?.has(payload.planId)) {
+        return { path: 'fulfillment.shippingPlans', id: payload.planId };
+      }
+      return null;
+    }
+    if (typeof payload.id === 'string' && payload.id && !isShipmentFullyOwned(state, visibleOrders, payload.id)) {
+      return { path: 'fulfillment.shipments', id: payload.id };
+    }
+    return null;
+  }
+  if (type === 'funding.assign' || type === 'funding.release') {
+    const visible = scopedVisibility(state, scope, false);
+    const visibleOrders = visible.get('orders')!;
+    const visibleAssignments = visible.get('orderFunding.assignments')!;
+    if (type === 'funding.release') {
+      if (typeof payload.id === 'string' && payload.id) {
+        const assignment = (state.orderFunding?.assignments ?? []).find((row: any) => row?.id === payload.id);
+        if (!assignment || !visibleAssignments.has(assignment.id) || (assignment.orderId && !visibleOrders.has(assignment.orderId))) {
+          return { path: 'orderFunding.assignments', id: payload.id };
+        }
+      }
+      return null;
+    }
+    if (typeof payload.id === 'string' && payload.id && !visibleAssignments.has(payload.id)) {
+      return { path: 'orderFunding.assignments', id: payload.id };
+    }
+    if (typeof payload.orderId === 'string' && payload.orderId) {
+      if (!visibleOrders.has(payload.orderId)) return { path: 'orders', id: payload.orderId };
+    } else {
+      return { path: 'orderFunding.assignments', id: String(payload.id || payload.receiptId || 'customer-balance') };
+    }
+    if (typeof payload.receiptId === 'string' && payload.receiptId) {
+      if (!visible.get('receipts')?.has(payload.receiptId) || partialReceipt(state, visible, payload.receiptId).partial) {
+        return { path: 'receipts', id: payload.receiptId };
+      }
+    }
+    return null;
+  }
+  if (type === 'finance.reconcile' || type === 'finance.acceptSuggestions') {
+    const visible = scopedVisibility(state, scope, false);
+    const visibleReceipts = visible.get('receipts')!;
+    const visibleInvoices = visible.get('invoices')!;
+    if (type === 'finance.acceptSuggestions') {
+      const ids = Array.isArray(payload.receiptIds) ? payload.receiptIds : [];
+      for (const rid of ids) {
+        if (typeof rid === 'string' && rid && (!visibleReceipts.has(rid) || partialReceipt(state, visible, rid).partial)) {
+          return { path: 'receipts', id: rid };
+        }
+      }
+      return null;
+    }
+    if (typeof payload.receiptId === 'string' && payload.receiptId) {
+      if (!visibleReceipts.has(payload.receiptId) || partialReceipt(state, visible, payload.receiptId).partial) {
+        return { path: 'receipts', id: payload.receiptId };
+      }
+    }
+    const resolveInv = (ref: unknown) => {
+      if (typeof ref !== 'string' || !ref.trim()) return undefined;
+      return (state.invoices ?? []).find(v => v.id === ref)
+        || (state.invoices ?? []).find(v => v.code === ref && !v.voidedAt)
+        || (state.invoices ?? []).find(v => v.code === ref);
+    };
+    const refs = Array.isArray(payload.lines) ? payload.lines.map((l: any) => l?.invoiceId) : [payload.invoiceId];
+    for (const ref of refs) {
+      if (typeof ref === 'string' && ref.trim()) {
+        const inv = resolveInv(ref);
+        if (!inv || !visibleInvoices.has(inv.id)) return { path: 'invoices', id: inv?.id ?? ref };
+      }
     }
     return null;
   }

@@ -68,13 +68,46 @@ export function isDirectIqcTaskPassed(state: MistState, task: FulfillmentQcTask)
 }
 export type LineShipping = { ordered: number; planned: number; departed: number; variance: number; variancePercent: number | null; shipments: Array<{ id: string; code: string; quantity: number; state: string; plannedDate: string; arrival?: string; delivered?: string }> };
 
+const QTY_SCALE = 10000;
+const toScaledQty = (value: number) => Number.isFinite(value) ? Math.round(value * QTY_SCALE) : 0;
+export const isLineDepartedComplete = (departed: number, ordered: number) => toScaledQty(departed) >= toScaledQty(ordered);
+
 const num = (value: number) => Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
 const tidyCaption = (text: string) => text.replace(/\s+·/g, ' ·').replace(/\s{2,}/g, ' ').trim();
 
 export function lineShipping(state: MistState, line: MistOrderLine): LineShipping {
-  const shipments = (state.fulfillment?.shipments || []).filter(shipment => shipment.state !== 'cancelled').map(shipment => ({ id: shipment.id, code: shipment.code, state: shipment.state, plannedDate: shipment.plannedDate, arrival: shipment.arrival?.at, delivered: shipment.delivered?.at, quantity: shipment.lines.filter(row => row.lineId === line.id).reduce((sum, row) => sum + row.quantity, 0) })).filter(row => row.quantity > 0);
-  const planned = shipments.reduce((sum, row) => sum + row.quantity, 0), departed = shipments.filter(row => row.state === 'departed').reduce((sum, row) => sum + row.quantity, 0);
-  return { ordered: line.qty, planned, departed, variance: departed - line.qty, variancePercent: line.qty > 0 && departed > 0 ? Math.round((departed - line.qty) / line.qty * 1000) / 10 : null, shipments };
+  const shipments = (state.fulfillment?.shipments || [])
+    .filter(shipment => shipment.state !== 'cancelled')
+    .map(shipment => {
+      const qtyScaled = shipment.lines
+        .filter(row => row.lineId === line.id)
+        .reduce((sum, row) => sum + toScaledQty(row.quantity), 0);
+      return {
+        id: shipment.id,
+        code: shipment.code,
+        state: shipment.state,
+        plannedDate: shipment.plannedDate,
+        arrival: shipment.arrival?.at,
+        delivered: shipment.delivered?.at,
+        quantity: qtyScaled / QTY_SCALE,
+        qtyScaled,
+      };
+    })
+    .filter(row => row.qtyScaled > 0);
+  const plannedScaled = shipments.reduce((sum, row) => sum + row.qtyScaled, 0);
+  const departedScaled = shipments.filter(row => row.state === 'departed').reduce((sum, row) => sum + row.qtyScaled, 0);
+  const orderedScaled = toScaledQty(line.qty);
+  const planned = plannedScaled / QTY_SCALE;
+  const departed = departedScaled / QTY_SCALE;
+  const variance = (departedScaled - orderedScaled) / QTY_SCALE;
+  return {
+    ordered: line.qty,
+    planned,
+    departed,
+    variance,
+    variancePercent: orderedScaled > 0 && departedScaled > 0 ? Math.round((departedScaled - orderedScaled) / orderedScaled * 1000) / 10 : null,
+    shipments: shipments.map(({ qtyScaled: _qtyScaled, ...rest }) => rest),
+  };
 }
 
 export function lineStages(state: MistState, order: MistOrder, line: MistOrderLine): LineStage[] {
@@ -156,7 +189,7 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
     const allArrived = departedShipments.length > 0 && departedShipments.every(row => !!row.arrival);
     let directFinal: LineStage = !ship.planned
       ? { key: 'shipment', label: '出运', state: 'todo', caption: '未排出运' }
-      : ship.departed >= line.qty
+      : isLineDepartedComplete(ship.departed, line.qty)
         ? { key: 'shipment', label: '出运', state: 'done', caption: allDelivered ? tidyCaption(ui`客户已签收 ${num(ship.departed)} ${unit}`) : allArrived ? tidyCaption(ui`已到港 ${num(ship.departed)} ${unit}`) : tidyCaption(ui`已离港 ${num(ship.departed)} / ${num(line.qty)} ${unit}`), target: { view: 'shipments', id: ship.shipments[0].id } }
         : { key: 'shipment', label: '出运', state: 'now', caption: tidyCaption(ui`已离港 ${num(ship.departed)} / ${num(line.qty)} ${unit}`), target: { view: 'shipments', id: ship.shipments[0].id } };
     if (order.governance?.contract.kind === 'internal') {
@@ -261,7 +294,7 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
     : { key: 'completion', label: fabric ? '完工' : '完工登记', state: facts.length === jobs.length ? 'done' : 'now', caption: tidyCaption(isEn ? `${num(done)} ${unit} completed` : `${num(done)} ${unit} 已完工`) };
   const ship = lineShipping(state, line);
   const preShipPending = (() => {
-    if (!jobs.length || ship.departed >= line.qty) return null;
+    if (!jobs.length || isLineDepartedComplete(ship.departed, line.qty)) return null;
     if (fabric && isOrderLineSampleRoleRequired('fabric', line.sampleGate, 'head')) {
       const headPending = jobs.flatMap(job => productionSampleRequirements(state, job, 'head')).find(row => !row.ok);
       if (headPending) return { roleLabel: '匹头样', req: headPending };
@@ -276,7 +309,7 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
   const allArrived = departedShipments.length > 0 && departedShipments.every(row => !!row.arrival);
   const shipment: LineStage = !ship.planned
     ? { key: 'shipment', label: '出运', state: 'todo', caption: completion.state === 'done' && preShipPending ? (isEn ? `Awaiting ${uiText(preShipPending.roleLabel)} (${uiText(preShipPending.req.reason)})` : `待${preShipPending.roleLabel}（${preShipPending.req.reason}）`) : uiText('未排出运'), target: completion.state === 'done' && preShipPending ? (preShipPending.req.taskId ? { view: 'qc-workbench', id: preShipPending.req.taskId } : { view: 'samples', id: preShipPending.req.sampleId }) : undefined }
-    : ship.departed >= line.qty
+    : isLineDepartedComplete(ship.departed, line.qty)
       ? { key: 'shipment', label: '出运', state: 'done', caption: allDelivered ? tidyCaption(ui`客户已签收 ${num(ship.departed)} ${unit}`) : allArrived ? tidyCaption(ui`已到港 ${num(ship.departed)} ${unit}`) : tidyCaption(ui`已离港 ${num(ship.departed)} / ${num(line.qty)} ${unit}`), target: { view: 'shipments', id: ship.shipments[0].id } }
       : { key: 'shipment', label: '出运', state: 'now', caption: preShipPending ? tidyCaption(isEn ? `Scheduled ${num(ship.planned)} ${unit} · awaiting ${uiText(preShipPending.roleLabel)}` : `已排 ${num(ship.planned)} ${unit} · 待${preShipPending.roleLabel}`) : tidyCaption(ui`已离港 ${num(ship.departed)} / ${num(line.qty)} ${unit}`), target: { view: 'shipments', id: ship.shipments[0].id } };
   let finalStage=shipment;

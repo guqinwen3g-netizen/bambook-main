@@ -19,6 +19,7 @@ import { FileName } from '../../runtime/files';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { View } from '../../../../../types';
 
 export type MailFolder = 'inbox' | 'drafts' | 'outbox' | 'sent' | 'archive' | 'trash';
 export type MailView = 'unread' | 'starred' | 'important' | 'followup' | 'unlinked';
@@ -343,17 +344,17 @@ export function EmailsPage() {
     if (!can) {
       setSelecting(false);
       setChosen([]);
-      if (!confirmSendingRef.current) {
+      if (!confirmSending && !confirmSendingRef.current) {
         composeGuardRef.current?.release();
         setCompose(null);
         setPendingSend(null);
       }
-      if (!retryLockRef.current) setConfirmResend(null);
-      if (!deleteDraftLockRef.current) { draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }
-      if (!purgeLockRef.current) { purgeRevisionRef.current = undefined; setPurging(false); }
-      if (!followUpLockRef.current) { followUpRevisionRef.current = undefined; setFollowUp(null); }
+      if (!retryLockRef.current && !saving) setConfirmResend(null);
+      if (!deleteDraftLockRef.current && !saving) { draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }
+      if (!purgeLockRef.current && !saving) { purgeRevisionRef.current = undefined; setPurging(false); }
+      if (!followUpLockRef.current && !saving) { followUpRevisionRef.current = undefined; setFollowUp(null); }
     }
-  }, [can]);
+  }, [can, confirmSending, saving]);
   const confirmSend = async () => {
     const p = pendingSend; if (!can || !p || confirmSendingRef.current) return;
     const token = Symbol('confirmSend');
@@ -677,12 +678,13 @@ export function EmailsPage() {
       if (deleteDraftLockRef.current === token) deleteDraftLockRef.current = null;
     }
   };
+  const canOpenView = (view: string) => !session.canAccessView || session.canAccessView(view.split('/')[0] as View);
   const detail = selected && state
     ? selected.kind === 'draft'
       ? <DraftDetail draft={selected.draft} state={state} can={can} locked={locked} onEdit={() => editDraft(selected.draft)} onDelete={() => void deleteDraft(selected.id)} onSend={() => sendDraft(selected.draft)} />
       : selected.kind === 'send'
         ? <SendDetail send={selected.send} state={state} can={can} me={me} locked={locked} onRetry={row => void retrySend(row)} onVerify={row => void verifySend(row)} onConfirmResend={setConfirmResend} />
-        : <MessageDetail message={selected.message} state={state} can={can} locked={locked} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={(view, id) => go(view, id)} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFailure(''); setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
+        : <MessageDetail message={selected.message} state={state} can={can} locked={locked} canOpenView={canOpenView} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={(view, id) => { if (canOpenView(view)) go(view, id); }} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFailure(''); setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
     : <div className="mist-mail-read-empty"><EmptyState icon={MailOpen} title={uiText(rows.length ? '选择一封邮件阅读' : '没有可阅读的邮件')} description={loading ? uiText('正在读取邮箱') : undefined} compact /></div>;
   const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose', openedRevision: validRevision(compose.openedRevision ?? currentRevision) }); };
   const saveDraft = async (input: EmailDraftInput, id?: string, expectedCompose?: Compose) => {
@@ -773,8 +775,8 @@ export function EmailsPage() {
   </div>;
 }
 
-function MessageDetail({ message: m, state, can, locked, getLastExecFailure, exec, onOpen, onRespond, onFollowUp, onDownload }: {
-  message: EmailMessage; state: MistState; can: boolean; locked: boolean; getLastExecFailure?: () => { seq: number; message: string }; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
+function MessageDetail({ message: m, state, can, locked, canOpenView, getLastExecFailure, exec, onOpen, onRespond, onFollowUp, onDownload }: {
+  message: EmailMessage; state: MistState; can: boolean; locked: boolean; canOpenView: (view: string) => boolean; getLastExecFailure?: () => { seq: number; message: string }; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
 }) {
   const locale = useInterfaceLanguage();
   const listSep = locale === 'en-US' ? ', ' : '、';
@@ -854,7 +856,7 @@ function MessageDetail({ message: m, state, can, locked, getLastExecFailure, exe
       {m.links.length ? <div className="mist-col" style={{ gap: 6 }}>{m.links.map(row => {
         const t = emailLinkTarget(state, row), submitted = m.submissions.some(s => linkKey(s.link) === linkKey(row));
         return <div key={linkKey(row)} className="mist-row mist-mail-link">
-          <Pill>{uiText(EMAIL_LINK_LABEL[row.kind])}</Pill>{t ? <TextLink onClick={() => onOpen(t.view, t.id)}><span>{t.label}</span></TextLink> : <span className="mist-muted">{uiText("对象已不可用")}</span>}<span className="mist-spacer" />
+          <Pill>{uiText(EMAIL_LINK_LABEL[row.kind])}</Pill>{t ? (canOpenView(t.view) ? <TextLink onClick={() => onOpen(t.view, t.id)}><span>{t.label}</span></TextLink> : <span>{t.label}</span>) : <span className="mist-muted">{uiText("对象已不可用")}</span>}<span className="mist-spacer" />
           {can && <Button size="sm" icon={Unlink} data-ai-sensitive="true" disabled={locked || submitted} title={uiText(submitted ? '已向该对象提交过资料，关联不能移除' : undefined)} onClick={() => void exec({ type: 'email.unlink', payload: { id: m.id, link: row } }, '已移除关联')}>{uiText("移除")}</Button>}
         </div>;
       })}</div> : <span className="mist-note">{uiText("尚未关联业务对象。")}</span>}
@@ -1310,7 +1312,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
     });
   };
   React.useEffect(() => {
-    if (!can && !busyRef.current) {
+    if (!can && !inFlightNow && !busyRef.current) {
       unsaved.release();
       initialFormRef.current = null;
       setEditing(null);
@@ -1318,7 +1320,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
       setConfirming(null);
       setRemoveReason('');
     }
-  }, [can, unsaved]);
+  }, [can, inFlightNow, unsaved]);
   const save = async () => {
     if (!can || !editing || busyRef.current || locked) return;
     const { password, aliasText, ownerId, imapPortText, smtpPortText, ...input } = editing.form;

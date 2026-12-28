@@ -13,7 +13,7 @@ import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask, Fulfil
 import { fulfillmentBranchCode, fulfillmentProductionQcPassed, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker, qcTaskUsesFabricTool } from '../../../../../server/src/shared/mistFulfillment';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { isLineClosed } from '../../../../../server/src/shared/mistOrderClosure';
-import { isDirectIqcTaskPassed, lineShipping } from '../orderLineTrack';
+import { isDirectIqcTaskPassed, isLineDepartedComplete, lineShipping } from '../orderLineTrack';
 import { useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
 import { useMistSession, useOptionalMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
@@ -593,7 +593,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, canShip
     const order = state.orders.find(o => o.id === src.orderId);
     if (!order || order.governance?.contract?.kind === 'internal' || order.governance?.status !== 'approved') return null;
     const currentLine = state.orderLines.find(l => l.id === src.lineId && l.orderId === order.id);
-    if (!currentLine || isLineClosed(currentLine) || lineShipping(state, currentLine).departed >= currentLine.qty) return null;
+    if (!currentLine || isLineClosed(currentLine) || isLineDepartedComplete(lineShipping(state, currentLine).departed, currentLine.qty)) return null;
     const latestReport = reports[0];
     const prodPassed = task.kind === 'production' && (
       production

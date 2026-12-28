@@ -329,7 +329,7 @@ export function AdminAccounts() {
     }
   };
   React.useEffect(() => {
-    if (!canAdminAccounts && !submitLock.current) {
+    if (!canAdminAccounts && !busy && !submitLock.current) {
       unsaved.release();
       formRevisionRef.current = null;
       setConfirmInitialManager(false);
@@ -337,7 +337,7 @@ export function AdminAccounts() {
       setInitialFormSnapshot(null);
       setConfirm(null);
     }
-  }, [canAdminAccounts, unsaved]);
+  }, [canAdminAccounts, busy, unsaved]);
   const submit = async (initialManagerConfirmed = false) => {
     if (!canAdminAccounts || !form || busy || submitLock.current) return;
     const f = form;

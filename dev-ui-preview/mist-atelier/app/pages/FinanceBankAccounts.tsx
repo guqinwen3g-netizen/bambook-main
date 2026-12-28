@@ -225,13 +225,14 @@ export function BankAccountDialog({ draft, used, openingLocked = false, onClose 
   const { execute, busy, inFlight, pending, failure, canWrite } = useBankAccountCommand(onClose), toast = useToast();
   const [form, setForm] = React.useState(draft), [local, setLocal] = React.useState('');
   const initialSnapshotRef = React.useRef(accountDraftSnapshot(draft));
-  const dirty = !pending && accountDraftSnapshot(form) !== initialSnapshotRef.current;
+  const dirty = canWrite && !pending && accountDraftSnapshot(form) !== initialSnapshotRef.current;
   const unsaved = useUnsavedGuard({ dirty });
   const prevCanWriteRef = React.useRef(canWrite);
   React.useEffect(() => {
+    if (inFlight) return;
     const hadPerm = prevCanWriteRef.current;
     prevCanWriteRef.current = canWrite;
-    if (hadPerm && !canWrite && !inFlight) {
+    if (hadPerm && !canWrite) {
       unsaved.release();
       onClose();
     }
@@ -281,13 +282,14 @@ export function AccountAssignDialog({ state, kind, row, onClose }: { state: Mist
   const options = (state.bankAccounts || []).filter(a => !a.closed && a.currency === row.currency && a.openingDate <= row.date);
   const initialAccountId = row.accountId || options[0]?.id || '';
   const [accountId, setAccountId] = React.useState(initialAccountId), [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
-  const dirty = !pending && (accountId !== initialAccountId || reason.trim() !== '');
+  const dirty = canWrite && !pending && (accountId !== initialAccountId || reason.trim() !== '');
   const unsaved = useUnsavedGuard({ dirty });
   const prevCanWriteRef = React.useRef(canWrite);
   React.useEffect(() => {
+    if (inFlight) return;
     const hadPerm = prevCanWriteRef.current;
     prevCanWriteRef.current = canWrite;
-    if (hadPerm && !canWrite && !inFlight) {
+    if (hadPerm && !canWrite) {
       unsaved.release();
       onClose();
     }
@@ -350,13 +352,14 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
   const [initialLinksState] = React.useState<Links>(() => isCnyAccount(accounts.find(a => a.id === draft.fromAccountId)) ? {} : (initialLinks || {}));
   const [form, setForm] = React.useState(draft), [local, setLocal] = React.useState(''), [links, setLinks] = React.useState<Links>(initialLinksState);
   const initialSnapshotRef = React.useRef(fxDialogSnapshot(draft, initialLinksState));
-  const dirty = !pending && fxDialogSnapshot(form, links) !== initialSnapshotRef.current;
+  const dirty = canWrite && !pending && fxDialogSnapshot(form, links) !== initialSnapshotRef.current;
   const unsaved = useUnsavedGuard({ dirty });
   const prevCanWriteRef = React.useRef(canWrite);
   React.useEffect(() => {
+    if (inFlight) return;
     const hadPerm = prevCanWriteRef.current;
     prevCanWriteRef.current = canWrite;
-    if (hadPerm && !canWrite && !inFlight) {
+    if (hadPerm && !canWrite) {
       unsaved.release();
       onClose();
     }
@@ -548,13 +551,14 @@ const linkTotalMinor = (rows: Array<{ amount: number }>) => rows.reduce((n, r) =
 export function FxAllocateDialog({ state, record, onClose }: { state: MistState; record: MistFxRecord; onClose: () => void }) {
   const { execute, busy, inFlight, pending, failure, canWrite } = useBankAccountCommand(onClose), toast = useToast();
   const [links, setLinks] = React.useState<Links>({}), [local, setLocal] = React.useState(''), left = fxUnallocatedMinor(record);
-  const dirty = !pending && normalizedLinks(links).length > 0;
+  const dirty = canWrite && !pending && normalizedLinks(links).length > 0;
   const unsaved = useUnsavedGuard({ dirty });
   const prevCanWriteRef = React.useRef(canWrite);
   React.useEffect(() => {
+    if (inFlight) return;
     const hadPerm = prevCanWriteRef.current;
     prevCanWriteRef.current = canWrite;
-    if (hadPerm && !canWrite && !inFlight) {
+    if (hadPerm && !canWrite) {
       unsaved.release();
       onClose();
     }
@@ -580,13 +584,14 @@ export function FxAllocateDialog({ state, record, onClose }: { state: MistState;
 export function FxReverseDialog({ record, onClose }: { record: MistFxRecord; onClose: () => void }) {
   const { execute, busy, inFlight, pending, failure, canWrite } = useBankAccountCommand(onClose), toast = useToast();
   const [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
-  const dirty = !pending && reason.trim() !== '';
+  const dirty = canWrite && !pending && reason.trim() !== '';
   const unsaved = useUnsavedGuard({ dirty });
   const prevCanWriteRef = React.useRef(canWrite);
   React.useEffect(() => {
+    if (inFlight) return;
     const hadPerm = prevCanWriteRef.current;
     prevCanWriteRef.current = canWrite;
-    if (hadPerm && !canWrite && !inFlight) {
+    if (hadPerm && !canWrite) {
       unsaved.release();
       onClose();
     }

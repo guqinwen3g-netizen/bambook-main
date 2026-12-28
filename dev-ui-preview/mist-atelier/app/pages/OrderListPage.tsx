@@ -24,6 +24,8 @@ import { OrderSourceDialog } from './OrderSourceDialog';
 import { loadWithTransientRetry } from '../runtime/chunkRecovery';
 const LazyOrderExcelImportDialog = React.lazy(() => loadWithTransientRetry(() => import('./OrderExcelImportDialog').then(module => ({ default: module.OrderExcelImportDialog }))));
 import { InternalDeliveryInbox } from './InternalDeliveryPanel';
+import { internalDeliveryTotals } from '../../../../server/src/shared/mistInternalDelivery';
+import { View } from '../../../../types';
 import { currentLineStage, orderLineFlags } from './orderLineTrack';
 import { useDevice } from '../runtime/devicePreferences';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../runtime/exportRequests';
@@ -276,9 +278,10 @@ export function OrderListPage() {
   const teamsOf = useTeamOriginLookup();
   const { incoming, incomingPending } = React.useMemo(() => {
     const list = (state?.internalDeliveries || []).filter(row => row.receiverId === session.user?.id);
-    const pending = list.filter(row => !row.cancelled && row.checks.filter(check => !check.reversed).reduce((sum, check) => sum + check.accepted + check.rejected, 0) < row.quantity).length;
+    const pending = list.filter(row => !row.cancelled && internalDeliveryTotals(row).pending > 0).length;
     return { incoming: list, incomingPending: pending };
   }, [state?.internalDeliveries, session.user?.id]);
+  const canReadFinance = !session.canAccessView || session.canAccessView(View.PaymentVouchers);
   const sortedRows = React.useMemo(() => sortTableRows(rows, orderSortCols, sort), [rows, orderSortCols, sort]);
   // 8-column min grid width: 176+82+118+148+96+48+120+16 = 804px + gap(7*14=98px) + padding(36px) = 938px <= 940px
   const cols: Column<MistOrder>[] = [
@@ -304,7 +307,7 @@ export function OrderListPage() {
       <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => { const u = uiUnit(unit); return u ? `${formatOrderQuantity(quantity)} ${u}` : formatOrderQuantity(quantity); }).join(' · ') || '暂无在途条目'} />
       <StatCard icon={Ship} label={uiText("已出运")} value={shipped.length} unit={countUnit(shipped.length, '单', 'order', 'orders')} foot={[shipped.map(order => order.code).join(' · '), partialShipped === 1 ? uiText('另有 1 单部分出运') : partialShipped ? ui`另有 ${partialShipped} 单部分出运` : ''].filter(Boolean).join(' · ') || '暂无已出运订单'} />
       <StatCard icon={Wallet} label={uiText("在途金额")} value={amounts.length ? fmt(amounts[0].amount, 2) : '—'} unit={amounts.length ? uiText(amounts[0].currency) : ''} foot={amounts.length > 1 ? amounts.slice(1).map(item => `${fmt(item.amount, 2)} ${item.currency}`).join(' · ') : amounts.length ? uiText('按原币种统计') : uiText('暂无在途金额')} />
-      <StatCard icon={AlertTriangle} label={uiText("逾期收款")} value={overdue.length} unit={countUnit(overdue.length, '笔', 'item', 'items')} foot={overdue.length ? '需跟进' : '暂无逾期'} onClick={() => go('payment-vouchers',undefined,{section:`overdue:${tab}`,customerId})} />
+      <StatCard icon={AlertTriangle} label={uiText("逾期收款")} value={overdue.length} unit={countUnit(overdue.length, '笔', 'item', 'items')} foot={overdue.length ? '需跟进' : '暂无逾期'} onClick={canReadFinance ? () => go('payment-vouchers',undefined,{section:`overdue:${tab}`,customerId}) : undefined} />
     </StatGrid>
     <Tabs<'garment' | 'fabric'> value={tab} onChange={value=>{setTab(value);rememberPreferredDomain(value,{userId:session.user?.id,workspaceId:workspace?.id});setStatus('all');}} options={[{ value: 'garment', label: '成衣订单', count: garmentCount, guideKey: 'orders.tab.garment', guideLabel: uiText('成衣订单') }, { value: 'fabric', label: '面料订单', count: fabricCount, guideKey: 'orders.tab.fabric', guideLabel: uiText('面料订单') }]} />
     <Toolbar><span data-ai-guide="orders.search" data-ai-guide-label={uiText("搜索订单")}><SearchField value={q} onChange={setQ} placeholder={uiText("订单号、客户或季节")} /></span><Dropdown label={uiText("主单审批")} value={approvalFilter} onChange={setApprovalFilter} options={[{value:'all',label:'全部有效'},{value:'draft',label:'草稿'},{value:'pending',label:'待审批'},{value:'approved',label:'已批准'},{value:'rejected',label:'已退回'},{value:'void',label:'已作废'},{value:'cancelled',label:'已取消'}]}/><span data-ai-guide="orders.status-filter" data-ai-guide-label={uiText("按状态筛选")} style={{ display: 'inline-flex' }}><Dropdown label={uiText("状态")} value={status} onChange={setStatus} options={[{ value: 'all', label: '全部' }, ...statusOptions]} /></span>{customerId && <TextLink onClick={() => go('orders')}>{uiText("清除客户筛选")}</TextLink>}</Toolbar>

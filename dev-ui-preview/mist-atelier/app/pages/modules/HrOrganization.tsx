@@ -286,7 +286,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     }
   };
   React.useEffect(() => {
-    if (!canWrite && !submitLock.current && !runLock.current) {
+    if (!canWrite && !busy && !submitLock.current && !runLock.current) {
       unsaved.release();
       setForm(null);
       setInitialFormSnapshot(null);
@@ -294,7 +294,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       setConfirm(null);
       setConfirmConflict(false);
     }
-  }, [canWrite, unsaved]);
+  }, [canWrite, busy, unsaved]);
   const submit = async () => {
     if (!canWrite || !form || busy || submitLock.current || runLock.current) return;
     setFormError('');

@@ -386,7 +386,7 @@ export function ProcurementPage() {
   const selected = rows.find(p => p.id === picked) || (picked ? (() => { const candidate = procIndex.purchaseById.get(picked); return candidate && candidate.domain === domain && entryOf(candidate) === entry ? candidate : undefined; })() : undefined);
   const can = session.hasPermission('procurement:write'), canSettle = session.hasPermission(SETTLEMENT_SCOPES.submit as any), canApprove = session.hasPermission('procurement:approve'), me = session.user?.id || '';
   const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
-  const canProduction = canOpenView(AppView.ProductionBoard), canQc = canOpenView(AppView.QcWorkbench), canShipments = canOpenView(AppView.Shipments), canSuppliers = canOpenView(AppView.Suppliers);
+  const canProduction = canOpenView(AppView.ProductionBoard), canQc = canOpenView(AppView.QcWorkbench), canShipments = canOpenView(AppView.Shipments), canSuppliers = canOpenView(AppView.Suppliers), canInventory = canOpenView(AppView.Inventory), canOrders = canOpenView(AppView.Orders);
   const locked = !state || saving || !!pending;
   const dialogApproval = dialog?.approvalFor ? all.find(p=>p.id===dialog.approvalFor) : undefined;
   const canDialog = dialog?.approvalFor ? canApprove && !!dialogApproval && dialogApproval.state==='pending' && dialogApproval.reviewerIds.includes(me) : can;
@@ -873,7 +873,7 @@ export function ProcurementPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={sourceLine ? ui`本条目还没有${uiText(ENTRY_LABEL[entry])}` : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}${uiText(ENTRY_LABEL[entry])}`} preserveTitle action={can ? <Button icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => editor.open(purchaseSpec())}>{ui`新建${uiText(ENTRY_LABEL[entry])}`}</Button> : undefined} />;
   const detail = selected && state
-    ? <PurchaseDetail purchase={selected} state={state} workspaceId={workspace?.id} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can} canSeePrice={(can || session.hasPermission('reports:admin')) && !selected.priceMasked} canApprove={canApprove} inventory={session.hasPermission('inventory:read')} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
+    ? <PurchaseDetail purchase={selected} state={state} workspaceId={workspace?.id} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can} canSeePrice={(can || session.hasPermission('reports:admin')) && !selected.priceMasked} canApprove={canApprove} inventory={session.hasPermission('inventory:read') && canInventory} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onEdit={() => editor.open(purchaseSpec(selected))}
         onSubmit={() => { const snap = revLock.capture(); void act(() => runWithLock({ type: 'fulfillment.procurement.submit', payload: { id: selected.id } }, snap), '已提交审批'); }}
         onWithdraw={() => { const snap = revLock.capture(); void act(() => runWithLock({ type: 'fulfillment.procurement.withdraw', payload: { id: selected.id } }, snap), '已撤回申请，可修改后重新提交'); }}
@@ -918,7 +918,7 @@ export function ProcurementPage() {
             if (opEpochRef.current === epoch) busyRef.current = false;
           }
         }}
-        onInventory={() => go('inventory', undefined, { section: selected.id })} onSupplier={canSuppliers ? () => go('suppliers', selected.supplierId) : undefined}
+        onInventory={canInventory ? () => go('inventory', undefined, { section: selected.id }) : undefined} onSupplier={canSuppliers ? () => go('suppliers', selected.supplierId) : undefined}
         onProduction={canProduction ? (productionId, lineId) => go('production-board', undefined, { productionId, orderLineId: lineId }) : undefined}
         onQc={canQc ? (qcTaskId, lineId) => go('qc-workbench', qcTaskId, { orderLineId: lineId, section: 'incoming' }) : undefined}
         onShipping={canShipments && (can || session.hasPermission('orders:write') || session.hasPermission('shipments:write')) ? (orderId, customerId, lineId, domestic, productionId) => go('shipments', undefined, { section: domestic ? 'order:' + orderId : 'plans', customerId, orderLineId: lineId, ...(productionId ? { productionId } : {}) }) : undefined}
@@ -973,12 +973,12 @@ export function ProcurementPage() {
   const exportCount=rfqTab?rfqLedgerRows(state||undefined,domain,needle,route.orderLineId).length:rows.length;
   const exportRfq=()=>{if(!state)return;const data=rfqLedgerExport(state,domain,needle,day,route.orderLineId,canSeePrice);exportRecords(data.name,data.headers,data.rows);};
   // 新公司还没有可合作的供应商时，采购单无从选择供应商：在列表页给出去处，而不是让人填到一半才发现。
-  const noSupplierBanner = can && state && !procIndex.hasAvailableSupplier ? <div className="mist-section"><Banner variant="status" tone="warn" title={uiText('还没有可下采购单的供应商')} actions={session.hasPermission('suppliers:write') ? <Button onClick={() => go('suppliers')}>{uiText('去建立供应商')}</Button> : undefined}>{session.hasPermission('suppliers:write') ? undefined : uiText('请业务负责人先建立供应商档案')}</Banner></div> : null;
+  const noSupplierBanner = can && state && !procIndex.hasAvailableSupplier ? <div className="mist-section"><Banner variant="status" tone="warn" title={uiText('还没有可下采购单的供应商')} actions={session.hasPermission('suppliers:write') && canSuppliers ? <Button onClick={() => go('suppliers')}>{uiText('去建立供应商')}</Button> : undefined}>{session.hasPermission('suppliers:write') && canSuppliers ? undefined : uiText('请业务负责人先建立供应商档案')}</Banner></div> : null;
   if (full.active && selected && state) return <ListDetailPage backLabel="采购管理" onBack={full.back} before={readOnlyBanner} after={<><ModuleEditorDialog spec={canDialog ? dialog : null} onClose={() => setDialog(null)} />{settleDialog}</>}>{detail}</ListDetailPage>;
   return <MistPage width="wide">
     <PageHeader description={sourceHint ? uiText(sourceHint) : sourceLine && sourceOrder ? ui`${sourceOrder.code} · ${sourceLine.style}` : undefined} eyebrow={uiText("订单履约 · 采购与委外")} title={uiText("采购管理")}
       actions={<>
-        {sourceOrder && sourceLine && <Button onClick={() => go('orders/detail', sourceOrder.id, { orderLineId: sourceLine.id, customerId: sourceOrder.customerId, section: sourceOrder.type })}>{uiText("返回来源订单")}</Button>}
+        {sourceOrder && sourceLine && canOrders && <Button onClick={() => go('orders/detail', sourceOrder.id, { orderLineId: sourceLine.id, customerId: sourceOrder.customerId, section: sourceOrder.type })}>{uiText("返回来源订单")}</Button>}
         {route.orderLineId && <Button onClick={() => go('procurement')}>{uiText("查看全部采购")}</Button>}
         <Button icon={Download} disabled={!state || !exportCount} onClick={() => rfqTab?exportRfq():exportRecords('采购台账', ['编号', '入口', '供应商', '内容', '数量', '单位', '单价', '币种', '要求交期', '承诺交期', '审批', '阶段', '累计交付'], rows.map(p => [p.code, ENTRY_LABEL[entryOf(p)], p.supplier, p.description, p.quantity, p.unit, canSeePrice && !p.priceMasked ? p.price : '已隐藏', p.currency, p.due, p.supplierConfirmation?.confirmedDue || '', status[p.state], STAGE_LABEL[purchaseStage(p)], p.received]))}>{uiText("导出")}</Button>
         {!rfqTab && batchButton}
@@ -1050,7 +1050,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   purchase: FulfillmentPurchase; state: MistState; workspaceId?: string; incoming:import('../../../../../server/src/shared/mistInternalFabric').MaterialDeliveryRow[]; day: string; me: string; can: boolean; canSeePrice: boolean; canApprove: boolean; inventory: boolean; finance: boolean; locked: boolean; canOpenPayables: boolean;
   onEdit: () => void; onSubmit: () => void; onWithdraw: () => void; onDecide: (decision: 'approved' | 'rejected') => void; onAmend: () => void; onAmendWithdraw: (id: string) => void; onSend: () => void; onConfirm: () => void; onSendWarehouse: () => void; onReceive: () => void; onDownload: () => void;
   onReverseReceipt: (receipt: FulfillmentReceipt) => void; onRejectReceived: (receipt: FulfillmentReceipt) => void; onReturn: (receipt: FulfillmentReceipt) => void; onReturnReverse: (receipt: FulfillmentReceipt, row: FulfillmentReceiptReturn) => void;
-  onAttach: (ids: string[]) => Promise<unknown>; onInventory: () => void; onSupplier?: () => void; onProduction?: (productionId: string, lineId: string) => void; onQc?: (qcTaskId: string | undefined, lineId: string) => void; onShipping?: (orderId: string, customerId: string, lineId: string, domestic: boolean, productionId?: string) => void; onCancel: () => void; onDelete: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onOpenPayableTarget: (id?: string) => void; onSettle?: () => void;
+  onAttach: (ids: string[]) => Promise<unknown>; onInventory?: () => void; onSupplier?: () => void; onProduction?: (productionId: string, lineId: string) => void; onQc?: (qcTaskId: string | undefined, lineId: string) => void; onShipping?: (orderId: string, customerId: string, lineId: string, domestic: boolean, productionId?: string) => void; onCancel: () => void; onDelete: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onOpenPayableTarget: (id?: string) => void; onSettle?: () => void;
 }) {
   const locale = useInterfaceLanguage();
   const showPrice = canSeePrice && !p.priceMasked;
@@ -1334,7 +1334,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       {activeBranch && onProduction && <Button icon={Factory} onClick={() => onProduction(activeBranch.id, p.lineId)}>{uiText('进入生产进度')}</Button>}
       {pendingIqc && onQc && <Button icon={BadgeCheck} onClick={() => onQc(pendingIqc.id, p.lineId)}>{uiText('查看来料 QC')}</Button>}
       {canGoShipping && srcOrder && <Button icon={CalendarClock} onClick={() => onShipping!(srcOrder.id, srcOrder.customerId, p.lineId, isDomesticOrder(srcOrder), activeBranch?.id)}>{uiText(isDomesticOrder(srcOrder) ? '去安排发货' : '排入出运计划')}</Button>}
-      {inventory && <Button onClick={onInventory}>{uiText("查看来源库存")}</Button>}
+      {inventory && onInventory && <Button onClick={onInventory}>{uiText("查看来源库存")}</Button>}
       {onSupplier && <Button onClick={onSupplier}>{uiText("供应商档案")}</Button>}
     </div>
     {!!groupDocs.length && <DetailBlock title={uiText("合同文件")}><RecordFiles ids={groupDocs.map(d => d.fileId)} /></DetailBlock>}

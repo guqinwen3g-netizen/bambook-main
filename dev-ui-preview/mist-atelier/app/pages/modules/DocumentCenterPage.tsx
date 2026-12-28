@@ -133,7 +133,7 @@ export function DocumentCenterPage() {
       handleDownloadError(cause);
     }
   }, [pendingGeneratedDownload, state?.files, workspace?.id, downloadFile, scope, setFileFailure, toast]);
-  const can = session.hasPermission('customs:write'), canInvoices = session.hasPermission('invoices:read');
+  const can = session.hasPermission('customs:write'), canInvoices = session.hasPermission('invoices:read') && (!session.canAccessView || session.canAccessView(View.Invoices));
   const canReadOrders = session.hasPermission('orders:read') && (!session.canAccessView || session.canAccessView(View.Orders));
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [tab, setTab] = React.useState<Tab>('documents'), [domainChoice, setDomainChoice] = React.useState<Domain | null>(null);
@@ -643,7 +643,7 @@ export function DocumentCenterPage() {
   return <MistPage width="wide">
     <PageHeader description={invalidContext ? uiText('出运记录不存在') : contextShipment ? <span>{contextShipment.code} · {contextShipment.customer}</span> : undefined} eyebrow={uiText("订单履约 · 单证")} title={uiText("单据中心")}
       actions={<>
-        {contextShipment && <Button data-ai-sensitive="false" onClick={() => go('shipments', contextShipment.id)}>{uiText("返回出运")}</Button>}
+        {contextShipment && canReadShipments && <Button data-ai-sensitive="false" onClick={() => go('shipments', contextShipment.id)}>{uiText("返回出运")}</Button>}
         {hasContext && <Button data-ai-sensitive="false" onClick={() => go('document-center')}>{uiText("查看全部单据")}</Button>}
         {!!issuedForBundle.length && <Button icon={Archive} loading={bundling} disabled={bundling} onClick={downloadBundle}>{uiText("打包本票正式单据")}</Button>}
         {tab === 'documents' && <Button icon={Download} disabled={!rows.length} title={uiText(!rows.length ? '当前筛选下没有可导出的单据' : undefined)} data-ai-guide="documents.export" data-ai-guide-label={uiText("导出")} onClick={() => exportRecords(uiText('单据目录'), ['编号', '外部发票号', '标题', '类型', '版本', '出运', '订单', '状态', '签发时间'].map(uiText), rows.map(d => [d.number, d.externalRef || '', d.title, d.type, d.version, shipmentOf(d)?.code || '', orderCode(d.orderId), uiText(documentStatus(d).label), d.issuedAt || '']))}>{uiText("导出")}</Button>}

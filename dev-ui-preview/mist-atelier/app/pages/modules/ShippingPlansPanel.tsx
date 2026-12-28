@@ -662,12 +662,13 @@ export function ShippingPlansPanel({
     openEditor({ presetLines });
   };
 
-  const cancelUnsaved = useUnsavedGuard({ dirty: !pending && !!cancelTarget && cancelReason.trim().length > 0 });
+  const cancelUnsaved = useUnsavedGuard({ dirty: Boolean(state) && canPlan && !pending && !!cancelTarget && cancelReason.trim().length > 0 });
   const prevCanPlanRef = React.useRef(canPlan);
   React.useEffect(() => {
+    if (cancelBusy || cancelBusyRef.current || saving) return;
     const hadPerm = prevCanPlanRef.current;
     prevCanPlanRef.current = canPlan;
-    if (!hadPerm || canPlan || cancelBusy || cancelBusyRef.current || saving) return;
+    if (!hadPerm || canPlan) return;
     cancelUnsaved.release();
     cancelRevisionRef.current = undefined;
     setEditorState(null);
@@ -675,6 +676,15 @@ export function ShippingPlansPanel({
     setCancelReason('');
     setCancelError('');
   }, [canPlan, cancelBusy, saving]);
+  React.useEffect(() => {
+    if (state || cancelBusy || cancelBusyRef.current || saving) return;
+    cancelUnsaved.release();
+    cancelRevisionRef.current = undefined;
+    setEditorState(null);
+    setCancelTarget(null);
+    setCancelReason('');
+    setCancelError('');
+  }, [state, cancelBusy, saving]);
   const requestCloseCancel = () => {
     if (cancelBusy || cancelBusyRef.current) return;
     cancelUnsaved.guard(() => {
