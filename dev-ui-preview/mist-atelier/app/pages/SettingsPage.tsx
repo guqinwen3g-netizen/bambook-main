@@ -357,7 +357,7 @@ export function SettingsPage() {
             <SettingRow title={uiText("站内每日摘要")} control={<Switch ariaLabel={uiText("站内每日摘要")} data-ai-sensitive="true" checked={settings.notifications.digest} disabled={settingsLocked} onChange={value => notify('digest', value)} />} />
           </FormSection>}
             {sec === 'access' && <WorkspaceMembers busy={busy} />}
-            {sec === 'teams' && <TeamScopesSection key={nav?.route?.id || 'all'} canEdit={session.hasPermission('hr:write')} initialTeamId={nav?.route?.id} onReturnToTeam={nav?.route?.id ? teamId => nav.go('hr', teamId, { section: 'teams' }) : undefined} />}
+            {sec === 'teams' && <TeamScopesSection key={nav?.route?.id || 'all'} canEdit={session.hasPermission('hr:write')} initialTeamId={nav?.route?.id} onReturnToTeam={nav?.route?.id && (!session.canAccessView || session.canAccessView(View.HR)) ? teamId => nav.go('hr', teamId, { section: 'teams' }) : undefined} />}
             {/* 常驻挂载：在分区间切换不丢公司资料草稿；保存按钮在其自身吸底栏。 */}
             <div hidden={sec !== 'profile'}><PageNavigationGuardContext.Provider value={registerProfileGuard}><SettingsUnsavedBridge dirty={workspaceNameDirty} /><CompanyProfileSection key={profileResetKey} member={member} active={sec === 'profile'} /></PageNavigationGuardContext.Provider></div>
             </>}

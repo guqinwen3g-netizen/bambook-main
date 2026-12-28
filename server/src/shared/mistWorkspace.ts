@@ -144,6 +144,8 @@ export type MistContext = {
   visibleNotificationIds?: string[];
   /** 服务端按当前操作人可维护客户范围生成（仅限服务端注入，绝不接受命令 payload）；转 CRM 同名客户查重据此决定是否回显名称与编码。 */
   readableCustomerIds?: string[];
+  /** 服务端按当前操作人权限与客户管辖范围生成（仅限服务端注入，绝不接受命令 payload）；控制邮件跟进是否同步写入 crm.followUps。 */
+  canRecordCustomerFollowUp?: boolean;
   /** Trusted server read projection for weekly output; never accepted from command payload. */
   teamReportInput?: import('./mistTeam').TeamReportInput;
   /** 本公司在用的人事小组（服务端按当前公司加载），小组范围命令据此核对小组归属。 */
@@ -1543,9 +1545,16 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'fabric.answer': {
       const f=find(state.fabrics,p.id,'寻样任务');if(f.cancelled||f.confirmed)throw new MistCommandError('PRECONDITION','寻样已结案或已取消');
       if(p.candidates!==undefined&&(!Array.isArray(p.candidates)||p.candidates.length>30))throw new MistCommandError('VALIDATION','候选面料格式无效');
-      if(Array.isArray(p.candidates)&&p.candidates.length>0&&context.can&&!context.can('suppliers:read'))throw new MistCommandError('FORBIDDEN','录入候选面料供应商需要供应商查看权限',403);
+      if(p.candidates!==undefined&&context.can&&!context.can('suppliers:read'))throw new MistCommandError('FORBIDDEN','维护候选面料供应商需要供应商查看权限',403);
       // ord10：候选逐条登记供应商、品号、价格、MOQ、交期；供应商须在档案中，面料档案可选。
-      const candidates=((p.candidates||[]) as Array<Omit<MistFabricCandidate,'id'|'supplier'>>).map(c=>{const sup=find(state.market.suppliers,text(c.supplierId,'候选供应商'),'候选供应商');if(c.productId)find(state.market.products,c.productId,'面料档案');const price=text(c.price||'','价格',false,40);if(price&&!/^\d+(\.\d{1,4})?$/.test(price))throw new MistCommandError('VALIDATION','候选价格须为数字');return{id:context.id(),supplierId:sup.id,supplier:sup.name,...(c.productId?{productId:c.productId}:{}),article:text(c.article,'品号',true,80),price,currency:text(c.currency||'CNY','币种',false,3).toUpperCase(),moq:text(c.moq||'','MOQ',false,40),leadDays:text(c.leadDays||'','交期',false,40),note:text(c.note||'','说明',false,500)};});
+      const candidates=((p.candidates||[]) as Array<Omit<MistFabricCandidate,'id'|'supplier'>>).map(c=>{const sup=find(state.market.suppliers,text(c.supplierId,'候选供应商'),'候选供应商');if(c.productId)find(state.market.products,c.productId,'面料档案');const price=text(c.price||'','价格',false,40);if(price&&!/^\d+(\.\d{1,4})?$/.test(price))throw new MistCommandError('VALIDATION','候选价格须为数字');const currency=text(c.currency||'CNY','币种',false,3).toUpperCase();if(!/^[A-Z]{3}$/.test(currency))throw new MistCommandError('VALIDATION','币种须为 3 位大写代码');return{id:context.id(),supplierId:sup.id,supplier:sup.name,...(c.productId?{productId:c.productId}:{}),article:text(c.article,'品号',true,80),price,currency,moq:text(c.moq||'','MOQ',false,40),leadDays:text(c.leadDays||'','交期',false,40),note:text(c.note||'','说明',false,500)};});
+      const touchesCandidatePrice = p.candidates !== undefined && (
+        candidates.some(c => c.price !== '')
+        || (f.candidates || []).some(c => Boolean(c.price && c.price.trim()))
+      );
+      if (touchesCandidatePrice && context.can && !context.can('procurement:write') && !context.can('reports:admin')) {
+        throw new MistCommandError('FORBIDDEN', '录入或修改候选面料采购价需要采购办理权限', 403);
+      }
       f.answer=text(p.answer,'答复',!candidates.length);f.fileIds=files(state,p.fileIds);if(p.candidates!==undefined)f.candidates=candidates;f.state='待发起人确认';f.tone='accent';f.sub=candidates.length?`${candidates.length} 个候选`:'已提交答复';
       event(state,context,'fabric',f.id,'提交寻样答复'+(candidates.length?`（${candidates.length} 个候选）`:''));result={id:f.id};break;
     }

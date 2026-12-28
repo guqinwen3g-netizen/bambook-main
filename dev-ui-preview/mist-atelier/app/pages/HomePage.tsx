@@ -30,7 +30,7 @@ import { loadWithTransientRetry } from '../runtime/chunkRecovery';
 const LazyModuleEditorDialog = React.lazy(() => loadWithTransientRetry(() => import('./modules/ModuleWorkbench')).then(m => ({ default: m.ModuleEditorDialog })));
 const LazyAgentProposalDialog = React.lazy(() => loadWithTransientRetry(() => import('./AgentProposalDialog')).then(m => ({ default: m.AgentProposalDialog })));
 import { mistWorkQueue, mistMyTasks, isMyMistTask, mistEmailFollowUpTaskIds, accountHandoverPresentation, type MistWorkOptions } from '../runtime/workQueue';
-import type { View } from '../../../../types';
+import { View } from '../../../../types';
 import { firstWorkspaceImage, useWorkspaceImage } from '../runtime/useWorkspaceImage';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { ManualLink, openManualWindow } from './ManualLink';
@@ -262,8 +262,21 @@ export function HomePage() {
   const focusImageFile=state&&dev?(firstWorkspaceImage(state.files,version?.fileIds)||firstWorkspaceImage(state.files,dev.fileIds)):undefined;
   const focusImage=useWorkspaceImage(focusImageFile,'cutout-display');
   const report = state?.versions.find(item => item.id === reportVersion);
+  const canOpenCalendar = !session.canAccessView || session.canAccessView(View.Calendar);
+  const canOpenTarget = (target: MistTarget) => {
+    if (target.section === 'agent-proposal' && target.id) return true;
+    return canOpenMistView(
+      target,
+      {
+        canAccessView: view => !session.canAccessView || session.canAccessView(view),
+        platformOperator: session.user?.platformRole === 'platform_admin',
+        hasPermission: permission => session.hasPermission(permission),
+      },
+      false,
+    );
+  };
   // Agent 提议在首页弹窗确认，不跳转页面；队列行与当前焦点都走这里。
-  const openTarget = (target: MistTarget) => { if (busy) return; if (target.section === 'agent-proposal' && target.id) { setProposalId(target.id); return; } go(target.view, target.id, target); };
+  const openTarget = (target: MistTarget) => { if (busy) return; if (target.section === 'agent-proposal' && target.id) { setProposalId(target.id); return; } if (!canOpenTarget(target)) return; go(target.view, target.id, target); };
   const run = async (work: () => Promise<unknown>, success?: string) => {
     if (busy || operation.current) return;
     operation.current = true; const current = scope; setError('');setFailedCommand(null);
@@ -359,15 +372,20 @@ export function HomePage() {
       : undefined;
   const briefItemsFromServer: Array<{ strong: React.ReactNode; text: React.ReactNode; onClick?: () => void }> =
     serverBrief && state?.settings.notifications.suggestions !== false
-      ? serverBrief.items.map(item => ({
-          strong: item.strong,
-          text: item.text,
-          onClick: item.target
-            ? () => openTarget({ view: item.target!.view as View, id: item.target!.id, section: item.target!.section })
-            : canAI
-              ? () => openAI(`${item.strong}${item.text ? `：${item.text}` : ''}`)
-              : undefined,
-        }))
+      ? serverBrief.items.map(item => {
+          const itemTarget: MistTarget | undefined = item.target
+            ? { view: item.target.view as View, id: item.target.id, section: item.target.section }
+            : undefined;
+          return {
+            strong: item.strong,
+            text: item.text,
+            onClick: itemTarget && canOpenTarget(itemTarget)
+              ? () => openTarget(itemTarget)
+              : canAI
+                ? () => openAI(`${item.strong}${item.text ? `：${item.text}` : ''}`)
+                : undefined,
+          };
+        })
       : [];
   const effectiveBrief = briefItemsFromServer.length > 0 ? briefItemsFromServer : brief;
   const briefAskPrompt = serverBrief?.followUp || uiText('请根据当前可见业务记录，整理下一步行动建议。');
@@ -512,10 +530,10 @@ export function HomePage() {
           {loading ? <CardBody><Skeleton height={72} /><Skeleton height={72} /></CardBody> : taskRows.length ? <TaskList items={taskRows} onOpen={item => { const target = queue.find(entry => entry.id === item.id)?.target ?? tasks.find(task => task.id === item.id)?.target; if (target) openTarget(target); }} /> : <EmptyState compact title={uiText("这个时间范围没有待办")} action={<ManualLink variant="button" buttonVariant="quiet" label="按岗位上手" />} />}
         </Card>
         <Card className="mist-col-4">
-          <CardHeader title={uiText(day===today?'今日安排':`${day.slice(5)} 安排`)} tools={<TextLink iconRight={ArrowUpRight} onClick={() => go('calendar',undefined,{section:day})}>{uiText("日历")}</TextLink>} />
+          <CardHeader title={uiText(day===today?'今日安排':`${day.slice(5)} 安排`)} tools={canOpenCalendar ? <TextLink iconRight={ArrowUpRight} onClick={() => go('calendar',undefined,{section:day})}>{uiText("日历")}</TextLink> : undefined} />
           <WeekStrip days={days.map(value => ({ ...value, dots: visibleCalendar.filter(event => event.date === value.key).length }))} value={day} onChange={setDay} />
-          <Agenda events={dayCalendar.map(event => ({ time: event.time, title: event.target ? <TextLink preserveLabel onClick={() => openTarget(event.target!)}>{event.title}</TextLink> : event.title, meta: event.note }))} />
-          {!loading && !dayCalendar.length && <EmptyState compact title={uiText("这一天没有安排")} action={<TextLink onClick={() => go('calendar',undefined,{section:day})}>{uiText("添加日程")}</TextLink>} />}
+          <Agenda events={dayCalendar.map(event => ({ time: event.time, title: event.target && canOpenTarget(event.target) ? <TextLink preserveLabel onClick={() => openTarget(event.target!)}>{event.title}</TextLink> : event.title, meta: event.note }))} />
+          {!loading && !dayCalendar.length && <EmptyState compact title={uiText("这一天没有安排")} action={canOpenCalendar ? <TextLink onClick={() => go('calendar',undefined,{section:day})}>{uiText("添加日程")}</TextLink> : undefined} />}
         </Card>
       </section>
       <React.Suspense fallback={null}>
@@ -532,7 +550,7 @@ export function HomePage() {
         {report?.qc ? <KeyValue items={[{ label: '版本', value: report.label }, { label: '评审人', value: report.qc.reviewer }, { label: '结论', value: uiText(({ pass: '通过', conditional: '有保留通过', reject: '不通过' })[report.qc.result]) }, { label: '评审时间', value: businessWhen(report.qc.reviewedAt) }, { label: '意见', value: report.qc.opinion }]} /> : <EmptyState compact title={uiText("此版本没有可读取的评审记录")} />}
       </Dialog>
       <Dialog open={!!statView && !hiddenStats[statView]} onClose={()=>setStatView(null)} title={uiText(statView?statTitles[statView]:'统计明细')}>
-        {statRows.length?statRows.map(row=><Button key={row.id} block onClick={()=>{setStatView(null);openTarget(row.target);}}><span>{row.label}</span> · <span>{row.detail}</span></Button>):<EmptyState compact title={uiText("当前范围没有记录")}/>}
+        {statRows.length?statRows.map(row=>{const allowed=canOpenTarget(row.target);return <Button key={row.id} block disabled={!allowed} onClick={()=>{if(!allowed)return;setStatView(null);openTarget(row.target);}}><span>{row.label}</span> · <span>{row.detail}</span></Button>;}):<EmptyState compact title={uiText("当前范围没有记录")}/>}
       </Dialog>
     </MistPage>
   );

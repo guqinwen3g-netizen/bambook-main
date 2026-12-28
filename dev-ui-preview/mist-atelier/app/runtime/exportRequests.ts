@@ -130,6 +130,27 @@ function ensureBlobCleanupListeners() {
   window.addEventListener('pagehide', flushPendingDownloadBlobs);
 }
 
+/** 登记待延迟释放的 Blob URL（支持返回立即清理句柄，并在会话清理或页面卸载时自动统一释放）。 */
+export function trackPendingBlobUrl(url: string, delayMs: number): () => void {
+  ensureBlobCleanupListeners();
+  if (delayMs <= 0) {
+    URL.revokeObjectURL(url);
+    return () => {};
+  }
+  const timer = window.setTimeout(() => {
+    pendingBlobRevokes.delete(url);
+    URL.revokeObjectURL(url);
+  }, delayMs);
+  pendingBlobRevokes.set(url, timer);
+  return () => {
+    const activeTimer = pendingBlobRevokes.get(url);
+    if (activeTimer === undefined) return;
+    window.clearTimeout(activeTimer);
+    pendingBlobRevokes.delete(url);
+    URL.revokeObjectURL(url);
+  };
+}
+
 /** Start a browser download after confirmation; existing file downloads use their own path. */
 export function downloadGeneratedBlob(blob: Blob, filename: string, options: { attach?: boolean; revokeAfter?: number } = {}) {
   ensureBlobCleanupListeners();
@@ -146,11 +167,7 @@ export function downloadGeneratedBlob(blob: Blob, filename: string, options: { a
     if (!clicked || delay <= 0) {
       URL.revokeObjectURL(url);
     } else {
-      const timer = window.setTimeout(() => {
-        pendingBlobRevokes.delete(url);
-        URL.revokeObjectURL(url);
-      }, delay);
-      pendingBlobRevokes.set(url, timer);
+      trackPendingBlobUrl(url, delay);
     }
   }
 }

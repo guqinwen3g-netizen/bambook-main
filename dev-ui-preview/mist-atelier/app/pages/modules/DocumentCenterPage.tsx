@@ -198,7 +198,7 @@ export function DocumentCenterPage() {
       setDrawer(false);
     }
   }, [route.id]);
-  React.useEffect(() => { if (!can) setDialog(null); }, [can]);
+  React.useEffect(() => { if (!can && !saving) setDialog(null); }, [can, saving]);
   const f = state?.fulfillment, locked = saving || !!pending;
 
   const { familyCountByKey, shipmentById, orderById, orderCodeById, conditionalDueOrderIds, conditionalDueOrderIdSet, fixedDueOrderIds } = React.useMemo(() => {
@@ -678,7 +678,7 @@ export function DocumentCenterPage() {
         list={<Card><DataTable ariaLabel={uiText("单据列表")} loading={loading} rows={pageRows} rowKey={d => d.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
         detail={detail} />
     </>}
-    <ModuleEditorDialog spec={can ? dialog : null} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={can || saving ? dialog : null} onClose={() => setDialog(null)} />
     {pdfPreview.dialog}
   </MistPage>;
 }

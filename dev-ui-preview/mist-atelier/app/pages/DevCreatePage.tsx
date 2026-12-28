@@ -2,6 +2,7 @@ import { activeCustomers } from '../runtime/activeCustomers';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** T9: the original five-step Mist composition, backed by the shared workspace. */
 import React from 'react';
+import { View } from '../../../../types';
 import {DEVELOPMENT_REQUEST_TYPES,developmentCharged,developmentInitiator,developmentInitiatorLabel,developmentDomain,emptyFabricRequirements,fabricRequirementError,validFabricSample,type DevelopmentDomain,type FabricDevelopmentRequirements} from '../../../../server/src/shared/mistDevelopmentDomain';
 import { ArrowLeft, ArrowRight, Building2, CalendarDays, Download, Factory, Palette, Ruler, Tag, Trash2, Users } from 'lucide-react';
 import { FormFooter, BackLink, Banner, Button, Card, Checkbox, ChoiceCards, Dialog, Field, FormGrid, FormSection, KeyValue, MistPage, PageHeader, Select, TextArea, TextInput, TextLink, UploadZone, VerticalSteps, useToast } from '../../../../components/mist';
@@ -92,9 +93,10 @@ const factoryFormSnapshot = (form: typeof EMPTY_FACTORY_FORM) => stableJson(form
 export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='garment'}:{open:boolean;onClose:()=>void;onCreated:(name:string,id:string)=>void;domain?:DevelopmentDomain}){
   const {run,saving,pending,recover,workspace}=useMistWorkspace();
   const session=useOptionalMistSession();
+  const canAddFactory=session?session.hasPermission('suppliers:write'):true;
   const [form,setForm]=React.useState(EMPTY_FACTORY_FORM),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
   const [initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null);
-  const dirty=open&&initialSnapshot!==null&&factoryFormSnapshot(form)!==initialSnapshot;
+  const dirty=open&&canAddFactory&&initialSnapshot!==null&&factoryFormSnapshot(form)!==initialSnapshot;
   const unsaved=useUnsavedGuard({dirty});
   const dirtyRef=React.useRef(dirty),unsavedReleaseRef=React.useRef(unsaved.release),unsavedRestoreRef=React.useRef(unsaved.restore);
   const active=React.useRef(false),lock=React.useRef(false),onCloseRef=React.useRef(onClose);
@@ -172,13 +174,21 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
       dirtyRef.current=dirty;
     }
   },[open,workspaceScopeKey,workspaceRevision,scopeKey,dirty,unsaved.release,unsaved.restore]);
-  const closeNow=()=>{if(busy||lock.current){unsavedRestoreRef.current();return;}if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);dialogRevisionRef.current=undefined;onClose();};
+  React.useEffect(()=>{
+    if(!open||!wasOpenRef.current||canAddFactory||busy||lock.current||saving)return;
+    wasOpenRef.current=false;
+    if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}
+    setInitialSnapshot(null);
+    dialogRevisionRef.current=undefined;
+    onCloseRef.current();
+  },[open,canAddFactory,busy,saving]);
+  const closeNow=()=>{if(busy||lock.current){unsavedRestoreRef.current();return;}wasOpenRef.current=false;if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);dialogRevisionRef.current=undefined;onClose();};
   const requestClose=()=>{if(!busy&&!lock.current)unsaved.guard(closeNow);};
-  const save=async()=>{if(lock.current||saving||pending)return;if(!form.code.trim()||!form.name.trim()||!form.capabilities.trim()){setError('请填写供应商编码、名称与实际制作能力');return;}
+  const save=async()=>{if(lock.current||saving||pending)return;if(!canAddFactory){setError('需要供应商维护权限');return;}if(!form.code.trim()||!form.name.trim()||!form.capabilities.trim()){setError('请填写供应商编码、名称与实际制作能力');return;}
     const capturedRevision=dialogRevisionRef.current,capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;
-    lock.current=true;setBusy(true);setError('');try{const receipt=await runWithRevision({type:'market.supplier.save',payload:{input:{code:form.code.trim(),name:form.name.trim(),type:domain==='fabric'?'面料工厂':'成衣加工',capabilities:form.capabilities.trim(),country:'',address:'',capacity:0,capacityUnit:domain==='fabric'?'米':'件',leadDays:0,note:'从开发计划建立，其他供应商资料待补充'}}},capturedRevision);const id=receipt.result.id;if(typeof id!=='string'||!id)throw new Error('保存回执没有供应商编号，请核对原操作');if(isSameScope()){if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);noteReceiptRevision(receipt,capturedRevision);dialogRevisionRef.current=undefined;onCreated(form.name.trim(),id);onClose();}}catch(problem){if(isSameScope()){unsavedRestoreRef.current();setError(problem instanceof Error?problem.message:'供应商未保存');}}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}
+    lock.current=true;setBusy(true);setError('');try{const receipt=await runWithRevision({type:'market.supplier.save',payload:{input:{code:form.code.trim(),name:form.name.trim(),type:domain==='fabric'?'面料工厂':'成衣加工',capabilities:form.capabilities.trim(),country:'',address:'',capacity:0,capacityUnit:domain==='fabric'?'米':'件',leadDays:0,note:'从开发计划建立，其他供应商资料待补充'}}},capturedRevision);const id=receipt.result.id;if(typeof id!=='string'||!id)throw new Error('保存回执没有供应商编号，请核对原操作');if(isSameScope()){wasOpenRef.current=false;if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);noteReceiptRevision(receipt,capturedRevision);dialogRevisionRef.current=undefined;onCreated(form.name.trim(),id);onClose();}}catch(problem){if(isSameScope()){unsavedRestoreRef.current();setError(problem instanceof Error?problem.message:'供应商未保存');}}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}
   };
-  const recoverFactory=async()=>{if(lock.current||pending?.command?.type!=='market.supplier.save')return;const name=pending.command.payload.input.name,expectedRevision=validRevision(pending.expectedRevision),capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;lock.current=true;setBusy(true);setError('');try{const receipt=await recover();const id=receipt?.result.id;if(typeof id!=='string'||!id)throw new Error('尚未取得原工厂保存回执');if(isSameScope()){if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);noteReceiptRevision(receipt,expectedRevision);dialogRevisionRef.current=undefined;onCreated(name,id);onClose();}}catch(problem){if(isSameScope()){unsavedRestoreRef.current();setError(problem instanceof Error?problem.message:'原保存结果仍待核对');}}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}};
+  const recoverFactory=async()=>{if(lock.current||pending?.command?.type!=='market.supplier.save')return;const name=pending.command.payload.input.name,expectedRevision=validRevision(pending.expectedRevision),capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;lock.current=true;setBusy(true);setError('');try{const receipt=await recover();const id=receipt?.result.id;if(typeof id!=='string'||!id)throw new Error('尚未取得原工厂保存回执');if(isSameScope()){wasOpenRef.current=false;if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);noteReceiptRevision(receipt,expectedRevision);dialogRevisionRef.current=undefined;onCreated(name,id);onClose();}}catch(problem){if(isSameScope()){unsavedRestoreRef.current();setError(problem instanceof Error?problem.message:'原保存结果仍待核对');}}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}};
   return <><Dialog open={open} onClose={requestClose} title={uiText(domain==='fabric'?'新增面料工厂':'新增成衣加工供应商')} footer={<>{pending?.command?.type==='market.supplier.save'&&<Button loading={busy} onClick={()=>void recoverFactory()}>{uiText("核对工厂保存结果")}</Button>}<Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={saving||!!pending} onClick={()=>void save()}>{uiText("保存并选择")}</Button></>}>
     {error&&<Banner tone="bad" title={uiText("供应商未保存")}>{uiText(error)}</Banner>}<FormGrid cols={1}>
       <Field label={uiText("供应商编码")} required><TextInput aria-label={uiText("供应商编码")} value={form.code} onChange={e=>setForm(v=>({...v,code:e.target.value}))}/></Field>
@@ -306,11 +316,15 @@ export function DevCreatePage(){
   const garmentFabricPresets=[...((state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='fabric').slice(0,6).map(p=>({value:p.name,label:p.name}))),{value:'待寻样',label:'待寻样'}];
   const yarnPresets=[{value:'待工厂分析',label:'待工厂分析'},...YARN_COUNTS];
   const selectableCustomers=activeCustomers(state,f.customer);
-  const canCreateCustomer=!!session?.hasPermission('relations:write');
+  const canOpenView=(view:View)=>!session?.canAccessView||session.canAccessView(view);
+  const canOpenProducts=canOpenView(View.Products);
+  const canOpenCrm=canOpenView(View.CRM);
+  const canCreateCustomer=!!session?.hasPermission('relations:write')&&canOpenCrm;
   const canAddFactory=!!session?.hasPermission('suppliers:write');
   const writeLocked=busy||saving||!!pending;
   const customerName=state?.customers.find(c=>c.id===f.customer)?.name||f.customer;
-  const backToSource=()=>sourceProduct?go('products',sourceProduct.id,{detail:'full'}):productRoute?go('products'):route.customerId?go('crm',route.customerId,{customerId:route.customerId}):go('development',undefined,{section:domain});
+  const canReturnToCustomer=Boolean(!sourceProduct&&!productRoute&&route.customerId&&canOpenCrm);
+  const backToSource=()=>sourceProduct&&canOpenProducts?go('products',sourceProduct.id,{detail:'full'}):productRoute&&canOpenProducts?go('products'):route.customerId&&canOpenCrm?go('crm',route.customerId,{customerId:route.customerId}):go('development',undefined,{section:domain});
   const continueEditing=()=>{pendingNavigation.current=undefined;setLeave(false);};
   const leaveRequested=()=>{const proceed=pendingNavigation.current;pendingNavigation.current=undefined;setDirty(false);setLeave(false);if(proceed)proceed();else backToSource();};
   const save=async(submit:boolean,options?:{closeLeaveOnInvalid?:boolean}):Promise<boolean>=>{
@@ -333,7 +347,7 @@ export function DevCreatePage(){
   const recovery=pending?<Button loading={busy||saving} onClick={()=>void recoverWrite()}>{uiText("核对原操作结果")}</Button>:null;
   const back=()=>requestLeave(backToSource);
   return <MistPage>
-    <BackLink onClick={back} onTopbarBack={back}>{sourceProduct?<>{uiText('来源产品档案')} · {sourceProduct.sku} · {sourceProduct.name}</>:uiText(productRoute?'数字档案':route.customerId?'返回客户档案':'开发与寻样')}</BackLink>
+    <BackLink onClick={back} onTopbarBack={back}>{sourceProduct&&canOpenProducts?<>{uiText('来源产品档案')} · {sourceProduct.sku} · {sourceProduct.name}</>:uiText(productRoute&&canOpenProducts?'数字档案':canReturnToCustomer?'返回客户档案':'开发与寻样')}</BackLink>
     <PageHeader eyebrow={ui`订单履约 · ${uiText(fabricDomain?'面料开发':'成衣开发')}`} title={uiText(draftId?'继续开发草稿':fabricDomain?'新建面料开发案':'新建成衣开发案')} actions={<Button variant="quiet" loading={busy} disabled={!state||sourceBlocked||writeLocked} data-ai-guide="dev-create.save-draft" data-ai-guide-label={uiText("存为草稿")} onClick={()=>void save(false)}>{uiText("存为草稿")}</Button>} />
     {(message||error||(state&&sourceBlocked))&&<FailureNotice title={"暂时无法保存"} detail={message||error||'来源产品档案不可用'} />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("请先核对已发出的请求，避免重复创建。")}</Banner></div>}
@@ -407,7 +421,7 @@ export function DevCreatePage(){
         <FormFooter><span className="mist-note">{locale==='en-US'?`Step ${idx+1} / ${STEPS.length}`:`第 ${idx+1} / ${STEPS.length} 步`}</span><span className="mist-spacer" />{idx>0&&<Button variant="quiet" icon={ArrowLeft} data-ai-guide="dev-create.prev" onClick={()=>{setStep(STEPS[idx-1].id);setTouched(false);}}>{uiText("上一步")}</Button>}{idx<STEPS.length-1?<Button variant="primary" iconRight={ArrowRight} data-ai-guide="dev-create.next" data-ai-guide-label={uiText("下一步")} onClick={next}>{uiText("下一步")}</Button>:<Button variant="primary" loading={busy} iconRight={ArrowRight} data-ai-guide="dev-create.submit" data-ai-guide-label={uiText("创建开发案")} data-ai-sensitive="true" onClick={()=>void save(true)}>{uiText("创建开发案")}</Button>}</FormFooter>
       </fieldset></Card>
     </div>
-    <InlineDevelopmentFactoryDialog open={canAddFactory&&factoryDialog} domain={domain} onClose={()=>setFactoryDialog(false)} onCreated={(_name,id)=>{set('factories',[...new Set([...f.factories,id])]);}}/>
+    <InlineDevelopmentFactoryDialog open={factoryDialog} domain={domain} onClose={()=>setFactoryDialog(false)} onCreated={(_name,id)=>{set('factories',[...new Set([...f.factories,id])]);}}/>
     <Dialog open={leave} onClose={()=>{if(!busy)continueEditing();}} title={uiText("离开未保存的开发案？")} footer={<>{recovery}<Button variant="quiet" disabled={busy} data-ai-guide="unsaved.stay" data-ai-guide-label={uiText("继续编辑")} onClick={continueEditing}>{uiText("继续编辑")}</Button><Button variant="quiet" disabled={busy} data-ai-guide="unsaved.discard" data-ai-guide-label={uiText("放弃并返回")} onClick={leaveRequested}>{uiText("放弃并返回")}</Button><Button variant="primary" loading={busy} disabled={writeLocked} data-ai-sensitive="true" onClick={()=>void save(false,{closeLeaveOnInvalid:true})}>{uiText("保存草稿")}</Button></>} />
   </MistPage>;
 }

@@ -421,8 +421,9 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const currentSnapshot = React.useMemo(() => stableJson({ lines, form, handoff, overReason }), [lines, form, handoff, overReason]);
     const initialSnapshotRef = React.useRef<string | null>(null);
     if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
+    const canWriteOrders = session.hasPermission('orders:write');
     const editorDirty = currentSnapshot !== initialSnapshotRef.current;
-    const unsaved = useUnsavedGuard({ dirty: editorDirty && !pending });
+    const unsaved = useUnsavedGuard({ dirty: canWriteOrders && editorDirty && !pending });
     const shippingPlanId = initialDraft?.shippingPlanId;
     const first = lines[0]?.source ? editorIndex.parsedSourceByValue.get(lines[0].source) : undefined;
     const termsFor = (orderId:string) => editorIndex.termsByOrderId.get(orderId);

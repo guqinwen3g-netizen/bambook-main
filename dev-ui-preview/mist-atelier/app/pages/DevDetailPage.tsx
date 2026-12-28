@@ -253,18 +253,28 @@ export function DevDetailPage(){
     }
   },[workspaceScopeKey,scopeKey,workspaceRevision,legacyScopeValue,currentConfirmSnapshot,confirmDirty]);
   const dialogDirty=Boolean(
-    (dialog==='edit'&&editBaseline!==null&&stableJson(edit)!==editBaseline)
-    ||((dialog==='revise'||dialog==='minor')&&note!==noteBaseline)
-    ||(dialog==='sample'&&sampleBaseline!==null&&stableJson(sample)!==sampleBaseline)
-    ||(dialog==='qc'&&qcBaseline!==null&&stableJson(qc)!==qcBaseline)
-    ||(dialog==='reopen'&&Boolean(reopenForm?.reason.trim()))
-    ||(dialog==='qcDecide'&&Boolean(decision.note.trim()))
+    dev&&(
+      (dialog==='edit'&&editBaseline!==null&&stableJson(edit)!==editBaseline)
+      ||((dialog==='revise'||dialog==='minor')&&note!==noteBaseline)
+      ||(dialog==='sample'&&sampleBaseline!==null&&stableJson(sample)!==sampleBaseline)
+      ||(dialog==='qc'&&qcBaseline!==null&&stableJson(qc)!==qcBaseline)
+      ||(dialog==='reopen'&&Boolean(reopenForm?.reason.trim()))
+      ||(dialog==='qcDecide'&&Boolean(decision.note.trim()))
+    )
   );
   const dialogDirtyRef=React.useRef(dialogDirty);
   dialogDirtyRef.current=dialogDirty;
-  const unsaved=useUnsavedGuard({dirty:confirmDirty||dialogDirty});
+  const unsaved=useUnsavedGuard({dirty:Boolean(dev)&&(confirmDirty||dialogDirty)});
   const closeGuardedDialog=()=>{if(busy)return;if(dialogDirty)unsaved.guard(()=>{closeDialog();unsaved.restore();});else closeDialog();};
   React.useEffect(()=>{unsaved.restore();},[version?.id,unsaved.restore]);
+  React.useEffect(()=>{
+    if(!dev&&!busy&&!busyRef.current&&!saving){
+      unsaved.release();
+      closeDialog();
+      setRoundEdit(null);
+      setFactoryDialog(false);
+    }
+  },[dev,busy,saving,unsaved.release]);
   const versionSamples=state&&version?developmentVersionSamples(state,version):[],needsForms=!!(state&&dev&&version&&confirmationNeedsForms(state,dev,version));
   const compareScope=`${qcSession?.user?.id||''}:${workspace?.id||''}`;
   const [compareIds,setCompareIds]=React.useState<string[]>([]),[compareOpen,setCompareOpen]=React.useState(false);
@@ -476,11 +486,13 @@ export function DevDetailPage(){
     finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
     return isSameScope()?ids:[];
   };
-  const backToSource=()=>unsaved.guard(()=>route.customerId?go('crm',route.customerId,{customerId:route.customerId}):go('development',undefined,dev?{section:developmentDomain(dev.values)}:undefined));
+  const canOpenView=(view:View)=>!qcSession?.canAccessView||qcSession.canAccessView(view);
+  const canReturnToCustomer=Boolean(route.customerId&&canOpenView(View.CRM));
+  const backToSource=()=>unsaved.guard(()=>canReturnToCustomer?go('crm',route.customerId,{customerId:route.customerId}):go('development',undefined,dev?{section:developmentDomain(dev.values)}:undefined));
   const editFactories=edit.factories.split(/[、,，\n]/).map(value=>value.trim()).filter(Boolean);
   const factoryOptions=developmentFactoryOptions(state,editFactories,dev?developmentDomain(dev.values):'garment');
   const recovery=pending?<Button loading={busy||saving} onClick={()=>void recoverWrite()}>{uiText("核对原操作结果")}</Button>:null;
-  if(!dev)return <MistPage><BackLink onClick={backToSource}>{uiText(route.customerId?'返回客户档案':'开发与寻样')}</BackLink><Card><DevelopmentDetailReadState key={JSON.stringify([qcSession?.sessionKey,qcSession?.user?.id,qcSession?.user?.companyId,workspace?.id,route.id])} state={state} loading={loading} error={error} refresh={refresh}/></Card></MistPage>;
+  if(!dev)return <MistPage><BackLink onClick={backToSource}>{uiText(canReturnToCustomer?'返回客户档案':'开发与寻样')}</BackLink><Card><DevelopmentDetailReadState key={JSON.stringify([qcSession?.sessionKey,qcSession?.user?.id,qcSession?.user?.companyId,workspace?.id,route.id])} state={state} loading={loading} error={error} refresh={refresh}/></Card></MistPage>;
   const files=(version?.fileIds||dev.fileIds).map(id=>state?.files.find(file=>file.id===id)).filter(file=>!!file),last=version?.confirmations.at(-1),steps=developmentStepStates(dev,version),history=(state?.events||[]).filter(event=>event.entityId===dev.id||event.entityId===version?.id).slice().sort((a,b)=>b.at.localeCompare(a.at));
   const openEdit=()=>{const nextEdit={goal:dev.goal,due:dev.due,factories:dev.values.factories.join('、')};setEdit(nextEdit);setEditBaseline(stableJson(nextEdit));dialogRevisionRef.current=liveRevision();setFailure('');setDialog('edit');};
   const openSample=()=>{const nextSample=sampleForm(version,dev);setSample(nextSample);setSampleBaseline(stableJson(nextSample));dialogRevisionRef.current=liveRevision();setFailure('');setDialog('sample');};
@@ -507,7 +519,6 @@ export function DevDetailPage(){
     :!version.qc?<Banner variant="status" tone="neutral" title={uiText(version.qcHistory?.length?'整改中 · 待复检':'QC 待评审')}>{uiText("QC 通过或有保留通过后才能记录需求方确认。")}</Banner>:null;
   const qcReviewedAt=version?.qc?safeLocalConfirmationTime(version.qc.reviewedAt):'';
   const canRecordQc=qcSession?.hasPermission(fabricDomain?'qc:fabric_chain:write':'qc:garment_chain:write')===true;
-  const canOpenView=(view:View)=>!qcSession?.canAccessView||qcSession.canAccessView(view);
   const canQuote=qcSession?.hasPermission('quotations:write')===true&&canOpenView(View.Quotations),canOrder=qcSession?.hasPermission('orders:write')===true&&canOpenView(View.Orders);
   const versionApproved=!!version&&last?.result==='approved';
   const openQc=()=>{if(!canRecordQc)return;const nextQc=qcForm(version?.qc,myName);setQc(nextQc);setQcBaseline(stableJson(nextQc));dialogRevisionRef.current=liveRevision();setFailure('');setDialog('qc');};
@@ -515,7 +526,7 @@ export function DevDetailPage(){
   const pageFailure=(failure&&!dialogShowsFailure)?failure:(error&&dialog!=='reopen'&&dialog!=='close'&&dialog!=='taskEnd'&&dialog!=='taskReopen')?error:'';
   const setMeasurement=(key:string,patch:Partial<MeasurementDraft>)=>setQc(previous=>({...previous,measurements:previous.measurements.map(row=>row.key===key?{...row,...patch}:row)}));
   return <MistPage>
-    <BackLink onClick={backToSource} onTopbarBack={backToSource}>{uiText(route.customerId?'返回客户档案':'开发与寻样')}</BackLink>
+    <BackLink onClick={backToSource} onTopbarBack={backToSource}>{uiText(canReturnToCustomer?'返回客户档案':'开发与寻样')}</BackLink>
     <IdentityHeader thumb={<Thumb src={picture} icon={fabricDomain?Layers:Shirt} size="lg" />} meta={[developmentInitiator(dev.values)==='internal'?uiText(developmentInitiatorLabel(dev.values)):dev.customer,<Mono key="code"><span>{dev.code}</span></Mono>,<Mono key="style"><span>{dev.style}</span></Mono>]} title={<span>{dev.name}</span>} facts={[{label:'负责人',value:<><Avatar name={dev.owner} identityKey={dev.ownerId} size="xs" />{dev.owner}</>},{label:'目标日期',value:dev.due},{label:'发起方',value:uiText(developmentInitiatorLabel(dev.values))},{label:'费用',value:uiText(developmentCharged(dev.values)?'收费':'不收费')},{label:'状态',value:<Pill tone={dev.tone}>{dev.state}</Pill>}]} actions={<>{versionApproved&&canQuote&&<Button icon={FileText} disabled={busy} data-ai-guide="dev-detail.quote" data-ai-guide-label={uiText("发起报价")} onClick={()=>go('quotations',undefined,{section:'version:'+version.id,customerId:dev.customerId||undefined})}>{uiText("发起报价")}</Button>}{versionApproved&&canOrder&&<Button icon={ClipboardList} disabled={busy} data-ai-guide="dev-detail.order" data-ai-guide-label={uiText("直接下单")} onClick={()=>go('orders/new',undefined,{versionId:version.id,customerId:dev.customerId||undefined,section:fabricDomain?'fabric':'garment'})}>{uiText("直接下单")}</Button>}{canWrite&&<IconButton icon={Ellipsis} label={uiText("更多")} onClick={()=>setDialog('actions')} />}</>} />
     {sourceProduct&&(canOpenView(View.Products)?<TextLink onClick={()=>go('products',sourceProduct.id,{detail:'full'})}>{uiText('来源产品档案')} · {sourceProduct.sku} · {sourceProduct.name}</TextLink>:<span className="mist-note">{uiText('来源产品档案')} · {sourceProduct.sku} · {sourceProduct.name}</span>)}
     <Stepper steps={STAGES.map((label,index)=>({label,state:steps[index]}))} onSelect={index=>document.getElementById(['mist-dev-goal','mist-dev-sample','mist-dev-qc','mist-dev-confirmation','mist-dev-archive'][index])?.scrollIntoView({behavior:'smooth',block:'start'})} />
@@ -613,7 +624,7 @@ export function DevDetailPage(){
       {fabricDomain&&<div className="mist-section"><CardHeader title={uiText("面料实测")}/>{qc.fabricMeasurements.map((row,index)=><div key={row.key} className="mist-section"><FormGrid><Field label={ui`实测项目 ${index+1}`}><TextInput disabled={busy} value={row.property} onChange={e=>setQc(v=>({...v,fabricMeasurements:v.fabricMeasurements.map(r=>r.key===row.key?{...r,property:e.target.value}:r)}))}/></Field><Field label={ui`实测值 ${index+1}`}><TextInput disabled={busy} inputMode="decimal" value={row.actual} onChange={e=>setQc(v=>({...v,fabricMeasurements:v.fabricMeasurements.map(r=>r.key===row.key?{...r,actual:e.target.value}:r)}))}/></Field><Field label={ui`原单位 ${index+1}`}><TextInput disabled={busy} value={row.unit} onChange={e=>setQc(v=>({...v,fabricMeasurements:v.fabricMeasurements.map(r=>r.key===row.key?{...r,unit:e.target.value}:r)}))}/></Field><Button variant="quiet" disabled={busy} onClick={()=>setQc(v=>({...v,fabricMeasurements:v.fabricMeasurements.filter(r=>r.key!==row.key)}))}>{uiText("移除此项")}</Button></FormGrid></div>)}<Button className="mist-section" icon={Plus} disabled={busy||qc.fabricMeasurements.length>=200} onClick={()=>setQc(v=>({...v,fabricMeasurements:[...v.fabricMeasurements,{key:newDraftKey(),property:'',actual:'',unit:''}]}))}>{uiText("添加面料实测")}</Button></div>}
       <UploadZone disabled={writeLocked || !canRecordQc} hint={uiText("可选择一份 QC 报告文件")} onFiles={files=>{if(!writeLocked&&canRecordQc)void uploadReport(files);}} />
     </Dialog>
-    <InlineDevelopmentFactoryDialog open={canAddFactory&&factoryDialog} domain={fabricDomain?'fabric':'garment'} onClose={()=>setFactoryDialog(false)} onCreated={(_name,id)=>setEdit(previous=>({...previous,factories:[...new Set([...editFactories,id])].join('、')}))}/>
+    <InlineDevelopmentFactoryDialog open={factoryDialog} domain={fabricDomain?'fabric':'garment'} onClose={()=>setFactoryDialog(false)} onCreated={(_name,id)=>setEdit(previous=>({...previous,factories:[...new Set([...editFactories,id])].join('、')}))}/>
     <Dialog open={dialog==='edit'} onClose={closeGuardedDialog} title={uiText("编辑开发计划")} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeGuardedDialog}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={writeLocked} onClick={()=>void act('edit')}>{uiText("保存计划")}</Button></>}>{failure&&<Banner tone="bad" title={uiText("计划尚未保存")} preserveText>{uiText(failure)}</Banner>}<FormGrid><Field label={uiText("目标日期")}><TextInput disabled={busy} type="date" value={edit.due} onChange={event=>setEdit(previous=>({...previous,due:event.target.value}))} /></Field><div className="mist-field" data-full="true" role="group" aria-label={uiText("参与工厂")}><span className="mist-field-label">{uiText("参与工厂")}</span>{factoryOptions.map(factory=><Checkbox key={factory.id} checked={editFactories.includes(factory.id)} disabled={busy||(factory.unavailable&&!editFactories.includes(factory.id))} label={factory.unavailable?ui`${factory.name} · 当前不可用`:factory.historical?ui`${factory.name} · 历史工厂`:factory.name} preserveLabel onChange={checked=>setEdit(previous=>({...previous,factories:(checked?[...editFactories,factory.id]:editFactories.filter(id=>id!==factory.id)).join('、')}))}/>)}{!factoryOptions.length&&<p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}{canAddFactory&&<Button disabled={writeLocked} style={{alignSelf:'flex-start'}} onClick={()=>setFactoryDialog(true)}>{uiText("新增工厂")}</Button>}</div><Field label={uiText("开发目标")} full><TextArea disabled={busy} value={edit.goal} onChange={event=>setEdit(previous=>({...previous,goal:event.target.value}))} /></Field></FormGrid></Dialog>
     {unsaved.dialog}
     {pdfPreview.dialog}

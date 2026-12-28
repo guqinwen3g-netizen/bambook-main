@@ -1,5 +1,6 @@
 /** 多选合并建单：同一供应商、同一采购类型的多个订单条目一次合成一份对外 PO 草稿。 */
 import { addToMapRounded, mapNumber } from '../../../../../server/src/shared/numericMap';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import React from 'react';
 import { CheckSquare, Layers, Square } from 'lucide-react';
 import {
@@ -79,8 +80,10 @@ function safePurchaseLineMinor(q: number, p: number): number | null {
 }
 
 function factoryDue(orderDue: string | undefined, day: string) {
-  if (!orderDue || !/^\d{4}-\d{2}-\d{2}$/.test(orderDue)) return day;
-  const due = new Date(Date.parse(orderDue + 'T00:00:00Z') - 10 * 86400000).toISOString().slice(0, 10);
+  if (!orderDue || !isCalendarDay(orderDue)) return day;
+  const ms = Date.parse(orderDue + 'T00:00:00Z');
+  if (!Number.isFinite(ms)) return day;
+  const due = new Date(ms - 10 * 86400000).toISOString().slice(0, 10);
   return due > day ? due : day;
 }
 

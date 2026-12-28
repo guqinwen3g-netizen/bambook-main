@@ -1,4 +1,6 @@
 import { addToMap } from '../../../../server/src/shared/numericMap';
+import { exactSignedMinor } from './FinanceWorkspace';
+import { formatMoneyText } from '../../../../lib/moneyFormat';
 /** mar17：客户列表（按国家、等级、客户经理、最近下单筛选排序，可导出）。点行进入原客户详情。 */
 import React from 'react';
 import { Download, Plus, Target } from 'lucide-react';
@@ -44,7 +46,7 @@ const OPPORTUNITY_SORT_COLS: Pick<Column<CrmOpportunity>, 'key' | 'sortValue'>[]
   { key: 't', sortValue: o => o.title },
   { key: 's', sortValue: o => o.stage },
   { key: 'a', sortValue: o => { const amount = Number(o.amount); return Number.isFinite(amount) ? amount : Number.NEGATIVE_INFINITY; } },
-  { key: 'd', sortValue: o => o.expectedDate },
+  { key: 'd', sortValue: o => o.expectedDate || '' },
   { key: 'o', sortValue: o => o.owner },
 ];
 const CUSTOMER_SORT_COLS: Pick<Column<Row>, 'key' | 'sortValue'>[] = [
@@ -91,8 +93,9 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
   const name = (id: string) => customerNameById.get(id) || '—';
   const filtered = effectiveOwner !== 'all' || effectiveMonth !== 'all' || effectiveStage !== 'open';
   const clearFilters = () => { setOwner('all'); setMonth('all'); setStage('open'); };
+  const expectedMonth = (o: CrmOpportunity) => typeof o.expectedDate === 'string' ? o.expectedDate.slice(0, 7) : '';
   const rows = React.useMemo(
-    () => all.filter(o => (effectiveOwner === 'all' || o.ownerId === effectiveOwner) && (effectiveMonth === 'all' || o.expectedDate.slice(0, 7) === effectiveMonth) && (effectiveStage === 'open' ? !['won', 'lost'].includes(o.stage) : o.stage === effectiveStage)),
+    () => all.filter(o => (effectiveOwner === 'all' || o.ownerId === effectiveOwner) && (effectiveMonth === 'all' || expectedMonth(o) === effectiveMonth) && (effectiveStage === 'open' ? !['won', 'lost'].includes(o.stage) : o.stage === effectiveStage)),
     [all, effectiveOwner, effectiveMonth, effectiveStage],
   );
   const sortedRows = React.useMemo(() => sortTableRows(rows, OPPORTUNITY_SORT_COLS, effectiveSort), [rows, effectiveSort]);
@@ -110,26 +113,28 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
   }, [pageFilterKey, page, pages]);
   const pagedRows = sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const funnel = React.useMemo(() => {
-    const byStage = new Map<CrmStage, { count: number; currencySums: Map<string, number> }>(
-      CRM_STAGES.map(st => [st, { count: 0, currencySums: new Map<string, number>() }]),
+    const byStage = new Map<CrmStage, { count: number; currencyMinorSums: Map<string, number> }>(
+      CRM_STAGES.map(st => [st, { count: 0, currencyMinorSums: new Map<string, number>() }]),
     );
     for (const o of all) {
-      if (owner !== 'all' && o.ownerId !== owner) continue;
+      if (effectiveOwner !== 'all' && o.ownerId !== effectiveOwner) continue;
       const bucket = byStage.get(o.stage);
       if (!bucket) continue;
       bucket.count++;
-      const amount = Number(o.amount);
-      if (Number.isFinite(amount)) addToMap(bucket.currencySums, o.currency, amount);
+      const minor = exactSignedMinor(Number(o.amount));
+      if (minor !== null) addToMap(bucket.currencyMinorSums, o.currency, minor);
     }
     return CRM_STAGES.map(st => {
       const bucket = byStage.get(st)!;
-      const sums = [...bucket.currencySums].map(([c, n]) => `${n.toLocaleString()} ${c}`).join(' / ');
+      const sums = [...bucket.currencyMinorSums]
+        .map(([c, minor]) => `${minor % 100 === 0 ? (minor / 100).toLocaleString() : formatMoneyText(minor / 100)} ${c}`)
+        .join(' / ');
       return { st, count: bucket.count, sums };
     });
-  }, [all, owner]);
+  }, [all, effectiveOwner]);
   const { owners, months } = React.useMemo(() => ({
     owners: [...new Map(all.map(o => [o.ownerId, o.owner])).entries()],
-    months: [...new Set(all.map(o => o.expectedDate.slice(0, 7)))].sort(),
+    months: [...new Set(all.map(expectedMonth).filter(Boolean))].sort(),
   }), [all]);
   const columns: Column<CrmOpportunity>[] = [
     { key: 't', header: '商机', width: 'minmax(180px,2fr)', render: o => <ObjectCell name={o.title} meta={name(o.customerId)} />, sortValue: OPPORTUNITY_SORT_COLS[0].sortValue },

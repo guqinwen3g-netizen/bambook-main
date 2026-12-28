@@ -359,11 +359,11 @@ export function CustomsPage() {
     return can || canClear || canRebate || canRebateApprove || canReconcile;
   };
   React.useEffect(() => {
-    if (!dialog) return;
+    if (saving || !dialog) return;
     if (!hasDialogPerm(dialog.requiredPerm)) closeDialog();
     else if ((tab === 'lc' || tab === 'hs') && !can) closeDialog();
-  }, [dialog, tab, can, canClear, canRebate, canRebateApprove, canReconcile]);
-  React.useEffect(()=>{if(tab!=='lc'||!canReconcile)closeLcLinkDialog();},[tab,canReconcile]);
+  }, [saving, dialog, tab, can, canClear, canRebate, canRebateApprove, canReconcile]);
+  React.useEffect(()=>{if(!saving&&(tab!=='lc'||!canReconcile))closeLcLinkDialog();},[saving,tab,canReconcile]);
   const inDomain = React.useMemo(
     () => (hasContext ? records : records.filter(c => (customsIndex.domainByCustomsId.get(c.id) ?? 'garment') === domain)),
     [hasContext, records, customsIndex, domain],
@@ -596,7 +596,7 @@ export function CustomsPage() {
     exportRecords(uiText('报关台账'), ['记录', '报关单号', '出运', '客户', 'HS编码', '报关行', '原产地', '成交方式', '状态', '申报日', '放行日'].map(uiText), rows.map(c => [c.code, c.declarationNo, shipmentOf(c)?.code || '', shipmentOf(c)?.customer || '', c.hsCode, c.broker, c.origin, c.tradeMode, uiText(CUSTOMS_LABEL[c.status]), c.declaredAt, c.clearedAt]));
   };
 
-  const activeDialog = dialog && hasDialogPerm(dialog.requiredPerm) && !((tab === 'lc' || tab === 'hs') && !can) ? dialog : null;
+  const activeDialog = dialog && (saving || (hasDialogPerm(dialog.requiredPerm) && !((tab === 'lc' || tab === 'hs') && !can))) ? dialog : null;
   if(activeDialog?.sections?.length)return <ModuleEditorPage spec={activeDialog} onClose={closeDialog}/>;
   return <MistPage width="wide">
     <PageHeader description={invalidContext ? uiText('出运记录不存在') : contextShipment ? <span>{contextShipment.code} · {contextShipment.customer}</span> : undefined} eyebrow={uiText("订单履约 · 出口")} title={uiText("外贸与报关")}
@@ -643,7 +643,7 @@ export function CustomsPage() {
           list={<Card><DataTable ariaLabel={uiText(tab === 'rebate' ? '退税资料核对' : '报关列表')} loading={loading} rows={pagedRows} rowKey={c => c.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={tab === 'rebate' ? rebateColumns : declarationColumns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
           detail={detail} />}
     <ModuleEditorDialog spec={activeDialog} onClose={closeDialog} />
-    <ModuleEditorDialog spec={tab==='lc'&&canReconcile?lcLinkDialog:null} onClose={closeLcLinkDialog} />
+    <ModuleEditorDialog spec={saving || (tab==='lc'&&canReconcile)?lcLinkDialog:null} onClose={closeLcLinkDialog} />
   </MistPage>;
 }
 

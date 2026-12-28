@@ -14,7 +14,7 @@ import {projectCommercialSampleLoanSources} from './commercialSampleLoanAccess';
 import { teamReportReadPermissions } from './teamReportAccess';
 import {assertCustomerCommandFieldAuthority} from '../shared/mistCustomerFieldAuthority';
 import {isCalendarDay, mistBusinessDate, mistBusinessInstant} from '../shared/mistBusinessClock';
-import { EMAIL_SERVER_COMMAND, emailAccountAccessible, emailBusinessOwner, emailLinkTarget, type EmailAccount } from '../shared/mistEmail';
+import { EMAIL_SERVER_COMMAND, emailAccountAccessible, emailBusinessOwner, emailLinkCustomerId, emailLinkTarget, type EmailAccount } from '../shared/mistEmail';
 import { emailAnalysisHash } from './mail/intelligence';
 import { buildActorWorkspaceSummary, resolveActorChineseRoleLabels } from './xiaozhuPersona';
 import { platformBusinessDate } from '../shared/mistPlatform';
@@ -3354,6 +3354,8 @@ export class MistRepository {
             checkScopedCustomer(effectiveCommand.payload?.input?.customerId);
           } else if (effectiveCommand.type === 'crm.followUp.save') {
             checkScopedCustomer(effectiveCommand.payload?.customerId ?? effectiveCommand.payload?.input?.customerId);
+          } else if (effectiveCommand.type === 'email.submitExtraction' && effectiveCommand.payload?.link?.kind === 'customer') {
+            checkScopedCustomer(effectiveCommand.payload.link.id);
           } else if (effectiveCommand.type === 'team.nudge') {
             const assigneeId = typeof effectiveCommand.payload?.assigneeId === 'string' ? effectiveCommand.payload.assigneeId.trim() : '';
             if (assigneeId && !earlyScope.userIds.includes(assigneeId)) {
@@ -3575,6 +3577,29 @@ export class MistRepository {
         if(upload&&input.claimId!==undefined)activeUploadClaim(row.state,input.claimId);
         const reusePreAuditNow = preRenderedPdf && row.revision === preRenderedPdf.revision && preRenderedPdf.actorId === actor.userId && !input.command?.type?.startsWith('email.') ? preRenderedPdf.auditNow : undefined;
         const context = this.context(actor, input.command?.type?.startsWith('email.') ? undefined : row.state, reusePreAuditNow);
+        if (effectiveCommand?.type === 'email.followUp') {
+          let allowed = hasScope(actor, 'relations:write');
+          if (allowed && earlyScope) {
+            const msg = row.state.email?.messages?.find(m => m.id === String(effectiveCommand.payload?.id));
+            const customerLink = msg?.links?.map(l => emailLinkCustomerId(row.state, l)).find(Boolean);
+            if (customerLink) {
+              const pre = scopedVisibility(row.state, earlyScope, false);
+              const authCustomers = new Set<string>();
+              const scopedUsers = new Set(earlyScope.userIds);
+              const scopedTeams = new Set(earlyScope.teamIds ?? []);
+              for (const c of row.state.customers || []) if (c.ownerId && scopedUsers.has(c.ownerId)) authCustomers.add(c.id);
+              for (const t of row.state.teamScopes || []) {
+                if (!scopedTeams.has(t.teamId)) continue;
+                for (const cond of t.conditions || []) if (cond.customerId) authCustomers.add(cond.customerId);
+              }
+              for (const o of row.state.orders || []) if (pre.get('orders')?.has(o.id) && (!o.governance || o.governance.status === 'approved') && o.customerId) authCustomers.add(o.customerId);
+              for (const q of row.state.market?.quotations || []) if (pre.get('market.quotations')?.has(q.id) && q.customerId && (q.approval?.status === 'approved' || q.status === 'Sent' || q.status === 'Accepted')) authCustomers.add(q.customerId);
+              for (const opp of row.state.crm?.opportunities || []) if (pre.get('crm.opportunities')?.has(opp.id) && opp.customerId) authCustomers.add(opp.customerId);
+              allowed = authCustomers.has(customerLink);
+            }
+          }
+          context.canRecordCustomerFollowUp = allowed;
+        }
         if(effectiveCommand?.type==='fulfillment.documents.issue'){
           if(earlyScope&&!readView().state.fulfillment.documents.some(d=>d.id===effectiveCommand.payload?.id))fail('NOT_FOUND','单据不存在或不在当前账号的业务范围内',404);
           const document=row.state.fulfillment.documents.find(item=>item.id===effectiveCommand.payload?.id);

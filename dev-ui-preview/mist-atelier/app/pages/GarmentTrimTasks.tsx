@@ -1,4 +1,5 @@
 import React from 'react';
+import { View } from '../../../../types';
 import { Button, Card, CardHeader, Facts, Pill, TextLink } from '../../../../components/mist';
 import { trimNoticeCurrent, trimTaskChangeBlocker, type GarmentTrimTask, type TrimNotice } from '../../../../server/src/shared/mistGarmentTrimTasks';
 import type { MarketSupplier } from '../../../../server/src/shared/mistMarket';
@@ -23,6 +24,7 @@ import { useRevisionLock, type RevisionLockSnapshot as LockSnapshot } from './mo
 export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const w = useMistWorkspace(), session = useOptionalMistSession(), { go } = useNav(), scope = useRouteScope();
   const [editor, setEditor] = React.useState<ModuleEditorSpec | null>(null);
+  const editorPermRef = React.useRef<'editRequest' | 'write' | null>(null);
   const [packaging, setPackaging] = React.useState(''), [generating, setGenerating] = React.useState(''), [failure, setFailure] = React.useState('');
   const lock = React.useRef<symbol | null>(null);
   const activeDevIdRef = React.useRef(dev.id);
@@ -32,6 +34,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const scopeKey = `${w.workspace?.id ?? ''}\0${session?.sessionKey || ''}\0${session?.user?.id || ''}`;
   const resetTransient = () => {
     lock.current = null;
+    editorPermRef.current = null;
     setEditor(null);
     setGenerating('');
     setPackaging('');
@@ -56,6 +59,15 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const suppliers = allSuppliers.filter(row => !supplierBlockReason(row));
   const tasks = dev.trimTasks ?? [], canWrite = session?.hasPermission('products:write') && !trimTaskChangeBlocker(dev);
   const canEditRequest = canWrite && session?.hasPermission('suppliers:read');
+  const canOpenProducts = !session?.canAccessView || session.canAccessView(View.Products);
+  React.useEffect(() => {
+    if (w.saving || lock.current || !editor) return;
+    const allowed = editorPermRef.current === 'write' ? canWrite : canEditRequest;
+    if (!allowed) {
+      editorPermRef.current = null;
+      setEditor(null);
+    }
+  }, [w.saving, editor, canWrite, canEditRequest]);
   const getFile = (id: string) => w.state?.files.find(file => file.id === id);
   const originals = (ids: string[]) => ids.map(id => {
     const file = getFile(id);
@@ -66,6 +78,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     const requestSuppliers = allSuppliers.filter(row =>
       !supplierBlockReason(row) || (!!task?.supplierId && row.id === task.supplierId && !isServiceSupplier(row)),
     );
+    editorPermRef.current = 'editRequest';
     setEditor({
       title: task ? '修改辅料任务' : '安排辅料任务', submitLabel: '保存任务',
       fields: [
@@ -104,6 +117,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   };
   const openConfirmation = (task: GarmentTrimTask) => {
     const snap = revLock.capture();
+    editorPermRef.current = 'write';
     setEditor({
       title: '确认辅料', submitLabel: '确认', description: task.code + ' · ' + task.supplierName,
       fields: [
@@ -121,6 +135,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   };
   const catalog = (task: GarmentTrimTask) => {
     const snap = revLock.capture();
+    editorPermRef.current = 'editRequest';
     setEditor({
       title: '转为辅料档案', submitLabel: '建立档案', fields: [{ key: 'sku', label: '公司产品编码', required: true }],
       initialValues: { sku: '' }, description: task.confirmed?.name,
@@ -158,22 +173,25 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   };
   const bundle = async (notice: TrimNotice) => {
     if (lock.current || !w.state) return;
+    const snap = revLock.capture();
+    const devId = dev.id;
+    const stillCurrent = () => revLock.isCurrent(snap.scope, snap.epoch) && activeDevIdRef.current === devId && scope.isCurrent();
     const token = Symbol('trim-bundle');
     lock.current = token;
     setFailure('');
     setPackaging(notice.fileId);
     try {
-      const result = await developmentNoticeBundle(notice, w.state.files, w.readFile, scope.isCurrent);
-      if (!scope.isCurrent()) return;
+      const result = await developmentNoticeBundle(notice, w.state.files, w.readFile, stillCurrent);
+      if (!stillCurrent()) return;
       downloadGeneratedBlob(new Blob([new Uint8Array(result.bytes).buffer], { type: 'application/zip' }), result.name, { revokeAfter: 30_000 });
     } catch (error) {
-      if (scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
+      if (stillCurrent()) setFailure(error instanceof Error ? error.message : String(error));
     } finally {
       if (lock.current === token) lock.current = null;
-      if (scope.isCurrent()) setPackaging(current => current === notice.fileId ? '' : current);
+      if (stillCurrent()) setPackaging(current => current === notice.fileId ? '' : current);
     }
   };
-  if (!tasks.length && !canEditRequest) return null;
+  if (!tasks.length && !canEditRequest && !editor) return null;
   return <Card aria-label={uiText('辅料任务')}>
     <CardHeader title={uiText('辅料任务')} tools={canEditRequest ?
       <Button size="sm" onClick={() => request()} disabled={!suppliers.length}>{uiText('安排辅料任务')}</Button> : undefined}/>
@@ -207,10 +225,10 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
           {canWrite && !task.confirmed && !current && <Button size="sm" loading={generating === task.id} disabled={!!generating || !!packaging || w.saving || !!w.pending} data-ai-sensitive="true" onClick={() => void generate(task)}>{uiText('生成辅料通知单')}</Button>}
           {canWrite && !task.confirmed && current && <Button size="sm" data-ai-sensitive="false" onClick={() => openConfirmation(task)}>{uiText('确认辅料')}</Button>}
           {canEditRequest && task.confirmed && !task.catalogProductId && <Button size="sm" onClick={() => catalog(task)}>{uiText('转为辅料档案')}</Button>}
-          {product && <TextLink onClick={() => go('products', product.id, { detail: 'full' })}>{product.sku} · {product.name}</TextLink>}
+          {product && (canOpenProducts ? <TextLink onClick={() => go('products', product.id, { detail: 'full' })}>{product.sku} · {product.name}</TextLink> : <span className="mist-note">{product.sku} · {product.name}</span>)}
         </div>
       </div>;
     })}
-    <ModuleEditorDialog spec={editor} onClose={() => setEditor(null)}/>
+    <ModuleEditorDialog spec={editor} onClose={() => { editorPermRef.current = null; setEditor(null); }}/>
   </Card>;
 }

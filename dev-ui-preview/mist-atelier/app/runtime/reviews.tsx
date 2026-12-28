@@ -8,7 +8,7 @@ import type { MistReviewEscalation, MistReviewQueueRole, MistReviewTask } from '
 import { IconButton, useToast } from '../../../../components/mist';
 import { useMistSession } from './auth';
 import { useMistWorkspace } from './workspace';
-import { sanitizeExportFilename } from './exportRequests';
+import { downloadGeneratedBlob } from './exportRequests';
 import { useNav } from '../nav';
 
 export type MistReview = MistReviewTask & { signatureRequired?: boolean; workspaceId: string; workspaceName: string; revision: number; canDecide: boolean; queueRole?: MistReviewQueueRole; escalation?: MistReviewEscalation; canEscalate?: boolean; files?: Array<{ id: string; name: string; size: number }>; signatureFileId?: string; signatureFileIds?: string[]; /** 本公司投影补齐的本人提交记录，始终只读。 */ local?: boolean };
@@ -339,24 +339,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
         return response.blob();
       });
       if (identity !== ref.current) return;
-      const url = URL.createObjectURL(bytes);
-      const link = document.createElement('a');
-      let clicked = false;
-      try {
-        link.href = url;
-        link.download = sanitizeExportFilename(file.name, 'download');
-        link.rel = 'noopener';
-        link.style.display = 'none';
-        document.body.appendChild(link);
-        link.click();
-        clicked = true;
-      } catch (clickErr) {
-        URL.revokeObjectURL(url);
-        throw clickErr;
-      } finally {
-        link.remove();
-        if (clicked) setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
+      downloadGeneratedBlob(bytes, file.name, { attach: true, revokeAfter: 1000 });
     } catch (e) { if (identity === ref.current) { recheckSessionOnUnauthorized(e); setError(e instanceof Error ? e.message : '附件读取失败'); } }
   };
   const value: MistReviewQueue = { rows, loaded, readError, error, busy, intent, refresh, clearError: () => setError(''), decide, escalate, recover, download };

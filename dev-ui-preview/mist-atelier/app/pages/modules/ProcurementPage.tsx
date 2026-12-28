@@ -1,4 +1,5 @@
 import { addToMap } from '../../../../../server/src/shared/numericMap';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { businessInputInstant } from '../../runtime/businessClock';
 import { MaterialDeliveryPanel } from '../MaterialDeliveryPanel';
 import {isDomesticSupplier, procurementCurrencyProblem} from '../../../../../server/src/shared/mistProcurementCurrency';
@@ -66,8 +67,10 @@ const entryOf = (purchase: FulfillmentPurchase): Entry => purchase.kind === 'pro
 /** Approval state plus real offline facts; never infers supplier progress that was not recorded. */
 /** 新采购的要求交期默认取订单交期前 10 天（留出尾期检验与订舱出运），且不早于今天；可改。 */
 export function factoryDueFor(orderDue: string | undefined, today: string) {
-  if (!orderDue || !/^\d{4}-\d{2}-\d{2}$/.test(orderDue)) return today;
-  const due = new Date(Date.parse(orderDue + 'T00:00:00Z') - 10 * 86400000).toISOString().slice(0, 10);
+  if (!orderDue || !isCalendarDay(orderDue)) return today;
+  const ms = Date.parse(orderDue + 'T00:00:00Z');
+  if (!Number.isFinite(ms)) return today;
+  const due = new Date(ms - 10 * 86400000).toISOString().slice(0, 10);
   return due > today ? due : today;
 }
 export function purchaseStage(purchase: FulfillmentPurchase): Stage {
@@ -390,7 +393,7 @@ export function ProcurementPage() {
   const locked = !state || saving || !!pending;
   const dialogApproval = dialog?.approvalFor ? all.find(p=>p.id===dialog.approvalFor) : undefined;
   const canDialog = dialog?.approvalFor ? canApprove && !!dialogApproval && dialogApproval.state==='pending' && dialogApproval.reviewerIds.includes(me) : can;
-  React.useEffect(()=>{if(!can){editor.open(null);setBatchOpen(false);}if(!canSettle){settleLockRef.current=null;setSettlePurchaseId(null);setSettleFailure('');}if(dialog&&!canDialog)setDialog(null);},[can,canSettle,canDialog,dialog]);
+  React.useEffect(()=>{if(saving||settleWorking||busyRef.current)return;if(!can){editor.open(null);setBatchOpen(false);}if(!canSettle){settleLockRef.current=null;setSettlePurchaseId(null);setSettleFailure('');}if(dialog&&!canDialog)setDialog(null);},[saving,settleWorking,can,canSettle,canDialog,dialog]);
   // ord12：从辅料档案「采购下单」进入时，按档案预填辅料采购（来源订单条目由采购选择）。
   const trimId = route.section?.startsWith('trim:') ? route.section.slice(5) : '', trimOpened = React.useRef('');
   const revLock = useRevisionLock(scopeKey, workspace?.revision, () => {
@@ -456,9 +459,9 @@ export function ProcurementPage() {
     const parsedPrice = rawPrice ? Number(rawPrice) : NaN;
     const priceDraft: string | number = rawPrice && Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : '';
     const base = purchaseSpec(); editor.open({ ...base, initialValues: { ...base.initialValues, kind: 'material:trims', supplierId: prod.supplierId, description: `${prod.sku} ${prod.name}${prod.color ? ' · ' + prod.color : ''}`, unit: prod.unit, price: priceDraft, currency: prod.currency } }); }, [trimId, state, can]);
-  if (batchOpen && can && state) return <BatchPurchaseEditor key={scopeKey} state={state} domain={domain} entry={entry} day={day} initialOrderId={sourceOrder?.id} initialLineId={sourceLine?.id} run={childRun} onCancel={() => setBatchOpen(false)} onCreated={(id, kind) => { setBatchOpen(false); setPicked(id); setDrawer(true); setEntryChoice(kind === 'processing' ? 'processing' : 'purchase'); }} />;
-  if (editor.spec && can) return editor.view;
-  if (dialog?.sections?.length && canDialog) return <ModuleEditorPage spec={dialog} onClose={()=>setDialog(null)}/>;
+  if (batchOpen && (can || saving) && state) return <BatchPurchaseEditor key={scopeKey} state={state} domain={domain} entry={entry} day={day} initialOrderId={sourceOrder?.id} initialLineId={sourceLine?.id} run={childRun} onCancel={() => setBatchOpen(false)} onCreated={(id, kind) => { setBatchOpen(false); setPicked(id); setDrawer(true); setEntryChoice(kind === 'processing' ? 'processing' : 'purchase'); }} />;
+  if (editor.spec && (can || saving)) return editor.view;
+  if (dialog?.sections?.length && (canDialog || saving)) return <ModuleEditorPage spec={dialog} onClose={()=>setDialog(null)}/>;
 
   const pick = (purchase: FulfillmentPurchase) => { setPicked(purchase.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, purchase.id, target, { keepScroll: true }); };
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setEntryChoice(null); setStageFilter('all'); setPicked(null); };
@@ -974,7 +977,7 @@ export function ProcurementPage() {
   const exportRfq=()=>{if(!state)return;const data=rfqLedgerExport(state,domain,needle,day,route.orderLineId,canSeePrice);exportRecords(data.name,data.headers,data.rows);};
   // 新公司还没有可合作的供应商时，采购单无从选择供应商：在列表页给出去处，而不是让人填到一半才发现。
   const noSupplierBanner = can && state && !procIndex.hasAvailableSupplier ? <div className="mist-section"><Banner variant="status" tone="warn" title={uiText('还没有可下采购单的供应商')} actions={session.hasPermission('suppliers:write') && canSuppliers ? <Button onClick={() => go('suppliers')}>{uiText('去建立供应商')}</Button> : undefined}>{session.hasPermission('suppliers:write') && canSuppliers ? undefined : uiText('请业务负责人先建立供应商档案')}</Banner></div> : null;
-  if (full.active && selected && state) return <ListDetailPage backLabel="采购管理" onBack={full.back} before={readOnlyBanner} after={<><ModuleEditorDialog spec={canDialog ? dialog : null} onClose={() => setDialog(null)} />{settleDialog}</>}>{detail}</ListDetailPage>;
+  if (full.active && selected && state) return <ListDetailPage backLabel="采购管理" onBack={full.back} before={readOnlyBanner} after={<><ModuleEditorDialog spec={canDialog || saving ? dialog : null} onClose={() => setDialog(null)} />{settleDialog}</>}>{detail}</ListDetailPage>;
   return <MistPage width="wide">
     <PageHeader description={sourceHint ? uiText(sourceHint) : sourceLine && sourceOrder ? ui`${sourceOrder.code} · ${sourceLine.style}` : undefined} eyebrow={uiText("订单履约 · 采购与委外")} title={uiText("采购管理")}
       actions={<>
@@ -1015,7 +1018,7 @@ export function ProcurementPage() {
       detail={detail} summary={summary} />
     </>}
     </>}
-    <ModuleEditorDialog spec={canDialog ? dialog : null} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={canDialog || saving ? dialog : null} onClose={() => setDialog(null)} />
     {settleDialog}
   </MistPage>;
 }

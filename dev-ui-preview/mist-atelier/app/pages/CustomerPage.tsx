@@ -1,3 +1,4 @@
+import { exactSignedMinor } from './FinanceWorkspace';
 import { addToMap } from '../../../../server/src/shared/numericMap';
 import {CUSTOMER_GRADE_SCOPE,CUSTOMER_CREDIT_SCOPE} from '../../../../server/src/shared/mistCustomerFieldAuthority';
 import { isRecognizedMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
@@ -55,7 +56,11 @@ function useTablePagination(rowCount: number, pageFilterKey: string) {
 }
 type CustomerCurrencyTotal = { currency:string;minor:number };
 function customerCurrencyTotals(rows:Array<{currency:string;amount:number}>,fallback:string):CustomerCurrencyTotal[]{
-  const amounts=new Map<string,number>();for(const row of rows)addToMap(amounts,row.currency,Math.round(row.amount*100));
+  const amounts=new Map<string,number>();
+  for(const row of rows){
+    const minor=exactSignedMinor(row.amount);
+    if(minor!==null)addToMap(amounts,row.currency,minor);
+  }
   const totals=[...amounts].filter(([,minor])=>minor!==0).map(([currency,minor])=>({currency,minor})).sort((a,b)=>Number(b.currency===fallback)-Number(a.currency===fallback)||a.currency.localeCompare(b.currency));
   return totals.length?totals:[{currency:fallback,minor:0}];
 }
@@ -96,8 +101,8 @@ export function CustomerPage() {
   const canReadFinance = canOpenView(View.PaymentVouchers), canReadQuotes = canOpenView(View.Quotations), canReadOrders = canOpenView(View.Orders), canReadShipments = canOpenView(View.Shipments), canReadDev = canOpenView(View.Development);
   const [followUpSignal, setFollowUpSignal] = React.useState(0);
   const manageableCustomers = workspace?.access?.manageableCustomerIds;
-  const canMaintainCustomer = canCreate && (manageableCustomers ? !!customer && manageableCustomers.includes(customer.id) : !!session.localMode || canChangeOwner || customer?.ownerId === session.user?.id);
-  React.useEffect(()=>{if(!canCreate)setCreateSpec(null);if(!canMaintainCustomer){setEdit(null);setDeleteContact(false);}},[canCreate,canMaintainCustomer]);
+  const canMaintainCustomer = Boolean(customer) && canCreate && (manageableCustomers ? manageableCustomers.includes(customer!.id) : !!session.localMode || canChangeOwner || customer?.ownerId === session.user?.id);
+  const detailMounted = Boolean(customer) && !(createSpec && canCreate);
   const [contact, setContact] = React.useState<CustomerContactDraft | null>(null);
   const [contactOrigin, setContactOrigin] = React.useState<string | null>(null);
   const [contactInitialSnapshot, setContactInitialSnapshot] = React.useState<string | null>(null);
@@ -106,7 +111,7 @@ export function CustomerPage() {
   const [edit, setEdit] = React.useState<MistCustomer | null>(null);
   const [editCreditLimit, setEditCreditLimit] = React.useState('');
   const [editOrigin, setEditOrigin] = React.useState<string | null>(null);
-  const contactDirty = Boolean(canMaintainCustomer && contact && contactInitialSnapshot !== null && contactSource(contact) !== contactInitialSnapshot);
+  const contactDirty = Boolean(detailMounted && canMaintainCustomer && contact && contactInitialSnapshot !== null && contactSource(contact) !== contactInitialSnapshot);
   const editSnapshot = React.useMemo(() => {
     if (!edit) return null;
     const rawLimit = editCreditLimit.trim();
@@ -114,12 +119,27 @@ export function CustomerPage() {
     return customerProfileSource({ ...edit, creditLimit: Number.isFinite(effectiveLimit) ? effectiveLimit : edit.creditLimit }) + '|' + rawLimit;
   }, [edit, editCreditLimit]);
   const [editInitialSnapshot, setEditInitialSnapshot] = React.useState<string | null>(null);
-  const profileDirty = Boolean(canMaintainCustomer && edit && editInitialSnapshot !== null && editSnapshot !== editInitialSnapshot);
+  const profileDirty = Boolean(detailMounted && canMaintainCustomer && edit && editInitialSnapshot !== null && editSnapshot !== editInitialSnapshot);
   const contactUnsaved = useUnsavedGuard({ dirty: contactDirty });
   const profileUnsaved = useUnsavedGuard({ dirty: profileDirty });
   const [deleteContact, setDeleteContact] = React.useState(false), [frequency, setFrequency] = React.useState(false);
   const [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
   const busyRef = React.useRef<symbol | null>(null);
+  React.useEffect(() => {
+    if (busy || busyRef.current) return;
+    if (!canCreate) setCreateSpec(null);
+    if (!canMaintainCustomer || !detailMounted) {
+      contactUnsaved.release();
+      profileUnsaved.release();
+      setEdit(null);
+      setEditInitialSnapshot(null);
+      setDeleteContact(false);
+      if (!detailMounted) {
+        setContact(null);
+        setContactInitialSnapshot(null);
+      }
+    }
+  }, [busy, canCreate, canMaintainCustomer, detailMounted, contactUnsaved.release, profileUnsaved.release]);
   const localFailure = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => { if (failure) localFailure.current?.scrollIntoView?.({ block: 'nearest' }); }, [failure]);
   const showFailure = (message: string) => { if (message === failure) localFailure.current?.scrollIntoView?.({ block: 'nearest' }); setFailure(message); };
@@ -277,7 +297,7 @@ export function CustomerPage() {
   const openCreate = () => { setCreateSpec(buildCreateSpec(lock.capture())); };
   const createCustomerButton = canCreate ? <Button variant="primary" icon={Plus} disabled={unavailable} data-ai-guide="crm.create" data-ai-guide-label={uiText("新建客户")} onClick={openCreate}>{uiText("新建客户")}</Button> : null;
   const listActions = <>{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}</>;
-  const calendarSource = route.sourcePosition?.view === 'calendar' && !!session.sessionKey && route.sourcePosition.scope === `${session.sessionKey}:${workspace?.id || ''}` ? route.sourcePosition : undefined;
+  const calendarSource = route.sourcePosition?.view === 'calendar' && !!session.sessionKey && route.sourcePosition.scope === `${session.sessionKey}:${workspace?.id || ''}` && canOpenView(View.Calendar) ? route.sourcePosition : undefined;
   const detailBackButton = calendarSource
     ? <Button variant="quiet" icon={ArrowLeft} onClick={() => go('calendar', undefined, { sourcePosition: calendarSource })}>{uiText("返回日历")}</Button>
     : <Button variant="quiet" icon={ArrowLeft} onClick={() => go('crm')}>{uiText("客户列表")}</Button>;

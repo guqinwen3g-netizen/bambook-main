@@ -2,7 +2,7 @@ import React from 'react';
 import { Download, FileText, Printer } from 'lucide-react';
 import { Banner, Button, Dialog } from '../../../../components/mist';
 import { uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
-import { sanitizeExportFilename } from './exportRequests';
+import { sanitizeExportFilename, trackPendingBlobUrl } from './exportRequests';
 
 export type PdfPreviewOpenOptions = {
   /** Dialog heading and iframe accessible title. */
@@ -158,8 +158,16 @@ type ActivePdfPreview = {
 export function usePdfPreviewPrint(resetKey?: string) {
   const [active, setActive] = React.useState<ActivePdfPreview | null>(null);
   const activeRef = React.useRef<ActivePdfPreview | null>(null);
+  const popupDisposersRef = React.useRef<Set<() => void>>(new Set());
   const mountedRef = React.useRef(true);
   const seqRef = React.useRef(0);
+
+  const revokePopupBlobs = React.useCallback(() => {
+    for (const dispose of popupDisposersRef.current) {
+      dispose();
+    }
+    popupDisposersRef.current.clear();
+  }, []);
 
   const revokeActive = React.useCallback(() => {
     const current = activeRef.current;
@@ -187,8 +195,9 @@ export function usePdfPreviewPrint(resetKey?: string) {
   React.useEffect(() => {
     if (previousResetKey.current === resetKey) return;
     previousResetKey.current = resetKey;
+    revokePopupBlobs();
     close();
-  }, [resetKey, close]);
+  }, [resetKey, revokePopupBlobs, close]);
 
   const open = React.useCallback(async (options: PdfPreviewOpenOptions): Promise<'window' | 'dialog' | 'aborted'> => {
     const seq = ++seqRef.current;
@@ -219,7 +228,8 @@ export function usePdfPreviewPrint(resetKey?: string) {
       if (popup && !popup.closed) {
         try {
           popup.location.href = blobUrl;
-          window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+          const dispose = trackPendingBlobUrl(blobUrl, 60000);
+          popupDisposersRef.current.add(dispose);
           return 'window';
         } catch {
           try {

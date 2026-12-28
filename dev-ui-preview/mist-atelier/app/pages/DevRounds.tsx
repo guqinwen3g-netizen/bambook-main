@@ -137,12 +137,24 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
   const dirtyRef = React.useRef(dirty);
   const unsavedReleaseRef = React.useRef(unsaved.release);
   const unsavedRestoreRef = React.useRef(unsaved.restore);
+  const mountedRef = React.useRef(true);
+  const openRef = React.useRef(open);
+  const uploadEpochRef = React.useRef(0);
+  openRef.current = open;
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      uploadEpochRef.current += 1;
+    };
+  }, []);
   React.useLayoutEffect(() => {
     dirtyRef.current = dirty;
     unsavedReleaseRef.current = unsaved.release;
     unsavedRestoreRef.current = unsaved.restore;
   }, [dirty, unsaved.release, unsaved.restore]);
   React.useLayoutEffect(() => {
+    uploadEpochRef.current += 1;
     if (open) {
       const nextForm: NewRoundInput = { factories: [], requirements: '', fileIds: [], referenceVersionIds: [], targetDate: dev.due || '', ...initial };
       unsavedRestoreRef.current();
@@ -196,7 +208,16 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
       <Field label={uiText("本轮目标日期")} required hint={uiText("各工厂要求日期默认取此日期")}><TextInput type="date" value={form.targetDate} onChange={event => setForm(previous => ({ ...previous, targetDate: event.target.value }))} /></Field>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("共同要求附件")}><span className="mist-field-label">{uiText("共同要求附件")}</span>
         {form.fileIds.map(id => <div key={id} className="mist-row">{state.files.find(file => file.id === id) ? <FileName file={state.files.find(file => file.id === id)!} files={form.fileIds.map(x => state.files.find(file => file.id === x))} /> : <span>{id}</span>}<ImageRoleTag files={state.files} ids={form.fileIds} id={id} /><span className="mist-spacer" />{imageRole(state.files, form.fileIds, id) === 'supplement' && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setForm(previous => ({ ...previous, fileIds: withPrimaryImage(previous.fileIds, id) }))}>{uiText("设为主图")}</Button>}<Button size="sm" variant="quiet" disabled={busy} onClick={() => setForm(previous => ({ ...previous, fileIds: previous.fileIds.filter(item => item !== id) }))}>{uiText("移除")}</Button></div>)}
-        <UploadZone disabled={submitLocked} title={uiText(imageUploadTitle(state.files, form.fileIds))} hint={uiText("可附参考图、工艺单等")} onFiles={files => { if (!submitLocked) void onUpload(files).then(ids => setForm(previous => ({ ...previous, fileIds: [...new Set([...previous.fileIds, ...ids])] }))); }} /></div>
+        <UploadZone disabled={submitLocked} title={uiText(imageUploadTitle(state.files, form.fileIds))} hint={uiText("可附参考图、工艺单等")} onFiles={files => {
+          if (submitLocked) return;
+          const epoch = uploadEpochRef.current;
+          void onUpload(files)
+            .then(ids => {
+              if (!mountedRef.current || !openRef.current || uploadEpochRef.current !== epoch || !ids.length) return;
+              setForm(previous => ({ ...previous, fileIds: [...new Set([...previous.fileIds, ...ids])] }));
+            })
+            .catch(() => undefined);
+        }} /></div>
     </FormGrid>}
     {step === 3 && <>
       <p className="mist-note" style={{ whiteSpace: 'pre-wrap' }}>{uiText("共同要求：")}{form.requirements}</p>

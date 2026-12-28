@@ -500,8 +500,9 @@ export function QcWorkbenchPage() {
     return undefined;
   })();
   const canShipments = session.hasPermission('shipments:read') && session.canAccessView?.(AppView.Shipments) !== false;
+  const canProcurement = session.canAccessView?.(AppView.Procurement) !== false;
   const detail = current && state
-    ? <QcTaskDetail task={current} state={state} me={session.user?.id || ''} canQc={canQc(current.domain)} canBusiness={canBusiness} canShipments={canShipments} locked={locked}
+    ? <QcTaskDetail task={current} state={state} me={session.user?.id || ''} canQc={canQc(current.domain)} canBusiness={canBusiness} canShipments={canShipments} canProcurement={canProcurement} locked={locked}
         onClaim={() => void act({ type: 'fulfillment.qc.claim', payload: { id: current.id, domain: current.domain } }, ui`已认领 ${current.code}`)}
         onReport={() => setReportTaskId(current.id)}
         onConfirm={() => openDialog('business', confirmSpec(current))}
@@ -566,8 +567,8 @@ export function QcWorkbenchPage() {
   </MistPage>;
 }
 
-function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, canShipments = false, locked, onClaim, onReport, onConfirm, onContinue, onTransfer, onReschedule, onCancel, onRelease, onBack, backLabel }: {
-  task: FulfillmentQcTask; state: MistState; me: string; canQc: boolean; canBusiness: boolean; canRelease?: boolean; canShipments?: boolean; locked: boolean; onRelease?: () => void;
+function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, canShipments = false, canProcurement = true, locked, onClaim, onReport, onConfirm, onContinue, onTransfer, onReschedule, onCancel, onRelease, onBack, backLabel }: {
+  task: FulfillmentQcTask; state: MistState; me: string; canQc: boolean; canBusiness: boolean; canRelease?: boolean; canShipments?: boolean; canProcurement?: boolean; locked: boolean; onRelease?: () => void;
   onClaim: () => void; onReport: () => void; onConfirm: () => void; onContinue: () => void; onTransfer: () => void; onReschedule: () => void; onCancel?: () => void; onBack?: () => void; backLabel: string;
 }) {
   const { go } = useNav();
@@ -623,7 +624,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, canShip
     <DetailBlock title={uiText("来源与送审实物")}>
       <Facts items={[
         { label: '准确来源', value: <SourceLink source={task.source} /> },
-        ...(po ? [{ label: '对应采购', value: <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> }] : []),
+        ...(po ? [{ label: '对应采购', value: canProcurement ? <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> : <Mono>{po.code}</Mono> }] : []),
         { label: task.kind === 'production' ? '生产分支' : '准确实物', value: task.kind === 'quarantine' ? taskSubject(state,task) : sample ? taskSubject(state,task) : production ? `${production.code} · ${formatQtyUnit(production.qty, line?.unit)}` : task.source.kind === 'version' ? uiText('开发版本返样') : uiText('订单条目') },
         { label: '业务发起人', value: task.requestedBy || uiText('未记录') },
         { label: '发起', value: shortWhen(task.createdAt) },
