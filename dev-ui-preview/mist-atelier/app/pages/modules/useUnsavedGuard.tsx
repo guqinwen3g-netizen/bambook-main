@@ -25,25 +25,28 @@ export function useUnsavedGuard({
   const dirtyRef = React.useRef(dirty);
   const suppressedRef = React.useRef(false);
   const pendingRef = React.useRef<(() => void) | undefined>(undefined);
+  const cancelRef = React.useRef<(() => void) | undefined>(undefined);
 
   dirtyRef.current = dirty;
   React.useLayoutEffect(() => {
     if (!dirty) {
       suppressedRef.current = false;
       pendingRef.current = undefined;
+      cancelRef.current = undefined;
       setOpen(false);
     }
   }, [dirty]);
 
   const requestLeave = React.useMemo(() => {
-    const fn = ((proceed: () => void) => {
+    const fn = ((proceed: () => void, onCancel?: () => void) => {
       if (dirtyRef.current && !suppressedRef.current) {
         pendingRef.current = proceed;
+        cancelRef.current = onCancel;
         setOpen(true);
       } else {
         proceed();
       }
-    }) as ((proceed: () => void) => void) & { isActive?: () => boolean };
+    }) as ((proceed: () => void, onCancel?: () => void) => void) & { isActive?: () => boolean };
     fn.isActive = () => dirtyRef.current && !suppressedRef.current;
     return fn;
   }, []);
@@ -63,13 +66,17 @@ export function useUnsavedGuard({
   }, [dirty]);
 
   const stay = React.useCallback(() => {
+    const onCancel = cancelRef.current;
     pendingRef.current = undefined;
+    cancelRef.current = undefined;
     setOpen(false);
+    onCancel?.();
   }, []);
 
   const confirmLeave = React.useCallback(() => {
     const proceed = pendingRef.current;
     pendingRef.current = undefined;
+    cancelRef.current = undefined;
     suppressedRef.current = true;
     setOpen(false);
     proceed?.();
@@ -78,6 +85,7 @@ export function useUnsavedGuard({
   const release = React.useCallback(() => {
     suppressedRef.current = true;
     pendingRef.current = undefined;
+    cancelRef.current = undefined;
     setOpen(false);
   }, []);
 

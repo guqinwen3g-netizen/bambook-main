@@ -1756,7 +1756,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const payDay=date(p.date);
       if(payDay>platformBusinessDate(context.now))throw new MistCommandError('VALIDATION','付款日期不能在未来');
       const from=p.accountId===undefined||p.accountId===''?undefined:find(state.bankAccounts||[],text(p.accountId,'付款账户'),'付款账户');
-      if(from){assertAccountUsable(from,currency,payDay);assertFxSoldAccountNonNegative(state,from,BigInt(mistMoneyMinor(amount)));}
+      if(from){assertAccountUsable(from,currency,payDay);assertFxSoldAccountNonNegative(state,from,BigInt(mistMoneyMinor(amount)),payDay);}
       const payee=text(p.payee,'收款方');
       // 直接登记只有收款方文字，没有组织 ID：按组织名称、别名或供应商名称精确匹配，留登记时冻结事实，不拦银行实付。
       const payeeKey=payee.trim().toLowerCase();
@@ -1923,14 +1923,14 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         const pRow=row as MistPayment;
         if(pRow.reversalOf||state.payments.some(x=>x.reversalOf===pRow.id))throw new MistCommandError('PRECONDITION','已冲回付款或反向冲回凭证的账户归属已锁定，不能单独调整');
         const payMinor=strictStoredMinorBigInt(pRow.amount,`付款 ${pRow.code} 金额`,true);
-        if(account&&payMinor>BigInt(0))assertFxSoldAccountNonNegative(state,account,payMinor);
-        if(before&&payMinor<BigInt(0))assertFxSoldAccountNonNegative(state,before,-payMinor);
+        if(account&&payMinor>BigInt(0))assertFxSoldAccountNonNegative(state,account,payMinor,pRow.date);
+        if(before&&payMinor<BigInt(0))assertFxSoldAccountNonNegative(state,before,-payMinor,pRow.date);
       }
       if(kind==='receipt'&&claimRecoveryReceiptUsedMinor(state,row.id)>0)throw new MistCommandError('PRECONDITION','该到账已有工厂补偿对应，请先冲回对应再调整账户');
       if(kind==='receipt'&&mistReceiptSettledMinor(state,row.id)>0)throw new MistCommandError('PRECONDITION',row.code+' 已有结汇分配，不能调整归属账户；如需调整请先冲回相关结汇');
       if(kind==='receipt'&&before&&(state.fxRecords||[]).some(f=>f.kind==='settlement'&&!f.reversed&&f.fromAccountId===before.id)){
         const receiptMinor=strictStoredMinorBigInt(row.amount,`到账 ${row.code} 金额`);
-        if(strictAccountBalanceMinorBigInt(state,before)-receiptMinor<BigInt(0))throw new MistCommandError('PRECONDITION','原账户 '+before.code+' 已有结汇卖出，移出该到账后余额将为负数，请先冲回相关结汇');
+        assertFxSoldAccountNonNegative(state,before,receiptMinor,row.date);
       }
       if(account)row.accountId=account.id;else delete row.accountId;
       event(state,context,kind==='receipt'?'finance':'payment',row.id,(account?(before?'调整 '+row.code+' 归属账户 '+before.code+' → '+account.code:row.code+' 归属账户 '+account.code):'解除 '+row.code+' 的账户归属 '+(before?.code||''))+(reason?'：'+reason:''));

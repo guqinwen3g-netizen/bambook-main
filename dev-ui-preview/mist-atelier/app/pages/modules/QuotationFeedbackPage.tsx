@@ -97,14 +97,14 @@ function Record({
             },
             { label: "冻结客户", value: r.target.customerName },
             { label: "反馈渠道", value: r.input.channel },
-            { label: "原因来源", value: origins[r.input.reasonOrigin] },
+            { label: "原因来源", value: uiText(origins[r.input.reasonOrigin]) },
             {
               label: "原因分类",
               value: r.input.reasons
-                .map((x) => QUOTE_FEEDBACK_REASONS[x])
+                .map((x) => uiText(QUOTE_FEEDBACK_REASONS[x]))
                 .join(" / "),
             },
-            { label: "下次跟进", value: r.input.followUpOn || "未安排" },
+            { label: "下次跟进", value: r.input.followUpOn || uiText("未安排") },
           ]}
         />
         <KeyValue
@@ -114,7 +114,7 @@ function Record({
             { label: "下一步动作", value: r.input.nextAction },
             {
               label: "客户提出整体条件",
-              value: r.input.requestedTerms || "未提出变更",
+              value: r.input.requestedTerms || uiText("未提出变更"),
             },
             {
               label: "原报价条件",
@@ -122,7 +122,7 @@ function Record({
                 r.target.deliveryTerms +
                 " / " +
                 r.target.paymentTerms +
-                " · 有效期 " +
+                ` · ${uiText("有效期")} ` +
                 r.target.validUntil,
             },
             { label: "登记人 / 时间", value: r.actor + " · " + r.createdAt },
@@ -130,12 +130,13 @@ function Record({
               label: "冻结附件",
               value:
                 r.files.map((f) => f.name).join("；") ||
-                "未选附件，人工登记依据",
+                uiText("未选附件，人工登记依据"),
             },
           ]}
         />
         {r.input.lines.map((l) => {
           const old = r.target.lines.find((x) => x.id === l.lineId)!;
+          const u = uiUnit(old.unit);
           return (
             <FormSection
               key={l.lineId}
@@ -151,27 +152,27 @@ function Record({
                       " " +
                       r.target.currency +
                       "/" +
-                      old.unit +
+                      u +
                       " · " +
                       old.qty +
                       " " +
-                      old.unit,
+                      u,
                   },
                   {
                     label: "客户提出单价",
                     value: l.price
-                      ? l.price + " " + r.target.currency + "/" + old.unit
-                      : "未提出价格",
+                      ? l.price + " " + r.target.currency + "/" + u
+                      : uiText("未提出价格"),
                   },
                   {
                     label: "客户提出数量",
                     value: l.quantity
-                      ? l.quantity + " " + old.unit
-                      : "未提出数量",
+                      ? l.quantity + " " + u
+                      : uiText("未提出数量"),
                   },
                   {
                     label: "条目变更条件",
-                    value: l.conditions || "未额外说明",
+                    value: l.conditions || uiText("未额外说明"),
                   },
                 ]}
               />

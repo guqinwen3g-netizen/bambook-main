@@ -1,4 +1,4 @@
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 公司历史加工记录：只汇总本公司已批准的加工合同及其实际交付（只读）；办理在采购管理，跟单在生产进度。 */
 import React from 'react';
 import { View } from '../../../../../types';
@@ -96,7 +96,7 @@ export function LocalMesPage() {
     { key: 'code', header: '加工合同', width: 'minmax(128px,1.2fr)', render: p => <div className="mist-col" style={{ gap: 2 }}><Mono>{p.code}</Mono><small className="mist-muted">{orderCode(p.orderId) || uiText('来源订单不可用')}</small></div> },
     { key: 'supplier', header: '加工方', width: 'minmax(88px,1fr)', hideOnMobile: true, render: p => <span>{p.supplier}</span> },
     { key: 'name', header: '加工内容', width: 'minmax(112px,1.4fr)', hideOnMobile: true, render: p => <span>{p.description}</span> },
-    { key: 'qty', header: '已交付 / 合同', width: '124px', align: 'right', render: p => <span className={stageOf(p) === 'variance' ? 'mist-tone-bad' : undefined}>{p.received} / {p.quantity} {uiText(p.unit)}</span> },
+    { key: 'qty', header: '已交付 / 合同', width: '124px', align: 'right', render: p => <span className={stageOf(p) === 'variance' ? 'mist-tone-bad' : undefined}>{p.received} / {p.quantity} {uiUnit(p.unit)}</span> },
     { key: 'due', header: '交期', width: '96px', hideOnMobile: true, render: p => <span className={overdue(p) ? 'mist-tone-bad' : undefined}>{p.due || uiText('未定')}</span> },
     { key: 'state', header: '状态', width: '92px', render: p => <Pill tone={STAGE[stageOf(p)].tone}>{uiText(STAGE[stageOf(p)].label)}</Pill> },
   ];
@@ -108,7 +108,7 @@ export function LocalMesPage() {
   return <MistPage width="wide">
     <PageHeader eyebrow={uiText("管理与工具")} title={uiText("历史加工记录")}
       actions={<>
-        <Button icon={Download} disabled={!rows.length} onClick={() => downloadModuleCsv(sanitizeExportFilename(`${uiText('加工履行记录')}.csv`, '加工履行记录.csv'), ['合同', '订单', '加工方', '加工内容', '合同数量', '单位', '已交付', '交期', '状态'].map(uiText), rows.map(p => [p.code, orderCode(p.orderId), p.supplier, p.description, p.quantity, uiText(p.unit), p.received, p.due, uiText(STAGE[stageOf(p)].label)]))}>{uiText("导出")}</Button>
+        <Button icon={Download} disabled={!rows.length} onClick={() => downloadModuleCsv(sanitizeExportFilename(`${uiText('加工履行记录')}.csv`, '加工履行记录.csv'), ['合同', '订单', '加工方', '加工内容', '合同数量', '单位', '已交付', '交期', '状态'].map(uiText), rows.map(p => [p.code, orderCode(p.orderId), p.supplier, p.description, p.quantity, uiUnit(p.unit), p.received, p.due, uiText(STAGE[stageOf(p)].label)]))}>{uiText("导出")}</Button>
         {session.canAccessView(View.ProductionBoard) && <Button icon={Factory} variant="primary" onClick={() => go('production-board')}>{uiText("前往生产进度")}</Button>}
       </>} />
     {error && <FailureNotice title={uiText('加工记录暂不可读')} detail={error} retry={() => void refresh()} retryLabel={uiText('重新读取')} />}
@@ -143,8 +143,8 @@ function LocalMesDetail({ purchase: p, state, orderCode, go }: { purchase: Fulfi
     <Facts items={[
       { label: '加工方', value: p.supplier },
       { label: '来源订单', value: orderCode(p.orderId) || '来源订单不可用' },
-      { label: '实际交付', value: `${p.received} / ${p.quantity} ${uiText(p.unit)}` },
-      { label: '拒收合计', value: `${rejected} ${uiText(p.unit)}` },
+      { label: '实际交付', value: `${p.received} / ${p.quantity} ${uiUnit(p.unit)}` },
+      { label: '拒收合计', value: `${rejected} ${uiUnit(p.unit)}` },
       { label: '交期', value: p.supplierConfirmation?.confirmedDue && p.supplierConfirmation.confirmedDue !== p.due ? `${p.due} · 加工方确认 ${p.supplierConfirmation.confirmedDue}` : p.due || '未定' },
       { label: '交付地点', value: p.destination || '未填写' },
       { label: '条款', value: p.terms || '未填写' },
@@ -153,7 +153,7 @@ function LocalMesDetail({ purchase: p, state, orderCode, go }: { purchase: Fulfi
     <DetailBlock title={ui`实际交付（${receipts.length}）`}>
       {receipts.length ? <DataTable ariaLabel={uiText("加工实际交付")} rows={receipts} rowKey={receipt => receipt.id} columns={[
         { key: 'date', header: '日期', render: receipt => receipt.date },
-        { key: 'quantity', header: '实收 / 拒收', align: 'right', render: receipt => ui`实收 ${receipt.quantity} · 拒收 ${receipt.rejected || 0} ${uiText(p.unit)}` },
+        { key: 'quantity', header: '实收 / 拒收', align: 'right', render: receipt => ui`实收 ${receipt.quantity} · 拒收 ${receipt.rejected || 0} ${uiUnit(p.unit)}` },
         { key: 'location', header: '实际地点', hideOnMobile: true, render: receipt => <span>{receipt.location}</span> },
         { key: 'evidence', header: '交付依据', hideOnMobile: true, render: receipt => <span>{receipt.evidence}</span> },
       ]} /> : <span className="mist-note">{uiText("还没有登记实际交付。")}</span>}

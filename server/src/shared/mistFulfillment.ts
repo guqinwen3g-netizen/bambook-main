@@ -15,7 +15,7 @@ import { aqlOutcome, assertConclusionMatches, fabricOutcome, normalizeAql, norma
 import { DOCUMENT_TYPES, isOwnDocumentType, POST_DEPARTURE_TYPES, type BillOfLadingDetails, type ShipmentDocumentType } from './mistDocumentTypes';
 import type { GeneratedDocRecord } from './mistGeneratedDocument';
 import { applyDocumentGeneration, type DocumentGenerationCommand } from './mistDocumentGeneration';
-import { applyStockOperation, autoIssueForDeparture, issueWarehouseShipment, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockOperationPermission, warehouseShipmentIssueBlocker, STOCK_OPERATION_COMMANDS, type StockCount, type StockOperationCommand, type StockTransfer } from './mistStockOperations';
+import { applyStockOperation, autoIssueForDeparture, issueWarehouseShipment, positionWarehouseId, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockOperationPermission, stripWarehousePrefix, warehouseShipmentIssueBlocker, STOCK_OPERATION_COMMANDS, type StockCount, type StockOperationCommand, type StockTransfer } from './mistStockOperations';
 import { applyQcDispositionCommand, qcConcessionReleases, type QcDisposition, type QcDispositionCommand } from './mistQcDisposition';
 import { activeProductionIntake, applyProductionIntake, type ProductionIntakeCommand, type ProductionIntakeRound, type ProductionObservation } from './mistProductionIntake';
 import {garmentMaterialFingerprint,assertGarmentMaterial,assertGarmentProcurement,garmentFinishedPurchaseProblem,garmentDeliveryQuantityProblem,normalizeInternalSupply,materialDeliveryRequired,isFabricStageMaterial,isFabricIntermediateProcessing,isFabricStageSource,prepareMaterialDelivery,confirmMaterialDelivery,assertMaterialSender,assertMaterialReturnReversal,materialIssueReturnTotals,type MaterialDeliveryLink,type MistMaterialKind,type InternalFabricContext} from './mistInternalFabric';
@@ -1255,6 +1255,7 @@ export function receiptReversalBlocker(root: MistState, receipt: FulfillmentRece
         if (stocks.length !== 1) return '请先核对本次收货对应的库存批次';
         const stock = stocks[0];
         if ((stock.reservations || []).some(r => !r.releasedAt)) return '本次收货库存已被预留，请先释放预留';
+        if ((root.fulfillment.stockCounts || []).some(c => c.state === 'pending' && c.lines.some(l => l.stockId === stock.id))) return '本次收货库存有待审批的盘点调整，请先处理盘点单';
         if (root.fulfillment.stockMovements.some(m => m.stockId === stock.id && m.kind !== 'receive')) return '本次收货库存已产生后续变动，不能冲回';
         const iqcTask = root.fulfillment.qcTasks.find(t => t.kind === 'incoming' && t.incoming?.receiptId === receipt.id);
         if (iqcTask && (iqcTask.reportIds.length > 0 || iqcTask.incoming?.releasedAt)) return '本次来料已出检验报告或已放行结案，不能直接冲回';
@@ -3286,13 +3287,29 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             else if (quantity > stock.available)
                 fail('库存可用量不足');
             let sourceLocation: string | undefined;
+            const assertActiveWarehouseForMove = (warehouseId: string | undefined, message: string) => {
+                if (!warehouseId) return;
+                const wh = (f.warehouses || []).find(w => w.id === warehouseId);
+                if (!wh || !wh.active) fail(message, 'PRECONDITION');
+            };
             if (p.kind === 'return') {
+                const dstWhId = positionWarehouseId(root, stock, location);
+                const originWhId = issue?.sourceLocation ? positionWarehouseId(root, stock, issue.sourceLocation) : stock.warehouseId;
+                if (originWhId !== dstWhId) fail('退回入库仅限回到原出库仓库，跨仓请先退回原仓后再走调拨单', 'PRECONDITION');
+                assertActiveWarehouseForMove(dstWhId, '目标库位所属仓库已停用或不存在，不能退回入库');
                 if (quantity > quarantinedQuantity) addAtPosition(stock, sum([quantity, -quarantinedQuantity]), location);
                 if (quarantinedQuantity) stock.locked = sum([stock.locked || 0, quarantinedQuantity]);
                 if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, quantity]);
             }
             else {
                 const position = sourcePosition(stock, p.sourceLocation);
+                if (p.kind === 'move') {
+                    const srcWhId = positionWarehouseId(root, stock, position.location);
+                    const dstParsed = stripWarehousePrefix(root, location);
+                    const dstWhId = dstParsed.warehouseId ?? stock.warehouseId;
+                    if (srcWhId !== dstWhId) fail('普通移位仅限同一仓库内库位调整，跨仓请使用库存调拨单', 'PRECONDITION');
+                    assertActiveWarehouseForMove(dstWhId, '目标库位所属仓库已停用或不存在，不能移入');
+                }
                 if (p.kind === 'move' && !quantity) quantity = position.available;
                 if (p.kind === 'move' && position.location === location) fail('移入位置与原位置相同');
                 if (p.kind === 'issue') consumeReservations(stock, quantity, materialDelivery ? { orderId: materialDelivery.orderId, lineId: materialDelivery.lineId } : undefined);

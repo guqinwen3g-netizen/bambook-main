@@ -5,6 +5,7 @@ import { Button, Card, CardHeader, DataTable, EmptyState, Meter, MistPage, PageH
 import { View } from '../../../../../types';
 import { isOverdueMistInvoice, isRecognizedMistInvoice, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { addBusinessDays, weekStartOf } from '../../../../../server/src/shared/mistTeam';
+import { safeBusinessDate } from '../../runtime/businessClock';
 import { workspaceMembers } from '../../runtime/members';
 import type { useMistWorkspace } from '../../runtime/workspace';
 import { TeamBoard } from './TeamBoard';
@@ -17,7 +18,7 @@ const safeMinor = (value: unknown): number => {
 };
 
 export function buildPlatformReport(state: NonNullable<ReturnType<typeof useMistWorkspace>['state']>, from = '', to = '', currency = '') {
-  const orders = state.orders.filter(o => (!from || o.createdAt.slice(0, 10) >= from) && (!to || o.createdAt.slice(0, 10) <= to) && (!currency || o.currency === currency));
+  const orders = state.orders.filter(o => { const d = safeBusinessDate(o.createdAt); return (!from || d >= from) && (!to || d <= to) && (!currency || o.currency === currency); });
   const invoices = state.invoices.filter(i => isRecognizedMistInvoice(i) && orders.some(o => o.id === i.orderId));
   return [...new Set(orders.map(o => o.currency))].map(currency => ({
     id: currency,

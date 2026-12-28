@@ -1,4 +1,4 @@
-import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /**
  * 风险管理与合规：预警只从真实记录推出、回到原记录处置；登记后单一负责人推进 接手 → 处置方案 → 审批申请 → 关闭回读。
@@ -251,13 +251,14 @@ function RiskDetail({ r, state, day, me, meId, locked, writeReason, onAck, onPla
   const isRequester = !!esc && (esc.requesterId ? esc.requesterId === meId : esc.requestedBy === me);
   const isCurrentOwner = Boolean(r.ownerId && meId && r.ownerId === meId);
   const canWithdraw = isRequester || isCurrentOwner;
-  const decisionText = (e: RiskEscalation) => e.decision === 'withdrawn' ? `${e.decidedBy}撤回` : `${e.decidedBy}${e.decision === 'approved' ? '批准' : '驳回'}`;
+  const listSep = interfaceLocale() === 'en-US' ? ', ' : '、';
+  const decisionText = (e: RiskEscalation) => e.decision === 'withdrawn' ? ui`${e.decidedBy}撤回` : e.decision === 'approved' ? ui`${e.decidedBy}批准` : ui`${e.decidedBy}驳回`;
   const steps = [
     { label: '登记', done: true, note: `${r.createdBy || '—'} · ${shortWhen(r.createdAt)}` },
-    { label: '接手', done: r.state !== 'Open', note: r.acknowledgedAt ? `${r.owner} · ${shortWhen(r.acknowledgedAt)}` : '等待负责人接手' },
-    { label: '制定方案', done: !!r.plan, note: r.plan ? (r.planDue ? `计划 ${r.planDue}${!done && r.planDue < day ? '（已逾期）' : ''}` : '未设计划完成日') : '未制定', noteTone: !done && r.planDue && r.planDue < day ? 'bad' as const : undefined },
-    ...(r.escalations?.length ? [{ label: '审批申请', done: !esc, note: esc ? `${RISK_ACTION_LABEL[esc.action || 'authorize']} · 待 ${esc.approver} 答复` : decided.map(decisionText).join('、') }] : []),
-    { label: '关闭', done, note: done ? `${r.closedBy || '—'} · ${shortWhen(r.closedAt || '')}${r.disposition === 'waived' ? ' · 豁免' : r.disposition === 'closed' ? ' · 经审批关闭' : ''}` : high ? '严重风险关闭须经部门主管审批' : '未关闭' },
+    { label: '接手', done: r.state !== 'Open', note: r.acknowledgedAt ? `${r.owner} · ${shortWhen(r.acknowledgedAt)}` : uiText('等待负责人接手') },
+    { label: '制定方案', done: !!r.plan, note: r.plan ? (r.planDue ? `${ui`计划 ${r.planDue}`}${!done && r.planDue < day ? uiText('（已逾期）') : ''}` : uiText('未设计划完成日')) : uiText('未制定'), noteTone: !done && r.planDue && r.planDue < day ? 'bad' as const : undefined },
+    ...(r.escalations?.length ? [{ label: '审批申请', done: !esc, note: esc ? `${uiText(RISK_ACTION_LABEL[esc.action || 'authorize'])} · ${ui`待 ${esc.approver} 答复`}` : decided.map(decisionText).join(listSep) }] : []),
+    { label: '关闭', done, note: done ? `${r.closedBy || '—'} · ${shortWhen(r.closedAt || '')}${r.disposition === 'waived' ? ` · ${uiText('豁免')}` : r.disposition === 'closed' ? ` · ${uiText('经审批关闭')}` : ''}` : uiText(high ? '严重风险关闭须经部门主管审批' : '未关闭') },
   ];
   const stepReason = writeReason || (r.state !== 'InProgress' ? '先制定处置方案' : false);
   return <DetailBody data-risk-detail={r.id} heading={<div><span className="mist-muted">{uiText(RISK_TYPE_LABEL[riskType(r)])} · {src ? `${uiText(SOURCE_LABEL[src.kind])} ${src.label}` : uiText('来源未记录')}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.title}</div></div>}>

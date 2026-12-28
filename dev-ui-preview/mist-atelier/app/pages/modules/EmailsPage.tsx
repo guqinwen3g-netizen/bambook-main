@@ -1068,7 +1068,7 @@ function ComposePane({ state, initial, locked, sendKeyEpoch = 0, guardRef, onClo
       <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("主题")}</span><TextInput aria-label={uiText("主题")} value={v.subject} onChange={event => set('subject', event.target.value)} /></div>
       <div className="mist-mail-cbody"><TextArea aria-label={uiText("正文")} rows={14} value={v.body} onChange={event => set('body', event.target.value)} /></div>
     </div>
-    <datalist id="mist-mail-contacts">{contacts.map(c => <option key={c.email} value={c.email}>{uiText(c.label)}</option>)}</datalist>
+    <datalist id="mist-mail-contacts">{contacts.map(c => <option key={c.email} value={c.email}>{c.label}</option>)}</datalist>
     {v.fileIds.length > 0 && <div className="mist-mail-cchips" aria-label={uiText("已添加的附件")}>{state.files.filter(file => v.fileIds.includes(file.id)).map((file, idx) => <span key={file.id} className="mist-mail-cchip"><Paperclip size={13} aria-hidden="true" /><span>{file.name}</span><button type="button" data-ai-guide={`email-compose.remove-file.${idx}`} data-ai-guide-label={ui`移除附件 ${file.name}`} aria-label={ui`移除附件 ${file.name}`} onClick={() => toggleFile(file.id, false)}><X size={13} /></button></span>)}</div>}
     {picking && <div className="mist-mail-cpicker mist-mail-cfiles">
       <div className="mist-row"><span className="mist-eyebrow">{uiText("从公司文件添加附件")}{v.fileIds.length ? <> {ui`· 已选 ${v.fileIds.length}`}</> : ''}</span><span className="mist-spacer" /><TextLink onClick={() => setPicking(false)}>{uiText("完成")}</TextLink></div>

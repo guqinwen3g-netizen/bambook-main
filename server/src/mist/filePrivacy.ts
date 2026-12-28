@@ -110,12 +110,9 @@ function sharedMailAllSensitiveAttachmentFileIds(state: MistState): Set<string> 
   const sensitive = new Set<string>();
   const email = state.email;
   if (!email) return sensitive;
-  const sharedAccountIds = new Set(
-    (email.accounts || [])
-      .filter(a => a.kind === 'shared' || !a.ownerId)
-      .map(a => a.id),
-  );
-  if (!sharedAccountIds.size) return sensitive;
+  // 覆盖共享邮箱与个人邮箱：确保 prepareFilePrivacy 对所有邮箱（含他人个人邮箱）中的敏感附件均预计算摘要，避免摘要集与拒绝集失配引发误封锁。
+  const accountIds = new Set((email.accounts || []).map(a => a.id));
+  if (!accountIds.size) return sensitive;
   const fileNameById = new Map((state.files || []).map(f => [f.id, f.name || '']));
   const isSensitiveSample = (sample: string) =>
     SHARED_MAIL_COST_FILE_RE.test(sample)
@@ -123,21 +120,21 @@ function sharedMailAllSensitiveAttachmentFileIds(state: MistState): Set<string> 
     || SHARED_MAIL_BANK_FILE_RE.test(sample)
     || SHARED_MAIL_TAX_FILE_RE.test(sample);
   for (const msg of email.messages || []) {
-    if (!sharedAccountIds.has(msg.accountId) || !msg.attachments?.length) continue;
+    if (!accountIds.has(msg.accountId) || !msg.attachments?.length) continue;
     const msgText = `${msg.subject || ''}\n${msg.body || ''}`;
     for (const att of msg.attachments) {
       if (att?.fileId && isSensitiveSample(`${att.name || ''}\n${msgText}`)) sensitive.add(att.fileId);
     }
   }
   for (const draft of email.drafts || []) {
-    if (!sharedAccountIds.has(draft.accountId) || !draft.fileIds?.length) continue;
+    if (!accountIds.has(draft.accountId) || !draft.fileIds?.length) continue;
     const draftText = `${draft.subject || ''}\n${draft.body || ''}`;
     for (const fileId of draft.fileIds) {
       if (fileId && isSensitiveSample(`${fileNameById.get(fileId) || ''}\n${draftText}`)) sensitive.add(fileId);
     }
   }
   for (const send of email.sends || []) {
-    if (!sharedAccountIds.has(send.accountId) || !send.fileIds?.length) continue;
+    if (!accountIds.has(send.accountId) || !send.fileIds?.length) continue;
     const sendText = `${send.subject || ''}\n${send.body || ''}`;
     for (const fileId of send.fileIds) {
       if (fileId && isSensitiveSample(`${fileNameById.get(fileId) || ''}\n${sendText}`)) sensitive.add(fileId);
@@ -209,7 +206,7 @@ function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayl
   return denied;
 }
 
-function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string | undefined, review: boolean): Set<string> {
+function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string | undefined, review: boolean, upload = false): Set<string> {
   const denied = hasScope(actor, 'sensitive:tax_base') ? new Set<string>() : taxOriginalFileIds(state);
   const canProcurementPrice = hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
   if (!canProcurementPrice) {
@@ -226,13 +223,17 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   for (const fileId of sharedMailSensitiveAttachmentFileIds(state, actor)) denied.add(fileId);
   const maintainer = fileMaintainer(actor, ownerId), agent = (actor as { actorKind?: string }).actorKind === 'agent';
   for (const seal of state.seals || []) if (seal.fileId && (review || !sealImageAllowed(seal, actor.userId, maintainer, agent))) denied.add(seal.fileId);
+  for (const sig of state.decisionSignatures || []) {
+    if (!sig.fileId) continue;
+    if (agent || (upload && !maintainer && sig.actorId !== actor.userId)) denied.add(sig.fileId);
+  }
   return denied;
 }
 
 /** Content identity propagates an existing sensitivity rule, not ordinary business visibility. */
-function contentRules(state: MistState, actor: TokenPayload, ownerId?: string, context?: FilePrivacyContext, review = false) {
+function contentRules(state: MistState, actor: TokenPayload, ownerId?: string, context?: FilePrivacyContext, review = false, upload = false) {
   const current = context?.current || state;
-  const denied = new Set([...deniedOriginals(state, actor, ownerId, review), ...deniedOriginals(current, actor, ownerId, review)]);
+  const denied = new Set([...deniedOriginals(state, actor, ownerId, review, upload), ...deniedOriginals(current, actor, ownerId, review, upload)]);
   const metadata = new Map([...(state.files || []), ...(current.files || [])].map(file => [file.id, file]));
   const hashes = new Set<string>(), sizes = new Set<number>();
   let missingOriginMetadata = false;
@@ -253,7 +254,7 @@ export function restrictedSensitiveFiles(state: MistState, actor: TokenPayload, 
   return denied;
 }
 export function restrictedUploadContent(state: MistState, actor: TokenPayload, ownerId: string | undefined, context: FilePrivacyContext, digest: string, size: number): boolean {
-  return contentRules(state, actor, ownerId, context).restricted(digest, size);
+  return contentRules(state, actor, ownerId, context, false, true).restricted(digest, size);
 }
 
 /** Read-only and request-scoped: never rewrites a workspace or trusts a client digest. */

@@ -92,9 +92,10 @@ describe('订单实际成本与费用分摊', () => {
     const before = orderActualCost(f.state, f.o17.id, 'period', '2026-10', '2026-10-18').purchaseCny;
     expect(() => f.run('cost.expense.payable', { id, supplierId: 'nope', due: '2026-11-15' })).toThrow('已建档的供应商');
     expect(() => f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '2026-10-01' })).toThrow('早于费用日期');
-    const bill = f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '2026-11-15', taxAmount: '60' });
+    expect(() => f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '2026-11-15', taxAmount: '60' })).toThrow('仅人民币费用票据可登记中国增值税进项税额');
+    const bill = f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '2026-11-15' });
     const row = f.state.payables.bills.find((b: any) => b.id === bill.id);
-    expect(row).toMatchObject({ supplierId: supplier.id, invoiceNo: 'FW-881', invoiceDate: '2026-10-15', currency: 'USD', amount: 1000, taxAmount: 60, lines: [], expenseId: id, state: 'open' });
+    expect(row).toMatchObject({ supplierId: supplier.id, invoiceNo: 'FW-881', invoiceDate: '2026-10-15', currency: 'USD', amount: 1000, taxAmount: 0, invoiceType: 'other', lines: [], expenseId: id, state: 'open' });
     expect(orderActualCost(f.state, f.o17.id, 'period', '2026-10', '2026-10-18').purchaseCny).toBe(before);
     expect(() => f.run('cost.expense.payable', { id, supplierId: supplier.id, due: '2026-11-15' })).toThrow('已转应付票据');
     expect(() => f.run('cost.expense.void', { id, reason: '重开' })).toThrow('请先在应付待办作废');

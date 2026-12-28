@@ -42,6 +42,7 @@ import { View as AppView } from '../../../../../types';
 import { BatchPurchaseEditor } from './BatchPurchaseEditor';
 import { InlineReviewBar, matchingPendingReviews } from '../InlineReviewBar';
 import { SettlementSubmitDialog } from '../FinanceSettlements';
+import { PayableDialogRecovery } from '../PayableDialog';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { isDirectFabricLine, isDirectFabricPurchase, isDirectIqcTaskPassed, isSupersededIncomingTask } from '../orderLineTrack';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
@@ -174,7 +175,7 @@ const PAGE_SIZE = 20;
 
 export function ProcurementPage() {
   useInterfaceLanguage();
-  const { state, workspace, run, error, refresh, loading, saving, pending, downloadFile } = useMistWorkspace(), session = useMistSession(), reviews = useOptionalMistReviews(), editor = useEditor(), { go, route } = useNav();
+  const { state, workspace, run, recover, error, refresh, loading, saving, pending, downloadFile } = useMistWorkspace(), session = useMistSession(), reviews = useOptionalMistReviews(), editor = useEditor(), { go, route } = useNav();
   const toast = useToast();
   const attachExecRef = React.useRef<RecordAttachmentRun | null>(null);
   const attachFiles = useRecordAttachment((command, options) =>
@@ -455,7 +456,7 @@ export function ProcurementPage() {
     const parsedPrice = rawPrice ? Number(rawPrice) : NaN;
     const priceDraft: string | number = rawPrice && Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : '';
     const base = purchaseSpec(); editor.open({ ...base, initialValues: { ...base.initialValues, kind: 'material:trims', supplierId: prod.supplierId, description: `${prod.sku} ${prod.name}${prod.color ? ' · ' + prod.color : ''}`, unit: prod.unit, price: priceDraft, currency: prod.currency } }); }, [trimId, state, can]);
-  if (batchOpen && can && state) return <BatchPurchaseEditor state={state} domain={domain} entry={entry} day={day} initialOrderId={sourceOrder?.id} initialLineId={sourceLine?.id} run={childRun} onCancel={() => setBatchOpen(false)} onCreated={(id, kind) => { setBatchOpen(false); setPicked(id); setDrawer(true); setEntryChoice(kind === 'processing' ? 'processing' : 'purchase'); }} />;
+  if (batchOpen && can && state) return <BatchPurchaseEditor key={scopeKey} state={state} domain={domain} entry={entry} day={day} initialOrderId={sourceOrder?.id} initialLineId={sourceLine?.id} run={childRun} onCancel={() => setBatchOpen(false)} onCreated={(id, kind) => { setBatchOpen(false); setPicked(id); setDrawer(true); setEntryChoice(kind === 'processing' ? 'processing' : 'purchase'); }} />;
   if (editor.spec && can) return editor.view;
   if (dialog?.sections?.length && canDialog) return <ModuleEditorPage spec={dialog} onClose={()=>setDialog(null)}/>;
 
@@ -498,18 +499,51 @@ export function ProcurementPage() {
       }
     }
   };
+  const recoverSettle = async () => {
+    if (!pending || saving || settleWorking || busyRef.current) return;
+    const epoch = opEpochRef.current;
+    const expectedScope = scopeRef.current;
+    busyRef.current = true;
+    setSettleWorking(true);
+    setSettleFailure('');
+    try {
+      const receipt = await recover();
+      if (!isCurrentOp(epoch, expectedScope)) return;
+      if (receipt) {
+        settleLockRef.current = null;
+        setSettlePurchaseId(null);
+        setSettleFailure('');
+        toast('结算已提交，等待财务复核');
+      }
+    } catch (e) {
+      if (isCurrentOp(epoch, expectedScope)) setSettleFailure(e instanceof Error ? e.message : '原操作仍待核对');
+    } finally {
+      if (opEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setSettleWorking(false);
+      }
+    }
+  };
   const settleDialog = (
-    <SettlementSubmitDialog
-      open={!!settlePurchaseId}
-      state={state}
-      initialPurchaseId={settlePurchaseId || undefined}
-      busy={locked || settleWorking}
-      canSettle={canSettle}
-      failure={settleFailure}
-      onClose={() => { settleLockRef.current = null; setSettlePurchaseId(null); setSettleFailure(''); }}
-      execute={(command, done) => void executeSettle(command, done)}
-      onDone={() => { settleLockRef.current = null; setSettlePurchaseId(null); setSettleFailure(''); toast('结算已提交，等待财务复核'); }}
-    />
+    <PayableDialogRecovery value={{
+      pending: !!pending && !saving,
+      failure: settleFailure || '上一次操作结果待核对，请核对原请求后再继续。',
+      busy: settleWorking || saving || loading,
+      recover: () => void recoverSettle(),
+    }}>
+      <SettlementSubmitDialog
+        open={!!settlePurchaseId}
+        state={state}
+        initialPurchaseId={settlePurchaseId || undefined}
+        busy={locked || settleWorking}
+        inFlight={saving || settleWorking}
+        canSettle={canSettle}
+        failure={settleFailure}
+        onClose={() => { settleLockRef.current = null; setSettlePurchaseId(null); setSettleFailure(''); }}
+        execute={(command, done) => void executeSettle(command, done)}
+        onDone={() => { settleLockRef.current = null; setSettlePurchaseId(null); setSettleFailure(''); toast('结算已提交，等待财务复核'); }}
+      />
+    </PayableDialogRecovery>
   );
   const supplierOptions = (currentId?: string) => (state?.market.suppliers || [])
     .filter(s => s.id === currentId || !productionSupplierUnavailableReason(s, day))
@@ -1111,22 +1145,22 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const pendingDeliveries = activeDeliveries.filter(row => row.pending !== '0');
   const rejectedDeliveries = activeDeliveries.filter(row => Number(row.rejected) > Number(row.returned));
   const track = [
-    { label: '提交审批', done: !!p.submittedAt || stage !== 'draft', note: p.submittedAt ? shortWhen(p.submittedAt) : '未提交' },
-    { label: '审批', done: p.state === 'approved', note: p.decision ? `${p.decision.actor} · ${p.decision.decision === 'approved' ? '批准' : '退回'} · ${shortWhen(p.decision.at)}` : '待审批', noteTone: p.state === 'rejected' ? 'bad' as const : undefined },
-    { label: '合同线下发出', done: !!p.offlineSend, note: p.offlineSend ? `${p.offlineSend.actor} · ${shortWhen(p.offlineSend.at)}` : '未登记' },
-    { label: '供应商确认', done: !!p.supplierConfirmation, note: p.supplierConfirmation ? `承诺 ${p.supplierConfirmation.confirmedDue}` : '未登记' },
-    ...(processing ? [{ label: '物料接收', done: receivedDeliveries.length > 0 && receivedDeliveries.length === activeDeliveries.length, note: activeDeliveries.length ? `${receivedDeliveries.length} 笔已收 · ${pendingDeliveries.length} 笔待收${rejectedDeliveries.length ? ` · ${rejectedDeliveries.length} 笔拒收待退` : ''}` : '待交接' }] : []),
-    { label: processing ? '分批回交' : '分批交付', done: stage === 'done', note: `${p.received} / ${p.quantity} ${p.unit}` },
-    { label: '拒收退换', done: rejectedQty > 0 && openRejected <= 0, note: rejectedQty ? `已拒收 ${rejectedQty} ${p.unit}${replaceQty ? ` · 供应商补发 ${replaceQty}` : ''}${noReplaceQty ? ` · 不再补发 ${noReplaceQty}` : ''}${openRejected > 0 ? ` · ${openRejected} 待登记退换` : ''}` : '没有拒收', noteTone: openRejected > 0 ? 'bad' as const : undefined },
-    ...(prepay.plans.length || prepay.transferredIn ? [{ label: '合同预付款', done: prepay.paid >= prepay.planned && prepay.available <= 0, note: showPrice ? `计划 ${amt(prepay.planned)} · 已付 ${amt(prepay.paid)}${prepay.transferredIn ? ` · 转入 ${amt(prepay.transferredIn)}` : ''} · 已抵扣 ${amt(prepay.applied)}${prepay.refunded ? ` · 已退款 ${amt(prepay.refunded)}` : ''}${prepay.transferredOut ? ` · 已转出 ${amt(prepay.transferredOut)}` : ''} ${p.currency}${prepay.residualAfterFinal > 0 ? ` · 最终结算后剩余 ${amt(prepay.residualAfterFinal)} 待退款或转抵（财务在结算详情登记）` : prepay.available > 0 ? ` · 待抵扣 ${amt(prepay.available)}` : ''}` : prepay.paid >= prepay.planned && prepay.available <= 0 ? '已结清' : '已登记', noteTone: prepay.residualAfterFinal > 0 ? 'bad' as const : undefined }] : []),
-    { label: '结算确认', done: finalSt, note: settled.length ? `已确认 ${settledQty} / ${p.quantity} ${p.unit}${pendingSt ? ` · ${pendingSt} 笔待财务复核` : ''}${finalSt ? ' · 已最终结算' : ''}` : '待提交' },
+    { label: '提交审批', done: !!p.submittedAt || stage !== 'draft', note: p.submittedAt ? shortWhen(p.submittedAt) : uiText('未提交') },
+    { label: '审批', done: p.state === 'approved', note: p.decision ? `${p.decision.actor} · ${uiText(p.decision.decision === 'approved' ? '批准' : '退回')} · ${shortWhen(p.decision.at)}` : uiText('待审批'), noteTone: p.state === 'rejected' ? 'bad' as const : undefined },
+    { label: '合同线下发出', done: !!p.offlineSend, note: p.offlineSend ? `${p.offlineSend.actor} · ${shortWhen(p.offlineSend.at)}` : uiText('未登记') },
+    { label: '供应商确认', done: !!p.supplierConfirmation, note: p.supplierConfirmation ? ui`承诺 ${p.supplierConfirmation.confirmedDue}` : uiText('未登记') },
+    ...(processing ? [{ label: '物料接收', done: receivedDeliveries.length > 0 && receivedDeliveries.length === activeDeliveries.length, note: activeDeliveries.length ? `${ui`${receivedDeliveries.length} 笔已收`} · ${ui`${pendingDeliveries.length} 笔待收`}${rejectedDeliveries.length ? ` · ${ui`${rejectedDeliveries.length} 笔拒收待退`}` : ''}` : uiText('待交接') }] : []),
+    { label: processing ? '分批回交' : '分批交付', done: stage === 'done', note: `${p.received} / ${p.quantity} ${displayUnit}`.trim() },
+    { label: '拒收退换', done: rejectedQty > 0 && openRejected <= 0, note: rejectedQty ? `${ui`已拒收 ${rejectedQty} ${displayUnit}`.trim()}${replaceQty ? ` · ${ui`供应商补发 ${replaceQty}`}` : ''}${noReplaceQty ? ` · ${ui`不再补发 ${noReplaceQty}`}` : ''}${openRejected > 0 ? ` · ${ui`${openRejected} 待登记退换`}` : ''}` : uiText('没有拒收'), noteTone: openRejected > 0 ? 'bad' as const : undefined },
+    ...(prepay.plans.length || prepay.transferredIn ? [{ label: '合同预付款', done: prepay.paid >= prepay.planned && prepay.available <= 0, note: showPrice ? `${ui`计划 ${amt(prepay.planned)}`} · ${ui`已付 ${amt(prepay.paid)}`}${prepay.transferredIn ? ` · ${ui`转入 ${amt(prepay.transferredIn)}`}` : ''} · ${ui`已抵扣 ${amt(prepay.applied)}`}${prepay.refunded ? ` · ${ui`已退款 ${amt(prepay.refunded)}`}` : ''}${prepay.transferredOut ? ` · ${ui`已转出 ${amt(prepay.transferredOut)}`}` : ''} ${p.currency}${prepay.residualAfterFinal > 0 ? ` · ${ui`最终结算后剩余 ${amt(prepay.residualAfterFinal)} 待退款或转抵（财务在结算详情登记）`}` : prepay.available > 0 ? ` · ${ui`待抵扣 ${amt(prepay.available)}`}` : ''}` : uiText(prepay.paid >= prepay.planned && prepay.available <= 0 ? '已结清' : '已登记'), noteTone: prepay.residualAfterFinal > 0 ? 'bad' as const : undefined }] : []),
+    { label: '结算确认', done: finalSt, note: settled.length ? `${ui`已确认 ${settledQty} / ${p.quantity} ${displayUnit}`.trim()}${pendingSt ? ` · ${ui`${pendingSt} 笔待财务复核`}` : ''}${finalSt ? ` · ${uiText('已最终结算')}` : ''}` : uiText('待提交') },
     { label: '票据与付款', done: billed.length > 0 && invoicedMinor !== null && contractMinor !== null && invoicedMinor >= contractMinor && billed.every(r => !r.bill.dataError && !r.bill.held && r.bill.open <= 0), note: (() => {
-      if (!billed.length) return '待登记';
+      if (!billed.length) return uiText('待登记');
       const errCount = billed.filter(r => r.bill.dataError).length;
       const heldCount = billed.filter(r => !r.bill.dataError && r.bill.held).length;
       const openCount = billed.filter(r => !r.bill.dataError && !r.bill.held && r.bill.open > 0).length;
-      const statusText = [errCount ? `${errCount} 张数据待核对` : '', openCount ? `${openCount} 张未付清` : '', heldCount ? `${heldCount} 张待关联结算` : ''].filter(Boolean).join(' · ') || '已付清';
-      return showPrice ? `已登记票据 ${formatSafeMinor(invoicedMinor)} / 合同 ${formatSafeMinor(contractMinor)} ${p.currency} · ${statusText}` : `${billed.length} 张票据 · ${statusText}`;
+      const statusText = [errCount ? ui`${errCount} 张数据待核对` : '', openCount ? ui`${openCount} 张未付清` : '', heldCount ? ui`${heldCount} 张待关联结算` : ''].filter(Boolean).join(' · ') || uiText('已付清');
+      return showPrice ? `${ui`已登记票据 ${formatSafeMinor(invoicedMinor)} / 合同 ${formatSafeMinor(contractMinor)} ${p.currency}`} · ${statusText}` : `${ui`${billed.length} 张票据`} · ${statusText}`;
     })(), noteTone: billed.some(r => r.bill.dataError) ? 'bad' as const : undefined },
   ];
   return <DetailBody data-purchase-detail={p.id} heading={<div>

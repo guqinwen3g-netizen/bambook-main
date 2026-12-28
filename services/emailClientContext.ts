@@ -13,8 +13,9 @@ function identity(mailbox: () => unknown): string {
   let token = '', key = '';
   try { token = localStorage.getItem('bambook_auth_token') || sessionStorage.getItem('bambook_auth_token') || '';
     key = JSON.parse(localStorage.getItem('panda_system_config') || '{}').sdkApiKey || ''; } catch { /* unavailable storage is unbound */ }
-  return JSON.stringify([getApiBaseUrl(), token, key, a.isLoading, a.isAuthenticated, u?.id, u?.roles, u?.roleIds,
-    u?.permissions, u?.permissionCeiling, u?.departmentIds, u?.department, mailbox()]);
+  return JSON.stringify([getApiBaseUrl(), token, key, a.isLoading, a.isAuthenticated, u?.id,
+    u?.companyId, u?.company?.id, u?.platformRole, u?.platformCompany?.companyId,
+    u?.roles, u?.roleIds, u?.permissions, u?.permissionCeiling, u?.departmentIds, u?.department, mailbox()]);
 }
 export function createEmailClientContext(mailbox: () => unknown, invalidated: () => void) {
   let bound = identity(mailbox), namespace = nonce(), epoch = 0, active = true;

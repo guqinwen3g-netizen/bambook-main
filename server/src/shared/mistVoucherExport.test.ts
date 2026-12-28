@@ -571,7 +571,9 @@ describe('Wave 36 Track 3: 费用转应付科目归位、跨月索赔扣款与�
       category: 'commission', vendor: '海外代理', ref: 'COM-USD-01', date: '2026-10-13', currency: 'USD', amount: 1000.01,
       scope: 'orders', orderIds: [order.id], basis: 'equal',
     }).id;
-    const commBillId = exec('cost.expense.payable', { id: commExpId, supplierId: supplier.id, due: '2026-11-13', taxAmount: 60.01 }).id;
+    // 外币费用禁止登记中国增值税进项税额（taxAmount > 0 必拒）
+    expect(() => exec('cost.expense.payable', { id: commExpId, supplierId: supplier.id, due: '2026-11-13', taxAmount: 60.01 })).toThrow('仅人民币费用票据可登记中国增值税进项税额');
+    const commBillId = exec('cost.expense.payable', { id: commExpId, supplierId: supplier.id, due: '2026-11-13' }).id;
 
     // 4) 历史费用记录缺失但确有 expenseId 的兜底票据：借 6601 销售费用，绝不落入 1405
     state.payables!.bills.push({
@@ -615,10 +617,9 @@ describe('Wave 36 Track 3: 费用转应付科目归位、跨月索赔扣款与�
       [ACCOUNTS.payable[0], null, 800],
     ]);
 
-    // commission USD 含税奇数分：1000.01*7.15=7150.07，60.01*7.15=429.07，净额 7150.07-429.07=6721.00，严格守恒
+    // commission USD 奇数分：1000.01*7.15=7150.07，不计入中国增值税进项税，全额借 6601 / 贷 2202 严格守恒
     expect(rows.filter(l => l.source === billCode(commBillId)).map(l => [l.account, l.currency, l.amount, l.debit, l.credit])).toEqual([
-      [ACCOUNTS.sellingExpense[0], 'USD', 940, 6721, null],
-      [ACCOUNTS.inputVat[0], 'USD', 60.01, 429.07, null],
+      [ACCOUNTS.sellingExpense[0], 'USD', 1000.01, 7150.07, null],
       [ACCOUNTS.payable[0], 'USD', 1000.01, null, 7150.07],
     ]);
 

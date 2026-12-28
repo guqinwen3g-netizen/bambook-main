@@ -237,6 +237,7 @@ export function BatchPurchaseEditor({
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   const [dirty, setDirty] = React.useState(false);
+  const workspaceLocked = Boolean(mistWorkspace?.saving || mistWorkspace?.pending || mistWorkspace?.pendingCreate);
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {
     if (prevLayoutScopeRef.current === scopeKey) return;
@@ -389,11 +390,12 @@ export function BatchPurchaseEditor({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (busy || busyRef.current) return;
+    if (busy || busyRef.current || workspaceLocked) return;
     const capturedScope = activeScopeRef.current;
     const capturedEpoch = scopeEpochRef.current;
     const isCurrent = () => mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
     setError('');
+    let released = false;
     try {
       if (selectedRows.length < 2) throw new Error('合并采购至少勾选 2 个订单条目');
       if (!kindChoice) throw new Error('请选择采购内容');
@@ -475,6 +477,10 @@ export function BatchPurchaseEditor({
       };
       busyRef.current = true;
       setBusy(true);
+      if (dirty) {
+        unsaved.release();
+        released = true;
+      }
       const res = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
       if (!isCurrent()) return;
       noteReceiptRevision(res, expectedRevision);
@@ -487,7 +493,10 @@ export function BatchPurchaseEditor({
       if (id) onCreated(id, kind);
       else onCancel();
     } catch (e) {
-      if (isCurrent()) setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) {
+        if (released) unsaved.restore();
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       if (scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope) {
         busyRef.current = false;
@@ -503,7 +512,8 @@ export function BatchPurchaseEditor({
       width: '36px',
       render: row => (
         <Checkbox
-          aria-label={row.lineDue ? `选择 ${row.orderCode} ${row.name} ${ui`交期 ${row.lineDue}`}` : `选择 ${row.orderCode} ${row.name}`}
+          aria-label={row.lineDue ? `${uiText('选择')} ${row.orderCode} ${row.name} ${ui`交期 ${row.lineDue}`}` : `${uiText('选择')} ${row.orderCode} ${row.name}`}
+          preserveAriaLabel
           checked={row.checked}
           onChange={checked => updateRow(row.lineId, { checked })}
         />
@@ -829,7 +839,7 @@ export function BatchPurchaseEditor({
             </div>
             <div className="mist-row" style={{ gap: 8 }}>
               <Button type="button" onClick={() => unsaved.guard(onCancel)} disabled={busy}>{uiText('取消')}</Button>
-              <Button type="submit" variant="primary" icon={Layers} loading={busy} disabled={selectedRows.length < 2 || !!liveIssue} data-ai-guide="procurement.batch-submit" data-ai-guide-label={uiText('保存合并草稿')}>
+              <Button type="submit" variant="primary" icon={Layers} loading={busy} disabled={busy || workspaceLocked || selectedRows.length < 2 || !!liveIssue} data-ai-guide="procurement.batch-submit" data-ai-guide-label={uiText('保存合并草稿')}>
                 {ui`保存合并草稿（${selectedRows.length} 项）`}
               </Button>
             </div>

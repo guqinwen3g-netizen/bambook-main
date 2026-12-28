@@ -1032,7 +1032,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     <Dialog open={confirming} title={uiText("确认提交QC报告")} tone={result === 'reject' ? 'bad' : 'accent'} onClose={() => { if (!busy && !submitLock.current) setConfirming(false); }}
       footer={<><Button disabled={busy} onClick={() => setConfirming(false)}>{uiText("返回修改")}</Button><Button variant={result === 'reject' ? 'danger' : 'primary'} loading={busy} disabled={blocked} onClick={() => void save()}>{uiText("确认提交")}</Button></>}>
       <div className="mist-col">
-        <Facts cols={2} items={[{ label: '结论', value: result ? uiText(RESULT_LABEL[result]) : '' }, { label: '报告编号', value: report }, { label: '检查时间', value: at.replace('T', ' ') }, ...(task.domain === 'garment' ? [{ label: '本次检查尺码', value: sizeChecks.filter(check => check.result).map(check => `${check.size} ${Number(check.inspected) || 0}件`).join(' · ') || (task.sampleId?state?.fulfillment.samples.find(sample=>sample.id===task.sampleId)?.size:'') || '—' }] : [])]} />
+        <Facts cols={2} items={[{ label: '结论', value: result ? uiText(RESULT_LABEL[result]) : '' }, { label: '报告编号', value: report }, { label: '检查时间', value: at.replace('T', ' ') }, ...(task.domain === 'garment' ? [{ label: '本次检查尺码', value: sizeChecks.filter(check => check.result).map(check => interfaceLocale() === 'en-US' ? `${check.size} ${Number(check.inspected) || 0} ${uiUnit('件')}` : `${check.size} ${Number(check.inspected) || 0}件`).join(' · ') || (task.sampleId?state?.fulfillment.samples.find(sample=>sample.id===task.sampleId)?.size:'') || '—' }] : [])]} />
         {consequence && <span className="mist-note">{uiText(consequence)}</span>}
         <span className="mist-note">{uiText("提交后报告不可改写")}</span>
       </div>

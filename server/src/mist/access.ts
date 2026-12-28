@@ -423,7 +423,8 @@ export const canReadBomCost = (actor: TokenPayload) => hasScope(actor, 'sensitiv
 export const canReadFabricCost = (actor: TokenPayload) => hasScope(actor, 'sensitive:cost' as PermissionScope) || hasScope(actor, 'pricing:admin' as PermissionScope);
 export const canReadSupplierBank = (actor: TokenPayload) => hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write');
 export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer' || type === 'fulfillment.stock.receiveOther');
-export const isQuotationCostCommand = (type?: string) => typeof type === 'string' && (type.startsWith('market.quotation.') || type === 'market.marginFloor.set' || type.startsWith('platform.pricing.'));
+export const isQuotationCostCommand = (type?: string) => typeof type === 'string' && (type.startsWith('market.quotation.') || type === 'market.marginFloor.set' || type.startsWith('platform.pricing.') || type === 'platform.pricingParams.set');
+export const isBomCostCommand = (type?: string) => type === 'platform.bom.save';
 export const isProductCostCommand = (type?: string) => type === 'market.product.save' || type === 'market.import';
 export const isProductSourcePriceCommand = (type?: string) => type === 'market.product.source.save' || type === 'market.product.source.remove';
 export const isFabricCostCommand = (type?: string) => typeof type === 'string' && type.startsWith('platform.fabricCost.');
@@ -617,7 +618,11 @@ export function maskInternalSupplyMarkup(next: MistState) {
   }
 }
 export const maskProcurementPriceText = (text: string) =>
-  text.replace(PROCUREMENT_PRICE_PREFIX_TEXT, PROCUREMENT_PRICE_MASKED_TEXT).replace(PROCUREMENT_PRICE_SUFFIX_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
+  text
+    .replace(PROCUREMENT_PRICE_PREFIX_TEXT, PROCUREMENT_PRICE_MASKED_TEXT)
+    .replace(PROCUREMENT_PRICE_SUFFIX_TEXT, PROCUREMENT_PRICE_MASKED_TEXT)
+    .replace(/×\s*-?\d[\d,]*(?:\.\d+)?\s*=\s*已隐藏/g, `= ${PROCUREMENT_PRICE_MASKED_TEXT}`)
+    .replace(/-?\d[\d,]*(?:\.\d+)?\s*→\s*已隐藏/g, PROCUREMENT_PRICE_MASKED_TEXT);
 export const maskExplicitProcurementPriceText = (text: string) =>
   text.replace(EXPLICIT_PROCUREMENT_PRICE_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
 export const maskExplicitQuotationCostText = (text: string) =>
@@ -755,7 +760,11 @@ const QUOTATION_MARGIN_FLOOR_DROP_KEYS = new Set([...QUOTATION_COST_DROP_KEYS_BA
 const QUOTATION_PROFIT_DROP_KEYS = new Set([
   'targetPercent', 'marginPercent', 'profitMargin', 'markupPercent',
   'marginFloor', 'minMarginPercent', 'strategyBasis', 'pricingTrialId', 'pricingTrialRefs',
+  'deviationReason', 'profitAmount',
 ]);
+const PRICING_PARAMS_PROFIT_DROP_KEYS = new Set([...QUOTATION_PROFIT_DROP_KEYS, 'reason']);
+const PRICING_FABRIC_COST_DROP_KEYS = new Set(['purchaseCostCny', 'netUsdCost']);
+const BOM_COST_DROP_KEYS = new Set(['unitCost', 'labor', 'overhead', 'total']);
 const QUOTATION_PROFIT_TEXT_RE = /(?:(?:最低|目标)(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|margin(?:\s+floor)?|markup|profit)(?![A-Za-z-]))(?:\s*V\d+)?(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币))?/gi;
 const PRICING_STANDARD_DEVIATION_RE = /((?:低于|高于)(?:成衣|面料)?标准)\s*[+\-~≈]?\d[\d,]*(?:\.\d+)?%/g;
 export function maskQuotationProfitText(text: string): string {
@@ -983,7 +992,17 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
     }
   } else if (task.kind === 'procurement' || task.kind === 'procurementAmendment') {
     if (!canReadProcurementPrice(actor)) {
-      details = details.map(d => (typeof d.value === 'string' ? { ...d, value: maskProcurementPriceText(d.value) } : d));
+      details = details.map(d => {
+        if (typeof d.value !== 'string') return d;
+        if (d.label === '金额' || d.label === '合并总金额' || d.label === '合同金额') {
+          return { ...d, value: PROCUREMENT_PRICE_MASKED_TEXT };
+        }
+        if (d.label.startsWith('明细 ')) {
+          const stripped = d.value.replace(/\s*×\s*-?\d[\d,]*(?:\.\d+)?\s*=\s*-?\d[\d,]*(?:\.\d+)?(?:\s*[A-Z]{3})?/g, ` · ${PROCUREMENT_PRICE_MASKED_TEXT}`);
+          return { ...d, value: maskProcurementPriceText(stripped) };
+        }
+        return { ...d, value: maskProcurementPriceText(d.value) };
+      });
       if (decision?.note) decision.note = maskProcurementPriceText(decision.note);
     }
   }
@@ -1194,8 +1213,43 @@ export function maskQuotationProfitInput(type: string, payload: Record<string, u
     type,
     payload,
     isQuotationCostCommand,
+    (targetType, value, failClosed, seen, budget) =>
+      stripKeysAndMaskText(
+        value,
+        targetType === 'platform.pricingParams.set' || failClosed ? PRICING_PARAMS_PROFIT_DROP_KEYS : QUOTATION_PROFIT_DROP_KEYS,
+        maskQuotationProfitText,
+        {
+          preserveCommandType: true,
+          keepEmptyHiddenValues: !failClosed,
+          seen,
+          budget,
+        },
+      ),
+  );
+}
+
+export function maskPricingFabricCostInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  return maskProposalAwareInput(
+    type,
+    payload,
+    targetType => targetType === 'platform.pricing.save',
     (_targetType, value, failClosed, seen, budget) =>
-      stripKeysAndMaskText(value, QUOTATION_PROFIT_DROP_KEYS, maskQuotationProfitText, {
+      stripKeysAndMaskText(value, PRICING_FABRIC_COST_DROP_KEYS, failClosed ? maskQuotationCostText : maskExplicitQuotationCostText, {
+        preserveCommandType: true,
+        keepEmptyHiddenValues: !failClosed,
+        seen,
+        budget,
+      }),
+  );
+}
+
+export function maskBomCostInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  return maskProposalAwareInput(
+    type,
+    payload,
+    isBomCostCommand,
+    (_targetType, value, failClosed, seen, budget) =>
+      stripKeysAndMaskText(value, BOM_COST_DROP_KEYS, failClosed ? maskQuotationCostText : maskExplicitQuotationCostText, {
         preserveCommandType: true,
         keepEmptyHiddenValues: !failClosed,
         seen,
@@ -1530,8 +1584,10 @@ export function maskSensitiveCommandInput(
   if (!canReadQuotationCost(actor)) out = maskQuotationCostInput(type, out);
   if (!canReadProductCost(actor)) out = maskProductCostInput(type, out);
   if (!canReadProductSourcePrice(actor)) out = maskProductSourcePriceInput(type, out);
+  if (!canReadBomCost(actor)) out = maskBomCostInput(type, out);
   if (!canReadFabricCost(actor)) {
     out = maskFabricCostInput(type, out, { canSeeSupplierQuote: hasScope(actor, 'suppliers:read') });
+    out = maskPricingFabricCostInput(type, out);
   }
   if (!canReadSupplierBank(actor)) out = maskSupplierBankInput(type, out);
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
@@ -1605,9 +1661,10 @@ function maskAdditionalSensitiveProposals(next: MistState, actor: TokenPayload, 
   const needQuoteProfit = !hasScope(actor, 'sensitive:profit' as PermissionScope);
   const needProductCost = !canReadProductCost(actor);
   const needProductSource = !canReadProductSourcePrice(actor);
+  const needBomCost = !canReadBomCost(actor);
   const needFabricCost = !canReadFabricCost(actor);
   const needSharedMail = shouldMaskSharedMailForActor(actor);
-  if (!needQuoteCost && !needQuoteProfit && !needProductCost && !needProductSource && !needFabricCost && !needSharedMail) return;
+  if (!needQuoteCost && !needQuoteProfit && !needProductCost && !needProductSource && !needBomCost && !needFabricCost && !needSharedMail) return;
   const sharedMailCtx = needSharedMail ? buildSharedMailMaskContext(sourceState, actor.userId) : undefined;
   const canSeeSupplierQuote = hasScope(actor, 'suppliers:read');
 
@@ -1633,16 +1690,18 @@ function maskAdditionalSensitiveProposals(next: MistState, actor: TokenPayload, 
     const targetType = unwrapped.targetType;
 
     const hitQuote = needQuoteCost && (isQuotationCostCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
-    const hitQuoteProfit = !hitQuote && needQuoteProfit && (isQuotationCostCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
+    const hitQuoteProfit = needQuoteProfit && (isQuotationCostCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
     const hitProdCost = needProductCost && (isProductCostImportPayload(targetType, unwrapped.targetPayload) || (failClosed && (isProposalWrapper || isInvalidType)));
     const hitProdSrc = needProductSource && (isProductSourcePriceCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
+    const hitBom = needBomCost && (isBomCostCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
     const hitFabric = needFabricCost && (isFabricCostCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
+    const hitPricingFabric = needFabricCost && (targetType === 'platform.pricing.save' || (failClosed && (isProposalWrapper || isInvalidType)));
     const hitSharedMail = needSharedMail && (
       (failClosed && (isProposalWrapper || isInvalidType))
       || (isSharedEmailSensitiveCommand(targetType) && isTargetSharedEmail(targetType, unwrapped.targetPayload, sharedMailCtx))
     );
 
-    if (!hitQuote && !hitQuoteProfit && !hitProdCost && !hitProdSrc && !hitFabric && !hitSharedMail) return p;
+    if (!hitQuote && !hitQuoteProfit && !hitProdCost && !hitProdSrc && !hitBom && !hitFabric && !hitPricingFabric && !hitSharedMail) return p;
 
     let maskedPayload: unknown = isPlainObject(rawPayload) ? rawPayload : {};
     let safeSummary = p.summary;
@@ -1662,7 +1721,8 @@ function maskAdditionalSensitiveProposals(next: MistState, actor: TokenPayload, 
       if (isPlainObject(maskedPayload)) maskedPayload = maskQuotationCostInput(cmdType, maskedPayload);
     }
     if (hitQuoteProfit) {
-      applySummaryMask(maskQuotationProfitText, item => stripKeysAndMaskText(item, QUOTATION_PROFIT_DROP_KEYS, maskQuotationProfitText));
+      const profitKeys = targetType === 'platform.pricingParams.set' || failClosed ? PRICING_PARAMS_PROFIT_DROP_KEYS : QUOTATION_PROFIT_DROP_KEYS;
+      applySummaryMask(maskQuotationProfitText, item => stripKeysAndMaskText(item, profitKeys, maskQuotationProfitText));
       if (isPlainObject(maskedPayload)) maskedPayload = maskQuotationProfitInput(cmdType, maskedPayload);
     }
     if (hitProdCost) {
@@ -1674,24 +1734,24 @@ function maskAdditionalSensitiveProposals(next: MistState, actor: TokenPayload, 
       applySummaryMask(maskProcurementPriceText, item => stripKeysAndMaskText(item, PRODUCT_SOURCE_PRICE_DROP_KEYS, maskProcurementPriceText));
       if (isPlainObject(maskedPayload)) maskedPayload = maskProductSourcePriceInput(cmdType, maskedPayload);
     }
+    if (hitBom) {
+      const fn = failClosed ? maskQuotationCostText : maskExplicitQuotationCostText;
+      applySummaryMask(fn, item => stripKeysAndMaskText(item, BOM_COST_DROP_KEYS, fn));
+      if (isPlainObject(maskedPayload)) maskedPayload = maskBomCostInput(cmdType, maskedPayload);
+    }
     if (hitFabric) {
       applySummaryMask(maskFabricCostText, item => stripKeysAndMaskText(item, FABRIC_COST_STRICT_DROP_KEYS, maskFabricCostText));
       if (isPlainObject(maskedPayload)) maskedPayload = maskFabricCostInput(cmdType, maskedPayload, { canSeeSupplierQuote });
     }
+    if (hitPricingFabric) {
+      const fn = failClosed ? maskQuotationCostText : maskExplicitQuotationCostText;
+      applySummaryMask(fn, item => stripKeysAndMaskText(item, PRICING_FABRIC_COST_DROP_KEYS, fn));
+      if (isPlainObject(maskedPayload)) maskedPayload = maskPricingFabricCostInput(cmdType, maskedPayload);
+    }
     if (hitSharedMail) {
-      const missingProc = !canReadProcurementPrice(actor);
       const fn = (!failClosed && (targetType === 'email.draft.save' || targetType === 'email.followUp' || targetType === 'email.server.send.begin'))
-        ? (text: string) => {
-            let out = text;
-            if (needQuoteCost) out = maskExplicitQuotationCostText(out);
-            if (missingProc) out = maskExplicitProcurementPriceText(out);
-            return out;
-          }
-        : (text: string) => {
-            if (needQuoteCost && missingProc) return maskQuotationCostText(text);
-            if (needQuoteCost) return maskExplicitQuotationCostText(text);
-            return maskProcurementPriceText(text);
-          };
+        ? (text: string) => maskSharedMailProseForActor(text, actor)
+        : (text: string) => maskSharedMailStructuredForActor(text, actor);
       applySummaryMask(fn, item => stripKeysAndMaskText(item, new Set(), fn, { preserveKeys: EMAIL_PRESERVE_STRING_KEYS }));
       if (isPlainObject(maskedPayload)) maskedPayload = maskSharedMailCostInput(cmdType, maskedPayload, actor, sharedMailCtx);
     }

@@ -51,7 +51,7 @@ export function usePlatform() {
 export function PlatformSourceOrder({ id }: { id: string }) {
   const { state, go } = usePlatform();
   const row = state?.orders.find(o => o.id === id);
-  return <Button variant="quiet" onClick={() => go('orders/detail', id)}>{row?.code || '来源订单'}<ArrowRight size={14} /></Button>;
+  return <Button variant="quiet" onClick={() => go('orders/detail', id)}>{row?.code || uiText('来源订单')}<ArrowRight size={14} /></Button>;
 }
 
 export function PlatformSourceFiles({ ids }: { ids: string[] }) {

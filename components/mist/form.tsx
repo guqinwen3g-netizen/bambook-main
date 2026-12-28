@@ -220,8 +220,10 @@ export function SearchField({ value, onChange, placeholder = '搜索', autoFocus
   );
 }
 
-export function Checkbox({ checked, onChange, label, preserveLabel = false, tone, disabled, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; preserveLabel?: boolean; tone?: 'ok'; disabled?: boolean; name?: string; 'data-ai-sensitive'?: 'true' | 'false' }) {
-  return <label className="mist-check" data-tone={tone} data-ai-sensitive={aiSensitive}><input type="checkbox" name={name} checked={checked} disabled={disabled} data-ai-sensitive={aiSensitive} onChange={e => onChange(e.target.checked)} /><span className="mist-check-box"><Icon icon={Check} size="xs" /></span>{preserveLabel ? label : uiText(label)}</label>;
+export function Checkbox({ checked, onChange, label, preserveLabel = false, tone, disabled, ariaLabel, 'aria-label': ariaLabelAttr, preserveAriaLabel = false, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; preserveLabel?: boolean; tone?: 'ok'; disabled?: boolean; ariaLabel?: string; 'aria-label'?: string; preserveAriaLabel?: boolean; name?: string; 'data-ai-sensitive'?: 'true' | 'false' }) {
+  const rawAriaLabel = ariaLabel ?? ariaLabelAttr;
+  const resolvedAriaLabel = rawAriaLabel !== undefined ? (preserveAriaLabel ? rawAriaLabel : uiText(rawAriaLabel)) : undefined;
+  return <label className="mist-check" data-tone={tone} data-ai-sensitive={aiSensitive}><input type="checkbox" name={name} aria-label={resolvedAriaLabel} checked={checked} disabled={disabled} data-ai-sensitive={aiSensitive} onChange={e => onChange(e.target.checked)} /><span className="mist-check-box"><Icon icon={Check} size="xs" /></span>{preserveLabel ? label : uiText(label)}</label>;
 }
 export function Switch({ checked, onChange, label, preserveLabel = false, disabled, ariaLabel, preserveAriaLabel = false, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; preserveLabel?: boolean; disabled?: boolean; ariaLabel?: string; preserveAriaLabel?: boolean; name?: string; 'data-ai-sensitive'?: 'true' | 'false' }) {
   return <label className="mist-switch" data-ai-sensitive={aiSensitive}><input type="checkbox" role="switch" name={name} aria-label={preserveAriaLabel ? ariaLabel : uiText(ariaLabel)} checked={checked} disabled={disabled} data-ai-sensitive={aiSensitive} onChange={e => onChange(e.target.checked)} /><span className="mist-switch-track" />{preserveLabel ? label : uiText(label)}</label>;
@@ -279,6 +281,12 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
   const titleText = plainText(title).trim();
   const label = ariaLabel ? uiText(ariaLabel) : (titleText ? uiText(titleText) : uiText('上传文件'));
   React.useEffect(() => { if (disabled) setOver(false); }, [disabled]);
+  const acceptFiles = (picked: File[]) => {
+    const filtered = picked.filter(file => matchesUploadAccept(file, normalizedAccept));
+    setDropRejected(filtered.length < picked.length);
+    const next = multiple ? filtered : filtered.slice(0, 1);
+    if (next.length > 0) onFiles(next);
+  };
   return (
     <>
       <div className="mist-upload" data-over={!disabled && over || undefined} data-disabled={disabled || undefined} role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled || undefined} aria-label={label}
@@ -288,14 +296,10 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
           e.preventDefault();
           setOver(false);
           if (disabled) return;
-          const dropped = Array.from(e.dataTransfer.files);
-          const filtered = dropped.filter(file => matchesUploadAccept(file, normalizedAccept));
-          setDropRejected(filtered.length < dropped.length);
-          const next = multiple ? filtered : filtered.slice(0, 1);
-          if (next.length > 0) onFiles(next);
+          acceptFiles(Array.from(e.dataTransfer.files));
         }}>
         <Icon icon={UploadCloud} size="lg" /><b>{uiText(title)}</b>{hint && <span>{uiText(hint)}</span>}
-        <input ref={ref} type="file" hidden disabled={disabled} accept={normalizedAccept} multiple={multiple} onClick={e => e.stopPropagation()} onChange={e => { if (disabled) { e.currentTarget.value = ''; return; } const picked = Array.from(e.target.files || []); setDropRejected(false); try { onFiles(picked); } finally { e.currentTarget.value = ''; } }} />
+        <input ref={ref} type="file" hidden disabled={disabled} accept={normalizedAccept} multiple={multiple} onClick={e => e.stopPropagation()} onChange={e => { if (disabled) { e.currentTarget.value = ''; return; } const picked = Array.from(e.target.files || []); try { acceptFiles(picked); } finally { e.currentTarget.value = ''; } }} />
       </div>
       {dropRejected && <span className="mist-field-hint" role="alert" style={{ display: 'block', marginTop: 6, color: 'var(--mist-bad-ink)' }}>{uiText('此文件类型暂不支持')}</span>}
     </>

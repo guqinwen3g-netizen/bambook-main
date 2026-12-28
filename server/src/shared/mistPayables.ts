@@ -83,7 +83,7 @@ function payingAccount(root: { bankAccounts?: MistState['bankAccounts']; receipt
   const account = (root.bankAccounts || []).find(a => a.id === accountId) || fail('付款账户不存在', 'NOT_FOUND');
   assertAccountUsable(account, currency, date);
   if (debitMinor !== undefined && debitMinor > 0 && Array.isArray(root.receipts) && Array.isArray(root.payments)) {
-    assertFxSoldAccountNonNegative({ receipts: root.receipts, payments: root.payments, fxRecords: root.fxRecords }, account, BigInt(debitMinor));
+    assertFxSoldAccountNonNegative({ receipts: root.receipts, payments: root.payments, fxRecords: root.fxRecords }, account, BigInt(debitMinor), date);
   }
   return { accountId: account.id };
 }
@@ -1375,6 +1375,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (request.purpose === 'prepayment') {
         const po = request.purchaseId ? (root.fulfillment?.purchases || []).find(x => x.id === request.purchaseId) : undefined;
         if (!po || po.state !== 'approved') fail(`${request.purchaseCode || request.code} 关联采购合同不在已批准状态，不能登记预付款`, 'PRECONDITION');
+        if (confirmedSettlements(root, po.id).some(x => x.final)) fail(`${po.code} 已完成最终结算，不能再登记预付款`, 'PRECONDITION');
         const plan = request.planId ? s.plans.find(x => x.id === request.planId) : undefined;
         if (!plan || plan.state !== 'active') fail(`${plan?.code || request.code} 关联付款计划已取消或不存在，不能登记预付款`, 'PRECONDITION');
       }
@@ -1480,6 +1481,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         if (planStage(plan) !== 'prepayment') fail(`${plan.code} 是${PLAN_STAGE_LABEL[planStage(plan)]}计划，须在供应商票据到后按票据申请付款`, 'PRECONDITION');
         const po = (root.fulfillment?.purchases || []).find(x => x.id === plan.purchaseId) || fail('来源合同不存在', 'NOT_FOUND');
         if (po.state !== 'approved') fail(`${po.code} 不在已批准状态，不能申请预付款`, 'PRECONDITION');
+        if (confirmedSettlements(root, po.id).some(x => x.final)) fail(`${po.code} 已完成最终结算，不能再申请预付款`, 'PRECONDITION');
         const amount = minor(p.amount, '申请金额'), used = planRequestedMinor(root, plan.id);
         if (BigInt(used) + BigInt(amount) > BigInt(mistMoneyMinor(plan.amount))) fail(`${plan.code} 剩余可申请 ${money(mistMoneyMinor(plan.amount) - used, plan.currency)}，本次申请超出`);
         const snapshot = [
@@ -1638,10 +1640,13 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         delete request.supplierPaymentId;
         const po = request.purchaseId ? (root.fulfillment?.purchases || []).find(x => x.id === request.purchaseId) : undefined;
         const plan = request.planId ? s.plans.find(x => x.id === request.planId) : undefined;
-        if (request.purpose === 'prepayment' && (po?.state === 'cancelled' || plan?.state === 'cancelled')) {
+        const poFinalSettled = Boolean(po && confirmedSettlements(root, po.id).some(x => x.final));
+        if (request.purpose === 'prepayment' && (po?.state === 'cancelled' || plan?.state === 'cancelled' || poFinalSettled)) {
           cancelReason = po?.state === 'cancelled'
             ? `付款冲回且关联采购合同 ${po.code} 已取消`
-            : `付款冲回且关联付款计划 ${plan?.code || ''} 已取消`;
+            : poFinalSettled
+              ? `付款冲回且关联采购合同 ${po!.code} 已完成最终结算`
+              : `付款冲回且关联付款计划 ${plan?.code || ''} 已取消`;
           request.state = 'cancelled';
           request.cancelled = { at: c.now, actor: c.actorName, reason: cancelReason };
           requestCancelled = true;
@@ -2081,7 +2086,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (m.kind === 'refund' && refundAccount) {
         const acc = (root.bankAccounts || []).find(a => a.id === refundAccount);
         if (acc?.closed) fail(`退款账户 ${acc.code} 已销户，不能再记入反向凭证；如确需冲回请先恢复该账户`, 'PRECONDITION');
-        if (acc) assertFxSoldAccountNonNegative({ receipts: root.receipts, payments: root.payments, fxRecords: root.fxRecords }, acc, BigInt(mistMoneyMinor(m.amount)));
+        if (acc) assertFxSoldAccountNonNegative({ receipts: root.receipts, payments: root.payments, fxRecords: root.fxRecords }, acc, BigInt(mistMoneyMinor(m.amount)), m.date || today);
       }
       m.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason };
       if (m.kind === 'refund') root.payments.push({ id: c.id(), code: nextCode('PAY', root.payments, c.now), date: today, payee: m.supplier, amount: m.amount, currency: m.currency, ref: `冲回退款登记 ${m.code} · ${reason}`, ...(refundAccount ? { accountId: refundAccount } : {}), ...(m.paymentId ? { reversalOf: m.paymentId } : {}) } as MistPayment);
@@ -2101,7 +2106,10 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const reference = text(p.reference, '付款凭证号 / 银行流水号', true, 120);
       if (s.payments.some(x => x.supplierId === plan.supplierId && key(x.reference) === key(reference) && !paymentReversed(root, x.id))) fail(`凭证号 ${reference} 已登记过这家供应商的付款，请核对是否重复`, 'CONFLICT');
       const stage = planStage(plan); let bill: SupplierBill | undefined;
-      if (stage === 'prepayment') { if (p.billId) fail('预付款补登挂在合同上，不分配到票据'); }
+      if (stage === 'prepayment') {
+        if (confirmedSettlements(root, po.id).some(x => x.final)) fail(`${po.code} 已完成最终结算，不能补登预付款`, 'PRECONDITION');
+        if (p.billId) fail('预付款补登挂在合同上，不分配到票据');
+      }
       else {
         bill = s.bills.find(b => b.id === text(p.billId, '对应票据（进度款 / 尾款须对应已登记的供应商票据）')) || fail('应付票据不存在', 'NOT_FOUND');
         assertBillAllocatable(bill, plan.supplierId, plan.currency);

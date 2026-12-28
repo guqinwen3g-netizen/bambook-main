@@ -25,7 +25,7 @@ const RESULT_TONE: Record<ClaimVerifyResult, Tone> = { confirmed: 'bad', partial
 const f = (key: string, label: string, type: ModuleField['type'] = 'text', extra: Partial<ModuleField> = {}): ModuleField => ({ key, label, type, required: true, ...extra });
 const s = (v: ModuleValues, k: string) => String(v[k] ?? '').trim();
 const n = (v: ModuleValues, k: string) => Number(v[k]);
-const money = (value: number | null, currency: string) => value === null ? '币种不同，不自动换算' : new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value) + ' ' + currency;
+const money = (value: number | null, currency: string) => value === null ? uiText('币种不同，不自动换算') : new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value) + ' ' + currency;
 const when = businessWhen;
 
 type Props = {

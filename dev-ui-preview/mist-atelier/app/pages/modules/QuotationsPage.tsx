@@ -1,4 +1,4 @@
-import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessDate,businessNow} from '../../runtime/businessClock';
 /** 报价管理：成衣 / 面料两个板块分开；阶段流水线 + 报价单详情（版本链、审批、发送与客户反馈、转订单）。所有对外事实都登记真实依据。 */
 import React from 'react';
@@ -784,12 +784,13 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
     : stage === 'accepted' ? { tone: started ? 'accent' : 'ok', title: started ? ui`部分已转订单 · ${pending.length} 个条目待处理` : uiText('客户已接受 · 待转订单') }
     : stage === 'converted' ? { tone: 'ok', title: '已转订单' }
     : { tone: 'neutral', title: q.status === 'Voided' ? '已作废' : q.status === 'Expired' ? '已失效' : '客户未接受' };
+  const listSep = interfaceLocale() === 'en-US' ? ', ' : '、';
   const track = [
     { label: '保存草稿', done: true, note: shortWhen(q.createdAt) },
-    { label: '业务审批', done: approved || (!needsApproval && stage !== 'draft' && stage !== 'pending'), note: q.approval ? `${q.approval.status === 'approved' ? '已批准' : q.approval.status === 'rejected' ? '已退回' : '审批中'} · ${shortWhen(q.approval.decidedAt || q.approval.submittedAt)}` : needsApproval ? '须审批' : '无需审批', noteTone: q.approval?.status === 'rejected' ? 'bad' as const : undefined },
-    { label: '发送给客户', done: !!q.deliveryEvidence, note: q.deliveryEvidence || '未登记' },
-    { label: '客户反馈', done: !!q.responseEvidence, note: q.responseEvidence || '未登记', noteTone: q.status === 'Rejected' || q.status === 'Expired' ? 'bad' as const : undefined },
-    { label: '转订单', done: stage === 'converted', note: orders.length ? `${orders.map(o => o.code || '订单不可用').join('、')}${pending.length ? ` · ${pending.length} 个条目待处理` : ''}` : q.status === 'Accepted' ? '待转单' : '—' },
+    { label: '业务审批', done: approved || (!needsApproval && stage !== 'draft' && stage !== 'pending'), note: q.approval ? `${uiText(q.approval.status === 'approved' ? '已批准' : q.approval.status === 'rejected' ? '已退回' : '审批中')} · ${shortWhen(q.approval.decidedAt || q.approval.submittedAt)}` : uiText(needsApproval ? '须审批' : '无需审批'), noteTone: q.approval?.status === 'rejected' ? 'bad' as const : undefined },
+    { label: '发送给客户', done: !!q.deliveryEvidence, note: q.deliveryEvidence || uiText('未登记') },
+    { label: '客户反馈', done: !!q.responseEvidence, note: q.responseEvidence || uiText('未登记'), noteTone: q.status === 'Rejected' || q.status === 'Expired' ? 'bad' as const : undefined },
+    { label: '转订单', done: stage === 'converted', note: orders.length ? `${orders.map(o => o.code || uiText('订单不可用')).join(listSep)}${pending.length ? ` · ${ui`${pending.length} 个条目待处理`}` : ''}` : q.status === 'Accepted' ? uiText('待转单') : '—' },
   ];
   return <DetailBody data-quotation-detail={q.id} heading={<div><span className="mist-mono mist-muted">{q.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{customer}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}>
@@ -879,7 +880,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       {missingIssuer && <div className="mist-col" style={{ gap: 8 }} data-quote-company-missing><Banner tone="warn" title={uiText("缺少公司抬头，暂不能生成报价单")}>{uiText(canMaintainCompany ? '在系统设置 → 公司资料中填写公司中文抬头并保存，回到本报价后即可生成；已生成的报价单不受影响。' : '公司资料由公司所有者维护，请联系所有者在系统设置 → 公司资料中补全。')}</Banner>{canMaintainCompany && <div className="mist-row"><Button size="sm" icon={Building2} onClick={() => onOpen('settings', q.id, { section: 'company' })}>{uiText("去维护公司资料")}</Button></div>}</div>}
       <div className="mist-col" style={{ gap: 0 }} data-quote-documents role="list" aria-label={ui`${q.code} 报价单文件`}>{documents.length ? documents.map(d => <div key={d.id} role="listitem" className="mist-row" style={{ gap: 8, flexWrap: 'wrap', padding: '8px 0' }} data-quote-document={d.draft ? 'draft' : 'formal'}>
         <Pill tone={d.draft ? 'warn' : 'ok'}>{uiText(d.draft ? '草稿水印版' : '正式版')}</Pill><Pill tone="accent">{'V' + d.revision}</Pill>
-        <span className="mist-col" style={{ gap: 0, minWidth: 0 }}>{state.files.find(f => f.id === d.fileId) ? <FileName file={state.files.find(f => f.id === d.fileId)!} label={uiText(d.fileName)} /> : <span style={{ overflowWrap: 'anywhere' }}>{d.fileName}</span>}<small className="mist-muted">{d.generatedBy} · {shortWhen(d.generatedAt)}</small></span>
+        <span className="mist-col" style={{ gap: 0, minWidth: 0 }}>{state.files.find(f => f.id === d.fileId) ? <FileName file={state.files.find(f => f.id === d.fileId)!} label={d.fileName} /> : <span style={{ overflowWrap: 'anywhere' }}>{d.fileName}</span>}<small className="mist-muted">{d.generatedBy} · {shortWhen(d.generatedAt)}</small></span>
         <span className="mist-spacer" />
         <PreviewButton size="md" file={state.files.find(f => f.id === d.fileId)} />
         <Button variant="quiet" icon={Download} onClick={() => onDownloadDocument(d.fileId)}>{uiText("下载")}</Button>

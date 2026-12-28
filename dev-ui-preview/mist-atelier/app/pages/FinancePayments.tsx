@@ -26,7 +26,7 @@ export function PayingAccountField({ state, currency, date, value, onChange }: {
   return <Field label={uiText('付款账户')}><Select aria-label={uiText('付款账户')} value={value} options={[{ value: '', label: '暂不指定' }, ...list.map(a => ({ value: a.id, label: `${a.name} · ${a.bankName} · ${ui`尾号 ${a.accountNo.slice(-4)}`}`, preserveLabel: true }))]} onChange={e => onChange(e.target.value)} /></Field>;
 }
 type Execute = (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => void;
-type Common = { state: MistState; busy: boolean; allowed: boolean; failure: string; failureIsServer?: boolean; onClose: () => void; execute: Execute; onDone: (result: Record<string, unknown>) => void };
+type Common = { state: MistState; busy: boolean; inFlight?: boolean; allowed: boolean; failure: string; failureIsServer?: boolean; onClose: () => void; execute: Execute; onDone: (result: Record<string, unknown>) => void };
 const renderBannerMessage = (local: string, failure: string, failureIsServer?: boolean) => <span>{local ? uiText(local) : failureIsServer === false ? uiText(failure) : failure}</span>;
 
 /** 结算详情里的“不等票付款”：可申请额度、已付未收票，以及发起申请。 */
@@ -43,7 +43,7 @@ export function SettlementAdvance({ state, settlement: st, busy, canRequest, onR
   </DetailBlock>;
 }
 
-export function AdvanceRequestDialog({ state, settlement: st, busy, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { settlement: SettlementView }) {
+export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { settlement: SettlementView }) {
   const room = settlementAdvanceRoomMinor(state, st.id) / 100;
   const initialAmount = String(room);
   const [amount, setAmount] = React.useState(initialAmount), [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
@@ -58,7 +58,8 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, allowed, fai
     }
   }, [st.id, state]);
   const unsaved = useUnsavedGuard({ dirty: stableJson({ amount, reason }) !== initialSnapshot });
-  const requestClose = () => { if (!busy) unsaved.guard(onClose); };
+  const closeBusy = inFlight ?? busy;
+  const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => {
     if (busy || !allowed) return;
     const value = cents(amount);
@@ -69,7 +70,7 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, allowed, fai
   };
   const message = local || failure;
   return <><Dialog open onClose={requestClose} width={600} title={uiText("不等票申请付款")} description={ui`${st.code} · ${st.purchaseCode} · ${st.supplier}`} preserveDescription
-    footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
+    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={busy || !allowed} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能提交")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
       <Facts items={[{label:'结算净额',value:money(st.net,st.currency)},{label:'不等票可申请',value:money(room,st.currency)}]}/>
@@ -80,7 +81,7 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, allowed, fai
 }
 
 /** 历史补登：系统上线前已付的款，按凭证补到计划这一期；不走审批，记录操作人。 */
-export function BackfillDialog({ state, plan, busy, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { plan: PrepaymentPlanView }) {
+export function BackfillDialog({ state, plan, busy, inFlight, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { plan: PrepaymentPlanView }) {
   const day = platformBusinessDate(businessNow()), bills = plan.stage === 'prepayment' ? [] : backfillBillOptions(state, plan.id);
   const initialAmount = String(plan.available), initialBillId = bills[0]?.bill.id || '';
   const [amount, setAmount] = React.useState(initialAmount), [date, setDate] = React.useState(''), [reference, setReference] = React.useState(''), [billId, setBillId] = React.useState(initialBillId), [note, setNote] = React.useState(''), [local, setLocal] = React.useState(''), [accountId, setAccountId] = React.useState('');
@@ -96,7 +97,8 @@ export function BackfillDialog({ state, plan, busy, allowed, failure, failureIsS
     }
   }, [plan.id, plan.stage, plan.available, state]);
   const unsaved = useUnsavedGuard({ dirty: stableJson({ amount, date, reference, billId, note, accountId }) !== initialSnapshot });
-  const requestClose = () => { if (!busy) unsaved.guard(onClose); };
+  const closeBusy = inFlight ?? busy;
+  const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => {
     if (busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)) return;
     const value = cents(amount);
@@ -109,7 +111,7 @@ export function BackfillDialog({ state, plan, busy, allowed, failure, failureIsS
   };
   const message = local || failure;
   return <><Dialog open onClose={requestClose} width={620} title={uiText("历史付款补登")} description={ui`${plan.code} · ${paymentPlanStageLabel(plan.stage)} · ${plan.purchaseCode} · 剩余 ${money(plan.available, plan.currency)}。只用于系统上线前已经付掉的款：不再走付款申请和审批，补登记录标“历史补登”并留操作人，错了可冲回。`} preserveDescription
-    footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)} data-ai-guide="finance.payment-plan.confirm" data-ai-guide-label={uiText("确认补登")} onClick={submit}>{uiText("确认补登")}</Button></>}>
+    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)} data-ai-guide="finance.payment-plan.confirm" data-ai-guide-label={uiText("确认补登")} onClick={submit}>{uiText("确认补登")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能补登")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
       {plan.stage !== 'prepayment' && (bills.length ? <Field label={uiText("对应票据")} required><Select aria-label={uiText("对应票据")} value={billId} options={bills.map(o => ({ value: o.bill.id, label: ui`${o.bill.code} · 发票 ${o.bill.invoiceNo} · 可补登 ${money(o.room, o.bill.currency)}`, preserveLabel: true }))} onChange={e => setBillId(e.target.value)} /></Field>
@@ -126,7 +128,7 @@ export function BackfillDialog({ state, plan, busy, allowed, failure, failureIsS
 }
 
 /** 审批规则前登记的旧付款：事后对应到付款计划，用于计划的已付跟踪。 */
-export function PlanLinkDialog({ state, payment, busy, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { payment: SupplierPaymentView }) {
+export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { payment: SupplierPaymentView }) {
   const options = legacyPaymentPlanOptions(state, payment);
   const initialPlanId = options[0]?.id || '';
   const [planId, setPlanId] = React.useState(initialPlanId), [note, setNote] = React.useState(''), [local, setLocal] = React.useState('');
@@ -141,11 +143,12 @@ export function PlanLinkDialog({ state, payment, busy, allowed, failure, failure
     }
   }, [payment.id, payment, state]);
   const unsaved = useUnsavedGuard({ dirty: stableJson({ planId, note }) !== initialSnapshot });
-  const requestClose = () => { if (!busy) unsaved.guard(onClose); };
+  const closeBusy = inFlight ?? busy;
+  const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => { if (busy || !allowed || !options.length) return; if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, r => { unsaved.release(); onDone(r); }); };
   const message = local || failure;
   return <><Dialog open onClose={requestClose} width={600} title={uiText("旧付款对应付款计划")} description={ui`${payment.code} · ${payment.supplier} · ${money(payment.amount, payment.currency)}。审批规则前登记的付款，对应后计入计划的已付；不改变付款和分配。`} preserveDescription
-    footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || !options.length} data-ai-guide="finance.payment-link.confirm" data-ai-guide-label={uiText("确认对应")} onClick={submit}>{uiText("确认对应")}</Button></>}>
+    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={busy || !allowed || !options.length} data-ai-guide="finance.payment-link.confirm" data-ai-guide-label={uiText("确认对应")} onClick={submit}>{uiText("确认对应")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能对应")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
       {options.length ? <Field label={uiText("付款计划")} required><Select aria-label={uiText("付款计划")} value={planId} options={options.map(p => ({ value: p.id, label: `${p.code} · ${uiText(paymentPlanStageLabel(p.stage || 'prepayment'))} · ${p.purchaseCode} · ${money(p.amount, p.currency)}`, preserveLabel: true }))} onChange={e => setPlanId(e.target.value)} /></Field>

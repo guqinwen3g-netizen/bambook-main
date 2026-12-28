@@ -226,11 +226,12 @@ export function assertAccountUsable(account: MistBankAccount, currency: string, 
   if (day < account.openingDate) throw new MistCommandError('PRECONDITION', '交易日期早于账户期初日期 ' + account.openingDate + '，已含在期初余额中');
 }
 
-/** 已结汇卖出外币的银行账户，任何正向支出或付款归属移入后余额不得为负数。 */
+/** 已结汇卖出外币的银行账户，任何正向支出或付款/到账归属调整后，期末与自交易日起逐日时序余额均不得为负数。 */
 export function assertFxSoldAccountNonNegative(
   state: Pick<MistState, 'receipts' | 'payments' | 'fxRecords'>,
   account: MistBankAccount,
   debitMinor: bigint,
+  effectiveDay?: string,
 ): void {
   if (debitMinor <= BigInt(0)) return;
   if (!(state.fxRecords || []).some(f => f.kind === 'settlement' && !f.reversed && f.fromAccountId === account.id)) return;
@@ -241,18 +242,43 @@ export function assertFxSoldAccountNonNegative(
     if (!Number.isSafeInteger(scaled)) throw new MistCommandError('INVALID_STATE', `${label} 超出安全精度范围`, 500);
     return BigInt(scaled);
   };
-  let balance = toMinorBig(account.openingBalance, `账户 ${account.code} 余额`, true);
+  const deltas = new Map<string, bigint>();
+  const addDelta = (d: string, amount: bigint) => {
+    deltas.set(d, (deltas.get(d) ?? BigInt(0)) + amount);
+  };
+  addDelta(account.openingDate, toMinorBig(account.openingBalance, `账户 ${account.code} 余额`, true));
   for (const r of state.receipts) {
-    if (r.accountId === account.id) balance += toMinorBig(r.amount, `账户 ${account.code} 到账 ${r.code} 金额`);
+    if (r.accountId === account.id) addDelta(r.date, toMinorBig(r.amount, `账户 ${account.code} 到账 ${r.code} 金额`));
   }
+  const paymentsById = new Map(state.payments.map(x => [x.id, x]));
   for (const x of state.payments) {
-    if (x.accountId === account.id) balance -= toMinorBig(x.amount, `账户 ${account.code} 付款 ${x.code} 金额`, true);
+    if (x.accountId !== account.id) continue;
+    const orig = x.reversalOf ? paymentsById.get(x.reversalOf) : undefined;
+    const payDate = orig && orig.accountId === account.id ? orig.date : x.date;
+    addDelta(payDate, -toMinorBig(x.amount, `账户 ${account.code} 付款 ${x.code} 金额`, true));
   }
   for (const row of state.fxRecords || []) {
     if (row.kind !== 'settlement' || row.reversed) continue;
-    if (row.toAccountId === account.id) balance += toMinorBig(row.localAmount, `账户 ${account.code} 结汇入账 ${row.code} 金额`);
-    if (row.fromAccountId === account.id) balance -= toMinorBig(row.amount, `账户 ${account.code} 结汇卖出 ${row.code} 金额`);
+    if (row.toAccountId === account.id) addDelta(row.date, toMinorBig(row.localAmount, `账户 ${account.code} 结汇入账 ${row.code} 金额`));
+    if (row.fromAccountId === account.id) addDelta(row.date, -toMinorBig(row.amount, `账户 ${account.code} 结汇卖出 ${row.code} 金额`));
   }
+  if (effectiveDay) {
+    addDelta(effectiveDay, -debitMinor);
+    const days = [...deltas.keys()].sort();
+    let running = BigInt(0);
+    for (const d of days) {
+      running += deltas.get(d)!;
+      if (d >= effectiveDay && running < BigInt(0)) {
+        throw new MistCommandError('PRECONDITION', `账户 ${account.code} 已有结汇卖出，该笔操作后于 ${d} 余额将为负数，请核对账户余额或先冲回相关结汇`);
+      }
+    }
+    if (running < BigInt(0)) {
+      throw new MistCommandError('PRECONDITION', `账户 ${account.code} 已有结汇卖出，该笔支出后余额将为负数，请核对账户余额或先冲回相关结汇`);
+    }
+    return;
+  }
+  let balance = BigInt(0);
+  for (const delta of deltas.values()) balance += delta;
   if (balance - debitMinor < BigInt(0)) {
     throw new MistCommandError('PRECONDITION', `账户 ${account.code} 已有结汇卖出，该笔支出后余额将为负数，请核对账户余额或先冲回相关结汇`);
   }

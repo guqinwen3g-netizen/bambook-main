@@ -165,14 +165,17 @@ export function PricingPage(){
  React.useEffect(()=>{lock.current=null;draftRevisionRef.current=undefined;pendingRouteRef.current=null;setInput(blank());setSavedInputSnapshot(null);setBusy(false);setError('');setQuery('');setOrderFilter('all');setOrderQuery('');setEvidenceOrder('all');setSelected(route.id||'');},[workspaceKey]);
  React.useEffect(()=>{
   if(lastRouteKeyRef.current===routeKey)return;
-  lastRouteKeyRef.current=routeKey;
   const nextTab:Tab=route.id?'snapshots':tabOf(route.section),nextSelected=route.id||'';
   if(tabRef.current==='calculator'&&nextTab!=='calculator'&&calcDirtyRef.current){
    if(pendingRouteRef.current===routeKey)return;
    pendingRouteRef.current=routeKey;
-   calcUnsaved.guard(()=>{pendingRouteRef.current=null;draftRevisionRef.current=undefined;setInput(blank());setSavedInputSnapshot(null);setTab(nextTab);setSelected(nextSelected);});
+   calcUnsaved.guard(
+    ()=>{lastRouteKeyRef.current=routeKey;pendingRouteRef.current=null;draftRevisionRef.current=undefined;setInput(blank());setSavedInputSnapshot(null);setTab(nextTab);setSelected(nextSelected);},
+    ()=>{pendingRouteRef.current=null;go('pricing',undefined,{section:'calculator'},{replace:true});},
+   );
    return;
   }
+  lastRouteKeyRef.current=routeKey;
   pendingRouteRef.current=null;
   if(tabRef.current==='calculator'&&nextTab!=='calculator'){draftRevisionRef.current=undefined;setInput(blank());setSavedInputSnapshot(null);}
   setTab(nextTab);setSelected(nextSelected);

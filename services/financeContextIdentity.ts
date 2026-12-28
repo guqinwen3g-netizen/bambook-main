@@ -6,7 +6,8 @@ let observed: string | undefined, generation = 0, observing = false;
 function observe() {
   const auth = getAuthState(), user = auth.user;
   const value = JSON.stringify([apiService.getStoredConfig().cloudEndpoint, apiService.getAuthHeaders(), auth.isAuthenticated,
-    user?.id, user?.roles, user?.roleIds, user?.permissions, user?.permissionCeiling, user?.departmentIds, user?.department]);
+    user?.id, user?.companyId, user?.company?.id, user?.platformRole, user?.platformCompany?.companyId,
+    user?.roles, user?.roleIds, user?.permissions, user?.permissionCeiling, user?.departmentIds, user?.department]);
   if (value !== observed) { observed = value; generation++; }
 }
 /** A slow financial response remains stale after A -> B -> A. The generation

@@ -141,7 +141,8 @@ export class DashboardReadError extends Error {
 export function dashboardReadIdentity(): string {
     const auth = getAuthState();
     const user = auth.user;
-    return JSON.stringify([auth.isAuthenticated, auth.isLoading, user?.id, user?.roleIds, user?.roles, user?.permissions, user?.permissionCeiling,
+    return JSON.stringify([auth.isAuthenticated, auth.isLoading, user?.id, user?.companyId, user?.company?.id, user?.platformRole, user?.platformCompany?.companyId,
+        user?.roleIds, user?.roles, user?.permissions, user?.permissionCeiling,
         user?.departmentIds, user?.department,
         apiService.getStoredConfig().cloudEndpoint, apiService.getAuthHeaders()]);
 }

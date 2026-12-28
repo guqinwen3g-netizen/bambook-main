@@ -682,13 +682,15 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       if (typeof b.taxAmount !== 'number' || !Number.isFinite(b.taxAmount) || b.taxAmount < 0) {
         throw new MistCommandError('DATA_INVALID', `增值税专票 ${b.code} 缺少有效税额`);
       }
-      taxMinor = Math.min(totalMinor, requireMinor(b.taxAmount, `票据 ${b.code} 税额`));
+      if (b.currency === 'CNY') {
+        taxMinor = Math.min(totalMinor, requireMinor(b.taxAmount, `票据 ${b.code} 税额`));
+      }
     } else if (b.taxAmount !== undefined && b.taxAmount !== null) {
       if (typeof b.taxAmount !== 'number' || !Number.isFinite(b.taxAmount) || b.taxAmount < 0) {
         throw new MistCommandError('DATA_INVALID', `票据 ${b.code} 税额无效`);
       }
-      // 仅增值税专票与历史未标注票据类型拆出进项税；普票/形式发票/其他不可抵扣票据全额计入存货或费用。
-      if (!b.invoiceType) {
+      // 仅人民币增值税专票与历史未标注票据类型的人民币票据拆出进项税；外币或普票/形式发票/其他不可抵扣票据全额计入存货或费用。
+      if (!b.invoiceType && b.currency === 'CNY') {
         taxMinor = Math.min(totalMinor, requireMinor(b.taxAmount, `票据 ${b.code} 税额`));
       }
     }

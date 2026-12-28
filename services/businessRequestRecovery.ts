@@ -3,10 +3,13 @@ import { getAuthState } from './authService';
 
 type Recovery<T> = { version: 1; requestId: string; payload: T };
 function cacheKey(operation: string, endpoint?: string) {
-  const userId = getAuthState().user?.id;
+  const user = getAuthState().user;
+  const userId = user?.id;
   if (!userId) throw new Error('请重新登录后继续');
+  const tenantScope = user?.platformCompany?.companyId || user?.companyId || user?.company?.id || '';
+  const tenantPart = tenantScope ? `:${encodeURIComponent(tenantScope)}` : '';
   const base = apiService.buildApiUrl('/v1', endpoint ?? apiService.getStoredConfig().cloudEndpoint);
-  return `bambook:business-request:v1:${encodeURIComponent(base)}:${encodeURIComponent(userId)}:${encodeURIComponent(operation)}`;
+  return `bambook:business-request:v1:${encodeURIComponent(base)}:${encodeURIComponent(userId)}${tenantPart}:${encodeURIComponent(operation)}`;
 }
 const canonical = (value: unknown): string => JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);

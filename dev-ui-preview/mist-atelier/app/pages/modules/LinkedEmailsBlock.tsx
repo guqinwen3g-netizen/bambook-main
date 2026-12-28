@@ -8,6 +8,7 @@ import { useNav } from '../../nav';
 import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { setComposeIntent } from '../../runtime/composeIntent';
+import { safeBusinessDate } from '../../runtime/businessClock';
 import { DetailBlock } from './pageKit';
 
 export type LinkedEmailsBlockProps = {
@@ -51,7 +52,7 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
     <div className="mist-col" style={{ gap: 6 }} data-linked-emails={`${link.kind}:${link.id}`}>
       {rows.map(m => {
         const party = m.folder === 'sent' ? ((m.to || []).map(t => t.name || t.address).join(sep) || '—') : (m.from?.name || m.from?.address || '—');
-        const dateText = (m.at || '').slice(0, 10);
+        const dateText = safeBusinessDate(m.at);
         return (
           <div key={m.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
             {m.folder === 'sent' && <Pill tone="neutral">{uiText('已发')}</Pill>}

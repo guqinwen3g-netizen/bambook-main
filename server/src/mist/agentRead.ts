@@ -742,6 +742,8 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
   if(type==='quotation')return quotationReadRecord(row,actor);
   // 报价、订单与采购记录里内嵌的生成文件都不带快照，和单独读取文件一致（同时避免采购合同快照向无单价权限岗位泄漏价格）。
   if((type==='order'||type==='purchase')&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
+  if(type==='customer_statement'){const{snapshot:_snapshot,...rest}=row;return rest;}
+  if(type==='customer_credit'&&Array.isArray(row.printVersions))return{...row,printVersions:row.printVersions.map(({snapshot:_snapshot,...version}:any)=>version)};
   if(type==='shipment_document')return documentReadRecord(row);
   if(type==='quotation_document'||type==='order_document')return generatedFileReadRecord(row);
   if(type==='todo_task'){

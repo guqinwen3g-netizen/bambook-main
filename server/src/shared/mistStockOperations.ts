@@ -51,7 +51,7 @@ function warehousePrefix(root: MistState, warehouseId: string): string {
   const wh = (root.fulfillment.warehouses || []).find(w => w.id === warehouseId);
   return `${wh?.name || warehouseId} · `;
 }
-function stripWarehousePrefix(root: MistState, location: string): { warehouseId?: string; bare: string } {
+export function stripWarehousePrefix(root: MistState, location: string): { warehouseId?: string; bare: string } {
   const candidates = [...(root.fulfillment.warehouses || [])].flatMap(w => [
     ...(w.name ? [{ id: w.id, prefix: `${w.name} · ` }] : []),
     { id: w.id, prefix: `${w.id} · ` },
@@ -63,7 +63,7 @@ function stripWarehousePrefix(root: MistState, location: string): { warehouseId?
   return { warehouseId: matched.id, bare: location.slice(matched.prefix.length) };
 }
 /** Resolve which warehouse holds a specific lot position (cross-warehouse split positions are prefixed with `<warehouseName> · `). */
-function positionWarehouseId(root: MistState, stock: FulfillmentStock, location: string): string | undefined {
+export function positionWarehouseId(root: MistState, stock: FulfillmentStock, location: string): string | undefined {
   return stripWarehousePrefix(root, location).warehouseId ?? stock.warehouseId;
 }
 /** Restore a reversed shipment issue back to its exact origin warehouse without cross-warehouse drift. */
@@ -230,11 +230,22 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       return { id: t.id };
     }
     case 'fulfillment.stock.count': {
+      const assertStockCountable = (stock: FulfillmentStock) => {
+        if (stock.pendingBranchQc) fail(`${stock.name} 尚待委外终期 QC 放行，不能盘点调整`, 'PRECONDITION');
+        if ((stock.locked || 0) > 0) fail(`${stock.name} 存在待检或锁定库存，不能盘点调整`, 'PRECONDITION');
+        if (f.qcTasks.some(t => t.kind === 'incoming' && t.incoming?.stockId === stock.id && !t.incoming.releasedAt)) {
+          fail(`${stock.name} 存在未放行的来料检验任务，不能盘点调整`, 'PRECONDITION');
+        }
+        if (stock.receiptId && f.receipts.some(r => r.id === stock.receiptId && r.reversed)) {
+          fail(`${stock.name} 来源收货已冲回，不能盘点调整`, 'PRECONDITION');
+        }
+      };
       if (!Array.isArray(p.lines) || !p.lines.length || p.lines.length > 500) fail('请逐批登记盘点数量，最多 500 行');
       if (p.warehouseId !== undefined) warehouseOf(root, p.warehouseId);
       const seen = new Set<string>();
       const lines = (p.lines as any[]).map(row => {
         const stock = stockOf(root, row?.stockId); ordinary(stock);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
+        assertStockCountable(stock);
         const location = text(row?.location, '盘点库位', 200), key = stock.id + '\u0000' + location;
         if (p.warehouseId !== undefined && positionWarehouseId(root, stock, location) !== p.warehouseId) fail(`${stock.name} 在 ${location} 不属于所选仓库`);
         if (seen.has(key)) fail('同一批次同一库位只能登记一次'); seen.add(key);
@@ -272,7 +283,15 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
           if (seenPos.has(posKey)) fail('同一批次同一库位不能重复调整', 'CONFLICT');
           seenPos.add(posKey);
           if (line.difference === 0) continue;
-          const stock = stockOf(root, line.stockId); const unresolved = unresolvedCommercialLoanSource(root, stock); if (unresolved) fail(unresolved);
+          const stock = stockOf(root, line.stockId); ordinary(stock); const unresolved = unresolvedCommercialLoanSource(root, stock); if (unresolved) fail(unresolved);
+          if (stock.pendingBranchQc) fail(`${stock.name} 尚待委外终期 QC 放行，不能审批盘点调整`, 'PRECONDITION');
+          if ((stock.locked || 0) > 0) fail(`${stock.name} 存在待检或锁定库存，不能审批盘点调整`, 'PRECONDITION');
+          if (f.qcTasks.some(t => t.kind === 'incoming' && t.incoming?.stockId === stock.id && !t.incoming.releasedAt)) {
+            fail(`${stock.name} 存在未放行的来料检验任务，不能审批盘点调整`, 'PRECONDITION');
+          }
+          if (stock.receiptId && f.receipts.some(r => r.id === stock.receiptId && r.reversed)) {
+            fail(`${stock.name} 来源收货已冲回，不能审批盘点调整`, 'PRECONDITION');
+          }
           const posEntry = (stock.positions ?? [{ location: stock.location, available: stock.available }]).find(pos => pos.location === line.location);
           const now = posEntry === undefined ? 0 : posEntry.available;
           if (now !== line.book) fail(`${stock.name} 在 ${line.location} 的账面已变化，请重新盘点`, 'CONFLICT');

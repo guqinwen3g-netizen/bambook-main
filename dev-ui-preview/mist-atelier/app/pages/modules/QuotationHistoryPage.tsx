@@ -200,7 +200,7 @@ export function QuotationHistoryPage() {
               { label: "创建时间（非交付时间）", value: businessWhen(quote.createdAt) },
               {
                 label: "原报价单价",
-                value: l.price + " " + quote.currency + "/" + l.unit,
+                value: l.price + " " + quote.currency + "/" + uiUnit(l.unit),
               },
               { label: "客户", value: name(quote.customerId) },
               { label: "主线状态", value: uiText(quotationStageLabel(quote)) },

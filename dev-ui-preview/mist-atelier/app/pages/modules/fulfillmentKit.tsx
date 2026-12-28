@@ -1,5 +1,5 @@
 import { businessInputValue } from '../../runtime/businessClock';
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow,businessToday} from '../../runtime/businessClock';
 /** Shared fulfillment page helpers: exact sources, files, positions and editor plumbing. */
 import React from 'react';
@@ -348,7 +348,7 @@ export function PositionSummary({ row }: { row: FulfillmentSample | FulfillmentS
     if (positions.length < 2) return null;
     return <DataTable ariaLabel={uiText("实际位置余额")} rows={positions} rowKey={position => position.location} columns={[
         { key: 'location', header: '实际位置', render: position => position.location || uiText('位置未记录') },
-        { key: 'available', header: '可用数量', align: 'right', render: position => `${position.available} ${row.unit}` },
+        { key: 'available', header: '可用数量', align: 'right', render: position => `${position.available} ${uiUnit(row.unit)}` },
     ]}/>;
 }
 export function exportRecords(name: string, headers: string[], rows: unknown[][]) { downloadModuleCsv(name + '.csv', headers, rows); }
