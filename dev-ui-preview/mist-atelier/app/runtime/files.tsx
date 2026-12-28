@@ -4,6 +4,7 @@ import { Download, Eye } from 'lucide-react';
 import { Button, FilePreview, Icon, TextLink, previewIcon, formatFileSize, type PreviewFile } from '../../../../components/mist';
 import type { MistFile } from '../../../../server/src/shared/mistWorkspace';
 import { useMistWorkspace } from './workspace';
+import { useOptionalMistSession } from './auth';
 import { useOptionalNav } from '../nav';
 
 /**
@@ -12,10 +13,12 @@ import { useOptionalNav } from '../nav';
  */
 export function useFilePreview() {
   const ws = useMistWorkspace() as ReturnType<typeof useMistWorkspace> | null;
+  const session = useOptionalMistSession();
   const nav = useOptionalNav();
   const routeScope = nav ? `${nav.route.view}|${nav.route.id ?? ''}|${nav.route.versionId ?? ''}|${nav.route.section ?? ''}|${nav.route.detail ?? ''}` : '';
+  const previewScope = `${routeScope}|${ws?.workspace?.id ?? ''}|${session?.sessionKey ?? ''}`;
   const [open, setOpen] = React.useState<{ files: MistFile[]; index: number } | null>(null);
-  React.useEffect(() => { setOpen(null); }, [routeScope]);
+  React.useEffect(() => { setOpen(null); }, [previewScope]);
   const show = React.useCallback((file: MistFile, files?: Array<MistFile | undefined | null>) => {
     const list = (files || []).filter((f): f is MistFile => !!f);
     const all = list.some(f => f.id === file.id) ? list : [file];

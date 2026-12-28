@@ -196,6 +196,7 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
     case 'crm.opportunity.reopen': {
       // mar20：已下单 / 已流失的商机客户回头再谈时重开，阶段记录保留。
       const row = root.crm.opportunities.find(item => item.id === command.payload.id) || fail('商机不存在', 'NOT_FOUND'), stage = command.payload.stage;
+      if ((root.market?.relations || []).some(r => r.customerId === row.customerId && r.status === 'archived')) fail('客户已停用，请先恢复客户档案再重开商机', 'PRECONDITION');
       if (row.stage !== 'won' && row.stage !== 'lost') fail('商机未结束，无需重开', 'PRECONDITION');
       if (!['intent', 'sampling', 'quoting'].includes(stage)) fail('请选择重开后的阶段');
       const note = text(command.payload.note, '重开原因', true, 1000);

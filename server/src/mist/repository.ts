@@ -3342,10 +3342,10 @@ export class MistRepository {
             }
           }
         }
-        // Wave U2 P0-2: 订单与商机负责人指定/改派的权限、范围与接手人岗位校验（与客户改派/线索新建一致）。
-        if (effectiveCommand && ['order.create', 'order.update', 'order.governance.saveDraft', 'crm.opportunity.save'].includes(effectiveCommand.type)) {
+        // Wave U2 P0-2 + Wave AC2: 订单、报价转单与商机负责人指定/改派的权限、范围与接手人岗位校验（与客户改派/线索新建一致）。
+        if (effectiveCommand && ['order.create', 'order.update', 'order.governance.saveDraft', 'market.quotation.convert', 'crm.opportunity.save'].includes(effectiveCommand.type)) {
           const isOrderCmd = effectiveCommand.type !== 'crm.opportunity.save';
-          const rawOwnerId = effectiveCommand.type === 'order.create' || effectiveCommand.type === 'order.update'
+          const rawOwnerId = effectiveCommand.type === 'order.create' || effectiveCommand.type === 'order.update' || effectiveCommand.type === 'market.quotation.convert'
             ? effectiveCommand.payload?.ownerId
             : effectiveCommand.type === 'order.governance.saveDraft'
               ? effectiveCommand.payload?.orderPatch?.ownerId
@@ -3372,6 +3372,19 @@ export class MistRepository {
               if (!hasScope(targetMember, requiredScope)) {
                 fail('PRECONDITION', isOrderCmd ? '新负责人缺少订单办理权限，请先核对岗位' : '新负责人缺少商机办理权限，请先核对岗位', 422);
               }
+            }
+          }
+        }
+        // Wave AC2: 合并不同负责人的订单实质上将来源订单条目与转单关联并入目标负责人，须校验范围与客户管理权限。
+        if (effectiveCommand?.type === 'order.merge') {
+          const targetOrder = row.state.orders.find(o => o.id === effectiveCommand.payload?.orderId);
+          const sourceOrder = row.state.orders.find(o => o.id === effectiveCommand.payload?.sourceOrderId);
+          if (targetOrder && sourceOrder && targetOrder.ownerId && sourceOrder.ownerId && targetOrder.ownerId !== sourceOrder.ownerId) {
+            if (earlyScope && (!earlyScope.userIds.includes(targetOrder.ownerId) || !earlyScope.userIds.includes(sourceOrder.ownerId))) {
+              fail('FORBIDDEN', '只能合并本人或可管理范围内的订单', 403);
+            }
+            if (companyRow(row) && !hasScope(actor, 'relations:admin')) {
+              fail('FORBIDDEN', '合并不同负责人的订单需要客户管理权限', 403);
             }
           }
         }

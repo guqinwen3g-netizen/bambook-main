@@ -1,7 +1,7 @@
 import React from 'react';
 import { loginEntryForHost, publicEntryForHost } from '../../../server/src/shared/bambookPublicOrigins';
 import { BAMBOOK_BRAND } from '../../../server/src/shared/brand';
-import { uiText } from '../../../services/interfaceLanguage';
+import { uiText, useInterfaceLanguage } from '../../../services/interfaceLanguage';
 import { MistMark, MistWordmark } from '../../../components/mist/MistMark';
 import { Banner, Button } from '../../../components/mist/primitives';
 import { Nav, type NavCtx } from './nav';
@@ -27,6 +27,7 @@ export function publicEntryMode(view: string, session: MistSession): Mode | unde
 }
 
 export function PublicEntry({ mode, nav, warmWorkspace, previousIdentity }: { mode: Mode; nav: NavCtx; warmWorkspace?: () => void; previousIdentity?: { userId: string; companyId?: string } | null }) {
+  useInterfaceLanguage();
   const session = useMistSession();
   const { route, go } = nav;
   if (mode === 'account-access') return <Nav.Provider value={nav}><React.Suspense fallback={<WorkspaceLoading />}><AccountAccessPage key={route.view}/></React.Suspense></Nav.Provider>;
@@ -37,8 +38,8 @@ export function PublicEntry({ mode, nav, warmWorkspace, previousIdentity }: { mo
       <MistMark className="mist-hero-ring" />
       <div className="mist-brand" style={{ padding: 0 }}><MistMark /><MistWordmark /></div>
       <div className="mist-auth-brand-copy">
-        <h1 className="mist-h1">{BAMBOOK_BRAND.headline[0]}<br />{BAMBOOK_BRAND.headline[1]}</h1>
-        <p>{BAMBOOK_BRAND.name} · {BAMBOOK_BRAND.description}</p>
+        <h1 className="mist-h1">{uiText(BAMBOOK_BRAND.headline[0])}<br />{uiText(BAMBOOK_BRAND.headline[1])}</h1>
+        <p>{BAMBOOK_BRAND.name} · {uiText(BAMBOOK_BRAND.description)}</p>
       </div>
     </div>
     <div className="mist-auth-panel">

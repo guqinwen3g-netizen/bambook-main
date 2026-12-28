@@ -50,7 +50,7 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
    const evictSet=new Set(evictIndices);keepSnapshots=existing.snapshots.filter((_,idx)=>!evictSet.has(idx));
   }
   const snapshot:DevelopmentReferenceSnapshot={id:ctx.id(),facts,purpose,sourceHash,hash,at:ctx.now,by:ctx.actorName,byId:ctx.actorId!};
-  if(existing){if(existing.withdrawn){(existing.withdrawalHistory||=[]).push({...existing.withdrawn});delete existing.withdrawn;}existing.purpose=purpose;existing.snapshots=[...keepSnapshots!,snapshot];}
+  if(existing){if(existing.withdrawn){const wh=existing.withdrawalHistory||[];if(wh.length>=100)fail('参考实物撤回重引历史已达上限（100 条）','LIMIT_EXCEEDED');wh.push({...existing.withdrawn});existing.withdrawalHistory=wh;delete existing.withdrawn;}existing.purpose=purpose;existing.snapshots=[...keepSnapshots!,snapshot];}
   else (dev!.sampleReferences||=[]).push({id:ctx.id(),sampleId:sample.id,purpose,linkedAt:ctx.now,linkedBy:ctx.actorName,linkedById:ctx.actorId!,snapshots:[snapshot]});
   const ref=dev!.sampleReferences!.find(r=>r.sampleId===sample.id)!;dev!.updatedAt=ctx.now;event(state,ctx,dev!,existing?'复核参考实物':'引用参考实物');return{devId:dev!.id,id:ref.id,referenceId:ref.id,snapshotId:snapshot.id};
  }

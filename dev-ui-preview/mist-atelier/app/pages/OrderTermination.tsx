@@ -9,6 +9,7 @@ import { isLineClosed } from '../../../../server/src/shared/mistOrderClosure';
 import { OrderChangeImpactList } from './OrderChangeImpactList';
 import { businessWhen } from './modules/pageKit';
 import { useMistWorkspace } from '../runtime/workspace';
+import { useOptionalMistSession } from '../runtime/auth';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
@@ -50,13 +51,15 @@ function openLines(state: MistState, order: Pick<MistOrder, 'id'>) {
 
 export function OrderTerminationButton({ state, order, busy, run, go }: { state: MistState; order: Governed; busy: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>; go: Go }) {
   const { workspace } = useMistWorkspace();
+  const session = useOptionalMistSession();
   const workspaceId = workspace?.id ?? '';
+  const sessionScope = `${session?.sessionKey ?? ''}:${session?.user?.id ?? ''}`;
   const g = order.governance, [open, setOpen] = React.useState(false), [reason, setReason] = React.useState(''), [failure, setFailure] = React.useState(''), [working, setWorking] = React.useState(false);
   const busyRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
   const expectedRevisionRef = React.useRef<number | undefined>(undefined);
   const mountedRef = React.useRef(true);
-  const prevTargetRef = React.useRef({ workspaceId, orderId: order.id });
+  const prevTargetRef = React.useRef({ workspaceId, sessionScope, orderId: order.id });
   const unsaved = useUnsavedGuard({ dirty: open && reason.trim() !== '' && !working });
   React.useEffect(() => {
     mountedRef.current = true;
@@ -68,9 +71,9 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
   }, []);
   React.useEffect(() => {
     const prev = prevTargetRef.current;
-    if (prev.workspaceId === workspaceId && prev.orderId === order.id) return;
-    const isColdHydrate = prev.workspaceId === '' && workspaceId !== '' && prev.orderId === order.id;
-    prevTargetRef.current = { workspaceId, orderId: order.id };
+    if (prev.workspaceId === workspaceId && prev.sessionScope === sessionScope && prev.orderId === order.id) return;
+    const isColdHydrate = prev.workspaceId === '' && workspaceId !== '' && prev.sessionScope === sessionScope && prev.orderId === order.id;
+    prevTargetRef.current = { workspaceId, sessionScope, orderId: order.id };
     if (isColdHydrate) return;
     opEpochRef.current += 1;
     busyRef.current = false;
@@ -80,7 +83,7 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
     setOpen(false);
     setReason('');
     setFailure('');
-  }, [workspaceId, order.id]);
+  }, [workspaceId, sessionScope, order.id]);
   if (order.replacementSource || !g || g.status === 'void' || g.status === 'cancelled' || g.cancellation?.status === 'pending') return null;
   const mode: 'void' | 'cancel' | null = g.status === 'draft' || g.status === 'rejected' ? 'void' : g.status === 'approved' ? 'cancel' : null;
   if (!mode || (mode === 'cancel' && orderFulfilled(state, order))) return null;

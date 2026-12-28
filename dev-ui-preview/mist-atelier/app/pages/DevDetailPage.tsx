@@ -120,6 +120,19 @@ export function DevDetailPage(){
   const [reopenForm,setReopenForm]=React.useState<{devId:string;closureId:string;expectedVersionId:string|null;expectedRevision:number;reason:string}|null>(null);
   const [incomingEditing,setIncomingEditing]=React.useState(false),[referenceEditing,setReferenceEditing]=React.useState(false);
   const reopenSource=state&&dev?developmentReopenSource(state,dev):null,canWrite=qcSession?.hasPermission('products:write')===true,canReopen=canWrite,canAddFactory=qcSession?.hasPermission('suppliers:write')===true;
+  const canRecordQcEarly=qcSession?.hasPermission(fabricDomain?'qc:fabric_chain:write':'qc:garment_chain:write')===true;
+  React.useEffect(()=>{
+    if(!canWrite&&!busyRef.current){
+      setDialog(curr=>curr&&curr!=='qc'?null:curr);
+      setRoundEdit(null);
+      setFactoryDialog(false);
+    }
+  },[canWrite]);
+  React.useEffect(()=>{
+    if(!canRecordQcEarly&&!busyRef.current){
+      setDialog(curr=>curr==='qc'?null:curr);
+    }
+  },[canRecordQcEarly]);
   const writeLocked=busy||saving||!!pending;
   const reopenChanged=!!reopenForm&&(reopenForm.devId!==dev?.id||reopenForm.closureId!==reopenSource?.closureId||reopenForm.expectedVersionId!==reopenSource?.expectedVersionId);
   const [note,setNote]=React.useState(''),[sample,setSample]=React.useState({sample:'',quantity:'1',form:'',unit:'',location:'',color:'',returnedAt:localConfirmationTime()}),[qc,setQc]=React.useState<QcForm>(()=>qcForm(null)),[edit,setEdit]=React.useState({goal:'',due:'',factories:''}),[factoryDialog,setFactoryDialog]=React.useState(false),[roundInitial,setRoundInitial]=React.useState<Partial<NewRoundInput>|undefined>(),[decision,setDecision]=React.useState<{kind:'rework'|'abandon';note:string}>({kind:'rework',note:''}),[closure,setClosure]=React.useState<{kind:'archived'|'cancelled';reason:string}>({kind:'cancelled',reason:''});
@@ -271,6 +284,7 @@ export function DevDetailPage(){
   const chooseVersion=(id:string,after?:()=>void)=>{if(busy||!dev||id===version?.id)return;unsaved.guard(()=>{setVersionId(id);closeDialog();go('development/detail',dev.id,{versionId:id,...(route.customerId?{customerId:route.customerId}:{})});after?.();});};
   const finish=(message:string)=>{closeDialog();setFailure('');toast(message);};
   const act=async(kind:'confirm'|'draft'|'revise'|'minor'|'archive'|'sample'|'qc'|'edit'|'qcDecide'|'reopen')=>{
+    if(kind==='qc'?!canRecordQcEarly:!canWrite)return;
     if(!dev||busyRef.current||saving||pending||(!version&&kind!=='edit'&&kind!=='reopen'))return;
     const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current;
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope;
@@ -321,7 +335,7 @@ export function DevDetailPage(){
       if(isSameScope())finish(({draft:'本版确认草稿已保存',confirm:'已保存本版需求方确认',revise:'新版本已建立，原版记录已保留',minor:'小版本已生成，沿用大版本实物与 QC；需求方确认请对小版本单独记录',archive:'已保存本版成果留档',sample:'已保存本版返样实物',qc:'已保存本版 QC 报告',edit:'开发计划已更新',close:closure.kind==='cancelled'?'开发案已取消':'开发案已归档',reopen:'开发案已恢复',qcDecide:decision.kind==='rework'?'已转为整改复检，原 QC 记录已保留':'本版已标记不采用，其他版本不受影响'})[kind]);
     }catch(cause){if(isSameScope())setFailure(cause instanceof Error?cause.message:'操作失败，原内容已保留');}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
   };
-  const uploadReport=async(files:File[])=>{if(busyRef.current||saving||pending)return;if(files.length!==1){setFailure('每次请选择一份 QC 报告');return;}const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current;reportUploadScope.current=scope.current;busyRef.current=true;setBusy(true);try{const file=await uploadFile(files[0]);if(live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope){setQc(previous=>({...previous,report:file.id}));reportUploadScope.current=null;}}catch(cause){if(live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope){reportUploadScope.current=null;setFailure(String(cause));}}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}};
+  const uploadReport=async(files:File[])=>{if(!canRecordQcEarly||busyRef.current||saving||pending)return;if(files.length!==1){setFailure('每次请选择一份 QC 报告');return;}const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current;reportUploadScope.current=scope.current;busyRef.current=true;setBusy(true);try{const file=await uploadFile(files[0]);if(live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope){setQc(previous=>({...previous,report:file.id}));reportUploadScope.current=null;}}catch(cause){if(live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope){reportUploadScope.current=null;setFailure(String(cause));}}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}};
   const mediaFile=state?(firstWorkspaceImage(state.files,version?.fileIds)||firstWorkspaceImage(state.files,dev?.fileIds)):undefined;
   const image=useWorkspaceImage(mediaFile,'cutout-display'),picture=image.src,pictureError=image.failed;
   const recoverWrite=async()=>{
@@ -357,7 +371,7 @@ export function DevDetailPage(){
     }catch(cause){if(isSameScope())setFailure(String(cause));}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
   };
   const toProduct=async(input:{sku:string;name:string;supplierCode:string})=>{
-    if(!dev||!version||busyRef.current||saving||pending)return;
+    if(!canWrite||!dev||!version||busyRef.current||saving||pending)return;
     const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current,usedRevision=dialogRevisionRef.current;
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope;
     busyRef.current=true;setBusy(true);setFailure('');
@@ -367,7 +381,7 @@ export function DevDetailPage(){
     catch(cause){if(isSameScope())setFailure(cause instanceof Error?cause.message:'档案尚未建立，原内容已保留');}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
   };
   const createRound=async(input:NewRoundInput,releaseGuard?:()=>void)=>{
-    if(!dev||busyRef.current||saving||pending)return;
+    if(!canWrite||!dev||busyRef.current||saving||pending)return;
     const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current,usedRevision=dialogRevisionRef.current;
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope;
     busyRef.current=true;setBusy(true);setFailure('');
@@ -378,7 +392,7 @@ export function DevDetailPage(){
   const [roundEdit,setRoundEdit]=React.useState<MistRound|null>(null);
   React.useEffect(()=>{if(roundEdit===null)roundEditRevisionRef.current=undefined;},[roundEdit]);
   const saveRoundRequirements=async(requirements:string)=>{
-    if(!dev||!roundEdit||busyRef.current||saving||pending)return;
+    if(!canWrite||!dev||!roundEdit||busyRef.current||saving||pending)return;
     const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current,usedRevision=roundEditRevisionRef.current;
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope;
     busyRef.current=true;setBusy(true);setFailure('');
@@ -386,7 +400,7 @@ export function DevDetailPage(){
     catch(cause){if(isSameScope())setFailure(cause instanceof Error?cause.message:'共同要求尚未保存，原内容已保留');}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
   };
   const syncRoundTask=async(target:MistVersion)=>{
-    if(!dev||busyRef.current||saving||pending)return;
+    if(!canWrite||!dev||busyRef.current||saving||pending)return;
     const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current,usedRevision=liveRevision();
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope;
     busyRef.current=true;setBusy(true);setFailure('');

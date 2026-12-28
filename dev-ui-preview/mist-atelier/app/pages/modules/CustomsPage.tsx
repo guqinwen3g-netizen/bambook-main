@@ -344,7 +344,7 @@ export function CustomsPage() {
   }, [records, customsIndex]);
   const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (recordDomainCounts.garment > 0 || recordDomainCounts.fabric === 0 ? 'garment' : 'fabric');
   const tab: Tab = hasContext ? (tabChoice==='hs'?'hs':'declarations') : tabChoice === 'lc' || tabChoice === 'hs' || !routed ? tabChoice : routed.status === 'draft' ? 'declarations' : tabChoice;
-  React.useEffect(()=>{if(tab==='lc'&&!can)closeDialog();},[tab,can]);
+  React.useEffect(()=>{if(!can&&!canClear&&!canRebate&&!canRebateApprove)closeDialog();else if((tab==='lc'||tab==='hs')&&!can)closeDialog();else if(tab==='rebate'&&!canRebate&&!canRebateApprove)closeDialog();},[tab,can,canClear,canRebate,canRebateApprove]);
   React.useEffect(()=>{if(tab!=='lc'||!canReconcile)closeLcLinkDialog();},[tab,canReconcile]);
   const inDomain = React.useMemo(
     () => (hasContext ? records : records.filter(c => (customsIndex.domainByCustomsId.get(c.id) ?? 'garment') === domain)),
@@ -623,7 +623,7 @@ export function CustomsPage() {
       : <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? <span>{`${selected.declarationNo || selected.code} · ${shipmentOf(selected)?.customer || ''}`}</span> : uiText('报关详情')} drawerSub={selected ? <span>{`${shipmentOf(selected)?.code || ''} · ${uiText(CUSTOMS_LABEL[selected.status])}`}</span> : undefined}
           list={<Card><DataTable ariaLabel={uiText(tab === 'rebate' ? '退税资料核对' : '报关列表')} loading={loading} rows={pagedRows} rowKey={c => c.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={tab === 'rebate' ? rebateColumns : declarationColumns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
           detail={detail} />}
-    <ModuleEditorDialog spec={tab==='lc'&&!can?null:dialog} onClose={closeDialog} />
+    <ModuleEditorDialog spec={(tab==='lc'||tab==='hs')&&!can?null:dialog} onClose={closeDialog} />
     <ModuleEditorDialog spec={tab==='lc'&&canReconcile?lcLinkDialog:null} onClose={closeLcLinkDialog} />
   </MistPage>;
 }
@@ -633,6 +633,8 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
   open: (spec: ModuleEditorSpec) => void; run: MistWorkspaceContext['run']; scopeKey?: string; workspaceRevision?: number; onBill: (id: string) => void; onReceipt: (id: string) => void;
   onAmend: (kind: 'amend' | 'withdraw' | 'attach') => void; onEdit: () => void; onDeclare: () => void; onRelease: () => void; onAttach: (ids: string[]) => Promise<unknown>; onClassify: () => void; onShipment: () => void; onDocuments: () => void; onInvoice: (id: string) => void;
 }) {
+  const session = useMistSession();
+  const canDocumentCenter = session.canAccessView(View.DocumentCenter);
   const f = state.fulfillment, s = f.shipments.find(row => row.id === c.shipmentId), flags = customsFlags(state, c);
   const packingRows = f.packing.filter(row => row.shipmentId === c.shipmentId), documents = f.documents.filter(row => row.shipmentId === c.shipmentId);
   const closed = !s || s.state === 'departed' || s.state === 'cancelled';
@@ -662,7 +664,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
     ] as ReasonedAction[]} />}
     {!!c.amendments?.length && <DetailBlock title={uiText('改单与补充')}>{c.amendments.map((a, i) => <div key={i} className="mist-note">{safeBusinessDate(a.at)} · {uiText(({ amend: '改单', withdraw: '退关', attach: '补充附件' })[a.kind])} · {a.reason} · {a.actor}</div>)}</DetailBlock>}
     <Facts items={[
-      { label: '出运', value: s ? <TextLink onClick={onShipment}>{s.code}</TextLink> : uiText('出运不可用') },
+      { label: '出运', value: s ? (canShipments ? <TextLink onClick={onShipment}>{s.code}</TextLink> : <Mono preserve>{s.code}</Mono>) : uiText('出运不可用') },
       { label: '客户', value: s?.customer || '—' },
       { label: '运输', value: s ? `${uiText(MODE_LABEL[s.mode])} · ${s.portOfLoading} → ${s.portOfDischarge} · ${s.incoterm}` : '—' },
       ...(c.channel === 'express' ? [{ label: '报关方式', value: uiText('快件 / 邮寄') }] : []),
@@ -684,7 +686,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
       ]} /> : <span className="mist-note">{uiText("出运不可用，无法核对装箱。")}</span>}
       {packingRows.length > 0 ? <Facts cols={4} items={[{ label: s?.domain === 'fabric' ? '包件数' : '箱数', value: (() => { const unitLabel = uiUnit(s?.domain === 'fabric' ? '件' : '箱'); return unitLabel ? `${cartons} ${unitLabel}` : String(cartons); })() }, { label: '净重', value: `${net} kg` }, { label: '毛重', value: `${gross} kg` }, { label: '体积', value: `${volume} m³` }]} /> : s && <span className="mist-note">{uiText("后勤尚未装箱；申报数量与重量须以实际装箱为准。")}</span>}
     </DetailBlock>
-    <DetailBlock title={uiText("本票单据")} aside={s && <TextLink icon={FileText} onClick={onDocuments}>{uiText("处理本票单据")}</TextLink>}>
+    <DetailBlock title={uiText("本票单据")} aside={s && canDocumentCenter && <TextLink icon={FileText} onClick={onDocuments}>{uiText("处理本票单据")}</TextLink>}>
       {documents.length ? <DataTable ariaLabel={ui`${c.code} 本票单据`} rows={documents} rowKey={row => row.id} columns={[
         { key: 'type', header: '类型', render: row => documentTypeLabel(row.type) },
         { key: 'number', header: '编号 · 版本', render: row => <span>{`${row.number || uiText('未编号')} · v${row.version}`}</span> },

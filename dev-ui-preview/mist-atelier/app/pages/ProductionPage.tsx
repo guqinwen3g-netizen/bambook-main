@@ -904,7 +904,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
   const confirmable = task.kind === 'sample' && task.source.kind === 'orderLine' && task.state === 'reported' && !!latestReport && latestReport.result !== 'reject' && task.businessConfirmation?.result !== 'approved';
   const continuable = !!latestReport && (task.state === 'awaiting_business' || (task.kind === 'sample' && task.state === 'reported' && task.businessConfirmation?.result === 'approved' && task.businessContinued?.reportId !== latestReport.id));
   const disabled = busy || saving || !!pending;
-  const lockedClose = busy || !!pendingConfirm;
+  const lockedClose = busy;
   const dirty = !pendingConfirm && (confirmNote.trim() !== '' || continueNote.trim() !== '');
   const unsaved = useUnsavedGuard({ dirty });
   const requestClose = () => { if (!lockedClose) unsaved.guard(onClose); };

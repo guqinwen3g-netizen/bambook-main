@@ -3534,6 +3534,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (!explicitHandoff && !order.handoffAt)
                     fail('订单尚未完成履约交接');
                 const quantity = qty(l.quantity);
+                const requiresIntegerQty = order.type === 'garment' || !['米', '码', '公斤'].includes(line.unit);
+                if (requiresIntegerQty && !Number.isInteger(quantity))
+                    fail(`条目「${line.style}」按${line.unit}计，出运数量须为整数`);
                 let sources: ShipmentLineSource[] | undefined;
                 if (explicitHandoff) {
                     if (!Array.isArray(l.sources) || !l.sources.length || l.sources.length > 100) fail('请明确本行发货来源分配');
@@ -3541,6 +3544,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     sources = (l.sources as any[]).map(raw => {
                         if (!raw || typeof raw !== 'object') fail('发货来源格式无效');
                         const q = qty(raw.quantity, '来源分配数量');
+                        if (requiresIntegerQty && !Number.isInteger(q))
+                            fail(`条目「${line.style}」按${line.unit}计，来源分配数量须为整数`);
                         if (raw.kind === 'factory') {
                             if (!productionId) fail('成品采购无生产分支时请从仓库批次发货');
                             if (seen.has('factory')) fail('同一行工厂直发来源不能重复');

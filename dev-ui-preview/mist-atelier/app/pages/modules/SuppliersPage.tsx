@@ -99,7 +99,11 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   const routeScope=useRouteScope(),live=React.useRef({work,session});React.useLayoutEffect(()=>{live.current={work,session};},[work,session]);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
-  const revLock = useRevisionLock(scopeKey, validRevision(workspace?.revision), () => setDialog(null));
+  const revLock = useRevisionLock(scopeKey, validRevision(workspace?.revision), () => {
+    setDialog(null);
+    setStatusFilter('all'); setTypeFilter('all'); setGradeFilter('all'); setCountryFilter('all'); setFlagFilter('all'); setQuery('');
+    setPicked(route.id || null); setDrawer(!!route.id);
+  });
   const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开供应商');
     const receipt = snap.expectedRevision !== undefined
@@ -149,7 +153,8 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   const currentPage = Math.min(page, pages);
   const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [rows, currentPage]);
   // P6：档案 / 认证 / 联系人需 suppliers:write（业务员即有）；评级与暂停 / 停用 / 恢复需 suppliers:admin。服务端同样校验。
-  const can = session.hasPermission('suppliers:write'), canAdmin = session.hasPermission('suppliers:admin'), canContacts = can;
+  const can = session.hasPermission('suppliers:write'), canAdmin = session.hasPermission('suppliers:admin'), canContacts = can, canBank = session.hasPermission('invoices:write');
+  React.useEffect(() => { if (!can && !canAdmin && !canBank) setDialog(null); }, [can, canAdmin, canBank]);
   const canReadProcurement = session.canAccessView(View.Procurement);
   const canReadPayables = session.canAccessView(View.PaymentVouchers);
   const unavailable=loading||!state,locked = unavailable || saving || !!pending;
@@ -301,7 +306,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   return <><MistPage>
     <PageHeader eyebrow={uiText("客户与市场 · 供应商")} title={uiText("供应商管理")}
       actions={<>
-        {can && <BaseDataImportButton kind="supplier" disabled={unavailable} />}
+        {can && <BaseDataImportButton kind="supplier" disabled={locked} />}
         <Button icon={Download} disabled={unavailable} onClick={() => downloadModuleCsv('供应商.csv', ['编码', '名称', '类型', '地址', '工艺与能力', '月产能', '产能单位', '交付周期天', '评级', '认证', '在手单', '准交', '状态'], rows.map(s => { const p = perf.get(s.id); return [s.code, s.name, s.type, s.address, s.capabilities, s.capacity, s.capacityUnit, s.leadDays, supplierGrade(s)?.grade || '', (s.certificates || []).map(c => `${c.name}(${c.validUntil})`).join('；'), p?.open.length || 0, p?.completed.length ? `${p.onTime}/${p.completed.length}` : '', STATUS_LABEL[statusNow(s)]]; }))}>{uiText("导出")}</Button>
         {can && <Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="suppliers.create" data-ai-guide-label={uiText("新增供应商")} onClick={() => setDialog(profileSpec())}>{uiText("新增供应商")}</Button>}
       </>} />

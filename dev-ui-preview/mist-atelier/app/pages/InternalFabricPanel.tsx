@@ -61,6 +61,16 @@ export function InternalFabricPanel({ order, line, go }: Props) {
   const accepted = Number(sumMetres(allocationDeliveries.map(row => row.accepted))), shortReady = !!activeAllocation && allocationDeliveries.length > 0 && allocationDeliveries.every(row => row.pending === '0' && row.outstanding === row.accepted) && accepted < Number(activeAllocation.shortClosure?.accepted ?? activeAllocation.metres);
   const selected = candidates.find(row => row.fabricLineId === fabricLineId), sourceOrder = state.orders.find(row => row.id === activeAllocation?.fabricOrderId), sourceLine = state.orderLines.find(row => row.id === activeAllocation?.fabricLineId);
   const sourceHint=candidates.find(row=>row.fabricLineId===activeAllocation?.fabricLineId);
+  const canShortClose = canWrite && shortReady && order.ownerId === session?.user?.id;
+  React.useEffect(() => {
+    if ((!canWrite || !activeAllocation) && !busy && !lock.current) setCancelling(false);
+  }, [canWrite, activeAllocation, busy]);
+  React.useEffect(() => {
+    if ((!canShortClose || !activeAllocation) && !busy && !lock.current) {
+      shortUnsaved.release();
+      setShortClosing(false);
+    }
+  }, [canShortClose, activeAllocation, busy]);
   const startEdit = () => { setFailure(''); setFabricLineId(activeAllocation?.fabricLineId || ''); setMetres(activeAllocation?.metres || ''); setEditing(true); };
   const apply = async (cancel: boolean) => {
     if (blocked || lock.current || !canWrite) return;
@@ -95,8 +105,8 @@ export function InternalFabricPanel({ order, line, go }: Props) {
       <Dialog open={cancelling} title={uiText('取消面料分配')} onClose={() => { if (!busy) setCancelling(false); }} footer={<><Button disabled={busy} onClick={() => setCancelling(false)}>{uiText('返回')}</Button><Button variant="danger" disabled={blocked} loading={busy} onClick={() => void apply(true)}>{uiText('确认取消分配')}</Button></>}>
         {failure && <Banner tone="bad" title={uiText('取消未完成')}>{failure}</Banner>}{activeAllocation && <Facts items={[{ label: '面料', value: `${sourceOrder?.code || ''} · ${sourceLine?.style || ''}` }, { label: '释放米数', value: `${activeAllocation.metres} 米` }]} />}
       </Dialog>
-      <Dialog open={shortClosing} title={uiText('确认短料不补发')} onClose={requestShortClose} footer={<><Button disabled={busy} onClick={requestShortClose}>{uiText('返回')}</Button><Button variant="primary" disabled={blocked||!shortReason.trim()} loading={busy} onClick={()=>{if(!activeAllocation||lock.current)return;const bound=scope;lock.current=true;setBusy(true);setFailure('');void workspace.run({type:'order.fabric.shortClose',payload:{id:activeAllocation.id,expectedRevision:activeAllocation.revision,reason:shortReason}}).then(()=>{if(live.current&&currentScope.current===bound){shortUnsaved.release();setShortClosing(false);setShortReason('');toast('已登记不补发');}}).catch(error=>{if(live.current&&currentScope.current===bound)setFailure(error instanceof Error?error.message:'短料未结案');}).finally(()=>{if(live.current&&currentScope.current===bound){lock.current=false;setBusy(false);}});}}>{uiText('确认结案')}</Button></>}>
-        {failure&&<Banner tone="bad" title={uiText('短料未结案')}>{failure}</Banner>}<Facts cols={2} items={[{label:'原分配',value:`${activeAllocation?.metres || 0} 米`},{label:'已接收',value:`${accepted} 米`},{label:'不补发',value:`${Math.round((Number(activeAllocation?.metres || 0)-accepted)*10000)/10000} 米`}]}/><Field label={uiText('不补发依据')} required><TextArea aria-label={uiText('不补发依据')} value={shortReason} onChange={event=>setShortReason(event.target.value)} /></Field>
+      <Dialog open={shortClosing} title={uiText('确认短料不补发')} onClose={requestShortClose} footer={<><Button disabled={busy} onClick={requestShortClose}>{uiText('返回')}</Button><Button variant="primary" disabled={blocked||!canShortClose||!shortReason.trim()} loading={busy} onClick={()=>{if(blocked||!canShortClose||!activeAllocation||!shortReason.trim()||lock.current)return;const bound=scope;lock.current=true;setBusy(true);setFailure('');void workspace.run({type:'order.fabric.shortClose',payload:{id:activeAllocation.id,expectedRevision:activeAllocation.revision,reason:shortReason}}).then(()=>{if(live.current&&currentScope.current===bound){shortUnsaved.release();setShortClosing(false);setShortReason('');toast('已登记不补发');}}).catch(error=>{if(live.current&&currentScope.current===bound)setFailure(error instanceof Error?error.message:'短料未结案');}).finally(()=>{if(live.current&&currentScope.current===bound){lock.current=false;setBusy(false);}});}}>{uiText('确认结案')}</Button></>}>
+        {failure&&<Banner tone="bad" title={uiText('短料未结案')}>{failure}</Banner>}<Facts cols={2} items={[{label:'原分配',value:`${activeAllocation?.metres || 0} 米`},{label:'已接收',value:`${accepted} 米`},{label:'不补发',value:`${Math.round((Number(activeAllocation?.metres || 0)-accepted)*10000)/10000} 米`}]}/><Field label={uiText('不补发依据')} required><TextArea aria-label={uiText('不补发依据')} disabled={busy} value={shortReason} onChange={event=>setShortReason(event.target.value)} /></Field>
       </Dialog>
       {shortUnsaved.dialog}
     </>}

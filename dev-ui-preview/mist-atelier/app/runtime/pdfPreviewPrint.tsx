@@ -98,6 +98,7 @@ export function PdfPreviewDialog({ open, blobUrl, title, filename, onClose }: Pd
       onClose={onClose}
       icon={FileText}
       title={resolvedTitle}
+      preserveTitle
       width={960}
       footer={
         <>
@@ -123,7 +124,7 @@ export function PdfPreviewDialog({ open, blobUrl, title, filename, onClose }: Pd
           <iframe
             ref={iframeRef}
             src={blobUrl}
-            title={uiText(resolvedTitle)}
+            title={resolvedTitle}
             data-pdf-preview-frame
             style={{
               width: '100%',

@@ -188,6 +188,7 @@ export function applyInternalDeliveryCommand(root:MistState,command:InternalDeli
  }else if(command.type==='order.internal.cancel'){
   if(internalDeliveryTotals(row).accepted>0)fail('已有接收数量，不能撤回整笔交付');
   if(row.returns.length>0)fail('已有拒收退回记录，不能撤回整笔交付');
+  if(internalDeliveryTotals(row).rejected>0)fail('已有拒收点收记录，须由接收人更正点收或按拒收退回处理，不能直接撤回','PRECONDITION');
   row.cancelled=stamp(ctx,text(command.payload.reason,'撤回原因与实物去向'));
  }
  assertInternalDeliveryIntegrity(root);

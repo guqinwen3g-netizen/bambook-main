@@ -7,7 +7,10 @@ const decimal=(value:number)=>{const n=mistMoneyMinor(value);return Math.trunc(n
 function words(amount:number,currency:string){
  const names=['ZERO','ONE','TWO','THREE','FOUR','FIVE','SIX','SEVEN','EIGHT','NINE','TEN','ELEVEN','TWELVE','THIRTEEN','FOURTEEN','FIFTEEN','SIXTEEN','SEVENTEEN','EIGHTEEN','NINETEEN'],tens=['','','TWENTY','THIRTY','FORTY','FIFTY','SIXTY','SEVENTY','EIGHTY','NINETY'];
  const small=(n:number):string=>n<20?names[n]:n<100?tens[Math.floor(n/10)]+(n%10?'-'+names[n%10]:''):names[Math.floor(n/100)]+' HUNDRED'+(n%100?' '+small(n%100):'');
- let whole=Math.trunc(mistMoneyMinor(amount)/100);const groups:string[]=[];for(const [scale,label] of [[1e12,'TRILLION'],[1e9,'BILLION'],[1e6,'MILLION'],[1e3,'THOUSAND']] as const){if(whole>=scale){groups.push(small(Math.floor(whole/scale))+' '+label);whole%=scale;}}if(whole||!groups.length)groups.push(small(whole));return currency+' '+groups.join(' ')+' AND '+String(mistMoneyMinor(amount)%100).padStart(2,'0')+'/100 ONLY';
+ const minor=mistMoneyMinor(amount);
+ let whole=Math.trunc(minor/100);
+ if(whole>999_999_999_999_999)return currency+' '+decimal(amount)+' ONLY';
+ const groups:string[]=[];for(const [scale,label] of [[1e12,'TRILLION'],[1e9,'BILLION'],[1e6,'MILLION'],[1e3,'THOUSAND']] as const){if(whole>=scale){groups.push(small(Math.floor(whole/scale))+' '+label);whole%=scale;}}if(whole||!groups.length)groups.push(small(whole));return currency+' '+groups.join(' ')+' AND '+String(minor%100).padStart(2,'0')+'/100 ONLY';
 }
 export function renderCreditNoteHtml(snapshot:MistCreditPrintSnapshot,options:{draft?:boolean;screen?:boolean}={}):string{
  const s=snapshot,company=s.issuer,customer=s.customer,draft=!!options.draft,revision=creditPrintRevision(s);

@@ -340,13 +340,22 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       });
       if (identity !== ref.current) return;
       const url = URL.createObjectURL(bytes);
+      const link = document.createElement('a');
+      let clicked = false;
       try {
-        const link = document.createElement('a');
         link.href = url;
         link.download = sanitizeExportFilename(file.name, 'download');
+        link.rel = 'noopener';
+        link.style.display = 'none';
+        document.body.appendChild(link);
         link.click();
+        clicked = true;
+      } catch (clickErr) {
+        URL.revokeObjectURL(url);
+        throw clickErr;
       } finally {
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        link.remove();
+        if (clicked) setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch (e) { if (identity === ref.current) { recheckSessionOnUnauthorized(e); setError(e instanceof Error ? e.message : '附件读取失败'); } }
   };

@@ -912,6 +912,10 @@ export class MistMailService {
                   throw fetchError;
                 }
                 const canIsolateSingle=isDefiniteMissingSize(fetchError);
+                if(fetchCode==='MAIL_MESSAGE_TOO_LARGE'&&batch.length===1){
+                  await session.close(true).catch(()=>undefined);session=undefined;
+                  rows=[{uid:batch[0],seen:false,starred:false,raw:Buffer.alloc(0),size:MAIL_FETCH_MAX_BYTES+1,omitted:'邮件原件超过 64MiB 上限，未下载正文与附件，请在原邮箱中查看',omittedReason:'oversized'}];
+                } else {
                 if((fetchCode!=='MAIL_MESSAGE_TOO_LARGE'&&!canIsolateSingle)||(batch.length<=1&&!canIsolateSingle))throw fetchError;
                 // Multi-UID failure (lied RFC822.SIZE or confirmed missing RFC822.SIZE): isolate per UID so healthy mail advances past poison items.
                 if(fetchCode==='MAIL_MESSAGE_TOO_LARGE'){
@@ -962,6 +966,7 @@ export class MistMailService {
                   if(totalRawBytes+item.raw.length>MAIL_FETCH_BATCH_BYTES&&rows.length>0)break;
                   totalRawBytes+=item.raw.length;
                   rows.push(item);
+                }
                 }
               }
               if(sessionDestroyed&&session){await session.close(true).catch(()=>undefined);session=undefined;}

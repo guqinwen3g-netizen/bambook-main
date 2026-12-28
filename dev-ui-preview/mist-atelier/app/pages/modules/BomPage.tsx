@@ -296,7 +296,11 @@ function ReferenceCostPage() {
       }, snap.expectedRevision, snap.scope, snap.epoch),
     });
   };
-  if (editor) return <ModuleEditorPage spec={editor} onClose={() => setEditor(null)} />;
+  const canBomWrite = w.session.hasPermission('bom:write');
+  const canBomAdmin = w.session.hasPermission('bom:admin');
+  React.useEffect(() => { if (!canBomWrite) setEditor(null); }, [canBomWrite]);
+  React.useEffect(() => { if (!canBomAdmin && !busy) setConfirm(null); }, [canBomAdmin, busy]);
+  if (editor && canBomWrite) return <ModuleEditorPage spec={editor} onClose={() => setEditor(null)} />;
   return <>
     <PlatformErrorNotice />
     <ModuleWorkbench
@@ -313,8 +317,8 @@ function ReferenceCostPage() {
         { key: 'state', header: '状态', render: r => platformStatus(r.state) },
       ]}
       rowActions={[
-        { label: '确认成本版本', sensitive: false, disabled: r => r.state !== 'Draft' || !w.session.hasPermission('bom:admin'), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Confirmed', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
-        { label: '归档', sensitive: false, disabled: r => r.state === 'Archived' || !w.session.hasPermission('bom:admin'), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Archived', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
+        { label: '确认成本版本', sensitive: false, disabled: r => workbenchLocked || r.state !== 'Draft' || !canBomAdmin, run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Confirmed', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
+        { label: '归档', sensitive: false, disabled: r => workbenchLocked || r.state === 'Archived' || !canBomAdmin, run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Archived', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
       ]}
       exportRows={(filtered = rows) => downloadModuleCsv(sanitizeExportFilename(`${uiText('参考成本')}.csv`, '参考成本.csv'), ['参考记录', '依据', '币种', '单位参考成本', '状态'].map(uiText), filtered.map(r => [r.code, r.description, r.currency, r.costMasked ? uiText('已隐藏') : r.total, uiText(platformLabel[r.state])]))}
       detail={r => <>

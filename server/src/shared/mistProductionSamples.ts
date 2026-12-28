@@ -35,8 +35,20 @@ export function productionSampleRequirements(state: MistState, branch: MistProdu
   if (role === 'shipping') {
     const exact = shipmentId ? samples.filter(sample => sample.shipmentId === shipmentId) : [];
     samples = exact.length ? exact : samples.filter(sample => !sample.shipmentId);
-    const sets = samples.filter(sample => sample.sizeQuantities?.length);
-    if (sets.length) samples = [sets.at(-1)!];
+    const byColorForm = new Map<string, typeof samples>();
+    for (const sample of samples) {
+      const groupKey = JSON.stringify([normalized(sample.color), normalized(sample.form)]);
+      const list = byColorForm.get(groupKey);
+      if (list) list.push(sample);
+      else byColorForm.set(groupKey, [sample]);
+    }
+    const grouped: typeof samples = [];
+    for (const group of byColorForm.values()) {
+      const sets = group.filter(sample => sample.sizeQuantities?.length);
+      if (sets.length) grouped.push(sets.at(-1)!);
+      else grouped.push(...group);
+    }
+    samples = grouped;
   }
   const review = (sample: typeof samples[number], key: string, label: string): ProductionSampleRequirement => {
     const task = f.qcTasks.find(task => task.sampleId === sample.id && task.kind === 'sample'

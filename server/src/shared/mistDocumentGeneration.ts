@@ -87,7 +87,19 @@ const MODE: Record<FulfillmentShipment['mode'], { readonly zh: string; readonly 
 
 const lineOf = (root: MistState, id: string) => root.orderLines.find(l => l.id === id) as (MistOrderLine & { breakdown?: OrderLineBreakdown }) | undefined;
 const shipmentOrders = (root: MistState, s: FulfillmentShipment) => [...new Set(s.lines.map(l => l.orderId))].map(id => root.orders.find(o => o.id === id)).filter(Boolean) as MistOrder[];
-const lcFor = (root: MistState, s: FulfillmentShipment) => readLetterOfCredits(root).find(lc => !lc.cancelled && s.lines.some(l => lc.orderIds.includes(l.orderId)));
+const shipmentLcs = (root: MistState, s: FulfillmentShipment) => {
+  const lcEligibleOrderIds = new Set(
+    shipmentOrders(root, s)
+      .filter(order => order.governance?.contract?.paymentMethod === 'LC' && !order.replacementSource)
+      .map(order => order.id),
+  );
+  if (!lcEligibleOrderIds.size) return [];
+  return readLetterOfCredits(root).filter(lc => !lc.cancelled && lc.orderIds.some(orderId => lcEligibleOrderIds.has(orderId)));
+};
+const lcFor = (root: MistState, s: FulfillmentShipment) => {
+  const credits = shipmentLcs(root, s);
+  return credits.length === 1 ? credits[0] : undefined;
+};
 const lcForOrder = (root: MistState, order: MistOrder) => {
   if (order.governance?.contract?.paymentMethod !== 'LC' || order.replacementSource) return undefined;
   const credits = readLetterOfCredits(root).filter(credit => !credit.cancelled && credit.orderIds.includes(order.id));
@@ -294,10 +306,10 @@ function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDo
     }
     case 'PL': return { ...plSnapshot(root, s), paragraphs: [] };
     case 'SO': return { parties: [shipper, forwarder], facts: [...transportFacts(s), { label: { zh: '收货人', en: 'Consignee' }, value: s.consignee }], table: cargoTable(root, s), paragraphs: [{ title: { zh: '订舱要求', en: 'Requirements' }, text: s.note || '请按上述货物与航线安排舱位并回传订舱确认。' }] };
-    case 'SI': return { parties: [shipper, consigneeParty(s)], facts: [...transportFacts(s), ...(lc ? [{ label: { zh: '信用证号', en: 'L/C no.' }, value: lc.lcNo }] : []), ...(bl?.bl ? [{ label: { zh: '提单类型 / 正本份数', en: 'B/L type / Originals' }, value: `${BL_KIND_LABEL[bl.bl.kind]} · ${bl.bl.originals}` }] : [])], table: cargoTable(root, s), paragraphs: [{ title: { zh: '通知人', en: 'Notify party' }, text: s.consignee }, ...(lc?.documentsRequired ? [{ title: { zh: '信用证单据要求', en: 'L/C documents required' }, text: lc.documentsRequired }] : [])] };
+    case 'SI': { if (shipmentLcs(root, s).length > 1) return fail('本票关联多张有效信用证，请拆票或核对唯一信用证后再生成单据'); return { parties: [shipper, consigneeParty(s)], facts: [...transportFacts(s), ...(lc ? [{ label: { zh: '信用证号', en: 'L/C no.' }, value: lc.lcNo }] : []), ...(bl?.bl ? [{ label: { zh: '提单类型 / 正本份数', en: 'B/L type / Originals' }, value: `${BL_KIND_LABEL[bl.bl.kind]} · ${bl.bl.originals}` }] : [])], table: cargoTable(root, s), paragraphs: [{ title: { zh: '通知人', en: 'Notify party' }, text: s.consignee }, ...(lc?.documentsRequired ? [{ title: { zh: '信用证单据要求', en: 'L/C documents required' }, text: lc.documentsRequired }] : [])] }; }
     case 'DN': return { parties: [buyerParty(root, s), consigneeParty(s)], facts: transportFacts(s), table: cargoTable(root, s), paragraphs: [{ text: `We are pleased to advise that the goods listed below are ready for shipment as ${s.code}.` }] };
-    case 'SA': { const dep = s.departedAt ? platformBusinessDate(s.departedAt) : ''; return { parties: [buyerParty(root, s), consigneeParty(s)], facts: [...transportFacts(s), ...(dep ? [{ label: { zh: '实际离港', en: 'Departed' }, value: dep }] : []), ...(bl?.bl?.blNo ? [{ label: { zh: '提单号', en: 'B/L no.' }, value: bl.bl.blNo }] : []), ...(lc ? [{ label: { zh: '信用证号', en: 'L/C no.' }, value: lc.lcNo }] : [])], table: cargoTable(root, s), paragraphs: [{ text: `We hereby advise that the above goods have been shipped${dep ? ' on ' + dep : ''}.` }] }; }
-    case 'BC': { if (!lc) return fail('本票没有对应的有效信用证，无需受益人证明'); return { parties: [{ label: { zh: '开证行', en: 'Issuing bank' }, name: lc.issuingBank, detail: '' }, { label: { zh: '受益人', en: 'Beneficiary' }, name: c.englishName || c.legalName, detail: c.englishAddress || '' }], facts: [{ label: { zh: '信用证号', en: 'L/C no.' }, value: lc.lcNo }, ...transportFacts(s)], paragraphs: [{ title: { zh: '证明', en: 'Certificate' }, text: `WE HEREBY CERTIFY THAT ONE SET OF NON-NEGOTIABLE SHIPPING DOCUMENTS FOR SHIPMENT ${s.code} HAS BEEN SENT TO THE APPLICANT ${s.customer.toUpperCase()} AS REQUIRED UNDER L/C ${lc.lcNo}.` }] }; }
+    case 'SA': { if (shipmentLcs(root, s).length > 1) return fail('本票关联多张有效信用证，请拆票或核对唯一信用证后再生成单据'); const dep = s.departedAt ? platformBusinessDate(s.departedAt) : ''; return { parties: [buyerParty(root, s), consigneeParty(s)], facts: [...transportFacts(s), ...(dep ? [{ label: { zh: '实际离港', en: 'Departed' }, value: dep }] : []), ...(bl?.bl?.blNo ? [{ label: { zh: '提单号', en: 'B/L no.' }, value: bl.bl.blNo }] : []), ...(lc ? [{ label: { zh: '信用证号', en: 'L/C no.' }, value: lc.lcNo }] : [])], table: cargoTable(root, s), paragraphs: [{ text: `We hereby advise that the above goods have been shipped${dep ? ' on ' + dep : ''}.` }] }; }
+    case 'BC': { const matchedLcs = shipmentLcs(root, s); if (matchedLcs.length > 1) return fail('本票关联多张有效信用证，请拆票或核对唯一信用证后再生成受益人证明'); if (!lc) return fail('本票没有对应的有效信用证，无需受益人证明'); return { parties: [{ label: { zh: '开证行', en: 'Issuing bank' }, name: lc.issuingBank, detail: '' }, { label: { zh: '受益人', en: 'Beneficiary' }, name: c.englishName || c.legalName, detail: c.englishAddress || '' }], facts: [{ label: { zh: '信用证号', en: 'L/C no.' }, value: lc.lcNo }, ...transportFacts(s)], paragraphs: [{ title: { zh: '证明', en: 'Certificate' }, text: `WE HEREBY CERTIFY THAT ONE SET OF NON-NEGOTIABLE SHIPPING DOCUMENTS FOR SHIPMENT ${s.code} HAS BEEN SENT TO THE APPLICANT ${s.customer.toUpperCase()} AS REQUIRED UNDER L/C ${lc.lcNo}.` }] }; }
     case 'DFT': {
       if (order!.governance?.contract.kind === 'internal' || order!.replacementSource) return fail('内部或免费补发订单不生成汇票');
       const ci = ciSnapshot(root, s, order!), ciDoc = root.fulfillment.documents.find(d => d.shipmentId === s.id && d.orderId === order!.id && d.type === 'CI' && d.status === 'issued');
@@ -366,7 +378,9 @@ export function documentGenerationBlocker(root: MistState, s: FulfillmentShipmen
   if (type === 'PL' && !packingOf(root, s).length) return '请先登记装箱分配';
   const customs = type === 'CD' ? root.fulfillment.customs.find(c => c.shipmentId === s.id) : undefined;
   if (customs && customsItemsStale(root, customs)) return '报关商品项已过期，请先重新生成商品项';
-  if (type === 'BC' && !lcFor(root, s)) return '本票没有对应的有效信用证';
+  const matchedShipmentLcs = type === 'BC' || type === 'SI' || type === 'SA' ? shipmentLcs(root, s) : [];
+  if (matchedShipmentLcs.length > 1) return type === 'BC' ? '本票关联多张有效信用证，请拆票或核对唯一信用证后再生成受益人证明' : '本票关联多张有效信用证，请拆票或核对唯一信用证后再生成单据';
+  if (type === 'BC' && matchedShipmentLcs.length === 0) return '本票没有对应的有效信用证';
   if (type === 'DFT' && !root.fulfillment.documents.some(d => d.shipmentId === s.id && d.orderId === orderId && d.type === 'CI' && d.status === 'issued')) return '请先签发本订单 CI';
   const family = root.fulfillment.documents.filter(d => d.shipmentId === s.id && d.type === type && d.orderId === (PER_ORDER_TYPES.includes(type) ? orderId : ''));
   if (family.some(d => d.status === 'issued')) return '已有有效签发版本，请先作废再生成新版本';
@@ -594,9 +608,9 @@ export function applyDocumentGeneration(root: MistState, command: DocumentGenera
     fail('已归档或已放货提单不能修改或清空补料关联', 'CONFLICT');
   if (release !== undefined && !(d.bl?.draftConfirmed || confirmDraft !== undefined)) fail('请先核对提单草稿');
   const blNo = text(p.blNo, '提单号', 60);
-  if (d.status === 'issued') {
+  if (d.status === 'issued' || d.bl?.released) {
     if (!d.bl ? blNo !== d.number : blNo !== d.bl.blNo || p.kind !== d.bl.kind || originals !== d.bl.originals)
-      fail('已归档提单不能修改提单号、提单类型或正本份数，请作废后重新归档');
+      fail(d.status === 'issued' ? '已归档提单不能修改提单号、提单类型或正本份数，请作废后重新归档' : '已放货提单不能修改提单号、提单类型或正本份数');
   }
   d.bl = { ...(d.bl || {}), blNo, kind: p.kind, originals, ...(p.siDocumentId ? { siDocumentId: p.siDocumentId } : {}), updatedAt: ctx.now, updatedBy: ctx.actorName } as BillOfLadingDetails;
   if (p.siDocumentId === '') delete d.bl.siDocumentId;

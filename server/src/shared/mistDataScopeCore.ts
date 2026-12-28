@@ -663,8 +663,18 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
     if (shipmentId && !isShipmentFullyOwned(state, visible.get('orders')!, shipmentId)) return { path: 'fulfillment.documents', id: String(existing?.id || shipmentId) };
     return null;
   }
+  if (type === 'order.merge') {
+    const visibleOrders = scopedVisibility(state, scope, false).get('orders');
+    if (typeof payload.orderId === 'string' && payload.orderId && !visibleOrders?.has(payload.orderId)) {
+      return { path: 'orders', id: payload.orderId };
+    }
+    if (typeof payload.sourceOrderId === 'string' && payload.sourceOrderId && !visibleOrders?.has(payload.sourceOrderId)) {
+      return { path: 'orders', id: payload.sourceOrderId };
+    }
+    return null;
+  }
   if (claimId) { path='platform.claims'; id=claimId; }
-  else if (['order.update','order.checklist','order.handoff','order.files.add','order.split','order.merge'].includes(type) || type.startsWith('order.governance.') && type !== 'order.governance.decide') { path='orders'; id=payload.orderId; }
+  else if (['order.update','order.checklist','order.handoff','order.files.add','order.split'].includes(type) || type.startsWith('order.governance.') && type !== 'order.governance.decide') { path='orders'; id=payload.orderId; }
   else if (type === 'development.saveDraft' || type === 'development.submit') { path='drafts'; id=payload.draftId; }
   else if (type.startsWith('development.')) { path='devs'; id=payload.devId; }
   else if (['production.move','production.update'].includes(type)) { path='productions'; id=payload.id; }

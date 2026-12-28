@@ -545,7 +545,7 @@ export function InventoryPage() {
   const moveSpec = (stock: FulfillmentStock, kind: 'issue' | 'return' | 'move'): ModuleEditorSpec => {
     const snap = revLock.capture();
     const linked = kind === 'issue' && !!state && materialDeliveryRequired(state, stock.purchaseId || '');
-    const targets = (linked ? issueTargets(stock) ?? [] : []).map(target => target.blocker ? { ...target, label: `${target.label} · ${target.blocker}` } : target);
+    const targets = (linked ? issueTargets(stock) ?? [] : []).map(target => target.blocker ? { ...target, label: `${target.label} · ${uiText(target.blocker)}`, preserveLabel: true } : { ...target, preserveLabel: true });
     const hasRemaining = targets.length === 1 && targets[0].remaining !== undefined && targets[0].remaining !== '';
     const parsedRemaining = hasRemaining ? Number(targets[0].remaining) : NaN;
     const quantity = hasRemaining

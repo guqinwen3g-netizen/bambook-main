@@ -74,7 +74,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
           key: 'supplierId', label: '供应商', type: 'select', required: true,
           options: requestSuppliers.map(row => {
             const reason = supplierBlockReason(row);
-            return { value: row.id, label: reason ? `${row.name} · 原供应商（${uiText(reason)}）` : row.name };
+            return { value: row.id, label: reason ? `${row.name} · ${uiText('原供应商')}（${uiText(reason)}）` : row.name, preserveLabel: true };
           }),
         },
         { key: 'contact', label: '联系人' },

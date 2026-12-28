@@ -41,6 +41,7 @@ export function orderDownstreamFacts(root: Root, orderId: string): string[] {
   const order = root.orders.find(o => o.id === orderId) as (Governed & { documents?: unknown[] }) | undefined;
   if (Array.isArray(order?.documents) && order.documents.length > 0 && !out.includes('单证')) out.push('单证');
   has('发票', root.invoices, r => r.orderId === orderId);
+  has('发票草稿', root.platform?.invoiceDrafts, r => r.orderId === orderId && r.state === 'Draft');
   has('资金归属', root.orderFunding?.assignments, r => r.orderId === orderId);
   has('信用证', root.letterOfCredits, r => (r.orderIds || []).includes(orderId));
   has('订单费用', root.orderCosts?.expenses, r => (r.shares || []).some((s: any) => s.orderId === orderId));
@@ -63,8 +64,13 @@ function eligible(root: Root, order: Governed, label: string) {
   if (facts.length) fail(`${label}已有${facts.join('、')}记录，不能拆分或合并`, 'PRECONDITION');
   return g!;
 }
-/** 已批准订单回到草稿，待重新提交主单审批。 */
-function backToDraft(g: OrderGovernanceFields) { if (g.status === 'approved') { g.status = 'draft'; delete g.approvedSnapshot; } delete g.changeDraft; }
+/** 已批准订单回到草稿，同步重置交接核对态，待重新提交主单审批后再交接履约。 */
+function backToDraft(order: Governed, g: OrderGovernanceFields) {
+  if (g.status === 'approved') { g.status = 'draft'; delete g.approvedSnapshot; }
+  delete g.changeDraft;
+  order.handoffAt = null;
+  order.checklist = MIST_ORDER_CHECKLIST.map((label, index) => ({ id: order.id + '-check-' + index, label, done: false, note: '' }));
+}
 const event = (root: Root, c: MistContext, id: string, message: string, orderFlow: MistOrderFlow) => root.events.unshift({ id: c.id(), entityType: 'order', entityId: id, actor: c.actorName, at: c.now, text: message, fileIds: [], orderFlow: structuredClone(orderFlow) });
 
 export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c: MistContext): { id: string; orderId: string } {
@@ -123,7 +129,7 @@ export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c
         }
       }
     }
-    backToDraft(g); order.updatedAt = c.now;
+    backToDraft(order, g); order.updatedAt = c.now;
     const moved = picks.map(x => `${x.line.style} ${x.qty} ${x.line.unit}`).join('、');
     const flow:MistOrderFlow={action:'split',sourceOrderId:order.id,targetOrderId:id,lines:movements};
     event(root, c, order.id, `拆分订单：${moved}${due !== order.due ? `（交期 ${due}）` : ''}；${reason}${g.rounds.length ? '。原订单需重新提交主单审批' : ''}`,flow);
@@ -149,7 +155,7 @@ export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c
   sg.status = 'void'; sg.termination = { kind: 'void', reason: `合并后作废：${reason}`, at: c.now, byId: c.actorId || '', byName: c.actorName }; delete sg.changeDraft;
   source.state = '已作废'; source.tone = 'neutral'; source.updatedAt = c.now;
   for (const t of root.tasks) if (t.target?.id === source.id && !t.done && t.kind === 'order-approval') t.done = true;
-  backToDraft(tg); target.updatedAt = c.now;
+  backToDraft(target, tg); target.updatedAt = c.now;
   const terms = ['incoterm', 'deliveryPlace', 'paymentMethod', 'paymentNote', 'depositPercent'].filter(k => JSON.stringify((sg.contract as any)[k] ?? null) !== JSON.stringify((tg.contract as any)[k] ?? null));
   const flow:MistOrderFlow={action:'merge',sourceOrderId:source.id,targetOrderId:target.id,lines:lines.map(line=>({sourceLineId:line.id,targetLineId:line.id,quantity:line.qty,unit:line.unit}))};
   const moved=lines.map(line=>`${line.style} ${line.qty} ${line.unit}`).join('、');

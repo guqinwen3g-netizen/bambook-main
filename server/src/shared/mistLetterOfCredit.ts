@@ -175,9 +175,8 @@ export function lcPresentationSourceProblem(
   if (credit.presentations.some(row => row.shipmentId === shipment.id && row.result !== 'refused')) return { message: '该出运已在本信用证下交单', code: 'CONFLICT' } as const;
   if (allCredits) {
     const duplicate = allCredits.find(other =>
-      !other.cancelled
-      && other.id !== credit.id
-      && other.presentations.some(row => row.shipmentId === shipment.id && row.result !== 'refused')
+      other.id !== credit.id
+      && other.presentations.some(row => row.shipmentId === shipment.id && (other.cancelled ? row.result === 'honoured' : row.result !== 'refused'))
       && coveredOrderIds.some(orderId => other.orderIds.includes(orderId)),
     );
     if (duplicate) return { message: '该出运已在其他信用证下交单，不能重复交单', code: 'CONFLICT' } as const;

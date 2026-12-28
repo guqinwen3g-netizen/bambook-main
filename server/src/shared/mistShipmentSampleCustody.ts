@@ -114,7 +114,12 @@ export function confirmShippingSampleBasis(state:MistState,input:ShippingSampleB
   const at=Date.parse(shipment.departedAt!),before=Date.parse(loan.at),returned=state.fulfillment.sampleMovements.filter(m=>m.kind==='return'&&m.loanId===loan.id&&Date.parse(m.at)<=at).reduce((n,m)=>n+units(m.quantity),BigInt(0));
   if(!Number.isFinite(before)||before>at||returned<units(loan.quantity))fail('原出运前存在未归还借出，请核对随货实物');
  }
- if(sample.shippingQuantityBasis)(sample.shippingQuantityBasisHistory??=[]).push(structuredClone(sample.shippingQuantityBasis));
+ if(sample.shippingQuantityBasis){
+  const hist=sample.shippingQuantityBasisHistory??=[];
+  if(hist.length>=50)throw new MistCommandError('LIMIT_EXCEEDED','样品数量口径历史记录已达上限（50 条）');
+  hist.push(structuredClone(sample.shippingQuantityBasis));
+  sample.shippingQuantityBasisHistory=hist;
+ }
  const basis:ShippingSampleQuantityBasis={id:context.id(),kind:input.kind,sourceSnapshot:snapshot,evidence:input.evidence.trim(),...(input.kind==='independent'?{independentSource:input.independentSource!.trim()}:{}),fileIds:input.fileIds,at:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{}),custodySnapshot:{available:sample.available,positions:positions(sample).map(p=>({...p})),openLoans:openLoans(state,sample.id)}};
  sample.shippingQuantityBasis=basis;
  if(shipmentHasDeparted(shipment)&&input.kind==='included')consume(state,sample,shipment,context,true);

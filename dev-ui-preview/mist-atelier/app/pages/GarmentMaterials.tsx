@@ -74,15 +74,15 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
         ...(confirmedTasks.length ? { developed: MATERIAL_NATURES.developed } : {}),
       })},
       {key:'productId',label:'选用辅料',type:'select',required:true,when:{key:'nature',values:['existing','substitute']},
-        options:[{value:'',label:'请选择'},...products.map(p=>({value:p.id,label:p.sku+' · '+p.name}))]},
+        options:[{value:'',label:'请选择'},...products.map(p=>({value:p.id,label:p.sku+' · '+p.name,preserveLabel:true}))]},
       {key:'trimTaskId',label:'已确认辅料',type:'select',required:true,when:{key:'nature',values:['developed']},
-        options:confirmedTasks.map(task=>({value:task.id,label:task.code+' · '+task.confirmed!.name}))},
+        options:confirmedTasks.map(task=>({value:task.id,label:task.code+' · '+task.confirmed!.name,preserveLabel:true}))},
       ...products.flatMap(p=>{
         const today=supplierBusinessDay(businessNow());
         const sources=(p.sources||[]).filter(s=>s.quoteTerms&&w.state?.market.suppliers.some(supplier=>supplier.id===s.supplierId&&supplierStatusOn(supplier,today)==='active'));
         return sources.length?[{key:'quote_'+p.id,label:'供应报价',type:'select' as const,when:[{key:'productId',values:[p.id]},{key:'nature',values:['existing','substitute']}],options:[{value:'',label:'未选报价'},...sources.map(s=>{
           const name=w.state?.market.suppliers.find(r=>r.id===s.supplierId)?.name;
-          return {value:s.supplierId,label:`${name} · ${s.price} ${s.currency}/${s.quoteTerms!.unit} · ${s.quoteTerms!.date}`};
+          return {value:s.supplierId,label:`${name} · ${s.price} ${s.currency}/${s.quoteTerms!.unit} · ${s.quoteTerms!.date}`,preserveLabel:true};
         })]}]:[];
       }),
     ];

@@ -836,6 +836,9 @@ export function applyShippingPlanCommand(
       }
 
       const quantity = qty(raw.quantity);
+      if ((order.type === 'garment' || !['米', '码', '公斤'].includes(orderLine.unit)) && !Number.isInteger(quantity)) {
+        fail(`条目「${orderLine.style}」按${orderLine.unit}计，计划数量须为整数`);
+      }
       const lineNote = str(raw.note ?? '', '条目备注', false, 300);
       return {
         orderId: order.id,

@@ -12,7 +12,7 @@ import { customerHandoverScope } from './mistHandover';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
 import { billHeld, billOpenMinor, type SupplierBill } from './mistPayables';
 import { quotationConversionComplete } from './mistQuotationLineConversion';
-import { isPendingFinanceMistInvoice } from './mistWorkspacePure';
+import { isPendingFinanceMistInvoice, mistMoneyMinor } from './mistWorkspacePure';
 
 function invoiceCustomerId(state: MistState, inv: MistInvoice): string | undefined {
   return mistInvoiceCustomerId({ orders: state.orders || [], devs: state.devs || [] }, inv)
@@ -79,6 +79,42 @@ export function relationBusiness(state: MistState | null, r: MarketRelation) {
         || (sr.state === 'sent' && typeof sr.fee?.amount === 'number' && Number.isFinite(sr.fee.amount) && sr.fee.amount > 0 && !sampleRequestHasValidInvoice(state, sr))
       ))
     : [];
+  const customerOrderIds = state && r.customerId
+    ? new Set((state.orders || []).filter(o => o.customerId === r.customerId).map(o => o.id))
+    : new Set<string>();
+  const devs = state && r.customerId
+    ? (state.devs || []).filter(d => d.customerId === r.customerId && !d.closure && Array.isArray(d.versionIds) && d.versionIds.length > 0)
+    : [];
+  const letterOfCredits = state && r.customerId
+    ? (state.letterOfCredits || []).filter(lc => !lc.cancelled && lc.orderIds.some(oid => customerOrderIds.has(oid)))
+    : [];
+  const claims = state && r.customerId
+    ? (state.platform?.claims || []).filter(c =>
+      c.state !== 'Closed' && c.state !== 'Cancelled'
+      && ((c.orderId && customerOrderIds.has(c.orderId))
+        || (c.invoiceId && (state.invoices || []).some(inv => inv.id === c.invoiceId && invoiceCustomerId(state, inv) === r.customerId))))
+    : [];
+  const credits = state && r.customerId
+    ? (state.platform?.credits || []).filter(cr => {
+      if (cr.customerId !== r.customerId) return false;
+      const base = cr.currentAmount ?? cr.amount;
+      try {
+        const used = (state.platform?.creditApplications || [])
+          .filter(app => app.creditId === cr.id)
+          .reduce((sum, app) => sum + mistMoneyMinor(app.amount), 0);
+        return mistMoneyMinor(base) - used > 0;
+      } catch {
+        return base > 0;
+      }
+    })
+    : [];
+  const shippingPlans = state && r.customerId
+    ? (state.fulfillment?.shippingPlans || []).filter(sp =>
+      sp.state === 'planned' && (sp.customerId === r.customerId || (sp.lines || []).some(l => customerOrderIds.has(l.orderId))))
+    : [];
+  const orderFundings = state && r.customerId
+    ? (state.orderFunding?.assignments || []).filter(a => a.state === 'active' && !!a.orderId && customerOrderIds.has(a.orderId))
+    : [];
   const purchases = r.supplierId ? supplierOpenPurchases(state, r.supplierId) : [];
   const payableBills = r.supplierId ? supplierOpenPayableBills(state, r.supplierId) : [];
   return {
@@ -87,9 +123,17 @@ export function relationBusiness(state: MistState | null, r: MarketRelation) {
     opportunities,
     invoices,
     sampleRequests,
+    devs,
+    letterOfCredits,
+    claims,
+    credits,
+    shippingPlans,
+    orderFundings,
     receivable: [...receivable.entries()],
     purchases,
     payableBills,
-    total: orders.length + quotations.length + opportunities.length + invoices.length + sampleRequests.length + purchases.length + payableBills.length,
+    total: orders.length + quotations.length + opportunities.length + invoices.length + sampleRequests.length
+      + devs.length + letterOfCredits.length + claims.length + credits.length + shippingPlans.length + orderFundings.length
+      + purchases.length + payableBills.length,
   };
 }

@@ -278,7 +278,7 @@ function SeasonDetail({ s, workspaceId, state, day, can, canReviewReports, canRe
       <div className="mist-col" style={{ gap: 12 }} data-season-business>
         {!!b.orders.length && <div className="mist-col" style={{ gap: 0 }} data-season-orders>
           <span className="mist-note" style={{ paddingBottom: 4 }}>{uiText("订单")} · {b.orders.length}</span>
-          {pagedOrders.map(o => <div key={o.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono preserve>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.customer} · {o.state}</span><Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button></div>)}
+          {pagedOrders.map(o => <div key={o.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono preserve>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.customer} · {uiText(o.state)}</span>{canReadOrders && <Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button>}</div>)}
           {ordersPagination.pages > 1 && <div className="mist-row" style={{ paddingTop: 8 }}><Pagination page={ordersPagination.page} pages={ordersPagination.pages} onChange={ordersPagination.setPage} /></div>}
         </div>}
         {!!b.quotations.length && <div className="mist-col" style={{ gap: 0 }} data-season-quotations>

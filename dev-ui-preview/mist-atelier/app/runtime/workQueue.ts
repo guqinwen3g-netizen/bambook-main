@@ -351,13 +351,29 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         meta: [settlement.supplier, settlement.purchaseCode, `${settlement.currency} ${settlement.amount.toLocaleString('en-US', {minimumFractionDigits:2,maximumFractionDigits:2})}`].filter(Boolean).join(' · '),
         when: '待复核', urgent: false, at: settlement.submittedAt, target: {view:'payment-vouchers',id:settlement.id,section:'payables'} });
     }
-    if (can('invoices:reconcile')) for (const receipt of state.receipts ?? []) {
-      const display = financeReceiptDisplay(receipt, state.orderFunding?.assignments ?? [], state.allocations ?? []);
-      const reserved = advanceBalances(state).filter(row => row.receiptId === receipt.id && row.currency === receipt.currency).reduce((sum, row) => sum + mistMoneyMinor(row.remaining), 0);
-      const remaining = mistMoneyMinor(receipt.remaining) - reserved;
-      if (remaining <= 0 || !['未认领', '匹配建议', '部分核销'].includes(display.label)) continue;
-      push({ id: 'receipt:' + receipt.id, source: 'finance', title: `${receipt.payer || '到账'} · ${display.label === '部分核销' ? `${receipt.currency} ${(remaining / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : uiText(display.label === '未认领' ? '到账未认领' : '匹配建议待确认')}`, meta: [`${receipt.currency} ${receipt.remaining.toLocaleString('en-US')}`, receipt.date].filter(Boolean).join(' · '),
-        when: display.label, urgent: display.label === '未认领', at: receipt.date || '', target: { view: 'payment-vouchers', id: receipt.id } });
+    if (can('invoices:reconcile')) {
+      const safeMinor = (value: unknown): number | null => {
+        try { return mistMoneyMinor(value as number); } catch { return null; }
+      };
+      const reservedByReceipt = new Map<string, number>();
+      try {
+        for (const row of advanceBalances(state)) {
+          const minor = safeMinor(row.remaining);
+          if (minor === null) continue;
+          const k = `${row.receiptId}\0${row.currency}`;
+          reservedByReceipt.set(k, (reservedByReceipt.get(k) ?? 0) + minor);
+        }
+      } catch { /* ignore malformed advance balance so shell nav counts never crash */ }
+      for (const receipt of state.receipts ?? []) {
+        const receiptMinor = safeMinor(receipt.remaining);
+        if (receiptMinor === null) continue;
+        const display = financeReceiptDisplay(receipt, state.orderFunding?.assignments ?? [], state.allocations ?? []);
+        const reserved = reservedByReceipt.get(`${receipt.id}\0${receipt.currency}`) ?? 0;
+        const remaining = receiptMinor - reserved;
+        if (remaining <= 0 || !['未认领', '匹配建议', '部分核销'].includes(display.label)) continue;
+        push({ id: 'receipt:' + receipt.id, source: 'finance', title: `${receipt.payer || '到账'} · ${display.label === '部分核销' ? `${receipt.currency} ${(remaining / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : uiText(display.label === '未认领' ? '到账未认领' : '匹配建议待确认')}`, meta: [`${receipt.currency} ${receipt.remaining.toLocaleString('en-US')}`, receipt.date].filter(Boolean).join(' · '),
+          when: display.label, urgent: display.label === '未认领', at: receipt.date || '', target: { view: 'payment-vouchers', id: receipt.id } });
+      }
     }
     if (canRead('invoices')&&can('invoices:write')) for (const invoice of (state.invoices ?? []).filter(isPendingFinanceMistInvoice))
       push({ id: 'invoice:' + invoice.id, source: 'finance', title: ui`${invoice.code} · 发票待财务确认`, meta: [invoice.customer, invoice.order].filter(Boolean).join(' · '), when: '待确认', urgent: false, at: invoice.due || '',

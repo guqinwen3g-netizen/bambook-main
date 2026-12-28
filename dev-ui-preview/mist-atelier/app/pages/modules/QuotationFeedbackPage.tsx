@@ -135,28 +135,29 @@ function Record({
           ]}
         />
         {r.input.lines.map((l) => {
-          const old = r.target.lines.find((x) => x.id === l.lineId)!;
-          const u = uiUnit(old.unit);
+          const old = r.target.lines.find((x) => x.id === l.lineId);
+          const u = old ? uiUnit(old.unit) : "";
           return (
             <FormSection
               key={l.lineId}
-              title={`${uiText("还价条目 ·")} ${old.style}`}
-              description={old.name + " · " + old.specification}
+              title={`${uiText("还价条目 ·")} ${old ? old.style : l.lineId}`}
+              description={old ? old.name + " · " + old.specification : uiText("原报价条目不可用")}
             >
               <Facts
                 items={[
                   {
                     label: "原报价单价 / 数量",
-                    value:
-                      old.price +
-                      " " +
-                      r.target.currency +
-                      "/" +
-                      u +
-                      " · " +
-                      old.qty +
-                      " " +
-                      u,
+                    value: old
+                      ? old.price +
+                        " " +
+                        r.target.currency +
+                        "/" +
+                        u +
+                        " · " +
+                        old.qty +
+                        " " +
+                        u
+                      : uiText("原报价条目不可用"),
                   },
                   {
                     label: "客户提出单价",
@@ -225,10 +226,22 @@ export function QuotationFeedbackPage() {
         };
   const [input, setInput] = useRouteDraft(initial),
     [step, setStep] = useRouteDraft(0),
-    [target] = useRouteDraft(() => (q ? quotationFeedbackTarget(q) : "")),
+    [target, setTarget] = useRouteDraft(() => (q ? quotationFeedbackTarget(q) : "")),
+    [hydrated, setHydrated] = useRouteDraft(() => Boolean(q && (!correctionId || old))),
     [failure, setFailure] = useRouteDraft(""),
     [busy, setBusy] = useRouteDraft(false);
   const [initialSnapshot, setInitialSnapshot] = useRouteDraft<string | null>(null);
+  // Cold deep-link / refresh: hydrate target and correction draft once q (and old) first arrives.
+  React.useLayoutEffect(() => {
+    if (hydrated || !q || (correctionId && !old)) return;
+    const nextInput = initial();
+    setInput(nextInput);
+    setStep(0);
+    setTarget(quotationFeedbackTarget(q));
+    setFailure("");
+    setInitialSnapshot(editing ? stableJson(nextInput) : null);
+    setHydrated(true);
+  }, [hydrated, q, correctionId, old, editing]);
   const stepRef=useEditorStepFocus(step);
   const lock = React.useRef(false),
     lockOwner = React.useRef<symbol | null>(null),
@@ -856,10 +869,10 @@ export function QuotationFeedbackPage() {
                         value: input.requestedTerms || uiText("未提出变更"),
                       },
                       ...input.lines.map((l) => {
-                        const line = q.lines.find((x) => x.id === l.lineId)!;
-                        const unit = uiUnit(line.unit);
+                        const line = q.lines.find((x) => x.id === l.lineId);
+                        const unit = line ? uiUnit(line.unit) : "";
                         return {
-                          label: `${line.style} ${uiText("还价")}`,
+                          label: `${line ? line.style : l.lineId} ${uiText("还价")}`,
                           preserveLabel: true,
                           value:
                             (l.price

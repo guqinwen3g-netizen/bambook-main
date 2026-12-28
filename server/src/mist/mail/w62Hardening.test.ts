@@ -320,6 +320,36 @@ describe('Wave 62-C2 mail hardening regressions', () => {
     expect(synced.workspace!.state.email.messages.some(m => m.subject.includes('64MiB'))).toBe(true);
   });
 
+  it('Wave AC2-08: single oversized poison UID (batch.length === 1) degrades to omitted and advances lastUid without infinite retry', async () => {
+    let fetchCalls = 0;
+    let forceClosed = 0;
+    const transport: MailTransport = {
+      imap: async () => ({
+        folders: async () => [{ path: 'INBOX', attribs: [] }],
+        open: async () => ({ uidValidity: 12, uidNext: 102 }),
+        uidsAfter: async () => [101],
+        fetch: async () => {
+          fetchCalls++;
+          throw Object.assign(new Error('Raw fetch budget exceeded'), { code: 'MAIL_MESSAGE_TOO_LARGE' });
+        },
+        hasMessageId: async () => false,
+        append: async () => undefined,
+        close: async (force?: boolean) => { if (force) forceClosed++; },
+      }),
+      smtpVerify: async () => undefined,
+      smtpSend: async (_c, _s, _i, e) => ({ response: '250 OK', accepted: e.to, rejected: [] }),
+    };
+    const f = await makeFixture(transport);
+    dirs.push(f.directory);
+
+    const synced = await f.service.sync(f.actor, f.wsId, f.accountId);
+    expect(fetchCalls).toBe(1);
+    expect(forceClosed).toBeGreaterThanOrEqual(1);
+    const account = synced.workspace!.state.email.accounts.find(a => a.id === f.accountId)!;
+    expect(account.folders?.find(x => x.remote === 'INBOX')?.lastUid).toBe(101);
+    expect(synced.workspace!.state.email.messages.some(m => m.subject.includes('64MiB'))).toBe(true);
+  });
+
   it('P2-10: caps batch raw fetches on uidValidity reset and preserves attachments on ambiguous write errors', async () => {
     const requestedBatches: number[][] = [];
     let currentUidValidity = 7;

@@ -468,11 +468,24 @@ export function OrderDetailPage() {
     const revision=workspace.workspace?.revision;
     if(typeof revision!=='number'||!Number.isSafeInteger(revision)){setFailure('订单资料不可用，请重新打开后核对');return;}
     const nextOwnerId=canChangeOwner?edit.ownerId:order.ownerId;
-    const command:Parameters<typeof run>[0]=approved&&!governance?.changeDraft&&edit.season===order.season&&edit.due===order.due&&(edit.orderDate||'')===(order.orderDate||'')
+    const baseSeason=governance?.changeDraft?.orderPatch?.season??order.season;
+    const baseDue=governance?.changeDraft?.orderPatch?.due??order.due;
+    const baseOrderDate=(governance?.changeDraft?.orderPatch?.orderDate??order.orderDate)||'';
+    const baseReason=governance?.changeDraft?.reason||'';
+    const commercialChanged=edit.season!==baseSeason||edit.due!==baseDue||(edit.orderDate||'')!==baseOrderDate||(!!governance?.changeDraft&&(edit.reason||'')!==baseReason);
+    const ownerChanged=nextOwnerId!==order.ownerId;
+    if(approved&&commercialChanged&&ownerChanged){
+      setFailure('已批准订单修改负责人须与交期/季节变更分开保存');
+      return;
+    }
+    const useOwnerUpdate=approved&&!commercialChanged;
+    const draftPatchBase={...governance?.changeDraft?.orderPatch} as Record<string,unknown>;
+    if(approved)delete draftPatchBase.ownerId;
+    const command:Parameters<typeof run>[0]=useOwnerUpdate
       ?{type:'order.update',payload:{orderId:order.id,ownerId:nextOwnerId}}
-      :{type:'order.governance.saveDraft',payload:{orderId:order.id,input:stripHiddenMarkupFromContract(governance?.changeDraft?.contract||governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract,canViewProfit),...(governance?.changeDraft?{lines:governance.changeDraft.lines}:{}),orderPatch:{...governance?.changeDraft?.orderPatch,season:edit.season,due:edit.due,orderDate:edit.orderDate,ownerId:nextOwnerId},...(approved?{reason:edit.reason}:{})}};
+      :{type:'order.governance.saveDraft',payload:{orderId:order.id,input:stripHiddenMarkupFromContract(governance?.changeDraft?.contract||governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract,canViewProfit),...(governance?.changeDraft?{lines:governance.changeDraft.lines}:{}),orderPatch:{...draftPatchBase,season:edit.season,due:edit.due,orderDate:edit.orderDate,...(!approved?{ownerId:nextOwnerId}:{})},...(approved?{reason:edit.reason}:{})}};
     editUnsaved.release();
-    void act(command,()=>{closeEdit();toast(approved?'变更草稿已保存，原批准内容继续生效':'订单资料已保存');},{expectedRevision:revision},()=>{editUnsaved.restore();});
+    void act(command,()=>{closeEdit();toast(useOwnerUpdate||!approved?'订单资料已保存':'变更草稿已保存，原批准内容继续生效');},{expectedRevision:revision},()=>{editUnsaved.restore();});
   };
 
   const columns = [

@@ -147,6 +147,7 @@ type SharedRevLock = ReturnType<typeof useRevisionLock>;
 function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { product: MarketProduct; snap: LockSnapshot | null; revLock: SharedRevLock; onClose: () => void }) {
   useInterfaceLanguage();
   const w = useMistWorkspace();
+  const session = useMistSession();
   const customers = w.state?.customers || [];
   const [rows, setRows] = React.useState(() => product.customerCodes?.map(c => ({ customerId: c.customerId, code: c.code })) || []);
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
@@ -170,9 +171,14 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
     if (lockRef.current || busy) return;
     unsaved.guard(onClose);
   };
+  const canWrite = session.hasPermission('products:write');
+  const submitBlocked = busy || w.saving || !!w.pending || !canWrite;
+  React.useEffect(() => {
+    if (!canWrite && !busy && !lockRef.current) onClose();
+  }, [canWrite, busy, onClose]);
   const free = customers.filter(c => !rows.some(r => r.customerId === c.id));
   const save = async () => {
-    if (lockRef.current) return;
+    if (lockRef.current || submitBlocked) return;
     if (rows.some(r => !r.code.trim())) { setError('请填写每个客户的编码，或删除空行'); return; }
     const snap = propSnap ?? openedSnapRef.current ?? revLock.capture();
     if (!revLock.isCurrent(snap.scope, snap.epoch)) { onClose(); return; }
@@ -197,7 +203,7 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
     }
   };
   return <>
-    <Dialog open onClose={requestClose} title={uiText("客户编码表")} description={<span>{`${product.sku} · ${product.name}`}</span>} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={busy} onClick={save}>{uiText(busy ? '保存中…' : '保存')}</Button></>}>
+    <Dialog open onClose={requestClose} title={uiText("客户编码表")} description={<span>{`${product.sku} · ${product.name}`}</span>} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={submitBlocked} onClick={save}>{uiText(busy ? '保存中…' : '保存')}</Button></>}>
       <div className="mist-col">
         {rows.map((r, i) => <div key={r.customerId} className="mist-row mist-product-code-row">
           <Field label={uiText(i === 0 ? '客户' : '')}><Select aria-label={uiText("客户")} disabled={busy} value={r.customerId} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, customerId: e.target.value } : x))} options={customers.filter(c => c.id === r.customerId || !rows.some(x => x.customerId === c.id)).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))} /></Field>

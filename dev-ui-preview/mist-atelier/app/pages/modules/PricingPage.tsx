@@ -101,7 +101,7 @@ const validRevision=(revision:unknown):number|undefined=>typeof revision==='numb
 function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWrite:boolean;disabled:boolean}){
  useInterfaceLanguage();
  const w=useMistWorkspace(),session=useMistSession(),toast=useToast(),[error,setError]=React.useState(''),[note,setNote]=React.useState(''),[picked,setPicked]=React.useState(''),[busy,setBusy]=React.useState(false);
- const workspaceKey=`${session.user?.id||''}:${w.workspace?.id||''}`,activeKeyRef=React.useRef(workspaceKey),scopeEpochRef=React.useRef(0),mountedRef=React.useRef(true),lockRef=React.useRef<symbol|null>(null),pickedRevisionRef=React.useRef<number|undefined>(undefined);
+ const workspaceKey=`${session.sessionKey||''}:${session.user?.id||''}:${w.workspace?.id||''}`,activeKeyRef=React.useRef(workspaceKey),scopeEpochRef=React.useRef(0),mountedRef=React.useRef(true),lockRef=React.useRef<symbol|null>(null),pickedRevisionRef=React.useRef<number|undefined>(undefined);
  React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;scopeEpochRef.current+=1;};},[]);
  React.useLayoutEffect(()=>{activeKeyRef.current=workspaceKey;scopeEpochRef.current+=1;lockRef.current=null;pickedRevisionRef.current=undefined;setBusy(false);setPicked('');setNote('');setError('');},[workspaceKey]);
  const quotes=w.state?.market.quotations||[],open=rows.filter(r=>r.quotationId&&!r.appliedAt&&quotes.some(q=>q.id===r.quotationId&&q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&q.lines.some(l=>l.id===r.lineId)));
@@ -158,7 +158,7 @@ export function PricingPage(){
  const draftRevisionRef=React.useRef<number|undefined>(undefined);
  const captureDraftRevision=()=>{if(draftRevisionRef.current===undefined)draftRevisionRef.current=validRevision(w.workspace?.revision);};
  const updateInput=(next:ReturnType<typeof blank>|((prev:ReturnType<typeof blank>)=>ReturnType<typeof blank>))=>{captureDraftRevision();setInput(next);};
- const workspaceKey=`${session.user?.id||''}:${w.workspace?.id||''}`,activeKey=React.useRef(workspaceKey),lock=React.useRef<symbol|null>(null);activeKey.current=workspaceKey;
+ const workspaceKey=`${session.sessionKey||''}:${session.user?.id||''}:${w.workspace?.id||''}`,activeKey=React.useRef(workspaceKey),lock=React.useRef<symbol|null>(null);activeKey.current=workspaceKey;
  const routeKey=`${route.id||''}\0${route.section||''}`;
  const lastRouteKeyRef=React.useRef(routeKey);
  const pendingRouteRef=React.useRef<string|null>(null);

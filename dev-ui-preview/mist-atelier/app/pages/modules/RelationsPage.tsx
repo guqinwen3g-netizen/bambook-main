@@ -63,7 +63,11 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   React.useLayoutEffect(() => { live.current = { work, session }; }, [work, session]);
   const [dialog, setDialog] = useRouteDraft<RelationEditorSpec | null>(null);
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
-  const revLock = useRevisionLock(scopeKey, validRevision(workspace?.revision), () => setDialog(null));
+  const revLock = useRevisionLock(scopeKey, validRevision(workspace?.revision), () => {
+    setDialog(null);
+    setIdentity('all'); setFlagFilter('all'); setStatusFilter('active'); setQuery('');
+    setPicked(route.id || null); setDrawer(!!route.id);
+  });
   const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开档案');
     const receipt = snap.expectedRevision !== undefined
@@ -105,8 +109,9 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   const can = session.hasPermission('relations:write'), canAdmin = session.hasPermission('relations:admin');
   const canSupplier = session.hasPermission('suppliers:write'), canCreateAny = can || canSupplier;
   const canGrade = session.hasPermission(CUSTOMER_GRADE_SCOPE), canCredit = session.hasPermission(CUSTOMER_CREDIT_SCOPE);
-  const allowedDialog=dialog?.adminOnly&&!canAdmin?null:dialog;
+  const allowedDialog=(!can && !canSupplier && !canAdmin) || (dialog?.adminOnly && !canAdmin) ? null : dialog;
   React.useEffect(()=>{if(!canAdmin)setDialog(current=>current?.adminOnly?null:current);},[canAdmin]);
+  React.useEffect(()=>{if(!can && !canSupplier && !canAdmin)setDialog(null);},[can,canSupplier,canAdmin]);
   const unavailable = loading || !state, locked = unavailable || saving || !!pending;
   const pick = (r: MarketRelation) => { setPicked(r.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, r.id, target, { keepScroll: true }); };
   const linked = (r?: MarketRelation) => !!r && (!!r.customerId || !!r.supplierId);
