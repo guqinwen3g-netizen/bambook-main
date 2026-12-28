@@ -16,6 +16,7 @@
  */
 import { NextFunction, Request, Response } from 'express';
 import { logger } from './logger';
+import { redactCredentials } from '../mist/redactCredentials';
 
 const DEFAULT_SLOW_REQUEST_MS = 1000;
 const DEFAULT_SLOW_QUERY_MS = 300;
@@ -82,11 +83,12 @@ export function attachPrismaSlowQueryLogger(
     const slowQueryMs = resolveSlowQueryMs(options.slowQueryMs);
     prisma.$on('query', (event) => {
         if (event.duration < slowQueryMs) return;
+        const rawParams = typeof event.params === 'string' ? event.params : '';
         logger.warn(`[prisma] slow query ${event.duration}ms`, {
             component: 'PRISMA',
             durationMs: event.duration,
-            query: String(event.query || '').slice(0, 500),
-            params: String(event.params || '').slice(0, 200),
+            query: redactCredentials(String(event.query || '').slice(0, 500)),
+            paramsLength: rawParams.length,
         });
     });
 }

@@ -49,14 +49,20 @@ export function invalidateAccountStatusCache(userId: string): void {
   if (userId) statusCache.delete(userId);
 }
 
-async function accountGate(prisma: PrismaClient, userId: string): Promise<AccountGate> {
+async function accountGate(
+  prisma: PrismaClient,
+  userId: string,
+  cacheTtlMs: number = CACHE_TTL_MS,
+): Promise<{ gate: AccountGate; fromCache: boolean }> {
   const now = Date.now();
-  const cached = statusCache.get(userId);
-  if (cached && now - cached.checkedAt < CACHE_TTL_MS) {
-    // LRU：命中热键移至 Map 末尾，避免在容量淘汰时被先驱逐
-    statusCache.delete(userId);
-    statusCache.set(userId, cached);
-    return cached;
+  if (cacheTtlMs > 0) {
+    const cached = statusCache.get(userId);
+    if (cached && now - cached.checkedAt < cacheTtlMs) {
+      // LRU：命中热键移至 Map 末尾，避免在容量淘汰时被先驱逐
+      statusCache.delete(userId);
+      statusCache.set(userId, cached);
+      return { gate: cached, fromCache: true };
+    }
   }
 
   let gate: AccountGate;
@@ -66,7 +72,7 @@ async function accountGate(prisma: PrismaClient, userId: string): Promise<Accoun
       select: { status: true, deletedAt: true, metadata: true },
     });
     // 与 authorizationSnapshotGuard / auth/route 对齐：账号不存在一律 fail-closed 拦截且不写入缓存
-    if (!user) return MISSING_ACCOUNT;
+    if (!user) return { gate: MISSING_ACCOUNT, fromCache: false };
     gate = {
       credentialVersion: (user as any).metadata?.credentialVersion,
       blocked: user.status !== 'active' || user.deletedAt != null,
@@ -80,7 +86,7 @@ async function accountGate(prisma: PrismaClient, userId: string): Promise<Accoun
   }
 
   // LRU 淘汰：仅逐出最老键，保留热点账号缓存
-  if (CACHE_MAX_ENTRIES > 0) {
+  if (cacheTtlMs > 0 && CACHE_MAX_ENTRIES > 0) {
     statusCache.delete(userId);
     while (statusCache.size >= CACHE_MAX_ENTRIES) {
       const oldestKey = statusCache.keys().next().value;
@@ -89,7 +95,12 @@ async function accountGate(prisma: PrismaClient, userId: string): Promise<Accoun
     }
     statusCache.set(userId, { ...gate, checkedAt: now });
   }
-  return gate;
+  return { gate, fromCache: false };
+}
+
+export interface AccountStatusGuardOptions {
+  /** 进程内状态缓存 TTL（默认 30s）；跨进程独立服务（如 8082 Mist）可设为 0 避免与 8081 写入口产生跨进程陈旧缓存。 */
+  cacheTtlMs?: number;
 }
 
 /**
@@ -97,22 +108,22 @@ async function accountGate(prisma: PrismaClient, userId: string): Promise<Accoun
  * 匿名请求与验签失败请求直接放行（由下游 requireAuth/requirePermission 处理）。
  * DB 查询或守卫异常 fail-closed，返回 503 AUTHORIZATION_UNAVAILABLE。
  */
-export function createAccountStatusGuard(prisma: PrismaClient) {
+export function createAccountStatusGuard(prisma: PrismaClient, options: AccountStatusGuardOptions = {}) {
+  const cacheTtlMs = options.cacheTtlMs ?? CACHE_TTL_MS;
   return async (req: Request, res: Response, next: NextFunction) => {
     const path = normalizedPath(req.originalUrl || req.url || '');
     // A stale passive cookie must not prevent fresh password authentication or revocation/recovery.
     if (isPublicSessionPath(path)) return next();
     const actor = extractActorFromRequest(req);
     if (!actor?.userId) return next();
-    try {
-      const gate = await accountGate(prisma, actor.userId);
+    const allowedUnderForceChange = PASSWORD_CHANGE_ALLOWED.test(path)
+      || (req.method === 'GET' && PASSWORD_CHANGE_ALLOWED_GET.test(path));
+    const evaluateRejection = (gate: AccountGate): { status: number; clearCookie: boolean; body: Record<string, string> } | null => {
       if (gate.blocked) {
-        clearSessionCookie(res);
-        return res.status(401).json({ error: 'ACCOUNT_DISABLED', message: '账号已被停用，访问已终止。' });
+        return { status: 401, clearCookie: true, body: { error: 'ACCOUNT_DISABLED', message: '账号已被停用，访问已终止。' } };
       }
       if (typeof gate.credentialVersion === 'string' && gate.credentialVersion !== actor.credentialVersion) {
-        clearSessionCookie(res);
-        return res.status(401).json({ error: 'SESSION_REVOKED', message: '密码已更新，请重新登录。' });
+        return { status: 401, clearCookie: true, body: { error: 'SESSION_REVOKED', message: '密码已更新，请重新登录。' } };
       }
       if (gate.revokedBeforeSec > 0) {
         const token = pickRequestToken(req);
@@ -125,14 +136,31 @@ export function createAccountStatusGuard(prisma: PrismaClient) {
             ? iat
             : undefined;
         if (typeof issuedAt === 'number' && issuedAt < gate.revokedBeforeSec) {
-          clearSessionCookie(res);
-          return res.status(401).json({ error: 'SESSION_REVOKED', message: '登录已在所有设备退出，请重新登录。' });
+          return { status: 401, clearCookie: true, body: { error: 'SESSION_REVOKED', message: '登录已在所有设备退出，请重新登录。' } };
         }
       }
-      const allowedUnderForceChange = PASSWORD_CHANGE_ALLOWED.test(path)
-        || (req.method === 'GET' && PASSWORD_CHANGE_ALLOWED_GET.test(path));
       if (gate.mustChangePassword && API_PATH.test(path) && !allowedUnderForceChange) {
-        return res.status(403).json({ error: 'PASSWORD_CHANGE_REQUIRED', message: passwordChangeRequiredMessage(gate.passwordChangeReason) });
+        return { status: 403, clearCookie: false, body: { error: 'PASSWORD_CHANGE_REQUIRED', message: passwordChangeRequiredMessage(gate.passwordChangeReason) } };
+      }
+      return null;
+    };
+    try {
+      let { gate, fromCache } = await accountGate(prisma, actor.userId, cacheTtlMs);
+      let rejection = evaluateRejection(gate);
+      // 命中进程内陈旧缓存且即将踢下线/清 Cookie 或阻断时，强制回查 DB 最新态并刷新缓存，
+      // 根治 8081 改密/复启后 30 秒内切回 8082 Mist 被陈旧缓存误删新会话 Cookie。
+      if (rejection && fromCache) {
+        statusCache.delete(actor.userId);
+        const fresh = await accountGate(prisma, actor.userId, 0);
+        gate = fresh.gate;
+        if (cacheTtlMs > 0 && CACHE_MAX_ENTRIES > 0 && gate !== MISSING_ACCOUNT) {
+          statusCache.set(actor.userId, { ...gate, checkedAt: Date.now() });
+        }
+        rejection = evaluateRejection(gate);
+      }
+      if (rejection) {
+        if (rejection.clearCookie) clearSessionCookie(res);
+        return res.status(rejection.status).json(rejection.body);
       }
     } catch (e) {
       logger.warn('[accountStatusGuard] guard failed (fail-closed)', { error: (e as Error)?.message || String(e) });

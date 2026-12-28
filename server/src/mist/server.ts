@@ -92,8 +92,10 @@ export function createJsonGzipMiddleware(): express.RequestHandler {
     }
     const originalSend = res.send.bind(res);
     let bypassing = false;
+    let compressing = false;
     res.send = ((body?: any) => {
       if (bypassing || res.headersSent) return originalSend(body);
+      if (compressing) return res;
       const status = res.statusCode;
       if (status < 200 || status === 204 || status === 304) return originalSend(body);
       if (res.getHeader('Content-Encoding')) return originalSend(body);
@@ -110,17 +112,23 @@ export function createJsonGzipMiddleware(): express.RequestHandler {
       if (typeof body === 'string' && typeof contentType === 'string' && !/;\s*charset=/i.test(contentType)) {
         res.setHeader('Content-Type', `${contentType}; charset=utf-8`);
       }
+      compressing = true;
       zlib.gzip(buffer, (err, compressed) => {
-        if (res.writableEnded || res.destroyed) return;
+        compressing = false;
+        if (res.headersSent || res.writableEnded || res.destroyed) return;
         if (err || !compressed || compressed.byteLength >= buffer.byteLength) {
           bypassing = true;
-          try { originalSend(body); } finally { bypassing = false; }
+          try { originalSend(body); } catch { /* 竞争写头或连接已关闭 */ } finally { bypassing = false; }
           return;
         }
-        res.setHeader('Content-Encoding', 'gzip');
-        res.removeHeader('Content-Length');
-        res.setHeader('Content-Length', String(compressed.byteLength));
-        res.end(compressed);
+        try {
+          res.setHeader('Content-Encoding', 'gzip');
+          res.removeHeader('Content-Length');
+          res.setHeader('Content-Length', String(compressed.byteLength));
+          res.end(compressed);
+        } catch {
+          // 防竞争写头抛出 ERR_HTTP_HEADERS_SENT 击穿 Mist 进程
+        }
       });
       return res;
     }) as express.Response['send'];
@@ -186,7 +194,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
         return;
       }
       const normPath = normalizeGuardPath(req.path);
-      if (normPath !== '/api/health' && normPath !== '/api/mist/session' && normPath !== '/api/auth/logout') {
+      if (req.path !== '/api/health' && req.path !== '/api/mist/session' && req.path !== '/api/auth/logout') {
         if (entry === 'company' && /^\/api\/platform(?:\/|$)/.test(normPath)) {
           res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'PLATFORM_ENTRY_ONLY', message: '请从平台管理入口操作。' });
           return;
@@ -194,12 +202,12 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
         if (entry === 'platform') {
           const hasAgentHeader = [AGENT_DELEGATION_HEADER, SERVICE_KEY_HEADER, TASK_HEADER, TASK_CONTROL_HEADER].some(h => req.headers[h] !== undefined);
           if (/^\/api\/mist(?:\/|$)/.test(normPath)) {
-            const isPlatformModelPath = /^\/api\/mist\/ai\/platform-model(?:\/|$)/.test(req.path);
+            const isPlatformModelPath = req.path === '/api/mist/ai/platform-model' || req.path.startsWith('/api/mist/ai/platform-model/');
             if (!isPlatformModelPath || hasAgentHeader) {
               res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口操作。' });
               return;
             }
-          } else if (/^\/api\/auth\/(?:register|send-code)(?:\/|$)/.test(normPath)) {
+          } else if (/^\/api\/auth\/register(?:\/|$)/.test(normPath)) {
             res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口注册。' });
             return;
           }
@@ -281,7 +289,8 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
   }else{
     if(!prisma)throw new Error('Mist server requires an explicit database outside local mode');
     app.use('/api',createCurrentSessionGuard(prisma));
-    app.use('/api',createAccountStatusGuard(prisma));
+    // 独立 Mist 进程（8082）不承载 8081 的 auth/admin 写入口，关闭进程内 30s 状态缓存以杜绝双进程改密/复启/停用竞态。
+    app.use('/api',createAccountStatusGuard(prisma, { cacheTtlMs: 0 }));
     // /api/mist/* 跨入口隔离已由上方的 pre-JSON 守卫（含放行 /api/mist/ai/platform-model*）与 mist/route.ts 认证后的 createPublicEntryHostGuard('mist') 完整承担；
     // 此处仅对 /api/auth/* 等非 Mist 路由挂载 'main' 入口守卫，复用 extractActorFromRequest（内置 try/catch 与 customer 令牌过滤）避免过期/损坏 Cookie 触发 500。
     const authEntryGuard = createPublicEntryHostGuard('main');

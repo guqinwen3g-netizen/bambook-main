@@ -123,10 +123,19 @@ if (isCliEntry(import.meta.url)) {
   console.log(`教学覆盖矩阵 · ${coverage.rows.length} 项任务`);
   for (const state of STATES) console.log(`  ${state} ${coverage.totals[state]}`);
   for (const issue of coverage.issues) console.log(`  [矩阵错误] ${issue.id} · ${issue.message}`);
-  if (process.argv.includes('--write')) { fs.writeFileSync(DOC, doc); console.log(`已写入 ${path.relative(ROOT, DOC)}`); }
-  if (process.argv.includes('--check')) {
-    const current = fs.existsSync(DOC) ? fs.readFileSync(DOC, 'utf8') : '';
-    if (current !== doc) console.log('  [过期] docs/manual-coverage.md 需要重新生成');
-    if (coverage.issues.length || current !== doc) process.exit(1);
+  if (coverage.issues.length > 0) {
+    if (process.argv.includes('--write')) {
+      console.error(`  [阻止写入] 存在 ${coverage.issues.length} 项矩阵错误，已拒绝覆盖 ${path.relative(ROOT, DOC)}`);
+    }
+    process.exitCode = 1;
+  } else {
+    if (process.argv.includes('--write')) { fs.writeFileSync(DOC, doc); console.log(`已写入 ${path.relative(ROOT, DOC)}`); }
+    if (process.argv.includes('--check')) {
+      const current = fs.existsSync(DOC) ? fs.readFileSync(DOC, 'utf8') : '';
+      if (current !== doc) {
+        console.log('  [过期] docs/manual-coverage.md 需要重新生成');
+        process.exit(1);
+      }
+    }
   }
 }

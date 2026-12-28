@@ -81,7 +81,27 @@ if [[ -d dist/wallpapers && -x /usr/bin/sips ]]; then
   echo "==> 壁纸发布体积: $(awk -v kb="$BEFORE_WALLPAPERS_KB" 'BEGIN{printf "%.2f", kb/1024}') MB → $(awk -v kb="$AFTER_WALLPAPERS_KB" 'BEGIN{printf "%.2f", kb/1024}') MB"
 fi
 
-# 2) 取 token（与 ops-upload-package.sh 共用 keychain 条目）——提前到打包前：增量 diff 需要先查远端清单
+# ★ 2026-09-29 / 2026-12-28：只打包模式在取 token / 联网之前直接打包并退出，不碰 keychain、不联网。
+#   （注：旧 Mac mini / jiangsupanda.com 已退役，现行腾讯云生产发布请使用 npm run dev:deploy）
+TAR_EXCLUDES=(--exclude='*.map')
+if [[ "${BAMBOOK_WEB_LIGHT:-0}" == "1" ]]; then
+  # data/wallpapers 为目录级沿用；assets 下 woff/woff2 字体（content-hash 命名，~35MB）文件级沿用
+  TAR_EXCLUDES+=(--exclude='./data' --exclude='./wallpapers' --exclude='*.woff' --exclude='*.woff2')
+  echo "==> 轻量模式：跳过 dist/data、dist/wallpapers 与字体文件（服务器沿用现有版本）"
+fi
+
+if [[ "$PACK_ONLY" == "1" ]]; then
+  echo "==> 打包 dist/ → $ARCHIVE"
+  tar "${TAR_EXCLUDES[@]}" -czf "$ARCHIVE" -C dist .
+  SIZE=$(stat -f%z "$ARCHIVE" 2>/dev/null || stat -c%s "$ARCHIVE")
+  SIZE_MB=$(awk -v b="$SIZE" 'BEGIN{ printf "%.2f", b/1024/1024 }')
+  echo "==> 包大小: ${SIZE_MB} MB"
+  echo "==> 只打包模式：到此为止（没取 token、没联网、没上传）。要真的部署，必须显式给 --deploy 且带 BAMBOOK_ALLOW_DEPLOY=yes。"
+  echo "    产物：$ARCHIVE"
+  exit 0
+fi
+
+# 2) 取 token（与 ops-upload-package.sh 共用 keychain 条目）——仅真部署模式执行
 OPS_TOKEN="$(security find-generic-password -a bambook-ops -s bambook-ops-token -w 2>/dev/null || true)"
 if [[ -z "$OPS_TOKEN" ]]; then
   OPS_TOKEN="$(osascript <<'OSA'
@@ -99,35 +119,24 @@ if [[ -z "$OPS_TOKEN" ]]; then
 fi
 
 # 3) 打包 dist 内容（不含 dist 目录本身这层，方便服务器端直接展开为 webapp/）
-# 增量模式（默认）：拉取远端文件清单（webapp-manifest 端点），跳过「同名且同 size」
-# 的未变文件——assets/ 为 contenthash 命名，同名即同内容；服务器端 deploy-webapp 的
-# 沿用机制（assets 文件级 + data/glyphs/geo/fonts 目录级 + 根级大文件）自动从上一
-# 版本补齐被省略的文件。manifest 端点不可用（旧版 OPS Panel）时回退全量。
-# 轻量模式（BAMBOOK_WEB_LIGHT=1）：叠加跳过 data/ 与 wallpapers/ 与字体（目录级沿用）。
 echo "==> 打包 dist/ → $ARCHIVE"
-TAR_EXCLUDES=(--exclude='*.map')
-if [[ "${BAMBOOK_WEB_LIGHT:-0}" == "1" ]]; then
-  # data/wallpapers 为目录级沿用；assets 下 woff/woff2 字体（content-hash 命名，~35MB）文件级沿用
-  TAR_EXCLUDES+=(--exclude='./data' --exclude='./wallpapers' --exclude='*.woff' --exclude='*.woff2')
-  echo "==> 轻量模式：跳过 dist/data、dist/wallpapers 与字体文件（服务器沿用现有版本）"
-fi
 
 MANIFEST_RESP=$(mktemp)
 MANIFEST_HTTP=$(curl --http1.1 -sS -m 30 -o "$MANIFEST_RESP" -w '%{http_code}' \
   -H "X-Bambook-Ops-Token: $OPS_TOKEN" \
   "$OPS_URL/api/admin/webapp-manifest?target=$DEPLOY_TARGET" 2>/dev/null || echo "000")
 if [[ "$MANIFEST_HTTP" == "200" ]] && command -v python3 >/dev/null 2>&1; then
-  # 远端清单一次性转成 "path<TAB>size" 行表文件（awk 直读文件查表——避免每文件起 python 进程；
-  # 也避免 printf 大表管道喂 awk 早退触发 SIGPIPE：pipefail 下 141 会终止整个脚本）
+  # 远端清单一次性转成 "path<TAB>size" 行表文件（参数经 sys.argv[1] 传入，禁止代码串插值）
   MANIFEST_TABLE_FILE=$(mktemp)
-  python3 -c "
-import json
+  python3 -I -c "
+import json, sys
 try:
-    m = json.load(open('$MANIFEST_RESP')).get('files', {})
+    with open(sys.argv[1], encoding='utf-8') as f:
+        m = json.load(f).get('files', {})
     print('\n'.join('%s\t%d' % (k, v) for k, v in m.items()))
 except Exception:
     pass
-" > "$MANIFEST_TABLE_FILE" 2>/dev/null || true
+" "$MANIFEST_RESP" > "$MANIFEST_TABLE_FILE" 2>/dev/null || true
   # 远端清单 → 逐文件排除（本地 dist 中同名且同 size 的文件视为未变，跳过打包）
   # 注意：查表用 awk 直读文件 + 无匹配返回空串（grep 无匹配返回 1 会被 set -e 终止脚本）
   DIFF_EXCLUDES_FILE=$(mktemp)

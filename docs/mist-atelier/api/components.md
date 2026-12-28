@@ -50,7 +50,7 @@
 | `Button` | — | `forwardRef<HTMLButtonElement, ButtonProps>` |
 | `IconButtonProps` | — | `type IconButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { icon: LucideIcon; label: string; preserveLabel?: boolean; size?: 'sm' \| 'md'; dot?: boolean; count?: number };` |
 | `IconButton` | 纯图标按钮。label 必填（无障碍 + tooltip）。dot = 右上角红点（未读通知）；count > 0 时改为数字角标（待处理条数）。 | `({ icon, label, preserveLabel = false, size = 'md', dot, count, className, type = 'button', ...rest }: IconButtonProps)` |
-| `TextLink` | — | `({ icon, iconRight, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon?: LucideIcon; iconRight?: LucideIcon })` |
+| `TextLink` | — | `({ icon, iconRight, preserveLabel = false, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon?: LucideIcon; iconRight?: LucideIcon; preserveLabel?: boolean })` |
 | `Pill` | 状态标签（只读）。带圆点；plain 去掉圆点。tone 语义见 docs/03-components.md#状态色 | `({ tone = 'neutral', plain, children }: { tone?: Tone; plain?: boolean; children: React.ReactNode })` |
 | `Chip` | 筛选芯片（可点击，打开下拉）。label 灰，value 加粗。 | `({ label, value, icon, iconRight, pressed, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { label: React.ReactNode; value?: React.ReactNode; icon?: LucideIcon; iconRight?: LucideIcon; pressed?: boolean })` |
 | `Tile` | 图标底块（统计卡、关联列表、空状态用） | `({ icon, tone, size, children }: { icon?: LucideIcon; tone?: Tone; size?: 'sm' \| 'md'; children?: React.ReactNode })` |
@@ -62,7 +62,7 @@
 | `Tabs` | 页面级标签：左右键/Home/End 移动焦点，Enter/Space 或点击切换；Tab 进出只停一项。 | `({ options, value, onChange, ariaLabel }: { options: Option<V>[]; value: V; onChange: (v: V) => void; ariaLabel?: string })` |
 | `useAvatarSource` | 预设头像（dicebear:v1:…）按需加载生成器，转为可直接显示的 SVG 地址；普通图片地址原样返回。 | `(src?: string \| null, onError?: () => void): string \| undefined` |
 | `avatarInitials` | — | `(name: string): string` |
-| `Avatar` | — | `({ name, preserveAlt = false, src, tone, size, identityKey }: { name: string; preserveAlt?: boolean; src?: string \| null; tone?: Tone; size?: 'xs' \| 'sm' \| 'md' \| 'lg' \| 'xl'; identityKey?: string })` |
+| `Avatar` | — | `({ name, preserveAlt = true, src, tone, size, identityKey }: { name: string; preserveAlt?: boolean; src?: string \| null; tone?: Tone; size?: 'xs' \| 'sm' \| 'md' \| 'lg' \| 'xl'; identityKey?: string })` |
 | `AvatarStack` | overlap：小组头像沿用个人配色，主题框色分隔重叠边缘。 | `({ people, size = 'sm', max = 4, overlap = false }: { people: Array<{ name: string; tone?: Tone; src?: string; identityKey?: string }>; size?: 'xs' \| 'sm'; max?: number; overlap?: boolean })` |
 | `CardProps` | — | `type CardProps = React.HTMLAttributes<HTMLElement> & { as?: 'article' \| 'section' \| 'div' \| 'aside' \| 'nav'; tone?: 'ai' \| 'accent'; clip?: boolean; interactive?: boolean };` |
 | `Card` | 卡片：纯白/深底面，无描边无阴影。interactive = 整卡可点（悬停变 card-2）。 | `({ as = 'article', tone, clip, interactive, className, children, ...rest }: CardProps)` |
@@ -76,7 +76,7 @@
 | `Facts` | — | `({ items, cols = 2 }: { items: Array<{ label: React.ReactNode; value: React.ReactNode }>; cols?: 2 \| 3 \| 4 })` |
 | `Thumb` | — | `({ src, icon, size, alt = '', preserveAlt = false }: { src?: string; icon?: LucideIcon; size?: 'sm' \| 'md' \| 'lg'; alt?: string; preserveAlt?: boolean })` |
 | `ObjectCell` | — | `({ thumb, name, meta }: { thumb?: React.ReactNode; name: React.ReactNode; meta?: React.ReactNode })` |
-| `Mono` | — | `({ children, preserve = false, className, style }: { children: React.ReactNode; preserve?: boolean; className?: string; style?: React.CSSProperties })` |
+| `Mono` | — | `({ children, preserve = true, className, style }: { children: React.ReactNode; preserve?: boolean; className?: string; style?: React.CSSProperties })` |
 | `EmptyState` | — | `({ icon, title, preserveTitle = false, description, preserveDescription = false, action, compact }: { icon?: LucideIcon; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; preserveDescription?: boolean; action?: React.ReactNode; compact?: boolean })` |
 | `Skeleton` | — | `({ width = '100%', height = 12, radius }: { width?: number \| string; height?: number; radius?: number })` |
 | `BannerVariant` | 页面内提示，不是弹窗。variant： - inline（默认）：原有色块，用于弹窗内与 AI 建议。 - status：对象的当前状态说明，一行色点 + 短文字，放在标题下方，不染整块背景。 - notice：动手前必须看清的阻断或风险，白底、左侧细色条，保留在原位。 | `type BannerVariant = 'inline' \| 'status' \| 'notice';` |
@@ -123,7 +123,7 @@
 | 导出 | 说明 | Props / 签名 |
 |---|---|---|
 | `MistDensityContext` | — | — |
-| `Column` | — | `type Column<T> = { key: string; header: React.ReactNode; width?: string; align?: 'left' \| 'right'; render: (row: T, index: number) => React.ReactNode; sortValue?: (row: T) => string \| number \| null \| undefined; hideOnMobile?: boolean; };` |
+| `Column` | — | `type Column<T> = { key: string; header: React.ReactNode; width?: string; align?: 'left' \| 'right'; render: (row: T, index: number) => React.ReactNode; preserveCell?: boolean; sortValue?: (row: T) => string \| number \| null \| undefined; hideOnMobile?: boolean; };` |
 | `DataTableSort` | — | `type DataTableSort = { key: string; dir: 'asc' \| 'desc' };` |
 | `DataTableProps` | — | `type DataTableProps<T> = { columns: Column<T>[]; rows: T[]; rowKey: (row: T) => string; selectedKey?: string \| null; onRowClick?: (row: T) => void; onRowDoubleClick?: (row: T) => void; density?: 'compact' \| 'default' \| 'comfy'; empty?: React.ReactNode; footer?: React.ReactNode; loading?: boolean; minWidth?: number; ariaLabel?: string; sort?: DataTableSort \| null; onSortChange?: (next: DataTableSort \| null) => void; sortRowsExternally?: boolean; };` |
 | `rowEventFromControl` | — | `(event: React.SyntheticEvent<HTMLElement>): boolean` |
@@ -150,7 +150,7 @@
 | `TaskList` | 待办列表：时间 / 标题+来源 / 状态 / 参与人 / 箭头。 | `({ items, onOpen }: { items: TaskItem[]; onOpen: (t: TaskItem) => void })` |
 | `WeekStrip` | 周条 | `({ days, value, onChange }: { days: Array<{ key: string; weekday: string; day: number; dots: number }>; value: string; onChange: (k: string) => void })` |
 | `Agenda` | 日程列表。tone: 默认强调色 / ai 紫藤 / mute 灰 / warn 黄 | `({ events }: { events: Array<{ time: string; title: React.ReactNode; meta?: React.ReactNode; tone?: 'ai' \| 'mute' \| 'warn' }> })` |
-| `IdentityHeader` | 详情页身份行：缩略图 + 元信息 + 大标题 + 右侧关键人/日期/状态。 | `({ thumb, meta, title, facts, actions }: { thumb?: React.ReactNode; meta?: React.ReactNode[]; title: React.ReactNode; facts?: Array<{ label: React.ReactNode; value: React.ReactNode }>; actions?: React.ReactNode })` |
+| `IdentityHeader` | 详情页身份行：缩略图 + 元信息 + 大标题 + 右侧关键人/日期/状态。 | `({ thumb, meta, title, preserveTitle = false, facts, actions }: { thumb?: React.ReactNode; meta?: React.ReactNode[]; title: React.ReactNode; preserveTitle?: boolean; facts?: Array<{ label: React.ReactNode; value: React.ReactNode }>; actions?: React.ReactNode })` |
 | `Stepper` | 阶段步进条（横向）：done 浅色勾、now 实心强调色、todo 灰、blocked 红。 | `({ steps, onSelect, ariaLabel = '阶段' }: { steps: Array<{ label: string; state: StepState; caption?: string }>; onSelect?: (index: number) => void; ariaLabel?: string })` |
 | `VerticalSteps` | 竖向步骤（创建向导、设置分区导航）。 | `({ steps, current, onSelect, mode = 'step', ariaLabel }: { steps: Array<{ id: string; label: string; done?: boolean; icon?: LucideIcon; guideKey?: string; guideLabel?: string }>; current: string; onSelect: (id: string) => void; mode?: 'step' \| 'page'; ariaLabel?: string })` |
 | `FlowSteps` | 流程节点（订单履约 / 出运 / 审批链）。 | `({ nodes }: { nodes: Array<{ label: string; caption?: string; icon: LucideIcon; state: StepState }> })` |
@@ -160,7 +160,7 @@
 | `Measurement` | — | `type Measurement = { point: string; standard: number; actual: number; tolerance: number };` |
 | `MeasurementTable` | QC 测量事实：标准 / 实测 / 公差条 / 偏差；超半公差提示关注，超出提示偏差。支持零公差和逐行不同公差；不推导总体 QC 结论。 | `({ rows, unit = 'cm' }: { rows: Measurement[]; unit?: string })` |
 | `SummaryNumbers` | — | `({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; tone?: Tone }> })` |
-| `RelatedList` | 关联对象列表（详情页右栏）。 | `({ items }: { items: Array<{ icon: LucideIcon; title: React.ReactNode; sub?: React.ReactNode; onClick?: () => void }> })` |
+| `RelatedList` | 关联对象列表（详情页右栏）。 | `({ items }: { items: Array<{ icon: LucideIcon; title: React.ReactNode; sub?: React.ReactNode; preserveSub?: boolean; onClick?: () => void }> })` |
 | `VersionPicker` | 版本选择（R1-A-1 / R2-A-2…）。 | `({ versions, value, onChange }: { versions: string[]; value: string; onChange: (v: string) => void })` |
 | `ObjectStage` | 商品展台（抠图 + 浅色舞台）。 | `({ src, alt, preserveAlt = false, size, topLeft, topRight, caption, preserveCaption = false }: { src: string; alt: string; preserveAlt?: boolean; size?: 'md' \| 'lg'; topLeft?: React.ReactNode; topRight?: React.ReactNode; caption?: React.ReactNode; preserveCaption?: boolean })` |
 | `SummaryBar` | 单据汇总条（订单/发票/核销页顶部的 3–4 个大数字）。 | `({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; unit?: React.ReactNode; hint?: React.ReactNode; preserveHint?: boolean; hintTone?: Tone }> })` |

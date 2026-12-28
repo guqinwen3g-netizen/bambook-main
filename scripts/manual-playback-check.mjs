@@ -853,8 +853,15 @@ export async function runPlaybackCheck(argv = process.argv.slice(2)) {
       const reportFile = path.join(OUT, 'batch-report.json');
       fs.writeFileSync(reportFile, JSON.stringify(batchReport, null, 2) + '\n');
 
+      const skippedDirty = doRegister ? (batchReport.registration?.skippedDirty || []) : [];
+      if (skippedDirty.length > 0) {
+        console.error(`✗ ${skippedDirty.length} 门课程因存在未提交改动跳过登记：${skippedDirty.map(item => item.id).join(', ')}`);
+      }
       console.log(`\n${batchReport.totals.failed ? `✗ ${batchReport.totals.failed}/${total} 门未通过` : `✓ 全部 ${total} 门通过`} · 用时 ${(batchReport.durationMs / 1000).toFixed(1)}s · 报告 ${reportFile}`);
-      process.exitCode = batchReport.totals.failed || (doRegister && batchReport.registration.sharedSourcesDirty) ? 1 : 0;
+      process.exitCode = batchReport.totals.failed
+        || (doRegister && (batchReport.registration.sharedSourcesDirty || skippedDirty.length > 0))
+        ? 1
+        : 0;
       return batchReport;
     }
 

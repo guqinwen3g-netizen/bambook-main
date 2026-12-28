@@ -85,10 +85,11 @@ export function useHotkey(key: string, handler: (e: KeyboardEvent) => void, opts
   const cb = React.useRef(handler); cb.current = handler;
   React.useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229 || e.key === 'Process' || e.altKey) return;
-      if (opts.meta && !(e.metaKey || e.ctrlKey)) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key === 'Process' || e.altKey) return;
+      const hasMeta = e.metaKey || e.ctrlKey;
+      if (Boolean(opts.meta) !== hasMeta) return;
       if (!opts.meta && isEditableTarget(e.target)) return;
-      if (opts.shift && !e.shiftKey) return;
+      if (opts.shift ? !e.shiftKey : (e.shiftKey && /^[a-z]$/i.test(key))) return;
       if (e.key.toLowerCase() !== key.toLowerCase()) return;
       e.preventDefault(); cb.current(e);
     };

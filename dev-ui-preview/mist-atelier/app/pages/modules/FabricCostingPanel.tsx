@@ -2080,8 +2080,8 @@ export function FabricCostStandardsPanel() {
   };
 
   const matCols: Column<FabricCostMaterial>[] = [
-    { key: 'name', header: uiText('原料名称'), width: 'minmax(120px, 1.2fr)', render: m => m.name },
-    { key: 'spec', header: uiText('规格'), width: 'minmax(90px, 1fr)', hideOnMobile: true, render: m => m.spec || '—' },
+    { key: 'name', header: uiText('原料名称'), width: 'minmax(120px, 1.2fr)', preserveCell: true, render: m => m.name },
+    { key: 'spec', header: uiText('规格'), width: 'minmax(90px, 1fr)', hideOnMobile: true, preserveCell: true, render: m => m.spec || '—' },
     { key: 'key', header: uiText('纤维键'), width: 'minmax(96px, 0.9fr)', render: m => <Mono>{m.fiberKey}</Mono> },
     {
       key: 'special',
@@ -2469,8 +2469,8 @@ export function FabricCostStandardsPanel() {
                   empty={<EmptyState compact title={uiText('没有待导入记录')} />}
                   columns={[
                     { key: 'row', header: uiText('行号'), width: '52px', render: r => <Mono>{r.rowNumber}</Mono> },
-                    { key: 'name', header: uiText('原料名称'), width: 'minmax(108px, 1.1fr)', render: r => r.name || '—' },
-                    { key: 'spec', header: uiText('规格'), width: '88px', hideOnMobile: true, render: r => r.spec || '—' },
+                    { key: 'name', header: uiText('原料名称'), width: 'minmax(108px, 1.1fr)', preserveCell: true, render: r => r.name || '—' },
+                    { key: 'spec', header: uiText('规格'), width: '88px', hideOnMobile: true, preserveCell: true, render: r => r.spec || '—' },
                     { key: 'key', header: uiText('纤维键'), width: '96px', render: r => <Mono>{r.fiberKey || '—'}</Mono> },
                     {
                       key: 'special',
@@ -2553,7 +2553,7 @@ export function FabricCostStandardsPanel() {
                   empty={<EmptyState compact title={uiText('无导入结果')} />}
                   columns={[
                     { key: 'row', header: uiText('行号'), width: '56px', render: r => <Mono>{r.rowNumber}</Mono> },
-                    { key: 'name', header: uiText('原料名称'), render: r => r.name },
+                    { key: 'name', header: uiText('原料名称'), preserveCell: true, render: r => r.name },
                     { key: 'key', header: uiText('纤维键'), render: r => <Mono>{r.fiberKey}</Mono> },
                     {
                       key: 'price',

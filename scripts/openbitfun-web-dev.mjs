@@ -6,7 +6,15 @@ import { ensureBambookInitialThemeIntegration } from './openbitfun-initial-theme
 import { OPENBITFUN_REVISION, runtimeHealth } from './openbitfun-runtime.mjs';
 import { isCliEntry } from './lib/acceptance-selfcheck.mjs';
 
-const parents = ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:4173', 'http://127.0.0.1:4173'];
+const parents = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:3001',
+  'http://127.0.0.1:3001',
+  'http://localhost:4173',
+  'http://127.0.0.1:4173',
+  'https://bambook.sylway.cloud',
+];
 
 // Only a source-serving frontend: no credentials, filesystem RPC or business IPC.
 export async function createWebDevHost({ webRoot, port = 1422, hmrPort = 1421, configFile = path.join(webRoot, 'vite.config.ts'), cacheDir, getStatus, plugins = [] }) {
@@ -38,7 +46,7 @@ export async function createWebDevHost({ webRoot, port = 1422, hmrPort = 1421, c
           if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Referrer-Policy', 'no-referrer');
-          res.setHeader('Content-Security-Policy', `frame-ancestors 'self' ${parents.join(' ')} file:`);
+          res.setHeader('Content-Security-Policy', `frame-ancestors 'self' ${parents.join(' ')}`);
           res.setHeader('Cache-Control', 'no-store');
           if (req.url !== '/bambook/status') { next(); return; }
           const origin = req.headers.origin;

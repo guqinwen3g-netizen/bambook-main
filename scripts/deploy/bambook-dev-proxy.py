@@ -7,7 +7,7 @@ Output /etc/sing-box/config.json; local mixed proxy on 127.0.0.1:7890. Only Open
 everything else goes direct. Never prints secrets.
 Usage: bambook-dev-proxy apply | test
 """
-import base64, json, os, subprocess, sys, urllib.parse, urllib.request
+import base64, ipaddress, json, os, socket, subprocess, sys, urllib.parse, urllib.request
 
 NODES = '/etc/bambook-dev/proxy/nodes.txt'
 CONFIG = '/etc/sing-box/config.json'
@@ -102,11 +102,6 @@ def parse_url(line):
             host, _, port = hp.rpartition(':')
             port = int(port)
         o = {'type': 'shadowsocks', 'server': host, 'server_port': int(port), 'method': method, 'password': password}
-        plugin = q(params, 'plugin')
-        if plugin:
-            name, _, opts = urllib.parse.unquote(plugin).partition(';')
-            o['plugin'] = 'obfs-local' if 'obfs' in name else name
-            o['plugin_opts'] = opts
         return o
     host, port = u.hostname, u.port or 443
     user = urllib.parse.unquote(u.username or '')
@@ -162,6 +157,70 @@ def from_shadowrocket(it):
 
 ALLOWED_SINGBOX_OUTBOUND_TYPES = {'shadowsocks', 'vmess', 'vless', 'trojan', 'hysteria2', 'tuic', 'socks', 'http'}
 MAX_SUBSCRIPTION_BYTES = 1024 * 1024
+MAX_SUBSCRIPTION_REDIRECTS = 5
+
+_OUTBOUND_ALLOWED_KEYS = {
+    'shadowsocks': ('type', 'server', 'server_port', 'method', 'password', 'network', 'udp_over_tcp'),
+    'vmess': ('type', 'server', 'server_port', 'uuid', 'security', 'alter_id', 'global_padding', 'authenticated_length', 'network', 'tls', 'transport'),
+    'vless': ('type', 'server', 'server_port', 'uuid', 'flow', 'network', 'packet_encoding', 'tls', 'transport'),
+    'trojan': ('type', 'server', 'server_port', 'password', 'network', 'tls', 'transport'),
+    'hysteria2': ('type', 'server', 'server_port', 'password', 'up_mbps', 'down_mbps', 'obfs', 'network', 'tls'),
+    'tuic': ('type', 'server', 'server_port', 'uuid', 'password', 'congestion_control', 'udp_relay_mode', 'zero_rtt_handshake', 'heartbeat', 'network', 'tls'),
+    'socks': ('type', 'server', 'server_port', 'version', 'username', 'password', 'network'),
+    'http': ('type', 'server', 'server_port', 'username', 'password', 'path', 'headers', 'tls'),
+}
+
+
+def _sanitize_tls_block(raw_tls):
+    if not isinstance(raw_tls, dict):
+        return None
+    tls = {'enabled': bool(raw_tls.get('enabled', True)), 'insecure': False}
+    if isinstance(raw_tls.get('server_name'), str) and raw_tls['server_name'].strip():
+        tls['server_name'] = raw_tls['server_name'].strip()
+    if isinstance(raw_tls.get('alpn'), list) and all(isinstance(x, str) for x in raw_tls['alpn']):
+        tls['alpn'] = [x for x in raw_tls['alpn'] if x]
+    if isinstance(raw_tls.get('utls'), dict):
+        utls = raw_tls['utls']
+        if isinstance(utls.get('fingerprint'), str) and utls['fingerprint'].strip():
+            tls['utls'] = {'enabled': bool(utls.get('enabled', True)), 'fingerprint': utls['fingerprint'].strip()}
+    if isinstance(raw_tls.get('reality'), dict):
+        rel = raw_tls['reality']
+        pub = rel.get('public_key')
+        sid = rel.get('short_id', '')
+        if isinstance(pub, str) and pub.strip():
+            tls['reality'] = {'enabled': bool(rel.get('enabled', True)), 'public_key': pub.strip(), 'short_id': sid if isinstance(sid, str) else ''}
+    return tls
+
+
+def _sanitize_transport_block(raw_tr):
+    if not isinstance(raw_tr, dict):
+        return None
+    tr_type = raw_tr.get('type')
+    if tr_type not in ('ws', 'grpc', 'http', 'httpupgrade'):
+        return None
+    out = {'type': tr_type}
+    if tr_type in ('ws', 'http', 'httpupgrade') and isinstance(raw_tr.get('path'), str):
+        out['path'] = raw_tr['path']
+    if tr_type == 'ws' and isinstance(raw_tr.get('headers'), dict):
+        hdrs = {str(k): str(v) for k, v in raw_tr['headers'].items() if isinstance(k, str) and isinstance(v, str)}
+        if hdrs:
+            out['headers'] = hdrs
+    if tr_type == 'grpc' and isinstance(raw_tr.get('service_name'), str):
+        out['service_name'] = raw_tr['service_name']
+    if tr_type == 'http' and isinstance(raw_tr.get('host'), list) and all(isinstance(x, str) for x in raw_tr['host']):
+        out['host'] = list(raw_tr['host'])
+    if tr_type == 'httpupgrade' and isinstance(raw_tr.get('host'), str):
+        out['host'] = raw_tr['host']
+    return out
+
+
+def _sanitize_obfs_block(raw_obfs):
+    if not isinstance(raw_obfs, dict):
+        return None
+    if raw_obfs.get('type') != 'salamander':
+        return None
+    return {'type': 'salamander', 'password': str(raw_obfs.get('password') or '')}
+
 
 def _sanitize_singbox_outbound(ob):
     if not isinstance(ob, dict):
@@ -169,12 +228,94 @@ def _sanitize_singbox_outbound(ob):
     ob_type = ob.get('type')
     if ob_type not in ALLOWED_SINGBOX_OUTBOUND_TYPES:
         return None
-    if not isinstance(ob.get('server'), str) or not ob.get('server').strip():
+    server = ob.get('server')
+    if not isinstance(server, str) or not server.strip():
         return None
-    cleaned = dict(ob)
-    if isinstance(cleaned.get('tls'), dict):
-        cleaned['tls'] = {**cleaned['tls'], 'insecure': False}
+    try:
+        port = int(ob.get('server_port'))
+    except (TypeError, ValueError):
+        return None
+    if not (1 <= port <= 65535):
+        return None
+    allowed = _OUTBOUND_ALLOWED_KEYS[ob_type]
+    cleaned = {}
+    for key in allowed:
+        if key not in ob:
+            continue
+        val = ob[key]
+        if key == 'server':
+            cleaned['server'] = server.strip()
+        elif key == 'server_port':
+            cleaned['server_port'] = port
+        elif key == 'tls':
+            sanitized_tls = _sanitize_tls_block(val)
+            if sanitized_tls is not None:
+                cleaned['tls'] = sanitized_tls
+        elif key == 'transport':
+            sanitized_tr = _sanitize_transport_block(val)
+            if sanitized_tr is not None:
+                cleaned['transport'] = sanitized_tr
+        elif key == 'obfs':
+            sanitized_obfs = _sanitize_obfs_block(val)
+            if sanitized_obfs is not None:
+                cleaned['obfs'] = sanitized_obfs
+        elif key == 'headers':
+            if isinstance(val, dict):
+                hdrs = {str(k): str(v) for k, v in val.items() if isinstance(k, str) and isinstance(v, str)}
+                if hdrs:
+                    cleaned['headers'] = hdrs
+        elif isinstance(val, (str, int, float, bool)):
+            cleaned[key] = val
     return cleaned
+
+
+def _validate_subscription_url(url):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != 'https':
+        raise ValueError('Subscription URL must use https://')
+    host = (parsed.hostname or '').strip().lower()
+    if not host or host in ('localhost', 'localhost.localdomain') or host.endswith('.local'):
+        raise ValueError(f'Subscription host not allowed: {host!r}')
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f'Failed to resolve subscription host {host!r}: {exc}') from exc
+    if not infos:
+        raise ValueError(f'No IP resolved for subscription host {host!r}')
+    for info in infos:
+        ip_str = info[4][0].split('%', 1)[0]
+        ip = ipaddress.ip_address(ip_str)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            raise ValueError(f'Subscription host resolves to disallowed IP: {ip_str}')
+
+
+class _StrictHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, max_redirects=MAX_SUBSCRIPTION_REDIRECTS):
+        super().__init__()
+        self._max_redirects = max_redirects
+        self._redirects = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._redirects += 1
+        if self._redirects > self._max_redirects:
+            raise ValueError('Too many redirects while fetching subscription')
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_subscription_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def fetch_subscription(url):
+    _validate_subscription_url(url)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _StrictHttpsRedirectHandler(),
+    )
+    req = urllib.request.Request(url, headers={'User-Agent': 'Shadowrocket'})
+    with opener.open(req, timeout=30) as resp:
+        raw_body = resp.read(MAX_SUBSCRIPTION_BYTES + 1)
+    if len(raw_body) > MAX_SUBSCRIPTION_BYTES:
+        raise ValueError('Subscription response exceeds 1 MiB limit')
+    return raw_body.decode('utf-8', 'replace').strip()
 
 def from_json(data):
     if isinstance(data, dict) and isinstance(data.get('outbounds'), list):
@@ -204,14 +345,7 @@ def load_nodes():
         return from_json(json.loads(raw))
     lines = [l.strip() for l in raw.splitlines() if l.strip() and not l.startswith('#')]
     if len(lines) == 1 and lines[0].startswith(('http://', 'https://')):
-        if not lines[0].startswith('https://'):
-            raise ValueError('Subscription URL must use https://')
-        req = urllib.request.Request(lines[0], headers={'User-Agent': 'Shadowrocket'})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            raw_body = resp.read(MAX_SUBSCRIPTION_BYTES + 1)
-        if len(raw_body) > MAX_SUBSCRIPTION_BYTES:
-            raise ValueError('Subscription response exceeds 1 MiB limit')
-        body = raw_body.decode('utf-8', 'replace').strip()
+        body = fetch_subscription(lines[0])
         if body[:1] in '[{':
             return from_json(json.loads(body))
         lines = [l.strip() for l in (body if '://' in body else b64d(body)).splitlines() if '://' in l]
@@ -260,12 +394,29 @@ PROXY_ENV = {'HTTPS_PROXY': f'http://127.0.0.1:{LISTEN_PORT}', 'HTTP_PROXY': f'h
 
 def enable_backend_proxy():
     """Point both backend services at the local proxy (only after a node is configured); idempotent."""
-    lines = open(BACKEND_ENV, encoding='utf-8').read().splitlines()
-    keys = {l.split('=', 1)[0] for l in lines if '=' in l}
+    with open(BACKEND_ENV, encoding='utf-8') as f:
+        raw = f.read()
+    lines = raw.splitlines()
+    keys = {l.split('=', 1)[0].strip() for l in lines if '=' in l and not l.lstrip().startswith('#')}
     missing = [f'{k}={v}' for k, v in PROXY_ENV.items() if k not in keys]
     if missing:
-        with open(BACKEND_ENV, 'a', encoding='utf-8') as f:
-            f.write('# OpenAI egress via local sing-box (bambook-dev-proxy)\n' + '\n'.join(missing) + '\n')
+        prefix = '' if (not raw or raw.endswith('\n')) else '\n'
+        updated = raw + prefix + '# OpenAI egress via local sing-box (bambook-dev-proxy)\n' + '\n'.join(missing) + '\n'
+        mode = os.stat(BACKEND_ENV).st_mode & 0o777
+        tmp = f'{BACKEND_ENV}.tmp.{os.getpid()}'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(updated)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, BACKEND_ENV)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     for unit in ('bambook-dev.service', 'bambook-dev-mist.service'):
         subprocess.run(['systemctl', 'restart', unit], check=True)
     print('backend services restarted with the local proxy')

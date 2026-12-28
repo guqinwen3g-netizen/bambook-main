@@ -10,6 +10,8 @@
  * 不引入第三方依赖（项目无 express-rate-limit）。
  */
 
+import { createHash } from 'node:crypto';
+
 export type LoginRateLimitVerdict =
   | { blocked: false }
   | { blocked: true; retryAfterMs: number };
@@ -43,6 +45,12 @@ export type LoginRateLimiterOptions = {
 const DEFAULT_WINDOW_MS = 15 * 60 * 1000;
 const DEFAULT_MAX_FAILURES = 5;
 const DEFAULT_MAX_KEYS = 20_000;
+const MAX_RAW_KEY_BYTES = 256;
+
+function normalizeRateLimitKey(rawKey: string): string {
+  if (Buffer.byteLength(rawKey, 'utf8') <= MAX_RAW_KEY_BYTES) return rawKey;
+  return `sha256:${createHash('sha256').update(rawKey, 'utf8').digest('hex')}`;
+}
 
 export function createLoginRateLimiter(options: LoginRateLimiterOptions = {}): LoginRateLimiter {
   const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
@@ -102,11 +110,13 @@ export function createLoginRateLimiter(options: LoginRateLimiterOptions = {}): L
   if (typeof sweep.unref === 'function') sweep.unref();
 
   return {
-    check(key) {
+    check(rawKey) {
+      const key = normalizeRateLimitKey(rawKey);
       const at = now();
       return verdictOf(prune(key, at), at);
     },
-    recordFailure(key) {
+    recordFailure(rawKey) {
+      const key = normalizeRateLimitKey(rawKey);
       const at = now();
       const kept = prune(key, at);
       kept.push(at);
@@ -118,8 +128,8 @@ export function createLoginRateLimiter(options: LoginRateLimiterOptions = {}): L
       evictIfNeeded(at, key);
       return verdictOf(bounded, at);
     },
-    reset(key) {
-      failures.delete(key);
+    reset(rawKey) {
+      failures.delete(normalizeRateLimitKey(rawKey));
     },
     size() {
       return failures.size;

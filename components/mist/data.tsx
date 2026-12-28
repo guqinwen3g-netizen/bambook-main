@@ -15,6 +15,8 @@ export type Column<T> = {
   width?: string;
   align?: 'left' | 'right';
   render: (row: T, index: number) => React.ReactNode;
+  /** 为 true 时跳过单元格级 uiText() 翻译（用于客户名、供应商名、原料名、单号等真实业务实体文本） */
+  preserveCell?: boolean;
   /** 提供则表头可点击排序 */
   sortValue?: (row: T) => string | number | null | undefined;
   /** 窄屏(≤760)或表格自身放不下全部列时优先隐藏该列（次要列） */
@@ -265,7 +267,7 @@ export function DataTable<T>({
                 (onRowDoubleClick ?? onRowClick)(r);
               }
             } : undefined}>
-            {columns.map((c, ci) => <div key={c.key} role="cell" className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci} data-label={columnLabels[ci]} style={{ minWidth: 0 }}>{uiText(c.render(r, i))}</div>)}
+            {columns.map((c, ci) => <div key={c.key} role="cell" className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci} data-label={columnLabels[ci]} style={{ minWidth: 0 }}>{c.preserveCell ? c.render(r, i) : uiText(c.render(r, i))}</div>)}
           </div>
         );
       })}

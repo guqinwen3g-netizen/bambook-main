@@ -82,8 +82,24 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
     }
   }
 
-  async function loadActive(email: string, purpose: VerificationPurpose) {
-    return prisma.userVerificationCode.findUnique({
+  const inFlightIssue = new Map<string, Promise<unknown>>();
+  async function withIssueLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = inFlightIssue.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>(resolve => { release = resolve; });
+    const tail = prev.then(() => current, () => current);
+    inFlightIssue.set(key, tail);
+    try {
+      await prev.catch(() => undefined);
+      return await fn();
+    } finally {
+      release();
+      if (inFlightIssue.get(key) === tail) inFlightIssue.delete(key);
+    }
+  }
+
+  async function loadActive(db: Pick<PrismaClient, 'userVerificationCode'>, email: string, purpose: VerificationPurpose) {
+    return db.userVerificationCode.findUnique({
       where: { email_purpose: { email: email.toLowerCase(), purpose } },
     });
   }
@@ -91,78 +107,89 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
   return {
     async issueCode(email, purpose): Promise<IssueResult> {
       const mail = email.toLowerCase();
-      const now = clock();
       const k = historyKey(mail, purpose);
-      const existing = await loadActive(mail, purpose);
-      let recentTimestamps = pruneHistory(k, now);
+      return withIssueLock(k, async () => {
+        const execute = async (db: any): Promise<IssueResult> => {
+          if (typeof db.$queryRaw === 'function') {
+            await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${k}, 85))`;
+          }
+          const now = clock();
+          const existing = await loadActive(db, mail, purpose);
+          let recentTimestamps = pruneHistory(k, now);
 
-      // 若进程刚重启导致内存窗口为空，但库内已有 1 小时内发送记录，将其纳入窗口计数
-      if (recentTimestamps.length === 0 && existing && now - existing.issuedAt.getTime() < HOUR_MS) {
-        recentTimestamps = [existing.issuedAt.getTime()];
-        hourlyHistory.set(k, recentTimestamps);
-      }
+          // 若进程刚重启导致内存窗口为空，但库内已有 1 小时内发送记录，将其纳入窗口计数
+          if (recentTimestamps.length === 0 && existing && now - existing.issuedAt.getTime() < HOUR_MS) {
+            recentTimestamps = [existing.issuedAt.getTime()];
+            hourlyHistory.set(k, recentTimestamps);
+          }
 
-      const dbIssuedAt = existing ? existing.issuedAt.getTime() : 0;
-      const memIssuedAt = recentTimestamps.length > 0 ? recentTimestamps[recentTimestamps.length - 1] : 0;
-      const lastIssuedAt = Math.max(dbIssuedAt, memIssuedAt);
+          const dbIssuedAt = existing ? existing.issuedAt.getTime() : 0;
+          const memIssuedAt = recentTimestamps.length > 0 ? recentTimestamps[recentTimestamps.length - 1] : 0;
+          const lastIssuedAt = Math.max(dbIssuedAt, memIssuedAt);
 
-      if (lastIssuedAt > 0 && now - lastIssuedAt < cooldownMs) {
-        const retryAfterMs = cooldownMs - (now - lastIssuedAt);
-        return {
-          ok: false,
-          error: 'COOLDOWN',
-          message: `验证码已发送，请 ${Math.ceil(retryAfterMs / 1000)} 秒后再试。`,
-          retryAfterMs,
+          if (lastIssuedAt > 0 && now - lastIssuedAt < cooldownMs) {
+            const retryAfterMs = cooldownMs - (now - lastIssuedAt);
+            return {
+              ok: false,
+              error: 'COOLDOWN',
+              message: `验证码已发送，请 ${Math.ceil(retryAfterMs / 1000)} 秒后再试。`,
+              retryAfterMs,
+            };
+          }
+
+          if (recentTimestamps.length >= maxPerHour) {
+            const oldest = recentTimestamps[0];
+            const retryAfterMs = oldest !== undefined ? Math.max(oldest + HOUR_MS - now, 1000) : HOUR_MS;
+            return {
+              ok: false,
+              error: 'RATE_LIMITED',
+              message: `已达每小时最多 ${maxPerHour} 次发送上限，请稍后再试。`,
+              retryAfterMs,
+            };
+          }
+
+          const code = generateCode();
+          const issuedAtDate = new Date(now);
+          const expiresAtDate = new Date(now + codeTtlMs);
+          // upsert：同邮箱同用途覆盖（语义=旧码立即作废）
+          await db.userVerificationCode.upsert({
+            where: { email_purpose: { email: mail, purpose } },
+            create: {
+              id: `vcode__${now.toString(36)}${crypto.randomBytes(3).toString('hex')}`,
+              email: mail,
+              purpose,
+              codeHash: hashCode(code),
+              issuedAt: issuedAtDate,
+              expiresAt: expiresAtDate,
+            },
+            update: {
+              codeHash: hashCode(code),
+              issuedAt: issuedAtDate,
+              expiresAt: expiresAtDate,
+              attempts: 0,
+              consumedAt: null,
+            },
+          });
+
+          const nextHistory = [...recentTimestamps, now].slice(-maxPerHour);
+          hourlyHistory.delete(k);
+          hourlyHistory.set(k, nextHistory);
+          evictHistoryIfNeeded(now, k);
+
+          return { ok: true, code, expiresAt: expiresAtDate, cooldownMs };
         };
-      }
-
-      if (recentTimestamps.length >= maxPerHour) {
-        const oldest = recentTimestamps[0];
-        const retryAfterMs = oldest !== undefined ? Math.max(oldest + HOUR_MS - now, 1000) : HOUR_MS;
-        return {
-          ok: false,
-          error: 'RATE_LIMITED',
-          message: `已达每小时最多 ${maxPerHour} 次发送上限，请稍后再试。`,
-          retryAfterMs,
-        };
-      }
-
-      const code = generateCode();
-      const issuedAtDate = new Date(now);
-      const expiresAtDate = new Date(now + codeTtlMs);
-      // upsert：同邮箱同用途覆盖（语义=旧码立即作废）
-      await prisma.userVerificationCode.upsert({
-        where: { email_purpose: { email: mail, purpose } },
-        create: {
-          id: `vcode__${now.toString(36)}${crypto.randomBytes(3).toString('hex')}`,
-          email: mail,
-          purpose,
-          codeHash: hashCode(code),
-          issuedAt: issuedAtDate,
-          expiresAt: expiresAtDate,
-        },
-        update: {
-          codeHash: hashCode(code),
-          issuedAt: issuedAtDate,
-          expiresAt: expiresAtDate,
-          attempts: 0,
-          consumedAt: null,
-        },
+        if (typeof (prisma as any).$transaction === 'function') {
+          return (prisma as any).$transaction((tx: any) => execute(tx));
+        }
+        return execute(prisma);
       });
-
-      const nextHistory = [...recentTimestamps, now].slice(-maxPerHour);
-      hourlyHistory.delete(k);
-      hourlyHistory.set(k, nextHistory);
-      evictHistoryIfNeeded(now, k);
-
-      return { ok: true, code, expiresAt: expiresAtDate, cooldownMs };
     },
 
     async verifyCode(email, code, purpose): Promise<VerifyResult> {
       const mail = email.toLowerCase();
       const now = clock();
       const nowDate = new Date(now);
-      const entry = await loadActive(mail, purpose);
+      const entry = await loadActive(prisma, mail, purpose);
       if (!entry || entry.consumedAt) {
         return { ok: false, error: 'CODE_NOT_FOUND', message: '请先发送验证码。' };
       }
@@ -209,7 +236,7 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
         });
         if (!reserved || reserved.count !== 1) {
           // 注意：此处并发失败分支不主动删行，避免误删正持最后 1 个合法名额进入 deleteMany 的正确请求。
-          const latest = await loadActive(mail, purpose);
+          const latest = await loadActive(prisma, mail, purpose);
           if (!latest || latest.consumedAt || latest.id !== entry.id || latest.codeHash !== entry.codeHash) {
             return { ok: false, error: 'CODE_NOT_FOUND', message: '验证码无效或已使用，请重新发送。' };
           }
@@ -274,7 +301,7 @@ export function createDbVerificationStore(options: DbVerificationStoreOptions): 
     },
 
     async hasActiveCode(email, purpose): Promise<boolean> {
-      const entry = await loadActive(email.toLowerCase(), purpose);
+      const entry = await loadActive(prisma, email.toLowerCase(), purpose);
       return !!entry && !entry.consumedAt && entry.expiresAt.getTime() > clock();
     },
   };

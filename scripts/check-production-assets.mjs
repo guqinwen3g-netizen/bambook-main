@@ -27,8 +27,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_ENTRIES = [
-  'https://bambook.jiangsupanda.com/',
-  'https://jiangsupanda.com/bambook/api/app/',
+  'https://bambook.sylway.cloud/',
 ];
 const TIMEOUT = Number(process.env.ASSET_TIMEOUT_MS || 12000);
 /** 本地 public/ 目录（内容比对的基准） */
@@ -109,24 +108,34 @@ const MAX_COMPARE_BYTES = 1024 * 1024; // 只比对 ≤1MB 的文件
 async function compareContent(entry, relPaths) {
   const stale = [];
   const skipped = [];
+  const errors = [];
   for (const rel of relPaths) {
     // `assets/` 是 content-hash 命名 ⇒ 同名即同内容，无需比对
     if (rel.startsWith('assets/')) continue;
     let local;
-    try { local = fs.readFileSync(path.join(LOCAL_PUBLIC, rel)); } catch { continue; }
+    try { local = fs.readFileSync(path.join(LOCAL_PUBLIC, rel)); } catch (err) {
+      errors.push(`${rel}（本地读取失败：${String(err?.message ?? err).slice(0, 80)}）`);
+      continue;
+    }
     if (local.length > MAX_COMPARE_BYTES) { skipped.push(rel); continue; }
     let remote;
     try {
       const r = await fetch(new URL(encodePath(rel), entry).toString(), { signal: AbortSignal.timeout(TIMEOUT) });
-      if (r.status !== 200) continue; // 取不到 ⇒ 由「存在性」检查负责报，这里不重复
+      if (r.status !== 200) {
+        errors.push(`${rel}（远端 HTTP ${r.status}）`);
+        continue;
+      }
       remote = Buffer.from(await r.arrayBuffer());
-    } catch { continue; }
+    } catch (err) {
+      errors.push(`${rel}（远端拉取失败：${String(err?.message ?? err).slice(0, 80)}）`);
+      continue;
+    }
     // 大小不同 ⇒ 增量判据会判「已变」⇒ 会被上传，不是陈旧（存在性检查也覆盖不到这种情况，但这里只报陈旧）
     if (remote.length === local.length && !remote.equals(local)) {
       stale.push(`${rel}（大小同为 ${local.length}B，内容不同）`);
     }
   }
-  return { stale, skipped };
+  return { stale, skipped, errors };
 }
 
 /**
@@ -208,11 +217,13 @@ for (const entry of ENTRIES) {
   else console.log('  ✓ 本地清单在生产上全部可取');
 
   // ★★ 内容新鲜度：抓「大小相同但内容不同」的**静默陈旧**（见 compareContent 头注释）
-  const { stale, skipped } = await compareContent(entry, localFiles);
-  console.log(`  内容比对（≤${(MAX_COMPARE_BYTES / 1024 / 1024).toFixed(0)}MB，跳过 ${skipped.length} 个大文件）→ 陈旧 ${stale.length}`);
+  const { stale, skipped, errors: compareErrors } = await compareContent(entry, localFiles);
+  console.log(`  内容比对（≤${(MAX_COMPARE_BYTES / 1024 / 1024).toFixed(0)}MB，跳过 ${skipped.length} 个大文件）→ 陈旧 ${stale.length} · 异常 ${compareErrors.length}`);
   for (const s of stale.slice(0, 12)) console.log(`    ✗ 陈旧：${s}`);
+  for (const e of compareErrors.slice(0, 12)) console.log(`    ✗ 比对异常：${e}`);
   if (stale.length) { anyFail = true; console.log('    ⚠️ 陈旧 = 增量跳过判据（只比 size）漏掉了「同大小但内容已变」⇒ 需手工重传该文件'); }
-  else console.log('  ✓ 无静默陈旧（抽样范围内）');
+  if (compareErrors.length) { anyFail = true; }
+  if (!stale.length && !compareErrors.length) console.log('  ✓ 无静默陈旧（抽样范围内）');
 }
 
 console.log(anyFail ? '\n❌ 有资源取不到（疑似部署丢文件）' : '\n✅ 全部入口的同源资源均可取');

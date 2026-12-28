@@ -58,6 +58,8 @@ import { platformProviders, type PlatformApiProvider, type PlatformProviderStore
 import { aiFetch } from './outboundProxy';
 import { readResponseTextLimited, ResponseBodyTooLargeError } from './ioHelpers';
 import { normalizeJsonModeText } from '../shared/jsonExtract';
+import { logger } from '../lib/logger';
+import { formatSafeErrorWithUrls } from '../mist/redactLogError';
 
 const DEFAULT_LLM_BASE_URL = 'https://ark.cn-beijing.volces.com/api/coding/v3';
 const DEFAULT_LLM_MODEL = 'ark-code-latest';
@@ -95,7 +97,13 @@ const platformConfig = (p: PlatformApiProvider): LlmProviderConfig => ({ id: 'pl
  * 为空时调用方据此报"未配置"。
  */
 export function resolveLlmProviderChain(store: Pick<PlatformProviderStore, 'chain'> = platformProviders()): LlmProviderConfig[] {
-  return [...store.chain().flatMap(step => step.kind === 'api' ? [platformConfig(step.provider)] : []), ...resolveEnvProviderChain()];
+  let platformSteps: LlmProviderConfig[] = [];
+  try {
+    platformSteps = store.chain().flatMap(step => step.kind === 'api' ? [platformConfig(step.provider)] : []);
+  } catch (err) {
+    logger.warn('[LLM] 平台模型提供商配置读取失败，降级至环境变量兜底链', { error: formatSafeErrorWithUrls(err) });
+  }
+  return [...platformSteps, ...resolveEnvProviderChain()];
 }
 
 /**
@@ -417,12 +425,26 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
   const streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS;
   return async function complete(input: LlmCompletionInput): Promise<string> {
     const subscriptions = options.subscriptions ?? codexSubscriptions();
+    let platformSteps: Array<{ kind: 'subscription' } | { kind: 'api'; provider: LlmProviderConfig }> = [];
+    try {
+      platformSteps = (options.platformProviders ?? platformProviders()).chain().map(step => step.kind === 'subscription' ? step : { kind: 'api' as const, provider: platformConfig(step.provider) });
+    } catch (err) {
+      logger.warn('[LLM] 平台模型链读取异常，降级使用环境变量模型链', { error: formatSafeErrorWithUrls(err) });
+    }
     const steps = [
-      ...(options.platformProviders ?? platformProviders()).chain().map(step => step.kind === 'subscription' ? step : { kind: 'api' as const, provider: platformConfig(step.provider) }),
+      ...platformSteps,
       ...resolveEnvProviderChain().map(provider => ({ kind: 'api' as const, provider })),
     ];
     const profile = options.platformProfile;
-    const available = (step: typeof steps[number]) => step.kind === 'api' || (!!profile && subscriptions.isConnected(PLATFORM_SUBJECT));
+    let subscriptionConnected = false;
+    if (profile) {
+      try {
+        subscriptionConnected = subscriptions.isConnected(PLATFORM_SUBJECT);
+      } catch (err) {
+        logger.warn('[LLM] 平台订阅凭据检查异常，已跳过订阅槽位并继续故障转移', { error: formatSafeErrorWithUrls(err) });
+      }
+    }
+    const available = (step: typeof steps[number]) => step.kind === 'api' || subscriptionConnected;
     const availableSteps = steps.filter(available);
     const allCircuitsOpen = availableSteps.length > 0 && availableSteps.every(step => isCircuitOpen(circuitKeyOf(step)));
     let halfOpenKey: string | undefined;

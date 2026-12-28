@@ -143,8 +143,8 @@ export function IconButton({ icon, label, preserveLabel = false, size = 'md', do
   );
 }
 
-export function TextLink({ icon, iconRight, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon?: LucideIcon; iconRight?: LucideIcon }) {
-  return <button type="button" className="mist-link" {...rest}>{icon && <Icon icon={icon} size="xs" />}{uiText(children)}{iconRight && <Icon icon={iconRight} size="xs" />}</button>;
+export function TextLink({ icon, iconRight, preserveLabel = false, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon?: LucideIcon; iconRight?: LucideIcon; preserveLabel?: boolean }) {
+  return <button type="button" className="mist-link" {...rest}>{icon && <Icon icon={icon} size="xs" />}{preserveLabel ? children : uiText(children)}{iconRight && <Icon icon={iconRight} size="xs" />}</button>;
 }
 
 /* ───────────── Pill / Chip / Tile / Kbd ───────────── */
@@ -310,7 +310,7 @@ export function avatarInitials(name: string): string {
   }
   return Array.from(trimmed)[0] || '';
 }
-export function Avatar({ name, preserveAlt = false, src, tone, size, identityKey }: { name: string; preserveAlt?: boolean; src?: string | null; tone?: Tone; size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'; identityKey?: string }) {
+export function Avatar({ name, preserveAlt = true, src, tone, size, identityKey }: { name: string; preserveAlt?: boolean; src?: string | null; tone?: Tone; size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'; identityKey?: string }) {
   const safeName = typeof name === 'string' ? name : '';
   const person = useAvatarPerson(safeName, identityKey);
   const source = src === undefined ? person?.src : src;
@@ -393,7 +393,7 @@ export function ObjectCell({ thumb, name, meta }: { thumb?: React.ReactNode; nam
     </div>
   );
 }
-export const Mono = ({ children, preserve = false, className, style }: { children: React.ReactNode; preserve?: boolean; className?: string; style?: React.CSSProperties }) => <span className={cx('mist-mono', className)} style={style}>{preserve ? children : uiText(children)}</span>;
+export const Mono = ({ children, preserve = true, className, style }: { children: React.ReactNode; preserve?: boolean; className?: string; style?: React.CSSProperties }) => <span className={cx('mist-mono', className)} style={style}>{preserve ? children : uiText(children)}</span>;
 
 /* ───────────── Empty / Skeleton / Banner ───────────── */
 export function EmptyState({ icon, title, preserveTitle = false, description, preserveDescription = false, action, compact }: { icon?: LucideIcon; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; preserveDescription?: boolean; action?: React.ReactNode; compact?: boolean }) {

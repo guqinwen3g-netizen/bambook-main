@@ -372,6 +372,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 
 /* ── 浮层（唯一允许阴影的地方）── */
 .mist-scrim { position: fixed; inset: 0; background: var(--mist-scrim); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); z-index: var(--mist-z-overlay); animation: mist-fade .25s both; }
+.mist-dialog ~ .mist-scrim, .mist-drawer ~ .mist-scrim, .mist-palette ~ .mist-scrim { z-index: calc(var(--mist-z-overlay) + 2); }
 @keyframes mist-fade { from { opacity: 0; } }
 .mist-palette, .mist-drawer, .mist-dialog, .mist-menu { background: var(--mist-overlay-bg); backdrop-filter: blur(24px) saturate(1.2); -webkit-backdrop-filter: blur(24px) saturate(1.2); box-shadow: var(--mist-shadow-overlay); color: var(--mist-ink); }
 .mist-palette { position: fixed; left: 50%; top: 14vh; top: 14dvh; transform: translateX(-50%); width: min(640px, calc(92vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px))); z-index: calc(var(--mist-z-overlay) + 2); border-radius: var(--mist-r-card); overflow: hidden; animation: mist-pop .3s var(--mist-ease) both; }

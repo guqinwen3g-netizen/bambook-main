@@ -11,7 +11,16 @@ export const WORKBENCH_URL = 'http://127.0.0.1:1422';
 // must retain the resource guard below. This switch remains an emergency stop.
 export const OPENBITFUN_SUSPENDED = false;
 const SUSPENSION_ERROR = 'Agent 集成已暂停：内存异常正在排查。';
-const ALLOWED_PARENTS = new Set(['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:4173', 'http://127.0.0.1:4173']);
+const ALLOWED_PARENT_LIST = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:3001',
+  'http://127.0.0.1:3001',
+  'http://localhost:4173',
+  'http://127.0.0.1:4173',
+  'https://bambook.sylway.cloud',
+];
+const ALLOWED_PARENTS = new Set(ALLOWED_PARENT_LIST);
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.wasm': 'application/wasm' };
 
 const execFileAsync = promisify(execFile);
@@ -160,7 +169,7 @@ export async function createWorkbenchHost({ webRoot, getStatus, port = 1422 }) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self' http://127.0.0.1:8080 ws://127.0.0.1:8080; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self' http://localhost:3000 http://127.0.0.1:3000 http://localhost:4173 http://127.0.0.1:4173 file:");
+    res.setHeader('Content-Security-Policy', `default-src 'self' http://127.0.0.1:8080 ws://127.0.0.1:8080; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self' ${ALLOWED_PARENT_LIST.join(' ')}`);
     res.setHeader('Cache-Control', 'no-store');
     if (req.url === '/bambook/status') {
       const origin = req.headers.origin;

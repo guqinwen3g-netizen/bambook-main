@@ -23,10 +23,11 @@ import {
 
 const SYNC_SRC = readFileSync(new URL('../entities/sync.ts', import.meta.url), 'utf8');
 
-/** 从 sync.ts 里抽出所有 type 字面量（ownerType / targetType 两种写法 ✓） */
+/** 从 sync.ts 里抽出所有 type 字面量（ownerType / targetType / buildEntitySyncOps 三种写法 ✓） */
 function typesInSync(): Set<string> {
   const out = new Set<string>();
   for (const m of SYNC_SRC.matchAll(/(?:ownerType|targetType):\s*'([^']+)'/g)) out.add(m[1]);
+  for (const m of SYNC_SRC.matchAll(/buildEntitySyncOps\(\s*[^,]+,\s*'([^']+)'/g)) out.add(m[1]);
   return out;
 }
 

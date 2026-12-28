@@ -49,6 +49,7 @@ for (const m of models) {
 console.log(`══ 引用完整性检查（${relations.length} 条关系）══\n`);
 let bad = 0;
 const issues = [];
+const queryErrors = [];
 // ★ 取证计数：证明检查器**真的查了**（不是空过）—— 本仓纪律「守卫必须能咬住」
 let examined = 0, skippedEmpty = 0, skippedBig = 0, fkValuesChecked = 0, relationsChecked = 0;
 
@@ -56,8 +57,9 @@ for (const r of relations) {
   const cd = p[delegateOf(r.child)];
   const pd = p[delegateOf(r.parent)];
   if (!cd?.findMany || !pd?.count) continue;
+  const relLabel = `${r.child}.${r.fk.join('+')} → ${r.parent}.${r.refs.join('+')}`;
   let total = 0;
-  try { total = await cd.count(); } catch { continue; }
+  try { total = await cd.count(); } catch (err) { queryErrors.push(`${relLabel} count 失败: ${err?.message || err}`); continue; }
   if (total === 0) { skippedEmpty += 1; continue; }
   if (total > MAX_ROWS) { skippedBig += 1; continue; }
   relationsChecked += 1;
@@ -66,13 +68,14 @@ for (const r of relations) {
   let rows = [];
   try {
     rows = await cd.findMany({ select: Object.fromEntries(r.fk.map((f) => [f, true])), distinct: r.fk, take: 20000 });
-  } catch { continue; }
+  } catch (err) { queryErrors.push(`${relLabel} child findMany 失败: ${err?.message || err}`); continue; }
   const keys = rows.map((x) => r.fk.map((f) => x[f]));
   if (keys.length === 0) continue;
 
   // 逐个查父表是否存在（单字段外键可批量 in；复合键逐个查）
   let missing = 0;
   const samples = [];
+  let relQueryFailed = false;
   if (r.fk.length === 1) {
     const fkField = r.fk[0];
     const refField = r.refs[0];
@@ -85,38 +88,62 @@ for (const r of relations) {
       try {
         const pr = await pd.findMany({ where: { [refField]: { in: chunk } }, select: { [refField]: true } });
         for (const x of pr) found.add(x[refField]);
-      } catch { /* 字段不可查 */ }
+      } catch (err) {
+        relQueryFailed = true;
+        queryErrors.push(`${relLabel} parent findMany 失败: ${err?.message || err}`);
+        break;
+      }
     }
+    if (relQueryFailed) continue;
     for (const v of vals) if (!found.has(v)) { missing += 1; if (samples.length < 3) samples.push(`${fkField}=${v}`); }
     fkValuesChecked += vals.length;
     examined += 1;
   } else {
-    for (const k of keys.slice(0, 3000)) {
+    const nonNullKeys = keys.filter((k) => k.every((v) => v != null)).slice(0, 3000);
+    if (nonNullKeys.length === 0) continue;
+    for (const k of nonNullKeys) {
       const where = Object.fromEntries(r.refs.map((f, i) => [f, k[i]]));
-      try { const c = await pd.count({ where }); if (c === 0) { missing += 1; if (samples.length < 3) samples.push(JSON.stringify(where)); } } catch { /* ignore */ }
+      try {
+        const c = await pd.count({ where });
+        fkValuesChecked += 1;
+        if (c === 0) { missing += 1; if (samples.length < 3) samples.push(JSON.stringify(where)); }
+      } catch (err) {
+        relQueryFailed = true;
+        queryErrors.push(`${relLabel} composite count 失败: ${err?.message || err}`);
+        break;
+      }
     }
+    if (relQueryFailed) continue;
+    examined += 1;
   }
   if (missing > 0) {
     bad += 1;
-    issues.push({ rel: `${r.child}.${r.fk.join('+')} → ${r.parent}.${r.refs.join('+')}`, missing, samples });
+    issues.push({ rel: relLabel, missing, samples });
   }
 }
 
-if (issues.length === 0) {
+if (issues.length === 0 && queryErrors.length === 0) {
   console.log('✅ 无悬挂引用（所有子行外键都能在父表找到）');
 } else {
-  console.log(`❌ 发现 ${issues.length} 条关系存在悬挂引用：\n`);
-  for (const it of issues.sort((a, b) => b.missing - a.missing)) {
-    console.log(`  ${it.rel}：缺 ${it.missing} 个父行`);
-    for (const s of it.samples) console.log(`     例：${s}`);
+  if (issues.length > 0) {
+    console.log(`❌ 发现 ${issues.length} 条关系存在悬挂引用：\n`);
+    for (const it of issues.sort((a, b) => b.missing - a.missing)) {
+      console.log(`  ${it.rel}：缺 ${it.missing} 个父行`);
+      for (const s of it.samples) console.log(`     例：${s}`);
+    }
+  }
+  if (queryErrors.length > 0) {
+    console.log(`\n❌ 查询异常 ${queryErrors.length} 处（已阻止静默放行）：`);
+    for (const msg of queryErrors.slice(0, 20)) console.log(`  - ${msg}`);
   }
 }
 console.log(`\n── 取证（证明不是空过）──`);
-console.log(`  实际检查的关系数 = ${relationsChecked}（其中单字段外键 ${examined} 条已展开校验）`);
+console.log(`  实际检查的关系数 = ${relationsChecked}（其中已展开校验 ${examined} 条）`);
 console.log(`  校验过的外键取值总数 = ${fkValuesChecked}`);
 console.log(`  跳过：空子表 ${skippedEmpty} · 超 ${MAX_ROWS} 行的大表 ${skippedBig}`);
-if (relationsChecked === 0 || fkValuesChecked === 0) {
-  console.log('  ⚠️ 检查量为 0 ⇒ **本次检查是空过的，结论不可信**');
+const emptyAudit = relationsChecked === 0 || fkValuesChecked === 0;
+if (emptyAudit) {
+  console.log('  ❌ 检查量为 0 ⇒ 本次检查空过，结论不可信，返回非零退出码');
 }
 await p.$disconnect();
-process.exit(issues.length ? 1 : 0);
+process.exit(issues.length > 0 || queryErrors.length > 0 || emptyAudit ? 1 : 0);

@@ -114,30 +114,58 @@ class WebhookAlertTransport extends TransportStream {
 }
 
 
-// 自定义格式：添加 traceId 和 component 字段
+const SENSITIVE_META_KEY_RE = /^(?:password|pass|passwd|passwordhash|secret|token|accesstoken|refreshtoken|apikey|authorization|cookie|set-cookie|credentials?|privatekey|params)$/i;
+
+function sanitizeLogValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+    if (value == null) return value;
+    if (typeof value === 'string') return redactCredentials(value);
+    if (typeof value === 'number' || typeof value === 'boolean') return value;
+    if (value instanceof Error) {
+        return {
+            name: value.name,
+            message: redactCredentials(value.message || ''),
+            ...(value.stack ? { stack: redactCredentials(value.stack) } : {}),
+        };
+    }
+    if (depth >= 4 || typeof value !== 'object') return '[Object]';
+    if (seen.has(value)) return '[Circular]';
+    seen.add(value);
+    if (Array.isArray(value)) {
+        return value.slice(0, 30).map(item => sanitizeLogValue(item, depth + 1, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        out[k] = SENSITIVE_META_KEY_RE.test(k) ? '[REDACTED]' : sanitizeLogValue(v, depth + 1, seen);
+    }
+    return out;
+}
+
+// 自定义格式：添加 traceId 和 component 字段并统一脱敏凭据与敏感元数据键
 const customFormat = format.combine(
     format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss.SSS' }),
     format.errors({ stack: true }),
     format.printf(({ timestamp, level, message, traceId, component, ...meta }) => {
+        const sanitizedMeta = sanitizeLogValue(meta) as Record<string, unknown>;
         const baseLog = {
             timestamp,
             level: level.toUpperCase(),
             component: component || 'SYSTEM',
             traceId: traceId || 'N/A',
-            message,
-            ...meta
+            message: typeof message === 'string' ? redactCredentials(message) : sanitizeLogValue(message),
+            ...sanitizedMeta,
         };
         return JSON.stringify(baseLog);
     })
 );
 
-// Console 格式（更易读）
+// Console 格式（更易读，同样执行凭据脱敏）
 const consoleFormat = format.combine(
     format.colorize(),
     format.timestamp({ format: 'HH:mm:ss' }),
     format.printf(({ timestamp, level, message, component }) => {
         const comp = component ? `[${component}]` : '';
-        return `${timestamp} ${level} ${comp} ${message}`;
+        const safeMsg = typeof message === 'string' ? redactCredentials(message) : JSON.stringify(sanitizeLogValue(message));
+        return `${timestamp} ${level} ${comp} ${safeMsg}`;
     })
 );
 

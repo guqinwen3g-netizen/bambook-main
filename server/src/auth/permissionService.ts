@@ -245,13 +245,22 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     if (!user || user.status !== 'active') return null;
 
     const management = currentPlatformCompanyContext();
-    if (management) {
-      if (user.platformRole !== 'platform_admin' || management.companyId !== companyId) return null;
+    if (management && user.platformRole === 'platform_admin') {
+      if (management.companyId !== companyId) return null;
       if (!await prisma.company.findFirst({ where: { id: management.companyId }, select: { id: true } })) return null;
       return { userId, roleIds: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${management.companyId}`], legacyRoleCodes: ['owner', 'admin'], scopes: Object.keys(PERMISSION_SCOPES), businessAttributes: [], globalBusinessScope: true, authorizationLoaded: true, departmentIds: [], primaryDeptId: null, departmentSubtreeIds: [] };
     }
     if (companyId === null) {
       return { userId: user.id, roleIds: [], legacyRoleCodes: [], scopes: [], businessAttributes: [], globalBusinessScope: false, authorizationLoaded: true, departmentIds: [], primaryDeptId: null, departmentSubtreeIds: [] };
+    }
+    if (companyId && typeof (prisma as any).companyMember?.findFirst === 'function') {
+      const membership = await (prisma as any).companyMember.findFirst({
+        where: { companyId, userId, status: 'active' },
+        select: { id: true, company: { select: { status: true } } },
+      });
+      if (!membership || (membership.company && membership.company.status !== 'active')) {
+        return null;
+      }
     }
 
     const roleIds: string[] = [];

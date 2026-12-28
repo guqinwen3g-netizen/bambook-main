@@ -74,13 +74,13 @@ export function Agenda({ events }: { events: Array<{ time: string; title: React.
 /* ═════════ 详情页 ═════════ */
 
 /** 详情页身份行：缩略图 + 元信息 + 大标题 + 右侧关键人/日期/状态。 */
-export function IdentityHeader({ thumb, meta, title, facts, actions }: { thumb?: React.ReactNode; meta?: React.ReactNode[]; title: React.ReactNode; facts?: Array<{ label: React.ReactNode; value: React.ReactNode }>; actions?: React.ReactNode }) {
+export function IdentityHeader({ thumb, meta, title, preserveTitle = false, facts, actions }: { thumb?: React.ReactNode; meta?: React.ReactNode[]; title: React.ReactNode; preserveTitle?: boolean; facts?: Array<{ label: React.ReactNode; value: React.ReactNode }>; actions?: React.ReactNode }) {
   return (
     <section className="mist-idrow">
       {thumb}
       <div className="mist-idrow-ttl">
         {meta && <div className="mist-idrow-meta">{meta.map((m, i) => <React.Fragment key={i}>{i > 0 && <i />}<span>{m}</span></React.Fragment>)}</div>}
-        <h1 className="mist-h1">{uiText(title)}</h1>
+        <h1 className="mist-h1">{preserveTitle ? title : uiText(title)}</h1>
       </div>
       <div className="mist-idrow-people">{facts?.map((f, i) => <div key={i}><small>{uiText(f.label)}</small><b>{f.value}</b></div>)}{actions && <div className="mist-idrow-actions">{actions}</div>}</div>
     </section>
@@ -207,8 +207,8 @@ export function SummaryNumbers({ items }: { items: Array<{ label: React.ReactNod
 }
 
 /** 关联对象列表（详情页右栏）。 */
-export function RelatedList({ items }: { items: Array<{ icon: LucideIcon; title: React.ReactNode; sub?: React.ReactNode; onClick?: () => void }> }) {
-  return <div className="mist-related">{items.map((it, i) => <button key={i} type="button" onClick={it.onClick}><Tile icon={it.icon} /><span><b>{it.title}</b>{it.sub && <small>{uiText(it.sub)}</small>}</span><span className="mist-go"><Icon icon={ChevronRight} size="sm" /></span></button>)}</div>;
+export function RelatedList({ items }: { items: Array<{ icon: LucideIcon; title: React.ReactNode; sub?: React.ReactNode; preserveSub?: boolean; onClick?: () => void }> }) {
+  return <div className="mist-related">{items.map((it, i) => <button key={i} type="button" onClick={it.onClick}><Tile icon={it.icon} /><span><b>{it.title}</b>{it.sub && <small>{it.preserveSub ? it.sub : uiText(it.sub)}</small>}</span><span className="mist-go"><Icon icon={ChevronRight} size="sm" /></span></button>)}</div>;
 }
 
 /** 版本选择（R1-A-1 / R2-A-2…）。 */

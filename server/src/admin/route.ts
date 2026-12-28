@@ -691,13 +691,23 @@ export function createAdminRouter(options: AdminRouterOptions) {
             });
             const exclusivelyCurrentCompany =
               memberships.length > 0 &&
-              memberships.every(m => m.companyId === companyId) &&
+              memberships.every(m => m.companyId === companyId && m.status === 'suspended') &&
               existingRoles.every(ur => ur.role && ur.role.companyId === companyId);
             if (!exclusivelyCurrentCompany) {
               throw new RoleWriteRejectedError('该邮箱已被其他账号使用，请换一个邮箱。', 409, 'CROSS_TENANT_ACCOUNT_CONFLICT');
             }
             if (!actorIsOwner(req) && existingRoles.some(ur => ur.role && isSuperAdminRole(ur.role))) {
               throw new RoleWriteRejectedError('老板账号只能由老板本人维护。', 403, 'FORBIDDEN');
+            }
+            // 与 companyAccountLifecycle 对齐：已停职/离职/解雇的员工档案须经 HR 复职流程，禁止经新建账号接口绕过复职门禁。
+            if (typeof tx.employeeProfile?.findFirst === 'function') {
+              const profile = await tx.employeeProfile.findFirst({
+                where: { userId: currentExisting.id, companyId },
+                select: { employmentStatus: true },
+              });
+              if (profile && ['Suspended', 'Resigned', 'Terminated'].includes(profile.employmentStatus)) {
+                throw new RoleWriteRejectedError('该员工已离职或停职，请先在人事管理完成复职后再启用账号。', 409, 'EMPLOYMENT_RESTORATION_REQUIRED');
+              }
             }
           }
           lockedCompany = typeof tx.company?.findUnique === 'function'
@@ -743,6 +753,27 @@ export function createAdminRouter(options: AdminRouterOptions) {
         await tx.userRole.deleteMany({
           where: companyId ? { userId: created.id, role: { companyId } } : { userId: created.id },
         });
+        // 重激活时清理原岗位残留的治理指针、个人权限覆写与旧验证码，杜绝继承历史特权
+        if (existing) {
+          if (typeof tx.department?.updateMany === 'function') {
+            await tx.department.updateMany({ where: { headId: created.id, ...(companyId ? { companyId } : {}) }, data: { headId: null } });
+          }
+          if (typeof tx.team?.updateMany === 'function') {
+            await tx.team.updateMany({ where: { leaderId: created.id, ...(companyId ? { department: { companyId } } : {}) }, data: { leaderId: null } });
+          }
+          if (typeof tx.orderApprovalAuthority?.updateMany === 'function') {
+            await tx.orderApprovalAuthority.updateMany({ where: { userId: created.id, active: true, ...(companyId ? { companyId } : {}) }, data: { active: false } });
+          }
+          if (typeof tx.userPermissionOverrides?.updateMany === 'function') {
+            await tx.userPermissionOverrides.updateMany({ where: { userId: created.id, isActive: true, ...(companyId ? { companyId } : {}) }, data: { isActive: false } });
+          }
+          if (typeof tx.userVerificationCode?.deleteMany === 'function') {
+            const staleEmails = [...new Set([existing.email, email].filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.toLowerCase()))];
+            if (staleEmails.length > 0) {
+              await tx.userVerificationCode.deleteMany({ where: { email: { in: staleEmails } } });
+            }
+          }
+        }
         for (const role of resolvedRoles) await tx.userRole.create({ data: { id: `ur_${created.id}_${role.id}`, userId: created.id, roleId: role.id, departmentId: normalizedDeptId } });
         // 公司管理员新建的账号直接成为本公司成员。
         if (companyId) {
@@ -1196,6 +1227,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
           data: {
             displayName: `已抹除用户 ${id.slice(-6)}`,
             email: null,
+            avatarUrl: null,
             passwordHash: '',
             status: 'disabled',
             primaryDeptId: null,
@@ -1211,6 +1243,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
             deletedAt: deletionStamp(),
           },
         });
+        if (target.email && typeof tx.userVerificationCode?.deleteMany === 'function') {
+          await tx.userVerificationCode.deleteMany({ where: { email: target.email.toLowerCase() } });
+        }
         if (companyId && typeof tx.companyMember?.updateMany === 'function') {
           await tx.companyMember.updateMany({ where: { companyId, userId: id }, data: { status: 'left' } });
         }

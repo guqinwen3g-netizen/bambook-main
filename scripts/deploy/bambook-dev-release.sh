@@ -911,7 +911,7 @@ fi
 # Main API (business, admin) and Mist workspace API must both report a healthy database connection.
 healthy() {
   curl --fail --silent --max-time 3 "http://127.0.0.1:$1/api/health" > "$root/.health.json" && \
-    /usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("status")=="ok" and d.get("database")=="ok" and d.get("mode")!="local"' "$root/.health.json"
+    /usr/bin/python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("status")=="ok" and d.get("database")=="ok" and d.get("mode")!="local"' "$root/.health.json"
 }
 for attempt in $(seq 1 45); do
   if healthy "${PORT:-8081}" && healthy "${MIST_PORT:-8082}"; then

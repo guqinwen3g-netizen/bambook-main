@@ -45,9 +45,15 @@ export const MODEL_TO_REF_TYPES: Record<string, string[]> = {
   Bom: ['bom'],
   CustomsDeclaration: ['customsDeclaration'],
   InventoryItem: ['inventoryItem'],
+  LetterOfCredit: ['letterOfCredit'],
+  MaterialReceipt: ['materialReceipt'],
+  Opportunity: ['opportunity'],
+  OutsourcingOrder: ['outsourcingOrder'],
   Product: ['product'],
   PurchaseOrder: ['purchaseOrder'],
   Quotation: ['quotation'],
+  StockMovement: ['stockMovement'],
+  TaxRefund: ['taxRefund'],
   Warehouse: ['warehouse'],
 };
 
@@ -73,10 +79,13 @@ export function installEntityRefPurge(prisma: AnyPrisma, opts?: { onError?: (e: 
   });
 
   // Prisma 5.x 的 $use（5.10.2 ✓）。若未来升到 6.x 需换 $extends ✓
+  const MAX_BATCH_IDS = 5_000;
   (prisma as any).$use(async (params: any, next: (p: any) => Promise<any>) => {
     const types = params?.model ? MODEL_TO_REF_TYPES[params.model] : undefined;
     const action = params?.action;
     if (!types || (action !== 'delete' && action !== 'deleteMany')) return next(params);
+    // 交互式事务内严禁使用外层 prisma 连接跨连接写库（防事务回滚误删图谱引用及行锁自死锁）
+    if (params.runInTransaction === true) return next(params);
 
     // ① **先**收集要被删的 id（删完就查不到了 ✗）
     let ids: string[] = [];
@@ -87,7 +96,7 @@ export function installEntityRefPurge(prisma: AnyPrisma, opts?: { onError?: (e: 
       } else {
         const rows = await (prisma as any)[
           params.model.charAt(0).toLowerCase() + params.model.slice(1)
-        ].findMany({ where: params.args?.where ?? {}, select: { id: true } });
+        ].findMany({ where: params.args?.where ?? {}, select: { id: true }, take: MAX_BATCH_IDS });
         ids = rows.map((r: any) => r.id);
       }
     } catch {

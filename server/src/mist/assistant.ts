@@ -158,8 +158,12 @@ export type MistAssistantDependencies = {
 
 // 平台 AI 只看平台连接（管理员连接的 ChatGPT 订阅），不使用个人订阅。
 const defaultSubscription: MistAssistantSubscriptionLookup = () => {
-  const service = codexSubscriptions();
-  return service.enabled ? { connected: service.isConnected(PLATFORM_SUBJECT), model: service.model } : null;
+  try {
+    const service = codexSubscriptions();
+    return service.enabled ? { connected: service.isConnected(PLATFORM_SUBJECT), model: service.model } : null;
+  } catch {
+    return null;
+  }
 };
 
 const ASSISTANT_GLOBAL_LIMIT = 3;
@@ -387,8 +391,18 @@ function deny(code: string, message: string, status = 400): never {
 }
 
 export function getMistAssistantStatus(deps: Pick<MistAssistantDependencies, 'providers' | 'subscription'> = {}) {
-  const chain = (deps.providers ?? resolveLlmProviderChain)();
-  const sub = (deps.subscription ?? defaultSubscription)();
+  let chain: ReturnType<typeof resolveLlmProviderChain> = [];
+  try {
+    chain = (deps.providers ?? resolveLlmProviderChain)();
+  } catch {
+    chain = [];
+  }
+  let sub: ReturnType<MistAssistantSubscriptionLookup> = null;
+  try {
+    sub = (deps.subscription ?? defaultSubscription)();
+  } catch {
+    sub = null;
+  }
   const personal = Boolean(sub?.connected);
   const models = [...(personal ? ['平台 ChatGPT 订阅 · ' + sub!.model.slice(0, 100)] : []), ...chain.map(p => p.model.slice(0, 120))];
   const status: { configured: boolean; models: string[]; mode: 'read_only'; subscription?: { provider: 'chatgpt'; connected: boolean } } = {

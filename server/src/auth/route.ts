@@ -178,6 +178,10 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!loginIdentifier || typeof password !== 'string' || !password) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写姓名/邮箱和密码。' });
     }
+    const maxLoginIdentifierLen = loginIdentifier.includes('@') ? 254 : 120;
+    if (loginIdentifier.length > maxLoginIdentifierLen) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '账号或邮箱长度超出限制。' });
+    }
 
     // 防爆破：同一 IP+账号 与 同 IP 失败滑动窗口双维校验，超限直接 429（不查库）
     const clientIp = req.ip || 'unknown';
@@ -420,7 +424,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请提供邮箱。' });
       }
       const normalizedEmail = normalizeEmail(targetEmail);
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      if (normalizedEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
         return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', message: '邮箱格式不正确。' });
       }
       if (purpose === 'reset_password') {
@@ -444,10 +448,17 @@ export function createAuthRouter(options: AuthRouterOptions) {
         if (typeof options.prisma.userAccount?.findUnique === 'function') {
           const caller = await options.prisma.userAccount.findUnique({
             where: { id: callerPayload.userId },
-            select: { status: true, deletedAt: true, metadata: true },
+            select: { status: true, deletedAt: true, metadata: true, platformRole: true },
           });
           if (!caller || caller.status !== 'active' || caller.deletedAt != null) {
             return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
+          }
+          const hostEntry = publicEntryForHost(String(req.headers.host ?? ''));
+          if (hostEntry === 'company' && caller.platformRole) {
+            return res.status(403).json({ ok: false, error: 'PLATFORM_ENTRY_ONLY', message: '请从平台管理入口操作。' });
+          }
+          if (hostEntry === 'platform' && !caller.platformRole) {
+            return res.status(403).json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口操作。' });
           }
           if (isTokenRevoked(caller.metadata, tokenIssuedAtSec(callerPayload as any), callerPayload.credentialVersion)) {
             return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
@@ -540,6 +551,14 @@ export function createAuthRouter(options: AuthRouterOptions) {
       }
       registerIpLimiter.recordFailure(ipKey);
     }
+    const prismaAny: any = options.prisma;
+    if (typeof prismaAny?.company?.count === 'function' && (await prismaAny.company.count()) > 0) {
+      return res.status(410).json({
+        ok: false,
+        error: 'LEGACY_REGISTRATION_RETIRED',
+        message: '旧单租户注册入口已停用，请通过创建公司或加入已有公司入口注册。',
+      });
+    }
     const { email, password, displayName, requestedDepartment, code } = req.body || {};
     if (!email || !password || displayName === undefined || displayName === null) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '邮箱、密码与姓名为必填项。' });
@@ -551,7 +570,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     const weak = passwordProblem(password);
     if (weak) return res.status(400).json({ ok: false, error: 'WEAK_PASSWORD', message: weak });
     const normalizedEmail = normalizeEmail(email);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    if (normalizedEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', message: '邮箱格式不正确。' });
     }
 
@@ -575,21 +594,29 @@ export function createAuthRouter(options: AuthRouterOptions) {
     const passwordHash = await auth.hashPassword(password);
     const id = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-    const user = await options.prisma.userAccount.create({
-      data: {
-        id,
-        displayName: parsedDisplayName.value,
-        email: normalizedEmail,
-        passwordHash,
-        status: 'pending',
-        metadata: {
-          requestedDepartment: typeof requestedDepartment === 'string' ? requestedDepartment : null,
-          emailVerified: options.requireEmailVerification !== false,
-          registeredAt: new Date().toISOString(),
-          registeredIp: req.ip || null,
+    let user;
+    try {
+      user = await options.prisma.userAccount.create({
+        data: {
+          id,
+          displayName: parsedDisplayName.value,
+          email: normalizedEmail,
+          passwordHash,
+          status: 'pending',
+          metadata: {
+            requestedDepartment: typeof requestedDepartment === 'string' ? requestedDepartment : null,
+            emailVerified: options.requireEmailVerification !== false,
+            registeredAt: new Date().toISOString(),
+            registeredIp: req.ip || null,
+          },
         },
-      },
-    });
+      });
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        return res.status(409).json({ ok: false, error: 'DUPLICATE', message: '该邮箱已注册或正在审批中。' });
+      }
+      throw err;
+    }
 
     await options.prisma.auditLog.create({
       data: {
@@ -693,9 +720,12 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     let rows:Awaited<ReturnType<typeof loadCompanyMemberships>>;
+    const hostEntry = publicEntryForHost(String(req.headers.host ?? ''));
     try{
-      const user=await options.prisma.userAccount.findUnique({where:{id:prior.userId},select:{status:true,deletedAt:true,metadata:true}});
+      const user=await options.prisma.userAccount.findUnique({where:{id:prior.userId},select:{status:true,deletedAt:true,metadata:true,platformRole:true}});
       if(!user||user.status!=='active'||user.deletedAt!=null||isTokenRevoked(user.metadata,tokenIssuedAtSec(prior as any),prior.credentialVersion))return res.status(401).json({ok:false,error:'SESSION_REVOKED',message:'登录已失效，请重新登录。'});
+      if(hostEntry==='company'&&user.platformRole)return res.status(403).json({ok:false,error:'PLATFORM_ENTRY_ONLY',message:'请从平台管理入口操作。'});
+      if(hostEntry==='platform'&&!user.platformRole)return res.status(403).json({ok:false,error:'COMPANY_ENTRY_ONLY',message:'请从公司入口操作。'});
       rows=await loadCompanyMemberships(prior.userId);
     }catch{return res.status(503).json({ok:false,error:'AUTHORIZATION_UNAVAILABLE',message:'暂时无法核验登录状态，请稍后重试。'});}
     return res.json({
@@ -726,7 +756,14 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) {
       return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
     }
-    if ((user as any).platformRole) return res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '平台人员不能切换进入客户公司业务。' });
+    const hostEntry = publicEntryForHost(String(req.headers.host ?? ''));
+    if (hostEntry === 'platform') {
+      return res.status(403).json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口操作。' });
+    }
+    if ((user as any).platformRole) {
+      if (hostEntry === 'company') return res.status(403).json({ ok: false, error: 'PLATFORM_ENTRY_ONLY', message: '请从平台管理入口操作。' });
+      return res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '平台人员不能切换进入客户公司业务。' });
+    }
     const prisma: any = options.prisma;
     const membership = typeof prisma?.companyMember?.findFirst === 'function'
       ? await prisma.companyMember.findFirst({
@@ -1121,7 +1158,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写当前密码、新邮箱和验证码。' });
     }
     const normalizedEmail = normalizeEmail(newEmail);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    if (normalizedEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', message: '新邮箱格式不正确。' });
     }
     try {

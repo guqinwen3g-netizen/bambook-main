@@ -587,6 +587,7 @@ export function OrderExcelImportDialog({
       header: uiText('负责人'),
       width: '68px',
       hideOnMobile: true,
+      preserveCell: true,
       render: g => g.ownerName || '—',
     },
     {
@@ -662,7 +663,7 @@ export function OrderExcelImportDialog({
 
   const rowColumns: Column<ParsedOrderRow>[] = [
     { key: 'row', header: uiText('行号'), width: '52px', render: r => <Mono>{r.rowNumber}</Mono> },
-    { key: 'customer', header: uiText('客户'), width: '124px', render: r => r.customerName },
+    { key: 'customer', header: uiText('客户'), width: '124px', preserveCell: true, render: r => r.customerName },
     { key: 'po', header: uiText('PO号'), width: '104px', render: r => <Mono preserve>{r.poNumber || '—'}</Mono> },
     {
       key: 'item',

@@ -344,7 +344,7 @@ export function ProductPage() {
     detail={r => <>
       <MarketDetailCard preview>
         <ProductImage row={r} />
-        <IdentityHeader title={uiText(r.name)} meta={[r.sku, uiText(marketLabels[r.category])]} />
+        <IdentityHeader title={r.name} preserveTitle meta={[r.sku, uiText(marketLabels[r.category])]} />
         <KeyValue items={[
           { label: '成分', value: r.composition || uiText('未填写') },
           { label: '规格', value: r.specification || uiText('未填写') },

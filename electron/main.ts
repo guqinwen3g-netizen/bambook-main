@@ -17,7 +17,7 @@ import fsSync from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { OpenBitFunRuntime } from '../scripts/openbitfun-runtime.mjs';
+import { OpenBitFunRuntime, WORKBENCH_URL } from '../scripts/openbitfun-runtime.mjs';
 import { resolveBambookIconPath } from './brandAssets';
 import { desktopAppOrigin, trustedOrigins } from './appOrigin';
 import {

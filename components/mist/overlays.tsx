@@ -46,6 +46,11 @@ function inFloatingCopilot(target: Node | null): boolean {
   return Boolean(el?.closest(FLOATING_COPILOT_SELECTOR));
 }
 
+function inToast(target: Node | null): boolean {
+  const el = target instanceof Element ? target : target?.parentElement ?? null;
+  return Boolean(el?.closest('.mist-toast'));
+}
+
 function hasExpandedAiFloat(): boolean {
   const floats = document.querySelectorAll<HTMLElement>('.mist-ai-float');
   for (const el of floats) {
@@ -112,12 +117,13 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
       if (!isTop() || ownedMenu(node, e.target as Node)) return;
       if (e.key === 'Escape') {
         if (e.defaultPrevented || hasVisibleTooltip() || hasOtherVisibleFloatingDropdown(node)) return;
+        if (inToast(e.target as Node)) return;
         const topModal = modalStack.at(-1);
         if (hasExpandedAiFloat() && (inFloatingCopilot(e.target as Node) || !topModal || topModal.classList.contains('mist-ai-float'))) return;
         e.preventDefault(); e.stopImmediatePropagation(); cb.current(); return;
       }
       if (e.key !== 'Tab') return;
-      if (inFloatingCopilot(e.target as Node) || inFloatingCopilot(document.activeElement)) return;
+      if (inFloatingCopilot(e.target as Node) || inFloatingCopilot(document.activeElement) || inToast(e.target as Node) || inToast(document.activeElement)) return;
       const items = focusableIn(node), first = items[0], last = items.at(-1);
       if (!first || (e.shiftKey && document.activeElement === first) || (!e.shiftKey && document.activeElement === last) || !node.contains(document.activeElement)) {
         e.preventDefault(); (e.shiftKey ? last : first)?.focus();
@@ -125,7 +131,7 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
       }
     };
     const onFocus = (e: FocusEvent) => {
-      if (isTop() && !node.contains(e.target as Node) && !ownedMenu(node, e.target as Node) && !inFloatingCopilot(e.target as Node)) {
+      if (isTop() && !node.contains(e.target as Node) && !ownedMenu(node, e.target as Node) && !inFloatingCopilot(e.target as Node) && !inToast(e.target as Node)) {
         focusFirst();
       }
     };

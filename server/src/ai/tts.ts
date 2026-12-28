@@ -333,6 +333,11 @@ async function readErrorPreview(response: globalThis.Response): Promise<string> 
 }
 
 async function synthesizeMeloWithService(input: TtsSpeechRequest, signal?: AbortSignal): Promise<TtsSpeechResult> {
+  if (signal?.aborted) {
+    const abortErr = new Error('The operation was aborted');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
   // 熔断打开时快速失败（冷却窗口内不再等满请求超时）
   const circuit = getMeloCircuitState();
   if (circuit.open) {
@@ -347,6 +352,7 @@ async function synthesizeMeloWithService(input: TtsSpeechRequest, signal?: Abort
   timer.unref?.();
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) controller.abort();
 
   try {
     const tuning = getMeloInferenceTuning();

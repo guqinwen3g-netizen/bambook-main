@@ -30,10 +30,19 @@ const SHARED = path.join(ROOT, 'server/src/shared');
 export const CATALOG = path.join(ROOT, 'server/src/mist/agentCommandCatalog.ts');
 
 function balanced(text, start) {
-  let depth = 0;
+  let depth = 0, quote = '';
   for (let i = start; i < text.length; i++) {
-    if (text[i] === '{') depth++;
-    else if (text[i] === '}' && --depth === 0) return text.slice(start, i + 1);
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') { i++; continue; }
+      if (c === quote) quote = '';
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+    if (c === '/' && text[i + 1] === '/') { const nl = text.indexOf('\n', i); i = nl < 0 ? text.length : nl; continue; }
+    if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); if (e < 0) return null; i = e + 1; continue; }
+    if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return text.slice(start, i + 1);
   }
   return null;
 }
@@ -96,7 +105,9 @@ export function buildCatalog() {
           payload += ' | ' + variant; end += next[0].length + variant.length;
         }
       }
-      if (!payload) continue;
+      if (!payload) {
+        throw new Error(`命令目录提取失败：${file} 中 ${match[1]} 的 payload 花括号未闭合或为空`);
+      }
       const flat = payload.replace(/\s+/g, ' ').slice(0, 1500), refs = referenced(flat, types);
       for (const [, type] of match[1].matchAll(/'([^']+)'/g)) {
         if (!found.has(type) && !Object.hasOwn(AGENT_EXCLUDED_COMMANDS, type)) found.set(type, { type, payload: flat, ...(refs.size ? { types: Object.fromEntries([...refs].slice(0, 12)) } : {}), source: `server/src/shared/${file}` });

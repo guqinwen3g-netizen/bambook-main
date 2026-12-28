@@ -143,19 +143,22 @@ export class Semaphore {
       item.cleanup();
       this.queued--;
       this.running++;
-      item.task()
-        .then(value => {
-          this.completed++;
-          this.running--;
-          item.resolve(value);
-          this.drain();
-        })
-        .catch(error => {
-          this.failed++;
-          this.running--;
-          item.reject(error);
-          this.drain();
-        });
+      Promise.resolve()
+        .then(() => item.task())
+        .then(
+          value => {
+            this.completed++;
+            this.running = Math.max(0, this.running - 1);
+            this.drain();
+            item.resolve(value);
+          },
+          error => {
+            this.failed++;
+            this.running = Math.max(0, this.running - 1);
+            this.drain();
+            item.reject(error);
+          },
+        );
     }
   }
 }
@@ -203,8 +206,12 @@ export function createAiRuntime(options: RuntimeOptions = {}) {
     emit('queued', { lane: 'model', sessionId: request.sessionId });
 
     const timeout = setTimeout(() => controller.abort(), chatTimeoutMs);
+    (timeout as { unref?: () => void }).unref?.();
     try {
-      const result = await lanes.model.run(() => chatRunner({ ...request, signal: controller.signal, emit }));
+      const result = await lanes.model.run(
+        () => chatRunner({ ...request, signal: controller.signal, emit }),
+        { signal: controller.signal },
+      );
       totalRuns++;
       totalLatencyMs += Date.now() - started;
       return result;

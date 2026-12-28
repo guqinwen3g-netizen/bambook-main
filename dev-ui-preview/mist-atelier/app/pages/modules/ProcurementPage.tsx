@@ -993,7 +993,7 @@ function FabricStageBalancePanel({ balance: b, canSeePrice }: { balance: FabricS
     ]} />
     {b.inputs.length > 0 && <DataTable ariaLabel={uiText('投入来料')} rows={b.inputs} rowKey={row => row.purchaseId} columns={[
       { key: 'code', header: '来料单', render: row => <Mono preserve>{row.code}</Mono> },
-      { key: 'supplier', header: '供应商', hideOnMobile: true, render: row => row.supplier },
+      { key: 'supplier', header: '供应商', hideOnMobile: true, preserveCell: true, render: row => row.supplier },
       { key: 'accepted', header: '已点收', align: 'right', render: row => `${row.accepted} ${uiText(row.unit)}` },
       { key: 'converted', header: ui`折合${b.unit}`, align: 'right', render: row => row.converted === null ? '—' : `${row.converted} ${uiText(b.unit)}` },
     ]} />}

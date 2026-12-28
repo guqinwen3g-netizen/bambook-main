@@ -140,7 +140,8 @@ export interface LinkageHandler<T extends Record<string, unknown> = Record<strin
 class BusinessEventBus {
   private emitter = new EventEmitter();
   private prisma?: PrismaClient;
-  /** in-process 幂等去重（用于 LinkageHandler） */
+  /** in-process 幂等去重（用于 LinkageHandler，有界 LRU 防止长驻进程内存泄漏） */
+  private static readonly MAX_PROCESSED_KEYS = 10_000;
   private processedKeys = new Set<string>();
   private inFlight = new Map<string, Promise<void>>();
   /** 已注册的联动处理器（id => handler） */
@@ -267,7 +268,13 @@ class BusinessEventBus {
         if (!this.prisma) throw new Error(`linkage ${handler.id}: Prisma unavailable`);
         const result = await handler.execute(this.prisma, event);
         if (!result.ok) throw new Error(`linkage ${handler.id}: ${result.error || 'returned not-ok'}`);
+        this.processedKeys.delete(idempKey);
         this.processedKeys.add(idempKey);
+        while (this.processedKeys.size > BusinessEventBus.MAX_PROCESSED_KEYS) {
+          const oldest = this.processedKeys.values().next().value;
+          if (oldest === undefined) break;
+          this.processedKeys.delete(oldest);
+        }
       })();
       this.inFlight.set(idempKey, execution);
       try {

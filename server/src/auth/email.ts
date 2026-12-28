@@ -96,10 +96,12 @@ function createSmtpService(cfg: SmtpOptions): EmailService {
   let transporter: Transporter | null = null;
   function getTransporter(): Transporter {
     if (!transporter) {
+      const allowInsecureSmtp = process.env.SMTP_ALLOW_INSECURE === '1';
       transporter = nodemailer.createTransport({
         host: cfg.host,
         port: cfg.port,
         secure: cfg.secure,
+        ...(!cfg.secure && !allowInsecureSmtp ? { requireTLS: true } : {}),
         connectionTimeout: 10000,
         greetingTimeout: 10000,
         socketTimeout: 20000,

@@ -19,5 +19,6 @@ export class OpenBitFunRuntime {
   frontendReady(): Promise<boolean>;
   start(): Promise<OpenBitFunStatus>;
   status(): Promise<OpenBitFunStatus>;
+  hasOwnedProcess(): boolean;
   stop(): void;
 }

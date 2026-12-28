@@ -130,7 +130,7 @@ export function selfRegistrationRouter(options: Options) {
     const displayName = text(body.displayName);
     const email = text(body.email).toLowerCase();
     if (!displayName || displayName.length > 40) { fail(res, 400, 'VALIDATION_FAILED', '请填写姓名（不超过 40 个字）。'); return null; }
-    if (!EMAIL_PATTERN.test(email)) { fail(res, 400, 'INVALID_EMAIL', '邮箱格式不正确。'); return null; }
+    if (email.length > 254 || !EMAIL_PATTERN.test(email)) { fail(res, 400, 'INVALID_EMAIL', '邮箱格式不正确。'); return null; }
     const weak = passwordProblem(body.password);
     if (weak) { fail(res, 400, 'WEAK_PASSWORD', weak); return null; }
     if (options.requireEmailVerification) {

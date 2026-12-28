@@ -1,5 +1,6 @@
 import type { RequestHandler } from 'express';
 import type { TokenPayload } from './service';
+import { extractActorFromRequest } from './middleware';
 import { publicEntryForHost, publicOriginAllowed } from '../shared/bambookPublicOrigins';
 import { normalizeGuardPath } from './normalizeGuardPath';
 
@@ -12,7 +13,9 @@ export function createPublicEntryHostGuard(surface: 'main' | 'mist' = 'main'): R
     if (!publicOriginAllowed(host, req.headers.origin)) return deny('PUBLIC_ORIGIN_DENIED', '请从当前入口操作。');
     const path = normalizeGuardPath(req.path);
     if (path === '/health' || path === '/mist/session' || path === '/auth/logout') return next();
-    const actor = (req as typeof req & { actor?: TokenPayload }).actor;
+    // 对 authorizationSnapshotGuard 豁免路径（如 /auth/companies、/auth/switch-company、/auth/send-code），
+    // req.actor 尚未填充；此处回退使用纯 JWT 验签的 extractActorFromRequest（零查库、自动剔除 customer 令牌）还原主体归属。
+    const actor = (req as typeof req & { actor?: TokenPayload }).actor ?? extractActorFromRequest(req) ?? undefined;
     if (entry === 'company') {
       if (/^\/platform(?:\/|$)/.test(path) || actor?.platformOnly || actor?.platformCompany) return deny('PLATFORM_ENTRY_ONLY', '请从平台管理入口操作。');
     } else {

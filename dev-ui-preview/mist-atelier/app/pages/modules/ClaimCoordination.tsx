@@ -270,7 +270,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
           { label: '公司自担', value: ledger ? money(ledger.companyLoss, ledger.currency) : '—' },
         ]} />}
         {recoveries.length > 0 && <DataTable ariaLabel={uiText("工厂追偿")} rows={recoveries} rowKey={r => r.id} columns={[
-          { key: 'supplier', header: '工厂', render: r => r.supplierName },
+          { key: 'supplier', header: '工厂', preserveCell: true, render: r => r.supplierName },
           { key: 'requested', header: '提出', align: 'right', render: r => money(r.requested, r.currency) },
           { key: 'agreed', header: '工厂同意', align: 'right', render: r => r.agreed === undefined ? '—' : safeMinor(r.agreed) === null ? '—' : money(r.agreed, r.currency) + (r.method ? ' · ' + uiText(CLAIM_METHOD_LABEL[r.method]) : '') },
           { key: 'state', header: '状态', render: r => { const fm = safeFulfilledMinor(r); return <Pill tone={RECOVERY_TONE[r.state]}>{uiText(r.state==='Agreed'&&fm!==null&&fm>0?'部分落实':CLAIM_RECOVERY_LABEL[r.state])}</Pill>; } },
