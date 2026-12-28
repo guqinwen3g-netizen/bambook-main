@@ -108,16 +108,18 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
     const actorRow = await assertActiveActor(tx);
     const target = await member(tx, userId, { allowLeft: opts?.allowLeft });
     const isOwnerRoles = (roles: typeof target.user.roles) => roles.some(r => r.roleId === OWNER_ROLE || r.role?.code === SYSTEM_ROLE_IDS.SUPER_ADMIN);
+    const isAdminRoles = (roles: typeof target.user.roles) => roles.some(r => r.role?.code === SYSTEM_ROLE_IDS.ADMIN || systemRoleCode(r.roleId) === SYSTEM_ROLE_IDS.ADMIN);
     const actorIsOwner = Boolean(options.actorIsPlatformCompany || (actorRow && isOwnerRoles(actorRow.user.roles)));
     if (isOwnerRoles(target.user.roles) && !actorIsOwner) {
       throw new HrError('FORBIDDEN', '总经理账号只能由总经理维护。', 403);
     }
     const administrators = companyAdministratorIds(company.settings);
-    const actorIsAdmin = actorIsOwner || administrators.includes(actorId);
-    if (opts?.restrictAdmin && administrators.includes(userId) && !actorIsAdmin) {
+    const targetIsAdmin = administrators.includes(userId) || isAdminRoles(target.user.roles);
+    const actorIsAdmin = actorIsOwner || administrators.includes(actorId) || Boolean(actorRow && isAdminRoles(actorRow.user.roles));
+    if (opts?.restrictAdmin && targetIsAdmin && !actorIsAdmin) {
       throw new HrError('FORBIDDEN', '公司管理员只能由总经理或公司管理员维护。', 403);
     }
-    return { target, actorIsOwner, administrators, targetIsOwner: isOwnerRoles(target.user.roles) };
+    return { target, actorIsOwner, administrators, targetIsOwner: isOwnerRoles(target.user.roles), targetIsAdmin };
   }
   async function audit(tx: Tx, action: string, userId: string, detail: Record<string, unknown>) {
     await tx.auditLog.create({ data: { id: randomUUID(), actorId, action, targetType: 'EmployeeProfile', targetId: userId, companyId, detail: { ...detail, companyId } as Prisma.InputJsonValue } });
@@ -261,11 +263,11 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
         }
-        const { target: person, actorIsOwner, administrators, targetIsOwner } = await assertCanManage(
+        const { target: person, actorIsOwner, administrators, targetIsOwner, targetIsAdmin } = await assertCanManage(
           tx,
           company,
           input.userId,
-          { restrictAdmin: ['Suspend', 'Resign', 'Terminate', 'Transfer', 'Promote'].includes(input.type) },
+          { restrictAdmin: ['Suspend', 'Resume', 'Onboard', 'Resign', 'Terminate', 'Transfer', 'Promote'].includes(input.type) },
         );
         const profile = await tx.employeeProfile.findUnique({ where: profileWhere(input.userId) });
         if (!profile || profile.deletedAt !== null) throw new HrError('PROFILE_NOT_FOUND', '请先建立员工档案。', 404);
@@ -332,6 +334,13 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         }
         if (restoring) {
           if (person.user.status !== 'active') throw new HrError('ACCOUNT_UNAVAILABLE', '账号已停用，无法恢复公司访问。', 409);
+          if (
+            input.type === 'Onboard'
+            && !options.canAssignJobs
+            && (targetIsAdmin || person.user.roles.some(r => isManagementRole(r.role ?? { id: r.roleId })))
+          ) {
+            throw new HrError('FORBIDDEN', '返聘恢复管理岗位需要账号与岗位管理权限。', 403);
+          }
           await availableSeat(tx, company, input.userId);
           await tx.companyMember.update({ where: membership(input.userId), data: { status: 'active' } });
         } else if (ending || suspending) await tx.companyMember.update({ where: membership(input.userId), data: { status: 'suspended' } });

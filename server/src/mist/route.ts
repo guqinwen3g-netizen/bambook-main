@@ -1057,9 +1057,23 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     };
     if (await checkVoiceRevoked()) fail('UNAUTHORIZED', '登录状态已失效，请重新登录', 401);
     const initialVoiceAuth = await repository.authorizePersonalAgentVoice(prior, workspaceId) as { scopeHash?: string; permHash?: string } | undefined;
+    const extractJwtExp = (rawToken?: string | null): number | undefined => {
+      if (typeof rawToken !== 'string') return undefined;
+      const parts = rawToken.split('.');
+      if (parts.length !== 3) return undefined;
+      try {
+        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+        return typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const voiceExp = (() => {
+      const direct = (prior as { exp?: unknown }).exp;
+      return typeof direct === 'number' && Number.isFinite(direct) ? direct : extractJwtExp(voiceRequestToken);
+    })();
     const assertVoiceTokenNotExpired = () => {
-      const exp = (prior as { exp?: unknown }).exp;
-      if (typeof exp === 'number' && Number.isFinite(exp) && Date.now() >= exp * 1000) {
+      if (typeof voiceExp === 'number' && Number.isFinite(voiceExp) && Date.now() >= voiceExp * 1000) {
         fail('UNAUTHORIZED', '登录状态已过期，请重新登录', 401);
       }
     };
@@ -1345,7 +1359,14 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       }
       if(writer.isClosed()||isResponseClosed(res)){writer.cleanup();return;}
 
-      const isActorTokenExpired=(actor:TokenPayload|undefined):boolean=>{const exp=(actor as (TokenPayload&{exp?:unknown})|undefined)?.exp;return typeof exp==='number'&&Number.isFinite(exp)&&Date.now()>=exp*1000;};
+      const isActorTokenExpired=(actor:TokenPayload|undefined):boolean=>{
+        let exp=(actor as (TokenPayload&{exp?:unknown})|undefined)?.exp;
+        if((typeof exp!=='number'||!Number.isFinite(exp))&&typeof requestToken==='string'){
+          const parts=requestToken.split('.');
+          if(parts.length===3){try{const p=JSON.parse(Buffer.from(parts[1],'base64url').toString('utf8')) as {exp?:unknown};exp=p.exp;}catch{/* ignore */}}
+        }
+        return typeof exp==='number'&&Number.isFinite(exp)&&Date.now()>=exp*1000;
+      };
       const verifyAndKeepAlive=async()=>{
         if(writer.isClosed()||verifying||finishingDone)return;
         if(isResponseClosed(res)){writer.cleanup();return;}
@@ -2131,7 +2152,16 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           a?.globalBusinessScope === true,
         ]);
         const isAssistantTokenExpired = (a: TokenPayload | undefined): boolean => {
-          const exp = (a as (TokenPayload & { exp?: unknown }) | undefined)?.exp;
+          let exp = (a as (TokenPayload & { exp?: unknown }) | undefined)?.exp;
+          if ((typeof exp !== 'number' || !Number.isFinite(exp)) && typeof requestToken === 'string') {
+            const parts = requestToken.split('.');
+            if (parts.length === 3) {
+              try {
+                const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+                exp = payload.exp;
+              } catch { /* ignore */ }
+            }
+          }
           return typeof exp === 'number' && Number.isFinite(exp) && Date.now() >= exp * 1000;
         };
         const initialAuthorityKey = assistantAuthorityKey(context.actor);

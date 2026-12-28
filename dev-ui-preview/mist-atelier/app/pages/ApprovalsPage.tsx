@@ -19,6 +19,7 @@ import { reviewSignatureImage, useMistReviews, type MistReview } from '../runtim
 import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches } from './AgentProposalDialog';
 import { formatProposalDisplay } from '../runtime/agentProposalDisplay';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, formatDisplayAmount, useCompactLayout } from './modules/pageKit';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FailureNotice } from '../runtime/FailureNotice';
 
 export type ApprovalTab = 'mine' | 'standby' | 'sent' | 'done' | 'others';
@@ -254,7 +255,18 @@ export function ApprovalsPage() {
   }, [signatureKey]);
   const signatureItems = signatureState && signatureState.key === signatureKey ? signatureState.items : [];
   React.useEffect(() => { if (ready && kind !== 'all' && !kinds.includes(kind)) setKind('all'); }, [ready, tab, kinds.join(',')]);
-  const open = (r: Row) => { setDrawer(true); go('approvals', rowKey(r), { section: tab }); };
+  const open = (r: Row) => {
+    const nextKey = rowKey(r);
+    if (selected && rowKey(selected) === nextKey) {
+      setDrawer(true);
+      go('approvals', nextKey, { section: tab });
+      return;
+    }
+    approvalUnsaved.guard(() => {
+      setDrawer(true);
+      go('approvals', nextKey, { section: tab });
+    });
+  };
   const requester = (r: Row): React.ReactNode => {
     if (r.requesterId === me) return uiText('我');
     const memberName = state?.members?.find(m => m.userId === r.requesterId)?.name;
@@ -276,8 +288,10 @@ export function ApprovalsPage() {
   };
   const targetBase = selected?.target.view.split('/')[0] ?? '';
   const sameSpace = !!selected && selected.workspaceId === current?.id;
-  const openReason = !selected ? '' : !sameSpace ? `该审批属于公司“${selected.workspaceName}”，请先切换到该公司再打开原业务` : !session.canAccessView(targetBase as View) ? '当前账号没有原业务的查看权限' : undefined;
+  const openReason = !selected ? '' : !sameSpace ? ui`该审批属于公司“${selected.workspaceName}”，请先切换到该公司再打开原业务` : !session.canAccessView(targetBase as View) ? '当前账号没有原业务的查看权限' : undefined;
   const decideReason = !selected ? '' : selected.status !== 'pending' ? '这项审批已处理' : selected.local ? '当前账号没有本次审批资格' : !selected.canDecide ? '你不在本次审批人名单中，或缺少该类审批权限' : reviews.intent&&!reviews.busy ? '上一次审批结果待核对，请先核对原请求' : undefined;
+  const approvalDirty = Boolean(selected?.status === 'pending' && !decideReason && (note.trim() || signature));
+  const approvalUnsaved = useUnsavedGuard({ dirty: approvalDirty });
   const decide = async (decision: 'approved' | 'rejected') => {
     if (!selected || reviews.busy || decideReason || selected.status !== 'pending' || !selected.canDecide) return;
     if (!note.trim()) { setLocal(decision === 'rejected' ? '请填写退回理由。' : '请填写批准依据。'); return; }
@@ -288,10 +302,15 @@ export function ApprovalsPage() {
     const submitted = selected;
     const submittedId = submitted.id;
     const submittedKey = rowKey(submitted);
+    const wasDirty = approvalDirty;
+    if (wasDirty) approvalUnsaved.release();
     setLocal('');
-    if (await reviews.decide(submitted, decision, note, needsSignature && signature ? { svg: signature.svg } : undefined)) {
-      if (!mountedRef.current || (activeRouteIdRef.current !== submittedKey && activeRouteIdRef.current !== submittedId) || (activeSelectedIdRef.current !== undefined && activeSelectedIdRef.current !== submittedId)) return;
+    const ok = await reviews.decide(submitted, decision, note, needsSignature && signature ? { svg: signature.svg } : undefined);
+    if (!mountedRef.current || (activeRouteIdRef.current !== submittedKey && activeRouteIdRef.current !== submittedId) || (activeSelectedIdRef.current !== undefined && activeSelectedIdRef.current !== submittedId)) return;
+    if (ok) {
       setNote(''); setSignature(null); setSignKey(k => k + 1); advanceAfterAction(submitted);
+    } else if (wasDirty) {
+      approvalUnsaved.restore();
     }
   };
   const escalate = async () => {
@@ -301,10 +320,15 @@ export function ApprovalsPage() {
     const submitted = selected;
     const submittedId = submitted.id;
     const submittedKey = rowKey(submitted);
+    const wasDirty = approvalDirty;
+    if (wasDirty) approvalUnsaved.release();
     setLocal('');
-    if (await reviews.escalate(submitted, note)) {
-      if (!mountedRef.current || (activeRouteIdRef.current !== submittedKey && activeRouteIdRef.current !== submittedId) || (activeSelectedIdRef.current !== undefined && activeSelectedIdRef.current !== submittedId)) return;
+    const ok = await reviews.escalate(submitted, note);
+    if (!mountedRef.current || (activeRouteIdRef.current !== submittedKey && activeRouteIdRef.current !== submittedId) || (activeSelectedIdRef.current !== undefined && activeSelectedIdRef.current !== submittedId)) return;
+    if (ok) {
       setNote(''); advanceAfterAction(submitted);
+    } else if (wasDirty) {
+      approvalUnsaved.restore();
     }
   };
   const queuePill = (r: Row) => r.status !== 'pending' ? null
@@ -362,7 +386,7 @@ export function ApprovalsPage() {
       { label: '批准', icon: Check, primary: true, sensitive: true, onClick: () => void decide('approved'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide, guideKey: 'approvals.approve', guideLabel: '批准' },
       { label: '退回', icon: CornerUpLeft, danger: true, sensitive: true, onClick: () => void decide('rejected'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide },
       { label: '提级上报', icon: ArrowUpCircle, sensitive: true, onClick: () => void escalate(), hidden: selected.status !== 'pending' || !selected.canEscalate },
-      { label: '打开原业务', icon: ArrowUpRight, onClick: () => openApprovalOrigin(go, selected), reason: openReason },
+      { label: '打开原业务', icon: ArrowUpRight, onClick: () => approvalUnsaved.guard(() => openApprovalOrigin(go, selected)), reason: openReason },
     ]} />
   </DetailBody> : <EmptyState title={uiText("选择一项审批")} />;
   const errorShownInDetail = !!selected && !local && (!compact || drawer);
@@ -463,7 +487,7 @@ export function ApprovalsPage() {
         } : undefined}
       />
     )}
-    <Tabs<ApprovalTab> value={tab} onChange={next => { setDrawer(false); go('approvals', undefined, { section: next }); }} options={[
+    <Tabs<ApprovalTab> value={tab} onChange={next => { if (next === tab) return; approvalUnsaved.guard(() => { setDrawer(false); go('approvals', undefined, { section: next }); }); }} options={[
       { value: 'mine', label: '待我审批', count: ready ? counts.mine : undefined, guideKey: 'approvals.tab.mine', guideLabel: uiText('待我审批') },
       ...((ready && counts.standby) || tab === 'standby' ? [{ value: 'standby' as const, label: '下级待审', count: ready ? counts.standby : undefined, guideKey: 'approvals.tab.standby', guideLabel: uiText('下级待审') }] : []),
       { value: 'sent', label: '我发起的', count: ready ? counts.sent : undefined },
@@ -477,10 +501,11 @@ export function ApprovalsPage() {
           <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单号、供应商、客户或公司")} />
           {(query.trim().length > 0 || kind !== 'all') && <Button size="sm" variant="quiet" onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button>}
         </Toolbar>
-        <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} preserveDrawerTitle={!!selected} onDrawerClose={() => setDrawer(false)} detail={detail}
+        <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} preserveDrawerTitle={!!selected} onDrawerClose={() => approvalUnsaved.guard(() => setDrawer(false))} detail={detail}
           list={<Card className="mist-approvals-list"><DataTable ariaLabel={uiText("审批事项")} rows={pagedShown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}
             empty={<EmptyState title={uiText(inTab.length ? '没有符合条件的审批' : tab === 'mine' ? '没有待你审批的事项' : tab === 'standby' ? '没有下级待审事项' : tab === 'sent' ? '你还没有发起审批' : tab === 'done' ? '暂无已处理的审批' : '没有其他待审事项')} action={inTab.length ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : undefined} />}
             footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>} />
       </>}
+    {approvalUnsaved.dialog}
   </MistPage>;
 }

@@ -170,6 +170,13 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
         const movedRoles = await tx.userRole.findMany({ where: { departmentId: id, role: { companyId } }, select: { userId: true } });
         const movedUserIds = [...new Set(movedRoles.map(row => row.userId))];
         await tx.userRole.updateMany({ where: { departmentId: id, role: { companyId } }, data: { departmentId: target.id } });
+        // 部门撤并迁移后同步吊销被迁移人员的原主单审批授权，避免跨业务板块残留显式审批资格。
+        if (movedUserIds.length && typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
+          await (tx as any).orderApprovalAuthority.updateMany({
+            where: { companyId, userId: { in: movedUserIds }, active: true },
+            data: { active: false },
+          });
+        }
         // 同步更新单公司账号（及 primaryDeptId 为空或归属本公司账号）的 primaryDeptId；保护多公司账号的他司 primaryDeptId。
         const primaryDeptTargets: Prisma.UserAccountWhereInput[] = [
           { primaryDeptId: id, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },

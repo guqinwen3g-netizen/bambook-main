@@ -1942,7 +1942,7 @@ export function ShipmentsPage() {
       ],
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div> : undefined }} />;
   })() : null;
-  if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} domestic={isDomesticShipment(state, departure)} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={submitDomesticInvoice} />}{filePreview.node}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
+  if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} domestic={isDomesticShipment(state, departure)} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} inFlight={saving} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={submitDomesticInvoice} />}{filePreview.node}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
 
   const plansSourceOrder = sectionTab === 'plans' ? routedLineOrder : undefined;
   return <MistPage width="wide">
@@ -2031,7 +2031,7 @@ export function ShipmentsPage() {
       detail={detail} summary={summary} /></>}</>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     {departure && state && <ShipmentDepartureDialog key={departure.id} shipment={departure} domestic={isDomesticShipment(state, departure)} onClose={() => setDeparture(null)} />}
-    {state && domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={submitDomesticInvoice} />}
+    {state && domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} inFlight={saving} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={submitDomesticInvoice} />}
     {filePreview.node}
   </MistPage>;
 }

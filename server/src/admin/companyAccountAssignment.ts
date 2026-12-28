@@ -120,6 +120,8 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
         departmentId = null;
         normalizedFromRoot = true;
       }
+    } else if (!topLevelTarget && (normalizedInputDepartmentId !== undefined || input.roles !== undefined)) {
+      throw new CompanyAccountError('请选择本公司部门。', 400, 'INVALID_DEPARTMENT');
     }
     let beforeDepartment = rawBeforeDepartment;
     if (normalizedFromRoot && rawBeforeDepartment === rawDepartmentId) {

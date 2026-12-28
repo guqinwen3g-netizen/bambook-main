@@ -2508,6 +2508,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         case 'fulfillment.production.release': {
             const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id);
             if (fact.release) fail('生产分支已放行');
+            const intake = activeProductionIntake(root, branch.id);
+            if (intake) fail(intake.status === 'pending' ? '该生产分支有待审批的在制承接申请，请先处理承接审批' : '该生产分支已通过线下在制承接，无需再做正常放行', 'PRECONDITION');
             assertGarmentMaterial(root, branch.orderId, branch.lineId, ctx);
             assertMistOrderApproved(root, branch.orderId); assertMistOrderDeposit(root, branch.orderId);
             const order = get(root.orders, branch.orderId, '订单');

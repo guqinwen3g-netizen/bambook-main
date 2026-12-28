@@ -86,29 +86,40 @@ function riskDirectCustomerId(root: MistState, r: RiskRecord): string | undefine
 
 /** 账号名下的负责人显示名（取已有记录快照）。 */
 function snapshotName(root: MistState, id: string) {
-  return [...root.customers, ...root.orders, ...(root.devs || []), ...(root.fabrics || []), ...(root.crm?.opportunities || []), ...(root.platform?.risks || [])].find(r => r.ownerId === id)?.owner
+  return [...root.customers, ...root.orders, ...(root.devs || []), ...(root.fabrics || []), ...(root.crm?.opportunities || []), ...(root.platform?.risks || []), ...(root.market?.leads || [])].find(r => r.ownerId === id)?.owner
     || (root.market?.suppliers || []).flatMap(s => MIST_BUSINESS_GROUPS.map(g => s.handlers?.[g])).find(h => h?.id === id)?.name
     || (root.email?.accounts || []).find(a => !a.example && !a.removed && a.ownerId === id)?.ownerName
     || (root.platform?.fabricCostSnapshots || []).find(s => s.createdById === id)?.createdBy
     || (root.sampleRequests || []).find(r => r.requesterId === id)?.requester
     || (root.fulfillment?.shippingPlans || []).find(p => p.ownerId === id)?.ownerName
+    || (root.fulfillment?.qcTasks || []).find(t => t.assigneeId === id)?.assignee
     || id;
 }
+const isOpenMarketLead = (l: NonNullable<NonNullable<MistState['market']>['leads']>[number]) => !['Converted', 'Lost'].includes(l.status);
+const isOpenQcTask = (t: NonNullable<MistState['fulfillment']['qcTasks']>[number]) => t.state !== 'reported';
 /** 业务记录中出现过的全部负责人账号（含已撤销授权的前成员），用于选择“原负责人”。 */
 export function accountOwners(root: MistState): Array<{ id: string; name: string; count: number }> {
   const ids = new Set<string>();
   for (const r of [...root.customers, ...root.orders, ...(root.devs || []), ...(root.fabrics || []), ...(root.crm?.opportunities || [])]) if (r.ownerId) ids.add(r.ownerId);
+  for (const o of root.orders || []) {
+    const draftReceiverId = o.governance?.changeDraft?.contract?.internalSupply?.receiverId;
+    if (draftReceiverId) ids.add(draftReceiverId);
+  }
   for (const s of root.market?.suppliers || []) for (const g of MIST_BUSINESS_GROUPS) if (s.handlers?.[g]?.id) ids.add(s.handlers[g]!.id);
   const sharedMailAccounts = (root.email?.accounts || []).filter(a => !a.example && !a.removed && a.kind === 'shared' && a.ownerId);
   const openRisks = (root.platform?.risks || []).filter(r => isOpenRisk(r) && r.ownerId);
   const fabricSnapshots = (root.platform?.fabricCostSnapshots || []).filter(s => s.createdById);
   const openSampleRequests = (root.sampleRequests || []).filter(r => isOpenSampleRequest(root, r) && r.requesterId);
   const plannedShippingPlans = (root.fulfillment?.shippingPlans || []).filter(p => isPlannedShippingPlan(p) && p.ownerId);
+  const openLeads = (root.market?.leads || []).filter(l => isOpenMarketLead(l) && l.ownerId);
+  const openQcTasks = (root.fulfillment?.qcTasks || []).filter(t => isOpenQcTask(t) && t.assigneeId);
   for (const a of sharedMailAccounts) ids.add(a.ownerId!);
   for (const r of openRisks) ids.add(r.ownerId!);
   for (const s of fabricSnapshots) ids.add(s.createdById);
   for (const r of openSampleRequests) ids.add(r.requesterId);
   for (const p of plannedShippingPlans) ids.add(p.ownerId);
+  for (const l of openLeads) ids.add(l.ownerId!);
+  for (const t of openQcTasks) ids.add(t.assigneeId!);
   return [...ids].map(id => ({
     id,
     name: snapshotName(root, id),
@@ -117,7 +128,9 @@ export function accountOwners(root: MistState): Array<{ id: string; name: string
       + openRisks.filter(r => r.ownerId === id).length
       + fabricSnapshots.filter(s => s.createdById === id).length
       + openSampleRequests.filter(r => r.requesterId === id).length
-      + plannedShippingPlans.filter(p => p.ownerId === id).length,
+      + plannedShippingPlans.filter(p => p.ownerId === id).length
+      + openLeads.filter(l => l.ownerId === id).length
+      + openQcTasks.filter(t => t.assigneeId === id).length,
   }));
 }
 /** 整体交接的阻断项：审批中的订单内容锁定（业务员通用，不再按业务组阻断）。 */
@@ -143,6 +156,8 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
   const fabricSnapshots = (root.platform?.fabricCostSnapshots || []).filter(s => s.createdById === fromId);
   const openSampleRequests = (root.sampleRequests || []).filter(r => isOpenSampleRequest(root, r) && r.requesterId === fromId);
   const plannedShippingPlans = (root.fulfillment?.shippingPlans || []).filter(p => isPlannedShippingPlan(p) && p.ownerId === fromId);
+  const openLeads = (root.market?.leads || []).filter(l => isOpenMarketLead(l) && l.ownerId === fromId);
+  const openQcTasks = (root.fulfillment?.qcTasks || []).filter(t => isOpenQcTask(t) && t.assigneeId === fromId);
   const canHandoverTask = (t: MistState['tasks'][number]): boolean => {
     if (t.done || !t.assigneeIds.includes(fromId)) return false;
     // 私人待办与主管私密督办待办严禁通过整包交接泄露给继任者
@@ -157,7 +172,7 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
     return true;
   };
   const pendingTasks = root.tasks.filter(canHandoverTask);
-  if (!owned.length && !pendingTasks.length && !sharedMailboxes.length && !openRisks.length && !fabricSnapshots.length && !openSampleRequests.length && !plannedShippingPlans.length) fail('该账号名下没有负责对象或未完成待办，无需交接');
+  if (!owned.length && !pendingTasks.length && !sharedMailboxes.length && !openRisks.length && !fabricSnapshots.length && !openSampleRequests.length && !plannedShippingPlans.length && !openLeads.length && !openQcTasks.length) fail('该账号名下没有负责对象或未完成待办，无需交接');
   const entry = c.members?.find(m => m.id === to.id);
   const blockers = accountHandoverBlockers(root, fromId, { id: to.id, name: to.name, groups: entry?.groups || [] });
   if (blockers.length) fail(blockers.join('；'), 'PRECONDITION');
@@ -174,13 +189,22 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
   for (const s of fabricSnapshots) { s.createdById = to.id; s.createdBy = to.name; event('pricing', s.id); }
   for (const r of openSampleRequests) { r.requesterId = to.id; r.requester = to.name; event('sampleRequest', r.id); }
   for (const p of plannedShippingPlans) { p.ownerId = to.id; p.ownerName = to.name; p.updatedAt = c.now; event('shippingPlan', p.id); }
-  // The named receiver is a responsibility, not a commercial term: move it in the live contract and in the
-  // approved snapshot together so the order stays approved (sameCommercialSnapshot compares the contract).
+  for (const l of openLeads) { l.ownerId = to.id; l.owner = to.name; l.updatedAt = c.now; event('lead', l.id); }
+  for (const t of openQcTasks) { t.assigneeId = to.id; t.assignee = to.name; event('qc', t.id); }
+  // The named receiver is a responsibility, not a commercial term: move it in the live contract, approved snapshot,
+  // and any draft/rejected changeDraft together so the order stays consistent and no departed receiver lingers.
   for (const r of root.orders) {
-    const g = r.governance, supply = g?.contract?.internalSupply;
-    if (supply?.receiverId !== fromId || !owned.some(o => o.kind === 'internalReceiver' && o.id === r.id)) continue;
-    for (const contract of [g!.contract, g!.approvedSnapshot?.contract]) if (contract?.internalSupply?.receiverId === fromId) { contract.internalSupply.receiverId = to.id; contract.receiver = `成衣 / ${to.name}`; }
-    event('order', r.id);
+    const g = r.governance;
+    if (!g || !owned.some(o => o.kind === 'internalReceiver' && o.id === r.id)) continue;
+    let movedReceiver = false;
+    for (const contract of [g.contract, g.approvedSnapshot?.contract, g.changeDraft?.contract]) {
+      if (contract?.internalSupply?.receiverId === fromId) {
+        contract.internalSupply.receiverId = to.id;
+        contract.receiver = `成衣 / ${to.name}`;
+        movedReceiver = true;
+      }
+    }
+    if (movedReceiver) event('order', r.id);
   }
   for (const t of pendingTasks) t.assigneeIds = [...new Set(t.assigneeIds.map(id => id === fromId ? to.id : id))];
   // Hand over shared mailbox ownership so departing staff do not leave company shared mailboxes orphaned.
@@ -202,6 +226,8 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
     ...fabricSnapshots.map(s => `面料核价快照 ${s.code}${s.fabricName ? ` · ${s.fabricName}` : ''}`),
     ...openSampleRequests.map(r => `索样申请人 ${r.code} · ${r.customer}`),
     ...plannedShippingPlans.map(p => `出运计划负责人 ${p.code} · ${p.customer}`),
+    ...openLeads.map(l => `市场线索 ${l.company || l.name}`),
+    ...openQcTasks.map(t => `QC 任务 ${t.code}`),
   ];
   const record: MistAccountHandover = { id: c.id(), at: c.now, actor: c.actorName, fromId, from, toId: to.id, to: to.name, reason, counts, objects: [...owned.map(o => `${o.role} ${o.label}`), ...extraObjects], tasks: pendingTasks.length };
   ((root as MistState & { memberHandovers?: MistAccountHandover[] }).memberHandovers ||= []).push(record);

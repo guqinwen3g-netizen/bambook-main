@@ -362,5 +362,12 @@ describe('Electron mainWindow subframe navigation & preload main-frame isolation
         // No mistWorkspace value-import in electron
         expect(mainSrc).not.toContain('mistWorkspace');
         expect(preloadSrc).not.toContain('mistWorkspace');
+
+        // Wave W1 P2-10: notification clicks queue a TTL-bounded pending link pulled on subscribe
+        // instead of attaching an uncapped did-finish-load listener that races React mount.
+        expect(mainSrc).toContain("ipcMain.handle('notification:consume-pending-link'");
+        expect(mainSrc).toContain('PENDING_NOTIFICATION_LINK_TTL_MS');
+        expect(preloadSrc).toContain("ipcRenderer.invoke('notification:consume-pending-link')");
+        expect(mainSrc).not.toContain("created.webContents.on('did-finish-load', onLoaded)");
     });
 });

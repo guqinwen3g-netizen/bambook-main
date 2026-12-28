@@ -1319,7 +1319,7 @@ describe('W114: admin findMany take bounds and audit export quota', () => {
 
   it('GET /audit-logs/export stops at MAX without over-fetching a full extra page', async () => {
     const makeDataset = (count: number) => Array.from({ length: count }, (_, i) => ({
-      id: `log-${i}`,
+      id: `log-${String(count - i).padStart(6, '0')}`,
       actorId: 'u1',
       action: 'test_action',
       targetType: 'Order',
@@ -1336,9 +1336,20 @@ describe('W114: admin findMany take bounds and audit export quota', () => {
       const create = vi.fn().mockResolvedValue({});
       const prisma: any = {
         auditLog: {
-          findMany: vi.fn(async ({ take, skip }: { take: number; skip: number }) => {
+          findMany: vi.fn(async ({ take, where }: { take: number; where?: any }) => {
             takes.push(take);
-            const slice = dataset.slice(skip, skip + take);
+            const cursorBranch = Array.isArray(where?.AND) ? where.AND.find((clause: any) => Array.isArray(clause?.OR))?.OR : undefined;
+            const filtered = cursorBranch
+              ? dataset.filter(row => {
+                  const ltDate = cursorBranch[0]?.createdAt?.lt;
+                  const eqDate = cursorBranch[1]?.createdAt;
+                  const ltId = cursorBranch[1]?.id?.lt;
+                  const rowTime = row.createdAt.getTime();
+                  return (ltDate && rowTime < new Date(ltDate).getTime())
+                    || (eqDate && rowTime === new Date(eqDate).getTime() && row.id < ltId);
+                })
+              : dataset;
+            const slice = filtered.slice(0, take);
             totalFetched += slice.length;
             return slice;
           }),

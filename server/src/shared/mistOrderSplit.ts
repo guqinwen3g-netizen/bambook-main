@@ -47,6 +47,7 @@ export function orderDownstreamFacts(root: Root, orderId: string): string[] {
   has('内部面料分配', root.internalFabricAllocations, r => r.orderId === orderId || r.fabricOrderId === orderId);
   has('内部交付', root.internalDeliveries, r => r.orderId === orderId);
   has('索赔', root.platform?.claims, r => r.orderId === orderId);
+  has('未结风险', root.platform?.risks, r => r.state !== 'Resolved' && (r.orderId === orderId || (r.source?.kind === 'order' && r.source.id === orderId)));
   has('BOM', root.platform?.boms, r => r.orderId === orderId);
   has('结案或超装申请', root.orderLines, r => lineIds.has(r.id) && (r.closure || r.overShips?.length));
   return out;
@@ -90,13 +91,37 @@ export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c
     delete (next as { documents?: unknown }).documents;
     root.orders.unshift(next);
     const movements: MistOrderFlow['lines'] = [];
+    const wholeMovedQuotationLines = new Set<string>();
     for (const { line, qty } of picks) {
-      if (qty === line.qty) { movements.push({sourceLineId:line.id,targetLineId:line.id,quantity:qty,unit:line.unit}); line.orderId = id; continue; }
+      if (qty === line.qty) {
+        movements.push({sourceLineId:line.id,targetLineId:line.id,quantity:qty,unit:line.unit});
+        line.orderId = id;
+        const sqId = (line as any).sourceQuotationId, sqlId = (line as any).sourceQuotationLineId;
+        if (typeof sqId === 'string' && sqId && typeof sqlId === 'string' && sqlId) wholeMovedQuotationLines.add(`${sqId}\0${sqlId}`);
+        continue;
+      }
       const copy = { ...structuredClone(line), id: c.id(), orderId: id, qty, made: 0, qc: 0 } as MistOrderLine & Record<string, unknown>;
       line.qty = q4(line.qty - qty);
       for (const row of [copy, line as MistOrderLine & Record<string, unknown>]) { delete row.quantityExact; delete row.amountExact; }
       root.orderLines.push(copy);
       movements.push({sourceLineId:line.id,targetLineId:copy.id,quantity:qty,unit:line.unit});
+    }
+    if (wholeMovedQuotationLines.size > 0) {
+      const remainingSourceLines = root.orderLines.filter(l => l.orderId === order.id);
+      for (const q of root.market?.quotations || []) {
+        let movedAnyForQuote = false;
+        for (const ql of q.lines || []) {
+          if (ql.conversion?.orderId === order.id && wholeMovedQuotationLines.has(`${q.id}\0${ql.id}`)) {
+            ql.conversion = { ...ql.conversion, orderId: id, orderCode: code };
+            movedAnyForQuote = true;
+          }
+        }
+        if (movedAnyForQuote && q.convertedOrderId === order.id) {
+          const stillOnSource = (q.lines || []).some((ql: any) => ql.conversion?.orderId === order.id)
+            || remainingSourceLines.some((rl: any) => rl.sourceQuotationId === q.id);
+          if (!stillOnSource) q.convertedOrderId = id;
+        }
+      }
     }
     backToDraft(g); order.updatedAt = c.now;
     const moved = picks.map(x => `${x.line.style} ${x.qty} ${x.line.unit}`).join('、');

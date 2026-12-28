@@ -61,11 +61,13 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   const ackRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const runSeqRef = React.useRef(0);
+  const sendingLockRef = React.useRef<symbol | null>(null);
   React.useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       runSeqRef.current += 1;
+      sendingLockRef.current = null;
     };
   }, []);
   React.useLayoutEffect(() => {
@@ -78,6 +80,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       if (isColdHydrate) return;
       scopeEpochRef.current += 1;
       runSeqRef.current += 1;
+      sendingLockRef.current = null;
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
       setDialog(null);
@@ -167,7 +170,9 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       return runWithLock({ type: 'report.schedule.save', payload: { ...(s ? { id: s.id } : {}), kind: String(v.kind) as ReportScheduleKind, every: v.every === 'month' ? 'month' : 'week', day: Number(v.every === 'month' ? v.monthday : v.weekday), to: String(v.to ?? ''), note: String(v.note ?? '') } }, token);
     } });
   const send = async (s: MistReportSchedule) => {
-    if (locked || !canEmail || (!canAdmin && REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind))) return;
+    if (sendingLockRef.current || locked || !canEmail || (!canAdmin && REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind))) return;
+    const lockToken = Symbol('report-schedule-send');
+    sendingLockRef.current = lockToken;
     const seq = ++runSeqRef.current;
     const boundScope = scopeRef.current, boundEpoch = scopeEpochRef.current;
     const targetScope = `${session.user?.id || ''}:${workspace?.id || ''}`;
@@ -180,7 +185,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       if (!mountedRef.current || scopeRef.current !== boundScope || scopeEpochRef.current !== boundEpoch || runSeqRef.current !== seq) return;
       setComposeIntent({ to: s.to, subject: `${sheet.name} · ${period}`, body: `${s.note ? s.note + '\n\n' : ''}${ui`附件为截至 ${asOf} 的${sheet.name}。`}\n`, fileIds: [file.id], afterSent: { type: 'report.schedule.sent', payload: { id: s.id, period } } }, targetScope);
       go('emails');
-    } catch (e) { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && runSeqRef.current === seq) setError(e instanceof Error ? e.message : uiText('未能生成报表')); } finally { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && runSeqRef.current === seq) setBusy(''); }
+    } catch (e) { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && runSeqRef.current === seq) setError(e instanceof Error ? e.message : uiText('未能生成报表')); } finally { if (sendingLockRef.current === lockToken) sendingLockRef.current = null; if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && runSeqRef.current === seq) setBusy(''); }
   };
   return <Card className="mist-section">
     <CardHeader title={uiText('定时发送')} tools={<Button size="sm" icon={Plus} disabled={locked} onClick={() => setDialog(spec(undefined, captureRevision()))}>{uiText('订阅报表')}</Button>} />

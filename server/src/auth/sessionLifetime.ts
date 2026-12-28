@@ -28,11 +28,12 @@ export function sessionOf(prior: TokenPayload & { iat?: number },token?:string):
   return { remember: prior.remember === true, sessionId: typeof prior.sessionId === 'string' && prior.sessionId ? prior.sessionId : token?legacySessionId(token):randomUUID(), authTime };
 }
 /** Current grants may replace permission snapshots; the verified credential still owns session identity. */
-export function withVerifiedSession(authority:TokenPayload,verified:TokenPayload&{iat?:number},token?:string):TokenPayload{
+export function withVerifiedSession(authority:TokenPayload,verified:TokenPayload&{iat?:number;exp?:number},token?:string):TokenPayload{
   if(authority.userId!==verified.userId)throw new Error('SESSION_PRINCIPAL_MISMATCH');
-  const {sessionId:_sid,authTime:_time,remember:_remember,credentialVersion:_version,credentialIssuedAt:_issued,...current}=authority;
+  const {sessionId:_sid,authTime:_time,remember:_remember,credentialVersion:_version,credentialIssuedAt:_issued,exp:_exp,...current}=authority as TokenPayload&{exp?:number};
   const issued=typeof verified.iat==='number'?verified.iat:verified.credentialIssuedAt;
-  return{...current,...sessionOf(verified,token),...(typeof issued==='number'?{credentialIssuedAt:issued}:{}),...(typeof verified.credentialVersion==='string'?{credentialVersion:verified.credentialVersion}:{})};
+  const exp=typeof verified.exp==='number'&&Number.isFinite(verified.exp)?verified.exp:undefined;
+  return{...current,...sessionOf(verified,token),...(typeof issued==='number'?{credentialIssuedAt:issued}:{}),...(typeof verified.credentialVersion==='string'?{credentialVersion:verified.credentialVersion}:{}),...(exp!==undefined?{exp}:{})};
 }
 /** 本会话还能再签发多久；≤0 表示已超过 90 天上限，须重新登录。 */
 export function sessionLifetime(claims: SessionClaims, now = Math.floor(Date.now() / 1000)): number {

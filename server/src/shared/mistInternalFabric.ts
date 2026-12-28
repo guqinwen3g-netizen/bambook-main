@@ -204,7 +204,10 @@ export function assertInternalFabricOrderChange(root: MistState, order: MistOrde
       if (physical(current) !== physical(line)) fail('已有实际交接，不能改写面料来源或规格');
     }
   }
-  for (const row of active.filter(row => row.orderId === order.id)) if (lines.find(line => line.id === row.lineId)?.fulfillmentMode !== root.orderLines.find(line => line.id === row.lineId)?.fulfillmentMode) fail('请先取消该条目的面料分配');
+  for (const row of active.filter(row => row.orderId === order.id)) {
+    const nextLine = lines.find(line => line.id === row.lineId);
+    if (!nextLine || nextLine.fulfillmentMode !== root.orderLines.find(line => line.id === row.lineId)?.fulfillmentMode) fail('请先取消该条目的面料分配');
+  }
   for (const purchase of (root.fulfillment?.purchases || []).filter(purchase => purchase.orderId === order.id && purchase.state !== 'cancelled')) {
     const line = lines.find(value => value.id === purchase.lineId); if (!line) continue;
     // Unknown legacy classifications are not silently upgraded; a material/mode change must resolve them.
@@ -280,8 +283,37 @@ type FulfillmentPurchaseLike = MistState['fulfillment']['purchases'][number];
 /** Target select value for an intermediate contract; production branches use their own id. */
 export const CONTRACT_TARGET_PREFIX = 'contract:';
 const readyProcessing = (c: FulfillmentPurchaseLike | undefined) => c?.kind === 'processing' && c.state === 'approved' && !!c.offlineSend && !!c.supplierConfirmation;
-/** Intermediate contracts that already delivered into `sourceId` cannot receive from it again (no loops). */
-const feedsInto = (root: MistState, fromId: string, intoId: string) => materialDeliveryRows(root).some(row => row.purchaseId === fromId && deliveryContractId(root, row.delivery) === intoId);
+/** Intermediate contracts that already delivered (directly or transitively) into `intoId` cannot receive from it again (no loops). */
+const feedsInto = (root: MistState, fromId: string, intoId: string): boolean => {
+  if (!fromId || !intoId) return false;
+  const rows = materialDeliveryRows(root);
+  const adj = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const next = deliveryContractId(root, row.delivery);
+    if (!row.purchaseId || !next) continue;
+    let list = adj.get(row.purchaseId);
+    if (!list) {
+      list = new Set();
+      adj.set(row.purchaseId, list);
+    }
+    list.add(next);
+  }
+  const visited = new Set<string>([fromId]);
+  const queue: string[] = [fromId];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const nexts = adj.get(cur);
+    if (!nexts) continue;
+    for (const nxt of nexts) {
+      if (nxt === intoId) return true;
+      if (!visited.has(nxt)) {
+        visited.add(nxt);
+        queue.push(nxt);
+      }
+    }
+  }
+  return false;
+};
 export type MaterialDeliveryTarget = { value: string; label: string; remaining?: string; blocker?: string };
 export function materialDeliveryTargets(root: MistState, purchaseId: string, stockId?: string): MaterialDeliveryTarget[] {
   const p = root.fulfillment.purchases.find(p => p.id === purchaseId); if (!p) return [];

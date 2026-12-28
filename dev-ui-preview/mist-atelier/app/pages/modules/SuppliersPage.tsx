@@ -3,7 +3,7 @@ import { supplierPayableSummary, supplierPayments } from '../../../../../server/
 import { readRfqs, RFQ_STATE_LABEL } from '../../../../../server/src/shared/mistSourcing';
 import { CURRENCIES } from '../../runtime/tradeOptions';
 import { interfaceLocale, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 供应商管理：类型 / 合作状态筛选，档案含产能工艺、认证有效期、评级历史、在手业务与交付表现；暂停 / 停用按生效日阻止新增业务。 */
 import { BaseDataImportButton } from './BaseDataImport';
@@ -407,13 +407,13 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
     </DetailBlock>
     {(!service||!!perf.open.length)&&<DetailBlock title={ui`在手业务 · ${perf.open.length}`}>
       {perf.open.length ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={uiText("在手采购单")}>{perf.open.map(p => <div key={p.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0', flexWrap: 'wrap' }}>
-        <Mono preserve>{p.code}</Mono><span style={{ flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>{p.description}<small className="mist-cell-sub" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{perf.arrived(p)} / {p.quantity} {uiText(p.unit)}{uiText(" 已到 · 交期 ")}{perf.promised(p)}</small></span><Pill tone={p.state === 'pending' ? 'warn' : p.state === 'draft' ? 'neutral' : 'accent'}>{purchaseStage(p)}</Pill>{canReadProcurement && <Button variant="quiet" onClick={() => onOpen('procurement', p.id)}>{uiText("打开")}</Button>}
+        <Mono preserve>{p.code}</Mono><span style={{ flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>{p.description}<small className="mist-cell-sub" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{perf.arrived(p)} / {p.quantity} {uiUnit(p.unit)}{uiText(" 已到 · 交期 ")}{perf.promised(p)}</small></span><Pill tone={p.state === 'pending' ? 'warn' : p.state === 'draft' ? 'neutral' : 'accent'}>{uiText(purchaseStage(p))}</Pill>{canReadProcurement && <Button variant="quiet" onClick={() => onOpen('procurement', p.id)}>{uiText("打开")}</Button>}
       </div>)}</div> : <span className="mist-muted">{uiText("没有进行中的采购单。")}</span>}
     </DetailBlock>
     }
     {!!perf.shortClosed.length && <DetailBlock title={uiText("短交结案")}>
       <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={uiText("短交结案采购单")}>{perf.shortClosed.map(p => <div key={p.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0', flexWrap: 'wrap' }}>
-        <Mono preserve>{p.code}</Mono><span style={{ flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>{p.description}<small className="mist-cell-sub" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{perf.arrived(p)} / {p.quantity} {uiText(p.unit)}{uiText(" 已到")}</small></span><Pill>{uiText("短交结案")}</Pill>{canReadProcurement && <Button variant="quiet" onClick={() => onOpen('procurement', p.id)}>{uiText("打开")}</Button>}
+        <Mono preserve>{p.code}</Mono><span style={{ flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>{p.description}<small className="mist-cell-sub" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{perf.arrived(p)} / {p.quantity} {uiUnit(p.unit)}{uiText(" 已到")}</small></span><Pill>{uiText("短交结案")}</Pill>{canReadProcurement && <Button variant="quiet" onClick={() => onOpen('procurement', p.id)}>{uiText("打开")}</Button>}
       </div>)}</div>
     </DetailBlock>}
     {!!perf.completed.length && <DetailBlock title={uiText("交付记录")}>
@@ -428,7 +428,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
         {!!rfqs.length && <DetailBlock title={uiText('询价历史')}><div className="mist-col" style={{ gap: 0 }} data-supplier-rfqs>{rfqs.map(r => <div key={r.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0', flexWrap: 'wrap' }}>{canReadProcurement ? <TextLink onClick={() => onOpen('procurement', r.id)}><Mono preserve>{r.code}</Mono></TextLink> : <Mono preserve>{r.code}</Mono>}<span className="mist-note" style={{ flex: '1 1 140px', minWidth: 0, overflowWrap: 'anywhere' }}>{r.description}</span><span className="mist-spacer" /><Pill tone={r.award?.supplierId === s.id ? 'ok' : 'neutral'}>{uiText(r.award?.supplierId === s.id ? '中标' : RFQ_STATE_LABEL[r.state])}</Pill></div>)}</div></DetailBlock>}</>; })()}
     <DetailBlock title={ui`联系人 · ${s.contacts.length}`} aside={canContacts ? <Button variant="quiet" icon={UserPlus} disabled={locked} onClick={() => onContact()}>{uiText("添加")}</Button> : undefined}>
       {s.contacts.length ? <div className="mist-col" style={{ gap: 0 }}>{s.contacts.map(c => <div key={c.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0', flexWrap: 'wrap' }}>
-        <span style={{ flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>{c.name}{uiText(c.role ? ' · ' + c.role : '')}<small className="mist-cell-sub" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{[c.phone, c.email].filter(Boolean).join(' · ') || uiText('未填联系方式')}</small></span><div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{c.primary && <Pill>{uiText("主联系人")}</Pill>}{canContacts && <Button variant="quiet" disabled={locked} onClick={() => onContact(c)}>{uiText("编辑")}</Button>}{canContacts && <Button variant="danger" disabled={locked} onClick={() => onContactDelete(c)}>{uiText("删除")}</Button>}</div>
+        <span style={{ flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>{c.name}{c.role ? ` · ${c.role}` : ''}<small className="mist-cell-sub" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{[c.phone, c.email].filter(Boolean).join(' · ') || uiText('未填联系方式')}</small></span><div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{c.primary && <Pill>{uiText("主联系人")}</Pill>}{canContacts && <Button variant="quiet" disabled={locked} onClick={() => onContact(c)}>{uiText("编辑")}</Button>}{canContacts && <Button variant="danger" disabled={locked} onClick={() => onContactDelete(c)}>{uiText("删除")}</Button>}</div>
       </div>)}</div> : <span className="mist-muted">{uiText("未登记联系人。")}</span>}
     </DetailBlock>
     <SupplierMail s={s} state={state} />

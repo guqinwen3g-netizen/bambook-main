@@ -29,8 +29,15 @@ const active = (r: MailStateRecord) => !['done', 'superseded'].includes(r.phase)
 const authority = (actor: TokenPayload, prior: TokenPayload) => {
   // No bearer token or role cache is saved. Current role/account/company and delegated lease
   // are rechecked before network access and publication, with a mail-only issuance ceiling.
+  const issued = typeof prior.credentialIssuedAt === 'number'
+    ? prior.credentialIssuedAt
+    : (typeof (prior as any).iat === 'number' ? (prior as any).iat : undefined);
+  const sessionId = typeof actor.sessionId === 'string' && actor.sessionId
+    ? actor.sessionId
+    : (typeof prior.sessionId === 'string' && prior.sessionId ? prior.sessionId : undefined);
   const out: any = { userId: actor.userId, ...(actor.companyId ? { companyId: actor.companyId } : {}),
-    ...((prior as any).iat !== undefined ? { iat: (prior as any).iat } : {}),
+    ...(issued !== undefined ? { iat: issued, credentialIssuedAt: issued } : {}),
+    ...(sessionId ? { sessionId } : {}),
     ...(actor.credentialVersion ? { credentialVersion: actor.credentialVersion } : {}),
     permissionCeiling: ['emails:read', 'emails:write'].filter(p => hasScope(actor, p as any)) };
   for (const k of ['actorKind', 'agentSessionId', 'agentMode', 'agentWorkspaceId', 'agentLease', 'agentServiceLease', 'agentIdentity', 'agentTaskLease', 'agentTaskOperation']) if ((prior as any)[k] !== undefined) out[k] = structuredClone((prior as any)[k]);

@@ -1354,7 +1354,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (!(await departmentExists(options.prisma, finalDeptId, actorCompanyId(req)))) {
       return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '部门不存在或已停用。' });
     }
-    const resolvedApproveRoles: Array<{ id: string }> = [];
+    const resolvedApproveRoles: Array<{ id: string; code?: string | null }> = [];
     for (const roleNameOrId of finalRoles) {
       const role = actorCompanyId(req) ? await roleInCompany(req, roleNameOrId) : await resolveRoleByNameOrId(options.prisma, roleNameOrId);
       if (!role) {
@@ -1366,6 +1366,38 @@ export function createAdminRouter(options: AdminRouterOptions) {
       resolvedApproveRoles.push(role);
     }
     const approvingCompanyId = actorCompanyId(req);
+    const TOP_LEVEL_APPROVE_ROLES = new Set<string>([
+      SYSTEM_ROLE_IDS.SUPER_ADMIN,
+      SYSTEM_ROLE_IDS.ADMIN,
+      SYSTEM_ROLE_IDS.FINANCE,
+      SYSTEM_ROLE_IDS.QC,
+      SYSTEM_ROLE_IDS.LOGISTICS,
+    ]);
+    const topLevelApprove = resolvedApproveRoles.length > 0
+      && resolvedApproveRoles.every(role => TOP_LEVEL_APPROVE_ROLES.has(role.code || systemRoleCode(role.id)));
+    let effectiveDeptId = finalDeptId;
+    if (approvingCompanyId) {
+      if (effectiveDeptId) {
+        if (typeof options.prisma.department?.findFirst === 'function') {
+          const activeSubDept = await options.prisma.department.findFirst({
+            where: { id: effectiveDeptId, companyId: approvingCompanyId, status: 'active', parentId: { not: null } },
+            select: { id: true },
+          });
+          if (!activeSubDept) {
+            const isRootDept = topLevelApprove && Boolean(await options.prisma.department.findFirst({
+              where: { id: effectiveDeptId, companyId: approvingCompanyId, status: 'active', parentId: null },
+              select: { id: true },
+            }));
+            if (!isRootDept) {
+              return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择本公司部门。' });
+            }
+            effectiveDeptId = null;
+          }
+        }
+      } else if (!topLevelApprove) {
+        return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择本公司部门。' });
+      }
+    }
     await options.prisma.$transaction(async tx => {
       if (approvingCompanyId && typeof (tx as any).$queryRaw === 'function') {
         // 使用 FOR NO KEY UPDATE 避免与 AuditLog_companyId_fkey 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
@@ -1399,11 +1431,16 @@ export function createAdminRouter(options: AdminRouterOptions) {
           throw Object.assign(new Error('该成员当前状态不允许审批通过。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
         }
       }
+    const canSyncPrimaryDept = !approvingCompanyId
+      || !current.primaryDeptId
+      || (typeof tx.department?.findFirst === 'function'
+        ? Boolean(await tx.department.findFirst({ where: { id: current.primaryDeptId, companyId: approvingCompanyId }, select: { id: true } }))
+        : true);
     await tx.userAccount.update({
       where: { id },
       data: {
         status: 'active',
-        primaryDeptId: finalDeptId,
+        ...(canSyncPrimaryDept ? { primaryDeptId: effectiveDeptId } : {}),
       },
     });
 
@@ -1414,7 +1451,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
           id: `ur_${id}_${role.id}_${crypto.randomUUID()}`,
           userId: id,
           roleId: role.id,
-          departmentId: finalDeptId,
+          departmentId: effectiveDeptId,
         },
       });
     }
@@ -1423,7 +1460,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       targetType: 'UserAccount',
       targetId: id,
       companyId: approvingCompanyId,
-      detail: { roles: finalRoles, departmentId: finalDeptId },
+      detail: { roles: finalRoles, departmentId: effectiveDeptId },
     });
 
     });
@@ -1877,15 +1914,29 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(429).json({ ok: false, error: 'RATE_LIMITED', message: '审计日志导出过于频繁，请稍后再试。' });
     }
     const PAGE = 500, MAX = 5000;
+    const built = buildAuditLogQuery({ ...(req.query as any), limit: String(PAGE), offset: '0' });
+    if (!built.ok) return res.status(built.status).json({ ok: false, error: built.error, message: built.message });
+    const baseWhere = companyAuditWhere(req, built.where);
     const rows: any[] = [];
     let truncated = false;
+    let cursor: { createdAt: Date | string; id: string } | null = null;
     while (true) {
       const remaining = MAX - rows.length;
       const take = remaining > 0 ? Math.min(PAGE, remaining) : 1;
-      const offset = rows.length;
-      const built = buildAuditLogQuery({ ...(req.query as any), limit: String(take), offset: String(offset) });
-      if (!built.ok) return res.status(built.status).json({ ok: false, error: built.error, message: built.message });
-      const page = await options.prisma.auditLog.findMany({ where: companyAuditWhere(req, built.where), orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take, skip: offset, include: { actor: { select: { id: true, displayName: true, email: true } } } });
+      const where: any = cursor
+        ? {
+            AND: [
+              baseWhere,
+              {
+                OR: [
+                  { createdAt: { lt: cursor.createdAt } },
+                  { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+                ],
+              },
+            ],
+          }
+        : baseWhere;
+      const page = await options.prisma.auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take, include: { actor: { select: { id: true, displayName: true, email: true } } } });
       if (remaining <= 0) {
         if (page.length > 0) truncated = true;
         break;
@@ -1897,6 +1948,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
       rows.push(...page);
       if (page.length < take) break;
+      const last = page[page.length - 1];
+      if (!last || last.createdAt == null || !last.id) break;
+      cursor = { createdAt: last.createdAt, id: String(last.id) };
     }
     const companyId = actorCompanyId(req);
     await createAdminAuditLog(options.prisma, req, {

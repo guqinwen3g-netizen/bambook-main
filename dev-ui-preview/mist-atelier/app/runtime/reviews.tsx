@@ -133,11 +133,12 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
   const refreshAbortRef = React.useRef<AbortController | null>(null);
   const [readError, setReadError] = React.useState('');
   const userId = session.user?.id ?? '', companyId = session.user?.companyId ?? '';
+  const reviewsEnabled = session.status === 'authenticated' && !!session.user && !session.user.mustChangePassword && session.user.platformRole !== 'platform_admin' && !session.user.platformCompany;
   const locked = React.useRef(false), requestCounter = React.useRef(0), key = userId ? 'bambook.mist.review-pending:' + userId + (companyId ? ':' + companyId : '') : '';
   const seenRevision = React.useRef(''), syncedRevision = React.useRef(''), syncingWorkspaceId = React.useRef<string | null>(null), lastRefreshedAt = React.useRef(0);
   const recheckSessionOnUnauthorized = React.useCallback((failure: unknown) => {
     const status = (failure as { status?: unknown })?.status;
-    if (status !== 401 || identity !== ref.current || session.status !== 'authenticated') return;
+    if (status !== 401 || identity !== ref.current || !reviewsEnabled) return;
     const refreshFn = sessionRefresh.current;
     if (typeof refreshFn !== 'function') return;
     if (authRecheckInFlight.current) return;
@@ -154,9 +155,9 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     void pendingCheck.finally(() => {
       if (authRecheckInFlight.current === pendingCheck) authRecheckInFlight.current = null;
     });
-  }, [identity, session.status]);
+  }, [identity, reviewsEnabled]);
   const refresh = React.useCallback(async () => {
-    if (session.status !== 'authenticated') return; const sequence = ++requestCounter.current;
+    if (!reviewsEnabled) return; const sequence = ++requestCounter.current;
     refreshAbortRef.current?.abort();
     const controller = new AbortController();
     refreshAbortRef.current = controller;
@@ -178,12 +179,12 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     } finally {
       if (refreshAbortRef.current === controller) refreshAbortRef.current = null;
     }
-  }, [identity, session.status, recheckSessionOnUnauthorized]);
+  }, [identity, reviewsEnabled, recheckSessionOnUnauthorized]);
   React.useEffect(() => {
     ref.current = identity; intentRef.current = null; refreshAbortRef.current?.abort(); refreshAbortRef.current = null; setRows([]); setLoaded(false); setReadError(''); setIntent(null); setError(''); locked.current = false; setBusy(false); requestCounter.current++;
     seenRevision.current = ''; syncedRevision.current = ''; syncingWorkspaceId.current = null; lastRefreshedAt.current = 0;
     authRecheckInFlight.current = null; lastAuthRecheckAt.current = 0;
-    if (session.status !== 'authenticated') return;
+    if (!reviewsEnabled) return;
     if (key) {
       try {
         const value = localStorage.getItem(key);
@@ -223,12 +224,12 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       authRecheckInFlight.current = null; lastAuthRecheckAt.current = 0;
       if (ref.current === identity) ref.current = '';
     };
-  }, [identity, session.status, key, refresh]);
+  }, [identity, reviewsEnabled, key, refresh]);
   // 本公司数据有新版本（本人提交、撤回或他处决定）时立即重读，不等 30 秒轮询；首次读取由上方负责。
   const workspaceRevision = workspace.workspace ? workspace.workspace.id + ':' + workspace.workspace.revision : '';
   React.useEffect(() => {
     const previous = seenRevision.current; seenRevision.current = workspaceRevision;
-    if (!previous || !workspaceRevision || previous === workspaceRevision) return;
+    if (!reviewsEnabled || !previous || !workspaceRevision || previous === workspaceRevision) return;
     if (syncedRevision.current === workspaceRevision) {
       syncedRevision.current = '';
       return;
@@ -238,7 +239,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       return;
     }
     void refresh();
-  }, [workspaceRevision, refresh]);
+  }, [reviewsEnabled, workspaceRevision, refresh]);
   const persist = (next: MistReviewIntent | null) => {
     intentRef.current = next;
     setIntent(next);

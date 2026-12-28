@@ -171,12 +171,24 @@ const agentPetMousePinned = new WeakMap<BrowserWindow, boolean>();
 const activeNotifications = new Set<Notification>();
 const activeNotificationTimers = new Map<Notification, NodeJS.Timeout>();
 const notificationRateLimiter = createNativeNotificationRateLimiter();
+const PENDING_NOTIFICATION_LINK_TTL_MS = 60_000;
+let pendingNotificationLink: { link: string; expiresAt: number } | null = null;
+const setPendingNotificationLink = (link: string) => {
+    pendingNotificationLink = { link, expiresAt: Date.now() + PENDING_NOTIFICATION_LINK_TTL_MS };
+};
+const consumePendingNotificationLink = (): string | null => {
+    const current = pendingNotificationLink;
+    pendingNotificationLink = null;
+    if (!current || Date.now() > current.expiresAt) return null;
+    return current.link;
+};
 const clearActiveNotifications = () => {
     for (const timer of activeNotificationTimers.values()) {
         clearTimeout(timer);
     }
     activeNotificationTimers.clear();
     activeNotifications.clear();
+    pendingNotificationLink = null;
 };
 let agentPetHitTestTimer: NodeJS.Timeout | null = null;
 
@@ -715,6 +727,11 @@ ipcMain.handle('agent-os:focus-view', (event, view: 'assistant' | 'system-settin
     return { ok: sent };
 });
 
+ipcMain.handle('notification:consume-pending-link', (event) => {
+    requireTrustedMainFrame(event);
+    return consumePendingNotificationLink();
+});
+
 // D2 主动提醒引擎 — 桌面原生推送：warning/critical 预警在窗口不可见时
 // 通过 OS 通知中心触达；点击回到主窗口并跳转到通知携带的业务链接。
 ipcMain.handle('notification:show-native', (event, payload: { title?: string; body?: string; link?: string }) => {
@@ -753,24 +770,17 @@ ipcMain.handle('notification:show-native', (event, payload: { title?: string; bo
     notification.on('click', () => {
         releaseNotification();
         if ((!mainWindow || mainWindow.isDestroyed()) && app.isReady()) {
+            if (link) setPendingNotificationLink(link);
             createWindow();
-            const created = mainWindow as BrowserWindow | null;
-            if (link && created && !created.isDestroyed()) {
-                const pendingLink = link;
-                const onLoaded = () => {
-                    if (created.isDestroyed()) return;
-                    const currentUrl = created.webContents.getURL();
-                    if (!isTrustedAppUrl(currentUrl, TRUSTED_ORIGINS)) return;
-                    created.webContents.off('did-finish-load', onLoaded);
-                    sendToTrustedMainWindow('notification:open-link', pendingLink);
-                };
-                created.webContents.on('did-finish-load', onLoaded);
-            }
             return;
         }
         focusMainWindow();
         if (link) {
-            sendToTrustedMainWindow('notification:open-link', link);
+            if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed() || mainWindow.webContents.isLoadingMainFrame() || !sendToTrustedMainWindow('notification:open-link', link)) {
+                setPendingNotificationLink(link);
+            } else {
+                pendingNotificationLink = null;
+            }
         }
     });
     notification.once('close', releaseNotification);

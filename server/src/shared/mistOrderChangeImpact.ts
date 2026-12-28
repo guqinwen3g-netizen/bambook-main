@@ -67,14 +67,28 @@ export function assertOrderChangeAllowed(root:MistState,order:Pick<MistOrder,'id
  }
  for(const line of impact.lines){
   if(line.removed){
+   const samples=(root.fulfillment?.samples||[]).filter(s=>s.source?.kind==='orderLine'&&s.source.lineId===line.lineId);
+   const sampleRequests=(root.sampleRequests||[]).filter(r=>r.state!=='cancelled'&&((r as any).lineId===line.lineId||(r as any).orderLineId===line.lineId));
+   const qcTasks=(root.fulfillment?.qcTasks||[]).filter(t=>t.source?.kind==='orderLine'&&t.source.lineId===line.lineId);
+   const stock=(root.fulfillment?.stock||[]).filter(s=>s.lineId===line.lineId||(s.reservations||[]).some(res=>res.lineId===line.lineId));
+   const priorLine=root.orderLines.find(l=>l.id===line.lineId&&l.orderId===order.id) as (MistState['orderLines'][number]&{overShips?:Array<{status?:string}>})|undefined;
+   const activeOverShips=(priorLine?.overShips||[]).filter(o=>o.status==='pending'||o.status==='approved');
+   const activeInternal=(root.internalFabricAllocations||[]).filter(a=>a.status==='active'&&(a.lineId===line.lineId||a.fabricLineId===line.lineId));
    const facts=[
     line.purchases.length&&'采购 '+line.purchases.map(p=>p.code).join('、'),
     line.productions.length&&'生产 '+line.productions.map(p=>p.code).join('、'),
     line.shipments.length&&'出运 '+line.shipments.map(s=>s.code).join('、'),
     line.shippingPlans.length&&'出运计划 '+line.shippingPlans.map(p=>p.code).join('、'),
+    samples.length&&`样品（${samples.length} 项）`,
+    sampleRequests.length&&`索样申请（${sampleRequests.length} 项）`,
+    qcTasks.length&&`QC 任务（${qcTasks.length} 项）`,
+    stock.length&&`库存 / 预留（${stock.length} 项）`,
+    activeOverShips.length&&`超装审批（${activeOverShips.length} 项）`,
+    activeInternal.length&&`内部面料分配（${activeInternal.length} 项）`,
    ].filter(Boolean);
    if(facts.length){
-    const hint=line.shippingPlans.length&&!line.purchases.length&&!line.productions.length&&!line.shipments.length
+    const onlyShippingPlans=line.shippingPlans.length&&facts.length===1;
+    const hint=onlyShippingPlans
      ?'，请先调整或取消出运计划后再删行'
      :line.shippingPlans.length
       ?'，不能删除，只能减量（涉及活跃出运计划请先调整或取消出运计划）'

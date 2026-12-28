@@ -16,6 +16,7 @@ export type DomesticInvoiceDialogProps = {
   open: boolean;
   state: MistState;
   busy?: boolean;
+  inFlight?: boolean;
   failure?: string;
   initialOrderId?: string;
   initialShipmentId?: string;
@@ -81,6 +82,7 @@ export function DomesticInvoiceDialog({
   open,
   state,
   busy = false,
+  inFlight,
   failure = '',
   initialOrderId = '',
   initialShipmentId = '',
@@ -100,6 +102,7 @@ export function DomesticInvoiceDialog({
   const [vatInvoiceNo, setVatInvoiceNo] = React.useState('');
   const [note, setNote] = React.useState('');
   const [localError, setLocalError] = React.useState('');
+  const [submitting, setSubmitting] = React.useState(false);
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const initKeyRef = React.useRef<string | null>(null);
   const initEmptyOrdersRef = React.useRef(false);
@@ -128,6 +131,7 @@ export function DomesticInvoiceDialog({
       initEmptyOrdersRef.current = false;
       opEpochRef.current += 1;
       busyRef.current = false;
+      setSubmitting(false);
       setInitialSnapshot(null);
       return;
     }
@@ -138,6 +142,7 @@ export function DomesticInvoiceDialog({
     initEmptyOrdersRef.current = orders.length === 0;
     opEpochRef.current += 1;
     busyRef.current = false;
+    setSubmitting(false);
     const picked = orders.find(o => o.id === initialOrderId) || orders[0];
     const nextOrderId = picked?.id || '';
     const nextShipmentId = initialShipmentId || '';
@@ -242,6 +247,7 @@ export function DomesticInvoiceDialog({
     }
     const epoch = opEpochRef.current;
     busyRef.current = true;
+    setSubmitting(true);
     setLocalError('');
     unsaved.release();
     try {
@@ -265,15 +271,19 @@ export function DomesticInvoiceDialog({
     } finally {
       if (opEpochRef.current === epoch) {
         busyRef.current = false;
+        if (mountedRef.current) setSubmitting(false);
       }
     }
   };
 
+  const closeBlocked = submitting || busyRef.current || (inFlight ?? busy);
+  const submitBusy = busy || submitting;
+
   const requestClose = () => {
-    if (!busy && !busyRef.current) unsaved.guard(onClose);
+    if (!closeBlocked) unsaved.guard(onClose);
   };
 
-  const submitDisabledReason = busy
+  const submitDisabledReason = submitBusy
     ? '正在提交，请稍候'
     : !selectedOrder
       ? '请选择纯内销人民币订单。'
@@ -294,11 +304,11 @@ export function DomesticInvoiceDialog({
         width={620}
         footer={
           <>
-            <Button disabled={busy} title={busy ? uiText('正在提交，请稍候') : undefined} onClick={requestClose}>{uiText('取消')}</Button>
+            <Button disabled={closeBlocked} title={closeBlocked ? uiText('正在提交，请稍候') : undefined} onClick={requestClose}>{uiText('取消')}</Button>
             <Button
               variant="primary"
-              loading={busy}
-              disabled={busy || !selectedOrder || remainingMinor === null || parsedMinor === null}
+              loading={submitting || (inFlight ?? busy)}
+              disabled={submitBusy || !selectedOrder || remainingMinor === null || parsedMinor === null}
               title={submitDisabledReason ? uiText(submitDisabledReason) : undefined}
               data-ai-guide="finance.domestic-invoice.submit"
               data-ai-guide-label={uiText('开具国内发票')}

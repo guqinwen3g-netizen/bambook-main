@@ -484,6 +484,10 @@ function voidOrder(root:MistState,p:{orderId:string;reason:string},context:MistC
  if(g.status==='approved')fail('已批准订单不能作废，请发起取消订单申请','PRECONDITION');
  if(order.ownerId!==context.actorId)fail('仅订单负责人可作废','FORBIDDEN');
  if((root.orderFunding?.assignments||[]).some(a=>a.state==='active'&&a.orderId===order.id))fail('订单已有未释放的客户预收归属，请先由财务释放归属后再作废','PRECONDITION');
+ if((root.internalFabricAllocations||[]).some(a=>a.status==='active'&&(a.orderId===order.id||a.fabricOrderId===order.id)))fail('订单已有未取消的内部面料供料分配，请先取消后再作废','PRECONDITION');
+ if((root.letterOfCredits||[]).some(lc=>!lc.cancelled&&lc.orderIds.includes(order.id)))fail('订单已有有效信用证，请先注销后再作废','PRECONDITION');
+ if((root.sampleRequests||[]).some(r=>r.state!=='cancelled'&&r.orderId===order.id))fail('订单已有未取消的索样申请，请先取消后再作废','PRECONDITION');
+ if((root.fulfillment?.purchases||[]).some(po=>po.state!=='cancelled'&&po.orderId===order.id))fail('订单已有未取消的采购单，请先取消后再作废','PRECONDITION');
  const reason=text(p.reason,'作废原因',true,500);
  g.status='void';g.termination={kind:'void',reason,at:context.now,byId:context.actorId||'',byName:context.actorName};delete g.changeDraft;
  order.state='已作废';order.tone='neutral';

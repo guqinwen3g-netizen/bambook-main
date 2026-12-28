@@ -116,7 +116,7 @@ export async function observeMailState(session: MailImapSession, messages: Email
           if (locateError?.code === 'MAIL_OBSERVE_BUDGET') continue;
           console.warn('[mail-state] locate during observe failed', { path, code: typeof locateError?.code === 'string' ? locateError.code : 'UNKNOWN' });
         }
-      } else if (m.remote!.uidValidity === box.uidValidity || !m.remote!.hash) {
+      } else if (!m.remote!.hash) {
         observations.push({id:m.id,expected:m.remote!,missing:true});
       }
     }

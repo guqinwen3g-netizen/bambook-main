@@ -44,7 +44,11 @@ export function activeProductionIntake(root: Pick<MistState, 'fulfillment'>, pro
   return latest && latest.status !== 'rejected' ? latest : undefined;
 }
 export function productionObservation(root: Pick<MistState, 'fulfillment'>, productionId: string) {
-  return root.fulfillment?.productionFacts?.find(f => f.productionId === productionId)?.observations?.at(-1);
+  const fact = root.fulfillment?.productionFacts?.find(f => f.productionId === productionId);
+  if (!fact || fact.release) return undefined;
+  const latestIntake = fact.intakes?.at(-1);
+  if (latestIntake && latestIntake.status === 'rejected') return undefined;
+  return fact.observations?.at(-1);
 }
 export function productionProgressText(root: Pick<MistState, 'fulfillment'>, branch: { id: string; pct: number }) {
   const observed = productionObservation(root, branch.id);
@@ -70,6 +74,10 @@ export function applyProductionIntake(root: MistState, command: ProductionIntake
     const effective = resolveEffectiveReviewers(round.reviewerIds, reviewers(root, fact.productionId, context), { excludedIds: [round.requesterId] });
     if (context.actorId === round.requesterId || !effective.reviewerIds.includes(context.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
     if (!['approved', 'rejected'].includes(command.payload.decision)) fail('请选择承接结论');
+    if (command.payload.decision === 'approved') {
+      assertMistOrderApproved(root, branch!.orderId);
+      if (fact.release || fact.completion) fail('生产分支已正常放行或完工，不能批准在制承接，请退回', 'PRECONDITION');
+    }
     if (command.payload.decision === 'approved' && (round.scope.orderId !== branch!.orderId || round.scope.lineId !== branch!.lineId || round.scope.factory !== branch!.factory || round.scope.quantity !== branch!.qty)) fail('生产范围已变更，请退回并重新核对承接', 'PRECONDITION');
     if (effective.fallbackActive && !round.reviewerIds.includes(context.actorId!)) round.reviewerIds = [...round.reviewerIds, context.actorId!];
     round.status = command.payload.decision;

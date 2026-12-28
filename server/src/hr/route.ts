@@ -398,13 +398,35 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
       }
+      const companyId = extractActorFromRequest(req)?.companyId;
       if (leaderCheck.value && departmentId && typeof prisma.userRole?.findFirst === 'function') {
         const leaderInDept = await prisma.userRole.findFirst({
           where: { userId: leaderCheck.value, departmentId },
-          select: { id: true },
+          select: { id: true, user: { select: { status: true, deletedAt: true } } },
         });
         if (!leaderInDept) {
           return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '组长必须隶属于该小组所属部门。' });
+        }
+        if (leaderInDept.user && (leaderInDept.user.status !== 'active' || (leaderInDept.user.deletedAt !== null && leaderInDept.user.deletedAt !== undefined))) {
+          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '组长账号已停用或已删除，不能指派为组长。' });
+        }
+        if (companyId && typeof prisma.companyMember?.findUnique === 'function') {
+          const member = await prisma.companyMember.findUnique({
+            where: { companyId_userId: { companyId, userId: leaderCheck.value } },
+            select: { status: true },
+          });
+          if (member && member.status !== 'active') {
+            return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '组长在当前公司未处于在用状态，不能指派为组长。' });
+          }
+        }
+        if (companyId && typeof prisma.employeeProfile?.findFirst === 'function') {
+          const prof = await prisma.employeeProfile.findFirst({
+            where: { companyId, userId: leaderCheck.value, deletedAt: null },
+            select: { employmentStatus: true },
+          });
+          if (prof && ['Resigned', 'Terminated', 'Suspended'].includes(prof.employmentStatus)) {
+            return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '离职或停职员工不能指派为组长。' });
+          }
         }
       }
       const team = await prisma.team.create({
@@ -416,6 +438,7 @@ export function createHRRouter(options: HRRouterOptions) {
           departmentId: departmentId || null,
         },
       });
+      invalidateTeamMembershipCache();
       await writeRouteAuditLog({
         prisma,
         actorId: actorIdFromRequest(req),
@@ -480,66 +503,98 @@ export function createHRRouter(options: HRRouterOptions) {
         return rejectInvalidInput(res, leaderCheck);
       }
       const normalizedName = fieldCheck.normalizedName;
-      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true, departmentId: true, leaderId: true } });
-      if (!existing) {
-        return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
-      }
-      if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
-        return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' });
-      }
-      if (expectedDate !== undefined) {
-        if (!(existing.updatedAt instanceof Date) || !Number.isFinite(existing.updatedAt.getTime()) || existing.updatedAt.getTime() !== expectedDate.getTime()) {
-          return res.status(409).json({ ok: false, error: 'TEAM_VERSION_CONFLICT', message: '小组资料已更新，请重新打开后核对。' });
+      const companyId = extractActorFromRequest(req)?.companyId;
+      const runTeamPatch = async (dbClient: any) => {
+        const existing = await dbClient.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true, departmentId: true, leaderId: true } });
+        if (!existing) {
+          return { status: 404, body: { ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' } };
         }
-      }
-      if (departmentId !== undefined && !(await isAssignableDepartment(departmentId))) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
-      }
-      const effectiveDeptId = departmentId !== undefined ? (departmentId || null) : existing.departmentId;
-      const effectiveLeaderId = leaderCheck.value !== undefined ? leaderCheck.value : existing.leaderId;
-      if ((leaderCheck.value !== undefined || departmentId !== undefined) && effectiveLeaderId && effectiveDeptId && typeof prisma.userRole?.findFirst === 'function') {
-        const leaderInDept = await prisma.userRole.findFirst({
-          where: { userId: effectiveLeaderId, departmentId: effectiveDeptId },
-          select: { id: true },
+        if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
+          return { status: 409, body: { ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' } };
+        }
+        if (expectedDate !== undefined) {
+          if (!(existing.updatedAt instanceof Date) || !Number.isFinite(existing.updatedAt.getTime()) || existing.updatedAt.getTime() !== expectedDate.getTime()) {
+            return { status: 409, body: { ok: false, error: 'TEAM_VERSION_CONFLICT', message: '小组资料已更新，请重新打开后核对。' } };
+          }
+        }
+        if (departmentId !== undefined && !(await isAssignableDepartment(departmentId))) {
+          return { status: 400, body: { ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' } };
+        }
+        const effectiveDeptId = departmentId !== undefined ? (departmentId || null) : existing.departmentId;
+        const effectiveLeaderId = leaderCheck.value !== undefined ? leaderCheck.value : existing.leaderId;
+        if ((leaderCheck.value !== undefined || departmentId !== undefined) && effectiveLeaderId && effectiveDeptId && typeof dbClient.userRole?.findFirst === 'function') {
+          const leaderInDept = await dbClient.userRole.findFirst({
+            where: { userId: effectiveLeaderId, departmentId: effectiveDeptId },
+            select: { id: true, user: { select: { status: true, deletedAt: true } } },
+          });
+          if (!leaderInDept) {
+            return { status: 400, body: { ok: false, error: 'VALIDATION_FAILED', message: '组长必须隶属于该小组所属部门。' } };
+          }
+          if (leaderInDept.user && (leaderInDept.user.status !== 'active' || (leaderInDept.user.deletedAt !== null && leaderInDept.user.deletedAt !== undefined))) {
+            return { status: 400, body: { ok: false, error: 'VALIDATION_FAILED', message: '组长账号已停用或已删除，不能指派为组长。' } };
+          }
+          if (companyId && typeof dbClient.companyMember?.findUnique === 'function') {
+            const member = await dbClient.companyMember.findUnique({
+              where: { companyId_userId: { companyId, userId: effectiveLeaderId } },
+              select: { status: true },
+            });
+            if (member && member.status !== 'active') {
+              return { status: 400, body: { ok: false, error: 'VALIDATION_FAILED', message: '组长在当前公司未处于在用状态，不能指派为组长。' } };
+            }
+          }
+          if (companyId && typeof dbClient.employeeProfile?.findFirst === 'function') {
+            const prof = await dbClient.employeeProfile.findFirst({
+              where: { companyId, userId: effectiveLeaderId, deletedAt: null },
+              select: { employmentStatus: true },
+            });
+            if (prof && ['Resigned', 'Terminated', 'Suspended'].includes(prof.employmentStatus)) {
+              return { status: 400, body: { ok: false, error: 'VALIDATION_FAILED', message: '离职或停职员工不能指派为组长。' } };
+            }
+          }
+        }
+        const existingUpdatedAt = existing.updatedAt instanceof Date && Number.isFinite(existing.updatedAt.getTime())
+          ? existing.updatedAt
+          : null;
+        const patchResult = await dbClient.team.updateMany({
+          where: {
+            id,
+            deletedAt: null,
+            status: { not: 'dissolved' },
+            ...(expectedDate ? { updatedAt: expectedDate } : {}),
+          },
+          data: {
+            ...(normalizedName !== undefined && { name: normalizedName }),
+            ...(fieldCheck.normalizedDescription !== undefined && { description: fieldCheck.normalizedDescription }),
+            ...(leaderCheck.value !== undefined && { leaderId: leaderCheck.value }),
+            ...(departmentId !== undefined && { departmentId: departmentId || null }),
+            ...(normalizedStatus !== undefined && { status: normalizedStatus }),
+            ...(existingUpdatedAt ? { updatedAt: new Date(Math.max(Date.now(), existingUpdatedAt.getTime() + 1)) } : {}),
+          },
         });
-        if (!leaderInDept) {
-          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '组长必须隶属于该小组所属部门。' });
+        if (patchResult.count === 0) {
+          const latest = await dbClient.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
+          if (!latest) return { status: 404, body: { ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' } };
+          if ((latest.deletedAt !== null && latest.deletedAt !== undefined) || latest.status === 'dissolved') {
+            return { status: 409, body: { ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' } };
+          }
+          if (expectedDate) {
+            return { status: 409, body: { ok: false, error: 'TEAM_VERSION_CONFLICT', message: '小组资料已更新，请重新打开后核对。' } };
+          }
+          return { status: 409, body: { ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' } };
         }
-      }
-      const existingUpdatedAt = existing.updatedAt instanceof Date && Number.isFinite(existing.updatedAt.getTime())
-        ? existing.updatedAt
-        : null;
-      const patchResult = await prisma.team.updateMany({
-        where: {
-          id,
-          deletedAt: null,
-          status: { not: 'dissolved' },
-          ...(expectedDate ? { updatedAt: expectedDate } : {}),
-        },
-        data: {
-          ...(normalizedName !== undefined && { name: normalizedName }),
-          ...(fieldCheck.normalizedDescription !== undefined && { description: fieldCheck.normalizedDescription }),
-          ...(leaderCheck.value !== undefined && { leaderId: leaderCheck.value }),
-          ...(departmentId !== undefined && { departmentId: departmentId || null }),
-          ...(normalizedStatus !== undefined && { status: normalizedStatus }),
-          ...(existingUpdatedAt ? { updatedAt: new Date(Math.max(Date.now(), existingUpdatedAt.getTime() + 1)) } : {}),
-        },
-      });
-      if (patchResult.count === 0) {
-        const latest = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
-        if (!latest) return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
-        if ((latest.deletedAt !== null && latest.deletedAt !== undefined) || latest.status === 'dissolved') {
-          return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' });
+        const updated = await dbClient.team.findFirst({ where: { id } });
+        if (!updated) {
+          return { status: 404, body: { ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' } };
         }
-        if (expectedDate) {
-          return res.status(409).json({ ok: false, error: 'TEAM_VERSION_CONFLICT', message: '小组资料已更新，请重新打开后核对。' });
-        }
-        return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' });
+        return { status: 200, updated };
+      };
+      const outcome = typeof prisma.$transaction === 'function'
+        ? await prisma.$transaction(tx => runTeamPatch(tx))
+        : await runTeamPatch(prisma);
+      if (outcome.status !== 200 || !outcome.updated) {
+        return res.status(outcome.status).json(outcome.body);
       }
-      const updated = await prisma.team.findFirst({ where: { id } });
-      if (!updated) {
-        return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
-      }
+      const updated = outcome.updated;
       await writeRouteAuditLog({
         prisma,
         actorId: actorIdFromRequest(req),

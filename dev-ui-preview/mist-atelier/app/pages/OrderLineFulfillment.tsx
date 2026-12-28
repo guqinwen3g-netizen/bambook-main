@@ -29,7 +29,9 @@ function localizedOverShipLabel(r: OverShipRequest, unit?: string): string {
 }
 
 export function OrderLineFulfillment({ state, order, line, go, canReadShipping = true, workspaceRevision, onCloseLine }: { state: MistState; order: MistOrder & { governance?: OrderGovernanceFields }; line: MistOrderLine; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void; canReadShipping?: boolean; workspaceRevision?: number; onCloseLine?: (reason: string, expectedRevision?: number) => Promise<unknown> }) {
-  useInterfaceLanguage();
+  const locale = useInterfaceLanguage();
+  const isEn = locale === 'en-US';
+  const listSep = isEn ? ', ' : '、';
   const stages = lineStages(state, order, line), shipping = lineShipping(state, line);
   const directFabric = isDirectFabricLine(state, order, line);
   const directSuppliers = directFabric ? [...new Set((state.fulfillment?.purchases || []).filter(purchase => purchase.orderId === order.id && purchase.lineId === line.id && purchase.state !== 'cancelled').map(purchase => purchase.supplier).filter(Boolean))] : [];
@@ -46,29 +48,31 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   const unitSuffix = displayUnit ? ` ${displayUnit}` : '';
   const fmtQty = (n: number) => `${q(n)}${unitSuffix}`;
   const sourceTarget = (stage: LineStage) => stage.target && (() => go(stage.target!.view, stage.target!.view === 'production-board' ? undefined : stage.target!.id, { orderLineId: line.id, ...(stage.target!.section ? { section: stage.target!.section } : {}), ...(stage.target!.view === 'production-board' ? { productionId: stage.target!.id } : {}) }));
-  const variance = shipping.departed ? `${shipping.variance > 0 ? '溢装 +' : shipping.variance < 0 ? '短装 ' : '足量 '}${shipping.variance ? fmtQty(shipping.variance) : ''}${shipping.variancePercent !== null && shipping.variance ? `（${shipping.variancePercent > 0 ? '+' : ''}${shipping.variancePercent}%）` : ''}` : '尚未离港';
+  const variance = shipping.departed
+    ? `${uiText(shipping.variance > 0 ? '溢装 +' : shipping.variance < 0 ? '短装 ' : '足量 ')}${shipping.variance ? fmtQty(shipping.variance) : ''}${shipping.variancePercent !== null && shipping.variance ? `${isEn ? ' (' : '（'}${shipping.variancePercent > 0 ? '+' : ''}${shipping.variancePercent}%${isEn ? ')' : '）'}` : ''}`
+    : uiText('尚未离港');
   return <div className="mist-col" style={{ gap: 14 }} data-line-fulfillment={line.id}>
     <Facts cols={2} items={[
       { label: '订单 · 客户', value: <><Mono>{order.code}</Mono> · {order.customer}</> },
-      { label: 'PO / 合同号', value: contract?.kind === 'internal' ? contract.internalPurpose || '内部用途待填' : contract?.poNumber || '待补充' },
+      { label: 'PO / 合同号', value: contract?.kind === 'internal' ? contract.internalPurpose || uiText('内部用途待填') : contract?.poNumber || uiText('待补充') },
       { label: order.type === 'fabric' ? '面料规格与分色' : '规格 / 分色分码', value: <><span>{spec || `${line.style} · ${line.name}`}</span><span className="mist-cell-sub" data-line-breakdown-summary>{breakdownSummary((line as MistOrderLine & { breakdown?: OrderLineBreakdown }).breakdown, displayUnit)}</span></> },
       { label: '订单数量', value: fmtQty(line.qty) },
       { label: '履约模式', value: order.type==='garment'?garmentFulfillmentLabel(line):lineTrackLabel(order, directFabric) },
       ...(order.type==='garment'?[{label:'CMT 包含',value:cmtIncludedLabel(line)}]:[]),
       { label: '样品要求', value: orderLineSampleGateSummary(order.type, line.sampleGate) },
       directFabric
-        ? { label: '供应商', value: directSuppliers.length ? directSuppliers.join('、') : '待指定' }
-        : { label: '工厂分支', value: factories.length ? factories.join('、') : '尚未开立生产' },
+        ? { label: '供应商', value: directSuppliers.length ? directSuppliers.join(listSep) : uiText('待指定') }
+        : { label: '工厂分支', value: factories.length ? factories.join(listSep) : uiText('尚未开立生产') },
     ]} />
     <div className="mist-col" style={{ gap: 8 }}>
-      {closure && <Banner variant="status" tone={closure.status === 'closed' ? 'ok' : closure.status === 'pending' ? 'warn' : 'bad'} title={uiText(closure.status === 'closed' ? '条目已结案' : closure.status === 'pending' ? '结案待审批' : '结案申请已退回')}><span data-line-closure={closure.status}>{closureLabel(closure)}</span>{closure.status !== 'rejected' && <span className="mist-note">{uiText(" · 不能再建出运或改数量；")}{CLOSE_SETTLEMENT_HINT}</span>}</Banner>}
-      <div className="mist-row"><b className="mist-h3">{uiText("阶段轨迹")}</b><span className="mist-spacer" />{closed?<Pill tone="neutral">{uiText('条目已结案')}</Pill>:orderLocked(order)?<Pill tone="neutral">{order.state}</Pill>:current ? <Pill tone={current.state === 'blocked' ? 'bad' : 'accent'}>{uiText("当前：")}{uiText(current.label)}</Pill> : <Pill tone="ok">{uiText("已完成出运")}</Pill>}</div>
+      {closure && <Banner variant="status" tone={closure.status === 'closed' ? 'ok' : closure.status === 'pending' ? 'warn' : 'bad'} title={uiText(closure.status === 'closed' ? '条目已结案' : closure.status === 'pending' ? '结案待审批' : '结案申请已退回')}><span data-line-closure={closure.status}>{closureLabel(closure)}</span>{closure.status !== 'rejected' && <span className="mist-note">{uiText(" · 不能再建出运或改数量；")}{uiText(CLOSE_SETTLEMENT_HINT)}</span>}</Banner>}
+      <div className="mist-row"><b className="mist-h3">{uiText("阶段轨迹")}</b><span className="mist-spacer" />{closed?<Pill tone="neutral">{uiText('条目已结案')}</Pill>:orderLocked(order)?<Pill tone="neutral">{uiText(order.state)}</Pill>:current ? <Pill tone={current.state === 'blocked' ? 'bad' : 'accent'}>{uiText("当前：")}{uiText(current.label)}</Pill> : <Pill tone="ok">{uiText("已完成出运")}</Pill>}</div>
       <nav className="mist-line-track" aria-label={uiText("条目阶段")} style={{ ['--mist-steps' as string]: stages.length }}>
         {stages.map(stage => <button key={stage.key} type="button" data-state={closed?(stage.state==='done'?'done':undefined):stage.state === 'todo' ? undefined : stage.state === 'now' && stage.key !== current?.key ? 'partial' : stage.state} aria-current={stage.key === current?.key ? 'step' : undefined} aria-pressed={stage.key === open?.key} onClick={() => setOpenKey(stage.key)}><b>{uiText(stage.label)}</b><small>{stage.caption ? uiText(stage.caption) : (closed&&stage.state!=='done'?uiText('未完成'):uiText(STATE_LABEL[stage.state]))}</small></button>)}
       </nav>
       {open && <div className="mist-col" style={{ gap: 6 }} data-stage-open={open.key}>
         {open.state === 'blocked'&&!closed ? <Banner variant="notice" tone="bad" title={ui`${open.label}受阻`} actions={sourceTarget(open) && <Button onClick={sourceTarget(open)!}>{uiText("去处理")}</Button>}>{open.reason}</Banner>
-          : <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><span className="mist-note">{uiText(open.label)} · {closed?uiText(open.state==='done'?'已完成':'未完成'):STATE_LABEL[open.state]}{uiText(open.caption ? ` · ${open.caption}` : '')}{uiText(!closed&&open.key !== current?.key && open.state === 'todo' ? '（前序阶段完成后解锁）' : '')}</span><span className="mist-spacer" />{(!closed||open.target?.id)&&sourceTarget(open) && <Button variant="quiet" onClick={sourceTarget(open)!}>{uiText("查看来源记录")}</Button>}</div>}
+          : <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><span className="mist-note">{uiText(open.label)} · {closed?uiText(open.state==='done'?'已完成':'未完成'):uiText(STATE_LABEL[open.state])}{open.caption ? ` · ${uiText(open.caption)}` : ''}{uiText(!closed&&open.key !== current?.key && open.state === 'todo' ? '（前序阶段完成后解锁）' : '')}</span><span className="mist-spacer" />{(!closed||open.target?.id)&&sourceTarget(open) && <Button variant="quiet" onClick={sourceTarget(open)!}>{uiText("查看来源记录")}</Button>}</div>}
       </div>}
     </div>
     <DetailBlock title={uiText("分批与尾数")}>
@@ -92,7 +96,7 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
           : row.delivered ? '客户已签收' : row.arrival ? '已到港' : row.state === 'departed' ? '已出运' : row.state === 'ready' ? '待出运' : '准备中';
         return <div key={row.id} className="mist-row" style={{ gap: 8 }}>{canReadShipping ? <TextLink onClick={() => go('shipments', row.id)}><Mono>{row.code}</Mono></TextLink> : <Mono>{row.code}</Mono>}<span className="mist-muted">{uiText(stageText)} · {uiText(row.plannedDate || '计划日未定')}</span><span className="mist-spacer" /><span className="mist-num">{fmtQty(row.quantity)}</span></div>;
       })}</div>}
-      {onCloseLine&&!orderLocked(order)&&closure?.status!=='closed'&&closure?.status!=='pending'&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={order.governance?.status !== 'approved' || tolerance.open.length > 0} title={uiText(tolerance.open.length ? `还有未离港出运：${tolerance.open.map(s => s.code).join('、')}` : undefined)} onClick={() => { closeRevisionRef.current = workspaceRevision; setClosing(true); }}>{uiText("按实际完工结案")}</Button>{tolerance.open.length > 0 ? <span className="mist-note">{uiText('还有未离港出运')}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>}
+      {onCloseLine&&!orderLocked(order)&&closure?.status!=='closed'&&closure?.status!=='pending'&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={order.governance?.status !== 'approved' || tolerance.open.length > 0} title={tolerance.open.length ? ui`还有未离港出运：${tolerance.open.map(s => s.code).join(listSep)}` : undefined} onClick={() => { closeRevisionRef.current = workspaceRevision; setClosing(true); }}>{uiText("按实际完工结案")}</Button>{tolerance.open.length > 0 ? <span className="mist-note">{uiText('还有未离港出运')}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>}
       {onCloseLine && <LineCloseDialog open={closing} line={line} status={tolerance} onClose={() => { closeRevisionRef.current = undefined; setClosing(false); }} onSubmit={reason => onCloseLine(reason, closeRevisionRef.current)} />}
     </DetailBlock>
   </div>;

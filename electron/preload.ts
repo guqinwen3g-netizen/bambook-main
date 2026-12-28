@@ -87,9 +87,20 @@ function initPreloadBridges(): void {
         showNative: (payload: { title: string; body?: string; link?: string }) =>
             ipcRenderer.invoke('notification:show-native', payload) as Promise<{ ok: boolean; reason?: string }>,
         onOpenLink: (cb: (link: string) => void) => {
-            const handler = (_e: unknown, link: string) => cb(link);
+            let disposed = false;
+            const handler = (_e: unknown, link: string) => {
+                if (!disposed) cb(link);
+            };
             ipcRenderer.on('notification:open-link', handler);
-            return () => ipcRenderer.removeListener('notification:open-link', handler);
+            void Promise.resolve(ipcRenderer.invoke('notification:consume-pending-link'))
+                .then((pending: unknown) => {
+                    if (!disposed && typeof pending === 'string' && pending) cb(pending);
+                })
+                .catch(() => undefined);
+            return () => {
+                disposed = true;
+                ipcRenderer.removeListener('notification:open-link', handler);
+            };
         },
     });
 
