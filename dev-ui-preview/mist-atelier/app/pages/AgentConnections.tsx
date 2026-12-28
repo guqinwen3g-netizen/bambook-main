@@ -33,10 +33,11 @@ export function ConnectionList({workspaceId,endpoint}:{workspaceId:string;endpoi
   finally{if(alive.current&&serial===sequence.current)setLoading(false);}
  },[base]);
  React.useEffect(()=>{alive.current=true;void load();const timer=setInterval(()=>setClock(Date.now()),30_000);return()=>{alive.current=false;busyRef.current=false;sequence.current++;operation.current++;readAbort.current?.abort();writeAbort.current?.abort();clearInterval(timer);};},[load]);
+ React.useEffect(()=>{if(!canConnect&&!busyRef.current)setAction(cur=>cur&&(cur.kind==='create'||cur.kind==='renew')?null:cur);},[canConnect]);
  const begin=(next:Action)=>{setFailure('');setAttempted(false);setAction(next);setIssued(null);setConfirmCloseIssued(false);};
  const close=()=>{if(busyRef.current||busy)return;operation.current++;writeAbort.current?.abort();setAction(null);setFailure('');setIssued(null);setConfirmCloseIssued(false);if(attempted)void load();};
  const dismissIssued=()=>{setConfirmCloseIssued(false);setIssued(null);setFailure('');};
- const submit=async()=>{if(!action||busyRef.current||busy)return;if(action.kind==='create'&&!action.name.trim()){setFailure('请填写连接名称');return;}const serial=++operation.current,abort=new AbortController();writeAbort.current=abort;busyRef.current=true;setBusy(true);setFailure('');setAttempted(true);
+ const submit=async()=>{if(!action||busyRef.current||busy)return;if((action.kind==='create'||action.kind==='renew')&&!canConnect)return;if(action.kind==='create'&&!action.name.trim()){setFailure('请填写连接名称');return;}const serial=++operation.current,abort=new AbortController();writeAbort.current=abort;busyRef.current=true;setBusy(true);setFailure('');setAttempted(true);
   const tail=action.kind==='create'?'':'/'+encodeURIComponent(action.row.id)+'/'+action.kind;
   const body=action.kind==='create'?{id:action.id,name:action.name,mode:action.mode}:{requestId:action.requestId,...(action.kind==='renew'?{version:action.row.version}:{})};
   try{const result=await mistApiRequest(base+tail,{method:'POST',body:JSON.stringify(body),signal:abort.signal});if(!alive.current||serial!==operation.current)return;if(action.kind!=='revoke'&&(!result.delegation?.token||!result.connection))throw new Error('连接凭据响应无效');setAction(null);if(action.kind==='revoke'){setIssued(null);toast(uiText('连接已撤销'),'ok');}else setIssued(result);void load();}

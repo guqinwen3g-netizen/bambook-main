@@ -339,8 +339,23 @@ export function EmailsPage() {
   const unsettledCompose = React.useRef<string | null>(null);
   const confirmSendingRef = React.useRef(false);
   const [confirmSending, setConfirmSending] = React.useState(false);
+  React.useEffect(() => {
+    if (!can) {
+      setSelecting(false);
+      setChosen([]);
+      if (!confirmSendingRef.current) {
+        composeGuardRef.current?.release();
+        setCompose(null);
+        setPendingSend(null);
+      }
+      if (!retryLockRef.current) setConfirmResend(null);
+      if (!deleteDraftLockRef.current) { draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }
+      if (!purgeLockRef.current) { purgeRevisionRef.current = undefined; setPurging(false); }
+      if (!followUpLockRef.current) { followUpRevisionRef.current = undefined; setFollowUp(null); }
+    }
+  }, [can]);
   const confirmSend = async () => {
-    const p = pendingSend; if (!p || confirmSendingRef.current) return;
+    const p = pendingSend; if (!can || !p || confirmSendingRef.current) return;
     const token = Symbol('confirmSend');
     const epoch = scopeEpochRef.current;
     confirmSendingRef.current = true;
@@ -415,7 +430,7 @@ export function EmailsPage() {
     }
   };
   const retrySend = async (row: EmailSend, confirmUnknown = false) => {
-    if (retryLockRef.current || locked) return;
+    if (!can || retryLockRef.current || locked) return;
     const token = Symbol('retrySend');
     const epoch = scopeEpochRef.current;
     retryLockRef.current = token;
@@ -625,7 +640,7 @@ export function EmailsPage() {
     openCompose({ input: { ...base, to: intent.to || '', bcc: intent.bcc || '', subject: intent.subject, body: (intent.body || '') + base.body, fileIds: (intent.fileIds || []).filter(id => state.files.some(f => f.id === id)), links: (intent.links || []).filter(item => !!emailLinkTarget(state, item)) }, ...(intent.afterSent ? { afterSent: intent.afterSent } : {}) });
   }, [!!state, can, intentScope]);
   const confirmPurge = async () => {
-    if (!activeChosen.length || purgeLockRef.current || locked) return;
+    if (!can || !activeChosen.length || purgeLockRef.current || locked) return;
     const token = Symbol('confirmPurge');
     const epoch = scopeEpochRef.current;
     const ids = [...activeChosen];
@@ -645,7 +660,7 @@ export function EmailsPage() {
   const deleteDraft = async (id: string) => { draftDeleteRevisionRef.current = currentRevision; setFailure(''); setDraftDeleting(id); };
   const confirmDeleteDraft = async () => {
     const id = draftDeleting;
-    if (!id || deleteDraftLockRef.current || locked) return;
+    if (!can || !id || deleteDraftLockRef.current || locked) return;
     const token = Symbol('confirmDeleteDraft');
     const epoch = scopeEpochRef.current;
     const rev = validRevision(draftDeleteRevisionRef.current ?? currentRevision);
@@ -687,7 +702,7 @@ export function EmailsPage() {
     return false;
   };
   const createFollowUp = async (ownerId: string, due: string, note: string): Promise<boolean> => {
-    if (!followUp || followUpLockRef.current || locked) return false;
+    if (!can || !followUp || followUpLockRef.current || locked) return false;
     const token = Symbol('createFollowUp');
     const epoch = scopeEpochRef.current;
     const messageId = followUp.id;
@@ -747,8 +762,8 @@ export function EmailsPage() {
       </>}
     </div>
     {accountsOpen && state && <AccountsDrawer key={`${me}:${wsId}`} state={state} me={me} wsId={wsId} revision={currentRevision} can={can} canAdmin={canAdmin} inFlight={saving} locked={locked} run={run} mail={mail} onClose={() => setAccountsOpen(false)} />}
-    {confirmResend && <Dialog open onClose={() => setConfirmResend(null)} title={uiText("确认未送达后重发")} icon={AlertTriangle} tone="warn" description={ui`「${confirmResend.subject}」上次发送结果不确定。`} preserveDescription
-      footer={<><Button onClick={() => setConfirmResend(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={locked} onClick={() => void retrySend(confirmResend, true)}>{uiText("确认未送达，重新发送")}</Button></>}>
+    {confirmResend && <Dialog open onClose={() => { if (!retryLockRef.current) setConfirmResend(null); }} title={uiText("确认未送达后重发")} icon={AlertTriangle} tone="warn" description={ui`「${confirmResend.subject}」上次发送结果不确定。`} preserveDescription
+      footer={<><Button disabled={!!retryLockRef.current} onClick={() => { if (!retryLockRef.current) setConfirmResend(null); }}>{uiText("取消")}</Button><Button variant="primary" disabled={locked} onClick={() => void retrySend(confirmResend, true)}>{uiText("确认未送达，重新发送")}</Button></>}>
       <p className="mist-sub">{uiText("请先点“核对”在本邮箱的已发送中查找，或向收件人确认未收到。只会发给尚未被服务器接受的收件人（")}{emailSendRetryTargets(confirmResend).map(item => item.address).join(listSep)}{uiText("）；若对方其实已收到，会收到两封相同邮件。")}</p>
     </Dialog>}
     <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }} footer={<><Button onClick={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')} preserveText>{uiText(failure)}</Banner>}{uiText('草稿删除后不能恢复。')}</Dialog>
@@ -1004,9 +1019,9 @@ function ComposePane({ state, initial, locked, sendKeyEpoch = 0, guardRef, onClo
   };
   const set = <K extends keyof EmailDraftInput>(key: K, value: EmailDraftInput[K]) => setV(prev => ({ ...prev, [key]: value }));
   const account = state.email.accounts.find(a => a.id === v.accountId);
-  const senders = state.email.accounts.filter(a => !a.removed).flatMap(a => [a.address, ...a.aliases].map(address => ({ value: `${a.id}\n${address}`, label: `${a.displayName} <${address}>` })));
+  const senders = state.email.accounts.filter(a => !a.removed).flatMap(a => [a.address, ...a.aliases].map(address => ({ value: `${a.id}\n${address}`, label: `${a.displayName} <${address}>`, preserveLabel: true as const })));
   const contacts = [...state.contacts.filter(c => c.email).map(c => ({ email: c.email, label: `${c.name} · ${state.customers.find(row => row.id === c.customerId)?.name || ''}` })), ...state.market.suppliers.flatMap(sup => sup.contacts.filter(c => c.email).map(c => ({ email: c.email, label: `${c.name} · ${sup.name}` })))].filter((c, i, all) => all.findIndex(x => x.email.toLowerCase() === c.email.toLowerCase()) === i);
-  const templates = [...(state.email.templates || []).filter(t => !t.archived).map(t => ({ value: 'c:' + t.id, label: t.name, subject: fillEmailTemplate(state, t.subject, v.links), body: fillEmailTemplate(state, t.body, v.links) })), ...EMAIL_TEMPLATES];
+  const templates = [...(state.email.templates || []).filter(t => !t.archived).map(t => ({ value: 'c:' + t.id, label: t.name, custom: true, subject: fillEmailTemplate(state, t.subject, v.links), body: fillEmailTemplate(state, t.body, v.links) })), ...EMAIL_TEMPLATES.map(t => ({ ...t, custom: false }))];
   const { uploadFile } = useMistWorkspace(), [uploading, setUploading] = React.useState(''), uploadingRef = React.useRef(false), uploadRef = React.useRef<HTMLInputElement>(null);
   const isUploading = uploading === '…';
   const requestCloseCompose = () => { if (!uploadingRef.current && !saveDraftLockRef.current) unsaved.guard(onClose); };
@@ -1085,7 +1100,7 @@ function ComposePane({ state, initial, locked, sendKeyEpoch = 0, guardRef, onClo
       <div className="mist-mail-cbar"><Button variant="primary" icon={Send} disabled={locked || isUploading || savingDraft || !!blocked} title={uiText(isUploading ? '附件上传中，请稍候' : blocked || undefined)} onClick={() => { if (!uploadingRef.current && !saveDraftLockRef.current) void onSend(v, requestKey); }}>{uiText("发送")}</Button><Button icon={PenLine} loading={savingDraft} disabled={locked || isUploading || savingDraft || !account} title={uiText(isUploading ? '附件上传中，请稍候' : undefined)} onClick={() => void handleSaveDraft()}>{uiText("保存草稿")}</Button>
         <Button variant="quiet" icon={Paperclip} aria-expanded={picking} onClick={() => setPicking(open => !open)}>{v.fileIds.length ? ui`附件 ${v.fileIds.length}` : uiText('公司文件')}</Button>
         <Button variant="quiet" icon={Upload} disabled={locked || isUploading || savingDraft} onClick={() => uploadRef.current?.click()}>{uiText('上传附件')}</Button><input ref={uploadRef} type="file" multiple hidden aria-label={uiText('上传附件')} onChange={event => void upload(event.target.files)} />
-        <Select aria-label={uiText("模板")} title={uiText("【】处替换为实际内容；签名取自邮箱账号设置")} value={v.template} onChange={event => applyTemplate(event.target.value)} placeholder={uiText("不使用模板")} options={templates.map(t => ({ value: t.value, label: t.label }))} />
+        <Select aria-label={uiText("模板")} title={uiText("【】处替换为实际内容；签名取自邮箱账号设置")} value={v.template} onChange={event => applyTemplate(event.target.value)} placeholder={uiText("不使用模板")} options={templates.map(t => ({ value: t.value, label: t.label, ...(t.custom ? { preserveLabel: true as const } : {}) }))} />
         <span className="mist-spacer" /><Button variant="quiet" disabled={isUploading || savingDraft} onClick={requestCloseCompose}>{uiText("取消")}</Button></div>
       {uploading && uploading !== '…' && <span className="mist-note mist-tone-bad">{uiText(uploading)}</span>}
       <span className="mist-note">{blocked ? ui`发送：${uiText(blocked)}` : uiText('发送后由发件服务器投递；结果不确定时会留在待发送，不会自动重发。')}</span>
@@ -1294,8 +1309,18 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
       setEditing({ id: a.id, form, openedRevision: validRevision(revision) });
     });
   };
+  React.useEffect(() => {
+    if (!can && !busyRef.current) {
+      unsaved.release();
+      initialFormRef.current = null;
+      setEditing(null);
+      setBinding(null);
+      setConfirming(null);
+      setRemoveReason('');
+    }
+  }, [can, unsaved]);
   const save = async () => {
-    if (!editing || busyRef.current || locked) return;
+    if (!can || !editing || busyRef.current || locked) return;
     const { password, aliasText, ownerId, imapPortText, smtpPortText, ...input } = editing.form;
     const trimmedAddress = input.address.trim();
     if (!EMAIL_ADDR_RE.test(trimmedAddress)) { setProblem('邮箱地址格式无效'); return; }

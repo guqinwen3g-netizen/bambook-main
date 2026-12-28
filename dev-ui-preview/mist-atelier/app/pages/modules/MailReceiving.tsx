@@ -21,15 +21,19 @@ export function useMailReceiving(accounts: EmailAccount[]) {
   const [pending, setPending] = React.useState<Plan | null>(null), [busy, setBusy] = React.useState(false);
   const busyRef = React.useRef(false);
   const live = React.useRef(scope), mounted = React.useRef(false), reads = React.useRef(0), writes = React.useRef(0);
-  const readAbort = React.useRef<AbortController | null>(null), writeAbort = React.useRef<AbortController | null>(null), pendingRef = React.useRef(pending);
+  const readAbort = React.useRef<AbortController | null>(null), writeAbort = React.useRef<AbortController | null>(null), ensureAbort = React.useRef<AbortController | null>(null), pendingRef = React.useRef(pending);
   const readFailure = React.useRef(false);
   live.current = scope; pendingRef.current = pending;
+  const fetchReceiving = React.useCallback(async (signal: AbortSignal): Promise<MailReceivingPage> => {
+    const result = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId!)}/email/receiving`, { signal });
+    if (!Array.isArray(result.items) || typeof result.serviceAvailable !== 'boolean') throw new Error('收件状态响应无效');
+    return result;
+  }, [workspaceId]);
   const load = React.useCallback(async (): Promise<MailReceivingPage | null> => {
     if (!workspaceId) return null;
     const serial = ++reads.current, abort = new AbortController(); readAbort.current?.abort(); readAbort.current = abort;
     try {
-      const result = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/email/receiving`, { signal: abort.signal });
-      if (!Array.isArray(result.items) || typeof result.serviceAvailable !== 'boolean') throw new Error('收件状态响应无效');
+      const result = await fetchReceiving(abort.signal);
       if (!mounted.current || live.current !== scope || serial !== reads.current) return null;
       setPage(result);
       const plan = pendingRef.current;
@@ -41,11 +45,11 @@ export function useMailReceiving(accounts: EmailAccount[]) {
       if (mounted.current && live.current === scope && serial === reads.current && !abort.signal.aborted) { readFailure.current = true; setError(failure instanceof Error ? failure.message : '收件状态读取失败'); }
       return null;
     }
-  }, [scope, workspaceId]);
+  }, [scope, workspaceId, fetchReceiving]);
   React.useEffect(() => {
     mounted.current = true; busyRef.current = false; setPage(empty()); setPending(null); setBusy(false); setError(''); void load();
     const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 15_000);
-    return () => { mounted.current = false; reads.current++; writes.current++; clearInterval(timer); readAbort.current?.abort(); writeAbort.current?.abort(); };
+    return () => { mounted.current = false; reads.current++; writes.current++; clearInterval(timer); readAbort.current?.abort(); writeAbort.current?.abort(); ensureAbort.current?.abort(); };
   }, [load]);
   const prevSigScopeRef = React.useRef({ scope, signature });
   React.useEffect(() => {
@@ -78,10 +82,24 @@ export function useMailReceiving(accounts: EmailAccount[]) {
       return false;
     } finally { if (mounted.current && live.current === scope && serial === writes.current) { busyRef.current = false; setBusy(false); } }
   };
-  /** 绑定新邮箱后先刷新列表拿到最新 version，再开启自动收件，避免新账号尚未出现在 page.items 或与立即同步抢锁。 */
+  /** 绑定新邮箱后用独立读取通道刷新列表拿到最新 version，避免被 signature 刷新或轮询 load() 中断。 */
   const ensureEnabled = async (account: Pick<EmailAccount, 'id' | 'displayName' | 'sourceGeneration'>): Promise<boolean> => {
-    const fresh = await load();
-    if (!fresh || !fresh.serviceAvailable) return false;
+    if (!workspaceId) return false;
+    const abort = new AbortController();
+    ensureAbort.current?.abort();
+    ensureAbort.current = abort;
+    let fresh: MailReceivingPage;
+    try {
+      fresh = await fetchReceiving(abort.signal);
+    } catch (failure) {
+      if (Number((failure as { status?: unknown })?.status) === 401) requestMistAuthRecheck();
+      return false;
+    } finally {
+      if (ensureAbort.current === abort) ensureAbort.current = null;
+    }
+    if (!mounted.current || live.current !== scope || abort.signal.aborted) return false;
+    setPage(fresh);
+    if (!fresh.serviceAvailable) return false;
     const item = fresh.items.find(r => r.accountId === account.id);
     if (!item || !item.canEnable) return false;
     if (item.enabled) return true;

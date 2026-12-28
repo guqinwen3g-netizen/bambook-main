@@ -359,7 +359,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
           await availableSeat(tx, company, input.userId);
           await tx.companyMember.update({ where: membership(input.userId), data: { status: 'active' } });
         } else if (ending || suspending) await tx.companyMember.update({ where: membership(input.userId), data: { status: 'suspended' } });
-        if (ending) {
+        if (ending || suspending) {
           if (typeof (tx as any).userPermissionOverrides?.updateMany === 'function') {
             await (tx as any).userPermissionOverrides.updateMany({
               where: { companyId, userId: input.userId, isActive: true },

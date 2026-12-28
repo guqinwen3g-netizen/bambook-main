@@ -927,6 +927,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (status === 'active') data.deletedAt = null;
     let notFound = false;
     let duplicateEmail = false;
+    let emailChanged = false;
     const runUpdate = async (tx: any) => {
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
@@ -940,7 +941,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
           return;
         }
         previousEmail = target.email;
-        if (status !== undefined && target.status !== status) {
+        emailChanged = normalizedEmail !== undefined && normalizedEmail !== target.email?.trim().toLowerCase();
+        if ((status !== undefined && target.status !== status) || emailChanged) {
           updateData.metadata = revokeAllSessions(target.metadata);
         }
       }
@@ -979,7 +981,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (duplicateEmail) {
       return res.status(409).json({ ok: false, error: 'DUPLICATE', field: 'email', message: '该邮箱已被其他账号使用，请换一个邮箱。' });
     }
-    if (status !== undefined) invalidateAccountStatusCache(id);
+    if (status !== undefined || emailChanged) invalidateAccountStatusCache(id);
     res.json({ ok: true });
   }));
 
@@ -1409,7 +1411,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const finalDeptId = departmentId === undefined
       ? (target.primaryDeptId ?? null)
       : (departmentId === null ? null : departmentId.trim());
-    if (!(await departmentExists(options.prisma, finalDeptId, actorCompanyId(req)))) {
+    if (!actorCompanyId(req) && !(await departmentExists(options.prisma, finalDeptId, null))) {
       return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '部门不存在或已停用。' });
     }
     const resolvedApproveRoles: Array<{ id: string; code?: string | null }> = [];
@@ -1451,6 +1453,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
             }
             effectiveDeptId = null;
           }
+        } else if (!(await departmentExists(options.prisma, effectiveDeptId, approvingCompanyId))) {
+          return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择本公司部门。' });
         }
       } else if (!topLevelApprove) {
         return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择本公司部门。' });

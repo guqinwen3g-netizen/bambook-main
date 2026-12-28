@@ -298,55 +298,59 @@ export function usePersonalAgentVoice(
           if (readyHandled) return;
           readyHandled = true;
           clearReadyTimer();
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('mist:xiaozhu-voice-session', { detail: { phase: 'started', scope } }));
-          }
-          const selectedTaskId = selection.current?.taskId;
-          if (selectedTaskId && selectedTaskId !== bound) socket.send(JSON.stringify({ type: 'bind_task', taskId: selectedTaskId }));
-          lastSentPageRef.current = initialPage ?? '';
-          const latestPage = currentPageRef.current?.trim().slice(0, 60) || '';
-          if (latestPage && latestPage !== lastSentPageRef.current && socket.readyState === WebSocket.OPEN) {
-            lastSentPageRef.current = latestPage;
-            socket.send(JSON.stringify({ type: 'page_context', currentPage: latestPage }));
-          }
-          r.source = context.createMediaStreamSource(stream);
-          r.capture = new AudioWorkletNode(context, 'bambook-voice-capture');
-          // Microphone or capture loss ends the call; delegated tasks keep running server-side.
-          r.capture.onprocessorerror = () => fail('麦克风采集中断，已交办事项继续执行');
-          r.gain = context.createGain(); r.gain.gain.value = 0;
-          let congestionSince: number | null = null;
-          let burstWindowStart: number | null = null;
-          let burstFrameCount = 0;
-          r.capture.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
-            if (!current() || socket.readyState !== WebSocket.OPEN || !stream.getAudioTracks().some(track => track.enabled)) return;
-            const now = Date.now();
-            if (socket.bufferedAmount > VOICE_SEND_BUFFER_LIMIT) {
-              if (congestionSince === null) congestionSince = now;
-              else if (now - congestionSince > VOICE_CONGESTION_FAIL_MS) {
-                fail('语音网络拥堵，请重新连接');
+          try {
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('mist:xiaozhu-voice-session', { detail: { phase: 'started', scope } }));
+            }
+            const selectedTaskId = selection.current?.taskId;
+            if (selectedTaskId && selectedTaskId !== bound) socket.send(JSON.stringify({ type: 'bind_task', taskId: selectedTaskId }));
+            lastSentPageRef.current = initialPage ?? '';
+            const latestPage = currentPageRef.current?.trim().slice(0, 60) || '';
+            if (latestPage && latestPage !== lastSentPageRef.current && socket.readyState === WebSocket.OPEN) {
+              lastSentPageRef.current = latestPage;
+              socket.send(JSON.stringify({ type: 'page_context', currentPage: latestPage }));
+            }
+            r.source = context.createMediaStreamSource(stream);
+            r.capture = new AudioWorkletNode(context, 'bambook-voice-capture');
+            // Microphone or capture loss ends the call; delegated tasks keep running server-side.
+            r.capture.onprocessorerror = () => fail('麦克风采集中断，已交办事项继续执行');
+            r.gain = context.createGain(); r.gain.gain.value = 0;
+            let congestionSince: number | null = null;
+            let burstWindowStart: number | null = null;
+            let burstFrameCount = 0;
+            r.capture.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
+              if (!current() || socket.readyState !== WebSocket.OPEN || !stream.getAudioTracks().some(track => track.enabled)) return;
+              const now = Date.now();
+              if (socket.bufferedAmount > VOICE_SEND_BUFFER_LIMIT) {
+                if (congestionSince === null) congestionSince = now;
+                else if (now - congestionSince > VOICE_CONGESTION_FAIL_MS) {
+                  fail('语音网络拥堵，请重新连接');
+                }
+                return;
               }
-              return;
-            }
-            congestionSince = null;
-            if (burstWindowStart === null || now - burstWindowStart >= VOICE_BURST_WINDOW_MS) {
-              burstWindowStart = now;
-              burstFrameCount = 0;
-            }
-            if (burstFrameCount >= VOICE_BURST_MAX_FRAMES) return;
-            burstFrameCount += 1;
-            socket.send(data);
-          };
-          r.source.connect(r.capture); r.capture.connect(r.gain); r.gain.connect(context.destination);
-          // iOS Safari may leave AudioContext suspended/interrupted after getUserMedia or a prior call.
-          tryResumeContext();
-          setState('listening');
-          r.timer = setInterval(() => {
-            if (!current()) return;
-            const ctxState = context.state as string;
-            if (ctxState === 'closed') { fail('语音设备已关闭，已交办事项继续执行'); return; }
-            if (ctxState === 'suspended' || ctxState === 'interrupted') tryResumeContext();
-            setState(r.player?.isPlaying() ? 'speaking' : 'listening');
-          }, VOICE_HEALTH_CHECK_MS);
+              congestionSince = null;
+              if (burstWindowStart === null || now - burstWindowStart >= VOICE_BURST_WINDOW_MS) {
+                burstWindowStart = now;
+                burstFrameCount = 0;
+              }
+              if (burstFrameCount >= VOICE_BURST_MAX_FRAMES) return;
+              burstFrameCount += 1;
+              try { socket.send(data); } catch { fail('语音连接中断，请重新连接'); }
+            };
+            r.source.connect(r.capture); r.capture.connect(r.gain); r.gain.connect(context.destination);
+            // iOS Safari may leave AudioContext suspended/interrupted after getUserMedia or a prior call.
+            tryResumeContext();
+            setState('listening');
+            r.timer = setInterval(() => {
+              if (!current()) return;
+              const ctxState = context.state as string;
+              if (ctxState === 'closed') { fail('语音设备已关闭，已交办事项继续执行'); return; }
+              if (ctxState === 'suspended' || ctxState === 'interrupted') tryResumeContext();
+              setState(r.player?.isPlaying() ? 'speaking' : 'listening');
+            }, VOICE_HEALTH_CHECK_MS);
+          } catch {
+            fail('语音设备初始化失败，请重试');
+          }
         } else if (message.type === 'speech_started') { userSpeakingRef.current = true; userSpeakingAtRef.current = Date.now(); replyFinalRef.current = false; r.player?.stop(); setState(prev => (prev === 'speaking' ? 'listening' : prev)); setReply(''); clearPendingUiDemo(); }
         else if (message.type === 'speech_stopped') { userSpeakingRef.current = false; userSpeakingAtRef.current = 0; replyFinalRef.current = false; r.player?.stop(); setState(prev => (prev === 'speaking' ? 'listening' : prev)); setReply(''); }
         else if (message.type === 'transcript') { if (message.final) { userSpeakingRef.current = false; userSpeakingAtRef.current = 0; } setTranscript(String(message.text ?? '')); }

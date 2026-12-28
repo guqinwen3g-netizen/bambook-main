@@ -21,14 +21,15 @@ function IdentityPanel({workspaceId,endpoint,management}:{workspaceId:string;end
  const alive=React.useRef(true),busyRef=React.useRef(false),sequence=React.useRef(0),operation=React.useRef(0),readAbort=React.useRef<AbortController|null>(null),writeAbort=React.useRef<AbortController|null>(null);
  const load=React.useCallback(async(after:string|null=null)=>{const serial=++sequence.current;readAbort.current?.abort();const abort=new AbortController();readAbort.current=abort;setLoading(true);setError('');
   try{const result=await mistApiRequest(base+'?'+new URLSearchParams({scope:management?'company':'mine',...(after?{cursor:after}:{})}),{signal:abort.signal});if(alive.current&&serial===sequence.current)setPage(previous=>after?{...result,items:[...previous.items,...result.items.filter((item:AgentIdentityView)=>!previous.items.some(p=>p.id===item.id))]}:result);}
-  catch(e){if(!alive.current||abort.signal.aborted||serial!==sequence.current)return;setError(e instanceof Error?e.message:'Agent身份读取失败');if([401,403,404].includes((e as any)?.status)){setPage({items:[],owners:[],canManage:false,nextCursor:null});setCredential(null);setConfirmCloseCredential(false);setPlan(null);}}
+  catch(e){if(!alive.current||abort.signal.aborted||serial!==sequence.current)return;setError(e instanceof Error?e.message:'Agent身份读取失败');if([401,403,404].includes((e as any)?.status)){setPage({items:[],owners:[],canManage:false,nextCursor:null});setCredential(null);setConfirmCloseCredential(false);setPlan(null);historySequence.current++;setHistory(null);}}
   finally{if(alive.current&&serial===sequence.current)setLoading(false);}
  },[base,management]);
  React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;busyRef.current=false;sequence.current++;operation.current++;readAbort.current?.abort();writeAbort.current?.abort();};},[load]);
+ React.useEffect(()=>{if((!management||!page.canManage)&&!busyRef.current)setPlan(cur=>cur&&(cur.kind==='create'||cur.kind==='configure')?null:cur);},[management,page.canManage]);
  const close=()=>{if(busyRef.current||busy)return;operation.current++;writeAbort.current?.abort();setPlan(null);setCredential(null);setConfirmCloseCredential(false);setFailure('');if(attempted)void load();};
  const dismissCredential=()=>{setConfirmCloseCredential(false);setCredential(null);setFailure('');};
  const begin=(next:Plan)=>{setAttempted(false);setFailure('');setCredential(null);setConfirmCloseCredential(false);setPlan(next);};
- const submit=async()=>{if(!plan||busyRef.current||busy)return;if((plan.kind==='create'||plan.kind==='configure')&&(!plan.name.trim()||!plan.ownerId)){setFailure('请填写Agent名称并选择责任人');return;}
+ const submit=async()=>{if(!plan||busyRef.current||busy)return;if((plan.kind==='create'||plan.kind==='configure')&&(!management||!page.canManage))return;if((plan.kind==='create'||plan.kind==='configure')&&(!plan.name.trim()||!plan.ownerId)){setFailure('请填写Agent名称并选择责任人');return;}
   const serial=++operation.current,abort=new AbortController();writeAbort.current=abort;busyRef.current=true;setBusy(true);setAttempted(true);setFailure('');
   let url=base,body:any;
   if(plan.kind==='create')body={id:plan.id,name:plan.name,ownerId:plan.ownerId,mode:plan.mode};

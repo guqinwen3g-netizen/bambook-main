@@ -892,7 +892,7 @@ type PayableIndex = {
   openBillsBySettlementId: Map<string, Array<{ bill: any; orderAt: string; lines: any[] }>>;
   advancePaymentsBySettlementId: Map<string, any[]>;
   settlementCreditsCache: Map<string, MemoEntry<Map<string, number>>>;
-  settlementAdvanceCreditsCache: Map<string, MemoEntry<Map<string, number>>>;
+  allSettlementAdvanceCreditsCache: MemoEntry<Map<string, Map<string, number>>> | null;
   billsById: Map<string, any>;
   paymentsById: Map<string, any>;
 };
@@ -1007,7 +1007,7 @@ function createReadIndex(state: MistState): ReadIndex {
         openBillsBySettlementId,
         advancePaymentsBySettlementId,
         settlementCreditsCache: new Map(),
-        settlementAdvanceCreditsCache: new Map(),
+        allSettlementAdvanceCreditsCache: null,
         billsById: indexFirstById(bills),
         paymentsById: indexFirstById(p?.payments),
       };
@@ -1140,42 +1140,77 @@ function indexedSettlementCreditsMinor(px: PayableIndex, settlementId: string): 
     throw error;
   }
 }
-function indexedSettlementAdvanceCreditsMinor(px: PayableIndex, settlementId: string): Map<string, number> {
-  const cached = px.settlementAdvanceCreditsCache.get(settlementId);
+const EMPTY_MINOR_MAP = new Map<string, number>();
+function indexedAllSettlementAdvanceCreditsMinor(px: PayableIndex): Map<string, Map<string, number>> {
+  const cached = px.allSettlementAdvanceCreditsCache;
   if (cached) {
     if (cached.ok) return cached.value;
     throw cached.error;
   }
   try {
-    const out = new Map<string, number>();
-    const rawPayments = px.advancePaymentsBySettlementId.get(settlementId);
-    if (!rawPayments || !rawPayments.length) {
-      px.settlementAdvanceCreditsCache.set(settlementId, { ok: true, value: out });
-      return out;
+    const bySettlement = new Map<string, Map<string, number>>();
+    const pools = new Map<string, number>();
+    for (const [sid, rawPayments] of px.advancePaymentsBySettlementId) {
+      if (!rawPayments.length) continue;
+      const sortedPayments = [...rawPayments].sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
+      const pool = safeSumMinor(sortedPayments.map(pay => mistMoneyMinor(pay.amount)), '按结算先付金额');
+      if (pool > 0) pools.set(sid, pool);
     }
-    const sortedPayments = [...rawPayments].sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
-    let pool = safeSumMinor(sortedPayments.map(pay => mistMoneyMinor(pay.amount)), '按结算先付金额');
-    if (!pool) {
-      px.settlementAdvanceCreditsCache.set(settlementId, { ok: true, value: out });
-      return out;
+    if (!pools.size) {
+      px.allSettlementAdvanceCreditsCache = { ok: true, value: bySettlement };
+      return bySettlement;
     }
-    const prepay = indexedSettlementCreditsMinor(px, settlementId);
-    const rawBills = px.openBillsBySettlementId.get(settlementId) || [];
-    const sortedBills = [...rawBills].sort((a, b) => a.orderAt.localeCompare(b.orderAt) || (a.bill.code ?? '').localeCompare(b.bill.code ?? '') || a.bill.id.localeCompare(b.bill.id));
-    for (const entry of sortedBills) {
-      if (!pool) break;
-      const billSettlementMinor = safeSumMinor(entry.lines.map(l => mistMoneyMinor(l.amount)), '票据关联结算金额');
-      const credit = Math.min(pool, Math.max(0, billSettlementMinor - mapNumber(prepay, entry.bill.id)));
-      if (credit <= 0) continue;
-      addToMap(out, entry.bill.id, credit);
-      pool -= credit;
+    const orderedSettlementIds = [...pools.keys()].sort((aId, bId) => {
+      const a = px.settlementsById.get(aId), b = px.settlementsById.get(bId);
+      const aAt = a?.confirmation?.at || a?.submittedAt || '';
+      const bAt = b?.confirmation?.at || b?.submittedAt || '';
+      return aAt.localeCompare(bAt) || (a?.code ?? '').localeCompare(b?.code ?? '') || aId.localeCompare(bId);
+    });
+    const billBaseRemaining = new Map<string, number>();
+    const baseRemainingFor = (b: any) => {
+      let rem = billBaseRemaining.get(b.id);
+      if (rem === undefined) {
+        rem = Math.max(
+          0,
+          mistMoneyMinor(b.amount)
+            - indexedBillPaidMinor(px, b.id)
+            - indexedBillDeductedMinor(px, b.id)
+            - indexedBillPrepaymentCreditMinor(px, b),
+        );
+        billBaseRemaining.set(b.id, rem);
+      }
+      return rem;
+    };
+    const usedAdvanceByBill = new Map<string, number>();
+    for (const settlementId of orderedSettlementIds) {
+      let pool = pools.get(settlementId) || 0;
+      if (!pool) continue;
+      const out = new Map<string, number>();
+      const prepay = indexedSettlementCreditsMinor(px, settlementId);
+      const rawBills = px.openBillsBySettlementId.get(settlementId) || [];
+      const sortedBills = [...rawBills].sort((a, b) => a.orderAt.localeCompare(b.orderAt) || (a.bill.code ?? '').localeCompare(b.bill.code ?? '') || a.bill.id.localeCompare(b.bill.id));
+      for (const entry of sortedBills) {
+        if (!pool) break;
+        const billSettlementMinor = safeSumMinor(entry.lines.map(l => mistMoneyMinor(l.amount)), '票据关联结算金额');
+        const lineCap = Math.max(0, billSettlementMinor - mapNumber(prepay, entry.bill.id));
+        const remainingOnBill = Math.max(0, baseRemainingFor(entry.bill) - mapNumber(usedAdvanceByBill, entry.bill.id));
+        const credit = Math.min(pool, lineCap, remainingOnBill);
+        if (credit <= 0) continue;
+        addToMap(out, entry.bill.id, credit);
+        addToMap(usedAdvanceByBill, entry.bill.id, credit);
+        pool -= credit;
+      }
+      if (out.size) bySettlement.set(settlementId, out);
     }
-    px.settlementAdvanceCreditsCache.set(settlementId, { ok: true, value: out });
-    return out;
+    px.allSettlementAdvanceCreditsCache = { ok: true, value: bySettlement };
+    return bySettlement;
   } catch (error) {
-    px.settlementAdvanceCreditsCache.set(settlementId, { ok: false, error });
+    px.allSettlementAdvanceCreditsCache = { ok: false, error };
     throw error;
   }
+}
+function indexedSettlementAdvanceCreditsMinor(px: PayableIndex, settlementId: string): Map<string, number> {
+  return indexedAllSettlementAdvanceCreditsMinor(px).get(settlementId) ?? EMPTY_MINOR_MAP;
 }
 function indexedBillSettlementIds(bill: any): string[] {
   const seen = new Set<string>();

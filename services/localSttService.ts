@@ -73,6 +73,7 @@ const downsampleTo16k = (input: Float32Array, inputSampleRate: number) => {
 
 class LocalSttService {
   private active: ActiveLocalSttSession | null = null;
+  private stopping: ActiveLocalSttSession | null = null;
   private epoch = 0;
 
   get isRecording() {
@@ -81,6 +82,14 @@ class LocalSttService {
 
   async start(callbacks: LocalSttCallbacks) {
     const epoch = ++this.epoch;
+    if (this.stopping) {
+      this.stopping.stopped = true;
+      this.stopping.cancelled = true;
+      const staleStoppingId = this.stopping.sessionId;
+      this.stopping = null;
+      await window.bambookLocalSTT?.stop(staleStoppingId).catch(() => undefined);
+      if (epoch !== this.epoch) return;
+    }
     if (this.active) await this.stopActive(this.active.callbacks);
     if (epoch !== this.epoch) return;
     if (!window.bambookLocalSTT) {
@@ -227,7 +236,9 @@ class LocalSttService {
   private async stopActive(callbacks?: Partial<LocalSttCallbacks>) {
     const session = this.active;
     if (!session) return '';
+    const stopEpoch = this.epoch;
     this.active = null;
+    this.stopping = session;
     session.stopped = true;
     if (!session.hadError) callbacks?.onStatus?.('stopping', '正在收尾');
 
@@ -241,48 +252,62 @@ class LocalSttService {
 
     let finalResult: { ok?: boolean; text?: string; error?: string } | undefined;
     try {
-      const rest = concatFloat32(session.pendingSamples, session.pendingLength);
-      if (rest.length && window.bambookLocalSTT) {
-        session.pushQueue = session.pushQueue
-          .then(async () => {
-            if (session.cancelled) return;
-            const result = await window.bambookLocalSTT?.pushPcm(
-              session.sessionId,
-              rest.buffer.slice(rest.byteOffset, rest.byteOffset + rest.byteLength),
-              TARGET_SAMPLE_RATE,
-            );
-            if (result && !result.ok) throw new Error(result.error || '本地 STT 识别失败');
-          })
-          .catch((error) => {
-            if (session.cancelled) return;
-            session.hadError = true;
-            callbacks?.onStatus?.('error', error?.message || '本地 STT 识别失败');
-          });
-      }
-
-      await session.pushQueue;
-    } finally {
       try {
-        finalResult = await window.bambookLocalSTT?.finish(session.sessionId);
+        const rest = concatFloat32(session.pendingSamples, session.pendingLength);
+        if (rest.length && window.bambookLocalSTT) {
+          session.pushQueue = session.pushQueue
+            .then(async () => {
+              if (session.cancelled || this.epoch !== stopEpoch) return;
+              const result = await window.bambookLocalSTT?.pushPcm(
+                session.sessionId,
+                rest.buffer.slice(rest.byteOffset, rest.byteOffset + rest.byteLength),
+                TARGET_SAMPLE_RATE,
+              );
+              if (result && !result.ok) throw new Error(result.error || '本地 STT 识别失败');
+            })
+            .catch((error) => {
+              if (session.cancelled || this.epoch !== stopEpoch) return;
+              session.hadError = true;
+              callbacks?.onStatus?.('error', error?.message || '本地 STT 识别失败');
+            });
+        }
+
+        await session.pushQueue;
       } finally {
-        await session.audioContext.close().catch(() => undefined);
+        try {
+          if (!session.cancelled && this.epoch === stopEpoch) {
+            finalResult = await window.bambookLocalSTT?.finish(session.sessionId);
+          }
+        } finally {
+          await session.audioContext.close().catch(() => undefined);
+        }
       }
+      if (session.cancelled || this.epoch !== stopEpoch) return '';
+      if (finalResult && finalResult.ok === false && !session.hadError) {
+        session.hadError = true;
+        callbacks?.onStatus?.('error', finalResult.error || '本地 STT 识别失败');
+        return '';
+      }
+      const finalText = applySttCorrections(finalResult?.text || session.lastText || '');
+      if (!session.hadError) {
+        callbacks?.onFinal?.(finalText);
+        callbacks?.onStatus?.('idle');
+      }
+      return finalText;
+    } finally {
+      if (this.stopping === session) this.stopping = null;
     }
-    if (finalResult && finalResult.ok === false && !session.hadError) {
-      session.hadError = true;
-      callbacks?.onStatus?.('error', finalResult.error || '本地 STT 识别失败');
-      return '';
-    }
-    const finalText = applySttCorrections(finalResult?.text || session.lastText || '');
-    if (!session.hadError) {
-      callbacks?.onFinal?.(finalText);
-      callbacks?.onStatus?.('idle');
-    }
-    return finalText;
   }
 
   async cancel() {
     this.epoch += 1;
+    const stopping = this.stopping;
+    if (stopping) {
+      stopping.stopped = true;
+      stopping.cancelled = true;
+      this.stopping = null;
+      await window.bambookLocalSTT?.stop(stopping.sessionId).catch(() => undefined);
+    }
     const session = this.active;
     if (!session) return;
     this.active = null;

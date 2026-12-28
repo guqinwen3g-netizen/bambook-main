@@ -1247,7 +1247,13 @@ describe('Wave 28 Track 1: PATCH /admin/users/:id 邮箱大小写查重、P2002�
     expect(res.status).toBe(200);
     expect(prisma.userAccount.update).toHaveBeenCalledWith({
       where: { id: 'user-1' },
-      data: { email: 'new@example.test' },
+      data: {
+        email: 'new@example.test',
+        metadata: expect.objectContaining({
+          credentialVersion: expect.any(String),
+          sessionsRevokedAt: expect.any(String),
+        }),
+      },
     });
     expect(prisma.userVerificationCode.deleteMany).toHaveBeenCalledWith({
       where: {

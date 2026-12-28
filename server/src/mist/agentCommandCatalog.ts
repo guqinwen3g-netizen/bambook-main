@@ -591,9 +591,9 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "fabric.answer",
-  "payload": "{ id: string; answer: string; fileIds: string[]; candidates?: Array<Omit<MistFabricCandidate, 'id' | 'supplier'>> }",
+  "payload": "{ id: string; answer: string; fileIds: string[]; candidates?: Array<Omit<MistFabricCandidate, 'id' | 'supplier' | 'priceMasked' | 'supplierMasked'>> }",
   "types": {
-   "MistFabricCandidate": "{ id: string; supplierId: string; supplier: string; productId?: string; article: string; price: string; currency: string; moq: string; leadDays: string; note: string }"
+   "MistFabricCandidate": "{ id: string; supplierId: string; supplier: string; productId?: string; article: string; price: string; currency: string; moq: string; leadDays: string; note: string; priceMasked?: boolean; supplierMasked?: boolean }"
   },
   "source": "server/src/shared/mistWorkspace.ts"
  },

@@ -1261,7 +1261,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     guideSteps?: AssistantGuideStep[],
     extra?: {copyable?:boolean;statusNote?:string;retryAction?:React.ReactNode;streaming?:boolean},
   ): ChatMessage => {
-    const sourceButtons = sources?.length ? sources.map(source => <Button key={source.id} variant="quiet" onClick={() => openFromAi(source.view, source.entityId)}>{uiText(source.label)}</Button>) : null;
+    const sourceButtons = sources?.length ? sources.map(source => <Button key={source.id} variant="quiet" onClick={() => openFromAi(source.view, source.entityId)}><span>{source.label}</span></Button>) : null;
     const actions = sourceButtons || extra?.retryAction ? <>{sourceButtons}{extra?.retryAction}</> : undefined;
     return Object.assign({
       role: 'assistant' as const,
@@ -1274,7 +1274,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const overview = (): ChatMessage => {
     if (!state) return {role:'assistant',content:uiText('公司数据尚未读取，请稍后再试。')};
     const dailyBrief = workspace.dailyBrief?.brief;
-    const sourceToggle = currentAiSource ? <Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button> : null;
+    const sourceToggle = currentAiSource ? <Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}><span>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{currentAiSource.label}</span></Button> : null;
     if (dailyBrief && dailyBrief.headline && workspace.dailyBrief?.suggestionsEnabled !== false && state.settings.notifications.suggestions !== false) {
       const quickLinks = dailyBrief.items.filter(item => item.target).slice(0, 3);
       return {
@@ -1285,13 +1285,14 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
             {quickLinks.map((item, idx) => (
               <p key={idx}>
                 <Button variant="quiet" onClick={() => openFromAi(item.target!.view, item.target!.id, item.target!.section ? { section: item.target!.section } : undefined)}>
-                  {item.strong}{item.text ? ` · ${item.text}` : ''}
+                  <span>{item.strong}{item.text ? ` · ${item.text}` : ''}</span>
                 </Button>
               </p>
             ))}
           </div>
         ),
         sources: [state.settings.workspaceName || uiText('当前公司')],
+        preserveSources: true,
         actions: sourceToggle ? <>{sourceToggle}</> : undefined,
       };
     }
@@ -1318,8 +1319,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       ].slice(0, 4);
       return {
         role: 'assistant',
-        content: <div><p>{ui`当前有 ${openInvoices.length} 张未结应收发票（其中 ${overdueInvoices.length} 张已逾期）、${unmatchedReceipts.length} 笔银行到账待核销、${pendingPayments.length} 笔付款申请待处理。`}</p>{links.map(item => <p key={item.key}><Button variant="quiet" onClick={() => openFromAi(item.view, item.id)}>{item.label}</Button></p>)}</div>,
+        content: <div><p>{ui`当前有 ${openInvoices.length} 张未结应收发票（其中 ${overdueInvoices.length} 张已逾期）、${unmatchedReceipts.length} 笔银行到账待核销、${pendingPayments.length} 笔付款申请待处理。`}</p>{links.map(item => <p key={item.key}><Button variant="quiet" onClick={() => openFromAi(item.view, item.id)}><span>{item.label}</span></Button></p>)}</div>,
         sources: wsSources,
+        preserveSources: true,
         actions: quickActionBar,
       };
     }
@@ -1336,8 +1338,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       ].slice(0, 4);
       return {
         role: 'assistant',
-        content: <div><p>{ui`当前有 ${pendingAcceptShipments.length} 票出运单待物流接手、${activeShipments.length} 票在途出运、${pendingCustoms.length} 票报关单待办理、${activePlans.length} 项出运计划排期中。`}</p>{links.map(item => <p key={item.key}><Button variant="quiet" onClick={() => openFromAi(item.view, item.id)}>{item.label}</Button></p>)}</div>,
+        content: <div><p>{ui`当前有 ${pendingAcceptShipments.length} 票出运单待物流接手、${activeShipments.length} 票在途出运、${pendingCustoms.length} 票报关单待办理、${activePlans.length} 项出运计划排期中。`}</p>{links.map(item => <p key={item.key}><Button variant="quiet" onClick={() => openFromAi(item.view, item.id)}><span>{item.label}</span></Button></p>)}</div>,
         sources: wsSources,
+        preserveSources: true,
         actions: quickActionBar,
       };
     }
@@ -1352,8 +1355,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       ].slice(0, 4);
       return {
         role: 'assistant',
-        content: <div><p>{ui`当前有 ${openQcTasks.length} 项 QC 检验任务、${qcVersions.length} 个返样版本待评审、${late.length} 项生产已过交期。`}</p>{links.map(item => <p key={item.key}><Button variant="quiet" onClick={() => openFromAi(item.view, item.id, item.target)}>{item.label}</Button></p>)}</div>,
+        content: <div><p>{ui`当前有 ${openQcTasks.length} 项 QC 检验任务、${qcVersions.length} 个返样版本待评审、${late.length} 项生产已过交期。`}</p>{links.map(item => <p key={item.key}><Button variant="quiet" onClick={() => openFromAi(item.view, item.id, item.target)}><span>{item.label}</span></Button></p>)}</div>,
         sources: wsSources,
+        preserveSources: true,
         actions: quickActionBar,
       };
     }
@@ -1374,8 +1378,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       ].slice(0, 4);
       return {
         role: 'assistant',
-        content: <div><p>{ui`当前有 ${pendingApprovalsCount} 项业务审批待处理、${highRisks.length} 项高风险预警、${openTaskCount} 项待办未完成、${late.length} 项生产已过交期。`}</p>{links.map(item => <p key={item.key}><Button variant="quiet" onClick={() => openFromAi(item.view, item.id)}>{item.label}</Button></p>)}</div>,
+        content: <div><p>{ui`当前有 ${pendingApprovalsCount} 项业务审批待处理、${highRisks.length} 项高风险预警、${openTaskCount} 项待办未完成、${late.length} 项生产已过交期。`}</p>{links.map(item => <p key={item.key}><Button variant="quiet" onClick={() => openFromAi(item.view, item.id)}><span>{item.label}</span></Button></p>)}</div>,
         sources: wsSources,
+        preserveSources: true,
         actions: quickActionBar,
       };
     }
@@ -1384,8 +1389,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const devs = visibleDevs.filter(d => d.stage < 4).slice(0, Math.max(2, 4 - activeOrders.length));
     return {
       role: 'assistant',
-      content: <div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{openTaskCount}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{activeOrders.map(o => <p key={'ord:' + o.id}><Button variant="quiet" onClick={() => openFromAi('orders/detail', o.id)}>{o.code} · {o.customer} · {uiText(o.state)}</Button></p>)}{devs.map(d => <p key={d.id}><Button variant="quiet" onClick={() => openFromAi('development/detail', d.id, { versionId: d.currentVersionId || undefined })}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,
+      content: <div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{openTaskCount}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{activeOrders.map(o => <p key={'ord:' + o.id}><Button variant="quiet" onClick={() => openFromAi('orders/detail', o.id)}><span>{o.code} · {o.customer} · {uiText(o.state)}</span></Button></p>)}{devs.map(d => <p key={d.id}><Button variant="quiet" onClick={() => openFromAi('development/detail', d.id, { versionId: d.currentVersionId || undefined })}><span>{d.code} · {d.name} · {uiText(d.state)}</span></Button></p>)}</div>,
       sources: wsSources,
+      preserveSources: true,
       actions: quickActionBar,
     };
   };

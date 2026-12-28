@@ -154,7 +154,7 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     setTests(t => ({ ...t, [id]: 'running' }));
     try {
       const r = await call(`${BASE}/providers/${id}/test`, { method: 'POST', body: '{}' });
-      if (mountedRef.current && bound === live.current) setTests(t => ({ ...t, [id]: r.ok ? { ok: true, text: `连接正常 · ${r.latencyMs} ms` } : { ok: false, text: sanitizeProviderError(String(r.error || ''), '模型服务连接失败，请检查接口地址与密钥配置') } }));
+      if (mountedRef.current && bound === live.current) setTests(t => ({ ...t, [id]: r.ok ? { ok: true, text: `${uiText('连接正常')} · ${r.latencyMs} ms` } : { ok: false, text: sanitizeProviderError(String(r.error || ''), '模型服务连接失败，请检查接口地址与密钥配置') } }));
     } catch (e) { if (mountedRef.current && bound === live.current) setTests(t => ({ ...t, [id]: { ok: false, text: message(e, '模型服务连接失败，请检查网络后重试') } })); }
   };
   const remove = async () => {
@@ -181,7 +181,7 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
             const c = view.chatgpt;
             return <li key={id} className="mist-ai-chain-row">
               <span className="mist-ai-chain-n">{uiText(i + 1)}</span>
-              <div className="mist-ai-chain-t"><b>{uiText("ChatGPT 套餐")}</b><span>{uiText(c?.connected ? [c.email, c.model].filter(Boolean).join(' · ') : c?.enabled === false ? '服务器未启用订阅连接，调用时跳过' : '尚未连接，调用时跳过；可在下方连接')}</span></div>
+              <div className="mist-ai-chain-t"><b>{uiText("ChatGPT 套餐")}</b><span>{c?.connected ? [c.email, c.model].filter(Boolean).join(' · ') : uiText(c?.enabled === false ? '服务器未启用订阅连接，调用时跳过' : '尚未连接，调用时跳过；可在下方连接')}</span></div>
               <Pill tone={c?.connected ? 'ok' : 'neutral'}>{uiText(c?.connected ? '已连接' : '未连接')}</Pill>
               <div className="mist-ai-chain-acts">{arrows}</div>
             </li>;
@@ -195,8 +195,8 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
             <Switch name={`provider-enabled-${p.id}`} ariaLabel={p.enabled ? ui`停用 ${p.name}` : ui`启用 ${p.name}`} preserveAriaLabel data-ai-sensitive="true" checked={p.enabled} disabled={busy} onChange={enabled => void mutate(`${BASE}/providers/${p.id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })} />
             <div className="mist-ai-chain-acts">
               <Button size="sm" variant="quiet" icon={Zap} loading={t === 'running'} disabled={busy || t === 'running'} data-ai-sensitive="true" onClick={() => void test(p.id)}>{uiText("测试")}</Button>
-              <IconButton size="sm" icon={Pencil} label={ui`编辑 ${p.name}`} disabled={busy} onClick={() => openDraft({ id: p.id, keyHint: p.keyHint, name: p.name, baseUrl: p.baseUrl, model: p.model, apiKey: '' })} />
-              <IconButton size="sm" icon={Trash2} label={ui`删除 ${p.name}`} disabled={busy} onClick={() => { setError(''); setRemoving(p); }} />
+              <IconButton size="sm" icon={Pencil} label={ui`编辑 ${p.name}`} preserveLabel disabled={busy} onClick={() => openDraft({ id: p.id, keyHint: p.keyHint, name: p.name, baseUrl: p.baseUrl, model: p.model, apiKey: '' })} />
+              <IconButton size="sm" icon={Trash2} label={ui`删除 ${p.name}`} preserveLabel disabled={busy} onClick={() => { setError(''); setRemoving(p); }} />
               {arrows}
             </div>
           </li>;

@@ -714,7 +714,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     const token = pickRequestToken(req);
     if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     let prior: ReturnType<typeof auth.verifyToken>;
-    try { prior = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
+    try { prior = auth.verifyToken(token); } catch { clearSessionCookie(res); return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
     if (!prior || typeof prior.userId !== 'string' || !prior.userId.trim() || (prior as any).kind === 'customer') {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
@@ -723,7 +723,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     const hostEntry = publicEntryForHost(String(req.headers.host ?? ''));
     try{
       const user=await options.prisma.userAccount.findUnique({where:{id:prior.userId},select:{status:true,deletedAt:true,metadata:true,platformRole:true}});
-      if(!user||user.status!=='active'||user.deletedAt!=null||isTokenRevoked(user.metadata,tokenIssuedAtSec(prior as any),prior.credentialVersion))return res.status(401).json({ok:false,error:'SESSION_REVOKED',message:'登录已失效，请重新登录。'});
+      if(!user||user.status!=='active'||user.deletedAt!=null||isTokenRevoked(user.metadata,tokenIssuedAtSec(prior as any),prior.credentialVersion)){clearSessionCookie(res);return res.status(401).json({ok:false,error:'SESSION_REVOKED',message:'登录已失效，请重新登录。'});}
       if(hostEntry==='company'&&user.platformRole)return res.status(403).json({ok:false,error:'PLATFORM_ENTRY_ONLY',message:'请从平台管理入口操作。'});
       if(hostEntry==='platform'&&!user.platformRole)return res.status(403).json({ok:false,error:'COMPANY_ENTRY_ONLY',message:'请从公司入口操作。'});
       rows=await loadCompanyMemberships(prior.userId);
@@ -1039,7 +1039,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     }
     let payload: ReturnType<typeof auth.verifyToken>;
-    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
+    try { payload = auth.verifyToken(token); } catch { clearSessionCookie(res); return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
@@ -1167,7 +1167,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     }
     let payload: ReturnType<typeof auth.verifyToken>;
-    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
+    try { payload = auth.verifyToken(token); } catch { clearSessionCookie(res); return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId.trim() || (payload as any).kind === 'customer') {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });

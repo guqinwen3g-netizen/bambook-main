@@ -422,7 +422,7 @@ export const canReadQuotationCost = (actor: TokenPayload) => hasScope(actor, 'pr
 export const canReadBomCost = (actor: TokenPayload) => hasScope(actor, 'sensitive:cost' as PermissionScope) || hasScope(actor, 'bom:write') || hasScope(actor, 'bom:admin') || hasScope(actor, 'reports:admin');
 export const canReadFabricCost = (actor: TokenPayload) => hasScope(actor, 'sensitive:cost' as PermissionScope) || hasScope(actor, 'pricing:admin' as PermissionScope);
 export const canReadSupplierBank = (actor: TokenPayload) => hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write');
-export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer' || type === 'fulfillment.stock.receiveOther');
+export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer' || type === 'fulfillment.stock.receiveOther' || type === 'fabric.answer');
 export const isQuotationCostCommand = (type?: string) => typeof type === 'string' && (type.startsWith('market.quotation.') || type === 'market.marginFloor.set' || type.startsWith('platform.pricing.') || type === 'platform.pricingParams.set');
 export const isBomCostCommand = (type?: string) => type === 'platform.bom.save';
 export const isProductCostCommand = (type?: string) => type === 'market.product.save' || type === 'market.import';
@@ -2377,8 +2377,23 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         ...(r.changes?.length ? { changes: r.changes.map(c => ({ ...c, ...(c.note ? { note: maskProcurementPriceText(c.note) } : {}) })) } : {}),
       })) as typeof next.rfqs;
     }
+    if (next.fabrics?.length) {
+      next.fabrics = next.fabrics.map(f => ({
+        ...f,
+        ...(f.answer ? { answer: maskProcurementPriceText(f.answer) } : {}),
+        ...(f.sub ? { sub: maskProcurementPriceText(f.sub) } : {}),
+        ...(f.candidates?.length ? {
+          candidates: f.candidates.map(c => ({
+            ...c,
+            price: '',
+            priceMasked: true,
+            ...(c.note ? { note: maskProcurementPriceText(c.note) } : {}),
+          })),
+        } : {}),
+      }));
+    }
     const isProcurementPriceEvent = (e: MistState['events'][number]) =>
-      e.entityType === 'procurement' || e.entityType === 'purchase' || e.entityType === 'rfq' || e.entityType === 'product' || e.entityType === 'inventory' || e.entityType === 'stock' || (e.entityType === 'development' && e.text.includes('询价'));
+      e.entityType === 'procurement' || e.entityType === 'purchase' || e.entityType === 'rfq' || e.entityType === 'product' || e.entityType === 'inventory' || e.entityType === 'stock' || e.entityType === 'fabric' || (e.entityType === 'development' && e.text.includes('询价'));
     if (next.events?.some(isProcurementPriceEvent)) {
       next.events = next.events.map(e => isProcurementPriceEvent(e) ? { ...e, text: maskProcurementPriceText(e.text) } : e);
     }
@@ -2435,6 +2450,25 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         };
       });
       if (changed) next.agentProposals = projectedProposals;
+    }
+  }
+  // 面料寻样候选供应商目录隔离：无 suppliers:read 时遮蔽候选供应商标识与名称，并脱敏 fabric.confirm 事件中的供应商名称。
+  if (!hasScope(actor, 'suppliers:read')) {
+    if (next.fabrics?.some(f => f.candidates?.length)) {
+      next.fabrics = next.fabrics.map(f => f.candidates?.length ? {
+        ...f,
+        candidates: f.candidates.map(c => ({
+          ...c,
+          supplierId: '',
+          supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+          supplierMasked: true,
+        })),
+      } : f);
+    }
+    if (next.events?.some(e => e.entityType === 'fabric' && e.text.startsWith('确认寻样答复：采用 '))) {
+      next.events = next.events.map(e => e.entityType === 'fabric' && e.text.startsWith('确认寻样答复：采用 ')
+        ? { ...e, text: '确认寻样答复' }
+        : e);
     }
   }
   // 供应商收款账户脱敏：无开票写或凭证读写权限时仅保留账号末 4 位并移除 SWIFT（同步覆盖付款申请冻结账户及审批快照）。

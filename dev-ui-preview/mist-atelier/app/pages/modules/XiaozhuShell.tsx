@@ -137,7 +137,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={file.name}>{file.name}</span>{file.sizeLabel && <small className="mist-muted" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{file.sizeLabel}</small>}
         <IconButton size="sm" icon={X} label={uiText('移除附件')+' '+file.name} disabled={busy} onClick={file.remove} />
       </span>)}</div>}
-    {sources.length > 0 && <div className="mist-xz-sources">{sources.map(s => <span key={s.id} className="mist-xz-source"><span>{uiText(s.label)}</span><IconButton size="sm" icon={X} label={uiText('移除') + ' ' + uiText(s.label)} disabled={busy} onClick={() => onRemoveSource(s)} /></span>)}</div>}
+    {sources.length > 0 && <div className="mist-xz-sources">{sources.map(s => <span key={s.id} className="mist-xz-source"><span>{s.label}</span><IconButton size="sm" icon={X} label={uiText('移除') + ' ' + s.label} preserveLabel disabled={busy} onClick={() => onRemoveSource(s)} /></span>)}</div>}
     <textarea ref={field as React.RefObject<HTMLTextAreaElement>} rows={1} aria-label={uiText('向助手提问')} placeholder={placeholder} value={value} maxLength={TASK_INSTRUCTION_LIMIT} disabled={busy || disabled} onChange={e => onChange(e.target.value)}
       onCompositionStart={ime.onCompositionStart}
       onCompositionEnd={ime.onCompositionEnd}
@@ -176,9 +176,9 @@ export function greeting(name: string | undefined, now = businessNow()) {
   const h = (now.getUTCHours() + 8) % 24, part = h < 5 ? '夜深了' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : '晚上好';
   const localizedPart = uiText(part);
   if (!name) return localizedPart;
-  const localizedName = uiText(name);
+  const displayName = name === '本地操作员' ? uiText(name) : name;
   const sep = interfaceLocale() === 'en-US' ? ', ' : '，';
-  return `${localizedPart}${sep}${localizedName}`;
+  return `${localizedPart}${sep}${displayName}`;
 }
 export function XiaozhuEmpty({ name, briefHeadline, suggestions, onPick, children }: { name?: string; briefHeadline?: string; suggestions: string[]; onPick: (text: string) => void; children: React.ReactNode }) {
   useInterfaceLanguage();

@@ -105,8 +105,18 @@ export function AdminApprovalAuthorities() {
     if (busy || submitLock.current) return;
     unsaved.guard(() => { setEditing(null); setInitialSnapshot(null); requestKeyRef.current = null; requestSnapshotRef.current = null; });
   };
+  React.useEffect(() => {
+    if (editing?.area === 'supplier' && !supplierWriter && !submitLock.current) {
+      unsaved.release();
+      setEditing(null);
+      setInitialSnapshot(null);
+      requestKeyRef.current = null;
+      requestSnapshotRef.current = null;
+    }
+  }, [editing, supplierWriter, unsaved]);
   const save = async () => {
     if (!editing || busy || submitLock.current) return;
+    if (editing.area === 'supplier' && !supplierWriter) return;
     if (editing.area === 'supplier' && !reason.trim()) { setFormError(staticNotice('请填写配置理由')); return; }
     const submittedEditing = editing;
     const boundSession = session.sessionKey;
@@ -143,7 +153,7 @@ export function AdminApprovalAuthorities() {
   };
   const columns: Column<Row>[] = [
     { key: 'label', header: '审批事项', width: 'minmax(180px,1.4fr)', render: row => <><b>{uiText(row.label)}</b><div className="mist-note">{uiText(row.scope)}</div></> },
-    { key: 'users', header: '审批人', width: 'minmax(220px,2fr)', render: row => row.unavailable ? <span className="mist-note">{row.unavailableDynamic ? row.unavailable : uiText(row.unavailable)}</span> : row.userIds.length ? row.userIds.map(name).join(interfaceLocale() === 'en-US' ? ', ' : '、') : <span className="mist-note">{uiText("部门主管 / 上级")}</span> },
+    { key: 'users', header: '审批人', width: 'minmax(220px,2fr)', render: row => row.unavailable ? <span className="mist-note">{row.unavailableDynamic ? row.unavailable : uiText(row.unavailable)}</span> : row.userIds.length ? <span>{row.userIds.map(name).join(interfaceLocale() === 'en-US' ? ', ' : '、')}</span> : <span className="mist-note">{uiText("部门主管 / 上级")}</span> },
     { key: 'status', header: '状态', width: '96px', render: row => row.unavailable ? <Pill tone="neutral">{uiText("不可读取")}</Pill> : row.userIds.length ? <Pill tone="ok">{uiText("已配置")}</Pill> : <Pill tone="neutral">{uiText("按组织审批")}</Pill> },
     { key: 'action', header: '', width: '96px', align: 'right', render: row => <Button size="sm" icon={Pencil} disabled={!canEdit(row)} title={row.unavailable ? (row.unavailableDynamic ? row.unavailable : uiText(row.unavailable)) : !canEdit(row) ? uiText('无修改权限') : undefined} onClick={() => open(row)} aria-label={ui`调整${uiText(row.label)}审批人`}>{uiText("调整")}</Button> },
   ];

@@ -285,8 +285,18 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       }
     }
   };
+  React.useEffect(() => {
+    if (!canWrite && !submitLock.current && !runLock.current) {
+      unsaved.release();
+      setForm(null);
+      setInitialFormSnapshot(null);
+      setFormConflict(false);
+      setConfirm(null);
+      setConfirmConflict(false);
+    }
+  }, [canWrite, unsaved]);
   const submit = async () => {
-    if (!form || busy || submitLock.current || runLock.current) return;
+    if (!canWrite || !form || busy || submitLock.current || runLock.current) return;
     setFormError('');
     if (form.kind === 'dept' && !form.name.trim()) return setFormError('请填写部门名称');
     if (form.kind === 'dept' && !form.id && !root) return setFormError('没有找到公司根部门，无法新建');
@@ -346,7 +356,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     }
   };
   const decide = async () => {
-    if (!confirm || confirmConflict) return;
+    if (!canWrite || !confirm || confirmConflict) return;
     let conflictError: unknown = null;
     const ok = confirm.kind === 'retire'
       ? await run(() => organizationApi.retireDepartment(confirm.department.id, confirm.target || undefined, confirm.department.updatedAt), '部门已裁撤', e => { conflictError = e; })

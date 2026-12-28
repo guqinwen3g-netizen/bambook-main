@@ -14,6 +14,7 @@ import { creditDocumentFingerprint } from './mistCreditDocuments';
 import { customerReceiptUnappliedMinor } from './mistOrderFunding';
 import { rebateReceiptUsedMinor } from './mistExportRebate';
 import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
+import { mistInvoiceDate } from './mistFxRates';
 
 export const CUSTOMER_STATEMENT_TEMPLATE_VERSION = 2 as const;
 export type StatementAgeBucket = 'not-due' | '1-30' | '31-60' | '61-90' | '90+' | 'unknown';
@@ -122,7 +123,11 @@ function invoiceAsOfBreakdown(
 
 const openStatementInvoices = (root: MistState, customerId: string, asOf: string, ctx = buildAsOfStatementContext(root, asOf)) =>
   root.invoices
-    .filter(i => isRecognizedMistInvoice(i) && invoiceOwner(root, i) === customerId && (!i.issuedAt || bizDay(i.issuedAt) <= asOf))
+    .filter(i => {
+      if (!isRecognizedMistInvoice(i) || invoiceOwner(root, i) !== customerId) return false;
+      const invDay = mistInvoiceDate(root, i);
+      return !invDay || invDay <= asOf;
+    })
     .map(invoice => ({ invoice, breakdown: invoiceAsOfBreakdown(root, invoice, asOf, ctx) }))
     .filter(row => row.breakdown.openBig > BigInt(0));
 
@@ -235,7 +240,7 @@ export function customerStatementContent(root: MistState, customerId: string, as
           invoiceId: i.id,
           code: i.code,
           reference,
-          issuedAt: i.issuedAt || '',
+          issuedAt: mistInvoiceDate(root, i) || '',
           due: i.due || '',
           amount: fmtBig(breakdown.amountBig),
           received: fmtBig(breakdown.received),

@@ -81,7 +81,14 @@ describe('company account assignment and security through REST',()=>{
 
   const res=await request(f.app).patch('/admin/users/employee').set('Authorization',f.authorization).send({email:'New@Example.Invalid'});
   expect(res.status).toBe(200);
-  expect(f.tx.userAccount.update).toHaveBeenCalledWith({where:{id:'employee'},data:{displayName:'Employee',email:'new@example.invalid'}});
+  expect(f.tx.userAccount.update).toHaveBeenCalledWith({
+   where:{id:'employee'},
+   data:{
+    displayName:'Employee',
+    email:'new@example.invalid',
+    metadata:expect.objectContaining({credentialVersion:expect.any(String),sessionsRevokedAt:expect.any(String)}),
+   },
+  });
   expect(f.tx.userVerificationCode.deleteMany).toHaveBeenCalledWith({
    where:{
     OR:[

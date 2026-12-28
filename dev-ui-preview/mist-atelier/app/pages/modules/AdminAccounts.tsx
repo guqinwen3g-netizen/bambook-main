@@ -328,8 +328,18 @@ export function AdminAccounts() {
       return false;
     }
   };
+  React.useEffect(() => {
+    if (!canAdminAccounts && !submitLock.current) {
+      unsaved.release();
+      formRevisionRef.current = null;
+      setConfirmInitialManager(false);
+      setForm(null);
+      setInitialFormSnapshot(null);
+      setConfirm(null);
+    }
+  }, [canAdminAccounts, unsaved]);
   const submit = async (initialManagerConfirmed = false) => {
-    if (!form || busy || submitLock.current) return;
+    if (!canAdminAccounts || !form || busy || submitLock.current) return;
     const f = form;
     const selectedRole = data?.roles.find(r => r.id === f.roles[0]);
     const deptOptional = departmentOptionalForRole(selectedRole);
@@ -463,7 +473,7 @@ export function AdminAccounts() {
     finally { if (isTokenCurrent(lockToken)) { submitLock.current = false; setBusy(false); } }
   };
   const decide = async () => {
-    if (!confirm || busy || submitLock.current) return;
+    if (!canAdminAccounts || !confirm || busy || submitLock.current) return;
     const { kind, account } = confirm;
     if (kind === 'reject' && !reason.trim()) return;
     const lockToken = captureRevision();
@@ -689,8 +699,17 @@ export function AdminRoles() {
     if (id.startsWith(TEMPLATE_PREFIX)) { const preset = JOB_TEMPLATES.find(t => TEMPLATE_PREFIX + t.id === id); return preset ? preset.permissions.filter(sc => scopes.includes(sc)) : []; }
     return templates.find(r => r.id === id)?.permissions.filter(sc => sc !== '*') ?? [];
   };
+  React.useEffect(() => {
+    if (!owner && !submitLock.current) {
+      draftUnsaved.release();
+      setConfirming(false);
+      setDraft(null);
+      setInitialDraftSnapshot(null);
+      setRemoving(null);
+    }
+  }, [owner, draftUnsaved]);
   const save = async () => {
-    if (!editing || busy || submitLock.current) return;
+    if (!owner || !editing || busy || submitLock.current) return;
     const token = captureScope();
     const targetRole = editing.role;
     submitLock.current = true;
@@ -704,7 +723,7 @@ export function AdminRoles() {
     finally { if (isScopeCurrent(token)) { submitLock.current = false; setBusy(false); } }
   };
   const saveDraft = async () => {
-    if (!draft || busy || submitLock.current) return;
+    if (!owner || !draft || busy || submitLock.current) return;
     const name = draft.name.trim();
     if (!name) return setSaveError(staticNotice('请填写岗位名称'));
     if (draft.mode === 'create' && !draft.permissions.length) return setSaveError(staticNotice('请至少选择一项权限'));
@@ -728,7 +747,7 @@ export function AdminRoles() {
     finally { if (isScopeCurrent(token)) { submitLock.current = false; setBusy(false); } }
   };
   const remove = async () => {
-    if (!removing || busy || submitLock.current) return;
+    if (!owner || !removing || busy || submitLock.current) return;
     const token = captureScope();
     const targetRole = removing;
     submitLock.current = true;

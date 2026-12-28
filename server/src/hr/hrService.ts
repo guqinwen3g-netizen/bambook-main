@@ -1067,6 +1067,7 @@ export function createHrService(prisma: PrismaClient) {
         deduction: patch.deduction ?? item.deduction,
       };
       const net = Math.round((item.base + item.allowance + merged.overtimePay + merged.commission + merged.bonus - merged.deduction) * 100) / 100;
+      if (net < 0) throw new HrError('VALIDATION_FAILED', '扣款金额不能超过应发合计（实发工资不能为负）');
       const updated = await tx.payrollItem.update({
         where: { id: itemId },
         data: { ...merged, net, ...(patch.note !== undefined && { note: patch.note }) },
@@ -1084,6 +1085,9 @@ export function createHrService(prisma: PrismaClient) {
       if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
       if (run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 可确认（当前 ${run.status}）`);
       if (run.items.length === 0) throw new HrError('VALIDATION_FAILED', '空工资单不可确认，请先生成明细');
+      if (run.items.some((i: any) => typeof i.net === 'number' && i.net < 0)) {
+        throw new HrError('VALIDATION_FAILED', '工资单存在负实发明细，请先核对调整后再确认');
+      }
       const changed = await tx.payrollRun.updateMany({
         where: { id: runId, status: 'Draft' },
         data: { status: 'Confirmed', confirmedAt: new Date() },
@@ -1140,6 +1144,9 @@ export function createHrService(prisma: PrismaClient) {
     if (!input.period?.trim()) throw new HrError('VALIDATION_FAILED', 'period 必填');
     if (input.startDate) assertDate(input.startDate, 'startDate');
     if (input.endDate) assertDate(input.endDate, 'endDate');
+    if (input.startDate && input.endDate && input.startDate > input.endDate) {
+      throw new HrError('VALIDATION_FAILED', '结束日期不能早于开始日期');
+    }
     const existing = await db.performanceCycle.findUnique({ where: { period: input.period.trim() } });
     if (existing) throw new HrError('DUPLICATE_PERIOD', `考核期间 ${input.period} 已存在`);
     const cycle = await db.performanceCycle.create({
@@ -1306,6 +1313,9 @@ export function createHrService(prisma: PrismaClient) {
     if (input.startDate && input.endDate && input.startDate > input.endDate) {
       throw new HrError('VALIDATION_FAILED', '结束日期不能早于开始日期');
     }
+    if (input.startDate && input.endDate && input.startDate > input.endDate) {
+      throw new HrError('VALIDATION_FAILED', '结束日期不能早于开始日期');
+    }
     if (input.type && !['Internal', 'External'].includes(input.type)) throw new HrError('VALIDATION_FAILED', `非法课程类型：${input.type}`);
     if (input.capacity !== undefined && input.capacity !== null && (!Number.isInteger(input.capacity) || input.capacity < 1 || input.capacity > 100_000)) {
       throw new HrError('VALIDATION_FAILED', '课程容量须为正整数');
@@ -1350,20 +1360,33 @@ export function createHrService(prisma: PrismaClient) {
     if (patch.status && !['Planned', 'Ongoing', 'Completed', 'Cancelled'].includes(patch.status)) {
       throw new HrError('VALIDATION_FAILED', `非法课程状态：${patch.status}`);
     }
-    const updated = await db.trainingCourse.update({
-      where: { id },
-      data: {
-        ...(patch.title !== undefined && { title: patch.title.trim() }),
-        ...(patch.type !== undefined && { type: patch.type }),
-        ...(patch.instructor !== undefined && { instructor: patch.instructor }),
-        ...(patch.startDate !== undefined && { startDate: patch.startDate }),
-        ...(patch.endDate !== undefined && { endDate: patch.endDate }),
-        ...(patch.capacity !== undefined && { capacity: patch.capacity }),
-        ...(patch.status !== undefined && { status: patch.status }),
-        ...(patch.description !== undefined && { description: patch.description }),
-      },
-    });
-    return { course: updated };
+    return prisma.$transaction(async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "TrainingCourse" WHERE "id" = ${id} FOR UPDATE`;
+      }
+      const locked = await tx.trainingCourse.findUnique({ where: { id }, include: { enrollments: true } });
+      if (!locked || locked.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${id} 不存在`);
+      if (patch.capacity !== undefined && patch.capacity !== null) {
+        const activeCount = (locked.enrollments || []).filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length;
+        if (patch.capacity < activeCount) {
+          throw new HrError('VALIDATION_FAILED', `课程容量（${patch.capacity}）不能小于当前已报名人数（${activeCount}）`);
+        }
+      }
+      const updated = await tx.trainingCourse.update({
+        where: { id },
+        data: {
+          ...(patch.title !== undefined && { title: patch.title.trim() }),
+          ...(patch.type !== undefined && { type: patch.type }),
+          ...(patch.instructor !== undefined && { instructor: patch.instructor }),
+          ...(patch.startDate !== undefined && { startDate: patch.startDate }),
+          ...(patch.endDate !== undefined && { endDate: patch.endDate }),
+          ...(patch.capacity !== undefined && { capacity: patch.capacity }),
+          ...(patch.status !== undefined && { status: patch.status }),
+          ...(patch.description !== undefined && { description: patch.description }),
+        },
+      });
+      return { course: updated };
+    }, { isolationLevel: 'Serializable' });
   }
 
   async function deleteTrainingCourse(id: string) {
@@ -1425,23 +1448,42 @@ export function createHrService(prisma: PrismaClient) {
   }
 
   async function updateEnrollment(enrollmentId: string, patch: { status?: string; score?: number | null; certificate?: string | null }) {
-    const enrollment = await db.trainingEnrollment.findUnique({ where: { id: enrollmentId } });
-    if (!enrollment) throw new HrError('ENROLLMENT_NOT_FOUND', `报名记录 ${enrollmentId} 不存在`);
     if (patch.status && !['Enrolled', 'Completed', 'Absent', 'Cancelled'].includes(patch.status)) {
       throw new HrError('VALIDATION_FAILED', `非法报名状态：${patch.status}`);
     }
     if (patch.score !== undefined && patch.score !== null && (typeof patch.score !== 'number' || !Number.isFinite(patch.score) || patch.score < 0 || patch.score > 100)) {
       throw new HrError('VALIDATION_FAILED', '成绩须在 0-100');
     }
-    const updated = await db.trainingEnrollment.update({
-      where: { id: enrollmentId },
-      data: {
-        ...(patch.status !== undefined && { status: patch.status }),
-        ...(patch.score !== undefined && { score: patch.score }),
-        ...(patch.certificate !== undefined && { certificate: patch.certificate }),
-      },
-    });
-    return { enrollment: updated };
+    return prisma.$transaction(async (tx: any) => {
+      const enrollment = await tx.trainingEnrollment.findUnique({ where: { id: enrollmentId } });
+      if (!enrollment) throw new HrError('ENROLLMENT_NOT_FOUND', `报名记录 ${enrollmentId} 不存在`);
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "TrainingCourse" WHERE "id" = ${enrollment.courseId} FOR UPDATE`;
+      }
+      const course = await tx.trainingCourse.findUnique({ where: { id: enrollment.courseId }, include: { enrollments: true } });
+      if (!course || course.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${enrollment.courseId} 不存在`);
+      const wasActive = enrollment.status === 'Enrolled' || enrollment.status === 'Completed';
+      const nextStatus = patch.status ?? enrollment.status;
+      const willBeActive = nextStatus === 'Enrolled' || nextStatus === 'Completed';
+      if (!wasActive && willBeActive) {
+        if (!['Planned', 'Ongoing'].includes(course.status)) {
+          throw new HrError('INVALID_TRANSITION', `课程已 ${course.status}，不可恢复报名`);
+        }
+        const activeCount = (course.enrollments || []).filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length;
+        if (course.capacity != null && activeCount >= course.capacity) {
+          throw new HrError('CAPACITY_FULL', `课程名额已满（${course.capacity}）`);
+        }
+      }
+      const updated = await tx.trainingEnrollment.update({
+        where: { id: enrollmentId },
+        data: {
+          ...(patch.status !== undefined && { status: patch.status }),
+          ...(patch.score !== undefined && { score: patch.score }),
+          ...(patch.certificate !== undefined && { certificate: patch.certificate }),
+        },
+      });
+      return { enrollment: updated };
+    }, { isolationLevel: 'Serializable' });
   }
 
   async function listEnrollments(query: { courseId?: string; userId?: string } = {}) {

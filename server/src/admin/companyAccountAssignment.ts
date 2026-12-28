@@ -4,6 +4,8 @@ import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix
 import { CompanyAccountError } from './companyAccountLifecycle';
 import { initialGeneralManagerEligibility } from './initialGeneralManager';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
+import { revokeAllSessions } from '../auth/sessionRevocation';
+import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 
 /** 允许归属公司顶层（departmentId 为 null）的系统岗位：公司级与跨部门共享职能岗位。 */
 const MAX_USER_ROLES = 50;
@@ -41,6 +43,7 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
   const suppliedName = input.displayName !== undefined, suppliedEmail = input.email !== undefined;
   if (suppliedName && (typeof input.displayName !== 'string' || !input.displayName.trim() || input.displayName.trim().length > 120)) throw new CompanyAccountError('请填写有效姓名（不超过 120 个字）。', 400, 'VALIDATION_FAILED');
   if (suppliedEmail && (typeof input.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim()) || input.email.trim().length > 254)) throw new CompanyAccountError('请填写有效邮箱。', 400, 'VALIDATION_FAILED');
+  let shouldInvalidateAuthCache = false;
   await prisma.$transaction(async tx => {
     const platformActor = input.actorIsPlatform ? await tx.userAccount.findUnique({ where: { id: input.actorId }, select: { platformRole: true, status: true, deletedAt: true } }) : null;
     if (input.actorIsPlatform && (!platformActor || platformActor.platformRole !== 'platform_admin' || platformActor.status !== 'active' || platformActor.deletedAt != null)) throw new CompanyAccountError('平台管理权限已失效。', 403, 'FORBIDDEN');
@@ -149,11 +152,19 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
         if (duplicate) throw new CompanyAccountError('该邮箱已被其他账号使用，请换一个邮箱。', 409, 'DUPLICATE');
       }
       try {
-        await tx.userAccount.update({ where: { id: input.userId }, data: { displayName, email } });
+        await tx.userAccount.update({
+          where: { id: input.userId },
+          data: {
+            displayName,
+            email,
+            ...(emailChanged ? { metadata: revokeAllSessions(target.metadata) as any } : {}),
+          },
+        });
       } catch (err: any) {
         if (err?.code === 'P2002') throw new CompanyAccountError('该邮箱已被其他账号使用，请换一个邮箱。', 409, 'DUPLICATE');
         throw err;
       }
+      if (emailChanged) shouldInvalidateAuthCache = true;
       if (emailChanged && typeof (tx as any)?.userVerificationCode?.deleteMany === 'function') {
         const oldEmail = target.email?.trim().toLowerCase();
         await tx.userVerificationCode.deleteMany({
@@ -230,5 +241,6 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     await tx.auditLog.create({ data: { id: randomUUID(), actorId: input.actorId, action: 'update_account_assignment', targetType: 'UserAccount', targetId: input.userId, companyId: input.companyId,
       detail: { companyId: input.companyId, departmentId, roleIds, identityChanged: displayName !== target.displayName || email !== target.email, ...(initialGeneralManager ? { initialGeneralManager: true } : {}) } } });
   });
+  if (shouldInvalidateAuthCache) invalidateAccountStatusCache(input.userId);
   invalidateTeamMembershipCache();
 }

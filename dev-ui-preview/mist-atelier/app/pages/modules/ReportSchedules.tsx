@@ -148,6 +148,16 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   const due = new Map(dueReportSchedules(state, me, asOf, canAdmin).map(d => [d.schedule.id, d]));
   const kinds = (Object.keys(REPORT_SCHEDULE_KINDS) as ReportScheduleKind[]).filter(k => canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(k));
   const locked = saving || !!pending || !!pendingCreate || !!busy;
+  React.useEffect(() => {
+    if (!canAdmin && !locked) {
+      setDialog(cur => {
+        if (!cur) return null;
+        const hasRestrictedOption = cur.fields.some(f => f.key === 'kind' && f.options?.some(o => REPORT_SCHEDULE_ADMIN_KINDS.includes(o.value as ReportScheduleKind)));
+        const initKind = String(cur.initialValues?.kind ?? '') as ReportScheduleKind;
+        return hasRestrictedOption || REPORT_SCHEDULE_ADMIN_KINDS.includes(initKind) ? null : cur;
+      });
+    }
+  }, [canAdmin, locked]);
   const spec = (s: MistReportSchedule | undefined, token: RevisionToken): ModuleEditorSpec => ({ title: s ? '修改报表订阅' : '订阅报表', submitLabel: '保存',
     fields: [{ key: 'kind', label: '报表', type: 'select', required: true, options: kinds.map(k => ({ value: k, label: REPORT_SCHEDULE_KINDS[k] })) },
       { key: 'every', label: '频率', type: 'select', required: true, options: [{ value: 'week', label: '每周' }, { value: 'month', label: '每月' }] },
@@ -167,7 +177,9 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     initialValues: { kind: s?.kind || kinds[0], every: s?.every || 'week', weekday: String(s?.every === 'week' ? s.day : 1), monthday: s?.every === 'month' ? s.day : 1, to: s?.to || '', note: s?.note || '' },
     submit: v => {
       if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
-      return runWithLock({ type: 'report.schedule.save', payload: { ...(s ? { id: s.id } : {}), kind: String(v.kind) as ReportScheduleKind, every: v.every === 'month' ? 'month' : 'week', day: Number(v.every === 'month' ? v.monthday : v.weekday), to: String(v.to ?? ''), note: String(v.note ?? '') } }, token);
+      const kind = String(v.kind) as ReportScheduleKind;
+      if (!canAdmin && REPORT_SCHEDULE_ADMIN_KINDS.includes(kind)) return Promise.reject(new Error('无权管理此报表订阅'));
+      return runWithLock({ type: 'report.schedule.save', payload: { ...(s ? { id: s.id } : {}), kind, every: v.every === 'month' ? 'month' : 'week', day: Number(v.every === 'month' ? v.monthday : v.weekday), to: String(v.to ?? ''), note: String(v.note ?? '') } }, token);
     } });
   const send = async (s: MistReportSchedule) => {
     if (sendingLockRef.current || locked || !canEmail || (!canAdmin && REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind))) return;

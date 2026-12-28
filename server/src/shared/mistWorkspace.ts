@@ -246,7 +246,7 @@ export type MistDev = {
   billing?: MistDevBilling;
 };
 /** ord10：寻样答复的候选面料，可关联供应商与面料档案。 */
-export type MistFabricCandidate = { id: string; supplierId: string; supplier: string; productId?: string; article: string; price: string; currency: string; moq: string; leadDays: string; note: string };
+export type MistFabricCandidate = { id: string; supplierId: string; supplier: string; productId?: string; article: string; price: string; currency: string; moq: string; leadDays: string; note: string; priceMasked?: boolean; supplierMasked?: boolean };
 export type MistFabric = { id: string; code: string; name: string; owner: string; ownerId: string; due: string; state: string; tone: MistTone; sub: string; request: string; answer: string; confirmed: boolean; fileIds: string[];
   candidates?: MistFabricCandidate[]; chosenCandidateId?: string; cancelled?: { reason: string; at: string; actor: string } };
 export type MistOrderLine = GarmentFulfillmentFields & { id: string; orderId: string; name: string; nameEn?: string; style: string; img: MistImage; qty: number; unit: string; price: number; made: number; qc: number; /** 条目独立客户交期（YYYY-MM-DD）；为空时继承表头 order.due。 */ due?: string; /** 条目备注 / 客户行号 / 参考去向（选填，最多 300 字）。 */ note?: string; sampleGate?: OrderLineSampleGate };
@@ -470,7 +470,7 @@ export type MistCommand = GarmentMaterialCommand | GarmentTrimTaskCommand | Deve
   /** 分段委外：登记前道工厂已把坯样交给下一道。 */
   | { type: 'development.stage.handover'; payload: { devId: string; versionId: string; stageIndex: number; quantity: number; unit: string; date: string; note: string } }
   | { type: 'fabric.create'; payload: { name: string; request: string; ownerId: string; due: string } }
-  | { type: 'fabric.answer'; payload: { id: string; answer: string; fileIds: string[]; candidates?: Array<Omit<MistFabricCandidate, 'id' | 'supplier'>> } }
+  | { type: 'fabric.answer'; payload: { id: string; answer: string; fileIds: string[]; candidates?: Array<Omit<MistFabricCandidate, 'id' | 'supplier' | 'priceMasked' | 'supplierMasked'>> } }
   | { type: 'fabric.confirm'; payload: { id: string; approved: boolean; note: string; candidateId?: string } }
   | { type: 'fabric.update'; payload: { id: string; name: string; request: string; ownerId: string; due: string } }
   | { type: 'fabric.cancel'; payload: { id: string; reason: string } }
@@ -1520,6 +1520,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'fabric.answer': {
       const f=find(state.fabrics,p.id,'寻样任务');if(f.cancelled||f.confirmed)throw new MistCommandError('PRECONDITION','寻样已结案或已取消');
       if(p.candidates!==undefined&&(!Array.isArray(p.candidates)||p.candidates.length>30))throw new MistCommandError('VALIDATION','候选面料格式无效');
+      if(Array.isArray(p.candidates)&&p.candidates.length>0&&context.can&&!context.can('suppliers:read'))throw new MistCommandError('FORBIDDEN','录入候选面料供应商需要供应商查看权限',403);
       // ord10：候选逐条登记供应商、品号、价格、MOQ、交期；供应商须在档案中，面料档案可选。
       const candidates=((p.candidates||[]) as Array<Omit<MistFabricCandidate,'id'|'supplier'>>).map(c=>{const sup=find(state.market.suppliers,text(c.supplierId,'候选供应商'),'候选供应商');if(c.productId)find(state.market.products,c.productId,'面料档案');const price=text(c.price||'','价格',false,40);if(price&&!/^\d+(\.\d{1,4})?$/.test(price))throw new MistCommandError('VALIDATION','候选价格须为数字');return{id:context.id(),supplierId:sup.id,supplier:sup.name,...(c.productId?{productId:c.productId}:{}),article:text(c.article,'品号',true,80),price,currency:text(c.currency||'CNY','币种',false,3).toUpperCase(),moq:text(c.moq||'','MOQ',false,40),leadDays:text(c.leadDays||'','交期',false,40),note:text(c.note||'','说明',false,500)};});
       f.answer=text(p.answer,'答复',!candidates.length);f.fileIds=files(state,p.fileIds);if(p.candidates!==undefined)f.candidates=candidates;f.state='待发起人确认';f.tone='accent';f.sub=candidates.length?`${candidates.length} 个候选`:'已提交答复';
@@ -1790,7 +1791,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(!balance)throw new MistCommandError('NOT_FOUND','没有可冲抵的预收余额',404);
       if(!balance.orderId)throw new MistCommandError('PRECONDITION','预收只归属到客户，请先归属到准确订单');
       const receipt=find(state.receipts,balance.receiptId,'到账流水');
+      if(rebateReceiptUsedMinor(state,receipt.id)>0&&!context.can?.('sensitive:tax_base'))throw new MistCommandError('PRECONDITION','该到账不能用于应收核销');
       let left=Math.min(mistMoneyMinor(balance.remaining),mistMoneyMinor(receipt.remaining)),applied=0;
+      if(left<=0)throw new MistCommandError('PRECONDITION','该预收到账已无可用余额，请先核对到账核销记录');
       const invoices=state.invoices.filter(i=>i.orderId===balance.orderId&&isRecognizedMistInvoice(i)&&i.open>0&&i.currency===receipt.currency).sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')||a.code.localeCompare(b.code));
       if(!invoices.length)throw new MistCommandError('PRECONDITION','该订单没有已确认的同币种未收发票');
       for(const i of invoices){

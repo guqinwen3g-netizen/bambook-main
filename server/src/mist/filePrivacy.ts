@@ -76,6 +76,7 @@ export function procurementDocumentFileIds(state: MistState): Set<string> {
       ...(p.amendments || []).flatMap(a => a.fileIds || []),
     ]).filter(Boolean),
     ...(state.rfqs || []).flatMap(r => (r.quotes || []).flatMap(q => q.fileIds || []).filter(Boolean)),
+    ...(state.fabrics || []).flatMap(f => f.fileIds || []).filter(Boolean),
   ]);
 }
 export function productSourceTermFileIds(state: MistState): Set<string> {

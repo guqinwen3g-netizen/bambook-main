@@ -95,7 +95,7 @@ export function LoginPage({ entry = 'company', onWorkspaceIntent }: { entry?: 'c
                 const companyDisabled = busy || cooldown > 0 || session.status === 'loading';
                 return (
                   <Button key={company.id} size="lg" block loading={companyLoading} onClick={() => void doLogin(company.id)} disabled={companyDisabled} iconRight={companyLoading || busy ? undefined : ArrowRight}>
-                    {company.name}
+                    <span>{company.name}</span>
                   </Button>
                 );
               })}
