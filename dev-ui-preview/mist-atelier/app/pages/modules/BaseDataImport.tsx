@@ -2,8 +2,9 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../.
 /** 基础资料批量导入：下载模板 → 选择 Excel/CSV → 预览 → 整批导入（任何一行不通过则不导入）。 */
 import React from 'react';
 import { FileSpreadsheet, Sparkles, Upload } from 'lucide-react';
+import { View } from '../../../../../types';
 import { Banner, Button, Drawer, Select } from '../../../../../components/mist';
-import { MIST_IMPORT_FIELDS, MIST_IMPORT_KIND_LABEL, MIST_IMPORT_MAX_ROWS, mistImportHeaderMatch, type MistImportKind } from '../../../../../server/src/shared/mistImport';
+import { MIST_IMPORT_FIELDS, MIST_IMPORT_KIND_LABEL, MIST_IMPORT_MAX_ROWS, mistImportHeaderMatch, mistImportPermission, type MistImportKind } from '../../../../../server/src/shared/mistImport';
 import { useOptionalNav } from '../../nav';
 import { handoffToFreshXiaozhuConversation, stableAssistantStorageScope, useAssistantConversation } from '../../runtime/assistantConversation';
 import { useOptionalMistSession } from '../../runtime/auth';
@@ -356,7 +357,17 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const unsaved = useUnsavedGuard({ dirty: open && !!parsed && doneCount === null && !busy && !workspace.pending });
   const aiStorageScope = stableAssistantStorageScope(session?.user?.id != null ? String(session.user.id) : '', workspaceId);
   const conversation = useAssistantConversation(aiScope, aiStorageScope);
-  const canAiChat = Boolean(session?.hasPermission?.('ai:chat') && nav?.go);
+  const canImport = !session || session.hasPermission(mistImportPermission(kind));
+  const canImportRef = React.useRef(canImport);
+  canImportRef.current = canImport;
+  const canAiChat = Boolean(session?.hasPermission?.('ai:chat') && (!session.canAccessView || session.canAccessView(View.Assistant)) && nav?.go);
+  React.useEffect(() => {
+    if (!canImport && !busy && !submitRef.current && !workspace.saving) {
+      unsaved.release();
+      setOpen(false);
+      setParsed(null);
+    }
+  }, [canImport, busy, workspace.saving]);
   const clearDrawerError = React.useCallback(() => {
     const previousError = lastErrorRef.current;
     lastErrorRef.current = '';
@@ -471,22 +482,25 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       setError(problem instanceof Error ? problem.message : '文件读取失败');
     }
   };
-  const blocked = !parsed
-    ? uiText('请先选择文件')
-    : parsed.duplicateRequiredErrors.length
-      ? parsed.duplicateRequiredErrors.join('；')
-      : parsed.missing.length
-        ? ui`缺少必填列：${parsed.missing.map(name => uiText(name)).join(sep)}`
-        : !parsed.rows.length
-          ? uiText('文件没有数据行')
-          : parsed.rows.length > MIST_IMPORT_MAX_ROWS
-            ? ui`一次最多 ${MIST_IMPORT_MAX_ROWS} 行，请分批`
-            : parsed.invalidDates.length > 0
-              ? ui`存在 ${parsed.invalidDates.length} 处无效日期，请修正后重新导入`
-              : busy || workspace.pending
-                ? uiText('正在处理')
-                : '';
+  const blocked = !canImport
+    ? uiText('当前账号没有批量导入权限')
+    : !parsed
+      ? uiText('请先选择文件')
+      : parsed.duplicateRequiredErrors.length
+        ? parsed.duplicateRequiredErrors.join('；')
+        : parsed.missing.length
+          ? ui`缺少必填列：${parsed.missing.map(name => uiText(name)).join(sep)}`
+          : !parsed.rows.length
+            ? uiText('文件没有数据行')
+            : parsed.rows.length > MIST_IMPORT_MAX_ROWS
+              ? ui`一次最多 ${MIST_IMPORT_MAX_ROWS} 行，请分批`
+              : parsed.invalidDates.length > 0
+                ? ui`存在 ${parsed.invalidDates.length} 处无效日期，请修正后重新导入`
+                : busy || workspace.pending
+                  ? uiText('正在处理')
+                  : '';
   const submit = async () => {
+    if (!canImportRef.current) { setError(uiText('当前账号没有批量导入权限')); return; }
     if (submitRef.current || blocked || !parsed) return;
     const token = ++opEpochRef.current;
     submitRef.current = true;
@@ -529,8 +543,9 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   }) ?? [];
   const preview = parsed?.rows.slice(0, 5) || [], shown = fields.filter(f => preview.some(r => r[f.key])).slice(0, 6);
   const showStructuredDiagnostics = Boolean(parsed && (parsed.missing.length > 0 || !parsed.rows.length));
+  if (!canImport && !open) return null;
   return <>
-    <Button icon={Upload} disabled={disabled} data-ai-sensitive="false" onClick={() => setOpen(true)}>{uiText(buttonLabel)}</Button>
+    {canImport && <Button icon={Upload} disabled={disabled} data-ai-sensitive="false" onClick={() => setOpen(true)}>{uiText(buttonLabel)}</Button>}
     <Drawer open={open} size="xl" onClose={close} preserveTitle title={ui`批量导入${uiText(label)}`} sub={uiText(kind === 'openingReceivable' ? '期初未收客户欠款 · 整批校验' : kind === 'openingPayable' ? '期初未付供应商票据 · 整批校验' : '整批校验，全部通过才导入')}
       footer={<><Button onClick={close} disabled={busy}>{uiText("关闭")}</Button><Button variant="primary" disabled={!!blocked} title={blocked || undefined} onClick={() => void submit()}>{parsed?.rows.length ? ui`导入 ${parsed.rows.length} 行` : uiText('导入')}</Button></>}>
       <ol className="mist-import-steps" style={{ display: 'grid', gap: 12, margin: 0, paddingLeft: 18 }}>

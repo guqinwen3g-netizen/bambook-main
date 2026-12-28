@@ -485,7 +485,7 @@ function cleanDownloadFilenameRaw(raw: string): { stem: string; ext: string } {
   return { stem, ext };
 }
 
-function sanitizeDownloadFilename(raw: string, fallback: string): string {
+export function sanitizeDownloadFilename(raw: string, fallback: string): string {
   const primary = cleanDownloadFilenameRaw(raw);
   const backup = cleanDownloadFilenameRaw(fallback);
   const ext = primary.ext || backup.ext;

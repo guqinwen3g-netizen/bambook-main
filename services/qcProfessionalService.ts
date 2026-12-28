@@ -1,4 +1,4 @@
-import { apiService } from './apiService';
+import { apiService, sanitizeDownloadFilename } from './apiService';
 import { getAuthState, hasPermission } from './authService';
 import { beginBusinessRequest, clearAcknowledgedBusinessRequest, listBusinessRequests } from './businessRequestRecovery';
 
@@ -72,5 +72,24 @@ export async function downloadQcEvidence(reportId: string, file: QcEvidenceFile)
   if (blob.size !== file.size) throw Error('附件原件大小不匹配，请重新核对报告。');
   const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))].map(byte => byte.toString(16).padStart(2, '0')).join('');
   original.current(); if (digest !== file.sha256) throw Error('附件原件指纹不匹配，下载已停止。');
-  const objectUrl = URL.createObjectURL(blob), anchor = document.createElement('a'); anchor.href = objectUrl; anchor.download = file.name; anchor.click(); URL.revokeObjectURL(objectUrl);
+  const filename = sanitizeDownloadFilename(file.name, 'evidence');
+  const objectUrl = URL.createObjectURL(blob);
+  let anchor: HTMLAnchorElement | null = null;
+  let clickSucceeded = false;
+  try {
+    anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    clickSucceeded = true;
+  } finally {
+    anchor?.remove();
+    if (!clickSucceeded) {
+      URL.revokeObjectURL(objectUrl);
+    } else {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    }
+  }
 }

@@ -22,7 +22,11 @@ import { useTablePagination } from './pageKit';
 
 const SUPER_ADMIN = new Set(['role-super-admin', '老板', '超级管理员', 'SuperAdmin', 'super-admin']);
 const isSuperAdmin = (role: AdminRole) => SUPER_ADMIN.has(role.id.split('@')[0]) || SUPER_ADMIN.has(role.name);
-const when = (at: string | null | undefined) => at ? new Date(at).toLocaleString(interfaceLocale(), {timeZone:'Asia/Shanghai',  hour12: false }) : '—';
+const when = (at: string | null | undefined) => {
+  if (!at) return '—';
+  const ms = Date.parse(at);
+  return Number.isFinite(ms) ? new Date(ms).toLocaleString(interfaceLocale(), {timeZone:'Asia/Shanghai', hour12: false }) : '—';
+};
 const message = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 type NoticeText = { text: string; dynamic: boolean };
 const errorNotice = (e: unknown, fallback: string): NoticeText =>
@@ -881,8 +885,14 @@ export function AdminAuditLog() {
   const [exportingFor, setExportingFor] = React.useState<string>();
   const [exportError, setExportError] = React.useState<{ key: string; error: string }>();
   const exporting = exportingFor === sessionKey;
+  const canExportAudit = session.hasPermission('users:admin') && session.hasPermission('audit:export');
+  const canExportAuditRef = React.useRef(canExportAudit);
+  canExportAuditRef.current = canExportAudit;
+  React.useEffect(() => {
+    if (!canExportAudit && !exporting) setExportError(undefined);
+  }, [canExportAudit, exporting]);
   const exportCsv = async () => {
-    if (exporting || exportLockRef.current === sessionKey) return;
+    if (!canExportAuditRef.current || exporting || exportLockRef.current === sessionKey) return;
     exportLockRef.current = sessionKey;
     setExportingFor(sessionKey);
     setExportError(undefined);
@@ -902,10 +912,10 @@ export function AdminAuditLog() {
   return <>
     {listing?.error && <FailureNotice title="审计日志读取失败" detail={listing.error} retry={() => void load()} />}
     {directoryError && !listing?.error && <Banner tone="warn" title={uiText('操作人名单读取失败，暂显示编号')}>{renderNotice(directoryError)}</Banner>}
-    {exportError?.key === readKey && <FailureNotice title="审计日志导出未完成" detail={exportError.error} retry={() => void exportCsv()} />}
+    {exportError?.key === readKey && <FailureNotice title="审计日志导出未完成" detail={exportError.error} retry={canExportAudit ? () => void exportCsv() : undefined} />}
     <Toolbar right={total === undefined ? undefined : <span className="mist-note">{uiText("共 ")}{total}{uiText(" 条 · 第 ")}{page + 1} / {Math.max(1, Math.ceil(total / size))}{uiText(" 页")}</span>}>
       <Field label={uiText("对象")}><Select aria-label={uiText("审计对象")} value={targetType} onChange={e => { setPage(0); setTargetType(e.target.value); }} options={[{ value: '', label: '全部对象' }, ...Object.entries(AUDIT_TARGETS).map(([value, label]) => ({ value, label }))]} /></Field>
-      {session.hasPermission('users:admin') && session.hasPermission('audit:export') && <Button icon={Download} loading={exporting} disabled={loading || exporting} onClick={() => void exportCsv()}>{uiText("导出 CSV")}</Button>}
+      {canExportAudit && <Button icon={Download} loading={exporting} disabled={loading || exporting} onClick={() => void exportCsv()}>{uiText("导出 CSV")}</Button>}
       <Button disabled={total === undefined || page === 0} onClick={() => setPage(page - 1)}>{uiText("上一页")}</Button><Button disabled={total === undefined || (page + 1) * size >= total} onClick={() => setPage(page + 1)}>{uiText("下一页")}</Button>
     </Toolbar>
     {!listing?.error && <Card><DataTable ariaLabel={uiText("审计日志")} rows={listing?.logs ?? []} rowKey={r => r.id} loading={loading} columns={[

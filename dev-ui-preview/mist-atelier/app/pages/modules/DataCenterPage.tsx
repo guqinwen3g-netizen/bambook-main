@@ -333,7 +333,7 @@ export function DataCenterPage() {
                 header: '操作',
                 align: 'right',
                 render: step => <div className="mist-row" style={{ gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                  {step.canWrite
+                  {step.canWrite || w.saving
                     ? step.kind === firstWritableImportKind
                       ? <span style={{ display: 'inline-flex' }} data-ai-guide={`data-center.import.${step.kind}`} data-ai-guide-label={uiText(step.buttonLabel)} data-ai-guide-kind="button" data-disabled={importBusy || undefined}>
                           <span style={{ display: 'inline-flex' }} data-ai-guide="data-center.import" data-ai-guide-label={uiText(step.buttonLabel)} data-ai-guide-kind="button" data-disabled={importBusy || undefined}>

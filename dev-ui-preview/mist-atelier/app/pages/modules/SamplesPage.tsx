@@ -13,6 +13,7 @@ import type {CommercialSampleLoanSources} from '../../../../../server/src/shared
 import React from 'react';
 import { ArrowLeftRight, Download, Layers, Package, Pencil, Plus, RefreshCw, SearchX, Send, Shirt, Undo2 } from 'lucide-react';
 import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, sortTableRows, Tabs, TextLink, Thumb, Timeline, Toolbar, useToast, type Column, type DataTableSort } from '../../../../../components/mist';
+import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import type { FulfillmentSample, SampleMovement } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentPositions, fulfillmentSampleRoleLabel, sampleDeleteBlocker } from '../../../../../server/src/shared/mistFulfillment';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
@@ -902,6 +903,24 @@ export function SamplesPage() {
       } });
   };
 
+  const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
+  const requestChildGuardsRef = React.useRef<PageNavigationGuard[]>([]);
+  const registerRequestChildGuard = React.useCallback((guard: PageNavigationGuard) => {
+    requestChildGuardsRef.current.push(guard);
+    const unregisterParent = parentRegisterGuard?.(guard);
+    return () => {
+      requestChildGuardsRef.current = requestChildGuardsRef.current.filter(g => g !== guard);
+      unregisterParent?.();
+    };
+  }, [parentRegisterGuard]);
+  const guardRequestChildLeave = React.useCallback((proceed: () => void) => {
+    for (let i = requestChildGuardsRef.current.length - 1; i >= 0; i--) {
+      const g = requestChildGuardsRef.current[i]!;
+      if (!g.isActive || g.isActive()) { g(proceed); return; }
+    }
+    proceed();
+  }, []);
+
   if (editor.spec) return <div data-samples-wizard="">{editor.view}</div>;
 
   const balanceLines = (row: LedgerRow) => row.samples.map(sample => { const unit = uiUnit(sample.unit); return <span key={sample.id} className="mist-cell-sub">{[formatSampleFormLabel(sample.form),sample.color].filter(Boolean).join(' · ')} · <b className="mist-num">{sample.available}</b>{unit ? ` ${unit}` : ''}{uiText(" 可用")}</span>; });
@@ -948,10 +967,19 @@ export function SamplesPage() {
     {syncError && <FailureNotice title={"来源实物同步失败"} detail={syncError} />}
     {basisError && <FailureNotice title={"数量口径未确认"} detail={basisError} />}
     {error && error !== presentedError && <FailureNotice title={state ? "样品操作未完成" : "读取失败"} detail={error} />}
-    {overdueLoans.length > 0 && <div className="mist-section"><Banner tone="warn" title={ui`${overdueLoans.length} 笔借出已超过预计归还日`} actions={<Button onClick={() => { const first = overdueLoans[0]; changeShelf(shelfOf(first.sample)); setStatusFilter('overdue'); }}>{uiText("只看逾期")}</Button>}>
+    {overdueLoans.length > 0 && <div className="mist-section"><Banner tone="warn" title={ui`${overdueLoans.length} 笔借出已超过预计归还日`} actions={<Button onClick={() => {
+      const first = overdueLoans[0];
+      const applyOverdue = () => { if (requestsTab) go('samples'); changeShelf(shelfOf(first.sample)); setStatusFilter('overdue'); };
+      if (requestsTab) guardRequestChildLeave(applyOverdue);
+      else applyOverdue();
+    }}>{uiText("只看逾期")}</Button>}>
       {overdueLoans.slice(0, 3).map(({ loan, sample }) => ui`${sample.name} · ${loan.person} · 应还 ${loan.expectedReturn}`).join(locale === 'en-US' ? '; ' : '；')}{uiText(overdueLoans.length > 3 ? ' …' : '')}</Banner></div>}
-    <Tabs<SampleTab> value={requestsTab ? 'requests' : shelf} onChange={value => { if (value === 'requests') { go('samples', undefined, { section: 'requests' }); return; } if (requestsTab) go('samples'); changeShelf(value); }} options={[{ value: 'fabric', label: '面料', count: state ? counts.fabric : undefined }, { value: 'garment', label: '成衣', count: state ? counts.garment : undefined }, { value: 'other', label: '其他类别', count: state ? counts.other : undefined }, ...(hasShipmentContext || hasProductionContext ? [] : [{ value: 'requests' as const, label: '索样申请', count: state ? openRequests : undefined, guideKey: 'samples.tab.requests', guideLabel: uiText('索样申请') }])]} />
-    {!state ? <EmptyState title={uiText(error?'读取失败':'正在读取记录')} compact/> : requestsTab ? <SampleRequests /> : <>
+    <Tabs<SampleTab> value={requestsTab ? 'requests' : shelf} onChange={value => {
+      if (value === 'requests') { if (!requestsTab) go('samples', undefined, { section: 'requests' }); return; }
+      if (requestsTab) { guardRequestChildLeave(() => { changeShelf(value); go('samples'); }); return; }
+      changeShelf(value);
+    }} options={[{ value: 'fabric', label: '面料', count: state ? counts.fabric : undefined }, { value: 'garment', label: '成衣', count: state ? counts.garment : undefined }, { value: 'other', label: '其他类别', count: state ? counts.other : undefined }, ...(hasShipmentContext || hasProductionContext ? [] : [{ value: 'requests' as const, label: '索样申请', count: state ? openRequests : undefined, guideKey: 'samples.tab.requests', guideLabel: uiText('索样申请') }])]} />
+    {!state ? <EmptyState title={uiText(error?'读取失败':'正在读取记录')} compact/> : requestsTab ? <PageNavigationGuardContext.Provider value={registerRequestChildGuard}><SampleRequests /></PageNavigationGuardContext.Provider> : <>
     <Pipeline value={statusFilter} onChange={value => setStatusFilter(value as StatusFilter)} items={[
       { value: 'all', label: '全部', count: statusCounts('all'), color: 'var(--mist-ink-2)' },
       { value: 'available', label: shelf === 'fabric' ? '可用' : '在库', count: statusCounts('available'), color: 'var(--mist-ok)' },

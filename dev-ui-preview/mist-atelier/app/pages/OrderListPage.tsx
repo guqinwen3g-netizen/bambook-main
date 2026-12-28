@@ -125,7 +125,7 @@ export function OrderListPage() {
     locale === 'en-US' ? (count === 1 ? enSingular : enPlural) : zh;
   const density = useDevice('density');
   const { go, route } = useNav();
-  const { state, loading, error, refresh, workspace } = useMistWorkspace();
+  const { state, loading, saving, error, refresh, workspace } = useMistWorkspace();
   const session = useMistSession(), canWrite = session.hasPermission('orders:write');
   const filterScopeKey = `${session.user?.id || 'anon'}:${workspace?.id || 'default'}`;
   const filterResetKey = `${session.sessionKey}:${filterScopeKey}`;
@@ -139,6 +139,8 @@ export function OrderListPage() {
   const setPage = React.useCallback((value: number) => setFilterDraft(prev => ({ ...prev, page: value })), []);
   const [createOpen, setCreateOpen] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
+  const createBusyRef = React.useRef(false);
+  const importKeepOpenRef = React.useRef(false);
   const allOrders = state?.orders ?? EMPTY_ORDERS;
   const prevFilterResetRef = React.useRef(filterResetKey);
   const ready = Boolean(state) && !loading;
@@ -154,11 +156,11 @@ export function OrderListPage() {
     }
   }, [filterResetKey, filterScopeKey, filterDraft, ready, session.user?.id]);
   React.useEffect(() => {
-    if (!canWrite) {
-      setCreateOpen(false);
-      setImportOpen(false);
+    if (!canWrite && !saving) {
+      if (!createBusyRef.current) setCreateOpen(false);
+      if (!importKeepOpenRef.current) setImportOpen(false);
     }
-  }, [canWrite]);
+  }, [canWrite, saving]);
   React.useEffect(() => {
     if ((route.section === 'fabric' || route.section === 'garment') && route.section !== tab) {
       setTab(route.section);
@@ -300,8 +302,8 @@ export function OrderListPage() {
   return <MistPage>
     <PageHeader description={customerId ? orderIndex.customerNameById.get(customerId) : undefined} preserveDescription eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
       actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv(`订单台账-${businessToday()}.csv`, ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], rows.map(order => [order.code, order.customer, order.season, quantityLabel(order), order.currency, order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
-    <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} />
-    {importOpen && <React.Suspense fallback={<div className="mist-row" role="status" aria-live="polite" style={{ padding: '8px 0' }}><span className="mist-muted">{uiText('正在加载批量导入…')}</span></div>}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} /></React.Suspense>}
+    <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} onBusyChange={b => { createBusyRef.current = b; }} />
+    {importOpen && <React.Suspense fallback={<div className="mist-row" role="status" aria-live="polite" style={{ padding: '8px 0' }}><span className="mist-muted">{uiText('正在加载批量导入…')}</span></div>}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} onKeepOpenChange={k => { importKeepOpenRef.current = k; }} /></React.Suspense>}
     {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incomingPending}</Button>}
     <StatGrid>
       <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => { const u = uiUnit(unit); return u ? `${formatOrderQuantity(quantity)} ${u}` : formatOrderQuantity(quantity); }).join(' · ') || '暂无在途条目'} />

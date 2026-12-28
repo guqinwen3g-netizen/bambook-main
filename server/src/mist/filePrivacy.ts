@@ -148,9 +148,30 @@ export function garmentTrimNoticeFileIds(state: MistState): Set<string> {
     (state.devs || []).flatMap(d => (d.trimTasks || []).flatMap(t => (t.notices || []).map(n => n.fileId))).filter(Boolean),
   );
 }
+export function supplierBankPaymentFileIds(state: MistState): Set<string> {
+  return new Set(
+    (state.payables?.payments || []).flatMap(p => p.fileIds || []).filter(Boolean),
+  );
+}
+export function paymentRequestFileIds(state: MistState): Set<string> {
+  return new Set(
+    (state.payables?.requests || []).flatMap(r => r.fileIds || []).filter(Boolean),
+  );
+}
+export function supplierSettlementFileIds(state: MistState): Set<string> {
+  return new Set(
+    (state.payables?.settlements || []).flatMap(s => [
+      ...(s.fileIds || []),
+      ...(s.confirmation?.deductionFileIds || []),
+    ]).filter(Boolean),
+  );
+}
 export function sensitiveOriginalFileIds(state: MistState): Set<string> {
   return new Set([
     ...taxOriginalFileIds(state),
+    ...supplierBankPaymentFileIds(state),
+    ...paymentRequestFileIds(state),
+    ...supplierSettlementFileIds(state),
     ...procurementDocumentFileIds(state),
     ...productSourceTermFileIds(state),
     ...quotationCostFileIds(state),
@@ -215,7 +236,23 @@ function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayl
 
 function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string | undefined, review: boolean, upload = false): Set<string> {
   const denied = hasScope(actor, 'sensitive:tax_base') ? new Set<string>() : taxOriginalFileIds(state);
+  const agent = (actor as { actorKind?: string }).actorKind === 'agent';
+  const canReadBank = hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write');
   const canProcurementPrice = hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
+  if (!canReadBank || agent) {
+    for (const fileId of supplierBankPaymentFileIds(state)) denied.add(fileId);
+  }
+  const canReadPaymentRequestFiles = !agent && (
+    canReadBank
+    || hasScope(actor, 'finance:payment_request:create' as PermissionScope)
+    || hasScope(actor, 'finance:payment_request:approve' as PermissionScope)
+  );
+  if (!canReadPaymentRequestFiles) {
+    for (const fileId of paymentRequestFileIds(state)) denied.add(fileId);
+  }
+  if (!canProcurementPrice && !canReadBank && !hasScope(actor, 'invoices:reconcile')) {
+    for (const fileId of supplierSettlementFileIds(state)) denied.add(fileId);
+  }
   if (!canProcurementPrice) {
     for (const fileId of procurementDocumentFileIds(state)) denied.add(fileId);
   }
@@ -231,7 +268,7 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
     for (const fileId of garmentTrimNoticeFileIds(state)) denied.add(fileId);
   }
   for (const fileId of sharedMailSensitiveAttachmentFileIds(state, actor)) denied.add(fileId);
-  const maintainer = fileMaintainer(actor, ownerId), agent = (actor as { actorKind?: string }).actorKind === 'agent';
+  const maintainer = fileMaintainer(actor, ownerId);
   for (const seal of state.seals || []) if (seal.fileId && (review || !sealImageAllowed(seal, actor.userId, maintainer, agent))) denied.add(seal.fileId);
   for (const sig of state.decisionSignatures || []) {
     if (!sig.fileId) continue;

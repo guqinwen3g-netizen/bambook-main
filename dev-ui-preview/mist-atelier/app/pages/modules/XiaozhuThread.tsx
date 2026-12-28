@@ -44,12 +44,21 @@ export function xiaozhuTaskStatusLabel(task: AgentTaskView): string {
 }
 const RISK_TONE: Record<string, Tone> = { low: 'neutral', medium: 'warn', high: 'bad' };
 const KIND_ICON = { read: Search, write: PenLine, ask: HelpCircle, wait: Clock, note: Check };
-export const dayKey = (iso: string) => new Date(iso).toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai',});
+export const dayKey = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isFinite(d.getTime()) ? d.toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai',}) : '';
+};
 export function dayLabel(iso: string, now = new Date()): string {
-  const d = new Date(iso), key = dayKey(iso), today = dayKey(now.toISOString()), yesterday = dayKey(new Date(now.getTime() - 86400_000).toISOString());
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '—';
+  const safeNow = Number.isFinite(now.getTime()) ? now : new Date();
+  const key = dayKey(iso), today = dayKey(safeNow.toISOString()), yesterday = dayKey(new Date(safeNow.getTime() - 86400_000).toISOString());
   return key === today ? uiText('今天') : key === yesterday ? uiText('昨天') : d.toLocaleDateString(interfaceLocale(), {timeZone:'Asia/Shanghai',  month: 'long', day: 'numeric' });
 }
-const clock = (iso: string) => new Date(iso).toLocaleTimeString(interfaceLocale(), {timeZone:'Asia/Shanghai',  hour: '2-digit', minute: '2-digit', hour12: false });
+const clock = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isFinite(d.getTime()) ? d.toLocaleTimeString(interfaceLocale(), {timeZone:'Asia/Shanghai',  hour: '2-digit', minute: '2-digit', hour12: false }) : '—';
+};
 // 旧记录没有服务端给出的页面时按类型兜底；新记录用 ref.view / section。
 const VIEW: Record<string, string> = {
   order: 'orders/detail',

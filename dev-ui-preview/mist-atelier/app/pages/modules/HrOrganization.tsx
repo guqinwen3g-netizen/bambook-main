@@ -5,6 +5,7 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interf
 import React from 'react';
 import { Building2, Plus, RefreshCw, UserPlus, Users } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, MistPage, PageHeader, Pagination, Pill, Select, sortTableRows, Tabs, TextArea, TextInput, Toolbar, useToast, type Column, type DataTableSort, TextLink } from '../../../../../components/mist';
+import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { EmployeeFile } from './EmployeeFile';
 import { useMistSession } from '../../runtime/auth';
@@ -384,8 +385,33 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     }
   };
 
+  const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
+  const employeeGuardsRef = React.useRef<PageNavigationGuard[]>([]);
+  const registerEmployeeGuard = React.useCallback((guard: PageNavigationGuard) => {
+    employeeGuardsRef.current.push(guard);
+    const unregisterParent = parentRegisterGuard?.(guard);
+    return () => {
+      employeeGuardsRef.current = employeeGuardsRef.current.filter(g => g !== guard);
+      unregisterParent?.();
+    };
+  }, [parentRegisterGuard]);
+  const guardEmployeeLeave = React.useCallback((proceed: () => void) => {
+    for (let i = employeeGuardsRef.current.length - 1; i >= 0; i--) {
+      const g = employeeGuardsRef.current[i]!;
+      if (!g.isActive || g.isActive()) { g(proceed); return; }
+    }
+    proceed();
+  }, []);
+  const selectOpen = React.useCallback((next: Open) => {
+    if (open?.kind === 'person' && (next?.kind !== 'person' || next.id !== open.id)) {
+      guardEmployeeLeave(() => setOpen(next));
+      return;
+    }
+    setOpen(next);
+  }, [open, guardEmployeeLeave]);
+
   if (session.localMode) return <Banner variant="status" tone="neutral" title={uiText("本机演示模式没有组织架构")}>{uiText("连接公司服务器后维护。")}</Banner>;
-  if (!canRead) return <Banner variant="status" tone="neutral" title={uiText("当前账号没有人事查看权限")} />;
+  if (!canRead && !busy && !submitLock.current && !runLock.current) return <Banner variant="status" tone="neutral" title={uiText("当前账号没有人事查看权限")} />;
   if (error) return <><FailureNotice title="组织架构读取失败" detail={error} retry={() => void load()} />{unsaved.dialog}</>;
   const refresh = <Button icon={RefreshCw} loading={loading} onClick={() => void load()}>{uiText("重新读取")}</Button>;
 
@@ -414,7 +440,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     return e.contractEnd && e.contractEnd <= soon && !['Resigned', 'Terminated'].includes(e.employmentStatus);
   }).sort((a, b) => (a.contractEnd || '').localeCompare(b.contractEnd || ''));
   return <>
-    {part === 'people' && expiring.length > 0 && <Banner tone="warn" title={ui`劳动合同 30 天内到期 · ${expiring.length} 人`} preserveTitle>{expiring.slice(0, 6).map(e => <span key={e.userId} className="mist-row" style={{ gap: 6 }}><TextLink preserveLabel onClick={() => setOpen({ kind: 'person', id: e.userId })}>{e.displayName || e.employeeNo}</TextLink><span className={e.contractEnd! < today ? 'mist-tone-bad' : 'mist-note'}>{e.contractEnd}</span></span>)}</Banner>}
+    {part === 'people' && expiring.length > 0 && <Banner tone="warn" title={ui`劳动合同 30 天内到期 · ${expiring.length} 人`} preserveTitle>{expiring.slice(0, 6).map(e => <span key={e.userId} className="mist-row" style={{ gap: 6 }}><TextLink preserveLabel onClick={() => selectOpen({ kind: 'person', id: e.userId })}>{e.displayName || e.employeeNo}</TextLink><span className={e.contractEnd! < today ? 'mist-tone-bad' : 'mist-note'}>{e.contractEnd}</span></span>)}</Banner>}
     <section className="mist-section">{part === 'org' ? <>
       <Toolbar right={<>{refresh}{canWrite && <Button variant="primary" icon={Plus} disabled={!data} title={uiText(!data ? '正在读取组织架构' : undefined)} data-ai-guide="hr.create-dept" data-ai-guide-label={uiText("新建部门")} onClick={() => openForm({ kind: 'dept', name: '', attributes: [],headId:'',originalHeadId:null })}>{uiText("新建部门")}</Button>}</>}>
         <span />
@@ -427,7 +453,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         <Field label={uiText("搜索")}><TextInput aria-label={uiText("搜索人员")} placeholder={uiText("姓名、邮箱、部门或小组")} value={query} onChange={e => setQuery(e.target.value)} /></Field>
         <Field label={uiText("部门")}><Select aria-label={uiText("部门筛选")} value={deptFilter} onChange={e => setDeptFilter(e.target.value)} options={[{ value: '', label: '全部部门' }, ...departmentOptions(data?.departments ?? [])]} /></Field>
       </Toolbar>
-      <Card><DataTable ariaLabel={uiText("全部人员")} rows={sortedPeople.slice(peoplePagination.start, peoplePagination.end)} rowKey={p => p.id} loading={loading && !data} selectedKey={openPerson?.id ?? null} onRowClick={p => setOpen({ kind: 'person', id: p.id })} columns={personColumns} sort={effectivePeopleSort} onSortChange={next => { setPeopleSort(next); peoplePagination.setPage(1); }} sortRowsExternally
+      <Card><DataTable ariaLabel={uiText("全部人员")} rows={sortedPeople.slice(peoplePagination.start, peoplePagination.end)} rowKey={p => p.id} loading={loading && !data} selectedKey={openPerson?.id ?? null} onRowClick={p => selectOpen({ kind: 'person', id: p.id })} columns={personColumns} sort={effectivePeopleSort} onSortChange={next => { setPeopleSort(next); peoplePagination.setPage(1); }} sortRowsExternally
         empty={<EmptyState title={uiText(data?.people.length ? '没有符合条件的人员' : '还没有公司人员')} />} footer={peoplePagination.pages > 1 ? <Pagination page={peoplePagination.page} pages={peoplePagination.pages} onChange={peoplePagination.setPage} /> : undefined} /></Card>
     </>}</section>
 
@@ -477,12 +503,14 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     </Drawer>
 
 
-    <Drawer open={!!openPerson && !form} onClose={() => setOpen(null)} title={openPerson?.displayName ? <span>{openPerson.displayName}</span> : ''} sub={openPerson?.email ? <span>{openPerson.email}</span> : undefined}>
+    <Drawer open={!!openPerson && !form} onClose={() => selectOpen(null)} title={openPerson?.displayName ? <span>{openPerson.displayName}</span> : ''} sub={openPerson?.email ? <span>{openPerson.email}</span> : undefined}>
       {openPerson && <>
         {operationError && <Banner tone="bad" title={uiText("操作未完成")} preserveText>{uiText(operationError)}</Banner>}
         {session.hasPermission('users:admin') && canOpenAdmin && <Button size="sm" onClick={() => go('company-settings', openPerson.id, { section: 'accounts' })}>{uiText("账号与岗位")}</Button>}
         <KeyValue items={[{ label: '任职部门', value: openPerson.department ?? uiText('未分配') }, { label: '小组', value: teamNamesOf(openPerson.id) || uiText('未入组') }, { label: '岗位', value: openPerson.roles.join(listSep) || uiText('未设岗位') }, { label: '账号状态', value: uiText(ACCOUNT_STATUS[openPerson.status]?.label ?? openPerson.status) }]} />
-        <EmployeeFile person={openPerson} departments={data?.departments ?? []} jobs={data?.jobs ?? []} positionNames={data?.positionNames ?? {}} nameOf={id => person(id)?.displayName} onChanged={load} />
+        <PageNavigationGuardContext.Provider value={registerEmployeeGuard}>
+          <EmployeeFile person={openPerson} departments={data?.departments ?? []} jobs={data?.jobs ?? []} positionNames={data?.positionNames ?? {}} nameOf={id => person(id)?.displayName} onChanged={load} />
+        </PageNavigationGuardContext.Provider>
       </>}
     </Drawer>
 

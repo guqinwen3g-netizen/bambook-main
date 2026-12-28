@@ -85,7 +85,7 @@ export function CustomerPage() {
   useInterfaceLanguage();
   const density = useDevice('density');
   const { go, route, openAI } = useNav(), toast = useToast(), session = useMistSession();
-  const { state, loading, error, run, refresh, downloadFile, workspace, pending, dismissError } = useMistWorkspace();
+  const { state, loading, saving, error, run, refresh, downloadFile, workspace, pending, dismissError } = useMistWorkspace();
   const unavailable = loading || !state;
   const filePreview = useFilePreview();
   const members = workspaceMembers(workspace, state, session.user);
@@ -294,16 +294,19 @@ export function CustomerPage() {
       setCreateSpec(null);live.current.go('crm',id,{customerId:id});
     },
   });
+  React.useEffect(() => {
+    if (!canCreate && !saving) setCreateSpec(null);
+  }, [canCreate, saving]);
   const openCreate = () => { setCreateSpec(buildCreateSpec(lock.capture())); };
   const createCustomerButton = canCreate ? <Button variant="primary" icon={Plus} disabled={unavailable} data-ai-guide="crm.create" data-ai-guide-label={uiText("新建客户")} onClick={openCreate}>{uiText("新建客户")}</Button> : null;
-  const listActions = <>{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}</>;
+  const listActions = <>{(canCreate || saving) && <BaseDataImportButton kind="customer" disabled={unavailable} />}</>;
   const calendarSource = route.sourcePosition?.view === 'calendar' && !!session.sessionKey && route.sourcePosition.scope === `${session.sessionKey}:${workspace?.id || ''}` && canOpenView(View.Calendar) ? route.sourcePosition : undefined;
   const detailBackButton = calendarSource
     ? <Button variant="quiet" icon={ArrowLeft} onClick={() => go('calendar', undefined, { sourcePosition: calendarSource })}>{uiText("返回日历")}</Button>
     : <Button variant="quiet" icon={ArrowLeft} onClick={() => go('crm')}>{uiText("客户列表")}</Button>;
   const detailCustomerActions = <>{detailBackButton}<Select aria-label={uiText("选择客户")} value={customer?.id || ''} disabled={unavailable || creating} onChange={event => { if (event.target.value) go('crm', event.target.value, { customerId: event.target.value }); }} options={[{ value: '', label: '选择客户' }, ...(state?.customers || []).map(c => ({ value: c.id, label: c.name + ' · ' + c.code, preserveLabel: true }))]} /></>;
-  const customerActions = <>{detailCustomerActions}{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}{canCreate && <Button icon={Plus} disabled={unavailable} onClick={openCreate}>{uiText("新建客户")}</Button>}</>;
-  if(createSpec&&canCreate)return <ModuleEditorPage spec={createSpec} onClose={()=>setCreateSpec(null)}/>;
+  const customerActions = <>{detailCustomerActions}{(canCreate || saving) && <BaseDataImportButton kind="customer" disabled={unavailable} />}{canCreate && <Button icon={Plus} disabled={unavailable} onClick={openCreate}>{uiText("新建客户")}</Button>}</>;
+  if(createSpec&&(canCreate||saving))return <ModuleEditorPage spec={createSpec} onClose={()=>setCreateSpec(null)}/>;
   // 未指定客户时始终先进入客户管理列表主页（0 / 1 / N 个客户统一入口），不再因单客户自动跳入详情。
   if(!requestedId&&state)return <CustomerList state={state} currentUserId={session.user?.id} actions={listActions} createAction={createCustomerButton} onCreate={canCreate ? openCreate : undefined} createDisabled={unavailable} onOpen={id=>go('crm',id,{customerId:id})}/>;
   const emailValid = (email?:string):email is string => !!email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);

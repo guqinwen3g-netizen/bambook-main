@@ -11,6 +11,7 @@ import React from 'react';
 import { Anchor, ArrowRight, Boxes, CalendarClock, CheckCircle2, Download, Eye, FilePlus2, FileText, Pencil, Plane, Plus, ScrollText, SearchX, Send, Ship, Stamp, Undo2, Wallet, X } from 'lucide-react';
 import { View as AppView } from '../../../../../types';
 import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checkbox, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Select, Tabs, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
+import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import type { MistCommand, MistFile, MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
 import { lineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentDocument, FulfillmentSample, FulfillmentShipment, ShipmentLine } from '../../../../../server/src/shared/mistFulfillment';
@@ -1429,11 +1430,28 @@ export function ShipmentsPage() {
   }, [pageFilterKey, page, pages]);
   const currentPage = Math.min(page, pages);
   const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [rows, currentPage]);
+  const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
+  const planChildGuardsRef = React.useRef<PageNavigationGuard[]>([]);
+  const registerPlanChildGuard = React.useCallback((guard: PageNavigationGuard) => {
+    planChildGuardsRef.current.push(guard);
+    const unregisterParent = parentRegisterGuard?.(guard);
+    return () => {
+      planChildGuardsRef.current = planChildGuardsRef.current.filter(g => g !== guard);
+      unregisterParent?.();
+    };
+  }, [parentRegisterGuard]);
+  const guardPlanChildLeave = React.useCallback((proceed: () => void) => {
+    for (let i = planChildGuardsRef.current.length - 1; i >= 0; i--) {
+      const g = planChildGuardsRef.current[i]!;
+      if (!g.isActive || g.isActive()) { g(proceed); return; }
+    }
+    proceed();
+  }, []);
   // 新建出运时就地补登合同收货条款，登记后回到同一来源继续。
   if (editor.spec) return editor.view;
 
   const pick = (s: FulfillmentShipment) => { setPicked(s.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, s.id, target, { keepScroll: true }); };
-  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStageFilter('all'); setCustomerFilter('all'); setFactoryFilter('all'); setPicked(null); };
+  const changeDomain = (value: Domain) => { if (value === domain) return; guardPlanChildLeave(() => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStageFilter('all'); setCustomerFilter('all'); setFactoryFilter('all'); setPicked(null); }); };
   const convertPlanToShipment = (planDraft: ShippingPlanConvertDraft) => {
     if (!state) return;
     const firstOrder = planDraft.lines[0]?.orderId ? shipmentIndex.orderById.get(planDraft.lines[0].orderId) : undefined;
@@ -2013,10 +2031,13 @@ export function ShipmentsPage() {
         <Tabs<'execution' | 'plans'>
           value={sectionTab}
           onChange={next => {
-            setSectionTab(next);
-            setDrawer(false);
-            if (next === 'plans') go('shipments', undefined, { section: 'plans', ...(customerFilter !== 'all' ? { customerId: customerFilter } : {}) }, { keepScroll: true });
-            else go('shipments', undefined, customerFilter !== 'all' ? { customerId: customerFilter } : {}, { keepScroll: true });
+            if (next === sectionTab) return;
+            guardPlanChildLeave(() => {
+              setSectionTab(next);
+              setDrawer(false);
+              if (next === 'plans') go('shipments', undefined, { section: 'plans', ...(customerFilter !== 'all' ? { customerId: customerFilter } : {}) }, { keepScroll: true });
+              else go('shipments', undefined, customerFilter !== 'all' ? { customerId: customerFilter } : {}, { keepScroll: true });
+            });
           }}
           options={[
             { value: 'plans', label: '出运计划', count: domainPlansCount, guideKey: 'shipments.tab.plans', guideLabel: uiText('出运计划') },
@@ -2026,6 +2047,7 @@ export function ShipmentsPage() {
       </div>
     )}
     {!hasOrderContext && sectionTab === 'plans' ? (
+      <PageNavigationGuardContext.Provider value={registerPlanChildGuard}>
       <ShippingPlansPanel
         key={filterScopeKey}
         domain={domain}
@@ -2037,14 +2059,17 @@ export function ShipmentsPage() {
         canLogistics={canLogisticsPlan}
         onConvertToShipment={convertPlanToShipment}
         onOpenShipment={shipmentId => {
-          setSectionTab('execution');
-          setPicked(shipmentId);
-          setDrawer(true);
-          setDomainChoice(null);
-          go('shipments', shipmentId, customerFilter !== 'all' ? { customerId: customerFilter } : {}, { keepScroll: true });
+          guardPlanChildLeave(() => {
+            setSectionTab('execution');
+            setPicked(shipmentId);
+            setDrawer(true);
+            setDomainChoice(null);
+            go('shipments', shipmentId, customerFilter !== 'all' ? { customerId: customerFilter } : {}, { keepScroll: true });
+          });
         }}
         onOpenOrder={canReadOrders ? (orderId, customerId, lineId) => go('orders/detail', orderId, { customerId, orderLineId: lineId, section: domain }) : undefined}
       />
+      </PageNavigationGuardContext.Provider>
     ) : <>
     <div data-shipments-pipeline>
       <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[

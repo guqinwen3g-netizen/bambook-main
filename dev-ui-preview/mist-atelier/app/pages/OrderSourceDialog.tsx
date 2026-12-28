@@ -37,7 +37,7 @@ export function convertibleQuotations(state: QuoteSourceState, type: Domain): Ma
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
-export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, workspaceRevision }: { open: boolean; onClose: () => void; type: Domain; customerId?: string; canWrite: boolean; workspaceRevision?: number }) {
+export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, workspaceRevision, onBusyChange }: { open: boolean; onClose: () => void; type: Domain; customerId?: string; canWrite: boolean; workspaceRevision?: number; onBusyChange?: (busy: boolean) => void }) {
   const { go } = useNav(), toast = useToast(), w = useMistWorkspace();
   const state = w.state as (typeof w.state & { market?: MarketState }) | null;
   const session = useOptionalMistSession(), members = workspaceMembers(w.workspace, w.state, session?.user);
@@ -49,6 +49,12 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const renderedRevision = validRevision(workspaceRevision ?? w.workspace?.revision);
   const [kind, setKind] = React.useState<Kind | null>(null), [q, setQ] = React.useState(''), [picked, setPicked] = React.useState(''), [due, setDue] = React.useState(''), [owner, setOwner] = React.useState(''), [lineIds, setLineIds] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState(''), lock = React.useRef<symbol | null>(null), alive = React.useRef(true);
+  const onBusyChangeRef = React.useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  React.useEffect(() => {
+    onBusyChangeRef.current?.(busy);
+    return () => { onBusyChangeRef.current?.(false); };
+  }, [busy]);
   const activeScopeRef = React.useRef(scopeKey);
   const prevScopeRef = React.useRef(scopeKey);
   const prevOpenRef = React.useRef(false);

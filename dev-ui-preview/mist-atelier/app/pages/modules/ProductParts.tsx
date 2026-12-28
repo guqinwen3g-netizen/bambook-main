@@ -2,6 +2,7 @@ import {GarmentMaterialRows} from '../GarmentMaterials';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import React from 'react';
 import { FlaskConical, Plus, ShoppingCart, Trash2, FileText } from 'lucide-react';
+import { View } from '../../../../../types';
 import { Banner, Button, CardHeader, DataTable, Dialog, EmptyState, Field, KeyValue, Mono, Pill, Select, TextInput, type Column } from '../../../../../components/mist';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -35,17 +36,26 @@ export function productSpecSummary(p: MarketProduct): string {
 /** 参考价按产品自身币种与计价单位展示，从不跨行合计。 */
 export function productPriceText(p: MarketProduct): string { return p.refPrice ? `${p.currency} ${p.refPrice} / ${uiText(p.unit)}` : ui`参考价未登记 · ${uiText(p.unit)}`; }
 
-type Reference = { key: string; kind: '报价' | '订单'; code: string; date: string; status: string; basis: string; open: () => void };
+type Reference = { key: string; kind: '报价' | '订单'; code: string; date: string; status: string; basis: string; open?: () => void };
 const QUOTE_STATUS: Record<MarketQuotation['status'], string> = { Draft: '草稿', Sent: '已线下交付', Accepted: '客户已接受', Rejected: '客户未接受', Expired: '已过期', Voided: '已作废' };
 
-export function productReferences(product: MarketProduct, market: MarketState, orders: Array<{ id: string; code: string; createdAt: string; state: string }>, orderLines: Array<{ orderId: string; style: string }>, go: (view: string, id?: string) => void): Reference[] {
+export function productReferences(
+  product: MarketProduct,
+  market: MarketState,
+  orders: Array<{ id: string; code: string; createdAt: string; state: string }>,
+  orderLines: Array<{ orderId: string; style: string }>,
+  go: (view: string, id?: string) => void,
+  access?: { canOpenQuotations?: boolean; canOpenOrders?: boolean },
+): Reference[] {
+  const canOpenQuotes = access?.canOpenQuotations ?? true;
+  const canOpenOrders = access?.canOpenOrders ?? true;
   const refs: Reference[] = [];
   const quoted = market.quotations.filter(q => q.lines.some(l => l.productId === product.id));
-  for (const q of quoted) refs.push({ key: 'q-' + q.id, kind: '报价', code: q.code, date: safeBusinessDate(q.updatedAt), status: QUOTE_STATUS[q.status], basis: '报价行引用本档案', open: () => go('quotations', q.id) });
+  for (const q of quoted) refs.push({ key: 'q-' + q.id, kind: '报价', code: q.code, date: safeBusinessDate(q.updatedAt), status: QUOTE_STATUS[q.status], basis: '报价行引用本档案', ...(canOpenQuotes ? { open: () => go('quotations', q.id) } : {}) });
   const seen = new Set<string>();
-  for (const q of quoted) { const o = q.convertedOrderId ? orders.find(x => x.id === q.convertedOrderId) : undefined; if (o && !seen.has(o.id)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: safeBusinessDate(o.createdAt), status: o.state, basis: '由引用报价转单', open: () => go('orders/detail', o.id) }); } }
+  for (const q of quoted) { const o = q.convertedOrderId ? orders.find(x => x.id === q.convertedOrderId) : undefined; if (o && !seen.has(o.id)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: safeBusinessDate(o.createdAt), status: o.state, basis: '由引用报价转单', ...(canOpenOrders ? { open: () => go('orders/detail', o.id) } : {}) }); } }
   const sku = product.sku.trim().toLowerCase();
-  for (const o of orders) if (!seen.has(o.id) && sku && orderLines.some(l => l.orderId === o.id && l.style.trim().toLowerCase() === sku)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: safeBusinessDate(o.createdAt), status: o.state, basis: '按款号匹配，请核对', open: () => go('orders/detail', o.id) }); }
+  for (const o of orders) if (!seen.has(o.id) && sku && orderLines.some(l => l.orderId === o.id && l.style.trim().toLowerCase() === sku)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: safeBusinessDate(o.createdAt), status: o.state, basis: '按款号匹配，请核对', ...(canOpenOrders ? { open: () => go('orders/detail', o.id) } : {}) }); }
   return refs.sort((a, b) => b.date.localeCompare(a.date));
 }
 
@@ -93,8 +103,12 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   }, [product.id]);
   const specFields = PRODUCT_SPEC_FIELDS[product.category];
   const dev = w.state?.devs.find(d => d.id === product.sourceDevId), version = w.state?.versions.find(v => v.id === product.sourceVersionId);
-  const refs = market && w.state ? productReferences(product, market, w.state.orders, w.state.orderLines, go) : [];
-  const canDevelop = session.hasPermission('products:write'), canOrder = session.hasPermission('orders:write'), canQuote = session.hasPermission('quotations:write'), canProcure = session.hasPermission('procurement:write');
+  const canOpenView = (view: View) => !session.canAccessView || session.canAccessView(view);
+  const refs = market && w.state ? productReferences(product, market, w.state.orders, w.state.orderLines, go, { canOpenQuotations: canOpenView(View.Quotations), canOpenOrders: canOpenView(View.Orders) }) : [];
+  const canDevelop = session.hasPermission('products:write') && canOpenView(View.Development);
+  const canOrder = session.hasPermission('orders:write') && canOpenView(View.Orders);
+  const canQuote = session.hasPermission('quotations:write') && canOpenView(View.Quotations);
+  const canProcure = session.hasPermission('procurement:write') && canOpenView(View.Procurement);
   const archived = product.status === 'archived';
   const refColumns: Column<Reference>[] = [
     { key: 'kind', header: '类型', width: '64px', render: r => <Pill tone={r.kind === '订单' ? 'accent' : 'neutral'}>{r.kind}</Pill> },
@@ -127,7 +141,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
     </section>
     <section className="mist-product-section" aria-label={uiText("引用记录")}>
       <CardHeader title={uiText("引用记录")} sub={refs.length ? ui`${refs.length} 条` : undefined} />
-      {refs.length ? <DataTable ariaLabel={uiText("产品引用记录")} rows={refs} rowKey={r => r.key} columns={refColumns} onRowClick={r => r.open()} density="compact" /> : <EmptyState compact title={uiText("暂无报价或订单引用")} />}
+      {refs.length ? <DataTable ariaLabel={uiText("产品引用记录")} rows={refs} rowKey={r => r.key} columns={refColumns} onRowClick={r => r.open?.()} density="compact" /> : <EmptyState compact title={uiText("暂无报价或订单引用")} />}
     </section>
     <div className="mist-row mist-product-actions">
       {product.category === 'trimming' && <>
@@ -289,7 +303,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     </Dialog>}
     {!!product.priceHistory?.length && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => ({ label: `${safeBusinessDate(h.at)} · ${name(h.supplierId)}`, value: h.from ? `${h.from} → ${h.to}` : h.to }))} />}
     {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => canOpenProcurement ? <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {p.supplier}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</Button> : <span key={p.id} className="mist-note">{p.code} · {p.supplier}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</span>)}</div>}
-    <ModuleEditorDialog spec={canQuote ? editing : null} onClose={() => setEditing(null)} />
+    <ModuleEditorDialog spec={canQuote || w.saving ? editing : null} onClose={() => setEditing(null)} />
   </section>;
 }
 

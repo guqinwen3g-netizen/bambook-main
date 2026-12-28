@@ -472,11 +472,217 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
   if (command.type === 'rfq.award') {
     const rfqId = typeof p.id === 'string' ? p.id : '';
     const rfq = (state.rfqs || []).find(x => x.id === rfqId);
-    const keys: string[][] = rfqId ? [['k:rfqs', 'i:' + rfqId]] : [];
-    if (typeof p.supplierId === 'string' && p.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + p.supplierId]);
+    const keys: string[][] = [
+      ['k:market', 'k:relations'],
+      ['k:fxPeriodRates'],
+      ...(rfqId ? [['k:rfqs', 'i:' + rfqId]] : []),
+    ];
+    const supplierIds = new Set<string>();
+    if (typeof p.supplierId === 'string' && p.supplierId) supplierIds.add(p.supplierId);
+    for (const q of rfq?.quotes || []) {
+      if (typeof q?.supplierId === 'string' && q.supplierId) supplierIds.add(q.supplierId);
+    }
+    for (const sid of supplierIds) keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
     if (rfq?.orderId) keys.push(['k:orders', 'i:' + rfq.orderId]);
     if (rfq?.lineId) keys.push(['k:orderLines', 'i:' + rfq.lineId]);
     if (rfq?.devId) keys.push(['k:devs', 'i:' + rfq.devId]);
+    return keys;
+  }
+  if (command.type === 'finance.advance.apply') {
+    const assignmentId = typeof p.assignmentId === 'string' ? p.assignmentId : '';
+    const keys: string[][] = assignmentId ? [['k:orderFunding', 'k:assignments', 'i:' + assignmentId]] : [];
+    const asg = (state.orderFunding?.assignments || []).find(x => x.id === assignmentId);
+    if (asg?.receiptId) {
+      keys.push(['k:receipts', 'i:' + asg.receiptId]);
+      for (const a of state.allocations || []) if (a.receiptId === asg.receiptId) keys.push(['k:allocations', 'i:' + a.id]);
+      for (const row of state.orderFunding?.assignments || []) if (row.receiptId === asg.receiptId) keys.push(['k:orderFunding', 'k:assignments', 'i:' + row.id]);
+      for (const lc of state.letterOfCredits || []) {
+        if ((lc.presentations || []).some(pr => (pr.receiptIds || []).includes(asg.receiptId))) keys.push(['k:letterOfCredits', 'i:' + lc.id]);
+      }
+    }
+    if (asg?.orderId) {
+      keys.push(['k:orders', 'i:' + asg.orderId]);
+      for (const inv of state.invoices || []) if (inv.orderId === asg.orderId) keys.push(['k:invoices', 'i:' + inv.id]);
+    }
+    return keys;
+  }
+  if (command.type === 'finance.acceptSuggestions') {
+    const ids = Array.isArray(p.receiptIds) ? p.receiptIds.filter((x: unknown): x is string => typeof x === 'string' && !!x) : [];
+    const keys: string[][] = [];
+    const receiptSet = new Set(ids);
+    for (const rid of receiptSet) {
+      keys.push(['k:receipts', 'i:' + rid]);
+      const r = (state.receipts || []).find(x => x.id === rid);
+      if (r?.suggest) {
+        const inv = (state.invoices || []).find(v => v.id === r.suggest)
+          || (state.invoices || []).find(v => v.code === r.suggest && !v.voidedAt)
+          || (state.invoices || []).find(v => v.code === r.suggest);
+        if (inv) keys.push(['k:invoices', 'i:' + inv.id]);
+      }
+    }
+    if (receiptSet.size > 0) {
+      for (const a of state.allocations || []) if (receiptSet.has(a.receiptId)) keys.push(['k:allocations', 'i:' + a.id]);
+      for (const row of state.orderFunding?.assignments || []) if (receiptSet.has(row.receiptId)) keys.push(['k:orderFunding', 'k:assignments', 'i:' + row.id]);
+      for (const lc of state.letterOfCredits || []) {
+        if ((lc.presentations || []).some(pr => (pr.receiptIds || []).some(id => receiptSet.has(id)))) keys.push(['k:letterOfCredits', 'i:' + lc.id]);
+      }
+      for (const claim of state.exportRebate?.claims || []) {
+        if ((claim.receipts || []).some(e => receiptSet.has(e.receiptId))) keys.push(['k:exportRebate', 'k:claims', 'i:' + claim.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'platform.fabricCost.snapshot.save') {
+    const keys: string[][] = [['k:platform', 'k:fabricCostMaterials']];
+    if (typeof p.standardId === 'string' && p.standardId) keys.push(['k:platform', 'k:fabricCostStandards', 'i:' + p.standardId]);
+    return keys;
+  }
+  if (command.type === 'platform.pricing.save') {
+    const keys: string[][] = [['k:platform', 'k:pricingParams']];
+    if (typeof p.orderId === 'string' && p.orderId) keys.push(['k:orders', 'i:' + p.orderId]);
+    if (typeof p.quotationId === 'string' && p.quotationId) keys.push(['k:market', 'k:quotations', 'i:' + p.quotationId]);
+    if (typeof p.fabricCostSnapshotId === 'string' && p.fabricCostSnapshotId) keys.push(['k:platform', 'k:fabricCostSnapshots', 'i:' + p.fabricCostSnapshotId]);
+    return keys;
+  }
+  if (command.type === 'payable.bill.register') {
+    const keys: string[][] = [['k:market', 'k:relations']];
+    if (typeof p.supplierId === 'string' && p.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + p.supplierId]);
+    const purchaseIds = new Set<string>();
+    const settlementIds = new Set<string>();
+    if (Array.isArray(p.lines)) {
+      for (const l of p.lines) {
+        if (l && typeof l.purchaseId === 'string' && l.purchaseId) purchaseIds.add(l.purchaseId);
+        if (l && typeof l.settlementId === 'string' && l.settlementId) settlementIds.add(l.settlementId);
+      }
+    }
+    for (const pid of purchaseIds) keys.push(['k:fulfillment', 'k:purchases', 'i:' + pid]);
+    for (const sid of settlementIds) keys.push(['k:payables', 'k:settlements', 'i:' + sid]);
+    if (purchaseIds.size > 0) {
+      for (const r of state.fulfillment?.receipts || []) if (purchaseIds.has(r.purchaseId)) keys.push(['k:fulfillment', 'k:receipts', 'i:' + r.id]);
+      for (const st of state.payables?.settlements || []) if (purchaseIds.has(st.purchaseId)) keys.push(['k:payables', 'k:settlements', 'i:' + st.id]);
+      for (const t of state.fulfillment?.qcTasks || []) {
+        if ((t.dispositions || []).some(d => d.kind === 'chargeback' && d.purchaseId && purchaseIds.has(d.purchaseId))) keys.push(['k:fulfillment', 'k:qcTasks', 'i:' + t.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'payable.payment.register') {
+    const keys: string[][] = [['k:market', 'k:relations']];
+    if (typeof p.accountId === 'string' && p.accountId) keys.push(['k:bankAccounts', 'i:' + p.accountId]);
+    const supplierIds = new Set<string>();
+    const purchaseIds = new Set<string>();
+    const settlementIds = new Set<string>();
+    const billIds = new Set<string>();
+    const planIds = new Set<string>();
+    if (typeof p.supplierId === 'string' && p.supplierId) supplierIds.add(p.supplierId);
+    if (typeof p.requestId === 'string' && p.requestId) {
+      keys.push(['k:payables', 'k:requests', 'i:' + p.requestId]);
+      const req = (state.payables?.requests || []).find(x => x.id === p.requestId);
+      if (req?.supplierId) supplierIds.add(req.supplierId);
+      if (req?.purchaseId) purchaseIds.add(req.purchaseId);
+      if (req?.settlementId) settlementIds.add(req.settlementId);
+      if (req?.planId) planIds.add(req.planId);
+      for (const l of req?.lines || []) if (l.billId) billIds.add(l.billId);
+    }
+    if (Array.isArray(p.allocations)) {
+      for (const a of p.allocations) if (a && typeof a.billId === 'string' && a.billId) billIds.add(a.billId);
+    }
+    for (const id of supplierIds) keys.push(['k:market', 'k:suppliers', 'i:' + id]);
+    for (const id of purchaseIds) keys.push(['k:fulfillment', 'k:purchases', 'i:' + id]);
+    for (const id of settlementIds) keys.push(['k:payables', 'k:settlements', 'i:' + id]);
+    for (const id of billIds) keys.push(['k:payables', 'k:bills', 'i:' + id]);
+    for (const id of planIds) keys.push(['k:payables', 'k:plans', 'i:' + id]);
+    return keys;
+  }
+  if (command.type === 'cost.expense.payable') {
+    const keys: string[][] = [['k:market', 'k:relations']];
+    const eid = typeof p.id === 'string' ? p.id : '';
+    if (eid) {
+      keys.push(['k:orderCosts', 'k:expenses', 'i:' + eid]);
+      for (const b of state.payables?.bills || []) {
+        if ((b as { expenseId?: string }).expenseId === eid) keys.push(['k:payables', 'k:bills', 'i:' + b.id]);
+      }
+    }
+    if (typeof p.supplierId === 'string' && p.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + p.supplierId]);
+    return keys;
+  }
+  if (command.type === 'finance.fx.settle') {
+    const keys: string[][] = [];
+    if (typeof p.fromAccountId === 'string' && p.fromAccountId) keys.push(['k:bankAccounts', 'i:' + p.fromAccountId]);
+    if (typeof p.toAccountId === 'string' && p.toAccountId) keys.push(['k:bankAccounts', 'i:' + p.toAccountId]);
+    if (typeof p.lockId === 'string' && p.lockId) {
+      keys.push(['k:fxRecords', 'i:' + p.lockId]);
+      for (const fx of state.fxRecords || []) {
+        if (fx.lockId === p.lockId) keys.push(['k:fxRecords', 'i:' + fx.id]);
+      }
+    }
+    if (Array.isArray(p.receipts)) {
+      for (const item of p.receipts) {
+        if (item && typeof item.receiptId === 'string' && item.receiptId) {
+          keys.push(['k:receipts', 'i:' + item.receiptId]);
+          for (const fx of state.fxRecords || []) {
+            if ((fx.receipts || []).some(l => l.receiptId === item.receiptId)) keys.push(['k:fxRecords', 'i:' + fx.id]);
+          }
+        }
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'finance.account.close') {
+    const aid = typeof p.id === 'string' ? p.id : '';
+    const keys: string[][] = aid ? [['k:bankAccounts', 'i:' + aid]] : [];
+    if (aid) {
+      for (const r of state.receipts || []) if (r.accountId === aid) keys.push(['k:receipts', 'i:' + r.id]);
+      for (const pay of state.payments || []) if (pay.accountId === aid) keys.push(['k:payments', 'i:' + pay.id]);
+      for (const fx of state.fxRecords || []) {
+        if (fx.fromAccountId === aid || fx.toAccountId === aid) keys.push(['k:fxRecords', 'i:' + fx.id]);
+      }
+      for (const rev of state.fxRevaluations || []) {
+        if ((rev.lines || []).some(it => it.kind === 'bank' && it.refId === aid)) keys.push(['k:fxRevaluations', 'i:' + rev.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'platform.credit.refund') {
+    const cid = typeof p.creditId === 'string' ? p.creditId : '';
+    const keys: string[][] = cid ? [['k:platform', 'k:credits', 'i:' + cid]] : [];
+    if (typeof p.accountId === 'string' && p.accountId) keys.push(['k:bankAccounts', 'i:' + p.accountId]);
+    if (cid) {
+      for (const app of state.platform?.creditApplications || []) {
+        if (app.creditId === cid) keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'rebate.claim.receive') {
+    const keys: string[][] = [];
+    if (typeof p.id === 'string' && p.id) keys.push(['k:exportRebate', 'k:claims', 'i:' + p.id]);
+    const rid = typeof p.receiptId === 'string' ? p.receiptId : '';
+    if (rid) {
+      keys.push(['k:receipts', 'i:' + rid]);
+      for (const a of state.allocations || []) if (a.receiptId === rid) keys.push(['k:allocations', 'i:' + a.id]);
+      for (const row of state.orderFunding?.assignments || []) if (row.receiptId === rid) keys.push(['k:orderFunding', 'k:assignments', 'i:' + row.id]);
+      for (const lc of state.letterOfCredits || []) {
+        if ((lc.presentations || []).some(pr => (pr.receiptIds || []).includes(rid))) keys.push(['k:letterOfCredits', 'i:' + lc.id]);
+      }
+      for (const claim of state.exportRebate?.claims || []) {
+        if ((claim.receipts || []).some(e => e.receiptId === rid)) keys.push(['k:exportRebate', 'k:claims', 'i:' + claim.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'market.quotation.save') {
+    const inputObj = p.input && typeof p.input === 'object' ? (p.input as Record<string, any>) : {};
+    const keys: string[][] = [['k:market', 'k:marginFloors']];
+    if (typeof p.id === 'string' && p.id) keys.push(['k:market', 'k:quotations', 'i:' + p.id]);
+    if (typeof inputObj.previousId === 'string' && inputObj.previousId) keys.push(['k:market', 'k:quotations', 'i:' + inputObj.previousId]);
+    if (Array.isArray(inputObj.lines)) {
+      const pids = new Set<string>();
+      for (const l of inputObj.lines) {
+        if (l && typeof l.productId === 'string' && l.productId) pids.add(l.productId);
+      }
+      for (const pid of pids) keys.push(['k:market', 'k:products', 'i:' + pid]);
+    }
     return keys;
   }
   return [];
@@ -3305,6 +3511,13 @@ export class MistRepository {
           const payload=effectiveCommand.payload, customerId=effectiveCommand.type==='contact.save'?payload?.customerId:effectiveCommand.type==='contact.delete'?row.state.contacts.find(item=>item.id===payload?.id)?.customerId:payload?.kind==='customer'?payload.parentId:payload?.kind==='relation'?row.state.market.relations.find(item=>item.id===payload.parentId)?.customerId:undefined;
           const customer = row.state.customers.find(item => item.id === customerId);
           if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+          if (effectiveCommand.type === 'contact.save' && typeof payload?.id === 'string' && payload.id) {
+            const existingContact = row.state.contacts.find(item => item.id === payload.id);
+            if (existingContact) {
+              const existingCustomer = row.state.customers.find(item => item.id === existingContact.customerId);
+              if (!existingCustomer || !earlyScope.userIds.includes(existingCustomer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+            }
+          }
         }
         if (earlyScope && (['market.lead.convertToCrm', 'market.lead.transition', 'market.showLead.transition', 'market.lead.save', 'market.showLead.save'].includes(effectiveCommand?.type) || effectiveCommand?.type === 'market.attachment.set' && ['lead', 'showLead'].includes(effectiveCommand?.payload?.kind))) {
           const payload = effectiveCommand.payload;
@@ -3543,6 +3756,10 @@ export class MistRepository {
             else if (value && typeof value === 'object') Object.values(value).forEach(check);
           };
           check(input.command.payload);
+        }
+        if (earlyScope && effectiveCommand?.type === 'teamScope.save') {
+          const tid = typeof effectiveCommand.payload?.teamId === 'string' ? effectiveCommand.payload.teamId : '';
+          if (tid && earlyScope.teamIds.includes(tid)) fail('FORBIDDEN', '不能修改本人所属小组的数据范围', 403);
         }
         if (earlyScope && scopedTargetViolation(row.state, earlyScope, effectiveCommand, input.claimId, actor.userId)) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
         if (earlyScope && effectiveCommand?.type === 'order.document.generate') {

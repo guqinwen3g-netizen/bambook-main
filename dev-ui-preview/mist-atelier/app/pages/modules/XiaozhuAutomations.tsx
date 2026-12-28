@@ -1,9 +1,11 @@
 /** 小竹页的自动模式（2026-11-07 定案）：常驻规则，什么情况发生就做什么；触发一次做一次，要改业务的事留给本人确认。 */
 import React from 'react';
 import { PenLine, Play, Plus, Trash2 } from 'lucide-react';
+import { View } from '../../../../../types';
 import { Banner, Button, Dialog, Drawer, EmptyState, Field, IconButton, Pill, Select, Switch, TextArea, TextInput, useToast } from '../../../../../components/mist';
 import { ui, uiText, interfaceLocale } from '../../../../../services/interfaceLanguage';
 import { mistApiRequest } from '../../runtime/workspace';
+import { useOptionalMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { LoadingRows } from '../../PageLoading';
@@ -51,7 +53,10 @@ function readRuleIntent(scope:string):RuleIntent|undefined {
 }
 
 export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, storageScope, seed, newRule, returnRuleId, canChat = true }: { open: boolean; onClose: () => void; workspaceId?: string; scopeKey?:string; storageScope?:string; seed?: string; newRule?: number; returnRuleId?: string; canChat?: boolean }) {
-  const { go } = useNav(), toast = useToast(), base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/agent-automations' : '';
+  const { go } = useNav(), toast = useToast(), session = useOptionalMistSession(), base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/agent-automations' : '';
+  const canOpenAssistant = !session?.canAccessView || session.canAccessView(View.Assistant);
+  const canChatRef = React.useRef(canChat);
+  canChatRef.current = canChat;
   const scope=scopeKey??workspaceId??'';
   const persistScope=storageScope!==undefined?storageScope:(scopeKey?'':workspaceId??'');
   const liveScope=React.useRef(scope);liveScope.current=scope;
@@ -196,8 +201,9 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     setError(''); setEditConflict(false); setEditing(rule); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
   });
   const tryRunRule = (rule: Rule) => {
-    if (!base || !rule.instructions.trim() || busy || activeIntent.current || mutation.current) return;
+    if (!canChatRef.current || !base || !rule.instructions.trim() || busy || activeIntent.current || mutation.current) return;
     unsaved.guard(() => {
+      if (!canChatRef.current) return;
       void act(
         signal => mistApiRequest(base + '/' + encodeURIComponent(rule.id) + '/test-run', {
           method: 'POST',
@@ -208,7 +214,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
           const taskId = result?.item?.id;
           if (!taskId) throw new Error('试跑任务未创建，请重试');
           onClose();
-          go('assistant', taskId, { section: 'tasks', automationId: rule.id });
+          if (canOpenAssistant) go('assistant', taskId, { section: 'tasks', automationId: rule.id });
           toast(uiText('已发起试跑任务'));
         },
       );
@@ -451,7 +457,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
           {statusParts.length > 0 && <span className="mist-note" data-rule-status={r.id}>{statusParts.join(' · ')}</span>}
           {runs.length === 0 && <span className="mist-note" data-rule-no-runs={r.id}>{uiText('暂无触发记录')}</span>}
           {!!runs.length && <div className="mist-col" id={runsId}>
-            {runs.map(run => <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} key={run.taskId}><span className="mist-note" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{Number.isFinite(Date.parse(run.at)) ? new Date(run.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}) : '—'} · {run.detail}</span><span className="mist-spacer" /><Button size="sm" variant="quiet" onClick={() => unsaved.guard(() => { onClose(); go('assistant', run.taskId, { section: 'tasks', automationId:r.id }); })}>{uiText('查看')}</Button></div>)}
+            {runs.map(run => <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} key={run.taskId}><span className="mist-note" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{Number.isFinite(Date.parse(run.at)) ? new Date(run.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}) : '—'} · {run.detail}</span><span className="mist-spacer" />{canOpenAssistant && <Button size="sm" variant="quiet" onClick={() => unsaved.guard(() => { onClose(); go('assistant', run.taskId, { section: 'tasks', automationId:r.id }); })}>{uiText('查看')}</Button>}</div>)}
           </div>}
           {r.runs.length > 3 && <div className="mist-row">
             <Button size="sm" variant="quiet" aria-expanded={expanded} aria-controls={runsId}

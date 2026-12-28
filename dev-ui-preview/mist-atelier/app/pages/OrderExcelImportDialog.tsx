@@ -61,12 +61,14 @@ export function OrderExcelImportDialog({
   defaultType,
   canWrite,
   workspaceRevision,
+  onKeepOpenChange,
 }: {
   open: boolean;
   onClose: () => void;
   defaultType: 'garment' | 'fabric';
   canWrite: boolean;
   workspaceRevision?: number;
+  onKeepOpenChange?: (keepOpen: boolean) => void;
 }) {
   const { go } = useNav();
   const toast = useToast();
@@ -79,7 +81,7 @@ export function OrderExcelImportDialog({
   const scopeKey = `${sessionKey}:${userId}:${workspaceId}`;
   const renderedRevision = validRevision(workspaceRevision ?? workspace.workspace?.revision);
   const canCreateCustomer = !!session?.canAccessView?.(View.CRM) && !!session?.hasPermission?.('relations:write');
-  const canAiChat = !!session?.hasPermission?.('ai:chat');
+  const canAiChat = !!session?.hasPermission?.('ai:chat') && (!session.canAccessView || session.canAccessView(View.Assistant));
   const aiScope = `${sessionKey}:${workspaceId}`;
   const aiStorageScope = stableAssistantStorageScope(userId, workspaceId);
   const conversation = useAssistantConversation(aiScope, aiStorageScope);
@@ -119,6 +121,14 @@ export function OrderExcelImportDialog({
   const [importing, setImporting] = React.useState(false);
   const [progress, setProgress] = React.useState<{ current: number; total: number; label: string } | null>(null);
   const [results, setResults] = React.useState<ImportExecutionRow[] | null>(null);
+  const canWriteRef = React.useRef(canWrite);
+  canWriteRef.current = canWrite;
+  const onKeepOpenChangeRef = React.useRef(onKeepOpenChange);
+  onKeepOpenChangeRef.current = onKeepOpenChange;
+  React.useEffect(() => {
+    onKeepOpenChangeRef.current?.(importing || parsing || results !== null);
+    return () => { onKeepOpenChangeRef.current?.(false); };
+  }, [importing, parsing, results]);
 
   const hasStagedRows = open && !results && !importing && !!(parsed && (parsed.groups.length > 0 || parsed.rows.length > 0));
   const unsaved = useUnsavedGuard({
@@ -416,6 +426,23 @@ export function OrderExcelImportDialog({
       for (let i = 0; i < queue.length; i++) {
         const group = queue[i];
         if (!alive.current || activeScopeRef.current !== boundScope || epochRef.current !== boundEpoch) break;
+        if (!canWriteRef.current) {
+          for (let j = i; j < queue.length; j++) {
+            const rest = queue[j];
+            out.push({
+              groupKey: rest.groupKey,
+              customerName: rest.customerName,
+              poNumber: rest.poNumber,
+              type: rest.type,
+              lineCount: rest.lineCount,
+              currency: rest.currency,
+              totalAmount: rest.totalAmount,
+              status: 'skipped',
+              error: uiText('当前账号已失去订单写权限，已停止后续导入'),
+            });
+          }
+          break;
+        }
         setProgress({
           current: i + 1,
           total: queue.length,

@@ -173,6 +173,8 @@ export function FinancePayables() {
   const setServerFailure = (text: string) => setOperationFailureState(text ? { text, server: true } : null);
   const operationFailure = operationFailureState?.text ?? '';
   const inFlight = working || saving;
+  const inFlightRef = React.useRef(inFlight);
+  inFlightRef.current = inFlight;
   const busy = inFlight || loading || !!pending;
   const actionKey=`${session.sessionKey??session.user?.id??''}:${workspace?.id??''}:${route.id??''}`,actionScope=React.useRef(actionKey),scopeEpochRef=React.useRef(0),execLockRef=React.useRef(false),mounted=React.useRef(true);
   const dialogRevisions = React.useRef<Record<string, number | undefined>>({});
@@ -217,7 +219,13 @@ export function FinancePayables() {
   const settlementPurchaseId = state?.fulfillment?.purchases?.find(purchase => purchase.id === route.id)?.id;
   React.useEffect(() => {
     if (!settlementPurchaseId) return;
-    if (!canSettle) { clearRevision('settle'); setSettleOpen(false); return; }
+    if (!canSettle) {
+      if (!inFlightRef.current && !execLockRef.current) {
+        clearRevision('settle');
+        setSettleOpen(false);
+      }
+      return;
+    }
     if (!Object.prototype.hasOwnProperty.call(dialogRevisions.current, 'settle')) captureRevision('settle');
     setView('settlements'); setFailure(''); setSettleOpen(true);
   }, [settlementPurchaseId, canSettle, actionKey]);
@@ -816,7 +824,7 @@ export function FinancePayables() {
     <Card>
       <CardHeader title={uiText(state?.partialPayableBills?.length ? "完整可见票据汇总（按原币）" : "供应商应付（按原币）")} tools={<div className="mist-row" style={{ flexWrap: 'wrap' }}>
         {canBill && <Button disabled={busy} data-ai-guide="finance.payables.register-bill" data-ai-guide-label={uiText("登记供应商票据")} data-ai-sensitive="false" onClick={() => startBill(supplierFilter)}>{uiText("登记供应商票据")}</Button>}
-        {canBill && <span style={{ display: 'inline-flex' }} data-ai-guide="finance.payables.import-opening" data-ai-guide-label={uiText("导入期初应付")} data-ai-guide-kind="button" data-ai-sensitive="false" data-disabled={busy || undefined}><BaseDataImportButton kind="openingPayable" label={uiText("导入期初应付")} disabled={busy} /></span>}
+        {(canBill || saving) && <span style={{ display: 'inline-flex' }} data-ai-guide="finance.payables.import-opening" data-ai-guide-label={uiText("导入期初应付")} data-ai-guide-kind="button" data-ai-sensitive="false" data-disabled={busy || undefined}><BaseDataImportButton kind="openingPayable" label={uiText("导入期初应付")} disabled={busy} /></span>}
         {canBill && <Button disabled={busy} data-ai-guide="finance.payables.register-plan" data-ai-guide-label={uiText("登记付款计划")} data-ai-sensitive="false" onClick={() => { captureRevision('plan'); setFailure(''); setPlanDraft({ stage: 'prepayment', purchaseId: '', amount: '', trigger: '', basis: '', due: '', note: '' }); }}>{uiText("登记付款计划")}</Button>}
         {canSettle && <Button disabled={busy} data-ai-guide="finance.payables.submit-settlement" data-ai-guide-label={uiText("提交结算")} data-ai-sensitive="false" onClick={() => { captureRevision('settle'); setFailure(''); setResubmitSettlement(null); setSettleOpen(true); }}>{uiText("提交结算")}</Button>}
         {canRequest && <Button disabled={busy} data-ai-guide="finance.payables.request-payment" data-ai-guide-label={uiText("申请票据付款")} data-ai-sensitive="false" onClick={() => startRequest(supplierFilter)}>{uiText("申请票据付款")}</Button>}</div>} />

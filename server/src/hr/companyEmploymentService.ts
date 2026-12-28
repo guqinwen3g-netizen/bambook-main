@@ -371,11 +371,11 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         if (restoring) {
           if (person.user.status !== 'active') throw new HrError('ACCOUNT_UNAVAILABLE', '账号已停用，无法恢复公司访问。', 409);
           if (
-            input.type === 'Onboard'
+            restoring
             && !options.canAssignJobs
             && (targetIsAdmin || person.user.roles.some(r => isManagementRole(r.role ?? { id: r.roleId })))
           ) {
-            throw new HrError('FORBIDDEN', '返聘恢复管理岗位需要账号与岗位管理权限。', 403);
+            throw new HrError('FORBIDDEN', '复职或返聘恢复管理岗位需要账号与岗位管理权限。', 403);
           }
           await availableSeat(tx, company, input.userId);
           await tx.companyMember.update({ where: membership(input.userId), data: { status: 'active' } });

@@ -760,7 +760,42 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
     || type.startsWith('fxrate.')
     || type.startsWith('finance.period.')
     || type === 'finance.importReceipts'
+    || type === 'finance.payment.save'
   ) return {path:'bankAccounts', id:'company-finance'};
+  if (type === 'finance.payment.reverse') {
+    if (typeof payload.paymentId === 'string' && payload.paymentId && !scopedVisibility(state, scope, false).get('payments')?.has(payload.paymentId)) {
+      return { path: 'payments', id: payload.paymentId };
+    }
+    return null;
+  }
+  if (
+    type === 'market.supplier.bank.save'
+    || type === 'market.supplier.bank.disable'
+  ) {
+    return { path: 'bankAccounts', id: String(payload.id || payload.supplierId || 'company-governance') };
+  }
+  if (type === 'teamScope.save') {
+    if (typeof payload.teamId === 'string' && payload.teamId && scope.teamIds.includes(payload.teamId)) {
+      return { path: 'orders', id: payload.teamId };
+    }
+    if (Array.isArray(payload.picks) && payload.picks.length > 0) {
+      const visible = scopedVisibility(state, scope, false);
+      const kindMap: Record<string, ScopedCollection> = {
+        opportunity: 'crm.opportunities',
+        development: 'devs',
+        quotation: 'market.quotations',
+        order: 'orders',
+      };
+      for (const pick of payload.picks) {
+        if (!pick || typeof pick !== 'object') continue;
+        const pickPath = typeof pick.kind === 'string' ? kindMap[pick.kind] : undefined;
+        if (pickPath && typeof pick.id === 'string' && pick.id && !visible.get(pickPath)?.has(pick.id)) {
+          return { path: pickPath, id: pick.id };
+        }
+      }
+    }
+    return null;
+  }
   if (type.startsWith('rebate.rate.')) return { path: 'exportRebate.claims', id: String(payload.id || 'company-rebate-rates') };
   if (type === 'fulfillment.customs.classify.save' || type === 'fulfillment.customs.classify.void') {
     return { path: 'fulfillment.customs', id: String(payload.id || 'company-customs-classifications') };
@@ -1329,11 +1364,26 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
     const visible = scopedVisibility(state, scope, false);
     const visibleReceipts = visible.get('receipts')!;
     const visibleInvoices = visible.get('invoices')!;
+    const resolveInv = (ref: unknown) => {
+      if (typeof ref !== 'string' || !ref.trim()) return undefined;
+      return (state.invoices ?? []).find(v => v.id === ref)
+        || (state.invoices ?? []).find(v => v.code === ref && !v.voidedAt)
+        || (state.invoices ?? []).find(v => v.code === ref);
+    };
     if (type === 'finance.acceptSuggestions') {
       const ids = Array.isArray(payload.receiptIds) ? payload.receiptIds : [];
       for (const rid of ids) {
-        if (typeof rid === 'string' && rid && (!visibleReceipts.has(rid) || partialReceipt(state, visible, rid).partial)) {
-          return { path: 'receipts', id: rid };
+        if (typeof rid === 'string' && rid) {
+          if (!visibleReceipts.has(rid) || partialReceipt(state, visible, rid).partial) {
+            return { path: 'receipts', id: rid };
+          }
+          const receipt = (state.receipts ?? []).find((r: any) => r?.id === rid);
+          if (typeof receipt?.suggest === 'string' && receipt.suggest.trim()) {
+            const inv = resolveInv(receipt.suggest);
+            if (!inv || !visibleInvoices.has(inv.id)) {
+              return { path: 'invoices', id: inv?.id ?? receipt.suggest };
+            }
+          }
         }
       }
       return null;
@@ -1343,12 +1393,6 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
         return { path: 'receipts', id: payload.receiptId };
       }
     }
-    const resolveInv = (ref: unknown) => {
-      if (typeof ref !== 'string' || !ref.trim()) return undefined;
-      return (state.invoices ?? []).find(v => v.id === ref)
-        || (state.invoices ?? []).find(v => v.code === ref && !v.voidedAt)
-        || (state.invoices ?? []).find(v => v.code === ref);
-    };
     const refs = Array.isArray(payload.lines) ? payload.lines.map((l: any) => l?.invoiceId) : [payload.invoiceId];
     for (const ref of refs) {
       if (typeof ref === 'string' && ref.trim()) {
@@ -1702,6 +1746,7 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
   else if (['fulfillment.qc.cancel','fulfillment.qc.incoming.close','fulfillment.qc.claim','fulfillment.qc.transfer','fulfillment.qc.reschedule','fulfillment.qc.report','fulfillment.qc.confirm','fulfillment.qc.continue'].includes(type)) { path='fulfillment.qcTasks'; id=payload.id; }
   else if (type === 'fulfillment.materials.issue' || type === 'fulfillment.inventory.move') { path='fulfillment.stock'; id=payload.id; }
   else if (type.startsWith('market.quotation.') && type !== 'market.quotation.decide') { path='market.quotations'; id=payload.quotationId ?? payload.id; }
+  else if (type === 'market.attachment.set' && payload.kind === 'quotation') { path='market.quotations'; id=payload.id; }
   else if (['finance.receivable.confirm','finance.receivable.due','finance.receivable.reject','finance.receivable.bankCharge','finance.receivable.bankCharge.reverse','finance.receivable.writeoff','finance.receivable.writeoff.reverse','opening.receivable.void'].includes(type)) { path='invoices'; id=payload.invoiceId; }
   else if (type === 'platform.credit.issue') { path='platform.credits'; id=payload.creditId; }
   else if (type === 'fulfillment.shippingPlans.cancel') { path='fulfillment.shippingPlans'; id=payload.id; }
