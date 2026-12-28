@@ -5,7 +5,7 @@
  * 合并：同一客户、同一类型、同一币种的两张订单，把来源订单的条目并入目标订单，来源订单作废并注明去向。
  * 已批准的订单拆分或合并后回到草稿，按新内容重新提交主单审批。审批中、已作废、已取消、补发、内部用途订单不办理。
  */
-import { MistCommandError, MIST_ORDER_CHECKLIST } from './mistWorkspacePure';
+import { MistCommandError, MIST_ORDER_CHECKLIST, isRecord } from './mistWorkspacePure';
 import { orderTradeScope } from './mistDomesticTrade';
 import type { MistContext, MistOrder, MistOrderLine, MistState } from './mistWorkspace';
 import { isCalendarDay, nextYearCode } from './mistBusinessClock';
@@ -73,7 +73,7 @@ export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c
     if (!Array.isArray(p.lines) || !p.lines.length) fail('请选择要移出的条目');
     if (p.lines.length > 200) fail('单次拆分最多移出 200 个订单条目');
     const own = root.orderLines.filter(l => l.orderId === order.id);
-    const picks = p.lines.map(x => { const line = own.find(l => l.id === x.lineId) || fail('条目不属于该订单', 'NOT_FOUND'); const qty = x.qty === undefined ? line.qty : x.qty;
+    const picks = p.lines.map(x => { if (!isRecord(x) || typeof x.lineId !== 'string' || !x.lineId.trim()) fail('拆分条目格式无效'); const line = own.find(l => l.id === x.lineId) || fail('条目不属于该订单', 'NOT_FOUND'); const qty = x.qty === undefined ? line.qty : x.qty;
       if (typeof qty !== 'number' || !Number.isFinite(qty) || qty <= 0 || q4(qty) !== qty) fail(`条目「${line.style}」移出数量无效`);
       if (qty > line.qty) fail(`条目「${line.style}」移出数量超过订单数量 ${line.qty}`);
       if (qty < line.qty && (!Number.isFinite(line.qty) || q4(line.qty) !== line.qty)) fail(`条目「${line.style}」原数量超过四位小数，只能整条移出`);

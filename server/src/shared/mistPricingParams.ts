@@ -7,8 +7,8 @@
  */
 export type PricingParamFamily = 'garment' | 'fabric';
 export const PRICING_PARAM_FAMILY_LABEL: Record<PricingParamFamily, string> = { garment: '成衣', fabric: '面料' };
-export type PricingParamVersion = { id: string; family: PricingParamFamily; version: number; profitMargin: number; commissionRate: number; effectiveFrom: string; reason: string; createdAt: string; createdBy: string; createdById: string };
-export type FrozenPricingParams = Pick<PricingParamVersion, 'id' | 'family' | 'version' | 'profitMargin' | 'commissionRate' | 'effectiveFrom'>;
+export type PricingParamVersion = { id: string; family: PricingParamFamily; version: number; profitMargin?: number; commissionRate: number; effectiveFrom: string; reason?: string; profitMasked?: boolean; createdAt: string; createdBy: string; createdById: string };
+export type FrozenPricingParams = Pick<PricingParamVersion, 'id' | 'family' | 'version' | 'profitMargin' | 'commissionRate' | 'effectiveFrom' | 'profitMasked'>;
 export const PRICING_PARAM_MAX = { profitMargin: 200, commissionRate: 30 } as const;
 
 /** 百分比：非负、最多两位小数、不超过上限；返回数值或 null。 */
@@ -27,9 +27,9 @@ export function applicablePricingParams(rows: readonly PricingParamVersion[] | u
 export function upcomingPricingParams(rows: readonly PricingParamVersion[] | undefined, family: PricingParamFamily, day: string): PricingParamVersion | undefined {
   return (rows || []).filter(r => r.family === family && r.effectiveFrom > day).sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom) || a.version - b.version)[0];
 }
-export function freezePricingParams(r: PricingParamVersion): FrozenPricingParams { return { id: r.id, family: r.family, version: r.version, profitMargin: r.profitMargin, commissionRate: r.commissionRate, effectiveFrom: r.effectiveFrom }; }
-export function pricingParamsText(r: FrozenPricingParams) { return `${PRICING_PARAM_FAMILY_LABEL[r.family]}标准参数 V${r.version}：成本加成 ${r.profitMargin}%、佣金 ${r.commissionRate}%（${r.effectiveFrom} 起生效）`; }
+export function freezePricingParams(r: PricingParamVersion): FrozenPricingParams { return { id: r.id, family: r.family, version: r.version, ...(r.profitMargin !== undefined ? { profitMargin: r.profitMargin } : {}), commissionRate: r.commissionRate, effectiveFrom: r.effectiveFrom, ...(r.profitMasked ? { profitMasked: true } : {}) }; }
+export function pricingParamsText(r: FrozenPricingParams) { return r.profitMasked || typeof r.profitMargin !== 'number' ? `${PRICING_PARAM_FAMILY_LABEL[r.family]}标准参数 V${r.version}：佣金 ${r.commissionRate}%（${r.effectiveFrom} 起生效）` : `${PRICING_PARAM_FAMILY_LABEL[r.family]}标准参数 V${r.version}：成本加成 ${r.profitMargin}%、佣金 ${r.commissionRate}%（${r.effectiveFrom} 起生效）`; }
 /** 万分之一精度比较，避免浮点误差。 */
 const bp = (n: number) => Math.round(n * 10000);
-export function markupBelowStandard(profitMargin: number, params: FrozenPricingParams | undefined) { return !!params && bp(profitMargin) < bp(params.profitMargin); }
+export function markupBelowStandard(profitMargin: number, params: FrozenPricingParams | undefined) { return !!params && !params.profitMasked && typeof params.profitMargin === 'number' && bp(profitMargin) < bp(params.profitMargin); }
 export function commissionDiffers(commissionRate: number, params: FrozenPricingParams | undefined) { return !!params && bp(commissionRate) !== bp(params.commissionRate); }

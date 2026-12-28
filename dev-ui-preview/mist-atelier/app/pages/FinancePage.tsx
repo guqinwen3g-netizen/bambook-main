@@ -296,6 +296,13 @@ export function FinancePage() {
   const [reversalReason,setReversalReason]=useRouteDraft('');
   const [payment, setPayment] = useRouteDraft({ date: businessToday(), payee: '', amount: '', currency: 'USD', ref: '', accountId: '' });
   const [manualReceipt, setManualReceipt] = useRouteDraft({ date: businessToday(), payer: '', amount: '', currency: 'USD', ref: '', accountId: '' });
+  const manualEmptyRefDupKey = `${manualReceipt.date}\0${manualReceipt.payer.trim()}\0${manualReceipt.amount.trim()}\0${manualReceipt.currency}\0${manualReceipt.accountId}\0${manualReceipt.ref.trim()}`;
+  React.useEffect(() => { setConfirmManualEmptyRefDup(false); }, [manualEmptyRefDupKey]);
+  const importEmptyRefDupKey = React.useMemo(
+    () => `${importAccount}\0${importRows.map(row => `${row.date}|${row.payer}|${row.amount}|${row.currency}|${row.ref}`).join('\n')}`,
+    [importAccount, importRows],
+  );
+  React.useEffect(() => { setConfirmImportEmptyRefDup(false); }, [importEmptyRefDupKey]);
   const [receiptInitialSnapshot, setReceiptInitialSnapshot] = React.useState<string | null>(null);
   const [paymentInitialSnapshot, setPaymentInitialSnapshot] = React.useState<string | null>(null);
   const receiptDirty = receiptOpen && receiptInitialSnapshot !== null && stableJson(manualReceipt) !== receiptInitialSnapshot;
@@ -591,9 +598,9 @@ export function FinancePage() {
     });
   },[state,fundingIndex,pendingReceipts,customerInvoiceById,sourceInvoiceId]);
   const receiptFactoryUses = React.useMemo(()=>state&&receipt?factoryReceiptUses(state,receipt.id):[],[state,receipt]);
-  const execute = async (command: MistCommand|OrderFundingCommand, success: (result:Record<string,unknown>) => void, guard?: { dirty: boolean; release: () => void; restore: () => void }, dialogKey?: FinanceDialogLockKey) => {
-    const permission=mistFinanceCommandPermission(command);if(permission&&!session.hasPermission(permission as any)){setFailure('没有办理此项财务动作的权限。');return;}
-    if (busy||operation.current) return;
+  const execute = async (command: MistCommand|OrderFundingCommand, success: (result:Record<string,unknown>) => void, guard?: { dirty: boolean; release: () => void; restore: () => void }, dialogKey?: FinanceDialogLockKey): Promise<boolean> => {
+    const permission=mistFinanceCommandPermission(command);if(permission&&!session.hasPermission(permission as any)){setFailure('没有办理此项财务动作的权限。');return false;}
+    if (busy||operation.current) return false;
     const bound=scope,boundWsScope=activeWorkspaceScopeRef.current,boundEpoch=scopeEpochRef.current,token={};
     const expectedRevision=dialogKey?validRevision(dialogRevisionsRef.current[dialogKey]):computeLiveRevision();
     operation.current=token;setWorking(true);setFailure('');
@@ -601,16 +608,18 @@ export function FinancePage() {
     if (wasDirty) guard!.release();
     try {
       const receipt=await (expectedRevision!==undefined?run(command,{expectedRevision}):run(command));
-      if(scopeEpochRef.current!==boundEpoch||activeWorkspaceScopeRef.current!==boundWsScope)return;
+      if(scopeEpochRef.current!==boundEpoch||activeWorkspaceScopeRef.current!==boundWsScope)return false;
       noteReceiptRevision(receipt,expectedRevision);
       if(alive.current&&activeScope.current===bound&&routeScope.isCurrent()){
         if(dialogKey)clearDialogRevision(dialogKey);
         success(receipt.result);
       }
+      return true;
     } catch (problem) {
-      if(scopeEpochRef.current!==boundEpoch||activeWorkspaceScopeRef.current!==boundWsScope)return;
+      if(scopeEpochRef.current!==boundEpoch||activeWorkspaceScopeRef.current!==boundWsScope)return false;
       if (wasDirty) guard!.restore();
       if(alive.current&&activeScope.current===bound&&routeScope.isCurrent()){if(problem instanceof Error)setServerFailure(problem.message);else setFailure('操作失败，请重试');}
+      return false;
     } finally {
       if(operation.current===token)operation.current=null;
       if(alive.current&&scopeEpochRef.current===boundEpoch&&activeScope.current===bound)setWorking(false);
@@ -701,7 +710,7 @@ export function FinancePage() {
       { label: '未认领', value: state?.partialReceipts?.length ? uiText('部分可见') : unclaimedCount, unit: state?.partialReceipts?.length ? undefined : '笔', hint: state?.partialReceipts?.length ? '部分到账余额不可见' : unclaimedCount?'待关联客户或核销发票':'暂无待认领流水', hintTone: unclaimedCount?'bad':undefined },
       { label: '逾期应收', value: fmt(cashTotal(overdueInvoices.filter(item=>item.currency===displayCurrency).map(item=>item.open)),2), unit: displayCurrency, hint: [orderType==='fabric'?'面料订单 · 按发票余额':orderType==='garment'?'成衣订单 · 按发票余额':route.customerId?'当前客户 · 按发票余额':'按发票余额统计', otherOverdue].filter(Boolean).join(' · '), hintTone: 'warn' }]} />
     {suggestions.length > 0 && <div className="mist-section"><Banner tone="ai" icon={Sparkles} title={ui`小竹匹配了 ${suggestions.length} 笔到账`} actions={<><XiaozhuLink question={`核对这 ${suggestions.length} 笔到账匹配建议，说明依据和需要人工确认的地方。`}/>{canFund&&<Button size="sm" variant="ai" disabled={busy} onClick={() => { setFailure(''); captureDialogRevision('suggest'); setSuggestConfirm(true); }}>{uiText("核对并采纳")}</Button>}</>} /></div>}
-    {state&&<FinanceDevBilling state={state} canInvoice={session.hasPermission(MIST_FINANCE_SCOPES.invoice)} busy={busy} execute={execute} />}
+    {state&&<FinanceDevBilling state={state} canInvoice={session.hasPermission(MIST_FINANCE_SCOPES.invoice)} busy={busy} execute={(command, success) => execute(command, success).then(() => undefined)} />}
     <Tabs<'recv' | 'pay' | 'inv'> value={tab} onChange={next => { setTab(next); setPage(1); if (route.id) syncFinanceRouteId(undefined); }} options={[{ value: 'recv', label: '收款核销', count: pendingReceipts.length }, { value: 'pay', label: '付款凭证', count: payments.length }, { value: 'inv', label: '发票', count: visibleInvoices.length }]} />
     {tab === 'pay' ? <Card><div className="mist-card-body" style={{ paddingBottom: 0 }}><SearchField value={paymentQuery} onChange={setPaymentQuery} placeholder={uiText('搜索凭证号、收款方、附言或币种')} /></div><DataTable density={density} ariaLabel={uiText("付款凭证")} loading={loading} rows={pagedPayments} rowKey={item => item.id} empty={payments.length ? <EmptyState compact title={uiText("没有匹配的付款凭证")} action={<Button onClick={() => setPaymentQuery('')}>{uiText("清空搜索")}</Button>} /> : <EmptyState icon={Landmark} title={uiText("还没有付款凭证")} action={canVoucher?<Button disabled={busy} onClick={openPaymentDrawer}>{uiText("登记付款")}</Button>:undefined} />} footer={paymentPages > 1 ? <Pagination page={currentPaymentPage} pages={paymentPages} onChange={setPage} /> : undefined} columns={[
       { key: 'code', header: '凭证', render: item => <span className="mist-row" style={{ gap: 6 }}><Mono>{item.code}</Mono>{stateMaps.payablePaymentByPaymentId.has(item.id) && <Pill tone="accent" plain>{uiText('供应商应付')}</Pill>}</span> }, { key: 'date', header: '日期', render: item => item.date }, { key: 'payee', header: '收款方', preserveCell: true, render: item => item.payee },
@@ -770,7 +779,7 @@ export function FinancePage() {
       <FormGrid>{!fundingDialog.release&&<><Field label={uiText("归属客户")} required><Select aria-label={uiText("归属客户")} value={funding.customerId} options={[{value:'',label:'请选择客户'},...(state?.customers??[]).map(c=>({value:c.id,label:c.name,preserveLabel:true}))]} onChange={e=>setFunding({...funding,customerId:e.target.value,orderId:''})}/></Field><Field label={uiText("归属订单")}><Select aria-label={uiText("归属订单")} value={funding.orderId} options={[{value:'',label:'暂不归属订单 · 客户余额'},...(state?.orders??[]).filter(o=>o.customerId===funding.customerId&&o.currency===fundingReceipt?.currency).map(o=>({value:o.id,label:o.code,preserveLabel:true}))]} onChange={e=>setFunding({...funding,orderId:e.target.value})}/></Field><Field label={uiText("归属金额")} required><TextInput aria-label={uiText("归属金额")} type="number" min="0.01" step="0.01" value={funding.amount} onChange={e=>setFunding({...funding,amount:e.target.value})}/></Field></>}<Field label={uiText("资金归属依据")} required full><TextInput aria-label={uiText("资金归属依据")} value={funding.note} onChange={e=>setFunding({...funding,note:e.target.value})}/></Field></FormGrid></>}
     </Dialog>
     {fxSettle && state && <FxDialog state={state} draft={fxSettle.draft} initialLinks={fxSettle.links} onClose={() => { setFailure(''); setFxSettle(null); }} />}
-    {multiReceipt&&<FinanceMultiAllocate key={multiReceipt.id} receipt={multiReceipt} invoices={customerInvoices} state={state} busy={busy} failure={failure} onClearFailure={()=>setFailure('')} onClose={()=>{clearDialogRevision('multi');setMultiReceiptId(null);setFailure('');}} onSubmit={command=>void execute(command,result=>{setMultiReceiptId(null);setFailure('');const applied=typeof result.applied==='number'&&Number.isFinite(result.applied)?result.applied:0;toast(ui`已核销 ${applied} 张发票`);},undefined,'multi')}/>}
+    {multiReceipt&&<FinanceMultiAllocate key={multiReceipt.id} receipt={multiReceipt} invoices={customerInvoices} state={state} busy={busy} failure={failure} onClearFailure={()=>setFailure('')} onClose={()=>{clearDialogRevision('multi');setMultiReceiptId(null);setFailure('');}} onSubmit={command=>execute(command,result=>{setMultiReceiptId(null);setFailure('');const applied=typeof result.applied==='number'&&Number.isFinite(result.applied)?result.applied:0;toast(ui`已核销 ${applied} 张发票`);},undefined,'multi')}/>}
     <Dialog open={suggestConfirm} onClose={()=>{if(!busy){clearDialogRevision('suggest');setSuggestConfirm(false);setFailure('');}}} title={uiText('采纳匹配建议')} width={720} footer={<><Button disabled={busy} onClick={()=>{clearDialogRevision('suggest');setSuggestConfirm(false);setFailure('');}}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy} onClick={()=>void execute({ type: 'finance.acceptSuggestions', payload: { receiptIds: suggestions.map(item => item.id) } }, result => {setSuggestConfirm(false);const applied=typeof result.applied==='number'&&Number.isFinite(result.applied)?result.applied:0;toast(ui`已采纳 ${applied} 条核销建议`);},undefined,'suggest')}>{ui`核销 ${suggestions.length} 笔`}</Button></>}>
       <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText('操作尚未完成')}>{renderFailure()}</Banner>}
@@ -819,7 +828,7 @@ export function FinancePage() {
       busy={busy}
       failure={failure}
       onClose={() => { clearDialogRevision('domestic'); setDomesticInvoiceOpen(false); setFailure(''); }}
-      onSubmit={command => execute(command, () => { setDomesticInvoiceOpen(false); setTab('inv'); toast('国内含税发票已开具，待财务确认应收'); }, undefined, 'domestic')}
+      onSubmit={command => execute(command, () => { setDomesticInvoiceOpen(false); setTab('inv'); toast('国内含税发票已开具，待财务确认应收'); }, undefined, 'domestic').then(() => undefined)}
     />
     {(() => {
       const parsedManualAmt = parsePositiveMoney(manualReceipt.amount);

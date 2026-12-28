@@ -100,7 +100,7 @@
 | `Switch` | — | `({ checked, onChange, label, preserveLabel = false, disabled, ariaLabel, preserveAriaLabel = false, name, 'data-ai-sensitive': aiSensitive }: { checked: boolean; onChange: (v: boolean) => void; label?: React.ReactNode; preserveLabel?: boolean; disabled?: boolean; ariaLabel?: string; preserveAriaLabel?: boolean; name?: string; 'data-ai-sensitive'?: 'true' \| 'false' })` |
 | `Choice` | — | `type Choice<V extends string> = { value: V; title: React.ReactNode; description?: React.ReactNode; icon?: LucideIcon };` |
 | `ChoiceCards` | 选择卡（大单选）：用于「认可 / 需修改 / 不采用」这类关键决策。 | `({ options, value, onChange, cols = 3, ariaLabel, disabled }: { options: Choice<V>[]; value: V; onChange: (v: V) => void; cols?: number; ariaLabel?: string; disabled?: boolean })` |
-| `UploadZone` | 上传区：点击或拖拽。onFiles 拿到 File[]。 | `({ title = '拖拽文件到这里，或点击上传', hint, accept, multiple = true, ariaLabel, onFiles }: { title?: React.ReactNode; hint?: React.ReactNode; accept?: string; multiple?: boolean; ariaLabel?: string; onFiles: (files: File[]) => void })` |
+| `UploadZone` | 上传区：点击或拖拽。onFiles 拿到 File[]。 | `({ title = '拖拽文件到这里，或点击上传', hint, accept, multiple = true, ariaLabel, disabled = false, onFiles }: { title?: React.ReactNode; hint?: React.ReactNode; accept?: string; multiple?: boolean; ariaLabel?: string; disabled?: boolean; onFiles: (files: File[]) => void })` |
 | `FormSection` | 表单分节（创建/编辑页）：标题 + 说明 + 内容，节与节之间 1px 分隔。 | `({ id, title, description, children }: { id?: string; title: React.ReactNode; description?: React.ReactNode; children: React.ReactNode })` |
 
 ## 滑杆 · `components/mist/Slider.tsx`

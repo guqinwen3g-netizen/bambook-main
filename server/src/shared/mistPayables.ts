@@ -1796,7 +1796,8 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const deduction = p.deductionAmount === undefined || p.deductionAmount === null ? 0 : minor(p.deductionAmount, '确认扣款', true), disputed = safeSumMinor(st.disputes.map(row => mistMoneyMinor(row.amount)), '争议金额合计'), gross = mistMoneyMinor(st.amount);
       if (deduction > disputed || deduction > gross) fail('确认扣款不得超过登记争议金额或原结算金额');
       // B5：每一笔已登记争议都要有明确决定——采纳（扣款）或不采纳并写理由；不允许什么都没说就全额确认。
-      if (p.disputeDecisions !== undefined && (!Array.isArray(p.disputeDecisions) || p.disputeDecisions.length > 50)) fail('争议决策格式无效');
+      const maxDecisions = Math.max(50, st.disputes.length);
+      if (p.disputeDecisions !== undefined && (!Array.isArray(p.disputeDecisions) || p.disputeDecisions.length > maxDecisions)) fail('争议决策格式无效');
       const disputeIds = st.disputes.map((row, index) => settlementDisputeId(st.id, index, row));
       const disputeDecisions: SettlementDisputeDecision[] = [], decided = new Set<string>();
       for (const row of (p.disputeDecisions || []) as SettlementDisputeDecision[]) {
@@ -2162,6 +2163,10 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if ((root.fulfillment?.receipts || []).some(r => r.purchaseId === po.id && !r.reversed)) fail(`${po.code} 已有收货记录，不能直接取消；请先冲回误登记收货，或走结算 / 拒收退换`, 'PRECONDITION');
       const branchIds = new Set(root.productions.filter(branch => branch.sourcePurchaseId === po.id).map(branch => branch.id));
       if ((root.fulfillment?.productionFacts || []).some(fact => branchIds.has(fact.productionId) && fact.completion)) fail(`${po.code} 已有最终完工记录，不能按未执行合同取消；请先处理履约与结算`, 'PRECONDITION');
+      if ((root.fulfillment?.productionFacts || []).some(fact => branchIds.has(fact.productionId) && fact.intakes?.some(r => r.status === 'pending'))) fail(`${po.code} 关联的生产分支有待审批的在制承接，请先处理后再取消`, 'PRECONDITION');
+      if (branchIds.size > 0 && (root.fulfillment?.shippingPlans || []).some(sp => sp.state === 'planned' && sp.lines.some(l => !!l.productionId && branchIds.has(l.productionId)))) fail(`${po.code} 关联的生产分支已有待转出运计划，请先调整或取消出运计划`, 'PRECONDITION');
+      if (branchIds.size > 0 && (root.fulfillment?.shipments || []).some(sh => sh.state !== 'cancelled' && sh.lines.some(l => !!l.productionId && branchIds.has(l.productionId)))) fail(`${po.code} 关联的生产分支已有未取消出运单，不能直接取消`, 'PRECONDITION');
+      if (openQcChargebacks(root, po.id).length > 0) fail(`${po.code} 有未结 QC 质量扣款，请先完成结算或处置后再取消`, 'PRECONDITION');
       if (s.settlements.some(x => x.purchaseId === po.id && (x.state === 'pending' || x.state === 'confirmed'))) fail(`${po.code} 有待复核或已确认的结算，不能取消`, 'PRECONDITION');
       if (s.bills.some(b => b.state === 'open' && b.lines.some(l => l.purchaseId === po.id))) fail(`${po.code} 已登记供应商票据，请先由财务作废票据`, 'PRECONDITION');
       const planIds = new Set(s.plans.filter(x => x.purchaseId === po.id).map(x => x.id));

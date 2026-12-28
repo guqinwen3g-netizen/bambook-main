@@ -24,25 +24,56 @@ function ClaimFactFiles({ claim }: { claim: PlatformClaim }) {
   const w = usePlatform(), toast = useToast(), key = 'bambook.mist.claim-files:' + w.session.user?.id + ':' + w.workspace?.id + ':' + claim.id, pageScope = JSON.stringify(w.route);
   const [staged, setStaged] = React.useState<string[]>([]), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false);
   const alive = React.useRef(true), lock = React.useRef(false), runId = React.useRef(0), stagedRef = React.useRef<string[]>([]), currentKey = React.useRef(key); currentKey.current = key;
+  const tenantRef = React.useRef(`${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`);
+  tenantRef.current = `${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; runId.current += 1; lock.current = false; }; }, []);
-  const remember = (ids: string[]) => { const next = [...new Set(ids)]; try { if (next.length) localStorage.setItem(key, JSON.stringify(next)); else localStorage.removeItem(key); } catch { if (alive.current && currentKey.current === key) setError('本机暂未保存附件关联恢复记录，请保留页面重试'); } if (alive.current && currentKey.current === key) { stagedRef.current = next; setStaged(next); } };
+  const persistToStorage = (targetKey: string, ids: string[], updateLocal: boolean) => {
+    const next = [...new Set(ids)];
+    try { if (next.length) localStorage.setItem(targetKey, JSON.stringify(next)); else localStorage.removeItem(targetKey); } catch { if (updateLocal && alive.current && currentKey.current === targetKey) setError('本机暂未保存附件关联恢复记录，请保留页面重试'); }
+    if (updateLocal && alive.current && currentKey.current === targetKey) { stagedRef.current = next; setStaged(next); }
+  };
+  const remember = (ids: string[]) => {
+    if (!alive.current || currentKey.current !== key) return;
+    persistToStorage(key, ids, true);
+  };
   React.useEffect(() => { runId.current += 1; setError(''); let ids: string[] = []; try { const raw = localStorage.getItem(key); if (raw) { const saved = JSON.parse(raw); if (!Array.isArray(saved) || saved.some(id => typeof id !== 'string' || !id)) throw new Error(); ids = [...new Set(saved)].filter(id => !claim.fileIds.includes(id)); } } catch { setError('附件关联恢复记录无法读取，请核对公司文件'); } stagedRef.current = ids; setStaged(ids); setBusy(false); lock.current = false; }, [key, pageScope]);
   React.useEffect(() => { const remaining = stagedRef.current.filter(id => !claim.fileIds.includes(id)); if (remaining.length !== stagedRef.current.length) remember(remaining); }, [key, claim.fileIds.join('|')]);
   const can = w.session.hasPermission('aftersales:write') && !['Closed', 'Cancelled'].includes(claim.state), disabled = busy || w.saving || !!w.pending || !!w.pendingCreate;
   const add = async (selected: File[]) => {
-    if (!can || disabled || lock.current || !w.isCurrent()) return; const token = ++runId.current; lock.current = true; setBusy(true); setError('');
+    if (!can || disabled || lock.current || !w.isCurrent()) return;
+    const token = ++runId.current;
+    const boundKey = key;
+    const boundTenant = tenantRef.current;
+    const expectedRevision = validRevision(w.workspace?.revision);
+    lock.current = true; setBusy(true); setError('');
     try {
       let ids = [...stagedRef.current];
-      for (const file of selected) { const saved = await w.uploadFile(file, { claimId: claim.id }); ids = [...new Set([...ids, saved.id])]; remember(ids); }
-      if (runId.current !== token || !w.isCurrent()) return;
+      for (const file of selected) {
+        if (!alive.current || currentKey.current !== boundKey || runId.current !== token || !w.isCurrent()) return;
+        const saved = await w.uploadFile(file, { claimId: claim.id });
+        ids = [...new Set([...ids, saved.id])];
+        if (alive.current && currentKey.current === boundKey && runId.current === token && w.isCurrent()) {
+          remember(ids);
+        } else {
+          if (tenantRef.current === boundTenant) {
+            let existing: string[] = [];
+            try { const raw = localStorage.getItem(boundKey); if (raw) { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) existing = parsed.filter((id): id is string => typeof id === 'string' && !!id); } } catch {}
+            persistToStorage(boundKey, [...existing, saved.id], false);
+          }
+          return;
+        }
+      }
+      if (!alive.current || currentKey.current !== boundKey || runId.current !== token || !w.isCurrent()) return;
       ids = ids.filter(id => !claim.fileIds.includes(id)); if (!ids.length) return;
-      await w.command({ type: 'platform.claim.attachFiles', payload: { id: claim.id, fileIds: ids } });
-      if (runId.current !== token) return;
-      remember([]); if (alive.current && currentKey.current === key && w.isCurrent()) toast('案件附件已保存');
-    } catch (failure) { if (alive.current && currentKey.current === key && runId.current === token && w.isCurrent()) setError(failure instanceof Error ? failure.message : '事实附件未保存'); }
-    finally { if (runId.current === token) lock.current = false; if (alive.current && currentKey.current === key && runId.current === token && w.isCurrent()) setBusy(false); }
+      await (expectedRevision !== undefined
+        ? w.command({ type: 'platform.claim.attachFiles', payload: { id: claim.id, fileIds: ids } }, { expectedRevision })
+        : w.command({ type: 'platform.claim.attachFiles', payload: { id: claim.id, fileIds: ids } }));
+      if (!alive.current || currentKey.current !== boundKey || runId.current !== token) return;
+      remember([]); if (w.isCurrent()) toast('案件附件已保存');
+    } catch (failure) { if (alive.current && currentKey.current === boundKey && runId.current === token && w.isCurrent()) setError(failure instanceof Error ? failure.message : '事实附件未保存'); }
+    finally { if (runId.current === token) lock.current = false; if (alive.current && currentKey.current === boundKey && runId.current === token && w.isCurrent()) setBusy(false); }
   };
-  return <div className="mist-section"><PlatformSourceFiles ids={claim.fileIds} />{error && <FailureNotice title={"事实附件关联尚未完成"} detail={error} />}{can && <UploadZone title={uiText("上传案件事实附件")} onFiles={files => void add(files)} />}{staged.length > 0 && <><p className="mist-note">{uiText("已上传待关联：")}{staged.map(id => w.state?.files.find(file => file.id === id)?.name || uiText('附件待核对')).join(locale === 'en-US' ? ', ' : '、')}</p>{can && <Button disabled={disabled} onClick={() => void add([])}>{uiText("重试关联已上传附件")}</Button>}</>}</div>;
+  return <div className="mist-section"><PlatformSourceFiles ids={claim.fileIds} />{error && <FailureNotice title={"事实附件关联尚未完成"} detail={error} />}{can && <UploadZone title={uiText("上传案件事实附件")} disabled={disabled} onFiles={files => void add(files)} />}{staged.length > 0 && <><p className="mist-note">{uiText("已上传待关联：")}{staged.map(id => w.state?.files.find(file => file.id === id)?.name || uiText('附件待核对')).join(locale === 'en-US' ? ', ' : '、')}</p>{can && <Button disabled={disabled} onClick={() => void add([])}>{uiText("重试关联已上传附件")}</Button>}</>}</div>;
 }
 
 const ids = (v: ModuleValues) => platformStr(v, 'fileId') ? [platformStr(v, 'fileId')] : [];
@@ -76,7 +107,7 @@ export function ClaimsPage() {
   }, [workspaceScopeKey, closeEditor, setFailure]);
   const can = w.session.hasPermission('aftersales:write'), canApprove = w.session.hasPermission('aftersales:approve'), finance = w.session.hasPermission('invoices:reconcile'), inventory = w.session.hasPermission('inventory:write'), read = w.session.hasPermission('aftersales:read'), canPayables = w.session.canAccessView(View.PaymentVouchers);
   const rows = w.platform?.claims ?? [];
-  const attachments = React.useMemo(() => [{ value: '', label: '暂不关联附件' }, ...(w.state?.files ?? []).map(file => ({ value: file.id, label: file.name }))], [w.state?.files, w.state?.files.length]);
+  const attachments = React.useMemo(() => [{ value: '', label: '暂不关联附件' }, ...(w.state?.files ?? []).map(file => ({ value: file.id, label: file.name, preserveLabel: true }))], [w.state?.files, w.state?.files.length]);
   const evidence = React.useMemo(() => platformField('fileId', '事实附件', 'select', { required: false, options: attachments }), [attachments]);
   const warehouses = React.useMemo(() => (w.state?.fulfillment.warehouses ?? []).filter(row => row.active), [w.state?.fulfillment.warehouses, w.state?.fulfillment.warehouses.length]);
   const selectedCredit = read && !w.loading && w.route.section?.startsWith('credit:') && rows.some(row => row.id === w.route.id) ? (w.platform?.credits ?? []).find(note => note.id === w.route.section!.slice(7) && note.claimId === w.route.id) : undefined;
@@ -103,7 +134,7 @@ export function ClaimsPage() {
       fields: [
         platformField('kind', '处置方式', 'select', { options: [{ value: 'Allowance', label: '折让' }, { value: 'ReturnRefund', label: '退货退款' }, { value: 'Replace', label: '换货补发' }, { value: 'Repair', label: '返修' }] }),
         platformField('amount', '补偿金额', 'number', { required: true, min: 0.01, step: '0.01', when: { key: 'kind', values: ['Allowance', 'ReturnRefund'] } }),
-        platformField('sourceKey', '来源商品', 'select', { required: true, when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] }, options: [{ value: '', label: '请选择商品' }, ...sources.map(source => ({ value: key(source), label: source.style + ' · ' + source.name + ' · ' + sourceBranchLabel(source) }))] }),
+        platformField('sourceKey', '来源商品', 'select', { required: true, when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] }, options: [{ value: '', label: '请选择商品' }, ...sources.map(source => ({ value: key(source), label: source.style + ' · ' + source.name + ' · ' + sourceBranchLabel(source), preserveLabel: true }))] }),
         platformField('quantity', '数量', 'number', { required: true, min: 0.0001, step: '0.0001', when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] } }),
         platformField('returnDisposition', '退回去向', 'select', { required: true, when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] }, optionsOf: v => [{ value: '', label: '请选择去向' }, ...allowedClaimReturnDispositions(platformStr(v, 'kind') as PlatformClaimDisposition['kind']).map(value => ({ value, label: returnDispositionLabel[value] }))] }),
         platformField('basis', '处置依据', 'textarea'), evidence,
@@ -121,7 +152,7 @@ export function ClaimsPage() {
       submit: v => {
         const kind = platformStr(v, 'kind') as PlatformClaimDisposition['kind'], selected = sources.find(source => key(source) === platformStr(v, 'sourceKey'));
         if (kind !== 'Allowance' && !selected) throw new Error('请选择准确来源商品');
-        const fileIds = editing && previous ? [...new Set([...previous.fileIds.slice(1), ...ids(v)])] : ids(v), payload = { kind, amount: ['Allowance', 'ReturnRefund'].includes(kind) ? platformNum(v, 'amount') : 0, quantity: kind === 'Allowance' ? 0 : platformNum(v, 'quantity'), unit: kind === 'Allowance' ? '' : selected!.unit, ...(kind !== 'Allowance' ? { sourceLineId: selected!.lineId, sourceProductionId: selected!.productionId } : {}), returnDisposition: (kind === 'Allowance' ? '' : platformStr(v, 'returnDisposition')) as PlatformClaimDisposition['returnDisposition'], basis: platformStr(v, 'basis'), fileIds };
+        const fileIds = previous ? [...new Set([...previous.fileIds.slice(1), ...ids(v)])] : ids(v), payload = { kind, amount: ['Allowance', 'ReturnRefund'].includes(kind) ? platformNum(v, 'amount') : 0, quantity: kind === 'Allowance' ? 0 : platformNum(v, 'quantity'), unit: kind === 'Allowance' ? '' : selected!.unit, ...(kind !== 'Allowance' ? { sourceLineId: selected!.lineId, sourceProductionId: selected!.productionId } : {}), returnDisposition: (kind === 'Allowance' ? '' : platformStr(v, 'returnDisposition')) as PlatformClaimDisposition['returnDisposition'], basis: platformStr(v, 'basis'), fileIds };
         return editing ? runWithRevision({ type: 'platform.claim.updateDraft', payload: { id: previous!.id, ...payload } }, openRevision) : runWithRevision({ type: 'platform.claim.disposition', payload: { claimId: claim.id, revisesId: previous?.id, ...payload } }, openRevision);
       },
     });
@@ -132,7 +163,7 @@ export function ClaimsPage() {
       openDialog({ title: '生成履行单据', submitLabel: '确认提交', fields: [], initialValues: {}, submit: () => runWithRevision({ type: 'platform.claim.execute', payload: { id: d.id } }, openRevision) });
       return;
     }
-    openEditor({ title: '生成退货单', fields: [platformField('warehouseId', '收货仓库', 'select', { options: warehouses.map(row => ({ value: row.id, label: row.code + ' · ' + row.name })) })], initialValues: { warehouseId: '' }, submit: v => runWithRevision({ type: 'platform.claim.execute', payload: { id: d.id, warehouseId: platformStr(v, 'warehouseId') } }, openRevision) });
+    openEditor({ title: '生成退货单', fields: [platformField('warehouseId', '收货仓库', 'select', { options: warehouses.map(row => ({ value: row.id, label: row.code + ' · ' + row.name, preserveLabel: true })) })], initialValues: { warehouseId: '' }, submit: v => runWithRevision({ type: 'platform.claim.execute', payload: { id: d.id, warehouseId: platformStr(v, 'warehouseId') } }, openRevision) });
   };
   const openPayablesForClaim = (recovery: ClaimRecovery) => {
     if (!w.state) return;
@@ -156,7 +187,7 @@ export function ClaimsPage() {
               .filter(i => isRecognizedMistInvoice(i) && i.currency === n.currency && mistInvoiceCustomerId(w.state!, i) === n.customerId && i.open > 0)
               .map(i => {
                 const sourceTag = i.opening ? uiText('期初应收') : i.sampleRequestId ? uiText('样品费') : i.devId ? uiText('开发费用') : '';
-                return { value: i.id, label: `${i.code}${sourceTag ? ' · ' + sourceTag : ''} · ${uiText('未收 ')}${platformMoney(i.open)}` };
+                return { value: i.id, label: `${i.code}${sourceTag ? ' · ' + sourceTag : ''} · ${uiText('未收 ')}${platformMoney(i.open)}`, preserveLabel: true };
               }),
           }),
           platformField('amount', '抵扣金额', 'number', { min: 0.01, max: platformCreditRemaining(w.state!, n.id), step: '0.01' }),

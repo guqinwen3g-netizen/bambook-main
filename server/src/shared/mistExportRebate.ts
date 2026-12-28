@@ -535,17 +535,23 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
     const curReturnedQty = subQty(curGrossQty, curQty);
     if (curReturnedQty > 0) hasReturnDeduction = true;
     if (curQty <= 0) hasExcludedBillLine = true;
+    const isMaterialPurchase = purchase?.kind === 'material';
+    const orderLine = lineId ? root.orderLines.find(ol => ol.id === lineId) : undefined;
+    const orderLineQty = orderLine ? requireNonNegativeFinite(orderLine.qty, '订单条目数量') : 0;
     const effectivePurchaseQty = effectivePurchaseQtyOf(purchase);
-    if (curQty > 0 && effectivePurchaseQty > 0 && curQty < effectivePurchaseQty) {
+    // 材料采购（成衣 CMT 面辅料按米/套、面料坯布含染整损耗或纱线按公斤）与订单出口成品计量口径不同，按来源订单条目数量衡量出口进度，避免首票超报或整票截留合法退税。
+    const exportBasisQty = isMaterialPurchase && orderLineQty > 0 ? orderLineQty : effectivePurchaseQty;
+    if (curQty > 0 && exportBasisQty > 0 && qtyToMicros(curQty) < qtyToMicros(exportBasisQty)) {
       hasPartialPurchaseShipment = true;
     }
-    if (!branchFilter && curQty > 0 && totalActivePurchaseQtyOnLine > 0 && qtyToMicros(curQty) < qtyToMicros(totalActivePurchaseQtyOnLine)) {
+    if (!branchFilter && !isMaterialPurchase && curQty > 0 && totalActivePurchaseQtyOnLine > 0 && qtyToMicros(curQty) < qtyToMicros(totalActivePurchaseQtyOnLine)) {
       hasPartialPurchaseShipment = true;
     }
     return {
       line,
       index: i,
       purchase,
+      isMaterialPurchase,
       lineId,
       linkedBranchIds,
       branchFilter,
@@ -558,6 +564,7 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
       curQty,
       curReturnedQty,
       effectivePurchaseQty,
+      exportBasisQty,
     };
   });
 
@@ -566,7 +573,7 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
     if (
       info.curQty > 0 && (
         info.hasAmbiguousMultiContract
-        || (!info.branchFilter && info.activePurchaseCount > 1 && qtyToMicros(info.curQty) < qtyToMicros(info.totalActivePurchaseQtyOnLine))
+        || (!info.branchFilter && !info.isMaterialPurchase && info.activePurchaseCount > 1 && qtyToMicros(info.curQty) < qtyToMicros(info.totalActivePurchaseQtyOnLine))
       )
     ) {
       blockers.push(`专票 ${bill.invoiceNo}：订单条目存在多张有效采购合同且缺少出运分支关联（productionId），无法核验对应出口数量，请补录生产分支关联后再申报`);
@@ -601,8 +608,8 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
     const allGrossShippedQty = sumQty(info.batchShipments.map(s => shipmentLineQty(s, info.lineId, info.branchFilter)));
     const batchNetQtys = info.batchShipments.map(s => netShipmentLineQty(root, s, info.lineId, info.branchFilter));
     const allNetShippedQty = sumQty(batchNetQtys);
-    const purchaseQty = info.effectivePurchaseQty;
-    const denominator = Math.max(purchaseQty, allGrossShippedQty);
+    const basisQty = info.exportBasisQty;
+    const denominator = Math.max(basisQty, allGrossShippedQty);
 
     if (lineKey && !seenLineKeys.has(lineKey)) {
       seenLineKeys.add(lineKey);

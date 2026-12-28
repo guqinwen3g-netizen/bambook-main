@@ -616,7 +616,7 @@ export function ProcurementPage() {
   };
   const sendWarehouseSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
-    const warehouses = (state?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({ value: w.id, label: `${w.code} · ${w.name}` }));
+    const warehouses = (state?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({ value: w.id, label: `${w.code} · ${w.name}`, preserveLabel: true }));
     return {
       title: '发往仓库', submitLabel: '确认发往仓库',
       fields: [
@@ -634,19 +634,19 @@ export function ProcurementPage() {
     const linked = scopedTargets!==undefined || !!state && materialDeliveryRequired(state, p.id), targets = (scopedTargets??(linked?materialDeliveryTargets(state!,p.id):[])).map(target=>target.blocker?{...target,label:`${target.label} · ${target.blocker}`} : target);
     // Dyed/finished fabric is physical goods: it can enter our warehouse or go straight on; garment processing stays a service handover.
     const fabricProcessing = p.kind === 'processing' && p.domain === 'fabric';
-    const warehouses = (state?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({ value: w.id, label: `${w.code} · ${w.name}` })), inWarehouse = { key: 'destination', values: ['warehouse'] };
+    const warehouses = (state?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({ value: w.id, label: `${w.code} · ${w.name}`, preserveLabel: true })), inWarehouse = { key: 'destination', values: ['warehouse'] };
     const pendingTransfers = (p.warehouseTransfers || []).flatMap(t => {
       const used = (state?.fulfillment.receipts || []).filter(r => r.purchaseId === p.id && !r.reversed && r.factoryTransferId === t.id).reduce((n, r) => round(n + r.quantity + r.rejected), 0);
       const left = round(t.quantity - used);
       if (left <= 0) return [];
       const wh = state?.fulfillment.warehouses.find(w => w.id === t.warehouseId)?.name || t.warehouseId;
-      return [{ value: t.id, label: `${wh} · 在途 ${left} ${p.unit} · ${t.evidence}`, warehouseId: t.warehouseId, left }];
+      return [{ value: t.id, label: `${wh} · ${uiText('在途')} ${left} ${uiUnit(p.unit)} · ${t.evidence}`, preserveLabel: true, warehouseId: t.warehouseId, left }];
     });
     const destinations = p.kind === 'processing' && !fabricProcessing ? [{ value: 'supplier', label: '加工服务交付' }, { value: 'warehouse', label: '成品入我方仓库' }] : [{ value: 'warehouse', label: '入我方仓库' }, { value: 'supplier', label: fabricProcessing && !linked ? '加工厂直送客户或指定地点' : p.kind === 'finished' && !linked ? '工厂或指定地点交接' : fabricProcessing ? '直送下一道加工厂' : '供应商直送加工方' }];
     return { title: p.kind === 'processing' ? '登记加工回交' : p.kind === 'finished' && !linked ? '登记成品交接' : '登记收料', submitLabel: '登记本次交付',
       issue:values=>text(values,'destination')==='supplier'?targets.find(target=>target.value===text(values,'targetProductionId'))?.blocker||'':'',
       fields: [field('quantity', uiUnit(p.unit) ? `接收数量（${uiUnit(p.unit)}）` : '接收数量', 'number'), field('rejected', uiUnit(p.unit) ? `拒收数量（${uiUnit(p.unit)}）` : '拒收数量', 'number'), field('destination', '交付路径', 'select', true, destinations), ...(linked ? [field('targetProductionId', '直送加工单', 'select', false, [emptyOption, ...targets])] : []),
-        ...(pendingTransfers.length ? [{ ...field('factoryTransferId', '对应工厂发仓在途', 'select', false, [emptyOption, ...pendingTransfers.map(t => ({ value: t.value, label: t.label }))]), when: inWarehouse }] : []),
+        ...(pendingTransfers.length ? [{ ...field('factoryTransferId', '对应工厂发仓在途', 'select', false, [emptyOption, ...pendingTransfers.map(t => ({ value: t.value, label: t.label, preserveLabel: true }))]), when: inWarehouse }] : []),
         ...(warehouses.length ? [{ ...field('warehouseId', '入库仓库', 'select', true, [emptyOption, ...warehouses]), when: inWarehouse }] : []), field('location', '实际交接地点'), field('date', '实际交付日', 'date'),
         ...(p.domain === 'fabric' ? [{ ...field('dyeLot', '缸号', 'text', false), when: inWarehouse }, { ...field('shade', '色号', 'text', false), when: inWarehouse }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: inWarehouse }] : []),
         field('evidence', '点数与交接依据', 'textarea'), field('files', '送货单 / 码单', 'files', false),
@@ -657,6 +657,17 @@ export function ProcurementPage() {
           const found = state?.fulfillment.warehouses.find(w => w.id === id);
           return found ? found.name : '';
         };
+        if (key === 'factoryTransferId') {
+          const transfer = pendingTransfers.find(item => item.value === String(value || ''));
+          if (transfer) {
+            return {
+              warehouseId: transfer.warehouseId,
+              location: warehouseName(transfer.warehouseId) || p.destination || '',
+              quantity: transfer.left,
+            };
+          }
+          return {};
+        }
         if (key === 'destination') {
           if (value === 'warehouse') {
             const wh = warehouseName(String(all.warehouseId || '')) || (warehouses.length === 1 ? warehouseName(warehouses[0].value) : '');
@@ -977,10 +988,12 @@ export function ProcurementPage() {
 
 /** Greige accepted at the dyer against processed fabric returned: the dyer is paid on output, loss is checked against the agreed rate. */
 function FabricStageBalancePanel({ balance: b, canSeePrice }: { balance: FabricStageBalance; canSeePrice: boolean }) {
-  const qty = (n: number | null) => n === null ? '—' : `${n} ${b.unit}`;
+  const locale = useInterfaceLanguage();
+  const unitLabel = uiUnit(b.unit);
+  const qty = (n: number | null) => n === null ? '—' : `${n} ${unitLabel}`.trim();
   const loss = b.lossPercent === null ? '—' : `${b.lossPercent}%`;
   return <DetailBlock title={uiText('投入与产出')}>
-    {b.input === null && <Banner variant="notice" tone="warn" title={ui`来料数量无法折算为${b.unit}`} preserveTitle>{uiText('来料单须按米、码或公斤计量')}</Banner>}
+    {b.input === null && <Banner variant="notice" tone="warn" title={ui`来料数量无法折算为${unitLabel}`} preserveTitle>{uiText('来料单须按米、码或公斤计量')}</Banner>}
     {b.outputExceedsInput && <Banner variant="notice" tone="warn" title={uiText('回交多于投入来料')}>{uiText('核对点收和回交数量')}</Banner>}
     {b.overAllowance && <Banner variant="notice" tone="warn" title={uiText('损耗超出约定')} preserveText>{ui`实际 ${loss}，约定 ${b.agreedLossPercent}%`}</Banner>}
     <Facts cols={2} items={[
@@ -988,14 +1001,14 @@ function FabricStageBalancePanel({ balance: b, canSeePrice }: { balance: FabricS
       { label: '回交成品', value: qty(b.output) },
       { label: '实际损耗', value: loss },
       { label: '约定损耗', value: b.agreedLossPercent === undefined ? uiText('未约定') : `${b.agreedLossPercent}%` },
-      ...(b.plannedInput !== null ? [{ label: '按约定应投来料', value: b.input !== null && b.input < b.plannedInput ? `${qty(b.plannedInput)}（当前已投 ${qty(b.input)}，尚差 ${qty(round(b.plannedInput - b.input))}）` : qty(b.plannedInput) }] : []),
-      ...(b.lossCost && canSeePrice ? [{ label: '损耗货值', value: `${b.lossCost.amount.toLocaleString()} ${b.lossCost.currency}` }, ...(b.lossCost.overAmount > 0 ? [{ label: '超耗扣款建议', value: `${b.lossCost.overAmount.toLocaleString()} ${b.lossCost.currency}（${b.lossCost.overQuantity} ${b.unit} · 按实投 × (实耗% − 约定损耗%)）` }] : [])] : []),
+      ...(b.plannedInput !== null ? [{ label: '按约定应投来料', value: b.input !== null && b.input < b.plannedInput ? (locale === 'en-US' ? `${qty(b.plannedInput)} (${uiText('当前已投')} ${qty(b.input)}, ${uiText('尚差')} ${qty(round(b.plannedInput - b.input))})` : `${qty(b.plannedInput)}（当前已投 ${qty(b.input)}，尚差 ${qty(round(b.plannedInput - b.input))}）`) : qty(b.plannedInput) }] : []),
+      ...(b.lossCost && canSeePrice ? [{ label: '损耗货值', value: `${b.lossCost.amount.toLocaleString()} ${b.lossCost.currency}` }, ...(b.lossCost.overAmount > 0 ? [{ label: '超耗扣款建议', value: locale === 'en-US' ? `${b.lossCost.overAmount.toLocaleString()} ${b.lossCost.currency} (${b.lossCost.overQuantity} ${unitLabel} · ${uiText('按实投 × (实耗% − 约定损耗%)')})` : `${b.lossCost.overAmount.toLocaleString()} ${b.lossCost.currency}（${b.lossCost.overQuantity} ${unitLabel} · 按实投 × (实耗% − 约定损耗%)）` }] : [])] : []),
     ]} />
     {b.inputs.length > 0 && <DataTable ariaLabel={uiText('投入来料')} rows={b.inputs} rowKey={row => row.purchaseId} columns={[
       { key: 'code', header: '来料单', render: row => <Mono preserve>{row.code}</Mono> },
       { key: 'supplier', header: '供应商', hideOnMobile: true, preserveCell: true, render: row => row.supplier },
-      { key: 'accepted', header: '已点收', align: 'right', render: row => `${row.accepted} ${uiText(row.unit)}` },
-      { key: 'converted', header: ui`折合${b.unit}`, align: 'right', render: row => row.converted === null ? '—' : `${row.converted} ${uiText(b.unit)}` },
+      { key: 'accepted', header: '已点收', align: 'right', render: row => `${row.accepted} ${uiUnit(row.unit)}`.trim() },
+      { key: 'converted', header: ui`折合${unitLabel}`, align: 'right', render: row => row.converted === null ? '—' : `${row.converted} ${unitLabel}`.trim() },
     ]} />}
   </DetailBlock>;
 }
@@ -1237,14 +1250,14 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     {!!p.warehouseTransfers?.length && <DetailBlock title={uiText('发往仓库在途')}>
       <DataTable ariaLabel={ui`${p.code} 发往仓库在途`} rows={p.warehouseTransfers} rowKey={t => t.id} columns={[
         { key: 'wh', header: '目标仓库', preserveCell: true, render: t => state.fulfillment.warehouses.find(w => w.id === t.warehouseId)?.name || t.warehouseId },
-        { key: 'qty', header: '发往 / 已收', align: 'right', render: t => { const got = activeReceipts.filter(r => r.factoryTransferId === t.id).reduce((n, r) => round(n + r.quantity + r.rejected), 0); return `${t.quantity} / ${got} ${p.unit}`; } },
+        { key: 'qty', header: '发往 / 已收', align: 'right', render: t => { const got = activeReceipts.filter(r => r.factoryTransferId === t.id).reduce((n, r) => round(n + r.quantity + r.rejected), 0); return `${t.quantity} / ${got} ${uiUnit(p.unit)}`.trim(); } },
         { key: 'evidence', header: '依据', hideOnMobile: true, preserveCell: true, render: t => t.evidence },
       ]} />
     </DetailBlock>}
     <DetailBlock title={uiText(processing ? '回交记录' : '交付记录')}>
       {receipts.length ? <DataTable ariaLabel={ui`${p.code} 交付记录`} rows={receipts} rowKey={receipt => receipt.id} columns={[
         { key: 'date', header: '日期', render: receipt => receipt.date },
-        { key: 'qty', header: '实收 / 拒收', align: 'right', render: receipt => receipt.reversed ? <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6 }}><span className="mist-muted">{`${receipt.quantity} / ${receipt.rejected} ${p.unit}`}</span><Pill tone="neutral">{uiText('已冲回')}</Pill></span> : `${receipt.quantity} / ${receipt.rejected} ${p.unit}` },
+        { key: 'qty', header: '实收 / 拒收', align: 'right', render: receipt => receipt.reversed ? <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6 }}><span className="mist-muted">{`${receipt.quantity} / ${receipt.rejected} ${uiUnit(p.unit)}`.trim()}</span><Pill tone="neutral">{uiText('已冲回')}</Pill></span> : `${receipt.quantity} / ${receipt.rejected} ${uiUnit(p.unit)}`.trim() },
         { key: 'loc', header: '实际地点', hideOnMobile: true, render: receipt => {
           const prefix = uiText(receipt.destination === 'warehouse' ? '入库' : processing ? '加工交付' : p.kind === 'finished' && !materialDeliveryRequired(state, p.id) ? '工厂或指定地点交接' : '直送加工方');
           const loc = receipt.location?.trim();

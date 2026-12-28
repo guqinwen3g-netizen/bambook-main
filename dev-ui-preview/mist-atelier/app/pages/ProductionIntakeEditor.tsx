@@ -3,7 +3,7 @@ import React from 'react';
 import { BackLink, Banner, Button, Card, Checkbox, Field, FormFooter, FormGrid, FormSection, KeyValue, MistPage, PageHeader, Select, TextArea, TextInput, VerticalSteps, useToast } from '../../../../components/mist';
 import { OBSERVED_PRODUCTION_STAGES, observedProductionStages, productionIntake, productionObservation, type ProductionObservationInput } from '../../../../server/src/shared/mistProductionIntake';
 import { stableJson } from '../../../../server/src/shared/stableJson';
-import { uiText } from '../../../../services/interfaceLanguage';
+import { uiText, uiUnit } from '../../../../services/interfaceLanguage';
 import { businessToday } from '../runtime/businessClock';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
@@ -24,7 +24,9 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const previous = workspace.state && (productionObservation(workspace.state, productionId) || productionIntake(workspace.state, productionId)?.snapshot);
   const branch=workspace.state?.productions.find(p=>p.id===productionId),order=workspace.state?.orders.find(o=>o.id===branch?.orderId);
   const unit=workspace.state?.orderLines.find(line=>line.id===branch?.lineId&&line.orderId===branch?.orderId)?.unit||'';
-  const quantityLabel=uiText('本工序已完成数量')+'（'+uiText(unit||'单位未记录')+'）';
+  const unitDisplay = uiUnit(unit);
+  const isGarment = order?.type === 'garment';
+  const quantityLabel=uiText('本工序已完成数量')+'（'+(unitDisplay||uiText('单位未记录'))+'）';
   const labels=observedProductionStages(order?.type);
   const existingFiles=(order?.fileIds||[]).flatMap(id=>{const file=workspace.state?.files.find(f=>f.id===id);return file?[file]:[];});
   const [values, setValues] = React.useState<IntakeValues>(() => ({ asOf: businessToday(), startedOn: previous?.startedOn || '', stage: '', percent: '', quantity: '', sourceName: '', evidence: '' }));
@@ -125,7 +127,13 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const change = (key: keyof typeof values, value: string) => { setValues(v => ({ ...v, [key]: value })); setFailure(''); };
   const validateProgress = () => {
     if (!values.asOf) return '请填写进度截至日';
+    if (values.startedOn && values.startedOn > values.asOf) return '实际开产日不能晚于进度截至日';
     if (values.percent !== '' && (!Number.isFinite(Number(values.percent)) || Number(values.percent) < 0 || Number(values.percent) > 100)) return '工厂进度须在0至100之间';
+    if (values.quantity !== '') {
+      const q = Number(values.quantity);
+      if (!Number.isFinite(q) || q < 0 || (branch && q > branch.qty) || Math.abs(q * 10000 - Math.round(q * 10000)) > 0.00001) return '本工序数量须在分支计划范围内';
+      if (isGarment && !Number.isSafeInteger(q)) return '成衣本工序数量须为整数';
+    }
     return '';
   };
   const save = async () => {
@@ -176,19 +184,19 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     {failure && presentedError!==failure && <FailureNotice title={'未能保存'} detail={failure} />}
     {(workspace.pending || workspace.pendingCreate) && <Banner tone="warn" title={uiText('请先核对上次操作')} actions={<Button disabled={busy || workspace.saving} onClick={()=>void recover()}>{uiText('核对原请求')}</Button>} />}
     <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText('第 ')+(step+1)+uiText(' 步')+' · '+uiText(['生产事实','来源依据','确认'][step])} tabIndex={-1}><VerticalSteps current={String(step)} onSelect={id => { if (!blocked && Number(id) < step) setStep(Number(id)); }} steps={[{ id: '0', label: '生产事实', done: step > 0 }, { id: '1', label: '来源依据', done: step > 1 }, { id: '2', label: '确认' }]} /><Card>
-      <FormSection title={uiText(['生产事实','来源依据','确认'][step])}>{step === 2 ? <><KeyValue items={[{label:'生产单',value:branch?.code||''},{label:'工厂',value:branch?.factory||''},{label:'计划数量',value:branch?`${branch.qty} ${unit}`:''},{label:'进度截至日',value:values.asOf},{label:'实际开产日',value:values.startedOn||'待核'},{label:'实际工序',value:values.stage?labels[values.stage as keyof typeof OBSERVED_PRODUCTION_STAGES]:'待核'},{label:'工厂进度',value:values.percent===''?'待核':values.percent+'%'},{label:'本工序已完成数量',value:values.quantity?`${values.quantity} ${unit}`:'待核'},{label:'资料来源',value:values.sourceName},{label:'事实依据',value:values.evidence}]}/><RecordFiles ids={fileIds}/></> : step === 0 ? <FormGrid>
+      <FormSection title={uiText(['生产事实','来源依据','确认'][step])}>{step === 2 ? <><KeyValue items={[{label:'生产单',value:branch?.code||''},{label:'工厂',value:branch?.factory||''},{label:'计划数量',value:branch?`${branch.qty}${unitDisplay ? ` ${unitDisplay}` : ''}`:''},{label:'进度截至日',value:values.asOf},{label:'实际开产日',value:values.startedOn||uiText('待核')},{label:'实际工序',value:values.stage?uiText(labels[values.stage as keyof typeof OBSERVED_PRODUCTION_STAGES]):uiText('待核')},{label:'工厂进度',value:values.percent===''?uiText('待核'):values.percent+'%'},{label:'本工序已完成数量',value:values.quantity?`${values.quantity}${unitDisplay ? ` ${unitDisplay}` : ''}`:uiText('待核')},{label:'资料来源',value:values.sourceName},{label:'事实依据',value:values.evidence}]}/><RecordFiles ids={fileIds}/></> : step === 0 ? <FormGrid>
         <Field label={uiText('进度截至日')} required><TextInput aria-label={uiText('进度截至日')} type="date" value={values.asOf} disabled={blocked} onChange={e => change('asOf', e.target.value)} /></Field>
         <Field label={uiText('实际开产日')}><TextInput aria-label={uiText('实际开产日')} type="date" value={values.startedOn} disabled={blocked} onChange={e => change('startedOn', e.target.value)} /></Field>
         <Field label={uiText('实际工序')}><Select aria-label={uiText('实际工序')} value={values.stage} disabled={blocked} options={[{ value: '', label: '待核' }, ...Object.entries(labels).map(([value, label]) => ({ value, label }))]} onChange={e => change('stage', e.target.value)} /></Field>
         <Field label={uiText('工厂进度（%）')}><TextInput aria-label={uiText('工厂进度（%）')} type="number" min={0} max={100} value={values.percent} placeholder={uiText('待核')} disabled={blocked} onChange={e => change('percent', e.target.value)} /></Field>
-        <Field label={quantityLabel}><TextInput aria-label={quantityLabel} type="number" min={0} step="0.0001" value={values.quantity} placeholder={uiText('待核')} disabled={blocked} onChange={e => change('quantity', e.target.value)} /></Field>
+        <Field label={quantityLabel}><TextInput aria-label={quantityLabel} type="number" min={0} step={isGarment ? '1' : '0.0001'} value={values.quantity} placeholder={uiText('待核')} disabled={blocked} onChange={e => change('quantity', e.target.value)} /></Field>
       </FormGrid> : <FormGrid>
         <Field label={uiText('资料来源')} required full><TextInput aria-label={uiText('资料来源')} value={values.sourceName} disabled={blocked} onChange={e => change('sourceName', e.target.value)} /></Field>
         <Field label={uiText('事实依据')} required full><TextArea aria-label={uiText('事实依据')} value={values.evidence} disabled={blocked} onChange={e => change('evidence', e.target.value)} /></Field>
         {!!existingFiles.length&&<div className="mist-field" data-full role="group" aria-label={uiText('订单已有资料')}><span className="mist-field-label">{uiText('订单已有资料')}</span><div className="mist-col">{existingFiles.map(file=><Checkbox key={file.id} label={file.name} preserveLabel checked={fileIds.includes(file.id)} disabled={blocked} onChange={checked=>setFileIds(ids=>checked?[...new Set([...ids,file.id])]:ids.filter(id=>id!==file.id))}/>)}</div></div>}
         <div className="mist-field" data-full role="group" aria-label={uiText('原始凭据')}><span className="mist-field-label">{uiText('原始凭据')}</span><DraftFiles ids={fileIds} onChange={ids => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setFileIds(ids); }} disabled={blocked} onBusyChange={next => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setUploading(next); }} hint={uiText("上传原始凭据")} /></div>
       </FormGrid>}</FormSection>
-      <FormFooter><Button disabled={blocked} onClick={requestClose}>{uiText('取消')}</Button><span className="mist-spacer" />{step > 0 && <Button disabled={blocked} onClick={() => setStep(step-1)}>{uiText('上一步')}</Button>}{step < 2 ? <Button variant="primary" disabled={blocked} onClick={() => { const error = validateProgress()||(step===1&&(!values.sourceName.trim()||!values.evidence.trim())?'请填写资料来源和事实依据':''); if (error) setFailure(error); else setStep(step+1); }}>{uiText('下一步')}</Button> : <Button variant="primary" disabled={blocked} loading={busy} onClick={() => void save()}>{uiText(initial ? '提交承接' : '保存实际进度')}</Button>}</FormFooter>
+      <FormFooter><Button disabled={busy || uploading} onClick={requestClose}>{uiText(workspace.pending || workspace.pendingCreate ? '关闭' : '取消')}</Button><span className="mist-spacer" />{step > 0 && <Button disabled={blocked} onClick={() => setStep(step-1)}>{uiText('上一步')}</Button>}{step < 2 ? <Button variant="primary" disabled={blocked} onClick={() => { const error = validateProgress()||(step===1&&(!values.sourceName.trim()||!values.evidence.trim())?'请填写资料来源和事实依据':''); if (error) setFailure(error); else setStep(step+1); }}>{uiText('下一步')}</Button> : <Button variant="primary" disabled={blocked} loading={busy} onClick={() => void save()}>{uiText(initial ? '提交承接' : '保存实际进度')}</Button>}</FormFooter>
     </Card></div>
     {unsaved.dialog}
   </MistPage>;

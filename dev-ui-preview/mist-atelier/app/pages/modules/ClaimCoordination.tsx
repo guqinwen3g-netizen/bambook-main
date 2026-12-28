@@ -191,7 +191,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   const switchToPayment = (r: ClaimRecovery) => {
     const ded = deducted(r), rem = safeRemainingMinor(r);
     openLockedEditor(submit => ({
-      title: '改为工厂付款', description: `已扣 ${ded === null ? '—' : money(ded, r.currency)} · 待收 ${rem === null ? '—' : money(rem / 100, r.currency)}`,
+      title: '改为工厂付款', description: `${uiText('已扣')} ${ded === null ? '—' : money(ded, r.currency)} · ${uiText('待收')} ${rem === null ? '—' : money(rem / 100, r.currency)}`, preserveDescription: true,
       fields: [f('reason', '变更依据', 'textarea')], initialValues: { reason: '' }, submitLabel: '确认改为工厂付款',
       submit: v => submit({ type: 'platform.claim.recovery.method', payload: { id: r.id, method: 'payment', reason: s(v, 'reason') } } as PlatformCommand),
     }));
@@ -218,15 +218,15 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
         return [];
       }
     });
-    openLockedEditor(submit => ({title:cash?'对应工厂到账':'落实补偿',description:r.supplierName+' · 待落实 '+money(left,r.currency),
-      fields:cash?[f('receiptId','对应到账','select',{options:[{value:'',label:eligibleReceipts.length?'请选择':'暂无可对应到账'},...eligibleReceipts.map(({row,limit})=>({value:row.id,label:row.code+' · '+row.payer+' · '+money(limit,row.currency)}))]}),f('amount','本次对应金额','number',{min:0.01,max:left,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,max:left,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
+    openLockedEditor(submit => ({title:cash?'对应工厂到账':'落实补偿',description:`${r.supplierName} · ${uiText('待落实')} ${money(left,r.currency)}`,preserveDescription:true,
+      fields:cash?[f('receiptId','对应到账','select',{options:[{value:'',label:eligibleReceipts.length?'请选择':'暂无可对应到账'},...eligibleReceipts.map(({row,limit})=>({value:row.id,label:row.code+' · '+row.payer+' · '+money(limit,row.currency),preserveLabel:true}))]}),f('amount','本次对应金额','number',{min:0.01,max:left,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,max:left,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
       initialValues:(cash?{receiptId:'',amount:'',payerBasis:''}:{amount:'',date:platformBusinessDate(businessNow()),reference:''}) as ModuleValues,submitLabel:cash?'确认对应':'确认落实',
       submit:v=>cash?submit({type:'platform.claim.recovery.receipt.allocate',payload:{id:r.id,receiptId:s(v,'receiptId'),amount:n(v,'amount'),...(s(v,'payerBasis')?{payerBasis:s(v,'payerBasis')}: {})}}):submit({type:'platform.claim.recovery.settle',payload:{id:r.id,amount:n(v,'amount'),date:s(v,'date'),reference:s(v,'reference')}}),
     }));
   };
-  const reverse=(r:ClaimRecovery,entry:ClaimRecoverySettlement)=>openLockedEditor(submit=>({title:'冲回对应',description:(entry.receiptCode||entry.reference)+' · '+money(entry.amount,entry.currency),fields:[f('reason','冲回原因','textarea')],initialValues:{reason:''},submitLabel:'确认冲回',submit:v=>submit({type:'platform.claim.recovery.settlement.reverse',payload:{id:r.id,settlementId:entry.id,reason:s(v,'reason')}})}));
+  const reverse=(r:ClaimRecovery,entry:ClaimRecoverySettlement)=>openLockedEditor(submit=>({title:'冲回对应',description:(entry.receiptCode||entry.reference)+' · '+money(entry.amount,entry.currency),preserveDescription:true,fields:[f('reason','冲回原因','textarea')],initialValues:{reason:''},submitLabel:'确认冲回',submit:v=>submit({type:'platform.claim.recovery.settlement.reverse',payload:{id:r.id,settlementId:entry.id,reason:s(v,'reason')}})}));
   const withdraw = (r: ClaimRecovery) => openLockedEditor(submit => ({
-    title: '撤回追偿', description: r.supplierName + ' · ' + money(r.requested, r.currency), fields: [f('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submitLabel: '撤回',
+    title: '撤回追偿', description: r.supplierName + ' · ' + money(r.requested, r.currency), preserveDescription: true, fields: [f('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submitLabel: '撤回',
     submit: v => submit({ type: 'platform.claim.recovery.withdraw', payload: { id: r.id, reason: s(v, 'reason') } } as PlatformCommand),
   }));
   const waive = (r: ClaimRecovery) => openLockedEditor(submit => ({

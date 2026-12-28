@@ -86,6 +86,12 @@ export function purchaseTransferBlocker(root: MistState, po: FulfillmentPurchase
   if (hasMaterialAtFactory(root, po.id)) return '已有物料交给该加工分支，请先按原交接退回';
   if (po.state !== 'approved') return po.state === 'cancelled' ? `${po.code} 已取消` : `${po.code} 尚未批准；草稿或退回的单据直接改供应商后重新提交即可`;
   if ((root.fulfillment?.receipts || []).some(r => r.purchaseId === po.id && !r.reversed)) return `${po.code} 已有收货，不能整单转移；请按实收结算，剩余数量另行询价建单`;
+  const branchIds = new Set(root.productions.filter(branch => branch.sourcePurchaseId === po.id).map(branch => branch.id));
+  if ((root.fulfillment?.productionFacts || []).some(fact => branchIds.has(fact.productionId) && fact.completion)) return `${po.code} 已有最终完工记录，不能整单转移`;
+  if ((root.fulfillment?.productionFacts || []).some(fact => branchIds.has(fact.productionId) && fact.intakes?.some(r => r.status === 'pending'))) return `${po.code} 关联的生产分支有待审批的在制承接，请先处理后再转移`;
+  if (branchIds.size > 0 && (root.fulfillment?.shippingPlans || []).some(sp => sp.state === 'planned' && sp.lines.some(l => !!l.productionId && branchIds.has(l.productionId)))) return `${po.code} 关联的生产分支已有待转出运计划，请先调整或取消后再转移`;
+  if (branchIds.size > 0 && (root.fulfillment?.shipments || []).some(sh => sh.state !== 'cancelled' && sh.lines.some(l => !!l.productionId && branchIds.has(l.productionId)))) return `${po.code} 关联的生产分支已有未取消出运单，不能整单转移`;
+  if ((root.fulfillment?.qcTasks || []).some(t => (t.dispositions || []).some(d => d.kind === 'chargeback' && d.purchaseId === po.id) && !(root.payables?.settlements || []).some(st => st.state === 'confirmed' && st.disputes.some(dis => dis.qcDispositionId && (t.dispositions || []).some(d => d.id === dis.qcDispositionId && d.purchaseId === po.id))))) return `${po.code} 有未结 QC 质量扣款，请先完成结算或处置后再转移`;
   return '';
 }
 const find = (root: Root, id: unknown) => readRfqs(root).find(r => r.id === id) || fail('询价单不存在', 'NOT_FOUND');

@@ -41,10 +41,22 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, failure, 
   const dirty = currentSnapshot !== initialSnapshotRef.current;
   const unsaved = useUnsavedGuard({ dirty });
   const submittedRef = React.useRef(false);
+  const submitLockRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+  const busyRef = React.useRef(busy);
+  busyRef.current = busy;
   const prevBusyRef = React.useRef(busy);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submitLockRef.current = false;
+    };
+  }, []);
   React.useEffect(() => {
     if (prevBusyRef.current && !busy && submittedRef.current) {
       submittedRef.current = false;
+      submitLockRef.current = false;
       unsaved.restore();
     }
     prevBusyRef.current = busy;
@@ -54,10 +66,11 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, failure, 
     onClearFailure?.();
     if (submittedRef.current) {
       submittedRef.current = false;
+      submitLockRef.current = false;
       unsaved.restore();
     }
   };
-  const requestClose = () => { if (!busy) unsaved.guard(onClose); };
+  const requestClose = () => { if (!busy && !submitLockRef.current) unsaved.guard(onClose); };
   const assignments = (state?.orderFunding?.assignments ?? []).filter(a => a.receiptId === receipt.id && a.state === 'active');
   const assignedOrderIds = new Set(assignments.map(a => a.orderId).filter(Boolean) as string[]);
   const assignedCustomerIds = new Set(assignments.map(a => a.customerId).filter(Boolean));
@@ -270,7 +283,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, failure, 
     setError(sawInvalidBalance ? '余额资料无效，请刷新核对' : '');
   };
   const submit = () => {
-    if (busy || hasUnavailable) return;
+    if (busy || hasUnavailable || submitLockRef.current) return;
     setError('');
     if (receiptBalanceInvalid) return setError('余额资料无效，请刷新核对');
     if (!selected.length) return setError('请至少填写一张发票的核销金额');
@@ -313,6 +326,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, failure, 
       invoiceId: invoice.id, amount: cents(line.amount) / 100,
       ...(invoice.currency === receipt.currency ? {} : { rate: line.rate.trim() }),
     }));
+    submitLockRef.current = true;
     submittedRef.current = true;
     unsaved.release();
     try {
@@ -326,12 +340,34 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, failure, 
         },
       });
       if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-        void Promise.resolve(result).catch(() => {
-          submittedRef.current = false;
-          unsaved.restore();
+        void Promise.resolve(result).then(
+          outcome => {
+            if (!mountedRef.current) return;
+            submitLockRef.current = false;
+            if (outcome === false && submittedRef.current) {
+              submittedRef.current = false;
+              unsaved.restore();
+            }
+          },
+          () => {
+            if (!mountedRef.current) return;
+            submitLockRef.current = false;
+            submittedRef.current = false;
+            unsaved.restore();
+          },
+        );
+      } else {
+        queueMicrotask(() => {
+          if (!mountedRef.current) return;
+          submitLockRef.current = false;
+          if (!busyRef.current && submittedRef.current) {
+            submittedRef.current = false;
+            unsaved.restore();
+          }
         });
       }
     } catch (err) {
+      submitLockRef.current = false;
       submittedRef.current = false;
       unsaved.restore();
       throw err;

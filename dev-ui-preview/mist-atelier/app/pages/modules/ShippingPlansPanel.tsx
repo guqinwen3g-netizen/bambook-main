@@ -478,7 +478,7 @@ export function ShippingPlansPanel({
         orderTextParts.push(`${o?.code || ''} ${orderPoNumber(o)} ${ol?.style || ''} ${ol?.name || ''}`);
       }
       const orderIds = [...orderIdSet];
-      const qtyText = [...unitTotals.entries()].map(([u, q]) => `${q} ${u}`.trim()).join(' + ');
+      const qtyText = [...unitTotals.entries()].map(([u, q]) => `${q} ${uiUnit(u)}`.trim()).join(' + ');
       const poCodes = orderIds
         .map(id => {
           const o = planIndex.ordersById.get(id);
@@ -922,7 +922,7 @@ export function ShippingPlansPanel({
       header: '订单量',
       align: 'right',
       width: '92px',
-      render: row => `${row.ordered} ${row.unit}`,
+      render: row => `${row.ordered} ${uiUnit(row.unit)}`.trim(),
     },
     {
       key: 'available',
@@ -930,7 +930,7 @@ export function ShippingPlansPanel({
       align: 'right',
       width: '104px',
       hideOnMobile: true,
-      render: row => `${row.available} ${row.unit}`,
+      render: row => `${row.available} ${uiUnit(row.unit)}`.trim(),
     },
     {
       key: 'shipped',
@@ -938,21 +938,21 @@ export function ShippingPlansPanel({
       align: 'right',
       width: '104px',
       hideOnMobile: true,
-      render: row => `${row.shipped} ${row.unit}`,
+      render: row => `${row.shipped} ${uiUnit(row.unit)}`.trim(),
     },
     {
       key: 'planned',
       header: '已编计划',
       align: 'right',
       width: '92px',
-      render: row => `${row.planned} ${row.unit}`,
+      render: row => `${row.planned} ${uiUnit(row.unit)}`.trim(),
     },
     {
       key: 'remaining',
       header: '剩余未排',
       align: 'right',
       width: '96px',
-      render: row => <Mono>{row.remainingOrdered} {row.unit}</Mono>,
+      render: row => <Mono>{row.remainingOrdered} {uiUnit(row.unit)}</Mono>,
     },
     {
       key: 'due',
@@ -1140,6 +1140,7 @@ export function ShippingPlansPanel({
       <Dialog
         open={!!cancelTarget}
         title={cancelTarget ? ui`取消出运计划 ${cancelTarget.code}` : uiText('取消出运计划')}
+        preserveTitle
         onClose={requestCloseCancel}
         footer={
           <>
@@ -1511,6 +1512,7 @@ function ShippingPlanEditorDialog({
       <Dialog
         open={true}
         title={plan ? ui`编辑出运计划 ${plan.code}` : uiText('新建出运计划')}
+        preserveTitle
         width={780}
         onClose={requestClose}
         footer={

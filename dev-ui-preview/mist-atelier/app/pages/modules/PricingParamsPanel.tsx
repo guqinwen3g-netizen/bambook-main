@@ -173,19 +173,21 @@ export function PricingParamsPanel() {
       }
     }
   };
+  const hasMargin = (r: Pick<PricingParamVersion, 'profitMargin' | 'profitMasked'>) =>
+    !r.profitMasked && r.profitMargin !== undefined && r.profitMargin !== null && String(r.profitMargin).trim() !== '';
   const cols: Column<PricingParamVersion>[] = React.useMemo(() => [
     { key: 'family', header: '板块', width: '80px', render: r => uiText(PRICING_PARAM_FAMILY_LABEL[r.family]) },
     { key: 'version', header: '版本', width: '64px', render: r => <Mono>V{r.version}</Mono> },
-    { key: 'markup', header: '成本加成率', width: '100px', align: 'right', render: r => <span className="mist-num">{r.profitMargin}%</span> },
+    { key: 'markup', header: '成本加成率', width: '100px', align: 'right', render: r => <span className="mist-num">{hasMargin(r) ? `${r.profitMargin}%` : uiText('已隐藏')}</span> },
     { key: 'commission', header: '佣金率', width: '90px', align: 'right', render: r => <span className="mist-num">{r.commissionRate}%</span> },
     { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
-    { key: 'reason', header: '调整原因', hideOnMobile: true, render: r => <span>{r.reason}</span> },
+    { key: 'reason', header: '调整原因', hideOnMobile: true, render: r => <span>{r.profitMasked && !r.reason ? uiText('已隐藏') : (r.reason || '—')}</span> },
     { key: 'by', header: '设置人 / 时间', hideOnMobile: true, render: r => <span>{`${r.createdBy || '—'} · ${businessWhen(r.createdAt)}`}</span> },
   ], [locale, englishReady]);
   return <div className="mist-col" data-pricing-params>
     <Banner title={uiText("标准参数")}>{uiText("按板块设定标准成本加成率与佣金率。定价试算保存时按订单类型冻结当天适用的版本；加成率低于标准须写偏离理由。汇率、退税率与采购成本是单笔事实，每次试算按依据填写。")}</Banner>
     <section className="mist-grid">{FAMILIES.map(f => { const cur = applicablePricingParams(rows, f, today), next = upcomingPricingParams(rows, f, today);
-      return <Card key={f} className="mist-col-6"><CardHeader title={ui`${uiText(PRICING_PARAM_FAMILY_LABEL[f])} · 当前适用`} sub={uiText(cur ? `V${cur.version}，${cur.effectiveFrom} 起生效` : '尚未设置：试算不做标准比对')} /><div className="mist-card-body"><span className="mist-h2 mist-num" data-params-current={f}>{uiText(cur ? `加成 ${cur.profitMargin}% · 佣金 ${cur.commissionRate}%` : '未设置')}</span>{next && <p className="mist-sub">{ui`待生效：V${next.version} 加成 ${next.profitMargin}% · 佣金 ${next.commissionRate}%（${next.effectiveFrom} 起）`}</p>}</div></Card>; })}</section>
+      return <Card key={f} className="mist-col-6"><CardHeader title={ui`${uiText(PRICING_PARAM_FAMILY_LABEL[f])} · 当前适用`} sub={uiText(cur ? `V${cur.version}，${cur.effectiveFrom} 起生效` : '尚未设置：试算不做标准比对')} /><div className="mist-card-body"><span className="mist-h2 mist-num" data-params-current={f}>{cur ? (hasMargin(cur) ? uiText(`加成 ${cur.profitMargin}% · 佣金 ${cur.commissionRate}%`) : (locale === 'en-US' ? `Commission ${cur.commissionRate}%` : `佣金 ${cur.commissionRate}%`)) : uiText('未设置')}</span>{next && <p className="mist-sub">{hasMargin(next) ? ui`待生效：V${next.version} 加成 ${next.profitMargin}% · 佣金 ${next.commissionRate}%（${next.effectiveFrom} 起）` : (locale === 'en-US' ? `Upcoming: V${next.version} · Commission ${next.commissionRate}% (from ${next.effectiveFrom})` : `待生效：V${next.version} 佣金 ${next.commissionRate}%（${next.effectiveFrom} 起）`)}</p>}</div></Card>; })}</section>
     <Card><CardHeader title={uiText("新增参数版本")} /><div className="mist-card-body mist-col">
       {!canAdmin && <Banner variant="status" tone="warn" title={uiText("只读")}>{uiText("仅管理层（定价管理权限）可修改标准参数；你可以查看当前参数与版本记录。")}</Banner>}
       {error && <FailureNotice title={uiText("未能保存")} detail={uiText(error)} />}

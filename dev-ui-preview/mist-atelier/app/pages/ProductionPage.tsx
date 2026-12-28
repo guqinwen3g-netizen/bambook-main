@@ -903,6 +903,11 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
   const confirmable = task.kind === 'sample' && task.source.kind === 'orderLine' && task.state === 'reported' && !!latestReport && latestReport.result !== 'reject' && task.businessConfirmation?.result !== 'approved';
   const continuable = !!latestReport && (task.state === 'awaiting_business' || (task.kind === 'sample' && task.state === 'reported' && task.businessConfirmation?.result === 'approved' && task.businessContinued?.reportId !== latestReport.id));
   const disabled = busy || saving || !!pending;
+  const lockedClose = busy || !!pendingConfirm;
+  const dirty = !pendingConfirm && (confirmNote.trim() !== '' || continueNote.trim() !== '');
+  const unsaved = useUnsavedGuard({ dirty });
+  const requestClose = () => { if (!lockedClose) unsaved.guard(onClose); };
+  const requestOpenWorkbench = () => { if (!lockedClose) unsaved.guard(onOpenWorkbench); };
   const runChecked = (command: Parameters<typeof run>[0]) => {
     const current = state.fulfillment.qcTasks.find(row => row.id === task.id);
     if (!current || !workspaceId || baseline.current.workspaceId !== workspaceId || qcDecisionFingerprint(current) !== baseline.current.fingerprint) {
@@ -923,9 +928,11 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
       await runChecked({ type: 'fulfillment.qc.confirm', payload: { id: task.id, result: confirmResult, note } });
       if (!mountedRef.current || opEpochRef.current !== epoch) return;
       if (confirmResult === 'approved') {
+        setConfirmNote('');
         setPendingConfirm({ reportId: submittedReportId, note, prevFingerprint, prevReportIdsJson });
         toast(external ? '已记录客户确认采用，请完成业务继续' : '已记录需求方确认采用，请完成业务继续');
       } else {
+        unsaved.release();
         toast(external ? '已记录客户不采用' : '已记录需求方不采用');
         onClose();
       }
@@ -948,6 +955,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
     try {
       await runChecked({ type: 'fulfillment.qc.continue', payload: { id: task.id, note } });
       if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      unsaved.release();
       toast(task.kind === 'production' || task.kind === 'patrol' ? '已确认继续生产' : '已确认业务继续');
       onClose();
     } catch (problem) {
@@ -981,8 +989,8 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
       setError('QC资料已更新，请重新打开后核对');
     }
   }, [pendingConfirm, currentTaskFp, task, workspaceId]);
-  return <Dialog open title={ui`${task.code} · QC 报告与处理`} preserveTitle onClose={() => { if (!busy) onClose(); }} width={720}
-    footer={<><Button disabled={busy} onClick={onOpenWorkbench}>{uiText('前往 QC 工作台')}</Button><span className="mist-spacer" /><Button disabled={busy} onClick={onClose}>{uiText('关闭')}</Button></>}>
+  return <><Dialog open title={ui`${task.code} · QC 报告与处理`} preserveTitle onClose={requestClose} width={720}
+    footer={<><Button disabled={lockedClose} onClick={requestOpenWorkbench}>{uiText('前往 QC 工作台')}</Button><span className="mist-spacer" /><Button disabled={lockedClose} onClick={requestClose}>{uiText('关闭')}</Button></>}>
     <div className="mist-col" style={{ gap: 14 }} data-inline-qc-dialog={task.id}>
       {error && <Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(error)}</Banner>}
       {pendingConfirm && <Banner variant="status" tone="neutral" title={uiText('正在等待最新确认记录刷新')} />}
@@ -1041,5 +1049,5 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
         </div>
       )}
     </div>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }

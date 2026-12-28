@@ -166,7 +166,11 @@ function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:Mis
 function reviewers(context:MistContext,type:MistOrder['type']){const authority=context.authority as (MistContext['authority']&{orderReviewerIds?:Record<'garment'|'fabric',string[]>})|undefined;return [...new Set((authority?.orderReviewerIds?.[type]||[]).filter(id=>typeof id==='string'&&id.trim()))];}
 function applySnapshot(root:MistState,order:GovernedOrder,s:OrderGovernanceSnapshot){
  const prior=root.orderLines.filter(l=>l.orderId===order.id);root.orderLines=root.orderLines.filter(l=>l.orderId!==order.id).concat(s.lines.map(l=>{const next={...prior.find(p=>p.id===l.id),...l,orderId:order.id,made:prior.find(p=>p.id===l.id)?.made||0,qc:prior.find(p=>p.id===l.id)?.qc||0} as MistOrderLine&OrderGovernanceLine;if(!l.nameEn)delete next.nameEn;if(!l.due)delete next.due;if(!l.note)delete next.note;if(!l.breakdown)delete next.breakdown;if(!l.sampleGate)delete next.sampleGate;if(l.fulfillmentMode===undefined)delete next.fulfillmentMode;if(l.cmtIncludedItems===undefined)delete next.cmtIncludedItems;return next;}));
- order.season=s.season;order.currency=s.currency;order.due=s.due;if(s.orderDate)order.orderDate=s.orderDate;else delete order.orderDate;order.lines=s.lines.length;order.qty=s.lines.reduce((sum,l)=>sum+l.qty,0);order.amount=s.lines.reduce((sum,l)=>sum+mistMoneyMinor(lineAmount(l.qty,l.price)),0)/100;
+ order.season=s.season;order.currency=s.currency;order.due=s.due;if(s.orderDate)order.orderDate=s.orderDate;else delete order.orderDate;order.lines=s.lines.length;
+ const qtyScaled=s.lines.reduce((sum,l)=>sum+tolScaled4(l.qty),BigInt(0));
+ const amountMinor=s.lines.reduce((sum,l)=>sum+BigInt(mistMoneyMinor(lineAmount(l.qty,l.price))),BigInt(0));
+ if(amountMinor>BigInt(Number.MAX_SAFE_INTEGER))fail('订单金额超出安全范围');
+ order.qty=Number(qtyScaled)/10000;order.amount=Number(amountMinor)/100;
 }
 function event(root:MistState,c:MistContext,order:GovernedOrder,message:string){root.events.unshift({id:c.id(),entityType:'order',entityId:order.id,actor:c.actorName,at:c.now,text:message,fileIds:[]});}
 export function assertOrderApproved(root:MistState,orderId:string){const order=getOrder(root,orderId);assertOrderNotTerminated(order);if(order.governance?.status!=='approved'||!order.governance.approvedSnapshot)fail('订单主单尚未批准，不能进入采购或履约','PRECONDITION');if(!sameCommercialSnapshot(snapshot(root,order),order.governance.approvedSnapshot))fail('订单生效内容与批准快照不一致，不能进入履约','PRECONDITION');return order;}

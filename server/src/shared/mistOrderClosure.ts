@@ -90,8 +90,8 @@ export function orderLinesComplete(root:MistState,lines:MistOrderLine[]){return 
 /* ── BB-ORD-6：出运超出溢装上限须经理审批 ── */
 export const OVER_SHIP_REQUIRED='超出允许溢装，须经理审批';
 export const SHORT_SHIP_HINT='本条目预计短装';
-/** 已批准的超量额度（取最大批准数量）；没有则为 0。 */
-export function approvedOverShip(line:MistOrderLine|undefined){return Math.max(0,...((line as ClosableLine|undefined)?.overShips||[]).filter(r=>r.status==='approved').map(r=>r.quantity));}
+/** 已批准的超量额度（取当前合同数量基线下的最大批准数量）；没有或订单数量变更后旧基线失效则为 0。 */
+export function approvedOverShip(line:MistOrderLine|undefined){if(!line||!Number.isFinite(line.qty)||line.qty<0)return 0;const currentScaled=tolScaled4(line.qty);return Math.max(0,...((line as ClosableLine).overShips||[]).filter(r=>r.status==='approved'&&(r.ordered===undefined||(typeof r.ordered==='number'&&Number.isFinite(r.ordered)&&r.ordered>=0&&tolScaled4(r.ordered)===currentScaled))).map(r=>r.quantity));}
 export function pendingOverShip(line:MistOrderLine|undefined){return ((line as ClosableLine|undefined)?.overShips||[]).find(r=>r.status==='pending');}
 /** 条目累计可出上限 = max(溢装上限, 已批准超量数量)。 */
 export function lineShipLimit(line:MistOrderLine,contract:OrderTolerance|undefined|null){const range=toleranceRange(line.qty,contract);return{...range,approved:approvedOverShip(line),limit:Math.max(range.max,approvedOverShip(line))};}

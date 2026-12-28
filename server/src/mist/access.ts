@@ -2789,6 +2789,48 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         };
       }
     }
+    if (next.platform) {
+      const maskPricingCost = !canReadFabricCost(actor);
+      if (next.platform.pricingParams?.length) {
+        next.platform = {
+          ...next.platform,
+          pricingParams: next.platform.pricingParams.map(param => {
+            const { profitMargin: _pm, reason: _reason, ...rest } = param;
+            return { ...rest, profitMasked: true };
+          }),
+        };
+      }
+      if (next.platform.pricing?.length) {
+        next.platform = {
+          ...next.platform,
+          pricing: next.platform.pricing.map(trial => {
+            const {
+              profitMargin: _pm,
+              profitAmount: _pa,
+              deviationReason: _dr,
+              purchaseCostCny: _pc,
+              netUsdCost: _nc,
+              params,
+              ...rest
+            } = trial;
+            const maskedParams = params ? (({ profitMargin: _ppm, ...pRest }) => ({ ...pRest, profitMasked: true }))(params) : undefined;
+            const maskedBasis = typeof rest.basis === 'string'
+              ? (maskPricingCost ? maskExplicitQuotationCostText(maskQuotationProfitText(rest.basis)) : maskQuotationProfitText(rest.basis))
+              : rest.basis;
+            return {
+              ...rest,
+              basis: maskedBasis,
+              profitMasked: true,
+              ...(maskPricingCost ? { costMasked: true } : {
+                ...(trial.purchaseCostCny !== undefined ? { purchaseCostCny: trial.purchaseCostCny } : {}),
+                ...(trial.netUsdCost !== undefined ? { netUsdCost: trial.netUsdCost } : {}),
+              }),
+              ...(maskedParams ? { params: maskedParams } : {}),
+            };
+          }),
+        };
+      }
+    }
     if (next.events?.some(e => e.entityType === 'pricing' || e.entityType === 'quotation')) {
       next.events = next.events.map(e => (e.entityType === 'pricing' || e.entityType === 'quotation')
         ? { ...e, text: maskQuotationProfitText(e.text) }
@@ -2812,6 +2854,20 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   }
   // 面料工艺核价目录与快照脱敏：无 sensitive:cost 且无 pricing:admin 时屏蔽原料单价、工厂名/备注、工费矩阵与用毛率，保留目录最小标识与快照对外建议价。
   if (!canReadFabricCost(actor) && next.platform) {
+    if (next.platform.pricing?.length) {
+      next.platform = {
+        ...next.platform,
+        pricing: next.platform.pricing.map(trial => {
+          if (trial.costMasked) return trial;
+          const { purchaseCostCny: _pc, netUsdCost: _nc, ...rest } = trial;
+          return {
+            ...rest,
+            basis: typeof rest.basis === 'string' ? maskExplicitQuotationCostText(rest.basis) : rest.basis,
+            costMasked: true,
+          };
+        }),
+      };
+    }
     const canSeeSupplierQuote = hasScope(actor, 'suppliers:read');
     const hasStandards = Boolean(next.platform.fabricCostStandards?.length);
     const hasMaterials = Boolean(next.platform.fabricCostMaterials?.length);

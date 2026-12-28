@@ -294,6 +294,163 @@ function requestIdentifier(value: unknown, maxLength = 120): string {
 }
 const revisionMarker = (value: number) => `${REVISION_MARKER_PREFIX}${value}`;
 const overlapping = (a: string[], b: string[]) => { for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return false; return true; };
+/** 高频财务、报关、出运计划、资金归属、信用证与询价定标写命令依赖读取的实体键，避免并发修改上游账户/单价/余额时静默合并。 */
+function erpReadKeys(state: MistState, command: MistCommand | undefined): string[][] {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object') return [];
+  const p = command.payload as Record<string, any>;
+  if (command.type === 'payable.request.submit') {
+    const keys: string[][] = [['k:fxPeriodRates']];
+    const purpose = typeof p.purpose === 'string' ? p.purpose : '';
+    const supplierIds = new Set<string>();
+    const billIds = new Set<string>();
+    const planIds = new Set<string>();
+    const settlementIds = new Set<string>();
+    const purchaseIds = new Set<string>();
+    if (typeof p.supplierId === 'string' && p.supplierId) supplierIds.add(p.supplierId);
+    if (typeof p.planId === 'string' && p.planId) {
+      planIds.add(p.planId);
+      const plan = (state.payables?.plans || []).find(x => x.id === p.planId);
+      if (plan?.supplierId) supplierIds.add(plan.supplierId);
+      if (plan?.purchaseId) purchaseIds.add(plan.purchaseId);
+    }
+    if (typeof p.settlementId === 'string' && p.settlementId) {
+      settlementIds.add(p.settlementId);
+      const st = (state.payables?.settlements || []).find(x => x.id === p.settlementId);
+      if (st?.supplierId) supplierIds.add(st.supplierId);
+      if (st?.purchaseId) purchaseIds.add(st.purchaseId);
+    }
+    if (Array.isArray(p.lines)) {
+      for (const l of p.lines) {
+        if (l && typeof l.billId === 'string' && l.billId) {
+          billIds.add(l.billId);
+          const bill = (state.payables?.bills || []).find(b => b.id === l.billId);
+          if (bill?.supplierId) supplierIds.add(bill.supplierId);
+        }
+      }
+    }
+    for (const id of supplierIds) keys.push(['k:market', 'k:suppliers', 'i:' + id]);
+    for (const id of billIds) keys.push(['k:payables', 'k:bills', 'i:' + id]);
+    for (const id of planIds) keys.push(['k:payables', 'k:plans', 'i:' + id]);
+    for (const id of settlementIds) keys.push(['k:payables', 'k:settlements', 'i:' + id]);
+    for (const id of purchaseIds) keys.push(['k:fulfillment', 'k:purchases', 'i:' + id]);
+    for (const req of state.payables?.requests || []) {
+      const overlapsBill = purpose === 'bill' && (req.lines || []).some(l => billIds.has(l.billId));
+      const overlapsPlan = !!req.planId && planIds.has(req.planId);
+      const overlapsSt = !!req.settlementId && settlementIds.has(req.settlementId);
+      if (overlapsBill || overlapsPlan || overlapsSt) keys.push(['k:payables', 'k:requests', 'i:' + req.id]);
+    }
+    return keys;
+  }
+  if (command.type === 'payable.settlement.submit') {
+    const purchaseId = typeof p.purchaseId === 'string' ? p.purchaseId : '';
+    if (!purchaseId) return [];
+    const po = (state.fulfillment?.purchases || []).find(x => x.id === purchaseId);
+    const keys: string[][] = [['k:fulfillment', 'k:purchases', 'i:' + purchaseId]];
+    if (po?.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + po.supplierId]);
+    for (const r of state.fulfillment?.receipts || []) if (r.purchaseId === purchaseId) keys.push(['k:fulfillment', 'k:receipts', 'i:' + r.id]);
+    for (const st of state.payables?.settlements || []) if (st.purchaseId === purchaseId) keys.push(['k:payables', 'k:settlements', 'i:' + st.id]);
+    for (const task of state.fulfillment?.qcTasks || []) {
+      if ((task.dispositions || []).some(d => d.kind === 'chargeback' && d.purchaseId === purchaseId) || (po?.lineId && task.source?.kind === 'orderLine' && task.source.lineId === po.lineId)) {
+        keys.push(['k:fulfillment', 'k:qcTasks', 'i:' + task.id]);
+      }
+    }
+    const stockIds = new Set<string>();
+    for (const stock of state.fulfillment?.stock || []) {
+      if (stock.purchaseId === purchaseId) {
+        stockIds.add(stock.id);
+        keys.push(['k:fulfillment', 'k:stock', 'i:' + stock.id]);
+      }
+    }
+    if (stockIds.size > 0) {
+      for (const mv of state.fulfillment?.stockMovements || []) {
+        if (stockIds.has(mv.stockId)) keys.push(['k:fulfillment', 'k:stockMovements', 'i:' + mv.id]);
+      }
+    }
+    if (po?.lineId) {
+      for (const other of state.fulfillment?.purchases || []) {
+        if (other.id !== purchaseId && other.lineId === po.lineId && other.kind === 'material') keys.push(['k:fulfillment', 'k:purchases', 'i:' + other.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'fulfillment.customs.items') {
+    const customsId = typeof p.id === 'string' ? p.id : '';
+    const c = (state.fulfillment?.customs || []).find(x => x.id === customsId);
+    if (!c) return [];
+    const keys: string[][] = [['k:fulfillment', 'k:customs', 'i:' + c.id], ['k:fulfillment', 'k:customsClassifications']];
+    if (c.shipmentId) {
+      keys.push(['k:fulfillment', 'k:shipments', 'i:' + c.shipmentId]);
+      const sh = (state.fulfillment?.shipments || []).find(s => s.id === c.shipmentId);
+      for (const pk of state.fulfillment?.packing || []) if (pk.shipmentId === c.shipmentId) keys.push(['k:fulfillment', 'k:packing', 'i:' + pk.id]);
+      for (const sl of sh?.lines || []) {
+        keys.push(['k:orders', 'i:' + sl.orderId], ['k:orderLines', 'i:' + sl.lineId]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'fulfillment.shippingPlans.save') {
+    const lines = Array.isArray(p.lines) ? p.lines : [];
+    const orderIds = new Set<string>(), lineIds = new Set<string>();
+    for (const l of lines) {
+      if (l && typeof l.orderId === 'string' && l.orderId) orderIds.add(l.orderId);
+      if (l && typeof l.lineId === 'string' && l.lineId) lineIds.add(l.lineId);
+    }
+    const keys: string[][] = [
+      ...(typeof p.id === 'string' && p.id ? [['k:fulfillment', 'k:shippingPlans', 'i:' + p.id]] : []),
+      ...[...orderIds].map(id => ['k:orders', 'i:' + id]),
+      ...[...lineIds].map(id => ['k:orderLines', 'i:' + id]),
+    ];
+    for (const pr of state.productions || []) if (lineIds.has(pr.lineId)) keys.push(['k:productions', 'i:' + pr.id]);
+    for (const sp of state.fulfillment?.shippingPlans || []) if (sp.lines.some(l => lineIds.has(l.lineId))) keys.push(['k:fulfillment', 'k:shippingPlans', 'i:' + sp.id]);
+    for (const sh of state.fulfillment?.shipments || []) if (sh.lines.some(l => lineIds.has(l.lineId))) keys.push(['k:fulfillment', 'k:shipments', 'i:' + sh.id]);
+    return keys;
+  }
+  if (command.type === 'funding.assign') {
+    const receiptId = typeof p.receiptId === 'string' ? p.receiptId : '';
+    const keys: string[][] = [];
+    if (receiptId) {
+      keys.push(['k:receipts', 'i:' + receiptId]);
+      for (const a of state.allocations || []) if (a.receiptId === receiptId) keys.push(['k:allocations', 'i:' + a.id]);
+      for (const row of state.orderFunding?.assignments || []) if (row.receiptId === receiptId) keys.push(['k:orderFunding', 'k:assignments', 'i:' + row.id]);
+      for (const lc of state.letterOfCredits || []) {
+        if ((lc.presentations || []).some(pr => (pr.receiptIds || []).includes(receiptId))) keys.push(['k:letterOfCredits', 'i:' + lc.id]);
+      }
+    }
+    if (typeof p.customerId === 'string' && p.customerId) keys.push(['k:customers', 'i:' + p.customerId]);
+    if (typeof p.orderId === 'string' && p.orderId) keys.push(['k:orders', 'i:' + p.orderId]);
+    return keys;
+  }
+  if (command.type === 'lc.save' || command.type === 'lc.receipt.link') {
+    const keys: string[][] = [];
+    if (typeof p.id === 'string' && p.id) keys.push(['k:letterOfCredits', 'i:' + p.id]);
+    if (typeof p.receiptId === 'string' && p.receiptId) {
+      keys.push(['k:receipts', 'i:' + p.receiptId]);
+      for (const a of state.allocations || []) if (a.receiptId === p.receiptId) keys.push(['k:allocations', 'i:' + a.id]);
+      for (const row of state.orderFunding?.assignments || []) if (row.receiptId === p.receiptId) keys.push(['k:orderFunding', 'k:assignments', 'i:' + row.id]);
+      for (const lc of state.letterOfCredits || []) {
+        if ((lc.presentations || []).some(pr => (pr.receiptIds || []).includes(p.receiptId))) keys.push(['k:letterOfCredits', 'i:' + lc.id]);
+      }
+    }
+    const rawOrderIds = command.type === 'lc.save' && p.input && typeof p.input === 'object' ? (p.input as { orderIds?: unknown }).orderIds : p.orderIds;
+    const orderIds = new Set<string>(Array.isArray(rawOrderIds) ? rawOrderIds.filter((x: unknown): x is string => typeof x === 'string' && !!x) : []);
+    for (const oid of orderIds) keys.push(['k:orders', 'i:' + oid]);
+    if (orderIds.size > 0) {
+      for (const lc of state.letterOfCredits || []) if ((lc.orderIds || []).some(oid => orderIds.has(oid))) keys.push(['k:letterOfCredits', 'i:' + lc.id]);
+    }
+    return keys;
+  }
+  if (command.type === 'rfq.award') {
+    const rfqId = typeof p.id === 'string' ? p.id : '';
+    const rfq = (state.rfqs || []).find(x => x.id === rfqId);
+    const keys: string[][] = rfqId ? [['k:rfqs', 'i:' + rfqId]] : [];
+    if (typeof p.supplierId === 'string' && p.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + p.supplierId]);
+    if (rfq?.orderId) keys.push(['k:orders', 'i:' + rfq.orderId]);
+    if (rfq?.lineId) keys.push(['k:orderLines', 'i:' + rfq.lineId]);
+    if (rfq?.devId) keys.push(['k:devs', 'i:' + rfq.devId]);
+    return keys;
+  }
+  return [];
+}
 /** Shipment forms inspect contract and physical sources as well as the row they write. */
 function shipmentReadKeys(state:MistState,command:MistCommand|undefined):string[][]{
   if(command?.type==='fulfillment.shipments.sourceTerms')return[['k:orders','i:'+command.payload.orderId],['k:fulfillment','k:shippingTerms','i:'+command.payload.orderId]];
@@ -821,6 +978,7 @@ export class MistRepository {
     if (command?.type === 'email.server.analysis' || command?.type.startsWith('email.extraction.')) await this.authorize(db, prior, 'emails:read');
     if (command?.type.startsWith('fulfillment.shipments.') && this.contract.mistCommandPermission(command) === MIST_LOGISTICS_DUTY) await this.authorize(db, prior, 'shipments:write');
     if(command?.type==='fulfillment.inventory.quarantine.recovery'||command?.type==='fulfillment.inventory.quarantine.recovery.revoke'||command?.type==='fulfillment.inventory.quarantine.noRecovery'||command?.type==='fulfillment.inventory.quarantine.noRecovery.revoke')await this.authorize(db,prior,'inventory:read');
+    if (command?.type === 'platform.pricing.apply') await this.authorize(db, prior, 'quotations:write');
     if (command?.type === 'platform.credit.refund') await this.authorize(db, prior, 'vouchers:write');
     if (command?.type === 'payable.prepayment.reverse') {
       const moveId = typeof (command.payload as { id?: unknown } | undefined)?.id === 'string'
@@ -3586,7 +3744,7 @@ export class MistRepository {
         if(this.contract.getMistReviewTasks)(applied.state as any).reviewerIds=[...new Set(this.contract.getMistReviewTasks(applied.state).flatMap(t=>t.reviewerIds))];
         assertJsonSafe(applied.state); assertJsonSafe(applied.result);
         const changeKeys = mistChangeKeys(row.state, applied.state);
-        if(humanTaskProposal?.sourceRevision!==undefined&&humanTaskProposal.sourceRevision<row.revision){const changed=await this.concurrentChanges(db,workspaceId,row.revision,humanTaskProposal.sourceRevision,undefined,true),system=new Set(['k:agentProposals','k:events','k:tasks','k:notifications','k:calendar','k:reviewerIds']),readKeys=[...shipmentReadKeys(row.state,command),...qcReportReadKeys(row.state,command),...(command.type.startsWith('development.incoming.')?developmentIncomingReadKeys(row.state,command as DevelopmentIncomingCommand):[]),...(command.type.startsWith('development.reference.')?developmentReferenceReadKeys(row.state,command as DevelopmentReferenceCommand):[]),...developmentTaskLifecycleReadKeys(row.state,command),...materialReadKeys(row.state,command),...trimTaskReadKeys(row.state,command)];if(!changeKeys||[...changeKeys.filter(key=>!system.has(key[0])),...readKeys].some(key=>changed.some(other=>overlapping(key,other))))fail('REVISION_CONFLICT','提议来源已更新，请重新读取后再提出',409);}
+        if(humanTaskProposal?.sourceRevision!==undefined&&humanTaskProposal.sourceRevision<row.revision){const changed=await this.concurrentChanges(db,workspaceId,row.revision,humanTaskProposal.sourceRevision,command?.type,false),system=new Set(['k:agentProposals','k:events','k:tasks','k:notifications','k:calendar','k:reviewerIds']),readKeys=[...shipmentReadKeys(row.state,command),...erpReadKeys(row.state,command),...qcReportReadKeys(row.state,command),...(command.type.startsWith('development.incoming.')?developmentIncomingReadKeys(row.state,command as DevelopmentIncomingCommand):[]),...(command.type.startsWith('development.reference.')?developmentReferenceReadKeys(row.state,command as DevelopmentReferenceCommand):[]),...developmentTaskLifecycleReadKeys(row.state,command),...materialReadKeys(row.state,command),...trimTaskReadKeys(row.state,command)];if(!changeKeys||[...changeKeys.filter(key=>!system.has(key[0])),...readKeys].some(key=>changed.some(other=>overlapping(key,other))))fail('REVISION_CONFLICT','提议来源已更新，请重新读取后再提出',409);}
         // 行级范围写侧：受限岗位不能改看不到的业务，也不能在看不到的业务下新建。
         const incomingSource=!isProposalCreate&&incoming&&row.state.fulfillment.purchases.find(p=>p.id===incoming.purchaseId);
         const internalIncoming=!isProposalCreate&&['order.internal.receive','order.internal.reverseCheck'].includes(input.command?.type)?row.state.internalDeliveries?.find(d=>d.id===input.command.payload.id&&d.receiverId===actor.userId):undefined;
@@ -3595,6 +3753,7 @@ export class MistRepository {
         if (concurrent) {
           if (!changeKeys) fail('REVISION_CONFLICT', '公司已被他人更新，本次修改范围过大无法自动合并，请刷新后重试', 409);
           if(shipmentReadKeys(row.state,command).some(key=>concurrent.some(other=>overlapping(key,other))))fail('REVISION_CONFLICT','出运来源已更新，请刷新后重新核对',409);
+          if(erpReadKeys(row.state,command).some(key=>concurrent.some(other=>overlapping(key,other))))fail('REVISION_CONFLICT','关联账户、单据或上游数据已更新，请刷新后重新核对',409);
           if(qcReportReadKeys(row.state,command).some(key=>concurrent.some(other=>overlapping(key,other))))fail('REVISION_CONFLICT','QC实物或任务已更新，请刷新后重新核对',409);
           if(command?.type.startsWith('development.incoming.')&&developmentIncomingReadKeys(row.state,command as DevelopmentIncomingCommand).some(key=>concurrent.some(other=>overlapping(key,other))))fail('REVISION_CONFLICT','来样或工厂任务已更新，请刷新后重新核对',409);
           if(command&&materialReadKeys(row.state,command).some(key=>concurrent.some(other=>overlapping(key,other))))fail('REVISION_CONFLICT','辅料档案、报价或工厂版本已更新，请重新核对',409);

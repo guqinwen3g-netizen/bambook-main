@@ -39,10 +39,11 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   const [busy, setBusy] = React.useState(false), [uploading, setUploading] = React.useState(false), [failure, setFailure] = React.useState('');
   const live = React.useRef(true), lock = React.useRef(false);
   React.useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  const dirty = !invalidSource && (evidence.trim() !== '' || at !== initialAtRef.current || JSON.stringify(fileIds) !== initialFileIdsJsonRef.current);
+  const dirty = !invalidSource && !workspace.pending && (evidence.trim() !== '' || at !== initialAtRef.current || JSON.stringify(fileIds) !== initialFileIdsJsonRef.current);
   const unsaved = useUnsavedGuard({ dirty });
-  const blocked = invalidSource || busy || uploading || workspace.saving || !!workspace.pending;
-  const requestClose = () => { if (!blocked && !lock.current) unsaved.guard(onClose); };
+  const inFlight = busy || uploading || workspace.saving;
+  const blocked = invalidSource || inFlight || !!workspace.pending;
+  const requestClose = () => { if (!inFlight && !lock.current) unsaved.guard(onClose); };
   const pending = workspace.pending;
   const unconfirmed = pending?.kind === 'command' && pending.workspaceId === sourceWorkspace.current && pending.command?.type === 'fulfillment.shipments.depart' && pending.command.payload.id === shipment.id;
   const submit = async () => {
@@ -75,7 +76,7 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   const fileHint = isDomestic ? '上传发货凭证或物流单据' : shipment.mode === 'air' ? '上传起飞通知或承运人凭据' : '上传离港通知或承运人凭据';
   const unconfirmedTitle = isDomestic ? '发货结果待核对' : '离港结果待核对';
   const failedTitle = isDomestic ? '发货记录未保存' : '离港记录未保存';
-  return <><Dialog open title={uiText(titleText)} onClose={requestClose} footer={<><Button disabled={blocked} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={blocked || !at || !evidence.trim()} data-ai-guide="shipment-departure.submit" data-ai-guide-label={uiText(submitLabel)} onClick={() => void submit()}>{uiText(submitLabel)}</Button></>}>
+  return <><Dialog open title={uiText(titleText)} onClose={requestClose} footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(workspace.pending ? '关闭' : '取消')}</Button><Button variant="primary" loading={busy} disabled={blocked || !at || !evidence.trim()} data-ai-guide="shipment-departure.submit" data-ai-guide-label={uiText(submitLabel)} onClick={() => void submit()}>{uiText(submitLabel)}</Button></>}>
     {failure && <Banner tone={unconfirmed ? 'warn' : 'bad'} title={uiText(unconfirmed ? unconfirmedTitle : failedTitle)}>{failure}</Banner>}
     <FormGrid>
       <Field label={uiText(timeLabel)} required><TextInput aria-label={uiText(timeLabel)} type="datetime-local" value={at} disabled={blocked} data-ai-guide="shipment-departure.time" data-ai-guide-label={uiText(timeLabel)} onChange={event => setAt(event.target.value)} /></Field>

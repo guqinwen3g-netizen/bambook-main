@@ -43,7 +43,7 @@ export function BillLinkDialog({ bill, state, busy, allowed, failure, failureIsS
     setLocal(''); execute({ type: 'payable.bill.link', payload: { id: bill.id, links: chosen.map(l => ({ purchaseId: l.purchaseId, settlementId: links[l.purchaseId] })) } }, () => { unsaved.release(); onDone(); });
   };
   const message = local || failure;
-  return <><Dialog open onClose={requestClose} width={680} title={uiText("关联结算")} description={[bill.code,bill.invoiceNo].join(' · ')}
+  return <><Dialog open onClose={requestClose} width={680} title={uiText("关联结算")} description={[bill.code,bill.invoiceNo].join(' · ')} preserveDescription
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed} onClick={submit}>{uiText("确认关联")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能关联")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
@@ -98,7 +98,7 @@ export function DeductionDialog({ bill, state, busy, allowed, failure, failureIs
     setLocal(''); execute({ type: 'payable.deduction.register', payload: { recoveryId: row.recovery.id, billId: bill.id, amount: value / 100, reference, note } }, () => { unsaved.release(); onDone(); });
   };
   const message = local || failure;
-  return <><Dialog open onClose={requestClose} width={640} title={uiText("登记索赔扣款")} description={ui`${bill.code} · ${bill.supplier} · 可扣 ${money(room / 100, bill.currency)}（未付扣除待付申请）。扣满工厂同意金额后，索赔里的追偿自动记为已落实。`}
+  return <><Dialog open onClose={requestClose} width={640} title={uiText("登记索赔扣款")} description={ui`${bill.code} · ${bill.supplier} · 可扣 ${money(room / 100, bill.currency)}（未付扣除待付申请）。扣满工厂同意金额后，索赔里的追偿自动记为已落实。`} preserveDescription
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed} onClick={submit}>{uiText("登记扣款")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能登记")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
@@ -150,7 +150,7 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, allowed, f
     setLocal(''); execute({ type: 'payable.prepayment.transfer', payload: { purchaseId, targetPurchaseId: target, amount: value / 100, reason } }, () => { unsaved.release(); onDone(); });
   };
   const message = local || failure;
-  return <><Dialog open onClose={requestClose} width={620} title={uiText(kind === 'refund' ? '登记剩余预付退款' : '剩余预付转抵到其他合同')} description={ui`${po.code} · ${po.supplier} · 剩余预付 ${money(r.available, po.currency)}。${uiText(kind === 'refund' ? '供应商退回的钱到账后登记，记一笔收款（负数付款）。' : '转入同一供应商、同币种、未最终结算的合同，在该合同结算时抵扣。')}`}
+  return <><Dialog open onClose={requestClose} width={620} title={uiText(kind === 'refund' ? '登记剩余预付退款' : '剩余预付转抵到其他合同')} description={ui`${po.code} · ${po.supplier} · 剩余预付 ${money(r.available, po.currency)}。${uiText(kind === 'refund' ? '供应商退回的钱到账后登记，记一笔收款（负数付款）。' : '转入同一供应商、同币种、未最终结算的合同，在该合同结算时抵扣。')}`} preserveDescription
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || (kind === 'transfer' && !targets.length)} onClick={submit}>{uiText(kind === 'refund' ? '登记退款' : '确认转抵')}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能保存")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}

@@ -68,7 +68,7 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, allowed, fai
     setLocal(''); execute({ type: 'payable.request.submit', payload: { purpose: 'settlement', settlementId: st.id, amount: value / 100, reason } }, r => { unsaved.release(); onDone(r); });
   };
   const message = local || failure;
-  return <><Dialog open onClose={requestClose} width={600} title={uiText("不等票申请付款")} description={ui`${st.code} · ${st.purchaseCode} · ${st.supplier}`}
+  return <><Dialog open onClose={requestClose} width={600} title={uiText("不等票申请付款")} description={ui`${st.code} · ${st.purchaseCode} · ${st.supplier}`} preserveDescription
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能提交")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
@@ -104,10 +104,11 @@ export function BackfillDialog({ state, plan, busy, allowed, failure, failureIsS
     if (value > Math.round(plan.available * 100)) return setLocal('补登金额超过计划剩余（已扣除申请和已补登）。');
     if (!date || !reference.trim()) return setLocal('请填写实际付款日期和付款凭证号。');
     if (plan.stage !== 'prepayment' && !billId) return setLocal('进度款 / 尾款须对应已登记的供应商票据。');
-    setLocal(''); execute({ type: 'payable.payment.backfill', payload: { planId: plan.id, date, amount: value / 100, reference, note, ...(accountId ? { accountId } : {}), ...(plan.stage !== 'prepayment' ? { billId } : {}) } }, r => { unsaved.release(); onDone(r); });
+    const validAccountId = accountId && payingAccounts(state, plan.currency, date).some(a => a.id === accountId) ? accountId : '';
+    setLocal(''); execute({ type: 'payable.payment.backfill', payload: { planId: plan.id, date, amount: value / 100, reference, note, ...(validAccountId ? { accountId: validAccountId } : {}), ...(plan.stage !== 'prepayment' ? { billId } : {}) } }, r => { unsaved.release(); onDone(r); });
   };
   const message = local || failure;
-  return <><Dialog open onClose={requestClose} width={620} title={uiText("历史付款补登")} description={ui`${plan.code} · ${paymentPlanStageLabel(plan.stage)} · ${plan.purchaseCode} · 剩余 ${money(plan.available, plan.currency)}。只用于系统上线前已经付掉的款：不再走付款申请和审批，补登记录标“历史补登”并留操作人，错了可冲回。`}
+  return <><Dialog open onClose={requestClose} width={620} title={uiText("历史付款补登")} description={ui`${plan.code} · ${paymentPlanStageLabel(plan.stage)} · ${plan.purchaseCode} · 剩余 ${money(plan.available, plan.currency)}。只用于系统上线前已经付掉的款：不再走付款申请和审批，补登记录标“历史补登”并留操作人，错了可冲回。`} preserveDescription
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)} data-ai-guide="finance.payment-plan.confirm" data-ai-guide-label={uiText("确认补登")} onClick={submit}>{uiText("确认补登")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能补登")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
@@ -115,7 +116,7 @@ export function BackfillDialog({ state, plan, busy, allowed, failure, failureIsS
         : <Banner tone="warn" title={uiText("没有可对应的票据")}>{uiText("进度款 / 尾款补登须对应这张合同已登记、还有未付余额的供应商票据；请先登记票据。")}</Banner>)}
       <FormGrid>
         <Field label={uiText("补登金额")} required><TextInput aria-label={uiText("补登金额")} type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></Field>
-        <Field label={uiText("实际付款日期")} required><TextInput aria-label={uiText("实际付款日期")} type="date" max={day} value={date} onChange={e => setDate(e.target.value)} /></Field>
+        <Field label={uiText("实际付款日期")} required><TextInput aria-label={uiText("实际付款日期")} type="date" max={day} value={date} onChange={e => { const nextDate = e.target.value; setDate(nextDate); if (accountId && !payingAccounts(state, plan.currency, nextDate).some(a => a.id === accountId)) setAccountId(''); }} /></Field>
       </FormGrid>
       <Field label={uiText("付款凭证号 / 银行流水号")} required><TextInput aria-label={uiText("付款凭证号")} value={reference} onChange={e => setReference(e.target.value)} /></Field>
       <PayingAccountField state={state} currency={plan.currency} date={date} value={accountId} onChange={setAccountId} />
@@ -143,7 +144,7 @@ export function PlanLinkDialog({ state, payment, busy, allowed, failure, failure
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const submit = () => { if (busy || !allowed || !options.length) return; if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, r => { unsaved.release(); onDone(r); }); };
   const message = local || failure;
-  return <><Dialog open onClose={requestClose} width={600} title={uiText("旧付款对应付款计划")} description={ui`${payment.code} · ${payment.supplier} · ${money(payment.amount, payment.currency)}。审批规则前登记的付款，对应后计入计划的已付；不改变付款和分配。`}
+  return <><Dialog open onClose={requestClose} width={600} title={uiText("旧付款对应付款计划")} description={ui`${payment.code} · ${payment.supplier} · ${money(payment.amount, payment.currency)}。审批规则前登记的付款，对应后计入计划的已付；不改变付款和分配。`} preserveDescription
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || !options.length} data-ai-guide="finance.payment-link.confirm" data-ai-guide-label={uiText("确认对应")} onClick={submit}>{uiText("确认对应")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能对应")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}

@@ -228,7 +228,7 @@ export function getMarketReviews(rootState:MistState):MistReviewTask[] {
   requiredPermission:'quotations:approve',target:{view:'quotations',id:q.id},fileIds:approval.fileIds,
   details:[...quoteApprovalDisplayDetails(approval.details),...(approval.pricingTrialRefs||[]).flatMap(ref=>{
    const trial = trials.get(ref.trialId), label = '定价试算 · 第 '+ref.position+' 行';
-   if (!trial || trial.quotationId!==q.id || trial.lineId!==ref.lineId || !Number.isFinite(trial.netUsdCost) || !Number.isFinite(trial.finalUnitPrice)) return [{label,value:'原试算记录不可用'}];
+   if (!trial || trial.quotationId!==q.id || trial.lineId!==ref.lineId || typeof trial.netUsdCost!=='number' || !Number.isFinite(trial.netUsdCost) || !Number.isFinite(trial.finalUnitPrice)) return [{label,value:'原试算记录不可用'}];
    const currency = trial.currency||'USD';
    const fabricSnap = trial.fabricCostSnapshotId ? fabricSnapshots.get(trial.fabricCostSnapshotId) : undefined;
    const reviewReasonText = fabricSnap?.result?.reviewReasons?.filter(Boolean).join('；') || '';
@@ -884,8 +884,14 @@ export function quotationConversionBlockerText(b:QuoteConversionBlocker){return 
 /** BB-QUO-5 按 id 取本次处理的条目（按报价原顺序）；已转或已标记不再转的条目拒绝。 */
 function pickQuoteLines(root:Pick<MistState,'orders'>,q:MarketQuotation,lineIds:unknown):MarketQuoteLine[]{
   if(!Array.isArray(lineIds)||!lineIds.length)fail('请至少选择一个条目');
-  const ids=new Set((lineIds as unknown[]).map(String));
-  for(const id of ids)if(!q.lines.some(l=>l.id===id))fail('所选条目不在此报价中');
+  if(lineIds.length>200)fail('单次最多选择 200 个报价条目');
+  const byId=new Map(q.lines.map(l=>[l.id,l]));
+  const ids=new Set<string>();
+  for(const raw of lineIds){
+    if(typeof raw!=='string'||!raw.trim()||raw.length>120)fail('所选条目格式无效');
+    if(!byId.has(raw))fail('所选条目不在此报价中');
+    ids.add(raw);
+  }
   const lines=q.lines.filter(l=>ids.has(l.id));
   for(const l of lines){const s=quoteLineConversionStatus(q,l,root.orders);if(s.state==='converted')fail(`条目「${l.name}」已转入订单 ${s.orderCode||s.orderId}，不能再转`,'PRECONDITION');if(s.state==='skipped')fail(`条目「${l.name}」已标记不再转，不能再处理`,'PRECONDITION');}
   return lines;

@@ -508,8 +508,8 @@ function mergeShippingPlanLines(lines: ReadonlyArray<ShippingPlanLine>): Shippin
   return [...merged.values()].map(({ line, units }) => ({ ...line, quantity: fromUnits(units) }));
 }
 
-function plannedRemainderPlans(root: MistState, planId: string): FulfillmentShippingPlan[] {
-  return readShippingPlans(root).filter(item => item.sourcePlanId === planId && item.state === 'planned');
+function plannedRemainderPlans(root: MistState, plan: Pick<FulfillmentShippingPlan, 'id' | 'customerId' | 'domain'>): FulfillmentShippingPlan[] {
+  return readShippingPlans(root).filter(item => item.sourcePlanId === plan.id && item.state === 'planned' && item.customerId === plan.customerId && item.domain === plan.domain);
 }
 
 function capRemainderLines(root: MistState, remainderLines: ReadonlyArray<ShippingPlanLine>, excludePlanId?: string): ShippingPlanLine[] {
@@ -556,7 +556,7 @@ export function validateShipmentPlanLink(
       fail('修改既有出运单不能重新关联其他出运计划', 'PRECONDITION');
     }
     if (shipmentLines) {
-      const remainders = plannedRemainderPlans(root, plan.id);
+      const remainders = plannedRemainderPlans(root, plan);
       const combinedLines = mergeShippingPlanLines([...plan.lines, ...remainders.flatMap(r => r.lines)]);
       if (!shipmentLines.some(sl => combinedLines.some(pl => planLineMatchesShipmentLine(pl, sl)))) {
         fail('出运明细与所选出运计划没有重合条目，不能关联该计划');
@@ -584,7 +584,7 @@ export function reconcileConvertedShippingPlan(
   ctx: MistContext,
   shipmentCode = '',
 ): void {
-  const remainders = plannedRemainderPlans(root, plan.id);
+  const remainders = plannedRemainderPlans(root, plan);
   const combinedLines = mergeShippingPlanLines([...plan.lines, ...remainders.flatMap(r => r.lines)]);
   const breakdown = computeShipmentPlanConversion({ lines: combinedLines }, shipmentLines, { rejectUnmatchedBranch: true });
   plan.lines = breakdown.convertedLines;
@@ -859,6 +859,10 @@ export function applyShippingPlanCommand(
           `条目「${orderLine.style} · ${orderLine.name}」本次计划 ${requested} 超过剩余可排量 ${stats.remaining} ${orderLine.unit}（可排上限 ${stats.limit}，正式出运已占 ${stats.shipped}，其他计划已占 ${stats.planned}）`,
         );
       }
+    }
+
+    if (old?.sourcePlanId && (firstOrder.customerId !== old.customerId || firstOrder.type !== old.domain)) {
+      fail('余量出运计划不能跨客户或跨业务板块改写，请新建出运计划', 'PRECONDITION');
     }
 
     const id = old?.id || ctx.id();

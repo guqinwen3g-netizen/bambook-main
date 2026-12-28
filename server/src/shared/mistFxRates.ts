@@ -14,7 +14,7 @@ import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { MistCommandError, isRecognizedMistInvoice, isRecord, mistFxRate, mistMoneyMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
 import type { MistContext, MistInvoice, MistState } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
-import { payablesFxPositions } from './mistPayables';
+import { billRecognizedDate, payablesFxPositions } from './mistPayables';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
 
 export type FxPeriodRate = { id: string; code: string; month: string; currency: string; rate: string; source: string; createdAt: string; actor: string; voided?: { at: string; actor: string; reason: string } };
@@ -116,9 +116,18 @@ export function fxOrderActual(root: Root, order: { id: string; currency: string;
   const receipts = new Map((root.receipts || []).map(r => [r.id, r]));
   const settlements = (root.fxRecords || []).filter(r => r.kind === 'settlement' && !r.reversed && r.currency === order.currency && r.localCurrency === 'CNY' && r.date <= asOf);
   const invoices = new Set((root.invoices || []).filter(i => i.orderId === order.id && i.currency === order.currency && isRecognizedMistInvoice(i)).map(i => i.id));
+  const allocReversedOn = new Map<string, string>();
+  for (const rev of root.financeReversals || []) {
+    if (rev.kind !== 'allocation') continue;
+    const targetId = rev.targetId || rev.allocation?.id;
+    if (targetId) allocReversedOn.set(targetId, platformBusinessDate(rev.at));
+  }
   let settled = BigInt(0), settledCny = BigInt(0);
-  for (const a of root.allocations || []) {
+  for (const a of allocationFacts(root)) {
     const r = receipts.get(a.receiptId); if (!invoices.has(a.invoiceId) || !r || r.date > asOf || r.currency !== order.currency) continue;
+    const aDay = allocationDate(a, r.date);
+    const revDay = allocReversedOn.get(a.id);
+    if (aDay > asOf || (revDay && revDay <= asOf)) continue;
     const am = minorBig(a.amount);
     const total = minorBig(r.amount);
     if (am <= BigInt(0) || total <= BigInt(0)) continue;
@@ -345,11 +354,12 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
     const open = openBig > BigInt(0) ? openBig : BigInt(0);
     if (open > BigInt(0)) raw.push({ kind: 'receivable', refId: inv.id, ref: `${inv.code} · ${inv.customer}`, currency: cur(inv.currency), amount: toSafeInt(open, '外币应收余额') / 100 });
   }
+  // 与凭证导出（mistVoucherExport）和月结锁（mistPeriodClose）保持同一真源：退税与工厂补偿重分类归属原银行水单日期（且仅过滤 !row.reversed），防跨月勾稽/冲回外币补偿产生幽灵 2203 汇兑损益并绕过已过账调汇锁。
   const rebateUsedAsOf = (receiptId: string) => (root.exportRebate?.claims || []).flatMap(c => c.receipts || [])
-    .filter(row => row.receiptId === receiptId && (row.at ? platformBusinessDate(row.at) : row.date) <= monthEnd && (!row.reversed || platformBusinessDate(row.reversed.at) > monthEnd))
+    .filter(row => row.receiptId === receiptId && !row.reversed)
     .reduce((n, row) => n + signedMinorBig(row.amount, '退税勾稽金额'), BigInt(0));
   const recoveryUsedAsOf = (receiptId: string) => (root.platform?.claims || []).flatMap(c => c.coordination?.recoveries || []).flatMap(rec => rec.settlements || [])
-    .filter(row => row.kind === 'receipt' && row.receiptId === receiptId && (row.at ? platformBusinessDate(row.at) : row.date) <= monthEnd && (!row.reversed || platformBusinessDate(row.reversed.at) > monthEnd))
+    .filter(row => row.kind === 'receipt' && row.receiptId === receiptId && !row.reversed)
     .reduce((n, row) => n + signedMinorBig(row.amount, '追偿占用金额'), BigInt(0));
   for (const r of receipts) {
     if (cur(r.currency) === 'CNY' || r.date > monthEnd) continue;
@@ -460,8 +470,10 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
       if (STRICT_MONTH_RE.test(m) && m >= firstGap && m < month) candidateMonths.add(m);
     };
     const pushIso = (raw?: string) => { const d = isoOrBusinessDay(raw); if (d) pushMonth(d); };
+    const receiptDateMap = new Map((root.receipts || []).map(r => [r.id, r.date]));
     for (const a of root.bankAccounts || []) pushMonth(a.openingDate);
     for (const r of root.receipts || []) pushMonth(r.date);
+    for (const a of allocationFacts(root)) pushMonth(allocationDate(a, receiptDateMap.get(a.receiptId) || ''));
     for (const x of root.payments || []) pushMonth(x.date);
     for (const r of root.fxRecords || []) pushMonth(r.date);
     for (const inv of root.invoices || []) {
@@ -470,7 +482,24 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
       for (const wo of inv.writeoffs || []) { pushIso(wo.at); if (wo.reversed) pushIso(wo.reversed.at); }
     }
     for (const rev of root.financeReversals || []) pushIso(rev.at);
-    for (const b of root.payables?.bills || []) { pushMonth(b.invoiceDate); pushIso(b.registeredAt); if (b.voided) pushIso(b.voided.at); }
+    for (const ca of root.platform?.creditApplications || []) pushIso(ca.at);
+    for (const cl of root.exportRebate?.claims || []) {
+      for (const rc of cl.receipts || []) { pushMonth(rc.date); pushIso(rc.at); if (rc.reversed) pushIso(rc.reversed.at); }
+    }
+    for (const cl of root.platform?.claims || []) {
+      for (const rec of cl.coordination?.recoveries || []) {
+        for (const st of rec.settlements || []) { pushMonth(st.date); pushIso(st.at); if (st.reversed) pushIso(st.reversed.at); }
+      }
+    }
+    for (const b of root.payables?.bills || []) {
+      pushMonth(b.invoiceDate);
+      pushMonth(billRecognizedDate(b));
+      pushIso(b.registeredAt);
+      for (const l of b.lines || []) pushIso((l as { linkedAt?: string }).linkedAt);
+      if (b.voided) pushIso(b.voided.at);
+    }
+    for (const st of root.payables?.settlements || []) { if (st.confirmation?.at) pushIso(st.confirmation.at); }
+    for (const pa of root.payables?.allocations || []) pushIso((pa as { at?: string }).at);
     for (const p of root.payables?.payments || []) pushMonth(p.date);
     for (const d of root.payables?.deductions || []) { pushIso(d.at); if (d.reversed) pushIso(d.reversed.at); }
     for (const rev of root.payables?.reversals || []) pushIso(rev.at);
