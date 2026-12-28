@@ -251,7 +251,12 @@ export class MarketQuoteWorker {
   async tick() {
     if (this.running) return;
     const now = this.options.now?.() ?? new Date();
-    if (!this.due(now)) return;
+    try {
+      if (!this.due(now)) return;
+    } catch (e) {
+      this.options.onError?.(e instanceof Error ? e.message : 'MARKET_STORE_READ_FAILED');
+      return;
+    }
     this.running = true;
     const controller = new AbortController();
     this.stopController = controller;
@@ -280,7 +285,7 @@ export class MarketQuoteWorker {
       if (this.inflight === run) this.inflight = null;
     }
   }
-  start(intervalMs = 15 * 60 * 1000) { if (this.timer || process.env.BAMBOOK_MARKET_FETCH === '0') return; void this.tick(); this.timer = setInterval(() => void this.tick(), intervalMs); this.timer.unref?.(); }
+  start(intervalMs = 15 * 60 * 1000) { if (this.timer || process.env.BAMBOOK_MARKET_FETCH === '0') return; void this.tick().catch(() => undefined); this.timer = setInterval(() => void this.tick().catch(() => undefined), intervalMs); this.timer.unref?.(); }
   async stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;

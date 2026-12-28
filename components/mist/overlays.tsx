@@ -93,6 +93,8 @@ function hasOtherVisibleFloatingDropdown(owner: HTMLElement): boolean {
   );
   for (const el of overlays) {
     if (el === owner || modalStack.includes(el)) continue;
+    const ownedByCurrent = owner.contains(el) || (Boolean(owner.id) && el.dataset.mistOwner === owner.id);
+    if (!ownedByCurrent) continue;
     if (isFloatingRoleOverlay(el)) return true;
   }
   return false;
@@ -319,7 +321,7 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
         <div id={listboxId} role="listbox" aria-label={uiText("搜索结果")}>
           {flat.length > 0 && groups.map((g, gi) => <div key={g} className="mist-palette-grp" role="group" aria-labelledby={`${id}-grp-${gi}`}><small id={`${id}-grp-${gi}`}>{uiText(g)}</small>
             {filtered.filter(x => x.group === g).slice(0, 6).map(it => { const idx = flat.indexOf(it); const isActive = idx === safeActive; return (
-              <button key={it.id} id={`${id}-opt-${idx}`} ref={isActive ? activeItemRef : undefined} type="button" role="option" aria-selected={isActive} className="mist-palette-it" data-active={isActive || undefined} onMouseEnter={() => setActive(idx)} onClick={() => exec(it)}>
+              <button key={it.id} id={`${id}-opt-${idx}`} ref={isActive ? activeItemRef : undefined} type="button" role="option" tabIndex={-1} aria-selected={isActive} className="mist-palette-it" data-active={isActive || undefined} onMouseEnter={() => setActive(idx)} onClick={() => exec(it)}>
                 <span className="mist-tile">{it.image ? <img src={it.image} alt="" /> : it.icon && <Icon icon={it.icon} size="sm" />}</span>{it.preserveLabel ? it.label : uiText(it.label)}{it.hint && <small className={it.hintMono ? 'mist-mono' : undefined}>{it.preserveHint ? it.hint : uiText(it.hint)}</small>}
               </button>); })}
           </div>)}
@@ -381,8 +383,15 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
   React.useEffect(() => {
     if (!open) return;
     const h = (e: PointerEvent) => { if (typeof e.button === 'number' && e.button !== 0) return; if (!trigger.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
+    const onFocusIn = (e: FocusEvent) => {
+      const targetNode = e.target as HTMLElement | null;
+      if (!targetNode || trigger.current?.contains(targetNode) || menu.current?.contains(targetNode)) return;
+      const modal = targetNode.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
+      if (modal && !modal.contains(trigger.current)) setOpen(false);
+    };
     document.addEventListener('pointerdown', h);
-    return () => document.removeEventListener('pointerdown', h);
+    document.addEventListener('focusin', onFocusIn);
+    return () => { document.removeEventListener('pointerdown', h); document.removeEventListener('focusin', onFocusIn); };
   }, [open]);
   const optionLabel = (option: { label: string; preserveLabel?: boolean }) => option.preserveLabel ? option.label : uiText(option.label);
   const current = options.find(o => o.value === value);
@@ -452,7 +461,15 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
   React.useEffect(() => {
     if (!open) return;
     const h = (e: PointerEvent) => { if (typeof e.button === 'number' && e.button !== 0) return; if (!wrap.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('pointerdown', h); return () => document.removeEventListener('pointerdown', h);
+    const onFocusIn = (e: FocusEvent) => {
+      const targetNode = e.target as HTMLElement | null;
+      if (!targetNode || wrap.current?.contains(targetNode) || menu.current?.contains(targetNode)) return;
+      const modal = targetNode.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
+      if (modal && !modal.contains(wrap.current)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', h);
+    document.addEventListener('focusin', onFocusIn);
+    return () => { document.removeEventListener('pointerdown', h); document.removeEventListener('focusin', onFocusIn); };
   }, [open]);
   const move = (i: number) => { setActive(i); menu.current?.querySelectorAll<HTMLButtonElement>('button')[i]?.focus(); };
   const aiGuideOptions = serializeAiGuideOptions(

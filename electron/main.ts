@@ -248,9 +248,17 @@ if (process.env[BAMBOOK_UI_LAB_ELECTRON_FLAG] !== '1') {
 }
 
 function lockRendererZoom(window: BrowserWindow) {
-    window.webContents.setZoomFactor(1);
-    window.webContents.setVisualZoomLevelLimits(1, 1).catch((err: any) => {
-        process.stderr.write(`[renderer] failed to lock visual zoom: ${err?.message || err}\n`);
+    const applyZoomLock = () => {
+        if (window.isDestroyed()) return;
+        window.webContents.setZoomFactor(1);
+        window.webContents.setVisualZoomLevelLimits(1, 1).catch((err: any) => {
+            process.stderr.write(`[renderer] failed to lock visual zoom: ${err?.message || err}\n`);
+        });
+    };
+    applyZoomLock();
+    window.webContents.on('did-finish-load', applyZoomLock);
+    window.webContents.on('zoom-changed', () => {
+        if (!window.isDestroyed()) window.webContents.setZoomFactor(1);
     });
     window.webContents.on('before-input-event', (event, input) => {
         const key = input.key.toLowerCase();
@@ -1314,6 +1322,9 @@ if (hasSingleInstanceLock) {
         }
         session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
             const isMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);
+            const macMicrophoneStatus = process.platform === 'darwin' && permission === 'media'
+                ? systemPreferences.getMediaAccessStatus('microphone')
+                : undefined;
             return isAllowedPermissionCheck(permission, requestingOrigin, TRUSTED_ORIGINS, {
                 isMainWindow,
                 isMainFrame: details?.isMainFrame,
@@ -1321,6 +1332,7 @@ if (hasSingleInstanceLock) {
                 securityOrigin: details?.securityOrigin,
                 embeddingOrigin: details?.embeddingOrigin,
                 mediaType: details?.mediaType,
+                macMicrophoneStatus,
             });
         });
         const devUrl = DEV_RENDERER_URL;

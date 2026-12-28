@@ -240,6 +240,22 @@ export async function runQuoteCostAdvisor(
       );
     }
   };
+  const computeScenarioFromStrategy = (strategy: NonNullable<ReturnType<typeof parseQuoteCostAdviceText>["strategy"]>) => {
+    try {
+      return calculateQuoteCosting({
+        ...input,
+        method: strategy.method,
+        targetPercent: strategy.targetPercent,
+        strategyBasis: strategy.reason,
+      }).result;
+    } catch {
+      fail(
+        "AI 给出的报价策略超出可计算范围，请重试；未更改报价",
+        502,
+        "MIST_AI_INVALID_RESULT",
+      );
+    }
+  };
   const complete = deps.complete ?? createLlmCompleter({ platformProfile: "quote-review" });
   const response = await runMistScopedCompletion(
     {
@@ -254,7 +270,8 @@ export async function runQuoteCostAdvisor(
       jsonMode: true,
       disableThinking: true,
       validateResponse: (reply) => {
-        parseAdvisorOutput(reply);
+        const parsed = parseAdvisorOutput(reply)!;
+        if (parsed.strategy) computeScenarioFromStrategy(parsed.strategy);
       },
       signal: args.signal,
     },
@@ -284,12 +301,7 @@ export async function runQuoteCostAdvisor(
       : null,
   };
   const scenario = advice.strategy
-    ? calculateQuoteCosting({
-        ...input,
-        method: advice.strategy.method,
-        targetPercent: advice.strategy.targetPercent,
-        strategyBasis: advice.strategy.reason,
-      }).result
+    ? computeScenarioFromStrategy(advice.strategy)
     : null;
   return {
     policyVersion: QUOTE_COST_ADVISOR_POLICY,

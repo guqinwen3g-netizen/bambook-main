@@ -326,7 +326,14 @@ export function createTeamShareService(prisma: PrismaClient) {
       where: { teamId, userId: actor.userId, role: 'leader', leftAt: null, team: teamScope },
       select: { id: true },
     });
-    if (leaderMembership) return true;
+    if (leaderMembership) {
+      const assignedLeader = await prisma.team.findFirst({
+        where: { id: teamId, ...teamScope },
+        select: { leaderId: true },
+      });
+      if (assignedLeader?.leaderId && assignedLeader.leaderId !== actor.userId) return false;
+      return true;
+    }
     const team = await prisma.team.findFirst({
       where: { id: teamId, leaderId: actor.userId, ...teamScope },
       select: { id: true },

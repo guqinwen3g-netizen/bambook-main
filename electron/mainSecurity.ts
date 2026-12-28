@@ -495,12 +495,20 @@ export function isAllowedPermissionCheck(
         securityOrigin?: string;
         embeddingOrigin?: string;
         mediaType?: string;
+        macMicrophoneStatus?: string;
     },
 ): boolean {
     if (options.isMainFrame !== true) return false;
     if (options.embeddingOrigin) return false;
     if (requestingOrigin && !isTrustedAppUrl(requestingOrigin, allowedOrigins)) return false;
     if (options.securityOrigin && !isTrustedAppUrl(options.securityOrigin, allowedOrigins)) return false;
+    if (
+        permission === 'media'
+        && (!options.mediaType || options.mediaType === 'audio')
+        && (options.macMicrophoneStatus === 'denied' || options.macMicrophoneStatus === 'restricted')
+    ) {
+        return false;
+    }
     const candidateUrl = options.requestingUrl || requestingOrigin || options.securityOrigin || '';
     const mediaTypes = typeof options.mediaType === 'string' && options.mediaType.length > 0
         ? [options.mediaType]

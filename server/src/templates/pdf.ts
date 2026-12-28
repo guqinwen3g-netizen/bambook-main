@@ -115,10 +115,34 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 }
 
 let browserPromise: Promise<any> | null = null;
+let activeBrowserInstance: any = null;
 let closingPromise: Promise<void> | null = null;
 let beforeExitRegistered = false;
 let idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
 let idleCloseMsOverride: number | null = null;
+const browserActiveRenders = new WeakMap<object, number>();
+const retiredBrowsers = new WeakSet<object>();
+const retiredBrowserSet = new Set<any>();
+
+function retireBrowserInstance(browser: any) {
+  if (!browser || typeof browser !== 'object') return;
+  retiredBrowsers.add(browser);
+  retiredBrowserSet.add(browser);
+  if (activeBrowserInstance === browser) {
+    activeBrowserInstance = null;
+    browserPromise = null;
+  }
+}
+
+function closeSingleBrowserSafely(browser: any): Promise<void> {
+  retiredBrowserSet.delete(browser);
+  if (!browser || typeof browser.close !== 'function') return Promise.resolve();
+  return withTimeout(
+    Promise.resolve().then(() => browser.close()),
+    PDF_CLOSE_TIMEOUT_MS,
+    'close',
+  ).catch(() => {});
+}
 
 function clearIdleCloseTimer() {
   if (idleCloseTimer !== null) {
@@ -180,9 +204,12 @@ async function getBrowser(): Promise<any> {
     if (typeof browser?.on === 'function') {
       browser.on('disconnected', () => {
         if (browserPromise === pending) browserPromise = null;
+        if (activeBrowserInstance === browser) activeBrowserInstance = null;
+        retiredBrowserSet.delete(browser);
       });
     }
     ensureBeforeExitHook();
+    activeBrowserInstance = browser;
     return browser;
   })();
   browserPromise = pending;
@@ -204,25 +231,31 @@ export async function closePdfBrowser(): Promise<void> {
   clearIdleCloseTimer();
   if (closingPromise) return closingPromise;
   const pending = browserPromise;
-  if (!pending) return;
+  const retired = [...retiredBrowserSet];
+  retiredBrowserSet.clear();
+  if (!pending && retired.length === 0) return;
   browserPromise = null;
+  activeBrowserInstance = null;
 
   let task!: Promise<void>;
   task = (async () => {
-    const closeChain = pending.then(
-      async (browser) => {
-        if (browser && typeof browser.close === 'function') {
-          await Promise.resolve(browser.close());
-        }
-      },
-      () => {
-        // Launch failed; nothing to close.
-      },
-    ).catch(() => {
-      // Ignore close failures during graceful shutdown.
-    });
+    const closePrimary = pending
+      ? pending.then(
+          async (browser) => {
+            if (browser && typeof browser.close === 'function') {
+              await Promise.resolve(browser.close());
+            }
+          },
+          () => {
+            // Launch failed; nothing to close.
+          },
+        ).catch(() => {
+          // Ignore close failures during graceful shutdown.
+        })
+      : Promise.resolve();
+    const closeRetired = Promise.all(retired.map(b => closeSingleBrowserSafely(b)));
     try {
-      await withTimeout(closeChain, PDF_CLOSE_TIMEOUT_MS, 'close');
+      await withTimeout(Promise.all([closePrimary, closeRetired]).then(() => undefined), PDF_CLOSE_TIMEOUT_MS, 'close');
     } catch {
       // Timed out waiting for Chromium launch/close; do not block process shutdown.
     } finally {
@@ -239,6 +272,8 @@ export async function closePdfBrowser(): Promise<void> {
 export function resetPdfBrowserForTest(options?: { idleCloseMs?: number | null }) {
   clearIdleCloseTimer();
   browserPromise = null;
+  activeBrowserInstance = null;
+  retiredBrowserSet.clear();
   closingPromise = null;
   idleCloseMsOverride = options?.idleCloseMs ?? null;
 }
@@ -295,10 +330,16 @@ export async function renderHtmlToPdf(
   }
   const timeoutMs = options.timeoutMs ?? PDF_OPERATION_TIMEOUT_MS;
   let browser: any = null;
+  let trackedBrowser: object | null = null;
   let context: any = null;
   let page: any = null;
   try {
     browser = await withTimeout(getBrowser(), timeoutMs, 'browser.launch');
+    if (browser && typeof browser === 'object') {
+      const ref: object = browser;
+      trackedBrowser = ref;
+      browserActiveRenders.set(ref, (browserActiveRenders.get(ref) ?? 0) + 1);
+    }
     context = await withTimeout(
       Promise.resolve(browser.newContext({ javaScriptEnabled: false, offline: true })),
       timeoutMs,
@@ -378,10 +419,18 @@ export async function renderHtmlToPdf(
   } catch (err) {
     const timedOut = Boolean((err as { code?: unknown })?.code === 'PDF_RENDER_TIMEOUT');
     if (timedOut) {
-      // Chromium 启动或 CDP 假死超时时强制重置单例句柄，防止后续请求继续卡死并锁死全局信号量
-      void closePdfBrowser().catch(() => {});
+      if (trackedBrowser) {
+        // 仅退休当前浏览器实例供后续新请求重建；若仍有并发正式单据在渲染，待其自然结束后再关闭，避免误杀并发渲染
+        retireBrowserInstance(trackedBrowser);
+      } else {
+        // Chromium 启动阶段本身超时时直接重置单例句柄，防止后续请求继续卡死
+        void closePdfBrowser().catch(() => {});
+      }
     } else if (browser && typeof browser.isConnected === 'function' && !browser.isConnected()) {
-      browserPromise = null;
+      if (activeBrowserInstance === browser) {
+        activeBrowserInstance = null;
+        browserPromise = null;
+      }
     }
     throw err;
   } finally {
@@ -389,6 +438,17 @@ export async function renderHtmlToPdf(
       if (page) await withTimeout(Promise.resolve().then(() => page.close?.()), PDF_CLOSE_TIMEOUT_MS, 'page.close').catch(() => {});
       if (context) await withTimeout(Promise.resolve().then(() => context.close?.()), PDF_CLOSE_TIMEOUT_MS, 'context.close').catch(() => {});
     } finally {
+      if (trackedBrowser) {
+        const remaining = Math.max(0, (browserActiveRenders.get(trackedBrowser) ?? 1) - 1);
+        if (remaining === 0) {
+          browserActiveRenders.delete(trackedBrowser);
+          if (retiredBrowsers.has(trackedBrowser)) {
+            void closeSingleBrowserSafely(trackedBrowser);
+          }
+        } else {
+          browserActiveRenders.set(trackedBrowser, remaining);
+        }
+      }
       release();
       releasePreview?.();
       scheduleIdleClose();

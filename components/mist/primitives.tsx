@@ -20,9 +20,16 @@ export function plainText(node: React.ReactNode): string {
 /** 文字被省略号截断时，悬停补上 title 显示完整文本（data-full-text 提供原文）。 */
 export function revealTruncatedTitle(e: React.PointerEvent<HTMLElement>) {
   const el = e.currentTarget, full = el.dataset.fullText;
-  if (!full || el.title) return;
+  if (!full) return;
+  if (el.title && el.dataset.autoTitle !== '1') return;
   const t = el.querySelector<HTMLElement>('.mist-btn-t') ?? el;
-  if (t.scrollWidth > t.clientWidth + 1) el.title = full;
+  if (t.scrollWidth > t.clientWidth + 1) {
+    el.title = full;
+    el.dataset.autoTitle = '1';
+  } else if (el.dataset.autoTitle === '1') {
+    el.removeAttribute('title');
+    delete el.dataset.autoTitle;
+  }
 }
 
 /* ───────────── Icon ───────────── */
@@ -99,7 +106,7 @@ function DisabledTip({ tip, tipId, block, children }: { tip: string; tipId: stri
       onMouseLeave={() => { if (Date.now() - lastTouchAtRef.current > 700) hide(); }}
       onFocus={show}
       onBlur={hide}
-      onClick={() => { if (lastPointerTypeRef.current === 'touch' && openOnPointerDownRef.current) hide(); else show(); }}
+      onClick={e => { e.stopPropagation(); if (lastPointerTypeRef.current === 'touch' && openOnPointerDownRef.current) hide(); else show(); }}
       onKeyDown={e => { if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process') return; if (e.key === 'Escape' && pos) { e.stopPropagation(); hide(); } }}
     >
       {children}
@@ -113,13 +120,14 @@ function DisabledTip({ tip, tipId, block, children }: { tip: string; tipId: stri
 }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = 'secondary', size = 'md', icon, iconRight, block, loading, children, className, type = 'button', disabled, ...rest }, ref) {
+  { variant = 'secondary', size = 'md', icon, iconRight, block, loading, children, className, type = 'button', disabled, title, ...rest }, ref) {
   const tipId = React.useId();
-  const tip = disabled && typeof rest.title === 'string' ? uiText(rest.title.trim()) : '';
+  const tip = disabled && typeof title === 'string' ? uiText(title.trim()) : '';
   const describedBy = [rest['aria-describedby'], tip ? tipId : undefined].filter(Boolean).join(' ') || undefined;
   const button = (
     <button ref={ref} type={type} className={cx('mist-btn', className)} disabled={disabled || loading}
-      data-full-text={typeof children === 'string' ? children : undefined} onPointerEnter={revealTruncatedTitle}
+      title={tip || title}
+      data-full-text={typeof children === 'string' ? uiText(children) : undefined} onPointerEnter={revealTruncatedTitle}
       data-variant={variant === 'secondary' ? undefined : variant} data-size={size === 'md' ? undefined : size}
       data-block={block || undefined} data-loading={loading || undefined} aria-busy={loading || undefined} {...rest}
       aria-describedby={describedBy}
@@ -149,9 +157,9 @@ export function TextLink({ icon, iconRight, preserveLabel = false, children, ...
 
 /* ───────────── Pill / Chip / Tile / Kbd ───────────── */
 /** 状态标签（只读）。带圆点；plain 去掉圆点。tone 语义见 docs/03-components.md#状态色 */
-export function Pill({ tone = 'neutral', plain, children }: { tone?: Tone; plain?: boolean; children: React.ReactNode }) {
-  const title = typeof children === 'string' ? uiText(children) : plainText(children) || undefined;
-  return <span className="mist-pill" data-tone={toneAttr(tone)} data-plain={plain || undefined} title={title}><span className="mist-pill-t">{uiText(children)}</span></span>;
+export function Pill({ tone = 'neutral', plain, preserveLabel = false, children }: { tone?: Tone; plain?: boolean; preserveLabel?: boolean; children: React.ReactNode }) {
+  const title = typeof children === 'string' ? (preserveLabel ? children : uiText(children)) : plainText(children) || undefined;
+  return <span className="mist-pill" data-tone={toneAttr(tone)} data-plain={plain || undefined} title={title}><span className="mist-pill-t">{preserveLabel ? children : uiText(children)}</span></span>;
 }
 /** 筛选芯片（可点击，打开下拉）。label 灰，value 加粗。 */
 export function Chip({ label, value, icon, iconRight, pressed, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { label: React.ReactNode; value?: React.ReactNode; icon?: LucideIcon; iconRight?: LucideIcon; pressed?: boolean }) {

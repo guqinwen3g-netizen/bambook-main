@@ -4,10 +4,14 @@ import { OrganizationError } from './organizationService';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 
 async function activeTeam(db: any, teamId: string) {
+  const companyId = currentCompanyId();
+  if (companyId === null || (typeof companyId === 'string' && !companyId.trim())) {
+    throw new OrganizationError('当前会话未绑定公司，无法访问小组数据。', 403);
+  }
   const team = await db.team.findUnique({ where: { id: teamId }, include: { department: true } });
   if (!team || team.deletedAt != null || team.status !== 'active' || !team.department?.parentId || team.department.status !== 'active')
     throw new OrganizationError('请选择有效部门下的小组。');
-  if (currentCompanyId() && team.department.companyId !== currentCompanyId()) throw new OrganizationError('小组不属于当前公司。', 404);
+  if (companyId && team.department.companyId !== companyId) throw new OrganizationError('小组不属于当前公司。', 404);
   return team;
 }
 function realAccount(user: any) {
@@ -37,7 +41,8 @@ export async function addExistingTeamMember(prisma: PrismaClient, teamId: string
   audit?: (tx: Prisma.TransactionClient, member: any) => Promise<void>) {
   if (typeof userId !== 'string' || !userId) throw new OrganizationError('请选择已有用户。');
   return prisma.$transaction(async tx => {
-    // Serialize membership changes while preserving the unique user/team pair.
+    // Serialize membership changes against concurrent team dissolve and duplicate user additions.
+    await tx.$queryRaw`SELECT id FROM "Team" WHERE id = ${teamId} FOR SHARE`;
     await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${userId} FOR NO KEY UPDATE`;
     const team = await activeTeam(tx, teamId);
     const companyId = currentCompanyId();

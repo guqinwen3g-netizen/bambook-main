@@ -400,6 +400,20 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             },
             data: { leaderId: null },
           });
+          if (typeof (tx as any).teamMember?.updateMany === 'function') {
+            await (tx as any).teamMember.updateMany({
+              where: {
+                userId: input.userId,
+                role: 'leader',
+                leftAt: null,
+                team: {
+                  department: { companyId },
+                  ...(clearAllInCompany ? {} : { departmentId: { not: nextDepartment! } }),
+                },
+              },
+              data: { role: 'member' },
+            });
+          }
           await tx.department.updateMany({
             where: {
               companyId,
@@ -428,6 +442,17 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
               where: { leaderId: input.userId, department: { companyId } },
               data: { leaderId: null },
             });
+            if (typeof (tx as any).teamMember?.updateMany === 'function') {
+              await (tx as any).teamMember.updateMany({
+                where: {
+                  userId: input.userId,
+                  role: 'leader',
+                  leftAt: null,
+                  team: { department: { companyId } },
+                },
+                data: { role: 'member' },
+              });
+            }
             await tx.department.updateMany({
               where: { companyId, headId: input.userId },
               data: { headId: null },

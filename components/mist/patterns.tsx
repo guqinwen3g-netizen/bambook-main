@@ -9,17 +9,17 @@ import { toneAttr, type StepState, type Tone } from './types';
 /* ═════════ 页面级 ═════════ */
 
 /** 焦点大卡：首页/工作台「当前最该做的一件事」。一页最多一个。 */
-export function HeroFocus({ tag = '当前焦点', meta, title, description, media, steps, actions, className }: {
-  tag?: React.ReactNode; meta?: React.ReactNode[]; title: React.ReactNode; description?: React.ReactNode;
-  media?: { src: string; alt: string }; steps?: Array<{ label: string; state: StepState }>; actions?: React.ReactNode; className?: string;
+export function HeroFocus({ tag = '当前焦点', meta, title, preserveTitle = false, description, preserveDescription = false, media, preserveMediaAlt = false, steps, actions, className }: {
+  tag?: React.ReactNode; meta?: React.ReactNode[]; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; preserveDescription?: boolean;
+  media?: { src: string; alt: string }; preserveMediaAlt?: boolean; steps?: Array<{ label: string; state: StepState }>; actions?: React.ReactNode; className?: string;
 }) {
   return (
     <article className={`mist-hero ${className ?? ''}`}>
       <MistMark className="mist-hero-ring" />
-      {media && <img className="mist-hero-media" src={media.src} alt={uiText(media.alt)} />}
+      {media && <img className="mist-hero-media" src={media.src} alt={preserveMediaAlt ? media.alt : uiText(media.alt)} />}
       <div className="mist-hero-meta"><span className="mist-hero-tag">{uiText(tag)}</span>{meta?.map((m, i) => <React.Fragment key={i}>{i > 0 && <span>·</span>}<span>{m}</span></React.Fragment>)}</div>
-      <h2>{uiText(title)}</h2>
-      {description && <p className="mist-hero-desc">{uiText(description)}</p>}
+      <h2>{preserveTitle ? title : uiText(title)}</h2>
+      {description && <p className="mist-hero-desc">{preserveDescription ? description : uiText(description)}</p>}
       {steps && <div className="mist-hero-steps">{steps.map((s, i) => <div key={i} data-s={s.state === 'todo' ? undefined : s.state}><i />{uiText(s.label)}</div>)}</div>}
       {actions && <div className="mist-hero-cta">{actions}</div>}
     </article>
@@ -231,9 +231,10 @@ export function SummaryBar({ items }: { items: Array<{ label: React.ReactNode; v
 }
 
 /* ═════════ 看板 ═════════ */
-export type KanbanColumn<T> = { id: string; title: string; color: string; items: T[] };
+export type KanbanColumn<T> = { id: string; title: string; preserveTitle?: boolean; color: string; items: T[] };
 /** 看板：支持拖拽改列（onMove）。renderCard 只渲染卡片内部内容。 */
 export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpen }: { columns: KanbanColumn<T>[]; itemKey: (t: T) => string; renderCard: (t: T) => React.ReactNode; onMove?: (key: string, toColumn: string) => void; canMove?: (t: T) => boolean; onOpen?: (t: T) => void }) {
+  const colTitle = (col: KanbanColumn<T>) => (col.preserveTitle ? col.title : uiText(col.title));
   const [drag, setDrag] = React.useState<string | null>(null);
   const dragRef = React.useRef<{ key: string; fromColumn: string } | null>(null);
   const cardRefs = React.useRef<Map<string, HTMLElement>>(new Map());
@@ -269,12 +270,13 @@ export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpe
       {columns.map((c, colIndex) => {
         const prevCol = colIndex > 0 ? columns[colIndex - 1] : undefined;
         const nextCol = colIndex < columns.length - 1 ? columns[colIndex + 1] : undefined;
+        const resolvedTitle = colTitle(c);
         return (
-          <section key={c.id} className="mist-kb-col" aria-label={c.title} data-over={over === c.id || undefined}
+          <section key={c.id} className="mist-kb-col" aria-label={resolvedTitle} data-over={over === c.id || undefined}
             onDragOver={e => { if (onMove) { e.preventDefault(); setOver(c.id); } }}
             onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null); }}
             onDrop={() => { clearPendingFocus(); const current = dragRef.current; dragRef.current = null; setDrag(null); setOver(null); if (current && current.fromColumn !== c.id && onMove) onMove(current.key, c.id); }}>
-            <div className="mist-kb-h"><i style={{ background: c.color }} />{c.title}<span>{c.items.length}</span></div>
+            <div className="mist-kb-h"><i style={{ background: c.color }} />{resolvedTitle}<span>{c.items.length}</span></div>
             {c.items.map(t => {
               const k = itemKey(t), movable = !!onMove && (canMove?.(t) ?? true);
               const showMoveControls = movable && columns.length > 1;
@@ -305,8 +307,8 @@ export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpe
                 <div key={k} className="mist-kb-item" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   {cardNode}
                   <div className="mist-kb-move" style={{ display: 'flex', justifyContent: 'flex-end', gap: 2 }}>
-                    <IconButton icon={ChevronLeft} size="sm" label={prevCol ? `${uiText('移至')} ${prevCol.title}` : uiText('已在第一列')} preserveLabel disabled={!prevCol} onClick={() => prevCol && onMove!(k, prevCol.id)} />
-                    <IconButton icon={ChevronRight} size="sm" label={nextCol ? `${uiText('移至')} ${nextCol.title}` : uiText('已在最后一列')} preserveLabel disabled={!nextCol} onClick={() => nextCol && onMove!(k, nextCol.id)} />
+                    <IconButton icon={ChevronLeft} size="sm" label={prevCol ? `${uiText('移至')} ${colTitle(prevCol)}` : uiText('已在第一列')} preserveLabel disabled={!prevCol} onClick={() => prevCol && onMove!(k, prevCol.id)} />
+                    <IconButton icon={ChevronRight} size="sm" label={nextCol ? `${uiText('移至')} ${colTitle(nextCol)}` : uiText('已在最后一列')} preserveLabel disabled={!nextCol} onClick={() => nextCol && onMove!(k, nextCol.id)} />
                   </div>
                 </div>
               );
@@ -319,8 +321,8 @@ export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpe
 }
 
 /** 设置行：左侧标题+说明，右侧控件。 */
-export function SettingRow({ title, description, control }: { title: React.ReactNode; description?: React.ReactNode; control: React.ReactNode }) {
-  return <div className="mist-setting-row"><div><b>{uiText(title)}</b>{description && <small>{uiText(description)}</small>}</div>{control}</div>;
+export function SettingRow({ title, preserveTitle = false, description, preserveDescription = false, control }: { title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; preserveDescription?: boolean; control: React.ReactNode }) {
+  return <div className="mist-setting-row"><div><b>{preserveTitle ? title : uiText(title)}</b>{description && <small>{preserveDescription ? description : uiText(description)}</small>}</div>{control}</div>;
 }
 
 export { toneAttr };

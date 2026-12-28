@@ -12,6 +12,7 @@ const ORG_MODELS = new Set([
   'jobPosition',
   'teamDataGrant',
   'employeeProfile',
+  'companyMember',
 ]);
 
 /** Explicitly allowlisted operations permitted when a session has companyId === null. */
@@ -52,11 +53,17 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
           teamMember: { team: { department: { companyId } } }, jobPosition: { department: { companyId } },
           teamDataGrant: { team: { department: { companyId } } },
           employeeProfile: { companyId },
+          companyMember: { companyId },
         };
         const scope = scopes[String(key)];
         // HR reads company-scoped grants (via team.department.companyId) and revokes them while dissolving a team.
         // All other teamDataGrant operations (create/delete/update/findFirst/findUnique/etc.) remain unavailable.
-        if (!scope || key === 'teamDataGrant' && operation !== 'updateMany' && operation !== 'findMany') {
+        // companyMember is read-only (findFirst/findMany/count) scoped to the active company.
+        if (
+          !scope
+          || (key === 'teamDataGrant' && operation !== 'updateMany' && operation !== 'findMany')
+          || (key === 'companyMember' && operation !== 'findFirst' && operation !== 'findMany' && operation !== 'count')
+        ) {
           if (key === 'auditLog' && operation === 'create') return fn.call(model, args);
           throw new CompanyAccessError('TENANT_ROUTE_UNAVAILABLE', '此人事接口尚未支持公司隔离。');
         }

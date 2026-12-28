@@ -2,7 +2,7 @@ import { uiText, ui, interfaceLocale } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react';
-import { CardButton, EmptyState, Icon, Tile } from './primitives';
+import { Card, CardButton, EmptyState, Icon, Tile } from './primitives';
 import { toneAttr, type Tone } from './types';
 
 export const MistDensityContext = React.createContext<'compact'|'default'|'comfy'>('default');
@@ -45,7 +45,7 @@ export type DataTableProps<T> = {
   sortRowsExternally?: boolean;
 };
 /** 行内控件（按钮、链接、输入）与经 portal 冒泡上来的浮层点击只交给控件本身，不再触发整行点击。 */
-const ROW_CONTROLS = 'a,button,input,select,textarea,label,summary,[role="button"],[role="checkbox"],[role="switch"],[role="radio"],[role="menuitem"],[role="option"],[role="combobox"],[role="link"],[contenteditable="true"]';
+const ROW_CONTROLS = 'a,button,input,select,textarea,label,summary,.mist-tip-wrap,[role="button"],[role="checkbox"],[role="switch"],[role="radio"],[role="menuitem"],[role="option"],[role="combobox"],[role="link"],[contenteditable="true"]';
 export function rowEventFromControl(event: React.SyntheticEvent<HTMLElement>): boolean {
   const row = event.currentTarget, target = event.target as Element | null;
   if (!target || !row.contains(target)) return true;
@@ -350,16 +350,19 @@ export function Sparkline({ points, width = 96, height = 28, tone = 'accent' }: 
 }
 
 /* ───────────── StatCard ───────────── */
-export type StatCardProps = { icon: LucideIcon; label: React.ReactNode; value: React.ReactNode; unit?: React.ReactNode; delta?: { text: string; dir: 'up' | 'down' | 'bad' }; foot?: React.ReactNode; spark?: number[]; onClick?: () => void };
-/** 统计卡：大数字用 light 字重。整卡可点 → 跳到对应列表。 */
-export function StatCard({ icon, label, value, unit, delta, foot, spark, onClick }: StatCardProps) {
-  return (
-    <CardButton className="mist-stat" onClick={onClick}>
-      <div className="mist-stat-top"><Tile icon={icon} size="sm" />{uiText(label)}{delta && <span className="mist-stat-delta" data-dir={delta.dir}>{delta.text}</span>}</div>
+export type StatCardProps = { icon: LucideIcon; label: React.ReactNode; value: React.ReactNode; unit?: React.ReactNode; delta?: { text: string; dir: 'up' | 'down' | 'bad' }; preserveDelta?: boolean; foot?: React.ReactNode; spark?: number[]; onClick?: () => void };
+/** 统计卡：大数字用 light 字重。整卡可点 → 跳到对应列表；未传 onClick 时渲染为只读卡片。 */
+export function StatCard({ icon, label, value, unit, delta, preserveDelta = false, foot, spark, onClick }: StatCardProps) {
+  const content = (
+    <>
+      <div className="mist-stat-top"><Tile icon={icon} size="sm" />{uiText(label)}{delta && <span className="mist-stat-delta" data-dir={delta.dir}>{preserveDelta ? delta.text : uiText(delta.text)}</span>}</div>
       <div className="mist-stat-v">{value}{unit && <small>{uiText(unit)}</small>}</div>
       <div className="mist-stat-foot"><span>{uiText(foot)}</span>{spark && <Sparkline points={spark} />}</div>
-    </CardButton>
+    </>
   );
+  return onClick
+    ? <CardButton className="mist-stat" onClick={onClick}>{content}</CardButton>
+    : <Card className="mist-stat">{content}</Card>;
 }
 export function StatGrid({ cols = 4, children }: { cols?: number; children: React.ReactNode }) {
   return <section className="mist-stats" style={{ ['--mist-stat-cols' as string]: cols }}>{uiText(children)}</section>;

@@ -22,7 +22,7 @@
 | `MistTopbar` | — | `({ crumbs, scrolled, sync, theme, onToggleTheme, onSearch, notifications, onAsk, extra, onBack, backLabel = '返回' }: { crumbs: Crumb[]; scrolled?: boolean; sync?: { state?: 'ok' \| 'syncing' \| 'offline'; text: string; onClick?: () => void; expanded?: boolean }; theme?: ThemeMode; onToggleTheme?: () => void; onSearch?: () => void; notifications?: { unread: boolean; onClick: () => void }; onAsk?: () => void; extra?: React.ReactNode; onBack?: () => void; backLabel?: string; })` |
 | `MistAppShell` | 整站外壳：侧栏 + 圆角画布（顶栏 + 滚动区）。 children 放 <MistPage>。scrollKey 变化时滚动回顶部（切换页面时传 view id）。 notices：外壳级状态（读取失败、待核对请求、公司管理模式等）。浮在顶栏下方、盖住内容顶端，不进入页面流， 出现或消失时页面标题与模块不移动。页面内与具体对象相关的提示仍由页面自己放。 | `({ sidebar, topbar, collapsed, children, scrollKey, notices, onCloseNotices }: { sidebar: React.ReactNode; topbar: (scrolled: boolean) => React.ReactNode; collapsed?: boolean; children: React.ReactNode; scrollKey?: string; notices?: React.ReactNode; onCloseNotices?: () => void })` |
 | `MistPage` | 页面容器：最大宽 1240，入场动画。width='narrow' 用于表单/设置，'wide' 用于看板。 | `({ children, width }: { children: React.ReactNode; width?: 'narrow' \| 'wide' })` |
-| `PageHeader` | 页头：eyebrow（所属分组）+ 标题 + 一句话说明 + 右侧操作（最多 1 个 primary）。 | `({ eyebrow, title, description, preserveDescription, actions, variant }: { eyebrow?: React.ReactNode; title: React.ReactNode; description?: React.ReactNode; preserveDescription?: boolean; actions?: React.ReactNode; variant?: 'greeting' })` |
+| `PageHeader` | 页头：eyebrow（所属分组）+ 标题 + 一句话说明 + 右侧操作（最多 1 个 primary）。 | `({ eyebrow, preserveEyebrow, title, preserveTitle, description, preserveDescription, actions, variant }: { eyebrow?: React.ReactNode; preserveEyebrow?: boolean; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; preserveDescription?: boolean; actions?: React.ReactNode; variant?: 'greeting' })` |
 | `BackLink` | — | `({ children, onClick, onTopbarBack, guideKey }: { children: React.ReactNode; onClick: () => void; onTopbarBack?:()=>void; guideKey?: string })` |
 | `Toolbar` | — | `({ children, right }: { children?: React.ReactNode; right?: React.ReactNode })` |
 | `MistSplash` | 启动画面（应用首次加载）。 | `({ visible }: { visible: boolean })` |
@@ -51,7 +51,7 @@
 | `IconButtonProps` | — | `type IconButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { icon: LucideIcon; label: string; preserveLabel?: boolean; size?: 'sm' \| 'md'; dot?: boolean; count?: number };` |
 | `IconButton` | 纯图标按钮。label 必填（无障碍 + tooltip）。dot = 右上角红点（未读通知）；count > 0 时改为数字角标（待处理条数）。 | `({ icon, label, preserveLabel = false, size = 'md', dot, count, className, type = 'button', ...rest }: IconButtonProps)` |
 | `TextLink` | — | `({ icon, iconRight, preserveLabel = false, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon?: LucideIcon; iconRight?: LucideIcon; preserveLabel?: boolean })` |
-| `Pill` | 状态标签（只读）。带圆点；plain 去掉圆点。tone 语义见 docs/03-components.md#状态色 | `({ tone = 'neutral', plain, children }: { tone?: Tone; plain?: boolean; children: React.ReactNode })` |
+| `Pill` | 状态标签（只读）。带圆点；plain 去掉圆点。tone 语义见 docs/03-components.md#状态色 | `({ tone = 'neutral', plain, preserveLabel = false, children }: { tone?: Tone; plain?: boolean; preserveLabel?: boolean; children: React.ReactNode })` |
 | `Chip` | 筛选芯片（可点击，打开下拉）。label 灰，value 加粗。 | `({ label, value, icon, iconRight, pressed, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { label: React.ReactNode; value?: React.ReactNode; icon?: LucideIcon; iconRight?: LucideIcon; pressed?: boolean })` |
 | `Tile` | 图标底块（统计卡、关联列表、空状态用） | `({ icon, tone, size, children }: { icon?: LucideIcon; tone?: Tone; size?: 'sm' \| 'md'; children?: React.ReactNode })` |
 | `AIBadge` | AI 紫藤色徽标 | `({ icon = AssistantEyes, size }: { icon?: LucideIcon; size?: 'md' \| 'lg' })` |
@@ -131,8 +131,8 @@
 | `DataTable` | 通用数据表（div grid 实现，行可整行点击）。 - 选中行 = 强调色浅底 + 左侧 3px 指示条（不是描边）。 - 行之间唯一 1px 分隔线。 | `({ columns, rows, rowKey, selectedKey, onRowClick, onRowDoubleClick, density: explicitDensity, empty, footer, loading, minWidth, ariaLabel, sort: controlledSort, onSortChange, sortRowsExternally, }: DataTableProps<T>)` |
 | `fitTrack` | 列宽 → grid 轨道。fr 列允许收缩但保留可读的最小宽度（放不下时由 DataTable 降级为隐藏次要列/堆叠，而不是撑宽页面）。 | `(width?: string)` |
 | `Sparkline` | — | `({ points, width = 96, height = 28, tone = 'accent' }: { points: number[]; width?: number; height?: number; tone?: 'accent' \| 'ok' \| 'warn' \| 'bad' })` |
-| `StatCardProps` | — | `type StatCardProps = { icon: LucideIcon; label: React.ReactNode; value: React.ReactNode; unit?: React.ReactNode; delta?: { text: string; dir: 'up' \| 'down' \| 'bad' }; foot?: React.ReactNode; spark?: number[]; onClick?: () => void };` |
-| `StatCard` | 统计卡：大数字用 light 字重。整卡可点 → 跳到对应列表。 | `({ icon, label, value, unit, delta, foot, spark, onClick }: StatCardProps)` |
+| `StatCardProps` | — | `type StatCardProps = { icon: LucideIcon; label: React.ReactNode; value: React.ReactNode; unit?: React.ReactNode; delta?: { text: string; dir: 'up' \| 'down' \| 'bad' }; preserveDelta?: boolean; foot?: React.ReactNode; spark?: number[]; onClick?: () => void };` |
+| `StatCard` | 统计卡：大数字用 light 字重。整卡可点 → 跳到对应列表；未传 onClick 时渲染为只读卡片。 | `({ icon, label, value, unit, delta, preserveDelta = false, foot, spark, onClick }: StatCardProps)` |
 | `StatGrid` | — | `({ cols = 4, children }: { cols?: number; children: React.ReactNode })` |
 | `PipelineItem` | — | `type PipelineItem<V extends string \| number> = { value: V; label: React.ReactNode; count: number; color: string };` |
 | `Pipeline` | 阶段漏斗筛选：一排卡片显示每个阶段的数量，点击筛选。color 用 token，如 'var(--mist-warn)' | `({ items, value, onChange }: { items: PipelineItem<V>[]; value: V; onChange: (v: V) => void })` |
@@ -144,7 +144,7 @@
 
 | 导出 | 说明 | Props / 签名 |
 |---|---|---|
-| `HeroFocus` | 焦点大卡：首页/工作台「当前最该做的一件事」。一页最多一个。 | `({ tag = '当前焦点', meta, title, description, media, steps, actions, className }: { tag?: React.ReactNode; meta?: React.ReactNode[]; title: React.ReactNode; description?: React.ReactNode; media?: { src: string; alt: string }; steps?: Array<{ label: string; state: StepState }>; actions?: React.ReactNode; className?: string; })` |
+| `HeroFocus` | 焦点大卡：首页/工作台「当前最该做的一件事」。一页最多一个。 | `({ tag = '当前焦点', meta, title, preserveTitle = false, description, preserveDescription = false, media, preserveMediaAlt = false, steps, actions, className }: { tag?: React.ReactNode; meta?: React.ReactNode[]; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; preserveDescription?: boolean; media?: { src: string; alt: string }; preserveMediaAlt?: boolean; steps?: Array<{ label: string; state: StepState }>; actions?: React.ReactNode; className?: string; })` |
 | `AIBrief` | AI 今日简报：小竹总结的 3–5 条要点 + 提问入口。 | `({ icon, title = '今日简报', sub, items, onAsk, askPlaceholder = '问问这些事的来龙去脉…', onRefresh, refreshing, refreshDisabled, refreshTitle, className }: { icon: LucideIcon; title?: React.ReactNode; sub?: React.ReactNode; className?: string; items: Array<{ strong: React.ReactNode; text: React.ReactNode; onClick?: () => void }>; onAsk?: () => void; askPlaceholder?: string; onRefresh?: () => void; refreshing?: boolean; refreshDisabled?: boolean; refreshTitle?: string; })` |
 | `TaskItem` | — | `type TaskItem = { id: string; when: string; urgent?: boolean; title: React.ReactNode; meta?: React.ReactNode; status?: { tone: Tone; label: string }; people?: Array<{ name: string; tone?: Tone }> };` |
 | `TaskList` | 待办列表：时间 / 标题+来源 / 状态 / 参与人 / 箭头。 | `({ items, onOpen }: { items: TaskItem[]; onOpen: (t: TaskItem) => void })` |
@@ -164,9 +164,9 @@
 | `VersionPicker` | 版本选择（R1-A-1 / R2-A-2…）。 | `({ versions, value, onChange }: { versions: string[]; value: string; onChange: (v: string) => void })` |
 | `ObjectStage` | 商品展台（抠图 + 浅色舞台）。 | `({ src, alt, preserveAlt = false, size, topLeft, topRight, caption, preserveCaption = false }: { src: string; alt: string; preserveAlt?: boolean; size?: 'md' \| 'lg'; topLeft?: React.ReactNode; topRight?: React.ReactNode; caption?: React.ReactNode; preserveCaption?: boolean })` |
 | `SummaryBar` | 单据汇总条（订单/发票/核销页顶部的 3–4 个大数字）。 | `({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; unit?: React.ReactNode; hint?: React.ReactNode; preserveHint?: boolean; hintTone?: Tone }> })` |
-| `KanbanColumn` | — | `type KanbanColumn<T> = { id: string; title: string; color: string; items: T[] };` |
+| `KanbanColumn` | — | `type KanbanColumn<T> = { id: string; title: string; preserveTitle?: boolean; color: string; items: T[] };` |
 | `Kanban` | 看板：支持拖拽改列（onMove）。renderCard 只渲染卡片内部内容。 | `({ columns, itemKey, renderCard, onMove, canMove, onOpen }: { columns: KanbanColumn<T>[]; itemKey: (t: T) => string; renderCard: (t: T) => React.ReactNode; onMove?: (key: string, toColumn: string) => void; canMove?: (t: T) => boolean; onOpen?: (t: T) => void })` |
-| `SettingRow` | 设置行：左侧标题+说明，右侧控件。 | `({ title, description, control }: { title: React.ReactNode; description?: React.ReactNode; control: React.ReactNode })` |
+| `SettingRow` | 设置行：左侧标题+说明，右侧控件。 | `({ title, preserveTitle = false, description, preserveDescription = false, control }: { title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; preserveDescription?: boolean; control: React.ReactNode })` |
 
 ## 浮层 · `components/mist/overlays.tsx`
 

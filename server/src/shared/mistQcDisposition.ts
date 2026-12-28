@@ -130,9 +130,17 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     if ((root.payables?.settlements || []).some(s => s.purchaseId === purchase!.id && s.state === 'confirmed' && s.final)) fail(`${purchase!.code} 已最终结算，扣款请走售后索赔`);
     const amount = money(p.amount, '扣款金额');
     const contractMinor = purchaseLineAmountMinor(purchase!.quantity, purchase!.price);
-    if (mistMoneyMinor(amount) > contractMinor) fail(`扣款金额不能超过采购合同 ${purchase!.code} 金额（${(contractMinor / 100).toFixed(2)} ${purchase!.currency}）`);
+    const amountMinor = mistMoneyMinor(amount);
+    if (amountMinor > contractMinor) fail(`扣款金额不能超过采购合同 ${purchase!.code} 金额（${(contractMinor / 100).toFixed(2)} ${purchase!.currency}）`);
     const openChargebacks = openQcChargebacks(root, purchase!.id);
     if (openChargebacks.length >= 20) fail(`采购合同 ${purchase!.code} 待结算质量扣款已达上限（20 条），请先合并结算后再登记`, 'PRECONDITION');
+    const existingChargebacksMinor = (root.fulfillment?.qcTasks || [])
+      .flatMap(qcDispositions)
+      .filter(d => d.kind === 'chargeback' && d.purchaseId === purchase!.id && d.status !== 'rejected')
+      .reduce((sum, d) => sum + (typeof d.amount === 'number' && Number.isFinite(d.amount) ? mistMoneyMinor(d.amount) : 0), 0);
+    if (existingChargebacksMinor + amountMinor > contractMinor) {
+      fail(`采购合同 ${purchase!.code} 累计质量扣款（已登记 ${(existingChargebacksMinor / 100).toFixed(2)} + 本次 ${(amountMinor / 100).toFixed(2)}）不能超过合同金额（${(contractMinor / 100).toFixed(2)} ${purchase!.currency}）`);
+    }
     row.purchaseId = purchase!.id; row.purchaseCode = purchase!.code; row.amount = amount; row.currency = purchase!.currency;
   }
   (task.dispositions ||= []).push(row);

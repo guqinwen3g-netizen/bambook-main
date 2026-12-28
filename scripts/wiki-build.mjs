@@ -357,7 +357,23 @@ ${sopStyles}
   html{scroll-behavior:auto}
 }
 @media print{
+  :root,:root[data-theme=dark]{color-scheme:light;--ink:#171c20;--ink-2:#495661;--ink-3:#73828f;--line:#e3e8ec;--bg:#fff;--bg-2:#f6f8fa;--surface:#fff;--accent:#2c5268;--ok:#2e7d52;--warn:#9a6b16}
+  html,body{background:#fff !important;color:var(--ink) !important}
+  :root[data-theme=dark] .learning-card:not(.lesson-media-card){background:#eaf2f5;color:var(--ink)}
+  :root[data-theme=dark] .learning-card-tag,:root[data-theme=dark] .learning-card:not(.lesson-media-card)>span:last-child{color:#365A6C}
+  :root[data-theme=dark] .start-standard b{color:#456272}
+  :root[data-theme=dark] .reference-cards a,:root[data-theme=dark] .lesson-side,:root[data-theme=dark] .rail-n{background:#f5f7f9;color:var(--ink)}
+  :root[data-theme=dark] .badge.ok{border-color:#c6e2d2;background:#f3faf6;color:var(--ok)}
+  :root[data-theme=dark] .badge.warn{border-color:#eddcb5;background:#fdf9ee;color:var(--warn)}
+  :root[data-theme=dark] mark,:root[data-theme=dark] .lesson-fill{background:#fff3b0;color:var(--ink)}
+  :root[data-theme=dark] .lesson-trouble{background:#fdf9ee;color:var(--ink)}
+  :root[data-theme=dark] .lesson-trouble summary{color:#9a6b16}
+  :root[data-theme=dark] .lesson-done{background:#f3faf6;color:var(--ink)}
+  :root[data-theme=dark] .lesson-chain li{background:#f5f7f9;color:#2e7d52}
+  :root[data-theme=dark] .lesson-chain li.me{background:#2c5268;color:#fff}
+  :root[data-theme=dark] .shot{background:#fff;box-shadow:none}
   .topbar,nav.toc,.back-to-top{display:none}
+  .mobile-nav,.lesson-footer{display:none !important}
   .layout{display:block;max-width:none}
   main{padding:0}
   .chapter{page-break-after:always;border-bottom:0;margin:0;padding-bottom:0}

@@ -175,9 +175,14 @@ describe('qc disposition payload guards (W111)', () => {
       payload: { id: t.taskId, kind: 'chargeback', note: '超额扣款', amount: contractAmount + 0.01 },
     })).toThrow('不能超过采购合同');
     expect(t.f.state).toEqual(before);
-    // Multiple smaller chargebacks on the same purchase remain allowed
-    t.run({ type: 'fulfillment.qc.dispose', payload: { id: t.taskId, kind: 'chargeback', note: '第一笔扣款', amount: 10 } });
-    t.run({ type: 'fulfillment.qc.dispose', payload: { id: t.taskId, kind: 'chargeback', note: '第二笔扣款', amount: 15 } });
+    // Multiple smaller chargebacks on the same purchase remain allowed up to contractAmount,
+    // while cumulative chargebacks exceeding contractAmount are rejected (Wave Z2-12).
+    t.run({ type: 'fulfillment.qc.dispose', payload: { id: t.taskId, kind: 'chargeback', note: '第一笔扣款', amount: 8 } });
+    t.run({ type: 'fulfillment.qc.dispose', payload: { id: t.taskId, kind: 'chargeback', note: '第二笔扣款', amount: 10 } });
     expect(openQcChargebacks(t.f.state, t.purchaseId)).toHaveLength(2);
+    expect(() => t.run({
+      type: 'fulfillment.qc.dispose',
+      payload: { id: t.taskId, kind: 'chargeback', note: '超额累计扣款', amount: 3 },
+    })).toThrow('累计质量扣款');
   });
 });

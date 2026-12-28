@@ -66,7 +66,7 @@ export function teamRow(state: MistState, member: { id: string; name: string; gr
   const orders = state.orders.filter(o => o.ownerId === id && o.progress < 100 && !isOrderTerminated(o)).map(o => orderRow(state, o, today))
     .sort((a, b) => ({ overdue: 0, soon: 1, ontrack: 2, nodue: 3 }[a.status] - { overdue: 0, soon: 1, ontrack: 2, nodue: 3 }[b.status]) || b.lateDays - a.lateDays || a.due.localeCompare(b.due));
   const item = (code: string, name: string, due: string, rid: string): TeamItemRow => ({ id: rid, code, name, due, overdue: !!due && due < today });
-  const devs = (state.devs || []).filter(d => d.ownerId === id && d.stage < 4).map(d => item(d.code, d.name, d.due, d.id));
+  const devs = (state.devs || []).filter(d => d.ownerId === id && d.stage < 4 && !d.closure).map(d => item(d.code, d.name, d.due, d.id));
   const fabrics = (state.fabrics || []).filter(f => f.ownerId === id && !f.confirmed).map(f => item(f.code, f.name, f.due, f.id));
   const opportunities = (state.crm?.opportunities || []).filter(o => o.ownerId === id && o.stage !== 'won' && o.stage !== 'lost').map(o => item('', o.title, o.expectedDate, o.id));
   const allTasks = (state.tasks as TeamTask[]).filter(t => openTask(t, id)).map(t => ({ id: t.id, title: t.title, due: t.due, overdue: !!t.due && t.due < today, target: t.target, ...(t.nudge ? { nudge: t.nudge } : {}) }))
@@ -77,7 +77,7 @@ export function teamRow(state: MistState, member: { id: string; name: string; gr
     .map(i => ({ id: i.id, code: i.code, customer: mistInvoiceCustomerName(state, i), due: i.due, open: i.open, currency: i.currency, days: Math.max(0, daysBetween(i.due, today)) })).sort((a, b) => b.days - a.days);
   const followUps = state.crm?.followUps || [];
   const busy = new Set(orders.map(o => state.orders.find(x => x.id === o.id)?.customerId));
-  const dormant = customers.filter(c => !busy.has(c.id)).map(c => ({ c, lastAt: followUps.filter(f => f.customerId === c.id).map(f => f.at).sort().at(-1) || null }))
+  const dormant = customers.filter(c => !busy.has(c.id)).map(c => ({ c, lastAt: followUps.filter(f => f.customerId === c.id && !f.voided).map(f => f.at).sort().at(-1) || null }))
     .filter(({ c, lastAt }) => { const from = lastAt || c.since; return !!from && /^\d{4}-\d{2}-\d{2}/.test(from) && daysBetween(from, today) > TEAM_DORMANT_DAYS; })
     .map(({ c, lastAt }) => ({ id: c.id, code: c.code, name: c.name, lastAt }));
   const late = orders.filter(o => o.status === 'overdue'), soon = orders.filter(o => o.status === 'soon');
@@ -242,7 +242,7 @@ export function teamWeekRow(state: MistState, member: { id: string; name: string
     }
     for (const { a } of collectionRecords) { capture('invoices', a.invoiceId); if (state.receipts.some(receipt => receipt.id === a.receiptId)) capture('receipts', a.receiptId); }
     for (const dev of state.devs || []) if (dev.ownerId === id && inWeek(dev.createdAt)) capture('devs', dev.id);
-    for (const follow of state.crm?.followUps || []) if (customers.has(follow.customerId) && inWeek(follow.at)) { capture('followUps', follow.id); capture('customers', follow.customerId); }
+    for (const follow of state.crm?.followUps || []) if (customers.has(follow.customerId) && !follow.voided && inWeek(follow.at)) { capture('followUps', follow.id); capture('customers', follow.customerId); }
     for (const opportunity of opps) if (opportunity.history?.some(h => ['won','lost'].includes(h.to) && inWeek(h.at))) capture('opportunities', opportunity.id);
     for (const task of tasks) if (task.done && inWeek(task.doneAt) || task.nudge && (inWeek(task.nudge.at) || !task.done && !!task.due && task.due < today)) capture('tasks', task.id);
   }
@@ -252,7 +252,7 @@ export function teamWeekRow(state: MistState, member: { id: string; name: string
     newOrders: fresh.length, newOrderAmount: sumBy(fresh.map(o => ({ currency: o.currency, amount: o.amount }))),
     shipments: shipments.length, shippedQuantities: shipmentQuantities(state, shipments, ownedIds),
     collected: sumBy(collected), newDevs: (state.devs || []).filter(d => d.ownerId === id && inWeek(d.createdAt)).length,
-    followUps: (state.crm?.followUps || []).filter(f => customers.has(f.customerId) && inWeek(f.at)).length,
+    followUps: (state.crm?.followUps || []).filter(f => customers.has(f.customerId) && !f.voided && inWeek(f.at)).length,
     won: opps.filter(o => o.history?.some(h => h.to === 'won' && inWeek(h.at))).length, lost: opps.filter(o => o.history?.some(h => h.to === 'lost' && inWeek(h.at))).length,
     tasksDone: tasks.filter(t => t.done && inWeek(t.doneAt)).length,
     nudgesIn: tasks.filter(t => t.nudge && inWeek(t.nudge.at)).length, nudgesDone: tasks.filter(t => t.nudge && t.done && inWeek(t.doneAt)).length,

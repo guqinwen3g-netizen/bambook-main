@@ -165,7 +165,7 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       const issuedAt = platformBusinessDate(c.now);
       if (due < issuedAt) fail('到期日不能早于开票日期');
       const numberKey = number.trim().toUpperCase();
-      if (root.invoices.some(i => i.code.trim().toUpperCase() === numberKey)) fail('发票编号已使用', 'CONFLICT');
+      if (root.invoices.some(i => !i.voidedAt && i.code.trim().toUpperCase() === numberKey)) fail('发票编号已使用', 'CONFLICT');
       if (!Array.isArray(p.fileIds) || p.fileIds.length > 50) throw new MistCommandError('VALIDATION', '附件格式无效');
       const fileIds = [...new Set((p.fileIds as unknown[]).map(id => {
         if (typeof id !== 'string' || !id.trim() || id.length > 200) throw new MistCommandError('VALIDATION', '附件格式无效');

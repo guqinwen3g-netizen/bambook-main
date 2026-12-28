@@ -193,10 +193,11 @@ describe('DashboardPage overview ACL and hidden section gating', () => {
     expect(text).not.toContain('可用库存批次');
     expect(text).not.toContain('应收账龄');
 
-    // Overdue orders card must not trigger a dead link to reports when reports:read is missing
-    const overdueOrderBtn = host!.querySelector('[data-ai-guide="dashboard.overdue-orders"] button') as HTMLButtonElement | null;
-    expect(overdueOrderBtn).toBeTruthy();
-    await act(async () => { overdueOrderBtn!.click(); });
+    // Overdue orders card must not render an interactive button or trigger a dead link when reports:read is missing
+    const overdueOrderCard = host!.querySelector('[data-ai-guide="dashboard.overdue-orders"] .mist-stat') as HTMLElement | null;
+    expect(overdueOrderCard).toBeTruthy();
+    expect(host!.querySelector('[data-ai-guide="dashboard.overdue-orders"] button')).toBeNull();
+    await act(async () => { overdueOrderCard!.click(); });
     expect(go).not.toHaveBeenCalled();
 
     // Orders card remains clickable

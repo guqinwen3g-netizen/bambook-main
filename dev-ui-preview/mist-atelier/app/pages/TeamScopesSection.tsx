@@ -357,7 +357,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       {error && <FailureNotice title="小组范围读取失败" detail={error} retry={() => void load()} retryLabel="重新读取" />}
       {conflict && !team && <Banner tone="warn" title={uiText(conflict)} preserveTitle actions={<Button size="sm" variant="quiet" onClick={() => { setConflict(''); setSaveError(''); void load(); }}>{uiText('重新读取')}</Button>} />}
       {rows && !rows.length && !error && <p className="mist-note">{uiText('本公司还没有在用的小组。')}</p>}
-      {rows?.map(row => <SettingRow key={row.id} title={row.name} description={countText(row.counts)}
+      {rows?.map(row => <SettingRow key={row.id} title={row.name} preserveTitle description={countText(row.counts)} preserveDescription
         control={<Button size="sm" aria-pressed={row.id === teamId} disabled={busy} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => selectTeam(row)}>{uiText(canEdit ? '调整范围' : '查看范围')}</Button>} />)}
     </FormSection>
     {team && <FormSection title={`${team.name} · ${uiText('范围条件')}`}>
@@ -379,7 +379,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
         {preview ? <><span>{countText(preview.counts)}</span>
           {KINDS.some(kind => preview.readonlyCounts[kind]) && <small className="mist-muted">{ui`只读带出：${countText(preview.readonlyCounts)}`}</small>}
           {preview.warnings.map(text => <Banner key={text} tone="warn" title={uiText(text)} preserveTitle />)}
-          <span className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{preview.items.slice(0, 30).map(item => <Pill key={item.kind + item.id} tone={item.access === 'readonly' ? 'neutral' : 'accent'}>{`${uiText(KIND_LABEL[item.kind])} ${item.code || item.name}`}</Pill>)}{preview.items.length > 30 && <small className="mist-muted">{uiText(`等 ${preview.items.length} 项`)}</small>}</span>
+          <span className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{preview.items.slice(0, 30).map(item => <Pill key={item.kind + item.id} preserveLabel tone={item.access === 'readonly' ? 'neutral' : 'accent'}>{`${uiText(KIND_LABEL[item.kind])} ${item.code || item.name}`}</Pill>)}{preview.items.length > 30 && <small className="mist-muted">{uiText(`等 ${preview.items.length} 项`)}</small>}</span>
         </> : <small className="mist-muted">{uiText(previewError || '正在匹配')}</small>}
       </div>
       {canEdit && <div className="mist-row" style={{alignItems:'end'}}>

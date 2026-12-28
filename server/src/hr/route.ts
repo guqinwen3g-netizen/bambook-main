@@ -410,12 +410,17 @@ export function createHRRouter(options: HRRouterOptions) {
         if (leaderInDept.user && (leaderInDept.user.status !== 'active' || (leaderInDept.user.deletedAt !== null && leaderInDept.user.deletedAt !== undefined))) {
           return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '组长账号已停用或已删除，不能指派为组长。' });
         }
-        if (companyId && typeof prisma.companyMember?.findUnique === 'function') {
-          const member = await prisma.companyMember.findUnique({
-            where: { companyId_userId: { companyId, userId: leaderCheck.value } },
-            select: { status: true },
-          });
-          if (member && member.status !== 'active') {
+        if (companyId && (typeof prisma.companyMember?.findFirst === 'function' || typeof prisma.companyMember?.findUnique === 'function')) {
+          const member = typeof prisma.companyMember?.findFirst === 'function'
+            ? await prisma.companyMember.findFirst({
+                where: { companyId, userId: leaderCheck.value },
+                select: { status: true },
+              })
+            : await prisma.companyMember.findUnique({
+                where: { companyId_userId: { companyId, userId: leaderCheck.value } },
+                select: { status: true },
+              });
+          if (!member || member.status !== 'active') {
             return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '组长在当前公司未处于在用状态，不能指派为组长。' });
           }
         }
@@ -533,12 +538,17 @@ export function createHRRouter(options: HRRouterOptions) {
           if (leaderInDept.user && (leaderInDept.user.status !== 'active' || (leaderInDept.user.deletedAt !== null && leaderInDept.user.deletedAt !== undefined))) {
             return { status: 400, body: { ok: false, error: 'VALIDATION_FAILED', message: '组长账号已停用或已删除，不能指派为组长。' } };
           }
-          if (companyId && typeof dbClient.companyMember?.findUnique === 'function') {
-            const member = await dbClient.companyMember.findUnique({
-              where: { companyId_userId: { companyId, userId: effectiveLeaderId } },
-              select: { status: true },
-            });
-            if (member && member.status !== 'active') {
+          if (companyId && (typeof dbClient.companyMember?.findFirst === 'function' || typeof dbClient.companyMember?.findUnique === 'function')) {
+            const member = typeof dbClient.companyMember?.findFirst === 'function'
+              ? await dbClient.companyMember.findFirst({
+                  where: { companyId, userId: effectiveLeaderId },
+                  select: { status: true },
+                })
+              : await dbClient.companyMember.findUnique({
+                  where: { companyId_userId: { companyId, userId: effectiveLeaderId } },
+                  select: { status: true },
+                });
+            if (!member || member.status !== 'active') {
               return { status: 400, body: { ok: false, error: 'VALIDATION_FAILED', message: '组长在当前公司未处于在用状态，不能指派为组长。' } };
             }
           }
@@ -581,6 +591,17 @@ export function createHRRouter(options: HRRouterOptions) {
             return { status: 409, body: { ok: false, error: 'TEAM_VERSION_CONFLICT', message: '小组资料已更新，请重新打开后核对。' } };
           }
           return { status: 409, body: { ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' } };
+        }
+        if (leaderCheck.value !== undefined && leaderCheck.value !== existing.leaderId && typeof dbClient.teamMember?.updateMany === 'function') {
+          await dbClient.teamMember.updateMany({
+            where: {
+              teamId: id,
+              role: 'leader',
+              leftAt: null,
+              ...(leaderCheck.value ? { userId: { not: leaderCheck.value } } : {}),
+            },
+            data: { role: 'member' },
+          });
         }
         const updated = await dbClient.team.findFirst({ where: { id } });
         if (!updated) {
@@ -707,6 +728,9 @@ export function createHRRouter(options: HRRouterOptions) {
   router.get('/teams/:id/overview', async (req: Request, res: Response) => {
     try {
       const actor = extractActorFromRequest(req);
+      if (requireAuth && !(hasScope(actor, 'relations:read') || hasScope(actor, 'orders:read') || hasScope(actor, 'crm:read'))) {
+        return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '查看小组经营概况需具备客户或订单读取权限。' });
+      }
       const ctxCompanyId = currentCompanyId();
       const companyId = ctxCompanyId !== undefined ? ctxCompanyId : actor?.companyId;
       if ((requireAuth && !companyId) || companyId === null || (typeof companyId === 'string' && !companyId.trim())) {
@@ -724,6 +748,9 @@ export function createHRRouter(options: HRRouterOptions) {
         limit: 500,
       }); // 仅生效授权
       const relationIds = grants.filter(g => g.entityType === 'relation').map(g => g.entityId);
+      if (companyId && relationIds.length > 0) {
+        return res.status(403).json({ ok: false, error: 'TENANT_ROUTE_UNAVAILABLE', message: '此旧接口尚未支持公司隔离，请使用公司业务页面。' });
+      }
       const relations = relationIds.length > 0
         ? await prisma.relation.findMany({
             where: { id: { in: relationIds }, deletedAt: null },
@@ -741,16 +768,22 @@ export function createHRRouter(options: HRRouterOptions) {
           })
         : [];
 
-      const byStatus: Record<string, { count: number; amount: number }> = {};
-      let totalAmount = 0;
+      const byStatus: Record<string, { count: number; amount: number | null; amountByCurrency: Record<string, number> }> = {};
+      const amountByCurrency: Record<string, number> = {};
       for (const o of orders) {
         const amt = orderAmountOf(o);
-        totalAmount += amt;
-        const bucket = byStatus[o.status] || { count: 0, amount: 0 };
+        const cur = (typeof o.currency === 'string' && o.currency.trim() ? o.currency.trim().toUpperCase() : 'UNKNOWN');
+        amountByCurrency[cur] = (amountByCurrency[cur] || 0) + amt;
+        const bucket = byStatus[o.status] || { count: 0, amount: 0, amountByCurrency: {} };
         bucket.count += 1;
-        bucket.amount += amt;
+        bucket.amountByCurrency[cur] = (bucket.amountByCurrency[cur] || 0) + amt;
+        const bucketCurrencies = Object.keys(bucket.amountByCurrency);
+        bucket.amount = bucketCurrencies.length <= 1 ? (bucketCurrencies.length === 1 ? bucket.amountByCurrency[bucketCurrencies[0]] : 0) : null;
         byStatus[o.status] = bucket;
       }
+      const currencies = Object.keys(amountByCurrency);
+      const mixedCurrency = currencies.length > 1;
+      const totalAmount = mixedCurrency ? null : (currencies.length === 1 ? amountByCurrency[currencies[0]] : 0);
       res.json({
         ok: true,
         overview: {
@@ -758,7 +791,7 @@ export function createHRRouter(options: HRRouterOptions) {
           activeGrants: grants.length,
           relations,
           orders,
-          orderStats: { total: orders.length, totalAmount, byStatus },
+          orderStats: { total: orders.length, totalAmount, amountByCurrency, mixedCurrency, byStatus },
         },
       });
     } catch (err: any) {

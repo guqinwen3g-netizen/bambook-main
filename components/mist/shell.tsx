@@ -155,8 +155,15 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
     window.addEventListener('resize', position);
     window.addEventListener('scroll', onScroll, true);
     const outside = (event: PointerEvent) => { if (!organizationPanel.current?.contains(event.target as Node) && !organizationButton.current?.contains(event.target as Node)) dismissOrganization(false); };
+    const onFocusIn = (event: FocusEvent) => {
+      const targetNode = event.target as HTMLElement | null;
+      if (!targetNode || organizationPanel.current?.contains(targetNode) || organizationButton.current?.contains(targetNode)) return;
+      const modal = targetNode.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
+      if (modal && !modal.contains(organizationButton.current)) dismissOrganization(false);
+    };
     document.addEventListener('pointerdown', outside);
-    return () => { window.removeEventListener('resize', position); window.removeEventListener('scroll', onScroll, true); document.removeEventListener('pointerdown', outside); if (organizationPanel.current?.contains(document.activeElement)) organizationButton.current?.focus(); };
+    document.addEventListener('focusin', onFocusIn);
+    return () => { window.removeEventListener('resize', position); window.removeEventListener('scroll', onScroll, true); document.removeEventListener('pointerdown', outside); document.removeEventListener('focusin', onFocusIn); if (organizationPanel.current?.contains(document.activeElement)) organizationButton.current?.focus(); };
   }, [workspace?.expanded, portalTarget]);
   const organizationPopup = workspace?.disclosure && workspace.expanded ? <div ref={organizationPanel} id="mist-organization" className="mist-menu mist-organization mist-organization-popover" role="menu" aria-label={uiText('组织与小组')} style={organizationPosition} onKeyDown={event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismissOrganization(); }
@@ -496,10 +503,10 @@ export function MistPage({ children, width }: { children: React.ReactNode; width
 }
 
 /** 页头：eyebrow（所属分组）+ 标题 + 一句话说明 + 右侧操作（最多 1 个 primary）。 */
-export function PageHeader({ eyebrow, title, description, preserveDescription, actions, variant }: { eyebrow?: React.ReactNode; title: React.ReactNode; description?: React.ReactNode; preserveDescription?: boolean; actions?: React.ReactNode; variant?: 'greeting' }) {
+export function PageHeader({ eyebrow, preserveEyebrow, title, preserveTitle, description, preserveDescription, actions, variant }: { eyebrow?: React.ReactNode; preserveEyebrow?: boolean; title: React.ReactNode; preserveTitle?: boolean; description?: React.ReactNode; preserveDescription?: boolean; actions?: React.ReactNode; variant?: 'greeting' }) {
   return (
     <section className="mist-page-head" data-variant={variant}>
-      <div className="mist-page-head-lead">{eyebrow && <span className="mist-eyebrow">{eyebrow}</span>}<h1 className="mist-h1">{uiText(title)}</h1>{description && <p className="mist-sub">{preserveDescription ? description : uiText(description)}</p>}</div>
+      <div className="mist-page-head-lead">{eyebrow && <span className="mist-eyebrow">{preserveEyebrow ? eyebrow : uiText(eyebrow)}</span>}<h1 className="mist-h1">{preserveTitle ? title : uiText(title)}</h1>{description && <p className="mist-sub">{preserveDescription ? description : uiText(description)}</p>}</div>
       {actions && <div className="mist-page-head-acts">{actions}</div>}
     </section>
   );

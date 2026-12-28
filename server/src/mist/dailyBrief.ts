@@ -607,8 +607,9 @@ export function buildDailyBriefFacts(
   const qcTaskVersionIds = new Set(
     qcTasks.flatMap(t => (t.source.kind === 'version' && t.source.versionId ? [t.source.versionId] : [])),
   );
+  const closedDevIds = new Set((state.devs ?? []).filter(d => Boolean(d.closure)).map(d => d.id));
   const qcVersions = (state.versions ?? []).filter(
-    v => v.returnedAt && !v.qc && !qcTaskVersionIds.has(v.id),
+    v => v.returnedAt && !v.qc && !v.qcDecision && !v.taskEnd && !v.archivedAt && !closedDevIds.has(v.devId) && !qcTaskVersionIds.has(v.id),
   );
   const qcPending = qcTasks.length + qcVersions.length;
   if (qcPending > 0) {
@@ -760,7 +761,7 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const activeDevs = (state.devs ?? []).filter(d => d.stage < 4);
+  const activeDevs = (state.devs ?? []).filter(d => d.stage < 4 && !d.closure);
   const activeOrders = (state.orders ?? []).filter(o => !isTerminatedOrder(o));
   if (activeDevs.length > 0) {
     const first = activeDevs[0];

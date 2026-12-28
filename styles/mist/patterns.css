@@ -67,7 +67,8 @@
 .mist-nav-group[data-closed] .mist-nav-head .mist-icon { transform: rotate(-90deg); }
 .mist-nav-items { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--mist-dur-slow) var(--mist-ease); }
 .mist-nav-group[data-closed] .mist-nav-items { grid-template-rows: 0fr; }
-.mist-nav-items > div { overflow: hidden; }
+.mist-nav-items > div { overflow: hidden; visibility: visible; }
+.mist-nav-group[data-closed] .mist-nav-items > div { visibility: hidden; }
 .mist-nav-item { position: relative; width: 100%; display: flex; align-items: center; gap: 11px; height: 38px; padding: 0 10px; border-radius: var(--mist-r-md); color: var(--mist-side-ink-2); font-size: 13.5px; white-space: nowrap; transition: background .2s, color .2s; }
 .mist-nav-item:hover { background: var(--mist-side-hover); color: var(--mist-side-ink); }
 .mist-nav-item[aria-current="page"] { background: var(--mist-frost-2); color: var(--mist-side-ink); -webkit-backdrop-filter: var(--mist-blur); backdrop-filter: var(--mist-blur); }
@@ -97,8 +98,8 @@
 .mist-side :is(.mist-ws, .mist-me) { overflow: hidden; }
 .mist-side :is(.mist-ws > div, .mist-ws b, .mist-ws small, .mist-side-search > span, .mist-me > div, .mist-me b, .mist-me small) { white-space: nowrap; min-width: 0; }
 .mist-side :is(.mist-ws, .mist-side-search, .mist-nav-item) { transition: padding var(--mist-dur-slow) var(--mist-ease), background var(--mist-dur), color var(--mist-dur); }
-.mist-side .mist-nav-head { overflow: hidden; transition: height var(--mist-dur-slow) var(--mist-ease), opacity .2s var(--mist-ease); }
-.mist-app[data-collapsed] .mist-nav-head { height: 0; opacity: 0; pointer-events: none; }
+.mist-side .mist-nav-head { overflow: hidden; transition: height var(--mist-dur-slow) var(--mist-ease), opacity .2s var(--mist-ease), visibility 0s; }
+.mist-app[data-collapsed] .mist-nav-head { height: 0; opacity: 0; visibility: hidden; pointer-events: none; transition: height var(--mist-dur-slow) var(--mist-ease), opacity .2s var(--mist-ease), visibility 0s var(--mist-dur-slow); }
 .mist-side .mist-side-ai { max-height: 240px; overflow: hidden; transition: max-height var(--mist-dur-slow) var(--mist-ease), padding var(--mist-dur-slow) var(--mist-ease), margin var(--mist-dur-slow) var(--mist-ease), opacity .22s var(--mist-ease) .14s, visibility 0s; }
 .mist-app[data-collapsed] .mist-side-ai { max-height: 0; padding-top: 0; padding-bottom: 0; margin-top: 0; margin-bottom: 0; }
 .mist-app[data-collapsed] .mist-side-ai[data-activity] { display: grid; place-items: center; min-height: 38px; max-height: 38px; padding: 0; margin: 6px 0; opacity: 1; visibility: visible; pointer-events: auto; }
@@ -113,6 +114,7 @@
 .mist-app[data-collapsed] .mist-nav-item { padding-left: 13px; padding-right: 0; }
 .mist-app[data-collapsed] .mist-side-search { padding-left: 11px; padding-right: 0; }
 .mist-app[data-collapsed] .mist-nav-group[data-closed] .mist-nav-items { grid-template-rows: 1fr; }
+.mist-app[data-collapsed] .mist-nav-group[data-closed] .mist-nav-items > div { visibility: visible; }
 }
 
 .mist-canvas { margin: var(--mist-canvas-inset) var(--mist-canvas-inset) var(--mist-canvas-inset) 0; background: var(--mist-canvas); border-radius: var(--mist-r-canvas); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; position: relative; }
@@ -803,6 +805,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-app .mist-organization { display: none; }
   .mist-app .mist-brand { justify-content: center; padding: 4px 0; }
   .mist-app .mist-nav-group[data-closed] .mist-nav-items { grid-template-rows: 1fr; }
+  .mist-app .mist-nav-group[data-closed] .mist-nav-items > div { visibility: visible; }
   .mist-app .mist-side-ai[data-activity] { display: grid; place-items: center; min-height: 38px; padding: 0; margin: 6px 0; }
   .mist-app .mist-side-ai[data-activity] :is(.mist-side-ai-t > span:last-child, p) { display: none; }
 }
@@ -2223,6 +2226,8 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
     --mist-ai-badge: #B9DED2;
     --mist-ai-badge-ink: #204E49;
     --mist-on-media: #0E1A21;
+    --mist-on-media-2: rgba(14,26,33,.72);
+    --mist-on-media-3: rgba(14,26,33,.56);
     color-scheme: light;
     color: var(--mist-ink);
     background: #FFFFFF;
@@ -2293,6 +2298,8 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   .mist-form-dock,
   .mist-toast-region,
   .mist-scrim,
+  .mist-drawer,
+  .mist-dialog,
   .mist-skip-link,
   .mist-menu,
   .mist-palette,

@@ -138,7 +138,7 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
     {!owner && <Banner variant="status" tone="neutral" title={uiText("你是被授权成员")}>{uiText("公司成员管理与授权由公司管理人员办理；你可以按本人岗位权限查看和办理业务。")}</Banner>}
     {error && <FailureNotice title={"授权未完成"} detail={error} />}
     <SettingRow title={uiText("公司管理人员")} description={uiText(envelope.ownerId === session.user?.id ? '当前账号' : '创建公司的账号')} control={ownerDisplay === envelope.ownerId ? <span className="mist-mono">{ownerDisplay}</span> : <span>{ownerDisplay}</span>} />
-    {members.map(m => <SettingRow key={m.userId} title={m.name} description={ui`${m.addedByName} 于 ${when(m.addedAt)} 授权`} control={owner ? <Button size="sm" disabled={disabled} onClick={() => void change('remove', m.userId)}>{uiText("撤销授权")}</Button> : <span className="mist-note">{uiText(m.userId === session.user?.id ? '当前账号' : '已授权')}</span>} />)}
+    {members.map(m => <SettingRow key={m.userId} title={m.name} preserveTitle description={ui`${m.addedByName} 于 ${when(m.addedAt)} 授权`} preserveDescription control={owner ? <Button size="sm" disabled={disabled} onClick={() => void change('remove', m.userId)}>{uiText("撤销授权")}</Button> : <span className="mist-note">{uiText(m.userId === session.user?.id ? '当前账号' : '已授权')}</span>} />)}
     {!members.length && <p className="mist-note">{uiText("尚未授权其他账号。")}</p>}
     {owner && <div className="mist-row" style={{ flexWrap: 'wrap' }}>
       <Field label={uiText(session.localMode ? '本地工作身份' : '员工账号')} hint={uiText(session.localMode ? '本地测试身份的权限取自现有岗位' : '填写登录邮箱或账号编号')}>
@@ -152,7 +152,7 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   </FormSection>}
   <FormSection title={uiText("管理业务线")} description={uiText("只对主管岗位生效。")}>
     {!manager && <p className="mist-note">{uiText("管理业务线只能由公司管理人员设置。")}</p>}
-    {directory.map(m => <SettingRow key={m.id} title={m.owner ? ui`${m.name}（公司管理人员）` : m.name} description={ownedSummary(m.id)} control={groupControl(m.id)} />)}
+    {directory.map(m => <SettingRow key={m.id} title={m.owner ? ui`${m.name}（公司管理人员）` : m.name} preserveTitle description={ownedSummary(m.id)} preserveDescription control={groupControl(m.id)} />)}
   </FormSection>
   {manager && <MemberHandover state={state} directory={directory} busy={outerBusy || busy} />}</>;
 }

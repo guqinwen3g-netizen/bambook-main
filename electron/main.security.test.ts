@@ -851,4 +851,31 @@ describe('Electron main security & UX hardening', () => {
         expect(mergePackagedFallbackCspHeaders('https://bambook.sylway.cloud/', existing, allowed)).toBe(existing);
         expect(mergePackagedFallbackCspHeaders('https://evil.example/', headers, allowed)).toBe(headers);
     });
+
+    it('Wave Z1: Z1-07 honors macOS TCC microphone denied/restricted status & Z1-08 re-locks zoom on did-finish-load and zoom-changed', () => {
+        const allowed = ['https://bambook.sylway.cloud'];
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            mediaType: 'audio',
+            macMicrophoneStatus: 'denied',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            mediaType: 'audio',
+            macMicrophoneStatus: 'restricted',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            mediaType: 'audio',
+            macMicrophoneStatus: 'granted',
+        })).toBe(true);
+
+        const mainSrc = fs.readFileSync(path.resolve(__dirname, 'main.ts'), 'utf8');
+        expect(mainSrc).toContain("systemPreferences.getMediaAccessStatus('microphone')");
+        expect(mainSrc).toContain("window.webContents.on('did-finish-load', applyZoomLock)");
+        expect(mainSrc).toContain("window.webContents.on('zoom-changed'");
+    });
 });

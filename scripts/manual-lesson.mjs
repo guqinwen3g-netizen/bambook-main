@@ -637,11 +637,13 @@ function lessonMain(doc) {
   };
   doc.addEventListener('keydown', event => {
     if (!isLightboxOpen()) return;
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
     if (event.key === 'Escape') {
       event.preventDefault(); event.stopPropagation();
       closeLightbox(true);
       return;
     }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === 'ArrowLeft') {
       event.preventDefault(); event.stopPropagation();
       lbOwner?.lightboxStep(-1);

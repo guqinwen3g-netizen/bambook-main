@@ -93,6 +93,11 @@ function orderRecords(state: MistState, orderIds: Set<string>): TeamScopeRecords
     for (const row of rows ?? []) if (has(row?.orderId)) put(path, row.id);
   for (const row of f.qcTasks ?? []) if (row?.source?.kind === 'orderLine' && has(row.source.orderId)) put('fulfillment.qcTasks', row.id);
   for (const row of f.packing ?? []) if (has(lineOrder.get(row?.lineId))) { put('fulfillment.packing', row.id); put('fulfillment.shipments', row.shipmentId); }
+  for (const row of f.shipments ?? []) {
+    if (Array.isArray(row?.lines) && row.lines.some((line: any) => has(line?.orderId))) {
+      put('fulfillment.shipments', row.id);
+    }
+  }
   for (const row of state.letterOfCredits ?? [] as any[]) if ((row as any).orderIds?.some(has)) put('letterOfCredits', (row as any).id);
   const purchases = out['fulfillment.purchases'] ?? new Set(), shipments = out['fulfillment.shipments'] ?? new Set(), claims = out['platform.claims'] ?? new Set(), invoices = out['invoices'] ?? new Set();
   for (const row of f.receipts ?? []) if (purchases.has(row?.purchaseId)) put('fulfillment.receipts', row.id);
