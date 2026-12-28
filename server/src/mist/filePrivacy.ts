@@ -166,12 +166,21 @@ export function supplierSettlementFileIds(state: MistState): Set<string> {
     ]).filter(Boolean),
   );
 }
+export function supplierBillFileIds(state: MistState): Set<string> {
+  return new Set(
+    (state.payables?.bills || []).flatMap(b => [
+      ...(b.fileIds || []),
+      ...(b.invoiceTypeHistory || []).flatMap(entry => entry.fileIds || []),
+    ]).filter(Boolean),
+  );
+}
 export function sensitiveOriginalFileIds(state: MistState): Set<string> {
   return new Set([
     ...taxOriginalFileIds(state),
     ...supplierBankPaymentFileIds(state),
     ...paymentRequestFileIds(state),
     ...supplierSettlementFileIds(state),
+    ...supplierBillFileIds(state),
     ...procurementDocumentFileIds(state),
     ...productSourceTermFileIds(state),
     ...quotationCostFileIds(state),
@@ -252,6 +261,18 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   }
   if (!canProcurementPrice && !canReadBank && !hasScope(actor, 'invoices:reconcile')) {
     for (const fileId of supplierSettlementFileIds(state)) denied.add(fileId);
+  }
+  const billFiles = supplierBillFileIds(state);
+  if (billFiles.size > 0) {
+    if (agent) {
+      for (const fileId of billFiles) denied.add(fileId);
+    } else if (!canProcurementPrice && !canReadBank && !hasScope(actor, 'invoices:reconcile') && !hasScope(actor, 'sensitive:tax_base')) {
+      const canSeePayablesSection = hasScope(actor, 'invoices:read');
+      const fileById = new Map((state.files || []).map(f => [f.id, f]));
+      for (const fileId of billFiles) {
+        if (canSeePayablesSection || storedDigest(fileById.get(fileId))) denied.add(fileId);
+      }
+    }
   }
   if (!canProcurementPrice) {
     for (const fileId of procurementDocumentFileIds(state)) denied.add(fileId);

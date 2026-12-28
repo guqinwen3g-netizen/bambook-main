@@ -220,7 +220,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
   const stageBalance = state && po ? fabricStageBalance(state, po.id) : null;
   const autoOverLoss = stageBalance?.lossCost && stageBalance.lossCost.overAmount > 0 && !priorSettlements.some(row => (row.state === 'pending' || row.state === 'confirmed') && row.disputes.some(d => d.overLoss)) ? stageBalance : null;
   const submit = () => {
-    if (!canSettle) return;
+    if (busy || !canSettle) return;
     if (!po) return setLocal('请选择合同。');
     if(blocked)return setLocal(blocked);
     if (closable && !chosen.length && !final) return setLocal('实收已全部结算；供应商不再交货时请勾选最终结算。');
@@ -322,7 +322,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
     changeDeduction(String(Math.min(st.disputes.reduce((sum, row) => sum + (next[row.id]?.decision === 'adopted' ? (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)) : 0), 0), gross) / 100));
   };
   const submit = () => {
-    if (!canConfirm) return;
+    if (locked || !canConfirm) return;
     if (undecided) return setLocal(`还有 ${undecided} 笔争议未作决定：逐笔选择采纳扣款，或不采纳并写明理由。`);
     if (st.disputes.some(row => decisions[row.id]?.decision === 'declined' && !decisions[row.id]!.reason.trim())) return setLocal('不采纳的争议须写明理由。');
     if (deducted > 0 && !allowanceSupported) return setLocal('请更新服务后再确认价款折让');

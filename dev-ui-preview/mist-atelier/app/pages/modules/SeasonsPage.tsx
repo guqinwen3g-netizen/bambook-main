@@ -56,17 +56,28 @@ export function SeasonTimeline({ seasons, day, selected, onPick }: { seasons: Ma
   const validSeasons = seasons.filter(s => Number.isFinite(dayNum(s.startDate)) && Number.isFinite(dayNum(s.endDate)));
   if (!validSeasons.length || !Number.isFinite(dayNum(day))) return null;
   const rows = [...validSeasons].sort((a, b) => a.startDate.localeCompare(b.startDate));
-  const start = Math.min(...rows.map(s => dayNum(s.startDate)), dayNum(day)), end = Math.max(...rows.map(s => dayNum(s.endDate)), dayNum(day)), span = Math.max(end - start, 86400000);
+  const start = Math.min(...rows.map(s => Math.min(dayNum(s.startDate), dayNum(s.endDate))), dayNum(day)), end = Math.max(...rows.map(s => Math.max(dayNum(s.startDate), dayNum(s.endDate))), dayNum(day)), span = Math.max(end - start, 86400000);
   const pos = (d: string) => `${((dayNum(d) - start) / span) * 100}%`;
-  const months: string[] = []; { const c = new Date(start); c.setUTCDate(1); while (c.getTime() <= end) { if (c.getTime() >= start) months.push(c.toISOString().slice(0, 10)); c.setUTCMonth(c.getUTCMonth() + 3); } }
+  const months: string[] = []; {
+    const totalMonths = Math.max(1, (end - start) / (30 * 86400000));
+    const stepMonths = Math.max(3, Math.ceil(totalMonths / 80));
+    const c = new Date(start);
+    c.setUTCDate(1);
+    while (c.getTime() <= end && months.length < 120) {
+      if (c.getTime() >= start) months.push(c.toISOString().slice(0, 10));
+      const prevTime = c.getTime();
+      c.setUTCMonth(c.getUTCMonth() + stepMonths);
+      if (!Number.isFinite(c.getTime()) || c.getTime() <= prevTime) break;
+    }
+  }
   return <Card><div className="mist-card-body mist-season-timeline" data-season-timeline aria-label={uiText("季节时间线")}>
     <div className="mist-season-axis">{months.filter(m => Math.abs(dayNum(m) - dayNum(day)) / span > 0.06).map(m => <span key={m} style={{ left: pos(m) }}>{m.slice(0, 7).replace('-', '/')}</span>)}<i className="mist-season-today" style={{ left: pos(day) }} title={ui`今天 ${day}`}><b>{uiText("今天")}</b></i></div>
-    {rows.map(s => <button key={s.id} type="button" className="mist-season-row" aria-pressed={s.id === selected} onClick={() => onPick(s)}>
+    {rows.map(s => { const sStart = Math.min(dayNum(s.startDate), dayNum(s.endDate)), sEnd = Math.max(dayNum(s.startDate), dayNum(s.endDate)); return <button key={s.id} type="button" className="mist-season-row" aria-pressed={s.id === selected} onClick={() => onPick(s)}>
       <span className="mist-season-label"><Mono>{s.code}</Mono><small className="mist-muted">{uiText(SEASON_STATUS[s.status].label)}</small></span>
-      <span className="mist-season-track"><span className="mist-season-bar" data-status={s.status} style={{ left: pos(s.startDate), width: `calc(${pos(s.endDate)} - ${pos(s.startDate)})` }} />
+      <span className="mist-season-track"><span className="mist-season-bar" data-status={s.status} style={{ left: `${((sStart - start) / span) * 100}%`, width: `${Math.max(0, ((sEnd - sStart) / span) * 100)}%` }} />
         {s.milestones.filter(m => Number.isFinite(dayNum(m.date))).map(m => <span key={m.label + m.date} className="mist-season-dot" data-done={m.date < day || undefined} style={{ left: pos(m.date) }} title={`${uiText(m.label)} · ${m.date}`} />)}
         <i className="mist-season-today" style={{ left: pos(day) }} /></span>
-    </button>)}
+    </button>; })}
   </div></Card>;
 }
 
@@ -318,7 +329,7 @@ function SeasonDetail({ s, workspaceId, state, day, can, canReviewReports, canRe
       {b.trends.map(t => <Button key={t.id} variant="quiet" icon={Sparkles} onClick={() => onTab('trends', t.id)}>{t.name}</Button>)}
       {b.shows.map(x => <Button key={x.id} variant="quiet" icon={Tent} onClick={() => onTab('shows', x.id)}>{x.name}</Button>)}
     </div></DetailBlock>}
-    <DetailBlock title={uiText("季末回顾")}>{s.review ? <><Facts cols={3} items={[{ label: '订单', value: s.review.orderCount }, { label: '开发', value: s.review.developmentCount }, { label: '数字档案', value: s.review.productCount }]} /><span className="mist-note">{uiText("金额（原币，分别合计）：")}{s.review.amounts.map(x => `${x.currency} ${x.amount}`).join(' · ') || uiText('无')}{uiText("；快照生成于 ")}{new Date(s.review.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})}{uiText("，之后的变化需点“更新回顾”。")}</span></> : <span className="mist-muted">{uiText("尚未生成。回顾会保存生成时刻的订单、开发、档案数量与原币金额快照。")}</span>}</DetailBlock>
+    <DetailBlock title={uiText("季末回顾")}>{s.review ? <><Facts cols={3} items={[{ label: '订单', value: s.review.orderCount }, { label: '开发', value: s.review.developmentCount }, { label: '数字档案', value: s.review.productCount }]} /><span className="mist-note">{uiText("金额（原币，分别合计）：")}{s.review.amounts.map(x => `${x.currency} ${x.amount}`).join(' · ') || uiText('无')}{uiText("；快照生成于 ")}{(() => { const dt = new Date(s.review.at); return Number.isFinite(dt.getTime()) ? dt.toLocaleString(interfaceLocale(), { timeZone: 'Asia/Shanghai', hour12: false }) : '—'; })()}{uiText("，之后的变化需点“更新回顾”。")}</span></> : <span className="mist-muted">{uiText("尚未生成。回顾会保存生成时刻的订单、开发、档案数量与原币金额快照。")}</span>}</DetailBlock>
     <DetailBlock title={uiText("附件")}>{attachments}</DetailBlock>
     <DetailBlock title={uiText("处理记录")}>{history}</DetailBlock>
   </DetailBody>;

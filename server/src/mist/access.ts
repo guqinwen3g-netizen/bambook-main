@@ -1648,8 +1648,8 @@ export function maskSensitiveCommandInput(
     out = maskFabricCostInput(type, out, { canSeeSupplierQuote: hasScope(actor, 'suppliers:read') });
     out = maskPricingFabricCostInput(type, out);
   }
-  if (!canReadSupplierBank(actor)) out = maskSupplierBankInput(type, out);
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
+  if (!canReadSupplierBank(actor) || isAgent) out = maskSupplierBankInput(type, out);
   if (
     !canReadQuotationCost(actor)
     || !canReadProcurementPrice(actor)
@@ -2588,8 +2588,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         : e);
     }
   }
-  // 供应商收款账户脱敏：无开票写或凭证读写权限时仅保留账号末 4 位并移除 SWIFT（同步覆盖付款申请冻结账户及审批快照）。
-  const supplierBankVisible = canReadSupplierBank(actor);
+  // 供应商收款账户脱敏：无开票写或凭证读写权限、或 Agent 身份时仅保留账号末 4 位并移除 SWIFT（同步覆盖付款申请冻结账户及审批快照）。
+  const supplierBankVisible = canReadSupplierBank(actor) && (actor as { actorKind?: unknown }).actorKind !== 'agent';
   if (!supplierBankVisible) {
     if (next.market?.suppliers?.some(s => s.bankAccounts?.length)) {
       next.market = {

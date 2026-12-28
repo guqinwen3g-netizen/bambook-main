@@ -14,6 +14,7 @@ import { RISK_ACTIONS, RISK_ACTION_LABEL, RISK_STATE_LABEL, isHighRisk, isReview
 import { View } from '../../../../../types';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
+import { canOpenMistView } from '../../routeAccess';
 import { useNav } from '../../nav';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec } from './ModuleWorkbench';
 import { useRouteDraft } from './useRouteDraft';
@@ -214,7 +215,7 @@ export function RisksPage() {
   const canShipments = canOpenView(View.Shipments);
   const detail = selSignal ? <SignalDetail s={selSignal} risk={openByKey.get(selSignal.key)} registerReason={handleReason(selSignal.source.kind, selSignal.source.id)} locked={locked} onRegister={() => setDialog(registerSpec(selSignal, lock.capture()))} onOpenRisk={openRisk} onSource={canOpenSource(selSignal.source.kind) ? () => openRiskSource(go, selSignal.source.kind, selSignal.source.id) : undefined} />
     : selRisk ? <RiskDetail r={selRisk} state={state} day={day} me={me} meId={meId} locked={locked} writeReason={riskReason(selRisk)}
-      onAck={() => setDialog(ackSpec(selRisk, lock.capture()))} onPlan={() => setDialog(planSpec(selRisk, lock.capture()))} onEscalate={a => setDialog(escalateSpec(selRisk, a, lock.capture()))} onWithdraw={() => setDialog(withdrawSpec(selRisk, lock.capture()))} onClose={() => setDialog(closeSpec(selRisk, lock.capture()))} onSource={(k, id) => openRiskSource(go, k, id)} canSource={canOpenSource} onApprovals={() => go('approvals')} onShipment={canShipments ? (id => go('shipments', id || undefined)) : undefined} /> : null;
+      onAck={() => setDialog(ackSpec(selRisk, lock.capture()))} onPlan={() => setDialog(planSpec(selRisk, lock.capture()))} onEscalate={a => setDialog(escalateSpec(selRisk, a, lock.capture()))} onWithdraw={() => setDialog(withdrawSpec(selRisk, lock.capture()))} onClose={() => setDialog(closeSpec(selRisk, lock.capture()))} onSource={(k, id) => openRiskSource(go, k, id)} canSource={canOpenSource} onApprovals={canOpenMistView('approvals', { canAccessView: session.canAccessView ?? (() => true), platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission }, false) ? () => go('approvals') : undefined} onShipment={canShipments ? (id => go('shipments', id || undefined)) : undefined} /> : null;
   const placeholder = <EmptyState icon={tab === 'signals' ? ShieldAlert : ShieldCheck} title={uiText(tab === 'signals' ? '预警详情' : '风险详情')} description={uiText(tab === 'signals' ? '选择一条预警，查看依据与原记录；需要统筹处理时登记为风险。' : '选择一条风险，查看处置进度、升级审批与关闭依据。')} />;
   const exportRows = () => tab === 'signals'
     ? downloadModuleCsv('风险预警.csv', ['预警', '类型', '等级', '来源', '依据', '登记状态'], signalRows.map(s => [s.title, RISK_TYPE_LABEL[s.type], LEVEL[s.level].label, `${SOURCE_LABEL[s.source.kind]} ${s.source.label}`, s.basis, openByKey.get(s.key) ? RISK_STATE_LABEL[openByKey.get(s.key)!.state] : '未登记']))

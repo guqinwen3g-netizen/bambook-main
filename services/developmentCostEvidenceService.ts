@@ -1,4 +1,5 @@
 import {apiService} from './apiService';
+import {sanitizeDownloadFilename} from './downloadFilename';
 export interface CostEvidence {id:string;costRecordId?:string;originalName:string;mimeType:string;byteSize:number;sha256:string;note:string;createdBy:string;createdAt:string;revokedAt?:string|null;revokeReason?:string|null}
 export class EvidenceError extends Error{constructor(message:string,public status:number){super(message);}}
 function url(path:string){return apiService.buildApiUrl(`/v1/development/${path}`,apiService.getStoredConfig().cloudEndpoint);}
@@ -7,7 +8,9 @@ const base=(caseId:string,costId:string)=>`${segment(caseId)}/costs/${segment(co
 async function checked(response:Response){if(!response.ok){const body=await response.json().catch(()=>null);throw new EvidenceError(body?.error?.message||'凭据处理失败，请重试',response.status);}return response;}
 async function download(path:string,name:string){
  const response=await checked(await fetch(url(path),{headers:apiService.getAuthHeaders()}));const blob=await response.blob();const href=URL.createObjectURL(blob);
- const a=document.createElement('a');a.href=href;a.download=name;a.style.display='none';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(href),1000);
+ const a=document.createElement('a');a.href=href;a.download=sanitizeDownloadFilename(name);a.style.display='none';document.body.append(a);
+ let clicked=false;
+ try{a.click();clicked=true;}finally{a.remove();if(clicked)setTimeout(()=>URL.revokeObjectURL(href),1000);else URL.revokeObjectURL(href);}
 }
 export const developmentCostEvidenceService={
  async upload(caseId:string,costId:string,command:{file:File;note:string;requestKey:string}):Promise<{evidence:CostEvidence}>{

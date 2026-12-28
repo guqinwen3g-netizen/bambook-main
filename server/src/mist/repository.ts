@@ -295,6 +295,80 @@ function requestIdentifier(value: unknown, maxLength = 120): string {
 }
 const revisionMarker = (value: number) => `${REVISION_MARKER_PREFIX}${value}`;
 const overlapping = (a: string[], b: string[]) => { for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return false; return true; };
+function bankAccountLedgerReadKeys(state: MistState, accountId: unknown, includeRevaluations = false): string[][] {
+  const aid = typeof accountId === 'string' ? accountId : '';
+  if (!aid) return [];
+  const keys: string[][] = [['k:bankAccounts', 'i:' + aid]];
+  for (const r of state.receipts || []) if (r.accountId === aid) keys.push(['k:receipts', 'i:' + r.id]);
+  for (const pay of state.payments || []) if (pay.accountId === aid) keys.push(['k:payments', 'i:' + pay.id]);
+  for (const fx of state.fxRecords || []) {
+    if (fx.fromAccountId === aid || fx.toAccountId === aid) keys.push(['k:fxRecords', 'i:' + fx.id]);
+  }
+  if (includeRevaluations) {
+    for (const rev of state.fxRevaluations || []) {
+      if ((rev.lines || []).some(it => it.kind === 'bank' && it.refId === aid)) keys.push(['k:fxRevaluations', 'i:' + rev.id]);
+    }
+  }
+  return keys;
+}
+function receiptUsageReadKeys(state: MistState, receiptId: unknown): string[][] {
+  const rid = typeof receiptId === 'string' ? receiptId : '';
+  if (!rid) return [];
+  const keys: string[][] = [['k:receipts', 'i:' + rid]];
+  for (const a of state.allocations || []) if (a.receiptId === rid) keys.push(['k:allocations', 'i:' + a.id]);
+  for (const row of state.orderFunding?.assignments || []) if (row.receiptId === rid) keys.push(['k:orderFunding', 'k:assignments', 'i:' + row.id]);
+  for (const lc of state.letterOfCredits || []) {
+    if ((lc.presentations || []).some(pr => (pr.receiptIds || []).includes(rid))) keys.push(['k:letterOfCredits', 'i:' + lc.id]);
+  }
+  for (const claim of state.exportRebate?.claims || []) {
+    if ((claim.receipts || []).some(e => e.receiptId === rid)) keys.push(['k:exportRebate', 'k:claims', 'i:' + claim.id]);
+  }
+  return keys;
+}
+function payableLedgerReadKeys(state: MistState, refs: { billIds?: Set<string>; purchaseIds?: Set<string>; settlementIds?: Set<string>; paymentIds?: Set<string>; planIds?: Set<string> }): string[][] {
+  const keys: string[][] = [];
+  const billIds = refs.billIds ?? new Set<string>();
+  const purchaseIds = refs.purchaseIds ?? new Set<string>();
+  const settlementIds = refs.settlementIds ?? new Set<string>();
+  const paymentIds = refs.paymentIds ?? new Set<string>();
+  const planIds = refs.planIds ?? new Set<string>();
+  for (const id of purchaseIds) keys.push(['k:fulfillment', 'k:purchases', 'i:' + id]);
+  for (const id of settlementIds) keys.push(['k:payables', 'k:settlements', 'i:' + id]);
+  for (const id of billIds) keys.push(['k:payables', 'k:bills', 'i:' + id]);
+  for (const id of paymentIds) keys.push(['k:payables', 'k:payments', 'i:' + id]);
+  for (const id of planIds) keys.push(['k:payables', 'k:plans', 'i:' + id]);
+  if (billIds.size || paymentIds.size) {
+    for (const a of state.payables?.allocations || []) {
+      if (billIds.has(a.billId) || paymentIds.has(a.supplierPaymentId)) keys.push(['k:payables', 'k:allocations', 'i:' + a.id]);
+    }
+  }
+  if (billIds.size) {
+    for (const d of state.payables?.deductions || []) {
+      if (billIds.has(d.billId)) keys.push(['k:payables', 'k:deductions', 'i:' + d.id]);
+    }
+  }
+  if (purchaseIds.size) {
+    for (const mv of state.payables?.prepaymentMoves || []) {
+      if (purchaseIds.has(mv.purchaseId) || (mv.targetPurchaseId && purchaseIds.has(mv.targetPurchaseId))) keys.push(['k:payables', 'k:prepaymentMoves', 'i:' + mv.id]);
+    }
+    for (const pl of state.payables?.plans || []) {
+      if (purchaseIds.has(pl.purchaseId)) keys.push(['k:payables', 'k:plans', 'i:' + pl.id]);
+    }
+  }
+  if (purchaseIds.size || settlementIds.size || billIds.size || planIds.size) {
+    for (const pay of state.payables?.payments || []) {
+      if ((pay.purchaseId && purchaseIds.has(pay.purchaseId)) || (pay.settlementId && settlementIds.has(pay.settlementId)) || (pay.planId && planIds.has(pay.planId))) {
+        keys.push(['k:payables', 'k:payments', 'i:' + pay.id]);
+      }
+    }
+    for (const req of state.payables?.requests || []) {
+      if ((req.purchaseId && purchaseIds.has(req.purchaseId)) || (req.settlementId && settlementIds.has(req.settlementId)) || (req.planId && planIds.has(req.planId)) || (req.lines || []).some(l => billIds.has(l.billId))) {
+        keys.push(['k:payables', 'k:requests', 'i:' + req.id]);
+      }
+    }
+  }
+  return keys;
+}
 /** 高频财务、报关、出运计划、资金归属、信用证与询价定标写命令依赖读取的实体键，避免并发修改上游账户/单价/余额时静默合并。 */
 function erpReadKeys(state: MistState, command: MistCommand | undefined): string[][] {
   if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object') return [];
@@ -567,8 +641,7 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     return keys;
   }
   if (command.type === 'payable.payment.register') {
-    const keys: string[][] = [['k:market', 'k:relations']];
-    if (typeof p.accountId === 'string' && p.accountId) keys.push(['k:bankAccounts', 'i:' + p.accountId]);
+    const keys: string[][] = [['k:market', 'k:relations'], ...bankAccountLedgerReadKeys(state, p.accountId)];
     const supplierIds = new Set<string>();
     const purchaseIds = new Set<string>();
     const settlementIds = new Set<string>();
@@ -588,11 +661,88 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
       for (const a of p.allocations) if (a && typeof a.billId === 'string' && a.billId) billIds.add(a.billId);
     }
     for (const id of supplierIds) keys.push(['k:market', 'k:suppliers', 'i:' + id]);
-    for (const id of purchaseIds) keys.push(['k:fulfillment', 'k:purchases', 'i:' + id]);
-    for (const id of settlementIds) keys.push(['k:payables', 'k:settlements', 'i:' + id]);
-    for (const id of billIds) keys.push(['k:payables', 'k:bills', 'i:' + id]);
-    for (const id of planIds) keys.push(['k:payables', 'k:plans', 'i:' + id]);
+    keys.push(...payableLedgerReadKeys(state, { billIds, purchaseIds, settlementIds, planIds }));
     return keys;
+  }
+  if (command.type === 'finance.payment.save') {
+    return bankAccountLedgerReadKeys(state, p.accountId);
+  }
+  if (command.type === 'payable.payment.backfill') {
+    const keys: string[][] = [['k:market', 'k:relations'], ...bankAccountLedgerReadKeys(state, p.accountId)];
+    const supplierIds = new Set<string>();
+    const purchaseIds = new Set<string>();
+    const billIds = new Set<string>();
+    const planIds = new Set<string>();
+    if (typeof p.supplierId === 'string' && p.supplierId) supplierIds.add(p.supplierId);
+    if (typeof p.purchaseId === 'string' && p.purchaseId) purchaseIds.add(p.purchaseId);
+    if (typeof p.planId === 'string' && p.planId) planIds.add(p.planId);
+    if (Array.isArray(p.allocations)) {
+      for (const a of p.allocations) if (a && typeof a.billId === 'string' && a.billId) billIds.add(a.billId);
+    }
+    for (const id of supplierIds) keys.push(['k:market', 'k:suppliers', 'i:' + id]);
+    keys.push(...payableLedgerReadKeys(state, { billIds, purchaseIds, planIds }));
+    return keys;
+  }
+  if (command.type === 'payable.payment.allocate') {
+    const paymentIds = new Set<string>();
+    const billIds = new Set<string>();
+    if (typeof p.supplierPaymentId === 'string' && p.supplierPaymentId) paymentIds.add(p.supplierPaymentId);
+    if (typeof p.billId === 'string' && p.billId) billIds.add(p.billId);
+    if (Array.isArray(p.allocations)) {
+      for (const a of p.allocations) if (a && typeof a.billId === 'string' && a.billId) billIds.add(a.billId);
+    }
+    return payableLedgerReadKeys(state, { paymentIds, billIds });
+  }
+  if (command.type === 'payable.payment.plan') {
+    const paymentIds = new Set<string>();
+    const planIds = new Set<string>();
+    const purchaseIds = new Set<string>();
+    if (typeof p.supplierPaymentId === 'string' && p.supplierPaymentId) {
+      paymentIds.add(p.supplierPaymentId);
+      const pay = (state.payables?.payments || []).find(x => x.id === p.supplierPaymentId);
+      if (pay?.purchaseId) purchaseIds.add(pay.purchaseId);
+    }
+    if (typeof p.planId === 'string' && p.planId) {
+      planIds.add(p.planId);
+      const plan = (state.payables?.plans || []).find(x => x.id === p.planId);
+      if (plan?.purchaseId) purchaseIds.add(plan.purchaseId);
+    }
+    return payableLedgerReadKeys(state, { paymentIds, planIds, purchaseIds });
+  }
+  if (command.type === 'payable.deduction.register') {
+    const billIds = new Set<string>();
+    if (typeof p.billId === 'string' && p.billId) billIds.add(p.billId);
+    const keys = payableLedgerReadKeys(state, { billIds });
+    if (typeof p.recoveryId === 'string' && p.recoveryId) {
+      for (const c of state.platform?.claims || []) {
+        if ((c.coordination?.recoveries || []).some(r => r.id === p.recoveryId)) keys.push(['k:platform', 'k:claims', 'i:' + c.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'payable.prepayment.transfer') {
+    const purchaseIds = new Set<string>();
+    if (typeof p.purchaseId === 'string' && p.purchaseId) purchaseIds.add(p.purchaseId);
+    if (typeof p.targetPurchaseId === 'string' && p.targetPurchaseId) purchaseIds.add(p.targetPurchaseId);
+    const keys = payableLedgerReadKeys(state, { purchaseIds });
+    for (const s of state.payables?.settlements || []) {
+      if (purchaseIds.has(s.purchaseId)) keys.push(['k:payables', 'k:settlements', 'i:' + s.id]);
+    }
+    return keys;
+  }
+  if (command.type === 'payable.prepayment.refund') {
+    const purchaseIds = new Set<string>();
+    if (typeof p.purchaseId === 'string' && p.purchaseId) purchaseIds.add(p.purchaseId);
+    const keys = [...bankAccountLedgerReadKeys(state, p.accountId), ...payableLedgerReadKeys(state, { purchaseIds })];
+    for (const s of state.payables?.settlements || []) {
+      if (purchaseIds.has(s.purchaseId)) keys.push(['k:payables', 'k:settlements', 'i:' + s.id]);
+    }
+    return keys;
+  }
+  if (command.type === 'payable.plan.register') {
+    const purchaseIds = new Set<string>();
+    if (typeof p.purchaseId === 'string' && p.purchaseId) purchaseIds.add(p.purchaseId);
+    return payableLedgerReadKeys(state, { purchaseIds });
   }
   if (command.type === 'cost.expense.payable') {
     const keys: string[][] = [['k:market', 'k:relations']];
@@ -607,9 +757,10 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     return keys;
   }
   if (command.type === 'finance.fx.settle') {
-    const keys: string[][] = [];
-    if (typeof p.fromAccountId === 'string' && p.fromAccountId) keys.push(['k:bankAccounts', 'i:' + p.fromAccountId]);
-    if (typeof p.toAccountId === 'string' && p.toAccountId) keys.push(['k:bankAccounts', 'i:' + p.toAccountId]);
+    const keys: string[][] = [
+      ...bankAccountLedgerReadKeys(state, p.fromAccountId, true),
+      ...bankAccountLedgerReadKeys(state, p.toAccountId, true),
+    ];
     if (typeof p.lockId === 'string' && p.lockId) {
       keys.push(['k:fxRecords', 'i:' + p.lockId]);
       for (const fx of state.fxRecords || []) {
@@ -629,29 +780,77 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     return keys;
   }
   if (command.type === 'finance.account.close') {
-    const aid = typeof p.id === 'string' ? p.id : '';
-    const keys: string[][] = aid ? [['k:bankAccounts', 'i:' + aid]] : [];
-    if (aid) {
-      for (const r of state.receipts || []) if (r.accountId === aid) keys.push(['k:receipts', 'i:' + r.id]);
-      for (const pay of state.payments || []) if (pay.accountId === aid) keys.push(['k:payments', 'i:' + pay.id]);
-      for (const fx of state.fxRecords || []) {
-        if (fx.fromAccountId === aid || fx.toAccountId === aid) keys.push(['k:fxRecords', 'i:' + fx.id]);
-      }
-      for (const rev of state.fxRevaluations || []) {
-        if ((rev.lines || []).some(it => it.kind === 'bank' && it.refId === aid)) keys.push(['k:fxRevaluations', 'i:' + rev.id]);
-      }
-    }
-    return keys;
+    return bankAccountLedgerReadKeys(state, p.id, true);
   }
   if (command.type === 'platform.credit.refund') {
     const cid = typeof p.creditId === 'string' ? p.creditId : '';
-    const keys: string[][] = cid ? [['k:platform', 'k:credits', 'i:' + cid]] : [];
-    if (typeof p.accountId === 'string' && p.accountId) keys.push(['k:bankAccounts', 'i:' + p.accountId]);
+    const keys: string[][] = [
+      ...(cid ? [['k:platform', 'k:credits', 'i:' + cid]] : []),
+      ...bankAccountLedgerReadKeys(state, p.accountId),
+    ];
     if (cid) {
       for (const app of state.platform?.creditApplications || []) {
         if (app.creditId === cid) keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
       }
     }
+    return keys;
+  }
+  if (command.type === 'platform.credit.apply') {
+    const cid = typeof p.creditId === 'string' ? p.creditId : '';
+    const iid = typeof p.invoiceId === 'string' ? p.invoiceId : '';
+    const keys: string[][] = [];
+    if (cid) {
+      keys.push(['k:platform', 'k:credits', 'i:' + cid]);
+      for (const app of state.platform?.creditApplications || []) {
+        if (app.creditId === cid) keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
+      }
+    }
+    if (iid) {
+      keys.push(['k:invoices', 'i:' + iid]);
+      for (const a of state.allocations || []) if (a.invoiceId === iid) keys.push(['k:allocations', 'i:' + a.id]);
+      for (const app of state.platform?.creditApplications || []) {
+        if (app.invoiceId === iid) keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'finance.reconcile') {
+    const keys: string[][] = [...receiptUsageReadKeys(state, p.receiptId)];
+    const invIds = new Set<string>();
+    if (typeof p.invoiceId === 'string' && p.invoiceId) invIds.add(p.invoiceId);
+    if (Array.isArray(p.lines)) {
+      for (const l of p.lines) if (l && typeof l.invoiceId === 'string' && l.invoiceId) invIds.add(l.invoiceId);
+    }
+    for (const iid of invIds) {
+      keys.push(['k:invoices', 'i:' + iid]);
+      const inv = (state.invoices || []).find(v => v.id === iid);
+      if (inv?.orderId) keys.push(['k:orders', 'i:' + inv.orderId]);
+      for (const a of state.allocations || []) if (a.invoiceId === iid) keys.push(['k:allocations', 'i:' + a.id]);
+      for (const app of state.platform?.creditApplications || []) if (app.invoiceId === iid) keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
+    }
+    return keys;
+  }
+  if (command.type === 'platform.claim.recovery.receipt.allocate' || command.type === 'platform.claim.recovery.settle') {
+    const keys: string[][] = [...receiptUsageReadKeys(state, p.receiptId)];
+    const recId = typeof p.id === 'string' ? p.id : '';
+    if (recId) {
+      for (const c of state.platform?.claims || []) {
+        if ((c.coordination?.recoveries || []).some(r => r.id === recId)) keys.push(['k:platform', 'k:claims', 'i:' + c.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'order.fabric.allocate') {
+    const keys: string[][] = [];
+    if (typeof p.fabricOrderId === 'string' && p.fabricOrderId) keys.push(['k:orders', 'i:' + p.fabricOrderId]);
+    if (typeof p.fabricLineId === 'string' && p.fabricLineId) {
+      keys.push(['k:orderLines', 'i:' + p.fabricLineId]);
+      for (const a of state.internalFabricAllocations || []) {
+        if (a.fabricLineId === p.fabricLineId) keys.push(['k:internalFabricAllocations', 'i:' + a.id]);
+      }
+    }
+    if (typeof p.orderId === 'string' && p.orderId) keys.push(['k:orders', 'i:' + p.orderId]);
+    if (typeof p.lineId === 'string' && p.lineId) keys.push(['k:orderLines', 'i:' + p.lineId]);
     return keys;
   }
   if (command.type === 'rebate.claim.receive') {

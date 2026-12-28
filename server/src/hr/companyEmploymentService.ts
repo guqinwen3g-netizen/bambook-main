@@ -330,8 +330,25 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
           nextDepartment = input.toDeptId === undefined ? currentDepartment : await selectedDepartment(tx, input.toDeptId, topLevelTarget);
           if (!nextDepartment && !topLevelTarget) throw new HrError('INVALID_DEPARTMENT', '请选择任职部门。', 400);
           jobChanged = role.id !== currentJob;
-          if (!jobChanged && nextDepartment === currentDepartment) throw new HrError('VALIDATION_FAILED', '请选择新的岗位或部门。');
+          const deptChanged = nextDepartment !== currentDepartment;
+          if (!jobChanged && !deptChanged) throw new HrError('VALIDATION_FAILED', '请选择新的岗位或部门。');
           if (jobChanged && !options.canAssignJobs) throw new HrError('FORBIDDEN', '调整岗位需要账号与岗位管理权限。', 403);
+          if (deptChanged && !options.canAssignJobs) {
+            if (input.userId === actorId) {
+              throw new HrError('FORBIDDEN', '调整本人任职部门需要账号与岗位管理权限。', 403);
+            }
+            const headedDept = typeof tx.department?.findFirst === 'function'
+              ? await tx.department.findFirst({
+                  where: { companyId, headId: input.userId, status: 'active', ...(nextDepartment ? { id: { not: nextDepartment } } : {}) },
+                })
+              : null;
+            const activeApprovalAuth = typeof (tx as any).orderApprovalAuthority?.findFirst === 'function'
+              ? await (tx as any).orderApprovalAuthority.findFirst({ where: { companyId, userId: input.userId, active: true } })
+              : null;
+            if ((headedDept && (headedDept as any).headId === input.userId) || activeApprovalAuth) {
+              throw new HrError('FORBIDDEN', '跨部门调动部门主管或主单审批负责人需要账号与岗位管理权限。', 403);
+            }
+          }
           if (jobChanged && isOwnerRole(role) && !actorIsOwner) throw new HrError('FORBIDDEN', '总经理岗位只能由总经理安排。', 403);
           if (jobChanged && input.userId === actorId && targetIsOwner && !isOwnerRole(role)) throw new HrError('SELF_OWNER_REQUIRED', '不能调离自己的总经理岗位。', 409);
           if (jobChanged && targetIsOwner && !isOwnerRole(role) && typeof tx.companyMember?.count === 'function') {

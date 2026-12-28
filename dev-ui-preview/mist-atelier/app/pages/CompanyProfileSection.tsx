@@ -177,6 +177,8 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   const reload = async () => {
     if (locked || working.current) return;
     const bound = activeScope.current, token = ++opEpochRef.current;
+    working.current = true;
+    setBusy(true);
     dirty.current.clear();
     ackRevisionRef.current = undefined;
     consumedRevisionRef.current = undefined;
@@ -198,6 +200,11 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
         const message = failure instanceof Error ? failure.message : '公司资料读取失败';
         setProblem({ message });
         toast(message, 'bad');
+      }
+    } finally {
+      if (opEpochRef.current === token) {
+        working.current = false;
+        if (mounted.current && activeScope.current === bound) setBusy(false);
       }
     }
   };

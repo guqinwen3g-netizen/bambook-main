@@ -155,8 +155,8 @@ export function trackPendingBlobUrl(url: string, delayMs: number): () => void {
 export function downloadGeneratedBlob(blob: Blob, filename: string, options: { attach?: boolean; revokeAfter?: number } = {}) {
   ensureBlobCleanupListeners();
   const url = URL.createObjectURL(blob), anchor = document.createElement('a');
-  anchor.href = url; anchor.download = sanitizeExportFilename(filename);
-  if (options.attach) document.body.append(anchor);
+  anchor.href = url; anchor.download = sanitizeExportFilename(filename); anchor.style.display = 'none';
+  if (options.attach ?? true) document.body.append(anchor);
   let clicked = false;
   try {
     anchor.click();

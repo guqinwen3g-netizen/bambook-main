@@ -1,4 +1,5 @@
 import { apiService } from './apiService';
+import { sanitizeDownloadFilename } from './downloadFilename';
 import { getAuthState, hasPermission, subscribe } from './authService';
 
 export type DevelopmentCiFields = { issueDate: string; dueDate?: string | null; paymentTerms?: string; note: string;
@@ -153,7 +154,17 @@ export const developmentCiService = {
     current(context, 'products:read');
     if (!response.ok) throw new DevelopmentCiError((await response.json().catch(() => null))?.error?.message || '原票暂不可读取。', response.status);
     const blob = await response.blob(); current(context, 'products:read');
-    const href = URL.createObjectURL(blob), anchor = document.createElement('a'); anchor.href = href; anchor.download = name;
-    anchor.click(); setTimeout(() => URL.revokeObjectURL(href), 1000);
+    const href = URL.createObjectURL(blob), anchor = document.createElement('a');
+    anchor.href = href; anchor.download = sanitizeDownloadFilename(name); anchor.style.display = 'none';
+    document.body.append(anchor);
+    let clicked = false;
+    try {
+      anchor.click();
+      clicked = true;
+    } finally {
+      anchor.remove();
+      if (clicked) setTimeout(() => URL.revokeObjectURL(href), 1000);
+      else URL.revokeObjectURL(href);
+    }
   },
 };

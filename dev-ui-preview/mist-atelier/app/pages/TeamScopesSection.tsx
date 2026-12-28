@@ -303,8 +303,10 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
         onChange={event => { const r = records.find(x => refKey(x) === event.target.value); if (r) { ensureEditRevision(); set([...list, { kind: r.kind, id: r.id }]); } }} />}
     </div>
   </Field>;
+  const canEditRef = React.useRef(canEdit);
+  canEditRef.current = canEdit;
   const save = async () => {
-    if (!canEdit || busy || savingRef.current || !id || !teamId) return;
+    if (!canEditRef.current || busy || savingRef.current || !id || !teamId) return;
     if (conflict) {
       setSaveError('');
       return;
@@ -323,7 +325,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     try {
       const checkSeq = ++loadSeqRef.current;
       const latestData = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(targetWorkspaceId)}/team-scopes`);
-      if (!isTokenCurrent(token) || workspaceIdRef.current !== targetWorkspaceId || teamIdRef.current !== targetTeamId) return;
+      if (!isTokenCurrent(token) || workspaceIdRef.current !== targetWorkspaceId || teamIdRef.current !== targetTeamId || !canEditRef.current) return;
       const latestRows: Row[] = Array.isArray(latestData?.teams) ? latestData.teams : [];
       if (checkSeq === loadSeqRef.current) setRows(latestRows);
       const latestRow = latestRows.find(row => row.id === targetTeamId);

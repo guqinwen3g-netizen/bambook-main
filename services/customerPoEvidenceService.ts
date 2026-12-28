@@ -1,4 +1,5 @@
 import { apiService } from './apiService';
+import { sanitizeDownloadFilename } from './downloadFilename';
 import { hasPermission } from './authService';
 
 export interface CustomerPoEvidence {
@@ -61,6 +62,15 @@ export async function downloadCustomerPoEvidence(orderId: string, item: Customer
   const blob = await response.blob();
   if (!blob.size) throw new Error('客户 PO 原件为空，请重新读取版本列表。');
   const href = URL.createObjectURL(blob), link = document.createElement('a');
-  link.href = href; link.download = item.fileName; link.style.display = 'none'; document.body.append(link); link.click(); link.remove();
-  setTimeout(() => URL.revokeObjectURL(href), 1000);
+  link.href = href; link.download = sanitizeDownloadFilename(item.fileName); link.style.display = 'none';
+  document.body.append(link);
+  let clicked = false;
+  try {
+    link.click();
+    clicked = true;
+  } finally {
+    link.remove();
+    if (clicked) setTimeout(() => URL.revokeObjectURL(href), 1000);
+    else URL.revokeObjectURL(href);
+  }
 }

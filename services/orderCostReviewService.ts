@@ -1,4 +1,5 @@
 import { apiService } from './apiService';
+import { sanitizeDownloadFilename } from './downloadFilename';
 import { getAuthState } from './authService';
 
 // Mirrors the public orderCostReviewSource parser, without bundling server/Prisma.
@@ -151,7 +152,16 @@ export const orderCostReviewService = {
     stillCurrent(session);
     if (bytes.byteLength !== evidence.byteSize || hash !== evidence.sha256) throw new CostReviewError('下载凭据与原文件不一致，请联系负责人核查');
     const href = URL.createObjectURL(blob), link = document.createElement('a');
-    link.href = href; link.download = evidence.originalName; link.hidden = true; document.body.append(link); link.click(); link.remove();
-    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    link.href = href; link.download = sanitizeDownloadFilename(evidence.originalName); link.hidden = true;
+    document.body.append(link);
+    let clicked = false;
+    try {
+      link.click();
+      clicked = true;
+    } finally {
+      link.remove();
+      if (clicked) setTimeout(() => URL.revokeObjectURL(href), 1000);
+      else URL.revokeObjectURL(href);
+    }
   },
 };

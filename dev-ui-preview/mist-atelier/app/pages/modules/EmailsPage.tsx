@@ -7,6 +7,7 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../.
 import React from 'react';
 import { AlertTriangle, Archive, ArchiveRestore, CalendarPlus, Download, Forward, Inbox, KeyRound, Link2, Mail, MailOpen, Paperclip, PenLine, Plus, Reply, ReplyAll, RotateCcw, SearchCheck, SearchX, Send, Settings2, Sparkles, Star, Trash2, Unlink, Upload, X } from 'lucide-react';
 import { Banner, Button, Card, Checkbox, DataTable, Dialog, Drawer, Dropdown, EmptyState, Facts, Field, FormGrid, MistPage, PageHeader, Pill, SearchField, Select, TextArea, TextInput, TextLink, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
+import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { EMAIL_LINK_LABEL, fillEmailTemplate, emailAddresses, emailLinkTarget, emailSendEffectiveStatus, emailSendRecipients, emailSendRetryTargets, type EmailRecipientStatus, type EmailAccount, type EmailAccountInput, type EmailDraft, type EmailDraftInput, type EmailLink, type EmailLinkKind, type EmailMessage, type EmailSend, type EmailSendStatus } from '../../../../../server/src/shared/mistEmail';
 import { useMistWorkspace, type MistMailAction, type MistMailResult } from '../../runtime/workspace';
@@ -176,7 +177,32 @@ export function EmailsPage() {
   const [compose, setCompose] = React.useState<Compose | null>(null), [composeKey, setComposeKey] = React.useState(0), [followUp, setFollowUp] = React.useState<EmailMessage | null>(null);
   const composeGenRef = React.useRef(0);
   const composeGuardRef = React.useRef<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>(null);
-  const openCompose = (next: Compose) => { composeGenRef.current += 1; setComposeKey(k => k + 1); setCompose({ ...next, openedRevision: validRevision(next.openedRevision ?? workspace?.revision) }); };
+  const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
+  const childGuardsRef = React.useRef<PageNavigationGuard[]>([]);
+  const registerChildGuard = React.useCallback((guard: PageNavigationGuard) => {
+    childGuardsRef.current.push(guard);
+    const unregisterParent = parentRegisterGuard?.(guard);
+    return () => {
+      childGuardsRef.current = childGuardsRef.current.filter(g => g !== guard);
+      unregisterParent?.();
+    };
+  }, [parentRegisterGuard]);
+  const guardChildLeave = React.useCallback((proceed: () => void) => {
+    for (let i = childGuardsRef.current.length - 1; i >= 0; i--) {
+      const g = childGuardsRef.current[i]!;
+      if (!g.isActive || g.isActive()) { g(proceed); return; }
+    }
+    proceed();
+  }, []);
+  const openCompose = (next: Compose) => {
+    const runOpen = () => {
+      composeGenRef.current += 1;
+      setComposeKey(k => k + 1);
+      setCompose({ ...next, openedRevision: validRevision(next.openedRevision ?? workspace?.revision) });
+    };
+    if (compose) runOpen();
+    else guardChildLeave(runOpen);
+  };
   const closeCompose = () => { composeGenRef.current += 1; setCompose(null); };
   const [selecting, setSelecting] = React.useState(false), [chosen, setChosen] = React.useState<string[]>([]), [purging, setPurging] = React.useState(false);
   const [failure, setFailure] = React.useState(''), [notice, setNotice] = React.useState<{ tone: Tone; title: string; text: string } | null>(null);
@@ -275,13 +301,17 @@ export function EmailsPage() {
     }
   };
   const pick = (row: Row) => {
-    pickedFromList.current = row.id; setPicked(row.id); setDrawer(true); go('emails', row.id, undefined, { keepScroll: true });
-    if (row.kind === 'message' && !row.message.read && can && !locked) void exec({ type: 'email.flag', payload: { id: row.id, flag: 'read', value: true } });
+    const runPick = () => {
+      pickedFromList.current = row.id; setPicked(row.id); setDrawer(true); go('emails', row.id, undefined, { keepScroll: true });
+      if (row.kind === 'message' && !row.message.read && can && !locked) void exec({ type: 'email.flag', payload: { id: row.id, flag: 'read', value: true } });
+    };
+    if (!compose && picked === row.id && drawer) { runPick(); return; }
+    guardChildLeave(runPick);
   };
   const leaveCompose = (proceed: () => void) => {
     const finish = () => { closeCompose(); proceed(); };
     if (compose && composeGuardRef.current) composeGuardRef.current.guard(finish);
-    else finish();
+    else guardChildLeave(finish);
   };
   const applyScope = (next: MailScope) => { setScope(next); setSelecting(false); setChosen([]); purgeRevisionRef.current = undefined; setPurging(false); setPicked(null); setDrawer(false); setCategory('all'); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
   const applyAccount = (id: string) => { setAccountId(id); setSelecting(false); setChosen([]); purgeRevisionRef.current = undefined; setPurging(false); setPicked(null); setDrawer(false); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
@@ -734,7 +764,7 @@ export function EmailsPage() {
   const selectedTitle = selected ? (selected.kind === 'draft' ? selected.draft.subject || uiText('（无主题草稿）') : selected.kind === 'send' ? selected.send.subject : selected.message.subject) : uiText('邮件');
   const selectedSub = selected?.kind === 'message' ? addressText([selected.message.from], locale) : selected?.kind === 'send' ? '待发送' : selected ? '草稿' : undefined;
 
-  return <div className="mist-mail-page">
+  return <PageNavigationGuardContext.Provider value={registerChildGuard}><div className="mist-mail-page">
     <h1 className="mist-sr-only">{uiText("智能邮箱")}</h1>
     {!can && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有邮件编辑权限，可以阅读邮件与业务关联，不能标记、关联、跟进或写邮件。")}</Banner>}
     {error && <FailureNotice title={"邮箱未读取"} detail={error} retry={() => void refresh()} />}
@@ -773,7 +803,7 @@ export function EmailsPage() {
         {list}
       </section>
       {!compact && <section className="mist-mail-reader" aria-label={uiText("阅读邮件")}>{detail}</section>}
-      {compact && <Drawer open={drawer && !!selected} onClose={() => setDrawer(false)} title={selectedTitle} preserveTitle sub={selected?.kind === 'message' ? selectedSub : uiText(selectedSub)} preserveSub={selected?.kind === 'message'} size="lg"><DetailSurface.Provider value="drawer">{detail}</DetailSurface.Provider></Drawer>}
+      {compact && <Drawer open={drawer && !!selected} onClose={() => guardChildLeave(() => setDrawer(false))} title={selectedTitle} preserveTitle sub={selected?.kind === 'message' ? selectedSub : uiText(selectedSub)} preserveSub={selected?.kind === 'message'} size="lg"><DetailSurface.Provider value="drawer">{detail}</DetailSurface.Provider></Drawer>}
       </>}
     </div>
     {accountsOpen && state && <AccountsDrawer key={`${me}:${wsId}`} state={state} me={me} wsId={wsId} revision={currentRevision} can={can} canAdmin={canAdmin} inFlight={saving} locked={locked} run={run} mail={mail} onClose={() => setAccountsOpen(false)} />}
@@ -785,7 +815,7 @@ export function EmailsPage() {
     <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }} footer={<><Button onClick={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => void confirmPurge()}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')} preserveText>{uiText(failure)}</Banner>}{uiText('删除后不能恢复。')}</Dialog>
     {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} sending={confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => { const epoch = scopeEpochRef.current; void confirmSend().catch(problem => { if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '操作未完成，请重试')); }); }} />}
     {followUp && state && <FollowUpDialog key={`${intentScope}:${followUp.id}`} message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name, preserveLabel: true }))} failure={failure} locked={locked} onClose={() => { if (followUpLockRef.current) return; followUpRevisionRef.current = undefined; setFollowUp(null); }} onSubmit={createFollowUp} />}
-  </div>;
+  </div></PageNavigationGuardContext.Provider>;
 }
 
 function MessageDetail({ message: m, state, can, locked, canOpenView, getLastExecFailure, exec, onOpen, onRespond, onFollowUp, onDownload }: {

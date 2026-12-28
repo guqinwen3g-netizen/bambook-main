@@ -29,6 +29,8 @@ export async function workspaceFileBundle(
   if (selected.reduce((sum, { file }) => sum + file.size, 0) > MAX_BUNDLE_BYTES) throw new Error('附件超过200MB，请分别下载');
   const JSZip = (await import('jszip')).default;
   const zip = new JSZip(), names = new Set<string>();
+  const parsedDate = new Date(options.date);
+  const entryDate = Number.isFinite(parsedDate.getTime()) ? parsedDate : new Date();
   for (const { ref, file } of selected) {
     check();
     const blob = await readFile(file);
@@ -39,7 +41,7 @@ export async function workspaceFileBundle(
     let name = base, index = 2;
     while (names.has(name.toLowerCase())) name = `${stem} (${index++})${extension}`;
     names.add(name.toLowerCase());
-    zip.file(name, new Uint8Array(await blob.arrayBuffer()), { date: new Date(options.date), createFolders: false });
+    zip.file(name, new Uint8Array(await blob.arrayBuffer()), { date: entryDate, createFolders: false });
   }
   check();
   const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'STORE' });

@@ -474,6 +474,8 @@ export function orderCancelBlockers(root:MistState,order:Pick<MistOrder,'id'>){
  const activeFunding=(root.orderFunding?.assignments||[]).filter(a=>a.state==='active'&&a.orderId===order.id);
  const activeInternal=(root.internalFabricAllocations||[]).filter(a=>a.status==='active'&&(a.orderId===order.id||a.fabricOrderId===order.id));
  const activeSpecialStockHolds=(root.fulfillment?.stock||[]).flatMap(st=>(st.reservations||[]).filter(r=>r.orderId===order.id&&!r.releasedAt&&(r.quantity-(r.issued||0))>0&&(!!r.shipmentId||!!r.sampleLoan||Boolean(r.sampleLoanAllocations?.length))));
+ const activeSamples=(root.sampleRequests||[]).filter(r=>r.state!=='cancelled'&&r.orderId===order.id);
+ const activeBoundStock=(root.fulfillment?.stock||[]).filter(st=>st.orderId===order.id&&(st.available>0||(st.onHand??0)>0||(st.locked??0)>0));
  return [
   ...(departed.length?[`已有离港出运（${departed.map(s=>s.code).join('、')}）`]:[]),
   ...(invoices.length?[`已开票（${invoices.map(i=>i.code).join('、')}）`]:[]),
@@ -482,6 +484,8 @@ export function orderCancelBlockers(root:MistState,order:Pick<MistOrder,'id'>){
   ...(activeFunding.length?[`已有未释放客户预收归属（${activeFunding.length} 笔），请先由财务释放归属`]:[]),
   ...(activeInternal.length?[`已有未取消的内部面料供料分配（${activeInternal.length} 项），请先处理内部供料`]:[]),
   ...(activeSpecialStockHolds.length?[`已有未释放出运预留或商业借样占用（${activeSpecialStockHolds.length} 项），请先释放`]:[]),
+  ...(activeSamples.length?[`已有未取消的索样申请（${activeSamples.length} 条），请先取消后再取消订单`]:[]),
+  ...(activeBoundStock.length?[`已有在库或锁定库存（${activeBoundStock.length} 批），请先清退处理后再取消订单`]:[]),
  ];
 }
 export const ORDER_CANCEL_ALTERNATIVE='不能整单取消，请改用条目结案';
@@ -624,8 +628,20 @@ function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected'
     consolidatedPlans.push(plan);
    }
   }
-  if(voidedPurchases||closedBranches||cancelledPlans||releasedReservations){
-   const parts=[...(voidedPurchases||closedBranches?[`作废采购草稿 ${voidedPurchases} 张`,`关闭未开工生产 ${closedBranches} 个`]:[]),...(cancelledPlans?[`取消出运计划 ${cancelledPlans} 份`]:[]),...(releasedReservations?[`释放库存预留 ${releasedReservations} 项`]:[])];
+  let removedInvoiceDrafts=0,cancelledRfqs=0;
+  if(root.platform?.invoiceDrafts?.length){
+   const beforeLen=root.platform.invoiceDrafts.length;
+   root.platform.invoiceDrafts=root.platform.invoiceDrafts.filter(d=>!(d.orderId===order.id&&d.state==='Draft'));
+   removedInvoiceDrafts=beforeLen-root.platform.invoiceDrafts.length;
+  }
+  for(const rfq of (((root as unknown as {rfqs?:Array<{id:string;code?:string;orderId?:string;state?:string;cancelled?:unknown}>}).rfqs)||[])){
+   if(rfq.orderId!==order.id||rfq.state!=='open')continue;
+   rfq.state='cancelled';
+   rfq.cancelled={reason:`订单 ${order.code} 取消：${c!.reason}`,at:context.now,actor:context.actorName};
+   cancelledRfqs++;
+  }
+  if(voidedPurchases||closedBranches||cancelledPlans||releasedReservations||removedInvoiceDrafts||cancelledRfqs){
+   const parts=[...(voidedPurchases||closedBranches?[`作废采购草稿 ${voidedPurchases} 张`,`关闭未开工生产 ${closedBranches} 个`]:[]),...(cancelledPlans?[`取消出运计划 ${cancelledPlans} 份`]:[]),...(releasedReservations?[`释放库存预留 ${releasedReservations} 项`]:[]),...(removedInvoiceDrafts?[`清理未签发发票草稿 ${removedInvoiceDrafts} 份`]:[]),...(cancelledRfqs?[`取消进行中询价 ${cancelledRfqs} 单`]:[])];
    event(root,context,order,`取消订单：${parts.join('、')}`);
   }
   const impact=orderChangeImpact(root,order,[]);

@@ -1449,6 +1449,10 @@ function purchaseAmendmentProblem(root: MistState, p: FulfillmentPurchase, to: F
     if (to.quantity < settled) return `变更后数量不能少于已结算 ${settled} ${p.unit}`;
     if (settling && to.quantity < committedSettlementQty) return `变更后数量不能少于已确认及待复核结算合计 ${committedSettlementQty} ${p.unit}`;
     if (to.quantity < p.received) return `变更后数量不能少于已收 ${p.received} ${p.unit}`;
+    const transferReceived = sum(root.fulfillment.receipts.filter(r => r.purchaseId === p.id && !r.reversed && r.destination === 'warehouse' && !!r.factoryTransferId).map(r => r.quantity));
+    const inTransitToWarehouse = Math.max(0, sum([purchaseWarehouseTransferQuantity(root, p), -transferReceived]));
+    const committedPhysical = sum([p.received, inTransitToWarehouse]);
+    if (to.quantity < committedPhysical) return `变更后数量不能少于已收及发仓在途合计 ${committedPhysical} ${p.unit}`;
     if (to.price !== p.price && (settled > 0 || settling || billed > 0)) return '已有结算或供应商票据，单价不能再变更；差价在结算中处理';
     const amount = purchaseLineAmountMinor(to.quantity, to.price);
     if (amount < confirmedAmountMinor) return '变更后合同金额低于已确认结算合计';
@@ -3346,6 +3350,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             assertMaterialReturnReversal(root, receipt.id, row.id);
             const carriedBy = (root.payables?.settlements || []).find(s => (s.state === 'pending' || s.state === 'confirmed') && s.disputes.some(d => d.returnId === row.id));
             if (carriedBy) fail(`该退货扣款已带入结算 ${carriedBy.code}，请先撤回或退回该结算`, 'PRECONDITION');
+            const finalSettlement = (root.payables?.settlements || []).find(s => s.purchaseId === purchase.id && s.final && (s.state === 'pending' || s.state === 'confirmed'));
+            if (finalSettlement) fail(`该采购合同已提交或完成最终结算 ${finalSettlement.code}，请先撤回或冲回最终结算后再冲回退换`, 'PRECONDITION');
             row.reversed = { at: ctx.now, actor: ctx.actorName, reason };
             audit(root,ctx,'procurement',purchase.id,`冲回退换登记 ${row.quantity} ${purchase.unit}：${reason}`,{ view: 'orders/detail', id: purchase.orderId, orderLineId: purchase.lineId },notificationOwners(root,'procurement',purchase.id));
             return { id: row.id, purchaseId: purchase.id };

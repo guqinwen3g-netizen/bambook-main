@@ -5,6 +5,7 @@ import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../..
 import React from 'react';
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Download, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Ship, Shirt, UserRoundCheck } from 'lucide-react';
 import { FormFooter, BackLink, Banner, Button, Card, CardBody, CardButton, useTabNavigation, CardHeader, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, Icon, Kanban, MeasurementTable, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Select, Tabs, TextArea, TextInput, TextLink, Tile, Toolbar, UploadZone, sanitizePastedNumber, useToast, type Tone } from '../../../../../components/mist';
+import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import {fabricQcFacts,type FabricFactDraft} from '../fabricQcFacts';
 import type { MistCommand, MistQc, MistState } from '../../../../../server/src/shared/mistWorkspace';
@@ -259,18 +260,39 @@ export function QcWorkbenchPage() {
       }
     }
   }, [busy, saving, reportTask, canFabricQc, canGarmentQc, editor.spec, editor.open, canRequest, dialog, canBusiness, canInspect, canRelease, canProductsWrite, setReportTaskId, setDialog]);
+  const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
+  const childGuardsRef = React.useRef<PageNavigationGuard[]>([]);
+  const registerChildGuard = React.useCallback((guard: PageNavigationGuard) => {
+    childGuardsRef.current.push(guard);
+    const unregisterParent = parentRegisterGuard?.(guard);
+    return () => {
+      childGuardsRef.current = childGuardsRef.current.filter(g => g !== guard);
+      unregisterParent?.();
+    };
+  }, [parentRegisterGuard]);
+  const guardChildLeave = React.useCallback((proceed: () => void) => {
+    for (let i = childGuardsRef.current.length - 1; i >= 0; i--) {
+      const g = childGuardsRef.current[i]!;
+      if (!g.isActive || g.isActive()) { g(proceed); return; }
+    }
+    proceed();
+  }, []);
   if (reportTask) return <QcReportEditor key={`${scopeKey}:${reportTask.id}`} task={reportTask} onClose={() => setReportTaskId('')} />;
   if (editor.spec) return editor.view;
 
   const pick = (task: FulfillmentQcTask) => {
-    setSelected(task.id);
-    setDrawer(true);
-    const productionId = task.source.kind === 'orderLine' ? task.source.productionId : route.productionId;
-    const orderLineId = task.source.kind === 'orderLine' ? task.source.lineId : route.orderLineId;
-    go('qc-workbench', task.id, { section: task.kind, ...(productionId ? { productionId } : {}), ...(orderLineId ? { orderLineId } : {}) }, { keepScroll: true });
+    const runPick = () => {
+      setSelected(task.id);
+      setDrawer(true);
+      const productionId = task.source.kind === 'orderLine' ? task.source.productionId : route.productionId;
+      const orderLineId = task.source.kind === 'orderLine' ? task.source.lineId : route.orderLineId;
+      go('qc-workbench', task.id, { section: task.kind, ...(productionId ? { productionId } : {}), ...(orderLineId ? { orderLineId } : {}) }, { keepScroll: true });
+    };
+    if (selected === task.id && drawer) { runPick(); return; }
+    guardChildLeave(runPick);
   };
-  const changeDomain = (value: Domain) => { setDomain(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: kind }); };
-  const changeKind = (value: Kind) => { setKind(value); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: value }); };
+  const changeDomain = (value: Domain) => { if (value === domain) return; guardChildLeave(() => { setDomain(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: kind }); }); };
+  const changeKind = (value: Kind) => { if (value === kind) return; guardChildLeave(() => { setKind(value); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: value }); }); };
   const act = async (command: FulfillmentCommand, done?: string) => {
     if (actionLock.current) return;
     const token = Symbol('qc-workbench-action');
@@ -504,7 +526,7 @@ export function QcWorkbenchPage() {
   const detail = current && state
     ? <QcTaskDetail task={current} state={state} me={session.user?.id || ''} canQc={canQc(current.domain)} canBusiness={canBusiness} canShipments={canShipments} canProcurement={canProcurement} locked={locked}
         onClaim={() => void act({ type: 'fulfillment.qc.claim', payload: { id: current.id, domain: current.domain } }, ui`已认领 ${current.code}`)}
-        onReport={() => setReportTaskId(current.id)}
+        onReport={() => guardChildLeave(() => setReportTaskId(current.id))}
         onConfirm={() => openDialog('business', confirmSpec(current))}
         onContinue={() => openDialog('business', continueSpec(current))}
         onTransfer={() => openDialog(current.domain === 'fabric' ? 'fabricQc' : 'garmentQc', transferSpec(current))}
@@ -529,8 +551,8 @@ export function QcWorkbenchPage() {
       ],
       extra: <Banner variant="status" tone={gate.tone} title={uiText(gate.title)} />,
     }} />; })() : null;
-  if (full.active && current && state) return <ListDetailPage backLabel="QC 工作台" onBack={full.back} after={<ModuleEditorDialog spec={dialog} onClose={closeDialog} />}>{detail}</ListDetailPage>;
-  return <MistPage width="wide">
+  if (full.active && current && state) return <PageNavigationGuardContext.Provider value={registerChildGuard}><ListDetailPage backLabel="QC 工作台" onBack={() => guardChildLeave(full.back)} after={<ModuleEditorDialog spec={dialog} onClose={closeDialog} />}>{detail}</ListDetailPage></PageNavigationGuardContext.Provider>;
+  return <PageNavigationGuardContext.Provider value={registerChildGuard}><MistPage width="wide">
     <PageHeader eyebrow={uiText("订单履约 · 专业检验")} title={uiText("QC 工作台")}
       actions={<>
         <Button icon={RefreshCw} disabled={loading} onClick={() => void refresh()}>{uiText("刷新")}</Button>
@@ -561,10 +583,10 @@ export function QcWorkbenchPage() {
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索任务号、来源、工厂或检查地点")} />
       <Dropdown<Owner> label={uiText("负责人")} value={owner} onChange={setOwner} options={[{ value: 'all', label: uiText('全部负责人') }, { value: 'mine', label: uiText('我认领的') }, { value: 'unclaimed', label: uiText('待认领') }]} />
     </Toolbar>
-    <ListDetail freezeLayout={!!dialog} list={list} detail={detail} summary={summary} drawerOpen={drawer && !!current} onDrawerClose={() => setDrawer(false)} drawerTitle={current ? `${current.code} · ${uiText(KIND_LABEL[current.kind])}` : uiText('QC任务')} preserveDrawerTitle={!!current} drawerSub={current ? `${current.factory} · ${current.location}` : undefined} preserveDrawerSub={!!current} />
+    <ListDetail freezeLayout={!!dialog} list={list} detail={detail} summary={summary} drawerOpen={drawer && !!current} onDrawerClose={() => guardChildLeave(() => setDrawer(false))} drawerTitle={current ? `${current.code} · ${uiText(KIND_LABEL[current.kind])}` : uiText('QC任务')} preserveDrawerTitle={!!current} drawerSub={current ? `${current.factory} · ${current.location}` : undefined} preserveDrawerSub={!!current} />
     <ModuleEditorDialog spec={dialog} onClose={closeDialog} />
     </>}
-  </MistPage>;
+  </MistPage></PageNavigationGuardContext.Provider>;
 }
 
 function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, canShipments = false, canProcurement = true, locked, onClaim, onReport, onConfirm, onContinue, onTransfer, onReschedule, onCancel, onRelease, onBack, backLabel }: {

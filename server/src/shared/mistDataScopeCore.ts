@@ -832,7 +832,41 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
     if (typeof input.sourceVersionId === 'string' && input.sourceVersionId && !visible.get('versions')?.has(input.sourceVersionId)) {
       return { path: 'versions', id: input.sourceVersionId };
     }
+    if (Array.isArray(input.customerCodes)) {
+      const existing = typeof payload.id === 'string' && payload.id
+        ? (state.market?.products ?? []).find((p: any) => p?.id === payload.id)
+        : undefined;
+      const oldPairs = new Map<string, Set<string>>();
+      for (const entry of existing?.customerCodes ?? []) {
+        if (typeof entry?.customerId !== 'string' || !entry.customerId) continue;
+        const set = oldPairs.get(entry.customerId) ?? new Set<string>();
+        set.add(String(entry.code ?? '').trim());
+        oldPairs.set(entry.customerId, set);
+      }
+      const newPairs = new Map<string, Set<string>>();
+      for (const entry of input.customerCodes) {
+        if (!entry || typeof entry !== 'object') continue;
+        const cid = typeof (entry as any).customerId === 'string' ? (entry as any).customerId.trim() : '';
+        if (!cid) continue;
+        const set = newPairs.get(cid) ?? new Set<string>();
+        set.add(String((entry as any).code ?? '').trim());
+        newPairs.set(cid, set);
+      }
+      const writableCustomers = writableScopeCustomers(state, scope, visible);
+      const allCids = new Set([...oldPairs.keys(), ...newPairs.keys()]);
+      for (const cid of allCids) {
+        const beforeSet = oldPairs.get(cid);
+        const afterSet = newPairs.get(cid);
+        const same = !!beforeSet && !!afterSet && beforeSet.size === afterSet.size && [...beforeSet].every(v => afterSet.has(v));
+        if (!same && !writableCustomers.has(cid)) {
+          return { path: 'customers', id: cid };
+        }
+      }
+    }
     return null;
+  }
+  if (type === 'market.season.void') {
+    return { path: 'orders', id: String(payload.id || 'company-season-void') };
   }
   if (['fulfillment.customs.save', 'fulfillment.customs.amend', 'fulfillment.customs.items', 'fulfillment.customs.item.adjust', 'fulfillment.customs.reviewReplacement'].includes(type)) {
     const visible = scopedVisibility(state, scope, false);
@@ -1297,8 +1331,16 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
       return null;
     }
     if (type === 'payable.disposal.review' || type === 'payable.disposal.reverse') {
-      if (typeof payload.returnId === 'string' && payload.returnId && !visible.get('fulfillment.stockMovements')?.has(payload.returnId)) {
-        return { path: 'fulfillment.stockMovements', id: payload.returnId };
+      if (typeof payload.returnId === 'string' && payload.returnId) {
+        if (!visible.get('fulfillment.stockMovements')?.has(payload.returnId)) {
+          return { path: 'fulfillment.stockMovements', id: payload.returnId };
+        }
+        const move = (state.fulfillment?.stockMovements ?? []).find((m: any) => m?.id === payload.returnId);
+        const stock = move ? (state.fulfillment?.stock ?? []).find((st: any) => st?.id === move.stockId) : undefined;
+        const purchaseId = stock?.purchaseId;
+        if (purchaseId && !isPurchaseGroupFullyOwned(state, visible, purchaseId)) {
+          return { path: 'fulfillment.stockMovements', id: payload.returnId };
+        }
       }
       return null;
     }
@@ -1683,6 +1725,131 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
     const oppId = typeof payload.id === 'string' && payload.id ? payload.id : (typeof payload.input?.id === 'string' && payload.input.id ? payload.input.id : '');
     if (oppId && !visible.get('crm.opportunities')?.has(oppId)) {
       return { path: 'crm.opportunities', id: oppId };
+    }
+    if (type === 'crm.opportunity.save' && payload.input && typeof payload.input === 'object') {
+      const existingOpp = oppId ? (state.crm?.opportunities ?? []).find((o: any) => o?.id === oppId) : undefined;
+      const checkLinks = (ids: unknown, oldIds: unknown, targetPath: ScopedCollection) => {
+        if (!Array.isArray(ids)) return null;
+        const prev = new Set(Array.isArray(oldIds) ? oldIds.filter((x): x is string => typeof x === 'string') : []);
+        const allowed = visible.get(targetPath);
+        for (const rawId of ids) {
+          if (typeof rawId === 'string' && rawId && !prev.has(rawId) && !allowed?.has(rawId)) {
+            return { path: targetPath, id: rawId };
+          }
+        }
+        return null;
+      };
+      const vDev = checkLinks(payload.input.devIds, existingOpp?.devIds, 'devs');
+      if (vDev) return vDev;
+      const vQuote = checkLinks(payload.input.quotationIds, existingOpp?.quotationIds, 'market.quotations');
+      if (vQuote) return vQuote;
+      const vOrd = checkLinks(payload.input.orderIds, existingOpp?.orderIds, 'orders');
+      if (vOrd) return vOrd;
+    }
+    return null;
+  }
+  if (type === 'order.create' || type === 'order.governance.saveDraft') {
+    const visibleWrite = scopedVisibility(state, scope, false);
+    const visibleRead = scopedVisibility(state, scope, true);
+    if (type === 'order.governance.saveDraft' && typeof payload.orderId === 'string' && payload.orderId && !visibleWrite.get('orders')?.has(payload.orderId)) {
+      return { path: 'orders', id: payload.orderId };
+    }
+    const existingLines = type === 'order.governance.saveDraft' && typeof payload.orderId === 'string' && payload.orderId
+      ? (state.orderLines ?? []).filter((l: any) => l?.orderId === payload.orderId)
+      : [];
+    const oldQuoteIds = new Set(existingLines.map((l: any) => l?.sourceQuotationId).filter((x: unknown): x is string => typeof x === 'string' && !!x));
+    const oldDirectDevs = new Set(existingLines.filter((l: any) => !l?.sourceProductId).map((l: any) => l?.sourceDevId).filter((x: unknown): x is string => typeof x === 'string' && !!x));
+    const oldDirectVers = new Set(existingLines.filter((l: any) => !l?.sourceProductId).map((l: any) => l?.sourceVersionId).filter((x: unknown): x is string => typeof x === 'string' && !!x));
+    const rawLines = Array.isArray(payload.lines) ? payload.lines : [];
+    for (const line of rawLines) {
+      if (!line || typeof line !== 'object') continue;
+      const qid = typeof line.sourceQuotationId === 'string' ? line.sourceQuotationId.trim() : '';
+      if (qid && !oldQuoteIds.has(qid) && !visibleRead.get('market.quotations')?.has(qid)) {
+        return { path: 'market.quotations', id: qid };
+      }
+      const pid = typeof line.sourceProductId === 'string' ? line.sourceProductId.trim() : '';
+      if (!pid) {
+        const did = typeof line.sourceDevId === 'string' ? line.sourceDevId.trim() : '';
+        if (did && !oldDirectDevs.has(did) && !visibleRead.get('devs')?.has(did)) {
+          return { path: 'devs', id: did };
+        }
+        const vid = typeof line.sourceVersionId === 'string' ? line.sourceVersionId.trim() : '';
+        if (vid && !oldDirectVers.has(vid) && !visibleRead.get('versions')?.has(vid)) {
+          return { path: 'versions', id: vid };
+        }
+      }
+    }
+    return null;
+  }
+  if (type === 'market.quotation.save') {
+    const visibleWrite = scopedVisibility(state, scope, false);
+    const visibleRead = scopedVisibility(state, scope, true);
+    const qid = typeof payload.id === 'string' && payload.id ? payload.id : '';
+    if (qid && !visibleWrite.get('market.quotations')?.has(qid)) {
+      return { path: 'market.quotations', id: qid };
+    }
+    const existingQuote = qid ? (state.market?.quotations ?? []).find((q: any) => q?.id === qid) : undefined;
+    const input = payload.input && typeof payload.input === 'object' ? payload.input : {};
+    const prevId = typeof input.previousId === 'string' ? input.previousId.trim() : '';
+    if (prevId && prevId !== existingQuote?.previousId && !visibleRead.get('market.quotations')?.has(prevId)) {
+      return { path: 'market.quotations', id: prevId };
+    }
+    const oldDirectDevs = new Set((existingQuote?.lines ?? []).filter((l: any) => !l?.productId).map((l: any) => l?.sourceDevId).filter((x: unknown): x is string => typeof x === 'string' && !!x));
+    const oldDirectVers = new Set((existingQuote?.lines ?? []).filter((l: any) => !l?.productId).map((l: any) => l?.sourceVersionId).filter((x: unknown): x is string => typeof x === 'string' && !!x));
+    if (Array.isArray(input.lines)) {
+      for (const line of input.lines) {
+        if (!line || typeof line !== 'object') continue;
+        const pid = typeof line.productId === 'string' ? line.productId.trim() : '';
+        if (!pid) {
+          const did = typeof line.sourceDevId === 'string' ? line.sourceDevId.trim() : '';
+          if (did && !oldDirectDevs.has(did) && !visibleRead.get('devs')?.has(did)) {
+            return { path: 'devs', id: did };
+          }
+          const vid = typeof line.sourceVersionId === 'string' ? line.sourceVersionId.trim() : '';
+          if (vid && !oldDirectVers.has(vid) && !visibleRead.get('versions')?.has(vid)) {
+            return { path: 'versions', id: vid };
+          }
+        }
+      }
+    }
+    return null;
+  }
+  if (type === 'development.saveDraft' || type === 'development.submit' || type === 'development.update') {
+    const visibleWrite = scopedVisibility(state, scope, false);
+    const visibleRead = scopedVisibility(state, scope, true);
+    let oldSourceDevId = '';
+    let oldSourceVersionId = '';
+    if (type === 'development.update') {
+      if (typeof payload.devId === 'string' && payload.devId) {
+        if (!visibleWrite.get('devs')?.has(payload.devId)) return { path: 'devs', id: payload.devId };
+        const existingDev = (state.devs ?? []).find((d: any) => d?.id === payload.devId);
+        oldSourceDevId = existingDev?.values?.sourceDevId || '';
+        oldSourceVersionId = existingDev?.values?.sourceVersionId || '';
+      }
+    } else if (typeof payload.draftId === 'string' && payload.draftId) {
+      if (!visibleWrite.get('drafts')?.has(payload.draftId)) return { path: 'drafts', id: payload.draftId };
+      const existingDraft = (state.drafts ?? []).find((d: any) => d?.id === payload.draftId);
+      oldSourceDevId = existingDraft?.values?.sourceDevId || '';
+      oldSourceVersionId = existingDraft?.values?.sourceVersionId || '';
+    }
+    const vals = payload.values && typeof payload.values === 'object' ? payload.values : payload;
+    const sDevId = typeof vals?.sourceDevId === 'string' ? vals.sourceDevId.trim() : '';
+    if (sDevId && sDevId !== oldSourceDevId && !visibleRead.get('devs')?.has(sDevId)) {
+      return { path: 'devs', id: sDevId };
+    }
+    const sVerId = typeof vals?.sourceVersionId === 'string' ? vals.sourceVersionId.trim() : '';
+    if (sVerId && sVerId !== oldSourceVersionId && !visibleRead.get('versions')?.has(sVerId)) {
+      return { path: 'versions', id: sVerId };
+    }
+    return null;
+  }
+  if (type === 'sample.request.fulfill') {
+    const visibleWrite = scopedVisibility(state, scope, false);
+    if (typeof payload.id === 'string' && payload.id && !visibleWrite.get('sampleRequests')?.has(payload.id)) {
+      return { path: 'sampleRequests', id: payload.id };
+    }
+    if (typeof payload.sampleId === 'string' && payload.sampleId && !visibleWrite.get('fulfillment.samples')?.has(payload.sampleId)) {
+      return { path: 'fulfillment.samples', id: payload.sampleId };
     }
     return null;
   }

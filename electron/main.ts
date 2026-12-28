@@ -1271,9 +1271,10 @@ if (hasSingleInstanceLock) {
     app.whenReady().then(() => {
         session.defaultSession.on('will-download', (event, item, webContents) => {
             const isMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);
+            const pageUrl = typeof webContents?.getURL === 'function' ? webContents.getURL() : '';
             const chain = typeof item.getURLChain === 'function' ? item.getURLChain() : [];
             const effectiveUrls = chain.length > 0 ? chain : (typeof item.getURL === 'function' ? [item.getURL()] : []);
-            if (!isMainWindow || !isAllowedDownloadUrlChain(effectiveUrls, TRUSTED_ORIGINS)) {
+            if (!isMainWindow || !isTrustedAppUrl(pageUrl, TRUSTED_ORIGINS) || !isAllowedDownloadUrlChain(effectiveUrls, TRUSTED_ORIGINS)) {
                 event.preventDefault();
                 item.cancel();
             }
@@ -1322,7 +1323,9 @@ if (hasSingleInstanceLock) {
         }
         session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
             const isMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);
-            const macMicrophoneStatus = process.platform === 'darwin' && permission === 'media'
+            const macMicrophoneStatus = process.platform === 'darwin'
+                && permission === 'media'
+                && typeof systemPreferences?.getMediaAccessStatus === 'function'
                 ? systemPreferences.getMediaAccessStatus('microphone')
                 : undefined;
             return isAllowedPermissionCheck(permission, requestingOrigin, TRUSTED_ORIGINS, {

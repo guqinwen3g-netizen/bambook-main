@@ -24,7 +24,12 @@ const sums = (rows: Array<{ currency: string; amount: number }>) => rows.map(r =
 const ATTENTION: Record<TeamAttention, { tone: Tone; label: string }> = { bad: { tone: 'bad', label: '需介入' }, warn: { tone: 'warn', label: '需关注' }, ok: { tone: 'ok', label: '正常' } };
 const ORDER_STATUS = { overdue: { tone: 'bad', label: '已过交期' }, soon: { tone: 'warn', label: '7 天内到期' }, ontrack: { tone: 'ok', label: '正常' }, nodue: { tone: 'neutral', label: '未填交期' } } as const;
 const TEAM_PREVIEW_LIMIT = 20;
-const addDays = (d: string, n: number) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+const addDays = (d: string, n: number) => {
+  const base = Date.parse(d + 'T00:00:00Z');
+  if (!Number.isFinite(base) || !Number.isFinite(n)) return '';
+  const next = new Date(base + n * 86400000);
+  return Number.isFinite(next.getTime()) ? next.toISOString().slice(0, 10) : '';
+};
 type Group = MistBusinessGroup | 'all';
 type Nudge = { target: MistTarget; label: string; title: string };
 type RunCommand = (c: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>;

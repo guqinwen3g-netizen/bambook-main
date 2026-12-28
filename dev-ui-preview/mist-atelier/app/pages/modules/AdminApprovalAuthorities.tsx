@@ -47,6 +47,7 @@ export function AdminApprovalAuthorities() {
   }, []);
   const currentSnapshot = React.useMemo(() => stableJson({ picked: [...picked].sort(), reason }), [picked, reason]);
   const unsaved = useUnsavedGuard({ dirty: !!editing && initialSnapshot !== null && currentSnapshot !== initialSnapshot });
+  const orderWriter = session.hasPermission('users:admin');
   const supplierWriter = session.hasRole('owner', 'admin') && session.hasPermission('dictionary:write');
   const load = React.useCallback(async () => {
     const boundSession = session.sessionKey;
@@ -91,7 +92,7 @@ export function AdminApprovalAuthorities() {
   React.useEffect(() => { void load(); return () => { serial.current += 1; }; }, [session.sessionKey, load]);
 
   const name = (id: string) => data?.users.find(u => u.id === id)?.displayName ?? id;
-  const canEdit = (row: Row) => !row.unavailable && (row.area === 'order' || supplierWriter);
+  const canEdit = (row: Row) => !row.unavailable && (row.area === 'order' ? orderWriter : supplierWriter);
   const open = (row: Row) => {
     setEditing(row);
     setPicked(row.userIds);
@@ -106,16 +107,18 @@ export function AdminApprovalAuthorities() {
     unsaved.guard(() => { setEditing(null); setInitialSnapshot(null); requestKeyRef.current = null; requestSnapshotRef.current = null; });
   };
   React.useEffect(() => {
-    if (editing?.area === 'supplier' && !supplierWriter && !busy && !submitLock.current) {
+    const denied = (editing?.area === 'order' && !orderWriter) || (editing?.area === 'supplier' && !supplierWriter);
+    if (denied && !busy && !submitLock.current) {
       unsaved.release();
       setEditing(null);
       setInitialSnapshot(null);
       requestKeyRef.current = null;
       requestSnapshotRef.current = null;
     }
-  }, [editing, supplierWriter, busy, unsaved]);
+  }, [editing, orderWriter, supplierWriter, busy, unsaved.release]);
   const save = async () => {
     if (!editing || busy || submitLock.current) return;
+    if (editing.area === 'order' && !orderWriter) return;
     if (editing.area === 'supplier' && !supplierWriter) return;
     if (editing.area === 'supplier' && !reason.trim()) { setFormError(staticNotice('请填写配置理由')); return; }
     const submittedEditing = editing;
