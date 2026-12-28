@@ -297,6 +297,7 @@ describe('Wave AF1 Hooks stability, deadlock, permission, and precision guards',
 
   it('AF1-12: ReportSchedules closes open stop dialog for admin-only schedule when canAdmin is revoked', async () => {
     const state = env.state!;
+    env.permissions = new Set(['reports:read', 'reports:admin', 'sensitive:profit']);
     (state as any).reportSchedules = [
       { id: 'rs-af1-margin', ownerId: env.user.id, kind: 'margin', every: 'week', day: 1, to: 'ops@example.com', active: true, note: '', createdAt: '2026-12-01T00:00:00Z' },
     ];

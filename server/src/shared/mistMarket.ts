@@ -789,7 +789,13 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    const currentReviewers = ctx.authority?.businessReviewerIds?.length ? ctx.authority.businessReviewerIds : ctx.authority?.businessReviewerId ? [ctx.authority.businessReviewerId] : [];
    const effective = resolveEffectiveReviewers(submittedReviewers, currentReviewers, { excludedIds: [approval.requesterId] });
    if (!ctx.actorId || ctx.actorId === approval.requesterId || !effective.reviewerIds.includes(ctx.actorId)) fail('当前账号不是本次报价的指定审批人','FORBIDDEN');
-   approval.status = one(command.payload.decision, ['approved','rejected'], '审批结果');
+   const decision = one(command.payload.decision, ['approved','rejected'], '审批结果');
+   if (decision === 'approved') {
+    if (m.relations.some(r => r.status === 'archived' && r.customerId === q.customerId)) fail('客户已停用，不能批准该报价，请退回', 'PRECONDITION');
+    const held = relationHoldReason(root, { customerId: q.customerId });
+    if (held) fail(held, 'PRECONDITION');
+   }
+   approval.status = decision;
    approval.note = str(command.payload.note, '审批意见'); approval.decidedAt = ctx.now; approval.decidedBy = ctx.actorId; approval.decidedByName = ctx.actorName;
    if (effective.fallbackActive && !submittedReviewers.includes(ctx.actorId)) approval.reviewerIds = [...submittedReviewers, ctx.actorId];
    q.updatedAt = ctx.now;

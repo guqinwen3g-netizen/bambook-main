@@ -231,8 +231,8 @@ it('shows who decided a handled approval, when, and the note',async()=>{
   await openRow();await act(async()=>{await Promise.resolve();await Promise.resolve();});
   const text=document.body.textContent||'';
   expect(text).toContain('经办人');expect(text).toContain('周敏');expect(text).toContain('单价与交期已核对');
-  // 带签字的已批准事项：按图片加载归档签字。
-  expect(document.querySelector('[data-approval-signature]')?.getAttribute('src')).toMatch(/^blob:/);
+  // 带签字的已批准事项：按清洗后的不透明 data:image/svg+xml;base64 加载归档签字（防止同源 SVG blob: XSS）。
+  expect(document.querySelector('[data-approval-signature]')?.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/);
   expect(fetch).toHaveBeenCalledWith('/api/mist/reviews/workspace-a/order%3Around-one/files/sig-1',expect.objectContaining({credentials:'include'}));
  }finally{rows=undefined;intercept=undefined;route={view:'approvals'};}
 });
@@ -255,7 +255,7 @@ function stubSignatureFile(){
 it('shows the exact projected cancellation signature for my submitted read-only row using the company file route',async()=>{
  submittedCancellation([cancelSignature({id:'main-record',requestId:'original-main-decision',entityId:'own-order',fileId:'main-signature'}),cancelSignature()],[{id:'main-signature',name:'主单签字.svg',size:20},{id:'sig-cancel',name:'取消签字.svg',size:30}]);stubSignatureFile();
  await render();await openRow('SO-CANCEL');await act(async()=>{await Promise.resolve();await Promise.resolve();});
- expect(document.querySelector('[data-approval-signature]')?.getAttribute('src')).toBe('blob:local-signature');
+ expect(document.querySelector('[data-approval-signature]')?.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/);
  expect(fetch).toHaveBeenCalledWith('/api/mist/workspaces/workspace-a/files/sig-cancel',expect.objectContaining({credentials:'include'}));
  expect(queryByRole(document.body,'button',{name:'批准'})).toBeNull();expect(queryByRole(document.body,'button',{name:'退回'})).toBeNull();expect(postCount).toBe(0);
 });

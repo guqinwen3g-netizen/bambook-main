@@ -40,8 +40,10 @@ function ClaimFactFiles({ claim }: { claim: PlatformClaim }) {
   React.useEffect(() => { runId.current += 1; setError(''); let ids: string[] = []; try { const raw = localStorage.getItem(key); if (raw) { const saved = JSON.parse(raw); if (!Array.isArray(saved) || saved.some(id => typeof id !== 'string' || !id)) throw new Error(); ids = [...new Set(saved)].filter(id => !claim.fileIds.includes(id)); } } catch { setError('附件关联恢复记录无法读取，请核对公司文件'); } stagedRef.current = ids; setStaged(ids); setBusy(false); lock.current = false; }, [key, pageScope]);
   React.useEffect(() => { const remaining = stagedRef.current.filter(id => !claim.fileIds.includes(id)); if (remaining.length !== stagedRef.current.length) remember(remaining); }, [key, claim.fileIds.join('|')]);
   const can = w.session.hasPermission('aftersales:write') && !['Closed', 'Cancelled'].includes(claim.state), disabled = busy || w.saving || !!w.pending || !!w.pendingCreate;
+  const canRef = React.useRef(can);
+  canRef.current = can;
   const add = async (selected: File[]) => {
-    if (!can || disabled || lock.current || !w.isCurrent()) return;
+    if (!canRef.current || disabled || lock.current || !w.isCurrent()) return;
     const token = ++runId.current;
     const boundKey = key;
     const boundTenant = tenantRef.current;
@@ -50,7 +52,7 @@ function ClaimFactFiles({ claim }: { claim: PlatformClaim }) {
     try {
       let ids = [...stagedRef.current];
       for (const file of selected) {
-        if (!alive.current || currentKey.current !== boundKey || runId.current !== token || !w.isCurrent()) return;
+        if (!alive.current || currentKey.current !== boundKey || runId.current !== token || !w.isCurrent() || !canRef.current) return;
         const saved = await w.uploadFile(file, { claimId: claim.id });
         ids = [...new Set([...ids, saved.id])];
         if (alive.current && currentKey.current === boundKey && runId.current === token && w.isCurrent()) {
@@ -64,7 +66,7 @@ function ClaimFactFiles({ claim }: { claim: PlatformClaim }) {
           return;
         }
       }
-      if (!alive.current || currentKey.current !== boundKey || runId.current !== token || !w.isCurrent()) return;
+      if (!alive.current || currentKey.current !== boundKey || runId.current !== token || !w.isCurrent() || !canRef.current) return;
       ids = ids.filter(id => !claim.fileIds.includes(id)); if (!ids.length) return;
       await (expectedRevision !== undefined
         ? w.command({ type: 'platform.claim.attachFiles', payload: { id: claim.id, fileIds: ids } }, { expectedRevision })
@@ -86,10 +88,23 @@ export function ClaimsPage() {
   const hostRef = React.useRef<HTMLDivElement>(null);
   const w = usePlatform(), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null), [forceDialog, setForceDialog] = useRouteDraft(false), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false); const actionLock = React.useRef(false);
   type ClaimEditorPerm = 'write' | 'approve' | 'finance' | 'refund' | 'replacement' | 'repair_qc' | 'coordination';
+  const [editorPerm, setEditorPerm] = React.useState<ClaimEditorPerm | null>(null);
   const editorPermRef = React.useRef<ClaimEditorPerm | null>(null);
-  const openEditor = React.useCallback((spec: ModuleEditorSpec, perm?: ClaimEditorPerm) => { editorPermRef.current = perm ?? editorPermRef.current ?? 'write'; setForceDialog(false); setEditor(spec); }, [setEditor, setForceDialog]);
-  const openDialog = React.useCallback((spec: ModuleEditorSpec, perm?: ClaimEditorPerm) => { editorPermRef.current = perm ?? editorPermRef.current ?? 'write'; setForceDialog(true); setEditor(spec); }, [setEditor, setForceDialog]);
-  const closeEditor = React.useCallback(() => { editorPermRef.current = null; setEditor(null); setForceDialog(false); }, [setEditor, setForceDialog]);
+  const openEditor = React.useCallback((spec: ModuleEditorSpec, perm?: ClaimEditorPerm) => {
+    const resolved = perm ?? editorPermRef.current ?? 'write';
+    editorPermRef.current = resolved;
+    setEditorPerm(resolved);
+    setForceDialog(false);
+    setEditor(spec);
+  }, [setEditor, setForceDialog]);
+  const openDialog = React.useCallback((spec: ModuleEditorSpec, perm?: ClaimEditorPerm) => {
+    const resolved = perm ?? editorPermRef.current ?? 'write';
+    editorPermRef.current = resolved;
+    setEditorPerm(resolved);
+    setForceDialog(true);
+    setEditor(spec);
+  }, [setEditor, setForceDialog]);
+  const closeEditor = React.useCallback(() => { editorPermRef.current = null; setEditorPerm(null); setEditor(null); setForceDialog(false); }, [setEditor, setForceDialog]);
   const openCoordinationEditor = React.useCallback((spec: ModuleEditorSpec) => openEditor(spec, 'coordination'), [openEditor]);
   const openReplacementEditor = React.useCallback((spec: ModuleEditorSpec) => openEditor(spec, 'replacement'), [openEditor]);
   const openCreditEditor = React.useCallback((spec: ModuleEditorSpec) => openEditor(spec, 'write'), [openEditor]);
@@ -98,16 +113,17 @@ export function ClaimsPage() {
   const stateRef = React.useRef(w.state); stateRef.current = w.state;
   const revisionRef = React.useRef<number | undefined>(validRevision(w.workspace?.revision));
   revisionRef.current = validRevision(w.workspace?.revision);
-  const runWithRevision = React.useCallback(
-    (cmd: PlatformCommand | ClaimInventoryCommand, openRevision: number | undefined) =>
-      openRevision !== undefined ? commandRef.current(cmd, { expectedRevision: openRevision }) : commandRef.current(cmd),
-    [],
-  );
   const workspaceScopeKey = `${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
   const prevScopeKeyRef = React.useRef(workspaceScopeKey);
+  const scopeEpochRef = React.useRef(0);
+  if (prevScopeKeyRef.current !== workspaceScopeKey) {
+    prevScopeKeyRef.current = workspaceScopeKey;
+    scopeEpochRef.current += 1;
+  }
+  const lastResetScopeRef = React.useRef(workspaceScopeKey);
   React.useEffect(() => {
-    if (prevScopeKeyRef.current !== workspaceScopeKey) {
-      prevScopeKeyRef.current = workspaceScopeKey;
+    if (lastResetScopeRef.current !== workspaceScopeKey) {
+      lastResetScopeRef.current = workspaceScopeKey;
       closeEditor();
       setFailure('');
     }
@@ -116,23 +132,46 @@ export function ClaimsPage() {
   const canOrders = w.session.canAccessView?.(View.Orders) !== false;
   const canOrderWrite = w.session.hasPermission('orders:write');
   const canQcInspect = w.session.hasPermission('qc:inspect');
+  const canRepairQc = canQcInspect && (w.session.hasPermission('qc:fabric_chain:write') || w.session.hasPermission('qc:garment_chain:write'));
   const canVerifyAny = w.session.hasPermission('qc:inspect') || w.session.hasPermission('qc:fabric_chain:write') || w.session.hasPermission('qc:garment_chain:write');
   const canInventoryView = w.session.canAccessView?.(View.Inventory) !== false;
+  const isPermAllowed = React.useCallback((req: ClaimEditorPerm | null): boolean => {
+    if (req === 'write') return can;
+    if (req === 'approve') return canApprove;
+    if (req === 'finance') return finance;
+    if (req === 'refund') return canRefund;
+    if (req === 'replacement') return can && canOrderWrite;
+    if (req === 'repair_qc') return canRepairQc;
+    if (req === 'coordination') return can || canApprove || finance || canVerifyAny;
+    return false;
+  }, [can, canApprove, finance, canRefund, canOrderWrite, canRepairQc, canVerifyAny]);
+  const permAllowedRef = React.useRef(isPermAllowed);
+  permAllowedRef.current = isPermAllowed;
+  const ownSubmitRef = React.useRef(false);
+  const runWithRevision = React.useCallback(
+    async (cmd: PlatformCommand | ClaimInventoryCommand, openRevision: number | undefined, perm?: ClaimEditorPerm, boundScope?: string, boundEpoch?: number) => {
+      if (boundScope !== undefined && (prevScopeKeyRef.current !== boundScope || scopeEpochRef.current !== boundEpoch)) {
+        throw new Error('当前上下文已切换，请重新打开后操作');
+      }
+      const requiredPerm = perm ?? editorPermRef.current;
+      if (requiredPerm && !permAllowedRef.current(requiredPerm)) {
+        throw new Error('当前账号没有该售后操作权限');
+      }
+      ownSubmitRef.current = true;
+      try {
+        return await (openRevision !== undefined ? commandRef.current(cmd, { expectedRevision: openRevision }) : commandRef.current(cmd));
+      } finally {
+        ownSubmitRef.current = false;
+      }
+    },
+    [],
+  );
   React.useEffect(() => {
-    if (!editor || busy || w.saving) return;
-    const req = editorPermRef.current;
-    const allowed = req === 'write' ? can
-      : req === 'approve' ? canApprove
-      : req === 'finance' ? finance
-      : req === 'refund' ? canRefund
-      : req === 'replacement' ? (can && canOrderWrite)
-      : req === 'repair_qc' ? canQcInspect
-      : req === 'coordination' ? (can || canApprove || finance || canVerifyAny)
-      : false;
-    if (!allowed) {
+    if (!editor || busy || ownSubmitRef.current) return;
+    if (!isPermAllowed(editorPerm ?? editorPermRef.current)) {
       closeEditor();
     }
-  }, [editor, busy, w.saving, can, canApprove, finance, canRefund, canOrderWrite, canQcInspect, canVerifyAny, closeEditor]);
+  }, [editor, editorPerm, busy, isPermAllowed, closeEditor]);
   const rows = w.platform?.claims ?? [];
   const attachments = React.useMemo(() => [{ value: '', label: '暂不关联附件' }, ...(w.state?.files ?? []).map(file => ({ value: file.id, label: file.name, preserveLabel: true }))], [w.state?.files, w.state?.files.length]);
   const evidence = React.useMemo(() => platformField('fileId', '事实附件', 'select', { required: false, options: attachments }), [attachments]);
@@ -300,9 +339,9 @@ export function ClaimsPage() {
         platformField('problem', '客诉问题', 'textarea'), evidence,
       ],
       initialValues: { orderId: '', ...Object.fromEntries(orders.map(o => ['invoice:' + o.id, ''])), problem: '', fileId: '' },
-      submit: v => runWithRevision({ type: 'platform.claim.create', payload: { orderId: platformStr(v, 'orderId'), invoiceId: platformStr(v, 'invoice:' + platformStr(v, 'orderId')), problem: platformStr(v, 'problem'), fileIds: ids(v) } }, openRevision),
+      submit: v => runWithRevision({ type: 'platform.claim.create', payload: { orderId: platformStr(v, 'orderId'), invoiceId: platformStr(v, 'invoice:' + platformStr(v, 'orderId')), problem: platformStr(v, 'problem'), fileIds: ids(v) } }, openRevision, 'write', workspaceScopeKey, scopeEpochRef.current),
     };
-  }, [can, currentRevision, runWithRevision, w.state?.invoices, w.state?.invoices.length, w.state?.orders, w.state?.orders.length, evidence, locale, englishReady]);
+  }, [can, currentRevision, runWithRevision, workspaceScopeKey, w.state?.invoices, w.state?.invoices.length, w.state?.orders, w.state?.orders.length, evidence, locale, englishReady]);
   React.useLayoutEffect(() => {
     const root = hostRef.current;
     if (!root) return;
@@ -343,7 +382,8 @@ export function ClaimsPage() {
     attach();
     return () => observer.disconnect();
   }, [locale, englishReady, can, editor]);
-  if (editor && !forceDialog && editor.fields.length > 3) return <ModuleEditorPage spec={editor} onClose={closeEditor} />;
+  const visibleEditor = editor && (isPermAllowed(editorPerm ?? editorPermRef.current) || ownSubmitRef.current) ? editor : null;
+  if (visibleEditor && !forceDialog && visibleEditor.fields.length > 3) return <ModuleEditorPage spec={visibleEditor} onClose={closeEditor} />;
   return <>
     <div ref={hostRef} style={{ display: 'contents' }}><ModuleWorkbench
       title="售后索赔"
@@ -364,6 +404,6 @@ export function ClaimsPage() {
       ]}
       exportRows={(filtered = rows) => downloadModuleCsv('客诉案件.csv', ['案件', '问题', '状态', '处置条数', '登记时间'], filtered.map(row => [row.code, row.problem, platformLabel[row.state] ?? row.state, row.dispositions.length, row.createdAt]))}
     /></div>
-    <ModuleEditorDialog spec={editor} onClose={closeEditor} />
+    <ModuleEditorDialog spec={visibleEditor} onClose={closeEditor} />
   </>;
 }

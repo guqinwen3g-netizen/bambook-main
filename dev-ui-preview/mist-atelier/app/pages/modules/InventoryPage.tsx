@@ -363,33 +363,44 @@ export function InventoryPage() {
   const can = session.hasPermission('inventory:write'), canReserve = session.hasPermission('orders:write'), canDecideRecovery = session.hasPermission('aftersales:approve'), canReceivePurchase = session.hasPermission('procurement:write'), canOpenProcurement = session.canAccessView?.(View.Procurement) !== false;
   const [catalog, setCatalog] = useRouteDraft(false), [catalogId, setCatalogId] = useRouteDraft<string | undefined>(undefined), [selectedGoods, setSelectedGoods] = useRouteDraft('');
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
-  const dialogPermRef = React.useRef<'inventory' | 'reserve' | 'recovery' | 'purchase' | null>(null);
-  const openDialog = (perm: NonNullable<typeof dialogPermRef.current>, spec: ModuleEditorSpec | null) => {
-    if (!spec) { dialogPermRef.current = null; setDialog(null); return; }
+  type InvDialogPerm = 'inventory' | 'reserve' | 'recovery' | 'purchase';
+  const [dialogPerm, setDialogPerm] = React.useState<InvDialogPerm | null>(null);
+  const dialogPermRef = React.useRef<InvDialogPerm | null>(null);
+  const openDialog = (perm: InvDialogPerm, spec: ModuleEditorSpec | null) => {
+    if (!spec) { dialogPermRef.current = null; setDialogPerm(null); setDialog(null); return; }
     dialogPermRef.current = perm;
+    setDialogPerm(perm);
     setDialog(spec);
   };
   const closeDialog = () => {
     dialogPermRef.current = null;
+    setDialogPerm(null);
     setDialog(null);
   };
+  const isPermAllowed = React.useCallback((perm: InvDialogPerm | null): boolean => {
+    if (!perm) return true;
+    return perm === 'inventory' ? can
+      : perm === 'reserve' ? canReserve
+      : perm === 'recovery' ? canDecideRecovery
+      : canReceivePurchase;
+  }, [can, canReserve, canDecideRecovery, canReceivePurchase]);
+  const permAllowedRef = React.useRef(isPermAllowed);
+  permAllowedRef.current = isPermAllowed;
+  const activeSurfacePermRef = React.useRef<InvDialogPerm | null>(null);
+  activeSurfacePermRef.current = editor.spec ? 'inventory' : (dialogPerm ?? dialogPermRef.current);
+  const ownSubmitRef = React.useRef(false);
   React.useEffect(() => {
-    if (saving) return;
+    if (ownSubmitRef.current) return;
     if (editor.spec && !can) {
       editor.open(null);
     }
-    const perm = dialogPermRef.current;
-    if (dialog && perm) {
-      const allowed = perm === 'inventory' ? can
-        : perm === 'reserve' ? canReserve
-        : perm === 'recovery' ? canDecideRecovery
-        : canReceivePurchase;
-      if (!allowed) {
-        dialogPermRef.current = null;
-        setDialog(null);
-      }
+    const perm = dialogPerm ?? dialogPermRef.current;
+    if (dialog && perm && !isPermAllowed(perm)) {
+      dialogPermRef.current = null;
+      setDialogPerm(null);
+      setDialog(null);
     }
-  }, [saving, editor.spec, editor.open, dialog, can, canReserve, canDecideRecovery, canReceivePurchase, setDialog]);
+  }, [saving, editor.spec, editor.open, dialog, dialogPerm, can, isPermAllowed, setDialog]);
   const revLock = useRevisionLock(scopeKey, workspace?.revision, () => {
     const prev = prevScopeRef.current;
     const isColdHydrate = prev.workspaceId === '' && curWorkspaceId !== '' && prev.authKey === curAuthKey;
@@ -405,24 +416,38 @@ export function InventoryPage() {
   });
   const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
-    const baseOptions = stripExpectedRevision(options);
-    const sendOptions = snap.expectedRevision !== undefined
-      ? { ...baseOptions, expectedRevision: snap.expectedRevision }
-      : baseOptions;
-    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    const reqPerm = activeSurfacePermRef.current;
+    if (reqPerm && !permAllowedRef.current(reqPerm)) throw new Error('当前账号没有该库存操作权限');
+    ownSubmitRef.current = true;
+    try {
+      const baseOptions = stripExpectedRevision(options);
+      const sendOptions = snap.expectedRevision !== undefined
+        ? { ...baseOptions, expectedRevision: snap.expectedRevision }
+        : baseOptions;
+      const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } finally {
+      ownSubmitRef.current = false;
+    }
   };
   const runWithChecked = async (command: MistCommand, checkedRevision: unknown, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
-    const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
-    const baseOptions = stripExpectedRevision(options);
-    const sendOptions = expectedRevision !== undefined
-      ? { ...baseOptions, expectedRevision }
-      : baseOptions;
-    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
-    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    const reqPerm = activeSurfacePermRef.current;
+    if (reqPerm && !permAllowedRef.current(reqPerm)) throw new Error('当前账号没有该库存操作权限');
+    ownSubmitRef.current = true;
+    try {
+      const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
+      const baseOptions = stripExpectedRevision(options);
+      const sendOptions = expectedRevision !== undefined
+        ? { ...baseOptions, expectedRevision }
+        : baseOptions;
+      const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
+      revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } finally {
+      ownSubmitRef.current = false;
+    }
   };
   const claimGoods = (state?.platform.claimGoods || []).filter(goods => goods.source && goods.returnReceiptId && (!hasClaim || goods.claimId === claim?.id) && (!receipt || goods.returnReceiptId === receipt.id));
   const sourceGoods = claimGoods.find(goods => goods.id === selectedGoods), terminal = !!claim && ['Closed', 'Cancelled'].includes(claim.state);
@@ -696,7 +721,7 @@ export function InventoryPage() {
         return runWithChecked(command,checked.revision,snap);
       } };
   };
-  if (editor.spec && state) return editor.view;
+  if (editor.spec && state && (can || ownSubmitRef.current)) return editor.view;
   const back = <>{hasClaim && claim && session.canAccessView(View.Claims) && <Button onClick={() => go('claims', claim.id)}>{uiText("返回来源案件")}</Button>}{hasClaim && <Button onClick={() => go('inventory')}>{uiText("查看全部库存")}</Button>}{!hasClaim && route.section && canOpenProcurement && <Button onClick={() => go('procurement', route.section)}>{uiText("返回来源采购")}</Button>}</>;
   if (catalog && state) return <Nav.Provider value={{ ...nav, route: { ...route, id: catalogId }, go: (view, id, target) => { if (view === 'inventory') setCatalogId(id); else go(view, id, target); } }}><ModuleWorkbench title="仓库目录" rows={f?.warehouses || []} columns={[{ key: 'code', header: '仓库', render: row => <><Mono>{row.code}</Mono><div>{row.name}</div></> }, { key: 'address', header: '实际地址', render: row => <span>{row.address}</span> }, {key:'custodian',header:'保管方',render:row=>row.supplierId?<span>{state?.market.suppliers.find(s=>s.id===row.supplierId)?.name||uiText('合作方')}</span>:row.custodian==='company'?uiText('公司'):uiText('未登记')}, { key: 'active', header: '状态', render: row => <Pill tone={row.active ? 'ok' : 'neutral'}>{uiText(row.active ? '已启用' : '已停用')}</Pill> }]} headerActions={can ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => editor.open(warehouseSpec())}>{uiText('新建')}</Button> : undefined} rowActions={can ? [{ label: '编辑', run: row => { editor.open(warehouseSpec(row)); } }] : []} detail={row => <KeyValue items={[{ label: '仓库代码', value: row.code }, { label: '仓库名称', value: row.name }, { label: '实际地址', value: row.address },{label:'保管方',value:row.supplierId?state?.market.suppliers.find(s=>s.id===row.supplierId)?.name||uiText('合作方'):row.custodian==='company'?uiText('公司'):uiText('未登记')}, { label: '当前状态', value: uiText(row.active ? '已启用' : '已停用') }]} />} toolbar={<>{back}<Button onClick={() => { setCatalog(false); setCatalogId(undefined); }}>{uiText("返回库存台账")}</Button></>} /></Nav.Provider>;
   const receivedQtyInvalid = !!sourceGoods && sourceGoods.receivedQuantity !== undefined && (typeof sourceGoods.receivedQuantity !== 'number' || !Number.isFinite(sourceGoods.receivedQuantity) || sourceGoods.receivedQuantity < 0);
@@ -828,7 +853,7 @@ export function InventoryPage() {
       list={<Card><DataTable ariaLabel={uiText("库存批次列表")} loading={loading} rows={pagedRows} rowKey={stock => stock.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} />
     </>}
-    <ModuleEditorDialog spec={dialog} onClose={closeDialog} />
+    <ModuleEditorDialog spec={dialog && (isPermAllowed(dialogPerm ?? dialogPermRef.current) || ownSubmitRef.current) ? dialog : null} onClose={closeDialog} />
   </MistPage></Nav.Provider>;
 }
 

@@ -227,8 +227,16 @@ export function usePdfPreviewPrint(resetKey?: string) {
       const blobUrl = URL.createObjectURL(pdfBlob);
       if (popup && !popup.closed) {
         try {
+          try {
+            popup.opener = null;
+          } catch {
+            // ignore readonly opener
+          }
           popup.location.href = blobUrl;
-          const dispose = trackPendingBlobUrl(blobUrl, 60000);
+          let dispose: () => void = () => {};
+          dispose = trackPendingBlobUrl(blobUrl, 60000, () => {
+            popupDisposersRef.current.delete(dispose);
+          });
           popupDisposersRef.current.add(dispose);
           return 'window';
         } catch {

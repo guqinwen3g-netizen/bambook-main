@@ -1,5 +1,6 @@
 import React from 'react';
 import { getAuthHeaders } from '../../../../services/authHeaders';
+import { assertSafeRasterBlob } from '../../../../services/safeImageBlob';
 import { useMistSession } from './auth';
 
 type Entry = { promise: Promise<string>; controller: AbortController; url?: string; users: number; bytes: number; usedAt: number; pending?: boolean; stale?: boolean; revoked?: boolean };
@@ -79,7 +80,7 @@ function acquire(scope: string, path: string, background = false, sessionScope =
     entry = { controller, users: 0, bytes: 0, usedAt: Date.now(), promise: Promise.resolve('') };
     const created = entry;
     entry.promise = fetch(path, { headers: getAuthHeaders(), credentials: 'include', signal: controller.signal, ...(background ? { priority: 'low' as const } : {}) })
-      .then(async response => { if (!response.ok) throw new Error('图片读取失败');created.pending=response.headers?.get?.('X-Bambook-Cutout')==='pending';return response.blob(); })
+      .then(async response => { if (!response.ok) throw new Error('图片读取失败');created.pending=response.headers?.get?.('X-Bambook-Cutout')==='pending';return assertSafeRasterBlob(await response.blob()); })
       .then(blob => {
         if (controller.signal.aborted) throw new Error('图片读取已取消');
         created.bytes = blob.size; cachedBytes += blob.size; created.usedAt = Date.now();

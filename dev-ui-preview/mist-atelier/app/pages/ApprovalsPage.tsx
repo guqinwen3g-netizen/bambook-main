@@ -105,6 +105,16 @@ export function ApprovalsPage() {
   const tab: ApprovalTab = (['mine', 'standby', 'sent', 'done', 'others'] as const).find(t => t === route.section) ?? 'mine';
   const [kind, setKind] = React.useState<'all' | Kind>('all'), [query, setQuery] = React.useState('');
   const [proposalId, setProposalId] = React.useState(''), [selectedProposalIds, setSelectedProposalIds] = React.useState<string[]>([]), [batchOpen, setBatchOpen] = React.useState(false);
+  const proposalScopeKey = `${session.sessionKey ?? ''}:${current?.id ?? ''}:${me}`;
+  const prevProposalScopeRef = React.useRef(proposalScopeKey);
+  React.useEffect(() => {
+    if (prevProposalScopeRef.current !== proposalScopeKey) {
+      prevProposalScopeRef.current = proposalScopeKey;
+      setProposalId('');
+      setSelectedProposalIds([]);
+      setBatchOpen(false);
+    }
+  }, [proposalScopeKey]);
   // Keep the compact detail drawer synced when route.id changes without remounting the page.
   const [drawer, setDrawer] = React.useState(() => !!route.id);
   React.useEffect(() => { setDrawer(!!route.id); }, [route.id]);
@@ -230,14 +240,15 @@ export function ApprovalsPage() {
     const abort = new AbortController();
     let disposed = false;
     const collected: Array<{ fileId: string; url: string }> = [];
-    const revokeAll = () => { while (collected.length) URL.revokeObjectURL(collected.pop()!.url); };
+      const revokeIfBlob = (url: string) => { if (url.startsWith('blob:')) URL.revokeObjectURL(url); };
+    const revokeAll = () => { while (collected.length) revokeIfBlob(collected.pop()!.url); };
     void (async () => {
       try {
         for (const fileId of signatureIds) {
           if (disposed || abort.signal.aborted) break;
           const url = await reviewSignatureImage(selected, abort.signal, fileId);
           if (disposed || abort.signal.aborted) {
-            if (url) URL.revokeObjectURL(url);
+            if (url) revokeIfBlob(url);
             break;
           }
           if (url) collected.push({ fileId, url });
@@ -454,7 +465,7 @@ export function ApprovalsPage() {
       commercialSampleLoanSources={current?.commercialSampleLoanSources}
       canConfirmShippingBasis={Boolean(session.hasPermission?.('products:write'))}
       state={state}
-      scopeKey={`${current?.id ?? ''}:${me}`}
+      scopeKey={proposalScopeKey}
       onRejection={workspace.dismissError}
       proposal={pendingProposals.find(p => p.id === proposalId)}
       onClose={() => setProposalId('')}

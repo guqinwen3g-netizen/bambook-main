@@ -77,6 +77,9 @@ export function procurementDocumentFileIds(state: MistState): Set<string> {
     ]).filter(Boolean),
     ...(state.rfqs || []).flatMap(r => (r.quotes || []).flatMap(q => q.fileIds || []).filter(Boolean)),
     ...(state.fabrics || []).flatMap(f => f.fileIds || []).filter(Boolean),
+    ...(state.fulfillment?.qcTasks || []).flatMap(t =>
+      (t.dispositions || []).filter(d => d.kind === 'chargeback').flatMap(d => d.fileIds || []),
+    ).filter(Boolean),
   ]);
 }
 export function productSourceTermFileIds(state: MistState): Set<string> {
@@ -208,7 +211,7 @@ function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayl
 
   const sharedAccountIds = new Set(
     (email.accounts || [])
-      .filter(a => a.kind === 'shared' || !a.ownerId || a.ownerId !== actor.userId)
+      .filter(a => isAgent || a.kind === 'shared' || !a.ownerId || a.ownerId !== actor.userId)
       .map(a => a.id),
   );
   if (!sharedAccountIds.size) return denied;

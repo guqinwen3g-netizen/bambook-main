@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowRight, Building2, Database, Download, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
 import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Button, Card, CardBody, CardHeader, DataTable, EmptyState, MistPage, Mono, PageHeader, Pagination, Pill, StatCard, StatGrid, Switch, Tabs, useToast } from '../../../../../components/mist';
+import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import { isOpeningInvoice } from '../../../../../server/src/shared/mistOpeningBalance';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { mistImportPermission, type MistImportKind } from '../../../../../server/src/shared/mistImport';
@@ -154,18 +155,43 @@ export function platformDataIssueChecks(state: NonNullable<ReturnType<typeof use
 export function DataCenterPage() {
   const locale = useInterfaceLanguage();
   const w = usePlatform(), toast = useToast();
+  const parentNavGuard = React.useContext(PageNavigationGuardContext);
+  const childGuardsRef = React.useRef<Array<{ guard: PageNavigationGuard; active: boolean }>>([]);
+  const registerChildGuard = React.useCallback((guard: PageNavigationGuard) => {
+    const entry = { guard, active: true };
+    childGuardsRef.current.push(entry);
+    const unregParent = parentNavGuard?.(guard);
+    return () => {
+      entry.active = false;
+      childGuardsRef.current = childGuardsRef.current.filter(item => item !== entry);
+      unregParent?.();
+    };
+  }, [parentNavGuard]);
+  const guardChildLeave = React.useCallback((proceed: () => void) => {
+    for (let i = childGuardsRef.current.length - 1; i >= 0; i--) {
+      const entry = childGuardsRef.current[i]!;
+      if (entry.active && (entry.guard.isActive ? entry.guard.isActive() : true)) {
+        entry.guard(() => { if (entry.active) proceed(); });
+        return;
+      }
+    }
+    proceed();
+  }, []);
   const [tab, setTab] = React.useState<'overview' | 'import'>(() => w.route.section === 'import' ? 'import' : 'overview');
   React.useEffect(() => {
     setTab(w.route.section === 'import' ? 'import' : 'overview');
   }, [w.route.section]);
   const selectTab = (next: 'overview' | 'import') => {
-    setTab(next);
-    w.go('data-center', undefined, next === 'import' ? { section: 'import' } : {});
+    if (next === tab) return;
+    guardChildLeave(() => {
+      setTab(next);
+      w.go('data-center', undefined, next === 'import' ? { section: 'import' } : {});
+    });
   };
 
   const workspaceId = w.workspace?.id;
   const userId = w.session.user?.id;
-  const scopeKey = `${userId ?? ''}:${workspaceId ?? ''}`;
+  const scopeKey = `${w.session.sessionKey ?? ''}:${userId ?? ''}:${workspaceId ?? ''}`;
   const scopeEpochRef = React.useRef(0);
   const aliveRef = React.useRef(true);
   React.useEffect(() => {
@@ -299,7 +325,7 @@ export function DataCenterPage() {
     }
   };
 
-  return <MistPage>
+  return <PageNavigationGuardContext.Provider value={registerChildGuard}><MistPage>
     <PageHeader
       title={uiText("数据中心")}
       actions={<>
@@ -411,5 +437,5 @@ export function DataCenterPage() {
         </Card>
       </section>
     </>}
-  </MistPage>;
+  </MistPage></PageNavigationGuardContext.Provider>;
 }

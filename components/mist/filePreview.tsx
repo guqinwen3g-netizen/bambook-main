@@ -443,7 +443,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
 const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
-const MAX_SVG_BYTES = 2 * 1024 * 1024;
+export const MAX_SVG_BYTES = 2 * 1024 * 1024;
 const MAX_SVG_DEPTH = 64;
 const MAX_SVG_NODES = 20_000;
 const SVG_FORBIDDEN_DECL_RE = /<!\s*(?:doctype|entity|element|attlist|notation)\b/i;
@@ -781,7 +781,7 @@ function isSafeSvgPresentationAttrValue(raw: string): boolean {
   return !unsafe;
 }
 
-function sanitizeSvgToDataUrl(rawInput: string): { ok: true; dataUrl: string } | { ok: false; reason: string } {
+export function sanitizeSvgToDataUrl(rawInput: string): { ok: true; dataUrl: string } | { ok: false; reason: string } {
   const raw = rawInput.replace(/^\uFEFF/, '');
   if (!raw.trim()) return { ok: false, reason: 'SVG 文件内容为空，请下载原件查看' };
   if (new TextEncoder().encode(raw).byteLength > MAX_SVG_BYTES) {

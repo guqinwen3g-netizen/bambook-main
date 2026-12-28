@@ -168,18 +168,28 @@ export function DocumentCenterPage() {
     setPicked(routeIdRef.current || null);
     setDrawer(!!routeIdRef.current);
   });
+  const canRef = React.useRef(can);
+  canRef.current = can;
+  const dialogSubmittingRef = React.useRef(false);
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
-    const receipt = snap.expectedRevision !== undefined
-      ? await run(command, { expectedRevision: snap.expectedRevision })
-      : await run(command);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    if (!canRef.current) throw new Error('当前账号没有单据维护权限');
+    dialogSubmittingRef.current = true;
+    try {
+      const receipt = snap.expectedRevision !== undefined
+        ? await run(command, { expectedRevision: snap.expectedRevision })
+        : await run(command);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } finally {
+      dialogSubmittingRef.current = false;
+    }
   };
   React.useLayoutEffect(() => {
     attachExecRef.current = async (command, options) => {
       const snap = revLock.capture();
       if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后关联附件');
+      if (!canRef.current) throw new Error('当前账号没有单据维护权限');
       const checkedRev = revLock.resolveRevision(options?.expectedRevision);
       if (checkedRev === undefined) throw new Error('单据资料未读取，请重新打开后核对');
       const receipt = await run(command, { expectedRevision: checkedRev });
@@ -198,7 +208,7 @@ export function DocumentCenterPage() {
       setDrawer(false);
     }
   }, [route.id]);
-  React.useEffect(() => { if (!can && !saving) setDialog(null); }, [can, saving]);
+  React.useEffect(() => { if (!can && !dialogSubmittingRef.current) setDialog(null); }, [can, saving]);
   const f = state?.fulfillment, locked = saving || !!pending;
 
   const { familyCountByKey, shipmentById, orderById, orderCodeById, conditionalDueOrderIds, conditionalDueOrderIdSet, fixedDueOrderIds } = React.useMemo(() => {
@@ -573,6 +583,7 @@ export function DocumentCenterPage() {
     const review = uiText(condition?.kind === 'deliveryAcceptance' ? '待财务核对验收资料' : '待财务确认金额');
     return { title: `签发 ${d.number} · V${d.version}`, submitLabel: '确认签发', ...(ciLines ? { description: ciHasMissingPrice ? ui`将生成应收：${uiText('待核对（缺行单价）')}，${dueText}，${review}。` : ciAmountInvalid || amount === null ? ui`将生成应收：${uiText('待核对（行金额异常）')}，${dueText}，${review}。` : ui`将生成应收 ${order!.currency} ${fmt(amount, 2)}，${dueText}，${review}。` } : {}), fields: sealFields, initialValues: seals.length ? { sealId: '', sealReason: '' } : {},
       submit: async v => {
+        if (!canRef.current) throw new Error('当前账号没有单据维护权限');
         const command={type:'fulfillment.documents.issue' as const,payload:{id:d.id,...(text(v,'sealId')?{sealId:text(v,'sealId'),sealReason:text(v,'sealReason').trim()}:{})}};
         const checked=liveCdIssue.current;
         const checkedRev=revLock.resolveRevision(checked.revision);
@@ -581,9 +592,14 @@ export function DocumentCenterPage() {
         if(checked.workspaceId!==sourceWorkspaceId||!current||current.status!=='draft')throw new Error('单据已更新，请重新打开后核对');
         const problem=generatedDocumentIssueProblem(checked.state,current);if(problem)throw new Error(problem);
         if(d.type==='CD'&&cdDocumentIssueBasis(checked.state,current)!==cdSource)throw new Error('报关资料或原件已更新，请重新打开后核对');
-        const receipt=await run(command,{expectedRevision:checkedRev});
-        revLock.recordReceipt(checkedRev,receipt,snap.scope,snap.epoch);
-        return receipt;
+        dialogSubmittingRef.current = true;
+        try {
+          const receipt=await run(command,{expectedRevision:checkedRev});
+          revLock.recordReceipt(checkedRev,receipt,snap.scope,snap.epoch);
+          return receipt;
+        } finally {
+          dialogSubmittingRef.current = false;
+        }
       } };
   };
   const archiveSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
@@ -678,7 +694,7 @@ export function DocumentCenterPage() {
         list={<Card><DataTable ariaLabel={uiText("单据列表")} loading={loading} rows={pageRows} rowKey={d => d.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
         detail={detail} />
     </>}
-    <ModuleEditorDialog spec={can || saving ? dialog : null} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={can || dialogSubmittingRef.current ? dialog : null} onClose={() => setDialog(null)} />
     {pdfPreview.dialog}
   </MistPage>;
 }

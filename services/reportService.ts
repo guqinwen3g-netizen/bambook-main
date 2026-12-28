@@ -7,6 +7,7 @@
  *   - 定时调度幂等键 definitionId:periodKey，同周期重复触发被服务端跳过
  */
 import { apiService } from './apiService';
+import { sanitizeDownloadFilename } from './downloadFilename';
 
 // ────────────────────────────────────────────────────────────────
 // 类型（与 server/src/reporting/datasets.ts + reportEngine.ts 对齐）
@@ -241,11 +242,11 @@ export const reportService = {
     const blob = await res.blob();
     const cd = res.headers.get('Content-Disposition') || '';
     const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    let filename = `报表运行_${runId}.csv`;
+    const defaultFilename = sanitizeDownloadFilename(`报表运行_${runId}.csv`, '报表运行.csv');
+    let filename = defaultFilename;
     if (m && m[1]) {
       try {
-        const decoded = decodeURIComponent(m[1]).replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, '_').trim();
-        if (decoded && decoded !== '.' && decoded !== '..') filename = decoded;
+        filename = sanitizeDownloadFilename(decodeURIComponent(m[1]), defaultFilename);
       } catch {
         // Keep default filename when Content-Disposition has malformed percent-encoding.
       }
@@ -254,12 +255,16 @@ export const reportService = {
     const a = document.createElement('a');
     a.href = objectUrl;
     a.download = filename;
+    a.style.display = 'none';
     document.body.appendChild(a);
+    let clicked = false;
     try {
       a.click();
+      clicked = true;
     } finally {
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      if (!clicked) URL.revokeObjectURL(objectUrl);
+      else setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     }
   },
 };

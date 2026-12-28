@@ -136,6 +136,24 @@ export function CustomerPage() {
       setDeleteContact(false);
       if (!detailMounted) {
         setContact(null);
+        setContactOrigin(null);
+        setContactInitialSnapshot(null);
+      } else {
+        setContact(prev => {
+          if (!prev) return null;
+          if (!prev.id) return null;
+          const persisted = state?.contacts.find(c => c.id === prev.id && c.customerId === customer?.id);
+          if (!persisted) return null;
+          return {
+            id: persisted.id,
+            name: persisted.name,
+            role: persisted.role,
+            email: persisted.email,
+            phone: persisted.phone,
+            primary: primaryContactIds.has(persisted.id),
+          };
+        });
+        setContactOrigin(null);
         setContactInitialSnapshot(null);
       }
     }

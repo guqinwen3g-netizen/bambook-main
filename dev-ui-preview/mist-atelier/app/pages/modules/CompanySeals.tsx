@@ -1,4 +1,5 @@
 import { ui, uiText } from '../../../../../services/interfaceLanguage';
+import { assertSafeRasterBlob } from '../../../../../services/safeImageBlob';
 /** 公司管理 · 印章：管理员登记电子印章并指定用印人；所有成员可查看印章与用印记录，印章图片只给管理员和该章用印人。
  *  用印本身在签发单据时发生（单据中心「签发」），这里只登记、停用和查记录。 */
 import React from 'react';
@@ -41,7 +42,7 @@ function SealImage({ fileId, state }: { fileId?: string; state: MistState }) {
     // Reader identity follows the company/user binding: retry when ready and never display a blob from the previous scope.
     setPreview(null);
     if (!file || loading) return; let live = true, made = '';
-    void readFile(file as MistFile).then(blob => { if (!live) return; made = URL.createObjectURL(blob); setPreview({ fileId: file.id, reader: readFile, url: made }); }).catch(() => undefined);
+    void readFile(file as MistFile).then(blob => assertSafeRasterBlob(blob, { pngOnly: true })).then(blob => { if (!live) return; made = URL.createObjectURL(blob); setPreview({ fileId: file.id, reader: readFile, url: made }); }).catch(() => undefined);
     return () => { live = false; if (made) URL.revokeObjectURL(made); };
   }, [file?.id, readFile, loading]);
   return <span className="mist-seal-image" data-empty={!url || undefined}>{url ? <img src={url} alt={uiText('印章图片')} /> : <Stamp size={22} aria-hidden="true" />}</span>;

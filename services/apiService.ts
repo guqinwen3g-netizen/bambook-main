@@ -7,6 +7,7 @@ import { getAuthState, hasPermission, subscribe } from './authService';
 import { getApiKey, getAuthHeaders, jsonHeaders, jwtAuthHeaders } from './authHeaders';
 import { EMAIL_CONTEXT_EVENT } from './emailClientContext';
 import { emailRequestJson, fetchImapEmailDetail, fetchImapEmailPage } from './emailReadService';
+import { assertSafeRasterBlob, isSafePublicImageUrl } from './safeImageBlob';
 
 /** The server projects linked orders only after native order authorization. */
 export interface ProductRelatedOrderLine {
@@ -1713,14 +1714,14 @@ export const apiService = {
     let targetPath: string | null = null;
     if (url.startsWith(scoped)) targetPath = url;
     else if (url.startsWith(legacy)) targetPath = `${scoped}${encodeURIComponent(url.slice(legacy.length))}`;
-    if (!targetPath) return url; // 公共静态 / 外链直接展示
+    if (!targetPath) return isSafePublicImageUrl(url) ? url : null; // 公共静态 / 外链仅放行安全协议
     try {
       const res = await fetch(buildApiUrl(targetPath, endpoint), {
         headers: jwtAuthHeaders(),
         credentials: 'omit',
       });
       if (!res.ok) return null;
-      const blob = await res.blob();
+      const blob = await assertSafeRasterBlob(await res.blob());
       return URL.createObjectURL(blob);
     } catch {
       return null;

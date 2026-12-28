@@ -360,7 +360,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             });
             if (otherOwners === 0) throw new HrError('LAST_OWNER', '不能调离公司的最后一位总经理，请先安排接替人。', 409);
           }
-          if (jobChanged && targetHasAdminAccess && !isAdminRole(role) && !administrators.includes(input.userId) && typeof tx.companyMember?.count === 'function') {
+          if (jobChanged && targetHasAdminAccess && !isAdminRole(role) && typeof tx.companyMember?.count === 'function') {
             const otherAdmins = await countOtherAdmins();
             if (otherAdmins === 0) throw new HrError('LAST_OWNER', '不能调离公司的最后一位管理员，请先安排接替人。', 409);
           }
@@ -369,6 +369,15 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
           await tx.userRole.deleteMany({ where: { userId: input.userId, role: { companyId } } });
           await tx.userRole.create({ data: { id: randomUUID(), userId: input.userId, roleId: role.id, departmentId: nextDepartment } });
           await tx.companyMember.update({ where: membership(input.userId), data: { jobTitle: role.name } });
+          if (jobChanged && targetHasAdminAccess && !isAdminRole(role) && administrators.includes(input.userId) && typeof tx.company?.update === 'function') {
+            const prevSettings = company.settings && typeof company.settings === 'object' && !Array.isArray(company.settings)
+              ? company.settings as Record<string, unknown>
+              : {};
+            await tx.company.update({
+              where: { id: companyId },
+              data: { settings: { ...prevSettings, administratorIds: administrators.filter(id => id !== input.userId) } as any },
+            });
+          }
         }
         if ((ending || suspending) && typeof tx.companyMember?.count === 'function') {
           if (targetIsOwner) {
@@ -424,11 +433,12 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             || Boolean(await tx.department.findFirst({ where: { id: person.user.primaryDeptId, companyId }, select: { id: true } }));
           if (canSyncPrimary) primaryDeptPatch = { primaryDeptId: nextDepartment };
         }
-        if (changesAccess || primaryDeptPatch) {
+        const revokeSessions = changesAccess || jobChanged;
+        if (revokeSessions || primaryDeptPatch) {
           await tx.userAccount.update({
             where: { id: input.userId },
             data: {
-              ...(changesAccess ? { metadata: revokeAllSessions(person.user.metadata) as any } : {}),
+              ...(revokeSessions ? { metadata: revokeAllSessions(person.user.metadata) as any } : {}),
               ...primaryDeptPatch,
             },
           });

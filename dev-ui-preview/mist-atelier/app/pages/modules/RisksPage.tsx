@@ -85,15 +85,23 @@ export function RisksPage() {
     liveNavRef.current = { go };
   }, [work, go]);
   const lock = useRevisionLock(scopeKey, validRevision(work.workspace?.revision), () => { setDialog(null); });
-  const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
+  const guardCheckRef = React.useRef<(g: RiskDialogGuard) => boolean>(() => false);
+  const dialogSubmittingRef = React.useRef(false);
+  const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot, guard?: RiskDialogGuard) => {
     if (!lock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前上下文已切换，请重新操作');
-    const runFn = liveWorkRef.current.run;
-    const receipt = snap.expectedRevision !== undefined
-      ? await runFn(command, { expectedRevision: snap.expectedRevision })
-      : await runFn(command);
-    if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
-    lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    if (guard && !guardCheckRef.current(guard)) throw new Error('当前账号没有该风险的处理权限');
+    dialogSubmittingRef.current = true;
+    try {
+      const runFn = liveWorkRef.current.run;
+      const receipt = snap.expectedRevision !== undefined
+        ? await runFn(command, { expectedRevision: snap.expectedRevision })
+        : await runFn(command);
+      if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
+      lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } finally {
+      dialogSubmittingRef.current = false;
+    }
   };
   const full = useListDetailRoute();
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); } else { setPicked(null); setDrawer(false); } }, [route.id]);
@@ -119,28 +127,23 @@ export function RisksPage() {
     ...(canAll || canCustomers ? [{ value: 'customer', label: '客户' }] : []),
     ...(canAll ? [{ value: 'supplier', label: '供应商' }] : []),
   ];
-  React.useEffect(() => {
-    if (!dialog?.guard || saving) return;
-    const g = dialog.guard;
-    let allowed = false;
-    if (g.kind === 'manual') {
-      allowed = can && (!state || hasManualSource);
-    } else if (g.kind === 'signal') {
-      allowed = !handleReason(g.sourceKind, g.sourceId);
-    } else if (g.kind === 'risk') {
-      const target = risks.find(item => item.id === g.riskId);
-      if (target && !riskReason(target)) {
-        if (g.withdrawOnly) {
-          const esc = pendingEscalation(target);
-          const isReq = !!esc && (esc.requesterId ? esc.requesterId === meId : esc.requestedBy === me);
-          const isOwn = Boolean(target.ownerId && meId && target.ownerId === meId);
-          allowed = isReq || isOwn;
-        } else {
-          allowed = true;
-        }
-      }
+  const isGuardAllowed = (g: RiskDialogGuard): boolean => {
+    if (g.kind === 'manual') return can && (!state || hasManualSource);
+    if (g.kind === 'signal') return !handleReason(g.sourceKind, g.sourceId);
+    const target = risks.find(item => item.id === g.riskId);
+    if (!target || riskReason(target)) return false;
+    if (g.withdrawOnly) {
+      const esc = pendingEscalation(target);
+      const isReq = !!esc && (esc.requesterId ? esc.requesterId === meId : esc.requestedBy === me);
+      const isOwn = Boolean(target.ownerId && meId && target.ownerId === meId);
+      return isReq || isOwn;
     }
-    if (!allowed) setDialog(null);
+    return true;
+  };
+  guardCheckRef.current = isGuardAllowed;
+  React.useEffect(() => {
+    if (!dialog?.guard || dialogSubmittingRef.current) return;
+    if (!isGuardAllowed(dialog.guard)) setDialog(null);
   }, [dialog, saving, can, hasManualSource, canAll, canOrders, canCustomers, meId, me, risks, state, setDialog]);
   const defaultManualKind = ownOrders.length ? 'order' : ownCustomers.length ? 'customer' : ownSuppliers.length ? 'supplier' : (manualKindOptions[0]?.value || 'order');
   const switchTab = (t: Tab) => { setTab(t); setPicked(null); setDrawer(false); go('risks', undefined, { section: t }); };
@@ -156,8 +159,10 @@ export function RisksPage() {
     .sort((a, b) => Number(a.state === 'Resolved') - Number(b.state === 'Resolved') || Number(!pendingEscalation(a)) - Number(!pendingEscalation(b)) || levelRank[a.level] - levelRank[b.level] || (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
   const typeCounts = (list: Array<{ type: RiskType }>) => (['credit', 'compliance', 'quality', 'delivery'] as RiskType[]).map(t => ({ value: t, label: `${uiText(RISK_TYPE_LABEL[t])} ${list.filter(x => x.type === t).length}` }));
 
-  const registerSpec = (s: RiskSignal | undefined, snap: LockSnapshot): RiskEditorSpec => ({
-    guard: s ? { kind: 'signal', sourceKind: s.source.kind, sourceId: s.source.id } : { kind: 'manual' },
+  const registerSpec = (s: RiskSignal | undefined, snap: LockSnapshot): RiskEditorSpec => {
+    const guard: RiskDialogGuard = s ? { kind: 'signal', sourceKind: s.source.kind, sourceId: s.source.id } : { kind: 'manual' };
+    return ({
+    guard,
     title: s ? '登记风险' : '手工登记风险', submitLabel: '登记',
     description: s ? `来源：${SOURCE_LABEL[s.source.kind]} ${s.source.label}。登记后由负责人接手推进；预警本身不会冻结付款、删单或修改原记录。` : undefined,
     initialValues: s ? { title: s.title, level: s.level, owner: me, basis: s.basis } : { sourceKind: defaultManualKind, orderId: ownOrders[0]?.id || '', customerId: ownCustomers[0]?.id || '', supplierId: ownSuppliers[0]?.id || '', type: 'delivery', title: '', level: 'warning', owner: me, basis: '' },
@@ -170,7 +175,7 @@ export function RisksPage() {
       { key: 'owner', label: '负责人', required: true, readonly: !canAll, hint: canAll ? '单一主负责人，统筹各岗位处理' : '登记本人客户或订单的风险，负责人为本人；需转交请联系主管' }, { key: 'basis', label: '事实与依据', type: 'textarea', required: true }],
     submit: async v => {
       const base = { title: String(v.title ?? ''), level: String(v.level) as RiskRecord['level'], owner: canAll ? String(v.owner ?? '') : me, basis: String(v.basis ?? '') };
-      const r = await runWithLock(s ? { type: 'platform.risk.save', payload: { ...base, type: s.type, source: { kind: s.source.kind, id: s.source.id }, signalKey: s.key } } : { type: 'platform.risk.save', payload: { ...base, type: String(v.type) as RiskType, source: { kind: (String(v.sourceKind || 'order')) as 'order' | 'customer' | 'supplier', id: String((v.sourceKind === 'customer' ? v.customerId : v.sourceKind === 'supplier' ? v.supplierId : v.orderId) ?? '') } } }, snap);
+      const r = await runWithLock(s ? { type: 'platform.risk.save', payload: { ...base, type: s.type, source: { kind: s.source.kind, id: s.source.id }, signalKey: s.key } } : { type: 'platform.risk.save', payload: { ...base, type: String(v.type) as RiskType, source: { kind: (String(v.sourceKind || 'order')) as 'order' | 'customer' | 'supplier', id: String((v.sourceKind === 'customer' ? v.customerId : v.sourceKind === 'supplier' ? v.supplierId : v.orderId) ?? '') } } }, snap, guard);
       if (!lock.isCurrent(snap.scope, snap.epoch)) return;
       const id = (r as { result?: { id?: unknown } } | undefined)?.result?.id;
       if (typeof id === 'string' && id) {
@@ -181,20 +186,20 @@ export function RisksPage() {
         liveNavRef.current.go('risks', id, { section: 'ledger' });
       }
     },
-  });
-  const ackSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => ({ guard: { kind: 'risk', riskId: r.id }, title: '接手风险', submitLabel: '确认接手', description: r.owner === me ? r.title : `${r.title} · ${r.owner} → ${me}`, preserveDescription: true, initialValues: { note: '' }, fields: [{ key: 'note', label: '接手说明', type: 'textarea' }], submit: v => runWithLock({ type: 'platform.risk.transition', payload: { id: r.id, state: 'Acknowledged', resolution: String(v.note ?? '') } }, snap) });
-  const planSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => ({ guard: { kind: 'risk', riskId: r.id }, title: r.plan ? '更新处置方案' : '制定处置方案', submitLabel: '保存', description: r.title, preserveDescription: true, initialValues: { plan: r.plan || '', planDue: r.planDue || '' }, fields: [{ key: 'plan', label: '处置方案', type: 'textarea', required: true }, { key: 'planDue', label: '计划完成日', type: 'date' }], submit: v => runWithLock({ type: 'platform.risk.plan', payload: { id: r.id, plan: String(v.plan ?? ''), planDue: String(v.planDue ?? '') } }, snap) });
-  const escalateSpec = (r: RiskRecord, action: RiskRequestAction = 'waive', snap: LockSnapshot): RiskEditorSpec => ({
-    guard: { kind: 'risk', riskId: r.id },
+  }); };
+  const ackSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return { guard, title: '接手风险', submitLabel: '确认接手', description: r.owner === me ? r.title : `${r.title} · ${r.owner} → ${me}`, preserveDescription: true, initialValues: { note: '' }, fields: [{ key: 'note', label: '接手说明', type: 'textarea' }], submit: v => runWithLock({ type: 'platform.risk.transition', payload: { id: r.id, state: 'Acknowledged', resolution: String(v.note ?? '') } }, snap, guard) }; };
+  const planSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return { guard, title: r.plan ? '更新处置方案' : '制定处置方案', submitLabel: '保存', description: r.title, preserveDescription: true, initialValues: { plan: r.plan || '', planDue: r.planDue || '' }, fields: [{ key: 'plan', label: '处置方案', type: 'textarea', required: true }, { key: 'planDue', label: '计划完成日', type: 'date' }], submit: v => runWithLock({ type: 'platform.risk.plan', payload: { id: r.id, plan: String(v.plan ?? ''), planDue: String(v.planDue ?? '') } }, snap, guard) }; };
+  const escalateSpec = (r: RiskRecord, action: RiskRequestAction = 'waive', snap: LockSnapshot): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return ({
+    guard,
     title: action === 'close' ? '申请关闭风险' : '申请审批', submitLabel: '提交审批',
     description: r.title,
     preserveDescription: true,
     initialValues: { action, reason: '' },
     fields: [{ key: 'action', label: '申请事项', type: 'select', required: true, options: RISK_ACTIONS.map(a => ({ value: a, label: RISK_ACTION_LABEL[a] })) }, { key: 'reason', label: '依据与申请范围', type: 'textarea', required: true }],
-    submit: v => runWithLock({ type: 'platform.risk.escalate', payload: { id: r.id, action: String(v.action) as RiskRequestAction, reason: String(v.reason ?? '') } }, snap),
-  });
-  const withdrawSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => { const e = pendingEscalation(r)!; return { guard: { kind: 'risk', riskId: r.id, withdrawOnly: true }, title: '撤回申请', submitLabel: '撤回', description: r.title, preserveDescription: true, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '撤回原因', type: 'textarea' }], submit: v => runWithLock({ type: 'platform.risk.withdraw', payload: { id: r.id, escalationId: e.id, reason: String(v.reason ?? '') } }, snap) }; };
-  const closeSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => ({ guard: { kind: 'risk', riskId: r.id }, title: '关闭风险', submitLabel: '确认关闭', description: r.title, preserveDescription: true, initialValues: { resolution: '' }, fields: [{ key: 'resolution', label: '关闭依据', type: 'textarea', required: true }], submit: v => runWithLock({ type: 'platform.risk.transition', payload: { id: r.id, state: 'Resolved', resolution: String(v.resolution ?? '') } }, snap) });
+    submit: v => runWithLock({ type: 'platform.risk.escalate', payload: { id: r.id, action: String(v.action) as RiskRequestAction, reason: String(v.reason ?? '') } }, snap, guard),
+  }); };
+  const withdrawSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => { const e = pendingEscalation(r)!; const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id, withdrawOnly: true }; return { guard, title: '撤回申请', submitLabel: '撤回', description: r.title, preserveDescription: true, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '撤回原因', type: 'textarea' }], submit: v => runWithLock({ type: 'platform.risk.withdraw', payload: { id: r.id, escalationId: e.id, reason: String(v.reason ?? '') } }, snap, guard) }; };
+  const closeSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return { guard, title: '关闭风险', submitLabel: '确认关闭', description: r.title, preserveDescription: true, initialValues: { resolution: '' }, fields: [{ key: 'resolution', label: '关闭依据', type: 'textarea', required: true }], submit: v => runWithLock({ type: 'platform.risk.transition', payload: { id: r.id, state: 'Resolved', resolution: String(v.resolution ?? '') } }, snap, guard) }; };
 
   const signalCols: Column<RiskSignal>[] = [
     { key: 'title', header: '预警', width: 'minmax(220px,1.6fr)', render: s => <ObjectCell name={s.title} meta={`${uiText(SOURCE_LABEL[s.source.kind])} · ${s.source.label}`} /> },
@@ -239,7 +244,8 @@ export function RisksPage() {
     : null;
   const roleBanner = !can ? <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}/></div> : null;
   if(!state)return <MistPage><PageHeader eyebrow={uiText('财务与成本 · 风险')} title={uiText('风险管理与合规')} actions={<Button disabled={loading||saving} onClick={()=>void refresh()}>{uiText('刷新')}</Button>}/>{error&&<FailureNotice title={'数据未加载'} detail={error} retry={()=>void refresh()}/>}<EmptyState title={uiText(loading?'正在读取风险数据':'风险数据未读取')} compact/></MistPage>;
-  if (full.active && detail) return <ListDetailPage backLabel={tab === 'signals' ? '风险预警' : '风险台账'} onBack={full.back} before={roleBanner} after={<ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />}>{detail}</ListDetailPage>;
+  const visibleDialog = dialog && (!dialog.guard || isGuardAllowed(dialog.guard) || dialogSubmittingRef.current) ? dialog : null;
+  if (full.active && detail) return <ListDetailPage backLabel={tab === 'signals' ? '风险预警' : '风险台账'} onBack={full.back} before={roleBanner} after={<ModuleEditorDialog spec={visibleDialog} onClose={() => setDialog(null)} />}>{detail}</ListDetailPage>;
   return <MistPage>
     <PageHeader eyebrow={uiText("财务与成本 · 风险")} title={uiText("风险管理与合规")}
       actions={<><Button icon={Download} data-ai-guide="risks.export" data-ai-guide-label={uiText("导出")} onClick={exportRows}>{uiText("导出")}</Button>{can && <Button variant="primary" icon={Plus} disabled={locked || !hasManualSource} title={uiText(hasManualSource ? undefined : canAll ? '还没有可登记的订单、客户或供应商' : '没有负责人绑定为你账号的订单或客户')} data-ai-guide="risks.create" data-ai-guide-label={uiText("手工登记")} data-ai-sensitive="false" onClick={() => setDialog(registerSpec(undefined, lock.capture()))}>{uiText("手工登记")}</Button>}</>} />
@@ -261,7 +267,7 @@ export function RisksPage() {
         ? <DataTable ariaLabel={uiText("风险预警")} loading={loading} rows={signalRows} rowKey={s => s.key} selectedKey={selSignal?.key} density="comfy" onRowClick={s => pick(s.key)} columns={signalCols} empty={<EmptyState icon={ShieldCheck} title={uiText(signals.length && typeFilter !== 'all' ? '没有符合筛选的预警' : '当前没有预警')} description={signals.length && typeFilter !== 'all' ? uiText('换一个类型筛选。') : undefined} action={signals.length && typeFilter !== 'all' ? <Button onClick={() => setTypeFilter('all')}>{uiText("清除筛选")}</Button> : undefined} />} />
         : <DataTable ariaLabel={uiText("风险台账")} loading={loading} rows={ledgerRows} rowKey={r => r.id} selectedKey={selRisk?.id} density="comfy" onRowClick={r => pick(r.id)} columns={ledgerCols} empty={<EmptyState icon={ShieldCheck} title={uiText(risks.length ? '没有符合筛选的风险' : '还没有登记风险')} description={uiText(risks.length ? '换一个状态或类型筛选。' : '从预警登记，或手工登记订单风险。')} action={risks.length && (typeFilter !== 'all' || ledgerFilter !== 'all') ? <Button onClick={() => { setTypeFilter('all'); setLedgerFilter('all'); }}>{uiText("清除筛选")}</Button> : undefined} />} />}</Card>}
       detail={detail || placeholder} summary={summary ?? placeholder} />
-    <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={visibleDialog} onClose={() => setDialog(null)} />
   </MistPage>;
 }
 

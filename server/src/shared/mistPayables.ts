@@ -2193,6 +2193,8 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const branchIds = new Set(root.productions.filter(branch => branch.sourcePurchaseId === po.id).map(branch => branch.id));
       if ((root.fulfillment?.productionFacts || []).some(fact => branchIds.has(fact.productionId) && fact.completion)) fail(`${po.code} 已有最终完工记录，不能按未执行合同取消；请先处理履约与结算`, 'PRECONDITION');
       if ((root.fulfillment?.productionFacts || []).some(fact => branchIds.has(fact.productionId) && fact.intakes?.some(r => r.status === 'pending'))) fail(`${po.code} 关联的生产分支有待审批的在制承接，请先处理后再取消`, 'PRECONDITION');
+      if (branchIds.size > 0 && (root.internalDeliveries || []).some(d => !d.cancelled && branchIds.has(d.productionId))) fail(`${po.code} 关联的生产分支已有未取消的内部交付记录，请先处理或取消后再取消合同`, 'PRECONDITION');
+      if (branchIds.size > 0 && (root.fulfillment?.qcTasks || []).some(q => q.source?.kind === 'orderLine' && !!q.source.productionId && branchIds.has(q.source.productionId) && (q.state === 'pending' || q.state === 'working' || q.state === 'awaiting_business'))) fail(`${po.code} 关联的生产分支仍有未完成的 QC 任务，请先取消或处理 QC 任务后再取消合同`, 'PRECONDITION');
       if (branchIds.size > 0 && (root.fulfillment?.shippingPlans || []).some(sp => sp.state === 'planned' && sp.lines.some(l => !!l.productionId && branchIds.has(l.productionId)))) fail(`${po.code} 关联的生产分支已有待转出运计划，请先调整或取消出运计划`, 'PRECONDITION');
       if (branchIds.size > 0 && (root.fulfillment?.shipments || []).some(sh => sh.state !== 'cancelled' && sh.lines.some(l => !!l.productionId && branchIds.has(l.productionId)))) fail(`${po.code} 关联的生产分支已有未取消出运单，不能直接取消`, 'PRECONDITION');
       if (openQcChargebacks(root, po.id).length > 0) fail(`${po.code} 有未结 QC 质量扣款，请先完成结算或处置后再取消`, 'PRECONDITION');
@@ -2224,6 +2226,17 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       }
       po.state = 'cancelled'; po.cancellation = { at: c.now, actor: c.actorName, actorId: c.actorId, reason, prepaid: major(prepaid), ...disposition };
       for (const branch of root.productions.filter(x => x.sourcePurchaseId === po.id && !x.closed)) { branch.closed = { at: c.now, actor: c.actorName, reason: `合同 ${po.code} 取消：${reason}` }; branch.risk = '合同已取消，生产分支关闭'; }
+      if (branchIds.size > 0) {
+        for (const task of root.fulfillment?.qcTasks || []) {
+          if (task.source?.kind !== 'orderLine' || !task.source.productionId || !branchIds.has(task.source.productionId)) continue;
+          for (const disp of task.dispositions || []) {
+            if (disp.kind === 'concession' && disp.status === 'pending') {
+              disp.status = 'rejected';
+              disp.decision = { actorId: c.actorId, actor: c.actorName, at: c.now, decision: 'rejected', note: '关联采购合同已取消，原申请自动失效' };
+            }
+          }
+        }
+      }
       for (const plan of s.plans.filter(x => x.purchaseId === po.id && x.state === 'active')) { plan.state = 'cancelled'; plan.cancelled = { at: c.now, actor: c.actorName, reason: '合同取消：' + reason }; }
       const tail = prepaid <= 0 ? '' : disposition.prepayment === 'refund' ? `；已付预付 ${fx(major(prepaid))} ${po.currency} 待工厂退回，到账后由财务登记` : `；已付预付 ${fx(major(prepaid))} ${po.currency} 待财务转抵到 ${disposition.targetPurchaseCode}`;
       root.events.unshift({ id: c.id(), entityType: 'procurement', entityId: po.id, at: c.now, actor: c.actorName, text: `合同取消：${reason}${tail}`, fileIds: [] });

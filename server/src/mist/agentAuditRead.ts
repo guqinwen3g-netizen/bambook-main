@@ -444,7 +444,7 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
       if(c.operation==='reorder'){
         const rows=Array.isArray(projected)?projected:[];const kept=(c[side] as string[]).filter(id=>rows.some(r=>r.id===id));
         projected=kept.length?kept:undefined;
-      } else projected=visibleHistoricalValue(c[side],projected);
+      } else projected=visibleHistoricalValue(isAgent ? maskAgentBankValue(c[side], lastKey) : c[side], projected);
       if(projected!==undefined&&hideFabricCost){
         projected=projectFabricCostAuditChangeValue(c.path,projected,actor);
       }
@@ -493,7 +493,8 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
       const profileContexts=settingsContexts.map(s=>s?.companyProfile).filter(Boolean);
       const safeSettings:Record<string,unknown>={...(evidencedInput(body.payload,settingsContexts)||{})};
       if(plain(body.payload.companyProfile)){
-        const provenProfile=evidencedInput(body.payload.companyProfile as Record<string,unknown>,profileContexts);
+        const candidateProfile = isAgent ? maskAgentBankValue(body.payload.companyProfile) : body.payload.companyProfile;
+        const provenProfile = plain(candidateProfile) ? evidencedInput(candidateProfile as Record<string,unknown>,profileContexts) : undefined;
         if(provenProfile)safeSettings.companyProfile=provenProfile;
       }
       if(typeof body.payload.bankChangeReason==='string'){

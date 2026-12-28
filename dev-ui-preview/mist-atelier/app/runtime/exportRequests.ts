@@ -2,7 +2,7 @@ export type GeneratedExportRequest = { filename: string; rowCount: number; run: 
 export const GENERATED_EXPORT_EVENT = 'bambook:confirm-generated-export';
 
 const ILLEGAL_FILENAME_CHARS = /[\\/:*?"<>|]+/g;
-const CONTROL_CHARS = /[\u0000-\u001F\u007F-\u009F]/g;
+const CONTROL_CHARS = /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 const RESERVED_WINDOWS_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const MAX_FILENAME_CHARS = 120;
 const MAX_FILENAME_BYTES = 180;
@@ -52,7 +52,7 @@ function cleanFilenameRaw(raw: string): { stem: string; ext: string } {
   if (!stem || /^_+$/.test(stem)) {
     return { stem: '', ext };
   }
-  if (RESERVED_WINDOWS_NAME.test(stem)) {
+  if (RESERVED_WINDOWS_NAME.test(stem.split('.')[0])) {
     stem = `_${stem}`;
   }
   return { stem, ext };
@@ -131,23 +131,33 @@ function ensureBlobCleanupListeners() {
 }
 
 /** 登记待延迟释放的 Blob URL（支持返回立即清理句柄，并在会话清理或页面卸载时自动统一释放）。 */
-export function trackPendingBlobUrl(url: string, delayMs: number): () => void {
+export function trackPendingBlobUrl(url: string, delayMs: number, onRevoke?: () => void): () => void {
   ensureBlobCleanupListeners();
+  let disposed = false;
+  const finish = () => {
+    if (disposed) return;
+    disposed = true;
+    onRevoke?.();
+  };
   if (delayMs <= 0) {
     URL.revokeObjectURL(url);
+    finish();
     return () => {};
   }
   const timer = window.setTimeout(() => {
     pendingBlobRevokes.delete(url);
     URL.revokeObjectURL(url);
+    finish();
   }, delayMs);
   pendingBlobRevokes.set(url, timer);
   return () => {
     const activeTimer = pendingBlobRevokes.get(url);
-    if (activeTimer === undefined) return;
-    window.clearTimeout(activeTimer);
-    pendingBlobRevokes.delete(url);
-    URL.revokeObjectURL(url);
+    if (activeTimer !== undefined) {
+      window.clearTimeout(activeTimer);
+      pendingBlobRevokes.delete(url);
+      URL.revokeObjectURL(url);
+    }
+    finish();
   };
 }
 

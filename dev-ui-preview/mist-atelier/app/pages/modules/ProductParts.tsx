@@ -177,19 +177,22 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
     liveRef.current = true;
     return () => { liveRef.current = false; };
   }, []);
+  const canWrite = session.hasPermission('products:write');
   const currentSnapshot = React.useMemo(() => stableJson(rows.map(r => ({ customerId: r.customerId, code: r.code }))), [rows]);
   const [initialSnapshot] = React.useState(currentSnapshot);
-  const dirty = currentSnapshot !== initialSnapshot;
+  const dirty = canWrite && !w.pending && currentSnapshot !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
   const requestClose = () => {
     if (lockRef.current || busy) return;
     unsaved.guard(onClose);
   };
-  const canWrite = session.hasPermission('products:write');
   const submitBlocked = busy || w.saving || !!w.pending || !canWrite;
   React.useEffect(() => {
-    if (!canWrite && !busy && !lockRef.current) onClose();
-  }, [canWrite, busy, onClose]);
+    if (!canWrite && !busy && !lockRef.current) {
+      unsaved.release();
+      onClose();
+    }
+  }, [canWrite, busy, onClose, unsaved.release]);
   const free = customers.filter(c => !rows.some(r => r.customerId === c.id));
   const save = async () => {
     if (lockRef.current || submitBlocked) return;

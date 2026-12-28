@@ -43,7 +43,6 @@ export function InternalFabricPanel({ order, line, go }: Props) {
     });
   };
   React.useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  React.useEffect(() => { lock.current = false; setBusy(false); setEditing(false); setCancelling(false); shortUnsaved.release(); setShortClosing(false); setShortReason(''); setFailure(''); setFabricLineId(''); setMetres(''); }, [scope]);
   const allocation = state?.internalFabricAllocations?.find(row => row.orderId === order.id && row.lineId === line.id), activeAllocation = allocation?.status === 'active' ? allocation : undefined;
   const hasFinished = !!state?.fulfillment.purchases.some(p => p.lineId === line.id && p.kind === 'finished' && p.state !== 'cancelled');
   const hasInternalPlan = !!state?.fulfillment.purchases.some(p => p.lineId === line.id && p.kind === 'processing' && p.state !== 'cancelled') || !!state?.orders.some(o => o.type === 'fabric' && o.governance?.contract.internalSupply?.receiverId === order.ownerId) || !!workspace.workspace?.scopedFabricAccess?.[line.id]?.candidates.length;
@@ -52,6 +51,9 @@ export function InternalFabricPanel({ order, line, go }: Props) {
   const rows = state?.internalFabricAllocations?.filter(row => row.fabricOrderId === order.id && row.fabricLineId === line.id && row.status === 'active') || [];
   const blocked = busy || workspace.loading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate || orderLocked(order) || order.governance?.status === 'pending' || order.governance?.changeDraft?.status === 'pending' || (line as ClosableLine).closure?.status === 'closed' || (line as ClosableLine).closure?.status === 'pending';
   const canWrite = !!session?.hasPermission('orders:write') && members.some(member => member.id === session?.user?.id);
+  const editDirty = editing && canWrite && !busy && !workspace.pending && (fabricLineId !== (activeAllocation?.fabricLineId || '') || metres !== (activeAllocation?.metres || ''));
+  const editUnsaved = useUnsavedGuard({ dirty: editDirty });
+  React.useEffect(() => { lock.current = false; setBusy(false); editUnsaved.release(); setEditing(false); setCancelling(false); shortUnsaved.release(); setShortClosing(false); setShortReason(''); setFailure(''); setFabricLineId(''); setMetres(''); }, [scope]);
   let candidates: InternalFabricCandidate[] = [], candidateError = '', materialBlocker = '', remaining = '', sourceError = '';
   if (state && isGarment) {
     materialBlocker = garmentMaterialBlocker(state, order.id, line.id, context);
@@ -66,7 +68,10 @@ export function InternalFabricPanel({ order, line, go }: Props) {
   const accepted = Number(sumMetres(allocationDeliveries.map(row => row.accepted))), shortReady = !!state && !!activeAllocation && allocationDeliveries.length > 0 && allocationDeliveries.every(row => row.pending === '0' && row.outstanding === row.accepted) && accepted < Number(activeAllocation.shortClosure?.accepted ?? activeAllocation.metres);
   const canShortClose = canWrite && shortReady && order.ownerId === session?.user?.id;
   React.useEffect(() => {
-    if (!canWrite && !busy && !lock.current) setEditing(false);
+    if (!canWrite && !busy && !lock.current) {
+      editUnsaved.release();
+      setEditing(false);
+    }
   }, [canWrite, busy]);
   React.useEffect(() => {
     if ((!canWrite || !activeAllocation) && !busy && !lock.current) setCancelling(false);
@@ -80,7 +85,14 @@ export function InternalFabricPanel({ order, line, go }: Props) {
   if (!state || (!isGarment && !isSource)) return null;
   const selected = candidates.find(row => row.fabricLineId === fabricLineId), sourceOrder = state.orders.find(row => row.id === activeAllocation?.fabricOrderId), sourceLine = state.orderLines.find(row => row.id === activeAllocation?.fabricLineId);
   const sourceHint=candidates.find(row=>row.fabricLineId===activeAllocation?.fabricLineId);
-  const startEdit = () => { setFailure(''); setFabricLineId(activeAllocation?.fabricLineId || ''); setMetres(activeAllocation?.metres || ''); setEditing(true); };
+  const startEdit = () => { setFailure(''); editUnsaved.restore(); setFabricLineId(activeAllocation?.fabricLineId || ''); setMetres(activeAllocation?.metres || ''); setEditing(true); };
+  const closeEdit = () => {
+    if (busy || lock.current) return;
+    editUnsaved.guard(() => {
+      setEditing(false);
+      setFailure('');
+    });
+  };
   const apply = async (cancel: boolean) => {
     if (blocked || lock.current || !canWrite) return;
     let amount = '';
@@ -92,7 +104,7 @@ export function InternalFabricPanel({ order, line, go }: Props) {
     const bound = scope; lock.current = true; setBusy(true); setFailure('');
     try {
       await workspace.run(cancel ? { type: 'order.fabric.cancel', payload: { id: activeAllocation!.id, expectedRevision: activeAllocation!.revision } } : { type: 'order.fabric.allocate', payload: { orderId: order.id, lineId: line.id, fabricOrderId: selected!.fabricOrderId, fabricLineId: selected!.fabricLineId, metres: amount, expectedRevision: allocation?.revision || 0 } });
-      if (live.current && currentScope.current === bound) { setEditing(false); setCancelling(false); toast(cancel ? '面料分配已取消' : '面料分配已保存'); }
+      if (live.current && currentScope.current === bound) { editUnsaved.release(); setEditing(false); setCancelling(false); toast(cancel ? '面料分配已取消' : '面料分配已保存'); }
     } catch (error) { if (live.current && currentScope.current === bound) setFailure(error instanceof Error ? error.message : '分配未保存'); }
     finally { if (live.current && currentScope.current === bound) { lock.current = false; setBusy(false); } }
   };
@@ -109,7 +121,7 @@ export function InternalFabricPanel({ order, line, go }: Props) {
       {editing && <>
         {candidates.length ? <FormGrid><Field label={uiText('内部面料')} required><Select aria-label={uiText('内部面料')} value={fabricLineId} disabled={blocked} placeholder={uiText('选择内部面料')} options={candidates.map(row => ({ value: row.fabricLineId, label: `${row.orderCode} · ${row.lineName}`, preserveLabel: true }))} onChange={event => setFabricLineId(event.target.value)} /></Field><Field label={uiText('分配米数')} required><TextInput aria-label={uiText('分配米数')} type="number" min="0.0001" step="0.0001" value={metres} disabled={blocked} onChange={event => setMetres(event.target.value)} /></Field></FormGrid> : <EmptyState compact title={uiText('暂无可用内部面料')} />}
         {selected && <Facts cols={2} items={[{ label: '面料数量', value: `${selected.quantity} 米` }, { label: '可分配', value: `${selected.remaining} 米` }]} />}
-        <div className="mist-row" style={{ gap: 8 }}><Button disabled={blocked || !canWrite || !selected} loading={busy} onClick={() => void apply(false)}>{uiText('保存分配')}</Button><Button variant="quiet" disabled={busy} onClick={() => { setEditing(false); setFailure(''); }}>{uiText('收起')}</Button></div>
+        <div className="mist-row" style={{ gap: 8 }}><Button disabled={blocked || !canWrite || !selected} loading={busy} onClick={() => void apply(false)}>{uiText('保存分配')}</Button><Button variant="quiet" disabled={busy} onClick={closeEdit}>{uiText('收起')}</Button></div>
       </>}
       <Dialog open={cancelling} title={uiText('取消面料分配')} onClose={() => { if (!busy) setCancelling(false); }} footer={<><Button disabled={busy} onClick={() => setCancelling(false)}>{uiText('返回')}</Button><Button variant="danger" disabled={blocked || !canWrite} loading={busy} onClick={() => void apply(true)}>{uiText('确认取消分配')}</Button></>}>
         {failure && <Banner tone="bad" title={uiText('取消未完成')}>{failure}</Banner>}{activeAllocation && <Facts items={[{ label: '面料', value: `${sourceOrder?.code || ''} · ${sourceLine?.style || ''}` }, { label: '释放米数', value: `${activeAllocation.metres} 米` }]} />}
@@ -118,6 +130,7 @@ export function InternalFabricPanel({ order, line, go }: Props) {
         {failure&&<Banner tone="bad" title={uiText('短料未结案')}>{failure}</Banner>}<Facts cols={2} items={[{label:'原分配',value:`${activeAllocation?.metres || 0} 米`},{label:'已接收',value:`${accepted} 米`},{label:'不补发',value:`${Math.round((Number(activeAllocation?.metres || 0)-accepted)*10000)/10000} 米`}]}/><Field label={uiText('不补发依据')} required><TextArea aria-label={uiText('不补发依据')} disabled={busy} value={shortReason} onChange={event=>setShortReason(event.target.value)} /></Field>
       </Dialog>
       {shortUnsaved.dialog}
+      {editUnsaved.dialog}
     </>}
     <MaterialDeliveryPanel rows={deliveries} />
   </section>;

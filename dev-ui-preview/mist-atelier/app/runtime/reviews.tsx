@@ -5,7 +5,7 @@ import React from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import { getAuthHeaders } from '../../../../services/authHeaders';
 import type { MistReviewEscalation, MistReviewQueueRole, MistReviewTask } from '../../../../server/src/shared/mistReview';
-import { IconButton, useToast } from '../../../../components/mist';
+import { IconButton, MAX_SVG_BYTES, sanitizeSvgToDataUrl, useToast } from '../../../../components/mist';
 import { useMistSession } from './auth';
 import { useMistWorkspace } from './workspace';
 import { downloadGeneratedBlob } from './exportRequests';
@@ -16,7 +16,7 @@ function reviewFilePath(row: MistReview, fileId: string): string {
   const base = row.local ? '/api/mist/workspaces/' + encodeURIComponent(row.workspaceId) : '/api/mist/reviews/' + encodeURIComponent(row.workspaceId) + '/' + encodeURIComponent(row.id);
   return base + '/files/' + encodeURIComponent(fileId);
 }
-/** 读取这次决定归档的签字（SVG，按图片显示，不作为 HTML 解析）。 */
+/** 读取这次决定归档的签字（经 DOM 白名单清洗后以不透明 data URL 显示，严禁创建同源 SVG blob URL）。 */
 export async function reviewSignatureImage(row: MistReview, signal?: AbortSignal, fileId?: string): Promise<string | null> {
   const targetId = fileId ?? row.signatureFileId;
   if (!targetId) return null;
@@ -24,20 +24,25 @@ export async function reviewSignatureImage(row: MistReview, signal?: AbortSignal
   if (!response.ok) return null;
   const bytes = await response.arrayBuffer();
   if (signal?.aborted) return null;
-  return URL.createObjectURL(new Blob([bytes], { type: 'image/svg+xml' }));
+  if (bytes.byteLength <= 0 || bytes.byteLength > MAX_SVG_BYTES) return null;
+  const raw = new TextDecoder('utf-8').decode(bytes);
+  const sanitized = sanitizeSvgToDataUrl(raw);
+  if (signal?.aborted || !sanitized.ok) return null;
+  return sanitized.dataUrl;
 }
 /** 批量读取单级或多级审批的全部已归档手写签字图片（按审批顺序）。 */
 export async function reviewSignatureImages(row: MistReview, signal?: AbortSignal): Promise<Array<{ fileId: string; url: string }>> {
   const ids = row.signatureFileIds?.length ? row.signatureFileIds : (row.signatureFileId ? [row.signatureFileId] : []);
   if (!ids.length) return [];
   const urls: Array<{ fileId: string; url: string }> = [];
-  const revokeAll = () => { while (urls.length) URL.revokeObjectURL(urls.pop()!.url); };
+  const revokeIfBlob = (url: string) => { if (url.startsWith('blob:')) URL.revokeObjectURL(url); };
+  const revokeAll = () => { while (urls.length) revokeIfBlob(urls.pop()!.url); };
   try {
     for (const id of ids) {
       if (signal?.aborted) break;
       const url = await reviewSignatureImage(row, signal, id);
       if (signal?.aborted) {
-        if (url) URL.revokeObjectURL(url);
+        if (url) revokeIfBlob(url);
         break;
       }
       if (url) urls.push({ fileId: id, url });

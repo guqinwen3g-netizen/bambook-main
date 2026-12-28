@@ -242,7 +242,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       const key=path.split('.').at(-1);
       field=path.split('.').filter(p=>p!=='input').map(p=>/^\d+$/.test(p)?'第'+p+'项':RFQ_LABEL[p]||FIELD_LABEL[p]||'补充项').join(' · ');
       if(path==='id')text=rfq?.code||'询价单已不可见';
-      else if(path==='quoteId'){const q=rfq?.quotes.find(q=>q.id===value);text=q?`${q.supplier} · ${q.price} ${q.currency}/${rfq!.unit}`:'报价已不可见';}
+      else if(path==='quoteId'){const q=rfq?.quotes.find(q=>q.id===value);text=q?(rfq?.priceMasked?`${q.supplier} · ${uiText('已隐藏')}`:`${q.supplier} · ${q.price} ${q.currency}/${rfq!.unit}`):'报价已不可见';}
       else if(key==='supplierId'||/supplierIds\.\d+$/.test(path))text=state?.market.suppliers.find(s=>s.id===value)?.name||rfq?.quotes.find(q=>q.supplierId===value)?.supplier||'供应商已不可见';
       else if(/fileIds\.\d+$/.test(path))text=state?.files.find(f=>f.id===value)?.name||'附件已不可见';
       else if(key==='orderId')text=state?.orders.find(o=>o.id===value)?.code||'订单已不可见';

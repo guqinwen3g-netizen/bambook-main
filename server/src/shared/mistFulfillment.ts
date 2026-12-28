@@ -4255,6 +4255,15 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('该出运已有非草稿报关记录，CI/PL 不能直接作废，请先处理报关记录', 'PRECONDITION');
             if (d.type === 'CI' && f.documents.some(o => o.shipmentId === d.shipmentId && o.orderId === d.orderId && o.type === 'DFT' && o.status === 'issued'))
                 fail('该订单已有已签发汇票，请先作废对应汇票', 'PRECONDITION');
+            const lcBlockingPresentation = readLetterOfCredits(root).find(lc =>
+                (!d.orderId || lc.orderIds.includes(d.orderId))
+                && (lc.presentations || []).some(pr =>
+                    pr.shipmentId === d.shipmentId
+                    && (pr.result === 'honoured' || (!lc.cancelled && (pr.result === 'pending' || pr.result === 'complying'))),
+                ),
+            );
+            if (lcBlockingPresentation)
+                fail(`该出运已在信用证 ${lcBlockingPresentation.lcNo || lcBlockingPresentation.code} 登记有效交单或承付，单据不能直接作废`, 'PRECONDITION');
             if (d.invoiceId) {
                 const inv = get(root.invoices, d.invoiceId, '应收来源');
                 const claimIds = new Set((root.platform?.claims || []).filter(c => c.invoiceId === inv.id && c.state !== 'Cancelled').map(c => c.id));

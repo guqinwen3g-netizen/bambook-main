@@ -26,22 +26,14 @@ afterEach(() => {
 });
 
 describe('Wave I frontend state, precision and leak regression guards', () => {
-  it('[I1 P1-6] reviewSignatureImages revokes previously created Blob URLs when a subsequent signature fetch fails or aborts', async () => {
-    const created: string[] = [];
-    const revoked: string[] = [];
-    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
-      const url = `blob:sig-${created.length + 1}`;
-      created.push(url);
-      return url;
-    });
-    vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
-      revoked.push(url);
-    });
+  it('[I1 P1-6 / AN1-01] reviewSignatureImages sanitizes SVGs to opaque data URLs without allocating same-origin Blob URLs and fails cleanly on abort', async () => {
+    const createUrl = vi.spyOn(URL, 'createObjectURL');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL');
     let call = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       call += 1;
       if (call === 1) {
-        return new Response('<svg/>', { status: 200, headers: { 'Content-Type': 'image/svg+xml' } });
+        return new Response('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L10 10"/></svg>', { status: 200, headers: { 'Content-Type': 'image/svg+xml' } });
       }
       throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
     });
@@ -56,8 +48,8 @@ describe('Wave I frontend state, precision and leak regression guards', () => {
     } as unknown as MistReview;
 
     await expect(reviewSignatureImages(row)).rejects.toMatchObject({ name: 'AbortError' });
-    expect(created).toEqual(['blob:sig-1']);
-    expect(revoked).toEqual(['blob:sig-1']);
+    expect(createUrl).not.toHaveBeenCalled();
+    expect(revokeUrl).not.toHaveBeenCalled();
   });
 
   it('[I1 P1-4] BigInt lineAmountMinor CI preview avoids binary float truncation (1.005 * 1 -> 1.01, not 1.00)', () => {
