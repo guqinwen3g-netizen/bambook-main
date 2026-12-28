@@ -37,14 +37,42 @@ function formatMinorCents(cents: bigint): string {
   return `${negative ? '-' : ''}${whole}.${frac}`;
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function cleanPurchaseNote(root: MistState, purchaseId: string, contract: FulfillmentPurchaseRevision['snapshot']) {
-  const rfq = (root as MistState & { rfqs?: MistRfq[] }).rfqs?.find(r => r.award?.purchaseId === purchaseId && r.orderId === contract.orderId && r.lineId === contract.lineId);
-  if (rfq?.award) {
-    const count = rfq.quotes.filter(q => !q.supersededAt && !q.declined).length;
-    const memo = `询价 ${rfq.code} 定标（${count} 家报价）${rfq.award.reason ? '：' + rfq.award.reason : ''}`;
-    const sections = contract.note.split(/\n\s*\n/), supplierSections = sections.filter(section => section.trim() !== memo);
-    if (supplierSections.length !== sections.length) contract.note = supplierSections.join('\n\n');
+  const rfqs = (root as MistState & { rfqs?: MistRfq[] }).rfqs || [];
+  if (!rfqs.length || !contract.note) return;
+  const lineage = new Set<string>([purchaseId]);
+  let cursor = root.fulfillment.purchases.find(item => item.id === purchaseId) as (typeof root.fulfillment.purchases[number] & { transferredFromId?: string }) | undefined;
+  let guard = 0;
+  while (cursor?.transferredFromId && !lineage.has(cursor.transferredFromId) && guard++ < 20) {
+    lineage.add(cursor.transferredFromId);
+    cursor = root.fulfillment.purchases.find(item => item.id === cursor!.transferredFromId) as typeof cursor;
   }
+  const matchedRfqs = rfqs.filter(r =>
+    r.award
+    && (
+      (r.award.purchaseId && lineage.has(r.award.purchaseId))
+      || (r.orderId === contract.orderId && r.lineId === contract.lineId && Boolean(r.award.purchaseId))
+    ),
+  );
+  if (!matchedRfqs.length) return;
+  let note = contract.note;
+  for (const rfq of matchedRfqs) {
+    const code = escapeRegExp(rfq.code);
+    const memoPattern = new RegExp(`(?:^|\\n)[ \\t]*询价\\s+${code}\\s+定标（\\d+\\s*家报价）(?:：[^\\n]*)?(?=\\n|$)`, 'g');
+    const inlinePattern = new RegExp(`询价\\s+${code}\\s+定标（\\d+\\s*家报价）(?:：[^\\n]*)?`, 'g');
+    note = note.replace(memoPattern, '\n').replace(inlinePattern, '');
+  }
+  const cleaned = note
+    .split(/\n/)
+    .map(line => line.trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (cleaned !== contract.note) contract.note = cleaned;
 }
 
 function lineSpecSummary(line: (MistOrderLine & { breakdown?: OrderLineBreakdown }) | undefined): string {

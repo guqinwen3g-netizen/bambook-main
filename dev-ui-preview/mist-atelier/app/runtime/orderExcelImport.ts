@@ -5,7 +5,7 @@
  */
 import { addToMapRounded } from '../../../../server/src/shared/numericMap';
 import { assertSafeZipContainer } from '../../../../components/mist/zipSafety';
-import { interfaceLocale, ui, uiText } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, ui, uiText, uiUnit } from '../../../../services/interfaceLanguage';
 import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { createOrderGovernance, type OrderGovernanceFields, type OrderGovernanceInput } from '../../../../server/src/shared/mistOrderGovernance';
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
@@ -2273,7 +2273,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     }
     const totalAmount = amountValid ? totalCents / 100 : null;
     const totalQtySummary =
-      [...unitTotals].map(([u, q]) => `${q.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${uiText(u)}`).join(' · ') || '—';
+      [...unitTotals].map(([u, q]) => `${q.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${uiUnit(u)}`).join(' · ') || '—';
 
     const valid = groupErrors.length === 0 && !!customer && !!resolvedOwnerId && !!resolvedDue && !!resolvedSeason;
     let payload: MistOrderInput | null = null;

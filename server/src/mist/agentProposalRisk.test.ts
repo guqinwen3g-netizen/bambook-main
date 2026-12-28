@@ -6,7 +6,7 @@ import {MemoryMistDatabase,testAuthority} from './__tests__/support';
 import {MIST_COMMAND_CATALOG} from './agentCommandCatalog';
 import {MistRepository} from './repository';import {createLoginRateLimiter} from '../auth/loginRateLimiter';import {MistPrivateFiles} from './files';
 /** AI 写入三级确认：确认人须有该风险档的 ai:write:* 码；高风险须复验登录密码；原命令业务权限照常校验；等级按规则判定（见 mistAgentProposals.ts）。 */
-const REVIEWED_MEDIUM_BY_EXCEPTION=['finance.statement.generate','lc.files','lc.save','rebate.claim.file','rebate.rate.save','payable.request.submit','payable.payment.plan','payable.plan.register','payable.bill.classify','payable.bill.link','payable.plan.cancel','payable.purchase.cancel','payable.request.cancel','payable.settlement.cancel','order.internal.reverseCheck','fulfillment.procurement.rejectReceived','fulfillment.procurement.return.reverse','fulfillment.customs.classify.void'];
+const REVIEWED_MEDIUM_BY_EXCEPTION=['finance.statement.generate','lc.files','lc.save','rebate.claim.file','payable.request.submit','payable.payment.plan','payable.plan.register','payable.bill.link','payable.plan.cancel','payable.purchase.cancel','payable.request.cancel','payable.settlement.cancel','order.internal.reverseCheck','fulfillment.procurement.rejectReceived','fulfillment.procurement.return.reverse','fulfillment.customs.classify.void'];
 let directory:string,db:MemoryMistDatabase,repo:MistRepository,auth:ReturnType<typeof testAuthority>,workspaceId:string,checked:string[];
 // 本人自己的空间：没有公司行级范围，只看权限码。
 const actor:any={userId:'staff',displayName:'Staff',roles:[],authorizationLoaded:true};
@@ -69,7 +69,7 @@ describe('AI 提议三级确认',()=>{
   const known=new Set(MIST_COMMAND_CATALOG.map(c=>c.type));
   // 旧独立 CI 草稿 / 签发已移出 Agent 命令目录（AGENT_EXCLUDED_COMMANDS）：不在目录、不登记风险档，若被调用按资金前缀为高。
   for(const type of ['platform.invoice.save','platform.invoice.issue']){expect([type,known.has(type)]).toEqual([type,false]);expect(Object.hasOwn(AGENT_COMMAND_RISK,type)).toBe(false);expect([type,agentCommandRisk(type)]).toEqual([type,'high']);}
-  for(const type of [...money,...approval,...authority,'fulfillment.shipments.depart','fulfillment.shipments.warehouseIssue','fulfillment.customs.amend','order.governance.closeLine']){expect([type,known.has(type)]).toEqual([type,true]);expect([type,agentCommandRisk(type)]).toEqual([type,'high']);}
+  for(const type of [...money,...approval,...authority,'fulfillment.shipments.depart','fulfillment.shipments.warehouseIssue','fulfillment.customs.amend','order.governance.closeLine','payable.bill.classify','rebate.rate.save','order.split','order.merge']){expect([type,known.has(type)]).toEqual([type,true]);expect([type,agentCommandRisk(type)]).toEqual([type,'high']);}
   for(const type of ['order.create','market.quotation.convert','market.quotation.submit','development.submit','fulfillment.procurement.submit','platform.claim.create','contact.delete','rfq.award','order.internal.reverseCheck'])expect([type,agentCommandRisk(type)]).toEqual([type,'medium']);
  });
  it('缺少该风险档的 ai:write 码时拒绝确认，提议保持待确认',async()=>{

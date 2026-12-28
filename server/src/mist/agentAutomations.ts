@@ -67,7 +67,7 @@ const cleanFactText = (value: unknown, limit: number) =>
 export type AutomationSeenEntry = string | { id: string; at: number };
 export function hasAutomationTriggerPermission(actor: TokenPayload, trigger: AutomationTrigger): boolean {
   if (trigger === 'new_mail') return hasScope(actor, 'emails:read');
-  if (trigger === 'new_receipt') return hasScope(actor, 'invoices:read') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'receipts:read' as any);
+  if (trigger === 'new_receipt') return hasScope(actor, 'invoices:read') && hasScope(actor, 'vouchers:read');
   if (trigger === 'due_soon') return hasScope(actor, 'orders:read');
   return true;
 }

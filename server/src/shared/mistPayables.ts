@@ -2079,8 +2079,9 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const reason = text(p.reason, '冲回原因', true, 500);
       const refundAccount = root.payments.find(v => v.id === m.paymentId)?.accountId;
       if (m.kind === 'refund' && refundAccount) {
-        const closedAccount = (root.bankAccounts || []).find(a => a.id === refundAccount && a.closed);
-        if (closedAccount) fail(`退款账户 ${closedAccount.code} 已销户，不能再记入反向凭证；如确需冲回请先恢复该账户`, 'PRECONDITION');
+        const acc = (root.bankAccounts || []).find(a => a.id === refundAccount);
+        if (acc?.closed) fail(`退款账户 ${acc.code} 已销户，不能再记入反向凭证；如确需冲回请先恢复该账户`, 'PRECONDITION');
+        if (acc) assertFxSoldAccountNonNegative({ receipts: root.receipts, payments: root.payments, fxRecords: root.fxRecords }, acc, BigInt(mistMoneyMinor(m.amount)));
       }
       m.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason };
       if (m.kind === 'refund') root.payments.push({ id: c.id(), code: nextCode('PAY', root.payments, c.now), date: today, payee: m.supplier, amount: m.amount, currency: m.currency, ref: `冲回退款登记 ${m.code} · ${reason}`, ...(refundAccount ? { accountId: refundAccount } : {}), ...(m.paymentId ? { reversalOf: m.paymentId } : {}) } as MistPayment);

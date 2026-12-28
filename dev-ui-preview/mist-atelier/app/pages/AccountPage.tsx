@@ -23,7 +23,7 @@ export function AccountPage() {
   const requested = nav?.route.section;
   // 旧链接：长期 Agent 的任务已移入小竹页。
   React.useEffect(()=>{if(requested==='agents')nav?.go('assistant',nav.route.id,{section:'tasks'});},[requested]);
-  const section = requested === 'appearance' || requested === 'security' || requested==='activity'||requested==='connections' ? requested : 'profile';
+  const section = requested === 'appearance' || requested === 'security' || ((requested === 'activity' || requested === 'connections') && workspace?.id) ? requested : 'profile';
   const user = session.user;
   if (!user) return null;
   const handleLogout = async () => {

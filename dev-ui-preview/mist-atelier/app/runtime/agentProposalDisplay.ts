@@ -1,6 +1,6 @@
 import type { AgentProposal } from '../../../../server/src/shared/mistAgentProposals';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
-import { ui, uiText } from '../../../../services/interfaceLanguage';
+import { ui, uiText, uiUnit } from '../../../../services/interfaceLanguage';
 import { orderAmounts } from '../pages/orderAmounts';
 
 /** 对提议 summary 行按 trim 后精确去重，保持首次出现顺序并忽略空白行。 */
@@ -143,7 +143,7 @@ export function formatProposalDisplay(proposal: AgentProposal, state?: MistState
     const price = num(p.price);
     const currency = str(p.currency).toUpperCase();
     const qtyText = quantity !== null && quantity > 0
-      ? `${formatQty(quantity)}${unit ? ` ${uiText(unit)}` : ''}`
+      ? `${formatQty(quantity)}${unit ? ` ${uiUnit(unit)}` : ''}`
       : '';
     const amountText = quantity !== null && quantity > 0 && price !== null && price > 0
       ? `${formatAmount(quantity * price)}${currency ? ` ${currency}` : ''}`

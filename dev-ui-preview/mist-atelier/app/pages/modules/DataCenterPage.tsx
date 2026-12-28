@@ -407,7 +407,7 @@ export function DataCenterPage() {
       <section className="mist-section">
         <Card>
           <CardHeader title={uiText("最近业务记录")} />
-          <DataTable loading={w.loading} ariaLabel={uiText('最近业务记录')} minWidth={560} rows={(w.state?.events ?? []).slice(0, 30)} rowKey={r => r.id} columns={[{ key: 'time', header: '时间', width: '148px', render: r => businessWhen(r.at) }, { key: 'actor', header: '操作人', width: 'minmax(96px, 0.5fr)', render: r => r.actor }, { key: 'text', header: '事实', width: 'minmax(240px, 2fr)', render: r => r.text }]} empty={<EmptyState title={uiText("尚无业务记录")} description={uiText("完成业务操作后显示。")} compact />} />
+          <DataTable loading={w.loading} ariaLabel={uiText('最近业务记录')} minWidth={560} rows={(w.state?.events ?? []).slice(0, 30)} rowKey={r => r.id} columns={[{ key: 'time', header: '时间', width: '148px', render: r => businessWhen(r.at) }, { key: 'actor', header: '操作人', width: 'minmax(96px, 0.5fr)', render: r => <span>{r.actor}</span> }, { key: 'text', header: '事实', width: 'minmax(240px, 2fr)', render: r => <span>{r.text}</span> }]} empty={<EmptyState title={uiText("尚无业务记录")} description={uiText("完成业务操作后显示。")} compact />} />
         </Card>
       </section>
     </>}

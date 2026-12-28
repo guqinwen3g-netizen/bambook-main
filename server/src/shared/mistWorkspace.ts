@@ -1029,6 +1029,52 @@ function strictAccountBalanceMinorBigInt(state: MistState, account: NonNullable<
   }
   return balance;
 }
+function strictAccountChronologicalAfterOutflowBigInt(
+  state: MistState,
+  account: NonNullable<MistState['bankAccounts']>[number],
+  day: string,
+  outflowMinor: bigint,
+  excludeFxId?: string,
+): { asOfBalanceBefore: bigint; minBalanceAfter: bigint; worstDay: string } {
+  const deltas = new Map<string, bigint>();
+  const addDelta = (d: string, amount: bigint) => {
+    deltas.set(d, (deltas.get(d) ?? BigInt(0)) + amount);
+  };
+  addDelta(account.openingDate, strictStoredMinorBigInt(account.openingBalance, `账户 ${account.code} 余额`, true));
+  for (const r of state.receipts) {
+    if (r.accountId === account.id) addDelta(r.date, strictStoredMinorBigInt(r.amount, `账户 ${account.code} 到账 ${r.code} 金额`));
+  }
+  const paymentsById = new Map(state.payments.map(x => [x.id, x]));
+  for (const x of state.payments) {
+    if (x.accountId !== account.id) continue;
+    const orig = x.reversalOf ? paymentsById.get(x.reversalOf) : undefined;
+    const effectiveDate = orig && orig.accountId === account.id ? orig.date : x.date;
+    addDelta(effectiveDate, -strictStoredMinorBigInt(x.amount, `账户 ${account.code} 付款 ${x.code} 金额`, true));
+  }
+  for (const row of state.fxRecords || []) {
+    if (row.kind !== 'settlement' || row.reversed || (excludeFxId && row.id === excludeFxId)) continue;
+    if (row.toAccountId === account.id) addDelta(row.date, strictStoredMinorBigInt(row.localAmount, `账户 ${account.code} 结汇入账 ${row.code} 金额`));
+    if (row.fromAccountId === account.id) addDelta(row.date, -strictStoredMinorBigInt(row.amount, `账户 ${account.code} 结汇卖出 ${row.code} 金额`));
+  }
+  let asOfBalanceBefore = BigInt(0);
+  const futureDays: string[] = [];
+  for (const [d, delta] of deltas.entries()) {
+    if (d <= day) asOfBalanceBefore += delta;
+    else futureDays.push(d);
+  }
+  futureDays.sort();
+  let running = asOfBalanceBefore - outflowMinor;
+  let minBalanceAfter = running;
+  let worstDay = day;
+  for (const d of futureDays) {
+    running += deltas.get(d)!;
+    if (running < minBalanceAfter) {
+      minBalanceAfter = running;
+      worstDay = d;
+    }
+  }
+  return { asOfBalanceBefore, minBalanceAfter, worstDay };
+}
 function applyMistCommandUnbound(original: MistState, command: MistCommand, context: MistContext): {state:MistState;result:MistCommandResult} {
   if(!original||original.schemaVersion!==1)throw new MistCommandError('INVALID_STATE','公司数据版本无效',500);
   if(!command||typeof command.type!=='string'||!isRecord(command.payload))throw new MistCommandError('VALIDATION','操作格式无效');
@@ -1876,10 +1922,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(kind==='payment'){
         const pRow=row as MistPayment;
         if(pRow.reversalOf||state.payments.some(x=>x.reversalOf===pRow.id))throw new MistCommandError('PRECONDITION','已冲回付款或反向冲回凭证的账户归属已锁定，不能单独调整');
-        if(account){
-          const payMinor=strictStoredMinorBigInt(pRow.amount,`付款 ${pRow.code} 金额`,true);
-          if(payMinor>BigInt(0))assertFxSoldAccountNonNegative(state,account,payMinor);
-        }
+        const payMinor=strictStoredMinorBigInt(pRow.amount,`付款 ${pRow.code} 金额`,true);
+        if(account&&payMinor>BigInt(0))assertFxSoldAccountNonNegative(state,account,payMinor);
+        if(before&&payMinor<BigInt(0))assertFxSoldAccountNonNegative(state,before,-payMinor);
       }
       if(kind==='receipt'&&claimRecoveryReceiptUsedMinor(state,row.id)>0)throw new MistCommandError('PRECONDITION','该到账已有工厂补偿对应，请先冲回对应再调整账户');
       if(kind==='receipt'&&mistReceiptSettledMinor(state,row.id)>0)throw new MistCommandError('PRECONDITION',row.code+' 已有结汇分配，不能调整归属账户；如需调整请先冲回相关结汇');
@@ -1926,8 +1971,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
           const lockedMinor=mistFxLocalMinor(amountMinor,lock.rate);
           if(Math.abs(mistMoneyMinor(localAmount)-lockedMinor)>1&&!note)throw new MistCommandError('VALIDATION','按锁汇 '+lock.code+' 交割，锁定汇率应入账 '+(lockedMinor/100).toFixed(2)+' '+to.currency+'（'+amount+' × '+lock.rate+'）；与水单不符时请在备注写明原因（如提前交割、展期点差）');
           lockId=lock.id;}
-        const fromBalanceMinor=strictAccountBalanceMinorBigInt(state,from);
-        if(!(BigInt(amountMinor)<=fromBalanceMinor))throw new MistCommandError('PRECONDITION','账户 '+from.code+' 余额只有 '+formatMinorBigInt(fromBalanceMinor)+' '+from.currency+'，不能卖出 '+amount+' '+from.currency+'；请先把对应到账归属到该账户');
+        const fromTimeline=strictAccountChronologicalAfterOutflowBigInt(state,from,day,BigInt(amountMinor));
+        if(!(BigInt(amountMinor)<=fromTimeline.asOfBalanceBefore))throw new MistCommandError('PRECONDITION','账户 '+from.code+' 截至 '+day+' 余额只有 '+formatMinorBigInt(fromTimeline.asOfBalanceBefore)+' '+from.currency+'，不能卖出 '+amount+' '+from.currency+'；请先把对应到账归属到该账户');
+        if(fromTimeline.minBalanceAfter<BigInt(0))throw new MistCommandError('PRECONDITION','账户 '+from.code+' 卖出 '+amount+' '+from.currency+' 后于 '+fromTimeline.worstDay+' 余额将为 '+formatMinorBigInt(fromTimeline.minBalanceAfter)+' '+from.currency+'，请先核对后续支出或结汇');
         const links=p.receipts===undefined?[]:settlementLinks(state,from,day,p.receipts,amountMinor,[]);
         records.push({...base,kind:'settlement',bankName:from.bankName,currency:from.currency,localCurrency:to.currency,localAmount,rate:mistFxRate(amount,localAmount),fromAccountId:from.id,toAccountId:to.id,...(lockId?{lockId}:{}),...(links.length?{receipts:links}:{})});
         event(state,context,'finance',id,'登记结汇 '+code+'：'+from.code+' 卖出 '+amount+' '+from.currency+' → '+to.code+' 入账 '+localAmount+' '+to.currency+'，成交汇率 '+mistFxRate(amount,localAmount)+(lockId?'（交割 '+amount+' '+from.currency+'，锁汇合同 '+records.find(r=>r.id===lockId)!.ref+' / '+records.find(r=>r.id===lockId)!.code+'）':'')+(links.length?'，对应到账 '+links.map(l=>state.receipts.find(x=>x.id===l.receiptId)!.code).join('、'):''));
@@ -1957,8 +2003,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         for(const acc of [fromAccount,toAccount])if(acc?.closed)throw new MistCommandError('PRECONDITION',`账户 ${acc.code} 已销户，不能冲回结汇；如确需冲回请先恢复该账户`);
         if(toAccount){
           const localMinor=strictStoredMinorBigInt(r.localAmount,`结汇 ${r.code} 入账本币金额`);
-          const toBalanceMinor=strictAccountBalanceMinorBigInt(state,toAccount);
-          if(!(localMinor<=toBalanceMinor))throw new MistCommandError('PRECONDITION',`入账账户 ${toAccount.code} 当前可用余额只有 ${formatMinorBigInt(toBalanceMinor)} ${toAccount.currency}，不足以冲回 ${formatMinorBigInt(localMinor)} ${r.localCurrency}；请先处理相关支出或调拨`);
+          const toTimeline=strictAccountChronologicalAfterOutflowBigInt(state,toAccount,r.date,BigInt(0),r.id);
+          if(toTimeline.minBalanceAfter<BigInt(0))throw new MistCommandError('PRECONDITION',`入账账户 ${toAccount.code} 冲回 ${formatMinorBigInt(localMinor)} ${r.localCurrency} 后于 ${toTimeline.worstDay} 可用余额将为 ${formatMinorBigInt(toTimeline.minBalanceAfter)} ${toAccount.currency}，不足以冲回；请先处理相关支出或调拨`);
         }
       }
       r.reversed={at:context.now,actor:context.actorName,reason};

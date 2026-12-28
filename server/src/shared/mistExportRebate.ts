@@ -1342,6 +1342,8 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       const claim = claimOf(s, p.id);
       if (claim.state === 'withdrawn' || claim.state === 'received') fail(claim.state === 'withdrawn' ? '申报已撤回' : '该申报已到账结清', 'PRECONDITION');
       const receiptId = text(p.receiptId, '到账流水'), receipt = root.receipts.find(r => r.id === receiptId) || fail('到账流水不存在', 'NOT_FOUND');
+      const closedAcc = receipt.accountId ? root.bankAccounts?.find(a => a.id === receipt.accountId && a.closed) : undefined;
+      if (closedAcc) fail(`银行账户 ${closedAcc.code} 已销户，不能用于退税到账勾稽；如需办理请先恢复该账户`, 'PRECONDITION');
       const lcLink = lcReceiptLinkedTo(root, receipt.id);
       if (lcLink) fail('该到账流水已关联信用证交单，不能用于出口退税到账', 'PRECONDITION');
       if (receipt.currency !== 'CNY') fail('退税款为人民币，请选择人民币到账流水');
@@ -1372,6 +1374,8 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       if (entry.reversed) fail('该到账勾稽已冲回', 'PRECONDITION');
       const reason = text(p.reason, '冲回原因', true, 500);
       const receipt = root.receipts.find(r => r.id === entry.receiptId);
+      const closedAcc = receipt?.accountId ? root.bankAccounts?.find(a => a.id === receipt.accountId && a.closed) : undefined;
+      if (closedAcc) fail(`银行账户 ${closedAcc.code} 已销户，不能冲回该账户的退税到账勾稽；如需冲回请先恢复该账户`, 'PRECONDITION');
       let nextReceiptState: { remaining: number; state: NonNullable<typeof receipt>['state'] } | undefined;
       if (receipt) {
         // 先纯计算校验（排除待冲回 entry），全部通过后再原子写回，避免异常污染 entry.reversed 与 claim.state。

@@ -12,6 +12,8 @@ import { isCalendarDay, mistBusinessDate as platformBusinessDate } from './mistB
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
 import { creditDocumentFingerprint } from './mistCreditDocuments';
 import { customerReceiptUnappliedMinor } from './mistOrderFunding';
+import { rebateReceiptUsedMinor } from './mistExportRebate';
+import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
 
 export const CUSTOMER_STATEMENT_TEMPLATE_VERSION = 2 as const;
 export type StatementAgeBucket = 'not-due' | '1-30' | '31-60' | '61-90' | '90+' | 'unknown';
@@ -171,11 +173,29 @@ export function customerStatementContent(root: MistState, customerId: string, as
         }),
       }
     : root.platform;
+  const hasFutureRebateDelta = (root.exportRebate?.claims || []).some(cl =>
+    (cl.receipts || []).some(row => {
+      const recDay = row.at ? bizDay(row.at) : row.date;
+      return recDay > asOf || Boolean(row.reversed && bizDay(row.reversed.at) > asOf);
+    }),
+  );
+  const hasFutureRecoveryDelta = (root.platform?.claims || []).some(cl =>
+    (cl.coordination?.recoveries || []).some(rec =>
+      (rec.settlements || []).some(row => {
+        if (row.kind !== 'receipt') return false;
+        const recDay = row.at ? bizDay(row.at) : row.date;
+        return recDay > asOf || Boolean(row.reversed && bizDay(row.reversed.at) > asOf);
+      }),
+    ),
+  );
+  const asOfRebateState = asOfExportRebate !== undefined ? { ...root, exportRebate: asOfExportRebate } : root;
+  const asOfPlatformState = asOfPlatform !== root.platform ? { ...root, platform: asOfPlatform } : root;
+  const needsReceiptRecompute = ctx.hasFutureAllocDelta || hasFutureRebateDelta || hasFutureRecoveryDelta;
   const receiptView: MistState = {
     ...root,
-    ...(ctx.hasFutureAllocDelta
+    ...(ctx.hasFutureAllocDelta ? { allocations: ctx.effectiveAllocations } : {}),
+    ...(needsReceiptRecompute
       ? {
-          allocations: ctx.effectiveAllocations,
           receipts: root.receipts.map(r => {
             const liveAllocated = (root.allocations || [])
               .filter(a => a.receiptId === r.id)
@@ -183,8 +203,12 @@ export function customerStatementContent(root: MistState, customerId: string, as
             const asOfAllocated = ctx.effectiveAllocations
               .filter(a => a.receiptId === r.id)
               .reduce((n, a) => n + BigInt(mistAllocationReceiptMinor(a)), BigInt(0));
+            const liveRebate = BigInt(rebateReceiptUsedMinor(root, r.id));
+            const asOfRebate = BigInt(rebateReceiptUsedMinor(asOfRebateState, r.id));
+            const liveRecovery = BigInt(claimRecoveryReceiptUsedMinor(root, r.id));
+            const asOfRecovery = BigInt(claimRecoveryReceiptUsedMinor(asOfPlatformState, r.id));
             const amountBig = minorBig(r.amount);
-            let remBig = minorBig(r.remaining) + (liveAllocated - asOfAllocated);
+            let remBig = minorBig(r.remaining) + (liveAllocated - asOfAllocated) + (liveRebate - asOfRebate) + (liveRecovery - asOfRecovery);
             if (remBig < BigInt(0)) remBig = BigInt(0);
             if (remBig > amountBig) remBig = amountBig;
             return remBig === minorBig(r.remaining) ? r : { ...r, remaining: Number(remBig) / 100 };

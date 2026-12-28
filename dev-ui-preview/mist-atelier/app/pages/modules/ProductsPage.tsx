@@ -1,6 +1,6 @@
 import React from 'react';
 import { LoadingRows } from '../../PageLoading';
-import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessDate, businessNow } from '../../runtime/businessClock';
 import { BaseDataImportButton } from './BaseDataImport';
 import { useRouteDraft } from './useRouteDraft';
@@ -307,7 +307,7 @@ export function ProductPage() {
       description: uiText(marketLabels[r.category]),
       facts: [
         { label: '关键规格', value: uiText(productSpecSummary(r)) || uiText('未填写') },
-        { label: '颜色 / 单位', value: (r.color || '—') + ' / ' + (r.unit ? uiText(r.unit) : '—') },
+        { label: '颜色 / 单位', value: (r.color || '—') + ' / ' + (r.unit ? uiUnit(r.unit) : '—') },
         { label: '参考价', value: productPriceText(r) },
         { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
         { label: '供应商码', value: r.supplierCode || uiText('未填写') },
@@ -348,7 +348,7 @@ export function ProductPage() {
         <KeyValue items={[
           { label: '成分', value: r.composition || uiText('未填写') },
           { label: '规格', value: r.specification || uiText('未填写') },
-          { label: '颜色 / 单位', value: [r.color, r.unit ? uiText(r.unit) : ''].filter(Boolean).join(' / ') || '—' },
+          { label: '颜色 / 单位', value: [r.color, r.unit ? uiUnit(r.unit) : ''].filter(Boolean).join(' / ') || '—' },
           { label: '参考成本', value: r.costMasked || !canReadCost ? uiText('已隐藏') : Number(r.cost) > 0 ? r.currency + ' ' + r.cost : uiText('待核实') },
           { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
           { label: '供应商编码', value: r.supplierCode || uiText('未填写') },

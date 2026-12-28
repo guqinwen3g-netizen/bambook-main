@@ -248,7 +248,9 @@ export function AdminAccounts() {
   }, [autoCreate, canAdminAccounts, !!data, openForm]);
   const [confirm, setConfirm] = React.useState<{ kind: 'disable' | 'enable' | 'reset' | 'reject'; account: AdminAccount } | null>(null), [reason, setReason] = React.useState('');
   const [decisionError, setDecisionError] = React.useState<NoticeText | null>(null);
-  React.useEffect(() => { setDecisionError(null); }, [confirm?.kind, confirm?.account.id]);
+  const openConfirm = (next: { kind: 'disable' | 'enable' | 'reset' | 'reject'; account: AdminAccount }) => { setReason(''); setDecisionError(null); setConfirm(next); };
+  const closeConfirm = () => { if (!busy && !submitLock.current) { setConfirm(null); setReason(''); setDecisionError(null); } };
+  React.useEffect(() => { setDecisionError(null); setReason(''); }, [confirm?.kind, confirm?.account.id]);
   const [temporary, setTemporary] = React.useState<{ name: string; password: string } | null>(null);
   const [invited, setInvited] = React.useState<{ name: string; email: string; invitation: AccountInvitation } | null>(null);
   const companyMode = !!session.user?.companyId;
@@ -515,16 +517,16 @@ export function AdminAccounts() {
       empty={<EmptyState title={uiText(data?.users.length ? '没有符合条件的账号' : '还没有公司账号')} action={(query||status)&&<Button variant="quiet" onClick={()=>{setQuery('');setStatus('');}}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} /></Card>
     <Drawer open={!!current && !form} onClose={() => setSelected(null)} title={current?.displayName ? <span>{current.displayName}</span> : ''} sub={current?.email ? <span>{current.email}</span> : undefined}
       footer={current && <>
-        {canAdminAccounts && current.status === 'pending' && <><Button variant="primary" data-ai-sensitive="false" onClick={() => openForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: normalizeFormDepartmentId(current.departmentId), roles: current.roleIds })}>{uiText("审批通过")}</Button><Button data-ai-sensitive="false" onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
-        {canAdminAccounts && current.status === 'active' && <><Button data-ai-sensitive="false" onClick={() => { const existingTeams = userTeamIds(current.id); const normalizedDepartmentId = normalizeFormDepartmentId(current.departmentId); const dept = normalizedDepartmentId ? data?.departments.find(d => d.id === normalizedDepartmentId) : undefined; openForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: normalizedDepartmentId, isDepartmentHead: !!dept && !!dept.parentId && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} disabled={current.identityEditable === false} title={current.identityEditable === false ? uiText('跨公司账号资料由本人或平台管理员维护。') : undefined} data-ai-sensitive="false" onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button variant="danger" disabled={self} data-ai-sensitive="false" onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
-        {canAdminAccounts && current.status === 'disabled' && <Button data-ai-sensitive="false" onClick={() => setConfirm({ kind: 'enable', account: current })}>{uiText("重新启用")}</Button>}
+        {canAdminAccounts && current.status === 'pending' && <><Button variant="primary" data-ai-sensitive="false" onClick={() => openForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: normalizeFormDepartmentId(current.departmentId), roles: current.roleIds })}>{uiText("审批通过")}</Button><Button data-ai-sensitive="false" onClick={() => openConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
+        {canAdminAccounts && current.status === 'active' && <><Button data-ai-sensitive="false" onClick={() => { const existingTeams = userTeamIds(current.id); const normalizedDepartmentId = normalizeFormDepartmentId(current.departmentId); const dept = normalizedDepartmentId ? data?.departments.find(d => d.id === normalizedDepartmentId) : undefined; openForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: normalizedDepartmentId, isDepartmentHead: !!dept && !!dept.parentId && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} disabled={current.identityEditable === false} title={current.identityEditable === false ? uiText('跨公司账号资料由本人或平台管理员维护。') : undefined} data-ai-sensitive="false" onClick={() => openConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button variant="danger" disabled={self} data-ai-sensitive="false" onClick={() => openConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
+        {canAdminAccounts && current.status === 'disabled' && <Button data-ai-sensitive="false" onClick={() => openConfirm({ kind: 'enable', account: current })}>{uiText("重新启用")}</Button>}
         {hrRead && current.status !== 'pending' && <Button data-ai-sensitive="false" onClick={() => go('hr', current.id, { section: 'people' })}>{uiText("员工档案")}</Button>}
       </>}>
       {current && <>
         <KeyValue items={[
           { label: '状态', value: uiText(ACCOUNT_STATUS[current.status]?.label ?? current.status) },
           { label: uiText('组织归属'), value: departmentDisplay(current) },
-          { label: '岗位', value: current.roleIds.map(roleName).join('、') || uiText('未设岗位') },
+          { label: '岗位', value: current.roleIds.length ? <span>{current.roleIds.map(roleName).join(listSep)}</span> : uiText('未设岗位') },
           { label: '生效数据视野', value: dataScopePreview({ role: data?.roles.find(r => r.id === current.roleIds[0]), userId: current.id, departmentName: current.department, departments: data?.departments ?? [], teamNames: (data?.teams ?? []).filter(t => t.status === 'active' && t.members.some(m => m.userId === current.id && !m.leftAt)).map(t => t.name) }) },
           { label: '创建时间', value: when(current.createdAt) },
           { label: '最近登录', value: when(current.lastLoginAt) },
@@ -570,10 +572,10 @@ export function AdminAccounts() {
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit(true)}>{uiText('确认指定')}</Button><Button disabled={busy} onClick={() => !busy && !submitLock.current && setConfirmInitialManager(false)}>{uiText('取消')}</Button></div>}>
       <KeyValue items={[{ label: '登录邮箱', value: form?.email }, { label: uiText('组织归属'), value: data?.departments.find(department => department.id === form?.departmentId)?.name || uiText('公司顶层') }]} />
     </Dialog>
-    <Dialog open={!!confirm} onClose={() => !busy && !submitLock.current && setConfirm(null)} tone={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'bad' : 'warn'}
+    <Dialog open={!!confirm} onClose={closeConfirm} tone={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'bad' : 'warn'}
       title={uiText(confirm ? { disable: '停用账号', enable: '重新启用账号', reset: '重置密码', reject: '拒绝注册申请' }[confirm.kind] : '')}
       description={confirm ? <span>{confirm.kind === 'disable' ? ui`${confirm.account.displayName} 将无法登录，已登录的会话随即失效；历史单据与小组记录保留。` : confirm.kind === 'enable' ? ui`${confirm.account.displayName} 可以再次登录，岗位与部门保持不变。` : confirm.kind === 'reset' ? ui`将为 ${confirm.account.displayName} 生成临时密码，只显示一次，请当面或经内部渠道转交，并提醒对方登录后在“设置 · 安全”中修改。` : ui`${confirm.account.displayName} 的申请将被拒绝，请写明原因。`}</span> : undefined}
-      footer={<div className="mist-row"><Button variant={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'danger' : 'primary'} loading={busy} disabled={confirm?.kind === 'reject' && !reason.trim()} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={() => !busy && !submitLock.current && setConfirm(null)}>{uiText("取消")}</Button></div>}>
+      footer={<div className="mist-row"><Button variant={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'danger' : 'primary'} loading={busy} disabled={confirm?.kind === 'reject' && !reason.trim()} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={closeConfirm}>{uiText("取消")}</Button></div>}>
       {decisionError && <Banner tone="bad" title={uiText("操作未完成")}>{renderNotice(decisionError)}</Banner>}
       {confirm?.kind === 'reject' && <Field label={uiText("拒绝原因")} required><TextArea aria-label={uiText("拒绝原因")} maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></Field>}
     </Dialog>
@@ -823,6 +825,8 @@ export function AdminAuditLog() {
   }, [clearPendingRevokes]);
   React.useLayoutEffect(() => {
     clearPendingRevokes();
+    setPage(0);
+    setTargetType('');
   }, [sessionKey, clearPendingRevokes]);
   // Keep actor names bound to the directory of the active session.
   const [directory, setDirectory] = React.useState<{ sessionKey: string; names: Record<string, string>; error?: NoticeText }>();

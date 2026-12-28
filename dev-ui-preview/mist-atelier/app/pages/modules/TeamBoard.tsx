@@ -1,6 +1,6 @@
 import { addToMapRounded } from '../../../../../server/src/shared/numericMap';
 import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import {businessNow} from '../../runtime/businessClock';
+import { businessNow, safeBusinessDate } from '../../runtime/businessClock';
 /** 全景看板 · 团队：业务主管看下属名下在手的事，并对具体订单 / 客户 / 开发案 / 发票督办。 */
 import React from 'react';
 import { AlertTriangle, Archive, BellRing, ChevronLeft, ChevronRight, ClipboardList, Copy, Download, Package, Receipt, Ship, Users, Wallet } from 'lucide-react';
@@ -247,7 +247,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
           </div>
         </DetailBlock>}
         {row.dormant.length > 0 && <DetailBlock title={ui`久未跟进客户 · ${row.dormant.length}`}>
-          <div className="mist-col">{sliceList('dormant', row.dormant).map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink><span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${c.lastAt.slice(0, 10)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id, customerId: c.id }, label: ui`客户 ${c.name}`, title: clampNudgeTitle(isEn ? `Client ${c.name}: follow up & log notes` : ui`跟进客户 ${c.name}，登记跟进记录`) })}</span></div>)}{renderOverflow('dormant', row.dormant.length)}</div>
+          <div className="mist-col">{sliceList('dormant', row.dormant).map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink><span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${safeBusinessDate(c.lastAt)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id, customerId: c.id }, label: ui`客户 ${c.name}`, title: clampNudgeTitle(isEn ? `Client ${c.name}: follow up & log notes` : ui`跟进客户 ${c.name}，登记跟进记录`) })}</span></div>)}{renderOverflow('dormant', row.dormant.length)}</div>
         </DetailBlock>}
         {row.opportunities.length > 0 && <DetailBlock title={ui`进行中商机 · ${row.opportunities.length}`}>
           <div className="mist-col">{sliceList('opportunities', row.opportunities).map(o => <div key={o.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{o.name}</span><Pill tone={o.overdue ? 'warn' : 'neutral'}>{o.due ? ui`预计 ${o.due}` : uiText('未定预计日期')}</Pill></div>)}{renderOverflow('opportunities', row.opportunities.length)}</div>

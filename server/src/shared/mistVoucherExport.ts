@@ -8,7 +8,7 @@
 import { MistCommandError, WRITEOFF_LABEL, isCreditApplicationActive, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistInvoice, MistState } from './mistWorkspace';
 import { domesticInvoiceTaxSplit, splitDomesticCumulative } from './mistDomesticTrade';
-import { FX_REVAL_KIND_LABEL, fxCnyMinor, fxPrevMonth, readFxPeriodRates, readFxRevaluations, type FxRevalLine, type FxRevalLineKind } from './mistFxRates';
+import { FX_REVAL_KIND_LABEL, fxCnyMinor, fxPrevMonth, mistInvoiceDate, readFxPeriodRates, readFxRevaluations, type FxRevalLine, type FxRevalLineKind } from './mistFxRates';
 import { mistBusinessDate } from './mistBusinessClock';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
@@ -105,7 +105,8 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     out.push({ date, no, summary, account: cr[0], accountName: cr[1], currency: 'CNY', amount: value, rate: 1, debit: null, credit: value, source });
   };
   for (const i of root.invoices || []) {
-    if (i.voidedAt || i.opening || i.financeStatus === 'pending' || i.financeStatus === 'rejected' || !inMonth(i.issuedAt)) continue;
+    const invDate = mistInvoiceDate(root, i);
+    if (i.voidedAt || i.opening || i.financeStatus === 'pending' || i.financeStatus === 'rejected' || !inMonth(invDate)) continue;
     const totalMinor = mistMoneyMinor(i.amount);
     let taxMinor = 0;
     if (i.invoiceKind === 'domestic_vat') {
@@ -141,13 +142,13 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       const taxCnyMinor = fxText ? fxCnyMinor(taxMinor, fxText) : null;
       const netMinor = totalMinor - taxMinor;
       const netCnyMinor = totalCnyMinor !== null && taxCnyMinor !== null ? totalCnyMinor - taxCnyMinor : null;
-      out.push({ date: i.issuedAt!, no, summary, account: ACCOUNTS.receivable[0], accountName: ACCOUNTS.receivable[1], currency: i.currency, amount: r2(totalMinor / 100), rate: fx, debit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, credit: null, source: i.code });
+      out.push({ date: invDate, no, summary, account: ACCOUNTS.receivable[0], accountName: ACCOUNTS.receivable[1], currency: i.currency, amount: r2(totalMinor / 100), rate: fx, debit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, credit: null, source: i.code });
       if (netMinor > 0) {
-        out.push({ date: i.issuedAt!, no, summary, account: ACCOUNTS.revenue[0], accountName: ACCOUNTS.revenue[1], currency: i.currency, amount: r2(netMinor / 100), rate: fx, debit: null, credit: netCnyMinor !== null ? r2(netCnyMinor / 100) : null, source: i.code });
+        out.push({ date: invDate, no, summary, account: ACCOUNTS.revenue[0], accountName: ACCOUNTS.revenue[1], currency: i.currency, amount: r2(netMinor / 100), rate: fx, debit: null, credit: netCnyMinor !== null ? r2(netCnyMinor / 100) : null, source: i.code });
       }
-      out.push({ date: i.issuedAt!, no, summary: `${summary} 销项税`, account: ACCOUNTS.outputVat[0], accountName: ACCOUNTS.outputVat[1], currency: i.currency, amount: r2(taxMinor / 100), rate: fx, debit: null, credit: taxCnyMinor !== null ? r2(taxCnyMinor / 100) : null, source: i.code });
+      out.push({ date: invDate, no, summary: `${summary} 销项税`, account: ACCOUNTS.outputVat[0], accountName: ACCOUNTS.outputVat[1], currency: i.currency, amount: r2(taxMinor / 100), rate: fx, debit: null, credit: taxCnyMinor !== null ? r2(taxCnyMinor / 100) : null, source: i.code });
     } else {
-      pair(i.issuedAt!, summary, i.currency, i.amount, ACCOUNTS.receivable, ACCOUNTS.revenue, i.code);
+      pair(invDate, summary, i.currency, i.amount, ACCOUNTS.receivable, ACCOUNTS.revenue, i.code);
     }
   }
   const invoicesById = new Map((root.invoices || []).map(i => [i.id, i]));

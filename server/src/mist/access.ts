@@ -867,6 +867,40 @@ export function stripApprovalMarginDetails<T>(approval: T): T {
   }
   return next as T;
 }
+const sanitizePricingTrialFabricDetail = (value: string): string => {
+  const parts = value.split('；');
+  const out: string[] = [];
+  let inReview = false;
+  for (const part of parts) {
+    if (part.startsWith('净成本 ')) {
+      inReview = false;
+      out.push('净成本 已隐藏');
+      continue;
+    }
+    if (part.startsWith('依据：')) {
+      inReview = false;
+      out.push('依据：已隐藏');
+      continue;
+    }
+    if (part.startsWith('偏离理由：')) {
+      inReview = false;
+      out.push(part);
+      continue;
+    }
+    if (part.startsWith('需人工复核：')) {
+      inReview = true;
+      out.push('需人工复核：' + sanitizeFabricReviewReason(part.slice('需人工复核：'.length)));
+      continue;
+    }
+    if (inReview) {
+      out.push(sanitizeFabricReviewReason(part));
+      continue;
+    }
+    out.push(part);
+  }
+  return out.join('；');
+};
+
 export function projectReviewTask(rawState: MistState, task: MistReviewTask, actor: TokenPayload): MistReviewTask {
   let details = Array.isArray(task.details) ? task.details.map(d => ({ ...d })) : [];
   let decision = task.decision ? { ...task.decision } : undefined;
@@ -884,6 +918,8 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
           if (d.label === '需人工复核' && typeof value === 'string' && !canReadFabricCost(actor)) {
             value = value.replace(/^(第 \d+ 行 · [^：]+：)(.+)$/, (_, prefix: string, body: string) =>
               prefix + body.split('；').map(sanitizeFabricReviewReason).join('；'));
+          } else if (d.label.startsWith('定价试算') && typeof value === 'string' && !canReadFabricCost(actor)) {
+            value = sanitizePricingTrialFabricDetail(value);
           }
           return { ...d, value };
         });
@@ -896,6 +932,9 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
             value: d.value.replace(/^(第 \d+ 行 · [^：]+：)(.+)$/, (_, prefix: string, body: string) =>
               prefix + body.split('；').map(sanitizeFabricReviewReason).join('；')),
           };
+        }
+        if (d.label.startsWith('定价试算') && typeof d.value === 'string') {
+          return { ...d, value: sanitizePricingTrialFabricDetail(d.value) };
         }
         return d;
       });

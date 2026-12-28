@@ -52,15 +52,15 @@ const MEDIUM_RISK = ['email.move', 'email.bulk', 'email.template.save', 'email.s
   'order.fabric.allocate',
   // 资金前缀或动词规则的例外（2026-11-02 复核裁定）：只生成文件、登记资料、提交复核、排计划或撤回本人申请，不付款、不核销、不审批。
   // Phase 1B 红队加固：finance.importReceipts 批量写入收款流水账，移除中风险降级以强制走 ai:write:high + 密码复验。
-  'finance.statement.generate', 'lc.files', 'lc.save', 'rebate.claim.file', 'rebate.rate.save',
-  'payable.request.submit', 'payable.payment.plan', 'payable.plan.register', 'payable.bill.classify', 'payable.bill.link',
+  'finance.statement.generate', 'lc.files', 'lc.save', 'rebate.claim.file',
+  'payable.request.submit', 'payable.payment.plan', 'payable.plan.register', 'payable.bill.link',
   'payable.plan.cancel', 'payable.purchase.cancel', 'payable.request.cancel', 'payable.settlement.cancel',
   // platform.invoice.save / issue 不在 Agent 命令目录（gen-mist-command-catalog.mjs#AGENT_EXCLUDED_COMMANDS），不再登记风险档；若被调用按前缀规则为高。
   'order.internal.reverseCheck', 'fulfillment.procurement.rejectReceived', 'fulfillment.procurement.return.reverse', 'fulfillment.customs.classify.void'];
 export const AGENT_COMMAND_RISK: Readonly<Record<string, AgentCommandRisk>> = Object.freeze({ ...Object.fromEntries(LOW_RISK.map(t => [t, 'low' as const])), ...Object.fromEntries(MEDIUM_RISK.map(t => [t, 'medium' as const])) });
 /** 资金、账务、收款账户（付款 / 收款 / 开票 / 信用证 / 退税 / 汇率 / 期初）及权限、组织、价格参数、全公司面料核价基线类。 */
 export const HIGH_RISK_PREFIXES: readonly string[] = ['payable.', 'finance.', 'funding.', 'fxrate.', 'lc.', 'rebate.', 'opening.', 'platform.credit.', 'platform.invoice.', 'platform.claim.recovery.', 'market.supplier.bank.',
-  'settings.', 'member.', 'teamScope.', 'handover.', 'platform.employee.', 'platform.pricingParams.', 'platform.fabricCost.material.', 'platform.fabricCost.standard.'];
+  'settings.', 'member.', 'teamScope.', 'handover.', 'seal.', 'platform.employee.', 'platform.pricingParams.', 'platform.fabricCost.material.', 'platform.fabricCost.standard.'];
 /**
  * 规则前缀与动词以外的高风险命令：费用转应付、开发费对客开票、报价最低毛利率；
  * 以及审批 / 放行类确认与索赔赔付、报废处置、放弃追偿、邮箱成员与发信凭据（2026-11-02 复核裁定）。
@@ -85,7 +85,9 @@ export const HIGH_RISK_COMMANDS: ReadonlySet<string> = new Set(['cost.expense.pa
   // Phase 1B 红队加固：对客开具收费样发票 / 签发正式商业发票（自动入应收账）/ 冻结客户出运 / 停用供应商（须 ai:write:high + 密码复验）。
   'sample.request.invoice', 'fulfillment.documents.issue', 'market.relation.hold', 'market.supplier.status',
   // Wave U2 安全加固：不可逆离港扣库、仓库出库交运、报关改单/退关与免审批直接结案订单条目均须 ai:write:high + 密码复验。
-  'fulfillment.shipments.depart', 'fulfillment.shipments.warehouseIssue', 'fulfillment.customs.amend', 'order.governance.closeLine']);
+  'fulfillment.shipments.depart', 'fulfillment.shipments.warehouseIssue', 'fulfillment.customs.amend', 'order.governance.closeLine',
+  // Wave V2 安全加固：拆分/合并正式订单重写合同金额行（连同移除 MEDIUM_RISK 的 payable.bill.classify 与 rebate.rate.save 及 seal.* 前缀）均须 ai:write:high + 密码复验。
+  'order.split', 'order.merge']);
 /** 审批、决定、驳回、减免、核销、放行、冲销、作废、退款、结清、分配、对账、清除。 */
 export const HIGH_RISK_VERB = /(^|\.)(approve|decide|reject|waive|writeoff|release|reverse|void|refund|settle|allocate|reconcile|purge)/i;
 export const agentCommandRisk = (type: string | undefined): AgentCommandRisk => {

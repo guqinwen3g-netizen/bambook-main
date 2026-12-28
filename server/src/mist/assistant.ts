@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { maskExplicitQuotationCostText, maskQuotationCostText } from './access';
+import { maskExplicitQuotationCostText, maskQuotationCostText, projectReviewTask } from './access';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
@@ -1859,7 +1859,8 @@ function collectScopedPendingReviews(state: MistState, actor: TokenPayload): Sco
     const isReviewer = Boolean(task.reviewerIds.includes(actor.userId) && hasScope(actor, task.requiredPermission as any));
     const isRequester = task.requesterId === actor.userId;
     if (!isReviewer && !isRequester && !isAdminOrOwner) continue;
-    const safeDetails = (task.details ?? [])
+    const projectedTask = projectReviewTask(state, task, actor);
+    const safeDetails = (projectedTask.details ?? [])
       .filter(d => canViewProfit || !isSensitiveMarginDetail(d))
       .map(d => {
         const label = String(d.label ?? '');
@@ -1870,10 +1871,10 @@ function collectScopedPendingReviews(state: MistState, actor: TokenPayload): Sco
         return { label, value };
       });
     scoped.push({
-      task,
+      task: projectedTask,
       isReviewer,
       isRequester,
-      isPrimaryReviewer: isReviewer && task.reviewerIds[0] === actor.userId,
+      isPrimaryReviewer: isReviewer && projectedTask.reviewerIds[0] === actor.userId,
       safeDetails,
     });
   }

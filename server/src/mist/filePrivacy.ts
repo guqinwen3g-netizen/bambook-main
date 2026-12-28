@@ -92,9 +92,12 @@ export function quotationCostFileIds(state: MistState): Set<string> {
   return new Set(
     (state.market?.quotations || []).flatMap(q => {
       const publicIds = new Set((q.fileIds || []).filter(Boolean));
-      return (q.costingSnapshots || [])
-        .flatMap(snap => snap.input?.fileIds || [])
-        .filter(id => Boolean(id) && !publicIds.has(id));
+      const ids = [
+        ...(q.costingSnapshots || []).flatMap(snap => snap.input?.fileIds || []),
+        ...(q.approval?.fileIds || []),
+        ...(q.approvalHistory || []).flatMap(a => a.fileIds || []),
+      ];
+      return ids.filter(id => Boolean(id) && !publicIds.has(id));
     }),
   );
 }

@@ -203,8 +203,13 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   const save = async () => {
     if (locked || working.current) return;
     const normalized = Object.fromEntries(KEYS.map(key => [key, values[key].trim()])) as Required<MistCompanyProfile>; normalized.defaultCurrency = normalized.defaultCurrency.toUpperCase();
+    const focusProfileField = (key: string) => {
+      const node = host.current?.querySelector<HTMLElement>(`[data-profile-field="${key}"]`);
+      const target = node && (node.matches('input,textarea,select') ? node : node.querySelector<HTMLElement>('input,textarea,select'));
+      if (target) { target.focus(); target.scrollIntoView?.({ block: 'center' }); }
+    };
     const invalid = validateCompanyProfile(normalized);
-    if (invalid) { setProblem(invalid); const target = invalid.key && host.current?.querySelector<HTMLInputElement>(`input[aria-label="${label(invalid.key)}"]`); if (target) { target.focus(); target.scrollIntoView?.({ block: 'center' }); } return; }
+    if (invalid) { setProblem(invalid); if (invalid.key) focusProfileField(invalid.key); return; }
     const changed = KEYS.filter(key => dirty.current.has(key) && normalized[key] !== (stored?.[key] ?? ''));
     if (!changed.length) {
       dirty.current.clear();
@@ -217,8 +222,7 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     const trimmedReason = bankChangeReason.trim();
     if (bankModified && !trimmedReason) {
       setProblem({ key: 'bankChangeReason', message: '修改银行信息须填写变更原因' });
-      const target = host.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="银行信息变更原因"]');
-      if (target) { target.focus(); target.scrollIntoView?.({ block: 'center' }); }
+      focusProfileField('bankChangeReason');
       return;
     }
     if (bankModified && trimmedReason.length > 500) {
@@ -269,8 +273,8 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     const guideKey = fieldGuideKeys[f.key];
     return <Field key={f.key} label={uiText(f.label)} hint={uiText(problem?.key === f.key ? undefined : f.hint)} error={problem?.key === f.key ? problem.message : undefined}>
       {f.key === 'defaultCurrency'
-        ? <OptionInput ariaLabel={f.label} strict options={CURRENCIES} value={values[f.key]} disabled={locked} onChange={value => edit(f.key, value)} />
-        : <TextInput aria-label={uiText(f.label)} type={f.type} value={values[f.key]} disabled={locked} data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText(f.label) : undefined} className={f.key === 'swift' || f.key === 'bankAccount' ? 'mist-mono' : undefined} onChange={event => edit(f.key, event.target.value)} />}
+        ? <div data-profile-field={f.key}><OptionInput ariaLabel={f.label} strict options={CURRENCIES} value={values[f.key]} disabled={locked} onChange={value => edit(f.key, value)} /></div>
+        : <TextInput data-profile-field={f.key} aria-label={uiText(f.label)} type={f.type} value={values[f.key]} disabled={locked} data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText(f.label) : undefined} className={f.key === 'swift' || f.key === 'bankAccount' ? 'mist-mono' : undefined} onChange={event => edit(f.key, event.target.value)} />}
     </Field>;
   };
   const notices = empty || !stored?.legalName?.trim() || (problem && !problem.key);
@@ -290,6 +294,7 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
       {bankChanged && !member && <div style={{ marginTop: 12 }}>
         <Field label={uiText("银行信息变更原因")} required error={problem?.key === 'bankChangeReason' ? problem.message : undefined}>
           <TextArea
+            data-profile-field="bankChangeReason"
             aria-label={uiText("银行信息变更原因")}
             rows={2}
             maxLength={500}

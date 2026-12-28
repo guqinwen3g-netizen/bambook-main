@@ -52,7 +52,7 @@ function streamTailHoldLength(text: string): number {
   return hold;
 }
 
-export type PlatformTaskAbortReason = 'paused' | 'cancelled';
+export type PlatformTaskAbortReason = 'paused' | 'cancelled' | 'superseded';
 
 export type PlatformTaskStreamEvent =
   | { type: 'delta'; chunk: string }
@@ -319,6 +319,24 @@ class PlatformTaskStreamHub {
     this.statuses.delete(key);
     this.markTombstone(key, Date.now());
     this.emit(key, { type: 'done', state: reason });
+    return snapshot.length;
+  }
+
+  /**
+   * 人类中途确认/拒绝提议替代正在跑的旧轮次时调用：
+   * 清空残留增量并中止本进程旧 worker 的 AbortController，但**不写墓碑、不关闭 SSE 订阅**，
+   * 让新唤醒的续跑轮次在同一条实时流上无缝续推。
+   */
+  supersede(key: string): number {
+    this.buffers.delete(key);
+    this.statuses.delete(key);
+    const handlers = this.abortListeners.get(key);
+    const snapshot = handlers ? Array.from(handlers) : [];
+    for (const fn of snapshot) {
+      try { fn('superseded'); } catch { /* 单个中止回调异常不影响其余回调 */ }
+    }
+    this.buffers.delete(key);
+    this.statuses.delete(key);
     return snapshot.length;
   }
 

@@ -148,7 +148,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const all = state ? readRfqs(state).filter(r => r.domain === domain && (!sourceLineId || r.lineId === sourceLineId)) : [];
   const sourceLine = state?.orderLines.find(line => line.id === sourceLineId);
   const label = (r: MistRfq) => state ? rfqSourceLabel(state,r) : '';
-  const devOptions = (state?.devs || []).filter(d => !d.closure && developmentDomain(d.values) === domain).map(d => ({ value: 'dev:' + d.id, label: `开发 ${d.code} · ${d.name}` }));
+  const devOptions = (state?.devs || []).filter(d => !d.closure && developmentDomain(d.values) === domain).map(d => ({ value: 'dev:' + d.id, label: ui`开发 ${d.code} · ${d.name}`, preserveLabel: true }));
   const rows = rfqLedgerRows(state,domain,needle,sourceLineId);
   const pageFilterKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${ws?.workspace?.id ?? ''}\0${domain}\0${sourceLineId ?? ''}\0${needle}`;
   const pagination = useTablePagination(rows.length, pageFilterKey);
@@ -156,7 +156,10 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const available = (state?.market.suppliers || []).filter(s => !productionSupplierUnavailableReason(s, day));
   const preset = presetSupplierId ? state?.market.suppliers.find(s => s.id === presetSupplierId) : undefined;
 
-  const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
+  const destinationPresets = [
+    ...[...new Set((state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name))].map(v => ({ value: v, label: v, preserveLabel: true })),
+    ...['直送加工厂', '工厂交货'].map(v => ({ value: v, label: v })),
+  ];
   const createSpec = (): ModuleEditorSpec => {
     const runLocked = captureRun();
     const defaultUnit = domain === 'garment' ? '件' : '米';
@@ -250,11 +253,11 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       if (runLocked.isCurrent() && saved?.result?.id) setPicked(saved.result.id);
     } };
   };
-  const invited = (r: MistRfq) => r.supplierIds.map(id => ({ value: id, label: state?.market.suppliers.find(s => s.id === id)?.name || id }));
+  const invited = (r: MistRfq) => r.supplierIds.map(id => ({ value: id, label: state?.market.suppliers.find(s => s.id === id)?.name || id, preserveLabel: true }));
   const quoteSpec = (r: MistRfq): ModuleEditorSpec => {
     const runLocked = captureRun();
     return {
-    title: '登记报价', submitLabel: '登记报价', description: `${r.code} · ${r.description} ${r.quantity} ${r.unit}，需求交期 ${r.due}`,
+    title: '登记报价', submitLabel: '登记报价', description: ui`${r.code} · ${r.description} ${r.quantity} ${uiUnit(r.unit)}，需求交期 ${r.due}`, preserveDescription: true,
     sections: [{id:'quote',label:'报价',fields:['supplierId','price','currency','moq']},{id:'delivery',label:'交付约定',fields:['promisedDue','terms','validUntil','note','files']}],
     fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('price', uiUnit(r.unit) ? `单价（每${uiUnit(r.unit)}）` : '单价', 'number'), choiceField('currency', '报价币种', CURRENCIES, true, true), field('moq', uiUnit(r.unit) ? ui`MOQ（${uiUnit(r.unit)}）` : 'MOQ', 'number', false), field('promisedDue', '承诺交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('validUntil', '报价有效期', 'date'), field('note', '备注', 'textarea', false),field('files','报价原件','files',false)],
     initialValues: { supplierId: '', price: '', currency: r.currency, moq: '', promisedDue: r.due, terms: '', validUntil: '', note: '', files: '' },
@@ -272,7 +275,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const awardSpec = (r: MistRfq, row: RfqComparisonRow): ModuleEditorSpec => {
     const runLocked = captureRun();
     const flags = state ? rfqAwardFlags(state, r, row.quote.id, day) : [];
-    return { title: `定标 ${row.quote.supplier}`, submitLabel: '定标并生成采购草稿', description: `${price(row.quote.price)} ${row.quote.currency}/${r.unit} · 承诺交期 ${row.quote.promisedDue} · ${row.quote.terms}${flags.length ? ` · ${flags.join('；')}` : ''}`,
+    return { title: ui`定标 ${row.quote.supplier}`, submitLabel: '定标并生成采购草稿', description: ui`${price(row.quote.price)} ${row.quote.currency}/${uiUnit(r.unit)} · 承诺交期 ${row.quote.promisedDue} · ${uiText(row.quote.terms)}${flags.length ? ` · ${flags.map(f => uiText(f)).join(uiText('；'))}` : ''}`, preserveDescription: true,
       fields: [field('reason', '定标理由', 'textarea', flags.length > 0)], initialValues: { reason: '' },
       submit: async v => { const saved = await runLocked({ type: 'rfq.award', payload: { id: r.id, quoteId: row.quote.id, reason: text(v, 'reason') } }) as { result?: { purchaseId?: string } } | undefined; if (runLocked.isCurrent() && saved?.result?.purchaseId) onPurchase(saved.result.purchaseId); } }; };
   const editSpec = (r: MistRfq): ModuleEditorSpec => {
@@ -347,7 +350,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
   const emailReason = closedReason || (!pendingSupplierRecords.length ? '无待报价供应商' : !pendingEmails.length ? '待报价供应商未填邮箱' : false);
   return <DetailBody data-rfq-detail={r.id} heading={<div><span className="mist-mono mist-muted">{r.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.description}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{RFQ_STATE_LABEL[r.state]}</Pill>{isOpen && r.deadline < day && <Pill tone="warn">{uiText("已过报价截止日")}</Pill>}</div>
-    {r.award && r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`} preserveTitle preserveText>{priceHidden ? uiText('已隐藏') : <>{typeof r.award.price === 'number' ? price(r.award.price) : r.award.price} {r.award.currency}/{uiText(r.unit)}</>}{r.award.flags.length ? ui`；${r.award.flags.map(f => uiText(f)).join(uiText('；'))}；理由：${r.award.reason}` : ''}</Banner>}
+    {r.award && r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`} preserveTitle preserveText>{priceHidden ? uiText('已隐藏') : <>{typeof r.award.price === 'number' ? price(r.award.price) : r.award.price} {r.award.currency}/{uiUnit(r.unit)}</>}{r.award.flags.length ? ui`；${r.award.flags.map(f => uiText(f)).join(uiText('；'))}；理由：${r.award.reason}` : ''}</Banner>}
     {r.award && !r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`} preserveTitle preserveText>{uiText("生成采购草稿 ")}<TextLink preserveLabel onClick={() => onPurchase(r.award!.purchaseId)}>{r.award.purchaseCode}</TextLink>{r.award.flags.length ? ui`；${r.award.flags.map(f => uiText(f)).join(uiText('；'))}；理由：${r.award.reason}` : ''}{uiText('。')}</Banner>}
     {r.cancelled && <Banner variant="status" tone="neutral" title={uiText("询价已取消")} preserveText>{r.cancelled.reason}</Banner>}
     {can && isOpen && <ActionBar busy={locked} actions={[
@@ -362,7 +365,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
     {!!r.changes?.length && <DetailBlock title={uiText('变更记录')}>{r.changes.map((c, i) => <div key={`${c.at}:${c.kind}:${i}`} className="mist-note">{safeBusinessDate(c.at)} · {c.actor} · {c.note}</div>)}</DetailBlock>}
     <Facts items={[
       { label: r.devId ? '来源开发案' : '来源条目', value: label },
-      { label: '需求', value: `${r.quantity} ${uiText(r.unit)} · ${uiText(purchaseContent(r))}` },
+      { label: '需求', value: `${r.quantity} ${uiUnit(r.unit)} · ${uiText(purchaseContent(r))}` },
       { label: '需求交期', value: r.due },
       { label: '交付地点', value: r.destination },
       { label: '报价截止', value: r.deadline },

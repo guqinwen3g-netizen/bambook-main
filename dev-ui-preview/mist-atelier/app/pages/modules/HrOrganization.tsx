@@ -397,7 +397,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     return e.contractEnd && e.contractEnd <= soon && !['Resigned', 'Terminated'].includes(e.employmentStatus);
   }).sort((a, b) => (a.contractEnd || '').localeCompare(b.contractEnd || ''));
   return <>
-    {part === 'people' && expiring.length > 0 && <Banner tone="warn" title={ui`劳动合同 30 天内到期 · ${expiring.length} 人`} preserveTitle>{expiring.slice(0, 6).map(e => <span key={e.userId} className="mist-row" style={{ gap: 6 }}><TextLink onClick={() => setOpen({ kind: 'person', id: e.userId })}>{e.displayName || e.employeeNo}</TextLink><span className={e.contractEnd! < today ? 'mist-tone-bad' : 'mist-note'}>{e.contractEnd}</span></span>)}</Banner>}
+    {part === 'people' && expiring.length > 0 && <Banner tone="warn" title={ui`劳动合同 30 天内到期 · ${expiring.length} 人`} preserveTitle>{expiring.slice(0, 6).map(e => <span key={e.userId} className="mist-row" style={{ gap: 6 }}><TextLink preserveLabel onClick={() => setOpen({ kind: 'person', id: e.userId })}>{e.displayName || e.employeeNo}</TextLink><span className={e.contractEnd! < today ? 'mist-tone-bad' : 'mist-note'}>{e.contractEnd}</span></span>)}</Banner>}
     <section className="mist-section">{part === 'org' ? <>
       <Toolbar right={<>{refresh}{canWrite && <Button variant="primary" icon={Plus} disabled={!data} title={uiText(!data ? '正在读取组织架构' : undefined)} data-ai-guide="hr.create-dept" data-ai-guide-label={uiText("新建部门")} onClick={() => openForm({ kind: 'dept', name: '', attributes: [],headId:'',originalHeadId:null })}>{uiText("新建部门")}</Button>}</>}>
         <span />
@@ -429,7 +429,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
           { key: 'members', header: '成员', width: '72px', align: 'right', render: t => t.memberCount },
         ]} /> : <EmptyState compact title={uiText("还没有小组")} />}
         <CardHeader title={uiText("人员")} />
-        {(data?.people ?? []).filter(p => p.departmentId === openDept.id).map(p => <p key={p.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" size="sm" onClick={() => setOpen({ kind: 'person', id: p.id })}>{p.displayName}</Button>{openDept.headId === p.id && <Pill tone="accent">{uiText("部门负责人")}</Pill>}<span className="mist-note">{[p.roles.join(listSep), teamNamesOf(p.id) || uiText('未入组'), p.status !== 'active' ? uiText(ACCOUNT_STATUS[p.status]?.label ?? p.status) : ''].filter(Boolean).join(' · ')}</span></p>)}
+        {(data?.people ?? []).filter(p => p.departmentId === openDept.id).map(p => <p key={p.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" size="sm" onClick={() => setOpen({ kind: 'person', id: p.id })}><span>{p.displayName}</span></Button>{openDept.headId === p.id && <Pill tone="accent">{uiText("部门负责人")}</Pill>}<span className="mist-note">{[p.roles.join(listSep), teamNamesOf(p.id) || uiText('未入组'), p.status !== 'active' ? uiText(ACCOUNT_STATUS[p.status]?.label ?? p.status) : ''].filter(Boolean).join(' · ')}</span></p>)}
       </>}
     </Drawer>
 

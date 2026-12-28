@@ -65,6 +65,7 @@ import {markTaskNoticeRead,waitTaskUntil,platformTaskUsage,agentDailyUsage,asser
 import {assertTaskBusinessRead,checkTaskCondition,type PlatformTaskScanCursor} from './agentTasks';
 import {prepareTaskCondition,taskConditionChanged} from './agentTaskConditions';
 import {BATCHABLE_SAFE_DRAFT_COMMANDS,newPlatformTaskStep,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan} from './platformTaskPlan';
+import { platformTaskStream } from './platformTaskStream';
 import {assertConnection,listConnections,getConnection,createConnection,changeConnection,type MakeAgentLease} from './agentConnections';
 import {ensurePersonalIdentity,personalIdentityId,assertPersonalVoiceAvailable,assertServiceLease,listIdentities,createIdentity,configureIdentity,issueServiceKey,revokeServiceKey,resolveServiceCredential,identityRecord,identityHistory,serviceActorFromIdentity,serviceCanManage,type MakeServiceCredential} from './agentIdentities';
 import { assertReceivingLease, receivingRecord, receivingView, setReceiving, claimReceiving, finishReceiving, blockReceiving, invalidateReceiving, dueReceiving, RECEIVE_LEASE_MS, RECEIVE_INTERVAL_MS, type MailSyncActor, type MailSyncLease, type ReceivingJob, receiveSource } from './mail/receiverRegistry';
@@ -3097,6 +3098,7 @@ export class MistRepository {
       const trackStored = (file: MistStoredFile): MistStoredFile => { storedBlobs.push(file); return file; };
       let purgedMailFiles: MistStoredFile[] = [];
       let platformTaskQueued=false;
+      let settledProposalTaskId:string|undefined;
       try { const response = await this.writeTransact(workspaceId, async db => {
         const permission = await permissionFor(db);
         const { actor, row } = await this.own(db, prior, workspaceId, permission, true, false, false, isAgentActor(prior) || !!confirmProposalId || input.command?.type === 'agent.proposal.reject');
@@ -3824,8 +3826,8 @@ export class MistRepository {
           await waitTaskForProposal(db,actor,prior.agentTaskLease,String(applied.result.id),input.requestId,Date.now(),{keepRunning:prior.agentExecutor==='platform'&&prior.agentTaskLease.draftBatchContinue===true,commandType:proposedType});
         }
         const rejectedTaskProposal=command.type==='agent.proposal.reject'?row.state.agentProposals?.find(p=>p.id===command.payload.id):undefined;
-        if(humanTaskProposal?.taskId)platformTaskQueued=await settleTaskProposal(db,actor,workspaceId,humanTaskProposal.taskId,humanTaskProposal.id,input.requestId,'confirmed',Date.now());
-        if(rejectedTaskProposal?.taskId)try{platformTaskQueued=await settleTaskProposal(db,actor,workspaceId,rejectedTaskProposal.taskId,rejectedTaskProposal.id,input.requestId,'rejected',Date.now());}catch(e){if(!(e instanceof MistApiError)||e.code!=='NOT_FOUND')throw e;}
+        if(humanTaskProposal?.taskId){platformTaskQueued=await settleTaskProposal(db,actor,workspaceId,humanTaskProposal.taskId,humanTaskProposal.id,input.requestId,'confirmed',Date.now());settledProposalTaskId=humanTaskProposal.taskId;}
+        if(rejectedTaskProposal?.taskId)try{platformTaskQueued=await settleTaskProposal(db,actor,workspaceId,rejectedTaskProposal.taskId,rejectedTaskProposal.id,input.requestId,'rejected',Date.now());settledProposalTaskId=rejectedTaskProposal.taskId;}catch(e){if(!(e instanceof MistApiError)||e.code!=='NOT_FOUND')throw e;}
         const previousEvents=new Set((row.state.events??[]).map((event:{id:string})=>event.id));
         for(const event of applied.state.events??[])if(!previousEvents.has(event.id))event.at=context.auditNow ?? context.now;
         if(upload&&input.claimId!==undefined)applied.result={...applied.result,claimId:input.claimId};
@@ -3899,6 +3901,7 @@ export class MistRepository {
       },prior.companyId);
         for (const file of purgedMailFiles) await this.files.remove(workspaceId, file).catch(() => undefined);
         if (input.command?.type && ['email.flag','email.move','email.bulk','email.state.retry'].includes(input.command.type)) this.mailStateWake?.();
+        if(settledProposalTaskId)platformTaskStream.supersede(`${workspaceId}:${settledProposalTaskId}`);
         if(platformTaskQueued)this.wakePlatformTasks();
         return response;
       } catch (error: any) {

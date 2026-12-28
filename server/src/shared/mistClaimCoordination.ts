@@ -258,6 +258,7 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
         if(receipt!.currency!==row.currency)fail('到账与工厂补偿币种不同');
         const account=root.bankAccounts?.find(item=>item.id===receipt!.accountId);
         if(!account||account.currency!==receipt!.currency)fail('请先将到账归属公司账户','PRECONDITION');
+        if(account.closed)fail(`银行账户 ${account.code} 已销户，不能用于工厂补偿到账对应；如需办理请先恢复该账户`,'PRECONDITION');
         if(receipt!.date>businessDay(c.now))fail('到账日期不能在未来');
         const normalized=(value:string)=>value.normalize('NFKC').replace(/\s+/g,'').toLowerCase();
         const samePayer=normalized(receipt!.payer)===normalized(row.supplierName),payerBasis=v.payerBasis===undefined?'':text(v.payerBasis,'付款方关系依据',false);
@@ -279,6 +280,11 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
       if(row.state==='Waived'||row.state==='Withdrawn')fail('追偿已结束，请核对原决定','PRECONDITION');
       const entry=row.settlements?.find(item=>item.id===text(v.settlementId,'落实记录'));
       if(!entry||entry.reversed)fail('落实记录不存在或已冲回','PRECONDITION');
+      if(entry.kind==='receipt'&&entry.receiptId){
+        const receipt=root.receipts.find(item=>item.id===entry.receiptId);
+        const closedAcc=receipt?.accountId?root.bankAccounts?.find(item=>item.id===receipt.accountId&&item.closed):undefined;
+        if(closedAcc)fail(`银行账户 ${closedAcc.code} 已销户，不能冲回该账户的工厂补偿对应；如需冲回请先恢复该账户`,'PRECONDITION');
+      }
       const reason=text(v.reason,'冲回原因');entry!.reversed={at:c.now,by:c.actorName,byId,reason};
       const remaining=recoveryDeductedMinor(root,row.id)+recoveryOtherFulfilledMinor(row);row.state='Agreed';
       if(remaining){

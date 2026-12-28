@@ -1232,6 +1232,7 @@ export class MistPlatformTaskWorker{
         if(abort.signal.aborted)return;
         // These effects already acknowledge the frozen step inside their own durable transaction.
         if(result?.status==='awaiting_confirmation'){
+          waitingProposalCount++;
           if(!draftBatchContinue){platformTaskStream.complete(streamKey);return;}
           continue;
         }
@@ -1249,14 +1250,22 @@ export class MistPlatformTaskWorker{
       stopped=true;
       clearInterval(pulse);
       const controlAbort=isTaskControlAbort(abort.signal.reason)?abort.signal.reason.reason:undefined;
-      if(controlAbort){
+      if(controlAbort==='superseded'){
+        // 旧轮次被人类中途确认/拒绝提议替代：不发 done/不写墓碑，保留 SSE 连接供新轮次无缝续推。
+      }else if(controlAbort){
         platformTaskStream.complete(streamKey,controlAbort);
       }else if(!this.enabled){
         // 进程优雅停机：释放租约回 queued，不发 done/写墓碑，交由 platformTaskStream.closeAll() 通知前端无感重连。
         if(actor)await this.repository.releasePlatformTask(actor,issue).catch(()=>{});
       }else{
-        const releasedState=actor?await this.repository.releasePlatformTask(actor,issue).catch(()=>undefined):undefined;
-        if(releasedState==='queued'){
+        let leaseLost=false;
+        const releasedState=actor?await this.repository.releasePlatformTask(actor,issue).catch((err:unknown)=>{
+          if(isDefinitiveLeaseFailure(err))leaseLost=true;
+          return undefined;
+        }):undefined;
+        if(leaseLost||!actor){
+          // 租约已被新轮次接管或本轮未成功占锁：严禁覆盖或墓碑化当前活跃 SSE 流。
+        }else if(releasedState==='queued'){
           // 可重试瞬时故障已放回 queued：保留 SSE 订阅不断开且不写 60s 墓碑，仅重置残缺流缓冲并推送重试状态。
           platformTaskStream.clear(streamKey);
           if(issue){
