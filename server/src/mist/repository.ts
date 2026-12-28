@@ -299,9 +299,33 @@ const overlapping = (a: string[], b: string[]) => { for (let i = 0; i < Math.min
 function erpReadKeys(state: MistState, command: MistCommand | undefined): string[][] {
   if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object') return [];
   const p = command.payload as Record<string, any>;
-  if (command.type === 'fulfillment.claimInventory.repair.dispatch') {
+  if (command.type === 'fulfillment.claimInventory.repair.dispatch' || command.type === 'fulfillment.claimInventory.repair.record') {
     const keys: string[][] = [['k:market', 'k:relations']];
     if (typeof p.supplierId === 'string' && p.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + p.supplierId]);
+    return keys;
+  }
+  if (command.type === 'cost.expense.register') {
+    const keys: string[][] = [];
+    if (p.scope === 'shipment') {
+      keys.push(['k:fulfillment', 'k:packing']);
+      const sid = typeof p.shipmentId === 'string' ? p.shipmentId : '';
+      if (sid) {
+        keys.push(['k:fulfillment', 'k:shipments', 'i:' + sid]);
+        for (const pk of state.fulfillment?.packing || []) {
+          if (pk.shipmentId === sid) keys.push(['k:fulfillment', 'k:packing', 'i:' + pk.id]);
+        }
+        const sh = (state.fulfillment?.shipments || []).find(s => s.id === sid);
+        for (const sl of sh?.lines || []) {
+          keys.push(['k:orders', 'i:' + sl.orderId], ['k:orderLines', 'i:' + sl.lineId]);
+        }
+      }
+    } else if (Array.isArray(p.orderIds)) {
+      const orderIds = new Set<string>(p.orderIds.filter((x: unknown): x is string => typeof x === 'string' && !!x));
+      for (const oid of orderIds) keys.push(['k:orders', 'i:' + oid]);
+      for (const ol of state.orderLines || []) {
+        if (orderIds.has(ol.orderId)) keys.push(['k:orderLines', 'i:' + ol.id]);
+      }
+    }
     return keys;
   }
   if (command.type === 'payable.request.submit') {

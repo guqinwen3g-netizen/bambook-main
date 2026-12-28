@@ -6,6 +6,7 @@ import { FormFooter,
   Banner, Button, Card, EmptyState, Field, FormGrid, FormSection, KeyValue, MistPage,
   PageHeader, Pill, Skeleton, TextInput, VerticalSteps, useToast,
 } from '../../../../../components/mist';
+import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import type { MistCompanyProfile, MistSettings } from '../../../../../server/src/shared/mistWorkspace';
 import { COMPANY_FIELDS, EMPTY_COMPANY, EXPORT_FIELDS } from '../CompanyProfileSection';
 import { useMistSession } from '../../runtime/auth';
@@ -81,6 +82,26 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const unsavedReleaseRef = React.useRef(unsaved.release);
   const unsavedRestoreRef = React.useRef(unsaved.restore);
   const [section, setSection] = React.useState('company');
+  const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
+  const aiChildGuardsRef = React.useRef<PageNavigationGuard[]>([]);
+  const registerAiChildGuard = React.useCallback((guard: PageNavigationGuard) => {
+    aiChildGuardsRef.current.push(guard);
+    const unregisterParent = parentRegisterGuard?.(guard);
+    return () => {
+      aiChildGuardsRef.current = aiChildGuardsRef.current.filter(g => g !== guard);
+      unregisterParent?.();
+    };
+  }, [parentRegisterGuard]);
+  const selectSection = React.useCallback((next: string) => {
+    if (next === section) return;
+    if (section === 'ai') {
+      for (let i = aiChildGuardsRef.current.length - 1; i >= 0; i--) {
+        const g = aiChildGuardsRef.current[i]!;
+        if (!g.isActive || g.isActive()) { g(() => setSection(next)); return; }
+      }
+    }
+    setSection(next);
+  }, [section]);
   const [error, setError] = React.useState<{ kind: 'validation' } | { kind: 'message'; text: string } | { kind: 'fallback'; key: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [draft, setDraft] = React.useState<{ scope: string; values: DraftValues }>(() => ({ scope, values: readDraft(workspace.state?.settings) }));
@@ -272,7 +293,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     {(errorMessage || workspace.error) && <FailureNotice title={uiText("资料尚未保存")} detail={errorMessage || workspace.error} retry={workspace.error && !busy ? () => void workspace.refresh() : undefined} retryLabel="重新读取" />}
     {workspace.pending && <Banner tone="warn" title={uiText("上一次保存结果待核对")} actions={<Button disabled={busy || workspace.saving} onClick={() => void recover()}>{uiText("核对原请求")}</Button>}>{uiText("输入已保留，核对完成后再继续保存。")}</Banner>}
     <div className="mist-wizard">
-      <VerticalSteps mode="page" current={section} onSelect={setSection} steps={[
+      <VerticalSteps mode="page" current={section} onSelect={selectSection} steps={[
         { id: 'company', label: '公司抬头', icon: Building2 },
         { id: 'export', label: '出口与收款', icon: Landmark },
         { id: 'workspace', label: '本公司', icon: FolderOpen },
@@ -304,7 +325,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
             ]} />
           </FormSection>}
         </>}
-        {section === 'ai' && <PlatformAiProvidersPanel sessionKey={session.sessionKey} />}
+        {section === 'ai' && <PageNavigationGuardContext.Provider value={registerAiChildGuard}><PlatformAiProvidersPanel sessionKey={session.sessionKey} /></PageNavigationGuardContext.Provider>}
         {section !== 'ai' && <FormFooter><span className="mist-note">{uiText(busy || workspace.saving ? '正在保存本地资料…' : '保存后应用于本机演示公司')}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={blocked} onClick={() => void save()}>{uiText("保存资料")}</Button></FormFooter>}
       </Card>
     </div>

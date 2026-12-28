@@ -5,6 +5,7 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../.
 /** 管理后台 · 账号：公司成员身份只在这里新建或经注册审批产生（2026-10-08 决定）；岗位即权限角色，每人一个岗位，岗位权限仅老板可调整（2026-10-16 起），审计只读。 */
 import React from 'react';
 import { Download, KeyRound, Pencil, Plus, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import { View } from '../../../../../types';
 import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, Mono, Pagination, Pill, Select, sortTableRows, TextArea, TextInput, Toolbar, useToast, type Column, type DataTableSort } from '../../../../../components/mist';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistSession } from '../../runtime/auth';
@@ -150,7 +151,7 @@ export function AdminAccounts() {
   const listSep = locale === 'en-US' ? ', ' : '、';
   const session = useMistSession(), workspace = useMistWorkspace(), toast = useToast(), { route, go } = useNav();
   const { data, loading, error, teamsError, load } = useDirectory();
-  const owner = session.hasRole('owner'), canAdminAccounts = session.hasPermission('users:admin'), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), hrWrite = session.hasPermission('hr:write');
+  const owner = session.hasRole('owner'), canAdminAccounts = session.hasPermission('users:admin'), canOpenHr = !session.canAccessView || session.canAccessView(View.HR), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), hrWrite = session.hasPermission('hr:write');
   const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('');
   const [selected, setSelected] = React.useState<string | null>(null), [form, setForm] = React.useState<Form | null>(null);
   const [initialFormSnapshot, setInitialFormSnapshot] = React.useState<string | null>(null);
@@ -531,7 +532,7 @@ export function AdminAccounts() {
         {canAdminAccounts && current.status === 'pending' && <><Button variant="primary" data-ai-sensitive="false" onClick={() => openForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: normalizeFormDepartmentId(current.departmentId), roles: current.roleIds })}>{uiText("审批通过")}</Button><Button data-ai-sensitive="false" onClick={() => openConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
         {canAdminAccounts && current.status === 'active' && <><Button data-ai-sensitive="false" onClick={() => { const existingTeams = userTeamIds(current.id); const normalizedDepartmentId = normalizeFormDepartmentId(current.departmentId); const dept = normalizedDepartmentId ? data?.departments.find(d => d.id === normalizedDepartmentId) : undefined; openForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: normalizedDepartmentId, isDepartmentHead: !!dept && !!dept.parentId && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} disabled={current.identityEditable === false} title={current.identityEditable === false ? uiText('跨公司账号资料由本人或平台管理员维护。') : undefined} data-ai-sensitive="false" onClick={() => openConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button variant="danger" disabled={self} data-ai-sensitive="false" onClick={() => openConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
         {canAdminAccounts && current.status === 'disabled' && <Button data-ai-sensitive="false" onClick={() => openConfirm({ kind: 'enable', account: current })}>{uiText("重新启用")}</Button>}
-        {hrRead && current.status !== 'pending' && <Button data-ai-sensitive="false" onClick={() => go('hr', current.id, { section: 'people' })}>{uiText("员工档案")}</Button>}
+        {hrRead && canOpenHr && current.status !== 'pending' && <Button data-ai-sensitive="false" onClick={() => go('hr', current.id, { section: 'people' })}>{uiText("员工档案")}</Button>}
       </>}>
       {current && <>
         <KeyValue items={[
@@ -568,7 +569,7 @@ export function AdminAccounts() {
             return <>
               <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => { const nextRole = data.roles.find(r => r.id === roles[0]); setForm({ ...form, roles, ...(roleLayer(nextRole) === 'company' ? { isDepartmentHead: false } : {}) }); }} /></Field>
               <Field label={uiText("任职部门")} required={!optionalDept} hint={uiText(departmentHintForRole(formRole))}>{deptOptions.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={optionalDept ? undefined : uiText("选择部门")} onChange={e => { const nextDeptId = e.target.value; const nextDept = data.departments.find(d => d.id === nextDeptId); setForm({ ...form, departmentId: nextDeptId, isDepartmentHead: !!nextDept && !!form.account?.id && nextDept.headId === form.account.id }); }} options={deptOptions} />
-                : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => unsaved.guard(() => go('hr', undefined, { section: 'org' }))}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
+                : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') && canOpenHr ? <Button size="sm" onClick={() => unsaved.guard(() => go('hr', undefined, { section: 'org' }))}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
               {canAssignDeptHead && <Field label={uiText("部门主管")} full hint={currentDeptHeadName ? ui`当前主管为「${currentDeptHeadName}」，勾选后将替换为本账号` : undefined}><Checkbox checked={form.isDepartmentHead} disabled={busy} label={ui`设为「${formDeptName}」部门主管（保留上方岗位，自动叠加本部门全视野与主管审批权限）`} preserveLabel onChange={isDepartmentHead => setForm({ ...form, isDepartmentHead })} /></Field>}
               {formRole && <Field label={uiText("生效数据视野")} full><div className="mist-note" style={{ paddingTop: 6 }}>{dataScopePreview({ role: formRole, userId: form.account?.id, departmentName: formDeptName, departments: data.departments, teamNames: formTeamNames, isDepartmentHead: canAssignDeptHead ? form.isDepartmentHead : undefined })}</div></Field>}
             </>;

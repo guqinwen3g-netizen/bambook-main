@@ -242,7 +242,7 @@ export function QuotationHistoryPage() {
                 go("quotations", quote.id, { section: "feedback" })
               }
             >{uiText("查看反馈及更正历史")}</Button>
-            {quote.convertedOrderId && (
+            {quote.convertedOrderId && (!session.canAccessView || session.canAccessView(View.Orders)) && (
               <Button
                 disabled={!order}
                 onClick={() => go("orders/detail", quote.convertedOrderId!)}

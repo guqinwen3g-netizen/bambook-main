@@ -186,7 +186,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     const same = state?.customers.find(c => c.name.trim().toLowerCase() === l.company.trim().toLowerCase());
     const snap = revLock.capture();
     return { title: `把 ${l.name} · ${l.company} 转入 CRM`, submitLabel: '转入 CRM', description: same ? `已有同名客户 ${same.name}，默认关联该客户，不重复建档。` : undefined,
-      initialValues: { customerId: same?.id || '', withOpportunity: true, title: `${l.company} · ${l.demand.slice(0, 24)}`, domain: /面料|米|码|fabric/i.test(l.demand) ? 'fabric' : 'garment', amount: l.estimatedValue || '0', currency: l.currency, expectedDate: new Date(dayNum(day) + 30 * 86400000).toISOString().slice(0, 10) },
+      initialValues: { customerId: same?.id || '', withOpportunity: true, title: `${l.company} · ${l.demand.slice(0, 24)}`, domain: /面料|米|码|fabric/i.test(l.demand) ? 'fabric' : 'garment', amount: l.estimatedValue || '0', currency: l.currency, expectedDate: Number.isFinite(dayNum(day)) ? new Date(dayNum(day) + 30 * 86400000).toISOString().slice(0, 10) : '' },
       fields: [{ key: 'customerId', label: '客户', type: 'select', options: [...(same ? [] : [{ value: '', label: `新建客户：${l.company}` }]), ...(state?.customers || []).map(c => ({ value: c.id, label: `${c.name} · ${c.code}` }))] },
         { key: 'withOpportunity', label: '同时建立商机', type: 'checkbox' }, { key: 'title', label: '商机名称' }, { key: 'domain', label: '业务板块', type: 'select', options: [{ value: 'garment', label: '成衣' }, { value: 'fabric', label: '面料' }] },
         { key: 'amount', label: '预计金额' }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true }, { key: 'expectedDate', label: '预计成交日', type: 'date' }],

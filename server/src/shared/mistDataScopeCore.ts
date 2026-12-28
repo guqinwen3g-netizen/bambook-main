@@ -754,7 +754,51 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
   if(['order.internal.receive','order.internal.reverseCheck'].includes(type)){const row=state.internalDeliveries?.find(d=>d.id===payload.id&&d.receiverId===actorId);return row?null:{path:'internalDeliveries',id:String(payload.id||'')};}
   if(type==='order.internal.send'){path='orders';id=payload.orderId;}
   if(['order.internal.cancel','order.internal.returnRejected'].includes(type)){path='internalDeliveries';id=payload.id;}
-  if (type.startsWith('finance.account.') || type.startsWith('finance.fx.') || type.startsWith('fxrate.')) return {path:'bankAccounts', id:'company-finance'};
+  if (
+    type.startsWith('finance.account.')
+    || type.startsWith('finance.fx.')
+    || type.startsWith('fxrate.')
+    || type.startsWith('finance.period.')
+    || type === 'finance.importReceipts'
+  ) return {path:'bankAccounts', id:'company-finance'};
+  if (type.startsWith('rebate.rate.')) return { path: 'exportRebate.claims', id: String(payload.id || 'company-rebate-rates') };
+  if (type === 'fulfillment.customs.classify.save' || type === 'fulfillment.customs.classify.void') {
+    return { path: 'fulfillment.customs', id: String(payload.id || 'company-customs-classifications') };
+  }
+  if (
+    type === 'platform.pricingParams.set'
+    || type === 'market.marginFloor.set'
+    || type.startsWith('platform.fabricCost.material.')
+    || type.startsWith('platform.fabricCost.standard.')
+  ) {
+    return { path: 'platform.pricing', id: String(payload.id || 'company-pricing-standards') };
+  }
+  if (type === 'email.template.save') return { path: 'bankAccounts', id: String(payload.id || 'company-email-templates') };
+  if (type === 'platform.employee.save') return { path: 'bankAccounts', id: String(payload.id || 'company-employees') };
+  if (type === 'opening.receivable.import' || type === 'opening.payable.import') {
+    return { path: 'invoices', id: 'company-opening-balance' };
+  }
+  if (type === 'market.product.fromVersion') {
+    const visible = scopedVisibility(state, scope, false);
+    if (typeof payload.devId === 'string' && payload.devId && !visible.get('devs')?.has(payload.devId)) {
+      return { path: 'devs', id: payload.devId };
+    }
+    if (typeof payload.versionId === 'string' && payload.versionId && !visible.get('versions')?.has(payload.versionId)) {
+      return { path: 'versions', id: payload.versionId };
+    }
+    return null;
+  }
+  if (type === 'market.product.save') {
+    const input = payload.input && typeof payload.input === 'object' ? payload.input : {};
+    const visible = scopedVisibility(state, scope, false);
+    if (typeof input.sourceDevId === 'string' && input.sourceDevId && !visible.get('devs')?.has(input.sourceDevId)) {
+      return { path: 'devs', id: input.sourceDevId };
+    }
+    if (typeof input.sourceVersionId === 'string' && input.sourceVersionId && !visible.get('versions')?.has(input.sourceVersionId)) {
+      return { path: 'versions', id: input.sourceVersionId };
+    }
+    return null;
+  }
   if (['fulfillment.customs.save', 'fulfillment.customs.amend', 'fulfillment.customs.items', 'fulfillment.customs.item.adjust', 'fulfillment.customs.reviewReplacement'].includes(type)) {
     const visible = scopedVisibility(state, scope, false);
     const existing = typeof payload.id === 'string' && payload.id ? (state.fulfillment?.customs ?? []).find((row: any) => row?.id === payload.id) : undefined;
@@ -934,10 +978,30 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
     return null;
   }
   if (['fulfillment.procurement.save', 'fulfillment.procurement.submit', 'fulfillment.procurement.withdraw', 'fulfillment.procurement.send', 'fulfillment.procurement.confirm', 'fulfillment.procurement.amend', 'fulfillment.procurement.document', 'fulfillment.procurement.delete', 'fulfillment.procurement.sendWarehouse', 'fulfillment.procurement.receive', 'fulfillment.materials.deliver'].includes(type)) {
+    const visible = scopedVisibility(state, scope, false);
+    if (type === 'fulfillment.procurement.save' && typeof payload.orderId === 'string' && payload.orderId && !visible.get('orders')?.has(payload.orderId)) {
+      return { path: 'orders', id: payload.orderId };
+    }
     if (typeof payload.id === 'string' && payload.id) {
-      const visible = scopedVisibility(state, scope, false);
       if (!isPurchaseGroupFullyOwned(state, visible, payload.id)) {
         return { path: 'fulfillment.purchases', id: payload.id };
+      }
+    }
+    return null;
+  }
+  if (type.startsWith('fulfillment.inventory.quarantine.')) {
+    const visible = scopedVisibility(state, scope, false);
+    if (typeof payload.returnId === 'string' && payload.returnId) {
+      if (!visible.get('fulfillment.stockMovements')?.has(payload.returnId)) {
+        return { path: 'fulfillment.stockMovements', id: payload.returnId };
+      }
+      const movement = (state.fulfillment?.stockMovements ?? []).find((row: any) => row?.id === payload.returnId);
+      if (!movement || !visible.get('fulfillment.stock')?.has(movement.stockId)) {
+        return { path: 'fulfillment.stock', id: String(movement?.stockId || payload.returnId) };
+      }
+      const stock = (state.fulfillment?.stock ?? []).find((row: any) => row?.id === movement.stockId);
+      if (stock?.purchaseId && !isPurchaseGroupFullyOwned(state, visible, stock.purchaseId)) {
+        return { path: 'fulfillment.purchases', id: stock.purchaseId };
       }
     }
     return null;
@@ -1433,7 +1497,10 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
     }
     return null;
   }
-  if (type.startsWith('fulfillment.claimInventory.') && type !== 'fulfillment.claimInventory.warehouse.save') {
+  if (type === 'fulfillment.claimInventory.warehouse.save') {
+    return { path: 'fulfillment.stock', id: String(payload.id || 'company-warehouses') };
+  }
+  if (type.startsWith('fulfillment.claimInventory.')) {
     const visible = scopedVisibility(state, scope, false);
     if (typeof payload.goodsId === 'string' && payload.goodsId) {
       const goods = (state.platform?.claimGoods ?? []).find((g: any) => g?.id === payload.goodsId);
@@ -1541,6 +1608,23 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
     }
     if (typeof payload.id === 'string' && payload.id && !visible.get('rfqs')?.has(payload.id)) {
       return { path: 'rfqs', id: payload.id };
+    }
+    return null;
+  }
+  if (type === 'crm.followUp.save') {
+    const link = payload.link;
+    if (link && typeof link === 'object' && typeof link.id === 'string' && link.id) {
+      const map: Record<string, ScopedCollection> = {
+        development: 'devs',
+        quotation: 'market.quotations',
+        order: 'orders',
+        opportunity: 'crm.opportunities',
+        invoice: 'invoices',
+      };
+      const linkPath = typeof link.kind === 'string' ? map[link.kind] : undefined;
+      if (linkPath && !scopedVisibility(state, scope, false).get(linkPath)?.has(link.id)) {
+        return { path: linkPath, id: link.id };
+      }
     }
     return null;
   }
@@ -1758,10 +1842,19 @@ export function scopedWriteViolation(before: MistState, after: MistState, scope:
           }
           return false;
         })();
+        const partialQuarantinePurchaseGroup = path === 'fulfillment.stockMovements' && (() => {
+          const bRow = left.find(row => rowKey(path, row) === id);
+          const aRow = right.find(row => rowKey(path, row) === id);
+          if (JSON.stringify(bRow?.quarantineDisposition ?? null) === JSON.stringify(aRow?.quarantineDisposition ?? null)) return false;
+          const stockId = aRow?.stockId ?? bRow?.stockId;
+          const stock = (after.fulfillment?.stock ?? before.fulfillment?.stock ?? []).find((s: any) => s?.id === stockId);
+          const purchaseId = stock?.purchaseId;
+          return Boolean(purchaseId) && !isPurchaseGroupFullyOwned(before, pre!, purchaseId!);
+        })();
         // Receiving recalculates both the source order's status and its display tone.
         const sourceStateOnly=path==='orders'&&(id===incoming?.sourceOrderId&&(!!incoming?.issueId||directRejected!==null)||id===internalIncoming?.sourceOrderId)&&(()=>{const a=structuredClone(left.find(row=>rowKey(path,row)===id)),b=structuredClone(right.find(row=>rowKey(path,row)===id));if(!a||!b)return false;delete a.state;delete b.state;delete a.tone;delete b.tone;return JSON.stringify(a)===JSON.stringify(b);})();
         const internalReceivingOnly=path==='internalDeliveries'&&id===internalIncoming?.deliveryId&&(()=>{const a=structuredClone(left.find(row=>rowKey(path,row)===id)),b=structuredClone(right.find(row=>rowKey(path,row)===id));if(!a||!b)return false;delete a.checks;delete b.checks;return JSON.stringify(a)===JSON.stringify(b);})();
-        if ((!pre.get(path)!.has(id) && !derivedOnly && !receivingOnly && !directReceivingOnly && !directPurchaseOnly && !sourceStateOnly && !internalReceivingOnly) || path === 'receipts' && partialReceipt(before, pre, id).partial || partialShipment || partialLinkedShipment || partialMovementShipment || partialLc || partialPurchaseGroup || partialReceiptPurchaseGroup || partialClaimReceipt || partialQcChargebackGroup || partialStockReservation || partialDomesticInvoiceShipment || partialExpenseShipment) return { path, id };
+        if ((!pre.get(path)!.has(id) && !derivedOnly && !receivingOnly && !directReceivingOnly && !directPurchaseOnly && !sourceStateOnly && !internalReceivingOnly) || path === 'receipts' && partialReceipt(before, pre, id).partial || partialShipment || partialLinkedShipment || partialMovementShipment || partialLc || partialPurchaseGroup || partialReceiptPurchaseGroup || partialClaimReceipt || partialQcChargebackGroup || partialStockReservation || partialDomesticInvoiceShipment || partialExpenseShipment || partialQuarantinePurchaseGroup) return { path, id };
       }
       else {
         post ??= scopedVisibility(after, scope, false);

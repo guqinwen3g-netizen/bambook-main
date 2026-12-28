@@ -47,7 +47,13 @@ function exactNonNegativeMinor(value: number): number {
   const minor = BigInt(whole) * 100n + BigInt(frac.slice(0, 2).padEnd(2, '0')) + carry;
   return minor <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(minor) : 0;
 }
-const addDays = (day: string, n: number) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+const addDays = (day: string, n: number) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(n)) return '';
+  const parsed = Date.parse(day + 'T00:00:00Z');
+  if (!Number.isFinite(parsed)) return '';
+  const next = new Date(parsed + Math.trunc(n) * 86400000);
+  return Number.isFinite(next.getTime()) ? next.toISOString().slice(0, 10) : '';
+};
 /** 不在主导航里的视图归到同组的主模块，保证侧栏数字加起来等于合计。 */
 const MODULE_ALIAS: Record<string, string> = { invoices: 'payment-vouchers' };
 export const mistWorkModule = (view: string | undefined) => {
@@ -296,7 +302,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       target: { view: 'shipments', id: shipment.id, detail: 'full' } });
   }
   if (canRead('payment-vouchers')) {
-    const requests = state.payables?.requests ?? [], since = new Date(Date.parse(today + 'T00:00:00Z') - FINANCE_RETURN_DAYS * 86400000).toISOString().slice(0, 10);
+    const requests = state.payables?.requests ?? [], since = addDays(today, -FINANCE_RETURN_DAYS);
     if(me&&canRead('procurement')&&can(PAYMENT_REQUEST_SCOPES.create)&&Array.isArray(state.payables?.bills)&&Array.isArray(f.purchases)){
       const contracts=new Map(f.purchases.map(purchase=>[purchase.id,purchase]));
       for(const bill of payableBills(state,today)){

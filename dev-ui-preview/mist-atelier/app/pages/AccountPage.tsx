@@ -1,5 +1,6 @@
 import React from 'react';
 import { History, Link2, LogOut, Palette, Shield, User } from 'lucide-react';
+import { View } from '../../../../types';
 import { Button, Card, FormSection, KeyValue, MistPage, PageHeader, SettingRow, VerticalSteps, useToast } from '../../../../components/mist';
 import { interfaceLocale, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { mapAuthErrorMessage } from '../../../../services/authService';
@@ -21,8 +22,9 @@ export function AccountPage() {
   const logoutBusyRef = React.useRef(false), switchBusyRef = React.useRef(false), mountedRef = React.useRef(true);
   React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const requested = nav?.route.section;
+  const canOpenAssistant = !session.canAccessView || session.canAccessView(View.Assistant);
   // 旧链接：长期 Agent 的任务已移入小竹页。
-  React.useEffect(()=>{if(requested==='agents')nav?.go('assistant',nav.route.id,{section:'tasks'});},[requested]);
+  React.useEffect(()=>{if(requested==='agents'&&canOpenAssistant)nav?.go('assistant',nav.route.id,{section:'tasks'});},[requested,canOpenAssistant,nav]);
   const section = requested === 'appearance' || requested === 'security' || ((requested === 'activity' || requested === 'connections') && workspace?.id) ? requested : 'profile';
   const user = session.user;
   if (!user) return null;

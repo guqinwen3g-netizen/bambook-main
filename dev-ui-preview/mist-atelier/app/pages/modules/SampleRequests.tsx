@@ -1,6 +1,7 @@
 /** ord19 / ord18：客户索样申请。业务员提单，样品间据单从库存寄出，收费的申请寄出后开具样品费发票交财务确认。 */
 import React from 'react';
 import { Ban, Pencil, Plus, Receipt, Send } from 'lucide-react';
+import { View } from '../../../../../types';
 import { Button, Card, DataTable, EmptyState, Facts, Mono, ObjectCell, Pagination, Pill, SearchField, sortTableRows, Timeline, Toolbar, Pipeline, type Column, type DataTableSort } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { readSampleRequests, sampleRequestSent, SAMPLE_REQUEST_STATE_LABEL, type MistSampleRequest } from '../../../../../server/src/shared/mistSampleRequests';
@@ -227,7 +228,7 @@ export function SampleRequests() {
     <ActionBar busy={locked} actions={[
       { label: '据单寄出', icon: Send, primary: true, onClick: () => openDialog(fulfillSpec(selected, state), 'room'), reason: room ? false : '需要样品间权限', hidden: selected.state !== 'open' },
       { label: '开具样品费', icon: Receipt, primary: true, onClick: () => openDialog(invoiceSpec(selected), 'can'), reason: can ? false : '需要样品办理权限', hidden: selected.state !== 'sent' || !selected.fee || hasActiveInvoice },
-      { label: '查看应收', icon: Receipt, onClick: () => invoice && go('invoices', invoice.id), hidden: !invoice || !session.hasPermission('invoices:read') },
+      { label: '查看应收', icon: Receipt, onClick: () => invoice && go('invoices', invoice.id), hidden: !invoice || !session.hasPermission('invoices:read') || (!!session.canAccessView && !session.canAccessView(View.Invoices)) },
       { label: '修改', icon: Pencil, onClick: () => editor.open(saveSpec(selected)), hidden: !can || selected.state !== 'open' || !!selected.shipments.length },
       { label: '取消申请', icon: Ban, onClick: () => openDialog(cancelSpec(selected), 'can'), hidden: !can || selected.state !== 'open' || !!selected.shipments.length },
     ]} />

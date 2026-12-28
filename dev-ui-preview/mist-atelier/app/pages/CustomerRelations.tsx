@@ -85,10 +85,12 @@ export function FollowUpPanel({ customer, state, can, compact, openSignal, onOpe
   const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${work.workspace?.id ?? ''}\0${customer.id}`;
   const renderedRevision = validRevision(work.workspace?.revision);
   const liveWorkRef = React.useRef(work);
-  React.useLayoutEffect(() => { liveWorkRef.current = work; }, [work]);
+  const canRef = React.useRef(can);
+  React.useLayoutEffect(() => { liveWorkRef.current = work; canRef.current = can; }, [work, can]);
   const lock = useRevisionLock(scopeKey, renderedRevision, () => { setDialog(null); });
   const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
     if (!lock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前上下文已切换，请重新操作');
+    if (!canRef.current) throw new Error('当前账号没有客户关系写权限');
     const runFn = liveWorkRef.current.run;
     const receipt = snap.expectedRevision !== undefined
       ? await runFn(command, { expectedRevision: snap.expectedRevision })
@@ -104,7 +106,7 @@ export function FollowUpPanel({ customer, state, can, compact, openSignal, onOpe
     fields: [field('method', '方式', 'select', true, Object.entries(CRM_METHOD_LABEL).map(([value, label]) => ({ value, label }))), field('at', '实际时间', 'datetime-local'), field('content', '跟进内容', 'textarea'), { ...field('nextDate', '下次跟进日', 'date', false), hint: '留空表示暂不安排' }, field('link', '关联对象', 'select', false, [{ value: '', label: '不关联' }, ...linkOptions(state, customer.id)])],
     initialValues: { method: 'call', at: localNow(), content: '', nextDate: '', link: '' },
     submit: v => runWithLock({ type: 'crm.followUp.save', payload: { customerId: customer.id, method: text(v, 'method') as CrmFollowUp['method'], content: text(v, 'content'), at: businessInputInstant(text(v, 'at')), nextDate: text(v, 'nextDate'), link: parseLink(text(v, 'link')) } }, snap) });
-  React.useEffect(() => { if (!can) setDialog(null); }, [can]);
+  React.useEffect(() => { if (!can && !work.saving) setDialog(null); }, [can, work.saving]);
   React.useEffect(() => {
     if (openSignal && openSignal !== lastSignal.current) {
       lastSignal.current = openSignal;
@@ -131,10 +133,12 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
   const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspace?.id ?? ''}\0${customer.id}`;
   const renderedRevision = validRevision(workspace?.revision);
   const liveWorkRef = React.useRef(work);
-  React.useLayoutEffect(() => { liveWorkRef.current = work; }, [work]);
+  const canRef = React.useRef(can);
+  React.useLayoutEffect(() => { liveWorkRef.current = work; canRef.current = can; }, [work, can]);
   const lock = useRevisionLock(scopeKey, renderedRevision, () => { setDialog(null); setPicked(null); });
   const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
     if (!lock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前上下文已切换，请重新操作');
+    if (!canRef.current) throw new Error('当前账号没有客户关系写权限');
     const runFn = liveWorkRef.current.run;
     const receipt = snap.expectedRevision !== undefined
       ? await runFn(command, { expectedRevision: snap.expectedRevision })
@@ -143,7 +147,7 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
     lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
     return receipt;
   };
-  React.useEffect(() => { if (!can) setDialog(null); }, [can]);
+  React.useEffect(() => { if (!can && !saving) setDialog(null); }, [can, saving]);
   const rows = state.crm.opportunities.filter(row => row.customerId === customer.id).sort((a, b) => Number(OPEN.includes(b.stage)) - Number(OPEN.includes(a.stage)) || a.expectedDate.localeCompare(b.expectedDate));
   const selected = rows.find(row => row.id === picked);
   const totals = openOpportunityTotals(rows);

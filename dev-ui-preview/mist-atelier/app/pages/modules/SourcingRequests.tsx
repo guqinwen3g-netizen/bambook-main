@@ -1,5 +1,17 @@
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 /** 报价截止日默认今天起 3 个工作日（跳过周六日）。 */
-const plusWorkdays = (day: string, n: number) => { const d = new Date(day + 'T00:00:00Z'); while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() % 6) n--; } return d.toISOString().slice(0, 10); };
+export const plusWorkdays = (day: string, n: number) => {
+  if (!isCalendarDay(day)) return '';
+  if (!Number.isFinite(n) || n <= 0) return day;
+  const d = new Date(day + 'T00:00:00Z');
+  if (!Number.isFinite(d.getTime())) return '';
+  let left = Math.min(365, Math.floor(n));
+  while (left > 0) {
+    d.setUTCDate(d.getUTCDate() + 1);
+    if (d.getUTCDay() % 6) left--;
+  }
+  return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : '';
+};
 import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { View as AppView } from '../../../../../types';
 /** 采购管理 · 询价比价：按订单条目向多家供应商询价，逐家登记报价或谢绝，按折人民币单价比价并定标；定标生成采购草稿，仍走采购审批。 */

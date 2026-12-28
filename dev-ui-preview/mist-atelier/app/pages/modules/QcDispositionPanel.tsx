@@ -53,7 +53,8 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   React.useLayoutEffect(() => {
     liveRevisionRef.current = workspaceRevision;
   }, [workspaceRevision]);
-  const dirty = !!form && stableJson(form) !== initialForm;
+  const panelMounted = rows.length > 0 || open || !!form;
+  const dirty = panelMounted && !!form && stableJson(form) !== initialForm;
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {
     if (activeScopeRef.current === actionScope) return;
@@ -76,8 +77,8 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
       setError('');
     }
   }, [canDispose, open, form, busy]);
-  if (!rows.length && !open) return null;
-  if (!rows.length && open && !canDispose) {
+  if (!rows.length && !open && !form) return null;
+  if (!rows.length && open && !canDispose && !form) {
     return <DetailBlock title={uiText('不合格处置')}><span className="mist-note">{uiText('待订单负责人处置')}</span></DetailBlock>;
   }
   const closeModal = () => {

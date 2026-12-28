@@ -1,4 +1,5 @@
 import React from 'react';
+import { View } from '../../../../../types';
 import { LoadingRows } from '../../PageLoading';
 import { isEnglishCatalogueLoaded, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessDate, businessNow } from '../../runtime/businessClock';
@@ -362,11 +363,11 @@ export function ProductPage() {
           { label: '供应商编码', value: r.supplierCode || uiText('未填写') },
           { label: '备注', value: r.note || '—' },
         ]} />
-        {(r.supplierId || r.sourceVersionId) && <div className="mist-row" style={{ flexWrap: 'wrap' }}>{r.supplierId && <Button onClick={() => w.go('suppliers', r.supplierId)}>{uiText("打开供应商")}</Button>}{r.sourceVersionId && <Button onClick={() => w.go('development/detail', r.sourceDevId, { versionId: r.sourceVersionId })}>{uiText("打开准确开发版本")}</Button>}</div>}
+        {((r.supplierId && (!w.session.canAccessView || w.session.canAccessView(View.Suppliers))) || (r.sourceVersionId && (!w.session.canAccessView || w.session.canAccessView(View.Development)))) && <div className="mist-row" style={{ flexWrap: 'wrap' }}>{r.supplierId && (!w.session.canAccessView || w.session.canAccessView(View.Suppliers)) && <Button onClick={() => w.go('suppliers', r.supplierId)}>{uiText("打开供应商")}</Button>}{r.sourceVersionId && (!w.session.canAccessView || w.session.canAccessView(View.Development)) && <Button onClick={() => w.go('development/detail', r.sourceDevId, { versionId: r.sourceVersionId })}>{uiText("打开准确开发版本")}</Button>}</div>}
         <ProductProfile product={r} />
       </MarketDetailCard>
       <MarketAttachments kind="product" row={r} locked={!can || r.status === 'archived'} />
       <MarketHistory id={r.id} />
     </>}
-  /></div>{can && editor && <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />}</>;
+  /></div>{(can || w.saving) && editor && <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />}</>;
 }

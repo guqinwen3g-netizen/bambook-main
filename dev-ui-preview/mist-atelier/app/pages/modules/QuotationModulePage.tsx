@@ -177,7 +177,7 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
   const quoteCustomers = allActiveCustomers.filter(c => !manageableCustomers || manageableCustomers.includes(c.id) || c.id === (existing || previous)?.customerId);
   const noManageableCustomers = !existing && !previous && quoteCustomers.length === 0;
   const scopedNoCustomers = noManageableCustomers && !!manageableCustomers && allActiveCustomers.length > 0;
-  const canCreateCustomer = w.session.hasPermission('relations:write');
+  const canCreateCustomer = w.session.hasPermission('relations:write') && (w.session.canAccessView ? w.session.canAccessView(AppView.CRM) : true);
   const update = (key: keyof typeof header, value: string) => {
     setDirty(true);
     if (key === 'currency') {
@@ -264,6 +264,8 @@ type QuoteEditing = { mode: 'new' } | { mode: 'edit' | 'revise'; id: string };
 
 export function QuotationPage() {
   const w = useMarket(), [editing, setEditing] = useRouteDraft<QuoteEditing | null>(null), canWrite = w.session.hasPermission('quotations:write');
+  const wasDeepLinkOpenRef = React.useRef(false);
+  const wasReviseOpenRef = React.useRef(false);
   React.useEffect(() => {
     if (!canWrite && !w.saving && editing) setEditing(null);
   }, [canWrite, w.saving, editing, setEditing]);
@@ -292,7 +294,9 @@ export function QuotationPage() {
   if (w.route.section?.startsWith('feedback')) return <QuotationFeedbackPage key={`${editorIdentity}:${JSON.stringify(w.route)}`} />;
   if (w.route.section === 'cost-history' || w.route.section?.startsWith('costing:')) return <QuotationCostingPage key={`${editorIdentity}:${JSON.stringify(w.route)}`} />;
   const deepLinkCreate = !editing && !w.route.id && (routeSection.startsWith('product:') || !!versionRef || routeSection === 'new-for-customer');
-  if (canWrite && deepLinkCreate) {
+  if (canWrite && deepLinkCreate) wasDeepLinkOpenRef.current = true;
+  else if (!deepLinkCreate || (!canWrite && !w.saving)) wasDeepLinkOpenRef.current = false;
+  if ((canWrite || (w.saving && wasDeepLinkOpenRef.current)) && deepLinkCreate) {
     const section = routeSection;
     const fromCrmOpportunity = canUseCrmOrigin && (
       !!versionRef?.explicitCrmOpportunity
@@ -337,7 +341,10 @@ export function QuotationPage() {
     if (!w.state) return <MistPage><BackLink onClick={deepLinkBack.goBack}>{uiText(deepLinkBack.label)}</BackLink><PageHeader title={uiText("新建报价")} />{w.error && <FailureNotice title="读取失败" detail={w.error} retry={w.refresh ? () => void w.refresh() : undefined} retryLabel="重试读取" />}<EmptyState title={uiText(w.loading ? '正在读取报价资料' : '报价资料未读取')} action={<Button onClick={deepLinkBack.goBack}>{uiText(deepLinkBack.label)}</Button>} /></MistPage>;
     return <QuotationEditor key={`${editorIdentity}:${w.route.section}:${w.route.customerId || ''}`} backLabel={deepLinkBack.label} onClose={deepLinkBack.goBack} onSaved={id => w.go('quotations', id)} />;
   }
-  if (w.state && canWrite && !editing && w.route.id && w.route.section?.startsWith('revise-from:')) { const source = w.market.quotations.find(q => q.id === w.route.id), feedback = source?.feedback?.find(f => f.id === w.route.section!.slice('revise-from:'.length)); if (source) return <QuotationEditor key={`${editorIdentity}:${w.route.id}:${w.route.section}`} previous={source} counter={feedback} onClose={() => w.go('quotations', source.id, { detail: 'full' })} onSaved={id => w.go('quotations', id)} />; }
+  const reviseFromRoute = !editing && !!w.route.id && !!w.route.section?.startsWith('revise-from:');
+  if (canWrite && reviseFromRoute) wasReviseOpenRef.current = true;
+  else if (!reviseFromRoute || (!canWrite && !w.saving)) wasReviseOpenRef.current = false;
+  if (w.state && (canWrite || (w.saving && wasReviseOpenRef.current)) && reviseFromRoute) { const source = w.market.quotations.find(q => q.id === w.route.id), feedback = source?.feedback?.find(f => f.id === w.route.section!.slice('revise-from:'.length)); if (source) return <QuotationEditor key={`${editorIdentity}:${w.route.id}:${w.route.section}`} previous={source} counter={feedback} onClose={() => w.go('quotations', source.id, { detail: 'full' })} onSaved={id => w.go('quotations', id)} />; }
   const target = editing && editing.mode !== 'new' ? w.market.quotations.find(q => q.id === editing.id) : undefined;
   if (w.state && (canWrite || w.saving) && editing && (editing.mode === 'new' || target)) return <QuotationEditor key={`${editorIdentity}:${editing.mode}:${target?.id || ''}`} existing={editing.mode === 'edit' ? target : undefined} previous={editing.mode === 'revise' ? target : undefined} onClose={() => setEditing(null)} />;
   return <QuotationWorkbench onCreate={() => setEditing({ mode: 'new' })} onEdit={q => setEditing({ mode: 'edit', id: q.id })} onRevise={q => setEditing({ mode: 'revise', id: q.id })} attachments={(q, locked) => <MarketAttachments kind="quotation" row={q} locked={locked} bare />} history={id => <MarketHistory id={id} bare />} />;

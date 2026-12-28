@@ -4,11 +4,13 @@ import {businessNow,businessToday} from '../../runtime/businessClock';
 /** Shared fulfillment page helpers: exact sources, files, positions and editor plumbing. */
 import React from 'react';
 import { Download } from 'lucide-react';
+import { View } from '../../../../../types';
 import { Banner, Button, DataTable, Pill, TextLink, Timeline, UploadZone, type Tone } from '../../../../../components/mist';
 import type { MistState, MistFile, MistCommand } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentCustoms, FulfillmentDocument, FulfillmentSource, FulfillmentSampleSource, FulfillmentSample, FulfillmentShipment, FulfillmentStock, StockRoll } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentBranchCode, fulfillmentPositions, fulfillmentSourceLabel, fulfillmentSourceObjectTitle } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
+import { useOptionalMistSession } from '../../runtime/auth';
 import { useUploadRecoveryClaim } from '../../runtime/errorPresentation';
 import { Nav, useNav } from '../../nav';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
@@ -95,8 +97,13 @@ export function parseSource(s: MistState, value: string): Exclude<FulfillmentSou
 export function sourceValue(source: FulfillmentSource) { return source.kind === 'version' ? 'version:' + source.versionId : source.kind === 'orderLine' ? source.productionId ? 'production:' + source.productionId : 'line:' + source.lineId : 'manual'; }
 export function SourceLink({ source,sampleId }: {
     source: FulfillmentSampleSource;sampleId?:string;
-}) { const { state } = useMistWorkspace(), { go } = useNav(); if (!state)
-    return null; if (source.kind === 'manual') return <span>{source.description}</span>;if(source.kind==='developmentIncoming')return <TextLink onClick={()=>go('development/detail',source.devId,{section:sampleId?'incoming:'+sampleId:'incoming-receipt:'+source.receiptId})}>{fulfillmentSourceLabel(state,source)}</TextLink>; return <TextLink onClick={() => source.kind === 'version' ? go('development/detail', source.devId, { versionId: source.versionId }) : go('orders/detail', source.orderId, { orderLineId: source.lineId, productionId: source.productionId })}>{fulfillmentSourceLabel(state, source)}</TextLink>; }
+}) { const { state } = useMistWorkspace(), { go } = useNav(), session = useOptionalMistSession(); if (!state)
+    return null; if (source.kind === 'manual') return <span>{source.description}</span>;
+  const targetView = source.kind === 'orderLine' ? View.Orders : View.Development;
+  const canOpen = !session?.canAccessView || session.canAccessView(targetView);
+  const label = fulfillmentSourceLabel(state, source);
+  if (!canOpen) return <span>{label}</span>;
+  if(source.kind==='developmentIncoming')return <TextLink onClick={()=>go('development/detail',source.devId,{section:sampleId?'incoming:'+sampleId:'incoming-receipt:'+source.receiptId})}>{label}</TextLink>; return <TextLink onClick={() => source.kind === 'version' ? go('development/detail', source.devId, { versionId: source.versionId }) : go('orders/detail', source.orderId, { orderLineId: source.lineId, productionId: source.productionId })}>{label}</TextLink>; }
 export function shipmentReturnTarget(state:MistState|null,shipment:FulfillmentShipment){
     const orderIds=new Set(shipment.lines.map(line=>line.orderId));
     const order=state?.orders.find(order=>orderIds.size===1&&orderIds.has(order.id)&&order.customerId===shipment.customerId);

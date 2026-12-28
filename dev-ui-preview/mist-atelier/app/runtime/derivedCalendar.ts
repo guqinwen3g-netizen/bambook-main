@@ -36,7 +36,15 @@ export function derivedCalendarEvents(state: MistState | null | undefined): Mist
 }
 export const isDerivedCalendarEvent = (event: Pick<MistCalendarEvent, 'id' | 'sourceTaskId'>) => !!event.sourceTaskId || event.id.startsWith('derived:');
 /** mar60：重复日程按读取时展开，后续各次 id 带 `@日期`，编辑时回到原日程。 */
-export const addCalendarMonths = (day: string, n: number) => { const [y, m, d] = day.split('-').map(Number); const t = new Date(Date.UTC(y, m - 1 + n, 1)); const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate(); t.setUTCDate(Math.min(d, last)); return t.toISOString().slice(0, 10); };
+export const addCalendarMonths = (day: string, n: number) => {
+  if (!isCalendarDay(day) || !Number.isFinite(n)) return '';
+  const [y, m, d] = day.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1 + Math.trunc(n), 1));
+  if (!Number.isFinite(t.getTime())) return '';
+  const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+  t.setUTCDate(Math.min(d, last));
+  return Number.isFinite(t.getTime()) ? t.toISOString().slice(0, 10) : '';
+};
 export function expandRepeatsWithMeta(events: MistCalendarEvent[], options?: ExpandRepeatsOptions): ExpandRepeatsResult {
   const out: MistCalendarEvent[] = [];
   const truncatedEventIds: string[] = [];
@@ -50,7 +58,7 @@ export function expandRepeatsWithMeta(events: MistCalendarEvent[], options?: Exp
     if (effectiveEnd < e.date) continue;
     for (let i = 1; ; i++) {
       const day = e.repeat.every === 'week' ? shiftCalendarDay(e.date, i * 7) : addCalendarMonths(e.date, i);
-      if (day > effectiveEnd) break;
+      if (!day || day > effectiveEnd) break;
       if (i >= limit) {
         truncatedEventIds.push(e.id);
         break;

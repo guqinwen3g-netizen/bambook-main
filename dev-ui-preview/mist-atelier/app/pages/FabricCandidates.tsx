@@ -1,8 +1,10 @@
 /** ord10/11: candidate fabrics on a sourcing answer, one row per supplier offer, with jumps to the supplier, the fabric record and an inquiry to the chosen supplier. */
 import React from 'react';
+import { View } from '../../../../types';
 import { Button, DataTable, Field, Pill, Select, TextInput, TextLink } from '../../../../components/mist';
 import { uiText } from '../../../../services/interfaceLanguage';
 import type { MistFabricCandidate, MistState } from '../../../../server/src/shared/mistWorkspace';
+import { useOptionalMistSession } from '../runtime/auth';
 import { useStableKeys } from './modules/useStableKeys';
 
 export type FabricCandidateDraft = Omit<MistFabricCandidate, 'id' | 'supplier'>;
@@ -14,20 +16,25 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
   onChange: (rows: FabricCandidateDraft[]) => void; onChoose: (id: string) => void; go: Go;
 }) {
   const rowKeys = useStableKeys(rows.length);
+  const session = useOptionalMistSession();
+  const canOpenView = (view: View) => !session?.canAccessView || session.canAccessView(view);
+  const canOpenSuppliers = canOpenView(View.Suppliers);
+  const canOpenProducts = canOpenView(View.Products);
+  const canOpenRfq = canOpenView(View.Procurement) && (!session || session.hasPermission('procurement:write'));
   const suppliers = (state?.market.suppliers || []).map(s => ({ value: s.id, label: s.name, preserveLabel: true }));
   const products = (state?.market.products || []).filter(p => p.category === 'fabric' && p.status === 'active').map(p => ({ value: p.id, label: `${p.sku} · ${p.name}`, preserveLabel: true }));
   const patch = (i: number, value: Partial<FabricCandidateDraft>) => onChange(rows.map((r, n) => n === i ? { ...r, ...value } : r));
   if (readOnly) {
     if (!saved.length) return null;
     return <DataTable ariaLabel={uiText('候选面料')} rows={saved} rowKey={r => r.id} density="compact" minWidth={820} columns={[
-      { key: 's', header: '供应商', render: r => <TextLink preserveLabel onClick={() => go('suppliers', r.supplierId)}>{r.supplier}</TextLink> },
-      { key: 'a', header: '品号', render: r => r.productId ? <TextLink preserveLabel onClick={() => go('products', r.productId)}>{r.article}</TextLink> : <span>{r.article}</span> },
+      { key: 's', header: '供应商', render: r => canOpenSuppliers ? <TextLink preserveLabel onClick={() => go('suppliers', r.supplierId)}>{r.supplier}</TextLink> : <span>{r.supplier}</span> },
+      { key: 'a', header: '品号', render: r => r.productId && canOpenProducts ? <TextLink preserveLabel onClick={() => go('products', r.productId)}>{r.article}</TextLink> : <span>{r.article}</span> },
       { key: 'p', header: '价格', align: 'right', render: r => <span>{r.price ? `${r.price} ${r.currency}` : '—'}</span> },
       { key: 'm', header: 'MOQ', render: r => <span>{r.moq || '—'}</span> },
       { key: 'l', header: '交期', render: r => <span>{r.leadDays || '—'}</span> },
       { key: 'c', header: '', render: r => r.id === confirmedId ? <Pill tone="ok">{uiText('已采用')}</Pill> : null },
       // 采购须挂订单条目，这里先发向该供应商的询价（索样 / 报价），中选后从订单发起采购。
-      { key: 'go', header: '', render: r => r.id === confirmedId ? <Button size="sm" onClick={() => go('procurement', undefined, { section: 'rfq:' + r.supplierId })}>{uiText('向供应商询价')}</Button> : null },
+      { key: 'go', header: '', render: r => r.id === confirmedId && canOpenRfq ? <Button size="sm" onClick={() => go('procurement', undefined, { section: 'rfq:' + r.supplierId })}>{uiText('向供应商询价')}</Button> : null },
     ]} />;
   }
   return <div className="mist-col">

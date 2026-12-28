@@ -893,21 +893,43 @@ export const ttsService = {
         };
         for (let i = 0; i < Math.min(windowSize, chunks.length); i++) enqueue(i);
 
+        let scheduledLast = false;
         for (let i = 0; i < chunks.length; i++) {
             if (epoch !== this._playbackEpoch || !this._isPlaying || signal.aborted) break;
+            const promise = pending.get(i);
+            pending.delete(i);
             try {
-                const audioBuffer = await pending.get(i)!;
-                pending.delete(i);
-                enqueue(i + windowSize);
+                const audioBuffer = await promise!;
                 if (epoch !== this._playbackEpoch || !this._isPlaying || signal.aborted) break;
 
                 await this.resume();
                 if (epoch !== this._playbackEpoch || !this._isPlaying || signal.aborted) break;
-                this._scheduleAudioBuffer(audioBuffer, ctx, i === chunks.length - 1, epoch);
+                const isLast = i === chunks.length - 1;
+                this._scheduleAudioBuffer(audioBuffer, ctx, isLast, epoch);
+                if (isLast) scheduledLast = true;
             } catch (e: any) {
                 if (epoch !== this._playbackEpoch) break;
                 if (e.name !== 'AbortError' && e.message !== 'Aborted') {
                     console.error("TTS Chunk Error", e);
+                }
+            } finally {
+                if (epoch === this._playbackEpoch && this._isPlaying && !signal.aborted) {
+                    enqueue(i + windowSize);
+                }
+            }
+        }
+        if (epoch === this._playbackEpoch && this._isPlaying && !scheduledLast) {
+            if (this._activeSources.length === 0) {
+                this._isPlaying = false;
+            } else {
+                for (const source of [...this._activeSources]) {
+                    const prevOnEnded = source.onended;
+                    source.onended = (ev) => {
+                        if (typeof prevOnEnded === 'function') prevOnEnded.call(source, ev);
+                        if (epoch === this._playbackEpoch && this._activeSources.length === 0) {
+                            this._isPlaying = false;
+                        }
+                    };
                 }
             }
         }

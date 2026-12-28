@@ -204,6 +204,10 @@ function applyRepairCommand(root:MistState,command:RepairCommand,context:MistCon
   const v=command.payload;if(latest&&!latest.qc)fail('本批维修尚待复检，请勿重复登记','PRECONDITION');
   const supplier=root.market.suppliers.find(row=>row.id===text(v.supplierId,'维修工厂'));
   if(!supplier)fail('请选择本公司维修工厂','NOT_FOUND');
+  if(!returned){
+   if(supplier!.status){const unavailable=supplierUnavailableReason(supplier!,supplierBusinessDay(context.now));if(unavailable)fail(unavailable,'PRECONDITION');}
+   const held=relationHoldReason(root,{supplierId:supplier!.id});if(held)fail(held,'PRECONDITION');
+  }
   const domain=root.orders.find(row=>row.id===source.orderId)?.type;if(domain!=='fabric'&&domain!=='garment')fail('返修来源业务线无法核实','INVALID_STATE');
   if(returned&&supplier!.id!==returned.supplierId)fail('维修单位须与本次外修移交一致');
   const earliest=[record!.receivedAt,latest?.qc?.checkedAt||'',returned?.date||latestRepairDispatch(goods,record!.id)?.returned?.date||''].sort().at(-1)!;

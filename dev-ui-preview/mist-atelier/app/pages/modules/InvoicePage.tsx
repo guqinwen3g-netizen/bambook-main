@@ -171,14 +171,14 @@ export function InvoicePage() {
   };
   const canCollect = session.hasPermission('relations:write' as any), customerId = current ? invoiceCustomerId(w.state, current) : undefined;
   React.useEffect(() => {
-    if (!dialog?.requiredPerm) return;
+    if (!dialog?.requiredPerm || w.saving) return;
     const allowed =
       dialog.requiredPerm === 'invoice' ? canInvoice
       : dialog.requiredPerm === 'reconcile' ? canReconcile
       : dialog.requiredPerm === 'writeoff' ? canWriteoff
       : canCollect;
     if (!allowed) setDialog(null);
-  }, [dialog, canInvoice, canReconcile, canWriteoff, canCollect, setDialog]);
+  }, [dialog, canInvoice, canReconcile, canWriteoff, canCollect, w.saving, setDialog]);
   const collection = current && w.state ? invoiceCollectionStatus(w.state, current.id, today) : null;
   const collectionRows: CrmFollowUp[] = current ? (w.state?.crm?.followUps || []).filter(f => f.link?.kind === 'invoice' && f.link.id === current.id).sort((a, b) => b.at.localeCompare(a.at)) : [];
   // 收汇银行扣费：客户汇款被中间行 / 收款行扣费造成的小额短收，须已把该笔到账核销到本票；单票累计不超过上限，更大的短收走贷项或索赔。

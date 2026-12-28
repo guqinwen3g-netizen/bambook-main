@@ -1,4 +1,5 @@
 import React from 'react';
+import {View} from '../../../../../types';
 import {Button,Dialog,Facts,TextLink} from '../../../../../components/mist';
 import {uiText,uiUnit} from '../../../../../services/interfaceLanguage';
 import type {FulfillmentSample} from '../../../../../server/src/shared/mistFulfillment';
@@ -8,7 +9,7 @@ import {supplierBusinessDay,supplierStatusOn} from '../../../../../server/src/sh
 import {activeCustomers} from '../../runtime/activeCustomers';
 import {businessNow} from '../../runtime/businessClock';
 import {useNav} from '../../nav';
-import {useMistSession} from '../../runtime/auth';
+import {useOptionalMistSession} from '../../runtime/auth';
 import type {ModuleField,ModuleValues} from './ModuleWorkbench';
 
 const categories=[['面料','fabric'],['成衣','garment'],['其他','trimming']] as const;
@@ -68,14 +69,16 @@ export function manualSearchTerms(state:MistState,s:FulfillmentSample){
   return [product?.sku,product?.name,product?.supplierCode,customer?.name,supplier?.name];
 }
 export function ManualSampleLinksView({state,sample}:{state:MistState;sample:FulfillmentSample}){
-  const {go}=useNav(),session=useMistSession();if(!sample.manualLinks)return null;
+  const {go}=useNav(),session=useOptionalMistSession();if(!sample.manualLinks)return null;
   const {product,customer,supplier}=linkedRecords(state,sample);
+  const canView=(v:View)=>!session?.canAccessView||session.canAccessView(v);
+  const canProducts=canView(View.Products),canSuppliers=canView(View.Suppliers);
   const relation=customer&&state.market?.relations?.find(r=>r.customerId===customer.id);
-  const openCustomer=customer&&(session.hasPermission('crm:read')?()=>go('crm',customer.id,{customerId:customer.id}):relation&&session.hasPermission('relations:read')?()=>go('relations',relation.id,{detail:'full'}):undefined);
+  const openCustomer=customer&&((!session||session.hasPermission('crm:read'))&&canView(View.CRM)?()=>go('crm',customer.id,{customerId:customer.id}):relation&&(!session||session.hasPermission('relations:read'))&&canView(View.Relations)?()=>go('relations',relation.id,{detail:'full'}):undefined);
   return <div className="mist-row mist-module-actions">
-    {product&&<TextLink onClick={()=>go('products',product.id,{detail:'full'})}>{uiText('关联产品档案')} · {product.sku} · {product.name}</TextLink>}
+    {product&&(canProducts?<TextLink onClick={()=>go('products',product.id,{detail:'full'})}>{uiText('关联产品档案')} · {product.sku} · {product.name}</TextLink>:<span>{uiText('关联产品档案')} · {product.sku} · {product.name}</span>)}
     {customer&&(openCustomer?<TextLink onClick={openCustomer}>{uiText('关联客户')} · {customer.name}</TextLink>:<span>{uiText('关联客户')} · {customer.name}</span>)}
-    {supplier&&<TextLink onClick={()=>go('suppliers',supplier.id,{detail:'full'})}>{uiText('关联供应商')} · {supplier.name}</TextLink>}
+    {supplier&&(canSuppliers?<TextLink onClick={()=>go('suppliers',supplier.id,{detail:'full'})}>{uiText('关联供应商')} · {supplier.name}</TextLink>:<span>{uiText('关联供应商')} · {supplier.name}</span>)}
   </div>;
 }
 function CandidateList({samples,onReuse}:{samples:FulfillmentSample[];onReuse:(id:string)=>void}){

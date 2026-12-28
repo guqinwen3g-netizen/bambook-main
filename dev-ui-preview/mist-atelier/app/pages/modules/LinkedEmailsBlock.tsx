@@ -1,5 +1,6 @@
 import React from 'react';
 import { Mail } from 'lucide-react';
+import { View } from '../../../../../types';
 import { Button, Card, CardHeader, Pill, TextLink } from '../../../../../components/mist';
 import { interfaceLocale, ui, uiText } from '../../../../../services/interfaceLanguage';
 import { emailLinkTarget, type EmailLink, type EmailMessage } from '../../../../../server/src/shared/mistEmail';
@@ -38,7 +39,8 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
   const allRows = allLinkedEmailsOf(state, link);
   const rows = allRows.slice(0, 20);
   const truncated = allRows.length > rows.length;
-  const canCompose = session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed);
+  const canOpenEmails = !session.canAccessView || session.canAccessView(View.Emails);
+  const canCompose = canOpenEmails && session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed);
   const composeLinks = [link, ...extraLinks]
     .filter((item, index, list) => list.findIndex(x => x.kind === item.kind && x.id === item.id) === index)
     .filter(item => !!emailLinkTarget(state, item));
@@ -57,7 +59,7 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
           <div key={m.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
             {m.folder === 'sent' && <Pill tone="neutral">{uiText('已发')}</Pill>}
             {!m.read && m.folder !== 'sent' && <Pill tone="accent">{uiText('未读')}</Pill>}
-            <TextLink preserveLabel onClick={() => go('emails', m.id)}>{m.subject || uiText('（无主题）')}</TextLink>
+            {canOpenEmails ? <TextLink preserveLabel onClick={() => go('emails', m.id)}>{m.subject || uiText('（无主题）')}</TextLink> : <span>{m.subject || uiText('（无主题）')}</span>}
             <span className="mist-spacer" />
             <small className="mist-muted">{dateText ? `${party} · ${dateText}` : party}</small>
           </div>

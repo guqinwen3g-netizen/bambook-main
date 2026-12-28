@@ -1254,6 +1254,33 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       { canAccessView: session.canAccessView, platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission },
       REFERENCE_PREVIEW,
     );
+  const canOpenAiTargetRef = React.useRef(canOpenAiTarget);
+  canOpenAiTargetRef.current = canOpenAiTarget;
+  const noticeOpenBusyRef = React.useRef(false);
+  const noticeMountedRef = React.useRef(true);
+  React.useEffect(() => {
+    noticeMountedRef.current = true;
+    return () => { noticeMountedRef.current = false; };
+  }, []);
+  const activeNoticeScope = `${session.sessionKey ?? ''}\0${session.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}`;
+  const activeNoticeScopeRef = React.useRef(activeNoticeScope);
+  activeNoticeScopeRef.current = activeNoticeScope;
+  React.useEffect(() => { noticeOpenBusyRef.current = false; }, [activeNoticeScope]);
+  const openShellNotice = (notice: Parameters<typeof openMistNotice>[1], closeDrawer: boolean) => {
+    if (noticeOpenBusyRef.current) return;
+    const scopeAtStart = activeNoticeScopeRef.current;
+    noticeOpenBusyRef.current = true;
+    void openMistNotice(workspace, notice, target => {
+      if (!noticeMountedRef.current || activeNoticeScopeRef.current !== scopeAtStart) return;
+      if (target && !canOpenAiTargetRef.current(target.view, target.id, target.section)) return;
+      if (closeDrawer) setNotifications(false);
+      if (target) go(target.view, target.id, target);
+    }).catch(err => {
+      if (noticeMountedRef.current && activeNoticeScopeRef.current === scopeAtStart) report(err);
+    }).finally(() => {
+      if (activeNoticeScopeRef.current === scopeAtStart) noticeOpenBusyRef.current = false;
+    });
+  };
   const openFromAi = (view: string, id?: string, target?: RouteTarget) => {
     if (!canOpenAiTarget(view, id, target?.section)) return;
     if (view.split('/')[0] === 'assistant') { setAI(false); setAiMinimized(false); }
@@ -2381,7 +2408,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const shellNoticeKey = shellNoticeList.map(item => (item as React.ReactElement).key).join('|') + '|' + (workspace.error || '') + '|' + pageFailures.map(item => item.detail).join('|');
   const noticesHidden = !!shellNoticeList.length && hiddenNoticeKey === shellNoticeKey;
   const toastNotice = toastItems.length ? <NotificationToast key="toast" items={toastItems} onDismiss={() => setToastIds([])}
-    onOpen={n => { setToastIds([]); void openMistNotice(workspace,n,target=>go(target.view,target.id,target)).catch(report); }}
+    onOpen={n => { setToastIds([]); openShellNotice(n, false); }}
     onOpenAll={() => { setToastIds([]); setNotifications(true); }} /> : null;
   const voiceCallActive = Boolean(
     sharedVoice
@@ -2582,8 +2609,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       <NotificationCenter open={notifications} onClose={()=>setNotifications(false)} items={visibleNotifications} digest={dailyDigest} digestEnabled={!!state?.settings.notifications.digest}
         busy={workspace.saving||workspace.agentTaskNotices?.reading}
         error={workspace.agentTaskNotices?.error&&<Banner tone="bad" title={uiText(workspace.agentTaskNotices.error)} actions={<Button onClick={()=>void workspace.agentTaskNotices?.refresh()}>{uiText('重新加载')}</Button>}/>}
-        onOpenItem={n=>{void openMistNotice(workspace,n,target=>{setNotifications(false);go(target.view,target.id,target);}).catch(report);}}
-        onOpenDigest={target=>{setNotifications(false);go(target.view,target.id,target);}}
+        onOpenItem={n=>{openShellNotice(n, true);}}
+        onOpenDigest={target=>{if(!canOpenAiTarget(target.view,target.id,target.section))return;setNotifications(false);go(target.view,target.id,target);}}
         onReadAll={()=>void readAllMistNotices(workspace,visibleNotifications).catch(report)}
         onViewAll={()=>{setNotifications(false);go('notifications');}} />
     </MistDensityContext.Provider></MistReviewProvider></Nav.Provider></AvatarDirectory>
