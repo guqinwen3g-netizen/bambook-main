@@ -156,7 +156,7 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     }),
     [baseline],
   );
-  const hasUnsavedChanges = !member && !!workspace.state && currentSnapshot !== initialSnapshot;
+  const hasUnsavedChanges = !member && !!workspace.state && !workspace.pending && !workspace.pendingCreate && currentSnapshot !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty: hasUnsavedChanges });
   const returnId = nav?.route?.section === 'company' && nav.route.id ? nav.route.id : undefined;
   const edit = (key: CompanyProfileKey, value: string) => {

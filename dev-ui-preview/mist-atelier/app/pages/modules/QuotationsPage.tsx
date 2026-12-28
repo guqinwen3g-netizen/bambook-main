@@ -493,7 +493,7 @@ export function QuotationConvertDialog({
     () => convertDraftSnapshot({ selectedLines, type, tradeScope, season, due, ownerId, poNumber, confirmationFileIds, confirmationEmailIds }),
     [selectedLines, type, tradeScope, season, due, ownerId, poNumber, confirmationFileIds, confirmationEmailIds],
   );
-  const dirty = Boolean(activeQuotation && initialSnapshot !== null && currentSnapshot !== initialSnapshot);
+  const dirty = Boolean(activeQuotation && !(locked && !busy) && initialSnapshot !== null && currentSnapshot !== initialSnapshot);
   const unsaved = useUnsavedGuard({ dirty });
   const mountedRef = React.useRef(true);
   const submitLockRef = React.useRef<symbol | null>(null);

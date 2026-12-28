@@ -26,18 +26,18 @@ export function aqlFromDraft(d: AqlDraft): AqlInspection | null {
 const outcomeOf = (value: AqlInspection | null) => { try { return value && Number.isSafeInteger(value.lotSize) && value.lotSize >= 2 ? aqlOutcome(value) : null; } catch { return null; } };
 const levelOptions = AQL_LEVELS.map(level => ({ value: level, label: `AQL ${level}` }));
 
-export function AqlCard({ value, onChange, unit = '件' }: { value: AqlDraft; onChange: (value: AqlDraft) => void; unit?: string }) {
+export function AqlCard({ value, onChange, unit = '件', disabled = false }: { value: AqlDraft; onChange: (value: AqlDraft) => void; unit?: string; disabled?: boolean }) {
   const outcome = outcomeOf(aqlFromDraft({ ...value, inspected: value.inspected.trim() || '0' }));
   const set = (patch: Partial<AqlDraft>) => onChange({ ...value, ...patch });
   const u = uiUnit(unit);
-  const num = (key: keyof AqlDraft, label: string, preserveLabel = false) => <Field label={preserveLabel ? label : uiText(label)}><TextInput aria-label={preserveLabel ? label : uiText(label)} type="number" min={0} step="1" value={value[key] as string} onChange={e => set({ [key]: e.target.value } as Partial<AqlDraft>)} /></Field>;
+  const num = (key: keyof AqlDraft, label: string, preserveLabel = false) => <Field label={preserveLabel ? label : uiText(label)}><TextInput aria-label={preserveLabel ? label : uiText(label)} type="number" min={0} step="1" disabled={disabled} value={value[key] as string} onChange={e => set({ [key]: e.target.value } as Partial<AqlDraft>)} /></Field>;
   return <Card><CardHeader title={uiText('AQL 抽样（一般检验水平 II，正常一次抽样）')} />
     <CardBody><FormGrid>
       {num('lotSize', ui`批量（${u}）`, true)}
-      <Field label={uiText('严重缺陷 AQL')}><Select aria-label={uiText('严重缺陷 AQL')} value={value.majorAql} options={levelOptions} onChange={e => set({ majorAql: e.target.value as AqlLevel })} /></Field>
-      <Field label={uiText('轻微缺陷 AQL')}><Select aria-label={uiText('轻微缺陷 AQL')} value={value.minorAql} options={levelOptions} onChange={e => set({ minorAql: e.target.value as AqlLevel })} /></Field>
+      <Field label={uiText('严重缺陷 AQL')}><Select aria-label={uiText('严重缺陷 AQL')} disabled={disabled} value={value.majorAql} options={levelOptions} onChange={e => set({ majorAql: e.target.value as AqlLevel })} /></Field>
+      <Field label={uiText('轻微缺陷 AQL')}><Select aria-label={uiText('轻微缺陷 AQL')} disabled={disabled} value={value.minorAql} options={levelOptions} onChange={e => set({ minorAql: e.target.value as AqlLevel })} /></Field>
       {unit === '件' ? num('inspected', '实际抽检件数') : num('inspected', ui`实际抽检数量（${u}）`, true)}{num('critical', '致命缺陷')}{num('major', '严重缺陷')}{num('minor', '轻微缺陷')}
-      <Field label={uiText('缺陷内容与部位')} full><TextArea aria-label={uiText('缺陷内容与部位')} value={value.defects} onChange={e => set({ defects: e.target.value })} /></Field>
+      <Field label={uiText('缺陷内容与部位')} full><TextArea aria-label={uiText('缺陷内容与部位')} disabled={disabled} value={value.defects} onChange={e => set({ defects: e.target.value })} /></Field>
     </FormGrid>
     {outcome && <Facts cols={2} items={[
       { label: '应抽样本', value: ui`${outcome.sampleSize} ${u}（字码 ${outcome.letter}）` },
@@ -98,38 +98,45 @@ export function fabricFromDraft(d: FabricDraft): FabricInspection | null {
     },
   };
 }
-export function FabricInspectionCard({ value, onChange }: { value: FabricDraft; onChange: (value: FabricDraft) => void }) {
+const fabricOutcomeOf = (value: FabricInspection | null) => {
+  try {
+    return value
+      && Number.isFinite(value.widthInches)
+      && value.widthInches > 0
+      && Number.isFinite(value.limit)
+      && value.limit > 0
+      && value.rolls.every(r => Number.isFinite(r.yards) && r.yards > 0)
+      ? fabricOutcome(value)
+      : null;
+  } catch {
+    return null;
+  }
+};
+export function FabricInspectionCard({ value, onChange, disabled = false }: { value: FabricDraft; onChange: (value: FabricDraft) => void; disabled?: boolean }) {
   const parsed = fabricFromDraft(value);
-  const outcome = parsed
-    && Number.isFinite(parsed.widthInches)
-    && parsed.widthInches > 0
-    && Number.isFinite(parsed.limit)
-    && parsed.limit > 0
-    && parsed.rolls.every(r => Number.isFinite(r.yards) && r.yards > 0)
-    ? fabricOutcome(parsed)
-    : null;
+  const outcome = fabricOutcomeOf(parsed);
   const set = (patch: Partial<FabricDraft>) => onChange({ ...value, ...patch });
   const setRoll = (i: number, patch: Partial<FabricDraft['rolls'][number]>) => set({ rolls: value.rolls.map((r, n) => n === i ? { ...r, ...patch } : r) });
   return <Card><CardHeader title={uiText('四分制验布')} tools={<div className="mist-row mist-qc-unit-tools" style={{ gap: 8, flexWrap: 'wrap' }}>
-      <Select aria-label={uiText('门幅单位')} value={value.widthUnit} options={[{ value: 'inch', label: '门幅：英寸' }, { value: 'cm', label: '门幅：cm' }]} onChange={e => { const next = e.target.value as 'inch' | 'cm'; if (next === value.widthUnit) return; const n = Number(value.widthInches); const converted = value.widthInches.trim() && Number.isFinite(n) && n > 0 ? String(next === 'cm' ? r2(n * 2.54) : r2(n / 2.54)) : value.widthInches; set({ widthUnit: next, widthInches: converted }); }} />
-      <Select aria-label={uiText('长度单位')} value={value.lengthUnit} options={[{ value: 'yd', label: '长度：码' }, { value: 'm', label: '长度：米' }]} onChange={e => { const next = e.target.value as 'yd' | 'm'; if (next === value.lengthUnit) return; set({ lengthUnit: next, rolls: value.rolls.map(r => { const n = Number(r.yards); return r.yards.trim() && Number.isFinite(n) && n > 0 ? { ...r, yards: String(next === 'm' ? r2(n * 0.9144) : r2(n / 0.9144)) } : r; }) }); }} />
+      <Select aria-label={uiText('门幅单位')} disabled={disabled} value={value.widthUnit} options={[{ value: 'inch', label: '门幅：英寸' }, { value: 'cm', label: '门幅：cm' }]} onChange={e => { const next = e.target.value as 'inch' | 'cm'; if (next === value.widthUnit) return; const n = Number(value.widthInches); const converted = value.widthInches.trim() && Number.isFinite(n) && n > 0 ? String(next === 'cm' ? r2(n * 2.54) : r2(n / 2.54)) : value.widthInches; set({ widthUnit: next, widthInches: converted }); }} />
+      <Select aria-label={uiText('长度单位')} disabled={disabled} value={value.lengthUnit} options={[{ value: 'yd', label: '长度：码' }, { value: 'm', label: '长度：米' }]} onChange={e => { const next = e.target.value as 'yd' | 'm'; if (next === value.lengthUnit) return; set({ lengthUnit: next, rolls: value.rolls.map(r => { const n = Number(r.yards); return r.yards.trim() && Number.isFinite(n) && n > 0 ? { ...r, yards: String(next === 'm' ? r2(n * 0.9144) : r2(n / 0.9144)) } : r; }) }); }} />
     </div>} />
     <CardBody><FormGrid>
-      <Field label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')}><TextInput name="qc-effective-width" aria-label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')} type="number" min={0} max={value.widthUnit === 'cm' ? 508 : 200} step="0.1" value={value.widthInches} onChange={e => set({ widthInches: e.target.value })} /></Field>
-      <Field label={uiText('允收分数（分/100 平方码）')}><TextInput aria-label={uiText('允收分数')} type="number" min={0} max={100} step="1" value={value.limit} onChange={e => set({ limit: e.target.value })} /></Field>
+      <Field label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')}><TextInput name="qc-effective-width" aria-label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')} type="number" min={0} max={value.widthUnit === 'cm' ? 508 : 200} step="0.1" disabled={disabled} value={value.widthInches} onChange={e => set({ widthInches: e.target.value })} /></Field>
+      <Field label={uiText('允收分数（分/100 平方码）')}><TextInput aria-label={uiText('允收分数')} type="number" min={0} max={100} step="1" disabled={disabled} value={value.limit} onChange={e => set({ limit: e.target.value })} /></Field>
     </FormGrid>
     <div className="mist-col">{value.rolls.map((r, i) => <FormGrid key={i}>
-      <Field label={uiText('卷号')}><TextInput aria-label={ui`卷号 ${i + 1}`} value={r.roll} onChange={e => setRoll(i, { roll: e.target.value })} /></Field>
-      <Field label={uiText('缸号（选填）')}><TextInput aria-label={ui`缸号 ${i + 1}`} value={r.dyeLot} onChange={e => setRoll(i, { dyeLot: e.target.value })} /></Field>
-      <Field label={uiText(value.lengthUnit === 'm' ? '验布米数' : '验布码数')}><TextInput name={`qc-roll-len-${i}`} aria-label={`${uiText(value.lengthUnit === 'm' ? '验布米数' : '验布码数')} ${i + 1}`} type="number" min={0} max={value.lengthUnit === 'm' ? 9144 : 10000} step="0.1" value={r.yards} onChange={e => setRoll(i, { yards: e.target.value })} /></Field>
-      <Field label={uiText('扣分')} required={!!(r.roll.trim() || r.dyeLot.trim() || r.yards.trim())} error={(r.roll.trim() || r.dyeLot.trim() || r.yards.trim()) && !r.points.trim() ? uiText('请填写扣分') : undefined}><TextInput aria-label={ui`扣分 ${i + 1}`} type="number" min={0} step="1" value={r.points} onChange={e => setRoll(i, { points: e.target.value })} /></Field>
+      <Field label={uiText('卷号')}><TextInput aria-label={ui`卷号 ${i + 1}`} disabled={disabled} value={r.roll} onChange={e => setRoll(i, { roll: e.target.value })} /></Field>
+      <Field label={uiText('缸号（选填）')}><TextInput aria-label={ui`缸号 ${i + 1}`} disabled={disabled} value={r.dyeLot} onChange={e => setRoll(i, { dyeLot: e.target.value })} /></Field>
+      <Field label={uiText(value.lengthUnit === 'm' ? '验布米数' : '验布码数')}><TextInput name={`qc-roll-len-${i}`} aria-label={`${uiText(value.lengthUnit === 'm' ? '验布米数' : '验布码数')} ${i + 1}`} type="number" min={0} max={value.lengthUnit === 'm' ? 9144 : 10000} step="0.1" disabled={disabled} value={r.yards} onChange={e => setRoll(i, { yards: e.target.value })} /></Field>
+      <Field label={uiText('扣分')} required={!!(r.roll.trim() || r.dyeLot.trim() || r.yards.trim())} error={(r.roll.trim() || r.dyeLot.trim() || r.yards.trim()) && !r.points.trim() ? uiText('请填写扣分') : undefined}><TextInput aria-label={ui`扣分 ${i + 1}`} type="number" min={0} step="1" disabled={disabled} value={r.points} onChange={e => setRoll(i, { points: e.target.value })} /></Field>
     </FormGrid>)}
-      <div className="mist-row"><Button size="sm" data-ai-guide="qc-fabric.add-roll" data-ai-guide-label={uiText('添加一卷')} disabled={value.rolls.length >= 500} onClick={() => set({ rolls: [...value.rolls, { roll: '', dyeLot: '', yards: '', points: '' }] })}>{uiText('添加一卷')}</Button></div></div>
+      <div className="mist-row"><Button size="sm" data-ai-guide="qc-fabric.add-roll" data-ai-guide-label={uiText('添加一卷')} disabled={disabled || value.rolls.length >= 500} onClick={() => set({ rolls: [...value.rolls, { roll: '', dyeLot: '', yards: '', points: '' }] })}>{uiText('添加一卷')}</Button></div></div>
     <FormGrid>
-      <Field label={uiText('色差 / 色光')}><TextInput aria-label={uiText('色差 / 色光')} value={value.shade} onChange={e => set({ shade: e.target.value })} /></Field>
-      <Field label={uiText('经向缩率（%）')}><TextInput aria-label={uiText('经向缩率')} type="number" min={-30} max={30} step="0.1" value={value.shrinkageWarp} onChange={e => set({ shrinkageWarp: e.target.value })} /></Field>
-      <Field label={uiText('纬向缩率（%）')}><TextInput aria-label={uiText('纬向缩率')} type="number" min={-30} max={30} step="0.1" value={value.shrinkageWeft} onChange={e => set({ shrinkageWeft: e.target.value })} /></Field>
-      <Field label={uiText('色牢度')}><TextInput aria-label={uiText('色牢度')} value={value.colourfastness} onChange={e => set({ colourfastness: e.target.value })} /></Field>
+      <Field label={uiText('色差 / 色光')}><TextInput aria-label={uiText('色差 / 色光')} disabled={disabled} value={value.shade} onChange={e => set({ shade: e.target.value })} /></Field>
+      <Field label={uiText('经向缩率（%）')}><TextInput aria-label={uiText('经向缩率')} type="number" min={-30} max={30} step="0.1" disabled={disabled} value={value.shrinkageWarp} onChange={e => set({ shrinkageWarp: e.target.value })} /></Field>
+      <Field label={uiText('纬向缩率（%）')}><TextInput aria-label={uiText('纬向缩率')} type="number" min={-30} max={30} step="0.1" disabled={disabled} value={value.shrinkageWeft} onChange={e => set({ shrinkageWeft: e.target.value })} /></Field>
+      <Field label={uiText('色牢度')}><TextInput aria-label={uiText('色牢度')} disabled={disabled} value={value.colourfastness} onChange={e => set({ colourfastness: e.target.value })} /></Field>
     </FormGrid>
     {outcome && <Facts cols={2} items={[
       { label: '验布总码数', value: `${outcome.totalYards}` }, { label: '总扣分', value: `${outcome.totalPoints}` },
@@ -147,13 +154,13 @@ export function garmentChecksFromDraft(d: GarmentChecksDraft): GarmentPackagingC
 }
 export const GARMENT_CHECK_LABEL: Record<GarmentCheckStatus, string> = { pass: '通过', fail: '不通过', na: '不适用' };
 const CHECK_OPTIONS = [{ value: '', label: '未检' }, { value: 'pass', label: '通过' }, { value: 'fail', label: '不通过' }, { value: 'na', label: '不适用' }];
-export function GarmentChecksCard({ value, onChange }: { value: GarmentChecksDraft; onChange: (value: GarmentChecksDraft) => void }) {
+export function GarmentChecksCard({ value, onChange, disabled = false }: { value: GarmentChecksDraft; onChange: (value: GarmentChecksDraft) => void; disabled?: boolean }) {
   const set = (patch: Partial<GarmentChecksDraft>) => onChange({ ...value, ...patch });
   return <Card><CardHeader title={uiText('包装、标牌与检针核查')} />
     <CardBody><FormGrid>
-      <Field label={uiText('包装与正侧唛')}><Select aria-label={uiText('包装与正侧唛')} value={value.packaging} options={CHECK_OPTIONS} onChange={e => set({ packaging: e.target.value as '' | GarmentCheckStatus })} /></Field>
-      <Field label={uiText('洗水标 / 成分标 / 吊牌')}><Select aria-label={uiText('洗水标 / 成分标 / 吊牌')} value={value.labelling} options={CHECK_OPTIONS} onChange={e => set({ labelling: e.target.value as '' | GarmentCheckStatus })} /></Field>
-      <Field label={uiText('检针 / 金属检测')}><Select aria-label={uiText('检针 / 金属检测')} value={value.needleDetection} options={CHECK_OPTIONS} onChange={e => set({ needleDetection: e.target.value as '' | GarmentCheckStatus })} /></Field>
-      <Field label={uiText('核查备注')} full><TextInput aria-label={uiText('核查备注')} value={value.note} onChange={e => set({ note: e.target.value })} /></Field>
+      <Field label={uiText('包装与正侧唛')}><Select aria-label={uiText('包装与正侧唛')} disabled={disabled} value={value.packaging} options={CHECK_OPTIONS} onChange={e => set({ packaging: e.target.value as '' | GarmentCheckStatus })} /></Field>
+      <Field label={uiText('洗水标 / 成分标 / 吊牌')}><Select aria-label={uiText('洗水标 / 成分标 / 吊牌')} disabled={disabled} value={value.labelling} options={CHECK_OPTIONS} onChange={e => set({ labelling: e.target.value as '' | GarmentCheckStatus })} /></Field>
+      <Field label={uiText('检针 / 金属检测')}><Select aria-label={uiText('检针 / 金属检测')} disabled={disabled} value={value.needleDetection} options={CHECK_OPTIONS} onChange={e => set({ needleDetection: e.target.value as '' | GarmentCheckStatus })} /></Field>
+      <Field label={uiText('核查备注')} full><TextInput aria-label={uiText('核查备注')} disabled={disabled} value={value.note} onChange={e => set({ note: e.target.value })} /></Field>
     </FormGrid></CardBody></Card>;
 }

@@ -820,18 +820,26 @@ export function BatchProposalConfirmDialog({
   const rowRefs = React.useRef<Map<string, HTMLDivElement>>(new Map());
   const wasOpenRef = React.useRef(open);
   const runningRef = React.useRef(false);
+  const recoveringRef = React.useRef(false);
+  const confirmedSetRef = React.useRef(confirmedSet);
+  const selectedIdsRef = React.useRef(selectedIds);
+  const progressRef = React.useRef(progress);
+  confirmedSetRef.current = confirmedSet;
+  selectedIdsRef.current = selectedIds;
+  progressRef.current = progress;
   const alive = React.useRef(true);
   const activeScopeRef = React.useRef(effectiveScopeKey);
   const scopeEpochRef = React.useRef(0);
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
 
-  React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  React.useEffect(() => { alive.current = true; return () => { alive.current = false; recoveringRef.current = false; runningRef.current = false; }; }, []);
   React.useLayoutEffect(() => {
     if (activeScopeRef.current === effectiveScopeKey) return;
     activeScopeRef.current = effectiveScopeKey;
     scopeEpochRef.current += 1;
     runningRef.current = false;
+    recoveringRef.current = false;
     setRunning(false);
     setRecovering(false);
     setSessionProposals([]);
@@ -900,11 +908,11 @@ export function BatchProposalConfirmDialog({
   const largeList = displayProposals.length > 8;
 
   const toggleAll = (checked: boolean) => {
-    if (running) return;
+    if (running || recovering || runningRef.current || recoveringRef.current) return;
     setSelectedIds(checked ? actionableProposals.map(p => p.id) : []);
   };
   const toggleOne = (id: string, checked: boolean) => {
-    if (running || confirmedSet.has(id) || staleReasonById.has(id)) return;
+    if (running || recovering || runningRef.current || recoveringRef.current || confirmedSet.has(id) || staleReasonById.has(id)) return;
     setSelectedIds(prev => (checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter(item => item !== id)));
   };
   const scrollToFailed = () => {
@@ -914,7 +922,7 @@ export function BatchProposalConfirmDialog({
   };
 
   const confirmAll = async () => {
-    if (runningRef.current || running || busy || !selectedProposals.length) return;
+    if (runningRef.current || running || recoveringRef.current || recovering || busy || !selectedProposals.length) return;
     const boundEpoch = scopeEpochRef.current;
     const boundScope = activeScopeRef.current;
     const sameScope = () => alive.current && scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope;
@@ -963,27 +971,35 @@ export function BatchProposalConfirmDialog({
   };
 
   const recoverOriginal = async () => {
-    if (!onRecoverOriginal || !failedState?.uncertain || recovering || running) return;
+    if (!onRecoverOriginal || !failedState?.uncertain || recoveringRef.current || recovering || runningRef.current || running) return;
     const boundEpoch = scopeEpochRef.current;
     const boundScope = activeScopeRef.current;
     const sameScope = () => alive.current && scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope;
     const failedId = failedState.id;
+    recoveringRef.current = true;
     setRecovering(true);
     try {
       const recovered = await onRecoverOriginal(failedId);
       if (!sameScope()) return;
       if (recovered === true) {
-        const nextConfirmed = new Set(confirmedSet);
+        const nextConfirmed = new Set(confirmedSetRef.current);
         nextConfirmed.add(failedId);
-        setConfirmedSet(nextConfirmed);
-        const remainingIds = selectedIds.filter(id => id !== failedId && !nextConfirmed.has(id));
-        setSelectedIds(remainingIds);
-        const completedCount = Math.min(progress?.total ?? nextConfirmed.size, (progress?.completed ?? 0) + 1);
-        setProgress(prev => (prev ? { ...prev, completed: completedCount } : prev));
+        confirmedSetRef.current = nextConfirmed;
+        setConfirmedSet(prev => {
+          const next = new Set(prev);
+          next.add(failedId);
+          return next;
+        });
+        const remainingIds = selectedIdsRef.current.filter(id => id !== failedId && !nextConfirmed.has(id));
+        selectedIdsRef.current = remainingIds;
+        setSelectedIds(prev => prev.filter(id => id !== failedId && !nextConfirmed.has(id)));
+        const currentProgress = progressRef.current;
+        const completedCount = Math.min(currentProgress?.total ?? nextConfirmed.size, (currentProgress?.completed ?? 0) + 1);
+        setProgress(prev => (prev ? { ...prev, completed: Math.min(prev.total, prev.completed + 1) } : prev));
         setFailedState(null);
         setFailure('');
         const allDone = displayProposals.every(p => nextConfirmed.has(p.id) || staleReasonById.has(p.id))
-          || (remainingIds.length === 0 && !!progress && completedCount >= progress.total);
+          || (remainingIds.length === 0 && !!currentProgress && completedCount >= currentProgress.total);
         if (allDone) {
           onDone(ui`已核对并确认 ${nextConfirmed.size} 条草稿提议`, [...nextConfirmed]);
           onClose();
@@ -995,14 +1011,17 @@ export function BatchProposalConfirmDialog({
         setFailure(uiText('暂未查到原回执，请刷新核对当前提议状态后再处理'));
       }
     } catch (problem) {
-      if (!alive.current) return;
+      if (!sameScope()) return;
       const stillUncertain = !!(problem as { mistPendingCommand?: unknown })?.mistPendingCommand;
       if (!stillUncertain) {
         setFailedState(prev => (prev ? { ...prev, uncertain: false } : null));
       }
       setFailure(problem instanceof Error ? problem.message : uiText('原请求仍待核对'));
     } finally {
-      if (alive.current) setRecovering(false);
+      if (scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope) {
+        recoveringRef.current = false;
+        if (alive.current) setRecovering(false);
+      }
     }
   };
 
@@ -1011,7 +1030,7 @@ export function BatchProposalConfirmDialog({
   return (
     <Dialog
       open={open}
-      onClose={() => { if (!runningRef.current && !running && !recovering) onClose(); }}
+      onClose={() => { if (!runningRef.current && !running && !recoveringRef.current && !recovering) onClose(); }}
       width={largeList ? 640 : 560}
       title={uiText('批量确认草稿提议')}
       footer={
@@ -1049,7 +1068,7 @@ export function BatchProposalConfirmDialog({
             <div className="mist-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <Checkbox
                 checked={allSelected}
-                disabled={running || actionableProposals.length === 0}
+                disabled={running || recovering || actionableProposals.length === 0}
                 onChange={toggleAll}
                 label={ui`全选（${selectedProposals.length} / ${actionableProposals.length}）`}
               />
@@ -1125,7 +1144,7 @@ export function BatchProposalConfirmDialog({
                 {displayProposals.length > 1 && (
                   <Checkbox
                     checked={isConfirmed || (!isSkipped && selectedSet.has(proposal.id))}
-                    disabled={running || isConfirmed || isSkipped}
+                    disabled={running || recovering || isConfirmed || isSkipped}
                     onChange={checked => toggleOne(proposal.id, checked)}
                     label={<span className="mist-sr-only">{ui`选择第 ${index + 1} 条`}</span>}
                   />

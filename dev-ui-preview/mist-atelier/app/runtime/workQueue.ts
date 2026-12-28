@@ -222,19 +222,24 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       target:{view:'inventory',id:stock.id,detail:'full'} });
   }
   if (canRead('payment-vouchers') && canRead('procurement') && can('invoices:read') && can('vouchers:read') && can('procurement:read') && can(MIST_FINANCE_SCOPES.reconcile)) {
-    const disposals = options.financialDisposals ?? financialDisposalViews(state, new Set((f.purchases || []).map(row => row.id)));
+    let disposals: ReturnType<typeof financialDisposalViews> = [];
+    try {
+      disposals = options.financialDisposals ?? financialDisposalViews(state, new Set((f.purchases || []).map(row => row.id)));
+    } catch { /* ignore malformed disposal records so shell nav counts never crash */ }
     for (const row of disposals) {
       const decision=row.recovery || row.noRecovery;
       if (!decision || row.review || !me || decision.actorId === me) continue;
-      const blocker = disposalReviewBlocker(state, row);
+      let blocker: ReturnType<typeof disposalReviewBlocker> = '';
+      try { blocker = disposalReviewBlocker(state, row); } catch { continue; }
       push({ id:'disposal-review:'+row.returnId, source:'finance', title:`${row.purchaseCode} · ${uiText('退料核对')}`, meta:[row.supplier,blocker && uiText(blocker)].filter(Boolean).join(' · '), when:blocker || '待核对', urgent:false, at:decision.at || row.disposedAt || '',
         target:{view:'payment-vouchers',id:blocker ? row.purchaseId : row.returnId,section:'payables'} });
     }
   }
   if (canRead('payment-vouchers') && can('vouchers:read') && can(MIST_FINANCE_SCOPES.voucher)) for (const lock of state.fxRecords || []) {
     if (lock.kind !== 'lock' || lock.reversed) continue;
-    const remaining = mistFxLockUsage(state, lock.id).remaining;
-    if (remaining <= 0) continue;
+    let remaining = 0;
+    try { remaining = mistFxLockUsage(state, lock.id).remaining; } catch { continue; }
+    if (!(remaining > 0)) continue;
     push({id:'fx-lock:'+lock.id,source:'finance',title:`${lock.ref} · ${remaining.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})} ${lock.currency}`,meta:lock.bankName,when:lock.settleBy || '',urgent:!!lock.settleBy && lock.settleBy <= addDays(today,3),at:lock.createdAt,due:lock.settleBy,target:{view:'payment-vouchers',id:lock.id,section:'accounts'}});
   }
   if (me && canRead('samples')) for (const loan of f.sampleMovements || []) {
@@ -305,20 +310,26 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     const requests = state.payables?.requests ?? [], since = addDays(today, -FINANCE_RETURN_DAYS);
     if(me&&canRead('procurement')&&can(PAYMENT_REQUEST_SCOPES.create)&&Array.isArray(state.payables?.bills)&&Array.isArray(f.purchases)){
       const contracts=new Map(f.purchases.map(purchase=>[purchase.id,purchase]));
-      for(const bill of payableBills(state,today)){
+      let openBills: ReturnType<typeof payableBills> = [];
+      try { openBills = payableBills(state, today); } catch { /* ignore malformed payable bills */ }
+      for(const bill of openBills){
         if(bill.status==='void'||bill.held||bill.open<=0||!bill.lines.length)continue;
         // Only unambiguous source ownership yields a personal work item. This
         // reminder never assigns a mixed invoice, creates a request or pays it.
         if(bill.lines.some(line=>{const purchase=contracts.get(line.purchaseId);return !purchase||purchase.requesterId!==me||purchase.supplierId!==bill.supplierId||purchase.currency!==bill.currency;}))continue;
         if(requests.some(request=>request.purpose==='bill'&&request.requesterId===me&&request.state==='rejected'&&safeBusinessDate(request.decision?.at)>=since&&request.lines.some(line=>line.billId===bill.id)))continue;
-        const available=Math.max(0,exactNonNegativeMinor(bill.open)-billRequestedUnpaidMinor(state,bill.id));if(!available)continue;
+        let available = 0;
+        try { available = Math.max(0, exactNonNegativeMinor(bill.open) - billRequestedUnpaidMinor(state, bill.id)); } catch { continue; }
+        if(!available)continue;
         const linkedAt=bill.lines.flatMap(line=>[line.linkedAt,state.payables?.settlements?.find(row=>row.id===line.settlementId)?.confirmation?.at]);
         const cancelledAt=requests.filter(request=>request.state==='cancelled'&&request.lines.some(line=>line.billId===bill.id)).map(request=>request.cancelled?.at);
         const readyAt=[bill.registeredAt,...linkedAt,...cancelledAt].filter((value):value is string=>!!value).sort().at(-1)||bill.invoiceDate||today;
         push({id:'bill-request:'+bill.id,source:'finance',title:`${bill.code} · ${uiText('待申请付款')}`,meta:[bill.supplier,`${bill.currency} ${(available/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`].join(' · '),when:bill.overdue?'已逾期':'待申请',urgent:bill.overdue,at:readyAt,due:bill.due,target:{view:'payment-vouchers',id:bill.id,section:'payables'}});
       }
       // 预付款计划待申请：只提醒合同经办人；到计划付款日仍未申请即为逾期，避免供应商因未收到预付而不排产 / 不发货。
-      for(const plan of prepaymentPlans(state)){
+      let plans: ReturnType<typeof prepaymentPlans> = [];
+      try { plans = prepaymentPlans(state); } catch { /* ignore malformed prepayment plans */ }
+      for(const plan of plans){
         if(plan.state!=='active'||plan.stage!=='prepayment'||plan.available<=0||contracts.get(plan.purchaseId)?.requesterId!==me)continue;
         if(requests.some(request=>request.planId===plan.id&&request.state==='pending'))continue;
         const overdue=!!plan.due&&plan.due<today;
@@ -332,11 +343,16 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         if (purchase.state !== 'approved' || purchase.requesterId !== me) continue;
         const heldInvoice=state.payables?.bills.some(bill=>bill.state==='open'&&bill.lines.some(line=>line.purchaseId===purchase.id&&line.awaitingSettlement&&!line.settlementId));
         const formalFollowup=settlementFacts.some(row=>row.purchaseId===purchase.id&&['returned','reversed'].includes(row.state));
-        if(!purchaseRequiresSettlementLink(state,purchase.id)&&!heldInvoice&&!formalFollowup)continue;
+        let requiresSettlement = false;
+        try { requiresSettlement = purchaseRequiresSettlementLink(state, purchase.id); } catch { continue; }
+        if(!requiresSettlement&&!heldInvoice&&!formalFollowup)continue;
         if (settlementFacts.some(row => row.purchaseId === purchase.id && (row.state === 'pending' || row.state === 'confirmed' && row.final))) continue;
-        const receipts = settlementReceipts(state, purchase.id).filter(row => !row.settled && row.receipt.quantity > 0);
+        let receipts: ReturnType<typeof settlementReceipts> = [];
+        try { receipts = settlementReceipts(state, purchase.id).filter(row => !row.settled && row.receipt.quantity > 0); } catch { continue; }
         // 供应商已确认不再补发、实收已全部结算：提醒经办人提交最终结算结案，否则剩余预付无法退款或转抵。
-        if (!receipts.length && f.receipts.some(row => row.purchaseId === purchase.id && !row.reversed && (row.returns || []).some(back => !back.reversed && back.disposition === 'noReplace')) && !shortClosureBlocker(state, purchase.id)) {
+        let closureBlocker: ReturnType<typeof shortClosureBlocker> = '';
+        try { closureBlocker = shortClosureBlocker(state, purchase.id); } catch { continue; }
+        if (!receipts.length && f.receipts.some(row => row.purchaseId === purchase.id && !row.reversed && (row.returns || []).some(back => !back.reversed && back.disposition === 'noReplace')) && !closureBlocker) {
           push({ id: 'settlement-close:' + purchase.id, source: 'finance', title: `${purchase.code} · ${uiText('待最终结算')}`, meta: [purchase.supplier, uiText('供应商不再补发')].join(' · '),
             when: '待结算', urgent: false, at: f.receipts.filter(row => row.purchaseId === purchase.id && !row.reversed).flatMap(row => (row.returns || []).filter(back => !back.reversed && back.disposition === 'noReplace').map(back => back.date)).sort().at(-1) || '',
             target: { view: 'payment-vouchers', id: purchase.id, section: 'payables' } });
@@ -355,7 +371,8 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     // 最终结算后仍有剩余预付（短交、结案）：提醒财务与供应商确认退款或转抵到其他合同。
     if (can('invoices:reconcile')) for (const settlement of state.payables?.settlements ?? []) {
       if (settlement.state !== 'confirmed' || !settlement.final) continue;
-      const residual = purchasePrepaymentReadback(state, settlement.purchaseId);
+      let residual: ReturnType<typeof purchasePrepaymentReadback>;
+      try { residual = purchasePrepaymentReadback(state, settlement.purchaseId); } catch { continue; }
       if (!(residual.residualAfterFinal > 0)) continue;
       push({ id: 'prepayment-residual:' + settlement.purchaseId, source: 'finance', title: `${settlement.purchaseCode} · ${uiText('剩余预付待处理')}`,
         meta: [settlement.supplier, `${settlement.currency} ${residual.residualAfterFinal.toLocaleString('en-US', {minimumFractionDigits:2,maximumFractionDigits:2})}`].join(' · '),
@@ -363,8 +380,9 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     }
     if (can(SETTLEMENT_SCOPES.confirm)) for (const settlement of state.payables?.settlements ?? []) {
       if (settlement.state !== 'pending') continue;
+      const amountText = Number.isFinite(settlement.amount) ? `${settlement.currency} ${settlement.amount.toLocaleString('en-US', {minimumFractionDigits:2,maximumFractionDigits:2})}` : '';
       push({ id: 'settlement:' + settlement.id, source: 'finance', title: `${settlement.code} · ${uiText('待财务复核')}`,
-        meta: [settlement.supplier, settlement.purchaseCode, `${settlement.currency} ${settlement.amount.toLocaleString('en-US', {minimumFractionDigits:2,maximumFractionDigits:2})}`].filter(Boolean).join(' · '),
+        meta: [settlement.supplier, settlement.purchaseCode, amountText].filter(Boolean).join(' · '),
         when: '待复核', urgent: false, at: settlement.submittedAt, target: {view:'payment-vouchers',id:settlement.id,section:'payables'} });
     }
     if (can('invoices:reconcile')) {

@@ -13,7 +13,7 @@ import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath
 import { mistInvoiceCustomerId, mistInvoiceCustomerName } from '../../../../server/src/shared/mistOpeningBalance';
 import { AccountAssignDialog, BankAccountDialog, FxAllocateDialog, FxDialog, fxUnallocatedMinor, FxPeriodRatesCard, FxReverseDialog, FxRevaluationCard, PeriodCloseCard, AccountStatusCell, accountLabel, editAccountDraft, newAccountDraft, newFxDraft, useBankAccountCommand } from './FinanceBankAccounts';
 import { useMistWorkspace } from '../runtime/workspace';
-import { useMistSession } from '../runtime/auth';
+import { useMistSession, useOptionalMistSession } from '../runtime/auth';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
 import { useNav } from '../nav';
 import { View } from '../../../../types';
@@ -209,7 +209,10 @@ export function financeCustomerReceivables(state: MistState | null) {
 }
 export function FinanceAccounts() {
   useInterfaceLanguage();
-  const { state, loading } = useMistWorkspace(), { route, go } = useNav(); const customers = financeCustomerReceivables(state);
+  const { state, loading, workspace } = useMistWorkspace(), { route, go } = useNav(); const customers = financeCustomerReceivables(state);
+  const session = useOptionalMistSession();
+  const scopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', workspace?.id ?? '']);
+  const prevScopeRef = React.useRef(scopeKey);
   const { canWrite, canLock } = useBankAccountCommand(), [editing, setEditing] = React.useState<ReturnType<typeof newAccountDraft> | null>(null);
   const [fx, setFx] = React.useState<ReturnType<typeof newFxDraft> | null>(null), [reversing, setReversing] = React.useState<MistFxRecord | null>(null), [linking, setLinking] = React.useState<MistFxRecord | null>(null);
   const fxRows = [...(state?.fxRecords || [])].sort((a, b) => b.date.localeCompare(a.date) || b.code.localeCompare(a.code)), accountCode = (id?: string) => (state?.bankAccounts || []).find(a => a.id === id)?.code || '';
@@ -226,6 +229,15 @@ export function FinanceAccounts() {
   const editingOpeningLocked = Boolean(state && editingAccount?.openingDate && monthLocked(state, editingAccount.openingDate.slice(0, 7)));
   const isCnyPurchase = (r: MistFxRecord) => r.kind === 'settlement' && (r.currency || '').trim().toUpperCase() === 'CNY';
   const [viewing, setViewing] = React.useState(''), viewingRow = bank.accounts.find(r => r.account.id === viewing);
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current === scopeKey) return;
+    prevScopeRef.current = scopeKey;
+    setEditing(null);
+    setFx(null);
+    setReversing(null);
+    setLinking(null);
+    setViewing('');
+  }, [scopeKey]);
   const routedLockRemaining = routedFx && routedFx.kind === 'lock' && !routedFx.reversed && state ? mistFxLockUsage(state, routedFx.id).remaining : 0;
   return <div className="mist-col">
     {!bank.accounts.length ? <Banner variant="notice" tone="warn" title={uiText("还没有登记公司银行账户")} />

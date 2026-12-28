@@ -319,7 +319,7 @@ export function SettingsPage() {
   const workspaceSection = sec === 'profile' || sec === 'access' || sec === 'teams' || sec === 'notify' || sec === 'activity';
   const showsWorkspaceError = workspaceSection || sec === 'seals' || sec === 'accounts' || sec === 'agents' || sec === 'local';
   const displayError = (workspaceSection ? error : '') || (showsWorkspaceError ? workspace.error : '');
-  const workspaceNameDirty = !member && !!settings && draft?.scope === scope && (draft.values.workspaceName ?? '').trim() !== (settings.workspaceName ?? '').trim();
+  const workspaceNameDirty = !member && !!settings && !workspace.pending && !workspace.pendingCreate && draft?.scope === scope && (draft.values.workspaceName ?? '').trim() !== (settings.workspaceName ?? '').trim();
   const activityEvents = React.useMemo(
     () => (sec === 'activity' ? state?.events.filter(item => item.entityType === 'settings') ?? [] : []),
     [sec, state?.events],

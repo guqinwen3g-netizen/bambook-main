@@ -240,6 +240,8 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const dirty = Boolean(
     state &&
     canEdit &&
+    !workspace.pending &&
+    !workspace.pendingCreate &&
     team &&
     initialSnapshot &&
     initialSnapshot.teamId === team.id &&

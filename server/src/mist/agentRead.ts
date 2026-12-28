@@ -575,7 +575,7 @@ function paymentRequestReadRecord(row:any){
             });
           }
         }
-        if(/SWIFT/i.test(label)&&!masked.includes('****')&&/^[A-Za-z0-9\s-]+$/.test(masked.trim())&&masked.trim()){
+        if(/SWIFT|\bBIC\b/i.test(label)&&!masked.includes('****')&&/^[A-Za-z0-9\s-]+$/.test(masked.trim())&&masked.trim()){
           masked='****';
         }
         return{...entry,value:masked};

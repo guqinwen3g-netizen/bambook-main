@@ -98,7 +98,7 @@ function OrderContractDialog({order,open,submit=false,onClose,onBusyChange}:{ord
   }
  },[open,order.id,w.state,w.workspace?.revision]);
  const currentSnapshot=React.useMemo(()=>stableJson({contract,reason}),[contract,reason]);
- const dirty=open&&initialSnapshot!==null&&currentSnapshot!==initialSnapshot;
+ const dirty=open&&!w.pending&&!w.pendingCreate&&initialSnapshot!==null&&currentSnapshot!==initialSnapshot;
  const unsaved=useUnsavedGuard({dirty});
  React.useEffect(()=>{openEpochRef.current+=1;lock.current=false;setBusy(false);if(open){const nextContract=structuredClone(order.governance?.changeDraft?.contract||order.governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract);const nextReason=order.governance?.changeDraft?.reason||'';source.current=orderContractSource(order,w.state?.orderLines||[]);savedRevisionRef.current=null;setContract(nextContract);setReason(nextReason);setInitialSnapshot(stableJson({contract:nextContract,reason:nextReason}));setFailure('');setSaved(false);unsaved.restore();}else{savedRevisionRef.current=null;setInitialSnapshot(null);}},[open,order.id,unsaved.restore]);
  const domesticOrder=isDomesticOrder(order);
@@ -161,7 +161,8 @@ function editableLineSnapshot(line:MistOrderLine):OrderGovernanceLine{
  return{id:line.id,name:line.name,...(line.nameEn?{nameEn:line.nameEn}:{}),style:line.style,img:line.img,qty:line.qty,unit:line.unit,price:line.price,...(line.due?{due:line.due}:{}),...(line.note?{note:line.note}:{}),...(source.sourceProductId?{sourceProductId:source.sourceProductId}:{}),...(source.sourceDevId?{sourceDevId:source.sourceDevId}:{}),...(source.sourceVersionId?{sourceVersionId:source.sourceVersionId}:{}),...(source.breakdown?{breakdown:structuredClone(source.breakdown)}:{}),...(source.sampleGate?{sampleGate:structuredClone(source.sampleGate)}:{}),...(source.fulfillmentMode?{fulfillmentMode:source.fulfillmentMode,cmtIncludedItems:source.cmtIncludedItems}: {})};
 }
 function OrderLineDialog({order,line,lines,onClose}:{order:MistOrder;line:MistOrderLine|null;lines:MistOrderLine[];onClose:()=>void}){
- const workspace=useMistWorkspace(),toast=useToast(),session=useOptionalMistSession(),canEditMarkup=!!session?.hasPermission('sensitive:profit');
+ const workspace=useMistWorkspace(),toast=useToast(),session=useOptionalMistSession(),canWriteOrders=session?session.hasPermission('orders:write'):true,canEditMarkup=!!session?.hasPermission('sensitive:profit');
+ const canWriteRef=React.useRef(canWriteOrders);canWriteRef.current=canWriteOrders;
  const [fulfillment,setFulfillment]=React.useState<FulfillmentFields>({});
  const [sampleGate,setSampleGate]=React.useState<OrderLineSampleGate>({});
  const [values,setValues]=React.useState({quantity:'',price:'',nameEn:'',due:'',note:'',reason:''}),[breakdown,setBreakdown]=React.useState<OrderLineBreakdown|undefined>(),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[failure,setFailure]=React.useState(''),[busy,setBusy]=React.useState(false);
@@ -172,7 +173,7 @@ function OrderLineDialog({order,line,lines,onClose}:{order:MistOrder;line:MistOr
  React.useEffect(()=>{if(failure)failureRef.current?.scrollIntoView?.({block:'nearest'});},[failure]);
  React.useEffect(()=>{live.current=true;return()=>{live.current=false;generation.current++;};},[]);
  const currentSnapshot=React.useMemo(()=>stableJson({values,fulfillment,sampleGate,breakdown}),[values,fulfillment,sampleGate,breakdown]);
- const dirty=!!line&&initialSnapshot!==null&&currentSnapshot!==initialSnapshot;
+ const dirty=!!line&&canWriteOrders&&!workspace.pending&&!workspace.pendingCreate&&initialSnapshot!==null&&currentSnapshot!==initialSnapshot;
  const unsaved=useUnsavedGuard({dirty});
  React.useEffect(()=>{generation.current++;source.current=orderContractSource(order,lines);if(!line){setInitialSnapshot(null);setFailure('');setBusy(false);lock.current=false;return;}const current=order.governance?.changeDraft?.lines.find(item=>item.id===line.id)||line;const closed=(line as ClosableLine|null)?.closure;const quantitySource=closed&&closed.status!=='rejected'?line:current;const nextFulfillment=current?.fulfillmentMode?{fulfillmentMode:current.fulfillmentMode,cmtIncludedItems:current.cmtIncludedItems}:{};const nextSampleGate=(current as Partial<OrderGovernanceLine>|null)?.sampleGate?structuredClone((current as Partial<OrderGovernanceLine>).sampleGate!):{};const nextValues={quantity:quantitySource?String(quantitySource.qty):'',price:current?String(current.price):'',nameEn:current?.nameEn||'',due:current?.due||'',note:current?.note||'',reason:order.governance?.changeDraft?.reason||''};const nextBreakdown=(quantitySource as Partial<OrderGovernanceLine>|null)?.breakdown?structuredClone((quantitySource as Partial<OrderGovernanceLine>).breakdown):undefined;setFulfillment(nextFulfillment);setSampleGate(nextSampleGate);setValues(nextValues);setBreakdown(nextBreakdown);setInitialSnapshot(stableJson({values:nextValues,fulfillment:nextFulfillment,sampleGate:nextSampleGate,breakdown:nextBreakdown}));setFailure('');setBusy(false);lock.current=false;unsaved.restore();},[order.id,line?.id,unsaved.restore]);
  const approved=order.governance?.status==='approved';
@@ -180,10 +181,10 @@ function OrderLineDialog({order,line,lines,onClose}:{order:MistOrder;line:MistOr
  const priceLabel=uiText((order.governance?.changeDraft?.contract||order.governance?.contract)?.kind==='internal'?'预算单价':'销售单价');
  const unitLabel=uiUnit(line?.unit);
  const facts=line&&workspace.state?orderLineFacts(workspace.state,line.id):null,floor=approved&&facts&&facts.floor>0?facts:null;
- const disabled=busy||workspace.loading||workspace.saving||!!workspace.pending||!!workspace.pendingCreate||orderLocked(order)||order.governance?.status==='pending'||order.governance?.changeDraft?.status==='pending';
+ const disabled=busy||!canWriteOrders||workspace.loading||workspace.saving||!!workspace.pending||!!workspace.pendingCreate||orderLocked(order)||order.governance?.status==='pending'||order.governance?.changeDraft?.status==='pending';
  const requestClose=()=>{if(!busy)unsaved.guard(onClose);};
  const save=async()=>{
-  if(!line||disabled||lock.current)return;
+  if(!line||disabled||lock.current||!canWriteRef.current)return;
   const checked=liveSource.current,current=checked.state?.orders.find(row=>row.id===order.id);
   if(!current||!checked.state||source.current!==orderContractSource(current,checked.state.orderLines)){setFailure('订单条目资料已更新，请重新打开后核对');return;}
   if(typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)){setFailure('订单资料不可用，请重新打开后核对');return;}
@@ -368,7 +369,7 @@ export function OrderDetailPage() {
   const editSource=React.useRef('');
   const editCurrentSnapshot = React.useMemo(() => stableJson(edit), [edit]);
   const detailMounted = Boolean(state && order) && route.section !== 'internal-delivery-new';
-  const editDirty = detailMounted && editOpen && editInitialSnapshot !== null && editCurrentSnapshot !== editInitialSnapshot;
+  const editDirty = detailMounted && editOpen && !pending && !workspace.pendingCreate && editInitialSnapshot !== null && editCurrentSnapshot !== editInitialSnapshot;
   const editUnsaved = useUnsavedGuard({ dirty: editDirty });
   const closeEdit = () => { setEditOpen(false); setEditInitialSnapshot(null); };
   const [working, setWorking] = React.useState(false), [failure, setFailure] = React.useState('');
@@ -377,7 +378,7 @@ export function OrderDetailPage() {
   const domesticInvoiceRevisionRef = React.useRef<number | undefined>(undefined);
   // 用印人生成 PI / SC 时可选择加盖印章；其他人生成不带章（服务端同样校验用印人与事由）。
   const seals = usableSeals(state, session?.user?.id), [sealPick, setSealPick] = React.useState<{ kind: 'PI' | 'SC'; sealId: string; reason: string; revision?: number } | null>(null);
-  const sealUnsaved = useUnsavedGuard({ dirty: detailMounted && !!sealPick && (Boolean(sealPick.sealId) || sealPick.reason.trim() !== '') && !working && !saving });
+  const sealUnsaved = useUnsavedGuard({ dirty: detailMounted && !!sealPick && (Boolean(sealPick.sealId) || sealPick.reason.trim() !== '') && !working && !saving && !pending && !workspace.pendingCreate });
   React.useEffect(() => {
     if (!detailMounted && !working && !saving) {
       editUnsaved.release();

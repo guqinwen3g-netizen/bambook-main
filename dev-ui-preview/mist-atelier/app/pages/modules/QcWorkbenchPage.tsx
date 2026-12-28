@@ -1038,9 +1038,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
             <Field label={uiText("专业意见与影响范围")} full required><TextArea aria-label={uiText("专业意见与影响范围")} value={opinion} disabled={blocked} onChange={e => setOpinion(e.target.value)} /></Field>
           </FormGrid></CardBody>
         </Card>
-        {useAql && <AqlCard value={aql} onChange={setAql} unit={qcSamplingUnit(task,state)} />}
-        {useFabric && <FabricInspectionCard value={fabricCheck} onChange={setFabricCheck} />}
-        {useGarmentChecks && <GarmentChecksCard value={garmentChecks} onChange={setGarmentChecks} />}
+        {useAql && <AqlCard value={aql} onChange={setAql} unit={qcSamplingUnit(task,state)} disabled={blocked} />}
+        {useFabric && <FabricInspectionCard value={fabricCheck} onChange={setFabricCheck} disabled={blocked} />}
+        {useGarmentChecks && <GarmentChecksCard value={garmentChecks} onChange={setGarmentChecks} disabled={blocked} />}
         {garmentProduction && sizeChecks.length > 0 && <Card>
           <CardHeader title={uiText("本次实际尺码检查")} />
           <CardBody><div className="mist-col">{sizeChecks.map((check, index) => <FormGrid key={`${check.size}:${index}`}>

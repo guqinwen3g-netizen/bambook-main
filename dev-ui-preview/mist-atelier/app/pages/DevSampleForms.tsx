@@ -48,7 +48,7 @@ const useSessionHook = resolveStaticHook<authRuntime.MistSession | null>(
   () => null,
 );
 
-type Props = { state: MistState; dev: MistDev; version: MistVersion; disabled?: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown> };
+type Props = { state: MistState; dev: MistDev; version: MistVersion; disabled?: boolean; pending?: boolean; canWrite?: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown> };
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 const FORMS = FABRIC_SAMPLE_FORMS.map(option => option.value);
@@ -89,11 +89,13 @@ export function dispatchFormError(sample: { unit: string; available: number } | 
   return null;
 }
 
-export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props) {
+export function DevSampleFormsCard({ state, dev, version, disabled, pending, canWrite, run }: Props) {
   useInterfaceLanguage();
   const toast = useToast();
   const ws = useWorkspaceHook();
   const session = useSessionHook();
+  const effectivePending = Boolean(pending || ws?.pending || ws?.pendingCreate);
+  const effectiveCanWrite = canWrite ?? (typeof session?.hasPermission === 'function' ? session.hasPermission('development:write') : true);
   const workspaceScopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', session?.user?.companyId ?? '', ws?.workspace?.id ?? '']);
   const scopeKey = JSON.stringify([workspaceScopeKey, dev.id, version.id]);
   const workspaceRevision = validRevision(ws?.workspace?.revision);
@@ -107,7 +109,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
   const [form, setForm] = React.useState(emptyForm), [dispatch, setDispatch] = React.useState(emptyDispatch), [fee, setFee] = React.useState<{ row: MistSampleDispatch | null; amount: string; currency: string }>({ row: null, amount: '', currency: 'CNY' });
   const [receipt, setReceipt] = React.useState<{ row: MistSampleDispatch | null; date: string; feedback: string }>({ row: null, date: '', feedback: '' });
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
-  const dirty = !!dialog && initialSnapshot !== null && sampleDialogSnapshot(dialog, form, dispatch, fee, receipt) !== initialSnapshot;
+  const dirty = !!dialog && effectiveCanWrite && !effectivePending && initialSnapshot !== null && sampleDialogSnapshot(dialog, form, dispatch, fee, receipt) !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
   const dirtyRef = React.useRef(dirty);
   const unsavedReleaseRef = React.useRef(unsaved.release);
@@ -165,14 +167,15 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
     if (busy || busyRef.current) return;
     unsaved.guard(closeDialog);
   };
+  const closeOnDisabled = canWrite === undefined ? Boolean(disabled && !effectivePending) : false;
   React.useEffect(() => {
-    if (!disabled || !dialog || busy || busyRef.current) return;
+    if ((effectiveCanWrite && !closeOnDisabled) || !dialog || busy || busyRef.current) return;
     if (dirtyRef.current) unsavedReleaseRef.current();
     dialogRevisionRef.current = undefined;
     setInitialSnapshot(null);
     setDialog(null);
     setFailure('');
-  }, [disabled, dialog, busy]);
+  }, [effectiveCanWrite, closeOnDisabled, dialog, busy]);
   React.useLayoutEffect(() => {
     mountedRef.current = true;
     workspaceRevisionRef.current = workspaceRevision;
@@ -219,8 +222,9 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
     || qualityBlocker
     || (dispatch.purpose !== 'confirmation' && !dispatch.note.trim() ? uiText('请填写本次寄送用途说明') : null);
   const formError = !validFabricSample(Number(form.quantity), form.form, form.unit) ? uiText('请填写形态、数量和单位：米样按米或码，按份 / 张 / 个 / 色位计须为整数') : null;
+  const off = Boolean(disabled || effectivePending || !effectiveCanWrite || busy);
   const submit = async (kind: 'form' | 'dispatch' | 'fee' | 'receipt') => {
-    if (disabled || busyRef.current || busy) return;
+    if (off || busyRef.current) return;
     const capturedRevision = dialogRevisionRef.current;
     const capturedEpoch = scopeEpochRef.current;
     const capturedScope = activeScopeRef.current;
@@ -262,7 +266,6 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
       }
     }
   };
-  const off = disabled || busy;
   return <Card id="mist-dev-physical">
     <CardHeader title={uiText("本版实物与寄样")} />
     {samples.length ? <DataTable ariaLabel={uiText("本版实物")} rows={samples} rowKey={sample => sample.id} density="compact" columns={[
@@ -283,10 +286,10 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
       ]} /></div>}
     <Dialog open={dialog === 'receipt'} onClose={requestClose} title={uiText("登记客户签收")} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={off || !receipt.date} onClick={() => void submit('receipt')}>{uiText("保存")}</Button></>}>
       {failure && dialog === 'receipt' && <Banner tone="bad" title={uiText("尚未保存")}>{uiText(failure)}</Banner>}
-      <FormGrid>
-        <Field label={uiText("签收日期")} required><TextInput type="date" value={receipt.date} onChange={event => setReceipt(previous => ({ ...previous, date: event.target.value }))} /></Field>
-        <Field label={uiText("客户对样品的意见")} full><TextArea value={receipt.feedback} onChange={event => setReceipt(previous => ({ ...previous, feedback: event.target.value }))} /></Field>
-      </FormGrid>
+      <fieldset className="mist-form-lock" disabled={off}><FormGrid>
+        <Field label={uiText("签收日期")} required><TextInput disabled={off} type="date" value={receipt.date} onChange={event => setReceipt(previous => ({ ...previous, date: event.target.value }))} /></Field>
+        <Field label={uiText("客户对样品的意见")} full><TextArea disabled={off} value={receipt.feedback} onChange={event => setReceipt(previous => ({ ...previous, feedback: event.target.value }))} /></Field>
+      </FormGrid></fieldset>
     </Dialog>
     <CardFooter>
       {(dispatchBlocker || formBlocker) && <span className="mist-note">{uiText(dispatchBlocker || formBlocker)}</span>}<span className="mist-spacer" />
@@ -295,35 +298,35 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
     </CardFooter>
     <Dialog open={dialog === 'form'} onClose={requestClose} title={ui`为 ${version.label} 追加实物形态`} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={off || !!formError} onClick={() => void submit('form')}>{uiText("保存形态")}</Button></>}>
       {failure && dialog === 'form' && <Banner tone="bad" title={uiText("形态尚未保存")}>{uiText(failure)}</Banner>}
-      <FormGrid>
-        <Field label={uiText("实物形态")} required><Select value={FORMS.includes(form.form) ? form.form : ''} options={FORMS.map(value => ({ value, label: uiText(value) }))} onChange={event => { const value = event.target.value; setForm(previous => ({ ...previous, form: value, unit: value === '米样' ? '米' : '份' })); }} /></Field>
-        <Field label={uiText("单位")} required><Select aria-label={uiText("单位")} value={form.unit} options={sampleUnitsFor('fabric', form.form).map(u => ({ value: u, label: uiUnit(u) }))} onChange={event => { const unit = event.target.value; setForm(previous => ({ ...previous, unit })); }} /></Field>
-        <Field label={uiUnit(form.unit) ? ui`数量（${uiUnit(form.unit)}）` : uiText('数量')} required ><TextInput type="number" min={sampleUnitAllowsDecimal(form.unit) ? '0.01' : '1'} step={sampleUnitAllowsDecimal(form.unit) ? 'any' : '1'} value={form.quantity} onChange={event => setForm(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
-        <Field label={uiText("存放位置")}><TextInput value={form.location} onChange={event => setForm(previous => ({ ...previous, location: event.target.value }))} /></Field>
-        <Field label={uiText("颜色")}><TextInput value={form.color} placeholder={version.sampleColor || dev.values.color || ''} onChange={event => setForm(previous => ({ ...previous, color: event.target.value }))} /></Field>
-      </FormGrid>
+      <fieldset className="mist-form-lock" disabled={off}><FormGrid>
+        <Field label={uiText("实物形态")} required><Select disabled={off} value={FORMS.includes(form.form) ? form.form : ''} options={FORMS.map(value => ({ value, label: uiText(value) }))} onChange={event => { const value = event.target.value; setForm(previous => ({ ...previous, form: value, unit: value === '米样' ? '米' : '份' })); }} /></Field>
+        <Field label={uiText("单位")} required><Select disabled={off} aria-label={uiText("单位")} value={form.unit} options={sampleUnitsFor('fabric', form.form).map(u => ({ value: u, label: uiUnit(u) }))} onChange={event => { const unit = event.target.value; setForm(previous => ({ ...previous, unit })); }} /></Field>
+        <Field label={uiUnit(form.unit) ? ui`数量（${uiUnit(form.unit)}）` : uiText('数量')} required ><TextInput disabled={off} type="number" min={sampleUnitAllowsDecimal(form.unit) ? '0.01' : '1'} step={sampleUnitAllowsDecimal(form.unit) ? 'any' : '1'} value={form.quantity} onChange={event => setForm(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
+        <Field label={uiText("存放位置")}><TextInput disabled={off} value={form.location} onChange={event => setForm(previous => ({ ...previous, location: event.target.value }))} /></Field>
+        <Field label={uiText("颜色")}><TextInput disabled={off} value={form.color} placeholder={version.sampleColor || dev.values.color || ''} onChange={event => setForm(previous => ({ ...previous, color: event.target.value }))} /></Field>
+      </FormGrid></fieldset>
     </Dialog>
     <Dialog open={dialog === 'dispatch'} onClose={requestClose} title={ui`从 ${version.label} 寄样`} description={uiText("确认后扣减库存")} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={off || !!dispatchError} onClick={() => void submit('dispatch')}>{uiText("确认寄出")}</Button></>}>
       {qualityBlocker&&dialog==='dispatch'&&<Banner tone="warn" title={uiText(qualityBlocker)}/>}
       {failure && dialog === 'dispatch' && <Banner tone="bad" title={uiText("尚未寄出")}>{uiText(failure)}</Banner>}
-      <FormGrid>
-        <Field label={uiText('寄送用途')} required><Select aria-label={uiText('寄送用途')} value={dispatch.purpose} options={Object.entries(SAMPLE_SEND_PURPOSES).map(([value,label])=>({value,label:uiText(label)}))} onChange={event=>setDispatch(previous=>({...previous,purpose:event.target.value as SampleSendPurpose}))}/></Field>
-        <Field label={uiText("寄出实物")} required full><Select value={dispatch.sampleId} placeholder={uiText("选择本版实物")} options={samples.map(sample => ({ value: sample.id, label: ui`${uiText(sample.form)} · ${sample.code} · 可用 ${sample.available} ${uiUnit(sample.unit)}`.trim(), preserveLabel: true }))} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sampleId: value, sourceLocation: '__choose__' })); }} /></Field>
-        {positions.length > 1 && <Field label={uiText("本次出库位置")} required><Select value={dispatch.sourceLocation} options={[{ value: '__choose__', label: uiText('请选择位置') }, ...positions.map(item => ({ value: item.location, label: ui`${item.location || uiText('位置未记录')} · 可用 ${item.available} ${uiUnit(picked!.unit)}`.trim(), preserveLabel: true }))]} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sourceLocation: value })); }} /></Field>}
-        <Field label={picked && uiUnit(picked.unit) ? ui`寄出数量（${uiUnit(picked.unit)}）` : uiText('寄出数量')} required error={dispatch.quantity && quantityError ? quantityError : undefined}><TextInput type="number" min="0" step={picked && sampleUnitAllowsDecimal(picked.unit) ? 'any' : '1'} value={dispatch.quantity} onChange={event => setDispatch(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
-        <Field label={uiText("收件方")} required><TextInput value={dispatch.recipient} onChange={event => setDispatch(previous => ({ ...previous, recipient: event.target.value }))} placeholder={uiText("客户 / 联系人")} /></Field>
-        <Field label={uiText("运单号")}><TextInput value={dispatch.trackingNo} onChange={event => setDispatch(previous => ({ ...previous, trackingNo: event.target.value }))} /></Field>
-        <Field label={uiText("寄样费")} hint={uiText("可留空，之后补登")}><TextInput inputMode="decimal" value={dispatch.feeAmount} onChange={event => setDispatch(previous => ({ ...previous, feeAmount: event.target.value }))} /></Field>
-        <Field label={uiText("币种")}><OptionInput ariaLabel="币种" strict options={CURRENCIES} value={dispatch.feeCurrency} onChange={feeCurrency => setDispatch(previous => ({ ...previous, feeCurrency }))} /></Field>
-        <Field label={uiText("用途说明")} required={dispatch.purpose!=='confirmation'} full><TextInput value={dispatch.note} onChange={event => setDispatch(previous => ({ ...previous, note: event.target.value }))} /></Field>
-      </FormGrid>
+      <fieldset className="mist-form-lock" disabled={off}><FormGrid>
+        <Field label={uiText('寄送用途')} required><Select disabled={off} aria-label={uiText('寄送用途')} value={dispatch.purpose} options={Object.entries(SAMPLE_SEND_PURPOSES).map(([value,label])=>({value,label:uiText(label)}))} onChange={event=>setDispatch(previous=>({...previous,purpose:event.target.value as SampleSendPurpose}))}/></Field>
+        <Field label={uiText("寄出实物")} required full><Select disabled={off} value={dispatch.sampleId} placeholder={uiText("选择本版实物")} options={samples.map(sample => ({ value: sample.id, label: ui`${uiText(sample.form)} · ${sample.code} · 可用 ${sample.available} ${uiUnit(sample.unit)}`.trim(), preserveLabel: true }))} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sampleId: value, sourceLocation: '__choose__' })); }} /></Field>
+        {positions.length > 1 && <Field label={uiText("本次出库位置")} required><Select disabled={off} value={dispatch.sourceLocation} options={[{ value: '__choose__', label: uiText('请选择位置') }, ...positions.map(item => ({ value: item.location, label: ui`${item.location || uiText('位置未记录')} · 可用 ${item.available} ${uiUnit(picked!.unit)}`.trim(), preserveLabel: true }))]} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sourceLocation: value })); }} /></Field>}
+        <Field label={picked && uiUnit(picked.unit) ? ui`寄出数量（${uiUnit(picked.unit)}）` : uiText('寄出数量')} required error={dispatch.quantity && quantityError ? quantityError : undefined}><TextInput disabled={off} type="number" min="0" step={picked && sampleUnitAllowsDecimal(picked.unit) ? 'any' : '1'} value={dispatch.quantity} onChange={event => setDispatch(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
+        <Field label={uiText("收件方")} required><TextInput disabled={off} value={dispatch.recipient} onChange={event => setDispatch(previous => ({ ...previous, recipient: event.target.value }))} placeholder={uiText("客户 / 联系人")} /></Field>
+        <Field label={uiText("运单号")}><TextInput disabled={off} value={dispatch.trackingNo} onChange={event => setDispatch(previous => ({ ...previous, trackingNo: event.target.value }))} /></Field>
+        <Field label={uiText("寄样费")} hint={uiText("可留空，之后补登")}><TextInput disabled={off} inputMode="decimal" value={dispatch.feeAmount} onChange={event => setDispatch(previous => ({ ...previous, feeAmount: event.target.value }))} /></Field>
+        <Field label={uiText("币种")}><OptionInput ariaLabel="币种" strict disabled={off} options={CURRENCIES} value={dispatch.feeCurrency} onChange={feeCurrency => setDispatch(previous => ({ ...previous, feeCurrency }))} /></Field>
+        <Field label={uiText("用途说明")} required={dispatch.purpose!=='confirmation'} full><TextInput disabled={off} value={dispatch.note} onChange={event => setDispatch(previous => ({ ...previous, note: event.target.value }))} /></Field>
+      </FormGrid></fieldset>
     </Dialog>
     <Dialog open={dialog === 'fee'} onClose={requestClose} title={uiText("补登寄样费")} description={fee.row ? (uiUnit(fee.row.unit) ? ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} ${uiUnit(fee.row.unit)} → ${fee.row.recipient}；只补费用，不改寄出数量。` : ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} → ${fee.row.recipient}；只补费用，不改寄出数量。`) : undefined} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={off} onClick={() => void submit('fee')}>{uiText("保存费用")}</Button></>}>
       {failure && dialog === 'fee' && <Banner tone="bad" title={uiText("费用尚未保存")}>{uiText(failure)}</Banner>}
-      <FormGrid>
-        <Field label={uiText("寄样费")} required><TextInput inputMode="decimal" value={fee.amount} onChange={event => setFee(previous => ({ ...previous, amount: event.target.value }))} /></Field>
-        <Field label={uiText("币种")} required><OptionInput ariaLabel="币种" strict options={CURRENCIES} value={fee.currency} onChange={currency => setFee(previous => ({ ...previous, currency }))} /></Field>
-      </FormGrid>
+      <fieldset className="mist-form-lock" disabled={off}><FormGrid>
+        <Field label={uiText("寄样费")} required><TextInput disabled={off} inputMode="decimal" value={fee.amount} onChange={event => setFee(previous => ({ ...previous, amount: event.target.value }))} /></Field>
+        <Field label={uiText("币种")} required><OptionInput ariaLabel="币种" strict disabled={off} options={CURRENCIES} value={fee.currency} onChange={currency => setFee(previous => ({ ...previous, currency }))} /></Field>
+      </FormGrid></fieldset>
     </Dialog>
     {unsaved.dialog}
   </Card>;

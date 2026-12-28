@@ -450,8 +450,17 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         const members = data.status !== undefined
           ? await tx.companyMember.findMany({ where: { companyId: id, status: 'active' }, select: { userId: true } })
           : [];
+        const affectedUserIds = [...new Set(members.map(m => m.userId))];
+        if (data.status !== undefined && affectedUserIds.length > 0 && typeof (tx as any).userAccount?.findMany === 'function' && typeof (tx as any).userAccount?.update === 'function') {
+          const accounts = await tx.userAccount.findMany({ where: { id: { in: affectedUserIds } }, select: { id: true, metadata: true } });
+          const byId = new Map(accounts.map(a => [a.id, a.metadata]));
+          for (const uid of [...affectedUserIds].sort()) {
+            if (!byId.has(uid)) continue;
+            await tx.userAccount.update({ where: { id: uid }, data: { metadata: revokeAllSessions(byId.get(uid)) as any } });
+          }
+        }
         await writeCompanyAudit(tx, admin.userId, 'platform.company.update', id, data);
-        return { updated: company, affectedUserIds: [...new Set(members.map(m => m.userId))] };
+        return { updated: company, affectedUserIds };
       });
       if (data.status !== undefined) {
         for (const uid of affectedUserIds) invalidateAccountStatusCache(uid);

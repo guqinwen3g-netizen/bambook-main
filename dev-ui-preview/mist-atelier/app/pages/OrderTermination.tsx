@@ -50,7 +50,7 @@ function openLines(state: MistState, order: Pick<MistOrder, 'id'>) {
 }
 
 export function OrderTerminationButton({ state, order, busy, run, go }: { state: MistState; order: Governed; busy: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>; go: Go }) {
-  const { workspace } = useMistWorkspace();
+  const { workspace, pending, pendingCreate } = useMistWorkspace();
   const session = useOptionalMistSession();
   const workspaceId = workspace?.id ?? '';
   const sessionScope = `${session?.sessionKey ?? ''}:${session?.user?.id ?? ''}`;
@@ -75,7 +75,7 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
   const lastModeRef = React.useRef<'void' | 'cancel'>('void');
   if (mode) lastModeRef.current = mode;
   const canTerminate = Boolean(!revokedWriteMidSession && mode && !(mode === 'cancel' && orderFulfilled(state, order)));
-  const unsaved = useUnsavedGuard({ dirty: canTerminate && open && reason.trim() !== '' && !working });
+  const unsaved = useUnsavedGuard({ dirty: canTerminate && open && reason.trim() !== '' && !working && !pending && !pendingCreate });
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {

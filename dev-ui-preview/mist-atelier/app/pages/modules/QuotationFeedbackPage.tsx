@@ -300,7 +300,7 @@ export function QuotationFeedbackPage() {
       setInitialSnapshot(currentSnapshot);
     }
   }, [isEditing, initialSnapshot, currentSnapshot, setInitialSnapshot]);
-  const dirty = isEditing && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
+  const dirty = isEditing && !w.pending && !w.pendingCreate && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
   const dirtyRef = React.useRef(dirty);
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {

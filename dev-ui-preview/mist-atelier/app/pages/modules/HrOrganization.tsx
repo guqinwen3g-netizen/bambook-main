@@ -537,7 +537,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       footer={<div className="mist-row"><Button variant="danger" loading={busy} disabled={loading || confirmConflict} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button></div>}>
       {operationError && <Banner tone="bad" title={uiText("操作未完成")} preserveText>{uiText(operationError)}</Banner>}
       {confirmRefreshNotice && <Banner tone="warn" title={uiText(confirmRefreshNotice)} preserveTitle />}
-      {confirm?.kind === 'retire' && <Field label={uiText("承接部门")}><Select aria-label={uiText("承接部门")} value={confirm.target} onChange={e => setConfirm({ ...confirm, target: e.target.value })} options={[{ value: '', label: '不转入（仅限空部门）' }, ...departmentOptions(data?.departments ?? []).filter(o => o.value !== confirm.department.id)]} /></Field>}
+      {confirm?.kind === 'retire' && <Field label={uiText("承接部门")}><Select aria-label={uiText("承接部门")} disabled={busy || loading || confirmConflict} value={confirm.target} onChange={e => setConfirm({ ...confirm, target: e.target.value })} options={[{ value: '', label: '不转入（仅限空部门）' }, ...departmentOptions(data?.departments ?? []).filter(o => o.value !== confirm.department.id)]} /></Field>}
     </Dialog>
     {unsaved.dialog}
   </>;

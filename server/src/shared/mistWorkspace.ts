@@ -1869,6 +1869,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'finance.receivable.writeoff.reverse': {
       const i=find(state.invoices,text(p.invoiceId,'应收'),'应收'),w=(i.writeoffs||[]).find(x=>x.id===text(p.writeoffId,'核销记录'));
+      if(!isRecognizedMistInvoice(i))throw new MistCommandError('PRECONDITION','已作废或未确认应收的发票不能冲回核销');
       if(!w)throw new MistCommandError('NOT_FOUND','核销记录不存在',404);
       if(w.reversed)throw new MistCommandError('PRECONDITION','该核销已冲回');
       const reason=text(p.reason,'冲回原因',true,500);w.reversed={at:context.now,actor:context.actorName,reason};recalculate(state);

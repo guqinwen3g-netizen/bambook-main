@@ -3142,6 +3142,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const purchase = get(f.purchases, p.id, '采购');
             assertMistOrderApproved(root, purchase.orderId);
             if (purchase.state !== 'approved') fail('仅已批准采购可登记发往仓库', 'PRECONDITION');
+            const finalSettlement = (root.payables?.settlements || []).find(s => s.purchaseId === purchase.id && s.final && (s.state === 'pending' || s.state === 'confirmed'));
+            if (finalSettlement) fail(`该采购合同已提交或完成最终结算 ${finalSettlement.code}，请先撤回或冲回最终结算后再登记发仓`, 'PRECONDITION');
             if (!purchase.offlineSend || !purchase.supplierConfirmation) fail('请先登记批准合同线下发出和供应商确认');
             const warehouse = f.warehouses.find(row => row.id === p.warehouseId && row.active) || fail('请选择启用中的仓库');
             const quantity = qty(p.quantity, '发往仓库数量'), evidence = text(p.evidence, '发往仓库依据');
@@ -3169,6 +3171,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             assertMistOrderApproved(root, purchase.orderId);
             if (purchase.state !== 'approved')
                 fail('仅已批准采购可登记履约', 'PRECONDITION');
+            const finalSettlement = (root.payables?.settlements || []).find(s => s.purchaseId === purchase.id && s.final && (s.state === 'pending' || s.state === 'confirmed'));
+            if (finalSettlement) fail(`该采购合同已提交或完成最终结算 ${finalSettlement.code}，请先撤回或冲回最终结算后再登记收货`, 'PRECONDITION');
             if (!purchase.offlineSend || !purchase.supplierConfirmation) fail('请先登记批准合同线下发出和供应商确认');
             const allBranches = root.productions.filter(job => job.sourcePurchaseId === purchase.id);
             const production = allBranches.find(job => !job.closed);
@@ -3314,6 +3318,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (receipt.reversed) fail('该收货记录已冲回', 'PRECONDITION');
             const purchase = get(f.purchases, receipt.purchaseId, '采购');
             if (purchase.state !== 'approved') fail('仅已批准采购可登记退换', 'PRECONDITION');
+            const finalSettlement = (root.payables?.settlements || []).find(s => s.purchaseId === purchase.id && s.final && (s.state === 'pending' || s.state === 'confirmed'));
+            if (finalSettlement) fail(`该采购合同已提交或完成最终结算 ${finalSettlement.code}，请先撤回或冲回最终结算后再登记退换`, 'PRECONDITION');
             const quantity = qty(p.quantity, '退换数量'), date = day(p.date, '退换日期'), evidence = text(p.evidence, '退换依据');
             const problem = garmentDeliveryQuantityProblem(get(root.orders,purchase.orderId,'订单'),purchase.kind,quantity,'退换数量');
             if (problem) fail(problem);

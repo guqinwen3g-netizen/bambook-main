@@ -938,6 +938,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     let notFound = false;
     let duplicateEmail = false;
     let emailChanged = false;
+    let deptChanged = false;
     const runUpdate = async (tx: any) => {
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
@@ -945,14 +946,15 @@ export function createAdminRouter(options: AdminRouterOptions) {
       let previousEmail: string | null | undefined;
       const updateData: any = { ...data };
       if (typeof tx.userAccount?.findUnique === 'function') {
-        const target = await tx.userAccount.findUnique({ where: { id }, select: { status: true, metadata: true, email: true } });
+        const target = await tx.userAccount.findUnique({ where: { id }, select: { status: true, metadata: true, email: true, primaryDeptId: true } });
         if (!target) {
           notFound = true;
           return;
         }
         previousEmail = target.email;
         emailChanged = normalizedEmail !== undefined && normalizedEmail !== target.email?.trim().toLowerCase();
-        if ((status !== undefined && target.status !== status) || emailChanged) {
+        deptChanged = normalizedDeptId !== undefined && normalizedDeptId !== (target.primaryDeptId ?? null);
+        if ((status !== undefined && target.status !== status) || emailChanged || deptChanged) {
           const nextMeta: Record<string, unknown> = { ...revokeAllSessions(target.metadata) };
           if (status === 'disabled') {
             nextMeta.disabledByPlatform = true;
@@ -999,7 +1001,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (duplicateEmail) {
       return res.status(409).json({ ok: false, error: 'DUPLICATE', field: 'email', message: '该邮箱已被其他账号使用，请换一个邮箱。' });
     }
-    if (status !== undefined || emailChanged) invalidateAccountStatusCache(id);
+    if (status !== undefined || emailChanged || deptChanged) invalidateAccountStatusCache(id);
+    if (deptChanged) invalidateTeamMembershipCache();
     res.json({ ok: true });
   }));
 
@@ -1677,7 +1680,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
           await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
         }
         const current = typeof tx.userAccount?.findUnique === 'function'
-          ? await tx.userAccount.findUnique({ where: { id }, select: { id: true, primaryDeptId: true } })
+          ? await tx.userAccount.findUnique({ where: { id }, select: { id: true, primaryDeptId: true, metadata: true } })
           : target;
         if (!current) {
           throw new RoleWriteRejectedError('用户不存在。', 404, 'NOT_FOUND');
@@ -1716,6 +1719,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
         for (const role of resolved) {
           await tx.userRole.create({ data: { id: `ur_${id}_${role.id}_${crypto.randomUUID()}`, userId: id, roleId: role.id, departmentId: effectiveDeptId } });
         }
+        if (typeof (tx as any).userAccount?.update === 'function') {
+          await tx.userAccount.update({
+            where: { id },
+            data: { metadata: revokeAllSessions((current as any).metadata) as any },
+          });
+        }
         await createAdminAuditLog(tx, req, {
           action: 'update_roles',
           targetType: 'UserAccount',
@@ -1730,6 +1739,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
       throw e; // 其余异常交 withRouteErrorGuard 兜底（P2025→404 / 其他→500）
     }
+    invalidateAccountStatusCache(id);
+    invalidateTeamMembershipCache();
     res.json({ ok: true });
   }));
 

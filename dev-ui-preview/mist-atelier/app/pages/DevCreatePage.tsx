@@ -96,7 +96,8 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
   const canAddFactory=session?session.hasPermission('suppliers:write'):true;
   const [form,setForm]=React.useState(EMPTY_FACTORY_FORM),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
   const [initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null);
-  const dirty=open&&canAddFactory&&initialSnapshot!==null&&factoryFormSnapshot(form)!==initialSnapshot;
+  const formLocked=busy||saving||!!pending||!canAddFactory;
+  const dirty=open&&canAddFactory&&!pending&&initialSnapshot!==null&&factoryFormSnapshot(form)!==initialSnapshot;
   const unsaved=useUnsavedGuard({dirty});
   const dirtyRef=React.useRef(dirty),unsavedReleaseRef=React.useRef(unsaved.release),unsavedRestoreRef=React.useRef(unsaved.restore);
   const active=React.useRef(false),lock=React.useRef(false),onCloseRef=React.useRef(onClose);
@@ -190,11 +191,11 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
   };
   const recoverFactory=async()=>{if(lock.current||pending?.command?.type!=='market.supplier.save')return;const name=pending.command.payload.input.name,expectedRevision=validRevision(pending.expectedRevision),capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;lock.current=true;setBusy(true);setError('');try{const receipt=await recover();const id=receipt?.result.id;if(typeof id!=='string'||!id)throw new Error('尚未取得原工厂保存回执');if(isSameScope()){wasOpenRef.current=false;if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);noteReceiptRevision(receipt,expectedRevision);dialogRevisionRef.current=undefined;onCreated(name,id);onClose();}}catch(problem){if(isSameScope()){unsavedRestoreRef.current();setError(problem instanceof Error?problem.message:'原保存结果仍待核对');}}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}};
   return <><Dialog open={open} onClose={requestClose} title={uiText(domain==='fabric'?'新增面料工厂':'新增成衣加工供应商')} footer={<>{pending?.command?.type==='market.supplier.save'&&<Button loading={busy} onClick={()=>void recoverFactory()}>{uiText("核对工厂保存结果")}</Button>}<Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={saving||!!pending} onClick={()=>void save()}>{uiText("保存并选择")}</Button></>}>
-    {error&&<Banner tone="bad" title={uiText("供应商未保存")}>{uiText(error)}</Banner>}<FormGrid cols={1}>
-      <Field label={uiText("供应商编码")} required><TextInput aria-label={uiText("供应商编码")} value={form.code} onChange={e=>setForm(v=>({...v,code:e.target.value}))}/></Field>
-      <Field label={uiText("供应商名称")} required><TextInput aria-label={uiText("供应商名称")} value={form.name} onChange={e=>setForm(v=>({...v,name:e.target.value}))}/></Field>
-      <Field label={uiText("实际制作能力")} required><TextInput aria-label={uiText("实际制作能力")} placeholder={uiText(domain==='fabric'?'例如：织造、染整、面料试样':'例如：大衣缝制、样衣制作')} value={form.capabilities} onChange={e=>setForm(v=>({...v,capabilities:e.target.value}))}/></Field>
-    </FormGrid><p className="mist-note">{uiText("产能、交期及联系资料可随后在供应商档案补充。")}</p>
+    {error&&<Banner tone="bad" title={uiText("供应商未保存")}>{uiText(error)}</Banner>}<fieldset className="mist-form-lock" disabled={formLocked}><FormGrid cols={1}>
+      <Field label={uiText("供应商编码")} required><TextInput disabled={formLocked} aria-label={uiText("供应商编码")} value={form.code} onChange={e=>setForm(v=>({...v,code:e.target.value}))}/></Field>
+      <Field label={uiText("供应商名称")} required><TextInput disabled={formLocked} aria-label={uiText("供应商名称")} value={form.name} onChange={e=>setForm(v=>({...v,name:e.target.value}))}/></Field>
+      <Field label={uiText("实际制作能力")} required><TextInput disabled={formLocked} aria-label={uiText("实际制作能力")} placeholder={uiText(domain==='fabric'?'例如：织造、染整、面料试样':'例如：大衣缝制、样衣制作')} value={form.capabilities} onChange={e=>setForm(v=>({...v,capabilities:e.target.value}))}/></Field>
+    </FormGrid></fieldset><p className="mist-note">{uiText("产能、交期及联系资料可随后在供应商档案补充。")}</p>
   </Dialog>{unsaved.dialog}</>;
 }
 
@@ -240,13 +241,14 @@ export function DevCreatePage(){
   const runWithRevision=(command:Parameters<typeof run>[0],expectedRevision:number|undefined)=>expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
   const canWrite=session?session.hasPermission('products:write'):true;
   const canWriteRef=React.useRef(canWrite);canWriteRef.current=canWrite;
+  const pendingRef=React.useRef(Boolean(pending));pendingRef.current=Boolean(pending);
   const currentSnapshot=createFormSnapshot(f,fileIds);
   const revisionDirty=initialSnapshotRef.current!==null?currentSnapshot!==initialSnapshotRef.current:dirty;
   const setDirty=(value:boolean)=>{dirtyNow.current=value;setDirtyState(value);};
-  const requestLeave=(proceed:()=>void)=>{if(dirtyNow.current&&canWriteRef.current){pendingNavigation.current=proceed;setLeave(true);}else proceed();};
-  usePageNavigationGuard(requestLeave,dirty&&canWrite);
+  const requestLeave=(proceed:()=>void)=>{if(dirtyNow.current&&canWriteRef.current&&!pendingRef.current){pendingNavigation.current=proceed;setLeave(true);}else proceed();};
+  usePageNavigationGuard(requestLeave,(dirty&&canWrite&&!pending)||leave);
   React.useEffect(()=>{if(!canWrite&&!busyRef.current&&!saving){pendingNavigation.current=undefined;setLeave(false);setFactoryDialog(false);setDirty(false);}},[canWrite,saving]);
-  React.useEffect(()=>{const prevent=(event:BeforeUnloadEvent)=>{if(dirtyNow.current&&canWriteRef.current){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',prevent);return()=>window.removeEventListener('beforeunload',prevent);},[]);
+  React.useEffect(()=>{const prevent=(event:BeforeUnloadEvent)=>{if(dirtyNow.current&&canWriteRef.current&&!pendingRef.current){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',prevent);return()=>window.removeEventListener('beforeunload',prevent);},[]);
   React.useEffect(()=>{active.current=true;return()=>{active.current=false;scopeEpochRef.current+=1;};},[]);
   React.useLayoutEffect(()=>{
     active.current=true;
@@ -355,7 +357,7 @@ export function DevCreatePage(){
     {(message||error||(state&&sourceBlocked))&&<FailureNotice title={"暂时无法保存"} detail={message||error||'来源产品档案不可用'} />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("请先核对已发出的请求，避免重复创建。")}</Banner></div>}
     <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText(steps[idx]?.label||STEPS[0].label)} tabIndex={-1}>
-      <div data-ai-guide="dev-create.steps" data-ai-guide-label={uiText("开发建档步骤")}><VerticalSteps steps={steps.map(item=>({...item,done:done[item.id]}))} current={step} onSelect={id=>{if(busy)return;setStep(id);setTouched(false);}} /></div>
+      <div data-ai-guide="dev-create.steps" data-ai-guide-label={uiText("开发建档步骤")}><VerticalSteps steps={steps.map(item=>({...item,done:done[item.id]}))} current={step} onSelect={id=>{if(writeLocked)return;setStep(id);setTouched(false);}} /></div>
       <Card><fieldset disabled={writeLocked||loading||!state} style={{border:0,padding:0,margin:0,minWidth:0}}>
         {step==='basic'&&<>
           <FormSection title={uiText("基本信息")}><FormGrid>

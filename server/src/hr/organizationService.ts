@@ -5,6 +5,7 @@ import { currentCompanyId } from '../auth/requestCompanyContext';
 import { parseOptionalExpectedUpdatedAt } from '../shared/expectedUpdatedAt';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
+import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 
 async function revokeDepartmentUsersInTx(tx: Prisma.TransactionClient, userIds: Iterable<string>): Promise<string[]> {
   const sorted = [...new Set([...userIds].filter((id): id is string => typeof id === 'string' && id.trim().length > 0))].sort();
@@ -92,6 +93,7 @@ function checkedAttributes(value: unknown) {
 export async function updateOrganizationDepartment(prisma: PrismaClient, id: string, input: DepartmentInput, authority:DepartmentWriteOptions={}) {
   requireHeadAuthority(input,authority);
   let revokedUserIds: string[] = [];
+  let attrsChanged = false;
   const updated = await prisma.$transaction(async tx => {
     const companyId = requireCompanyContext();
     const current = await tx.department.findUnique({ where: { id } });
@@ -114,16 +116,60 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
     const version=typeof input.expectedUpdatedAt==='string'?new Date(input.expectedUpdatedAt):null;
     if(!version||!Number.isFinite(version.getTime()))throw new OrganizationError('部门资料不可用，请重新打开后核对。',409);
     if(current.updatedAt.getTime()!==version.getTime())throw new OrganizationError('部门资料已更新，请重新打开后核对。',409);
+    const nextAttributes = checkedAttributes(input.businessAttributes??(metadata as any).businessAttributes??[]);
+    const prevAttrSet = [...new Set(Array.isArray((metadata as any).businessAttributes) ? (metadata as any).businessAttributes.map(String) : [])].sort();
+    const nextAttrSet = [...new Set(nextAttributes.map(String))].sort();
+    attrsChanged = prevAttrSet.length !== nextAttrSet.length || prevAttrSet.some((v, idx) => v !== nextAttrSet[idx]);
     // Every field belongs to the same checked editor snapshot. Advance even within one millisecond.
-    const data={name,metadata:{...metadata,businessAttributes:checkedAttributes(input.businessAttributes??(metadata as any).businessAttributes??[])},...head,updatedAt:new Date(Math.max(Date.now(),version.getTime()+1))};
+    const data={name,metadata:{...metadata,businessAttributes:nextAttributes},...head,updatedAt:new Date(Math.max(Date.now(),version.getTime()+1))};
     const changed=await tx.department.updateMany({where:{id,status:'active',...(companyId ? { companyId } : {}),updatedAt:version,...(hasHead(input)?{headId:headReference(input.expectedHeadId)}:{})},data});
     if(changed.count!==1)throw new OrganizationError('部门资料已更新，请重新打开后核对。',409);
+    const revokeCandidates = new Set<string>();
     if (hasHead(input) && current.headId && current.headId !== nextHeadId) {
-      revokedUserIds = await revokeDepartmentUsersInTx(tx, [current.headId]);
+      revokeCandidates.add(current.headId);
+    }
+    if (attrsChanged) {
+      if (current.headId) revokeCandidates.add(current.headId);
+      if (nextHeadId) revokeCandidates.add(nextHeadId);
+      if (typeof (tx as any).userAccount?.findMany === 'function') {
+        const deptAccounts = await tx.userAccount.findMany({
+          where: {
+            primaryDeptId: id,
+            deletedAt: null,
+            ...(companyId ? { companyMembers: { some: { companyId, status: 'active' } } } : {}),
+          },
+          select: { id: true },
+        });
+        if (Array.isArray(deptAccounts)) {
+          for (const row of deptAccounts) if (row?.id) revokeCandidates.add(row.id);
+        }
+      }
+      if (typeof (tx as any).userRole?.findMany === 'function') {
+        const deptRoles = await tx.userRole.findMany({
+          where: { departmentId: id },
+          select: { userId: true },
+        });
+        if (Array.isArray(deptRoles)) {
+          for (const row of deptRoles) if (row?.userId) revokeCandidates.add(row.userId);
+        }
+      }
+      if (typeof (tx as any).employeeProfile?.findMany === 'function') {
+        const deptEmployees = await tx.employeeProfile.findMany({
+          where: { position: { departmentId: id }, deletedAt: null, ...(companyId ? { companyId } : {}) },
+          select: { userId: true },
+        });
+        if (Array.isArray(deptEmployees)) {
+          for (const row of deptEmployees) if (row?.userId) revokeCandidates.add(row.userId);
+        }
+      }
+    }
+    if (revokeCandidates.size > 0) {
+      revokedUserIds = await revokeDepartmentUsersInTx(tx, revokeCandidates);
     }
     const saved=await tx.department.findUniqueOrThrow({where:{id}});await authority.audit?.(tx,current,saved);return saved;
   });
   for (const uid of revokedUserIds) invalidateAccountStatusCache(uid);
+  if (attrsChanged || revokedUserIds.length > 0) invalidateTeamMembershipCache();
   return updated;
 }
 async function countDepartmentResources(tx: Prisma.TransactionClient, id: string, companyId: string | undefined) {

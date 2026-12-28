@@ -180,7 +180,7 @@ export function scopedVisibility(state: MistState, scope: MistDataScope, include
     }
   }
   for (const row of get(state, 'market.quotations')) {
-    if (out.get('market.quotations')!.has(row.id) && row.customerId && (row.approval?.status === 'approved' || row.status === 'Sent' || row.status === 'Accepted')) {
+    if (out.get('market.quotations')!.has(row.id) && row.customerId && row.approval?.status === 'approved') {
       customers.add(row.customerId);
     }
   }
@@ -540,7 +540,7 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     if (row?.customerId && (!row.governance || row.governance.status === 'approved')) scopedCustomerIds.add(row.customerId);
   }
   for (const row of get(next, 'market.quotations')) {
-    if (row?.customerId && (row.approval?.status === 'approved' || row.status === 'Sent' || row.status === 'Accepted')) scopedCustomerIds.add(row.customerId);
+    if (row?.customerId && row.approval?.status === 'approved') scopedCustomerIds.add(row.customerId);
   }
   if (Array.isArray(next.customers)) {
     next.customers = next.customers.map((c: any) =>
@@ -824,7 +824,7 @@ export function writableScopeCustomers(state: MistState, scope: MistDataScope, v
     }
   }
   for (const row of state.market?.quotations ?? []) {
-    if (visible.get('market.quotations')?.has(row.id) && row.customerId && (row.approval?.status === 'approved' || row.status === 'Sent' || row.status === 'Accepted')) {
+    if (visible.get('market.quotations')?.has(row.id) && row.customerId && row.approval?.status === 'approved') {
       customers.add(row.customerId);
     }
   }

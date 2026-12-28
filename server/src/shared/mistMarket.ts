@@ -648,7 +648,7 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    const swift=str(i.swift??'','SWIFT',false).toUpperCase();if(swift&&!/^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(swift))fail('SWIFT 代码格式无效');
    const verification=str(i.verification,'核实记录');if(verification.length<6)fail('请写明核实方式：向谁、通过已知电话或回签函核实');
    const current=list.find(a=>a.state==='active'&&a.currency===currency);
-   if(current&&current.accountNo===accountNo&&current.bankName===bankName&&current.accountName===accountName)fail('与现有收款账户相同');
+   if(current&&current.accountNo===accountNo&&current.bankName===bankName&&current.accountName===accountName&&(current.swift||'')===swift)fail('与现有收款账户相同');
    const account:SupplierBankAccount={id:ctx.id(),currency,accountName,bankName,accountNo,...(swift?{swift}:{}),verification,addedAt:ctx.now,addedBy:ctx.actorName,state:'active'};
    row.bankAccounts=[...list.map(a=>a===current?{...a,state:'replaced' as const,replacedAt:ctx.now}:a),account];row.updatedAt=ctx.now;
    history(root,ctx,'supplier',row.id,`${current?'变更':'登记'}收款账户（${currency}）：${accountName} · ${bankName} · 尾号 ${accountNo.slice(-4)}；核实：${verification}`);result={id:account.id};break;}

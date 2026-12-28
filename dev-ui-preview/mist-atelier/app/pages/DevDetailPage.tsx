@@ -596,7 +596,7 @@ export function DevDetailPage(){
           {version?.qc?<><KeyValue items={[{label:'报告',value:state?.files.find(file=>file.id===version.qc!.report)?.name||version.qc.report},{label:'评审意见',value:version.qc.opinion||uiText('未记录')}]} />{state?.files.find(file=>file.id===version.qc!.report)&&<CardFooter><FileName file={state.files.find(file=>file.id===version.qc!.report)!} label={uiText("预览本版报告")} /><TextLink icon={Download} onClick={()=>downloadScopedFile(state.files.find(file=>file.id===version.qc!.report)!)}>{uiText("下载本版报告")}</TextLink></CardFooter>}</>:<CardFooter><span className="mist-note">{uiText("暂无 QC 报告")}</span></CardFooter>}
           {!!version?.qcHistory?.length&&<div className="mist-section"><CardHeader title={uiText("历次 QC")} /><Timeline events={version.qcHistory.slice().reverse().map(item=>({who:item.reviewer,when:businessWhen(item.reviewedAt),text:`${safeQcLabel(item.result)} · ${item.report}\n${item.opinion||uiText('未记录意见')}${item.decision?`\n${uiText('处理')}${interfaceLocale()==='en-US'?': ':'：'}${uiText(item.decision.kind==='rework'?'整改复检':item.decision.kind==='abandon'?'放弃本版':'重新打样')}${item.decision.note?` · ${item.decision.note}`:''}`:''}`}))} /></div>}
         </Card>
-        {state&&version&&<DevSampleFormsCard state={state} dev={dev} version={version} disabled={busy||!!pending||!canWrite} run={run}/>}
+        {state&&version&&<DevSampleFormsCard state={state} dev={dev} version={version} disabled={busy} pending={!!pending} canWrite={canWrite} run={run}/>}
         {state&&<div data-dev-billing><DevBillingCard state={state} dev={dev} disabled={busy} pending={!!pending} run={run}/></div>}
       </div>
       <div className="mist-detail-rail">

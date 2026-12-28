@@ -959,7 +959,12 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
       details = details.map(d => {
         if (typeof d.value !== 'string') return d;
         if (d.label === '收款账户' || AGENT_BANK_SNAPSHOT_LABEL_RE.test(d.label)) {
-          return { ...d, value: maskSupplierPayeeSnapshot(d.value, rawPayee) };
+          let masked = maskSupplierPayeeSnapshot(d.value, rawPayee);
+          masked = masked.replace(AGENT_SWIFT_OR_BIC_REPLACE_RE, (_m, sPrefix, bPrefix) => `${sPrefix || bPrefix}****`);
+          if (/SWIFT|\bBIC\b/i.test(d.label) && !masked.includes('****') && !masked.includes('已隐藏') && masked.trim() && /^[A-Za-z0-9\s-]+$/.test(masked.trim())) {
+            masked = '****';
+          }
+          return { ...d, value: masked };
         }
         return { ...d, value: maskSupplierBankSummary(d.value, rawPayee?.accountNo, rawPayee?.swift) };
       });
@@ -1115,7 +1120,9 @@ const FABRIC_COST_STRICT_DROP_KEYS = new Set([
   'supplierQuoteCny', 'feePerMeter', 'price', 'unitPrice', 'cost',
 ]);
 const AGENT_BANK_ACCOUNT_KEYS = new Set([...SUPPLIER_BANK_ACCOUNT_KEYS, 'accountnumber']);
-const AGENT_BANK_SNAPSHOT_LABEL_RE = /账户|账号|收款|银行|SWIFT|IBAN|Bank\s+Account|Account\s+No/i;
+const AGENT_BANK_SNAPSHOT_LABEL_RE = /账户|账号|收款|银行|SWIFT|\bBIC\b|IBAN|Bank\s+Account|Account\s+No/i;
+const AGENT_SWIFT_OR_BIC_REPLACE_RE = /(?<![A-Za-z0-9])(SWIFT(?:\s*\/\s*BIC|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+))(?:已隐藏|[A-Za-z0-9-]+)|(?<![A-Za-z0-9])(BIC(?:\s*\/\s*SWIFT|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+))(?:已隐藏|[A-Za-z0-9-]{6,15}(?![A-Za-z0-9-]))/gi;
+const COMMAND_OUTPUT_BANK_GATE_RE = /(?<![A-Za-z0-9])(?:SWIFT(?:\s*\/\s*BIC|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]+|BIC(?:\s*\/\s*SWIFT|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]{6,15}(?![A-Za-z0-9-]))|银行账号|收款账户|IBAN/i;
 
 function stripKeysAndMaskText(
   value: unknown,
@@ -1551,15 +1558,15 @@ export function maskAgentBankValue(value: unknown, keyHint?: string, budget: Mas
     const sensitiveLabel = Boolean(label && AGENT_BANK_SNAPSHOT_LABEL_RE.test(label));
     if (sensitiveLabel) {
       let out = maskSupplierPayeeSnapshot(text, { accountNo: hints.accountNos[0], swift: hints.swifts[0] });
-      out = out.replace(/(?<![A-Za-z0-9])(SWIFT[:：\s]+)(?:已隐藏|[A-Za-z0-9-]+)/gi, '$1****');
-      if (/SWIFT/i.test(label!) && !out.includes('****') && out.trim() && /^[A-Za-z0-9\s-]+$/.test(out.trim())) {
+      out = out.replace(AGENT_SWIFT_OR_BIC_REPLACE_RE, (_m, sPrefix, bPrefix) => `${sPrefix || bPrefix}****`);
+      if (/SWIFT|\bBIC\b/i.test(label!) && !out.includes('****') && out.trim() && /^[A-Za-z0-9\s-]+$/.test(out.trim())) {
         return '****';
       }
       return out;
     }
     let out = text;
-    if (/(?<![A-Za-z0-9])SWIFT[:：\s]+[A-Za-z0-9-]+/i.test(out)) {
-      out = out.replace(/(?<![A-Za-z0-9])(SWIFT[:：\s]+)[A-Za-z0-9-]+/gi, '$1****');
+    if (COMMAND_OUTPUT_BANK_GATE_RE.test(out)) {
+      out = out.replace(AGENT_SWIFT_OR_BIC_REPLACE_RE, (_m, sPrefix, bPrefix) => `${sPrefix || bPrefix}****`);
     }
     for (const sw of hints.swifts) {
       const trimmed = sw.trim();
@@ -1712,7 +1719,7 @@ export function maskCommandOutputText(actor: TokenPayload, commandType: string |
       || (isAgent && commandType === 'settings.update')
       || !commandType
       || commandType === 'agent.proposal.create'
-      || /(?:SWIFT[:：\s]+[A-Za-z0-9-]+|银行账号|收款账户|IBAN)/i.test(out)
+      || COMMAND_OUTPUT_BANK_GATE_RE.test(out)
     ) {
       out = maskSupplierBankSummary(out);
     }
@@ -2740,16 +2747,29 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       };
     }
     // 防御性脱敏边界：projectState 在 !vouchers:read 时已清空 payables，此处与 market.suppliers.bankAccounts 门禁保持严格对齐。
-    if (next.payables?.requests?.some(r => r.payee || r.snapshot?.some(entry => entry?.label === '收款账户'))) {
+    if (next.payables?.requests?.some(r => r.payee || r.snapshot?.some(entry => typeof entry?.value === 'string' && (entry?.label === '收款账户' || AGENT_BANK_SNAPSHOT_LABEL_RE.test(entry?.label || '') || COMMAND_OUTPUT_BANK_GATE_RE.test(entry.value))))) {
       next.payables = {
         ...next.payables,
         requests: next.payables.requests.map(r => {
           const rawPayee = r.payee;
           const maskedPayee = rawPayee ? (({ swift: _swift, ...rest }) => ({ ...rest, accountNo: maskSupplierAccountNo(rawPayee.accountNo) }))(rawPayee) : undefined;
-          const maskedSnapshot = r.snapshot?.some(entry => entry?.label === '收款账户' && typeof entry.value === 'string')
-            ? r.snapshot.map(entry => entry?.label === '收款账户' && typeof entry.value === 'string'
-              ? { ...entry, value: maskSupplierPayeeSnapshot(entry.value, rawPayee) }
-              : entry)
+          const maskedSnapshot = Array.isArray(r.snapshot)
+            ? r.snapshot.map(entry => {
+                if (!entry || typeof entry.value !== 'string') return entry;
+                const label = typeof entry.label === 'string' ? entry.label : '';
+                if (label === '收款账户' || AGENT_BANK_SNAPSHOT_LABEL_RE.test(label)) {
+                  let masked = maskSupplierPayeeSnapshot(entry.value, rawPayee);
+                  masked = masked.replace(AGENT_SWIFT_OR_BIC_REPLACE_RE, (_m, sPrefix, bPrefix) => `${sPrefix || bPrefix}****`);
+                  if (/SWIFT|\bBIC\b/i.test(label) && !masked.includes('****') && !masked.includes('已隐藏') && masked.trim() && /^[A-Za-z0-9\s-]+$/.test(masked.trim())) {
+                    masked = '****';
+                  }
+                  return { ...entry, value: masked };
+                }
+                if (COMMAND_OUTPUT_BANK_GATE_RE.test(entry.value)) {
+                  return { ...entry, value: maskSupplierBankSummary(entry.value, rawPayee?.accountNo, rawPayee?.swift) };
+                }
+                return entry;
+              })
             : r.snapshot;
           return {
             ...r,

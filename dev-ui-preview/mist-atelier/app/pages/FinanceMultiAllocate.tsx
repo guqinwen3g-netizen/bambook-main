@@ -39,7 +39,8 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, inFlight,
   const [lines, setLines] = React.useState<Record<string, Line>>({}), [rateBasis, setRateBasis] = React.useState(''), [payerBasis, setPayerBasis] = React.useState(''), [error, setError] = React.useState('');
   const initialSnapshotRef = React.useRef(multiAllocateSnapshot({}, '', ''));
   const currentSnapshot = React.useMemo(() => multiAllocateSnapshot(lines, rateBasis, payerBasis), [lines, rateBasis, payerBasis]);
-  const dirty = currentSnapshot !== initialSnapshotRef.current;
+  const pendingLocked = busy && !effectiveInFlight;
+  const dirty = !pendingLocked && currentSnapshot !== initialSnapshotRef.current;
   const unsaved = useUnsavedGuard({ dirty });
   const submittedRef = React.useRef(false);
   const submitLockRef = React.useRef(false);
