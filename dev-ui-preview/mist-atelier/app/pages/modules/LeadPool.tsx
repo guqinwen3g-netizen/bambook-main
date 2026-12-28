@@ -21,8 +21,8 @@ export function LeadPool({ state, today, scopeKey = '', onOpen }: { state: MistS
   const owners = [...new Set((m.leads || []).map(ownerOf).filter(Boolean))];
   const columns: Column<MarketLead>[] = [
     { key: 'n', header: '联系人 / 公司', width: 'minmax(180px,1.6fr)', render: l => <span className="mist-col" style={{ gap: 2 }}><b>{l.name}</b><small className="mist-muted">{l.company}</small></span>, sortValue: l => l.company },
-    { key: 'src', header: '来源', width: 'minmax(140px,1fr)', render: l => `${uiText(l.source === 'campaign' ? '活动' : '展会')} · ${parent(l)?.name || '—'}` },
-    { key: 'o', header: '负责人', width: '100px', render: l => ownerOf(l) || '—', sortValue: ownerOf },
+    { key: 'src', header: '来源', width: 'minmax(140px,1fr)', preserveCell: true, render: l => `${uiText(l.source === 'campaign' ? '活动' : '展会')} · ${parent(l)?.name || '—'}` },
+    { key: 'o', header: '负责人', width: '100px', preserveCell: true, render: l => ownerOf(l) || '—', sortValue: ownerOf },
     { key: 'f', header: '下次跟进', width: '120px', render: l => l.followUpDate ? <span className={overdue(l) ? 'mist-tone-warn' : undefined}>{l.followUpDate}</span> : '—', sortValue: l => l.followUpDate },
     { key: 'v', header: '预计金额', width: '120px', align: 'right', render: l => `${l.currency} ${l.estimatedValue}` },
     { key: 's', header: '状态', width: '96px', render: l => <Pill tone={l.status === 'Converted' ? 'ok' : l.status === 'Lost' ? 'neutral' : 'accent'}>{uiText(STATUS[l.status])}</Pill> },

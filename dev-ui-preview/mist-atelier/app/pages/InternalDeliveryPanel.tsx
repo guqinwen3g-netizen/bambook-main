@@ -40,7 +40,7 @@ function InternalDeliveryRecords({ rows, selectedId, onSelect, onClose }: { rows
     { key: 'quantity', header: '交付数量', align: 'right', width: '110px', render: item => quantity(item.quantity, item.unit) },
     { key: 'received', header: '已接收', align: 'right', width: '110px', render: item => quantity(internalDeliveryTotals(item).accepted, item.unit) },
     { key: 'pending', header: '待接收', align: 'right', width: '110px', render: item => quantity(internalDeliveryTotals(item).pending, item.unit) },
-    { key: 'receiver', header: '接收人', width: '100px', hideOnMobile: true, render: item => item.receiver },
+    { key: 'receiver', header: '接收人', width: '100px', hideOnMobile: true, preserveCell: true, render: item => item.receiver },
     { key: 'state', header: '状态', width: '100px', render: item => { const status = statusOf(item); return <Pill tone={status.tone}>{uiText(status.label)}</Pill>; } },
   ];
   const revision = row ? internalDeliveryRevision(row) : 0;

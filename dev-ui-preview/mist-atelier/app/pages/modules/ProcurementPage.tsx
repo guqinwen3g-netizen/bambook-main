@@ -692,7 +692,7 @@ export function ProcurementPage() {
     const positions = stock ? fulfillmentPositions(stock) : [];
     return { title: '收货后转为拒收', submitLabel: '确认拒收',
       fields: [{ ...field('quantity', uiUnit(p.unit) ? `转拒收数量（${uiUnit(p.unit)}）` : '转拒收数量', 'number'), min: 0.0001 }, ...(positions.length > 1 ? [field('sourceLocation', '原库存位置', 'select', true, [emptyOption, ...positions.map(row => ({ value: row.location, label: `${row.location} · ${row.available} ${uiUnit(p.unit)}`.trim() }))])] : []), field('location', '拒收货物位置'), field('evidence', '拒收依据', 'textarea')],
-      initialValues: { quantity: Math.min(r.quantity, stock?.available || 0, Math.max(0, p.received - p.quantity)) || '', sourceLocation: '', location: '', evidence: '' },
+      initialValues: { quantity: Math.min(r.quantity, stock?.available || 0, Math.max(0, round(p.received - p.quantity))) || '', sourceLocation: '', location: '', evidence: '' },
       submit: values => {const quantity=number(values,'quantity'),problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,quantity,'转拒收数量');if(problem)throw new Error(problem);return runWithLock({ type: 'fulfillment.procurement.rejectReceived', payload: { receiptId: r.id, quantity, location: text(values, 'location'), evidence: text(values, 'evidence'), ...(positions.length > 1 ? { sourceLocation: text(values, 'sourceLocation') } : {}) } }, snap);} };
   };
   const returnSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => {
@@ -988,7 +988,7 @@ function FabricStageBalancePanel({ balance: b, canSeePrice }: { balance: FabricS
       { label: '回交成品', value: qty(b.output) },
       { label: '实际损耗', value: loss },
       { label: '约定损耗', value: b.agreedLossPercent === undefined ? uiText('未约定') : `${b.agreedLossPercent}%` },
-      ...(b.plannedInput !== null ? [{ label: '按约定应投来料', value: b.input !== null && b.input < b.plannedInput ? `${qty(b.plannedInput)}（当前已投 ${qty(b.input)}，尚差 ${qty(Math.round((b.plannedInput - b.input) * 100) / 100)}）` : qty(b.plannedInput) }] : []),
+      ...(b.plannedInput !== null ? [{ label: '按约定应投来料', value: b.input !== null && b.input < b.plannedInput ? `${qty(b.plannedInput)}（当前已投 ${qty(b.input)}，尚差 ${qty(round(b.plannedInput - b.input))}）` : qty(b.plannedInput) }] : []),
       ...(b.lossCost && canSeePrice ? [{ label: '损耗货值', value: `${b.lossCost.amount.toLocaleString()} ${b.lossCost.currency}` }, ...(b.lossCost.overAmount > 0 ? [{ label: '超耗扣款建议', value: `${b.lossCost.overAmount.toLocaleString()} ${b.lossCost.currency}（${b.lossCost.overQuantity} ${b.unit} · 按实投 × (实耗% − 约定损耗%)）` }] : [])] : []),
     ]} />
     {b.inputs.length > 0 && <DataTable ariaLabel={uiText('投入来料')} rows={b.inputs} rowKey={row => row.purchaseId} columns={[
@@ -1147,7 +1147,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     {isGroup && <DetailBlock title={groupShowPrice ? ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${formatSafeMinor(groupTotalMinor)} ${p.currency}）` : ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项）`}>
       <DataTable ariaLabel={uiText('同合同明细')} rows={groupMembers} rowKey={item => item.id} columns={[
         { key: 'code', header: '明细编号', render: item => item.id === p.id ? <b><Mono preserve>{item.code}</Mono>{locale === 'en-US' ? ' (' : '（'}{uiText('当前')}{locale === 'en-US' ? ')' : '）'}</b> : <TextLink onClick={() => onOpenPurchase(item.id)}><Mono preserve>{item.code}</Mono></TextLink> },
-        { key: 'desc', header: '品名 / 规格', render: item => purchaseName(state, item) },
+        { key: 'desc', header: '品名 / 规格', preserveCell: true, render: item => purchaseName(state, item) },
         { key: 'qty', header: showPrice ? '数量 × 单价' : '数量', align: 'right', render: item => showPrice && !item.priceMasked ? `${item.quantity} ${item.unit} × ${formatPurchaseUnitPrice(item.price)}` : `${item.quantity} ${item.unit}` },
         ...(showPrice ? [{ key: 'amt', header: '小计', align: 'right' as const, render: (item: FulfillmentPurchase) => { if (item.priceMasked) return uiText('已隐藏'); const m = safePurchaseLineMinor(item.quantity, item.price); return `${formatSafeMinor(m === null ? null : BigInt(m))} ${item.currency}`; } }] : []),
       ]} />
@@ -1236,9 +1236,9 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     <DetailBlock title={uiText("阶段轨迹")}><Checklist items={track} /></DetailBlock>
     {!!p.warehouseTransfers?.length && <DetailBlock title={uiText('发往仓库在途')}>
       <DataTable ariaLabel={ui`${p.code} 发往仓库在途`} rows={p.warehouseTransfers} rowKey={t => t.id} columns={[
-        { key: 'wh', header: '目标仓库', render: t => state.fulfillment.warehouses.find(w => w.id === t.warehouseId)?.name || t.warehouseId },
+        { key: 'wh', header: '目标仓库', preserveCell: true, render: t => state.fulfillment.warehouses.find(w => w.id === t.warehouseId)?.name || t.warehouseId },
         { key: 'qty', header: '发往 / 已收', align: 'right', render: t => { const got = activeReceipts.filter(r => r.factoryTransferId === t.id).reduce((n, r) => round(n + r.quantity + r.rejected), 0); return `${t.quantity} / ${got} ${p.unit}`; } },
-        { key: 'evidence', header: '依据', hideOnMobile: true, render: t => t.evidence },
+        { key: 'evidence', header: '依据', hideOnMobile: true, preserveCell: true, render: t => t.evidence },
       ]} />
     </DetailBlock>}
     <DetailBlock title={uiText(processing ? '回交记录' : '交付记录')}>

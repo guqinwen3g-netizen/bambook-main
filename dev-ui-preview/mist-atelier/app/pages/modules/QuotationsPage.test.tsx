@@ -76,7 +76,7 @@ describe('报价管理', () => {
     expect(button('批准')!.disabled).toBe(true);
     expect(detail.textContent).toContain('仅本次指定的业务审批人可决定');
     expect(button('登记已发送')).toBeUndefined();
-    expect(detail.textContent).toContain('毛利 -2.4%');
+    expect(detail.textContent).toContain('毛利 -2.44%');
   });
   it('已有新版本的旧报价不能再出版本；已转单报价可直接打开订单', async () => {
     await mount(code('QT-26-003').id);

@@ -20,8 +20,8 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
   if (readOnly) {
     if (!saved.length) return null;
     return <DataTable ariaLabel={uiText('候选面料')} rows={saved} rowKey={r => r.id} density="compact" minWidth={820} columns={[
-      { key: 's', header: '供应商', render: r => <TextLink onClick={() => go('suppliers', r.supplierId)}>{r.supplier}</TextLink> },
-      { key: 'a', header: '品号', render: r => r.productId ? <TextLink onClick={() => go('products', r.productId)}>{r.article}</TextLink> : <span>{r.article}</span> },
+      { key: 's', header: '供应商', render: r => <TextLink preserveLabel onClick={() => go('suppliers', r.supplierId)}>{r.supplier}</TextLink> },
+      { key: 'a', header: '品号', render: r => r.productId ? <TextLink preserveLabel onClick={() => go('products', r.productId)}>{r.article}</TextLink> : <span>{r.article}</span> },
       { key: 'p', header: '价格', align: 'right', render: r => <span>{r.price ? `${r.price} ${r.currency}` : '—'}</span> },
       { key: 'm', header: 'MOQ', render: r => <span>{r.moq || '—'}</span> },
       { key: 'l', header: '交期', render: r => <span>{r.leadDays || '—'}</span> },

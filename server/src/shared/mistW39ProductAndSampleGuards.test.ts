@@ -748,20 +748,21 @@ describe('W39-1.2 归档档案/终态附件与来源冻结、面料正数规格�
       payload: { input: { name: '江南精纺厂', type: '织造', country: 'CN', address: '苏州', capabilities: '精纺', capacity: 1000, capacityUnit: '米', leadDays: 15 } },
     }).id as string;
     const productId = f.run({ type: 'market.product.save', payload: { input: baseFabricInput() } }).id as string;
+    const sourceCan = { can: (scope: string) => scope === 'products:write' || scope === 'suppliers:read' || scope === 'procurement:write' };
     f.run({
       type: 'market.product.source.save',
       payload: { productId, supplierId, price: '11.80', currency: 'USD', moq: '300', leadDays: 14, note: '首报' },
-    });
+    }, sourceCan);
     f.run({ type: 'market.product.status', payload: { id: productId, status: 'archived' } });
 
     const snap = structuredClone(f.state);
     expect(() =>
-      f.run({ type: 'market.product.source.remove', payload: { productId, supplierId, reason: '试图篡改归档档案' } }),
+      f.run({ type: 'market.product.source.remove', payload: { productId, supplierId, reason: '试图篡改归档档案' } }, sourceCan),
     ).toThrow('归档产品须先恢复再编辑');
     expect(f.state).toEqual(snap);
 
     f.run({ type: 'market.product.status', payload: { id: productId, status: 'active' } });
-    f.run({ type: 'market.product.source.remove', payload: { productId, supplierId, reason: '停产调整' } });
+    f.run({ type: 'market.product.source.remove', payload: { productId, supplierId, reason: '停产调整' } }, sourceCan);
     expect(f.state.market.products.find(p => p.id === productId)!.sources).toEqual([]);
   });
 

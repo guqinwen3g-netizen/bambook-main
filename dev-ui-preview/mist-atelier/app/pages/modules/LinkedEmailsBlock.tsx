@@ -56,7 +56,7 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
           <div key={m.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
             {m.folder === 'sent' && <Pill tone="neutral">{uiText('已发')}</Pill>}
             {!m.read && m.folder !== 'sent' && <Pill tone="accent">{uiText('未读')}</Pill>}
-            <TextLink onClick={() => go('emails', m.id)}>{m.subject || uiText('（无主题）')}</TextLink>
+            <TextLink preserveLabel onClick={() => go('emails', m.id)}>{m.subject || uiText('（无主题）')}</TextLink>
             <span className="mist-spacer" />
             <small className="mist-muted">{dateText ? `${party} · ${dateText}` : party}</small>
           </div>

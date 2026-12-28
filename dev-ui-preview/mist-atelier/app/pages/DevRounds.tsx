@@ -84,7 +84,7 @@ export function DevRoundsCard({ state, dev, versionId, busy, onSelect, onCreate,
   const views = developmentRoundViews(state, dev), letters = caseFactoryLetters(state, dev);
   const label = (id: string) => state.versions.find(version => version.id === id)?.label || '已不可见版本';
   return <Card id="mist-dev-rounds">
-    <CardHeader title={uiText("开发轮次")} sub={uiText(Object.keys(letters).length ? `${Object.entries(letters).map(([factory, letter]) => `${letter} ${factoryLabel(state, factory)}`).join(' · ')}` : '尚无参与工厂')} tools={onCreate ? (blocker => <><Button size="sm" icon={Plus} disabled={busy || !!blocker} title={uiText(blocker || undefined)} onClick={onCreate}>{uiText("开新一轮")}</Button>{blocker && <span className="mist-note">{blocker}</span>}</>)(developmentRoundBlocker(state, dev)) : undefined} />
+    <CardHeader title={uiText("开发轮次")} sub={Object.keys(letters).length ? `${Object.entries(letters).map(([factory, letter]) => `${letter} ${factoryLabel(state, factory)}`).join(' · ')}` : uiText('尚无参与工厂')} preserveSub tools={onCreate ? (blocker => <><Button size="sm" icon={Plus} disabled={busy || !!blocker} title={uiText(blocker || undefined)} onClick={onCreate}>{uiText("开新一轮")}</Button>{blocker && <span className="mist-note">{blocker}</span>}</>)(developmentRoundBlocker(state, dev)) : undefined} />
     {views.length ? views.map(view => <div key={view.number} className="mist-section" style={{ padding: '10px 22px' }} data-round={view.number}>
       <div className="mist-row mist-rtl-head"><Pill tone={view.round ? 'accent' : 'neutral'}>{uiText(view.number ? `R${view.number}` : '未编号')}</Pill>
         <span className="mist-muted" style={{ fontSize: 12.5 }}>{ui`${view.versions.length} 个版本 · `}{uiText(view.round ? `目标 ${view.round.targetDate}${view.round.referenceVersionIds.length ? ` · 参考 ${view.round.referenceVersionIds.map(label).join('、')}` : ''}${view.round.fileIds.length ? ` · 附件 ${view.round.fileIds.length}` : ''}` : '历史记录 · 按原版本号只读展示')}</span></div>
@@ -94,7 +94,7 @@ export function DevRoundsCard({ state, dev, versionId, busy, onSelect, onCreate,
         const status = versionTimelineStatus(version, state), current = versionId === version.id;
         return <div key={version.id} role="listitem" className="mist-rtl-card" data-version={version.label} aria-current={current || undefined}>
           <button type="button" className="mist-rtl-open" aria-pressed={current} disabled={busy} onClick={() => onSelect(version.id)}>
-            <Mono>{uiText(version.label)}</Mono><span className="mist-rtl-factory" title={uiText(version.stages ? devStageChainText(version.stages) : version.factory)}>{version.stages ? version.stages.map(stage => stage.factory).join(' → ') : version.factory || '待安排工厂'}</span>
+            <Mono>{version.label}</Mono><span className="mist-rtl-factory" title={version.stages ? devStageChainText(version.stages) : version.factory}>{version.stages ? version.stages.map(stage => stage.factory).join(' → ') : version.factory || uiText('待安排工厂')}</span>
             <span className="mist-rtl-tags"><Pill tone={status.tone}>{uiText(status.label)}</Pill>{status.flags.map(flag => <Pill key={flag.label} tone={flag.tone}>{uiText(flag.label)}</Pill>)}</span>
           </button>
           {onToggleCompare && <Checkbox checked={compareIds.includes(version.id)} disabled={busy} onChange={checked => onToggleCompare(version.id, checked)} label={<span aria-label={ui`对比 ${version.label}`}>{uiText("对比")}</span>} />}

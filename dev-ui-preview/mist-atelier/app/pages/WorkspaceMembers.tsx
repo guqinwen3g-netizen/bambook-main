@@ -143,7 +143,7 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
     {owner && <div className="mist-row" style={{ flexWrap: 'wrap' }}>
       <Field label={uiText(session.localMode ? '本地工作身份' : '员工账号')} hint={uiText(session.localMode ? '本地测试身份的权限取自现有岗位' : '填写登录邮箱或账号编号')}>
         {session.localMode
-          ? <Select aria-label={uiText("要授权的本地工作身份")} disabled={disabled || !candidates.length} value={account} onChange={event => setAccount(event.target.value)} placeholder={uiText(candidates.length ? '选择身份' : '没有可授权的身份')} options={candidates.map(p => ({ value: p.id, label: p.name }))} />
+          ? <Select aria-label={uiText("要授权的本地工作身份")} disabled={disabled || !candidates.length} value={account} onChange={event => setAccount(event.target.value)} placeholder={uiText(candidates.length ? '选择身份' : '没有可授权的身份')} options={candidates.map(p => ({ value: p.id, label: p.name, preserveLabel: true }))} />
           : <TextInput aria-label={uiText("要授权的员工账号")} disabled={disabled} value={account} onChange={event => setAccount(event.target.value)} />}
       </Field>
       <Button icon={UserPlus} data-ai-sensitive="true" disabled={disabled || !account.trim()} loading={busy} onClick={() => void change('add', account)}>{uiText("授权进入")}</Button>

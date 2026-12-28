@@ -507,17 +507,21 @@ export function createSequenceService(prisma: PrismaClient) {
       if (filter.fromDate) where.voidedAt.gte = new Date(`${filter.fromDate}T00:00:00+08:00`);
       if (filter.toDate) where.voidedAt.lte = new Date(`${filter.toDate}T23:59:59.999+08:00`);
     }
-    // 两次 findMany：一次拿总数（不带 take/skip），一次拿当前页
-    const [allItems, items] = await Promise.all([
-      db.voidedNumber.findMany({ where } as any),
+    const take = Math.min(Math.max(1, Math.trunc(typeof filter.limit === 'number' && Number.isFinite(filter.limit) ? filter.limit : 50)), 500);
+    const skip = Math.max(0, Math.trunc(typeof filter.offset === 'number' && Number.isFinite(filter.offset) ? filter.offset : 0));
+    const countFn = (db.voidedNumber as any).count;
+    const [total, items] = await Promise.all([
+      typeof countFn === 'function'
+        ? countFn.call(db.voidedNumber, { where })
+        : db.voidedNumber.findMany({ where, select: { id: true } } as any).then((rows: any) => (rows || []).length),
       db.voidedNumber.findMany({
         where,
         orderBy: { voidedAt: 'desc' } as any,
-        take: filter.limit ?? 50,
-        skip: filter.offset ?? 0,
+        take,
+        skip,
       } as any),
     ]);
-    return { total: (allItems || []).length, items: items || [] };
+    return { total: Number(total) || 0, items: items || [] };
   }
 
   return {

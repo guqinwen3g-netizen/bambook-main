@@ -438,6 +438,13 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
   for (const path of ['crm.opportunities', 'devs', 'market.quotations', 'orders'] as const) {
     for (const row of get(next, path)) if (row?.customerId) scopedCustomerIds.add(row.customerId);
   }
+  if (Array.isArray(next.customers)) {
+    next.customers = next.customers.map((c: any) =>
+      !scopedCustomerIds.has(c.id) && Array.isArray(c.handovers) && c.handovers.length
+        ? { ...c, handovers: [] }
+        : c,
+    );
+  }
   if (Array.isArray(next.contacts)) {
     next.contacts = next.contacts.filter((c: any) => scopedCustomerIds.has(c.customerId));
   }

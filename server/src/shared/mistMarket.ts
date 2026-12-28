@@ -585,7 +585,9 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    saveTrimProfile(root,ctx,product,command.payload);
    history(root,ctx,'product',product.id,'更新辅料资料');result={id:product.id};break;
   }
-  case 'market.product.source.save':{const i=command.payload,p=find(m.products,i.productId,'数字档案');if(p.status==='archived')fail('归档产品须先恢复再编辑');
+  case 'market.product.source.save':{
+   if(typeof ctx.can==='function'&&!(ctx.can('suppliers:read')&&(ctx.can('procurement:write')||ctx.can('reports:admin')||ctx.can('pricing:read')||ctx.can('sensitive:cost'))))throw new MistCommandError('FORBIDDEN','没有产品供应报价维护权限',403);
+   const i=command.payload,p=find(m.products,i.productId,'数字档案');if(p.status==='archived')fail('归档产品须先恢复再编辑');
    const supplierId=supplierRef(m,str(i.supplierId,'供应商'),ctx.now);const price=decimal(i.price,'报价').text;if(!(Number(price)>0))fail('报价须大于零');const cur=currency(i.currency);
    const moq=i.moq===undefined||i.moq===''?'':decimal(i.moq,'MOQ').text;const leadRaw:unknown=i.leadDays;const lead=leadRaw===undefined?0:typeof leadRaw==='number'?leadRaw:typeof leadRaw==='string'&&/^\d+$/.test(leadRaw.trim())?Number(leadRaw.trim()):NaN;if(!Number.isInteger(lead)||lead<0||lead>365)fail('交期天数无效');
    const list=p.sources||[],old=list.find(x=>x.supplierId===supplierId);
@@ -604,7 +606,9 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    }
    p.sources=old?list.map(x=>x===old?row:x):[...list,row];p.updatedAt=ctx.now;
    const sup=find(m.suppliers,supplierId,'供应商');history(root,ctx,'product',p.id,`${old?'更新':'登记'}供应来源 ${sup.name}：${price} ${cur}/${row.quoteTerms?.unit||p.unit}${moq?` · MOQ ${moq}`:''}${lead?` · ${lead} 天`:''}`);result={id:p.id};break;}
-  case 'market.product.source.remove':{const i=command.payload,p=find(m.products,i.productId,'数字档案');if(p.status==='archived')fail('归档产品须先恢复再编辑');const old=(p.sources||[]).find(x=>x.supplierId===i.supplierId)||fail('该供应来源不存在');const reason=str(i.reason,'移除原因');
+  case 'market.product.source.remove':{
+   if(typeof ctx.can==='function'&&!(ctx.can('suppliers:read')&&(ctx.can('procurement:write')||ctx.can('reports:admin')||ctx.can('pricing:read')||ctx.can('sensitive:cost'))))throw new MistCommandError('FORBIDDEN','没有产品供应报价维护权限',403);
+   const i=command.payload,p=find(m.products,i.productId,'数字档案');if(p.status==='archived')fail('归档产品须先恢复再编辑');const old=(p.sources||[]).find(x=>x.supplierId===i.supplierId)||fail('该供应来源不存在');const reason=str(i.reason,'移除原因');
    if(old.quoteTerms){if(!ctx.can?.('suppliers:read'))throw new MistCommandError('FORBIDDEN','没有供应商资料读取权限',403);p.priceHistory=[...(p.priceHistory||[]),{supplierId:i.supplierId,from:sourcePriceLabel(old),to:'',currency:old.currency,at:ctx.now,actor:ctx.actorName,note:reason,previousTerms:structuredClone(old.quoteTerms)}];}
    p.sources=(p.sources||[]).filter(x=>x!==old);p.updatedAt=ctx.now;history(root,ctx,'product',p.id,`移除供应来源 ${find(m.suppliers,old!.supplierId,'供应商').name}：${reason}`);result={id:p.id};break;}
   case 'market.product.fromVersion':{const {devId,versionId}=command.payload;validateSource(root,devId,versionId,true);const previous=m.products.find(x=>x.sourceVersionId===versionId);if(previous)return {id:previous.id,devId,versionId};const d=find(root.devs,devId,'开发案'),v=find(root.versions,versionId,'版本');

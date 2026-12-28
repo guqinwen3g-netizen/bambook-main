@@ -4,21 +4,63 @@ import React from 'react';
 import { Banner, Button, Dialog, Field, KeyValue, TextArea } from '../../../../components/mist';
 import type { MistOrderLine } from '../../../../server/src/shared/mistWorkspace';
 import type { lineToleranceStatus } from '../../../../server/src/shared/mistOrderClosure';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { formatOrderQuantity as q } from './orderAmounts';
 
 export function LineCloseDialog({ open, line, status, onClose, onSubmit }: { open: boolean; line: MistOrderLine; status: ReturnType<typeof lineToleranceStatus>; onClose: () => void; onSubmit: (reason: string) => Promise<unknown> }) {
   const [reason, setReason] = React.useState(''), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
-  React.useEffect(() => { if (open) { setReason(''); setFailure(''); setBusy(false); } }, [open, line.id]);
+  const submitLockRef = React.useRef(false);
+  const opEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opEpochRef.current += 1;
+      submitLockRef.current = false;
+    };
+  }, []);
+  React.useEffect(() => {
+    opEpochRef.current += 1;
+    submitLockRef.current = false;
+    if (open) { setReason(''); setFailure(''); setBusy(false); }
+  }, [open, line.id]);
+  const unsaved = useUnsavedGuard({ dirty: open && reason.trim() !== '' && !busy });
+  const requestClose = () => {
+    if (busy || submitLockRef.current) return;
+    unsaved.guard(() => {
+      setReason('');
+      setFailure('');
+      onClose();
+    });
+  };
   const within = status.departed >= status.min && status.departed <= status.max;
   const submit = async () => {
-    if (busy) return; if (!reason.trim()) { setFailure('请写明结案原因'); return; }
+    if (busy || submitLockRef.current) return;
+    if (!reason.trim()) { setFailure('请写明结案原因'); return; }
+    const epoch = opEpochRef.current;
+    submitLockRef.current = true;
     setBusy(true); setFailure('');
-    try { await onSubmit(reason.trim()); onClose(); } catch (problem) { setFailure(problem instanceof Error ? problem.message : '结案未成功，请重试'); } finally { setBusy(false); }
+    try {
+      await onSubmit(reason.trim());
+      if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      unsaved.release();
+      setReason('');
+      onClose();
+    } catch (problem) {
+      if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      setFailure(problem instanceof Error ? problem.message : '结案未成功，请重试');
+    } finally {
+      if (opEpochRef.current === epoch) {
+        submitLockRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    }
   };
-  return <Dialog open={open} onClose={() => { if (!busy) onClose(); }} title={uiText("按实际完工结案")} description={`${line.style} · ${line.name}`} preserveDescription footer={<><Button disabled={busy} onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy} onClick={() => void submit()}>{uiText(within ? '确认结案' : '提交结案审批')}</Button></>}>
+  return <><Dialog open={open} onClose={requestClose} title={uiText("按实际完工结案")} description={`${line.style} · ${line.name}`} preserveDescription footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy} onClick={() => void submit()}>{uiText(within ? '确认结案' : '提交结案审批')}</Button></>}>
     <KeyValue items={[{ label: '订单数量', value: `${q(line.qty)} ${line.unit}` }, { label: '溢短装条款', value: status.text }, { label: '允许范围', value: `${q(status.min)} – ${q(status.max)} ${line.unit}` }, { label: '结案数量（已离港）', value: `${q(status.departed)} ${line.unit}` }]} />
     {within ? <Banner variant="notice" tone="ok" title={uiText("在允许范围内")}>{uiText("确认后直接结案。")}</Banner> : <Banner variant="notice" tone="warn" title={uiText("超出允许范围")}>{uiText("将提交订单审批人审批，批准后才结案；申请人不能自批。")}</Banner>}
     <Field label={uiText("结案原因")} required full><TextArea aria-label={uiText("结案原因")} value={reason} disabled={busy} onChange={event => setReason(event.target.value)} /></Field>
     {failure && <Banner tone="bad" title={uiText("未能结案")} preserveText>{uiText(failure)}</Banner>}
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }

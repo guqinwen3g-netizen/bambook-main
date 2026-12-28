@@ -44,7 +44,7 @@ it('voids a draft only with a reason and sends the void command', async () => {
   await act(async () => { const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!; set.call(input, '客户未下单'); input.dispatchEvent(new Event('input', { bubbles: true })); });
   store.run.mockResolvedValue({});
   await act(async () => getByRole(dialog, 'button', { name: '确认作废' }).click());
-  expect(store.run).toHaveBeenCalledWith({ type: 'order.governance.void', payload: { orderId, reason: '客户未下单' } });
+  expect(store.run).toHaveBeenCalledWith({ type: 'order.governance.void', payload: { orderId, reason: '客户未下单' } }, { expectedRevision: 1 });
 });
 
 it('shows a voided order as read-only without edit, submit or termination actions', () => {

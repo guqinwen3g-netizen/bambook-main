@@ -7223,4 +7223,13 @@ export const reviewedEnglish: Record<string, string> = {
   "视频格式不受支持，请下载后查看": "Unsupported video format. Download to view.",
   "音频格式不受支持，请下载后查看": "Unsupported audio format. Download to view.",
   "单价单元格币种（{0}）与订单币种（{1}）不一致": "Unit price cell currency ({0}) does not match order currency ({1})",
+  "不接受的部分在收货记录上转为拒收并登记退回；接受的须先变更合同数量，结算以合同金额为上限。": "Reject the unaccepted portion on the receipt record and register a return; for accepted overage, amend the contract quantity first. Settlement is capped at the contract amount.",
+  "新数量生效后，给受影响的采购、生产各生成一条核对待办（低于已排出运与活跃计划合计时通知活跃出运计划）": "Once the new quantity takes effect, review tasks are created for affected purchases and productions (and active shipping plans if below scheduled shipment totals)",
+  "交期 {0} → {1} 生效后，给该单未关闭的采购、生产、未离港出运与活跃出运计划各生成一条核对待办": "Once due date {0} → {1} takes effect, review tasks are created for open purchases, productions, unshipped shipments, and active shipping plans",
+  "审批通过后给下列相关记录生成核对待办": "Review tasks will be created for the related records below after approval",
+  "不会自动改采购、生产或出运数据。": "Purchase, production, and shipment records are not modified automatically.",
+  "下限 {0}（已完工 {1} · 已排出运 {2}）": "Floor {0} (completed {1} · scheduled {2})",
+  "已采满 {0}/{1} {2}": "Fully ordered {0}/{1} {2}",
+  "已采 {0} · 剩 {1} {2}": "Ordered {0} · left {1} {2}",
+  "数量不变": "Quantity unchanged",
 };

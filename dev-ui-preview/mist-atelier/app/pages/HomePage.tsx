@@ -514,7 +514,7 @@ export function HomePage() {
         <Card className="mist-col-4">
           <CardHeader title={uiText(day===today?'今日安排':`${day.slice(5)} 安排`)} tools={<TextLink iconRight={ArrowUpRight} onClick={() => go('calendar',undefined,{section:day})}>{uiText("日历")}</TextLink>} />
           <WeekStrip days={days.map(value => ({ ...value, dots: visibleCalendar.filter(event => event.date === value.key).length }))} value={day} onChange={setDay} />
-          <Agenda events={dayCalendar.map(event => ({ time: event.time, title: event.target ? <TextLink onClick={() => openTarget(event.target!)}>{event.title}</TextLink> : event.title, meta: event.note }))} />
+          <Agenda events={dayCalendar.map(event => ({ time: event.time, title: event.target ? <TextLink preserveLabel onClick={() => openTarget(event.target!)}>{event.title}</TextLink> : event.title, meta: event.note }))} />
           {!loading && !dayCalendar.length && <EmptyState compact title={uiText("这一天没有安排")} action={<TextLink onClick={() => go('calendar',undefined,{section:day})}>{uiText("添加日程")}</TextLink>} />}
         </Card>
       </section>

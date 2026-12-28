@@ -547,6 +547,7 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
       index: i,
       purchase,
       lineId,
+      linkedBranchIds,
       branchFilter,
       hasAmbiguousMultiContract,
       activePurchaseCount: activePurchasesOnLine.length,
@@ -901,9 +902,9 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
       const rawMatched = lineId
         ? items.filter(it => it.lineKeys.some(k => k.split(':')[0] === lineId))
         : [];
-      const productionId = (purchase as { productionId?: string } | undefined)?.productionId;
-      const prodMatched = productionId && rawMatched.length > 1
-        ? rawMatched.filter(it => it.lineKeys.some(k => { const parts = k.split(':'); return parts[0] === lineId && parts[1] === productionId; }))
+      const branchIds = entry.linkedBranchIds;
+      const prodMatched = branchIds && branchIds.size > 0 && rawMatched.length > 1
+        ? rawMatched.filter(it => it.lineKeys.some(k => { const parts = k.split(':'); return parts[0] === lineId && !!parts[1] && branchIds.has(parts[1]); }))
         : [];
       const matched = prodMatched.length ? prodMatched : rawMatched;
       if (!matched.length) {

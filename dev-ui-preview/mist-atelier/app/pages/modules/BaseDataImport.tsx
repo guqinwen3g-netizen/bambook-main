@@ -18,6 +18,8 @@ import {
   type ParseSpreadsheetDateOptions,
 } from '../../runtime/orderExcelImport';
 import { useMistWorkspace } from '../../runtime/workspace';
+import { useUnsavedGuard } from '../modules/useUnsavedGuard';
+import { useRevisionLock, validRevision, type RevisionLockSnapshot } from './useRevisionLock';
 
 export { decodeCsvBytes };
 
@@ -342,10 +344,15 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const opEpochRef = React.useRef(0);
   const chooseEpochRef = React.useRef(0);
   const downloadEpochRef = React.useRef(0);
+  const importLockRef = React.useRef<RevisionLockSnapshot | null>(null);
   const mountedRef = React.useRef(true);
   const workspaceId = workspace.workspace?.id;
   const workspaceIdRef = React.useRef(workspaceId);
   const aiScope = `${session?.sessionKey ?? ''}:${workspaceId ?? ''}`;
+  const revLock = useRevisionLock(aiScope, validRevision(workspace.workspace?.revision), () => {
+    importLockRef.current = null;
+  });
+  const unsaved = useUnsavedGuard({ dirty: open && !!parsed && doneCount === null && !busy });
   const aiStorageScope = stableAssistantStorageScope(session?.user?.id != null ? String(session.user.id) : '', workspaceId);
   const conversation = useAssistantConversation(aiScope, aiStorageScope);
   const canAiChat = Boolean(session?.hasPermission?.('ai:chat') && nav?.go);
@@ -364,7 +371,9 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     chooseEpochRef.current++;
     downloadEpochRef.current++;
     submitRef.current = false;
+    importLockRef.current = null;
     lastErrorRef.current = '';
+    unsaved.release();
     setOpen(false);
     setParsed(null);
     setLastFile(null);
@@ -384,7 +393,20 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     };
   }, []);
   const label = MIST_IMPORT_KIND_LABEL[kind], fields = MIST_IMPORT_FIELDS[kind];
-  const close = () => { if (busy || submitRef.current) return; chooseEpochRef.current++; setOpen(false); setParsed(null); setLastFile(null); clearDrawerError(); setDoneCount(null); };
+  const closeImmediately = () => {
+    chooseEpochRef.current++;
+    importLockRef.current = null;
+    unsaved.release();
+    setOpen(false);
+    setParsed(null);
+    setLastFile(null);
+    clearDrawerError();
+    setDoneCount(null);
+  };
+  const close = () => {
+    if (busy || submitRef.current) return;
+    unsaved.guard(closeImmediately);
+  };
   const handoffToXiaozhu = () => {
     if (!canAiChat || !lastFile || busy || submitRef.current || !nav?.go) return;
     const sheetNote = parsed?.activeSheet ? `（工作表：${parsed.activeSheet}）` : '';
@@ -404,6 +426,8 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       return;
     }
     chooseEpochRef.current++;
+    importLockRef.current = null;
+    unsaved.release();
     setOpen(false);
     setParsed(null);
     setLastFile(null);
@@ -437,6 +461,8 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     try {
       const next = await readImportFile(kind, file);
       if (!mountedRef.current || chooseEpochRef.current !== token || workspaceIdRef.current !== boundWorkspace) return;
+      importLockRef.current = revLock.capture();
+      unsaved.restore();
       setParsed(next);
     } catch (problem) {
       if (!mountedRef.current || chooseEpochRef.current !== token || workspaceIdRef.current !== boundWorkspace) return;
@@ -465,9 +491,20 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     submitRef.current = true;
     setBusy(true); clearDrawerError();
     try {
-      const receipt = await workspace.run(kind === 'openingReceivable' ? { type: 'opening.receivable.import', payload: { rows: parsed.rows } } : kind === 'openingPayable' ? { type: 'opening.payable.import', payload: { rows: parsed.rows } } : { type: 'market.import', payload: { kind, rows: parsed.rows } });
+      const cmd = kind === 'openingReceivable'
+        ? { type: 'opening.receivable.import' as const, payload: { rows: parsed.rows } }
+        : kind === 'openingPayable'
+          ? { type: 'opening.payable.import' as const, payload: { rows: parsed.rows } }
+          : { type: 'market.import' as const, payload: { kind, rows: parsed.rows } };
+      const snap = importLockRef.current;
+      const expectedRevision = snap?.expectedRevision;
+      const runOpts = expectedRevision !== undefined ? { expectedRevision } : undefined;
+      const receipt = await (runOpts ? workspace.run(cmd, runOpts) : workspace.run(cmd));
+      if (snap) revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
       if (opEpochRef.current !== token) return;
       const count = (receipt as { result?: { imported?: number } })?.result?.imported ?? parsed.rows.length;
+      importLockRef.current = null;
+      unsaved.release();
       setDoneCount(count); setParsed(null);
     } catch (problem) {
       if (opEpochRef.current === token) {
@@ -610,5 +647,6 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       )}
       {doneCount !== null && <Banner tone="ok" preserveTitle title={ui`已导入 ${doneCount} 条${uiText(label)}`} />}
     </Drawer>
+    {unsaved.dialog}
   </>;
 }

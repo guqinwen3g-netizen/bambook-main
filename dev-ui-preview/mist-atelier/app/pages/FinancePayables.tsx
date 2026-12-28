@@ -595,7 +595,7 @@ export function FinancePayables() {
   ];
   const planColumns: Column<PrepaymentPlanView>[] = [
     { key: 'code', header: '付款计划 / 合同', width: 'minmax(170px,1.4fr)', render: r => <ObjectCell name={<span className="mist-row"><Mono>{r.code}</Mono><Pill tone={r.stage === 'prepayment' ? 'accent' : 'neutral'}>{uiText(paymentPlanStageLabel(r.stage))}</Pill></span>} meta={r.purchaseCode + ' · ' + r.supplier} /> },
-    { key: 'trigger', header: '付款触发条件', width: 'minmax(140px,1fr)', hideOnMobile: true, render: r => r.trigger },
+    { key: 'trigger', header: '付款触发条件', width: 'minmax(140px,1fr)', hideOnMobile: true, preserveCell: true, render: r => r.trigger },
     { key: 'amount', header: '计划金额', width: '140px', align: 'right', render: r => <span className="mist-num">{apMoney(r.amount, r.currency)}</span> },
     { key: 'paid', header: '已付', width: '140px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num">{apMoney(r.paid, r.currency)}</span> },
     { key: 'state', header: '状态', width: '104px', render: r => r.state === 'cancelled' ? <Pill tone="neutral">{uiText("已取消")}</Pill> : r.paid >= r.amount ? <Pill tone="ok">{uiText("已付清")}</Pill> : r.available >= r.amount ? <Pill tone="warn">{uiText("待申请")}</Pill> : r.available > 0 ? <Pill tone="warn">{uiText(r.paid > 0 ? '部分已付' : '部分申请')}</Pill> : <Pill tone="accent">{uiText("已全部申请")}</Pill> },

@@ -193,7 +193,7 @@ export function QuotationHistoryPage() {
       order = w.state?.orders.find((x) => x.id === quote.convertedOrderId);
     return (
       <Card>
-        <CardHeader title={uiText(title)} sub={uiText(quote.code + " · " + l.name)} />
+        <CardHeader title={uiText(title)} sub={`${quote.code} · ${l.name}`} preserveSub />
         <div className="mist-card-body mist-col">
           <Facts
             items={[
@@ -312,7 +312,7 @@ export function QuotationHistoryPage() {
     <MistPage>
       <Button icon={ArrowLeft} onClick={back}>{uiText("返回本次报价")}</Button>
       <PageHeader
-        eyebrow={uiText(q.code + " · " + line.style)}
+        eyebrow={`${q.code} · ${line.style}`}
         title={uiText("历史报价条件对照")}
         actions={
           <Button
@@ -337,7 +337,7 @@ export function QuotationHistoryPage() {
         <FailureNotice title={uiText("读取失败")} detail={failure} />
       )}
       <Card>
-        <CardHeader title={uiText("本次准确条目")} sub={uiText(name(q.customerId))} />
+        <CardHeader title={uiText("本次准确条目")} sub={name(q.customerId)} preserveSub />
         <div className="mist-card-body">
           <Facts
             items={[

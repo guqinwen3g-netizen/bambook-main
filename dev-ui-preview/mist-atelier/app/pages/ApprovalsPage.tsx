@@ -315,7 +315,7 @@ export function ApprovalsPage() {
   const columns: Column<Row>[] = [
     { key: 'title', header: '事项', width: 'minmax(220px,2fr)', render: r => <div data-approval-title><ObjectCell name={localizedPageTitle(r.title)} meta={r.roundNumber === undefined ? uiText(APPROVAL_KIND_LABEL[r.kind])
       : <>{uiText(APPROVAL_KIND_LABEL[r.kind])} · {reviewRoundLabel(r.roundNumber)}</>} /></div> },
-    { key: 'requester', header: '发起人', width: '110px', hideOnMobile: true, render: r => requester(r) },
+    { key: 'requester', header: '发起人', width: '110px', hideOnMobile: true, preserveCell: true, render: r => requester(r) },
     { key: 'at', header: '提交', width: '110px', hideOnMobile: true, render: r => <span className="mist-num">{day(r.submittedAt)}</span> },
     { key: 'status', header: '状态', width: '120px', render: r => <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}><Pill tone={STATUS[r.status].tone}>{uiText(STATUS[r.status].label)}</Pill>{queuePill(r)}</div> },
   ];

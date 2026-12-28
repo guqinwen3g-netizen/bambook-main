@@ -145,8 +145,8 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
   const plannedShippingPlans = (root.fulfillment?.shippingPlans || []).filter(p => isPlannedShippingPlan(p) && p.ownerId === fromId);
   const canHandoverTask = (t: MistState['tasks'][number]): boolean => {
     if (t.done || !t.assigneeIds.includes(fromId)) return false;
-    // 私人待办仅原员工可见，严禁通过整包交接泄露给继任者
-    if (t.kind === 'personal') return false;
+    // 私人待办与主管私密督办待办严禁通过整包交接泄露给继任者
+    if (t.kind === 'personal' || t.kind === 'supervision') return false;
     // 邮件类待办仅在继任者交接后确实有权访问对应邮箱时改派，防止越权与永久死锁
     if (t.target?.view === 'emails') {
       const msg = t.target.id ? (root.email?.messages || []).find(m => m.id === t.target!.id) : undefined;
@@ -276,7 +276,7 @@ export function applyHandoverCommand(root: MistState, command: HandoverCommand, 
   for (const t of root.tasks) {
     // customerId is a navigation anchor, not proof that a specific order/opportunity was selected.
     const targetId = t.target?.id || t.target?.customerId || '';
-    if (t.done || !objects.has(targetId)) continue;
+    if (t.done || t.kind === 'personal' || t.kind === 'supervision' || !objects.has(targetId)) continue;
     if (!t.assigneeIds.some(id => previous.has(id))) continue;
     t.assigneeIds = [...new Set(t.assigneeIds.map(id => previous.has(id) ? to.id : id))]; tasks++;
   }

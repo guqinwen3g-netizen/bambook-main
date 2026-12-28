@@ -8,7 +8,7 @@ import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import { marketBusinessDate, quotationConversionBlockerText, quotationConversionBlockers, quotationNeedsApproval, quoteLineFamily, quotationVersions, type MarketQuotation } from '../../../../../server/src/shared/mistMarket';
 import { quoteMoqStatus, quoteSpecItems } from '../../../../../server/src/shared/mistQuotationSpecs';
-import { lineBelowMarginFloor } from '../../../../../server/src/shared/mistQuotationMarginFloor';
+import { lineBelowMarginFloor, quoteLineMarginPercent } from '../../../../../server/src/shared/mistQuotationMarginFloor';
 import { quotationConversionComplete, quotationConversionStarted, quotationConvertedOrders, quotationPendingLines, quoteLineConversionStatus, quoteLineConversionText } from '../../../../../server/src/shared/mistQuotationLineConversion';
 import { quotationDocumentBlocker, quotationDocuments, quotationFormalDocumentBlocker } from '../../../../../server/src/shared/mistQuotationDocument';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
@@ -101,7 +101,7 @@ function quotationFlagsWithNext(q: MarketQuotation, day: string, next: MarketQuo
 export function quotationFlags(all: MarketQuotation[], q: MarketQuotation, day: string) {
   return quotationFlagsWithNext(q, day, all.find(x => x.previousId === q.id && x.status !== 'Voided'));
 }
-const margin = (price: string, cost: string) => { const p = Number(price), c = Number(cost); return cost && p > 0 && c > 0 && Number.isFinite(c) ? Math.round((p - c) / p * 1000) / 10 : null; };
+const margin = (price: string, cost: string) => quoteLineMarginPercent(price, cost);
 const version = (q: MarketQuotation) => 'V' + (q.revision || 1);
 // 审批通过后报价回到草稿等待发送；列表与详情一致标明“已批准待发送”，避免业务员误以为仍需审批。
 export const quotationStageLabel = (q: MarketQuotation) => { const s = quotationStage(q); return s === 'closed' ? (q.status === 'Voided' ? '已作废' : q.status === 'Expired' ? '已失效' : '客户未接受') : s === 'draft' && q.approval?.status === 'approved' ? '已批准待发送' : QUOTE_STAGE_LABEL[s]; };
@@ -838,7 +838,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
         {specItems.length > 0 && <small className="mist-muted" data-quote-specs>{specItems.map((it, k) => <span key={it.label}>{uiText(k ? ' · ' : '')}{uiText(it.label)} <span className={it.missing ? 'mist-tone-warn' : undefined}>{it.value}</span></span>)}</small>}
         {(q.status === 'Accepted' || q.convertedOrderId) && (() => { const c = quoteLineConversionStatus(q, l, state.orders); return <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-line-conversion={c.state}><Pill tone={c.state === 'converted' ? 'ok' : c.state === 'skipped' ? 'neutral' : 'accent'}>{uiText(c.state === 'converted' ? '已转' : c.state === 'skipped' ? '不再转' : '未转')}</Pill><small className="mist-muted">{c.state === 'converted' ? `${ui`订单 ${c.orderCode || uiText('不可用')}`}${c.legacy ? ` · ${uiText('历史整单转单')}` : ''}` : c.state === 'skipped' ? `${quoteLineConversionText(c).slice(4)} · ${c.by} ${shortWhen(c.at)}` : uiText('尚未转单')}</small>{c.state === 'converted' && <Button variant="quiet" onClick={() => onOpen('orders/detail', c.orderId)}>{uiText("打开订单")}</Button>}</div>; })()}
         {moq.state !== 'none' && moq.state !== 'met' && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-quote-moq={moq.state}>{moq.state === 'below' && <Pill tone="warn">{uiText("低于 MOQ")}</Pill>}<small className="mist-muted">{moq.text}</small></div>}
-        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><span className="mist-num">{formatQtyUnit(l.qty, l.unit)} × {l.price} = {q.currency} {formatDisplayAmount(l.amount)}</span><span className="mist-spacer" />{lineBelowMarginFloor(l) && <span data-margin-floor-breach><Pill tone="warn">{ui`低于最低毛利率 ${l.marginFloor!.minMarginPercent}%（V${l.marginFloor!.version}）`}</Pill></span>}{l.costMasked ? <span className="mist-muted">{uiText("已隐藏")}</span> : m === null ? <span className="mist-muted">{uiText("成本待核")}</span> : <span className={m < 0 ? 'mist-tone-bad mist-num' : 'mist-num mist-muted'}>{uiText("毛利 ")}{m}%</span>}</div>
+        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><span className="mist-num">{formatQtyUnit(l.qty, l.unit)} × {l.price} = {q.currency} {formatDisplayAmount(l.amount)}</span><span className="mist-spacer" />{lineBelowMarginFloor(l) && <span data-margin-floor-breach><Pill tone="warn">{ui`低于最低毛利率 ${l.marginFloor!.minMarginPercent}%（V${l.marginFloor!.version}）`}</Pill></span>}{l.costMasked ? <span className="mist-muted">{uiText("已隐藏")}</span> : m === null ? <span className="mist-muted">{uiText("成本待核")}</span> : <span className={Number(m) < 0 ? 'mist-tone-bad mist-num' : 'mist-num mist-muted'}>{uiText("毛利 ")}{m}%</span>}</div>
       </div>; })}</div>
     </DetailBlock>
     {!!q.costingSnapshots?.length&&<DetailBlock title={uiText("核算历史")}><div className="mist-row" style={{ alignItems: 'center', gap: 12, flexWrap: 'wrap' }}><span>{q.costingSnapshots.length} {uiText("份")}</span><Button onClick={()=>onOpen('quotations',q.id,{section:'cost-history'})}>{uiText("查看全部核算历史")}</Button></div></DetailBlock>}

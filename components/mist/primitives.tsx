@@ -343,11 +343,11 @@ export function Card({ as = 'article', tone, clip, interactive, className, child
 export function CardButton({ className, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type="button" className={cx('mist-card', className)} data-interactive {...rest}>{uiText(children)}</button>;
 }
-export function CardHeader({ title, sub, leading, tools, children }: { title: React.ReactNode; sub?: React.ReactNode; leading?: React.ReactNode; tools?: React.ReactNode; children?: React.ReactNode }) {
+export function CardHeader({ title, sub, preserveTitle = false, preserveSub = false, leading, tools, children }: { title: React.ReactNode; sub?: React.ReactNode; preserveTitle?: boolean; preserveSub?: boolean; leading?: React.ReactNode; tools?: React.ReactNode; children?: React.ReactNode }) {
   return (
     <div className="mist-card-h">
       {leading}
-      <div style={{ minWidth: 0 }}><div className="mist-h2">{uiText(title)}</div>{sub && <small className="mist-card-sub">{uiText(sub)}</small>}</div>
+      <div style={{ minWidth: 0 }}><div className="mist-h2">{preserveTitle ? title : uiText(title)}</div>{sub && <small className="mist-card-sub">{preserveSub ? sub : uiText(sub)}</small>}</div>
       {uiText(children)}
       {tools && <div className="mist-card-tools">{tools}</div>}
     </div>
@@ -369,8 +369,8 @@ export function Meter({ segments, caption }: { segments: Array<{ value: number; 
 }
 
 /* ───────────── KeyValue / Facts ───────────── */
-export function KeyValue({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; mono?: boolean; stacked?: boolean }> }) {
-  return <dl className="mist-kv">{items.map((it, i) => <div key={i} className={it.stacked ? 'mist-kv-stacked' : undefined}><dt>{uiText(it.label)}</dt><dd className={it.mono ? 'mist-mono' : undefined}>{it.value}</dd></div>)}</dl>;
+export function KeyValue({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; mono?: boolean; stacked?: boolean; preserveLabel?: boolean }> }) {
+  return <dl className="mist-kv">{items.map((it, i) => <div key={i} className={it.stacked ? 'mist-kv-stacked' : undefined}><dt>{it.preserveLabel ? it.label : uiText(it.label)}</dt><dd className={it.mono ? 'mist-mono' : undefined}>{it.value}</dd></div>)}</dl>;
 }
 export function Facts({ items, cols = 2 }: { items: Array<{ label: React.ReactNode; value: React.ReactNode }>; cols?: 2 | 3 | 4 }) {
   return <div className="mist-facts" data-cols={cols === 2 ? undefined : cols}>{items.map((it, i) => <div key={i}><small>{uiText(it.label)}</small><b>{it.value}</b></div>)}</div>;

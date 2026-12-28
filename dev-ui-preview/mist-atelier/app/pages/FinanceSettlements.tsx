@@ -56,9 +56,8 @@ function SettlementContractContext({ state, purchaseId, compact = false }: { sta
     if (stageBalance.lossCost && stageBalance.lossCost.overQuantity > 0) {
       return <span className="mist-tone-bad">{fmtQty(stageBalance.lossCost.overQuantity, stageBalance.unit)} · {money(stageBalance.lossCost.overAmount, stageBalance.lossCost.currency)}</span>;
     }
-    if (stageBalance.overAllowance && stageBalance.input !== null && stageBalance.lossPercent !== null && stageBalance.agreedLossPercent !== undefined) {
-      const overQty = Math.round(stageBalance.input * (stageBalance.lossPercent - stageBalance.agreedLossPercent) / 100 * 100) / 100;
-      return <span className="mist-tone-bad">{fmtQty(overQty, stageBalance.unit)}</span>;
+    if (stageBalance.overAllowance && stageBalance.overQuantity > 0) {
+      return <span className="mist-tone-bad">{fmtQty(stageBalance.overQuantity, stageBalance.unit)}</span>;
     }
     return uiText('未超耗');
   })() : null;

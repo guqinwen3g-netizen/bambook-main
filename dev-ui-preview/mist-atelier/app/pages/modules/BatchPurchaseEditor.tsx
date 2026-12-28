@@ -33,7 +33,7 @@ import { fabricStageWeighed, type FabricStageTerms } from '../../../../../server
 import { isDomesticSupplier, procurementCurrencyProblem } from '../../../../../server/src/shared/mistProcurementCurrency';
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { OptionInput } from '../OptionInput';
 import { PresetTextInput } from './SpecInputs';
@@ -533,7 +533,7 @@ export function BatchPurchaseEditor({
           })()}
           {!isMaterialMode && row.purchasedQty > 0 && (
             <small className={row.remainingQty <= 0 ? 'mist-tone-warn' : 'mist-muted'}>
-              {row.remainingQty <= 0 ? `已采满 ${row.purchasedQty}/${row.orderQty} ${row.unit}` : `已采 ${row.purchasedQty} · 剩 ${row.remainingQty} ${row.unit}`}
+              {row.remainingQty <= 0 ? ui`已采满 ${row.purchasedQty}/${row.orderQty} ${uiUnit(row.unit)}` : ui`已采 ${row.purchasedQty} · 剩 ${row.remainingQty} ${uiUnit(row.unit)}`}
             </small>
           )}
         </div>

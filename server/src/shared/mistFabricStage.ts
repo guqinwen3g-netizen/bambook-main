@@ -102,7 +102,10 @@ export function fabricLength(quantity: number, from: StagePurchase & { stageTerm
 export type FabricStageInput = { purchaseId: string; code: string; supplier: string; accepted: number; unit: string; converted: number | null };
 export type FabricStageBalance = {
   unit: string; inputs: FabricStageInput[]; input: number | null; output: number;
-  lossPercent: number | null; agreedLossPercent?: number; overAllowance: boolean; outputExceedsInput: boolean;
+  lossPercent: number | null; agreedLossPercent?: number; overAllowance: boolean;
+  /** 未二次舍入的真实超耗数量（4 位小数，按加工单位）；未超耗或无法核算时为 0。 */
+  overQuantity: number;
+  outputExceedsInput: boolean;
   /** Greige needed for the contract quantity at the agreed loss, in the contract unit. */
   plannedInput: number | null;
   /**
@@ -161,6 +164,7 @@ export function fabricStageBalance(root: MistState, processingId: string): Fabri
   const lost8 = lost4 * BigInt(10000);
   const over8 = allowed8 !== null && lost8 > allowed8 ? lost8 - allowed8 : BigInt(0);
   const overAllowance = hasValidLoss && agreed2 !== null && over8 > BigInt(0);
+  const overQuantity = over8 > BigInt(0) ? Number(roundHalfUpDiv(over8, BigInt(10000))) / 10000 : 0;
   // 来料按投入占比的加权单价（每加工单位）；直接以未二次舍入的真实超耗量核定超耗米数与扣款金额。
   let lossCost: FabricStageBalance['lossCost'] = null;
   const sources = inputs.map(row => ({ row, po: root.fulfillment.purchases.find(p => p.id === row.purchaseId)! }));
@@ -175,18 +179,17 @@ export function fabricStageBalance(root: MistState, processingId: string): Fabri
     }
     if (validPrices) {
       const amountMinor = roundHalfUpDiv(lost4 * value8, input4! * BigInt(1000000));
-      const overQty4 = roundHalfUpDiv(over8, BigInt(10000));
       const overAmountMinor = over8 > BigInt(0) ? roundHalfUpDiv(over8 * value8, input4! * BigInt('10000000000')) : BigInt(0);
       lossCost = {
         currency: contract.currency,
         amount: Number(amountMinor) / 100,
         overAmount: Number(overAmountMinor) / 100,
-        overQuantity: Number(overQty4) / 10000,
+        overQuantity,
       };
     }
   }
   return { unit: contract.unit, inputs, input, output, lossPercent, ...(agreed !== undefined ? { agreedLossPercent: agreed } : {}),
-    overAllowance, outputExceedsInput: input4 !== null && output4 > input4, plannedInput, lossCost };
+    overAllowance, overQuantity, outputExceedsInput: input4 !== null && output4 > input4, plannedInput, lossCost };
 }
 
 /**

@@ -683,11 +683,11 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       const approvalStatus = filter.status === EXCEPTION_STATUS.REVIEWER_APPROVED || filter.status === EXCEPTION_STATUS.BOSS_FINAL_BYPASS ? 'approved'
         : filter.status === EXCEPTION_STATUS.REVIEWER_REJECTED ? 'rejected' : filter.status === EXCEPTION_STATUS.CANCELLED ? 'cancelled' : undefined;
       if (filter.status === EXCEPTION_STATUS.PENDING) {
-        const decided = await prisma.approvalRequest.findMany({ where: { status: { in: ['approved', 'rejected', 'cancelled'] } }, select: { id: true } });
+        const decided = await prisma.approvalRequest.findMany({ where: { actionType: DR013_ACTION_TYPE, status: { in: ['approved', 'rejected', 'cancelled'] } }, select: { id: true }, take: 5000 });
         where.AND = [{ status: EXCEPTION_STATUS.PENDING }, { OR: [{ approvalRequestId: null }, { approvalRequestId: { notIn: decided.map(row => row.id) } }] }];
       } else if (approvalStatus) {
         const approvals = await prisma.approvalRequest.findMany({
-          where: { status: approvalStatus, ...(approvalStatus === 'approved' ? { bossFinalBypassBy: filter.status === EXCEPTION_STATUS.BOSS_FINAL_BYPASS ? { not: null } : null } : {}) }, select: { id: true },
+          where: { actionType: DR013_ACTION_TYPE, status: approvalStatus, ...(approvalStatus === 'approved' ? { bossFinalBypassBy: filter.status === EXCEPTION_STATUS.BOSS_FINAL_BYPASS ? { not: null } : null } : {}) }, select: { id: true }, take: 5000,
         });
         where.OR = [{ status: filter.status }, { status: EXCEPTION_STATUS.PENDING, approvalRequestId: { in: approvals.map(row => row.id) } }];
       } else where.status = filter.status;
@@ -873,8 +873,10 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     exceptionId: string;
     actorId: string;
     actorRoles?: readonly string[];
+    companyId?: string | null;
   }): Promise<ExceptionResult<{ exception: any }>> {
     const { exceptionId, actorId } = params;
+    const companyId = params.companyId !== undefined ? params.companyId : currentCompanyId();
     try {
       const updated = await prisma.$transaction(async (tx: any) => {
         if (typeof tx.$queryRaw === 'function') {
@@ -903,11 +905,52 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
             fail(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING, `例外申请当前状态 ${projectedStatus}，仅 Pending 可撤回`, 409),
           );
         }
-        // §10.4.1（2026-09-12 定案）：谁提的谁撤 + 领导/老板可撤（归属型豁免走身份判定）
-        if (current.requesterId !== actorId && !isLeaderPrincipal(params.actorRoles)) {
-          throw new ExceptionAbortError(
-            fail(EXCEPTION_ERRORS.WITHDRAW_NOT_BY_REQUESTER, '仅申请人本人或领导/老板可撤回例外申请（§10.4.1）', 403),
-          );
+        // §10.4.1（2026-09-12 定案）：谁提的谁撤 + 本公司领导/老板可撤（fail-closed 查库校验角色与同公司归属，不信任入参 actorRoles）
+        if (current.requesterId !== actorId) {
+          if (
+            !companyId
+            || !actorId?.trim()
+            || typeof tx.userAccount?.findUnique !== 'function'
+            || typeof tx.companyMember?.findFirst !== 'function'
+            || typeof tx.userRole?.findMany !== 'function'
+          ) {
+            throw new ExceptionAbortError(
+              fail(EXCEPTION_ERRORS.WITHDRAW_NOT_BY_REQUESTER, '仅申请人本人或本公司领导/老板可撤回例外申请（§10.4.1）', 403),
+            );
+          }
+          const actorAccount = await tx.userAccount.findUnique({
+            where: { id: actorId },
+            select: { id: true, status: true, deletedAt: true },
+          });
+          if (!actorAccount || actorAccount.status !== 'active' || actorAccount.deletedAt != null) {
+            throw new ExceptionAbortError(
+              fail(EXCEPTION_ERRORS.WITHDRAW_NOT_BY_REQUESTER, '仅申请人本人或本公司领导/老板可撤回例外申请（§10.4.1）', 403),
+            );
+          }
+          const [actorMember, requesterMember] = await Promise.all([
+            tx.companyMember.findFirst({ where: { companyId, userId: actorId, status: 'active' }, select: { id: true } }),
+            tx.companyMember.findFirst({ where: { companyId, userId: current.requesterId }, select: { id: true } }),
+          ]);
+          if (!actorMember || !requesterMember) {
+            throw new ExceptionAbortError(
+              fail(EXCEPTION_ERRORS.WITHDRAW_NOT_BY_REQUESTER, '仅申请人本人或本公司领导/老板可撤回例外申请（§10.4.1）', 403),
+            );
+          }
+          const actorRoleRows = await tx.userRole.findMany({
+            where: { userId: actorId, role: { companyId, isSystem: true } },
+            select: { roleId: true, role: { select: { code: true, companyId: true, isSystem: true } } },
+          });
+          const verifiedRoles: string[] = Array.isArray(actorRoleRows)
+            ? actorRoleRows
+                .filter((row: any) => row?.role?.companyId === companyId && row?.role?.isSystem === true && typeof row?.role?.code === 'string')
+                .map((row: any) => legacyAgentRoleForId(row.role.code) ?? '')
+                .filter((role: string) => role.length > 0)
+            : [];
+          if (!isLeaderPrincipal(verifiedRoles)) {
+            throw new ExceptionAbortError(
+              fail(EXCEPTION_ERRORS.WITHDRAW_NOT_BY_REQUESTER, '仅申请人本人或本公司领导/老板可撤回例外申请（§10.4.1）', 403),
+            );
+          }
         }
         if (current.approvalRequestId) {
           const approvalUpdated = await tx.approvalRequest.updateMany({

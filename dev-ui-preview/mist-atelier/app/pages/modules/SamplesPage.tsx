@@ -969,7 +969,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill>{formatSampleCategoryLabel(primary.category)}</Pill><Pill tone={status.tone}>{uiText(status.label)}</Pill>{primary.role && <Pill tone="accent">{uiText(fulfillmentSampleRoleLabel(primary.role))}</Pill>}</div>
     <Facts items={[
       { label: '来源', value: <SourceLink source={primary.source} sampleId={primary.id} /> },
-      ...(prod ? [{ label: '生产单', value: <TextLink onClick={() => go('production-board', undefined, { productionId: prod.id, orderLineId: prod.lineId })}><Mono>{prod.code}</Mono>{prod.factory ? ` · ${prod.factory}` : ''}</TextLink> }] : []),
+      ...(prod ? [{ label: '生产单', value: <TextLink preserveLabel onClick={() => go('production-board', undefined, { productionId: prod.id, orderLineId: prod.lineId })}><Mono>{prod.code}</Mono>{prod.factory ? ` · ${prod.factory}` : ''}</TextLink> }] : []),
       ...(po ? [{ label: '对应采购', value: <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> }] : []),
       ...(primary.source.kind==='developmentIncoming'&&primary.incoming?[{label:'实际收样日',value:primary.incoming.receivedAt}]:[]),
       { label: row.shelf === 'fabric' ? '样品数' : '规格', value: row.shelf === 'fabric' ? `${row.samples.length}` : [primary.size, primary.color].filter(Boolean).join(' · ') || uiText('未记录') },

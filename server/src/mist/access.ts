@@ -1995,6 +1995,28 @@ function projectMemberHandovers(next: MistState, actor: TokenPayload) {
   const handoverVisibleTaskIds = new Set(next.tasks.map(task => task.id));
   next.events = (next.events || []).filter(event => event.entityType !== 'task' || handoverVisibleTaskIds.has(event.entityId));
 }
+function projectCustomerHandovers(next: MistState, actor: TokenPayload, ownerId?: string) {
+  if (hasScope(actor, 'relations:admin') || (!!ownerId && ownerId === actor.userId)) return;
+  if (!Array.isArray(next.customers) || !next.customers.some(c => Array.isArray((c as any).handovers) && (c as any).handovers.length > 0)) return;
+  const visibleOrderCodes = new Set((next.orders || []).map(o => o.code));
+  const visibleOppTitles = new Set((next.crm?.opportunities || []).map(o => o.title));
+  const manager = canManageMemberHandover(actor, ownerId);
+  next.customers = next.customers.map(c => {
+    const raw = (c as any).handovers as Array<{ id: string; at: string; actor: string; fromId: string; from: string; toId: string; to: string; reason: string; orders: string[]; opportunities: string[]; tasks: number }> | undefined;
+    if (!Array.isArray(raw) || !raw.length) return c;
+    const pruned = raw.map(h => {
+      const participant = manager || h.fromId === actor.userId || h.toId === actor.userId;
+      return {
+        ...h,
+        reason: participant ? h.reason : '',
+        orders: (h.orders || []).filter(code => visibleOrderCodes.has(code)),
+        opportunities: (h.opportunities || []).filter(title => visibleOppTitles.has(title)),
+        tasks: participant ? h.tasks : 0,
+      };
+    });
+    return { ...c, handovers: pruned } as typeof c;
+  });
+}
 const canManageMemberHandover = (actor: TokenPayload, ownerId?: string) => hasScope(actor, COMPANY_MAINTAIN_SCOPE as PermissionScope) || !!ownerId && ownerId === actor.userId;
 /** Derive from the full company state before risk masking; expose no risk or credit details. */
 export function projectShipmentReleaseGates(full:MistState,visible:MistState,actor:TokenPayload,workspaceCompanyId?:string|null):Record<string,MistShipmentReleaseGate>|undefined {
@@ -2602,6 +2624,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   }
   // 在分区隐藏与邮箱按用户裁剪之后执行：交接清单只按本账号最终可见的对象（含共享邮箱）过滤。
   if ((scope || ownerId) && !canManageMemberHandover(actor, ownerId)) projectMemberHandovers(next, actor);
+  projectCustomerHandovers(next, actor, ownerId);
   next.events = projectOrderFlowEvents(next.events || [], next.orders || []);
   // 产品成本与供应来源报价脱敏：无采购写/报表管理/定价查看/敏感成本权限的账号屏蔽 cost；无 suppliers:read 或上述权限时同步屏蔽 sources[].price/quoteTerms、priceHistory[].from/to/terms 与 product 事件报价文本。
   const productCostVisible = canReadProductCost(actor);

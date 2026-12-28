@@ -1,6 +1,8 @@
 import type { PrismaClient } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { loadUserWithRoles, buildLoadedAuthTokenPayload } from '../auth/tokenHelpers';
+import { currentCompanyId } from '../auth/requestCompanyContext';
+import { CompanyAccessError } from '../auth/companyAccess';
 import { createPermissionService, hasScope } from '../auth/permissionService';
 import type { PermissionScope } from '../_shared/rolePermissionMatrix';
 import { buildScopeWhereFromResolver } from '../auth/dataScopeWhere';
@@ -38,10 +40,15 @@ export async function loadOrderQueryReadAccess(prisma: PrismaClient, context: Or
   try {
     const user = await loadUserWithRoles(prisma, context.actor.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) throw businessError('ACCOUNT_DISABLED', '账号已失效，请重新登录。');
-    current = await buildLoadedAuthTokenPayload(prisma,user);
+    const contextCompanyId = currentCompanyId();
+    if (contextCompanyId !== undefined && context.actor.companyId !== undefined && contextCompanyId !== context.actor.companyId) {
+      throw businessError('FORBIDDEN', '当前会话与订单查询公司上下文不一致。');
+    }
+    const resolvedCompanyId = contextCompanyId !== undefined ? contextCompanyId : context.actor.companyId;
+    current = await buildLoadedAuthTokenPayload(prisma, user, resolvedCompanyId);
     if (context.actor.permissionCeiling !== undefined) current.permissionCeiling = [...context.actor.permissionCeiling];
   } catch (error: any) {
-    if (error?.code === 'ACCOUNT_DISABLED') throw error;
+    if (error?.code === 'ACCOUNT_DISABLED' || error?.code === 'FORBIDDEN' || error instanceof CompanyAccessError) throw error;
     throw businessError('AUTHORIZATION_UNAVAILABLE', '暂时无法核验订单读取权限，请稍后重试。');
   }
   const can = (scope: PermissionScope) => hasScope({...current,roles:[]},scope);

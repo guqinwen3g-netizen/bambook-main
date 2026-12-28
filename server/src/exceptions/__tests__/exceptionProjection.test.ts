@@ -67,7 +67,7 @@ describe('Exception committed fact projection (pure read and callback/CAS)', () 
     const { prisma, service } = fixture();
     const result = await service.listExceptionsReadonly({ status: 'ReviewerApproved', limit: 1 });
     expect(result).toMatchObject({ ok: true, data: { items: [{ status: 'ReviewerApproved', approvalProjectionPending: true }] } });
-    expect(prisma.approvalRequest.findMany).toHaveBeenCalledWith({ where: { status: 'approved', bossFinalBypassBy: null }, select: { id: true } });
+    expect(prisma.approvalRequest.findMany).toHaveBeenCalledWith({ where: { actionType: 'order:dr013-exception', status: 'approved', bossFinalBypassBy: null }, select: { id: true }, take: 5000 });
     expect(prisma.dr013ExceptionRequest.findMany).toHaveBeenCalledWith({ where: { deletedAt: null, OR: [{ status: 'ReviewerApproved' }, { status: 'Pending', approvalRequestId: { in: ['approval-projection'] } }] }, orderBy: { createdAt: 'desc' }, take: 1 }); expect(prisma.$transaction).not.toHaveBeenCalled(); expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
 });

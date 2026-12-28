@@ -916,8 +916,8 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
     </DetailBlock>}
     {openIssues.length > 0 && <DetailBlock title={uiText("出库去向")}>
       <DataTable ariaLabel={uiText("出库去向")} rows={openIssues} rowKey={movement => movement.id} columns={[
-        { key: 'who', header: '接收方', render: movement => movement.person },
-        { key: 'where', header: '交接地点', hideOnMobile: true, render: movement => movement.location },
+        { key: 'who', header: '接收方', preserveCell: true, render: movement => movement.person },
+        { key: 'where', header: '交接地点', hideOnMobile: true, preserveCell: true, render: movement => movement.location },
         { key: 'when', header: '出库日', hideOnMobile: true, render: movement => shortWhen(movement.at) },
         { key: 'left', header: '出库净量', align: 'right', render: movement => qtyWithUnit(stockIssueRemaining(state, movement.id)) },
         { key: 'shipment', header: '出运', render: movement => { const ship=f.shipments.find(s=>s.id===movement.shipmentLink?.shipmentId); const branch=state.productions.find(p=>p.sourcePurchaseId===stock.purchaseId&&p.orderId===stock.orderId&&p.lineId===stock.lineId); const canLink=!!branch&&f.shipments.some(s=>s.state!=='cancelled'&&(!movement.shipmentCorrectionHold||s.state==='departed')&&s.lines.some(l=>l.orderId===stock.orderId&&l.lineId===stock.lineId&&l.productionId===branch.id)); return movement.shipmentLink ? <span>{ship?.code||uiText('已关联出运')}{can&&ship&&ship.state==='departed'&&<Button size="sm" disabled={locked} onClick={()=>onCorrectShipment(movement.id)}>{uiText('更正')}</Button>}{can&&ship&&ship.state!=='departed'&&ship.state!=='cancelled'&&<Button size="sm" disabled={locked} onClick={()=>onUnlinkShipment(movement.id)}>{uiText('解除')}</Button>}</span> : !movement.materialDelivery&&!returned&&can&&canLink ? <span>{movement.shipmentCorrectionHold&&uiText('待核对 · ')}<Button size="sm" disabled={locked} onClick={()=>onLinkShipment(movement.id)}>{uiText('关联出运')}</Button></span> : movement.shipmentCorrectionHold?uiText('待核对'):'—'; } },

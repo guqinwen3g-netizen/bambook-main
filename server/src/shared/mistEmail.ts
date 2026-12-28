@@ -535,7 +535,7 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       const reason = text(command.payload.reason, '移除原因', true, 300);
       if (row!.credentialSet) fail('请先断开邮箱连接', 'PRECONDITION');
       if (row!.ownerId && row!.ownerId !== context.actorId && !canAdminShared) fail('邮箱只能由开通人移除', 'FORBIDDEN');
-      if (root.email.sends.some(sd => sd.accountId === row!.id && ['sending', 'unknown', 'partial'].includes(emailSendEffectiveStatus(sd)))) fail('还有结果待核对或部分未送达的发送，请先核对或处理', 'PRECONDITION');
+      if (root.email.sends.some(sd => sd.accountId === row!.id && ['sending', 'unknown', 'partial'].includes(emailSendEffectiveStatus(sd, Date.parse(context.now))))) fail('还有结果待核对或部分未送达的发送，请先核对或处理', 'PRECONDITION');
       // Messages, drafts and send records stay readable as history under the removed account.
       row!.removed = { at: context.now, actor: context.actorName, reason };
       row!.connection = 'not_connected';

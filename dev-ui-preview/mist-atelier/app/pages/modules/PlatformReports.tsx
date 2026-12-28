@@ -457,7 +457,7 @@ export function PlatformReportsPage() {
     locale === 'en-US' ? <span title={uiText(zhLabel)}>{enShort}</span> : zhLabel
   );
   const salesColumns: Column<CustomerSalesRow>[] = [
-    { key: 'customer', header: '客户', width: 'minmax(150px,1.8fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{r.customerId ? <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</TextLink> : r.customer}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.customer },
+    { key: 'customer', header: '客户', width: 'minmax(150px,1.8fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{r.customerId ? <TextLink preserveLabel style={{ textAlign: 'left' }} onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</TextLink> : r.customer}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.customer },
     { key: 'orders', header: compactHeader('订单数', 'Orders'), width: '68px', align: 'right', render: r => r.orders, sortValue: r => r.orders },
     { key: 'amount', header: '订单金额', width: 'minmax(108px,1fr)', align: 'right', render: r => money(r.amount), sortValue: r => r.amount },
     { key: 'invoiced', header: '已开票', width: 'minmax(104px,1fr)', align: 'right', render: r => money(r.invoiced), sortValue: r => r.invoiced },
@@ -484,7 +484,7 @@ export function PlatformReportsPage() {
     { key: 'status', header: '说明', width: 'minmax(108px,1fr)', render: r => <><Pill tone={CNY_STATUS[r.status].tone}>{uiText(CNY_STATUS[r.status].label)}</Pill>{r.domestic && <div className="mist-note">{uiText("含税估算")}</div>}{r.missing.length > 0 && <div className="mist-note">{uiText("缺 ")}{r.missing.join('、')}</div>}{r.pending > 0 && <div className="mist-note">{r.pending}{uiText(" 张采购未批准，未计入")}</div>}</> },
   ];
   const agingColumns: Column<AgingRow>[] = [
-    { key: 'customer', header: '客户', width: 'minmax(136px,1.5fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{r.customerId ? <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</TextLink> : r.customer}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.customer },
+    { key: 'customer', header: '客户', width: 'minmax(136px,1.5fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{r.customerId ? <TextLink preserveLabel style={{ textAlign: 'left' }} onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</TextLink> : r.customer}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.customer },
     ...AGING_BUCKETS.map(b => ({ key: b.key, header: compactHeader(b.label, AGING_EN_SHORT[b.key]), width: 'minmax(92px,1fr)', align: 'right' as const, render: (r: AgingRow) => r[b.key] ? <span className={b.key === 'over' || b.key === 'd90' ? 'mist-tone-bad' : undefined}>{money(r[b.key])}</span> : <span className="mist-note">—</span>, sortValue: (r: AgingRow) => r[b.key] })),
     { key: 'total', header: compactHeader('未收合计', 'Total'), width: 'minmax(98px,1.05fr)', align: 'right', render: r => <b>{money(r.total)}</b>, sortValue: r => r.total },
   ];

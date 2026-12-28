@@ -292,7 +292,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
         <Field label={uiText("单位")} required><Select aria-label={uiText("单位")} value={form.unit} options={sampleUnitsFor('fabric', form.form).map(u => ({ value: u, label: uiUnit(u) }))} onChange={event => { const unit = event.target.value; setForm(previous => ({ ...previous, unit })); }} /></Field>
         <Field label={uiUnit(form.unit) ? ui`数量（${uiUnit(form.unit)}）` : uiText('数量')} required ><TextInput type="number" min={sampleUnitAllowsDecimal(form.unit) ? '0.01' : '1'} step={sampleUnitAllowsDecimal(form.unit) ? 'any' : '1'} value={form.quantity} onChange={event => setForm(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
         <Field label={uiText("存放位置")}><TextInput value={form.location} onChange={event => setForm(previous => ({ ...previous, location: event.target.value }))} /></Field>
-        <Field label={uiText("颜色")}><TextInput value={form.color} placeholder={uiText(version.sampleColor || dev.values.color || '')} onChange={event => setForm(previous => ({ ...previous, color: event.target.value }))} /></Field>
+        <Field label={uiText("颜色")}><TextInput value={form.color} placeholder={version.sampleColor || dev.values.color || ''} onChange={event => setForm(previous => ({ ...previous, color: event.target.value }))} /></Field>
       </FormGrid>
     </Dialog>
     <Dialog open={dialog === 'dispatch'} onClose={requestClose} title={ui`从 ${version.label} 寄样`} description={uiText("确认后扣减库存")} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!!dispatchError} onClick={() => void submit('dispatch')}>{uiText("确认寄出")}</Button></>}>

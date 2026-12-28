@@ -242,17 +242,27 @@ export type ThreadActions = {
 };
 
 export function PreviewOriginal({name,onPreview}: {name:string;onPreview:()=>void}) {
-  return <IconButton size="sm" icon={Eye} label={uiText('预览原附件')+' '+name} onClick={onPreview}/>;
+  return <IconButton size="sm" icon={Eye} label={uiText('预览原附件')+' '+name} preserveLabel onClick={onPreview}/>;
 }
 
 export function DownloadOriginal({name, onDownload}: {name:string;onDownload:()=>Promise<void>}) {
   const [busy,setBusy]=React.useState(false);
+  const busyRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; busyRef.current = false; };
+  }, []);
   const download=async()=>{
-    if(busy)return;
+    if(busy || busyRef.current)return;
+    busyRef.current = true;
     setBusy(true);
-    try { await onDownload(); } finally { setBusy(false); }
+    try { await onDownload(); } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
-  return <IconButton size="sm" icon={Download} label={uiText(busy?'正在下载附件':'下载原附件')+' '+name} disabled={busy} onClick={()=>void download()}/>;
+  return <IconButton size="sm" icon={Download} label={uiText(busy?'正在下载附件':'下载原附件')+' '+name} preserveLabel disabled={busy} onClick={()=>void download()}/>;
 }
 
 /** 本轮确认后生成的文件：放在回答下方，点开即下载。 */

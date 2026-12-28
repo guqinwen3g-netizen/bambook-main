@@ -1592,6 +1592,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(docs.length!==1)throw new MistCommandError('PRECONDITION','未找到唯一的来源 CI，不能驳回');
       const d=docs[0],s=f.shipments.find(x=>x.id===d.shipmentId);
       if(!s||s.state==='departed'||s.state==='cancelled')throw new MistCommandError('PRECONDITION','来源出运已离港或已取消，CI 不能退回修正，请走财务更正');
+      if((f?.documents||[]).some(o=>o.shipmentId===d.shipmentId&&o.orderId===d.orderId&&o.type==='DFT'&&o.status==='issued'))throw new MistCommandError('PRECONDITION','该订单已有已签发汇票，请先作废对应汇票后再驳回应收');
       assertOrderFundingAfterInvoiceRemoval(state,i.id);
       Object.assign(i,{financeStatus:'rejected',financeRejectedAt:context.now,financeRejectedBy:context.actorName,financeRejectReason:reason,voidedAt:context.now,voidReason:'财务驳回：'+reason,voidedBy:context.actorName,voidSourceDocumentId:d.id,open:0},context.actorId?{financeRejectedById:context.actorId,voidedById:context.actorId}:{});
       d.status='draft';delete d.invoiceId;delete d.issuedAt;d.financeRejection={reason,at:context.now,actor:context.actorName,invoiceId:i.id};

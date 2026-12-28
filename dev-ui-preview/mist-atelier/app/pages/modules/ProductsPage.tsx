@@ -34,7 +34,7 @@ const validRevision = (revision: unknown): number | undefined =>
 function ProductStage({ row }: { row: MarketProduct }) {
   const { file, src, images, failed } = useProductImage(row, 'cutout-display');
   if (!images.length || failed) return null;
-  return src && file ? <ObjectStage src={src} alt={uiText(row.name)} topRight={images.length > 1 ? ui`${images.length} 张图` : undefined} /> : <div className="mist-stage" role="status" aria-label={uiText("正在读取图片")} />;
+  return src && file ? <ObjectStage src={src} alt={row.name} preserveAlt topRight={images.length > 1 ? ui`${images.length} 张图` : undefined} /> : <div className="mist-stage" role="status" aria-label={uiText("正在读取图片")} />;
 }
 
 function ProductImage({ row }: { row: MarketProduct }) {
@@ -43,7 +43,7 @@ function ProductImage({ row }: { row: MarketProduct }) {
   const { file, src, images, failed, retry } = useProductImage(row, 'cutout-display', selected);
   if (!images.length) return null;
   return <section aria-label={uiText("产品图片")} className="mist-col">
-    {src && file ? <ObjectStage src={src} alt={uiText(row.name)} caption={uiText(file.name)} /> : failed ? <Banner tone="bad" title={uiText("图片未能加载")}><Button onClick={retry}>{uiText("重试")}</Button></Banner> : <LoadingRows label="正在读取图片…" rows={1} />}
+    {src && file ? <ObjectStage src={src} alt={row.name} preserveAlt caption={file.name} preserveCaption /> : failed ? <Banner tone="bad" title={uiText("图片未能加载")}><Button onClick={retry}>{uiText("重试")}</Button></Banner> : <LoadingRows label="正在读取图片…" rows={1} />}
     {images.length > 1 && <div className="mist-product-gallery" role="group" aria-label={uiText("选择产品图片")}>{images.map((image, index) => <Button key={image.id} size="sm" aria-pressed={image.id === file?.id} onClick={() => setSelected(image.id)}>{uiText(index === 0 ? '主图' : `补充图 ${index}`)} · {image.name}</Button>)}</div>}
   </section>;
 }

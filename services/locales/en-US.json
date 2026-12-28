@@ -6150,7 +6150,7 @@
   "已过报价截止日": "Quote deadline has passed",
   "已定标 {0}": "Bid finalized {0}",
   "生成采购草稿": "Generate Purchase Draft",
-  "；{0}；理由：{1}": ";{0}; Reason: {1}",
+  "；{0}；理由：{1}": "; {0}; Reason: {1}",
   "询价已取消": "Inquiry canceled",
   "登记谢绝": "Registered as declined",
   "追加邀请": "Additional invitation",

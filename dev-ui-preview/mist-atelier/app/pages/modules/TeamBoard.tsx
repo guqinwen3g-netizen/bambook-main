@@ -234,7 +234,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         </DetailBlock>}
         <DetailBlock title={ui`未完成待办 · ${row.tasks.length}`}>
           {row.tasks.length ? <div className="mist-col">{sliceList('tasks', row.tasks).map(t => <div key={t.id} className="mist-row" style={{ justifyContent: 'space-between' }}>
-            <TextLink onClick={() => goTo(t.target)}>{t.title}</TextLink>
+            <TextLink preserveLabel onClick={() => goTo(t.target)}>{t.title}</TextLink>
             <span className="mist-row">{t.nudge && <Pill tone="accent">{ui`${t.nudge.by} 督办`}</Pill>}<Pill tone={t.overdue ? 'bad' : 'neutral'}>{t.due ? (t.overdue ? ui`已逾期 · ${t.due}` : t.due) : uiText('未定期限')}</Pill></span>
           </div>)}{renderOverflow('tasks', row.tasks.length)}</div> : <span className="mist-note">{uiText("没有未完成待办。")}</span>}
         </DetailBlock>

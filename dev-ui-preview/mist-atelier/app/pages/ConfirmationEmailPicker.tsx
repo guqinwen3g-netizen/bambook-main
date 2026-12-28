@@ -87,8 +87,8 @@ export function ConfirmationEmailList({
           <div className="mist-row" key={id} style={{ gap: 8, flexWrap: 'wrap' }}>
             <Mail size={14} style={{ color: 'var(--mist-ink-3)', flexShrink: 0 }} />
             {!item.missing && onOpenEmail
-              ? <TextLink onClick={() => onOpenEmail(id)}>{item.subject}</TextLink>
-              : <span>{uiText(item.subject)}</span>}
+              ? <TextLink preserveLabel onClick={() => onOpenEmail(id)}>{item.subject === '（无主题）' ? uiText(item.subject) : item.subject}</TextLink>
+              : <span>{item.missing || item.subject === '（无主题）' ? uiText(item.subject) : item.subject}</span>}
             <span className="mist-spacer" />
             {(item.from || item.date) && (
               <small className="mist-muted">{[item.from, item.date].filter(Boolean).join(' · ')}</small>
@@ -155,7 +155,7 @@ export function ConfirmationEmailPicker({
         return (
           <div className="mist-row" key={id} data-selected-confirmation-email={id} style={{ gap: 8, flexWrap: 'wrap' }}>
             <Mail size={14} style={{ color: 'var(--mist-ink-3)', flexShrink: 0 }} />
-            <span>{uiText(item.subject)}</span>
+            <span>{item.missing || item.subject === '（无主题）' ? uiText(item.subject) : item.subject}</span>
             {(item.from || item.date) && (
               <small className="mist-muted">{[item.from, item.date].filter(Boolean).join(' · ')}</small>
             )}

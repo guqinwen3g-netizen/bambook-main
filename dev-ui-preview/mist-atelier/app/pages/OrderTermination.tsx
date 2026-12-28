@@ -9,6 +9,7 @@ import { isLineClosed } from '../../../../server/src/shared/mistOrderClosure';
 import { OrderChangeImpactList } from './OrderChangeImpactList';
 import { businessWhen } from './modules/pageKit';
 import { useMistWorkspace } from '../runtime/workspace';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
 type Governed = MistOrder & { governance?: OrderGovernanceFields };
@@ -23,7 +24,7 @@ export function orderLocked(order: Governed) {
 export function OrderTerminationBanner({ order }: { order: Governed }) {
   const g = order.governance, t = g?.termination, c = g?.cancellation;
   const line = (tone: 'neutral' | 'bad' | 'warn', title: string, reason: string, role: string, name: string, at?: string) =>
-    <Banner variant="status" tone={tone} title={uiText(title)}>{[reason, name && `${uiText(role)} ${name}`, at && businessWhen(at)].filter(Boolean).join(' · ')}</Banner>;
+    <Banner variant="status" tone={tone} title={uiText(title)} preserveText>{[reason, name && `${uiText(role)} ${name}`, at && businessWhen(at)].filter(Boolean).join(' · ')}</Banner>;
   if (g?.status === 'void') return line('neutral', '已作废', t?.reason || '', '作废人', t?.byName || '', t?.at);
   if (g?.status === 'cancelled') return line('bad', '已取消', t?.reason || c?.reason || '', '批准人', c?.decidedName || t?.byName || '', t?.at);
   if (c?.status === 'pending') return line('warn', '取消审批中', c.reason, '申请人', c.requesterName, c.requestedAt);
@@ -47,14 +48,16 @@ function openLines(state: MistState, order: Pick<MistOrder, 'id'>) {
   }).filter(row => row.left > 0);
 }
 
-export function OrderTerminationButton({ state, order, busy, run, go }: { state: MistState; order: Governed; busy: boolean; run: (command: MistCommand) => Promise<unknown>; go: Go }) {
+export function OrderTerminationButton({ state, order, busy, run, go }: { state: MistState; order: Governed; busy: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>; go: Go }) {
   const { workspace } = useMistWorkspace();
   const workspaceId = workspace?.id ?? '';
   const g = order.governance, [open, setOpen] = React.useState(false), [reason, setReason] = React.useState(''), [failure, setFailure] = React.useState(''), [working, setWorking] = React.useState(false);
   const busyRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
+  const expectedRevisionRef = React.useRef<number | undefined>(undefined);
   const mountedRef = React.useRef(true);
   const prevTargetRef = React.useRef({ workspaceId, orderId: order.id });
+  const unsaved = useUnsavedGuard({ dirty: open && reason.trim() !== '' && !working });
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -71,6 +74,8 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
     if (isColdHydrate) return;
     opEpochRef.current += 1;
     busyRef.current = false;
+    expectedRevisionRef.current = undefined;
+    unsaved.release();
     setWorking(false);
     setOpen(false);
     setReason('');
@@ -80,15 +85,28 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
   const mode: 'void' | 'cancel' | null = g.status === 'draft' || g.status === 'rejected' ? 'void' : g.status === 'approved' ? 'cancel' : null;
   if (!mode || (mode === 'cancel' && orderFulfilled(state, order))) return null;
   const blockers = mode === 'cancel' ? orderCancelBlockers(state, order) : [], changePending = g.changeDraft?.status === 'pending';
+  const requestClose = () => {
+    if (working || busyRef.current) return;
+    unsaved.guard(() => {
+      expectedRevisionRef.current = undefined;
+      setOpen(false);
+      setReason('');
+      setFailure('');
+    });
+  };
   const submit = async () => {
     if (busy || busyRef.current || working) return; setFailure('');
     if (!reason.trim()) { setFailure(mode === 'void' ? '请填写作废原因' : '请填写取消原因'); return; }
     const epoch = opEpochRef.current;
+    const expectedRevision = expectedRevisionRef.current;
     busyRef.current = true;
     setWorking(true);
     try {
-      await run(mode === 'void' ? { type: 'order.governance.void', payload: { orderId: order.id, reason: reason.trim() } } as MistCommand : { type: 'order.governance.requestCancel', payload: { orderId: order.id, reason: reason.trim() } } as MistCommand);
+      const cmd = (mode === 'void' ? { type: 'order.governance.void', payload: { orderId: order.id, reason: reason.trim() } } : { type: 'order.governance.requestCancel', payload: { orderId: order.id, reason: reason.trim() } }) as MistCommand;
+      await (expectedRevision !== undefined ? run(cmd, { expectedRevision }) : run(cmd));
       if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      unsaved.release();
+      expectedRevisionRef.current = undefined;
       setOpen(false); setReason('');
     }
     catch (problem) {
@@ -113,21 +131,22 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
           ? '请先处理变更审批，再申请取消。'
           : undefined;
   return <>
-    <Button icon={mode === 'void' ? Ban : XCircle} variant="danger" disabled={busy} title={busy ? uiText('正在保存，请稍候') : undefined} onClick={() => { setOpen(true); setFailure(''); }}>{uiText(title)}</Button>
-    <Dialog open={open} onClose={() => { if (!working && !busyRef.current) setOpen(false); }} title={uiText(`${title} · ${order.code}`)} width={720}
-      footer={<><Button disabled={working} title={working ? uiText('正在提交，请稍候') : undefined} onClick={() => setOpen(false)}>{uiText("返回")}</Button><Button variant="danger" loading={working} disabled={busy || working || blockers.length > 0 || changePending} title={submitDisabledReason ? uiText(submitDisabledReason) : undefined} onClick={() => void submit()}>{uiText(mode === 'void' ? '确认作废' : '提交取消审批')}</Button></>}>
-      {failure && <Banner tone="bad" title={uiText("未能提交")}>{failure}</Banner>}
+    <Button icon={mode === 'void' ? Ban : XCircle} variant="danger" disabled={busy} title={busy ? uiText('正在保存，请稍候') : undefined} onClick={() => { const rev = workspace?.revision; expectedRevisionRef.current = typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 0 ? rev : undefined; unsaved.restore(); setOpen(true); setFailure(''); }}>{uiText(title)}</Button>
+    <Dialog open={open} onClose={requestClose} title={`${uiText(title)} · ${order.code}`} preserveTitle width={720}
+      footer={<><Button disabled={working} title={working ? uiText('正在提交，请稍候') : undefined} onClick={requestClose}>{uiText("返回")}</Button><Button variant="danger" loading={working} disabled={busy || working || blockers.length > 0 || changePending} title={submitDisabledReason ? uiText(submitDisabledReason) : undefined} onClick={() => void submit()}>{uiText(mode === 'void' ? '确认作废' : '提交取消审批')}</Button></>}>
+      {failure && <Banner tone="bad" title={uiText("未能提交")} preserveText>{uiText(failure)}</Banner>}
       {mode === 'void'
         ? <Banner variant="notice" tone="warn" title={uiText("作废后订单只读")}>{uiText("记录保留，停止采购与履约。")}</Banner>
         : blockers.length
           ? <><Banner variant="notice" tone="bad" title={uiText(ORDER_CANCEL_ALTERNATIVE)}>{ui`${blockers.join('；')}。`}</Banner>
             {/* ord34：列出尚未出足的条目，直接到条目详情结案。 */}
-            <div className="mist-col">{openLines(state, order).map(row => <div key={row.line.id} className="mist-row mist-module-actions"><span>{row.line.name} · {row.line.style}</span><span className="mist-note">{ui`未出运 ${row.left} ${row.line.unit}`}</span><span className="mist-spacer" /><Button size="sm" onClick={() => { setOpen(false); go('orders/detail', order.id, { orderLineId: row.line.id }); }}>{uiText('去结案')}</Button></div>)}</div></>
+            <div className="mist-col">{openLines(state, order).map(row => <div key={row.line.id} className="mist-row mist-module-actions"><span>{row.line.name} · {row.line.style}</span><span className="mist-note">{ui`未出运 ${row.left} ${row.line.unit}`}</span><span className="mist-spacer" /><Button size="sm" onClick={() => { unsaved.release(); expectedRevisionRef.current = undefined; setOpen(false); go('orders/detail', order.id, { orderLineId: row.line.id }); }}>{uiText('去结案')}</Button></div>)}</div></>
           : <Banner variant="notice" tone="warn" title={uiText("取消须经订单审批人批准")}>{uiText("审批期间暂停新的采购、生产与出运。")}</Banner>}
       {changePending && <Banner variant="notice" tone="warn" title={uiText("有待审批的变更")}>{uiText("请先处理变更审批，再申请取消。")}</Banner>}
       {mode === 'cancel' && <KeyValue items={[{ label: '订单', value: `${order.code} · ${order.customer}` }, { label: '交期', value: order.due }]} />}
       {mode === 'cancel' && !blockers.length && <OrderChangeImpactList state={state} order={order} lines={[]} go={go} note={uiText("批准取消后，下列采购、生产、出运各生成一条“订单已取消，请处理”待办；不会自动改动这些记录。")} />}
       <Field label={uiText(mode === 'void' ? '作废原因' : '取消原因')} required full><TextArea aria-label={uiText(mode === 'void' ? '作废原因' : '取消原因')} value={reason} onChange={e => setReason(e.target.value)} /></Field>
     </Dialog>
+    {unsaved.dialog}
   </>;
 }

@@ -38,24 +38,27 @@ function usePasswordForm(onDone: () => void | Promise<void>, currentLabel = '当
     if (next === current) return setError('新密码不能与' + currentLabel + '相同');
     if (next !== confirm) return setError('两次输入的新密码不一致');
     busyRef.current = true; setBusy(true); setError('');
-    let changed = false;
     try {
-      await changePassword(current, next);
-      changed = true;
-      if (!mountedRef.current) return;
-      reset();
-    } catch (e) {
-      if (mountedRef.current) setError(explain(e));
-    }
-    if (changed && mountedRef.current) {
+      let changed = false;
       try {
-        await onDone();
+        await changePassword(current, next);
+        changed = true;
+        if (!mountedRef.current) return;
+        reset();
       } catch (e) {
-        if (mountedRef.current) setError(explain(e, '密码已修改，同步会话失败，请刷新页面后重试'));
+        if (mountedRef.current) setError(explain(e));
       }
+      if (changed && mountedRef.current) {
+        try {
+          await onDone();
+        } catch (e) {
+          if (mountedRef.current) setError(explain(e, '密码已修改，同步会话失败，请刷新页面后重试'));
+        }
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
-    busyRef.current = false;
-    if (mountedRef.current) setBusy(false);
   };
   const formId = React.useId();
   const fields = <form id={formId} onSubmit={e => { e.preventDefault(); void submit(); }}><FormGrid>
@@ -185,24 +188,27 @@ export function ChangeEmailRow() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setError('请填写有效的新邮箱');
     if (!code.trim()) return setError('请填写邮箱验证码');
     busyRef.current = true; setBusy(true); setError('');
-    let updatedEmail = '';
     try {
-      updatedEmail = await changeEmail(currentPassword, email, code.trim());
-      if (!mountedRef.current) return;
-      setOpen(false); reset();
-      toast(`登录邮箱已换绑为 ${updatedEmail}`);
-    } catch (e) {
-      if (mountedRef.current) setError(explain(e, '邮箱未换绑，请重试'));
-    }
-    if (updatedEmail && mountedRef.current) {
+      let updatedEmail = '';
       try {
-        await session.refresh();
-      } catch {
-        if (mountedRef.current) toast('登录邮箱已换绑，但刷新会话未完成，请刷新页面', 'bad');
+        updatedEmail = await changeEmail(currentPassword, email, code.trim());
+        if (!mountedRef.current) return;
+        setOpen(false); reset();
+        toast(`登录邮箱已换绑为 ${updatedEmail}`);
+      } catch (e) {
+        if (mountedRef.current) setError(explain(e, '邮箱未换绑，请重试'));
       }
+      if (updatedEmail && mountedRef.current) {
+        try {
+          await session.refresh();
+        } catch {
+          if (mountedRef.current) toast('登录邮箱已换绑，但刷新会话未完成，请刷新页面', 'bad');
+        }
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
-    busyRef.current = false;
-    if (mountedRef.current) setBusy(false);
   };
 
   return <>

@@ -67,12 +67,12 @@
 | `CardProps` | — | `type CardProps = React.HTMLAttributes<HTMLElement> & { as?: 'article' \| 'section' \| 'div' \| 'aside' \| 'nav'; tone?: 'ai' \| 'accent'; clip?: boolean; interactive?: boolean };` |
 | `Card` | 卡片：纯白/深底面，无描边无阴影。interactive = 整卡可点（悬停变 card-2）。 | `({ as = 'article', tone, clip, interactive, className, children, ...rest }: CardProps)` |
 | `CardButton` | 卡片按钮版（统计卡等整卡可点击的场景） | `({ className, children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement>)` |
-| `CardHeader` | — | `({ title, sub, leading, tools, children }: { title: React.ReactNode; sub?: React.ReactNode; leading?: React.ReactNode; tools?: React.ReactNode; children?: React.ReactNode })` |
+| `CardHeader` | — | `({ title, sub, preserveTitle = false, preserveSub = false, leading, tools, children }: { title: React.ReactNode; sub?: React.ReactNode; preserveTitle?: boolean; preserveSub?: boolean; leading?: React.ReactNode; tools?: React.ReactNode; children?: React.ReactNode })` |
 | `CardBody` | — | `({ children, style }: { children: React.ReactNode; style?: React.CSSProperties })` |
 | `CardFooter` | — | `({ children }: { children: React.ReactNode })` |
 | `StageProgress` | 阶段进度条：total 段，current 为当前阶段（0 起）。 | `({ total, current, label }: { total: number; current: number; label?: string })` |
 | `Meter` | 水平计量条，可叠加多段（例如 已QC + 生产中）。 | `({ segments, caption }: { segments: Array<{ value: number; tone?: Tone }>; caption?: React.ReactNode })` |
-| `KeyValue` | — | `({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; mono?: boolean; stacked?: boolean }> })` |
+| `KeyValue` | — | `({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; mono?: boolean; stacked?: boolean; preserveLabel?: boolean }> })` |
 | `Facts` | — | `({ items, cols = 2 }: { items: Array<{ label: React.ReactNode; value: React.ReactNode }>; cols?: 2 \| 3 \| 4 })` |
 | `Thumb` | — | `({ src, icon, size, alt = '', preserveAlt = false }: { src?: string; icon?: LucideIcon; size?: 'sm' \| 'md' \| 'lg'; alt?: string; preserveAlt?: boolean })` |
 | `ObjectCell` | — | `({ thumb, name, meta }: { thumb?: React.ReactNode; name: React.ReactNode; meta?: React.ReactNode })` |

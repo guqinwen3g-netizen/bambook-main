@@ -6,7 +6,7 @@
  * 收款账户优先取对应币种未销户的公司银行账户；无同币种在用台账账户时，仅在公司资料收款银行币种已确认匹配（或未建账户台账的单币种对账单）且未销户时回退到公司档案银行字段，绝不把未确认币种的抬头账户当作多币种账户。
  */
 import { mistInvoiceCustomerId, mistPayerMatchesCustomer } from './mistOpeningBalance';
-import { MistCommandError, isRecognizedMistInvoice, isRecord, mistMoneyMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
+import { MistCommandError, isRecognizedMistInvoice, isRecord, mistAllocationReceiptMinor, mistMoneyMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
 import type { MistCompanyProfile, MistContext, MistState } from './mistWorkspace';
 import { isCalendarDay, mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
@@ -137,10 +137,10 @@ export function customerStatementContent(root: MistState, customerId: string, as
         receipts: root.receipts.map(r => {
           const liveAllocated = (root.allocations || [])
             .filter(a => a.receiptId === r.id)
-            .reduce((n, a) => n + minorBig(a.amount), BigInt(0));
+            .reduce((n, a) => n + BigInt(mistAllocationReceiptMinor(a)), BigInt(0));
           const asOfAllocated = ctx.effectiveAllocations
             .filter(a => a.receiptId === r.id)
-            .reduce((n, a) => n + minorBig(a.amount), BigInt(0));
+            .reduce((n, a) => n + BigInt(mistAllocationReceiptMinor(a)), BigInt(0));
           const amountBig = minorBig(r.amount);
           let remBig = minorBig(r.remaining) + (liveAllocated - asOfAllocated);
           if (remBig < BigInt(0)) remBig = BigInt(0);
