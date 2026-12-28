@@ -23,7 +23,7 @@ const titles={add:'引用参考实物',remove:'撤回参考实物',dispatch:'参
 type Entry=DevelopmentReferenceAccess['referencesByDev'][string][number];
 type Props={state:MistState;dev:MistDev;access?:DevelopmentReferenceAccess;disabled?:boolean;onEditingChange?:(value:boolean)=>void};
 /** Only the source slice used by an open review is frozen; it is never another stock ledger. */
-function checkedState(state:MistState):MistState{return structuredClone({devs:state.devs,versions:state.versions,rounds:state.rounds,files:state.files,settings:state.settings,orders:state.orders.map(o=>({id:o.id,code:o.code})),market:{suppliers:state.market.suppliers},fulfillment:{samples:state.fulfillment.samples,sampleMovements:state.fulfillment.sampleMovements}}) as MistState;}
+function checkedState(state:MistState):MistState{return structuredClone({devs:state.devs,versions:state.versions,rounds:state.rounds,files:state.files,settings:state.settings,orders:state.orders.map(o=>({id:o.id,code:o.code})),market:{suppliers:state.market.suppliers,relations:state.market.relations},fulfillment:{samples:state.fulfillment.samples,sampleMovements:state.fulfillment.sampleMovements}}) as MistState;}
 export function DevReferenceSamplesCard(props:Props){
  const w=useMistWorkspace(),session=useOptionalMistSession();if(session?.hasPermission('products:read')!==true)return null;
  if(!props.access?.readableDevIds.includes(props.dev.id))return<Card id="mist-dev-references"><CardHeader title={uiText('参考实物')} tools={<Button size="sm" disabled>{uiText('引用已有实物')}</Button>}/><Banner tone="warn" title={uiText(w.loading?'正在读取参考资料':'参考资料尚不可读')} actions={<Button disabled={w.loading} onClick={()=>void w.refresh()}>{uiText('重新读取')}</Button>}/></Card>;
@@ -43,6 +43,7 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
  React.useLayoutEffect(()=>{dirtyRef.current=dirty;unsavedReleaseRef.current=unsaved.release;unsavedRestoreRef.current=unsaved.restore;},[dirty,unsaved.release,unsaved.restore]);
  const entries=access?.referencesByDev[dev.id]||[],refs=dev.sampleReferences||[],chosen=entries.find(e=>e.referenceId===selected)||entries.find(e=>!e.withdrawn)||entries[0],ref=refs.find(r=>r.id===chosen?.referenceId),sample=ref&&state.fulfillment.samples.find(s=>s.id===ref.sampleId),locked=disabled||busy||w.loading||w.saving||!!w.pending||!!w.error;
  React.useEffect(()=>{if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);setBasis(null);setBusy(false);setFailure('');},[key]);
+ React.useEffect(()=>{if(!canRead){if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);}},[canRead]);
  React.useEffect(()=>{onEditingChange?.(!!mode);return()=>onEditingChange?.(false);},[mode,onEditingChange]);
  React.useEffect(()=>{if(route.section?.startsWith('reference:')){const id=route.section.slice(10);if(entries.some(e=>e.referenceId===id))setSelected(id);const timer=setTimeout(()=>document.getElementById('mist-dev-references')?.scrollIntoView?.({block:'start'}),0);return()=>clearTimeout(timer);}},[route.section,entries.map(e=>e.referenceId).join('|')]);
  const loans=state.fulfillment.sampleMovements.filter(m=>m.kind==='lend'&&m.referenceTransfer?.devId===dev.id),groups=[...new Set(loans.map(m=>m.referenceTransfer!.dispatchId))].map(id=>({id,movements:loans.filter(m=>m.referenceTransfer!.dispatchId===id)}));

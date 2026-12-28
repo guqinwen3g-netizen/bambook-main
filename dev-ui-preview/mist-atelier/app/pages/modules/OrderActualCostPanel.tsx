@@ -201,6 +201,23 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     }
     syncRevision(renderedRevision);
   }, [scopeKey, renderedRevision]);
+  const closeBlocked = inFlight ?? busy;
+  React.useEffect(() => {
+    if (!canWrite && !closeBlocked && !voidBusy && !payableBusy && !voidLockRef.current && !payableLockRef.current) {
+      voidUnsaved.release();
+      payUnsaved.release();
+      registerRevisionRef.current = undefined;
+      voidingRevisionRef.current = undefined;
+      payingRevisionRef.current = undefined;
+      setRegister(false);
+      setVoiding(null);
+      setReason('');
+      setVoidError('');
+      setPaying(null);
+      setPayInitialSnapshot(null);
+      setPayError('');
+    }
+  }, [canWrite, closeBlocked, voidBusy, payableBusy, voidUnsaved, payUnsaved]);
   if(materialCostBasis===null)return <div className="mist-col"><Banner tone="warn" title={uiText(state.partialExpenses !== undefined ? '当前范围无法核对完整成本' : '内部供料成本依据未读取')}/>{(state.partialExpenses?.length ?? 0)>0 && <Card><CardHeader title={uiText('部分可见费用')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见费用')}>{state.partialExpenses!.map(expense=><div className="mist-col" role="listitem" key={expense.id}><div className="mist-row"><span>{expense.code} · {uiText(EXPENSE_CATEGORIES[expense.category])}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>{expense.shares.map(share=><div className="mist-row" key={share.orderId}><span>{share.orderCode}</span><span className="mist-spacer"/><span>{money(share.amount)} {expense.currency}</span></div>)}</div>)}</div></Card>}</div>;
   if(claimCostBasis===null)return <Banner tone="warn" title={uiText('售后核算依据未读取')}/>;
   const eligibleSuppliers = (state.market?.suppliers || []).filter(x => !supplierUnavailableReason(x, asOf) && !relationHoldReason(state, { supplierId: x.id }));
@@ -262,28 +279,11 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   ];
   const exportCsv = (format: 'csv' | 'xlsx' = 'csv') => (format === 'xlsx' ? (name: string, headers: string[], rows: unknown[][]) => downloadModuleXlsx(name.replace(/\.csv$/, '.xlsx'), [{ name: '订单核算', headers, rows }]) : downloadModuleCsv)(`订单核算-${FX_BASIS_LABEL[basis]}-${asOf}.csv`, ['订单', '客户', '类型', '收入CNY', '采购CNY', '费用CNY', '退税CNY', '毛利不含退税', '毛利含退税', '毛利率%', '状态'],
     rows.map(r => { const mHidden = marginHiddenForRow(r); return [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', mHidden ? '已隐藏' : r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, mHidden ? '已隐藏' : r.marginEx ?? '', mHidden ? '已隐藏' : shown ? r.marginIn ?? '' : hiddenText, mHidden ? '已隐藏' : rateOf(r) === null ? '' : (rateOf(r)! * 100).toFixed(1), r.status === 'norate' ? '缺汇率' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
-  const closeBlocked = inFlight ?? busy;
   const closeVoid = () => { voidUnsaved.release(); voidingRevisionRef.current = undefined; setVoiding(null); setReason(''); setVoidError(''); };
   const closePaying = () => { payUnsaved.release(); payingRevisionRef.current = undefined; setPaying(null); setPayInitialSnapshot(null); setPayError(''); };
   const requestCloseVoid = () => { if (closeBlocked || voidBusy || voidLockRef.current) return; voidUnsaved.guard(closeVoid); };
   const requestClosePaying = () => { if (closeBlocked || payableBusy || payableLockRef.current) return; payUnsaved.guard(closePaying); };
   const closeRegister = () => { registerRevisionRef.current = undefined; setRegister(false); };
-  React.useEffect(() => {
-    if (!canWrite && !closeBlocked && !voidBusy && !payableBusy && !voidLockRef.current && !payableLockRef.current) {
-      voidUnsaved.release();
-      payUnsaved.release();
-      registerRevisionRef.current = undefined;
-      voidingRevisionRef.current = undefined;
-      payingRevisionRef.current = undefined;
-      setRegister(false);
-      setVoiding(null);
-      setReason('');
-      setVoidError('');
-      setPaying(null);
-      setPayInitialSnapshot(null);
-      setPayError('');
-    }
-  }, [canWrite, closeBlocked, voidBusy, payableBusy, voidUnsaved, payUnsaved]);
   const doPayable = async () => {
     if (!canWrite || !paying || busy || payableBusy || payableLockRef.current) return;
     const token = Symbol('doPayable');

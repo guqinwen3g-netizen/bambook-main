@@ -67,6 +67,15 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     setBusy(false);
     unsaved.release();
   }, [actionScope]);
+  React.useEffect(() => {
+    if ((!canDispose || !open) && form && !busy && !busyRef.current) {
+      unsaved.release();
+      openRevisionRef.current = undefined;
+      setForm(null);
+      setInitialForm('');
+      setError('');
+    }
+  }, [canDispose, open, form, busy]);
   if (!rows.length && !open) return null;
   if (!rows.length && open && !canDispose) {
     return <DetailBlock title={uiText('不合格处置')}><span className="mist-note">{uiText('待订单负责人处置')}</span></DetailBlock>;
@@ -90,7 +99,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     setForm(next);
   };
   const save = async () => {
-    if (!form || locked || busy || busyRef.current) return;
+    if (!canDispose || !open || !form || locked || busy || busyRef.current) return;
     if (!form.note.trim()) return setError(uiText('请填写处置说明'));
     if (form.kind === 'concession' && (!form.scope.trim() || !form.customerEvidence.trim() || !form.fileIds.length)) return setError(uiText('让步接收须写明范围、客户书面同意依据并附文件'));
     if (form.kind === 'chargeback' && !(Number(form.amount) > 0)) return setError(uiText('请填写大于零的扣款金额'));
@@ -171,7 +180,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
           {form.kind === 'chargeback' && <Field label={ui`扣款金额（${contract?.currency || ''}）`} required><TextInput aria-label={uiText('扣款金额')} type="number" min={0.01} step="0.01" disabled={disabled} value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} /></Field>}
           <Field label={uiText('处置说明')} required full><TextArea aria-label={uiText('处置说明')} disabled={disabled} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} /></Field>
         </FormGrid>
-        <UploadZone title={uiText(form.kind === 'concession' ? '客户同意邮件或文件' : '附件')} onFiles={files => void upload(files)} />
+        <UploadZone title={uiText(form.kind === 'concession' ? '客户同意邮件或文件' : '附件')} disabled={disabled} onFiles={files => void upload(files)} />
         {form.fileIds.length > 0 && <div className="mist-col" style={{ gap: 6 }}>
           {form.fileIds.map((id, i) => {
             const f = state.files.find(file => file.id === id);

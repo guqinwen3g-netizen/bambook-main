@@ -86,7 +86,7 @@ function recordOrderEvent(
 }
 
 /** Shared record creation; approved source producers must apply their own authorization separately. */
-export function createMistOrderRecords(state: MistState, p: MistOrderInput, context: MistContext): MistCommandResult {
+export function createMistOrderRecords(state: MistState, p: MistOrderInput, context: MistContext, options?: { allowArchivedForReplacement?: boolean }): MistCommandResult {
   const governance = createOrderGovernance(context, p.governance);
   assertOrderConfirmationEmails(state, governance.contract, context, new Set());
   for (const fileId of governance.contract.confirmationFileIds || []) {
@@ -152,7 +152,7 @@ export function createMistOrderRecords(state: MistState, p: MistOrderInput, cont
     updatedAt: context.now,
   };
   // BB-ORD-2：来源与条目同一命令写入，先全部校验再落库，任何一条不合规整单拒绝
-  const scope = { type: p.type, customerId: c?.id || '', internal: governance.contract.kind === 'internal' };
+  const scope = { type: p.type, customerId: c?.id || '', internal: governance.contract.kind === 'internal', ...(options?.allowArchivedForReplacement ? { allowArchivedForReplacement: true } : {}) };
   const rows = (p.lines as MistOrderInput['lines']).map((row, index) => {
     const name = text(row.name, '品名');
     const fromBreakdown = lineQuantityFromBreakdown(p.type, row, `条目「${name || index + 1}」`);

@@ -25,7 +25,7 @@ const incomingDraftSnapshot=(mode:Mode|null,receipt:ReceiptForm,parcel:Parcel)=>
 /** Keep only source collections needed by an open dialog, never a second inventory. */
 function checkedState(state:MistState,dev:MistDev):MistState{
  const samples=developmentIncomingSamples(state,dev.id),ids=new Set(samples.map(s=>s.id)),versions=state.versions.filter(v=>v.devId===dev.id),factories=new Set(versions.map(v=>v.factoryId));
- return{...state,devs:[structuredClone(dev)],versions:structuredClone(versions),market:{...state.market,suppliers:structuredClone(state.market.suppliers.filter(s=>factories.has(s.id)))},fulfillment:{...state.fulfillment,samples:structuredClone(samples),sampleMovements:structuredClone(state.fulfillment.sampleMovements.filter(m=>ids.has(m.sampleId)))}};
+ return{...state,devs:[structuredClone(dev)],versions:structuredClone(versions),market:{...state.market,suppliers:structuredClone(state.market.suppliers.filter(s=>factories.has(s.id))),relations:structuredClone(state.market.relations)},fulfillment:{...state.fulfillment,samples:structuredClone(samples),sampleMovements:structuredClone(state.fulfillment.sampleMovements.filter(m=>ids.has(m.sampleId)))}};
 }
 function sourceValue(state:MistState,path:string[]){let value:any=state;for(const part of path){if(part.startsWith('k:'))value=value?.[part.slice(2)];else value=Array.isArray(value)?value.find(row=>row?.id===part.slice(2)):undefined;}return value;}
 export function incomingSourceChanged(before:MistState,current:MistState,command:DevelopmentIncomingCommand){return developmentIncomingReadKeys(before,command).some(path=>stableJson(sourceValue(before,path))!==stableJson(sourceValue(current,path)));}

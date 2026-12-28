@@ -1789,11 +1789,11 @@ type ScopedPendingReview = {
 
 function collectScopedPendingReviews(state: MistState, actor: TokenPayload): ScopedPendingReview[] {
   const canViewProfit = hasScope(actor, 'sensitive:profit');
-  const ceilingAllowsAdmin = !actor.permissionCeiling
+  const ceilingAllowsSuperAdmin = !actor.permissionCeiling
     || actor.permissionCeiling.includes('*')
     || actor.permissionCeiling.includes('users:admin');
-  const isAdminOrOwner = Boolean(
-    ceilingAllowsAdmin && (hasScope(actor, 'users:admin') || actor.permissions?.includes('*')),
+  const isWildcardSuperAdmin = Boolean(
+    ceilingAllowsSuperAdmin && actor.permissions?.includes('*'),
   );
   const normalizedState = {
     ...state,
@@ -1858,7 +1858,7 @@ function collectScopedPendingReviews(state: MistState, actor: TokenPayload): Sco
     if (task.status !== 'pending') continue;
     const isReviewer = Boolean(task.reviewerIds.includes(actor.userId) && hasScope(actor, task.requiredPermission as any));
     const isRequester = task.requesterId === actor.userId;
-    if (!isReviewer && !isRequester && !isAdminOrOwner) continue;
+    if (!isReviewer && !isRequester && !isWildcardSuperAdmin) continue;
     const projectedTask = projectReviewTask(state, task, actor);
     const safeDetails = (projectedTask.details ?? [])
       .filter(d => canViewProfit || !isSensitiveMarginDetail(d))

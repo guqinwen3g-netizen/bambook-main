@@ -547,7 +547,7 @@ export function FabricCostCalculatorPanel({
   const isRedactedCatalog = Boolean(selectedStandard?.costCatalogRedacted);
   const [remotePreview, setRemotePreview] = React.useState<{ key: string; result: FabricCostCalcResult | null; problem: string }>({ key: '', result: null, problem: '' });
   const remoteInputKey = isRedactedCatalog && selectedStandard && !builtInput.problem && builtInput.input && w.workspace?.id
-    ? JSON.stringify([w.workspace.id, selectedStandard.id, builtInput.input])
+    ? JSON.stringify([session.sessionKey ?? '', w.workspace.id, w.workspace.revision ?? '', selectedStandard.id, builtInput.input])
     : '';
   React.useEffect(() => {
     if (!remoteInputKey || !selectedStandard || !builtInput.input || !w.workspace?.id) {
@@ -1875,6 +1875,29 @@ export function FabricCostStandardsPanel() {
   const stdDirty = stdOpen && !w.pending && JSON.stringify(stdDraft) !== stdInitialSnapshot;
   const matUnsaved = useUnsavedGuard({ dirty: matDirty });
   const stdUnsaved = useUnsavedGuard({ dirty: stdDirty });
+
+  React.useEffect(() => {
+    if (canAdmin) return;
+    if (matOpen && !busy && !busyRef.current) {
+      matUnsaved.release();
+      matRevisionRef.current = undefined;
+      setMatOpen(false);
+    }
+    if (stdOpen && !busy && !busyRef.current) {
+      stdUnsaved.release();
+      stdRevisionRef.current = undefined;
+      setStdOpen(false);
+    }
+    if (matImportOpen && !matImporting && !matImportRunning.current) {
+      matImportEpochRef.current += 1;
+      matImportRevisionRef.current = undefined;
+      setMatImportOpen(false);
+    }
+    if (matDeleteTarget && !busy && !busyRef.current) {
+      matDeleteRevisionRef.current = undefined;
+      setMatDeleteTarget(null);
+    }
+  }, [canAdmin, matOpen, stdOpen, matImportOpen, matDeleteTarget, busy, matImporting, matUnsaved.release, stdUnsaved.release]);
 
   const requestCloseMat = () => {
     if (busy) return;

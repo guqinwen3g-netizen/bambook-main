@@ -179,7 +179,7 @@ export function lcOrderDomain(state: MistState, lc: MistLetterOfCredit): MistOrd
 
 export function LetterOfCreditLedger({ state, domain, needle, can, locked, loading, open, openLink, run, onOrder, onShipment, onClearFilter }: {
   state: MistState | undefined; domain: MistOrder['type']; needle: string; can: boolean; locked: boolean; loading: boolean;
-  open: (spec: ModuleEditorSpec) => void; openLink?: (spec: ModuleEditorSpec) => void; run: RecordAttachmentRun; onOrder: (order: MistOrder) => void; onShipment: (id: string) => void; onClearFilter?: () => void;
+  open: (spec: ModuleEditorSpec) => void; openLink?: (spec: ModuleEditorSpec) => void; run: RecordAttachmentRun; onOrder?: (order: MistOrder) => void; onShipment?: (id: string) => void; onClearFilter?: () => void;
 }) {
   const locale = useInterfaceLanguage();
   const session = useOptionalMistSession();
@@ -361,7 +361,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   </>;
 }
 
-function ExportedOrders({ orders, scopeKey = '', covered, onOrder }: { orders: MistOrder[]; scopeKey?: string; covered: (o: MistOrder) => Array<{lcNo:string}>; onOrder: (o: MistOrder) => void }) {
+function ExportedOrders({ orders, scopeKey = '', covered, onOrder }: { orders: MistOrder[]; scopeKey?: string; covered: (o: MistOrder) => Array<{lcNo:string}>; onOrder?: (o: MistOrder) => void }) {
   const locale = useInterfaceLanguage();
   const pagination = useTablePagination(orders.length, scopeKey);
   if (!orders.length) return null;
@@ -378,7 +378,7 @@ function ExportedOrders({ orders, scopeKey = '', covered, onOrder }: { orders: M
 
 function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentable, onShipment, onAmend, onPresent, onResult, onCancel, onAction, onLink }: {
   lc: MistLetterOfCredit; state: MistState; day: string; can: boolean; canLinkReceipt: boolean; locked: boolean; run: RecordAttachmentRun; presentable: number;
-  onShipment: (id: string) => void; onAmend: () => void; onPresent: () => void; onResult: (p: MistLcPresentation) => void; onCancel: () => void; onAction: (p: MistLcPresentation) => void; onLink: (p: MistLcPresentation) => void;
+  onShipment?: (id: string) => void; onAmend: () => void; onPresent: () => void; onResult: (p: MistLcPresentation) => void; onCancel: () => void; onAction: (p: MistLcPresentation) => void; onLink: (p: MistLcPresentation) => void;
 }) {
   const locale = useInterfaceLanguage();
   const attachFiles=useRecordAttachment(run);
@@ -411,7 +411,7 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
     {lc.note && <p className="mist-sub">{uiText("来证备注：")}{lc.note}</p>}
     <DetailBlock title={ui`交单 · ${lc.presentations.length}`}>
       {lc.presentations.length ? <DataTable ariaLabel={ui`${lc.lcNo} 交单记录`} rows={[...lc.presentations].reverse()} rowKey={p => p.id} columns={[
-        { key: 'no', header: '交单', render: p => <div className="mist-col" style={{ gap: 2 }}><TextLink onClick={() => onShipment(p.shipmentId)}>{ui`第 ${p.no} 次 · ${p.shipmentCode}`}</TextLink><small className="mist-muted">{ui`装运 ${p.shipmentDate} · 交单 ${p.presentedAt}（截止 ${p.deadline}）`}</small></div> },
+        { key: 'no', header: '交单', render: p => <div className="mist-col" style={{ gap: 2 }}>{onShipment ? <TextLink onClick={() => onShipment(p.shipmentId)}>{ui`第 ${p.no} 次 · ${p.shipmentCode}`}</TextLink> : <span>{ui`第 ${p.no} 次 · ${p.shipmentCode}`}</span>}<small className="mist-muted">{ui`装运 ${p.shipmentDate} · 交单 ${p.presentedAt}（截止 ${p.deadline}）`}</small></div> },
         { key: 'amount', header: '金额', align: 'right', render: p => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(p.amount, lc.currency)}</span>{p.honouredAmount !== undefined && <small className="mist-muted">{uiText("承付 ")}{money(p.honouredAmount, lc.currency)}</small>}</div> },
         { key: 'result', header: '结果', render: p => {
           const action = p.discrepancyAction ? <small>{uiText({ waiverRequested: '已请申请人接受', corrected: '已更正重交', collection: '改为托收' }[p.discrepancyAction.kind])} · {p.discrepancyAction.date}</small> : null;

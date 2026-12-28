@@ -24,7 +24,8 @@ import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapsh
 
 type Identity = 'all' | 'customer' | 'supplier' | 'agent' | 'partner' | 'other';
 type FlagFilter = 'all' | 'hold' | 'dual' | 'noContact';
-type RelationEditorSpec=ModuleEditorSpec&{adminOnly?:boolean};
+type RelationDialogPerm = 'relations' | 'suppliers' | 'anyCreate' | 'admin';
+type RelationEditorSpec = ModuleEditorSpec & { adminOnly?: boolean; requiredPerm?: RelationDialogPerm };
 type StatusFilter = 'active' | 'archived' | 'any';
 const CATEGORY_LABEL: Record<MarketRelation['category'], string> = { Customer: '客户', Supplier: '供应商', Agent: '代理 / 货代', Partner: '合作伙伴', Government: '政府机构', Internal: '内部', Other: '其他' };
 export function relationIdentities(r: MarketRelation): Exclude<Identity, 'all'>[] {
@@ -109,9 +110,16 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   const can = session.hasPermission('relations:write'), canAdmin = session.hasPermission('relations:admin');
   const canSupplier = session.hasPermission('suppliers:write'), canCreateAny = can || canSupplier;
   const canGrade = session.hasPermission(CUSTOMER_GRADE_SCOPE), canCredit = session.hasPermission(CUSTOMER_CREDIT_SCOPE);
-  const allowedDialog=(!can && !canSupplier && !canAdmin) || (dialog?.adminOnly && !canAdmin) ? null : dialog;
-  React.useEffect(()=>{if(!canAdmin)setDialog(current=>current?.adminOnly?null:current);},[canAdmin]);
-  React.useEffect(()=>{if(!can && !canSupplier && !canAdmin)setDialog(null);},[can,canSupplier,canAdmin]);
+  const isDialogAllowed = (spec: RelationEditorSpec | null) => {
+    if (!spec) return false;
+    if (spec.adminOnly || spec.requiredPerm === 'admin') return canAdmin;
+    if (spec.requiredPerm === 'relations') return can;
+    if (spec.requiredPerm === 'suppliers') return canSupplier;
+    if (spec.requiredPerm === 'anyCreate') return canCreateAny;
+    return can || canSupplier || canAdmin;
+  };
+  const allowedDialog = isDialogAllowed(dialog) ? dialog : null;
+  React.useEffect(() => { if (dialog && !isDialogAllowed(dialog)) setDialog(null); }, [dialog, can, canSupplier, canCreateAny, canAdmin, setDialog]);
   const unavailable = loading || !state, locked = unavailable || saving || !!pending;
   const pick = (r: MarketRelation) => { setPicked(r.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, r.id, target, { keepScroll: true }); };
   const linked = (r?: MarketRelation) => !!r && (!!r.customerId || !!r.supplierId);
@@ -124,10 +132,11 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     if (identity === 'other' && can) return 'Other';
     return can ? 'Agent' : (createCategories[0] || 'Agent');
   };
-  const profileSpec = (r?: MarketRelation): ModuleEditorSpec => {
+  const profileSpec = (r?: MarketRelation): RelationEditorSpec => {
     const source = r ? profileSource(r) : '', workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
     if (r) {
       return {
+        requiredPerm: 'relations',
         title: `编辑 ${r.name}`, submitLabel: '保存',
         initialValues: { category: r.category, name: r.name, country: r.country, address: r.address, aliases: r.aliases.join('、'), note: r.note },
         fields: [
@@ -150,6 +159,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     const otherCategories = ['Agent', 'Partner', 'Government', 'Internal', 'Other'];
     const supplierProductionTypes = SUPPLIER_TYPES.filter(t => t !== '服务商');
     return {
+      requiredPerm: 'anyCreate',
       title: '建立关系档案', submitLabel: '保存',
       initialValues: {
         category: defaultCreateCategory(), name: '', country: '',
@@ -205,6 +215,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
           return n;
         };
         if (category === 'Customer') {
+          if (!live.current.session.hasPermission('relations:write')) throw new Error('无权建立客户档案');
           const creditLimit = canCredit ? optionalNonNegative(v.creditLimit, '信用额度') : undefined;
           // market.customer.create (server/src/shared/mistMarket.ts:141,453) currently requires numeric creditLimit where 0 means unset.
           const resolvedCreditLimit = creditLimit === undefined ? 0 : creditLimit;
@@ -214,6 +225,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
           return;
         }
         if (category === 'Supplier') {
+          if (!live.current.session.hasPermission('suppliers:write')) throw new Error('无权建立供应商档案');
           const supplierType = String(v.supplierType ?? '');
           const service = isServiceSupplier({ type: supplierType });
           const capacity = service ? undefined : optionalNonNegative(v.capacity, '月产能');
@@ -224,6 +236,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
           if (relationId && stillHere()) { setPicked(relationId); go('relations', relationId); }
           return;
         }
+        if (!live.current.session.hasPermission('relations:write')) throw new Error('无权建立关系档案');
         const res = await runCheckedWithRevision(checked, { type: 'market.relation.save', payload: { input: { name: String(v.name ?? ''), category, customerId: '', supplierId: '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: splitRelationAliases(String(v.aliases ?? '')), note: String(v.note ?? ''), fileIds: [] } } }, revision, snap);
         const id = String((res.result as { id?: string }).id || ''); if (id && stillHere()) { setPicked(id); go('relations', id); }
       },
@@ -237,17 +250,19 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       : { adminOnly:true, title: '解冻往来', submitLabel: '解冻', description: r.name, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '解冻说明', type: 'textarea', required: true }], submit: v => runWithLock({ type: 'market.relation.hold', payload: { id: r.id, frozen: false, reason: String(v.reason ?? '') } }, snap) };
   };
   const linkable = (state?.market.suppliers || []).filter(s => !all.some(r => r.supplierId === s.id && r.customerId));
-  const linkSpec = (r: MarketRelation): ModuleEditorSpec => {
+  const linkSpec = (r: MarketRelation): RelationEditorSpec => {
     const snap = revLock.capture();
     return {
+    requiredPerm: 'relations',
     title: `为 ${r.name} 关联供应商身份`, submitLabel: '关联', description: '供应商的关系档案并入本客户（别名、附件保留）；联系人与业务仍分开维护。',
     initialValues: { supplierId: '' }, fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, options: linkable.map(s => ({ value: s.id, label: `${s.code} · ${s.name}`, preserveLabel: true })) }],
     submit: v => runWithLock({ type: 'market.relation.linkSupplier', payload: { id: r.id, supplierId: String(v.supplierId ?? '') } }, snap),
   }; };
   const linkableCustomers = (state?.customers || []).filter(c => !all.some(r => r.customerId === c.id && r.supplierId));
-  const linkCustomerSpec = (r: MarketRelation): ModuleEditorSpec => {
+  const linkCustomerSpec = (r: MarketRelation): RelationEditorSpec => {
     const workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
     return {
+    requiredPerm: 'relations',
     title: `为 ${r.name} 关联客户身份`, submitLabel: '关联', description: '该供应商的关系档案并入所选客户的关系档案，别名与附件保留。',
     initialValues: { customerId: '' }, fields: [{ key: 'customerId', label: '客户', type: 'select', required: true, options: linkableCustomers.map(c => ({ value: c.id, label: `${c.code} · ${c.name}`, preserveLabel: true })) }],
     submit: async v => {
@@ -257,16 +272,18 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       if (id && routeScope.isCurrent() && revLock.isCurrent(snap.scope, snap.epoch) && live.current.work.workspace?.id === workspaceId && live.current.session.user?.id === actorId) { setPicked(id); go('relations', id, full.active ? { detail: 'full' } : undefined); }
     },
   }; };
-  const unlinkSpec = (r: MarketRelation): ModuleEditorSpec => {
+  const unlinkSpec = (r: MarketRelation): RelationEditorSpec => {
     const snap = revLock.capture();
     return {
+    requiredPerm: 'relations',
     title: `撤销 ${r.name} 的供应商关联`, submitLabel: '撤销关联', submitVariant: 'danger', description: '供应商拆回独立的关系档案；客户与供应商的业务记录不变。',
     initialValues: { reason: '' }, fields: [{ key: 'reason', label: '撤销原因', type: 'textarea', required: true }],
     submit: v => runWithLock({ type: 'market.relation.unlinkSupplier', payload: { id: r.id, reason: String(v.reason ?? '') } }, snap),
   }; };
-  const contactSpec = (kind: 'relation' | 'supplier', parentId: string, owner: string, c?: MarketRelation['contacts'][number]): ModuleEditorSpec => {
+  const contactSpec = (kind: 'relation' | 'supplier', parentId: string, owner: string, c?: MarketRelation['contacts'][number]): RelationEditorSpec => {
     const original = contactContext(state, kind, parentId), source = c ? contactSource(c) : '', originalPrimary = primarySource(original?.contacts || []), workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
     return {
+    requiredPerm: kind === 'supplier' ? 'suppliers' : 'relations',
     title: c ? `编辑联系人 ${c.name}` : `添加 ${owner} 联系人`, submitLabel: '保存', initialValues: c ? { ...c } : { name: '', role: '', email: '', phone: '', primary: false },
     // mar31：编辑时可勾选删除该联系人（后端 market.contact.delete）。
     fields: [{ key: 'name', label: '联系人姓名', required: true }, { key: 'role', label: '岗位' }, { key: 'email', label: '邮箱' }, { key: 'phone', label: '电话' }, { key: 'primary', label: '主联系人', type: 'checkbox' }, ...(c ? [{ key: 'remove', label: '删除该联系人', type: 'checkbox' as const }] : [])],
@@ -311,7 +328,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   const detail = selected && state
     ? <RelationDetail r={selected} state={state} can={can} canSupplier={canSupplier} canAdmin={canAdmin} showDetailReadOnly={canCreateAny} customerMasked={isCustomerMasked(selected)} onHandover={() => { const spec = handoverSpec(selected); if (spec) setDialog(spec); }} locked={locked} business={business.get(selected.id)!} identityPills={identityPills(selected)} linkableCount={linkable.length}
         onEdit={() => setDialog(profileSpec(selected))} onHold={f => setDialog(holdSpec(selected, f))} onLink={() => setDialog(linkSpec(selected))} onLinkCustomer={() => setDialog(linkCustomerSpec(selected))} onUnlink={() => setDialog(unlinkSpec(selected))} linkableCustomerCount={linkableCustomers.length}
-        onContact={(kind, parentId, owner, c) => setDialog(contactSpec(kind, parentId, owner, c))} onScreen={() => { const snap = revLock.capture(); setDialog({ title: `登记合规筛查 · ${selected.name}`, submitLabel: '登记', fields: [{ key: 'kind', label: '筛查类型', type: 'select', required: true, options: [{ value: 'sanctions', label: '制裁名单' }, { value: 'export_control', label: '出口管制' }, { value: 'annual', label: '年度合规检查' }, { value: 'other', label: '其他' }] }, { key: 'result', label: '结论', type: 'select', required: true, options: [{ value: 'clear', label: '未命中' }, { value: 'review', label: '待人工复核' }, { value: 'hit', label: '命中' }] }, { key: 'screenedOn', label: '筛查日期', type: 'date', required: true }, { key: 'nextReview', label: '下次复查日', type: 'date', required: true }, { key: 'basis', label: '依据（名单来源与查询结果）', type: 'textarea', required: true }, { key: 'files', label: '查询截图 / 报告', type: 'files' }], initialValues: { kind: 'sanctions', result: 'clear', screenedOn: '', nextReview: '', basis: '', files: '' }, submit: v => runWithLock({ type: 'market.relation.screening', payload: { id: selected.id, kind: String(v.kind) as 'sanctions', result: String(v.result) as 'clear', screenedOn: String(v.screenedOn || ''), nextReview: String(v.nextReview || ''), basis: String(v.basis || ''), fileIds: moduleFileIds(v.files) } }, snap) }); }} onArchive={() => { const snap = revLock.capture(); setDialog({ title: `${selected.status === 'active' ? '归档' : '恢复'} ${selected.name}`, submitLabel: selected.status === 'active' ? '归档' : '恢复', submitVariant: selected.status === 'active' ? 'danger' : 'primary', fields: [], initialValues: {}, submit: () => runWithLock({ type: 'market.relation.status', payload: { id: selected.id, status: selected.status === 'active' ? 'archived' : 'active' } }, snap) }); }}
+        onContact={(kind, parentId, owner, c) => setDialog(contactSpec(kind, parentId, owner, c))} onScreen={() => { const snap = revLock.capture(); setDialog({ requiredPerm: 'relations', title: `登记合规筛查 · ${selected.name}`, submitLabel: '登记', fields: [{ key: 'kind', label: '筛查类型', type: 'select', required: true, options: [{ value: 'sanctions', label: '制裁名单' }, { value: 'export_control', label: '出口管制' }, { value: 'annual', label: '年度合规检查' }, { value: 'other', label: '其他' }] }, { key: 'result', label: '结论', type: 'select', required: true, options: [{ value: 'clear', label: '未命中' }, { value: 'review', label: '待人工复核' }, { value: 'hit', label: '命中' }] }, { key: 'screenedOn', label: '筛查日期', type: 'date', required: true }, { key: 'nextReview', label: '下次复查日', type: 'date', required: true }, { key: 'basis', label: '依据（名单来源与查询结果）', type: 'textarea', required: true }, { key: 'files', label: '查询截图 / 报告', type: 'files' }], initialValues: { kind: 'sanctions', result: 'clear', screenedOn: '', nextReview: '', basis: '', files: '' }, submit: v => runWithLock({ type: 'market.relation.screening', payload: { id: selected.id, kind: String(v.kind) as 'sanctions', result: String(v.result) as 'clear', screenedOn: String(v.screenedOn || ''), nextReview: String(v.nextReview || ''), basis: String(v.basis || ''), fileIds: moduleFileIds(v.files) } }, snap) }); }} onArchive={() => { const snap = revLock.capture(); setDialog({ requiredPerm: 'relations', title: `${selected.status === 'active' ? '归档' : '恢复'} ${selected.name}`, submitLabel: selected.status === 'active' ? '归档' : '恢复', submitVariant: selected.status === 'active' ? 'danger' : 'primary', fields: [], initialValues: {}, submit: () => runWithLock({ type: 'market.relation.status', payload: { id: selected.id, status: selected.status === 'active' ? 'archived' : 'active' } }, snap) }); }}
         onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !can)} history={history(selected.id)} />
     : <EmptyState icon={Building2} title={uiText("组织档案")} compact />;
   const summary = selected ? (() => {

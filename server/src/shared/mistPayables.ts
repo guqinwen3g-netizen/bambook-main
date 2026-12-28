@@ -1019,10 +1019,21 @@ export function purchasePrepaymentReadback(root: Root, purchaseId: string) {
 }
 /** 剩余预付处理记录（退款 / 转抵），新的在前。 */
 export function prepaymentMoves(root: Root): PrepaymentMove[] { return [...read(root).prepaymentMoves].sort((a, b) => b.at.localeCompare(a.at) || b.code.localeCompare(a.code)); }
-/** 可接收转抵的合同：同一供应商、同币种、已批准、未最终结算，且不是来源合同。 */
+/** 目标合同尚可转入的预付空间（分）：合同开票/净额上限 − 已确认结算净额 − 当前可用预付，防止超合同净额转入制造不可核销的残余预付。 */
+function purchasePrepaymentTransferRoomMinorBig(root: Root, target: { id: string; quantity: number; price: number }): bigint {
+  const confirmedNetBig = confirmedSettlements(root, target.id).reduce((n, st) => n + BigInt(settlementNetMinor(st)), BigInt(0));
+  return BigInt(purchaseBillingLimitMinor(root, target)) - confirmedNetBig - BigInt(purchasePrepaymentAvailableMinor(root, target.id));
+}
+function purchaseOrderTerminatedOrCancelling(root: Root, orderId?: string): boolean {
+  if (!orderId) return false;
+  const order = (root.orders || []).find(o => o.id === orderId);
+  const g = order?.governance;
+  return Boolean(g && (g.status === 'cancelled' || g.status === 'void' || g.cancellation?.status === 'pending'));
+}
+/** 可接收转抵的合同：同一供应商、同币种、已批准、未最终结算、挂钩订单未取消/作废/取消审批中，且不是来源合同。 */
 export function prepaymentTransferTargets(root: Root, purchaseId: string) {
   const po = (root.fulfillment?.purchases || []).find(x => x.id === purchaseId);
-  return po ? (root.fulfillment?.purchases || []).filter(x => x.id !== po.id && x.state === 'approved' && x.supplierId === po.supplierId && x.currency === po.currency && !confirmedSettlements(root, x.id).some(st => st.final)) : [];
+  return po ? (root.fulfillment?.purchases || []).filter(x => x.id !== po.id && x.state === 'approved' && x.supplierId === po.supplierId && x.currency === po.currency && !confirmedSettlements(root, x.id).some(st => st.final) && !purchaseOrderTerminatedOrCancelling(root, x.orderId)) : [];
 }
 export type ClaimLike = { id: string; code: string; state: string; coordination?: { recoveries: Array<{ id: string; supplierId: string; supplierName: string; currency: string; state: string; agreed?: number; method?: string; settled?: number; settledRef?: string; settledDate?: string; settlements?: ClaimRecoverySettlement[]; events: Array<{ at: string; by: string; action: string; note: string }> }> } };
 const claimsOf = (root: Root) => ((root as Root & { platform?: { claims?: ClaimLike[] } }).platform?.claims || []);
@@ -2071,7 +2082,12 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         s.prepaymentMoves.push({ ...base, kind: 'refund', date, reference, paymentId });
         event(root, c, id, `登记 ${po.code} 剩余预付退款 ${code}（${fx(major(amount))} ${po.currency} · ${reference}）`);
       } else {
-        const target = prepaymentTransferTargets(root, po.id).find(x => x.id === text(p.targetPurchaseId, '转入合同')) || fail('转入合同须为同一供应商、同币种、已批准且未最终结算的合同', 'PRECONDITION');
+        const target = prepaymentTransferTargets(root, po.id).find(x => x.id === text(p.targetPurchaseId, '转入合同')) || fail('转入合同须为同一供应商、同币种、已批准且未最终结算的在用合同', 'PRECONDITION');
+        const targetRoomBig = purchasePrepaymentTransferRoomMinorBig(root, target);
+        if (BigInt(amount) > targetRoomBig) {
+          const roomDisplay = targetRoomBig > BigInt(0) ? fx(major(toSafeMinor(targetRoomBig, '转入合同可承接预付空间'))) : '0.00';
+          fail(`${target.code} 剩余可承接预付空间为 ${roomDisplay} ${target.currency}，本次转抵 ${fx(major(amount))} ${po.currency} 超出目标合同净额上限`, 'PRECONDITION');
+        }
         s.prepaymentMoves.push({ ...base, kind: 'transfer', targetPurchaseId: target.id, targetPurchaseCode: target.code, date: today, reference: '' });
         event(root, c, id, `${po.code} 剩余预付 ${fx(major(amount))} ${po.currency} 转抵到 ${target.code}（${code}）`);
       }
@@ -2197,7 +2213,12 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (prepaid > 0) {
         if (p.prepayment !== 'refund' && p.prepayment !== 'transfer') fail(`${po.code} 已付预付 ${fx(major(prepaid))} ${po.currency}，请选择让工厂退款，或转抵到这家工厂的其他合同`);
         if (p.prepayment === 'transfer') {
-          const target = prepaymentTransferTargets(root, po.id).find(x => x.id === text(p.targetPurchaseId, '转抵合同')) || fail('转抵合同须为同一供应商、同币种、已批准且未最终结算的合同', 'PRECONDITION');
+          const target = prepaymentTransferTargets(root, po.id).find(x => x.id === text(p.targetPurchaseId, '转抵合同')) || fail('转抵合同须为同一供应商、同币种、已批准且未最终结算的在用合同', 'PRECONDITION');
+          const targetRoomBig = purchasePrepaymentTransferRoomMinorBig(root, target);
+          if (BigInt(prepaid) > targetRoomBig) {
+            const roomDisplay = targetRoomBig > BigInt(0) ? fx(major(toSafeMinor(targetRoomBig, '转抵合同可承接预付空间'))) : '0.00';
+            fail(`${target.code} 剩余可承接预付空间为 ${roomDisplay} ${target.currency}，待转抵预付 ${fx(major(prepaid))} ${po.currency} 超出目标合同净额上限`, 'PRECONDITION');
+          }
           disposition = { prepayment: 'transfer', targetPurchaseId: target.id, targetPurchaseCode: target.code };
         } else disposition = { prepayment: 'refund' };
       }

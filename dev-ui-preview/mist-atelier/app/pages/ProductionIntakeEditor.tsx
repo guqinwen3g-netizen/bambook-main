@@ -20,6 +20,7 @@ const intakeSnapshot = (values: IntakeValues, fileIds: string[]) =>
 
 export function ProductionIntakeEditor({ productionId, initial, onClose }: { productionId: string; initial: boolean; onClose: () => void }) {
   const workspace = useMistWorkspace(), session = useMistSession(), toast = useToast();
+  const canPlan = session.hasPermission('production:write');
   const presentedError=React.useContext(MistPresentedErrorContext);
   const previous = workspace.state && (productionObservation(workspace.state, productionId) || productionIntake(workspace.state, productionId)?.snapshot);
   const branch=workspace.state?.productions.find(p=>p.id===productionId),order=workspace.state?.orders.find(o=>o.id===branch?.orderId);
@@ -123,7 +124,13 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     setValues(nextValues);
     setInitialSnapshot(intakeSnapshot(nextValues, []));
   }, [scope]);
-  const blocked = busy || uploading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate;
+  React.useEffect(() => {
+    if (!canPlan && !busy && !uploading && !lock.current && !workspace.saving) {
+      if (dirtyRef.current) unsavedReleaseRef.current();
+      onClose();
+    }
+  }, [canPlan, busy, uploading, workspace.saving, onClose]);
+  const blocked = busy || uploading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate || !canPlan;
   const change = (key: keyof typeof values, value: string) => { setValues(v => ({ ...v, [key]: value })); setFailure(''); };
   const validateProgress = () => {
     if (!values.asOf) return '请填写进度截至日';
@@ -140,7 +147,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     const capturedScope = activeScopeRef.current;
     const capturedEpoch = scopeEpochRef.current;
     const isCurrent = () => alive.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
-    if (blocked || lock.current || !isCurrent()) return;
+    if (!canPlan || blocked || lock.current || !isCurrent()) return;
     const error = validateProgress() || (!values.sourceName.trim() ? '请填写资料来源' : !values.evidence.trim() ? '请填写事实依据' : '');
     if (error) { setFailure(error); return; }
     lock.current = true; setBusy(true); setFailure('');

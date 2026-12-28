@@ -7,6 +7,7 @@ import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { getExecutedClaimGoodsSource, type PlatformClaimGoodsSource, type PlatformClaimGoods } from './mistPlatform';
 import {canVerifyClaim,claimQcPermission} from './mistClaimCoordination';
 import {supplierBusinessDay,supplierUnavailableReason} from './mistSupplierStatus';
+import {relationHoldReason} from './mistRelationHold';
 import {sampleLoanHoldOpen} from './mistStockSampleLoan';
 import type {FulfillmentStock,FulfillmentStockMovement} from './mistFulfillment';
 
@@ -164,6 +165,7 @@ function applyRepairCustodyCommand(root:MistState,command:CustodyCommand,context
   const site=warehouse(root,v.warehouseId),home=warehouse(root,record!.warehouseId),supplier=root.market.suppliers.find(row=>row.id===v.supplierId);
   if(!supplier||!site.supplierId||site.supplierId!==supplier.id||site.id===record!.warehouseId)fail('请选择对应维修单位的外部保管点');
   const unavailable=supplierUnavailableReason(supplier!,supplierBusinessDay(context.now));if(unavailable)fail(unavailable,'PRECONDITION');
+  const held=relationHoldReason(root,{supplierId:supplier!.id});if(held)fail(held,'PRECONDITION');
   const earliest=[record!.receivedAt,previous?.qc?.checkedAt||'',latestRepairDispatch(goods,record!.id)?.returned?.date||''].sort().at(-1)!;
   const id=context.id(),movementId=context.id(),date=repairDate(v.date,'送修日期',earliest,context);
   const next:ClaimRepairDispatch={id,receivedEventId:record!.id,stockId:stock.id,batchNumber:record!.batchNumber,originWarehouseId:record!.warehouseId,originWarehouseName:home.name,originLocation:record!.location,quantity:record!.quantity,unit:record!.unit,supplierId:supplier!.id,supplierName:supplier!.name,warehouseId:site.id,warehouseName:site.name,address:site.address,location:text(v.location,'外修位置',500),date,recipient:text(v.recipient,'接收人',200),reference:text(v.reference,'交接凭据',300),basis:text(v.basis,'送修依据'),fileIds,movementId,at:context.now,...who};

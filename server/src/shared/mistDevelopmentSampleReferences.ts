@@ -4,6 +4,7 @@ import {applyFulfillmentSampleMove,sampleLoanRemaining,type FulfillmentSample,ty
 import {developmentFactoryWorkBlocker} from './mistDevelopmentTaskLifecycle';
 import {creditDocumentFingerprint} from './mistCreditDocuments';
 import {productionSupplierUnavailableReason} from './mistSupplierStatus';
+import {relationHoldReason} from './mistRelationHold';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import {isCalendarDay} from './mistBusinessClock';
 import {notifyMist,notificationOwners} from './mistNotifications';
@@ -61,7 +62,7 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
  if(command.type==='development.reference.dispatch'){
   const p=command.payload;exact(p,['devId','taskVersionId','items','sentAt','expectedReturn','delivery','postage','note']);const version=state.versions.find(v=>v.id===p.taskVersionId&&v.devId===dev!.id&&dev!.versionIds.includes(v.id));
   if(!version?.task||version.minor)fail('请选择本案准确工厂任务');const blocked=developmentFactoryWorkBlocker(state,dev!,version!);if(blocked)fail(blocked,'PRECONDITION');if(version!.archivedAt||version!.qcDecision&&version!.qcDecision.kind!=='rework')fail('工厂任务已结束，请先核对');
-  const supplier=state.market.suppliers.find(s=>s.id===version!.factoryId);if(!supplier)fail('工厂资料不存在');const unavailable=productionSupplierUnavailableReason(supplier!,platformBusinessDate(ctx.now));if(unavailable)fail(unavailable,'PRECONDITION');
+  const supplier=state.market.suppliers.find(s=>s.id===version!.factoryId);if(!supplier)fail('工厂资料不存在');const unavailable=productionSupplierUnavailableReason(supplier!,platformBusinessDate(ctx.now));if(unavailable)fail(unavailable,'PRECONDITION');const held=relationHoldReason(state,{supplierId:supplier!.id});if(held)fail(held,'PRECONDITION');
   const occurredAt=day(p.sentAt,'实际寄送日',ctx),delivery=normalizeDevelopmentDelivery(p.delivery),postage=normalizeDevelopmentPostage(p.postage),note=text(p.note===undefined?'':p.note,'寄送说明',false),dispatchId=ctx.id(),movementIds:string[]=[];
   const taskCreatedAt=(version!.roundId?state.rounds?.find(r=>r.id===version!.roundId&&r.devId===dev!.id)?.createdAt:undefined)||dev!.createdAt;
   if(taskCreatedAt&&Number.isFinite(Date.parse(taskCreatedAt))&&occurredAt<platformBusinessDate(taskCreatedAt))fail('寄送日不得早于工厂任务建立日');
@@ -118,7 +119,7 @@ export function developmentReferenceReadKeys(state:MistState,command:Development
   const id=command.payload.referenceId;return[...base,refKey(id),...developmentReferenceLoans(state,p.devId,id).flatMap(loan=>[['k:fulfillment','k:sampleMovements','i:'+loan.id],['k:fulfillment','k:samples','i:'+loan.sampleId,'k:available']])];
  }
  if(command.type==='development.reference.dispatch'){
-  const task=state.versions.find(v=>v.id===command.payload.taskVersionId);return[...base,['k:versions','i:'+command.payload.taskVersionId],...(task?[['k:market','k:suppliers','i:'+task.factoryId]]:[]),...command.payload.items.flatMap(item=>{const ref=dev?.sampleReferences?.find(r=>r.id===item.referenceId);return[refKey(item.referenceId),...(ref?[['k:fulfillment','k:samples','i:'+ref.sampleId]]:[])];})];
+  const task=state.versions.find(v=>v.id===command.payload.taskVersionId);return[...base,['k:versions','i:'+command.payload.taskVersionId],['k:market','k:relations'],...(task?[['k:market','k:suppliers','i:'+task.factoryId]]:[]),...command.payload.items.flatMap(item=>{const ref=dev?.sampleReferences?.find(r=>r.id===item.referenceId);return[refKey(item.referenceId),...(ref?[['k:fulfillment','k:samples','i:'+ref.sampleId]]:[])];})];
  }
  return[...base,...command.payload.items.flatMap(item=>{const loan=state.fulfillment.sampleMovements.find(m=>m.id===item.loanId);return[['k:fulfillment','k:sampleMovements','i:'+item.loanId],...(loan?['source','quantity','available','positions','unit'].map(field=>['k:fulfillment','k:samples','i:'+loan.sampleId,'k:'+field]):[])];})];
 }

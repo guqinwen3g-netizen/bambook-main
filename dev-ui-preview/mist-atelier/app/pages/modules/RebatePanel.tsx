@@ -325,8 +325,10 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
   </Card>;
 }
 
+export type RebateEditorSpec = ModuleEditorSpec & { requiredPerm?: 'rebateWrite' | 'rebateApprove' | 'reconcile' };
+
 export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = false, canReconcile, locked, open, run, onBill, onReceipt, scopeKey, workspaceRevision }: {
-  state: MistState; customs: FulfillmentCustoms; canWrite: boolean; canApprove?: boolean; canReconcile: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run; onBill?: (id: string) => void; onReceipt?: (id: string) => void; scopeKey?: string; workspaceRevision?: number;
+  state: MistState; customs: FulfillmentCustoms; canWrite: boolean; canApprove?: boolean; canReconcile: boolean; locked: boolean; open: (spec: RebateEditorSpec) => void; run: Run; onBill?: (id: string) => void; onReceipt?: (id: string) => void; scopeKey?: string; workspaceRevision?: number;
 }) {
   useInterfaceLanguage();
   const session = useOptionalMistSession();
@@ -358,7 +360,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
                 : plan?.blockers.length
                   ? plan.blockers[0]
                   : false;
-    const fileSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '登记退税申报', submitLabel: '登记申报',
+    const fileSpec = (openedRevision: number | undefined): RebateEditorSpec => ({ requiredPerm: 'rebateWrite', title: '登记退税申报', submitLabel: '登记申报',
       description: `${c.declarationNo} · ${masked ? uiText(MASKED) : previewKnown ? cny(preview) : '—'}`,
       fields: [...candidates.map(b => {
         const r = billPlan(b.id);
@@ -429,18 +431,18 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     ...(state.allocations || []).map(a => a.receiptId),
   ]);
   const receipts = state.receipts.filter(r => r.currency === 'CNY' && r.remaining > 0 && !lcReceiptIds.has(r.id) && !customerReceiptIds.has(r.id));
-  const approveSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '登记税务核准', submitLabel: '登记核准', description: `${claim.code} · ${uiText('应退')} ${amount(claim.expected)}`, preserveDescription: true,
+  const approveSpec = (openedRevision: number | undefined): RebateEditorSpec => ({ requiredPerm: 'rebateApprove', title: '登记税务核准', submitLabel: '登记核准', description: `${claim.code} · ${uiText('应退')} ${amount(claim.expected)}`, preserveDescription: true,
     fields: [field('date', '核准日', 'date'), field('amount', '核准退税额（CNY）', 'number'), field('ref', '审核通知 / 批复文号'), field('reason', '差异原因（核准额不同时必填）', 'textarea', false), signatureField('登记签字')],
     initialValues: { date: today(), amount: masked ? '' : claim.expected, ref: '', reason: '', signature: '' },
     submit: v => revLock.runLocked(run, { type: 'rebate.claim.approve', payload: { id: claim.id, date: text(v, 'date'), amount: number(v, 'amount'), ref: text(v, 'ref'), reason: text(v, 'reason') } }, openedRevision, { signature: moduleSignature(v.signature) }) });
-  const receiveSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '退税到账勾稽', submitLabel: '勾稽到账', description: `${claim.code} · ${uiText('待到账')} ${totals ? amount(totals.open) : '—'}`, preserveDescription: true,
+  const receiveSpec = (openedRevision: number | undefined): RebateEditorSpec => ({ requiredPerm: 'reconcile', title: '退税到账勾稽', submitLabel: '勾稽到账', description: `${claim.code} · ${uiText('待到账')} ${totals ? amount(totals.open) : '—'}`, preserveDescription: true,
     fields: [field('receiptId', '到账流水（人民币）', 'select', true, [emptyOption, ...receipts.map(r => ({ value: r.id, label: `${r.code} · ${r.date.slice(0, 10)} · ${r.payer} · ${uiText('余')} ${cny(r.remaining)}`, preserveLabel: true }))]), field('amount', '勾稽金额（CNY）', 'number'),
       { ...field('settle', '少收也按本次结清', 'checkbox', false), hint: '税务机关扣抵等原因到账少于核准额时勾选，并写明原因。' }, field('reason', '少收原因', 'textarea', false)],
     initialValues: { receiptId: '', amount: masked || !totals ? '' : totals.open, settle: false, reason: '' },
     submit: v => revLock.runLocked(run, { type: 'rebate.claim.receive', payload: { id: claim.id, receiptId: text(v, 'receiptId'), amount: number(v, 'amount'), settle: v.settle === true, ...(text(v, 'reason') ? { reason: text(v, 'reason') } : {}) } }, openedRevision) });
-  const withdrawSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '撤回退税申报', submitLabel: '撤回', submitVariant: 'danger', description: `${claim.code} · ${uiText('释放专票与报关单')}`, preserveDescription: true, fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' },
+  const withdrawSpec = (openedRevision: number | undefined): RebateEditorSpec => ({ requiredPerm: 'rebateWrite', title: '撤回退税申报', submitLabel: '撤回', submitVariant: 'danger', description: `${claim.code} · ${uiText('释放专票与报关单')}`, preserveDescription: true, fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' },
     submit: v => revLock.runLocked(run, { type: 'rebate.claim.withdraw', payload: { id: claim.id, reason: text(v, 'reason') } }, openedRevision) });
-  const reverseSpec = (entryId: string, code: string, openedRevision: number | undefined): ModuleEditorSpec => ({ title: '冲回到账勾稽', submitLabel: '冲回', submitVariant: 'danger', description: `${code} · ${uiText('释放流水余额')}`, preserveDescription: true, fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' },
+  const reverseSpec = (entryId: string, code: string, openedRevision: number | undefined): RebateEditorSpec => ({ requiredPerm: 'reconcile', title: '冲回到账勾稽', submitLabel: '冲回', submitVariant: 'danger', description: `${code} · ${uiText('释放流水余额')}`, preserveDescription: true, fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' },
     submit: v => revLock.runLocked(run, { type: 'rebate.claim.reverseReceipt', payload: { id: claim.id, entryId, reason: text(v, 'reason') } }, openedRevision) });
   const billForLine = (billId: string) => (state.payables?.bills || []).find(b => b.id === billId);
   const isLineMasked = (billId: string) => masked || !!billForLine(billId)?.taxMasked;

@@ -150,6 +150,19 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
           data: { isActive: false },
         });
       }
+      const rawSettings = (member.company as any)?.settings;
+      const administrators = Array.isArray(rawSettings?.administratorIds)
+        ? rawSettings.administratorIds.filter((v: unknown): v is string => typeof v === 'string')
+        : [];
+      if (administrators.includes(input.userId) && typeof (tx as any).company?.update === 'function') {
+        const prevSettings = rawSettings && typeof rawSettings === 'object' && !Array.isArray(rawSettings)
+          ? rawSettings as Record<string, unknown>
+          : {};
+        await (tx as any).company.update({
+          where: { id: input.companyId },
+          data: { settings: { ...prevSettings, administratorIds: administrators.filter((id: string) => id !== input.userId) } as any },
+        });
+      }
     }
     // 停用与恢复都作废该账号已签发的令牌，否则停用前的令牌会在恢复后复活（账号级撤销，其他公司的会话也须重新登录）。
     await tx.userAccount.update({ where: { id: input.userId }, data: { metadata: revokeAllSessions(member.user.metadata) as any } });

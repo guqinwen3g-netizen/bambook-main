@@ -11,9 +11,17 @@ import { RecordDisclosure, shortWhen } from './modules/pageKit';
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
+const parseQtyMinor = (raw: unknown): bigint | null => {
+  const s = typeof raw === 'number' ? (Number.isFinite(raw) ? String(raw) : '') : typeof raw === 'string' ? raw.trim() : '';
+  if (!s || !/^\d+(?:\.\d{1,4})?$/.test(s)) return null;
+  const [whole, frac = ''] = s.split('.');
+  return BigInt(whole) * 10000n + BigInt(frac.padEnd(4, '0'));
+};
+
 export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] }) {
   const workspace = useMistWorkspace(), session = useOptionalMistSession();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
+  const activeRowKeyRef = React.useRef<string | null>(null);
   const scopeKey = `${workspace.workspace?.id ?? ''}\0${session?.sessionKey ?? session?.user?.id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
@@ -78,8 +86,25 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
   React.useLayoutEffect(() => {
     if (prevLayoutScopeRef.current === scopeKey) return;
     prevLayoutScopeRef.current = scopeKey;
+    activeRowKeyRef.current = null;
     setDialog(null);
   }, [scopeKey]);
+  const canOrdersWrite = !!session?.hasPermission('orders:write');
+  const currentUserId = session?.user?.id || '';
+  const rowCanReceive = (row: MaterialDeliveryRow) =>
+    row.pending !== '0'
+    && !row.delivery.confirmation
+    && !!workspace.state
+    && materialReceiverIds(workspace.state, row).includes(currentUserId)
+    && canOrdersWrite;
+  React.useEffect(() => {
+    if (!dialog || !activeRowKeyRef.current || workspace.saving) return;
+    const target = rows.find(r => `${r.kind}:${r.id}` === activeRowKeyRef.current);
+    if (!target || !rowCanReceive(target)) {
+      activeRowKeyRef.current = null;
+      setDialog(null);
+    }
+  }, [dialog, rows, workspace.state, workspace.saving, currentUserId, canOrdersWrite]);
   if (!rows.length) return null;
   const locked = workspace.saving || !!workspace.pending;
   return <section className="mist-col" data-material-deliveries>
@@ -90,7 +115,7 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
       const contract = workspace.state?.fulfillment.purchases.find(p => p.id === (row.delivery.contractId ?? production?.sourcePurchaseId));
       const currentOwner = workspace.state?.orders.find(o => o.id === row.delivery.orderId);
       const receiver = row.delivery.receivingChecks?.at(-1)?.actor || row.delivery.confirmation?.actor || currentOwner?.owner || row.delivery.receiver;
-      const canReceive = row.pending !== '0' && !row.delivery.confirmation && !!workspace.state && materialReceiverIds(workspace.state, row).includes(session?.user?.id || '') && !!session?.hasPermission('orders:write');
+      const canReceive = rowCanReceive(row);
       const status = row.outstanding === '0' ? '已退回' : row.pending !== '0' ? row.accepted !== '0' || row.rejected !== '0' ? '部分点收' : '待接收' : row.rejected !== '0' ? row.accepted !== '0' ? '部分接收' : '已拒收' : '已接收';
       const partial = row.kind === 'direct' || row.returned === '0' || !!row.delivery.receivingChecks?.length;
       const receive = () => {
@@ -112,14 +137,17 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
             return receipt;
           });
         };
+        activeRowKeyRef.current = `${row.kind}:${row.id}`;
         setDialog(partial ? {
           title: '物料点收', submitLabel: '保存点收', fields: [field('acceptedQuantity', '接收数量', 'number'), field('rejectedQuantity', '拒收数量', 'number'), field('evidence', '工厂点收依据', 'textarea')],
           initialValues: { acceptedQuantity: '', rejectedQuantity: 0, evidence: '' },
           submit: values => {
-            const acceptedQuantity = Number(values.acceptedQuantity), rejectedQuantity = Number(values.rejectedQuantity);
-            if (acceptedQuantity + rejectedQuantity <= 0) throw new Error('接收与拒收数量至少有一项大于零');
-            if (acceptedQuantity + rejectedQuantity > Number(row.pending)) throw new Error('本次点收超过待接收数量');
-            return runLocked({ type: 'fulfillment.materials.confirm', payload: { id: row.id, kind: row.kind, acceptedQuantity, rejectedQuantity, expectedReceivingRevision, evidence: text(values, 'evidence') } });
+            const acceptedMinor = parseQtyMinor(values.acceptedQuantity), rejectedMinor = parseQtyMinor(values.rejectedQuantity);
+            const pendingMinor = parseQtyMinor(row.pending);
+            if (acceptedMinor === null || rejectedMinor === null || pendingMinor === null) throw new Error('接收与拒收数量须为非负有效数字，最多 4 位小数');
+            if (acceptedMinor + rejectedMinor <= 0n) throw new Error('接收与拒收数量至少有一项大于零');
+            if (acceptedMinor + rejectedMinor > pendingMinor) throw new Error('本次点收超过待接收数量');
+            return runLocked({ type: 'fulfillment.materials.confirm', payload: { id: row.id, kind: row.kind, acceptedQuantity: Number(values.acceptedQuantity), rejectedQuantity: Number(values.rejectedQuantity), expectedReceivingRevision, evidence: text(values, 'evidence') } });
           },
         } : {
           title: '确认物料接收', submitLabel: '确认接收', fields: [field('evidence', '工厂点收依据', 'textarea')], initialValues: { evidence: '' },

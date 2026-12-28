@@ -2267,7 +2267,10 @@ function convertLeadToCrm(state:MistState,p:Extract<MarketCommand,{type:'market.
   const lead=state.market.leads.find(l=>l.id===p?.id);if(!lead)throw new MistCommandError('NOT_FOUND','线索不存在',404);
   if(lead.status==='Converted')throw new MistCommandError('PRECONDITION','线索已转化');if(lead.status==='Lost')throw new MistCommandError('PRECONDITION','已流失的线索请先恢复跟进');
   let customerId=p.customerId||lead.customerId||'';
-  if(customerId){if(!state.customers.some(c=>c.id===customerId))throw new MistCommandError('NOT_FOUND','客户不存在',404);}
+  if(customerId){
+    if(!state.customers.some(c=>c.id===customerId))throw new MistCommandError('NOT_FOUND','客户不存在',404);
+    if((state.market?.relations||[]).some(r=>r.customerId===customerId&&r.status==='archived'))throw new MistCommandError('PRECONDITION','客户已停用，不能将线索转化到该客户');
+  }
   else{
     const normalizedCompany=lead.company.trim().toLowerCase();
     const matches=state.customers.filter(c=>c.name.trim().toLowerCase()===normalizedCompany);

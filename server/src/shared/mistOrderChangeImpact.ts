@@ -61,6 +61,8 @@ export function assertOrderChangeAllowed(root:MistState,order:Pick<MistOrder,'id
   const open=impact.invoices.filter(i=>!i.voided);
   if(open.length||impact.receipts)fail(`已有发票${open.length?`（${open.map(i=>i.code).join('、')}）`:''}${impact.receipts?'或收款核销':''}，不能变更币种；如需更换币种请先作废发票并撤销核销`,'PRECONDITION');
   if(activeLcs.length)fail(`已有有效信用证（${activeLcs.map(lc=>lc.code).join('、')}），不能变更币种；请先注销对应信用证`,'PRECONDITION');
+  const draftInvoices=(root.platform?.invoiceDrafts||[]).filter(d=>d.state==='Draft'&&d.orderId===order.id);
+  if(draftInvoices.length)fail(`已有未签发发票草稿（${draftInvoices.length} 份），不能变更币种；请先作废对应发票草稿`,'PRECONDITION');
  }
  if(activeLcs.length&&nextPaymentMethod!==undefined&&nextPaymentMethod!=='LC'){
   fail(`已有有效信用证（${activeLcs.map(lc=>lc.code).join('、')}），不能将付款方式改为非信用证；请先注销对应信用证`,'PRECONDITION');

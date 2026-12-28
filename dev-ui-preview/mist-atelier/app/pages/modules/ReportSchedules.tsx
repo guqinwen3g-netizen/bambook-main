@@ -11,6 +11,7 @@ import { monthlyFinanceSummary } from '../../../../../server/src/shared/mistFina
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
+import { View } from '../../../../../types';
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { buildModuleXlsxFile, ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
 import { AGING_BUCKETS, buildCustomerSales, buildOrderMargin, buildOrderProgress, buildReceivableAging, PROGRESS_STATUS } from './PlatformReports';
@@ -28,6 +29,7 @@ const scheduleWhenLabel = (r: MistReportSchedule): string =>
     ? (Number.isInteger(r.day) && r.day >= 1 && r.day <= WEEKDAY.length ? ui`每${uiText(WEEKDAY[r.day - 1])}` : ui`每周第 ${r.day} 天`)
     : ui`每月 ${r.day} 号`;
 type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
+type ScheduleEditorSpec = ModuleEditorSpec & { restricted?: boolean };
 const validRevision = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 /** 与页面导出相同的列；毛利按原币口径（含成本，只给报表管理者）；资金月报遵循退税权限，避免将裁剪后的 0 退税误发。 */
@@ -46,8 +48,10 @@ export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: st
 export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; canAdmin: boolean; asOf: string }) {
   useInterfaceLanguage();
   const { workspace, run, uploadFile, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
-  const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
-  const me = session.user?.id || '', canEmail = session.hasPermission('emails:write');
+  const [dialog, setDialog] = React.useState<ScheduleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
+  const canAdminRef = React.useRef(canAdmin);
+  canAdminRef.current = canAdmin;
+  const me = session.user?.id || '', canEmail = session.hasPermission('emails:write') && (session.canAccessView ? session.canAccessView(View.Emails) : true);
   const authKey = `${session.sessionKey || ''}\0${me}`;
   const workspaceId = workspace?.id ?? '';
   const scopeKey = `${authKey}\0${workspaceId}`;
@@ -154,7 +158,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
         if (!cur) return null;
         const hasRestrictedOption = cur.fields.some(f => f.key === 'kind' && f.options?.some(o => REPORT_SCHEDULE_ADMIN_KINDS.includes(o.value as ReportScheduleKind)));
         const initKind = String(cur.initialValues?.kind ?? '') as ReportScheduleKind;
-        return hasRestrictedOption || REPORT_SCHEDULE_ADMIN_KINDS.includes(initKind) ? null : cur;
+        return cur.restricted || hasRestrictedOption || REPORT_SCHEDULE_ADMIN_KINDS.includes(initKind) ? null : cur;
       });
     }
   }, [canAdmin, locked]);
@@ -178,7 +182,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     submit: v => {
       if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
       const kind = String(v.kind) as ReportScheduleKind;
-      if (!canAdmin && REPORT_SCHEDULE_ADMIN_KINDS.includes(kind)) return Promise.reject(new Error('无权管理此报表订阅'));
+      if (!canAdminRef.current && REPORT_SCHEDULE_ADMIN_KINDS.includes(kind)) return Promise.reject(new Error('无权管理此报表订阅'));
       return runWithLock({ type: 'report.schedule.save', payload: { ...(s ? { id: s.id } : {}), kind, every: v.every === 'month' ? 'month' : 'week', day: Number(v.every === 'month' ? v.monthday : v.weekday), to: String(v.to ?? ''), note: String(v.note ?? '') } }, token);
     } });
   const send = async (s: MistReportSchedule) => {
@@ -210,7 +214,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       { key: 'act', header: '', width: '260px', render: r => <span className="mist-row" style={{ flexWrap: 'wrap' }}>
         {due.has(r.id) && <Button size="sm" variant="primary" icon={Mail} loading={busy === r.id} disabled={locked || !canEmail} title={!canEmail ? uiText('需要邮件写权限') : undefined} onClick={() => void send(r)}>{uiText('生成并发送')}</Button>}
         <Button size="sm" variant="quiet" disabled={locked} onClick={() => setDialog(spec(r, captureRevision()))}>{uiText('修改')}</Button>
-        <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => { const token = captureRevision(); setDialog({ title: ui`停用 ${scheduleKindLabel(r.kind)}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => { if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对')); return runWithLock({ type: 'report.schedule.stop', payload: { id: r.id } }, token); } }); }}>{uiText('停用')}</Button>
+        <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => { const token = captureRevision(); const restricted = REPORT_SCHEDULE_ADMIN_KINDS.includes(r.kind); setDialog({ restricted, title: ui`停用 ${scheduleKindLabel(r.kind)}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => { if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对')); if (!canAdminRef.current && restricted) return Promise.reject(new Error('无权管理此报表订阅')); return runWithLock({ type: 'report.schedule.stop', payload: { id: r.id } }, token); } }); }}>{uiText('停用')}</Button>
       </span> },
     ]} />}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />

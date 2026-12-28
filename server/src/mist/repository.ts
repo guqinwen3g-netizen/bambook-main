@@ -299,6 +299,11 @@ const overlapping = (a: string[], b: string[]) => { for (let i = 0; i < Math.min
 function erpReadKeys(state: MistState, command: MistCommand | undefined): string[][] {
   if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object') return [];
   const p = command.payload as Record<string, any>;
+  if (command.type === 'fulfillment.claimInventory.repair.dispatch') {
+    const keys: string[][] = [['k:market', 'k:relations']];
+    if (typeof p.supplierId === 'string' && p.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + p.supplierId]);
+    return keys;
+  }
   if (command.type === 'payable.request.submit') {
     const keys: string[][] = [['k:fxPeriodRates']];
     const purpose = typeof p.purpose === 'string' ? p.purpose : '';
@@ -3579,25 +3584,66 @@ export class MistRepository {
             if (!plainRecord(payload.target) || typeof payload.target.view !== 'string' || !payload.target.view.trim()) fail('VALIDATION', '来源关联格式无效', 422);
             if (!canReadTarget(actor, payload.target)) fail('FORBIDDEN', '无权关联该业务来源', 403);
           }
-          if ((type === 'calendar.save' && payload?.id) || type === 'calendar.delete') {
-            const existingCal = visible.calendar.find(item => item.id === payload?.id);
-            if (existingCal?.target?.view === 'emails' && !hasScope(actor, 'emails:write')) {
-              fail('FORBIDDEN', '修改或删除邮件跟进日程需要邮件办理权限', 403);
+          if (type === 'calendar.save' || type === 'calendar.delete') {
+            const existingCal = payload?.id ? visible.calendar.find(item => item.id === payload.id) : undefined;
+            const payloadTargetView = type === 'calendar.save' && plainRecord(payload?.target) && typeof payload.target.view === 'string' ? payload.target.view.trim() : '';
+            const payloadTargetId = type === 'calendar.save' && plainRecord(payload?.target) && typeof payload.target.id === 'string' ? payload.target.id.trim() : '';
+            const emailLinked = existingCal?.target?.view === 'emails' || payloadTargetView === 'emails';
+            if (emailLinked) {
+              if (!hasScope(actor, 'emails:write')) {
+                fail('FORBIDDEN', type === 'calendar.delete' ? '删除邮件跟进日程需要邮件办理权限' : '创建或修改邮件跟进日程需要邮件办理权限', 403);
+              }
+              if (type === 'calendar.save') {
+                const emailMsgId = payloadTargetView === 'emails' ? payloadTargetId : (existingCal?.target?.id || '').trim();
+                const msg = emailMsgId ? row.state.email?.messages.find(m => m.id === emailMsgId) : undefined;
+                const acc = msg ? row.state.email?.accounts.find(a => a.id === msg.accountId) : undefined;
+                if (emailMsgId && (!msg || !acc || !emailAccountAccessible(acc, actor.userId))) {
+                  fail('FORBIDDEN', '无权访问该邮件所属邮箱，不能关联邮件跟进日程', 403);
+                }
+                const isBindingEmail = !existingCal || existingCal.target?.view !== 'emails';
+                if (isBindingEmail ? !payload.personal : Boolean(existingCal?.ownerId && payload.personal === false)) {
+                  fail('FORBIDDEN', '邮件跟进日程不能设为共享日程，请保存为个人日程', 403);
+                }
+                if (acc && Array.isArray(payload.participantIds)) {
+                  const ownerId = existingCal?.ownerId || actor.userId;
+                  for (const pid of payload.participantIds) {
+                    if (typeof pid === 'string' && pid.trim() && pid.trim() !== ownerId && !emailAccountAccessible(acc, pid.trim())) {
+                      fail('PRECONDITION', '参与人无权访问该邮箱，不能加入邮件跟进日程', 422);
+                    }
+                  }
+                }
+              }
             }
           }
-          if (type === 'task.save' && payload?.id && typeof payload?.assigneeId === 'string' && payload.assigneeId && payload.assigneeId !== actor.userId) {
-            const existingTask = visible.tasks.find(item => item.id === payload.id);
-            if (existingTask?.target?.view === 'emails') {
-              if (!hasScope(actor, 'emails:write') && !hasScope(actor, LINE_SUPERVISOR_SCOPE)) {
-                fail('FORBIDDEN', '转派邮件跟进待办需要邮件办理或主管权限', 403);
-              }
-              const msg = existingTask.target.id ? row.state.email?.messages.find(m => m.id === existingTask.target!.id) : undefined;
+          if (type === 'task.save') {
+            const existingTask = payload?.id ? visible.tasks.find(item => item.id === payload.id) : undefined;
+            const payloadTargetView = plainRecord(payload?.target) && typeof payload.target.view === 'string' ? payload.target.view.trim() : '';
+            const payloadTargetId = plainRecord(payload?.target) && typeof payload.target.id === 'string' ? payload.target.id.trim() : '';
+            const emailLinked = existingTask?.target?.view === 'emails' || (!existingTask && payloadTargetView === 'emails');
+            const effectiveAssignee = typeof payload?.assigneeId === 'string' && payload.assigneeId.trim() ? payload.assigneeId.trim() : actor.userId;
+            const isCrossAssign = effectiveAssignee !== actor.userId;
+            if (emailLinked) {
+              const emailMsgId = existingTask?.target?.view === 'emails' ? (existingTask.target.id || '').trim() : payloadTargetId;
+              const msg = emailMsgId ? row.state.email?.messages.find(m => m.id === emailMsgId) : undefined;
               const acc = msg ? row.state.email?.accounts.find(a => a.id === msg.accountId) : undefined;
-              if (acc && !emailAccountAccessible(acc, payload.assigneeId)) {
-                fail('PRECONDITION', '目标负责人无权访问该邮箱，不能转派邮件待办', 422);
+              if (!existingTask && payloadTargetView === 'emails') {
+                if (!hasScope(actor, 'emails:write') && !(isCrossAssign && hasScope(actor, LINE_SUPERVISOR_SCOPE))) {
+                  fail('FORBIDDEN', '创建邮件跟进待办需要邮件办理权限', 403);
+                }
+                if (emailMsgId && (!msg || !acc || !emailAccountAccessible(acc, actor.userId))) {
+                  fail('FORBIDDEN', '无权访问该邮件所属邮箱，不能关联邮件跟进待办', 403);
+                }
+              }
+              if (isCrossAssign) {
+                if (!hasScope(actor, 'emails:write') && !hasScope(actor, LINE_SUPERVISOR_SCOPE)) {
+                  fail('FORBIDDEN', '指派或转派邮件跟进待办需要邮件办理或主管权限', 403);
+                }
+                if (acc && !emailAccountAccessible(acc, effectiveAssignee)) {
+                  fail('PRECONDITION', '目标负责人无权访问该邮箱，不能转派邮件待办', 422);
+                }
               }
             }
-            if (earlyScope && existingTask && existingTask.kind !== 'personal' && !hasScope(actor, LINE_SUPERVISOR_SCOPE) && !earlyScope.userIds.includes(payload.assigneeId)) {
+            if (payload?.id && isCrossAssign && earlyScope && existingTask && existingTask.kind !== 'personal' && !hasScope(actor, LINE_SUPERVISOR_SCOPE) && !earlyScope.userIds.includes(effectiveAssignee)) {
               fail('FORBIDDEN', '不能将业务待办转派给当前业务范围外的成员', 403);
             }
           }

@@ -109,7 +109,7 @@ export function ProductionPage() {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
   const { go, route } = useNav(), toast = useToast(), session = useMistSession();
-  const [operation,setOperation]=React.useState<ModuleEditorSpec|null>(null);
+  const [operation,setOperation]=React.useState<(ModuleEditorSpec&{requiredPerm?:'plan'|'release'})|null>(null);
   const [quickDialog,setQuickDialog]=React.useState<ModuleEditorSpec|null>(null);
   const [qcReviewTaskId,setQcReviewTaskId]=React.useState<string|null>(null);
   const [acceptSpec,setAcceptSpec]=React.useState<{productionId:string;expectedRevision:number|undefined}|null>(null);
@@ -324,7 +324,21 @@ export function ProductionPage() {
   const sampleChecks = React.useMemo(()=>fact?.release?.sampleChecks ?? (state && selected ? productionSampleRequirements(state, selected, selectedDomain === 'fabric' ? 'pioneer' : 'pp').flatMap(row => row.evidence ? [row.evidence] : []) : []),[fact?.release?.sampleChecks,state,selected,selectedDomain]);
   const productionUnit=(item:MistProduction)=>prodIndex.orderLineByOrderAndId.get(`${item.orderId}\0${item.lineId}`)?.unit||'单位未记录';
   const canOpenView = (view: View) => session.canAccessView ? session.canAccessView(view) : true;
-  const canPlan=session.hasPermission('production:write'), canRelease=session.hasPermission('orders:write'), canSample=session.hasPermission('products:write'), canShipments=session.hasPermission('shipments:read')&&canOpenView(View.Shipments), canSamples=canOpenView(View.Samples), canQc=canOpenView(View.QcWorkbench), canProcurement=session.hasPermission('procurement:read')&&canOpenView(View.Procurement);
+  const canPlan=session.hasPermission('production:write'), canRelease=session.hasPermission('orders:write'), canSample=session.hasPermission('products:write'), canOrders=canOpenView(View.Orders), canShipments=session.hasPermission('shipments:read')&&canOpenView(View.Shipments), canSamples=canOpenView(View.Samples), canQc=canOpenView(View.QcWorkbench), canProcurement=session.hasPermission('procurement:read')&&canOpenView(View.Procurement);
+  React.useEffect(() => {
+    if (!operation) return;
+    const allowed = operation.requiredPerm === 'release' ? canRelease : operation.requiredPerm === 'plan' ? canPlan : (canPlan || canRelease);
+    if (!allowed) setOperation(null);
+  }, [operation, canPlan, canRelease]);
+  React.useEffect(() => {
+    if (!canPlan && intakeMode) setIntakeMode(null);
+  }, [canPlan, intakeMode]);
+  React.useEffect(() => {
+    if (!canSample && quickDialog) setQuickDialog(null);
+  }, [canSample, quickDialog]);
+  React.useEffect(() => {
+    if (!canRelease && acceptSpec) setAcceptSpec(null);
+  }, [canRelease, acceptSpec]);
   const selectedQcPassed=React.useMemo(()=>!!state&&!!selected&&!!fact?.completion&&fulfillmentProductionQcPassed(state,selected),[state,selected,fact?.completion]);
   const pendingProdQc=selected?prodIndex.pendingProdQcByProductionId.get(selected.id):undefined;
   const selectedDomestic=isDomesticOrder(selectedOrder);
@@ -405,12 +419,12 @@ export function ProductionPage() {
   };
   const qcReviewTask=qcReviewTaskId?prodIndex.qcTaskById.get(qcReviewTaskId):undefined;
   const sizesText=(sizes:FulfillmentSizeQuantity[])=>sizes.map(size=>`${size.size}:${size.quantity}`).join('\n');
-  const openPlan=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({title:'登记生产分支尺码',fields:[{key:'sizes',label:'实际生产尺码与计划数量',type:'sizes',required:true}],initialValues:{sizes:sizesText(fact?.sizes?.length?fact.sizes:breakdownSizeTotals((prodIndex.orderLineById.get(selected.lineId) as {breakdown?:OrderLineBreakdown}|undefined)?.breakdown))},submit:values=>runDrawerOperation({type:'fulfillment.production.plan',payload:{productionId:selected.id,sizes:parseProductionSizes(String(values.sizes||''))}},expectedRevision,{productionId:opProductionId})});};
-  const openRelease=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({title:releaseLabel,fields:[{key:'note',label:'放行依据',type:'textarea',required:true}],initialValues:{note:''},submit:values=>runDrawerOperation({type:'fulfillment.production.release',payload:{productionId:selected.id,note:String(values.note||'')}},expectedRevision,{productionId:opProductionId,syncDraft:true})});};
+  const openPlan=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'release',title:'登记生产分支尺码',fields:[{key:'sizes',label:'实际生产尺码与计划数量',type:'sizes',required:true}],initialValues:{sizes:sizesText(fact?.sizes?.length?fact.sizes:breakdownSizeTotals((prodIndex.orderLineById.get(selected.lineId) as {breakdown?:OrderLineBreakdown}|undefined)?.breakdown))},submit:values=>runDrawerOperation({type:'fulfillment.production.plan',payload:{productionId:selected.id,sizes:parseProductionSizes(String(values.sizes||''))}},expectedRevision,{productionId:opProductionId})});};
+  const openRelease=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'release',title:releaseLabel,fields:[{key:'note',label:'放行依据',type:'textarea',required:true}],initialValues:{note:''},submit:values=>runDrawerOperation({type:'fulfillment.production.release',payload:{productionId:selected.id,note:String(values.note||'')}},expectedRevision,{productionId:opProductionId,syncDraft:true})});};
   const fmtUnitQty=(qty:number|string,unit?:string|null)=>{const u=uiUnit(unit);return u?`${qty} ${u}`:`${qty}`;};
-  const openComplete=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;const completeUnit=uiUnit(productionUnit(selected));const qtyLabel=completeUnit?(interfaceLocale()==='en-US'?`${uiText('最终实际完工数量')} (${completeUnit})`:`${uiText('最终实际完工数量')}（${completeUnit}）`):uiText('最终实际完工数量');setOperation({title:'登记最终实际完工',fields:[{key:'quantity',label:qtyLabel,type:'number',required:true,min:selectedDomain==='garment'?1:0.0001,step:selectedDomain==='garment'?'1':'0.0001'},...(quantityBasis?.scope==='size'?[{key:'sizes',label:'各实际尺码数量',type:'sizes' as const,required:true,syncQuantityKey:'quantity'}]:[]),{key:'date',label:'实际完工日',type:'date',required:true},{key:'evidence',label:'最终点数及完工依据',type:'textarea',required:true}],initialValues:{quantity:'',sizes:'',date:businessToday(),evidence:''},submit:values=>{const quantity=Number(values.quantity);if(!Number.isFinite(quantity)||quantity<=0)throw new Error('完工数量须为正数');if(selectedDomain==='garment'&&!Number.isSafeInteger(quantity))throw new Error('成衣完工件数须为正整数');if(selectedDomain!=='garment'&&Math.abs(quantity*10000-Math.round(quantity*10000))>=0.00001)throw new Error('完工数量最多四位小数');return runDrawerOperation({type:'fulfillment.production.complete',payload:{productionId:selected.id,quantity,sizeQuantities:parseProductionSizes(String(values.sizes||'')),date:String(values.date||''),evidence:String(values.evidence||''),fileIds:[]}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,pct:100})});}});};
+  const openComplete=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;const completeUnit=uiUnit(productionUnit(selected));const qtyLabel=completeUnit?(interfaceLocale()==='en-US'?`${uiText('最终实际完工数量')} (${completeUnit})`:`${uiText('最终实际完工数量')}（${completeUnit}）`):uiText('最终实际完工数量');setOperation({requiredPerm:'release',title:'登记最终实际完工',fields:[{key:'quantity',label:qtyLabel,type:'number',required:true,min:selectedDomain==='garment'?1:0.0001,step:selectedDomain==='garment'?'1':'0.0001'},...(quantityBasis?.scope==='size'?[{key:'sizes',label:'各实际尺码数量',type:'sizes' as const,required:true,syncQuantityKey:'quantity'}]:[]),{key:'date',label:'实际完工日',type:'date',required:true},{key:'evidence',label:'最终点数及完工依据',type:'textarea',required:true}],initialValues:{quantity:'',sizes:'',date:businessToday(),evidence:''},submit:values=>{const quantity=Number(values.quantity);if(!Number.isFinite(quantity)||quantity<=0)throw new Error('完工数量须为正数');if(selectedDomain==='garment'&&!Number.isSafeInteger(quantity))throw new Error('成衣完工件数须为正整数');if(selectedDomain!=='garment'&&Math.abs(quantity*10000-Math.round(quantity*10000))>=0.00001)throw new Error('完工数量最多四位小数');return runDrawerOperation({type:'fulfillment.production.complete',payload:{productionId:selected.id,quantity,sizeQuantities:parseProductionSizes(String(values.sizes||'')),date:String(values.date||''),evidence:String(values.evidence||''),fileIds:[]}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,pct:100})});}});};
   const completionReversalBlocker=React.useMemo(()=>state&&selected&&fact?.completion?productionCompletionReversalBlocker(state,selected.id):null,[state,selected,fact?.completion]);
-  const openReverseComplete=()=>{if(!selected||!fact?.completion)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({title:'撤回误登记完工',description:ui`${selected.code} · 原完工数量 ${fact.completion.quantity} ${uiUnit(productionUnit(selected))}（${fact.completion.date}）。原记录保留在撤回留痕中。`.replace(/\s{2,}/g,' ').replace(/ （/g,'（'),fields:[{key:'reason',label:'撤回原因',type:'textarea',required:true}],initialValues:{reason:''},submitLabel:'确认撤回',submit:values=>runDrawerOperation({type:'fulfillment.production.complete.reverse',payload:{productionId:selected.id,reason:String(values.reason||'').trim()}},expectedRevision,{productionId:opProductionId,syncDraft:true})});};
+  const openReverseComplete=()=>{if(!selected||!fact?.completion)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'release',title:'撤回误登记完工',description:ui`${selected.code} · 原完工数量 ${fact.completion.quantity} ${uiUnit(productionUnit(selected))}（${fact.completion.date}）。原记录保留在撤回留痕中。`.replace(/\s{2,}/g,' ').replace(/ （/g,'（'),fields:[{key:'reason',label:'撤回原因',type:'textarea',required:true}],initialValues:{reason:''},submitLabel:'确认撤回',submit:values=>runDrawerOperation({type:'fulfillment.production.complete.reverse',payload:{productionId:selected.id,reason:String(values.reason||'').trim()}},expectedRevision,{productionId:opProductionId,syncDraft:true})});};
   const openAccept=()=>{if(!selected)return;setAcceptSpec({productionId:selected.id,expectedRevision:validRevision(workspace?.revision)});};
   const gateMembers=React.useMemo(()=>workspaceMembers(workspace,state,session.user),[workspace,state,session.user]);
   const gate=React.useMemo(()=>state&&selected?productionReleaseGate(state,selected,{actorId:session.user?.id,actorName:session.user?.displayName||'',members:gateMembers.map(member=>({...member,active:true}))},workspace?.scopedFabricAccess?.[selected.lineId]?.blocker,workspace?.scopedFabricAccess?.[selected.lineId]?.sampleRequirements?.[selected.id]):[],[state,selected,session.user?.id,session.user?.displayName,gateMembers,workspace?.scopedFabricAccess,locale,englishReady]);
@@ -431,9 +445,9 @@ export function ProductionPage() {
         : !quantityBasis
           ? '请先核对并批准订单数量口径'
           : '';
-  const openHold=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({title:'异常暂停生产',description:`${selected.code} · 暂停期间不能推进进度、登记完工、出运或加工收货；QC 仍可检查。`,fields:[{key:'category',label:'暂停类别',type:'select',required:true,options:Object.entries(PRODUCTION_HOLD_CATEGORIES).map(([value,label])=>({value,label}))},{key:'reason',label:'暂停原因',type:'textarea',required:true}],initialValues:{category:'quality',reason:''},submitLabel:'确认暂停',submit:values=>{const category=String(values.category) as keyof typeof PRODUCTION_HOLD_CATEGORIES,reason=String(values.reason||'').trim(),nextRisk=`异常暂停（${PRODUCTION_HOLD_CATEGORIES[category]}）：${reason}`;return runDrawerOperation({type:'fulfillment.production.hold',payload:{productionId:selected.id,category,reason}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,risk:nextRisk})});}});};
-  const openResume=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({title:'恢复生产',description:fact?.hold?`暂停于 ${safeBusinessDate(fact.hold.at)} · ${PRODUCTION_HOLD_CATEGORIES[fact.hold.category]}：${fact.hold.reason}`:undefined,fields:[{key:'note',label:'恢复依据',type:'textarea',required:true}],initialValues:{note:''},submitLabel:'恢复生产',submit:values=>runDrawerOperation({type:'fulfillment.production.resume',payload:{productionId:selected.id,note:String(values.note||'').trim()}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,risk:prev.risk.startsWith('异常暂停')?'':prev.risk})})});};
-  const openDelay=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({title:'登记延期',description:`${selected.code} · 原交期 ${selected.due}`,fields:[{key:'due',label:'新交期',type:'date',required:true},{key:'reason',label:'延期原因',type:'textarea',required:true},{key:'informed',label:'是否已告知客户',type:'select',required:true,options:[{value:'yes',label:'已告知客户'},{value:'no',label:'尚未告知客户'}]}],initialValues:{due:'',reason:'',informed:'no'},submitLabel:'保存延期',submit:values=>{const due=String(values.due||''),reason=String(values.reason||'').trim();if(!due||!reason)throw new Error('请填写新交期与延期原因');if(due<=selected.due)throw new Error('新交期须晚于原交期 '+selected.due);const nextRisk=`延期 ${selected.due} → ${due}：${reason}（${values.informed==='yes'?'已告知客户':'尚未告知客户'}）`;return runDrawerOperation({type:'production.update',payload:{id:selected.id,pct:selected.pct,due,risk:nextRisk}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,due,risk:nextRisk})});}});};
+  const openHold=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'plan',title:'异常暂停生产',description:`${selected.code} · 暂停期间不能推进进度、登记完工、出运或加工收货；QC 仍可检查。`,fields:[{key:'category',label:'暂停类别',type:'select',required:true,options:Object.entries(PRODUCTION_HOLD_CATEGORIES).map(([value,label])=>({value,label}))},{key:'reason',label:'暂停原因',type:'textarea',required:true}],initialValues:{category:'quality',reason:''},submitLabel:'确认暂停',submit:values=>{const category=String(values.category) as keyof typeof PRODUCTION_HOLD_CATEGORIES,reason=String(values.reason||'').trim(),nextRisk=`异常暂停（${PRODUCTION_HOLD_CATEGORIES[category]}）：${reason}`;return runDrawerOperation({type:'fulfillment.production.hold',payload:{productionId:selected.id,category,reason}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,risk:nextRisk})});}});};
+  const openResume=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'plan',title:'恢复生产',description:fact?.hold?`暂停于 ${safeBusinessDate(fact.hold.at)} · ${PRODUCTION_HOLD_CATEGORIES[fact.hold.category]}：${fact.hold.reason}`:undefined,fields:[{key:'note',label:'恢复依据',type:'textarea',required:true}],initialValues:{note:''},submitLabel:'恢复生产',submit:values=>runDrawerOperation({type:'fulfillment.production.resume',payload:{productionId:selected.id,note:String(values.note||'').trim()}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,risk:prev.risk.startsWith('异常暂停')?'':prev.risk})})});};
+  const openDelay=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'plan',title:'登记延期',description:`${selected.code} · 原交期 ${selected.due}`,fields:[{key:'due',label:'新交期',type:'date',required:true},{key:'reason',label:'延期原因',type:'textarea',required:true},{key:'informed',label:'是否已告知客户',type:'select',required:true,options:[{value:'yes',label:'已告知客户'},{value:'no',label:'尚未告知客户'}]}],initialValues:{due:'',reason:'',informed:'no'},submitLabel:'保存延期',submit:values=>{const due=String(values.due||''),reason=String(values.reason||'').trim();if(!due||!reason)throw new Error('请填写新交期与延期原因');if(due<=selected.due)throw new Error('新交期须晚于原交期 '+selected.due);const nextRisk=`延期 ${selected.due} → ${due}：${reason}（${values.informed==='yes'?'已告知客户':'尚未告知客户'}）`;return runDrawerOperation({type:'production.update',payload:{id:selected.id,pct:selected.pct,due,risk:nextRisk}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,due,risk:nextRisk})});}});};
   const garmentCount=prodIndex.garmentItems.length, fabricCount=prodIndex.fabricItems.length;
   const routedId=route.productionId??route.id;
   const routedItem=routedId?prodIndex.itemById.get(routedId):undefined;
@@ -610,7 +624,7 @@ export function ProductionPage() {
     const moveEpoch = opEpochRef.current;
     const expectedScope = scopeRef.current;
     const expectedRevision = validRevision(workspace?.revision);
-    setOperation({ title: ui`${item.code} 移至${title}`, fields: [{ key: 'note', label: '备注', type: 'textarea', required: false }], initialValues: { note: '' }, submitLabel: '确认移动',
+    setOperation({ requiredPerm: 'plan', title: ui`${item.code} 移至${title}`, fields: [{ key: 'note', label: '备注', type: 'textarea', required: false }], initialValues: { note: '' }, submitLabel: '确认移动',
       submit: async values => {
         if (busyRef.current) throw new Error('正在处理其他操作，请稍候重试');
         if (opEpochRef.current !== moveEpoch || scopeRef.current !== expectedScope) {
@@ -689,7 +703,7 @@ export function ProductionPage() {
       {key:'status',header:'状态',width:'100px',render:item=>{const r=prodIndex.factByProductionId.get(item.id)?.intakes?.at(-1),itemNok=prodIndex.nokByProductionId.get(item.id),itemAwaiting=prodIndex.awaitingBusinessByProductionId.get(item.id),conditional=prodIndex.conditionalQcByProductionId.get(item.id);return <Pill tone={itemNok?'bad':itemAwaiting||conditional||r?.status==='rejected'?'warn':'neutral'}>{uiText(itemNok?'QC NOK':itemAwaiting?'待业务确认':conditional?conditional.state==='awaiting_business'?'待业务确认':'QC 有保留':r?.status==='pending'?'承接待确认':r?.status==='rejected'?'承接已退回':'承接已确认')}</Pill>;}},
     ]}/></Card>}</>}
     <Drawer open={!!selected} onClose={() => { if (!busy && !busyRef.current) unsaved.guard(() => closeProduction()); }} title={selected ? selected.code : uiText('生产单')} preserveTitle sub={selected?.name} preserveSub size="lg"
-      footer={<><Button disabled={busy} data-ai-sensitive="false" onClick={() => selected && go('orders/detail', selected.orderId, { orderLineId: selected.lineId, productionId: selected.id })}>{uiText("打开关联订单")}</Button>{canPlan&&<Button variant={releasePrimary||nok||awaitingBusiness?undefined:"primary"} loading={busy} disabled={busy || workspaceLocked} data-ai-sensitive="true" onClick={async () => {
+      footer={<>{canOrders&&<Button disabled={busy} data-ai-sensitive="false" onClick={() => selected && go('orders/detail', selected.orderId, { orderLineId: selected.lineId, productionId: selected.id })}>{uiText("打开关联订单")}</Button>}{canPlan&&<Button variant={releasePrimary||nok||awaitingBusiness?undefined:"primary"} loading={busy} disabled={busy || workspaceLocked} data-ai-sensitive="true" onClick={async () => {
         if (!selected || busy || busyRef.current || workspaceLocked) return;
         if (!fact?.completion && !fact?.hold && (draft.pct === '' || !Number.isFinite(draft.pct) || draft.pct < 0 || draft.pct > 100)) { setFailure(uiText('请填写 0 到 100 之间的生产进度')); return; }
         const epoch = opEpochRef.current;
@@ -715,9 +729,9 @@ export function ProductionPage() {
         }
       }}>{uiText(intake||fact?.completion||fact?.hold?"保存计划与跟进":"保存进度")}</Button>}</>}>
       <div className="mist-col" data-module-detail>{failure && <Banner tone="bad" title={uiText("保存失败")} preserveText>{uiText(failure)}</Banner>}
-      {nok&&<Banner variant="notice" tone="bad" title={uiText(nok.kind==='sample'?"样品 QC NOK":nok.kind==='patrol'?"巡检 QC NOK":"生产 QC NOK")} actions={<Button onClick={()=>go('qc-workbench',nok.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:nok.kind})}>{uiText("查看 QC 结论")}</Button>}>{nok.code}{` · ${uiText("待复验与业务确认")}`}</Banner>}
-      {!nok&&awaitingBusiness&&<Banner variant="notice" tone="warn" title={uiText("复验已回传 · 待业务确认继续")} actions={<>{canRelease&&<Button onClick={()=>setQcReviewTaskId(awaitingBusiness.id)}>{uiText("查看报告并继续")}</Button>}<Button onClick={()=>go('qc-workbench',awaitingBusiness.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:awaitingBusiness.kind})}>{uiText("查看 QC 结论")}</Button></>}>{awaitingBusiness.code}{` · ${uiText(conditionalQc?.id===awaitingBusiness.id?'QC 有保留':'待业务确认继续')}`}</Banner>}
-      {!nok&&!awaitingBusiness&&conditionalQc&&<Banner variant="notice" tone="warn" title={uiText(conditionalQc.kind==='patrol'?"巡检 QC 有保留":"生产 QC 有保留")} actions={<Button onClick={()=>go('qc-workbench',conditionalQc.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:conditionalQc.kind})}>{uiText("查看 QC 结论")}</Button>}>{conditionalQc.code}{` · ${uiText('已由业务处理')}`}</Banner>}
+      {nok&&<Banner variant="notice" tone="bad" title={uiText(nok.kind==='sample'?"样品 QC NOK":nok.kind==='patrol'?"巡检 QC NOK":"生产 QC NOK")} actions={canQc?<Button onClick={()=>go('qc-workbench',nok.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:nok.kind})}>{uiText("查看 QC 结论")}</Button>:undefined}>{nok.code}{` · ${uiText("待复验与业务确认")}`}</Banner>}
+      {!nok&&awaitingBusiness&&<Banner variant="notice" tone="warn" title={uiText("复验已回传 · 待业务确认继续")} actions={(canRelease||canQc)?<>{canRelease&&<Button onClick={()=>setQcReviewTaskId(awaitingBusiness.id)}>{uiText("查看报告并继续")}</Button>}{canQc&&<Button onClick={()=>go('qc-workbench',awaitingBusiness.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:awaitingBusiness.kind})}>{uiText("查看 QC 结论")}</Button>}</>:undefined}>{awaitingBusiness.code}{` · ${uiText(conditionalQc?.id===awaitingBusiness.id?'QC 有保留':'待业务确认继续')}`}</Banner>}
+      {!nok&&!awaitingBusiness&&conditionalQc&&<Banner variant="notice" tone="warn" title={uiText(conditionalQc.kind==='patrol'?"巡检 QC 有保留":"生产 QC 有保留")} actions={canQc?<Button onClick={()=>go('qc-workbench',conditionalQc.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:conditionalQc.kind})}>{uiText("查看 QC 结论")}</Button>:undefined}>{conditionalQc.code}{` · ${uiText('已由业务处理')}`}</Banner>}
       {fact?.hold&&<Banner variant="status" tone="warn" title={uiText("生产已异常暂停")} preserveText>{interfaceLocale()==='en-US'?`${uiText(PRODUCTION_HOLD_CATEGORIES[fact.hold.category])}: ${fact.hold.reason} (${fact.hold.actor} · ${safeBusinessDate(fact.hold.at)})`:`${uiText(PRODUCTION_HOLD_CATEGORIES[fact.hold.category])}：${fact.hold.reason}（${fact.hold.actor} · ${safeBusinessDate(fact.hold.at)}）`}</Banner>}
       {!nok&&!awaitingBusiness&&!conditionalQc&&!fact?.hold&&fact?.release&&fact?.completion&&!selectedQcPassed&&canQc&&<Banner variant="status" tone="accent" title={uiText('已登记完工 · 待完成尾期 QC')} actions={<Button size="sm" icon={BadgeCheck} iconRight={ArrowRight} onClick={()=>go('qc-workbench',pendingProdQc?.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:'production'})}>{uiText('进入尾期 QC')}</Button>} />}
       {!nok&&!awaitingBusiness&&!fact?.hold&&fact?.release&&fact?.completion&&selectedQcPassed&&!selectedInternal&&canShipments&&selectedOrder&&(!selectedOrderLine||lineShipping(state,selectedOrderLine).departed<selectedOrderLine.qty)&&<Banner variant="status" tone="ok" title={uiText(selectedDomestic?'已完工且 QC 放行 · 可安排发货':'已完工且 QC 放行 · 可排入出运')} actions={<>{!selectedDomestic&&<Button size="sm" icon={CalendarClock} iconRight={ArrowRight} onClick={()=>go('shipments',undefined,{section:'plans',customerId:selectedOrder.customerId,orderLineId:selected!.lineId,productionId:selected!.id})}>{uiText('排入出运计划')}</Button>}<Button size="sm" variant={selectedDomestic?undefined:'quiet'} icon={Ship} onClick={()=>go('shipments',undefined,{section:'order:'+selectedOrder.id,customerId:selectedOrder.customerId,orderLineId:selected!.lineId,productionId:selected!.id})}>{uiText(selectedDomestic?'安排国内发货':'发起正式出运')}</Button></>} />}
@@ -753,7 +767,7 @@ export function ProductionPage() {
     <ModuleEditorDialog spec={operation} onClose={()=>setOperation(null)}/>
     <ModuleEditorDialog spec={quickDialog} onClose={()=>setQuickDialog(null)}/>
     {acceptSpec&&<AcceptCompletionDialog key={JSON.stringify([curSessionKey,curUserId,curWorkspaceId,acceptSpec.productionId])} productionId={acceptSpec.productionId} expectedRevision={acceptSpec.expectedRevision} onSubmit={(payload,expectedRevision)=>runDrawerOperation({type:'fulfillment.production.acceptCompletion',payload},expectedRevision,{productionId:payload.productionId})} onClose={()=>setAcceptSpec(null)}/>}
-    {qcReviewTask&&<ProductionQcReviewDialog task={qcReviewTask} state={state} workspaceId={workspace?.id} revision={workspace?.revision} canBusiness={canRelease} onClose={()=>setQcReviewTaskId(null)} onOpenWorkbench={()=>go('qc-workbench',qcReviewTask.id,{productionId:selected?.id,orderLineId:selected?.lineId,section:qcReviewTask.kind})} />}
+    {qcReviewTask&&<ProductionQcReviewDialog task={qcReviewTask} state={state} workspaceId={workspace?.id} revision={workspace?.revision} canBusiness={canRelease} onClose={()=>setQcReviewTaskId(null)} onOpenWorkbench={canQc?()=>go('qc-workbench',qcReviewTask.id,{productionId:selected?.id,orderLineId:selected?.lineId,section:qcReviewTask.kind}):undefined} />}
     {unsaved.dialog}
   </MistPage>;
 }
@@ -765,6 +779,7 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onSubmit, onCl
   onClose: () => void;
 }) {
   const session = useMistSession();
+  const canRelease = session.hasPermission('orders:write');
   const { workspace, saving, pending } = useMistWorkspace(), toast = useToast();
   const scopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', workspace?.id ?? '', productionId]);
   const [note, setNote] = React.useState('');
@@ -805,13 +820,19 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onSubmit, onCl
     setBusy(false);
     setError('');
   }, [scopeKey]);
-  const disabled = busy || uploading || saving || !!pending;
+  const disabled = busy || uploading || saving || !!pending || !canRelease;
+  React.useEffect(() => {
+    if (!canRelease && !busy && !lockRef.current && !uploading) {
+      unsavedReleaseRef.current();
+      onClose();
+    }
+  }, [canRelease, busy, uploading, onClose]);
   const requestClose = () => {
     if (busy || lockRef.current || uploading) return;
     unsaved.guard(onClose);
   };
   const submit = async () => {
-    if (disabled || lockRef.current) return;
+    if (disabled || lockRef.current || !canRelease) return;
     const trimmed = note.trim();
     if (!trimmed) { setError('请填写客户确认依据'); return; }
     const submitScope = activeScopeRef.current;
@@ -868,7 +889,7 @@ const QC_RESULT_TONE:Record<MistQc['result'],Tone>={pass:'ok',conditional:'warn'
 const qcDecisionFingerprint=(task:FulfillmentQcTask)=>stableJson({source:task.source,domain:task.domain,kind:task.kind,sampleId:task.sampleId,state:task.state,reportIds:task.reportIds,confirmation:task.businessConfirmation||null,continued:task.businessContinued||null,dispositions:task.dispositions||[]});
 
 function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusiness, onClose, onOpenWorkbench }: {
-  task: FulfillmentQcTask; state: MistState; workspaceId?: string; revision?: number; canBusiness: boolean; onClose: () => void; onOpenWorkbench: () => void;
+  task: FulfillmentQcTask; state: MistState; workspaceId?: string; revision?: number; canBusiness: boolean; onClose: () => void; onOpenWorkbench?: () => void;
 }) {
   const { run, saving, pending } = useMistWorkspace(), toast = useToast();
   const [confirmResult, setConfirmResult] = React.useState<'approved' | 'rejected'>('approved');
@@ -908,7 +929,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
   const dirty = !pendingConfirm && (confirmNote.trim() !== '' || continueNote.trim() !== '');
   const unsaved = useUnsavedGuard({ dirty });
   const requestClose = () => { if (!lockedClose) unsaved.guard(onClose); };
-  const requestOpenWorkbench = () => { if (!lockedClose) unsaved.guard(onOpenWorkbench); };
+  const requestOpenWorkbench = () => { if (!lockedClose && onOpenWorkbench) unsaved.guard(onOpenWorkbench); };
   const runChecked = (command: Parameters<typeof run>[0]) => {
     const current = state.fulfillment.qcTasks.find(row => row.id === task.id);
     if (!current || !workspaceId || baseline.current.workspaceId !== workspaceId || qcDecisionFingerprint(current) !== baseline.current.fingerprint) {
@@ -991,7 +1012,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
     }
   }, [pendingConfirm, currentTaskFp, task, workspaceId]);
   return <><Dialog open title={ui`${task.code} · QC 报告与处理`} preserveTitle onClose={requestClose} width={720}
-    footer={<><Button disabled={lockedClose} onClick={requestOpenWorkbench}>{uiText('前往 QC 工作台')}</Button><span className="mist-spacer" /><Button disabled={lockedClose} onClick={requestClose}>{uiText('关闭')}</Button></>}>
+    footer={<>{onOpenWorkbench && <Button disabled={lockedClose} onClick={requestOpenWorkbench}>{uiText('前往 QC 工作台')}</Button>}<span className="mist-spacer" /><Button disabled={lockedClose} onClick={requestClose}>{uiText('关闭')}</Button></>}>
     <div className="mist-col" style={{ gap: 14 }} data-inline-qc-dialog={task.id}>
       {error && <Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(error)}</Banner>}
       {pendingConfirm && <Banner variant="status" tone="neutral" title={uiText('正在等待最新确认记录刷新')} />}

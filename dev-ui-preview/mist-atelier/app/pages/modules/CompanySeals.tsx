@@ -159,6 +159,19 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     }
     return receipt;
   };
+  React.useEffect(() => {
+    if (!canManage && !busyRef.current) {
+      if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
+      draftRevisionRef.current = null;
+      disableRevisionRef.current = null;
+      setInitialDraftSnapshot(null);
+      setInitialDisableSnapshot(null);
+      setDraft(null);
+      setDisable(null);
+      setReason('');
+      setFailure('');
+    }
+  }, [canManage]);
   if (!state) return null;
   // 与负责人选择同一份公司名册（含公司库创建人），只能从在册成员中指定用印人。
   const seals = sealsOf(state), uses = sealUsesOf(state), members = workspaceMembers(workspace.workspace, state, session?.user);
@@ -219,19 +232,6 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     if (inFlight || busyRef.current) return;
     unsaved.guard(closeDisableNow);
   };
-  React.useEffect(() => {
-    if (!canManage && !busyRef.current) {
-      if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
-      draftRevisionRef.current = null;
-      disableRevisionRef.current = null;
-      setInitialDraftSnapshot(null);
-      setInitialDisableSnapshot(null);
-      setDraft(null);
-      setDisable(null);
-      setReason('');
-      setFailure('');
-    }
-  }, [canManage]);
   const upload = async (files: File[]) => {
     const file = files[0]; if (!canManage || !file || !draft || busyRef.current || busy) return;
     if (draft.id) { setFailure('更换印章图片请停用原章后新建'); return; }

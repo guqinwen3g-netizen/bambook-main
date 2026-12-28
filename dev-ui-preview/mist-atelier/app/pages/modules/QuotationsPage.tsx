@@ -260,15 +260,15 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     }
   }, [pageFilterKey, page, pages]);
   const selected = rows.find(q => q.id === picked) || (picked ? domainRows.find(q => q.id === picked) : undefined);
-  const can = session.hasPermission('quotations:write'), canOrder = session.hasPermission('orders:write'), canApprove = session.hasPermission('quotations:approve'), me = session.user?.id || '';
+  const can = session.hasPermission('quotations:write'), canOrder = session.hasPermission('orders:write'), canConvert = canOrder && session.hasPermission('quotations:convert'), canApprove = session.hasPermission('quotations:approve'), me = session.user?.id || '';
   React.useEffect(() => {
     if (!dialog) return;
     const allowed = dialog.requiredPerm === 'approve' ? canApprove : dialog.requiredPerm === 'order' ? canOrder : can;
     if (!allowed) setDialog(null);
   }, [dialog, can, canApprove, canOrder, setDialog]);
   React.useEffect(() => {
-    if (!canOrder && convertState) setConvertState(null);
-  }, [canOrder, convertState, setConvertState]);
+    if (!canConvert && convertState) setConvertState(null);
+  }, [canConvert, convertState, setConvertState]);
   const locked = saving || !!pending;
   const pick = (q: MarketQuotation) => { setPicked(q.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, q.id, target, { keepScroll: true }); };
   const changeDomain = (value: QuoteDomain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: activeWorkspace?.id }); setStageFilter('all'); setPicked(null); };
@@ -317,9 +317,9 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   };
   const checkedLines = (v: Record<string, unknown>) => Object.keys(v).filter(k => k.startsWith('line:') && v[k]).map(k => k.slice(5));
   const liveConvertQuotation = convertState ? (quoteIndex.quotationById.get(convertState.quotation.id) ?? convertState.quotation) : null;
-  const convertDialog = <QuotationConvertDialog quotation={liveConvertQuotation} openedRevision={convertState?.revision} currentRevision={renderedRevision} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} canOrder={canOrder} uploadFile={uploadFile} onClose={() => setConvertState(null)} onSubmit={async (payload, release, expectedRevision) => { const r = await runWithRevision({ type: 'market.quotation.convert', payload }, expectedRevision); release(); setConvertState(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
-  const skipSpec = (q: MarketQuotation, expectedRevision = renderedRevision): ModuleEditorSpec & { requiredPerm: 'order' } => ({
-    requiredPerm: 'order',
+  const convertDialog = <QuotationConvertDialog quotation={liveConvertQuotation} openedRevision={convertState?.revision} currentRevision={renderedRevision} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} canOrder={canConvert} uploadFile={uploadFile} onClose={() => setConvertState(null)} onSubmit={async (payload, release, expectedRevision) => { const r = await runWithRevision({ type: 'market.quotation.convert', payload }, expectedRevision); release(); setConvertState(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
+  const skipSpec = (q: MarketQuotation, expectedRevision = renderedRevision): ModuleEditorSpec & { requiredPerm: 'write' } => ({
+    requiredPerm: 'write',
     title: `${q.code} 条目标记不再转`, submitLabel: '标记不再转',
     description: '标记后这些条目不能再转单。',
     initialValues: { reason: '', ...Object.fromEntries(quotationPendingLines(q).map(l => ['line:' + l.id, false])) },
@@ -373,7 +373,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报价")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={FileText} title={ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报价`} preserveTitle description={uiText(domain === 'fabric' ? '面料报价按 米 / 码 / 公斤 计价，从数字档案的面料或面料开发版本选择条目。' : '成衣报价按 件 / 套 计价，从数字档案或准确开发版本选择条目。')} action={can ? <Button icon={Plus} onClick={onCreate}>{uiText("新建报价")}</Button> : undefined} />;
   const detail = selected && state
-    ? <QuotationDetail q={selected} state={state} canMaintainCompany={activeWorkspace?.access?.canManageCompany ?? activeWorkspace?.access?.role !== 'member'} all={all} day={day} me={me} can={can} canOrder={canOrder} canApprove={canApprove} locked={locked} customer={customerName(selected.customerId)}
+    ? <QuotationDetail q={selected} state={state} canMaintainCompany={activeWorkspace?.access?.canManageCompany ?? activeWorkspace?.access?.role !== 'member'} all={all} day={day} me={me} can={can} canOrder={canOrder} canConvert={canConvert} canApprove={canApprove} locked={locked} customer={customerName(selected.customerId)}
         onEdit={() => onEdit(selected)} onRevise={() => onRevise(selected)} onSubmit={() => void act(() => runWithRevision({ type: 'market.quotation.submit', payload: { id: selected.id } }, renderedRevision))}
         onDecide={d => setDialog(decideSpec(selected, d, renderedRevision))} onVoid={() => { const q = selected, rev = renderedRevision; setDialog({ title: '作废报价草稿', submitLabel: '确认作废', submitVariant: 'danger', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: values => runWithRevision({ type: 'market.quotation.void', payload: { id: q.id, reason: String(values.reason || '').trim() } }, rev) }); }} onStatus={s => setDialog(evidenceSpec(selected, s, renderedRevision))} onConvert={() => setConvertState({ quotation: selected, revision: renderedRevision })} onSkip={() => setDialog(skipSpec(selected, renderedRevision))} onDocument={draft => generateDocument(selected, draft, renderedRevision)} onDownloadDocument={downloadDocument} onPrintDocument={printDocument}
         onExport={() => exportQuote(selected)} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !can || selected.status !== 'Draft' || selected.approval?.status === 'pending')} history={history(selected.id)} />
@@ -766,8 +766,8 @@ export function QuotationConvertDialog({
   );
 }
 
-function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canOrder, canApprove, locked, customer, onEdit, onRevise, onSubmit, onDecide, onVoid, onStatus, onConvert, onSkip, onDocument, onDownloadDocument, onPrintDocument, onExport, onOpen, attachments, history }: {
-  q: MarketQuotation; state: MistState; canMaintainCompany: boolean; all: MarketQuotation[]; day: string; me: string; can: boolean; canOrder: boolean; canApprove: boolean; locked: boolean; customer: string;
+function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canOrder, canConvert, canApprove, locked, customer, onEdit, onRevise, onSubmit, onDecide, onVoid, onStatus, onConvert, onSkip, onDocument, onDownloadDocument, onPrintDocument, onExport, onOpen, attachments, history }: {
+  q: MarketQuotation; state: MistState; canMaintainCompany: boolean; all: MarketQuotation[]; day: string; me: string; can: boolean; canOrder: boolean; canConvert: boolean; canApprove: boolean; locked: boolean; customer: string;
   onEdit: () => void; onRevise: () => void; onSubmit: () => void; onDecide: (d: 'approved' | 'rejected') => void; onVoid: () => void; onStatus: (s: MarketQuotation['status']) => void; onConvert: () => void; onSkip: () => void; onExport: () => void;
   onDocument: (draft: boolean) => void; onDownloadDocument: (fileId: string) => void; onPrintDocument: (fileId: string) => void;
   onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode;
@@ -785,7 +785,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const pending = quotationPendingLines(q), started = quotationConversionStarted(q), orders = quotationConvertedOrders(q, state.orders);
   const blockers = stage === 'accepted' ? quotationConversionBlockers(state, { lines: pending }) : [];
   const allBlocked = blockers.length > 0 && blockers.length >= pending.length;
-  const convertReason = !canOrder ? '没有订单写权限' : next ? `已有新版本 ${next.code}，请基于最新版本转订单` : allBlocked ? `${quotationConversionBlockerText(blockers[0])}${blockers.length > 1 ? `，另有 ${blockers.length - 1} 个条目同样未认可` : ''}` : false;
+  const convertReason = !canOrder ? '没有订单写权限' : !canConvert ? '没有报价转订单权限' : next ? `已有新版本 ${next.code}，请基于最新版本转订单` : allBlocked ? `${quotationConversionBlockerText(blockers[0])}${blockers.length > 1 ? `，另有 ${blockers.length - 1} 个条目同样未认可` : ''}` : false;
   const decideReason = !canApprove ? '没有审批权限' : !reviewer ? '仅本次指定的业务审批人可决定，可在审批中心处理' : false;
   const docBase = writeReason || quotationDocumentBlocker({ issuer: state.settings.companyProfile, customerFound: state.customers.some(c => c.id === q.customerId), lineCount: q.lines.length }) || false;
   /** 缺公司抬头时给出维护入口：所有者直达设置，成员说明由所有者维护；不改变生成门禁。 */
@@ -833,7 +833,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       { label: '客户未接受', icon: ThumbsDown, onClick: () => onStatus('Rejected'), reason: writeReason, hidden: stage !== 'sent' },
       { label: '标记已失效', icon: TimerOff, onClick: () => onStatus('Expired'), reason: writeReason || (!expired ? `有效期至 ${q.validUntil}，到期后才能标记` : false), hidden: stage !== 'sent' },
       { label: started ? '转剩余条目' : '核对并转订单', icon: ShoppingBag, onClick: onConvert, primary: true, reason: convertReason, hidden: stage !== 'accepted', guideKey: 'quotations.convert', guideLabel: started ? '转剩余条目' : '核对并转订单' },
-      { label: '标记条目不再转', icon: Ban, onClick: onSkip, reason: !canOrder ? '没有订单写权限' : false, hidden: stage !== 'accepted' },
+      { label: '标记条目不再转', icon: Ban, onClick: onSkip, reason: writeReason, hidden: stage !== 'accepted' },
       ...orders.map((order, index) => ({ label: orders.length > 1 ? `打开订单 ${order.code || order.id}` : '打开订单', icon: ShoppingBag, onClick: () => onOpen('orders/detail', order.id), primary: stage === 'converted' && index === 0 })),
       { label: '新建版本', icon: CopyPlus, onClick: onRevise, reason: reviseReason, hidden: stage === 'draft' || stage === 'pending' || stage === 'converted' },
       { label: '生成正式报价单', icon: FileText, onClick: () => onDocument(false), reason: formalDocReason, sensitive: true },

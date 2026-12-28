@@ -135,11 +135,18 @@ function validateLines(root:MistState,order:GovernedOrder,lines:OrderGovernanceL
 function assertClosureQuantities(root:MistState,orderId:string,lines:OrderGovernanceLine[]){
  for(const line of root.orderLines.filter(l=>l.orderId===orderId) as ClosableLine[]){if(!line.closure||line.closure.status==='rejected')continue;const next=lines.find(l=>l.id===line.id);if(!next||next.qty!==line.qty||next.unit!==line.unit||stableJson(next.breakdown||null)!==stableJson((line as ClosableLine&{breakdown?:unknown}).breakdown||null))fail(`条目「${line.style} · ${line.name}」${line.closure.status==='closed'?'已结案':'结案审批中'}，不能再改数量`,'PRECONDITION');}
 }
+/** 仅当补发单条目来源与原批准订单条目完全一致时，豁免原产品已归档或原开发版本已留档阻断（仍保留存在性与归属校验）。 */
+function isReplacementOriginSource(root:MistState,order:GovernedOrder,source:{sourceDevId?:string;sourceVersionId?:string;sourceProductId?:string}):boolean{
+ if(!order.replacementSource)return false;
+ const origin=root.orderLines.find(l=>l.id===order.replacementSource!.sourceLineId&&l.orderId===order.replacementSource!.sourceOrderId) as (MistOrderLine&OrderGovernanceLine)|undefined;
+ if(!origin)return false;
+ return JSON.stringify(normalizeOrderLineSource(origin))===JSON.stringify(normalizeOrderLineSource(source));
+}
 /** BB-ORD-2：保存草稿时校验新写入或改动过的来源；未改动的历史来源原样保留（历史订单只读兼容）。 */
 function checkLineSources(root:MistState,order:GovernedOrder,lines:OrderGovernanceLine[],internal:boolean){
  const key=(v:{sourceDevId?:string;sourceVersionId?:string;sourceProductId?:string})=>JSON.stringify(normalizeOrderLineSource(v));
  return lines.map(line=>{const {sourceDevId,sourceVersionId,sourceProductId,...rest}=line,source=normalizeOrderLineSource({sourceDevId,sourceVersionId,sourceProductId}),existing=root.orderLines.find(l=>l.id===line.id&&l.orderId===order.id) as (MistOrderLine&OrderGovernanceLine)|undefined;
-  if(!existing||key(existing)!==key(source))assertOrderLineSource(root,{type:order.type,customerId:order.customerId,internal},source,line.name);
+  if(!existing||key(existing)!==key(source))assertOrderLineSource(root,{type:order.type,customerId:order.customerId,internal,allowArchivedForReplacement:isReplacementOriginSource(root,order,source)},source,line.name);
   return {...rest,...source};});
 }
 function snapshot(root:MistState,order:GovernedOrder,proposal?:OrderGovernanceProposal):OrderGovernanceSnapshot{const orderDate=proposal?proposal.orderPatch.orderDate:order.orderDate;return{orderId:order.id,code:order.code,type:order.type,customerId:order.customerId,customer:order.customer,season:proposal?.orderPatch.season??order.season,currency:proposal?.orderPatch.currency??order.currency,due:proposal?.orderPatch.due??order.due,...(orderDate?{orderDate}:{}),contract:structuredClone(proposal?.contract||governance(order).contract),lines:structuredClone(proposal?.lines||root.orderLines.filter(l=>l.orderId===order.id).map(snapshotLine))};}
@@ -304,7 +311,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
   const proposal=g.status==='approved'?g.changeDraft:undefined,s=snapshot(root,order,proposal);validateSubmission(root,s,context,!proposal);
   // BB-ORD-2：主单提交审批时再核一次全部条目来源仍有效（版本未撤销认可 / 未归档，产品档案仍有效）
   if(proposal)assertOrderChangeAllowed(root,order,s.lines,s.currency,s.contract.paymentMethod);
-  if(!proposal)for(const line of s.lines)assertOrderLineSource(root,{type:order.type,customerId:order.customerId,internal:s.contract.kind==='internal'},line,line.name);const eligible=reviewers(context,order.type);if(!context.actorId||!eligible.length)fail('尚未配置当前业务域的有效订单审批负责人','PRECONDITION');
+  if(!proposal)for(const line of s.lines)assertOrderLineSource(root,{type:order.type,customerId:order.customerId,internal:s.contract.kind==='internal',allowArchivedForReplacement:isReplacementOriginSource(root,order,line)},line,line.name);const eligible=reviewers(context,order.type);if(!context.actorId||!eligible.length)fail('尚未配置当前业务域的有效订单审批负责人','PRECONDITION');
   const suppliedSource=context.authority?.orderMainApprovalSources?.[order.type],source=suppliedSource===undefined?undefined:parseOrderMainApprovalSource(suppliedSource,{requesterId:context.actorId,businessLine:order.type});
   if(suppliedSource!==undefined&&!source)fail('订单审批归属不可核验','PRECONDITION');
   const round:OrderGovernanceRound={id:context.id(),kind:proposal?'change':'initial',status:'pending',requesterId:context.actorId,reviewerIds:eligible,...(source?{approvalSource:structuredClone(source)}:{}),submittedAt:context.now,snapshot:s,reason:proposal?.reason||''};g.rounds.push(round);if(proposal)proposal.status='pending';else{g.status='pending';order.state='待主单审批';order.tone='warn';}

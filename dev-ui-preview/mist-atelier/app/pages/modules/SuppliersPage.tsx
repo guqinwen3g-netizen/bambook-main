@@ -97,7 +97,7 @@ const supplierBankSource=(a?:NonNullable<MarketSupplier['bankAccounts']>[number]
 export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchProps) {
   const work=useMistWorkspace(),{ state, error, refresh, loading, saving, pending, workspace } = work, session = useMistSession(), { go, route } = useNav();
   const routeScope=useRouteScope(),live=React.useRef({work,session});React.useLayoutEffect(()=>{live.current={work,session};},[work,session]);
-  const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const [dialog, setDialog] = useRouteDraft<(ModuleEditorSpec & { requiredPerm?: 'write' | 'admin' | 'bank' }) | null>(null);
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
   const revLock = useRevisionLock(scopeKey, validRevision(workspace?.revision), () => {
     setDialog(null);
@@ -154,16 +154,25 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [rows, currentPage]);
   // P6：档案 / 认证 / 联系人需 suppliers:write（业务员即有）；评级与暂停 / 停用 / 恢复需 suppliers:admin。服务端同样校验。
   const can = session.hasPermission('suppliers:write'), canAdmin = session.hasPermission('suppliers:admin'), canContacts = can, canBank = session.hasPermission('invoices:write');
-  React.useEffect(() => { if (!can && !canAdmin && !canBank) setDialog(null); }, [can, canAdmin, canBank]);
+  const isDialogAllowed = (spec: (ModuleEditorSpec & { requiredPerm?: 'write' | 'admin' | 'bank' }) | null) => {
+    if (!spec) return false;
+    if (spec.requiredPerm === 'write') return can;
+    if (spec.requiredPerm === 'admin') return canAdmin;
+    if (spec.requiredPerm === 'bank') return canBank;
+    return can || canAdmin || canBank;
+  };
+  const allowedDialog = isDialogAllowed(dialog) ? dialog : null;
+  React.useEffect(() => { if (dialog && !isDialogAllowed(dialog)) setDialog(null); }, [dialog, can, canAdmin, canBank, setDialog]);
   const canReadProcurement = session.canAccessView(View.Procurement);
   const canReadPayables = session.canAccessView(View.PaymentVouchers);
   const unavailable=loading||!state,locked = unavailable || saving || !!pending;
   const pick = (s: MarketSupplier) => { setPicked(s.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, s.id, target, { keepScroll: true }); };
   const typeOptions = (current = '') => [...SUPPLIER_TYPES, ...(current && !(SUPPLIER_TYPES as readonly string[]).includes(current) ? [current] : [])].map(t => ({ value: t, label: t }));
   const productionWhen = (s?:MarketSupplier) => ({key:'type',values:typeOptions(s?.type).map(t=>t.value).filter(t=>t!=='服务商')});
-  const profileSpec = (s?: MarketSupplier): ModuleEditorSpec => {
+  const profileSpec = (s?: MarketSupplier): ModuleEditorSpec & { requiredPerm: 'write' } => {
     const source=s?supplierProfileSource(s):'',workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
     return {
+    requiredPerm: 'write',
     title: s ? `编辑供应商 ${s.name}` : '新增供应商', submitLabel: '保存',
     initialValues: { ...(s ? { code: s.code, name: s.name, type: s.type, country: s.country, defaultCurrency: s.defaultCurrency || '', address: s.address, capabilities: s.capabilities, capacity: s.capacity, capacityUnit: s.capacityUnit, leadDays: s.leadDays, note: s.note, serviceAddress: s.address, serviceCapabilities: s.capabilities } : { name: '', type: '', country: '', defaultCurrency: '', address: '', capabilities: '', capacity: '', capacityUnit: '', leadDays: '', note: '', serviceAddress: '', serviceCapabilities: '' }), ...Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => ['handler:' + g, s?.handlers?.[g]?.id || ''])) },
     sections: [{ id: 'id', label: '身份', fields: ['code', 'name', 'type', 'country', 'address', 'serviceAddress'] }, { id: 'cap', label: '业务信息', fields: ['defaultCurrency', 'serviceCapabilities', 'capabilities', 'capacity', 'capacityUnit', 'leadDays', 'note'] }, { id: 'handlers', label: '经手人', fields: MIST_BUSINESS_GROUPS.map(g => 'handler:' + g) }],
@@ -190,9 +199,10 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       const id=String((r.result as{id?:string}).id||'');if(!s&&id&&routeScope.isCurrent()&&revLock.isCurrent(snap.scope,snap.epoch)&&live.current.work.workspace?.id===workspaceId&&live.current.session.user?.id===actorId){setPicked(id);go('suppliers',id);}
     },
   };};
-  const certSpec = (s: MarketSupplier, c?: SupplierCertificate,remove=false): ModuleEditorSpec => {
+  const certSpec = (s: MarketSupplier, c?: SupplierCertificate,remove=false): ModuleEditorSpec & { requiredPerm: 'write' } => {
     const source=c?supplierCertificateSource(c):'',identity=supplierIdentitySource(s),workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
     return {
+      requiredPerm: 'write',
       title:remove?`删除认证 ${c?.name}`:c?`更新认证 ${c.name}`:`登记 ${s.name} 的认证`,submitLabel:remove?'删除':'保存',submitVariant:remove?'danger':undefined,description:remove?'仅限登记错误；过期认证请保留。':undefined,
       initialValues:remove?{}:c?{name:c.name,number:c.number,issuer:c.issuer,validUntil:c.validUntil,files:(c.fileIds||[]).join(',')}:{name:'',number:'',issuer:'',validUntil:'',files:''},
       fields:remove?[]:[{key:'name',label:'认证名称',type:'choice',options:CERTIFICATES,required:true},{key:'number',label:'证书编号'},{key:'issuer',label:'发证机构'},{key:'validUntil',label:'有效期至',type:'date',required:true},{key:'files',label:'证书扫描件',type:'files'}],
@@ -206,10 +216,10 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     };
   };
   // 收款账户：财务登记；更换须写明核实方式（按合同或既有记录中的电话回拨、盖章变更函），原账户保留为已替换。
-  const bankSpec = (s: MarketSupplier, currency = 'CNY'): ModuleEditorSpec => {
+  const bankSpec = (s: MarketSupplier, currency = 'CNY'): ModuleEditorSpec & { requiredPerm: 'bank' } => {
     const current = s.bankAccounts?.find(a => a.state === 'active' && a.currency === currency);
     const sources=new Map((s.bankAccounts||[]).filter(a=>a.state==='active').map(a=>[a.currency,supplierBankSource(a)])),identity=supplierIdentitySource(s),workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
-    return { title: current ? `变更 ${s.name} 的收款账户` : `登记 ${s.name} 的收款账户`, submitLabel: '保存',
+    return { requiredPerm: 'bank', title: current ? `变更 ${s.name} 的收款账户` : `登记 ${s.name} 的收款账户`, submitLabel: '保存',
       description: current ? '变更后，按原账户提交的付款申请需撤回重新审批。' : undefined,
       initialValues: { currency, accountName: current?.accountName || s.name, bankName: '', accountNo: '', swift: '', verification: '' },
       fields: [{ key: 'currency', label: '币种', type: 'select', required: true, options: CURRENCIES.map(c => ({ value: c.value, label: c.label })) }, { key: 'accountName', label: '账户名称', required: true }, { key: 'bankName', label: '开户行', required: true },
@@ -222,9 +232,10 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
         return runCheckedWithRevision(checked,{type:'market.supplier.bank.save',payload:{supplierId:s.id,currency:selectedCurrency,accountName:String(v.accountName??''),bankName:String(v.bankName??''),accountNo:String(v.accountNo??''),swift:String(v.swift??''),verification:String(v.verification??'')}},revision,snap);
       } };
   };
-  const bankDisableSpec = (s: MarketSupplier, a: NonNullable<MarketSupplier['bankAccounts']>[number]): ModuleEditorSpec => {
+  const bankDisableSpec = (s: MarketSupplier, a: NonNullable<MarketSupplier['bankAccounts']>[number]): ModuleEditorSpec & { requiredPerm: 'bank' } => {
     const original=supplierBankSource(a),identity=supplierIdentitySource(s),workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
     return {
+    requiredPerm: 'bank',
     title: `停用收款账户 ${a.currency} · 尾号 ${a.accountNo.slice(-4)}`, submitLabel: '停用', submitVariant: 'danger',
     description: '按该账户提交的付款申请需撤回，按新账户重新审批。', initialValues: { reason: '' },
     fields: [{ key: 'reason', label: '停用原因', type: 'textarea', required: true }],
@@ -236,28 +247,30 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       return runCheckedWithRevision(checked,{type:'market.supplier.bank.disable',payload:{supplierId:s.id,accountId:a.id,reason:String(v.reason??'')}},revision,snap);
     },
   };};
-  const deleteCertSpec = (s: MarketSupplier, c: SupplierCertificate): ModuleEditorSpec => certSpec(s,c,true);
-  const rateSpec = (s: MarketSupplier): ModuleEditorSpec => {
+  const deleteCertSpec = (s: MarketSupplier, c: SupplierCertificate): ModuleEditorSpec & { requiredPerm: 'write' } => certSpec(s,c,true);
+  const rateSpec = (s: MarketSupplier): ModuleEditorSpec & { requiredPerm: 'admin' } => {
     const snap = revLock.capture();
     return {
+    requiredPerm: 'admin',
     title: `评级 ${s.name}`, submitLabel: '保存评级', description: '每次评级单独记录，历史评级保留。',
     initialValues: { grade: supplierGrade(s)?.grade || 'B', period: '', note: (() => { const p = perf.get(s.id); return p ? [p.completed.length ? `准交 ${rate(p.onTime, p.completed.length)}（${p.onTime}/${p.completed.length} 单）` : '', p.receipts ? `来料无退货 ${rate(p.clean, p.receipts)}（${p.clean}/${p.receipts} 批）` : ''].filter(Boolean).join('；') : ''; })() },
     fields: [{ key: 'grade', label: '评级', type: 'select', required: true, options: SUPPLIER_GRADES.map(g => ({ value: g, label: g })) }, { key: 'period', label: '评级周期', required: true, hint: '例如 2026 Q3' }, { key: 'note', label: '评级依据', type: 'textarea', required: true, hint: '准交、品质、响应等事实依据' }],
     submit: v => runWithLock({ type: 'market.supplier.rate', payload: { supplierId: s.id, grade: String(v.grade) as typeof SUPPLIER_GRADES[number], period: String(v.period ?? ''), note: String(v.note ?? '') } }, snap),
   }; };
-  const statusSpec = (s: MarketSupplier, next: MarketSupplier['status']): ModuleEditorSpec => {
+  const statusSpec = (s: MarketSupplier, next: MarketSupplier['status']): ModuleEditorSpec & { requiredPerm: 'admin' } => {
     const snap = revLock.capture();
     const open = perf.get(s.id)?.open || [];
     const handover = open.length ? `在手业务 ${open.length} 单（${open.map(p => p.code).join('、')}）不受影响，将继续执行；如需转给其他供应商，打开该采购单使用“转给其他供应商”（仅限已批准、尚未收货的合同；已有收货的按实收结算后，剩余数量另行询价建单）。` : '当前没有在手业务。';
     return next === 'active'
-      ? { title: `恢复与 ${s.name} 的合作`, submitLabel: '恢复合作', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true, hint: '例如整改复核通过' }], submit: v => runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: 'active', reason: String(v.reason ?? '') } }, snap) }
-      : { title: `${next === 'paused' ? '暂停' : '停用'}供应商 ${s.name}`, submitLabel: next === 'paused' ? '暂停合作' : '停用', submitVariant: next === 'blocked' ? 'danger' : undefined, description: `生效后不能再为该供应商新建采购单或建档引用。${handover}`,
+      ? { requiredPerm: 'admin', title: `恢复与 ${s.name} 的合作`, submitLabel: '恢复合作', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true, hint: '例如整改复核通过' }], submit: v => runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: 'active', reason: String(v.reason ?? '') } }, snap) }
+      : { requiredPerm: 'admin', title: `${next === 'paused' ? '暂停' : '停用'}供应商 ${s.name}`, submitLabel: next === 'paused' ? '暂停合作' : '停用', submitVariant: next === 'blocked' ? 'danger' : undefined, description: `生效后不能再为该供应商新建采购单或建档引用。${handover}`,
           initialValues: { reason: '', effectiveDate: day }, fields: [{ key: 'reason', label: next === 'paused' ? '暂停原因' : '停用原因', type: 'textarea', required: true }, { key: 'effectiveDate', label: '生效日', type: 'date', required: true, hint: '不能早于今天' }],
           submit: v => runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: next, reason: String(v.reason ?? ''), effectiveDate: String(v.effectiveDate ?? '') } }, snap) };
   };
-  const contactSpec = (s: MarketSupplier, c?: MarketSupplier['contacts'][number],remove=false): ModuleEditorSpec => {
+  const contactSpec = (s: MarketSupplier, c?: MarketSupplier['contacts'][number],remove=false): ModuleEditorSpec & { requiredPerm: 'write' } => {
     const source=c?supplierContactSource(c):'',identity=supplierIdentitySource(s),primary=supplierPrimarySource(s),workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
     return {
+      requiredPerm: 'write',
       title:remove?`删除联系人 ${c?.name}`:c?`编辑联系人 ${c.name}`:`添加 ${s.name} 的联系人`,submitLabel:remove?'删除':'保存',submitVariant:remove?'danger':undefined,initialValues:remove?{}:c?{...c}:{name:'',role:'',email:'',phone:'',primary:!s.contacts.length},
       fields:remove?[]:[{key:'name',label:'联系人姓名',required:true},{key:'role',label:'岗位'},{key:'email',label:'邮箱'},{key:'phone',label:'电话'},{key:'primary',label:'主联系人',type:'checkbox'}],
       submit:async v=>{
@@ -302,7 +315,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       extra: alerts.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{alerts.map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}</div> : undefined,
     }} />;
   })() : null;
-  if (full.active && selected && state) return <><ListDetailPage backLabel="供应商管理" onBack={full.back}>{detail}</ListDetailPage><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} /></>;
+  if (full.active && selected && state) return <><ListDetailPage backLabel="供应商管理" onBack={full.back}>{detail}</ListDetailPage><ModuleEditorDialog spec={allowedDialog} onClose={() => setDialog(null)} /></>;
   return <><MistPage>
     <PageHeader eyebrow={uiText("客户与市场 · 供应商")} title={uiText("供应商管理")}
       actions={<>
@@ -328,7 +341,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.name}` : '供应商档案'} preserveDrawerTitle={!!selected} drawerSub={selected?.type}
       list={<Card><DataTable ariaLabel={uiText("供应商列表")} loading={loading} rows={pagedRows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} summary={summary} />
-  </MistPage><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} /></>;
+  </MistPage><ModuleEditorDialog spec={allowedDialog} onClose={() => setDialog(null)} /></>;
 }
 
 /** Correspondence with this supplier: messages linked to it or exchanged with its contacts, and a mailbox draft addressed to them. */

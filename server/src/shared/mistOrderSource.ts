@@ -4,7 +4,7 @@ import type { MistState, MistOrder } from './mistWorkspace';
 import {developmentDomain} from './mistDevelopmentDomain';
 
 export type OrderLineSource={sourceDevId?:string;sourceVersionId?:string;sourceProductId?:string};
-export type OrderSourceScope={type:MistOrder['type'];customerId:string;internal:boolean};
+export type OrderSourceScope={type:MistOrder['type'];customerId:string;internal:boolean;allowArchivedForReplacement?:boolean};
 const TYPE_LABEL:Record<MistOrder['type'],string>={garment:'成衣',fabric:'面料'};
 
 function fail(message:string):never{throw new MistCommandError('VALIDATION',message,422);}
@@ -22,7 +22,7 @@ export function orderLineSourceProblem(state:MistState,scope:OrderSourceScope,so
   if(s.sourceProductId){
     const product=(state.market?.products||[]).find(row=>row.id===s.sourceProductId);
     if(!product)return `${at}引用的产品档案不存在`;
-    if(product.status!=='active')return `${at}引用的产品档案已归档，不能用于新订单`;
+    if(product.status!=='active'&&!scope.allowArchivedForReplacement)return `${at}引用的产品档案已归档，不能用于新订单`;
     if(product.category!==scope.type)return `${at}引用的产品档案不是${TYPE_LABEL[scope.type]}，与订单类型不一致`;
     activeProduct=true;
     // 产品档案自带的开发来源只能原样携带，不能改写成其他开发案或版本
@@ -42,7 +42,7 @@ export function orderLineSourceProblem(state:MistState,scope:OrderSourceScope,so
   if(version.devId!==dev.id)return `${at}的来源版本 ${version.label} 不属于开发案 ${dev.code}`;
   // Result archiving freezes the development evidence; an active catalog product
   // continues to use that exact approved result. Direct development sourcing stays locked.
-  if(version.archivedAt&&!activeProduct)return `${at}的来源版本 ${dev.code} · ${version.label} 已归档，不能用于新订单`;
+  if(version.archivedAt&&!activeProduct&&!scope.allowArchivedForReplacement)return `${at}的来源版本 ${dev.code} · ${version.label} 已归档，不能用于新订单`;
   if(version.archivedAt&&(!version.qc||!['pass','conditional'].includes(version.qc.result)))return `${at}的来源版本尚未通过QC`;
   const latest=version.confirmations.at(-1);
   if(latest?.result!=='approved')return `${at}的来源版本 ${dev.code} · ${version.label} 尚未获得客户认可（${!latest?'尚无需求方确认':latest.result==='needs_adjustment'?'需求方要求调整':'需求方未认可'}）`;

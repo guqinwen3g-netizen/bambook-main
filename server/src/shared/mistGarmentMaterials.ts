@@ -4,6 +4,9 @@ import {developmentFactoryWorkBlocker} from './mistDevelopmentTaskLifecycle';
 import { MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistState, MistVersion, MistDev } from './mistWorkspace';
 import type {TrimCatalogProfile,TrimQuoteTerms} from './mistTrimCatalog';
+import {supplierUnavailableReason} from './mistSupplierStatus';
+import {relationHoldReason} from './mistRelationHold';
+import {mistBusinessDate as platformBusinessDate} from './mistBusinessClock';
 
 export type MaterialProvider='company'|'factory';
 export type MaterialColorMode='dtm'|'specified'|'contrast'|'unspecified';
@@ -57,7 +60,11 @@ function freezeCatalog(state:MistState,p:MarketProduct):FrozenTrimCatalog{
 function freezeOffer(state:MistState,p:MarketProduct,sourceId:string,ctx:MistContext):FrozenTrimOffer{
   if(!ctx.can?.('suppliers:read'))throw new MistCommandError('FORBIDDEN','没有供应商报价读取权限',403);
   const offer:ProductSource|undefined=p.sources?.find(s=>s.supplierId===sourceId),supplier=state.market.suppliers.find(s=>s.id===sourceId);
-  if(!supplier||supplier.status!=='active'||!offer?.quoteTerms)return fail('所选供应报价缺少有效来源、报价日期或计价单位','PRECONDITION');
+  if(!supplier||!offer?.quoteTerms)return fail('所选供应报价缺少有效来源、报价日期或计价单位','PRECONDITION');
+  const blocked=supplierUnavailableReason(supplier,platformBusinessDate(ctx.now));
+  if(blocked)return fail(blocked,'PRECONDITION');
+  const held=relationHoldReason(state,{supplierId:supplier.id});
+  if(held)return fail(held,'PRECONDITION');
   return {supplierId:supplier.id,supplierName:supplier.name,supplierCode:offer.supplierCode,price:offer.price,currency:offer.currency,moq:offer.moq,leadDays:offer.leadDays,terms:structuredClone(offer.quoteTerms)};
 }
 export function applyGarmentMaterial(state:MistState,command:GarmentMaterialCommand,ctx:MistContext){
@@ -128,7 +135,7 @@ export function materialReadKeys(state:MistState,command:{type:string;payload:un
   const keys=[['k:devs','i:'+p.devId,'k:closure'],['k:devs','i:'+p.devId,'k:billing'],['k:versions','i:'+p.versionId]];
   if(c.type==='development.material.add'){
     keys.push(['k:market','k:products','i:'+c.payload.productId]);
-    if(c.payload.offerSupplierId)keys.push(['k:market','k:suppliers','i:'+c.payload.offerSupplierId]);
+    if(c.payload.offerSupplierId)keys.push(['k:market','k:suppliers','i:'+c.payload.offerSupplierId],['k:market','k:relations']);
     const product=state.market?.products?.find(row=>row.id===c.payload.productId);
     if(product?.trimProfile?.manufacturerRelationId)keys.push(['k:market','k:relations','i:'+product.trimProfile.manufacturerRelationId]);
   }

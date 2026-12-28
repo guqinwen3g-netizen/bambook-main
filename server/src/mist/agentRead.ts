@@ -125,11 +125,11 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
     path: ['pendingReviews'],
     view: 'approvals',
     flatten: (state, actor) => {
-      const ceilingAllowsAdmin = !actor?.permissionCeiling
+      const ceilingAllowsSuperAdmin = !actor?.permissionCeiling
         || actor.permissionCeiling.includes('*')
         || actor.permissionCeiling.includes('users:admin');
-      const isAdminOrOwner = Boolean(
-        actor && ceilingAllowsAdmin && (hasScope(actor, 'users:admin') || actor.permissions?.includes('*')),
+      const isWildcardSuperAdmin = Boolean(
+        actor && ceilingAllowsSuperAdmin && actor.permissions?.includes('*'),
       );
       let reviewTasks: MistReviewTask[];
       const normalizedState = {
@@ -189,7 +189,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
           const task = actor ? projectReviewTask(state, rawTask, actor) : rawTask;
           const isReviewer = Boolean(actor && task.reviewerIds.includes(actor.userId) && hasScope(actor, task.requiredPermission as any));
           const isRequester = Boolean(actor && task.requesterId === actor.userId);
-          if (actor && !isReviewer && !isRequester && !isAdminOrOwner) return [];
+          if (actor && !isReviewer && !isRequester && !isWildcardSuperAdmin) return [];
           return [{
             id: task.id,
             kind: task.kind,

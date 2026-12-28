@@ -444,6 +444,15 @@ case'platform.fabricCost.material.save':{
  let norm:ReturnType<typeof normalizeFabricCostMaterialInput>;
  try{norm=normalizeFabricCostMaterialInput(command.payload);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
  const existing=norm.id?item(mats,norm.id,'原料参考单价'):undefined;
+ if(existing&&existing.fiberKey.toLowerCase()!==norm.fiberKey.toLowerCase()){
+  const oldFiberKey=existing.fiberKey.toLowerCase();
+  const hasSameFiberBackup=mats.some(m=>m.id!==existing.id&&m.fiberKey.toLowerCase()===oldFiberKey);
+  const referencingStandards=hasSameFiberBackup?[]:(p.fabricCostStandards??[]).filter(std=>std.active&&referencedFabricCostFiberKeys(std).includes(oldFiberKey));
+  if(referencingStandards.length){
+   const names=referencingStandards.slice(0,3).map(s=>`${s.supplierName} V${s.version}`).join('、');
+   fail(`原料「${existing.name}（${existing.fiberKey}）」正被启用中的核价标准（${names}${referencingStandards.length>3?' 等':''}）引用，请先停用或调整相关核价标准后再更改纤维键`,'PRECONDITION');
+  }
+ }
  const row:FabricCostMaterial={...norm,id:existing?.id??c.id(),updatedAt:c.now,updatedBy:c.actorName};
  if(existing){const idx=mats.indexOf(existing);mats[idx]=row;}else mats.unshift(row);
  emit(root,c,'pricing',row.id,`${existing?'更新':'新增'}原料参考单价 ${row.name}（${row.fiberKey}）：${row.pricePerKg} CNY/kg`);

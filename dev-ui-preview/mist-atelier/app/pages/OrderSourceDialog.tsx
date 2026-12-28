@@ -41,6 +41,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const { go } = useNav(), toast = useToast(), w = useMistWorkspace();
   const state = w.state as (typeof w.state & { market?: MarketState }) | null;
   const session = useOptionalMistSession(), members = workspaceMembers(w.workspace, w.state, session?.user);
+  const canConvertQuotation = canWrite && (typeof session?.hasPermission === 'function' ? session.hasPermission('quotations:convert') : true);
   const sessionKey = session?.sessionKey ?? '';
   const userId = session?.user?.id != null ? String(session.user.id) : '';
   const workspaceId = w.workspace?.id ?? '';
@@ -125,6 +126,12 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   }, [scopeKey, renderedRevision, open]);
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; epochRef.current += 1; lock.current = null; }; }, []);
   React.useEffect(() => { if (open) { setKind(null); setQ(''); setPicked(''); setDue(''); setOwner(defaultMemberId(members, session?.user?.id)); setFailure(''); } }, [open]);
+  React.useEffect(() => {
+    if (kind === 'quotation' && !canConvertQuotation && !busy && !lock.current) {
+      setKind(null);
+      setFailure('');
+    }
+  }, [kind, canConvertQuotation, busy]);
   const domainLabel = type === 'fabric' ? '面料' : '成衣';
   const quotes = convertibleQuotations(state, type).filter(quote => !customerId || quote.customerId === customerId);
   const versions = (state?.versions || []).filter(version => !version.archivedAt && version.confirmations.at(-1)?.result === 'approved').map(version => ({ version, dev: state!.devs.find(dev => dev.id === version.devId) })).filter(row => row.dev && (developmentDomain(row.dev.values) === 'fabric' ? 'fabric' : 'garment') === type && (!customerId || row.dev.customerId === customerId));
@@ -144,9 +151,10 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
     { kind: 'version', title: '从开发版本转单', detail: '已获客户认可的开发版本', count: versions.length },
     { kind: 'product', title: '从产品档案复购', detail: `有效的${domainLabel}数字档案`, count: products.length },
   ];
-  const choose = (next: Kind) => { setFailure(''); setPicked(''); setQ(''); if (next === 'manual') { onClose(); go('orders/new', undefined, { customerId, section: type }); } else setKind(next); };
+  const choose = (next: Kind) => { setFailure(''); setPicked(''); setQ(''); if (next === 'quotation' && !canConvertQuotation) return; if (next === 'manual') { onClose(); go('orders/new', undefined, { customerId, section: type }); } else setKind(next); };
   const convert = async () => {
     if (lock.current || busy) return;
+    if (!canConvertQuotation) { setFailure('当前账号没有报价转单权限'); return; }
     if (!picked) { setFailure('请选择一份报价'); return; }
     if (!chosen.length) { setFailure('请至少勾选一个条目'); return; }
     if (!due || !owner) { setFailure('请填写订单交期和负责人'); return; }
@@ -182,7 +190,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const title = kind ? options.find(option => option.kind === kind)!.title : `新建${domainLabel}订单`;
   const footer = !kind ? <Button onClick={onClose}>{uiText("取消")}</Button>
     : <><Button variant="quiet" icon={ArrowLeft} disabled={busy} onClick={() => { setKind(null); setFailure(''); }}>{uiText("换一种来源")}</Button><span className="mist-spacer" />
-      {kind === 'quotation' ? <Button variant="primary" loading={busy} disabled={!canWrite || busy || !!w.pending || !!blockReason || (!!pickedQuote && !chosen.length)} title={uiText(!canWrite ? '当前账号没有订单写权限' : blockReason || (pickedQuote && !chosen.length ? '请至少勾选一个条目' : undefined))} data-ai-guide="order-source.convert-submit" data-ai-guide-label={uiText("转为订单草稿")} onClick={() => void convert()}>{uiText("转为订单草稿")}</Button>
+      {kind === 'quotation' ? <Button variant="primary" loading={busy} disabled={!canConvertQuotation || busy || !!w.pending || !!blockReason || (!!pickedQuote && !chosen.length)} title={uiText(!canWrite ? '当前账号没有订单写权限' : !canConvertQuotation ? '当前账号没有报价转单权限' : blockReason || (pickedQuote && !chosen.length ? '请至少勾选一个条目' : undefined))} data-ai-guide="order-source.convert-submit" data-ai-guide-label={uiText("转为订单草稿")} onClick={() => void convert()}>{uiText("转为订单草稿")}</Button>
         : <Button variant="primary" disabled={!canWrite} data-ai-guide="order-source.continue-draft" data-ai-guide-label={uiText("带入订单草稿")} onClick={continueDraft}>{uiText("带入订单草稿")}</Button>}</>;
   return <Dialog open={open} onClose={() => { if (!busy) onClose(); }} title={uiText(title)} width={720} footer={footer}>
     {!canWrite && <Banner variant="notice" tone="neutral" title={uiText("只读")}>{uiText("当前账号没有订单写权限，可以查看来源但不能建立订单。")}</Banner>}
@@ -191,8 +199,9 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
     {!kind && <div className="mist-col" role="group" aria-label={uiText("订单来源")} style={{ gap: 8 }}>{options.map(option => {
       const empty = option.count === 0;
       const guideKey = option.kind === 'manual' ? 'order-source.manual' : option.kind === 'quotation' ? 'order-source.quotation' : undefined;
-      const disabledReason = !canWrite ? '当前账号没有订单写权限' : empty ? '没有可用的来源记录' : undefined;
-      return <button key={option.kind} type="button" className="mist-choice" style={ROW} disabled={!canWrite || empty} title={uiText(disabledReason)} data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText(option.title) : undefined} data-ai-guide-disabled-reason={guideKey && disabledReason ? uiText(disabledReason) : undefined} onClick={() => choose(option.kind)}>
+      const optionAllowed = option.kind === 'quotation' ? canConvertQuotation : canWrite;
+      const disabledReason = !canWrite ? '当前账号没有订单写权限' : !optionAllowed ? '当前账号没有报价转单权限' : empty ? '没有可用的来源记录' : undefined;
+      return <button key={option.kind} type="button" className="mist-choice" style={ROW} disabled={!optionAllowed || empty} title={uiText(disabledReason)} data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText(option.title) : undefined} data-ai-guide-disabled-reason={guideKey && disabledReason ? uiText(disabledReason) : undefined} onClick={() => choose(option.kind)}>
         <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start', textAlign: 'left' }}><b>{uiText(option.title)}</b><small className="mist-muted">{uiText(option.detail)}</small></span><span className="mist-spacer" />{option.count !== undefined && <small className="mist-muted">{uiText(empty ? '暂无可用' : `${option.count} 项可用`)}</small>}</button>;
     })}</div>}
     {kind && <div className="mist-col" style={{ gap: 12 }}>
