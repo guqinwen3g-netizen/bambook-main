@@ -9,6 +9,7 @@ import { businessDate, businessToday } from '../../runtime/businessClock';
 import { fmt } from '../../data';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { useMistWorkspace } from '../../runtime/workspace';
+import { useOptionalMistSession } from '../../runtime/auth';
 
 export type DomesticInvoiceIssueCommand = Extract<MistCommand, { type: 'finance.domesticInvoice.issue' }>;
 
@@ -91,7 +92,9 @@ export function DomesticInvoiceDialog({
 }: DomesticInvoiceDialogProps) {
   useInterfaceLanguage();
   const { workspace } = useMistWorkspace();
+  const session = useOptionalMistSession();
   const workspaceId = workspace?.id ?? '';
+  const sessionScope = `${session?.sessionKey || ''}:${session?.user?.id || ''}`;
   const orders = React.useMemo(() => domesticInvoiceEligibleOrders(state), [state]);
   const [orderId, setOrderId] = React.useState('');
   const [shipmentId, setShipmentId] = React.useState('');
@@ -135,7 +138,7 @@ export function DomesticInvoiceDialog({
       setInitialSnapshot(null);
       return;
     }
-    const nextKey = `${workspaceId}:${initialOrderId}:${initialShipmentId}`;
+    const nextKey = `${sessionScope}:${workspaceId}:${initialOrderId}:${initialShipmentId}`;
     const shouldHydrateOrders = initKeyRef.current === nextKey && initEmptyOrdersRef.current && orders.length > 0 && !orderId;
     if (initKeyRef.current === nextKey && !shouldHydrateOrders) return;
     initKeyRef.current = nextKey;
@@ -172,7 +175,7 @@ export function DomesticInvoiceDialog({
       note: '',
     }));
     unsaved.restore();
-  }, [open, workspaceId, initialOrderId, initialShipmentId, orders, orderId, state, unsaved.restore]);
+  }, [open, sessionScope, workspaceId, initialOrderId, initialShipmentId, orders, orderId, state, unsaved.restore]);
 
   React.useEffect(() => {
     if (open && failure) unsaved.restore();
@@ -329,7 +332,7 @@ export function DomesticInvoiceDialog({
               <Select
                 aria-label={uiText('内销订单')}
                 value={orderId}
-                disabled={busy}
+                disabled={submitBusy}
                 onChange={event => handleOrderChange(event.target.value)}
                 options={[
                   { value: '', label: '请选择纯内销人民币订单' },
@@ -348,7 +351,7 @@ export function DomesticInvoiceDialog({
               <Select
                 aria-label={uiText('关联内销发运')}
                 value={shipmentId}
-                disabled={busy || !selectedOrder}
+                disabled={submitBusy || !selectedOrder}
                 onChange={event => setShipmentId(event.target.value)}
                 options={[
                   { value: '', label: '不指定发运 · 按订单直接开票' },
@@ -371,15 +374,16 @@ export function DomesticInvoiceDialog({
                 min="0.01"
                 step="0.01"
                 value={amountText}
-                disabled={busy}
+                disabled={submitBusy}
                 onChange={event => { setAmountText(event.target.value); setLocalError(''); }}
               />
             </Field>
             <Field label={uiText('增值税率')} required group>
               <Segmented<string>
                 ariaLabel={uiText('增值税率')}
+                disabled={submitBusy}
                 value={String(vatRate)}
-                onChange={value => setVatRate(Number(value))}
+                onChange={value => { if (!submitBusy) setVatRate(Number(value)); }}
                 options={DOMESTIC_VAT_RATES.map(r => ({ value: String(r), label: `${r}%` }))}
               />
             </Field>
@@ -400,7 +404,7 @@ export function DomesticInvoiceDialog({
                 aria-label={uiText('到期日')}
                 type="date"
                 value={due}
-                disabled={busy}
+                disabled={submitBusy}
                 onChange={event => setDue(event.target.value)}
               />
             </Field>
@@ -409,7 +413,7 @@ export function DomesticInvoiceDialog({
                 aria-label={uiText('开票日期')}
                 type="date"
                 value={issuedAt}
-                disabled={busy}
+                disabled={submitBusy}
                 onChange={event => setIssuedAt(event.target.value)}
               />
             </Field>
@@ -417,7 +421,7 @@ export function DomesticInvoiceDialog({
               <TextInput
                 aria-label={uiText('税务发票号')}
                 value={vatInvoiceNo}
-                disabled={busy}
+                disabled={submitBusy}
                 placeholder={uiText('数电发票号或纸质发票号（选填）')}
                 onChange={event => setVatInvoiceNo(event.target.value)}
               />
@@ -426,7 +430,7 @@ export function DomesticInvoiceDialog({
               <TextInput
                 aria-label={uiText('备注')}
                 value={note}
-                disabled={busy}
+                disabled={submitBusy}
                 onChange={event => setNote(event.target.value)}
               />
             </Field>

@@ -1371,17 +1371,30 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
     });
   };
   React.useEffect(() => {
-    if (!can && !inFlightNow && !busyRef.current) {
+    if (inFlightNow || busyRef.current) return;
+    if (!can) {
       unsaved.release();
       initialFormRef.current = null;
       setEditing(null);
       setBinding(null);
       setConfirming(null);
       setRemoveReason('');
+      return;
     }
-  }, [can, inFlightNow, unsaved]);
+    if (!canAdmin && editing?.form.kind === 'shared') {
+      if (editing.id) {
+        unsaved.release();
+        initialFormRef.current = null;
+        setEditing(null);
+        setProblem('邮件账户管理权限已撤销，已退出共享邮箱编辑');
+      } else {
+        setEditing(prev => prev && prev.form.kind === 'shared' ? { ...prev, form: { ...prev.form, kind: 'personal', memberIds: [] } } : prev);
+      }
+    }
+  }, [can, canAdmin, inFlightNow, editing?.id, editing?.form.kind, unsaved.release]);
   const save = async () => {
     if (!can || !editing || busyRef.current || locked) return;
+    if (editing.form.kind === 'shared' && !canAdmin) { setProblem('接入或修改共享邮箱需要邮件账户管理权限'); return; }
     const { password, aliasText, ownerId, imapPortText, smtpPortText, ...input } = editing.form;
     const trimmedAddress = input.address.trim();
     if (!EMAIL_ADDR_RE.test(trimmedAddress)) { setProblem('邮箱地址格式无效'); return; }

@@ -691,6 +691,21 @@ export function createHRRouter(options: HRRouterOptions) {
     }
   });
 
+  const checkDissolveDepartmentScope = async (actor: ReturnType<typeof extractActorFromRequest>, teamId: string): Promise<{ status: number; body: Record<string, unknown> } | null> => {
+    if (!actor || isGlobalTeamAdmin(actor) || (actor.departmentIds?.length ?? 0) === 0) return null;
+    if (typeof (prisma as any).team?.findFirst !== 'function') return null;
+    const existing = await prisma.team.findFirst({
+      where: { id: teamId, ...(actor.companyId ? { department: { companyId: actor.companyId } } : {}) },
+      select: { id: true, departmentId: true },
+    });
+    if (!existing) return null;
+    const allowedDepts = await managedDepartmentIdsOf(actor, prisma);
+    if (!existing.departmentId || !allowedDepts.has(existing.departmentId)) {
+      return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '无权解散非本人所属部门的小组。' } };
+    }
+    return null;
+  };
+
   // v2.1 P0（DR-042 §0/T-31）：删除组 = 解散组——统一走 dissolveTeam 事务
   // （批量 revoke 全部授权 → 软删组 → 审计），消除「HR 界面删组留僵尸授权行」的分叉。
   router.delete('/teams/:id', asyncHandler(async (req: Request, res: Response) => {
@@ -700,6 +715,8 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!actor) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '解散小组需登录' });
       return rejectInvalidInput(res, extracted, 'INVALID_INPUT');
     }
+    const scopeBlock = await checkDissolveDepartmentScope(actor, req.params.id);
+    if (scopeBlock) return res.status(scopeBlock.status).json(scopeBlock.body);
     const result = await teamShareSvc.dissolveTeam(actor, req.params.id, req.ip, extracted.value);
     if (!result.ok) {
       // G6.5（Task 4b）：此处原有内联 statusMap 副本，已删 —— 档位只出自 hrService 的那一条规则。
@@ -726,6 +743,8 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!actor) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '解散小组需登录' });
       return rejectInvalidInput(res, extracted, 'INVALID_INPUT');
     }
+    const scopeBlock = await checkDissolveDepartmentScope(actor, req.params.id);
+    if (scopeBlock) return res.status(scopeBlock.status).json(scopeBlock.body);
     const result = await teamShareSvc.dissolveTeam(actor, req.params.id, req.ip, extracted.value);
     if (!result.ok) {
       // G6.5（Task 4b）：此处原有内联 statusMap 副本，已删 —— 档位只出自 hrService 的那一条规则。

@@ -3,6 +3,28 @@ import type { Department,Prisma,PrismaClient } from '@prisma/client';
 import { validateDepartmentBusinessAttributes } from './departmentBusinessAttributes';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import { parseOptionalExpectedUpdatedAt } from '../shared/expectedUpdatedAt';
+import { revokeAllSessions } from '../auth/sessionRevocation';
+import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
+
+async function revokeDepartmentUsersInTx(tx: Prisma.TransactionClient, userIds: Iterable<string>): Promise<string[]> {
+  const sorted = [...new Set([...userIds].filter((id): id is string => typeof id === 'string' && id.trim().length > 0))].sort();
+  if (!sorted.length) return [];
+  if (typeof (tx as any).userAccount?.findMany === 'function' && typeof (tx as any).userAccount?.update === 'function') {
+    const accounts = await tx.userAccount.findMany({
+      where: { id: { in: sorted } },
+      select: { id: true, metadata: true },
+    });
+    const byId = new Map(accounts.map(row => [row.id, row.metadata]));
+    for (const uid of sorted) {
+      if (!byId.has(uid)) continue;
+      await tx.userAccount.update({
+        where: { id: uid },
+        data: { metadata: revokeAllSessions(byId.get(uid)) as any },
+      });
+    }
+  }
+  return sorted;
+}
 
 export class OrganizationError extends Error {
   constructor(message: string, public status = 400, public code?: string) { super(message); }
@@ -69,7 +91,8 @@ function checkedAttributes(value: unknown) {
 }
 export async function updateOrganizationDepartment(prisma: PrismaClient, id: string, input: DepartmentInput, authority:DepartmentWriteOptions={}) {
   requireHeadAuthority(input,authority);
-  return prisma.$transaction(async tx => {
+  let revokedUserIds: string[] = [];
+  const updated = await prisma.$transaction(async tx => {
     const companyId = requireCompanyContext();
     const current = await tx.department.findUnique({ where: { id } });
     if (companyId !== undefined && !current) throw new OrganizationError('请选择本公司部门。', 404);
@@ -80,11 +103,13 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
     if (await tx.department.findFirst({ where: { parentId: current.parentId, name, status: 'active', id: { not: id }, ...(companyId ? { companyId } : {}) } })) throw new OrganizationError('该公司已有同名部门。', 409);
     const metadata = current.metadata && typeof current.metadata === 'object' && !Array.isArray(current.metadata) ? current.metadata : {};
     let head:{}|{headId:string|null}={};
+    let nextHeadId: string | null | undefined = undefined;
     if(hasHead(input)){
       if(input.expectedHeadId===undefined)throw new OrganizationError('请重新打开部门后设置负责人。',409);
       const expected=headReference(input.expectedHeadId);
       if((current.headId??null)!==expected)throw new OrganizationError('部门负责人已更新，请重新打开后核对。',409);
-      head={headId:await checkedHead(tx,current.companyId,input.headId)};
+      nextHeadId = await checkedHead(tx,current.companyId,input.headId);
+      head={headId:nextHeadId};
     }
     const version=typeof input.expectedUpdatedAt==='string'?new Date(input.expectedUpdatedAt):null;
     if(!version||!Number.isFinite(version.getTime()))throw new OrganizationError('部门资料不可用，请重新打开后核对。',409);
@@ -93,8 +118,13 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
     const data={name,metadata:{...metadata,businessAttributes:checkedAttributes(input.businessAttributes??(metadata as any).businessAttributes??[])},...head,updatedAt:new Date(Math.max(Date.now(),version.getTime()+1))};
     const changed=await tx.department.updateMany({where:{id,status:'active',...(companyId ? { companyId } : {}),updatedAt:version,...(hasHead(input)?{headId:headReference(input.expectedHeadId)}:{})},data});
     if(changed.count!==1)throw new OrganizationError('部门资料已更新，请重新打开后核对。',409);
-    const updated=await tx.department.findUniqueOrThrow({where:{id}});await authority.audit?.(tx,current,updated);return updated;
+    if (hasHead(input) && current.headId && current.headId !== nextHeadId) {
+      revokedUserIds = await revokeDepartmentUsersInTx(tx, [current.headId]);
+    }
+    const saved=await tx.department.findUniqueOrThrow({where:{id}});await authority.audit?.(tx,current,saved);return saved;
   });
+  for (const uid of revokedUserIds) invalidateAccountStatusCache(uid);
+  return updated;
 }
 async function countDepartmentResources(tx: Prisma.TransactionClient, id: string, companyId: string | undefined) {
   const [teams, people, positions] = await Promise.all([
@@ -118,7 +148,8 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
   const parsedVersion = parseOptionalExpectedUpdatedAt(input?.expectedUpdatedAt);
   if (!parsedVersion.ok) throw new OrganizationError('expectedUpdatedAt 格式不正确。', 400, 'INVALID_INPUT');
   const expectedDate = parsedVersion.date;
-  return prisma.$transaction(async tx => {
+  let revokedUserIds: string[] = [];
+  const outcome = await prisma.$transaction(async tx => {
     const companyId = requireCompanyContext();
     const current = await tx.department.findUnique({ where: { id } });
     if (companyId !== undefined && !current) throw new OrganizationError('请选择本公司部门。', 404);
@@ -129,6 +160,8 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
         throw new OrganizationError('部门资料已更新，请重新打开后核对。', 409, 'ORG_VERSION_CONFLICT');
       }
     }
+    const affectedUserIds = new Set<string>();
+    if (current.headId) affectedUserIds.add(current.headId);
     const { teams, people, positions } = await countDepartmentResources(tx, id, companyId);
     if (teams || people || positions) {
       const target = input.targetDepartmentId ? await tx.department.findUnique({ where: { id: input.targetDepartmentId } }) : null;
@@ -169,6 +202,14 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
       if (companyId) {
         const movedRoles = await tx.userRole.findMany({ where: { departmentId: id, role: { companyId } }, select: { userId: true } });
         const movedUserIds = [...new Set(movedRoles.map(row => row.userId))];
+        for (const uid of movedUserIds) affectedUserIds.add(uid);
+        if (typeof (tx as any).userAccount?.findMany === 'function') {
+          const primaryOnly = await tx.userAccount.findMany({
+            where: { deletedAt: null, primaryDeptId: id, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
+            select: { id: true },
+          });
+          for (const row of primaryOnly) affectedUserIds.add(row.id);
+        }
         await tx.userRole.updateMany({ where: { departmentId: id, role: { companyId } }, data: { departmentId: target.id } });
         // 部门撤并迁移后同步吊销被迁移人员的原主单审批授权，避免跨业务板块残留显式审批资格。
         if (movedUserIds.length && typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
@@ -192,6 +233,10 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
           data: { primaryDeptId: target.id },
         });
       } else {
+        if (typeof (tx as any).userAccount?.findMany === 'function') {
+          const movedPrimary = await tx.userAccount.findMany({ where: { primaryDeptId: id, deletedAt: null }, select: { id: true } });
+          for (const row of movedPrimary) affectedUserIds.add(row.id);
+        }
         await tx.userAccount.updateMany({ where: { primaryDeptId: id, deletedAt: null }, data: { primaryDeptId: target.id } });
       }
       await tx.jobPosition.updateMany({ where: { departmentId: id, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) }, data: { departmentId: target.id } });
@@ -218,7 +263,12 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
         throw new OrganizationError(`该部门有 ${after.teams} 个小组、${after.people} 名人员、${after.positions} 个岗位，请选择承接部门。`, 409);
       }
     }
+    if (affectedUserIds.size) {
+      revokedUserIds = await revokeDepartmentUsersInTx(tx, affectedUserIds);
+    }
     const result={ retired: true, transferred: { teams, people, positions }, targetDepartmentId: input.targetDepartmentId || null };
     await options.audit?.(tx,current,result);return result;
   });
+  for (const uid of revokedUserIds) invalidateAccountStatusCache(uid);
+  return outcome;
 }

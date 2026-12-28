@@ -9,6 +9,7 @@ import {field,text,today,RecordFiles} from './fulfillmentKit';
 import {RecordDisclosure} from './pageKit';
 import type {ModuleEditorSpec,ModuleValues} from './ModuleWorkbench';
 import {useOptionalMistWorkspace} from '../../runtime/workspace';
+import {useOptionalMistSession} from '../../runtime/auth';
 
 type Command=(command:ClaimInventoryCommand,options?:{expectedRevision?:number})=>Promise<unknown>;
 const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
@@ -39,19 +40,21 @@ export function repairHandbackSpec(state:MistState,goods:PlatformClaimGoods,job:
 }
 export function ClaimRepairWork({goods,state,receivedEventId,busy,canInspect,openEditor,command}:{goods:PlatformClaimGoods;state:MistState;receivedEventId?:string;busy:boolean;canInspect?:(domain:'fabric'|'garment')=>boolean;openEditor?:(spec:ModuleEditorSpec)=>void;command?:Command}){
  const workspaceCtx=useOptionalMistWorkspace();
+ const sessionCtx=useOptionalMistSession();
  const workspaceId=workspaceCtx?.workspace?.id??'';
+ const workspaceScope=`${sessionCtx?.sessionKey??''}\0${sessionCtx?.user?.id??''}\0${workspaceId}`;
  const workspaceRevision=validRevision(workspaceCtx?.workspace?.revision);
- const scopeKey=JSON.stringify([workspaceId,goods.id,goods.claimId,receivedEventId??'']);
+ const scopeKey=JSON.stringify([workspaceScope,goods.id,goods.claimId,receivedEventId??'']);
  const liveRef=React.useRef(true);
  const scopeEpochRef=React.useRef(0);
  const activeScopeRef=React.useRef(scopeKey);
- const activeWorkspaceIdRef=React.useRef(workspaceId);
+ const activeWorkspaceScopeRef=React.useRef(workspaceScope);
  const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined);
  const consumedRevisionRef=React.useRef<number|undefined>(undefined);
  React.useLayoutEffect(()=>{
-  if(activeWorkspaceIdRef.current!==workspaceId){activeWorkspaceIdRef.current=workspaceId;lastReceiptRevisionRef.current=undefined;consumedRevisionRef.current=undefined;}
+  if(activeWorkspaceScopeRef.current!==workspaceScope){activeWorkspaceScopeRef.current=workspaceScope;lastReceiptRevisionRef.current=undefined;consumedRevisionRef.current=undefined;}
   if(activeScopeRef.current!==scopeKey){scopeEpochRef.current+=1;activeScopeRef.current=scopeKey;}
- },[workspaceId,scopeKey]);
+ },[workspaceScope,scopeKey]);
  React.useEffect(()=>{liveRef.current=true;return()=>{liveRef.current=false;};},[]);
  const liveRevision=()=>{
   const fromReceipt=lastReceiptRevisionRef.current;

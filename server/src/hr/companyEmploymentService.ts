@@ -272,6 +272,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
       if (!ALLOWED[input.type]) throw new HrError('VALIDATION_FAILED', '变动类型无效。');
       const changesAccess = ['Suspend', 'Resume', 'Resign', 'Terminate', 'Onboard'].includes(input.type);
       let shouldInvalidateTeams = false;
+      let shouldInvalidateAuthCache = changesAccess;
       const result = await prisma.$transaction(async tx => {
         const company = await lock(tx);
         // 严格遵守 Company → UserAccount 加锁顺序，防止 UserAccount.metadata 在并发改密/停用/返聘间发生 Lost Update。
@@ -434,6 +435,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
           if (canSyncPrimary) primaryDeptPatch = { primaryDeptId: nextDepartment };
         }
         const revokeSessions = changesAccess || jobChanged || departmentChanged;
+        if (revokeSessions) shouldInvalidateAuthCache = true;
         if (revokeSessions || primaryDeptPatch) {
           await tx.userAccount.update({
             where: { id: input.userId },
@@ -543,7 +545,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         await audit(tx, 'employment_' + input.type.toLowerCase(), input.userId, { eventId: savedEvent.id, fromStatus: profile.employmentStatus, toStatus: patch.employmentStatus, ...(jobChanged ? { fromRoleId: currentJob, toRoleId: nextPosition } : {}) });
         return { event: savedEvent, accountDisabled: ending || suspending, accountReenabled: restoring, leftTeams, jobChanged };
       });
-      if (changesAccess) invalidateAccountStatusCache(input.userId);
+      if (shouldInvalidateAuthCache) invalidateAccountStatusCache(input.userId);
       if (shouldInvalidateTeams) invalidateTeamMembershipCache();
       return result;
     },

@@ -16,6 +16,7 @@ import { orderFundingNonCustomerReceiptLimit } from '../../../../../server/src/s
 import type { ModuleEditorSpec, ModuleField, ModuleValues } from './ModuleWorkbench';
 import { CONTACT_CHANNELS, CURRENCIES, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
+import { useOptionalMistSession } from '../../runtime/auth';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -28,10 +29,11 @@ const n = (v: ModuleValues, k: string) => Number(v[k]);
 const money = (value: number | null, currency: string) => value === null ? uiText('币种不同，不自动换算') : new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value) + ' ' + currency;
 const when = businessWhen;
 
+type ClaimCoordinationPerm = 'write' | 'qc' | 'finance' | 'approve';
 type Props = {
   claim: PlatformClaim; state: MistState; actorId?: string; busy: boolean;
   can: { write: boolean; qc: boolean; finance: boolean; approve: boolean };
-  command: (command: PlatformCommand, options?: { expectedRevision?: number }) => Promise<unknown>; openEditor: (spec: ModuleEditorSpec) => void;
+  command: (command: PlatformCommand, options?: { expectedRevision?: number }) => Promise<unknown>; openEditor: (spec: ModuleEditorSpec, perm?: ClaimCoordinationPerm) => void;
   /** 打开应付（“从货款中扣”由财务在应付里按票据登记扣款）。 */
   onPayables?: (recovery: ClaimRecovery) => void; onReceipt?:(id:string)=>void;
 };
@@ -46,18 +48,21 @@ export function claimDefaultSupplierId(state: MistState, claim: PlatformClaim) {
 export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, command, openEditor, onPayables,onReceipt }: Props) {
   const locale = useInterfaceLanguage();
   const workspaceCtx = useOptionalMistWorkspace();
+  const sessionCtx = useOptionalMistSession();
   const workspaceId = workspaceCtx?.workspace?.id ?? '';
+  const sessionScope = `${sessionCtx?.sessionKey ?? ''}\0${sessionCtx?.user?.id ?? ''}`;
+  const workspaceScope = `${sessionScope}\0${workspaceId}`;
   const workspaceRevision = validRevision(workspaceCtx?.workspace?.revision);
-  const scopeKey = JSON.stringify([workspaceId, claim.id]);
+  const scopeKey = JSON.stringify([workspaceScope, claim.id]);
   const liveRef = React.useRef(true);
   const scopeEpochRef = React.useRef(0);
   const activeScopeRef = React.useRef(scopeKey);
-  const activeWorkspaceIdRef = React.useRef(workspaceId);
+  const activeWorkspaceScopeRef = React.useRef(workspaceScope);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   React.useLayoutEffect(() => {
-    if (activeWorkspaceIdRef.current !== workspaceId) {
-      activeWorkspaceIdRef.current = workspaceId;
+    if (activeWorkspaceScopeRef.current !== workspaceScope) {
+      activeWorkspaceScopeRef.current = workspaceScope;
       lastReceiptRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
     }
@@ -65,7 +70,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
       scopeEpochRef.current += 1;
       activeScopeRef.current = scopeKey;
     }
-  }, [workspaceId, scopeKey]);
+  }, [workspaceScope, scopeKey]);
   React.useEffect(() => {
     liveRef.current = true;
     return () => {
@@ -96,7 +101,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
         : Math.max(consumedRevisionRef.current, usedRevision);
     }
   };
-  const openLockedEditor = (build: (submit: (cmd: PlatformCommand) => Promise<unknown>) => ModuleEditorSpec) => {
+  const openLockedEditor = (perm: ClaimCoordinationPerm, build: (submit: (cmd: PlatformCommand) => Promise<unknown>) => ModuleEditorSpec) => {
     const openedRevision = liveRevision();
     const epoch = scopeEpochRef.current;
     const scope = activeScopeRef.current;
@@ -109,7 +114,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
         return result;
       });
     };
-    openEditor(build(submit));
+    openEditor(build(submit), perm);
   };
   const open = !['Closed', 'Cancelled'].includes(claim.state);
   const co = claim.coordination, notice = co?.notices.at(-1), check = currentClaimVerification(claim);
@@ -138,13 +143,13 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     ...(hasRecovery ? [{ label: '工厂补偿', done: ledger ? !ledger.recoveryOpen : false, note: ledger ? uiText(ledger.recoveryOpen ? '还在等工厂' : '已落实或已批准放弃') : '—' }] : []),
   ];
 
-  const notify = () => openLockedEditor(submit => ({
+  const notify = () => openLockedEditor('write', submit => ({
     title: '记录通知',
     fields: [f('supplierId', '相关工厂', 'select', { options: suppliers }), f('factoryChannel', '联系渠道', 'choice', { options: CONTACT_CHANNELS }), f('note', '备注', 'textarea', { required: false })],
     initialValues: { supplierId: notice?.supplierId ?? defaultSupplier, factoryChannel: '', note: '' }, submitLabel: '记录并通知',
     submit: v => submit({ type: 'platform.claim.notify', payload: { id: claim.id, supplierId: s(v, 'supplierId'), factoryChannel: s(v, 'factoryChannel'), note: s(v, 'note') } }),
   }));
-  const verify = () => openLockedEditor(submit => ({
+  const verify = () => openLockedEditor('qc', submit => ({
     title: '记录质检核实',
     fields: [
       f('result', '核实结论', 'select', { options: (Object.keys(CLAIM_RESULT_LABEL) as ClaimVerifyResult[]).map(k => ({ value: k, label: CLAIM_RESULT_LABEL[k] })) }),
@@ -157,13 +162,13 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     submitLabel: '保存核实结论',
     submit: v => submit({ type: 'platform.claim.verify', payload: { id: claim.id, result: s(v, 'result') as ClaimVerifyResult, scope: s(v, 'scope'), affectedQuantity: n(v, 'affectedQuantity'), unit: s(v, 'unit'), goodsLocation: s(v, 'goodsLocation') as ClaimGoodsLocation, mitigation: s(v, 'mitigation'), factoryResponse: s(v, 'factoryResponse'), safety: v.safety === true || v.safety === 'true', fileIds: [] } }),
   }));
-  const openRecovery = () => openLockedEditor(submit => ({
+  const openRecovery = () => openLockedEditor('write', submit => ({
     title: '向工厂追偿',
     fields: [f('supplierId', '追偿工厂', 'select', { options: suppliers }), f('currency', '币种', 'choice', { options: CURRENCIES, strict: true }), f('requested', '追偿金额', 'number', { min: 0.01, step: '0.01' }), f('basis', '追偿依据', 'textarea')],
     initialValues: { supplierId: notice?.supplierId ?? defaultSupplier, currency: ledgerCurrency || 'USD', requested: '', basis: check ? '质检核实：' + CLAIM_RESULT_LABEL[check.result] + ' · ' + check.scope : '' }, submitLabel: '提出追偿',
     submit: v => submit({ type: 'platform.claim.recovery.open', payload: { claimId: claim.id, supplierId: s(v, 'supplierId'), currency: s(v, 'currency'), requested: n(v, 'requested'), basis: s(v, 'basis') } }),
   }));
-  const agree = (r: ClaimRecovery) => openLockedEditor(submit => ({
+  const agree = (r: ClaimRecovery) => openLockedEditor('write', submit => ({
     title: '工厂确认', fields: [f('agreed', '工厂同意承担的金额（' + r.currency + '）', 'number', { min: 0.01, step: '0.01' }), f('method', '补偿方式', 'select', { options: (Object.keys(CLAIM_METHOD_LABEL) as ClaimRecoveryMethod[]).map(k => ({ value: k, label: CLAIM_METHOD_LABEL[k] })) }), f('note', '确认依据', 'textarea')],
     initialValues: { agreed: '', method: '', note: '' }, submitLabel: '保存',
     submit: v => submit({ type: 'platform.claim.recovery.agree', payload: { id: r.id, agreed: n(v, 'agreed'), method: s(v, 'method') as ClaimRecoveryMethod, note: s(v, 'note') } }),
@@ -190,7 +195,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   };
   const switchToPayment = (r: ClaimRecovery) => {
     const ded = deducted(r), rem = safeRemainingMinor(r);
-    openLockedEditor(submit => ({
+    openLockedEditor('write', submit => ({
       title: '改为工厂付款', description: `${uiText('已扣')} ${ded === null ? '—' : money(ded, r.currency)} · ${uiText('待收')} ${rem === null ? '—' : money(rem / 100, r.currency)}`, preserveDescription: true,
       fields: [f('reason', '变更依据', 'textarea')], initialValues: { reason: '' }, submitLabel: '确认改为工厂付款',
       submit: v => submit({ type: 'platform.claim.recovery.method', payload: { id: r.id, method: 'payment', reason: s(v, 'reason') } } as PlatformCommand),
@@ -218,18 +223,18 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
         return [];
       }
     });
-    openLockedEditor(submit => ({title:cash?'对应工厂到账':'落实补偿',description:`${r.supplierName} · ${uiText('待落实')} ${money(left,r.currency)}`,preserveDescription:true,
+    openLockedEditor('finance', submit => ({title:cash?'对应工厂到账':'落实补偿',description:`${r.supplierName} · ${uiText('待落实')} ${money(left,r.currency)}`,preserveDescription:true,
       fields:cash?[f('receiptId','对应到账','select',{options:[{value:'',label:eligibleReceipts.length?'请选择':'暂无可对应到账'},...eligibleReceipts.map(({row,limit})=>({value:row.id,label:row.code+' · '+row.payer+' · '+money(limit,row.currency),preserveLabel:true}))]}),f('amount','本次对应金额','number',{min:0.01,max:left,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,max:left,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
       initialValues:(cash?{receiptId:'',amount:'',payerBasis:''}:{amount:'',date:platformBusinessDate(businessNow()),reference:''}) as ModuleValues,submitLabel:cash?'确认对应':'确认落实',
       submit:v=>cash?submit({type:'platform.claim.recovery.receipt.allocate',payload:{id:r.id,receiptId:s(v,'receiptId'),amount:n(v,'amount'),...(s(v,'payerBasis')?{payerBasis:s(v,'payerBasis')}: {})}}):submit({type:'platform.claim.recovery.settle',payload:{id:r.id,amount:n(v,'amount'),date:s(v,'date'),reference:s(v,'reference')}}),
     }));
   };
-  const reverse=(r:ClaimRecovery,entry:ClaimRecoverySettlement)=>openLockedEditor(submit=>({title:'冲回对应',description:(entry.receiptCode||entry.reference)+' · '+money(entry.amount,entry.currency),preserveDescription:true,fields:[f('reason','冲回原因','textarea')],initialValues:{reason:''},submitLabel:'确认冲回',submit:v=>submit({type:'platform.claim.recovery.settlement.reverse',payload:{id:r.id,settlementId:entry.id,reason:s(v,'reason')}})}));
-  const withdraw = (r: ClaimRecovery) => openLockedEditor(submit => ({
+  const reverse=(r:ClaimRecovery,entry:ClaimRecoverySettlement)=>openLockedEditor('finance',submit=>({title:'冲回对应',description:(entry.receiptCode||entry.reference)+' · '+money(entry.amount,entry.currency),preserveDescription:true,fields:[f('reason','冲回原因','textarea')],initialValues:{reason:''},submitLabel:'确认冲回',submit:v=>submit({type:'platform.claim.recovery.settlement.reverse',payload:{id:r.id,settlementId:entry.id,reason:s(v,'reason')}})}));
+  const withdraw = (r: ClaimRecovery) => openLockedEditor('write', submit => ({
     title: '撤回追偿', description: r.supplierName + ' · ' + money(r.requested, r.currency), preserveDescription: true, fields: [f('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submitLabel: '撤回',
     submit: v => submit({ type: 'platform.claim.recovery.withdraw', payload: { id: r.id, reason: s(v, 'reason') } } as PlatformCommand),
   }));
-  const waive = (r: ClaimRecovery) => openLockedEditor(submit => ({
+  const waive = (r: ClaimRecovery) => openLockedEditor('approve', submit => ({
     title: '放弃追偿', fields: [f('reason', '放弃的原因', 'textarea')], initialValues: { reason: '' }, submitLabel: '批准放弃',
     submit: v => submit({ type: 'platform.claim.recovery.waive', payload: { id: r.id, reason: s(v, 'reason') } }),
   }));

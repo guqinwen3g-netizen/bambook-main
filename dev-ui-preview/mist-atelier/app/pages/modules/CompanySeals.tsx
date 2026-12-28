@@ -54,8 +54,8 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   const [initialDraftSnapshot, setInitialDraftSnapshot] = React.useState<string | null>(null);
   const [initialDisableSnapshot, setInitialDisableSnapshot] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState(''), [uploading, setUploading] = React.useState(false);
-  const draftDirty = Boolean(state) && !!draft && (uploading || (initialDraftSnapshot !== null && sealDraftSnapshot(draft) !== initialDraftSnapshot));
-  const disableDirty = Boolean(state) && !!disable && initialDisableSnapshot !== null && reason !== initialDisableSnapshot;
+  const draftDirty = Boolean(state) && !pending && !!draft && (uploading || (initialDraftSnapshot !== null && sealDraftSnapshot(draft) !== initialDraftSnapshot));
+  const disableDirty = Boolean(state) && !pending && !!disable && initialDisableSnapshot !== null && reason !== initialDisableSnapshot;
   const dirty = draftDirty || disableDirty;
   const unsaved = useUnsavedGuard({ dirty });
   const dirtyRef = React.useRef(dirty);

@@ -144,9 +144,13 @@ const maskAccountNumbersInText = (text: string) => text.replace(
     return digits.length >= 6 ? `****${digits.slice(-4)}` : match;
   },
 );
+const SWIFT_OR_BIC_INLINE_RE = /(?<![A-Za-z0-9])(?:SWIFT(?:\s*\/\s*BIC|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]+|BIC(?:\s*\/\s*SWIFT|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]{6,15}(?![A-Za-z0-9-]))/gi;
+const SWIFT_OR_BIC_DOT_RE = /(?<!\s)\s*·\s*(?:SWIFT(?:\s*\/\s*BIC|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]+|BIC(?:\s*\/\s*SWIFT|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]{6,15}(?![A-Za-z0-9-]))/gi;
+const SWIFT_OR_BIC_SEG_RE = /^(?:SWIFT(?:\s*\/\s*BIC|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]+|BIC(?:\s*\/\s*SWIFT|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]{6,15})$/i;
+const SWIFT_OR_BIC_TRAILING_RE = /(?<![A-Za-z0-9])(?:SWIFT(?:\s*\/\s*BIC|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]+|BIC(?:\s*\/\s*SWIFT|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]{6,15})$/i;
 const maskSupplierBankSwiftAndAccountHints = (text: string, accountNo?: string, swift?: string) => {
-  let out = text.includes('·') ? text.replace(/(?<!\s)\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi, '') : text;
-  out = out.replace(/(?<![A-Za-z0-9])SWIFT[:：\s]+[A-Za-z0-9-]+/gi, 'SWIFT 已隐藏');
+  let out = text.includes('·') ? text.replace(SWIFT_OR_BIC_DOT_RE, '') : text;
+  out = out.replace(SWIFT_OR_BIC_INLINE_RE, 'SWIFT 已隐藏');
   if (typeof swift === 'string') {
     const trimmedSwift = swift.trim();
     if (trimmedSwift.length >= 6) {
@@ -362,7 +366,7 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
   if (!body.includes('·')) {
     const trimmed = body.trim(), compact = trimmed.replace(/\s+/g, '');
     if (acctCompact && compact === acctCompact) return maskSupplierAccountNo(trimmed) + note;
-    let cleaned = body.replace(/(?<![A-Za-z0-9])SWIFT[:：\s]+[A-Za-z0-9-]+/gi, 'SWIFT 已隐藏');
+    let cleaned = body.replace(SWIFT_OR_BIC_INLINE_RE, 'SWIFT 已隐藏');
     if (swiftCompact.length >= 6) {
       cleaned = cleaned.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(swiftCompact)}(?![A-Za-z0-9])`, 'gi'), '已隐藏');
     }
@@ -378,10 +382,10 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
   for (const rawSeg of rawSegments) {
     const seg = rawSeg.trim();
     if (!seg) continue;
-    if (/^SWIFT[:：\s]+[A-Za-z0-9-]+$/i.test(seg) || (swiftCompact && seg.toUpperCase() === swiftCompact.toUpperCase())) {
+    if (SWIFT_OR_BIC_SEG_RE.test(seg) || (swiftCompact && seg.toUpperCase() === swiftCompact.toUpperCase())) {
       continue;
     }
-    const trailingSwift = /(?<![A-Za-z0-9])SWIFT[:：\s]+[A-Za-z0-9-]+$/i.exec(seg);
+    const trailingSwift = SWIFT_OR_BIC_TRAILING_RE.exec(seg);
     if (trailingSwift && trailingSwift.index > 0) {
       nonSwiftIndices.push(outSegments.length);
       outSegments.push(seg.slice(0, trailingSwift.index).trim());
@@ -2715,6 +2719,11 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           generated: d.generated.map(maskDocParagraphs),
         } : d),
       };
+    }
+    if (next.events?.some(ev => ev.entityType === 'settings' && typeof ev.text === 'string')) {
+      next.events = next.events.map(ev => ev.entityType === 'settings' && typeof ev.text === 'string'
+        ? { ...ev, text: maskSupplierBankTextWithHints(ev.text, companyAccountNos, companySwifts) }
+        : ev);
     }
   }
   if (!supplierBankVisible) {

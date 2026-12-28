@@ -113,12 +113,19 @@ type ReasonKind = 'void' | 'reverse-payment' | 'reverse-allocation' | 'cancel-re
 /** 票据行关联选项中的“发票先到、结算确认后再关联”。 */
 const HELD = '__held';
 /** 合同付款条件写明“N% 预付 / 定金 / 订金”时，按合同金额 × N% 预填预付款计划金额（可改）。 */
-export function termsPrepayment(po: { quantity: number; price: number; terms?: string }) {
+export function termsPrepayment(po: { quantity: number; price: number; terms?: string; priceMasked?: boolean }) {
+  if (po.priceMasked) return '';
   const match = (po.terms || '').match(/(\d+(?:\.\d+)?)\s*%\s*(?:的)?\s*(?:预付|定金|订金)|(?:预付|定金|订金)\s*(\d+(?:\.\d+)?)\s*%/);
   const rawPct = match ? (match[1] ?? match[2]) : '';
   const pct = rawPct ? Number(rawPct) : NaN;
   if (!(pct > 0 && pct <= 100)) return '';
-  const contractMinor = BigInt(purchaseContractMinor(po));
+  let rawMinor: number;
+  try {
+    rawMinor = purchaseContractMinor(po);
+  } catch {
+    return '';
+  }
+  const contractMinor = BigInt(rawMinor);
   const [whole, frac = ''] = rawPct.split('.');
   const scale = BigInt(10) ** BigInt(frac.length);
   const pctScaled = BigInt(whole) * scale + BigInt(frac || '0');
@@ -268,7 +275,7 @@ export function FinancePayables() {
     const pendingSettlementsCount = settlements.filter(x => x.state === 'pending').length;
     const returnedSettlementsCount = settlements.filter(x => x.state === 'returned').length;
     const activePlansCount = plans.filter(p => p.state === 'active').length;
-    const uninvoicedSourcesCount = sources.filter(s => s.uninvoiced > 0).length;
+    const uninvoicedSourcesCount = sources.filter(s => s.uninvoiced > 0 || !!s.ceilingMasked).length;
     const allocationReversalByTarget = new Map<string, NonNullable<NonNullable<NonNullable<typeof state>['payables']>['reversals']>[number]>();
     for (const r of state?.payables?.reversals || []) {
       if (r.kind === 'allocation' && !allocationReversalByTarget.has(r.targetId)) allocationReversalByTarget.set(r.targetId, r);
@@ -361,7 +368,7 @@ export function FinancePayables() {
         pendingSettlements: scopedSettlements.filter(x => x.state === 'pending').length,
         returnedSettlements: scopedSettlements.filter(x => x.state === 'returned').length,
         activePlans: scopedPlans.filter(p => p.state === 'active').length,
-        uninvoicedSources: scopedSources.filter(s => s.uninvoiced > 0).length,
+        uninvoicedSources: scopedSources.filter(s => s.uninvoiced > 0 || !!s.ceilingMasked).length,
         payments: scopedPayments.length,
       } : {
         openBills: openBillsCount,
@@ -454,16 +461,17 @@ export function FinancePayables() {
   };
 
   /** 勾选合同时的默认关联：有可开票结算就关联第一笔，金额取结算未开票额。 */
-  const lineDefault = (purchaseId: string, uninvoiced: number, settlementId = '') => {
+  const lineDefault = (purchaseId: string, uninvoiced: number, settlementId = '', ceilingMasked = false) => {
     const options = state ? invoiceableSettlements(state, purchaseId) : [], pick = options.find(o => o.settlement.id === settlementId) || options[0];
-    if (pick) return { amount: String(Math.min(uninvoiced, pick.left)), link: pick.settlement.id };
+    if (pick) return { amount: String(ceilingMasked ? pick.left : Math.min(uninvoiced, pick.left)), link: pick.settlement.id };
+    if (ceilingMasked) return { amount: '', link: needsLink(purchaseId) ? HELD : '' };
     // 材料合同不关联结算时只能按已验收货值开票；还没有可开票验收额时默认“待关联结算”。
     const accepted = sourceByPurchaseId.get(purchaseId)?.acceptedUninvoiced;
     if (accepted !== undefined && accepted < uninvoiced) return accepted > 0 ? { amount: String(accepted), link: '' } : { amount: String(uninvoiced), link: HELD };
     return { amount: String(uninvoiced), link: '' };
   };
   const startBill = (supplierId = '', purchaseId = '', settlementId = '') => {
-    const src = purchaseId ? sourceByPurchaseId.get(purchaseId) : undefined, d = src ? lineDefault(src.purchase.id, src.uninvoiced, settlementId) : null;
+    const src = purchaseId ? sourceByPurchaseId.get(purchaseId) : undefined, d = src ? lineDefault(src.purchase.id, src.uninvoiced, settlementId, Boolean(src.ceilingMasked)) : null;
     const next: BillDraft = { supplierId: supplierId || src?.purchase.supplierId || '', invoiceNo: '', invoiceDate: day, taxAmount: '', taxRate: '13%', due: src ? suggestedReceivableDue(src.purchase.terms, day) : '', dueBasis: src ? '合同付款条件：' + (src.purchase.terms || '未填写') : '', note: '', lines: src && d ? { [src.purchase.id]: d.amount } : {}, links: src && d?.link ? { [src.purchase.id]: d.link } : {} };
     captureRevision('bill'); setFailure(''); setBillDraft(next); setBillInitialSnapshot(billDraftSnapshot(next)); billUnsaved.restore();
   };
@@ -871,7 +879,7 @@ export function FinancePayables() {
         </FormGrid>
         <Field label={uiText("这张票对应哪些合同")} required hint={billCurrency ? ui`同一张票只能对应同币种合同（${billCurrency}）` : uiText('勾选合同并写明本票对应金额，不能只挂供应商总额')}>
           <div className="mist-col">{billSources.map(s => { const on = s.purchase.id in billDraft.lines, other = !!billCurrency && s.purchase.currency !== billCurrency; return <div className="mist-row mist-module-actions" key={s.purchase.id} data-bill-source={s.purchase.id}>
-            <span data-ai-guide={`payable-bill.pick.${s.purchase.code.replace(/[^a-zA-Z0-9._-]+/g, '-')}`} data-ai-guide-label={ui`选择合同 ${s.purchase.code}`}><Checkbox checked={on} disabled={other && !on} onChange={v => { const lines = { ...billDraft.lines }, links = { ...billDraft.links }; if (v) { const d = lineDefault(s.purchase.id, s.ceilingMasked ? 0 : s.uninvoiced); lines[s.purchase.id] = s.ceilingMasked && !d.link ? '' : d.amount; if (d.link) links[s.purchase.id] = d.link; } else { delete lines[s.purchase.id]; delete links[s.purchase.id]; } const hasLines = Object.keys(lines).length > 0; setBillDraft({ ...billDraft, lines, links, due: v ? (billDraft.due || suggestedReceivableDue(s.purchase.terms, billDraft.invoiceDate)) : (hasLines ? billDraft.due : ''), dueBasis: v ? (billDraft.dueBasis || '合同付款条件：' + (s.purchase.terms || '未填写')) : (hasLines ? billDraft.dueBasis : '') }); }} label={<span><Mono>{s.purchase.code}</Mono> · {s.purchase.description} · {fmtQty(s.purchase.quantity, s.purchase.unit)} × {s.priceMasked ? uiText('单价已隐藏') : apUnitPrice(s.purchase.price, s.purchase.currency)} · {uiText('已收货')} {fmtQty(s.purchase.received, s.purchase.unit)}{s.ceilingMasked ? uiText(' · 合同额已隐藏，按票面录入') : <>{uiText(" · 还没收到票 ")}{apMoney(s.uninvoiced, s.purchase.currency)}</>}{s.acceptedUninvoiced !== undefined && s.acceptedUninvoiced < s.uninvoiced && <span className="mist-note">{uiText(" · 已验收可开票 ")}{apMoney(s.acceptedUninvoiced, s.purchase.currency)}</span>}</span>} /></span>
+            <span data-ai-guide={`payable-bill.pick.${s.purchase.code.replace(/[^a-zA-Z0-9._-]+/g, '-')}`} data-ai-guide-label={ui`选择合同 ${s.purchase.code}`}><Checkbox checked={on} disabled={other && !on} onChange={v => { const lines = { ...billDraft.lines }, links = { ...billDraft.links }; if (v) { const d = lineDefault(s.purchase.id, s.ceilingMasked ? 0 : s.uninvoiced, '', Boolean(s.ceilingMasked)); lines[s.purchase.id] = d.amount; if (d.link) links[s.purchase.id] = d.link; } else { delete lines[s.purchase.id]; delete links[s.purchase.id]; } const hasLines = Object.keys(lines).length > 0; setBillDraft({ ...billDraft, lines, links, due: v ? (billDraft.due || suggestedReceivableDue(s.purchase.terms, billDraft.invoiceDate)) : (hasLines ? billDraft.due : ''), dueBasis: v ? (billDraft.dueBasis || '合同付款条件：' + (s.purchase.terms || '未填写')) : (hasLines ? billDraft.dueBasis : '') }); }} label={<span><Mono>{s.purchase.code}</Mono> · {s.purchase.description} · {fmtQty(s.purchase.quantity, s.purchase.unit)} × {s.priceMasked ? uiText('单价已隐藏') : apUnitPrice(s.purchase.price, s.purchase.currency)} · {uiText('已收货')} {fmtQty(s.purchase.received, s.purchase.unit)}{s.ceilingMasked ? uiText(' · 合同额已隐藏，按票面录入') : <>{uiText(" · 还没收到票 ")}{apMoney(s.uninvoiced, s.purchase.currency)}</>}{s.acceptedUninvoiced !== undefined && s.acceptedUninvoiced < s.uninvoiced && <span className="mist-note">{uiText(" · 已验收可开票 ")}{apMoney(s.acceptedUninvoiced, s.purchase.currency)}</span>}</span>} /></span>
             <span className="mist-spacer" />{on && <TextInput aria-label={ui`${s.purchase.code} 本票金额`} type="number" min="0.01" step="0.01" style={{ width: 140 }} value={billDraft.lines[s.purchase.id]} onChange={e => setBillDraft({ ...billDraft, lines: { ...billDraft.lines, [s.purchase.id]: e.target.value } })} />}
             {on && state && (() => { const options = invoiceableSettlements(state, s.purchase.id), must = needsLink(s.purchase.id), finalDone = settlementsOf(state, s.purchase.id).some(x => x.state === 'confirmed' && x.final); const choices = [...(must ? (billDraft.links[s.purchase.id] ? [] : [{ value: '', label: '请选择结算' }]) : [{ value: '', label: '不关联结算' }]), ...options.map(o => ({ value: o.settlement.id, label: `${o.settlement.code} · ${uiText('未开票')} ${apMoney(o.left, o.settlement.currency)}${o.settlement.confirmation?.prepaymentApplied ? ` · ${uiText('含预付抵扣')}` : ''}`, preserveLabel: true })), ...(finalDone ? [] : [{ value: HELD, label: '待关联结算' }])]; return options.length || must || s.accepted !== undefined ? <Select aria-label={ui`${s.purchase.code} 关联结算`} value={billDraft.links[s.purchase.id] || ''} options={choices} onChange={e => { const o = options.find(x => x.settlement.id === e.target.value); setBillDraft({ ...billDraft, links: { ...billDraft.links, [s.purchase.id]: e.target.value }, lines: o ? { ...billDraft.lines, [s.purchase.id]: String(s.ceilingMasked ? o.left : Math.min(s.uninvoiced, o.left)) } : billDraft.lines }); }} /> : null; })()}
           </div>; })}
@@ -939,7 +947,7 @@ export function FinancePayables() {
       footer={<><Button disabled={inFlight} onClick={() => planUnsaved.guard(() => { clearRevision('plan'); setPlanDraft(null); })}>{uiText("取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canBill} onClick={submitPlan}>{uiText("登记计划")}</Button></>}>
       {planDraft && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText("还不能登记")}>{renderFailure()}</Banner>}
-        <Field label={uiText("来源合同")} required><Select aria-label={uiText("来源合同")} value={planDraft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...approvedPurchases.map(p => ({ value: p.id, label: `${p.code} · ${p.supplier} · ${apMoney(purchaseContractMinor(p) / 100, p.currency)}`, preserveLabel: true }))]} onChange={e => { const po = approvedPurchases.find(p => p.id === e.target.value); setPlanDraft({ ...planDraft, purchaseId: e.target.value, basis: po ? '合同付款条件：' + (po.terms || '未填写') : '', amount: po && (planDraft.stage || 'prepayment') === 'prepayment' ? termsPrepayment(po) : '', due: '' }); }} /></Field>
+        <Field label={uiText("来源合同")} required><Select aria-label={uiText("来源合同")} value={planDraft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...approvedPurchases.map(p => { let amountSuffix = '—'; if (p.priceMasked) { amountSuffix = uiText('金额已隐藏'); } else { try { amountSuffix = apMoney(purchaseContractMinor(p) / 100, p.currency); } catch { amountSuffix = '—'; } } return { value: p.id, label: `${p.code} · ${p.supplier} · ${amountSuffix}`, preserveLabel: true }; })]} onChange={e => { const po = approvedPurchases.find(p => p.id === e.target.value); setPlanDraft({ ...planDraft, purchaseId: e.target.value, basis: po ? '合同付款条件：' + (po.terms || '未填写') : '', amount: po && (planDraft.stage || 'prepayment') === 'prepayment' ? termsPrepayment(po) : '', due: '' }); }} /></Field>
         <FormGrid>
           <Field label={uiText("计划类型")} required><Select aria-label={uiText("计划类型")} value={planDraft.stage} options={(['prepayment', 'progress', 'final'] as const).map(v => ({ value: v, label: paymentPlanStageLabel(v) }))} onChange={e => { const nextStage = e.target.value as PaymentPlanStage; const po = approvedPurchases.find(p => p.id === planDraft.purchaseId); const prevPrepay = po ? termsPrepayment(po) : ''; const nextAmount = nextStage === 'prepayment' ? (planDraft.amount || prevPrepay) : (planDraft.stage === 'prepayment' && planDraft.amount === prevPrepay ? '' : planDraft.amount); setPlanDraft({ ...planDraft, stage: nextStage, amount: nextAmount }); }} /></Field>
           <Field label={ui`${uiText(paymentPlanStageLabel(planDraft.stage))}金额`} required><TextInput aria-label={uiText("计划金额")} type="number" min="0.01" step="0.01" value={planDraft.amount} onChange={e => setPlanDraft({ ...planDraft, amount: e.target.value })} /></Field>

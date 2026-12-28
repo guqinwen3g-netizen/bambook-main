@@ -4,6 +4,7 @@ import {SUPPLIER_INVOICE_TYPES,type SupplierBill,type SupplierInvoiceType} from 
 import {stableJson} from '../../../../server/src/shared/stableJson';
 import {uiText} from '../../../../services/interfaceLanguage';
 import {useMistWorkspace} from '../runtime/workspace';
+import {useOptionalMistSession} from '../runtime/auth';
 import {DraftFiles} from './modules/fulfillmentKit';
 import {useUnsavedGuard} from './modules/useUnsavedGuard';
 
@@ -12,13 +13,15 @@ const invoiceTypeSnapshot=(invoiceType:SupplierInvoiceType|'',reason:string,file
 
 export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onClose:()=>void}){
  const workspace=useMistWorkspace();
+ const session=useOptionalMistSession();
+ const sessionScope=`${session?.sessionKey??''}:${session?.user?.id??''}`;
  const initialType:SupplierInvoiceType|''=bill.invoiceType||'';
  const initialFiles=[...bill.fileIds];
  const [invoiceType,setInvoiceType]=React.useState<SupplierInvoiceType|''>(initialType),[reason,setReason]=React.useState(''),[fileIds,setFileIds]=React.useState(initialFiles);
  const [initialSnapshot,setInitialSnapshot]=React.useState(()=>invoiceTypeSnapshot(initialType,'',initialFiles));
  const [working,setWorking]=React.useState(false),[uploading,setUploading]=React.useState(false),[failure,setFailure]=React.useState('');
  const live=React.useRef(true),lock=React.useRef(false);React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
- const openKey=`${workspace.workspace?.id??''}:${bill.id}`,openKeyRef=React.useRef(openKey),openRevisionRef=React.useRef<number|undefined>(validRevision(workspace.workspace?.revision));
+ const openKey=`${sessionScope}:${workspace.workspace?.id??''}:${bill.id}`,openKeyRef=React.useRef(openKey),openRevisionRef=React.useRef<number|undefined>(validRevision(workspace.workspace?.revision));
  if(openKeyRef.current!==openKey){
   openKeyRef.current=openKey;
   openRevisionRef.current=validRevision(workspace.workspace?.revision);
@@ -29,8 +32,8 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
   const nextFiles=[...bill.fileIds];
   setInvoiceType(nextType);setReason('');setFileIds(nextFiles);setFailure('');setWorking(false);
   setInitialSnapshot(invoiceTypeSnapshot(nextType,'',nextFiles));
- },[bill.id,workspace.workspace?.id]);
- const unsaved=useUnsavedGuard({dirty:invoiceTypeSnapshot(invoiceType,reason,fileIds)!==initialSnapshot});
+ },[bill.id,workspace.workspace?.id,sessionScope]);
+ const unsaved=useUnsavedGuard({dirty:!workspace.pending&&invoiceTypeSnapshot(invoiceType,reason,fileIds)!==initialSnapshot});
  const inFlight=working||uploading||workspace.saving;
  const busy=inFlight||!!workspace.pending;
  const requestClose=()=>{if(!inFlight&&!lock.current)unsaved.guard(onClose);};
@@ -39,13 +42,14 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
   const capturedOpenKey=openKeyRef.current;
   const stillCurrent=()=>live.current&&openKeyRef.current===capturedOpenKey;
   lock.current=true;setWorking(true);setFailure('');
+  unsaved.release();
   const command={type:'payable.bill.classify' as const,payload:{id:bill.id,invoiceType,reason:reason.trim(),fileIds}};
   const expectedRevision=openRevisionRef.current;
   try{
    await (expectedRevision!==undefined?workspace.run(command,{expectedRevision}):workspace.run(command));
-   if(stillCurrent()){unsaved.release();onClose();}
+   if(stillCurrent()){onClose();}
   }catch(error){
-   if(stillCurrent())setFailure(error instanceof Error?error.message:'票种未保存');
+   if(stillCurrent()){unsaved.restore();setFailure(error instanceof Error?error.message:'票种未保存');}
   }finally{
    if(openKeyRef.current===capturedOpenKey)lock.current=false;
    if(stillCurrent())setWorking(false);

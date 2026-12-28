@@ -374,8 +374,10 @@ function supplierReadRecord(row:any){
     }),
   };
 }
-const SENSITIVE_PAYEE_LABEL_RE=/账户|账号|SWIFT|Bank\s+Account|IBAN|Account\s+No/i;
-const SENSITIVE_PAYEE_VALUE_RE=/SWIFT[:：\s]+[A-Za-z0-9-]+/i;
+const SENSITIVE_PAYEE_LABEL_RE=/账户|账号|SWIFT|BIC|Bank\s+Account|IBAN|Account\s+No/i;
+const SENSITIVE_PAYEE_VALUE_RE=/(?<![A-Za-z0-9])(?:SWIFT(?:\s*\/\s*BIC|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]+|BIC(?:\s*\/\s*SWIFT|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]{6,15}(?![A-Za-z0-9-]))/i;
+const AGENT_SWIFT_OR_BIC_INLINE_RE=/(?<![A-Za-z0-9])(?:SWIFT(?:\s*\/\s*BIC|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]+|BIC(?:\s*\/\s*SWIFT|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]{6,15}(?![A-Za-z0-9-]))/gi;
+const AGENT_SWIFT_OR_BIC_SEG_RE=/^(?:SWIFT(?:\s*\/\s*BIC|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]+|BIC(?:\s*\/\s*SWIFT|\s+CODE|\s*-\s*CODE)?(?:\s*[:：]\s*|\s+)[A-Za-z0-9-]{6,15})$/i;
 const MIN_SUBSTRING_SECRET_LEN=6;
 const MAX_COMPACT_SECRET_LEN=128;
 function escapeRegExp(s:string){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
@@ -399,17 +401,61 @@ function splitTrailingNote(value:string):[string,string]{
   }
   return[value,''];
 }
-/** Linear-time extraction of prefix before a trailing `SWIFT[:：\s]+[A-Za-z0-9-]+` token without `(.*?)\s+` backtracking. */
+/** Linear-time extraction of prefix before a trailing SWIFT/BIC token without `(.*?)\s+` backtracking. */
 function splitInlineSwift(seg:string):string|null{
   let i=seg.length-1;
   if(i<0||!/[A-Za-z0-9-]/.test(seg[i]))return null;
+  const codeLast=i;
   while(i>=0&&/[A-Za-z0-9-]/.test(seg[i]))i--;
+  const codeLen=codeLast-i;
   const codeEnd=i;
   while(i>=0&&/[:：\s]/.test(seg[i]))i--;
-  if(i===codeEnd||i<4)return null;
-  const kwStart=i-4;
-  if(seg.slice(kwStart,i+1).toUpperCase()!=='SWIFT')return null;
+  if(i===codeEnd||i<2)return null;
+  const beforeCode=seg.slice(0,i+1);
+  const upper=beforeCode.toUpperCase();
+  const matchEndToken=(tokens:string[]):number=>{
+    for(const tok of tokens){
+      if(upper.endsWith(tok))return beforeCode.length-tok.length;
+    }
+    return -1;
+  };
+  let kwStart=-1;
+  let isBareBic=false;
+  const suffixPos=matchEndToken(['CODE','BIC','SWIFT']);
+  if(suffixPos>=0){
+    const tail=upper.slice(suffixPos);
+    if(tail==='CODE'){
+      let j=suffixPos-1;
+      while(j>=0&&/[\s-]/.test(beforeCode[j]))j--;
+      const head=upper.slice(0,j+1);
+      if(head.endsWith('SWIFT'))kwStart=j+1-5;
+      else if(head.endsWith('BIC')&&codeLen>=6&&codeLen<=15)kwStart=j+1-3;
+    }else if(tail==='BIC'){
+      let j=suffixPos-1;
+      while(j>=0&&/\s/.test(beforeCode[j]))j--;
+      if(j>=0&&beforeCode[j]==='/'){
+        j--;
+        while(j>=0&&/\s/.test(beforeCode[j]))j--;
+        if(upper.slice(0,j+1).endsWith('SWIFT'))kwStart=j+1-5;
+      }else if(codeLen>=6&&codeLen<=15){
+        kwStart=suffixPos;
+        isBareBic=true;
+      }
+    }else if(tail==='SWIFT'){
+      let j=suffixPos-1;
+      while(j>=0&&/\s/.test(beforeCode[j]))j--;
+      if(j>=0&&beforeCode[j]==='/'){
+        j--;
+        while(j>=0&&/\s/.test(beforeCode[j]))j--;
+        if(upper.slice(0,j+1).endsWith('BIC')&&codeLen>=6&&codeLen<=15)kwStart=j+1-3;
+        else kwStart=suffixPos;
+      }else{
+        kwStart=suffixPos;
+      }
+    }
+  }
   if(kwStart<=0||!/\s/.test(seg[kwStart-1]))return null;
+  if(isBareBic&&codeLen<6)return null;
   return seg.slice(0,kwStart).trim();
 }
 export function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankName?:unknown;accountNo?:unknown;swift?:unknown}){
@@ -417,7 +463,7 @@ export function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown
   const acctCompact=typeof payee?.accountNo==='string'?payee.accountNo.replace(/[\s-]+/g,''):'';
   const swiftCompact=typeof payee?.swift==='string'?payee.swift.replace(/[\s-]+/g,''):'';
   const maskUnsegmented=(text:string)=>{
-    let next=text.replace(/SWIFT[:：\s]+[A-Za-z0-9-]+/gi,'SWIFT ****');
+    let next=text.replace(AGENT_SWIFT_OR_BIC_INLINE_RE,'SWIFT ****');
     if(acctCompact.length>=MIN_SUBSTRING_SECRET_LEN&&!/^\*+$/.test(acctCompact)){
       next=maskWithOptionalSpaces(next,acctCompact,maskAccountNo(acctCompact));
     }
@@ -438,7 +484,7 @@ export function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown
   for(const rawSeg of rawSegments){
     const seg=rawSeg.trim();
     if(!seg)continue;
-    if(/^SWIFT[:：\s]+[A-Za-z0-9-]+$/i.test(seg)||(swiftCompact&&seg.toUpperCase()===swiftCompact.toUpperCase())){
+    if(AGENT_SWIFT_OR_BIC_SEG_RE.test(seg)||(swiftCompact&&seg.toUpperCase()===swiftCompact.toUpperCase())){
       outSegments.push('SWIFT ****');
       continue;
     }

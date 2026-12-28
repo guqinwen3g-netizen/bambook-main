@@ -1910,8 +1910,9 @@ function purchaseSaleReference(root: MistState, p: { orderId: string; lineId: st
   return [{ label: '当前订单售价参考', value: `${line.qty} ${line.unit} × ${line.price} = ${reviewMoney(lineAmount(line.qty, line.price))} ${order.currency}` }];
 }
 export function getFulfillmentReviews(root: MistState): MistReviewTask[] { return [...purchaseReviews(root), ...purchaseAmendmentReviews(root)]; }
-export function purchaseAmendmentText(p: Pick<FulfillmentPurchase, 'unit' | 'currency'>, a: Pick<FulfillmentPurchaseAmendment, 'from' | 'to'>): string {
-    return [a.from.quantity !== a.to.quantity ? `数量 ${a.from.quantity} → ${a.to.quantity} ${p.unit}` : '', a.from.price !== a.to.price ? `单价 ${a.from.price} → ${a.to.price} ${p.currency}` : '', a.from.due !== a.to.due ? `交期 ${a.from.due} → ${a.to.due}` : ''].filter(Boolean).join('；');
+export function purchaseAmendmentText(p: Pick<FulfillmentPurchase, 'unit' | 'currency'> & { priceMasked?: boolean }, a: Pick<FulfillmentPurchaseAmendment, 'from' | 'to'>): string {
+    const text = [a.from.quantity !== a.to.quantity ? `数量 ${a.from.quantity} → ${a.to.quantity} ${p.unit}` : '', a.from.price !== a.to.price ? `单价 ${a.from.price} → ${a.to.price} ${p.currency}` : '', a.from.due !== a.to.due ? `交期 ${a.from.due} → ${a.to.due}` : ''].filter(Boolean).join('；');
+    return text || (p.priceMasked ? '单价变更（已隐藏）' : '');
 }
 function purchaseAmendmentReviews(root: MistState): MistReviewTask[] {
     return (root.fulfillment?.purchases || []).flatMap(p => (p.amendments || []).flatMap((a, index): MistReviewTask[] => a.state === 'withdrawn' ? [] : [{

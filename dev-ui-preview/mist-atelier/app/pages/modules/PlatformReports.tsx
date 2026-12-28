@@ -268,18 +268,18 @@ const SALES_SORT_COLS: Pick<Column<CustomerSalesRow>, 'key' | 'sortValue'>[] = [
 const MARGIN_SORT_COLS: Pick<Column<OrderMarginRow>, 'key' | 'sortValue'>[] = [
   { key: 'code', sortValue: r => r.code },
   { key: 'revenue', sortValue: r => r.revenue },
-  { key: 'cost', sortValue: r => r.cost },
-  { key: 'margin', sortValue: r => r.margin ?? -Infinity },
-  { key: 'rate', sortValue: r => r.rate ?? -Infinity },
+  { key: 'cost', sortValue: r => r.status === 'masked' ? -Infinity : r.cost },
+  { key: 'margin', sortValue: r => r.status === 'masked' ? -Infinity : (r.margin ?? -Infinity) },
+  { key: 'rate', sortValue: r => r.status === 'masked' ? -Infinity : (r.rate ?? -Infinity) },
   { key: 'billed', sortValue: r => r.billed },
 ];
 const buildCnySortCols = (rebateShown: boolean): Pick<Column<OrderMarginCnyRow>, 'key' | 'sortValue'>[] => [
   { key: 'code', sortValue: r => r.code },
   { key: 'revenue', sortValue: r => r.revenueCny ?? -Infinity },
-  { key: 'cost', sortValue: r => r.costCny ?? 0 },
-  { key: 'ex', sortValue: r => r.marginEx ?? -Infinity },
+  { key: 'cost', sortValue: r => r.status === 'masked' ? -Infinity : (r.costCny ?? 0) },
+  { key: 'ex', sortValue: r => r.status === 'masked' ? -Infinity : (r.marginEx ?? -Infinity) },
   { key: 'rebate', sortValue: r => !r.domestic && rebateShown ? (r.rebate.used ?? r.rebate.approved) : 0 },
-  { key: 'in', sortValue: r => rebateShown ? r.marginIn ?? -Infinity : 0 },
+  { key: 'in', sortValue: r => r.status === 'masked' ? -Infinity : (rebateShown ? r.marginIn ?? -Infinity : 0) },
 ];
 const CASH_SORT_COLS: Pick<Column<FinanceMonthRow>, 'key' | 'sortValue'>[] = [
   { key: 'm', sortValue: r => r.month },

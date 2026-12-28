@@ -1823,6 +1823,11 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (!c.actorId?.trim() || st.submitterId === c.actorId) fail('不能复核本人提交的结算', 'FORBIDDEN');
       if (st.final && confirmedSettlements(root, st.purchaseId).some(x => x.final)) fail(`${st.purchaseCode} 已有最终结算`, 'CONFLICT');
       const po = (root.fulfillment?.purchases || []).find(x => x.id === st.purchaseId) || fail('来源合同不存在', 'NOT_FOUND');
+      if (po.state !== 'approved') fail('来源合同当前不是已批准状态，不能确认结算', 'PRECONDITION');
+      for (const rid of st.receiptIds) {
+        const rec = (root.fulfillment?.receipts || []).find(r => r.id === rid && r.purchaseId === po.id);
+        if (!rec || rec.reversed) fail('结算关联的收货记录已冲回或不存在，请退回后重新提交', 'PRECONDITION');
+      }
       assertSettlementReceiptsCounted(root, st.receiptIds);
       if (st.final) assertFinalSettlementReceipts(root, po.id, st.receiptIds, st.id);
       const live = confirmedSettlements(root, po.id).reduce((n, x) => n + BigInt(mistMoneyMinor(x.amount)), BigInt(0));

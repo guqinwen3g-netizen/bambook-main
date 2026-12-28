@@ -178,7 +178,7 @@ export const Kbd = ({ children }: { children: React.ReactNode }) => <kbd classNa
 /* ───────────── Segmented / Tabs ───────────── */
 export type Option<V extends string> = { value: V; label?: React.ReactNode; icon?: LucideIcon; ariaLabel?: string; ariaControls?: string; count?: number; guideKey?: string; guideLabel?: string };
 /** 分段器：2–4 个互斥视图（今天/本周、列表/看板）。 */
-export function Segmented<V extends string>({ options, value, onChange, ariaLabel }: { options: Option<V>[]; value: V; onChange: (v: V) => void; ariaLabel?: string }) {
+export function Segmented<V extends string>({ options, value, onChange, ariaLabel, disabled }: { options: Option<V>[]; value: V; onChange: (v: V) => void; ariaLabel?: string; disabled?: boolean }) {
   const ref = React.useRef<HTMLDivElement>(null);
   const [scrollFade, setScrollFade] = React.useState(false);
   const optionKey = JSON.stringify(options.map(o => [o.value, typeof o.label === 'string' ? uiText(o.label) : plainText(o.label), Boolean(o.icon)]));
@@ -215,8 +215,8 @@ export function Segmented<V extends string>({ options, value, onChange, ariaLabe
   return (
     <div ref={ref} className="mist-seg" role="group" aria-label={uiText(ariaLabel)} data-mist-scroll="x" data-scroll-fade={scrollFade ? 'true' : undefined}>
       {options.map(o => (
-        <button key={o.value} type="button" aria-pressed={o.value === value} aria-label={uiText(o.ariaLabel)}
-          data-ai-guide={o.guideKey} data-ai-guide-label={o.guideLabel} onClick={() => onChange(o.value)}>
+        <button key={o.value} type="button" disabled={disabled} aria-pressed={o.value === value} aria-label={uiText(o.ariaLabel)}
+          data-ai-guide={o.guideKey} data-ai-guide-label={o.guideLabel} onClick={() => { if (!disabled) onChange(o.value); }}>
           {o.icon && <Icon icon={o.icon} size="sm" />}{uiText(o.label)}
         </button>
       ))}
