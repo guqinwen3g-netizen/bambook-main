@@ -7,7 +7,7 @@
  */
 import { MistCommandError, WRITEOFF_LABEL, isCreditApplicationActive, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistInvoice, MistState } from './mistWorkspace';
-import { domesticInvoiceTaxSplit } from './mistDomesticTrade';
+import { domesticInvoiceTaxSplit, splitDomesticCumulative } from './mistDomesticTrade';
 import { FX_REVAL_KIND_LABEL, fxCnyMinor, fxPrevMonth, readFxPeriodRates, readFxRevaluations, type FxRevalLine, type FxRevalLineKind } from './mistFxRates';
 import { mistBusinessDate } from './mistBusinessClock';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
@@ -115,7 +115,21 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       if (typeof i.taxAmount !== 'number' || !Number.isFinite(i.taxAmount) || i.taxAmount < 0) {
         throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 缺少有效税额`);
       }
+      if (i.vatRate !== undefined) {
+        if (
+          typeof i.vatRate !== 'number'
+          || !Number.isFinite(i.vatRate)
+          || i.vatRate < 0
+          || i.vatRate > 100
+          || !/^\d{1,3}(\.\d{1,2})?$/.test(String(i.vatRate))
+        ) {
+          throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 缺少有效税率`);
+        }
+      }
       if (i.taxAmount > 0) taxMinor = Math.min(totalMinor, requireMinor(i.taxAmount, `发票 ${i.code} 税额`));
+      if (i.vatRate === 0 && taxMinor > 0) {
+        throw new MistCommandError('DATA_INVALID', `国内 0% 税率发票 ${i.code} 存在异常正税额，无法导出凭证`);
+      }
     }
     const summary = i.invoiceKind === 'domestic_vat'
       ? `确认国内应收 ${i.code} ${i.customer}${i.vatInvoiceNo ? ' ' + i.vatInvoiceNo : ''}`
@@ -259,53 +273,6 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 缺少有效税率`);
     }
     return invoice.vatRate;
-  };
-  const splitDomesticCumulative = (
-    invoiceGross: number,
-    invoiceNet: number,
-    invoiceTax: number,
-    vatRate: number,
-    prevCumGross: number,
-    prevCumNet: number,
-    prevCumTax: number,
-    grossMinor: number,
-  ): { netMinor: number; taxMinor: number } => {
-    if (grossMinor === 0) return { netMinor: 0, taxMinor: 0 };
-    if (vatRate === 0 || invoiceTax === 0) return { netMinor: grossMinor, taxMinor: 0 };
-    if (invoiceNet === 0) return { netMinor: 0, taxMinor: grossMinor };
-    const inGross = prevCumGross < invoiceGross ? Math.min(grossMinor, invoiceGross - prevCumGross) : 0;
-    const overGross = grossMinor - inGross;
-    let inNet = 0;
-    let inTax = 0;
-    if (inGross > 0) {
-      const newCumGross = prevCumGross + inGross;
-      if (newCumGross === invoiceGross && prevCumNet <= invoiceNet && prevCumTax <= invoiceTax) {
-        // 全额冲清（含单笔或分次累计至含税总额）：直接按落库净额/税额余额轧差，确保 0.00 尾差。
-        inNet = invoiceNet - prevCumNet;
-        inTax = invoiceTax - prevCumTax;
-      } else if (prevCumNet <= invoiceNet && prevCumTax <= invoiceTax) {
-        // 普通部分冲减：按累计含税额倒算累计不含税额，再钳制在 [prev, invoice] 可行区间内，保证增量与剩余均非负。
-        const rawCumNet = domesticInvoiceTaxSplit(newCumGross, vatRate).netMinor;
-        const low = Math.max(prevCumNet, newCumGross - invoiceTax);
-        const high = Math.min(prevCumNet + inGross, invoiceNet);
-        const newCumNet = Math.min(high, Math.max(low, rawCumNet));
-        inNet = newCumNet - prevCumNet;
-        inTax = inGross - inNet;
-      } else {
-        // 防御极端异常序列（如超额冲减后配对冲回导致累计净/税暂时越界）：退回单笔拆分，严守借贷平衡与非负。
-        const fallback = domesticInvoiceTaxSplit(inGross, vatRate);
-        inNet = fallback.netMinor;
-        inTax = fallback.taxMinor;
-      }
-    }
-    let overNet = 0;
-    let overTax = 0;
-    if (overGross > 0) {
-      const overSplit = domesticInvoiceTaxSplit(overGross, vatRate);
-      overNet = overSplit.netMinor;
-      overTax = overSplit.taxMinor;
-    }
-    return { netMinor: inNet + overNet, taxMinor: inTax + overTax };
   };
   // 合同预付款是为取得货物的预付（非货币性项目），记预付账款而不是应付账款；退回与冲回预付同理反向。
   const prepaidVouchers = (() => {

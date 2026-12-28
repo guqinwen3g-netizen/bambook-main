@@ -1,5 +1,5 @@
 import { addToMap } from './numericMap';
-import { domesticInvoiceTaxSplit, isDomesticVatInvoice } from './mistDomesticTrade';
+import { createDomesticInvoiceAdjustmentTracker, isDomesticVatInvoice } from './mistDomesticTrade';
 import { MistCommandError, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistState } from './mistWorkspace';
 import {platformCreditEffectiveAmount} from './mistPlatform';
@@ -19,6 +19,22 @@ function computeOrderClaimCostLines(
   invoicesById: ReadonlyMap<string, InvoiceRecord>,
 ): ClaimCostLine[] {
   const rows: ClaimCostLine[] = [];
+  const invoiceTrackers = new Map<string, ReturnType<typeof createDomesticInvoiceAdjustmentTracker>>();
+  const trackerForInvoice = (invoice: InvoiceRecord) => {
+    let tracker = invoiceTrackers.get(invoice.id);
+    if (!tracker) {
+      tracker = createDomesticInvoiceAdjustmentTracker(
+        invoice,
+        `国内增值税发票 ${invoice.code || ''} 缺少有效税率，无法计算售后不含税成本`,
+      );
+      // 先按同口径计入该发票已生效的开票更正红冲，保证红冲+贷项联合末笔轧差与月度凭证完全一致。
+      for (const w of (invoice.writeoffs || []).filter(item => !item.reversed && item.kind === 'correction')) {
+        tracker.next(mistMoneyMinor(w.amount));
+      }
+      invoiceTrackers.set(invoice.id, tracker);
+    }
+    return tracker;
+  };
   for (const credit of credits) {
     const claim = claimById.get(credit.claimId);
     if (!claim) continue;
@@ -26,13 +42,10 @@ function computeOrderClaimCostLines(
     if (!(rawAmount > 0)) continue;
     const sourceInvoiceId = credit.sourceInvoiceId || claim.invoiceId;
     const sourceInvoice = sourceInvoiceId ? invoicesById.get(sourceInvoiceId) : undefined;
-    // 国内含税发票的销售收入已按不含税口径入账，对应售后贷项同步剥离销项税，避免毛利核算重复扣税。
+    // 国内含税发票的销售收入已按不含税口径入账，对应售后贷项同步按发票累计剥离销项税并末笔轧差，避免毛利核算重复扣税或尾差漂移。
     let amount = rawAmount;
-    if (isDomesticVatInvoice(sourceInvoice)) {
-      if (typeof sourceInvoice?.vatRate !== 'number' || !Number.isFinite(sourceInvoice.vatRate) || sourceInvoice.vatRate < 0) {
-        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${sourceInvoice?.code || ''} 缺少有效税率，无法计算售后不含税成本`);
-      }
-      if (sourceInvoice.vatRate > 0) amount = domesticInvoiceTaxSplit(mistMoneyMinor(rawAmount), sourceInvoice.vatRate).netMinor / 100;
+    if (isDomesticVatInvoice(sourceInvoice) && sourceInvoice) {
+      amount = trackerForInvoice(sourceInvoice).next(mistMoneyMinor(rawAmount)).netMinor / 100;
     }
     if (amount > 0) rows.push({ kind: 'credit', key: 'claim-credit:' + credit.id, label: credit.code + ' 客户贷项', currency: credit.currency, amount });
   }

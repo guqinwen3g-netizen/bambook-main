@@ -638,6 +638,7 @@ function values(input: DevelopmentValues, complete: boolean): DevelopmentValues 
   if (v.due) v.due = date(v.due, '目标日期');
   v.sampleQuantity = positive(Number(v.sampleQuantity), '首样数量');
   if(v.domain!==undefined&&!['garment','fabric'].includes(v.domain))throw new MistCommandError('VALIDATION','开发业务域无效');
+  if(developmentDomain(v)!=='fabric'&&(!Number.isInteger(v.sampleQuantity)||v.sampleQuantity<1||v.sampleQuantity>100))throw new MistCommandError('VALIDATION','成衣计划首样数量须为 1–100 的正整数');
   if(developmentDomain(v)==='fabric'){
     for(const key of ['sampleForm','sampleUnit','targetCurrency','targetUnit'] as const)v[key]=text(v[key]||'',key,false,120);
     if(complete&&!validFabricSample(v.sampleQuantity,v.sampleForm||'',v.sampleUnit||''))throw new MistCommandError('VALIDATION','面料计划样品须记录实际形态与单位：米样按米或码，按份 / 张 / 个 / 色位计须为整数');
@@ -1153,9 +1154,10 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(v.minor)throw new MistCommandError('PRECONDITION','小版本 '+v.label+' 沿用大版本实物，不登记新实物');
       if(v.archivedAt||v.qc||v.confirmations.length)throw new MistCommandError('PRECONDITION','已有QC、确认或留档记录的实物不可替换，请创建新版本');
       if(state.fulfillment.samples.some(s=>s.source.kind==='version'&&s.source.versionId===v.id))throw new MistCommandError('PRECONDITION','已有入库实物不能覆盖，请创建新版本或在本版追加实物形态');
+      if(v.returnedAt)throw new MistCommandError('PRECONDITION','本版已登记返样不能覆盖，请创建新版本或在本版追加实物形态');
       {const pending=devStagePendingHandovers(v);if(pending.length)throw new MistCommandError('PRECONDITION','请先登记前道交接：'+pending.map(i=>v.stages![i].factory+' → '+v.stages![i+1].factory).join('、'));}
       if(developmentDomain(dev.values)==='fabric'){if(!validFabricSample(p.quantity,p.form||'',p.unit||''))throw new MistCommandError('VALIDATION','面料返样须明确形态、数量和单位：米样按米，剪片类按整数份');v.sampleForm=text(p.form,'实际形态');v.sampleUnit=text(p.unit,'实际单位');v.sampleLocation=text(p.location||'','实际位置',false);v.sampleColor=text(p.color||dev.values.color,'实际颜色',false);v.size='';}
-      else if(!Number.isInteger(p.quantity))throw new MistCommandError('VALIDATION','成衣返样须为正整数件数');
+      else if(!Number.isInteger(p.quantity)||p.quantity<1||p.quantity>100)throw new MistCommandError('VALIDATION','成衣返样须为 1–100 的正整数件数');
       v.sample=text(p.sample,'样品编号',true,120);v.sampleQuantity=positive(p.quantity,'返样数量');v.returnedAt=instant(p.returnedAt,context);
       applyFulfillmentCommand(state,{type:'fulfillment.samples.sync',payload:{}},context);ensureDevelopmentQcTasks(state,dev.id,v.id,context);updateDev(state,dev,context);event(state,context,'development',dev.id,'记录 '+v.label+' 返样');result={devId:dev.id,versionId:v.id};break;
     }
@@ -1427,11 +1429,12 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(lines.some(line=>!line))throw new MistCommandError('PRECONDITION','收费项不属于本案或已开票');
       const selected=lines.filter((line):line is NonNullable<typeof line>=>!!line),totals=billingTotals(selected);
       if(totals.length!==1)throw new MistCommandError('VALIDATION','不同币种须分别开票');
-      const number=text(p.number,'发票编号'),due=date(p.due,'到期日'),fileIds=files(state,p.fileIds);
+      const number=text(p.number,'发票编号'),due=date(p.due,'到期日'),issuedAt=platformBusinessDate(context.now),fileIds=files(state,p.fileIds);
+      if(due<issuedAt)throw new MistCommandError('VALIDATION','到期日不能早于开票日期');
       if(state.invoices.some(invoice=>typeof invoice.code==='string'&&invoice.code.trim().toLowerCase()===number.trim().toLowerCase()&&!invoice.voidedAt))throw new MistCommandError('CONFLICT','发票编号已使用');
       if(!fileIds.length)throw new MistCommandError('PRECONDITION','请上传核对后的发票原件');
       const id=context.id(),total=totals[0];
-      state.invoices.push({id,code:number,orderId:'',order:dev.code,customer:customer.name,customerId:customer.id,due,amount:total.amount,open:0,currency:total.currency,devId:dev.id,developmentChargeIds:chargeIds,fileIds,issuedById:context.actorId,issuedAt:platformBusinessDate(context.now),financeStatus:'pending'});
+      state.invoices.push({id,code:number,orderId:'',order:dev.code,customer:customer.name,customerId:customer.id,due,amount:total.amount,open:0,currency:total.currency,devId:dev.id,developmentChargeIds:chargeIds,fileIds,issuedById:context.actorId,issuedAt,financeStatus:'pending'});
       (dev.billing||={makingFees:[]}).invoices||=[];dev.billing.invoices.push({invoiceId:id,chargeIds,lines:structuredClone(selected),fileIds:[...fileIds],at:context.now,actor:context.actorName});
       event(state,context,'invoice',id,'业务开具开发发票 '+number+'，待财务确认',{view:'invoices',id},'general',notificationOwners(state,'invoice',id));
       dev.updatedAt=context.now;event(state,context,'development',dev.id,'开具开发发票 '+number,{view:'development/detail',id:dev.id},'general',notificationOwners(state,'development',dev.id));

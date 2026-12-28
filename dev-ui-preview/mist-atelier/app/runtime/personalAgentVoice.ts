@@ -52,6 +52,7 @@ export function usePersonalAgentVoice(
   const demoSeqRef = React.useRef(0);
   const userSpeakingRef = React.useRef(false);
   const userSpeakingAtRef = React.useRef(0);
+  const replyFinalRef = React.useRef(false);
   const onTaskRef = React.useRef(onTask); onTaskRef.current = onTask;
   const hasUnsavedChangesRef = React.useRef(hasUnsavedChanges); hasUnsavedChangesRef.current = hasUnsavedChanges;
   const currentPageRef = React.useRef(currentPage); currentPageRef.current = currentPage;
@@ -91,6 +92,7 @@ export function usePersonalAgentVoice(
     generation.current++;
     userSpeakingRef.current = false;
     userSpeakingAtRef.current = 0;
+    replyFinalRef.current = false;
     lastSentPageRef.current = '';
     clearDemoTimer();
     const r = resources.current; resources.current = {};
@@ -101,6 +103,8 @@ export function usePersonalAgentVoice(
     if (r.capture) {
       r.capture.onprocessorerror = null;
       r.capture.port.onmessage = null;
+      try { r.capture.port.postMessage('stop'); } catch { /* ignore already-closed MessagePort */ }
+      try { r.capture.port.close?.(); } catch { /* ignore */ }
     }
     r.capture?.disconnect(); r.source?.disconnect(); r.gain?.disconnect();
     if (r.socket) {
@@ -120,7 +124,17 @@ export function usePersonalAgentVoice(
       // Ignore synchronous cleanup errors on already-closed AudioContexts.
     }
   }, [clearDemoTimer]);
-  const end = React.useCallback(() => { dispose(); setPendingUiDemo(null); setState('idle'); setAudioBlocked(false); mutedRef.current = false; setMuted(false); }, [dispose]);
+  const end = React.useCallback(() => {
+    dispose();
+    setPendingUiDemo(null);
+    setState('idle');
+    setAudioBlocked(false);
+    mutedRef.current = false;
+    setMuted(false);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-voice-session', { detail: { phase: 'ended', scope } }));
+    }
+  }, [dispose, scope]);
   const voiceConfiguredRef = React.useRef<boolean | null>(null);
   React.useEffect(() => {
     voiceConfiguredRef.current = null;
@@ -139,7 +153,11 @@ export function usePersonalAgentVoice(
     const fail = (message: string, code?: string) => {
       if (!current()) return;
       if (code === 'VOICE_ACCESS_CHANGED') { selection.current = undefined; setReply(''); }
+      else if (code === 'VOICE_TASK_UNAVAILABLE') { selection.current = undefined; }
       dispose(); setPendingUiDemo(null); setAudioBlocked(false); setState('error'); setError(message); mutedRef.current = false; setMuted(false);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mist:xiaozhu-voice-session', { detail: { phase: 'error', scope } }));
+      }
     };
     setState('connecting'); setError(''); setAudioBlocked(false); mutedRef.current = false; setMuted(false); setTranscript(''); setReply(''); setPendingUiDemo(null);
     if (taskId) selection.current = { taskId, questionId };
@@ -212,12 +230,22 @@ export function usePersonalAgentVoice(
             new Promise<void>(resolve => { timer = setTimeout(resolve, 250); }),
           ])
             .then(() => {
-              if (current() && (context.state as string) === 'running') {
+              if (!current()) return;
+              const afterState = context.state as string;
+              if (afterState === 'running') {
                 r.player?.flushBlockedIfRunning?.();
                 setAudioBlocked(false);
+              } else if (afterState === 'suspended' || afterState === 'interrupted') {
+                setAudioBlocked(true);
               }
             })
-            .catch(() => undefined)
+            .catch(() => {
+              if (!current()) return;
+              const afterState = context.state as string;
+              if (afterState === 'suspended' || afterState === 'interrupted') {
+                setAudioBlocked(true);
+              }
+            })
             .finally(() => {
               if (timer !== undefined) clearTimeout(timer);
               resumingContext = false;
@@ -319,10 +347,15 @@ export function usePersonalAgentVoice(
             if (ctxState === 'suspended' || ctxState === 'interrupted') tryResumeContext();
             setState(r.player?.isPlaying() ? 'speaking' : 'listening');
           }, VOICE_HEALTH_CHECK_MS);
-        } else if (message.type === 'speech_started') { userSpeakingRef.current = true; userSpeakingAtRef.current = Date.now(); r.player?.stop(); setState(prev => (prev === 'speaking' ? 'listening' : prev)); setReply(''); clearPendingUiDemo(); }
-        else if (message.type === 'speech_stopped') { userSpeakingRef.current = false; userSpeakingAtRef.current = 0; r.player?.stop(); setState(prev => (prev === 'speaking' ? 'listening' : prev)); setReply(''); }
+        } else if (message.type === 'speech_started') { userSpeakingRef.current = true; userSpeakingAtRef.current = Date.now(); replyFinalRef.current = false; r.player?.stop(); setState(prev => (prev === 'speaking' ? 'listening' : prev)); setReply(''); clearPendingUiDemo(); }
+        else if (message.type === 'speech_stopped') { userSpeakingRef.current = false; userSpeakingAtRef.current = 0; replyFinalRef.current = false; r.player?.stop(); setState(prev => (prev === 'speaking' ? 'listening' : prev)); setReply(''); }
         else if (message.type === 'transcript') { if (message.final) { userSpeakingRef.current = false; userSpeakingAtRef.current = 0; } setTranscript(String(message.text ?? '')); }
-        else if (message.type === 'reply') setReply(previous => message.final ? String(message.text ?? '') : previous + String(message.text ?? ''));
+        else if (message.type === 'reply') {
+          const text = String(message.text ?? '');
+          const wasFinal = replyFinalRef.current;
+          replyFinalRef.current = Boolean(message.final);
+          setReply(previous => (message.final || wasFinal) ? text : previous + text);
+        }
         else if (message.type === 'audio') {
           void Promise.resolve(r.player?.enqueue(message.audio)).then(
             () => { if (current()) setAudioBlocked(false); },

@@ -1016,12 +1016,15 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   }, [session.sessionKey, session.user?.id, workspace.workspace?.id, workspace.loading, workspace.workspace?.revision]);
   React.useEffect(() => () => clearPrivateImages(), [session.sessionKey, workspace.workspace?.id]);
   const aiCurrent=React.useRef(aiScope);aiCurrent.current=aiScope;
+  const voiceSessionScope=aiScope+':'+session.hasPermission('ai:chat');
+  const voiceSessionScopeRef=React.useRef(voiceSessionScope);voiceSessionScopeRef.current=voiceSessionScope;
   const aiMounted=React.useRef(true),aiController=React.useRef<AbortController|null>(null),aiRun=React.useRef<symbol|null>(null),aiActiveReplyKeyRef=React.useRef<string|null>(null);
   const aiHistory=React.useRef<Array<{role:'user'|'assistant';content:string}>>([]);
   const voiceUiHistory=React.useRef<Array<{role:'user'|'assistant';content:string}>>([]);
   React.useEffect(()=>{
     const onVoiceSession=(event:Event)=>{
       const detail=(event as CustomEvent<{phase?:unknown;scope?:unknown}>).detail;
+      if(typeof detail?.scope==='string'&&detail.scope&&detail.scope!==voiceSessionScopeRef.current)return;
       if(detail?.phase==='started'){
         voiceUiHistory.current=[];
       } else if(detail?.phase==='ended'||detail?.phase==='error'){

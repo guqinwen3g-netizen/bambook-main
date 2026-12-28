@@ -64,7 +64,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
   const [readError, setReadError] = React.useState(''), [error, setError] = React.useState('');
   const readGeneration = React.useRef(0);
   const listing=React.useRef<AbortController|undefined>(undefined);
-  const [draft, setDraft] = React.useState<RuleDraft | null>(null), [draftBase, setDraftBase] = React.useState<RuleDraft | null>(null), [editing, setEditing] = React.useState<Rule | null>(null), [deleting, setDeleting] = React.useState<Rule | null>(null), [busy, setBusy] = React.useState(false);
+  const [draft, setDraft] = React.useState<RuleDraft | null>(null), [draftBase, setDraftBase] = React.useState<RuleDraft | null>(null), [editing, setEditing] = React.useState<Rule | null>(null), [editConflict, setEditConflict] = React.useState(false), [deleting, setDeleting] = React.useState<Rule | null>(null), [busy, setBusy] = React.useState(false);
   const [pending,setPending]=React.useState<{scope:string;intent:RuleIntent}>();
   const activeIntent=React.useRef<RuleIntent|undefined>(undefined);
   const mutation=React.useRef<AbortController|undefined>(undefined);
@@ -84,7 +84,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     setPending(restored?{scope,intent:restored}:undefined);
     setDraft(restored?.draft??null);
     setDraftBase(restored?.draft??null);
-    setEditing(null);setDeleting(null);
+    setEditing(null);setEditConflict(false);setDeleting(null);
     setRules(null);setExpandedRuns({});setError('');setReadError('');setReadDenied(false);setBusy(false);
     return()=>{mutation.current?.abort();mutation.current=undefined;listing.current?.abort();readGeneration.current++;};
   },[scope,persistScope]);
@@ -185,15 +185,15 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
   const start = () => {
     const t = TRIGGERS[0];
     const next: RuleDraft = { trigger: t.value, name: t.name, instructions: t.instructions, time: '09:00' };
-    setEditing(null); setError(''); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
+    setEditing(null); setEditConflict(false); setError(''); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
   };
   const startPreset = (preset: (typeof TRIGGERS)[number]) => {
     const next: RuleDraft = { trigger: preset.value, name: preset.presetTitle, instructions: preset.instructions, time: '09:00' };
-    setEditing(null); setError(''); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
+    setEditing(null); setEditConflict(false); setError(''); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
   };
   const startEdit = (rule: Rule) => unsaved.guard(() => {
     const next: RuleDraft = { trigger: rule.trigger, name: rule.name, instructions: rule.instructions, time: rule.time || '09:00' };
-    setError(''); setEditing(rule); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
+    setError(''); setEditConflict(false); setEditing(rule); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
   });
   const tryRunRule = (rule: Rule) => {
     if (!base || !rule.instructions.trim() || busy || activeIntent.current || mutation.current) return;
@@ -223,7 +223,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
       return { ...d, trigger: value, name: keepName ? d.name : t.name, instructions: keepInstructions ? d.instructions : t.instructions };
     });
   };
-  const act = async <T,>(run:(signal:AbortSignal)=>Promise<T>,apply:(result:T)=>void) => {
+  const act = async <T,>(run:(signal:AbortSignal)=>Promise<T>,apply:(result:T)=>void,onConflict?:()=>void) => {
     if(busy||activeIntent.current||mutation.current)return;
     const controller=new AbortController();
     mutation.current=controller;
@@ -235,6 +235,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     } catch (problem) {
       if(current()){
         const status=(problem as {status?:number})?.status;
+        if(status===409)onConflict?.();
         setError(status===409?'规则已更新，请核对后重试':problem instanceof Error?problem.message:'操作未完成');
       }
     } finally {
@@ -271,10 +272,10 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
       if(isCurrent()){mutation.current=undefined;setBusy(false);}
     }
   };
-  const update = () => {
-    if (!base || !editing || !draft) return;
+  const update = (overrideTarget?: Rule) => {
+    const target = overrideTarget ?? editing;
+    if (!base || !target || !draft) return;
     if (timed(draft.trigger) && !TIME_RE.test(draft.time.trim())) { setError('请选择触发时间'); return; }
-    const target = editing;
     const body = { name: draft.name, trigger: draft.trigger, time: draft.time, instructions: draft.instructions, enabled: target.enabled, expectedVersion: target.version };
     return act(signal =>
       mistApiRequest(base + '/' + encodeURIComponent(target.id), {
@@ -284,9 +285,12 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
         unsaved.release();
         setRules(old => old?.map(item => item.id === target.id && item.version <= result.item.version ? result.item : item) ?? old);
         setEditing(null);
+        setEditConflict(false);
         setDraft(null);
         setDraftBase(null);
         toast(uiText('规则已更新'));
+      }, () => {
+        setEditConflict(true);
       });
   };
   const toggle = (rule:Rule,enabled:boolean) => act(signal=>
@@ -295,6 +299,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     }) as Promise<{item:Rule}>,result=>{
       if(result.item?.id!==rule.id)throw Error('规则操作结果待核对');
       setRules(old=>old?.map(item=>item.id===rule.id&&item.version<=result.item.version?result.item:item)??old);
+      setEditing(cur => (cur?.id === result.item.id && cur.version <= result.item.version ? result.item : cur));
     });
   const remove = (rule:Rule) => act(signal=>
     mistApiRequest(base+'/'+encodeURIComponent(rule.id)+'?expectedVersion='+encodeURIComponent(rule.version),{
@@ -303,7 +308,10 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
       if(result?.removed!==true)throw Error('规则操作结果待核对');
       setRules(old=>old?.filter(item=>item.id!==rule.id)??old);
       setDeleting(null);
+    }, () => {
+      setDeleting(null);
     });
+  const latestEditingRule = editing ? (rules?.find(r => r.id === editing.id) ?? null) : null;
   const requestCloseDrawer = () => { if (!busy) unsaved.guard(onClose); };
   return <Drawer open={open} onClose={requestCloseDrawer} size="lg" title={uiText('自动规则')} tone="ai" footer={draft || !canChat || readDenied ? undefined : <Button icon={Plus} variant="primary" data-ai-sensitive="false" onClick={start}>{uiText('新建规则')}</Button>}>
     <div className="mist-col">
@@ -313,11 +321,30 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
         {pendingHere&&!busy&&<Banner tone="warn" title={uiText('规则开启结果待核对')}>
           {error&&error!=='规则开启结果待核对'?uiText(error):undefined}
         </Banner>}
+        {editing && editConflict && !busy && (
+          <Banner tone="warn" title={uiText(latestEditingRule ? '规则版本已变化' : '规则已被删除，可另建新规则或取消编辑')}>
+            {latestEditingRule && (
+              <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                <Button size="sm" onClick={() => {
+                  const next: RuleDraft = { trigger: latestEditingRule.trigger, name: latestEditingRule.name, instructions: latestEditingRule.instructions, time: latestEditingRule.time || '09:00' };
+                  setEditing(latestEditingRule);
+                  setDraft(next);
+                  setDraftBase(next);
+                  setEditConflict(false);
+                  setError('');
+                }}>{uiText('载入最新版本')}</Button>
+                <Button size="sm" variant="primary" disabled={!draft.name.trim() || !draft.instructions.trim() || timeMissing} data-ai-sensitive="true" onClick={() => void update(latestEditingRule)}>
+                  {uiText('基于最新版本覆盖保存')}
+                </Button>
+              </div>
+            )}
+          </Banner>
+        )}
         <Field label={uiText('什么时候')} required><Select aria-label={uiText('触发条件')} disabled={!!pendingHere} value={draft.trigger} options={TRIGGERS.map(t => ({ value: t.value, label: uiText(t.label) }))} onChange={e => pick(e.target.value as Trigger)} /></Field>
         {timed(draft.trigger) && <Field label={uiText('每天几点')} required><TextInput aria-label={uiText('每天几点')} disabled={!!pendingHere} type="time" value={draft.time} onChange={e => setDraft({ ...draft, time: e.target.value })} /></Field>}
         <Field label={uiText('规则名称')} required><TextInput aria-label={uiText('规则名称')} disabled={!!pendingHere} value={draft.name} maxLength={40} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
         <Field label={uiText('要做什么')} required><TextArea aria-label={uiText('规则要做什么')} disabled={!!pendingHere} rows={3} maxLength={2000} value={draft.instructions} onChange={e => setDraft({ ...draft, instructions: e.target.value })} /></Field>
-        <div className="mist-row" style={{ flexWrap: 'wrap' }}><span className="mist-spacer" /><Button disabled={busy||!!pendingHere} onClick={() => unsaved.guard(() => { unsaved.release(); setDraft(null); setDraftBase(null); setEditing(null); })}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !draft.name.trim() || !draft.instructions.trim() || (!pendingHere && timeMissing)} data-ai-sensitive="true" onClick={() => void (editing ? update() : create())}>{uiText(pendingHere?'用原请求重试':editing?'保存':'开启')}</Button></div>
+        <div className="mist-row" style={{ flexWrap: 'wrap' }}><span className="mist-spacer" /><Button disabled={busy||!!pendingHere} onClick={() => unsaved.guard(() => { unsaved.release(); setDraft(null); setDraftBase(null); setEditing(null); setEditConflict(false); })}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !draft.name.trim() || !draft.instructions.trim() || (!pendingHere && timeMissing)} data-ai-sensitive="true" onClick={() => void (editing ? update() : create())}>{uiText(pendingHere?'用原请求重试':editing?'保存':'开启')}</Button></div>
       </div>}
       {loading && !rules && !readError && <LoadingRows label="正在读取自动规则" rows={3} />}
       {rules?.length === 0 && !draft && !loading && !readError && (

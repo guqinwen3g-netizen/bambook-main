@@ -380,6 +380,9 @@ export function AssistantPage() {
       }
       abortActiveStream();
       setAttachmentError('');
+      setError('');
+      setRenaming(undefined);
+      setProposalId('');
       if (messages.length) setMessages([]);
     }
     if (!fromTaskOrigin) {
@@ -460,6 +463,9 @@ export function AssistantPage() {
     const prev = lastNonDrawerSnapshotRef.current;
     abortActiveStream();
     setAttachmentError('');
+    setError('');
+    setRenaming(undefined);
+    setProposalId('');
     atBottomRef.current = true;
     setAtBottom(true);
     const fresh = newConversationId();
@@ -1226,6 +1232,7 @@ export function AssistantPage() {
       await meta.save(id, { hidden: true });
       if (live.current !== scope || removeActionRef.current !== token) return;
       setRemoving(undefined);
+      clearDraft(id, liveConversation.current);
       if (id === liveConversation.current) newConversation();
       toast(uiText('已从列表移除'));
     } catch (e) {

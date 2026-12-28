@@ -280,21 +280,34 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
   const session = useOptionalMistSession();
   const state = stateProp !== undefined ? stateProp : workspaceState;
   const currentUserId = userIdProp ?? session?.user?.id;
-  const convKey = tasks[0]?.conversationId ?? '';
-  const [initialSnapshot, setInitialSnapshot] = React.useState<{ convKey: string; ids: Set<string> }>(() => ({
+  const convKey = tasks[0]?.conversationId ?? tasks[0]?.id ?? '';
+  const liveTrackRef = React.useRef<{ convKey: string; seenIds: Set<string>; animatableIds: Set<string> }>({
     convKey,
-    ids: new Set(tasks.filter(t => Boolean(t.result) && !COWORK_ACTIVE.includes(t.state)).map(t => t.id)),
-  }));
-  const isNewConv = initialSnapshot.convKey !== convKey;
+    seenIds: new Set(tasks.map(t => t.id)),
+    animatableIds: new Set(tasks.filter(t => !t.result || COWORK_ACTIVE.includes(t.state)).map(t => t.id)),
+  });
+  if (liveTrackRef.current.convKey !== convKey) {
+    liveTrackRef.current = {
+      convKey,
+      seenIds: new Set(tasks.map(t => t.id)),
+      animatableIds: new Set(tasks.filter(t => !t.result || COWORK_ACTIVE.includes(t.state)).map(t => t.id)),
+    };
+  } else {
+    for (const t of tasks) {
+      if (!liveTrackRef.current.seenIds.has(t.id)) {
+        liveTrackRef.current.seenIds.add(t.id);
+        if (!t.result || COWORK_ACTIVE.includes(t.state)) {
+          liveTrackRef.current.animatableIds.add(t.id);
+        }
+      } else if (!t.result || COWORK_ACTIVE.includes(t.state)) {
+        liveTrackRef.current.animatableIds.add(t.id);
+      }
+    }
+  }
   const initialCompletedIds = React.useMemo(
-    () => (isNewConv
-      ? new Set(tasks.filter(t => Boolean(t.result) && !COWORK_ACTIVE.includes(t.state)).map(t => t.id))
-      : initialSnapshot.ids),
-    [isNewConv, initialSnapshot.ids, tasks],
+    () => new Set(tasks.filter(t => Boolean(t.result) && !COWORK_ACTIVE.includes(t.state) && !liveTrackRef.current.animatableIds.has(t.id)).map(t => t.id)),
+    [tasks, convKey],
   );
-  React.useEffect(() => {
-    if (isNewConv) setInitialSnapshot({ convKey, ids: initialCompletedIds });
-  }, [isNewConv, convKey, initialCompletedIds]);
   let lastDay = '';
   // 对话跨天时才分日期；单日对话的日期已在左栏分组里。
   const multiDay = new Set(tasks.map(t => dayKey(t.createdAt))).size > 1;

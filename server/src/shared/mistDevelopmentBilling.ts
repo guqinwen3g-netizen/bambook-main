@@ -86,6 +86,7 @@ export function developmentBillingSettled(state: MistState, dev: MistDev): boole
 }
 export function makingFeeBlocker(state: MistState, dev: MistDev, sampleId: string): string | null {
   if (dev.closure?.kind === 'cancelled') return '开发案已取消';
+  if (dev.billing?.request) return DEVELOPMENT_BILLING_LOCK;
   if (!developmentSamplesOf(state, dev).some(sample => sample.id === sampleId)) return '请选择本案的准确实物';
   if (dev.billing?.makingFees.some(row => row.sampleId === sampleId)) return '本实物制作费已登记，不能覆盖';
   return null;

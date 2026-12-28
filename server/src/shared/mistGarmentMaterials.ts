@@ -68,6 +68,7 @@ export function applyGarmentMaterial(state:MistState,command:GarmentMaterialComm
   const materials=version.materialUses||[];
   let use:GarmentMaterialUse,action:string;
   if (command.type === 'development.material.addDeveloped') {
+    if (materials.length >= 200) return fail('单个版本最多登记 200 条辅料用料');
     const task = dev.trimTasks?.find(row => row.id === command.payload.trimTaskId);
     if (!task?.confirmed) return fail('请选择本案已确认的开发料', 'PRECONDITION');
     const final = task.confirmed;
@@ -83,6 +84,7 @@ export function applyGarmentMaterial(state:MistState,command:GarmentMaterialComm
     version.materialUses = [...materials, use];
     action = '选用开发料';
   } else if(command.type==='development.material.add'){
+    if (materials.length >= 200) return fail('单个版本最多登记 200 条辅料用料');
     const input=command.payload;
     const product=state.market.products.find(row=>row.id===input.productId);
     if(!product||product.category!=='trimming'||product.status!=='active')return fail('请选择在用的独立辅料档案','PRECONDITION');

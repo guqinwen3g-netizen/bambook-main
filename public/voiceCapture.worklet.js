@@ -2,12 +2,15 @@
 class BambookVoiceCapture extends AudioWorkletProcessor {
   constructor() {
     super(); this.previous = 0; this.index = 0; this.next = 0;
-    this.packet = new Int16Array(1280); this.used = 0;
+    this.packet = new Int16Array(1280); this.used = 0; this.stopped = false;
+    this.port.onmessage = event => { if (event.data === 'stop') this.stopped = true; };
   }
   process(inputs) {
+    if (this.stopped) return false;
     const channel = inputs[0]?.[0];
     if (!channel) return true;
     const step = sampleRate / 16000;
+    if (!(step > 0)) return true;
     for (const value of channel) {
       while (this.next <= this.index) {
         const fraction = Math.max(0, Math.min(1, this.next - this.index + 1));

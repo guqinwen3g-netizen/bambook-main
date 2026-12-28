@@ -132,6 +132,7 @@ export function applyGarmentTrimTask(state: MistState, command: GarmentTrimTaskC
   let result: { id: string; devId: string; fileId?: string; productId?: string };
   let action: string;
   if (command.type === 'development.trimTask.save') {
+    if (!task && (dev.trimTasks?.length ?? 0) >= 200) throw new MistCommandError('VALIDATION', '单个开发案最多登记 200 条辅料任务');
     const updated = saveRequest(state, command.payload, dev, task, ctx);
     dev.trimTasks = task ? dev.trimTasks!.map(row => row.id === task.id ? updated : row) : [...(dev.trimTasks ?? []), updated];
     result = { id: updated.id, devId: dev.id };
@@ -141,6 +142,7 @@ export function applyGarmentTrimTask(state: MistState, command: GarmentTrimTaskC
     result = { id: task.id, devId: dev.id };
     switch (command.type) {
       case 'development.trimTask.notice': {
+        if (task.notices.length >= 200) throw new MistCommandError('VALIDATION', '单条辅料任务最多生成 200 份通知单');
         const snapshot = prepareTrimTaskNotice(state, command.payload, ctx), artifact = ctx.trimTaskNotice;
         if (!artifact || stableJson(snapshot) !== stableJson(artifact.snapshot) ||
             artifact.file.mimeType !== 'application/pdf' || state.files.some(row => row.id === artifact.file.id)) {
@@ -203,10 +205,18 @@ export function trimTaskReadKeys(state: MistState, command: { type: string; payl
   const relationKeys = supplierId
     ? (state.market.relations ?? []).filter(r => r.supplierId === supplierId).map(r => ['k:market', 'k:relations', 'i:' + r.id])
     : [];
+  const fileIds = 'fileIds' in input && Array.isArray(input.fileIds)
+    ? input.fileIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+    : command.type === 'development.trimTask.notice'
+      ? (task?.fileIds ?? [])
+      : [];
+  const fileKeys = [...new Set(fileIds)].map(id => ['k:files', 'i:' + id]);
   return [
     ['k:devs', 'i:' + dev.id, 'k:trimTasks'], ['k:devs', 'i:' + dev.id, 'k:closure'],
     ['k:devs', 'i:' + dev.id, 'k:billing'], ['k:settings', 'k:companyProfile'],
     ...(supplierId ? [['k:market', 'k:suppliers', 'i:' + supplierId]] : []),
     ...relationKeys,
+    ...(command.type === 'development.trimTask.catalog' ? [['k:market', 'k:products']] : []),
+    ...fileKeys,
   ];
 }

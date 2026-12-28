@@ -74,8 +74,9 @@ export function applyReportScheduleCommand(root: Root, command: ReportScheduleCo
       if (!Object.prototype.hasOwnProperty.call(REPORT_SCHEDULE_KINDS, kind)) fail('报表类型无效');
       if (REPORT_SCHEDULE_ADMIN_KINDS.includes(kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
       const every = p.every === 'month' ? 'month' : p.every === 'week' ? 'week' : fail('发送频率无效');
-      const day = Number(p.day);
-      if (!Number.isInteger(day) || day < 1 || day > (every === 'week' ? 7 : 28)) fail(every === 'week' ? '请选择星期一到星期日' : '每月日期须为 1–28 号');
+      const rawDay = p.day;
+      if (typeof rawDay !== 'number' || !Number.isInteger(rawDay) || rawDay < 1 || rawDay > (every === 'week' ? 7 : 28)) return fail(every === 'week' ? '请选择星期一到星期日' : '每月日期须为 1–28 号');
+      const day = rawDay;
       if (p.note !== undefined && typeof p.note !== 'string') return fail('备注格式无效');
       const note = safeSlice(((p.note as string | undefined) ?? '').trim(), 500).trim();
       const old = p.id ? own(p.id) : undefined;

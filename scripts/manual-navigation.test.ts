@@ -30,6 +30,7 @@ it('prints only the requested course when a search exposes several courses and r
  try{
   const doc=d.window.document;d.window.scrollTo=vi.fn();d.window.print=vi.fn(()=>{
    expect(doc.body.hasAttribute('data-print-sop')).toBe(true);expect([...doc.querySelectorAll('[data-print-selected]')].map(node=>node.id)).toEqual(['first']);
+   d.window.dispatchEvent(new d.window.Event('afterprint'));
   });
   d.window.eval(manualNavigationRuntime);const query=doc.getElementById('q') as HTMLInputElement;query.value='结算';query.dispatchEvent(new d.window.Event('input'));
   vi.advanceTimersByTime(120);

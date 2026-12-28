@@ -7233,4 +7233,8 @@ export const reviewedEnglish: Record<string, string> = {
   "已采 {0} · 剩 {1} {2}": "Ordered {0} · left {1} {2}",
   "数量不变": "Quantity unchanged",
   "{0} 张订单核算数据异常，已跳过展示": "{0} order(s) have invalid costing data and were skipped",
+  "规则版本已变化": "Rule version has changed",
+  "规则已被删除，可另建新规则或取消编辑": "This rule has been deleted. Create a new rule or cancel editing.",
+  "载入最新版本": "Load latest version",
+  "基于最新版本覆盖保存": "Overwrite using latest version",
 };

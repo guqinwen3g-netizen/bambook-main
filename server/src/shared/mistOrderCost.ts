@@ -14,7 +14,7 @@
  */
 import { MistCommandError, WRITEOFF_LABEL, isRecord, isRecognizedMistInvoice, lineAmountMinor, mistMoneyMinor, purchaseLineAmountMinor } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
-import { domesticInvoiceTaxSplit, isDomesticOrder, isDomesticVatInvoice } from './mistDomesticTrade';
+import { createDomesticInvoiceAdjustmentTracker, isDomesticOrder, isDomesticVatInvoice } from './mistDomesticTrade';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { isCalendarDay, mistBusinessDate as platformBusinessDate, nextSerialCode } from './mistBusinessClock';
 import { supplierUnavailableReason } from './mistSupplierStatus';
@@ -347,18 +347,18 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     const { minor, taxExcluded } = invoiceRevenueMinor(i);
     return line('inv:' + i.id, `发票 ${i.code}`, i.currency, minor, taxExcluded ? { note: '不含税收入（已扣除销项税）' } : {});
   });
-  // 有效开票更正（红冲）直接冲减销售收入；纯内销含税发票红冲同步扣除对应销项税。
-  for (const i of invoices) for (const w of (i.writeoffs || []).filter(w => !w.reversed && w.kind === 'correction')) {
-    const woMinor = mistMoneyMinor(w.amount);
-    let woNetMinor = woMinor;
-    if (domestic && isDomesticVatInvoice(i)) {
-      const vatRate = i.vatRate;
-      if (typeof vatRate !== 'number' || !Number.isFinite(vatRate) || vatRate < 0) {
-        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 缺少有效税率，无法核算红冲不含税收入`);
-      }
-      if (vatRate > 0) woNetMinor = domesticInvoiceTaxSplit(woMinor, vatRate).netMinor;
+  // 有效开票更正（红冲）直接冲减销售收入；纯内销含税发票红冲按发票累计拆分并末笔轧差，与月度凭证 6001 收入逐分对齐。
+  for (const i of invoices) {
+    const corrections = (i.writeoffs || []).filter(w => !w.reversed && w.kind === 'correction');
+    if (!corrections.length) continue;
+    const tracker = domestic && isDomesticVatInvoice(i)
+      ? createDomesticInvoiceAdjustmentTracker(i, `国内增值税发票 ${i.code} 缺少有效税率，无法核算红冲不含税收入`)
+      : null;
+    for (const w of corrections) {
+      const woMinor = mistMoneyMinor(w.amount);
+      const woNetMinor = tracker ? tracker.next(woMinor).netMinor : woMinor;
+      revenue.push(line('wo:' + w.id, `${i.code} ${WRITEOFF_LABEL[w.kind]}`, w.currency || i.currency, -woNetMinor, { note: w.reason }));
     }
-    revenue.push(line('wo:' + w.id, `${i.code} ${WRITEOFF_LABEL[w.kind]}`, w.currency || i.currency, -woNetMinor, { note: w.reason }));
   }
   const claimLines=internal?[]:orderClaimCostLines(root,orderId,claimCostBasis),credits=claimLines.filter(row=>row.kind==='credit');
   const invoicedSame = invoices.filter(i => i.currency === o.currency).reduce((n, i) => n + BigInt(mistMoneyMinor(i.amount)), BigInt(0)), rest = BigInt(mistMoneyMinor(o.amount)) - invoicedSame;

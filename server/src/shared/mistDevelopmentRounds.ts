@@ -125,6 +125,7 @@ export function factoryTaskError(dev: MistDev, task: Pick<FactoryTaskInput, 'fac
   else {
     if (!String(task.sampleForm || '').trim()) return `${name}：请填写样品形态`;
     if (!Number.isInteger(task.sampleQuantity) || task.sampleQuantity <= 0) return `${name}：样品数量须为正整数`;
+    if (task.sampleQuantity > 100) return `${name}：成衣样品数量每次最多 100 件`;
     if (!String(task.sampleUnit || '').trim()) return `${name}：请填写样品单位`;
   }
   if (!isCalendarDay(task.dueDate || '')) return `${name}：请填写要求日期`;
@@ -164,6 +165,9 @@ export const minorParent = (state: Pick<MistState, 'versions'>, version: Pick<Mi
 export function minorVersionBlocker(state: MistState, dev: MistDev, version: MistVersion): string | null {
   if (developmentDomain(dev.values) === 'fabric') return '面料开发没有小版本，调整请开新一轮';
   if (version.minor) return `${version.label} 是小版本，请在大版本 ${minorParent(state, version)?.label ?? ''} 上记录小调整`;
+  const work = developmentFactoryWorkBlocker(state, dev, version);
+  if (work) return work;
+  if (dev.billing?.request) return DEVELOPMENT_BILLING_LOCK;
   const closure = developmentClosure(state, dev);
   if (closure) return `开发案${closure.label}，不能再记录小调整`;
   if (version.qcDecision) return version.qcDecision.kind === 'abandon' ? '本版已放弃，不能记录小调整' : '本版已重新打样，请在新一轮版本上继续';

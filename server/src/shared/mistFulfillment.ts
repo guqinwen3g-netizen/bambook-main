@@ -25,10 +25,12 @@ import {assertMistOrderApproved,assertMistOrderOpen} from './mistOrderGovernance
 import { preparePurchaseDocumentSnapshot, purchaseDocumentFingerprint, type PurchaseDocumentArtifact, type PurchaseDocumentRecord } from './mistPurchaseDocument';
 /** Actual fulfillment records in the persisted Mist workspace. No fixture import. */
 import { DEVELOPMENT_BILLING_LOCK } from './mistDevelopmentBilling';
+import { developmentFactoryWorkBlocker } from './mistDevelopmentTaskLifecycle';
+import { minorVersions } from './mistDevelopmentRounds';
 import { normalizeShippingSampleSizes } from './mistShippingSample';
 import { productionQuantityBasis } from './mistProductionQuantity';
 import { productionSampleRequirements, type ProductionSampleEvidence } from './mistProductionSamples';
-import {developmentDomain,sampleUnitAllowsDecimal} from './mistDevelopmentDomain';
+import {developmentDomain,sampleUnitAllowsDecimal,validFabricSample} from './mistDevelopmentDomain';
 import { MAX_MONEY_MINOR_BIG, MistCommandError, MIST_LOGISTICS_DUTY, declaredLineAmountMinor, isCreditApplicationActive, isRecord, lineAmount, lineAmountMinor, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice, purchaseLineAmount, purchaseLineAmountMinor } from './mistWorkspacePure';
 import { purchasePrepaidMinor, purchasePrepaymentMovedOutMinor } from './mistPayables';
 import { customsAmendRebateImpact } from './mistExportRebate';
@@ -1496,11 +1498,27 @@ export function registerDevelopmentIncomingSample(root:MistState,input:Omit<Samp
 function sourceDomain(root: MistState, s: FulfillmentSource): 'garment' | 'fabric' { if (s.kind === 'orderLine')
     return get(root.orders, s.orderId, '订单').type; return s.kind === 'version' && developmentDomain(get(root.devs, s.devId, '开发案').values)==='fabric' ? 'fabric' : 'garment'; }
 export const fulfillmentSampleRoleLabel = (role?: FulfillmentSampleRole) => ({ pp: '产前样', pioneer: '先锋样', head: '匹头样', shipping: '船样' }[role || 'pp']);
-export function sampleDeleteBlocker(root: { devs?: Array<{ sampleReferences?: Array<{ sampleId: string }> }>; fulfillment: FulfillmentState }, sample: FulfillmentSample): string | null {
+export function sampleDeleteBlocker(
+    root: {
+        devs?: Array<{ id?: string; sampleReferences?: Array<{ sampleId: string }>; billing?: { makingFees?: Array<{ sampleId: string }>; request?: unknown } }>;
+        versions?: Array<{ id: string; devId: string; archivedAt?: string | null; confirmations?: Array<{ samples?: Array<{ sampleId: string }> }> }>;
+        fulfillment: FulfillmentState;
+    },
+    sample: FulfillmentSample,
+): string | null {
     if (sample.source.kind === 'developmentIncoming') return '开发来样由开发案管理，不能直接删除';
     if (sample.shippingQuantityBasis || sample.shippingQuantityBasisHistory?.length) return '已确认船样数量口径的样品不能删除';
     if (root.fulfillment.qcTasks.some(task => task.sampleId === sample.id)) return '已关联 QC 检验任务的样品不能删除';
     if ((root.devs || []).some(dev => (dev.sampleReferences || []).some(ref => ref.sampleId === sample.id))) return '已被开发案引用的样品不能删除';
+    if (sample.source.kind === 'version') {
+        const src = sample.source;
+        const dev = (root.devs || []).find(item => item.id === src.devId);
+        if (dev?.billing?.makingFees?.some(fee => fee.sampleId === sample.id)) return '已登记制作费的实物不能删除';
+        if (dev?.billing?.request) return DEVELOPMENT_BILLING_LOCK;
+        const version = (root.versions || []).find(item => item.id === src.versionId && item.devId === src.devId);
+        if (version?.archivedAt) return '已留档版本的实物不能删除';
+        if (version?.confirmations?.some(c => c.samples?.some(ref => ref.sampleId === sample.id))) return '已被需求方确认引用的实物不能删除';
+    }
     if (root.fulfillment.samples.some(other => other.id !== sample.id && other.manualLinks?.archiveId === sample.id)) return '已有其他样品归并到本档案下，请先处理子样品';
     const moves = root.fulfillment.sampleMovements.filter(m => m.sampleId === sample.id);
     if (moves.some(m => !['receive', 'move', 'scrap'].includes(m.kind) || m.shipmentLink || m.incomingTransfer || m.referenceTransfer || m.commercialLoan || m.commercialReturn))
@@ -1944,6 +1962,7 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
 export function fulfillmentQcSourceBlocker(root: MistState, source: FulfillmentSource): string | null {
     if (source.kind !== 'version') return null;
     const version = root.versions.find(item => item.id === source.versionId && item.devId === source.devId);
+    if (version && minorVersions(root, version).length) return `本版已有小版本 ${minorVersions(root, version).map(x => x.label).join('、')} 沿用当前 QC 结论，不能改写`;
     if (version?.qcDecision?.kind === 'abandon') return '本版已放弃，不能再办理QC';
     if (version?.qcDecision) return '本版已重新打样，请在新一轮版本上办理QC';
     if (version?.archivedAt) return '本版已留档，请在新版本上办理QC';
@@ -2102,8 +2121,15 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const d = get(root.devs, s.devId, '开发案'), v = get(root.versions, s.versionId, '版本');
                 if (developmentDomain(d.values)!=='fabric')
                     fail('成衣开发实物请从准确版本返样同步');
+                const workBlocked = developmentFactoryWorkBlocker(root, d, v);
+                if (workBlocked) fail(workBlocked, 'PRECONDITION');
+                if (v.minor) fail(`小版本 ${v.label} 沿用大版本实物，不登记新实物`, 'PRECONDITION');
+                if (v.archivedAt) fail('本版已留档，不能追加实物', 'PRECONDITION');
+                if (v.qcDecision) fail(v.qcDecision.kind === 'abandon' ? '本版已放弃，不能追加实物' : '本版已重新打样，请在新一轮版本追加实物', 'PRECONDITION');
                 if (!v.returnedAt)
                     fail('请先登记来源版本返样');
+                if (!validFabricSample(p.quantity, p.form || '', p.unit || ''))
+                    fail('面料实物须明确形态、数量和单位：米样按米或码，剪片类按整数份');
             }
             const id = addSample(root, p, ctx);
             audit(root, ctx, 'sample', id, '登记实体样品');
@@ -2122,8 +2148,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     continue;
                 }
                 if (fabric && (!v.sampleForm || !v.sampleUnit)) continue; // Legacy manual shapes are never guessed.
-                if (!fabric && !Number.isInteger(v.sampleQuantity))
-                    fail('成衣来源件数无效');
+                if (!fabric && (!Number.isInteger(v.sampleQuantity) || v.sampleQuantity <= 0 || v.sampleQuantity > 100))
+                    fail('成衣来源件数无效（单版上限 100 件）');
                 for (let i = 0; i < (fabric ? 1 : v.sampleQuantity); i++) {
                     addSample(root, { name: d.name, category: fabric ? '面料' : '成衣', form: fabric ? v.sampleForm! : '开发样', unit: fabric ? v.sampleUnit! : '件', quantity: fabric ? v.sampleQuantity : 1, location: fabric ? v.sampleLocation||'' : '', size: v.size, color: fabric ? v.sampleColor||d.values.color : d.values.color, source: { kind: 'version', devId: d.id, versionId: v.id }, fileIds: v.fileIds, note: `来源实物 ${v.sample}` }, ctx);
                     applied++;
@@ -2156,7 +2182,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             s.fileIds = files(root, p.fileIds);
             if (changedPhysical) {
                 s.qualityRevision = (s.qualityRevision || 1) + 1;
-                for (const task of f.qcTasks.filter(task => task.sampleId === s.id)) { archiveQcBusiness(root,task,ctx,'sample_changed'); task.state = 'working'; delete task.businessConfirmation; delete task.businessContinued; }
+                for (const task of f.qcTasks.filter(task => task.sampleId === s.id)) { archiveQcBusiness(root,task,ctx,'sample_changed'); task.state = task.assigneeId ? 'working' : 'pending'; delete task.businessConfirmation; delete task.businessContinued; }
             }
             audit(root, ctx, 'sample', s.id, '更新样品资料');
             return { id: s.id };
@@ -2363,8 +2389,14 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const fileIds = files(root, p.fileIds);
             if (t.source.kind === 'version') {
                 const v = get(root.versions, t.source.versionId, '版本');
+                if (minorVersions(root, v).length)
+                    fail(`本版已有小版本 ${minorVersions(root, v).map(x => x.label).join('、')} 沿用当前 QC 结论，不能改写`, 'PRECONDITION');
                 if (v.archivedAt || v.confirmations.length)
                     fail('已有需求方决定或留档的版本不可改写QC，请创建新版本');
+                const activeVersionSampleTasks = f.qcTasks.filter(task => task.kind === 'sample' && task.source.kind === 'version' && task.source.versionId === v.id);
+                if (v.qc?.result === 'reject' && (t.reportIds.length > 0 || activeVersionSampleTasks.length <= 1))
+                    fail('本版 QC 不通过；成衣请先选择整改复检后再提交复检，面料请重新打样或放弃本版', 'PRECONDITION');
+                if (v.qc) v.qcHistory = [...(v.qcHistory || []), v.qc];
                 v.qc = { result: p.result, reviewer: ctx.actorName, reviewedAt, report, opinion, measurements, ...(fabricMeasurements.length ? { fabricMeasurements: structuredClone(fabricMeasurements) } : {}) };
                 const d = get(root.devs, t.source.devId, '开发案');
                 if (d.currentVersionId === v.id) {

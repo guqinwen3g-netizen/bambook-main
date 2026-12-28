@@ -605,6 +605,12 @@ function lessonMain(doc) {
     }
     const prevBtn = box.querySelector('[data-lightbox-prev]');
     const nextBtn = box.querySelector('[data-lightbox-next]');
+    const closeBtn = box.querySelector('[data-lightbox-close]');
+    if (!state.canPrev && doc.activeElement === prevBtn) {
+      (state.canNext ? nextBtn : closeBtn)?.focus?.();
+    } else if (!state.canNext && doc.activeElement === nextBtn) {
+      (state.canPrev ? prevBtn : closeBtn)?.focus?.();
+    }
     prevBtn.disabled = !state.canPrev;
     nextBtn.disabled = !state.canNext;
     nextBtn.textContent = state.nextLabel || '下一步';
@@ -652,7 +658,7 @@ function lessonMain(doc) {
       const first = focusables[0], last = focusables[focusables.length - 1];
       if (event.shiftKey && (doc.activeElement === first || !lightbox.contains(doc.activeElement))) {
         event.preventDefault(); last.focus();
-      } else if (!event.shiftKey && doc.activeElement === last) {
+      } else if (!event.shiftKey && (doc.activeElement === last || !lightbox.contains(doc.activeElement))) {
         event.preventDefault(); first.focus();
       }
     }
@@ -798,7 +804,15 @@ function lessonMain(doc) {
       check();
     });
 
-    // 暂停时计时停止；支持按播放倍速实时缩放，每次至少等一个计时周期，逐字输入才看得到。
+    const setPaused = (r, paused) => {
+      if (!r) return;
+      r.paused = paused;
+      if (!paused && Array.isArray(r.onResume) && r.onResume.length) {
+        const waiters = r.onResume.splice(0, r.onResume.length);
+        for (const wake of waiters) wake();
+      }
+    };
+    // 暂停时挂起等待恢复（零空转定时器）；支持按播放倍速实时缩放，每次至少等一个计时周期，逐字输入才看得到。
     const wait = (r, ms, { scale = true } = {}) => new Promise(resolve => {
       let left = reduced ? Math.min(ms, 150) : ms;
       if (left <= 0) return resolve(true);
@@ -808,15 +822,29 @@ function lessonMain(doc) {
       const tick = () => {
         if (settled) return;
         if (r.cancelled) return doneWait(false);
-        if (!r.paused) {
-          const factor = scale && !reduced ? speedRate : 1;
-          left -= slice * factor;
-          if (typeof r.stepElapsed === 'number') r.stepElapsed += slice;
+        if (r.paused) {
+          (r.onResume ||= []).push(() => {
+            if (settled) return;
+            if (r.cancelled) return doneWait(false);
+            if (!r.paused) schedule(tick, slice, () => doneWait(false));
+          });
+          return;
         }
+        const factor = scale && !reduced ? speedRate : 1;
+        left -= slice * factor;
+        if (typeof r.stepElapsed === 'number') r.stepElapsed += slice;
         if (left <= 0) return doneWait(true);
         schedule(tick, slice, () => doneWait(false));
       };
-      schedule(tick, slice, () => doneWait(false));
+      if (r.paused) {
+        (r.onResume ||= []).push(() => {
+          if (settled) return;
+          if (r.cancelled) return doneWait(false);
+          if (!r.paused) schedule(tick, slice, () => doneWait(false));
+        });
+      } else {
+        schedule(tick, slice, () => doneWait(false));
+      }
     });
     const swap = async (src, r, { onSwap } = {}) => {
       const epoch = loadEpoch;
@@ -932,7 +960,15 @@ function lessonMain(doc) {
       finishing = false;
       mediaLoading = false;
       pausedByLightbox = false;
-      if (run) { run.cancelled = true; run = null; }
+      if (run) {
+        const oldRun = run;
+        oldRun.cancelled = true;
+        run = null;
+        if (Array.isArray(oldRun.onResume) && oldRun.onResume.length) {
+          const waiters = oldRun.onResume.splice(0, oldRun.onResume.length);
+          for (const wake of waiters) wake();
+        }
+      }
       clearActiveTimers();
       imgNext.style.opacity = '0'; imgNext.hidden = true;
       cursor.classList.remove('click');
@@ -1001,7 +1037,7 @@ function lessonMain(doc) {
     play.addEventListener('click', () => {
       if (!playing || !run) { stop(); void playAll(); return; }
       pausedByLightbox = false;
-      run.paused = !run.paused;
+      setPaused(run, !run.paused);
       setPlayer(run.paused ? '▶ 继续' : '❚❚ 暂停', true, run.paused ? '已暂停' : '演示中…');
     });
     replay.addEventListener('click', async () => {
@@ -1094,7 +1130,7 @@ function lessonMain(doc) {
         pausedByLightbox = false;
         if (!wasPausedByLightbox || !restoreFocus || !isVisible(lesson)) return;
         if (playing && run && run.paused) {
-          run.paused = false;
+          setPaused(run, false);
           setPlayer('❚❚ 暂停', true, '演示中…');
         }
       },
@@ -1103,7 +1139,7 @@ function lessonMain(doc) {
       if (mediaFailed) return;
       lbIndex = done.hidden ? step : frames.length;
       if (playing && run && !run.paused) {
-        run.paused = true;
+        setPaused(run, true);
         pausedByLightbox = true;
         setPlayer('▶ 继续', true, '已暂停');
       } else {
@@ -1120,7 +1156,7 @@ function lessonMain(doc) {
         if (playing) {
           event.preventDefault();
           if (run && !run.paused) {
-            run.paused = true;
+            setPaused(run, true);
             setPlayer('▶ 继续', true, '已暂停');
           } else {
             stop();
@@ -1251,6 +1287,7 @@ function lessonMain(doc) {
     for (const unit of units) {
       if (!isVisible(unit)) controllers.get(unit)?.pause();
       else if (!observer) { mount(unit); controllers.get(unit)?.refresh(); }
+      else { observer.unobserve(unit); observer.observe(unit); }
     }
   };
   globalThis.addEventListener?.('hashchange', changed);

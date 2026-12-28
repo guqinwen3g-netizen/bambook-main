@@ -1277,6 +1277,7 @@ export function AssistantDrawer({
             return;
           }
           event.dataTransfer.dropEffect = 'copy';
+          if (!fileDragOver) setFileDragOver(true);
         }}
         onDragLeave={event => {
           if (!onAttachFiles || busy) {
@@ -1286,7 +1287,7 @@ export function AssistantDrawer({
           }
           if (!hasDroppedFiles(event)) return;
           const related = event.relatedTarget as Node | null;
-          const leftPanel = !related || !panelRef.current?.contains(related);
+          const leftPanel = Boolean(related) && !panelRef.current?.contains(related);
           if (leftPanel || --fileDragDepthRef.current <= 0) {
             fileDragDepthRef.current = 0;
             setFileDragOver(false);

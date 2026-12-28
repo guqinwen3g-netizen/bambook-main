@@ -47,12 +47,18 @@ export function applyDevelopmentIncomingCommand(state:MistState,command:Developm
   if(domain==='garment'&&(unit!=='件'||!Number.isInteger(q)))return fail('成衣来样按整件逐件登记');if(domain==='garment'&&q>100)return fail('每次最多登记100件来样，请分批登记');
   if(domain==='fabric'&&!validFabricSample(q,form,unit))return fail('面料来样须记录准确形态、数量和单位');
   const providerKind=developmentInitiator(dev.values),providerId=providerKind==='customer'?dev.customerId:dev.values.requesterId||'',providerName=providerKind==='customer'?dev.customer:dev.values.requester||'';if(!providerName)return fail('请先补齐本案客户或内部需求方');
-  const receiptId=ctx.id(),sampleIds:string[]=[];
-  for(let i=0;i<(domain==='garment'?q:1);i++){
-   const id=registerDevelopmentIncomingSample(state,{devId:dev.id,receiptId,name:text(p.name,'来样名称',true,80),category:domain==='fabric'?'面料':'成衣',form,quantity:domain==='garment'?1:q,unit,size:text(p.size||'','尺码',false,100),color:text(p.color||'','颜色',false,100),location:text(p.location||'','位置',false,200),fileIds:p.fileIds,note:text(p.note||'','备注',false)},ctx);
-   const sample=state.fulfillment.samples.find(sample=>sample.id===id)!;sample.incoming={receivedAt:day,providerKind,providerId,providerName,contact:text(p.contact||'','提供方联系人',false,120),recordedAt:ctx.now,recordedBy:ctx.actorName,recordedById:ctx.actorId};sampleIds.push(id);
+  const sampleName=text(p.name,'来样名称',true,80),size=text(p.size||'','尺码',false,100),color=text(p.color||'','颜色',false,100),location=text(p.location||'','位置',false,200),note=text(p.note||'','备注',false),contact=text(p.contact||'','提供方联系人',false,120);
+  const prevFulfillment=structuredClone(state.fulfillment),prevEvents=[...state.events],prevNotifications=[...state.notifications],prevUpdatedAt=dev.updatedAt;
+  try{
+   const receiptId=ctx.id(),sampleIds:string[]=[];
+   for(let i=0;i<(domain==='garment'?q:1);i++){
+    const id=registerDevelopmentIncomingSample(state,{devId:dev.id,receiptId,name:sampleName,category:domain==='fabric'?'面料':'成衣',form,quantity:domain==='garment'?1:q,unit,size,color,location,fileIds:p.fileIds,note},ctx);
+    const sample=state.fulfillment.samples.find(sample=>sample.id===id)!;sample.incoming={receivedAt:day,providerKind,providerId,providerName,contact,recordedAt:ctx.now,recordedBy:ctx.actorName,recordedById:ctx.actorId};sampleIds.push(id);
+   }
+   dev.updatedAt=ctx.now;event(state,ctx,dev.id,`登记来样 ${sampleName} ${q} ${unit}`,'incoming:'+sampleIds[0]);return{devId:dev.id,id:sampleIds[0],receiptId,sampleIds};
+  }catch(err){
+   state.fulfillment=prevFulfillment;state.events=prevEvents;state.notifications=prevNotifications;dev.updatedAt=prevUpdatedAt;throw err;
   }
-  dev.updatedAt=ctx.now;event(state,ctx,dev.id,`登记来样 ${text(p.name,'来样名称')} ${q} ${unit}`,'incoming:'+sampleIds[0]);return{devId:dev.id,id:sampleIds[0],receiptId,sampleIds};
  }
  if(command.type==='development.incoming.dispatch'){
   const p=command.payload;if(['borrowerId','supplierId'].some(key=>Object.prototype.hasOwnProperty.call(p,key)))return fail('外部收件主体由准确工厂任务确定，不绑定公司借用账号');
@@ -60,25 +66,40 @@ export function applyDevelopmentIncomingCommand(state:MistState,command:Developm
   const supplier=state.market.suppliers.find(supplier=>supplier.id===version.factoryId);if(!supplier)return fail('工厂资料不存在');const blocked=productionSupplierUnavailableReason(supplier,platformBusinessDate(ctx.now));if(blocked)throw new MistCommandError('PRECONDITION',blocked);
   const day=occurred(p.sentAt,'实际寄送日',ctx),ship=normalizeDevelopmentDelivery(p.delivery),cost=normalizeDevelopmentPostage(p.postage);if(typeof p.returnExpected!=='boolean')return fail('请明确是否需退原样');
   const expectedReturn=p.returnExpected&&p.expectedReturn?text(p.expectedReturn,'预计归还日',true,10):'';if(expectedReturn&&(!isCalendarDay(expectedReturn)||expectedReturn<day))return fail('预计归还日不得早于寄送日');
-  const dispatchId=ctx.id(),movementIds:string[]=[];
-  for(const item of items(p.items,item=>JSON.stringify([item.sampleId,item.sourceLocation]))){
-   const sample=developmentIncomingSamples(state,dev.id).find(sample=>sample.id===item.sampleId);if(!sample)return fail('寄送必须选择本案准确来样');if(!sample.incoming)return fail('来样收样资料无法核对');if(sample.incoming.receivedAt>day)return fail('寄送日不得早于实际收样日');
-   const q=quantity(item.quantity);const result=applyFulfillmentSampleMove(state,{id:sample.id,kind:p.returnExpected?'lend':'send',quantity:q,person:ship.recipient,location:ship.address,sourceLocation:item.sourceLocation,note:`来样寄厂 · ${version.label}${p.note?' · '+text(p.note,'寄送说明',false):''}`,...(expectedReturn?{expectedReturn}:{}),...(!p.returnExpected?{sendPurpose:'other'}:{})},ctx,{externalBorrower:true,loanStartedOn:day,developmentIncomingCustody:true});
-   const movement=state.fulfillment.sampleMovements.find(move=>move.id===result.id)!;movement.carrier=ship.carrier;movement.trackingNo=ship.trackingNo;movement.destination=ship.address;
-   movement.incomingTransfer={dispatchId,devId:dev.id,taskVersionId:version.id,supplierId:supplier.id,supplierName:supplier.name,returnExpected:p.returnExpected,direction:'out',occurredAt:day,delivery:ship};movementIds.push(movement.id);
+  const parsedItems=items(p.items,item=>JSON.stringify([item.sampleId,item.sourceLocation]));
+  const noteSuffix=p.note?' · '+text(p.note,'寄送说明',false):'';
+  const prevFulfillment=structuredClone(state.fulfillment),prevEvents=[...state.events],prevNotifications=[...state.notifications],prevBilling=structuredClone(dev.billing),prevUpdatedAt=dev.updatedAt;
+  try{
+   const dispatchId=ctx.id(),movementIds:string[]=[];
+   for(const item of parsedItems){
+    const sample=developmentIncomingSamples(state,dev.id).find(sample=>sample.id===item.sampleId);if(!sample)return fail('寄送必须选择本案准确来样');if(!sample.incoming)return fail('来样收样资料无法核对');if(sample.incoming.receivedAt>day)return fail('寄送日不得早于实际收样日');
+    const q=quantity(item.quantity);const result=applyFulfillmentSampleMove(state,{id:sample.id,kind:p.returnExpected?'lend':'send',quantity:q,person:ship.recipient,location:ship.address,sourceLocation:item.sourceLocation,note:`来样寄厂 · ${version.label}${noteSuffix}`,...(expectedReturn?{expectedReturn}:{}),...(!p.returnExpected?{sendPurpose:'other'}:{})},ctx,{externalBorrower:true,loanStartedOn:day,developmentIncomingCustody:true});
+    const movement=state.fulfillment.sampleMovements.find(move=>move.id===result.id)!;movement.carrier=ship.carrier;movement.trackingNo=ship.trackingNo;movement.destination=ship.address;
+    movement.incomingTransfer={dispatchId,devId:dev.id,taskVersionId:version.id,supplierId:supplier.id,supplierName:supplier.name,returnExpected:p.returnExpected,direction:'out',occurredAt:day,delivery:ship};movementIds.push(movement.id);
+   }
+   const first=state.fulfillment.sampleMovements.find(move=>move.id===movementIds[0])!;first.incomingTransfer!.postage=cost;
+   if(cost.amount>0){const id=ctx.id();(dev.billing||={makingFees:[]}).expenses||=[];dev.billing.expenses.push({id,versionId:version.id,amount:cost.amount,currency:cost.currency,description:`来样寄厂邮费 · ${supplier.name} · ${ship.trackingNo||ship.evidence}`,date:day,at:ctx.now,actor:ctx.actorName,sourceDispatchId:dispatchId,sourceMovementIds:[...movementIds]});first.incomingTransfer!.expenseId=id;}
+   dev.updatedAt=ctx.now;event(state,ctx,dev.id,`来样寄厂 ${version.label} · ${supplier.name}`,'incoming-dispatch:'+dispatchId);return{devId:dev.id,id:dispatchId,dispatchId,movementIds};
+  }catch(err){
+   state.fulfillment=prevFulfillment;state.events=prevEvents;state.notifications=prevNotifications;if(prevBilling===undefined)delete dev.billing;else dev.billing=prevBilling;dev.updatedAt=prevUpdatedAt;throw err;
   }
-  const first=state.fulfillment.sampleMovements.find(move=>move.id===movementIds[0])!;first.incomingTransfer!.postage=cost;
-  if(cost.amount>0){const id=ctx.id();(dev.billing||={makingFees:[]}).expenses||=[];dev.billing.expenses.push({id,versionId:version.id,amount:cost.amount,currency:cost.currency,description:`来样寄厂邮费 · ${supplier.name} · ${ship.trackingNo||ship.evidence}`,date:day,at:ctx.now,actor:ctx.actorName,sourceDispatchId:dispatchId,sourceMovementIds:[...movementIds]});first.incomingTransfer!.expenseId=id;}
-  dev.updatedAt=ctx.now;event(state,ctx,dev.id,`来样寄厂 ${version.label} · ${supplier.name}`,'incoming-dispatch:'+dispatchId);return{devId:dev.id,id:dispatchId,dispatchId,movementIds};
  }
- const pReturn=command.payload,day=occurred(pReturn.receivedAt,'实际退回日',ctx),ship=normalizeDevelopmentDelivery(pReturn.delivery),returnBatchId=ctx.id(),movementIds:string[]=[];
- for(const item of items(pReturn.items,item=>JSON.stringify([item.loanId,item.location]))){
-  const loan=state.fulfillment.sampleMovements.find(move=>move.id===item.loanId&&move.kind==='lend'),out=loan?.incomingTransfer;if(!loan||!out||out.direction!=='out'||out.devId!==dev.id||out.dispatchId!==pReturn.dispatchId)return fail('退回须引用本案同票原借出流水');if(day<out.occurredAt)return fail('退回日不得早于寄送日');
-  const sample=developmentIncomingSamples(state,dev.id).find(sample=>sample.id===loan.sampleId);if(!sample)return fail('原借出来样不存在');
-  const result=applyFulfillmentSampleMove(state,{id:sample.id,kind:'return',loanId:loan.id,quantity:quantity(item.quantity),person:ctx.actorName,location:text(item.location,'归还位置',false,200),note:text(pReturn.note||'','退回说明',false)},ctx,{developmentIncomingCustody:true});
-  const move=state.fulfillment.sampleMovements.find(move=>move.id===result.id)!;move.carrier=ship.carrier;move.trackingNo=ship.trackingNo;move.destination=ship.address;move.incomingTransfer={dispatchId:out.dispatchId,devId:dev.id,taskVersionId:out.taskVersionId,supplierId:out.supplierId,supplierName:out.supplierName,returnExpected:true,direction:'return',occurredAt:day,delivery:ship,returnBatchId};movementIds.push(move.id);
+ const pReturn=command.payload,day=occurred(pReturn.receivedAt,'实际退回日',ctx),ship=normalizeDevelopmentDelivery(pReturn.delivery);
+ const parsedReturnItems=items(pReturn.items,item=>JSON.stringify([item.loanId,item.location]));
+ const returnNote=text(pReturn.note||'','退回说明',false);
+ const prevFulfillment=structuredClone(state.fulfillment),prevEvents=[...state.events],prevNotifications=[...state.notifications],prevUpdatedAt=dev.updatedAt;
+ try{
+  const returnBatchId=ctx.id(),movementIds:string[]=[];
+  for(const item of parsedReturnItems){
+   const loan=state.fulfillment.sampleMovements.find(move=>move.id===item.loanId&&move.kind==='lend'),out=loan?.incomingTransfer;if(!loan||!out||out.direction!=='out'||out.devId!==dev.id||out.dispatchId!==pReturn.dispatchId)return fail('退回须引用本案同票原借出流水');if(day<out.occurredAt)return fail('退回日不得早于寄送日');
+   const sample=developmentIncomingSamples(state,dev.id).find(sample=>sample.id===loan.sampleId);if(!sample)return fail('原借出来样不存在');
+   const result=applyFulfillmentSampleMove(state,{id:sample.id,kind:'return',loanId:loan.id,quantity:quantity(item.quantity),person:ctx.actorName,location:text(item.location,'归还位置',false,200),note:returnNote},ctx,{developmentIncomingCustody:true});
+   const move=state.fulfillment.sampleMovements.find(move=>move.id===result.id)!;move.carrier=ship.carrier;move.trackingNo=ship.trackingNo;move.destination=ship.address;move.incomingTransfer={dispatchId:out.dispatchId,devId:dev.id,taskVersionId:out.taskVersionId,supplierId:out.supplierId,supplierName:out.supplierName,returnExpected:true,direction:'return',occurredAt:day,delivery:ship,returnBatchId};movementIds.push(move.id);
+  }
+  dev.updatedAt=ctx.now;event(state,ctx,dev.id,'原样退回 '+ship.recipient,'incoming-dispatch:'+pReturn.dispatchId);return{devId:dev.id,id:returnBatchId,returnBatchId,movementIds};
+ }catch(err){
+  state.fulfillment=prevFulfillment;state.events=prevEvents;state.notifications=prevNotifications;dev.updatedAt=prevUpdatedAt;throw err;
  }
- dev.updatedAt=ctx.now;event(state,ctx,dev.id,'原样退回 '+ship.recipient,'incoming-dispatch:'+pReturn.dispatchId);return{devId:dev.id,id:returnBatchId,returnBatchId,movementIds};
 }
 
 /** Intent read set for optimistic merge; unrelated cases/factories remain independent. */

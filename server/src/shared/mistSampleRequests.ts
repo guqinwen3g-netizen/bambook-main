@@ -31,7 +31,7 @@ type Root = MistState & { sampleRequests?: MistSampleRequest[] };
 const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (v: unknown, label: string, required = true, max = 2000) => { const s = typeof v === 'string' ? v.trim() : ''; if (required && !s) fail(`请填写${label}`); if (s.length > max) fail(`${label}过长`); return s; };
 const day = (v: unknown, label: string) => { const s = text(v, label, true, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !isCalendarDay(s)) fail(`${label}格式无效`); return s; };
-const positive = (v: unknown, label: string) => typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1e9 && Math.abs(v * 10000 - Math.round(v * 10000)) < 1e-6 ? v : fail(`${label}须为大于零的数字`);
+const positive = (v: unknown, label: string) => typeof v === 'number' && Number.isFinite(v) && v >= 0.0001 && v <= 1e9 && Math.abs(v * 10000 - Math.round(v * 10000)) < 1e-6 && Math.round(v * 10000) > 0 ? v : fail(`${label}须为大于零的数字（最多四位小数）`);
 const round2 = (n: number) => Math.round(n * 100) / 100;
 /** mar18：客户停用即其关系档案归档。 */
 const customerArchived = (root: MistState, customerId: string) => (root.market?.relations || []).some(r => r.status === 'archived' && r.customerId === customerId);
@@ -137,7 +137,7 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
         fail(`累计寄出数量不能超过申请数量（剩余待寄 ${Math.max(0, remaining)} ${r.unit}）`);
       }
       const before = root.fulfillment.sampleMovements.length;
-      applyFulfillmentSampleMove(root, { id: sample.id, kind: 'send', sendPurpose: 'other', quantity, person: r.recipient, location: '', destination: r.address, carrier: text(p.carrier, '快递公司', false, 120), trackingNo: text(p.trackingNo, '运单号', false, 120), note: `索样 ${r.code} · ${r.customer}`, ...(typeof p.sourceLocation === 'string' && p.sourceLocation ? { sourceLocation: p.sourceLocation } : {}) }, c);
+      applyFulfillmentSampleMove(root, { id: sample.id, kind: 'send', sendPurpose: 'other', quantity, person: r.recipient, location: '', destination: r.address, carrier: text(p.carrier, '快递公司', false, 120), trackingNo: text(p.trackingNo, '运单号', false, 120), note: `索样 ${r.code} · ${r.customer}`, ...(typeof p.sourceLocation === 'string' ? { sourceLocation: p.sourceLocation } : {}) }, c);
       const movement = root.fulfillment.sampleMovements.slice(before).find(m => m.sampleId === sample.id && m.kind === 'send') || fail('寄出未登记');
       r.shipments.push({ sampleId: sample.id, sampleCode: sample.code, movementId: movement.id, quantity, unit: sample.unit, carrier: movement.carrier || '', trackingNo: movement.trackingNo || '', at: c.now, actor: c.actorName });
       const sentScaled = alreadySentScaled + qtyScaled(quantity);

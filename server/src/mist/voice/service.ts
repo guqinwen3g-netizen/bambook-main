@@ -244,7 +244,7 @@ export class MistVoiceService {
     let frameAt = this.now(), msgTokens = VOICE_MSG_BURST, byteTokens = VOICE_BYTE_BURST, audioOverflowSince: number | null = null, lastPongAt = this.now(), pingAt = this.now();
     let bindWindowAt = this.now(), bindCount = 0, pendingBindTaskId: string | undefined;
     let bindingChange: Promise<void> = Promise.resolve();
-    let suppressAudio = false, lastResponseId = '';
+    let suppressAudio = false, lastResponseId = '', activeTextResponseId = '';
     let taskStreamUnsubscribe: (() => void) | undefined, subscribedTaskKey = '';
     let publishingTask = false, publishTaskQueued = false;
     let consecutivePollErrors = 0;
@@ -305,11 +305,17 @@ export class MistVoiceService {
         error('VOICE_BACKPRESSURE', '语音网络拥堵，请重新连接');
       }
     };
+    const blockResponseId = (id: string) => {
+      if (!id) return;
+      blockedResponses.add(id);
+      if (blockedResponses.size > 32) blockedResponses.delete(blockedResponses.values().next().value!);
+    };
     const interrupt = () => {
       suppressAudio = true;
       terminalAudioPending = false;
-      if (lastResponseId) blockedResponses.add(lastResponseId);
-      if (blockedResponses.size > 32) blockedResponses.delete(blockedResponses.values().next().value!);
+      blockResponseId(lastResponseId);
+      blockResponseId(activeTextResponseId);
+      activeTextResponseId = '';
       upstream({ type: 'response.cancel', event_id: randomUUID() });
     };
     const commitSpeechInterrupt = () => {
@@ -675,6 +681,7 @@ export class MistVoiceService {
         // 打断后在下一段新 response 开始前，屏蔽旧回复晚到的字幕残片，避免覆盖刚刚清空的字幕区。
         const isFreshResponse = Boolean(responseId && responseId !== lastResponseId && !blockedResponses.has(responseId));
         if (!suppressAudio || isFreshResponse) {
+          if (responseId) activeTextResponseId = responseId;
           send({ type: 'reply', final: payload.type.endsWith('.done'), text: voiceText(payload) });
         }
       } else if (payload.type === 'response.output_audio.done') {
@@ -723,15 +730,32 @@ export class MistVoiceService {
         pendingBindTaskId = nextTaskId;
         bindingChange = bindingChange.then(async () => {
           if (closed) return;
-          await binding.authorize();
+          try {
+            await binding.authorize();
+          } catch (authErr) {
+            if (isVoiceAuthInvalidationError(authErr)) { accessChanged(); return; }
+            throw authErr;
+          }
           const item = await binding.task(nextTaskId);
           if (closed) return;
+          const prevTaskId = taskId;
           taskId = item.id; lastTask = '';
           uiDemoActive = false;
+          if (prevTaskId && prevTaskId !== item.id) {
+            interrupt();
+            send({ type: 'speech_stopped' });
+          }
           clearTerminalTracking();
           syncTaskStreamSubscription();
           if (!stopIfRestricted(item)) send({ type: 'task', item });
-        }).catch(() => error('VOICE_TASK_UNAVAILABLE', '该事项无法接续，请在任务页核对')).finally(() => {
+        }).catch(err => {
+          const candidate = err as { status?: unknown; code?: unknown } | null;
+          if (candidate?.status === 401 || candidate?.code === 'SESSION_REVOKED' || candidate?.code === 'VOICE_ACCESS_CHANGED') {
+            accessChanged();
+          } else {
+            error('VOICE_TASK_UNAVAILABLE', '该事项无法接续，请在任务页核对');
+          }
+        }).finally(() => {
           if (pendingBindTaskId === nextTaskId) pendingBindTaskId = undefined;
         });
       }
@@ -787,8 +811,8 @@ export class MistVoiceService {
         }
         if (nextPage !== prevPage) {
           const ts = this.now();
-          const prevModule = prevPage.split(':')[0];
-          const nextModule = (nextPage ?? '').split(':')[0];
+          const prevModule = prevPage.split(/:|\s+·\s+/)[0].trim();
+          const nextModule = (nextPage ?? '').split(/:|\s+·\s+/)[0].trim();
           // 若用户手动跨模块切换且并非刚刚由 UI 演示触发的跳页，及时失效旧表单观测与 uiDemoActive，防止继续误路由。
           if (prevModule && nextModule !== prevModule && ts - Math.max(latestUiObservationAt, lastUiDemoDispatchAt) > 3000) {
             uiDemoActive = false;

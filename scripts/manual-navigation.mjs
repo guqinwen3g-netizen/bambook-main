@@ -59,7 +59,20 @@ export const manualNavigationRuntime = `
  const flowWraps=[...document.querySelectorAll('[data-role-flow-wrap]')];
  for(const wrap of flowWraps){syncRoleFlow(wrap);wrap.querySelector('[data-role-flow-toggle]')?.addEventListener('click',()=>{const next=wrap.dataset.expanded!=='true';wrap.dataset.expanded=next?'true':'false';syncRoleFlow(wrap);});}
  if(flowWraps.length)addEventListener('resize',()=>{for(const wrap of flowWraps)syncRoleFlow(wrap);});
- document.addEventListener('click',event=>{const link=event.target?.closest?.('.mobile-nav .nav-item');if(link)link.closest('details.mobile-nav')?.removeAttribute('open');});
+ document.addEventListener('click',event=>{
+  const mobileLink=event.target?.closest?.('.mobile-nav .nav-item');
+  if(mobileLink)mobileLink.closest('details.mobile-nav')?.removeAttribute('open');
+  const anchor=event.target?.closest?.('a[href^="#"]');
+  if(anchor&&(query.value.trim()||searchTimer!==null)){
+   const rawHref=(anchor.getAttribute('href')||'').slice(1);
+   let targetId=rawHref,curId=location.hash.slice(1);
+   try{targetId=decodeURIComponent(rawHref);}catch{}
+   try{curId=decodeURIComponent(curId);}catch{}
+   if(resolveLegacyId(targetId)===resolveLegacyId(curId)){
+    cancelSearch();query.value='';showSelected();reveal();
+   }
+  }
+ });
  addEventListener('hashchange',()=>{cancelSearch();query.value='';showSelected();document.querySelector('.mobile-nav')?.removeAttribute('open');reveal();});
  const clearPrint=()=>{document.body.removeAttribute('data-print-sop');document.querySelectorAll('[data-print-selected]').forEach(page=>page.removeAttribute('data-print-selected'));};
  addEventListener('afterprint',clearPrint);
@@ -69,7 +82,7 @@ export const manualNavigationRuntime = `
  const cancelSearch=()=>{if(searchTimer!==null){clearTimeout(searchTimer);searchTimer=null;}};
  const applySearch=()=>{cancelSearch();clearSearchMarks();const term=query.value.trim().toLowerCase();if(!term){showSelected();return;}let hits=0;const matchedPages=[];pages.forEach(page=>{const matched=page.textContent.toLowerCase().includes(term);page.hidden=!matched;if(matched){hits++;matchedPages.push(page);}});links.forEach(link=>{const page=document.getElementById(link.dataset.target);link.hidden=!!page?.hidden;});groups.forEach(group=>group.hidden=![...group.querySelectorAll('.nav-item')].some(link=>!link.hidden));if(hits)highlightSearch(term,matchedPages);if(!hits&&!document.getElementById('no-hit')){const message=document.createElement('p');message.id='no-hit';message.className='empty';message.textContent='没有匹配的任务，请试试按钮或业务名称。';document.getElementById('content').prepend(message);}if(hits)document.getElementById('no-hit')?.remove();notifyPageChange();};
  query.addEventListener('input',()=>{if(!query.value.trim()){applySearch();return;}cancelSearch();searchTimer=setTimeout(applySearch,120);});
- query.addEventListener('keydown',event=>{if(event.key==='Enter')applySearch();});
+ query.addEventListener('keydown',event=>{if(event.isComposing||event.keyCode===229)return;if(event.key==='Enter')applySearch();});
  query.addEventListener('search',()=>{if(!query.value.trim())applySearch();});
  showSelected();if(location.hash)reveal();
 }

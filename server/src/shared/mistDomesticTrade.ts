@@ -194,6 +194,83 @@ export function domesticInvoiceTaxSplit(grossMinor: number, vatRatePercent: numb
   return { grossMinor, netMinor: net, taxMinor: tax, vatRatePercent: rate };
 }
 
+/**
+ * 国内增值税发票分次冲减（红冲/贷项/退款）累计拆分（单位：分）。
+ * 累计触及原票含税总额时按原票落库不含税/税额余额末笔轧差，确保全额冲减及 ±1 分税额场景下净额严格归零。
+ */
+export function splitDomesticCumulative(
+  invoiceGross: number,
+  invoiceNet: number,
+  invoiceTax: number,
+  vatRate: number,
+  prevCumGross: number,
+  prevCumNet: number,
+  prevCumTax: number,
+  grossMinor: number,
+): { netMinor: number; taxMinor: number } {
+  if (grossMinor === 0) return { netMinor: 0, taxMinor: 0 };
+  if (vatRate === 0 || invoiceTax === 0) return { netMinor: grossMinor, taxMinor: 0 };
+  if (invoiceNet === 0) return { netMinor: 0, taxMinor: grossMinor };
+  const inGross = prevCumGross < invoiceGross ? Math.min(grossMinor, invoiceGross - prevCumGross) : 0;
+  const overGross = grossMinor - inGross;
+  let inNet = 0;
+  let inTax = 0;
+  if (inGross > 0) {
+    const newCumGross = prevCumGross + inGross;
+    if (newCumGross === invoiceGross && prevCumNet <= invoiceNet && prevCumTax <= invoiceTax) {
+      inNet = invoiceNet - prevCumNet;
+      inTax = invoiceTax - prevCumTax;
+    } else if (prevCumNet <= invoiceNet && prevCumTax <= invoiceTax) {
+      const rawCumNet = domesticInvoiceTaxSplit(newCumGross, vatRate).netMinor;
+      const low = Math.max(prevCumNet, newCumGross - invoiceTax);
+      const high = Math.min(prevCumNet + inGross, invoiceNet);
+      const newCumNet = Math.min(high, Math.max(low, rawCumNet));
+      inNet = newCumNet - prevCumNet;
+      inTax = inGross - inNet;
+    } else {
+      const fallback = domesticInvoiceTaxSplit(inGross, vatRate);
+      inNet = fallback.netMinor;
+      inTax = fallback.taxMinor;
+    }
+  }
+  let overNet = 0;
+  let overTax = 0;
+  if (overGross > 0) {
+    const overSplit = domesticInvoiceTaxSplit(overGross, vatRate);
+    overNet = overSplit.netMinor;
+    overTax = overSplit.taxMinor;
+  }
+  return { netMinor: inNet + overNet, taxMinor: inTax + overTax };
+}
+
+/** 构造单张国内增值税发票的累计冲减跟踪器（确保红冲与售后贷项同口径轧差）。 */
+export function createDomesticInvoiceAdjustmentTracker(
+  invoice: Pick<MistInvoice, 'amount' | 'taxAmount' | 'vatRate' | 'code'>,
+  errorMessage: string,
+) {
+  const vatRate = invoice.vatRate;
+  if (typeof vatRate !== 'number' || !Number.isFinite(vatRate) || vatRate < 0 || vatRate > 100) {
+    throw new MistCommandError('DATA_INVALID', errorMessage);
+  }
+  const invoiceGross = mistMoneyMinor(invoice.amount);
+  const invoiceTax = typeof invoice.taxAmount === 'number' && Number.isFinite(invoice.taxAmount) && invoice.taxAmount >= 0
+    ? Math.min(invoiceGross, mistMoneyMinor(invoice.taxAmount))
+    : domesticInvoiceTaxSplit(invoiceGross, vatRate).taxMinor;
+  const invoiceNet = invoiceGross - invoiceTax;
+  let cumGross = 0;
+  let cumNet = 0;
+  let cumTax = 0;
+  return {
+    next(grossMinor: number): { netMinor: number; taxMinor: number } {
+      const split = splitDomesticCumulative(invoiceGross, invoiceNet, invoiceTax, vatRate, cumGross, cumNet, cumTax, grossMinor);
+      cumGross += grossMinor;
+      cumNet += split.netMinor;
+      cumTax += split.taxMinor;
+      return split;
+    },
+  };
+}
+
 /** 是否为国内含税发票。 */
 export function isDomesticVatInvoice(invoice?: Pick<MistInvoice, 'invoiceKind'> | null): boolean {
   return invoice?.invoiceKind === 'domestic_vat';
