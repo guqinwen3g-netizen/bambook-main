@@ -405,9 +405,10 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
               data: { active: false },
             });
           }
-        } else if (jobChanged) {
-          // 同部门调岗/降职：取消原岗位绑定的主单审批资格；若新岗位非管理岗，同时卸任部门主管（含 25+ 派生权限）与小组长，避免降职权限残留。
-          if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
+        }
+        if (jobChanged) {
+          // 岗位变更/降职：取消原岗位绑定的主单审批资格；若新岗位非管理岗，无论是否同时跨部门，均全公司清零部门主管（含 25+ 派生权限）与小组长，避免跨部门降职权限残留。
+          if (!ending && !suspending && !departmentChanged && typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
             await (tx as any).orderApprovalAuthority.updateMany({
               where: { companyId, userId: input.userId, active: true },
               data: { active: false },

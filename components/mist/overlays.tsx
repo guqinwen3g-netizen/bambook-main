@@ -355,12 +355,16 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
       const width = Math.min(Math.max(200, anchor.width), Math.max(0, window.innerWidth - 16));
       const height = menu.current?.getBoundingClientRect().height ?? 0;
       const below = anchor.bottom + 6;
-      const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100dvh') ? '100dvh' : '100vh';
+      const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && !CSS.supports('height', '100dvh') ? '100vh' : '100dvh';
       setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), minWidth: width, maxWidth: 'calc(100vw - 16px)', maxHeight: `calc(${viewportHeightUnit} - 16px)`, overflowY: 'auto' });
     };
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menu.current?.contains(e.target)) return;
+      place();
+    };
     place();
-    window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+    window.addEventListener('resize', place); window.addEventListener('scroll', onScroll, true);
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', onScroll, true); };
   }, [open, target]);
   React.useLayoutEffect(() => {
     if (!open) {
@@ -430,11 +434,20 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
   const enabledIndices = items.map((it, idx) => (it.disabled ? -1 : idx)).filter(idx => idx >= 0);
   React.useLayoutEffect(() => {
     if (!open) return;
-    const place = () => { const a = trigger()?.getBoundingClientRect(); if (!a) return; const h = menu.current?.getBoundingClientRect().height ?? 0, w = menu.current?.getBoundingClientRect().width ?? 200; setPosition({ left: Math.max(8, Math.min(a.right - w, window.innerWidth - w - 8)), top: a.bottom + 6 + h <= window.innerHeight - 8 ? a.bottom + 6 : Math.max(8, a.top - h - 6), maxHeight: 'calc(100dvh - 16px)', maxWidth: 'calc(100vw - 16px)', overflowY: 'auto' }); };
+    const place = () => {
+      const a = trigger()?.getBoundingClientRect(); if (!a) return;
+      const h = menu.current?.getBoundingClientRect().height ?? 0, w = menu.current?.getBoundingClientRect().width ?? 200;
+      const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && !CSS.supports('height', '100dvh') ? '100vh' : '100dvh';
+      setPosition({ left: Math.max(8, Math.min(a.right - w, window.innerWidth - w - 8)), top: a.bottom + 6 + h <= window.innerHeight - 8 ? a.bottom + 6 : Math.max(8, a.top - h - 6), maxHeight: `calc(${viewportHeightUnit} - 16px)`, maxWidth: 'calc(100vw - 16px)', overflowY: 'auto' });
+    };
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menu.current?.contains(e.target)) return;
+      place();
+    };
     place();
     if (byPointer.current || enabledIndices.length === 0) { menu.current?.focus(); setActive(-1); } else { const first = enabledIndices[0]; menu.current?.querySelectorAll<HTMLButtonElement>('button')[first]?.focus(); setActive(first); }
-    window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+    window.addEventListener('resize', place); window.addEventListener('scroll', onScroll, true);
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', onScroll, true); };
   }, [open, target]);
   React.useEffect(() => {
     if (!open) return;
@@ -536,6 +549,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (!t) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return;
       if (e.key !== 'Escape' || e.defaultPrevented || !active.current) return;
       if (modalStack.length > 0 || hasVisibleTooltip() || hasExpandedAiFloat()) return;
       const target = e.target instanceof Element ? e.target : null;
@@ -578,6 +592,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         }
       }}
       onKeyDown={e => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229 || e.key === 'Process') return;
         if (e.key === 'Escape' && !e.defaultPrevented && active.current) {
           e.preventDefault();
           e.stopPropagation();

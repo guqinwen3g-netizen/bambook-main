@@ -281,7 +281,7 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
   return (
     <>
       <div className="mist-upload" data-over={over || undefined} role="button" tabIndex={0} aria-label={label}
-        onClick={() => ref.current?.click()} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { if (e.key === ' ') e.preventDefault(); ref.current?.click(); } }}
+        onClick={e => { if (e.target === ref.current) return; e.preventDefault(); ref.current?.click(); }} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { if (e.key === ' ') e.preventDefault(); ref.current?.click(); } }}
         onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={e => { if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return; setOver(false); }}
         onDrop={e => {
           e.preventDefault();
@@ -293,7 +293,7 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
           if (next.length > 0) onFiles(next);
         }}>
         <Icon icon={UploadCloud} size="lg" /><b>{uiText(title)}</b>{hint && <span>{uiText(hint)}</span>}
-        <input ref={ref} type="file" hidden accept={normalizedAccept} multiple={multiple} onChange={e => { const picked = Array.from(e.target.files || []); setDropRejected(false); try { onFiles(picked); } finally { e.currentTarget.value = ''; } }} />
+        <input ref={ref} type="file" hidden accept={normalizedAccept} multiple={multiple} onClick={e => e.stopPropagation()} onChange={e => { const picked = Array.from(e.target.files || []); setDropRejected(false); try { onFiles(picked); } finally { e.currentTarget.value = ''; } }} />
       </div>
       {dropRejected && <span className="mist-field-hint" role="alert" style={{ display: 'block', marginTop: 6, color: 'var(--mist-bad-ink)' }}>{uiText('此文件类型暂不支持')}</span>}
     </>

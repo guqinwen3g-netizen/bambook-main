@@ -18,8 +18,17 @@ export async function listTeamMemberCandidates(prisma: PrismaClient, teamId: str
   const team = await activeTeam(prisma, teamId);
   const companyId = currentCompanyId();
   const [users, assigned] = await Promise.all([
-    prisma.userAccount.findMany({ where: { ...(companyId ? { companyMembers: { some: { companyId, status: 'active' } } } : { primaryDeptId: team.departmentId }), status: 'active', deletedAt: null }, orderBy: { displayName: 'asc' } }),
-    prisma.teamMember.findMany({ where: { ...(companyId ? {teamId} : {}), leftAt: null, team: { deletedAt: null, status: 'active' } }, select: { userId: true } }),
+    prisma.userAccount.findMany({
+      where: { ...(companyId ? { companyMembers: { some: { companyId, status: 'active' } } } : { primaryDeptId: team.departmentId }), status: 'active', deletedAt: null },
+      select: { id: true, displayName: true, email: true, status: true, deletedAt: true, passwordHash: true, metadata: true },
+      orderBy: { displayName: 'asc' },
+      take: 2000,
+    }),
+    prisma.teamMember.findMany({
+      where: { ...(companyId ? { teamId } : {}), leftAt: null, team: { deletedAt: null, status: 'active' } },
+      select: { userId: true },
+      take: 5000,
+    }),
   ]);
   const assignedIds = new Set(assigned.map(row => row.userId));
   return users.filter(user => realAccount(user) && !assignedIds.has(user.id)).map(user => ({ id: user.id, displayName: user.displayName, email: user.email }));

@@ -893,18 +893,21 @@ async function streamChatCompletion(params: {
     throw mapProviderNetworkError(err, params.signal);
   }
   if (!res.ok) {
-    clearTimeout(timer);
     let detail = '';
-    if (res.status === 400 || res.status === 422) {
-      const rawErr = await readResponseTextLimited(res, MAX_ERROR_RESPONSE_BYTES, { signal: combinedSignal, truncate: true }).catch(() => '');
-      try {
-        const errData: any = rawErr ? JSON.parse(rawErr) : null;
-        detail = String(errData?.error?.message || errData?.message || '').slice(0, 300);
-      } catch {
-        detail = rawErr.trim().slice(0, 300);
+    try {
+      if (res.status === 400 || res.status === 422) {
+        const rawErr = await readResponseTextLimited(res, MAX_ERROR_RESPONSE_BYTES, { signal: combinedSignal, truncate: true }).catch(() => '');
+        try {
+          const errData: any = rawErr ? JSON.parse(rawErr) : null;
+          detail = String(errData?.error?.message || errData?.message || '').slice(0, 300);
+        } catch {
+          detail = rawErr.trim().slice(0, 300);
+        }
+      } else {
+        void res.body?.cancel().catch(() => {});
       }
-    } else {
-      void res.body?.cancel().catch(() => {});
+    } finally {
+      clearTimeout(timer);
     }
     const safeMessage = mapProviderHttpErrorMessage(res.status, detail);
     throw new ProviderHttpError(
@@ -921,39 +924,59 @@ async function streamChatCompletion(params: {
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
+  const MAX_STREAM_RAW_BYTES = 4 * 1024 * 1024;
   let buffer = '';
   let fullText = '';
+  let totalRawBytes = 0;
+  let receivedDataLine = false;
+  const consumeLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.startsWith('data:')) return;
+    receivedDataLine = true;
+    const dataStr = trimmed.slice(5).trim();
+    if (dataStr === '[DONE]') return;
+    let chunk: any;
+    try {
+      chunk = JSON.parse(dataStr);
+    } catch {
+      return;
+    }
+    const delta = chunk?.choices?.[0]?.delta?.content;
+    if (typeof delta === 'string' && delta) {
+      if (fullText.length + delta.length > MAX_STREAM_TEXT_CHARS) {
+        throw new Error('模型服务返回内容过大，请缩小输入后重试');
+      }
+      fullText += delta;
+      params.onDelta(delta);
+    }
+  };
   try {
     while (true) {
       const { done, value } = await raceWithAbort(reader.read(), combinedSignal);
       if (done) break;
-      arm('idle');
+      const chunkBytes = value instanceof Uint8Array ? value.byteLength : 0;
+      totalRawBytes += chunkBytes;
+      if (totalRawBytes > MAX_STREAM_RAW_BYTES) {
+        throw new Error('模型服务返回内容过大，请缩小输入后重试');
+      }
       buffer += decoder.decode(value, { stream: true });
       if (buffer.length > MAX_STREAM_BUFFER_CHARS) {
         throw new Error('模型服务返回内容过大，请缩小输入后重试');
       }
       const lines = buffer.split('\n');
       buffer = lines.pop() || '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith('data:')) continue;
-        const dataStr = trimmed.slice(5).trim();
-        if (dataStr === '[DONE]') continue;
-        let chunk: any;
-        try {
-          chunk = JSON.parse(dataStr);
-        } catch {
-          continue;
-        }
-        const delta = chunk?.choices?.[0]?.delta?.content;
-        if (typeof delta === 'string' && delta) {
-          if (fullText.length + delta.length > MAX_STREAM_TEXT_CHARS) {
-            throw new Error('模型服务返回内容过大，请缩小输入后重试');
-          }
-          fullText += delta;
-          params.onDelta(delta);
-        }
+      const hadDataBefore = receivedDataLine;
+      const prevLen = fullText.length;
+      for (const line of lines) consumeLine(line);
+      // 仅在收到有效 data: 行或新增内容时续期 idle，防止纯 SSE 注释心跳无限续命绕过首字超时
+      if (fullText.length > prevLen || (!hadDataBefore && receivedDataLine)) {
+        arm('idle');
       }
+    }
+    const tail = decoder.decode();
+    if (tail) buffer += tail;
+    if (buffer.trim()) {
+      for (const line of buffer.split('\n')) consumeLine(line);
     }
   } catch (err) {
     void reader.cancel().catch(() => {});

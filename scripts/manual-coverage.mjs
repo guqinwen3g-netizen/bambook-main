@@ -26,17 +26,36 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const STATES = ['待实现', '未核对', '待录制', '变更后待复核', '播放待验', '员工待验', '已验证'];
 export const IMPL_LABEL = { walked: '界面已走通', source: '源码有页面与命令', missing: '未交付', unchecked: '未核对' };
 
+function sliceBetween(text, startMarker, endMarker, label) {
+  const start = text.indexOf(startMarker);
+  if (start < 0) throw new Error(`未找到源码锚点（${label} 起点）：${startMarker}`);
+  const end = endMarker ? text.indexOf(endMarker, start + startMarker.length) : text.length;
+  if (end < 0 || end <= start) throw new Error(`未找到源码锚点（${label} 终点）：${endMarker}`);
+  return text.slice(start, end);
+}
+
+function resolveInsideDir(baseDir, relPath) {
+  if (typeof relPath !== 'string' || !relPath.trim() || path.isAbsolute(relPath)) return null;
+  const base = path.resolve(baseDir);
+  const resolved = path.resolve(base, relPath);
+  const rel = path.relative(base, resolved);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return resolved;
+}
+
 export function readCommandTypes(rootDir = ROOT) {
   const text = fs.readFileSync(path.join(rootDir, 'server/src/mist/agentCommandCatalog.ts'), 'utf8');
-  return new Set(JSON.parse(text.slice(text.indexOf('= [') + 2).replace(/;\s*$/, '')).map(entry => entry.type));
+  const start = text.indexOf('= [');
+  if (start < 0) throw new Error('agentCommandCatalog.ts 缺少 "= [" 锚点');
+  return new Set(JSON.parse(text.slice(start + 2).replace(/;\s*$/, '')).map(entry => entry.type));
 }
 
 export function readViews(rootDir = ROOT) {
   const text = fs.readFileSync(path.join(rootDir, 'dev-ui-preview/mist-atelier/app/pageRegistry.tsx'), 'utf8');
   const views = new Set();
-  const block = text.slice(text.indexOf('export const MODULE_VIEWS'), text.indexOf('} as const'));
+  const block = sliceBetween(text, 'export const MODULE_VIEWS', '} as const', 'MODULE_VIEWS');
   for (const m of block.matchAll(/'([\w/-]+)'/g)) views.add(m[1]);
-  const pages = text.slice(text.indexOf('export function buildPages'), text.indexOf('/** 页面代码下载失败'));
+  const pages = sliceBetween(text, 'export function buildPages', 'export { PageLoadBoundary }', 'buildPages');
   for (const m of pages.matchAll(/(?:'([\w/-]+)'|\b([a-z][\w]*))\s*:\s*(?:named|SettingsPage|AccountPage|SaasAdminPage|StatesPage|DesignSystemPage)/g)) views.add(m[1] || m[2]);
   return views;
 }
@@ -68,7 +87,10 @@ export function buildCoverage({ rootDir = ROOT, matrix, catalog, commands, views
     for (const mode of task.modes || []) if (!matrix.modes[mode]) problem(task.id, `未知业务模式 ${mode}`);
     for (const view of task.views || []) if (!views.has(view)) problem(task.id, `页面 ${view} 不在 pageRegistry.tsx`);
     for (const command of task.commands || []) if (!commands.has(command)) problem(task.id, `命令 ${command} 不在命令目录`);
-    for (const page of task.pages || []) if (!fs.existsSync(path.join(rootDir, 'wiki/pages', page))) problem(task.id, `文字章节 ${page} 不存在`);
+    for (const page of task.pages || []) {
+      const pagePath = resolveInsideDir(path.join(rootDir, 'wiki/pages'), page);
+      if (!pagePath || !fs.existsSync(pagePath)) problem(task.id, `文字章节 ${page} 不存在或路径越界`);
+    }
     const lessonRows = (task.lessons || []).map(id => { used.add(id); const row = lessons.get(id); if (!row) problem(task.id, `课程 ${id} 不存在`); return row; }).filter(Boolean);
     if (lessonRows.length && task.impl !== 'walked') problem(task.id, '有真实界面课程的任务应登记为 walked');
     if (task.impl === 'walked' && !lessonRows.length && !task.note) problem(task.id, 'walked 需要课程或走查说明');

@@ -44,7 +44,16 @@ const normalizeLessonRows = (lessonRows, fallbackVersion = '') => {
 
 /** 读取 scripts/manual-capture.mjs 采集的真实界面帧；步骤数必须与课程一致。 */
 export function loadCapture(wikiDir, lesson) {
-  const file = path.join(wikiDir, 'assets/lessons', lesson.capture, 'capture.json');
+  const lessonsBase = path.resolve(wikiDir, 'assets/lessons');
+  const captureName = String(lesson.capture ?? '');
+  if (!captureName || path.isAbsolute(captureName) || captureName.split(/[\\/]/).some(seg => seg === '' || seg === '.' || seg === '..')) {
+    throw new Error(`${lesson.title}：非法采集目录名 ${captureName}`);
+  }
+  const file = path.resolve(lessonsBase, captureName, 'capture.json');
+  const relToBase = path.relative(lessonsBase, file);
+  if (!relToBase || relToBase.startsWith('..') || path.isAbsolute(relToBase)) {
+    throw new Error(`${lesson.title}：采集路径越界 ${captureName}`);
+  }
   if (!fs.existsSync(file)) throw new Error(`${lesson.title}：缺少界面采集 ${path.relative(wikiDir, file)}（先运行 node scripts/manual-capture.mjs ${lesson.capture}）`);
   const capture = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (capture.frames.length !== lesson.steps.length) throw new Error(`${lesson.title}：采集 ${capture.frames.length} 帧，课程写了 ${lesson.steps.length} 步`);

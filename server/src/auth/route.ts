@@ -764,6 +764,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       if (hostEntry === 'company') return res.status(403).json({ ok: false, error: 'PLATFORM_ENTRY_ONLY', message: '请从平台管理入口操作。' });
       return res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '平台人员不能切换进入客户公司业务。' });
     }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(companyId)) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '公司编号无效。' });
+    }
     const prisma: any = options.prisma;
     const membership = typeof prisma?.companyMember?.findFirst === 'function'
       ? await prisma.companyMember.findFirst({
@@ -1026,7 +1029,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     const { currentPassword, newPassword } = req.body || {};
-    if (!currentPassword || !newPassword) {
+    if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string' || !newPassword) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写当前密码和新密码。' });
     }
     const weakNew = passwordProblem(newPassword);
@@ -1154,7 +1157,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     const { currentPassword, newEmail, code } = req.body || {};
-    if (!currentPassword || typeof newEmail !== 'string' || !newEmail.trim() || typeof code !== 'string' || !code.trim()) {
+    if (typeof currentPassword !== 'string' || !currentPassword || typeof newEmail !== 'string' || !newEmail.trim() || typeof code !== 'string' || !code.trim()) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写当前密码、新邮箱和验证码。' });
     }
     const normalizedEmail = normalizeEmail(newEmail);

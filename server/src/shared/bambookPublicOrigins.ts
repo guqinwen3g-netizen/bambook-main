@@ -71,12 +71,37 @@ export function samePublicOrigin(host: string, origin?: string): boolean {
   try { const url = new URL(origin); return url.origin === origin && url.protocol === 'https:' && url.hostname === publicHostname(host) && !url.port; }
   catch { return false; }
 }
-/** The admin origin never grants credentialed browser access to another origin. */
+function parseConfiguredHttpsOrigins(raw: string): Set<string> {
+  const origins = new Set<string>();
+  for (const part of raw.split(/[\s,;]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.origin !== trimmed || parsed.protocol !== 'https:' || parsed.username || parsed.password) continue;
+      const host = parsed.hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+      if (!host || host === 'localhost' || host === '::1' || /^127\./.test(host)) continue;
+      if (publicEntryForHost(host) === 'platform') continue;
+      origins.add(parsed.origin);
+    } catch {
+      continue;
+    }
+  }
+  return origins;
+}
+
+/** Public company and admin origins only grant credentialed browser access to their own exact HTTPS origin
+ *  (company entry also honors explicitly configured non-loopback HTTPS origins in MIST_CORS_ORIGINS / BAMBOOK_CORS_ORIGINS). */
 export function publicOriginAllowed(host: string, origin?: string): boolean {
   if (!origin) return true;
   const entry = publicEntryForHost(host);
   if (!entry) return true;
-  if (entry === 'platform') return samePublicOrigin(host, origin);
-  try { return publicEntryForHost(new URL(origin).host) !== 'platform'; }
-  catch { return false; }
+  if (samePublicOrigin(host, origin)) return true;
+  if (entry === 'company') {
+    const extra = parseConfiguredHttpsOrigins(
+      [readRuntimeEnv('MIST_CORS_ORIGINS'), readRuntimeEnv('BAMBOOK_CORS_ORIGINS')].filter(Boolean).join(','),
+    );
+    return extra.has(origin);
+  }
+  return false;
 }

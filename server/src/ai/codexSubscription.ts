@@ -586,7 +586,19 @@ export class CodexSubscriptionService {
       res = await this.send(credentials, input, reasoning);
     }
     if (!res.ok) {
-      const body = await readResponseTextLimited(res, MAX_ERROR_RESPONSE_BYTES, { signal: input.signal, truncate: true }).catch(() => '');
+      const errTimeout = new AbortController();
+      const onCallerAbort = () => errTimeout.abort(input.signal?.reason);
+      if (input.signal?.aborted) errTimeout.abort(input.signal.reason);
+      else input.signal?.addEventListener('abort', onCallerAbort, { once: true });
+      const errTimer = setTimeout(() => errTimeout.abort(new Error('CODEX_ERROR_BODY_TIMEOUT')), 15_000);
+      errTimer.unref?.();
+      let body = '';
+      try {
+        body = await readResponseTextLimited(res, MAX_ERROR_RESPONSE_BYTES, { signal: errTimeout.signal, truncate: true }).catch(() => '');
+      } finally {
+        clearTimeout(errTimer);
+        input.signal?.removeEventListener('abort', onCallerAbort);
+      }
       if (res.status === 401) throw new CodexSubscriptionError('AI_SUBSCRIPTION_TOKEN_FAILED', 'ChatGPT 授权已失效，请重新连接', 401);
       if (res.status === 429 || /usage_limit|rate_limit/i.test(body)) throw new CodexSubscriptionError('AI_SUBSCRIPTION_LIMITED', 'ChatGPT 订阅用量已达上限，请稍后再试', 429);
       if (/model/i.test(body) && /(not supported|not found|does not exist|unsupported)/i.test(body)) throw new Error(`model_not_supported: ChatGPT 订阅不支持模型 ${this.model}`);
@@ -597,7 +609,7 @@ export class CodexSubscriptionService {
     return input.jsonMode ? stripJsonFence(text) : text;
   }
 
-  private send(credentials: CodexCredentials, input: LlmCompletionInput, reasoning: CodexReasoningEffort) {
+  private async send(credentials: CodexCredentials, input: LlmCompletionInput, reasoning: CodexReasoningEffort) {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
@@ -607,7 +619,19 @@ export class CodexSubscriptionService {
       'User-Agent': this.userAgent(),
     };
     if (credentials.residency && credentials.residency !== 'no_constraint') headers['x-openai-internal-codex-residency'] = credentials.residency;
-    return this.fetchImpl(RESPONSES_URL, { method: 'POST', signal: input.signal, headers, body: JSON.stringify(this.buildBody(input, reasoning)) });
+    const controller = new AbortController();
+    const onCallerAbort = () => controller.abort(input.signal?.reason);
+    if (input.signal?.aborted) controller.abort(input.signal.reason);
+    else input.signal?.addEventListener('abort', onCallerAbort, { once: true });
+    const timeoutMs = 60_000;
+    const timer = setTimeout(() => controller.abort(new Error('CODEX_SEND_TIMEOUT')), timeoutMs);
+    timer.unref?.();
+    try {
+      return await this.fetchImpl(RESPONSES_URL, { method: 'POST', signal: controller.signal, headers, body: JSON.stringify(this.buildBody(input, reasoning)) });
+    } finally {
+      clearTimeout(timer);
+      input.signal?.removeEventListener('abort', onCallerAbort);
+    }
   }
 
   private async readStream(res: Response, input: LlmCompletionInput): Promise<string> {
@@ -702,7 +726,7 @@ export class CodexSubscriptionService {
         const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
         totalBytes += chunk.byteLength;
         if (totalBytes > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();
-        buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
+        buffer = (buffer + decoder.decode(chunk, { stream: true })).replace(/\r\n/g, '\n');
         if (buffer.length > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();
         let index: number;
         while ((index = buffer.indexOf('\n\n')) >= 0) {
@@ -711,10 +735,12 @@ export class CodexSubscriptionService {
           handle(raw);
         }
       }
-      const tail = decoder.decode().replace(/\r\n/g, '\n');
+      const tail = decoder.decode();
       if (tail) {
         if (buffer.length + tail.length > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();
-        buffer += tail;
+        buffer = (buffer + tail).replace(/\r\n/g, '\n');
+      } else if (buffer.includes('\r\n')) {
+        buffer = buffer.replace(/\r\n/g, '\n');
       }
       if (buffer.trim()) handle(buffer);
     } catch (err) {

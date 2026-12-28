@@ -53,7 +53,57 @@ if (!targets.length) {
   const listed = fs.existsSync(manifest) ? fs.readFileSync(manifest, 'utf8').split('\n').map(s => s.replace(/#.*/, '').trim()).filter(Boolean).filter(s => !s.startsWith('view:')) : [];
   targets = ['components/mist', 'dev-ui-preview/mist-atelier/app', ...listed];
 }
-const files = [...new Set(targets.flatMap(listFiles))].filter(f => !EXEMPT_FILES.some(r => r.test(f)));
+const toPosixPath = p => p.split(path.sep).join('/');
+const files = [...new Set(targets.flatMap(listFiles))].filter(f => !EXEMPT_FILES.some(r => r.test(toPosixPath(f))));
+
+function scanTemplateLiteral(src, start) {
+  let s = '`';
+  let i = start + 1;
+  const n = src.length;
+  while (i < n) {
+    if (src[i] === '\\') { s += src[i] + (src[i + 1] ?? ''); i += 2; continue; }
+    if (src[i] === '`') { s += src[i++]; break; }
+    if (src[i] === '$' && src[i + 1] === '{') {
+      let depth = 1;
+      s += '${';
+      i += 2;
+      while (i < n && depth > 0) {
+        const ch = src[i];
+        if (ch === '`') {
+          const nested = scanTemplateLiteral(src, i);
+          s += nested.text;
+          i = nested.next;
+          continue;
+        }
+        if (ch === "'" || ch === '"') {
+          s += ch; i++;
+          while (i < n) {
+            if (src[i] === '\\') { s += src[i] + (src[i + 1] ?? ''); i += 2; continue; }
+            const q = src[i++]; s += q;
+            if (q === ch || q === '\n') break;
+          }
+          continue;
+        }
+        if (ch === '/' && src[i + 1] === '/') {
+          while (i < n && src[i] !== '\n') i++;
+          continue;
+        }
+        if (ch === '/' && src[i + 1] === '*') {
+          i += 2;
+          while (i < n && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') s += '\n'; i++; }
+          if (i < n) i += 2;
+          continue;
+        }
+        if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+        s += src[i++];
+      }
+      continue;
+    }
+    s += src[i++];
+  }
+  return { text: s, next: i };
+}
 
 const REGEX_OK_PREV = new Set(['{', '}', '(', '[', ',', ';', ':', '=', '!', '&', '|', '?', '+', '-', '*', '%', '~', '^', '>', '\n', '']);
 
@@ -101,45 +151,9 @@ function stripCommentsPreserveLines(src) {
       continue;
     }
     if (c === '`') {
-      let s = c;
-      i++;
-      while (i < n) {
-        if (src[i] === '\\') { s += src[i] + (src[i + 1] ?? ''); i += 2; continue; }
-        if (src[i] === '`') { s += src[i++]; break; }
-        if (src[i] === '$' && src[i + 1] === '{') {
-          let depth = 1;
-          s += '${';
-          i += 2;
-          while (i < n && depth > 0) {
-            const ch = src[i];
-            if (ch === "'" || ch === '"') {
-              s += ch; i++;
-              while (i < n) {
-                if (src[i] === '\\') { s += src[i] + (src[i + 1] ?? ''); i += 2; continue; }
-                const q = src[i++]; s += q;
-                if (q === ch || q === '\n') break;
-              }
-              continue;
-            }
-            if (ch === '/' && src[i + 1] === '/') {
-              while (i < n && src[i] !== '\n') i++;
-              continue;
-            }
-            if (ch === '/' && src[i + 1] === '*') {
-              i += 2;
-              while (i < n && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') s += '\n'; i++; }
-              if (i < n) i += 2;
-              continue;
-            }
-            if (ch === '{') depth++;
-            else if (ch === '}') depth--;
-            s += src[i++];
-          }
-          continue;
-        }
-        s += src[i++];
-      }
-      emit(s);
+      const tpl = scanTemplateLiteral(src, i);
+      i = tpl.next;
+      emit(tpl.text);
       continue;
     }
     if (c === '/' && REGEX_OK_PREV.has(lastSig)) {
@@ -166,12 +180,13 @@ function stripCommentsPreserveLines(src) {
 let errors = 0, warns = 0;
 for (const f of files) {
   const src = fs.readFileSync(f, 'utf8');
-  const isMist = /components\/mist\/|dev-ui-preview\/mist-atelier\//.test(f);
+  const posixFile = toPosixPath(f);
+  const isMist = /components\/mist\/|dev-ui-preview\/mist-atelier\//.test(posixFile);
   const lines = src.split('\n');
   const codeLines = stripCommentsPreserveLines(src).split('\n');
   lines.forEach((line, i) => {
     const code = codeLines[i] ?? '';
-    if (/mist-allow/.test(line)) return; // 单行豁免：行尾写 // mist-allow: 原因
+    if (/(?:\/\/|\/\*)\s*mist-allow\b/.test(line)) return; // 单行豁免：仅认注释中的 // mist-allow 或 /* mist-allow */
     for (const [id, level, re, msg] of RULES) {
       if (isMist && EXEMPT_RULES_IN_MIST.has(id)) continue;
       if (re.test(code)) {

@@ -2918,11 +2918,13 @@ export class MistRepository {
     // 结算提交通知接收人在取 FOR UPDATE 行锁之前通过批量只读查询预筛，避免锁内串行 N+1 SQL；锁内仅与最新 candidateIds 取交集。
     const precomputedSettlementReviewers = !dryRun && input.command?.type === 'payable.settlement.submit'
       ? await (async () => {
+          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workspaceId)) return undefined;
           const readDb = this.prisma;
           const preRow = await readDb.mistWorkspace?.findUnique({ where: { id: workspaceId } });
           if (!preRow) return [];
-          const typedRow = preRow as MistWorkspaceRow;
+          const typedRow = { ...(preRow as MistWorkspaceRow), state: structuredClone((preRow as MistWorkspaceRow).state) };
           if (companyRow(typedRow) && !sameTenant(typedRow, prior)) return [];
+          if (companyRow(typedRow)) await applyCompanyRoster(readDb, typedRow, typedRow.companyId!);
           if (!candidateIds(typedRow).includes(prior.userId)) return [];
           return this.settlementReviewerIds(readDb, typedRow, prior);
         })()
@@ -4067,7 +4069,7 @@ export class MistRepository {
   }
   async reviewReceipt(prior:TokenPayload,workspaceId:string,requestId:string){return this.transact(async db=>{
     const actor=await this.authorize(db,prior);requestIdentifier(requestId);
-    if(!/^[0-9a-f-]{36}$/i.test(workspaceId))fail('NOT_FOUND','原审批回执不存在',404);
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workspaceId))fail('NOT_FOUND','原审批回执不存在',404);
     // 公司边界与 decideReview / own 一致：工作区须存在、属于当前会话的公司且未移入回收站。只读归属字段和回收站标记，不加载整份状态。
     const row=await db.mistWorkspace.findFirst({where:{id:workspaceId},select:{id:true,companyId:true,ownerId:true}});
     if(!row||!sameTenant(row,actor))fail('NOT_FOUND','原审批回执不存在',404);
@@ -4078,7 +4080,7 @@ export class MistRepository {
     return {requestId:item.requestId,...publicCommandReceiptResult(item.result)};
   });}
   async escalateReview(prior:TokenPayload,workspaceId:string,reviewId:string,input:{requestId:string;expectedRevision:number;reason:string}){
-    if(!/^[0-9a-f-]{36}$/i.test(workspaceId))fail('INVALID_INPUT','公司编号无效',400);
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workspaceId))fail('INVALID_INPUT','公司编号无效',400);
     requestIdentifier(input.requestId);revision(input.expectedRevision);identifier(reviewId,'审批编号');
     if(typeof input.reason!=='string'||!input.reason.trim()||input.reason.length>2000)fail('INVALID_INPUT','请填写提级说明',400);
     return this.execute(prior,workspaceId,{requestId:input.requestId,expectedRevision:input.expectedRevision,command:{type:'review.escalate',payload:{reviewId,reason:input.reason.trim()}}});

@@ -157,6 +157,7 @@
 @media (max-width: 1080px) { .mist-root:has(> .mist-ui-agent-bar) .mist-shell-notices { right: 24px; bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 64px); } }
 .mist-root:has(> .mist-palette) > .mist-ai-capsule { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
 .mist-root:has(> .mist-palette) > .mist-ai-takeover-dock { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
+.mist-root:has(.mist-app[data-menu-open]) > :is(.mist-ai-capsule, .mist-ai-float, .mist-ai-takeover-dock) { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
 .mist-ai-takeover-dock { position: fixed; right: calc(20px + env(safe-area-inset-right, 0px)); bottom: calc(76px + var(--mist-form-footer-height, 0px) + env(safe-area-inset-bottom, 0px)); z-index: calc(var(--mist-z-overlay) + 3); display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; border-radius: 999px; background: var(--mist-card); box-shadow: var(--mist-shadow-overlay); }
 .mist-root:has(> .mist-palette) > .mist-ai-float { z-index: calc(var(--mist-z-overlay) - 1); }
 .mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-float:not([data-positioned="custom"]) { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }
@@ -424,6 +425,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-split > .mist-approvals-list {
     position: sticky;
     top: 8px;
+    max-height: calc(100vh - var(--mist-topbar-h) - var(--mist-canvas-inset) * 2 - 28px);
     max-height: calc(100dvh - var(--mist-topbar-h) - var(--mist-canvas-inset) * 2 - 28px);
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -824,14 +826,14 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-auth-brand .mist-hero-ring, .mist-auth-brand-copy { display: none; }
   .mist-auth-form { width: min(380px, 100%); }
   /* 手机：全幅应用外壳。顶栏吸顶（菜单 / 返回 / 当前位置 / 操作），侧栏收为全屏导航抽屉。 */
-  .mist-app, .mist-app[data-collapsed] { display: block; height: auto; min-height: 100dvh; overflow: visible; background: var(--mist-canvas); }
+  .mist-app, .mist-app[data-collapsed] { display: block; height: auto; min-height: 100vh; min-height: 100dvh; overflow: visible; background: var(--mist-canvas); }
   .mist-side { display: none; }
   .mist-side[data-menu-open] { display: flex; position: fixed; inset: 0; z-index: var(--mist-z-overlay); background: var(--mist-shell); background-attachment: fixed; padding: calc(14px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); animation: mist-enter .25s var(--mist-ease) both; }
   .mist-side[data-menu-open] .mist-side-toggle { display: none; }
   .mist-side[data-menu-open] .mist-side-close { display: grid; margin-left: auto; width: 38px; height: 38px; border-radius: 10px; place-items: center; color: var(--mist-side-ink-2); }
   .mist-side[data-menu-open] .mist-nav-item { height: 44px; }
-  .mist-app[data-menu-open] { overflow: hidden; height: 100dvh; }
-  .mist-canvas { margin: 0; border-radius: 0; min-height: 100dvh; overflow: clip; }
+  .mist-app[data-menu-open] { overflow: hidden; height: 100vh; height: 100dvh; }
+  .mist-canvas { margin: 0; border-radius: 0; min-height: 100vh; min-height: 100dvh; overflow: clip; }
   .mist-shell-notices { position: fixed; top: auto; bottom: calc(var(--mist-form-footer-height, 0px) + 12px + env(safe-area-inset-bottom)); left: calc(12px + env(safe-area-inset-left)); right: calc(12px + env(safe-area-inset-right)); width: auto; }
   .mist-root:has(> .mist-drawer) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 4); top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
   .mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 4); top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
@@ -840,7 +842,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }
   .mist-root:has(> .mist-ai-takeover-dock):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 120px + env(safe-area-inset-bottom)); }
   .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-takeover-dock):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 72px) + 120px + env(safe-area-inset-bottom)); }
-  .mist-root:has(> .mist-ai-float) .mist-shell-notices { top: calc(56px + env(safe-area-inset-top) + 8px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
+  .mist-root:has(> .mist-ai-float) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 4); top: calc(56px + env(safe-area-inset-top) + 8px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
   .mist-root:has(> .mist-ui-agent-bar) .mist-shell-notices { top: calc(env(safe-area-inset-top, 0px) + 64px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
   .mist-root:has(.mist-form-dock:not(:empty)):not(:has(> .mist-drawer)) > .mist-ai-capsule { bottom: calc(var(--mist-form-footer-height, 72px) + 12px + env(safe-area-inset-bottom)); }
   .mist-root:has(.mist-form-dock:not(:empty)):not(:has(> .mist-dialog, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 72px) + 20px + env(safe-area-inset-bottom)); }
@@ -943,7 +945,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 /* 智能邮箱：邮箱与文件夹导航 + 列表 + 阅读区 */
 /* 邮箱：像真正的邮件客户端——三栏铺满可视高度（文件夹 / 邮件列表 / 阅读区），各栏独立滚动；≤1180 列表单栏、阅读进抽屉。 */
 .mist-mail-page { display: flex; flex-direction: column; gap: 12px; max-width: 1600px; margin: 0 auto; }
-.mist-mail { display: grid; grid-template-columns: 216px minmax(300px, 380px) minmax(0, 1fr); gap: 0; background: var(--mist-card); border-radius: var(--mist-r-card); overflow: hidden; box-shadow: 0 1px 2px color-mix(in srgb, var(--mist-ink) 4%, transparent); height: calc(100dvh - var(--mist-topbar-h) - 64px); min-height: 520px; }
+.mist-mail { display: grid; grid-template-columns: 216px minmax(300px, 380px) minmax(0, 1fr); gap: 0; background: var(--mist-card); border-radius: var(--mist-r-card); overflow: hidden; box-shadow: 0 1px 2px color-mix(in srgb, var(--mist-ink) 4%, transparent); height: calc(100vh - var(--mist-topbar-h) - 64px); height: calc(100dvh - var(--mist-topbar-h) - 64px); min-height: 520px; }
 .mist-mail-nav, .mist-mail-listpane, .mist-mail-reader { min-width: 0; min-height: 0; }
 .mist-mail-nav { background: color-mix(in srgb, var(--mist-fill) 55%, transparent); border-right: 1px solid var(--mist-line); }
 .mist-mail-listpane { border-right: 1px solid var(--mist-line); }
@@ -1027,7 +1029,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-mail-cc { display: flex; align-items: flex-end; padding-bottom: 8px; }
 @media (max-width: 1440px) { .mist-mail { grid-template-columns: 196px minmax(280px, 340px) minmax(0, 1fr); } }
 @media (max-width: 1180px) {
-  .mist-mail { grid-template-columns: minmax(260px, 330px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: calc(100dvh - var(--mist-topbar-h) - 48px); }
+  .mist-mail { grid-template-columns: minmax(260px, 330px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: calc(100vh - var(--mist-topbar-h) - 48px); height: calc(100dvh - var(--mist-topbar-h) - 48px); }
   .mist-mail-nav { grid-column: 1 / -1; border-right: 0; border-bottom: 1px solid var(--mist-line); }
   .mist-mail-reader > .mist-preview-b { padding: 0 20px 20px; }
   .mist-mail-tools { margin: 0 -20px; padding: 10px 20px 8px; }
@@ -2063,7 +2065,7 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   animation-delay: .36s;
 }
 .mist-ai-voice-btn[data-voice-listening="true"] {
-  color: var(--mist-ai);
+  color: var(--mist-ai-ink);
   background: var(--mist-ai-tint);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--mist-ai) 28%, transparent);
   animation: mist-xz-breathe 1.3s ease-in-out infinite;
@@ -2220,9 +2222,16 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
     --mist-ai-ink: #2D625D;
     --mist-ai-badge: #B9DED2;
     --mist-ai-badge-ink: #204E49;
+    --mist-on-media: #0E1A21;
     color-scheme: light;
     color: var(--mist-ink);
     background: #FFFFFF;
+  }
+  .mist-hero {
+    background: none !important;
+    color: var(--mist-ink) !important;
+    border: 1px solid var(--mist-line);
+    box-shadow: none !important;
   }
   html,
   body,
@@ -2231,8 +2240,20 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   .mist-app,
   .mist-canvas,
   .mist-scroll,
-  .mist-table-scroll {
+  .mist-table-scroll,
+  .mist-mail,
+  .mist-mail-listpane,
+  .mist-mail-list,
+  .mist-mail-reader,
+  .mist-xz,
+  .mist-xz-scroll,
+  .mist-wa-list,
+  .mist-wa-thread,
+  .mist-split > .mist-approvals-list,
+  [data-samples-list],
+  .order-import-scroll {
     height: auto !important;
+    max-height: none !important;
     overflow: visible !important;
   }
   html,
@@ -2272,7 +2293,13 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   .mist-form-dock,
   .mist-toast-region,
   .mist-scrim,
-  .mist-skip-link {
+  .mist-skip-link,
+  .mist-menu,
+  .mist-palette,
+  .mist-splash,
+  .mist-back,
+  .mist-xz-dock,
+  .mist-chat-dock {
     display: none !important;
   }
   .mist-page {

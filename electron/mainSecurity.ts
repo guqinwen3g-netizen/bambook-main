@@ -752,6 +752,25 @@ export function handleMainWindowFrameNavigate(
 }
 
 /**
+ * Download guard for `session.defaultSession.on('will-download')`.
+ * Requires a non-empty URL chain where every hop is either a trusted app origin
+ * or a same-origin `blob:` URL (CSV/XLSX/PDF exports), blocking `<a download>`
+ * or `data:` exfiltration/dropper downloads that bypass `will-navigate`.
+ */
+export function isAllowedDownloadUrlChain(
+    urls: readonly unknown[],
+    allowedOrigins: readonly string[],
+): boolean {
+    if (!Array.isArray(urls) || urls.length === 0 || !Array.isArray(allowedOrigins) || allowedOrigins.length === 0) {
+        return false;
+    }
+    return urls.every((url) =>
+        typeof url === 'string'
+        && (isTrustedAppUrl(url, allowedOrigins) || isAllowedSubframeBlobUrl(url, allowedOrigins)),
+    );
+}
+
+/**
  * Allowed URL predicate for the Agent Pet auxiliary window:
  * - In dev mode (`devUrl` set): exact origin match against `devUrl`.
  * - In prod mode: exact local `file://` match against the bundled renderer HTML.

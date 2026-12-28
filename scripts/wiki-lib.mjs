@@ -113,14 +113,24 @@ function walk(dir) {
   });
 }
 
+export function resolveInside(baseDir, relPath) {
+  if (typeof relPath !== 'string' || !relPath.trim() || path.isAbsolute(relPath)) return null;
+  if (relPath.split(/[\\/]/).some(seg => seg === '..')) return null;
+  const base = path.resolve(baseDir);
+  const resolved = path.resolve(base, relPath);
+  const rel = path.relative(base, resolved);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return resolved;
+}
+
 export function readChapters() {
   return walk(PAGES)
     .map(abs => {
       const { data, body } = parseFrontMatter(fs.readFileSync(abs, 'utf8'));
-      const rel = path.relative(root, abs);
+      const rel = path.relative(root, abs).split(path.sep).join('/');
       return {
         file: rel,
-        slug: path.relative(PAGES, abs).replace(/\.md$/, ''),
+        slug: path.relative(PAGES, abs).split(path.sep).join('/').replace(/\.md$/, ''),
         title: data.title || path.basename(abs, '.md'),
         module: data.module && data.module !== 'null' ? data.module : null,
         part: data.part || '其他',
@@ -142,7 +152,7 @@ export function verdictFor(chapter, modules) {
   if (!commitExists(chapter.verifiedCommit)) return { verdict: 'unknown-commit', commits: 0 };
   // Registry entries may point at retired Manager components. Never silently certify a chapter using them.
   const sources = chapter.sources;
-  if (!sources.length || sources.some(source => !fs.existsSync(path.join(root, source)))) return { verdict: 'unverified', commits: 0 };
+  if (!sources.length || sources.some(source => { const target = resolveInside(root, source); return !target || !fs.existsSync(target); })) return { verdict: 'unverified', commits: 0 };
   const count = commitsSince(chapter.verifiedCommit, sources);
   if (count === null || !Number.isFinite(count)) return { verdict: 'unverified', commits: 0 };
   try {
@@ -159,7 +169,7 @@ export function snapshot() {
   const modules = readModules();
   const chapters = readChapters().map(c => {
     const { verdict, commits } = verdictFor(c, modules);
-    const missingMedia = [...c.gifs, ...(c.screenshots || [])].filter(f => !fs.existsSync(path.join(WIKI, f)));
+    const missingMedia = [...c.gifs, ...(c.screenshots || [])].filter(f => { const target = resolveInside(WIKI, f); return !target || !fs.existsSync(target); });
     return { ...c, verdict, commits, missingMedia };
   });
   const covered = new Set(chapters.map(c => c.module).filter(Boolean));

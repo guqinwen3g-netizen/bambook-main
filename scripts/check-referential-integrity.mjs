@@ -50,6 +50,7 @@ console.log(`══ 引用完整性检查（${relations.length} 条关系）═�
 let bad = 0;
 const issues = [];
 const queryErrors = [];
+const truncatedTables = [];
 // ★ 取证计数：证明检查器**真的查了**（不是空过）—— 本仓纪律「守卫必须能咬住」
 let examined = 0, skippedEmpty = 0, skippedBig = 0, fkValuesChecked = 0, relationsChecked = 0;
 
@@ -64,11 +65,15 @@ for (const r of relations) {
   if (total > MAX_ROWS) { skippedBig += 1; continue; }
   relationsChecked += 1;
 
-  // 取子表所有外键组合（去重）
+  // 取子表所有外键组合（去重，多查 1 条用于准确判断是否触发截断）
   let rows = [];
   try {
-    rows = await cd.findMany({ select: Object.fromEntries(r.fk.map((f) => [f, true])), distinct: r.fk, take: 20000 });
+    rows = await cd.findMany({ select: Object.fromEntries(r.fk.map((f) => [f, true])), distinct: r.fk, take: 20001 });
   } catch (err) { queryErrors.push(`${relLabel} child findMany 失败: ${err?.message || err}`); continue; }
+  if (rows.length > 20000) {
+    truncatedTables.push(`${relLabel}（外键去重值超 20,000 上限，已截断抽样）`);
+    rows = rows.slice(0, 20000);
+  }
   const keys = rows.map((x) => r.fk.map((f) => x[f]));
   if (keys.length === 0) continue;
 
@@ -99,7 +104,11 @@ for (const r of relations) {
     fkValuesChecked += vals.length;
     examined += 1;
   } else {
-    const nonNullKeys = keys.filter((k) => k.every((v) => v != null)).slice(0, 3000);
+    const allNonNullKeys = keys.filter((k) => k.every((v) => v != null));
+    if (allNonNullKeys.length > 3000) {
+      truncatedTables.push(`${relLabel}（复合外键组合共 ${allNonNullKeys.length} 条，超过 3,000 上限已截断）`);
+    }
+    const nonNullKeys = allNonNullKeys.slice(0, 3000);
     if (nonNullKeys.length === 0) continue;
     for (const k of nonNullKeys) {
       const where = Object.fromEntries(r.refs.map((f, i) => [f, k[i]]));
@@ -123,8 +132,15 @@ for (const r of relations) {
 }
 
 if (issues.length === 0 && queryErrors.length === 0) {
-  console.log('✅ 无悬挂引用（所有子行外键都能在父表找到）');
+  console.log(truncatedTables.length > 0
+    ? `⚠️ 已核对子集未见悬挂引用，但有 ${truncatedTables.length} 条关系因超限被截断（未做全量核查）：`
+    : '✅ 无悬挂引用（所有子行外键都能在父表找到）');
+  for (const t of truncatedTables) console.log(`  ⚠️ ${t}`);
 } else {
+  if (truncatedTables.length > 0) {
+    console.log(`⚠️ 以下 ${truncatedTables.length} 条关系因超限被截断：`);
+    for (const t of truncatedTables) console.log(`  ⚠️ ${t}`);
+  }
   if (issues.length > 0) {
     console.log(`❌ 发现 ${issues.length} 条关系存在悬挂引用：\n`);
     for (const it of issues.sort((a, b) => b.missing - a.missing)) {

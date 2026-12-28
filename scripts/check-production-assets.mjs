@@ -66,13 +66,15 @@ function extractAssets(html, baseUrl) {
  */
 function localPublicInventory(samplePerDir = 6) {
   const root = LOCAL_PUBLIC;
+  if (!fs.existsSync(root)) {
+    throw new Error(`本地 public 目录不存在：${root}`);
+  }
   const out = [];
   const walk = (dir, rel) => {
-    let entries = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
     let sampled = 0;
     for (const e of entries) {
-      if (e.name.startsWith('.')) continue;
+      if (e.name.startsWith('.') || e.isSymbolicLink()) continue;
       const abs = path.join(dir, e.name);
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) { walk(abs, r); continue; }
@@ -187,7 +189,7 @@ for (const entry of ENTRIES) {
     while (queue.length) {
       const p = queue.shift();
       const st = await probe(new URL(p, entry).toString());
-      if (st !== 200) bad.push(`${p} → ${st}`);
+      if (st !== 200 && st !== 206) bad.push(`${p} → ${st}`);
     }
   });
   await Promise.all(workers);
@@ -199,7 +201,14 @@ for (const entry of ENTRIES) {
 
   // ★★ 本地 public/ 清单 vs 生产 —— 第 1 批缺陷的**核心判据**
   //    （字体是 CSS 引的，HTML 层看不到；必须拿本地清单去撞）
-  const localFiles = localPublicInventory();
+  let localFiles = [];
+  try {
+    localFiles = localPublicInventory();
+  } catch (err) {
+    console.log(`  ✗ 无法读取本地 public/ 清单：${String(err?.message ?? err)}`);
+    anyFail = true;
+    continue;
+  }
   const localBad = [];
   const lq = [...localFiles];
   const lworkers = Array.from({ length: 6 }, async () => {

@@ -14,7 +14,7 @@ export const DOC_PRINT_BASE_STYLES = `
   .doc-title-block { min-width: 0; flex: 1; }
   .doc-title-block h1 { font-size: 22px; font-weight: 600; letter-spacing: 0.5px; }
   .doc-title-block .subtitle { font-size: 11px; color: #718096; margin-top: 4px; letter-spacing: 1px; text-transform: uppercase; }
-  .doc-meta { flex-shrink: 0; text-align: right; font-size: 11px; color: #4a5568; line-height: 1.7; }
+  .doc-meta { flex-shrink: 0; max-width: 45%; overflow-wrap: anywhere; word-break: break-word; text-align: right; font-size: 11px; color: #4a5568; line-height: 1.7; }
   .doc-meta .doc-no { font-size: 13px; font-weight: 600; color: #1a202c; }
   .doc-party-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
   .doc-party { font-size: 11px; }

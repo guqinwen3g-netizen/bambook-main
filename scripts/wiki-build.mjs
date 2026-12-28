@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { marked } from 'marked';
 import { isCliEntry } from './lib/acceptance-selfcheck.mjs';
-import { root, WIKI, SITE as DEFAULT_SITE, PART_ORDER, STATUS_LABEL, VERDICT_LABEL, snapshot } from './wiki-lib.mjs';
+import { root, WIKI, SITE as DEFAULT_SITE, PART_ORDER, STATUS_LABEL, VERDICT_LABEL, snapshot, resolveInside } from './wiki-lib.mjs';
 import { renderManualFigure } from './manual-media.mjs';
 import { renderLesson, renderLessonShowcase, renderLessonMediaCards, lessonStyles, lessonRuntime } from './manual-lesson.mjs';
 import { manualNavigationRuntime } from './manual-navigation.mjs';
@@ -38,7 +38,7 @@ export function polish(html, idPrefix = '') {
     .replace(/<p>\s*<img([^>]*?)>\s*<\/p>/g, (_m, attrs) => /src="[^"]+\.gif"/i.test(attrs) ? '' : renderManualFigure(attrs))
     .replace(/<img(?![^>]*loading=)([^>]*?)>/g, '<img$1 loading="lazy" decoding="async">')
     .replace(/<h([23])>(.*?)<\/h\1>/g, (_m, level, inner) => {
-      const id = idPrefix + slugify(inner.replace(/<[^>]+>/g, ''));
+      const id = esc(idPrefix + slugify(inner.replace(/<[^>]+>/g, '')));
       return `<h${level} id="${id}">${inner}<a class="anchor" href="#${id}" aria-label="本节链接">#</a></h${level}>`;
     })
     .replace(/<table>/g, '<div class="table-wrap"><table>')
@@ -107,8 +107,12 @@ for (const l of lessons) if (l.nextLesson && !lessons.some(x => x.id === l.nextL
 for (const chapter of chapters) {
   for (const match of chapter.body.matchAll(/!\[[^\]]*\]\((assets\/[\w/.-]+\.(?:gif|png|jpg|webp))\)/gi)) {
     const file = match[1];
-    if (!fs.existsSync(path.join(WIKI, file))) throw new Error(`${chapter.title}：素材不存在 ${file}`);
-    if (/\.gif$/i.test(file) && !fs.existsSync(path.join(WIKI, file.replace(/\.gif$/i, '-poster.png')))) throw new Error(`${chapter.title}：演示缺少静态封面 ${file}`);
+    const resolved = resolveInside(WIKI, file);
+    if (!resolved || !fs.existsSync(resolved)) throw new Error(`${chapter.title}：素材不存在或路径越界 ${file}`);
+    if (/\.gif$/i.test(file)) {
+      const poster = resolveInside(WIKI, file.replace(/\.gif$/i, '-poster.png'));
+      if (!poster || !fs.existsSync(poster)) throw new Error(`${chapter.title}：演示缺少静态封面 ${file}`);
+    }
   }
 }
 const generatedAt = new Date().toISOString().replace('T', ' ').slice(0, 16);

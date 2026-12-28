@@ -105,6 +105,8 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
         if (key === 'userAccount' && next.include?.roles) next.include = { ...next.include, roles: { ...next.include.roles, where: { role: { companyId } }, include: { ...next.include.roles.include, department: true } } };
         const result = await fn.call(model, next);
         if (key !== 'userAccount' || !result) return result;
+        const needsDeptProjection = !next.select || Boolean(next.select.primaryDeptId || next.select.primaryDepartment);
+        if (!needsDeptProjection) return result;
         const rows = Array.isArray(result) ? result : [result];
         const unloaded = rows.filter((row: any) => row && typeof row.id === 'string' && !row.roles).map((row: any) => row.id);
         const assignments = unloaded.length ? await db.userRole.findMany({ where: { userId: { in: unloaded }, role: { companyId } }, include: { department: true } }) : [];

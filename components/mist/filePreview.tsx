@@ -114,9 +114,17 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
   React.useEffect(() => {
     if (!open) return;
     const h = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return;
       const t = e.target instanceof Element ? e.target : null;
-      if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest('[role="tablist"]'))) return;
+      if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || (t instanceof HTMLElement && t.isContentEditable) || t.closest('[role="tablist"]'))) return;
+      const hostEl = ref.current;
+      if (hostEl) {
+        const modals = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')).filter(el => !el.closest('[aria-hidden="true"]'));
+        if (modals.length > 0 && modals[modals.length - 1] !== hostEl) return;
+        const activeEl = document.activeElement instanceof Element ? document.activeElement : null;
+        if (activeEl && (activeEl.closest('.mist-ai-float') || activeEl.closest('.mist-menu'))) return;
+      }
       if (e.key === 'ArrowLeft' && many) { e.preventDefault(); go(-1); }
       else if (e.key === 'ArrowRight' && many) { e.preventDefault(); go(1); }
       else if (zoomable && (e.key === '+' || e.key === '=')) setZoom(z => stepZoom(z, 1, fitScale));
@@ -1084,6 +1092,21 @@ function sanitizeDocxTree(root: HTMLElement) {
 }
 
 const MAX_DOCX_BYTES = 20 * 1024 * 1024;
+let docxShadowSheet: CSSStyleSheet | null | undefined;
+function getDocxShadowSheet(): CSSStyleSheet | null {
+  if (docxShadowSheet !== undefined) return docxShadowSheet;
+  try {
+    if (typeof CSSStyleSheet === 'function' && 'replaceSync' in CSSStyleSheet.prototype) {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync('.docx-wrapper{background:transparent!important;padding:12px!important}.docx-wrapper>section.docx{box-shadow:none!important;margin-bottom:14px!important;border-radius:var(--mist-r-xs,8px);max-width:100%!important;box-sizing:border-box}');
+      docxShadowSheet = sheet;
+      return sheet;
+    }
+  } catch { /* fallback to default rendering if constructable stylesheets are unavailable */ }
+  docxShadowSheet = null;
+  return null;
+}
+
 function DocxView({ blob, onFail }: RendererProps) {
   const host = React.useRef<HTMLDivElement>(null), [ready, setReady] = React.useState(false);
   React.useEffect(() => {
@@ -1092,6 +1115,12 @@ function DocxView({ blob, onFail }: RendererProps) {
     const mountTarget: HTMLElement | ShadowRoot = typeof el.attachShadow === 'function'
       ? (el.shadowRoot ?? el.attachShadow({ mode: 'open' }))
       : el;
+    if (typeof ShadowRoot !== 'undefined' && mountTarget instanceof ShadowRoot && 'adoptedStyleSheets' in mountTarget) {
+      const sheet = getDocxShadowSheet();
+      if (sheet && !mountTarget.adoptedStyleSheets.includes(sheet)) {
+        mountTarget.adoptedStyleSheets = [...mountTarget.adoptedStyleSheets, sheet];
+      }
+    }
     setReady(false);
     mountTarget.replaceChildren();
     (async () => {

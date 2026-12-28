@@ -73,8 +73,9 @@ export function parseEnvFile(filePath) {
   let raw;
   try {
     raw = fs.readFileSync(filePath, 'utf8');
-  } catch {
-    return out;
+  } catch (err) {
+    if (err && typeof err === 'object' && err.code === 'ENOENT') return out;
+    throw err;
   }
   for (const line of raw.split('\n')) {
     const trimmed = line.trim();
@@ -214,20 +215,22 @@ export function collectSecrets({ root = ROOT, env = process.env } = {}) {
   return secrets;
 }
 
-/** 递归列出目录下的 .js/.mjs/.css/.html 文件 */
+/** 递归列出目录下的 .js/.mjs/.css/.html 文件（跳过符号链接，非 ENOENT 错误直接上抛防静默跳过） */
 function listBundleFiles(dir, acc = []) {
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return acc;
+  } catch (err) {
+    if (err && typeof err === 'object' && err.code === 'ENOENT') return acc;
+    throw err;
   }
   for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (entry.name === 'node_modules') continue;
       listBundleFiles(full, acc);
-    } else if (/\.(js|mjs|cjs|css|html|map|json|webmanifest|svg)$/i.test(entry.name)) {
+    } else if (entry.isFile() && /\.(js|mjs|cjs|css|html|map|json|webmanifest|svg)$/i.test(entry.name)) {
       acc.push(full);
     }
   }
@@ -271,12 +274,7 @@ export function collectBundleSecretLeaks({
     const dir = path.resolve(root, rel);
     if (!fs.existsSync(dir)) continue;
     for (const file of listBundleFiles(dir)) {
-      let content;
-      try {
-        content = fs.readFileSync(file, 'utf8');
-      } catch {
-        continue;
-      }
+      const content = fs.readFileSync(file, 'utf8');
       for (const secret of list) {
         if (content.includes(secret.value)) {
           leaks.push({
@@ -355,12 +353,19 @@ if (isCli) {
       }
     }
   }
-  const secrets = collectSecrets();
-  const leaks = collectBundleSecretLeaks({ secrets, dirs });
+  let secrets;
+  let leaks;
   const scanned = [];
-  for (const rel of dirs) {
-    const dir = path.resolve(ROOT, rel);
-    if (fs.existsSync(dir)) scanned.push(`${rel}/ (${listBundleFiles(dir).length} 个文件)`);
+  try {
+    secrets = collectSecrets();
+    leaks = collectBundleSecretLeaks({ secrets, dirs });
+    for (const rel of dirs) {
+      const dir = path.resolve(ROOT, rel);
+      if (fs.existsSync(dir)) scanned.push(`${rel}/ (${listBundleFiles(dir).length} 个文件)`);
+    }
+  } catch (err) {
+    console.error(`✗ 扫描读取失败（阻断放行）：${err instanceof Error ? err.message : String(err)}`);
+    process.exit(2);
   }
 
   if (!quiet) {

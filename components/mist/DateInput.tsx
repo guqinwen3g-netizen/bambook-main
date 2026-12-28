@@ -84,11 +84,15 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
       const maxH = vv && vv.height < window.innerHeight - 24 ? `${Math.max(180, Math.floor(vv.height - 16))}px` : `calc(${viewportHeightUnit} - 16px)`;
       setPosition({ left: Math.max(8, Math.min(anchor.left, vw - width - 8)), top: below + height <= vTop + vh - 8 ? below : Math.max(vTop + 8, anchor.top - height - 6), width, minWidth: 0, maxHeight: maxH, overflowY: 'auto' });
     };
-    place(); window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && picker.current?.contains(e.target)) return;
+      place();
+    };
+    place(); window.addEventListener('resize', place); window.addEventListener('scroll', onScroll, true);
     const vv = typeof window !== 'undefined' ? window.visualViewport : null;
     vv?.addEventListener('resize', place); vv?.addEventListener('scroll', place);
     return () => {
-      window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place); window.removeEventListener('scroll', onScroll, true);
       vv?.removeEventListener('resize', place); vv?.removeEventListener('scroll', place);
     };
   }, [open, portal, month]);
@@ -162,6 +166,7 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
   const today = isoDay(new Date());
   const canPickToday = type === 'date' && inRange(today, rest.min, rest.max);
   const pickerKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Process') return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return; }
     const day = (event.target as HTMLElement).dataset.date;
     const offsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
@@ -231,7 +236,12 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
         if (start?.pointerType === 'touch') input.current?.focus();
         if (!open) show();
       }}
-      onKeyDown={event => { onKeyDown?.(event); if (!event.defaultPrevented && event.altKey && event.key === 'ArrowDown') { event.preventDefault(); show(); } }} />
+      onKeyDown={event => {
+        onKeyDown?.(event);
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Process') return;
+        if (open && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return; }
+        if (event.altKey && event.key === 'ArrowDown') { event.preventDefault(); show(); }
+      }} />
     {suffix && <span className="mist-input-suffix">{suffix}</span>}
     <button type="button" className="mist-date-trigger" data-ai-guide-ignore="true" aria-label={uiText(pickerLabel)} disabled={disabled || readOnly} onClick={() => open ? close() : show()}><Icon icon={type === 'time' ? Clock : CalendarDays} size="sm" /></button>
     {open && createPortal(<div ref={picker} id={pickerId} className="mist-menu mist-date-picker" role="dialog" aria-modal="false" aria-label={uiText(pickerLabel)} tabIndex={-1} style={position} data-mist-date-picker data-mist-owner={input.current?.closest('[role="dialog"]')?.id || undefined} onKeyDown={pickerKey}>

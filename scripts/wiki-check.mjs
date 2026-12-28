@@ -102,7 +102,7 @@ if (WRITE) {
       '|---|---|---|---|---|',
       ...chapters.map(c => {
         const m = modules.find(x => x.id === c.module);
-        return `| [${c.title}](${path.relative(WIKI, path.join(WIKI, '..', c.file))}) | ${m ? m.label : '—'} | ${STATUS_LABEL[c.status] || c.status} | ${c.verifiedCommit || '—'} | ${VERDICT_LABEL[c.verdict]} |`;
+        return `| [${c.title}](${path.relative(WIKI, path.join(WIKI, '..', c.file)).split(path.sep).join('/')}) | ${m ? m.label : '—'} | ${STATUS_LABEL[c.status] || c.status} | ${c.verifiedCommit || '—'} | ${VERDICT_LABEL[c.verdict]} |`;
       }),
       '',
     ].join('\n')

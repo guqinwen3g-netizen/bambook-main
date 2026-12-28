@@ -2325,7 +2325,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const current = actor(req);
     if (current?.userId) checkFileDownloadRateLimit(current.userId);
     const preview = req.query.preview === undefined ? undefined : req.query.preview;
-    if (preview !== undefined && !['thumb','display','cutout-thumb','cutout-display'].includes(String(preview))) fail('INVALID_INPUT', '图片预览尺寸无效', 400);
+    if (preview !== undefined && (typeof preview !== 'string' || !['thumb','display','cutout-thumb','cutout-display'].includes(preview))) fail('INVALID_INPUT', '图片预览尺寸无效', 400);
     const { file, bytes,cutout } = await repository.download(actor(req), req.params.id, req.params.fileId, preview as ImagePreviewMode | undefined);
     res.setHeader('Cache-Control', 'private, no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     if (preview) {

@@ -11,6 +11,12 @@ export function createPublicEntryHostGuard(surface: 'main' | 'mist' = 'main'): R
     if (!entry) return next();
     const deny = (code: string, message: string) => res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: code, message });
     if (!publicOriginAllowed(host, req.headers.origin)) return deny('PUBLIC_ORIGIN_DENIED', '请从当前入口操作。');
+    const isStateChanging = !['GET', 'HEAD', 'OPTIONS'].includes(String(req.method || 'GET').toUpperCase());
+    if (isStateChanging && !req.headers.origin && typeof req.headers.referer === 'string' && req.headers.referer.trim()) {
+      let refererOrigin = '';
+      try { refererOrigin = new URL(req.headers.referer).origin; } catch { refererOrigin = 'null'; }
+      if (!publicOriginAllowed(host, refererOrigin)) return deny('PUBLIC_ORIGIN_DENIED', '请从当前入口操作。');
+    }
     const path = normalizeGuardPath(req.path);
     if (path === '/health' || path === '/mist/session' || path === '/auth/logout') return next();
     // 对 authorizationSnapshotGuard 豁免路径（如 /auth/companies、/auth/switch-company、/auth/send-code），

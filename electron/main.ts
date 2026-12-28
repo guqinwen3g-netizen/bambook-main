@@ -29,6 +29,7 @@ import {
     createNativeNotificationRateLimiter,
     createRenderProcessRecoveryController,
     handleMainWindowFrameNavigate,
+    isAllowedDownloadUrlChain,
     isAllowedPermissionCheck,
     isAllowedPermissionRequest,
     isOpenBitFunStartAllowed,
@@ -751,6 +752,22 @@ ipcMain.handle('notification:show-native', (event, payload: { title?: string; bo
     activeNotificationTimers.set(notification, releaseTimer);
     notification.on('click', () => {
         releaseNotification();
+        if ((!mainWindow || mainWindow.isDestroyed()) && app.isReady()) {
+            createWindow();
+            const created = mainWindow as BrowserWindow | null;
+            if (link && created && !created.isDestroyed()) {
+                const pendingLink = link;
+                const onLoaded = () => {
+                    if (created.isDestroyed()) return;
+                    const currentUrl = created.webContents.getURL();
+                    if (!isTrustedAppUrl(currentUrl, TRUSTED_ORIGINS)) return;
+                    created.webContents.off('did-finish-load', onLoaded);
+                    sendToTrustedMainWindow('notification:open-link', pendingLink);
+                };
+                created.webContents.on('did-finish-load', onLoaded);
+            }
+            return;
+        }
         focusMainWindow();
         if (link) {
             sendToTrustedMainWindow('notification:open-link', link);
@@ -1234,6 +1251,15 @@ app.on('web-contents-created', (_event, contents) => {
 
 if (hasSingleInstanceLock) {
     app.whenReady().then(() => {
+        session.defaultSession.on('will-download', (event, item, webContents) => {
+            const isMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);
+            const chain = typeof item.getURLChain === 'function' ? item.getURLChain() : [];
+            const effectiveUrls = chain.length > 0 ? chain : (typeof item.getURL === 'function' ? [item.getURL()] : []);
+            if (!isMainWindow || !isAllowedDownloadUrlChain(effectiveUrls, TRUSTED_ORIGINS)) {
+                event.preventDefault();
+                item.cancel();
+            }
+        });
         session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
             const requestUrl = details?.requestingUrl || webContents.getURL();
             const isMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);

@@ -69,8 +69,12 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
       const viewportHeightUnit = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('height', '100dvh') ? '100dvh' : '100vh';
       setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), width, minWidth: 0, maxHeight: `min(360px, calc(${viewportHeightUnit} - 16px))`, overflowY: 'auto' });
     };
-    place(); window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menu.current?.contains(e.target)) return;
+      place();
+    };
+    place(); window.addEventListener('resize', place); window.addEventListener('scroll', onScroll, true);
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', onScroll, true); };
   }, [open, portal, items.length]);
   React.useLayoutEffect(() => {
     if (!open) {

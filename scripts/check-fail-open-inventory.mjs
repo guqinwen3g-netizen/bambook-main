@@ -111,14 +111,19 @@ const SCAN_GROUPS = [
 const EXCLUDED_DIR = /(^|\/)(node_modules|dist|dist-electron|build|out|coverage|__tests__|\.git|backups|logs|tmp|tmp-screenshots|uploads|storage|private-files|knowledge-base-frontend)(\/|$)/;
 const EXCLUDED_FILE = /(\.test\.tsx?|\.spec\.tsx?|\.d\.ts)$/;
 
-function walk(absDir, relDir, exts, acc) {
+function walk(absDir, relDir, exts, acc, ioErrors) {
   let entries = [];
-  try { entries = fs.readdirSync(absDir, { withFileTypes: true }); } catch { return acc; }
+  try { entries = fs.readdirSync(absDir, { withFileTypes: true }); } catch (err) {
+    if (!(err && typeof err === 'object' && err.code === 'ENOENT')) {
+      ioErrors.push(`读取目录失败 ${relDir}：${err instanceof Error ? err.message : String(err)}`);
+    }
+    return acc;
+  }
   for (const e of entries) {
     const abs = path.join(absDir, e.name);
     const rel = `${relDir}/${e.name}`;
     if (EXCLUDED_DIR.test(`${rel}/`)) continue;
-    if (e.isDirectory()) walk(abs, rel, exts, acc);
+    if (e.isDirectory()) walk(abs, rel, exts, acc, ioErrors);
     else if (e.isFile() && exts.includes(path.extname(e.name)) && !EXCLUDED_FILE.test(e.name)) acc.push(rel);
   }
   return acc;
@@ -127,11 +132,12 @@ function walk(absDir, relDir, exts, acc) {
 function collectFiles() {
   const out = [];
   const missing = [];
+  const ioErrors = [];
   for (const g of SCAN_GROUPS) {
     const set = new Set();
     for (const r of g.roots) {
       if (!fs.existsSync(path.join(ROOT, r))) { missing.push(`${r}/（目录不存在 ⇒ 未覆盖）`); continue; }
-      for (const rel of walk(path.join(ROOT, r), r, g.exts, [])) set.add(rel);
+      for (const rel of walk(path.join(ROOT, r), r, g.exts, [], ioErrors)) set.add(rel);
     }
     for (const f of g.files || []) {
       if (fs.existsSync(path.join(ROOT, f))) set.add(f);
@@ -139,7 +145,7 @@ function collectFiles() {
     }
     for (const rel of [...set].sort()) out.push({ rel, group: g.name });
   }
-  return { files: out, missing };
+  return { files: out, missing, ioErrors };
 }
 
 /* ════════════ 1. 注释/字符串抹除 + 括号深度（同一趟字符扫描） ════════════ */
@@ -750,10 +756,15 @@ function analyze(src, rel, group) {
   return hits;
 }
 
-function scanFile(entry) {
+function scanFile(entry, ioErrors) {
   const abs = path.join(ROOT, entry.rel);
   let src = '';
-  try { src = fs.readFileSync(abs, 'utf8'); } catch { return []; }
+  try { src = fs.readFileSync(abs, 'utf8'); } catch (err) {
+    if (!(err && typeof err === 'object' && err.code === 'ENOENT')) {
+      ioErrors.push(`读取文件失败 ${entry.rel}：${err instanceof Error ? err.message : String(err)}`);
+    }
+    return [];
+  }
   if (!/\?\?\s*0|\|\|\s*0|catch/.test(src)) return [];
   return analyze(src, entry.rel, entry.group);
 }
@@ -1009,7 +1020,7 @@ function main() {
   const showArg = argv.find((a) => a.startsWith('--show='));
   const show = (showArg || '--show=all').split('=')[1];
 
-  const { files, missing } = collectFiles();
+  const { files, missing, ioErrors } = collectFiles();
   /**
    * `--lb=<n>` / `--la=<n>` 临时覆盖基线（只为验证"改坏会咬红"，不改文件里的冻结值）。
    * ★ 必须校验输入：`Number('abc')` = NaN，而 `171 > NaN` 与 `NaN >= 0` **都是 false** ⇒
@@ -1033,7 +1044,7 @@ function main() {
   if (applyOverride('--la', 'la') === 2) return 2;
   const hits = [];
   const scanned = { server: 0, frontend: 0, portal: 0 };
-  for (const e of files) { scanned[e.group] += 1; for (const h of scanFile(e)) hits.push(h); }
+  for (const e of files) { scanned[e.group] += 1; for (const h of scanFile(e, ioErrors)) hits.push(h); }
   hits.sort((a, b) => a.rel.localeCompare(b.rel) || a.line - b.line);
 
   const by = (cls) => hits.filter((h) => h.cls === cls);
@@ -1106,9 +1117,15 @@ function main() {
    *   原因写在 BASELINE 的注释里：判据直接进门禁 = 永久红 = 没有门禁；
    *   但判据**不降格**——它照样打印，且守卫断言"未达标这件事必须被说出来"。
    */
-  let fail = la.length > BASELINE.la;
+  let fail = BASELINE.la == null || la.length > BASELINE.la || ioErrors.length > 0;
   /** 诊断信息一律走 stderr —— 保证 `--json` 的 stdout 是纯 JSON（可管道给下游） */
   const diag = (s) => console[asJson ? 'error' : 'log'](s);
+  if (ioErrors.length > 0) {
+    diag(`\n❌ 扫描发生 ${ioErrors.length} 处文件读取异常（拒绝静默跳过）：${ioErrors.slice(0, 5).join('；')}`);
+  }
+  if (!compareToBaseline && BASELINE.la == null) {
+    diag('\n❌ L-A 棘轮基线缺失或损坏（BASELINE.la = null）—— 拒绝静默通过');
+  }
   if (compareToBaseline) {
     if (BASELINE.lb == null) { diag('\n❌ L-B 基线被置空（BASELINE.lb = null）—— 那等于把判据关掉，不接受'); fail = true; }
     else if (lb.length > BASELINE.lb) { diag(`\n❌ L-B 高于基线（${BASELINE.lb} → ${lb.length}）—— 只允许下降`); fail = true; }
