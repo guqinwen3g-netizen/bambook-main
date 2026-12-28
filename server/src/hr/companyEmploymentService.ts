@@ -296,6 +296,32 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         const ending = ['Resign', 'Terminate'].includes(input.type), suspending = input.type === 'Suspend';
         const restoring = input.type === 'Onboard' || input.type === 'Resume';
         const isOwnerRole = (r: { id: string; code?: string | null } | null | undefined) => !!r && (r.id === OWNER_ROLE || r.code === SYSTEM_ROLE_IDS.SUPER_ADMIN);
+        const isAdminRole = (r: { id: string; code?: string | null } | null | undefined) => isOwnerRole(r) || (!!r && (r.code === SYSTEM_ROLE_IDS.ADMIN || systemRoleCode(r.id) === SYSTEM_ROLE_IDS.ADMIN));
+        const targetHasAdminAccess = targetIsAdmin || targetIsOwner;
+        const countOtherAdmins = async () => tx.companyMember.count({
+          where: {
+            companyId, status: 'active', userId: { not: input.userId },
+            user: { status: 'active', deletedAt: null },
+            OR: [
+              ...(administrators.length ? [{ userId: { in: administrators } }] : []),
+              {
+                user: {
+                  roles: {
+                    some: {
+                      role: {
+                        companyId,
+                        OR: [
+                          { code: { in: [SYSTEM_ROLE_IDS.SUPER_ADMIN, SYSTEM_ROLE_IDS.ADMIN] } },
+                          { id: { in: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}`, `${SYSTEM_ROLE_IDS.ADMIN}@${companyId}`] } },
+                        ],
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        });
         if ((ending || suspending) && input.userId === actorId) throw new HrError('SELF_DISABLE', '不能停用自己的访问。', 400);
         if (input.type === 'Transfer' || input.type === 'Promote') {
           const role = await selectedRole(tx, input.toRoleId ?? input.toPositionId ?? currentJob);
@@ -317,6 +343,10 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             });
             if (otherOwners === 0) throw new HrError('LAST_OWNER', '不能调离公司的最后一位总经理，请先安排接替人。', 409);
           }
+          if (jobChanged && targetHasAdminAccess && !isAdminRole(role) && !administrators.includes(input.userId) && typeof tx.companyMember?.count === 'function') {
+            const otherAdmins = await countOtherAdmins();
+            if (otherAdmins === 0) throw new HrError('LAST_OWNER', '不能调离公司的最后一位管理员，请先安排接替人。', 409);
+          }
           nextPosition = role.id;
           // 一人一个岗位：调岗 / 晋升后只保留新岗位，权限随岗位立即生效。
           await tx.userRole.deleteMany({ where: { userId: input.userId, role: { companyId } } });
@@ -333,17 +363,8 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             });
             if (otherOwners === 0) throw new HrError('LAST_OWNER', '不能停用公司的最后一位总经理，请先安排接替人。', 409);
           }
-          if (administrators.includes(input.userId)) {
-            const otherAdmins = await tx.companyMember.count({
-              where: {
-                companyId, status: 'active', userId: { not: input.userId },
-                user: { status: 'active', deletedAt: null },
-                OR: [
-                  { userId: { in: administrators } },
-                  { user: { roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } } },
-                ],
-              },
-            });
+          if (targetHasAdminAccess) {
+            const otherAdmins = await countOtherAdmins();
             if (otherAdmins === 0) throw new HrError('LAST_OWNER', '不能停用公司的最后一位管理员，请先安排接替人。', 409);
           }
         }

@@ -3371,6 +3371,26 @@ export class MistRepository {
           }
         }
         // Wave AE2-01: CRM 跟进/催收与商机关联跨模块对象前按读投影校验可见性，防止无权关联或通过 422 余额报错探测他人发票未收余额。
+        if (effectiveCommand?.type === 'team.nudge') {
+          const target = effectiveCommand.payload?.target;
+          if (target !== undefined) {
+            if (!plainRecord(target) || typeof target.view !== 'string' || !target.view.trim()) {
+              fail('VALIDATION', '督办来源关联格式无效', 422);
+            }
+            if (!canReadTarget(actor, target)) {
+              fail('FORBIDDEN', '无权督办该业务模块的记录', 403);
+            }
+            const targetId = typeof target.id === 'string' ? target.id.trim() : '';
+            if (targetId) {
+              const visible = readView().state;
+              const view = target.view.trim();
+              if (view === 'orders/detail' && !visible.orders.some(o => o.id === targetId)) fail('NOT_FOUND', '记录不存在或当前账号无权访问', 404);
+              if (view === 'development/detail' && !visible.devs.some(d => d.id === targetId)) fail('NOT_FOUND', '记录不存在或当前账号无权访问', 404);
+              if (view === 'invoices' && !visible.invoices.some(i => i.id === targetId)) fail('NOT_FOUND', '记录不存在或当前账号无权访问', 404);
+              if (view === 'crm' && !visible.customers.some(c => c.id === targetId)) fail('NOT_FOUND', '客户不存在或当前账号无权访问', 404);
+            }
+          }
+        }
         if (effectiveCommand?.type === 'crm.followUp.save') {
           const link = effectiveCommand.payload?.link;
           if (link && typeof link === 'object' && typeof link.kind === 'string' && typeof link.id === 'string' && link.id.trim()) {

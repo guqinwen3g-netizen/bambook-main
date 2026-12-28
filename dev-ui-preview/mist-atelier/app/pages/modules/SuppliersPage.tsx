@@ -161,10 +161,11 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     if (spec.requiredPerm === 'bank') return canBank;
     return can || canAdmin || canBank;
   };
-  const allowedDialog = isDialogAllowed(dialog) ? dialog : null;
-  React.useEffect(() => { if (dialog && !isDialogAllowed(dialog)) setDialog(null); }, [dialog, can, canAdmin, canBank, setDialog]);
+  const allowedDialog = saving || isDialogAllowed(dialog) ? dialog : null;
+  React.useEffect(() => { if (!saving && dialog && !isDialogAllowed(dialog)) setDialog(null); }, [dialog, saving, can, canAdmin, canBank, setDialog]);
   const canReadProcurement = session.canAccessView(View.Procurement);
   const canReadPayables = session.canAccessView(View.PaymentVouchers);
+  const canReadProducts = session.canAccessView?.(View.Products) !== false;
   const unavailable=loading||!state,locked = unavailable || saving || !!pending;
   const pick = (s: MarketSupplier) => { setPicked(s.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, s.id, target, { keepScroll: true }); };
   const typeOptions = (current = '') => [...SUPPLIER_TYPES, ...(current && !(SUPPLIER_TYPES as readonly string[]).includes(current) ? [current] : [])].map(t => ({ value: t, label: t }));
@@ -190,6 +191,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       ...MIST_BUSINESS_GROUPS.map(g => ({ key: 'handler:' + g, label: `${MIST_BUSINESS_GROUP_LABEL[g]}经手人`, type: 'select' as const, options: [{ value: '', label: '未指定' }, ...memberSelectOptions(members, { group: g, current: s?.handlers?.[g] })] })),
     ],
     submit: async v => {
+      if (!live.current.session.hasPermission('suppliers:write')) throw new Error('当前账号没有供应商写权限');
       const checked=live.current.work,current=s?checked.state?.market.suppliers.find(row=>row.id===s.id):undefined,revision=validRevision(checked.workspace?.revision);
       if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开供应商');
       if(!checked.state||checked.loading||revision===undefined)throw new Error('供应商资料不可用，请重新读取后核对');
@@ -207,6 +209,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       initialValues:remove?{}:c?{name:c.name,number:c.number,issuer:c.issuer,validUntil:c.validUntil,files:(c.fileIds||[]).join(',')}:{name:'',number:'',issuer:'',validUntil:'',files:''},
       fields:remove?[]:[{key:'name',label:'认证名称',type:'choice',options:CERTIFICATES,required:true},{key:'number',label:'证书编号'},{key:'issuer',label:'发证机构'},{key:'validUntil',label:'有效期至',type:'date',required:true},{key:'files',label:'证书扫描件',type:'files'}],
       submit:async v=>{
+        if (!live.current.session.hasPermission('suppliers:write')) throw new Error('当前账号没有供应商写权限');
         const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),cert=c?current?.certificates?.find(row=>row.id===c.id):undefined,revision=validRevision(checked.workspace?.revision);
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开认证');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('认证资料不可用，请重新读取后核对');
@@ -225,6 +228,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       fields: [{ key: 'currency', label: '币种', type: 'select', required: true, options: CURRENCIES.map(c => ({ value: c.value, label: c.label })) }, { key: 'accountName', label: '账户名称', required: true }, { key: 'bankName', label: '开户行', required: true },
         { key: 'accountNo', label: '账号', required: true }, { key: 'swift', label: 'SWIFT（境外）' }, { key: 'verification', label: '核实记录', type: 'textarea', required: true, hint: '向谁、通过合同或既有记录中的电话核实，或盖章变更函' }],
       submit: async v => {
+        if (!live.current.session.hasPermission('invoices:write')) throw new Error('当前账号没有收款账户登记权限');
         const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),selectedCurrency=String(v.currency??'CNY').trim().toUpperCase(),active=source?.bankAccounts?.find(a=>a.state==='active'&&a.currency===selectedCurrency),revision=validRevision(checked.workspace?.revision);
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('收款资料不可用，请重新读取后核对');
@@ -240,6 +244,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     description: '按该账户提交的付款申请需撤回，按新账户重新审批。', initialValues: { reason: '' },
     fields: [{ key: 'reason', label: '停用原因', type: 'textarea', required: true }],
     submit: async v => {
+      if (!live.current.session.hasPermission('invoices:write')) throw new Error('当前账号没有停用收款账户权限');
       const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),current=source?.bankAccounts?.find(row=>row.id===a.id),revision=validRevision(checked.workspace?.revision);
       if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
       if(!checked.state||checked.loading||revision===undefined)throw new Error('收款资料不可用，请重新读取后核对');
@@ -255,17 +260,20 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     title: `评级 ${s.name}`, submitLabel: '保存评级', description: '每次评级单独记录，历史评级保留。',
     initialValues: { grade: supplierGrade(s)?.grade || 'B', period: '', note: (() => { const p = perf.get(s.id); return p ? [p.completed.length ? `准交 ${rate(p.onTime, p.completed.length)}（${p.onTime}/${p.completed.length} 单）` : '', p.receipts ? `来料无退货 ${rate(p.clean, p.receipts)}（${p.clean}/${p.receipts} 批）` : ''].filter(Boolean).join('；') : ''; })() },
     fields: [{ key: 'grade', label: '评级', type: 'select', required: true, options: SUPPLIER_GRADES.map(g => ({ value: g, label: g })) }, { key: 'period', label: '评级周期', required: true, hint: '例如 2026 Q3' }, { key: 'note', label: '评级依据', type: 'textarea', required: true, hint: '准交、品质、响应等事实依据' }],
-    submit: v => runWithLock({ type: 'market.supplier.rate', payload: { supplierId: s.id, grade: String(v.grade) as typeof SUPPLIER_GRADES[number], period: String(v.period ?? ''), note: String(v.note ?? '') } }, snap),
+    submit: v => {
+      if (!live.current.session.hasPermission('suppliers:admin')) throw new Error('当前账号没有供应商管理权限');
+      return runWithLock({ type: 'market.supplier.rate', payload: { supplierId: s.id, grade: String(v.grade) as typeof SUPPLIER_GRADES[number], period: String(v.period ?? ''), note: String(v.note ?? '') } }, snap);
+    },
   }; };
   const statusSpec = (s: MarketSupplier, next: MarketSupplier['status']): ModuleEditorSpec & { requiredPerm: 'admin' } => {
     const snap = revLock.capture();
     const open = perf.get(s.id)?.open || [];
     const handover = open.length ? `在手业务 ${open.length} 单（${open.map(p => p.code).join('、')}）不受影响，将继续执行；如需转给其他供应商，打开该采购单使用“转给其他供应商”（仅限已批准、尚未收货的合同；已有收货的按实收结算后，剩余数量另行询价建单）。` : '当前没有在手业务。';
     return next === 'active'
-      ? { requiredPerm: 'admin', title: `恢复与 ${s.name} 的合作`, submitLabel: '恢复合作', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true, hint: '例如整改复核通过' }], submit: v => runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: 'active', reason: String(v.reason ?? '') } }, snap) }
+      ? { requiredPerm: 'admin', title: `恢复与 ${s.name} 的合作`, submitLabel: '恢复合作', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true, hint: '例如整改复核通过' }], submit: v => { if (!live.current.session.hasPermission('suppliers:admin')) throw new Error('当前账号没有供应商管理权限'); return runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: 'active', reason: String(v.reason ?? '') } }, snap); } }
       : { requiredPerm: 'admin', title: `${next === 'paused' ? '暂停' : '停用'}供应商 ${s.name}`, submitLabel: next === 'paused' ? '暂停合作' : '停用', submitVariant: next === 'blocked' ? 'danger' : undefined, description: `生效后不能再为该供应商新建采购单或建档引用。${handover}`,
           initialValues: { reason: '', effectiveDate: day }, fields: [{ key: 'reason', label: next === 'paused' ? '暂停原因' : '停用原因', type: 'textarea', required: true }, { key: 'effectiveDate', label: '生效日', type: 'date', required: true, hint: '不能早于今天' }],
-          submit: v => runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: next, reason: String(v.reason ?? ''), effectiveDate: String(v.effectiveDate ?? '') } }, snap) };
+          submit: v => { if (!live.current.session.hasPermission('suppliers:admin')) throw new Error('当前账号没有供应商管理权限'); return runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: next, reason: String(v.reason ?? ''), effectiveDate: String(v.effectiveDate ?? '') } }, snap); } };
   };
   const contactSpec = (s: MarketSupplier, c?: MarketSupplier['contacts'][number],remove=false): ModuleEditorSpec & { requiredPerm: 'write' } => {
     const source=c?supplierContactSource(c):'',identity=supplierIdentitySource(s),primary=supplierPrimarySource(s),workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
@@ -274,6 +282,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       title:remove?`删除联系人 ${c?.name}`:c?`编辑联系人 ${c.name}`:`添加 ${s.name} 的联系人`,submitLabel:remove?'删除':'保存',submitVariant:remove?'danger':undefined,initialValues:remove?{}:c?{...c}:{name:'',role:'',email:'',phone:'',primary:!s.contacts.length},
       fields:remove?[]:[{key:'name',label:'联系人姓名',required:true},{key:'role',label:'岗位'},{key:'email',label:'邮箱'},{key:'phone',label:'电话'},{key:'primary',label:'主联系人',type:'checkbox'}],
       submit:async v=>{
+        if (!live.current.session.hasPermission('suppliers:write')) throw new Error('当前账号没有供应商写权限');
         const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),contact=c?current?.contacts.find(row=>row.id===c.id):undefined,revision=validRevision(checked.workspace?.revision);
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开联系人');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('联系人资料不可用，请重新读取后核对');
@@ -296,7 +305,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     : <EmptyState icon={Building2} title={uiText("还没有供应商")} action={can ? <Button icon={Plus} onClick={() => setDialog(profileSpec())}>{uiText("新增供应商")}</Button> : undefined} />;
   const canReadBankAccount = session.hasPermission('invoices:write') || session.hasPermission('vouchers:read') || session.hasPermission('vouchers:write');
   const detail = selected && state
-    ? <SupplierDetail s={selected} state={state} day={day} can={can} canAdmin={canAdmin} canContacts={canContacts} locked={locked} perf={perf.get(selected.id)!} canProcure={session.hasPermission('procurement:write')} canReadProcurement={canReadProcurement} canReadPayables={canReadPayables} canBank={session.hasPermission('invoices:write')} canReadBankAccount={canReadBankAccount} onBank={currency => setDialog(bankSpec(selected, currency))} onBankDisable={a => setDialog(bankDisableSpec(selected, a))} onRfq={() => go('procurement', undefined, { section: 'rfq:' + selected.id })}
+    ? <SupplierDetail s={selected} state={state} day={day} can={can} canAdmin={canAdmin} canContacts={canContacts} locked={locked} perf={perf.get(selected.id)!} canProcure={session.hasPermission('procurement:write')} canReadProcurement={canReadProcurement} canReadPayables={canReadPayables} canReadProducts={canReadProducts} canBank={session.hasPermission('invoices:write')} canReadBankAccount={canReadBankAccount} onBank={currency => setDialog(bankSpec(selected, currency))} onBankDisable={a => setDialog(bankDisableSpec(selected, a))} onRfq={() => go('procurement', undefined, { section: 'rfq:' + selected.id })}
         onEdit={() => setDialog(profileSpec(selected))} onRate={() => setDialog(rateSpec(selected))} onCert={c => setDialog(certSpec(selected, c))} onDeleteCert={c => setDialog(deleteCertSpec(selected, c))}
         onStatus={n => setDialog(statusSpec(selected, n))} onContact={c => setDialog(contactSpec(selected, c))} onContactDelete={c => setDialog(contactSpec(selected,c,true))} onOpen={(view, id, extra) => (extra ? go(view, id, extra) : go(view, id))}
         attachments={attachments(selected, !can)} history={history(selected.id)} />
@@ -347,11 +356,15 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
 /** Correspondence with this supplier: messages linked to it or exchanged with its contacts, and a mailbox draft addressed to them. */
 function SupplierMail({ s, state }: { s: MarketSupplier; state: MistState }) {
   const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace(), locale = useInterfaceLanguage();
+  const canOpenEmails = session.canAccessView?.(View.Emails) !== false;
   const emails = new Set(s.contacts.filter(c => c.email).map(c => c.email.toLowerCase()));
   const rows = (state.email?.messages || []).filter(m => m.folder !== 'trash' && (m.links.some(l => l.kind === 'supplier' && l.id === s.id) || emails.has(m.from.address.toLowerCase()) || m.to.some(t => emails.has(t.address.toLowerCase())))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20);
   const primary = s.contacts.find(c => c.primary && c.email) || s.contacts.find(c => c.email);
-  return <DetailBlock title={ui`邮件 · ${rows.length}`} aside={session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed) ? <Button variant="quiet" icon={Mail} onClick={() => { setComposeIntent({ to: primary?.email || '', subject: '', links: [{ kind: 'supplier', id: s.id }] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }}>{uiText('写邮件')}</Button> : undefined}>
-    {rows.length ? <div className="mist-col" style={{ gap: 4 }}>{rows.map(m => <TextLink key={m.id} onClick={() => go('emails', m.id)}>{m.subject || '（无主题）'} · {m.folder === 'sent' ? m.to.map(t => t.name || t.address).join(locale === 'en-US' ? ', ' : '、') : m.from.name || m.from.address} · {m.at.slice(0, 10)}</TextLink>)}</div> : <span className="mist-muted">{uiText('还没有往来邮件。')}</span>}
+  return <DetailBlock title={ui`邮件 · ${rows.length}`} aside={canOpenEmails && session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed) ? <Button variant="quiet" icon={Mail} onClick={() => { setComposeIntent({ to: primary?.email || '', subject: '', links: [{ kind: 'supplier', id: s.id }] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }}>{uiText('写邮件')}</Button> : undefined}>
+    {rows.length ? <div className="mist-col" style={{ gap: 4 }}>{rows.map(m => {
+      const label = `${m.subject || '（无主题）'} · ${m.folder === 'sent' ? m.to.map(t => t.name || t.address).join(locale === 'en-US' ? ', ' : '、') : m.from.name || m.from.address} · ${m.at.slice(0, 10)}`;
+      return canOpenEmails ? <TextLink key={m.id} onClick={() => go('emails', m.id)}>{label}</TextLink> : <span key={m.id} className="mist-note">{label}</span>;
+    })}</div> : <span className="mist-muted">{uiText('还没有往来邮件。')}</span>}
   </DetailBlock>;
 }
 /** Certificate originals follow the same read scope as the current workspace files. */
@@ -366,8 +379,8 @@ function SupplierCertificateFiles({ids,files}:{ids:string[];files:MistFile[]}){
   </div>;
 }
 
-function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure, canReadProcurement, canReadPayables, canBank, canReadBankAccount, onBank, onBankDisable, onRfq, locked, perf, onEdit, onRate, onCert, onDeleteCert, onStatus, onContact, onContactDelete, onOpen, attachments, history }: {
-  s: MarketSupplier; state: MistState; day: string; can: boolean; canAdmin: boolean; canContacts: boolean; canProcure: boolean; canReadProcurement: boolean; canReadPayables: boolean; canBank: boolean; canReadBankAccount: boolean; onBank: (currency?: string) => void; onBankDisable: (a: NonNullable<MarketSupplier['bankAccounts']>[number]) => void; onRfq: () => void; locked: boolean; perf: ReturnType<typeof supplierPerformance>;
+function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure, canReadProcurement, canReadPayables, canReadProducts, canBank, canReadBankAccount, onBank, onBankDisable, onRfq, locked, perf, onEdit, onRate, onCert, onDeleteCert, onStatus, onContact, onContactDelete, onOpen, attachments, history }: {
+  s: MarketSupplier; state: MistState; day: string; can: boolean; canAdmin: boolean; canContacts: boolean; canProcure: boolean; canReadProcurement: boolean; canReadPayables: boolean; canReadProducts: boolean; canBank: boolean; canReadBankAccount: boolean; onBank: (currency?: string) => void; onBankDisable: (a: NonNullable<MarketSupplier['bankAccounts']>[number]) => void; onRfq: () => void; locked: boolean; perf: ReturnType<typeof supplierPerformance>;
   onEdit: () => void; onRate: () => void; onCert: (c?: SupplierCertificate) => void; onDeleteCert: (c: SupplierCertificate) => void; onStatus: (s: MarketSupplier['status']) => void;
   onContact: (c?: MarketSupplier['contacts'][number]) => void; onContactDelete: (c: MarketSupplier['contacts'][number]) => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode;
 }) {
@@ -392,7 +405,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
       { label: '编辑档案', icon: Pencil, onClick: onEdit, reason: writeReason },
       { label: '评级', icon: Award, onClick: onRate, reason: adminReason, guideKey: 'suppliers.rate', guideLabel: '评级' },
       { label: '登记认证', icon: FileBadge, onClick: () => onCert(), reason: writeReason },
-      { label: '询价比价', icon: Scale, onClick: onRfq, hidden: service, reason: !canProcure ? '需要采购写权限' : now !== 'active' ? '供应商当前不可合作，不能邀请报价' : false, guideKey: 'suppliers.rfq', guideLabel: '询价比价' },
+      { label: '询价比价', icon: Scale, onClick: onRfq, hidden: service || !canReadProcurement, reason: !canProcure ? '需要采购写权限' : now !== 'active' ? '供应商当前不可合作，不能邀请报价' : false, guideKey: 'suppliers.rfq', guideLabel: '询价比价' },
       { label: '暂停合作', icon: Pause, onClick: () => onStatus('paused'), reason: adminReason, hidden: s.status !== 'active' },
       { label: '停用', icon: Ban, danger: true, onClick: () => onStatus('blocked'), reason: adminReason, hidden: s.status === 'blocked' },
       { label: now === 'active' ? '取消计划' : '恢复合作', icon: Play, onClick: () => onStatus('active'), primary: true, reason: adminReason, hidden: s.status === 'active' },
@@ -451,7 +464,9 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
     </DetailBlock>
     <SupplierMail s={s} state={state} />
     {!!products.length && <DetailBlock title={ui`引用档案 · ${products.length}`}>
-      <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-supplier-products>{products.map(p => <Button key={p.id} variant="quiet" style={{ maxWidth: '100%', height: 'auto', minHeight: 'var(--mist-control-h-sm)', paddingBlock: 6, whiteSpace: 'normal', textAlign: 'left', overflowWrap: 'anywhere' }} onClick={() => onOpen('products', p.id)}><span style={{ minWidth: 0, overflowWrap: 'anywhere' }}><Mono preserve>{p.sku}</Mono> {p.name}{p.supplierCode ? ` · ${p.supplierCode}` : ''}</span></Button>)}</div>
+      <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-supplier-products>{products.map(p => canReadProducts
+        ? <Button key={p.id} variant="quiet" style={{ maxWidth: '100%', height: 'auto', minHeight: 'var(--mist-control-h-sm)', paddingBlock: 6, whiteSpace: 'normal', textAlign: 'left', overflowWrap: 'anywhere' }} onClick={() => onOpen('products', p.id)}><span style={{ minWidth: 0, overflowWrap: 'anywhere' }}><Mono preserve>{p.sku}</Mono> {p.name}{p.supplierCode ? ` · ${p.supplierCode}` : ''}</span></Button>
+        : <Pill key={p.id} tone="neutral"><Mono preserve>{p.sku}</Mono> {p.name}{p.supplierCode ? ` · ${p.supplierCode}` : ''}</Pill>)}</div>
     </DetailBlock>}
     <DetailBlock title={uiText("评级历史")}>
       {s.ratings?.length ? <div className="mist-timeline" data-supplier-ratings>{[...s.ratings].reverse().map(r => <div key={r.id} className="mist-tl">

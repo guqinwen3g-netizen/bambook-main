@@ -16,6 +16,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
 import { useNav } from '../nav';
+import { View } from '../../../../types';
 import { ActionBar, businessWhen, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, useListDetailRoute } from './modules/pageKit';
 import { downloadMistCsv } from './OrderListPage';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
@@ -125,7 +126,7 @@ export function factoryReceiptUses(state:MistState|null,receiptId:string){
 }
 export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void }) {
   useInterfaceLanguage();
-  const workspace = useMistWorkspace(), { state, loading } = workspace, { route, go } = useNav(), session=useMistSession(),canReconcile=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),accountsVisible=session.hasPermission(MIST_FINANCE_SCOPES.voucher)&&!workspace.workspace?.access?.hidden.some(section=>section.key==='bankAccounts');
+  const workspace = useMistWorkspace(), { state, loading } = workspace, { route, go } = useNav(), session=useMistSession(),canReconcile=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canOpenClaims=session.canAccessView?session.canAccessView(View.Claims):true,accountsVisible=session.hasPermission(MIST_FINANCE_SCOPES.voucher)&&!workspace.workspace?.access?.hidden.some(section=>section.key==='bankAccounts');
   const [query, setQuery] = React.useState(''), [direction, setDirection] = React.useState<FinanceRecordFilter>(()=>recordFilter(route.section)), [currency, setCurrency] = React.useState('all');
   const [selected, setSelected] = React.useState(route.id || ''), [drawer, setDrawer] = React.useState(!!route.id), full = useListDetailRoute();
   React.useEffect(() => { setSelected(route.id || ''); setDrawer(!!route.id); }, [route.id]);
@@ -163,11 +164,11 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     <Facts items={[{ label: '方向', value: uiText(current.direction === 'receipt' ? '实际收款' : '已登记付款记录') }, { label: '交易日期', value: current.date }, { label: '付款方 / 收款方', value: current.party }, { label: '原币金额', value: money(current.amount, current.currency) }, { label: '银行参考 / 附言', value: current.ref || uiText('未填写') }, ...(accountsVisible ? [{ label: '公司银行账户', value: account ? `${account.code} · ${accountLabel(account)}` : uiText('未归属') }] : [])]} />
     <ActionBar actions={[
       { label: account ? '调整归属账户' : '归属账户', onClick: () => setAssigning(true), hidden:!canWrite },
-      ...(current.receipt ? [{label:'查看收款核销',onClick:()=>onReceipt(current.id)},...(allocations.length&&canReconcile?[{label:'核销冲回',onClick:()=>onReceipt(current.id)}]:[])] : supplierPayment ? [{label:'查看应付分配',onClick:()=>go('payment-vouchers',supplierPayment.id,{section:'payables'})},{label:'去应付详情冲回',onClick:()=>go('payment-vouchers',supplierPayment.id,{section:'payables'}),hidden:!canWrite||!canReconcile}] : refundClaim ? [{label:'查看索赔案件',onClick:()=>go('claims',refundClaim.id)}] : []),
+      ...(current.receipt ? [{label:'查看收款核销',onClick:()=>onReceipt(current.id)},...(allocations.length&&canReconcile?[{label:'核销冲回',onClick:()=>onReceipt(current.id)}]:[])] : supplierPayment ? [{label:'查看应付分配',onClick:()=>go('payment-vouchers',supplierPayment.id,{section:'payables'})},{label:'去应付详情冲回',onClick:()=>go('payment-vouchers',supplierPayment.id,{section:'payables'}),hidden:!canWrite||!canReconcile}] : refundClaim && canOpenClaims ? [{label:'查看索赔案件',onClick:()=>go('claims',refundClaim.id)}] : []),
     ]} />
     {current.receipt && <DetailBlock title={uiText("到账用途")}><Facts items={[{ label: '当前未分配', value: money(current.receipt.remaining, current.currency) }, { label: '原始到账', value: money(current.amount, current.currency) }]} />
       {allocations.map(a => { const i = state?.invoices.find(i => i.id === a.invoiceId); return <div className="mist-col" key={a.id}><div className="mist-row mist-module-actions"><Mono preserve>{i?.code || uiText('来源票据未找到')}</Mono><span className="mist-num">{money(a.amount, a.currency)}</span>{i && <Button size="sm" data-ai-sensitive="false" onClick={() => go('payment-vouchers', i.id)}>{uiText("查看票据")}</Button>}</div><span className="mist-note">{a.createdAt} · {a.actor}{a.payerBasis ? ` · ${a.payerBasis}` : ''}</span></div>; })}
-      {factoryUses.map(use=><div className="mist-row" style={{ flexWrap: 'wrap' }} key={use.id}><span>{uiText('工厂补偿')} · {use.claimCode}</span><span>{money(use.amount,use.currency)}</span><Button size="sm" data-ai-sensitive="false" onClick={()=>go('claims',use.claimId)}>{uiText('查看索赔案件')}</Button></div>)}
+      {factoryUses.map(use=><div className="mist-row" style={{ flexWrap: 'wrap' }} key={use.id}><span>{uiText('工厂补偿')} · {use.claimCode}</span><span>{money(use.amount,use.currency)}</span>{canOpenClaims && <Button size="sm" data-ai-sensitive="false" onClick={()=>go('claims',use.claimId)}>{uiText('查看索赔案件')}</Button>}</div>)}
     </DetailBlock>}
     {!current.receipt&&<Facts items={[{label:'业务来源',value:paymentPurpose}]}/>}
   </DetailBody> : <EmptyState compact title={uiText(route.id ? '未找到交易记录' : '交易详情')} />;

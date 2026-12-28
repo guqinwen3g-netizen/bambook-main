@@ -516,6 +516,7 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
   }
   case 'market.contact.delete': {
    const i=command.payload;let parent=i.kind==='customer'?customerRelation(root,m,i.parentId,ctx):i.kind==='supplier'?find(m.suppliers,i.parentId,'供应商'):find(m.relations,i.parentId,'关系档案');
+   if(i.kind==='relation'&&(parent as MarketRelation).supplierId&&!(parent as MarketRelation).customerId&&typeof ctx.can==='function'&&!ctx.can('suppliers:write'))throw new MistCommandError('FORBIDDEN','维护供应商联系人需要供应商编辑权限',403);
    const removed=find(parent.contacts,i.id,'当前组织联系人');parent.contacts=parent.contacts.filter(c=>c.id!==i.id);parent.updatedAt=ctx.now;
    if(i.kind==='supplier'){const relation=m.relations.find(r=>r.supplierId===parent.id&&!r.customerId);if(relation)relation.contacts=parent.contacts.map(c=>({...c}));}
    else {const relation=parent as MarketRelation;if(relation.supplierId&&!relation.customerId)find(m.suppliers,relation.supplierId,'供应商').contacts=parent.contacts.map(c=>({...c}));if(relation.customerId)root.contacts=root.contacts.filter(c=>c.id!==i.id||c.customerId!==relation.customerId);}
@@ -559,17 +560,21 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    const hasCan=typeof ctx.can==='function';
    const canEditProductCost=!hasCan||ctx.can!('procurement:write')||ctx.can!('reports:admin')||ctx.can!('pricing:read')||ctx.can!('sensitive:cost');
    let productCost:string;
+   const nextCurrency=currency(input.currency),nextUnit=str(input.unit,'单位');
    if(!canEditProductCost){
     const rawCost=input.cost===undefined||input.cost===null?'':String(input.cost).trim();
     if(old){
      if(rawCost!=='')throw new MistCommandError('FORBIDDEN','没有产品成本修改权限',403);
+     if(old.cost&&decimal(old.cost,'成本').minor>BigInt(0)&&(nextCurrency!==old.currency||nextUnit!==old.unit))throw new MistCommandError('FORBIDDEN','该产品已有核定成本，变更币种或计价单位需要成本修改权限',403);
      productCost=old.cost;
     }else{
      if(rawCost!==''&&!/^0+(?:\.0+)?$/.test(rawCost))throw new MistCommandError('FORBIDDEN','没有产品成本修改权限',403);
      productCost='0';
     }
    }else{productCost=decimal(input.cost,'成本').text;}
-   const row:MarketProduct={...base(root,ctx,input,old),sku,name:str(input.name,'名称'),category:one(input.category,['garment','fabric','trimming'],'类别'),status:old?.status||'active',season:str(input.season,'季节',false),supplierId:supplierRef(m,input.supplierId||'',ctx.now,retainedSupplierId),supplierCode:str(input.supplierCode,'供应商编码',false),composition:str(input.composition,'成分',false),specification:str(input.specification,'规格',false),color:str(input.color,'颜色',false),unit:str(input.unit,'单位'),cost:productCost,currency:currency(input.currency),sourceDevId,sourceVersionId};
+   const requestedSupplierId=typeof input.supplierId==='string'?input.supplierId.trim():'';
+   if(requestedSupplierId&&requestedSupplierId!==retainedSupplierId&&hasCan&&!ctx.can!('suppliers:read'))throw new MistCommandError('FORBIDDEN','关联产品供应商需要供应商查看权限',403);
+   const row:MarketProduct={...base(root,ctx,input,old),sku,name:str(input.name,'名称'),category:one(input.category,['garment','fabric','trimming'],'类别'),status:old?.status||'active',season:str(input.season,'季节',false),supplierId:supplierRef(m,input.supplierId||'',ctx.now,retainedSupplierId),supplierCode:str(input.supplierCode,'供应商编码',false),composition:str(input.composition,'成分',false),specification:str(input.specification,'规格',false),color:str(input.color,'颜色',false),unit:nextUnit,cost:productCost,currency:nextCurrency,sourceDevId,sourceVersionId};
    if(old?.materialUses?.length&&row.category!=='garment')fail('已有归档用料的成衣档案不能改类','PRECONDITION');
    const specs=productSpecs(row.category,input.specs===undefined?(old?.category===row.category?old?.specs:undefined):input.specs);if(Object.keys(specs).length)row.specs=specs;
    if(input.customerCodes!==undefined){if(!Array.isArray(input.customerCodes)||input.customerCodes.length>50)fail('客户编码表格式无效');const seen=new Set<string>();const codes:Array<{customerId:string;code:string}>=[];for(const c of input.customerCodes as unknown[]){const r=c as {customerId?:unknown;code?:unknown};if(!r||typeof r.customerId!=='string'||!root.customers.some(x=>x.id===r.customerId))fail('客户编码引用的客户不存在');if(seen.has(r.customerId as string))fail('同一客户只能登记一个客户编码');seen.add(r.customerId as string);codes.push({customerId:r.customerId as string,code:str(r.code,'客户编码',true,80)});}if(codes.length)row.customerCodes=codes;}else if(old?.customerCodes)row.customerCodes=old.customerCodes.map(c=>({...c}));
@@ -692,7 +697,7 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    delete r.supplierRelationSource;r.updatedAt=ctx.now;m.relations.push(split);
    const screeningReminder=addedDuringMergeCount>0?`；合并期间新增合规筛查 ${addedDuringMergeCount} 条（当前保留在客户档案，请核对是否需同步补登至供应商档案）`:'';
    history(root,ctx,'relation',r.id,`撤销关联供应商身份 ${supplier.code} ${supplier.name}：${reason}${screeningReminder}`);history(root,ctx,'relation',split.id,`由 ${r.name} 拆出为独立供应商关系档案：${reason}${screeningReminder}`);result={id:split.id};break;}
-  case 'market.contact.save':{const i=command.payload;if(!['customer','supplier','relation'].includes(i.kind))fail('联系人所属类型无效');const parent=i.kind==='customer'?customerRelation(root,m,i.parentId,ctx):i.kind==='supplier'?find(m.suppliers,i.parentId,'供应商'):find(m.relations,i.parentId,'关系档案');if(i.kind==='relation'&&(parent as MarketRelation).customerId)customerRelation(root,m,(parent as MarketRelation).customerId,ctx);const email=str(i.email,'邮箱',false);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))fail('邮箱格式无效');const old=i.id?find(parent.contacts,i.id,'联系人'):undefined;
+  case 'market.contact.save':{const i=command.payload;if(!['customer','supplier','relation'].includes(i.kind))fail('联系人所属类型无效');const parent=i.kind==='customer'?customerRelation(root,m,i.parentId,ctx):i.kind==='supplier'?find(m.suppliers,i.parentId,'供应商'):find(m.relations,i.parentId,'关系档案');if(i.kind==='relation'&&(parent as MarketRelation).supplierId&&!(parent as MarketRelation).customerId&&typeof ctx.can==='function'&&!ctx.can('suppliers:write'))throw new MistCommandError('FORBIDDEN','维护供应商联系人需要供应商编辑权限',403);if(i.kind==='relation'&&(parent as MarketRelation).customerId)customerRelation(root,m,(parent as MarketRelation).customerId,ctx);const email=str(i.email,'邮箱',false);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))fail('邮箱格式无效');const old=i.id?find(parent.contacts,i.id,'联系人'):undefined;
    const row={id:old?.id||ctx.id(),name:str(i.name,'联系人姓名'),role:str(i.role,'岗位',false),email,phone:str(i.phone,'电话',false),primary:!!i.primary};if(row.primary)parent.contacts.forEach(c=>c.primary=false);if(old)parent.contacts[parent.contacts.indexOf(old)]=row;else parent.contacts.push(row);parent.updatedAt=ctx.now;
    if(i.kind==='supplier'){const related=m.relations.find(r=>r.supplierId===parent.id&&!r.customerId);if(related)related.contacts=parent.contacts.map(c=>({...c}));}else{const relation=parent as MarketRelation;if(relation.supplierId&&!relation.customerId)find(m.suppliers,relation.supplierId,'供应商').contacts=parent.contacts.map(c=>({...c}));if(relation.customerId){const existing=root.contacts.find(c=>c.id===row.id);const saved={id:row.id,customerId:relation.customerId,name:row.name,role:row.role,email:row.email,phone:row.phone,tone:'neutral' as const};if(existing)Object.assign(existing,saved);else root.contacts.push(saved);}}const linked=parent as MarketRelation;history(root,ctx,linked.customerId?'customer':'relation',linked.customerId||linked.supplierId||parent.id,'保存联系人 '+row.name);result={id:parent.id,contactId:row.id};break;}
   case 'market.relation.screening':{

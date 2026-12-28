@@ -50,6 +50,7 @@ import { DraftFiles } from "./fulfillmentKit";
 import { useMistWorkspace } from "../../runtime/workspace";
 import { useMistSession } from "../../runtime/auth";
 import { useNav } from "../../nav";
+import { View } from "../../../../../types";
 import { useRouteDraft, useRouteScope } from "./useRouteDraft";
 import { useUnsavedGuard } from "./useUnsavedGuard";
 import { stableJson } from "../../../../../server/src/shared/stableJson";
@@ -122,7 +123,8 @@ function componentEvidence(
 }
 function Snapshot({ r }: { r: QuoteCostSnapshot }) {
   useInterfaceLanguage();
-  const { go } = useNav();
+  const { go } = useNav(), session = useMistSession();
+  const canOpenSuppliers = session.canAccessView ? session.canAccessView(View.Suppliers) : true;
   return (
     <Card data-cost-snapshot={r.id}>
       <CardHeader title={uiText("核算记录")} sub={shortWhen(r.createdAt) + " · " + r.actor} />
@@ -228,7 +230,7 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
         {r.historyEvidence && (
           <FrozenHistoryEvidence evidence={r.historyEvidence} />
         )}
-        {r.supplier && (
+        {r.supplier && canOpenSuppliers && (
           <Button onClick={() => go("suppliers", r.supplier!.id)}>{uiText("来源供应商")}</Button>
         )}
         {r.result.components.length > 0 && (

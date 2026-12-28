@@ -8,6 +8,7 @@ import type { ClaimInventoryCommand } from '../../../../../server/src/shared/mis
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
+import { View } from '../../../../../types';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import type { ModuleField, ModuleValues } from './ModuleWorkbench';
 import { FileName } from '../../runtime/files';
@@ -49,9 +50,12 @@ export function usePlatform() {
 }
 
 export function PlatformSourceOrder({ id }: { id: string }) {
-  const { state, go } = usePlatform();
+  const { state, go, session } = usePlatform();
   const row = state?.orders.find(o => o.id === id);
-  return <Button variant="quiet" onClick={() => go('orders/detail', id)}>{row?.code || uiText('来源订单')}<ArrowRight size={14} /></Button>;
+  const label = row?.code || uiText('来源订单');
+  const canOpenOrders = session.canAccessView ? session.canAccessView(View.Orders) : true;
+  if (!canOpenOrders) return <span className="mist-muted">{label}</span>;
+  return <Button variant="quiet" onClick={() => go('orders/detail', id)}>{label}<ArrowRight size={14} /></Button>;
 }
 
 export function PlatformSourceFiles({ ids }: { ids: string[] }) {

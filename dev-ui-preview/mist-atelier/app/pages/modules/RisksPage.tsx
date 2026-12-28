@@ -119,7 +119,7 @@ export function RisksPage() {
     ...(canAll ? [{ value: 'supplier', label: '供应商' }] : []),
   ];
   React.useEffect(() => {
-    if (!dialog?.guard) return;
+    if (!dialog?.guard || saving) return;
     const g = dialog.guard;
     let allowed = false;
     if (g.kind === 'manual') {
@@ -140,7 +140,7 @@ export function RisksPage() {
       }
     }
     if (!allowed) setDialog(null);
-  }, [dialog, can, hasManualSource, canAll, canOrders, canCustomers, meId, me, risks, state, setDialog]);
+  }, [dialog, saving, can, hasManualSource, canAll, canOrders, canCustomers, meId, me, risks, state, setDialog]);
   const defaultManualKind = ownOrders.length ? 'order' : ownCustomers.length ? 'customer' : ownSuppliers.length ? 'supplier' : (manualKindOptions[0]?.value || 'order');
   const switchTab = (t: Tab) => { setTab(t); setPicked(null); setDrawer(false); go('risks', undefined, { section: t }); };
   const openRisk = (id: string) => { setTab('ledger'); if (risks.find(r => r.id === id)?.state === 'Resolved') setLedgerFilter('all'); setPicked(id); setDrawer(true); go('risks', id, { section: 'ledger' }); };

@@ -304,13 +304,15 @@ export function FinancePage() {
     [importAccount, importRows],
   );
   React.useEffect(() => { setConfirmImportEmptyRefDup(false); }, [importEmptyRefDupKey]);
+  const canFund=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canVoucher=session.hasPermission(MIST_FINANCE_SCOPES.voucher),canInvoice=session.hasPermission(MIST_FINANCE_SCOPES.invoice);
+  const guardMounted = Boolean(state) && !(area === 'records' && route.detail === 'full' && route.id);
   const [receiptInitialSnapshot, setReceiptInitialSnapshot] = React.useState<string | null>(null);
   const [paymentInitialSnapshot, setPaymentInitialSnapshot] = React.useState<string | null>(null);
-  const receiptDirty = receiptOpen && !pending && receiptInitialSnapshot !== null && stableJson(manualReceipt) !== receiptInitialSnapshot;
-  const paymentDirty = paymentOpen && !pending && paymentInitialSnapshot !== null && stableJson(payment) !== paymentInitialSnapshot;
+  const receiptDirty = guardMounted && canVoucher && receiptOpen && !pending && receiptInitialSnapshot !== null && stableJson(manualReceipt) !== receiptInitialSnapshot;
+  const paymentDirty = guardMounted && canVoucher && paymentOpen && !pending && paymentInitialSnapshot !== null && stableJson(payment) !== paymentInitialSnapshot;
   const receiptUnsaved = useUnsavedGuard({ dirty: receiptDirty });
   const paymentUnsaved = useUnsavedGuard({ dirty: paymentDirty });
-  const importDirty = importRows.length > 0 && !pending;
+  const importDirty = guardMounted && canVoucher && importRows.length > 0 && !pending;
   const importUnsaved = useUnsavedGuard({ dirty: importDirty, title: '放弃待导入流水？', body: '已解析的银行流水尚未导入' });
   const closeImportDialog = () => { if (!inFlight) importUnsaved.guard(() => { clearDialogRevision('import'); setImportRows([]); setImportAccount(''); setConfirmImportEmptyRefDup(false); }); };
   const closeReceiptDrawer = () => { if (!inFlight && !operation.current) receiptUnsaved.guard(() => { clearDialogRevision('receipt'); setReceiptOpen(false); setReceiptInitialSnapshot(null); setConfirmManualEmptyRefDup(false); setManualReceipt(value => ({ ...value, payer: '', amount: '', ref: '' })); }); };
@@ -320,10 +322,18 @@ export function FinancePage() {
   const [multiReceiptId,setMultiReceiptId]=useRouteDraft<string | null>(null),[suggestConfirm,setSuggestConfirm]=useRouteDraft(false);
   const [funding,setFunding]=useRouteDraft({customerId:'',orderId:'',amount:'',note:''});
   const [fundingInitialSnapshot, setFundingInitialSnapshot] = React.useState<string | null>(null);
-  const fundingDirty = !!fundingDialog && !pending && fundingInitialSnapshot !== null && stableJson(funding) !== fundingInitialSnapshot;
+  const fundingDirty = guardMounted && canFund && !!fundingDialog && !pending && fundingInitialSnapshot !== null && stableJson(funding) !== fundingInitialSnapshot;
   const fundingUnsaved = useUnsavedGuard({ dirty: fundingDirty });
-  const reversalDirty = !!reversal && !pending && reversalReason.trim().length > 0;
+  const reversalDirty = guardMounted && (reversal?.kind === 'payment' ? canVoucher : canFund) && !!reversal && !pending && reversalReason.trim().length > 0;
   const reversalUnsaved = useUnsavedGuard({ dirty: reversalDirty });
+  React.useEffect(() => {
+    if (guardMounted || inFlight || operation.current) return;
+    receiptUnsaved.release();
+    paymentUnsaved.release();
+    importUnsaved.release();
+    fundingUnsaved.release();
+    reversalUnsaved.release();
+  }, [guardMounted, inFlight, receiptUnsaved, paymentUnsaved, importUnsaved, fundingUnsaved, reversalUnsaved]);
   const importOpen = importRows.length > 0;
   const fundingIdentity = fundingDialog ? `${fundingDialog.receiptId}:${fundingDialog.id ?? ''}:${fundingDialog.release ? 1 : 0}` : '';
   const reversalIdentity = reversal ? `${reversal.kind}:${reversal.id}` : '';
@@ -390,7 +400,7 @@ export function FinancePage() {
       }
     });
   }, [scope, workspaceScopeKey, workspaceRevision, receiptOpen, paymentOpen, importOpen, fundingIdentity, reversalIdentity, suggestConfirm, domesticInvoiceOpen, multiIdentity, previewIdentity, computeLiveRevision]);
-  const fundingRows=state?.orderFunding?.assignments??EMPTY_FUNDING,canFund=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canVoucher=session.hasPermission(MIST_FINANCE_SCOPES.voucher),canInvoice=session.hasPermission(MIST_FINANCE_SCOPES.invoice);
+  const fundingRows=state?.orderFunding?.assignments??EMPTY_FUNDING;
   const domesticOrders=React.useMemo(()=>state?domesticInvoiceEligibleOrders(state):[],[state]);
   const fundingIndex=React.useMemo(()=>state?createOrderFundingIndex(state):null,[state]);
   const receipts = state?.receipts ?? EMPTY_RECEIPTS, invoices = state?.invoices ?? EMPTY_INVOICES, allocations = state?.allocations ?? EMPTY_ALLOCATIONS, payments = state?.payments ?? EMPTY_PAYMENTS;
@@ -577,6 +587,7 @@ export function FinancePage() {
   const canOpenOrders = session.canAccessView?.(View.Orders) !== false;
   const canOpenClaims = session.canAccessView?.(View.Claims) !== false;
   const canOpenInvoices = session.canAccessView?.(View.Invoices) !== false;
+  const canOpenSamples = session.canAccessView?.(View.Samples) !== false;
   React.useEffect(() => {
     if (inFlight || operation.current) return;
     if (!canVoucher) {
@@ -602,7 +613,7 @@ export function FinancePage() {
     invoiceSourceButton = canOpenCrm ? <Button disabled={!customerId} data-ai-sensitive="false" onClick={() => go('crm', customerId, { customerId })}>{uiText('打开客户档案')}</Button> : null;
   } else if (previewInvoice?.sampleRequestId) {
     const source = state?.sampleRequests?.find(request => request.id === previewInvoice.sampleRequestId && request.customerId === previewInvoice.customerId);
-    invoiceSourceButton = <Button disabled={!source || !session.hasPermission('products:read')} data-ai-sensitive="false" onClick={() => source && go('samples', source.id, { section: 'requests' })}>{uiText('来源索样单')}</Button>;
+    invoiceSourceButton = canOpenSamples ? <Button disabled={!source || !session.hasPermission('products:read')} data-ai-sensitive="false" onClick={() => source && go('samples', source.id, { section: 'requests' })}>{uiText('来源索样单')}</Button> : null;
   } else if (previewInvoice?.devId) {
     invoiceSourceButton = canOpenDev ? <Button data-ai-sensitive="false" onClick={() => go('development/detail', previewInvoice.devId)}>{uiText('打开开发案')}</Button> : null;
   } else if (previewInvoice?.orderId) {
@@ -722,9 +733,9 @@ export function FinancePage() {
       actions={<>{(area==='receivables'||area==='records')&&<>{canVoucher&&<Button variant="primary" disabled={busy} data-ai-guide="finance.register-receipt" data-ai-guide-label={uiText("登记到账")} data-ai-sensitive="false" onClick={openReceiptDrawer}>{uiText("登记到账")}</Button>}{area==='receivables'&&canInvoice&&domesticOrders.length>0&&<Button disabled={busy} data-ai-guide="finance.domestic-invoice" data-ai-guide-label={uiText("开具国内发票")} data-ai-sensitive="false" onClick={()=>{captureDialogRevision('domestic');setFailure('');setDomesticInvoiceOpen(true);}}>{uiText("开具国内发票")}</Button>}{canVoucher&&<Button icon={Upload} disabled={busy} data-ai-guide="finance.import-bank" data-ai-guide-label={uiText("导入流水")} onClick={()=>fileInput.current?.click()}>{uiText("导入流水")}</Button>}{canVoucher&&<Button icon={Banknote} disabled={busy} data-ai-guide="finance.register-payment" data-ai-guide-label={uiText("登记付款")} data-ai-sensitive="false" onClick={openPaymentDrawer}>{uiText("登记付款")}</Button>}{area==='receivables'&&<Button icon={Download} onClick={exportRows}>{uiText("导出")}</Button>}</>}{canSeeAccounts&&session.hasPermission('vouchers:read' as never)&&<Button variant="quiet" icon={Download} data-ai-guide="finance.voucher-export" data-ai-guide-label={uiText("凭证导出")} data-ai-sensitive="false" onClick={()=>{setArea('accounts');go('payment-vouchers','vouchers',{section:'accounts'});}}>{uiText("凭证导出")}</Button>}<Button disabled={busy} onClick={()=>void refresh()}>{uiText("刷新")}</Button></>} />
     <AccessHiddenNotice keys={['receivables','receipts','payments','payables','funding']} />
     <FinanceEntrances state={state} area={area} onChange={openArea} accounts={canSeeAccounts}/>
-    {sourceInvoiceId&&<Banner variant={sourceInvoice?'status':'notice'} tone={sourceInvoice?'neutral':'bad'} title={sourceInvoice?sourceInvoice.code:uiText('来源发票不可用')} actions={sourceInvoice?<Button data-ai-sensitive="false" onClick={()=>go('invoices',sourceInvoice.id)}>{uiText('返回发票')}</Button>:undefined}>{sourceInvoice?ui`${sourceInvoice.customer} · ${isPendingFinanceMistInvoice(sourceInvoice)?uiText('待财务确认'):`${fmt(sourceInvoice.open,2)} ${sourceInvoice.currency}`}`:undefined}</Banner>}
+    {sourceInvoiceId&&<Banner variant={sourceInvoice?'status':'notice'} tone={sourceInvoice?'neutral':'bad'} title={sourceInvoice?sourceInvoice.code:uiText('来源发票不可用')} actions={sourceInvoice&&canOpenInvoices?<Button data-ai-sensitive="false" onClick={()=>go('invoices',sourceInvoice.id)}>{uiText('返回发票')}</Button>:undefined}>{sourceInvoice?ui`${sourceInvoice.customer} · ${isPendingFinanceMistInvoice(sourceInvoice)?uiText('待财务确认'):`${fmt(sourceInvoice.open,2)} ${sourceInvoice.currency}`}`:undefined}</Banner>}
     <input ref={fileInput} hidden type="file" accept=".csv,text/csv" aria-label={uiText("银行流水文件")} disabled={!canVoucher||busy} onChange={async event => { const input=event.target,file=input.files?.[0];if(!file||busy||!canVoucher)return;const bound=scope,sequence=++fileSequence.current;setWorking(true);setFailure('');try{const rows=parseMistReceiptCsv(await fileText(file));if(alive.current&&activeScope.current===bound&&fileSequence.current===sequence&&routeScope.isCurrent()){captureDialogRevision('import');setImportRows(rows);setFileName(file.name);}}catch(problem){if(alive.current&&activeScope.current===bound&&fileSequence.current===sequence&&routeScope.isCurrent()){if(problem instanceof Error)setServerFailure(problem.message);else setFailure('文件读取失败');}}finally{input.value='';if(alive.current&&activeScope.current===bound&&fileSequence.current===sequence)setWorking(false);} }} />
-    {sourceOrder&&deposit&&<Banner variant="status" tone="neutral" title={ui`来源订单 ${sourceOrder.code}`} actions={<Button data-ai-sensitive="false" onClick={()=>go('orders/detail',sourceOrder.id)}>{uiText("返回来源订单")}</Button>}>{deposit.required===null?uiText('合同付款方式或定金比例尚未明确，不能判定定金已满足。'):deposit.status==='not_required'?uiText('当前合同付款方式不适用T/T定金门槛。'):ui`合同定金要求 ${fmt(deposit.required,2)} ${sourceOrder.currency} · 已核实归属 ${fmt(deposit.received,2)} ${sourceOrder.currency}`}</Banner>}
+    {sourceOrder&&deposit&&<Banner variant="status" tone="neutral" title={ui`来源订单 ${sourceOrder.code}`} actions={canOpenOrders?<Button data-ai-sensitive="false" onClick={()=>go('orders/detail',sourceOrder.id)}>{uiText("返回来源订单")}</Button>:undefined}>{deposit.required===null?uiText('合同付款方式或定金比例尚未明确，不能判定定金已满足。'):deposit.status==='not_required'?uiText('当前合同付款方式不适用T/T定金门槛。'):ui`合同定金要求 ${fmt(deposit.required,2)} ${sourceOrder.currency} · 已核实归属 ${fmt(deposit.received,2)} ${sourceOrder.currency}`}</Banner>}
     {unknownTarget&&<Banner variant="notice" tone="warn" title={uiText("未找到目标票据或流水")} actions={<Button data-ai-sensitive="false" onClick={()=>go('payment-vouchers')}>{uiText("返回财务台账")}</Button>}>{uiText("请从本公司重新选择，未自动切换到其他流水。")}</Banner>}
     {pending&&!saving&&<Banner variant="notice" tone="warn" title={uiText("上一次操作结果待核对")} actions={<Button disabled={working||saving} onClick={()=>void resolvePending()}>{uiText("核对原操作结果")}</Button>}>{uiText("核对原请求后再继续操作。")}</Banner>}
     {hasInvoiceFilter&&tab==='inv'&&<Banner variant="status" tone="neutral" title={uiText(overdueScope?'当前仅显示对应范围的逾期未结发票':'当前仅显示对应范围的未结发票')} actions={<Button data-ai-sensitive="false" onClick={()=>go('payment-vouchers')}>{uiText("查看全部发票")}</Button>}/>}

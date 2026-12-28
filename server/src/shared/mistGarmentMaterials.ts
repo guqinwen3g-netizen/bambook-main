@@ -58,7 +58,7 @@ function freezeCatalog(state:MistState,p:MarketProduct):FrozenTrimCatalog{
     ...(profile?{profile:structuredClone(profile)}:{}),...(manufacturer?{manufacturerName:manufacturer.name}:{})};
 }
 function freezeOffer(state:MistState,p:MarketProduct,sourceId:string,ctx:MistContext):FrozenTrimOffer{
-  if(!ctx.can?.('suppliers:read'))throw new MistCommandError('FORBIDDEN','没有供应商报价读取权限',403);
+  if(!ctx.can?.('suppliers:read')||!(ctx.can?.('procurement:write')||ctx.can?.('reports:admin')||ctx.can?.('pricing:read')||ctx.can?.('sensitive:cost')))throw new MistCommandError('FORBIDDEN','没有供应商报价读取权限',403);
   const offer:ProductSource|undefined=p.sources?.find(s=>s.supplierId===sourceId),supplier=state.market.suppliers.find(s=>s.id===sourceId);
   if(!supplier||!offer?.quoteTerms)return fail('所选供应报价缺少有效来源、报价日期或计价单位','PRECONDITION');
   const blocked=supplierUnavailableReason(supplier,platformBusinessDate(ctx.now));

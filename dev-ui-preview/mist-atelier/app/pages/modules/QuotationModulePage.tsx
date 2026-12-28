@@ -147,9 +147,32 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
   const manageableCustomers = w.workspace?.access?.manageableCustomerIds, seedVersionRef = !existing && !previous ? parseVersionSection(w.route.section) : null, seedProduct = !existing && !previous && w.route.section?.startsWith('product:') ? w.market.products.find(p => p.id === w.route.section!.slice('product:'.length) && p.status === 'active' && (!p.sourceDevId || w.state?.devs.find(d => d.id === p.sourceDevId)?.closure?.kind !== 'cancelled')) : undefined, seedVersion = seedVersionRef ? w.state?.versions.find(v => v.id === seedVersionRef.versionId) : undefined, seedDev = seedVersion ? w.state?.devs.find(d => d.id === seedVersion.devId && d.closure?.kind !== 'cancelled') : undefined, sourceCustomerId = quotationSourceCustomer(w.state, seedProduct, w.route.customerId, manageableCustomers, seedDev), [step, setStep] = React.useState(0), [header, setHeader] = React.useState({ customerId: (existing || previous)?.customerId || sourceCustomerId, currency: (existing || previous)?.currency || seedProduct?.currency || preferredMarketCurrency(w.state, w.state?.customers.find(c => c.id === sourceCustomerId)?.currency), season: (existing || previous)?.season || seedProduct?.season || seedDev?.values.season || '', validUntil: existing?.validUntil || (previous ? '' : defaultQuoteValidUntil(marketBusinessDate(businessNow()))), deliveryTerms: (existing || previous)?.deliveryTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').deliveryTerms, paymentTerms: (existing || previous)?.paymentTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').paymentTerms, fxRate: (existing || previous)?.fxRate || '', note: existing?.note || (previous ? `基于 ${previous.code}${counter ? ` 客户还价（${counter.input.receivedOn}）` : ''} 调整：` : '') }), [lines, setLines] = React.useState<QuoteDraftLine[]>((existing ? existing.lines : previous ? quotationPendingLines(previous) : undefined)?.map(({ id, amount, conversion, skipped, costMasked: _costMasked, ...line }) => { const c = counter?.input.lines.find(x => x.lineId === id); const base = canReadQuotationCost ? line : { ...line, cost: '' }; return c ? { ...base, ...(c.price ? { price: c.price } : {}), ...(c.quantity ? { qty: c.quantity } : {}) } : base; }) || [seedProduct ? { ...blankLine(), ...quotationProductFields(seedProduct, header.currency, canReadQuotationCost) } : seedVersion && seedDev ? { ...blankLine(), ...quotationVersionFields(seedDev, seedVersion) } : blankLine()]);
   const lineKeys = useStableKeys(lines.length);
   const op = useMarketOperation();
+  const canWrite = w.session.hasPermission('quotations:write');
+  const canWriteRef = React.useRef(canWrite);
+  canWriteRef.current = canWrite;
+  const editorScopeKey = `${w.session.sessionKey || ''}\0${w.session.user?.id || ''}\0${w.workspace?.id || ''}`;
+  const activeScopeRef = React.useRef(editorScopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (activeScopeRef.current !== editorScopeKey) {
+      activeScopeRef.current = editorScopeKey;
+      scopeEpochRef.current += 1;
+    }
+  }, [editorScopeKey]);
   const [currencyEdited, setCurrencyEdited] = React.useState(false);
   const [dirty, setDirty] = React.useState(false);
-  const unsaved = useUnsavedGuard({ dirty });
+  const unsaved = useUnsavedGuard({ dirty: canWrite && dirty });
+  React.useEffect(() => {
+    if (!canWrite && !op.busy && !w.saving) {
+      unsaved.release();
+      setDirty(false);
+    }
+  }, [canWrite, op.busy, w.saving, unsaved]);
   const allActiveCustomers = activeCustomers(w.state, header.customerId);
   const quoteCustomers = allActiveCustomers.filter(c => !manageableCustomers || manageableCustomers.includes(c.id) || c.id === (existing || previous)?.customerId);
   const noManageableCustomers = !existing && !previous && quoteCustomers.length === 0;
@@ -215,7 +238,10 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
     lines.forEach(l => marketLineAmount(l.qty, l.price));
   };
   const saveQuotation = async () => {
+    if (!canWriteRef.current) throw new Error('当前账号没有编辑报价的权限');
     validateAllSteps();
+    const boundScope = activeScopeRef.current;
+    const boundEpoch = scopeEpochRef.current;
     // Validate and submit against one rendered workspace snapshot, even if run() has synced again.
     const expectedRevision = w.workspace?.revision;
     if (source.current) {
@@ -223,6 +249,7 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
       if (!current || stableJson(current) !== source.current.fingerprint) throw new Error('报价已更新，请重新打开后核对');
     }
     const result = await w.command({ type: 'market.quotation.save', payload: { id: existing?.id, input: { ...header, lines: lines.map(line => ({ ...line, cost: canReadQuotationCost ? (archiveCost(line) ?? line.cost) : '' })), fileIds: existing?.fileIds || [], ...(previous ? { previousId: previous.id } : {}) } } }, source.current && w.workspace ? { expectedRevision } : undefined);
+    if (!mountedRef.current || activeScopeRef.current !== boundScope || scopeEpochRef.current !== boundEpoch) return;
     unsaved.release(); setDirty(false);
     const savedId = String(result.result.id);
     if (onSaved) onSaved(savedId);
@@ -237,6 +264,9 @@ type QuoteEditing = { mode: 'new' } | { mode: 'edit' | 'revise'; id: string };
 
 export function QuotationPage() {
   const w = useMarket(), [editing, setEditing] = useRouteDraft<QuoteEditing | null>(null), canWrite = w.session.hasPermission('quotations:write');
+  React.useEffect(() => {
+    if (!canWrite && !w.saving && editing) setEditing(null);
+  }, [canWrite, w.saving, editing, setEditing]);
   const routeSection = w.route.section || '';
   const versionRef = parseVersionSection(routeSection);
   const originScope = `${w.session.user?.id || ''}:${w.workspace?.id || ''}`;
@@ -309,6 +339,6 @@ export function QuotationPage() {
   }
   if (w.state && canWrite && !editing && w.route.id && w.route.section?.startsWith('revise-from:')) { const source = w.market.quotations.find(q => q.id === w.route.id), feedback = source?.feedback?.find(f => f.id === w.route.section!.slice('revise-from:'.length)); if (source) return <QuotationEditor key={`${editorIdentity}:${w.route.id}:${w.route.section}`} previous={source} counter={feedback} onClose={() => w.go('quotations', source.id, { detail: 'full' })} onSaved={id => w.go('quotations', id)} />; }
   const target = editing && editing.mode !== 'new' ? w.market.quotations.find(q => q.id === editing.id) : undefined;
-  if (w.state && canWrite && editing && (editing.mode === 'new' || target)) return <QuotationEditor key={`${editorIdentity}:${editing.mode}:${target?.id || ''}`} existing={editing.mode === 'edit' ? target : undefined} previous={editing.mode === 'revise' ? target : undefined} onClose={() => setEditing(null)} />;
+  if (w.state && (canWrite || w.saving) && editing && (editing.mode === 'new' || target)) return <QuotationEditor key={`${editorIdentity}:${editing.mode}:${target?.id || ''}`} existing={editing.mode === 'edit' ? target : undefined} previous={editing.mode === 'revise' ? target : undefined} onClose={() => setEditing(null)} />;
   return <QuotationWorkbench onCreate={() => setEditing({ mode: 'new' })} onEdit={q => setEditing({ mode: 'edit', id: q.id })} onRevise={q => setEditing({ mode: 'revise', id: q.id })} attachments={(q, locked) => <MarketAttachments kind="quotation" row={q} locked={locked} bare />} history={id => <MarketHistory id={id} bare />} />;
 }

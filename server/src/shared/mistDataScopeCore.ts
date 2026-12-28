@@ -675,6 +675,16 @@ function isShipmentFullyOwned(state: MistState, visibleOrders: Set<string>, ship
   return shipment.lines.every((line: any) => typeof line?.orderId === 'string' && visibleOrders.has(line.orderId));
 }
 
+function isPurchaseGroupFullyOwned(state: MistState, visible: ScopedVisibility, purchaseId: unknown): boolean {
+  if (typeof purchaseId !== 'string' || !purchaseId) return false;
+  const purchases = state.fulfillment?.purchases ?? [];
+  const purchase = purchases.find((row: any) => row?.id === purchaseId);
+  if (!purchase || !visible.get('fulfillment.purchases')?.has(purchase.id) || !visible.get('orders')?.has(purchase.orderId)) return false;
+  if (!purchase.groupId) return true;
+  const members = purchases.filter((item: any) => item?.groupId === purchase.groupId && item?.state !== 'cancelled');
+  return members.every((member: any) => visible.get('fulfillment.purchases')?.has(member.id) && visible.get('orders')?.has(member.orderId));
+}
+
 /** Reject common direct-target writes before domain validation or document generation. Approval decisions retain their own assignment rules. */
 export function scopedTargetViolation(state: MistState, scope: MistDataScope, command?: {type?: string;payload?: any}, claimId?: string, actorId?:string): {path: string; id: string} | null {
   const type = command?.type ?? '', payload = command?.payload ?? {};
@@ -756,13 +766,39 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
           }
         }
       }
-      if (typeof payload.planId === 'string' && payload.planId && !visible.get('fulfillment.shippingPlans')?.has(payload.planId)) {
-        return { path: 'fulfillment.shippingPlans', id: payload.planId };
+      if (typeof payload.shippingPlanId === 'string' && payload.shippingPlanId && !visible.get('fulfillment.shippingPlans')?.has(payload.shippingPlanId)) {
+        return { path: 'fulfillment.shippingPlans', id: payload.shippingPlanId };
       }
       return null;
     }
     if (typeof payload.id === 'string' && payload.id && !isShipmentFullyOwned(state, visibleOrders, payload.id)) {
       return { path: 'fulfillment.shipments', id: payload.id };
+    }
+    return null;
+  }
+  if (type === 'fulfillment.inventory.shipment.link' || type === 'fulfillment.inventory.shipment.unlink' || type === 'fulfillment.inventory.shipment.correct') {
+    const visible = scopedVisibility(state, scope, false);
+    const visibleOrders = visible.get('orders')!;
+    if (typeof payload.issueId === 'string' && payload.issueId) {
+      if (!visible.get('fulfillment.stockMovements')?.has(payload.issueId)) {
+        return { path: 'fulfillment.stockMovements', id: payload.issueId };
+      }
+      const issue = (state.fulfillment?.stockMovements ?? []).find((row: any) => row?.id === payload.issueId);
+      if (issue?.shipmentLink?.shipmentId && !isShipmentFullyOwned(state, visibleOrders, issue.shipmentLink.shipmentId)) {
+        return { path: 'fulfillment.shipments', id: issue.shipmentLink.shipmentId };
+      }
+    }
+    if (typeof payload.shipmentId === 'string' && payload.shipmentId && !isShipmentFullyOwned(state, visibleOrders, payload.shipmentId)) {
+      return { path: 'fulfillment.shipments', id: payload.shipmentId };
+    }
+    return null;
+  }
+  if (['fulfillment.procurement.save', 'fulfillment.procurement.submit', 'fulfillment.procurement.withdraw', 'fulfillment.procurement.send', 'fulfillment.procurement.confirm', 'fulfillment.procurement.amend', 'fulfillment.procurement.document'].includes(type)) {
+    if (typeof payload.id === 'string' && payload.id) {
+      const visible = scopedVisibility(state, scope, false);
+      if (!isPurchaseGroupFullyOwned(state, visible, payload.id)) {
+        return { path: 'fulfillment.purchases', id: payload.id };
+      }
     }
     return null;
   }
@@ -896,6 +932,15 @@ export function scopedWriteViolation(before: MistState, after: MistState, scope:
           ? (left.find(row => rowKey(path, row) === id) ?? right.find(row => rowKey(path, row) === id))
           : null;
         const partialLinkedShipment = Boolean(linkedRow?.shipmentId) && !isShipmentFullyOwned(before, pre!.get('orders')!, linkedRow.shipmentId);
+        const beforeMovement = path === 'fulfillment.stockMovements' ? left.find(row => rowKey(path, row) === id) : null;
+        const afterMovement = path === 'fulfillment.stockMovements' ? right.find(row => rowKey(path, row) === id) : null;
+        const movementShipmentChanged = path === 'fulfillment.stockMovements'
+          && (beforeMovement?.shipmentLink?.shipmentId !== afterMovement?.shipmentLink?.shipmentId
+            || JSON.stringify(beforeMovement?.shipmentLink ?? null) !== JSON.stringify(afterMovement?.shipmentLink ?? null));
+        const partialMovementShipment = movementShipmentChanged && (
+          (Boolean(beforeMovement?.shipmentLink?.shipmentId) && !isShipmentFullyOwned(before, pre!.get('orders')!, beforeMovement.shipmentLink.shipmentId))
+          || (Boolean(afterMovement?.shipmentLink?.shipmentId) && !isShipmentFullyOwned(after, (post ??= scopedVisibility(after, scope, false)).get('orders')!, afterMovement.shipmentLink.shipmentId))
+        );
         const lc = path === 'letterOfCredits' ? get(before, path).find(row => row.id === id) : null;
         const partialLc = lc?.orderIds?.some((orderId: string) => !pre!.get('orders')!.has(orderId));
         const derivedOnly = path === 'platform.claims' && verifiedReplacementSync(left.find(row => rowKey(path, row) === id), right.find(row => rowKey(path, row) === id), after);
@@ -905,12 +950,14 @@ export function scopedWriteViolation(before: MistState, after: MistState, scope:
         // Receiving recalculates both the source order's status and its display tone.
         const sourceStateOnly=path==='orders'&&(id===incoming?.sourceOrderId&&(!!incoming?.issueId||directRejected!==null)||id===internalIncoming?.sourceOrderId)&&(()=>{const a=structuredClone(left.find(row=>rowKey(path,row)===id)),b=structuredClone(right.find(row=>rowKey(path,row)===id));if(!a||!b)return false;delete a.state;delete b.state;delete a.tone;delete b.tone;return JSON.stringify(a)===JSON.stringify(b);})();
         const internalReceivingOnly=path==='internalDeliveries'&&id===internalIncoming?.deliveryId&&(()=>{const a=structuredClone(left.find(row=>rowKey(path,row)===id)),b=structuredClone(right.find(row=>rowKey(path,row)===id));if(!a||!b)return false;delete a.checks;delete b.checks;return JSON.stringify(a)===JSON.stringify(b);})();
-        if ((!pre.get(path)!.has(id) && !derivedOnly && !receivingOnly && !directReceivingOnly && !directPurchaseOnly && !sourceStateOnly && !internalReceivingOnly) || path === 'receipts' && partialReceipt(before, pre, id).partial || partialShipment || partialLinkedShipment || partialLc) return { path, id };
+        if ((!pre.get(path)!.has(id) && !derivedOnly && !receivingOnly && !directReceivingOnly && !directPurchaseOnly && !sourceStateOnly && !internalReceivingOnly) || path === 'receipts' && partialReceipt(before, pre, id).partial || partialShipment || partialLinkedShipment || partialMovementShipment || partialLc) return { path, id };
       }
       else {
         post ??= scopedVisibility(after, scope, false);
         const createdLinked = (path === 'fulfillment.customs' || path === 'fulfillment.documents') ? right.find(row => rowKey(path, row) === id) : null;
         if (createdLinked?.shipmentId && !isShipmentFullyOwned(after, post.get('orders')!, createdLinked.shipmentId)) return { path, id };
+        const createdMovement = path === 'fulfillment.stockMovements' ? right.find(row => rowKey(path, row) === id) : null;
+        if (createdMovement?.shipmentLink?.shipmentId && !isShipmentFullyOwned(after, post.get('orders')!, createdMovement.shipmentLink.shipmentId)) return { path, id };
         if (!post.get(path)!.has(id)) return { path, id };
       }
     }

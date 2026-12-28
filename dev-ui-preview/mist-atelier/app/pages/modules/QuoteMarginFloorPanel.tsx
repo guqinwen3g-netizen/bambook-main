@@ -32,12 +32,14 @@ export function QuoteMarginFloorPanel() {
   const floors: QuoteMarginFloor[] = ((w.state as (typeof w.state & { market?: MarketState }) | null)?.market?.marginFloors) || [];
   const today = marketBusinessDate(businessNow());
   const canAdmin = session.hasPermission('pricing:admin');
+  const canAdminRef = React.useRef(canAdmin);
+  canAdminRef.current = canAdmin;
   const [input, setInput] = React.useState<MarginFloorInput>(() => emptyMarginFloorInput(today));
   const [baseline, setBaseline] = React.useState<MarginFloorInput>(() => emptyMarginFloorInput(today));
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
   const workspaceKey = `${session.sessionKey || session.user?.id || ''}\0${w.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(w.workspace?.revision);
-  const dirty = !sameMarginFloorInput(input, baseline);
+  const dirty = canAdmin && !w.pending && !sameMarginFloorInput(input, baseline);
   const unsaved = useUnsavedGuard({ dirty });
   const activeKeyRef = React.useRef(workspaceKey);
   const prevKeyRef = React.useRef(workspaceKey);
@@ -106,6 +108,18 @@ export function QuoteMarginFloorPanel() {
     wasDirtyRef.current = dirty;
   }, [workspaceKey, renderedRevision, dirty, unsaved.release, unsaved.restore]);
 
+  React.useEffect(() => {
+    if (canAdmin || busy || w.saving || lockRef.current) return;
+    unsavedReleaseRef.current();
+    dirtyRef.current = false;
+    wasDirtyRef.current = false;
+    lockedRevisionRef.current = undefined;
+    const fresh = emptyMarginFloorInput(marketBusinessDate(businessNow()));
+    setError('');
+    setInput(fresh);
+    setBaseline(fresh);
+  }, [canAdmin, busy, w.saving]);
+
   const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundKey: string, boundScopeEpoch: number) => {
     if (!mountedRef.current || activeKeyRef.current !== boundKey || scopeEpochRef.current !== boundScopeEpoch) return;
     const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
@@ -132,7 +146,7 @@ export function QuoteMarginFloorPanel() {
   const problem = marginFloorDraftProblem(input, today);
   const blocked = !canAdmin ? '仅管理层（定价管理权限）可修改最低毛利率' : busy || w.saving || !!w.pending ? '正在保存，请稍候' : problem;
   const save = async () => {
-    if (blocked || lockRef.current) return;
+    if (!canAdminRef.current || blocked || lockRef.current) return;
     const token = Symbol('margin-floor-save');
     const bound = workspaceKey;
     const boundScopeEpoch = scopeEpochRef.current;

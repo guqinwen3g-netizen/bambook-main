@@ -1427,6 +1427,9 @@ const purchaseCommitmentKey = (p: FulfillmentPurchase) => `supplierCommitment.ap
 /** sup11：变更前置条件，申请和批准时都按当时事实重新核对；返回首个阻断原因。 */
 function purchaseAmendmentProblem(root: MistState, p: FulfillmentPurchase, to: FulfillmentPurchaseTerms): string {
     if (p.state !== 'approved') return '仅已批准的合同可以变更';
+    if (p.groupId && to.due !== p.due && (root.fulfillment?.purchases || []).some(other => other.groupId === p.groupId && other.id !== p.id && other.state !== 'cancelled')) {
+        return '合并采购单不能单独变更单条明细交期，如需分别调整请拆分或取消重下';
+    }
     const finishedProblem = garmentFinishedPurchaseProblem(get(root.orders,p.orderId,'来源订单'),get(root.orderLines,p.lineId,'来源订单条目'),p.kind,p.unit,to.quantity);
     if (finishedProblem) return finishedProblem;
     const payables = root.payables, settlements = (payables?.settlements || []).filter(s => s.purchaseId === p.id);

@@ -34,12 +34,14 @@ export function PricingParamsPanel() {
   const rows: PricingParamVersion[] = w.state?.platform.pricingParams || [];
   const today = platformBusinessDate(businessNow());
   const canAdmin = session.hasPermission('pricing:admin');
+  const canAdminRef = React.useRef(canAdmin);
+  canAdminRef.current = canAdmin;
   const [input, setInput] = React.useState<PricingParamsInput>(() => emptyPricingParamsInput(today));
   const [baseline, setBaseline] = React.useState<PricingParamsInput>(() => emptyPricingParamsInput(today));
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
   const workspaceKey = `${session.sessionKey || session.user?.id || ''}\0${w.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(w.workspace?.revision);
-  const dirty = !samePricingParamsInput(input, baseline);
+  const dirty = canAdmin && !w.pending && !samePricingParamsInput(input, baseline);
   const unsaved = useUnsavedGuard({ dirty });
   const activeKeyRef = React.useRef(workspaceKey);
   const prevKeyRef = React.useRef(workspaceKey);
@@ -108,6 +110,18 @@ export function PricingParamsPanel() {
     wasDirtyRef.current = dirty;
   }, [workspaceKey, renderedRevision, dirty, unsaved.release, unsaved.restore]);
 
+  React.useEffect(() => {
+    if (canAdmin || busy || w.saving || lockRef.current) return;
+    unsavedReleaseRef.current();
+    dirtyRef.current = false;
+    wasDirtyRef.current = false;
+    lockedRevisionRef.current = undefined;
+    const fresh = emptyPricingParamsInput(platformBusinessDate(businessNow()));
+    setError('');
+    setInput(fresh);
+    setBaseline(fresh);
+  }, [canAdmin, busy, w.saving]);
+
   const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundKey: string, boundScopeEpoch: number) => {
     if (!mountedRef.current || activeKeyRef.current !== boundKey || scopeEpochRef.current !== boundScopeEpoch) return;
     const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
@@ -138,7 +152,7 @@ export function PricingParamsPanel() {
     [blocked, locale, englishReady],
   );
   const save = async () => {
-    if (blocked || lockRef.current) return;
+    if (!canAdminRef.current || blocked || lockRef.current) return;
     const token = Symbol('pricing-params-save');
     const bound = workspaceKey;
     const boundScopeEpoch = scopeEpochRef.current;

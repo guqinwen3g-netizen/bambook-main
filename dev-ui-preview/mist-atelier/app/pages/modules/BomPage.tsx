@@ -3,6 +3,7 @@ import { ArrowRight, Edit3, Plus } from 'lucide-react';
 import { isEnglishCatalogueLoaded, uiText, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Banner, Button, DataTable, Dialog, KeyValue, Mono } from '../../../../../components/mist';
 import { isBomOrderTerminated, type PlatformBom, type PlatformBomLine, type PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
+import { View } from '../../../../../types';
 import { CostPage } from './CostPage';
 import { useRouteDraft } from './useRouteDraft';
 import { downloadModuleCsv, ModuleEditorPage, ModuleWorkbench, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
@@ -31,7 +32,11 @@ export function parseBomLines(value: string): PlatformBomLine[] {
 }
 
 function BomSourceAnchors({ row }: { row: PlatformBom }) {
-  const { state, go } = usePlatform();
+  const { state, go, session } = usePlatform();
+  const canOpenView = (v: View) => session.canAccessView ? session.canAccessView(v) : true;
+  const canOpenOrders = canOpenView(View.Orders);
+  const canOpenProducts = canOpenView(View.Products);
+  const canOpenDevelopment = canOpenView(View.Development);
   const hasOrder = Boolean(row.orderId);
   const hasProduct = Boolean(row.productId);
   const hasVersion = Boolean(row.versionId);
@@ -49,9 +54,11 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
     if (order) {
       links.push(
         row.lineId
-          ? <Button key={'o:' + order.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('orders/detail', order.id, { orderLineId: row.lineId })}>
-              {order.code}{line ? ` · ${line.style || line.name}` : ''}<ArrowRight size={14} />
-            </Button>
+          ? (canOpenOrders
+            ? <Button key={'o:' + order.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('orders/detail', order.id, { orderLineId: row.lineId })}>
+                {order.code}{line ? ` · ${line.style || line.name}` : ''}<ArrowRight size={14} />
+              </Button>
+            : <span key={'o:' + order.id} className="mist-muted">{order.code}{line ? ` · ${line.style || line.name}` : ''}</span>)
           : <PlatformSourceOrder key={'o:' + order.id} id={row.orderId} />,
       );
     } else {
@@ -65,9 +72,11 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
     const product = state?.market.products.find(p => p.id === row.productId);
     if (product) {
       links.push(
-        <Button key={'p:' + product.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('products', product.id, { detail: 'full' })}>
-          {uiText('产品')} {product.sku} · {product.name}{product.status === 'archived' ? uiText('（已归档）') : ''}<ArrowRight size={14} />
-        </Button>,
+        canOpenProducts
+          ? <Button key={'p:' + product.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('products', product.id, { detail: 'full' })}>
+              {uiText('产品')} {product.sku} · {product.name}{product.status === 'archived' ? uiText('（已归档）') : ''}<ArrowRight size={14} />
+            </Button>
+          : <span key={'p:' + product.id} className="mist-muted">{uiText('产品')} {product.sku} · {product.name}{product.status === 'archived' ? uiText('（已归档）') : ''}</span>,
       );
     } else {
       missing.push(
@@ -81,9 +90,11 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
     const dev = version ? state?.devs.find(d => d.id === (row.devId || version.devId) && d.id === version.devId) : undefined;
     if (version && dev) {
       links.push(
-        <Button key={'v:' + version.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('development/detail', dev.id, { versionId: version.id })}>
-          {uiText('开发')} {dev.code} · {version.label}<ArrowRight size={14} />
-        </Button>,
+        canOpenDevelopment
+          ? <Button key={'v:' + version.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('development/detail', dev.id, { versionId: version.id })}>
+              {uiText('开发')} {dev.code} · {version.label}<ArrowRight size={14} />
+            </Button>
+          : <span key={'v:' + version.id} className="mist-muted">{uiText('开发')} {dev.code} · {version.label}</span>,
       );
     } else {
       missing.push(

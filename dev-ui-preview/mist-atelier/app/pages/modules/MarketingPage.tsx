@@ -10,6 +10,7 @@ import { marketBusinessDate } from '../../../../../server/src/shared/mistMarket'
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
+import { View } from '../../../../../types';
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec } from './ModuleWorkbench';
 import { useRouteDraft } from './useRouteDraft';
@@ -50,6 +51,13 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
   React.useEffect(() => setDrawer(!!route.id), [route.id]);
   const campaigns = w.state?.market.campaigns || [], leads = w.state?.market.leads || [];
   const current = campaigns.find(c => c.id === route.id), day = marketBusinessDate(businessNow()), can = session.hasPermission('marketing:write'), busy = w.saving || !!w.pending;
+  const canOpenEmails = session.canAccessView?.(View.Emails) !== false;
+  const canOpenSeasons = session.canAccessView?.(View.Seasons) !== false;
+  const sessionRef = React.useRef(session);
+  sessionRef.current = session;
+  React.useEffect(() => {
+    if (!can && !w.saving && dialog) setDialog(null);
+  }, [can, w.saving, dialog, setDialog]);
   const shown = campaigns.filter(c => {
     const r = campaignReminder(c, leads, day);
     return (stage === 'all' || c.status === stage) && (reminder === 'all' || (reminder === 'overdue' ? r.overdue > 0 : reminder === 'ended' ? r.ended : r.overBudget)) &&
@@ -100,7 +108,7 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
     if (!can || busy || !CAMPAIGN_NEXT[c.status].includes(next)) return;
     const snap = lock.capture();
     setDialog({ title: `${uiText(transitionText(c.status, next))} · ${c.name}`, submitLabel: '确认', description: next === 'Completed' || next === 'Cancelled' ? '这是活动记录的终态，不能直接恢复。线索与客户业务仍保留；本操作不发送邮件或代表外部推广已执行。' : '只更新本公司的活动状态，不发送邮件或启动外部推广。',
-      initialValues: {}, fields: [], submit: () => runWithLock({ type: 'market.campaign.status', payload: { id: c.id, status: next } }, snap) });
+      initialValues: {}, fields: [], submit: () => { if (!sessionRef.current.hasPermission('marketing:write')) throw new Error('当前账号没有营销写权限'); return runWithLock({ type: 'market.campaign.status', payload: { id: c.id, status: next } }, snap); } });
   };
   const columns: Column<MarketCampaign>[] = [
     { key: 'name', header: '活动 / 负责人', width: 'minmax(180px,1.4fr)', render: c => <ObjectCell name={c.name} meta={<><Mono>{c.code}</Mono> · {c.owner}</>} /> },
@@ -119,12 +127,12 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
       { label: '编辑活动', icon: Pencil, sensitive: false, onClick: () => onEdit(input(current)), reason: !can ? '没有营销写权限' : !['Draft', 'Paused'].includes(current.status) ? '仅策划中或暂停的活动可编辑' : false },
       { label: '管理线索', icon: Users, sensitive: false, onClick: () => go('marketing', undefined, { section: `campaign-leads:${current.id}` }), guideKey: 'marketing.leads' },
       ...CAMPAIGN_NEXT[current.status].map(next => ({ label: transitionText(current.status, next), sensitive: false, onClick: () => transition(current, next), reason: !can && '没有营销写权限' })),
-      { label: '发送推广邮件', sensitive: false, onClick: () => { const to = campaignLeads(leads, current.id).filter(l => l.email && l.status !== 'Lost').map(l => l.email); setComposeIntent({ subject: current.name, body: current.target ? current.target + '\n' : '', ...(to.length ? { bcc: to.join(', ') } : {}) }, `${session.user?.id || ''}:${w.workspace?.id || ''}`); go('emails'); }, reason: !can ? '没有营销写权限' : !session.hasPermission('emails:write') ? '需要邮件权限' : !campaignLeads(leads, current.id).some(l => l.email && l.status !== 'Lost') ? '本活动线索没有邮箱' : false },
+      { label: '发送推广邮件', sensitive: false, hidden: !canOpenEmails, onClick: () => { const to = campaignLeads(leads, current.id).filter(l => l.email && l.status !== 'Lost').map(l => l.email); setComposeIntent({ subject: current.name, body: current.target ? current.target + '\n' : '', ...(to.length ? { bcc: to.join(', ') } : {}) }, `${session.user?.id || ''}:${w.workspace?.id || ''}`); go('emails'); }, reason: !can ? '没有营销写权限' : !session.hasPermission('emails:write') ? '需要邮件权限' : !campaignLeads(leads, current.id).some(l => l.email && l.status !== 'Lost') ? '本活动线索没有邮箱' : false },
     ]} />
     <DetailBlock title={uiText("实际费用与目标")}><Facts items={[{ label: '预算', value: `${current.currency} ${current.budget}` }, { label: '实际费用', value: `${current.currency} ${current.actualCost}` }, { label: '负责人', value: current.owner }, { label: '期间', value: `${current.startDate} — ${current.endDate}` }, { label: '目标客户群', value: current.target }, { label: '说明', value: current.note || uiText('未填写') }]} />
       {(() => { const diff = Number(current.actualCost) - Number(current.budget); return campaignReminder(current, leads, day).overBudget && Number.isFinite(diff) ? <Banner tone="warn" title={uiText("实际费用超出预算")}>{ui`超出 ${current.currency} ${diff.toFixed(2)}`}</Banner> : null; })()}
     </DetailBlock>
-    <DetailBlock title={uiText("来源与产品")}><div className="mist-row">{current.seasonId && <Button data-ai-sensitive="false" onClick={() => go('seasons', current.seasonId)}>{uiText("关联季节")}</Button>}{current.showId && <Button data-ai-sensitive="false" onClick={() => go('seasons', current.showId, { section: 'shows' })}>{uiText("关联展会")}</Button>}</div>{products(current, can && ['Draft', 'Paused'].includes(current.status))}</DetailBlock>
+    <DetailBlock title={uiText("来源与产品")}>{canOpenSeasons && (current.seasonId || current.showId) && <div className="mist-row">{current.seasonId && <Button data-ai-sensitive="false" onClick={() => go('seasons', current.seasonId)}>{uiText("关联季节")}</Button>}{current.showId && <Button data-ai-sensitive="false" onClick={() => go('seasons', current.showId, { section: 'shows' })}>{uiText("关联展会")}</Button>}</div>}{products(current, can && ['Draft', 'Paused'].includes(current.status))}</DetailBlock>
     {/* mar54：投入产出（原币）：实际费用对比已转 CRM 线索的实际成交额与转出商机的预计金额，币种不同不合计。 */}
     {(() => { const ls = campaignLeads(leads, current.id), won = ls.filter(l => l.status === 'Converted'), opps = (w.state?.crm?.opportunities || []).filter(o => won.some(l => l.opportunityId === o.id));
       const sum = (rows: Array<{ currency: string; amount: number }>) => { const totals = new Map<string, number>(); for (const r of rows) addToMap(totals, r.currency, r.amount); return [...totals].map(([c, n]) => `${c} ${n.toLocaleString()}`).join(' / ') || '—'; };

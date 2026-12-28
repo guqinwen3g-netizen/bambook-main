@@ -1095,7 +1095,16 @@ export function AssistantPage() {
     setAttachmentError('');
     field.current?.focus();
   };
+  const canChatRef = React.useRef(canChat);
+  canChatRef.current = canChat;
+  React.useEffect(() => {
+    if (!canChat && !w.saving && editor) {
+      draftDialogRevisionRef.current = undefined;
+      setEditor(null);
+    }
+  }, [canChat, w.saving, editor, setEditor]);
   const draft = (content: string) => {
+    if (!canChatRef.current) return;
     const openRevision = computeLiveRevision();
     const boundWsScope = activeWorkspaceScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
@@ -1105,6 +1114,7 @@ export function AssistantPage() {
       fields: [platformField('title', '标题'), platformField('orderId', '关联订单', 'select', { required: false, options: [{ value: '', label: '不关联订单' }, ...platformOrderOptions(w.state)] }), platformField('content', '草稿内容', 'textarea')],
       initialValues: { title: '', orderId: '', content },
       submit: async v => {
+        if (!canChatRef.current) throw new Error('当前账号没有保存助手草稿的权限');
         if (activeWorkspaceScopeRef.current !== boundWsScope || scopeEpochRef.current !== boundEpoch) {
           throw new Error('页面目标已变更，请重新打开操作');
         }

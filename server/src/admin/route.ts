@@ -754,6 +754,15 @@ export function createAdminRouter(options: AdminRouterOptions) {
             if (!exclusivelyCurrentCompany) {
               throw new RoleWriteRejectedError('该邮箱已被其他账号使用，请换一个邮箱。', 409, 'CROSS_TENANT_ACCOUNT_CONFLICT');
             }
+            const existingMeta = currentExisting.metadata && typeof currentExisting.metadata === 'object'
+              ? currentExisting.metadata as Record<string, unknown>
+              : {};
+            if (currentExisting.deletedAt !== null || existingMeta.erased === true) {
+              throw new RoleWriteRejectedError('该账号已注销或删除，无法由公司管理员重新启用。', 409, 'ACCOUNT_UNAVAILABLE');
+            }
+            if (existingMeta.disabledByPlatform === true) {
+              throw new RoleWriteRejectedError('该账号已被平台全局停用，无法由公司管理员重新启用。', 409, 'ACCOUNT_UNAVAILABLE');
+            }
             if (!actorIsOwner(req) && existingRoles.some(ur => ur.role && isSuperAdminRole(ur.role))) {
               throw new RoleWriteRejectedError('老板账号只能由老板本人维护。', 403, 'FORBIDDEN');
             }
@@ -788,6 +797,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
         delete reactivatedMetadata.deletedBy;
         delete reactivatedMetadata.deletionMode;
         delete reactivatedMetadata.personnelOnly;
+        delete reactivatedMetadata.disabledByPlatform;
         const created = existing
         ? await tx.userAccount.update({
           where: { id: existing.id },
@@ -943,7 +953,15 @@ export function createAdminRouter(options: AdminRouterOptions) {
         previousEmail = target.email;
         emailChanged = normalizedEmail !== undefined && normalizedEmail !== target.email?.trim().toLowerCase();
         if ((status !== undefined && target.status !== status) || emailChanged) {
-          updateData.metadata = revokeAllSessions(target.metadata);
+          const nextMeta: Record<string, unknown> = { ...revokeAllSessions(target.metadata) };
+          if (status === 'disabled') {
+            nextMeta.disabledByPlatform = true;
+            nextMeta.disabledAt = new Date().toISOString();
+            nextMeta.disabledBy = (req as any).actor?.userId || 'system';
+          } else if (status === 'active') {
+            delete nextMeta.disabledByPlatform;
+          }
+          updateData.metadata = nextMeta;
         }
       }
       if (normalizedEmail !== undefined && typeof tx.userAccount?.findFirst === 'function') {
@@ -1125,6 +1143,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
           status: 'disabled',
           metadata: {
             ...revokeAllSessions(target.metadata),
+            disabledByPlatform: true,
             disabledAt: new Date().toISOString(),
             disabledBy: actor?.userId || 'system',
           },

@@ -499,12 +499,34 @@ function voidOrder(root:MistState,p:{orderId:string;reason:string},context:MistC
  if((root.fulfillment?.purchases||[]).some(po=>po.state!=='cancelled'&&po.orderId===order.id))fail('订单已有未取消的采购单，请先取消后再作废','PRECONDITION');
  if((((root as unknown as {rfqs?:Array<{orderId?:string;state?:string}>}).rfqs)||[]).some(r=>r.state!=='cancelled'&&r.orderId===order.id))fail('订单已有未取消的询价单，请先取消后再作废','PRECONDITION');
  if((((root as unknown as {orderCosts?:{expenses?:Array<{orderId?:string;voided?:unknown;shares?:Array<{orderId?:string}>}>}}).orderCosts?.expenses)||[]).some(e=>!e.voided&&(e.orderId===order.id||(Array.isArray(e.shares)&&e.shares.some(sh=>sh.orderId===order.id)))))fail('订单已有未作废的订单费用，请先作废费用后再作废订单','PRECONDITION');
+ if((root.invoices||[]).some(i=>i.orderId===order.id&&!i.voidedAt))fail('订单已有有效发票，请先处理后再作废','PRECONDITION');
+ const activeSpecialStockHolds=(root.fulfillment?.stock||[]).flatMap(st=>(st.reservations||[]).filter(r=>r.orderId===order.id&&!r.releasedAt&&(r.quantity-(r.issued||0))>0&&(!!r.shipmentId||!!r.sampleLoan||Boolean(r.sampleLoanAllocations?.length))));
+ if(activeSpecialStockHolds.length)fail(`订单已有未释放出运预留或商业借样占用（${activeSpecialStockHolds.length} 项），请先释放后再作废`,'PRECONDITION');
+ const activeBoundStock=(root.fulfillment?.stock||[]).filter(st=>st.orderId===order.id&&(st.available>0||(st.onHand??0)>0||(st.locked??0)>0));
+ if(activeBoundStock.length)fail(`订单已有在库或锁定库存（${activeBoundStock.length} 批），请先清退处理后再作废`,'PRECONDITION');
  const reason=text(p.reason,'作废原因',true,500);
+ let releasedReservations=0;
+ for(const stock of (root.fulfillment?.stock||[])){
+  for(const res of (stock.reservations||[])){
+   if(res.orderId!==order.id||res.releasedAt||res.shipmentId||res.sampleLoan||res.sampleLoanAllocations?.length)continue;
+   const openQty=Math.max(0,Math.round((res.quantity-(res.issued||0))*10000)/10000);
+   if(!(openQty>0))continue;
+   res.releasedAt=context.now;res.releasedBy=context.actorName;res.releaseReason=`订单 ${order.code} 作废：${reason}`;
+   root.fulfillment.stockMovements.push({id:context.id(),stockId:stock.id,kind:'release',quantity:openQty,location:stock.location,person:context.actorName,note:`订单 ${order.code} 作废自动释放预留：${reason}`,at:context.now,actor:context.actorName});
+   releasedReservations++;
+  }
+ }
+ let removedInvoiceDrafts=0;
+ if(root.platform?.invoiceDrafts?.length){
+  const beforeLen=root.platform.invoiceDrafts.length;
+  root.platform.invoiceDrafts=root.platform.invoiceDrafts.filter(d=>!(d.orderId===order.id&&d.state==='Draft'));
+  removedInvoiceDrafts=beforeLen-root.platform.invoiceDrafts.length;
+ }
  g.status='void';g.termination={kind:'void',reason,at:context.now,byId:context.actorId||'',byName:context.actorName};delete g.changeDraft;
  order.state='已作废';order.tone='neutral';
  root.tasks.filter(t=>t.target?.id===order.id&&t.kind==='order-approval'&&!t.done).forEach(t=>t.done=true);
  const quotes=(((root as unknown as {market?:{quotations?:Array<{code:string;convertedOrderId?:string}>}}).market?.quotations)||[]).filter(q=>q.convertedOrderId===order.id);
- event(root,context,order,`作废订单：${reason}`+(quotes.length?`；来源报价 ${quotes.map(q=>q.code).join('、')} 仍记为已转单，报价侧未回退，请在报价模块另行协调`:''));
+ event(root,context,order,`作废订单：${reason}`+(releasedReservations?`；自动释放普通库存预留 ${releasedReservations} 项`:'')+(removedInvoiceDrafts?`；清理未签发发票草稿 ${removedInvoiceDrafts} 份`:'')+(quotes.length?`；来源报价 ${quotes.map(q=>q.code).join('、')} 仍记为已转单，报价侧未回退，请在报价模块另行协调`:''));
  order.updatedAt=context.now;return{id:order.id,orderId:order.id,status:'void'};
 }
 function requestCancel(root:MistState,p:{orderId:string;reason:string},context:MistContext):MistCommandResult{

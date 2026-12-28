@@ -134,6 +134,25 @@ export function SampleRequests() {
     }
   }, [sortScopeKey]);
   const can = session.hasPermission('products:write'), room = can && session.hasPermission('sample:room:write'), locked = saving || !!pending;
+  const sessionRef = React.useRef(session);
+  sessionRef.current = session;
+  const dialogPermRef = React.useRef<'can' | 'room' | null>(null);
+  const openDialog = React.useCallback((spec: ModuleEditorSpec, perm: 'can' | 'room') => {
+    dialogPermRef.current = perm;
+    setDialog(spec);
+  }, [setDialog]);
+  const closeDialog = React.useCallback(() => {
+    dialogPermRef.current = null;
+    setDialog(null);
+  }, [setDialog]);
+  React.useEffect(() => {
+    if (saving) return;
+    if (!can && editor.spec) editor.open(null);
+    if (dialog) {
+      const allowed = dialogPermRef.current === 'room' ? room : can;
+      if (!allowed) closeDialog();
+    }
+  }, [saving, can, room, editor.spec, editor.open, dialog, closeDialog]);
   const rows = React.useMemo(() => state ? readSampleRequests(state) : [], [state]);
   const shown = React.useMemo(() => rows.filter(r => (filter === 'all' || r.state === filter) && (!query || [r.code, r.customer, r.description, r.recipient].join(' ').toLowerCase().includes(query.toLowerCase()))), [rows, filter, query]);
   const sortedShown = React.useMemo(() => effectiveSort ? sortTableRows(shown, SAMPLE_REQUEST_SORT_COLS, effectiveSort) : shown, [shown, effectiveSort]);
@@ -161,7 +180,7 @@ export function SampleRequests() {
       { ...field('feeAmount', '样品费', 'number', false), min: 0 }, field('feeCurrency', '样品费币种', 'select', false, CURRENCIES.map(c => ({ value: c.value, label: c.label }))), field('note', '备注', 'textarea', false)],
     initialValues: r ? { customerId: r.customerId, orderId: r.orderId || '', description: r.description, quantity: r.quantity, unit: r.unit, recipient: r.recipient, address: r.address, neededBy: r.neededBy, feeAmount: r.fee?.amount ?? '', feeCurrency: r.fee?.currency || 'USD', note: r.note }
       : { customerId: route.customerId || '', orderId: '', description: '', quantity: 1, unit: '份', recipient: '', address: '', neededBy: today(), feeAmount: '', feeCurrency: 'USD', note: '' },
-    submit: async v => { const fee = Number(v.feeAmount) > 0; const saved = await runLocked({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: text(v, 'customerId'), ...(text(v, 'orderId') ? { orderId: text(v, 'orderId') } : {}), description: text(v, 'description'), quantity: number(v, 'quantity'), unit: text(v, 'unit'), recipient: text(v, 'recipient'), address: text(v, 'address'), neededBy: text(v, 'neededBy'), note: text(v, 'note'), ...(fee ? { feeAmount: number(v, 'feeAmount'), feeCurrency: text(v, 'feeCurrency') } : {}) } });
+    submit: async v => { if (!sessionRef.current.hasPermission('products:write')) throw new Error('当前账号没有索样办理权限'); const fee = Number(v.feeAmount) > 0; const saved = await runLocked({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: text(v, 'customerId'), ...(text(v, 'orderId') ? { orderId: text(v, 'orderId') } : {}), description: text(v, 'description'), quantity: number(v, 'quantity'), unit: text(v, 'unit'), recipient: text(v, 'recipient'), address: text(v, 'address'), neededBy: text(v, 'neededBy'), note: text(v, 'note'), ...(fee ? { feeAmount: number(v, 'feeAmount'), feeCurrency: text(v, 'feeCurrency') } : {}) } });
       const id = String(saved.result.id || ''); if (runLocked.isCurrent() && id) go('samples', id, { section: 'requests' }); } };
   };
   const fulfillSpec = (r: MistSampleRequest, s: MistState): ModuleEditorSpec => {
@@ -177,18 +196,18 @@ export function SampleRequests() {
       initialValues: { sampleId: '', quantity: left || r.quantity, carrier: '', trackingNo: '', complete: true },
       derive: (key, value) => key === 'sampleId' ? Object.fromEntries(samples.map(sample => [positionKey(sample.id), sample.id === value && positions.get(sample.id)!.length === 1 ? '0' : ''])) : {},
       issue: v => !selectedPosition(v) ? '请选择本次实际出库位置' : Number(v.quantity) > selectedPosition(v)!.available ? '所选位置的可用数量不足' : '',
-      submit: async v => { await runLocked({ type: 'sample.request.fulfill', payload: { id: r.id, sampleId: text(v, 'sampleId'), sourceLocation: selectedPosition(v)!.location, quantity: number(v, 'quantity'), carrier: text(v, 'carrier'), trackingNo: text(v, 'trackingNo'), complete: v.complete === true } }); if (runLocked.isCurrent()) go('samples', r.id, { section: 'requests' }); } };
+      submit: async v => { if (!sessionRef.current.hasPermission('products:write') || !sessionRef.current.hasPermission('sample:room:write')) throw new Error('当前账号没有样品间寄出权限'); await runLocked({ type: 'sample.request.fulfill', payload: { id: r.id, sampleId: text(v, 'sampleId'), sourceLocation: selectedPosition(v)!.location, quantity: number(v, 'quantity'), carrier: text(v, 'carrier'), trackingNo: text(v, 'trackingNo'), complete: v.complete === true } }); if (runLocked.isCurrent()) go('samples', r.id, { section: 'requests' }); } };
   };
   const cancelSpec = (r: MistSampleRequest): ModuleEditorSpec => {
     const runLocked = captureRun();
     return { title: `取消索样 ${r.code}`, submitLabel: '取消申请', submitVariant: 'danger', fields: [field('reason', '取消原因', 'textarea')], initialValues: { reason: '' },
-    submit: v => runLocked({ type: 'sample.request.cancel', payload: { id: r.id, reason: text(v, 'reason') } }) };
+    submit: v => { if (!sessionRef.current.hasPermission('products:write')) throw new Error('当前账号没有索样办理权限'); return runLocked({ type: 'sample.request.cancel', payload: { id: r.id, reason: text(v, 'reason') } }); } };
   };
   const invoiceSpec = (r: MistSampleRequest): ModuleEditorSpec => {
     const runLocked = captureRun();
     return { title: `开具样品费 · ${r.fee?.amount} ${r.fee?.currency}`, submitLabel: '开票',
     fields: [field('number', '发票编号'), field('due', '到期日', 'date'), field('files', '发票原件', 'files')], initialValues: { number: '', due: today(), files: '' },
-    submit: v => runLocked({ type: 'sample.request.invoice', payload: { id: r.id, number: text(v, 'number'), due: text(v, 'due'), fileIds: moduleFileIds(v.files) } }) };
+    submit: v => { if (!sessionRef.current.hasPermission('products:write')) throw new Error('当前账号没有索样办理权限'); return runLocked({ type: 'sample.request.invoice', payload: { id: r.id, number: text(v, 'number'), due: text(v, 'due'), fileIds: moduleFileIds(v.files) } }); } };
   };
 
   if (editor.spec) return editor.view;
@@ -206,11 +225,11 @@ export function SampleRequests() {
         : <><Pill tone="accent">{ui`收样品费 ${selected.fee.amount} ${selected.fee.currency}`}</Pill>{voidedInvoice && <Pill tone="neutral">{(voidedInvoice.code || selected.fee.invoiceCode) ? `${uiText('已作废')} · ${voidedInvoice.code || selected.fee.invoiceCode}` : uiText('已作废')}</Pill>}</>)}
     </div>
     <ActionBar busy={locked} actions={[
-      { label: '据单寄出', icon: Send, primary: true, onClick: () => setDialog(fulfillSpec(selected, state)), reason: room ? false : '需要样品间权限', hidden: selected.state !== 'open' },
-      { label: '开具样品费', icon: Receipt, primary: true, onClick: () => setDialog(invoiceSpec(selected)), reason: can ? false : '需要样品办理权限', hidden: selected.state !== 'sent' || !selected.fee || hasActiveInvoice },
+      { label: '据单寄出', icon: Send, primary: true, onClick: () => openDialog(fulfillSpec(selected, state), 'room'), reason: room ? false : '需要样品间权限', hidden: selected.state !== 'open' },
+      { label: '开具样品费', icon: Receipt, primary: true, onClick: () => openDialog(invoiceSpec(selected), 'can'), reason: can ? false : '需要样品办理权限', hidden: selected.state !== 'sent' || !selected.fee || hasActiveInvoice },
       { label: '查看应收', icon: Receipt, onClick: () => invoice && go('invoices', invoice.id), hidden: !invoice || !session.hasPermission('invoices:read') },
       { label: '修改', icon: Pencil, onClick: () => editor.open(saveSpec(selected)), hidden: !can || selected.state !== 'open' || !!selected.shipments.length },
-      { label: '取消申请', icon: Ban, onClick: () => setDialog(cancelSpec(selected)), hidden: !can || selected.state !== 'open' || !!selected.shipments.length },
+      { label: '取消申请', icon: Ban, onClick: () => openDialog(cancelSpec(selected), 'can'), hidden: !can || selected.state !== 'open' || !!selected.shipments.length },
     ]} />
     <Facts items={[
       { label: '样品要求', value: selected.description }, { label: '数量', value: `${sampleRequestSent(selected)} / ${selected.quantity}${uiUnit(selected.unit) ? ` ${uiUnit(selected.unit)}` : ''}` },
@@ -237,6 +256,6 @@ export function SampleRequests() {
         empty={<EmptyState title={uiText(rows.length ? '没有符合条件的申请' : '还没有索样申请')} action={rows.length && (query || filter !== 'all') ? <Button onClick={() => { setQuery(''); setFilter('all'); }}>{uiText('清除筛选')}</Button> : undefined} />}
         footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} /></Card>}
       detail={detail} />
-    <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={dialog} onClose={closeDialog} />
   </>;
 }

@@ -499,7 +499,7 @@ export function FinancePayables() {
   const shownTax = billDraft ? (billDraft.taxAmount !== '' ? billDraft.taxAmount : suggestedTax !== null && billTotal !== null && billTotal > 0 ? (suggestedTax / 100).toFixed(2) : '') : '';
   const taxGap = billDraft && billDraft.taxAmount !== '' && suggestedTax !== null && !Number.isNaN(cents(billDraft.taxAmount)) && Math.abs(cents(billDraft.taxAmount) - suggestedTax) > 100;
   const submitBill = () => {
-    if (!billDraft || busy || billUploading) return;
+    if (!canBill || !billDraft || busy || billUploading) return;
     if (!billDraft.supplierId || !billDraft.invoiceNo.trim() || !billDraft.invoiceDate || !billDraft.due || !billDraft.dueBasis.trim()) return setFailure('请填写供应商、发票号、发票日期、到期日和到期日依据。');
     if (!picked.length) return setFailure('请至少勾选一张来源合同，并写明本票对应金额。');
     if (billTotal === null || picked.some(id => !(cents(billDraft.lines[id]) > 0))) return setFailure('每张勾选合同的对应金额都要大于零。');
@@ -522,7 +522,8 @@ export function FinancePayables() {
   const rowLimit = (b: PayableBillView) => payDraft?.mode === 'request' ? availableMinor(b) : Math.round(b.open * 100);
   const payable = existing ? Math.round(existing.unallocated * 100) : payRequest ? Math.round(payRequest.amount * 100) : (allocTotal === null ? 0 : allocTotal);
   const submitPay = () => {
-    if (!payDraft || busy || payUploading) return;
+    const allowed = payDraft?.mode === 'request' ? canRequest : payDraft?.mode === 'allocate' ? canAllocate : canPay;
+    if (!payDraft || !allowed || busy || payUploading) return;
     if (allocTotal === null || allocRows.some(r => !(r.amount > 0))) return setFailure(payDraft.mode === 'request' ? '申请金额必须大于零。' : '分配金额必须大于零。');
     if (allocRows.some(r => r.amount > rowLimit(payBills.find(b => b.id === r.billId)!))) return setFailure(payDraft.mode === 'request' ? '申请金额不能超过可申请金额（未付余额扣除其他未付申请）。' : '分配金额不能超过票据未付余额。');
     const allocations = allocRows.map(r => ({ billId: r.billId, amount: r.amount / 100 }));
@@ -542,7 +543,7 @@ export function FinancePayables() {
     void execute({ type: 'payable.payment.register', payload: { requestId: payRequest.id, date: payDraft.date, amount: payRequest.amount, reference: payDraft.reference, ...(validAccountId ? { accountId: validAccountId } : {}), note: payDraft.note, fileIds: payDraft.fileIds || [], ...(payRequest.purpose === 'bill' ? { allocations } : {}) } }, r => { clearRevision('pay'); payUnsaved.release(); setPayDraft(null); setPayInitialSnapshot(null); setView('payments'); open(String(r.id)); toast(payRequest.purpose === 'prepayment' ? '预付款已登记，待结算抵扣' : payRequest.purpose === 'settlement' ? '先付款已登记，票到后自动抵扣' : '付款已登记并分配'); }, undefined, () => payUnsaved.restore(), 'pay');
   };
   const submitPlan = () => {
-    if (!planDraft) return;
+    if (!canBill || !planDraft) return;
     const amount = cents(planDraft.amount);
     if (!planDraft.purchaseId || !(amount > 0) || !planDraft.trigger.trim() || !planDraft.basis.trim()) return setFailure('请选择合同，填写大于零的计划金额、付款触发条件和合同条款依据。');
     planUnsaved.release();
@@ -550,7 +551,7 @@ export function FinancePayables() {
   };
   const prePlan = preDraft ? planById.get(preDraft.planId) : undefined;
   const submitPre = () => {
-    if (!preDraft || !prePlan || busy || preUploading) return;
+    if (!canRequest || !preDraft || !prePlan || busy || preUploading) return;
     const amount = cents(preDraft.amount);
     if (!(amount > 0)) return setFailure('申请金额必须大于零。');
     if (amount > Math.round(prePlan.available * 100)) return setFailure('申请金额超过该计划剩余可申请金额。');
@@ -559,7 +560,7 @@ export function FinancePayables() {
     void execute({ type: 'payable.request.submit', payload: { purpose: 'prepayment', planId: prePlan.id, amount: amount / 100, reason: preDraft.reason, fileIds: preDraft.fileIds || [] } }, r => { clearRevision('pre'); setPreDraft(null); setPreInitialSnapshot(null); setView('requests'); open(String(r.id)); toast('预付款申请已提交，等待主管审批'); }, undefined, () => preUnsaved.restore(), 'pre');
   };
   const submitReason = () => {
-    if (!reasonDraft) return; const { kind, id, reason } = reasonDraft;
+    if (!reasonDraft || !reasonAllowed(reasonDraft.kind, reasonDraft.id)) return; const { kind, id, reason } = reasonDraft;
     const command: PayablesCommand = kind === 'void' ? { type: 'payable.bill.void', payload: { id, reason } } : kind === 'reverse-payment' ? { type: 'payable.payment.reverse', payload: { supplierPaymentId: id, reason } } : kind === 'reverse-allocation' ? { type: 'payable.allocation.reverse', payload: { allocationId: id, reason } } : kind === 'cancel-request' ? { type: 'payable.request.cancel', payload: { id, reason } } : kind === 'return-settlement' ? { type: 'payable.settlement.return', payload: { id, reason } } : kind === 'cancel-settlement' ? { type: 'payable.settlement.cancel', payload: { id, reason } } : kind === 'reverse-settlement' ? { type: 'payable.settlement.reverse', payload: { id, reason } } : kind === 'reverse-deduction' ? { type: 'payable.deduction.reverse', payload: { id, reason } } : kind === 'reverse-prepayment' ? { type: 'payable.prepayment.reverse', payload: { id, reason } } : { type: 'payable.plan.cancel', payload: { id, reason } };
     reasonUnsaved.release();
     void execute(command, () => { clearRevision('reason'); setReasonDraft(null); toast(REASON[kind].done); }, undefined, () => reasonUnsaved.restore(), 'reason');
@@ -576,25 +577,36 @@ export function FinancePayables() {
     if (kind === 'cancel-settlement') return canSettle;
     return canRequest;
   };
+  const payDraftAllowed = !payDraft
+    ? true
+    : payDraft.mode === 'request'
+      ? canRequest
+      : payDraft.mode === 'allocate'
+        ? canAllocate
+        : canPay;
+  const backfillPlan = backfillId ? planById.get(backfillId) : undefined;
+  const backfillAllowed = canPay && (!backfillPlan || backfillPlan.stage === 'prepayment' || canAllocate);
   React.useEffect(() => {
     if (inFlight || execLockRef.current) return;
     if (!canBill) {
-      if (billDraft) { billUnsaved.release(); clearRevision('bill'); setBillDraft(null); setBillInitialSnapshot(null); }
+      if (billDraft) { billUnsaved.release(); clearRevision('bill'); setBillUploading(false); setBillDraft(null); setBillInitialSnapshot(null); }
       if (planDraft) { planUnsaved.release(); clearRevision('plan'); setPlanDraft(null); }
       if (linkId) { clearRevision('link'); setLinkId(''); }
       if (planLinkId) { clearRevision('planLink'); setPlanLinkId(''); }
       if (unlinkPlanId) { clearRevision('unlinkPlan'); setUnlinkPlanId(''); }
       if (invoiceTypeId) setInvoiceTypeId('');
     }
-    if (!canPay) {
-      if (payDraft) { payUnsaved.release(); clearRevision('pay'); setPayDraft(null); setPayInitialSnapshot(null); }
-      if (backfillId) { clearRevision('backfill'); setBackfillId(''); }
+    if (payDraft && !payDraftAllowed) {
+      payUnsaved.release(); clearRevision('pay'); setPayUploading(false); setPayDraft(null); setPayInitialSnapshot(null);
+    }
+    if (backfillId && !backfillAllowed) {
+      clearRevision('backfill'); setBackfillId('');
     }
     if (!canAllocate) {
       if (deductId) { clearRevision('deduct'); setDeductId(''); }
     }
     if (!canRequest) {
-      if (preDraft) { preUnsaved.release(); clearRevision('pre'); setPreDraft(null); setPreInitialSnapshot(null); }
+      if (preDraft) { preUnsaved.release(); clearRevision('pre'); setPreUploading(false); setPreDraft(null); setPreInitialSnapshot(null); }
       if (advanceId) { clearRevision('advance'); setAdvanceId(''); }
     }
     if (!canSettle && settleOpen) {
@@ -610,7 +622,7 @@ export function FinancePayables() {
     if (reasonDraft && !reasonAllowed(reasonDraft.kind, reasonDraft.id)) {
       reasonUnsaved.release(); clearRevision('reason'); setReasonDraft(null);
     }
-  }, [inFlight, canBill, canPay, canAllocate, canRequest, canSettle, canConfirm, billDraft, planDraft, linkId, planLinkId, unlinkPlanId, invoiceTypeId, payDraft, backfillId, deductId, preDraft, advanceId, settleOpen, confirmId, disposalDraft, moveDraft, reasonDraft, state, billUnsaved, planUnsaved, payUnsaved, preUnsaved, disposalUnsaved, reasonUnsaved]);
+  }, [inFlight, canBill, canPay, canAllocate, canRequest, canSettle, canConfirm, payDraftAllowed, backfillAllowed, billDraft, planDraft, linkId, planLinkId, unlinkPlanId, invoiceTypeId, payDraft, backfillId, deductId, preDraft, advanceId, settleOpen, confirmId, disposalDraft, moveDraft, reasonDraft, state, billUnsaved, planUnsaved, payUnsaved, preUnsaved, disposalUnsaved, reasonUnsaved]);
 
   const billColumns: Column<PayableBillView>[] = [
     { key: 'code', header: '应付 / 供应商', width: 'minmax(170px,1.4fr)', render: b => <ObjectCell name={<Mono>{b.code}</Mono>} meta={<>{b.supplier} · {ui`发票 ${b.invoiceNo}`}</>} /> },
@@ -949,7 +961,7 @@ export function FinancePayables() {
     {deductId && state && billById.get(deductId) && <DeductionDialog bill={billById.get(deductId)!} state={state} busy={busy} inFlight={inFlight} allowed={canAllocate} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('deduct'); setDeductId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'deduct')} onDone={() => { clearRevision('deduct'); setDeductId(''); toast('索赔扣款已登记'); }} />}
     {moveDraft && state && <PrepaymentMoveDialog kind={moveDraft.kind} purchaseId={moveDraft.purchaseId} state={state} busy={busy} inFlight={inFlight} allowed={moveDraft.kind === 'refund' ? canPay && canConfirm : canConfirm} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('move'); setMoveDraft(null); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'move')} onDone={() => { clearRevision('move'); const k = moveDraft.kind; setMoveDraft(null); toast(k === 'refund' ? '剩余预付退款已登记' : '剩余预付已转抵'); }} />}
     {advanceId && state && settlementById.get(advanceId) && <AdvanceRequestDialog settlement={settlementById.get(advanceId)!} state={state} busy={busy} inFlight={inFlight} allowed={canRequest} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('advance'); setAdvanceId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'advance')} onDone={r => { clearRevision('advance'); setAdvanceId(''); setView('requests'); open(String(r.id)); toast('不等票付款申请已提交，等待主管审批'); }} />}
-    {backfillId && state && planById.get(backfillId) && <BackfillDialog plan={planById.get(backfillId)!} state={state} busy={busy} inFlight={inFlight} allowed={canPay} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('backfill'); setBackfillId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'backfill')} onDone={r => { clearRevision('backfill'); setBackfillId(''); setView('payments'); open(String(r.id)); toast('历史付款已补登'); }} />}
+    {backfillId && state && planById.get(backfillId) && <BackfillDialog plan={planById.get(backfillId)!} state={state} busy={busy} inFlight={inFlight} allowed={backfillAllowed} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('backfill'); setBackfillId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'backfill')} onDone={r => { clearRevision('backfill'); setBackfillId(''); setView('payments'); open(String(r.id)); toast('历史付款已补登'); }} />}
     {planLinkId && state && paymentById.get(planLinkId) && <PlanLinkDialog payment={paymentById.get(planLinkId)!} state={state} busy={busy} inFlight={inFlight} allowed={canBill} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('planLink'); setPlanLinkId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'planLink')} onDone={() => { clearRevision('planLink'); setPlanLinkId(''); toast('旧付款已对应到付款计划'); }} />}
     <Dialog open={!!unlinkPlanId} onClose={() => { if (!inFlight) { clearRevision('unlinkPlan'); setUnlinkPlanId(''); setFailure(''); } }} title={uiText('取消计划对应')} description={uiText('付款与计划解除后，计划重新显示为待付。')} footer={<><Button disabled={inFlight} onClick={() => { clearRevision('unlinkPlan'); setUnlinkPlanId(''); setFailure(''); }}>{uiText('取消')}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canBill} onClick={() => { const id = unlinkPlanId; void execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: id, planId: null } }, () => { clearRevision('unlinkPlan'); setUnlinkPlanId(''); toast('已取消与付款计划的对应'); }, undefined, undefined, 'unlinkPlan'); }}>{uiText('确认取消')}</Button></>}>
       {failure && <Banner tone="bad" title={uiText('未能完成')}>{renderFailure()}</Banner>}

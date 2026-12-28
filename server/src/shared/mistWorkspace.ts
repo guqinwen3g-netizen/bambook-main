@@ -1170,7 +1170,26 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(p.patch?.domain!==undefined&&p.patch.domain!==developmentDomain(dev.values))throw new MistCommandError('PRECONDITION','已有开发案不能改变业务域，请另建案');
       const v=values({...dev.values,domain:developmentDomain(dev.values),...p.patch},true);
       if(developmentInitiator(v)!==developmentInitiator(dev.values))throw new MistCommandError('PRECONDITION','已立项开发案不能改变发起方，请另建案');
+      const prevSourceProductId=(dev.values.sourceProductId||'').trim();
+      const nextSourceProductId=p.patch?.sourceProductId===undefined?prevSourceProductId:String(p.patch.sourceProductId??'').trim();
+      if(nextSourceProductId!==prevSourceProductId){
+        if(prevSourceProductId)throw new MistCommandError('PRECONDITION','已立项开发案的来源产品档案不可替换');
+        bindDevelopmentProduct(state,v,undefined,context);
+      }
+      if(v.kind!=='new'&&!v.sourceDevId)throw new MistCommandError('VALIDATION','请选择来源开发案');
+      if(v.sourceDevId===dev.id)throw new MistCommandError('VALIDATION','来源开发案不能指向当前开发案本身');
+      if(v.sourceVersionId){const source=find(state.versions,v.sourceVersionId,'来源版本');if(source.devId!==v.sourceDevId)throw new MistCommandError('VALIDATION','来源版本不属于准确来源开发案');}
+      if(v.sourceDevId&&developmentDomain(find(state.devs,v.sourceDevId,'来源开发案').values)!==developmentDomain(v))throw new MistCommandError('VALIDATION','来源开发案业务域不同，请分别创建开发案');
       const customer=developmentCustomer(state,v);assertRequester(state,v);
+      const hasDevBillingActivity=Boolean(
+        dev.billing?.request
+        ||(dev.billing?.charges||[]).some(c=>!c.voided)
+        ||(state.invoices||[]).some(i=>i.devId===dev.id&&!i.voidedAt),
+      );
+      if(hasDevBillingActivity){
+        if(!v.charged)throw new MistCommandError('PRECONDITION','该开发案已有收费记录、开票申请或开发发票，不能取消收费标记');
+        if((customer?.id||'')!==(dev.customerId||''))throw new MistCommandError('PRECONDITION','该开发案已有收费记录、开票申请或开发发票，不能变更客户归属');
+      }
       if(customer&&customer.id!==dev.customerId&&(state.market?.relations||[]).some(r=>r.customerId===customer.id&&r.status==='archived'))throw new MistCommandError('PRECONDITION','客户已停用，不能改挂至已停用客户');
       if(developmentDomain(v)!==developmentDomain(dev.values))throw new MistCommandError('PRECONDITION','已有开发案不能改变业务域，请另建案');
       {const added=v.factories.filter(f=>!dev.values.factories.includes(f));if(added.length)assertDevelopmentFactories(state,added,developmentDomain(v)==='fabric',context);}

@@ -221,7 +221,7 @@ export function mistImportHeaderKey(kind: MistImportKind, header: string): strin
 }
 
 type Command = { type: string; payload: any };
-type Ctx = { members?: MistMemberDirectoryEntry[]; actorId?: string };
+type Ctx = { members?: MistMemberDirectoryEntry[]; actorId?: string; can?: (permission: string) => boolean };
 type Market = { suppliers: Array<{ id: string; code: string; name: string }> };
 
 export const text = (row: MistImportRow, key: string) => String(row[key] ?? '').trim();
@@ -289,6 +289,9 @@ export function mistImportRowCommand(kind: MistImportKind, row: MistImportRow, c
   const supplierText = text(row, 'supplier');
   let supplierId = '';
   if (supplierText) {
+    if (typeof ctx.can === 'function' && !ctx.can('suppliers:read')) {
+      throw new MistCommandError('FORBIDDEN', '导入关联供应商需要供应商查看权限', 403);
+    }
     const lower = supplierText.toLowerCase();
     let hit = market.suppliers.find(s => s.code.toLowerCase() === lower);
     if (!hit) {

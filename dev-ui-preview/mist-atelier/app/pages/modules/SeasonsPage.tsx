@@ -10,6 +10,7 @@ import { marketBusinessDate, type MarketLead, type MarketSeason, type MarketShow
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
+import { View } from '../../../../../types';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec } from './ModuleWorkbench';
 /** 记跟进时默认一周后再跟进（营业日）。 */
 const nextFollowUpDefault = () => new Date(Date.parse(marketBusinessDate(businessNow()) + 'T00:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
@@ -105,6 +106,31 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   const day = marketBusinessDate(businessNow());
   const m = state?.market, seasons = m?.seasons || [], trends = m?.trends || [], shows = m?.shows || [], leads = m?.leads || [];
   const can = session.hasPermission('seasons:write'), canCrm = session.hasPermission('relations:write'), canMarketing = session.hasPermission('marketing:write'), canReviewReports = session.hasPermission('reports:admin'), canReadOrders = session.hasPermission('orders:read'), locked = saving || !!pending;
+  const canOpenQuotations = session.canAccessView?.(View.Quotations) !== false;
+  const canOpenProducts = session.canAccessView?.(View.Products) !== false;
+  const canOpenCrm = session.canAccessView?.(View.CRM) !== false;
+  const canOpenOrders = canReadOrders && session.canAccessView?.(View.Orders) !== false;
+  const sessionRef = React.useRef(session);
+  sessionRef.current = session;
+  const dialogPermRef = React.useRef<'seasons' | 'review' | 'convert' | null>(null);
+  const openDialog = React.useCallback((spec: ModuleEditorSpec, perm: 'seasons' | 'review' | 'convert') => {
+    dialogPermRef.current = perm;
+    setDialog(spec);
+  }, [setDialog]);
+  const closeDialog = React.useCallback(() => {
+    dialogPermRef.current = null;
+    setDialog(null);
+  }, [setDialog]);
+  React.useEffect(() => {
+    if (!dialog || saving) return;
+    const perm = dialogPermRef.current;
+    const allowed = perm === 'convert'
+      ? (canCrm && canMarketing)
+      : perm === 'review'
+        ? (can && canReviewReports && canReadOrders)
+        : can;
+    if (!allowed) closeDialog();
+  }, [dialog, saving, can, canCrm, canMarketing, canReviewReports, canReadOrders, closeDialog]);
   const seasonName = (id: string) => { const s = seasons.find(x => x.id === id); return s ? s.code : uiText('未关联季节'); };
   const seasonOptions = [{ value: '', label: uiText('未关联季节') }, ...seasons.map(s => ({ value: s.id, label: `${s.code} · ${s.name}` }))];
   const switchTab = (t: Tab) => { setPicked(null); setDrawer(false); go('seasons', undefined, { section: t }); };
@@ -122,7 +148,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
       { key: 'status', label: '状态', type: 'select', options: (['Planning', 'Active', 'Closed'] as const).map(v => ({ value: v, label: SEASON_STATUS[v].label })) },
       { key: 'note', label: '备注', type: 'textarea' },
       ...slots.flatMap(i => [{ key: `m${i}`, label: `里程碑 ${i + 1}` }, { key: `d${i}`, label: `日期 ${i + 1}`, type: 'date' as const }])],
-    submit: v => { const milestones = slots.flatMap(i => { const label = String(v[`m${i}`] ?? '').trim(), date = String(v[`d${i}`] ?? '').trim(); if (!label && !date) return []; if (!label || !date) throw new Error(`里程碑 ${i + 1} 须同时填写名称与日期`); return [{ label, date }]; });
+    submit: v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); const milestones = slots.flatMap(i => { const label = String(v[`m${i}`] ?? '').trim(), date = String(v[`d${i}`] ?? '').trim(); if (!label && !date) return []; if (!label || !date) throw new Error(`里程碑 ${i + 1} 须同时填写名称与日期`); return [{ label, date }]; });
       return runWithLock({ type: 'market.season.save', payload: { id: s?.id, input: { code: String(v.code ?? ''), name: String(v.name ?? ''), startDate: String(v.startDate ?? ''), endDate: String(v.endDate ?? ''), status: String(v.status) as MarketSeason['status'], milestones, note: String(v.note ?? ''), fileIds: s?.fileIds || [] } } }, snap); },
   }; };
   const fabricProducts = (m?.products || []).filter(p => p.category === 'fabric');
@@ -134,7 +160,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     fields: [{ key: 'name', label: '趋势名称', required: true }, { key: 'type', label: '类别', type: 'select', options: (Object.keys(TREND_TYPE) as MarketTrend['type'][]).map(k => ({ value: k, label: TREND_TYPE[k] })) },
       { key: 'seasonId', label: '季节', type: 'select', required: true, options: seasonOptions.slice(1) }, { key: 'source', label: '来源依据', required: true },
       { key: 'note', label: '观察内容', type: 'textarea' }, ...pickable.map(p => ({ key: `p:${p.id}`, label: `${p.sku} · ${p.name}`, type: 'checkbox' as const }))],
-    submit: v => { const productIds = pickable.filter(p => v[`p:${p.id}`] === true).map(p => p.id);
+    submit: v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); const productIds = pickable.filter(p => v[`p:${p.id}`] === true).map(p => p.id);
       return runWithLock({ type: 'market.trend.save', payload: { id: t?.id, input: { name: String(v.name ?? ''), type: String(v.type) as MarketTrend['type'], seasonId: String(v.seasonId ?? ''), source: String(v.source ?? ''), productIds, note: String(v.note ?? ''), fileIds: t?.fileIds || [] } } }, snap); },
   }; };
   const showSpec = (x?: MarketShow): ModuleEditorSpec => {
@@ -145,7 +171,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     fields: [{ key: 'name', label: '展会名称', required: true }, { key: 'location', label: '地点', required: true }, { key: 'seasonId', label: '季节', type: 'select', options: seasonOptions },
       { key: 'startDate', label: '开始日期', type: 'date', required: true }, { key: 'endDate', label: '结束日期', type: 'date', required: true }, { key: 'booth', label: '展位' }, { key: 'attendees', label: '参与人' },
       { key: 'cost', label: '费用', required: true, hint: '最多两位小数' }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true, required: true }, { key: 'status', label: '状态', type: 'select', options: (Object.keys(SHOW_STATUS) as MarketShow['status'][]).map(k => ({ value: k, label: SHOW_STATUS[k].label })) }, { key: 'note', label: '备注', type: 'textarea' }],
-    submit: v => runWithLock({ type: 'market.show.save', payload: { id: x?.id, input: { name: String(v.name ?? ''), location: String(v.location ?? ''), seasonId: String(v.seasonId ?? ''), startDate: String(v.startDate ?? ''), endDate: String(v.endDate ?? ''), booth: String(v.booth ?? ''), attendees: String(v.attendees ?? ''), cost: String(v.cost ?? ''), currency: String(v.currency ?? '').toUpperCase(), status: String(v.status) as MarketShow['status'], note: String(v.note ?? ''), fileIds: x?.fileIds || [] } } }, snap),
+    submit: v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); return runWithLock({ type: 'market.show.save', payload: { id: x?.id, input: { name: String(v.name ?? ''), location: String(v.location ?? ''), seasonId: String(v.seasonId ?? ''), startDate: String(v.startDate ?? ''), endDate: String(v.endDate ?? ''), booth: String(v.booth ?? ''), attendees: String(v.attendees ?? ''), cost: String(v.cost ?? ''), currency: String(v.currency ?? '').toUpperCase(), status: String(v.status) as MarketShow['status'], note: String(v.note ?? ''), fileIds: x?.fileIds || [] } } }, snap); },
   }; };
   const leadSpec = (show: MarketShow, l?: MarketLead): ModuleEditorSpec => {
     const snap = revLock.capture();
@@ -154,7 +180,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     initialValues: l ? { name: l.name, company: l.company, email: l.email, phone: l.phone, demand: l.demand, followUpDate: l.followUpDate, estimatedValue: l.estimatedValue, currency: l.currency, note: l.note } : { name: '', company: '', email: '', phone: '', demand: '', followUpDate: '', estimatedValue: '0', currency: show.currency, note: '' },
     fields: [{ key: 'name', label: '联系人', required: true }, { key: 'company', label: '公司', required: true }, { key: 'email', label: '邮箱' }, { key: 'phone', label: '电话' }, { key: 'demand', label: '采购需求', type: 'textarea', required: true },
       { key: 'followUpDate', label: '下次跟进日期', type: 'date' }, { key: 'estimatedValue', label: '预计金额', required: true }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true, required: true }, { key: 'note', label: '跟进说明', type: 'textarea' }],
-    submit: v => runWithLock({ type: 'market.showLead.save', payload: { id: l?.id, input: { name: String(v.name ?? ''), company: String(v.company ?? ''), email: String(v.email ?? ''), phone: String(v.phone ?? ''), demand: String(v.demand ?? ''), customerId: l?.customerId || '', followUpDate: String(v.followUpDate ?? ''), estimatedValue: String(v.estimatedValue ?? ''), actualValue: l?.actualValue || '0', currency: String(v.currency ?? '').toUpperCase(), note: String(v.note ?? ''), source: 'show', parentId: show.id, fileIds: l?.fileIds || [] } } }, snap),
+    submit: v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); return runWithLock({ type: 'market.showLead.save', payload: { id: l?.id, input: { name: String(v.name ?? ''), company: String(v.company ?? ''), email: String(v.email ?? ''), phone: String(v.phone ?? ''), demand: String(v.demand ?? ''), customerId: l?.customerId || '', followUpDate: String(v.followUpDate ?? ''), estimatedValue: String(v.estimatedValue ?? ''), actualValue: l?.actualValue || '0', currency: String(v.currency ?? '').toUpperCase(), note: String(v.note ?? ''), source: 'show', parentId: show.id, fileIds: l?.fileIds || [] } } }, snap); },
   }; };
   const convertSpec = (l: MarketLead): ModuleEditorSpec => {
     const same = state?.customers.find(c => c.name.trim().toLowerCase() === l.company.trim().toLowerCase());
@@ -164,7 +190,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
       fields: [{ key: 'customerId', label: '客户', type: 'select', options: [...(same ? [] : [{ value: '', label: `新建客户：${l.company}` }]), ...(state?.customers || []).map(c => ({ value: c.id, label: `${c.name} · ${c.code}` }))] },
         { key: 'withOpportunity', label: '同时建立商机', type: 'checkbox' }, { key: 'title', label: '商机名称' }, { key: 'domain', label: '业务板块', type: 'select', options: [{ value: 'garment', label: '成衣' }, { value: 'fabric', label: '面料' }] },
         { key: 'amount', label: '预计金额' }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true }, { key: 'expectedDate', label: '预计成交日', type: 'date' }],
-      submit: async v => { const opp = v.withOpportunity ? { title: String(v.title ?? '').trim(), domain: String(v.domain) as 'garment' | 'fabric', amount: String(v.amount ?? ''), currency: String(v.currency ?? '').toUpperCase(), expectedDate: String(v.expectedDate ?? '') } : null;
+      submit: async v => { if (!sessionRef.current.hasPermission('relations:write') || !sessionRef.current.hasPermission('marketing:write')) throw new Error('当前账号没有线索转入 CRM 权限'); const opp = v.withOpportunity ? { title: String(v.title ?? '').trim(), domain: String(v.domain) as 'garment' | 'fabric', amount: String(v.amount ?? ''), currency: String(v.currency ?? '').toUpperCase(), expectedDate: String(v.expectedDate ?? '') } : null;
         if (opp && (!opp.title || !opp.expectedDate)) throw new Error('建立商机须填写商机名称与预计成交日');
         try {
           await runWithLock({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: String(v.customerId ?? '') || undefined, opportunity: opp } }, snap);
@@ -176,7 +202,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
           throw err;
         } } };
   };
-  const progressSpec = (l: MarketLead, next: 'Following' | 'Lost'): ModuleEditorSpec => { const snap = revLock.capture(); return { title: next === 'Lost' ? `标记 ${l.name} 已流失` : `记录 ${l.name} 跟进`, submitLabel: '保存', initialValues: { note: '', followUpDate: next === 'Lost' ? '' : nextFollowUpDefault() }, fields: [{ key: 'note', label: next === 'Lost' ? '流失原因' : '跟进内容', type: 'textarea', required: true }, ...(next === 'Lost' ? [] : [{ key: 'followUpDate', label: '下次跟进', type: 'date' as const, required: true }])], submit: v => runWithLock({ type: 'market.showLead.transition', payload: { id: l.id, status: next, note: String(v.note ?? ''), ...(next === 'Lost' ? {} : { followUpDate: String(v.followUpDate ?? '') }) } }, snap) }; };
+  const progressSpec = (l: MarketLead, next: 'Following' | 'Lost'): ModuleEditorSpec => { const snap = revLock.capture(); return { title: next === 'Lost' ? `标记 ${l.name} 已流失` : `记录 ${l.name} 跟进`, submitLabel: '保存', initialValues: { note: '', followUpDate: next === 'Lost' ? '' : nextFollowUpDefault() }, fields: [{ key: 'note', label: next === 'Lost' ? '流失原因' : '跟进内容', type: 'textarea', required: true }, ...(next === 'Lost' ? [] : [{ key: 'followUpDate', label: '下次跟进', type: 'date' as const, required: true }])], submit: v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); return runWithLock({ type: 'market.showLead.transition', payload: { id: l.id, status: next, note: String(v.note ?? ''), ...(next === 'Lost' ? {} : { followUpDate: String(v.followUpDate ?? '') }) } }, snap); } }; };
 
   const seasonRows = [...seasons].sort((a, b) => ({ Active: 0, Planning: 1, Closed: 2 })[a.status] - ({ Active: 0, Planning: 1, Closed: 2 })[b.status] || a.startDate.localeCompare(b.startDate));
   const trendRows = [...trends].sort((a, b) => seasonName(a.seasonId).localeCompare(seasonName(b.seasonId)) || a.type.localeCompare(b.type));
@@ -219,12 +245,12 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     { key: 'leads', header: '线索 / 转化', width: '96px', align: 'right', render: x => { const ls = showLeads(x); return <span className="mist-num">{ls.length} / {ls.filter(l => l.status === 'Converted').length}</span>; } },
     { key: 'status', header: '状态', width: '84px', render: x => <Pill tone={SHOW_STATUS[x.status].tone}>{uiText(SHOW_STATUS[x.status].label)}</Pill> },
   ];
-  const detail = tab === 'seasons' ? (selSeason && <SeasonDetail s={selSeason} workspaceId={workspace?.id ?? ''} state={state} day={day} can={can} canReviewReports={canReviewReports} canReadOrders={canReadOrders} locked={locked} onEdit={() => setDialog(seasonSpec(selSeason))} onReview={() => { const snap = revLock.capture(); setDialog({ title: selSeason.review ? `更新 ${selSeason.name} 回顾` : `生成 ${selSeason.name} 回顾`, submitLabel: selSeason.review ? '更新回顾' : '生成回顾', description: selSeason.review ? `将替换 ${selSeason.review.at.slice(0, 10)} 的回顾快照。` : undefined, fields: [], initialValues: {}, submit: () => runWithLock({ type: 'market.season.review', payload: { id: selSeason.id } }, snap) }); }} onOpen={(view, id, extra) => go(view, id, extra)} onTab={(t, id) => { go('seasons', id, { section: t }); setPicked(id); }} attachments={attachments('season', selSeason, !can)} history={history(selSeason.id)} />)
-    : tab === 'trends' ? (selTrend && <TrendDetail t={selTrend} state={state} season={seasonName(selTrend.seasonId)} can={can} locked={locked} onEdit={() => setDialog(trendSpec(selTrend))} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments('trend', selTrend, !can)} history={history(selTrend.id)} />)
-    : (selShow && <ShowDetail x={selShow} workspaceId={workspace?.id ?? ''} leads={showLeads(selShow)} day={day} season={seasonName(selShow.seasonId)} can={can} canCrm={canCrm} canMarketing={canMarketing} locked={locked} onEdit={() => setDialog(showSpec(selShow))} onLead={l => setDialog(leadSpec(selShow, l))} onConvert={l => setDialog(convertSpec(l))} onProgress={(l, n) => setDialog(progressSpec(l, n))} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments('show', selShow, !can)} history={history(selShow.id)} />);
+  const detail = tab === 'seasons' ? (selSeason && <SeasonDetail s={selSeason} workspaceId={workspace?.id ?? ''} state={state} day={day} can={can} canReviewReports={canReviewReports} canReadOrders={canReadOrders} canOpenOrders={canOpenOrders} canOpenQuotations={canOpenQuotations} locked={locked} onEdit={() => openDialog(seasonSpec(selSeason), 'seasons')} onReview={() => { const snap = revLock.capture(); openDialog({ title: selSeason.review ? `更新 ${selSeason.name} 回顾` : `生成 ${selSeason.name} 回顾`, submitLabel: selSeason.review ? '更新回顾' : '生成回顾', description: selSeason.review ? `将替换 ${selSeason.review.at.slice(0, 10)} 的回顾快照。` : undefined, fields: [], initialValues: {}, submit: () => { if (!sessionRef.current.hasPermission('seasons:write') || !sessionRef.current.hasPermission('reports:admin') || !sessionRef.current.hasPermission('orders:read')) throw new Error('当前账号没有生成季节回顾权限'); return runWithLock({ type: 'market.season.review', payload: { id: selSeason.id } }, snap); } }, 'review'); }} onOpen={(view, id, extra) => go(view, id, extra)} onTab={(t, id) => { go('seasons', id, { section: t }); setPicked(id); }} attachments={attachments('season', selSeason, !can)} history={history(selSeason.id)} />)
+    : tab === 'trends' ? (selTrend && <TrendDetail t={selTrend} state={state} season={seasonName(selTrend.seasonId)} can={can} canOpenProducts={canOpenProducts} canOpenCrm={canOpenCrm} locked={locked} onEdit={() => openDialog(trendSpec(selTrend), 'seasons')} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments('trend', selTrend, !can)} history={history(selTrend.id)} />)
+    : (selShow && <ShowDetail x={selShow} workspaceId={workspace?.id ?? ''} leads={showLeads(selShow)} day={day} season={seasonName(selShow.seasonId)} can={can} canCrm={canCrm} canMarketing={canMarketing} canOpenCrm={canOpenCrm} locked={locked} onEdit={() => openDialog(showSpec(selShow), 'seasons')} onLead={l => openDialog(leadSpec(selShow, l), 'seasons')} onConvert={l => openDialog(convertSpec(l), 'convert')} onProgress={(l, n) => openDialog(progressSpec(l, n), 'seasons')} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments('show', selShow, !can)} history={history(selShow.id)} />);
   // mar49：未被引用的季节、趋势、展会可作废（服务端校验引用）。
   const voidTarget = tab === 'seasons' ? selSeason && { kind: 'season' as const, id: selSeason.id, name: selSeason.name } : tab === 'trends' ? selTrend && { kind: 'trend' as const, id: selTrend.id, name: selTrend.name } : selShow && { kind: 'show' as const, id: selShow.id, name: selShow.name };
-  const voidBar = can && voidTarget ? <div className="mist-row mist-module-actions"><Button variant="quiet" disabled={locked} onClick={() => { const snap = revLock.capture(); setDialog({ title: `作废 ${voidTarget.name}`, submitLabel: '作废此条', submitVariant: 'danger', fields: [{ key: 'reason', label: '作废原因（录入错误等）', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: async v => { await runWithLock({ type: 'market.season.void', payload: { kind: voidTarget.kind, id: voidTarget.id, reason: String(v.reason || '') } }, snap); if (scope.isCurrent() && revLock.isCurrent(snap.scope, snap.epoch)) { setPicked(null); setDrawer(false); go('seasons', undefined, { section: tab }); } } }); }}>{uiText('作废此条')}</Button></div> : null;
+  const voidBar = can && voidTarget ? <div className="mist-row mist-module-actions"><Button variant="quiet" disabled={locked} onClick={() => { const snap = revLock.capture(); openDialog({ title: `作废 ${voidTarget.name}`, submitLabel: '作废此条', submitVariant: 'danger', fields: [{ key: 'reason', label: '作废原因（录入错误等）', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: async v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); await runWithLock({ type: 'market.season.void', payload: { kind: voidTarget.kind, id: voidTarget.id, reason: String(v.reason || '') } }, snap); if (scope.isCurrent() && revLock.isCurrent(snap.scope, snap.epoch)) { setPicked(null); setDrawer(false); go('seasons', undefined, { section: tab }); } } }, 'seasons'); }}>{uiText('作废此条')}</Button></div> : null;
   const placeholder = <EmptyState icon={tab === 'seasons' ? CalendarRange : tab === 'trends' ? Sparkles : Tent} title={uiText(tab === 'seasons' ? '季节详情' : tab === 'trends' ? '趋势详情' : '展会与线索')} description={uiText(tab === 'seasons' ? '从时间线或列表选择一个季节，查看里程碑与本季业务。' : tab === 'trends' ? '选择一条趋势，查看关联面料与客户。' : '选择一个展会，查看线索并转入 CRM。')} compact />;
   const exportRows = () => tab === 'seasons' ? downloadModuleCsv('季节.csv', ['编码', '名称', '开始', '结束', '状态', '订单', '开发', '数字档案', '订单金额（原币）'], seasonRows.map(s => { const b = seasonBusiness(state, s); return [s.code, s.name, s.startDate, s.endDate, SEASON_STATUS[s.status].label, b.orders.length, b.devs.length, b.products.length, b.amounts.map(([c, v]) => `${c} ${v}`).join(' / ')]; }))
     : tab === 'trends' ? downloadModuleCsv('趋势.csv', ['趋势', '类别', '季节', '来源', '关联档案', '关联客户'], trendRows.map(t => [t.name, TREND_TYPE[t.type], seasonName(t.seasonId), t.source, t.productIds.map(id => m?.products.find(p => p.id === id)?.sku).join('、'), trendCustomers(state, t).map(c => c.name).join('、')]))
@@ -237,11 +263,11 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
       facts: [{ label: '关联面料档案', value: ui`${selTrend.productIds.length} 个` }, { label: '关联客户', value: ui`${trendCustomers(state, selTrend).length} 个` }] }} />
     : selShow ? (() => { const ls = showLeads(selShow); return <PreviewSummary openLabel="打开展会与线索" onOpen={() => full.open(selShow.id)} data={{ code: seasonName(selShow.seasonId), status: <Pill tone={SHOW_STATUS[selShow.status].tone}>{uiText(SHOW_STATUS[selShow.status].label)}</Pill>, title: selShow.name, description: `${selShow.location}${selShow.booth ? ' · ' + selShow.booth : ''}`,
       facts: [{ label: '日期', value: `${selShow.startDate} — ${selShow.endDate}` }, { label: '费用', value: `${selShow.currency} ${selShow.cost}` }, { label: '线索', value: ui`${ls.length} 条` }, { label: '已转入 CRM', value: ui`${ls.filter(l => l.status === 'Converted').length} 条` }] }} />; })() : null;
-  if (full.active && detail) return <ListDetailPage backLabel="季节性与趋势" onBack={full.back} after={<ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />}>{detail}{voidBar}</ListDetailPage>;
+  if (full.active && detail) return <ListDetailPage backLabel="季节性与趋势" onBack={full.back} after={<ModuleEditorDialog spec={dialog} onClose={closeDialog} />}>{detail}{voidBar}</ListDetailPage>;
   const createLabel = tab === 'seasons' ? '新建季节' : tab === 'trends' ? '记录趋势' : '新建展会';
   return <MistPage>
     <PageHeader eyebrow={uiText("客户与市场 · 季节与趋势")} title={uiText("季节性与趋势")}
-      actions={<><Button icon={Download} disabled={!state} data-ai-guide="seasons.export" data-ai-guide-label={uiText("导出")} onClick={exportRows}>{uiText("导出")}</Button>{can && <Button variant="primary" icon={Plus} disabled={!state || locked} data-ai-guide="seasons.create" data-ai-guide-label={uiText(createLabel)} onClick={() => setDialog(tab === 'seasons' ? seasonSpec() : tab === 'trends' ? trendSpec() : showSpec())}>{uiText(createLabel)}</Button>}</>} />
+      actions={<><Button icon={Download} disabled={!state} data-ai-guide="seasons.export" data-ai-guide-label={uiText("导出")} onClick={exportRows}>{uiText("导出")}</Button>{can && <Button variant="primary" icon={Plus} disabled={!state || locked} data-ai-guide="seasons.create" data-ai-guide-label={uiText(createLabel)} onClick={() => openDialog(tab === 'seasons' ? seasonSpec() : tab === 'trends' ? trendSpec() : showSpec(), 'seasons')}>{uiText(createLabel)}</Button>}</>} />
     {!can && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有季节与趋势写权限。")}</Banner></div>}
     {error && <FailureNotice title={"数据未加载"} detail={error} retry={() => void refresh()} />}
     <Tabs<Tab> value={tab} onChange={switchTab} options={[{ value: 'seasons', label: '季节', count: state ? seasons.length : undefined, guideKey: 'seasons.tab.seasons', guideLabel: uiText('季节') }, { value: 'trends', label: '趋势', count: state ? trends.length : undefined, guideKey: 'seasons.tab.trends', guideLabel: uiText('趋势') }, { value: 'shows', label: '展会与线索', count: state ? shows.length : undefined, guideKey: 'seasons.tab.shows', guideLabel: uiText('展会与线索') }]} />
@@ -252,11 +278,11 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
         : tab === 'trends' ? <DataTable ariaLabel={uiText("趋势列表")} loading={loading} rows={pagedTrendRows} rowKey={t => t.id} selectedKey={selTrend?.id} density="comfy" onRowClick={t => pick(t.id)} columns={trendCols} empty={<EmptyState icon={Sparkles} title={uiText("还没有趋势记录")} />} footer={paginationFooter} />
         : <DataTable ariaLabel={uiText("展会列表")} loading={loading} rows={pagedShowRows} rowKey={x => x.id} selectedKey={selShow?.id} density="comfy" onRowClick={x => pick(x.id)} columns={showCols} empty={<EmptyState icon={Tent} title={uiText("还没有展会")} />} footer={paginationFooter} />}</Card>}
       detail={detail ? <>{detail}{voidBar}</> : placeholder} summary={summary} />}
-    <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={dialog} onClose={closeDialog} />
   </MistPage>;
 }
 
-function SeasonDetail({ s, workspaceId, state, day, can, canReviewReports, canReadOrders, locked, onEdit, onReview, onOpen, onTab, attachments, history }: { s: MarketSeason; workspaceId: string; state: MistState | null; day: string; can: boolean; canReviewReports: boolean; canReadOrders: boolean; locked: boolean; onEdit: () => void; onReview: () => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; onTab: (t: Tab, id: string) => void; attachments: React.ReactNode; history: React.ReactNode }) {
+function SeasonDetail({ s, workspaceId, state, day, can, canReviewReports, canReadOrders, canOpenOrders, canOpenQuotations, locked, onEdit, onReview, onOpen, onTab, attachments, history }: { s: MarketSeason; workspaceId: string; state: MistState | null; day: string; can: boolean; canReviewReports: boolean; canReadOrders: boolean; canOpenOrders: boolean; canOpenQuotations: boolean; locked: boolean; onEdit: () => void; onReview: () => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; onTab: (t: Tab, id: string) => void; attachments: React.ReactNode; history: React.ReactNode }) {
   const b = seasonBusiness(state, s), left = daysBetween(day, s.endDate), toStart = daysBetween(day, s.startDate);
   const ordersPagination = useTablePagination(b.orders.length, `${workspaceId}\0orders\0${s.id}`, 6);
   const pagedOrders = b.orders.slice(ordersPagination.start, ordersPagination.end);
@@ -278,12 +304,12 @@ function SeasonDetail({ s, workspaceId, state, day, can, canReviewReports, canRe
       <div className="mist-col" style={{ gap: 12 }} data-season-business>
         {!!b.orders.length && <div className="mist-col" style={{ gap: 0 }} data-season-orders>
           <span className="mist-note" style={{ paddingBottom: 4 }}>{uiText("订单")} · {b.orders.length}</span>
-          {pagedOrders.map(o => <div key={o.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono preserve>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.customer} · {uiText(o.state)}</span>{canReadOrders && <Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button>}</div>)}
+          {pagedOrders.map(o => <div key={o.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono preserve>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.customer} · {uiText(o.state)}</span>{canOpenOrders && <Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button>}</div>)}
           {ordersPagination.pages > 1 && <div className="mist-row" style={{ paddingTop: 8 }}><Pagination page={ordersPagination.page} pages={ordersPagination.pages} onChange={ordersPagination.setPage} /></div>}
         </div>}
         {!!b.quotations.length && <div className="mist-col" style={{ gap: 0 }} data-season-quotations>
           <span className="mist-note" style={{ paddingBottom: 4 }}>{uiText("报价")} · {b.quotations.length}</span>
-          {pagedQuotations.map(q => <div key={q.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("报价")}</Pill><Mono preserve>{q.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted mist-num">{q.currency} {q.total}</span><Button variant="quiet" onClick={() => onOpen('quotations', q.id)}>{uiText("打开")}</Button></div>)}
+          {pagedQuotations.map(q => <div key={q.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("报价")}</Pill><Mono preserve>{q.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted mist-num">{q.currency} {q.total}</span>{canOpenQuotations && <Button variant="quiet" onClick={() => onOpen('quotations', q.id)}>{uiText("打开")}</Button>}</div>)}
           {quotesPagination.pages > 1 && <div className="mist-row" style={{ paddingTop: 8 }}><Pagination page={quotesPagination.page} pages={quotesPagination.pages} onChange={quotesPagination.setPage} /></div>}
         </div>}
       </div>
@@ -298,21 +324,21 @@ function SeasonDetail({ s, workspaceId, state, day, can, canReviewReports, canRe
   </DetailBody>;
 }
 
-function TrendDetail({ t, state, season, can, locked, onEdit, onOpen, attachments, history }: { t: MarketTrend; state: MistState | null; season: string; can: boolean; locked: boolean; onEdit: () => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode }) {
+function TrendDetail({ t, state, season, can, canOpenProducts, canOpenCrm, locked, onEdit, onOpen, attachments, history }: { t: MarketTrend; state: MistState | null; season: string; can: boolean; canOpenProducts: boolean; canOpenCrm: boolean; locked: boolean; onEdit: () => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode }) {
   const products = t.productIds.map(id => state?.market.products.find(p => p.id === id)).filter(Boolean) as NonNullable<MistState['market']['products'][number]>[];
   const customers = trendCustomers(state, t);
   return <DetailBody data-trend-detail={t.id} heading={<div><span className="mist-muted">{uiText(TREND_TYPE[t.type])} · {season}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{t.name}</div></div>}>
     <ActionBar busy={locked} actions={[{ label: '编辑趋势', icon: Pencil, onClick: onEdit, reason: !can ? '没有季节写权限' : false }]} />
     <Facts items={[{ label: '来源依据', value: t.source }, { label: '季节', value: season }]} />
     {t.note && <p className="mist-sub">{t.note}</p>}
-    <DetailBlock title={ui`关联面料档案 · ${products.length}`}>{products.length ? <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{products.map(p => <Button key={p.id} variant="quiet" onClick={() => onOpen('products', p.id)}><Mono preserve>{p.sku}</Mono> {p.name}</Button>)}</div> : <span className="mist-muted">{uiText("未关联面料档案。")}</span>}</DetailBlock>
-    <DetailBlock title={ui`关联客户 · ${customers.length}`}>{customers.length ? <div className="mist-col" style={{ gap: 0 }} data-trend-customers>{customers.map(c => <div key={c.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><span style={{ flex: 1, minWidth: 0 }}>{c.name}<small className="mist-cell-sub">{uiText("报价 ")}{c.codes.join('、')}</small></span><Button variant="quiet" onClick={() => onOpen('crm', c.id, { customerId: c.id })}>{uiText("客户业务")}</Button></div>)}</div> : <span className="mist-muted">{uiText("还没有客户的报价引用这些面料。")}</span>}</DetailBlock>
+    <DetailBlock title={ui`关联面料档案 · ${products.length}`}>{products.length ? <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{products.map(p => canOpenProducts ? <Button key={p.id} variant="quiet" onClick={() => onOpen('products', p.id)}><Mono preserve>{p.sku}</Mono> {p.name}</Button> : <Pill key={p.id} tone="neutral"><Mono preserve>{p.sku}</Mono> {p.name}</Pill>)}</div> : <span className="mist-muted">{uiText("未关联面料档案。")}</span>}</DetailBlock>
+    <DetailBlock title={ui`关联客户 · ${customers.length}`}>{customers.length ? <div className="mist-col" style={{ gap: 0 }} data-trend-customers>{customers.map(c => <div key={c.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><span style={{ flex: 1, minWidth: 0 }}>{c.name}<small className="mist-cell-sub">{uiText("报价 ")}{c.codes.join('、')}</small></span>{canOpenCrm && <Button variant="quiet" onClick={() => onOpen('crm', c.id, { customerId: c.id })}>{uiText("客户业务")}</Button>}</div>)}</div> : <span className="mist-muted">{uiText("还没有客户的报价引用这些面料。")}</span>}</DetailBlock>
     <DetailBlock title={uiText("附件")}>{attachments}</DetailBlock>
     <DetailBlock title={uiText("处理记录")}>{history}</DetailBlock>
   </DetailBody>;
 }
 
-function ShowDetail({ x, workspaceId, leads, day, season, can, canCrm, canMarketing, locked, onEdit, onLead, onConvert, onProgress, onOpen, attachments, history }: { x: MarketShow; workspaceId: string; leads: MarketLead[]; day: string; season: string; can: boolean; canCrm: boolean; canMarketing: boolean; locked: boolean; onEdit: () => void; onLead: (l?: MarketLead) => void; onConvert: (l: MarketLead) => void; onProgress: (l: MarketLead, n: 'Following' | 'Lost') => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode }) {
+function ShowDetail({ x, workspaceId, leads, day, season, can, canCrm, canMarketing, canOpenCrm, locked, onEdit, onLead, onConvert, onProgress, onOpen, attachments, history }: { x: MarketShow; workspaceId: string; leads: MarketLead[]; day: string; season: string; can: boolean; canCrm: boolean; canMarketing: boolean; canOpenCrm: boolean; locked: boolean; onEdit: () => void; onLead: (l?: MarketLead) => void; onConvert: (l: MarketLead) => void; onProgress: (l: MarketLead, n: 'Following' | 'Lost') => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode }) {
   const converted = leads.filter(l => l.status === 'Converted').length, overdue = leads.filter(l => l.status !== 'Converted' && l.status !== 'Lost' && l.followUpDate && l.followUpDate < day).length;
   const writeReason = !can ? '没有季节写权限' : false, convertReason = !canCrm ? '没有客户关系写权限' : !canMarketing ? '需要营销写权限' : false;
   const order: Record<MarketLead['status'], number> = { New: 0, Following: 1, Contacted: 1, Qualified: 1, Converted: 2, Lost: 3 };
@@ -335,7 +361,7 @@ function ShowDetail({ x, workspaceId, leads, day, season, can, canCrm, canMarket
           {open && can && <Button variant="quiet" icon={UserX} disabled={locked} onClick={() => onProgress(l, 'Lost')}>{uiText("已流失")}</Button>}
           {open && can && <Button variant="quiet" disabled={locked} onClick={() => onLead(l)}>{uiText("编辑")}</Button>}
           {l.status === 'Lost' && can && <Button variant="quiet" icon={Flag} disabled={locked} onClick={() => onProgress(l, 'Following')}>{uiText("恢复跟进")}</Button>}
-          {l.status === 'Converted' && <Button variant="quiet" onClick={() => onOpen('crm', l.customerId, { customerId: l.customerId })}>{uiText("客户业务")}{uiText(l.opportunityId ? ' · 商机' : '')}</Button>}
+          {l.status === 'Converted' && canOpenCrm && <Button variant="quiet" onClick={() => onOpen('crm', l.customerId, { customerId: l.customerId })}>{uiText("客户业务")}{uiText(l.opportunityId ? ' · 商机' : '')}</Button>}
         </div>
         {l.note && <small className="mist-note" style={{ whiteSpace: 'pre-line' }}>{l.note}</small>}
         {!!l.followUps?.length && <div className="mist-col" style={{ gap: 2 }} data-lead-followups>{l.followUps.map((f, i) => <small key={i} className="mist-note">{f.actor} · {businessWhen(f.at)} · {uiText(LEAD_STATUS[f.status as MarketLead['status']]?.label || f.status)}{f.note ? ' · ' + f.note : ''}</small>)}</div>}

@@ -175,7 +175,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
     return Object.keys(picked).length ? picked : defaultReceiptsFor(currentState, purchaseId);
   };
   const pendingRecovery = usePayableDialogPending();
-  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && open && initialSnapshot !== null && submitDraftSnapshot(draft) !== initialSnapshot });
+  const unsaved = useUnsavedGuard({ dirty: canSettle && !pendingRecovery && open && initialSnapshot !== null && submitDraftSnapshot(draft) !== initialSnapshot });
   React.useEffect(() => {
     if (open) {
       const purchaseId = lockedPurchaseId || '';
@@ -220,6 +220,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
   const stageBalance = state && po ? fabricStageBalance(state, po.id) : null;
   const autoOverLoss = stageBalance?.lossCost && stageBalance.lossCost.overAmount > 0 && !priorSettlements.some(row => (row.state === 'pending' || row.state === 'confirmed') && row.disputes.some(d => d.overLoss)) ? stageBalance : null;
   const submit = () => {
+    if (!canSettle) return;
     if (!po) return setLocal('请选择合同。');
     if(blocked)return setLocal(blocked);
     if (closable && !chosen.length && !final) return setLocal('实收已全部结算；供应商不再交货时请勾选最终结算。');
@@ -251,7 +252,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
           {!rows.length && <span className="mist-note">{uiText("这张合同还没有实际收货记录；先在采购详情登记收货。")}</span>}
           {settleableRows.length > 0 && !chosen.length && !closing && <span className="mist-note">{uiText("请勾选本次要结算的实际收货记录。")}</span>}</div>
       </FieldGroup>}
-      {po && (() => { const all = state ? state.fulfillment.receipts.filter(r => r.purchaseId === po.id && !r.reversed) : [], noReplace = all.reduce((n, r) => n + receiptReturnedQuantity(r, 'noReplace'), 0), open = all.reduce((n, r) => n + r.rejected - receiptReturnedQuantity(r), 0), u = uiUnit(po.unit); return noReplace > 0 || open > 0 ? <Banner tone={open > 0 ? 'warn' : undefined} title={uiText("拒收与退换")}>{noReplace > 0 ? ui`供应商已确认不再补发 ${Math.round(noReplace * 10000) / 10000} ${u}；如本合同不再交货，可勾选最终结算。`.replace(/  +/g, ' ').replace(/ ([.;；。])/g, '$1') : ''}{open > 0 ? ui`还有 ${Math.round(open * 10000) / 10000} ${u} 拒收未登记退换，请先在采购详情登记供应商补发或不再补发。`.replace(/  +/g, ' ').replace(/ ([.;；。])/g, '$1') : ''}</Banner> : null; })()}
+      {po && (() => { const all = state ? state.fulfillment.receipts.filter(r => r.purchaseId === po.id && !r.reversed) : [], noReplaceUnits = all.reduce((n, r) => n + Math.round(receiptReturnedQuantity(r, 'noReplace') * 10000), 0), openUnits = all.reduce((n, r) => n + Math.round(r.rejected * 10000) - Math.round(receiptReturnedQuantity(r) * 10000), 0), u = uiUnit(po.unit); return noReplaceUnits > 0 || openUnits > 0 ? <Banner tone={openUnits > 0 ? 'warn' : undefined} title={uiText("拒收与退换")}>{noReplaceUnits > 0 ? ui`供应商已确认不再补发 ${noReplaceUnits / 10000} ${u}；如本合同不再交货，可勾选最终结算。`.replace(/  +/g, ' ').replace(/ ([.;；。])/g, '$1') : ''}{openUnits > 0 ? ui`还有 ${openUnits / 10000} ${u} 拒收未登记退换，请先在采购详情登记供应商补发或不再补发。`.replace(/  +/g, ' ').replace(/ ([.;；。])/g, '$1') : ''}</Banner> : null; })()}
       {po && closable && !chosen.length && !(state?.fulfillment.receipts || []).some(r => r.purchaseId === po.id && !r.reversed && receiptReturnedQuantity(r, 'noReplace') > 0) && <Banner title={uiText('实收已全部结算')} preserveText>{ui`已结算 ${settledQty} / ${po.quantity} ${uiUnit(po.unit)}。供应商不再交货时，勾选最终结算并写明依据，按已结算数量结案；剩余预付由财务退款或转抵。`.replace(/  +/g, ' ').replace(/ ([.;；。])/g, '$1')}</Banner>}
       {po && <Facts items={[{label:'本次实收',value:fmtQty(qty,po.unit)},{label:'结算金额',value:money(amount/100,po.currency)}]}/>}
       {po && <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><Checkbox checked={final} disabled={busy||!canSettle||automaticFinal||!!blocked} onChange={v => setDraft({ ...draft, final: v })} label={uiText("最终结算")} />{automaticFinal && <span className="mist-note">{uiText("已覆盖合同全部数量，本次自动作为最终结算")}</span>}</div>}
@@ -284,7 +285,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const confirmSnapshot = stableJson({ applied, adjust, note, deduction, deductionFiles, decisions, sig: signature?.svg || '' });
   const pendingRecovery = usePayableDialogPending();
-  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && !!st && initialSnapshot !== null && confirmSnapshot !== initialSnapshot });
+  const unsaved = useUnsavedGuard({ dirty: canConfirm && !pendingRecovery && !!st && initialSnapshot !== null && confirmSnapshot !== initialSnapshot });
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const message = st ? (local || failure) : '';
   React.useEffect(() => {
@@ -321,6 +322,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
     changeDeduction(String(Math.min(st.disputes.reduce((sum, row) => sum + (next[row.id]?.decision === 'adopted' ? (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)) : 0), 0), gross) / 100));
   };
   const submit = () => {
+    if (!canConfirm) return;
     if (undecided) return setLocal(`还有 ${undecided} 笔争议未作决定：逐笔选择采纳扣款，或不采纳并写明理由。`);
     if (st.disputes.some(row => decisions[row.id]?.decision === 'declined' && !decisions[row.id]!.reason.trim())) return setLocal('不采纳的争议须写明理由。');
     if (deducted > 0 && !allowanceSupported) return setLocal('请更新服务后再确认价款折让');

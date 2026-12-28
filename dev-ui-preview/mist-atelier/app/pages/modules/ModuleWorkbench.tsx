@@ -188,11 +188,12 @@ export function ModuleWorkbench<T extends {id:string}>({title,eyebrow,descriptio
   const workspace=useMistWorkspace(),toast=useToast(),{route,go}=useNav(),compact=useCompactLayout();
   const presentedError=React.useContext(MistPresentedErrorContext);
   const hasSnapshot=!!workspace.state;
-  const [query,setQuery]=React.useState(''),[selected,setSelected]=React.useState<string|null>(route.id||null),[editor,setEditor]=React.useState<ModuleEditorSpec|null>(null),[failure,setFailure]=React.useState(''),[acting,setActing]=React.useState(false);
+  const [query,setQuery]=React.useState(''),[selected,setSelected]=React.useState<string|null>(route.id||null),[editor,setEditor]=React.useState<ModuleEditorSpec|null>(null),[editorOrigin,setEditorOrigin]=React.useState<'create'|'edit'|'action'|null>(null),[failure,setFailure]=React.useState(''),[acting,setActing]=React.useState(false);
+  const closeEditor=React.useCallback(()=>{setEditor(null);setEditorOrigin(null);},[]);
   const actionLock=React.useRef(false);
   React.useEffect(()=>{setSelected(route.id||null);setFailure('');},[route.id]);
   const routeContext=JSON.stringify(route);
-  React.useEffect(()=>{setEditor(null);},[routeContext]);
+  React.useEffect(()=>{closeEditor();},[routeContext,closeEditor]);
   const selectionKey=route.id??selected;
   const active=React.useRef(true),currentContext=React.useRef(routeContext),currentSelection=React.useRef(selectionKey);
   currentContext.current=routeContext;currentSelection.current=selectionKey;
@@ -207,7 +208,15 @@ export function ModuleWorkbench<T extends {id:string}>({title,eyebrow,descriptio
   const locked=acting||workspace.saving||!!workspace.pending||!!workspace.pendingCreate||!hasSnapshot||workspace.loading;
   const act=async(action:ModuleRowAction<T>,row:T)=>{if(locked||actionLock.current)return;const origin=routeContext,rowId=getKey(row);actionLock.current=true;setActing(true);setFailure('');try{await action.run(row);}catch(problem){if(active.current&&currentContext.current===origin&&currentSelection.current===rowId)setFailure(problem instanceof Error?problem.message:'操作未完成');}finally{actionLock.current=false;if(active.current)setActing(false);}};
   const editSpec=current?edit?.(current):undefined;
-  const controls=current&&(editSpec||rowActions.length)?<div className="mist-row mist-module-actions">{editSpec&&<Button icon={Edit3} disabled={locked} onClick={()=>setEditor(editSpec)}>{uiText("编辑")}</Button>}{rowActions.map((a,index)=>{const label=typeof a.label==='function'?a.label(current):a.label;const disabled=!!a.disabled?.(current);const reason=disabled?a.disabledReason?.(current):undefined;const aiSensitive=a.sensitive===true?'true':a.sensitive===false?'false':undefined;return <Button key={index} disabled={locked||disabled} title={reason?uiText(reason):undefined} data-ai-sensitive={aiSensitive} onClick={()=>{if(a.confirmTitle){setEditor({title:a.confirmTitle(current),submitLabel:uiText(label),fields:[],initialValues:{},submit:async()=>{await a.run(current);}});return;}void act(a,current);}}>{uiText(label)}</Button>;})}</div>:null;
+  const hasCreate=Boolean(create);
+  const hasEditSpec=Boolean(editSpec);
+  const hasRowActions=rowActions.length>0;
+  React.useEffect(()=>{
+    if(!editor||workspace.saving)return;
+    const allowed=editorOrigin==='create'?hasCreate:editorOrigin==='edit'?hasEditSpec:editorOrigin==='action'?hasRowActions:true;
+    if(!allowed)closeEditor();
+  },[editor,editorOrigin,workspace.saving,hasCreate,hasEditSpec,hasRowActions,closeEditor]);
+  const controls=current&&(editSpec||rowActions.length)?<div className="mist-row mist-module-actions">{editSpec&&<Button icon={Edit3} disabled={locked} onClick={()=>{setEditorOrigin('edit');setEditor(editSpec);}}>{uiText("编辑")}</Button>}{rowActions.map((a,index)=>{const label=typeof a.label==='function'?a.label(current):a.label;const disabled=!!a.disabled?.(current);const reason=disabled?a.disabledReason?.(current):undefined;const aiSensitive=a.sensitive===true?'true':a.sensitive===false?'false':undefined;return <Button key={index} disabled={locked||disabled} title={reason?uiText(reason):undefined} data-ai-sensitive={aiSensitive} onClick={()=>{if(a.confirmTitle){setEditorOrigin('action');setEditor({title:a.confirmTitle(current),submitLabel:uiText(label),fields:[],initialValues:{},submit:async()=>{await a.run(current);}});return;}void act(a,current);}}>{uiText(label)}</Button>;})}</div>:null;
   const recordDetail=!hasSnapshot?<EmptyState title={uiText(workspace.error?'读取失败':'正在读取记录')} compact/>:current?detail?.(current):<EmptyState title={uiText(workspace.loading?'正在读取记录':selectionKey?'未找到这条记录':'选择一条记录')} compact />;
   const body=<div className="mist-col" data-module-detail>{controls}{recordDetail}</div>;
   const previewSummary=preview&&current&&summary?summary(current):null;
@@ -217,23 +226,23 @@ export function ModuleWorkbench<T extends {id:string}>({title,eyebrow,descriptio
   const openFullDetail=()=>{if(current){const {view,id,...target}=route;go(view,getKey(current),{...target,detail:'full'});}};
   const publicCode=current?Object.entries(current).find(([key,value])=>['code','number','sku'].includes(key)&&typeof value==='string'&&value.trim())?.[1]:undefined;
   const publicName=current?Object.entries(current).find(([key,value])=>['name','title'].includes(key)&&typeof value==='string'&&value.trim())?.[1]:undefined;
-  if(editor&&editor.fields.length>3)return <ModuleEditorPage spec={editor} onClose={()=>setEditor(null)} />;
+  if(editor&&editor.fields.length>3)return <ModuleEditorPage spec={editor} onClose={closeEditor} />;
   if(fullDetail)return <MistPage>
     <BackLink onClick={returnToList}>{ui`返回${uiText(title)}`}</BackLink>
     <PageHeader description={publicName?<span>{String(publicName)}</span>:undefined} eyebrow={publicCode?<Mono preserve>{String(publicCode)}</Mono>:uiText(eyebrow)} title={uiText(title+'详情')} actions={controls}/>
     {failure&&!workspace.error?.startsWith(failure)&&<FailureNotice title={"操作未完成"} detail={failure} />}
     {showWorkspaceError&&workspace.error&&workspace.error!==presentedError&&<FailureNotice title="读取失败" detail={workspace.error} retry={()=>void workspace.refresh()} retryLabel="重新读取" />}
     {detailSurface==='sections'&&current?<div className="mist-col" data-module-detail data-detail-surface="sections">{recordDetail}</div>:<Card><div className="mist-card-body mist-col" data-module-detail>{recordDetail}</div></Card>}
-    <ModuleEditorDialog spec={editor} onClose={()=>setEditor(null)}/>
+    <ModuleEditorDialog spec={editor} onClose={closeEditor}/>
   </MistPage>;
-  return <MistPage><PageHeader  eyebrow={uiText(eyebrow)} title={uiText(title)} actions={<>{headerActions}{exportRows&&<Button icon={Download} disabled={locked||!filtered.length} onClick={()=>exportRows(filtered)}>{uiText("导出")}</Button>}{create&&<Button variant="primary" icon={Plus} disabled={locked} onClick={()=>setEditor(create)}>{uiText("新建")}</Button>}</>} />
+  return <MistPage><PageHeader  eyebrow={uiText(eyebrow)} title={uiText(title)} actions={<>{headerActions}{exportRows&&<Button icon={Download} disabled={locked||!filtered.length} onClick={()=>exportRows(filtered)}>{uiText("导出")}</Button>}{create&&<Button variant="primary" icon={Plus} disabled={locked} onClick={()=>{setEditorOrigin('create');setEditor(create);}}>{uiText("新建")}</Button>}</>} />
     {failure&&!workspace.error?.startsWith(failure)&&<FailureNotice title={"操作未完成"} detail={failure} />}
     {showWorkspaceError&&workspace.error&&workspace.error!==presentedError&&<FailureNotice title="读取失败" detail={workspace.error} retry={()=>void workspace.refresh()} retryLabel="重新读取" />}
     {hasSnapshot?(()=>{const showPreview=!!preview&&!compact&&!!selectionKey;return <>{tabs}<Toolbar right={toolbar}><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索'+title)} />{filters}</Toolbar>
-    <section className={showPreview?'mist-split':'mist-grid'} data-preview-summary={showPreview?'':undefined}><Card className={showPreview?undefined:'mist-col-12'}><DataTable loading={workspace.loading} rows={filtered.slice(start,end)} columns={columns} rowKey={getKey} selectedKey={selectionKey} onRowClick={r=>{setSelected(getKey(r));const {view,id,detail:detailMode,...target}=route;if(preview&&!compact)go(view,getKey(r),target,{keepScroll:true});else go(view,getKey(r),target);}} ariaLabel={uiText(title)} empty={<EmptyState title={uiText(filtering?'没有匹配的记录':'还没有'+title+(title.endsWith('记录')?'':'记录'))} action={filtering?<Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>:create?<Button disabled={locked} onClick={()=>setEditor(create)}>{uiText("新建")}</Button>:undefined} />} footer={<div className="mist-row"><span className="mist-note">{filtered.length}{uiText(" 条记录")}</span><span className="mist-spacer"/><Pagination page={visiblePage} pages={pages} onChange={setPage}/></div>} /></Card>
+    <section className={showPreview?'mist-split':'mist-grid'} data-preview-summary={showPreview?'':undefined}><Card className={showPreview?undefined:'mist-col-12'}><DataTable loading={workspace.loading} rows={filtered.slice(start,end)} columns={columns} rowKey={getKey} selectedKey={selectionKey} onRowClick={r=>{setSelected(getKey(r));const {view,id,detail:detailMode,...target}=route;if(preview&&!compact)go(view,getKey(r),target,{keepScroll:true});else go(view,getKey(r),target);}} ariaLabel={uiText(title)} empty={<EmptyState title={uiText(filtering?'没有匹配的记录':'还没有'+title+(title.endsWith('记录')?'':'记录'))} action={filtering?<Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>:create?<Button disabled={locked} onClick={()=>{setEditorOrigin('create');setEditor(create);}}>{uiText("新建")}</Button>:undefined} />} footer={<div className="mist-row"><span className="mist-note">{filtered.length}{uiText(" 条记录")}</span><span className="mist-spacer"/><Pagination page={visiblePage} pages={pages} onChange={setPage}/></div>} /></Card>
       {showPreview&&<Card as="aside" className="mist-preview" aria-label={uiText("记录预览")}>{current&&previewSummary?<PreviewSummary data={previewSummary} actions={controls} openLabel={openLabel} onOpen={openFullDetail} data-module-detail=""/>
       :<div className="mist-preview-b">{body}{current&&<Button variant="primary" block iconRight={ArrowRight} onClick={openFullDetail}>{uiText(openLabel)}</Button>}</div>}</Card>}</section></>;})():<EmptyState title={uiText(workspace.error?'读取失败':'正在读取记录')} compact/>}
-    <ModuleEditorDialog spec={editor} onClose={()=>setEditor(null)} />
+    <ModuleEditorDialog spec={editor} onClose={closeEditor} />
   </MistPage>;
 }
 const FORMULA_INJECTION_PREFIX = /^\s*[=+\-@\t\r]/;
