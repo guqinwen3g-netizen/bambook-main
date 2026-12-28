@@ -1,7 +1,15 @@
 import english from './en-US.json';
 import { reviewedEnglish } from './en-US-reviewed';
 
-export type EnglishPattern = { expression: RegExp; value: string; slots: number[]; anchor?: string };
+export type EnglishPattern = {
+  expression: RegExp;
+  value: string;
+  slots: number[];
+  anchor?: string;
+  literals?: string[];
+  prefix?: string;
+  suffix?: string;
+};
 export type EnglishBundle = { catalogue: Record<string, string>; patterns: EnglishPattern[] };
 
 let compiled: EnglishBundle | null = null;
@@ -142,17 +150,25 @@ export function getEnglishBundle(): EnglishBundle {
   if (compiled) return compiled;
   const catalogue: Record<string, string> = Object.assign(Object.create(null), english, reviewedEnglish);
   const patterns: EnglishPattern[] = Object.entries(catalogue)
-    .filter(([key]) => /\{\d+\}/.test(key) && !TEMPLATE_ONLY_PATTERN_KEYS.has(key))
+    .filter(([key]) => /\{\d+\}/.test(key) && !/\{\d+\}\{\d+\}/.test(key) && !TEMPLATE_ONLY_PATTERN_KEYS.has(key))
     .sort(([a], [b]) => b.replace(/\{\d+\}/g, '').length - a.replace(/\{\d+\}/g, '').length)
     .map(([key, value]) => {
       const slots: number[] = [];
+      const literals: string[] = [];
       let anchor = '';
-      const expression = key.split(/(\{\d+\})/).map(part => {
+      const parts = key.split(/(\{\d+\})/);
+      const prefix = parts[0] && !/^\{\d+\}$/.test(parts[0]) ? parts[0] : '';
+      const lastPart = parts[parts.length - 1];
+      const suffix = lastPart && !/^\{\d+\}$/.test(lastPart) ? lastPart : '';
+      const expression = parts.map(part => {
         if (/^\{\d+\}$/.test(part)) { slots.push(Number(part.slice(1, -1))); return '([\\s\\S]*?)'; }
-        if (part.length > anchor.length) anchor = part;
+        if (part.length > 0) {
+          literals.push(part);
+          if (part.length > anchor.length) anchor = part;
+        }
         return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       }).join('');
-      return { expression: new RegExp('^' + expression + '$'), value, slots, anchor };
+      return { expression: new RegExp('^' + expression + '$'), value, slots, anchor, literals, prefix, suffix };
     });
   compiled = { catalogue, patterns };
   return compiled;

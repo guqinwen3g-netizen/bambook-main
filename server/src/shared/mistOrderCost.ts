@@ -191,8 +191,14 @@ function orderBases(root: MistState, orderIds: string[]) {
 }
 
 function allocate(root: MistState, p: OrderCostCommand & { type: 'cost.expense.register' } extends { payload: infer P } ? P : never, totalMinor: number, basis: AllocationBasis) {
-  if (p.orderIds !== undefined && (!Array.isArray(p.orderIds) || p.orderIds.some(id => typeof id !== 'string' || !id.trim()))) fail('订单列表格式无效');
-  if (p.manual !== undefined && (!Array.isArray(p.manual) || p.manual.some(m => !isRecord(m) || typeof m.orderId !== 'string' || !m.orderId.trim()))) fail('手工分摊明细格式无效');
+  if (p.orderIds !== undefined) {
+    if (!Array.isArray(p.orderIds) || p.orderIds.some(id => typeof id !== 'string' || !id.trim())) fail('订单列表格式无效');
+    if (p.orderIds.length > 100) fail('单笔费用最多分摊至 100 张订单');
+  }
+  if (p.manual !== undefined) {
+    if (!Array.isArray(p.manual) || p.manual.some(m => !isRecord(m) || typeof m.orderId !== 'string' || !m.orderId.trim())) fail('手工分摊明细格式无效');
+    if (p.manual.length > 200) fail('手工分摊明细最多 200 条');
+  }
   const bases = p.scope === 'shipment' ? shipmentOrderBases(root, String(p.shipmentId || '')).rows : orderBases(root, [...new Set(p.orderIds || [])]);
   if (!bases.length) fail(p.scope === 'shipment' ? '这票出运没有订单明细' : '请至少选择一个订单');
   if (p.scope === 'orders' && (basis === 'volume' || basis === 'weight')) fail('按订单登记时不能按体积或毛重分摊，请改按出运登记');

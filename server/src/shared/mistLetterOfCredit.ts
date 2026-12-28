@@ -186,8 +186,9 @@ export function lcPresentationSourceProblem(
 }
 
 function orderSet(root: Root, raw: unknown, currency: string) {
-  if (!Array.isArray(raw) || !raw.length) fail('请选择信用证对应的订单');
-  const ids = [...new Set((raw as unknown[]).map(String))], orders = ids.map(id => root.orders.find(o => o.id === id) || fail('订单不存在', 'NOT_FOUND'));
+  const rawList: unknown[] = Array.isArray(raw) && raw.length ? raw : fail('请选择信用证对应的订单');
+  if (rawList.length > 100) fail('单张信用证最多关联 100 张订单');
+  const ids = [...new Set(rawList.map(String))], orders = ids.map(id => root.orders.find(o => o.id === id) || fail('订单不存在', 'NOT_FOUND'));
   if (new Set(orders.map(o => o.customerId)).size > 1) fail('一张信用证只能对应同一客户的订单');
   for (const o of orders) {
     if (o.governance?.contract?.kind === 'internal') fail(`内部订单 ${o.code} 不能登记对外信用证`, 'PRECONDITION');
@@ -210,6 +211,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       if (p.input !== undefined && !isRecord(p.input)) fail('信用证资料格式无效');
       const i = (p.input || {}) as LcInput;
       if (i.fileIds !== undefined && !Array.isArray(i.fileIds)) fail('附件列表无效');
+      if (i.fileIds && i.fileIds.length > 100) fail('单次最多关联 100 个附件');
       const lcNo = text(i.lcNo, '信用证号', true, 40).toUpperCase(), issuingBank = text(i.issuingBank, '开证行', true, 200), currency = text(i.currency, '币种', true, 3).toUpperCase();
       if (!/^[A-Z]{3}$/.test(currency)) fail('币种无效');
       if (list.some(l => l.lcNo === lcNo && l.issuingBank.toLowerCase() === issuingBank.toLowerCase())) fail(`信用证 ${lcNo} 已登记`, 'CONFLICT');
@@ -385,11 +387,16 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
     case 'lc.files': {
       const lc = find(root, p.id);
       if (lc.cancelled) fail('已注销的信用证不能追加附件', 'PRECONDITION');
-      const ids = Array.isArray(p.fileIds) ? [...new Set((p.fileIds as unknown[]).map(String))] : fail('附件列表无效');
-      if (lc.fileIds.some(id => !ids.includes(id))) fail('信用证原件与修改书附件只能追加，不能移除', 'PRECONDITION');
-      const added = ids.filter(id => !lc.fileIds.includes(id));
+      const rawFileIds: unknown[] = Array.isArray(p.fileIds) ? p.fileIds : fail('附件列表无效');
+      if (rawFileIds.length > 100) fail('单张信用证最多关联 100 个附件');
+      const ids = [...new Set(rawFileIds.map(String))];
+      const idSet = new Set(ids);
+      const existingSet = new Set(lc.fileIds);
+      if (lc.fileIds.some(id => !idSet.has(id))) fail('信用证原件与修改书附件只能追加，不能移除', 'PRECONDITION');
+      const added = ids.filter(id => !existingSet.has(id));
       if (!added.length) fail('没有新增附件');
-      for (const id of added) if (!root.files.some(f => f.id === id)) fail('附件不存在', 'NOT_FOUND');
+      const knownFileIds = new Set(root.files.map(f => f.id));
+      for (const id of added) if (!knownFileIds.has(id)) fail('附件不存在', 'NOT_FOUND');
       lc.fileIds = ids; event(root, c, lc, `信用证 ${lc.lcNo} 追加附件 ${added.length} 个`);
       return { id: lc.id };
     }

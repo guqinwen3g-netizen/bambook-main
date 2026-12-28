@@ -27,8 +27,12 @@ export const DEFAULT_BAMBOOK_ENDPOINT = getDefaultBambookEndpoint();
 const LOCAL_DATA_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1']);
 const NON_BAMBOOK_DATA_HOSTS = new Set([...LOCAL_DATA_HOSTS, '47.100.99.170', 'hd.jyiba.cn']);
 
+function normalizeHost(hostname: string): string {
+  return hostname.toLowerCase().replace(/^\[|\]$/g, '');
+}
+
 function isLocalDataHost(hostname: string): boolean {
-  return LOCAL_DATA_HOSTS.has(hostname.toLowerCase());
+  return LOCAL_DATA_HOSTS.has(normalizeHost(hostname));
 }
 
 function prependDefaultScheme(raw: string): string {
@@ -53,7 +57,7 @@ export function normalizeDataCenterEndpoint(endpoint?: string): string {
     if (isDevRuntime() && isLocalDataHost(url.hostname)) {
       return `${url.origin}${url.pathname === '/' ? '' : url.pathname}`.replace(/\/$/, '');
     }
-    if (NON_BAMBOOK_DATA_HOSTS.has(url.hostname.toLowerCase())) return getDefaultBambookEndpoint();
+    if (NON_BAMBOOK_DATA_HOSTS.has(normalizeHost(url.hostname))) return getDefaultBambookEndpoint();
     if (url.pathname.toLowerCase().includes('/pdml')) return getDefaultBambookEndpoint();
     if (url.pathname.endsWith('/api')) {
       url.pathname = url.pathname.slice(0, -4) || '/';
@@ -84,7 +88,7 @@ function normalizeExplicitApiBase(apiBase?: string): string {
     if (isDevRuntime() && isLocalDataHost(url.hostname)) {
       return `${url.origin}${url.pathname === '/' ? '' : url.pathname}`.replace(/\/$/, '');
     }
-    if (NON_BAMBOOK_DATA_HOSTS.has(url.hostname.toLowerCase())) return '';
+    if (NON_BAMBOOK_DATA_HOSTS.has(normalizeHost(url.hostname))) return '';
     if (url.pathname.toLowerCase().includes('/pdml')) return '';
     return `${url.origin}${url.pathname === '/' ? '' : url.pathname}`.replace(/\/$/, '');
   } catch {

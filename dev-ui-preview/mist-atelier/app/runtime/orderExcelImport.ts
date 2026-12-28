@@ -185,7 +185,10 @@ const ORDER_KV_HEADER_KEYS = new Set<OrderColumnKey>(['customer', 'poNumber', 's
 
 let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
 async function loadXlsx() {
-  xlsxModulePromise ??= import('xlsx');
+  xlsxModulePromise ??= import('xlsx').catch(err => {
+    xlsxModulePromise = null;
+    throw err;
+  });
   return xlsxModulePromise;
 }
 

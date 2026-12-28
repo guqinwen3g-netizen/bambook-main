@@ -861,7 +861,8 @@ export const qcService = {
     let filename = `QC任务台账_${businessTodayKey()}.xlsx`;
     if (m && m[1]) {
       try {
-        filename = decodeURIComponent(m[1]);
+        const decoded = decodeURIComponent(m[1]).replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, '_').trim();
+        if (decoded && decoded !== '.' && decoded !== '..') filename = decoded;
       } catch {
         // Keep default filename when Content-Disposition has malformed percent-encoding.
       }
@@ -871,9 +872,12 @@ export const qcService = {
     a.href = objectUrl;
     a.download = filename;
     document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    try {
+      a.click();
+    } finally {
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    }
   },
 
   // ── REQ2-04 第三方测试管理 ──

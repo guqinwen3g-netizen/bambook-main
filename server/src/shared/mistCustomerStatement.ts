@@ -130,25 +130,71 @@ export function customerStatementContent(root: MistState, customerId: string, as
   const issuer = root.settings.companyProfile;
   const ctx = buildAsOfStatementContext(root, asOf);
   const invoiceRows = openStatementInvoices(root, c.id, asOf, ctx);
-  const receiptView: MistState = ctx.hasFutureAllocDelta
+  const asOfAssignments = root.orderFunding?.assignments
+    ? root.orderFunding.assignments.flatMap(a => {
+        if (a.history && a.history.length > 0) {
+          let last: typeof a.history[number] | undefined;
+          for (const h of a.history) {
+            if (bizDay(h.at) <= asOf) last = h;
+          }
+          if (!last) return [];
+          return [{ ...a, orderId: last.orderId, amount: last.amount, note: last.note, state: last.state }];
+        }
+        return !a.createdAt || bizDay(a.createdAt) <= asOf ? [a] : [];
+      })
+    : undefined;
+  const asOfExportRebate = root.exportRebate
     ? {
-        ...root,
-        allocations: ctx.effectiveAllocations,
-        receipts: root.receipts.map(r => {
-          const liveAllocated = (root.allocations || [])
-            .filter(a => a.receiptId === r.id)
-            .reduce((n, a) => n + BigInt(mistAllocationReceiptMinor(a)), BigInt(0));
-          const asOfAllocated = ctx.effectiveAllocations
-            .filter(a => a.receiptId === r.id)
-            .reduce((n, a) => n + BigInt(mistAllocationReceiptMinor(a)), BigInt(0));
-          const amountBig = minorBig(r.amount);
-          let remBig = minorBig(r.remaining) + (liveAllocated - asOfAllocated);
-          if (remBig < BigInt(0)) remBig = BigInt(0);
-          if (remBig > amountBig) remBig = amountBig;
-          return remBig === minorBig(r.remaining) ? r : { ...r, remaining: Number(remBig) / 100 };
+        ...root.exportRebate,
+        claims: (root.exportRebate.claims || []).map(cl => !cl.receipts?.length ? cl : {
+          ...cl,
+          receipts: cl.receipts
+            .filter(row => (row.at ? bizDay(row.at) : row.date) <= asOf && (!row.reversed || bizDay(row.reversed.at) > asOf))
+            .map(row => row.reversed && bizDay(row.reversed.at) > asOf ? { ...row, reversed: undefined } : row),
         }),
       }
-    : root;
+    : undefined;
+  const asOfPlatform = root.platform?.claims?.some(cl => cl.coordination?.recoveries?.some(rec => rec.settlements?.some(st => st.kind === 'receipt')))
+    ? {
+        ...root.platform,
+        claims: root.platform.claims.map(cl => !cl.coordination?.recoveries?.length ? cl : {
+          ...cl,
+          coordination: {
+            ...cl.coordination,
+            recoveries: cl.coordination.recoveries.map(rec => !rec.settlements?.length ? rec : {
+              ...rec,
+              settlements: rec.settlements
+                .filter(row => row.kind !== 'receipt' || ((row.at ? bizDay(row.at) : row.date) <= asOf && (!row.reversed || bizDay(row.reversed.at) > asOf)))
+                .map(row => row.kind === 'receipt' && row.reversed && bizDay(row.reversed.at) > asOf ? { ...row, reversed: undefined } : row),
+            }),
+          },
+        }),
+      }
+    : root.platform;
+  const receiptView: MistState = {
+    ...root,
+    ...(ctx.hasFutureAllocDelta
+      ? {
+          allocations: ctx.effectiveAllocations,
+          receipts: root.receipts.map(r => {
+            const liveAllocated = (root.allocations || [])
+              .filter(a => a.receiptId === r.id)
+              .reduce((n, a) => n + BigInt(mistAllocationReceiptMinor(a)), BigInt(0));
+            const asOfAllocated = ctx.effectiveAllocations
+              .filter(a => a.receiptId === r.id)
+              .reduce((n, a) => n + BigInt(mistAllocationReceiptMinor(a)), BigInt(0));
+            const amountBig = minorBig(r.amount);
+            let remBig = minorBig(r.remaining) + (liveAllocated - asOfAllocated);
+            if (remBig < BigInt(0)) remBig = BigInt(0);
+            if (remBig > amountBig) remBig = amountBig;
+            return remBig === minorBig(r.remaining) ? r : { ...r, remaining: Number(remBig) / 100 };
+          }),
+        }
+      : {}),
+    ...(asOfAssignments !== undefined ? { orderFunding: { ...root.orderFunding!, assignments: asOfAssignments } } : {}),
+    ...(asOfExportRebate !== undefined ? { exportRebate: asOfExportRebate } : {}),
+    ...(asOfPlatform !== root.platform ? { platform: asOfPlatform } : {}),
+  };
   const receipts = receiptView.receipts
     .filter(r => minor(r.remaining) > 0 && bizDay(r.date) <= asOf)
     .map(r => ({ ...r, statementAmount: customerReceiptUnappliedMinor(receiptView, r.id, c.id, mistPayerMatchesCustomer(receiptView, c.id, r.payer)) }))

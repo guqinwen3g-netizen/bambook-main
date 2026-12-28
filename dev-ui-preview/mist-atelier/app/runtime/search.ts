@@ -102,7 +102,7 @@ export function rankSearchRecords(records:ReadonlyArray<MistSearchRecord>,query:
  return records.flatMap(r=>{
   const label=(r.label||'').toLowerCase(),hint=(r.hint||'').toLowerCase(),groupText=groupTextFor(r.group),base=`${label} ${hint} ${(r.keywords||'').toLowerCase()} ${r.group.toLowerCase()}`;
   if(!tokens.every(t=>base.includes(t)||matchesGroupToken(groupText,t)))return [];
-  const score=label===q?100:label.startsWith(q)?80:label.includes(q)?60:hint.includes(q)?40:tokens.every(t=>label.includes(t))?50:20;
+  const score=label===q?100:label.startsWith(q)?80:label.includes(q)?60:tokens.every(t=>label.includes(t))?50:hint.includes(q)?40:20;
   return [{...r,score}];
- }).sort((a,b)=>b.score-a.score||a.label.localeCompare(b.label,'zh-CN'));
+ }).sort((a,b)=>b.score-a.score||(a.label||'').localeCompare(b.label||'','zh-CN'));
 }

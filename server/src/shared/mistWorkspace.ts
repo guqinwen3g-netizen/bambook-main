@@ -36,7 +36,7 @@ import type {MistDecisionSignature} from './mistSignatures';
 import {applyPeriodClose,assertClosedPeriodsUntouched,type PeriodClose,type PeriodCloseCommand} from './mistPeriodClose';
 import {devStageHandoverBlocker,devStagePendingHandovers,devStagePlanError,devStagesOf,normalizeDevStagePlan,type DevStage,type DevStageHandover,type DevStagePlan} from './mistDevelopmentStages';
 import {createEmailState,applyEmailCommand,emailCommandPermission,seedEmailExamples,type EmailState,type EmailCommand} from './mistEmail';
-import {createPlatformState,applyPlatformCommand,isCreditApplicationActive,platformCommandPermission,platformCreditAppliedMinor,getRequiredBusinessNumberPlan as platformBusinessNumberPlan,platformBusinessDate,type PlatformState,type PlatformCommand} from './mistPlatform';
+import {createPlatformState,applyPlatformCommand,isCreditApplicationActive,platformCommandPermission,platformCreditAppliedMinor,platformCreditEffectiveAmount,getRequiredBusinessNumberPlan as platformBusinessNumberPlan,platformBusinessDate,type PlatformState,type PlatformCommand} from './mistPlatform';
 import type {MistCreditDocumentIssue} from './mistCreditDocuments';
 import {DEV_NOTICE_TEMPLATE_VERSION,developmentNoticeBlocker,developmentNoticeContent,developmentNoticeFingerprint,developmentNoticeNo,type DevNoticeArtifact,type DevNoticeRecord,type DevNoticeSnapshot} from './mistDevelopmentNotice';
 import {normalizeOrderLineSampleGate,type OrderLineSampleGate} from './mistOrderSampleGate';
@@ -1763,6 +1763,15 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(p.kind==='difference'&&mistInvoiceWriteoffMinor({writeoffs:(i.writeoffs||[]).filter(w=>w.kind==='difference')})+minor>mistMoneyMinor(MIST_WRITEOFF_DIFFERENCE_LIMIT))throw new MistCommandError('PRECONDITION',`单张发票尾差累计不超过 ${MIST_WRITEOFF_DIFFERENCE_LIMIT} ${i.currency}；更大的短收请按坏账或索赔处理`);
       const hasReceiptAllocation = state.allocations.some(a => a.invoiceId === i.id && a.amount > 0 && a.currency === i.currency);
       if (p.kind === 'correction' && !hasReceiptAllocation) throw new MistCommandError('PRECONDITION', '红冲更正须有本票到账核销记录');
+      if (p.kind === 'correction') {
+        const activeCorrection = (i.writeoffs || []).filter(w => !w.reversed && w.kind === 'correction').reduce((sum, w) => sum + mistMoneyMinor(w.amount), 0);
+        const sourceCredits = (state.platform?.credits || [])
+          .filter(n => (n.sourceInvoiceId || state.platform?.claims?.find(a => a.id === n.claimId)?.invoiceId) === i.id)
+          .reduce((sum, n) => sum + mistMoneyMinor(platformCreditEffectiveAmount(n)), 0);
+        if (activeCorrection + sourceCredits + minor > mistMoneyMinor(i.amount)) {
+          throw new MistCommandError('PRECONDITION', '红冲更正与来源发票累计售后贷项合计超出发票金额');
+        }
+      }
       if(p.kind==='badDebt'&&!hasReceiptAllocation&&!state.crm?.followUps.some(f=>!f.voided&&f.link?.kind==='invoice'&&f.link.id===i.id&&f.collection))throw new MistCommandError('PRECONDITION','坏账核销前须有催收记录或已收部分款项');
       const id=context.id();i.writeoffs=[...(i.writeoffs||[]),{id,kind:p.kind,amount,currency:i.currency,reason,at:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{})}];
       recalculate(state);

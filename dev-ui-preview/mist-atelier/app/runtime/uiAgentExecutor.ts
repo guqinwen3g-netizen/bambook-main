@@ -10,7 +10,7 @@ import {
   type UiAgentOverlayStatus,
 } from '../../../../components/mist/AiGuideOverlay';
 import { uiText } from '../../../../services/interfaceLanguage';
-import { businessDate, businessNow } from './businessClock';
+import { businessDate, businessInputValue, businessNow } from './businessClock';
 import { normalizeCompareViewPath } from './viewAliases';
 
 export type AiGuideStep = OverlayAiGuideStep & {
@@ -578,6 +578,14 @@ function monthEndBusinessYmd(parts: { year: number; month: number }, monthOffset
   return formatValidYmd(target.getUTCFullYear(), target.getUTCMonth() + 1, target.getUTCDate());
 }
 
+const EXPLICIT_ISO_TZ_RE = /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+function parseExplicitIsoInstant(trimmed: string): number | null {
+  if (!EXPLICIT_ISO_TZ_RE.test(trimmed)) return null;
+  const ms = Date.parse(trimmed.replace(' ', 'T'));
+  return Number.isFinite(ms) ? ms : null;
+}
+
 /**
  * 将常见中文/英文/斜杠/点号/非补零/相对日期规范化为 HTML `<input type="date">` 要求的 `YYYY-MM-DD`。
  * 相对日期按上海业务日（Asia/Shanghai）解析，避免受浏览器本地时区漂移影响；
@@ -622,6 +630,12 @@ export function normalizeDateInputValue(raw: string, baseDate: Date = businessNo
     const amount = Number(daysOffsetMatch[1]);
     const dir = daysOffsetMatch[2].includes('前') ? -1 : 1;
     return shiftBusinessYmd(baseParts, dir * amount);
+  }
+
+  // 支持显式带时区后缀的 ISO 时间戳（按 Asia/Shanghai 换算业务日，避免跨零点错日）
+  const explicitIsoMs = parseExplicitIsoInstant(trimmed);
+  if (explicitIsoMs !== null) {
+    return businessDate(new Date(explicitIsoMs));
   }
 
   // 支持 2026-1-5、2026/12/25、2026.12.25 及带 ISO/时间后缀的日期串
@@ -736,10 +750,16 @@ export function normalizeMonthInputValue(raw: string): string | null {
 export function normalizeDateTimeLocalInputValue(raw: string, baseDate: Date = businessNow()): string | null {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return null;
+  // 显式带时区后缀的 ISO 时间戳须换算为 Asia/Shanghai（datetime-local 语义与 businessInputValue 一致），不可直接剥离后缀
+  const explicitIsoMs = parseExplicitIsoInstant(trimmed);
+  if (explicitIsoMs !== null) {
+    const converted = businessInputValue(new Date(explicitIsoMs));
+    return converted || null;
+  }
   const splitMatch = /^(.+?)(?:[T\s]+)(\S[\s\S]*)$/.exec(trimmed);
   if (splitMatch) {
     const day = normalizeDateInputValue(splitMatch[1], baseDate);
-    const time = normalizeTimeInputValue(splitMatch[2].replace(/(?:Z|[+-]\d{2}:?\d{2})$/i, '').trim());
+    const time = normalizeTimeInputValue(splitMatch[2].trim());
     if (day && time) return `${day}T${time}`;
   }
   // 支持中文紧贴写法，如「明天下午3点半」「2026年12月25日14:30」

@@ -587,7 +587,9 @@ case'platform.claim.execute':{
  row.state='Executed';
  if(row.goodsId)createClaimReturnReceipt(root,row.goodsId,text(command.payload.warehouseId,'正式退货单仓库'),trimmedCtx);
  if(['Allowance','ReturnRefund'].includes(row.kind)){
-  const previous=p.credits.filter(n=>p.claims.find(a=>a.id===n.claimId)?.invoiceId===claim.invoiceId).reduce((sum,n)=>sum+mistMoneyMinor(platformCreditEffectiveAmount(n)),0);if(previous+mistMoneyMinor(row.amount)>mistMoneyMinor(invoice.amount))fail('案件累计贷项金额超出来源发票金额');
+  const previous=p.credits.filter(n=>(n.sourceInvoiceId||p.claims.find(a=>a.id===n.claimId)?.invoiceId)===claim.invoiceId).reduce((sum,n)=>sum+mistMoneyMinor(platformCreditEffectiveAmount(n)),0);
+  const corrections=(invoice.writeoffs||[]).filter(w=>!w.reversed&&w.kind==='correction').reduce((sum,w)=>sum+mistMoneyMinor(w.amount),0);
+  if(previous+corrections+mistMoneyMinor(row.amount)>mistMoneyMinor(invoice.amount))fail('案件累计贷项与红冲更正合计超出来源发票金额');
   row.creditNoteId=appendCommonCredit(root,claim,row,frozen,trimmedCtx).id;
  }
  completeClaimWork(root,claim.id,'claim-execution:'+row.id);emit(root,trimmedCtx,'claim',claim.id,'批准处置已落为共案贷项来源版本及退回履行记录');return{id:row.id,claimId:claim.id,creditId:row.creditNoteId,goodsId:row.goodsId};

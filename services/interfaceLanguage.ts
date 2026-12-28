@@ -26,8 +26,15 @@ let lastLoadError: unknown = null;
 let bundleVersion = 0;
 const CACHE_MAX_ENTRIES = 2000;
 const MISS_CACHE_MAX_ENTRIES = 4000;
+const MAX_PATTERN_FALLBACK_LENGTH = 512;
 
-type IndexedPattern = { pattern: EnglishPattern; anchor: string };
+type IndexedPattern = {
+  pattern: EnglishPattern;
+  anchor: string;
+  literals: string[];
+  prefix: string;
+  suffix: string;
+};
 
 const listeners = new Set<() => void>();
 const cache = new Map<string, string>();
@@ -58,9 +65,27 @@ function getIndexedPatterns(patterns: EnglishPattern[]): IndexedPattern[] {
     pattern,
     // Mocked bundles without a precomputed anchor fall back to running the regex directly.
     anchor: typeof pattern.anchor === 'string' ? pattern.anchor : '',
+    literals: Array.isArray(pattern.literals) ? pattern.literals : [],
+    prefix: typeof pattern.prefix === 'string' ? pattern.prefix : '',
+    suffix: typeof pattern.suffix === 'string' ? pattern.suffix : '',
   }));
   patternIndexCache.set(patterns, indexed);
   return indexed;
+}
+
+function literalsMatchInOrder(key: string, entry: IndexedPattern): boolean {
+  if (entry.prefix && !key.startsWith(entry.prefix)) return false;
+  if (entry.suffix && !key.endsWith(entry.suffix)) return false;
+  if (entry.anchor && !key.includes(entry.anchor)) return false;
+  const literals = entry.literals;
+  if (literals.length <= 1) return true;
+  let pos = 0;
+  for (let j = 0; j < literals.length; j++) {
+    const idx = key.indexOf(literals[j], pos);
+    if (idx < 0) return false;
+    pos = idx + literals[j].length;
+  }
+  return true;
 }
 
 function isBundleLoadBlocked(): boolean {
@@ -159,10 +184,14 @@ export function uiText<T>(source: T): T {
   }
   if (translated === undefined) {
     if (lruGet(missCache, key) !== undefined) return source;
+    if (key.length > MAX_PATTERN_FALLBACK_LENGTH) {
+      lruSet(missCache, key, true, MISS_CACHE_MAX_ENTRIES);
+      return source;
+    }
     const indexed = getIndexedPatterns(patterns);
     for (let i = 0; i < indexed.length; i++) {
       const entry = indexed[i];
-      if (entry.anchor && !key.includes(entry.anchor)) continue;
+      if (!literalsMatchInOrder(key, entry)) continue;
       const match = entry.pattern.expression.exec(key);
       if (!match) continue;
       const { slots, value } = entry.pattern;

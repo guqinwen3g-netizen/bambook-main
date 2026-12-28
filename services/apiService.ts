@@ -646,15 +646,21 @@ export const requestJson = async <T>(path: string, opts: RequestInit & { endpoin
   const { signal: effectiveSignal, timeoutSignal, cleanup: cleanupTimeout } = createTimeoutSignal(timeoutMs, signal);
   let response: Response;
   let data: any;
+  const mergedHeaders: Record<string, string> = {
+    ...jsonHeaders(),
+    ...jwtAuthHeaders(),
+    ...(headers ? (headers instanceof Headers ? Object.fromEntries(headers.entries()) : Array.isArray(headers) ? Object.fromEntries(headers) : (headers as Record<string, string>)) : {}),
+  };
+  if (typeof FormData !== 'undefined' && init.body instanceof FormData) {
+    for (const key of Object.keys(mergedHeaders)) {
+      if (key.toLowerCase() === 'content-type') delete mergedHeaders[key];
+    }
+  }
   try {
     response = await fetch(buildApiUrl(path, endpoint), {
       ...init,
       signal: effectiveSignal,
-      headers: {
-        ...jsonHeaders(),
-        ...jwtAuthHeaders(),
-        ...(headers || {}),
-      },
+      headers: mergedHeaders,
     });
     try {
       data = response.status === 204 ? {} : await response.json();

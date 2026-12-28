@@ -7232,4 +7232,5 @@ export const reviewedEnglish: Record<string, string> = {
   "已采满 {0}/{1} {2}": "Fully ordered {0}/{1} {2}",
   "已采 {0} · 剩 {1} {2}": "Ordered {0} · left {1} {2}",
   "数量不变": "Quantity unchanged",
+  "{0} 张订单核算数据异常，已跳过展示": "{0} order(s) have invalid costing data and were skipped",
 };

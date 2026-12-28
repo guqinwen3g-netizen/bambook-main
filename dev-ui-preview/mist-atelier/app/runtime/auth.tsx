@@ -495,14 +495,20 @@ export function MistSessionProvider({children}:{children:React.ReactNode}) {
 /** 可选会话：在没有会话上下文的嵌入 / 测试场景返回 null（仅用于展示与默认值，不用于权限判断）。 */
 /** 退出登录后，本机待核对记录里不保留手写签字图像；记录本身保留以便核对原请求，重发时由本人重新签字。 */
 export function dropStoredSignatures(storage: Storage = localStorage) {
-  try {
-    for (let i = storage.length - 1; i >= 0; i--) {
+  let len = 0;
+  try { len = storage.length; } catch { return; }
+  for (let i = len - 1; i >= 0; i--) {
+    try {
       const key = storage.key(i);
       if (!key || !/^bambook\.mist\.(pending|review-pending):/.test(key)) continue;
       const raw = storage.getItem(key); if (!raw || !raw.includes('"signature"')) continue;
-      const value = JSON.parse(raw); if (value && typeof value === 'object' && 'signature' in value) { delete value.signature; storage.setItem(key, JSON.stringify(value)); }
-    }
-  } catch { /* storage unavailable: nothing persisted to clean */ }
+      const value = JSON.parse(raw);
+      if (value && typeof value === 'object' && 'signature' in value) {
+        delete value.signature;
+        storage.setItem(key, JSON.stringify(value));
+      }
+    } catch { /* skip single corrupted entry so remaining signatures are still cleared */ }
+  }
 }
 /** 退出登录后清理本标签页 sessionStorage 里的小竹对话草稿、未确认提交与自动规则草稿，以及 localStorage 里的小竹会话键，避免共享设备残留。 */
 export function clearSessionAssistantDrafts(storage?: Storage) {

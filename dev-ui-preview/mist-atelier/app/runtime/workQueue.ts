@@ -388,14 +388,23 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   // fin63：报表订阅到期，提醒本人生成并发送（降级失去 reports:admin 时排除资金月报与订单毛利）。
   if (me && canRead('reports')) for (const due of dueReportSchedules(state, me, today, can('reports:admin')))
     push({ id: `report-schedule:${due.schedule.id}:${due.period}`, source: 'report', title: ui`发送${REPORT_SCHEDULE_KINDS[due.schedule.kind]}`, meta: due.schedule.to, when: '待发送', urgent: due.due < today, at: due.due, due: due.due, target: { view: 'reports', section: due.schedule.kind } as MistTarget });
-  // mar60：设了提醒的日程，在当天进入提醒窗口后列为待我处理，开始时刻过后自动消失。
+  // mar60：设了提醒的日程，按最大提前分钟数向前看（兼容提前 1 天/跨零点提醒），进入提醒窗口后列为待我处理，开始时刻过后自动消失。
   if (me && options.now && state.calendar) {
     const now = Date.parse(options.now);
-    for (const event of expandRepeats(state.calendar, { rangeEnd: today })) {
-      if (!event.remindMinutes || event.date !== today || !calendarVisibleTo(event, me) || !/^\d{2}:\d{2}$/.test(event.time)) continue;
-      const start = Date.parse(`${event.date}T${event.time}:00+08:00`);
-      if (now < start - event.remindMinutes * 60000 || now > start) continue;
-      push({ id: 'calendar:' + event.id, source: 'calendar', title: event.title, meta: [event.time, event.participants?.length ? ui`${event.participants.length + 1} 人参加` : ''].filter(Boolean).join(' · '), when: '即将开始', urgent: true, at: `${event.date}T${event.time}`, due: event.date, target: { view: 'calendar', section: event.date } as MistTarget, module: 'calendar' });
+    if (Number.isFinite(now)) {
+      const maxRemindMinutes = state.calendar.reduce((max, ev) => {
+        const m = typeof ev.remindMinutes === 'number' && Number.isFinite(ev.remindMinutes) && ev.remindMinutes > 0 ? ev.remindMinutes : 0;
+        return m > max ? m : max;
+      }, 0);
+      const lookaheadDays = Math.min(31, Math.max(1, Math.ceil(maxRemindMinutes / 1440)));
+      const rangeEnd = addDays(today, lookaheadDays);
+      for (const event of expandRepeats(state.calendar, { rangeEnd })) {
+        if (!event.remindMinutes || event.date < today || !calendarVisibleTo(event, me) || !/^\d{2}:\d{2}$/.test(event.time)) continue;
+        const start = Date.parse(`${event.date}T${event.time}:00+08:00`);
+        if (!Number.isFinite(start) || now < start - event.remindMinutes * 60000 || now > start) continue;
+        const timeLabel = event.date === today ? event.time : `${event.date.slice(5)} ${event.time}`;
+        push({ id: 'calendar:' + event.id, source: 'calendar', title: event.title, meta: [timeLabel, event.participants?.length ? ui`${event.participants.length + 1} 人参加` : ''].filter(Boolean).join(' · '), when: '即将开始', urgent: true, at: `${event.date}T${event.time}`, due: event.date, target: { view: 'calendar', section: event.date } as MistTarget, module: 'calendar' });
+      }
     }
   }
   // 每周一起：主管把上周团队周报生成并存档（服务端冻结此刻数据）；存档后自动消失。

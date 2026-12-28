@@ -71,6 +71,7 @@ export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c
     const p = command.payload, order = (root.orders.find(o => o.id === p.orderId) || fail('订单不存在', 'NOT_FOUND')) as Governed;
     const g = eligible(root, order, '订单'), reason = text(p.reason, '拆分原因');
     if (!Array.isArray(p.lines) || !p.lines.length) fail('请选择要移出的条目');
+    if (p.lines.length > 200) fail('单次拆分最多移出 200 个订单条目');
     const own = root.orderLines.filter(l => l.orderId === order.id);
     const picks = p.lines.map(x => { const line = own.find(l => l.id === x.lineId) || fail('条目不属于该订单', 'NOT_FOUND'); const qty = x.qty === undefined ? line.qty : x.qty;
       if (typeof qty !== 'number' || !Number.isFinite(qty) || qty <= 0 || q4(qty) !== qty) fail(`条目「${line.style}」移出数量无效`);

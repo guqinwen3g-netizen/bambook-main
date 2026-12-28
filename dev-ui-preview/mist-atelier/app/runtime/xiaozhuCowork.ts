@@ -85,6 +85,8 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
   const prevScopeRef = React.useRef({ base, enabled });
   const mountedRef = React.useRef(true);
   const [items, setItems] = React.useState<ConversationMeta[]>([]);
+  const itemsRef = React.useRef<ConversationMeta[]>(items);
+  itemsRef.current = items;
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -129,30 +131,35 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
     const capturedEpoch = epochRef.current;
     const capturedOp = Symbol('meta-save');
     latestOpRef.current.set(id, capturedOp);
-    let nextEntry: ConversationMeta | undefined;
-    setItems(list => {
-      const old = list.find(m => m.id === id);
-      const title = change.title === undefined ? old?.title : change.title || undefined;
-      const hidden = (change.hidden ?? old?.hidden) || undefined;
+    const old = itemsRef.current.find(m => m.id === id) ?? serverItemsRef.current.get(id);
+    const title = change.title === undefined ? old?.title : change.title || undefined;
+    const hidden = (change.hidden ?? old?.hidden) || undefined;
+    const nextEntry: ConversationMeta | undefined = title || hidden
+      ? { id, ...(title ? { title } : {}), ...(hidden ? { hidden: true as const } : {}) }
+      : undefined;
+    const applyNext = (list: ConversationMeta[]) => {
       const rest = list.filter(m => m.id !== id);
-      nextEntry = title || hidden ? { id, ...(title ? { title } : {}), ...(hidden ? { hidden: true as const } : {}) } : undefined;
       return nextEntry ? [...rest, nextEntry] : rest;
-    });
+    };
+    itemsRef.current = applyNext(itemsRef.current);
+    setItems(applyNext);
     try {
       await mistApiRequest(capturedBase + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(change) });
-      if (mountedRef.current && liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch) {
+      if (mountedRef.current && liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch && latestOpRef.current.get(id) === capturedOp) {
         if (nextEntry) serverItemsRef.current.set(id, nextEntry);
         else serverItemsRef.current.delete(id);
-        if (latestOpRef.current.get(id) === capturedOp) latestOpRef.current.delete(id);
+        latestOpRef.current.delete(id);
       }
     } catch (e) {
       if (mountedRef.current && liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch && latestOpRef.current.get(id) === capturedOp) {
         latestOpRef.current.delete(id);
         const confirmed = serverItemsRef.current.get(id);
-        setItems(list => {
+        const rollback = (list: ConversationMeta[]) => {
           const rest = list.filter(m => m.id !== id);
           return confirmed ? [...rest, confirmed] : rest;
-        });
+        };
+        itemsRef.current = rollback(itemsRef.current);
+        setItems(rollback);
       }
       throw e;
     }

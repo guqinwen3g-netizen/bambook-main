@@ -201,13 +201,14 @@ export function applyPeriodClose(root: Root, command: PeriodCloseCommand, ctx: M
   if (!ctx.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
   const m = command.payload.month;
   if (typeof m !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) fail('月份格式无效', 'VALIDATION');
+  if (Number(m.slice(0, 4)) < 1970) fail('月份年份不能早于 1970 年', 'VALIDATION');
   const list = root.periodCloses ||= [], today = mistBusinessDate(ctx.now).slice(0, 7), latest = latestClosedMonth(root);
   if (command.type === 'finance.period.close') {
     if (m >= today) fail('只能结已过去的月份');
     if (closedMonths(root).has(m)) fail(`${m} 已结账`);
     if (latest && m < latest) fail(`${latest} 已结账，${m} 随之锁定`);
     // Sequential: once something is closed, the next close is the following month.
-    if (latest) { const [y, mo] = latest.split('-').map(Number), expect = `${mo === 12 ? y + 1 : y}-${String(mo === 12 ? 1 : mo + 1).padStart(2, '0')}`; if (m !== expect) fail(`请按月顺序结账，下一期为 ${expect}`); }
+    if (latest) { const [y, mo] = latest.split('-').map(Number), expect = `${String(mo === 12 ? y + 1 : y).padStart(4, '0')}-${String(mo === 12 ? 1 : mo + 1).padStart(2, '0')}`; if (m !== expect) fail(`请按月顺序结账，下一期为 ${expect}`); }
     const note = typeof command.payload.note === 'string' && command.payload.note.trim() ? command.payload.note.trim().slice(0, 1000) : fail('请填写结账说明（核对结果）', 'VALIDATION');
     list.push({ month: m, closedAt: ctx.now, closedBy: ctx.actorName, note });
     root.events.unshift({ id: ctx.id(), entityType: 'finance', entityId: 'period:' + m, actor: ctx.actorName, at: ctx.now, text: `${m} 结账：${note}`, fileIds: [] });

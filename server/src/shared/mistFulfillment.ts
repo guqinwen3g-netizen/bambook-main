@@ -1549,6 +1549,7 @@ function productionFact(root: MistState, productionId: string): FulfillmentProdu
 function normalizeSizes(value: unknown, total: number, required: boolean, integerOnly = false): FulfillmentSizeQuantity[] {
     const list: any[] = Array.isArray(value) ? value : fail('请登记准确生产尺码与数量');
     if (required && !list.length) fail('请登记准确生产尺码与数量');
+    if (list.length > 200) fail('尺码明细最多 200 项');
     const rows = list.map(row => ({ size: text(row?.size, '尺码', true, 80), quantity: qty(row?.quantity, '尺码数量') }));
     if (integerOnly && rows.some(row => !Number.isSafeInteger(row.quantity))) fail('成衣尺码件数须为正整数');
     if (new Set(rows.map(row => row.size)).size !== rows.length) fail('尺码不得重复');
@@ -2383,6 +2384,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const fact = productionFact(root, t.source.productionId!), sizes = shippingSet||(fact.completion?.sizeQuantities.length ? fact.completion.sizeQuantities : fact.sizes);
                 if (t.domain === 'garment' && !sizes.length) fail('生产QC须先有准确生产尺码');
                 if (t.domain === 'garment' && (!Array.isArray(p.sizeChecks) || !p.sizeChecks.length)) fail('请记录本次实际检查尺码');
+                if (Array.isArray(p.sizeChecks) && p.sizeChecks.length > 200) fail('尺码检查明细最多 200 项');
                 sizeChecks = (p.sizeChecks || []).map((check: any) => {
                     if (!sizes.some(size => size.size === check.size)) fail('检查尺码不属于当前生产分支');
                     if (!['pass', 'reject'].includes(check.result)) fail('尺码检查结论无效');
@@ -2797,6 +2799,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.procurement.saveBatch': {
             if (!Array.isArray(p.items) || p.items.length < 2) fail('合并采购至少选择 2 个订单条目');
+            if (p.items.length > 100) fail('合并采购单次最多选择 100 个订单条目');
             if (!['material', 'finished', 'processing'].includes(p.kind)) fail('采购类型无效');
             if (p.iqcRequired !== undefined && typeof p.iqcRequired !== 'boolean') fail('来料检验标记无效');
             if (p.iqcRequired && p.kind !== 'material') fail('只有物料采购设置来料检验');

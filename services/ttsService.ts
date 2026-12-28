@@ -232,6 +232,7 @@ export const ttsService = {
 
     // Flag to control playback interruption
     _isPlaying: false,
+    _playbackEpoch: 0,
     _abortController: null as AbortController | null,
 
     // [AUTOPLAY POLICY] Helper to unlock logic
@@ -250,6 +251,7 @@ export const ttsService = {
     },
 
     stop() {
+        this._playbackEpoch += 1;
         this._isPlaying = false;
         this._streamingTextBuffer = '';
         this._streamingQueue = Promise.resolve();
@@ -267,11 +269,14 @@ export const ttsService = {
             this._abortController = null;
         }
 
-        // Stop all Web Audio sources
-        this._activeSources.forEach(source => {
-            try { source.stop(); } catch (e) { }
-        });
+        // Stop all Web Audio sources (detach onended first so async ended events from old sessions never kill a new session)
+        const prevSources = this._activeSources;
         this._activeSources = [];
+        prevSources.forEach(source => {
+            source.onended = null;
+            try { source.stop(); } catch (e) { }
+            try { source.disconnect(); } catch (e) { }
+        });
 
         // Cancel browser native TTS
         if (typeof window !== 'undefined') {
@@ -562,6 +567,7 @@ export const ttsService = {
         if (!this._isPlaying || this._streamingEnded || this._abortController?.signal.aborted) return;
         if (!Number.isInteger(chunk.segmentId) || chunk.segmentId < 0 || !chunk.audioBase64) return;
         const audioPromise = this._decodeTtsAudioBase64(chunk.audioBase64);
+        audioPromise.catch(() => {});
         this._streamingAudioQueue.set(chunk.segmentId, audioPromise);
         this._streamingNextSegmentId = Math.max(this._streamingNextSegmentId, chunk.segmentId + 1);
         this._drainStreamingPlaybackQueue();
@@ -569,12 +575,13 @@ export const ttsService = {
 
     endBackendStreaming() {
         if (!this._isPlaying) return;
+        const epoch = this._playbackEpoch;
         this._streamingEnded = true;
         this._clearStreamingFlushTimer();
         this._streamingFinalSegmentId = this._streamingNextSegmentId - 1;
         this._drainStreamingPlaybackQueue();
         this._streamingQueue = (this._streamingDrainPromise || this._streamingQueue).finally(() => {
-            this._maybeFinishStreamingPlayback();
+            if (epoch === this._playbackEpoch) this._maybeFinishStreamingPlayback();
         });
     },
 
@@ -592,6 +599,7 @@ export const ttsService = {
 
     endStreaming() {
         if (!this._isPlaying) return;
+        const epoch = this._playbackEpoch;
         this._streamingEnded = true;
         this._clearStreamingFlushTimer();
         const segments = this._takeReadyStreamingSegments(true);
@@ -599,7 +607,7 @@ export const ttsService = {
         this._streamingFinalSegmentId = this._streamingNextSegmentId - 1;
         this._drainStreamingPlaybackQueue();
         this._streamingQueue = (this._streamingDrainPromise || this._streamingQueue).finally(() => {
-            this._maybeFinishStreamingPlayback();
+            if (epoch === this._playbackEpoch) this._maybeFinishStreamingPlayback();
         });
     },
 
@@ -675,6 +683,7 @@ export const ttsService = {
         const segmentId = this._streamingNextSegmentId;
         this._streamingNextSegmentId += 1;
         const audioPromise = this._fetchTtsAudioWithRetry(text, this._streamingVoiceSpeed, this._abortController.signal);
+        audioPromise.catch(() => {});
         this._streamingAudioQueue.set(segmentId, audioPromise);
         this._drainStreamingPlaybackQueue();
     },
@@ -698,8 +707,10 @@ export const ttsService = {
 
     _drainStreamingPlaybackQueue() {
         if (this._streamingDrainPromise) return;
+        const epoch = this._playbackEpoch;
+        const signal = this._abortController?.signal;
         this._streamingDrainPromise = (async () => {
-            while (this._isPlaying && !this._abortController?.signal.aborted) {
+            while (epoch === this._playbackEpoch && this._isPlaying && !signal?.aborted) {
                 const segmentId = this._streamingNextScheduleId;
                 const audioPromise = this._streamingAudioQueue.get(segmentId);
                 if (!audioPromise) break;
@@ -708,9 +719,10 @@ export const ttsService = {
                 try {
                     const ctx = this._initAudioContext();
                     const audioBuffer = await audioPromise;
-                    if (!this._isPlaying || this._abortController?.signal.aborted) return;
+                    if (epoch !== this._playbackEpoch || !this._isPlaying || signal?.aborted) return;
                     await this.resume();
-                    const scheduledAudioContextTime = this._scheduleAudioBuffer(audioBuffer, ctx, false);
+                    if (epoch !== this._playbackEpoch || !this._isPlaying || signal?.aborted) return;
+                    const scheduledAudioContextTime = this._scheduleAudioBuffer(audioBuffer, ctx, false, epoch);
                     if (!this._streamingFirstAudioStarted) {
                         this._streamingFirstAudioStarted = true;
                         const startDelayMs = Math.max(0, scheduledAudioContextTime - ctx.currentTime) * 1000;
@@ -721,12 +733,14 @@ export const ttsService = {
                         });
                     }
                 } catch (error: any) {
+                    if (epoch !== this._playbackEpoch) return;
                     if (error?.name !== 'AbortError' && error?.message !== 'Aborted') {
                         console.error('TTS Streaming Chunk Error', error);
                     }
                 }
             }
         })().finally(() => {
+            if (epoch !== this._playbackEpoch) return;
             this._streamingDrainPromise = null;
             this._maybeFinishStreamingPlayback();
             if (this._streamingAudioQueue.has(this._streamingNextScheduleId)) {
@@ -791,7 +805,7 @@ export const ttsService = {
         return this._prepareTtsAudioBuffer(decoded, ctx);
     },
 
-    _scheduleAudioBuffer(audioBuffer: AudioBuffer, ctx: AudioContext, isLast: boolean) {
+    _scheduleAudioBuffer(audioBuffer: AudioBuffer, ctx: AudioContext, isLast: boolean, epoch = this._playbackEpoch) {
         const source = ctx.createBufferSource();
         source.buffer = audioBuffer;
         const gain = ctx.createGain();
@@ -818,6 +832,7 @@ export const ttsService = {
         source.onended = () => {
             const index = this._activeSources.indexOf(source);
             if (index > -1) this._activeSources.splice(index, 1);
+            if (epoch !== this._playbackEpoch) return;
             if (isLast) this._isPlaying = false;
             this._maybeFinishStreamingPlayback();
         };
@@ -841,6 +856,7 @@ export const ttsService = {
 
         // 1. Reset State
         this.stop();
+        const epoch = this._playbackEpoch;
 
         // 2. Prepare text
         const cleanText = this._cleanTextForTTS(text);
@@ -870,22 +886,26 @@ export const ttsService = {
         const pending = new Map<number, Promise<AudioBuffer>>();
         const enqueue = (index: number) => {
             if (index < chunks.length && !pending.has(index)) {
-                pending.set(index, fetchAudio(chunks[index]));
+                const promise = fetchAudio(chunks[index]);
+                promise.catch(() => {});
+                pending.set(index, promise);
             }
         };
         for (let i = 0; i < Math.min(windowSize, chunks.length); i++) enqueue(i);
 
         for (let i = 0; i < chunks.length; i++) {
-            if (!this._isPlaying || signal.aborted) break;
+            if (epoch !== this._playbackEpoch || !this._isPlaying || signal.aborted) break;
             try {
                 const audioBuffer = await pending.get(i)!;
                 pending.delete(i);
                 enqueue(i + windowSize);
-                if (!this._isPlaying || signal.aborted) break;
+                if (epoch !== this._playbackEpoch || !this._isPlaying || signal.aborted) break;
 
                 await this.resume();
-                this._scheduleAudioBuffer(audioBuffer, ctx, i === chunks.length - 1);
+                if (epoch !== this._playbackEpoch || !this._isPlaying || signal.aborted) break;
+                this._scheduleAudioBuffer(audioBuffer, ctx, i === chunks.length - 1, epoch);
             } catch (e: any) {
+                if (epoch !== this._playbackEpoch) break;
                 if (e.name !== 'AbortError' && e.message !== 'Aborted') {
                     console.error("TTS Chunk Error", e);
                 }
@@ -899,14 +919,18 @@ export const ttsService = {
      */
     async _playStaticAudio(url: string): Promise<void> {
         this.stop();
+        const epoch = this._playbackEpoch;
         this._isPlaying = true;
         const ctx = this._initAudioContext();
 
         try {
             const response = await fetch(url);
+            if (epoch !== this._playbackEpoch) return;
             if (!response.ok) throw new Error("File not found");
             const arrayBuffer = await response.arrayBuffer();
+            if (epoch !== this._playbackEpoch) return;
             const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+            if (epoch !== this._playbackEpoch) return;
 
             const source = ctx.createBufferSource();
             source.buffer = audioBuffer;
@@ -916,10 +940,12 @@ export const ttsService = {
             source.onended = () => {
                 const index = this._activeSources.indexOf(source);
                 if (index > -1) this._activeSources.splice(index, 1);
+                if (epoch !== this._playbackEpoch) return;
                 this._isPlaying = false;
             };
             source.start(0);
         } catch (e) {
+            if (epoch !== this._playbackEpoch) return;
             console.error("Static Playback Failed", e);
             this._isPlaying = false;
             throw e;

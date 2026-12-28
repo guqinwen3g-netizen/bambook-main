@@ -685,6 +685,7 @@ export async function login(identifier: string, password: string, companyId?: st
     throw err;
   }
   if (data.mfaRequired) throw new Error('登录服务版本未更新，请刷新页面后重试或联系管理员');
+  markSignedOut(base);
   if (data.token) storeAuthToken(data.token, remember);
   const user = normalizeAuthUser(data.user);
   if(user)storeLogoutCapability(base,data.logoutTicket,user.id);

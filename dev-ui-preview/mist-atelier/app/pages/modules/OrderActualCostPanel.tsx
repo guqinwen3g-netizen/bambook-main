@@ -225,7 +225,15 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     });
   };
   const marginHiddenForRow = (r: OrderActualCost) => profitHidden && rowUsesInternalSupply(r);
-  const rows = orders.map(o => orderActualCost(state, o.id, basis, month, asOf,materialCostBasis,claimCostBasis)).sort((a, b) => (STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) || ((marginHiddenForRow(a) ? -Infinity : (rateOf(a) ?? 0)) - (marginHiddenForRow(b) ? -Infinity : (rateOf(b) ?? 0))) || a.code.localeCompare(b.code));
+  const rowErrors: Array<{ orderId: string; code: string; message: string }> = [];
+  const rows = orders.flatMap(o => {
+    try {
+      return [orderActualCost(state, o.id, basis, month, asOf, materialCostBasis, claimCostBasis)];
+    } catch (e) {
+      rowErrors.push({ orderId: o.id, code: o.code, message: e instanceof Error ? e.message : String(e) });
+      return [];
+    }
+  }).sort((a, b) => (STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) || ((marginHiddenForRow(a) ? -Infinity : (rateOf(a) ?? 0)) - (marginHiddenForRow(b) ? -Infinity : (rateOf(b) ?? 0))) || a.code.localeCompare(b.code));
   const ok = rows.filter(r => r.status === 'ok' && !r.internal), internalRows = rows.filter(r => r.status === 'ok' && r.internal), total = (pick: (r: OrderActualCost) => number | null, list = ok) => sumCny(list, pick);
   const anyMarginAffected = profitHidden && ok.some(rowUsesInternalSupply);
   const anyInternalCostAffected = profitHidden && internalRows.some(rowUsesInternalSupply);
@@ -330,6 +338,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
       {basis !== 'quote' && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("核算暂估月份")} value={month} onChange={e => setMonth(e.target.value)} /></Field>}
     </Toolbar>
     {basis !== 'quote' && rows.some(r => r.status === 'norate') && <div className="mist-section"><Banner tone="warn" title={uiText("部分订单缺少折算汇率")} actions={onOpenFx ? <Button size="sm" data-ai-sensitive="false" onClick={onOpenFx}>{uiText("去维护汇率 / 结汇")}</Button> : undefined}>{uiText("在「财务管理 › 账户与余额」维护月末汇率或登记结汇后，即可自动核算人民币收入与毛利。")}</Banner></div>}
+    {rowErrors.length > 0 && <div className="mist-section"><Banner tone="warn" title={ui`${rowErrors.length} 张订单核算数据异常，已跳过展示`}>{rowErrors.slice(0, 5).map(e => `${e.code}：${e.message}`).join('；')}</Banner></div>}
     {profitHidden && hasInternalSupply && <div className="mist-section" data-internal-markup-hidden><Banner tone="warn" title={markupHiddenLabel} preserveTitle /></div>}
     <StatGrid cols={internalRows.length > 0 ? 5 : 4}>
       <StatCard icon={Wallet} label={ui`收入 CNY · ${ok.length} 单`} value={statCny(t.revenue)} />
