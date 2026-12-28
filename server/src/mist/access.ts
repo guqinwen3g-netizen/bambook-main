@@ -2735,6 +2735,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   // 无 sensitive:profit 时与 agentRead 对齐：清空底线毛利率表、脱敏定价/报价动态与通知，并剥离报价审批定价试算引用、毛利详情、条目 marginFloor、核算快照毛利/加成字段与反馈 marginFloor。
   if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
     if (next.market) {
+      if (next.market.marginFloors?.length) next.market = { ...next.market, marginFloors: [] };
       const stripLineMarginFloor = <T extends Record<string, any>>(line: T): T => (
         line && typeof line === 'object' && 'marginFloor' in line
           ? (({ marginFloor: _mf, ...rest }) => rest)(line) as T

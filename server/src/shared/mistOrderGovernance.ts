@@ -16,6 +16,7 @@ import {CLOSE_SETTLEMENT_HINT,closureLabel,closureSource,orderLineClosures,lineS
 import {assertOrderChangeAllowed,createOrderChangeTasks,orderChangeImpact,orderChangeImpactDetails} from './mistOrderChangeImpact';
 import {emailAccountAccessible,type EmailMessage} from './mistEmail';
 import {domesticOrderContractRequiredFields,type TradeScope} from './mistDomesticTrade';
+import {relationHoldReason} from './mistRelationHold';
 
 export type OrderGovernanceInput={
  internalSupply?:InternalSupply;
@@ -150,7 +151,12 @@ function assertOrderPurposeChangeAllowed(root:MistState,order:GovernedOrder,cont
  if(!previous||previous===contract.kind)return;
  if(root.invoices.some(invoice=>invoice.orderId===order.id&&isActiveMistInvoice(invoice))||(root.orderFunding?.assignments||[]).some(row=>row.orderId===order.id&&row.state==='active'))fail('已有销售发票或资金归属，不能更改订单用途');
 }
-function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:MistContext){
+function assertExternalCustomerActive(root:MistState,customerId:string){
+ if((root.market?.relations||[]).some(r=>r.customerId===customerId&&r.status==='archived'))fail('客户已停用，不能提交或批准订单','PRECONDITION');
+ const held=relationHoldReason(root,{customerId});
+ if(held)fail(held,'PRECONDITION');
+}
+function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:MistContext,checkCustomerStatus=false){
  assertClosureQuantities(root,s.orderId,s.lines);
  if(s.type==='garment')s.lines.forEach(line=>normalizeGarmentFulfillment(line));
  const order=getOrder(root,s.orderId);assertReplacementOrder(root,order,s);assertOrderPurposeChangeAllowed(root,order,s.contract);normalizeInternalSupply(s.contract,order,context,false);assertInternalFabricOrderChange(root,order,s.lines,s.contract);
@@ -158,6 +164,7 @@ function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:Mis
  if(s.orderDate!==undefined)normalizeOptionalOrderDate(s.orderDate,'下单日期');
  s.lines.forEach(line=>{if(line.due!==undefined)normalizeOptionalOrderDate(line.due,'条目交期');if(line.note!==undefined)normalizeOrderLineNote(line.note);});
  if(s.contract.kind==='external'&&(!s.customerId||!root.customers.some(c=>c.id===s.customerId)))fail('请选择实际客户');
+ if(checkCustomerStatus&&s.contract.kind==='external'&&s.customerId)assertExternalCustomerActive(root,s.customerId);
  // 外部 T/T 订单的出运放行依赖出运前比例（0 有效），须在审批前确定，不能拖到出运时才被拦下。
  const missing=missingOrderSubmissionFields(s.contract,!!order.replacementSource,order.tradeScope);
  if(missing.length)fail('提交审批前请补齐：'+missing.join('、'));
@@ -292,7 +299,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(command.type==='order.governance.discardChange'){if(g.changeDraft?.status==='pending')fail('审批中的变更不能直接删除');delete g.changeDraft;event(root,context,order,'放弃尚未生效的变更草稿');return{id,orderId:id};}
  if(command.type==='order.governance.submit'){
   if(g.status==='pending'||g.changeDraft?.status==='pending')fail('订单已有待处理审批');if(g.status==='rejected'||g.changeDraft?.status==='rejected')fail('请先修订退回内容并保存草稿，再重新提交');if(g.status==='approved'&&!g.changeDraft)fail('订单已批准，请先建立变更草稿');
-  const proposal=g.status==='approved'?g.changeDraft:undefined,s=snapshot(root,order,proposal);validateSubmission(root,s,context);
+  const proposal=g.status==='approved'?g.changeDraft:undefined,s=snapshot(root,order,proposal);validateSubmission(root,s,context,!proposal);
   // BB-ORD-2：主单提交审批时再核一次全部条目来源仍有效（版本未撤销认可 / 未归档，产品档案仍有效）
   if(proposal)assertOrderChangeAllowed(root,order,s.lines,s.currency,s.contract.paymentMethod);
   if(!proposal)for(const line of s.lines)assertOrderLineSource(root,{type:order.type,customerId:order.customerId,internal:s.contract.kind==='internal'},line,line.name);const eligible=reviewers(context,order.type);if(!context.actorId||!eligible.length)fail('尚未配置当前业务域的有效订单审批负责人','PRECONDITION');
@@ -307,7 +314,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(!context.actorId||!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  const p=command.payload;if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
  if(!sameCommercialSnapshot(snapshot(root,order,round!.kind==='change'?g.changeDraft:undefined),round!.snapshot))fail('订单内容与提交快照不一致，请重新提交','CONFLICT');
- if(p.decision==='approved'){validateSubmission(root,round!.snapshot,context);const before=root.orderLines.filter(l=>l.orderId===id).map(snapshotLine),beforeDue=order.due;if(round!.kind==='change')assertOrderChangeAllowed(root,order,round!.snapshot.lines,round!.snapshot.currency,round!.snapshot.contract.paymentMethod);applySnapshot(root,order,round!.snapshot);if(round!.kind==='change')createOrderChangeTasks(root,context,order,before,round!.snapshot.lines,beforeDue);g.contract=structuredClone(round!.snapshot.contract);g.status='approved';g.effectiveVersion++;g.approvedAt=context.now;g.approvedBy=context.actorId;g.approvedSnapshot=structuredClone(round!.snapshot);delete g.changeDraft;if(round!.kind==='initial'){order.state='已批准待履约';order.tone='ok';}}
+ if(p.decision==='approved'){validateSubmission(root,round!.snapshot,context,round!.kind==='initial');const before=root.orderLines.filter(l=>l.orderId===id).map(snapshotLine),beforeDue=order.due;if(round!.kind==='change')assertOrderChangeAllowed(root,order,round!.snapshot.lines,round!.snapshot.currency,round!.snapshot.contract.paymentMethod);applySnapshot(root,order,round!.snapshot);if(round!.kind==='change')createOrderChangeTasks(root,context,order,before,round!.snapshot.lines,beforeDue);g.contract=structuredClone(round!.snapshot.contract);g.status='approved';g.effectiveVersion++;g.approvedAt=context.now;g.approvedBy=context.actorId;g.approvedSnapshot=structuredClone(round!.snapshot);delete g.changeDraft;if(round!.kind==='initial'){order.state='已批准待履约';order.tone='ok';}}
  else if(round!.kind==='change'){if(g.changeDraft)g.changeDraft.status='rejected';}else{g.status='rejected';order.state='主单已退回';order.tone='bad';}
  if(effective.fallbackActive&&!round!.reviewerIds.includes(context.actorId))round!.reviewerIds=[...round!.reviewerIds,context.actorId];
  const isChangeRound=round!.kind==='change',approvalWord=p.decision==='approved'?'通过':'退回';
@@ -457,6 +464,7 @@ export function orderCancelBlockers(root:MistState,order:Pick<MistOrder,'id'>){
  const activeLcs=(root.letterOfCredits||[]).filter(lc=>!lc.cancelled&&lc.orderIds.includes(order.id));
  const activeFunding=(root.orderFunding?.assignments||[]).filter(a=>a.state==='active'&&a.orderId===order.id);
  const activeInternal=(root.internalFabricAllocations||[]).filter(a=>a.status==='active'&&(a.orderId===order.id||a.fabricOrderId===order.id));
+ const activeSpecialStockHolds=(root.fulfillment?.stock||[]).flatMap(st=>(st.reservations||[]).filter(r=>r.orderId===order.id&&!r.releasedAt&&(r.quantity-(r.issued||0))>0&&(!!r.shipmentId||!!r.sampleLoan||Boolean(r.sampleLoanAllocations?.length))));
  return [
   ...(departed.length?[`已有离港出运（${departed.map(s=>s.code).join('、')}）`]:[]),
   ...(invoices.length?[`已开票（${invoices.map(i=>i.code).join('、')}）`]:[]),
@@ -464,6 +472,7 @@ export function orderCancelBlockers(root:MistState,order:Pick<MistOrder,'id'>){
   ...(activeLcs.length?[`已有有效信用证（${activeLcs.map(lc=>lc.code).join('、')}）`]:[]),
   ...(activeFunding.length?[`已有未释放客户预收归属（${activeFunding.length} 笔），请先由财务释放归属`]:[]),
   ...(activeInternal.length?[`已有未取消的内部面料供料分配（${activeInternal.length} 项），请先处理内部供料`]:[]),
+  ...(activeSpecialStockHolds.length?[`已有未释放出运预留或商业借样占用（${activeSpecialStockHolds.length} 项），请先释放`]:[]),
  ];
 }
 export const ORDER_CANCEL_ALTERNATIVE='不能整单取消，请改用条目结案';
@@ -513,7 +522,17 @@ function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected'
   g.status='cancelled';g.termination={kind:'cancelled',reason:c!.reason,at:context.now,byId:context.actorId,byName:context.actorName};delete g.changeDraft;order.state='已取消';order.tone='bad';
   // ord33：批准取消时冻结尚未生效的采购草稿 / 退回单，关闭尚未开工（未登记进度与完工）的生产分支；
   // 仅含本单条目的活跃出运计划自动取消，含其他订单的拼单计划保留并派发核对调整待办；已生效的采购与已开工生产仍由负责人逐条处理。
-  let voidedPurchases=0,closedBranches=0,cancelledPlans=0;
+  let voidedPurchases=0,closedBranches=0,cancelledPlans=0,releasedReservations=0;
+  for(const stock of (root.fulfillment?.stock||[])){
+   for(const res of (stock.reservations||[])){
+    if(res.orderId!==order.id||res.releasedAt||res.shipmentId||res.sampleLoan||res.sampleLoanAllocations?.length)continue;
+    const openQty=Math.max(0,Math.round((res.quantity-(res.issued||0))*10000)/10000);
+    if(!(openQty>0))continue;
+    res.releasedAt=context.now;res.releasedBy=context.actorName;res.releaseReason=`订单 ${order.code} 取消：${c!.reason}`;
+    root.fulfillment.stockMovements.push({id:context.id(),stockId:stock.id,kind:'release',quantity:openQty,location:stock.location,person:context.actorName,note:`订单 ${order.code} 取消自动释放预留：${c!.reason}`,at:context.now,actor:context.actorName});
+    releasedReservations++;
+   }
+  }
   for(const po of (root.fulfillment?.purchases||[]).filter(x=>x.orderId===order.id&&(x.state==='draft'||x.state==='rejected'))){po.state='cancelled';po.cancellation={at:context.now,actor:context.actorName,reason:`订单 ${order.code} 取消：${c!.reason}`,prepaid:0};voidedPurchases++;}
   const hasActiveProductionCommitment=(branchId:string)=>{
    const fact=(root.fulfillment?.productionFacts||[]).find(f=>f.productionId===branchId);
@@ -545,8 +564,8 @@ function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected'
     consolidatedPlans.push(plan);
    }
   }
-  if(voidedPurchases||closedBranches||cancelledPlans){
-   const parts=[...(voidedPurchases||closedBranches?[`作废采购草稿 ${voidedPurchases} 张`,`关闭未开工生产 ${closedBranches} 个`]:[]),...(cancelledPlans?[`取消出运计划 ${cancelledPlans} 份`]:[])];
+  if(voidedPurchases||closedBranches||cancelledPlans||releasedReservations){
+   const parts=[...(voidedPurchases||closedBranches?[`作废采购草稿 ${voidedPurchases} 张`,`关闭未开工生产 ${closedBranches} 个`]:[]),...(cancelledPlans?[`取消出运计划 ${cancelledPlans} 份`]:[]),...(releasedReservations?[`释放库存预留 ${releasedReservations} 项`]:[])];
    event(root,context,order,`取消订单：${parts.join('、')}`);
   }
   const impact=orderChangeImpact(root,order,[]);

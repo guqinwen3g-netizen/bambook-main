@@ -291,7 +291,7 @@ export function QcWorkbenchPage() {
     const openedRevision = validRevision(liveSource.current.revision);
     const boundScopeKey = liveSource.current.scopeKey;
     const boundEpoch = scopeEpochRef.current;
-    const defaultKind = kind === 'quarantine' ? 'sample' : (route.productionId ? 'production' : kind);
+    const defaultKind: 'sample' | 'production' = route.productionId ? 'production' : kind === 'production' ? 'production' : 'sample';
     const defaultProdSource = route.productionId ? 'production:' + route.productionId : '';
     const defaultSampleSource = route.versionId ? (state?.fulfillment.samples.find(item => item.source.kind === 'version' && item.source.versionId === route.versionId) ? 'sample:' + state.fulfillment.samples.find(item => item.source.kind === 'version' && item.source.versionId === route.versionId)!.id : 'version:' + route.versionId) : '';
     editor.open({

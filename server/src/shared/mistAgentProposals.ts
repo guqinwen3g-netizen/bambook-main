@@ -83,7 +83,9 @@ export const HIGH_RISK_COMMANDS: ReadonlySet<string> = new Set(['cost.expense.pa
   // 期末结账锁定当月及以前的财务事实，重开解除锁定（2026-11-04）。
   'finance.period.close', 'finance.period.reopen',
   // Phase 1B 红队加固：对客开具收费样发票 / 签发正式商业发票（自动入应收账）/ 冻结客户出运 / 停用供应商（须 ai:write:high + 密码复验）。
-  'sample.request.invoice', 'fulfillment.documents.issue', 'market.relation.hold', 'market.supplier.status']);
+  'sample.request.invoice', 'fulfillment.documents.issue', 'market.relation.hold', 'market.supplier.status',
+  // Wave U2 安全加固：不可逆离港扣库、仓库出库交运、报关改单/退关与免审批直接结案订单条目均须 ai:write:high + 密码复验。
+  'fulfillment.shipments.depart', 'fulfillment.shipments.warehouseIssue', 'fulfillment.customs.amend', 'order.governance.closeLine']);
 /** 审批、决定、驳回、减免、核销、放行、冲销、作废、退款、结清、分配、对账、清除。 */
 export const HIGH_RISK_VERB = /(^|\.)(approve|decide|reject|waive|writeoff|release|reverse|void|refund|settle|allocate|reconcile|purge)/i;
 export const agentCommandRisk = (type: string | undefined): AgentCommandRisk => {
@@ -93,8 +95,12 @@ export const agentCommandRisk = (type: string | undefined): AgentCommandRisk => 
   return HIGH_RISK_COMMANDS.has(type) || HIGH_RISK_PREFIXES.some(prefix => type.startsWith(prefix)) || HIGH_RISK_VERB.test(type) ? 'high' : 'medium';
 };
 
-/** Generic archive edits remain medium; an actual credit grant/denomination change uses the existing high-risk flow. */
-export const effectiveAgentCommandRisk = (command:AgentProposalCommandBody,state?:MistState|null):AgentCommandRisk => customerCommandChangesCredit(command,state)?'high':agentCommandRisk(command.type);
+/** Generic archive edits remain medium; an actual credit grant/denomination change or customs clearance uses the existing high-risk flow. */
+export const effectiveAgentCommandRisk = (command:AgentProposalCommandBody,state?:MistState|null):AgentCommandRisk =>
+  customerCommandChangesCredit(command,state)
+    || (command.type === 'fulfillment.customs.save' && (command.payload as { status?: unknown } | undefined)?.status === 'cleared')
+    ? 'high'
+    : agentCommandRisk(command.type);
 export function agentProposalRisk(proposal:Pick<AgentProposal,'command'|'risk'>&Partial<Pick<AgentProposal,'state'>>,state?:MistState|null):AgentCommandRisk {
  if(proposal.state&&proposal.state!=='pending')return proposal.risk??agentCommandRisk(proposal.command.type);
  const current=state?effectiveAgentCommandRisk(proposal.command,state):agentCommandRisk(proposal.command.type);

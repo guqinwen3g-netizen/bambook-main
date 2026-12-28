@@ -13,6 +13,7 @@ import {assertGarmentProcurement,type MistMaterialKind} from './mistInternalFabr
  */
 import { MistCommandError, isRecord } from './mistWorkspacePure';
 import { assertMistOrderOpen } from './mistOrderGovernance';
+import { assertOrderLineOpen } from './mistOrderClosure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { applyFulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
 import { toFabricStageTermsInput } from './mistFabricStage';
@@ -153,6 +154,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const order = dev ? undefined : root.orders.find(o => o.id === i.orderId) || fail('订单不存在', 'NOT_FOUND');
       if (order) assertMistOrderOpen(root, order.id);
       const line = order ? root.orderLines.find(l => l.id === i.lineId && l.orderId === order.id) || fail('订单条目不存在', 'NOT_FOUND') : undefined;
+      if (line) assertOrderLineOpen(line);
       if (!['material', 'finished', 'processing'].includes(i.kind)) fail('采购类型无效');
       const due = day(i.due, '需求交期'), deadline = day(i.deadline, '报价截止日');
       if (deadline < today) fail('报价截止日不能早于今天');

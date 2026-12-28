@@ -1,5 +1,5 @@
 import React from 'react';
-import { uiText } from '../../../../services/interfaceLanguage';
+import { uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { Banner, Button, Card, CardHeader, Checkbox, Dialog, Field, FormGrid, Mono, Pill, Select, TextArea, TextInput, TextLink } from '../../../../components/mist';
 import { developmentCharged, developmentInitiator } from '../../../../server/src/shared/mistDevelopmentDomain';
 import { developmentBillingInvoices, developmentBillingStage, developmentFeeSummary, developmentSamplesOf, makingFeeBlocker, unbilledDevelopmentCharges } from '../../../../server/src/shared/mistDevelopmentBilling';
@@ -35,7 +35,7 @@ const useBillingWorkspaceHook = resolveOptionalWorkspaceHook();
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
-type Props = { state: MistState; dev: MistDev; disabled?: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown> };
+type Props = { state: MistState; dev: MistDev; disabled?: boolean; pending?: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown> };
 type Action = 'making' | 'expense' | 'charge' | 'invoice' | 'withdraw' | 'void';
 type BillingForm = { sampleId: string; version: string; amount: string; currency: string; description: string; evidence: string; date: string; number: string };
 const billingDraftSnapshot = (action: Action, form: BillingForm, fileIds: string[]) => stableJson({ action, form, fileIds });
@@ -45,7 +45,8 @@ const billingDescStyle: React.CSSProperties = { flex: '1 1 180px', minWidth: 0, 
 const billingMetaStyle: React.CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexShrink: 0, marginLeft: 'auto', flexWrap: 'wrap', maxWidth: '100%' };
 const billingAmountStyle: React.CSSProperties = { whiteSpace: 'nowrap', flexShrink: 0 };
 const billingPillWrapStyle: React.CSSProperties = { display: 'inline-flex', flexShrink: 0, maxWidth: '100%' };
-export function DevBillingCard({ state, dev, disabled, run }: Props) {
+export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
+  useInterfaceLanguage();
   const ws = useBillingWorkspaceHook();
   const incomingAccess = ws?.workspace?.developmentIncomingAccess;
   const { go } = useNav(), session = useOptionalMistSession();
@@ -148,7 +149,9 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
       }
     }
   }, [workspaceScopeKey, scopeKey, workspaceRevision, fileIds, dirty, unsaved.release, unsaved.restore]);
-  const canWrite = !!session?.hasPermission('products:write'), blocked = !!disabled || busy || uploading;
+  const hasPending = !!pending || !!ws?.pending;
+  const inFlight = !!disabled || busy || uploading;
+  const canWrite = !!session?.hasPermission('products:write'), blocked = inFlight || hasPending;
   const charged = developmentCharged(dev.values) && developmentInitiator(dev.values) !== 'internal';
   const summary = developmentFeeSummary(state, dev), invoices = developmentBillingInvoices(state, dev), stage = developmentBillingStage(state, dev);
   const available = unbilledDevelopmentCharges(state, dev), chosen = available.filter(row => selected.includes(row.id));
@@ -166,7 +169,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
     setFailure('');
   };
   const requestClose = () => {
-    if (blocked) return;
+    if (inFlight) return;
     unsaved.guard(closeDialogNow);
   };
   const open = (kind: Action, sampleId = unrecorded[0]?.id || '') => {
@@ -263,7 +266,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
         {canWrite && <Button disabled={blocked} onClick={() => open('expense')}>{uiText('添加额外费用')}</Button>}
       </RecordDisclosure>
     </div>
-    <Dialog open={!!action} title={uiText(title)} onClose={requestClose} footer={<><Button disabled={blocked} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" disabled={blocked || !valid || !canWrite} loading={busy} onClick={() => void submit()}>{uiText(action === 'invoice' ? '确认开票' : action === 'withdraw' ? '确认撤回' : action === 'void' ? '确认作废' : '保存')}</Button></>}>
+    <Dialog open={!!action} title={uiText(title)} onClose={requestClose} footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(hasPending ? '关闭' : '取消')}</Button><Button variant="primary" disabled={blocked || !valid || !canWrite} loading={busy} onClick={() => void submit()}>{uiText(action === 'invoice' ? '确认开票' : action === 'withdraw' ? '确认撤回' : action === 'void' ? '确认作废' : '保存')}</Button></>}>
       {failure && <Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(failure)}</Banner>}
       <FormGrid>
         {action === 'making' && <Field label={uiText('实物')} required><Select aria-label={uiText('实物')} value={form.sampleId} options={unrecorded.map(row => ({ value: row.id, label: `${row.form} ${row.code}`, preserveLabel: true }))} onChange={e => update('sampleId', e.target.value)} /></Field>}

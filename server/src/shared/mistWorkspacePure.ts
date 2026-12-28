@@ -226,6 +226,38 @@ export function assertAccountUsable(account: MistBankAccount, currency: string, 
   if (day < account.openingDate) throw new MistCommandError('PRECONDITION', '交易日期早于账户期初日期 ' + account.openingDate + '，已含在期初余额中');
 }
 
+/** 已结汇卖出外币的银行账户，任何正向支出或付款归属移入后余额不得为负数。 */
+export function assertFxSoldAccountNonNegative(
+  state: Pick<MistState, 'receipts' | 'payments' | 'fxRecords'>,
+  account: MistBankAccount,
+  debitMinor: bigint,
+): void {
+  if (debitMinor <= BigInt(0)) return;
+  if (!(state.fxRecords || []).some(f => f.kind === 'settlement' && !f.reversed && f.fromAccountId === account.id)) return;
+  const toMinorBig = (raw: unknown, label: string, allowNegative = false): bigint => {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) throw new MistCommandError('INVALID_STATE', `${label} 数据无效`, 500);
+    if (!allowNegative && raw < 0) throw new MistCommandError('INVALID_STATE', `${label} 不能为负`, 500);
+    const scaled = Math.round(raw * 100);
+    if (!Number.isSafeInteger(scaled)) throw new MistCommandError('INVALID_STATE', `${label} 超出安全精度范围`, 500);
+    return BigInt(scaled);
+  };
+  let balance = toMinorBig(account.openingBalance, `账户 ${account.code} 余额`, true);
+  for (const r of state.receipts) {
+    if (r.accountId === account.id) balance += toMinorBig(r.amount, `账户 ${account.code} 到账 ${r.code} 金额`);
+  }
+  for (const x of state.payments) {
+    if (x.accountId === account.id) balance -= toMinorBig(x.amount, `账户 ${account.code} 付款 ${x.code} 金额`, true);
+  }
+  for (const row of state.fxRecords || []) {
+    if (row.kind !== 'settlement' || row.reversed) continue;
+    if (row.toAccountId === account.id) balance += toMinorBig(row.localAmount, `账户 ${account.code} 结汇入账 ${row.code} 金额`);
+    if (row.fromAccountId === account.id) balance -= toMinorBig(row.amount, `账户 ${account.code} 结汇卖出 ${row.code} 金额`);
+  }
+  if (balance - debitMinor < BigInt(0)) {
+    throw new MistCommandError('PRECONDITION', `账户 ${account.code} 已有结汇卖出，该笔支出后余额将为负数，请核对账户余额或先冲回相关结汇`);
+  }
+}
+
 /** Void preserves the original face value while removing the invoice from current receivables. */
 export function isActiveMistInvoice(invoice: Pick<MistInvoice, 'voidedAt'>): boolean {
   return !invoice.voidedAt;

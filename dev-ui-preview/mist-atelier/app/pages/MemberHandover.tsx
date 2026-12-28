@@ -1,5 +1,5 @@
 import { addToRecord } from '../../../../server/src/shared/numericMap';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** 设置 · 公司：成员离职 / 调岗时按账号整体交接名下业务（所有者办理）。 */
 import React from 'react';
 import { Banner, Button, Field, FormSection, Select, TextArea } from '../../../../components/mist';
@@ -19,6 +19,7 @@ const validRevision = (value: unknown): number | undefined =>
 
 const when = (at: string) => businessWhen(at);
 export function MemberHandover({ state, directory, busy: outerBusy }: { state: MistState; directory: MistMemberOption[]; busy: boolean }) {
+  const locale = useInterfaceLanguage();
   const workspace = useMistWorkspace();
   const session = useOptionalMistSession();
   const scopeKey = `${session?.sessionKey || session?.user?.id || ''}\0${workspace.workspace?.id ?? ''}`;
@@ -129,7 +130,7 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
     setBusy(true); setError(''); setDone('');
     try {
       await runWithLock({ type: 'handover.account', payload: { fromUserId: fromId, toUserId: toId, reason: reason.trim() } }, token);
-      if (isTokenCurrent(token)) { draftRevisionRef.current = null; setDone(`已交给 ${targetName}，并生成接手待办`); setFromId(''); setReason(''); }
+      if (isTokenCurrent(token)) { draftRevisionRef.current = null; setDone(ui`已交给 ${targetName}，并生成接手待办`); setFromId(''); setReason(''); }
     }
     catch (failure) { if (isTokenCurrent(token)) setError(failure instanceof Error ? failure.message : '交接未完成'); }
     finally { if (isTokenCurrent(token)) { busyRef.current = false; setBusy(false); } }
@@ -138,18 +139,18 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
   return <FormSection title={uiText("成员交接")} description={uiText("审批中的订单须审批后再交接。")}>
     {done && <Banner variant="status" tone="ok" title={uiText("交接完成")}>{done}</Banner>}
     <div className="mist-row" data-member-handover>
-      <Field label={uiText("原负责人")} hint={uiText("含已撤销授权的前成员")}><Select aria-label={uiText("交接原负责人")} value={fromId} disabled={busy} placeholder={uiText(fromOptions.length ? '选择账号' : '没有需要交接的账号')} options={fromOptions.map(o => ({ value: o.id, label: `${o.name}（${ui`${o.count} 项`}${member(o.id) ? '' : `，${uiText('已不在本公司')}`}）`, preserveLabel: true }))} onChange={e => { const nextFrom = e.target.value; draftRevisionRef.current = nextFrom ? captureRevision() : null; setFromId(nextFrom); setDone(''); }} /></Field>
+      <Field label={uiText("原负责人")} hint={uiText("含已撤销授权的前成员")}><Select aria-label={uiText("交接原负责人")} value={fromId} disabled={busy} placeholder={uiText(fromOptions.length ? '选择账号' : '没有需要交接的账号')} options={fromOptions.map(o => ({ value: o.id, label: locale === 'en-US' ? `${o.name} (${o.count} items${member(o.id) ? '' : ', left company'})` : `${o.name}（${o.count} 项${member(o.id) ? '' : '，已不在本公司'}）`, preserveLabel: true }))} onChange={e => { const nextFrom = e.target.value; draftRevisionRef.current = nextFrom ? captureRevision() : null; setFromId(nextFrom); if (nextFrom && nextFrom === toId) setToId(''); setDone(''); }} /></Field>
       <Field label={uiText("新负责人")} hint={uiText("须为在用成员")}><Select aria-label={uiText("交接新负责人")} value={toId} disabled={busy} placeholder={uiText("选择成员")} options={directory.filter(m => m.id !== fromId).map(m => ({ value: m.id, label: m.name, preserveLabel: true }))} onChange={e => { if (draftRevisionRef.current === null && e.target.value) draftRevisionRef.current = captureRevision(); setToId(e.target.value); }} /></Field>
     </div>
     {fromId && <div className="mist-col" data-handover-preview>
-      <span className="mist-note">{uiText("将交接：")}{Object.entries(counts).map(([k, n]) => `${MIST_OWNED_KIND_LABEL[k as keyof typeof MIST_OWNED_KIND_LABEL]} ${n}`).join('、') || '无负责对象'}{uiText("；未完成待办 ")}{tasks}{uiText(" 条")}{deliveries > 0 && ui`；待接收内部交付 ${deliveries} 笔`}</span>
-      {owned.slice(0, 12).map(o => <small key={o.kind + o.id + o.role}>{o.role} · {uiText(o.label)}</small>)}
-      {owned.length > 12 && <small>{uiText("…另有 ")}{uiText(owned.length - 12)}{uiText(" 项")}</small>}
-      {blockers.length > 0 && <Banner tone="warn" title={uiText("须先处理")}>{blockers.join("；")}</Banner>}
+      <span className="mist-note">{uiText("将交接：")}{Object.entries(counts).map(([k, n]) => `${uiText(MIST_OWNED_KIND_LABEL[k as keyof typeof MIST_OWNED_KIND_LABEL])} ${n}`).join(locale === 'en-US' ? ', ' : '、') || uiText('无负责对象')}{uiText("；未完成待办 ")}{tasks}{uiText(" 条")}{deliveries > 0 && ui`；待接收内部交付 ${deliveries} 笔`}</span>
+      {owned.slice(0, 12).map(o => <small key={o.kind + o.id + o.role}>{uiText(o.role)} · {uiText(o.label)}</small>)}
+      {owned.length > 12 && <small>{locale === 'en-US' ? `…and ${owned.length - 12} more` : `…另有 ${owned.length - 12} 项`}</small>}
+      {blockers.length > 0 && <Banner tone="warn" title={uiText("须先处理")}>{blockers.map(b => uiText(b)).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
     </div>}
     <Field label={uiText("交接原因")} full><TextArea aria-label={uiText("成员交接原因")} value={reason} disabled={busy} onChange={e => { if (draftRevisionRef.current === null && e.target.value) draftRevisionRef.current = captureRevision(); setReason(e.target.value); }} /></Field>
     {error && <FailureNotice title={"交接未完成"} detail={error} />}
-    <div className="mist-row"><span className="mist-note" data-handover-reason>{blocked || '交接后新负责人收到“接手业务”待办'}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} data-ai-sensitive="true" onClick={() => void submit()}>{uiText("整体交接")}</Button></div>
-    {records.length > 0 && <div className="mist-col"><b>{uiText("交接记录")}</b>{records.map(r => <small key={r.id}>{when(r.at)} · {r.actor}：{r.from} → {r.to}，{r.objects.length}{uiText(" 项、待办 ")}{r.tasks}{uiText(" 条 · ")}{r.reason}</small>)}</div>}
+    <div className="mist-row"><span className="mist-note" data-handover-reason>{uiText(blocked || '交接后新负责人收到“接手业务”待办')}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} data-ai-sensitive="true" onClick={() => void submit()}>{uiText("整体交接")}</Button></div>
+    {records.length > 0 && <div className="mist-col"><b>{uiText("交接记录")}</b>{records.map(r => <small key={r.id}>{locale === 'en-US' ? `${when(r.at)} · ${r.actor}: ${r.from} → ${r.to}, ${r.objects.length} items, ${r.tasks} tasks · ${r.reason}` : `${when(r.at)} · ${r.actor}：${r.from} → ${r.to}，${r.objects.length} 项、待办 ${r.tasks} 条 · ${r.reason}`}</small>)}</div>}
   </FormSection>;
 }

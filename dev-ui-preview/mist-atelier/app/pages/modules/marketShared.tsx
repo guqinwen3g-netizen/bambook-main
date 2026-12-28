@@ -13,6 +13,8 @@ import { ImageRoleTag, imageRole, imageUploadTitle } from './PrimaryImage';
 import { withPrimaryImage } from '../../../../../server/src/shared/mistPrimaryImage';
 import { downloadModuleCsv, ModuleEditorDialog, ModuleEditorPage, type ModuleEditorSpec, type ModuleField, type ModuleValues } from './ModuleWorkbench';
 import { FileName } from '../../runtime/files';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 export const marketLabels: Record<string, string> = {
   active: '使用中', archived: '已归档', Archived: '已归档', blocked: '已停用',
@@ -247,30 +249,45 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
     }
   }, [workspaceScopeKey, scopeKey, workspaceRevision, open]);
   const allowed = w.market.products.filter(p => (kind !== 'trend' || p.category === 'fabric') && (p.status === 'active' || row.productIds.includes(p.id)));
-  const closeDialog = () => {
+  const dirty = open && stableJson([...selected].sort()) !== stableJson([...row.productIds].sort());
+  const unsaved = useUnsavedGuard({ dirty });
+  const closeDialogNow = () => {
+    unsaved.release();
     dialogRevisionRef.current = undefined;
     dialogCapturedRef.current = false;
     setOpen(false);
   };
+  const requestCloseDialog = () => {
+    if (op.busy) return;
+    unsaved.guard(closeDialogNow);
+  };
   const openDialog = () => {
+    unsaved.restore();
     dialogRevisionRef.current = computeLiveRevision();
     dialogCapturedRef.current = true;
     setSelected([...row.productIds]);
     setOpen(true);
   };
   const save = async () => {
+    if (op.busy || w.saving || !!w.pending) return;
     const boundWsScope = activeWorkspaceScopeRef.current;
     const boundScope = activeScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
     const expectedRevision = validRevision(dialogRevisionRef.current);
     const opts = expectedRevision !== undefined ? { expectedRevision } : undefined;
-    const receipt = kind === 'trend'
-      ? await w.command({ type: 'market.trend.save', payload: { id: row.id, input: { ...(row as MarketTrend), productIds: selected } } }, opts)
-      : kind === 'campaign'
-        ? await w.command({ type: 'market.campaign.save', payload: { id: row.id, input: { ...(row as MarketCampaign), productIds: selected } } }, opts)
-        : await w.command({ type: 'market.lookbook.save', payload: { id: row.id, input: { name: row.name, customerId: (row as MarketLookbook).customerId, productIds: selected, note: row.note, fileIds: row.fileIds } } }, opts);
-    if (scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) noteReceiptRevision(receipt, expectedRevision);
-    if (scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope) closeDialog();
+    unsaved.release();
+    try {
+      const receipt = kind === 'trend'
+        ? await w.command({ type: 'market.trend.save', payload: { id: row.id, input: { ...(row as MarketTrend), productIds: selected } } }, opts)
+        : kind === 'campaign'
+          ? await w.command({ type: 'market.campaign.save', payload: { id: row.id, input: { ...(row as MarketCampaign), productIds: selected } } }, opts)
+          : await w.command({ type: 'market.lookbook.save', payload: { id: row.id, input: { name: row.name, customerId: (row as MarketLookbook).customerId, productIds: selected, note: row.note, fileIds: row.fileIds } } }, opts);
+      if (scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) noteReceiptRevision(receipt, expectedRevision);
+      if (scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope) closeDialogNow();
+    } catch (error) {
+      if (scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope) unsaved.restore();
+      throw error;
+    }
   };
-  return <><div className="mist-row mist-module-actions">{row.productIds.map(id => <Button key={id} onClick={() => w.go('products', id)}>{w.market.products.find(p => p.id === id)?.name || uiText('产品档案')}</Button>)}{canWrite && <Button onClick={openDialog}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open} title={uiText("管理关联产品")} onClose={() => { if (!op.busy) closeDialog(); }} footer={<><Button disabled={op.busy} onClick={closeDialog}>{uiText("取消")}</Button><Button variant="primary" loading={op.busy} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")} preserveText>{uiText(op.error)}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={`${p.sku} · ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}`} preserveLabel checked={selected.includes(p.id)} disabled={op.busy || p.status === 'archived' && !selected.includes(p.id)} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog></>;
+  return <><div className="mist-row mist-module-actions">{row.productIds.map(id => <Button key={id} onClick={() => w.go('products', id)}>{w.market.products.find(p => p.id === id)?.name || uiText('产品档案')}</Button>)}{canWrite && <Button onClick={openDialog}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open} title={uiText("管理关联产品")} onClose={requestCloseDialog} footer={<><Button disabled={op.busy} onClick={requestCloseDialog}>{uiText(w.pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={op.busy} disabled={op.busy || w.saving || !!w.pending} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")} preserveText>{uiText(op.error)}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={`${p.sku} · ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}`} preserveLabel checked={selected.includes(p.id)} disabled={op.busy || w.saving || !!w.pending || p.status === 'archived' && !selected.includes(p.id)} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog>{unsaved.dialog}</>;
 }

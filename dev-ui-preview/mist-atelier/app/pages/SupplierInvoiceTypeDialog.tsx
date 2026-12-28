@@ -31,8 +31,9 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
   setInitialSnapshot(invoiceTypeSnapshot(nextType,'',nextFiles));
  },[bill.id,workspace.workspace?.id]);
  const unsaved=useUnsavedGuard({dirty:invoiceTypeSnapshot(invoiceType,reason,fileIds)!==initialSnapshot});
- const busy=working||uploading||workspace.saving||!!workspace.pending;
- const requestClose=()=>{if(!busy&&!lock.current)unsaved.guard(onClose);};
+ const inFlight=working||uploading||workspace.saving;
+ const busy=inFlight||!!workspace.pending;
+ const requestClose=()=>{if(!inFlight&&!lock.current)unsaved.guard(onClose);};
  const save=async()=>{
   if(busy||lock.current||!invoiceType||!reason.trim())return;
   const capturedOpenKey=openKeyRef.current;
@@ -50,7 +51,7 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
    if(stillCurrent())setWorking(false);
   }
  };
- return <><Dialog open title={uiText('核对票种')} onClose={requestClose} footer={<><Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={working} disabled={busy||!invoiceType||!reason.trim()||invoiceType==='vat-special'&&!fileIds.length} onClick={()=>void save()}>{uiText('保存')}</Button></>}>
+ return <><Dialog open title={uiText('核对票种')} onClose={requestClose} footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(workspace.pending?'关闭':'取消')}</Button><Button variant="primary" loading={working} disabled={busy||!invoiceType||!reason.trim()||invoiceType==='vat-special'&&!fileIds.length} onClick={()=>void save()}>{uiText('保存')}</Button></>}>
   {failure&&<Banner tone="bad" title={uiText('票种未保存')}>{uiText(failure)}</Banner>}
   <FormGrid>
    <Field label={uiText('发票类型')} required><Select aria-label={uiText('发票类型')} value={invoiceType} disabled={busy} onChange={event=>setInvoiceType(event.target.value as SupplierInvoiceType)} options={[{value:'',label:'请选择发票类型'},...Object.entries(SUPPLIER_INVOICE_TYPES).map(([value,label])=>({value,label}))]}/></Field>

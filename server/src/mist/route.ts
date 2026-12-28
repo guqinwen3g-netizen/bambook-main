@@ -1345,12 +1345,14 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       }
       if(writer.isClosed()||isResponseClosed(res)){writer.cleanup();return;}
 
+      const isActorTokenExpired=(actor:TokenPayload|undefined):boolean=>{const exp=(actor as (TokenPayload&{exp?:unknown})|undefined)?.exp;return typeof exp==='number'&&Number.isFinite(exp)&&Date.now()>=exp*1000;};
       const verifyAndKeepAlive=async()=>{
         if(writer.isClosed()||verifying||finishingDone)return;
         if(isResponseClosed(res)){writer.cleanup();return;}
         verifying=true;
         try{
           if(!isAgentActor(currentActor)){
+            if(isActorTokenExpired(currentActor)){writer.close(true);return;}
             const revoked=await checkSessionRevoked(currentActor,req,requestToken);
             if(writer.isClosed()||finishingDone)return;
             if(revoked){writer.close(true);return;}
@@ -1404,6 +1406,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           unsubscribe=undefined;
           void (async()=>{
             if(!isAgentActor(currentActor)){
+              if(isActorTokenExpired(currentActor)){if(!writer.isClosed())writer.close(true);return;}
               let revoked=false;
               try{
                 revoked=await checkSessionRevoked(currentActor,req,requestToken);
@@ -2127,23 +2130,30 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           (a?.businessAttributes ?? []).slice().sort(),
           a?.globalBusinessScope === true,
         ]);
+        const isAssistantTokenExpired = (a: TokenPayload | undefined): boolean => {
+          const exp = (a as (TokenPayload & { exp?: unknown }) | undefined)?.exp;
+          return typeof exp === 'number' && Number.isFinite(exp) && Date.now() >= exp * 1000;
+        };
         const initialAuthorityKey = assistantAuthorityKey(context.actor);
+        const recheckAssistantSession = async (): Promise<boolean> => {
+          if (isAgentActor(current)) return true;
+          if (isAssistantTokenExpired(current)) return false;
+          if (await checkSessionRevoked(current, req, requestToken)) return false;
+          if (typeof repository.currentActor === 'function') {
+            const live = await repository.currentActor(current, 'ai:chat');
+            if (assistantAuthorityKey(live) !== initialAuthorityKey) return false;
+          }
+          return true;
+        };
         keepAlive=setInterval(()=>{
           if(verifying||writer.isClosed())return;
           if(isResponseClosed(res)){writer.close(true);return;}
           verifying=true;
           void(async()=>{
             try{
-              if(!isAgentActor(current)&&await checkSessionRevoked(current,req,requestToken)){
+              if(!await recheckAssistantSession()){
                 writer.close(true);
                 return;
-              }
-              if(!isAgentActor(current)&&typeof repository.currentActor==='function'){
-                const live=await repository.currentActor(current,'ai:chat');
-                if(assistantAuthorityKey(live)!==initialAuthorityKey){
-                  writer.close(true);
-                  return;
-                }
               }
               if(writer.isClosed()||isResponseClosed(res)){writer.close(true);return;}
               if(!writer.isBackpressured())writer.writeRaw(': ping\n\n');
@@ -2160,6 +2170,16 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           onDelta:chunk=>{if(!writer.isClosed()&&!isResponseClosed(res)&&chunk)writer.send('delta',{chunk});},
         },options.assistantDeps);
         if(!writer.isClosed()&&!isResponseClosed(res)){
+          let stillAuthorized = true;
+          try {
+            stillAuthorized = await recheckAssistantSession();
+          } catch {
+            stillAuthorized = false;
+          }
+          if (!stillAuthorized || writer.isClosed() || isResponseClosed(res)) {
+            writer.close(true);
+            return;
+          }
           finishedNormally=true;
           writer.endWithEvent('done',result);
         }

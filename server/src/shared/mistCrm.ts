@@ -153,6 +153,9 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
     case 'crm.opportunity.save': {
       const input = command.payload.input || ({} as CrmOpportunityInput), old = command.payload.id ? root.crm.opportunities.find(row => row.id === command.payload.id) || fail('商机不存在', 'NOT_FOUND') : undefined;
       const c = customer(root, input.customerId); if (old && old.customerId !== c.id) fail('商机不能改到其他客户');
+      if (!old) {
+        if ((root.market?.relations || []).some(r => r.customerId === c.id && r.status === 'archived')) fail('客户已停用，不能建立商机', 'PRECONDITION');
+      }
       if (old && (old.stage === 'won' || old.stage === 'lost')) fail('已结束的商机不能修改', 'PRECONDITION');
       if (!['garment', 'fabric'].includes(input.domain)) fail('业务板块无效');
       const amount = text(input.amount, '预计金额', true, 20); if (!/^\d{1,12}(\.\d{1,2})?$/.test(amount)) fail('预计金额须为最多两位小数的非负数');

@@ -1241,7 +1241,14 @@ export function createAuthRouter(options: AuthRouterOptions) {
         if (dupInTx) {
           return { ok: false as const, status: 409, error: 'DUPLICATE', message: '该邮箱已被其他账号使用，请换一个邮箱。', clearCookie: false };
         }
-        await tx.userAccount.update({ where: { id: payload.userId }, data: { email: normalizedEmail } });
+        const at = new Date().toISOString();
+        await tx.userAccount.update({
+          where: { id: payload.userId },
+          data: {
+            email: normalizedEmail,
+            metadata: { ...latestMeta, credentialVersion: randomUUID(), emailChangedAt: at, sessionsRevokedAt: at } as any,
+          },
+        });
         return { ok: true as const };
       };
       const emailTxResult = typeof options.prisma.$transaction === 'function'
@@ -1264,6 +1271,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
             fieldPath: 'email',
             ip: req.ip || null,
             companyId: payload.companyId && payload.companyId !== '' ? payload.companyId : null,
+            detail: { otherSessionsRevoked: true },
           },
         }).catch((err: unknown) => {
           logger.warn('[auth] change-email auditLog create failed', {
@@ -1301,7 +1309,8 @@ export function createAuthRouter(options: AuthRouterOptions) {
       } catch (err) {
         logger.error('[auth] change-email token reissue failed', { userId: payload.userId, error: (err as Error).message });
       }
-      return res.json({ ok: true, email: normalizedEmail, ...(refreshedToken ? issuedSession(refreshedToken) : {}) });
+      if (!refreshedToken) clearSessionCookie(res);
+      return res.json({ ok: true, email: normalizedEmail, otherSessionsRevoked: true, ...(refreshedToken ? issuedSession(refreshedToken) : { reloginRequired: true }) });
     } catch (err: any) {
       if (err?.code === 'P2002') {
         return res.status(409).json({ ok: false, error: 'DUPLICATE', message: '该邮箱已被其他账号使用，请换一个邮箱。' });

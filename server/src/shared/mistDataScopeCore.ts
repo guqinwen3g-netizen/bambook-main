@@ -434,9 +434,21 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
   const ownedCustomerIds = new Set((state.customers ?? []).filter(customer => scope.userIds.includes(customer.ownerId)).map(customer => customer.id));
   // 2026-12-09 A1 用户定案：防撞单但护隐私——客户基础档案（名称/国家/负责人）全公司可查，
   // 但非本人/非本小组业务范围客户的联系人手机/邮箱在服务端直接裁剪不下发。
+  // Wave U2 收口：仅本人客户、小组授权客户、授权商机与已批准订单/报价解锁私密联系人与交接记录，
+  // 禁止借自建未批草稿订单或开发案绕过 A1 联系人防线。
   const scopedCustomerIds = new Set(ownedCustomerIds);
-  for (const path of ['crm.opportunities', 'devs', 'market.quotations', 'orders'] as const) {
-    for (const row of get(next, path)) if (row?.customerId) scopedCustomerIds.add(row.customerId);
+  for (const team of (state.teamScopes ?? []) as MistTeamScope[]) {
+    if (!scope.teamIds.includes(team.teamId)) continue;
+    for (const cond of team.conditions ?? []) {
+      if (typeof cond.customerId === 'string' && cond.customerId) scopedCustomerIds.add(cond.customerId);
+    }
+  }
+  for (const row of get(next, 'crm.opportunities')) if (row?.customerId) scopedCustomerIds.add(row.customerId);
+  for (const row of get(next, 'orders')) {
+    if (row?.customerId && (!row.governance || row.governance.status === 'approved')) scopedCustomerIds.add(row.customerId);
+  }
+  for (const row of get(next, 'market.quotations')) {
+    if (row?.customerId && (row.approval?.status === 'approved' || row.status === 'Sent' || row.status === 'Accepted')) scopedCustomerIds.add(row.customerId);
   }
   if (Array.isArray(next.customers)) {
     next.customers = next.customers.map((c: any) =>

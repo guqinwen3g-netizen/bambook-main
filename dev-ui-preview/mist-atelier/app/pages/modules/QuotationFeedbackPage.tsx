@@ -1,5 +1,5 @@
 import {useEditorStepFocus} from '../../runtime/editorFocus';
-import { uiText, ui, uiUnit } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 import React from "react";
 import { ArrowLeft, Download } from "lucide-react";
@@ -274,9 +274,11 @@ export function QuotationFeedbackPage() {
       }
     }
   };
+  const locale = useInterfaceLanguage();
+  const [uploading, setUploading] = React.useState(false);
   const can = session.hasPermission("quotations:write"),
     frozen = q?.status === "Draft",
-    disabled = busy || w.saving || w.loading || !!w.pending || !can || frozen;
+    disabled = busy || uploading || w.saving || w.loading || !!w.pending || !can || frozen;
   const isEditing = Boolean(q && (!correctionId || old) && editing && can && !frozen);
   const currentSnapshot = React.useMemo(() => stableJson(input), [input]);
   React.useLayoutEffect(() => {
@@ -648,7 +650,8 @@ export function QuotationFeedbackPage() {
                     <span className="mist-field-label">{uiText("反馈凭据附件")}</span>
                     <DraftFiles
                       ids={input.fileIds}
-                      disabled={disabled}
+                      disabled={busy || w.saving || w.loading || !!w.pending || !can || frozen}
+                      onBusyChange={setUploading}
                       hint={uiText("上传客户反馈的原始凭据")}
                       onChange={(ids) => patch("fileIds", ids)}
                     />
@@ -818,18 +821,18 @@ export function QuotationFeedbackPage() {
                     items={[
                       {
                         label: "反馈类型",
-                        value: QUOTE_FEEDBACK_KINDS[input.kind],
+                        value: uiText(QUOTE_FEEDBACK_KINDS[input.kind]),
                       },
                       {
                         label: "发生日期 / 渠道",
-                        value: input.receivedOn + " / " + input.channel,
+                        value: input.receivedOn + " / " + uiText(input.channel),
                       },
                       { label: "反馈人", value: input.contact },
-                      { label: "原因来源", value: origins[input.reasonOrigin] },
+                      { label: "原因来源", value: uiText(origins[input.reasonOrigin]) },
                       {
                         label: "原因分类",
                         value: input.reasons
-                          .map((x) => QUOTE_FEEDBACK_REASONS[x])
+                          .map((x) => uiText(QUOTE_FEEDBACK_REASONS[x]))
                           .join(" / "),
                       },
                       {
@@ -845,26 +848,28 @@ export function QuotationFeedbackPage() {
                       { label: "下一步动作", value: input.nextAction },
                       {
                         label: "下次跟进",
-                        value: input.followUpOn || "未安排",
+                        value: input.followUpOn || uiText("未安排"),
                       },
                       {
                         label: "整体变更条件",
-                        value: input.requestedTerms || "未提出变更",
+                        value: input.requestedTerms || uiText("未提出变更"),
                       },
                       ...input.lines.map((l) => {
                         const line = q.lines.find((x) => x.id === l.lineId)!;
+                        const unit = uiUnit(line.unit);
                         return {
-                          label: line.style + " 还价",
+                          label: `${line.style} ${uiText("还价")}`,
+                          preserveLabel: true,
                           value:
                             (l.price
-                              ? l.price + " " + q.currency + "/" + line.unit
-                              : "未提出单价") +
+                              ? l.price + " " + q.currency + (unit ? "/" + unit : "")
+                              : uiText("未提出单价")) +
                             " · " +
                             (l.quantity
-                              ? l.quantity + " " + line.unit
-                              : "未提出数量") +
+                              ? l.quantity + (unit ? " " + unit : "")
+                              : uiText("未提出数量")) +
                             " · " +
-                            (l.conditions || "无额外条件"),
+                            (l.conditions || uiText("无额外条件")),
                         };
                       }),
                       ...(correctionId
@@ -883,7 +888,7 @@ export function QuotationFeedbackPage() {
               </>
             )}
             <FormFooter>
-              <span className="mist-note">{ui`第 ${step + 1} 步，共 ${3} 步`}</span>
+              <span className="mist-note">{locale === "en-US" ? `Step ${step + 1} of 3` : `第 ${step + 1} 步，共 3 步`}</span>
               <span className="mist-spacer" />
               {step > 0 && (
                 <Button disabled={disabled} onClick={() => setStep(step - 1)}>{uiText("上一步")}</Button>

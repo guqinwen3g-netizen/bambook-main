@@ -364,8 +364,13 @@ describe('Wave 27 Track 1: reviewEscalations 与 market.marginFloors 读投影�
       expect(JSON.stringify(hidden)).not.toContain('18.5');
     }
 
-    // 有 pricing:read 时完整可见
-    const allowed = projectState(after, actor(['pricing:read'], 'pricing-reader'), empty, 'owner').state;
+    // 仅有 pricing:read 但缺 sensitive:profit 时，底线毛利率表仍须剥离
+    const pricingOnly = projectState(after, actor(['pricing:read'], 'pricing-reader'), empty, 'owner').state;
+    expect(pricingOnly.market.marginFloors).toEqual([]);
+    expect(JSON.stringify(pricingOnly)).not.toContain('年度董事定价底线机密');
+
+    // 同时持有 pricing:read 与 sensitive:profit 时完整可见
+    const allowed = projectState(after, actor(['pricing:read', 'sensitive:profit'], 'pricing-profit-reader'), empty, 'owner').state;
     expect(allowed.market.marginFloors).toHaveLength(1);
     expect(allowed.market.marginFloors?.[0]).toMatchObject({ id: 'mf-1', minMarginPercent: '18.5', reason: '年度董事定价底线机密' });
     expect(after).toEqual(raw);
@@ -403,7 +408,7 @@ describe('Wave 27 Track 1: reviewEscalations 与 market.marginFloors 读投影�
     expect(hiddenAudit.commandAvailable).toBe(false);
     expect(JSON.stringify(hiddenAudit)).not.toContain('年度董事定价底线机密');
 
-    const pricingActor = actor(['pricing:read', 'audit:read'], 'auditor-pricing');
+    const pricingActor = actor(['pricing:read', 'sensitive:profit', 'audit:read'], 'auditor-pricing');
     const visibleAudit = projectAgentAudit(auditRecord, {
       actor: pricingActor,
       current: after,

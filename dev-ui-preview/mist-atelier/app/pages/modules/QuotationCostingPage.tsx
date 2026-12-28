@@ -196,8 +196,10 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
                   ? uiText("成本加成率")
                   : uiText("目标销售毛利率")) +
                 " " +
-                r.input.targetPercent +
-                "% · " +
+                (r.input.targetPercent == null || String(r.input.targetPercent).trim() === ""
+                  ? uiText("已隐藏")
+                  : r.input.targetPercent + "%") +
+                " · " +
                 r.input.strategyBasis,
             },
             {
@@ -359,6 +361,7 @@ export function QuotationCostingPage() {
       }
     }
   };
+  const [uploading, setUploading] = React.useState(false);
   const can = session.hasPermission("quotations:write"),
     frozen =
       q?.status !== "Draft" ||
@@ -366,6 +369,7 @@ export function QuotationCostingPage() {
       !!q?.convertedOrderId,
     disabled =
       busy ||
+      uploading ||
       w.saving ||
       w.loading ||
       !!w.pending ||
@@ -500,7 +504,7 @@ export function QuotationCostingPage() {
   const references = (w.state?.platform.boms || []).filter((b) => b.state === "Confirmed" && !b.costMasked && b.currency === input.currency && (!b.unit || b.unit === input.unit) && (b.productId ? b.productId === line?.productId : b.versionId ? b.versionId === line?.sourceVersionId : true));
   const back = () => unsaved.guard(() => go("quotations", q?.id || route.id, { detail: "full" }));
   const cancelEditing = () => {
-    if (busy) return;
+    if (busy || uploading) return;
     unsaved.guard(() => {
       setEditing(false);
       setInitialSnapshot(null);
@@ -512,6 +516,7 @@ export function QuotationCostingPage() {
     const nextInput: QuoteCostInput = latest
       ? {
           ...JSON.parse(JSON.stringify(latest.input)),
+          targetPercent: latest.input.targetPercent ?? "",
           allocationQuantity: line.qty,
           components: latest.input.components.map((r) => ({
             ...r,
@@ -695,7 +700,7 @@ export function QuotationCostingPage() {
       <TextInput
         aria-label={uiText(label)}
         type={field === 'sourceDate' || field === 'sourceValidUntil' ? 'date' : 'text'}
-        value={String(input[field])}
+        value={String(input[field] ?? '')}
         disabled={disabled}
         onChange={(e) => patch(field, e.target.value)}
       />
@@ -849,7 +854,8 @@ export function QuotationCostingPage() {
                       <span className="mist-field-label">{uiText("来源凭据附件")}</span>
                       <DraftFiles
                         ids={input.fileIds}
-                        disabled={disabled}
+                        disabled={busy || w.saving || w.loading || !!w.pending || !can || frozen || !!w.error}
+                        onBusyChange={setUploading}
                         onChange={(ids) => patch("fileIds", ids)}
                       />
                     </div>
@@ -1204,7 +1210,7 @@ export function QuotationCostingPage() {
               <span className="mist-note">{locale === 'en-US' ? `Step ${step + 1}/3` : `第${step + 1}/3步`}</span>
               <span className="mist-spacer" />
               {lineSnapshots.length > 0 && (
-                <Button disabled={busy} onClick={cancelEditing}>{uiText("取消")}</Button>
+                <Button disabled={busy || uploading} onClick={cancelEditing}>{uiText("取消")}</Button>
               )}
               {step > 0 && (
                 <Button disabled={disabled} onClick={() => setStep(step - 1)}>{uiText("上一步")}</Button>

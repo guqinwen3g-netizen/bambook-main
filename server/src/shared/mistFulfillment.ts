@@ -3082,10 +3082,12 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (!['warehouse', 'supplier'].includes(p.destination))
                 fail('收货路径无效');
             let factoryTransferId: string | undefined;
+            let resolvedWarehouseId: string | undefined = p.warehouseId;
             if (p.factoryTransferId !== undefined) {
                 if (p.destination !== 'warehouse') fail('工厂发仓在途记录仅用于入库收货');
                 const transfer = (purchase.warehouseTransfers || []).find(row => row.id === p.factoryTransferId) || fail('工厂发仓在途记录不存在', 'NOT_FOUND');
                 if (p.warehouseId !== undefined && p.warehouseId !== transfer.warehouseId) fail('收货仓库须与发仓在途目标仓库一致');
+                resolvedWarehouseId = p.warehouseId ?? transfer.warehouseId;
                 const already = sum(f.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.factoryTransferId === transfer.id).map(r => sum([r.quantity, r.rejected])));
                 if (sum([already, quantity, rejected]) > transfer.quantity) fail(`收货数量超过该笔发仓在途剩余数量（剩余 ${Math.max(0, sum([transfer.quantity, -already]))} ${purchase.unit}）`, 'PRECONDITION');
                 factoryTransferId = transfer.id;
@@ -3102,7 +3104,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 materialQualityProof(root, purchase, materialDelivery);
             } else if (p.targetProductionId !== undefined || p.targetPurchaseId !== undefined) fail('仅直送加工方时指定接收加工单');
             if (p.destination !== 'warehouse' && (p.warehouseId !== undefined || p.rolls !== undefined || p.dyeLot !== undefined)) fail('仅入我方仓库时登记仓库、缸号与码单');
-            const lot = p.destination === 'warehouse' && quantity > 0 ? receiptLot(root, p, quantity, purchase.unit) : undefined;
+            const lot = p.destination === 'warehouse' && quantity > 0 ? receiptLot(root, resolvedWarehouseId !== undefined ? { ...p, warehouseId: resolvedWarehouseId } : p, quantity, purchase.unit) : undefined;
             // A processing return is the processed fabric itself, not the service description.
             const stockName = p.destination === 'warehouse' && quantity > 0
                 ? (purchase.kind === 'processing' && !intermediate ? get(root.orderLines, purchase.lineId, '订单条目').name : purchase.description)

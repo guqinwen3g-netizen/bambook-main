@@ -3260,6 +3260,94 @@ export class MistRepository {
           const customer = row.state.customers.find(item => item.id === effectiveCommand.payload?.customerId);
           if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可交接范围内', 404);
         }
+        // Wave U2 P0-1 / P1-7: 受限岗位写前客户归属门禁（不因 relations:admin 豁免）+ 跨部门 team.nudge 范围守卫。
+        if (earlyScope && effectiveCommand) {
+          let cachedPreScope: ReturnType<typeof scopedVisibility> | undefined;
+          const getPreScope = () => (cachedPreScope ??= scopedVisibility(row.state, earlyScope, false));
+          let cachedAuthCustomers: Set<string> | undefined;
+          const getAuthorizedCustomers = () => {
+            if (cachedAuthCustomers) return cachedAuthCustomers;
+            const ids = new Set<string>();
+            const pre = getPreScope();
+            for (const c of row.state.customers) if (earlyScope.userIds.includes(c.ownerId)) ids.add(c.id);
+            const activeTeamIds = new Set(earlyScope.teamIds);
+            for (const ts of (row.state.teamScopes || [])) {
+              if (!activeTeamIds.has(ts.teamId)) continue;
+              for (const cond of ts.conditions || []) {
+                if (typeof cond.customerId === 'string' && cond.customerId) ids.add(cond.customerId);
+              }
+            }
+            for (const o of row.state.orders) {
+              if (pre.get('orders')?.has(o.id) && o.customerId && (!o.governance || o.governance.status === 'approved')) ids.add(o.customerId);
+            }
+            for (const q of row.state.market?.quotations || []) {
+              if (pre.get('market.quotations')?.has(q.id) && q.customerId && (q.approval?.status === 'approved' || q.status === 'Sent' || q.status === 'Accepted')) ids.add(q.customerId);
+            }
+            for (const opp of row.state.crm?.opportunities || []) if (pre.get('crm.opportunities')?.has(opp.id) && opp.customerId) ids.add(opp.customerId);
+            cachedAuthCustomers = ids;
+            return ids;
+          };
+          const checkScopedCustomer = (rawCustomerId: unknown) => {
+            if (typeof rawCustomerId !== 'string') return;
+            const cid = rawCustomerId.trim();
+            if (!cid) return;
+            if (row.state.customers.some(c => c.id === cid) && !getAuthorizedCustomers().has(cid)) {
+              fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+            }
+          };
+          if (effectiveCommand.type === 'crm.opportunity.save') {
+            checkScopedCustomer(effectiveCommand.payload?.input?.customerId);
+          } else if (effectiveCommand.type === 'crm.followUp.save') {
+            checkScopedCustomer(effectiveCommand.payload?.customerId ?? effectiveCommand.payload?.input?.customerId);
+          } else if (effectiveCommand.type === 'team.nudge') {
+            const assigneeId = typeof effectiveCommand.payload?.assigneeId === 'string' ? effectiveCommand.payload.assigneeId.trim() : '';
+            if (assigneeId && !earlyScope.userIds.includes(assigneeId)) {
+              fail('FORBIDDEN', '只能督办当前管辖范围内的成员', 403);
+            }
+            const target = effectiveCommand.payload?.target;
+            const targetId = typeof target?.id === 'string' ? target.id.trim() : '';
+            if (targetId && target?.view) {
+              const pre = getPreScope();
+              if (target.view === 'orders/detail' && !pre.get('orders')?.has(targetId)) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
+              if (target.view === 'development/detail' && !pre.get('devs')?.has(targetId)) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
+              if (target.view === 'invoices' && !pre.get('invoices')?.has(targetId)) fail('NOT_FOUND', '记录不存在或不在当前账号的业务范围内', 404);
+              if (target.view === 'crm' && row.state.customers.some(c => c.id === targetId) && !getAuthorizedCustomers().has(targetId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+            }
+          }
+        }
+        // Wave U2 P0-2: 订单与商机负责人指定/改派的权限、范围与接手人岗位校验（与客户改派/线索新建一致）。
+        if (effectiveCommand && ['order.create', 'order.update', 'order.governance.saveDraft', 'crm.opportunity.save'].includes(effectiveCommand.type)) {
+          const isOrderCmd = effectiveCommand.type !== 'crm.opportunity.save';
+          const rawOwnerId = effectiveCommand.type === 'order.create' || effectiveCommand.type === 'order.update'
+            ? effectiveCommand.payload?.ownerId
+            : effectiveCommand.type === 'order.governance.saveDraft'
+              ? effectiveCommand.payload?.orderPatch?.ownerId
+              : effectiveCommand.payload?.input?.ownerId;
+          const nextOwnerId = typeof rawOwnerId === 'string' ? rawOwnerId.trim() : '';
+          if (nextOwnerId) {
+            const existingOwnerId = effectiveCommand.type === 'order.update' || effectiveCommand.type === 'order.governance.saveDraft'
+              ? row.state.orders.find(o => o.id === effectiveCommand.payload?.orderId)?.ownerId
+              : effectiveCommand.type === 'crm.opportunity.save' && effectiveCommand.payload?.id
+                ? row.state.crm?.opportunities?.find(o => o.id === effectiveCommand.payload.id)?.ownerId
+                : undefined;
+            const isReassign = existingOwnerId !== undefined
+              ? nextOwnerId !== existingOwnerId
+              : nextOwnerId !== actor.userId;
+            if (earlyScope && isReassign && !earlyScope.userIds.includes(nextOwnerId)) {
+              fail('FORBIDDEN', isOrderCmd ? '只能将本人或可管理范围内的成员设为订单负责人' : '只能将本人或可管理范围内的成员设为商机负责人', 403);
+            }
+            if (companyRow(row) && isReassign) {
+              if (!hasScope(actor, 'relations:admin')) {
+                fail('FORBIDDEN', isOrderCmd ? '订单负责人变更需要客户管理权限' : '商机负责人变更需要客户管理权限', 403);
+              }
+              const targetMember = await this.reviewSubject(db, actor, nextOwnerId, isOrderCmd ? '订单负责人' : '商机负责人');
+              const requiredScope = isOrderCmd ? 'orders:write' : 'relations:write';
+              if (!hasScope(targetMember, requiredScope)) {
+                fail('PRECONDITION', isOrderCmd ? '新负责人缺少订单办理权限，请先核对岗位' : '新负责人缺少商机办理权限，请先核对岗位', 422);
+              }
+            }
+          }
+        }
         if (input.command) {
           const mailCommand = effectiveCommand;
           const mailLinks = mailCommand?.type === 'email.link' || mailCommand?.type === 'email.submitExtraction' || mailCommand?.type === 'email.bulk' && mailCommand.payload?.action === 'link' ? [mailCommand.payload?.link]

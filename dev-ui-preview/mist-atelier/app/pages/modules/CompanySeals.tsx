@@ -162,7 +162,8 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   if (!state) return null;
   // 与负责人选择同一份公司名册（含公司库创建人），只能从在册成员中指定用印人。
   const seals = sealsOf(state), uses = sealUsesOf(state), members = workspaceMembers(workspace.workspace, state, session?.user);
-  const busy = saving || !!pending || uploading;
+  const inFlight = saving || uploading;
+  const busy = inFlight || !!pending;
   const nameOf = (id: string) => {
     const active = members.find(m => m.id === id);
     if (active) return active.name;
@@ -186,7 +187,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setDraft(next);
   };
   const closeDraftNow = () => {
-    if (busy || busyRef.current) { unsavedRestoreRef.current(); return; }
+    if (inFlight || busyRef.current) { unsavedRestoreRef.current(); return; }
     if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
     draftRevisionRef.current = null;
     setInitialDraftSnapshot(null);
@@ -194,7 +195,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setFailure('');
   };
   const closeDraft = () => {
-    if (busy || busyRef.current) return;
+    if (inFlight || busyRef.current) return;
     unsaved.guard(closeDraftNow);
   };
   const openDisableDialog = (s: MistSealView) => {
@@ -206,7 +207,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setDisable(s);
   };
   const closeDisableNow = () => {
-    if (busy || busyRef.current) { unsavedRestoreRef.current(); return; }
+    if (inFlight || busyRef.current) { unsavedRestoreRef.current(); return; }
     if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
     disableRevisionRef.current = null;
     setInitialDisableSnapshot(null);
@@ -215,7 +216,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setFailure('');
   };
   const closeDisableDialog = () => {
-    if (busy || busyRef.current) return;
+    if (inFlight || busyRef.current) return;
     unsaved.guard(closeDisableNow);
   };
   const upload = async (files: File[]) => {
@@ -290,7 +291,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       <DataTable ariaLabel={uiText('用印记录')} rows={[...uses].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 200)} rowKey={u => u.id} columns={useColumns} empty={<EmptyState compact title={uiText('暂无用印记录')} />} />
     </FormSection>
     <Dialog open={!!draft} onClose={closeDraft} title={uiText(draft?.id ? '编辑印章' : '登记印章')} icon={Stamp} width={620}
-      footer={<><Button disabled={busy} onClick={closeDraft}>{uiText('取消')}</Button><Button variant="primary" loading={saving} disabled={busy} onClick={() => void save()}>{uiText('保存')}</Button></>}>
+      footer={<><Button disabled={inFlight} onClick={closeDraft}>{uiText(pending ? '关闭' : '取消')}</Button><Button variant="primary" loading={saving} disabled={busy} onClick={() => void save()}>{uiText('保存')}</Button></>}>
       {draft && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(failure)}</Banner>}
         <FormGrid>
@@ -300,7 +301,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
             ? <div className="mist-row" style={{ gap: 12 }}><SealImage fileId={draft.fileId} state={state} />{!draft.id ? <Button size="sm" variant="quiet" disabled={busy} onClick={() => setDraft({ ...draft, fileId: '' })}>{uiText('更换')}</Button> : <span className="mist-note">{uiText('更换印章图片请停用原章后新建')}</span>}</div>
             : draft.id
               ? <span className="mist-note">{uiText('更换印章图片请停用原章后新建')}</span>
-              : <UploadZone title={uiText(uploading ? '上传中…' : '上传印章图片')} accept={ACCEPT} multiple={false} onFiles={files => void upload(files)} />}</Field>
+              : <UploadZone title={uiText(uploading ? '上传中…' : '上传印章图片')} accept={ACCEPT} multiple={false} disabled={busy} onFiles={files => void upload(files)} />}</Field>
           <Field group label={uiText('用印人')} required full>
             <div className="mist-col" style={{ gap: 6 }}>
               {members.map(m => <Checkbox key={m.id} label={m.name} preserveLabel checked={draft.userIds.includes(m.id)} disabled={busy}
@@ -313,7 +314,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       </div>}
     </Dialog>
     <Dialog open={!!disable} onClose={closeDisableDialog} title={uiText('停用印章')} tone="bad" width={520}
-      footer={<><Button disabled={busy} onClick={closeDisableDialog}>{uiText('取消')}</Button><Button variant="danger" loading={saving} disabled={busy} onClick={() => void confirmDisable()}>{uiText('停用')}</Button></>}>
+      footer={<><Button disabled={inFlight} onClick={closeDisableDialog}>{uiText(pending ? '关闭' : '取消')}</Button><Button variant="danger" loading={saving} disabled={busy} onClick={() => void confirmDisable()}>{uiText('停用')}</Button></>}>
       {disable && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText('未能停用')} preserveText>{uiText(failure)}</Banner>}
         <Field label={uiText('停用原因')} required><TextArea aria-label={uiText('停用原因')} rows={3} maxLength={200} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>

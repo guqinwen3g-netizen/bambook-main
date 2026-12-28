@@ -2237,7 +2237,7 @@ export function FabricCostStandardsPanel() {
             <Button disabled={busy} onClick={requestCloseMat}>
               {uiText('取消')}
             </Button>
-            <Button variant="primary" loading={busy} disabled={!canAdmin || busy} onClick={() => void saveMaterial()}>
+            <Button variant="primary" loading={busy} disabled={!canAdmin || disabled || busy} onClick={() => void saveMaterial()}>
               {uiText('保存原料单价')}
             </Button>
           </>
@@ -2595,7 +2595,7 @@ export function FabricCostStandardsPanel() {
             <Button disabled={busy} onClick={requestCloseStd}>
               {uiText('取消')}
             </Button>
-            <Button variant="primary" loading={busy} disabled={!canAdmin || busy} onClick={() => void saveStandard()}>
+            <Button variant="primary" loading={busy} disabled={!canAdmin || disabled || busy} onClick={() => void saveStandard()}>
               {uiText('保存核价标准')}
             </Button>
           </>

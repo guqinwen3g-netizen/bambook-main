@@ -116,6 +116,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const order = root.orders.find(o => o.id === p.orderId), line = root.orderLines.find(l => l.id === p.lineId && l.orderId === p.orderId);
       if (!order || !line) return fail('请选择准确的订单条目');
       assertMistOrderOpen(root, order.id);
+      assertOrderLineOpen(line);
       if (typeof p.reason !== 'string' || !Object.prototype.hasOwnProperty.call(OTHER_RECEIPT_REASONS, p.reason)) fail('请选择入库来源类型');
       const quantity = qty(p.quantity, '入库数量'), unit = text(p.unit, '单位', 20), location = text(p.location, '库位', 200);
       if (stripWarehousePrefix(root, location).warehouseId !== undefined) fail('库位不能包含仓库名称或编号前缀，请使用仓库字段选择归属仓');
@@ -142,6 +143,12 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       if (!order || !line) return fail('请选择准确的订单条目');
       assertMistOrderOpen(root, order.id);
       assertOrderLineOpen(line);
+      if ((stock.ownership === 'Transferred' || stock.ownerCustomerId) && stock.ownerCustomerId !== order.customerId) {
+        fail('客户所有权库存只能预留给对应客户的订单', 'PRECONDITION');
+      }
+      if (stock.unit !== line.unit) {
+        fail(`库存单位（${stock.unit}）与订单条目单位（${line.unit}）不一致`);
+      }
       const quantity = qty(p.quantity, '预留数量');
       if (quantity > freeQuantity(stock)) fail(`可预留数量不足（可用 ${freeQuantity(stock)} ${stock.unit}）`);
       if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
@@ -283,6 +290,9 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
             lossByStock.set(stock.id, nextLoss);
           }
           planned.push({ stock, line });
+        }
+        if (f.stockMovements.length + planned.length > MAX_STOCK_MOVEMENTS) {
+          fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再审批`, 'PRECONDITION');
         }
         for (const { stock, line } of planned) {
           if (line.difference > 0) addAtPosition(stock, line.difference, line.location); else removeAtPosition(stock, -line.difference, line.location);

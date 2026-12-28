@@ -7,6 +7,7 @@
  */
 import { MistCommandError, isRecord, mistMoneyMinor, purchaseLineAmountMinor } from './mistWorkspacePure';
 import { assertMistOrderOpen } from './mistOrderGovernance';
+import { assertOrderLineOpen } from './mistOrderClosure';
 import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
 import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
 import { notifyMist } from './mistNotifications';
@@ -65,8 +66,13 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     const row = task && qcDispositions(task).find(d => d.id === command.payload.id);
     if (!task || !row || row.kind !== 'concession') return fail('让步接收申请不存在', 'NOT_FOUND');
     if (task.source.kind === 'orderLine') {
-      assertMistOrderOpen(root, task.source.orderId);
-      const productionId = task.source.productionId;
+      const orderSource = task.source;
+      assertMistOrderOpen(root, orderSource.orderId);
+      if (command.payload.decision === 'approved') {
+        const line = root.orderLines.find(l => l.id === orderSource.lineId && l.orderId === orderSource.orderId);
+        if (line) assertOrderLineOpen(line);
+      }
+      const productionId = orderSource.productionId;
       const concessionBranch = productionId ? root.productions.find(job => job.id === productionId) : undefined;
       if (concessionBranch?.closed) fail('生产分支已关闭，不能继续办理让步接收审批', 'CONFLICT');
     }
@@ -90,6 +96,10 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
   assertMistOrderOpen(root, source.orderId);
   const report = f.qcReports.find(r => r.id === task.reportIds.at(-1));
   const existing = currentQcDisposition(task), chargeback = p.kind === 'chargeback';
+  if (!chargeback) {
+    const line = root.orderLines.find(l => l.id === source.lineId && l.orderId === source.orderId);
+    if (line) assertOrderLineOpen(line);
+  }
   // Approved concessions close the quality decision; their supplier costs may be recorded afterwards.
   if (report?.result !== 'reject' || task.state !== 'blocked' && !(chargeback && task.state === 'reported' && qcConcessionReleases(task))) fail('当前QC任务没有待处置的不通过报告', 'PRECONDITION');
   const order = root.orders.find(o => o.id === source.orderId);

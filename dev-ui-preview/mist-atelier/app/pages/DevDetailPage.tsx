@@ -549,7 +549,7 @@ export function DevDetailPage(){
           {!!version?.qcHistory?.length&&<div className="mist-section"><CardHeader title={uiText("历次 QC")} /><Timeline events={version.qcHistory.slice().reverse().map(item=>({who:item.reviewer,when:businessWhen(item.reviewedAt),text:`${safeQcLabel(item.result)} · ${item.report}\n${item.opinion||uiText('未记录意见')}${item.decision?`\n${uiText('处理')}${interfaceLocale()==='en-US'?': ':'：'}${uiText(item.decision.kind==='rework'?'整改复检':item.decision.kind==='abandon'?'放弃本版':'重新打样')}${item.decision.note?` · ${item.decision.note}`:''}`:''}`}))} /></div>}
         </Card>
         {state&&version&&<DevSampleFormsCard state={state} dev={dev} version={version} disabled={busy||!!pending||!canWrite} run={run}/>}
-        {state&&<div data-dev-billing><DevBillingCard state={state} dev={dev} disabled={busy||!!pending} run={run}/></div>}
+        {state&&<div data-dev-billing><DevBillingCard state={state} dev={dev} disabled={busy} pending={!!pending} run={run}/></div>}
       </div>
       <div className="mist-detail-rail">
         <Card><CardHeader title={uiText("动态")} tools={<IconButton icon={History} label={uiText("定位动态记录")} size="sm" onClick={()=>document.getElementById('mist-dev-history')?.scrollIntoView({behavior:'smooth'})} />} /><div id="mist-dev-history">{history.length?<Timeline events={history.map(event=>({who:event.actor,when:businessWhen(event.at),text:event.text}))} />:<EmptyState compact title={uiText("暂无业务动态")} />}</div></Card>

@@ -91,6 +91,8 @@ export function createMistOrderRecords(state: MistState, p: MistOrderInput, cont
   assertOrderConfirmationEmails(state, governance.contract, context, new Set());
   const c = governance.contract.kind === 'internal' ? null : find(state.customers, p.customerId, '客户');
   if (c) {
+    const archived = (state.market?.relations || []).some(r => r.customerId === c.id && r.status === 'archived');
+    if (archived) throw new MistCommandError('PRECONDITION', '客户已停用，不能创建订单');
     const held = relationHoldReason(state, { customerId: c.id });
     if (held) throw new MistCommandError('PRECONDITION', held);
   }

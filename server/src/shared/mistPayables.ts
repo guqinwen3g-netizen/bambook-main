@@ -32,7 +32,7 @@ import { hasMaterialAtFactory, materialDeliveryRows } from './mistInternalFabric
  */
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
-import { MistCommandError, MAX_MONEY_MINOR_BIG, isRecord, mistMoneyMinor, purchaseLineAmountMinor, assertAccountUsable, safeSumMinor } from './mistWorkspacePure';
+import { MistCommandError, MAX_MONEY_MINOR_BIG, isRecord, mistMoneyMinor, purchaseLineAmountMinor, assertAccountUsable, assertFxSoldAccountNonNegative, safeSumMinor } from './mistWorkspacePure';
 import type { MistState, MistContext, MistPayment } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { relationHoldReason } from './mistRelationHold';
@@ -78,10 +78,13 @@ export type PaymentPayee = { accountId: string; accountName: string; bankName: s
 /** 新增或变更不满 30 天的收款账户，审批与付款时提示按已知电话再次核实。 */
 export const PAYEE_RECENT_DAYS = 30;
 /** 付款账户（公司银行账户）：选填；选了须同币种、已开立、未销户，计入该账户余额。 */
-function payingAccount(root: { bankAccounts?: MistState['bankAccounts'] }, accountId: unknown, currency: string, date: string): { accountId?: string } {
+function payingAccount(root: { bankAccounts?: MistState['bankAccounts']; receipts?: MistState['receipts']; payments?: MistState['payments']; fxRecords?: MistState['fxRecords'] }, accountId: unknown, currency: string, date: string, debitMinor?: number): { accountId?: string } {
   if (accountId === undefined || accountId === null || accountId === '') return {};
   const account = (root.bankAccounts || []).find(a => a.id === accountId) || fail('付款账户不存在', 'NOT_FOUND');
   assertAccountUsable(account, currency, date);
+  if (debitMinor !== undefined && debitMinor > 0 && Array.isArray(root.receipts) && Array.isArray(root.payments)) {
+    assertFxSoldAccountNonNegative({ receipts: root.receipts, payments: root.payments, fxRecords: root.fxRecords }, account, BigInt(debitMinor));
+  }
   return { accountId: account.id };
 }
 export function supplierPayee(root: { market?: { suppliers?: Array<{ id: string; bankAccounts?: Array<{ id: string; state: string; currency: string; accountName: string; bankName: string; accountNo: string; swift?: string; addedAt: string }> }> } }, supplierId: string, currency: string): PaymentPayee | undefined {
@@ -1403,7 +1406,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         if (input.length !== want.size || input.some(r => want.get(r?.billId) !== minor(r?.amount, '分配金额'))) fail('付款分配须与已批准申请的票据和金额一致');
       }
       const plannedAllocations = request.purpose === 'bill' ? planAllocations(root, request.supplierId, request.currency, amount, input, request.id) : [];
-      const account = payingAccount(root, p.accountId, request.currency, date);
+      const account = payingAccount(root, p.accountId, request.currency, date, amount);
       const fileIds = files(root, p.fileIds);
       const note = text(p.note, '备注', false);
       const id = c.id(), paymentId = c.id(), code = nextCode('PAY', root.payments, c.now);
@@ -2105,7 +2108,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id);
         if (amount > room) fail(`${bill.code} 可补登 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付扣除待付申请），本次超出`);
       }
-      const account = payingAccount(root, p.accountId, plan.currency, date);
+      const account = payingAccount(root, p.accountId, plan.currency, date, amount);
       const fileIds = files(root, p.fileIds);
       const note = text(p.note, '补登说明', false, 1000);
       const id = c.id(), paymentId = c.id(), code = nextCode('PAY', root.payments, c.now);

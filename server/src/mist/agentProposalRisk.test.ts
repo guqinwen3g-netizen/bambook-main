@@ -69,8 +69,8 @@ describe('AI 提议三级确认',()=>{
   const known=new Set(MIST_COMMAND_CATALOG.map(c=>c.type));
   // 旧独立 CI 草稿 / 签发已移出 Agent 命令目录（AGENT_EXCLUDED_COMMANDS）：不在目录、不登记风险档，若被调用按资金前缀为高。
   for(const type of ['platform.invoice.save','platform.invoice.issue']){expect([type,known.has(type)]).toEqual([type,false]);expect(Object.hasOwn(AGENT_COMMAND_RISK,type)).toBe(false);expect([type,agentCommandRisk(type)]).toEqual([type,'high']);}
-  for(const type of [...money,...approval,...authority]){expect([type,known.has(type)]).toEqual([type,true]);expect([type,agentCommandRisk(type)]).toEqual([type,'high']);}
-  for(const type of ['order.create','market.quotation.convert','market.quotation.submit','development.submit','fulfillment.procurement.submit','fulfillment.shipments.depart','platform.claim.create','contact.delete','rfq.award','order.internal.reverseCheck'])expect([type,agentCommandRisk(type)]).toEqual([type,'medium']);
+  for(const type of [...money,...approval,...authority,'fulfillment.shipments.depart','fulfillment.shipments.warehouseIssue','fulfillment.customs.amend','order.governance.closeLine']){expect([type,known.has(type)]).toEqual([type,true]);expect([type,agentCommandRisk(type)]).toEqual([type,'high']);}
+  for(const type of ['order.create','market.quotation.convert','market.quotation.submit','development.submit','fulfillment.procurement.submit','platform.claim.create','contact.delete','rfq.award','order.internal.reverseCheck'])expect([type,agentCommandRisk(type)]).toEqual([type,'medium']);
  });
  it('缺少该风险档的 ai:write 码时拒绝确认，提议保持待确认',async()=>{
   propose(LOW);auth.users.get('staff')!.permissions=['ai:chat','ai:write:medium','ai:write:high'];
