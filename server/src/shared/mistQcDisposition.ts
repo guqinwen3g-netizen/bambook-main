@@ -123,6 +123,9 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     if (!reviewers.length) fail('尚无除申请人外的有效订单审批人', 'PRECONDITION');
     row.status = 'pending'; row.reviewerIds = reviewers;
   } else {
+    if (context.can && !context.can('procurement:write') && !context.can('reports:admin')) {
+      throw new MistCommandError('FORBIDDEN', '登记工厂质量扣款需要采购编辑或报表管理权限', 403);
+    }
     const purchase = f.purchases.find(x => x.id === (p.purchaseId || branch?.sourcePurchaseId));
     if (!purchase || purchase.state !== 'approved' || purchase.orderId !== source.orderId || purchase.lineId !== source.lineId) fail('请选择本条目已批准的工厂合同');
     if ((root.payables?.settlements || []).some(s => s.purchaseId === purchase!.id && s.state === 'confirmed' && s.final)) fail(`${purchase!.code} 已最终结算，扣款请走售后索赔`);

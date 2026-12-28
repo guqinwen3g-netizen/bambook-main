@@ -10,11 +10,12 @@ import { workspaceMembers } from '../../runtime/members';
 import type { useMistWorkspace } from '../../runtime/workspace';
 import { TeamBoard } from './TeamBoard';
 import { AGING_BUCKETS, buildOrderProgress, buildReceivableAging, ORDER_FINISHED_STATES } from './PlatformReports';
+import { exactSignedMinor } from '../FinanceWorkspace';
 import { PlatformErrorNotice, platformMoney, PlatformSourceOrder, platformToday, usePlatform } from './platformShared';
 
 const safeMinor = (value: unknown): number => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
-  try { return mistMoneyMinor(value); } catch { return Math.round(value * 100); }
+  return exactSignedMinor(value) ?? 0;
 };
 
 export function buildPlatformReport(state: NonNullable<ReturnType<typeof useMistWorkspace>['state']>, from = '', to = '', currency = '') {

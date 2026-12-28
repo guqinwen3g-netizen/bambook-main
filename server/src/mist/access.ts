@@ -414,7 +414,7 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 const ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS = new Set(['报价', '客户', '金额', '贸易与付款', '有效期', '低于 MOQ']);
 const QUOTE_COST_TEXT = /(?:参考成本|单位成本|单件成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|unit\s+cost|margin(?:\s+floor)?|markup|profit|cost)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币)|(?!(?:\d|[.,]\d))(?!\s+(?:exhibition|fair|show|season|event|campaign|collection|trip|pcs|pieces|units|sets|meters|metres|yards)\b))/gi;
-const EXPLICIT_PROCUREMENT_PRICE_TEXT = /(?:采购(?:单)?价|采购金额|采购总额|出厂(?:单)?价|加工(?:单)?价|加工费|工厂(?:报)?价|供应商(?:报)?价|进货(?:单)?价|进价|坯布(?:单)?价|(?<![A-Za-z-])(?:purchase\s+(?:unit\s+)?price|factory\s+price|supplier\s+(?:unit\s+)?price|procurement\s+price|ex-factory\s+price)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|为|是|约|调整为|降至|涨至|(?<![A-Za-z])(?:is|at|of)(?![A-Za-z]))){0,3}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币)(?:\s*\/\s*[\u4e00-\u9fa5A-Za-z]{1,6})?)?/gi;
+const EXPLICIT_PROCUREMENT_PRICE_TEXT = /(?:采购(?:单)?价|采购金额|采购总额|采购合同\s*\S+\s*金额|合同金额|质量扣款|扣款金额|出厂(?:单)?价|加工(?:单)?价|加工费|工厂(?:报)?价|供应商(?:报)?价|进货(?:单)?价|进价|坯布(?:单)?价|(?<![A-Za-z-])(?:purchase\s+(?:unit\s+)?price|factory\s+price|supplier\s+(?:unit\s+)?price|procurement\s+price|ex-factory\s+price)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|为|是|约|调整为|降至|涨至|已登记|本次|(?<![A-Za-z])(?:is|at|of)(?![A-Za-z]))){0,3}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币)(?:\s*\/\s*[\u4e00-\u9fa5A-Za-z]{1,6})?)?/gi;
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
 export const canReadProductCost = (actor: TokenPayload) => canReadProcurementPrice(actor) || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost');
 export const canReadProductSourcePrice = (actor: TokenPayload) => hasScope(actor, 'suppliers:read') && canReadProductCost(actor);
@@ -422,7 +422,7 @@ export const canReadQuotationCost = (actor: TokenPayload) => hasScope(actor, 'pr
 export const canReadBomCost = (actor: TokenPayload) => hasScope(actor, 'sensitive:cost' as PermissionScope) || hasScope(actor, 'bom:write') || hasScope(actor, 'bom:admin') || hasScope(actor, 'reports:admin');
 export const canReadFabricCost = (actor: TokenPayload) => hasScope(actor, 'sensitive:cost' as PermissionScope) || hasScope(actor, 'pricing:admin' as PermissionScope);
 export const canReadSupplierBank = (actor: TokenPayload) => hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write');
-export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer' || type === 'fulfillment.stock.receiveOther' || type === 'fabric.answer');
+export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer' || type === 'fulfillment.stock.receiveOther' || type === 'fabric.answer' || type === 'fulfillment.qc.dispose');
 export const isQuotationCostCommand = (type?: string) => typeof type === 'string' && (type.startsWith('market.quotation.') || type === 'market.marginFloor.set' || type.startsWith('platform.pricing.') || type === 'platform.pricingParams.set');
 export const isBomCostCommand = (type?: string) => type === 'platform.bom.save';
 export const isProductCostCommand = (type?: string) => type === 'market.product.save' || type === 'market.import';
@@ -1010,6 +1010,65 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
     ...task,
     details,
     ...(decision ? { decision } : {}),
+  };
+}
+
+function maskReviewTextForActor(
+  rawState: MistState,
+  reviewId: string,
+  kind: MistReviewTask['kind'] | null,
+  entityId: string | undefined,
+  text: string,
+  actor: TokenPayload,
+): string {
+  if (typeof text !== 'string' || !text) return text;
+  let out = text;
+  const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
+  const inferredKind: MistReviewTask['kind'] | null = kind ?? (
+    reviewId.startsWith('quotation:') ? 'quotation'
+    : reviewId.startsWith('payment:') ? 'payment'
+    : reviewId.startsWith('procurement-amend:') ? 'procurementAmendment'
+    : reviewId.startsWith('procurement:') ? 'procurement'
+    : reviewId.startsWith('order:') ? 'order'
+    : reviewId.startsWith('claim:') ? 'claim'
+    : reviewId.startsWith('risk:') ? 'risk'
+    : null
+  );
+  const inferredEntityId = entityId ?? (reviewId.includes(':') ? reviewId.slice(reviewId.indexOf(':') + 1) : undefined);
+  if (!canReadSupplierBank(actor) || isAgent) {
+    const rawPayee = inferredKind === 'payment' && inferredEntityId
+      ? rawState.payables?.requests?.find(r => r.id === inferredEntityId)?.payee
+      : undefined;
+    out = maskSupplierBankSummary(out, rawPayee?.accountNo, rawPayee?.swift);
+  }
+  if (!canReadProcurementPrice(actor)) {
+    out = inferredKind === 'procurement' || inferredKind === 'procurementAmendment'
+      ? maskProcurementPriceText(out)
+      : maskExplicitProcurementPriceText(out);
+  }
+  if (!canReadQuotationCost(actor)) {
+    out = inferredKind === 'quotation'
+      ? maskQuotationCostText(out)
+      : maskExplicitQuotationCostText(out);
+  }
+  if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
+    out = maskInternalSupplyMarkupText(maskQuotationProfitText(out));
+  }
+  if (!canReadFabricCost(actor)) {
+    out = maskFabricCostText(out).replace(/(?:核价标准「[^」]+」|（标准\s+[^）]+）)/g, '[保密标准已隐藏]');
+  }
+  return out;
+}
+
+export function projectReviewEscalation<T extends { reason: string }>(
+  rawState: MistState,
+  task: MistReviewTask,
+  escalation: T,
+  actor: TokenPayload,
+): T {
+  return {
+    ...escalation,
+    reason: maskReviewTextForActor(rawState, task.id, task.kind, task.entityId, escalation.reason, actor),
   };
 }
 export function maskCommandOutputResult(actor: TokenPayload, commandType: string | undefined, result: unknown): unknown {
@@ -2408,8 +2467,30 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         } : {}),
       }));
     }
+    if (next.fulfillment?.qcTasks?.some(t => t.dispositions?.some(d => d.kind === 'chargeback'))) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        qcTasks: next.fulfillment.qcTasks.map(t => (
+          t.dispositions?.some(d => d.kind === 'chargeback')
+            ? {
+                ...t,
+                dispositions: t.dispositions.map(d => (
+                  d.kind === 'chargeback'
+                    ? {
+                        ...d,
+                        amount: 0,
+                        amountMasked: true,
+                        ...(d.note ? { note: maskProcurementPriceText(d.note) } : {}),
+                      }
+                    : d
+                )),
+              }
+            : t
+        )),
+      };
+    }
     const isProcurementPriceEvent = (e: MistState['events'][number]) =>
-      e.entityType === 'procurement' || e.entityType === 'purchase' || e.entityType === 'rfq' || e.entityType === 'product' || e.entityType === 'inventory' || e.entityType === 'stock' || e.entityType === 'fabric' || (e.entityType === 'development' && e.text.includes('询价'));
+      e.entityType === 'procurement' || e.entityType === 'purchase' || e.entityType === 'rfq' || e.entityType === 'product' || e.entityType === 'inventory' || e.entityType === 'stock' || e.entityType === 'fabric' || (e.entityType === 'development' && e.text.includes('询价')) || (e.entityType === 'qc' && /扣款/.test(e.text));
     if (next.events?.some(isProcurementPriceEvent)) {
       next.events = next.events.map(e => isProcurementPriceEvent(e) ? { ...e, text: maskProcurementPriceText(e.text) } : e);
     }
@@ -3165,6 +3246,19 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           : e
       ));
     }
+  }
+  // 审批提级通知（target.view === 'approvals'）统一按审批类型与 actor 敏感权限/Agent 身份脱敏，避免绕过 listReviews 暴露银行账号、利润或采购价。
+  if (next.notifications?.some(n => (n.target as { view?: string } | undefined)?.view === 'approvals')) {
+    next.notifications = next.notifications.map(n => {
+      const target = n.target as { view?: string; id?: string } | undefined;
+      if (target?.view !== 'approvals') return n;
+      const reviewId = typeof target.id === 'string' ? target.id : '';
+      return {
+        ...n,
+        title: maskReviewTextForActor(state, reviewId, null, undefined, n.title, actor),
+        ...(n.detail ? { detail: maskReviewTextForActor(state, reviewId, null, undefined, n.detail, actor) } : {}),
+      };
+    });
   }
   // 统一补齐报价成本、产品成本/来源价、面料核价与共享邮箱提议脱敏（递归解包 + fail-closed）。
   maskAdditionalSensitiveProposals(next, actor, state);

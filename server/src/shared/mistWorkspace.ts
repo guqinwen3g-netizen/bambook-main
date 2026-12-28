@@ -146,6 +146,8 @@ export type MistContext = {
   readableCustomerIds?: string[];
   /** 服务端按当前操作人权限与客户管辖范围生成（仅限服务端注入，绝不接受命令 payload）；控制邮件跟进是否同步写入 crm.followUps。 */
   canRecordCustomerFollowUp?: boolean;
+  /** 服务端按当前受限数据范围生成（仅限服务端注入，绝不接受命令 payload）；限定 fulfillment.samples.sync 仅同步当前账号可写开发案。 */
+  allowedSyncDevIds?: ReadonlySet<string>;
   /** Trusted server read projection for weekly output; never accepted from command payload. */
   teamReportInput?: import('./mistTeam').TeamReportInput;
   /** 本公司在用的人事小组（服务端按当前公司加载），小组范围命令据此核对小组归属。 */

@@ -71,7 +71,7 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
   const canEditMaterials=allowed&&!stop;
   const canEditMaterialsRef=React.useRef(canEditMaterials);
   canEditMaterialsRef.current=canEditMaterials;
-  React.useEffect(()=>{if(!canEditMaterials&&!w.saving)setEditor(null);},[canEditMaterials,w.saving]);
+  React.useEffect(()=>{if(!canEditMaterials&&!w.saving&&!w.pending)setEditor(null);},[canEditMaterials,w.saving,w.pending]);
   const write=(use?:GarmentMaterialUse)=>{
     const snap=lock.capture(),base={devId:dev.id,versionId:version.id};
     const fields:ModuleField[]=use?[]:[
@@ -120,9 +120,9 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
       if(!canEditMaterialsRef.current)throw new Error('当前不能移除本版辅料');
       return runLocked({type:'development.material.remove',payload:{devId:dev.id,versionId:version.id,useId:use.id}},snap);
     }});};
-  if(!version.materialUses?.length&&(!allowed||stop))return null;
+  if(!version.materialUses?.length&&(!allowed||stop)&&!editor&&!w.saving&&!w.pending)return null;
   return <Card><CardHeader title={uiText('本版辅料')} tools={allowed?<Button size="sm" disabled={!!stop} title={stop?uiText(stop):undefined} onClick={()=>write()}>{uiText('选用辅料')}</Button>:undefined}/>
     <GarmentMaterialRows rows={version.materialUses||[]} edit={allowed&&!stop?write:undefined} remove={allowed&&!stop?remove:undefined}/>
-    <ModuleEditorDialog spec={canEditMaterials?editor:null} onClose={()=>setEditor(null)}/>
+    <ModuleEditorDialog spec={(canEditMaterials||w.saving||!!w.pending)?editor:null} onClose={()=>setEditor(null)}/>
   </Card>;
 }

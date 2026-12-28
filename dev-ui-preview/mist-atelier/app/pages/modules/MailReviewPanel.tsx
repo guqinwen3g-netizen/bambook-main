@@ -73,8 +73,18 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
   const runExec = (command: MistCommand, done: string, expectedRevision: number | undefined) =>
     expectedRevision !== undefined ? exec(command, done, expectedRevision) : exec(command, done);
   const reviewSnapshot = React.useMemo(() => stableJson({ category, values, picked: [...picked].sort(), note }), [category, values, picked, note]);
-  const reviewDirty = editing && initialReviewRef.current !== null && reviewSnapshot !== initialReviewRef.current;
+  const reviewDirty = can && editing && initialReviewRef.current !== null && reviewSnapshot !== initialReviewRef.current;
   const unsaved = useUnsavedGuard({ dirty: reviewDirty });
+  React.useEffect(() => {
+    if (!can && !busy && !busyRef.current) {
+      initialReviewRef.current = null;
+      reviewRevisionRef.current = undefined;
+      handlingRevisionRef.current = undefined;
+      unsaved.release();
+      setEditing(false);
+      setHandling(null);
+    }
+  }, [can, busy, unsaved.release]);
   React.useEffect(() => {
     generation.current++;
     analyzeControllerRef.current?.abort();

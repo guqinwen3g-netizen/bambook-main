@@ -275,8 +275,12 @@ function ReferenceCostPage() {
   };
   const defaultCurrency = w.state?.settings.companyProfile?.defaultCurrency || 'CNY';
   const workbenchLocked = busy || w.saving || !!w.pending || !!w.pendingCreate || !w.state || w.loading;
+  const canBomWrite = w.session.hasPermission('bom:write');
+  const canBomAdmin = w.session.hasPermission('bom:admin');
+  const canBomWriteRef = React.useRef(canBomWrite);
+  canBomWriteRef.current = canBomWrite;
   const openForm = (r?: PlatformBom) => {
-    if (workbenchLocked) return;
+    if (workbenchLocked || !canBomWrite) return;
     const snap = captureRevision();
     const entries = anchorEntriesFor(r);
     const anchorPayloadMap = new Map<string, { orderId?: string; lineId?: string; productId?: string; devId?: string; versionId?: string }>(entries.map(e => [e.value, e.payload]));
@@ -298,20 +302,21 @@ function ReferenceCostPage() {
         labor: r?.labor ?? '',
         overhead: r?.overhead ?? '',
       },
-      submit: v => saveReference({
-        type: 'platform.bom.save',
-        payload: {
-          id: r?.id, ...(anchorPayloadMap.get(platformStr(v, 'anchor')) ?? {}), description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
-          lines: parseBomLines(platformStr(v, 'lines')), labor: costNumber(v, 'labor', '单位人工成本'), overhead: costNumber(v, 'overhead', '单位其他费用'),
-        },
-      }, snap.expectedRevision, snap.scope, snap.epoch),
+      submit: v => {
+        if (!canBomWriteRef.current) throw new Error('当前账号无参考成本编辑权限');
+        return saveReference({
+          type: 'platform.bom.save',
+          payload: {
+            id: r?.id, ...(anchorPayloadMap.get(platformStr(v, 'anchor')) ?? {}), description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
+            lines: parseBomLines(platformStr(v, 'lines')), labor: costNumber(v, 'labor', '单位人工成本'), overhead: costNumber(v, 'overhead', '单位其他费用'),
+          },
+        }, snap.expectedRevision, snap.scope, snap.epoch);
+      },
     });
   };
-  const canBomWrite = w.session.hasPermission('bom:write');
-  const canBomAdmin = w.session.hasPermission('bom:admin');
-  React.useEffect(() => { if (!canBomWrite) setEditor(null); }, [canBomWrite]);
+  React.useEffect(() => { if (!canBomWrite && !w.saving && !w.pending) setEditor(null); }, [canBomWrite, w.saving, w.pending]);
   React.useEffect(() => { if (!canBomAdmin && !busy) setConfirm(null); }, [canBomAdmin, busy]);
-  if (editor && canBomWrite) return <ModuleEditorPage spec={editor} onClose={() => setEditor(null)} />;
+  if (editor && (canBomWrite || w.saving || !!w.pending)) return <ModuleEditorPage spec={editor} onClose={() => setEditor(null)} />;
   return <>
     <PlatformErrorNotice />
     <ModuleWorkbench

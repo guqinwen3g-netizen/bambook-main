@@ -113,8 +113,8 @@ function orderRecords(state: MistState, orderIds: Set<string>): TeamScopeRecords
 }
 
 /** 供应商 / 工厂条件命中的合作方单据：采购/加工合同（含其收货）、生产、质检、询价。工厂在生产、质检上记的是名称。 */
-function partnerRecords(state: MistState, supplierId: string, orderOk: (orderId: string) => boolean): { records: TeamScopeRecords; orders: Set<string> } {
-  const records: TeamScopeRecords = {}, orders = new Set<string>(), f: any = state.fulfillment ?? {};
+function partnerRecords(state: MistState, supplierId: string, orderOk: (orderId: string) => boolean, devOk: (devId: string) => boolean): { records: TeamScopeRecords; orders: Set<string>; devs: Set<string> } {
+  const records: TeamScopeRecords = {}, orders = new Set<string>(), devs = new Set<string>(), f: any = state.fulfillment ?? {};
   const put = (path: string, id: string, orderId?: string) => { (records[path] ??= new Set()).add(id); if (orderId) orders.add(orderId); };
   const name = str((state.market?.suppliers ?? []).find((s: any) => s.id === supplierId)?.name);
   const purchases = new Set<string>();
@@ -122,8 +122,16 @@ function partnerRecords(state: MistState, supplierId: string, orderOk: (orderId:
   for (const row of f.receipts ?? []) if (purchases.has(row.purchaseId)) put('fulfillment.receipts', row.id);
   for (const row of state.productions ?? []) if ((row.sourcePurchaseId && purchases.has(row.sourcePurchaseId) || name && str(row.factory) === name) && orderOk(row.orderId)) put('productions', row.id, row.orderId);
   for (const row of f.qcTasks ?? []) if (name && str(row.factory) === name && row.source?.kind === 'orderLine' && orderOk(row.source.orderId)) put('fulfillment.qcTasks', row.id, row.source.orderId);
-  for (const row of state.rfqs ?? [] as any[]) if ((row as any).supplierIds?.includes(supplierId) && (!(row as any).orderId || orderOk((row as any).orderId))) put('rfqs', (row as any).id, (row as any).orderId);
-  return { records, orders };
+  for (const row of state.rfqs ?? [] as any[]) {
+    if (!(row as any).supplierIds?.includes(supplierId)) continue;
+    if ((row as any).orderId) {
+      if (orderOk((row as any).orderId)) put('rfqs', (row as any).id, (row as any).orderId);
+    } else if ((row as any).devId && devOk((row as any).devId)) {
+      put('rfqs', (row as any).id);
+      devs.add((row as any).devId);
+    }
+  }
+  return { records, orders, devs };
 }
 
 function nodeMatches(node: ChainNode, c: TeamScopeCondition) {
@@ -141,13 +149,15 @@ export type TeamScopeResolution = {
 /** 推导一个小组当前的范围（每次读取实时计算）。 */
 export function resolveTeamScope(state: MistState, scope: Pick<MistTeamScope, 'conditions' | 'picks' | 'exclusions'>, graph = buildTeamScopeGraph(state)): TeamScopeResolution {
   const excluded = new Set(scope.exclusions.map(ref => key(ref.kind, ref.id)));
-  const seeds = new Set<string>(), partner: TeamScopeRecords = {}, partnerOrders = new Set<string>();
+  const seeds = new Set<string>(), partner: TeamScopeRecords = {}, partnerOrders = new Set<string>(), partnerDevs = new Set<string>();
   for (const c of scope.conditions) {
     if (c.supplierId) {
       const orderOk = (orderId: string) => { const node = graph.nodes.get(key('order', orderId)); return !!node && nodeMatches(node, { ...c, supplierId: undefined }) && !excluded.has(node.key); };
-      const hit = partnerRecords(state, c.supplierId, orderOk);
+      const devOk = (devId: string) => { const node = graph.nodes.get(key('development', devId)); return !!node && nodeMatches(node, { ...c, supplierId: undefined }) && !excluded.has(node.key); };
+      const hit = partnerRecords(state, c.supplierId, orderOk, devOk);
       for (const [path, ids] of Object.entries(hit.records)) for (const id of ids) (partner[path] ??= new Set()).add(id);
       for (const id of hit.orders) partnerOrders.add(key('order', id));
+      for (const id of hit.devs) partnerDevs.add(key('development', id));
       continue;
     }
     for (const node of graph.nodes.values()) if (nodeMatches(node, c)) seeds.add(node.key);
@@ -156,9 +166,10 @@ export function resolveTeamScope(state: MistState, scope: Pick<MistTeamScope, 'c
   // 向下全覆盖：不经过被排除的节点。
   const collaborate = new Set<string>(), queue = [...seeds].filter(k => !excluded.has(k));
   while (queue.length) { const k = queue.shift()!; if (collaborate.has(k)) continue; collaborate.add(k); for (const next of graph.down.get(k) ?? []) if (!excluded.has(next) && !collaborate.has(next)) queue.push(next); }
-  // 向上只读：协作节点的全部上游来源（逐层向上，不向下扩散到兄弟分支）；合作方单据所属订单只读。
-  const readonly = new Set<string>(), upQueue = [...collaborate, ...partnerOrders];
+  // 向上只读：协作节点的全部上游来源（逐层向上，不向下扩散到兄弟分支）；合作方单据所属订单/开发案只读。
+  const readonly = new Set<string>(), upQueue = [...collaborate, ...partnerOrders, ...partnerDevs];
   for (const k of partnerOrders) if (!collaborate.has(k)) readonly.add(k);
+  for (const k of partnerDevs) if (!collaborate.has(k)) readonly.add(k);
   while (upQueue.length) { const k = upQueue.shift()!; for (const prev of graph.up.get(k) ?? []) if (!collaborate.has(prev) && !readonly.has(prev)) { readonly.add(prev); upQueue.push(prev); } }
   const orderIds = new Set([...collaborate].filter(k => k.startsWith('order:')).map(k => k.slice(6)));
   const records = orderRecords(state, orderIds);

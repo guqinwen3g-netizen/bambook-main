@@ -620,6 +620,19 @@ export function EmailsPage() {
     setDraftDeleting(null);
     setConfirmSending(false);
   }, [me, wsId]);
+  React.useEffect(() => {
+    if (can) return;
+    if (!saving && !mailPending && !purgeLockRef.current) {
+      purgeRevisionRef.current = undefined;
+      setSelecting(false);
+      setChosen([]);
+      setPurging(false);
+    }
+    if (!saving && !followUpLockRef.current) {
+      followUpRevisionRef.current = undefined;
+      setFollowUp(null);
+    }
+  }, [can, saving, mailPending]);
   React.useEffect(() => () => {
     scopeEpochRef.current += 1;
     retryLockRef.current = null;
@@ -732,7 +745,7 @@ export function EmailsPage() {
     {notice && <Banner tone={notice.tone} title={uiText(notice.title)} preserveTitle preserveText actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{uiText(notice.text)}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>
       {nav}
-      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} locked={locked} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
+      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} can={can} locked={locked} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
       <section className="mist-mail-listpane" aria-label={uiText("邮件列表")}>
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
@@ -965,7 +978,7 @@ export function applyEmailTemplateBody(currentBody: string, templateBody: string
   return `${nextBody}${sigBlock}${quotePart}`;
 }
 
-function ComposePane({ state, initial, locked, sendKeyEpoch = 0, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; locked: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
+function ComposePane({ state, initial, can = true, locked, sendKeyEpoch = 0, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; can?: boolean; locked: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
   const locale = useInterfaceLanguage();
   const [v, setV] = React.useState<EmailDraftInput>(initial.input), [showCc, setShowCc] = React.useState(!!(initial.input.cc || initial.input.bcc)), [picking, setPicking] = React.useState(false);
   /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递；人工核对关闭后自动轮换。 */
@@ -980,7 +993,7 @@ function ComposePane({ state, initial, locked, sendKeyEpoch = 0, guardRef, onClo
   const currentSnapshot = React.useMemo(() => stableJson(v), [v]);
   const initialSnapshotRef = React.useRef<string | null>(null);
   if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
-  const unsaved = useUnsavedGuard({ dirty: currentSnapshot !== initialSnapshotRef.current });
+  const unsaved = useUnsavedGuard({ dirty: can && currentSnapshot !== initialSnapshotRef.current });
   React.useLayoutEffect(() => {
     if (!guardRef) return;
     guardRef.current = { guard: unsaved.guard, release: unsaved.release, restore: unsaved.restore };
@@ -1000,7 +1013,7 @@ function ComposePane({ state, initial, locked, sendKeyEpoch = 0, guardRef, onClo
     };
   }, []);
   const handleSaveDraft = async () => {
-    if (uploadingRef.current || saveDraftLockRef.current || locked) return false;
+    if (!can || uploadingRef.current || saveDraftLockRef.current || locked) return false;
     const token = Symbol('saveDraft');
     saveDraftLockRef.current = token;
     setSavingDraft(true);
@@ -1026,6 +1039,12 @@ function ComposePane({ state, initial, locked, sendKeyEpoch = 0, guardRef, onClo
   const templates = [...(state.email.templates || []).filter(t => !t.archived).map(t => ({ value: 'c:' + t.id, label: t.name, custom: true, subject: fillEmailTemplate(state, t.subject, v.links), body: fillEmailTemplate(state, t.body, v.links) })), ...EMAIL_TEMPLATES.map(t => ({ ...t, custom: false }))];
   const { uploadFile } = useMistWorkspace(), [uploading, setUploading] = React.useState(''), uploadingRef = React.useRef(false), uploadRef = React.useRef<HTMLInputElement>(null);
   const isUploading = uploading === '…';
+  React.useEffect(() => {
+    if (!can && !locked && !uploadingRef.current && !saveDraftLockRef.current && !isUploading && !savingDraft) {
+      unsaved.release();
+      onClose();
+    }
+  }, [can, locked, isUploading, savingDraft, unsaved.release, onClose]);
   const requestCloseCompose = () => { if (!uploadingRef.current && !saveDraftLockRef.current) unsaved.guard(onClose); };
   const upload = async (list: FileList | null) => {
     if (!list?.length || uploadingRef.current || locked) return;
@@ -1192,8 +1211,18 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
   const savingNow = locked || busy || templateSaving;
   const initialFormRef = React.useRef<string | null>(null);
   const editingSnapshot = React.useMemo(() => (editing ? stableJson(editing.form) : null), [editing]);
-  const editingDirty = !!editing && initialFormRef.current !== null && editingSnapshot !== initialFormRef.current;
+  const editingDirty = can && !!editing && initialFormRef.current !== null && editingSnapshot !== initialFormRef.current;
   const unsaved = useUnsavedGuard({ dirty: editingDirty });
+  React.useEffect(() => {
+    if (!can && !inFlightNow && !busyRef.current) {
+      initialFormRef.current = null;
+      unsaved.release();
+      setEditing(null);
+      setBinding(null);
+      setConfirming(null);
+      setRemoveReason('');
+    }
+  }, [can, inFlightNow, unsaved.release]);
   const receiving=useMailReceiving(state.email.accounts);
   const allMembers = ((state as MistState & { members?: Array<{ userId: string; name: string }> }).members || []);
   const activeOwnerId = editing?.form.ownerId || me;
@@ -1448,7 +1477,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
         {!canManage && !a.example && !a.removed && <span className="mist-note">{uiText("由 ")}{a.ownerName}{uiText(" 接入；只有接入人可以修改设置或凭据。")}</span>}
       </Card>; })}</div>
     : <EmptyState icon={Mail} title={uiText("还没有邮箱")} description={can ? undefined : uiText('你的账号没有邮件编辑权限，不能接入邮箱。')} compact />}
-    {canAdmin && !editing && <TemplateManager state={state} revision={revision} locked={savingNow} run={run} guardRef={templateGuardRef} savingRef={templateSavingRef} onSavingChange={setTemplateSaving} />}
+    {(canAdmin || templateSaving) && !editing && <TemplateManager state={state} revision={revision} canAdmin={canAdmin} locked={savingNow} run={run} guardRef={templateGuardRef} savingRef={templateSavingRef} onSavingChange={setTemplateSaving} />}
     <Dialog open={!!confirming} title={uiText(confirming?.kind === 'remove' ? '移除邮箱' : '断开邮箱')} onClose={closeConfirm} footer={<><Button disabled={inFlightNow} onClick={closeConfirm}>{uiText(locked && !inFlightNow ? '关闭' : '取消')}</Button><Button variant="danger" disabled={savingNow || confirming?.kind === 'remove' && !removeReason.trim()} onClick={() => { const c = confirming; if (!c || busyRef.current || locked) return; const epoch = epochRef.current; const reason = removeReason.trim(); const rev = validRevision(c.openedRevision ?? revision); const work = () => c.kind === 'disconnect' ? mail({ kind: 'disconnect', accountId: c.id }) : (() => { const cmd: MistCommand = { type: 'email.account.remove', payload: { id: c.id, reason } }; return rev !== undefined ? run(cmd, { expectedRevision: rev }) : run(cmd); })(); void attempt(work, c.kind === 'disconnect' ? '已断开，凭据已删除' : '邮箱已移除').then(ok => { if (ok && mountedRef.current && epochRef.current === epoch) { setConfirming(null); setRemoveReason(''); } }); }}>{uiText(confirming?.kind === 'remove' ? '移除' : '断开')}</Button></>}>
       {problem && <Banner tone="bad" title={uiText("未完成")} preserveText>{uiText(problem)}</Banner>}
       {confirming?.kind === 'remove' ? <><p className="mist-sub">{ui`${confirming.name} 移除后不再收发，已有邮件保留。`}</p><Field label={uiText('移除原因')} required><TextInput aria-label={uiText('移除原因')} value={removeReason} onChange={e => setRemoveReason(e.target.value)} /></Field></> : <p className="mist-sub">{ui`${confirming?.name || ''} 断开后立即停止同步与发信，需重新绑定凭据。`}</p>}
@@ -1458,15 +1487,22 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
 }
 
 /** Company mail templates (emails:admin). Placeholders: {客户} {订单号} {款号} {交期} {报价号} {出运号}. */
-function TemplateManager({ state, revision, locked, run, guardRef, savingRef, onSavingChange }: { state: MistState; revision?: number; locked: boolean; run: WorkspaceRun; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; savingRef?: React.MutableRefObject<boolean>; onSavingChange?: (saving: boolean) => void }) {
+function TemplateManager({ state, revision, canAdmin = true, locked, run, guardRef, savingRef, onSavingChange }: { state: MistState; revision?: number; canAdmin?: boolean; locked: boolean; run: WorkspaceRun; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; savingRef?: React.MutableRefObject<boolean>; onSavingChange?: (saving: boolean) => void }) {
   const toast = useToast(), [edit, setEdit] = React.useState<{ id?: string; name: string; subject: string; body: string; openedRevision?: number } | null>(null), [problem, setProblem] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const saveLockRef = React.useRef<symbol | null>(null);
   const aliveRef = React.useRef(true);
   const initialEditRef = React.useRef<string | null>(null);
   const editSnapshot = React.useMemo(() => edit ? stableJson({ name: edit.name, subject: edit.subject, body: edit.body }) : null, [edit]);
-  const dirty = !!edit && initialEditRef.current !== null && editSnapshot !== initialEditRef.current;
+  const dirty = canAdmin && !!edit && initialEditRef.current !== null && editSnapshot !== initialEditRef.current;
   const unsaved = useUnsavedGuard({ dirty });
+  React.useEffect(() => {
+    if (!canAdmin && !saveLockRef.current && !submitting) {
+      initialEditRef.current = null;
+      unsaved.release();
+      setEdit(null);
+    }
+  }, [canAdmin, submitting, unsaved.release]);
   React.useLayoutEffect(() => {
     if (!guardRef) return;
     guardRef.current = { guard: unsaved.guard, release: unsaved.release, restore: unsaved.restore };
@@ -1497,6 +1533,7 @@ function TemplateManager({ state, revision, locked, run, guardRef, savingRef, on
   const cancelEdit = () => { if (saveLockRef.current || submitting) return; unsaved.guard(() => { initialEditRef.current = null; setProblem(''); setEdit(null); }); };
   const save = async (archived = false) => {
     if (!edit || saveLockRef.current || locked || submitting) return;
+    if (!canAdmin) { setProblem('当前账号无邮件模板管理权限'); return; }
     const token = Symbol('templateSave');
     const rev = validRevision(edit.openedRevision ?? revision);
     const cmd: MistCommand = { type: 'email.template.save', payload: { ...(edit.id ? { id: edit.id } : {}), name: edit.name, subject: edit.subject, body: edit.body, ...(archived ? { archived: true } : {}) } };

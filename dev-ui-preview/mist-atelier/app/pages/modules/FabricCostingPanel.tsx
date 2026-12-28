@@ -307,7 +307,10 @@ export function FabricCostCalculatorPanel({
   const [savedSnapshot, setSavedSnapshot] = React.useState<{ id: string; code: string } | null>(null);
   const [viewingSnapshotId, setViewingSnapshotId] = React.useState<string>('');
   const [calcDirty, setCalcDirty] = React.useState(false);
-  const calcUnsaved = useUnsavedGuard({ dirty: calcDirty && !savedSnapshot && !w.pending });
+  const calcUnsaved = useUnsavedGuard({ dirty: activeStandards.length > 0 && calcDirty && !savedSnapshot && !w.pending });
+  React.useEffect(() => {
+    if (!activeStandards.length) calcUnsaved.release();
+  }, [activeStandards.length, calcUnsaved.release]);
   const workspaceKey = `${session.sessionKey || ''}:${session.user?.id || ''}:${w.workspace?.id || ''}`;
   const validRevision = (revision: unknown): number | undefined =>
     typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;

@@ -11,6 +11,8 @@ import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessCloc
 import { useOptionalMistSession } from '../../runtime/auth';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useMistWorkspace } from '../../runtime/workspace';
+import { canOpenCompanyAdmin, canOpenMistView } from '../../routeAccess';
+import { View } from '../../../../../types';
 import { addBusinessDays, myTeamReport, teamOverview, teamWeeklyReport, teamWeeklyText, formatTeamShipmentQuantities, weekStartOf, type TeamAttention, type TeamMoney, type TeamRow, type TeamWeekRow } from '../../../../../server/src/shared/mistTeam';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import type { MistMemberOption } from '../../runtime/members';
@@ -179,6 +181,17 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   };
   const nudgeOpen = (r: TeamRow, target: MistTarget) => r.nudges.some(x => x.target?.view === target.view && x.target?.id === target.id);
   const nudgeButton = (r: TeamRow, n: Nudge) => nudgeable(r) ? (nudgeOpen(r, n.target) ? <span className="mist-muted">{uiText("督办中")}</span> : <Button size="sm" icon={BellRing} disabled={busy} aria-label={ui`督办 ${n.label}`} onClick={() => nudge(r, n)}>{uiText("督办")}</Button>) : null;
+  const canOpenAdmin = !session?.canAccessView || canOpenCompanyAdmin(session.canAccessView);
+  const canOpenView = (target: string | { view: string; id?: string; section?: string }) =>
+    !session?.canAccessView || canOpenMistView(target, {
+      canAccessView: session.canAccessView,
+      platformOperator: session.user?.platformRole === 'platform_admin',
+      hasPermission: session.hasPermission,
+    }, false);
+  const canOpenOrders = canOpenView(View.Orders);
+  const canOpenInvoices = canOpenView(View.Invoices);
+  const canOpenDev = canOpenView(View.Development);
+  const canOpenCrm = canOpenView(View.CRM);
   const goTo = (t: MistTarget) => { const { view, id, ...extra } = t; go(view, id, extra); };
   const lines = members.find(m => m.id === viewer.id)?.groups ?? [], scopeNote = viewer.owner || !lines.length ? uiText('全部成员') : ui`全部成员（你管理${lines.map(g => uiText(MIST_BUSINESS_GROUP_LABEL[g])).join(interfaceLocale() === 'en-US' ? ', ' : '、')}业务线）`;
   const columns: Column<TeamRow>[] = [
@@ -208,15 +221,15 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
     <section className="mist-section"><Card>
       <CardHeader title={uiText("团队在手")} />
       <DataTable ariaLabel={uiText("团队在手")} rows={rows} rowKey={r => r.id} selectedKey={open || undefined} onRowClick={r => setOpen(r.id)} columns={columns} minWidth={1040}
-        empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} description={uiText("所有者可在 设置 · 公司 授权成员并设置业务组。")} action={viewer.owner ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("前往公司设置")}</Button> : undefined} compact />} />
+        empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} description={uiText("所有者可在 设置 · 公司 授权成员并设置业务组。")} action={viewer.owner && canOpenAdmin ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("前往公司设置")}</Button> : undefined} compact />} />
     </Card></section>
     <Drawer open={!!row} onClose={() => setOpen(null)} size="xl" title={row ? <span>{row.name}{row.self ? uiText('（本人）') : ''}</span> : uiText('成员')} sub={row ? ui`${uiText(ATTENTION[row.attention].label)} · 客户 ${row.customers} · 在手订单 ${row.orders.length}` : undefined}>
       {row && <div className="mist-col" data-team-member={row.id}>
-        {row.former && <Banner tone="bad" icon={AlertTriangle} title={uiText("该账号已不在本公司")} actions={viewer.owner ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("去办理成员交接")}</Button> : undefined}>{uiText("名下客户、订单与待办没有人跟进。")}{viewer.owner ? null : <>{isEn ? ' ' : ''}{uiText('请公司所有者在 设置 · 公司 办理成员交接。')}</>}</Banner>}
+        {row.former && <Banner tone="bad" icon={AlertTriangle} title={uiText("该账号已不在本公司")} actions={viewer.owner && canOpenAdmin ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("去办理成员交接")}</Button> : undefined}>{uiText("名下客户、订单与待办没有人跟进。")}{viewer.owner && canOpenAdmin ? null : <>{isEn ? ' ' : ''}{uiText('请公司所有者在 设置 · 公司 办理成员交接。')}</>}</Banner>}
         {row.reasons.length > 0 && !row.former && <Banner tone={row.attention === 'bad' ? 'bad' : 'warn'} title={uiText("需要关注")}>{row.reasons.map(uiText).join(interfaceLocale() === 'en-US' ? '; ' : '；')}</Banner>}
         {!can && !row.former && !row.self && <span className="mist-note">{uiText("督办需要客户管理主管权限。")}</span>}
         <DetailBlock title={ui`在手订单 · ${row.orders.length}`} aside={row.openAmount.length ? <span className="mist-muted">{sums(row.openAmount)}</span> : undefined}>
-          {row.orders.length ? <DataTable ariaLabel={ui`${row.name} 在手订单`} minWidth={660} rows={row.orders} rowKey={o => o.id} onRowClick={o => go('orders/detail', o.id)} columns={[
+          {row.orders.length ? <DataTable ariaLabel={ui`${row.name} 在手订单`} minWidth={660} rows={row.orders} rowKey={o => o.id} onRowClick={canOpenOrders ? o => go('orders/detail', o.id) : undefined} columns={[
             { key: 'code', header: '订单', render: o => <div className="mist-col" style={{ gap: 2 }}><b>{o.code}</b><small className="mist-muted">{o.customer}</small></div> },
             { key: 'due', header: '交期', width: '150px', render: o => <div className="mist-col" style={{ gap: 2 }}><span>{o.due || '—'}</span><Pill tone={ORDER_STATUS[o.status].tone}>{o.status === 'overdue' ? ui`逾期 ${o.lateDays} 天` : uiText(ORDER_STATUS[o.status].label)}</Pill></div> },
             { key: 'progress', header: '进度', width: '80px', align: 'right', render: o => `${o.progress}%` },
@@ -225,7 +238,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
           ]} /> : <span className="mist-note">{uiText("没有在手订单。")}</span>}
         </DetailBlock>
         {row.receivables.length > 0 && <DetailBlock title={ui`逾期应收 · ${row.receivables.length}`} aside={<span className="mist-muted">{sums(row.overdueReceivable)}</span>}>
-          <DataTable ariaLabel={ui`${row.name} 逾期应收`} minWidth={560} rows={row.receivables} rowKey={i => i.id} onRowClick={i => go('invoices', i.id)} columns={[
+          <DataTable ariaLabel={ui`${row.name} 逾期应收`} minWidth={560} rows={row.receivables} rowKey={i => i.id} onRowClick={canOpenInvoices ? i => go('invoices', i.id) : undefined} columns={[
             { key: 'code', header: '发票', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.code}</b><small className="mist-muted">{i.customer}</small></div> },
             { key: 'due', header: '到期', width: '140px', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{i.due}</span><Pill tone={i.days > 30 ? 'bad' : 'warn'}>{ui`逾期 ${i.days} 天`}</Pill></div> },
             { key: 'open', header: '未收', width: '130px', align: 'right', render: i => `${i.currency} ${money(i.open)}` },
@@ -234,20 +247,20 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         </DetailBlock>}
         <DetailBlock title={ui`未完成待办 · ${row.tasks.length}`}>
           {row.tasks.length ? <div className="mist-col">{sliceList('tasks', row.tasks).map(t => <div key={t.id} className="mist-row" style={{ justifyContent: 'space-between' }}>
-            <TextLink preserveLabel onClick={() => goTo(t.target)}>{t.title}</TextLink>
+            {canOpenView(t.target) ? <TextLink preserveLabel onClick={() => goTo(t.target)}>{t.title}</TextLink> : <span>{t.title}</span>}
             <span className="mist-row">{t.nudge && <Pill tone="accent">{ui`${t.nudge.by} 督办`}</Pill>}<Pill tone={t.overdue ? 'bad' : 'neutral'}>{t.due ? (t.overdue ? ui`已逾期 · ${t.due}` : t.due) : uiText('未定期限')}</Pill></span>
           </div>)}{renderOverflow('tasks', row.tasks.length)}</div> : <span className="mist-note">{uiText("没有未完成待办。")}</span>}
         </DetailBlock>
         {(row.devs.length > 0 || row.fabrics.length > 0) && <DetailBlock title={ui`在途开发 · ${row.devs.length} · 寻样 · ${row.fabrics.length}`}>
           <div className="mist-col">
-            {sliceList('devs', row.devs).map(d => <div key={d.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('development/detail', d.id)}>{d.code} · {d.name}</TextLink><span className="mist-row"><Pill tone={d.overdue ? 'bad' : 'neutral'}>{uiText(d.due || '未定期限')}</Pill>{nudgeButton(row, { target: { view: 'development/detail', id: d.id }, label: ui`开发案 ${d.code}`, title: clampNudgeTitle(isEn ? `Dev ${d.code}: update sample progress` : ui`推进开发案 ${d.code}，更新打样进度`) })}</span></div>)}
+            {sliceList('devs', row.devs).map(d => <div key={d.id} className="mist-row" style={{ justifyContent: 'space-between' }}>{canOpenDev ? <TextLink onClick={() => go('development/detail', d.id)}>{d.code} · {d.name}</TextLink> : <span>{d.code} · {d.name}</span>}<span className="mist-row"><Pill tone={d.overdue ? 'bad' : 'neutral'}>{uiText(d.due || '未定期限')}</Pill>{nudgeButton(row, { target: { view: 'development/detail', id: d.id }, label: ui`开发案 ${d.code}`, title: clampNudgeTitle(isEn ? `Dev ${d.code}: update sample progress` : ui`推进开发案 ${d.code}，更新打样进度`) })}</span></div>)}
             {renderOverflow('devs', row.devs.length, '在途开发案')}
             {sliceList('fabrics', row.fabrics).map(f => <div key={f.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{f.code} · {f.name}</span><Pill tone={f.overdue ? 'bad' : 'neutral'}>{uiText(f.due || '未定期限')}</Pill></div>)}
             {renderOverflow('fabrics', row.fabrics.length, '面料寻样')}
           </div>
         </DetailBlock>}
         {row.dormant.length > 0 && <DetailBlock title={ui`久未跟进客户 · ${row.dormant.length}`}>
-          <div className="mist-col">{sliceList('dormant', row.dormant).map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink><span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${safeBusinessDate(c.lastAt)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id, customerId: c.id }, label: ui`客户 ${c.name}`, title: clampNudgeTitle(isEn ? `Client ${c.name}: follow up & log notes` : ui`跟进客户 ${c.name}，登记跟进记录`) })}</span></div>)}{renderOverflow('dormant', row.dormant.length)}</div>
+          <div className="mist-col">{sliceList('dormant', row.dormant).map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}>{canOpenCrm ? <TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink> : <span>{c.code} · {c.name}</span>}<span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${safeBusinessDate(c.lastAt)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id, customerId: c.id }, label: ui`客户 ${c.name}`, title: clampNudgeTitle(isEn ? `Client ${c.name}: follow up & log notes` : ui`跟进客户 ${c.name}，登记跟进记录`) })}</span></div>)}{renderOverflow('dormant', row.dormant.length)}</div>
         </DetailBlock>}
         {row.opportunities.length > 0 && <DetailBlock title={ui`进行中商机 · ${row.opportunities.length}`}>
           <div className="mist-col">{sliceList('opportunities', row.opportunities).map(o => <div key={o.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{o.name}</span><Pill tone={o.overdue ? 'warn' : 'neutral'}>{o.due ? ui`预计 ${o.due}` : uiText('未定预计日期')}</Pill></div>)}{renderOverflow('opportunities', row.opportunities.length)}</div>

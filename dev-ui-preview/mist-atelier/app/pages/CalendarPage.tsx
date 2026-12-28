@@ -40,13 +40,16 @@ export function calendarFormError(form: {title:string;date:string;time:string;re
   }
   return null;
 }
+const isValidDay = (value: unknown): value is string =>
+  typeof value === 'string' && !calendarFormError({ title: '日期', date: value, time: '09:00' });
 
 /** mar60：月视图。点日期切到当天列表。 */
 function MonthGrid({ selected, today, counts, onPick }: { selected: string; today: string; counts: Map<string, number>; onPick: (day: string) => void }) {
-  const first = new Date(selected.slice(0, 8) + '01T00:00:00Z'), lead = (first.getUTCDay() + 6) % 7, total = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
-  const keys = Array.from({ length: total }, (_, i) => selected.slice(0, 8) + String(i + 1).padStart(2, '0')), weeks: string[][] = [];
+  const safeSelected = isValidDay(selected) ? selected : dayKey(businessNow());
+  const first = new Date(safeSelected.slice(0, 8) + '01T00:00:00Z'), lead = (first.getUTCDay() + 6) % 7, total = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  const keys = Array.from({ length: total }, (_, i) => safeSelected.slice(0, 8) + String(i + 1).padStart(2, '0')), weeks: string[][] = [];
   const cells = [...Array(lead).fill(''), ...keys]; for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
-  return <div role="grid" aria-label={uiText('月视图')}>{weeks.map((w, n) => <div key={n} role="row" className="mist-week">{w.map((d, i) => d ? <div key={d} role="gridcell" style={{ display: 'flex', flexDirection: 'column' }}><button type="button" aria-pressed={d === selected} aria-current={d === today ? 'date' : undefined} data-today={d === today || undefined} onClick={() => onPick(d)}><span>{uiText(['一', '二', '三', '四', '五', '六', '日'][i])}</span><b className="mist-num">{Number(d.slice(8))}</b><span className="mist-week-dots">{Array.from({ length: Math.min(counts.get(d) || 0, 3) }, (_, k) => <i key={k} />)}</span></button></div> : <span key={'e' + i} role="gridcell" />)}</div>)}</div>;
+  return <div role="grid" aria-label={uiText('月视图')}>{weeks.map((w, n) => <div key={n} role="row" className="mist-week">{w.map((d, i) => d ? <div key={d} role="gridcell" style={{ display: 'flex', flexDirection: 'column' }}><button type="button" aria-pressed={d === safeSelected} aria-current={d === today ? 'date' : undefined} data-today={d === today || undefined} onClick={() => onPick(d)}><span>{uiText(['一', '二', '三', '四', '五', '六', '日'][i])}</span><b className="mist-num">{Number(d.slice(8))}</b><span className="mist-week-dots">{Array.from({ length: Math.min(counts.get(d) || 0, 3) }, (_, k) => <i key={k} />)}</span></button></div> : <span key={'e' + i} role="gridcell" />)}</div>)}</div>;
 }
 /** 只发送有值或需要清除的参与人、提醒、重复字段。 */
 function calendarExtras(x:{participantIds:string[];remind:string;repeat:''|'week'|'month';until:string},old?:MistCalendarEvent){
@@ -114,10 +117,13 @@ export function CalendarPage() {
   React.useEffect(()=>{
     userAdjustedRef.current=false;
     const position=route.sourcePosition;
+    const fallbackDay=isValidDay(route.section)?route.section:dayKey(businessNow());
     if(position?.view==='calendar'&&!!session.sessionKey&&position.scope===scopeKey){
-      setSelected(position.date);setMode(position.mode);setMineOnly(position.mineOnly);
+      setSelected(isValidDay(position.date)?position.date:fallbackDay);
+      setMode(position.mode==='month'?'month':'week');
+      setMineOnly(Boolean(position.mineOnly));
     }else{
-      setSelected(route.section&&!calendarFormError({title:'日期',date:route.section,time:'09:00'})?route.section:dayKey(businessNow()));
+      setSelected(fallbackDay);
       setMode('week');setMineOnly(readMineOnlyPref(mineOnlyKey));
     }
   },[scopeKey,mineOnlyKey,session.sessionKey,route.section,route.sourcePosition]);
@@ -159,18 +165,19 @@ export function CalendarPage() {
   const requestCloseEditorRef = React.useRef<() => void>(() => {});
   React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
   React.useEffect(()=>{triggerRef.current=null;hadEditingRef.current=false;setEditing(undefined);setDeleteId(null);setForm({title:'',date:dayKey(businessNow()),time:'09:00',note:'',targetKey:''});setExtra({participantIds:[],remind:'',repeat:'',until:''});setPersonal(false);setOriginalTarget(undefined);setInitialDraftSnapshot(null);setFailure('');setBusy(false);setFormScope(scopeKey);},[scopeKey]);
+  const safeSelected = isValidDay(selected) ? selected : dayKey(businessNow());
   const visibleEnd = mode === 'month'
     ? (() => {
-        const first = parseDay(`${selected.slice(0, 8)}01`);
+        const first = parseDay(`${safeSelected.slice(0, 8)}01`);
         const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
-        return `${selected.slice(0, 8)}${String(last).padStart(2, '0')}`;
+        return `${safeSelected.slice(0, 8)}${String(last).padStart(2, '0')}`;
       })()
-    : calendarWeek(selected)[6].key;
+    : calendarWeek(safeSelected)[6].key;
   const calendarResult = calendarWithDerivedMeta(state, { rangeEnd: visibleEnd });
-  const allEvents=calendarResult.events.filter(event=>calendarVisibleTo(event,me)).filter(event=>!mineOnly||event.ownerId===me||!!event.participants?.some(p=>p.id===me)),events=allEvents.filter(event=>event.date===selected).slice().sort((a,b)=>a.time.localeCompare(b.time)||a.title.localeCompare(b.title));
+  const allEvents=calendarResult.events.filter(event=>calendarVisibleTo(event,me)).filter(event=>!mineOnly||event.ownerId===me||!!event.participants?.some(p=>p.id===me)),events=allEvents.filter(event=>event.date===safeSelected).slice().sort((a,b)=>a.time.localeCompare(b.time)||a.title.localeCompare(b.title));
   const visibleSourceIds=new Set(allEvents.map(event=>calendarSourceId(event.id)));
   const hasVisibleTruncation=calendarResult.truncatedEventIds.some(id=>visibleSourceIds.has(id));
-  const week=calendarWeek(selected).map(day=>({...day,dots:allEvents.filter(event=>event.date===day.key).length}));
+  const week=calendarWeek(safeSelected).map(day=>({...day,dots:allEvents.filter(event=>event.date===day.key).length}));
   React.useEffect(()=>{
     if(activeEditing!==undefined){
       hadEditingRef.current=true;
@@ -279,15 +286,15 @@ export function CalendarPage() {
     finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}
   };
   const retry = async () => {if(locked.current||submitLock.current)return;const bound=scopeKey;setFailure('');try{await refresh();}catch(cause){if(live.current&&scope.current===bound)setFailure((cause instanceof Error?cause.message:'').trim()||'操作失败');}};
-  const resolve = async () => {if(locked.current||submitLock.current||loading||saving)return;const original=pending,ticket=++sequence.current,lockToken=Symbol('calendar-recover'),owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;lockOwner.current=lockToken;submitLock.current=true;locked.current=true;setBusy(true);try{const receipt=await recover();if(receipt&&owns()){if(original?.command?.type==='calendar.save')setSelected(original.command.payload.date);if(original?.command?.type==='calendar.save'||original?.command?.type==='calendar.delete'){setEditing(undefined);setInitialDraftSnapshot(null);}setFailure('');toast('原操作结果已核对');}}catch(cause){if(owns())setFailure((cause instanceof Error?cause.message:'').trim()||'操作失败');}finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}};
+  const resolve = async () => {if(locked.current||submitLock.current||loading||saving)return;const original=pending,ticket=++sequence.current,lockToken=Symbol('calendar-recover'),owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;lockOwner.current=lockToken;submitLock.current=true;locked.current=true;setBusy(true);try{const receipt=await recover();if(receipt&&owns()){if(original?.command?.type==='calendar.save'&&isValidDay(original.command.payload.date))setSelected(original.command.payload.date);if(original?.command?.type==='calendar.save'||original?.command?.type==='calendar.delete'){setEditing(undefined);setInitialDraftSnapshot(null);}setFailure('');toast('原操作结果已核对');}}catch(cause){if(owns())setFailure((cause instanceof Error?cause.message:'').trim()||'操作失败');}finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}};
   const discard = async () => {if(!discardPending||locked.current||submitLock.current||loading||saving)return;const ticket=++sequence.current,lockToken=Symbol('calendar-discard'),owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;lockOwner.current=lockToken;submitLock.current=true;locked.current=true;setBusy(true);try{await discardPending();if(owns())setFailure('');}catch(cause){if(owns())setFailure((cause instanceof Error?cause.message:'').trim()||'操作失败');}finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}};
   const recovery=pending?<><Button loading={busy||saving} onClick={()=>void resolve()}>{uiText("核对原操作结果")}</Button>{pending.kind!=='mail-send'&&discardPending&&<Button variant="quiet" disabled={busy||saving||loading} onClick={()=>void discard()}>{uiText("放弃原请求")}</Button>}</>:null;
   return <MistPage>
     <PageHeader eyebrow={uiText("我的事务 · 日历")} title={uiText("日历")} actions={<Button ref={createBtnRef} variant={activeEditing===undefined?'primary':'quiet'} icon={Plus} disabled={!state||loading||saving||!!pending||busy||activeEditing!==undefined} data-ai-guide="calendar.create" data-ai-guide-label={uiText("新建日程")} onClick={e=>open(undefined,e.currentTarget)}>{uiText("新建日程")}</Button>} />
     <Toolbar right={<Button icon={RefreshCw} loading={loading} disabled={busy||saving} data-ai-guide="calendar.refresh" data-ai-guide-label={uiText("刷新")} onClick={()=>void retry()}>{uiText("刷新")}</Button>}>
-      <Button icon={ChevronLeft} onClick={()=>{userAdjustedRef.current=true;setSelected(date=>mode==='month'?addCalendarMonths(date,-1):shiftDay(date,-7));}}>{mode==='month'?uiText("上个月"):uiText("上一周")}</Button>
+      <Button icon={ChevronLeft} onClick={()=>{userAdjustedRef.current=true;setSelected(date=>{const base=isValidDay(date)?date:dayKey(businessNow());return mode==='month'?addCalendarMonths(base,-1):shiftDay(base,-7);});}}>{mode==='month'?uiText("上个月"):uiText("上一周")}</Button>
       <Button data-ai-guide="calendar.today" data-ai-guide-label={uiText("今天")} onClick={()=>{userAdjustedRef.current=true;setSelected(dayKey(businessNow()));}}>{uiText("今天")}</Button>
-      <Button iconRight={ChevronRight} onClick={()=>{userAdjustedRef.current=true;setSelected(date=>mode==='month'?addCalendarMonths(date,1):shiftDay(date,7));}}>{mode==='month'?uiText("下个月"):uiText("下一周")}</Button>
+      <Button iconRight={ChevronRight} onClick={()=>{userAdjustedRef.current=true;setSelected(date=>{const base=isValidDay(date)?date:dayKey(businessNow());return mode==='month'?addCalendarMonths(base,1):shiftDay(base,7);});}}>{mode==='month'?uiText("下个月"):uiText("下一周")}</Button>
       <Segmented ariaLabel={uiText('视图')} value={mode} onChange={v=>{userAdjustedRef.current=true;setMode(v as 'week'|'month');}} options={[{value:'week',label:'周',guideKey:'calendar.view.week',guideLabel:uiText('周')},{value:'month',label:'月',guideKey:'calendar.view.month',guideLabel:uiText('月')}]} />
       <span data-ai-guide="calendar.mine-only" data-ai-guide-label={uiText('只看我的')} style={{ display: 'inline-flex' }}><Checkbox label={uiText('只看我的')} checked={mineOnly} onChange={v=>{userAdjustedRef.current=true;setMineOnly(v);writeMineOnlyPref(mineOnlyKey,v);}} /></span>
     </Toolbar>
@@ -295,8 +302,8 @@ export function CalendarPage() {
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("核对原请求后再继续保存。")}</Banner></div>}
     {hasVisibleTruncation&&<div className="mist-section"><Banner tone="warn" title={uiText("部分重复日程超出单次展开上限")} /></div>}
     <Card>
-      <CardHeader title={parseDay(selected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'})} tools={<span className="mist-muted mist-num">{ui`${events.length} 项安排`}</span>} />
-      {mode==='week'?<WeekStrip days={week} value={selected} onChange={d=>{userAdjustedRef.current=true;setSelected(d);}} />:<MonthGrid selected={selected} today={dayKey(businessNow())} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={d=>{userAdjustedRef.current=true;setSelected(d);}} />}
+      <CardHeader title={parseDay(safeSelected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'})} tools={<span className="mist-muted mist-num">{ui`${events.length} 项安排`}</span>} />
+      {mode==='week'?<WeekStrip days={week} value={safeSelected} onChange={d=>{userAdjustedRef.current=true;setSelected(d);}} />:<MonthGrid selected={safeSelected} today={dayKey(businessNow())} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={d=>{userAdjustedRef.current=true;setSelected(d);}} />}
       {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>{const openable=Boolean(event.target&&canOpenTarget(event.target));return {time:event.time,title:isDerivedCalendarEvent(event)?(openable?<TextLink preserveLabel onClick={()=>link(event.target!)}>{event.title}</TextLink>:<span>{event.title}</span>):<TextLink preserveLabel disabled={activeEditing!==undefined||saving||!!pending} onClick={e=>open(event,e.currentTarget)}>{event.title}</TextLink>,meta:<><span>{event.note}</span>{openable&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>};})} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||!!pending||activeEditing!==undefined} onClick={e=>open(undefined,e.currentTarget)}>{uiText("添加日程")}</Button>} />}
     </Card>
     {activeEditing!==undefined&&<Card as="section" id="mist-calendar-editor" className="mist-section" aria-label={uiText(activeEditing?'编辑日程':'新建日程')} data-calendar-editor data-ai-guide-form="true">

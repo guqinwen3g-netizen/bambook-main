@@ -10,6 +10,7 @@ import { EmployeeFile } from './EmployeeFile';
 import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useNav } from '../../nav';
+import { canOpenCompanyAdmin } from '../../routeAccess';
 import { attributeLabel, BUSINESS_ATTRIBUTES, departmentOptions, EMPLOYMENT_STATUS, organizationApi, OrganizationRequestError, ACCOUNT_STATUS, type BusinessAttribute, type EmployeeProfile, type OrgDepartment, type OrgJob, type OrgPerson, type OrgTeam } from '../../runtime/organization';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useUnsavedGuard } from './useUnsavedGuard';
@@ -406,6 +407,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const teamsIn = (departmentId: string) => (data?.teams ?? []).filter(t => t.departmentId === departmentId);
   // fin69：30 天内到期（含已过期未续）的劳动合同，排除已停用账号与离职员工。
   const today = businessToday(), soon = shiftCalendarDay(today, 30);
+  const canOpenAdmin = !session.canAccessView || canOpenCompanyAdmin(session.canAccessView);
   const expiring = (data?.employees ?? []).filter(e => {
     const account = person(e.userId);
     if (!account || account.status !== 'active') return false;
@@ -421,7 +423,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         empty={<EmptyState title={uiText("还没有部门")} />} footer={deptPagination.pages > 1 ? <Pagination page={deptPagination.page} pages={deptPagination.pages} onChange={deptPagination.setPage} /> : undefined} /></Card>
 
     </> : <>
-      <Toolbar right={<>{refresh}{session.hasPermission('users:admin') && <Button variant="primary" icon={Plus} onClick={() => go('company-settings', 'new', { section: 'accounts' })}>{uiText("新建账号")}</Button>}</>}>
+      <Toolbar right={<>{refresh}{session.hasPermission('users:admin') && canOpenAdmin && <Button variant="primary" icon={Plus} onClick={() => go('company-settings', 'new', { section: 'accounts' })}>{uiText("新建账号")}</Button>}</>}>
         <Field label={uiText("搜索")}><TextInput aria-label={uiText("搜索人员")} placeholder={uiText("姓名、邮箱、部门或小组")} value={query} onChange={e => setQuery(e.target.value)} /></Field>
         <Field label={uiText("部门")}><Select aria-label={uiText("部门筛选")} value={deptFilter} onChange={e => setDeptFilter(e.target.value)} options={[{ value: '', label: '全部部门' }, ...departmentOptions(data?.departments ?? [])]} /></Field>
       </Toolbar>
@@ -458,7 +460,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         {operationError && <Banner tone="bad" title={uiText("操作未完成")} preserveText>{uiText(operationError)}</Banner>}
         <KeyValue items={[{ label: '所属部门', value: openTeam.department ?? '—' }, { label: '业务属性', value: <AttributePills values={openTeam.businessAttributes} /> }, { label: '说明', value: openTeam.description || '—' }]} />
         {canWrite && workspace.workspace?.access?.companyLibrary && <>
-          <CardHeader title={uiText('业务范围')} tools={<Button size="sm" variant="quiet" onClick={() => go('company-settings', openTeam.id, { section: 'teams' })}>{uiText('配置业务范围')}</Button>} />
+          <CardHeader title={uiText('业务范围')} tools={canOpenAdmin ? <Button size="sm" variant="quiet" onClick={() => go('company-settings', openTeam.id, { section: 'teams' })}>{uiText('配置业务范围')}</Button> : undefined} />
           {teamScope ? <KeyValue items={[
             { label: '范围条件', value: scopeConditions.length ? <div className="mist-col">{scopeConditions.map((label, index) => <span key={index}>{label}</span>)}</div> : uiText('无') },
             { label: '手选业务', value: ui`${teamScope.picks.length} 笔` }, { label: '排除业务', value: ui`${teamScope.exclusions.length} 笔` },
@@ -478,7 +480,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     <Drawer open={!!openPerson && !form} onClose={() => setOpen(null)} title={openPerson?.displayName ? <span>{openPerson.displayName}</span> : ''} sub={openPerson?.email ? <span>{openPerson.email}</span> : undefined}>
       {openPerson && <>
         {operationError && <Banner tone="bad" title={uiText("操作未完成")} preserveText>{uiText(operationError)}</Banner>}
-        {session.hasPermission('users:admin') && <Button size="sm" onClick={() => go('company-settings', openPerson.id, { section: 'accounts' })}>{uiText("账号与岗位")}</Button>}
+        {session.hasPermission('users:admin') && canOpenAdmin && <Button size="sm" onClick={() => go('company-settings', openPerson.id, { section: 'accounts' })}>{uiText("账号与岗位")}</Button>}
         <KeyValue items={[{ label: '任职部门', value: openPerson.department ?? uiText('未分配') }, { label: '小组', value: teamNamesOf(openPerson.id) || uiText('未入组') }, { label: '岗位', value: openPerson.roles.join(listSep) || uiText('未设岗位') }, { label: '账号状态', value: uiText(ACCOUNT_STATUS[openPerson.status]?.label ?? openPerson.status) }]} />
         <EmployeeFile person={openPerson} departments={data?.departments ?? []} jobs={data?.jobs ?? []} positionNames={data?.positionNames ?? {}} nameOf={id => person(id)?.displayName} onChanged={load} />
       </>}

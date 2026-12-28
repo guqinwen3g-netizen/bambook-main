@@ -160,6 +160,8 @@ function InternalDeliveryForm({ order, onClose, receivers }: { order: MistOrder;
   const allowed = order.governance?.contract.kind === 'internal' && !order.governance.contract.internalSupply && order.governance.status === 'approved' && !orderLocked(order) && order.governance.changeDraft?.status !== 'pending' && ['orders:write', 'orders:read', 'production:read', 'procurement:read'].every(permission => session?.hasPermission(permission));
   const allowedRef = React.useRef(allowed);
   const runRef = React.useRef(workspace.run);
+  const mountedEditorRef = React.useRef(false);
+  if (allowed && sources.length > 0) mountedEditorRef.current = true;
   allowedRef.current = allowed;
   runRef.current = workspace.run;
   const [spec] = React.useState<ModuleEditorSpec>(() => ({
@@ -176,6 +178,7 @@ function InternalDeliveryForm({ order, onClose, receivers }: { order: MistOrder;
       return runRef.current({ type: 'order.internal.send', payload: { orderId: order.id, productionId: source.productionId, source: source.source, quantity: Number(amountMinor) / 10000, receiverId: text(values, 'receiverId'), location: text(values, 'location'), date: text(values, 'date'), evidence: text(values, 'evidence'), expectedRevision } });
     },
   }));
-  if (!allowed || !sources.length) return <MistPage><BackLink onClick={onClose}>{uiText('返回订单')}</BackLink><Card><CardBody><EmptyState title={uiText(!allowed ? '当前不能登记内部交付' : '暂无可交付的成品')} description={uiText(!allowed ? '请核对订单状态与来源读取权限' : '需有最终完工、有效 QC 及实际回交或成品出库')} /></CardBody></Card></MistPage>;
+  const keepForInFlight = mountedEditorRef.current && (workspace.saving || Boolean(workspace.pending));
+  if ((!allowed || !sources.length) && !keepForInFlight) return <MistPage><BackLink onClick={onClose}>{uiText('返回订单')}</BackLink><Card><CardBody><EmptyState title={uiText(!allowed ? '当前不能登记内部交付' : '暂无可交付的成品')} description={uiText(!allowed ? '请核对订单状态与来源读取权限' : '需有最终完工、有效 QC 及实际回交或成品出库')} /></CardBody></Card></MistPage>;
   return <ModuleEditorPage spec={spec} onClose={onClose} />;
 }

@@ -109,7 +109,18 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
     openedRevisionRef.current = undefined;
     setSpec(null);
   };
-  if (!open(order) || orderDownstreamFacts(state as never, order.id).length) return null;
+  const hasOrderWrite = optionalSession?.hasPermission('orders:write') !== false;
+  const hasOrderWriteRef = React.useRef(hasOrderWrite);
+  hasOrderWriteRef.current = hasOrderWrite;
+  const eligible = hasOrderWrite && open(order) && !orderDownstreamFacts(state as never, order.id).length;
+  const inFlight = Boolean(submitLockRef.current || busy || optionalWorkspace?.saving || optionalWorkspace?.pending);
+  React.useEffect(() => {
+    if (!eligible && spec && !submitLockRef.current && !busy && !optionalWorkspace?.saving && !optionalWorkspace?.pending) {
+      openedRevisionRef.current = undefined;
+      setSpec(null);
+    }
+  }, [eligible, spec, busy, optionalWorkspace?.saving, optionalWorkspace?.pending]);
+  if (!eligible && !(spec && inFlight)) return null;
   const lines = state.orderLines.filter(l => l.orderId === order.id);
   const partners = (state.orders as Governed[]).filter(o => o.id !== order.id && o.customerId === order.customerId && o.type === order.type && o.currency === order.currency && open(o) && !orderDownstreamFacts(state as never, o.id).length);
   const approved = order.governance?.status === 'approved';
@@ -120,6 +131,7 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
     initialValues: { ...Object.fromEntries(lines.map(l => ['q:' + l.id, ''])), due: order.due, reason: '' },
     submit: async v => {
       if (submitLockRef.current) return;
+      if (!hasOrderWriteRef.current) throw new Error('当前账号无订单拆分或合并权限');
       const picks = lines.flatMap(l => { const q = Number(v['q:' + l.id]); return q > 0 ? [{ lineId: l.id, qty: q }] : []; });
       if (!picks.length) throw new Error('请填写至少一个条目的移出数量');
       const token = Symbol('order.split');
@@ -145,6 +157,7 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
     initialValues: { sourceOrderId: '', reason: '' },
     submit: async v => {
       if (submitLockRef.current) return;
+      if (!hasOrderWriteRef.current) throw new Error('当前账号无订单拆分或合并权限');
       const token = Symbol('order.merge');
       const boundWsScope = activeWsScopeRef.current;
       const boundOrderId = activeOrderIdRef.current;
@@ -162,8 +175,8 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
       }
     } });
   return <>
-    <Button disabled={busy || lines.length === 0} onClick={() => { openedRevisionRef.current = captureRevision(); setSpec(split()); }}>{uiText('拆分订单')}</Button>
-    {partners.length > 0 && <Button disabled={busy} onClick={() => { openedRevisionRef.current = captureRevision(); setSpec(merge()); }}>{uiText('合并订单')}</Button>}
+    {eligible && <Button disabled={busy || lines.length === 0} onClick={() => { openedRevisionRef.current = captureRevision(); setSpec(split()); }}>{uiText('拆分订单')}</Button>}
+    {eligible && partners.length > 0 && <Button disabled={busy} onClick={() => { openedRevisionRef.current = captureRevision(); setSpec(merge()); }}>{uiText('合并订单')}</Button>}
     <ModuleEditorDialog spec={spec} onClose={closeDialog} />
   </>;
 }

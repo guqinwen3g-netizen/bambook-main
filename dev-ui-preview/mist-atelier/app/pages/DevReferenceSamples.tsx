@@ -26,8 +26,16 @@ type Props={state:MistState;dev:MistDev;access?:DevelopmentReferenceAccess;disab
 /** Only the source slice used by an open review is frozen; it is never another stock ledger. */
 function checkedState(state:MistState):MistState{return structuredClone({devs:state.devs,versions:state.versions,rounds:state.rounds,files:state.files,settings:state.settings,orders:state.orders.map(o=>({id:o.id,code:o.code})),market:{suppliers:state.market.suppliers,relations:state.market.relations},fulfillment:{samples:state.fulfillment.samples,sampleMovements:state.fulfillment.sampleMovements}}) as MistState;}
 export function DevReferenceSamplesCard(props:Props){
- const w=useMistWorkspace(),session=useOptionalMistSession();if(session?.hasPermission('products:read')!==true)return null;
- if(!props.access?.readableDevIds.includes(props.dev.id))return<Card id="mist-dev-references"><CardHeader title={uiText('参考实物')} tools={<Button size="sm" disabled>{uiText('引用已有实物')}</Button>}/><Banner tone="warn" title={uiText(w.loading?'正在读取参考资料':'参考资料尚不可读')} actions={<Button disabled={w.loading} onClick={()=>void w.refresh()}>{uiText('重新读取')}</Button>}/></Card>;
+ const w=useMistWorkspace(),session=useOptionalMistSession();
+ const ownPending=Boolean(w.pending?.kind==='command'&&w.pending.command?.type.startsWith('development.reference.')&&(w.pending.command.payload as {devId?:string})?.devId===props.dev.id);
+ const mountedRef=React.useRef(false);
+ const hasReadPerm=session?.hasPermission('products:read')===true;
+ const keepCard=Boolean(hasReadPerm||(mountedRef.current&&(w.saving||ownPending)));
+ if(!keepCard){mountedRef.current=false;return null;}
+ const readable=Boolean(props.access?.readableDevIds.includes(props.dev.id));
+ const keepReadable=Boolean(readable||(mountedRef.current&&(w.saving||ownPending)));
+ mountedRef.current=keepReadable;
+ if(!keepReadable)return<Card id="mist-dev-references"><CardHeader title={uiText('参考实物')} tools={<Button size="sm" disabled>{uiText('引用已有实物')}</Button>}/><Banner tone="warn" title={uiText(w.loading?'正在读取参考资料':'参考资料尚不可读')} actions={<Button disabled={w.loading} onClick={()=>void w.refresh()}>{uiText('重新读取')}</Button>}/></Card>;
  return <ReadableReferenceSamplesCard {...props}/>;
 }
 function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditingChange}:Props){
@@ -36,7 +44,8 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
  const [mode,setMode]=React.useState<Mode|null>(null),[selected,setSelected]=React.useState(''),[form,setForm]=React.useState<Form>(blank),[basis,setBasis]=React.useState<{state:MistState;access:DevelopmentReferenceAccess;revision:number}|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');const count=React.useRef(0);
  const scopeEpochRef=React.useRef(0),prevKeyRef=React.useRef(key),inFlightEpochRef=React.useRef<number|null>(null);
  const [initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null);
- const dirty=!!mode&&initialSnapshot!==null&&referenceDraftSnapshot(mode,form)!==initialSnapshot;
+ const devPending=w.pending?.kind==='command'&&w.pending.command?.type.startsWith('development.reference.')&&(w.pending.command.payload as {devId?:string})?.devId===dev.id;
+ const dirty=Boolean(canWrite&&!devPending&&mode&&initialSnapshot!==null&&referenceDraftSnapshot(mode,form)!==initialSnapshot);
  const unsaved=useUnsavedGuard({dirty});
  const dirtyRef=React.useRef(dirty);
  const unsavedReleaseRef=React.useRef(unsaved.release),unsavedRestoreRef=React.useRef(unsaved.restore);
@@ -44,7 +53,7 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
  React.useLayoutEffect(()=>{dirtyRef.current=dirty;unsavedReleaseRef.current=unsaved.release;unsavedRestoreRef.current=unsaved.restore;},[dirty,unsaved.release,unsaved.restore]);
  const entries=access?.referencesByDev[dev.id]||[],refs=dev.sampleReferences||[],chosen=entries.find(e=>e.referenceId===selected)||entries.find(e=>!e.withdrawn)||entries[0],ref=refs.find(r=>r.id===chosen?.referenceId),sample=ref&&state.fulfillment.samples.find(s=>s.id===ref.sampleId),locked=disabled||busy||w.loading||w.saving||!!w.pending||!!w.error;
  React.useEffect(()=>{if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);setBasis(null);setBusy(false);setFailure('');},[key]);
- React.useEffect(()=>{if(!canRead){if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);}},[canRead]);
+ React.useEffect(()=>{if(!canRead&&!busy&&!w.saving&&!devPending&&inFlightEpochRef.current!==scopeEpochRef.current){if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);}},[canRead,busy,w.saving,devPending]);
  React.useEffect(()=>{onEditingChange?.(!!mode);return()=>onEditingChange?.(false);},[mode,onEditingChange]);
  React.useEffect(()=>{if(route.section?.startsWith('reference:')){const id=route.section.slice(10);if(entries.some(e=>e.referenceId===id))setSelected(id);const timer=setTimeout(()=>document.getElementById('mist-dev-references')?.scrollIntoView?.({block:'start'}),0);return()=>clearTimeout(timer);}},[route.section,entries.map(e=>e.referenceId).join('|')]);
  const loans=state.fulfillment.sampleMovements.filter(m=>m.kind==='lend'&&m.referenceTransfer?.devId===dev.id),groups=[...new Set(loans.map(m=>m.referenceTransfer!.dispatchId))].map(id=>({id,movements:loans.filter(m=>m.referenceTransfer!.dispatchId===id)}));
@@ -75,7 +84,7 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
  const update=(patch:Partial<Form>)=>setForm(f=>({...f,...patch})),item=(key:number,patch:Partial<Item>)=>setForm(f=>({...f,items:f.items.map(i=>i.key===key?{...i,...patch}:i)}));
  const columns:Column<Entry>[]=[{key:'sample',header:uiText('原实物'),width:'2fr',render:e=>{const r=refs.find(r=>r.id===e.referenceId),s=r&&state.fulfillment.samples.find(s=>s.id===r.sampleId);return s?<><Mono preserve>{s.code}</Mono> · {s.name}</>:uiText('来源不可读');}},{key:'purpose',header:uiText('参考用途'),width:'2fr',hideOnMobile:true,preserveCell:true,render:e=>refs.find(r=>r.id===e.referenceId)?.purpose||'—'},{key:'state',header:uiText('状态'),width:'110px',render:e=><Pill tone={e.withdrawn?'neutral':!e.readable?'warn':'accent'}>{uiText(e.withdrawn?'已撤回':e.readable?'引用中':'来源不可读')}</Pill>}];
  const canOpenSamples=!session?.canAccessView||session.canAccessView(View.Samples);
- if(!canRead)return null;
+ if(!canRead&&!busy&&!w.saving&&!devPending)return null;
  const footer=<>{ownPending&&<Button disabled={busy} onClick={()=>void finish(true)}>{uiText('核对原操作结果')}</Button>}<Button disabled={busy} onClick={requestClose}>{uiText('返回')}</Button><Button variant="primary" loading={busy} disabled={locked||!canWrite||changed} onClick={()=>void finish()}>{uiText(mode==='add'?'保存引用':mode==='remove'?'确认撤回':mode==='dispatch'?'登记借送':'登记归还')}</Button></>;
  const feedback=<>{(failure||changed)&&<Banner tone="bad" title={uiText('本次操作尚未完成')} preserveText>{uiText(failure||(changed?'参考实物或工厂任务已变化，请重新打开核对':''))}</Banner>}{ownPending&&<Banner tone="warn" title={uiText('原操作结果尚待核对')}/>}</>;
  const parcelBody=<>{feedback}<fieldset disabled={locked||!canWrite} style={{border:0,padding:0,margin:0}}><FormGrid>{mode==='dispatch'&&<Field label={uiText('工厂任务')} required full><Select aria-label={uiText('工厂任务')} value={form.taskId} onChange={e=>update({taskId:e.target.value})} options={[{value:'',label:'请选择准确工厂任务'},...tasks.map(v=>({value:v.id,label:v.label+' · '+v.factory,preserveLabel:true}))]}/></Field>}<Field label={uiText(mode==='dispatch'?'实际寄送日':'实际归还日')} required><TextInput type="date" aria-label={uiText(mode==='dispatch'?'实际寄送日':'实际归还日')} value={form.date} onChange={e=>update({date:e.target.value})}/></Field>{mode==='dispatch'&&<Field label={uiText('预计归还日')}><TextInput type="date" aria-label={uiText('预计归还日')} value={form.expected} onChange={e=>update({expected:e.target.value})}/></Field>}</FormGrid>

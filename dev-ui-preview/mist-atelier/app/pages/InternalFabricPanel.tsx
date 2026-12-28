@@ -12,8 +12,14 @@ import { orderLocked } from './OrderTermination';
 import type { ClosableLine } from '../../../../server/src/shared/mistOrderClosure';
 
 type Props = { order: MistOrder; line: MistOrderLine; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void };
-function sumMetres(values: string[]): string {
-  const value = values.reduce((sum, text) => { const [whole, fraction = ''] = text.split('.'); return sum + BigInt(whole) * 10000n + BigInt(fraction.padEnd(4, '0')); }, 0n);
+export function sumMetres(values: string[]): string {
+  const value = values.reduce((sum, raw) => {
+    const text = typeof raw === 'string' ? raw.trim() : String(raw ?? '').trim();
+    if (!/^\d+(?:\.\d+)?$/.test(text)) return sum;
+    const [whole, fraction = ''] = text.split('.');
+    const carry = fraction.length > 4 && Number(fraction[4]) >= 5 ? 1n : 0n;
+    return sum + BigInt(whole) * 10000n + BigInt(fraction.slice(0, 4).padEnd(4, '0')) + carry;
+  }, 0n);
   const fraction = String(value % 10000n).padStart(4, '0').replace(/0+$/, '');
   return String(value / 10000n) + (fraction ? '.' + fraction : '');
 }
@@ -60,6 +66,9 @@ export function InternalFabricPanel({ order, line, go }: Props) {
   const accepted = Number(sumMetres(allocationDeliveries.map(row => row.accepted))), shortReady = !!state && !!activeAllocation && allocationDeliveries.length > 0 && allocationDeliveries.every(row => row.pending === '0' && row.outstanding === row.accepted) && accepted < Number(activeAllocation.shortClosure?.accepted ?? activeAllocation.metres);
   const canShortClose = canWrite && shortReady && order.ownerId === session?.user?.id;
   React.useEffect(() => {
+    if (!canWrite && !busy && !lock.current) setEditing(false);
+  }, [canWrite, busy]);
+  React.useEffect(() => {
     if ((!canWrite || !activeAllocation) && !busy && !lock.current) setCancelling(false);
   }, [canWrite, activeAllocation, busy]);
   React.useEffect(() => {
@@ -100,9 +109,9 @@ export function InternalFabricPanel({ order, line, go }: Props) {
       {editing && <>
         {candidates.length ? <FormGrid><Field label={uiText('内部面料')} required><Select aria-label={uiText('内部面料')} value={fabricLineId} disabled={blocked} placeholder={uiText('选择内部面料')} options={candidates.map(row => ({ value: row.fabricLineId, label: `${row.orderCode} · ${row.lineName}`, preserveLabel: true }))} onChange={event => setFabricLineId(event.target.value)} /></Field><Field label={uiText('分配米数')} required><TextInput aria-label={uiText('分配米数')} type="number" min="0.0001" step="0.0001" value={metres} disabled={blocked} onChange={event => setMetres(event.target.value)} /></Field></FormGrid> : <EmptyState compact title={uiText('暂无可用内部面料')} />}
         {selected && <Facts cols={2} items={[{ label: '面料数量', value: `${selected.quantity} 米` }, { label: '可分配', value: `${selected.remaining} 米` }]} />}
-        <div className="mist-row" style={{ gap: 8 }}><Button disabled={blocked || !selected} loading={busy} onClick={() => void apply(false)}>{uiText('保存分配')}</Button><Button variant="quiet" disabled={busy} onClick={() => { setEditing(false); setFailure(''); }}>{uiText('收起')}</Button></div>
+        <div className="mist-row" style={{ gap: 8 }}><Button disabled={blocked || !canWrite || !selected} loading={busy} onClick={() => void apply(false)}>{uiText('保存分配')}</Button><Button variant="quiet" disabled={busy} onClick={() => { setEditing(false); setFailure(''); }}>{uiText('收起')}</Button></div>
       </>}
-      <Dialog open={cancelling} title={uiText('取消面料分配')} onClose={() => { if (!busy) setCancelling(false); }} footer={<><Button disabled={busy} onClick={() => setCancelling(false)}>{uiText('返回')}</Button><Button variant="danger" disabled={blocked} loading={busy} onClick={() => void apply(true)}>{uiText('确认取消分配')}</Button></>}>
+      <Dialog open={cancelling} title={uiText('取消面料分配')} onClose={() => { if (!busy) setCancelling(false); }} footer={<><Button disabled={busy} onClick={() => setCancelling(false)}>{uiText('返回')}</Button><Button variant="danger" disabled={blocked || !canWrite} loading={busy} onClick={() => void apply(true)}>{uiText('确认取消分配')}</Button></>}>
         {failure && <Banner tone="bad" title={uiText('取消未完成')}>{failure}</Banner>}{activeAllocation && <Facts items={[{ label: '面料', value: `${sourceOrder?.code || ''} · ${sourceLine?.style || ''}` }, { label: '释放米数', value: `${activeAllocation.metres} 米` }]} />}
       </Dialog>
       <Dialog open={shortClosing} title={uiText('确认短料不补发')} onClose={requestShortClose} footer={<><Button disabled={busy} onClick={requestShortClose}>{uiText('返回')}</Button><Button variant="primary" disabled={blocked||!canShortClose||!shortReason.trim()} loading={busy} onClick={()=>{if(blocked||!canShortClose||!activeAllocation||!shortReason.trim()||lock.current)return;const bound=scope;lock.current=true;setBusy(true);setFailure('');void workspace.run({type:'order.fabric.shortClose',payload:{id:activeAllocation.id,expectedRevision:activeAllocation.revision,reason:shortReason}}).then(()=>{if(live.current&&currentScope.current===bound){shortUnsaved.release();setShortClosing(false);setShortReason('');toast('已登记不补发');}}).catch(error=>{if(live.current&&currentScope.current===bound)setFailure(error instanceof Error?error.message:'短料未结案');}).finally(()=>{if(live.current&&currentScope.current===bound){lock.current=false;setBusy(false);}});}}>{uiText('确认结案')}</Button></>}>

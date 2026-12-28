@@ -37,6 +37,16 @@ export type MistWorkOptions = {
 };
 const FINANCE_RETURN_DAYS = 30;
 const QUOTE_EXPIRY_NOTICE_DAYS = 7;
+function exactNonNegativeMinor(value: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  const raw = String(value);
+  const text = /^\d+(?:\.\d+)?$/.test(raw) ? raw : value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+  if (!/^\d+(?:\.\d+)?$/.test(text)) return 0;
+  const [whole, frac = ''] = text.split('.');
+  const carry = frac.length > 2 && Number(frac[2]) >= 5 ? 1n : 0n;
+  const minor = BigInt(whole) * 100n + BigInt(frac.slice(0, 2).padEnd(2, '0')) + carry;
+  return minor <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(minor) : 0;
+}
 const addDays = (day: string, n: number) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 /** 不在主导航里的视图归到同组的主模块，保证侧栏数字加起来等于合计。 */
 const MODULE_ALIAS: Record<string, string> = { invoices: 'payment-vouchers' };
@@ -295,7 +305,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         // reminder never assigns a mixed invoice, creates a request or pays it.
         if(bill.lines.some(line=>{const purchase=contracts.get(line.purchaseId);return !purchase||purchase.requesterId!==me||purchase.supplierId!==bill.supplierId||purchase.currency!==bill.currency;}))continue;
         if(requests.some(request=>request.purpose==='bill'&&request.requesterId===me&&request.state==='rejected'&&safeBusinessDate(request.decision?.at)>=since&&request.lines.some(line=>line.billId===bill.id)))continue;
-        const available=Math.max(0,Math.round(bill.open*100)-billRequestedUnpaidMinor(state,bill.id));if(!available)continue;
+        const available=Math.max(0,exactNonNegativeMinor(bill.open)-billRequestedUnpaidMinor(state,bill.id));if(!available)continue;
         const linkedAt=bill.lines.flatMap(line=>[line.linkedAt,state.payables?.settlements?.find(row=>row.id===line.settlementId)?.confirmation?.at]);
         const cancelledAt=requests.filter(request=>request.state==='cancelled'&&request.lines.some(line=>line.billId===bill.id)).map(request=>request.cancelled?.at);
         const readyAt=[bill.registeredAt,...linkedAt,...cancelledAt].filter((value):value is string=>!!value).sort().at(-1)||bill.invoiceDate||today;

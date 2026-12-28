@@ -42,9 +42,30 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   const tolerance = lineToleranceStatus(state, order, line), closure = tolerance.closure;
   const closed=closure?.status==='closed',current=closed?null:currentLineStage(stages);
   const [openKey, setOpenKey] = React.useState(current?.key), [closing, setClosing] = React.useState(false);
+  const [closeBusy, setCloseBusy] = React.useState(false), [closeFailed, setCloseFailed] = React.useState(false);
   const closeRevisionRef = React.useRef<number | undefined>(undefined);
-  React.useEffect(() => { setOpenKey(current?.key); closeRevisionRef.current = undefined; setClosing(false); }, [line.id, current?.key]);
-  React.useEffect(() => { if (!onCloseLine) { closeRevisionRef.current = undefined; setClosing(false); } }, [!!onCloseLine]);
+  const closeBusyRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; closeBusyRef.current = false; };
+  }, []);
+  React.useEffect(() => {
+    setOpenKey(current?.key);
+  }, [current?.key]);
+  React.useEffect(() => {
+    closeRevisionRef.current = undefined;
+    closeBusyRef.current = false;
+    setCloseBusy(false);
+    setCloseFailed(false);
+    setClosing(false);
+  }, [line.id]);
+  React.useEffect(() => {
+    if (!onCloseLine && !closeBusy && !closeBusyRef.current && !closeFailed) {
+      closeRevisionRef.current = undefined;
+      setClosing(false);
+    }
+  }, [!!onCloseLine, closeBusy, closeFailed]);
   const open = stages.find(stage => stage.key === openKey) || current;
   const factories = [...new Set(state.productions.filter(job => job.lineId === line.id && !job.closed).map(job => job.factory))];
   const spec = (line as MistOrderLine & { specification?: string }).specification;
@@ -100,8 +121,22 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
           : row.delivered ? '客户已签收' : row.arrival ? '已到港' : row.state === 'departed' ? '已出运' : row.state === 'ready' ? '待出运' : '准备中';
         return <div key={row.id} className="mist-row" style={{ gap: 8 }}>{canReadShipping ? <TextLink onClick={() => go('shipments', row.id)}><Mono>{row.code}</Mono></TextLink> : <Mono>{row.code}</Mono>}<span className="mist-muted">{uiText(stageText)} · {uiText(row.plannedDate || '计划日未定')}</span><span className="mist-spacer" /><span className="mist-num">{fmtQty(row.quantity)}</span></div>;
       })}</div>}
-      {onCloseLine&&!orderLocked(order)&&closure?.status!=='closed'&&closure?.status!=='pending'&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={order.governance?.status !== 'approved' || tolerance.open.length > 0} title={tolerance.open.length ? ui`还有未离港出运：${tolerance.open.map(s => s.code).join(listSep)}` : undefined} onClick={() => { closeRevisionRef.current = workspaceRevision; setClosing(true); }}>{uiText("按实际完工结案")}</Button>{tolerance.open.length > 0 ? <span className="mist-note">{uiText('还有未离港出运')}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>}
-      {onCloseLine && <LineCloseDialog open={closing} line={line} status={tolerance} onClose={() => { closeRevisionRef.current = undefined; setClosing(false); }} onSubmit={reason => onCloseLine(reason, closeRevisionRef.current)} />}
+      {onCloseLine&&!orderLocked(order)&&closure?.status!=='closed'&&closure?.status!=='pending'&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={order.governance?.status !== 'approved' || tolerance.open.length > 0} title={tolerance.open.length ? ui`还有未离港出运：${tolerance.open.map(s => s.code).join(listSep)}` : undefined} onClick={() => { closeRevisionRef.current = workspaceRevision; setCloseFailed(false); setClosing(true); }}>{uiText("按实际完工结案")}</Button>{tolerance.open.length > 0 ? <span className="mist-note">{uiText('还有未离港出运')}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>}
+      {(onCloseLine || (closing && (closeBusy || closeFailed))) && <LineCloseDialog open={closing} line={line} status={tolerance} canSubmit={Boolean(onCloseLine)} onClose={() => { if (closeBusyRef.current) return; closeRevisionRef.current = undefined; setCloseFailed(false); setClosing(false); }} onSubmit={async reason => {
+        if (!onCloseLine) throw new Error('当前账号无条目结案权限');
+        closeBusyRef.current = true;
+        setCloseBusy(true);
+        setCloseFailed(false);
+        try {
+          return await onCloseLine(reason, closeRevisionRef.current);
+        } catch (error) {
+          if (mountedRef.current) setCloseFailed(true);
+          throw error;
+        } finally {
+          closeBusyRef.current = false;
+          if (mountedRef.current) setCloseBusy(false);
+        }
+      }} />}
     </DetailBlock>
   </div>;
 }

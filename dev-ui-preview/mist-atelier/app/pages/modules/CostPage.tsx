@@ -1,3 +1,4 @@
+import { exactSignedMinor } from '../FinanceWorkspace';
 import { interfaceLocale } from '../../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
@@ -21,7 +22,7 @@ type Tab='orders'|'sources'|'reference'|'period';
 const title='成本与利润核算',kindLabels:Record<CostEvidenceKind,string>={reference:'参考成本',commitment:'采购承诺',receivable:'应收事实',pricing:'定价试算',unassigned:'付款待归属'};
 const money=(n:number,currency:string,digits=2)=>Number.isFinite(n)?n.toLocaleString('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits})+' '+currency:'—';
 const EVIDENCE_VIEW:Record<string,View>={bom:View.BOM,procurement:View.Procurement,invoices:View.Invoices,pricing:View.Pricing,'payment-vouchers':View.PaymentVouchers};
-const sumCny=<T,>(list:T[],pick:(item:T)=>number|null):number|null=>{if(!list.length)return null;let total=BigInt(0);for(const item of list){const v=pick(item);if(v===null||!Number.isFinite(v))return null;const scaled=Math.round(v*100);if(!Number.isSafeInteger(scaled))return null;total+=BigInt(scaled);}const out=Number(total)/100;return Number.isFinite(out)?out:null;};
+const sumCny=<T,>(list:T[],pick:(item:T)=>number|null):number|null=>{if(!list.length)return null;let total=BigInt(0);for(const item of list){const v=pick(item);if(v===null||!Number.isFinite(v))return null;const scaled=exactSignedMinor(v);if(scaled===null)return null;total+=BigInt(scaled);}const out=Number(total)/100;return Number.isFinite(out)?out:null;};
 function tabOf(section?:string,id?:string):Tab{if(section==='orders'||section==='sources'||section==='reference'||section==='period')return section;return id?'reference':'orders';}
 export function CostPage({reference}:{reference:React.ReactNode}){
  const w=useMistWorkspace(),session=useMistSession(),{route,go}=useNav(),scope=useRouteScope();

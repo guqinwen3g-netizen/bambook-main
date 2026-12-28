@@ -37,9 +37,14 @@ export function DevelopmentDeliveryFields({value,onChange}:{value:IncomingDelive
 
 type IncomingProps={state:MistState;dev:MistDev;access?:DevelopmentIncomingAccess;disabled?:boolean;onEditingChange?:(editing:boolean)=>void};
 export function DevIncomingSamplesCard(props:IncomingProps){
- const session=useOptionalMistSession();
+ const workspace=useMistWorkspace(),session=useOptionalMistSession();
+ const ownPending=Boolean(workspace.pending?.kind==='command'&&workspace.pending.command?.type.startsWith('development.incoming.')&&(workspace.pending.command.payload as {devId?:string}).devId===props.dev.id);
+ const mountedRef=React.useRef(false);
+ const readable=Boolean(props.access?.readableDevIds.includes(props.dev.id)&&session?.hasPermission('products:read')===true);
+ const keepMounted=Boolean(readable||(mountedRef.current&&(workspace.saving||ownPending)));
+ mountedRef.current=keepMounted;
  // An absent capability is unread scope, not an empty incoming ledger.
- if(!props.access?.readableDevIds.includes(props.dev.id)||session?.hasPermission('products:read')!==true)return null;
+ if(!keepMounted)return null;
  return <ReadableIncomingSamplesCard {...props}/>;
 }
 function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingChange}:IncomingProps){
@@ -50,7 +55,8 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
  const [receipt,setReceipt]=React.useState<ReceiptForm>({name:'',form:'',quantity:'',unit:'',size:'',color:'',location:'',contact:'',date:today(),note:''}),[parcel,setParcel]=React.useState<Parcel>(emptyParcel),itemKey=React.useRef(0);
  const scopeEpochRef=React.useRef(0),prevKeyRef=React.useRef(key),inFlightEpochRef=React.useRef<number|null>(null);
  const [initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null);
- const dirty=!!mode&&initialSnapshot!==null&&incomingDraftSnapshot(mode,receipt,parcel)!==initialSnapshot;
+ const ownPending=workspace.pending?.kind==='command'&&workspace.pending.command?.type.startsWith('development.incoming.')&&(workspace.pending.command.payload as {devId?:string}).devId===dev.id;
+ const dirty=Boolean(canWrite&&!ownPending&&mode&&initialSnapshot!==null&&incomingDraftSnapshot(mode,receipt,parcel)!==initialSnapshot);
  const unsaved=useUnsavedGuard({dirty});
  const dirtyRef=React.useRef(dirty);
  const unsavedReleaseRef=React.useRef(unsaved.release),unsavedRestoreRef=React.useRef(unsaved.restore);
@@ -60,7 +66,7 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
  const incomingPagination=useTablePagination(records.length,key,5);
  React.useEffect(()=>{if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);setBasis(null);setSelected('');setFailure('');setBusy(false);},[key]);
  React.useEffect(()=>{onEditingChange?.(!!mode);return()=>onEditingChange?.(false);},[mode,onEditingChange]);
- React.useEffect(()=>{if(!canRead){if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);}},[canRead]);
+ React.useEffect(()=>{if(!canRead&&!busy&&!workspace.saving&&!ownPending&&inFlightEpochRef.current!==scopeEpochRef.current){if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);}},[canRead,busy,workspace.saving,ownPending]);
  React.useEffect(()=>{if(route.section?.startsWith('incoming:')){const id=route.section.slice(9);if(records.some(s=>s.id===id))setSelected(id);}else if(route.section?.startsWith('incoming-receipt:')){const id=records.find(s=>s.source.kind==='developmentIncoming'&&s.source.receiptId===route.section!.slice(17))?.id;if(id)setSelected(id);}},[route.section,records.map(s=>s.id).join('|')]);
  React.useEffect(()=>{const id=route.section?.startsWith('incoming-dispatch:')?'mist-incoming-dispatch-'+route.section.slice(18):route.section?.startsWith('incoming:')?'mist-incoming-'+route.section.slice(9):route.section?.startsWith('incoming-receipt:')?'mist-dev-incoming':'';if(!id)return;const timer=window.setTimeout(()=>document.getElementById(id)?.scrollIntoView?.({block:'start',behavior:'smooth'}),0);return()=>window.clearTimeout(timer);},[route.section,chosen?.id,groups.length]);
  const open=(action:Mode,sample?:FulfillmentSample,dispatchId?:string)=>{
@@ -77,7 +83,6 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
  const tasks=source.versions.filter(v=>v.devId===dev.id&&v.task&&!v.minor&&!v.archivedAt&&!v.taskEnd&&(!v.qcDecision||v.qcDecision.kind==='rework'));
  const command:DevelopmentIncomingCommand|null=mode==='receive'?{type:'development.incoming.receive',payload:{devId:dev.id,receivedAt:receipt.date,name:receipt.name,form:receipt.form,quantity:Number(receipt.quantity),unit:receipt.unit,size:receipt.size,color:receipt.color,location:receipt.location,contact:receipt.contact,fileIds:[],note:receipt.note}}:mode==='dispatch'?{type:'development.incoming.dispatch',payload:{devId:dev.id,taskVersionId:parcel.taskId,items:parcel.items.map(item=>({sampleId:item.id,quantity:Number(item.quantity),sourceLocation:item.location})),sentAt:parcel.date,returnExpected:parcel.returnExpected,...(parcel.expectedReturn?{expectedReturn:parcel.expectedReturn}:{}),delivery:parcel.delivery,postage:{amount:Number(parcel.amount),currency:parcel.currency,zeroReason:parcel.zeroReason},note:parcel.note}}:mode==='return'?{type:'development.incoming.return',payload:{devId:dev.id,dispatchId:parcel.dispatchId,items:parcel.items.filter(item=>item.quantity.trim()).map(item=>({loanId:item.id,quantity:Number(item.quantity),location:item.location})),receivedAt:parcel.date,delivery:parcel.delivery,note:parcel.note}}:null;
  const changed=!!(command&&basis&&incomingSourceChanged(basis.state,state,command));
- const ownPending=workspace.pending?.kind==='command'&&workspace.pending.command?.type.startsWith('development.incoming.')&&(workspace.pending.command.payload as {devId?:string}).devId===dev.id;
  const submit=async()=>{
   if(!command||!basis||locked||inFlightEpochRef.current===scopeEpochRef.current||!canWrite)return;setFailure('');
   const invalid=mode==='receive'?!receipt.quantity.trim()?'请填写实际数量':!receipt.form.trim()?'请填写来样形态':!receipt.unit.trim()?'请选择实际单位':'':mode==='dispatch'?!parcel.amount.trim()?'请填写我方邮费':!parcel.items.length||parcel.items.some(i=>!i.id||!i.quantity.trim())?'请选择实物并填写本次数量':'':!parcel.items.some(i=>i.quantity.trim())?'请填写本次退回数量':'';
@@ -92,7 +97,7 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
  const updateItem=(key:number,patch:Partial<Item>)=>setParcel(p=>({...p,items:p.items.map(item=>item.key===key?{...item,...patch}:item)}));
  const columns:Column<FulfillmentSample>[]=[{key:'sample',header:'来样',render:s=><ObjectCell name={s.name} meta={<><Mono>{s.code}</Mono> · {s.form}</>}/>},{key:'balance',header:'可用 / 收样',render:s=><span className="mist-num">{s.available} / {s.quantity} {uiUnit(s.unit)}</span>}];
  const canOpenSamples=!session?.canAccessView||session.canAccessView(View.Samples);
- if(!canRead)return null;
+ if(!canRead&&!busy&&!workspace.saving&&!ownPending)return null;
  return <Card id="mist-dev-incoming"><CardHeader title={uiText('开发来样')} tools={canWrite?<Button size="sm" disabled={locked||!!dev.closure} title={uiText(dev.closure?'开发案已结束，请先恢复':undefined)} onClick={()=>open('receive')}>{uiText('登记来样')}</Button>:undefined}/>
   <DataTable ariaLabel={uiText('开发来样')} rows={records.slice(incomingPagination.start,incomingPagination.end)} columns={columns} rowKey={s=>s.id} selectedKey={chosen?.id} onRowClick={s=>setSelected(s.id)} loading={workspace.loading} empty={<EmptyState compact title={uiText(workspace.loading?'正在读取来样':'暂无来样')}/>} footer={incomingPagination.pages>1?<Pagination page={incomingPagination.page} pages={incomingPagination.pages} onChange={incomingPagination.setPage}/>:undefined}/>
   {chosen&&<div className="mist-section" id={'mist-incoming-'+chosen.id}><KeyValue items={[{label:'实际收样日',value:chosen.incoming?.receivedAt||'未记录'},{label:'提供方',value:chosen.incoming?.providerName||'未记录'},{label:'联系人',value:chosen.incoming?.contact||'未记录'},{label:'尺码 / 颜色',value:[chosen.size,chosen.color].filter(Boolean).join(' / ')||'未记录'},{label:'位置',value:fulfillmentPositions(chosen).map(p=>`${p.location||uiText('位置未记录')} ${p.available} ${uiUnit(chosen.unit)}`).join('；')||'无可用'}]}/><div className="mist-row">{canOpenSamples&&<TextLink onClick={()=>go('samples',chosen.id)}>{uiText('打开仓库台账')}</TextLink>}{canWrite&&<Button size="sm" disabled={locked||!!dev.closure||!chosen.available} onClick={()=>open('dispatch',chosen)}>{uiText('寄工厂')}</Button>}</div><RecordFiles key={chosen.id} ids={chosen.fileIds} onAttach={canWrite?ids=>attach(s=>s.fulfillment.samples.find(row=>row.id===chosen.id&&row.source.kind==='developmentIncoming'&&row.source.devId===dev.id),(sample,fileIds)=>({type:'fulfillment.samples.edit',payload:{id:sample.id,location:sample.location,note:sample.note,fileIds}}),ids):undefined}/></div>}

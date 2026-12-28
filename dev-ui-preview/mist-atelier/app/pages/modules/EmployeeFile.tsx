@@ -7,6 +7,7 @@ import { TextLink, Banner, Button, CardHeader, Checkbox, Drawer, EmptyState, Fie
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
+import { canOpenCompanyAdmin } from '../../routeAccess';
 import { ACTIVE_EMPLOYMENT, CONTRACT_TYPES, departmentOptions, EMPLOYMENT_EVENTS, EMPLOYMENT_STATUS, eventLabel, organizationApi, type EmployeeProfile, type EmploymentEvent, type OrgDepartment, type OrgJob } from '../../runtime/organization';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useUnsavedGuard } from './useUnsavedGuard';
@@ -30,6 +31,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
   const nav = useNav();
   const session = useMistSession(), toast = useToast();
   const canWrite = session.hasPermission('hr:write'), canAssignJobs = session.hasPermission('users:admin'), company = !!session.user?.companyId;
+  const canOpenAdmin = !session.canAccessView || canOpenCompanyAdmin(session.canAccessView);
   const [profile, setProfile] = React.useState<{ userId: string; value: EmployeeProfile | null; pending?: true; error?: string } | null>(null);
   const [events, setEvents] = React.useState<{ userId: string; rows: EmploymentEvent[] | null; error?: string } | null>(null), [tick, setTick] = React.useState(0);
   const [form, setForm] = React.useState<ProfileForm | EventForm | null>(null), [initialFormSnapshot, setInitialFormSnapshot] = React.useState<string | null>(null), [formError, setFormError] = React.useState(''), [busy, setBusy] = React.useState(false);
@@ -240,7 +242,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
           {def?.position && <Field label={uiText("任职部门")} required={!optionalDept}><Select aria-label={uiText("调入部门")} value={form.toDeptId} disabled={busy} placeholder={optionalDept ? undefined : uiText("选择部门")} onChange={e => setForm({ ...form, toDeptId: e.target.value })} options={deptSelectOptions} /></Field>}
           <Field label={uiText("原因 / 说明")} full><TextArea value={form.reason} disabled={busy} onChange={e => setForm({ ...form, reason: e.target.value })} /></Field>
           {def?.position && (form.toDeptId || optionalDept) && form.toDeptId !== (person.departmentId ?? '') && <div style={{ gridColumn: '1 / -1' }}><Banner tone="warn" title={ui`部门将从 ${deptLabel(person.departmentId)} 调为 ${deptLabel(form.toDeptId || null)}`}>{uiText("同时退出原部门的小组。")}</Banner></div>}
-          {stopsAccess && <div style={{ gridColumn: '1 / -1' }} data-ai-sensitive="true"><Banner tone="bad" title={uiText(company ? "办理后暂停本公司访问" : "办理后系统账号立即停用")}>{uiText("请先完成业务交接。")} <TextLink onClick={() => unsaved.guard(() => nav.go('settings', undefined, { section: 'workspace' }))}>{uiText('去办理交接')}</TextLink></Banner>
+          {stopsAccess && <div style={{ gridColumn: '1 / -1' }} data-ai-sensitive="true"><Banner tone="bad" title={uiText(company ? "办理后暂停本公司访问" : "办理后系统账号立即停用")}>{uiText("请先完成业务交接。")}{canOpenAdmin && <> <TextLink onClick={() => unsaved.guard(() => nav.go('settings', undefined, { section: 'workspace' }))}>{uiText('去办理交接')}</TextLink></>}</Banner>
             <Checkbox label={uiText(company ? "我已确认，暂停此人在本公司的访问" : "我已确认，办理后立即停用该员工的系统账号")} checked={form.acknowledged} disabled={busy} onChange={on => setForm({ ...form, acknowledged: on })} /></div>}
           {form.type === 'Onboard' && <div style={{ gridColumn: '1 / -1' }}><Banner tone="warn" title={uiText(company ? "返聘将恢复本公司访问" : "返聘会恢复系统账号")}>{uiText("原有岗位保留。")}</Banner></div>}
         </FormGrid> : <FormGrid>

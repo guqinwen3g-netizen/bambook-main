@@ -238,6 +238,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     [teamId, conditions, picks, exclusions, note, draftSnapshot],
   );
   const dirty = Boolean(
+    state &&
     canEdit &&
     team &&
     initialSnapshot &&

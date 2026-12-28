@@ -9,6 +9,7 @@ import type { MistCompanyProfile } from '../../../../server/src/shared/mistWorks
 import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useNav } from '../nav';
+import { View } from '../../../../types';
 import { OptionInput } from './OptionInput';
 import { CURRENCIES } from '../runtime/tradeOptions';
 import { FailureNotice } from '../runtime/FailureNotice';
@@ -310,7 +311,7 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     </FormSection>
     {active && <FormFooter>
       <span className="mist-note">{uiText(busy ? '正在保存…' : saved ? '已保存' : member ? '只读' : '')}</span><span className="mist-spacer" />
-      {returnId && <Button icon={ArrowLeft} disabled={busy} onClick={() => unsaved.guard(() => nav?.go('quotations', returnId))}>{uiText("返回报价")}</Button>}
+      {returnId && session.canAccessView?.(View.Quotations) !== false && <Button icon={ArrowLeft} disabled={busy} onClick={() => unsaved.guard(() => nav?.go('quotations', returnId))}>{uiText("返回报价")}</Button>}
       {!member && <Button variant="primary" icon={Save} disabled={locked} loading={busy} data-ai-guide="company-profile.save" data-ai-guide-label={uiText("保存公司资料")} onClick={() => void save()}>{uiText("保存公司资料")}</Button>}
     </FormFooter>}
     {unsaved.dialog}

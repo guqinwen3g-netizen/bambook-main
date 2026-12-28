@@ -7,6 +7,7 @@ import { uiText, interfaceLocale } from '../../../../services/interfaceLanguage'
 import { useMistSession } from '../runtime/auth';
 import { mistApiRequest, useMistWorkspace } from '../runtime/workspace';
 import {useNav} from '../nav';
+import { canOpenMistView } from '../routeAccess';
 import {workspaceMembers} from '../runtime/members';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel, type AgentAuditDetail, type AgentAuditEntry, type AgentAuditPage } from '../../../../server/src/shared/mistAgentAudit';
 import { FailureNotice } from '../runtime/FailureNotice';
@@ -94,7 +95,10 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
   const personLabel=(id:string,name:string)=>{const label=uuid(name)?uiText('未命名账号'):name;return (nameCounts.get(name)??0)>1?`${label} · ${id.slice(-4)}`:label;};
   const open=(row:AgentAuditEntry)=>{inputRequested.current=false;setShowInput(false);setOffset(0);setDetail(null);setDetailError('');setCopyState(null);setSelected(row);};
   const copyOperation=async()=>{if(!selected)return;const id=selected.requestId,serial=listSeq.current;try{await navigator.clipboard.writeText(id);if(alive.current&&serial===listSeq.current)setCopyState({id,ok:true});}catch{if(alive.current&&serial===listSeq.current)setCopyState({id,ok:false});}};
-  const openTarget=(target:AgentAuditDetail['targets'][number])=>{setSelected(null);if(target.section)nav?.go(target.view,target.id,{section:target.section});else nav?.go(target.view,target.id);};
+  const session=useMistSession();
+  const canOpenTarget=(target:AgentAuditDetail['targets'][number])=>!session?.canAccessView||canOpenMistView({view:target.view,id:target.id,section:target.section},{canAccessView:session.canAccessView,platformOperator:session.user?.platformRole==='platform_admin',hasPermission:session.hasPermission},false);
+  const openTarget=(target:AgentAuditDetail['targets'][number])=>{if(!canOpenTarget(target))return;setSelected(null);if(target.section)nav?.go(target.view,target.id,{section:target.section});else nav?.go(target.view,target.id);};
+  const openableRelatedTargets=(detail?.targets?.slice(1)??[]).filter(canOpenTarget);
   return <div className="mist-col">
     <div className="mist-row" data-wrap>
       <Field label={uiText('范围')}><Select aria-label={uiText('操作记录范围')} value={scope} onChange={e=>{setPerson('');setScope(e.target.value);}} options={[{value:'mine',label:uiText('本人操作')},...(canCompany||scope==='company'?[{value:'company',label:uiText('公司操作')}]:[])]}/></Field>
@@ -109,7 +113,7 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
       {key:'action',header:uiText('操作'),width:'minmax(170px,2fr)',render:r=><div><div>{action(r)}</div><span className="mist-note">{uuid(r.actor.name)?uiText('未命名账号'):r.actor.name} · {when(r.at)}</span></div>},
       {key:'source',header:uiText('来源'),width:'110px',render:r=><div><Pill>{uiText(source(r))}</Pill>{r.agentIdentity&&<div className="mist-note">{r.agentIdentity.name}</div>}</div>},
     ]} empty={<EmptyState title={uiText(unavailable?'记录暂不可用':phase||person||related?'没有符合条件的操作':'暂无 Agent 操作记录')} action={phase||person||related?<Button onClick={()=>{setPhase('');setPerson('');setRelated(null);}}>{uiText('清除筛选')}</Button>:undefined}/>} footer={cursor?<Button disabled={loading} loading={loading} onClick={()=>void load(cursor)}>{uiText('加载更多')}</Button>:undefined}/>}
-    <Dialog open={!!selected} onClose={()=>setSelected(null)} title={selected?action(selected):uiText('操作详情')} width={860} footer={<><Button onClick={()=>setSelected(null)}>{uiText('关闭')}</Button>{detail?.nextOffset!==null&&detail?.nextOffset!==undefined&&<Button loading={detailBusy} onClick={()=>setOffset(detail.nextOffset!)}>{uiText('更多变更')}</Button>}{detail?.targets?.[0]&&<Button variant="primary" disabled={!nav||detailBusy} onClick={()=>openTarget(detail.targets[0])}>{uiText('打开原单')}</Button>}</>}>
+    <Dialog open={!!selected} onClose={()=>setSelected(null)} title={selected?action(selected):uiText('操作详情')} width={860} footer={<><Button onClick={()=>setSelected(null)}>{uiText('关闭')}</Button>{detail?.nextOffset!==null&&detail?.nextOffset!==undefined&&<Button loading={detailBusy} onClick={()=>setOffset(detail.nextOffset!)}>{uiText('更多变更')}</Button>}{detail?.targets?.[0]&&canOpenTarget(detail.targets[0])&&<Button variant="primary" disabled={!nav||detailBusy} onClick={()=>openTarget(detail.targets[0])}>{uiText('打开原单')}</Button>}</>}>
       <div className="mist-col">
         {selected&&<div className="mist-row" data-wrap>{detail?.targets?.[0]&&<Mono>{detail.targets[0].label}</Mono>}<span>{uuid(selected.actor.name)?uiText('未命名账号'):selected.actor.name}</span><Pill>{uiText(source(selected))}</Pill>{selected.agentIdentity&&<span>{selected.agentIdentity.name}</span>}<span className="mist-note">{when(selected.at)}</span></div>}
         {detailError&&<Banner tone="bad" title={uiText('操作详情读取失败')} actions={<Button onClick={()=>{setOffset(0);setDetailReload(v=>v+1);}}>{uiText('重新读取')}</Button>}>{uiText(detailError)}</Banner>}
@@ -127,7 +131,7 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
         {selected&&<div className="mist-row" data-wrap><Button variant="quiet" icon={Copy} onClick={()=>void copyOperation()}>{uiText(copyState?.id===selected.requestId?(copyState.ok?'已复制':'复制失败，请重试'):'复制操作编号')}</Button>{detail&&<Button disabled={!(detail.commandAvailable??!detail.commandRestricted)||detailBusy} onClick={()=>{if(showInput)setShowInput(false);else{inputRequested.current=true;setShowInput(false);setDetailReload(v=>v+1);}}}>{uiText(showInput?'隐藏原始填写':'原始填写')}</Button>}{selected.proposalId&&<Button onClick={()=>{setPhase('');setPerson('');setRelated({key:'proposalId',value:selected.proposalId!});setSelected(null);}}>{uiText('同一提议的操作')}</Button>}{selected.agentSessionId&&<Button onClick={()=>{setPhase('');setPerson('');setRelated({key:'agentSessionId',value:selected.agentSessionId!});setSelected(null);}}>{uiText('同一会话的操作')}</Button>}</div>}
         {selected&&copyState?.id===selected.requestId&&<Field label={uiText('操作编号')}><TextInput readOnly value={selected.requestId} onFocus={e=>e.currentTarget.select()}/></Field>}
         {detail&&showInput&&detail.command.payload&&<DetailBlock title={uiText('原始填写')}><AuditValue value={detail.command.type==='agent.proposal.create'?(detail.command.payload.command as any)?.payload:detail.command.payload} references={detail.references} restricted={detail.commandRestricted}/></DetailBlock>}
-        {detail&&detail.targets?.length>1&&<DetailBlock title={uiText('相关来源')}><div className="mist-row" data-wrap>{detail.targets.slice(1).map(target=><Button key={target.view+':'+target.id} disabled={!nav} onClick={()=>openTarget(target)}>{target.label}</Button>)}</div></DetailBlock>}
+        {detail&&openableRelatedTargets.length>0&&<DetailBlock title={uiText('相关来源')}><div className="mist-row" data-wrap>{openableRelatedTargets.map(target=><Button key={target.view+':'+target.id} disabled={!nav} onClick={()=>openTarget(target)}>{target.label}</Button>)}</div></DetailBlock>}
       </div>
     </Dialog>
   </div>;

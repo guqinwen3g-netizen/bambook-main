@@ -1248,7 +1248,14 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   latestGuideViewRef.current = guideView;
   const latestPageContextRef = React.useRef(pageContext);
   latestPageContextRef.current = pageContext;
+  const canOpenAiTarget = (view: string, id?: string, section?: string) =>
+    !session?.canAccessView || canOpenMistView(
+      { view, id, section },
+      { canAccessView: session.canAccessView, platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission },
+      REFERENCE_PREVIEW,
+    );
   const openFromAi = (view: string, id?: string, target?: RouteTarget) => {
+    if (!canOpenAiTarget(view, id, target?.section)) return;
     if (view.split('/')[0] === 'assistant') { setAI(false); setAiMinimized(false); }
     else { setAiMinimized(true); }
     go(view, id, target);
@@ -1261,7 +1268,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     guideSteps?: AssistantGuideStep[],
     extra?: {copyable?:boolean;statusNote?:string;retryAction?:React.ReactNode;streaming?:boolean},
   ): ChatMessage => {
-    const sourceButtons = sources?.length ? sources.map(source => <Button key={source.id} variant="quiet" onClick={() => openFromAi(source.view, source.entityId)}><span>{source.label}</span></Button>) : null;
+    const visibleSources = sources?.filter(source => canOpenAiTarget(source.view, source.entityId));
+    const sourceButtons = visibleSources?.length ? visibleSources.map(source => <Button key={source.id} variant="quiet" onClick={() => openFromAi(source.view, source.entityId)}><span>{source.label}</span></Button>) : null;
     const actions = sourceButtons || extra?.retryAction ? <>{sourceButtons}{extra?.retryAction}</> : undefined;
     return Object.assign({
       role: 'assistant' as const,
@@ -1276,7 +1284,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const dailyBrief = workspace.dailyBrief?.brief;
     const sourceToggle = currentAiSource ? <Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}><span>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{currentAiSource.label}</span></Button> : null;
     if (dailyBrief && dailyBrief.headline && workspace.dailyBrief?.suggestionsEnabled !== false && state.settings.notifications.suggestions !== false) {
-      const quickLinks = dailyBrief.items.filter(item => item.target).slice(0, 3);
+      const quickLinks = dailyBrief.items.filter(item => item.target && canOpenAiTarget(item.target.view, item.target.id, item.target.section)).slice(0, 3);
       return {
         role: 'assistant',
         content: (

@@ -2196,6 +2196,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         case 'fulfillment.samples.sync': {
             let applied = 0;
             for (const v of root.versions) {
+                if (ctx.allowedSyncDevIds && !ctx.allowedSyncDevIds.has(v.devId))
+                    continue;
                 if (!v.returnedAt || !v.sample || v.minor)
                     continue; // 小版本沿用大版本实物，不另入库。
                 const d = get(root.devs, v.devId, '开发案'), fabric = developmentDomain(d.values)==='fabric';

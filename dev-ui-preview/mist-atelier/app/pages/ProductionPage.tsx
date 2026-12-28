@@ -113,6 +113,7 @@ export function ProductionPage() {
   const [quickDialog,setQuickDialog]=React.useState<ModuleEditorSpec|null>(null);
   const [qcReviewTaskId,setQcReviewTaskId]=React.useState<string|null>(null);
   const [acceptSpec,setAcceptSpec]=React.useState<{productionId:string;expectedRevision:number|undefined}|null>(null);
+  const [acceptBusy,setAcceptBusy]=React.useState(false);
   const [intakeMode,setIntakeMode]=React.useState<'initial'|'observe'|null>(null);
   const { state, workspace, loading, saving, pending, pendingCreate, error, run, refresh } = useMistWorkspace();
   const workspaceLocked = saving || !!pending || !!pendingCreate;
@@ -326,19 +327,19 @@ export function ProductionPage() {
   const canOpenView = (view: View) => session.canAccessView ? session.canAccessView(view) : true;
   const canPlan=session.hasPermission('production:write'), canRelease=session.hasPermission('orders:write'), canSample=session.hasPermission('products:write'), canOrders=canOpenView(View.Orders), canShipments=session.hasPermission('shipments:read')&&canOpenView(View.Shipments), canSamples=canOpenView(View.Samples), canQc=canOpenView(View.QcWorkbench), canProcurement=session.hasPermission('procurement:read')&&canOpenView(View.Procurement);
   React.useEffect(() => {
-    if (!operation) return;
+    if (!operation || saving || pending || pendingCreate) return;
     const allowed = operation.requiredPerm === 'release' ? canRelease : operation.requiredPerm === 'plan' ? canPlan : (canPlan || canRelease);
     if (!allowed) setOperation(null);
-  }, [operation, canPlan, canRelease]);
+  }, [operation, canPlan, canRelease, saving, pending, pendingCreate]);
   React.useEffect(() => {
-    if (!canPlan && intakeMode) setIntakeMode(null);
-  }, [canPlan, intakeMode]);
+    if (!canPlan && intakeMode && !saving && !pending && !pendingCreate) setIntakeMode(null);
+  }, [canPlan, intakeMode, saving, pending, pendingCreate]);
   React.useEffect(() => {
-    if (!canSample && quickDialog) setQuickDialog(null);
-  }, [canSample, quickDialog]);
+    if (!canSample && quickDialog && !saving && !pending && !pendingCreate) setQuickDialog(null);
+  }, [canSample, quickDialog, saving, pending, pendingCreate]);
   React.useEffect(() => {
-    if (!canRelease && acceptSpec) setAcceptSpec(null);
-  }, [canRelease, acceptSpec]);
+    if (!canRelease && acceptSpec && !acceptBusy && !saving && !pending && !pendingCreate) setAcceptSpec(null);
+  }, [canRelease, acceptSpec, acceptBusy, saving, pending, pendingCreate]);
   const selectedQcPassed=React.useMemo(()=>!!state&&!!selected&&!!fact?.completion&&fulfillmentProductionQcPassed(state,selected),[state,selected,fact?.completion]);
   const pendingProdQc=selected?prodIndex.pendingProdQcByProductionId.get(selected.id):undefined;
   const selectedDomestic=isDomesticOrder(selectedOrder);
@@ -767,15 +768,16 @@ export function ProductionPage() {
     </Drawer>
     <ModuleEditorDialog spec={operation} onClose={()=>setOperation(null)}/>
     <ModuleEditorDialog spec={quickDialog} onClose={()=>setQuickDialog(null)}/>
-    {acceptSpec&&<AcceptCompletionDialog key={JSON.stringify([curSessionKey,curUserId,curWorkspaceId,acceptSpec.productionId])} productionId={acceptSpec.productionId} expectedRevision={acceptSpec.expectedRevision} onSubmit={(payload,expectedRevision)=>runDrawerOperation({type:'fulfillment.production.acceptCompletion',payload},expectedRevision,{productionId:payload.productionId})} onClose={()=>setAcceptSpec(null)}/>}
+    {acceptSpec&&<AcceptCompletionDialog key={JSON.stringify([curSessionKey,curUserId,curWorkspaceId,acceptSpec.productionId])} productionId={acceptSpec.productionId} expectedRevision={acceptSpec.expectedRevision} onBusyChange={setAcceptBusy} onSubmit={(payload,expectedRevision)=>runDrawerOperation({type:'fulfillment.production.acceptCompletion',payload},expectedRevision,{productionId:payload.productionId})} onClose={()=>{setAcceptBusy(false);setAcceptSpec(null);}}/>}
     {qcReviewTask&&<ProductionQcReviewDialog task={qcReviewTask} state={state} workspaceId={workspace?.id} revision={workspace?.revision} canBusiness={canRelease} onClose={()=>setQcReviewTaskId(null)} onOpenWorkbench={canQc?()=>go('qc-workbench',qcReviewTask.id,{productionId:selected?.id,orderLineId:selected?.lineId,section:qcReviewTask.kind}):undefined} />}
     {unsaved.dialog}
   </MistPage>;
 }
 
-function AcceptCompletionDialog({ productionId, expectedRevision, onSubmit, onClose }: {
+function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, onSubmit, onClose }: {
   productionId: string;
   expectedRevision: number | undefined;
+  onBusyChange?: (busy: boolean) => void;
   onSubmit: (payload: { productionId: string; note: string; fileIds?: string[] }, expectedRevision: number | undefined) => Promise<unknown>;
   onClose: () => void;
 }) {
@@ -822,6 +824,10 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onSubmit, onCl
     setError('');
   }, [scopeKey]);
   const disabled = busy || uploading || saving || !!pending || !canRelease;
+  React.useEffect(() => {
+    onBusyChange?.(busy || uploading);
+    return () => { onBusyChange?.(false); };
+  }, [busy, uploading, onBusyChange]);
   React.useEffect(() => {
     if (!canRelease && !busy && !lockRef.current && !uploading) {
       unsavedReleaseRef.current();
@@ -927,8 +933,11 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
   const continuable = !!latestReport && (task.state === 'awaiting_business' || (task.kind === 'sample' && task.state === 'reported' && task.businessConfirmation?.result === 'approved' && task.businessContinued?.reportId !== latestReport.id));
   const disabled = busy || saving || !!pending;
   const lockedClose = busy;
-  const dirty = !pendingConfirm && (confirmNote.trim() !== '' || continueNote.trim() !== '');
+  const dirty = !pendingConfirm && canBusiness && ((confirmable && confirmNote.trim() !== '') || (continuable && continueNote.trim() !== ''));
   const unsaved = useUnsavedGuard({ dirty });
+  React.useEffect(() => {
+    if (!canBusiness && !busy && !busyRef.current) unsaved.release();
+  }, [canBusiness, busy, unsaved.release]);
   const requestClose = () => { if (!lockedClose) unsaved.guard(onClose); };
   const requestOpenWorkbench = () => { if (!lockedClose && onOpenWorkbench) unsaved.guard(onOpenWorkbench); };
   const runChecked = (command: Parameters<typeof run>[0]) => {
@@ -940,6 +949,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
   };
   const submitConfirm = async () => {
     if (disabled || busyRef.current || !!pendingConfirm) return;
+    if (!canBusiness) { setError('当前账号无业务确认权限'); return; }
     const note = confirmNote.trim();
     if (!note) { setError(external ? '请填写客户确认依据' : '请填写需求方确认依据'); return; }
     const epoch = opEpochRef.current;
@@ -971,6 +981,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
   };
   const submitContinue = async () => {
     if (disabled || busyRef.current || !!pendingConfirm) return;
+    if (!canBusiness) { setError('当前账号无业务确认权限'); return; }
     const note = continueNote.trim();
     if (!note) { setError('请填写业务处理与恢复依据'); return; }
     const epoch = opEpochRef.current;

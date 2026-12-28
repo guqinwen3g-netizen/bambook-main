@@ -42,7 +42,7 @@ const REVIEW_COMMAND_BY_KIND = {
 const REVIEW_KIND_BY_COMMAND = new Map<string,MistReviewTask['kind']>(Object.entries(REVIEW_COMMAND_BY_KIND).map(([kind,type])=>[type,kind as MistReviewTask['kind']]));
 import { hasScope } from '../auth/permissionService';
 import {readFileTextWindow} from './agentFileWindow';
-import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, canReadFabricCost, maskCommandOutputResult, maskCommandOutputText, projectReviewTask, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, canReadQuotationCost, canReadProcurementPrice, type MistWorkspaceAccess, type MistMemberLog } from './access';
+import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, canReadFabricCost, maskCommandOutputResult, maskCommandOutputText, projectReviewTask, projectReviewEscalation, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, canReadQuotationCost, canReadProcurementPrice, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, type FabricCostCalcInput } from '../shared/mistFabricCosting';
 import { maskFabricCostCalcResult } from './agentRead';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
@@ -3354,6 +3354,8 @@ export class MistRepository {
             checkScopedCustomer(effectiveCommand.payload?.input?.customerId);
           } else if (effectiveCommand.type === 'crm.followUp.save') {
             checkScopedCustomer(effectiveCommand.payload?.customerId ?? effectiveCommand.payload?.input?.customerId);
+          } else if (effectiveCommand.type === 'sample.request.save') {
+            checkScopedCustomer(effectiveCommand.payload?.customerId);
           } else if (effectiveCommand.type === 'email.submitExtraction' && effectiveCommand.payload?.link?.kind === 'customer') {
             checkScopedCustomer(effectiveCommand.payload.link.id);
           } else if (effectiveCommand.type === 'team.nudge') {
@@ -3913,6 +3915,9 @@ export class MistRepository {
               .map(customer => customer.id);
           }
         }
+        if (command?.type === 'fulfillment.samples.sync' && earlyScope) {
+          context.allowedSyncDevIds = scopedVisibility(row.state, earlyScope, false).get('devs')!;
+        }
         let applied: ReturnType<MistContract['applyMistCommand']>;
         const rawEscHigherIds = escalateResolution ? escalateResolution.task.reviewerIds.slice(1).filter(id => id && id !== actor.userId) : [];
         const customEscalate = command?.type === 'review.escalate' && !!escalateResolution && (
@@ -4430,7 +4435,7 @@ export class MistRepository {
           const escalation = rawEsc && Boolean(rawEsc.escalatedBy)
             && (!rawEsc.submittedAt || rawEsc.submittedAt === task.submittedAt)
             && task.reviewerIds.includes(rawEsc.escalatedBy)
-            ? rawEsc : undefined;
+            ? projectReviewEscalation(row.state, task, rawEsc, actor) : undefined;
           const projectedTask = projectReviewTask(row.state, task, actor);
           result.push({
             workspaceId: row.id, workspaceName: row.name, revision: row.revision,
@@ -4451,7 +4456,8 @@ export class MistRepository {
         const canDecide = hasPerm && effective.reviewerIds.includes(actor.userId);
         const effectiveTask = { ...task, reviewerIds: effective.reviewerIds };
         const rawEsc = row.state.reviewEscalations?.[task.id];
-        const escalation = rawEsc && isActiveReviewEscalation(effectiveTask, rawEsc, { strictPrimary: true }) ? rawEsc : undefined;
+        const escalation = rawEsc && isActiveReviewEscalation(effectiveTask, rawEsc, { strictPrimary: true })
+          ? projectReviewEscalation(row.state, effectiveTask, rawEsc, actor) : undefined;
         const queueRole = canDecide ? resolveReviewQueueRole(effectiveTask, actor.userId, nowMs, escalation) : null;
         const canEscalate = canDecide && canEscalateReview(effectiveTask, actor.userId, escalation);
         const projectedTask = projectReviewTask(row.state, task, actor);
