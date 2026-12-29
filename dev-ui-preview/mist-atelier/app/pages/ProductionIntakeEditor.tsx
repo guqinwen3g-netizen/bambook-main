@@ -33,7 +33,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const [values, setValues] = React.useState<IntakeValues>(() => ({ asOf: businessToday(), startedOn: previous?.startedOn || '', stage: '', percent: '', quantity: '', sourceName: '', evidence: '' }));
   const [fileIds, setFileIds] = React.useState<string[]>([]), [step, setStep] = React.useState(0), [busy, setBusy] = React.useState(false), [uploading, setUploading] = React.useState(false), [failure, setFailure] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState(() => intakeSnapshot(values, fileIds));
-  const dirty = intakeSnapshot(values, fileIds) !== initialSnapshot;
+  const dirty = canPlan && !workspace.pendingCreate && intakeSnapshot(values, fileIds) !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
   const dirtyRef = React.useRef(dirty);
   const unsavedReleaseRef = React.useRef(unsaved.release);
@@ -169,6 +169,18 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     const capturedEpoch = scopeEpochRef.current;
     const isCurrent = () => alive.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
     if(lock.current||busy||!isCurrent())return;
+    const pendingCreate = workspace.pendingCreate;
+    if(!workspace.pending && pendingCreate){
+      if(typeof workspace.createWorkspace !== 'function') return;
+      lock.current=true;setBusy(true);
+      try{await workspace.createWorkspace(pendingCreate.name, pendingCreate.seed);}
+      catch(e){if(isCurrent())setFailure(e instanceof Error?e.message:'核对失败');}
+      finally{
+        if(scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope)lock.current=false;
+        if(isCurrent())setBusy(false);
+      }
+      return;
+    }
     const command=workspace.pending?.command;
     const mine=(command?.type==='fulfillment.production.intake'||command?.type==='fulfillment.production.observe')&&command.payload.productionId===productionId;
     lock.current=true;setBusy(true);

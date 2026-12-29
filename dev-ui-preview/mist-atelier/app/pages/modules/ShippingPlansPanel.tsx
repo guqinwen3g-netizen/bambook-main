@@ -313,7 +313,7 @@ export function ShippingPlansPanel({
   isEnglishCatalogueLoaded();
   const canPlan = business || canLogistics;
   const canConvertToShipment = business;
-  const { state, workspace, run, saving, pending } = useMistWorkspace();
+  const { state, workspace, run, saving, pending, pendingCreate } = useMistWorkspace();
   const session = useOptionalMistSession();
   const toast = useToast();
   const scopeKey = `${workspace?.id || ''}:${(workspace as { ownerId?: string } | null)?.ownerId || ''}:${session?.sessionKey || ''}:${session?.user?.id || ''}`;
@@ -436,7 +436,8 @@ export function ShippingPlansPanel({
     setSelectionError('');
   }, [domain]);
 
-  const locked = saving || !!pending;
+  const hasPending = Boolean(pending || pendingCreate);
+  const locked = saving || hasPending;
   const planIndex = React.useMemo(() => buildShippingPlanIndex(state), [state]);
   const allPlans = React.useMemo(
     () => readShippingPlans(state).filter(p => p.domain === domain),
@@ -662,7 +663,7 @@ export function ShippingPlansPanel({
     openEditor({ presetLines });
   };
 
-  const cancelUnsaved = useUnsavedGuard({ dirty: Boolean(state) && canPlan && !pending && !!cancelTarget && cancelReason.trim().length > 0 });
+  const cancelUnsaved = useUnsavedGuard({ dirty: Boolean(state) && canPlan && !hasPending && !!cancelTarget && cancelReason.trim().length > 0 });
   const prevCanPlanRef = React.useRef(canPlan);
   React.useEffect(() => {
     if (cancelBusy || cancelBusyRef.current || saving) return;
@@ -1223,7 +1224,8 @@ function ShippingPlanEditorDialog({
 }) {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
-  const { run, saving, pending } = useMistWorkspace();
+  const { run, saving, pending, pendingCreate } = useMistWorkspace();
+  const hasPending = Boolean(pending || pendingCreate);
   const [targetDate, setTargetDate] = React.useState(plan?.targetDate || today());
   const [consignee, setConsignee] = React.useState(plan?.consignee || '');
   const [portOfDischarge, setPortOfDischarge] = React.useState(plan?.portOfDischarge || '');
@@ -1298,7 +1300,7 @@ function ShippingPlanEditorDialog({
   );
   const initialSnapshotRef = React.useRef<string | null>(null);
   if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
-  const unsaved = useUnsavedGuard({ dirty: !pending && currentSnapshot !== initialSnapshotRef.current });
+  const unsaved = useUnsavedGuard({ dirty: canPlan && !hasPending && currentSnapshot !== initialSnapshotRef.current });
   const requestClose = () => {
     if (!busy && !busyRef.current) unsaved.guard(onClose);
   };
@@ -1450,7 +1452,7 @@ function ShippingPlanEditorDialog({
   };
 
   const submit = async () => {
-    if (busy || busyRef.current || saving || !!pending) return;
+    if (busy || busyRef.current || saving || hasPending) return;
     if (!canPlan) {
       setFailure('没有保存出运计划的权限');
       return;
@@ -1551,7 +1553,7 @@ function ShippingPlanEditorDialog({
         footer={
           <>
             <Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button>
-            <Button variant="primary" loading={busy} disabled={busy || saving || !!pending || !canPlan} title={saving || !!pending ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
+            <Button variant="primary" loading={busy} disabled={busy || saving || hasPending || !canPlan} title={saving || hasPending ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
               {uiText(plan ? '保存修改' : '保存计划')}
             </Button>
           </>

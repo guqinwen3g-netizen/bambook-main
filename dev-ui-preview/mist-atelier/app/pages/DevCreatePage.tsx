@@ -91,13 +91,14 @@ export const developmentFactoryName=(state:MistState|null|undefined,id:string)=>
 const EMPTY_FACTORY_FORM = { code: '', name: '', capabilities: '' };
 const factoryFormSnapshot = (form: typeof EMPTY_FACTORY_FORM) => stableJson(form);
 export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='garment'}:{open:boolean;onClose:()=>void;onCreated:(name:string,id:string)=>void;domain?:DevelopmentDomain}){
-  const {run,saving,pending,recover,workspace}=useMistWorkspace();
+  const {run,saving,pending,pendingCreate,recover,workspace}=useMistWorkspace();
+  const hasPending=Boolean(pending||pendingCreate);
   const session=useOptionalMistSession();
   const canAddFactory=session?session.hasPermission('suppliers:write'):true;
   const [form,setForm]=React.useState(EMPTY_FACTORY_FORM),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
   const [initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null);
-  const formLocked=busy||saving||!!pending||!canAddFactory;
-  const dirty=open&&canAddFactory&&!pending&&initialSnapshot!==null&&factoryFormSnapshot(form)!==initialSnapshot;
+  const formLocked=busy||saving||hasPending||!canAddFactory;
+  const dirty=open&&canAddFactory&&!hasPending&&initialSnapshot!==null&&factoryFormSnapshot(form)!==initialSnapshot;
   const unsaved=useUnsavedGuard({dirty});
   const dirtyRef=React.useRef(dirty),unsavedReleaseRef=React.useRef(unsaved.release),unsavedRestoreRef=React.useRef(unsaved.restore);
   const active=React.useRef(false),lock=React.useRef(false),onCloseRef=React.useRef(onClose);
@@ -201,7 +202,8 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
 
 export function DevCreatePage(){
   const locale=useInterfaceLanguage();
-  const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,recover,saving,workspace}=useMistWorkspace();const session=useOptionalMistSession();const toast=useToast();
+  const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,pendingCreate,recover,saving,workspace}=useMistWorkspace();const session=useOptionalMistSession();const toast=useToast();
+  const hasPending=Boolean(pending||pendingCreate);
   const [step,setStep]=React.useState('basic'),[done,setDone]=React.useState<Record<string,boolean>>({});
   const stepRef=useEditorStepFocus(step);
   const [f,setF]=React.useState<DevelopmentFormValues>(()=>emptyForm());const [fileIds,setFileIds]=React.useState<string[]>([]);
@@ -241,12 +243,12 @@ export function DevCreatePage(){
   const runWithRevision=(command:Parameters<typeof run>[0],expectedRevision:number|undefined)=>expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
   const canWrite=session?session.hasPermission('products:write'):true;
   const canWriteRef=React.useRef(canWrite);canWriteRef.current=canWrite;
-  const pendingRef=React.useRef(Boolean(pending));pendingRef.current=Boolean(pending);
+  const pendingRef=React.useRef(hasPending);pendingRef.current=hasPending;
   const currentSnapshot=createFormSnapshot(f,fileIds);
   const revisionDirty=initialSnapshotRef.current!==null?currentSnapshot!==initialSnapshotRef.current:dirty;
   const setDirty=(value:boolean)=>{dirtyNow.current=value;setDirtyState(value);};
   const requestLeave=(proceed:()=>void)=>{if(dirtyNow.current&&canWriteRef.current&&!pendingRef.current){pendingNavigation.current=proceed;setLeave(true);}else proceed();};
-  usePageNavigationGuard(requestLeave,(dirty&&canWrite&&!pending)||leave);
+  usePageNavigationGuard(requestLeave,(dirty&&canWrite&&!hasPending)||leave);
   React.useEffect(()=>{if(!canWrite&&!busyRef.current&&!saving){pendingNavigation.current=undefined;setLeave(false);setFactoryDialog(false);setDirty(false);}},[canWrite,saving]);
   React.useEffect(()=>{const prevent=(event:BeforeUnloadEvent)=>{if(dirtyNow.current&&canWriteRef.current&&!pendingRef.current){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',prevent);return()=>window.removeEventListener('beforeunload',prevent);},[]);
   React.useEffect(()=>{active.current=true;return()=>{active.current=false;scopeEpochRef.current+=1;};},[]);
@@ -326,7 +328,7 @@ export function DevCreatePage(){
   const canOpenCrm=canOpenView(View.CRM);
   const canCreateCustomer=!!session?.hasPermission('relations:write')&&canOpenCrm;
   const canAddFactory=!!session?.hasPermission('suppliers:write');
-  const writeLocked=!canWrite||busy||saving||!!pending;
+  const writeLocked=!canWrite||busy||saving||hasPending;
   const customerName=state?.customers.find(c=>c.id===f.customer)?.name||f.customer;
   const canReturnToCustomer=Boolean(!sourceProduct&&!productRoute&&route.customerId&&canOpenCrm);
   const backToSource=()=>sourceProduct&&canOpenProducts?go('products',sourceProduct.id,{detail:'full'}):productRoute&&canOpenProducts?go('products'):route.customerId&&canOpenCrm?go('crm',route.customerId,{customerId:route.customerId}):go('development',undefined,{section:domain});

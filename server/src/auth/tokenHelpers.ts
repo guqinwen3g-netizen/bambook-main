@@ -137,7 +137,7 @@ export function buildAuthTokenPayload(user: any, companyId?: string | null): Tok
     roleIds: newRoleIds,
     permissions,
     ...(isDepartmentHead ? { isDepartmentHead: true } : {}),
-    departmentIds: companyId === null && scopedRoles.length === 0 ? [] : (departmentIds.length ? departmentIds : [user.primaryDeptId || 'company']),
+    departmentIds: companyId === null && scopedRoles.length === 0 ? [] : (departmentIds.length ? departmentIds : [scopedUser.primaryDeptId || 'company']),
   };
 }
 

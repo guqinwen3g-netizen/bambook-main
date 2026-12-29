@@ -16,13 +16,14 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 import { InlineReviewBar } from '../InlineReviewBar';
 
 const STATUS: Record<QcDisposition['status'], { label: string; tone: Tone }> = { open: { label: '已登记', tone: 'neutral' }, pending: { label: '待审批', tone: 'warn' }, approved: { label: '已批准', tone: 'ok' }, rejected: { label: '已退回', tone: 'bad' } };
+const statusMeta = (status: string) => STATUS[status as QcDisposition['status']] ?? { label: status || '未知状态', tone: 'neutral' as const };
 const detail = (d: QcDisposition) => d.kind === 'rework' ? `${d.factory} · ${d.due} 前完成` : d.kind === 'concession' ? `${d.scope} · ${d.customerEvidence}` : d.amountMasked ? `${d.purchaseCode} · ${uiText('已隐藏')}` : `${d.purchaseCode} · ${d.amount} ${d.currency}`;
 type DispositionForm = { kind: QcDispositionKind; note: string; factory: string; due: string; scope: string; customerEvidence: string; amount: string; fileIds: string[] };
 
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
 export function QcDispositionPanel({ task, state, canDispose, locked }: { task: FulfillmentQcTask; state: MistState; canDispose: boolean; locked: boolean }) {
-  const { run, uploadFile, downloadFile, workspace } = useMistWorkspace(), toast = useToast();
+  const { run, uploadFile, downloadFile, workspace, pending, pendingCreate } = useMistWorkspace(), toast = useToast();
   const session = useOptionalMistSession();
   const rows = qcDispositions(task), current = currentQcDisposition(task);
   const latest = state.fulfillment.qcReports.find(report => report.id === task.reportIds.at(-1));
@@ -54,7 +55,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     liveRevisionRef.current = workspaceRevision;
   }, [workspaceRevision]);
   const panelMounted = rows.length > 0 || open || !!form;
-  const dirty = panelMounted && !!form && stableJson(form) !== initialForm;
+  const dirty = panelMounted && !!form && canDispose && !locked && !pending && !pendingCreate && stableJson(form) !== initialForm;
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {
     if (activeScopeRef.current === actionScope) return;
@@ -158,7 +159,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   const disabled = busy || locked;
   return <DetailBlock title={uiText('不合格处置')}>
     {rows.slice().reverse().map(d => <div key={d.id} className="mist-col" data-qc-disposition={d.kind} style={{ gap: 4 }}>
-      <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><b style={{ fontWeight: 500 }}>{uiText(QC_DISPOSITION_LABEL[d.kind])}</b><Pill tone={STATUS[d.status].tone}>{uiText(STATUS[d.status].label)}</Pill><span className="mist-note">{d.requester} · {shortWhen(d.at)}</span></div>
+      <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><b style={{ fontWeight: 500 }}>{uiText(QC_DISPOSITION_LABEL[d.kind])}</b><Pill tone={statusMeta(d.status).tone}>{uiText(statusMeta(d.status).label)}</Pill><span className="mist-note">{d.requester} · {shortWhen(d.at)}</span></div>
       <span className="mist-note">{detail(d)}</span><p className="mist-sub">{d.note}</p>
       {d.kind === 'rework' && d.status === 'open' && task.state === 'blocked' && <span className="mist-note">{uiText('已登记返工，待复验报告')}</span>}
       {d === current && d.kind === 'concession' && d.status === 'pending' && <>

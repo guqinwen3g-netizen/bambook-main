@@ -132,7 +132,7 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
   const [step, setStep] = React.useState(0);
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const tasks = roundTasks(dev, form, edited), input: NewRoundInput = { ...form, factoryTasks: tasks };
-  const dirty = open && initialSnapshot !== null && newRoundSnapshot(form, tasks) !== initialSnapshot;
+  const dirty = open && !writeLocked && initialSnapshot !== null && newRoundSnapshot(form, tasks) !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
   const dirtyRef = React.useRef(dirty);
   const unsavedReleaseRef = React.useRef(unsaved.release);
@@ -187,27 +187,28 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
     <Stepper ariaLabel={uiText("开新一轮步骤")} steps={NEW_ROUND_STEPS.map((label, index) => ({ label, state: index < step ? 'done' : index === step ? 'now' : 'todo', caption: index === 1 && form.factories.length ? ui`${form.factories.length} 家` : undefined }))} onSelect={index => { if (!busy && reachable(index)) setStep(index); }} />
     {failure && <Banner tone="bad" title={uiText("本轮尚未建立")} preserveText>{uiText(failure)}</Banner>}
     {source && <Banner tone="warn" title={ui`重新打样 · 来源 ${source.label} QC 不通过`} preserveTitle>{uiText("QC 意见已带入本轮共同要求，可修改；建立后 ")}{uiText(source.label)}{uiText(" 标记为已重新打样。")}</Banner>}
+    <fieldset className="mist-form-lock" disabled={submitLocked}>
     {step === 0 && <FormGrid>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("参考版本")}><span className="mist-field-label">{uiText("参考版本（可多选）")}</span>
-        {versions.map(version => <Checkbox key={version!.id} checked={form.referenceVersionIds.includes(version!.id)} label={`${version!.label} · ${version!.factory}`} preserveLabel onChange={checked => toggle('referenceVersionIds', version!.id, checked)} />)}
+        {versions.map(version => <Checkbox key={version!.id} disabled={submitLocked} checked={form.referenceVersionIds.includes(version!.id)} label={`${version!.label} · ${version!.factory}`} preserveLabel onChange={checked => toggle('referenceVersionIds', version!.id, checked)} />)}
         {!versions.length && <p className="mist-note">{uiText("本案尚无可参考版本。")}</p>}</div>
     </FormGrid>}
-    {step === 1 && fabric && <Field label={uiText('打样方式')} full><DevSampleModeChoice value={form.stages ? 'staged' : 'parallel'} disabled={!!form.resampleFromVersionId} onChange={mode => setForm(previous => { const next = { ...previous, factories: [] as string[] }; if (mode === 'staged') next.stages = previous.stages || emptyStagePlan(); else delete next.stages; return next; })} /></Field>}
+    {step === 1 && fabric && <Field label={uiText('打样方式')} full><DevSampleModeChoice value={form.stages ? 'staged' : 'parallel'} disabled={submitLocked || !!form.resampleFromVersionId} onChange={mode => setForm(previous => { const next = { ...previous, factories: [] as string[] }; if (mode === 'staged') next.stages = previous.stages || emptyStagePlan(); else delete next.stages; return next; })} /></Field>}
     {step === 1 && form.stages && <FormGrid>
       <Field label={uiText('工序链')} full><DevStageChainEditor state={state} value={form.stages} options={factoryOptions} onChange={stages => setForm(previous => ({ ...previous, stages, factories: stages.map(row => row.factoryId).filter(Boolean) }))} /></Field>
       <Field label={uiText("将建立的版本")}><p className="mist-note">{uiText(preview.length ? preview.join('、') : '选择工厂后显示')}</p></Field>
     </FormGrid>}
     {step === 1 && !form.stages && <FormGrid>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("参与工厂")}><span className="mist-field-label">{uiText("参与工厂（可留用、可新增）")}</span>
-        {factoryOptions.map(factory => { const letter = caseFactoryLetters(state, dev)[factory.id]; return <Checkbox key={factory.id} checked={form.factories.includes(factory.id)} disabled={factory.unavailable && !form.factories.includes(factory.id)} label={`${factory.name}${letter ? ` · ${ui`字母 ${letter}`}` : ` · ${uiText('首次参与')}`}${factory.unavailable ? ` · ${uiText('当前不可用')}` : ''}`} preserveLabel onChange={checked => toggle('factories', factory.id, checked)} />; })}
+        {factoryOptions.map(factory => { const letter = caseFactoryLetters(state, dev)[factory.id]; return <Checkbox key={factory.id} checked={form.factories.includes(factory.id)} disabled={submitLocked || (factory.unavailable && !form.factories.includes(factory.id))} label={`${factory.name}${letter ? ` · ${ui`字母 ${letter}`}` : ` · ${uiText('首次参与')}`}${factory.unavailable ? ` · ${uiText('当前不可用')}` : ''}`} preserveLabel onChange={checked => toggle('factories', factory.id, checked)} />; })}
         {!factoryOptions.length && <p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}{canAddFactory && <Button disabled={submitLocked} style={{ alignSelf: 'flex-start' }} onClick={onAddFactory}>{uiText("新增工厂")}</Button>}</div>
       <Field label={uiText("将建立的版本")}><p className="mist-note">{uiText(preview.length ? preview.join('、') : '选择工厂后显示')}</p></Field>
     </FormGrid>}
     {step === 2 && <FormGrid>
-      <Field label={uiText("本轮共同要求")} required full hint={uiText("建轮时复制进各工厂任务；之后修改共同要求不会自动覆盖，需逐厂同步")}><TextArea value={form.requirements} onChange={event => setForm(previous => ({ ...previous, requirements: event.target.value }))} /></Field>
-      <Field label={uiText("本轮目标日期")} required hint={uiText("各工厂要求日期默认取此日期")}><TextInput type="date" value={form.targetDate} onChange={event => setForm(previous => ({ ...previous, targetDate: event.target.value }))} /></Field>
+      <Field label={uiText("本轮共同要求")} required full hint={uiText("建轮时复制进各工厂任务；之后修改共同要求不会自动覆盖，需逐厂同步")}><TextArea disabled={submitLocked} value={form.requirements} onChange={event => setForm(previous => ({ ...previous, requirements: event.target.value }))} /></Field>
+      <Field label={uiText("本轮目标日期")} required hint={uiText("各工厂要求日期默认取此日期")}><TextInput disabled={submitLocked} type="date" value={form.targetDate} onChange={event => setForm(previous => ({ ...previous, targetDate: event.target.value }))} /></Field>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("共同要求附件")}><span className="mist-field-label">{uiText("共同要求附件")}</span>
-        {form.fileIds.map(id => <div key={id} className="mist-row">{state.files.find(file => file.id === id) ? <FileName file={state.files.find(file => file.id === id)!} files={form.fileIds.map(x => state.files.find(file => file.id === x))} /> : <span>{id}</span>}<ImageRoleTag files={state.files} ids={form.fileIds} id={id} /><span className="mist-spacer" />{imageRole(state.files, form.fileIds, id) === 'supplement' && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setForm(previous => ({ ...previous, fileIds: withPrimaryImage(previous.fileIds, id) }))}>{uiText("设为主图")}</Button>}<Button size="sm" variant="quiet" disabled={busy} onClick={() => setForm(previous => ({ ...previous, fileIds: previous.fileIds.filter(item => item !== id) }))}>{uiText("移除")}</Button></div>)}
+        {form.fileIds.map(id => <div key={id} className="mist-row">{state.files.find(file => file.id === id) ? <FileName file={state.files.find(file => file.id === id)!} files={form.fileIds.map(x => state.files.find(file => file.id === x))} /> : <span>{id}</span>}<ImageRoleTag files={state.files} ids={form.fileIds} id={id} /><span className="mist-spacer" />{imageRole(state.files, form.fileIds, id) === 'supplement' && <Button size="sm" variant="quiet" disabled={submitLocked} onClick={() => setForm(previous => ({ ...previous, fileIds: withPrimaryImage(previous.fileIds, id) }))}>{uiText("设为主图")}</Button>}<Button size="sm" variant="quiet" disabled={submitLocked} onClick={() => setForm(previous => ({ ...previous, fileIds: previous.fileIds.filter(item => item !== id) }))}>{uiText("移除")}</Button></div>)}
         <UploadZone disabled={submitLocked} title={uiText(imageUploadTitle(state.files, form.fileIds))} hint={uiText("可附参考图、工艺单等")} onFiles={files => {
           if (submitLocked) return;
           const epoch = uploadEpochRef.current;
@@ -224,14 +225,15 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
       {tasks.map((task, index) => <section key={task.factory} role="group" aria-label={ui`${factoryLabel(state, task.factory)} 逐厂要求`} className="mist-section" style={{ padding: '10px 0' }}>
         <div className="mist-row"><Mono preserve>{preview[index]}</Mono><b>{factoryLabel(state, task.factory)}</b></div>
         <FormGrid>
-          <Field label={uiText("差异要求")} full hint={uiText("只写本厂与共同要求不同的部分，可留空")}><TextArea value={task.extraRequirements} onChange={event => setTask(task, { extraRequirements: event.target.value })} /></Field>
-          <Field label={uiText("样品形态")} required hint={uiText(fabric ? '米样按米或码；件数类单位为整数' : undefined)}><OptionInput ariaLabel="样品形态" options={fabric ? FABRIC_SAMPLE_FORMS : GARMENT_SAMPLE_FORMS} value={task.sampleForm} onChange={sampleForm => setTask(task, fabric ? { sampleForm, sampleUnit: sampleFormUnit(sampleForm) } : { sampleForm })} /></Field>
-          <Field label={uiText("数量")} required><TextInput type="number" min={sampleUnitAllowsDecimal(task.sampleUnit) ? 0.0001 : 1} step={sampleUnitAllowsDecimal(task.sampleUnit) ? '0.0001' : 1} value={String(task.sampleQuantity)} onChange={event => setTask(task, { sampleQuantity: event.target.value === '' ? 0 : Number(event.target.value) })} /></Field>
-          <Field label={uiText("单位")} required><OptionInput ariaLabel="单位" strict options={(fabric ? sampleUnitsFor('fabric', task.sampleForm) : SAMPLE_UNITS.garment.map(o => o.value)).map(u => ({ value: u, label: uiUnit(u) }))} value={task.sampleUnit} onChange={sampleUnit => setTask(task, { sampleUnit })} /></Field>
-          <Field label={uiText("要求日期")} required><TextInput type="date" value={task.dueDate} onChange={event => setTask(task, { dueDate: event.target.value })} /></Field>
+          <Field label={uiText("差异要求")} full hint={uiText("只写本厂与共同要求不同的部分，可留空")}><TextArea disabled={submitLocked} value={task.extraRequirements} onChange={event => setTask(task, { extraRequirements: event.target.value })} /></Field>
+          <Field label={uiText("样品形态")} required hint={uiText(fabric ? '米样按米或码；件数类单位为整数' : undefined)}><OptionInput ariaLabel="样品形态" disabled={submitLocked} options={fabric ? FABRIC_SAMPLE_FORMS : GARMENT_SAMPLE_FORMS} value={task.sampleForm} onChange={sampleForm => setTask(task, fabric ? { sampleForm, sampleUnit: sampleFormUnit(sampleForm) } : { sampleForm })} /></Field>
+          <Field label={uiText("数量")} required><TextInput disabled={submitLocked} type="number" min={sampleUnitAllowsDecimal(task.sampleUnit) ? 0.0001 : 1} step={sampleUnitAllowsDecimal(task.sampleUnit) ? '0.0001' : 1} value={String(task.sampleQuantity)} onChange={event => setTask(task, { sampleQuantity: event.target.value === '' ? 0 : Number(event.target.value) })} /></Field>
+          <Field label={uiText("单位")} required><OptionInput ariaLabel="单位" disabled={submitLocked} strict options={(fabric ? sampleUnitsFor('fabric', task.sampleForm) : SAMPLE_UNITS.garment.map(o => o.value)).map(u => ({ value: u, label: uiUnit(u) }))} value={task.sampleUnit} onChange={sampleUnit => setTask(task, { sampleUnit })} /></Field>
+          <Field label={uiText("要求日期")} required><TextInput disabled={submitLocked} type="date" value={task.dueDate} onChange={event => setTask(task, { dueDate: event.target.value })} /></Field>
         </FormGrid>
       </section>)}
     </>}
+    </fieldset>
   </Dialog>{unsaved.dialog}</>;
 }
 
@@ -240,7 +242,7 @@ export function RoundRequirementsDialog({ round, busy, writeLocked, failure, onC
   const submitLocked = busy || Boolean(writeLocked);
   const [value, setValue] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
-  const dirty = !!round && initialSnapshot !== null && value !== initialSnapshot;
+  const dirty = !!round && !writeLocked && initialSnapshot !== null && value !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
   const unsavedRestoreRef = React.useRef(unsaved.restore);
   React.useLayoutEffect(() => {

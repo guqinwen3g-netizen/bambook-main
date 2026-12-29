@@ -46,8 +46,9 @@ export function useUnsavedGuard({
       } else {
         proceed();
       }
-    }) as ((proceed: () => void, onCancel?: () => void) => void) & { isActive?: () => boolean };
+    }) as ((proceed: () => void, onCancel?: () => void) => void) & { isActive?: () => boolean; restore?: () => void };
     fn.isActive = () => dirtyRef.current && !suppressedRef.current;
+    fn.restore = () => { suppressedRef.current = false; };
     return fn;
   }, []);
 

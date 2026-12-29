@@ -157,7 +157,8 @@ function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset
 
 /** 财务账户动作的执行器：先按命令权限拦截，失败信息留在弹窗里。 */
 export function useBankAccountCommand(onScopeReset?: () => void) {
-  const { workspace, run, loading, saving, pending } = useMistWorkspace(), session = useMistSession();
+  const { workspace, run, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession();
+  const hasPending = Boolean(pending || pendingCreate);
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
     userId: session.user?.id != null ? String(session.user.id) : '',
@@ -183,7 +184,7 @@ export function useBankAccountCommand(onScopeReset?: () => void) {
     }
   }, [workspace?.revision]);
   // Unknown acknowledgements keep mutations locked, but the user must be able to close the dialog and reach page recovery.
-  const inFlight = working || loading || saving, busy = inFlight || !!pending, canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canLock = session.hasPermission('fx:lock');
+  const inFlight = working || loading || saving, busy = inFlight || hasPending, canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canLock = session.hasPermission('fx:lock');
   const execute = async (command: MistCommand, done: () => void, onFail?: () => void) => {
     const permission = mistFinanceCommandPermission(command);
     if (permission && !session.hasPermission(permission as any)) { setFailure('没有办理此项财务动作的权限。'); onFail?.(); return; }
@@ -213,7 +214,7 @@ export function useBankAccountCommand(onScopeReset?: () => void) {
       }
     }
   };
-  return { execute, busy, inFlight, pending: !!pending, failure, setFailure, canWrite, canLock };
+  return { execute, busy, inFlight, pending: hasPending, failure, setFailure, canWrite, canLock };
 }
 
 type AccountDraft = { id?: string; name: string; bankName: string; accountNo: string; currency: string; openingDate: string; openingBalance: string };
@@ -262,14 +263,14 @@ export function BankAccountDialog({ draft, used, openingLocked = false, onClose 
         {!canWrite && <Banner tone="warn" title={uiText("只读")}>{uiText("需要付款凭证权限才能维护账户。")}</Banner>}
         {used && <Banner title={uiText("已有流水或结汇记入")}>{uiText("币种、期初日期和期初余额已锁定；如需更正，请先解除相关流水归属或冲回结汇。")}</Banner>}
         {openingLocked && <Banner title={uiText("期初月份已结账")}>{uiText("币种、期初日期和期初余额已锁定；如需更正，请先反结账。")}</Banner>}
-        <FormGrid>
-          <Field label={uiText("账户名称")} required><TextInput aria-label={uiText("账户名称")} value={form.name} onChange={set('name')} placeholder={uiText("如 美元收款户")} /></Field>
-          <Field label={uiText("开户行")} required><OptionInput ariaLabel="开户行" options={BANKS} value={form.bankName} onChange={bankName => setForm({ ...form, bankName })} /></Field>
-          <Field label={uiText("银行账号")} required><TextInput aria-label={uiText("银行账号")} value={form.accountNo} onChange={set('accountNo')} /></Field>
-          <Field label={uiText("币种")} required><OptionInput ariaLabel="币种" strict options={CURRENCIES} value={form.currency} disabled={openingDisabled} onChange={currency => setForm({ ...form, currency })} /></Field>
-          <Field label={uiText("期初日期")} required><TextInput aria-label={uiText("期初日期")} type="date" value={form.openingDate} disabled={openingDisabled} onChange={set('openingDate')} /></Field>
-          <Field label={uiText("期初余额")} required hint={uiText("按银行对账单填写原币金额")}><TextInput aria-label={uiText("期初余额")} type="number" step="0.01" value={form.openingBalance} disabled={openingDisabled} onChange={set('openingBalance')} /></Field>
-        </FormGrid>
+        <fieldset className="mist-form-lock" disabled={busy || !canWrite}><FormGrid>
+          <Field label={uiText("账户名称")} required><TextInput aria-label={uiText("账户名称")} disabled={busy || !canWrite} value={form.name} onChange={set('name')} placeholder={uiText("如 美元收款户")} /></Field>
+          <Field label={uiText("开户行")} required><OptionInput ariaLabel="开户行" disabled={busy || !canWrite} options={BANKS} value={form.bankName} onChange={bankName => setForm({ ...form, bankName })} /></Field>
+          <Field label={uiText("银行账号")} required><TextInput aria-label={uiText("银行账号")} disabled={busy || !canWrite} value={form.accountNo} onChange={set('accountNo')} /></Field>
+          <Field label={uiText("币种")} required><OptionInput ariaLabel="币种" strict options={CURRENCIES} value={form.currency} disabled={openingDisabled || busy || !canWrite} onChange={currency => setForm({ ...form, currency })} /></Field>
+          <Field label={uiText("期初日期")} required><TextInput aria-label={uiText("期初日期")} type="date" value={form.openingDate} disabled={openingDisabled || busy || !canWrite} onChange={set('openingDate')} /></Field>
+          <Field label={uiText("期初余额")} required hint={uiText("按银行对账单填写原币金额")}><TextInput aria-label={uiText("期初余额")} type="number" step="0.01" value={form.openingBalance} disabled={openingDisabled || busy || !canWrite} onChange={set('openingBalance')} /></Field>
+        </FormGrid></fieldset>
       </div>
     </Dialog>
     {unsaved.dialog}
@@ -309,10 +310,10 @@ export function AccountAssignDialog({ state, kind, row, onClose }: { state: Mist
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能保存")}>{uiText(message)}</Banner>}
       {!options.length && <Banner tone="warn" title={ui`没有可用的 ${row.currency} 账户`}>{uiText("请先在“账户与余额”新增 ")}{row.currency}{uiText(" 账户，且期初日期不晚于 ")}{row.date}。</Banner>}
-      <FormGrid>
-        <Field label={uiText("银行账户")} required><Select aria-label={uiText("银行账户")} value={accountId} options={[...(changing ? [{ value: '', label: '解除归属' }] : []), ...options.map(a => ({ value: a.id, label: `${a.code} · ${accountLabel(a)}`, preserveLabel: true }))]} onChange={e => setAccountId(e.target.value)} /></Field>
-        {changing && <Field label={uiText("调整原因")} required><TextInput aria-label={uiText("调整原因")} value={reason} onChange={e => setReason(e.target.value)} /></Field>}
-      </FormGrid>
+      <fieldset className="mist-form-lock" disabled={busy || !canWrite}><FormGrid>
+        <Field label={uiText("银行账户")} required><Select aria-label={uiText("银行账户")} disabled={busy || !canWrite} value={accountId} options={[...(changing ? [{ value: '', label: '解除归属' }] : []), ...options.map(a => ({ value: a.id, label: `${a.code} · ${accountLabel(a)}`, preserveLabel: true }))]} onChange={e => setAccountId(e.target.value)} /></Field>
+        {changing && <Field label={uiText("调整原因")} required><TextInput aria-label={uiText("调整原因")} disabled={busy || !canWrite} value={reason} onChange={e => setReason(e.target.value)} /></Field>}
+      </FormGrid></fieldset>
     </div>
   </Dialog>{unsaved.dialog}</>;
 }
@@ -497,26 +498,28 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
       <div className="mist-col">
         {message && <Banner tone="bad" title={uiText("还不能保存")}>{uiText(message)}</Banner>}
         {!canWrite && <Banner tone="warn" title={uiText("只读")}>{uiText(settle ? "需要付款凭证权限才能登记。" : "需要锁汇权限才能登记。")}</Banner>}
+        <fieldset className="mist-form-lock mist-col" disabled={busy || !canWrite}>
         <FormGrid>
-          <Field label={uiText(settle ? '结汇日期' : '锁汇日期')} required><TextInput aria-label={uiText(settle ? '结汇日期' : '锁汇日期')} type="date" value={form.date} onChange={handleDateChange} /></Field>
-          <Field label={uiText(settle ? '银行水单号' : '锁汇合同号')} required><TextInput aria-label={uiText(settle ? '银行水单号' : '锁汇合同号')} value={form.ref} onChange={set('ref')} /></Field>
+          <Field label={uiText(settle ? '结汇日期' : '锁汇日期')} required><TextInput aria-label={uiText(settle ? '结汇日期' : '锁汇日期')} disabled={busy || !canWrite} type="date" value={form.date} onChange={handleDateChange} /></Field>
+          <Field label={uiText(settle ? '银行水单号' : '锁汇合同号')} required><TextInput aria-label={uiText(settle ? '银行水单号' : '锁汇合同号')} disabled={busy || !canWrite} value={form.ref} onChange={set('ref')} /></Field>
           {settle ? <>
-            <Field label={uiText(sellingCny ? '卖出账户（人民币）' : '卖出账户（原币）')} required><Select aria-label={uiText("卖出账户")} value={form.fromAccountId} options={accountOptions(() => true)} onChange={handleFromAccountChange} /></Field>
-            <Field label={uiText(sellingCny || toForeign ? '入账账户（外币）' : '入账账户（本币）')} required><Select aria-label={uiText("入账账户")} value={form.toAccountId} options={accountOptions(a => !from || a.currency !== from.currency)} onChange={handleToAccountChange} /></Field>
-            <Field label={sellAmountLabel} required><TextInput aria-label={sellAmountAria} type="number" min="0.01" step="0.01" value={form.amount} onChange={set('amount')} /></Field>
-            <Field label={buyAmountLabel} required hint={derived ? ui`成交汇率 ${derived}` : undefined}><TextInput aria-label={buyAmountAria} type="number" min="0.01" step="0.01" value={form.localAmount} onChange={set('localAmount')} /></Field>
-            <Field label={uiText("交割锁汇合同")}><Select aria-label={uiText("交割锁汇合同")} value={form.lockId} options={[{ value: '', label: '不对应锁汇（即期结汇）' }, ...locks.map(({ r, left }) => ({ value: r.id, label: `${r.code} · ${r.ref} · @${r.rate} · ${ui`剩余 ${bankMoney(left, r.currency)}`}`, preserveLabel: true }))]} onChange={set('lockId')} /></Field>
+            <Field label={uiText(sellingCny ? '卖出账户（人民币）' : '卖出账户（原币）')} required><Select aria-label={uiText("卖出账户")} disabled={busy || !canWrite} value={form.fromAccountId} options={accountOptions(() => true)} onChange={handleFromAccountChange} /></Field>
+            <Field label={uiText(sellingCny || toForeign ? '入账账户（外币）' : '入账账户（本币）')} required><Select aria-label={uiText("入账账户")} disabled={busy || !canWrite} value={form.toAccountId} options={accountOptions(a => !from || a.currency !== from.currency)} onChange={handleToAccountChange} /></Field>
+            <Field label={sellAmountLabel} required><TextInput aria-label={sellAmountAria} disabled={busy || !canWrite} type="number" min="0.01" step="0.01" value={form.amount} onChange={set('amount')} /></Field>
+            <Field label={buyAmountLabel} required hint={derived ? ui`成交汇率 ${derived}` : undefined}><TextInput aria-label={buyAmountAria} disabled={busy || !canWrite} type="number" min="0.01" step="0.01" value={form.localAmount} onChange={set('localAmount')} /></Field>
+            <Field label={uiText("交割锁汇合同")}><Select aria-label={uiText("交割锁汇合同")} disabled={busy || !canWrite} value={form.lockId} options={[{ value: '', label: '不对应锁汇（即期结汇）' }, ...locks.map(({ r, left }) => ({ value: r.id, label: `${r.code} · ${r.ref} · @${r.rate} · ${ui`剩余 ${bankMoney(left, r.currency)}`}`, preserveLabel: true }))]} onChange={set('lockId')} /></Field>
           </> : <>
-            <Field label={uiText("锁汇银行")} required><OptionInput ariaLabel="锁汇银行" options={BANKS} value={form.bankName} onChange={bankName => setForm({ ...form, bankName })} /></Field>
-            <Field label={uiText("原币币种")} required><OptionInput ariaLabel="原币币种" strict options={CURRENCIES.filter(option => option.value !== 'CNY')} value={form.currency} onChange={currency => setForm({ ...form, currency })} /></Field>
-            <Field label={uiText("原币金额")} required><TextInput aria-label={uiText("原币金额")} type="number" min="0.01" step="0.01" value={form.amount} onChange={set('amount')} /></Field>
-            <Field label={uiText("锁定汇率")} required hint={uiText("1 单位原币兑本币，按合同填写")}><TextInput aria-label={uiText("锁定汇率")} inputMode="decimal" value={form.rate} onChange={set('rate')} /></Field>
-            <Field label={uiText("本币币种")} required><OptionInput ariaLabel="本币币种" strict options={CURRENCIES} value={form.localCurrency} onChange={localCurrency => setForm({ ...form, localCurrency })} /></Field>
-            <Field label={uiText("交割截止日")} required><TextInput aria-label={uiText("交割截止日")} type="date" value={form.settleBy} onChange={set('settleBy')} /></Field>
+            <Field label={uiText("锁汇银行")} required><OptionInput ariaLabel="锁汇银行" disabled={busy || !canWrite} options={BANKS} value={form.bankName} onChange={bankName => setForm({ ...form, bankName })} /></Field>
+            <Field label={uiText("原币币种")} required><OptionInput ariaLabel="原币币种" disabled={busy || !canWrite} strict options={CURRENCIES.filter(option => option.value !== 'CNY')} value={form.currency} onChange={currency => setForm({ ...form, currency })} /></Field>
+            <Field label={uiText("原币金额")} required><TextInput aria-label={uiText("原币金额")} disabled={busy || !canWrite} type="number" min="0.01" step="0.01" value={form.amount} onChange={set('amount')} /></Field>
+            <Field label={uiText("锁定汇率")} required hint={uiText("1 单位原币兑本币，按合同填写")}><TextInput aria-label={uiText("锁定汇率")} disabled={busy || !canWrite} inputMode="decimal" value={form.rate} onChange={set('rate')} /></Field>
+            <Field label={uiText("本币币种")} required><OptionInput ariaLabel="本币币种" disabled={busy || !canWrite} strict options={CURRENCIES} value={form.localCurrency} onChange={localCurrency => setForm({ ...form, localCurrency })} /></Field>
+            <Field label={uiText("交割截止日")} required><TextInput aria-label={uiText("交割截止日")} disabled={busy || !canWrite} type="date" value={form.settleBy} onChange={set('settleBy')} /></Field>
           </>}
-          <Field label={uiText("备注")} full><TextInput aria-label={uiText("备注")} value={form.note} onChange={set('note')} /></Field>
+          <Field label={uiText("备注")} full><TextInput aria-label={uiText("备注")} disabled={busy || !canWrite} value={form.note} onChange={set('note')} /></Field>
         </FormGrid>
-        {settle && !sellingCny && <ReceiptLinksField state={state} accountId={form.fromAccountId} date={form.date} value={links} onChange={handleLinksChange} />}
+        {settle && !sellingCny && <ReceiptLinksField state={state} accountId={form.fromAccountId} date={form.date} value={links} disabled={busy || !canWrite} onChange={handleLinksChange} />}
+        </fieldset>
       </div>
     </Dialog>
     {unsaved.dialog}
@@ -527,7 +530,7 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
 export const fxUnallocatedMinor = (r: MistFxRecord) => Math.round(r.amount * 100) - (r.receipts || []).reduce((n, l) => n + Math.round(l.amount * 100), 0);
 type Links = Record<string, string>;
 /** 选择本次结汇对应的到账：只列归属卖出账户、不晚于结汇日、仍有未结汇余额的到账。 */
-function ReceiptLinksField({ state, accountId, date, value, onChange }: { state: MistState; accountId: string; date: string; value: Links; onChange: (next: Links) => void }) {
+function ReceiptLinksField({ state, accountId, date, value, disabled, onChange }: { state: MistState; accountId: string; date: string; value: Links; disabled?: boolean; onChange: (next: Links) => void }) {
   const rows = (state.receipts || []).filter(r => r.accountId === accountId && r.date <= date).map(r => ({ r, left: Math.round(r.amount * 100) - mistReceiptSettledMinor(state, r.id) })).filter(x => x.left > 0).sort((a, b) => a.r.date.localeCompare(b.r.date) || a.r.code.localeCompare(b.r.code));
   if (!accountId) return null;
   if (!rows.length) return <p className="mist-note">{uiText("卖出账户在结汇日前没有未结汇的到账；本次结汇将记为“未对应到账”，报表不计入任何订单。")}</p>;
@@ -535,7 +538,7 @@ function ReceiptLinksField({ state, accountId, date, value, onChange }: { state:
     <b>{uiText("对应到账")}</b>
     {rows.map(({ r, left }) => <div key={r.id} className="mist-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
       <span><span className="mist-mono">{r.code}</span> {r.payer} · {r.date}{uiText(" · 未结汇 ")}{bankMoney(left / 100, r.currency)}</span>
-      <span className="mist-row"><Button size="sm" variant="quiet" onClick={() => onChange({ ...value, [r.id]: (left / 100).toFixed(2) })}>{uiText("全额")}</Button><TextInput aria-label={ui`${r.code} 分配金额`} type="number" min="0.01" step="0.01" style={{ width: 120 }} value={value[r.id] || ''} onChange={e => onChange({ ...value, [r.id]: e.target.value })} /></span>
+      <span className="mist-row"><Button size="sm" variant="quiet" disabled={disabled} onClick={() => onChange({ ...value, [r.id]: (left / 100).toFixed(2) })}>{uiText("全额")}</Button><TextInput aria-label={ui`${r.code} 分配金额`} disabled={disabled} type="number" min="0.01" step="0.01" style={{ width: 120 }} value={value[r.id] || ''} onChange={e => onChange({ ...value, [r.id]: e.target.value })} /></span>
     </div>)}
   </div>;
 }
@@ -576,7 +579,7 @@ export function FxAllocateDialog({ state, record, onClose }: { state: MistState;
     footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite} onClick={submit}>{uiText("保存")}</Button></>}>
     <div className="mist-col">
       {(local || failure) && <Banner tone="bad" title={uiText("还不能保存")}>{uiText(local || failure)}</Banner>}
-      <ReceiptLinksField state={state} accountId={record.fromAccountId || ''} date={record.date} value={links} onChange={setLinks} />
+      <ReceiptLinksField state={state} accountId={record.fromAccountId || ''} date={record.date} value={links} disabled={busy || !canWrite} onChange={setLinks} />
     </div>
   </Dialog>{unsaved.dialog}</>;
 }
@@ -607,7 +610,7 @@ export function FxReverseDialog({ record, onClose }: { record: MistFxRecord; onC
     footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite} onClick={submit}>{uiText("确认冲回")}</Button></>}>
     <div className="mist-col">
       {(local || failure) && <Banner tone="bad" title={uiText("还不能冲回")}>{uiText(local || failure)}</Banner>}
-      <Field label={uiText("冲回原因")} required><TextInput aria-label={uiText("冲回原因")} value={reason} onChange={e => setReason(e.target.value)} /></Field>
+      <fieldset className="mist-form-lock" disabled={busy || !canWrite}><Field label={uiText("冲回原因")} required><TextInput aria-label={uiText("冲回原因")} disabled={busy || !canWrite} value={reason} onChange={e => setReason(e.target.value)} /></Field></fieldset>
     </div>
   </Dialog>{unsaved.dialog}</>;
 }
@@ -615,14 +618,14 @@ export function FxReverseDialog({ record, onClose }: { record: MistFxRecord; onC
 /** 月末汇率（报表暂估用）：每月每币种一条，依据必填；登错作废后重登。报表“月末暂估”口径取不晚于所选月份的最新一期。 */
 export function FxPeriodRatesCard() {
   const locale = useInterfaceLanguage();
-  const { state, workspace, run, loading, saving, pending } = useMistWorkspace(), session = useMistSession();
+  const { state, workspace, run, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession();
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
     userId: session.user?.id != null ? String(session.user.id) : '',
     workspaceId: workspace?.id ?? '',
   };
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
-  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending;
+  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending || !!pendingCreate;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const revLock = useLockedRevision(scope, workspace?.revision, () => setSpec(null));
   React.useEffect(() => {
@@ -684,14 +687,14 @@ function formatRevalBlocker(blocker: string, locale: string): string {
 /** 期末调汇：月初汇率记账、月末汇率重估外币银行存款 / 应收 / 待核销到账，当月结汇差额计已实现损益。 */
 export function FxRevaluationCard() {
   const locale = useInterfaceLanguage();
-  const { state, workspace, run, loading, saving, pending } = useMistWorkspace(), session = useMistSession();
+  const { state, workspace, run, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession();
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
     userId: session.user?.id != null ? String(session.user.id) : '',
     workspaceId: workspace?.id ?? '',
   };
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
-  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending;
+  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending || !!pendingCreate;
   const today = platformBusinessDate(businessNow()), curMonth = today.slice(0, 7), last = fxPrevMonth(curMonth);
   const [month, setMonth] = React.useState(last);
   const manualMonth = React.useRef(false);
@@ -749,13 +752,13 @@ export function FxRevaluationCard() {
 
 /** 账户状态与销户 / 恢复：销户须余额为零、销户日后无流水（服务端校验）。 */
 export function AccountStatusCell({ account, balance }: { account: MistBankAccount; balance: number }) {
-  const { workspace, run, loading, saving, pending } = useMistWorkspace(), session = useMistSession();
+  const { workspace, run, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession();
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
     userId: session.user?.id != null ? String(session.user.id) : '',
     workspaceId: workspace?.id ?? '',
   };
-  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending;
+  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending || !!pendingCreate;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const revLock = useLockedRevision(scope, workspace?.revision, () => setSpec(null));
   React.useEffect(() => {
@@ -776,13 +779,13 @@ export function AccountStatusCell({ account, balance }: { account: MistBankAccou
 /** Month-end close: after bank, receivable and payable checks, finance closes the month; later changes need a reopen. */
 export function PeriodCloseCard() {
   const locale = useInterfaceLanguage();
-  const { state, workspace, run, loading, saving, pending } = useMistWorkspace(), session = useMistSession();
+  const { state, workspace, run, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession();
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
     userId: session.user?.id != null ? String(session.user.id) : '',
     workspaceId: workspace?.id ?? '',
   };
-  const canClose = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canReopen = session.hasPermission('invoices:approve:writeoff' as never), busy = loading || saving || !!pending;
+  const canClose = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canReopen = session.hasPermission('invoices:approve:writeoff' as never), busy = loading || saving || !!pending || !!pendingCreate;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const specModeRef = React.useRef<'close' | 'reopen' | null>(null);
   const revLock = useLockedRevision(scope, workspace?.revision, () => { specModeRef.current = null; setSpec(null); });

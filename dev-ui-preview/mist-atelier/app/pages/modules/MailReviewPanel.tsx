@@ -20,7 +20,8 @@ const validRevision = (revision: unknown): number | undefined => typeof revision
 const keyOf = (l: EmailLink) => l.kind + ':' + l.id;
 export type ExecFailureSnapshot = { seq: number; message: string };
 export function MailReviewPanel({ message: m, state, can, locked, getLastExecFailure, exec, onOpen }: { message: EmailMessage; state: MistState; can: boolean; locked: boolean; getLastExecFailure?: () => ExecFailureSnapshot; exec: Exec; onOpen: (view: string, id: string) => void }) {
-  const { mail, workspace } = useMistWorkspace(), session = useMistSession(), toast = useToast(), { go } = useNav();
+  const { mail, workspace, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), toast = useToast(), { go } = useNav();
+  const hasPending = Boolean(pending || pendingCreate);
   const aiStorageScope = stableAssistantStorageScope(session.user?.id != null ? String(session.user.id) : '', workspace?.id);
   const conversation = useAssistantConversation(session.sessionKey + ':' + (workspace?.id ?? ''), aiStorageScope);
   const [consent, setConsent] = React.useState(false), [editing, setEditing] = React.useState(false), [busy, setBusy] = React.useState(false), [analyzing, setAnalyzing] = React.useState(false), [failure, setFailure] = React.useState('');
@@ -73,7 +74,7 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
   const runExec = (command: MistCommand, done: string, expectedRevision: number | undefined) =>
     expectedRevision !== undefined ? exec(command, done, expectedRevision) : exec(command, done);
   const reviewSnapshot = React.useMemo(() => stableJson({ category, values, picked: [...picked].sort(), note }), [category, values, picked, note]);
-  const reviewDirty = can && editing && initialReviewRef.current !== null && reviewSnapshot !== initialReviewRef.current;
+  const reviewDirty = can && !hasPending && m.folder !== 'trash' && editing && initialReviewRef.current !== null && reviewSnapshot !== initialReviewRef.current;
   const unsaved = useUnsavedGuard({ dirty: reviewDirty });
   React.useEffect(() => {
     if (!can && !busy && !busyRef.current) {

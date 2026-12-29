@@ -105,28 +105,33 @@ async function setupCompanyFixture() {
     db.companyMembers.push({ companyId, userId, status: 'active' });
   }
   db.companyMembers.push({ companyId: otherCompanyId, userId: 'outsider', status: 'active' });
+  db.departments.push({ id: 'dept-1', companyId, parentId: 'company', headId: 'supervisor-a', status: 'active' });
+  db.userDepartments.set('supervisor-a', 'dept-1');
+  db.userDepartments.set('sales-a', 'dept-1');
+  db.userDepartments.set('sales-b', 'dept-1');
 
   const makeActor = (
     userId: string,
     displayName: string,
-    opts: { roleIds?: string[]; roles?: string[]; globalBusinessScope?: boolean; cid?: string } = {},
+    opts: { roleIds?: string[]; roles?: string[]; globalBusinessScope?: boolean; cid?: string; departmentIds?: string[]; isDepartmentHead?: boolean } = {},
   ): TokenPayload => ({
     userId,
     displayName,
     companyId: opts.cid ?? companyId,
     roles: (opts.roles ?? []) as any,
     roleIds: opts.roleIds ?? [SYSTEM_ROLE_IDS.SALES],
-    departmentIds: [],
+    departmentIds: opts.departmentIds ?? [],
     permissions: [...(auth.users.get(userId)?.permissions ?? [])],
     authorizationLoaded: true,
     credentialVersion: 'cv-1',
     ...(opts.globalBusinessScope ? { globalBusinessScope: true } : {}),
+    ...(opts.isDepartmentHead ? { isDepartmentHead: true } : {}),
   } as TokenPayload);
 
   const admin = makeActor('admin', '管理员', { roles: ['owner'], roleIds: [SYSTEM_ROLE_IDS.ADMIN], globalBusinessScope: true });
-  const salesA = makeActor('sales-a', '业务甲');
-  const salesB = makeActor('sales-b', '业务乙');
-  const supervisorA = makeActor('supervisor-a', '主管甲');
+  const salesA = makeActor('sales-a', '业务甲', { departmentIds: ['dept-1'] });
+  const salesB = makeActor('sales-b', '业务乙', { departmentIds: ['dept-1'] });
+  const supervisorA = makeActor('supervisor-a', '主管甲', { roleIds: [SYSTEM_ROLE_IDS.MANAGER], departmentIds: ['dept-1'], isDepartmentHead: true });
   const outsider = makeActor('outsider', '他司甲', { cid: otherCompanyId });
 
   const ws = await repo.create(admin, { name: '测试公司', seed: 'empty' }, true);

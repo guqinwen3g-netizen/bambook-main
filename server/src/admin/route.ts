@@ -829,6 +829,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
           if (typeof tx.team?.updateMany === 'function') {
             await tx.team.updateMany({ where: { leaderId: created.id, ...(companyId ? { department: { companyId } } : {}) }, data: { leaderId: null } });
           }
+          if (typeof tx.teamMember?.updateMany === 'function') {
+            await tx.teamMember.updateMany({ where: { userId: created.id, leftAt: null, ...(companyId ? { team: { department: { companyId } } } : {}) }, data: { leftAt: new Date() } });
+          }
           if (typeof tx.orderApprovalAuthority?.updateMany === 'function') {
             await tx.orderApprovalAuthority.updateMany({ where: { userId: created.id, active: true, ...(companyId ? { companyId } : {}) }, data: { active: false } });
           }
@@ -880,7 +883,10 @@ export function createAdminRouter(options: AdminRouterOptions) {
       throw err;
     }
     const actor = (req as any).actor;
-    if (existing) invalidateAccountStatusCache(user.id);
+    if (existing) {
+      invalidateAccountStatusCache(user.id);
+      invalidateTeamMembershipCache();
+    }
     let invitation: Delivery | undefined;
     if (deliveryMode === 'invite') {
       const company = companyId ? await options.prisma.company.findUnique({ where: { id: companyId }, select: { name: true } }).catch(() => null) : null;

@@ -2157,6 +2157,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           (a?.departmentIds ?? []).slice().sort(),
           (a?.businessAttributes ?? []).slice().sort(),
           a?.globalBusinessScope === true,
+          a?.isDepartmentHead === true,
+          (a?.permissionCeiling ?? []).slice().sort(),
         ]);
         const isAssistantTokenExpired = (a: TokenPayload | undefined): boolean => {
           let exp = (a as (TokenPayload & { exp?: unknown }) | undefined)?.exp;

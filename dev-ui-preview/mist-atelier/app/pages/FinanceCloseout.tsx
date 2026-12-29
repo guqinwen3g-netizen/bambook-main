@@ -34,9 +34,15 @@ export function BillLinkDialog({ bill, state, busy, inFlight, allowed, failure, 
     setLinks(next);
     setInitialSnapshot(stableJson(next));
   }, [bill.id]);
-  const pendingRecovery = usePayableDialogPending();
-  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && stableJson(links) !== initialSnapshot });
+  const hasPending = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: allowed && !hasPending && stableJson(links) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
+  const prevAllowedRef = React.useRef(allowed);
+  React.useEffect(() => {
+    const had = prevAllowedRef.current;
+    prevAllowedRef.current = allowed;
+    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+  }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const chosen = rows.filter(l => links[l.purchaseId]);
   const submit = () => {
@@ -87,9 +93,15 @@ export function DeductionDialog({ bill, state, busy, inFlight, allowed, failure,
     }
     setAmount(row ? String(Math.min(Math.round(row.left * 100), room) / 100) : '');
   }, [pick, bill.id]);
-  const pendingRecovery = usePayableDialogPending();
-  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && stableJson({ pick, amount, reference, note }) !== initialSnapshot });
+  const hasPending = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: allowed && !hasPending && stableJson({ pick, amount, reference, note }) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
+  const prevAllowedRef = React.useRef(allowed);
+  React.useEffect(() => {
+    const had = prevAllowedRef.current;
+    prevAllowedRef.current = allowed;
+    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+  }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => {
     if (busy || !allowed) return;
@@ -137,9 +149,15 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, 
     setLocal('');
     setInitialSnapshot(stableJson({ amount: nextAmount, date: day, reference: '', target: defaultTarget, reason: '' }));
   }, [purchaseId, kind, r.available, day, defaultTarget]);
-  const pendingRecovery = usePayableDialogPending();
-  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && !!po && stableJson({ amount, date, reference, target, reason }) !== initialSnapshot });
+  const hasPending = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: allowed && !hasPending && !!po && stableJson({ amount, date, reference, target, reason }) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
+  const prevAllowedRef = React.useRef(allowed);
+  React.useEffect(() => {
+    const had = prevAllowedRef.current;
+    prevAllowedRef.current = allowed;
+    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+  }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   if (!po) return null;
   const submit = () => {

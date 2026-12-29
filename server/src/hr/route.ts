@@ -394,7 +394,11 @@ export function createHRRouter(options: HRRouterOptions) {
     return (actor.roleIds ?? []).some(id => getDataScopeRule(id, 'orders').kind === 'all');
   };
   const managedDepartmentIdsOf = async (actor: NonNullable<ReturnType<typeof extractActorFromRequest>>, dbClient: any): Promise<Set<string>> => {
-    const allowed = new Set((actor.departmentIds ?? []).filter((d): d is string => typeof d === 'string' && d.trim().length > 0));
+    const allowed = new Set(
+      (actor.departmentIds ?? []).filter(
+        (d): d is string => typeof d === 'string' && d.trim().length > 0 && d.trim() !== 'company',
+      ),
+    );
     if (allowed.size === 0 || typeof dbClient.department?.findMany !== 'function') return allowed;
     const rows: Array<{ id: string; parentId: string | null }> = await dbClient.department.findMany({
       where: { status: 'active' },
@@ -430,10 +434,13 @@ export function createHRRouter(options: HRRouterOptions) {
         if (!(await isAssignableDepartment(departmentId, dbClient))) {
           return { status: 400, body: { ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' } };
         }
-        if (actor && !isGlobalTeamAdmin(actor) && (actor.departmentIds?.length ?? 0) > 0) {
+        if (actor && !isGlobalTeamAdmin(actor)) {
           const allowedDepts = await managedDepartmentIdsOf(actor, dbClient);
-          if (!departmentId || !allowedDepts.has(departmentId)) {
+          if (!departmentId || allowedDepts.size === 0 || !allowedDepts.has(departmentId)) {
             return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '无权在非本人所属部门下新建小组。' } };
+          }
+          if (leaderCheck.value && leaderCheck.value === actor.userId) {
+            return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '不能将本人设为小组组长，请由管理员或总经理操作。' } };
           }
         }
         if (leaderCheck.value && departmentId && typeof dbClient.userRole?.findFirst === 'function') {
@@ -561,13 +568,16 @@ export function createHRRouter(options: HRRouterOptions) {
         if (!existing) {
           return { status: 404, body: { ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' } };
         }
-        if (actor && !isGlobalTeamAdmin(actor) && (actor.departmentIds?.length ?? 0) > 0) {
+        if (actor && !isGlobalTeamAdmin(actor)) {
           const allowedDepts = await managedDepartmentIdsOf(actor, dbClient);
-          if (!existing.departmentId || !allowedDepts.has(existing.departmentId)) {
+          if (allowedDepts.size === 0 || !existing.departmentId || !allowedDepts.has(existing.departmentId)) {
             return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '无权维护非本人所属部门的小组。' } };
           }
           if (departmentId !== undefined && (!departmentId || !allowedDepts.has(departmentId))) {
             return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '无权将小组调整至非本人所属部门。' } };
+          }
+          if (leaderCheck.value && leaderCheck.value === actor.userId && existing.leaderId !== actor.userId) {
+            return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '不能将本人设为小组组长，请由管理员或总经理操作。' } };
           }
         }
         if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
@@ -692,14 +702,17 @@ export function createHRRouter(options: HRRouterOptions) {
   });
 
   const checkDissolveDepartmentScope = async (actor: ReturnType<typeof extractActorFromRequest>, teamId: string): Promise<{ status: number; body: Record<string, unknown> } | null> => {
-    if (!actor || isGlobalTeamAdmin(actor) || (actor.departmentIds?.length ?? 0) === 0) return null;
+    if (!actor || isGlobalTeamAdmin(actor)) return null;
+    const allowedDepts = await managedDepartmentIdsOf(actor, prisma);
+    if (allowedDepts.size === 0) {
+      return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '无权解散非本人所属部门的小组。' } };
+    }
     if (typeof (prisma as any).team?.findFirst !== 'function') return null;
     const existing = await prisma.team.findFirst({
       where: { id: teamId, ...(actor.companyId ? { department: { companyId: actor.companyId } } : {}) },
       select: { id: true, departmentId: true },
     });
     if (!existing) return null;
-    const allowedDepts = await managedDepartmentIdsOf(actor, prisma);
     if (!existing.departmentId || !allowedDepts.has(existing.departmentId)) {
       return { status: 403, body: { ok: false, error: 'FORBIDDEN', message: '无权解散非本人所属部门的小组。' } };
     }
@@ -781,10 +794,26 @@ export function createHRRouter(options: HRRouterOptions) {
       }
       const team = await prisma.team.findFirst({
         where: { id: req.params.id },
-        select: { id: true },
+        select: { id: true, departmentId: true, leaderId: true },
       });
       if (!team) {
         return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+      }
+      if (requireAuth && actor && !isGlobalTeamAdmin(actor)) {
+        const isLeader = Boolean(team.leaderId && team.leaderId === actor.userId);
+        const isManagedDept = hasScope(actor, 'hr:write')
+          && Boolean(team.departmentId)
+          && (await managedDepartmentIdsOf(actor, prisma)).has(team.departmentId!);
+        let isActiveMember = false;
+        if (!isLeader && !isManagedDept && typeof (prisma as any).teamMember?.findFirst === 'function') {
+          isActiveMember = Boolean(await prisma.teamMember.findFirst({
+            where: { teamId: team.id, userId: actor.userId, leftAt: null },
+            select: { id: true },
+          }));
+        }
+        if (!isLeader && !isManagedDept && !isActiveMember) {
+          return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '无权查看非本人所在或管辖部门小组的客户授权。' });
+        }
       }
       const activeOnly = activeOnlyParam.value === 'true';
       const grants = await teamShareSvc.listTeamGrants(req.params.id, activeOnly, {
@@ -922,14 +951,13 @@ export function createHRRouter(options: HRRouterOptions) {
         if (userId.trim() === actor.userId) {
           return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '不能将本人加入小组，请由管理员或总经理操作。' });
         }
-        if ((actor.departmentIds?.length ?? 0) > 0) {
-          const targetTeam = await prisma.team.findFirst({ where: { id: req.params.id }, select: { id: true, departmentId: true } });
-          if (targetTeam) {
-            const allowedDepts = await managedDepartmentIdsOf(actor, prisma);
-            if (!targetTeam.departmentId || !allowedDepts.has(targetTeam.departmentId)) {
-              return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '无权向非本人所属部门的小组添加成员。' });
-            }
-          }
+        const allowedDepts = await managedDepartmentIdsOf(actor, prisma);
+        if (allowedDepts.size === 0) {
+          return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '无权向非本人所属部门的小组添加成员。' });
+        }
+        const targetTeam = await prisma.team.findFirst({ where: { id: req.params.id }, select: { id: true, departmentId: true } });
+        if (targetTeam && (!targetTeam.departmentId || !allowedDepts.has(targetTeam.departmentId))) {
+          return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '无权向非本人所属部门的小组添加成员。' });
         }
       }
       const member = await addExistingTeamMember(prisma, req.params.id, userId, async (tx, member) => {
@@ -952,9 +980,9 @@ export function createHRRouter(options: HRRouterOptions) {
         return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
       }
       const actor = extractActorFromRequest(req);
-      if (actor && !isGlobalTeamAdmin(actor) && (actor.departmentIds?.length ?? 0) > 0) {
+      if (actor && !isGlobalTeamAdmin(actor)) {
         const allowedDepts = await managedDepartmentIdsOf(actor, prisma);
-        if (!existing.departmentId || !allowedDepts.has(existing.departmentId)) {
+        if (allowedDepts.size === 0 || !existing.departmentId || !allowedDepts.has(existing.departmentId)) {
           return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '无权从非本人所属部门的小组移除成员。' });
         }
       }

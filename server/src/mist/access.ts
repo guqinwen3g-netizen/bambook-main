@@ -356,7 +356,12 @@ function maskSupplierBankPayload(
   return budget.count > MAX_MASK_NODE_VISITS ? '[RedactedObject]' : res.value;
 }
 const isSupplierBankOrPayableCommand = (type?: string) =>
-  typeof type === 'string' && (type.startsWith('market.supplier.bank.') || type.startsWith('payable.request.') || type === 'finance.account.save');
+  typeof type === 'string' && (
+    type.startsWith('market.supplier.bank.')
+    || type.startsWith('payable.request.')
+    || type.startsWith('payable.payment.')
+    || type.startsWith('finance.account.')
+  );
 export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?: string; bankName?: string; accountNo?: string; swift?: string }) => {
   const noteMatch = /(（[^（）]*）|\([^()]*\))\s*$/.exec(value);
   const note = noteMatch ? noteMatch[0] : '';
@@ -1037,11 +1042,12 @@ function maskReviewTextForActor(
   const inferredKind: MistReviewTask['kind'] | null = kind ?? (
     reviewId.startsWith('quotation:') ? 'quotation'
     : reviewId.startsWith('payment:') ? 'payment'
-    : reviewId.startsWith('procurement-amend:') ? 'procurementAmendment'
+    : reviewId.startsWith('procurement-amendment:') || reviewId.startsWith('procurement-amend:') ? 'procurementAmendment'
     : reviewId.startsWith('procurement:') ? 'procurement'
     : reviewId.startsWith('order:') ? 'order'
     : reviewId.startsWith('claim:') ? 'claim'
     : reviewId.startsWith('risk:') ? 'risk'
+    : (rawState.market?.quotations || []).some(q => q.approval?.id === reviewId || (q.approvalHistory || []).some(h => h.id === reviewId)) ? 'quotation'
     : null
   );
   const inferredEntityId = entityId ?? (reviewId.includes(':') ? reviewId.slice(reviewId.indexOf(':') + 1) : undefined);
@@ -1085,16 +1091,51 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
   if (!result || typeof result !== 'object') {
     return typeof result === 'string' ? maskCommandOutputText(actor, commandType, result) : result;
   }
+  const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
+  const isUnknownType = !commandType;
+  const isProposalWrapper = commandType === 'agent.proposal.create';
+  const dropFabricCost = !canReadFabricCost(actor) && (isFabricCostCommand(commandType) || isProposalWrapper || isUnknownType);
+  const dropQuotationCost = !canReadQuotationCost(actor) && (isQuotationCostCommand(commandType) || isProposalWrapper || isUnknownType);
+  const dropQuotationProfit = !hasScope(actor, 'sensitive:profit' as PermissionScope) && (isQuotationCostCommand(commandType) || isProposalWrapper || isUnknownType);
+  const dropInternalMarkup = !hasScope(actor, 'sensitive:profit' as PermissionScope) && (isInternalSupplyMarkupCommand(commandType) || isProposalWrapper || isUnknownType);
+  const dropProcurementPrice = !canReadProcurementPrice(actor) && (isProcurementPriceCommand(commandType) || isProposalWrapper);
+  const dropBomCost = !canReadBomCost(actor) && (isBomCostCommand(commandType) || isProposalWrapper || isUnknownType);
+  const dropProductCost = !canReadProductCost(actor) && (isProductCostCommand(commandType) || isProposalWrapper || isUnknownType);
+  const dropProductSource = !canReadProductSourcePrice(actor) && (isProductSourcePriceCommand(commandType) || isProposalWrapper);
+  const maskBank = (!canReadSupplierBank(actor) || isAgent) && (
+    isSupplierBankOrPayableCommand(commandType)
+    || (isAgent && commandType === 'settings.update')
+    || isProposalWrapper
+    || isUnknownType
+  );
+  const bankHints = maskBank ? collectSupplierBankHints(result) : { accountNos: [], swifts: [] };
   const walk = (node: unknown, depth: number): unknown => {
     if (depth > 8) return node;
-    if (typeof node === 'string') return maskCommandOutputText(actor, commandType, node);
+    if (typeof node === 'string') {
+      const masked = maskCommandOutputText(actor, commandType, node);
+      return maskBank ? maskSupplierBankTextWithHints(masked, bankHints.accountNos, bankHints.swifts) : masked;
+    }
     if (Array.isArray(node)) return node.map(item => walk(item, depth + 1));
     if (!isPlainObject(node)) return node;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(node)) {
-      if (isFabricCostCommand(commandType) && !canReadFabricCost(actor) && FABRIC_COST_STRICT_DROP_KEYS.has(k)) continue;
-      if (isQuotationCostCommand(commandType) && !hasScope(actor, 'sensitive:profit' as PermissionScope) && QUOTATION_PROFIT_DROP_KEYS.has(k)) continue;
-      if (isProcurementPriceCommand(commandType) && !canReadProcurementPrice(actor) && PROCUREMENT_PRICE_KEYS.has(k)) continue;
+      if (dropFabricCost && (isUnknownType ? FABRIC_COST_MATERIAL_DROP_KEYS.has(k) || k === 'supplierQuoteCny' || k === 'feePerMeter' : FABRIC_COST_STRICT_DROP_KEYS.has(k))) continue;
+      if (dropQuotationCost && (isQuotationCostCommand(commandType) ? QUOTATION_COSTING_DROP_KEYS : QUOTATION_COST_DROP_KEYS_BASE).has(k)) continue;
+      if (dropQuotationCost && commandType === 'platform.pricing.save' && PRICING_FABRIC_COST_DROP_KEYS.has(k)) continue;
+      if (dropQuotationProfit && (commandType === 'platform.pricingParams.set' ? PRICING_PARAMS_PROFIT_DROP_KEYS : QUOTATION_PROFIT_DROP_KEYS).has(k)) continue;
+      if (dropInternalMarkup && k === 'markupPercent') continue;
+      if (dropProcurementPrice && (commandType === 'fulfillment.procurement.return' || isProposalWrapper ? PROCUREMENT_RETURN_PRICE_KEYS : PROCUREMENT_PRICE_KEYS).has(k)) continue;
+      if (dropBomCost && (isUnknownType ? k === 'unitCost' || k === 'labor' || k === 'overhead' : BOM_COST_DROP_KEYS.has(k))) continue;
+      if (dropProductCost && PRODUCT_COST_DROP_KEYS.has(k)) continue;
+      if (dropProductSource && PRODUCT_SOURCE_PRICE_DROP_KEYS.has(k)) continue;
+      if (maskBank) {
+        const norm = normalizeSupplierBankKey(k);
+        if (SUPPLIER_BANK_DROP_KEYS.has(norm)) continue;
+        if (AGENT_BANK_ACCOUNT_KEYS.has(norm) && (typeof v === 'string' || typeof v === 'number')) {
+          out[k] = maskSupplierAccountNo(String(v));
+          continue;
+        }
+      }
       out[k] = walk(v, depth + 1);
     }
     return out;

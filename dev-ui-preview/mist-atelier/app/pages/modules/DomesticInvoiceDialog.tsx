@@ -91,8 +91,10 @@ export function DomesticInvoiceDialog({
   onSubmit,
 }: DomesticInvoiceDialogProps) {
   useInterfaceLanguage();
-  const { workspace } = useMistWorkspace();
+  const { workspace, pending, pendingCreate } = useMistWorkspace();
+  const hasPending = Boolean(pending || pendingCreate);
   const session = useOptionalMistSession();
+  const canIssueInvoice = session ? session.hasPermission('invoices:write') : true;
   const workspaceId = workspace?.id ?? '';
   const sessionScope = `${session?.sessionKey || ''}:${session?.user?.id || ''}`;
   const orders = React.useMemo(() => domesticInvoiceEligibleOrders(state), [state]);
@@ -125,8 +127,17 @@ export function DomesticInvoiceDialog({
     () => domesticInvoiceSnapshot({ orderId, shipmentId, amountText, vatRate, due, issuedAt, vatInvoiceNo, note }),
     [orderId, shipmentId, amountText, vatRate, due, issuedAt, vatInvoiceNo, note],
   );
-  const dirty = open && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
+  const dirty = open && canIssueInvoice && !hasPending && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
+  const prevCanIssueRef = React.useRef(canIssueInvoice);
+  React.useEffect(() => {
+    const hadPerm = prevCanIssueRef.current;
+    prevCanIssueRef.current = canIssueInvoice;
+    if (open && hadPerm && !canIssueInvoice && !inFlight && !submitting && !busyRef.current) {
+      unsaved.release();
+      onClose();
+    }
+  }, [open, canIssueInvoice, inFlight, submitting, unsaved.release, onClose]);
 
   React.useEffect(() => {
     if (!open) {

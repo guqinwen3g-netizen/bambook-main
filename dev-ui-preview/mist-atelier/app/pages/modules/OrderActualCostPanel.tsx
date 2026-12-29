@@ -139,7 +139,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const basisReady = materialCostBasis !== null && claimCostBasis !== null;
   const voidDirty = !!voiding && reason !== '';
   const payDirty = !!paying && payInitialSnapshot !== null && JSON.stringify(payForm) !== payInitialSnapshot;
-  const wsPending = Boolean(optionalWorkspace?.pending);
+  const wsPending = Boolean(optionalWorkspace?.pending || optionalWorkspace?.pendingCreate);
   const voidUnsaved = useUnsavedGuard({ dirty: basisReady && voidDirty && !wsPending });
   const payUnsaved = useUnsavedGuard({ dirty: basisReady && payDirty && !wsPending });
   const voidReleaseRef = React.useRef(voidUnsaved.release);
@@ -401,16 +401,16 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} canWrite={canWrite} busy={busy} inFlight={closeBlocked} openedRevision={registerRevisionRef.current} resolveSubmitRevision={resolveSubmitRevision} run={run} onCommitted={(usedRevision, receipt) => { recordCommitted(usedRevision, receipt); }} onErrorPresented={onErrorPresented} onClose={closeRegister} onDone={() => { registerRevisionRef.current = undefined; setRegister(false); toast('费用已登记并分摊'); }} />}
     <Dialog open={!!voiding} onClose={requestCloseVoid} tone="bad" title={ui`作废 ${voiding?.code ?? ''}`} preserveTitle description={uiText("作废后不再计入订单成本，原记录保留。")} footer={<><Button disabled={closeBlocked || voidBusy} onClick={requestCloseVoid}>{uiText("取消")}</Button><Button variant="danger" loading={voidBusy} disabled={busy || voidBusy || !reason.trim()} onClick={() => void doVoid()}>{uiText("作废此条")}</Button></>}>
       {voidError && <Banner tone="bad" title={uiText(voidError)} preserveTitle />}
-      <Field label={uiText("作废原因")}><TextInput aria-label={uiText("作废原因")} value={reason} onChange={e => setReason(e.target.value)} /></Field>
+      <fieldset className="mist-form-lock" disabled={busy || voidBusy}><Field label={uiText("作废原因")}><TextInput aria-label={uiText("作废原因")} disabled={busy || voidBusy} value={reason} onChange={e => setReason(e.target.value)} /></Field></fieldset>
     </Dialog>
     <Dialog open={!!paying} onClose={requestClosePaying} title={ui`转应付 ${paying?.code ?? ''}`} preserveTitle description={paying ? ui`${uiText(EXPENSE_CATEGORIES[paying.category])} · ${paying.amount} ${paying.currency}。生成应付票据后在「财务管理 › 应付待办」按票申请付款；成本仍按费用台账计，不重复计入。` : undefined} preserveDescription footer={<><Button disabled={closeBlocked || payableBusy} onClick={requestClosePaying}>{uiText("取消")}</Button><Button variant="primary" loading={payableBusy} disabled={busy || payableBusy || !payForm.supplierId || !payForm.invoiceNo.trim() || !payForm.due} onClick={() => void doPayable()}>{uiText("转应付")}</Button></>}>
       {payError && <Banner tone="bad" title={uiText(payError)} preserveTitle />}
-      <FormGrid>
-        <Field label={uiText("收款供应商")} required hint={uiText("货代、报关行等须先在供应商管理建档")}><Select aria-label={uiText("收款供应商")} value={payForm.supplierId} onChange={e => setPayForm({ ...payForm, supplierId: e.target.value })} options={[{ value: '', label: '选择供应商' }, ...eligibleSuppliers.map(x => ({ value: x.id, label: `${x.code} · ${x.name}`, preserveLabel: true }))]} /></Field>
-        <Field label={uiText("发票号")} required><TextInput aria-label={uiText("发票号")} value={payForm.invoiceNo} onChange={e => setPayForm({ ...payForm, invoiceNo: e.target.value })} /></Field>
-        <Field label={uiText("付款到期日")} required><TextInput aria-label={uiText("付款到期日")} type="date" value={payForm.due} onChange={e => setPayForm({ ...payForm, due: e.target.value })} /></Field>
-        <Field label={uiText("税额")}><TextInput aria-label={uiText("税额")} type="number" step="0.01" value={payForm.taxAmount} onChange={e => setPayForm({ ...payForm, taxAmount: e.target.value })} /></Field>
-      </FormGrid>
+      <fieldset className="mist-form-lock" disabled={busy || payableBusy}><FormGrid>
+        <Field label={uiText("收款供应商")} required hint={uiText("货代、报关行等须先在供应商管理建档")}><Select aria-label={uiText("收款供应商")} disabled={busy || payableBusy} value={payForm.supplierId} onChange={e => setPayForm({ ...payForm, supplierId: e.target.value })} options={[{ value: '', label: '选择供应商' }, ...eligibleSuppliers.map(x => ({ value: x.id, label: `${x.code} · ${x.name}`, preserveLabel: true }))]} /></Field>
+        <Field label={uiText("发票号")} required><TextInput aria-label={uiText("发票号")} disabled={busy || payableBusy} value={payForm.invoiceNo} onChange={e => setPayForm({ ...payForm, invoiceNo: e.target.value })} /></Field>
+        <Field label={uiText("付款到期日")} required><TextInput aria-label={uiText("付款到期日")} disabled={busy || payableBusy} type="date" value={payForm.due} onChange={e => setPayForm({ ...payForm, due: e.target.value })} /></Field>
+        <Field label={uiText("税额")}><TextInput aria-label={uiText("税额")} disabled={busy || payableBusy} type="number" step="0.01" value={payForm.taxAmount} onChange={e => setPayForm({ ...payForm, taxAmount: e.target.value })} /></Field>
+      </FormGrid></fieldset>
     </Dialog>
     {voidUnsaved.dialog}
     {payUnsaved.dialog}
@@ -443,9 +443,11 @@ function RegisterExpense({ state, asOf, canWrite = true, busy, inFlight, openedR
   const [v, setV] = React.useState({ category: 'freight' as ExpenseCategory, vendor: '', ref: '', date: asOf, currency: 'USD', amount: '', note: '', scope: (shipments.length ? 'shipment' : 'orders') as 'shipment' | 'orders', shipmentId: '', basis: (shipments.length ? 'volume' : 'value') as AllocationBasis });
   const [picked, setPicked] = React.useState<string[]>([]), [manual, setManual] = React.useState<Record<string, string>>({}), [error, setError] = React.useState('');
   const [initialSnapshot] = React.useState(() => expenseDraftSnapshot(v, picked, manual));
-  const wsPending = Boolean(useOptionalMistWorkspace()?.pending);
+  const optionalWs = useOptionalMistWorkspace();
+  const wsPending = Boolean(optionalWs?.pending || optionalWs?.pendingCreate);
+  const regLocked = busy || submitting || wsPending || !canWrite;
   const dirty = expenseDraftSnapshot(v, picked, manual) !== initialSnapshot;
-  const regUnsaved = useUnsavedGuard({ dirty: dirty && !wsPending });
+  const regUnsaved = useUnsavedGuard({ dirty: dirty && canWrite && !wsPending });
   const set = (patch: Partial<typeof v>) => setV(x => ({ ...x, ...patch }));
   const bases = v.scope === 'shipment' ? SHIPMENT_BASES : ORDER_BASES;
   const scopeOrders = v.scope === 'shipment' ? [...new Set(shipments.find(s => s.id === v.shipmentId)?.lines.map(l => l.orderId) ?? [])] : picked;
@@ -488,19 +490,21 @@ function RegisterExpense({ state, asOf, canWrite = true, busy, inFlight, openedR
   return <><Dialog open onClose={requestClose} title={uiText("登记费用")} width={640}
     footer={<><Button disabled={closeBlocked || submitting} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={submitting} disabled={busy || submitting || !v.amount.trim() || !scopeOrders.length} onClick={() => void submit()}>{uiText("登记并分摊")}</Button></>}>
     {error && <Banner tone="bad" title={uiText(error)} preserveTitle />}
+    <fieldset className="mist-form-lock mist-col" disabled={regLocked}>
     <FormGrid>
-      <Field label={uiText("费用类别")}><Select aria-label={uiText("费用类别")} value={v.category} onChange={e => set({ category: e.target.value as ExpenseCategory })} options={Object.entries(EXPENSE_CATEGORIES).map(([value, label]) => ({ value, label }))} /></Field>
-      <Field label={uiText("费用日期")}><TextInput type="date" aria-label={uiText("费用日期")} value={v.date} max={asOf} onChange={e => set({ date: e.target.value })} /></Field>
-      <Field label={uiText("币种")}><Select aria-label={uiText("费用币种")} value={v.currency} onChange={e => set({ currency: e.target.value })} options={['USD', 'CNY', 'EUR', 'GBP', 'JPY', 'HKD'].map(c => ({ value: c, label: c }))} /></Field>
-      <Field label={uiText("金额")}><TextInput aria-label={uiText("费用金额")} inputMode="decimal" value={v.amount} onChange={e => set({ amount: e.target.value })} /></Field>
-      <Field label={uiText("收款方")}><TextInput aria-label={uiText("收款方")} value={v.vendor} onChange={e => set({ vendor: e.target.value })} /></Field>
-      <Field label={uiText("发票 / 单据号")}><TextInput aria-label={uiText("发票或单据号")} value={v.ref} onChange={e => set({ ref: e.target.value })} /></Field>
-      <Field label={uiText("分摊范围")}><Select aria-label={uiText("分摊范围")} value={v.scope} onChange={e => { const scope = e.target.value as 'shipment' | 'orders'; set({ scope, basis: scope === 'shipment' ? 'volume' : 'value' }); }} options={[{ value: 'shipment', label: '按出运' }, { value: 'orders', label: '按订单' }]} /></Field>
-      <Field label={uiText("分摊口径")}><Select aria-label={uiText("分摊口径")} value={v.basis} onChange={e => set({ basis: e.target.value as AllocationBasis })} options={bases.map(b => ({ value: b, label: ALLOCATION_BASES[b] }))} /></Field>
+      <Field label={uiText("费用类别")}><Select aria-label={uiText("费用类别")} disabled={regLocked} value={v.category} onChange={e => set({ category: e.target.value as ExpenseCategory })} options={Object.entries(EXPENSE_CATEGORIES).map(([value, label]) => ({ value, label }))} /></Field>
+      <Field label={uiText("费用日期")}><TextInput type="date" aria-label={uiText("费用日期")} disabled={regLocked} value={v.date} max={asOf} onChange={e => set({ date: e.target.value })} /></Field>
+      <Field label={uiText("币种")}><Select aria-label={uiText("费用币种")} disabled={regLocked} value={v.currency} onChange={e => set({ currency: e.target.value })} options={['USD', 'CNY', 'EUR', 'GBP', 'JPY', 'HKD'].map(c => ({ value: c, label: c }))} /></Field>
+      <Field label={uiText("金额")}><TextInput aria-label={uiText("费用金额")} disabled={regLocked} inputMode="decimal" value={v.amount} onChange={e => set({ amount: e.target.value })} /></Field>
+      <Field label={uiText("收款方")}><TextInput aria-label={uiText("收款方")} disabled={regLocked} value={v.vendor} onChange={e => set({ vendor: e.target.value })} /></Field>
+      <Field label={uiText("发票 / 单据号")}><TextInput aria-label={uiText("发票或单据号")} disabled={regLocked} value={v.ref} onChange={e => set({ ref: e.target.value })} /></Field>
+      <Field label={uiText("分摊范围")}><Select aria-label={uiText("分摊范围")} disabled={regLocked} value={v.scope} onChange={e => { const scope = e.target.value as 'shipment' | 'orders'; set({ scope, basis: scope === 'shipment' ? 'volume' : 'value' }); }} options={[{ value: 'shipment', label: '按出运' }, { value: 'orders', label: '按订单' }]} /></Field>
+      <Field label={uiText("分摊口径")}><Select aria-label={uiText("分摊口径")} disabled={regLocked} value={v.basis} onChange={e => set({ basis: e.target.value as AllocationBasis })} options={bases.map(b => ({ value: b, label: ALLOCATION_BASES[b] }))} /></Field>
     </FormGrid>
-    {v.scope === 'shipment' ? <Field label={uiText("出运")} required><Select aria-label={uiText("出运")} value={v.shipmentId} onChange={e => set({ shipmentId: e.target.value })} options={[{value:'',label:'请选择出运'},...shipments.map(s => ({ value: s.id, label: `${s.code} · ${s.customer}`, preserveLabel: true }))]} /></Field>
-      : <div className="mist-col" role="group" aria-label={uiText("选择订单")} style={{ gap: 4, maxHeight: 200, overflow: 'auto' }}>{orders.map(o => <Checkbox key={o.id} checked={picked.includes(o.id)} onChange={c => setPicked(p => c ? [...p, o.id] : p.filter(x => x !== o.id))} label={`${o.code} · ${o.customer} · ${o.currency}`} preserveLabel />)}</div>}
-    {v.basis === 'manual' && <div className="mist-col" style={{ gap: 4 }}>{scopeOrders.map(id => <Field key={id} label={ui`${code(id)} 分摊金额`}><TextInput aria-label={ui`${code(id)} 分摊金额`} inputMode="decimal" value={manual[id] ?? ''} onChange={e => setManual(m => ({ ...m, [id]: e.target.value }))} /></Field>)}</div>}
-    <Field label={uiText("备注")}><TextInput aria-label={uiText("费用备注")} value={v.note} onChange={e => set({ note: e.target.value })} /></Field>
+    {v.scope === 'shipment' ? <Field label={uiText("出运")} required><Select aria-label={uiText("出运")} disabled={regLocked} value={v.shipmentId} onChange={e => set({ shipmentId: e.target.value })} options={[{value:'',label:'请选择出运'},...shipments.map(s => ({ value: s.id, label: `${s.code} · ${s.customer}`, preserveLabel: true }))]} /></Field>
+      : <div className="mist-col" role="group" aria-label={uiText("选择订单")} style={{ gap: 4, maxHeight: 200, overflow: 'auto' }}>{orders.map(o => <Checkbox key={o.id} disabled={regLocked} checked={picked.includes(o.id)} onChange={c => setPicked(p => c ? [...p, o.id] : p.filter(x => x !== o.id))} label={`${o.code} · ${o.customer} · ${o.currency}`} preserveLabel />)}</div>}
+    {v.basis === 'manual' && <div className="mist-col" style={{ gap: 4 }}>{scopeOrders.map(id => <Field key={id} label={ui`${code(id)} 分摊金额`}><TextInput aria-label={ui`${code(id)} 分摊金额`} disabled={regLocked} inputMode="decimal" value={manual[id] ?? ''} onChange={e => setManual(m => ({ ...m, [id]: e.target.value }))} /></Field>)}</div>}
+    <Field label={uiText("备注")}><TextInput aria-label={uiText("费用备注")} disabled={regLocked} value={v.note} onChange={e => set({ note: e.target.value })} /></Field>
+    </fieldset>
   </Dialog>{regUnsaved.dialog}</>;
 }

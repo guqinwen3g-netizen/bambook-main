@@ -1036,7 +1036,7 @@ export function BatchProposalConfirmDialog({
       footer={
         <>
           <Button disabled={running || recovering} onClick={onClose}>{uiText('取消')}</Button>
-          <Button data-ai-guide="agent-proposal.batch-confirm" data-ai-guide-label={uiText('确认执行')} variant="primary" loading={running} disabled={running || recovering || busy || !!failedState?.uncertain || !selectedProposals.length} onClick={() => void confirmAll()}>
+          <Button data-ai-guide="agent-proposal.batch-confirm" data-ai-guide-label={uiText('确认执行')} variant="primary" loading={running} disabled={running || recovering || busy || !!ws?.pending || !!ws?.pendingCreate || !!failedState?.uncertain || !selectedProposals.length} onClick={() => void confirmAll()}>
             {selectedProposals.length > 0 && selectedProposals.length !== displayProposals.length
               ? ui`确认执行（${selectedProposals.length}）`
               : uiText('确认执行')}

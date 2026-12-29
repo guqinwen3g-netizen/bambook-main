@@ -240,8 +240,10 @@ export function BatchPurchaseEditor({
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   const [dirty, setDirty] = React.useState(false);
-  const workspaceLocked = Boolean(mistWorkspace?.saving || mistWorkspace?.pending || mistWorkspace?.pendingCreate);
-  const unsaved = useUnsavedGuard({ dirty });
+  const hasPending = Boolean(mistWorkspace?.pending || mistWorkspace?.pendingCreate);
+  const workspaceLocked = Boolean(mistWorkspace?.saving || hasPending);
+  const formLocked = busy || workspaceLocked;
+  const unsaved = useUnsavedGuard({ dirty: dirty && !hasPending });
   React.useLayoutEffect(() => {
     if (prevLayoutScopeRef.current === scopeKey) return;
     prevLayoutScopeRef.current = scopeKey;
@@ -517,6 +519,7 @@ export function BatchPurchaseEditor({
         <Checkbox
           aria-label={row.lineDue ? `${uiText('选择')} ${row.orderCode} ${row.name} ${ui`交期 ${row.lineDue}`}` : `${uiText('选择')} ${row.orderCode} ${row.name}`}
           preserveAriaLabel
+          disabled={formLocked}
           checked={row.checked}
           onChange={checked => updateRow(row.lineId, { checked })}
         />
@@ -559,7 +562,7 @@ export function BatchPurchaseEditor({
       render: row => (
         <TextInput
           aria-label={`${row.orderCode} ${row.name} 品名`}
-          disabled={!row.checked}
+          disabled={formLocked || !row.checked}
           value={row.description}
           onChange={e => updateRow(row.lineId, { description: e.target.value })}
         />
@@ -575,7 +578,7 @@ export function BatchPurchaseEditor({
           step="any"
           min={0}
           aria-label={`${row.orderCode} ${row.name} 数量`}
-          disabled={!row.checked}
+          disabled={formLocked || !row.checked}
           value={row.quantity}
           onChange={e => updateRow(row.lineId, { quantity: e.target.value })}
         />
@@ -590,7 +593,7 @@ export function BatchPurchaseEditor({
           ariaLabel={`${row.orderCode} ${row.name} 单位`}
           options={localizedUnitOptions(UNITS)}
           value={row.unit}
-          disabled={!row.checked}
+          disabled={formLocked || !row.checked}
           onChange={v => updateRow(row.lineId, { unit: v })}
         />
       ),
@@ -607,7 +610,7 @@ export function BatchPurchaseEditor({
           max={10}
           placeholder="0.01–10"
           aria-label={ui`${row.orderCode} ${row.name} ${uiText('每米重量（公斤/米）')}`}
-          disabled={!row.checked}
+          disabled={formLocked || !row.checked}
           value={row.kgPerMetre}
           onChange={e => updateRow(row.lineId, { kgPerMetre: e.target.value })}
         />
@@ -624,7 +627,7 @@ export function BatchPurchaseEditor({
           min={0}
           placeholder="0.00"
           aria-label={`${row.orderCode} ${row.name} 单价`}
-          disabled={!row.checked}
+          disabled={formLocked || !row.checked}
           value={row.price}
           onChange={e => updateRow(row.lineId, { price: e.target.value })}
         />
@@ -649,7 +652,7 @@ export function BatchPurchaseEditor({
 
   return (
     <MistPage width="wide">
-      <BackLink onClick={() => unsaved.guard(onCancel)}>{uiText('采购管理')}</BackLink>
+      <BackLink onClick={() => { if (!busy && !busyRef.current) unsaved.guard(onCancel); }}>{uiText('采购管理')}</BackLink>
       <PageHeader
         eyebrow={uiText('订单履约 · 合并采购')}
         title={ui`合并多条新建${uiText(domain === 'fabric' ? '面料' : '成衣')}${uiText(entry === 'processing' ? '委外加工单' : '采购订单')}`}
@@ -673,12 +676,14 @@ export function BatchPurchaseEditor({
         style={{ gap: 16 }}
       >
         <Card>
+          <fieldset className="mist-form-lock" disabled={formLocked}>
           <FormSection title={uiText('1. 公共合同条件')}>
             <FormGrid>
               <Field label={uiText('采购内容')} required>
                 <Select
                   aria-label={uiText('采购内容')}
                   placeholder={uiText('请选择')}
+                  disabled={formLocked}
                   value={kindChoice}
                   options={choices}
                   onChange={e => handleKindChange(e.target.value)}
@@ -687,6 +692,7 @@ export function BatchPurchaseEditor({
               <Field label={uiText('供应商')} required>
                 <Select
                   aria-label={uiText('供应商')}
+                  disabled={formLocked}
                   value={supplierId}
                   options={[emptyOption, ...suppliers]}
                   onChange={e => handleSupplierChange(e.target.value)}
@@ -697,18 +703,20 @@ export function BatchPurchaseEditor({
                   ariaLabel={uiText('币种')}
                   options={CURRENCIES}
                   strict
+                  disabled={formLocked}
                   value={currency}
                   onChange={v => { setCurrency(v); setCurrencyTouched(true); setDirty(true); }}
                 />
               </Field>
               <Field label={uiText('要求交期')} required>
-                <TextInput type="date" aria-label={uiText('要求交期')} value={due} onChange={e => { setDue(e.target.value); setDirty(true); }} />
+                <TextInput type="date" aria-label={uiText('要求交期')} disabled={formLocked} value={due} onChange={e => { setDue(e.target.value); setDirty(true); }} />
               </Field>
               <Field label={uiText('付款条件')} required>
                 <OptionInput
                   key={termsTouched ? 'touched' : supplierId || 'none'}
                   ariaLabel={uiText('付款条件')}
                   options={SUPPLIER_PAYMENT_TERMS}
+                  disabled={formLocked}
                   value={terms}
                   onChange={v => { setTerms(v); setTermsTouched(true); setDirty(true); }}
                   placeholder={uiText("如：月结30天 / 30%定金")}
@@ -717,6 +725,7 @@ export function BatchPurchaseEditor({
               <Field label={uiText('主要交付地点')} required>
                 <PresetTextInput
                   ariaLabel="主要交付地点"
+                  disabled={formLocked}
                   presets={[...new Set([...(state.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }))}
                   value={destination}
                   onChange={v => { setDestination(v); setDirty(true); }}
@@ -730,6 +739,7 @@ export function BatchPurchaseEditor({
                     step="any"
                     min={0}
                     max={50}
+                    disabled={formLocked}
                     aria-label={uiText('约定加工损耗（%）')}
                     value={lossPercent}
                     onChange={e => { setLossPercent(e.target.value); setDirty(true); }}
@@ -740,6 +750,7 @@ export function BatchPurchaseEditor({
                 <Field label={undefined}>
                   <Checkbox
                     label={uiText('前道加工（成品交下一道加工厂）')}
+                    disabled={formLocked}
                     checked={intermediate}
                     onChange={handleIntermediateChange}
                   />
@@ -749,6 +760,7 @@ export function BatchPurchaseEditor({
                 <Field label={uiText('收货加工厂')}>
                   <Select
                     aria-label={uiText('收货加工厂')}
+                    disabled={formLocked}
                     value={deliverToSupplierId}
                     options={[{ value: '', label: uiText('不指定') }, ...suppliers]}
                     onChange={e => { setDeliverToSupplierId(e.target.value); setDirty(true); }}
@@ -757,14 +769,15 @@ export function BatchPurchaseEditor({
               )}
               {kindChoice.startsWith('material:') && (
                 <Field label={undefined}>
-                  <Checkbox label={uiText('入库前来料检验')} checked={iqcRequired} onChange={v => { setIqcRequired(v); setDirty(true); }} />
+                  <Checkbox label={uiText('入库前来料检验')} disabled={formLocked} checked={iqcRequired} onChange={v => { setIqcRequired(v); setDirty(true); }} />
                 </Field>
               )}
               <Field label={uiText('规格与交付要求')} full>
-                <TextArea rows={3} aria-label={uiText('规格与交付要求')} value={note} onChange={e => { setNote(e.target.value); setDirty(true); }} />
+                <TextArea rows={3} aria-label={uiText('规格与交付要求')} disabled={formLocked} value={note} onChange={e => { setNote(e.target.value); setDirty(true); }} />
               </Field>
             </FormGrid>
           </FormSection>
+          </fieldset>
         </Card>
 
         <Card>
@@ -789,6 +802,7 @@ export function BatchPurchaseEditor({
                     type="number"
                     step="any"
                     min={0}
+                    disabled={formLocked}
                     placeholder={ui`统一单价 (${currency})`}
                     aria-label={uiText('批量填入统一单价')}
                     style={{ width: 132 }}
@@ -799,14 +813,14 @@ export function BatchPurchaseEditor({
                     type="button"
                     size="sm"
                     variant="quiet"
-                    disabled={busy || !selectedRows.length || !(Number(batchPrice) > 0)}
+                    disabled={formLocked || !selectedRows.length || !(Number(batchPrice) > 0)}
                     onClick={applyBatchPrice}
                   >
                     {uiText('批量填单价')}
                   </Button>
                 </div>
-                <Button type="button" size="sm" variant="quiet" icon={CheckSquare} onClick={() => toggleVisible(true)}>{uiText('全选当前')}</Button>
-                <Button type="button" size="sm" variant="quiet" icon={Square} onClick={() => toggleVisible(false)}>{uiText('取消全选')}</Button>
+                <Button type="button" size="sm" variant="quiet" disabled={formLocked} icon={CheckSquare} onClick={() => toggleVisible(true)}>{uiText('全选当前')}</Button>
+                <Button type="button" size="sm" variant="quiet" disabled={formLocked} icon={Square} onClick={() => toggleVisible(false)}>{uiText('取消全选')}</Button>
                 {!isMaterialMode && (hiddenFulfilledCount > 0 || showFulfilled) && (
                   <Button type="button" size="sm" variant="quiet" onClick={() => setShowFulfilled(v => !v)}>
                     {showFulfilled ? uiText('隐藏已采满') : ui`显示已采满 (${hiddenFulfilledCount})`}

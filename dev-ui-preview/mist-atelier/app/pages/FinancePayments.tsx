@@ -57,9 +57,15 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, al
       setInitialSnapshot(stableJson({ amount: nextAmount, reason: '' }));
     }
   }, [st.id, state]);
-  const pendingRecovery = usePayableDialogPending();
-  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && stableJson({ amount, reason }) !== initialSnapshot });
+  const hasPending = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: allowed && !hasPending && stableJson({ amount, reason }) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
+  const prevAllowedRef = React.useRef(allowed);
+  React.useEffect(() => {
+    const had = prevAllowedRef.current;
+    prevAllowedRef.current = allowed;
+    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+  }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => {
     if (busy || !allowed) return;
@@ -97,9 +103,15 @@ export function BackfillDialog({ state, plan, busy, inFlight, allowed, failure, 
       setInitialSnapshot(stableJson({ amount: nextAmount, date: '', reference: '', billId: nextBillId, note: '', accountId: '' }));
     }
   }, [plan.id, plan.stage, plan.available, state]);
-  const pendingRecovery = usePayableDialogPending();
-  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && stableJson({ amount, date, reference, billId, note, accountId }) !== initialSnapshot });
+  const hasPending = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: allowed && !hasPending && stableJson({ amount, date, reference, billId, note, accountId }) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
+  const prevAllowedRef = React.useRef(allowed);
+  React.useEffect(() => {
+    const had = prevAllowedRef.current;
+    prevAllowedRef.current = allowed;
+    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+  }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => {
     if (busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)) return;
@@ -144,9 +156,15 @@ export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, failur
       setInitialSnapshot(stableJson({ planId: nextPlanId, note: '' }));
     }
   }, [payment.id, payment, state]);
-  const pendingRecovery = usePayableDialogPending();
-  const unsaved = useUnsavedGuard({ dirty: !pendingRecovery && stableJson({ planId, note }) !== initialSnapshot });
+  const hasPending = usePayableDialogPending();
+  const unsaved = useUnsavedGuard({ dirty: allowed && !hasPending && stableJson({ planId, note }) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
+  const prevAllowedRef = React.useRef(allowed);
+  React.useEffect(() => {
+    const had = prevAllowedRef.current;
+    prevAllowedRef.current = allowed;
+    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+  }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => { if (busy || !allowed || !options.length) return; if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, r => { unsaved.release(); onDone(r); }); };
   const message = local || failure;

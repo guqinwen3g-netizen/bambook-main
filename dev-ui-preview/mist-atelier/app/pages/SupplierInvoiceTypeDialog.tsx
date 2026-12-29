@@ -13,7 +13,9 @@ const invoiceTypeSnapshot=(invoiceType:SupplierInvoiceType|'',reason:string,file
 
 export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onClose:()=>void}){
  const workspace=useMistWorkspace();
+ const hasPending=Boolean(workspace.pending||workspace.pendingCreate);
  const session=useOptionalMistSession();
+ const canBill=session?session.hasPermission('invoices:write'):true;
  const sessionScope=`${session?.sessionKey??''}:${session?.user?.id??''}`;
  const initialType:SupplierInvoiceType|''=bill.invoiceType||'';
  const initialFiles=[...bill.fileIds];
@@ -33,12 +35,21 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
   setInvoiceType(nextType);setReason('');setFileIds(nextFiles);setFailure('');setWorking(false);
   setInitialSnapshot(invoiceTypeSnapshot(nextType,'',nextFiles));
  },[bill.id,workspace.workspace?.id,sessionScope]);
- const unsaved=useUnsavedGuard({dirty:!workspace.pending&&invoiceTypeSnapshot(invoiceType,reason,fileIds)!==initialSnapshot});
+ const unsaved=useUnsavedGuard({dirty:canBill&&!hasPending&&invoiceTypeSnapshot(invoiceType,reason,fileIds)!==initialSnapshot});
  const inFlight=working||uploading||workspace.saving;
- const busy=inFlight||!!workspace.pending;
+ const busy=inFlight||hasPending;
+ const prevCanBillRef=React.useRef(canBill);
+ React.useEffect(()=>{
+  const hadPerm=prevCanBillRef.current;
+  prevCanBillRef.current=canBill;
+  if(hadPerm&&!canBill&&!inFlight&&!lock.current){
+   unsaved.release();
+   onClose();
+  }
+ },[canBill,inFlight,unsaved.release,onClose]);
  const requestClose=()=>{if(!inFlight&&!lock.current)unsaved.guard(onClose);};
  const save=async()=>{
-  if(busy||lock.current||!invoiceType||!reason.trim())return;
+  if(!canBill||busy||lock.current||!invoiceType||!reason.trim())return;
   const capturedOpenKey=openKeyRef.current;
   const stillCurrent=()=>live.current&&openKeyRef.current===capturedOpenKey;
   lock.current=true;setWorking(true);setFailure('');
@@ -55,12 +66,12 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
    if(stillCurrent())setWorking(false);
   }
  };
- return <><Dialog open title={uiText('核对票种')} onClose={requestClose} footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(workspace.pending?'关闭':'取消')}</Button><Button variant="primary" loading={working} disabled={busy||!invoiceType||!reason.trim()||invoiceType==='vat-special'&&!fileIds.length} onClick={()=>void save()}>{uiText('保存')}</Button></>}>
+ return <><Dialog open title={uiText('核对票种')} onClose={requestClose} footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(hasPending?'关闭':'取消')}</Button><Button variant="primary" loading={working} disabled={busy||!canBill||!invoiceType||!reason.trim()||invoiceType==='vat-special'&&!fileIds.length} onClick={()=>void save()}>{uiText('保存')}</Button></>}>
   {failure&&<Banner tone="bad" title={uiText('票种未保存')}>{uiText(failure)}</Banner>}
   <FormGrid>
-   <Field label={uiText('发票类型')} required><Select aria-label={uiText('发票类型')} value={invoiceType} disabled={busy} onChange={event=>setInvoiceType(event.target.value as SupplierInvoiceType)} options={[{value:'',label:'请选择发票类型'},...Object.entries(SUPPLIER_INVOICE_TYPES).map(([value,label])=>({value,label}))]}/></Field>
-   <Field label={uiText('核对依据')} required full><TextArea aria-label={uiText('核对依据')} value={reason} disabled={busy} onChange={event=>setReason(event.target.value)}/></Field>
-   <Field label={uiText('发票原件')} required={invoiceType==='vat-special'} full><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={working||workspace.saving||!!workspace.pending} hint="上传发票原件"/></Field>
+   <Field label={uiText('发票类型')} required><Select aria-label={uiText('发票类型')} value={invoiceType} disabled={busy||!canBill} onChange={event=>setInvoiceType(event.target.value as SupplierInvoiceType)} options={[{value:'',label:'请选择发票类型'},...Object.entries(SUPPLIER_INVOICE_TYPES).map(([value,label])=>({value,label}))]}/></Field>
+   <Field label={uiText('核对依据')} required full><TextArea aria-label={uiText('核对依据')} value={reason} disabled={busy||!canBill} onChange={event=>setReason(event.target.value)}/></Field>
+   <Field label={uiText('发票原件')} required={invoiceType==='vat-special'} full><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={busy||!canBill} hint="上传发票原件"/></Field>
   </FormGrid>
  </Dialog>{unsaved.dialog}</>;
 }

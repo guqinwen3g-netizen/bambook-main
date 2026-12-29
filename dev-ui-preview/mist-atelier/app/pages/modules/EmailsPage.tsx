@@ -146,8 +146,9 @@ const MAIL_COMPACT_QUERY = '(max-width: 900px)';
 export function EmailsPage() {
   const locale = useInterfaceLanguage();
   const listSep = locale === 'en-US' ? ', ' : '、';
-  const { state, workspace, run, error, refresh, recover, loading, saving, pending, mail: mailAction, closeMailReview, downloadFile } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
-  const can = session.hasPermission('emails:write'), canAdmin = session.hasPermission('emails:admin'), locked = saving || !!pending;
+  const { state, workspace, run, error, refresh, recover, loading, saving, pending, pendingCreate, mail: mailAction, closeMailReview, downloadFile } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const hasPending = Boolean(pending || pendingCreate);
+  const can = session.hasPermission('emails:write'), canAdmin = session.hasPermission('emails:admin'), locked = saving || hasPending;
   const me = session.user?.id != null ? String(session.user.id) : '';
   const wsId = workspace?.id != null ? String(workspace.id) : '';
   const intentScope = `${me}:${wsId}`;
@@ -775,7 +776,7 @@ export function EmailsPage() {
     {notice && <Banner tone={notice.tone} title={uiText(notice.title)} preserveTitle preserveText actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{uiText(notice.text)}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>
       {nav}
-      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} can={can} locked={locked} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
+      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} can={can} locked={locked} hasPending={hasPending} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
       <section className="mist-mail-listpane" aria-label={uiText("邮件列表")}>
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
@@ -806,7 +807,7 @@ export function EmailsPage() {
       {compact && <Drawer open={drawer && !!selected} onClose={() => guardChildLeave(() => setDrawer(false))} title={selectedTitle} preserveTitle sub={selected?.kind === 'message' ? selectedSub : uiText(selectedSub)} preserveSub={selected?.kind === 'message'} size="lg"><DetailSurface.Provider value="drawer">{detail}</DetailSurface.Provider></Drawer>}
       </>}
     </div>
-    {accountsOpen && state && <AccountsDrawer key={`${me}:${wsId}`} state={state} me={me} wsId={wsId} revision={currentRevision} can={can} canAdmin={canAdmin} inFlight={saving} locked={locked} run={run} mail={mail} onClose={() => setAccountsOpen(false)} />}
+    {accountsOpen && state && <AccountsDrawer key={`${me}:${wsId}`} state={state} me={me} wsId={wsId} revision={currentRevision} can={can} canAdmin={canAdmin} inFlight={saving} locked={locked} hasPending={hasPending} run={run} mail={mail} onClose={() => setAccountsOpen(false)} />}
     {confirmResend && <Dialog open onClose={() => { if (!retryLockRef.current) setConfirmResend(null); }} title={uiText("确认未送达后重发")} icon={AlertTriangle} tone="warn" description={ui`「${confirmResend.subject}」上次发送结果不确定。`} preserveDescription
       footer={<><Button disabled={!!retryLockRef.current} onClick={() => { if (!retryLockRef.current) setConfirmResend(null); }}>{uiText("取消")}</Button><Button variant="primary" disabled={locked} onClick={() => void retrySend(confirmResend, true)}>{uiText("确认未送达，重新发送")}</Button></>}>
       <p className="mist-sub">{uiText("请先点“核对”在本邮箱的已发送中查找，或向收件人确认未收到。只会发给尚未被服务器接受的收件人（")}{emailSendRetryTargets(confirmResend).map(item => item.address).join(listSep)}{uiText("）；若对方其实已收到，会收到两封相同邮件。")}</p>
@@ -814,7 +815,7 @@ export function EmailsPage() {
     <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }} footer={<><Button onClick={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')} preserveText>{uiText(failure)}</Banner>}{uiText('草稿删除后不能恢复。')}</Dialog>
     <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }} footer={<><Button onClick={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => void confirmPurge()}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')} preserveText>{uiText(failure)}</Banner>}{uiText('删除后不能恢复。')}</Dialog>
     {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} sending={confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => { const epoch = scopeEpochRef.current; void confirmSend().catch(problem => { if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '操作未完成，请重试')); }); }} />}
-    {followUp && state && <FollowUpDialog key={`${intentScope}:${followUp.id}`} message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name, preserveLabel: true }))} failure={failure} locked={locked} onClose={() => { if (followUpLockRef.current) return; followUpRevisionRef.current = undefined; setFollowUp(null); }} onSubmit={createFollowUp} />}
+    {followUp && state && <FollowUpDialog key={`${intentScope}:${followUp.id}`} message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name, preserveLabel: true }))} failure={failure} can={can} locked={locked} hasPending={hasPending} onClose={() => { if (followUpLockRef.current) return; followUpRevisionRef.current = undefined; setFollowUp(null); }} onSubmit={createFollowUp} />}
   </div></PageNavigationGuardContext.Provider>;
 }
 
@@ -1008,7 +1009,7 @@ export function applyEmailTemplateBody(currentBody: string, templateBody: string
   return `${nextBody}${sigBlock}${quotePart}`;
 }
 
-function ComposePane({ state, initial, can = true, locked, sendKeyEpoch = 0, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; can?: boolean; locked: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
+function ComposePane({ state, initial, can = true, locked, hasPending = false, sendKeyEpoch = 0, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; can?: boolean; locked: boolean; hasPending?: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
   const locale = useInterfaceLanguage();
   const [v, setV] = React.useState<EmailDraftInput>(initial.input), [showCc, setShowCc] = React.useState(!!(initial.input.cc || initial.input.bcc)), [picking, setPicking] = React.useState(false);
   /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递；人工核对关闭后自动轮换。 */
@@ -1023,7 +1024,7 @@ function ComposePane({ state, initial, can = true, locked, sendKeyEpoch = 0, gua
   const currentSnapshot = React.useMemo(() => stableJson(v), [v]);
   const initialSnapshotRef = React.useRef<string | null>(null);
   if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
-  const unsaved = useUnsavedGuard({ dirty: can && currentSnapshot !== initialSnapshotRef.current });
+  const unsaved = useUnsavedGuard({ dirty: can && !hasPending && currentSnapshot !== initialSnapshotRef.current });
   React.useLayoutEffect(() => {
     if (!guardRef) return;
     guardRef.current = { guard: unsaved.guard, release: unsaved.release, restore: unsaved.restore };
@@ -1124,22 +1125,22 @@ function ComposePane({ state, initial, can = true, locked, sendKeyEpoch = 0, gua
   return <section className="mist-mail-composer" aria-label={uiText(title)}>
     <header className="mist-mail-composer-head"><h2 className="mist-mail-listtitle">{uiText(title)}</h2>{account && <small className="mist-muted">{account.displayName}</small>}<span className="mist-spacer" /><Button size="sm" variant="quiet" disabled={isUploading || savingDraft} onClick={requestCloseCompose}>{uiText("关闭")}</Button></header>
     <div className="mist-mail-composer-body">
-    <div className="mist-mail-cform">
-      <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("发件人")}</span><Select aria-label={uiText("发件人")} value={`${v.accountId}\n${v.from}`} onChange={event => { const [accountId, from] = event.target.value.split('\n'); setV(prev => ({ ...prev, accountId, from })); }} options={senders} /></div>
-      <div className="mist-mail-crow" title={uiText("多个地址用逗号、分号或空格分隔；可从已有联系人中选择")}><span className="mist-mail-clabel">{uiText("收件人")}</span><TextInput aria-label={uiText("收件人")} list="mist-mail-contacts" value={v.to} onChange={event => set('to', event.target.value)} placeholder="name@example.com" />{!showCc && <TextLink data-ai-guide="email-compose.toggle-cc" data-ai-guide-label={uiText("抄送 / 密送")} onClick={() => setShowCc(true)}>{uiText("抄送 / 密送")}</TextLink>}</div>
+    <fieldset className="mist-form-lock" disabled={locked || savingDraft || isUploading}><div className="mist-mail-cform">
+      <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("发件人")}</span><Select aria-label={uiText("发件人")} disabled={locked || savingDraft || isUploading} value={`${v.accountId}\n${v.from}`} onChange={event => { const [accountId, from] = event.target.value.split('\n'); setV(prev => ({ ...prev, accountId, from })); }} options={senders} /></div>
+      <div className="mist-mail-crow" title={uiText("多个地址用逗号、分号或空格分隔；可从已有联系人中选择")}><span className="mist-mail-clabel">{uiText("收件人")}</span><TextInput aria-label={uiText("收件人")} disabled={locked || savingDraft || isUploading} list="mist-mail-contacts" value={v.to} onChange={event => set('to', event.target.value)} placeholder="name@example.com" />{!showCc && <TextLink disabled={locked || savingDraft || isUploading} data-ai-guide="email-compose.toggle-cc" data-ai-guide-label={uiText("抄送 / 密送")} onClick={() => setShowCc(true)}>{uiText("抄送 / 密送")}</TextLink>}</div>
       {showCc && <>
-        <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("抄送")}</span><TextInput aria-label={uiText("抄送")} list="mist-mail-contacts" value={v.cc} onChange={event => set('cc', event.target.value)} /></div>
-        <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("密送")}</span><TextInput aria-label={uiText("密送")} value={v.bcc} onChange={event => set('bcc', event.target.value)} /></div>
+        <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("抄送")}</span><TextInput aria-label={uiText("抄送")} disabled={locked || savingDraft || isUploading} list="mist-mail-contacts" value={v.cc} onChange={event => set('cc', event.target.value)} /></div>
+        <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("密送")}</span><TextInput aria-label={uiText("密送")} disabled={locked || savingDraft || isUploading} value={v.bcc} onChange={event => set('bcc', event.target.value)} /></div>
       </>}
-      <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("主题")}</span><TextInput aria-label={uiText("主题")} value={v.subject} onChange={event => set('subject', event.target.value)} /></div>
-      <div className="mist-mail-cbody"><TextArea aria-label={uiText("正文")} rows={14} value={v.body} onChange={event => set('body', event.target.value)} /></div>
-    </div>
+      <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("主题")}</span><TextInput aria-label={uiText("主题")} disabled={locked || savingDraft || isUploading} value={v.subject} onChange={event => set('subject', event.target.value)} /></div>
+      <div className="mist-mail-cbody"><TextArea aria-label={uiText("正文")} disabled={locked || savingDraft || isUploading} rows={14} value={v.body} onChange={event => set('body', event.target.value)} /></div>
+    </div></fieldset>
     <datalist id="mist-mail-contacts">{contacts.map(c => <option key={c.email} value={c.email}>{c.label}</option>)}</datalist>
-    {v.fileIds.length > 0 && <div className="mist-mail-cchips" aria-label={uiText("已添加的附件")}>{state.files.filter(file => v.fileIds.includes(file.id)).map((file, idx) => <span key={file.id} className="mist-mail-cchip"><Paperclip size={13} aria-hidden="true" /><span>{file.name}</span><button type="button" data-ai-guide={`email-compose.remove-file.${idx}`} data-ai-guide-label={ui`移除附件 ${file.name}`} aria-label={ui`移除附件 ${file.name}`} onClick={() => toggleFile(file.id, false)}><X size={13} /></button></span>)}</div>}
+    {v.fileIds.length > 0 && <div className="mist-mail-cchips" aria-label={uiText("已添加的附件")}>{state.files.filter(file => v.fileIds.includes(file.id)).map((file, idx) => <span key={file.id} className="mist-mail-cchip"><Paperclip size={13} aria-hidden="true" /><span>{file.name}</span><button type="button" disabled={locked || savingDraft || isUploading} data-ai-guide={`email-compose.remove-file.${idx}`} data-ai-guide-label={ui`移除附件 ${file.name}`} aria-label={ui`移除附件 ${file.name}`} onClick={() => toggleFile(file.id, false)}><X size={13} /></button></span>)}</div>}
     {picking && <div className="mist-mail-cpicker mist-mail-cfiles">
       <div className="mist-row"><span className="mist-eyebrow">{uiText("从公司文件添加附件")}{v.fileIds.length ? <> {ui`· 已选 ${v.fileIds.length}`}</> : ''}</span><span className="mist-spacer" /><TextLink onClick={() => setPicking(false)}>{uiText("完成")}</TextLink></div>
       <SearchField value={fileQuery} onChange={setFileQuery} placeholder={uiText('搜索文件名')} />
-      {files.length ? <div className="mist-col mist-mail-files">{files.map(file => <Checkbox key={file.id} checked={v.fileIds.includes(file.id)} onChange={on => toggleFile(file.id, on)} label={<span>{file.name}</span>} />)}</div> : <span className="mist-note">{uiText("公司还没有文件；请先在业务对象中上传。")}</span>}
+      {files.length ? <div className="mist-col mist-mail-files">{files.map(file => <Checkbox key={file.id} disabled={locked || savingDraft || isUploading} checked={v.fileIds.includes(file.id)} onChange={on => toggleFile(file.id, on)} label={<span>{file.name}</span>} />)}</div> : <span className="mist-note">{uiText("公司还没有文件；请先在业务对象中上传。")}</span>}
       {filesTruncated && <span className="mist-note">{locale === 'en-US' ? `Showing first 60 / ${matchedFiles.length}` : `仅显示前 60 / ${matchedFiles.length}`}</span>}
     </div>}
     {v.links.length > 0 && <div className="mist-col" style={{ gap: 6, marginTop: 16 }}>
@@ -1198,7 +1199,7 @@ const accountForm = (a: EmailAccount): AccountForm => {
 };
 
 /** 邮箱账号：本人接入个人邮箱、有权限者接入共享邮箱并选择成员；密码只提交给服务端校验并加密保存，不回显、不进入公司数据。 */
-function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, locked, run, mail, onClose }: { state: MistState; me: string; wsId: string; revision?: number; can: boolean; canAdmin: boolean; inFlight: boolean; locked: boolean; run: WorkspaceRun; mail: Mail; onClose: () => void }) {
+function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, locked, hasPending = false, run, mail, onClose }: { state: MistState; me: string; wsId: string; revision?: number; can: boolean; canAdmin: boolean; inFlight: boolean; locked: boolean; hasPending?: boolean; run: WorkspaceRun; mail: Mail; onClose: () => void }) {
   const locale = useInterfaceLanguage();
   const toast = useToast(), [editing, setEditing] = React.useState<{ id?: string; form: AccountForm; openedRevision?: number | null } | null>(null), [problem, setProblem] = React.useState(''), [binding, setBinding] = React.useState<{ id: string; password: string } | null>(null);
   const [provider, setProvider] = React.useState<MailProviderId>('custom'), [showAdvanced, setShowAdvanced] = React.useState(false), [nameTouched, setNameTouched] = React.useState(false);
@@ -1241,7 +1242,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
   const savingNow = locked || busy || templateSaving;
   const initialFormRef = React.useRef<string | null>(null);
   const editingSnapshot = React.useMemo(() => (editing ? stableJson(editing.form) : null), [editing]);
-  const editingDirty = can && !!editing && initialFormRef.current !== null && editingSnapshot !== initialFormRef.current;
+  const editingDirty = can && !hasPending && !!editing && initialFormRef.current !== null && editingSnapshot !== initialFormRef.current;
   const unsaved = useUnsavedGuard({ dirty: editingDirty });
   React.useEffect(() => {
     if (!can && !inFlightNow && !busyRef.current) {
@@ -1520,7 +1521,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
         {!canManage && !a.example && !a.removed && <span className="mist-note">{uiText("由 ")}{a.ownerName}{uiText(" 接入；只有接入人可以修改设置或凭据。")}</span>}
       </Card>; })}</div>
     : <EmptyState icon={Mail} title={uiText("还没有邮箱")} description={can ? undefined : uiText('你的账号没有邮件编辑权限，不能接入邮箱。')} compact />}
-    {(canAdmin || templateSaving) && !editing && <TemplateManager state={state} revision={revision} canAdmin={canAdmin} locked={savingNow} run={run} guardRef={templateGuardRef} savingRef={templateSavingRef} onSavingChange={setTemplateSaving} />}
+    {(canAdmin || templateSaving) && !editing && <TemplateManager state={state} revision={revision} canAdmin={canAdmin} locked={savingNow} hasPending={hasPending} run={run} guardRef={templateGuardRef} savingRef={templateSavingRef} onSavingChange={setTemplateSaving} />}
     <Dialog open={!!confirming} title={uiText(confirming?.kind === 'remove' ? '移除邮箱' : '断开邮箱')} onClose={closeConfirm} footer={<><Button disabled={inFlightNow} onClick={closeConfirm}>{uiText(locked && !inFlightNow ? '关闭' : '取消')}</Button><Button variant="danger" disabled={savingNow || confirming?.kind === 'remove' && !removeReason.trim()} onClick={() => { const c = confirming; if (!c || busyRef.current || locked) return; const epoch = epochRef.current; const reason = removeReason.trim(); const rev = validRevision(c.openedRevision ?? revision); const work = () => c.kind === 'disconnect' ? mail({ kind: 'disconnect', accountId: c.id }) : (() => { const cmd: MistCommand = { type: 'email.account.remove', payload: { id: c.id, reason } }; return rev !== undefined ? run(cmd, { expectedRevision: rev }) : run(cmd); })(); void attempt(work, c.kind === 'disconnect' ? '已断开，凭据已删除' : '邮箱已移除').then(ok => { if (ok && mountedRef.current && epochRef.current === epoch) { setConfirming(null); setRemoveReason(''); } }); }}>{uiText(confirming?.kind === 'remove' ? '移除' : '断开')}</Button></>}>
       {problem && <Banner tone="bad" title={uiText("未完成")} preserveText>{uiText(problem)}</Banner>}
       {confirming?.kind === 'remove' ? <><p className="mist-sub">{ui`${confirming.name} 移除后不再收发，已有邮件保留。`}</p><Field label={uiText('移除原因')} required><TextInput aria-label={uiText('移除原因')} value={removeReason} onChange={e => setRemoveReason(e.target.value)} /></Field></> : <p className="mist-sub">{ui`${confirming?.name || ''} 断开后立即停止同步与发信，需重新绑定凭据。`}</p>}
@@ -1530,14 +1531,14 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
 }
 
 /** Company mail templates (emails:admin). Placeholders: {客户} {订单号} {款号} {交期} {报价号} {出运号}. */
-function TemplateManager({ state, revision, canAdmin = true, locked, run, guardRef, savingRef, onSavingChange }: { state: MistState; revision?: number; canAdmin?: boolean; locked: boolean; run: WorkspaceRun; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; savingRef?: React.MutableRefObject<boolean>; onSavingChange?: (saving: boolean) => void }) {
+function TemplateManager({ state, revision, canAdmin = true, locked, hasPending = false, run, guardRef, savingRef, onSavingChange }: { state: MistState; revision?: number; canAdmin?: boolean; locked: boolean; hasPending?: boolean; run: WorkspaceRun; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; savingRef?: React.MutableRefObject<boolean>; onSavingChange?: (saving: boolean) => void }) {
   const toast = useToast(), [edit, setEdit] = React.useState<{ id?: string; name: string; subject: string; body: string; openedRevision?: number } | null>(null), [problem, setProblem] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const saveLockRef = React.useRef<symbol | null>(null);
   const aliveRef = React.useRef(true);
   const initialEditRef = React.useRef<string | null>(null);
   const editSnapshot = React.useMemo(() => edit ? stableJson({ name: edit.name, subject: edit.subject, body: edit.body }) : null, [edit]);
-  const dirty = canAdmin && !!edit && initialEditRef.current !== null && editSnapshot !== initialEditRef.current;
+  const dirty = canAdmin && !hasPending && !!edit && initialEditRef.current !== null && editSnapshot !== initialEditRef.current;
   const unsaved = useUnsavedGuard({ dirty });
   React.useEffect(() => {
     if (!canAdmin && !saveLockRef.current && !submitting) {
@@ -1612,15 +1613,17 @@ function TemplateManager({ state, revision, canAdmin = true, locked, run, guardR
     <div className="mist-row"><b>{uiText('公司邮件模板')}</b><span className="mist-spacer" />{!edit && <Button size="sm" icon={Plus} disabled={locked} onClick={openCreate}>{uiText('新增模板')}</Button>}</div>
     {problem && <FailureNotice title={'未能保存'} detail={problem} />}
     {edit ? <FormGrid cols={1}>
-      <Field label={uiText('模板名称')} required><TextInput aria-label={uiText('模板名称')} value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} /></Field>
-      <Field label={uiText('主题')}><TextInput aria-label={uiText('模板主题')} value={edit.subject} onChange={e => setEdit({ ...edit, subject: e.target.value })} /></Field>
-      <Field label={uiText('正文')} required hint={uiText('{客户} {订单号} {款号} {交期} {报价号} {出运号}')}><TextArea aria-label={uiText('模板正文')} rows={8} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} /></Field>
+      <fieldset className="mist-form-lock mist-col" disabled={locked || submitting}>
+      <Field label={uiText('模板名称')} required><TextInput aria-label={uiText('模板名称')} disabled={locked || submitting} value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} /></Field>
+      <Field label={uiText('主题')}><TextInput aria-label={uiText('模板主题')} disabled={locked || submitting} value={edit.subject} onChange={e => setEdit({ ...edit, subject: e.target.value })} /></Field>
+      <Field label={uiText('正文')} required hint={uiText('{客户} {订单号} {款号} {交期} {报价号} {出运号}')}><TextArea aria-label={uiText('模板正文')} disabled={locked || submitting} rows={8} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} /></Field>
+      </fieldset>
       <div className="mist-row" data-wrap=""><Button disabled={submitting} onClick={cancelEdit}>{uiText('取消')}</Button>{edit.id && <Button variant="quiet" disabled={locked || submitting} onClick={() => void save(true)}>{uiText('停用')}</Button>}<span className="mist-spacer" /><Button variant="primary" disabled={locked || submitting || !edit.name.trim() || !edit.body.trim()} onClick={() => void save()}>{uiText('保存')}</Button></div>
     </FormGrid> : list.length ? list.map(t => <div key={t.id} className="mist-row" data-wrap=""><span>{t.name}</span><small className="mist-muted">{t.updatedBy}</small><span className="mist-spacer" /><Button size="sm" variant="quiet" disabled={locked} onClick={() => openEdit(t)}>{uiText('编辑')}</Button></div>) : <span className="mist-muted">{uiText('还没有公司模板。')}</span>}
     {unsaved.dialog}
   </Card>;
 }
-function FollowUpDialog({ message: m, me, members, failure, locked, onClose, onSubmit }: { message: EmailMessage; me: string; members: Array<{ value: string; label: string; preserveLabel?: boolean }>; failure?: string; locked: boolean; onClose: () => void; onSubmit: (ownerId: string, due: string, note: string) => Promise<boolean> }) {
+function FollowUpDialog({ message: m, me, members, failure, can = true, locked, hasPending = false, onClose, onSubmit }: { message: EmailMessage; me: string; members: Array<{ value: string; label: string; preserveLabel?: boolean }>; failure?: string; can?: boolean; locked: boolean; hasPending?: boolean; onClose: () => void; onSubmit: (ownerId: string, due: string, note: string) => Promise<boolean> }) {
   const options = members.some(x => x.value === me) || !me ? members : [{ value: me, label: '我' }, ...members];
   const [owner, setOwner] = React.useState(me || options[0]?.value || ''), [due, setDue] = React.useState(todayIso()), [note, setNote] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
@@ -1630,10 +1633,10 @@ function FollowUpDialog({ message: m, me, members, failure, locked, onClose, onS
   const currentSnapshot = React.useMemo(() => stableJson({ owner, due, note }), [owner, due, note]);
   const initialSnapshotRef = React.useRef<string | null>(null);
   if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
-  const unsaved = useUnsavedGuard({ dirty: currentSnapshot !== initialSnapshotRef.current });
+  const unsaved = useUnsavedGuard({ dirty: can && !hasPending && currentSnapshot !== initialSnapshotRef.current });
   const requestClose = () => { if (submittingRef.current) return; unsaved.guard(onClose); };
   const handleSubmit = async () => {
-    if (submittingRef.current || locked || !owner.trim() || !due) return;
+    if (!can || submittingRef.current || locked || !owner.trim() || !due) return;
     const token = Symbol('followUpSubmit');
     submittingRef.current = token;
     setSubmitting(true);
@@ -1652,13 +1655,13 @@ function FollowUpDialog({ message: m, me, members, failure, locked, onClose, onS
     }
   };
   return <><Dialog open onClose={requestClose} title={uiText("生成跟进")} description={ui`为「${m.subject}」建立待办，同时写入日历。`} preserveDescription icon={CalendarPlus}
-    footer={<><Button disabled={submitting} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={locked || submitting || !owner.trim() || !due} onClick={() => void handleSubmit()}>{uiText("生成跟进")}</Button></>}>
+    footer={<><Button disabled={submitting} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={!can || locked || submitting || !owner.trim() || !due} onClick={() => void handleSubmit()}>{uiText("生成跟进")}</Button></>}>
     {failure && <Banner tone="bad" title={uiText('操作未完成')} preserveText>{uiText(failure)}</Banner>}
-    <FormGrid cols={1}>
-      <Field label={uiText("负责人")} required><Select aria-label={uiText("负责人")} value={owner} options={options} onChange={event => setOwner(event.target.value)} /></Field>
-      <Field label={uiText("截止日")} required><TextInput aria-label={uiText("截止日")} type="date" value={due} onChange={event => setDue(event.target.value)} /></Field>
-      <Field label={uiText("说明")}><TextArea aria-label={uiText("说明")} value={note} onChange={event => setNote(event.target.value)} placeholder={uiText("例如：确认三轮样寄出日期")} /></Field>
-    </FormGrid>
+    <fieldset className="mist-form-lock" disabled={!can || locked || submitting}><FormGrid cols={1}>
+      <Field label={uiText("负责人")} required><Select aria-label={uiText("负责人")} disabled={!can || locked || submitting} value={owner} options={options} onChange={event => setOwner(event.target.value)} /></Field>
+      <Field label={uiText("截止日")} required><TextInput aria-label={uiText("截止日")} disabled={!can || locked || submitting} type="date" value={due} onChange={event => setDue(event.target.value)} /></Field>
+      <Field label={uiText("说明")}><TextArea aria-label={uiText("说明")} disabled={!can || locked || submitting} value={note} onChange={event => setNote(event.target.value)} placeholder={uiText("例如：确认三轮样寄出日期")} /></Field>
+    </FormGrid></fieldset>
   </Dialog>{unsaved.dialog}</>;
 }
 function SendConfirmDialog({ pending, state, locked, sending, onCancel, onConfirm }: { pending: PendingSend; state: MistState; locked: boolean; sending: boolean; onCancel: () => void; onConfirm: () => void }) {

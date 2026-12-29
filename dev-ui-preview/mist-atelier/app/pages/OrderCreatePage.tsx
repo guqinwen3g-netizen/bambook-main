@@ -98,9 +98,11 @@ export function OrderCreatePage() {
   useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
   const { go, route } = useNav(), toast = useToast(), workspace=useMistWorkspace();
-  const { state, loading, error, run, saving, pending, recover, uploadFile, downloadFile }=workspace;
+  const { state, loading, error, run, saving, pending, pendingCreate, recover, uploadFile, downloadFile }=workspace;
+  const hasPending = Boolean(pending || pendingCreate);
   usePendingRecoveryClaim(!!pending);
   const session = useOptionalMistSession(),members=workspaceMembers(workspace.workspace,state,session?.user),viewerOwner=defaultMemberId(members,session?.user?.id);
+  const canWrite = session ? session.hasPermission('orders:write') : true;
   const scope=`${workspace.workspace?.id||''}:${workspace.workspace?.ownerId||''}:${session?.sessionKey||''}:${session?.user?.id||''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const activeScope=React.useRef(scope);
@@ -135,7 +137,7 @@ export function OrderCreatePage() {
   const [working, setWorking] = React.useState(false), [failure, setFailure] = React.useState(''), [dirty, setDirty] = React.useState(false);
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(() => draftSnapshot(form, contract, lines));
   const currentSnapshot = React.useMemo(() => draftSnapshot(form, contract, lines), [form, contract, lines]);
-  const effectiveDirty = dirty && (initialSnapshot === null || currentSnapshot !== initialSnapshot);
+  const effectiveDirty = canWrite && !hasPending && dirty && (initialSnapshot === null || currentSnapshot !== initialSnapshot);
   const unsaved = useUnsavedGuard({ dirty: effectiveDirty });
   const resolveLiveRevision = (rev: number | undefined): number | undefined => {
     const consumed = consumedRevisionRef.current;
@@ -177,7 +179,7 @@ export function OrderCreatePage() {
   const editForm: typeof setForm = update => { lockOnFirstEdit(); setForm(update); setDirty(true); setFailure(''); };
   const editContract: typeof setContract = update => { lockOnFirstEdit(); setContract(update); setDirty(true); setFailure(''); };
   const editLines: typeof setLines = update => { lockOnFirstEdit(); setLines(update); setDirty(true); setFailure(''); };
-  const busy=working||loading||saving||!!pending;
+  const busy=working||loading||saving||hasPending;
   const index = STEPS.findIndex(item => item.id === step);
   const customer = state?.customers.find(item => item.id === form.customerId);
   const customerFrozen=contract.kind==='external'&&!!state&&!!relationHoldReason(state,{customerId:form.customerId});
@@ -317,10 +319,10 @@ export function OrderCreatePage() {
   const resolve=async()=>{if(working||saving||locked.current)return;const original=pending,bound=scope,boundEpoch=epochRef.current;locked.current=true;setWorking(true);try{const receipt=await recover();if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch&&receipt){recordCommitted(validRevision(original?.expectedRevision),receipt);if(original?.kind==='upload'){const fileId=receipt.result.fileId??receipt.result.id;if(fileId)editContract(value=>({...value,confirmationFileIds:[...new Set([...value.confirmationFileIds,fileId])]}));setFailure('');}else{const id=receipt.result.orderId??receipt.result.id;if(id&&original?.command?.type==='order.create'){unsaved.release();setDirty(false);wasDirtyRef.current=false;lockedRevisionRef.current=undefined;go('orders/detail',id,{customerId:form.customerId,section:form.type});}}}}catch(error){if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch)setFailure(error instanceof Error?error.message:'原请求核对失败');}finally{if(epochRef.current===boundEpoch){locked.current=false;if(alive.current&&activeScope.current===bound)setWorking(false);}}};
   const uploadContract=async(files:File[])=>{if(busy||locked.current)return;const bound=scope,boundEpoch=epochRef.current;locked.current=true;setWorking(true);setFailure('');try{for(const file of files){const stored=await uploadFile(file);if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch)editContract(value=>({...value,confirmationFileIds:[...new Set([...value.confirmationFileIds,stored.id])]}));}}catch(error){if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch)setFailure(error instanceof Error?error.message:'合同依据上传未完成');}finally{if(epochRef.current===boundEpoch){locked.current=false;if(alive.current&&activeScope.current===bound)setWorking(false);}}};
   const setLine = (key: string, patch: Partial<LineDraft>) => editLines(items => items.map(item => item.key === key ? { ...item, ...patch } : item));
-  const goBackToOrders = () => unsaved.guard(() => go('orders',undefined,{customerId:route.customerId||undefined,section:form.type}));
+  const goBackToOrders = () => { if (working || saving || locked.current) return; unsaved.guard(() => go('orders',undefined,{customerId:route.customerId||undefined,section:form.type})); };
   return <MistPage>
     <BackLink onClick={goBackToOrders} onTopbarBack={goBackToOrders}>{uiText("订单管理")}</BackLink><PageHeader eyebrow={uiText("订单履约 · 订单")} title={uiText("新建订单")} />
-    {source&&<Banner variant="status" tone="accent" title={ui`来源：${source.label}`} actions={<Button variant="quiet" onClick={()=>unsaved.guard(()=>go('orders/new',undefined,{customerId:route.customerId,section:form.type}))}>{uiText("改为手工新建")}</Button>}>{source.detail}</Banner>}
+    {source&&<Banner variant="status" tone="accent" title={ui`来源：${source.label}`} actions={<Button variant="quiet" disabled={working || saving} onClick={()=>unsaved.guard(()=>go('orders/new',undefined,{customerId:route.customerId,section:form.type}))}>{uiText("改为手工新建")}</Button>}>{source.detail}</Banner>}
     {sourceMissing&&<Banner variant="notice" tone="warn" title={uiText("来源记录不可用")}>{uiText("指定的开发版本或数字档案不在本公司，已按手工新建处理。")}</Banner>}
     {customerFrozen&&<Banner variant="notice" tone="bad" title={uiText("客户往来已冻结")}/>}
     {pending&&!saving&&<Banner variant="notice" tone="warn" title={uiText("上一次操作结果待核对")} actions={<Button disabled={working||saving} onClick={()=>void resolve()}>{uiText("核对原操作结果")}</Button>}>{uiText("保留当前填写内容，先核对原请求。")}</Banner>}

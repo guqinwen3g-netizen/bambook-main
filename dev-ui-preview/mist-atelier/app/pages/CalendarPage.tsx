@@ -100,7 +100,8 @@ const matchesCalendarTarget = (a: MistTarget, b: MistTarget) =>
 export function CalendarPage() {
   useInterfaceLanguage();
   const ime = useImeEnterGuard();
-  const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,recover,discardPending,saving,dismissError}=useMistWorkspace();const session=useMistSession();const toast=useToast();
+  const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,pendingCreate,recover,discardPending,saving,dismissError}=useMistWorkspace();const session=useMistSession();const toast=useToast();
+  const hasPending=Boolean(pending||pendingCreate);
   const scopeKey=`${session.sessionKey}:${workspace?.id||''}`;
   const mineOnlyKey=mineOnlyStorageKey(session.sessionKey,session.user?.id,workspace?.id);
   const [selected,setSelected]=React.useState(()=>dayKey(businessNow()));
@@ -152,7 +153,7 @@ export function CalendarPage() {
   const activeEditing=formScope===scopeKey?editing:undefined;
   const visibleFailure=formScope===scopeKey?failure:'';
   const currentDraftSnapshot=React.useMemo(()=>calendarDraftSnapshot(form,extra,personal),[form,extra,personal]);
-  const dirty=Boolean(activeEditing!==undefined&&!pending&&initialDraftSnapshot!==null&&currentDraftSnapshot!==initialDraftSnapshot);
+  const dirty=Boolean(activeEditing!==undefined&&!hasPending&&initialDraftSnapshot!==null&&currentDraftSnapshot!==initialDraftSnapshot);
   const unsaved=useUnsavedGuard({dirty});
   const activeRecord=typeof activeEditing==='string'?state?.calendar.find(event=>event.id===activeEditing):undefined;
   const canManageParticipants=activeEditing===null||!!activeRecord&&(!activeRecord.ownerId||activeRecord.ownerId===me);
@@ -206,7 +207,7 @@ export function CalendarPage() {
     ...(state?.fulfillment.shipments.filter(x=>x.state!=='cancelled').map(x=>({value:`shipment:${x.id}`,label:ui`出运 · ${x.code} · ${x.customer}`,target:{view:'shipments',id:x.id} as MistTarget}))||[]),
   ];
   const open = (event?: MistCalendarEvent, trigger?: HTMLElement | null) => {
-    if(locked.current||submitLock.current||activeEditing!==undefined||loading||saving||pending||!state)return;
+    if(locked.current||submitLock.current||activeEditing!==undefined||loading||saving||hasPending||!state)return;
     triggerRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const original=event?state?.calendar.find(e=>e.id===calendarSourceId(event.id))||event:undefined;
     const exactMatch=original?.target?targets.find(choice=>matchesCalendarTarget(original.target!,choice.target)):undefined;
@@ -261,7 +262,7 @@ export function CalendarPage() {
     return originalTarget.id?`${uiText('保留原业务关联')} · ${originalTarget.id}`:uiText('保留原业务关联');
   },[originalTarget,targets]);
   const save = async () => {
-    if(locked.current||submitLock.current||!state||loading||saving||pending||formScope!==scopeKey)return;const invalid=calendarFormError({...form,repeat:extra.repeat,until:extra.until});if(invalid){setFailure(invalid);return;}
+    if(locked.current||submitLock.current||!state||loading||saving||hasPending||formScope!==scopeKey)return;const invalid=calendarFormError({...form,repeat:extra.repeat,until:extra.until});if(invalid){setFailure(invalid);return;}
     const target=form.targetKey==='original'?originalTarget:targets.find(choice=>choice.value===form.targetKey)?.target;
     if(form.targetKey&&form.targetKey!=='original'&&!target){setFailure('关联业务已不可用，请重新选择或取消关联');return;}
     const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===editing),revision=checked.revision;
@@ -275,7 +276,7 @@ export function CalendarPage() {
     finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}
   };
   const remove = async () => {
-    if(!deleteId || deleteId!==activeEditing || formScope!==scopeKey || locked.current || submitLock.current || loading || saving || pending)return;
+    if(!deleteId || deleteId!==activeEditing || formScope!==scopeKey || locked.current || submitLock.current || loading || saving || hasPending)return;
     const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===deleteId),revision=checked.revision;
     if(!current||source.current!==stableJson(current)){setDeleteId(null);setFailure('日程已更新，请重新打开后核对');return;}
     if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0){setDeleteId(null);setFailure('日程资料不可用，请重新读取后核对');return;}
@@ -290,7 +291,7 @@ export function CalendarPage() {
   const discard = async () => {if(!discardPending||locked.current||submitLock.current||loading||saving)return;const ticket=++sequence.current,lockToken=Symbol('calendar-discard'),owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;lockOwner.current=lockToken;submitLock.current=true;locked.current=true;setBusy(true);try{await discardPending();if(owns())setFailure('');}catch(cause){if(owns())setFailure((cause instanceof Error?cause.message:'').trim()||'操作失败');}finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}};
   const recovery=pending?<><Button loading={busy||saving} onClick={()=>void resolve()}>{uiText("核对原操作结果")}</Button>{pending.kind!=='mail-send'&&discardPending&&<Button variant="quiet" disabled={busy||saving||loading} onClick={()=>void discard()}>{uiText("放弃原请求")}</Button>}</>:null;
   return <MistPage>
-    <PageHeader eyebrow={uiText("我的事务 · 日历")} title={uiText("日历")} actions={<Button ref={createBtnRef} variant={activeEditing===undefined?'primary':'quiet'} icon={Plus} disabled={!state||loading||saving||!!pending||busy||activeEditing!==undefined} data-ai-guide="calendar.create" data-ai-guide-label={uiText("新建日程")} onClick={e=>open(undefined,e.currentTarget)}>{uiText("新建日程")}</Button>} />
+    <PageHeader eyebrow={uiText("我的事务 · 日历")} title={uiText("日历")} actions={<Button ref={createBtnRef} variant={activeEditing===undefined?'primary':'quiet'} icon={Plus} disabled={!state||loading||saving||hasPending||busy||activeEditing!==undefined} data-ai-guide="calendar.create" data-ai-guide-label={uiText("新建日程")} onClick={e=>open(undefined,e.currentTarget)}>{uiText("新建日程")}</Button>} />
     <Toolbar right={<Button icon={RefreshCw} loading={loading} disabled={busy||saving} data-ai-guide="calendar.refresh" data-ai-guide-label={uiText("刷新")} onClick={()=>void retry()}>{uiText("刷新")}</Button>}>
       <Button icon={ChevronLeft} onClick={()=>{userAdjustedRef.current=true;setSelected(date=>{const base=isValidDay(date)?date:dayKey(businessNow());return mode==='month'?addCalendarMonths(base,-1):shiftDay(base,-7);});}}>{mode==='month'?uiText("上个月"):uiText("上一周")}</Button>
       <Button data-ai-guide="calendar.today" data-ai-guide-label={uiText("今天")} onClick={()=>{userAdjustedRef.current=true;setSelected(dayKey(businessNow()));}}>{uiText("今天")}</Button>
@@ -304,7 +305,7 @@ export function CalendarPage() {
     <Card>
       <CardHeader title={parseDay(safeSelected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'})} tools={<span className="mist-muted mist-num">{ui`${events.length} 项安排`}</span>} />
       {mode==='week'?<WeekStrip days={week} value={safeSelected} onChange={d=>{userAdjustedRef.current=true;setSelected(d);}} />:<MonthGrid selected={safeSelected} today={dayKey(businessNow())} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={d=>{userAdjustedRef.current=true;setSelected(d);}} />}
-      {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>{const openable=Boolean(event.target&&canOpenTarget(event.target));return {time:event.time,title:isDerivedCalendarEvent(event)?(openable?<TextLink preserveLabel onClick={()=>link(event.target!)}>{event.title}</TextLink>:<span>{event.title}</span>):<TextLink preserveLabel disabled={activeEditing!==undefined||saving||!!pending} onClick={e=>open(event,e.currentTarget)}>{event.title}</TextLink>,meta:<><span>{event.note}</span>{openable&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>};})} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||!!pending||activeEditing!==undefined} onClick={e=>open(undefined,e.currentTarget)}>{uiText("添加日程")}</Button>} />}
+      {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>{const openable=Boolean(event.target&&canOpenTarget(event.target));return {time:event.time,title:isDerivedCalendarEvent(event)?(openable?<TextLink preserveLabel onClick={()=>link(event.target!)}>{event.title}</TextLink>:<span>{event.title}</span>):<TextLink preserveLabel disabled={activeEditing!==undefined||saving||hasPending} onClick={e=>open(event,e.currentTarget)}>{event.title}</TextLink>,meta:<><span>{event.note}</span>{openable&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>};})} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||hasPending||activeEditing!==undefined} onClick={e=>open(undefined,e.currentTarget)}>{uiText("添加日程")}</Button>} />}
     </Card>
     {activeEditing!==undefined&&<Card as="section" id="mist-calendar-editor" className="mist-section" aria-label={uiText(activeEditing?'编辑日程':'新建日程')} data-calendar-editor data-ai-guide-form="true">
       <CardHeader title={uiText(activeEditing?'编辑日程':'新建日程')} />
@@ -318,7 +319,7 @@ export function CalendarPage() {
         }}
       ><CardBody>
       {visibleFailure&&!pending&&<Banner tone="bad" title={uiText('日程未保存')}>{visibleFailure}</Banner>}
-      <fieldset disabled={busy||saving||!!pending} style={{border:0,padding:0,margin:0}}><FormGrid>
+      <fieldset disabled={busy||saving||hasPending} style={{border:0,padding:0,margin:0}}><FormGrid>
         <Field label={uiText("日程名称")} required full><TextInput aria-label={uiText("日程名称")} maxLength={200} value={form.title} onChange={event=>setForm(previous=>({...previous,title:event.target.value}))} /></Field>
         <Field label={uiText("日期")} required><TextInput aria-label={uiText("日期")} type="date" value={form.date} onChange={event=>setForm(previous=>({...previous,date:event.target.value}))} /></Field>
         <Field label={uiText("时间")} required><TextInput aria-label={uiText("时间")} type="time" value={form.time} onChange={event=>setForm(previous=>({...previous,time:event.target.value}))} /></Field>
@@ -333,11 +334,11 @@ export function CalendarPage() {
         </div>}
         <div title={canChangeVisibility?undefined:uiText(visibilityReason)}><Checkbox label={uiText('仅本人与参与人可见')} disabled={!canChangeVisibility} checked={personal} onChange={setPersonal} /></div>
       </FormGrid></fieldset>
-      </CardBody><CardFooter>{recovery}<span className="mist-spacer" />{activeEditing&&<Button variant="danger" disabled={busy||saving||!!pending||!canDelete} title={canDelete?undefined:uiText('仅创建人可删除')} onClick={()=>setDeleteId(activeEditing)}>{uiText('删除日程')}</Button>}<Button variant="quiet" disabled={busy} onClick={requestCloseEditor}>{uiText("取消")}</Button><Button type="submit" variant="primary" loading={busy} disabled={busy||!state||loading||saving||!!pending}>{uiText("保存日程")}</Button></CardFooter></form>
+      </CardBody><CardFooter>{recovery}<span className="mist-spacer" />{activeEditing&&<Button variant="danger" disabled={busy||saving||hasPending||!canDelete} title={canDelete?undefined:uiText('仅创建人可删除')} onClick={()=>setDeleteId(activeEditing)}>{uiText('删除日程')}</Button>}<Button variant="quiet" disabled={busy} onClick={requestCloseEditor}>{uiText("取消")}</Button><Button type="submit" variant="primary" loading={busy} disabled={busy||!state||loading||saving||hasPending}>{uiText("保存日程")}</Button></CardFooter></form>
     </Card>}
     <Dialog open={!!deleteId&&deleteId===activeEditing} onClose={()=>{if(!busy)setDeleteId(null);}} tone="bad"
       title={state?.calendar.find(e=>e.id===deleteId)?.repeat?uiText('删除整组重复日程？'):uiText('删除日程？')}
-      footer={<><Button disabled={busy} onClick={()=>setDeleteId(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={busy||saving||!!pending} onClick={()=>void remove()}>{uiText('删除')}</Button></>}>
+      footer={<><Button disabled={busy} onClick={()=>setDeleteId(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={busy||saving||hasPending} onClick={()=>void remove()}>{uiText('删除')}</Button></>}>
       <p>{state?.calendar.find(e=>e.id===deleteId)?.title}</p>
     </Dialog>
     {unsaved.dialog}

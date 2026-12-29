@@ -34,13 +34,17 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
     }
     return [...map.values()];
   }, [rates]);
-  const y = num(yarn), tex = y && y > 0 ? YARN_UNITS[yarnUnit].toTex(y) : null;
+  const y = num(yarn), rawTex = y && y > 0 ? YARN_UNITS[yarnUnit].toTex(y) : null;
+  const tex = rawTex !== null && Number.isFinite(rawTex) && rawTex > 0 ? rawTex : null;
+  const yarnOverflow = y !== null && y > 0 && tex === null;
   const pick = latest.find(r => r.currency === fxCurrency) ?? latest[0], fa = num(fxAmount);
   const [box, setBox] = React.useState({ l: '', w: '', h: '', cartons: '1', gross: '' });
   const [gsm, setGsm] = React.useState(''), [oz, setOz] = React.useState('');
   const l = num(box.l), w = num(box.w), h = num(box.h), cartons = num(box.cartons), gross = box.gross.trim() ? num(box.gross) : null;
   const ready = l !== null && w !== null && h !== null && cartons !== null && Number.isInteger(cartons) && (box.gross.trim() === '' || gross !== null);
-  const v = ready ? cartonVolume(l!, w!, h!, cartons!, gross) : null;
+  const rawV = ready ? cartonVolume(l!, w!, h!, cartons!, gross) : null;
+  const v = rawV && Number.isFinite(rawV.cartonCbm) && Number.isFinite(rawV.totalCbm) && Number.isFinite(rawV.airChargeableKg) && (rawV.totalGross === null || Number.isFinite(rawV.totalGross)) ? rawV : null;
+  const boxOverflow = Boolean(ready && !v);
   const g = num(gsm), o = num(oz);
   const set = (key: keyof typeof box) => (e: React.ChangeEvent<HTMLInputElement>) => setBox({ ...box, [key]: e.target.value });
   const boxSummary = React.useMemo(
@@ -52,15 +56,15 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
             { label: '总毛重', value: v.totalGross === null ? '—' : numValue(fmt(v.totalGross, 2) + ' kg') },
             { label: '空运体积重（÷6000）', value: numValue(fmt(v.airChargeableKg, 2) + ' kg') },
           ]
-        : [{ label: '结果', value: uiText('填写长宽高与整数箱数') }],
-    [v?.cartonCbm, v?.totalCbm, v?.totalGross, v?.airChargeableKg, locale, englishReady],
+        : [{ label: '结果', value: uiText(boxOverflow ? '数值超出计算范围' : '填写长宽高与整数箱数') }],
+    [v?.cartonCbm, v?.totalCbm, v?.totalGross, v?.airChargeableKg, boxOverflow, locale, englishReady],
   );
   const weightSummary = React.useMemo(
     () => [
       {
         label: '换算结果',
         value:
-          g !== null && o !== null ? (
+          g !== null && o !== null && Number.isFinite(g) && Number.isFinite(o) ? (
             <>{numValue(`${fmt(g, 1)} g/m²`)} ≈ {numValue(`${fmt(o, 2)} oz/yd²`)}</>
           ) : (
             uiText('输入任一克重')
@@ -78,9 +82,12 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
       tex
         ? (Object.keys(YARN_UNITS) as YarnUnit[])
             .filter(k => k !== yarnUnit)
-            .map(k => ({ label: uiText(YARN_UNITS[k].label), value: numValue(fmt(YARN_UNITS[k].fromTex(tex), k === 'D' ? 0 : 1)) }))
-        : [{ label: '结果', value: uiText('输入大于零的细度') }],
-    [tex, yarnUnit, locale, englishReady],
+            .map(k => {
+              const converted = YARN_UNITS[k].fromTex(tex);
+              return { label: uiText(YARN_UNITS[k].label), value: Number.isFinite(converted) ? numValue(fmt(converted, k === 'D' ? 0 : 1)) : '—' };
+            })
+        : [{ label: '结果', value: uiText(yarnOverflow ? '数值超出计算范围' : '输入大于零的细度') }],
+    [tex, yarnOverflow, yarnUnit, locale, englishReady],
   );
   const fxRateNum = pick ? Number(pick.rate) : NaN;
   const fxConverted = fa !== null && Number.isFinite(fxRateNum) && fxRateNum > 0 ? fa * fxRateNum : NaN;
@@ -108,8 +115,8 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
     </div></Card>
     <Card className="mist-col-6"><CardHeader title={uiText("面料克重换算")} /><div className="mist-card-body">
       <FormGrid>
-        <Field label={uiText("克重 g/m²")}><TextInput type="number" min={0} value={gsm} onChange={e => { setGsm(e.target.value); const n = num(e.target.value); setOz(n === null ? '' : String(Math.round(n / GSM_PER_OZ_YD2 * 100) / 100)); }} /></Field>
-        <Field label={uiText("克重 oz/yd²")}><TextInput type="number" min={0} value={oz} onChange={e => { setOz(e.target.value); const n = num(e.target.value); setGsm(n === null ? '' : String(Math.round(n * GSM_PER_OZ_YD2 * 10) / 10)); }} /></Field>
+        <Field label={uiText("克重 g/m²")}><TextInput type="number" min={0} value={gsm} onChange={e => { setGsm(e.target.value); const n = num(e.target.value); const converted = n === null ? null : Math.round(n / GSM_PER_OZ_YD2 * 100) / 100; setOz(converted !== null && Number.isFinite(converted) ? String(converted) : ''); }} /></Field>
+        <Field label={uiText("克重 oz/yd²")}><TextInput type="number" min={0} value={oz} onChange={e => { setOz(e.target.value); const n = num(e.target.value); const converted = n === null ? null : Math.round(n * GSM_PER_OZ_YD2 * 10) / 10; setGsm(converted !== null && Number.isFinite(converted) ? String(converted) : ''); }} /></Field>
       </FormGrid>
       <div className="mist-calc-summary" data-cols="1"><SummaryBar items={weightSummary} /></div>
     </div></Card>

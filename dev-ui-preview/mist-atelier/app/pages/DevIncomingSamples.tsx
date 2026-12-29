@@ -55,14 +55,15 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
  const [receipt,setReceipt]=React.useState<ReceiptForm>({name:'',form:'',quantity:'',unit:'',size:'',color:'',location:'',contact:'',date:today(),note:''}),[parcel,setParcel]=React.useState<Parcel>(emptyParcel),itemKey=React.useRef(0);
  const scopeEpochRef=React.useRef(0),prevKeyRef=React.useRef(key),inFlightEpochRef=React.useRef<number|null>(null);
  const [initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null);
+ const hasPending=Boolean(workspace.pending||workspace.pendingCreate);
  const ownPending=workspace.pending?.kind==='command'&&workspace.pending.command?.type.startsWith('development.incoming.')&&(workspace.pending.command.payload as {devId?:string}).devId===dev.id;
- const dirty=Boolean(canWrite&&!ownPending&&mode&&initialSnapshot!==null&&incomingDraftSnapshot(mode,receipt,parcel)!==initialSnapshot);
+ const dirty=Boolean(canWrite&&!hasPending&&mode&&initialSnapshot!==null&&incomingDraftSnapshot(mode,receipt,parcel)!==initialSnapshot);
  const unsaved=useUnsavedGuard({dirty});
  const dirtyRef=React.useRef(dirty);
  const unsavedReleaseRef=React.useRef(unsaved.release),unsavedRestoreRef=React.useRef(unsaved.restore);
  React.useLayoutEffect(()=>{if(prevKeyRef.current!==key){prevKeyRef.current=key;scopeEpochRef.current+=1;}},[key]);
  React.useLayoutEffect(()=>{dirtyRef.current=dirty;unsavedReleaseRef.current=unsaved.release;unsavedRestoreRef.current=unsaved.restore;},[dirty,unsaved.release,unsaved.restore]);
- const records=developmentIncomingSamples(state,dev.id),chosen=records.find(s=>s.id===selected)||records[0],groups=developmentIncomingDispatches(state,dev.id),domain=developmentDomain(dev.values),locked=disabled||busy||workspace.saving||!!workspace.pending||workspace.loading||!!workspace.error;
+ const records=developmentIncomingSamples(state,dev.id),chosen=records.find(s=>s.id===selected)||records[0],groups=developmentIncomingDispatches(state,dev.id),domain=developmentDomain(dev.values),locked=disabled||busy||workspace.saving||hasPending||workspace.loading||!!workspace.error;
  const incomingPagination=useTablePagination(records.length,key,5);
  React.useEffect(()=>{if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);setBasis(null);setSelected('');setFailure('');setBusy(false);},[key]);
  React.useEffect(()=>{onEditingChange?.(!!mode);return()=>onEditingChange?.(false);},[mode,onEditingChange]);

@@ -50,7 +50,7 @@ export function ToProductDialog({ open, version, busy, writeLocked, failure, onC
 }) {
   const [form, setForm] = React.useState({ sku: '', name: '', supplierCode: '' });
   const submitLocked = busy || Boolean(writeLocked);
-  const dirty = open && (form.sku.trim() !== '' || form.name.trim() !== '' || form.supplierCode.trim() !== '');
+  const dirty = open && !writeLocked && (form.sku.trim() !== '' || form.name.trim() !== '' || form.supplierCode.trim() !== '');
   const unsaved = useUnsavedGuard({ dirty });
   const unsavedRestoreRef = React.useRef(unsaved.restore);
   unsavedRestoreRef.current = unsaved.restore;

@@ -163,7 +163,8 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
 }) {
     const locale = useInterfaceLanguage();
     const englishReady = isEnglishCatalogueLoaded();
-    const { state, workspace, run, saving, pending } = useMistWorkspace(), {route}=useNav();
+    const { state, workspace, run, saving, pending, pendingCreate } = useMistWorkspace(), {route}=useNav();
+    const hasPending = Boolean(pending || pendingCreate);
     const session = useMistSession();
     const stockOptions = workspace?.shipmentStockOptions || [];
     const baseline=React.useRef({state,workspaceId:workspace?.id,stockOptions});
@@ -424,7 +425,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
     const canWriteOrders = session.hasPermission('orders:write');
     const editorDirty = currentSnapshot !== initialSnapshotRef.current;
-    const unsaved = useUnsavedGuard({ dirty: canWriteOrders && editorDirty && !pending });
+    const unsaved = useUnsavedGuard({ dirty: canWriteOrders && editorDirty && !hasPending });
     const shippingPlanId = initialDraft?.shippingPlanId;
     const first = lines[0]?.source ? editorIndex.parsedSourceByValue.get(lines[0].source) : undefined;
     const termsFor = (orderId:string) => editorIndex.termsByOrderId.get(orderId);
@@ -492,7 +493,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             value:[contract.paymentNote,contract.preShipmentPercent == null ? '' : ui`出运前累计收款 ${contract.preShipmentPercent}%`].filter(Boolean).join(' · ') || uiText('未记录'),
         }] : [];
     });
-    const blocked = !state || busy || saving || !!pending || invalidSource;
+    const blocked = !state || busy || saving || hasPending || invalidSource;
     const canRequestOverShip = session.hasPermission('orders:write');
     // 新建出运时按所选来源订单（或冷加载后的订单上下文）统一拆分合同贸易术语与港口。
     const contractOrderId = !shipment ? (first?.orderId || (hasOrderContext ? sourceOrder?.id : '') || '') : '';
@@ -774,7 +775,8 @@ function PackingEditor({ shipment, onClose }: {
     onClose: () => void;
 }) {
     const presentedError=React.useContext(MistPresentedErrorContext);
-    const { state, workspace, run, saving, pending } = useMistWorkspace();
+    const { state, workspace, run, saving, pending, pendingCreate } = useMistWorkspace();
+    const hasPending = Boolean(pending || pendingCreate);
     const session = useMistSession();
     const canPack = session.hasPermission('shipments:write') && session.hasPermission('logistics:handle');
     const [packingBaseline]=React.useState(()=>({workspaceId:workspace?.id,basis:packingSourceBasis(state,shipment.id)}));
@@ -819,18 +821,18 @@ function PackingEditor({ shipment, onClose }: {
     const initialSnapshotRef = React.useRef<string | null>(null);
     if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
     const packingDirty = currentSnapshot !== initialSnapshotRef.current;
-    const unsaved = useUnsavedGuard({ dirty: packingDirty && !pending });
     const signed=!!state?.fulfillment.documents.some(d=>d.shipmentId===shipment.id&&d.status==='issued'&&['CI','PL'].includes(d.type));
     const declared=!!state?.fulfillment.customs.some(c=>c.shipmentId===shipment.id&&c.status!=='draft');
     const supplement=!!state&&canSupplementPacking(state,shipment);
     const fabricDetail=shipment.domain==='fabric'&&!!state&&shipment.lines.some(line=>!!packingFabricSpecification(state,line.lineId));
     const physicalLocked=signed||declared,detailsLocked=declared||(signed&&!supplement);
+    const unsaved = useUnsavedGuard({ dirty: canPack && !detailsLocked && !hasPending && packingDirty });
     const selectedRow=rows.find(row=>row.id===assortmentId),selectedSpec=selectedRow&&state?packingSpecification(state,selectedRow.lineId):undefined;
     const proposed=state?state.fulfillment.packing.filter(row=>row.shipmentId!==shipment.id).concat(rows.map(row=>({...row,shipmentId:shipment.id}))):[];
     const detailError=state?packingBreakdownBlocker(state,{...shipment,packingDetailVersion:2,...(fabricDetail?{packingColorVersion:1 as const}:{})},proposed):'';
     const update = (index: number, patch: Partial<typeof rows[number]>) => setRows(all => all.map((r, i) => i === index ? { ...r, ...patch } : r));
     const save=async()=>{
-        if(busy || saving || !!pending || detailsLocked || !!detailError || (supplement&&!supplementEvidence.trim()) || busyRef.current)return;
+        if(busy || saving || hasPending || detailsLocked || !!detailError || (supplement&&!supplementEvidence.trim()) || busyRef.current)return;
         if(!canPack){setFailure('没有编辑装箱的权限');return;}
         const hasBlankNum=rows.some(r=>(['quantity','netWeight','grossWeight','volume'] as const).some(key=>{const draft=numDrafts[`${r.id}:${key}`];return draft!==undefined&&draft.trim()==='';}));
         if(hasBlankNum){setFailure('请填写每行的数量、净重、毛重和体积');return;}
@@ -1005,7 +1007,7 @@ export function ShipmentsPage() {
   useInterfaceLanguage();
   isEnglishCatalogueLoaded();
   const presentedError = React.useContext(MistPresentedErrorContext);
-  const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor(), toast = useToast();
+  const { state, workspace, run, error, refresh, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor(), toast = useToast();
   const filePreview = useFilePreview();
   const curWorkspaceId = workspace?.id ?? '';
   const curUserId = session.user?.id ?? '';
@@ -1107,7 +1109,7 @@ export function ShipmentsPage() {
   React.useEffect(() => {
     if (route.customerId && !route.section?.startsWith('order:')) setCustomerFilter(route.customerId);
   }, [route.customerId, route.section]);
-  const day = today(), locked = saving || !!pending;
+  const day = today(), locked = saving || !!pending || !!pendingCreate;
   const shipmentIndex = React.useMemo(() => {
     const orderById = new Map<string, MistState['orders'][number]>();
     const orderLineById = new Map<string, MistState['orderLines'][number]>();

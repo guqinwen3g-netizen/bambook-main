@@ -61,7 +61,8 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const canWrite = !!session?.hasPermission('products:write');
   const canOpenInvoices = !session?.canAccessView || session.canAccessView(View.Invoices);
-  const dirty = canWrite && !!action && (uploading || (initialSnapshot !== null && billingDraftSnapshot(action, form, fileIds) !== initialSnapshot));
+  const hasPending = !!pending || !!ws?.pending || !!ws?.pendingCreate;
+  const dirty = canWrite && !hasPending && !!action && (uploading || (initialSnapshot !== null && billingDraftSnapshot(action, form, fileIds) !== initialSnapshot));
   const unsaved = useUnsavedGuard({ dirty });
   const dirtyRef = React.useRef(dirty);
   const unsavedReleaseRef = React.useRef(unsaved.release);
@@ -152,7 +153,6 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
       }
     }
   }, [workspaceScopeKey, scopeKey, workspaceRevision, fileIds, dirty, unsaved.release, unsaved.restore]);
-  const hasPending = !!pending || !!ws?.pending;
   const inFlight = !!disabled || busy || uploading;
   const blocked = inFlight || hasPending;
   React.useEffect(() => {
@@ -285,12 +285,12 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
     <Dialog open={!!action} title={uiText(title)} onClose={requestClose} footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(hasPending ? '关闭' : '取消')}</Button><Button variant="primary" disabled={blocked || !valid || !canWrite} loading={busy} onClick={() => void submit()}>{uiText(action === 'invoice' ? '确认开票' : action === 'withdraw' ? '确认撤回' : action === 'void' ? '确认作废' : '保存')}</Button></>}>
       {failure && <Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(failure)}</Banner>}
       <FormGrid>
-        {action === 'making' && <Field label={uiText('实物')} required><Select aria-label={uiText('实物')} value={form.sampleId} disabled={!canWrite || inFlight} options={unrecorded.map(row => ({ value: row.id, label: `${row.form} ${row.code}`, preserveLabel: true }))} onChange={e => update('sampleId', e.target.value)} /></Field>}
-        {(action === 'charge' || action === 'expense') && <><Field label={uiText('范围')}><Select aria-label={uiText('范围')} value={form.version} disabled={!canWrite || inFlight} options={versionOptions} onChange={e => update('version', e.target.value)} /></Field><Field label={uiText(action === 'charge' ? '收费内容' : '费用说明')} required><TextInput aria-label={uiText(action === 'charge' ? '收费内容' : '费用说明')} value={form.description} disabled={!canWrite || inFlight} onChange={e => update('description', e.target.value)} /></Field></>}
-        {(action === 'making' || action === 'expense' || action === 'charge') && <><Field label={uiText('金额')} required><TextInput aria-label={uiText('金额')} inputMode="decimal" value={form.amount} disabled={!canWrite || inFlight} onChange={e => update('amount', e.target.value)} /></Field><Field label={uiText('币种')} required><OptionInput ariaLabel="币种" strict options={CURRENCIES} value={form.currency} disabled={!canWrite || inFlight} onChange={value => update('currency', value)} /></Field></>}
-        {(action === 'charge' || action === 'withdraw' || action === 'void') && <Field label={uiText(action === 'charge' ? '收费约定依据' : action === 'void' ? '作废原因' : '撤回原因')} required full><TextArea aria-label={uiText(action === 'charge' ? '收费约定依据' : action === 'void' ? '作废原因' : '撤回原因')} value={form.evidence} disabled={!canWrite || inFlight} onChange={e => update('evidence', e.target.value)} /></Field>}
-        {action === 'invoice' && <><Field label={uiText('发票编号')} required><TextInput aria-label={uiText('发票编号')} value={form.number} disabled={!canWrite || inFlight} onChange={e => update('number', e.target.value)} /></Field><Field label={uiText('到期日')} required><TextInput aria-label={uiText('到期日')} type="date" value={form.date} disabled={!canWrite || inFlight} onChange={e => update('date', e.target.value)} /></Field>{mixed && <Banner tone="warn" title={uiText('不同币种须分别开票')} />}<Field label={uiText('发票原件')} required full><DraftFiles ids={fileIds} onChange={handleInvoiceFilesChange} onBusyChange={setUploading} disabled={blocked || !canWrite} hint="上传开发发票" /></Field></>}
-        {action === 'expense' && <Field label={uiText('费用日期')} required><TextInput aria-label={uiText('费用日期')} type="date" value={form.date} disabled={!canWrite || inFlight} onChange={e => update('date', e.target.value)} /></Field>}
+        {action === 'making' && <Field label={uiText('实物')} required><Select aria-label={uiText('实物')} value={form.sampleId} disabled={!canWrite || blocked} options={unrecorded.map(row => ({ value: row.id, label: `${row.form} ${row.code}`, preserveLabel: true }))} onChange={e => update('sampleId', e.target.value)} /></Field>}
+        {(action === 'charge' || action === 'expense') && <><Field label={uiText('范围')}><Select aria-label={uiText('范围')} value={form.version} disabled={!canWrite || blocked} options={versionOptions} onChange={e => update('version', e.target.value)} /></Field><Field label={uiText(action === 'charge' ? '收费内容' : '费用说明')} required><TextInput aria-label={uiText(action === 'charge' ? '收费内容' : '费用说明')} value={form.description} disabled={!canWrite || blocked} onChange={e => update('description', e.target.value)} /></Field></>}
+        {(action === 'making' || action === 'expense' || action === 'charge') && <><Field label={uiText('金额')} required><TextInput aria-label={uiText('金额')} inputMode="decimal" value={form.amount} disabled={!canWrite || blocked} onChange={e => update('amount', e.target.value)} /></Field><Field label={uiText('币种')} required><OptionInput ariaLabel="币种" strict options={CURRENCIES} value={form.currency} disabled={!canWrite || blocked} onChange={value => update('currency', value)} /></Field></>}
+        {(action === 'charge' || action === 'withdraw' || action === 'void') && <Field label={uiText(action === 'charge' ? '收费约定依据' : action === 'void' ? '作废原因' : '撤回原因')} required full><TextArea aria-label={uiText(action === 'charge' ? '收费约定依据' : action === 'void' ? '作废原因' : '撤回原因')} value={form.evidence} disabled={!canWrite || blocked} onChange={e => update('evidence', e.target.value)} /></Field>}
+        {action === 'invoice' && <><Field label={uiText('发票编号')} required><TextInput aria-label={uiText('发票编号')} value={form.number} disabled={!canWrite || blocked} onChange={e => update('number', e.target.value)} /></Field><Field label={uiText('到期日')} required><TextInput aria-label={uiText('到期日')} type="date" value={form.date} disabled={!canWrite || blocked} onChange={e => update('date', e.target.value)} /></Field>{mixed && <Banner tone="warn" title={uiText('不同币种须分别开票')} />}<Field label={uiText('发票原件')} required full><DraftFiles ids={fileIds} onChange={handleInvoiceFilesChange} onBusyChange={setUploading} disabled={blocked || !canWrite} hint="上传开发发票" /></Field></>}
+        {action === 'expense' && <Field label={uiText('费用日期')} required><TextInput aria-label={uiText('费用日期')} type="date" value={form.date} disabled={!canWrite || blocked} onChange={e => update('date', e.target.value)} /></Field>}
       </FormGrid>
     </Dialog>
     {unsaved.dialog}

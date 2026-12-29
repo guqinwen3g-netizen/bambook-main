@@ -44,14 +44,15 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
  const [mode,setMode]=React.useState<Mode|null>(null),[selected,setSelected]=React.useState(''),[form,setForm]=React.useState<Form>(blank),[basis,setBasis]=React.useState<{state:MistState;access:DevelopmentReferenceAccess;revision:number}|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');const count=React.useRef(0);
  const scopeEpochRef=React.useRef(0),prevKeyRef=React.useRef(key),inFlightEpochRef=React.useRef<number|null>(null);
  const [initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null);
+ const hasPending=Boolean(w.pending||w.pendingCreate);
  const devPending=w.pending?.kind==='command'&&w.pending.command?.type.startsWith('development.reference.')&&(w.pending.command.payload as {devId?:string})?.devId===dev.id;
- const dirty=Boolean(canWrite&&!devPending&&mode&&initialSnapshot!==null&&referenceDraftSnapshot(mode,form)!==initialSnapshot);
+ const dirty=Boolean(canWrite&&!hasPending&&mode&&initialSnapshot!==null&&referenceDraftSnapshot(mode,form)!==initialSnapshot);
  const unsaved=useUnsavedGuard({dirty});
  const dirtyRef=React.useRef(dirty);
  const unsavedReleaseRef=React.useRef(unsaved.release),unsavedRestoreRef=React.useRef(unsaved.restore);
  React.useLayoutEffect(()=>{if(prevKeyRef.current!==key){prevKeyRef.current=key;scopeEpochRef.current+=1;}},[key]);
  React.useLayoutEffect(()=>{dirtyRef.current=dirty;unsavedReleaseRef.current=unsaved.release;unsavedRestoreRef.current=unsaved.restore;},[dirty,unsaved.release,unsaved.restore]);
- const entries=access?.referencesByDev[dev.id]||[],refs=dev.sampleReferences||[],chosen=entries.find(e=>e.referenceId===selected)||entries.find(e=>!e.withdrawn)||entries[0],ref=refs.find(r=>r.id===chosen?.referenceId),sample=ref&&state.fulfillment.samples.find(s=>s.id===ref.sampleId),locked=disabled||busy||w.loading||w.saving||!!w.pending||!!w.error;
+ const entries=access?.referencesByDev[dev.id]||[],refs=dev.sampleReferences||[],chosen=entries.find(e=>e.referenceId===selected)||entries.find(e=>!e.withdrawn)||entries[0],ref=refs.find(r=>r.id===chosen?.referenceId),sample=ref&&state.fulfillment.samples.find(s=>s.id===ref.sampleId),locked=disabled||busy||w.loading||w.saving||hasPending||!!w.error;
  React.useEffect(()=>{if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);setBasis(null);setBusy(false);setFailure('');},[key]);
  React.useEffect(()=>{if(!canRead&&!busy&&!w.saving&&!devPending&&inFlightEpochRef.current!==scopeEpochRef.current){if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);}},[canRead,busy,w.saving,devPending]);
  React.useEffect(()=>{onEditingChange?.(!!mode);return()=>onEditingChange?.(false);},[mode,onEditingChange]);

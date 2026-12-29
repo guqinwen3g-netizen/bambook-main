@@ -348,16 +348,17 @@ export function ApprovalsPage() {
     : r.queueRole === 'overdue_escalated' ? <Pill tone="warn">{uiText('超 24h 提级')}</Pill>
     : r.queueRole === 'higher_standby' ? <Pill tone="neutral">{uiText('可主动审批')}</Pill>
     : null;
+  const statusMeta = (status: string) => STATUS[status as Row['status']] ?? { label: status || '未知状态', tone: 'neutral' as const };
   const columns: Column<Row>[] = [
     { key: 'title', header: '事项', width: 'minmax(220px,2fr)', render: r => <div data-approval-title><ObjectCell name={localizedPageTitle(r.title)} meta={r.roundNumber === undefined ? uiText(APPROVAL_KIND_LABEL[r.kind])
       : <>{uiText(APPROVAL_KIND_LABEL[r.kind])} · {reviewRoundLabel(r.roundNumber)}</>} /></div> },
     { key: 'requester', header: '发起人', width: '110px', hideOnMobile: true, preserveCell: true, render: r => requester(r) },
     { key: 'at', header: '提交', width: '110px', hideOnMobile: true, render: r => <span className="mist-num">{day(r.submittedAt)}</span> },
-    { key: 'status', header: '状态', width: '120px', render: r => <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}><Pill tone={STATUS[r.status].tone}>{uiText(STATUS[r.status].label)}</Pill>{queuePill(r)}</div> },
+    { key: 'status', header: '状态', width: '120px', render: r => <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}><Pill tone={statusMeta(r.status).tone}>{uiText(statusMeta(r.status).label)}</Pill>{queuePill(r)}</div> },
   ];
   const unavailableEvidence = selected ? [...new Set(selected.fileIds || [])].filter(id => !selected.files?.some(file => file.id === id)).length : 0;
   const detail = selected ? <DetailBody data-approval={selected.id} heading={<h2 className="mist-h2">{localizedPageTitle(selected.title)}</h2>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATUS[selected.status].tone}>{uiText(STATUS[selected.status].label)}</Pill><Pill tone="neutral">{uiText(APPROVAL_KIND_LABEL[selected.kind])}</Pill>{queuePill(selected)}</div>
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={statusMeta(selected.status).tone}>{uiText(statusMeta(selected.status).label)}</Pill><Pill tone="neutral">{uiText(APPROVAL_KIND_LABEL[selected.kind])}</Pill>{queuePill(selected)}</div>
     {selected.escalation && <Banner variant="status" tone="accent" preserveTitle title={ui`已由 ${selected.escalation.escalatedByName} 提级上报`}>{selected.escalation.reason} · {when(selected.escalation.escalatedAt)}</Banner>}
     {selected.status === 'pending' && selected.queueRole === 'overdue_escalated' && !selected.escalation && <Banner variant="status" tone="warn" title={uiText('超过 24 小时未处理，已自动提级')}>{uiText('原直管审批人与上级均可立即处理。')}</Banner>}
     <Facts items={[{ label: '发起人', value: requester(selected) }, { label: '提交时间', value: day(selected.submittedAt) }, ...(selected.roundNumber === undefined ? [] : [{ label: '审批轮次', value: reviewRoundLabel(selected.roundNumber) }]), { label: selected.kind==='order'&&selected.id.startsWith('order:')?'提交时审批人':'审批人', value: selected.reviewerIds.includes(me) ? (selected.reviewerIds.length > 1 ? ui`我及另外 ${selected.reviewerIds.length - 1} 人` : uiText('我')) : ui`${selected.reviewerIds.length} 人` }]} />
@@ -370,11 +371,11 @@ export function ApprovalsPage() {
     {selected.status === 'pending' && signatureItems.length > 0 && <DetailBlock title={uiText('已归档前置签字')}><div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>{signatureItems.map(item => <img key={item.fileId} className="mist-signature-archive" src={item.url} alt={uiText('批准签字')} data-approval-signature />)}</div></DetailBlock>}
     {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '已批准' : '已退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? [{ label: '意见', value: selected.decision.note, ...(isStackedDetailValue(selected.decision.note) ? { stacked: true } : {}) }] : []), ...(signatureItems.length ? [{ label: '签字', value: <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>{signatureItems.map(item => <img key={item.fileId} className="mist-signature-archive" src={item.url} alt={uiText('批准签字')} data-approval-signature />)}</div> }] : [])]} /></DetailBlock>}
     {(!!selected.files?.length || unavailableEvidence > 0) && <DetailBlock title={uiText("随附依据")}>{unavailableEvidence > 0 && <Pill tone="neutral">{ui`${unavailableEvidence}份附件不可读`}</Pill>}{selected.files?.map(f => <div className="mist-row" key={f.id}><Button size="sm" icon={Paperclip} onClick={() => void reviews.download(selected, f)}>{f.name}</Button></div>)}</DetailBlock>}
-    {selected.status === 'pending' && !decideReason && <Field label={uiText("审批意见")} required group>
+    {selected.status === 'pending' && (!decideReason || !escalateReason) && <Field label={uiText(decideReason ? '提级说明' : '审批意见')} required group>
       <TextArea
-        aria-label={uiText("审批意见")}
+        aria-label={uiText(decideReason ? '提级说明' : '审批意见')}
         rows={3}
-        maxLength={4000}
+        maxLength={decideReason ? 2000 : 4000}
         value={note}
         disabled={reviews.busy}
         onChange={e => { setNote(e.target.value); if (local) setLocal(''); }}
@@ -385,11 +386,11 @@ export function ApprovalsPage() {
           }
         }}
       />
-      <div className="mist-row" data-approval-quick-notes style={{ flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+      {!decideReason && <div className="mist-row" data-approval-quick-notes style={{ flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
         {approvalQuickNotes(selected).map(phrase => (
           <Button key={phrase} size="sm" disabled={reviews.busy} onClick={() => { setNote(uiText(phrase)); if (local) setLocal(''); }}>{uiText(phrase)}</Button>
         ))}
-      </div>
+      </div>}
     </Field>}
     {selected.status === 'pending' && !decideReason && selected.signatureRequired && <Field label={uiText("批准签字")} required group><div data-ai-guide="approvals.signature" data-ai-guide-label={uiText("批准签字")}><SignaturePad key={`${selectedResetKey}|${signKey}`} ariaLabel="批准签字" disabled={reviews.busy} onChange={next => { setSignature(next); if (local) setLocal(''); }} /></div></Field>}
     {local && <Banner variant="notice" tone="bad" title={uiText("还不能保存决定")}>{local}</Banner>}
@@ -420,7 +421,7 @@ export function ApprovalsPage() {
                 variant="primary"
                 data-ai-guide="approvals.agent-batch"
                 data-ai-guide-label={uiText('批量确认所选草稿')}
-                disabled={!selectedBatchProposals.length || !!workspace.saving || !!workspace.pending}
+                disabled={!selectedBatchProposals.length || !!workspace.saving || !!workspace.pending || !!workspace.pendingCreate}
                 onClick={() => setBatchOpen(true)}
               >
                 {ui`批量确认所选草稿 (${selectedBatchProposals.length})`}
@@ -477,7 +478,7 @@ export function ApprovalsPage() {
         open={batchOpen}
         proposals={selectedBatchProposals}
         state={state}
-        busy={!!workspace.saving || !!workspace.pending}
+        busy={!!workspace.saving || !!workspace.pending || !!workspace.pendingCreate}
         onClose={() => setBatchOpen(false)}
         run={(command, options) => workspace.run(command, options)}
         getRevision={() => revisionRef.current}
@@ -499,7 +500,7 @@ export function ApprovalsPage() {
         } : undefined}
       />
     )}
-    <Tabs<ApprovalTab> value={tab} onChange={next => { if (next === tab) return; approvalUnsaved.guard(() => { setDrawer(false); go('approvals', undefined, { section: next }); }); }} options={[
+    <Tabs<ApprovalTab> value={tab} onChange={next => { if (next === tab) return; approvalUnsaved.guard(() => { setNote(''); setSignature(null); setSignKey(k => k + 1); setLocal(''); setDrawer(false); go('approvals', undefined, { section: next }); }); }} options={[
       { value: 'mine', label: '待我审批', count: ready ? counts.mine : undefined, guideKey: 'approvals.tab.mine', guideLabel: uiText('待我审批') },
       ...((ready && counts.standby) || tab === 'standby' ? [{ value: 'standby' as const, label: '下级待审', count: ready ? counts.standby : undefined, guideKey: 'approvals.tab.standby', guideLabel: uiText('下级待审') }] : []),
       { value: 'sent', label: '我发起的', count: ready ? counts.sent : undefined },
@@ -513,7 +514,7 @@ export function ApprovalsPage() {
           <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单号、供应商、客户或公司")} />
           {(query.trim().length > 0 || kind !== 'all') && <Button size="sm" variant="quiet" onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button>}
         </Toolbar>
-        <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} preserveDrawerTitle={!!selected} onDrawerClose={() => approvalUnsaved.guard(() => setDrawer(false))} detail={detail}
+        <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} preserveDrawerTitle={!!selected} onDrawerClose={() => approvalUnsaved.guard(() => { setNote(''); setSignature(null); setSignKey(k => k + 1); setLocal(''); setDrawer(false); })} detail={detail}
           list={<Card className="mist-approvals-list"><DataTable ariaLabel={uiText("审批事项")} rows={pagedShown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}
             empty={<EmptyState title={uiText(inTab.length ? '没有符合条件的审批' : tab === 'mine' ? '没有待你审批的事项' : tab === 'standby' ? '没有下级待审事项' : tab === 'sent' ? '你还没有发起审批' : tab === 'done' ? '暂无已处理的审批' : '没有其他待审事项')} action={inTab.length ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : undefined} />}
             footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>} />

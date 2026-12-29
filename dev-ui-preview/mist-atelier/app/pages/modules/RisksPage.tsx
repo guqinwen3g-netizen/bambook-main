@@ -27,6 +27,7 @@ type LedgerFilter = 'open' | 'escalated' | 'closed' | 'all';
 type TypeFilter = 'all' | RiskType;
 export const RISK_TYPE_LABEL: Record<RiskType, string> = { credit: '信用', compliance: '合规', quality: '质量', delivery: '交期', other: '其他' };
 const LEVEL: Record<RiskRecord['level'], { label: string; tone: Tone }> = { critical: { label: '严重', tone: 'bad' }, warning: { label: '警告', tone: 'warn' }, info: { label: '提示', tone: 'neutral' } };
+const riskLevelMeta = (level: string): { label: string; tone: Tone } => LEVEL[level as RiskRecord['level']] ?? { label: level || '未知等级', tone: 'neutral' };
 const STATE_TONE: Record<RiskRecord['state'], Tone> = { Open: 'warn', Acknowledged: 'accent', InProgress: 'accent', Escalated: 'warn', Resolved: 'ok' };
 const SOURCE_LABEL: Record<RiskSourceKind, string> = { order: '订单', invoice: '发票', customer: '客户', supplier: '供应商', production: '生产分支', relation: '组织' };
 const levelRank = { critical: 0, warning: 1, info: 2 } as const;
@@ -201,17 +202,18 @@ export function RisksPage() {
   const withdrawSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => { const e = pendingEscalation(r)!; const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id, withdrawOnly: true }; return { guard, title: '撤回申请', submitLabel: '撤回', description: r.title, preserveDescription: true, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '撤回原因', type: 'textarea' }], submit: v => runWithLock({ type: 'platform.risk.withdraw', payload: { id: r.id, escalationId: e.id, reason: String(v.reason ?? '') } }, snap, guard) }; };
   const closeSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return { guard, title: '关闭风险', submitLabel: '确认关闭', description: r.title, preserveDescription: true, initialValues: { resolution: '' }, fields: [{ key: 'resolution', label: '关闭依据', type: 'textarea', required: true }], submit: v => runWithLock({ type: 'platform.risk.transition', payload: { id: r.id, state: 'Resolved', resolution: String(v.resolution ?? '') } }, snap, guard) }; };
 
+  const levelMeta = riskLevelMeta;
   const signalCols: Column<RiskSignal>[] = [
     { key: 'title', header: '预警', width: 'minmax(220px,1.6fr)', render: s => <ObjectCell name={s.title} meta={`${uiText(SOURCE_LABEL[s.source.kind])} · ${s.source.label}`} /> },
     { key: 'type', header: '类型', width: '64px', render: s => <Pill>{uiText(RISK_TYPE_LABEL[s.type])}</Pill> },
-    { key: 'level', header: '等级', width: '64px', render: s => <Pill tone={LEVEL[s.level].tone}>{uiText(LEVEL[s.level].label)}</Pill> },
+    { key: 'level', header: '等级', width: '64px', render: s => { const lm = levelMeta(s.level); return <Pill tone={lm.tone}>{uiText(lm.label)}</Pill>; } },
     { key: 'risk', header: '处理', width: 'minmax(96px,0.7fr)', hideOnMobile: true, render: s => { const r = openByKey.get(s.key); return r ? <span className="mist-col" style={{ gap: 2 }}><span>{r.owner}</span><small className="mist-muted">{uiText(RISK_STATE_LABEL[r.state])}</small></span> : <span className="mist-tone-warn">{uiText("未登记")}</span>; } },
   ];
   const ledgerCols: Column<RiskRecord>[] = [
     { key: 'title', header: '风险', width: 'minmax(220px,1.6fr)', render: r => { const src = riskSource(state, r); return <ObjectCell name={r.title} meta={src ? `${uiText(SOURCE_LABEL[src.kind])} · ${src.label}` : uiText('来源未记录')} />; } },
     { key: 'type', header: '类型', width: '64px', render: r => <Pill>{uiText(RISK_TYPE_LABEL[riskType(r)])}</Pill> },
     { key: 'owner', header: '负责人', width: '84px', hideOnMobile: true, render: r => <span>{r.owner}</span> },
-    { key: 'state', header: '状态', width: 'minmax(96px,0.7fr)', render: r => { const late = r.state !== 'Resolved' && r.planDue && r.planDue < day, lv = riskEffectiveLevel(state, r, day); return <span className="mist-col" style={{ gap: 4 }}><span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{uiText(r.disposition === 'waived' ? '已豁免' : RISK_STATE_LABEL[r.state])}</Pill><Pill tone={LEVEL[lv].tone}>{uiText(LEVEL[lv].label)}</Pill></span>{late && <small className="mist-tone-warn">{uiText("方案逾期 · ")}<span className="mist-num">{r.planDue}</span></small>}</span>; } },
+    { key: 'state', header: '状态', width: 'minmax(96px,0.7fr)', render: r => { const late = r.state !== 'Resolved' && r.planDue && r.planDue < day, lv = riskEffectiveLevel(state, r, day), lm = levelMeta(lv); return <span className="mist-col" style={{ gap: 4 }}><span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{uiText(r.disposition === 'waived' ? '已豁免' : RISK_STATE_LABEL[r.state])}</Pill><Pill tone={lm.tone}>{uiText(lm.label)}</Pill></span>{late && <small className="mist-tone-warn">{uiText("方案逾期 · ")}<span className="mist-num">{r.planDue}</span></small>}</span>; } },
   ];
 
   const selSignal = tab === 'signals' ? signals.find(s => s.key === picked) : undefined, selRisk = tab === 'ledger' ? risks.find(r => r.id === picked) : undefined;
@@ -223,20 +225,20 @@ export function RisksPage() {
       onAck={() => setDialog(ackSpec(selRisk, lock.capture()))} onPlan={() => setDialog(planSpec(selRisk, lock.capture()))} onEscalate={a => setDialog(escalateSpec(selRisk, a, lock.capture()))} onWithdraw={() => setDialog(withdrawSpec(selRisk, lock.capture()))} onClose={() => setDialog(closeSpec(selRisk, lock.capture()))} onSource={(k, id) => openRiskSource(go, k, id)} canSource={canOpenSource} onApprovals={canOpenMistView('approvals', { canAccessView: session.canAccessView ?? (() => true), platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission }, false) ? () => go('approvals') : undefined} onShipment={canShipments ? (id => go('shipments', id || undefined)) : undefined} /> : null;
   const placeholder = <EmptyState icon={tab === 'signals' ? ShieldAlert : ShieldCheck} title={uiText(tab === 'signals' ? '预警详情' : '风险详情')} description={uiText(tab === 'signals' ? '选择一条预警，查看依据与原记录；需要统筹处理时登记为风险。' : '选择一条风险，查看处置进度、升级审批与关闭依据。')} />;
   const exportRows = () => tab === 'signals'
-    ? downloadModuleCsv('风险预警.csv', ['预警', '类型', '等级', '来源', '依据', '登记状态'], signalRows.map(s => [s.title, RISK_TYPE_LABEL[s.type], LEVEL[s.level].label, `${SOURCE_LABEL[s.source.kind]} ${s.source.label}`, s.basis, openByKey.get(s.key) ? RISK_STATE_LABEL[openByKey.get(s.key)!.state] : '未登记']))
-    : downloadModuleCsv('风险台账.csv', ['风险', '类型', '等级', '来源', '负责人', '状态', '依据', '处置方案', '计划完成日', '审批申请', '关闭依据', '登记时间', '关闭时间'], ledgerRows.map(r => { const src = riskSource(state, r); return [r.title, RISK_TYPE_LABEL[riskType(r)], LEVEL[r.level].label, src ? `${SOURCE_LABEL[src.kind]} ${src.label}` : '', r.owner, RISK_STATE_LABEL[r.state], r.basis, r.plan || '', r.planDue || '', (r.escalations || []).map(e => `${RISK_ACTION_LABEL[e.action || 'authorize']}:${e.decidedBy || e.approver}:${DECISION_LABEL[e.decision]}`).join('; '), r.resolution, r.createdAt, r.closedAt || '']; }));
+    ? downloadModuleCsv('风险预警.csv', ['预警', '类型', '等级', '来源', '依据', '登记状态'], signalRows.map(s => [s.title, RISK_TYPE_LABEL[s.type], levelMeta(s.level).label, `${SOURCE_LABEL[s.source.kind]} ${s.source.label}`, s.basis, openByKey.get(s.key) ? RISK_STATE_LABEL[openByKey.get(s.key)!.state] : '未登记']))
+    : downloadModuleCsv('风险台账.csv', ['风险', '类型', '等级', '来源', '负责人', '状态', '依据', '处置方案', '计划完成日', '审批申请', '关闭依据', '登记时间', '关闭时间'], ledgerRows.map(r => { const src = riskSource(state, r); return [r.title, RISK_TYPE_LABEL[riskType(r)], levelMeta(r.level).label, src ? `${SOURCE_LABEL[src.kind]} ${src.label}` : '', r.owner, RISK_STATE_LABEL[r.state], r.basis, r.plan || '', r.planDue || '', (r.escalations || []).map(e => `${RISK_ACTION_LABEL[e.action || 'authorize']}:${e.decidedBy || e.approver}:${DECISION_LABEL[e.decision]}`).join('; '), r.resolution, r.createdAt, r.closedAt || '']; }));
 
   const summary = selSignal ? <PreviewSummary openLabel="打开预警详情" onOpen={() => full.open(selSignal.key)} data={{
-      status: <Pill tone={LEVEL[selSignal.level].tone}>{uiText(LEVEL[selSignal.level].label)}</Pill>, title: selSignal.title, description: selSignal.basis,
+      status: <Pill tone={levelMeta(selSignal.level).tone}>{uiText(levelMeta(selSignal.level).label)}</Pill>, title: selSignal.title, description: selSignal.basis,
       facts: [
         { label: '类型', value: uiText(RISK_TYPE_LABEL[selSignal.type]) }, { label: '来源', value: `${uiText(SOURCE_LABEL[selSignal.source.kind])} · ${selSignal.source.label}` },
         { label: '登记状态', value: openByKey.get(selSignal.key) ? `${uiText(RISK_STATE_LABEL[openByKey.get(selSignal.key)!.state])} · ${openByKey.get(selSignal.key)!.owner}` : uiText('未登记') },
       ] }} />
-    : selRisk ? (() => { const src = riskSource(state, selRisk), lv = riskEffectiveLevel(state, selRisk, day), e = pendingEscalation(selRisk), late = selRisk.state !== 'Resolved' && selRisk.planDue && selRisk.planDue < day;
+    : selRisk ? (() => { const src = riskSource(state, selRisk), lv = riskEffectiveLevel(state, selRisk, day), lm = levelMeta(lv), e = pendingEscalation(selRisk), late = selRisk.state !== 'Resolved' && selRisk.planDue && selRisk.planDue < day;
       return <PreviewSummary openLabel="打开风险详情" onOpen={() => full.open(selRisk.id)} data={{
-        status: <Pill tone={selRisk.state === 'Resolved' ? 'ok' : LEVEL[lv].tone}>{uiText(RISK_STATE_LABEL[selRisk.state])}</Pill>, title: selRisk.title, description: selRisk.basis,
+        status: <Pill tone={selRisk.state === 'Resolved' ? 'ok' : lm.tone}>{uiText(RISK_STATE_LABEL[selRisk.state])}</Pill>, title: selRisk.title, description: selRisk.basis,
         facts: [
-          { label: '等级', value: uiText(LEVEL[lv].label) }, { label: '类型', value: uiText(RISK_TYPE_LABEL[riskType(selRisk)]) }, { label: '负责人', value: selRisk.owner || uiText('未指定') },
+          { label: '等级', value: uiText(lm.label) }, { label: '类型', value: uiText(RISK_TYPE_LABEL[riskType(selRisk)]) }, { label: '负责人', value: selRisk.owner || uiText('未指定') },
           { label: '来源', value: src ? `${uiText(SOURCE_LABEL[src.kind])} · ${src.label}` : uiText('来源未记录') },
           { label: '计划完成', value: selRisk.planDue ? (late ? <span className="mist-tone-bad"><span className="mist-num">{selRisk.planDue}</span>{uiText(" · 已逾期")}</span> : <span className="mist-num">{selRisk.planDue}</span>) : uiText('未制定方案') },
           ...(e ? [{ label: '审批中', value: uiText(RISK_ACTION_LABEL[e.action || 'authorize']) }] : []),
@@ -272,8 +274,9 @@ export function RisksPage() {
 }
 
 function SignalDetail({ s, risk, registerReason, locked, onRegister, onOpenRisk, onSource }: { s: RiskSignal; risk?: RiskRecord; registerReason: string | false; locked: boolean; onRegister: () => void; onOpenRisk: (id: string) => void; onSource?: () => void }) {
+  const lm = riskLevelMeta(s.level);
   return <DetailBody data-signal-detail={s.key} heading={<div><span className="mist-muted">{ui`${uiText(RISK_TYPE_LABEL[s.type])}预警`} · {uiText(SOURCE_LABEL[s.source.kind])}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{s.title}</div></div>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={LEVEL[s.level].tone}>{uiText(LEVEL[s.level].label)}</Pill><Pill>{uiText(RISK_TYPE_LABEL[s.type])}</Pill>{risk ? <Pill tone={STATE_TONE[risk.state]}>{uiText("已登记 · ")}{uiText(RISK_STATE_LABEL[risk.state])}</Pill> : <Pill tone="warn">{uiText("未登记")}</Pill>}</div>
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={lm.tone}>{uiText(lm.label)}</Pill><Pill>{uiText(RISK_TYPE_LABEL[s.type])}</Pill>{risk ? <Pill tone={STATE_TONE[risk.state]}>{uiText("已登记 · ")}{uiText(RISK_STATE_LABEL[risk.state])}</Pill> : <Pill tone="warn">{uiText("未登记")}</Pill>}</div>
     <DetailBlock title={uiText("依据")}><p className="mist-sub">{s.basis}</p></DetailBlock>
     <Facts items={[{ label: '来源', value: `${uiText(SOURCE_LABEL[s.source.kind])} · ${s.source.label}` }, { label: '起始', value: <span className="mist-num">{s.since}</span> }]} />
     <ActionBar busy={locked} actions={[
@@ -303,8 +306,8 @@ function RiskDetail({ r, state, day, me, meId, locked, writeReason, onAck, onPla
   ];
   const stepReason = writeReason || (r.state !== 'InProgress' ? '先制定处置方案' : false);
   return <DetailBody data-risk-detail={r.id} heading={<div><span className="mist-muted">{uiText(RISK_TYPE_LABEL[riskType(r)])} · {src ? `${uiText(SOURCE_LABEL[src.kind])} ${src.label}` : uiText('来源未记录')}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.title}</div></div>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{uiText(r.disposition === 'waived' ? '已豁免' : RISK_STATE_LABEL[r.state])}</Pill><Pill tone={LEVEL[level].tone}>{uiText(LEVEL[level].label)}{uiText(high && !done ? ' · 高风险' : '')}</Pill><Pill>{uiText("负责人 ")}{r.owner}</Pill>{r.release && !done && <Pill tone="warn">{uiText(r.release.shipmentId ? `带风险放行已用于 ${r.release.shipmentCode || '一票出运'}` : '已获准带风险放行（可放行一票）')}</Pill>}</div>
-    {raised && !done && <p className="mist-note">{uiText("登记时为")}{uiText(LEVEL[r.level].label)}{uiText("，来源预警当前已升为")}{uiText(LEVEL[level].label)}{uiText("，按当前等级处理。")}</p>}
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{uiText(r.disposition === 'waived' ? '已豁免' : RISK_STATE_LABEL[r.state])}</Pill><Pill tone={riskLevelMeta(level).tone}>{uiText(riskLevelMeta(level).label)}{uiText(high && !done ? ' · 高风险' : '')}</Pill><Pill>{uiText("负责人 ")}{r.owner}</Pill>{r.release && !done && <Pill tone="warn">{uiText(r.release.shipmentId ? `带风险放行已用于 ${r.release.shipmentCode || '一票出运'}` : '已获准带风险放行（可放行一票）')}</Pill>}</div>
+    {raised && !done && <p className="mist-note">{uiText("登记时为")}{uiText(riskLevelMeta(r.level).label)}{uiText("，来源预警当前已升为")}{uiText(riskLevelMeta(level).label)}{uiText("，按当前等级处理。")}</p>}
     {esc && <div className="mist-col" data-risk-escalation>
       <Banner variant="status" tone="warn" title={ui`待部门主管审批 · ${uiText(RISK_ACTION_LABEL[esc.action || 'authorize'])}`} preserveTitle>{esc.requestedBy} · {shortWhen(esc.requestedAt)}：{esc.reason}</Banner>
       <ActionBar busy={locked} actions={[...(onApprovals ? [{ label: '到审批中心', icon: ArrowUpRight, sensitive: false, onClick: onApprovals }] : []), { label: '撤回申请', icon: Undo2, sensitive: false, onClick: onWithdraw, hidden: !canWithdraw || !!writeReason }]} />

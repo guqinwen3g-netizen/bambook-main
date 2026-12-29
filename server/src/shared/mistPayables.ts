@@ -2267,6 +2267,33 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (payment.purpose === 'prepayment') fail('预付款等结算确认后抵扣，不能直接分配到票据', 'PRECONDITION');
       if (payment.purpose === 'settlement') fail('按结算先付的款等票据关联结算后自动抵扣，不能直接分配', 'PRECONDITION');
       if (!Array.isArray(p.allocations) || !p.allocations.length) fail('请选择要分配的票据');
+      // 绑定付款计划或经审批按票付款申请的付款，冲回后重新分配时不得改配到其他采购合同的未批准票据。
+      const boundPlan = payment.planId ? (s.plans.find(x => x.id === payment.planId) || fail('付款绑定的付款计划不存在，无法重新分配', 'PRECONDITION')) : undefined;
+      const boundRequest = payment.requestId ? s.requests.find(x => x.id === payment.requestId) : undefined;
+      const requestPlanPurchaseId = boundRequest?.purpose === 'bill' && boundRequest.planId
+        ? (s.plans.find(x => x.id === boundRequest.planId)?.purchaseId ?? boundRequest.purchaseId)
+        : undefined;
+      const approvedBillIds = boundRequest?.purpose === 'bill' ? new Set(boundRequest.lines.map(l => l.billId)) : undefined;
+      const approvedPurchaseIds = boundRequest?.purpose === 'bill'
+        ? new Set(boundRequest.lines.flatMap(l => s.bills.find(b => b.id === l.billId)?.lines.map(bl => bl.purchaseId) ?? []))
+        : undefined;
+      for (const row of p.allocations as AllocationInput) {
+        const billId = text(row?.billId, '应付票据');
+        const bill = s.bills.find(b => b.id === billId) || fail('应付票据不存在', 'NOT_FOUND');
+        if (boundPlan && !billAllForPurchase(bill, boundPlan.purchaseId)) {
+          fail(`${payment.code} 绑定付款计划 ${boundPlan.code}，所分配票据 ${bill.code} 须全部属于合同 ${boundPlan.purchaseCode}`, 'PRECONDITION');
+        }
+        if (requestPlanPurchaseId && !billAllForPurchase(bill, requestPlanPurchaseId)) {
+          fail(`${payment.code} 对应已批准付款申请 ${boundRequest!.code}，所分配票据 ${bill.code} 须全部属于原合同`, 'PRECONDITION');
+        }
+        if (boundRequest?.purpose === 'bill' && approvedPurchaseIds) {
+          const matchesApprovedBill = approvedBillIds?.has(bill.id) ?? false;
+          const matchesApprovedContracts = bill.lines.length > 0 && bill.lines.every(bl => approvedPurchaseIds.has(bl.purchaseId));
+          if (!matchesApprovedBill && !matchesApprovedContracts) {
+            fail(`${payment.code} 对应已批准付款申请 ${boundRequest.code}，不能改配到其他采购合同的票据 ${bill.code}`, 'PRECONDITION');
+          }
+        }
+      }
       const applied = allocate(root, c, payment, p.allocations);
       event(root, c, payment.id, `分配付款 ${payment.code} 到 ${applied} 张票据`);
       return { id: payment.id, applied };

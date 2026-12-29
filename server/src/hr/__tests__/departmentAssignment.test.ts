@@ -3,7 +3,7 @@ import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { createHRRouter } from '../route';
 import { createAuthService } from '../../auth/service';
-const companyAuthorization = 'Bearer ' + createAuthService().signToken({ userId: 'hr-admin', roles: [], permissions: ['hr:write'], departmentIds: [], companyId: 'company-a' });
+const companyAuthorization = 'Bearer ' + createAuthService().signToken({ userId: 'hr-admin', roles: ['admin'], permissions: ['hr:write'], departmentIds: [], companyId: 'company-a' });
 
 describe('department assignment boundary', () => {
   for (const resource of ['teams']) {
