@@ -538,6 +538,7 @@ export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistCo
     const rate = text(p.rate, '汇率', 20); if (!/^\d{1,6}(\.\d{1,6})?$/.test(rate) || !(Number(rate) > 0)) fail('汇率须为正数，最多 6 位小数（1 单位外币兑人民币）');
     const source = text(p.source, '汇率依据');
     if (list.some(r => !r.voided && r.month === month && r.currency === currency)) fail(`${month} ${currency} 已登记月末汇率；如有误请先作废原记录`, 'CONFLICT');
+    if (list.length >= 5000) fail('月末汇率记录已达上限（最多 5000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
     const head = 'FXM-' + platformBusinessDate(c.now).slice(0, 4) + '-'; let n = list.filter(r => r.code.startsWith(head)).length + 1; while (list.some(r => r.code === head + String(n).padStart(4, '0'))) n++;
     const id = c.id();
     list.push({ id, code: head + String(n).padStart(4, '0'), month, currency, rate, source, createdAt: c.now, actor: c.actorName });
@@ -563,6 +564,7 @@ export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistCo
     const today = platformBusinessDate(c.now), view = fxRevaluationPreview(root, month, today);
     if (view.blockers.length) fail(view.blockers[0], view.blockers[0].includes('已登记') ? 'CONFLICT' : 'PRECONDITION');
     const all = root.fxRevaluations ||= [], head = 'FXR-' + month.slice(0, 4) + '-';
+    if (all.length >= 2000) fail('期末调汇记录已达上限（最多 2000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
     let n = all.filter(r => r.code.startsWith(head)).length + 1; while (all.some(r => r.code === head + String(n).padStart(4, '0'))) n++;
     const id = c.id();
     all.push({ id, code: head + String(n).padStart(4, '0'), month, monthEnd: view.monthEnd, lines: view.lines, currencies: view.currencies, unrealized: view.unrealized, realized: view.realized, total: view.total, note, createdAt: c.now, actor: c.actorName });

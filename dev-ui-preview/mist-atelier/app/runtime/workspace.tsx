@@ -681,8 +681,9 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
   React.useEffect(() => {
     if (authority.status !== 'authenticated' || !authority.userId || !boundWorkspaceId) return;
     const bound = authority, workspaceId = boundWorkspaceId, epoch = boundEpoch;
+    const syncController = new AbortController();
     let busy = false, stopped = false, lastHiddenSync = -Infinity;
-    const quiet = () => stopped || !mounted.current || navigating.current || !!mutation.current || !!pendingRef.current || !!pendingCreateRef.current
+    const quiet = () => stopped || syncController.signal.aborted || !mounted.current || navigating.current || !!mutation.current || !!pendingRef.current || !!pendingCreateRef.current
       || epoch !== scopeEpoch.current || snapshot.current?.id !== workspaceId || live.current.key !== bound.key || live.current.userId !== bound.userId || live.current.status !== 'authenticated';
     const sync = async (fromWake = false) => {
       if (busy || quiet()) return;
@@ -695,13 +696,13 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       busy = true;
       try {
         const known = snapshot.current!.revision, generation = readEpoch.current;
-        const head = await request(BASE + '/' + encodeURIComponent(workspaceId) + '/revision');
+        const head = await request(BASE + '/' + encodeURIComponent(workspaceId) + '/revision', { signal: syncController.signal });
         if (!Number.isSafeInteger(head?.revision)) return;
         const currentRevision = snapshot.current?.revision;
         if (quiet() || generation !== readEpoch.current || currentRevision === undefined || head.revision < currentRevision) return;
         lastSyncActivityAt.current = Date.now();
         if (head.revision <= known) return;
-        const readResult = await readWorkspace(BASE + '/' + encodeURIComponent(workspaceId), bound, workspaceId);
+        const readResult = await readWorkspace(BASE + '/' + encodeURIComponent(workspaceId), bound, workspaceId, { signal: syncController.signal });
         if (quiet() || generation !== readEpoch.current) return;
         const previous = snapshot.current;
         const next = commitWorkspaceRead(readResult, bound, bound.userId!, workspaceId);
@@ -724,7 +725,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') void sync(true);
     };
     window.addEventListener('focus', onFocus); document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => { stopped = true; clearInterval(timer); window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onVisibilityChange); };
+    return () => { stopped = true; syncController.abort(); clearInterval(timer); window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onVisibilityChange); };
   }, [authority.key, authority.userId, authority.status, boundWorkspaceId, boundEpoch, readWorkspace, commitWorkspaceRead, recheckSessionOnUnauthorized]);
 
   const lock = React.useCallback(() => {

@@ -280,6 +280,7 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
     if (taxMinor > 0 && e!.currency !== 'CNY') fail('仅人民币费用票据可登记中国增值税进项税额，外币费用税额须为 0');
     const id = c.id();
     const bill: SupplierBill = { id, code: nextPayableCode('AP', payables.bills, c.now), supplierId: supplier!.id, supplier: supplier!.name, invoiceNo, invoiceDate: e!.date, currency: e!.currency, amount: e!.amount, taxAmount: major(taxMinor), taxRate: '', ...(taxMinor === 0 ? { invoiceType: 'other' as const } : {}), lines: [], terms: [], due, dueBasis: `费用台账 ${e!.code}（${EXPENSE_CATEGORIES[e!.category]}）`, fileIds: [], note: text(p.note, '备注', 500), state: 'open', registeredAt: c.now, registeredBy: c.actorName, expenseId: e!.id };
+    if (payables.bills.length >= 20000) fail('应付票据台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
     payables.bills.push(bill); e!.payableBillId = id;
     root.events.unshift({ id: c.id(), entityType: 'payable', entityId: id, actor: c.actorName, at: c.now, text: `费用 ${e!.code} 转应付票据 ${bill.code}（${supplier!.name} · ${e!.amount} ${e!.currency}）`, fileIds: [] });
     return { id };

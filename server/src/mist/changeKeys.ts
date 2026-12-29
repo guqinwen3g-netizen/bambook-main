@@ -85,6 +85,8 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
         const trackPayableSubLedger = path.length === 2 && path[0] === 'k:payables' && (
           path[1] === 'k:requests' || path[1] === 'k:plans' || path[1] === 'k:payments' || path[1] === 'k:deductions' || path[1] === 'k:prepaymentMoves'
         );
+        const trackInvoices = pathKey === 'k:invoices';
+        const trackRebateClaims = pathKey === 'k:exportRebate/k:claims';
         const emitParent = (record: unknown) => {
           if (!plainRecord(record)) return;
           if (trackFxLedger) {
@@ -113,6 +115,15 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
                 if (typeof line.purchaseId === 'string' && line.purchaseId) add(['k:fulfillment', 'k:purchases', 'i:' + line.purchaseId]);
               }
             }
+          } else if (trackInvoices) {
+            if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
+          } else if (trackRebateClaims) {
+            if (typeof record.customsId === 'string' && record.customsId) add(['k:fulfillment', 'k:customs', 'i:' + record.customsId]);
+            if (Array.isArray(record.lines)) {
+              for (const line of record.lines) {
+                if (plainRecord(line) && typeof line.billId === 'string' && line.billId) add(['k:payables', 'k:bills', 'i:' + line.billId]);
+              }
+            }
           }
         };
         for (const id of new Set([...left.keys(), ...right.keys()])) {
@@ -130,7 +141,7 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
               if (newAid) add(['k:bankAccounts', 'i:' + newAid]);
             }
           }
-          if (changedRecord && (trackFxLedger || trackFundingAssignments || trackPayableSubLedger)) {
+          if (changedRecord && (trackFxLedger || trackFundingAssignments || trackPayableSubLedger || trackInvoices || trackRebateClaims)) {
             emitParent(x);
             emitParent(y);
           }

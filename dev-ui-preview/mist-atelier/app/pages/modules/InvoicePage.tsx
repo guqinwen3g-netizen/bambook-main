@@ -281,8 +281,12 @@ export function InvoicePage() {
   const source = current ? invoiceSource(w.state, current) : null, facts = current ? invoiceFinancialFacts(w.state, current) : null, document = source?.document;
   const reviewedAdjustment = current ? adjustmentSource(w.state, current.id) : null;
   async function runAdjustment(command: Extract<MistCommand, { type: 'finance.receivable.writeoff' | 'finance.receivable.writeoff.reverse' }>, options?: { signature?: { svg: string } }) {
-    if (!permAllowedRef.current('writeoff')) {
-      throw new Error('当前账号没有核销调整权限');
+    const neededPerm: InvoiceDialogPerm =
+      command.type === 'finance.receivable.writeoff' && command.payload.kind === 'difference'
+        ? 'reconcile'
+        : 'writeoff';
+    if (!permAllowedRef.current(neededPerm)) {
+      throw new Error(neededPerm === 'reconcile' ? '当前账号没有核销权限' : '当前账号没有核销调整权限');
     }
     const latest = liveWorkspace.current;
     if (!reviewedAdjustment || latest.workspaceId !== workspaceId || typeof latest.revision !== 'number' ||

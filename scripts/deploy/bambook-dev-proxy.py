@@ -630,7 +630,8 @@ def main():
             chk = subprocess.run(['sing-box', 'check', '-c', tmp], capture_output=True, text=True)
             if chk.returncode != 0:
                 os.unlink(tmp)
-                sys.exit('generated config rejected by sing-box: ' + chk.stderr.strip().splitlines()[-1][:300])
+                detail = ((chk.stderr or chk.stdout or '').strip().splitlines() or [f'exit {chk.returncode}'])[-1][:300]
+                sys.exit('generated config rejected by sing-box: ' + detail)
             os.replace(tmp, CONFIG)
         except Exception:
             try:

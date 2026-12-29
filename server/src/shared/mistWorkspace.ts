@@ -1516,6 +1516,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(due<issuedAt)throw new MistCommandError('VALIDATION','到期日不能早于开票日期');
       if(state.invoices.some(invoice=>typeof invoice.code==='string'&&invoice.code.trim().toLowerCase()===number.trim().toLowerCase()&&!invoice.voidedAt))throw new MistCommandError('CONFLICT','发票编号已使用');
       if(!fileIds.length)throw new MistCommandError('PRECONDITION','请上传核对后的发票原件');
+      if(state.invoices.length>=20000)throw new MistCommandError('LIMIT_EXCEEDED','应收发票台账已达上限（最多 20000 条），请联系管理员归档后再建');
       const id=context.id(),total=totals[0];
       state.invoices.push({id,code:number,orderId:'',order:dev.code,customer:customer.name,customerId:customer.id,due,amount:total.amount,open:0,currency:total.currency,devId:dev.id,developmentChargeIds:chargeIds,fileIds,issuedById:context.actorId,issuedAt,financeStatus:'pending'});
       (dev.billing||={makingFees:[]}).invoices||=[];dev.billing.invoices.push({invoiceId:id,chargeIds,lines:structuredClone(selected),fileIds:[...fileIds],at:context.now,actor:context.actorName});
@@ -1730,6 +1731,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         }
         pendingToAdd.push(value);
       }
+      if(state.receipts.length+pendingToAdd.length>30000)throw new MistCommandError('LIMIT_EXCEEDED','收款流水台账已达上限（最多 30000 条），请联系管理员归档后再导入');
       for(const value of pendingToAdd){
         const id=context.id();state.receipts.push({id,code:nextDayCode('BR',state.receipts.map(r=>r.code),context.now,2),...value,remaining:value.amount,state:'unmatched',...(into?{accountId:into.id}:{})});imported++;
       }
@@ -1822,6 +1824,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       // 直接登记只有收款方文字，没有组织 ID：按组织名称、别名或供应商名称精确匹配，留登记时冻结事实，不拦银行实付。
       const payeeKey=payee.trim().toLowerCase();
       const held=(state.market?.relations||[]).filter(r=>r.hold&&r.supplierId&&[r.name,...r.aliases,state.market.suppliers.find(s=>s.id===r.supplierId)?.name].some(name=>name?.trim().toLowerCase()===payeeKey)).map(r=>relationHoldReason(state,{supplierId:r.supplierId})).filter(Boolean);
+      if(state.payments.length>=30000)throw new MistCommandError('LIMIT_EXCEEDED','付款凭证台账已达上限（最多 30000 条），请联系管理员归档后再建');
       state.payments.push({id,code:nextDayCode('PAY',state.payments.map(x=>x.code),context.now,2),date:payDay,payee,amount,currency,ref:text(p.ref,'备注',false),origin:'finance',...(from?{accountId:from.id}:{})});
       event(state,context,'payment',id,'登记付款凭证'+(from?'（付出 '+from.code+'）':'')+(held.length?'；登记时：'+held.join('；'):''));result={id};break;
     }

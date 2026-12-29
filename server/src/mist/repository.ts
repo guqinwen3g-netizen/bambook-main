@@ -3570,6 +3570,61 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     if (typeof p.id === 'string' && p.id) keys.push(['k:market', 'k:leads', 'i:' + p.id]);
     return keys;
   }
+  if (command.type === 'finance.period.close' || command.type === 'finance.period.reopen') {
+    return [
+      ['k:periodCloses'], ['k:invoices'], ['k:receipts'], ['k:allocations'], ['k:payments'],
+      ['k:fxRecords'], ['k:fxRevaluations'], ['k:payables'], ['k:orderCosts'], ['k:exportRebate'],
+      ['k:platform', 'k:credits'], ['k:platform', 'k:creditApplications'], ['k:bankAccounts'],
+    ];
+  }
+  if (command.type === 'fxrate.reval.post' || command.type === 'fxrate.reval.void') {
+    return [
+      ['k:fxRevaluations'], ['k:fxPeriodRates'], ['k:fxRecords'], ['k:bankAccounts'],
+      ['k:invoices'], ['k:receipts'], ['k:allocations'], ['k:payments'], ['k:payables'], ['k:periodCloses'],
+    ];
+  }
+  if (command.type === 'rebate.claim.file') {
+    const customsId = typeof p.customsId === 'string' ? p.customsId : '';
+    const customs = customsId ? (state.fulfillment?.customs || []).find(c => c.id === customsId) : undefined;
+    const keys: string[][] = [
+      ['k:exportRebate', 'k:claims'], ['k:exportRebate', 'k:rates'], ['k:payables', 'k:bills'],
+      ['k:platform', 'k:claims'], ['k:platform', 'k:claimGoods'], ['k:periodCloses'],
+      ['k:invoices'], ['k:allocations'],
+    ];
+    if (customsId) keys.push(['k:fulfillment', 'k:customs', 'i:' + customsId]);
+    if (customs?.shipmentId) keys.push(['k:fulfillment', 'k:shipments', 'i:' + customs.shipmentId]);
+    return keys;
+  }
+  if (command.type === 'finance.domesticInvoice.issue') {
+    const orderId = typeof p.orderId === 'string' ? p.orderId : '';
+    const shipmentId = typeof p.shipmentId === 'string' ? p.shipmentId : '';
+    const keys: string[][] = [['k:invoices'], ['k:periodCloses']];
+    if (orderId) {
+      keys.push(['k:orders', 'i:' + orderId]);
+      for (const line of state.orderLines || []) if (line.orderId === orderId) keys.push(['k:orderLines', 'i:' + line.id]);
+    }
+    if (shipmentId) keys.push(['k:fulfillment', 'k:shipments', 'i:' + shipmentId]);
+    return keys;
+  }
+  if (command.type === 'fulfillment.documents.issue') {
+    const docId = typeof p.id === 'string' ? p.id : '';
+    const doc = docId ? (state.fulfillment?.documents || []).find(d => d.id === docId) : undefined;
+    const shipment = doc?.shipmentId ? (state.fulfillment?.shipments || []).find(s => s.id === doc.shipmentId) : undefined;
+    const keys: string[][] = [['k:fulfillment', 'k:packing'], ['k:invoices'], ['k:letterOfCredits'], ['k:periodCloses']];
+    if (docId) keys.push(['k:fulfillment', 'k:documents', 'i:' + docId]);
+    if (doc?.shipmentId) keys.push(['k:fulfillment', 'k:shipments', 'i:' + doc.shipmentId]);
+    if (shipment) {
+      const seenOrders = new Set<string>();
+      for (const line of shipment.lines || []) {
+        if (line.orderId && !seenOrders.has(line.orderId)) {
+          seenOrders.add(line.orderId);
+          keys.push(['k:orders', 'i:' + line.orderId]);
+        }
+        if (line.lineId) keys.push(['k:orderLines', 'i:' + line.lineId]);
+      }
+    }
+    return keys;
+  }
   return [];
 }
 /** Shipment forms inspect contract and physical sources as well as the row they write. */
@@ -8197,10 +8252,12 @@ export class MistRepository {
     const authorizeDownload = () => this.transact(async db => {
       const { row, actor } = await this.own(db, prior, workspaceId);
       const file = Array.isArray(row.state.files) ? row.state.files.find((item: MistStoredFile) => item.id === fileId) : null;
-      if (!file || !this.accessView(row, actor).state.files.some(item => item.id === fileId)) fail('FILE_NOT_FOUND', '附件不存在或不属于此公司', 404);
+      const projected = file ? this.accessView(row, actor).state.files.find(item => item.id === fileId) : undefined;
+      if (!file || !projected) fail('FILE_NOT_FOUND', '附件不存在或不属于此公司', 404);
+      const safeFile = projected.name !== file.name ? { ...file, name: projected.name } : file;
       // 只有主图提供抠图；补充图请求抠图尺寸时退回同尺寸普通预览，且不进入抠图队列。
       const cutoutRequested=!!preview?.startsWith('cutout-'),cutoutAllowed=cutoutRequested&&primaryImageIds(row.state).has(file.id),mode:ImagePreviewMode|undefined=cutoutRequested&&!cutoutAllowed?(preview==='cutout-thumb'?'thumb':'display'):preview;
-      return { file, cutoutRequested, cutoutAllowed, mode };
+      return { file: safeFile, cutoutRequested, cutoutAllowed, mode };
     });
     const initial = await authorizeDownload();
     // 磁盘 I/O 与 sharp 缩放移出 Serializable 事务，避免大图/慢盘占用数据库连接池。
@@ -8284,12 +8341,14 @@ export class MistRepository {
     return this.transact(async db => {
       const { row, actor } = await this.own(db, prior, workspaceId);
       const file = Array.isArray(row.state.files) ? row.state.files.find((item: MistStoredFile) => item.id === fileId) : null;
-      if (!file || !this.accessView(row, actor).state.files.some(item => item.id === fileId)) fail('FILE_NOT_FOUND', '附件不存在或不属于此公司', 404);
+      const projected = file ? this.accessView(row, actor).state.files.find(item => item.id === fileId) : undefined;
+      if (!file || !projected) fail('FILE_NOT_FOUND', '附件不存在或不属于此公司', 404);
+      const safeFile = projected.name !== file.name ? { ...file, name: projected.name } : file;
       await this.authorize(db, prior);
       const isAgent = isAgentActor(prior);
       const actorForMask = isAgent ? ({ ...actor, actorKind: 'agent' } as TokenPayload) : actor;
       const maskSupplier = isAgent || !canReadSupplierBank(actor);
-      if (!maskSupplier) return { file, actorForMask, bankMaskHints: null };
+      if (!maskSupplier) return { file: safeFile, actorForMask, bankMaskHints: null };
       const accountNos = new Set<string>();
       const swifts = new Set<string>();
       for (const sup of row.state.market?.suppliers || []) {
@@ -8303,7 +8362,7 @@ export class MistRepository {
         for (const no of companyHints.accountNos) accountNos.add(no);
         for (const sw of companyHints.swifts) swifts.add(sw);
       }
-      return { file, actorForMask, bankMaskHints: { accountNos: [...accountNos], swifts: [...swifts] } };
+      return { file: safeFile, actorForMask, bankMaskHints: { accountNos: [...accountNos], swifts: [...swifts] } };
     });
   }
   private async taskFileBankMaskHints(prior: TokenPayload, workspaceId: string): Promise<{ accountNos: string[]; swifts: string[] }> {

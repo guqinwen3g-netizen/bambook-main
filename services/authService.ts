@@ -433,15 +433,30 @@ export function mapAuthErrorMessage(error: unknown, fallback = '操作失败，�
   return fallback;
 }
 
-async function readJsonResponse(res: Response): Promise<any> {
-  const text = await res.text();
-  if (!text.trim()) {
-    return {};
-  }
+async function readJsonResponse(res: Response, signal?: AbortSignal): Promise<any> {
+  const readText = async () => {
+    const text = await res.text();
+    if (!text.trim()) {
+      return {};
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`服务暂时异常（HTTP ${res.status}），请稍后重试`);
+    }
+  };
+  if (!signal) return readText();
+  const makeAbortError = () => (signal.reason instanceof Error ? signal.reason : Object.assign(new Error('请求超时'), { name: 'AbortError' }));
+  if (signal.aborted) throw makeAbortError();
+  let onAbort: () => void = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(makeAbortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
   try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error(`服务暂时异常（HTTP ${res.status}），请稍后重试`);
+    return await Promise.race([readText(), aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
   }
 }
 
@@ -472,29 +487,39 @@ export async function checkAuth(): Promise<AuthState> {
     notify();
   }
   let res: Response | null = null;
+  let resHandle = null as AuthFetchHandle | null;
   let networkError = false;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    resHandle?.cleanup();
+    resHandle = null;
     try {
-      res = await fetchAuth('/auth/me', {
+      resHandle = await fetchAuth('/auth/me', {
         method: 'GET',
         headers: storedToken ? { Authorization: `Bearer ${storedToken}` } : {},
         credentials: 'include',
       }, { fallbackToOmitCredentials: Boolean(storedToken) });
+      res = resHandle.res;
       networkError = false;
     } catch {
       res = null;
+      resHandle = null;
       networkError = true;
     }
-    if (!isCurrent()) return currentState;
+    if (!isCurrent()) {
+      resHandle?.cleanup();
+      return currentState;
+    }
     const transient = networkError || (res !== null && TRANSIENT_AUTH_STATUSES.has(res.status));
     if (!transient || attempt >= maxRetries) break;
+    resHandle?.cleanup();
+    resHandle = null;
     await waitRetryDelay(AUTH_ME_RETRY_DELAYS_MS[attempt]);
     if (!isCurrent()) return currentState;
   }
 
   try {
     if (res && res.ok) {
-      const data = await readJsonResponse(res);
+      const data = await readJsonResponse(res, resHandle?.signal);
       if (!isCurrent()) return currentState;
       lastVerifiedBase = base;
       currentState = { user: normalizeAuthUser(data.user && data.company && !data.user.company ? { ...data.user, company: data.company } : data.user), isLoading: false, isAuthenticated: true };
@@ -525,6 +550,8 @@ export async function checkAuth(): Promise<AuthState> {
     currentState = canRenderFromCachedUser
       ? { ...currentState, isLoading: false, isAuthenticated: true }
       : { user: null, isLoading: false, isAuthenticated: false };
+  } finally {
+    resHandle?.cleanup();
   }
   notify();
   return currentState;
@@ -556,7 +583,7 @@ export async function sendVerificationCode(email: string, purpose: 'register' | 
       body: JSON.stringify({ email, purpose }),
       signal: timeout.signal,
     });
-    const data = await readJsonResponse(res);
+    const data = await readJsonResponse(res, timeout.signal);
     if (!res.ok) {
       if (authenticated) dispatchSession401Recheck(res.status, data.error);
       const err: any = new Error(data.message || `验证码发送失败（HTTP ${res.status}），请稍后重试`);
@@ -581,7 +608,7 @@ export async function register(input: RegisterInput): Promise<{ message: string;
       body: JSON.stringify(input),
       signal: timeout.signal,
     });
-    const data = await readJsonResponse(res);
+    const data = await readJsonResponse(res, timeout.signal);
     if (!res.ok) {
       throw new Error(data.message || `注册失败（HTTP ${res.status}），请稍后重试`);
     }
@@ -603,7 +630,7 @@ async function postRegistration(path: string, body: Record<string, unknown>) {
       body: JSON.stringify(body),
       signal: timeout.signal,
     });
-    const data = await readJsonResponse(res);
+    const data = await readJsonResponse(res, timeout.signal);
     if (!res.ok) {
       const err: any = new Error(data.message || `注册失败（HTTP ${res.status}），请稍后重试`);
       err.code = data.error;
@@ -628,7 +655,7 @@ export async function searchRegistrationCompanies(q: string, signal?: AbortSigna
       credentials: 'omit',
       signal: timeout.signal,
     });
-    const data = await readJsonResponse(res);
+    const data = await readJsonResponse(res, timeout.signal);
     if (!res.ok) throw new Error(data.message || `公司查询失败（HTTP ${res.status}），请稍后重试`);
     return Array.isArray(data.companies) ? data.companies : [];
   } finally {
@@ -666,17 +693,21 @@ export async function login(identifier: string, password: string, companyId?: st
   const superseded = () => new Error('登录操作已被新的身份操作替代，请使用当前登录状态');
   let res: Response;
   let data: any;
+  let handle: AuthFetchHandle | null = null;
   try {
-    res = await fetchAuth('/auth/login', {
+    handle = await fetchAuth('/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({ email: identifier, identifier, password, entry, remember, ...(companyId ? { companyId } : {}) }),
     }, { fallbackToOmitCredentials: true });
-    data = await readJsonResponse(res);
+    res = handle.res;
+    data = await readJsonResponse(res, handle.signal);
   } catch (error) {
     if (!isCurrent()) throw superseded();
     throw new Error(mapAuthErrorMessage(error, '登录失败，请稍后重试'));
+  } finally {
+    handle?.cleanup();
   }
   if (!isCurrent()) throw superseded();
   if (!res.ok) {
@@ -745,17 +776,31 @@ export async function adoptIssuedSession(token: string, user: AuthUser,logoutTic
   return normalized;
 }
 
+type AuthFetchHandle = { res: Response; signal: AbortSignal; cleanup: () => void };
+
 async function fetchAuth(
   path: string,
   init: RequestInit,
   options: { fallbackToOmitCredentials?: boolean } = {},
-): Promise<Response> {
+): Promise<AuthFetchHandle> {
   const url = `${getAuthApiBase()}${path}`;
-  const fetchWithTimeout = (nextInit: RequestInit) => {
+  const fetchWithTimeout = async (nextInit: RequestInit): Promise<AuthFetchHandle> => {
     const controller = new AbortController();
+    const signal = nextInit.signal ?? controller.signal;
+    let cleared = false;
     const timer = window.setTimeout(() => controller.abort(), AUTH_FETCH_TIMEOUT_MS);
-    return fetch(url, { ...nextInit, signal: nextInit.signal ?? controller.signal })
-      .finally(() => window.clearTimeout(timer));
+    const cleanup = () => {
+      if (cleared) return;
+      cleared = true;
+      window.clearTimeout(timer);
+    };
+    try {
+      const res = await fetch(url, { ...nextInit, signal });
+      return { res, signal, cleanup };
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
   };
   try {
     return await fetchWithTimeout(init);
@@ -802,7 +847,7 @@ export async function logout(): Promise<void> {
       const send=(credentials:RequestCredentials)=>fetch(`${request.base}/auth/logout`, { method: 'POST', credentials,headers:request.headers,signal:controller.signal,...(request.capability?{body:JSON.stringify({logoutTicket:request.capability.ticket})}:{}) });
       const response=await send('include').catch(failure=>{if(failure instanceof TypeError&&!controller.signal.aborted&&(request.capability||request.headers.Authorization))return send('omit');throw failure;});
       if(!response.ok)throw Error('unconfirmed');
-      if(hadTarget){const receipt=await readJsonResponse(response);if(receipt.revokedSession!==true)throw Error('unconfirmed');}
+      if(hadTarget){const receipt=await readJsonResponse(response,controller.signal);if(receipt.revokedSession!==true)throw Error('unconfirmed');}
       if(request.capability)confirmLogoutCapability(logoutBase,request.capability);
       else if(unconfirmedLogouts.get(logoutBase)===request)unconfirmedLogouts.delete(logoutBase);
     }catch{failed=true;}
@@ -819,13 +864,19 @@ export async function changePassword(currentPassword: string, newPassword: strin
   const epoch = authMutationEpoch;
   const base = getAuthApiBase();
   const initialToken = getStoredAuthToken();
-  const res = await fetchAuth('/auth/change-password', {
+  const handle = await fetchAuth('/auth/change-password', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     credentials: 'include',
     body: JSON.stringify({ currentPassword, newPassword }),
   }, { fallbackToOmitCredentials: true });
-  const data = await readJsonResponse(res);
+  const { res } = handle;
+  let data: any;
+  try {
+    data = await readJsonResponse(res, handle.signal);
+  } finally {
+    handle.cleanup();
+  }
   if (!res.ok) {
     dispatchSession401Recheck(res.status, data.error);
     const err: any = new Error(data.message || `密码修改失败（HTTP ${res.status}），请稍后重试`);
@@ -852,13 +903,19 @@ export async function changeEmail(currentPassword: string, newEmail: string, cod
   const epoch = authMutationEpoch;
   const base = getAuthApiBase();
   const initialToken = getStoredAuthToken();
-  const res = await fetchAuth('/auth/change-email', {
+  const handle = await fetchAuth('/auth/change-email', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     credentials: 'include',
     body: JSON.stringify({ currentPassword, newEmail, code }),
   }, { fallbackToOmitCredentials: true });
-  const data = await readJsonResponse(res);
+  const { res } = handle;
+  let data: any;
+  try {
+    data = await readJsonResponse(res, handle.signal);
+  } finally {
+    handle.cleanup();
+  }
   if (!res.ok) {
     dispatchSession401Recheck(res.status, data.error);
     const err: any = new Error(data.message || `换绑邮箱失败（HTTP ${res.status}），请稍后重试`);
@@ -947,10 +1004,13 @@ export function renewSessionIfDue(): Promise<boolean> {
     let checkPromise: Promise<AuthState> | null = null;
     let current: Promise<boolean> | null = null;
     const run = (async () => {
+      let handle: AuthFetchHandle | null = null;
       try {
-        const res = await fetchAuth('/auth/refresh', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, credentials: 'include' }, { fallbackToOmitCredentials: true });
+        handle = await fetchAuth('/auth/refresh', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, credentials: 'include' }, { fallbackToOmitCredentials: true });
+        const { res } = handle;
         if (epoch !== authMutationEpoch || base !== getAuthApiBase() || token !== getStoredAuthToken()) return false;
-        const data = await readJsonResponse(res).catch(() => ({}));
+        const data = await readJsonResponse(res, handle.signal).catch(() => ({}));
+        if (epoch !== authMutationEpoch || base !== getAuthApiBase() || token !== getStoredAuthToken()) return false;
         if (res.ok && typeof data.token === 'string' && data.token) {
           storeAuthToken(data.token, remember);
           clearCookieRenewAttempt(base);
@@ -962,6 +1022,7 @@ export function renewSessionIfDue(): Promise<boolean> {
         return false;
       } catch { return false; }
       finally {
+        handle?.cleanup();
         // 先登记同凭据 pending401Check 并同步启动 checkAuth()，再释放单飞锁，避免并发风暴与微任务空窗。
         if (shouldCheckAuth && epoch === authMutationEpoch && base === getAuthApiBase() && token === getStoredAuthToken()) {
           checkPromise = startPending401Check();
@@ -994,10 +1055,13 @@ export function renewSessionIfDue(): Promise<boolean> {
   let checkPromise: Promise<AuthState> | null = null;
   let current: Promise<boolean> | null = null;
   const run = (async () => {
+    let handle: AuthFetchHandle | null = null;
     try {
-      const res = await fetchAuth('/auth/refresh', { method: 'POST', credentials: 'include' }, { fallbackToOmitCredentials: false });
+      handle = await fetchAuth('/auth/refresh', { method: 'POST', credentials: 'include' }, { fallbackToOmitCredentials: false });
+      const { res } = handle;
       if (epoch !== authMutationEpoch || base !== getAuthApiBase() || getStoredAuthToken() !== '') return false;
-      const data = await readJsonResponse(res).catch(() => ({}));
+      const data = await readJsonResponse(res, handle.signal).catch(() => ({}));
+      if (epoch !== authMutationEpoch || base !== getAuthApiBase() || getStoredAuthToken() !== '') return false;
       if (res.ok) {
         clearCookieRenewAttempt(base);
         recordCookieRenewedAt(base, Date.now(), currentState.user?.id);
@@ -1025,6 +1089,7 @@ export function renewSessionIfDue(): Promise<boolean> {
     } catch {
       return false;
     } finally {
+      handle?.cleanup();
       if (shouldCheckAuth && epoch === authMutationEpoch && base === getAuthApiBase() && getStoredAuthToken() === '') {
         checkPromise = startPending401Check();
       }
@@ -1042,13 +1107,19 @@ export function renewSessionIfDue(): Promise<boolean> {
 /** 退出所有设备：服务器使此前签发的全部令牌失效（含当前会话），随后需重新登录。 */
 export async function logoutAllSessions(): Promise<void> {
   const epoch=authMutationEpoch,token=getStoredAuthToken(),base=getAuthApiBase(),userId=currentState.user?.id;
-  const res = await fetchAuth('/auth/logout-all', {
+  const handle = await fetchAuth('/auth/logout-all', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     credentials: 'include',
     body: '{}',
   }, { fallbackToOmitCredentials: true });
-  const data = await readJsonResponse(res);
+  const { res } = handle;
+  let data: any;
+  try {
+    data = await readJsonResponse(res, handle.signal);
+  } finally {
+    handle.cleanup();
+  }
   if (!res.ok) {
     dispatchSession401Recheck(res.status, data.error);
     const err: any = new Error(data.message || `未能退出所有设备（HTTP ${res.status}），请稍后重试`);
@@ -1070,13 +1141,19 @@ export async function logoutAllSessions(): Promise<void> {
 export async function updateMyProfile(input: { avatarUrl?: string | null; displayName?: string }): Promise<AuthUser> {
   const epoch = authMutationEpoch; const token = getStoredAuthToken(); const base = getAuthApiBase();
   const refresh = authRefreshSequence;
-  const res = await fetchAuth('/auth/me', {
+  const handle = await fetchAuth('/auth/me', {
     method: 'PATCH',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     credentials: 'include',
     body: JSON.stringify(input),
   }, { fallbackToOmitCredentials: true });
-  const data = await readJsonResponse(res);
+  const { res } = handle;
+  let data: any;
+  try {
+    data = await readJsonResponse(res, handle.signal);
+  } finally {
+    handle.cleanup();
+  }
   if (epoch !== authMutationEpoch || refresh !== authRefreshSequence || token !== getStoredAuthToken() || base !== getAuthApiBase()) {
     throw new Error('个人资料更新属于先前的登录状态，请重新读取当前资料');
   }

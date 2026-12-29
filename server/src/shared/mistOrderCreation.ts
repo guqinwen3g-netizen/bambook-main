@@ -179,6 +179,7 @@ export function createMistOrderRecords(state: MistState, p: MistOrderInput, cont
       source: assertOrderLineSource(state, scope, row, name || String(index + 1)),
     };
   });
+  if (state.orders.length >= 20000) throw new MistCommandError('LIMIT_EXCEEDED', '订单台账已达上限（最多 20000 条），请联系管理员归档后再建');
   state.orders.unshift(order);
   for (const { source, ...row } of rows) {
     state.orderLines.push({ id: context.id(), orderId: id, ...row, made: 0, qc: 0, ...source } as MistOrderLine);

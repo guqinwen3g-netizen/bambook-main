@@ -151,6 +151,36 @@ class BambookDevProxySecurityTests(unittest.TestCase):
         direct_dev = pathlib.Path(__file__).with_name('direct-dev.py').read_text(encoding='utf-8')
         self.assertIn('scripts/deploy/test_bambook_dev_proxy.py', direct_dev)
 
+    def test_be2_08_apply_handles_sing_box_check_failure_with_empty_stderr(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_file = os.path.join(tmpdir, 'config.json')
+            fake_node = [{'name': 'n1', 'type': 'socks', 'server': '1.2.3.4', 'server_port': 1080}]
+            # Case 1: stderr empty, stdout has error -> reports stdout message without IndexError
+            res_stdout = mock.Mock(returncode=1, stderr='', stdout='fatal: invalid outbound\n')
+            with mock.patch.object(PROXY, 'CONFIG', cfg_file), \
+                 mock.patch.object(PROXY.os, 'geteuid', return_value=0), \
+                 mock.patch.object(PROXY, 'load_nodes', return_value=fake_node), \
+                 mock.patch.object(PROXY, 'build', return_value={'outbounds': []}), \
+                 mock.patch.object(PROXY.subprocess, 'run', return_value=res_stdout), \
+                 mock.patch.object(PROXY.sys, 'argv', ['bambook-dev-proxy', 'apply']):
+                with self.assertRaises(SystemExit) as ctx1:
+                    PROXY.main()
+            self.assertIn('invalid outbound', str(ctx1.exception))
+            self.assertFalse(os.path.exists(cfg_file))
+
+            # Case 2: both stderr and stdout empty -> falls back to exit code without IndexError
+            res_empty = mock.Mock(returncode=137, stderr='   \n', stdout='')
+            with mock.patch.object(PROXY, 'CONFIG', cfg_file), \
+                 mock.patch.object(PROXY.os, 'geteuid', return_value=0), \
+                 mock.patch.object(PROXY, 'load_nodes', return_value=fake_node), \
+                 mock.patch.object(PROXY, 'build', return_value={'outbounds': []}), \
+                 mock.patch.object(PROXY.subprocess, 'run', return_value=res_empty), \
+                 mock.patch.object(PROXY.sys, 'argv', ['bambook-dev-proxy', 'apply']):
+                with self.assertRaises(SystemExit) as ctx2:
+                    PROXY.main()
+            self.assertIn('exit 137', str(ctx2.exception))
+            self.assertFalse(os.path.exists(cfg_file))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -4295,6 +4295,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (capProblem) fail(capProblem === 'total' ? 'CI金额超过来源订单尚未开票额度' : capProblem);
                 if (root.invoices.some(i => typeof i.code === 'string' && i.code.trim().toLowerCase() === d.number.trim().toLowerCase() && !i.voidedAt))
                     fail('发票编号已使用', 'CONFLICT');
+                if (root.invoices.length >= 20000) fail('应收发票台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
                 const id = ctx.id();
                 // CI 只形成待财务确认的应收：确认前不计入余额、账龄、报表、催收，也不能核销。
                 const invoice = { id, code: d.number, orderId: order.id, order: order.code, customer: order.customer, customerId: order.customerId, due: d.dueDate, amount, open: 0, currency: order.currency, financeStatus: 'pending' as const, sourceDocumentId: d.id, ...(d.receivableDueCondition?{receivableDueCondition:structuredClone(d.receivableDueCondition)}:{}), issuedLinePrices, issuedById: ctx.actorId, issuedAt: platformBusinessDate(ctx.now) };

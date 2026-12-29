@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowRight, Calculator, ChevronDown, ChevronUp, CopyPlus, Download, Plus, Power, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
 import { interfaceLocale, ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessNow } from '../../runtime/businessClock';
+import { withRequestDeadline } from '../../runtime/requestDeadline';
 import {
   Banner,
   Button,
@@ -559,52 +560,45 @@ export function FabricCostCalculatorPanel({
       return;
     }
     const controller = new AbortController();
-    let timeoutId: number | undefined;
-    let timedOut = false;
     let disposed = false;
     const timer = window.setTimeout(() => {
-      timeoutId = window.setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, 15_000);
-      void fetch(`/api/mist/workspaces/${encodeURIComponent(w.workspace!.id)}/fabric-cost/calc`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Bambook-Locale': interfaceLocale(), ...getAuthHeaders() },
-        credentials: 'include',
-        body: JSON.stringify({ standardId: selectedStandard.id, input: builtInput.input }),
-        signal: controller.signal,
+      void withRequestDeadline(controller, 15_000, uiText('请求超时'), async signal => {
+        const res = await fetch(`/api/mist/workspaces/${encodeURIComponent(w.workspace!.id)}/fabric-cost/calc`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Bambook-Locale': interfaceLocale(), ...getAuthHeaders() },
+          credentials: 'include',
+          body: JSON.stringify({ standardId: selectedStandard.id, input: builtInput.input }),
+          signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401 && !disposed && !signal.aborted) requestMistAuthRecheck();
+        if (!res.ok) {
+          throw new Error(typeof data?.error?.message === 'string' ? data.error.message : typeof data?.message === 'string' ? data.message : uiText('核价试算失败'));
+        }
+        const rawResult = data?.result;
+        if (!rawResult || typeof rawResult !== 'object' || typeof rawResult.finalExFactoryPriceCny !== 'number' || !Number.isFinite(rawResult.finalExFactoryPriceCny)) {
+          throw new Error(uiText('核价试算失败'));
+        }
+        return rawResult as FabricCostCalcResult;
       })
-        .then(async res => {
-          const data = await res.json().catch(() => ({}));
-          if (res.status === 401 && !disposed && !controller.signal.aborted) requestMistAuthRecheck();
-          if (!res.ok) {
-            throw new Error(typeof data?.error?.message === 'string' ? data.error.message : typeof data?.message === 'string' ? data.message : uiText('核价试算失败'));
-          }
-          const rawResult = data?.result;
-          if (!rawResult || typeof rawResult !== 'object' || typeof rawResult.finalExFactoryPriceCny !== 'number' || !Number.isFinite(rawResult.finalExFactoryPriceCny)) {
-            throw new Error(uiText('核价试算失败'));
-          }
+        .then(rawResult => {
           if (!disposed && !controller.signal.aborted) {
-            setRemotePreview({ key: remoteInputKey, result: rawResult as FabricCostCalcResult, problem: '' });
+            setRemotePreview({ key: remoteInputKey, result: rawResult, problem: '' });
           }
         })
         .catch(err => {
           if (disposed) return;
-          if (controller.signal.aborted && !timedOut) return;
+          if (controller.signal.aborted && !(err instanceof Error && err.message === uiText('请求超时'))) return;
           setRemotePreview({
             key: remoteInputKey,
             result: null,
-            problem: timedOut ? uiText('请求超时') : err instanceof Error ? err.message : uiText('参数无效'),
+            problem: err instanceof Error ? err.message : uiText('参数无效'),
           });
-        })
-        .finally(() => {
-          if (timeoutId !== undefined) window.clearTimeout(timeoutId);
         });
     }, 220);
     return () => {
       disposed = true;
       window.clearTimeout(timer);
-      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
       controller.abort();
     };
   }, [remoteInputKey]);

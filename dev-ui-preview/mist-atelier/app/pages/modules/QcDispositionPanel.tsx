@@ -27,11 +27,24 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   const session = useOptionalMistSession();
   const rows = qcDispositions(task), current = currentQcDisposition(task);
   const latest = state.fulfillment.qcReports.find(report => report.id === task.reportIds.at(-1));
-  const production = task.source.kind === 'orderLine' ? state.productions.find(job => job.id === (task.source as { productionId?: string }).productionId) : undefined;
-  const contract = state.fulfillment.purchases.find(p => p.id === production?.sourcePurchaseId);
+  const orderSource = task.source.kind === 'orderLine' ? task.source : undefined;
+  const production = orderSource ? state.productions.find(job => job.id === orderSource.productionId) : undefined;
+  const contract = orderSource
+    ? state.fulfillment.purchases.find(p => p.id === production?.sourcePurchaseId && p.orderId === orderSource.orderId && p.lineId === orderSource.lineId)
+    : undefined;
   const open = (task.kind === 'production' || task.kind === 'patrol') && latest?.result === 'reject'
     && (task.state === 'blocked' || task.state === 'reported' && current?.kind === 'concession' && current.status === 'approved');
   const chosen = current && current.status !== 'rejected' && current.kind !== 'chargeback';
+  const canBranchAction = !chosen && !production?.closed;
+  const contractFinalSettled = Boolean(contract && (state.payables?.settlements || []).some(s => s.purchaseId === contract.id && s.state === 'confirmed' && s.final));
+  const canChargeback = Boolean(
+    (!session || session.hasPermission('procurement:write') || session.hasPermission('reports:admin'))
+    && contract && contract.state === 'approved' && !contractFinalSettled,
+  );
+  const kinds: QcDispositionKind[] = [
+    ...(canBranchAction ? (['rework', 'concession'] as const) : []),
+    ...(canChargeback ? (['chargeback'] as const) : []),
+  ];
   const [form, setForm] = React.useState<DispositionForm | null>(null);
   const [initialForm, setInitialForm] = React.useState('');
   const [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false);
@@ -92,8 +105,8 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     });
   };
   const start = () => {
-    if (locked || busy || busyRef.current) return;
-    const next: DispositionForm = { kind: chosen ? 'chargeback' : 'rework', note: '', factory: task.factory, due: today(), scope: '', customerEvidence: '', amount: '', fileIds: [] };
+    if (locked || busy || busyRef.current || !kinds.length) return;
+    const next: DispositionForm = { kind: kinds[0], note: '', factory: task.factory, due: today(), scope: '', customerEvidence: '', amount: '', fileIds: [] };
     openRevisionRef.current = validRevision(liveRevisionRef.current);
     unsaved.restore();
     setError('');
@@ -155,7 +168,6 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
       if (isCurrent()) setBusy(false);
     }
   };
-  const kinds = (chosen ? ['chargeback'] : ['rework', 'concession', 'chargeback']) as QcDispositionKind[];
   const disabled = busy || locked;
   return <DetailBlock title={uiText('不合格处置')}>
     {rows.slice().reverse().map(d => <div key={d.id} className="mist-col" data-qc-disposition={d.kind} style={{ gap: 4 }}>
@@ -169,7 +181,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
       {d.decision && <span className="mist-note">{d.decision.actor} · {d.decision.note}</span>}
       {d.fileIds.length > 0 && <RecordFiles ids={d.fileIds} />}
     </div>)}
-    {open && canDispose && <div className="mist-row"><Button disabled={disabled} onClick={start}>{uiText(chosen ? '登记工厂扣款' : '选择处置方式')}</Button></div>}
+    {open && canDispose && kinds.length > 0 && <div className="mist-row"><Button disabled={disabled} onClick={start}>{uiText(kinds.length === 1 && kinds[0] === 'chargeback' ? '登记工厂扣款' : '选择处置方式')}</Button></div>}
     <Dialog open={!!form} onClose={closeModal} title={uiText('不合格处置')} width={640} footer={<><Button variant="quiet" disabled={busy} onClick={closeModal}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={disabled} onClick={() => void save()}>{uiText(form?.kind === 'concession' ? '提交审批' : '保存')}</Button></>}>
       {form && <div className="mist-col">
         {error && <Banner tone="bad" title={uiText('处置尚未保存')}><span>{error}</span></Banner>}

@@ -476,6 +476,7 @@ export const isSharedEmailSensitiveCommand = (type?: string) =>
   type === 'email.draft.save'
   || type === 'email.followUp'
   || type === 'email.server.send.begin'
+  || type === 'email.template.save'
   || type === 'email.extraction.review'
   || type === 'email.extraction.resolve'
   || type === 'email.submitExtraction'
@@ -1681,6 +1682,7 @@ function buildSharedMailMaskContext(state: MistState | undefined, actorId: strin
 }
 
 function isTargetSharedEmail(targetType: string, targetPayload: Record<string, unknown> | undefined, ctx?: SharedMailMaskContext): boolean {
+  if (targetType === 'email.template.save') return true;
   if (!ctx) return true; // fail-closed without mailbox ownership proof
   let accountId: string | undefined;
   if (targetType === 'email.draft.save' || targetType === 'email.server.send.begin') {
@@ -1719,7 +1721,7 @@ export function maskSharedMailCostInput(
     payload,
     isSharedEmailSensitiveCommand,
     (targetType, value, failClosed, seen, budget) => {
-      const maskText = !failClosed && (targetType === 'email.draft.save' || targetType === 'email.followUp' || targetType === 'email.server.send.begin') ? maskProse : maskStructured;
+      const maskText = !failClosed && (targetType === 'email.draft.save' || targetType === 'email.followUp' || targetType === 'email.server.send.begin' || targetType === 'email.template.save') ? maskProse : maskStructured;
       return stripKeysAndMaskText(value, new Set(), maskText, {
         preserveCommandType: true,
         preserveKeys: EMAIL_PRESERVE_STRING_KEYS,
@@ -1842,14 +1844,7 @@ export function maskSensitiveCommandInput(
   }
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
   if (!canReadSupplierBank(actor) || isAgent) out = maskSupplierBankInput(type, out, isAgent);
-  if (
-    !canReadQuotationCost(actor)
-    || !canReadProcurementPrice(actor)
-    || !hasScope(actor, 'sensitive:profit' as PermissionScope)
-    || !canReadSupplierBank(actor)
-    || isAgent
-    || !hasScope(actor, 'sensitive:tax_base' as PermissionScope)
-  ) {
+  if (shouldMaskSharedMailForActor(actor)) {
     const ctx = options?.sharedMailCtx ?? buildSharedMailMaskContext(options?.state, actor.userId, isAgent);
     out = maskSharedMailCostInput(type, out, actor, ctx);
   }
@@ -1902,6 +1897,9 @@ export function maskCommandOutputText(actor: TokenPayload, commandType: string |
     ) {
       out = maskSupplierBankSummary(out);
     }
+  }
+  if (isSharedEmailSensitiveCommand(commandType) && shouldMaskSharedMailForActor(actor)) {
+    out = maskSharedMailProseForActor(out, actor);
   }
   return out;
 }
@@ -2552,7 +2550,11 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     next.notifications = (next.notifications || []).filter(item => visibleTarget(item.target));
     next.calendar = (next.calendar || []).filter(item => visibleTarget(item.target));
     const visibleTaskIds = new Set(next.tasks.map(task => task.id));
-    next.events = (next.events || []).filter(event => event.entityType !== 'task' || visibleTaskIds.has(event.entityId));
+    const visibleApprovals = visibleApprovalEntityIds(next);
+    next.events = (next.events || []).filter(event =>
+      (event.entityType !== 'task' || visibleTaskIds.has(event.entityId))
+      && (event.entityType !== 'approval' || visibleApprovals.has(event.entityId)),
+    );
   }
   // 季节复盘快照聚合全公司订单数与原币营收；无全公司经营报表管理与订单查看权（或处于受限行级数据范围）时脱敏订单数与营收金额，绝不污染原状态。
   const canReadCompanySeasonReview = !scope && hasScope(actor, 'reports:admin' as PermissionScope) && hasScope(actor, 'orders:read' as PermissionScope);
@@ -2970,10 +2972,14 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   // 供应商与公司收款账户脱敏：无开票写或凭证读写权限、或 Agent 身份时仅保留账号末 4 位并移除 SWIFT（同步覆盖付款申请冻结账户、公司银行账户/抬头及审批/提议快照）。
   const isAgentPrincipal = (actor as { actorKind?: unknown }).actorKind === 'agent';
   const supplierBankVisible = canReadSupplierBank(actor) && !isAgentPrincipal;
+  const sharedMailBankAccountHints: string[] = [];
+  const sharedMailBankSwiftHints: string[] = [];
   if (isAgentPrincipal) {
     const companyHints = collectCompanyBankMaskHints(state);
     const companyAccountNos = companyHints.accountNos;
     const companySwifts = companyHints.swifts;
+    sharedMailBankAccountHints.push(...companyAccountNos);
+    sharedMailBankSwiftHints.push(...companySwifts);
     if (next.bankAccounts?.length) {
       next.bankAccounts = next.bankAccounts.map(acc => ({
         ...acc,
@@ -3090,6 +3096,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     const supplierSwifts = (state.market?.suppliers || [])
       .flatMap(s => (s.bankAccounts || []).map(b => b.swift))
       .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    sharedMailBankAccountHints.push(...supplierAccountNos);
+    sharedMailBankSwiftHints.push(...supplierSwifts);
     if (next.market?.suppliers?.some(s => s.bankAccounts?.length)) {
       next.market = {
         ...next.market,
@@ -3252,10 +3260,13 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     for (const d of emailScope.drafts) if (sharedAccountIds.has(d.accountId)) sharedMailEntityIds.add(d.id);
     for (const s of emailScope.sends) if (sharedAccountIds.has(s.accountId)) sharedMailEntityIds.add(s.id);
   }
+  const hasSharedMailBankHints = sharedMailBankAccountHints.length > 0 || sharedMailBankSwiftHints.length > 0;
+  const applySharedMailBankHints = (text: string) =>
+    hasSharedMailBankHints ? maskSupplierBankTextWithHints(text, sharedMailBankAccountHints, sharedMailBankSwiftHints) : text;
   const maskStructuredSharedText = (value: unknown): unknown =>
-    typeof value === 'string' ? maskSharedMailStructuredForActor(value, actor) : value;
+    typeof value === 'string' ? applySharedMailBankHints(maskSharedMailStructuredForActor(value, actor)) : value;
   const maskProseSharedText = (value: unknown): unknown =>
-    typeof value === 'string' ? maskSharedMailProseForActor(value, actor) : value;
+    typeof value === 'string' ? applySharedMailBankHints(maskSharedMailProseForActor(value, actor)) : value;
 
   if (emailSectionVisible && next.email && emailScope) {
     const maskReview = <T extends NonNullable<MistState['email']>['messages'][number]['extractionReview']>(review: T): T => {
@@ -3918,7 +3929,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       ));
     }
   }
-  // 审批提级通知（target.view === 'approvals'）统一按审批类型与 actor 敏感权限/Agent 身份脱敏，避免绕过 listReviews 暴露银行账号、利润或采购价。
+  // 审批提级通知（target.view === 'approvals'）与同源审批事件（entityType === 'approval'）统一按审批类型与 actor 敏感权限/Agent 身份脱敏，避免绕过 listReviews 暴露银行账号、利润或采购价。
   if (next.notifications?.some(n => (n.target as { view?: string } | undefined)?.view === 'approvals')) {
     next.notifications = next.notifications.map(n => {
       const target = n.target as { view?: string; id?: string } | undefined;
@@ -3930,6 +3941,13 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         ...(n.detail ? { detail: maskReviewTextForActor(state, reviewId, null, undefined, n.detail, actor) } : {}),
       };
     });
+  }
+  if (next.events?.some(e => e.entityType === 'approval' && typeof e.text === 'string')) {
+    next.events = next.events.map(e => (
+      e.entityType === 'approval' && typeof e.text === 'string'
+        ? { ...e, text: maskReviewTextForActor(state, e.entityId || '', null, undefined, e.text, actor) }
+        : e
+    ));
   }
   // 统一补齐报价成本、产品成本/来源价、面料核价与共享邮箱提议脱敏（递归解包 + fail-closed）。
   maskAdditionalSensitiveProposals(next, actor, state);

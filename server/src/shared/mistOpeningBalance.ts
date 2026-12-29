@@ -96,6 +96,7 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
         financeConfirmedAt: context.now, financeConfirmedBy: context.actorName, financeConfirmedById: actorId,
         opening: { originalAmount, note, registeredAt: context.now, registeredBy: context.actorName, registeredById: actorId },
       };
+      if (state.invoices.length >= 20000) fail('应收发票台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       state.invoices.push(invoice);
       created.push(id);
       state.events.unshift({ id: context.id(), entityType: 'invoice', entityId: id, actor: context.actorName, at: context.now, text: `登记期初应收 ${reference} · ${customer.name} · 未收 ${amount} ${currency}`, fileIds: [] });
@@ -148,6 +149,7 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
       if (mistMoneyMinor(taxAmount) === mistMoneyMinor(originalAmount)) throw new Error('税额必须小于价税合计');
       const id = context.id(), note = text(row, 'note').slice(0, 500);
       const bill: SupplierBill = { id, code: nextPayableCode('AP', bills, context.now), supplierId: supplier.id, supplier: supplier.name, invoiceNo, invoiceDate, currency, amount, taxAmount, taxRate: '', lines: [], terms: [], due, dueBasis: '期初登记（启用前已收票）', fileIds: [], note: `期初未结应付${note ? '：' + note : ''}`, state: 'open', registeredAt: context.now, registeredBy: context.actorName, opening: { originalAmount } };
+      if (bills.length >= 20000) fail('应付票据台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       bills.push(bill); created.push(id);
       state.events.unshift({ id: context.id(), entityType: 'payable', entityId: id, actor: context.actorName, at: context.now, text: `登记期初应付 ${invoiceNo}（${supplier.name}）· 未付 ${amount} ${currency}`, fileIds: [] });
     }, message => fail(message));

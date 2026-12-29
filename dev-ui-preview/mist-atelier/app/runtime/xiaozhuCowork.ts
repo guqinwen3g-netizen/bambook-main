@@ -658,7 +658,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
               streamDone = true;
               evictStreamed([taskId]);
               markSse('stopped');
-              if (res.status === 401) {
+              if (res.status === 401 && !attemptController.signal.aborted && !controller.signal.aborted && live.current === scope) {
                 const refresh = sessionRefreshRef.current;
                 if (typeof refresh === 'function') void Promise.resolve(refresh()).catch(() => undefined);
               }

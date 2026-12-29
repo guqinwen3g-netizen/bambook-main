@@ -127,6 +127,9 @@ function withRouteErrorGuard(handler: (req: Request, res: Response) => Promise<u
     try {
       await handler(req, res);
     } catch (err: any) {
+      if (err instanceof RoleWriteRejectedError) {
+        return sendRoleWriteRejected(res, err);
+      }
       logger.error('[admin] route error guarded', { path: req.path, ...safeLogErrorMeta(err), summary: 'Unhandled route error' });
       if (res.headersSent) return;
       if (err?.code === 'P2025') {
@@ -769,6 +772,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
           if (!currentExisting) {
             throw new RoleWriteRejectedError('该邮箱对应的账号状态已变化，请重试。', 409, 'DUPLICATE');
           }
+          await assertNotSuperAdminTargetInTx(tx, req, currentExisting.id, currentExisting);
           if (currentExisting.platformRole) {
             throw new RoleWriteRejectedError('平台人员不能作为公司账号使用。', 403, 'PLATFORM_IDENTITY_ONLY');
           }
@@ -921,6 +925,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
         return created;
       });
     } catch (err: any) {
+      if (err instanceof RoleWriteRejectedError) {
+        return sendRoleWriteRejected(res, err);
+      }
       if (err?.code === 'P2002') {
         return res.status(409).json({ ok: false, error: 'DUPLICATE', field: 'email', message: '该邮箱已被其他账号使用，请换一个邮箱。' });
       }
@@ -1227,6 +1234,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
     // REQ2-13（DR-056-③）：停用即时失效——组合根状态守卫缓存同步失效
     invalidateAccountStatusCache(id);
+    invalidateTeamMembershipCache();
     res.json({ ok: true });
   });
 
@@ -1562,7 +1570,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
         return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择本公司部门。' });
       }
     }
-    await options.prisma.$transaction(async tx => {
+    try {
+      await options.prisma.$transaction(async tx => {
       if (approvingCompanyId && typeof (tx as any).$queryRaw === 'function') {
         // 使用 FOR NO KEY UPDATE 避免与 AuditLog_companyId_fkey 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
         await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${approvingCompanyId}::uuid FOR NO KEY UPDATE`;
@@ -1571,7 +1580,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
         await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
       }
       const current = await tx.userAccount.findUnique({ where: { id } });
-      if (current?.status !== 'pending') throw Object.assign(new Error('该用户不在待审批状态。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
+      if (!current) throw new RoleWriteRejectedError('用户不存在。', 404, 'NOT_FOUND');
+      await assertNotSuperAdminTargetInTx(tx, req, id, current);
+      if (current.status !== 'pending') throw Object.assign(new Error('该用户不在待审批状态。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
       // 凭公司代码自助申请加入：同一事务内锁定公司行、启用成员关系，并按有效在用账号口径核对公司席位。
       if (approvingCompanyId) {
         const member = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: approvingCompanyId, userId: id } } });
@@ -1646,9 +1657,16 @@ export function createAdminRouter(options: AdminRouterOptions) {
       detail: { roles: finalRoles, departmentId: effectiveDeptId },
     });
 
-    });
+      });
+    } catch (err) {
+      if (err instanceof RoleWriteRejectedError) {
+        return sendRoleWriteRejected(res, err);
+      }
+      throw err;
+    }
 
     invalidateAccountStatusCache(id);
+    invalidateTeamMembershipCache();
 
     let department: { id: string; name: string } | null = null;
     if (finalDeptId) {

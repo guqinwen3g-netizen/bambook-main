@@ -394,6 +394,7 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
     ...(note ? { domesticNote: note } : {}),
     ...(fileIds.length ? { fileIds } : {}),
   };
+  if (root.invoices.length >= 20000) fail('应收发票台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
   root.invoices.push(invoice);
   root.events.unshift({
     id: c.id(),

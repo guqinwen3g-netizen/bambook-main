@@ -173,7 +173,7 @@ it('explains why a departed shipment\'s record is locked and keeps users without
   const detail=host.querySelector('[data-customs-detail="cus-s"]') as HTMLElement;
   expect((getByRole(detail,'button',{name:'登记海关放行'}) as HTMLButtonElement).disabled).toBe(true);
   expect(detail.textContent).toContain('出运已离港或已取消，报关记录不能再修改');
-  session.denied.add('customs:write');render('cus-s');
+  session.denied.add('customs:write');session.denied.add('customs:clear');render('cus-s');
   expect(host.textContent).not.toContain('你的账号没有报关单证权限');
   expect(queryByRole(host,'button',{name:'建立报关记录'})).toBeNull();
   expect(queryByRole(host,'button',{name:'为 T 建立报关记录'})).toBeNull();

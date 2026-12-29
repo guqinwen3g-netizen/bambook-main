@@ -10,7 +10,7 @@ import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { platformCreditRemaining,platformBusinessDate, type PlatformClaim, type PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
 import { CLAIM_LOCATION_LABEL, CLAIM_METHOD_LABEL, CLAIM_RECOVERY_LABEL, CLAIM_RESULT_LABEL, claimLedger, currentClaimVerification, type ClaimGoodsLocation, type ClaimRecovery, type ClaimRecoveryMethod, type ClaimVerifyResult } from '../../../../../server/src/shared/mistClaimCoordination';
 import { billRequestedUnpaidMinor, payableBills, recoveryDeductedMinor, supplierDeductions } from '../../../../../server/src/shared/mistPayables';
-import { mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { mistMoneyMinor, rebateReceiptUsedMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { lcReceiptLinkedTo } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { orderFundingNonCustomerReceiptLimit } from '../../../../../server/src/shared/mistOrderFunding';
 import type { ModuleEditorSpec, ModuleField, ModuleValues } from './ModuleWorkbench';
@@ -211,11 +211,16 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     if(rem===null)return;
     const left=rem/100;
     const today=platformBusinessDate(businessNow());
+    const bankAccountsHidden = Boolean(workspaceCtx?.workspace?.access?.hidden?.some(item => item.key === 'bankAccounts'));
+    const hasVisibleBankAccounts = !bankAccountsHidden || (state.bankAccounts?.length ?? 0) > 0;
     const eligibleReceipts=state.receipts.flatMap(row=>{
       if(row.currency!==r.currency||row.date>today||!row.accountId)return [];
       if(lcReceiptLinkedTo(state,row.id))return [];
-      const account=state.bankAccounts?.find(item=>item.id===row.accountId);
-      if(!account||account.currency!==row.currency)return [];
+      if(rebateReceiptUsedMinor(state,row.id)>0)return [];
+      if(hasVisibleBankAccounts){
+        const account=state.bankAccounts?.find(item=>item.id===row.accountId);
+        if(!account||account.closed||account.currency!==row.currency)return [];
+      }
       try{
         const limit=orderFundingNonCustomerReceiptLimit(state,row.id);
         return limit>0?[{row,limit}]:[];

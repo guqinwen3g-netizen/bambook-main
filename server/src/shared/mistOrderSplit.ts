@@ -100,6 +100,7 @@ export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c
     const next: Governed = { ...structuredClone(order), id, code, due, governance: { contract: structuredClone(g.contract), status: 'draft', rounds: [], effectiveVersion: 0 }, progress: 0, state: '订单草稿', tone: 'neutral',
       checklist: MIST_ORDER_CHECKLIST.map((label, index) => ({ id: id + '-check-' + index, label, done: false, note: '' })), handoffAt: null, createdAt: c.now, updatedAt: c.now };
     delete (next as { documents?: unknown }).documents;
+    if (root.orders.length >= 20000) fail('订单台账已达上限（最多 20000 条），请联系管理员归档后再拆分', 'LIMIT_EXCEEDED');
     root.orders.unshift(next);
     const movements: MistOrderFlow['lines'] = [];
     const wholeMovedQuotationLines = new Set<string>();
