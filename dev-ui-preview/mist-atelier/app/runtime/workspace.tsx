@@ -1084,16 +1084,28 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         await adoptLifecycle({ workspace: next.notModified ? next.workspace : next.data.workspace, receipt: acknowledged }, intent, authority);
         return;
       }
-      const next = await readWorkspace(BASE + '/' + encodeURIComponent(intent.workspaceId), authority, intent.workspaceId); assertIdentity(authority);
+      assertSource(authority, boundEpoch, boundWorkspaceId);
+      const next = await readWorkspace(BASE + '/' + encodeURIComponent(intent.workspaceId), authority, intent.workspaceId);
+      assertSource(authority, boundEpoch, boundWorkspaceId);
       const value = next.notModified ? next.workspace : envelope(next.data.workspace, authority.userId!, intent.workspaceId);
       validateReceiptState(value, acknowledged, intent);
-      commitWorkspaceRead(next, authority, authority.userId!, intent.workspaceId); clearPending(authority);
+      commitWorkspaceRead(next, authority, authority.userId!, intent.workspaceId);
+      clearPending(authority);
+      if (intent.kind === 'command') {
+        setCommandRecovery({
+          workspaceId: intent.workspaceId,
+          requestId: intent.requestId,
+          actorId: authority.userId!,
+          revision: acknowledged.revision,
+          ...(typeof acknowledged.result.id === 'string' ? { resultId: acknowledged.result.id } : {}),
+        });
+      }
     } catch (failure) {
       recheckSessionOnUnauthorized(failure, authority);
       if (mounted.current && live.current.key === authority.key && live.current.userId === authority.userId && live.current.status === 'authenticated') setError(failure instanceof Error ? failure.message : '无法确认原请求状态');
       throw failure;
     } finally { unlock(token, authority); }
-  }, [authority.key, authority.userId, authority.status, boundWorkspaceId, assertIdentity, lock, clearPending, load, adoptLifecycle, readWorkspace, commitWorkspaceRead, unlock, recheckSessionOnUnauthorized]);
+  }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, assertIdentity, assertSource, lock, clearPending, load, adoptLifecycle, readWorkspace, commitWorkspaceRead, unlock, recheckSessionOnUnauthorized]);
   const switchWorkspace = React.useCallback(async (id: string) => {
     assertIdentity(authority);
     if (mutation.current || pendingRef.current || pendingCreateRef.current) throw new RequestError('请先核对未完成操作');

@@ -40,7 +40,7 @@ type Props = { state: MistState; dev: MistDev; disabled?: boolean; pending?: boo
 type Action = 'making' | 'expense' | 'charge' | 'invoice' | 'withdraw' | 'void';
 type BillingForm = { sampleId: string; version: string; amount: string; currency: string; description: string; evidence: string; date: string; number: string };
 const billingDraftSnapshot = (action: Action, form: BillingForm, fileIds: string[]) => stableJson({ action, form, fileIds });
-const money = (amount: number, currency: string) => `${amount.toFixed(2)} ${currency}`;
+const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toFixed(2)} ${currency}` : '—';
 const billingRowStyle: React.CSSProperties = { flexWrap: 'wrap', rowGap: 6, columnGap: 10, alignItems: 'center' };
 const billingDescStyle: React.CSSProperties = { flex: '1 1 180px', minWidth: 0, overflowWrap: 'anywhere' };
 const billingMetaStyle: React.CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, flexShrink: 0, marginLeft: 'auto', flexWrap: 'wrap', maxWidth: '100%' };

@@ -258,7 +258,7 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
       onChange={event => { setInternalValue(event.target.value); onChange?.(event); }}
       onPointerDown={event => {
         onPointerDown?.(event);
-        if (event.defaultPrevented || disabled || readOnly || event.button !== 0) return;
+        if (event.defaultPrevented || isEffectivelyDisabled() || readOnly || event.button !== 0) return;
         pointerStartRef.current = { x: event.clientX, y: event.clientY, pointerType: event.pointerType || 'mouse', moved: false };
         if (event.pointerType !== 'touch') {
           event.preventDefault();

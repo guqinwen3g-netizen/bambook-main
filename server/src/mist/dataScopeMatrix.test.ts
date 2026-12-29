@@ -1151,7 +1151,9 @@ describe('Wave 27 Track 1: platform.fabricCostSnapshots 跨团队读隔离与越
           },
         },
       });
-      expect(ok.workspace.state.platform.pricing.find(p => p.id === ok.receipt.result.id)?.fabricCostSnapshotId).toBe('snap-sales-own');
+      // 持久化落库已绑定本人快照；无 sensitive:profit 的投影视图按 AX2-02 剥离 fabricCostSnapshotId 防闭式联立反推毛利率
+      expect(db.workspaces.get(workspaceId)!.state.platform.pricing.find(p => p.id === ok.receipt.result.id)?.fabricCostSnapshotId).toBe('snap-sales-own');
+      expect(ok.workspace.state.platform.pricing.find(p => p.id === ok.receipt.result.id)?.fabricCostSnapshotId).toBeUndefined();
     } finally {
       auth.users.get('demo-sales')!.permissions = prevGrants;
     }

@@ -18,7 +18,7 @@ import { BANKS, CURRENCIES, FX_RATE_SOURCES } from '../runtime/tradeOptions';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { useTablePagination } from './modules/pageKit';
 
-export const bankMoney = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
+export const bankMoney = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
 export const accountLabel = (a: MistBankAccount) => `${a.name} · ${a.bankName} ${ui`尾号 ${a.accountNo.slice(-4)}`}`;
 
 type ScopeParts = { sessionKey: string; userId: string; workspaceId: string };
@@ -527,7 +527,8 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
 }
 
 /** 结汇未分配到到账的原币金额（按分）。 */
-export const fxUnallocatedMinor = (r: MistFxRecord) => Math.round(r.amount * 100) - (r.receipts || []).reduce((n, l) => n + Math.round(l.amount * 100), 0);
+const safeMinor = (amount: number) => Number.isFinite(amount) ? Math.round(amount * 100) : 0;
+export const fxUnallocatedMinor = (r: MistFxRecord) => safeMinor(r.amount) - (r.receipts || []).reduce((n, l) => n + safeMinor(l.amount), 0);
 type Links = Record<string, string>;
 /** 选择本次结汇对应的到账：只列归属卖出账户、不晚于结汇日、仍有未结汇余额的到账。 */
 function ReceiptLinksField({ state, accountId, date, value, disabled, onChange }: { state: MistState; accountId: string; date: string; value: Links; disabled?: boolean; onChange: (next: Links) => void }) {

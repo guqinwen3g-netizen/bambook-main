@@ -1,4 +1,4 @@
-import { MistCommandError } from './mistWorkspacePure';
+import { assertStockMovementCapacity, MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import {addAtPosition,removeAtPosition,fulfillmentPositions,freeQuantity,reservationOpen,sampleLoanRemaining,type FulfillmentSample,type SampleMovement,type FulfillmentStock} from './mistFulfillment';
 import {shippingSampleSourceSnapshot,shipmentHasDeparted,type ShippingSampleSourceSnapshot} from './mistShipmentSampleCustody';
@@ -57,6 +57,7 @@ export function openCommercialSampleLoan(state:MistState,sample:FulfillmentSampl
  if(!Array.isArray(chosen)||!chosen.length||chosen.length>100||sum(chosen.map(s=>s.quantity))!==quantity)fail('商业来源数量合计须等于本次借出数量');
  const keys=new Set<string>();for(const row of chosen){if(!row||Object.keys(row).some(k=>!['stockId','location','quantity'].includes(k))||typeof row.quantity!=='number'||!Number.isFinite(row.quantity)||row.quantity<=0||Math.abs(row.quantity*10000-Math.round(row.quantity*10000))>1e-6)fail('商业来源选择或数量无效');const key=row.stockId+'\u0000'+row.location;if(keys.has(key))fail('同一商业来源位置不能重复选择');keys.add(key);const available=caps.options.find(s=>s.stockId===row.stockId&&s.location===row.location);if(!available||row.quantity>available.maxQuantity)fail('所选商业来源或可借数量已变化，请重新核对');}
  for(const id of new Set(chosen.map(s=>s.stockId)))if(sum(chosen.filter(s=>s.stockId===id).map(s=>s.quantity))>borrowable(state.fulfillment.stock.find(s=>s.id===id)!,sample.shipmentId))fail('所选商业库存的可借总量已变化');
+ assertStockMovementCapacity(state,chosen.length);
  for(const row of chosen){
   const stock=state.fulfillment.stock.find(s=>s.id===row.stockId)!,reservationId=context.id(),ordinaryAllocations:NonNullable<StockSampleLoanHold['ordinaryAllocations']>=[];let needed=Math.max(0,sum([row.quantity,-Math.max(0,freeQuantity(stock))]));
   for(const reservation of sourceReservations(stock,sample.shipmentId)){const take=Math.min(needed,reservationOpen(reservation));if(take<=0)continue;const allocations=reservation.sampleLoanAllocations??=[],prior=allocations.find(a=>a.loanId===loanId);if(prior)prior.quantity=sum([prior.quantity,take]);else allocations.push({loanId,quantity:take,returned:0});ordinaryAllocations.push({reservationId:reservation.id,quantity:take,returned:0});needed=sum([needed,-take]);}
@@ -66,6 +67,7 @@ export function openCommercialSampleLoan(state:MistState,sample:FulfillmentSampl
  return data;
 }
 export function returnCommercialSampleLoan(state:MistState,sample:FulfillmentSample,loan:SampleMovement,quantity:number,location:string,returnId:string,context:MistContext){
+ // 商业借样归还释放占用，不因库存流水上限卡死
  const data=loan.commercialLoan;if(!data)return;
  if(!physicalSame(sample,data))fail('原商业借样实物组合或来源已变化，请核对原实物');
  if(location!==data.sampleLocation)fail('商业内样须归还原借出位置，再按实际办理移位');

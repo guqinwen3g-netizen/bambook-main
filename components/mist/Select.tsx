@@ -143,6 +143,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
     };
   }, [open]);
   const navigate = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Process') return;
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (safeActive + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
       if (items.length) move(next);
@@ -202,7 +203,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
           open ? close() : show();
         }
       }}
-      onKeyDown={event => { onKeyDown?.(event); if (!event.defaultPrevented && !isEffectivelyDisabled() && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) { event.preventDefault(); show(); } }}>
+      onKeyDown={event => { onKeyDown?.(event); if (event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Process') return; if (!event.defaultPrevented && !isEffectivelyDisabled() && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) { event.preventDefault(); show(); } }}>
       {items.map((item, index) => <option key={`${item.value}:${index}`} value={item.value}>{item.label}</option>)}
     </select>
     <Icon icon={ChevronDown} size="xs" />

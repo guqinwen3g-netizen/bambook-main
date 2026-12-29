@@ -15,6 +15,7 @@
 import { MistCommandError, WRITEOFF_LABEL, isRecord, isRecognizedMistInvoice, lineAmountMinor, mistMoneyMinor, purchaseLineAmountMinor } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { createDomesticInvoiceAdjustmentTracker, isDomesticOrder, isDomesticVatInvoice } from './mistDomesticTrade';
+import { isOrderTerminated } from './mistOrderGovernance';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { isCalendarDay, mistBusinessDate as platformBusinessDate, nextSerialCode } from './mistBusinessClock';
 import { supplierUnavailableReason } from './mistSupplierStatus';
@@ -151,6 +152,10 @@ export function splitMinor(total: number, weights: number[]): number[] {
   return splitMinorBig(BigInt(total), scaled).map(v => Number(v));
 }
 
+function terminatedOrderLabel(order: MistState['orders'][number]): string {
+  return order.governance?.status === 'cancelled' ? '已取消订单' : '已作废订单';
+}
+
 /** 某票出运里每个订单的分摊依据：体积、毛重来自装箱单；货值 = 出运数量 × 订单行单价（订单币种）；件数 = 出运数量。 */
 export function shipmentOrderBases(root: MistState, shipmentId: string) {
   const shipment = (root.fulfillment?.shipments || []).find(s => s.id === shipmentId);
@@ -160,7 +165,7 @@ export function shipmentOrderBases(root: MistState, shipmentId: string) {
   const rows = new Map<string, { orderId: string; volume: number; weight: number; value: number; quantity: number; currency: string }>();
   for (const line of shipment.lines) {
     const order = root.orders.find(o => o.id === line.orderId); if (!order) continue;
-    if (order.governance?.status === 'void') return fail(`作废订单 ${order.code || order.id} 不能参与费用分摊`, 'PRECONDITION');
+    if (isOrderTerminated(order)) return fail(`${terminatedOrderLabel(order)} ${order.code || order.id} 不能参与费用分摊`, 'PRECONDITION');
     const ol = root.orderLines.find(l => l.id === line.lineId);
     if (!ol) return fail(`出运明细对应的订单条目 ${line.lineId} 不存在`, 'DATA_INVALID');
     if (typeof ol.price !== 'number' || !Number.isFinite(ol.price) || ol.price < 0) return fail(`订单条目 ${ol.style || ol.id} 缺少有效单价，无法按货值核算`, 'DATA_INVALID');
@@ -187,7 +192,7 @@ export function shipmentOrderBases(root: MistState, shipmentId: string) {
 function orderBases(root: MistState, orderIds: string[]) {
   return orderIds.map(id => {
     const order = root.orders.find(o => o.id === id); if (!order) return fail('订单不存在或不可见', 'NOT_FOUND');
-    if (order!.governance?.status === 'void') return fail(`作废订单 ${order!.code || order!.id} 不能分摊费用`, 'PRECONDITION');
+    if (isOrderTerminated(order!)) return fail(`${terminatedOrderLabel(order!)} ${order!.code || order!.id} 不能分摊费用`, 'PRECONDITION');
     return { orderId: order!.id, volume: 0, weight: 0, value: mistMoneyMinor(order!.amount), quantity: order!.qty, currency: order!.currency };
   });
 }
@@ -245,6 +250,10 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
     const p = command.payload as { id: string; supplierId: string; invoiceNo?: string; due: string; taxAmount?: number | string; note?: string };
     const e = expenses.find(x => x.id === p.id); if (!e) return fail('费用记录不存在', 'NOT_FOUND');
     if (e!.voided) fail('已作废的费用不能转应付', 'PRECONDITION');
+    for (const sh of e!.shares || []) {
+      const ord = root.orders.find(o => o.id === sh.orderId);
+      if (ord && isOrderTerminated(ord)) fail(`${terminatedOrderLabel(ord)} ${ord.code || ord.id} 的费用不能转为应付票据`, 'PRECONDITION');
+    }
     const linked = expensePayableBill(root, e!); if (linked) fail(`这笔费用已转应付票据 ${linked.code}`, 'CONFLICT');
     const supplier = (root.market?.suppliers || []).find(x => x.id === p.supplierId); if (!supplier) fail('请选择已建档的供应商（货代、报关行等先在供应商管理建档）');
     const unavailable = supplierUnavailableReason(supplier!, platformBusinessDate(c.now));

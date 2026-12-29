@@ -1245,10 +1245,13 @@ it('discardPending clears pending after confirming 404 on server and adopts rece
   };
   await act(async () => { await capture(api.run(command('已落库'))); });
   expect(api.pending).not.toBeNull();
+  const committedRequestId = api.pending!.requestId;
   intercept = undefined;
   await act(async () => { await api.discardPending!(); });
   expect(api.pending).toBeNull();
   expect(api.state?.settings.profileName).toBe('已落库');
+  // AX1-01: adopting a committed receipt via discardPending must emit commandRecovery so pending forms close cleanly
+  expect(api.commandRecovery).toMatchObject({ workspaceId: A, requestId: committedRequestId, revision: 1 });
 });
 
 it('reuses in-memory ETag snapshot on HTTP 304 with zero JSON parsing and sends cache: no-store + If-None-Match', async () => {

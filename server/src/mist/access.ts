@@ -273,10 +273,43 @@ function collectSupplierBankHints(root: unknown): { accountNos: string[]; swifts
   walk(root, 0);
   return { accountNos: [...accountNos], swifts: [...swifts] };
 }
+const LABELED_BANK_ACCOUNT_RE = /((?:收款账号|付款账号|银行账号|开户账号|Bank\s+Account(?:\s+No\.?)?|Account\s+No\.?|Beneficiary\s+Account(?:\s+No\.?)?|Payee\s+Account(?:\s+No\.?)?)\s*[:：]\s*)([A-Za-z0-9][A-Za-z0-9\s-]{3,36})(?=$|[\s,，;；。\n\r])/gi;
+export function collectCompanyBankMaskHints(state: MistState): { accountNos: string[]; swifts: string[] } {
+  const accountNos = new Set<string>();
+  const swifts = new Set<string>();
+  for (const acc of state.bankAccounts || []) {
+    if (acc.accountNo?.trim()) accountNos.add(acc.accountNo.trim());
+  }
+  if (state.settings?.companyProfile?.bankAccount?.trim()) accountNos.add(state.settings.companyProfile.bankAccount.trim());
+  if (state.settings?.companyProfile?.swift?.trim()) swifts.add(state.settings.companyProfile.swift.trim());
+  for (const credit of state.platform?.credits || []) {
+    for (const pv of credit.printVersions || []) {
+      const issuer = (pv as any)?.snapshot?.issuer;
+      if (typeof issuer?.bankAccount === 'string' && issuer.bankAccount.trim()) accountNos.add(issuer.bankAccount.trim());
+      if (typeof issuer?.swift === 'string' && issuer.swift.trim()) swifts.add(issuer.swift.trim());
+    }
+  }
+  for (const st of state.customerStatements || []) {
+    for (const sec of (st as any)?.snapshot?.sections || []) {
+      const remits = Array.isArray(sec?.remit) ? sec.remit : (sec?.remit && typeof sec.remit === 'object' ? [sec.remit] : []);
+      for (const r of remits) {
+        if (typeof r?.accountNo === 'string' && r.accountNo.trim()) accountNos.add(r.accountNo.trim());
+        if (typeof r?.iban === 'string' && r.iban.trim()) accountNos.add(r.iban.trim());
+        if (typeof r?.swift === 'string' && r.swift.trim()) swifts.add(r.swift.trim());
+      }
+    }
+  }
+  return { accountNos: [...accountNos], swifts: [...swifts] };
+}
 export function maskSupplierBankTextWithHints(text: string, accountNos: string[], swifts: string[]): string {
   const count = Math.max(1, accountNos.length, swifts.length);
   let out = text;
   for (let i = 0; i < count; i++) out = maskSupplierBankSwiftAndAccountHints(out, accountNos[i], swifts[i]);
+  out = out.replace(LABELED_BANK_ACCOUNT_RE, (_m, prefix: string, value: string) => {
+    const trimmed = value.trim();
+    if (!trimmed || /^\*+[^*]{0,4}$/.test(trimmed) || trimmed === '已隐藏') return _m;
+    return `${prefix}${maskSupplierAccountNo(trimmed)}`;
+  });
   return maskAccountNumbersInText(out);
 }
 type SupplierBankMaskContext = {
@@ -896,6 +929,16 @@ const sanitizePricingTrialFabricDetail = (value: string): string => {
       out.push('净成本 已隐藏');
       continue;
     }
+    if (part.startsWith('成本加成 ')) {
+      inReview = false;
+      out.push('成本加成 已隐藏');
+      continue;
+    }
+    if (part.startsWith('佣金 ')) {
+      inReview = false;
+      out.push('佣金 已隐藏');
+      continue;
+    }
     if (part.startsWith('依据：')) {
       inReview = false;
       out.push('依据：已隐藏');
@@ -920,12 +963,37 @@ const sanitizePricingTrialFabricDetail = (value: string): string => {
   return out.join('；');
 };
 
-export function projectReviewTask(rawState: MistState, task: MistReviewTask, actor: TokenPayload): MistReviewTask {
+export function projectReviewTask(rawState: MistState, task: MistReviewTask, actor: TokenPayload, scope?: MistDataScope | null): MistReviewTask {
   let details = Array.isArray(task.details) ? task.details.map(d => ({ ...d })) : [];
   let decision = task.decision ? { ...task.decision } : undefined;
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
 
   if (task.kind === 'quotation') {
+    if (scope) {
+      const visible = scopedVisibility(rawState, { ...scope, actorId: actor.userId });
+      const visibleQuotes = visible.get('market.quotations') ?? new Set<string>();
+      const rawQuotesById = new Map((rawState.market?.quotations ?? []).map(q => [q.id, q]));
+      const rawQuote = rawQuotesById.get(task.entityId);
+      const maskedSnapshotIds = new Set<string>();
+      for (const snap of rawQuote?.costingSnapshots || []) {
+        const src = (snap as any)?.historyEvidence?.source;
+        if (!src || typeof src !== 'object') continue;
+        const srcQuote = typeof src.quotationId === 'string' ? rawQuotesById.get(src.quotationId) : undefined;
+        const srcOk = Boolean(srcQuote && visibleQuotes.has(srcQuote.id) && (!src.customerId || src.customerId === srcQuote.customerId));
+        if (!srcOk) {
+          if (typeof snap.id === 'string' && snap.id) maskedSnapshotIds.add(snap.id);
+        }
+      }
+      if (maskedSnapshotIds.size > 0) {
+        details = details.filter(d => {
+          if (d.label !== '人工历史依据' || typeof d.value !== 'string') return true;
+          for (const sid of maskedSnapshotIds) {
+            if (d.value.startsWith(`${sid}; `) || d.value.startsWith(`${sid};`)) return false;
+          }
+          return true;
+        });
+      }
+    }
     if (!canReadQuotationCost(actor)) {
       details = details.filter(d => ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS.has(d.label));
       if (decision?.note) decision.note = maskQuotationCostText(decision.note);
@@ -2824,13 +2892,9 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   const isAgentPrincipal = (actor as { actorKind?: unknown }).actorKind === 'agent';
   const supplierBankVisible = canReadSupplierBank(actor) && !isAgentPrincipal;
   if (isAgentPrincipal) {
-    const companyAccountNos = [
-      ...(state.bankAccounts || []).map(acc => acc.accountNo).filter((v): v is string => typeof v === 'string' && v.trim().length > 0),
-      ...(state.settings?.companyProfile?.bankAccount ? [state.settings.companyProfile.bankAccount] : []),
-    ];
-    const companySwifts = [
-      ...(state.settings?.companyProfile?.swift ? [state.settings.companyProfile.swift] : []),
-    ];
+    const companyHints = collectCompanyBankMaskHints(state);
+    const companyAccountNos = companyHints.accountNos;
+    const companySwifts = companyHints.swifts;
     if (next.bankAccounts?.length) {
       next.bankAccounts = next.bankAccounts.map(acc => ({
         ...acc,
@@ -3368,16 +3432,54 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
     if (next.market) {
       if (next.market.marginFloors?.length) next.market = { ...next.market, marginFloors: [] };
-      const stripLineMarginFloor = <T extends Record<string, any>>(line: T): T => (
-        line && typeof line === 'object' && 'marginFloor' in line
-          ? (({ marginFloor: _mf, ...rest }) => rest)(line) as T
-          : line
-      );
+      const stripLineMarginFloor = <T extends Record<string, any>>(line: T): T => {
+        if (!line || typeof line !== 'object') return line;
+        const copy: any = { ...line };
+        delete copy.marginFloor;
+        // 通道 A2：经 platform.pricing.apply 写入的报价行 cost 即为试算 netUsdCost，缺少 sensitive:profit 时须脱敏防联立反推毛利率。
+        if (copy.pricingTrialId) {
+          delete copy.pricingTrialId;
+          copy.cost = '';
+          copy.costMasked = true;
+        }
+        return copy as T;
+      };
+      const sanitizeHistoryEvidenceProfit = (ev: any) => {
+        if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return ev;
+        const out: any = { ...ev };
+        if (typeof out.reason === 'string' && out.reason) out.reason = maskQuotationProfitText(out.reason);
+        if (out.source && typeof out.source === 'object' && !Array.isArray(out.source)) {
+          const src: any = { ...out.source };
+          if (src.line && typeof src.line === 'object') src.line = stripLineMarginFloor(src.line);
+          if (src.costing && typeof src.costing === 'object') {
+            const c: any = { ...src.costing };
+            delete c.targetPercent;
+            delete c.marginPercent;
+            delete c.profitMargin;
+            delete c.markupPercent;
+            delete c.method;
+            delete c.unitDifference;
+            delete c.suggestedPrice;
+            delete c.suggestedQuotePrice;
+            if (typeof c.strategyBasis === 'string' && c.strategyBasis) c.strategyBasis = maskQuotationProfitText(c.strategyBasis);
+            src.costing = c;
+          }
+          if (Array.isArray(src.feedback)) {
+            src.feedback = src.feedback.map((entry: any) =>
+              entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+                ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
+                : entry,
+            );
+          }
+          out.source = src;
+        }
+        return out;
+      };
       const stripCostingSnapshotProfit = (snapshot: any) => {
         if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return snapshot;
         const out: any = { ...snapshot };
         if (snapshot.input && typeof snapshot.input === 'object' && !Array.isArray(snapshot.input)) {
-          const { targetPercent: _tp, ...restInput } = snapshot.input;
+          const { targetPercent: _tp, method: _method, ...restInput } = snapshot.input;
           out.input = {
             ...restInput,
             ...(typeof restInput.strategyBasis === 'string' && restInput.strategyBasis
@@ -3391,12 +3493,18 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             profitMargin: _pm,
             markupPercent: _mk,
             targetPercent: _rtp,
+            unitDifference: _ud,
+            suggestedPrice: _sp,
+            suggestedQuotePrice: _sqp,
             ...restResult
           } = snapshot.result;
           out.result = restResult;
         }
         if (snapshot.target && typeof snapshot.target === 'object' && snapshot.target.line) {
           out.target = { ...snapshot.target, line: stripLineMarginFloor(snapshot.target.line) };
+        }
+        if (snapshot.historyEvidence) {
+          out.historyEvidence = sanitizeHistoryEvidenceProfit(snapshot.historyEvidence);
         }
         return out;
       };
@@ -3444,12 +3552,15 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
               deviationReason: _dr,
               purchaseCostCny: _pc,
               netUsdCost: _nc,
+              fabricCostSnapshotId: _fcs,
+              refundRate: _rr,
+              exchangeRate: _er,
+              commissionRate: _cr,
               params,
               ...rest
             } = trial;
             const maskedParams = params ? (({ profitMargin: _ppm, ...pRest }) => ({ ...pRest, profitMasked: true }))(params) : undefined;
-            // 定价方程 finalUnitPrice = netUsdCost + profitAmount + commissionAmount 确定性闭合，
-            // 缺少 sensitive:profit 时一并剥离 netUsdCost/purchaseCostCny/commissionAmount 防代数反推毛利。
+            // 定价方程闭式求解防侧信道：缺少 sensitive:profit 时一并剥离 fabricCostSnapshotId / refundRate / exchangeRate / commissionRate 及成本/利润字段。
             const maskedBasis = typeof rest.basis === 'string'
               ? maskExplicitQuotationCostText(maskQuotationProfitText(rest.basis))
               : rest.basis;

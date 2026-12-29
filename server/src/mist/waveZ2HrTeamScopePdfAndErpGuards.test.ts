@@ -324,11 +324,14 @@ describe('Wave Z2 Backend HR, TeamScope, PDF & ERP Guards (12 fixes)', () => {
     const db: any = { ...tx, $transaction: vi.fn(async (fn: any) => fn(tx)) };
 
     await expect(runWithCompanyContext(null, () => addExistingTeamMember(db, 't_1', 'u_1'))).rejects.toMatchObject({ status: 403 });
+    expect(queries).toHaveLength(0);
 
     await runWithCompanyContext(COMPANY_ID, () => addExistingTeamMember(db, 't_1', 'u_1'));
-    expect(queries[0]).toContain('FROM "Team"');
-    expect(queries[0]).toContain('FOR SHARE');
-    expect(queries[1]).toContain('FROM "UserAccount"');
+    expect(queries[0]).toContain('FROM "Company"');
+    expect(queries[0]).toContain('FOR NO KEY UPDATE');
+    expect(queries[1]).toContain('FROM "Team"');
+    expect(queries[1]).toContain('FOR SHARE');
+    expect(queries[2]).toContain('FROM "UserAccount"');
   });
 
   it('Z2-07: MarketQuoteWorker.tick routes store.latest() read failures to onError without unhandled rejection', async () => {

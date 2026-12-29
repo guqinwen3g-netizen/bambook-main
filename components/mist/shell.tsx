@@ -175,7 +175,6 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
       items[next]?.focus();
     } else if (event.key === 'Tab') {
-      event.preventDefault(); dismissOrganization(false);
       const items = open && asideRef.current
         ? sidebarFocusables(asideRef.current).filter(el => !organizationPanel.current?.contains(el))
         : [...document.querySelectorAll<HTMLElement>(sidebarFocusableSelector)].filter(el =>
@@ -185,10 +184,15 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
           && el.getClientRects().length,
         );
       const index = items.indexOf(organizationButton.current!);
-      if (items.length && index >= 0) {
-        const delta = event.shiftKey ? -1 : 1;
-        const next = open ? (index + delta + items.length) % items.length : index + delta;
-        items[next]?.focus();
+      const delta = event.shiftKey ? -1 : 1;
+      const next = items.length && index >= 0 ? (open ? (index + delta + items.length) % items.length : index + delta) : -1;
+      const target = next >= 0 && next < items.length ? items[next] : undefined;
+      if (target) {
+        event.preventDefault();
+        dismissOrganization(false);
+        target.focus();
+      } else {
+        dismissOrganization(true);
       }
     }
   }}>{workspace.disclosure}</div> : null;
@@ -233,7 +237,7 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
     };
     const inFloatingCopilot = (node: Node | null) => {
       const el = node instanceof Element ? node : node?.parentElement ?? null;
-      return Boolean(el?.closest('.mist-ai-float, .mist-ai-capsule, .mist-guide-card'));
+      return Boolean(el?.closest('.mist-ai-float, .mist-ai-capsule, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-takeover-dock, .mist-toast'));
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return;

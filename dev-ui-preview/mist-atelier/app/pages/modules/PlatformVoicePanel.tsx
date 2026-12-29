@@ -39,6 +39,7 @@ async function request(init?: RequestInit): Promise<PlatformVoiceView> {
 export function PlatformVoicePanel({ sessionKey }: { sessionKey: string }) {
   const [view, setView] = React.useState<PlatformVoiceView | null>(null), [initial, setInitial] = React.useState<string | null>(null), [key, setKey] = React.useState('');
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState(''), [removing, setRemoving] = React.useState(false);
+  const savedViewRef = React.useRef<PlatformVoiceView | null>(null);
   const live = React.useRef(sessionKey); live.current = sessionKey;
   const mountedRef = React.useRef(true);
   const readSeqRef = React.useRef(0);
@@ -56,12 +57,12 @@ export function PlatformVoicePanel({ sessionKey }: { sessionKey: string }) {
     const bound = live.current; const seq = ++readSeqRef.current; setError('');
     try {
       const next = await request();
-      if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { setView(next); setInitial(voiceSnapshot(next, '')); setKey(''); }
+      if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { savedViewRef.current = next; setView(next); setInitial(voiceSnapshot(next, '')); setKey(''); }
     } catch (e) {
       if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { unsavedRestoreRef.current(); setError(e instanceof Error ? e.message : '语音配置读取失败'); }
     }
   }, []);
-  React.useEffect(() => { readSeqRef.current += 1; submitLockRef.current = null; unsavedRestoreRef.current(); setView(null); setInitial(null); setKey(''); setError(''); setBusy(false); setRemoving(false); void read(); }, [sessionKey, read]);
+  React.useEffect(() => { readSeqRef.current += 1; submitLockRef.current = null; savedViewRef.current = null; unsavedRestoreRef.current(); setView(null); setInitial(null); setKey(''); setError(''); setBusy(false); setRemoving(false); void read(); }, [sessionKey, read]);
   const save = async (remove = false) => {
     if (!view || busy || submitLockRef.current !== null) return;
     const lockToken = Symbol('submit');
@@ -69,9 +70,10 @@ export function PlatformVoicePanel({ sessionKey }: { sessionKey: string }) {
     const bound = live.current; readSeqRef.current += 1; setBusy(true); setError('');
     unsaved.release();
     const trimmedKey = key.trim();
+    const baseline = remove ? (savedViewRef.current ?? view) : view;
     try {
-      const next = await request({ method: 'PUT', body: JSON.stringify({ revision: view.revision, enabled: remove ? false : view.enabled, voice: view.voice, speed: view.speed, loudness: view.loudness, ...(remove ? { clearKey: true } : trimmedKey ? { apiKey: trimmedKey } : {}) }) });
-      if (mountedRef.current && bound === live.current) { readSeqRef.current += 1; unsavedRestoreRef.current(); setView(next); setInitial(voiceSnapshot(next, '')); setKey(''); setRemoving(false); toast(uiText(remove ? '已移除语音连接' : '语音配置已保存')); }
+      const next = await request({ method: 'PUT', body: JSON.stringify({ revision: view.revision, enabled: remove ? false : view.enabled, voice: baseline.voice, speed: baseline.speed, loudness: baseline.loudness, ...(remove ? { clearKey: true } : trimmedKey ? { apiKey: trimmedKey } : {}) }) });
+      if (mountedRef.current && bound === live.current) { readSeqRef.current += 1; savedViewRef.current = next; unsavedRestoreRef.current(); setView(next); setInitial(voiceSnapshot(next, '')); setKey(''); setRemoving(false); toast(uiText(remove ? '已移除语音连接' : '语音配置已保存')); }
     } catch (e) {
       if (mountedRef.current && bound === live.current) { unsavedRestoreRef.current(); setError(e instanceof Error ? e.message : '语音配置未保存'); }
     } finally {

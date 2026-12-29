@@ -485,11 +485,18 @@ export function createHrService(prisma: PrismaClient) {
     }
     assertDate(input.effectiveDate, 'effectiveDate');
 
-    const { event, accountDisabled, accountReenabled, deptChanged, leftTeams, profileId, displayName, fromStatus, toStatus } = await prisma.$transaction(async (tx: any) => {
-      // 固定全局锁序：Department -> JobPosition -> UserAccount -> EmployeeProfile，杜绝与组织管理并发 AB-BA 死锁及状态机 TOCTOU。
+    const { event, accountDisabled, accountReenabled, deptChanged, leadershipCleared, leftTeams, profileId, displayName, fromStatus, toStatus } = await prisma.$transaction(async (tx: any) => {
+      // 固定全局锁序：Department -> Team -> JobPosition -> UserAccount -> EmployeeProfile，杜绝与组织管理/小组管理并发 AB-BA 死锁及状态机 TOCTOU。
+      const targetStatus = EVENT_TARGET_STATUS[input.type];
+      const clearsLeadership = Boolean(input.toDeptId) || targetStatus === 'Suspended' || targetStatus === 'Resigned' || targetStatus === 'Terminated';
       if (typeof tx.$queryRaw === 'function') {
         if (input.toDeptId) {
-          await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${input.toDeptId} FOR SHARE`;
+          await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${input.toDeptId} OR "headId" = ${input.userId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+        } else if (clearsLeadership) {
+          await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "headId" = ${input.userId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+        }
+        if (clearsLeadership) {
+          await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${input.userId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
         }
         if (input.toPositionId) {
           await tx.$queryRaw`SELECT "id" FROM "JobPosition" WHERE "id" = ${input.toPositionId} FOR SHARE`;
@@ -558,7 +565,6 @@ export function createHrService(prisma: PrismaClient) {
       });
 
       // 应用状态/岗位变动
-      const targetStatus = EVENT_TARGET_STATUS[input.type];
       const profilePatch: any = {};
       if (targetStatus && profile.employmentStatus !== targetStatus) profilePatch.employmentStatus = targetStatus;
       if (input.type === 'Regularize') profilePatch.regularDate = input.effectiveDate;
@@ -571,12 +577,10 @@ export function createHrService(prisma: PrismaClient) {
       // 部门异动落 UserAccount.primaryDeptId；小组须与部门一致，换部门即退出原部门的小组并卸任原部门/原小组负责人。
       let removedTeamCount = 0;
       let deptChanged = false;
+      let leadershipCleared = false;
       if (targetDeptId) {
-        const prevDeptId = profile.primaryDeptId ?? null;
+        const prevDeptId = user.primaryDeptId ?? null;
         deptChanged = prevDeptId !== targetDeptId;
-        if (typeof tx.$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
-        }
         const freshDeptUser = typeof tx.userAccount.findUnique === 'function'
           ? await tx.userAccount.findUnique({ where: { id: input.userId }, select: { metadata: true } })
           : user;
@@ -591,18 +595,24 @@ export function createHrService(prisma: PrismaClient) {
         const stale = active.filter((m: any) => m.team && m.team.departmentId !== targetDeptId).map((m: any) => m.id);
         if (stale.length) removedTeamCount = (await tx.teamMember.updateMany({ where: { id: { in: stale } }, data: { leftAt: new Date() } })).count;
         if (deptChanged) {
+          leadershipCleared = true;
           if (typeof (tx as any).team?.updateMany === 'function') {
             await (tx as any).team.updateMany({ where: { leaderId: input.userId, departmentId: { not: targetDeptId } }, data: { leaderId: null } });
           }
           if (typeof (tx as any).department?.updateMany === 'function') {
             await (tx as any).department.updateMany({ where: { headId: input.userId, id: { not: targetDeptId } }, data: { headId: null } });
           }
+          if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
+            await (tx as any).orderApprovalAuthority.updateMany({ where: { userId: input.userId, active: true }, data: { active: false } });
+          }
         }
       }
 
-      // K2 离职自动停账号（批次二）：进入终态（Resigned/Terminated）即停用系统账号、退出小组并卸任负责人。
+      // K2 停职/离职自动停账号（含 Suspend / Resigned / Terminated）：同步停用系统账号、吊销会话、退组、卸任负责人、关闭审批授权与个人权限覆写。
       let disabled = false;
-      if (targetStatus === 'Resigned' || targetStatus === 'Terminated') {
+      const shouldSuspendOrEnd = targetStatus === 'Suspended' || targetStatus === 'Resigned' || targetStatus === 'Terminated';
+      if (shouldSuspendOrEnd) {
+        leadershipCleared = true;
         if (typeof (tx as any).teamMember?.updateMany === 'function') {
           const leftRes = await (tx as any).teamMember.updateMany({ where: { userId: input.userId, leftAt: null }, data: { leftAt: new Date() } });
           if (typeof leftRes?.count === 'number') removedTeamCount += leftRes.count;
@@ -613,15 +623,19 @@ export function createHrService(prisma: PrismaClient) {
         if (typeof (tx as any).department?.updateMany === 'function') {
           await (tx as any).department.updateMany({ where: { headId: input.userId }, data: { headId: null } });
         }
-      }
-      if ((targetStatus === 'Resigned' || targetStatus === 'Terminated') && user.status !== 'disabled') {
-        if (typeof tx.$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+        if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
+          await (tx as any).orderApprovalAuthority.updateMany({ where: { userId: input.userId, active: true }, data: { active: false } });
         }
+        if (typeof (tx as any).userPermissionOverrides?.updateMany === 'function') {
+          await (tx as any).userPermissionOverrides.updateMany({ where: { userId: input.userId, isActive: true }, data: { isActive: false } });
+        }
+      }
+      if (shouldSuspendOrEnd && user.status !== 'disabled') {
         const freshUser = typeof tx.userAccount.findUnique === 'function'
           ? await tx.userAccount.findUnique({ where: { id: input.userId }, select: { status: true, metadata: true } })
           : user;
         const latestMeta = freshUser?.metadata ?? user.metadata;
+        const disabledReason = input.type === 'Suspend' ? 'suspension' : input.type === 'Resign' ? 'resignation' : 'termination';
         await tx.userAccount.update({
           where: { id: input.userId },
           data: {
@@ -630,7 +644,7 @@ export function createHrService(prisma: PrismaClient) {
               ...revokeAllSessions(latestMeta),
               disabledAt: new Date().toISOString(),
               disabledBy: actorId || 'system',
-              disabledReason: input.type === 'Resign' ? 'resignation' : 'termination',
+              disabledReason,
               employmentEventId: createdEvent.id,
             },
           },
@@ -638,27 +652,34 @@ export function createHrService(prisma: PrismaClient) {
         disabled = true;
       }
 
-      // ★ C2 返聘：从终态经 Onboard 复职时同事务重新启用账号，并清除遗留的 disabledAt/disabledReason/disabledBy。
+      // ★ C2 返聘 / 复职（Onboard from Resigned/Terminated 或 Resume from Suspended）：同事务重新启用账号、刷新会话吊销戳，并清除遗留禁用字段。
       let reenabled = false;
-      if (input.type === 'Onboard' && (REHIRE_FROM as readonly string[]).includes(prevStatus)
-          && user.status !== 'active') {
-        if (typeof tx.$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
-        }
+      const isRehire = input.type === 'Onboard' && (REHIRE_FROM as readonly string[]).includes(prevStatus);
+      const isResume = input.type === 'Resume' && prevStatus === 'Suspended';
+      if ((isRehire || isResume) && user.status !== 'active') {
         const freshUser = typeof tx.userAccount.findUnique === 'function'
           ? await tx.userAccount.findUnique({ where: { id: input.userId }, select: { status: true, metadata: true } })
           : user;
         const { disabledAt: _disabledAt, disabledReason: _disabledReason, disabledBy: _disabledBy, ...cleanMeta } = revokeAllSessions(freshUser?.metadata ?? user.metadata);
+        const restoreMeta = isRehire
+          ? {
+              rehiredAt: new Date().toISOString(),
+              rehiredBy: actorId || 'system',
+              rehiredFromStatus: prevStatus,
+              rehireEmploymentEventId: createdEvent.id,
+            }
+          : {
+              resumedAt: new Date().toISOString(),
+              resumedBy: actorId || 'system',
+              resumeEmploymentEventId: createdEvent.id,
+            };
         await tx.userAccount.update({
           where: { id: input.userId },
           data: {
             status: 'active',
             metadata: {
               ...cleanMeta,
-              rehiredAt: new Date().toISOString(),
-              rehiredBy: actorId || 'system',
-              rehiredFromStatus: prevStatus,
-              rehireEmploymentEventId: createdEvent.id,
+              ...restoreMeta,
             },
           },
         });
@@ -670,6 +691,7 @@ export function createHrService(prisma: PrismaClient) {
         accountDisabled: disabled,
         accountReenabled: reenabled,
         deptChanged,
+        leadershipCleared,
         leftTeams: removedTeamCount,
         profileId: profile.id,
         displayName: user.displayName,
@@ -696,8 +718,8 @@ export function createHrService(prisma: PrismaClient) {
     }).catch(e => logger.warn('[HrService] publish EmployeeStatusChanged failed', { error: e?.message }));
 
     // 账号状态或部门归属变更落库后即时失效缓存（同进程；跨进程由守卫 TTL 兜底）
-    if (accountDisabled || accountReenabled || deptChanged) invalidateAccountStatusCache(input.userId);
-    if (leftTeams > 0 || deptChanged || accountDisabled) invalidateTeamMembershipCache();
+    if (accountDisabled || accountReenabled || deptChanged || leadershipCleared) invalidateAccountStatusCache(input.userId);
+    if (leftTeams > 0 || deptChanged || accountDisabled || leadershipCleared) invalidateTeamMembershipCache();
 
     return { event, accountDisabled, accountReenabled, leftTeams };
   }

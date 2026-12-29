@@ -354,6 +354,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const revLock = useRevisionLock(aiScope, validRevision(workspace.workspace?.revision), () => {
     importLockRef.current = null;
   });
+  const [parsing, setParsing] = React.useState(false);
   const canImport = !session || session.hasPermission(mistImportPermission(kind));
   const canImportRef = React.useRef(canImport);
   canImportRef.current = canImport;
@@ -394,6 +395,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     setDoneCount(null);
     setBusy(false);
     setDownloading(false);
+    setParsing(false);
   }, [scopeKey]);
   React.useEffect(() => {
     mountedRef.current = true;
@@ -413,6 +415,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     setOpen(false);
     setParsed(null);
     setLastFile(null);
+    setParsing(false);
     clearDrawerError();
     setDoneCount(null);
   };
@@ -444,6 +447,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     setOpen(false);
     setParsed(null);
     setLastFile(null);
+    setParsing(false);
     clearDrawerError();
     setDoneCount(null);
   };
@@ -470,6 +474,9 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     const boundScope = scopeKeyRef.current;
     const token = ++chooseEpochRef.current;
     setLastFile(file);
+    setParsing(true);
+    setParsed(null);
+    importLockRef.current = null;
     clearDrawerError(); setDoneCount(null);
     try {
       const next = await readImportFile(kind, file);
@@ -481,25 +488,31 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       if (!mountedRef.current || chooseEpochRef.current !== token || scopeKeyRef.current !== boundScope) return;
       setParsed(null);
       setError(problem instanceof Error ? problem.message : '文件读取失败');
+    } finally {
+      if (mountedRef.current && chooseEpochRef.current === token && scopeKeyRef.current === boundScope) {
+        setParsing(false);
+      }
     }
   };
   const blocked = !canImport
     ? uiText('当前账号没有批量导入权限')
-    : !parsed
-      ? uiText('请先选择文件')
-      : parsed.duplicateRequiredErrors.length
-        ? parsed.duplicateRequiredErrors.join('；')
-        : parsed.missing.length
-          ? ui`缺少必填列：${parsed.missing.map(name => uiText(name)).join(sep)}`
-          : !parsed.rows.length
-            ? uiText('文件没有数据行')
-            : parsed.rows.length > MIST_IMPORT_MAX_ROWS
-              ? ui`一次最多 ${MIST_IMPORT_MAX_ROWS} 行，请分批`
-              : parsed.invalidDates.length > 0
-                ? ui`存在 ${parsed.invalidDates.length} 处无效日期，请修正后重新导入`
-                : busy || wsLocked
-                  ? uiText('正在处理')
-                  : '';
+    : parsing
+      ? uiText('正在处理')
+      : !parsed
+        ? uiText('请先选择文件')
+        : parsed.duplicateRequiredErrors.length
+          ? parsed.duplicateRequiredErrors.join('；')
+          : parsed.missing.length
+            ? ui`缺少必填列：${parsed.missing.map(name => uiText(name)).join(sep)}`
+            : !parsed.rows.length
+              ? uiText('文件没有数据行')
+              : parsed.rows.length > MIST_IMPORT_MAX_ROWS
+                ? ui`一次最多 ${MIST_IMPORT_MAX_ROWS} 行，请分批`
+                : parsed.invalidDates.length > 0
+                  ? ui`存在 ${parsed.invalidDates.length} 处无效日期，请修正后重新导入`
+                  : busy || wsLocked
+                    ? uiText('正在处理')
+                    : '';
   const submit = async () => {
     if (!canImportRef.current) { setError(uiText('当前账号没有批量导入权限')); return; }
     if (submitRef.current || blocked || !parsed) return;
@@ -551,7 +564,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       footer={<><Button onClick={close} disabled={busy}>{uiText("关闭")}</Button><Button variant="primary" disabled={!!blocked} title={blocked || undefined} onClick={() => void submit()}>{parsed?.rows.length ? ui`导入 ${parsed.rows.length} 行` : uiText('导入')}</Button></>}>
       <ol className="mist-import-steps" style={{ display: 'grid', gap: 12, margin: 0, paddingLeft: 18 }}>
         <li>{uiText("下载模板，按“填写说明”逐行填写（带 * 的列必填）。也可直接用已有表格，只要表头与模板列名一致。")}<div style={{ marginTop: 6 }}><Button icon={FileSpreadsheet} disabled={downloading} onClick={() => void handleDownloadTemplate()}>{ui`下载${uiText(label)}模板`}</Button></div></li>
-        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div className="mist-row" style={{ marginTop: 6, gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><Button icon={Upload} disabled={busy || wsLocked || !canImport} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{parsed.file} · <span style={{ whiteSpace: 'nowrap' }}>{ui`共 ${parsed.rows.length} 行`}</span></span>}{canAiChat && canImport && lastFile && !busy && !wsLocked && !showStructuredDiagnostics && !error && <Button size="sm" variant="ai" icon={Sparkles} data-base-import-xiaozhu onClick={handoffToXiaozhu}>{uiText('交给小竹 AI 解析此表格')}</Button>}</div>
+        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div className="mist-row" style={{ marginTop: 6, gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><Button icon={Upload} disabled={busy || parsing || wsLocked || !canImport} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{parsed.file} · <span style={{ whiteSpace: 'nowrap' }}>{ui`共 ${parsed.rows.length} 行`}</span></span>}{canAiChat && canImport && lastFile && !busy && !parsing && !wsLocked && !showStructuredDiagnostics && !error && <Button size="sm" variant="ai" icon={Sparkles} data-base-import-xiaozhu onClick={handoffToXiaozhu}>{uiText('交给小竹 AI 解析此表格')}</Button>}</div>
           {parsed && parsed.sheetNames && parsed.sheetNames.length >= 2 && (
             <div className="mist-row" style={{ gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }} data-base-import-sheet-picker>
               <span className="mist-cell-sub">{uiText('工作表')}</span>
@@ -559,17 +572,24 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
                 <Select
                   aria-label={uiText('切换工作表')}
                   value={parsed.activeSheet ?? parsed.sheetNames[0]}
-                  disabled={busy || wsLocked || !canImport}
+                  disabled={busy || parsing || wsLocked || !canImport}
                   options={parsed.sheetNames.map(name => ({ value: name, label: name, preserveLabel: true }))}
                   onChange={e => {
                     const nextSheet = e.target.value;
                     chooseEpochRef.current++;
+                    setParsing(false);
                     clearDrawerError();
                     setDoneCount(null);
                     try {
                       const matrix = parsed.selectSheet ? parsed.selectSheet(nextSheet) : parsed.sheets?.[nextSheet];
-                      if (!matrix) return;
+                      if (!matrix) {
+                        importLockRef.current = null;
+                        setParsed({ ...parsed, rows: [], missing: [], duplicateRequiredErrors: [], invalidDates: [], activeSheet: nextSheet });
+                        setError('工作表切换失败');
+                        return;
+                      }
                       const nextParsed = parseImportTable(kind, matrix, parsed.file, { date1904: parsed.date1904 });
+                      importLockRef.current = revLock.capture();
                       setParsed({
                         ...nextParsed,
                         sheetNames: parsed.sheetNames,
@@ -578,6 +598,8 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
                         sheets: parsed.sheets,
                       });
                     } catch (problem) {
+                      importLockRef.current = null;
+                      setParsed({ ...parsed, rows: [], missing: [], duplicateRequiredErrors: [], invalidDates: [], activeSheet: nextSheet });
                       setError(problem instanceof Error ? problem.message : '工作表切换失败');
                     }
                   }}

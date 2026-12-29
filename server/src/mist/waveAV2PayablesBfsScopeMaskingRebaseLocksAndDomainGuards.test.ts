@@ -422,11 +422,12 @@ describe('Wave AV2 backend 0-DDL payables BFS, dual-relation scope, bank/review 
       ),
     );
 
-    expect(rawCalls).toHaveLength(2);
-    expect(rawCalls[0]).toContain('FROM "Department"');
-    expect(rawCalls[1]).toContain('FROM "UserAccount"');
-    expect(rawCalls[1]).toContain('ORDER BY "id" ASC FOR NO KEY UPDATE');
-    expect(rawCalls[1]).toContain('["u-a","u-z"]');
+    expect(rawCalls).toHaveLength(3);
+    expect(rawCalls[0]).toContain('FROM "Company"');
+    expect(rawCalls[1]).toContain('FROM "Department"');
+    expect(rawCalls[2]).toContain('FROM "UserAccount"');
+    expect(rawCalls[2]).toContain('ORDER BY "id" ASC FOR NO KEY UPDATE');
+    expect(rawCalls[2]).toContain('["u-a","u-z"]');
   });
 
   it('AV2-09: POST /platform/companies locks existing ownerUserId inside tx and rejects if disabled concurrently', async () => {

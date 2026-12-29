@@ -31,42 +31,42 @@ const SALES = { userId: 'user_1', roles: ['sales'], roleIds: ['role-sales'], dep
 
 function makePrisma(overrides: Record<string, any> = {}) {
   const auditLogCreate = overrides.auditLogCreate ?? vi.fn().mockResolvedValue({});
+  const teamMember = {
+    findMany: overrides.teamMemberFindMany ?? vi.fn().mockResolvedValue([
+      { teamId: 'team_1' },
+    ]),
+    findFirst: overrides.teamMemberFindFirst ?? vi.fn().mockResolvedValue(null),
+  };
+  const team = {
+    findUnique: overrides.teamFindUnique ?? vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null, status: 'active' }),
+    findFirst: overrides.teamFindFirst ?? vi.fn().mockResolvedValue(null),
+    update: overrides.teamUpdate ?? vi.fn().mockResolvedValue({}),
+    updateMany: overrides.teamUpdateMany ?? vi.fn().mockResolvedValue({ count: 1 }),
+  };
+  const teamDataGrant = {
+    findMany: overrides.grantFindMany ?? vi.fn().mockResolvedValue([]),
+    findFirst: overrides.grantFindFirst ?? vi.fn().mockResolvedValue(null),
+    findUnique: overrides.grantFindUnique ?? vi.fn().mockResolvedValue(null),
+    upsert: overrides.grantUpsert ?? vi.fn().mockResolvedValue({}),
+    update: overrides.grantUpdate ?? vi.fn().mockResolvedValue({}),
+    updateMany: overrides.grantUpdateMany ?? vi.fn().mockResolvedValue({ count: 2 }),
+  };
+  const relation = {
+    findFirst: overrides.relationFindFirst ?? vi.fn().mockResolvedValue({ id: 'REL__1', ownerId: 'user_1', departmentId: 'dept_1', salesRepIds: ['user_1'] }),
+  };
   return {
-    teamMember: {
-      findMany: overrides.teamMemberFindMany ?? vi.fn().mockResolvedValue([
-        { teamId: 'team_1' },
-      ]),
-      findFirst: overrides.teamMemberFindFirst ?? vi.fn().mockResolvedValue(null),
-    },
-    team: {
-      findUnique: overrides.teamFindUnique ?? vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null, status: 'active' }),
-      findFirst: overrides.teamFindFirst ?? vi.fn().mockResolvedValue(null),
-      update: overrides.teamUpdate ?? vi.fn().mockResolvedValue({}),
-      updateMany: overrides.teamUpdateMany ?? vi.fn().mockResolvedValue({ count: 1 }),
-    },
-    teamDataGrant: {
-      findMany: overrides.grantFindMany ?? vi.fn().mockResolvedValue([]),
-      findFirst: overrides.grantFindFirst ?? vi.fn().mockResolvedValue(null),
-      findUnique: overrides.grantFindUnique ?? vi.fn().mockResolvedValue(null),
-      upsert: overrides.grantUpsert ?? vi.fn().mockResolvedValue({}),
-      update: overrides.grantUpdate ?? vi.fn().mockResolvedValue({}),
-      updateMany: overrides.grantUpdateMany ?? vi.fn().mockResolvedValue({ count: 0 }),
-    },
-    relation: {
-      findFirst: overrides.relationFindFirst ?? vi.fn().mockResolvedValue({ id: 'REL__1', ownerId: 'user_1', departmentId: 'dept_1', salesRepIds: ['user_1'] }),
-    },
+    teamMember,
+    team,
+    teamDataGrant,
+    relation,
     auditLog: {
       create: auditLogCreate,
     },
     $transaction: overrides.$transaction ?? vi.fn(async (fn: any) => fn({
-      teamDataGrant: {
-        upsert: overrides.grantUpsert ?? vi.fn().mockResolvedValue({}),
-        updateMany: overrides.grantUpdateMany ?? vi.fn().mockResolvedValue({ count: 2 }),
-      },
-      team: {
-        update: overrides.teamUpdate ?? vi.fn().mockResolvedValue({}),
-        updateMany: overrides.teamUpdateMany ?? vi.fn().mockResolvedValue({ count: 1 }),
-      },
+      teamMember,
+      team,
+      teamDataGrant,
+      relation,
       auditLog: {
         create: auditLogCreate,
       },
@@ -273,10 +273,10 @@ describe('grantEntitiesToTeam 授权', () => {
 
 describe('revokeGrant 撤销', () => {
   it('T-08：软撤销 + reason 必填', async () => {
-    const grantUpdate = vi.fn().mockResolvedValue({});
+    const grantUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
     const prisma = makePrisma({
       grantFindUnique: vi.fn().mockResolvedValue({ id: 'g_1', revokedAt: null }),
-      grantUpdate,
+      grantUpdateMany,
     });
     const svc = createTeamShareService(prisma);
     const noReason = await svc.revokeGrant(MANAGER, 'team_1', 'relation', 'REL__1', '');
@@ -285,8 +285,8 @@ describe('revokeGrant 撤销', () => {
 
     const r = await svc.revokeGrant(MANAGER, 'team_1', 'relation', 'REL__1', '项目结束');
     expect(r.ok).toBe(true);
-    expect(grantUpdate).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'g_1' },
+    expect(grantUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'g_1', revokedAt: null },
       data: expect.objectContaining({ revokeReason: '项目结束', revokedBy: 'user_mgr' }),
     }));
   });
@@ -401,7 +401,7 @@ describe('dissolveTeam 解散', () => {
 
     const prismaRevoke = makePrisma({
       grantFindUnique: vi.fn().mockResolvedValue({ id: 'g_1', revokedAt: null }),
-      grantUpdate: vi.fn().mockRejectedValue(new Error('revoke secret stack detail')),
+      grantUpdateMany: vi.fn().mockRejectedValue(new Error('revoke secret stack detail')),
     });
     const revokeRes = await createTeamShareService(prismaRevoke).revokeGrant(MANAGER, 'team_1', 'relation', 'REL__1', '测试');
     expect(revokeRes.ok).toBe(false);

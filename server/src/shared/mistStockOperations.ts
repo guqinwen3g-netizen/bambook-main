@@ -3,7 +3,8 @@
  * All quantities stay on the existing lot fields: `available` (by position), `locked` (held), `onHand` when tracked.
  * Every change writes one stock movement; nothing is edited in place without a record.
  */
-import { MistCommandError } from './mistWorkspacePure';
+import { assertStockMovementCapacity, MAX_STOCK_MOVEMENTS, MistCommandError } from './mistWorkspacePure';
+export { assertStockMovementCapacity, MAX_STOCK_MOVEMENTS };
 import { assertMistOrderOpen } from './mistOrderGovernance';
 import { assertOrderLineOpen } from './mistOrderClosure';
 import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
@@ -99,13 +100,6 @@ const event = (root: MistState, ctx: MistContext, id: string, message: string) =
 const ordinary = (stock: FulfillmentStock) => { if (stock.sourceKind === 'claimReturn') fail('退回隔离库存仅可按案件实际处置'); };
 export const MAX_STOCK_COUNTS = 5000;
 export const MAX_STOCK_TRANSFERS = 5000;
-export const MAX_STOCK_MOVEMENTS = 50000;
-export function assertStockMovementCapacity(root: MistState, needed = 1): void {
-  const count = root.fulfillment?.stockMovements?.length ?? 0;
-  if (count + Math.max(0, needed) > MAX_STOCK_MOVEMENTS) {
-    fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
-  }
-}
 /** Count reviewers: the company's order reviewers for the lot's business line, excluding the counter. */
 const countReviewers = (root: MistState, ctx: Pick<MistContext, 'authority' | 'actorId'>, stockIds: string[]) => {
   const actorId = ctx.actorId?.trim() || '';
@@ -406,6 +400,7 @@ function recordShipmentStockHold(root: MistState, stock: FulfillmentStock, shipm
 }
 
 export function releaseWarehouseShipmentReservations(root: MistState, shipment: FulfillmentShipment, ctx: MistContext): void {
+  // 纠错/释放出运预留不因流水上限卡死
   const holds = shipmentStockHolds(root, shipment.id);
   for (const { hold } of holds) assertUnissuedHold(hold);
   for (const { hold, stock } of holds) {
@@ -427,6 +422,7 @@ export function replaceWarehouseShipmentReservations(root: MistState, shipment: 
   });
   const current = shipmentStockHolds(root, shipment.id);
   if (desired.length === current.length && desired.every(row => current.some(existing => row.stock.id === existing.stock.id && row.quantity === existing.hold.quantity && row.line.orderId === existing.hold.orderId && row.line.lineId === existing.hold.lineId))) return;
+  if (desired.length > 0) assertStockMovementCapacity(root, current.length + desired.length);
   releaseWarehouseShipmentReservations(root, shipment, ctx);
   for (const { line, stock, quantity } of desired) {
     (stock.reservations ??= []).push({ id: ctx.id(), shipmentId: shipment.id, orderId: line.orderId, lineId: line.lineId,
@@ -464,6 +460,14 @@ export function issueWarehouseShipment(root: MistState, shipment: FulfillmentShi
   const basis = text(evidence, '交运依据');
   const positions = fulfillmentPositions(stock);
   if (sum(positions.map(position => position.available)) !== stock.available) fail('位置与库存余额不一致，请先核对', 'PRECONDITION');
+  let plannedMoves = 0;
+  for (let rem = quantity, idx = 0; idx < positions.length && rem > 0; idx++) {
+    if (positions[idx].available > 0) {
+      plannedMoves += 1;
+      rem = sum([rem, -Math.min(rem, positions[idx].available)]);
+    }
+  }
+  assertStockMovementCapacity(root, plannedMoves);
   let remaining = quantity;
   for (const position of positions) {
     if (remaining <= 0) break;
@@ -485,6 +489,7 @@ export function issueWarehouseShipment(root: MistState, shipment: FulfillmentShi
 
 /** Restores the physical positions when a pre-departure warehouse handover is reversed. */
 export function reverseWarehouseShipmentIssue(root: MistState, shipment: FulfillmentShipment, stockId: string, ctx: MistContext, evidence: string): string {
+  // 纠错/撤回仓库出库交运不因流水上限卡死
   const actorId = ctx.actorId?.trim() || '';
   if (!actorId) fail('需要真实账号', 'FORBIDDEN');
   if (shipment.state === 'cancelled' || shipment.state === 'departed') fail('已取消或已离港的本票不能撤回仓库出库', 'PRECONDITION');
@@ -542,6 +547,7 @@ export function autoIssueForDeparture(root: MistState, shipment: FulfillmentShip
         let allowance = sum([freeQuantity(lot), ...(lot.reservations || []).filter(r => !r.shipmentId && !isSampleLoanHold(r) && r.orderId === line.orderId && r.lineId === line.lineId).map(reservationOpen)]);
         for (const position of (lot.positions ?? [{ location: lot.location, available: lot.available }]).filter(pos => pos.available > 0).map(pos => ({ ...pos }))) {
           if (need <= 0 || allowance <= 0) break;
+          assertStockMovementCapacity(root, 1);
           const take = Math.min(need, position.available, allowance);
           consumeReservations(lot, take, line);
           const from = removeAtPosition(lot, take, position.location);
@@ -567,6 +573,7 @@ export function autoIssueForDeparture(root: MistState, shipment: FulfillmentShip
       let allowance = sum([freeQuantity(lot), ...(lot.reservations || []).filter(r => !r.shipmentId && !isSampleLoanHold(r)&&r.orderId === line.orderId && r.lineId === line.lineId).map(reservationOpen)]);
       for (const position of (lot.positions ?? [{ location: lot.location, available: lot.available }]).filter(pos => pos.available > 0).map(pos => ({ ...pos }))) {
         if (need <= 0 || allowance <= 0) break;
+        assertStockMovementCapacity(root, 1);
         const take = Math.min(need, position.available, allowance);
         consumeReservations(lot, take, line);
         const from = removeAtPosition(lot, take, position.location);

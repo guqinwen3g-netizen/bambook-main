@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, projectBomRecord, projectReviewTask } from './access';
+import { canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask } from './access';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
@@ -754,19 +754,50 @@ function stripApprovalMarginDetails(approval: any): any {
   return next;
 }
 function stripLineMarginFloor(line: any) {
-  return line && typeof line === 'object' && 'marginFloor' in line
-    ? (({ marginFloor: _mf, ...rest }) => rest)(line)
-    : line;
+  if (!line || typeof line !== 'object') return line;
+  const copy: any = { ...line };
+  delete copy.marginFloor;
+  if (copy.pricingTrialId) {
+    delete copy.pricingTrialId;
+    copy.cost = '';
+    copy.costMasked = true;
+  }
+  return copy;
+}
+function sanitizeHistoryEvidenceProfit(ev: any) {
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return ev;
+  const next: any = { ...ev };
+  if (typeof next.reason === 'string' && next.reason) next.reason = maskQuotationProfitText(next.reason);
+  if (next.source && typeof next.source === 'object' && !Array.isArray(next.source)) {
+    const src: any = { ...next.source };
+    if (src.line && typeof src.line === 'object') src.line = stripLineMarginFloor(src.line);
+    if (src.costing && typeof src.costing === 'object') {
+      const c: any = { ...src.costing };
+      delete c.targetPercent; delete c.marginPercent; delete c.profitMargin; delete c.markupPercent;
+      delete c.method; delete c.unitDifference; delete c.suggestedPrice; delete c.suggestedQuotePrice;
+      if (typeof c.strategyBasis === 'string' && c.strategyBasis) c.strategyBasis = maskQuotationProfitText(c.strategyBasis);
+      src.costing = c;
+    }
+    if (Array.isArray(src.feedback)) {
+      src.feedback = src.feedback.map((entry: any) =>
+        entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+          ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
+          : entry,
+      );
+    }
+    next.source = src;
+  }
+  return next;
 }
 function stripCostingSnapshotProfit(snapshot: any) {
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return snapshot;
   const next: any = { ...snapshot };
   if (snapshot.input && typeof snapshot.input === 'object' && !Array.isArray(snapshot.input)) {
-    const { targetPercent: _tp, ...restInput } = snapshot.input;
+    const { targetPercent: _tp, method: _method, ...restInput } = snapshot.input;
     next.input = {
       ...restInput,
       ...(typeof restInput.strategyBasis === 'string' && restInput.strategyBasis
-        ? { strategyBasis: maskExplicitQuotationCostText(restInput.strategyBasis) }
+        ? { strategyBasis: maskQuotationProfitText(maskExplicitQuotationCostText(restInput.strategyBasis)) }
         : {}),
     };
   }
@@ -776,12 +807,18 @@ function stripCostingSnapshotProfit(snapshot: any) {
       profitMargin: _pm,
       markupPercent: _mk,
       targetPercent: _rtp,
+      unitDifference: _ud,
+      suggestedPrice: _sp,
+      suggestedQuotePrice: _sqp,
       ...restResult
     } = snapshot.result;
     next.result = restResult;
   }
   if (snapshot.target && typeof snapshot.target === 'object' && snapshot.target.line) {
     next.target = { ...snapshot.target, line: stripLineMarginFloor(snapshot.target.line) };
+  }
+  if (snapshot.historyEvidence) {
+    next.historyEvidence = sanitizeHistoryEvidenceProfit(snapshot.historyEvidence);
   }
   return next;
 }

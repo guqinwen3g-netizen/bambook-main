@@ -90,6 +90,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   const w = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const market = (w.state as (typeof w.state & { market?: MarketState }) | null)?.market;
   const canWrite = session.hasPermission('products:write') && product.status === 'active';
+  const writeLocked = w.saving || !!w.pending || !!w.pendingCreate;
   const [editing, setEditing] = React.useState(false);
   const [editingSnap, setEditingSnap] = React.useState<LockSnapshot | null>(null);
   const scopeKey = `${w.workspace?.id ?? ''}\0${session.sessionKey || ''}\0${session.user?.id || ''}`;
@@ -126,7 +127,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
     {product.category==='garment'&&!!product.materialUses?.length&&<section className="mist-product-section"><CardHeader title={uiText('归档用料')}/><GarmentMaterialRows rows={product.materialUses}/></section>}
     {product.category==='trimming'&&<TrimCatalogDetails key={`trim:${product.id}`} product={product}/>}
     <section className="mist-product-section" aria-label={uiText("客户编码表")}>
-      <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" onClick={() => { setEditingSnap(revLock.capture()); setEditing(true); }}>{uiText("编辑")}</Button> : undefined} />
+      <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" disabled={writeLocked} onClick={() => { setEditingSnap(revLock.capture()); setEditing(true); }}>{uiText("编辑")}</Button> : undefined} />
       {product.customerCodes?.length ? <KeyValue items={product.customerCodes.map(c => ({ label: w.state?.customers.find(x => x.id === c.customerId)?.name || uiText('客户已不存在'), value: c.code, mono: true }))} /> : <EmptyState compact title={uiText("未登记客户编码")} />}
     </section>
     <ProductSources key={`sources:${product.id}`} product={product} canWrite={canWrite} revLock={revLock} scopeKey={scopeKey} />
@@ -264,6 +265,8 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
   const canQuoteRef=React.useRef(canQuote);
   canQuoteRef.current=canQuote;
   React.useEffect(()=>{if(!canQuote&&!w.saving)setEditing(null);},[canQuote,w.saving]);
+  const writeLocked = w.saving || !!w.pending || !!w.pendingCreate;
+  const canSeeSourcePrice = session.hasPermission('suppliers:read') && (session.hasPermission('procurement:write') || session.hasPermission('reports:admin') || session.hasPermission('pricing:read') || session.hasPermission('sensitive:cost'));
   const canSeePurchasePrice=session.hasPermission('procurement:write')||session.hasPermission('reports:admin');
   const canOpenProcurement=!session.canAccessView||session.canAccessView('procurement' as Parameters<NonNullable<typeof session.canAccessView>>[0]);
   const purchases = (w.state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (sources.some(s => s.supplierId === p.supplierId) || p.supplierId === product.supplierId) && product.sku && (p.description || '').toLowerCase().includes(product.sku.toLowerCase()));
@@ -292,19 +295,19 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
       } };
   };
   return <section className="mist-product-section" aria-label={uiText('供应来源')}>
-    <CardHeader title={uiText('供应来源')} tools={canQuote ? <Button size="sm" icon={Plus} onClick={() => setEditing(spec())}>{uiText('添加')}</Button> : undefined} />
+    <CardHeader title={uiText('供应来源')} tools={canQuote ? <Button size="sm" icon={Plus} disabled={writeLocked} onClick={() => setEditing(spec())}>{uiText('添加')}</Button> : undefined} />
     {sources.length ? <DataTable ariaLabel={uiText('供应来源')} rows={sources} rowKey={r => r.supplierId} density="compact" columns={[
       { key: 'supplier', header: '供应商', width: 'minmax(140px,1fr)', render: r => <span>{name(r.supplierId)}{r.supplierCode ? <small className="mist-cell-sub">{r.supplierCode}</small> : null}</span> },
-      { key: 'price', header: '报价', width: '150px', align: 'right', render: r => r.priceMasked ? <span className="mist-muted">{uiText('已隐藏')}</span> : r.quoteTerms?<Button size="sm" variant="quiet" onClick={()=>setViewingTerms(r.supplierId)}>{r.currency} {r.price} / {uiUnit(r.quoteTerms.unit)}</Button>:<span className="mist-num">{r.currency} {r.price}</span> },
+      { key: 'price', header: '报价', width: '150px', align: 'right', render: r => (r.priceMasked || !canSeeSourcePrice) ? <span className="mist-muted">{uiText('已隐藏')}</span> : r.quoteTerms?<Button size="sm" variant="quiet" onClick={()=>setViewingTerms(r.supplierId)}>{r.currency} {r.price} / {uiUnit(r.quoteTerms.unit)}</Button>:<span className="mist-num">{r.currency} {r.price}</span> },
       { key: 'terms', header: 'MOQ / 交期', width: '120px', render: r => { const moqUnit = uiUnit(r.quoteTerms?.moqUnit || product.unit); return <span>{[r.moq && (moqUnit ? `${r.moq} ${moqUnit}` : `${r.moq}`), r.leadDays ? ui`${r.leadDays} 天` : ''].filter(Boolean).join(' · ') || '—'}</span>; } },
-      { key: 'act', header: '', width: '140px', render: r => canQuote ? <span className="mist-row">{!r.priceMasked && <Button size="sm" variant="quiet" onClick={() => setEditing(spec(r))}>{uiText('更新报价')}</Button>}<Button size="sm" variant="quiet" onClick={() => setEditing(removeSpec(r))}>{uiText('移除')}</Button></span> : null },
+      { key: 'act', header: '', width: '140px', render: r => canQuote ? <span className="mist-row">{!(r.priceMasked || !canSeeSourcePrice) && <Button size="sm" variant="quiet" disabled={writeLocked} onClick={() => setEditing(spec(r))}>{uiText('更新报价')}</Button>}<Button size="sm" variant="quiet" disabled={writeLocked} onClick={() => setEditing(removeSpec(r))}>{uiText('移除')}</Button></span> : null },
     ]} /> : <EmptyState compact title={uiText('未登记其他供应来源')} />}
     {currentOffer&&terms&&<Dialog open title={name(currentOffer.supplierId)+' · '+uiText('供应报价')} preserveTitle onClose={()=>setViewingTerms(null)}>
-      <KeyValue items={[{label:'报价日期',value:terms.date},{label:'供应报价',value:currentOffer.priceMasked?uiText('已隐藏'):currentOffer.currency+' '+currentOffer.price+' / '+uiUnit(terms.unit)},
-        ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+(uiUnit(terms.moqUnit)?' '+uiUnit(terms.moqUnit):'')}]:[]),...(!currentOffer.priceMasked&&terms.conditions?[{label:'适用条件',value:terms.conditions}]:[])]}/>
-      {!currentOffer.priceMasked&&terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file}/>:null;})}
+      <KeyValue items={[{label:'报价日期',value:terms.date},{label:'供应报价',value:(currentOffer.priceMasked||!canSeeSourcePrice)?uiText('已隐藏'):currentOffer.currency+' '+currentOffer.price+' / '+uiUnit(terms.unit)},
+        ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+(uiUnit(terms.moqUnit)?' '+uiUnit(terms.moqUnit):'')}]:[]),...(!(currentOffer.priceMasked||!canSeeSourcePrice)&&terms.conditions?[{label:'适用条件',value:terms.conditions}]:[])]}/>
+      {!(currentOffer.priceMasked||!canSeeSourcePrice)&&terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file}/>:null;})}
     </Dialog>}
-    {!!product.priceHistory?.length && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => ({ label: `${safeBusinessDate(h.at)} · ${name(h.supplierId)}`, value: h.from ? `${h.from} → ${h.to}` : h.to }))} />}
+    {!!product.priceHistory?.length && canSeeSourcePrice && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => { const masked = sources.find(s => s.supplierId === h.supplierId)?.priceMasked; return { label: `${safeBusinessDate(h.at)} · ${name(h.supplierId)}`, value: masked ? uiText('已隐藏') : h.from ? `${h.from} → ${h.to}` : h.to }; })} />}
     {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => canOpenProcurement ? <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {p.supplier}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</Button> : <span key={p.id} className="mist-note">{p.code} · {p.supplier}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</span>)}</div>}
     <ModuleEditorDialog spec={canQuote || w.saving ? editing : null} onClose={() => setEditing(null)} />
   </section>;

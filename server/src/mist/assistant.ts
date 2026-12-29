@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { canReadBomCost, canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, projectReviewTask } from './access';
+import { canReadBomCost, canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask } from './access';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
@@ -1712,24 +1712,52 @@ function stripQuotationForAssistantReview(row: any, canViewProfit: boolean): any
       ...(typeof rest.reason === 'string' && rest.reason ? { reason: maskQuotationCostText(rest.reason) } : {}),
     };
   };
+  const sanitizeHistoryEvidence = (ev: any) => {
+    if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return ev;
+    const next: any = { ...ev };
+    if (typeof next.reason === 'string' && next.reason) next.reason = maskQuotationProfitText(next.reason);
+    if (next.source && typeof next.source === 'object' && !Array.isArray(next.source)) {
+      const src: any = { ...next.source };
+      if (src.line && typeof src.line === 'object') src.line = stripMarginFloor(src.line);
+      if (src.costing && typeof src.costing === 'object') {
+        const c: any = { ...src.costing };
+        delete c.targetPercent; delete c.marginPercent; delete c.profitMargin; delete c.markupPercent;
+        delete c.method; delete c.unitDifference; delete c.suggestedPrice; delete c.suggestedQuotePrice;
+        if (typeof c.strategyBasis === 'string' && c.strategyBasis) c.strategyBasis = maskQuotationProfitText(c.strategyBasis);
+        src.costing = c;
+      }
+      if (Array.isArray(src.feedback)) {
+        src.feedback = src.feedback.map((entry: any) =>
+          entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+            ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripMarginFloor) } }
+            : entry,
+        );
+      }
+      next.source = src;
+    }
+    return next;
+  };
   const stripCostingSnapshot = (snapshot: any) => {
     if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return snapshot;
     const next: any = { ...snapshot };
     if (snapshot.input && typeof snapshot.input === 'object' && !Array.isArray(snapshot.input)) {
-      const { targetPercent: _tp, ...restInput } = snapshot.input;
+      const { targetPercent: _tp, method: _method, ...restInput } = snapshot.input;
       next.input = {
         ...restInput,
         ...(typeof restInput.strategyBasis === 'string' && restInput.strategyBasis
-          ? { strategyBasis: maskExplicitQuotationCostText(restInput.strategyBasis) }
+          ? { strategyBasis: maskQuotationProfitText(maskExplicitQuotationCostText(restInput.strategyBasis)) }
           : {}),
       };
     }
     if (snapshot.result && typeof snapshot.result === 'object' && !Array.isArray(snapshot.result)) {
-      const { marginPercent: _mp, profitMargin: _pm, markupPercent: _mk, targetPercent: _rtp, ...restResult } = snapshot.result;
+      const { marginPercent: _mp, profitMargin: _pm, markupPercent: _mk, targetPercent: _rtp, unitDifference: _ud, suggestedPrice: _sp, suggestedQuotePrice: _sqp, ...restResult } = snapshot.result;
       next.result = restResult;
     }
     if (snapshot.target && typeof snapshot.target === 'object' && snapshot.target.line) {
       next.target = { ...snapshot.target, line: stripMarginFloor(snapshot.target.line) };
+    }
+    if (snapshot.historyEvidence) {
+      next.historyEvidence = sanitizeHistoryEvidence(snapshot.historyEvidence);
     }
     return next;
   };

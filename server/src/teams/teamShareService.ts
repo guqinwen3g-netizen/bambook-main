@@ -211,11 +211,12 @@ export function createTeamShareService(prisma: PrismaClient) {
   //    §6.1 不变量：有写权限才可共享；也是 L2 业务层「跟进人」锚的实现。
   // ══════════════════════════════════════════════════════════════
 
-  async function hasRelationWriteAccess(actor: TokenPayload, relationId: string): Promise<boolean> {
+  async function hasRelationWriteAccess(actor: TokenPayload, relationId: string, db: any = prisma): Promise<boolean> {
     const resolver = await permSvc.getDataScopeResolver(actor, 'relations');
     const writeKind = resolveWriteKind(resolver.rule);
     if (writeKind === 'all') return true;
-    const rel = await prisma.relation.findFirst({
+    const relClient = db && typeof db.relation?.findFirst === 'function' ? db : prisma;
+    const rel = await relClient.relation.findFirst({
       where: { id: relationId, deletedAt: null },
       select: { ownerId: true, departmentId: true, salesRepIds: true },
     });
@@ -315,26 +316,27 @@ export function createTeamShareService(prisma: PrismaClient) {
 
   const MAX_TEAM_GRANT_ITEMS = 200;
 
-  async function isTeamLeader(actor: TokenPayload, teamId: string): Promise<boolean> {
+  async function isTeamLeader(actor: TokenPayload, teamId: string, db: any = prisma): Promise<boolean> {
     const companyId = effectiveCompanyId(actor.companyId);
     if (companyId === null) return false;
     const teamScope = companyId
       ? { deletedAt: null, status: 'active', department: { companyId } }
       : { deletedAt: null, status: 'active' };
+    const client = db && typeof db.teamMember?.findFirst === 'function' && typeof db.team?.findFirst === 'function' ? db : prisma;
     // TeamMember.role='leader' 为准（headId 类权威字段是 leaderId）；已解散/停用组不再授予组长管理资格
-    const leaderMembership = await prisma.teamMember.findFirst({
+    const leaderMembership = await client.teamMember.findFirst({
       where: { teamId, userId: actor.userId, role: 'leader', leftAt: null, team: teamScope },
       select: { id: true },
     });
     if (leaderMembership) {
-      const assignedLeader = await prisma.team.findFirst({
+      const assignedLeader = await client.team.findFirst({
         where: { id: teamId, ...teamScope },
         select: { leaderId: true },
       });
       if (assignedLeader?.leaderId && assignedLeader.leaderId !== actor.userId) return false;
       return true;
     }
-    const team = await prisma.team.findFirst({
+    const team = await client.team.findFirst({
       where: { id: teamId, leaderId: actor.userId, ...teamScope },
       select: { id: true },
     });
@@ -342,10 +344,10 @@ export function createTeamShareService(prisma: PrismaClient) {
   }
 
   /** §6.1 组管理资格：组长（本组）/ 销售主管 / admin / 超管 */
-  async function canManageTeam(actor: TokenPayload, teamId: string): Promise<boolean> {
+  async function canManageTeam(actor: TokenPayload, teamId: string, db: any = prisma): Promise<boolean> {
     if (!actor) return false;
     if (hasManagerRole(actor)) return true;
-    return isTeamLeader(actor, teamId);
+    return isTeamLeader(actor, teamId, db);
   }
 
   // ══════════════════════════════════════════════════════════════
@@ -450,9 +452,9 @@ export function createTeamShareService(prisma: PrismaClient) {
             await (tx as any).$queryRaw`SELECT "id" FROM "Relation" WHERE "id" = ANY(${relationIds}::text[]) ORDER BY "id" ASC FOR SHARE`;
           }
         }
-        const liveTeam = typeof tx.team?.findFirst === 'function'
+        const liveTeam = companyId && typeof tx.team?.findFirst === 'function'
           ? await tx.team.findFirst({
-              where: { id: teamId, ...(companyId ? { department: { companyId } } : {}) },
+              where: { id: teamId, department: { companyId } },
               select: { id: true, deletedAt: true, status: true },
             })
           : typeof tx.team?.findUnique === 'function'
@@ -465,6 +467,12 @@ export function createTeamShareService(prisma: PrismaClient) {
         if (liveTeam.status !== 'active') {
           return fail('INVALID_GRANT', '小组已停用，无法授权');
         }
+        // 持有 Team FOR SHARE 锁后二次复核组管理资格，防并发撤换组长 TOCTOU
+        if (typeof (tx as any).teamMember?.findFirst === 'function' && typeof (tx as any).team?.findFirst === 'function') {
+          if (!(await canManageTeam(actor, teamId, tx))) {
+            return fail('FORBIDDEN', '仅组长、销售主管或管理员可管理该组的共享授权');
+          }
+        }
         if (typeof tx.relation?.findFirst === 'function') {
           for (const item of uniqueItems) {
             const liveEntity = await tx.relation.findFirst({
@@ -474,6 +482,10 @@ export function createTeamShareService(prisma: PrismaClient) {
             if (!liveEntity) return fail('ENTITY_NOT_FOUND', `实体不存在或已删除：${item.entityId}`);
             if (liveEntity.sensitivity === 'confidential') {
               return fail('SENSITIVE_ENTITY_NOT_SHAREABLE', `实体 ${item.entityId} 为机密档案（confidential），禁止组共享（DR-042 §4.4）`);
+            }
+            // 持有 Relation FOR SHARE 锁后二次复核行级写权限，防并发客户交接/易主 TOCTOU
+            if (!(await hasRelationWriteAccess(actor, item.entityId, tx))) {
+              return fail('GRANT_SCOPE_BLOCKED', `无实体 ${item.entityId} 的行级写权限，不可共享（DR-042 §6.1）`);
             }
           }
         }
@@ -551,12 +563,31 @@ export function createTeamShareService(prisma: PrismaClient) {
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} FOR SHARE`;
         }
-        if (companyId && typeof tx.team?.findFirst === 'function') {
-          const team = await tx.team.findFirst({
-            where: { id: teamId, department: { companyId } },
-            select: { id: true },
-          });
-          if (!team) return fail('TEAM_NOT_FOUND', '小组不存在');
+        const liveTeam = companyId && typeof tx.team?.findFirst === 'function'
+          ? await tx.team.findFirst({
+              where: { id: teamId, department: { companyId } },
+              select: { id: true, deletedAt: true, status: true },
+            })
+          : !companyId && typeof tx.team?.findUnique === 'function'
+            ? await tx.team.findUnique({
+                where: { id: teamId },
+                select: { id: true, deletedAt: true, status: true },
+              })
+            : undefined;
+        if (liveTeam !== undefined) {
+          if (!liveTeam) return fail('TEAM_NOT_FOUND', '小组不存在');
+          if ((liveTeam.deletedAt !== null && liveTeam.deletedAt !== undefined) || liveTeam.status === 'dissolved') {
+            return fail('TEAM_DISSOLVED', '小组已解散，无法撤销共享授权');
+          }
+          if (liveTeam.status !== 'active') {
+            return fail('INVALID_GRANT', '小组已停用，无法撤销共享授权');
+          }
+        }
+        // 持有 Team FOR SHARE 锁后二次复核组管理资格，防并发撤换组长 TOCTOU
+        if (typeof tx.teamMember?.findFirst === 'function' && typeof tx.team?.findFirst === 'function') {
+          if (!(await canManageTeam(actor, teamId, tx))) {
+            return fail('FORBIDDEN', '仅组长、销售主管或管理员可撤销该组的共享授权');
+          }
         }
         const existing = await tx.teamDataGrant.findUnique({
           where: { teamId_entityType_entityId: { teamId, entityType, entityId } },

@@ -72,7 +72,7 @@ const QTY_SCALE = 10000;
 const toScaledQty = (value: number) => Number.isFinite(value) ? Math.round(value * QTY_SCALE) : 0;
 export const isLineDepartedComplete = (departed: number, ordered: number) => toScaledQty(departed) >= toScaledQty(ordered);
 
-const num = (value: number) => Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
+const num = (value: number) => !Number.isFinite(value) ? '0' : Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
 const tidyCaption = (text: string) => text.replace(/\s+·/g, ' ·').replace(/\s{2,}/g, ' ').trim();
 
 export function lineShipping(state: MistState, line: MistOrderLine): LineShipping {

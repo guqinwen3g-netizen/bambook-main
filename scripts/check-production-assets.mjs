@@ -10,13 +10,11 @@
  * ⇒ 判据必须是：**页面自己引用的每个同源资源都要能取到**。
  * 本脚本就是这条判据的可执行形式，可用于**每次部署后的冒烟**。
  *
- * ## 覆盖两个前端入口（本仓有两个部署目标）
- *   · `webapp-root` → `https://bambook.jiangsupanda.com/`            （子域名模式，base=/）
- *   · `webapp`      → `https://jiangsupanda.com/bambook/api/app/`    （路径模式）
- * 第 1 批的缺陷正是「**两个入口互相丢文件**」⇒ 必须**两个都验**。
+ * ## 覆盖入口（现行正式生产 SaaS）
+ *   · `https://bambook.sylway.cloud/`（腾讯云正式生产入口，base=/）
  *
  * ## 用法
- *   node scripts/check-production-assets.mjs                    # 验两个公网入口
+ *   node scripts/check-production-assets.mjs                    # 验默认正式公网入口
  *   node scripts/check-production-assets.mjs <baseUrl> [...]    # 验指定入口（如内网）
  *   ASSET_TIMEOUT_MS=8000 node scripts/check-production-assets.mjs
  *
@@ -29,7 +27,12 @@ import { fileURLToPath } from 'node:url';
 const DEFAULT_ENTRIES = [
   'https://bambook.sylway.cloud/',
 ];
-const TIMEOUT = Number(process.env.ASSET_TIMEOUT_MS || 12000);
+const RAW_TIMEOUT = process.env.ASSET_TIMEOUT_MS;
+const TIMEOUT = RAW_TIMEOUT === undefined || RAW_TIMEOUT === '' ? 12000 : Number(RAW_TIMEOUT);
+if (!Number.isFinite(TIMEOUT) || TIMEOUT <= 0) {
+  console.error(`ASSET_TIMEOUT_MS 配置无效：${RAW_TIMEOUT}（须为正有限毫秒数）`);
+  process.exit(1);
+}
 /** 本地 public/ 目录（内容比对的基准） */
 const LOCAL_PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 /** 只验同源资源；跨域（CDN/字体服务）单独统计但不计入失败 */
@@ -92,18 +95,11 @@ function localPublicInventory(samplePerDir = 6) {
 const encodePath = (p) => p.split('/').map((s) => encodeURIComponent(s)).join('/');
 
 /**
- * ★★ 内容**新鲜度**比对（2026-09-19 新增）—— 抓「大小相同但内容不同」的**静默陈旧**。
- *
- * ## 为什么需要
- * 客户端增量打包的跳过判据是 **`local_size == remote_size`**（`scripts/ops-upload-webapp.sh`），
- * **没有 mtime、没有 hash**；而服务端 manifest 端点（`/api/admin/webapp-manifest`）也只返回
- * `{ 路径: 字节数 }` ⇒ **无从比对内容**。
- * ⇒ 若某文件**内容变了、字节数没变**（例如 SVG 里 `#fff` → `#000`、JSON 改一个同长字段），
- *   它会被**永久跳过**，生产**静默保持旧内容**、且**不报任何错**。
+ * ★★ 内容**新鲜度**比对 —— 抓「与本地字节内容不一致」的任何陈旧/错版静态文件。
  *
  * ## 判据
  * 对**非 content-hash 命名**的文件（`assets/` 之外 —— 那些名字里带 hash，同名即同内容，天然安全）
- * 逐个取生产内容与本地比对；**大小相同而内容不同 ⇒ 陈旧**。
+ * 逐个取生产内容与本地比对；**任何字节不一致（无论文件大小是否相同）均视为陈旧/失同步**。
  * 大文件跳过（`MAX_COMPARE_BYTES`），避免拉取过大的静态资源。
  */
 const MAX_COMPARE_BYTES = 1024 * 1024; // 只比对 ≤1MB 的文件
@@ -132,9 +128,12 @@ async function compareContent(entry, relPaths) {
       errors.push(`${rel}（远端拉取失败：${String(err?.message ?? err).slice(0, 80)}）`);
       continue;
     }
-    // 大小不同 ⇒ 增量判据会判「已变」⇒ 会被上传，不是陈旧（存在性检查也覆盖不到这种情况，但这里只报陈旧）
-    if (remote.length === local.length && !remote.equals(local)) {
-      stale.push(`${rel}（大小同为 ${local.length}B，内容不同）`);
+    if (!remote.equals(local)) {
+      if (remote.length === local.length) {
+        stale.push(`${rel}（大小同为 ${local.length}B，内容不同）`);
+      } else {
+        stale.push(`${rel}（大小不一致：远端 ${remote.length}B vs 本地 ${local.length}B）`);
+      }
     }
   }
   return { stale, skipped, errors };

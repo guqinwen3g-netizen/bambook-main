@@ -145,7 +145,7 @@ const packingDraftSnapshot = (state: {
   assortGrid: Object.entries(state.assortGrid).filter(([, v]) => v > 0).sort(([a], [b]) => a.localeCompare(b)),
 });
 
-export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApply }: { fabric: boolean; sources: Source[]; lots: Array<{ stock: FulfillmentStock; lineId: string; label: string }>; unit: (lineId: string) => string; onClose: () => void; onApply: (rows: PackingRow[], replace: boolean) => void }) {
+export function PackingRangeDialog({ fabric, sources, lots, unit, disabled = false, onClose, onApply }: { fabric: boolean; sources: Source[]; lots: Array<{ stock: FulfillmentStock; lineId: string; label: string }>; unit: (lineId: string) => string; disabled?: boolean; onClose: () => void; onApply: (rows: PackingRow[], replace: boolean) => void }) {
   useInterfaceLanguage();
   const initialSource = sources[0]?.value || '';
   const initialPicked = sources.find(s => s.value === initialSource);
@@ -207,6 +207,7 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
   const tailActive = !fabric && includeTailCarton && !!suggested && suggested.remainder > 0 && range.to.trim() === suggested.to;
 
   const apply = () => {
+    if (disabled) return;
     try {
       if (!picked) throw new Error('请选择条目');
       const target = { lineId: picked.lineId, ...(picked.productionId ? { productionId: picked.productionId } : {}) };
@@ -242,8 +243,9 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
   const set = (key: keyof typeof range) => (e: React.ChangeEvent<HTMLInputElement>) => setRange(v => ({ ...v, [key]: e.target.value }));
   return <>
     <Dialog open title={uiText(fabric ? '按码单装箱' : '按箱号段装箱')} width={720} onClose={requestClose}
-      footer={<>{!fabric && previewError ? <span className="mist-note mist-tone-bad">{uiText(previewError)}</span> : !fabric && validPreviewTotal !== null && <span className="mist-note">{tailActive && suggested ? ui`${count} 箱 + 1 尾箱 · 合计 ${validPreviewTotal} ${picked ? uiText(unit(picked.lineId)) : ''}` : ui`${count} 箱 · 合计 ${validPreviewTotal} ${picked ? uiText(unit(picked.lineId)) : ''}`}</span>}<span className="mist-spacer" /><Button onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" onClick={apply}>{uiText('生成装箱行')}</Button></>}>
+      footer={<>{!fabric && previewError ? <span className="mist-note mist-tone-bad">{uiText(previewError)}</span> : !fabric && validPreviewTotal !== null && <span className="mist-note">{tailActive && suggested ? ui`${count} 箱 + 1 尾箱 · 合计 ${validPreviewTotal} ${picked ? uiText(unit(picked.lineId)) : ''}` : ui`${count} 箱 · 合计 ${validPreviewTotal} ${picked ? uiText(unit(picked.lineId)) : ''}`}</span>}<span className="mist-spacer" /><Button onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" disabled={disabled} onClick={apply}>{uiText('生成装箱行')}</Button></>}>
     {error && <Banner tone="bad" title={uiText('未能生成')}>{uiText(error)}</Banner>}
+    <fieldset className="mist-form-lock" disabled={disabled}>
     <FormGrid>
       <Field label={uiText('条目')} required full><Select aria-label={uiText('条目')} value={source} options={sources} onChange={e => setSource(e.target.value)} /></Field>
       {fabric ? <>
@@ -359,7 +361,8 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
         )}
       </>}
     </FormGrid>
-    <div style={{ marginTop: 12 }}><Checkbox label={uiText('替换当前装箱行')} checked={replace} onChange={setReplace} /></div>
+    <div style={{ marginTop: 12 }}><Checkbox label={uiText('替换当前装箱行')} disabled={disabled} checked={replace} onChange={setReplace} /></div>
+    </fieldset>
   </Dialog>
   {unsaved.dialog}
   </>;

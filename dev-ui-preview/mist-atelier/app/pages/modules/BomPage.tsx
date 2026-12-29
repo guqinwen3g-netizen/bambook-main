@@ -316,6 +316,7 @@ function ReferenceCostPage() {
   };
   React.useEffect(() => { if (!canBomWrite && !w.saving && !w.pending && !w.pendingCreate) setEditor(null); }, [canBomWrite, w.saving, w.pending, w.pendingCreate]);
   React.useEffect(() => { if (!canBomAdmin && !busy) setConfirm(null); }, [canBomAdmin, busy]);
+  const canReadBomCost = w.session.hasPermission('sensitive:cost') || w.session.hasPermission('bom:write') || w.session.hasPermission('bom:admin') || w.session.hasPermission('reports:admin');
   if (editor && (canBomWrite || w.saving || !!w.pending || !!w.pendingCreate)) return <ModuleEditorPage spec={editor} onClose={() => setEditor(null)} />;
   return <>
     <PlatformErrorNotice />
@@ -329,20 +330,20 @@ function ReferenceCostPage() {
       columns={[
         { key: 'code', header: '参考记录', render: r => <Mono>{r.code}</Mono> },
         { key: 'description', header: '产品 / 说明', render: r => <span>{r.description}</span> },
-        { key: 'cost', header: '单位参考成本', align: 'right', render: r => r.costMasked ? <span className="mist-muted">{uiText('已隐藏')}</span> : platformMoney(r.total, 4) + ' ' + r.currency },
+        { key: 'cost', header: '单位参考成本', align: 'right', render: r => (r.costMasked || !canReadBomCost) ? <span className="mist-muted">{uiText('已隐藏')}</span> : platformMoney(r.total, 4) + ' ' + r.currency },
         { key: 'state', header: '状态', render: r => platformStatus(r.state) },
       ]}
       rowActions={[
         { label: '确认成本版本', sensitive: false, disabled: r => workbenchLocked || r.state !== 'Draft' || !canBomAdmin, run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Confirmed', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
         { label: '归档', sensitive: false, disabled: r => workbenchLocked || r.state === 'Archived' || !canBomAdmin, run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Archived', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
       ]}
-      exportRows={(filtered = rows) => downloadModuleCsv(sanitizeExportFilename(`${uiText('参考成本')}.csv`, '参考成本.csv'), ['参考记录', '依据', '币种', '单位参考成本', '状态'].map(uiText), filtered.map(r => [r.code, r.description, r.currency, r.costMasked ? uiText('已隐藏') : r.total, uiText(platformLabel[r.state])]))}
+      exportRows={(filtered = rows) => downloadModuleCsv(sanitizeExportFilename(`${uiText('参考成本')}.csv`, '参考成本.csv'), ['参考记录', '依据', '币种', '单位参考成本', '状态'].map(uiText), filtered.map(r => [r.code, r.description, r.currency, (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : r.total, uiText(platformLabel[r.state])]))}
       detail={r => <>
         {r.state === 'Draft' && w.session.hasPermission('bom:write') && <div className="mist-row mist-module-actions"><Button icon={Edit3} disabled={workbenchLocked} data-ai-sensitive="false" onClick={() => openForm(r)}>{uiText("编辑")}</Button></div>}
         <p>{r.description}</p>
         <BomSourceAnchors row={r} />
-        <DataTable ariaLabel={uiText("物料明细")} rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => <span>{l.description}</span> }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + uiUnit(l.unit) }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => r.costMasked ? uiText('已隐藏') : platformMoney(l.unitCost, 4) }]} />
-        <KeyValue items={[{ label: '人工成本', value: r.costMasked ? uiText('已隐藏') : platformMoney(r.labor, 4) }, { label: '其他费用', value: r.costMasked ? uiText('已隐藏') : platformMoney(r.overhead, 4) }, { label: '单位总成本', value: r.costMasked ? uiText('已隐藏') : platformMoney(r.total, 4) + ' ' + r.currency }]} />
+        <DataTable ariaLabel={uiText("物料明细")} rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => <span>{l.description}</span> }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + uiUnit(l.unit) }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : platformMoney(l.unitCost, 4) }]} />
+        <KeyValue items={[{ label: '人工成本', value: (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : platformMoney(r.labor, 4) }, { label: '其他费用', value: (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : platformMoney(r.overhead, 4) }, { label: '单位总成本', value: (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : platformMoney(r.total, 4) + ' ' + r.currency }]} />
       </>}
     />
     <Dialog

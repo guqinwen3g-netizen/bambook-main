@@ -8,6 +8,7 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import React from 'react';
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, Zap } from 'lucide-react';
 import { Banner, Button, CardHeader, Dialog, Drawer, Field, FormGrid, IconButton, Pill, Select, Switch, TextInput, useToast } from '../../../../../components/mist';
+import { usePageNavigationGuard, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { AiSubscriptionPanel, type ChatgptSubscriptionStatus } from './AiSubscriptionPanel';
 import { FailureNotice } from '../../runtime/FailureNotice';
@@ -99,8 +100,14 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     return () => { mountedRef.current = false; };
   }, []);
   const toast = useToast();
-  const draftDirty = !!draft && initialDraft !== null && draftSnapshot(draft) !== initialDraft;
+  const draftDirty = !busy && !!draft && initialDraft !== null && draftSnapshot(draft) !== initialDraft;
   const unsaved = useUnsavedGuard({ dirty: draftDirty });
+  const inFlightGuard = React.useMemo<PageNavigationGuard>(() => {
+    const fn: PageNavigationGuard = (_proceed, onCancel) => { onCancel?.(); };
+    fn.isActive = () => busy || submitLockRef.current !== null;
+    return fn;
+  }, [busy]);
+  usePageNavigationGuard(inFlightGuard, busy);
   const openDraft = (next: Draft) => { setError(''); setDraft(next); setInitialDraft(draftSnapshot(next)); unsaved.restore(); };
   const requestCloseDraft = () => { if (!busy) unsaved.guard(() => { setDraft(null); setInitialDraft(null); setError(''); }); };
   // 旧版服务端只返回 ChatGPT 状态：仍显示套餐连接，API 服务入口提示待服务端更新。
@@ -144,10 +151,8 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     if (!draft || busy || submitLockRef.current !== null) return;
     const fields = { name: draft.name, baseUrl: draft.baseUrl, model: draft.model };
     const editing = Boolean(draft.id);
-    unsaved.release();
     const done = await mutate(editing ? `${BASE}/providers/${draft.id}` : `${BASE}/providers`, { method: editing ? 'PATCH' : 'POST', body: JSON.stringify(editing ? { ...fields, ...(draft.apiKey ? { apiKey: draft.apiKey } : {}) } : { ...fields, apiKey: draft.apiKey }) });
-    if (done) { setDraft(null); setInitialDraft(null); toast(editing ? 'API 服务已更新' : 'API 服务已添加'); }
-    else unsaved.restore();
+    if (done) { unsaved.release(); setDraft(null); setInitialDraft(null); toast(editing ? 'API 服务已更新' : 'API 服务已添加'); }
   };
   const test = async (id: string) => {
     const bound = live.current;

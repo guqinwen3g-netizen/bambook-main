@@ -270,7 +270,7 @@ export function buildOrderMarginCny(state: MistState, basis: FxBasis, month: str
 const CNY_STATUS = { ok: { label: '已计算', tone: 'ok' }, norate: { label: '缺汇率', tone: 'warn' }, nocost: { label: '无已批准采购', tone: 'neutral' }, masked: { label: '采购价已隐藏', tone: 'neutral' }, dataerror: { label: '采购金额待核对', tone: 'bad' } } as const;
 type MarginView = 'none' | FxBasis;
 const MARGIN_STATUS = { ok: { label: '已计算', tone: 'ok' }, foreign: { label: '含异币种采购', tone: 'warn' }, nocost: { label: '无已批准采购', tone: 'neutral' }, masked: { label: '采购价已隐藏', tone: 'neutral' }, dataerror: { label: '采购金额待核对', tone: 'bad' } } as const;
-const percent = (r: number | null) => r === null ? '—' : (r * 100).toFixed(1) + '%';
+const percent = (r: number | null) => r === null || !Number.isFinite(r) ? '—' : (r * 100).toFixed(1) + '%';
 
 export const AGING_BUCKETS = [{ key: 'current', label: '未到期' }, { key: 'd30', label: '逾期 1–30 天' }, { key: 'd60', label: '31–60 天' }, { key: 'd90', label: '61–90 天' }, { key: 'over', label: '90 天以上' },{key:'unknown',label:'待核对账期'}] as const;
 type Bucket = typeof AGING_BUCKETS[number]['key'];

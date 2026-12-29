@@ -41,13 +41,21 @@ export async function addExistingTeamMember(prisma: PrismaClient, teamId: string
   audit?: (tx: Prisma.TransactionClient, member: any) => Promise<void>,
   authorizeTeam?: (tx: Prisma.TransactionClient, team: { id: string; departmentId: string | null }) => Promise<void>) {
   if (typeof userId !== 'string' || !userId) throw new OrganizationError('请选择已有用户。');
+  const companyId = currentCompanyId();
+  if (companyId === null || (typeof companyId === 'string' && !companyId.trim())) {
+    throw new OrganizationError('当前会话未绑定公司，无法访问小组数据。', 403);
+  }
   return prisma.$transaction(async tx => {
-    // Serialize membership changes against concurrent team dissolve and duplicate user additions.
-    await tx.$queryRaw`SELECT id FROM "Team" WHERE id = ${teamId} FOR SHARE`;
-    await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${userId} FOR NO KEY UPDATE`;
+    // 固定全局锁序：Company -> Team -> UserAccount，与企业用工/组织调整对齐，防并发解散与重复入组及 AB-BA 死锁。
+    if (typeof (tx as any).$queryRaw === 'function') {
+      if (companyId) {
+        await (tx as any).$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+      }
+      await tx.$queryRaw`SELECT id FROM "Team" WHERE id = ${teamId} FOR SHARE`;
+      await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${userId} FOR NO KEY UPDATE`;
+    }
     const team = await activeTeam(tx, teamId);
     if (authorizeTeam) await authorizeTeam(tx, team);
-    const companyId = currentCompanyId();
     const user = companyId ? await tx.userAccount.findFirst({where:{id:userId,companyMembers:{some:{companyId,status:'active'}}}}) : await tx.userAccount.findUnique({ where: { id: userId } });
     if (!realAccount(user)) throw new OrganizationError('只能添加已启用且具有登录账号的用户。');
     // R3/R8: company groups may collaborate across departments; job permissions stay unchanged.

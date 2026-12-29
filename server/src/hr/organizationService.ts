@@ -93,6 +93,13 @@ export async function createOrganizationDepartment(prisma: PrismaClient, input: 
   if (!input.parentId) throw new OrganizationError('当前版本仅支持一个公司，请选择公司新增部门。');
   const created = await prisma.$transaction(async tx => {
     const companyId = requireCompanyContext();
+    // 固定全局锁序：Company -> Department -> Team -> JobPosition -> UserAccount -> EmployeeProfile
+    if (typeof (tx as any).$queryRaw === 'function') {
+      if (companyId) {
+        await (tx as any).$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+      }
+      await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${input.parentId} FOR NO KEY UPDATE`;
+    }
     const company = await tx.department.findUnique({ where: { id: input.parentId } });
     if (companyId !== undefined && !company) throw new OrganizationError('请选择本公司部门。', 404);
     assertSameCompany(company?.companyId, companyId);
@@ -124,7 +131,11 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
   let appointedHeadId: string | null = null;
   const updated = await prisma.$transaction(async tx => {
     const companyId = requireCompanyContext();
+    // 固定全局锁序：Company -> Department -> Team -> JobPosition -> UserAccount -> EmployeeProfile
     if (typeof (tx as any).$queryRaw === 'function') {
+      if (companyId) {
+        await (tx as any).$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+      }
       await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${id} FOR NO KEY UPDATE`;
     }
     const current = await tx.department.findUnique({ where: { id } });
@@ -254,6 +265,25 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
   let revokedUserIds: string[] = [];
   const outcome = await prisma.$transaction(async tx => {
     const companyId = requireCompanyContext();
+    // 固定全局锁序：Company -> Department (FOR UPDATE 阻断并发外键 FOR KEY SHARE 写入) -> Team -> JobPosition -> UserAccount
+    if (typeof (tx as any).$queryRaw === 'function') {
+      if (companyId) {
+        await (tx as any).$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+      }
+      const targetLockId = typeof input.targetDepartmentId === 'string' && input.targetDepartmentId.trim() && input.targetDepartmentId !== id
+        ? input.targetDepartmentId
+        : null;
+      const deptLockIds = targetLockId ? [id, targetLockId].sort() : [id];
+      if (companyId) {
+        await (tx as any).$queryRaw`
+          SELECT "id" FROM "Department" WHERE "id" = ANY(${deptLockIds}::text[]) AND "companyId" = ${companyId}::uuid ORDER BY "id" ASC FOR UPDATE
+        `;
+      } else {
+        await (tx as any).$queryRaw`
+          SELECT "id" FROM "Department" WHERE "id" = ANY(${deptLockIds}::text[]) ORDER BY "id" ASC FOR UPDATE
+        `;
+      }
+    }
     const current = await tx.department.findUnique({ where: { id } });
     if (companyId !== undefined && !current) throw new OrganizationError('请选择本公司部门。', 404);
     assertSameCompany(current?.companyId, companyId);
@@ -265,6 +295,7 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
       }
     }
     const affectedUserIds = new Set<string>();
+    let usersLocked = false;
     if (current.headId) affectedUserIds.add(current.headId);
     const { teams, people, positions } = await countDepartmentResources(tx, id, companyId);
     if (teams || people || positions) {
@@ -303,6 +334,7 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
         }
       }
       await tx.team.updateMany({ where: { departmentId: id, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) }, data: { departmentId: target.id } });
+      await tx.jobPosition.updateMany({ where: { departmentId: id, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) }, data: { departmentId: target.id } });
       if (companyId) {
         const movedRoles = await tx.userRole.findMany({ where: { departmentId: id, role: { companyId } }, select: { userId: true } });
         const movedUserIds = [...new Set(movedRoles.map(row => row.userId))];
@@ -313,6 +345,13 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
             select: { id: true },
           });
           for (const row of primaryOnly) affectedUserIds.add(row.id);
+        }
+        const sortedUserIds = [...affectedUserIds].sort();
+        if (sortedUserIds.length > 0 && typeof (tx as any).$queryRaw === 'function') {
+          await (tx as any).$queryRaw`
+            SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${sortedUserIds}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+          `;
+          usersLocked = true;
         }
         await tx.userRole.updateMany({ where: { departmentId: id, role: { companyId } }, data: { departmentId: target.id } });
         // 部门撤并迁移后同步吊销被迁移人员的原主单审批授权，避免跨业务板块残留显式审批资格。
@@ -341,9 +380,15 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
           const movedPrimary = await tx.userAccount.findMany({ where: { primaryDeptId: id, deletedAt: null }, select: { id: true } });
           for (const row of movedPrimary) affectedUserIds.add(row.id);
         }
+        const sortedUserIds = [...affectedUserIds].sort();
+        if (sortedUserIds.length > 0 && typeof (tx as any).$queryRaw === 'function') {
+          await (tx as any).$queryRaw`
+            SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${sortedUserIds}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+          `;
+          usersLocked = true;
+        }
         await tx.userAccount.updateMany({ where: { primaryDeptId: id, deletedAt: null }, data: { primaryDeptId: target.id } });
       }
-      await tx.jobPosition.updateMany({ where: { departmentId: id, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) }, data: { departmentId: target.id } });
     } else {
       const retired = await tx.department.updateMany({
         where: { id, status: 'active', ...(companyId ? { companyId } : {}), ...(expectedDate ? { updatedAt: expectedDate } : {}) },
@@ -368,7 +413,7 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
       }
     }
     if (affectedUserIds.size) {
-      revokedUserIds = await revokeDepartmentUsersInTx(tx, affectedUserIds);
+      revokedUserIds = await revokeDepartmentUsersInTx(tx, affectedUserIds, { skipLock: usersLocked });
     }
     const result={ retired: true, transferred: { teams, people, positions }, targetDepartmentId: input.targetDepartmentId || null };
     await options.audit?.(tx,current,result);return result;

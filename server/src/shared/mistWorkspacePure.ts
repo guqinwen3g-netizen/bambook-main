@@ -634,3 +634,11 @@ export function createEmptyMistStateShell(actorName: string): MistState {
     exportRebate: { rates: [], claims: [] },
   } as unknown as MistState;
 }
+
+export const MAX_STOCK_MOVEMENTS = 50000;
+export function assertStockMovementCapacity(root: { fulfillment?: { stockMovements?: unknown[] } }, needed = 1): void {
+  const count = root.fulfillment?.stockMovements?.length ?? 0;
+  if (count + Math.max(0, needed) > MAX_STOCK_MOVEMENTS) {
+    throw new MistCommandError('PRECONDITION', `库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`);
+  }
+}

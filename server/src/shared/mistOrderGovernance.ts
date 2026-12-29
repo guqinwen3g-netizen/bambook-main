@@ -469,23 +469,27 @@ export function orderCancelBlockers(root:MistState,order:Pick<MistOrder,'id'>){
  const shipmentIds=new Set(orderShipments.map(s=>s.id));
  const departed=orderShipments.filter(s=>s.state==='departed');
  const invoices=root.invoices.filter(i=>i.orderId===order.id&&!i.voidedAt);
- const clearedCustoms=(root.fulfillment?.customs||[]).filter(c=>c.status==='cleared'&&shipmentIds.has(c.shipmentId));
+ const nonDraftCustoms=(root.fulfillment?.customs||[]).filter(c=>c.status!=='draft'&&shipmentIds.has(c.shipmentId));
  const activeLcs=(root.letterOfCredits||[]).filter(lc=>!lc.cancelled&&lc.orderIds.includes(order.id));
  const activeFunding=(root.orderFunding?.assignments||[]).filter(a=>a.state==='active'&&a.orderId===order.id);
  const activeInternal=(root.internalFabricAllocations||[]).filter(a=>a.status==='active'&&(a.orderId===order.id||a.fabricOrderId===order.id));
  const activeSpecialStockHolds=(root.fulfillment?.stock||[]).flatMap(st=>(st.reservations||[]).filter(r=>r.orderId===order.id&&!r.releasedAt&&(r.quantity-(r.issued||0))>0&&(!!r.shipmentId||!!r.sampleLoan||Boolean(r.sampleLoanAllocations?.length))));
  const activeSamples=(root.sampleRequests||[]).filter(r=>r.state!=='cancelled'&&r.orderId===order.id);
  const activeBoundStock=(root.fulfillment?.stock||[]).filter(st=>st.orderId===order.id&&(st.available>0||(st.onHand??0)>0||(st.locked??0)>0));
+ const activeExpenses=(((root as unknown as {orderCosts?:{expenses?:Array<{code?:string;orderId?:string;voided?:unknown;shares?:Array<{orderId?:string}>}>}}).orderCosts?.expenses)||[]).filter(e=>!e.voided&&(e.orderId===order.id||(Array.isArray(e.shares)&&e.shares.some(sh=>sh.orderId===order.id))));
+ const activeClaims=(root.platform?.claims||[]).filter(c=>c.orderId===order.id&&c.state!=='Cancelled');
  return [
   ...(departed.length?[`已有离港出运（${departed.map(s=>s.code).join('、')}）`]:[]),
   ...(invoices.length?[`已开票（${invoices.map(i=>i.code).join('、')}）`]:[]),
-  ...(clearedCustoms.length?[`已有放行报关单（${clearedCustoms.map(c=>c.code).join('、')}）`]:[]),
+  ...(nonDraftCustoms.length?[`已有已申报或放行报关单（${nonDraftCustoms.map(c=>c.code).join('、')}）`]:[]),
   ...(activeLcs.length?[`已有有效信用证（${activeLcs.map(lc=>lc.code).join('、')}）`]:[]),
   ...(activeFunding.length?[`已有未释放客户预收归属（${activeFunding.length} 笔），请先由财务释放归属`]:[]),
   ...(activeInternal.length?[`已有未取消的内部面料供料分配（${activeInternal.length} 项），请先处理内部供料`]:[]),
   ...(activeSpecialStockHolds.length?[`已有未释放出运预留或商业借样占用（${activeSpecialStockHolds.length} 项），请先释放`]:[]),
   ...(activeSamples.length?[`已有未取消的索样申请（${activeSamples.length} 条），请先取消后再取消订单`]:[]),
   ...(activeBoundStock.length?[`已有在库或锁定库存（${activeBoundStock.length} 批），请先清退处理后再取消订单`]:[]),
+  ...(activeExpenses.length?[`已有未作废的订单费用（${activeExpenses.length} 笔），请先作废费用后再取消订单`]:[]),
+  ...(activeClaims.length?[`已有未取消的售后索赔（${activeClaims.map(c=>c.code).join('、')}），请先处理或取消后再取消订单`]:[]),
  ];
 }
 export const ORDER_CANCEL_ALTERNATIVE='不能整单取消，请改用条目结案';
@@ -516,6 +520,7 @@ function voidOrder(root:MistState,p:{orderId:string;reason:string},context:MistC
    const openQty=Math.max(0,Math.round((res.quantity-(res.issued||0))*10000)/10000);
    if(!(openQty>0))continue;
    res.releasedAt=context.now;res.releasedBy=context.actorName;res.releaseReason=`订单 ${order.code} 作废：${reason}`;
+   // 订单作废自动释放普通预留属纠错释放，不因库存流水上限卡死
    root.fulfillment.stockMovements.push({id:context.id(),stockId:stock.id,kind:'release',quantity:openQty,location:stock.location,person:context.actorName,note:`订单 ${order.code} 作废自动释放预留：${reason}`,at:context.now,actor:context.actorName});
    releasedReservations++;
   }

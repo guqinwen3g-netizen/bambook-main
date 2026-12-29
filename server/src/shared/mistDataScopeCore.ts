@@ -552,6 +552,50 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
   if (Array.isArray(next.contacts)) {
     next.contacts = next.contacts.filter((c: any) => scopedCustomerIds.has(c.customerId));
   }
+  if (Array.isArray(next.market?.quotations)) {
+    const visibleQuotationIds = visible.get('market.quotations') ?? new Set<string>();
+    const rawQuotesById = new Map((state.market?.quotations ?? []).map((q: any) => [q.id, q]));
+    const stripScopedHistoryDetails = (approval: any, maskedSnapshotIds: Set<string>) => {
+      if (!approval || typeof approval !== 'object' || !Array.isArray(approval.details) || !maskedSnapshotIds.size) return approval;
+      const details = approval.details.filter((d: any) => {
+        if (d?.label !== '人工历史依据' || typeof d.value !== 'string') return true;
+        for (const sid of maskedSnapshotIds) {
+          if (d.value.startsWith(`${sid}; `) || d.value.startsWith(`${sid};`)) return false;
+        }
+        return true;
+      });
+      return details.length === approval.details.length ? approval : { ...approval, details };
+    };
+    next.market = {
+      ...next.market,
+      quotations: next.market.quotations.map((q: any) => {
+        if (!Array.isArray(q?.costingSnapshots) || !q.costingSnapshots.length) return q;
+        const maskedSnapshotIds = new Set<string>();
+        let changed = false;
+        const costingSnapshots = q.costingSnapshots.map((snap: any) => {
+          const src = snap?.historyEvidence?.source;
+          if (!src || typeof src !== 'object') return snap;
+          const srcQuote = typeof src.quotationId === 'string' ? rawQuotesById.get(src.quotationId) : undefined;
+          const srcOk = Boolean(srcQuote && visibleQuotationIds.has(srcQuote.id) && (!src.customerId || src.customerId === srcQuote.customerId));
+          if (srcOk) return snap;
+          changed = true;
+          if (typeof snap.id === 'string' && snap.id) maskedSnapshotIds.add(snap.id);
+          hideFiles(snap.historyEvidence);
+          const { historyEvidence: _drop, ...restSnap } = snap;
+          return { ...restSnap, historyEvidenceMasked: true };
+        });
+        if (!changed) return q;
+        return {
+          ...q,
+          costingSnapshots,
+          ...(q.approval ? { approval: stripScopedHistoryDetails(q.approval, maskedSnapshotIds) } : {}),
+          ...(Array.isArray(q.approvalHistory)
+            ? { approvalHistory: q.approvalHistory.map((item: any) => stripScopedHistoryDetails(item, maskedSnapshotIds)) }
+            : {}),
+        };
+      }),
+    };
+  }
   if (Array.isArray(next.market?.relations)) {
     next.market = {
       ...next.market,
@@ -2014,6 +2058,22 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
         if (vid && !oldDirectVers.has(vid) && !visibleRead.get('versions')?.has(vid)) {
           return { path: 'versions', id: vid };
         }
+      }
+    }
+    return null;
+  }
+  if (type === 'market.quotation.costing.save') {
+    const visibleWrite = scopedVisibility(state, scope, false);
+    const visibleRead = scopedVisibility(state, scope, true);
+    const qid = typeof payload.quotationId === 'string' && payload.quotationId ? payload.quotationId : (typeof payload.id === 'string' ? payload.id : '');
+    if (qid && !visibleWrite.get('market.quotations')?.has(qid)) {
+      return { path: 'market.quotations', id: qid };
+    }
+    const histRef = payload.historyReference;
+    if (histRef && typeof histRef === 'object' && typeof histRef.quotationId === 'string' && histRef.quotationId.trim()) {
+      const refQid = histRef.quotationId.trim();
+      if (!visibleRead.get('market.quotations')?.has(refQid)) {
+        return { path: 'market.quotations', id: refQid };
       }
     }
     return null;

@@ -536,6 +536,19 @@ export function findVisibleGuideElement(
   return resolveGuideElement(targetKey, root, options);
 }
 
+function isDisabledByFieldset(node: HTMLElement): boolean {
+  let fieldset = node.closest('fieldset[disabled]');
+  while (fieldset) {
+    const firstLegend = Array.from(fieldset.children).find(child => child.tagName === 'LEGEND');
+    if (firstLegend && firstLegend.contains(node)) {
+      fieldset = fieldset.parentElement?.closest('fieldset[disabled]') ?? null;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function buildModalRelaySteps(modal: HTMLElement): AiGuideStep[] {
   const nodes = modal.querySelectorAll<HTMLElement>('[data-ai-guide]');
   const found: Array<{ key: string; node: HTMLElement; disabled: boolean; disabledReason: string; presetOrder: number }> = [];
@@ -549,7 +562,8 @@ function buildModalRelaySteps(modal: HTMLElement): AiGuideStep[] {
     const disabled =
       (node as HTMLButtonElement).disabled === true
       || node.getAttribute('aria-disabled') === 'true'
-      || node.hasAttribute('data-disabled');
+      || node.hasAttribute('data-disabled')
+      || isDisabledByFieldset(node);
     const disabledReason = disabled
       ? collapseGuideText(
           node.dataset.aiGuideDisabledReason
@@ -1265,6 +1279,7 @@ export function AiGuideOverlay({
       if (!node) return false;
       if ((node as HTMLButtonElement | HTMLInputElement).disabled) return true;
       if (node.getAttribute('aria-disabled') === 'true' || node.getAttribute('data-disabled') === 'true') return true;
+      if (isDisabledByFieldset(node)) return true;
       return false;
     };
     const isInteractiveFieldControl = (node: HTMLElement | null, eventTarget: Element | null): boolean => {
