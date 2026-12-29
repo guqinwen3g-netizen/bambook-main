@@ -1874,6 +1874,50 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     }
     return keys;
   }
+  if (command.type === 'fulfillment.stock.count') {
+    const keys: string[][] = [['k:fulfillment', 'k:warehouses']];
+    const stockIds = new Set<string>();
+    if (Array.isArray(p.lines)) {
+      for (const row of p.lines) {
+        if (row && typeof row === 'object' && typeof (row as { stockId?: unknown }).stockId === 'string') {
+          const sid = ((row as { stockId: string }).stockId).trim();
+          if (sid) stockIds.add(sid);
+        }
+      }
+    }
+    const producerIds = new Set<string>();
+    for (const sid of stockIds) {
+      keys.push(['k:fulfillment', 'k:stock', 'i:' + sid]);
+      const stock = (state.fulfillment?.stock || []).find(s => s.id === sid);
+      if (stock?.receiptId) keys.push(['k:fulfillment', 'k:receipts', 'i:' + stock.receiptId]);
+      if (stock?.orderId) keys.push(['k:orders', 'i:' + stock.orderId]);
+      if (stock?.lineId) keys.push(['k:orderLines', 'i:' + stock.lineId]);
+      if (stock?.purchaseId) keys.push(['k:fulfillment', 'k:purchases', 'i:' + stock.purchaseId]);
+      if (stock) {
+        for (const pr of state.productions || []) {
+          if (pr.sourcePurchaseId === stock.purchaseId && pr.orderId === stock.orderId && pr.lineId === stock.lineId) {
+            producerIds.add(pr.id);
+            keys.push(['k:productions', 'i:' + pr.id]);
+          }
+        }
+      }
+    }
+    if (producerIds.size) {
+      keys.push(['k:fulfillment', 'k:samples'], ['k:fulfillment', 'k:sampleMovements']);
+    }
+    if (stockIds.size) {
+      for (const mv of state.fulfillment?.stockMovements || []) if (stockIds.has(mv.stockId)) keys.push(['k:fulfillment', 'k:stockMovements', 'i:' + mv.id]);
+      for (const cnt of state.fulfillment?.stockCounts || []) if ((cnt.lines || []).some(l => stockIds.has(l.stockId))) keys.push(['k:fulfillment', 'k:stockCounts', 'i:' + cnt.id]);
+      for (const tr of state.fulfillment?.stockTransfers || []) if (stockIds.has(tr.stockId)) keys.push(['k:fulfillment', 'k:stockTransfers', 'i:' + tr.id]);
+      for (const qt of state.fulfillment?.qcTasks || []) if (qt.kind === 'incoming' && qt.incoming?.stockId && stockIds.has(qt.incoming.stockId)) keys.push(['k:fulfillment', 'k:qcTasks', 'i:' + qt.id]);
+      for (const sh of state.fulfillment?.shipments || []) {
+        if ((sh.warehouseIssues || []).some(w => stockIds.has(w.stockId)) || (sh.lines || []).some(l => (l.sources || []).some(src => src.kind === 'warehouse' && stockIds.has(src.stockId)))) {
+          keys.push(['k:fulfillment', 'k:shipments', 'i:' + sh.id]);
+        }
+      }
+    }
+    return keys;
+  }
   if (command.type === 'fulfillment.stock.count.decide') {
     const cid = typeof p.id === 'string' ? p.id : '';
     const count = (state.fulfillment?.stockCounts || []).find(c => c.id === cid);

@@ -3215,6 +3215,29 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     if (currencyProblem) fail(currencyProblem);
                 }
             }
+            if (p.decision === 'approved') {
+                const batchFabricLines = new Set<string>();
+                const batchLineKind = new Map<string, string>();
+                const batchLineQty = new Map<string, number>();
+                for (const purchase of members) {
+                    if (purchase.kind === 'material' || isFabricIntermediateProcessing(purchase) || root.productions.some(job => job.sourcePurchaseId === purchase.id)) continue;
+                    const order = get(root.orders, purchase.orderId, '来源订单'), line = get(root.orderLines, purchase.lineId, '来源条目');
+                    if (order.type === 'fabric') {
+                        const lineKey = `${order.id}:${line.id}`;
+                        if (batchFabricLines.has(lineKey) || root.productions.some(job => job.orderId === order.id && job.lineId === line.id && !job.closed)) fail('面料条目仅允许一个工厂履约分支，请返回已有分支继续处理');
+                        if (purchase.unit !== line.unit) fail('面料履约单位须与订单条目一致，不能按相同数字自动换算');
+                        if (purchase.quantity !== line.qty) fail('面料单工厂分支须覆盖完整订单条目数量；分次交付在原单登记');
+                        batchFabricLines.add(lineKey);
+                    }
+                    const other = f.purchases.filter(item => item.id !== purchase.id && item.lineId === line.id && item.state === 'approved' && item.kind !== 'material' && !isFabricIntermediateProcessing(item));
+                    const prevBatchKind = batchLineKind.get(line.id);
+                    if (other.some(item => item.kind !== purchase.kind) || (prevBatchKind && prevBatchKind !== purchase.kind)) fail('同一订单条目不得混用加工与成品履约模式');
+                    batchLineKind.set(line.id, purchase.kind);
+                    const nextBatchQty = sum([batchLineQty.get(line.id) || 0, purchase.quantity]);
+                    if (sum([...other.map(item => item.quantity), nextBatchQty]) > line.qty) fail('批准的生产分配总量超过订单条目数量');
+                    batchLineQty.set(line.id, nextBatchQty);
+                }
+            }
             const label = members.length > 1
                 ? `合并采购单 ${primary.groupCode || primary.code}（${members.length} 项）审批${p.decision === 'approved' ? '通过' : '退回'}：${note}`
                 : `采购审批${p.decision === 'approved' ? '通过' : '退回'}：${note}`;
@@ -3228,16 +3251,6 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 // An intermediate fabric process (e.g. weaving before dyeing) passes its output on and never becomes the shippable branch.
                 if (p.decision === 'approved' && purchase.kind !== 'material' && !isFabricIntermediateProcessing(purchase) && !root.productions.some(job => job.sourcePurchaseId === purchase.id)) {
                     const order = get(root.orders, purchase.orderId, '来源订单'), line = get(root.orderLines, purchase.lineId, '来源条目');
-                    // Fabric has one full-item factory branch, not garment-style capacity splitting.
-                    // Raw-material purchases are independent costs and must not count as production branches.
-                    if (order.type === 'fabric') {
-                        if (root.productions.some(job => job.orderId === order.id && job.lineId === line.id && !job.closed)) fail('面料条目仅允许一个工厂履约分支，请返回已有分支继续处理');
-                        if (purchase.unit !== line.unit) fail('面料履约单位须与订单条目一致，不能按相同数字自动换算');
-                        if (purchase.quantity !== line.qty) fail('面料单工厂分支须覆盖完整订单条目数量；分次交付在原单登记');
-                    }
-                    const other = f.purchases.filter(item => item.id !== purchase.id && item.lineId === line.id && item.state === 'approved' && item.kind !== 'material' && !isFabricIntermediateProcessing(item));
-                    if (other.some(item => item.kind !== purchase.kind)) fail('同一订单条目不得混用加工与成品履约模式');
-                    if (sum([...other.map(item => item.quantity), purchase.quantity]) > line.qty) fail('批准的生产分配总量超过订单条目数量');
                     const productionId = ctx.id();
                     root.productions.push({ id: productionId, sourcePurchaseId: purchase.id, code: 'FUL-' + purchase.code, orderId: order.id, lineId: line.id, order: order.code, name: purchase.description, factory: purchase.supplier, qty: purchase.quantity, due: purchase.due, pct: 0, img: line.img, col: 'cut', risk: '' });
                     productionFact(root, productionId);

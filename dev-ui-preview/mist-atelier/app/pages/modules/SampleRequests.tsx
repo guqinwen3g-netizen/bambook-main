@@ -91,17 +91,26 @@ export function SampleRequests() {
     }
   };
   const captureRun = () => {
-    const capturedRevision = computeLiveRevision();
+    const initialRevision = computeLiveRevision();
+    let selfUploadedCount = 0;
     const capturedEpoch = scopeEpochRef.current;
     const capturedScope = activeScopeRef.current;
     const isCurrent = () => mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
+    const noteSelfUpload = (addedCount: number) => {
+      if (!isCurrent() || addedCount <= 0) return;
+      selfUploadedCount += addedCount;
+    };
     const exec = async (command: MistCommand) => {
       if (!isCurrent()) throw new Error('页面上下文已变更，请重新打开操作');
-      const result = await (capturedRevision !== undefined ? run(command, { expectedRevision: capturedRevision }) : run(command));
-      if (isCurrent()) noteReceiptRevision(result, capturedRevision);
+      const live = workspaceRevisionRef.current;
+      const usedRevision = initialRevision !== undefined && selfUploadedCount > 0 && live === initialRevision + selfUploadedCount
+        ? live
+        : initialRevision;
+      const result = await (usedRevision !== undefined ? run(command, { expectedRevision: usedRevision }) : run(command));
+      if (isCurrent()) noteReceiptRevision(result, usedRevision);
       return result;
     };
-    return Object.assign(exec, { isCurrent });
+    return Object.assign(exec, { isCurrent, noteSelfUpload });
   };
   React.useLayoutEffect(() => {
     mountedRef.current = true;
@@ -275,6 +284,7 @@ export function SampleRequests() {
   const invoiceSpec = (r: MistSampleRequest): ModuleEditorSpec => {
     const runLocked = captureRun();
     return { title: `开具样品费 · ${r.fee?.amount} ${r.fee?.currency}`, submitLabel: '开票',
+    onFilesUploaded: runLocked.noteSelfUpload,
     fields: [field('number', '发票编号'), field('due', '到期日', 'date'), field('files', '发票原件', 'files')], initialValues: { number: '', due: today(), files: '' },
     submit: v => { if (!sessionRef.current.hasPermission('products:write')) throw new Error('当前账号没有索样办理权限'); return runLocked({ type: 'sample.request.invoice', payload: { id: r.id, number: text(v, 'number'), due: text(v, 'due'), fileIds: moduleFileIds(v.files) } }); } };
   };

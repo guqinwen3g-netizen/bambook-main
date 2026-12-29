@@ -401,10 +401,33 @@ export function AdminAccounts() {
           if (results.some(r => r.status === 'rejected')) partialErrors.push(uiText('账号已保存，但部分小组同步未完成，请在人事管理确认'));
         }
       }
-      if (userId && session.hasPermission('users:admin')) {
+      if (userId && session.hasPermission('users:admin') && hrWrite) {
+        const usedCompanyAssignment = f.mode === 'edit' && Boolean(session.user?.companyId);
         const prevDeptId = f.mode === 'edit' ? (f.account?.departmentId || null) : null;
-        if (prevDeptId && (prevDeptId !== departmentId || roleLayer(selectedRole) === 'company')) {
-          const prevDept = data?.departments.find(d => d.id === prevDeptId);
+        const cachedPrevDept = prevDeptId ? data?.departments.find(d => d.id === prevDeptId) : undefined;
+        const cachedTargetDept = departmentId ? data?.departments.find(d => d.id === departmentId) : undefined;
+        const roleChanged = f.mode === 'edit' && ((f.account?.roleIds?.[0] ?? '') !== (f.roles[0] ?? ''));
+        const needPrevHeadCheck = Boolean(
+          prevDeptId
+          && (prevDeptId !== departmentId || roleLayer(selectedRole) === 'company')
+          && cachedPrevDept?.parentId
+          && cachedPrevDept?.updatedAt
+          && cachedPrevDept.headId === userId,
+        );
+        const explicitlyChangedTargetHead = Boolean(cachedTargetDept && f.isDepartmentHead !== (cachedTargetDept.headId === userId));
+        const needTargetHeadCheck = Boolean(
+          departmentId
+          && roleLayer(selectedRole) !== 'company'
+          && cachedTargetDept?.updatedAt
+          && (explicitlyChangedTargetHead || (usedCompanyAssignment && roleChanged && f.isDepartmentHead)),
+        );
+        const latestAccounts = usedCompanyAssignment && (needPrevHeadCheck || needTargetHeadCheck)
+          ? await organizationApi.listAccounts().catch(() => null)
+          : null;
+        if (!isTokenCurrent(lockToken)) return;
+        const freshDepartments = latestAccounts?.departments ?? data?.departments ?? [];
+        if (needPrevHeadCheck && prevDeptId) {
+          const prevDept = freshDepartments.find(d => d.id === prevDeptId);
           if (prevDept?.parentId && prevDept?.updatedAt && prevDept.headId === userId) {
             try {
               await organizationApi.updateDepartment(prevDept.id, {
@@ -420,11 +443,12 @@ export function AdminAccounts() {
             if (!isTokenCurrent(lockToken)) return;
           }
         }
-        if (departmentId && roleLayer(selectedRole) !== 'company') {
-          const targetDept = data?.departments.find(d => d.id === departmentId);
+        if (needTargetHeadCheck && departmentId) {
+          const targetDept = freshDepartments.find(d => d.id === departmentId);
           if (targetDept?.updatedAt) {
             const wasHead = targetDept.headId === userId;
-            if (f.isDepartmentHead !== wasHead) {
+            const safeRestoreAfterRoleChange = !explicitlyChangedTargetHead ? (!targetDept.headId || targetDept.headId === userId) : true;
+            if (f.isDepartmentHead !== wasHead && safeRestoreAfterRoleChange) {
               try {
                 await organizationApi.updateDepartment(targetDept.id, {
                   headId: f.isDepartmentHead ? userId : null,
@@ -576,7 +600,7 @@ export function AdminAccounts() {
             const formTeamNames = (data.teams ?? []).filter(t => form.teamIds.includes(t.id)).map(t => t.name);
             const selectedDept = data.departments.find(d => d.id === form.departmentId);
             const formDeptName = selectedDept?.name ?? null;
-            const canAssignDeptHead = session.hasPermission('users:admin') && !!selectedDept && roleLayer(formRole) !== 'company';
+            const canAssignDeptHead = session.hasPermission('users:admin') && hrWrite && !!selectedDept && roleLayer(formRole) !== 'company';
             const currentDeptHeadName = selectedDept?.headId && selectedDept.headId !== form.account?.id ? data.users.find(u => u.id === selectedDept.headId)?.displayName : undefined;
             return <>
               <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => { const nextRole = data.roles.find(r => r.id === roles[0]); setForm({ ...form, roles, ...(roleLayer(nextRole) === 'company' ? { isDepartmentHead: false } : {}) }); }} /></Field>

@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { canReadBomCost, canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask, stripApprovalMarginDetails } from './access';
+import { canReadBomCost, canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
@@ -1685,7 +1685,7 @@ function maskReviewDetailText(label: string, value: string): string {
   return next;
 }
 
-function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canReadRelations = true, allQuotations?: any[], canReadSuppliers = true): any {
+export function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canReadRelations = true, allQuotations?: any[], canReadSuppliers = true, canReadFabric = true): any {
   if (!row || typeof row !== 'object') return row;
   const stripSupplier = (s: any) => {
     if (canReadSuppliers || !s || typeof s !== 'object' || Array.isArray(s)) return s;
@@ -1697,22 +1697,33 @@ function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canR
     return { ...s, supplier: null, input: nextInput };
   };
   if (canViewProfit) {
-    if ((canReadRelations && canReadSuppliers) || !Array.isArray(row.costingSnapshots)) return row;
+    const needSnapshots = (!canReadRelations || !canReadSuppliers) && Array.isArray(row.costingSnapshots);
+    const needFabric = !canReadFabric && (Boolean(row.approval) || (Array.isArray(row.approvalHistory) && row.approvalHistory.length > 0));
+    if (!needSnapshots && !needFabric) return row;
     return {
       ...row,
-      costingSnapshots: row.costingSnapshots.map((s: any) => {
-        let next = stripSupplier(s);
-        if (!canReadRelations && next?.historyEvidence?.source?.customerNameAtCapture) {
-          next = { ...next, historyEvidence: { ...next.historyEvidence, source: { ...next.historyEvidence.source, customerNameAtCapture: '' } } };
-        }
-        return next;
-      }),
+      ...(needSnapshots
+        ? {
+            costingSnapshots: row.costingSnapshots.map((s: any) => {
+              let next = stripSupplier(s);
+              if (!canReadRelations && next?.historyEvidence?.source?.customerNameAtCapture) {
+                next = { ...next, historyEvidence: { ...next.historyEvidence, source: { ...next.historyEvidence.source, customerNameAtCapture: '' } } };
+              }
+              return next;
+            }),
+          }
+        : {}),
+      ...(!canReadFabric && row.approval ? { approval: sanitizeApprovalFabricDetails(row.approval) } : {}),
+      ...(!canReadFabric && Array.isArray(row.approvalHistory) ? { approvalHistory: row.approvalHistory.map(sanitizeApprovalFabricDetails) } : {}),
     };
   }
   const stripMarginFloor = (line: any) => {
     if (!line || typeof line !== 'object') return line;
     const copy: any = { ...line };
     delete copy.marginFloor;
+    if (copy.skipped && typeof copy.skipped === 'object' && typeof copy.skipped.reason === 'string' && copy.skipped.reason) {
+      copy.skipped = { ...copy.skipped, reason: maskQuotationProfitText(copy.skipped.reason) };
+    }
     if (copy.pricingTrialId || copy.costFromPricingTrial) {
       delete copy.pricingTrialId;
       delete copy.costFromPricingTrial;
@@ -1725,7 +1736,10 @@ function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canR
     (Array.isArray(row.lines) && row.lines.some((l: any) => Boolean(l?.pricingTrialId || l?.costFromPricingTrial)))
     || (Array.isArray(row.approval?.pricingTrialRefs) && row.approval.pricingTrialRefs.length > 0),
   );
-  const stripApproval = (approval: any) => stripApprovalMarginDetails(approval, { maskAllCost: true, maskExplicitCost: baseHasTrial });
+  const stripApproval = (approval: any) => {
+    const stripped = stripApprovalMarginDetails(approval, { maskAllCost: true, maskExplicitCost: baseHasTrial });
+    return canReadFabric ? stripped : sanitizeApprovalFabricDetails(stripped);
+  };
   const sanitizeHistoryEvidence = (ev: any) => {
     if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return ev;
     const next: any = { ...ev };
@@ -1756,21 +1770,45 @@ function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canR
         }
         src.line = stripped;
       }
+      if (typeof src.deliveryEvidence === 'string' && src.deliveryEvidence) src.deliveryEvidence = maskQuotationProfitText(src.deliveryEvidence);
+      if (typeof src.responseEvidence === 'string' && src.responseEvidence) src.responseEvidence = maskQuotationProfitText(src.responseEvidence);
       if (lineTrialSensitive) {
         src.costing = null;
       } else if (src.costing && typeof src.costing === 'object') {
         const c: any = { ...src.costing };
         delete c.targetPercent; delete c.marginPercent; delete c.profitMargin; delete c.markupPercent;
         delete c.method; delete c.unitDifference; delete c.suggestedPrice; delete c.suggestedQuotePrice;
+        if (typeof c.basis === 'string' && c.basis) c.basis = maskQuotationProfitText(c.basis);
         if (typeof c.strategyBasis === 'string' && c.strategyBasis) c.strategyBasis = maskQuotationProfitText(c.strategyBasis);
         src.costing = c;
       }
       if (Array.isArray(src.feedback)) {
-        src.feedback = src.feedback.map((entry: any) =>
-          entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
-            ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripMarginFloor) } }
-            : entry,
-        );
+        src.feedback = src.feedback.map((entry: any) => {
+          if (!entry || typeof entry !== 'object') return entry;
+          const maskedInput = entry.input ? sanitizeQuotationFeedbackInputProfit(entry.input) : entry.input;
+          return entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+            ? {
+                ...entry,
+                ...(maskedInput !== undefined ? { input: maskedInput } : {}),
+                target: {
+                  ...entry.target,
+                  lines: entry.target.lines.map((fbLine: any) => {
+                    const stripped = stripMarginFloor(fbLine);
+                    const rawFbLine = typeof fbLine?.id === 'string'
+                      ? rawHistQuote?.lines?.find((l: any) => l?.id === fbLine.id)
+                      : undefined;
+                    if (rawFbLine?.pricingTrialId || (allQuotations && typeof src.quotationId === 'string' && !rawFbLine)) {
+                      delete stripped.pricingTrialId;
+                      delete stripped.costFromPricingTrial;
+                      stripped.cost = '';
+                      stripped.costMasked = true;
+                    }
+                    return stripped;
+                  }),
+                },
+              }
+            : maskedInput !== entry.input ? { ...entry, input: maskedInput } : entry;
+        });
       }
       next.source = src;
     }
@@ -1783,8 +1821,14 @@ function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canR
       const { targetPercent: _tp, method: _method, ...restInput } = snapshot.input;
       next.input = {
         ...restInput,
+        ...(typeof restInput.basis === 'string' && restInput.basis
+          ? { basis: maskQuotationProfitText(restInput.basis) }
+          : {}),
         ...(typeof restInput.strategyBasis === 'string' && restInput.strategyBasis
           ? { strategyBasis: maskQuotationProfitText(maskExplicitQuotationCostText(restInput.strategyBasis)) }
+          : {}),
+        ...(restInput.conversion && typeof restInput.conversion === 'object' && !Array.isArray(restInput.conversion) && typeof restInput.conversion.basis === 'string' && restInput.conversion.basis
+          ? { conversion: { ...restInput.conversion, basis: maskQuotationProfitText(restInput.conversion.basis) } }
           : {}),
       };
     }
@@ -1802,15 +1846,20 @@ function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canR
   };
   return {
     ...row,
+    ...(typeof row.note === 'string' && row.note ? { note: maskQuotationProfitText(row.note) } : {}),
+    ...(typeof row.deliveryEvidence === 'string' && row.deliveryEvidence ? { deliveryEvidence: maskQuotationProfitText(row.deliveryEvidence) } : {}),
+    ...(typeof row.responseEvidence === 'string' && row.responseEvidence ? { responseEvidence: maskQuotationProfitText(row.responseEvidence) } : {}),
     ...(Array.isArray(row.lines) ? { lines: row.lines.map(stripMarginFloor) } : {}),
     ...(Array.isArray(row.costingSnapshots) ? { costingSnapshots: row.costingSnapshots.map(stripCostingSnapshot) } : {}),
     ...(Array.isArray(row.feedback)
       ? {
-          feedback: row.feedback.map((entry: any) =>
-            entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
-              ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripMarginFloor) } }
-              : entry,
-          ),
+          feedback: row.feedback.map((entry: any) => {
+            if (!entry || typeof entry !== 'object') return entry;
+            const maskedInput = entry.input ? sanitizeQuotationFeedbackInputProfit(entry.input) : entry.input;
+            return entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+              ? { ...entry, ...(maskedInput !== undefined ? { input: maskedInput } : {}), target: { ...entry.target, lines: entry.target.lines.map(stripMarginFloor) } }
+              : maskedInput !== entry.input ? { ...entry, input: maskedInput } : entry;
+          }),
         }
       : {}),
     ...(row.approval ? { approval: stripApproval(row.approval) } : {}),
@@ -1879,7 +1928,7 @@ function collectScopedPendingReviews(state: MistState, actor: TokenPayload): Sco
     market: {
       ...(state.market ?? {}),
       quotations: Array.isArray(state.market?.quotations)
-        ? state.market.quotations.map(q => stripQuotationForAssistantReview(q, canViewProfit, hasScope(actor, 'relations:read'), state.market?.quotations, hasScope(actor, 'suppliers:read')))
+        ? state.market.quotations.map(q => stripQuotationForAssistantReview(q, canViewProfit, hasScope(actor, 'relations:read'), state.market?.quotations, hasScope(actor, 'suppliers:read'), canReadFabricCost(actor)))
         : [],
     },
     platform: {

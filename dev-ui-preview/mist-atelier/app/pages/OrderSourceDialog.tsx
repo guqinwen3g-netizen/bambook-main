@@ -3,9 +3,11 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 import React from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Banner, Button, Checkbox, Dialog, EmptyState, Field, FormGrid, Mono, SearchField, Select, TextInput, useToast } from '../../../../components/mist';
-import type { MistOrder } from '../../../../server/src/shared/mistWorkspace';
+import type { MistOrder, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { quotationConversionBlockerText, quotationConversionBlockers, type MarketProduct, type MarketQuotation, type MarketState } from '../../../../server/src/shared/mistMarket';
 import { developmentDomain } from '../../../../server/src/shared/mistDevelopmentDomain';
+import { orderLineSourceProblem } from '../../../../server/src/shared/mistOrderSource';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import { quotationPendingLines } from '../../../../server/src/shared/mistQuotationLineConversion';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
@@ -29,10 +31,20 @@ export function convertibleQuoteLines(state: QuoteSourceState, quote: MarketQuot
     return !family || family === type;
   });
 }
-/** 已接受、仍有未处理条目、且有条目与订单类型一致的报价。 */
+/** 已接受、仍有未处理条目、且有条目与订单类型一致、且无更新版本/客户停用/暂缓的报价。 */
 export function convertibleQuotations(state: QuoteSourceState, type: Domain): MarketQuotation[] {
   const market = state?.market; if (!market) return [];
-  return market.quotations.filter(quote => quote.status === 'Accepted' && convertibleQuoteLines(state, quote, type).length > 0);
+  return market.quotations.filter(quote => {
+    if (quote.status !== 'Accepted') return false;
+    const hasNewer = market.quotations.some(x =>
+      x.status !== 'Voided'
+      && (x.previousId === quote.id || ((x.rootId || x.id) === (quote.rootId || quote.id) && (x.revision || 1) > (quote.revision || 1))),
+    );
+    if (hasNewer) return false;
+    if ((market.relations || []).some(r => r.customerId === quote.customerId && r.status === 'archived')) return false;
+    if (relationHoldReason(state as MistState, { customerId: quote.customerId })) return false;
+    return convertibleQuoteLines(state, quote, type).length > 0;
+  });
 }
 
 const validRevision = (revision: unknown): number | undefined =>
@@ -160,7 +172,18 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const domainLabel = type === 'fabric' ? '面料' : '成衣';
   const quotes = convertibleQuotations(state, type).filter(quote => !customerId || quote.customerId === customerId);
   const versions = (state?.versions || []).filter(version => !version.archivedAt && version.confirmations.at(-1)?.result === 'approved').map(version => ({ version, dev: state!.devs.find(dev => dev.id === version.devId) })).filter(row => row.dev && (developmentDomain(row.dev.values) === 'fabric' ? 'fabric' : 'garment') === type && (!customerId || row.dev.customerId === customerId));
-  const products = (state?.market?.products || []).filter((product: MarketProduct) => product.status === 'active' && product.category === type);
+  const products = (state?.market?.products || []).filter((product: MarketProduct) => {
+    if (product.status !== 'active' || product.category !== type) return false;
+    if (!state) return true;
+    const sourceDev = product.sourceDevId ? (state.devs || []).find(dev => dev.id === product.sourceDevId) : undefined;
+    const scopeCustomerId = customerId || sourceDev?.customerId || '';
+    return !orderLineSourceProblem(
+      { ...(state as MistState), devs: state.devs || [], versions: state.versions || [] },
+      { type, customerId: scopeCustomerId, internal: false },
+      { sourceProductId: product.id, sourceDevId: product.sourceDevId, sourceVersionId: product.sourceVersionId },
+      product.name || product.sku || '产品',
+    );
+  });
   const pickedQuote = kind === 'quotation' ? quotes.find(quote => quote.id === picked) : undefined;
   const pickedLines = pickedQuote ? convertibleQuoteLines(state, pickedQuote, type) : [];
   const blockers = pickedQuote && state ? quotationConversionBlockers(state, { lines: pickedLines }) : [];

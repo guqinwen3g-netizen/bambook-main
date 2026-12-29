@@ -1,3 +1,5 @@
+import { supplierBusinessDay, supplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
+import { businessNow } from '../../runtime/businessClock';
 import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 关系智库：统一组织主体（同一公司可同时是客户和供应商），联系人、别名、信用与在手业务；往来冻结 / 解冻留痕并在报价、订单、采购处生效。 */
 import React from 'react';
@@ -275,7 +277,11 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       ? { adminOnly: true, requiredPerm: perm, title: '冻结往来', submitLabel: '冻结', description: `${r.name}${effects?' · '+effects:''}`, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '冻结原因', type: 'textarea', required: true }], submit: async v => { ensureLiveDialogPerm(perm); return runWithLock({ type: 'market.relation.hold', payload: { id: r.id, frozen: true, reason: String(v.reason ?? '') } }, snap); } }
       : { adminOnly: true, requiredPerm: perm, title: '解冻往来', submitLabel: '解冻', description: r.name, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '解冻说明', type: 'textarea', required: true }], submit: async v => { ensureLiveDialogPerm(perm); return runWithLock({ type: 'market.relation.hold', payload: { id: r.id, frozen: false, reason: String(v.reason ?? '') } }, snap); } };
   };
-  const linkable = (state?.market.suppliers || []).filter(s => !all.some(r => r.supplierId === s.id && r.customerId));
+  const today = supplierBusinessDay(businessNow());
+  const linkable = (state?.market.suppliers || []).filter(s => {
+    if (s.status && supplierUnavailableReason(s, today)) return false;
+    return !all.some(r => r.supplierId === s.id && (r.customerId || r.status === 'archived' || Boolean(r.hold)));
+  });
   const linkSpec = (r: MarketRelation): RelationEditorSpec => {
     const snap = revLock.capture(), requireUnmaskedCustomerId = r.customerId || undefined;
     return {
@@ -285,7 +291,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     initialValues: { supplierId: '' }, fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, options: linkable.map(s => ({ value: s.id, label: `${s.code} · ${s.name}`, preserveLabel: true })) }],
     submit: async v => { ensureLiveDialogPerm('relations+suppliers', requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.linkSupplier', payload: { id: r.id, supplierId: String(v.supplierId ?? '') } }, snap); },
   }; };
-  const linkableCustomers = (state?.customers || []).filter(c => !all.some(r => r.customerId === c.id && r.supplierId));
+  const linkableCustomers = (state?.customers || []).filter(c => (!manageableCustomers || manageableCustomers.includes(c.id)) && !all.some(r => r.customerId === c.id && (r.supplierId || r.status === 'archived' || Boolean(r.hold))));
   const linkCustomerSpec = (r: MarketRelation): RelationEditorSpec => {
     const workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
     return {
@@ -431,6 +437,7 @@ function RelationDetail({ r, state, can, canSupplier, canAdmin, showDetailReadOn
   const canMutateSupplierRel = !isSupplierRelation(r) || canSupplier;
   const archived = r.status === 'archived';
   const archivedReason = archived ? '关系档案已停用，请先恢复后再操作' : false;
+  const supplierUnavailable = supplier && supplier.status ? supplierUnavailableReason(supplier, supplierBusinessDay(businessNow())) : '';
   const canEditRelation = can && (!customerMasked || canAdmin) && canMutateSupplierRel;
   const canHoldRelation = canAdmin && canMutateSupplierRel;
   const canLinkSupplierRelation = can && (!customerMasked || canAdmin) && canSupplier;
@@ -447,7 +454,7 @@ function RelationDetail({ r, state, can, canSupplier, canAdmin, showDetailReadOn
       { label: '冻结往来', icon: Lock, onClick: () => onHold(true), hidden: !!r.hold||!canHoldRelation, guideKey: 'relations.hold' },
       { label: '解冻', icon: Unlock, onClick: () => onHold(false), primary: true, hidden: !r.hold||!canHoldRelation },
       { label: '关联供应商身份', icon: Link2, onClick: onLink, reason: writeReason || archivedReason || (r.hold ? '关系档案已冻结，请先解冻' : !linkableCount ? '没有可关联的供应商' : false), hidden: !canLinkSupplierRelation || !customer || !!supplier },
-      { label: '关联客户身份', icon: Link2, onClick: onLinkCustomer, reason: writeReason || archivedReason || (!linkableCustomerCount ? '没有可关联的客户' : r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canLinkSupplierRelation || !!customer || !supplier },
+      { label: '关联客户身份', icon: Link2, onClick: onLinkCustomer, reason: writeReason || archivedReason || (supplierUnavailable || false) || (!linkableCustomerCount ? '没有可关联的客户' : r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canLinkSupplierRelation || !!customer || !supplier },
       { label: '撤销供应商关联', onClick: onUnlink, reason: writeReason || archivedReason || (r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canLinkSupplierRelation || !customer || !supplier },
       { label: '打开客户业务', icon: Users, onClick: () => onOpen('crm', r.customerId, { customerId: r.customerId }), hidden: !customer || !canOpenCrm },
       { label: '打开供应商', icon: Building2, onClick: () => onOpen('suppliers', r.supplierId), hidden: !supplier || !canOpenSuppliers },

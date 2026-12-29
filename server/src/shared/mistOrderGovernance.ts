@@ -296,6 +296,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
   const lines=checkLineSources(root,order,validateLines(root,order,p.lines||root.orderLines.filter(l=>l.orderId===id).map(snapshotLine)),contract.kind==='internal');
   assertReplacementOrder(root,order,{contract,lines,currency:orderPatch.currency});
   assertInternalFabricOrderChange(root,order,lines,contract);
+  const nextOwner=g.status!=='approved'&&p.orderPatch?.ownerId!==undefined&&p.orderPatch.ownerId!==order.ownerId?resolveMember(context,p.orderPatch.ownerId,'订单负责人'):undefined;
   if(g.status==='approved'){
    const reason=text(p.reason||'','变更原因',true);
    // BB-ORD-4：已有履约事实时允许改数量/单价/交期/新增条目，但守住下限、不删有事实的条目、有票/收款/归属/有效信用证不改币种或非信用证付款方式
@@ -303,7 +304,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
    assertClosureQuantities(root,id,lines);
    g.changeDraft={contract,orderPatch,lines,reason,status:'draft'};event(root,context,order,'保存订单变更草稿，原批准内容继续生效');
   }else{g.contract=contract;g.status='draft';const base=snapshot(root,order);delete base.orderDate;applySnapshot(root,order,{...base,...orderPatch,contract,lines});order.state='订单草稿';order.tone='neutral';event(root,context,order,'保存订单合同草稿');
-   if(p.orderPatch?.ownerId!==undefined&&p.orderPatch.ownerId!==order.ownerId){const next=resolveMember(context,p.orderPatch.ownerId,'订单负责人');event(root,context,order,ownerChangeText('负责人',order.owner,next.name));order.owner=next.name;order.ownerId=next.id;notifyMist(root,context,{title:order.code+' 负责人已变更',detail:context.actorName,target:{view:'orders/detail',id:order.id}},[next.id]);}}
+   if(nextOwner){event(root,context,order,ownerChangeText('负责人',order.owner,nextOwner.name));order.owner=nextOwner.name;order.ownerId=nextOwner.id;notifyMist(root,context,{title:order.code+' 负责人已变更',detail:context.actorName,target:{view:'orders/detail',id:order.id}},[nextOwner.id]);}}
   order.updatedAt=context.now;return{id,orderId:id};
  }
  if(command.type==='order.governance.discardChange'){if(g.changeDraft?.status==='pending')fail('审批中的变更不能直接删除');delete g.changeDraft;event(root,context,order,'放弃尚未生效的变更草稿');return{id,orderId:id};}

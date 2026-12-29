@@ -33,6 +33,7 @@ import {
   type QuoteFeedbackReason,
 } from "../../../../../server/src/shared/mistQuotationFeedback";
 import { marketBusinessDate } from "../../../../../server/src/shared/mistMarket";
+import { relationHoldReason } from "../../../../../server/src/shared/mistRelationHold";
 import { stableJson } from "../../../../../server/src/shared/stableJson";
 import { useMistWorkspace } from "../../runtime/workspace";
 import { useMistSession } from "../../runtime/auth";
@@ -291,7 +292,7 @@ export function QuotationFeedbackPage() {
   const locale = useInterfaceLanguage();
   const [uploading, setUploading] = React.useState(false);
   const can = session.hasPermission("quotations:write"),
-    frozen = q?.status === "Draft",
+    frozen = q?.status === "Draft" || q?.status === "Voided",
     disabled = busy || uploading || w.saving || w.loading || !!w.pending || !!w.pendingCreate || !can || frozen;
   const isEditing = Boolean(q && (!correctionId || old) && editing && can && !frozen);
   const currentSnapshot = React.useMemo(() => stableJson(input), [input]);
@@ -587,10 +588,12 @@ export function QuotationFeedbackPage() {
         </Banner>
       )}
       {(!can || frozen) && (
-        <Banner variant="status" title={uiText(!can ? "只读查看" : "尚未登记报价已发送")}>
+        <Banner variant="status" title={uiText(!can ? "只读查看" : q?.status === "Voided" ? "报价已作废" : "尚未登记报价已发送")}>
           {uiText(!can
             ? "没有报价写权限，可查看原反馈。"
-            : "先完成报价主线交付登记；不为未发送的草稿补造客户反馈。")}
+            : q?.status === "Voided"
+              ? "已作废报价仅保留历史记录，不能继续登记或更正客户反馈。"
+              : "先完成报价主线交付登记；不为未发送的草稿补造客户反馈。")}
         </Banner>
       )}
       {editing && can && !frozen ? (
@@ -937,7 +940,10 @@ export function QuotationFeedbackPage() {
                 go("quotations", q.id, { section: "feedback-correct:" + r.id })
               }
               onRevise={
-                q.status === "Sent" && !w.state?.market.quotations.some((x) => x.previousId === q.id)
+                q.status === "Sent"
+                && !w.state?.market.quotations.some((x) => x.status !== "Voided" && (x.previousId === q.id || ((x.rootId || x.id) === (q.rootId || q.id) && (x.revision || 1) > (q.revision || 1))))
+                && !(w.state?.market?.relations || []).some((rel) => rel.customerId === q.customerId && rel.status === "archived")
+                && !(w.state && relationHoldReason(w.state, { customerId: q.customerId }))
                   ? () => go("quotations", q.id, { section: "revise-from:" + r.id })
                   : undefined
               }

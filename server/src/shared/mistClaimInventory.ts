@@ -169,17 +169,30 @@ function applyRepairCustodyCommand(root:MistState,command:CustodyCommand,context
   const earliest=[record!.receivedAt,previous?.qc?.checkedAt||'',latestRepairDispatch(goods,record!.id)?.returned?.date||''].sort().at(-1)!;
   if((goods.repairDispatches?.length||0)>=200)fail('该退货外修移交记录已达上限（最多 200 条），请联系管理员处理','LIMIT_EXCEEDED');
   assertStockMovementCapacity(root,1);
-  const id=context.id(),movementId=context.id(),date=repairDate(v.date,'送修日期',earliest,context);
-  const next:ClaimRepairDispatch={id,receivedEventId:record!.id,stockId:stock.id,batchNumber:record!.batchNumber,originWarehouseId:record!.warehouseId,originWarehouseName:home.name,originLocation:record!.location,quantity:record!.quantity,unit:record!.unit,supplierId:supplier!.id,supplierName:supplier!.name,warehouseId:site.id,warehouseName:site.name,address:site.address,location:text(v.location,'外修位置',500),date,recipient:text(v.recipient,'接收人',200),reference:text(v.reference,'交接凭据',300),basis:text(v.basis,'送修依据'),fileIds,movementId,at:context.now,...who};
-  (goods.repairDispatches??=[]).push(next);move(next,movementId,site.id,next.location);refreshRepairProgress(root,goods);ledger(root,goods.id);
+  const id=context.id(),movementId=context.id(),date=repairDate(v.date,'送修日期',earliest,context),location=text(v.location,'外修位置',500),recipient=text(v.recipient,'接收人',200),reference=text(v.reference,'交接凭据',300),basis=text(v.basis,'送修依据');
+  const next:ClaimRepairDispatch={id,receivedEventId:record!.id,stockId:stock.id,batchNumber:record!.batchNumber,originWarehouseId:record!.warehouseId,originWarehouseName:home.name,originLocation:record!.location,quantity:record!.quantity,unit:record!.unit,supplierId:supplier!.id,supplierName:supplier!.name,warehouseId:site.id,warehouseName:site.name,address:site.address,location,date,recipient,reference,basis,fileIds,movementId,at:context.now,...who};
+  const prevStock=structuredClone(f.stock),prevMovements=structuredClone(f.stockMovements),prevClaimGoods=structuredClone(root.platform!.claimGoods),prevTasks=structuredClone(root.tasks);
+  try{
+   (goods.repairDispatches??=[]).push(next);move(next,movementId,site.id,next.location);refreshRepairProgress(root,goods);ledger(root,goods.id);
+  }catch(err){
+   f.stock=prevStock;f.stockMovements=prevMovements;root.platform!.claimGoods=prevClaimGoods;root.tasks=prevTasks;
+   throw err;
+  }
   root.tasks.unshift({id:context.id(),kind:'claim-repair-return:'+id,title:'外修返库 · '+claim.code,due:'',done:false,permission:'inventory:write',assigneeIds:[],target:{view:'inventory',id:stock.id}});
   event(root,context,claim.id,stock.id,claim.code+' 外送维修 · '+record!.batchNumber,fileIds,notificationOwners(root,'claim',claim.id));return{id,claimId:claim.id,stockId:stock.id,receivedEventId:record!.id};
  }
  if(!trip||trip!==pendingRepairDispatch(goods,record!.id))fail('请办理本批尚未返库的外修移交','PRECONDITION');
  // 外修返库属实物归位释放，不因库存流水上限卡死
- const v=command.payload,home=warehouse(root,record!.warehouseId),id=context.id(),movementId=context.id();
- trip!.returned={id,date:repairDate(v.date,'返库日期',trip!.date,context),warehouseId:home.id,warehouseName:home.name,location:record!.location,recipient:text(v.recipient,'收货人',200),reference:text(v.reference,'返库凭据',300),basis:text(v.basis,'返库依据'),fileIds,movementId,at:context.now,...who};
- move(trip!.returned,movementId,home.id,record!.location);refreshRepairProgress(root,goods);ledger(root,goods.id);
+ const v=command.payload,home=warehouse(root,record!.warehouseId),id=context.id(),movementId=context.id(),date=repairDate(v.date,'返库日期',trip!.date,context),recipient=text(v.recipient,'收货人',200),reference=text(v.reference,'返库凭据',300),basis=text(v.basis,'返库依据');
+ const returnedFact={id,date,warehouseId:home.id,warehouseName:home.name,location:record!.location,recipient,reference,basis,fileIds,movementId,at:context.now,...who};
+ const prevStock=structuredClone(f.stock),prevMovements=structuredClone(f.stockMovements),prevClaimGoods=structuredClone(root.platform!.claimGoods),prevTasks=structuredClone(root.tasks);
+ try{
+  trip!.returned=returnedFact;
+  move(trip!.returned,movementId,home.id,record!.location);refreshRepairProgress(root,goods);ledger(root,goods.id);
+ }catch(err){
+  f.stock=prevStock;f.stockMovements=prevMovements;root.platform!.claimGoods=prevClaimGoods;root.tasks=prevTasks;
+  throw err;
+ }
  root.tasks.filter(task=>task.kind==='claim-repair-return:'+trip!.id).forEach(task=>task.done=true);
  event(root,context,claim.id,stock.id,claim.code+' 外修返库 · '+record!.batchNumber,fileIds,notificationOwners(root,'claim',claim.id));return{id,claimId:claim.id,stockId:stock.id,receivedEventId:record!.id,dispatchId:trip!.id};
 }
@@ -232,10 +245,16 @@ function applyRepairCommand(root:MistState,command:RepairCommand,context:MistCon
  }
  const v=command.payload;if(job!.qc?.result!=='pass')fail('最新维修须经对应业务线QC复检合格','PRECONDITION');
  // 返修交还属客供隔离货权清退完结，不因库存流水上限卡死
- const date=repairDate(v.date,'交还日期',job!.qc!.checkedAt,context),basis=text(v.basis,'交接记录'),fileIds=repairEvidence(root,v.fileIds,[...claim.fileIds,...disposition.fileIds]),id=context.id(),unlockMovementId=context.id(),outboundMovementId=context.id(),stock=data(root).stock.find(row=>row.id===record!.stockId)!;
- job!.handback={id,date,customerId:source.customerId,recipient:text(v.recipient,'客户接收人',200),reference:text(v.reference,'交接凭据',300),basis,fileIds,at:context.now,...who,unlockMovementId,outboundMovementId};record!.releasedRepairId=job!.id;
- const movement=(movementId:string,kind:'unlock'|'issue',onHandAfter:number,lockedBefore:number):FulfillmentStockMovement=>({id:movementId,stockId:stock.id,kind,quantity:record!.quantity,unit:record!.unit,warehouseId:record!.warehouseId,goodsId:goods.id,receivedEventId:record!.id,location:record!.location,person:job!.handback!.recipient,note:basis,at:context.now,actor:who.actor,onHandBefore:record!.quantity,onHandAfter,lockedBefore,lockedAfter:0});
- data(root).stockMovements.push(movement(unlockMovementId,'unlock',record!.quantity,record!.quantity),movement(outboundMovementId,'issue',0,0));stock.onHand=0;stock.locked=0;stock.available=0;refreshRepairProgress(root,goods);ledger(root,goods.id);
+ const date=repairDate(v.date,'交还日期',job!.qc!.checkedAt,context),recipient=text(v.recipient,'客户接收人',200),reference=text(v.reference,'交接凭据',300),basis=text(v.basis,'交接记录'),fileIds=repairEvidence(root,v.fileIds,[...claim.fileIds,...disposition.fileIds]),id=context.id(),unlockMovementId=context.id(),outboundMovementId=context.id(),f=data(root),stock=f.stock.find(row=>row.id===record!.stockId)!;
+ const movement=(movementId:string,kind:'unlock'|'issue',onHandAfter:number,lockedBefore:number):FulfillmentStockMovement=>({id:movementId,stockId:stock.id,kind,quantity:record!.quantity,unit:record!.unit,warehouseId:record!.warehouseId,goodsId:goods.id,receivedEventId:record!.id,location:record!.location,person:recipient,note:basis,at:context.now,actor:who.actor,onHandBefore:record!.quantity,onHandAfter,lockedBefore,lockedAfter:0});
+ const prevStock=structuredClone(f.stock),prevMovements=structuredClone(f.stockMovements),prevReceived=structuredClone(f.receivedRecords),prevClaimGoods=structuredClone(root.platform!.claimGoods),prevTasks=structuredClone(root.tasks);
+ try{
+  job!.handback={id,date,customerId:source.customerId,recipient,reference,basis,fileIds,at:context.now,...who,unlockMovementId,outboundMovementId};record!.releasedRepairId=job!.id;
+  f.stockMovements.push(movement(unlockMovementId,'unlock',record!.quantity,record!.quantity),movement(outboundMovementId,'issue',0,0));stock.onHand=0;stock.locked=0;stock.available=0;refreshRepairProgress(root,goods);ledger(root,goods.id);
+ }catch(err){
+  f.stock=prevStock;f.stockMovements=prevMovements;f.receivedRecords=prevReceived;root.platform!.claimGoods=prevClaimGoods;root.tasks=prevTasks;
+  throw err;
+ }
  goods.events.push({at:context.now,actor:who.actor,action:'HandedBack',basis,fileIds});event(root,context,claim.id,stock.id,claim.code+' 返修交还 · '+record!.batchNumber,fileIds,notificationOwners(root,'claim',claim.id));return{id,claimId:claim.id,stockId:stock.id,repairId:job!.id};
 }
 
@@ -462,13 +481,27 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
   const stock:FulfillmentStock={id:stockId,sourceKind:'claimReturn',claimId:source.claimId,dispositionId:source.dispositionId,goodsId:goods.id,invoiceId:source.invoiceId,returnReceiptId:current.receipt.id,receivedEventId:id,orderId:source.orderId,lineId:source.lineId,name:source.name,unit:source.unit,quantity,onHand:quantity,locked:quantity,available:0,warehouseId:place.id,batchNumber,location,ownership:p.ownership,...(ownerCustomerId?{ownerCustomerId}:{}),ownershipDate,ownershipEvidence,owner:p.ownership==='Owned'?'我方货权':root.customers.find(row=>row.id===source.customerId)!.name+' · 客户货权',createdAt:context.now};
   const record:ClaimReceivedRecord={id,returnReceiptId:current.receipt.id,goodsId:goods.id,stockId,source:structuredClone(source),quantity,unit:source.unit,warehouseId:place.id,batchNumber,location,ownership:p.ownership,...(ownerCustomerId?{ownerCustomerId}:{}),ownershipDate,ownershipEvidence,receivedAt,basis,fileIds,at:context.now,...who,inboundMovementId,holdMovementId};
   const movement=(movementId:string,kind:'receive'|'lock',onHandBefore:number,lockedAfter:number):FulfillmentStockMovement=>({id:movementId,stockId,kind,quantity,unit:source.unit,warehouseId:place.id,goodsId:goods.id,receivedEventId:id,location,person:claim.code,note:basis,at:context.now,actor:who.actor,onHandBefore,onHandAfter:quantity,lockedBefore:0,lockedAfter});
-  f.stock.push(stock);f.stockMovements.push(movement(inboundMovementId,'receive',0,0),movement(holdMovementId,'lock',quantity,quantity));f.receivedRecords.push(record);goods.receivedQuantity=total([current.received,quantity]);const receiveAction:'Received'|'PartiallyReceived'=units(goods.receivedQuantity)===units(source.quantity)?'Received':'PartiallyReceived';if(goods.destination==='Repair'&&((goods.repairs?.length??0)>0||(goods.repairDispatches?.length??0)>0)){refreshRepairProgress(root,goods);}else{goods.state=receiveAction;}goods.events.push({at:context.now,actor:who.actor,action:receiveAction,basis,fileIds});ledger(root,goods.id);event(root,context,claim.id,stockId,claim.code+' 实际退货入库并隔离 '+quantity+source.unit,fileIds,notificationOwners(root,'claim',claim.id));return{id,stockId,receivedEventId:id,receivedQuantity:goods.receivedQuantity,returnReceiptId:current.receipt.id};
+  const prevStock=structuredClone(f.stock),prevMovements=structuredClone(f.stockMovements),prevReceived=structuredClone(f.receivedRecords),prevClaimGoods=structuredClone(root.platform!.claimGoods),prevTasks=structuredClone(root.tasks);
+  try{
+   f.stock.push(stock);f.stockMovements.push(movement(inboundMovementId,'receive',0,0),movement(holdMovementId,'lock',quantity,quantity));f.receivedRecords.push(record);goods.receivedQuantity=total([current.received,quantity]);const receiveAction:'Received'|'PartiallyReceived'=units(goods.receivedQuantity)===units(source.quantity)?'Received':'PartiallyReceived';if(goods.destination==='Repair'&&((goods.repairs?.length??0)>0||(goods.repairDispatches?.length??0)>0)){refreshRepairProgress(root,goods);}else{goods.state=receiveAction;}goods.events.push({at:context.now,actor:who.actor,action:receiveAction,basis,fileIds});ledger(root,goods.id);
+  }catch(err){
+   f.stock=prevStock;f.stockMovements=prevMovements;f.receivedRecords=prevReceived;root.platform!.claimGoods=prevClaimGoods;root.tasks=prevTasks;
+   throw err;
+  }
+  event(root,context,claim.id,stockId,claim.code+' 实际退货入库并隔离 '+quantity+source.unit,fileIds,notificationOwners(root,'claim',claim.id));return{id,stockId,receivedEventId:id,receivedQuantity:goods.receivedQuantity,returnReceiptId:current.receipt.id};
  }
  if(command.type==='fulfillment.claimInventory.scrap'){
   const p=command.payload,{goods,claim,disposition}=active(root,p.goodsId),current=ledger(root,p.goodsId);if(goods.destination!=='Scrap'||disposition.kind==='Repair')fail('批准退回去向不是报废，不能用备注替代审批');const record=current.records.find(row=>row.id===p.receivedEventId);if(!record)fail('请选择本退回履行单的真实收货批次','NOT_FOUND');if(record!.disposal)fail('该真实收货批次已经报废，不能重复处置');warehouse(root,record!.warehouseId);const basis=text(p.basis,'批准报废执行依据'),fileIds=files(root,p.fileIds),id=context.id(),unlockMovementId=context.id(),outboundMovementId=context.id(),stock=f.stock.find(row=>row.id===record!.stockId)!;
   const movement=(movementId:string,kind:'unlock'|'scrap',onHandAfter:number,lockedBefore:number):FulfillmentStockMovement=>({id:movementId,stockId:stock.id,kind,quantity:record!.quantity,unit:record!.unit,warehouseId:record!.warehouseId,goodsId:goods.id,receivedEventId:record!.id,location:record!.location,person:claim.code,note:basis,at:context.now,actor:who.actor,onHandBefore:record!.quantity,onHandAfter,lockedBefore,lockedAfter:0});
   // 退货报废清退隔离库存，不因库存流水上限卡死
-  f.stockMovements.push(movement(unlockMovementId,'unlock',record!.quantity,record!.quantity),movement(outboundMovementId,'scrap',0,0));stock.onHand=0;stock.locked=0;stock.available=0;record!.disposal={id,basis,fileIds,at:context.now,...who,unlockMovementId,outboundMovementId};if(units(current.received)===units(current.source.quantity)&&current.records.every(row=>row.disposal)){goods.state='Scrapped';root.tasks.filter(task=>task.kind==='claim-inventory:'+goods.id).forEach(task=>task.done=true);}goods.events.push({at:context.now,actor:who.actor,action:'Scrapped',basis,fileIds});ledger(root,goods.id);event(root,context,claim.id,stock.id,claim.code+' 本批退货已实际报废 '+record!.quantity+record!.unit,fileIds,notificationOwners(root,'claim',claim.id));return{id,stockId:stock.id,disposedEventId:id,receivedEventId:record!.id,returnReceiptId:current.receipt.id};
+  const prevStock=structuredClone(f.stock),prevMovements=structuredClone(f.stockMovements),prevReceived=structuredClone(f.receivedRecords),prevClaimGoods=structuredClone(root.platform!.claimGoods),prevTasks=structuredClone(root.tasks);
+  try{
+   f.stockMovements.push(movement(unlockMovementId,'unlock',record!.quantity,record!.quantity),movement(outboundMovementId,'scrap',0,0));stock.onHand=0;stock.locked=0;stock.available=0;record!.disposal={id,basis,fileIds,at:context.now,...who,unlockMovementId,outboundMovementId};if(units(current.received)===units(current.source.quantity)&&current.records.every(row=>row.disposal)){goods.state='Scrapped';root.tasks.filter(task=>task.kind==='claim-inventory:'+goods.id).forEach(task=>task.done=true);}goods.events.push({at:context.now,actor:who.actor,action:'Scrapped',basis,fileIds});ledger(root,goods.id);
+  }catch(err){
+   f.stock=prevStock;f.stockMovements=prevMovements;f.receivedRecords=prevReceived;root.platform!.claimGoods=prevClaimGoods;root.tasks=prevTasks;
+   throw err;
+  }
+  event(root,context,claim.id,stock.id,claim.code+' 本批退货已实际报废 '+record!.quantity+record!.unit,fileIds,notificationOwners(root,'claim',claim.id));return{id,stockId:stock.id,disposedEventId:id,receivedEventId:record!.id,returnReceiptId:current.receipt.id};
  }
  return fail('未知退货库存操作');
 }

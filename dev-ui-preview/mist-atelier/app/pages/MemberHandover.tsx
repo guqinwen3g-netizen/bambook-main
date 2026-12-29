@@ -4,6 +4,7 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../services/interface
 import React from 'react';
 import { Banner, Button, Field, FormSection, Select, TextArea } from '../../../../components/mist';
 import { accountOwnedObjects } from '../../../../server/src/shared/mistAccounts';
+import { emailAccountAccessible } from '../../../../server/src/shared/mistEmail';
 import { MIST_OWNED_KIND_LABEL, accountHandoverBlockers, accountHandovers, accountOwners } from '../../../../server/src/shared/mistHandover';
 import { internalDeliveryTotals } from '../../../../server/src/shared/mistInternalDelivery';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
@@ -112,13 +113,27 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
     }
     return receipt;
   };
-  const owners = accountOwners(state), taskOwners = new Set(state.tasks.filter(t => !t.done).flatMap(t => t.assigneeIds));
+  const isHandoverableTask = (t: MistState['tasks'][number], fromUserId: string, toUserId?: string): boolean => {
+    if (t.done || !t.assigneeIds.includes(fromUserId)) return false;
+    if (t.kind === 'personal' || t.kind === 'supervision') return false;
+    if (t.target?.view === 'emails') {
+      const msg = t.target.id ? (state.email?.messages || []).find(m => m.id === t.target!.id) : undefined;
+      const acc = msg ? (state.email?.accounts || []).find(a => a.id === msg.accountId) : undefined;
+      if (!acc || acc.removed) return false;
+      if (toUserId) {
+        const handedOverShared = !acc.example && acc.kind === 'shared' && acc.ownerId === fromUserId;
+        if (!handedOverShared && !emailAccountAccessible(acc, toUserId)) return false;
+      }
+    }
+    return true;
+  };
+  const owners = accountOwners(state), taskOwners = new Set(state.tasks.flatMap(t => t.assigneeIds.filter(uid => isHandoverableTask(t, uid))));
   const fromOptions = [...owners.filter(o => o.count > 0), ...directory.filter(m => taskOwners.has(m.id) && !owners.some(o => o.id === m.id && o.count > 0)).map(m => ({ id: m.id, name: m.name, count: 0 }))];
   const member = (id: string) => directory.find(m => m.id === id);
   const owned = fromId ? accountOwnedObjects(state, fromId) : [];
   const selectedOwnerCount = fromId ? (owners.find(o => o.id === fromId)?.count ?? owned.length) : 0;
   const extraOwnedCount = Math.max(0, selectedOwnerCount - owned.length);
-  const tasks = fromId ? state.tasks.filter(t => !t.done && t.assigneeIds.includes(fromId)).length : 0;
+  const tasks = fromId ? state.tasks.filter(t => isHandoverableTask(t, fromId, toId || undefined)).length : 0;
   const deliveries = fromId ? (state.internalDeliveries || []).filter(row => row.receiverId === fromId && !row.cancelled && internalDeliveryTotals(row).pending > 0).length : 0;
   const to = member(toId);
   const blockers = fromId ? accountHandoverBlockers(state, fromId, to ? { id: to.id, name: to.name, groups: to.groups } : undefined) : [];

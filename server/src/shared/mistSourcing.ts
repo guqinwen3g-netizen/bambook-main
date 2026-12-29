@@ -304,16 +304,44 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
           .filter(id => Boolean(id) && existingFileIds.has(id)),
       )].slice(0, 100);
       const cancelReason = safeSlice(`转给 ${target.name}：${reason}`, 1000);
-      const prepaid = purchasePrepaymentAvailableMinor(root, po.id);
-      applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: cancelReason, ...(prepaid > 0 ? { prepayment: 'refund' as const } : {}) } }, c);
+      const nextPrice = positive(p.price, '新单价');
+      const nextCurrency = currencyOf(p.currency);
+      const nextTerms = text(p.terms, '付款条件', false, 200) || po.terms;
+      const nextDestination = transferDestination(po, target.name);
       const transferredStageTerms = toFabricStageTermsInput(po.stageTerms);
-      const saved = applyFulfillmentCommand(root, { type: 'fulfillment.procurement.save', payload: { orderId: po.orderId, lineId: po.lineId, kind: po.kind, ...(po.materialKind?{materialKind:po.materialKind}:{}), ...(transferredStageTerms?{stageTerms:transferredStageTerms}:{}), ...(po.iqcRequired?{iqcRequired:true}:{}), supplierId: target.id, supplier: target.name, description: po.description, quantity: po.quantity, unit: po.unit, price: positive(p.price, '新单价'), currency: currencyOf(p.currency), due, terms: text(p.terms, '付款条件', false, 200) || po.terms, destination: transferDestination(po, target.name),
-        note: po.note, fileIds: carriedFileIds } }, c) as { id: string };
-      const next = root.fulfillment.purchases.find(x => x.id === saved.id)!;
-      next.transferredFrom = { purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, reason };
-      po.transferredTo = { purchaseId: next.id, purchaseCode: next.code, supplierId: target.id, supplier: target.name, reason, at: c.now, actor: c.actorName };
-      root.events.unshift({ id: c.id(), entityType: 'procurement', entityId: next.id, at: c.now, actor: c.actorName, text: `由 ${po.code}（${po.supplier}）转入 ${target.name}，待提交审批：${reason}`, fileIds: [] });
-      return { id: next.id, purchaseId: next.id };
+      const prepaid = purchasePrepaymentAvailableMinor(root, po.id);
+      const prevPurchases = structuredClone(root.fulfillment.purchases);
+      const prevProductions = structuredClone(root.productions);
+      const prevProductionFacts = structuredClone(root.fulfillment.productionFacts);
+      const prevQcTasks = root.fulfillment.qcTasks ? structuredClone(root.fulfillment.qcTasks) : undefined;
+      const prevPayables = root.payables ? structuredClone(root.payables) : undefined;
+      const prevPayments = structuredClone(root.payments);
+      const prevReceipts = structuredClone(root.receipts);
+      const prevEvents = structuredClone(root.events);
+      const prevNotifications = root.notifications ? structuredClone(root.notifications) : undefined;
+      const prevTasks = structuredClone(root.tasks);
+      try {
+        applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: cancelReason, ...(prepaid > 0 ? { prepayment: 'refund' as const } : {}) } }, c);
+        const saved = applyFulfillmentCommand(root, { type: 'fulfillment.procurement.save', payload: { orderId: po.orderId, lineId: po.lineId, kind: po.kind, ...(po.materialKind?{materialKind:po.materialKind}:{}), ...(transferredStageTerms?{stageTerms:transferredStageTerms}:{}), ...(po.iqcRequired?{iqcRequired:true}:{}), supplierId: target.id, supplier: target.name, description: po.description, quantity: po.quantity, unit: po.unit, price: nextPrice, currency: nextCurrency, due, terms: nextTerms, destination: nextDestination,
+          note: po.note, fileIds: carriedFileIds } }, c) as { id: string };
+        const next = root.fulfillment.purchases.find(x => x.id === saved.id)!;
+        next.transferredFrom = { purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, reason };
+        po.transferredTo = { purchaseId: next.id, purchaseCode: next.code, supplierId: target.id, supplier: target.name, reason, at: c.now, actor: c.actorName };
+        root.events.unshift({ id: c.id(), entityType: 'procurement', entityId: next.id, at: c.now, actor: c.actorName, text: `由 ${po.code}（${po.supplier}）转入 ${target.name}，待提交审批：${reason}`, fileIds: [] });
+        return { id: next.id, purchaseId: next.id };
+      } catch (err) {
+        root.fulfillment.purchases = prevPurchases;
+        root.productions = prevProductions;
+        root.fulfillment.productionFacts = prevProductionFacts;
+        if (prevQcTasks !== undefined) root.fulfillment.qcTasks = prevQcTasks; else delete (root.fulfillment as Partial<MistState['fulfillment']>).qcTasks;
+        if (prevPayables !== undefined) root.payables = prevPayables; else delete (root as Partial<MistState>).payables;
+        root.payments = prevPayments;
+        root.receipts = prevReceipts;
+        root.events = prevEvents;
+        if (prevNotifications !== undefined) root.notifications = prevNotifications; else delete (root as Partial<MistState>).notifications;
+        root.tasks = prevTasks;
+        throw err;
+      }
     }
   }
   return fail('未知询价操作');

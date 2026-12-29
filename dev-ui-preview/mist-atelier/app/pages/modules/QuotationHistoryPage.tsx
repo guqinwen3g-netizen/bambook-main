@@ -210,6 +210,7 @@ export function QuotationHistoryPage() {
       !canReadCost ||
       Boolean((quote as { costMasked?: boolean }).costMasked) ||
       Boolean((l as { costMasked?: boolean }).costMasked);
+    const profitHidden = !session.hasPermission("sensitive:profit");
     const c = costHidden ? undefined : historyCost(quote, l),
       feedback = currentHistoryFeedback(quote, l),
       order = w.state?.orders.find((x) => x.id === quote.convertedOrderId);
@@ -249,7 +250,7 @@ export function QuotationHistoryPage() {
                   <p>{uiText("来源日期 ")}{c.input.sourceDate}{uiText(" · 来源有效期")}{uiText(" ")}
                     {c.input.sourceValidUntil || uiText("未记录")} · {c.input.sourceTerms}
                   </p>
-                  <p>{uiText("策略：")}{c.input.strategyBasis}</p>
+                  <p>{uiText("策略：")}{profitHidden ? uiText("已隐藏") : c.input.strategyBasis}</p>
                 </>
               ) : (
                 uiText("仅保留报价条目原成本字段，不将其当作已核实实际成本，也不把失效旧快照接到新行。")

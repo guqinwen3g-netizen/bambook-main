@@ -248,6 +248,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, pending, can
         res = await runWithRevision({ type: 'development.sample.dispatchReceived', payload: { devId: dev.id, versionId: version.id, dispatchId: receipt.row.id, date: receipt.date, feedback: receipt.feedback } }, capturedRevision);
         toastMessage = uiText('已登记签收');
       } else {
+        if (dev.billing?.request) throw Error(uiText('原费用申请处理中，请先撤回或完成核对后再登记费用'));
         if (!fee.row || !/^\d{1,12}(\.\d{1,2})?$/.test(fee.amount.trim()) || !/^[A-Za-z]{3}$/.test(fee.currency.trim())) throw Error(uiText('请填写最多两位小数的金额和三位币种代码'));
         res = await runWithRevision({ type: 'development.sample.dispatchFee', payload: { devId: dev.id, versionId: version.id, dispatchId: fee.row.id, fee: { amount: Number(fee.amount), currency: fee.currency.trim().toUpperCase() } } }, capturedRevision);
         toastMessage = uiText('已补登寄样费');
@@ -281,7 +282,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, pending, can
         {key:'purpose',header:'用途',render:row=>row.purpose?uiText(SAMPLE_SEND_PURPOSES[row.purpose]):uiText('未注明')},
         { key: 'recipient', header: '收件方', render: row => <span>{row.recipient}</span> },
         { key: 'tracking', header: '运单号', render: row => <span>{row.trackingNo || '—'}</span> },
-        { key: 'fee', header: '寄样费', render: row => row.fee ? `${row.fee.amount} ${row.fee.currency}` : <TextLink disabled={off} onClick={() => { const nextFee = { row, amount: '', currency: 'CNY' }; setFee(nextFee); openDialog('fee', sampleDialogSnapshot('fee', form, dispatch, nextFee, receipt)); }}>{uiText("补登费用")}</TextLink> },
+        { key: 'fee', header: '寄样费', render: row => row.fee ? `${row.fee.amount} ${row.fee.currency}` : <TextLink disabled={off || Boolean(dev.billing?.request)} title={dev.billing?.request ? uiText('原费用申请处理中，请先撤回或完成核对后再登记费用') : undefined} onClick={() => { if (dev.billing?.request) return; const nextFee = { row, amount: '', currency: 'CNY' }; setFee(nextFee); openDialog('fee', sampleDialogSnapshot('fee', form, dispatch, nextFee, receipt)); }}>{uiText("补登费用")}</TextLink> },
         { key: 'receipt', header: '客户签收', render: row => row.receipt ? <span title={row.receipt.feedback || undefined}>{row.receipt.date}{row.receipt.feedback ? ` · ${row.receipt.feedback}` : ''}</span> : <TextLink disabled={off} onClick={() => { const nextReceipt = { row, date: '', feedback: '' }; setReceipt(nextReceipt); openDialog('receipt', sampleDialogSnapshot('receipt', form, dispatch, fee, nextReceipt)); }}>{uiText("登记签收")}</TextLink> },
       ]} /></div>}
     <Dialog open={dialog === 'receipt'} onClose={requestClose} title={uiText("登记客户签收")} footer={<><Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={off || !receipt.date} onClick={() => void submit('receipt')}>{uiText("保存")}</Button></>}>
