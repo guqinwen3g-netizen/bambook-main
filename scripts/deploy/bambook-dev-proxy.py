@@ -7,7 +7,7 @@ Output /etc/sing-box/config.json; local mixed proxy on 127.0.0.1:7890. Only Open
 everything else goes direct. Never prints secrets.
 Usage: bambook-dev-proxy apply | test
 """
-import base64, http.client, ipaddress, json, os, socket, ssl, subprocess, sys, urllib.parse, urllib.request
+import base64, http.client, ipaddress, json, os, socket, ssl, stat, subprocess, sys, tempfile, urllib.parse, urllib.request
 
 NODES = '/etc/bambook-dev/proxy/nodes.txt'
 CONFIG = '/etc/sing-box/config.json'
@@ -581,15 +581,26 @@ def enable_backend_proxy():
     if missing:
         prefix = '' if (not raw or raw.endswith('\n')) else '\n'
         updated = raw + prefix + '# OpenAI egress via local sing-box (bambook-dev-proxy)\n' + '\n'.join(missing) + '\n'
-        mode = os.stat(BACKEND_ENV).st_mode & 0o777
-        tmp = f'{BACKEND_ENV}.tmp.{os.getpid()}'
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        st = os.stat(BACKEND_ENV)
+        mode = stat.S_IMODE(st.st_mode)
+        env_dir = os.path.dirname(BACKEND_ENV) or '.'
+        fd, tmp = tempfile.mkstemp(dir=env_dir, prefix='.backend.env.', suffix='.tmp')
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 f.write(updated)
                 f.flush()
                 os.fsync(f.fileno())
+                os.fchown(f.fileno(), st.st_uid, st.st_gid)
+                os.fchmod(f.fileno(), mode)
             os.replace(tmp, BACKEND_ENV)
+            try:
+                dir_fd = os.open(env_dir, os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
         except Exception:
             try:
                 os.unlink(tmp)
@@ -607,15 +618,27 @@ def main():
     if cmd == 'apply':
         nodes = load_nodes()
         cfg = build(nodes)
-        tmp = CONFIG + '.tmp'
-        os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
-        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
-            json.dump(cfg, f, indent=1)
-        chk = subprocess.run(['sing-box', 'check', '-c', tmp], capture_output=True, text=True)
-        if chk.returncode != 0:
-            os.unlink(tmp)
-            sys.exit('generated config rejected by sing-box: ' + chk.stderr.strip().splitlines()[-1][:300])
-        os.replace(tmp, CONFIG)
+        cfg_dir = os.path.dirname(CONFIG) or '.'
+        os.makedirs(cfg_dir, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=cfg_dir, prefix='.config.json.', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                os.fchmod(f.fileno(), 0o600)
+                json.dump(cfg, f, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            chk = subprocess.run(['sing-box', 'check', '-c', tmp], capture_output=True, text=True)
+            if chk.returncode != 0:
+                os.unlink(tmp)
+                sys.exit('generated config rejected by sing-box: ' + chk.stderr.strip().splitlines()[-1][:300])
+            os.replace(tmp, CONFIG)
+        except Exception:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         subprocess.run(['systemctl', 'enable', '--now', 'sing-box'], check=True, capture_output=True)
         subprocess.run(['systemctl', 'restart', 'sing-box'], check=True)
         print(f'{len(nodes)} node(s): ' + ', '.join(sorted({n["type"] for n in nodes})))

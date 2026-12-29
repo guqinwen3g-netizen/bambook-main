@@ -2,7 +2,7 @@ import { uiText, ui, interfaceLocale } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react';
-import { Card, CardButton, EmptyState, Icon, Tile } from './primitives';
+import { Card, CardButton, EmptyState, Icon, Tile, plainText } from './primitives';
 import { toneAttr, type Tone } from './types';
 
 export const MistDensityContext = React.createContext<'compact'|'default'|'comfy'>('default');
@@ -201,8 +201,11 @@ export function DataTable<T>({
     return sortTableRows(rows, columns, sort);
   }, [rows, sort, columns, sortRowsExternally]);
   const columnHeaders = columns.map(c => uiText(c.header));
-  const columnLabels = columns.map((c, ci) => (typeof c.header === 'string' && c.header ? (columnHeaders[ci] as string) : undefined));
-  const sortableColumns = columns.map((c, ci) => ({ col: c, label: typeof c.header === 'string' ? (columnHeaders[ci] as string) : c.key })).filter(item => !!item.col.sortValue);
+  const columnLabels = columns.map((_c, ci) => {
+    const label = plainText(columnHeaders[ci]).trim();
+    return label || undefined;
+  });
+  const sortableColumns = columns.map((c, ci) => ({ col: c, label: columnLabels[ci] || c.key })).filter(item => !!item.col.sortValue);
   const activeSortEntry = sort ? sortableColumns.find(item => item.col.key === sort.key) : undefined;
   const activeSort = activeSortEntry ? sort : null;
   const activeSortLabel = activeSortEntry ? activeSortEntry.label : '';

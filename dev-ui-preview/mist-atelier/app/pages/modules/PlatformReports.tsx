@@ -330,7 +330,7 @@ const MARGIN_SORT_COLS: Pick<Column<OrderMarginRow>, 'key' | 'sortValue'>[] = [
   { key: 'cost', sortValue: r => r.status === 'masked' ? -Infinity : r.cost },
   { key: 'margin', sortValue: r => r.status === 'masked' ? -Infinity : (r.margin ?? -Infinity) },
   { key: 'rate', sortValue: r => r.status === 'masked' ? -Infinity : (r.rate ?? -Infinity) },
-  { key: 'billed', sortValue: r => r.billed },
+  { key: 'billed', sortValue: r => r.status === 'masked' ? -Infinity : r.billed },
 ];
 const buildCnySortCols = (rebateShown: boolean): Pick<Column<OrderMarginCnyRow>, 'key' | 'sortValue'>[] => [
   { key: 'code', sortValue: r => r.code },

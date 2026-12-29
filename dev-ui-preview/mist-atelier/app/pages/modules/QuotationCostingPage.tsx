@@ -546,10 +546,13 @@ export function QuotationCostingPage() {
   };
   const begin = () => {
     if (!q || !line || disabled) return;
+    const canReadProfit = session.hasPermission("sensitive:profit");
     const nextInput: QuoteCostInput = latest
       ? {
           ...JSON.parse(JSON.stringify(latest.input)),
+          method: latest.input.method === "margin" ? "margin" : "markup",
           targetPercent: latest.input.targetPercent ?? "",
+          ...(canReadProfit ? {} : { strategyBasis: "" }),
           allocationQuantity: line.qty,
           components: latest.input.components.map((r) => ({
             ...r,
@@ -695,9 +698,14 @@ export function QuotationCostingPage() {
         <Banner variant="status" title={uiText("历史只读")}>{uiText("新条目与新版本需重新核算，不能把旧单价、规格或策略自动沿用。")}</Banner>
         {snapshots.length ? (
           <div className="mist-col">
-            {[...snapshots].reverse().map((r) => (
-              <Snapshot key={r.id} r={r} />
-            ))}
+            {[...snapshots].reverse().map((r) => {
+              const targetLine = q.lines.find((item) => item.id === r.lineId);
+              const snapCostHidden =
+                Boolean((q as { costMasked?: boolean }).costMasked) ||
+                Boolean((r.target?.line as { costMasked?: boolean } | undefined)?.costMasked) ||
+                Boolean((targetLine as { costMasked?: boolean } | undefined)?.costMasked);
+              return <Snapshot key={r.id} r={r} costHidden={snapCostHidden} />;
+            })}
           </div>
         ) : (
           <EmptyState title={uiText("本报价尚无核算历史")} />

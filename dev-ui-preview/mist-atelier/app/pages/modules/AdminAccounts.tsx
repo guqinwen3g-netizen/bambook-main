@@ -849,12 +849,13 @@ export function AdminAuditLog() {
   const [directory, setDirectory] = React.useState<{ sessionKey: string; names: Record<string, string>; error?: NoticeText }>();
   React.useEffect(() => {
     let live = true;
-    organizationApi.listAccounts().then(result => {
-      if (live) setDirectory({ sessionKey, names: Object.fromEntries((result.users ?? []).map(user => [user.id, user.displayName])) });
+    const controller = new AbortController();
+    organizationApi.listAccounts(controller.signal).then(result => {
+      if (live && !controller.signal.aborted) setDirectory({ sessionKey, names: Object.fromEntries((result.users ?? []).map(user => [user.id, user.displayName])) });
     }).catch(err => {
-      if (live) setDirectory({ sessionKey, names: {}, error: errorNotice(err, '操作人名单读取失败，暂显示编号') });
+      if (live && !controller.signal.aborted) setDirectory({ sessionKey, names: {}, error: errorNotice(err, '操作人名单读取失败，暂显示编号') });
     });
-    return () => { live = false; };
+    return () => { live = false; controller.abort(); };
   }, [sessionKey]);
   const directoryError = directory?.sessionKey === sessionKey ? directory.error : undefined;
   const person = (id: string | null | undefined) => {
@@ -867,19 +868,30 @@ export function AdminAuditLog() {
   const readKey = JSON.stringify([sessionKey, page, targetType]);
   const [read, setRead] = React.useState<AuditLogRead | null>(null);
   const listing = read?.key === readKey ? read : null;
-  const size = 50, serial = React.useRef(0);
+  const size = 50, serial = React.useRef(0), loadAbortRef = React.useRef<AbortController | null>(null), exportAbortRef = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => {
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+    exportAbortRef.current?.abort();
+    exportAbortRef.current = null;
+  }, [sessionKey]);
   const load = React.useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const run = ++serial.current;
     setRead(null);
     try {
-      const result = await organizationApi.auditLogs({ limit: size, offset: page * size, targetType });
+      const result = await organizationApi.auditLogs({ limit: size, offset: page * size, targetType }, controller.signal);
       if (!Array.isArray(result.logs) || !Number.isSafeInteger(result.total) || result.total < 0) throw new Error('审计日志读取失败');
-      if (run === serial.current) setRead({ key: readKey, logs: result.logs, total: result.total });
+      if (run === serial.current && !controller.signal.aborted) setRead({ key: readKey, logs: result.logs, total: result.total });
     } catch (failure) {
-      if (run === serial.current) setRead({ key: readKey, error: message(failure, '审计日志读取失败') });
+      if (run === serial.current && !controller.signal.aborted) setRead({ key: readKey, error: message(failure, '审计日志读取失败') });
+    } finally {
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
     }
   }, [page, readKey, targetType]);
-  React.useEffect(() => { void load(); return () => { serial.current++; }; }, [load]);
+  React.useEffect(() => { void load(); return () => { serial.current++; loadAbortRef.current?.abort(); loadAbortRef.current = null; }; }, [load]);
   const loading = !listing, total = listing?.total;
 
   const [exportingFor, setExportingFor] = React.useState<string>();
@@ -894,16 +906,20 @@ export function AdminAuditLog() {
   const exportCsv = async () => {
     if (!canExportAuditRef.current || exporting || exportLockRef.current === sessionKey) return;
     exportLockRef.current = sessionKey;
+    exportAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
     setExportingFor(sessionKey);
     setExportError(undefined);
     try {
-      const blob = await organizationApi.exportAuditLogs({ targetType });
-      if (!mountedRef.current || liveSession.current !== sessionKey) return;
+      const blob = await organizationApi.exportAuditLogs({ targetType }, controller.signal);
+      if (!mountedRef.current || controller.signal.aborted || liveSession.current !== sessionKey) return;
       const filename = sanitizeExportFilename(`审计日志-${businessToday()}.csv`, 'audit-log.csv');
       downloadGeneratedBlob(blob, filename, { attach: true });
     } catch (failure) {
-      if (mountedRef.current && liveSession.current === sessionKey) setExportError({ key: readKey, error: message(failure, '审计日志导出未完成') });
+      if (mountedRef.current && !controller.signal.aborted && liveSession.current === sessionKey) setExportError({ key: readKey, error: message(failure, '审计日志导出未完成') });
     } finally {
+      if (exportAbortRef.current === controller) exportAbortRef.current = null;
       if (exportLockRef.current === sessionKey) exportLockRef.current = undefined;
       if (mountedRef.current) setExportingFor(current => current === sessionKey ? undefined : current);
     }

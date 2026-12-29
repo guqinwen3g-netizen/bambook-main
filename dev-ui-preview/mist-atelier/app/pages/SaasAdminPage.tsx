@@ -37,16 +37,44 @@ export function SaasAdminPage(){
  const [confirmation,setConfirmation]=React.useState<{kind:'status'|'member';member?:PlatformMember}|null>(null),[credentials,setCredentials]=React.useState<{email:string;invitation:Invitation}|null>(null);
  const identity=React.useRef(session.sessionKey);identity.current=session.sessionKey;
  const mounted=React.useRef(true);
- React.useLayoutEffect(()=>{mounted.current=true;return()=>{mounted.current=false;busyToken.current++;busyRef.current=false;};},[]);
+ const listSeqRef=React.useRef(0),listAbortRef=React.useRef<AbortController|null>(null);
+ const membersSeqRef=React.useRef(0),membersAbortRef=React.useRef<AbortController|null>(null);
+ React.useLayoutEffect(()=>{mounted.current=true;return()=>{mounted.current=false;busyToken.current++;busyRef.current=false;listSeqRef.current++;membersSeqRef.current++;listAbortRef.current?.abort();listAbortRef.current=null;membersAbortRef.current?.abort();membersAbortRef.current=null;};},[]);
  const isCurrent=(key:string|undefined)=>mounted.current&&identity.current===key;
  const company=companies.find(c=>c.id===selected);
  const [legalName,setLegalName]=React.useState<string|undefined>(undefined);
  React.useEffect(()=>{setLegalName(undefined);if(!allowed||!selected)return;const controller=new AbortController(),key=identity.current;void platformAdminApi.companySettings(selected,controller.signal).then(({snapshot})=>{if(!controller.signal.aborted&&isCurrent(key))setLegalName(snapshot.settings.companyProfile?.legalName);}).catch(()=>{});return()=>controller.abort();},[allowed,selected,session.sessionKey]);
- const reload=React.useCallback(async(signal?:AbortSignal)=>{if(!allowed){setLoading(false);return;}const key=identity.current;setLoading(true);setError('');try{const result=await platformAdminApi.list(signal);if(!signal?.aborted&&isCurrent(key))setCompanies(result.companies);}catch(e){if(!signal?.aborted&&isCurrent(key))setError(message(e));}finally{if(!signal?.aborted&&isCurrent(key))setLoading(false);}},[allowed,session.sessionKey]);
+ const reload=React.useCallback(async(signal?:AbortSignal)=>{
+  listAbortRef.current?.abort();
+  const seq=++listSeqRef.current;
+  if(!allowed){listAbortRef.current=null;setLoading(false);return;}
+  const controller=new AbortController();
+  listAbortRef.current=controller;
+  const onExternalAbort=()=>controller.abort();
+  if(signal){if(signal.aborted)controller.abort();else signal.addEventListener('abort',onExternalAbort,{once:true});}
+  const key=identity.current;
+  setLoading(true);setError('');
+  try{const result=await platformAdminApi.list(controller.signal);if(seq===listSeqRef.current&&!controller.signal.aborted&&isCurrent(key))setCompanies(result.companies);}
+  catch(e){if(seq===listSeqRef.current&&!controller.signal.aborted&&isCurrent(key))setError(message(e));}
+  finally{signal?.removeEventListener('abort',onExternalAbort);if(listAbortRef.current===controller)listAbortRef.current=null;if(seq===listSeqRef.current&&!controller.signal.aborted&&isCurrent(key))setLoading(false);}
+ },[allowed,session.sessionKey]);
  React.useEffect(()=>{busyToken.current++;busyRef.current=false;setBusy(false);setSelected(nav?.route?.id??null);setCompanies([]);setCredentials(null);setConfirmation(null);setFormError(null);setCreating(false);setDraft(blank);const controller=new AbortController();void reload(controller.signal);return()=>controller.abort();},[reload]);
  React.useEffect(()=>{if(!company)return;setEdit({status:company.status,plan:company.plan,seats:company.seatLimit===null?'':String(company.seatLimit)});setCustomPlanMode(false);setFormError(null);},[selected,company?.status,company?.plan,company?.seatLimit]);
  const selectedRef=React.useRef(selected);selectedRef.current=selected;
- const reloadMembers=React.useCallback(async(signal?:AbortSignal)=>{if(!allowed||!selected){setMembersLoading(false);return;}const key=identity.current;setMembersLoading(true);try{const result=await platformAdminApi.members(selected,signal);if(!signal?.aborted&&isCurrent(key)&&selectedRef.current===selected)setMembers(result.members);}catch(e){if(!signal?.aborted&&isCurrent(key)&&selectedRef.current===selected)setFormError({kind:'dynamic',text:message(e)});}finally{if(!signal?.aborted&&isCurrent(key)&&selectedRef.current===selected)setMembersLoading(false);}},[allowed,selected,session.sessionKey]);
+ const reloadMembers=React.useCallback(async(signal?:AbortSignal)=>{
+  membersAbortRef.current?.abort();
+  const seq=++membersSeqRef.current;
+  if(!allowed||!selected){membersAbortRef.current=null;setMembersLoading(false);return;}
+  const controller=new AbortController();
+  membersAbortRef.current=controller;
+  const onExternalAbort=()=>controller.abort();
+  if(signal){if(signal.aborted)controller.abort();else signal.addEventListener('abort',onExternalAbort,{once:true});}
+  const key=identity.current;
+  setMembersLoading(true);
+  try{const result=await platformAdminApi.members(selected,controller.signal);if(seq===membersSeqRef.current&&!controller.signal.aborted&&isCurrent(key)&&selectedRef.current===selected)setMembers(result.members);}
+  catch(e){if(seq===membersSeqRef.current&&!controller.signal.aborted&&isCurrent(key)&&selectedRef.current===selected)setFormError({kind:'dynamic',text:message(e)});}
+  finally{signal?.removeEventListener('abort',onExternalAbort);if(membersAbortRef.current===controller)membersAbortRef.current=null;if(seq===membersSeqRef.current&&!controller.signal.aborted&&isCurrent(key)&&selectedRef.current===selected)setMembersLoading(false);}
+ },[allowed,selected,session.sessionKey]);
  React.useEffect(()=>{setMembers([]);setMemberEmail('');const controller=new AbortController();void reloadMembers(controller.signal);return()=>controller.abort();},[reloadMembers]);
  const createDirty=creating&&(draft.name!==blank.name||draft.slug!==blank.slug||draft.ownerName!==blank.ownerName||draft.ownerEmail!==blank.ownerEmail||draft.ownerRoleCode!==blank.ownerRoleCode||draft.deliveryMode!==blank.deliveryMode||draft.initialPassword!==blank.initialPassword);
  const serviceDirty=!!company&&(edit.status!==company.status||edit.plan!==company.plan||edit.seats!==(company.seatLimit===null?'':String(company.seatLimit)));

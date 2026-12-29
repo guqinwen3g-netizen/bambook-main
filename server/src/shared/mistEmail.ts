@@ -11,6 +11,18 @@ import { reviewEmailAnalysis, type EmailAnalysis, type EmailExtractionReview, ty
 import { isCalendarDay, mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
 
+export const MAX_EMAIL_TEMPLATES = 200;
+export const MAX_EMAIL_DRAFTS_PER_ACCOUNT = 200;
+export const MAX_EMAIL_DRAFTS_GLOBAL = 2000;
+export const MAX_EMAIL_ACCOUNTS_PER_USER = 10;
+export const MAX_EMAIL_ACCOUNTS_GLOBAL = 100;
+export const MAX_EMAIL_FOLLOWUPS_PER_MESSAGE = 100;
+export const MAX_EMAIL_SUBMISSIONS_PER_MESSAGE = 100;
+/** 对齐 mistWorkspace.ts（MAX_PERSONAL_TASKS_GLOBAL/MAX_CALENDAR_EVENTS=5000）与 mistCrm.ts（MAX_CRM_FOLLOWUPS=10000），避免经邮箱绕过全局 JSONB 容量护栏。 */
+export const MAX_EMAIL_TASKS_GLOBAL = 5000;
+export const MAX_EMAIL_CALENDAR_EVENTS = 5000;
+export const MAX_EMAIL_CRM_FOLLOWUPS = 10000;
+
 export type EmailAddress = { name: string; address: string };
 export type EmailFolder = 'inbox' | 'drafts' | 'outbox' | 'sent' | 'archive' | 'trash';
 export type EmailMessageFolder = 'inbox' | 'sent' | 'archive' | 'trash';
@@ -524,7 +536,10 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       const name = text(v.name, '模板名称', true, 60), subject = text(v.subject, '主题', false, 300), body = text(v.body, '正文', true, 20000);
       if (list.some(t => t.id !== row?.id && !t.archived && t.name === name)) fail('已有同名模板');
       if (row) Object.assign(row, { name, subject, body, archived: v.archived === true, updatedAt: context.now, updatedBy: context.actorName });
-      else list.push({ id: context.id(), name, subject, body, updatedAt: context.now, updatedBy: context.actorName });
+      else {
+        if (list.length >= MAX_EMAIL_TEMPLATES) fail(`邮件模板已达上限（最多 ${MAX_EMAIL_TEMPLATES} 个），请先清理旧模板再新建`, 'LIMIT_EXCEEDED');
+        list.push({ id: context.id(), name, subject, body, updatedAt: context.now, updatedBy: context.actorName });
+      }
       log(root, context, row?.id || list.at(-1)!.id, `${row ? (v.archived ? '停用' : '更新') : '新增'}邮件模板 ${name}`);
       return { id: row?.id || list.at(-1)!.id };
     }
@@ -553,13 +568,21 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       const member = (root.members || []).find(m => m.userId === ownerId), owner = ownerId === context.actorId ? context.actorName : member?.name || '';
       if (!ownerId || ownerId !== context.actorId && !member) fail('请选择本公司在职成员作为负责人');
       if (!emailAccountAccessible(root.email.accounts.find(a => a.id === row.accountId)!, ownerId)) fail('负责人无权查看此邮箱，请使用已授权的共享邮箱');
+      if (row.followUpTaskIds.length >= MAX_EMAIL_FOLLOWUPS_PER_MESSAGE) fail(`该邮件跟进任务已达上限（最多 ${MAX_EMAIL_FOLLOWUPS_PER_MESSAGE} 条）`, 'LIMIT_EXCEEDED');
+      if (root.tasks.filter(t => t.kind === 'email-follow-up' || t.kind === 'email-extraction-review').length >= MAX_EMAIL_TASKS_GLOBAL) {
+        fail(`邮件派生待办已达上限（最多 ${MAX_EMAIL_TASKS_GLOBAL} 条），请先清理已完成任务`, 'LIMIT_EXCEEDED');
+      }
+      if (root.calendar.length >= MAX_EMAIL_CALENDAR_EVENTS) fail(`日程总数已达上限（最多 ${MAX_EMAIL_CALENDAR_EVENTS} 条），请联系管理员清理后再试`, 'LIMIT_EXCEEDED');
       const id = context.id(), customerLink = row.links.map(l => emailLinkCustomerId(root, l)).find(Boolean), target = { view: 'emails', id: row.id };
-      root.tasks.unshift({ id, title: `跟进邮件：${row.subject}`, due, done: false, kind: 'email-follow-up', target, assigneeIds: [ownerId!] });
-      root.calendar.push({ id: context.id(), title: `邮件跟进 · ${row.subject}`, date: due, time: '', note: `${owner}${note ? ' · ' + note : ''} · 来源：${row.from.name || row.from.address}`, target });
-      // Linked to a customer: the follow-up also appears in the customer's follow-up history only when the actor holds CRM write authority for that customer.
       const allowCustomerFollowUp = context.canRecordCustomerFollowUp !== undefined
         ? context.canRecordCustomerFollowUp
         : (!context.can || context.can('relations:write'));
+      if (customerLink && root.crm && allowCustomerFollowUp && root.crm.followUps.length >= MAX_EMAIL_CRM_FOLLOWUPS) {
+        fail(`跟进记录已达上限（${MAX_EMAIL_CRM_FOLLOWUPS} 条），请联系管理员归档后再建`, 'LIMIT_EXCEEDED');
+      }
+      root.tasks.unshift({ id, title: `跟进邮件：${row.subject}`, due, done: false, kind: 'email-follow-up', target, assigneeIds: [ownerId!] });
+      root.calendar.push({ id: context.id(), title: `邮件跟进 · ${row.subject}`, date: due, time: '', note: `${owner}${note ? ' · ' + note : ''} · 来源：${row.from.name || row.from.address}`, target });
+      // Linked to a customer: the follow-up also appears in the customer's follow-up history only when the actor holds CRM write authority for that customer.
       if (customerLink && root.crm && allowCustomerFollowUp) root.crm.followUps.unshift({ id: context.id(), customerId: customerLink, method: 'email', content: `邮件：${row.subject}${note ? '\n' + note : ''}`, at: row.at, nextDate: due, nextTaskId: id, link: null, actor: context.actorName, ...(context.actorId ? { actorId: context.actorId } : {}), createdAt: context.now, sourceEmailId: row.id, sourceEmailAccountId: row.accountId });
       row.followUpTaskIds.push(id); log(root, context, row.id, `生成邮件跟进（${owner}，${due}）`); return { id };
     }
@@ -575,6 +598,10 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       const ownerId = emailBusinessOwner(root, value) || (row.example ? context.actorId : undefined);
       if (!ownerId) fail('请先指定业务负责人', 'PRECONDITION');
       if (!ownerId || !emailAccountAccessible(root.email.accounts.find(a => a.id === row.accountId)!, ownerId)) fail('业务负责人无权查看此邮箱，请使用已授权的共享邮箱交接', 'PRECONDITION');
+      if (row.submissions.length >= MAX_EMAIL_SUBMISSIONS_PER_MESSAGE) fail(`该邮件提交资料记录已达上限（最多 ${MAX_EMAIL_SUBMISSIONS_PER_MESSAGE} 条）`, 'LIMIT_EXCEEDED');
+      if (root.tasks.filter(t => t.kind === 'email-follow-up' || t.kind === 'email-extraction-review').length >= MAX_EMAIL_TASKS_GLOBAL) {
+        fail(`邮件派生待办已达上限（最多 ${MAX_EMAIL_TASKS_GLOBAL} 条），请先清理已完成任务`, 'LIMIT_EXCEEDED');
+      }
       root.tasks.unshift({ id, title: `处理邮件资料：${target.label}`.slice(0, 100), due: mistBusinessDate(context.now), done: false, kind: 'email-extraction-review', target: { view: 'emails', id: row.id }, assigneeIds: [ownerId!] });
       // The business record's own history shows the submission (customer communication timeline, order / supplier events).
       const customerId = emailLinkCustomerId(root, value), entity = value.kind === 'customer' ? 'customer' : value.kind;
@@ -592,6 +619,10 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       }) || fail('草稿不存在或已删除', 'NOT_FOUND') : undefined;
       if (existing && existing.accountId !== draft.accountId) fail('草稿不能跨邮箱变更发件账号', 'CONFLICT');
       if (existing) { Object.assign(existing, draft, { updatedAt: context.now, updatedBy: context.actorName }); if (!draft.replyToId) delete existing.replyToId; return { id: existing.id }; }
+      if (root.email.drafts.length >= MAX_EMAIL_DRAFTS_GLOBAL) fail(`草稿总数已达上限（最多 ${MAX_EMAIL_DRAFTS_GLOBAL} 封），请先清理无用草稿`, 'LIMIT_EXCEEDED');
+      if (root.email.drafts.filter(d => d.accountId === draft.accountId).length >= MAX_EMAIL_DRAFTS_PER_ACCOUNT) {
+        fail(`当前邮箱草稿已达上限（最多 ${MAX_EMAIL_DRAFTS_PER_ACCOUNT} 封），请先删除无用草稿`, 'LIMIT_EXCEEDED');
+      }
       const id = context.id(); root.email.drafts.unshift({ ...draft, id, createdAt: context.now, updatedAt: context.now, updatedBy: context.actorName }); return { id };
     }
     case 'email.draft.delete': {
@@ -743,6 +774,11 @@ function saveAccount(root: MistState, payload: { id?: string; input: EmailAccoun
       : adminManaged ? `管理员维护共享邮箱：${baseLog}` : baseLog;
     log(root, context, existing.id, auditText);
     return { id: existing.id };
+  }
+  const activeAccounts = root.email.accounts.filter(a => !a.removed && !a.example);
+  if (activeAccounts.length >= MAX_EMAIL_ACCOUNTS_GLOBAL) fail(`公司有效邮箱账号已达上限（最多 ${MAX_EMAIL_ACCOUNTS_GLOBAL} 个），请先移除停用邮箱`, 'LIMIT_EXCEEDED');
+  if (kind === 'personal' && nextOwnerId && activeAccounts.filter(a => a.kind === 'personal' && a.ownerId === nextOwnerId).length >= MAX_EMAIL_ACCOUNTS_PER_USER) {
+    fail(`个人邮箱账号已达上限（最多 ${MAX_EMAIL_ACCOUNTS_PER_USER} 个），请先移除停用邮箱`, 'LIMIT_EXCEEDED');
   }
   const id = context.id();
   root.email.accounts.push({ id, address, displayName, kind, ownerId: nextOwnerId, ownerName: nextOwnerName, memberIds, memberNames, aliases, signature, transport, connection: 'not_connected', credentialSet: false, lastError: null, lastSyncAt: null, failedFolders: [], folders: [], syncStartedAt: null, sourceGeneration: 1, example: false });

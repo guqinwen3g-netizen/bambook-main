@@ -4344,7 +4344,14 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 (!d.orderId || lc.orderIds.includes(d.orderId))
                 && (lc.presentations || []).some(pr =>
                     pr.shipmentId === d.shipmentId
-                    && (pr.result === 'honoured' || (!lc.cancelled && (pr.result === 'pending' || pr.result === 'complying'))),
+                    && (
+                        pr.result === 'honoured'
+                        || (!lc.cancelled && (
+                            pr.result === 'pending'
+                            || pr.result === 'complying'
+                            || (pr.result === 'discrepant' && (pr.discrepancyAction?.kind === 'waiverRequested' || pr.discrepancyAction?.kind === 'collection'))
+                        ))
+                    ),
                 ),
             );
             if (lcBlockingPresentation)

@@ -142,22 +142,22 @@ export function FabricRollsInput({ value, onChange, disabled, ariaLabel = '码�
 
       {mode === 'batch' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(92px, 1fr))', gap: 8, alignItems: 'center', padding: 10, borderRadius: 'var(--mist-radius-sm, 8px)', background: 'var(--mist-fill)' }} data-rolls-batch="">
-          <TextInput aria-label={uiText('卷号前缀')} placeholder={uiText('前缀 R')} value={prefix} onChange={e => setPrefix(e.target.value)} style={{ minWidth: 0 }} />
-          <TextInput aria-label={uiText('生成卷数')} type="number" min={1} max={200} placeholder={uiText('卷数')} value={count} onChange={e => setCount(e.target.value)} style={{ minWidth: 0 }} />
-          <TextInput aria-label={uiText('每卷数量')} type="number" min={0} step="0.01" placeholder={uiText('每卷数量')} value={qtyPerRoll} onChange={e => setQtyPerRoll(e.target.value)} style={{ minWidth: 0 }} />
-          <TextInput aria-label={uiText(packing ? '每卷净重' : '每卷重量')} type="number" min={0} step="0.01" placeholder={uiText(packing ? '净重 kg' : '每卷 kg（选填）')} value={weightPerRoll} onChange={e => setWeightPerRoll(e.target.value)} style={{ minWidth: 0 }} />
-          {packing && <TextInput aria-label={uiText('每卷毛重')} type="number" min={0} step="0.01" placeholder={uiText('毛重 kg')} value={grossPerRoll} onChange={e => setGrossPerRoll(e.target.value)} style={{ minWidth: 0 }} />}
-          {packing && <TextInput aria-label={uiText('每卷体积')} type="number" min={0} step="0.0001" placeholder={uiText('体积 m³')} value={volPerRoll} onChange={e => setVolPerRoll(e.target.value)} style={{ minWidth: 0 }} />}
+          <TextInput aria-label={uiText('卷号前缀')} placeholder={uiText('前缀 R')} value={prefix} disabled={disabled} onChange={e => setPrefix(e.target.value)} style={{ minWidth: 0 }} />
+          <TextInput aria-label={uiText('生成卷数')} type="number" min={1} max={200} placeholder={uiText('卷数')} value={count} disabled={disabled} onChange={e => setCount(e.target.value)} style={{ minWidth: 0 }} />
+          <TextInput aria-label={uiText('每卷数量')} type="number" min={0} step="0.01" placeholder={uiText('每卷数量')} value={qtyPerRoll} disabled={disabled} onChange={e => setQtyPerRoll(e.target.value)} style={{ minWidth: 0 }} />
+          <TextInput aria-label={uiText(packing ? '每卷净重' : '每卷重量')} type="number" min={0} step="0.01" placeholder={uiText(packing ? '净重 kg' : '每卷 kg（选填）')} value={weightPerRoll} disabled={disabled} onChange={e => setWeightPerRoll(e.target.value)} style={{ minWidth: 0 }} />
+          {packing && <TextInput aria-label={uiText('每卷毛重')} type="number" min={0} step="0.01" placeholder={uiText('毛重 kg')} value={grossPerRoll} disabled={disabled} onChange={e => setGrossPerRoll(e.target.value)} style={{ minWidth: 0 }} />}
+          {packing && <TextInput aria-label={uiText('每卷体积')} type="number" min={0} step="0.0001" placeholder={uiText('体积 m³')} value={volPerRoll} disabled={disabled} onChange={e => setVolPerRoll(e.target.value)} style={{ minWidth: 0 }} />}
           <Button size="sm" variant="primary" disabled={disabled} onClick={applyBatch}>{uiText('生成')}</Button>
         </div>
       )}
 
       {mode === 'paste' && (
         <div className="mist-col" style={{ gap: 6, padding: 10, borderRadius: 'var(--mist-radius-sm, 8px)', background: 'var(--mist-fill)' }}>
-          <TextArea rows={4} aria-label={uiText('粘贴码单文本')} placeholder={uiText(packing ? '直接从 Excel 复制粘贴，每行一卷：卷号  数量  净重  毛重  体积(选填)' : '直接从 Excel 复制粘贴，每行一卷：卷号  数量  重量(选填)')} value={pasteText} onChange={e => setPasteText(e.target.value)} />
+          <TextArea rows={4} aria-label={uiText('粘贴码单文本')} disabled={disabled} placeholder={uiText(packing ? '直接从 Excel 复制粘贴，每行一卷：卷号  数量  净重  毛重  体积(选填)' : '直接从 Excel 复制粘贴，每行一卷：卷号  数量  重量(选填)')} value={pasteText} onChange={e => setPasteText(e.target.value)} />
           <div className="mist-row">
             <Button size="sm" variant="primary" data-ai-sensitive="false" data-ai-guide="fabric-rolls.parse-import" data-ai-guide-label={uiText('解析并导入')} disabled={disabled || !pasteText.trim()} onClick={applyPaste}>{uiText('解析并导入')}</Button>
-            <Button size="sm" variant="quiet" onClick={() => setMode('none')}>{uiText('取消')}</Button>
+            <Button size="sm" variant="quiet" disabled={disabled} onClick={() => setMode('none')}>{uiText('取消')}</Button>
           </div>
         </div>
       )}

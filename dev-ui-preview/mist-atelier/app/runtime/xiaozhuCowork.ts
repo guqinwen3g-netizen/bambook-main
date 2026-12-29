@@ -104,15 +104,19 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
       serverItemsRef.current.clear();
     }
   }, [base, enabled]);
+  const metaWriteAbortsRef = React.useRef(new Map<string, AbortController>());
   React.useEffect(() => {
     const epoch = ++epochRef.current;
     latestOpRef.current.clear();
     serverItemsRef.current.clear();
+    for (const c of metaWriteAbortsRef.current.values()) c.abort();
+    metaWriteAbortsRef.current.clear();
     setItems([]);
     if (!base || !enabled) return () => { latestOpRef.current.clear(); };
     let live = true;
-    void (mistApiRequest(base) as Promise<{ items: ConversationMeta[] }>).then(r => {
-      if (!live || !mountedRef.current || epochRef.current !== epoch) return;
+    const controller = new AbortController();
+    void (mistApiRequest(base, { signal: controller.signal }) as Promise<{ items: ConversationMeta[] }>).then(r => {
+      if (!live || controller.signal.aborted || !mountedRef.current || epochRef.current !== epoch) return;
       serverItemsRef.current = new Map(r.items.map(item => [item.id, item]));
       setItems(prev => {
         if (latestOpRef.current.size === 0) return r.items;
@@ -124,13 +128,22 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
         return merged;
       });
     }, () => { /* 读不到时按默认标题显示 */ });
-    return () => { live = false; latestOpRef.current.clear(); };
+    return () => {
+      live = false;
+      controller.abort();
+      for (const c of metaWriteAbortsRef.current.values()) c.abort();
+      metaWriteAbortsRef.current.clear();
+      latestOpRef.current.clear();
+    };
   }, [base, enabled]);
   const save = async (id: string, change: { title?: string | null; hidden?: boolean }) => {
     const capturedBase = base;
     const capturedEpoch = epochRef.current;
     const capturedOp = Symbol('meta-save');
     latestOpRef.current.set(id, capturedOp);
+    metaWriteAbortsRef.current.get(id)?.abort();
+    const writeAbort = new AbortController();
+    metaWriteAbortsRef.current.set(id, writeAbort);
     const old = itemsRef.current.find(m => m.id === id) ?? serverItemsRef.current.get(id);
     const title = change.title === undefined ? old?.title : change.title || undefined;
     const hidden = (change.hidden ?? old?.hidden) || undefined;
@@ -144,7 +157,7 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
     itemsRef.current = applyNext(itemsRef.current);
     setItems(applyNext);
     try {
-      await mistApiRequest(capturedBase + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(change) });
+      await mistApiRequest(capturedBase + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(change), signal: writeAbort.signal });
       if (mountedRef.current && liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch && latestOpRef.current.get(id) === capturedOp) {
         if (nextEntry) serverItemsRef.current.set(id, nextEntry);
         else serverItemsRef.current.delete(id);
@@ -162,6 +175,8 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
         setItems(rollback);
       }
       throw e;
+    } finally {
+      if (metaWriteAbortsRef.current.get(id) === writeAbort) metaWriteAbortsRef.current.delete(id);
     }
   };
   return { items, save };

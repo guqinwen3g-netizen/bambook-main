@@ -110,7 +110,10 @@ export function SizeQuantitiesInput({ value, onChange, disabled, ariaLabel = 'å°
     commit(rows.filter((_, i) => i !== index));
   };
 
-  const totalQty = rows.reduce((sum, r) => sum + (Number.isFinite(Number(r.quantity)) ? Number(r.quantity) : 0), 0);
+  const totalQty = Math.round(rows.reduce((sum, r) => {
+    const n = Number(r.quantity);
+    return sum + (Number.isFinite(n) && n > 0 ? n : 0);
+  }, 0) * 10000) / 10000;
   const canSyncTotal = !!onSyncTotal && totalQty > 0 && (!Number.isFinite(currentQuantity) || Math.abs(totalQty - Number(currentQuantity)) > 0.0001);
 
   return (

@@ -749,14 +749,14 @@ export function createAdminRouter(options: AdminRouterOptions) {
           if (typeof (tx as any).$queryRaw === 'function') {
             if (typeof tx.department?.updateMany === 'function') {
               if (companyId) {
-                await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "headId" = ${existing.id} AND "companyId" = ${companyId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+                await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "headId" = ${existing.id} AND "companyId" = ${companyId}::uuid ORDER BY "id" ASC FOR NO KEY UPDATE`;
               } else {
                 await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "headId" = ${existing.id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
               }
             }
             if (typeof tx.team?.updateMany === 'function') {
               if (companyId) {
-                await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${existing.id} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}) ORDER BY "id" ASC FOR NO KEY UPDATE`;
+                await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${existing.id} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE`;
               } else {
                 await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${existing.id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
               }

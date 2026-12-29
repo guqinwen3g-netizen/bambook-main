@@ -30,37 +30,59 @@ export function useAutomationRules(workspaceId: string | undefined, enabled: boo
     enabledRef.current = enabled;
   }, [enabled]);
 
+  const abortRef = React.useRef<AbortController | null>(null);
+  const scopeEpochRef = React.useRef(0);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       seqRef.current += 1;
+      scopeEpochRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = 0;
     };
   }, []);
 
   const runLoad = React.useCallback(async (isCancelled?: () => boolean) => {
     const seq = ++seqRef.current;
-    if (!base || !enabled) return;
+    const epoch = scopeEpochRef.current;
+    abortRef.current?.abort();
+    if (!base || !enabled) {
+      abortRef.current = null;
+      return;
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
     inFlightRef.current += 1;
     try {
-      const data = (await mistApiRequest(base)) as { items?: AutomationRule[] };
-      if (!mountedRef.current || !enabledRef.current || isCancelled?.() || seq !== seqRef.current) return;
+      const data = (await mistApiRequest(base, { signal: controller.signal })) as { items?: AutomationRule[] };
+      if (!mountedRef.current || !enabledRef.current || controller.signal.aborted || isCancelled?.() || seq !== seqRef.current) return;
       setRules(Array.isArray(data?.items) ? data.items : []);
     } catch {
       /* 规则读不到时只少一个计数，不影响对话 */
     } finally {
-      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (abortRef.current === controller) abortRef.current = null;
+      if (scopeEpochRef.current === epoch) inFlightRef.current = Math.max(0, inFlightRef.current - 1);
     }
   }, [base, enabled]);
 
   React.useEffect(() => {
     let cancelled = false;
     seqRef.current += 1;
+    scopeEpochRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    inFlightRef.current = 0;
     setRules([]);
     if (!base || !enabled) {
       return () => {
         cancelled = true;
         seqRef.current += 1;
+        scopeEpochRef.current += 1;
+        abortRef.current?.abort();
+        abortRef.current = null;
+        inFlightRef.current = 0;
       };
     }
     void runLoad(() => cancelled);
@@ -71,6 +93,10 @@ export function useAutomationRules(workspaceId: string | undefined, enabled: boo
     return () => {
       cancelled = true;
       seqRef.current += 1;
+      scopeEpochRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = 0;
       clearInterval(timer);
     };
   }, [base, enabled, reloadKey, runLoad]);

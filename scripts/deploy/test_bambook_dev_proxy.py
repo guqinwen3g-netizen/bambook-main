@@ -109,16 +109,39 @@ class BambookDevProxySecurityTests(unittest.TestCase):
             env_file = os.path.join(tmpdir, 'backend.env')
             with open(env_file, 'w', encoding='utf-8') as f:
                 f.write('EXISTING_KEY=keep_me')  # 故意缺少末尾换行
-            with mock.patch.object(PROXY, 'BACKEND_ENV', env_file), \
-                 mock.patch.object(PROXY.subprocess, 'run') as run_mock:
-                PROXY.enable_backend_proxy()
-                self.assertEqual(run_mock.call_count, 2)
+            os.chmod(env_file, 0o640)
+            orig_st = os.stat(env_file)
+            old_umask = os.umask(0o077)
+            try:
+                with mock.patch.object(PROXY, 'BACKEND_ENV', env_file), \
+                     mock.patch.object(PROXY.os, 'fchown', wraps=PROXY.os.fchown) as fchown_mock, \
+                     mock.patch.object(PROXY.os, 'fchmod', wraps=PROXY.os.fchmod) as fchmod_mock, \
+                     mock.patch.object(PROXY.subprocess, 'run') as run_mock:
+                    PROXY.enable_backend_proxy()
+                    self.assertEqual(run_mock.call_count, 2)
+                    fchown_mock.assert_called_once_with(mock.ANY, orig_st.st_uid, orig_st.st_gid)
+                    fchmod_mock.assert_called_once_with(mock.ANY, 0o640)
+            finally:
+                os.umask(old_umask)
+            self.assertEqual(os.stat(env_file).st_mode & 0o777, 0o640)
             with open(env_file, encoding='utf-8') as f:
                 content = f.read()
             lines = content.splitlines()
             self.assertEqual(lines[0], 'EXISTING_KEY=keep_me')
             self.assertIn('HTTPS_PROXY=http://127.0.0.1:7890', lines)
             self.assertIn('NODE_USE_ENV_PROXY=1', lines)
+
+    def test_bb2_10_bootstrap_dev_mail_preserves_etc_bambook_dev_and_existing_passwords(self):
+        script_path = pathlib.Path(__file__).with_name('bootstrap-dev-mail.sh')
+        body = script_path.read_text(encoding='utf-8')
+        self.assertNotIn('install -d -o root -g root -m 700 /etc/bambook-dev', body)
+        self.assertNotIn('install -o root -g root -m 600 /dev/null "$ACC" 2>/dev/null', body)
+        self.assertIn('if [ ! -f "$ACC" ]; then sudo install -o root -g root -m 600 /dev/null "$ACC"; fi', body)
+        self.assertIn('install -d -o root -g bambook-deploy -m 750 /etc/bambook-dev', body)
+
+    def test_bb2_12_direct_dev_checks_include_proxy_tests(self):
+        direct_dev = pathlib.Path(__file__).with_name('direct-dev.py').read_text(encoding='utf-8')
+        self.assertIn('scripts/deploy/test_bambook_dev_proxy.py', direct_dev)
 
 
 if __name__ == '__main__':

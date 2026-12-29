@@ -18,10 +18,15 @@ echo apt-ok
 getent group vmail >/dev/null || sudo groupadd -r -g 5000 vmail
 id vmail >/dev/null 2>&1 || sudo useradd -r -u 5000 -g vmail -d /var/mail/vhosts -s /usr/sbin/nologin vmail
 sudo install -d -o vmail -g vmail -m 750 /var/mail/vhosts
-# accounts (passwords generated here, kept only in a root-only directory outside shared/)
-sudo install -d -o root -g root -m 700 /etc/bambook-dev
+# accounts (passwords generated here, kept root-only inside /etc/bambook-dev without tightening /etc/bambook-dev's deploy group access)
+if [ ! -d /etc/bambook-dev ]; then
+  if getent group bambook-deploy >/dev/null 2>&1; then
+    sudo install -d -o root -g bambook-deploy -m 750 /etc/bambook-dev
+  else
+    sudo install -d -o root -g root -m 750 /etc/bambook-dev
+  fi
+fi
 ACC=/etc/bambook-dev/mail-accounts.txt
-sudo install -o root -g root -m 600 /dev/null "$ACC" 2>/dev/null || true
 if [ ! -f "$ACC" ]; then sudo install -o root -g root -m 600 /dev/null "$ACC"; fi
 sudo chmod 600 "$ACC"
 sudo chown root:root "$ACC"

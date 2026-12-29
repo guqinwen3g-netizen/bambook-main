@@ -708,7 +708,7 @@ export function OrderDetailPage() {
               <Button size="sm" variant="quiet" iconRight={ArrowRight} onClick={()=>go('quotations',entry.quotationId)}>{uiText('查看来源报价')}</Button>
             </div>
             <span className="mist-note">{ui`关联条目：${entry.orderLines.map(line=>`${line.style} · ${line.name}`).join('、')}`}</span>
-            {entry.costingSnapshots.map(snap=>{const snapUnit=uiUnit(snap.target.line.unit),snapUnitSuffix=snapUnit?`/${snapUnit}`:'',hideQuoteCost=!canReadQuoteCost||Boolean((entry.quote as {costMasked?:boolean}|undefined)?.costMasked);return <div key={snap.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-card-2)'}} data-quote-costing-snapshot={snap.id}>
+            {entry.costingSnapshots.map(snap=>{const snapUnit=uiUnit(snap.target.line.unit),snapUnitSuffix=snapUnit?`/${snapUnit}`:'',linkedQuoteLine=entry.quote?.lines?.find(l=>l.id===snap.lineId),hideQuoteCost=!canReadQuoteCost||Boolean((entry.quote as {costMasked?:boolean}|undefined)?.costMasked)||Boolean((snap.target?.line as {costMasked?:boolean}|undefined)?.costMasked)||Boolean((linkedQuoteLine as {costMasked?:boolean}|undefined)?.costMasked),rawMargin=snap.result.marginPercent,hasValidMargin=rawMargin!==null&&rawMargin!==undefined&&rawMargin!==''&&Number.isFinite(Number(rawMargin));return <div key={snap.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-card-2)'}} data-quote-costing-snapshot={snap.id}>
               <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
                 <Mono preserve>{snap.id}</Mono>
                 <Pill tone="neutral">{uiText(snap.input.mode==='supplier'?'供应商直报':'分项成本拆解')}</Pill>
@@ -717,7 +717,7 @@ export function OrderDetailPage() {
               <KeyValue items={[
                 {label:'核定成本',value:hideQuoteCost?<span className="mist-note">{uiText('已隐藏')}</span>:<span className="mist-num">{safeDecimalText(snap.result.approvalCost,2,4)} {snap.target.currency}{snapUnitSuffix}</span>},
                 {label:'人工拟报价',value:<span className="mist-num">{safeDecimalText(snap.result.proposedPrice,2,4)} {snap.target.currency}{snapUnitSuffix}</span>},
-                ...(canViewProfit?(snap.result.marginPercent!==null&&typeof snap.result.marginPercent==='number'?[{label:'预计毛利率',value:<span className="mist-num">{safeDecimalText(snap.result.marginPercent,2,4)}%</span>}]:[]):[{label:'预计毛利率',value:<span className="mist-note">{uiText('已隐藏')}</span>}]),
+                ...(canViewProfit?(hasValidMargin?[{label:'预计毛利率',value:<span className="mist-num">{safeDecimalText(rawMargin,2,4)}%</span>}]:[]):[{label:'预计毛利率',value:<span className="mist-note">{uiText('已隐藏')}</span>}]),
                 ...(canReadSuppliers&&snap.supplier?[{label:'参考供应商',value:snap.supplier.name}]:[]),
                 ...(snap.input.basis?[{label:'核算依据',value:hideQuoteCost?<span className="mist-note">{uiText('已隐藏')}</span>:snap.input.basis}]:[]),
               ]}/>

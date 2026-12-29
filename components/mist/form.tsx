@@ -90,7 +90,7 @@ export const TextInput = React.forwardRef<HTMLInputElement, React.InputHTMLAttri
   const handlePaste: React.ClipboardEventHandler<HTMLInputElement> | undefined = isNumericInput
     ? event => {
         onPaste?.(event);
-        if (event.defaultPrevented || disabled || rest.readOnly) return;
+        if (event.defaultPrevented || disabled || rest.readOnly || isNodeDisabledByFieldset(event.currentTarget)) return;
         const raw = event.clipboardData?.getData('text/plain') || event.clipboardData?.getData('text') || '';
         const cleaned = sanitizePastedNumber(raw);
         if (cleaned === null) return;
@@ -182,6 +182,7 @@ export function CodeInput({ length = 6, value, onChange, onComplete, disabled, a
         }
       }}
       onPaste={event => {
+        if (disabled || isNodeDisabledByFieldset(event.currentTarget)) return;
         event.preventDefault();
         const pasted = event.clipboardData.getData('text').replace(/\D/g, '');
         if (!pasted) return;
@@ -234,7 +235,7 @@ export type Choice<V extends string> = { value: V; title: React.ReactNode; descr
 export function ChoiceCards<V extends string>({ options, value, onChange, cols = 3, ariaLabel, disabled }: { options: Choice<V>[]; value: V; onChange: (v: V) => void; cols?: number; ariaLabel?: string; disabled?: boolean }) {
   const groupRef=React.useRef<HTMLDivElement>(null),tabStop=Math.max(0,options.findIndex(option=>option.value===value));
   const move=(event:React.KeyboardEvent<HTMLButtonElement>,index:number)=>{
-    if(disabled||!['ArrowRight','ArrowDown','ArrowLeft','ArrowUp','Home','End'].includes(event.key))return;
+    if(disabled||isNodeDisabledByFieldset(event.currentTarget)||event.nativeEvent.isComposing||event.keyCode===229||event.key==='Process'||!['ArrowRight','ArrowDown','ArrowLeft','ArrowUp','Home','End'].includes(event.key))return;
     event.preventDefault();
     const next=event.key==='Home'?0:event.key==='End'?options.length-1:(index+(['ArrowLeft','ArrowUp'].includes(event.key)?-1:1)+options.length)%options.length;
     const option=options[next];if(!option)return;

@@ -73,24 +73,34 @@ function position(value:unknown,scope:Scope,source:string):Position{
  if(p.source!==source)throw new MistApiError('FILE_TEXT_SOURCE_CHANGED','附件已变化，请从首段重新读取',409);
  return p;
 }
-export async function readFileTextWindow(scope:Scope,file:{name:string;mimeType:string},bytes:Uint8Array,maxChars?:number,cursor?:unknown){
+export type ReadFileTextWindowOptions = {
+  /** 在切窗前对当前提取全文执行脱敏变换，消除可控 maxChars 导致的滑窗预言机与跨窗边界劈裂侧信道。 */
+  transformFullText?: (rawText: string) => string;
+  /** 脱敏策略指纹，纳入 sourceHash 防止续读游标跨权限/脱敏策略错位。 */
+  policyFingerprint?: string;
+};
+export async function readFileTextWindow(scope:Scope,file:{name:string;mimeType:string},bytes:Uint8Array,maxChars?:number,cursor?:unknown,options?:ReadFileTextWindowOptions){
  // Bump the protocol tag and cursor version if extraction/normalization semantics change.
  const defaultLimit=isSpreadsheetFile(file)?FILE_TEXT_SPREADSHEET_DEFAULT:FILE_TEXT_DEFAULT;
- const limit=fileTextLimit(maxChars===undefined?defaultLimit:maxChars),sha256=hash(bytes),sourceHash=hash(JSON.stringify(['file-text-v2',sha256,file.name,file.mimeType])),p=position(cursor,scope,sourceHash);
- const cacheKey=`${sourceHash}:${p.page}`;
+ const limit=fileTextLimit(maxChars===undefined?defaultLimit:maxChars),sha256=hash(bytes);
+ const rawSourceHash=hash(JSON.stringify(['file-text-v2',sha256,file.name,file.mimeType]));
+ const sourceHash=options?.policyFingerprint?hash(JSON.stringify(['file-text-v2',sha256,file.name,file.mimeType,options.policyFingerprint])):rawSourceHash;
+ const p=position(cursor,scope,sourceHash);
+ const cacheKey=`${rawSourceHash}:${p.page}`;
  const now=Date.now();
  let raw=getCachedFileText(cacheKey,now);
  if(!raw){
   raw=await extractFileText(file,bytes,TEXT_WINDOW_MAX+1,p.page);
   if(raw.kind!=='unreadable')setCachedFileText(cacheKey,raw,Date.now());
  }
- const content=raw.text.slice(0,TEXT_WINDOW_MAX),pdf=raw.kind==='pdf',morePages=!!raw.window&&raw.window.end<(raw.pages??0);
+ const transformed=options?.transformFullText&&typeof raw.text==='string'?options.transformFullText(raw.text):raw.text;
+ const content=transformed.slice(0,TEXT_WINDOW_MAX),pdf=raw.kind==='pdf',morePages=!!raw.window&&raw.window.end<(raw.pages??0);
  if(!pdf&&p.page!==1||p.offset>content.length||p.offset>0&&/[\uDC00-\uDFFF]/.test(content[p.offset]??''))throw new RangeError('附件续读位置超出当前正文');
  const readable=!['unreadable','unsupported'].includes(raw.kind);
  let end=Math.min(content.length,p.offset+limit);
  if(end<content.length&&/[\uD800-\uDBFF]/.test(content[end-1]??''))end--;
  const text=content.slice(p.offset,end);
- const extractionLimited=raw.text.length>TEXT_WINDOW_MAX || raw.truncated&&!morePages;
+ const extractionLimited=transformed.length>TEXT_WINDOW_MAX || raw.text.length>TEXT_WINDOW_MAX || raw.truncated&&!morePages;
  const next=readable&&end<content.length?{...p,offset:end}:readable&&morePages&&!extractionLimited?{...p,page:raw.window!.end+1,offset:0}:undefined;
  const fromStart=p.page===1&&p.offset===0,hasMore=!!next;
  const complete=readable&&fromStart&&!hasMore&&!extractionLimited&&!raw.reason;

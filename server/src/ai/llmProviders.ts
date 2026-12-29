@@ -152,6 +152,7 @@ const KIMI_VISION_ATTEMPT_MS = 25_000;
 const STREAM_FIRST_BYTE_TIMEOUT_MS = 30_000;
 const STREAM_FIRST_BYTE_TIMEOUT_WITH_BACKUP_MS = 15_000;
 const STREAM_IDLE_TIMEOUT_MS = 20_000;
+const STREAM_TOTAL_TIMEOUT_MS = 180_000;
 const DEFAULT_NON_STREAM_TIMEOUT_MS = 60_000;
 const FALLBACK_NON_STREAM_TIMEOUT_MS = 20_000;
 const MIN_STREAM_FALLBACK_BUDGET_MS = 1_500;
@@ -258,8 +259,14 @@ function mapProviderNetworkError(err: unknown, signal?: AbortSignal): unknown {
 }
 
 class StreamTimeoutError extends Error {
-  constructor(readonly kind: 'first_byte' | 'idle') {
-    super(kind === 'first_byte' ? 'STREAM_FIRST_BYTE_TIMEOUT' : 'STREAM_IDLE_TIMEOUT');
+  constructor(readonly kind: 'first_byte' | 'idle' | 'total') {
+    super(
+      kind === 'first_byte'
+        ? 'STREAM_FIRST_BYTE_TIMEOUT'
+        : kind === 'total'
+          ? 'STREAM_TOTAL_TIMEOUT'
+          : 'STREAM_IDLE_TIMEOUT',
+    );
     this.name = 'StreamTimeoutError';
   }
 }
@@ -624,6 +631,7 @@ async function completeWithProvider(
       disableThinking: disableThinkingFlag,
       maxTokens,
       signal: input.signal,
+      deadlineAt: input.deadlineAt,
       firstByteTimeoutMs: effectiveFirstByteTimeoutMs,
       idleTimeoutMs: timeouts.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS,
       onDelta: chunk => {
@@ -837,23 +845,39 @@ async function streamChatCompletion(params: {
   baseUrl: string; apiKey: string; model: string;
   messages: ProviderMessage[];
   temperature: number; signal: AbortSignal;
+  deadlineAt?: number;
   jsonObject?: boolean;
   disableThinking?: boolean;
   maxTokens?: number;
   firstByteTimeoutMs: number;
   idleTimeoutMs: number;
+  totalTimeoutMs?: number;
   onDelta: (chunk: string) => void;
 }): Promise<string> {
   const localAbort = new AbortController();
   const combinedSignal = AbortSignal.any([params.signal, localAbort.signal]);
-  let timeoutKind: 'first_byte' | 'idle' | null = null;
+  const startedAt = Date.now();
+  const maxDurationMs = params.totalTimeoutMs ?? STREAM_TOTAL_TIMEOUT_MS;
+  const hardDeadlineAt = Math.min(
+    startedAt + maxDurationMs,
+    typeof params.deadlineAt === 'number' && Number.isFinite(params.deadlineAt) ? params.deadlineAt : Infinity,
+  );
+  let timeoutKind: 'first_byte' | 'idle' | 'total' | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const arm = (kind: 'first_byte' | 'idle') => {
     clearTimeout(timer);
-    const ms = kind === 'first_byte' ? params.firstByteTimeoutMs : params.idleTimeoutMs;
+    const remainingToHard = hardDeadlineAt - Date.now();
+    if (remainingToHard <= 0) {
+      timeoutKind = 'total';
+      localAbort.abort(new StreamTimeoutError('total'));
+      return;
+    }
+    const windowMs = kind === 'first_byte' ? params.firstByteTimeoutMs : params.idleTimeoutMs;
+    const effectiveKind: 'first_byte' | 'idle' | 'total' = remainingToHard <= windowMs ? 'total' : kind;
+    const ms = Math.max(1, Math.min(windowMs, remainingToHard));
     timer = setTimeout(() => {
-      timeoutKind = kind;
-      localAbort.abort(new StreamTimeoutError(kind));
+      timeoutKind = effectiveKind;
+      localAbort.abort(new StreamTimeoutError(effectiveKind));
     }, ms);
     timer.unref?.();
   };
@@ -873,6 +897,10 @@ async function streamChatCompletion(params: {
     body.thinking = { type: 'disabled' };
   }
   arm('first_byte');
+  if (timeoutKind && !params.signal.aborted) {
+    clearTimeout(timer);
+    throw new StreamTimeoutError(timeoutKind);
+  }
   let res: Response;
   let racedOut = false;
   const fetchPromise = aiFetch(`${params.baseUrl}/chat/completions`, {

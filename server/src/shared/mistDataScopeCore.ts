@@ -604,6 +604,9 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
         if (rel.supplierId) {
           const src = rel.supplierRelationSource?.relation;
           if (!src) {
+            hideFiles(rel.fileIds);
+            hideFiles(rel.screenings);
+            if (rel.hold?.fileIds) hideFiles(rel.hold.fileIds);
             const { supplierRelationSource: _drop, ...rest } = rel;
             return {
               ...rest,
@@ -636,6 +639,9 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
           }
           const srcFiles = new Set(src.fileIds || []);
           const srcScreenIds = new Set((src.screenings || []).map((s: any) => s.id));
+          if (Array.isArray(rel.fileIds)) hideFiles(rel.fileIds.filter((fid: string) => !srcFiles.has(fid)));
+          if (Array.isArray(rel.screenings)) hideFiles(rel.screenings.filter((s: any) => !srcScreenIds.has(s.id)));
+          if (rel.hold?.fileIds) hideFiles(rel.hold.fileIds);
           const lastSupplierHold = supplierHoldHistory.length ? supplierHoldHistory[supplierHoldHistory.length - 1] : null;
           const supplierHoldActive = lastSupplierHold?.action === 'freeze';
           const { supplierRelationSource: _drop, ...rest } = rel;
@@ -658,6 +664,9 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
               : {}),
           };
         }
+        hideFiles(rel.fileIds);
+        hideFiles(rel.screenings);
+        if (rel.hold?.fileIds) hideFiles(rel.hold.fileIds);
         return {
           ...rel,
           contacts: [],

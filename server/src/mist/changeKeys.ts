@@ -78,12 +78,22 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
     if (Array.isArray(leftArr) && Array.isArray(rightArr)) {
       const left = keyedById(leftArr, path), right = keyedById(rightArr, path);
       if (left && right) {
+        const trackBankAccountLedger = path.length === 1 && (path[0] === 'k:receipts' || path[0] === 'k:payments');
         for (const id of new Set([...left.keys(), ...right.keys()])) {
           if (out.size > MAX_CHANGE_KEYS) return;
           const x = left.get(id), y = right.get(id);
+          const changedRecord = x === undefined || y === undefined || !deepEqualJson(x, y);
           if (x === undefined || y === undefined) add([...path, 'i:' + id]);
           else if (path.length === 2 && path[0] === 'k:email' && path[1] === 'k:messages') walk(x, y, [...path, 'i:' + id]);
-          else if (!deepEqualJson(x, y)) add([...path, 'i:' + id]);
+          else if (changedRecord) add([...path, 'i:' + id]);
+          if (trackBankAccountLedger && changedRecord) {
+            const oldAid = plainRecord(x) && typeof x.accountId === 'string' ? x.accountId : '';
+            const newAid = plainRecord(y) && typeof y.accountId === 'string' ? y.accountId : '';
+            if (oldAid !== newAid) {
+              if (oldAid) add(['k:bankAccounts', 'i:' + oldAid]);
+              if (newAid) add(['k:bankAccounts', 'i:' + newAid]);
+            }
+          }
         }
         return;
       }

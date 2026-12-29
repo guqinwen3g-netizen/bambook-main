@@ -538,6 +538,13 @@ export interface RegisterInput {
   code: string;
 }
 
+function dispatchSession401Recheck(status: number, errorCode?: unknown): void {
+  if (status !== 401 || errorCode === 'INVALID_CREDENTIALS') return;
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    try { window.dispatchEvent(new Event('bambook:mist:auth-recheck')); } catch { /* ignore */ }
+  }
+}
+
 export async function sendVerificationCode(email: string, purpose: 'register' | 'reset_password' | 'change_email' = 'register'): Promise<{ message: string; cooldownMs: number; transport: string }> {
   const timeout = withTimeoutSignal(PUBLIC_AUTH_TIMEOUT_MS);
   const authenticated = purpose === 'change_email';
@@ -551,8 +558,10 @@ export async function sendVerificationCode(email: string, purpose: 'register' | 
     });
     const data = await readJsonResponse(res);
     if (!res.ok) {
+      if (authenticated) dispatchSession401Recheck(res.status, data.error);
       const err: any = new Error(data.message || `验证码发送失败（HTTP ${res.status}），请稍后重试`);
       err.code = data.error;
+      err.status = res.status;
       err.retryAfterMs = data.retryAfterMs;
       throw err;
     }
@@ -818,7 +827,11 @@ export async function changePassword(currentPassword: string, newPassword: strin
   }, { fallbackToOmitCredentials: true });
   const data = await readJsonResponse(res);
   if (!res.ok) {
-    throw new Error(data.message || `密码修改失败（HTTP ${res.status}），请稍后重试`);
+    dispatchSession401Recheck(res.status, data.error);
+    const err: any = new Error(data.message || `密码修改失败（HTTP ${res.status}），请稍后重试`);
+    err.status = res.status;
+    err.code = data.error;
+    throw err;
   }
   // 服务器改密后让其他设备的旧会话失效，并为当前设备换发新令牌：沿用原来的存放位置（“保持登录”与否不变）。
   // 若请求期间已发生登录/退出或切换了数据中心，不得用旧响应覆盖新会话凭据。
@@ -847,7 +860,11 @@ export async function changeEmail(currentPassword: string, newEmail: string, cod
   }, { fallbackToOmitCredentials: true });
   const data = await readJsonResponse(res);
   if (!res.ok) {
-    throw new Error(data.message || `换绑邮箱失败（HTTP ${res.status}），请稍后重试`);
+    dispatchSession401Recheck(res.status, data.error);
+    const err: any = new Error(data.message || `换绑邮箱失败（HTTP ${res.status}），请稍后重试`);
+    err.status = res.status;
+    err.code = data.error;
+    throw err;
   }
   const updatedEmail = String(data.email || newEmail);
   const sameContext = epoch === authMutationEpoch && base === getAuthApiBase() && initialToken === getStoredAuthToken();
@@ -1024,8 +1041,7 @@ export function renewSessionIfDue(): Promise<boolean> {
 
 /** 退出所有设备：服务器使此前签发的全部令牌失效（含当前会话），随后需重新登录。 */
 export async function logoutAllSessions(): Promise<void> {
-  const epoch=++authMutationEpoch,token=getStoredAuthToken(),base=getAuthApiBase(),userId=currentState.user?.id;
-  wakeRetryWaiters();
+  const epoch=authMutationEpoch,token=getStoredAuthToken(),base=getAuthApiBase(),userId=currentState.user?.id;
   const res = await fetchAuth('/auth/logout-all', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -1033,10 +1049,18 @@ export async function logoutAllSessions(): Promise<void> {
     body: '{}',
   }, { fallbackToOmitCredentials: true });
   const data = await readJsonResponse(res);
-  if (!res.ok) throw new Error(data.message || `未能退出所有设备（HTTP ${res.status}），请稍后重试`);
+  if (!res.ok) {
+    dispatchSession401Recheck(res.status, data.error);
+    const err: any = new Error(data.message || `未能退出所有设备（HTTP ${res.status}），请稍后重试`);
+    err.status = res.status;
+    err.code = data.error;
+    throw err;
+  }
   // The server already revoked every old credential and cleared its cookie.
   // A later login owns its own state; never clear it from this older acknowledgement.
   if(epoch===authMutationEpoch&&token===getStoredAuthToken()&&base===getAuthApiBase()){
+    authMutationEpoch += 1;
+    wakeRetryWaiters();
     if(userId)confirmUserLogoutCapabilities(base,userId);
     unconfirmedLogouts.delete(base);forgetLocalSession(pendingLogoutCapabilities(base).length>0);
     if(pendingLogoutCapabilities(base).length){currentState={user:null,isLoading:false,isAuthenticated:false,logoutUnconfirmed:true};notify();}
@@ -1057,7 +1081,11 @@ export async function updateMyProfile(input: { avatarUrl?: string | null; displa
     throw new Error('个人资料更新属于先前的登录状态，请重新读取当前资料');
   }
   if (!res.ok) {
-    throw new Error(data.message || `资料更新失败（HTTP ${res.status}），请稍后重试`);
+    dispatchSession401Recheck(res.status, data.error);
+    const err: any = new Error(data.message || `资料更新失败（HTTP ${res.status}），请稍后重试`);
+    err.status = res.status;
+    err.code = data.error;
+    throw err;
   }
   const user = normalizeAuthUser(data.user);
   currentState = { user, isLoading: false, isAuthenticated: true };

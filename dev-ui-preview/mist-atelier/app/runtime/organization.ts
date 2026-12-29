@@ -126,9 +126,9 @@ const id = (value: string) => encodeURIComponent(value);
 
 export const organizationApi = {
   // 管理后台（owner / admin）
-  listAccounts: () => call<{ users: AdminAccount[]; departments: OrgDepartment[]; capabilities?: { canAppointInitialGeneralManager: boolean } }>('/admin/users'),
-  listRoles: () => call<{ roles: AdminRole[] }>('/admin/roles'),
-  listPermissions: () => call<{ permissions: Array<{ id: string; scope: string; description: string | null }> }>('/admin/permissions'),
+  listAccounts: (signal?: AbortSignal) => call<{ users: AdminAccount[]; departments: OrgDepartment[]; capabilities?: { canAppointInitialGeneralManager: boolean } }>('/admin/users', { signal }),
+  listRoles: (signal?: AbortSignal) => call<{ roles: AdminRole[] }>('/admin/roles', { signal }),
+  listPermissions: (signal?: AbortSignal) => call<{ permissions: Array<{ id: string; scope: string; description: string | null }> }>('/admin/permissions', { signal }),
   createRole: (body: { name: string; description: string; permissions: string[] }) => call<{ role: AdminRole }>('/admin/roles', { method: 'POST', body }),
   updateRole: (roleId: string, body: { name: string; description: string }) => call<{ ok: true }>('/admin/roles/' + id(roleId), { method: 'PATCH', body }),
   deleteRole: (roleId: string) => call<{ ok: true }>('/admin/roles/' + id(roleId), { method: 'DELETE' }),
@@ -146,15 +146,20 @@ export const organizationApi = {
   setOrderApprovalAuthorities: (businessLine: ApprovalBusinessLine, userIds: string[]) => call<{ assignments: OrderApprovalAssignment[] }>('/admin/order-approval-authorities/' + id(businessLine), { method: 'PUT', body: { userIds } }),
   supplierApprovalAuthority: (kind: SupplierAuthorityKind, family: ApprovalBusinessLine) => call<{ item: { key: string; version: number; userIds: string[] } }>('/v1/procurement/contracts/approval-authority/' + id(kind) + '/' + id(family)),
   setSupplierApprovalAuthority: (kind: SupplierAuthorityKind, family: ApprovalBusinessLine, body: { requestKey: string; userIds: string[]; expectedConfigVersion: number; reason: string }) => call<unknown>('/v1/procurement/contracts/approval-authority/' + id(kind) + '/' + id(family), { method: 'PUT', body }),
-  auditLogs: (query: { limit?: number; offset?: number; action?: string; targetType?: string }) => {
+  auditLogs: (query: { limit?: number; offset?: number; action?: string; targetType?: string }, signal?: AbortSignal) => {
     const q = new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]));
-    return call<{ logs: AuditLogRow[]; total: number }>('/admin/audit-logs' + (q.size ? '?' + q : ''));
+    return call<{ logs: AuditLogRow[]; total: number }>('/admin/audit-logs' + (q.size ? '?' + q : ''), { signal });
   },
   /** 审计日志导出（audit:export）：服务端按同一筛选返回 CSV。 */
-  exportAuditLogs: async (query: { targetType?: string }) => {
+  exportAuditLogs: async (query: { targetType?: string }, signal?: AbortSignal) => {
     const q = new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]));
     const controller = new AbortController();
     let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, ORG_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
@@ -165,6 +170,7 @@ export const organizationApi = {
         headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale() },
       });
     } catch (error) {
+      if (signal?.aborted && !timedOut) throw error;
       if (timedOut || (error instanceof Error && error.name === 'AbortError')) {
         throw new Error('请求超时，审计日志导出失败，请检查网络后重试');
       }
@@ -174,14 +180,15 @@ export const organizationApi = {
       throw new Error(sanitizeOrgMessage(error instanceof Error ? error.message : '', 0));
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onExternalAbort);
     }
     if (response.status === 401) requestMistAuthRecheck();
     if (!response.ok) throw new Error(response.status === 403 ? '当前账号没有导出审计日志的权限' : '审计日志导出未完成，请重试');
     return response.blob();
   },
   // 人事（hr:read / hr:write）
-  personnel: () => call<{ personnel: OrgPerson[]; departments: OrgDepartment[]; jobs: OrgJob[]; positionNames: Record<string, string> }>('/hr/personnel'),
-  teams: () => call<{ teams: OrgTeam[] }>('/hr/teams'),
+  personnel: (signal?: AbortSignal) => call<{ personnel: OrgPerson[]; departments: OrgDepartment[]; jobs: OrgJob[]; positionNames: Record<string, string> }>('/hr/personnel', { signal }),
+  teams: (signal?: AbortSignal) => call<{ teams: OrgTeam[] }>('/hr/teams', { signal }),
   createDepartment: (body: { name: string; parentId: string; businessAttributes: BusinessAttribute[];headId?:string|null }) => call<{ department: OrgDepartment }>('/hr/departments', { method: 'POST', body }),
   updateDepartment: (departmentId: string, body: { name?: string; businessAttributes?: BusinessAttribute[];expectedUpdatedAt:string;headId?:string|null;expectedHeadId?:string|null }) => call<unknown>('/hr/departments/' + id(departmentId), { method: 'PATCH', body }),
   retireDepartment: (departmentId: string, targetDepartmentId?: string, expectedUpdatedAt?: string) => {
@@ -196,12 +203,12 @@ export const organizationApi = {
   memberCandidates: (teamId: string) => call<{ users: Array<{ id: string; displayName: string; email: string }> }>('/hr/teams/' + id(teamId) + '/member-candidates'),
   addMember: (teamId: string, userId: string) => call<unknown>('/hr/teams/' + id(teamId) + '/members', { method: 'POST', body: { userId } }),
   removeMember: (teamId: string, userId: string) => call<unknown>('/hr/teams/' + id(teamId) + '/members/' + id(userId), { method: 'DELETE' }),
-  profile: async (userId: string): Promise<EmployeeProfile | null> => {
-    try { return (await call<{ profile: EmployeeProfile }>('/hr/employees/' + id(userId))).profile; }
+  profile: async (userId: string, signal?: AbortSignal): Promise<EmployeeProfile | null> => {
+    try { return (await call<{ profile: EmployeeProfile }>('/hr/employees/' + id(userId), { signal })).profile; }
     catch (error) { if (error instanceof OrganizationRequestError && error.status === 404) return null; throw error; }
   },
-  employees: () => call<{ employees: EmployeeProfile[] }>('/hr/employees'),
-  employmentEvents: (userId: string) => call<{ events: EmploymentEvent[] }>('/hr/employment-events?userId=' + id(userId) + '&limit=50'),
+  employees: (signal?: AbortSignal) => call<{ employees: EmployeeProfile[] }>('/hr/employees', { signal }),
+  employmentEvents: (userId: string, signal?: AbortSignal) => call<{ events: EmploymentEvent[] }>('/hr/employment-events?userId=' + id(userId) + '&limit=50', { signal }),
   recordEvent: (body: { userId: string; type: string; effectiveDate: string; fromDeptId?: string | null; toDeptId?: string | null; fromPositionId?: string | null; toPositionId?: string | null; toRoleId?: string | null; reason?: string | null }) => call<{ event: EmploymentEvent; accountDisabled?: boolean; leftTeams?: number; jobChanged?: boolean }>('/hr/employment-events', { method: 'POST', body }),
   saveProfile: (userId: string, body: Partial<Pick<EmployeeProfile, 'hireDate' | 'regularDate' | 'contractType' | 'contractEnd' | 'phone' | 'emergencyContact' | 'workLocation' | 'notes'>>) => call<{ profile: EmployeeProfile }>('/hr/employees/' + id(userId), { method: 'PUT', body }),
 };

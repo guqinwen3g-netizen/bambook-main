@@ -151,7 +151,7 @@ it('shows unread audits as unavailable and retries the same query before present
   expect(host.textContent).not.toContain('没有审计记录');
   expect(host.textContent).not.toMatch(/共\s*0\s*条/);
   await act(async () => button('重试').click());
-  expect(api.auditLogs).toHaveBeenLastCalledWith({ limit: 50, offset: 0, targetType: '' });
+  expect(api.auditLogs).toHaveBeenLastCalledWith({ limit: 50, offset: 0, targetType: '' }, expect.any(AbortSignal));
   expect(host.textContent).toContain('没有审计记录');
   expect(host.textContent).toMatch(/共\s*0\s*条/);
 });
@@ -165,7 +165,7 @@ it('withholds counts and old rows after a filter fails, then restores that filte
   expect(host.textContent).not.toContain('department-one');
   expect(host.textContent).not.toMatch(/共\s*8\s*条/);
   await act(async () => button('重试').click());
-  expect(api.auditLogs).toHaveBeenLastCalledWith({ limit: 50, offset: 0, targetType: 'Department' });
+  expect(api.auditLogs).toHaveBeenLastCalledWith({ limit: 50, offset: 0, targetType: 'Department' }, expect.any(AbortSignal));
   expect(host.textContent).toContain('department-one');
   expect(host.textContent).toMatch(/共\s*1\s*条/);
 });

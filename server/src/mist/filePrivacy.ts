@@ -205,6 +205,64 @@ export function supplierBillFileIds(state: MistState): Set<string> {
     ]).filter(Boolean),
   );
 }
+const ARCHIVE_BANK_PARA_RE = /(?:收款账户|收款银行|银行账号|开户行|账号\s*\/\s*Account|Account\s*No\.?|SWIFT\s*\/\s*BIC|SWIFT|IBAN|Bank\s*Account|Beneficiary|Remit\s*to)/i;
+
+/** 含本公司明文收款账号或 SWIFT 的归档 PDF（客户对账单、贷项通知、带收款账户段落的 PI/SC/CI）：仅对 Agent 拒绝原件与同内容复传去重。 */
+export function companyBankArchivePdfFileIds(state: MistState): Set<string> {
+  const ids = new Set<string>();
+  const companyNos = new Set<string>();
+  const companySwifts = new Set<string>();
+  for (const acc of state.bankAccounts || []) {
+    const no = acc?.accountNo?.trim();
+    if (no && no.length >= 6) companyNos.add(no);
+  }
+  const profile = state.settings?.companyProfile;
+  if (profile?.bankAccount?.trim() && profile.bankAccount.trim().length >= 6) companyNos.add(profile.bankAccount.trim());
+  if (profile?.swift?.trim() && profile.swift.trim().length >= 6) companySwifts.add(profile.swift.trim());
+
+  const hasBankInParagraphs = (paragraphs?: Array<{ title?: unknown; text?: string }>) => {
+    if (!paragraphs?.length) return false;
+    for (const para of paragraphs) {
+      const txt = typeof para?.text === 'string' ? para.text : '';
+      const titleStr = typeof para?.title === 'string'
+        ? para.title
+        : para?.title && typeof para.title === 'object'
+          ? `${(para.title as { zh?: string; en?: string }).zh || ''} ${(para.title as { zh?: string; en?: string }).en || ''}`
+          : '';
+      const sample = `${titleStr}\n${txt}`;
+      if (ARCHIVE_BANK_PARA_RE.test(sample)) return true;
+      for (const no of companyNos) if (txt.includes(no)) return true;
+      for (const sw of companySwifts) if (txt.includes(sw)) return true;
+    }
+    return false;
+  };
+
+  for (const st of state.customerStatements || []) {
+    if (st?.fileId && st.snapshot?.sections?.some(sec => sec.remit?.length)) {
+      ids.add(st.fileId);
+    }
+  }
+  for (const c of state.platform?.credits || []) {
+    for (const v of c?.printVersions || []) {
+      if (v?.fileId && (v.snapshot?.issuer?.bankAccount || v.snapshot?.issuer?.swift)) {
+        ids.add(v.fileId);
+      }
+    }
+  }
+  const ordersWithDocs = state.orders as Array<(typeof state.orders)[number] & { documents?: Array<{ fileId?: string; snapshot?: { paragraphs?: Array<{ title?: unknown; text?: string }> } }> }> | undefined;
+  for (const o of ordersWithDocs || []) {
+    for (const doc of o?.documents || []) {
+      if (doc?.fileId && hasBankInParagraphs(doc.snapshot?.paragraphs)) ids.add(doc.fileId);
+    }
+  }
+  for (const d of state.fulfillment?.documents || []) {
+    for (const g of d?.generated || []) {
+      if (g?.fileId && hasBankInParagraphs(g.snapshot?.paragraphs)) ids.add(g.fileId);
+    }
+  }
+  return ids;
+}
+
 export function sensitiveOriginalFileIds(state: MistState): Set<string> {
   return new Set([
     ...taxOriginalFileIds(state),
@@ -217,6 +275,7 @@ export function sensitiveOriginalFileIds(state: MistState): Set<string> {
     ...quotationCostFileIds(state),
     ...garmentTrimNoticeFileIds(state),
     ...supplierArchiveFileIds(state),
+    ...companyBankArchivePdfFileIds(state),
     ...sharedMailAllSensitiveAttachmentFileIds(state),
     ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : []),
     ...(state.decisionSignatures || []).flatMap(sig => sig.fileId ? [sig.fileId] : []),
@@ -282,6 +341,9 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   const canProcurementPrice = hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
   if (!canReadBank || agent) {
     for (const fileId of supplierBankPaymentFileIds(state)) denied.add(fileId);
+  }
+  if (agent) {
+    for (const fileId of companyBankArchivePdfFileIds(state)) denied.add(fileId);
   }
   const canReadPaymentRequestFiles = !agent && (
     canReadBank
