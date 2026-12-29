@@ -2847,6 +2847,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const reviewerIds = [...new Set(config?.userIds || [])].filter(id => id !== ctx.actorId);
             if (!config?.userIds?.length) return fail('尚未配置当前业务的供应商承诺审批人', 'PRECONDITION');
             if (!reviewerIds.length) return fail('合同变更须由申请人以外的供应商承诺审批人审批，请先增设一名审批人', 'PRECONDITION');
+            if ((purchase.amendments?.length || 0) >= 200) fail('单份采购合同变更记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             const amendment: FulfillmentPurchaseAmendment = { id: ctx.id(), from, to, reason: text(p.reason, '变更原因', true, 1000), evidence: text(p.evidence, '供应商同意依据', true, 2000), fileIds: files(root, p.fileIds ?? []), state: 'pending', requesterId: ctx.actorId, requester: ctx.actorName, submittedAt: ctx.now, reviewerIds, configVersions: { [key]: config.version } };
             (purchase.amendments ||= []).push(amendment);
             audit(root, ctx, 'procurement', purchase.id, `提交合同变更：${purchaseAmendmentText(purchase, amendment)}；${amendment.reason}`);
@@ -3144,6 +3145,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (supplierHeld) fail(supplierHeld);
                 const currencyProblem = procurementCurrencyProblem(supplierRecord, purchase.currency);
                 if (currencyProblem) fail(currencyProblem);
+                if ((purchase.revisionHistory?.length || 0) >= 200) fail('单份采购合同提交审批记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             }
             const label = members.length > 1 ? `合并采购单 ${primary.groupCode || primary.code}（${members.length} 项）已提交审批` : '采购承诺已提交审批';
             for (const purchase of members) {

@@ -4,6 +4,8 @@ import {Banner,Button,Card,CardHeader,Checkbox,DataTable,Dialog,Drawer,EmptyStat
 import type {MistDev,MistState} from '../../../../server/src/shared/mistWorkspace';
 import {developmentReferenceLoanRemaining,type DevelopmentReferenceAccess,type DevelopmentReferenceCommand} from '../../../../server/src/shared/mistDevelopmentSampleReferences';
 import {fulfillmentPositions,type IncomingDelivery} from '../../../../server/src/shared/mistFulfillment';
+import {relationHoldReason} from '../../../../server/src/shared/mistRelationHold';
+import {productionSupplierUnavailableReason} from '../../../../server/src/shared/mistSupplierStatus';
 import {stableJson} from '../../../../server/src/shared/stableJson';
 import {useMistWorkspace} from '../runtime/workspace';
 import {useOptionalMistSession} from '../runtime/auth';
@@ -75,7 +77,7 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
  };
  const closeDialog=()=>{if(dirtyRef.current)unsavedReleaseRef.current();setInitialSnapshot(null);setMode(null);setFailure('');};
  const requestClose=()=>{if(busy||inFlightEpochRef.current===scopeEpochRef.current)return;unsaved.guard(closeDialog);};
- const source=basis?.state||state,sourceDev=source.devs.find(d=>d.id===dev.id)||dev,sourceRefs=sourceDev.sampleReferences||[],available=source.fulfillment.samples.filter(s=>basis?.access.writableSampleIds.includes(s.id)),tasks=source.versions.filter(v=>v.devId===dev.id&&v.task&&!v.minor&&!v.taskEnd&&!v.archivedAt&&(!v.qcDecision||v.qcDecision.kind==='rework')&&source.market.suppliers.some(s=>s.id===v.factoryId));
+ const source=basis?.state||state,sourceDev=source.devs.find(d=>d.id===dev.id)||dev,sourceRefs=sourceDev.sampleReferences||[],available=source.fulfillment.samples.filter(s=>basis?.access.writableSampleIds.includes(s.id)),day=today(),tasks=source.versions.filter(v=>{if(!(v.devId===dev.id&&v.task&&!v.minor&&!v.taskEnd&&!v.archivedAt&&(!v.qcDecision||v.qcDecision.kind==='rework')))return false;const supplier=source.market.suppliers.find(s=>s.id===v.factoryId);return Boolean(supplier&&!productionSupplierUnavailableReason(supplier,day)&&!relationHoldReason(source,{supplierId:supplier.id}));});
  const command:DevelopmentReferenceCommand|null=mode==='add'?{type:'development.reference.add',payload:{devId:dev.id,sampleId:form.sampleId,purpose:form.purpose,fileIds:form.fileIds}}:mode==='remove'?{type:'development.reference.remove',payload:{devId:dev.id,referenceId:form.sampleId,reason:form.reason}}:mode==='dispatch'?{type:'development.reference.dispatch',payload:{devId:dev.id,taskVersionId:form.taskId,items:form.items.map(i=>({referenceId:i.id,quantity:Number(i.quantity),sourceLocation:i.location})),sentAt:form.date,...(form.expected?{expectedReturn:form.expected}:{}),delivery:form.delivery,postage:{amount:Number(form.amount),currency:form.currency,zeroReason:form.zeroReason},note:form.note}}:mode==='return'?{type:'development.reference.return',payload:{devId:dev.id,dispatchId:form.dispatchId,items:form.items.filter(i=>i.quantity.trim()).map(i=>({loanId:i.id,quantity:Number(i.quantity),location:i.location})),receivedAt:form.date,delivery:form.delivery,note:form.note}}:null;
  const changed=!!(command&&basis&&developmentReferenceSourceFingerprint(command,basis.state,basis.access)!==developmentReferenceSourceFingerprint(command,state,access)),ownPending=!!command&&w.pending?.kind==='command'&&w.pending.command?.type===command.type&&(w.pending.command.payload as {devId?:string})?.devId===dev.id;
  const finish=async(recover=false)=>{

@@ -5,6 +5,8 @@ import type {MistDev,MistState} from '../../../../server/src/shared/mistWorkspac
 import {developmentDomain,sampleUnitsFor} from '../../../../server/src/shared/mistDevelopmentDomain';
 import {developmentIncomingSamples,developmentIncomingDispatches,developmentIncomingReadKeys,type DevelopmentIncomingCommand,type DevelopmentIncomingAccess} from '../../../../server/src/shared/mistDevelopmentIncoming';
 import {fulfillmentPositions,sampleLoanRemaining,type FulfillmentSample,type IncomingDelivery} from '../../../../server/src/shared/mistFulfillment';
+import {relationHoldReason} from '../../../../server/src/shared/mistRelationHold';
+import {productionSupplierUnavailableReason} from '../../../../server/src/shared/mistSupplierStatus';
 import {stableJson} from '../../../../server/src/shared/stableJson';
 import {useMistWorkspace} from '../runtime/workspace';
 import {useOptionalMistSession} from '../runtime/auth';
@@ -80,8 +82,8 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
  };
  const closeDialog=()=>{if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);setFailure('');};
  const requestClose=()=>{if(busy||inFlightEpochRef.current===scopeEpochRef.current)return;unsaved.guard(closeDialog);};
- const source=basis?.state||state,sourceRecords=developmentIncomingSamples(source,dev.id);
- const tasks=source.versions.filter(v=>v.devId===dev.id&&v.task&&!v.minor&&!v.archivedAt&&!v.taskEnd&&(!v.qcDecision||v.qcDecision.kind==='rework'));
+ const source=basis?.state||state,sourceRecords=developmentIncomingSamples(source,dev.id),day=today();
+ const tasks=source.versions.filter(v=>{if(!(v.devId===dev.id&&v.task&&!v.minor&&!v.archivedAt&&!v.taskEnd&&(!v.qcDecision||v.qcDecision.kind==='rework')))return false;const supplier=source.market.suppliers.find(s=>s.id===v.factoryId);return Boolean(supplier&&!productionSupplierUnavailableReason(supplier,day)&&!relationHoldReason(source,{supplierId:supplier.id}));});
  const command:DevelopmentIncomingCommand|null=mode==='receive'?{type:'development.incoming.receive',payload:{devId:dev.id,receivedAt:receipt.date,name:receipt.name,form:receipt.form,quantity:Number(receipt.quantity),unit:receipt.unit,size:receipt.size,color:receipt.color,location:receipt.location,contact:receipt.contact,fileIds:[],note:receipt.note}}:mode==='dispatch'?{type:'development.incoming.dispatch',payload:{devId:dev.id,taskVersionId:parcel.taskId,items:parcel.items.map(item=>({sampleId:item.id,quantity:Number(item.quantity),sourceLocation:item.location})),sentAt:parcel.date,returnExpected:parcel.returnExpected,...(parcel.expectedReturn?{expectedReturn:parcel.expectedReturn}:{}),delivery:parcel.delivery,postage:{amount:Number(parcel.amount),currency:parcel.currency,zeroReason:parcel.zeroReason},note:parcel.note}}:mode==='return'?{type:'development.incoming.return',payload:{devId:dev.id,dispatchId:parcel.dispatchId,items:parcel.items.filter(item=>item.quantity.trim()).map(item=>({loanId:item.id,quantity:Number(item.quantity),location:item.location})),receivedAt:parcel.date,delivery:parcel.delivery,note:parcel.note}}:null;
  const changed=!!(command&&basis&&incomingSourceChanged(basis.state,state,command));
  const submit=async()=>{

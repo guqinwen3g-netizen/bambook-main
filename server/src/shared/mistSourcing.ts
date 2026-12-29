@@ -238,7 +238,8 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
     }
     case 'rfq.cancel': {
       const r = find(root, p.id); open(r);
-      r.state = 'cancelled'; r.cancelled = { reason: text(p.reason, '取消原因', true, 2000), at: c.now, actor: c.actorName };
+      const reason = text(p.reason, '取消原因', true, 2000);
+      r.state = 'cancelled'; r.cancelled = { reason, at: c.now, actor: c.actorName };
       event(root, c, r, `取消询价：${r.cancelled.reason}`);
       return { id: r.id };
     }

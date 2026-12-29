@@ -78,9 +78,10 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     const effective = resolveEffectiveReviewers(row.reviewerIds || [], reviewersFor(root, task, { ...context, actorId: row.requesterId }), { excludedIds: [row.requesterId] });
     if (context.actorId === row.requesterId || !effective.reviewerIds.includes(context.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
     if (!['approved', 'rejected'].includes(command.payload.decision)) fail('请选择审批结论');
+    const note = text(command.payload.note, '审批意见');
     if (effective.fallbackActive && !(row.reviewerIds || []).includes(context.actorId!)) row.reviewerIds = [...(row.reviewerIds || []), context.actorId!];
     row.status = command.payload.decision;
-    row.decision = { actorId: context.actorId!, actor: context.actorName, at: context.now, decision: command.payload.decision, note: text(command.payload.note, '审批意见') };
+    row.decision = { actorId: context.actorId!, actor: context.actorName, at: context.now, decision: command.payload.decision, note };
     // An approved concession lets production continue with the accepted defect; a rejection keeps the gate shut.
     if (row.status === 'approved') {
       task.state = 'reported';
@@ -119,13 +120,14 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
   if (!chargeback && existing && existing.kind !== 'chargeback' && existing.status !== 'rejected') fail(`本次不通过已选择${QC_DISPOSITION_LABEL[existing.kind]}`, 'CONFLICT');
   const fileIds = Array.isArray(p.fileIds) ? [...new Set(p.fileIds)] : [];
   if (fileIds.length > 50 || fileIds.some(id => typeof id !== 'string' || !root.files.some(file => file.id === id))) fail('附件不存在或不属于当前公司');
+  if ((task.dispositions?.length || 0) >= 200) fail('本 QC 任务不合格处置记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
   const row: QcDisposition = { id: context.id(), kind: p.kind, reportId: report!.id, note: text(p.note, '处置说明'), fileIds, requesterId: context.actorId!, requester: context.actorName, at: context.now, status: 'open' };
+  let reworkDue: string | undefined;
   if (p.kind === 'rework') {
     row.factory = text(p.factory || task.factory, '返工工厂', 200);
     row.due = day(p.due, '返工完成日');
     if (row.due < platformBusinessDate(context.now)) fail('返工完成日不能早于今天');
-    // The task stays blocked until QC files a passing re-inspection; the factory and deadline are scheduled on it.
-    task.due = row.due;
+    reworkDue = row.due;
   } else if (p.kind === 'concession') {
     row.scope = text(p.scope, '让步范围', 1000);
     row.customerEvidence = text(p.customerEvidence, '客户书面同意依据', 1000);
@@ -155,7 +157,7 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     }
     row.purchaseId = purchase!.id; row.purchaseCode = purchase!.code; row.amount = amount; row.currency = purchase!.currency;
   }
-  if ((task.dispositions?.length || 0) >= 200) fail('本 QC 任务不合格处置记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
+  if (reworkDue) task.due = reworkDue;
   (task.dispositions ||= []).push(row);
   const label = QC_DISPOSITION_LABEL[p.kind];
   root.events.unshift({ id: context.id(), entityType: 'qc', entityId: task.id, actor: context.actorName, at: context.now,

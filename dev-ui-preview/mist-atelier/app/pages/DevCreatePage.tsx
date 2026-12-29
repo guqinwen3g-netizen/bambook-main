@@ -333,6 +333,7 @@ export function DevCreatePage(){
   const canAddFactory=!!session?.hasPermission('suppliers:write');
   const writeLocked=!canWrite||busy||saving||hasPending;
   const customerName=state?.customers.find(c=>c.id===f.customer)?.name||f.customer;
+  const customerArchived=developmentInitiator(f)==='customer'&&Boolean(state&&f.customer&&(state.market?.relations||[]).some(r=>r.customerId===f.customer&&r.status==='archived'));
   const canReturnToCustomer=Boolean(!sourceProduct&&!productRoute&&route.customerId&&canOpenCrm);
   const backToSource=()=>sourceProduct&&canOpenProducts?go('products',sourceProduct.id,{detail:'full'}):productRoute&&canOpenProducts?go('products'):route.customerId&&canOpenCrm?go('crm',route.customerId,{customerId:route.customerId}):go('development',undefined,{section:domain});
   const continueEditing=()=>{cancelPendingNavigation();setLeave(false);};
@@ -342,6 +343,7 @@ export function DevCreatePage(){
     if(!canWriteRef.current||!state||busyRef.current||saving||hasPending){if(!state||!canWriteRef.current)dismissLeave();return false;}
     if(sourceBlocked){setMessage('来源产品档案不可用');dismissLeave();return false;}
     if(developmentInitiator(f)==='customer'&&!state.customers.some(c=>c.id===f.customer)){setStep('basic');setTouched(true);setMessage('请重新选择准确客户');dismissLeave();return false;}
+    if(submit&&customerArchived){setStep('basic');setTouched(true);setMessage('客户已停用，不能创建开发案');dismissLeave();return false;}
     if(submit&&factories.some(factory=>factory.unavailable&&selectedFactoryIds.includes(factory.id))){setStep('plan');setMessage('已停用工厂不能用于本次开发，请选择其他工厂');dismissLeave();return false;}
     if(!submit&&Object.keys(developmentFormErrors(f,'basic')).length){setStep('basic');setTouched(true);dismissLeave();return false;}
     if(submit){const invalid=firstInvalidDevelopmentStep(f);if(invalid){setStep(invalid);setTouched(true);dismissLeave();return false;}}

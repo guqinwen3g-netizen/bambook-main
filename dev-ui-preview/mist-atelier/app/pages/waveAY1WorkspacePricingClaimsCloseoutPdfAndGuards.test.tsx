@@ -305,7 +305,7 @@ describe('Wave AY1 frontend recovery, masking, dialog locks, PDF/AI timeouts, pr
     expect(viteCfg).toContain('inlineDynamicImports: true');
 
     const orderDetail = fs.readFileSync(path.resolve('dev-ui-preview/mist-atelier/app/pages/OrderDetailPage.tsx'), 'utf8');
-    expect(orderDetail).toContain("const hideTrialProfit=!canViewProfit||Boolean(trial.profitMasked)");
+    expect(orderDetail).toContain("const hideTrialSensitive=!canViewProfit||!canReadFabricCost||Boolean(trial.profitMasked)||Boolean(trial.costMasked);");
     expect(orderDetail).toContain("typeof trial.refundRate!=='number'||typeof trial.exchangeRate!=='number'");
     expect(orderDetail).toContain("typeof trial.commissionRate!=='number'");
 

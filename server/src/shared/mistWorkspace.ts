@@ -1258,8 +1258,10 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(!version.qc)throw new MistCommandError('PRECONDITION','本版尚未完成 QC 评审，QC 通过或有保留通过后才能记录需求方确认');
       if(version.qc.result==='reject')throw new MistCommandError('PRECONDITION','本版最新 QC 不通过，不能记录需求方确认；请选择整改复检、重新打样或放弃本版');
       if(!['approved','needs_adjustment','rejected'].includes(p.result))throw new MistCommandError('VALIDATION','确认结论无效');
+      if(version.confirmations.length>=100)throw new MistCommandError('LIMIT_EXCEEDED','单个开发版本需求方确认记录已达上限（最多 100 条）');
       const confirmed=confirmationSamples(state,dev,version,p.sampleIds);
-      version.confirmations.push({id:context.id(),result:p.result,confirmer:text(p.confirmer,'实际确认人',true,120),organization:text(p.organization,'所属组织',false,240),confirmedAt:instant(p.confirmedAt,context),basis:text(p.basis,'确认依据'),originalText:text(p.originalText,'需求方原文',false),recordedAt:context.now,recordedBy:context.actorName,...(confirmed?{samples:confirmed}:{})});
+      const confirmation:MistConfirmation={id:context.id(),result:p.result,confirmer:text(p.confirmer,'实际确认人',true,120),organization:text(p.organization,'所属组织',false,240),confirmedAt:instant(p.confirmedAt,context),basis:text(p.basis,'确认依据'),originalText:text(p.originalText,'需求方原文',false),recordedAt:context.now,recordedBy:context.actorName,...(confirmed?{samples:confirmed}:{})};
+      version.confirmations.push(confirmation);
       delete version.confirmationDraft;updateDev(state,dev,context);
       event(state,context,'development',dev.id,'记录 '+version.label+' 需求方确认'+(confirmed?'（'+confirmed.map(s=>s.form+' '+s.code).join('、')+'）':''),{view:'development/detail',id:dev.id,versionId:version.id},'general',notificationOwners(state,'development',dev.id));result={devId:dev.id,versionId:version.id};break;
     }
@@ -1630,14 +1632,16 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         const supBlocked=supplierUnavailableReason(sup,supplierBusinessDay(context.now))||relationHoldReason(state,{supplierId:sup.id});
         if(supBlocked)throw new MistCommandError('PRECONDITION',canSeeSuppliers?`所选候选供应商「${sup.name}」不可用（${supBlocked}）`:`所选候选供应商不可用（${supBlocked}）`);
       }
-      f.confirmed=!!p.approved;if(p.approved&&p.candidateId)f.chosenCandidateId=p.candidateId;f.state=p.approved?'已结案':'待补充';f.tone=p.approved?'ok':'warn';f.sub=text(p.note,'确认意见',!p.approved);
+      const sub=text(p.note,'确认意见',!p.approved);
+      f.confirmed=!!p.approved;if(p.approved&&p.candidateId)f.chosenCandidateId=p.candidateId;f.state=p.approved?'已结案':'待补充';f.tone=p.approved?'ok':'warn';f.sub=sub;
       const chosen=f.candidates?.find(c=>c.id===f.chosenCandidateId);
       event(state,context,'fabric',f.id,p.approved?'确认寻样答复'+(chosen?(canSeeSuppliers?`：采用 ${chosen.supplier} ${chosen.article}`:`：采用 ${chosen.article}`):''):'退回补充寻样');result={id:f.id};break;
     }
     case 'fabric.update': {
       // ord9：未结案的寻样可改需求、日期与负责人。
       const f=find(state.fabrics,p.id,'寻样任务');if(f.cancelled||f.confirmed)throw new MistCommandError('PRECONDITION','寻样已结案或已取消，不能修改');
-      const o=resolveMember(context,p.ownerId,'寻样负责人');f.name=text(p.name,'面料');f.request=text(p.request,'需求');f.owner=o.name;f.ownerId=o.id;f.due=date(p.due);
+      const o=resolveMember(context,p.ownerId,'寻样负责人'),nextName=text(p.name,'面料'),nextRequest=text(p.request,'需求'),nextDue=date(p.due);
+      f.name=nextName;f.request=nextRequest;f.owner=o.name;f.ownerId=o.id;f.due=nextDue;
       event(state,context,'fabric',f.id,'修改寻样需求');result={id:f.id};break;
     }
     case 'fabric.cancel': {
@@ -1671,7 +1675,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(to<0)throw new MistCommandError('VALIDATION','目标工序无效');
       assertProductionTransition(state,job,p.col,job.pct,context);
       if(p.col==='done'&&job.pct<100)throw new MistCommandError('PRECONDITION','完成进度达到100%并完成尾期QC后才能待出运');
-      job.col=p.col;const moveNote=text(p.note||'','工序备注',false,1000);
+      const moveNote=text(p.note||'','工序备注',false,1000);
+      job.col=p.col;
       const isFabric=state.orders.find(o=>o.id===job.orderId)?.type==='fabric';
       const stageLabels=isFabric?({cut:'坯布',sew:'染整',finish:'后整理',qc:'尾检',done:'已完成'} as const):({cut:'裁剪',sew:'车缝',finish:'整烫包装',qc:'尾期 QC',done:'已完成'} as const);
       event(state,context,'production',job.id,'更新工序为 '+stageLabels[p.col as MistProduction['col']]+(moveNote?'：'+moveNote:''),{view:'production-board',id:job.id,productionId:job.id},'general',notificationOwners(state,'production',job.id));result={id:job.id,orderId:job.orderId};break;
@@ -1680,9 +1685,12 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const job=find(state.productions,p.id,'生产单'),pct=positive(p.pct,'进度',true);if(job.closed)throw new MistCommandError('PRECONDITION',`生产单 ${job.code} 已随合同取消关闭`);if(pct>100)throw new MistCommandError('VALIDATION','进度不得超过100%');
       const note=text(p.note||'','跟进记录',false,4000);
       assertProductionTransition(state,job,job.col,pct,context);
-      job.pct=pct;if(p.risk!==undefined)job.risk=text(p.risk,'风险说明',false);
-      if(p.due!==undefined)job.due=date(p.due);if(p.startDate!==undefined&&p.startDate)job.startDate=date(p.startDate);
-      if(job.startDate&&job.startDate>job.due)throw new MistCommandError('VALIDATION','开始日期不得晚于交期');
+      const nextRisk=p.risk!==undefined?text(p.risk,'风险说明',false):job.risk;
+      const nextDue=p.due!==undefined?date(p.due):job.due;
+      const nextStartDate=p.startDate!==undefined&&p.startDate?date(p.startDate):job.startDate;
+      if(nextStartDate&&nextStartDate>nextDue)throw new MistCommandError('VALIDATION','开始日期不得晚于交期');
+      job.pct=pct;if(p.risk!==undefined)job.risk=nextRisk;
+      if(p.due!==undefined)job.due=nextDue;if(p.startDate!==undefined&&p.startDate)job.startDate=nextStartDate;
       // ord40：生产交期晚于订单交期时，提醒订单负责人发起订单交期变更并告知客户。
       {const order=state.orders.find(o=>o.id===job.orderId),kind=`production-late:${job.id}`;if(order&&job.due>order.due){state.tasks=state.tasks.filter(t=>!(t.kind===kind&&!t.done));state.tasks.unshift({id:context.id(),title:`生产 ${job.code} 交期 ${job.due} 晚于订单 ${order.code} 交期 ${order.due}，请发起订单交期变更`,due:order.due,done:false,kind,target:{view:'orders/detail',id:order.id,orderLineId:job.lineId},assigneeIds:mistOrderOwnerIds(state,order.id)});}else state.tasks.filter(t=>t.kind===kind&&!t.done).forEach(t=>t.done=true);}
       event(state,context,'production',job.id,'更新生产进度 '+pct+'%',{view:'production-board',id:job.id},'general',notificationOwners(state,'production',job.id));if(note)event(state,context,'production',job.id,'生产跟进：'+note,{view:'production-board',id:job.id},'general',notificationOwners(state,'production',job.id));result={id:job.id,orderId:job.orderId};break;
@@ -1699,6 +1707,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(accepted<platformBusinessDate(shipment.delivered.at)||accepted>platformBusinessDate(context.now))throw new MistCommandError('VALIDATION','客户验收日须为签收后已发生的实际日期');
       const due=dueAfterAcceptance(accepted,i.receivableDueCondition.days);if(!due)throw new MistCommandError('VALIDATION','验收账期期限无效');
       if(i.dueConfirmation?.acceptanceDate===accepted&&i.dueConfirmation.basis===basis)throw new MistCommandError('VALIDATION','账期核对内容未变化');
+      if(i.dueConfirmation&&(i.dueHistory?.length||0)>=200)throw new MistCommandError('LIMIT_EXCEEDED','单张应收账期核对历史已达上限（最多 200 条）');
       if(i.dueConfirmation)(i.dueHistory||=[]).push({...structuredClone(i.dueConfirmation),replacedAt:context.now,replacedBy:context.actorName,...(context.actorId?{replacedById:context.actorId}:{}),replacementReason:reason});
       i.due=due;i.dueConfirmation={acceptanceDate:accepted,basis,due,shipmentId:shipment.id,sourceDocumentId:document.id,deliveryAt:shipment.delivered.at,at:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{}),...(reason?{reason}:{})};
       event(state,context,'invoice',i.id,'核对客户验收账期，到期 '+due,{view:'invoices',id:i.id},'general',notificationOwners(state,'invoice',i.id));result={id:i.id};break;
@@ -2178,6 +2187,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const beforeSettings=JSON.stringify(state.settings);
       const patch=p;
       let bankAudit:{fields:string[];reason:string}|null=null;
+      let nextCompanyProfile:MistCompanyProfile|undefined;
       if(patch.companyProfile!==undefined){
         const input=patch.companyProfile;if(!input||typeof input!=='object'||Array.isArray(input))throw new MistCommandError('VALIDATION','公司资料格式无效');
         const fields=['legalName','englishName','address','englishAddress','registeredAddress','registeredEnglishAddress','phone','email','taxId','customsCode','bankName','bankAddress','bankAccount','swift','defaultCurrency'] as const;
@@ -2196,16 +2206,15 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         }else if(patch.bankChangeReason!==undefined){
           text(patch.bankChangeReason,'bankChangeReason',false,500);
         }
-        state.settings.companyProfile=value;
+        nextCompanyProfile=value;
       }else if(patch.bankChangeReason!==undefined){
         text(patch.bankChangeReason,'bankChangeReason',false,500);
       }
       if(patch.theme!==undefined&&!['light','dark','system'].includes(patch.theme))throw new MistCommandError('VALIDATION','主题无效');
       if(patch.density!==undefined&&!['compact','default','comfy'].includes(patch.density))throw new MistCommandError('VALIDATION','密度无效');
-      for(const key of ['workspaceName','profileName','profileEmail','locale'] as const)if(patch[key]!==undefined)state.settings[key]=text(patch[key],key,false,240);
-      if(patch.theme!==undefined)state.settings.theme=patch.theme;if(patch.density!==undefined)state.settings.density=patch.density;
-      if(patch.reducedMotion!==undefined)state.settings.reducedMotion=!!patch.reducedMotion;
-      if(patch.notifications)for(const key of ['qc','shipping','suggestions','digest'] as const)if(patch.notifications[key]!==undefined)state.settings.notifications[key]=!!patch.notifications[key];
+      const nextTextFields:Partial<Pick<MistSettings,'workspaceName'|'profileName'|'profileEmail'|'locale'>>={};
+      for(const key of ['workspaceName','profileName','profileEmail','locale'] as const)if(patch[key]!==undefined)nextTextFields[key]=text(patch[key],key,false,240);
+      let nextOnboarding:MistOnboardingSettings|undefined;
       if(patch.onboarding!==undefined){
         const input=patch.onboarding;
         if(!input||typeof input!=='object'||Array.isArray(input))throw new MistCommandError('VALIDATION','开户清单设置格式无效');
@@ -2220,8 +2229,14 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
             touched=true;
           }
         }
-        if(touched)state.settings.onboarding=next;
+        if(touched)nextOnboarding=next;
       }
+      if(nextCompanyProfile!==undefined)state.settings.companyProfile=nextCompanyProfile;
+      for(const key of ['workspaceName','profileName','profileEmail','locale'] as const)if(nextTextFields[key]!==undefined)state.settings[key]=nextTextFields[key]!;
+      if(patch.theme!==undefined)state.settings.theme=patch.theme;if(patch.density!==undefined)state.settings.density=patch.density;
+      if(patch.reducedMotion!==undefined)state.settings.reducedMotion=!!patch.reducedMotion;
+      if(patch.notifications)for(const key of ['qc','shipping','suggestions','digest'] as const)if(patch.notifications[key]!==undefined)state.settings.notifications[key]=!!patch.notifications[key];
+      if(nextOnboarding!==undefined)state.settings.onboarding=nextOnboarding;
       if(beforeSettings!==JSON.stringify(state.settings)){
         const names:Record<string,string>={companyProfile:'公司资料',workspaceName:'公司显示名称',profileName:'显示姓名',profileEmail:'显示邮箱',locale:'语言偏好',theme:'主题',density:'列表密度',reducedMotion:'动效',notifications:'通知偏好',onboarding:'开户清单确认'};
         const changed=Object.keys(patch).filter(key=>names[key]).map(key=>names[key]);

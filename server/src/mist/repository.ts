@@ -1010,17 +1010,23 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     const paymentIds = new Set<string>();
     const planIds = new Set<string>();
     const purchaseIds = new Set<string>();
+    const billIds = new Set<string>();
+    const settlementIds = new Set<string>();
     if (typeof p.supplierPaymentId === 'string' && p.supplierPaymentId) {
       paymentIds.add(p.supplierPaymentId);
       const pay = (state.payables?.payments || []).find(x => x.id === p.supplierPaymentId);
       if (pay?.purchaseId) purchaseIds.add(pay.purchaseId);
+      for (const a of state.payables?.allocations || []) {
+        if (a.supplierPaymentId === p.supplierPaymentId && a.billId) billIds.add(a.billId);
+      }
     }
     if (typeof p.planId === 'string' && p.planId) {
       planIds.add(p.planId);
       const plan = (state.payables?.plans || []).find(x => x.id === p.planId);
       if (plan?.purchaseId) purchaseIds.add(plan.purchaseId);
     }
-    return payableLedgerReadKeys(state, { paymentIds, planIds, purchaseIds });
+    expandConnectedPayableRefs(state, { billIds, purchaseIds, settlementIds });
+    return payableLedgerReadKeys(state, { paymentIds, planIds, billIds, purchaseIds, settlementIds });
   }
   if (command.type === 'payable.deduction.register') {
     const billIds = new Set<string>();
@@ -1127,7 +1133,13 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     return keys;
   }
   if (command.type === 'finance.account.close') {
-    return bankAccountLedgerReadKeys(state, p.id, true);
+    return [
+      ['k:periodCloses'],
+      ['k:receipts'],
+      ['k:payments'],
+      ['k:fxRecords'],
+      ...bankAccountLedgerReadKeys(state, p.id, true),
+    ];
   }
   if (command.type === 'platform.credit.refund') {
     const cid = typeof p.creditId === 'string' ? p.creditId : '';
@@ -1570,7 +1582,12 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   if (command.type === 'finance.allocation.reverse') {
     const aid = typeof p.allocationId === 'string' ? p.allocationId : '';
     const alloc = (state.allocations || []).find(a => a.id === aid);
-    const keys: string[][] = [...receiptUsageReadKeys(state, alloc?.receiptId)];
+    const receipt = alloc?.receiptId ? (state.receipts || []).find(r => r.id === alloc.receiptId) : undefined;
+    const keys: string[][] = [
+      ['k:periodCloses'],
+      ...receiptUsageReadKeys(state, alloc?.receiptId),
+      ...bankAccountLedgerReadKeys(state, receipt?.accountId),
+    ];
     if (alloc?.invoiceId) {
       keys.push(['k:invoices', 'i:' + alloc.invoiceId]);
       for (const a of state.allocations || []) if (a.invoiceId === alloc.invoiceId) keys.push(['k:allocations', 'i:' + a.id]);
@@ -3957,11 +3974,12 @@ export function shipmentReadKeys(state:MistState,command:MistCommand|undefined):
   ];
 }
 /** A report's write set cannot prove that its inspected physical source stayed unchanged. */
-function qcReportReadKeys(state:MistState,command:MistCommand|undefined):string[][]{
+export function qcReportReadKeys(state:MistState,command:MistCommand|undefined):string[][]{
   if(command?.type!=='fulfillment.qc.report')return[];
   const task=state.fulfillment.qcTasks.find(row=>row.id===command.payload.id);if(!task)return[];
   const keys=[['k:fulfillment','k:qcTasks','i:'+task.id]];
-  if(task.sampleId)keys.push(['k:fulfillment','k:samples','i:'+task.sampleId]);
+  const sampleIds=new Set<string>();
+  if(task.sampleId){keys.push(['k:fulfillment','k:samples','i:'+task.sampleId]);sampleIds.add(task.sampleId);}
   const src=task.source as Record<string,any>|undefined;
   if(src?.kind==='version'){
     if(src.devId){
@@ -3973,19 +3991,30 @@ function qcReportReadKeys(state:MistState,command:MistCommand|undefined):string[
     if(src.orderId)keys.push(['k:orders','i:'+src.orderId]);
     if(src.lineId)keys.push(['k:orderLines','i:'+src.lineId]);
     if(src.productionId)keys.push(['k:productions','i:'+src.productionId],['k:fulfillment','k:productionFacts','i:'+src.productionId]);
-    if(src.sampleId)keys.push(['k:fulfillment','k:samples','i:'+src.sampleId]);
+    if(src.sampleId){keys.push(['k:fulfillment','k:samples','i:'+src.sampleId]);sampleIds.add(src.sampleId);}
   }else if(src?.kind==='purchase'){
     if(src.purchaseId)keys.push(['k:fulfillment','k:purchases','i:'+src.purchaseId]);
     if(src.orderId)keys.push(['k:orders','i:'+src.orderId]);
     if(src.lineId)keys.push(['k:orderLines','i:'+src.lineId]);
   }else if(src?.kind==='sample'&&src.sampleId){
     keys.push(['k:fulfillment','k:samples','i:'+src.sampleId]);
+    sampleIds.add(src.sampleId);
+  }
+  for(const sid of sampleIds){
+    const sample=(state.fulfillment.samples||[]).find(s=>s.id===sid);
+    if(sample?.shipmentId)keys.push(['k:fulfillment','k:shipments','i:'+sample.shipmentId]);
   }
   if(task.incoming?.stockId)keys.push(['k:fulfillment','k:stock','i:'+task.incoming.stockId]);
   if(task.incoming?.receiptId){
     keys.push(['k:fulfillment','k:receipts','i:'+task.incoming.receiptId]);
     const incRec=(state.fulfillment.receipts||[]).find(r=>r.id===task.incoming!.receiptId);
     if(incRec?.purchaseId)keys.push(['k:fulfillment','k:purchases','i:'+incRec.purchaseId]);
+  }
+  if(task.quarantine?.returnId)keys.push(['k:fulfillment','k:stockMovements','i:'+task.quarantine.returnId]);
+  if(task.quarantine?.stockId)keys.push(['k:fulfillment','k:stock','i:'+task.quarantine.stockId]);
+  const payloadFileIds=(command.payload as {fileIds?:unknown}).fileIds;
+  if(Array.isArray(payloadFileIds)){
+    for(const fid of payloadFileIds)if(typeof fid==='string'&&fid)keys.push(['k:files','i:'+fid]);
   }
   return keys;
 }

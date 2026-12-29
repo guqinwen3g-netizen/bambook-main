@@ -42,6 +42,8 @@ function leadInput(
   parentId: string,
   r?: MarketLead,
 ): ModuleEditorSpec {
+  const archivedCustomerIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
+  const selectableCustomers = (w.state?.customers || []).filter(c => c.id === r?.customerId || !archivedCustomerIds.has(c.id));
   return {
     title: r ? '编辑线索' : '录入线索',
     initialValues: r ? marketFormValues(r) : { name: '', company: '', email: '', phone: '', demand: '', customerId: '', followUpDate: '', estimatedValue: '0', currency: preferredMarketCurrency(w.state, (source === 'show' ? w.market.shows : w.market.campaigns).find(parent => parent.id === parentId)?.currency), note: '' },
@@ -51,7 +53,7 @@ function leadInput(
       marketField('email', '邮箱'),
       marketField('phone', '电话'),
       marketField('demand', '采购需求', { type: 'textarea', required: true }),
-      marketField('customerId', '关联现有客户', { type: 'select', options: [{ value: '', label: '尚未关联' }, ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
+      marketField('customerId', '关联现有客户', { type: 'select', options: [{ value: '', label: '尚未关联' }, ...selectableCustomers.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
       marketField('followUpDate', '下次跟进日期', { type: 'date' }),
       marketField('estimatedValue', '预计金额', { required: true }),
       marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
@@ -105,15 +107,28 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
   const day = marketBusinessDate(businessNow()), rows = w.market.leads.filter(l => l.source === source && l.parentId === parentId).sort((a, b) => Number(leadOverdue(b, day)) - Number(leadOverdue(a, day)) || a.followUpDate.localeCompare(b.followUpDate));
   const parent = source === 'campaign' ? w.market.campaigns.find(x => x.id === parentId) : w.market.shows.find(x => x.id === parentId);
   const convert = (r: MarketLead): ModuleEditorSpec => {
-    const same = w.state?.customers.find(c => c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
+    const archivedIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
+    const activeCusts = (w.state?.customers || []).filter(c => !archivedIds.has(c.id));
+    const same = activeCusts.find(c => c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
+    const archivedSame = !same ? (w.state?.customers || []).find(c => archivedIds.has(c.id) && c.name.trim().toLowerCase() === r.company.trim().toLowerCase()) : undefined;
+    const archivedLinked = Boolean(r.customerId && archivedIds.has(r.customerId));
+    const initialCustomerId = (r.customerId && !archivedIds.has(r.customerId)) ? r.customerId : (same?.id || '');
+    const convertIssue = (v: Parameters<NonNullable<ModuleEditorSpec['issue']>>[0]) => {
+      const picked = marketText(v, 'customerId');
+      if (!picked) {
+        if (archivedSame) return `已有同名已停用客户「${archivedSame.name}」，请先在关系档案恢复该客户或改选其他在用客户`;
+        if (archivedLinked) return '原关联客户已停用，请先编辑线索取消停用客户关联或改选其他在用客户';
+      }
+      return '';
+    };
     const snap = revLock.capture();
     return {
       title: '转入 CRM · ' + r.company,
       submitLabel: '转入 CRM',
       description: same ? '默认关联同名客户，不重复建档。' : '选择新建客户时按线索公司与联系人建立档案；不代表成交或收到货款。',
-      initialValues: { customerId: r.customerId || same?.id || '', withOpportunity: false, title: parent?.name ? `${r.company} · ${parent.name}` : r.company, domain: '', amount: r.estimatedValue, currency: r.currency, expectedDate: '' },
+      initialValues: { customerId: initialCustomerId, withOpportunity: false, title: parent?.name ? `${r.company} · ${parent.name}` : r.company, domain: '', amount: r.estimatedValue, currency: r.currency, expectedDate: '' },
       fields: [
-        marketField('customerId', '客户', { type: 'select', options: [...(same ? [] : [{ value: '', label: ui`新建客户：${r.company}`, preserveLabel: true }]), ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
+        marketField('customerId', '客户', { type: 'select', options: [...(same ? [] : [{ value: '', label: ui`新建客户：${r.company}`, preserveLabel: true }]), ...activeCusts.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
         marketField('withOpportunity', '同时建立商机', { type: 'checkbox' }),
         marketField('title', '商机名称'),
         marketField('domain', '业务板块', { type: 'select', options: [{ value: '', label: '请选择业务板块' }, { value: 'garment', label: '成衣' }, { value: 'fabric', label: '面料' }] }),
@@ -121,7 +136,10 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
         marketField('currency', '币种', { type: 'choice', options: CURRENCIES, strict: true }),
         marketField('expectedDate', '预计成交日', { type: 'date' }),
       ],
+      issue: convertIssue,
       submit: async v => {
+        const block = convertIssue(v);
+        if (block) throw new Error(block);
         if (v.withOpportunity && (!marketText(v, 'title').trim() || !['garment', 'fabric'].includes(marketText(v, 'domain')) || !marketText(v, 'expectedDate'))) throw new Error('请填写商机名称、业务板块与预计成交日');
         try {
           return await runCommand({
@@ -318,12 +336,12 @@ export function MarketingPage() {
       },
     }, snap),
   }; };
-  const lookbookInput = (r?: MarketLookbook): ModuleEditorSpec => { const snap = revLock.capture(); return {
+  const lookbookInput = (r?: MarketLookbook): ModuleEditorSpec => { const snap = revLock.capture(); const archivedIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId)); const activeCusts = (w.state?.customers || []).filter(c => c.id === r?.customerId || !archivedIds.has(c.id)); return {
     title: r ? '编辑画册' : '创建画册',
     initialValues: r ? { ...marketFormValues(r), productId: r.productIds[0] || '' } : { name: '', customerId: '', productId: '', note: '' },
     fields: [
       marketField('name', '画册名称', { required: true }),
-      marketField('customerId', '目标客户', { type: 'select', options: [{ value: '', label: '通用资料' }, ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
+      marketField('customerId', '目标客户', { type: 'select', options: [{ value: '', label: '通用资料' }, ...activeCusts.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
       marketField('productId', '产品', { type: 'select', optionsOf: () => productOptions(r?.productIds[0]), required: true }),
       marketField('note', '介绍与说明', { type: 'textarea' }),
     ],

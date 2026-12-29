@@ -153,7 +153,8 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       const r = find(p.id);
       if (r.state !== 'open') fail('该申请已寄出或已取消', 'PRECONDITION');
       if (r.shipments.length) fail('已部分寄出，请按已寄出数量完成申请', 'PRECONDITION');
-      r.state = 'cancelled'; r.cancelled = { reason: text(p.reason, '取消原因', true, 500), at: c.now, actor: c.actorName };
+      const reason = text(p.reason, '取消原因', true, 500);
+      r.state = 'cancelled'; r.cancelled = { reason, at: c.now, actor: c.actorName };
       for (const t of root.tasks) if (t.kind === `sample-request:${r.id}` && !t.done) { t.done = true; t.doneAt = c.now; t.doneBy = c.actorName; }
       root.events.unshift({ id: c.id(), entityType: 'sampleRequest', entityId: r.id, actor: c.actorName, at: c.now, text: `取消索样申请 ${r.code}：${r.cancelled.reason}`, fileIds: [] });
       return { id: r.id };

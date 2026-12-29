@@ -15,6 +15,7 @@ import type { MistState, MistFile } from '../../../../../server/src/shared/mistW
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import type { FulfillmentPurchase } from '../../../../../server/src/shared/mistFulfillment';
 import { SUPPLIER_GRADES, SUPPLIER_TYPES, marketBusinessDate, supplierGrade, type MarketSupplier, type SupplierCertificate } from '../../../../../server/src/shared/mistMarket';
+import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { PAYEE_RECENT_DAYS } from '../../../../../server/src/shared/mistPayables';
 import { supplierStatusOn, isServiceSupplier } from '../../../../../server/src/shared/mistSupplierStatus';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -386,6 +387,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
 }) {
   const service=isServiceSupplier(s);
   const now = supplierStatusOn(s, day), grade = supplierGrade(s), flags = supplierFlags(s, day), certs = s.certificates || [];
+  const held = relationHoldReason(state, { supplierId: s.id });
   const products = state.market.products.filter(p => p.supplierId === s.id);
   const writeReason = !can ? '没有供应商写权限' : false, adminReason = !canAdmin ? '评级与合作状态须由主管（供应商管理权限）办理' : false;
   const primary = s.contacts.find(c => c.primary);
@@ -396,16 +398,18 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
   return <DetailBody data-supplier-detail={s.id} heading={<div><span className="mist-mono mist-muted">{s.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4, overflowWrap: 'anywhere' }}>{s.name}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}>
       <Pill tone={STATUS_TONE[now]}>{uiText(STATUS_LABEL[now])}</Pill>
+      {held && <Pill tone="bad">{uiText('已冻结')}</Pill>}
       <Pill>{uiText(s.type)}</Pill>
       {grade ? <Pill tone={gradeTone(grade.grade)}>{uiText("评级 ")}{grade.grade}</Pill> : <Pill>{uiText("未评级")}</Pill>}
       {flags.filter(f => f.key === 'certExpired' || f.key === 'certExpiring').map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}
     </div>
+    {held && <Banner tone="bad" title={uiText('往来已冻结')} preserveTitle preserveText>{`${held}${uiText('。不能新建采购单或邀请报价；')}${perf.open.length ? ui`在手业务 ${perf.open.length} 单继续执行。` : uiText('当前没有在手业务。')}`}</Banner>}
     {banner && <Banner tone={banner.tone} title={banner.title} preserveTitle preserveText>{banner.text}</Banner>}
     <ActionBar busy={locked} groupReasons actions={[
       { label: '编辑档案', icon: Pencil, onClick: onEdit, reason: writeReason },
       { label: '评级', icon: Award, onClick: onRate, reason: adminReason, guideKey: 'suppliers.rate', guideLabel: '评级' },
       { label: '登记认证', icon: FileBadge, onClick: () => onCert(), reason: writeReason },
-      { label: '询价比价', icon: Scale, onClick: onRfq, hidden: service || !canReadProcurement, reason: !canProcure ? '需要采购写权限' : now !== 'active' ? '供应商当前不可合作，不能邀请报价' : false, guideKey: 'suppliers.rfq', guideLabel: '询价比价' },
+      { label: '询价比价', icon: Scale, onClick: onRfq, hidden: service || !canReadProcurement, reason: !canProcure ? '需要采购写权限' : held || (now !== 'active' ? '供应商当前不可合作，不能邀请报价' : false), guideKey: 'suppliers.rfq', guideLabel: '询价比价' },
       { label: '暂停合作', icon: Pause, onClick: () => onStatus('paused'), reason: adminReason, hidden: s.status !== 'active' },
       { label: '停用', icon: Ban, danger: true, onClick: () => onStatus('blocked'), reason: adminReason, hidden: s.status === 'blocked' },
       { label: now === 'active' ? '取消计划' : '恢复合作', icon: Play, onClick: () => onStatus('active'), primary: true, reason: adminReason, hidden: s.status === 'active' },

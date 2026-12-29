@@ -665,6 +665,7 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
     case 'email.server.state': {
       const a = account(root, command.payload.accountId, context);
       if ((a.sourceGeneration || 1) !== command.payload.source) fail('邮箱来源已变化', 'CONFLICT');
+      if (!isRecord(command.payload.observation)) fail('邮件远端状态格式无效');
       applyMailObservation(root, a.id, command.payload.observation, context);
       return { id: command.payload.observation.id };
     }
@@ -802,11 +803,12 @@ function saveAccount(root: MistState, payload: { id?: string; input: EmailAccoun
 
 /** Only server observations enter here. Pending user intent is supplied from the protected outbox under the write lock. */
 export function applyMailObservation(root: MistState, accountId: string, o: MailStateObservation, context: MistContext) {
+  if (!isRecord(o) || !isRecord(o.expected)) fail('邮件远端状态格式无效');
   const row = root.email.messages.find(m => m.id === o.id && m.accountId === accountId);
   const a = root.email.accounts.find(a => a.id === accountId);
   if (!row || !a || sourceOf(row) !== (a.sourceGeneration || 1) || !row.remote || !sameRemote(row.remote, o.expected)) return;
   if (o.missing) { row.remoteMissing = true; return; }
-  if (!o.remote || !['inbox', 'sent', 'archive', 'trash'].includes(o.folder || '') || typeof o.read !== 'boolean' || typeof o.starred !== 'boolean') fail('远端状态无效');
+  if (!isRecord(o.remote) || !['inbox', 'sent', 'archive', 'trash'].includes(o.folder || '') || typeof o.read !== 'boolean' || typeof o.starred !== 'boolean') fail('远端状态无效');
   validateMailRemote(o.remote!);
   const pending = ((context as MistContext & {mailPendingFields?: Record<string, MailStateField[]>}).mailPendingFields || {})[row.id] || [];
   const oldFolder = row.remoteState?.folder || row.folder;
@@ -820,18 +822,22 @@ export function applyMailObservation(root: MistState, accountId: string, o: Mail
     row.folder = o.folder!;
   }
 }
-export const sameRemote = (a: MailRemoteRef, b: MailRemoteRef) => a.folder === b.folder && a.uid === b.uid && a.uidValidity === b.uidValidity;
+export const sameRemote = (a: MailRemoteRef, b: MailRemoteRef) => isRecord(a) && isRecord(b) && a.folder === b.folder && a.uid === b.uid && a.uidValidity === b.uidValidity;
 function validateMailRemote(r: MailRemoteRef) {
-  text(r?.folder, '远端文件夹', true, 200);
+  if (!isRecord(r)) fail('远端邮件编号无效');
+  text(r.folder, '远端文件夹', true, 200);
   if (!Number.isSafeInteger(r.uid) || r.uid < 1 || !Number.isSafeInteger(r.uidValidity) || r.uidValidity < 0 || r.hash !== undefined && !/^[a-f0-9]{64}$/.test(r.hash)) fail('远端邮件编号无效');
 }
 
 function applySync(root: MistState, payload: Extract<EmailCommand, { type: 'email.server.sync' }>['payload'], context: MistContext) {
-  const owner = account(root, payload?.accountId, context); if (owner.example) fail('示例邮箱不能同步', 'PRECONDITION');
+  const ownerCheck = account(root, payload?.accountId, context); if (ownerCheck.example) fail('示例邮箱不能同步', 'PRECONDITION');
   // 同步开始后邮箱改了收信来源：本次拉到的是旧来源的数据，整体作废，避免写进新代际。
-  const generation = owner.sourceGeneration || 1;
+  const generation = ownerCheck.sourceGeneration || 1;
   if (payload.source !== undefined && Number(payload.source) !== generation) fail('邮箱收信设置已在同步期间修改，本次同步结果作废，请重新同步', 'CONFLICT');
   if (payload.observations !== undefined && !Array.isArray(payload.observations)) fail('邮件同步状态变更格式无效');
+  const prevEmail = structuredClone(root.email), prevFiles = structuredClone(root.files), prevEvents = structuredClone(root.events);
+  try {
+  const owner = root.email.accounts.find(a => a.id === ownerCheck.id)!;
   for (const observation of payload.observations || []) {
     if (!isRecord(observation)) fail('邮件同步状态变更格式无效');
     applyMailObservation(root, owner.id, observation as MailStateObservation, context);
@@ -903,6 +909,12 @@ function applySync(root: MistState, payload: Extract<EmailCommand, { type: 'emai
   owner.syncStartedAt = null;
   log(root, context, owner.id, `同步邮箱 ${owner.address}：新增 ${added} 封${merged ? `，合并 ${merged} 封` : ''}${skipped ? `，跳过重复 ${skipped} 封` : ''}${failed.length ? `；${owner.failedFolders.join('、')}同步失败` : ''}`);
   return { id: owner.id, added, merged, skipped, fileIds: [...usedFiles] };
+  } catch (err) {
+    root.email = prevEmail;
+    root.files = prevFiles;
+    root.events = prevEvents;
+    throw err;
+  }
 }
 
 function beginSend(root: MistState, payload: Extract<EmailCommand, { type: 'email.server.send.begin' }>['payload'], context: MistContext) {

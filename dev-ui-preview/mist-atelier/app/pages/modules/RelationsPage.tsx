@@ -429,10 +429,12 @@ function RelationDetail({ r, state, can, canSupplier, canAdmin, showDetailReadOn
   const customer = state.customers.find(c => c.id === r.customerId), supplier = state.market.suppliers.find(s => s.id === r.supplierId);
   const dual = !!(customer && supplier), contacts = relationContacts(state, r);
   const canMutateSupplierRel = !isSupplierRelation(r) || canSupplier;
+  const archived = r.status === 'archived';
+  const archivedReason = archived ? '关系档案已停用，请先恢复后再操作' : false;
   const canEditRelation = can && (!customerMasked || canAdmin) && canMutateSupplierRel;
   const canHoldRelation = canAdmin && canMutateSupplierRel;
   const canLinkSupplierRelation = can && (!customerMasked || canAdmin) && canSupplier;
-  const canEditRelationContacts = can && (!customerMasked || canAdmin) && (!(r.supplierId && !r.customerId) || canSupplier);
+  const canEditRelationContacts = !archived && can && (!customerMasked || canAdmin) && (!(r.supplierId && !r.customerId) || canSupplier);
   const writeReason = !canEditRelation ? '没有该组织档案写权限' : false;
   const archiveReason = writeReason || (r.status === 'active' && business.total ? `还有在手业务 ${business.total} 项，完成或交接后再归档` : false);
   const aliasText = r.aliases.join('、');
@@ -441,16 +443,16 @@ function RelationDetail({ r, state, can, canSupplier, canAdmin, showDetailReadOn
     {!canEditRelation && showDetailReadOnly && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有该组织档案写权限，档案与往来业务仍可阅读。")}</Banner>}
     {r.hold && <Banner tone="bad" title={uiText("往来已冻结")} preserveText>{r.hold.reason}<span className="mist-row" style={{gap:16,marginTop:4,flexWrap:'wrap'}}><span>{r.hold.actor}</span><time>{shortWhen(r.hold.at)}</time></span></Banner>}
     <ActionBar busy={locked} actions={[
-      { label: '编辑档案', icon: Pencil, onClick: onEdit, hidden: !canEditRelation, guideKey: 'relations.edit' },
+      { label: '编辑档案', icon: Pencil, onClick: onEdit, reason: archivedReason, hidden: !canEditRelation, guideKey: 'relations.edit' },
       { label: '冻结往来', icon: Lock, onClick: () => onHold(true), hidden: !!r.hold||!canHoldRelation, guideKey: 'relations.hold' },
       { label: '解冻', icon: Unlock, onClick: () => onHold(false), primary: true, hidden: !r.hold||!canHoldRelation },
-      { label: '关联供应商身份', icon: Link2, onClick: onLink, reason: writeReason || (r.hold ? '关系档案已冻结，请先解冻' : !linkableCount ? '没有可关联的供应商' : false), hidden: !canLinkSupplierRelation || !customer || !!supplier },
-      { label: '关联客户身份', icon: Link2, onClick: onLinkCustomer, reason: writeReason || (!linkableCustomerCount ? '没有可关联的客户' : r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canLinkSupplierRelation || !!customer || !supplier },
-      { label: '撤销供应商关联', onClick: onUnlink, reason: writeReason || (r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canLinkSupplierRelation || !customer || !supplier },
+      { label: '关联供应商身份', icon: Link2, onClick: onLink, reason: writeReason || archivedReason || (r.hold ? '关系档案已冻结，请先解冻' : !linkableCount ? '没有可关联的供应商' : false), hidden: !canLinkSupplierRelation || !customer || !!supplier },
+      { label: '关联客户身份', icon: Link2, onClick: onLinkCustomer, reason: writeReason || archivedReason || (!linkableCustomerCount ? '没有可关联的客户' : r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canLinkSupplierRelation || !!customer || !supplier },
+      { label: '撤销供应商关联', onClick: onUnlink, reason: writeReason || archivedReason || (r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canLinkSupplierRelation || !customer || !supplier },
       { label: '打开客户业务', icon: Users, onClick: () => onOpen('crm', r.customerId, { customerId: r.customerId }), hidden: !customer || !canOpenCrm },
       { label: '打开供应商', icon: Building2, onClick: () => onOpen('suppliers', r.supplierId), hidden: !supplier || !canOpenSuppliers },
       { label: '在手业务交接', icon: Undo2, onClick: onHandover, hidden: !canAdmin || !customer },
-      { label: '登记合规筛查', onClick: onScreen, hidden: !canEditRelation, guideKey: 'relations.screening' },
+      { label: '登记合规筛查', onClick: onScreen, reason: archivedReason, hidden: !canEditRelation, guideKey: 'relations.screening' },
       { label: r.status === 'active' ? '归档' : '恢复', icon: r.status === 'active' ? Archive : ArchiveRestore, onClick: onArchive, reason: archiveReason, hidden: !canEditRelation },
     ]} />
     <Facts items={[

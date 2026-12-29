@@ -254,8 +254,9 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       if (next.latestShipmentDate < lc.issueDate || next.expiryDate < next.latestShipmentDate) fail('日期须满足：开证日 ≤ 最晚装运日 ≤ 有效期');
       if (lcCeilingMinor(next) < lcDrawnMinor(lc)) fail('修改后的可支取上限低于已交单金额');
       if (lc.amendments.length >= 200) fail('单张信用证修改记录已达上限（最多 200 条）', 'LIMIT_EXCEEDED');
+      const note = text(p.note, '说明', false, 2000);
       Object.assign(lc, next);
-      lc.amendments.push({ no: lc.amendments.length + 1, date, changes, note: text(p.note, '说明', false, 2000), at: c.now, actor: c.actorName });
+      lc.amendments.push({ no: lc.amendments.length + 1, date, changes, note, at: c.now, actor: c.actorName });
       event(root, c, lc, `登记信用证 ${lc.lcNo} 第 ${lc.amendments.length} 次修改：${changes.map(x => `${x.label} ${x.from} → ${x.to}`).join('；')}`);
       return { id: lc.id };
     }

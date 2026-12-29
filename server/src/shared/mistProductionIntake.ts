@@ -80,9 +80,10 @@ export function applyProductionIntake(root: MistState, command: ProductionIntake
       if (fact.release || fact.completion) fail('生产分支已正常放行或完工，不能批准在制承接，请退回', 'PRECONDITION');
     }
     if (command.payload.decision === 'approved' && (round.scope.orderId !== branch!.orderId || round.scope.lineId !== branch!.lineId || round.scope.factory !== branch!.factory || round.scope.quantity !== branch!.qty)) fail('生产范围已变更，请退回并重新核对承接', 'PRECONDITION');
+    const note = text(command.payload.note, '承接意见');
     if (effective.fallbackActive && !round.reviewerIds.includes(context.actorId!)) round.reviewerIds = [...round.reviewerIds, context.actorId!];
     round.status = command.payload.decision;
-    round.decision = { actorId: context.actorId!, actor: context.actorName, at: context.auditNow ?? context.now, note: text(command.payload.note, '承接意见') };
+    round.decision = { actorId: context.actorId!, actor: context.actorName, at: context.auditNow ?? context.now, note };
     root.events.unshift({ id: context.id(), entityType: 'production', entityId: fact.productionId, actor: context.actorName, at: context.now, text: `在制承接${round.status === 'approved' ? '已确认' : '已退回'}：${round.decision.note}`, fileIds: [] });
     notifyMist(root, context, { title: `${branch!.code} 在制承接审批${round.status === 'approved' ? '已批准' : '已退回'}`, detail: `${context.actorName}：${round.decision.note}`, target: { view: 'production-board', id: fact.productionId }, category: 'general' }, [round.requesterId]);
     return { id: fact.productionId, orderId: branch!.orderId };

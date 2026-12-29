@@ -315,6 +315,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
   if(!proposal)for(const line of s.lines)assertOrderLineSource(root,{type:order.type,customerId:order.customerId,internal:s.contract.kind==='internal',allowArchivedForReplacement:isReplacementOriginSource(root,order,line)},line,line.name);const eligible=reviewers(context,order.type);if(!context.actorId||!eligible.length)fail('尚未配置当前业务域的有效订单审批负责人','PRECONDITION');
   const suppliedSource=context.authority?.orderMainApprovalSources?.[order.type],source=suppliedSource===undefined?undefined:parseOrderMainApprovalSource(suppliedSource,{requesterId:context.actorId,businessLine:order.type});
   if(suppliedSource!==undefined&&!source)fail('订单审批归属不可核验','PRECONDITION');
+  if(g.rounds.length>=200)fail('单张订单审批轮次已达上限（最多 200 轮），请联系管理员处理','LIMIT_EXCEEDED');
   const round:OrderGovernanceRound={id:context.id(),kind:proposal?'change':'initial',status:'pending',requesterId:context.actorId,reviewerIds:eligible,...(source?{approvalSource:structuredClone(source)}:{}),submittedAt:context.now,snapshot:s,reason:proposal?.reason||''};g.rounds.push(round);if(proposal)proposal.status='pending';else{g.status='pending';order.state='待主单审批';order.tone='warn';}
   root.tasks.unshift({id:context.id(),title:(proposal?'跟进订单变更审批 ':'跟进订单主单审批 ')+order.code,due:order.due,done:false,kind:'order-approval',target:{view:'orders/detail',id},assigneeIds:[context.actorId]});event(root,context,order,proposal?'提交订单变更审批':'提交订单主单审批');order.updatedAt=context.now;return{id,orderId:id,reviewId:'order:'+round.id};
  }
@@ -384,7 +385,10 @@ function closeLine(root:MistState,p:{orderId:string;lineId:string;reason:string}
  const range=toleranceRange(line.qty,g.contract),within=facts.departed>=range.min&&facts.departed<=range.max;
  const breakdown=(line as ClosableLine&{breakdown?:OrderLineBreakdown}).breakdown;
  const closure:OrderLineClosure={id:context.id(),status:within?'closed':'pending',quantity:facts.departed,ordered:line.qty,min:range.min,max:range.max,reason,requesterId:context.actorId||'',requesterName:context.actorName,requestedAt:context.now,reviewerIds:[],source:{orderId:order.id,lineId:line.id,orderCode:order.code,poNumber:g.contract.poNumber,style:line.style,name:line.name,unit:line.unit,...(breakdown?{breakdown:structuredClone(breakdown)}:{}),tolerance:{overPercent:g.contract.overPercent??null,shortPercent:g.contract.shortPercent??null}}};
- if(!within){const eligible=reviewers(context,order.type).filter(id=>id!==context.actorId);if(!context.actorId||!eligible.length)fail('超出允许溢短装范围须审批，但尚未配置除申请人外的订单审批负责人','PRECONDITION');closure.reviewerIds=eligible;}
+ if(!within){
+  if(line.closure?.status==='rejected'&&!line.closureHistory?.some(c=>c.id===line.closure!.id)&&(line.closureHistory?.length||0)>=50)fail('单条目结案审批重提次数已达上限（最多 50 次），请联系管理员处理','LIMIT_EXCEEDED');
+  const eligible=reviewers(context,order.type).filter(id=>id!==context.actorId);if(!context.actorId||!eligible.length)fail('超出允许溢短装范围须审批，但尚未配置除申请人外的订单审批负责人','PRECONDITION');closure.reviewerIds=eligible;
+ }
  else{closure.decidedBy=context.actorId;closure.decidedName=context.actorName;closure.decidedAt=context.now;}
  if(line.closure?.status==='rejected'&&!line.closureHistory?.some(c=>c.id===line.closure!.id))line.closureHistory=[...(line.closureHistory||[]),structuredClone(line.closure)];
  line.closure=closure;event(root,context,order,(within?'条目按实际结案：':'提交条目结案审批：')+`${line.style} 实际 ${facts.departed} / 订单 ${line.qty} ${line.unit}（允许 ${range.min}–${range.max}），${reason}；${CLOSE_SETTLEMENT_HINT}`);order.updatedAt=context.now;
@@ -421,6 +425,7 @@ function requestOverShip(root:MistState,p:{orderId:string;lineId:string;quantity
  const limitScaled=tolScaled4(limit.limit),maxScaled=tolScaled4(limit.max);
  if(quantityScaled<=limitScaled)fail(`拟出数量未超出当前可出上限 ${limit.limit}，无需申请`);
  const eligible=reviewers(context,order.type).filter(id=>id!==context.actorId);if(!context.actorId||!eligible.length)fail('超量出运须审批，但尚未配置除申请人外的订单审批负责人','PRECONDITION');
+ if((line.overShips?.length||0)>=50)fail('单条目超量出运申请已达上限（最多 50 次），请联系管理员处理','LIMIT_EXCEEDED');
  const r:OverShipRequest={id:context.id(),status:'pending',quantity:Number(quantityScaled)/10000,ordered:line.qty,max:limit.max,excess:Number(quantityScaled-maxScaled)/10000,reason,requesterId:context.actorId,requesterName:context.actorName,requestedAt:context.now,reviewerIds:eligible};
  line.overShips=[...(line.overShips||[]),r];
  event(root,context,order,`提交超量出运申请：${line.style} 拟累计出运 ${r.quantity} ${line.unit}（订单 ${line.qty}，溢装上限 ${r.max}，超出 ${r.excess}），${reason}`);order.updatedAt=context.now;

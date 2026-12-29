@@ -65,6 +65,7 @@ const message = (e: unknown, fallback = '请求未完成，请重试') => {
 const PROVIDER_REQUEST_TIMEOUT_MS = 30_000;
 function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
+    promise.catch(() => {});
     return Promise.reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error('Aborted'), { name: 'AbortError' }));
   }
   return new Promise<T>((resolve, reject) => {
@@ -88,7 +89,7 @@ async function call(path: string, init: RequestInit = {}) {
   let res: Response;
   let body: any;
   try {
-    res = await fetch(path, { ...init, signal: controller.signal, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, credentials: 'include' });
+    res = await raceAbort(fetch(path, { ...init, signal: controller.signal, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, credentials: 'include' }), controller.signal);
     if (res.status === 401 && !callerSignal?.aborted) requestMistAuthRecheck();
     body = await raceAbort(res.json().catch(() => null), controller.signal);
   } catch (e) {

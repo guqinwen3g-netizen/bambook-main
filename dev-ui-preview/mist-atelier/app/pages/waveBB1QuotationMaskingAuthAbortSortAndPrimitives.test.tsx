@@ -354,7 +354,7 @@ describe('Wave BB1: quotation/order/inventory masking, auth 401 recheck, async a
     if (methodSelect) expect(methodSelect.value).toBe('markup');
     expect(host.textContent).not.toContain('已脱敏策略文本');
 
-    // 3. OrderDetailPage: renders string marginPercent ('32.67%') when user has sensitive:profit, AND masks line-level costMasked
+    // 3. OrderDetailPage: when line-level costMasked is set, masks BOTH approvalCost ('11.11') AND marginPercent ('32.67%') to prevent closed-form back-calculation (BK1-01); when cost is unmasked, renders string marginPercent ('32.67%')
     const ord = state.orders.find(o => !o.governance?.contract?.internalSupply && o.governance?.contract?.kind !== 'internal') || state.orders[0];
     q.convertedOrderId = ord.id;
     state.orderLines.filter(l => l.orderId === ord.id).forEach(l => {
@@ -365,8 +365,15 @@ describe('Wave BB1: quotation/order/inventory masking, auth 401 recheck, async a
     mocks.route = { view: 'orders/detail', id: ord.id };
     await act(async () => root!.render(wrap(<OrderDetailPage />)));
     await act(async () => getByRole(host, 'button', { name: '展开核价追溯' }).click());
-    expect(host.textContent).toContain('32.67%');
     expect(host.textContent).not.toContain('11.11');
+    expect(host.textContent).not.toContain('32.67%');
+    // Unmask line cost -> string marginPercent ('32.67%') renders accurately
+    delete (line as any).costMasked;
+    delete (snap.target.line as any).costMasked;
+    await act(async () => root!.render(wrap(<OrderDetailPage key="unmasked" />)));
+    await act(async () => getByRole(host, 'button', { name: '展开核价追溯' }).click());
+    expect(host.textContent).toContain('32.67%');
+    expect(host.textContent).toContain('11.11');
   });
 
   it('BB1-03: InventoryPage renders masked recoveryDecision amount as 已隐藏 instead of 0 CNY', async () => {

@@ -1193,6 +1193,7 @@ it('W144: passes opened revision into repairRecordSpec, repairDispatchSpec, repa
 it('W149: locks expectedRevision (incl. 0, failure retry, consumed revision, and legacy missing revision) for move, reserve, release, receiveOther, scrap, and warehouse create', async () => {
   // 1) move (return) + reserve + release capture opened revision across bump
   store.state!.fulfillment.stock.push(stock('stk-w149', {
+    unit: '件',
     available: 80,
     reservations: [{ id: 'res-w149', orderId: 'og', lineId: 'lg', purpose: '试样预留', quantity: 10, at: '2026-10-13T10:00:00Z', actor: '经办人' }],
   }));

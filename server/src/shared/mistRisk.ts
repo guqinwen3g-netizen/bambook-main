@@ -638,7 +638,8 @@ export function applyRiskCommand(root: MistState, risks: RiskRecord[], command: 
       if (pendingEscalation(row)) fail('升级审批尚未答复，不能关闭', 'CONFLICT');
       const now = riskEffectiveLevel(root, row, riskBusinessDay(c.now));
       if (isHighRisk(now)) fail(`当前为高风险（${RISK_LEVEL_LABEL[now]}），关闭须提交申请，由部门主管审批`, 'PRECONDITION');
-      row.state = 'Resolved'; row.resolution = text(v.resolution, '关闭依据'); row.closedAt = c.now; row.closedBy = c.actorName; row.updatedAt = c.now;
+      const resolution = text(v.resolution, '关闭依据');
+      row.state = 'Resolved'; row.resolution = resolution; row.closedAt = c.now; row.closedBy = c.actorName; row.updatedAt = c.now;
       emit(root, c, row.id, '关闭风险：' + row.resolution); return { id: row.id };
     }
     case 'platform.risk.plan': {
@@ -647,7 +648,8 @@ export function applyRiskCommand(root: MistState, risks: RiskRecord[], command: 
       if (row.state === 'Open') fail('请先接手风险');
       if (row.state === 'Resolved') fail('风险已关闭', 'CONFLICT');
       if (row.state === 'Escalated') fail('升级审批中，答复后再调整处置方案', 'CONFLICT');
-      const before = row.plan; row.plan = text(v.plan, '处置方案'); row.planDue = optionalDay(v.planDue, '计划完成日'); row.state = 'InProgress'; row.updatedAt = c.now;
+      const before = row.plan, plan = text(v.plan, '处置方案'), planDue = optionalDay(v.planDue, '计划完成日');
+      row.plan = plan; row.planDue = planDue; row.state = 'InProgress'; row.updatedAt = c.now;
       emit(root, c, row.id, (before ? '更新处置方案：' : '制定处置方案：') + row.plan + (row.planDue ? `（计划 ${row.planDue} 完成）` : '')); return { id: row.id };
     }
     case 'platform.risk.escalate': {
@@ -660,6 +662,7 @@ export function applyRiskCommand(root: MistState, risks: RiskRecord[], command: 
       const reviewerIds = [...new Set((c.authority?.riskReviewerIds || []).filter(id => typeof id === 'string' && id && id !== c.actorId))];
       if (!reviewerIds.length) fail('当前没有可审批风险的部门主管，请联系管理员配置部门主管', 'PRECONDITION');
       const reason = text(v.reason, action === 'close' ? '关闭依据' : action === 'waive' ? '豁免理由' : action === 'release' ? '放行理由与范围' : '申请理由');
+      if (action !== 'close' && action !== 'waive' && (row.escalations?.length || 0) >= 200) fail('单条风险升级审批记录已达上限（最多 200 条），请直接关闭或豁免处理', 'LIMIT_EXCEEDED');
       const level = riskEffectiveLevel(root, row, riskBusinessDay(c.now)), src = riskSource(root, row);
       const snapshot = [
         { label: '申请事项', value: RISK_ACTION_LABEL[action] }, { label: '风险', value: row.title }, { label: '当前等级', value: RISK_LEVEL_LABEL[level] + (isHighRisk(level) ? '（高风险）' : '') },

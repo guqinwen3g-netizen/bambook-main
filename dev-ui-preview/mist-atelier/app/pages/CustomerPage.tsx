@@ -33,6 +33,7 @@ import { useRouteScope } from './modules/useRouteDraft';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { quotationStage, quotationStageLabel } from './modules/QuotationsPage';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './modules/useRevisionLock';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 const CUSTOMER_CHOICES: Partial<Record<string, TradeOption[]>> = { country: COUNTRIES, industry: INDUSTRIES, grade: CUSTOMER_GRADES, terms: CUSTOMER_PAYMENT_TERMS, categories: PRODUCT_CATEGORIES };
 const CUSTOMER_TABS = ['overview', 'quotes', 'orders', 'shipments', 'dev', 'followups', 'opportunities', 'mail', 'contacts', 'files'];
 const QUOTE_TONE: Record<ReturnType<typeof quotationStage>, Tone> = { draft: 'neutral', pending: 'warn', sent: 'accent', accepted: 'ok', closed: 'neutral', converted: 'ok' };
@@ -108,11 +109,14 @@ export function CustomerPage() {
   const [contactOrigin, setContactOrigin] = React.useState<string | null>(null);
   const [contactInitialSnapshot, setContactInitialSnapshot] = React.useState<string | null>(null);
   const relation = state?.market.relations.find(r => r.customerId === customer?.id);
+  const customerArchived = relation?.status === 'archived';
+  const customerHeld = state && customer ? relationHoldReason(state, { customerId: customer.id }) : '';
+  const canMaintainContacts = canMaintainCustomer && !customerArchived;
   const primaryContactIds = new Set(relation?.contacts.filter(c => c.primary).map(c => c.id) ?? []);
   const [edit, setEdit] = React.useState<MistCustomer | null>(null);
   const [editCreditLimit, setEditCreditLimit] = React.useState('');
   const [editOrigin, setEditOrigin] = React.useState<string | null>(null);
-  const contactDirty = Boolean(detailMounted && canMaintainCustomer && !hasPending && contact && contactInitialSnapshot !== null && contactSource(contact) !== contactInitialSnapshot);
+  const contactDirty = Boolean(detailMounted && canMaintainContacts && !hasPending && contact && contactInitialSnapshot !== null && contactSource(contact) !== contactInitialSnapshot);
   const editSnapshot = React.useMemo(() => {
     if (!edit) return null;
     const rawLimit = editCreditLimit.trim();
@@ -157,8 +161,27 @@ export function CustomerPage() {
         setContactOrigin(null);
         setContactInitialSnapshot(null);
       }
+    } else if (!canMaintainContacts) {
+      contactUnsaved.release();
+      setDeleteContact(false);
+      setContact(prev => {
+        if (!prev) return null;
+        if (!prev.id) return null;
+        const persisted = state?.contacts.find(c => c.id === prev.id && c.customerId === customer?.id);
+        if (!persisted) return null;
+        return {
+          id: persisted.id,
+          name: persisted.name,
+          role: persisted.role,
+          email: persisted.email,
+          phone: persisted.phone,
+          primary: primaryContactIds.has(persisted.id),
+        };
+      });
+      setContactOrigin(null);
+      setContactInitialSnapshot(null);
     }
-  }, [busy, canCreate, canMaintainCustomer, detailMounted, contactUnsaved.release, profileUnsaved.release]);
+  }, [busy, canCreate, canMaintainCustomer, canMaintainContacts, detailMounted, contactUnsaved.release, profileUnsaved.release]);
   const localFailure = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => { if (failure) localFailure.current?.scrollIntoView?.({ block: 'nearest' }); }, [failure]);
   const showFailure = (message: string) => { if (message === failure) localFailure.current?.scrollIntoView?.({ block: 'nearest' }); setFailure(message); };
@@ -252,7 +275,7 @@ export function CustomerPage() {
     return current;
   };
   const saveContact = async () => {
-    if (!canMaintainCustomer || !contact || !customer || busy || busyRef.current) return;
+    if (!canMaintainContacts || !contact || !customer || busy || busyRef.current) return;
     if (!contact.name?.trim()) { showFailure('请填写联系人姓名'); return; }
     if (contact.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email)) { showFailure('请填写有效邮箱'); return; }
     const current = checkedContact(); if (!current) return;
@@ -284,7 +307,7 @@ export function CustomerPage() {
     await execute({ type: 'market.customer.update', payload: { id, patch } }, () => { if (!wasDirty) profileUnsaved.restore(); setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); toast('客户资料已保存'); }, current.revision, () => { profileUnsaved.restore(); });
   };
   const removeContact = async () => {
-    if (!canMaintainCustomer || !contact?.id || !customer || busy || busyRef.current) return;
+    if (!canMaintainContacts || !contact?.id || !customer || busy || busyRef.current) return;
     const current = checkedContact(); if (!current) return;
     const wasDirty = contactDirty;
     contactUnsaved.release();
@@ -344,12 +367,16 @@ export function CustomerPage() {
   const contactList = <div className="mist-related">{contacts.length ? contacts.map(item => {
     const isPrimary = primaryContactIds.has(item.id);
     return <button key={item.id} type="button" onClick={() => { openContact({ ...item, primary: isPrimary }); setFailure(''); }}><Avatar name={item.name} identityKey={`contact:${item.id}`} tone={item.tone} /><span><b style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>{item.name}{isPrimary && <Pill tone="accent" plain>{uiText('主联系人')}</Pill>}</b><small>{item.role} · {item.email || item.phone || uiText('待补充联系方式')}</small></span></button>;
-  }) : <EmptyState compact title={uiText("还没有联系人")} action={canMaintainCustomer?<Button onClick={() => openContact({ name: '', role: '', email: '', phone: '' })}>{uiText("添加联系人")}</Button>:undefined} />}</div>;
+  }) : <EmptyState compact title={uiText("还没有联系人")} action={canMaintainContacts?<Button onClick={() => openContact({ name: '', role: '', email: '', phone: '' })}>{uiText("添加联系人")}</Button>:undefined} />}</div>;
+  const newTradeBlocked = customerArchived ? '客户已停用，请先在关系档案恢复后再新建业务' : customerHeld || '';
+  const newDevBlocked = customerArchived ? '客户已停用，请先在关系档案恢复后再新建开发案' : '';
   return <MistPage>
     <IdentityHeader thumb={<span className="mist-thumb" data-size="lg" style={{ fontSize: 22, fontWeight: 300, color: 'var(--mist-accent-ink)', background: 'var(--mist-accent-tint)' }}>{customer.name.slice(0, 2)}</span>}
       meta={[[customer.country, customer.city].filter(Boolean).join(' · '), customer.industry, <Mono key="code">{customer.code}</Mono>].filter(Boolean)} title={<>{customer.name}</>}
       facts={[{ label: '客户经理', value: <><Avatar name={customer.owner} identityKey={customer.ownerId} size="xs" />{customer.owner}</> }, { label: '等级', value: <Pill tone={customer.grade ? "accent" : "neutral"}>{customer.grade || uiText('未评级')}</Pill> }, ...(canShipments && plannedShippingPlans.length > 0 ? [{ label: uiText('出运计划'), value: <Pill tone="accent">{ui`${plannedShippingPlans.length} 项`}</Pill> }] : [])]}
-      actions={<>{detailCustomerActions}{canQuote&&<Button icon={FileText} data-ai-guide="crm.detail.new-quote" data-ai-guide-label={uiText("新建报价")} onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button>}{canOrder&&<Button icon={ShoppingBag} onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button>}{canShipments&&<Button icon={Ship} onClick={() => go('shipments', undefined, { section: 'plans', customerId: customer.id })}>{uiText("出运计划")}{plannedShippingPlans.length > 0 && <Pill tone="accent" plain>{plannedShippingPlans.length}</Pill>}</Button>}{canMaintainCustomer&&<Button icon={MessageSquarePlus} onClick={() => { selectTab('followups'); setFollowUpSignal(n => n + 1); }}>{uiText("记跟进")}</Button>}{canMail&&<Button icon={Mail} disabled={!customerEmail} title={customerEmail ? undefined : uiText('请先添加含有效邮箱的联系人')} onClick={() => writeMail(customerEmail)}>{uiText("写邮件")}</Button>}{canDevelop&&<Button variant="primary" icon={Plus} onClick={() => go('development/new', undefined, { customerId: customer.id })}>{uiText("新建开发案")}</Button>}{canMaintainCustomer&&<IconButton icon={Ellipsis} label={uiText("编辑客户资料")} onClick={() => { const limitText = Number.isFinite(customer.creditLimit) ? String(customer.creditLimit) : ''; const origin = customerProfileSource(customer); setEdit({ ...customer }); setEditCreditLimit(limitText); setEditOrigin(origin); setEditInitialSnapshot(origin + '|' + limitText); setFailure(''); profileUnsaved.restore(); }} />}</>} />
+      actions={<>{detailCustomerActions}{canQuote&&<Button icon={FileText} disabled={!!newTradeBlocked} title={newTradeBlocked ? uiText(newTradeBlocked) : undefined} data-ai-guide="crm.detail.new-quote" data-ai-guide-label={uiText("新建报价")} onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button>}{canOrder&&<Button icon={ShoppingBag} disabled={!!newTradeBlocked} title={newTradeBlocked ? uiText(newTradeBlocked) : undefined} onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button>}{canShipments&&<Button icon={Ship} onClick={() => go('shipments', undefined, { section: 'plans', customerId: customer.id })}>{uiText("出运计划")}{plannedShippingPlans.length > 0 && <Pill tone="accent" plain>{plannedShippingPlans.length}</Pill>}</Button>}{canMaintainCustomer&&<Button icon={MessageSquarePlus} onClick={() => { selectTab('followups'); setFollowUpSignal(n => n + 1); }}>{uiText("记跟进")}</Button>}{canMail&&<Button icon={Mail} disabled={!customerEmail} title={customerEmail ? undefined : uiText('请先添加含有效邮箱的联系人')} onClick={() => writeMail(customerEmail)}>{uiText("写邮件")}</Button>}{canDevelop&&<Button variant="primary" icon={Plus} disabled={!!newDevBlocked} title={newDevBlocked ? uiText(newDevBlocked) : undefined} onClick={() => go('development/new', undefined, { customerId: customer.id })}>{uiText("新建开发案")}</Button>}{canMaintainCustomer&&<IconButton icon={Ellipsis} label={uiText("编辑客户资料")} onClick={() => { const limitText = Number.isFinite(customer.creditLimit) ? String(customer.creditLimit) : ''; const origin = customerProfileSource(customer); setEdit({ ...customer }); setEditCreditLimit(limitText); setEditOrigin(origin); setEditInitialSnapshot(origin + '|' + limitText); setFailure(''); profileUnsaved.restore(); }} />}</>} />
+    {customerArchived && <Banner variant="status" tone="bad" title={uiText('客户档案已停用')}>{uiText('客户已停用，新建报价、订单、开发案及联系人维护已暂停，请先在关系档案中恢复。')}</Banner>}
+    {customerHeld && <Banner variant="status" tone="bad" title={uiText('客户往来已冻结')}>{uiText(customerHeld)}</Banner>}
     {!edit && !contact && !deleteContact && !pending && (error || failure) && <FailureNotice title={"操作尚未完成"} detail={failure || error} />}
     <Tabs value={tab} onChange={selectTab} options={[{ value: 'overview', label: '概览' }, { value: 'quotes', label: '报价', count: quotes.length }, { value: 'orders', label: '订单', count: orders.length }, { value: 'shipments', label: '在途出运', count: shipments.length }, { value: 'dev', label: '开发', count: devs.length }, { value: 'followups', label: '跟进', count: (state?.crm?.followUps ?? []).filter(row => row.customerId === customer.id).length }, { value: 'opportunities', label: '商机', count: (state?.crm?.opportunities ?? []).filter(row => row.customerId === customer.id && !['won', 'lost'].includes(row.stage)).length }, { value: 'mail', label: '邮件' }, { value: 'contacts', label: '联系人', count: contacts.length }, { value: 'files', label: '文件', count: files.length }]} />
     <StatGrid>
@@ -362,7 +389,7 @@ export function CustomerPage() {
       <div>
         {tab === 'overview' && <Banner tone="ai" icon={Sparkles} title={uiText("小竹洞察")} actions={<Button size="sm" variant="ai" onClick={() => openAI(`仅根据以下已读取事实概括客户 ${customer.name}（${customer.code}）：${active.length} 个在途订单，${devs.length} 个开发案，待收 ${receivableText}。说明缺失信息，不要推断未提供的对客沟通或承诺。`)}>{uiText("展开")}</Button>}>{customer.name}{uiText(" 当前有 ")}{active.length}{uiText(" 个在途订单、")}{devs.length}{uiText(" 个开发案；待收 ")}{receivableText}。</Banner>}
         {tab === 'quotes' && <Card><CardHeader title={uiText("报价")} tools={canReadQuotes ? <Button variant="quiet" size="sm" onClick={() => go('quotations', undefined, { customerId: customer.id })}>{uiText("全部报价")}</Button> : undefined} />
-          <DataTable density={density} ariaLabel={uiText("客户报价")} rows={quotes.slice(quotesPagination.start, quotesPagination.end)} rowKey={q => q.id} onRowClick={canReadQuotes ? q => go('quotations', q.id, { customerId: customer.id, detail: 'full' }) : undefined} empty={<EmptyState compact icon={FileText} title={uiText("还没有报价")} action={canQuote ? <Button onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button> : undefined} />} columns={[
+          <DataTable density={density} ariaLabel={uiText("客户报价")} rows={quotes.slice(quotesPagination.start, quotesPagination.end)} rowKey={q => q.id} onRowClick={canReadQuotes ? q => go('quotations', q.id, { customerId: customer.id, detail: 'full' }) : undefined} empty={<EmptyState compact icon={FileText} title={uiText("还没有报价")} action={canQuote && !newTradeBlocked ? <Button onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button> : undefined} />} columns={[
             { key: 'code', header: '报价单', width: 'minmax(160px,1.4fr)', render: q => <ObjectCell name={<Mono>{q.code}</Mono>} meta={q.season || q.deliveryTerms} /> },
             { key: 'lines', header: '条目', width: 'minmax(120px,1.2fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span>{q.lines.length > 1 && <small className="mist-muted">{uiText(`等 ${q.lines.length} 项`)}</small>}</span> },
             { key: 'total', header: '金额', width: '120px', align: 'right', render: q => { const total = Number(q.total); return <b className="mist-cell-strong mist-num">{Number.isFinite(total) ? formatMoneyText(total) : '—'} <span className="mist-muted">{q.currency}</span></b>; } },
@@ -370,7 +397,7 @@ export function CustomerPage() {
             { key: 'stage', header: '状态', width: '112px', render: q => <Pill tone={QUOTE_TONE[quotationStage(q)]}>{quotationStageLabel(q)}</Pill> },
           ]} footer={quotesPagination.pages > 1 ? <Pagination page={quotesPagination.currentPage} pages={quotesPagination.pages} onChange={quotesPagination.setPage} /> : undefined} /></Card>}
         {(tab === 'overview' || tab === 'orders') && <Card><CardHeader title={uiText("订单")} tools={canReadOrders ? <Button variant="quiet" size="sm" onClick={() => go('orders', undefined, { customerId: customer.id })}>{uiText("全部订单")}</Button> : undefined} />
-          <DataTable density={density} ariaLabel={uiText("客户订单")} rows={orders.slice(ordersPagination.start, ordersPagination.end)} rowKey={order => order.id} onRowClick={canReadOrders ? order => go('orders/detail', order.id, { customerId: customer.id }) : undefined} empty={<EmptyState compact title={uiText("还没有订单")} action={canOrder ? <Button onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button> : undefined} />} columns={[
+          <DataTable density={density} ariaLabel={uiText("客户订单")} rows={orders.slice(ordersPagination.start, ordersPagination.end)} rowKey={order => order.id} onRowClick={canReadOrders ? order => go('orders/detail', order.id, { customerId: customer.id }) : undefined} empty={<EmptyState compact title={uiText("还没有订单")} action={canOrder && !newTradeBlocked ? <Button onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button> : undefined} />} columns={[
             { key: 'id', header: '订单', width: 'minmax(180px,1.6fr)', render: order => <ObjectCell thumb={<Thumb src={IMG[order.img]} icon={Layers} size="sm" />} name={<Mono>{order.code}</Mono>} meta={order.season} /> },
             { key: 'a', header: '金额', width: '120px', align: 'right', render: order => <b className="mist-cell-strong mist-num">{fmt(order.amount, 2)} <span className="mist-muted">{order.currency}</span></b> },
             { key: 'd', header: '交期', width: '88px', hideOnMobile: true, render: order => <span className="mist-num">{order.due}</span> },
@@ -392,20 +419,20 @@ export function CustomerPage() {
         {state?.crm && (tab === 'overview' || tab === 'opportunities') && <OpportunityPanel customer={customer} state={state} can={canMaintainCustomer} />}
         {state?.crm && tab === 'followups' && <FollowUpPanel customer={customer} state={state} can={canMaintainCustomer} openSignal={followUpSignal} onOpenSignalConsumed={() => setFollowUpSignal(0)} />}
         {state && tab === 'mail' && <CustomerMailPanel customer={customer} state={state} />}
-        {tab === 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainCustomer?<IconButton icon={Plus} label={uiText("添加联系人")} onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
+        {tab === 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainContacts?<IconButton icon={Plus} label={uiText("添加联系人")} onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
         {tab === 'files' && <Card><CardHeader title={uiText("客户关联文件")} /><DataTable ariaLabel={uiText("客户关联文件")} density={density} rows={files.slice(filesPagination.start, filesPagination.end)} rowKey={file => file.id} onRowClick={file => filePreview.open(file, files)} empty={<EmptyState compact title={uiText("还没有关联文件")} description={uiText("开发案及沟通记录的附件会汇总到这里。")} />} columns={[
           { key: 'name', header: '文件', render: file => <span className="mist-file"><span>{file.name}</span></span> }, { key: 'size', header: '大小', render: file => `${Math.ceil(file.size / 1024)} KB` }, { key: 'download', header: '下载', render: file => <IconButton icon={Download} size="sm" label={ui`下载 ${file.name}`} onClick={event => { event.stopPropagation(); void downloadFile(file).catch(problem => setFailure(problem instanceof Error ? problem.message : '下载失败')); }} /> },
         ]} footer={filesPagination.pages > 1 ? <Pagination page={filesPagination.currentPage} pages={filesPagination.pages} onChange={filesPagination.setPage} /> : undefined} />{filePreview.node}</Card>}
       </div>
       <div className="mist-detail-rail">
         <Card><CardHeader title={uiText("档案")} /><KeyValue items={[{ label: '结算币种', value: customer.currency }, { label: '付款条款', value: customer.terms }, { label: '贸易术语', value: customer.incoterm }, { label: '主要品类', value: customer.categories }, { label: '信用额度', value: `${fmt(customer.creditLimit, 2)} ${customer.currency}` }]} /></Card>
-        {tab !== 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainCustomer?<IconButton icon={Plus} label={uiText("添加联系人")} size="sm" onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
+        {tab !== 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainContacts?<IconButton icon={Plus} label={uiText("添加联系人")} size="sm" onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
         {state?.crm && tab !== 'followups' && <FollowUpPanel customer={customer} state={state} can={canMaintainCustomer} compact />}
         <Card><CardHeader title={uiText("沟通动态")} tools={<IconButton icon={TrendingUp} label={uiText("业务动态统计")} size="sm" onClick={() => setFrequency(true)} />} /><Timeline events={events.map(event => ({ who: event.actor, when: formatEventTime(event.at), text: event.text }))} />{!events.length && <EmptyState compact title={uiText("暂无动态")} />}</Card>
       </div>
     </div>
-    <Drawer open={!!contact} onClose={closeContact} title={uiText(!canMaintainCustomer?'联系人':contact?.id ? '编辑联系人' : '添加联系人')} footer={<><Button disabled={busy} onClick={closeContact}>{uiText(canMaintainCustomer && !hasPending ? '取消' : '关闭')}</Button>{canMaintainCustomer&&contact?.id && <Button variant="danger" disabled={busy || saving || hasPending} onClick={() => { setFailure(''); setDeleteContact(true); }}>{uiText("删除")}</Button>}{canMaintainCustomer&&<Button variant="primary" loading={busy} disabled={busy || saving || hasPending} onClick={() => void saveContact()}>{uiText("保存")}</Button>}</>}>
-      {failure && !deleteContact && <div ref={localFailure}><Banner tone={hasPending ? 'warn' : 'bad'} title={uiText(hasPending ? '结果待核对' : '联系人未保存')}>{failure}</Banner></div>}<fieldset className="mist-form-lock" disabled={busy || saving || hasPending}><FormGrid>{(['name', 'role', 'email', 'phone'] as const).map((key, index) => <Field key={key} label={uiText(['姓名', '职责', '邮箱', '电话'][index])} required={key === 'name'}><TextInput aria-label={uiText(['姓名', '职责', '邮箱', '电话'][index])} disabled={busy || saving || hasPending} readOnly={!canMaintainCustomer} type={key === 'email' ? 'email' : 'text'} value={contact?.[key] ?? ''} onChange={event => setContact(value => ({ ...value, [key]: event.target.value }))} /></Field>)}{canMaintainCustomer ? <Checkbox label={uiText('主联系人')} disabled={busy || saving || hasPending} checked={!!contact?.primary} onChange={primary => setContact(value => ({ ...value, primary }))} /> : contact?.primary ? <span className="mist-note">{uiText('主联系人')}</span> : null}</FormGrid></fieldset>
+    <Drawer open={!!contact} onClose={closeContact} title={uiText(!canMaintainContacts?'联系人':contact?.id ? '编辑联系人' : '添加联系人')} footer={<><Button disabled={busy} onClick={closeContact}>{uiText(canMaintainContacts && !hasPending ? '取消' : '关闭')}</Button>{canMaintainContacts&&contact?.id && <Button variant="danger" disabled={busy || saving || hasPending} onClick={() => { setFailure(''); setDeleteContact(true); }}>{uiText("删除")}</Button>}{canMaintainContacts&&<Button variant="primary" loading={busy} disabled={busy || saving || hasPending} onClick={() => void saveContact()}>{uiText("保存")}</Button>}</>}>
+      {failure && !deleteContact && <div ref={localFailure}><Banner tone={hasPending ? 'warn' : 'bad'} title={uiText(hasPending ? '结果待核对' : '联系人未保存')}>{failure}</Banner></div>}<fieldset className="mist-form-lock" disabled={busy || saving || hasPending}><FormGrid>{(['name', 'role', 'email', 'phone'] as const).map((key, index) => <Field key={key} label={uiText(['姓名', '职责', '邮箱', '电话'][index])} required={key === 'name'}><TextInput aria-label={uiText(['姓名', '职责', '邮箱', '电话'][index])} disabled={busy || saving || hasPending} readOnly={!canMaintainContacts} type={key === 'email' ? 'email' : 'text'} value={contact?.[key] ?? ''} onChange={event => setContact(value => ({ ...value, [key]: event.target.value }))} /></Field>)}{canMaintainContacts ? <Checkbox label={uiText('主联系人')} disabled={busy || saving || hasPending} checked={!!contact?.primary} onChange={primary => setContact(value => ({ ...value, primary }))} /> : contact?.primary ? <span className="mist-note">{uiText('主联系人')}</span> : null}</FormGrid></fieldset>
       {canMail&&contact?.id&&contact?.email && <Button icon={Mail} disabled={busy || saving || hasPending || !emailValid(contact.email)} onClick={() => writeMail(contact.email)}>{uiText("写邮件")}</Button>}
     </Drawer>
     <Dialog open={deleteContact} onClose={closeDelete} title={uiText("删除联系人？")} description={contact?.name ? <>{contact.name}</> : undefined} footer={<><Button disabled={busy} onClick={closeDelete}>{uiText("取消")}</Button><Button variant="danger" loading={busy} disabled={busy || saving || hasPending} onClick={() => void removeContact()}>{uiText("删除联系人")}</Button></>}>

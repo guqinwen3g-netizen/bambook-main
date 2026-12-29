@@ -428,6 +428,8 @@ case'platform.pricing.apply':{
  // Quote prices carry two decimals; the trial's four-decimal price is rounded half up.
  const price=roundHalfUpToCentsText(row.finalUnitPrice);
  if(price==='0.00'||price.startsWith('-'))fail('试算单价四舍五入后须大于 0.00，不能写入报价','VALIDATION');
+ const note=text(command.payload.note,'写入说明',true,500);
+ if(q.approval&&(q.approvalHistory?.length||0)>=100)fail('单份报价审批历史已达上限（最多 100 条），请新建报价版本','LIMIT_EXCEEDED');
  line.price=price;line.amount=marketLineAmount(line.qty,line.price);line.pricingTrialId=row.id;
  if(typeof row.netUsdCost==='number'&&Number.isFinite(row.netUsdCost)&&row.netUsdCost>=0){
   line.cost=row.netUsdCost.toFixed(4);
@@ -436,7 +438,7 @@ case'platform.pricing.apply':{
  q.total=marketSum(q.lines.map(l=>l.amount));
  if(q.approval){q.approvalHistory=[...(q.approvalHistory||[]),q.approval];q.approval=null;}q.requiresApproval=true;q.updatedAt=c.now;
  row.appliedAt=c.now;row.appliedBy=c.actorName;
- emit(root,c,'quotation',q.id,`按定价试算写入 ${line.style||line.name} 单价 ${price} ${q.currency}：${text(command.payload.note,'写入说明',true,500)}`);
+ emit(root,c,'quotation',q.id,`按定价试算写入 ${line.style||line.name} 单价 ${price} ${q.currency}：${note}`);
  return{id:q.id};}
 case'platform.pricingParams.set':{const v=command.payload,family=enumValue(v.family,['garment','fabric'] as const,'板块'),profitMargin=normalizePricingPercent(v.profitMargin,PRICING_PARAM_MAX.profitMargin),commissionRate=normalizePricingPercent(v.commissionRate,PRICING_PARAM_MAX.commissionRate);if(profitMargin===null)fail(`标准成本加成率须为 0–${PRICING_PARAM_MAX.profitMargin} 之间的数字，最多两位小数`);if(commissionRate===null)fail(`标准佣金率须为 0–${PRICING_PARAM_MAX.commissionRate} 之间的数字，最多两位小数`);const effectiveFrom=day(v.effectiveFrom);if(effectiveFrom<platformBusinessDate(c.now))fail('生效日不能早于今天；参数不追溯已保存的定价记录');const reason=text(v.reason,'调整原因',true,1000);if(p.pricingParams.length>=2000)fail('定价标准参数版本已达上限（最多 2000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');const version=p.pricingParams.filter(r=>r.family===family).length+1;const row:PricingParamVersion={id:c.id(),family,version,profitMargin,commissionRate,effectiveFrom,reason,createdAt:c.now,createdBy:c.actorName,createdById:actorId};p.pricingParams.push(row);emit(root,c,'pricing',row.id,`设置${PRICING_PARAM_FAMILY_LABEL[family]}定价标准参数 V${version}：成本加成 ${profitMargin}%、佣金 ${commissionRate}%，${effectiveFrom} 起生效；原因：${reason}`);return{id:row.id};}
 case'platform.fabricCost.material.save':{
@@ -579,10 +581,14 @@ case'platform.claim.submit':{
  const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.supersededById)fail('原处置已修订，请提交新处置');if(!['Draft','rejected'].includes(row.state))fail('当前处置不能提交');
  const reviewerId=c.authority?.claimReviewerId;if(!reviewerId)fail('当前未配置可核实的索赔审批人');if(reviewerId===actorId)fail('当前未配置除申请人外的可核实索赔审批人','PRECONDITION');
  const order=source(root,claim.orderId),invoice=item(root.invoices,claim.invoiceId,'发票');if(!isActiveMistInvoice(invoice)||!isRecognizedMistInvoice(invoice)||invoice.orderId!==order.id)fail('来源发票已作废、未确认应收或与订单不一致','PRECONDITION');
- if(row.kind!=='Allowance'){assertClaimReturnDispositionSupported(row.kind,row.returnDisposition);row.goodsSource=freezeGoodsSource(root,claim,row);}
+ let nextGoodsSource=row.goodsSource;
+ if(row.kind!=='Allowance'){assertClaimReturnDispositionSupported(row.kind,row.returnDisposition);nextGoodsSource=freezeGoodsSource(root,claim,row);}
+ const reviewFileIds=files(root,[...new Set([...claim.fileIds,...row.fileIds])]);
+ const attachmentNames=reviewFileIds.map(id=>item(root.files,id,'审批附件').name);
+ if(row.kind!=='Allowance')row.goodsSource=nextGoodsSource;
  delete row.reviewDecision;delete row.decisionNote;delete row.decidedById;delete row.decidedBy;delete row.decidedAt;
- row.requesterId=actorId;row.reviewerId=reviewerId;row.submittedAt=c.now;row.state='pending';row.reviewFileIds=files(root,[...new Set([...claim.fileIds,...row.fileIds])]);
- row.snapshot=JSON.stringify({case:claim.code,claimId:claim.id,order:order.code,orderId:order.id,customerId:order.customerId,customerName:order.customer,orderApprovedVersion:row.goodsSource?.orderApprovedVersion??order.governance?.effectiveVersion??0,invoice:invoice.code,invoiceId:invoice.id,problem:claim.problem,kind:row.kind,amount:row.amount,currency:invoice.currency,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition,basis:row.basis,...(row.goodsSource?{goodsSource:row.goodsSource}:{}),attachments:row.reviewFileIds.map(id=>item(root.files,id,'审批附件').name)});
+ row.requesterId=actorId;row.reviewerId=reviewerId;row.submittedAt=c.now;row.state='pending';row.reviewFileIds=reviewFileIds;
+ row.snapshot=JSON.stringify({case:claim.code,claimId:claim.id,order:order.code,orderId:order.id,customerId:order.customerId,customerName:order.customer,orderApprovedVersion:row.goodsSource?.orderApprovedVersion??order.governance?.effectiveVersion??0,invoice:invoice.code,invoiceId:invoice.id,problem:claim.problem,kind:row.kind,amount:row.amount,currency:invoice.currency,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition,basis:row.basis,...(row.goodsSource?{goodsSource:row.goodsSource}:{}),attachments:attachmentNames});
  emit(root,c,'claim',claim.id,'提交处置审批');return{id:row.id};
 }
 case'platform.claim.decide':{
@@ -590,56 +596,84 @@ case'platform.claim.decide':{
  const currentClaimReviewers=c.authority?.claimReviewerIds?.length?c.authority.claimReviewerIds:(c.authority?.claimReviewerId?[c.authority.claimReviewerId]:[]);
  const effective=resolveEffectiveReviewers(row.reviewerId?[row.reviewerId]:[],currentClaimReviewers,{excludedIds:[row.requesterId]});
  if(actorId===row.requesterId||!effective.reviewerIds.includes(actorId))fail('仅当前有效的指定审批人可决定','FORBIDDEN');frozenDisposition(row);
+ const decision=enumValue(command.payload.decision,['approved','rejected'],'审批决定');
+ const decisionNote=text(command.payload.note,'审批意见');
  if(effective.fallbackActive&&row.reviewerId!==actorId)row.reviewerId=actorId;
- row.state=enumValue(command.payload.decision,['approved','rejected'],'审批决定');row.reviewDecision=row.state;row.decisionNote=text(command.payload.note,'审批意见');row.decidedById=actorId;row.decidedBy=c.actorName;row.decidedAt=c.now;emit(root,trimmedCtx,'claim',claim.id,'审批 '+row.state+'：'+row.decisionNote);claimDecisionReturn(root,claim,row,trimmedCtx);return{id:row.id};
+ row.state=decision;row.reviewDecision=decision;row.decisionNote=decisionNote;row.decidedById=actorId;row.decidedBy=c.actorName;row.decidedAt=c.now;emit(root,trimmedCtx,'claim',claim.id,'审批 '+row.state+'：'+row.decisionNote);claimDecisionReturn(root,claim,row,trimmedCtx);return{id:row.id};
 }
 case'platform.claim.execute':{
  const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.state!=='approved'||row.reviewDecision!=='approved')fail('处置须经过真实审批且不能重复执行');const frozen=frozenDisposition(row),invoice=item(root.invoices,claim.invoiceId,'来源发票');if(!isActiveMistInvoice(invoice)||!isRecognizedMistInvoice(invoice))fail('来源发票已作废或未确认应收，不能生成新的履行单据','PRECONDITION');
- if(row.kind!=='Allowance'){assertClaimReturnDispositionSupported(row.kind,row.returnDisposition);if(!row.goodsSource)fail('实物处置缺少准确批准来源');assertGoodsSourceDocumentId(invoice,row.goodsSource);assertSourceQuantity(root,row.goodsSource);const id=c.id();p.claimGoods.push({id,claimId:claim.id,dispositionId:row.id,orderId:claim.orderId,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition as PlatformClaimGoods['destination'],source:structuredClone(row.goodsSource),state:'AwaitingReturn',events:[]});row.goodsId=id;}
- row.state='Executed';
- if(row.goodsId)createClaimReturnReceipt(root,row.goodsId,text(command.payload.warehouseId,'正式退货单仓库'),trimmedCtx);
- if((row.kind==='ReturnRefund'||row.kind==='Replace')&&row.goodsSource?.shipmentId){
-  const returnShipmentId=row.goodsSource.shipmentId;
-  const matchingCustomsIds=new Set((root.fulfillment?.customs??[]).filter(cu=>cu.shipmentId===returnShipmentId).map(cu=>cu.id));
-  const affectedRebates=(root.exportRebate?.claims??[]).filter(rc=>rc.state!=='withdrawn'&&(rc.shipmentId===returnShipmentId||(Boolean(rc.customsId)&&matchingCustomsIds.has(rc.customsId))));
-  const dispLabel=row.kind==='ReturnRefund'?'退货退款':'换货补发';
-  for(const rebateClaim of affectedRebates){
-   const rebateTarget={view:'customs',id:rebateClaim.customsId,section:'rebate'};
-   const reviewKind='rebate-post-return-review:'+rebateClaim.id;
-   const taxAssignees=[...new Set([rebateClaim.actorId,rebateClaim.approved?.actorId].filter((id):id is string=>Boolean(id)))];
-   const taskAssignees=taxAssignees.length?taxAssignees:mistOrderOwnerIds(root,claim.orderId);
-   const notifyIds=[...new Set([...taxAssignees,...mistOrderOwnerIds(root,claim.orderId)])];
-   const taskTitle=`售后退货影响已申报退税 · ${rebateClaim.code}（${claim.code} ${dispLabel} ${row.quantity} ${row.unit}，请核对并撤回或更正退税申报）`;
-   const existingTask=root.tasks.find(t=>t.kind===reviewKind);
-   if(existingTask){
-    existingTask.title=taskTitle;
-    existingTask.due=platformBusinessDate(c.now);
-    existingTask.done=false;
-    existingTask.target=rebateTarget;
-    existingTask.assigneeIds=taskAssignees;
-    delete existingTask.doneAt;
-    delete existingTask.doneBy;
-   }else{
-    root.tasks.unshift({id:c.id(),title:taskTitle,due:platformBusinessDate(c.now),done:false,kind:reviewKind,target:rebateTarget,assigneeIds:taskAssignees});
-   }
-   notifyMist(root,trimmedCtx,{title:`售后退货影响已申报退税 ${rebateClaim.code}`,detail:`${claim.code} 已执行${dispLabel} ${row.quantity} ${row.unit}，请财务核对并撤回或更正退税申报`,target:rebateTarget,category:'general'},notifyIds);
-   emit(root,trimmedCtx,'claim',claim.id,`关联出运已存在出口退税申报 ${rebateClaim.code}，已生成财务退税复核待办`);
-   emit(root,trimmedCtx,'rebate',rebateClaim.id,`售后案件 ${claim.code} 执行${dispLabel} ${row.quantity} ${row.unit}，影响本票已申报退税，请核对撤回或更正`);
+ let warehouseId='';
+ if(row.kind!=='Allowance'){
+  assertClaimReturnDispositionSupported(row.kind,row.returnDisposition);if(!row.goodsSource)fail('实物处置缺少准确批准来源');assertGoodsSourceDocumentId(invoice,row.goodsSource);assertSourceQuantity(root,row.goodsSource);
+  warehouseId=text(command.payload.warehouseId,'正式退货单仓库');
+  const wh=(root.fulfillment?.warehouses||[]).find(w=>w.id===warehouseId);
+  if(!wh||!wh.active)fail('请选择本公司真实启用的仓库','PRECONDITION');
+  const linkedReceipts=(root.fulfillment?.returnReceipts||[]).filter(r=>r.claimId===claim.id);
+  if(linkedReceipts.length>1)fail('案件有多张退货单，不能自动选择其中一张','INVALID_STATE');
+  if(linkedReceipts[0]){if(linkedReceipts[0].warehouseId!==warehouseId)fail('同一案件退货单不能混入第二个仓库');}
+  else{
+   if((root.fulfillment?.returnReceipts||[]).length>=20000)fail('退货单台账已达上限（最多 20000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');
+   if(!(trimmedCtx as MistContext&{consumeBusinessNumber?:unknown}).consumeBusinessNumber)fail('正式RT号段尚未准备，不能建立退货单','PRECONDITION');
   }
  }
  if(['Allowance','ReturnRefund'].includes(row.kind)){
   const previous=p.credits.filter(n=>(n.sourceInvoiceId||p.claims.find(a=>a.id===n.claimId)?.invoiceId)===claim.invoiceId).reduce((sum,n)=>sum+mistMoneyMinor(platformCreditEffectiveAmount(n)),0);
   const corrections=(invoice.writeoffs||[]).filter(w=>!w.reversed&&w.kind==='correction').reduce((sum,w)=>sum+mistMoneyMinor(w.amount),0);
   if(previous+corrections+mistMoneyMinor(row.amount)>mistMoneyMinor(invoice.amount))fail('案件累计贷项与红冲更正合计超出来源发票金额');
-  row.creditNoteId=appendCommonCredit(root,claim,row,frozen,trimmedCtx).id;
  }
- completeClaimWork(root,claim.id,'claim-execution:'+row.id);emit(root,trimmedCtx,'claim',claim.id,'批准处置已落为共案贷项来源版本及退回履行记录');return{id:row.id,claimId:claim.id,creditId:row.creditNoteId,goodsId:row.goodsId};
+ const prevClaimGoods=structuredClone(p.claimGoods),prevCredits=structuredClone(p.credits),prevReturnReceipts=root.fulfillment?.returnReceipts?structuredClone(root.fulfillment.returnReceipts):undefined,prevTasks=structuredClone(root.tasks),prevEvents=structuredClone(root.events),prevNotifications=root.notifications?structuredClone(root.notifications):undefined,prevRow=structuredClone(row);
+ try{
+  if(row.kind!=='Allowance'){const id=c.id();p.claimGoods.push({id,claimId:claim.id,dispositionId:row.id,orderId:claim.orderId,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition as PlatformClaimGoods['destination'],source:structuredClone(row.goodsSource!),state:'AwaitingReturn',events:[]});row.goodsId=id;}
+  row.state='Executed';
+  if(row.goodsId)createClaimReturnReceipt(root,row.goodsId,warehouseId,trimmedCtx);
+  if((row.kind==='ReturnRefund'||row.kind==='Replace')&&row.goodsSource?.shipmentId){
+   const returnShipmentId=row.goodsSource.shipmentId;
+   const matchingCustomsIds=new Set((root.fulfillment?.customs??[]).filter(cu=>cu.shipmentId===returnShipmentId).map(cu=>cu.id));
+   const affectedRebates=(root.exportRebate?.claims??[]).filter(rc=>rc.state!=='withdrawn'&&(rc.shipmentId===returnShipmentId||(Boolean(rc.customsId)&&matchingCustomsIds.has(rc.customsId))));
+   const dispLabel=row.kind==='ReturnRefund'?'退货退款':'换货补发';
+   for(const rebateClaim of affectedRebates){
+    const rebateTarget={view:'customs',id:rebateClaim.customsId,section:'rebate'};
+    const reviewKind='rebate-post-return-review:'+rebateClaim.id;
+    const taxAssignees=[...new Set([rebateClaim.actorId,rebateClaim.approved?.actorId].filter((id):id is string=>Boolean(id)))];
+    const taskAssignees=taxAssignees.length?taxAssignees:mistOrderOwnerIds(root,claim.orderId);
+    const notifyIds=[...new Set([...taxAssignees,...mistOrderOwnerIds(root,claim.orderId)])];
+    const taskTitle=`售后退货影响已申报退税 · ${rebateClaim.code}（${claim.code} ${dispLabel} ${row.quantity} ${row.unit}，请核对并撤回或更正退税申报）`;
+    const existingTask=root.tasks.find(t=>t.kind===reviewKind);
+    if(existingTask){
+     existingTask.title=taskTitle;
+     existingTask.due=platformBusinessDate(c.now);
+     existingTask.done=false;
+     existingTask.target=rebateTarget;
+     existingTask.assigneeIds=taskAssignees;
+     delete existingTask.doneAt;
+     delete existingTask.doneBy;
+    }else{
+     root.tasks.unshift({id:c.id(),title:taskTitle,due:platformBusinessDate(c.now),done:false,kind:reviewKind,target:rebateTarget,assigneeIds:taskAssignees});
+    }
+    notifyMist(root,trimmedCtx,{title:`售后退货影响已申报退税 ${rebateClaim.code}`,detail:`${claim.code} 已执行${dispLabel} ${row.quantity} ${row.unit}，请财务核对并撤回或更正退税申报`,target:rebateTarget,category:'general'},notifyIds);
+    emit(root,trimmedCtx,'claim',claim.id,`关联出运已存在出口退税申报 ${rebateClaim.code}，已生成财务退税复核待办`);
+    emit(root,trimmedCtx,'rebate',rebateClaim.id,`售后案件 ${claim.code} 执行${dispLabel} ${row.quantity} ${row.unit}，影响本票已申报退税，请核对撤回或更正`);
+   }
+  }
+  if(['Allowance','ReturnRefund'].includes(row.kind)){
+   row.creditNoteId=appendCommonCredit(root,claim,row,frozen,trimmedCtx).id;
+  }
+  completeClaimWork(root,claim.id,'claim-execution:'+row.id);emit(root,trimmedCtx,'claim',claim.id,'批准处置已落为共案贷项来源版本及退回履行记录');return{id:row.id,claimId:claim.id,creditId:row.creditNoteId,goodsId:row.goodsId};
+ }catch(err){
+  p.claimGoods=prevClaimGoods;p.credits=prevCredits;
+  if(root.fulfillment){if(prevReturnReceipts!==undefined)root.fulfillment.returnReceipts=prevReturnReceipts;else delete (root.fulfillment as Partial<typeof root.fulfillment>).returnReceipts;}
+  root.tasks=prevTasks;root.events=prevEvents;
+  if(prevNotifications!==undefined)root.notifications=prevNotifications;else delete (root as Partial<MistState>).notifications;
+  const idx=claim.dispositions.indexOf(row);if(idx>=0)claim.dispositions[idx]=prevRow;
+  throw err;
+ }
 }
 case'platform.claim.cancel':{const claim=item(p.claims,command.payload.id,'案件');if(claim.dispositions.some(d=>d.state==='Executed'))fail('存在已执行处置，不能直接撤销案件');if(claim.state==='Closed'||claim.state==='Cancelled')fail('案件已结束');claim.cancelReason=text(command.payload.reason,'撤销原因');withdrawClaimRecoveries(root,claim,claim.cancelReason,trimmedCtx);completeCoordinationWork(root,claim.id);claim.state='Cancelled';for(const d of claim.dispositions){if(d.state==='Executed')continue;if(d.state==='approved'||d.state==='rejected')d.reviewDecision=d.reviewDecision??d.state;d.state='Cancelled';d.cancelledAt=c.now;d.cancelReason=claim.cancelReason;}completeClaimWork(root,claim.id);emit(root,trimmedCtx,'claim',claim.id,'撤销案件：'+claim.cancelReason);return{id:claim.id};}
 case'platform.claim.close':{const claim=item(p.claims,command.payload.id,'案件');if(claim.state!=='Processing'||!claim.dispositions.length||claim.dispositions.some(d=>!['Executed','rejected'].includes(d.state)))fail('仍有待执行或待审批处置');if(p.credits.filter(n=>n.claimId===claim.id).some(n=>platformCreditRemainingMinor(root,n.id)>0))fail('贷项通知单尚未结清');for(const goods of p.claimGoods.filter(g=>g.claimId===claim.id)){if(goods.source)assertClaimGoodsInventorySettled(root,goods.id);else if(!['Scrapped','Dispatched'].includes(goods.state))fail('退回货物尚未完成履行');}assertClaimRecoveriesSettled(claim);for(const row of claim.dispositions.filter(d=>d.state==='Executed'))assertClaimReplacementShipped(root,row);claim.state='Closed';completeClaimWork(root,claim.id);completeCoordinationWork(root,claim.id);emit(root,c,'claim',claim.id,'关闭已结清案件');return{id:claim.id};}
-case'platform.credit.apply':{const v=command.payload,n=item(p.credits,v.creditId,'贷项通知单'),invoice=item(root.invoices,v.invoiceId,'发票'),amount=money(v.amount,true);if(!isActiveMistInvoice(invoice))fail('已作废发票不能抵扣');if(!isRecognizedMistInvoice(invoice))fail('应收待财务确认，确认前不能抵扣贷项','PRECONDITION');assertReturned(root,n);const invoiceCustomerId=mistInvoiceCustomerId(root,invoice);if(!invoiceCustomerId||n.customerId!==invoiceCustomerId||n.currency!==invoice.currency)fail('贷项只能抵扣同客户同币种发票');const allocated=root.allocations.filter(a=>a.invoiceId===invoice.id).reduce((s,a)=>s+mistMoneyMinor(a.amount),0),open=Math.max(0,mistMoneyMinor(invoice.amount)-allocated-platformCreditAppliedMinor(root,invoice.id)-mistInvoiceBankChargeMinor(invoice)-mistInvoiceWriteoffMinor(invoice)),amountMinor=mistMoneyMinor(amount);if(amountMinor>open||amountMinor>platformCreditRemainingMinor(root,n.id))fail('抵扣超出发票或贷项余额');p.creditApplications.push({id:c.id(),creditId:n.id,invoiceId:invoice.id,amount,at:c.now,actor:c.actorName,actorId});invoice.open=(open-amountMinor)/100;emit(root,c,'invoice',invoice.id,'贷项抵扣 '+n.code);return{id:n.id};}
-case'platform.credit.refund':{const v=command.payload,n=item(p.credits,v.creditId,'贷项通知单'),amount=money(v.amount,true);assertReturned(root,n);if(mistMoneyMinor(amount)>platformCreditRemainingMinor(root,n.id))fail('退款超过贷项余额');const reference=text(v.reference,'实际付款凭据'),date=day(v.date),customer=item(root.customers,n.customerId,'客户');if(date>platformBusinessDate(c.now))fail('实际退款日期不能在未来');const latestVersionAt=n.sourceVersions?.[n.sourceVersions.length-1]?.createdAt||n.createdAt;const creditDay=/^\d{4}-\d{2}-\d{2}/.test(latestVersionAt)?platformBusinessDate(latestVersionAt):'';const sourceInv=n.sourceInvoiceId?root.invoices.find(inv=>inv.id===n.sourceInvoiceId):undefined;const invoiceDay=sourceInv?.issuedAt&&/^\d{4}-\d{2}-\d{2}$/.test(sourceInv.issuedAt)?sourceInv.issuedAt:'';const earliestRefundDay=[creditDay,invoiceDay].filter(Boolean).sort().at(-1)||'';if(earliestRefundDay&&date<earliestRefundDay)fail('实际退款日期不能早于贷项通知单成立或来源发票开票日期 '+earliestRefundDay);const from=v.accountId===undefined||v.accountId===''?undefined:item(root.bankAccounts||[],text(v.accountId,'退款账户'),'退款账户');if(from){assertAccountUsable(from,n.currency,date);assertFxSoldAccountNonNegative(root,from,BigInt(mistMoneyMinor(amount)),date);}const id=c.id();root.payments.push({id,code:consumeNumber(c,'PV'),date,payee:customer.name,amount,currency:n.currency,ref:n.code+' · '+reference,...(from?{accountId:from.id}:{})});p.creditApplications.push({id:c.id(),creditId:n.id,paymentId:id,amount,at:c.now,actor:c.actorName,actorId});return{id};}
-case'platform.credit.issue':{const v=assertCreditIssuePayload(command.payload),n=item(p.credits,v.creditId,'贷项通知单');if(!v.correctsPrintId&&n.printVersions?.some(version=>version.sourceVersionId===v.versionId))fail('该准确来源版本已签发，请读取归档版本','CONFLICT');const artifact=(c as MistContext&{creditDocumentIssue?:MistCreditDocumentIssue}).creditDocumentIssue,archive=assertCreditDocumentIssue(root,v,artifact,trimmedCtx);if(p.credits.some(other=>other.printVersions?.some(version=>version.id===archive.id||version.fileId===archive.fileId)))fail('正式CN归档版本或原件ID已使用','CONFLICT');const existingFile=root.files.find(file=>file.id===artifact!.file.id);if(existingFile&&canonicalCreditDocument(existingFile)!==canonicalCreditDocument(artifact!.file))fail('正式CN原件ID已有不同归档文件','CONFLICT');if(!existingFile)root.files.push(structuredClone(artifact!.file));n.printVersions=[...(n.printVersions??[]),archive];emit(root,trimmedCtx,'claim',n.claimId,(v.correctsPrintId?'更正贷项文书 ':'签发正式贷项通知单 ')+n.code+' V'+archive.version+(v.reason?' · '+v.reason:''));return{id:n.id,creditId:n.id,versionId:archive.id,fileId:archive.fileId};}
+case'platform.credit.apply':{const v=command.payload,n=item(p.credits,v.creditId,'贷项通知单'),invoice=item(root.invoices,v.invoiceId,'发票'),amount=money(v.amount,true);if(!isActiveMistInvoice(invoice))fail('已作废发票不能抵扣');if(!isRecognizedMistInvoice(invoice))fail('应收待财务确认，确认前不能抵扣贷项','PRECONDITION');assertReturned(root,n);const invoiceCustomerId=mistInvoiceCustomerId(root,invoice);if(!invoiceCustomerId||n.customerId!==invoiceCustomerId||n.currency!==invoice.currency)fail('贷项只能抵扣同客户同币种发票');const allocated=root.allocations.filter(a=>a.invoiceId===invoice.id).reduce((s,a)=>s+mistMoneyMinor(a.amount),0),open=Math.max(0,mistMoneyMinor(invoice.amount)-allocated-platformCreditAppliedMinor(root,invoice.id)-mistInvoiceBankChargeMinor(invoice)-mistInvoiceWriteoffMinor(invoice)),amountMinor=mistMoneyMinor(amount),remainingMinor=platformCreditRemainingMinor(root,n.id);if(amountMinor>open||amountMinor>remainingMinor)fail('抵扣超出发票或贷项余额');if(amountMinor<remainingMinor&&amountMinor<open&&p.creditApplications.length>=50000)fail('贷项抵扣记录已达上限（最多 50000 条），请先清理历史记录或整笔结清','LIMIT_EXCEEDED');p.creditApplications.push({id:c.id(),creditId:n.id,invoiceId:invoice.id,amount,at:c.now,actor:c.actorName,actorId});invoice.open=(open-amountMinor)/100;emit(root,c,'invoice',invoice.id,'贷项抵扣 '+n.code);return{id:n.id};}
+case'platform.credit.refund':{const v=command.payload,n=item(p.credits,v.creditId,'贷项通知单'),amount=money(v.amount,true);assertReturned(root,n);const amountMinor=mistMoneyMinor(amount),remainingMinor=platformCreditRemainingMinor(root,n.id);if(amountMinor>remainingMinor)fail('退款超过贷项余额');const reference=text(v.reference,'实际付款凭据'),date=day(v.date),customer=item(root.customers,n.customerId,'客户');if(date>platformBusinessDate(c.now))fail('实际退款日期不能在未来');const latestVersionAt=n.sourceVersions?.[n.sourceVersions.length-1]?.createdAt||n.createdAt;const creditDay=/^\d{4}-\d{2}-\d{2}/.test(latestVersionAt)?platformBusinessDate(latestVersionAt):'';const sourceInv=n.sourceInvoiceId?root.invoices.find(inv=>inv.id===n.sourceInvoiceId):undefined;const invoiceDay=sourceInv?.issuedAt&&/^\d{4}-\d{2}-\d{2}$/.test(sourceInv.issuedAt)?sourceInv.issuedAt:'';const earliestRefundDay=[creditDay,invoiceDay].filter(Boolean).sort().at(-1)||'';if(earliestRefundDay&&date<earliestRefundDay)fail('实际退款日期不能早于贷项通知单成立或来源发票开票日期 '+earliestRefundDay);const from=v.accountId===undefined||v.accountId===''?undefined:item(root.bankAccounts||[],text(v.accountId,'退款账户'),'退款账户');if(from){assertAccountUsable(from,n.currency,date);assertFxSoldAccountNonNegative(root,from,BigInt(amountMinor),date);}if(amountMinor<remainingMinor&&(root.payments.length>=30000||p.creditApplications.length>=50000))fail('退款或贷项结清记录已达上限，请整笔结清或联系管理员归档后再建','LIMIT_EXCEEDED');const id=c.id();root.payments.push({id,code:consumeNumber(c,'PV'),date,payee:customer.name,amount,currency:n.currency,ref:n.code+' · '+reference,...(from?{accountId:from.id}:{})});p.creditApplications.push({id:c.id(),creditId:n.id,paymentId:id,amount,at:c.now,actor:c.actorName,actorId});return{id};}
+case'platform.credit.issue':{const v=assertCreditIssuePayload(command.payload),n=item(p.credits,v.creditId,'贷项通知单');if(!v.correctsPrintId&&n.printVersions?.some(version=>version.sourceVersionId===v.versionId))fail('该准确来源版本已签发，请读取归档版本','CONFLICT');const artifact=(c as MistContext&{creditDocumentIssue?:MistCreditDocumentIssue}).creditDocumentIssue,archive=assertCreditDocumentIssue(root,v,artifact,trimmedCtx);if((n.printVersions?.length||0)>=100)fail('单张贷项通知单签发版本已达上限（最多 100 版）','LIMIT_EXCEEDED');if(p.credits.some(other=>other.printVersions?.some(version=>version.id===archive.id||version.fileId===archive.fileId)))fail('正式CN归档版本或原件ID已使用','CONFLICT');const existingFile=root.files.find(file=>file.id===artifact!.file.id);if(existingFile&&canonicalCreditDocument(existingFile)!==canonicalCreditDocument(artifact!.file))fail('正式CN原件ID已有不同归档文件','CONFLICT');if(!existingFile)root.files.push(structuredClone(artifact!.file));n.printVersions=[...(n.printVersions??[]),archive];emit(root,trimmedCtx,'claim',n.claimId,(v.correctsPrintId?'更正贷项文书 ':'签发正式贷项通知单 ')+n.code+' V'+archive.version+(v.reason?' · '+v.reason:''));return{id:n.id,creditId:n.id,versionId:archive.id,fileId:archive.fileId};}
 case'platform.assistant.saveDraft':{
  const v=command.payload;
  if(v.orderId)source(root,v.orderId);
