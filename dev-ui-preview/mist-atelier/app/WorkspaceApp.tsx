@@ -1559,7 +1559,16 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       },
     );
     const activeHistoryRef=origin==='voice'?voiceUiHistory:aiHistory;
-    const requestAssistant = () => fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace!.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:activeHistoryRef.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:guideView,pageTargets,pageContext})});
+    const raceAbort = <T,>(promise: Promise<T>, signal: AbortSignal): Promise<T> => new Promise<T>((resolve, reject) => {
+      if (signal.aborted) { promise.catch(() => {}); reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' })); return; }
+      const onAbort = () => reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        v => { signal.removeEventListener('abort', onAbort); resolve(v); },
+        e => { signal.removeEventListener('abort', onAbort); reject(e); },
+      );
+    });
+    const requestAssistant = () => raceAbort(fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace!.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:activeHistoryRef.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:guideView,pageTargets,pageContext})}),controller.signal);
     let headerTimedOut = false;
     const headerTimer = window.setTimeout(() => { headerTimedOut = true; controller.abort(); }, 35_000);
     try{
@@ -1713,15 +1722,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           dispatchVoiceUiResult(summary);
         }
       }else{
-        const result=await new Promise<any>((resolve,reject)=>{
-          if(controller.signal.aborted){reject(controller.signal.reason??Object.assign(new Error('aborted'),{name:'AbortError'}));return;}
-          const onAbort=()=>reject(controller.signal.reason??Object.assign(new Error('aborted'),{name:'AbortError'}));
-          controller.signal.addEventListener('abort',onAbort,{once:true});
-          response.json().then(
-            v=>{controller.signal.removeEventListener('abort',onAbort);resolve(v);},
-            e=>{controller.signal.removeEventListener('abort',onAbort);reject(e);},
-          );
-        }).catch(bodyErr=>{
+        const result=await raceAbort<any>(response.json(),controller.signal).catch(bodyErr=>{
           if(headerTimedOut)throw new Error(uiText('请求响应超时，请稍后重试'));
           if(controller.signal.aborted)throw bodyErr;
           return null;

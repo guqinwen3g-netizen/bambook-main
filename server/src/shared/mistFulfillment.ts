@@ -1516,6 +1516,7 @@ function purchaseSnapshot(purchase: FulfillmentPurchase): FulfillmentPurchaseRev
 }
 /** sup41 / mar34：运输字段；货代可从关系智库的代理类组织中选。 */
 function normalizeTransport(root: MistState, t: ShipmentTransport, nowIso?: string, previousForwarderRelationId?: string): ShipmentTransport {
+    if (!isRecord(t)) fail('运输信息格式无效');
     const opt = (v: unknown, label: string, max = 120) => v === undefined || v === null || v === '' ? undefined : text(v, label, false, max);
     const date = (v: unknown, label: string) => v ? day(v, label) : undefined;
     if (t.containers !== undefined && (!Array.isArray(t.containers) || t.containers.length > 50)) fail('集装箱明细格式无效');
@@ -3265,6 +3266,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const warehouseBound = purchaseWarehouseBoundQuantity(root, purchase);
             const used = sum([Math.max(supplierDelivered, factoryShipped), warehouseBound]);
             if (sum([used, quantity]) > limit) fail(`发往仓库数量超过工厂可发余额（可用 ${Math.max(0, sum([limit, -used]))} ${purchase.unit}）`, 'PRECONDITION');
+            if ((purchase.warehouseTransfers?.length || 0) >= 500) fail('该采购合同发往仓库记录已达上限（最多 500 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             const id = ctx.id();
             (purchase.warehouseTransfers ||= []).push({ id, warehouseId: warehouse.id, quantity, evidence, at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}) });
             audit(root, ctx, 'procurement', purchase.id, `登记发往仓库 ${warehouse.name} ${quantity} ${purchase.unit}：${evidence}`, { view: 'procurement', id: purchase.id }, notificationOwners(root, 'procurement', purchase.id));
@@ -3960,17 +3962,24 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const booking = text(p.booking, '订舱号', false), plannedDate = day(p.plannedDate, '计划出运日', false);
             const note = text(p.note, '运输安排说明', !!shipment.booking && shipment.booking !== booking);
             const previous = shipment.booking;
-            if (p.transport !== undefined) shipment.transport = normalizeTransport(root, p.transport, ctx.now, shipment.transport?.forwarderRelationId);
-            // sup42：已有订舱号被改写时留一条变更记录，可带改船费用。
+            const nextTransport = p.transport !== undefined ? normalizeTransport(root, p.transport, ctx.now, shipment.transport?.forwarderRelationId) : undefined;
+            // sup42：已有订舱号被改写时留一条变更记录，可带改船费用（校验与上限全在写回前完成，杜绝部分变异）。
+            let bookingChange: NonNullable<FulfillmentShipment['bookingChanges']>[number] | undefined;
             if (previous && previous !== booking) {
                 let fee: { amount: number; currency: string } | undefined;
-                if (p.changeFee && p.changeFee.amount !== undefined && p.changeFee.amount !== null && p.changeFee.amount !== 0) {
-                    const amount = positiveMoney(p.changeFee.amount, '改船费用'), currency = text(p.changeFee.currency, '改船费用币种').toUpperCase();
-                    if (!/^[A-Z]{3}$/.test(currency)) fail('改船费用币种须为三位英文字母');
-                    fee = { amount, currency };
+                if (p.changeFee !== undefined && p.changeFee !== null) {
+                    if (!isRecord(p.changeFee)) fail('改船费用格式无效');
+                    if (p.changeFee.amount !== undefined && p.changeFee.amount !== null && p.changeFee.amount !== 0) {
+                        const amount = positiveMoney(p.changeFee.amount, '改船费用'), currency = text(p.changeFee.currency, '改船费用币种').toUpperCase();
+                        if (!/^[A-Z]{3}$/.test(currency)) fail('改船费用币种须为三位英文字母');
+                        fee = { amount, currency };
+                    }
                 }
-                (shipment.bookingChanges ||= []).push({ from: previous, to: booking, reason: note, ...(fee ? { fee } : {}), at: ctx.now, actor: ctx.actorName });
+                if ((shipment.bookingChanges?.length || 0) >= 500) fail('该出运单订舱变更记录已达上限（最多 500 条），请联系管理员处理', 'LIMIT_EXCEEDED');
+                bookingChange = { from: previous, to: booking, reason: note, ...(fee ? { fee } : {}), at: ctx.now, actor: ctx.actorName };
             }
+            if (nextTransport !== undefined) shipment.transport = nextTransport;
+            if (bookingChange) (shipment.bookingChanges ||= []).push(bookingChange);
             shipment.booking = booking; shipment.plannedDate = plannedDate; shipment.note = note;
             const readyHint = shipment.state === 'preparing' && booking && plannedDate ? '；订舱与计划日期已齐，可核对单据并标记就绪' : '';
             audit(root,ctx,'shipment',shipment.id,`更新运输安排：${previous || '未订舱'} → ${booking || '未订舱'}；计划 ${plannedDate || '未定'}${note ? '；' + note : ''}${readyHint}`,{ view: 'shipments', id: shipment.id },notificationOwners(root,'shipment',shipment.id));
@@ -4214,6 +4223,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const fileIds = files(root, p.fileIds);
             if (p.kind === 'attach' && !fileIds.length) fail('请上传补充附件');
             const reason = text(p.reason, p.kind === 'attach' ? '附件说明' : p.kind === 'amend' ? '改单内容与海关回执' : '退关原因');
+            if (p.kind !== 'withdraw' && (c.amendments?.length || 0) >= 200) fail('该报关单改单与附件记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             const priorDates = p.kind === 'withdraw' ? { ...(c.declaredAt ? { previousDeclaredAt: c.declaredAt } : {}), ...(c.clearedAt ? { previousClearedAt: c.clearedAt } : {}) } : {};
             (c.amendments ||= []).push({ kind: p.kind, reason, fileIds, at: ctx.now, actor: ctx.actorName, ...priorDates });
             c.fileIds = [...new Set([...c.fileIds, ...fileIds])];

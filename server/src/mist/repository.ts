@@ -290,13 +290,26 @@ const retryableTransaction = (error: any) => RETRYABLE_TRANSACTION_CODES.include
 // Reapplying its writes to a newer stock snapshot would silently invent a variance.
 // 快照签发、过账、结账与退税申报均依赖提交时所见全局快照，禁止落后版本静默自动合并。
 const NON_REBASABLE_COMMAND = /\.(issue|document)$|^fulfillment\.documents\.bl$|^fulfillment\.stock\.count$|^fulfillment\.claimInventory\.warehouse\.save$|^market\.relation\.(status|linkSupplier|linkCustomer|unlinkSupplier)$|^market\.season\.void$|^market\.season\.review$|^market\.lookbook\.status$|^review\.escalate$|^development\.notice\.generate$|^finance\.statement\.generate$|^order\.document\.generate$|^fulfillment\.documents\.generate$|^development\.trimTask\.notice$|^fxrate\.reval\.(post|void)$|^finance\.period\.(close|reopen)$|^finance\.importReceipts$|^opening\.(receivable|payable)\.import$|^rebate\.claim\.file$|^sample\.request\.invoice$|^handover\.account$|^handover\.customer$|^order\.split$|^order\.merge$|^market\.import$|^team\.weekly\.archive$|^email\.purge$/;
-const inferReviewCommandType = (reviewId: string): string | undefined => {
-  if (reviewId.startsWith('order:')) return 'order.governance.decide';
-  if (reviewId.startsWith('procurement-amend:') || reviewId.startsWith('amend:')) return 'fulfillment.procurement.amend.decide';
+export const inferReviewCommandType = (reviewId: string): string | undefined => {
+  if (
+    reviewId.startsWith('order:')
+    || reviewId.startsWith('order-close:')
+    || reviewId.startsWith('order-overship:')
+    || reviewId.startsWith('order-cancel:')
+  ) return 'order.governance.decide';
+  if (
+    reviewId.startsWith('procurement-amendment:')
+    || reviewId.startsWith('procurement-amend:')
+    || reviewId.startsWith('amend:')
+  ) return 'fulfillment.procurement.amend.decide';
   if (reviewId.startsWith('procurement:')) return 'fulfillment.procurement.decide';
   if (reviewId.startsWith('payment:')) return 'payable.request.decide';
   if (reviewId.startsWith('risk:')) return 'platform.risk.decide';
   if (reviewId.startsWith('quotation:')) return 'market.quotation.decide';
+  if (reviewId.startsWith('claim:')) return 'platform.claim.decide';
+  if (reviewId.startsWith('production-intake:')) return 'fulfillment.production.intake.decide';
+  if (reviewId.startsWith('qc-concession:')) return 'fulfillment.qc.concession.decide';
+  if (reviewId.startsWith('stock-count:')) return 'fulfillment.stock.count.decide';
   return undefined;
 };
 const maskPublicReceiptResult = (actor: TokenPayload, commandType: string | undefined, raw: Record<string, any> | null | undefined) => {
@@ -963,13 +976,35 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     const billIds = new Set<string>();
     const purchaseIds = new Set<string>();
     const settlementIds = new Set<string>();
-    if (typeof p.supplierPaymentId === 'string' && p.supplierPaymentId) paymentIds.add(p.supplierPaymentId);
+    const planIds = new Set<string>();
+    const requestIds = new Set<string>();
+    if (typeof p.supplierPaymentId === 'string' && p.supplierPaymentId) {
+      paymentIds.add(p.supplierPaymentId);
+      const pay = (state.payables?.payments || []).find(x => x.id === p.supplierPaymentId);
+      if (pay) {
+        if (pay.purchaseId) purchaseIds.add(pay.purchaseId);
+        if (pay.settlementId) settlementIds.add(pay.settlementId);
+        if (pay.planId) planIds.add(pay.planId);
+        if (pay.requestId) {
+          requestIds.add(pay.requestId);
+          const req = (state.payables?.requests || []).find(x => x.id === pay.requestId);
+          if (req) {
+            if (req.purchaseId) purchaseIds.add(req.purchaseId);
+            if (req.settlementId) settlementIds.add(req.settlementId);
+            if (req.planId) planIds.add(req.planId);
+            for (const l of req.lines || []) if (l && typeof l.billId === 'string' && l.billId) billIds.add(l.billId);
+          }
+        }
+      }
+    }
     if (typeof p.billId === 'string' && p.billId) billIds.add(p.billId);
     if (Array.isArray(p.allocations)) {
       for (const a of p.allocations) if (a && typeof a.billId === 'string' && a.billId) billIds.add(a.billId);
     }
     expandConnectedPayableRefs(state, { billIds, purchaseIds, settlementIds });
-    return payableLedgerReadKeys(state, { paymentIds, billIds, purchaseIds, settlementIds });
+    const keys = payableLedgerReadKeys(state, { paymentIds, billIds, purchaseIds, settlementIds, planIds });
+    for (const rid of requestIds) keys.push(['k:payables', 'k:requests', 'i:' + rid]);
+    return keys;
   }
   if (command.type === 'payable.payment.plan') {
     const paymentIds = new Set<string>();
@@ -1173,7 +1208,11 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     return keys;
   }
   if (command.type === 'platform.claim.recovery.receipt.allocate' || command.type === 'platform.claim.recovery.settle') {
-    const keys: string[][] = [...receiptUsageReadKeys(state, p.receiptId)];
+    const keys: string[][] = [['k:payables', 'k:deductions'], ['k:periodCloses'], ...receiptUsageReadKeys(state, p.receiptId)];
+    const receipt = typeof p.receiptId === 'string' && p.receiptId
+      ? (state.receipts || []).find(r => r.id === p.receiptId)
+      : undefined;
+    if (receipt?.accountId) keys.push(...bankAccountLedgerReadKeys(state, receipt.accountId));
     const recId = typeof p.id === 'string' ? p.id : '';
     if (recId) {
       for (const c of state.platform?.claims || []) {
@@ -2325,16 +2364,19 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
       for (const lc of state.letterOfCredits || []) if ((lc.orderIds || []).includes(oid)) keys.push(['k:letterOfCredits', 'i:' + lc.id]);
       for (const f of state.orderFunding?.assignments || []) if (f.orderId === oid) keys.push(['k:orderFunding', 'k:assignments', 'i:' + f.id]);
       const submitContract = (p.contract && typeof p.contract === 'object') ? p.contract : undefined;
+      const submitInput = (p.input && typeof p.input === 'object') ? p.input : undefined;
       const confFileIds = new Set<string>([
         ...(order?.governance?.contract?.confirmationFileIds || []),
         ...(order?.governance?.changeDraft?.contract?.confirmationFileIds || []),
         ...(Array.isArray(submitContract?.confirmationFileIds) ? submitContract.confirmationFileIds : []),
+        ...(Array.isArray(submitInput?.confirmationFileIds) ? submitInput.confirmationFileIds : []),
       ]);
       for (const fid of confFileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
       const confEmailIds = new Set<string>([
         ...(order?.governance?.contract?.confirmationEmailIds || []),
         ...(order?.governance?.changeDraft?.contract?.confirmationEmailIds || []),
         ...(Array.isArray(submitContract?.confirmationEmailIds) ? submitContract.confirmationEmailIds : []),
+        ...(Array.isArray(submitInput?.confirmationEmailIds) ? submitInput.confirmationEmailIds : []),
       ]);
       if (confEmailIds.size > 0) {
         keys.push(['k:email', 'k:accounts']);

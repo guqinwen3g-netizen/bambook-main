@@ -8,6 +8,7 @@ import { Banner, Button, Facts, Field, FormGrid, Pill, Select, TextArea, TextInp
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { ADVANCE_INVOICE_REMIND_DAYS, backfillBillOptions, legacyPaymentPlanOptions, paymentPlanStageLabel, settlementAdvanceOpenMinor, settlementAdvancePaidMinor, settlementAdvanceRoomMinor, settlementHasLiveAdvance, type PayablesCommand, type PrepaymentPlanView, type SettlementView, type SupplierPaymentView } from '../../../../server/src/shared/mistPayables';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { DetailBlock } from './modules/pageKit';
 import { InlineReviewBar } from './InlineReviewBar';
@@ -47,12 +48,14 @@ export function SettlementAdvance({ state, settlement: st, busy, canRequest, onR
     </DetailBlock>;
   }
   const pendingAdvanceIds = (state.payables?.requests || []).filter(r => r.state === 'pending' && r.purpose === 'settlement' && r.settlementId === st.id).map(r => r.id);
+  const held = relationHoldReason(state, { supplierId: st.supplierId });
   if (room <= 0 && paid <= 0 && !live) return null;
   return <DetailBlock title={uiText("不等票付款")}>
     <InlineReviewBar entityIds={pendingAdvanceIds} kinds={['payment']} compact />
     <Facts items={[{ label: '不等票可申请', value: money(room, st.currency) }, ...(paid > 0 ? [{ label: '已先付 / 其中未收票', value: money(paid, st.currency) + ' / ' + money(open, st.currency) }] : [])]} />
     {open > 0 && <Banner variant="status" tone="warn" title={uiText("已付未收票")}>{uiText("供应商票据到后按本结算登记，先付款自动抵到票据；超过 ")}{ADVANCE_INVOICE_REMIND_DAYS}{uiText(" 天未收票会在应付汇总中提醒催票。")}</Banner>}
-    {room > 0 && canRequest && <div className="mist-row"><Button size="sm" disabled={busy} onClick={onRequest}>{uiText("不等票申请付款")}</Button></div>}
+    {held && room > 0 && canRequest && <Banner variant="status" tone="bad" title={uiText("供应商往来已冻结")}>{held}</Banner>}
+    {room > 0 && canRequest && <div className="mist-row"><Button size="sm" disabled={busy || !!held} title={held ? uiText(held) : undefined} onClick={onRequest}>{uiText("不等票申请付款")}</Button></div>}
   </DetailBlock>;
 }
 
@@ -87,8 +90,10 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, al
     if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
   }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
+  const held = relationHoldReason(state, { supplierId: st.supplierId });
   const submit = () => {
     if (busy || !allowed || roomDataError) return;
+    if (held) return setLocal(held);
     const value = cents(amount);
     if (!(value > 0)) return setLocal('申请金额必须大于零。');
     if (value > roomMinor) return setLocal('申请金额超过不等票可申请额度。');
@@ -96,11 +101,12 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, al
     setLocal(''); execute({ type: 'payable.request.submit', payload: { purpose: 'settlement', settlementId: st.id, amount: value / 100, reason } }, r => { unsaved.release(); onDone(r); });
   };
   const message = local || failure;
-  const formLocked = busy || !allowed || roomDataError;
+  const formLocked = busy || !allowed || roomDataError || !!held;
   return <><Dialog open onClose={requestClose} width={600} title={uiText("不等票申请付款")} description={ui`${st.code} · ${st.purchaseCode} · ${st.supplier}`} preserveDescription
     footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={formLocked} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
     <div className="mist-col">
       {roomDataError && <Banner tone="bad" title={uiText("数据待核对")}>{uiText("不等票付款额度数据异常，暂不能提交申请。")}</Banner>}
+      {held && <Banner tone="bad" title={uiText("供应商往来已冻结")}>{held}</Banner>}
       {message && <Banner tone="bad" title={uiText("还不能提交")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
       <Facts items={[{label:'结算净额',value:money(st.net,st.currency)},{label:'不等票可申请',value:roomDataError?uiText('数据待核对'):money(room,st.currency)}]}/>
       <fieldset className="mist-form-lock mist-col" disabled={formLocked}>

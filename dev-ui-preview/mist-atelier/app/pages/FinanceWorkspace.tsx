@@ -219,7 +219,7 @@ export function FinanceAccounts() {
   const routedFx = route.id ? fxRows.find(r => r.id === route.id) : undefined;
   const fxCardRef = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => { if (routedFx) fxCardRef.current?.scrollIntoView?.({ block: 'nearest' }); }, [routedFx?.id]);
-  const currencies = new Set((state?.bankAccounts || []).map(a => a.currency)), canSettle = currencies.size >= 2;
+  const currencies = new Set((state?.bankAccounts || []).filter(a => !a.closed).map(a => a.currency)), canSettle = currencies.size >= 2;
   const bank = state ? mistBankAccountBalances(state) : { accounts: [], unassigned: { receipts: 0, payments: 0 } }, unassigned = bank.unassigned.receipts + bank.unassigned.payments;
   const used = (id?: string) => !!id && (
     !!bank.accounts.find(a => a.account.id === id && a.receiptCount + a.paymentCount > 0)

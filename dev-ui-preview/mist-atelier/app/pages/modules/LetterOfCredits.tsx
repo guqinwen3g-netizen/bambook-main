@@ -8,6 +8,7 @@ import type { MistCommand, MistOrder, MistState } from '../../../../../server/sr
 import { rebateReceiptUsedMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { claimRecoveryReceiptUsedMinor } from '../../../../../server/src/shared/mistClaimRecoveryReceipts';
 import { LC_RESULT_LABEL, LC_STATUS_LABEL, lcAlerts, lcAvailableMinor, lcLinkedReceiptIds, lcPresentationSourceProblem, readLetterOfCredits, type LcAmendField, type LcPresentationResult, type LcStatus, type MistLcPresentation, type MistLetterOfCredit } from '../../../../../server/src/shared/mistLetterOfCredit';
+import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { fmt } from '../../data';
 import type { ModuleEditorSpec, ModuleValues } from './ModuleWorkbench';
 import { choiceField, emptyOption, Events, field, RecordFiles, useRecordAttachment, type RecordAttachmentRun, text, today } from './fulfillmentKit';
@@ -196,7 +197,15 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   const rows = all.filter(lc => !needle || `${lc.code} ${lc.lcNo} ${lc.customer} ${lc.issuingBank} ${lc.advisingBank}`.toLowerCase().includes(needle))
     .sort((a, b) => Number(safeLcStatus(a, day) !== 'active') - Number(safeLcStatus(b, day) !== 'active') || safeLcAlerts(b, day).length - safeLcAlerts(a, day).length || a.expiryDate.localeCompare(b.expiryDate));
   const selected = rows.find(lc => lc.id === picked) || all.find(lc => lc.id === picked);
-  const lcOrders = (state?.orders || []).filter(o => o.type === domain && o.governance?.contract.paymentMethod === 'LC');
+  const lcOrders = (state?.orders || []).filter(o =>
+    o.type === domain
+    && o.governance?.contract.paymentMethod === 'LC'
+    && o.governance?.contract?.kind !== 'internal'
+    && !o.replacementSource
+    && o.governance?.status === 'approved'
+    && o.governance?.cancellation?.status !== 'pending'
+    && !(state && relationHoldReason(state, { customerId: o.customerId }))
+  );
   const ledgerPagination = useTablePagination(rows.length, `${scopeKey}\0${needle}`);
 
   const createSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({
@@ -217,6 +226,18 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       field('partialShipment', '允许分批装运', 'checkbox', false), field('transhipment', '允许转运', 'checkbox', false), field('documentsRequired', '单据要求（46A）', 'textarea', false), field('note', '备注', 'textarea', false),
     ],
     initialValues: { lcNo: '', issuingBank: '', advisingBank: '', confirmed: false, availableBy: 'sight', usanceDays: '', currency: lcOrders[0]?.currency || 'USD', amount: '', tolerancePct: '0', issueDate: day, latestShipmentDate: '', expiryDate: '', expiryPlace: '', presentationDays: '21', partialShipment: false, transhipment: false, documentsRequired: '', note: '', ...Object.fromEntries(lcOrders.map(o => [`order:${o.id}`, lcOrders.length === 1])) },
+    issue: v => {
+      if (!lcOrders.length) return '暂无可关联的已批准信用证订单';
+      const pickedOrders = lcOrders.filter(o => v[`order:${o.id}`] === true);
+      if (!pickedOrders.length) return '';
+      if (new Set(pickedOrders.map(o => o.customerId)).size > 1) return '一张信用证只能对应同一客户的订单';
+      const cur = text(v, 'currency').toUpperCase();
+      if (cur) {
+        const mismatch = pickedOrders.find(o => (o.currency || '').toUpperCase() !== cur);
+        if (mismatch) return `订单 ${mismatch.code} 币种 ${mismatch.currency} 与信用证币种 ${cur} 不同`;
+      }
+      return '';
+    },
     submit: v => {
       const availableBy = text(v, 'availableBy') as 'sight' | 'usance';
       const rawUsanceDays = num(v, 'usanceDays');
@@ -248,8 +269,16 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
           throw new Error('交单期须为 1–365 的整数');
         }
       }
+      const pickedOrders = lcOrders.filter(o => v[`order:${o.id}`] === true);
+      if (lcOrders.length > 0 && !pickedOrders.length) throw new Error('请选择信用证对应的订单');
+      if (pickedOrders.length) {
+        if (new Set(pickedOrders.map(o => o.customerId)).size > 1) throw new Error('一张信用证只能对应同一客户的订单');
+        const currency = text(v, 'currency').toUpperCase();
+        const mismatch = pickedOrders.find(o => (o.currency || '').toUpperCase() !== currency);
+        if (mismatch) throw new Error(`订单 ${mismatch.code} 币种 ${mismatch.currency} 与信用证币种 ${currency} 不同`);
+      }
       return revLock.runLocked(run, { type: 'lc.save', payload: { input: {
-        lcNo: text(v, 'lcNo'), orderIds: lcOrders.filter(o => v[`order:${o.id}`] === true).map(o => o.id), issuingBank: text(v, 'issuingBank'), advisingBank: text(v, 'advisingBank'), confirmed: v.confirmed === true,
+        lcNo: text(v, 'lcNo'), orderIds: pickedOrders.map(o => o.id), issuingBank: text(v, 'issuingBank'), advisingBank: text(v, 'advisingBank'), confirmed: v.confirmed === true,
         availableBy, usanceDays, currency: text(v, 'currency'), amount: rawAmount, tolerancePct: rawTolerancePct,
         issueDate: text(v, 'issueDate'), latestShipmentDate: text(v, 'latestShipmentDate'), expiryDate: text(v, 'expiryDate'), expiryPlace: text(v, 'expiryPlace'), presentationDays: rawPresentationDays,
         partialShipment: v.partialShipment === true, transhipment: v.transhipment === true, documentsRequired: text(v, 'documentsRequired'), note: text(v, 'note'),

@@ -515,11 +515,15 @@ it('W145: captures opened expectedRevision across background bumps, advances mon
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'lc.amend' }), { expectedRevision: 7 });
 
   // Missing receipt.revision consumed 7 -> while prop stays 7, next open omits expectedRevision (single-arg call)
+  const withOrder = (spec: ModuleEditorSpec) => {
+    const orderKey = spec.fields.find(f => f.key.startsWith('order:'))?.key;
+    return { ...spec.initialValues, ...(orderKey ? { [orderKey]: true } : {}), amount: '100', availableBy: 'sight' };
+  };
   render({ id: 'ws-lc-1', revision: 7 });
   await act(async () => getByRole(host, 'button', { name: '登记信用证', exact: true }).click());
   const createSpec1 = opened.at(-1)!;
   run.mockResolvedValueOnce({});
-  await createSpec1.submit({ ...createSpec1.initialValues, amount: '100', availableBy: 'sight' });
+  await createSpec1.submit(withOrder(createSpec1));
   expect(run.mock.calls.at(-1)).toHaveLength(1);
 
   // Strictly greater revision (8 > 7) clears consumedRevisionRef
@@ -527,13 +531,14 @@ it('W145: captures opened expectedRevision across background bumps, advances mon
   await act(async () => getByRole(host, 'button', { name: '登记信用证', exact: true }).click());
   const createSpec2 = opened.at(-1)!;
   run.mockResolvedValueOnce({ revision: 9 });
-  await createSpec2.submit({ ...createSpec2.initialValues, amount: '100', availableBy: 'sight' });
+  await createSpec2.submit(withOrder(createSpec2));
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'lc.save' }), { expectedRevision: 8 });
 
   // Invalid revision (-1) omits expectedRevision
   render({ id: 'ws-lc-2', revision: -1 });
   await act(async () => getByRole(host, 'button', { name: '登记信用证', exact: true }).click());
   run.mockResolvedValueOnce({});
-  await opened.at(-1)!.submit({ ...opened.at(-1)!.initialValues, amount: '100', availableBy: 'sight' });
+  const createSpec3 = opened.at(-1)!;
+  await createSpec3.submit(withOrder(createSpec3));
   expect(run.mock.calls.at(-1)).toHaveLength(1);
 });

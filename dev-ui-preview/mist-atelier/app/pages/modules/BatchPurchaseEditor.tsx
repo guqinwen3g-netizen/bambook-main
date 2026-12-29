@@ -295,8 +295,8 @@ export function BatchPurchaseEditor({
   );
 
   const suppliers = React.useMemo(
-    () => state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day)).map(s => ({ value: s.id, label: s.name, preserveLabel: true })),
-    [state.market.suppliers, day],
+    () => state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day) && !relationHoldReason(state, { supplierId: s.id })).map(s => ({ value: s.id, label: s.name, preserveLabel: true })),
+    [state, state.market.suppliers, day],
   );
   const orderScopedRows = orderFilter === 'all' ? rows : rows.filter(r => r.orderId === orderFilter);
   const isMaterialMode = kindChoice.startsWith('material:');
@@ -406,6 +406,12 @@ export function BatchPurchaseEditor({
       if (!kindChoice) throw new Error('请选择采购内容');
       const supplier = state.market.suppliers.find(s => s.id === supplierId);
       if (!supplier) throw new Error('请选择供应商');
+      const held = relationHoldReason(state, { supplierId: supplier.id });
+      if (held) throw new Error(held);
+      if (canDeliverToSupplier && deliverToSupplierId) {
+        const destHeld = relationHoldReason(state, { supplierId: deliverToSupplierId });
+        if (destHeld) throw new Error(destHeld);
+      }
       const currencyProblem = procurementCurrencyProblem(supplier, currency);
       if (currencyProblem) throw new Error(currencyProblem);
       if (!due.trim()) throw new Error('请填写交期');

@@ -565,8 +565,8 @@ export function ProcurementPage() {
     </PayableDialogRecovery>
   );
   const supplierOptions = (currentId?: string) => (state?.market.suppliers || [])
-    .filter(s => s.id === currentId || !productionSupplierUnavailableReason(s, day))
-    .map(s => { const reason = productionSupplierUnavailableReason(s, day); return { value: s.id, label: reason ? `${s.name} · 原供应商（${reason}）` : s.name }; });
+    .filter(s => s.id === currentId || (!productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }))))
+    .map(s => { const reason = productionSupplierUnavailableReason(s, day) || (state ? relationHoldReason(state, { supplierId: s.id }) : ''); return { value: s.id, label: reason ? `${s.name} · 原供应商（${reason}）` : s.name }; });
   const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
   const defaultPurchaseDescription = (line: MistOrderLine | undefined): string => {
     if (!line) return '';
@@ -846,7 +846,7 @@ export function ProcurementPage() {
     const source=state?purchaseClosureSource(state,p,day):'';
     const prepayRes = state ? safePurchasePrepaymentReadback(state, p.id) : null;
     const prepaid = prepayRes && !prepayRes.error ? prepayRes.data.available : 0;
-    const options = (state?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, day)).map(s => ({ value: s.id, label: `${s.name} · ${s.type}` }));
+    const options = (state?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }))).map(s => ({ value: s.id, label: `${s.name} · ${s.type}` }));
     return { title: '转给其他供应商', submitLabel: '确认转移',
       description: `${p.code} · ${p.supplier} · ${p.quantity} ${p.unit}。原合同按“未执行即取消”办理${prepaid > 0 ? `，已付预付 ${prepaid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${p.currency} 由原供应商退回` : ''}${state?.productions.some(j => j.sourcePurchaseId === p.id && !j.closed) ? '，对应生产分支关闭（样品与 QC 记录保留）' : ''}；同时按新供应商报价生成采购草稿，须重新提交审批、线下发出并取得供应商确认。请先取得原供应商同意取消的书面确认。`,
       fields: [field('supplierId', '新供应商', 'select', true, [emptyOption, ...options]), { ...field('price', uiUnit(p.unit) ? ui`新单价（每${uiUnit(p.unit)}）` : uiText('新单价'), 'number'), min: 0.0001 }, choiceField('currency', '币种', CURRENCIES, true, true), field('due', '新供应商交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('reason', '转移原因与原供应商确认依据', 'textarea')],

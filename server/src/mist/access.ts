@@ -303,16 +303,18 @@ export function collectCompanyBankMaskHints(state: MistState): { accountNos: str
   }
   return { accountNos: [...accountNos], swifts: [...swifts] };
 }
-export function maskSupplierBankTextWithHints(text: string, accountNos: string[], swifts: string[]): string {
+function maskSupplierBankTargetedWithHints(text: string, accountNos: string[], swifts: string[]): string {
   const count = Math.max(1, accountNos.length, swifts.length);
   let out = text;
   for (let i = 0; i < count; i++) out = maskSupplierBankSwiftAndAccountHints(out, accountNos[i], swifts[i]);
-  out = out.replace(LABELED_BANK_ACCOUNT_RE, (_m, prefix: string, value: string) => {
+  return out.replace(LABELED_BANK_ACCOUNT_RE, (_m, prefix: string, value: string) => {
     const trimmed = value.trim();
     if (!trimmed || /^\*+[^*]{0,4}$/.test(trimmed) || trimmed === '已隐藏') return _m;
     return `${prefix}${maskSupplierAccountNo(trimmed)}`;
   });
-  return maskAccountNumbersInText(out);
+}
+export function maskSupplierBankTextWithHints(text: string, accountNos: string[], swifts: string[]): string {
+  return maskAccountNumbersInText(maskSupplierBankTargetedWithHints(text, accountNos, swifts));
 }
 type SupplierBankMaskContext = {
   accountNos: string[];
@@ -458,7 +460,7 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 const ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS = new Set(['报价', '客户', '金额', '贸易与付款', '有效期', '低于 MOQ']);
 const QUOTE_COST_TEXT = /(?:参考成本|单位成本|单件成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|unit\s+cost|margin(?:\s+floor)?|markup|profit|cost)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币)|(?!(?:\d|[.,]\d))(?!\s+(?:exhibition|fair|show|season|event|campaign|collection|trip|pcs|pieces|units|sets|meters|metres|yards)\b))/gi;
-const EXPLICIT_PROCUREMENT_PRICE_TEXT = /(?:采购(?:单)?价|采购金额|采购总额|采购合同\s*\S+\s*金额|合同金额|质量扣款|扣款金额|出厂(?:单)?价|加工(?:单)?价|加工费|工厂(?:报)?价|供应商(?:报)?价|进货(?:单)?价|进价|坯布(?:单)?价|(?<![A-Za-z-])(?:purchase\s+(?:unit\s+)?price|factory\s+price|supplier\s+(?:unit\s+)?price|procurement\s+price|ex-factory\s+price)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|为|是|约|调整为|降至|涨至|已登记|本次|(?<![A-Za-z])(?:is|at|of)(?![A-Za-z]))){0,3}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币)(?:\s*\/\s*[\u4e00-\u9fa5A-Za-z]{1,6})?)?/gi;
+const EXPLICIT_PROCUREMENT_PRICE_TEXT = /(?:采购(?:单)?价|采购金额|采购总额|采购合同\s*\S+\s*金额|合同金额|质量扣款|扣款金额|出厂(?:单)?价|加工(?:单)?价|加工费|工厂(?:报)?价|供应商(?:报)?价|进货(?:单)?价|进价|坯布(?:单)?价|单价|(?<![A-Za-z-])(?:purchase\s+(?:unit\s+)?price|factory\s+price|supplier\s+(?:unit\s+)?price|procurement\s+price|ex-factory\s+price|unit\s+price)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|为|是|约|调整为|降至|涨至|已登记|本次|(?<![A-Za-z])(?:is|at|of)(?![A-Za-z]))){0,3}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|AED|CAD|AUD|SGD|CHF|KRW|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|AED|CAD|AUD|SGD|CHF|KRW|元|块|美元|欧元|人民币))?(?:\s*\/\s*[\u4e00-\u9fa5A-Za-z]{1,6})?/gi;
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
 export const canReadProductCost = (actor: TokenPayload) => canReadProcurementPrice(actor) || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost');
 export const canReadProductSourcePrice = (actor: TokenPayload) => hasScope(actor, 'suppliers:read') && canReadProductCost(actor);
@@ -811,6 +813,11 @@ const QUOTATION_COSTING_DROP_KEYS = new Set([
   'supplierPrice', 'unitPrice', 'approvalCost', 'suggestedPrice', 'suggestedQuotePrice', 'unitDifference',
   'targetPercent', 'marginPercent', 'minMarginPercent', 'components', 'basis', 'strategyBasis', 'sourceTerms',
   'conversion', 'historyReference', 'fileIds',
+]);
+const QUOTATION_COSTING_UNKNOWN_DROP_KEYS = new Set([
+  ...QUOTATION_COST_DROP_KEYS_BASE,
+  'supplierPrice', 'unitPrice', 'approvalCost', 'suggestedPrice', 'suggestedQuotePrice', 'unitDifference',
+  'targetPercent', 'marginPercent', 'minMarginPercent', 'strategyBasis', 'sourceTerms', 'historyReference',
 ]);
 const QUOTATION_MARGIN_FLOOR_DROP_KEYS = new Set([...QUOTATION_COST_DROP_KEYS_BASE, 'minMarginPercent']);
 const QUOTATION_PROFIT_DROP_KEYS = new Set([
@@ -1442,7 +1449,7 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
   const isUnknownType = !commandType;
   const isProposalWrapper = commandType === 'agent.proposal.create';
   const dropFabricCost = !canReadFabricCost(actor) && (isFabricCostCommand(commandType) || isProposalWrapper || isUnknownType);
-  const dropPricingSaveCoupled = commandType === 'platform.pricing.save' && (!canReadFabricCost(actor) || !hasScope(actor, 'sensitive:profit' as PermissionScope));
+  const dropPricingSaveCoupled = (commandType === 'platform.pricing.save' || isProposalWrapper || isUnknownType) && (!canReadFabricCost(actor) || !hasScope(actor, 'sensitive:profit' as PermissionScope));
   const dropQuotationCost = !canReadQuotationCost(actor) && (isQuotationCostCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropQuotationProfit = !hasScope(actor, 'sensitive:profit' as PermissionScope) && (isQuotationCostCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropInternalMarkup = !hasScope(actor, 'sensitive:profit' as PermissionScope) && (isInternalSupplyMarkupCommand(commandType) || isProposalWrapper || isUnknownType);
@@ -1465,7 +1472,15 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
   );
   const bankHints = maskBank ? collectSupplierBankHints(result) : { accountNos: [], swifts: [] };
   const walk = (node: unknown, depth: number): unknown => {
-    if (depth > 8) return node;
+    if (depth > 8) {
+      if (typeof node === 'string') {
+        if (UUID_EXACT_RE.test(node)) return node;
+        const masked = maskCommandOutputText(actor, commandType, node);
+        return maskBank ? maskSupplierBankTextWithHints(masked, bankHints.accountNos, bankHints.swifts) : masked;
+      }
+      if (node && typeof node === 'object') return '[RedactedObject]';
+      return node;
+    }
     if (typeof node === 'string') {
       if (UUID_EXACT_RE.test(node)) return node;
       const masked = maskCommandOutputText(actor, commandType, node);
@@ -1476,10 +1491,10 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(node)) {
       if (dropFabricCost && (isUnknownType ? FABRIC_COST_MATERIAL_DROP_KEYS.has(k) || k === 'supplierQuoteCny' || k === 'feePerMeter' : FABRIC_COST_STRICT_DROP_KEYS.has(k))) continue;
-      if (dropQuotationCost && (isQuotationCostCommand(commandType) ? QUOTATION_COSTING_DROP_KEYS : QUOTATION_COST_DROP_KEYS_BASE).has(k)) continue;
+      if (dropQuotationCost && (isQuotationCostCommand(commandType) || isProposalWrapper ? QUOTATION_COSTING_DROP_KEYS : (isUnknownType ? QUOTATION_COSTING_UNKNOWN_DROP_KEYS : QUOTATION_COST_DROP_KEYS_BASE)).has(k)) continue;
       if (dropPricingSaveCoupled && PRICING_COUPLED_DROP_KEYS.has(k)) continue;
-      if (dropQuotationCost && commandType === 'platform.pricing.save' && PRICING_FABRIC_COST_DROP_KEYS.has(k)) continue;
-      if (dropQuotationProfit && (commandType === 'platform.pricingParams.set' ? PRICING_PARAMS_PROFIT_DROP_KEYS : QUOTATION_PROFIT_DROP_KEYS).has(k)) continue;
+      if (dropQuotationCost && (commandType === 'platform.pricing.save' || isProposalWrapper || isUnknownType) && PRICING_FABRIC_COST_DROP_KEYS.has(k)) continue;
+      if (dropQuotationProfit && (commandType === 'platform.pricingParams.set' || isProposalWrapper ? PRICING_PARAMS_PROFIT_DROP_KEYS : QUOTATION_PROFIT_DROP_KEYS).has(k)) continue;
       if (dropInternalMarkup && k === 'markupPercent') continue;
       if (dropProcurementPrice && (commandType === 'fulfillment.procurement.return' || isProposalWrapper ? PROCUREMENT_RETURN_PRICE_KEYS : PROCUREMENT_PRICE_KEYS).has(k)) continue;
       if (dropBomCost && (isUnknownType ? k === 'unitCost' || k === 'labor' || k === 'overhead' : BOM_COST_DROP_KEYS.has(k))) continue;
@@ -2127,6 +2142,7 @@ export function maskCommandOutputText(actor: TokenPayload, commandType: string |
       || commandType?.startsWith('fulfillment.inventory.')
       || commandType?.startsWith('fulfillment.stock.')
       || commandType?.startsWith('market.product.source.')
+      || commandType === 'agent.proposal.create'
     ) {
       out = maskProcurementPriceText(out);
     } else {
@@ -2143,8 +2159,10 @@ export function maskCommandOutputText(actor: TokenPayload, commandType: string |
     }
   }
   if (!canReadFabricCost(actor)) {
-    if (isFabricCostCommand(commandType) || commandType === 'agent.proposal.create' || !commandType) {
+    if (isFabricCostCommand(commandType) || commandType === 'agent.proposal.create') {
       out = maskFabricCostStandardText(maskFabricCostText(out), '[保密标准已隐藏]');
+    } else if (!commandType) {
+      out = maskExplicitFabricCostText(out);
     }
   }
   if (!hasScope(actor, 'suppliers:read')) {
@@ -3453,10 +3471,11 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                   }
                   return { ...entry, value: masked };
                 }
-                if (COMMAND_OUTPUT_BANK_GATE_RE.test(entry.value)) {
-                  return { ...entry, value: maskReqText(entry.value) };
-                }
-                return entry;
+                const isFreeTextSnapshot = label === '申请说明' || label === '未收票原因' || label === '备注' || label === '说明';
+                const maskedValue = (isFreeTextSnapshot || COMMAND_OUTPUT_BANK_GATE_RE.test(entry.value))
+                  ? maskReqText(entry.value)
+                  : maskSupplierBankTargetedWithHints(entry.value, acctHints, swiftHints);
+                return maskedValue !== entry.value ? { ...entry, value: maskedValue } : entry;
               })
             : r.snapshot;
           const maskedReason = typeof r.reason === 'string' ? maskReqText(r.reason) : r.reason;
