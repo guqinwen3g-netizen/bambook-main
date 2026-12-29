@@ -180,13 +180,13 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
   const canWrite = session.hasPermission('products:write');
   const currentSnapshot = React.useMemo(() => stableJson(rows.map(r => ({ customerId: r.customerId, code: r.code }))), [rows]);
   const [initialSnapshot] = React.useState(currentSnapshot);
-  const dirty = canWrite && !w.pending && currentSnapshot !== initialSnapshot;
+  const dirty = canWrite && !w.pending && !w.pendingCreate && currentSnapshot !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
   const requestClose = () => {
     if (lockRef.current || busy) return;
     unsaved.guard(onClose);
   };
-  const submitBlocked = busy || w.saving || !!w.pending || !canWrite;
+  const submitBlocked = busy || w.saving || !!w.pending || !!w.pendingCreate || !canWrite;
   React.useEffect(() => {
     if (!canWrite && !busy && !lockRef.current) {
       unsaved.release();
@@ -223,12 +223,12 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
     <Dialog open onClose={requestClose} title={uiText("客户编码表")} description={<span>{`${product.sku} · ${product.name}`}</span>} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={submitBlocked} onClick={save}>{uiText(busy ? '保存中…' : '保存')}</Button></>}>
       <div className="mist-col">
         {rows.map((r, i) => <div key={r.customerId} className="mist-row mist-product-code-row">
-          <Field label={uiText(i === 0 ? '客户' : '')}><Select aria-label={uiText("客户")} disabled={busy} value={r.customerId} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, customerId: e.target.value } : x))} options={customers.filter(c => c.id === r.customerId || !rows.some(x => x.customerId === c.id)).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))} /></Field>
-          <Field label={uiText(i === 0 ? '客户编码' : '')}><TextInput aria-label={uiText("客户编码")} disabled={busy} value={r.code} maxLength={80} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, code: e.target.value } : x))} /></Field>
-          <Button icon={Trash2} aria-label={uiText("删除客户编码")} disabled={busy} onClick={() => setRows(old => old.filter((_, j) => j !== i))} />
+          <Field label={uiText(i === 0 ? '客户' : '')}><Select aria-label={uiText("客户")} disabled={submitBlocked} value={r.customerId} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, customerId: e.target.value } : x))} options={customers.filter(c => c.id === r.customerId || !rows.some(x => x.customerId === c.id)).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))} /></Field>
+          <Field label={uiText(i === 0 ? '客户编码' : '')}><TextInput aria-label={uiText("客户编码")} disabled={submitBlocked} value={r.code} maxLength={80} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, code: e.target.value } : x))} /></Field>
+          <Button icon={Trash2} aria-label={uiText("删除客户编码")} disabled={submitBlocked} onClick={() => setRows(old => old.filter((_, j) => j !== i))} />
         </div>)}
         {!rows.length && <EmptyState compact title={uiText("尚未登记")} />}
-        <Button icon={Plus} disabled={busy || !free.length} title={uiText(free.length ? undefined : '所有客户均已登记')} onClick={() => setRows(old => [...old, { customerId: free[0].id, code: '' }])}>{uiText("添加客户编码")}</Button>
+        <Button icon={Plus} disabled={submitBlocked || !free.length} title={uiText(free.length ? undefined : '所有客户均已登记')} onClick={() => setRows(old => [...old, { customerId: free[0].id, code: '' }])}>{uiText("添加客户编码")}</Button>
         {error && <Banner tone="bad" title={uiText("未保存")} preserveText>{uiText(error)}</Banner>}
       </div>
     </Dialog>

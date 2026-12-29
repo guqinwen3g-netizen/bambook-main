@@ -21,6 +21,7 @@ import type {OrderGovernanceFields} from '../../../../server/src/shared/mistOrde
 import { useMistSession } from '../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { OrderSourceDialog } from './OrderSourceDialog';
+import { FailureNotice } from '../runtime/FailureNotice';
 import { loadWithTransientRetry } from '../runtime/chunkRecovery';
 const LazyOrderExcelImportDialog = React.lazy(() => loadWithTransientRetry(() => import('./OrderExcelImportDialog').then(module => ({ default: module.OrderExcelImportDialog }))));
 import { InternalDeliveryInbox } from './InternalDeliveryPanel';
@@ -297,11 +298,12 @@ export function OrderListPage() {
     { key: 'state', header: '状态', width: '120px', render: order => <><Pill tone={approvalOf(order)==='approved'||isTerminatedOrder(order)?order.tone:'warn'}>{uiText(approvalOf(order)==='approved'?order.state:approvalLabel(order))}</Pill>{approvalOf(order)==='approved'&&<span className="mist-cell-sub">{uiText("主单已批准")}</span>}</> },
     { key: 'go', header: '', width: '16px', hideOnMobile: true, render: () => <span className="mist-go"><Icon icon={ChevronRight} size="sm" /></span> },
   ];
-  if(!state)return <MistPage><PageHeader eyebrow={uiText('订单履约 · 订单')} title={uiText('订单管理')} actions={<>{canWrite&&<Button icon={Upload} disabled>{uiText('批量导入')}</Button>}<Button icon={Download} disabled>{uiText('导出')}</Button>{canWrite&&<Button variant="primary" icon={Plus} disabled>{uiText('新建订单')}</Button>}</>}/><Card><EmptyState title={uiText(loading?'正在读取订单资料':'订单资料未读取')}/></Card></MistPage>;
+  if(!state)return <MistPage><PageHeader eyebrow={uiText('订单履约 · 订单')} title={uiText('订单管理')} actions={<>{canWrite&&<Button icon={Upload} disabled>{uiText('批量导入')}</Button>}<Button icon={Download} disabled>{uiText('导出')}</Button>{canWrite&&<Button variant="primary" icon={Plus} disabled>{uiText('新建订单')}</Button>}</>}/>{error&&<FailureNotice title={uiText('订单资料未读取')} detail={error} retry={()=>void refresh()}/>}<Card><EmptyState title={uiText(loading?'正在读取订单资料':'订单资料未读取')}/></Card></MistPage>;
   if(route.section==='internal-deliveries')return <InternalDeliveryInbox/>;
   return <MistPage>
     <PageHeader description={customerId ? orderIndex.customerNameById.get(customerId) : undefined} preserveDescription eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
       actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv(`订单台账-${businessToday()}.csv`, ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], rows.map(order => [order.code, order.customer, order.season, quantityLabel(order), order.currency, order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
+    {error && <FailureNotice title={uiText('订单资料未读取')} detail={error} retry={() => void refresh()} />}
     <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} onBusyChange={b => { createBusyRef.current = b; }} />
     {importOpen && <React.Suspense fallback={<div className="mist-row" role="status" aria-live="polite" style={{ padding: '8px 0' }}><span className="mist-muted">{uiText('正在加载批量导入…')}</span></div>}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} onKeepOpenChange={k => { importKeepOpenRef.current = k; }} /></React.Suspense>}
     {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incomingPending}</Button>}

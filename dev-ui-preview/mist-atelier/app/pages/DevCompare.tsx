@@ -1,10 +1,15 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** BB-DEV-11：同一开发案多版本并排对比（QC、需求方意见、关键规格），每列标明版本 / 轮次 / 工厂来源；缺失如实显示。 */
 import React from 'react';
 import { ArrowRight, X } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, Mono, TextLink } from '../../../../components/mist';
 import type { MistDev, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { COMPARISON_MISSING, developmentVersionComparison, versionSource } from '../../../../server/src/shared/mistDevelopmentCompare';
+
+function formatRoundLabel(label: string): string {
+  const match = /^第\s*(\d+)\s*轮$/.exec(label);
+  return match ? ui`第 ${match[1]} 轮` : uiText(label);
+}
 
 function normalizeScope(scope: string | null | undefined): string {
   if (typeof scope !== 'string') return '';
@@ -34,6 +39,7 @@ export function writeCompareIds(devId: string, ids: string[], scope: string) {
 }
 
 export function DevCompareCard({ state, dev, versionIds, currentId, onOpen, onClose }: { state: MistState; dev: MistDev; versionIds: string[]; currentId?: string; onOpen: (id: string) => void; onClose: () => void }) {
+  useInterfaceLanguage();
   const comparison = developmentVersionComparison(state, dev, versionIds);
   let group = '';
   return <Card id="mist-dev-compare" clip>
@@ -42,12 +48,12 @@ export function DevCompareCard({ state, dev, versionIds, currentId, onOpen, onCl
     {comparison.versions.length < 2 ? <p className="mist-note" style={{ padding: '10px 22px 18px' }}>{uiText("至少选择本开发案的 2 个版本才能并排对比。")}</p>
       : <div className="mist-cmp" style={{ '--mist-cmp-n': comparison.versions.length } as React.CSSProperties}><table aria-label={ui`${dev.code} 版本对比`}>
         <thead><tr><th scope="col">{uiText("对比项")}</th>{comparison.versions.map(version => { const source = versionSource(state, dev, version); return <th key={version.id} scope="col" data-version={version.label} aria-current={version.id === currentId || undefined}>
-          <Mono>{uiText(version.label)}</Mono> · {source.factory}<span className="mist-cmp-src">{source.roundLabel}{uiText(version.id === currentId ? ' · 当前查看' : '')}</span>
+          <Mono>{uiText(version.label)}</Mono> · {source.factory === '待安排工厂' ? uiText(source.factory) : source.factory}<span className="mist-cmp-src">{formatRoundLabel(source.roundLabel)}{uiText(version.id === currentId ? ' · 当前查看' : '')}</span>
           <TextLink iconRight={ArrowRight} onClick={() => onOpen(version.id)}>{uiText("打开详情")}</TextLink></th>; })}</tr></thead>
         <tbody>{comparison.rows.flatMap(row => {
           const out: React.ReactNode[] = [];
-          if (row.group !== group) { group = row.group; out.push(<tr key={`g-${row.group}`} data-group={row.group}><th scope="row" colSpan={comparison.versions.length + 1}>{row.group}</th></tr>); }
-          out.push(<tr key={row.key} data-row={row.key}><th scope="row">{uiText(row.label)}</th>{row.values.map((value, index) => <td key={comparison.versions[index].id} data-missing={value === COMPARISON_MISSING || undefined}>{value}</td>)}</tr>);
+          if (row.group !== group) { group = row.group; out.push(<tr key={`g-${row.group}`} data-group={row.group}><th scope="row" colSpan={comparison.versions.length + 1}>{uiText(row.group)}</th></tr>); }
+          out.push(<tr key={row.key} data-row={row.key}><th scope="row">{uiText(row.label)}</th>{row.values.map((value, index) => <td key={comparison.versions[index].id} data-missing={value === COMPARISON_MISSING || undefined}>{value === COMPARISON_MISSING ? uiText(value) : row.key === 'round' ? formatRoundLabel(value) : value}</td>)}</tr>);
           return out;
         })}</tbody>
       </table></div>}

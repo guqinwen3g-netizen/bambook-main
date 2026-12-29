@@ -104,7 +104,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     if (!canDispose || !open || !form || locked || busy || busyRef.current) return;
     if (!form.note.trim()) return setError(uiText('请填写处置说明'));
     if (form.kind === 'concession' && (!form.scope.trim() || !form.customerEvidence.trim() || !form.fileIds.length)) return setError(uiText('让步接收须写明范围、客户书面同意依据并附文件'));
-    if (form.kind === 'chargeback' && !(Number(form.amount) > 0)) return setError(uiText('请填写大于零的扣款金额'));
+    if (form.kind === 'chargeback' && (!Number.isFinite(Number(form.amount)) || !(Number(form.amount) > 0))) return setError(uiText('请填写大于零的扣款金额'));
     const token = Symbol('qc-disposition-save');
     const capturedScope = actionScope;
     const capturedEpoch = scopeEpochRef.current;
@@ -119,7 +119,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
         ...(form.kind === 'rework' ? { factory: form.factory.trim(), due: form.due } : form.kind === 'concession' ? { scope: form.scope.trim(), customerEvidence: form.customerEvidence.trim() } : { amount: Number(form.amount) }) } };
       await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
       if (isCurrent()) {
-        toast(form.kind === 'concession' ? '让步接收已提交审批' : `已登记${QC_DISPOSITION_LABEL[form.kind]}`);
+        toast(form.kind === 'concession' ? uiText('让步接收已提交审批') : ui`已登记${uiText(QC_DISPOSITION_LABEL[form.kind])}`);
         openRevisionRef.current = undefined;
         setForm(null);
         setInitialForm('');

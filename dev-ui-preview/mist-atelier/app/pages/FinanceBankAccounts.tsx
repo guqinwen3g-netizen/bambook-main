@@ -684,6 +684,21 @@ function formatRevalBlocker(blocker: string, locale: string): string {
   return uiText(blocker);
 }
 
+function safeFxRevaluationPreview(
+  state: Parameters<typeof fxRevaluationPreview>[0],
+  month: string,
+  today: string,
+): { view: ReturnType<typeof fxRevaluationPreview> | null; error: string } {
+  try {
+    return { view: fxRevaluationPreview(state, month, today), error: '' };
+  } catch (err) {
+    return {
+      view: null,
+      error: err instanceof Error && err.message.trim() ? err.message : '数据待核对',
+    };
+  }
+}
+
 /** 期末调汇：月初汇率记账、月末汇率重估外币银行存款 / 应收 / 待核销到账，当月结汇差额计已实现损益。 */
 export function FxRevaluationCard() {
   const locale = useInterfaceLanguage();
@@ -700,10 +715,10 @@ export function FxRevaluationCard() {
   const manualMonth = React.useRef(false);
   React.useEffect(() => {
     if (manualMonth.current || !state || month !== last) return;
-    const prevView = fxRevaluationPreview(state, last, today);
-    if (prevView.blockers.some(b => b.includes('没有外币余额或结汇'))) {
-      const curView = fxRevaluationPreview(state, curMonth, today);
-      if (!curView.blockers.some(b => b.includes('没有外币余额或结汇'))) setMonth(curMonth);
+    const prevResult = safeFxRevaluationPreview(state, last, today);
+    if (prevResult.view && prevResult.view.blockers.some(b => b.includes('没有外币余额或结汇'))) {
+      const curResult = safeFxRevaluationPreview(state, curMonth, today);
+      if (curResult.view && !curResult.view.blockers.some(b => b.includes('没有外币余额或结汇'))) setMonth(curMonth);
     }
   }, [state, last, curMonth, today, month]);
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
@@ -718,7 +733,9 @@ export function FxRevaluationCard() {
     if (!canWrite && !saving && spec) setSpec(null);
   }, [canWrite, saving, spec]);
   const months = Array.from({ length: 12 }, (_, i) => { let m = curMonth; for (let k = 0; k < i; k++) m = fxPrevMonth(m); return m; });
-  const view = state ? fxRevaluationPreview(state, month, today) : null;
+  const previewResult = state ? safeFxRevaluationPreview(state, month, today) : { view: null, error: '' };
+  const view = previewResult.view;
+  const previewError = previewResult.error;
   const history = [...readFxRevaluations(state || {})].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || b.month.localeCompare(a.month));
   const historyPagination = useTablePagination(history.length, scopeKey);
   const postSpec = (currentView: NonNullable<typeof view>, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `登记 ${month} 期末调汇`, submitLabel: '登记', description: `按 ${currentView.monthEnd} 账面余额冻结明细：未实现 ${cny(currentView.unrealized)}、结汇已实现 ${cny(currentView.realized)}，合计 ${cny(currentView.total)}（正数为收益）。登记后作为外部账务期末调汇凭证依据；有误可作废重登。`,
@@ -729,8 +746,9 @@ export function FxRevaluationCard() {
   return <Card>
     <CardHeader title={uiText("期末调汇 · 汇兑损益")} tools={<span className="mist-row">
       <Select aria-label={uiText("调汇月份")} value={month} onChange={e => { manualMonth.current = true; setMonth(e.target.value); }} options={months.map(m => ({ value: m, label: m }))} />
-      {canWrite && <Button size="sm" disabled={busy || !view || view.blockers.length > 0} title={blockerText || undefined} data-ai-guide="finance.fx-reval" data-ai-guide-label={uiText("登记期末调汇")} data-ai-sensitive="false" onClick={() => view && view.blockers.length === 0 && setSpec(postSpec(view, revLock.captureRevision()))}>{uiText("登记期末调汇")}</Button>}</span>} />
+      {canWrite && <Button size="sm" disabled={busy || !!previewError || !view || view.blockers.length > 0} title={previewError ? uiText(previewError) : (blockerText || undefined)} data-ai-guide="finance.fx-reval" data-ai-guide-label={uiText("登记期末调汇")} data-ai-sensitive="false" onClick={() => !previewError && view && view.blockers.length === 0 && setSpec(postSpec(view, revLock.captureRevision()))}>{uiText("登记期末调汇")}</Button>}</span>} />
     <div className="mist-card-body mist-col">
+      {previewError && <Banner variant="notice" tone="bad" title={uiText("数据待核对")}>{uiText(previewError)}</Banner>}
       {blockerText && <Banner variant="notice" tone="warn" title={uiText("暂不能登记")}>{blockerText}</Banner>}
       {view && view.currencies.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 16 }}>{view.currencies.map(c => <span key={c.currency} className="mist-col" style={{ gap: 2 }}><b>{c.currency} · {c.bookRate} → {c.closingRate || uiText('缺月末汇率')}</b><small className="mist-muted">{uiText("未实现 ")}{cny(c.unrealized)}{uiText(" · 结汇 ")}{cny(c.realized)}{uiText(" · 合计 ")}{cny(c.total)}</small></span>)}</div>}
       {view && <RevalLinesTable lines={view.lines} label={ui`${month} 期末调汇预览`} scopeKey={scopeKey} filterKey={month} emptyTitle={view.blockers.some(b => b.includes('缺少汇率')) ? '缺少汇率，暂无法试算外币项目' : '没有外币项目'} />}

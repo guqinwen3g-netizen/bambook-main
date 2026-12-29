@@ -1767,12 +1767,6 @@ export function createAdminRouter(options: AdminRouterOptions) {
             },
           });
         }
-        if (normalizedDeptId !== undefined && typeof (tx as any).employeeProfile?.updateMany === 'function') {
-          await (tx as any).employeeProfile.updateMany({
-            where: { userId: id, deletedAt: null },
-            data: { primaryDeptId: normalizedDeptId },
-          });
-        }
         await createAdminAuditLog(tx, req, {
           action: 'update_roles',
           targetType: 'UserAccount',
@@ -2346,24 +2340,38 @@ export function createAdminRouter(options: AdminRouterOptions) {
           }
           if (
             typeof tx.userRole?.findMany === 'function'
-            && typeof tx.userAccount?.findMany === 'function'
             && typeof tx.userAccount?.update === 'function'
           ) {
             const assigned = await tx.userRole.findMany({ where: { roleId: id }, select: { userId: true } });
             const affectedIds = [...new Set(assigned.map(r => r.userId).filter(Boolean))].sort();
             if (affectedIds.length) {
-              const usersToRevoke = await tx.userAccount.findMany({
-                where: { id: { in: affectedIds }, deletedAt: null },
-                select: { id: true, metadata: true },
-              });
-              for (const u of usersToRevoke) {
-                await tx.userAccount.update({
-                  where: { id: u.id },
-                  data: { metadata: revokeAllSessions(u.metadata) as any },
+              if (typeof (tx as any).$queryRaw === 'function') {
+                await (tx as any).$queryRaw`
+                  SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${affectedIds}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+                `;
+              }
+              if (typeof tx.userAccount?.findMany === 'function') {
+                const usersToRevoke = await tx.userAccount.findMany({
+                  where: { id: { in: affectedIds }, deletedAt: null },
+                  select: { id: true, metadata: true },
+                  orderBy: { id: 'asc' },
                 });
-                revokedUserIds.push(u.id);
+                const byId = new Map(usersToRevoke.map(u => [u.id, u.metadata]));
+                for (const uid of affectedIds) {
+                  if (!byId.has(uid)) continue;
+                  await tx.userAccount.update({
+                    where: { id: uid },
+                    data: { metadata: revokeAllSessions(byId.get(uid)) as any },
+                  });
+                  revokedUserIds.push(uid);
+                }
               }
             }
+          }
+        } else if (addScopes.length && typeof tx.userRole?.findMany === 'function') {
+          const assigned = await tx.userRole.findMany({ where: { roleId: id }, select: { userId: true } });
+          for (const row of assigned) {
+            if (row.userId) revokedUserIds.push(row.userId);
           }
         }
         if (typeof tx.role?.update === 'function') {

@@ -17,8 +17,8 @@ import { mistMoneyMinor } from './mistWorkspacePure';
 import { customerReceiptUnappliedMinor } from './mistOrderFunding';
 import { materialDeliveryRows, materialReceiverIds } from './mistInternalFabricRead';
 
-/** 受限账号的数据范围：账号集合为本人 + 部门领导所辖成员；teamIds 为本人所在的在用小组。 */
-export type MistDataScope = { actorId?: string; userIds: string[]; teamIds: string[]; lines?: Array<'fabric' | 'garment'> };
+/** 受限账号的数据范围：账号集合为本人 + 部门领导所辖成员；teamIds 为本人所在的在用小组；managedTeamIds 为受限 hr:write 主管所辖部门的小组。 */
+export type MistDataScope = { actorId?: string; userIds: string[]; teamIds: string[]; managedTeamIds?: string[]; lines?: Array<'fabric' | 'garment'> };
 
 /** 受行级范围裁剪的集合（路径 = 状态内位置）。写入校验也只对这些集合生效。 */
 export const SCOPED_COLLECTIONS = [

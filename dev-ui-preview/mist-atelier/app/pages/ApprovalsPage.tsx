@@ -495,8 +495,9 @@ export function ApprovalsPage() {
         onRecoverOriginal={typeof workspace.recover === 'function' ? async (proposalId: string) => {
           if (!pendingProposalConfirmMatches(workspace.pending, proposalId)) return false;
           const pendingRequestId = workspace.pending?.requestId;
-          const receipt = await workspace.recover();
-          return !!receipt && (!pendingRequestId || receipt.requestId === pendingRequestId);
+          if (!pendingRequestId) return false;
+          const receipt = await workspace.recover({ requestId: pendingRequestId, receiptOnly: true });
+          return !!receipt && receipt.requestId === pendingRequestId;
         } : undefined}
       />
     )}

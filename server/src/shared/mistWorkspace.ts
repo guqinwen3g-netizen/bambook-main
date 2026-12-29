@@ -1925,11 +1925,11 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(used&&(old.currency!==currency||old.openingDate!==openingDate||old.openingBalance!==openingBalance))throw new MistCommandError('PRECONDITION','已有流水或结汇记入此账户，币种和期初不能修改；请先解除归属或冲回结汇');
         const before=old.openingBalance+' '+old.currency+' @'+old.openingDate;
         Object.assign(old,{name,bankName,accountNo,currency,openingDate,openingBalance,updatedAt:context.now});
-        event(state,context,'finance',old.id,'修改银行账户 '+old.code+(before!==openingBalance+' '+currency+' @'+openingDate?'（期初 '+before+' → '+openingBalance+' '+currency+' @'+openingDate+'）':''));result={id:old.id};break;
+        event(state,context,'bankAccount',old.id,'修改银行账户 '+old.code+(before!==openingBalance+' '+currency+' @'+openingDate?'（期初 '+before+' → '+openingBalance+' '+currency+' @'+openingDate+'）':''));result={id:old.id};break;
       }
       const id=context.id(),code=nextSerialCode('BA-',accounts.map(a=>a.code),3);
       accounts.push({id,code,name,bankName,accountNo,currency,openingDate,openingBalance,createdAt:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{})});
-      event(state,context,'finance',id,'登记银行账户 '+code+' '+name+'，期初 '+openingBalance+' '+currency+'（'+openingDate+'）');result={id};break;
+      event(state,context,'bankAccount',id,'登记银行账户 '+code+' '+name+'，期初 '+openingBalance+' '+currency+'（'+openingDate+'）');result={id};break;
     }
     case 'finance.account.close': {
       const a=find(state.bankAccounts||[],text(p.id,'银行账户'),'银行账户');
@@ -1943,13 +1943,13 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const balMinor=strictAccountBalanceMinorBigInt(state,a);
       if(balMinor!==BigInt(0))throw new MistCommandError('PRECONDITION','账户余额 '+formatMinorBigInt(balMinor)+' '+a.currency+' 不为零，须先转出或登记销户结息/手续费后再销户');
       a.closed={date:day,at:context.now,actor:context.actorName,reason};a.updatedAt=context.now;
-      event(state,context,'finance',a.id,'银行账户 '+a.code+' 销户（'+day+'）：'+reason);result={id:a.id};break;
+      event(state,context,'bankAccount',a.id,'银行账户 '+a.code+' 销户（'+day+'）：'+reason);result={id:a.id};break;
     }
     case 'finance.account.reopen': {
       const a=find(state.bankAccounts||[],text(p.id,'银行账户'),'银行账户');
       if(!a.closed)throw new MistCommandError('PRECONDITION','该账户未销户');
       const reason=text(p.reason,'恢复原因',true,500),was=a.closed.date;delete a.closed;a.updatedAt=context.now;
-      event(state,context,'finance',a.id,'恢复银行账户 '+a.code+'（原销户日 '+was+'）：'+reason);result={id:a.id};break;
+      event(state,context,'bankAccount',a.id,'恢复银行账户 '+a.code+'（原销户日 '+was+'）：'+reason);result={id:a.id};break;
     }
     case 'finance.account.assign': {
       const kind=p.kind==='receipt'||p.kind==='payment'?p.kind:(()=>{throw new MistCommandError('VALIDATION','流水类型无效');})();
@@ -1994,7 +1994,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         const localAmount=major(localMinor),settleBy=date(p.settleBy,'交割截止日');
         if(settleBy<day)throw new MistCommandError('VALIDATION','交割截止日不能早于锁汇日期');
         records.push({...base,kind:'lock',bankName:text(p.bankName,'银行',true,120),currency,localCurrency,localAmount,rate,settleBy});
-        event(state,context,'finance',id,'登记锁汇 '+code+'：'+amount+' '+currency+' @ '+rate+' = '+localAmount+' '+localCurrency+'，交割截止 '+settleBy);
+        event(state,context,'fx',id,'登记锁汇 '+code+'：'+amount+' '+currency+' @ '+rate+' = '+localAmount+' '+localCurrency+'，交割截止 '+settleBy);
       }else{
         const accounts=state.bankAccounts||[],from=find(accounts,text(p.fromAccountId,'卖出账户'),'卖出账户'),to=find(accounts,text(p.toAccountId,'入账账户'),'入账账户');
         if(from.id===to.id||from.currency===to.currency)throw new MistCommandError('VALIDATION','卖出账户与入账账户须为不同币种');
@@ -2020,7 +2020,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(fromTimeline.minBalanceAfter<BigInt(0))throw new MistCommandError('PRECONDITION','账户 '+from.code+' 卖出 '+amount+' '+from.currency+' 后于 '+fromTimeline.worstDay+' 余额将为 '+formatMinorBigInt(fromTimeline.minBalanceAfter)+' '+from.currency+'，请先核对后续支出或结汇');
         const links=p.receipts===undefined?[]:settlementLinks(state,from,day,p.receipts,amountMinor,[]);
         records.push({...base,kind:'settlement',bankName:from.bankName,currency:from.currency,localCurrency:to.currency,localAmount,rate:mistFxRate(amount,localAmount),fromAccountId:from.id,toAccountId:to.id,...(lockId?{lockId}:{}),...(links.length?{receipts:links}:{})});
-        event(state,context,'finance',id,'登记结汇 '+code+'：'+from.code+' 卖出 '+amount+' '+from.currency+' → '+to.code+' 入账 '+localAmount+' '+to.currency+'，成交汇率 '+mistFxRate(amount,localAmount)+(lockId?'（交割 '+amount+' '+from.currency+'，锁汇合同 '+records.find(r=>r.id===lockId)!.ref+' / '+records.find(r=>r.id===lockId)!.code+'）':'')+(links.length?'，对应到账 '+links.map(l=>state.receipts.find(x=>x.id===l.receiptId)!.code).join('、'):''));
+        event(state,context,'fx',id,'登记结汇 '+code+'：'+from.code+' 卖出 '+amount+' '+from.currency+' → '+to.code+' 入账 '+localAmount+' '+to.currency+'，成交汇率 '+mistFxRate(amount,localAmount)+(lockId?'（交割 '+amount+' '+from.currency+'，锁汇合同 '+records.find(r=>r.id===lockId)!.ref+' / '+records.find(r=>r.id===lockId)!.code+'）':'')+(links.length?'，对应到账 '+links.map(l=>state.receipts.find(x=>x.id===l.receiptId)!.code).join('、'):''));
       }
       result={id};break;
     }
@@ -2033,7 +2033,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const links=settlementLinks(state,from,r.date,p.receipts,mistMoneyMinor(r.amount),existing);
       for(const l of links){const same=existing.find(x=>x.receiptId===l.receiptId);if(same)same.amount=(mistMoneyMinor(same.amount)+mistMoneyMinor(l.amount))/100;else existing.push(l);}
       r.receipts=existing;
-      event(state,context,'finance',r.id,'结汇 '+r.code+' 补登对应到账：'+links.map(l=>state.receipts.find(x=>x.id===l.receiptId)!.code+' '+l.amount+' '+r.currency).join('、'));result={id:r.id};break;
+      event(state,context,'fx',r.id,'结汇 '+r.code+' 补登对应到账：'+links.map(l=>state.receipts.find(x=>x.id===l.receiptId)!.code+' '+l.amount+' '+r.currency).join('、'));result={id:r.id};break;
     }
     case 'finance.fx.reverse': {
       const r=find(state.fxRecords||[],text(p.id,'锁汇 / 结汇记录'),'锁汇 / 结汇记录'),reason=text(p.reason,'冲回原因',true,500);
@@ -2053,7 +2053,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         }
       }
       r.reversed={at:context.now,actor:context.actorName,reason};
-      event(state,context,'finance',r.id,'冲回'+(r.kind==='lock'?'锁汇 ':'结汇 ')+r.code+'：'+reason+'；原记录保留');result={id:r.id};break;
+      event(state,context,'fx',r.id,'冲回'+(r.kind==='lock'?'锁汇 ':'结汇 ')+r.code+'：'+reason+'；原记录保留');result={id:r.id};break;
     }
     case 'customer.update': {
       // Both public entry points must share validation and the linked relation update.

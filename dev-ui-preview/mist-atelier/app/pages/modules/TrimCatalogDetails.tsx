@@ -1,6 +1,6 @@
 import React from 'react';
 import {Button,CardHeader,KeyValue} from '../../../../../components/mist';
-import {uiText} from '../../../../../services/interfaceLanguage';
+import {uiText,useInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {TRIMMING_CATEGORIES,trimmingParameterFields,type TrimmingCategory} from '../../../../../server/src/_shared/trimmingFields';
 import type {MarketProduct} from '../../../../../server/src/shared/mistMarket';
 import {useMistWorkspace} from '../../runtime/workspace';
@@ -9,6 +9,7 @@ import {ModuleEditorDialog,type ModuleEditorSpec} from './ModuleWorkbench';
 import {useRevisionLock,validRevision} from './useRevisionLock';
 
 export function TrimCatalogDetails({product}:{product:MarketProduct}){
+  useInterfaceLanguage();
   const workspace=useMistWorkspace(),session=useMistSession(),profile=product.trimProfile;
   const [editor,setEditor]=React.useState<ModuleEditorSpec|null>(null);
   const scopeKey=`${session.sessionKey ?? ''}\0${session.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}\0${product.id}`;
@@ -17,12 +18,14 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
   React.useLayoutEffect(()=>{runRef.current=workspace.run;},[workspace.run]);
   const relations=workspace.state?.market?.relations||[],canSeeMaker=session.hasPermission('relations:read');
   const canEdit=session.hasPermission('products:write')&&product.status==='active';
+  const locked=workspace.saving||!!workspace.pending||!!workspace.pendingCreate;
   const canEditRef=React.useRef(canEdit);
-  React.useLayoutEffect(()=>{canEditRef.current=canEdit;},[canEdit]);
+  const lockedRef=React.useRef(locked);
+  React.useLayoutEffect(()=>{canEditRef.current=canEdit;lockedRef.current=locked;},[canEdit,locked]);
   React.useEffect(()=>{if(!canEdit&&!workspace.saving)setEditor(null);},[canEdit,workspace.saving]);
   const maker=profile?.manufacturerRelationId?relations.find(r=>r.id===profile.manufacturerRelationId):undefined;
   const edit=()=>{
-    if(!canEditRef.current)return;
+    if(!canEditRef.current||lockedRef.current)return;
     const snap=lock.capture();
     setEditor({title:'编辑辅料资料',submitLabel:'保存',
       initialValues:{category:profile?.category||'',manufacturer:maker?.id||'',
@@ -45,10 +48,10 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
       },
     });
   };
-  const items=profile?[{label:'辅料分类',value:TRIMMING_CATEGORIES.find(c=>c.value===profile.category)?.label||profile.category},
+  const items=profile?[{label:'辅料分类',value:uiText(TRIMMING_CATEGORIES.find(c=>c.value===profile.category)?.label||profile.category)},
     ...(maker?[{label:'生产厂家',value:maker.name}]:[]),
     ...trimmingParameterFields(profile.category).filter(f=>profile.parameters[f.key]).map(f=>({label:f.label,value:profile.parameters[f.key]}))]:[];
-  return <section className="mist-product-section" aria-label={uiText('辅料资料')}><CardHeader title={uiText('辅料资料')} tools={canEdit?<Button size="sm" onClick={edit}>{uiText('编辑辅料资料')}</Button>:undefined}/>
+  return <section className="mist-product-section" aria-label={uiText('辅料资料')}><CardHeader title={uiText('辅料资料')} tools={canEdit?<Button size="sm" disabled={locked} onClick={edit}>{uiText('编辑辅料资料')}</Button>:undefined}/>
     {items.length>0&&<KeyValue items={items}/>}<ModuleEditorDialog spec={canEdit||workspace.saving?editor:null} onClose={()=>setEditor(null)}/>
   </section>;
 }

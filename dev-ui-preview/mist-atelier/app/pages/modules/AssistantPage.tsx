@@ -726,11 +726,11 @@ export function AssistantPage() {
     developments: 'products:read',
     fabricCostStandards: 'pricing:read',
   };
-  const SOURCE_EXTRA_SCOPES: Record<string, readonly string[]> = {
-    fabricCostStandards: ['sensitive:cost'],
+  const SOURCE_EXTRA_SCOPES: Record<string, readonly (readonly string[])[]> = {
+    fabricCostStandards: [['sensitive:cost', 'pricing:admin']],
   };
   const canReadSource = w.session.hasPermission(SOURCE_SCOPE[kind] || 'risk:read')
-    && (SOURCE_EXTRA_SCOPES[kind] ?? []).every(extraScope => w.session.hasPermission(extraScope));
+    && (SOURCE_EXTRA_SCOPES[kind] ?? []).every(anyOf => anyOf.some(extraScope => w.session.hasPermission(extraScope)));
   const data = (
     kind === 'customers' ? (w.state?.customers ?? []).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), view: 'crm' }))
       : kind === 'suppliers' ? (w.state?.market.suppliers ?? []).map(s => ({ id: 'suppliers:' + s.id, entityId: s.id, label: s.name, detail: [s.code, uiText(s.type), s.country].filter(Boolean).join(' · '), view: 'suppliers' }))

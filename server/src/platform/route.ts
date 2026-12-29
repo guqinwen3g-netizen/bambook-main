@@ -450,11 +450,16 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         const members = data.status !== undefined
           ? await tx.companyMember.findMany({ where: { companyId: id, status: 'active' }, select: { userId: true } })
           : [];
-        const affectedUserIds = [...new Set(members.map(m => m.userId))];
+        const affectedUserIds = [...new Set(members.map(m => m.userId))].sort();
         if (data.status !== undefined && affectedUserIds.length > 0 && typeof (tx as any).userAccount?.findMany === 'function' && typeof (tx as any).userAccount?.update === 'function') {
-          const accounts = await tx.userAccount.findMany({ where: { id: { in: affectedUserIds } }, select: { id: true, metadata: true } });
+          if (typeof (tx as any).$queryRaw === 'function') {
+            await (tx as any).$queryRaw`
+              SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${affectedUserIds}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+            `;
+          }
+          const accounts = await tx.userAccount.findMany({ where: { id: { in: affectedUserIds }, deletedAt: null }, select: { id: true, metadata: true }, orderBy: { id: 'asc' } });
           const byId = new Map(accounts.map(a => [a.id, a.metadata]));
-          for (const uid of [...affectedUserIds].sort()) {
+          for (const uid of affectedUserIds) {
             if (!byId.has(uid)) continue;
             await tx.userAccount.update({ where: { id: uid }, data: { metadata: revokeAllSessions(byId.get(uid)) as any } });
           }

@@ -680,7 +680,12 @@ it('W95 R2: omits ghost due reminders for cash/margin report schedules when lack
  ];
  const demoted=mistWorkQueue(state,{canRead:all,can:p=>p==='reports:read',me:'u-1',today:'2026-11-09'});
  expect(demoted.filter(t=>t.id.startsWith('report-schedule:')).map(t=>t.id)).toEqual(['report-schedule:rs-sales:2026-11-09']);
- const admin=mistWorkQueue(state,{canRead:all,can:p=>p==='reports:read'||p==='reports:admin',me:'u-1',today:'2026-11-09'});
+ const adminNoProfit=mistWorkQueue(state,{canRead:all,can:p=>p==='reports:read'||p==='reports:admin',me:'u-1',today:'2026-11-09'});
+ expect(adminNoProfit.filter(t=>t.id.startsWith('report-schedule:')).map(t=>t.id).sort()).toEqual([
+  'report-schedule:rs-cash:2026-11-09',
+  'report-schedule:rs-sales:2026-11-09',
+ ]);
+ const admin=mistWorkQueue(state,{canRead:all,can:p=>p==='reports:read'||p==='reports:admin'||p==='sensitive:profit',me:'u-1',today:'2026-11-09'});
  expect(admin.filter(t=>t.id.startsWith('report-schedule:')).map(t=>t.id).sort()).toEqual([
   'report-schedule:rs-cash:2026-11-09',
   'report-schedule:rs-margin:2026-11-09',

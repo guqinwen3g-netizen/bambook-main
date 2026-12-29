@@ -331,9 +331,23 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
     </div></Portal>;
 }
 
+function isControlDisabledByFieldset(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  try { if (el.matches(':disabled')) return true; } catch { /* ignore */ }
+  let cur: HTMLElement | null = el.parentElement;
+  while (cur) {
+    if (cur.tagName === 'FIELDSET' && (cur as HTMLFieldSetElement).disabled) {
+      const firstLegend = Array.from(cur.children).find(child => child.tagName === 'LEGEND');
+      if (!firstLegend || !firstLegend.contains(el)) return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 /* ───────────── Dropdown (Chip + Menu) ───────────── */
 /** 筛选下拉：portal 菜单；方向键/Home/End 导航，Esc 回到触发器，Tab 接续下一控件。 */
-export function Dropdown<V extends string>({ label, preserveLabel = false, value, options, onChange }: { label: React.ReactNode; preserveLabel?: boolean; value: V; options: Array<{ value: V; label: string; preserveLabel?: boolean }>; onChange: (v: V) => void }) {
+export function Dropdown<V extends string>({ label, preserveLabel = false, value, options, onChange, disabled = false }: { label: React.ReactNode; preserveLabel?: boolean; value: V; options: Array<{ value: V; label: string; preserveLabel?: boolean }>; onChange: (v: V) => void; disabled?: boolean }) {
   const [open, setOpen] = React.useState(false);
   const [active, setActive] = React.useState(0);
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
@@ -341,14 +355,38 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
   const menu = React.useRef<HTMLDivElement>(null);
   const target = useMistPortalTarget();
   const id = React.useId();
-  const close = (restoreFocus = true) => { setOpen(false); if (restoreFocus) trigger.current?.focus(); };
-  const show = () => { setActive(Math.max(0, options.findIndex(o => o.value === value))); setOpen(true); };
+  const isEffectivelyDisabled = () => Boolean(disabled || isControlDisabledByFieldset(trigger.current));
+  const close = (restoreFocus = true) => { setOpen(false); if (restoreFocus && !isEffectivelyDisabled()) trigger.current?.focus(); };
+  const show = () => { if (isEffectivelyDisabled()) return; setActive(Math.max(0, options.findIndex(o => o.value === value))); setOpen(true); };
   const moveTo = (index: number) => { setActive(index); menu.current?.querySelectorAll<HTMLButtonElement>('button')[index]?.focus(); };
   const activeRef = React.useRef(active);
   React.useLayoutEffect(() => {
     activeRef.current = active;
   }, [active]);
   const wasOpenRef = React.useRef(false);
+  React.useEffect(() => {
+    if (open && (disabled || isControlDisabledByFieldset(trigger.current))) setOpen(false);
+  }, [open, disabled]);
+  React.useEffect(() => {
+    if (!open) return;
+    const node = trigger.current;
+    if (!node) return;
+    if (isControlDisabledByFieldset(node)) { setOpen(false); return; }
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => {
+      if (isControlDisabledByFieldset(trigger.current)) setOpen(false);
+    });
+    let cur: HTMLElement | null = node.parentElement;
+    let observed = false;
+    while (cur) {
+      if (cur.tagName === 'FIELDSET') {
+        observer.observe(cur, { attributes: true, attributeFilter: ['disabled'] });
+        observed = true;
+      }
+      cur = cur.parentElement;
+    }
+    return observed ? () => observer.disconnect() : undefined;
+  }, [open]);
   React.useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
@@ -400,9 +438,9 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
   const aiGuideLabel = typeof label === 'string' ? (preserveLabel ? label : uiText(label)).replace(/\s+/g, ' ').trim() || undefined : undefined;
   return (
     <div className="mist-menu-wrap">
-      <button ref={trigger} id={`${id}-trigger`} type="button" className="mist-chip" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
+      <button ref={trigger} id={`${id}-trigger`} type="button" disabled={disabled} className="mist-chip" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
         data-ai-guide-label={aiGuideLabel} data-ai-guide-options={aiGuideOptions} data-ai-guide-value={aiGuideValue}
-        onClick={() => open ? close() : show()} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); show(); } }}>{preserveLabel ? label : uiText(label)}<b>{current ? optionLabel(current) : undefined}</b><Icon icon={ChevronDown} size="xs" /></button>
+        onClick={() => open ? close() : show()} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { if (isEffectivelyDisabled()) return; e.preventDefault(); show(); } }}>{preserveLabel ? label : uiText(label)}<b>{current ? optionLabel(current) : undefined}</b><Icon icon={ChevronDown} size="xs" /></button>
       {open && <Portal><div ref={menu} id={id} tabIndex={-1} className="mist-menu" role="menu" aria-labelledby={`${id}-trigger`} style={position}
         data-mist-owner={trigger.current?.closest('[role="dialog"]')?.id || undefined}
         onKeyDown={e => {
@@ -422,7 +460,7 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
           }
         }}>
         {options.map((o, index) => <button key={o.value} type="button" role="menuitemradio" tabIndex={index === active ? 0 : -1} aria-checked={o.value === value}
-          onFocus={() => setActive(index)} onClick={() => { onChange(o.value); close(); }}>{optionLabel(o)}</button>)}
+          onFocus={() => setActive(index)} onClick={() => { if (isEffectivelyDisabled()) { close(false); return; } onChange(o.value); close(); }}>{optionLabel(o)}</button>)}
       </div></Portal>}
     </div>
   );
@@ -431,7 +469,7 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
 /* ───────────── ActionMenu (IconButton + Menu) ───────────── */
 /** 行内“更多”菜单：图标按钮触发，portal 菜单；方向键导航，Esc 关闭并回到触发器。 */
 export type ActionMenuItem = { label: string; preserveLabel?: boolean; icon?: LucideIcon; tone?: 'bad'; disabled?: boolean; onSelect: () => void };
-export function ActionMenu({ label, preserveLabel = false, icon, items, className, size = 'sm' }: { label: string; preserveLabel?: boolean; icon: LucideIcon; items: ActionMenuItem[]; className?: string; size?: 'sm' | 'md' }) {
+export function ActionMenu({ label, preserveLabel = false, icon, items, className, size = 'sm', disabled = false }: { label: string; preserveLabel?: boolean; icon: LucideIcon; items: ActionMenuItem[]; className?: string; size?: 'sm' | 'md'; disabled?: boolean }) {
   const [open, setOpen] = React.useState(false), [active, setActive] = React.useState(0);
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
   const id = React.useId();
@@ -439,8 +477,32 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
   // 鼠标打开时焦点放在菜单本身，不给第一项画键盘焦点框；键盘打开仍直接落到第一项。
   const byPointer = React.useRef(false);
   const trigger = () => wrap.current?.querySelector('button') ?? null;
-  const close = (restore = true) => { setOpen(false); if (restore) trigger()?.focus(); };
+  const isEffectivelyDisabled = () => Boolean(disabled || isControlDisabledByFieldset(trigger()));
+  const close = (restore = true) => { setOpen(false); if (restore && !isEffectivelyDisabled()) trigger()?.focus(); };
   const enabledIndices = items.map((it, idx) => (it.disabled ? -1 : idx)).filter(idx => idx >= 0);
+  React.useEffect(() => {
+    if (open && (disabled || isControlDisabledByFieldset(trigger()))) setOpen(false);
+  }, [open, disabled]);
+  React.useEffect(() => {
+    if (!open) return;
+    const node = trigger();
+    if (!node) return;
+    if (isControlDisabledByFieldset(node)) { setOpen(false); return; }
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => {
+      if (isControlDisabledByFieldset(trigger())) setOpen(false);
+    });
+    let cur: HTMLElement | null = node.parentElement;
+    let observed = false;
+    while (cur) {
+      if (cur.tagName === 'FIELDSET') {
+        observer.observe(cur, { attributes: true, attributeFilter: ['disabled'] });
+        observed = true;
+      }
+      cur = cur.parentElement;
+    }
+    return observed ? () => observer.disconnect() : undefined;
+  }, [open]);
   React.useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
@@ -476,7 +538,7 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
     items.filter(it => !it.disabled).map(it => it.preserveLabel ? it.label : uiText(it.label)),
   );
   return <span ref={wrap} className={'mist-menu-wrap' + (className ? ' ' + className : '')} data-open={open || undefined}>
-    <IconButton size={size} icon={icon} label={label} preserveLabel={preserveLabel} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} data-ai-guide-options={aiGuideOptions} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
+    <IconButton size={size} icon={icon} label={label} preserveLabel={preserveLabel} disabled={disabled} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} data-ai-guide-options={aiGuideOptions} onClick={e => { e.stopPropagation(); if (isEffectivelyDisabled()) return; byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
     {open && <Portal><div ref={menu} id={id} className="mist-menu mist-action-menu" role="menu" tabIndex={-1} aria-label={preserveLabel ? label : uiText(label)} style={position}
       data-mist-owner={trigger()?.closest('[role="dialog"]')?.id || undefined}
       onKeyDown={e => {
@@ -491,7 +553,7 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
           if (next) { e.preventDefault(); close(false); next.focus(); } else close();
         }
       }}>
-      {items.map((it, i) => <button key={`${it.label}-${i}`} type="button" role="menuitem" disabled={it.disabled} tabIndex={!it.disabled && i === active ? 0 : -1} data-tone={it.tone} onFocus={() => { if (!it.disabled) setActive(i); }} onClick={e => { e.stopPropagation(); if (it.disabled) return; close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{it.preserveLabel ? it.label : uiText(it.label)}</button>)}
+      {items.map((it, i) => <button key={`${it.label}-${i}`} type="button" role="menuitem" disabled={it.disabled} tabIndex={!it.disabled && i === active ? 0 : -1} data-tone={it.tone} onFocus={() => { if (!it.disabled) setActive(i); }} onClick={e => { e.stopPropagation(); if (it.disabled || isEffectivelyDisabled()) { close(false); return; } close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{it.preserveLabel ? it.label : uiText(it.label)}</button>)}
     </div></Portal>}
   </span>;
 }

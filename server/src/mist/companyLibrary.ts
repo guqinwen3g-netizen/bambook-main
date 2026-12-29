@@ -162,5 +162,19 @@ export async function companyDataScope(db: any, row: { companyId?: string | null
   const lines = rawLines.length && actor.globalBusinessScope !== true && Array.isArray(actor.businessAttributes)
     ? rawLines.filter(line => actor.businessAttributes!.includes(`${line}_business`))
     : rawLines;
-  return { actorId: actor.userId, userIds: [...userIds], teamIds, ...(lines.length ? { lines } : {}) };
+  let managedTeamIds: string[] | undefined;
+  if (hasScope(actor, 'hr:write' as any) && !isGlobalOrgAdmin(actor)) {
+    const allowedDepts = await managedDepartmentIds(db, companyId, actor);
+    const teams = await companyTeams(db, companyId);
+    managedTeamIds = teams
+      .filter(team => Boolean(team.departmentId && allowedDepts.has(team.departmentId)))
+      .map(team => team.id);
+  }
+  return {
+    actorId: actor.userId,
+    userIds: [...userIds],
+    teamIds,
+    ...(managedTeamIds !== undefined ? { managedTeamIds } : {}),
+    ...(lines.length ? { lines } : {}),
+  };
 }

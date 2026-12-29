@@ -50,6 +50,8 @@ export function orderDownstreamFacts(root: Root, orderId: string): string[] {
   has('索赔', root.platform?.claims, r => r.orderId === orderId);
   has('未结风险', root.platform?.risks, r => r.state !== 'Resolved' && (r.orderId === orderId || (r.source?.kind === 'order' && r.source.id === orderId)));
   has('BOM', root.platform?.boms, r => r.orderId === orderId);
+  has('定价记录', root.platform?.pricing, r => r.orderId === orderId);
+  has('商机', root.crm?.opportunities, r => (r.orderIds || []).includes(orderId));
   has('结案或超装申请', root.orderLines, r => lineIds.has(r.id) && (r.closure || r.overShips?.length));
   return out;
 }
@@ -60,6 +62,9 @@ function eligible(root: Root, order: Governed, label: string) {
   if (g!.contract.kind === 'internal') fail(`${label}是内部用途订单，不能拆分或合并`, 'PRECONDITION');
   if (g!.status === 'void' || g!.status === 'cancelled') fail(`${label}已${g!.status === 'void' ? '作废' : '取消'}`, 'PRECONDITION');
   if (g!.status === 'pending' || g!.changeDraft?.status === 'pending' || g!.cancellation?.status === 'pending') fail(`${label}有待处理的审批，请先处理`, 'PRECONDITION');
+  const relation = (root.market?.relations || []).find(r => r.customerId === order.customerId);
+  if (relation?.status === 'archived') fail(`${label}所属客户已停用，请先恢复客户档案`, 'PRECONDITION');
+  if (relation?.hold) fail(`${label}所属客户已冻结，请先解除客户冻结`, 'PRECONDITION');
   const facts = orderDownstreamFacts(root, order.id);
   if (facts.length) fail(`${label}已有${facts.join('、')}记录，不能拆分或合并`, 'PRECONDITION');
   return g!;
@@ -76,9 +81,9 @@ const event = (root: Root, c: MistContext, id: string, message: string, orderFlo
 export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c: MistContext): { id: string; orderId: string } {
   if (command.type === 'order.split') {
     const p = command.payload, order = (root.orders.find(o => o.id === p.orderId) || fail('订单不存在', 'NOT_FOUND')) as Governed;
+    if (Array.isArray(p.lines) && p.lines.length > 200) fail('单次拆分最多移出 200 个订单条目');
     const g = eligible(root, order, '订单'), reason = text(p.reason, '拆分原因');
     if (!Array.isArray(p.lines) || !p.lines.length) fail('请选择要移出的条目');
-    if (p.lines.length > 200) fail('单次拆分最多移出 200 个订单条目');
     const own = root.orderLines.filter(l => l.orderId === order.id);
     const picks = p.lines.map(x => { if (!isRecord(x) || typeof x.lineId !== 'string' || !x.lineId.trim()) fail('拆分条目格式无效'); const line = own.find(l => l.id === x.lineId) || fail('条目不属于该订单', 'NOT_FOUND'); const qty = x.qty === undefined ? line.qty : x.qty;
       if (typeof qty !== 'number' || !Number.isFinite(qty) || qty <= 0 || q4(qty) !== qty) fail(`条目「${line.style}」移出数量无效`);

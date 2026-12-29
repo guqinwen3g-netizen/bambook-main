@@ -237,6 +237,8 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
   if (fabricSnapshots.length) summaryParts.push(`面料核价快照 ${fabricSnapshots.length}`);
   if (openSampleRequests.length) summaryParts.push(`未结索样 ${openSampleRequests.length}`);
   if (plannedShippingPlans.length) summaryParts.push(`计划中出运计划 ${plannedShippingPlans.length}`);
+  if (openLeads.length) summaryParts.push(`未结市场线索 ${openLeads.length}`);
+  if (openQcTasks.length) summaryParts.push(`未完成 QC 任务 ${openQcTasks.length}`);
   const summary = summaryParts.join('、') || '无负责对象';
   root.events.unshift({ id: c.id(), entityType: 'workspace', entityId: fromId, actor: c.actorName, at: c.now, text: `成员交接：${from}→${to.name}；${summary}；改派待办 ${pendingTasks.length} 条。原因：${reason}`, fileIds: [] });
   const due = mistBusinessDate(new Date(Date.parse(c.now) + 3 * 86400000));
@@ -321,7 +323,7 @@ export function applyHandoverCommand(root: MistState, command: HandoverCommand, 
     changedShippingPlans.length ? `、计划中出运计划 ${changedShippingPlans.length} 份` : '',
   ].join('');
   const summary = `${heading}；订单 ${record.orders.length} 张${record.orders.length ? `（${record.orders.join('、')}）` : ''}、商机 ${record.opportunities.length} 个${extraCounts}、改派待办 ${tasks} 条。原因：${reason}`;
-  for (const entityId of new Set([customer.id, relation?.id].filter(Boolean) as string[])) root.events.unshift({ id: c.id(), entityType: entityId === customer.id ? 'customer' : 'market.relation', entityId, actor: c.actorName, at: c.now, text: summary, fileIds: [] });
+  for (const entityId of new Set([customer.id, relation?.id].filter(Boolean) as string[])) root.events.unshift({ id: c.id(), entityType: entityId === customer.id ? 'customer' : 'relation', entityId, actor: c.actorName, at: c.now, text: summary, fileIds: [] });
   const due = mistBusinessDate(new Date(Date.parse(c.now) + 3 * 86400000));
   root.tasks.unshift({ id: c.id(), title: `接手客户 · ${customer.name}`, due, done: false, kind: 'customer-handover', target: { view: 'relations', id: relation?.id || customer.id }, assigneeIds: [to.id] });
   return { id: record.id };

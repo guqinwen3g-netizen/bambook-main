@@ -238,7 +238,7 @@ export function XiaozhuProposalList({
           <Checkbox checked={allSelected} onChange={toggleAll} label={uiText('全选草稿')} />
           <Button
             size="sm"
-            disabled={!selectedProposals.length || !!workspace?.saving || !!workspace?.pending}
+            disabled={!selectedProposals.length || !!workspace?.saving || !!workspace?.pending || !!workspace?.pendingCreate}
             onClick={() => setBatchOpen(true)}
           >
             {ui`批量确认所选草稿 (${selectedProposals.length})`}
@@ -279,7 +279,7 @@ export function XiaozhuProposalList({
           open={batchOpen}
           proposals={selectedProposals}
           state={state}
-          busy={!!workspace?.saving || !!workspace?.pending}
+          busy={!!workspace?.saving || !!workspace?.pending || !!workspace?.pendingCreate}
           onClose={() => setBatchOpen(false)}
           run={run}
           getRevision={getRevision}

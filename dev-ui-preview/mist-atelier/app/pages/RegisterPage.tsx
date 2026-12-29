@@ -74,12 +74,13 @@ export function RegisterPage() {
   };
   const sendCode = async () => {
     if (inFlightRef.current) return false;
+    const targetEmail = email.trim();
     inFlightRef.current = true;
     setBusy(true); setError('');
     try {
-      const result = await sendVerificationCode(email.trim(), 'register');
+      const result = await sendVerificationCode(targetEmail, 'register');
       if (!mounted.current) return false;
-      setSentTo(email.trim()); setCode(''); startCooldown(Math.max(1, Math.round((result.cooldownMs || 60000) / 1000)));
+      setSentTo(targetEmail); setCode(''); startCooldown(Math.max(1, Math.round((result.cooldownMs || 60000) / 1000)));
       return true;
     } catch (e: any) {
       if (mounted.current) { setError(errorText(e, '验证码发送失败，请稍后重试。')); if (typeof e?.retryAfterMs === 'number' && e.retryAfterMs > 0) startCooldown(Math.ceil(e.retryAfterMs / 1000)); }
@@ -196,11 +197,11 @@ export function RegisterPage() {
   else if (step === 'account') body = <>
     {backLink}{progress}
     <h2 className="mist-h1 mist-auth-title">{uiText(mode === 'company' ? '管理员账号' : '申请人信息')}</h2>
-    {mode === 'join' && <div className="mist-register-result" data-on data-static><Icon icon={Building2} size="sm" /><span>{selected && !useCode ? selected.name : ui`公司代码 ${companyCode.trim()}`}</span><TextLink onClick={() => setStep('find')}>{uiText("更换")}</TextLink></div>}
+    {mode === 'join' && <div className="mist-register-result" data-on data-static><Icon icon={Building2} size="sm" /><span>{selected && !useCode ? selected.name : ui`公司代码 ${companyCode.trim()}`}</span><TextLink disabled={busy} onClick={() => setStep('find')}>{uiText("更换")}</TextLink></div>}
     {alert}
-    <Field label={uiText("姓名")}><TextInput icon={User} value={displayName} maxLength={40} autoComplete="name" autoFocus onChange={e => setDisplayName(e.target.value)} /></Field>
-    <Field label={uiText(mode === 'company' ? '联系邮箱' : '工作邮箱')}><TextInput icon={Mail} type="email" value={email} autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e => setEmail(e.target.value)} /></Field>
-    <Field label={uiText("设置密码")}><PasswordInput icon={KeyRound} value={password} maxLength={72} autoComplete="new-password" onChange={e => setPassword(e.target.value)} /></Field>
+    <Field label={uiText("姓名")}><TextInput icon={User} value={displayName} maxLength={40} autoComplete="name" autoFocus disabled={busy} onChange={e => setDisplayName(e.target.value)} /></Field>
+    <Field label={uiText(mode === 'company' ? '联系邮箱' : '工作邮箱')}><TextInput icon={Mail} type="email" value={email} autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={busy} onChange={e => setEmail(e.target.value)} /></Field>
+    <Field label={uiText("设置密码")}><PasswordInput icon={KeyRound} value={password} maxLength={72} autoComplete="new-password" disabled={busy} onChange={e => setPassword(e.target.value)} /></Field>
     <div className="mist-register-checks">{passwordChecks(password).map(c => <span key={c.label} data-ok={c.ok || undefined}><Icon icon={Check} size="xs" />{uiText(c.label)}</span>)}</div>
     {primary('下一步')}
   </>;

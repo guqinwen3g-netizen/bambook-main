@@ -375,6 +375,7 @@ export function QuotationCostingPage() {
       w.saving ||
       w.loading ||
       !!w.pending ||
+      !!w.pendingCreate ||
       !can ||
       frozen ||
       !!w.error;
@@ -746,7 +747,7 @@ export function QuotationCostingPage() {
           <VerticalSteps
             current={String(step)}
             onSelect={(v) => {
-              if (Number(v) <= step) setStep(Number(v));
+              if (!disabled && Number(v) <= step) setStep(Number(v));
             }}
             steps={[
               { id: "0", label: "成本来源与拆解" },
@@ -856,7 +857,7 @@ export function QuotationCostingPage() {
                       <span className="mist-field-label">{uiText("来源凭据附件")}</span>
                       <DraftFiles
                         ids={input.fileIds}
-                        disabled={busy || w.saving || w.loading || !!w.pending || !can || frozen || !!w.error}
+                        disabled={busy || w.saving || w.loading || !!w.pending || !!w.pendingCreate || !can || frozen || !!w.error}
                         onBusyChange={setUploading}
                         onChange={(ids) => patch("fileIds", ids)}
                       />

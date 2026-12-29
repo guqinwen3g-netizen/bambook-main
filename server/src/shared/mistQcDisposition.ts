@@ -11,7 +11,7 @@ import { assertOrderLineOpen } from './mistOrderClosure';
 import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
 import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
 import { notifyMist } from './mistNotifications';
-import type { FulfillmentQcTask } from './mistFulfillment';
+import { releaseProcessingReturnStock, type FulfillmentQcTask } from './mistFulfillment';
 import { isCalendarDay, mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 
 export type QcDispositionKind = 'rework' | 'concession' | 'chargeback';
@@ -82,7 +82,18 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     row.status = command.payload.decision;
     row.decision = { actorId: context.actorId!, actor: context.actorName, at: context.now, decision: command.payload.decision, note: text(command.payload.note, '审批意见') };
     // An approved concession lets production continue with the accepted defect; a rejection keeps the gate shut.
-    if (row.status === 'approved') { task.state = 'reported'; task.businessContinued = { reportId: row.reportId, actor: context.actorName, at: context.now, note: `让步接收：${row.scope}` }; }
+    if (row.status === 'approved') {
+      task.state = 'reported';
+      task.businessContinued = { reportId: row.reportId, actor: context.actorName, at: context.now, note: `让步接收：${row.scope}` };
+      if (task.source.kind === 'orderLine' && task.source.productionId) {
+        const prodId = task.source.productionId;
+        const branch = root.productions.find(job => job.id === prodId);
+        if (branch) {
+          if (branch.risk?.startsWith('QC 不通过：')) branch.risk = '';
+          releaseProcessingReturnStock(root, branch.id, context);
+        }
+      }
+    }
     root.events.unshift({ id: context.id(), entityType: 'qc', entityId: task.id, actor: context.actorName, at: context.now, text: `让步接收${row.status === 'approved' ? '已批准' : '已退回'}：${row.decision.note}`, fileIds: [] });
     notifyMist(root, context, { title: `${task.code} 让步接收审批${row.status === 'approved' ? '已批准' : '已退回'}`, detail: `${context.actorName}：${row.decision.note}`, target: { view: 'qc-workbench', id: task.id }, category: 'general' }, [row.requesterId]);
     return { id: task.id };

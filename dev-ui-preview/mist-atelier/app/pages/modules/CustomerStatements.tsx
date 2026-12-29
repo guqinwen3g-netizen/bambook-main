@@ -17,7 +17,13 @@ import { useRevisionLock, validRevision } from './useRevisionLock';
 
 /** 截至今天可出对账单的客户（有未结应收或同名待核销到账）。 */
 export function statementCustomers(state: MistState | null, today: string) {
-  return state ? state.customers.filter(c => customerHasStatementItems(state, c.id, today)) : [];
+  return state ? state.customers.filter(c => {
+    try {
+      return customerHasStatementItems(state, c.id, today);
+    } catch {
+      return true;
+    }
+  }) : [];
 }
 
 function safeStatementBlocker(state: MistState, customerId: string, today: string): string | null {
@@ -27,7 +33,7 @@ function safeStatementBlocker(state: MistState, customerId: string, today: strin
     if (isFundingProjectionError(error)) {
       return error instanceof Error ? error.message : '到账资金归属与核销不一致，不能计算客户余额';
     }
-    throw error;
+    return error instanceof Error && error.message.trim() ? error.message : '数据待核对';
   }
 }
 
@@ -68,7 +74,7 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   React.useEffect(() => { setVisibleCount(8); }, [customerId, w.workspace?.id, session.user?.id]);
   const target = customerId || (picked && customers.some(c => c.id === picked) ? picked : customers[0]?.id || '');
   const canWrite = session.hasPermission('invoices:write' as never);
-  const isBusy = busy || w.saving || !!w.pending;
+  const isBusy = busy || w.saving || !!w.pending || !!w.pendingCreate;
   const blocker = !state ? '公司未加载' : !canWrite ? '生成对账单需要应收写权限（财务）' : !target ? '没有未结应收或待核销到账的客户' : safeStatementBlocker(state, target, today);
   const history = readCustomerStatements(state || {}).filter(r => !customerId || r.customerId === customerId).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt) || b.seq - a.seq);
   const partialHistory = (state?.partialStatements ?? []).filter(r => !customerId || r.customerId === customerId).sort((a, b) => b.asOf.localeCompare(a.asOf) || b.statementNo.localeCompare(a.statementNo, undefined, { numeric: true }));

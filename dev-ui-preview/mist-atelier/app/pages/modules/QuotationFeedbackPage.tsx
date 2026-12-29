@@ -292,7 +292,7 @@ export function QuotationFeedbackPage() {
   const [uploading, setUploading] = React.useState(false);
   const can = session.hasPermission("quotations:write"),
     frozen = q?.status === "Draft",
-    disabled = busy || uploading || w.saving || w.loading || !!w.pending || !can || frozen;
+    disabled = busy || uploading || w.saving || w.loading || !!w.pending || !!w.pendingCreate || !can || frozen;
   const isEditing = Boolean(q && (!correctionId || old) && editing && can && !frozen);
   const currentSnapshot = React.useMemo(() => stableJson(input), [input]);
   React.useLayoutEffect(() => {

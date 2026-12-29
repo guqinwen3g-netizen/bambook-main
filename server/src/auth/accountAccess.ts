@@ -54,6 +54,7 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
   const token=randomBytes(32).toString('base64url'), tokenHash=hash(token), now=new Date();
   const entry=await db.$transaction(async tx=>{
    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 84))`;
+   if(typeof (tx as any).$queryRaw==='function')await (tx as any).$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${userId} FOR NO KEY UPDATE`;
    const user=await tx.userAccount.findUnique({where:{id:userId},include:accountInclude});
    if(!eligible(user)||!user!.email)return null;
    const metadata=meta(user!.metadata),window=metadata.accountMailWindow??{};
@@ -91,6 +92,7 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
   catch{status='unconfirmed';}
   await db.$transaction(async tx=>{
    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 84))`;
+   if(typeof (tx as any).$queryRaw==='function')await (tx as any).$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${userId} FOR NO KEY UPDATE`;
    const user=await tx.userAccount.findUnique({where:{id:userId}});if(!user)return;
    const metadata=meta(user.metadata);
    const nextMetadata:any={...metadata};
@@ -115,6 +117,7 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
   const result=await db.$transaction(async tx=>{
    const found=await tx.userAccount.findFirst({where:{email:{equals:emailAddress,mode:'insensitive'},deletedAt:null}});if(!found)return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${found.id}, 84))`;
+   if(typeof (tx as any).$queryRaw==='function')await (tx as any).$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${found.id} FOR NO KEY UPDATE`;
    const user=await tx.userAccount.findUnique({where:{id:found.id},include:accountInclude});
    const record=await tx.userVerificationCode.findUnique({where:{email_purpose:{email:emailAddress,purpose:purpose(input.kind)}}});
    if(!eligible(user)||!record||record.id!==`access:${input.kind}:${found.id}`||record.consumedAt||record.expiresAt.getTime()<=Date.now()||record.attempts>=5||!hashMatches(record.codeHash,hash(input.token)))return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};

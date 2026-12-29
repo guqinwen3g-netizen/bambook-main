@@ -42,8 +42,8 @@ export const MIST_READ_SECTIONS: Section[] = [
   { key: 'payables', label: '供应商票据与应付', permissions: ['invoices:read', 'vouchers:read'], paths: [['payables'], ['partialPayableBills']], entityTypes: ['payable'], views: ['payables'] },
   { key: 'orderCosts', label: '订单费用与分摊', permissions: ['invoices:read', 'vouchers:read'], paths: [['orderCosts'], ['partialExpenses']], entityTypes: [], views: [] },
   // 公司银行账户与余额只给登记收付款的财务；业务员的财务只读只到本人应收/应付。
-  { key: 'bankAccounts', label: '公司银行账户', permissions: ['vouchers:write'], paths: [['bankAccounts']], entityTypes: [], views: [] },
-  { key: 'treasury', label: '锁汇结汇', permissions: ['vouchers:read'], paths: [['fxRecords'], ['fxRevaluations']], entityTypes: [], views: [] },
+  { key: 'bankAccounts', label: '公司银行账户', permissions: ['vouchers:write'], paths: [['bankAccounts']], entityTypes: ['bankAccount'], views: [] },
+  { key: 'treasury', label: '锁汇结汇', permissions: ['vouchers:read'], paths: [['fxRecords'], ['fxRevaluations']], entityTypes: ['fx'], views: [] },
   // 月末汇率是公开牌价（人民银行中间价等），报表折算用，不按财务权限隐藏。
   { key: 'fxPeriodRates', label: '月末汇率', permissions: [], paths: [['fxPeriodRates']], entityTypes: [], views: [] },
   { key: 'exportRebate', label: '出口退税', permissions: ['tax:read'], paths: [['exportRebate']], entityTypes: ['rebate'], views: [] },
@@ -1071,10 +1071,41 @@ function maskReviewTextForActor(
     out = maskInternalSupplyMarkupText(maskQuotationProfitText(out));
   }
   if (!canReadFabricCost(actor)) {
-    out = maskFabricCostText(out).replace(/(?:核价标准「[^」]+」|（标准\s+[^）]+）)/g, '[保密标准已隐藏]');
+    out = maskFabricCostStandardText(maskFabricCostText(out), '[保密标准已隐藏]');
   }
   return out;
 }
+
+function maskFabricCostStandardText(
+  text: string,
+  placeholder = '[保密标准已隐藏]',
+  rawSupplierNames?: readonly string[],
+): string {
+  let out = text
+    .replace(/(?:核价标准「[^」]+」|（标准\s+[^）]+）)/g, placeholder)
+    .replace(/((?:新增|更新|启用|停用)面料核价标准\s+).+?(\s+V\d+)/g, `$1[保密标准已隐藏]$2`);
+  if (rawSupplierNames?.length) {
+    for (const name of rawSupplierNames) {
+      if (name && out.includes(name)) out = out.split(name).join('[保密标准已隐藏]');
+    }
+  }
+  return out;
+}
+
+const RECEIPT_TAX_BASE_DROP_KEYS = new Set([
+  'taxAmount',
+  'taxRate',
+  'taxBase',
+  'taxable',
+  'rebate',
+  'rebateAmount',
+  'exportRebateAmount',
+  'expected',
+  'inputTaxCap',
+  'billTotalTaxable',
+  'billAllocations',
+  'taxLimited',
+]);
 
 export function projectReviewEscalation<T extends { reason: string }>(
   rawState: MistState,
@@ -1098,10 +1129,16 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
   const dropQuotationCost = !canReadQuotationCost(actor) && (isQuotationCostCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropQuotationProfit = !hasScope(actor, 'sensitive:profit' as PermissionScope) && (isQuotationCostCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropInternalMarkup = !hasScope(actor, 'sensitive:profit' as PermissionScope) && (isInternalSupplyMarkupCommand(commandType) || isProposalWrapper || isUnknownType);
-  const dropProcurementPrice = !canReadProcurementPrice(actor) && (isProcurementPriceCommand(commandType) || isProposalWrapper);
+  const dropProcurementPrice = !canReadProcurementPrice(actor) && (isProcurementPriceCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropBomCost = !canReadBomCost(actor) && (isBomCostCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropProductCost = !canReadProductCost(actor) && (isProductCostCommand(commandType) || isProposalWrapper || isUnknownType);
-  const dropProductSource = !canReadProductSourcePrice(actor) && (isProductSourcePriceCommand(commandType) || isProposalWrapper);
+  const dropProductSource = !canReadProductSourcePrice(actor) && (isProductSourcePriceCommand(commandType) || isProposalWrapper || isUnknownType);
+  const dropTaxBase = !hasScope(actor, 'sensitive:tax_base' as PermissionScope) && (
+    isTaxBaseCommand(commandType)
+    || Boolean(commandType?.startsWith('payable.bill.'))
+    || isProposalWrapper
+    || isUnknownType
+  );
   const maskBank = (!canReadSupplierBank(actor) || isAgent) && (
     isSupplierBankOrPayableCommand(commandType)
     || (isAgent && commandType === 'settings.update')
@@ -1128,6 +1165,7 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
       if (dropBomCost && (isUnknownType ? k === 'unitCost' || k === 'labor' || k === 'overhead' : BOM_COST_DROP_KEYS.has(k))) continue;
       if (dropProductCost && PRODUCT_COST_DROP_KEYS.has(k)) continue;
       if (dropProductSource && PRODUCT_SOURCE_PRICE_DROP_KEYS.has(k)) continue;
+      if (dropTaxBase && RECEIPT_TAX_BASE_DROP_KEYS.has(k)) continue;
       if (maskBank) {
         const norm = normalizeSupplierBankKey(k);
         if (SUPPLIER_BANK_DROP_KEYS.has(norm)) continue;
@@ -1745,13 +1783,13 @@ export function maskCommandOutputText(actor: TokenPayload, commandType: string |
   }
   if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
     out = maskInternalSupplyMarkupText(out);
-    if (isQuotationCostCommand(commandType) || commandType === 'agent.proposal.create') {
+    if (isQuotationCostCommand(commandType) || commandType === 'agent.proposal.create' || !commandType) {
       out = maskQuotationProfitText(out);
     }
   }
   if (!canReadFabricCost(actor)) {
-    if (isFabricCostCommand(commandType) || commandType === 'agent.proposal.create') {
-      out = maskFabricCostText(out).replace(/(?:核价标准「[^」]+」|（标准\s+[^）]+）)/g, '[保密标准已隐藏]');
+    if (isFabricCostCommand(commandType) || commandType === 'agent.proposal.create' || !commandType) {
+      out = maskFabricCostStandardText(maskFabricCostText(out), '[保密标准已隐藏]');
     }
   }
   if (!canReadSupplierBank(actor) || isAgent) {
@@ -2140,7 +2178,7 @@ export function canHandleTask(actor: TokenPayload, task: Pick<MistTask, 'assigne
   const scopes = targetWriteScopes(task.target);
   return !!scopes && scopes.every(scope => hasScope(actor, scope as PermissionScope));
 }
-type HandoverObjectKind = MistOwnedObject['kind'] | 'risk' | 'fabricCostSnapshot' | 'sampleRequest' | 'shippingPlan' | 'sharedMailbox';
+type HandoverObjectKind = MistOwnedObject['kind'] | 'risk' | 'fabricCostSnapshot' | 'sampleRequest' | 'shippingPlan' | 'sharedMailbox' | 'lead' | 'qcTask';
 const OWNED_KIND_BY_ROLE: Record<string, HandoverObjectKind> = {
   客户负责人: 'customer',
   订单负责人: 'order',
@@ -2153,6 +2191,8 @@ const OWNED_KIND_BY_ROLE: Record<string, HandoverObjectKind> = {
   索样申请人: 'sampleRequest',
   出运计划负责人: 'shippingPlan',
   共享邮箱管理权: 'sharedMailbox',
+  市场线索: 'lead',
+  'QC 任务': 'qcTask',
 };
 for (const group of MIST_BUSINESS_GROUPS) OWNED_KIND_BY_ROLE[`${MIST_BUSINESS_GROUP_LABEL[group]}经手人`] = 'supplier';
 /** 当前投影里可见对象的交接清单文字（与 mistHandover 产出格式一致，但不限负责人）；交接记录只存文字，按文字精确匹配。 */
@@ -2172,6 +2212,8 @@ function visibleOwnedTexts(state: MistState) {
   for (const r of state.sampleRequests || []) out.add(`索样申请人 ${r.code} · ${r.customer}`);
   for (const p of state.fulfillment?.shippingPlans || []) out.add(`出运计划负责人 ${p.code} · ${p.customer}`);
   for (const a of state.email?.accounts || []) if (!a.example && a.kind === 'shared') out.add(`共享邮箱管理权 ${a.displayName} (${a.address})`);
+  for (const l of state.market?.leads || []) out.add(`市场线索 ${l.company || l.name}`);
+  for (const t of state.fulfillment?.qcTasks || []) out.add(`QC 任务 ${t.code}`);
   return out;
 }
 /**
@@ -2188,8 +2230,12 @@ function projectMemberHandovers(next: MistState, actor: TokenPayload) {
   const records = handovers.filter(row => row.fromId === actor.userId || row.toId === actor.userId).map((row): MistAccountHandover => {
     const objects = (row.objects || []).filter(text => visibleTexts.has(text)), counts: Partial<Record<HandoverObjectKind, number>> = {};
     for (const text of objects) {
-      const space = text.indexOf(' ');
-      const kind = space > 0 ? OWNED_KIND_BY_ROLE[text.slice(0, space)] : undefined;
+      const kind = text.startsWith('QC 任务 ')
+        ? OWNED_KIND_BY_ROLE['QC 任务']
+        : (() => {
+            const space = text.indexOf(' ');
+            return space > 0 ? OWNED_KIND_BY_ROLE[text.slice(0, space)] : undefined;
+          })();
       if (kind) addToRecord(counts, kind, 1);
     }
     return { ...row, objects, counts: counts as MistAccountHandover['counts'] };
@@ -2324,6 +2370,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     delete next.teamScopes;
     next.events = (next.events || []).filter(event => event.entityType !== 'teamScope');
   } else if (scope && next.teamScopes?.length) {
+    const allowedTeamIds = scope.managedTeamIds !== undefined ? new Set(scope.managedTeamIds) : null;
     const visibleForScopes = scopedVisibility(state, scope, false);
     const allowedCustomers = writableScopeCustomers(state, scope, visibleForScopes);
     const kindToCollection: Record<string, string> = {
@@ -2338,22 +2385,25 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       const col = typeof ref?.kind === 'string' ? kindToCollection[ref.kind] : undefined;
       return Boolean(col && typeof ref?.id === 'string' && visibleForScopes.get(col as any)?.has(ref.id));
     };
-    next.teamScopes = next.teamScopes.map(ts => {
-      const conditions = (ts.conditions || []).filter(keepCondition);
-      const picks = (ts.picks || []).filter(keepRef);
-      const exclusions = (ts.exclusions || []).filter(keepRef);
-      const hadHidden = conditions.length !== (ts.conditions || []).length
-        || picks.length !== (ts.picks || []).length
-        || exclusions.length !== (ts.exclusions || []).length;
-      return {
-        ...ts,
-        conditions,
-        picks,
-        exclusions,
-        ...(hadHidden ? { history: [] } : {}),
-      };
-    });
+    next.teamScopes = next.teamScopes
+      .filter(ts => !allowedTeamIds || allowedTeamIds.has(ts.teamId))
+      .map(ts => {
+        const conditions = (ts.conditions || []).filter(keepCondition);
+        const picks = (ts.picks || []).filter(keepRef);
+        const exclusions = (ts.exclusions || []).filter(keepRef);
+        // 受限账号下历史日志可能残留曾临时挂接后又移出的隐藏客户/单据明文，统一清空历史防止侧漏。
+        return {
+          ...ts,
+          conditions,
+          picks,
+          exclusions,
+          history: [],
+        };
+      });
   }
+  const rawBankAccountIds = new Set((state.bankAccounts || []).map(a => a.id));
+  const rawFxRecordIds = new Set((state.fxRecords || []).map(r => r.id));
+  const hiddenKeys = new Set(hidden.map(s => s.key));
   if (hidden.length) {
     const blank = empty();
     for (const section of hidden) for (const path of section.paths) {
@@ -2368,12 +2418,20 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     next.calendar = (next.calendar || []).filter(item => visibleTarget(item.target));
     const visibleTaskIds = new Set(next.tasks.map(task => task.id));
     const visibleApprovals = visibleApprovalEntityIds(next);
-    next.events = (next.events || []).filter(event =>
-      event.entityType === 'workspace'
-      || (event.entityType === 'task' && visibleTaskIds.has(event.entityId))
-      || (event.entityType === 'approval' && visibleApprovals.has(event.entityId))
-      || (allowedTypes.has(event.entityType) && !deniedTypes.has(event.entityType)),
-    );
+    next.events = (next.events || []).filter(event => {
+      if (hiddenKeys.has('bankAccounts') && (
+        event.entityType === 'bankAccount'
+        || (event.entityType === 'finance' && (rawBankAccountIds.has(event.entityId) || /^(?:登记|修改|恢复)银行账户\s|^银行账户\s/.test(event.text || '')))
+      )) return false;
+      if (hiddenKeys.has('treasury') && (
+        event.entityType === 'fx'
+        || (event.entityType === 'finance' && (rawFxRecordIds.has(event.entityId) || /^(?:登记(?:锁汇|结汇)|结汇\s|冲回(?:锁汇|结汇)\s)/.test(event.text || '')))
+      )) return false;
+      return event.entityType === 'workspace'
+        || (event.entityType === 'task' && visibleTaskIds.has(event.entityId))
+        || (event.entityType === 'approval' && visibleApprovals.has(event.entityId))
+        || (allowedTypes.has(event.entityType) && !deniedTypes.has(event.entityType));
+    });
   } else {
     const visibleTarget = targetVisibility(actor, hidden);
     next.tasks = (next.tasks || []).filter(task => visibleTarget(task.target));
@@ -3529,9 +3587,22 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       };
     }
     if (next.events?.some(e => e.entityType === 'pricing')) {
+      const rawStandardIds = new Set((state.platform?.fabricCostStandards || []).map(s => s.id));
+      const rawStandardSupplierNames = [...new Set(
+        (state.platform?.fabricCostStandards || [])
+          .map(s => (s.supplierName || '').trim())
+          .filter(Boolean),
+      )].sort((a, b) => b.length - a.length);
       next.events = next.events.map(e => (
         e.entityType === 'pricing'
-          ? { ...e, text: maskFabricCostText(e.text).replace(/(?:核价标准「[^」]+」|（标准\s+[^）]+）)/g, '（保密标准已隐藏）') }
+          ? {
+              ...e,
+              text: maskFabricCostStandardText(
+                maskFabricCostText(e.text),
+                '（保密标准已隐藏）',
+                rawStandardIds.has(e.entityId) || e.text.includes('面料核价标准') ? rawStandardSupplierNames : undefined,
+              ),
+            }
           : e
       ));
     }

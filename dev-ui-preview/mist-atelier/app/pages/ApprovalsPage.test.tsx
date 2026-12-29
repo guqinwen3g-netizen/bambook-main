@@ -579,6 +579,7 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     const recoverBtn2 = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('核对原请求'))!;
     await act(async () => recoverBtn2.click());
     expect(recover).toHaveBeenCalledTimes(1);
+    expect(recover).toHaveBeenCalledWith({ requestId: 'req-p1', receiptOnly: true });
     expect(document.body.querySelector('[data-batch-proposal-row="p1"]')?.getAttribute('data-batch-proposal-status')).toBe('confirmed');
     delete (bridge.workspace as any).recover;
     bridge.workspace.pending = null;

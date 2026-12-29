@@ -49,7 +49,7 @@ function useTablePagination(rowCount: number, pageFilterKey: string) {
 
 export function SampleRequests() {
   useInterfaceLanguage();
-  const { state, loading, run, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor();
+  const { state, loading, run, saving, pending, pendingCreate, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor();
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [query, setQuery] = React.useState(''), [filter, setFilter] = React.useState<Filter>('open'), [drawer, setDrawer] = React.useState(!!route.id);
   const [sort, setSort] = React.useState<DataTableSort | null>(null);
@@ -134,7 +134,7 @@ export function SampleRequests() {
       setSort(null);
     }
   }, [sortScopeKey]);
-  const can = session.hasPermission('products:write'), room = can && session.hasPermission('sample:room:write'), locked = saving || !!pending;
+  const can = session.hasPermission('products:write'), room = can && session.hasPermission('sample:room:write'), locked = saving || !!pending || !!pendingCreate;
   const sessionRef = React.useRef(session);
   sessionRef.current = session;
   const dialogPermRef = React.useRef<'can' | 'room' | null>(null);

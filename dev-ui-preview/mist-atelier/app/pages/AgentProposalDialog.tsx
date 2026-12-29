@@ -927,7 +927,7 @@ export function BatchProposalConfirmDialog({
   };
 
   const confirmAll = async () => {
-    if (runningRef.current || running || recoveringRef.current || recovering || busy || !selectedProposals.length) return;
+    if (runningRef.current || running || recoveringRef.current || recovering || busy || !!ws?.saving || !!ws?.pending || !!ws?.pendingCreate || !selectedProposals.length) return;
     const boundEpoch = scopeEpochRef.current;
     const boundScope = activeScopeRef.current;
     const sameScope = () => alive.current && scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope;
@@ -1041,7 +1041,7 @@ export function BatchProposalConfirmDialog({
       footer={
         <>
           <Button disabled={running || recovering} onClick={onClose}>{uiText('取消')}</Button>
-          <Button data-ai-guide="agent-proposal.batch-confirm" data-ai-guide-label={uiText('确认执行')} variant="primary" loading={running} disabled={running || recovering || busy || !!ws?.pending || !!ws?.pendingCreate || !!failedState?.uncertain || !selectedProposals.length} onClick={() => void confirmAll()}>
+          <Button data-ai-guide="agent-proposal.batch-confirm" data-ai-guide-label={uiText('确认执行')} variant="primary" loading={running} disabled={running || recovering || busy || !!ws?.saving || !!ws?.pending || !!ws?.pendingCreate || !!failedState?.uncertain || !selectedProposals.length} onClick={() => void confirmAll()}>
             {selectedProposals.length > 0 && selectedProposals.length !== displayProposals.length
               ? ui`确认执行（${selectedProposals.length}）`
               : uiText('确认执行')}

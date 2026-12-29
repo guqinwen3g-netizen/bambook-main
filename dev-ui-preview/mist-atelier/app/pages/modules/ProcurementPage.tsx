@@ -459,7 +459,7 @@ export function ProcurementPage() {
     const parsedPrice = rawPrice ? Number(rawPrice) : NaN;
     const priceDraft: string | number = rawPrice && Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : '';
     const base = purchaseSpec(); editor.open({ ...base, initialValues: { ...base.initialValues, kind: 'material:trims', supplierId: prod.supplierId, description: `${prod.sku} ${prod.name}${prod.color ? ' · ' + prod.color : ''}`, unit: prod.unit, price: priceDraft, currency: prod.currency } }); }, [trimId, state, can]);
-  if (batchOpen && (can || saving) && state) return <BatchPurchaseEditor key={scopeKey} state={state} domain={domain} entry={entry} day={day} initialOrderId={sourceOrder?.id} initialLineId={sourceLine?.id} run={childRun} onCancel={() => setBatchOpen(false)} onCreated={(id, kind) => { setBatchOpen(false); setPicked(id); setDrawer(true); setEntryChoice(kind === 'processing' ? 'processing' : 'purchase'); }} />;
+  if (batchOpen && (can || saving) && state) return <BatchPurchaseEditor key={`${scopeKey}\0${domain}\0${entry}\0${sourceOrder?.id ?? ''}\0${sourceLine?.id ?? ''}`} state={state} domain={domain} entry={entry} day={day} initialOrderId={sourceOrder?.id} initialLineId={sourceLine?.id} run={childRun} onCancel={() => setBatchOpen(false)} onCreated={(id, kind) => { setBatchOpen(false); setPicked(id); setDrawer(true); setEntryChoice(kind === 'processing' ? 'processing' : 'purchase'); }} />;
   if (editor.spec && (can || saving)) return editor.view;
   if (dialog?.sections?.length && (canDialog || saving)) return <ModuleEditorPage spec={dialog} onClose={()=>setDialog(null)}/>;
 

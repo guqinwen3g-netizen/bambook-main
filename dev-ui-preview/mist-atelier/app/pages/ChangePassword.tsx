@@ -251,18 +251,18 @@ export function ChangeEmailRow() {
       {error && <Banner tone="bad" title={uiText("未换绑")}>{uiText(error)}</Banner>}
       {info && <Banner tone="ok" title={uiText("验证码已发送")}>{uiText(info)}</Banner>}
       <form id={formId} onSubmit={e => { e.preventDefault(); void submit(); }}><FormGrid>
-        <Field label={uiText("当前密码")} required full><TextInput type="password" autoComplete="current-password" value={currentPassword} disabled={busy} onChange={e => setCurrentPassword(e.target.value)} /></Field>
+        <Field label={uiText("当前密码")} required full><TextInput type="password" autoComplete="current-password" value={currentPassword} disabled={busy || sending} onChange={e => setCurrentPassword(e.target.value)} /></Field>
         <Field label={uiText("新邮箱")} required full group>
           <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <div style={{ flex: '1 1 180px', minWidth: 0 }}>
-              <TextInput aria-label={uiText("新邮箱")} type="email" autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={newEmail} disabled={busy} onChange={e => setNewEmail(e.target.value)} placeholder="name@company.com" />
+              <TextInput aria-label={uiText("新邮箱")} type="email" autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={newEmail} disabled={busy || sending} onChange={e => setNewEmail(e.target.value)} placeholder="name@company.com" />
             </div>
             <Button type="button" size="sm" disabled={busy || sending || cooldown > 0} loading={sending} data-ai-sensitive="true" onClick={() => void sendCode()}>
               {cooldown > 0 ? `${cooldown}s` : uiText('发送验证码')}
             </Button>
           </div>
         </Field>
-        <Field label={uiText("邮箱验证码")} required full><TextInput value={code} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy} onChange={e => setCode(e.target.value)} placeholder={uiText('输入 6 位验证码')} /></Field>
+        <Field label={uiText("邮箱验证码")} required full><TextInput value={code} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy || sending} onChange={e => setCode(e.target.value)} placeholder={uiText('输入 6 位验证码')} /></Field>
       </FormGrid></form>
     </Dialog>
   </>;

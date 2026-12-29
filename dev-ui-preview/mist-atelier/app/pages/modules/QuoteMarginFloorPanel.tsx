@@ -144,7 +144,8 @@ export function QuoteMarginFloorPanel() {
   };
 
   const problem = marginFloorDraftProblem(input, today);
-  const blocked = !canAdmin ? '仅管理层（定价管理权限）可修改最低毛利率' : busy || w.saving || !!w.pending ? '正在保存，请稍候' : problem;
+  const locked = busy || w.saving || !!w.pending || !!w.pendingCreate;
+  const blocked = !canAdmin ? '仅管理层（定价管理权限）可修改最低毛利率' : locked ? '正在保存，请稍候' : problem;
   const save = async () => {
     if (!canAdminRef.current || blocked || lockRef.current) return;
     const token = Symbol('margin-floor-save');
@@ -197,10 +198,10 @@ export function QuoteMarginFloorPanel() {
       {!canAdmin && <Banner variant="status" tone="warn" title={uiText("只读")}>{uiText("仅管理层（定价管理权限）可修改最低毛利率；你可以查看当前参数与版本记录。")}</Banner>}
       {error && <FailureNotice title={uiText("未能保存")} detail={uiText(error)} />}
       <FormGrid>
-        <Field label={uiText("板块")} required><Select aria-label={uiText("底价线板块")} value={input.family} disabled={!canAdmin || busy || w.saving || !!w.pending} options={FAMILIES.map(f => ({ value: f, label: MARGIN_FLOOR_FAMILY_LABEL[f] }))} onChange={e => setInput({ ...input, family: e.target.value as MarginFloorFamily })} /></Field>
-        <Field label={uiText("最低毛利率（%）")} required hint={uiText("0–99.99，最多两位小数")}><TextInput aria-label={uiText("最低毛利率")} inputMode="decimal" value={input.minMarginPercent} disabled={!canAdmin || busy || w.saving || !!w.pending} onChange={e => setInput({ ...input, minMarginPercent: e.target.value })} /></Field>
-        <Field label={uiText("生效日")} required hint={uiText("不能早于今天，不追溯")}><TextInput aria-label={uiText("底价线生效日")} type="date" min={today} value={input.effectiveFrom} disabled={!canAdmin || busy || w.saving || !!w.pending} onChange={e => setInput({ ...input, effectiveFrom: e.target.value })} /></Field>
-        <Field label={uiText("调整原因")} required full><TextArea aria-label={uiText("底价线调整原因")} value={input.reason} disabled={!canAdmin || busy || w.saving || !!w.pending} onChange={e => setInput({ ...input, reason: e.target.value })} /></Field>
+        <Field label={uiText("板块")} required><Select aria-label={uiText("底价线板块")} value={input.family} disabled={!canAdmin || locked} options={FAMILIES.map(f => ({ value: f, label: MARGIN_FLOOR_FAMILY_LABEL[f] }))} onChange={e => setInput({ ...input, family: e.target.value as MarginFloorFamily })} /></Field>
+        <Field label={uiText("最低毛利率（%）")} required hint={uiText("0–99.99，最多两位小数")}><TextInput aria-label={uiText("最低毛利率")} inputMode="decimal" value={input.minMarginPercent} disabled={!canAdmin || locked} onChange={e => setInput({ ...input, minMarginPercent: e.target.value })} /></Field>
+        <Field label={uiText("生效日")} required hint={uiText("不能早于今天，不追溯")}><TextInput aria-label={uiText("底价线生效日")} type="date" min={today} value={input.effectiveFrom} disabled={!canAdmin || locked} onChange={e => setInput({ ...input, effectiveFrom: e.target.value })} /></Field>
+        <Field label={uiText("调整原因")} required full><TextArea aria-label={uiText("底价线调整原因")} value={input.reason} disabled={!canAdmin || locked} onChange={e => setInput({ ...input, reason: e.target.value })} /></Field>
       </FormGrid>
       <div className="mist-row"><span className="mist-note" data-floor-reason>{uiText(blocked || '保存后，新保存的报价按此版本判断')}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} onClick={() => void save()}>{uiText("保存新版本")}</Button></div>
     </div></Card>
