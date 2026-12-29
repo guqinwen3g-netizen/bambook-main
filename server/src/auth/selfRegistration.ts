@@ -186,12 +186,22 @@ export function selfRegistrationRouter(options: Options) {
       const passwordHash = await options.hashPassword(req.body.password);
       const userId = `usr_${randomUUID()}`;
       await options.prisma.$transaction(async tx => {
+        if (typeof (tx as any).$queryRaw === 'function') {
+          await (tx as any).$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${company.id}::uuid FOR SHARE`;
+        }
+        if (typeof tx.company?.findUnique === 'function') {
+          const liveCompany = await tx.company.findUnique({ where: { id: company.id }, select: { status: true } });
+          if (!liveCompany || liveCompany.status !== 'active') {
+            throw Object.assign(new Error('COMPANY_INACTIVE'), { code: 'COMPANY_INACTIVE' });
+          }
+        }
         await tx.userAccount.create({ data: { id: userId, displayName: account.displayName, email: account.email, passwordHash, status: 'pending', metadata: metadata(req, { selfRegistration: 'join', joinCompanyId: company.id }) } });
         await tx.companyMember.create({ data: { id: randomUUID(), companyId: company.id, userId, status: 'pending' } });
         await tx.auditLog.create({ data: { id: randomUUID(), actorId: userId, action: 'company.member.join_request', targetType: 'Company', targetId: company.id, companyId: company.id, detail: { email: account.email, displayName: account.displayName }, ip: req.ip } });
       });
       return res.status(201).json({ ok: true, company: { name: company.name }, email: account.email });
     } catch (error: any) {
+      if (error?.code === 'COMPANY_INACTIVE') return fail(res, 404, 'COMPANY_NOT_FOUND', req.body?.companyId ? '该公司暂不接受申请，请重新选择。' : '没有找到这个公司代码，请向公司管理员核对。');
       if (error?.code === 'P2002') return fail(res, 409, 'DUPLICATE', '该邮箱刚被注册，请直接登录或找回密码。');
       logger.error('[register/join] failed', { error: error instanceof Error ? error.message : String(error) });
       return fail(res, 500, 'REGISTER_FAILED', '提交申请未完成，请稍后重试。');

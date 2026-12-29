@@ -112,9 +112,23 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
   });
   router.post('/staff/:id/invitation', async(req,res,next)=>{
     try{const actor=await authorize(req,res);if(!actor)return;
-      const target=await db.userAccount.findFirst({where:{id:req.params.id,platformRole:'platform_admin',deletedAt:null,companyMembers:{none:{}},roles:{none:{}}}});
-      if(!target)return res.status(404).json({ok:false,message:'平台人员不存在。'});
-      return res.json({ok:true,invitation:await access.deliver(target.id,'invite',actor.userId)});
+      const check = await db.$transaction(async tx => {
+        if (typeof tx.$executeRaw === 'function') {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
+        }
+        if (!await isActivePlatformAdminInTx(tx, actor.userId)) return { status: 'forbidden' as const };
+        const target = await tx.userAccount.findFirst({
+          where: { id: req.params.id, platformRole: 'platform_admin', deletedAt: null, companyMembers: { none: {} }, roles: { none: {} } },
+          select: { id: true, status: true },
+        });
+        if (!target) return { status: 'missing' as const };
+        if (target.status !== 'active') return { status: 'inactive' as const };
+        return { status: 'ok' as const, id: target.id };
+      });
+      if (check.status === 'forbidden') return res.status(403).json({ ok: false, message: '当前平台账号已停用或失效，请重新登录。' });
+      if (check.status === 'missing') return res.status(404).json({ ok: false, message: '平台人员不存在。' });
+      if (check.status === 'inactive') return res.status(409).json({ ok: false, message: '该平台账号已停用，无法补发邀请。' });
+      return res.json({ok:true,invitation:await access.deliver(check.id,'invite',actor.userId)});
     }catch(e){next(e);}
   });
   router.patch('/staff/:id', async (req, res, next) => {

@@ -314,9 +314,9 @@ function ReferenceCostPage() {
       },
     });
   };
-  React.useEffect(() => { if (!canBomWrite && !w.saving && !w.pending) setEditor(null); }, [canBomWrite, w.saving, w.pending]);
+  React.useEffect(() => { if (!canBomWrite && !w.saving && !w.pending && !w.pendingCreate) setEditor(null); }, [canBomWrite, w.saving, w.pending, w.pendingCreate]);
   React.useEffect(() => { if (!canBomAdmin && !busy) setConfirm(null); }, [canBomAdmin, busy]);
-  if (editor && (canBomWrite || w.saving || !!w.pending)) return <ModuleEditorPage spec={editor} onClose={() => setEditor(null)} />;
+  if (editor && (canBomWrite || w.saving || !!w.pending || !!w.pendingCreate)) return <ModuleEditorPage spec={editor} onClose={() => setEditor(null)} />;
   return <>
     <PlatformErrorNotice />
     <ModuleWorkbench

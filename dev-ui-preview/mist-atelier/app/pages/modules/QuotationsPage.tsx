@@ -373,7 +373,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       }
     });
   };
-  const exportQuote = (q: MarketQuotation) => downloadModuleCsv(`${q.code}.csv`, ['产品', '款号 / 编码', '规格', '数量', '单位', '单价', '金额', '币种'], q.lines.map(l => [l.name, l.style, l.specification, l.qty, l.unit, l.price, l.amount, q.currency]));
+  const exportQuote = (q: MarketQuotation) => downloadModuleCsv(`${q.code}.csv`, ['产品', '款号', '规格', '数量', '单位', '单价', '金额', '币种'].map(uiText), q.lines.map(l => [l.name, l.style, l.specification, l.qty, uiUnit(l.unit), l.price, l.amount, q.currency]));
   const columns: Column<MarketQuotation>[] = [
     { key: 'code', header: '报价 / 客户', width: 'minmax(120px,1.1fr)', render: q => <ObjectCell name={<><Mono preserve>{q.code.replace(/-V\d+$/, '')}</Mono> <Pill tone={q.revision ? 'accent' : 'neutral'}>{version(q)}</Pill></>} meta={customerName(q.customerId)} /> },
     { key: 'lines', header: '条目', width: 'minmax(88px,1fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span><small className="mist-muted">{q.lines.length > 1 ? ui`等 ${q.lines.length} 项` : q.lines[0] ? formatQtyUnit(q.lines[0].qty, q.lines[0].unit) : ''}</small></span> },
@@ -402,7 +402,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   return <MistPage>
     <PageHeader eyebrow={uiText("订单履约 · 报价")} title={uiText("报价管理")}
       actions={<>
-        <Button icon={Download} onClick={() => downloadModuleCsv('报价台账.csv', ['报价号', '版本', '客户', '板块', '币种', '金额', '贸易术语', '付款条件', '有效期', '状态'], rows.map(q => [q.code, version(q), customerName(q.customerId), domainOf(q) === 'fabric' ? '面料' : '成衣', q.currency, q.total, q.deliveryTerms, q.paymentTerms, q.validUntil, quotationStageLabel(q)]))}>{uiText("导出")}</Button>
+        <Button icon={Download} onClick={() => downloadModuleCsv('报价台账.csv', ['单号', '版本', '客户', '板块', '币种', '金额', '贸易术语', '付款条件', '有效期', '状态'].map(uiText), rows.map(q => [q.code, version(q), customerName(q.customerId), uiText(domainOf(q) === 'fabric' ? '面料' : '成衣'), q.currency, q.total, q.deliveryTerms, q.paymentTerms, q.validUntil, quotationStageLabel(q)]))}>{uiText("导出")}</Button>
         {can && <Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="quotations.create" data-ai-guide-label={uiText("新建报价")} onClick={onCreate}>{uiText("新建报价")}</Button>}
       </>} />
     {!can && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有报价写权限，可以查看报价单、版本与审批记录。")}</Banner></div>}

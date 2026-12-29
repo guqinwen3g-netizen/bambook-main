@@ -39,7 +39,7 @@ export function QuoteMarginFloorPanel() {
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
   const workspaceKey = `${session.sessionKey || session.user?.id || ''}\0${w.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(w.workspace?.revision);
-  const dirty = canAdmin && !w.pending && !sameMarginFloorInput(input, baseline);
+  const dirty = canAdmin && !w.pending && !w.pendingCreate && !sameMarginFloorInput(input, baseline);
   const unsaved = useUnsavedGuard({ dirty });
   const activeKeyRef = React.useRef(workspaceKey);
   const prevKeyRef = React.useRef(workspaceKey);

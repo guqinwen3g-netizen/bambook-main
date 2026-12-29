@@ -172,6 +172,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const reason = text(p.reason, '释放原因', 500);
       const openQty = reservationOpen(r);
       r.releasedAt = ctx.now; r.releasedBy = ctx.actorName; r.releaseReason = reason;
+      // 纠错释放白名单：即使库存流水已达上限也允许释放已有预留，避免库存永久死锁。
       f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'release', quantity: openQty, location: stock.location, person: ctx.actorName, note: reason, at: ctx.now, actor: ctx.actorName });
       event(root, ctx, stock.id, `释放预留：${reason}`);
       return { id: r.id };

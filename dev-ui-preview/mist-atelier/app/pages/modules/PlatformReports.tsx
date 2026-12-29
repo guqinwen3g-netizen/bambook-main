@@ -26,9 +26,25 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { View } from '../../../../../types';
 
 const money = (n: number) => Number.isFinite(n) ? new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n) : '—';
-const minor = (n: unknown): number => {
-  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return 0;
-  try { return mistMoneyMinor(n); } catch { return Math.round(n * 100); }
+const safeMinor = (n: unknown): number | null => {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return null;
+  if (n <= 0) return 0;
+  try {
+    const cents = mistMoneyMinor(n);
+    return Number.isSafeInteger(cents) ? cents : null;
+  } catch {
+    return null;
+  }
+};
+const minor = (n: unknown): number => safeMinor(n) ?? 0;
+const safeFxMinorBig = (amountMinor: number, rate: number): number | null => {
+  if (!Number.isSafeInteger(amountMinor) || !Number.isFinite(rate) || rate <= 0) return null;
+  try {
+    const converted = Number(fxMinorBig(BigInt(amountMinor), rate));
+    return Number.isSafeInteger(converted) ? converted : null;
+  } catch {
+    return null;
+  }
 };
 const signedMinor = (n: number): bigint | null => {
   if (!Number.isFinite(n)) return null;
@@ -205,14 +221,48 @@ export function buildOrderMarginCny(state: MistState, basis: FxBasis, month: str
       const value = safePurchaseLineAmountMinor(p.quantity, p.price);
       if (value === null) { dataError = true; continue; }
       if (r && Number.isFinite(r.rate) && r.rate > 0) {
-        cost += Number(fxMinorBig(BigInt(value), r.rate));
+        const converted = safeFxMinorBig(value, r.rate);
+        if (converted === null) { dataError = true; continue; }
+        cost += converted;
       }
     }
-    const missing = [...rates.entries()].filter(([, r]) => !r || !Number.isFinite(r.rate) || r.rate <= 0).map(([c]) => c), revenue = minor(o.amount);
+    const missing = [...rates.entries()].filter(([, r]) => !r || !Number.isFinite(r.rate) || r.rate <= 0).map(([c]) => c);
+    const revenueMaybe = safeMinor(o.amount);
+    if (revenueMaybe === null) dataError = true;
+    const revenue = revenueMaybe ?? 0;
+    let revenueCny: number | null = null;
+    if (actual && Number.isSafeInteger(actual.cnyMinor)) {
+      revenueCny = actual.cnyMinor;
+    } else if (revenueMaybe !== null && fx && Number.isFinite(fx.rate) && fx.rate > 0) {
+      const convertedRev = safeFxMinorBig(revenueMaybe, fx.rate);
+      if (convertedRev === null) dataError = true;
+      else revenueCny = convertedRev;
+    }
+    let rebateBase: { expected: number; approved: number; received: number } = { expected: 0, approved: 0, received: 0 };
+    let rebateUsed = 0;
+    let rebateMinor = 0;
+    try {
+      rebateBase = orderRebate(state, o.id);
+      rebateUsed = orderRebateEffective(state, o.id);
+      const rm = safeMinor(rebateUsed);
+      if (rm === null) {
+        dataError = true;
+        rebateBase = { expected: 0, approved: 0, received: 0 };
+        rebateUsed = 0;
+        rebateMinor = 0;
+      } else {
+        rebateMinor = rm;
+      }
+    } catch {
+      dataError = true;
+      rebateBase = { expected: 0, approved: 0, received: 0 };
+      rebateUsed = 0;
+      rebateMinor = 0;
+    }
+    const rebate = { ...rebateBase, used: rebateUsed };
     const status: OrderMarginCnyRow['status'] = masked ? 'masked' : dataError ? 'dataerror' : missing.length ? 'norate' : approved.length ? 'ok' : 'nocost';
-    const revenueCny = actual && Number.isFinite(actual.cnyMinor) ? actual.cnyMinor : fx && Number.isFinite(fx.rate) && fx.rate > 0 ? Number(fxMinorBig(BigInt(revenue), fx.rate)) : null, rebateBase = orderRebate(state, o.id), rebateUsed = orderRebateEffective(state, o.id), rebate = { ...rebateBase, used: rebateUsed }, rebateMinor = minor(rebateUsed);
     const marginEx = status === 'ok' && revenueCny !== null ? revenueCny - cost : null, marginIn = marginEx === null ? null : marginEx + rebateMinor;
-    return { id: o.id, code: o.code, customer: o.customer, currency: o.currency, revenue: revenue / 100, fx, revenueCny: revenueCny === null ? null : revenueCny / 100, costCny: status === 'norate' || status === 'dataerror' || status === 'masked' ? null : cost / 100,
+    return { id: o.id, code: o.code, customer: o.customer, currency: o.currency, revenue: revenue / 100, fx, revenueCny: status === 'dataerror' || revenueCny === null ? null : revenueCny / 100, costCny: status === 'norate' || status === 'dataerror' || status === 'masked' ? null : cost / 100,
       marginEx: marginEx === null ? null : marginEx / 100, rateEx: marginEx === null || !revenueCny ? null : marginEx / revenueCny, rebate, marginIn: marginIn === null ? null : marginIn / 100, rateIn: marginIn === null || !revenueCny ? null : marginIn / revenueCny,
       estimated: [...rates.values()].some(r => r?.estimated), missing, purchases: approved.length, pending: mine.filter(p => p.state === 'pending' || p.state === 'draft').length, status, ...(isDomesticOrder(o) ? { domestic: true } : {}) };
   }).sort((a, b) => ({ ok: 0, norate: 1, nocost: 2, masked: 3, dataerror: 4 }[a.status] - { ok: 0, norate: 1, nocost: 2, masked: 3, dataerror: 4 }[b.status]) || (a.rateIn ?? 0) - (b.rateIn ?? 0) || a.code.localeCompare(b.code));
@@ -632,7 +682,7 @@ export function PlatformReportsPage() {
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
       {cashError ? <FailureNotice title={uiText("资金月报计算失败")} detail={uiText(cashError)} /> : <section className="mist-section"><Card><DataTable ariaLabel={uiText("资金月报")} rows={pagedCash} rowKey={r => r.month + '|' + r.currency} loading={workspace.loading} minWidth={916} columns={cashColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally empty={<EmptyState title={uiText("当前范围没有资金记录")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>}
       <p className="mist-note">{uiText("净流入 = 收款 − 付款（不含账户间结汇转入/转出）。")}{!rebateShown && rebateClaimsReceived > 0 ? uiText(" 收款不含出口退税到账。") : ''}</p>
-    </> : tab === 'actual' ? (state ? <><p className="mist-note" style={{ marginBottom: 12 }}>{uiText("实际结算扣款后采购额口径，含费用、红冲与坏账（合同采购额预估见“订单毛利”）。")}</p><OrderActualCostPanel key={route.id || ''} initialOrderId={route.id} state={state} rebate={rebateView} profitHidden={!session.hasPermission('sensitive:profit')} materialCostBasis={workspace.workspace?.costMaterialBasis === null ? null : workspace.workspace?.costMaterialBasis??(workspace.workspace?.access?.hidden.some(section=>section.key==='inventory')?null:undefined)} claimCostBasis={workspace.workspace?.costClaimBasis===null?null:workspace.workspace?.access?.hidden.some(section=>section.key==='claims')?workspace.workspace.costClaimBasis??null:undefined} asOf={asOf} canWrite={!!session.localMode || session.hasPermission('invoices:write')} busy={workspace.loading || workspace.saving || !!workspace.pending} inFlight={workspace.saving} run={(c, options) => (options?.expectedRevision !== undefined ? workspace.run(c, { expectedRevision: options.expectedRevision }) : workspace.run(c))} onErrorPresented={workspace.dismissError} onOpenFx={session.canAccessView('payment-vouchers' as any) ? () => go('payment-vouchers', undefined, { section: 'accounts' }) : undefined} /></> : <EmptyState title={uiText("正在读取数据")} compact />) : tab === 'aging' ? <>
+    </> : tab === 'actual' ? (state ? <><p className="mist-note" style={{ marginBottom: 12 }}>{uiText("实际结算扣款后采购额口径，含费用、红冲与坏账（合同采购额预估见“订单毛利”）。")}</p><OrderActualCostPanel key={route.id || ''} initialOrderId={route.id} state={state} rebate={rebateView} profitHidden={!session.hasPermission('sensitive:profit')} materialCostBasis={workspace.workspace?.costMaterialBasis === null ? null : workspace.workspace?.costMaterialBasis??(workspace.workspace?.access?.hidden.some(section=>section.key==='inventory')?null:undefined)} claimCostBasis={workspace.workspace?.costClaimBasis===null?null:workspace.workspace?.access?.hidden.some(section=>section.key==='claims')?workspace.workspace.costClaimBasis??null:undefined} asOf={asOf} canWrite={!!session.localMode || session.hasPermission('invoices:write')} busy={workspace.loading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate} inFlight={workspace.saving} run={(c, options) => (options?.expectedRevision !== undefined ? workspace.run(c, { expectedRevision: options.expectedRevision }) : workspace.run(c))} onErrorPresented={workspace.dismissError} onOpenFx={session.canAccessView('payment-vouchers' as any) ? () => go('payment-vouchers', undefined, { section: 'accounts' }) : undefined} /></> : <EmptyState title={uiText("正在读取数据")} compact />) : tab === 'aging' ? <>
       <Toolbar right={<span className="mist-note">{uiText("截至 ")}{asOf}</span>}>{currencyFilter}</Toolbar>
       <StatGrid cols={3}>{AGING_BUCKETS.map(b => <StatCard key={b.key} icon={Clock} label={uiText(b.label)} value={totals(aging, r => r[b.key])} />)}</StatGrid>
       <section className="mist-section"><Card><DataTable ariaLabel={uiText("应收账龄")} rows={pagedAging} rowKey={r => r.id} loading={workspace.loading} columns={agingColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={920} empty={<EmptyState title={uiText("没有未收应收")} description={uiText("有效发票均已收清。")} action={currency ? <Button onClick={() => setCurrency('')}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>

@@ -752,17 +752,17 @@ export function FinancePage() {
     { key: 's', header: '状态', width: '124px', render: item => {const display=stateMaps.receiptDisplayById.get(item.id)??financeReceiptDisplay(item,fundingRows,allocations);return <Pill tone={display.tone}>{uiText(display.label)}</Pill>;} },
   ];
   const downloadReceiptTemplate = () => {
-    downloadMistCsv('银行流水导入模板.csv', ['日期', '付款方', '金额', '币种', '附言'], [[businessToday(), '示例客户有限公司', '5040.00', 'USD', 'TT-DEP-2026-001']]);
+    downloadMistCsv('银行流水导入模板.csv', ['日期', '付款方', '金额', '币种', '附言'].map(uiText), [[businessToday(), '示例客户有限公司', '5040.00', 'USD', 'TT-DEP-2026-001']]);
     toast('已下载银行流水 CSV 模板（日期,付款方,金额,币种,附言）');
   };
   const exportRows = () => {
     const date = businessToday();
-    if (tab === 'pay') downloadMistCsv(`付款凭证-${date}.csv`, ['凭证', '日期', '收款方', '金额', '币种', '附言'], filteredPayments.map(item => [item.code, item.date, item.payee, item.amount, item.currency, item.ref]));
-    else if (tab === 'inv') downloadMistCsv(`发票台账-${date}.csv`, ['发票', '订单', '客户', '金额', '未收余额', '币种', '到期日', '状态'], sortedInvoices.map(item => [item.code, item.order, item.customer, item.amount, isPendingFinanceMistInvoice(item)?'待财务确认':item.open, item.currency, item.due, isPendingFinanceMistInvoice(item)?'待财务确认':isActiveMistInvoice(item)?'有效':'已作废']));
+    if (tab === 'pay') downloadMistCsv(`${uiText('付款凭证')}-${date}.csv`, ['凭证', '日期', '收款方', '金额', '币种', '附言'].map(uiText), filteredPayments.map(item => [item.code, item.date, item.payee, item.amount, item.currency, item.ref]));
+    else if (tab === 'inv') downloadMistCsv(`发票台账-${date}.csv`, ['发票', '订单', '客户', '金额', '未收余额', '币种', '到期日', '状态'].map(uiText), sortedInvoices.map(item => [item.code, item.order, item.customer, item.amount, isPendingFinanceMistInvoice(item)?uiText('待财务确认'):item.open, item.currency, item.due, uiText(isPendingFinanceMistInvoice(item)?'待财务确认':isActiveMistInvoice(item)?'有效':'已作废')]));
     else {
       const visibleReceiptIds = (receiptNeedle || receiptScope !== 'all') ? new Set(sortedReceipts.map(item => item.id)) : null;
       const exportAllocations = visibleReceiptIds ? allocations.filter(item => visibleReceiptIds.has(item.receiptId)) : allocations;
-      downloadMistCsv(`核销明细-${date}.csv`, ['流水', '发票', '核销金额', '币种', '时间', '操作人'], exportAllocations.map(item => [stateMaps.receiptById.get(item.receiptId)?.code ?? stateMaps.partialReceiptCodeById.get(item.receiptId) ?? item.receiptId, stateMaps.invoiceById.get(item.invoiceId)?.code ?? item.invoiceId, item.amount, item.currency, item.createdAt, item.actor]));
+      downloadMistCsv(`${uiText('核销明细')}-${date}.csv`, ['到账流水', '发票', '核销金额', '币种', '时间', '操作人'].map(uiText), exportAllocations.map(item => [stateMaps.receiptById.get(item.receiptId)?.code ?? stateMaps.partialReceiptCodeById.get(item.receiptId) ?? item.receiptId, stateMaps.invoiceById.get(item.invoiceId)?.code ?? item.invoiceId, item.amount, item.currency, item.createdAt, item.actor]));
     }
     toast('已导出当前台账');
   };

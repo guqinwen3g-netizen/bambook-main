@@ -321,6 +321,9 @@ export function OrderDetailPage() {
   const canWriteOrders=!!session?.hasPermission('orders:write');
   const canChangeOwner=!!session?.localMode||!!session?.hasPermission('relations:admin');
   const canViewProfit=!!session?.hasPermission('sensitive:profit');
+  const canReadQuoteCost=!!session?.hasPermission('pricing:read')||!!session?.hasPermission('reports:admin')||!!session?.hasPermission('quotations:approve')||!!session?.hasPermission('sensitive:cost');
+  const canReadFabricCost=!!session?.hasPermission('sensitive:cost')||!!session?.hasPermission('pricing:admin');
+  const canReadSuppliers=!!session?.hasPermission('suppliers:read');
   const canOpenView=(view:View)=>!!session?.canAccessView?.(view);
   const canReadShipping=canOpenView('shipments' as View);
   const canReadDocumentCenter=canOpenView('document-center' as View);
@@ -705,18 +708,18 @@ export function OrderDetailPage() {
               <Button size="sm" variant="quiet" iconRight={ArrowRight} onClick={()=>go('quotations',entry.quotationId)}>{uiText('查看来源报价')}</Button>
             </div>
             <span className="mist-note">{ui`关联条目：${entry.orderLines.map(line=>`${line.style} · ${line.name}`).join('、')}`}</span>
-            {entry.costingSnapshots.map(snap=>{const snapUnit=uiUnit(snap.target.line.unit),snapUnitSuffix=snapUnit?`/${snapUnit}`:'';return <div key={snap.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-card-2)'}} data-quote-costing-snapshot={snap.id}>
+            {entry.costingSnapshots.map(snap=>{const snapUnit=uiUnit(snap.target.line.unit),snapUnitSuffix=snapUnit?`/${snapUnit}`:'',hideQuoteCost=!canReadQuoteCost||Boolean((entry.quote as {costMasked?:boolean}|undefined)?.costMasked);return <div key={snap.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-card-2)'}} data-quote-costing-snapshot={snap.id}>
               <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
                 <Mono preserve>{snap.id}</Mono>
                 <Pill tone="neutral">{uiText(snap.input.mode==='supplier'?'供应商直报':'分项成本拆解')}</Pill>
                 <span className="mist-muted">{snap.actor} · {snap.createdAt.slice(0,10)}</span>
               </div>
               <KeyValue items={[
-                {label:'核定成本',value:<span className="mist-num">{safeDecimalText(snap.result.approvalCost,2,4)} {snap.target.currency}{snapUnitSuffix}</span>},
+                {label:'核定成本',value:hideQuoteCost?<span className="mist-note">{uiText('已隐藏')}</span>:<span className="mist-num">{safeDecimalText(snap.result.approvalCost,2,4)} {snap.target.currency}{snapUnitSuffix}</span>},
                 {label:'人工拟报价',value:<span className="mist-num">{safeDecimalText(snap.result.proposedPrice,2,4)} {snap.target.currency}{snapUnitSuffix}</span>},
                 ...(canViewProfit?(snap.result.marginPercent!==null&&typeof snap.result.marginPercent==='number'?[{label:'预计毛利率',value:<span className="mist-num">{safeDecimalText(snap.result.marginPercent,2,4)}%</span>}]:[]):[{label:'预计毛利率',value:<span className="mist-note">{uiText('已隐藏')}</span>}]),
-                ...(snap.supplier?[{label:'参考供应商',value:snap.supplier.name}]:[]),
-                ...(snap.input.basis?[{label:'核算依据',value:snap.input.basis}]:[]),
+                ...(canReadSuppliers&&snap.supplier?[{label:'参考供应商',value:snap.supplier.name}]:[]),
+                ...(snap.input.basis?[{label:'核算依据',value:hideQuoteCost?<span className="mist-note">{uiText('已隐藏')}</span>:snap.input.basis}]:[]),
               ]}/>
             </div>;})}
           </div>}
@@ -731,9 +734,9 @@ export function OrderDetailPage() {
                   <Button size="sm" variant="quiet" iconRight={ArrowRight} onClick={()=>go('pricing',trial.id,{section:'snapshots'})}>{uiText('查看定价快照')}</Button>
                 </div>
                 <KeyValue items={[
-                  {label:'采购成本',value:<span className="mist-num">{trial.costMasked||typeof trial.purchaseCostCny!=='number'?uiText('已隐藏'):`${fmt(trial.purchaseCostCny,2)} CNY`}</span>},
+                  {label:'采购成本',value:<span className="mist-num">{!canReadFabricCost||trial.costMasked||typeof trial.purchaseCostCny!=='number'?uiText('已隐藏'):`${fmt(trial.purchaseCostCny,2)} CNY`}</span>},
                   {label:'退税率 / 汇率',value:<span className="mist-num">{trial.refundRate}% · {trial.exchangeRate} CNY/{trialCurrency}</span>},
-                  {label:'加成 / 佣金',value:<span className="mist-num">{trial.profitMasked||typeof trial.profitMargin!=='number'?uiText('已隐藏'):`${trial.profitMargin}%`} / {trial.commissionRate}%</span>},
+                  {label:'加成 / 佣金',value:<span className="mist-num">{!canViewProfit||trial.profitMasked||typeof trial.profitMargin!=='number'?uiText('已隐藏'):`${trial.profitMargin}%`} / {trial.commissionRate}%</span>},
                   {label:'建议单价',value:<span className="mist-num">{fmt(trial.finalUnitPrice,2)} {trialCurrency}</span>},
                   ...(trial.basis?[{label:'定价依据',value:trial.basis}]:[]),
                 ]}/>

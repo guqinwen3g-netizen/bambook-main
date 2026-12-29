@@ -441,10 +441,14 @@ export function createTeamShareService(prisma: PrismaClient) {
         }
       }
 
-      // 事务：先锁并重检小组活跃状态（防与 dissolveTeam 并发 TOCTOU 复活僵尸授权），再整批 upsert
+      // 事务：先锁并重检小组活跃状态与目标客户档案机密/软删状态（防并发解散或标机密 TOCTOU），再整批 upsert
       const grantResult = await prisma.$transaction(async (tx) => {
         if (typeof (tx as any).$queryRaw === 'function') {
           await (tx as any).$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} FOR SHARE`;
+          const relationIds = [...new Set(uniqueItems.map(i => i.entityId))].sort();
+          if (relationIds.length > 0) {
+            await (tx as any).$queryRaw`SELECT "id" FROM "Relation" WHERE "id" = ANY(${relationIds}::text[]) ORDER BY "id" ASC FOR SHARE`;
+          }
         }
         const liveTeam = typeof tx.team?.findFirst === 'function'
           ? await tx.team.findFirst({
@@ -460,6 +464,18 @@ export function createTeamShareService(prisma: PrismaClient) {
         }
         if (liveTeam.status !== 'active') {
           return fail('INVALID_GRANT', '小组已停用，无法授权');
+        }
+        if (typeof tx.relation?.findFirst === 'function') {
+          for (const item of uniqueItems) {
+            const liveEntity = await tx.relation.findFirst({
+              where: { id: item.entityId, deletedAt: null },
+              select: { id: true, sensitivity: true },
+            });
+            if (!liveEntity) return fail('ENTITY_NOT_FOUND', `实体不存在或已删除：${item.entityId}`);
+            if (liveEntity.sensitivity === 'confidential') {
+              return fail('SENSITIVE_ENTITY_NOT_SHAREABLE', `实体 ${item.entityId} 为机密档案（confidential），禁止组共享（DR-042 §4.4）`);
+            }
+          }
         }
         let count = 0;
         for (const item of uniqueItems) {
@@ -531,24 +547,41 @@ export function createTeamShareService(prisma: PrismaClient) {
 
       const companyId = effectiveCompanyId(actor.companyId);
       if (companyId === null) return fail('TEAM_NOT_FOUND', '小组不存在');
-      if (companyId) {
-        const team = await prisma.team.findFirst({
-          where: { id: teamId, department: { companyId } },
-          select: { id: true },
+      const runRevoke = async (tx: any): Promise<TeamShareResult<{ revoked: boolean }>> => {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} FOR SHARE`;
+        }
+        if (companyId && typeof tx.team?.findFirst === 'function') {
+          const team = await tx.team.findFirst({
+            where: { id: teamId, department: { companyId } },
+            select: { id: true },
+          });
+          if (!team) return fail('TEAM_NOT_FOUND', '小组不存在');
+        }
+        const existing = await tx.teamDataGrant.findUnique({
+          where: { teamId_entityType_entityId: { teamId, entityType, entityId } },
         });
-        if (!team) return fail('TEAM_NOT_FOUND', '小组不存在');
-      }
-
-      const existing = await prisma.teamDataGrant.findUnique({
-        where: { teamId_entityType_entityId: { teamId, entityType, entityId } },
-      });
-      if (!existing) return fail('ENTITY_NOT_FOUND', '授权记录不存在');
-      if (existing.revokedAt) return ok({ revoked: false }); // 幂等：已撤销直接成功
-
-      await prisma.teamDataGrant.update({
-        where: { id: existing.id },
-        data: { revokedAt: new Date(), revokedBy: actor.userId, revokeReason: reason.trim() },
-      });
+        if (!existing) return fail('ENTITY_NOT_FOUND', '授权记录不存在');
+        if (existing.revokedAt) return ok({ revoked: false }); // 幂等：已撤销直接成功
+        if (typeof tx.teamDataGrant?.updateMany === 'function') {
+          const changed = await tx.teamDataGrant.updateMany({
+            where: { id: existing.id, revokedAt: null },
+            data: { revokedAt: new Date(), revokedBy: actor.userId, revokeReason: reason.trim() },
+          });
+          if (changed.count === 0) return ok({ revoked: false });
+        } else {
+          await tx.teamDataGrant.update({
+            where: { id: existing.id },
+            data: { revokedAt: new Date(), revokedBy: actor.userId, revokeReason: reason.trim() },
+          });
+        }
+        return ok({ revoked: true });
+      };
+      const revokeResult = typeof prisma.$transaction === 'function'
+        ? await prisma.$transaction(tx => runRevoke(tx))
+        : await runRevoke(prisma);
+      if (!revokeResult.ok) return revokeResult;
+      if (!revokeResult.data?.revoked) return revokeResult;
       await audit('team_grant_revoke', {
         operatorId: actor.userId, teamId, entityType, entityId, reason: reason.trim(),
       }, ip);

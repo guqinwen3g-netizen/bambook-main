@@ -664,7 +664,7 @@ export function QuotationFeedbackPage() {
                     <span className="mist-field-label">{uiText("反馈凭据附件")}</span>
                     <DraftFiles
                       ids={input.fileIds}
-                      disabled={busy || w.saving || w.loading || !!w.pending || !can || frozen}
+                      disabled={busy || w.saving || w.loading || !!w.pending || !!w.pendingCreate || !can || frozen}
                       onBusyChange={setUploading}
                       hint={uiText("上传客户反馈的原始凭据")}
                       onChange={(ids) => patch("fileIds", ids)}
@@ -932,7 +932,7 @@ export function QuotationFeedbackPage() {
               key={r.id}
               r={r}
               corrected={records.some((x) => x.input.correctionOfId === r.id)}
-              canCorrect={can && !frozen && !w.pending && !w.saving}
+              canCorrect={can && !frozen && !w.pending && !w.pendingCreate && !w.saving}
               onCorrect={() =>
                 go("quotations", q.id, { section: "feedback-correct:" + r.id })
               }

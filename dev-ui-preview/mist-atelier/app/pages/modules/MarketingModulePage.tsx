@@ -198,7 +198,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
             { label: '录入说明', value: r.note || uiText('未填写') },
             ...(r.followUps?.length ? [{ label: '跟进记录', value: <div className="mist-col" style={{ gap: 2 }} data-lead-followups>{r.followUps.map((f, i) => <span key={i}>{f.actor} · {businessWhen(f.at)} · {uiText(marketLabel(f.status))}{f.note ? ' · ' + f.note : ''}</span>)}</div> }] : []),
           ]} />
-          <ActionBar busy={w.saving || !!w.pending} actions={[
+          <ActionBar busy={w.saving || !!w.pending || !!w.pendingCreate} actions={[
             { label: '记录进展', onClick: () => setDialog({ kind: 'progress', spec: progress(r) }), reason: !can ? '没有线索写权限' : r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : false },
             { label: '转入 CRM', onClick: () => setDialog({ kind: 'convert', spec: convert(r) }), reason: !canCrm ? '需要客户关系写权限' : !canMarketing ? '需要营销写权限' : r.status === 'Converted' ? '已转 CRM，无需重复转入' : r.status === 'Lost' ? '请先恢复联系，再转入 CRM' : false },
             ...(r.customerId ? [...(canOpenView(View.CRM) ? [{ label: '客户业务 · 商机', onClick: () => w.go('crm', r.customerId, { customerId: r.customerId, section: 'opportunities' }) }] : []), { label: '从客户发起开发', onClick: () => w.go('development/new', undefined, { customerId: r.customerId }), reason: !w.session.hasPermission('products:write') || !canOpenView(View.Development) ? '需要开发写权限' : false as const }] : [{ label: '从客户发起开发', onClick: () => {}, reason: '请先转入 CRM，确定客户后再发起开发' }]),
@@ -224,7 +224,7 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
   const customer = w.state?.customers.find(c => c.id === row.customerId), contact = w.state?.contacts.find(c => c.customerId === row.customerId && c.email);
   const prepared = row.status === 'Prepared';
   const canOpenEmails = !w.session.canAccessView || w.session.canAccessView(View.Emails);
-  return <>{op.error && <FailureNotice title={'操作未完成'} detail={op.error} />}<ActionBar busy={localBusy || op.busy || w.saving || !!w.pending} actions={[
+  return <>{op.error && <FailureNotice title={'操作未完成'} detail={op.error} />}<ActionBar busy={localBusy || op.busy || w.saving || !!w.pending || !!w.pendingCreate} actions={[
     { label: latest ? '重新生成 PDF' : '生成画册 PDF', icon: FileText, primary: !currentFile, sensitive: true, onClick: () => {
       if (actionLockRef.current) return;
       const snap = revLock.capture();

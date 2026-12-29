@@ -31,9 +31,11 @@ import { useNav } from "../../nav";
 export function FrozenHistoryEvidence({
   evidence,
   preview = false,
+  costHidden = false,
 }: {
   evidence: QuoteHistoryEvidence;
   preview?: boolean;
+  costHidden?: boolean;
 }) {
   const { go } = useNav(),
     s = evidence.source;
@@ -99,15 +101,17 @@ export function FrozenHistoryEvidence({
           {
             label: "当时适用核算",
             value: s.costing
-              ? s.costing.id +
-                " / " +
-                s.costing.modelVersion +
-                "；" +
-                uiText("参考成本") +
-                " " +
-                s.costing.cost +
-                "；" +
-                s.costing.basis
+              ? costHidden
+                ? uiText("已隐藏")
+                : s.costing.id +
+                  " / " +
+                  s.costing.modelVersion +
+                  "；" +
+                  uiText("参考成本") +
+                  " " +
+                  s.costing.cost +
+                  "；" +
+                  s.costing.basis
               : uiText("未记录适用专业核算，不推定成本"),
           },
           {

@@ -2310,7 +2310,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     try {
       await options.prisma.$transaction(async tx => {
         if (typeof (tx as any).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${id} FOR UPDATE`;
+          await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${id} FOR NO KEY UPDATE`;
         }
         const current = typeof tx.role?.findUnique === 'function'
           ? await tx.role.findUnique({ where: { id }, select: { updatedAt: true, companyId: true, name: true } })

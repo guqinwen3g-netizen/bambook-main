@@ -113,13 +113,13 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
   const hasOrderWriteRef = React.useRef(hasOrderWrite);
   hasOrderWriteRef.current = hasOrderWrite;
   const eligible = hasOrderWrite && open(order) && !orderDownstreamFacts(state as never, order.id).length;
-  const inFlight = Boolean(submitLockRef.current || busy || optionalWorkspace?.saving || optionalWorkspace?.pending);
+  const inFlight = Boolean(submitLockRef.current || busy || optionalWorkspace?.saving || optionalWorkspace?.pending || optionalWorkspace?.pendingCreate);
   React.useEffect(() => {
-    if (!eligible && spec && !submitLockRef.current && !busy && !optionalWorkspace?.saving && !optionalWorkspace?.pending) {
+    if (!eligible && spec && !submitLockRef.current && !busy && !optionalWorkspace?.saving && !optionalWorkspace?.pending && !optionalWorkspace?.pendingCreate) {
       openedRevisionRef.current = undefined;
       setSpec(null);
     }
-  }, [eligible, spec, busy, optionalWorkspace?.saving, optionalWorkspace?.pending]);
+  }, [eligible, spec, busy, optionalWorkspace?.saving, optionalWorkspace?.pending, optionalWorkspace?.pendingCreate]);
   if (!eligible && !(spec && inFlight)) return null;
   const lines = state.orderLines.filter(l => l.orderId === order.id);
   const partners = (state.orders as Governed[]).filter(o => o.id !== order.id && o.customerId === order.customerId && o.type === order.type && o.currency === order.currency && open(o) && !orderDownstreamFacts(state as never, o.id).length);

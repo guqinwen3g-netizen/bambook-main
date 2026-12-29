@@ -769,10 +769,11 @@ const QUOTATION_MARGIN_FLOOR_DROP_KEYS = new Set([...QUOTATION_COST_DROP_KEYS_BA
 const QUOTATION_PROFIT_DROP_KEYS = new Set([
   'targetPercent', 'marginPercent', 'profitMargin', 'markupPercent',
   'marginFloor', 'minMarginPercent', 'strategyBasis', 'pricingTrialId', 'pricingTrialRefs',
-  'deviationReason', 'profitAmount',
+  'deviationReason', 'profitAmount', 'commissionAmount',
 ]);
 const PRICING_PARAMS_PROFIT_DROP_KEYS = new Set([...QUOTATION_PROFIT_DROP_KEYS, 'reason']);
-const PRICING_FABRIC_COST_DROP_KEYS = new Set(['purchaseCostCny', 'netUsdCost']);
+const PRICING_FABRIC_COST_DROP_KEYS = new Set(['purchaseCostCny', 'netUsdCost', 'commissionAmount']);
+const PRICING_COUPLED_DROP_KEYS = new Set(['purchaseCostCny', 'netUsdCost', 'commissionAmount', 'profitAmount', 'profitMargin', 'deviationReason']);
 const BOM_COST_DROP_KEYS = new Set(['unitCost', 'labor', 'overhead', 'total']);
 const QUOTATION_PROFIT_TEXT_RE = /(?:(?:最低|目标)(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|margin(?:\s+floor)?|markup|profit)(?![A-Za-z-]))(?:\s*V\d+)?(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*(?:(?:RMB|CNY|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)\s*)?[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|RMB|CNY|USD|EUR|GBP|HKD|JPY|元|块|美元|欧元|人民币))?/gi;
 const PRICING_STANDARD_DEVIATION_RE = /((?:低于|高于)(?:成衣|面料)?标准)\s*[+\-~≈]?\d[\d,]*(?:\.\d+)?%/g;
@@ -1136,6 +1137,7 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
   const isUnknownType = !commandType;
   const isProposalWrapper = commandType === 'agent.proposal.create';
   const dropFabricCost = !canReadFabricCost(actor) && (isFabricCostCommand(commandType) || isProposalWrapper || isUnknownType);
+  const dropPricingSaveCoupled = commandType === 'platform.pricing.save' && (!canReadFabricCost(actor) || !hasScope(actor, 'sensitive:profit' as PermissionScope));
   const dropQuotationCost = !canReadQuotationCost(actor) && (isQuotationCostCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropQuotationProfit = !hasScope(actor, 'sensitive:profit' as PermissionScope) && (isQuotationCostCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropInternalMarkup = !hasScope(actor, 'sensitive:profit' as PermissionScope) && (isInternalSupplyMarkupCommand(commandType) || isProposalWrapper || isUnknownType);
@@ -1168,6 +1170,7 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
     for (const [k, v] of Object.entries(node)) {
       if (dropFabricCost && (isUnknownType ? FABRIC_COST_MATERIAL_DROP_KEYS.has(k) || k === 'supplierQuoteCny' || k === 'feePerMeter' : FABRIC_COST_STRICT_DROP_KEYS.has(k))) continue;
       if (dropQuotationCost && (isQuotationCostCommand(commandType) ? QUOTATION_COSTING_DROP_KEYS : QUOTATION_COST_DROP_KEYS_BASE).has(k)) continue;
+      if (dropPricingSaveCoupled && PRICING_COUPLED_DROP_KEYS.has(k)) continue;
       if (dropQuotationCost && commandType === 'platform.pricing.save' && PRICING_FABRIC_COST_DROP_KEYS.has(k)) continue;
       if (dropQuotationProfit && (commandType === 'platform.pricingParams.set' ? PRICING_PARAMS_PROFIT_DROP_KEYS : QUOTATION_PROFIT_DROP_KEYS).has(k)) continue;
       if (dropInternalMarkup && k === 'markupPercent') continue;
@@ -3252,7 +3255,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     });
   }
   // 在分区隐藏与邮箱按用户裁剪之后执行：交接清单只按本账号最终可见的对象（含共享邮箱）过滤。
-  if ((scope || ownerId) && !canManageMemberHandover(actor, ownerId)) projectMemberHandovers(next, actor);
+  if ((scope || ownerId || hidden.length > 0) && !canManageMemberHandover(actor, ownerId)) projectMemberHandovers(next, actor);
   projectCustomerHandovers(next, actor, ownerId);
   next.events = projectOrderFlowEvents(next.events || [], next.orders || []);
   // 产品成本与供应来源报价脱敏：无采购写/报表管理/定价查看/敏感成本权限的账号屏蔽 cost；无 suppliers:read 或上述权限时同步屏蔽 sources[].price/quoteTerms、priceHistory[].from/to/terms 与 product 事件报价文本。
@@ -3437,6 +3440,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             const {
               profitMargin: _pm,
               profitAmount: _pa,
+              commissionAmount: _ca,
               deviationReason: _dr,
               purchaseCostCny: _pc,
               netUsdCost: _nc,
@@ -3444,17 +3448,16 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
               ...rest
             } = trial;
             const maskedParams = params ? (({ profitMargin: _ppm, ...pRest }) => ({ ...pRest, profitMasked: true }))(params) : undefined;
+            // 定价方程 finalUnitPrice = netUsdCost + profitAmount + commissionAmount 确定性闭合，
+            // 缺少 sensitive:profit 时一并剥离 netUsdCost/purchaseCostCny/commissionAmount 防代数反推毛利。
             const maskedBasis = typeof rest.basis === 'string'
-              ? (maskPricingCost ? maskExplicitQuotationCostText(maskQuotationProfitText(rest.basis)) : maskQuotationProfitText(rest.basis))
+              ? maskExplicitQuotationCostText(maskQuotationProfitText(rest.basis))
               : rest.basis;
             return {
               ...rest,
               basis: maskedBasis,
               profitMasked: true,
-              ...(maskPricingCost ? { costMasked: true } : {
-                ...(trial.purchaseCostCny !== undefined ? { purchaseCostCny: trial.purchaseCostCny } : {}),
-                ...(trial.netUsdCost !== undefined ? { netUsdCost: trial.netUsdCost } : {}),
-              }),
+              costMasked: true,
               ...(maskedParams ? { params: maskedParams } : {}),
             };
           }),
@@ -3488,12 +3491,24 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       next.platform = {
         ...next.platform,
         pricing: next.platform.pricing.map(trial => {
-          if (trial.costMasked) return trial;
-          const { purchaseCostCny: _pc, netUsdCost: _nc, ...rest } = trial;
+          if (trial.costMasked && trial.profitMasked) return trial;
+          const {
+            purchaseCostCny: _pc,
+            netUsdCost: _nc,
+            commissionAmount: _ca,
+            profitAmount: _pa,
+            profitMargin: _pm,
+            deviationReason: _dr,
+            params,
+            ...rest
+          } = trial;
+          const maskedParams = params ? (({ profitMargin: _ppm, ...pRest }) => ({ ...pRest, profitMasked: true }))(params) : undefined;
           return {
             ...rest,
-            basis: typeof rest.basis === 'string' ? maskExplicitQuotationCostText(rest.basis) : rest.basis,
+            basis: typeof rest.basis === 'string' ? maskExplicitQuotationCostText(maskQuotationProfitText(rest.basis)) : rest.basis,
             costMasked: true,
+            profitMasked: true,
+            ...(maskedParams ? { params: maskedParams } : {}),
           };
         }),
       };

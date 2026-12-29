@@ -98,15 +98,15 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
     && materialReceiverIds(workspace.state, row).includes(currentUserId)
     && canOrdersWrite;
   React.useEffect(() => {
-    if (!dialog || !activeRowKeyRef.current || workspace.saving) return;
+    if (!dialog || !activeRowKeyRef.current || workspace.saving || workspace.pending || workspace.pendingCreate) return;
     const target = rows.find(r => `${r.kind}:${r.id}` === activeRowKeyRef.current);
     if (!target || !rowCanReceive(target)) {
       activeRowKeyRef.current = null;
       setDialog(null);
     }
-  }, [dialog, rows, workspace.state, workspace.saving, currentUserId, canOrdersWrite]);
+  }, [dialog, rows, workspace.state, workspace.saving, workspace.pending, workspace.pendingCreate, currentUserId, canOrdersWrite]);
   if (!rows.length) return null;
-  const locked = workspace.saving || !!workspace.pending;
+  const locked = workspace.saving || !!workspace.pending || !!workspace.pendingCreate;
   return <section className="mist-col" data-material-deliveries>
     <CardHeader title={uiText('物料交接')} />
     {rows.slice().reverse().map(row => {

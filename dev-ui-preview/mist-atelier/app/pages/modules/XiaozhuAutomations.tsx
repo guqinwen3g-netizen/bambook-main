@@ -39,7 +39,7 @@ const TRIGGERS: Array<{ value: Trigger; label: string; name: string; presetTitle
 ];
 const timed = (t: Trigger) => t === 'daily' || t === 'due_soon';
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-const label = (t: Trigger) => TRIGGERS.find(x => x.value === t)!.label;
+const label = (t: Trigger) => TRIGGERS.find(x => x.value === t)?.label ?? String(t || '自动规则');
 
 const storageKey=(scope:string)=>'mist.xiaozhu.rule-submission:'+scope;
 function readRuleIntent(scope:string):RuleIntent|undefined {
@@ -221,7 +221,8 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     });
   };
   const pick = (value: Trigger) => {
-    const t = TRIGGERS.find(x => x.value === value)!;
+    const t = TRIGGERS.find(x => x.value === value);
+    if (!t) return;
     setDraft(d => {
       if (!d) return d;
       const keepName = d.name.trim() && !TRIGGERS.some(item => item.name === d.name || item.presetTitle === d.name);
@@ -425,7 +426,8 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
       )}
       {rules?.map(r => {
         const expanded = expandedRuns[r.id] ?? (r.id === returnRuleId), runsId = 'mist-rule-runs-' + r.id;
-        const runs = expanded ? r.runs : r.runs.slice(0, 3);
+        const allRuns = Array.isArray(r.runs) ? r.runs : [];
+        const runs = expanded ? allRuns : allRuns.slice(0, 3);
         const statusParts: string[] = [];
         if (typeof r.dayCount === 'number' && typeof r.dayLimit === 'number') {
           statusParts.push(ui`今日 ${r.dayCount}/${r.dayLimit}`);
@@ -463,7 +465,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
           {!!runs.length && <div className="mist-col" id={runsId}>
             {runs.map(run => <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} key={run.taskId}><span className="mist-note" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{Number.isFinite(Date.parse(run.at)) ? new Date(run.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}) : '—'} · {run.detail}</span><span className="mist-spacer" />{canOpenAssistant && <Button size="sm" variant="quiet" onClick={() => unsaved.guard(() => { onClose(); go('assistant', run.taskId, { section: 'tasks', automationId:r.id }); })}>{uiText('查看')}</Button>}</div>)}
           </div>}
-          {r.runs.length > 3 && <div className="mist-row">
+          {allRuns.length > 3 && <div className="mist-row">
             <Button size="sm" variant="quiet" aria-expanded={expanded} aria-controls={runsId}
               onClick={() => setExpandedRuns(current => ({...current, [r.id]: !(current[r.id] ?? (r.id === returnRuleId))}))}>
               {uiText(expanded ? '收起运行记录' : '查看全部运行记录')}

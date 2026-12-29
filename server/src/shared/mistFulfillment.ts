@@ -3318,6 +3318,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (stock.onHand !== undefined) stock.onHand = 0;
                 if (stock.positions) stock.positions = [];
                 stockMovementId = ctx.id();
+                // 纠错冲回白名单：误登记收货冲回即使库存流水已达上限也允许落账纠偏。
                 f.stockMovements.push({ id: stockMovementId, stockId: stock.id, kind: 'reverse', quantity: receipt.quantity, location: receipt.location, person: purchase.supplier, note: `冲回误登记收货：${reason}`, at: ctx.now, actor: ctx.actorName });
             }
             receipt.reversed = { at: ctx.now, actor: ctx.actorName, reason, ...(stockMovementId ? { stockMovementId } : {}) };
@@ -3346,6 +3347,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (quantity > freeQuantity(stock)) fail(`本次收货的未预留可用库存不足（可转拒收 ${Math.max(0, freeQuantity(stock))} ${stock.unit}，已预留 ${stockReservedQuantity(stock)} ${stock.unit}）`, 'PRECONDITION');
             const directBlocker = directFabricShipmentBlocker(root, purchase, quantity);
             if (directBlocker) fail(directBlocker, 'PRECONDITION');
+            assertStockMovementCapacity(root);
             const sourceLocation = removeAtPosition(stock, quantity, p.sourceLocation);
             if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, -quantity]);
             const id = ctx.id(), stockMovementId = ctx.id();
@@ -3555,6 +3557,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const evidence = text(p.evidence, '处置依据'), movementId = ctx.id(), quantity = returned.quarantinedQuantity!;
             const purchase = p.decision === 'supplierReturn' ? get(f.purchases, stock.purchaseId || '', '来源采购') : undefined;
             if (p.decision !== 'release' && stock.onHand !== undefined && stock.onHand < quantity) fail('隔离库存现存数量不一致');
+            assertStockMovementCapacity(root);
             stock.locked = sum([stock.locked || 0, -quantity]);
             if (p.decision === 'release') addAtPosition(stock, quantity, returned.location);
             else if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, -quantity]);
@@ -4330,6 +4333,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     || (root.financeReversals || []).some(r => r.kind === 'allocation' && r.invoiceId === inv.id);
                 if ((isRecognizedMistInvoice(inv) && inv.open !== inv.amount) || root.allocations.some(a => a.invoiceId === inv.id) || hasFinanceFacts || claimIds.size || hasCredit || hasCreditApplication)
                     fail('CI已有收款、索赔或贷项事实，或已登记费用与冲减，请先走财务更正');
+                if ((root.fxRevaluations || []).some(rv => !rv.voided && (rv.lines || []).some(l => l.kind === 'receivable' && l.refId === inv.id)))
+                    fail('该 CI 关联应收已纳入未作废的期末调汇，请先由财务作废对应期末调汇后再作废 CI', 'PRECONDITION');
                 assertOrderFundingAfterInvoiceRemoval(root, inv.id);
                 inv.voidedAt = ctx.now;
                 inv.voidReason = reason;

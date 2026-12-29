@@ -50,14 +50,14 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
   const [drawer, setDrawer] = React.useState(!!route.id);
   React.useEffect(() => setDrawer(!!route.id), [route.id]);
   const campaigns = w.state?.market.campaigns || [], leads = w.state?.market.leads || [];
-  const current = campaigns.find(c => c.id === route.id), day = marketBusinessDate(businessNow()), can = session.hasPermission('marketing:write'), busy = w.saving || !!w.pending;
+  const current = campaigns.find(c => c.id === route.id), day = marketBusinessDate(businessNow()), can = session.hasPermission('marketing:write'), busy = w.saving || !!w.pending || !!w.pendingCreate;
   const canOpenEmails = session.canAccessView?.(View.Emails) !== false;
   const canOpenSeasons = session.canAccessView?.(View.Seasons) !== false;
   const sessionRef = React.useRef(session);
   sessionRef.current = session;
   React.useEffect(() => {
-    if (!can && !w.saving && dialog) setDialog(null);
-  }, [can, w.saving, dialog, setDialog]);
+    if (!can && !w.saving && !w.pending && !w.pendingCreate && dialog) setDialog(null);
+  }, [can, w.saving, w.pending, w.pendingCreate, dialog, setDialog]);
   const shown = campaigns.filter(c => {
     const r = campaignReminder(c, leads, day);
     return (stage === 'all' || c.status === stage) && (reminder === 'all' || (reminder === 'overdue' ? r.overdue > 0 : reminder === 'ended' ? r.ended : r.overBudget)) &&

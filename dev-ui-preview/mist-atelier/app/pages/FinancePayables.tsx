@@ -401,7 +401,7 @@ export function FinancePayables() {
 
   const execute = async (command: PayablesCommand, done: (result: Record<string, unknown>) => void, signature?: { svg: string }, onError?: () => void, revisionKey?: string) => {
     if (payablesCommandPermissions(command).some(permission => !session.hasPermission(permission as any))) { onError?.(); setFailure('没有办理此项财务动作的权限。'); return; }
-    if (execLockRef.current) return;
+    if (execLockRef.current) { onError?.(); return; }
     if (busy) { onError?.(); return; }
     execLockRef.current = true; setWorking(true); setFailure('');
     const scope=actionScope.current,capturedEpoch=scopeEpochRef.current,available=()=>mounted.current&&scopeEpochRef.current===capturedEpoch;
@@ -541,7 +541,7 @@ export function FinancePayables() {
   const shownTax = billDraft ? (billDraft.taxAmount !== '' ? billDraft.taxAmount : suggestedTax !== null && billTotal !== null && billTotal > 0 ? (suggestedTax / 100).toFixed(2) : '') : '';
   const taxGap = billDraft && billDraft.taxAmount !== '' && suggestedTax !== null && !Number.isNaN(cents(billDraft.taxAmount)) && Math.abs(cents(billDraft.taxAmount) - suggestedTax) > 100;
   const submitBill = () => {
-    if (!canBill || !billDraft || busy || billUploading) return;
+    if (!canBill || !billDraft || busy || billUploading || execLockRef.current) return;
     if (!billDraft.supplierId || !billDraft.invoiceNo.trim() || !billDraft.invoiceDate || !billDraft.due || !billDraft.dueBasis.trim()) return setFailure('请填写供应商、发票号、发票日期、到期日和到期日依据。');
     if (!picked.length) return setFailure('请至少勾选一张来源合同，并写明本票对应金额。');
     if (billTotal === null || picked.some(id => !(cents(billDraft.lines[id]) > 0))) return setFailure('每张勾选合同的对应金额都要大于零。');
@@ -565,7 +565,7 @@ export function FinancePayables() {
   const payable = existing ? Math.round(existing.unallocated * 100) : payRequest ? Math.round(payRequest.amount * 100) : (allocTotal === null ? 0 : allocTotal);
   const submitPay = () => {
     const allowed = payDraft?.mode === 'request' ? canRequest : payDraft?.mode === 'allocate' ? canAllocate : canPay;
-    if (!payDraft || !allowed || busy || payUploading) return;
+    if (!payDraft || !allowed || busy || payUploading || execLockRef.current) return;
     if (allocTotal === null || allocRows.some(r => !(r.amount > 0))) return setFailure(payDraft.mode === 'request' ? '申请金额必须大于零。' : '分配金额必须大于零。');
     if (allocRows.some(r => r.amount > rowLimit(payBills.find(b => b.id === r.billId)!))) return setFailure(payDraft.mode === 'request' ? '申请金额不能超过可申请金额（未付余额扣除其他未付申请）。' : '分配金额不能超过票据未付余额。');
     const allocations = allocRows.map(r => ({ billId: r.billId, amount: r.amount / 100 }));
@@ -911,7 +911,7 @@ export function FinancePayables() {
           { value: 'payments', label: <>{uiText('供应商付款')} · {tabCounts.payments}</>, guideKey: 'finance.payables.tab.payments', guideLabel: uiText('供应商付款') },
         ]} />
       </div>
-      <Toolbar right={view === 'bills' ? <Button className="mist-payables-export" onClick={() => downloadMistCsv(`供应商应付-${today()}.csv`, ['应付号', '供应商', '发票号', '发票日期', '币种', '价税合计', '税额', '已结清', '未付', '到期日', '状态', '来源合同'], shownBills.map(b => [b.code, b.supplier, b.invoiceNo, b.invoiceDate, b.currency, b.amount, b.taxMasked ? '已隐藏' : b.taxAmount, b.dataError ? '' : billClearedMinor(b)/100, b.dataError ? '' : b.open, b.due, b.dataError ? '数据待核对' : billStatusMeta(b.status).label, b.lines.map(l => l.purchaseCode + ':' + l.amount).join(' / ')]))}>{uiText("导出当前票据")}</Button> : undefined}>
+      <Toolbar right={view === 'bills' ? <Button className="mist-payables-export" onClick={() => downloadMistCsv(`供应商应付-${today()}.csv`, ['编号', '供应商', '发票号', '发票日期', '币种', '价税合计', '税额', '已结清', '未付', '到期日', '状态', '来源合同'].map(uiText), shownBills.map(b => [b.code, b.supplier, b.invoiceNo, b.invoiceDate, b.currency, b.amount, b.taxMasked ? uiText('已隐藏') : b.taxAmount, b.dataError ? '' : billClearedMinor(b)/100, b.dataError ? '' : b.open, b.due, uiText(b.dataError ? '数据待核对' : billStatusMeta(b.status).label), b.lines.map(l => l.purchaseCode + ':' + l.amount).join(' / ')]))}>{uiText("导出当前票据")}</Button> : undefined}>
         {view === 'bills' && <Segmented<'open' | 'overdue' | 'all'> value={filter} onChange={v => { setFilter(v); setPage(1); }} options={[{ value: 'open', label: '未付清' }, { value: 'overdue', label: <>{uiText('已逾期')} · {tabCounts.overdueBills}</> }, { value: 'all', label: '全部' }]} />}
         {view === 'settlements' && <Segmented<'all' | SettlementView['state']> value={settlementFilter} onChange={v => { setSettlementFilter(v); setPage(1); }} options={[{ value: 'all', label: '全部' }, { value: 'pending', label: <>{uiText('待财务复核')} · {tabCounts.pendingSettlements}</> }, { value: 'returned', label: <>{uiText('已退回')} · {tabCounts.returnedSettlements}</> }, { value: 'confirmed', label: '已确认' }]} />}
         <span className="mist-payables-search" data-ai-guide="finance.payables.search" data-ai-guide-label={uiText('搜索应付单据')} data-ai-guide-kind="input"><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索编号、供应商、发票号或合同号')} style={{ width: '100%' }} /></span>

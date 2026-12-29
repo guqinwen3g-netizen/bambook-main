@@ -332,7 +332,7 @@ export function QcWorkbenchPage() {
     const dev = state?.devs.find(d => d.id === state.versions.find(v => v.id === versionId)?.devId);
     return dev ? developmentDomain(dev.values) : undefined;
   };
-  const sampleQcSources = [emptyOption, ...[...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write'))).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentBranchCode(state, sample.source.kind === 'orderLine' ? sample.source.productionId : undefined) : '', sample.color, sample.size].filter(Boolean).join(' · '), same: sampleDomain(sample) === domain })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') && session.hasPermission('products:write')).map(option => ({ ...option, same: versionDomain(option.value.slice(8)) === domain }))].sort((a, b) => Number(b.same) - Number(a.same)).map(({ same: _same, ...rest }) => rest)];
+  const sampleQcSources = [emptyOption, ...[...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? session.hasPermission('products:write') : session.hasPermission('orders:write')) && !!sampleDomain(sample)).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentBranchCode(state, sample.source.kind === 'orderLine' ? sample.source.productionId : undefined) : '', sample.color, sample.size].filter(Boolean).join(' · '), same: sampleDomain(sample) === domain })), ...sourceOptions(state).filter(option => option.value.startsWith('version:') && session.hasPermission('products:write') && !!versionDomain(option.value.slice(8))).map(option => ({ ...option, same: versionDomain(option.value.slice(8)) === domain }))].sort((a, b) => Number(b.same) - Number(a.same)).map(({ same: _same, ...rest }) => rest)];
   const productionQcSources = [emptyOption, ...sourceOptions(state).filter(option => option.value.startsWith('production:') && session.hasPermission('orders:write')).sort((a, b) => Number(productionDomain(b.value.slice(11)) === domain) - Number(productionDomain(a.value.slice(11)) === domain))];
   // 生产检验默认在供应商的实际生产地址；样品评审沿用样品所在位置。
   const productionSite = (productionId: string) => { const job = state?.productions.find(p => p.id === productionId), purchase = job?.sourcePurchaseId ? state?.fulfillment?.purchases.find(p => p.id === job.sourcePurchaseId) : undefined; return state?.market?.suppliers.find(s => s.id === purchase?.supplierId)?.address || state?.market?.suppliers.find(s => s.name === job?.factory)?.address || ''; };
@@ -369,13 +369,19 @@ export function QcWorkbenchPage() {
         return {};
       },
       submit: async values => {
-        if (!state) return;
+        const liveState = liveSource.current.state;
+        if (!liveState) return;
         const taskKind = text(values, 'kind') as 'sample' | 'production';
         const rawSource = taskKind === 'sample' ? text(values, 'sampleSource') : text(values, 'productionSource');
-        const sample = rawSource.startsWith('sample:') ? state.fulfillment.samples.find(item => item.id === rawSource.slice(7)) : undefined;
-        const source = sample ? sample.source : parseSource(state, rawSource);
+        const sample = rawSource.startsWith('sample:') ? liveState.fulfillment.samples.find(item => item.id === rawSource.slice(7)) : undefined;
+        const source = sample ? sample.source : parseSource(liveState, rawSource);
         if (source.kind !== 'version' && source.kind !== 'orderLine') throw new Error('请选择准确系统实物');
-        const taskDomain = source.kind === 'version' ? developmentDomain(state.devs.find(d => d.id === source.devId)!.values) : state.orders.find(o => o.id === source.orderId)!.type;
+        const sourceDev = source.kind === 'version' ? liveState.devs.find(d => d.id === source.devId) : undefined;
+        const sourceOrder = source.kind === 'orderLine' ? liveState.orders.find(o => o.id === source.orderId) : undefined;
+        const taskDomain = source.kind === 'version'
+          ? (sourceDev ? developmentDomain(sourceDev.values) : undefined)
+          : sourceOrder?.type;
+        if (!taskDomain) throw new Error('送检来源已不可见，请重新选择');
         const saved = await runLockedAt({ type: 'fulfillment.qc.request', payload: { source, ...(sample ? { sampleId: sample.id } : {}), domain: taskDomain, kind: taskKind, factory: text(values, 'factory'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } }, openedRevision, boundScopeKey, boundEpoch);
         if (mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch) {
           setDomain(taskDomain); setKind(taskKind); setSelected(String(saved.result.id || '')); setDrawer(true); go('qc-workbench', String(saved.result.id || ''));

@@ -41,7 +41,7 @@ export function PricingParamsPanel() {
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
   const workspaceKey = `${session.sessionKey || session.user?.id || ''}\0${w.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(w.workspace?.revision);
-  const dirty = canAdmin && !w.pending && !samePricingParamsInput(input, baseline);
+  const dirty = canAdmin && !w.pending && !w.pendingCreate && !samePricingParamsInput(input, baseline);
   const unsaved = useUnsavedGuard({ dirty });
   const activeKeyRef = React.useRef(workspaceKey);
   const prevKeyRef = React.useRef(workspaceKey);

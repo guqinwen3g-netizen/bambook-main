@@ -121,10 +121,28 @@ function componentEvidence(
     ? ui`本行整笔：${x.quantity} ${compUnit} × ${x.unitPrice} ${input.currency} = ${x.lineAmount} ${input.currency}；按本行 ${input.allocationQuantity} ${unit} 分摊；单位计入 ${x.amount} ${input.currency}/${unit}；${x.basis}`
     : ui`每${unit}：${x.quantity} ${compUnit} × ${x.unitPrice} ${input.currency}；损耗 ${x.lossPercent}%；单位计入 ${x.amount} ${input.currency}/${unit}；${x.basis}`;
 }
-function Snapshot({ r }: { r: QuoteCostSnapshot }) {
+function Snapshot({
+  r,
+  costHidden: costHiddenProp = false,
+  profitHidden: profitHiddenProp = false,
+  supplierHidden: supplierHiddenProp = false,
+}: {
+  r: QuoteCostSnapshot;
+  costHidden?: boolean;
+  profitHidden?: boolean;
+  supplierHidden?: boolean;
+}) {
   useInterfaceLanguage();
   const { go } = useNav(), session = useMistSession();
-  const canOpenSuppliers = session.canAccessView ? session.canAccessView(View.Suppliers) : true;
+  const canReadCostPerm =
+    session.hasPermission("pricing:read") ||
+    session.hasPermission("reports:admin") ||
+    session.hasPermission("quotations:approve") ||
+    session.hasPermission("sensitive:cost");
+  const costHidden = costHiddenProp || !canReadCostPerm;
+  const profitHidden = profitHiddenProp || !session.hasPermission("sensitive:profit");
+  const supplierHidden = supplierHiddenProp || !session.hasPermission("suppliers:read");
+  const canOpenSuppliers = !supplierHidden && (session.canAccessView ? session.canAccessView(View.Suppliers) : true);
   return (
     <Card data-cost-snapshot={r.id}>
       <CardHeader title={uiText("核算记录")} sub={shortWhen(r.createdAt) + " · " + r.actor} />
@@ -147,7 +165,9 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
             },
             {
               label: "单位参考成本",
-              value: r.result.cost + " " + quoteCostTarget(r.input).currency,
+              value: costHidden
+                ? uiText("已隐藏")
+                : r.result.cost + " " + quoteCostTarget(r.input).currency,
             },
             {
               label: "建议报价",
@@ -176,11 +196,13 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
               label: "供应商成品基价",
               value:
                 r.input.mode === "supplier"
-                  ? r.input.supplierPrice +
-                    " " +
-                    r.input.currency +
-                    "/" +
-                    uiUnit(r.input.unit)
+                  ? costHidden
+                    ? uiText("已隐藏")
+                    : r.input.supplierPrice +
+                      " " +
+                      r.input.currency +
+                      "/" +
+                      uiUnit(r.input.unit)
                   : uiText("逐项拆解，不加成品基价"),
             },
             {
@@ -190,7 +212,7 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
                 " / " +
                 (r.input.sourceValidUntil || uiText("未记录")),
             },
-            { label: "成本依据", value: r.input.basis },
+            { label: "成本依据", value: costHidden ? uiText("已隐藏") : r.input.basis },
             {
               label: "定价策略",
               value:
@@ -198,16 +220,16 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
                   ? uiText("成本加成率")
                   : uiText("目标销售毛利率")) +
                 " " +
-                (r.input.targetPercent == null || String(r.input.targetPercent).trim() === ""
+                (profitHidden || r.input.targetPercent == null || String(r.input.targetPercent).trim() === ""
                   ? uiText("已隐藏")
-                  : r.input.targetPercent + "%") +
-                " · " +
-                r.input.strategyBasis,
+                  : r.input.targetPercent + "%" + " · " + r.input.strategyBasis),
             },
             {
               label: "供应商",
               value: r.supplier
-                ? r.supplier.code + " · " + r.supplier.name
+                ? supplierHidden
+                  ? uiText("已隐藏")
+                  : r.supplier.code + " · " + r.supplier.name
                 : uiText("拆解路径，无成品报价基数"),
             },
             {
@@ -222,18 +244,20 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
             },
           ]}
         />
-        <AllocationSummary
-          allocation={r.result.allocation}
-          unit={r.input.unit}
-          currency={r.input.currency}
-        />
+        {!costHidden && (
+          <AllocationSummary
+            allocation={r.result.allocation}
+            unit={r.input.unit}
+            currency={r.input.currency}
+          />
+        )}
         {r.historyEvidence && (
-          <FrozenHistoryEvidence evidence={r.historyEvidence} />
+          <FrozenHistoryEvidence evidence={r.historyEvidence} costHidden={costHidden} />
         )}
         {r.supplier && canOpenSuppliers && (
           <Button onClick={() => go("suppliers", r.supplier!.id)}>{uiText("来源供应商")}</Button>
         )}
-        {r.result.components.length > 0 && (
+        {!costHidden && r.result.components.length > 0 && (
           <DataTable
             ariaLabel={uiText("冻结成本拆解")}
             rows={r.result.components.map((x, i) => ({ ...x, id: String(i) }))}
@@ -709,6 +733,17 @@ export function QuotationCostingPage() {
       />
     </Field>
   );
+  const canReadCostPerm =
+    session.hasPermission("pricing:read") ||
+    session.hasPermission("reports:admin") ||
+    session.hasPermission("quotations:approve") ||
+    session.hasPermission("sensitive:cost");
+  const costHidden =
+    !canReadCostPerm ||
+    Boolean((q as { costMasked?: boolean }).costMasked) ||
+    Boolean((line as { costMasked?: boolean }).costMasked);
+  const profitHidden = !session.hasPermission("sensitive:profit");
+  const supplierHidden = !session.hasPermission("suppliers:read");
   return (
     <MistPage>
       <Button icon={ArrowLeft} onClick={back}>{uiText("返回报价")}</Button>
@@ -717,7 +752,7 @@ export function QuotationCostingPage() {
         eyebrow={<Mono>{q.code + " · " + line.style}</Mono>}
         actions={
           !editing && can && !frozen ? (
-            <Button onClick={begin}>{uiText("新建核算")}</Button>
+            <Button disabled={disabled} onClick={begin}>{uiText("新建核算")}</Button>
           ) : undefined
         }
       />
@@ -1274,7 +1309,13 @@ export function QuotationCostingPage() {
       ) : lineSnapshots.length ? (
         <div className="mist-col">
           {[...lineSnapshots].reverse().map((r) => (
-            <Snapshot key={r.id} r={r} />
+            <Snapshot
+              key={r.id}
+              r={r}
+              costHidden={costHidden}
+              profitHidden={profitHidden}
+              supplierHidden={supplierHidden}
+            />
           ))}
         </div>
       ) : (
@@ -1308,21 +1349,25 @@ export function QuotationCostingPage() {
                 r.id,
                 r.modelVersion,
                 r.createdAt,
-                r.result.cost,
+                costHidden ? uiText("已隐藏") : r.result.cost,
                 r.input.currency,
                 r.input.unit,
                 r.result.suggestedQuotePrice,
                 r.input.proposedPrice,
                 r.appliedPrice ? "是" : "否",
-                r.input.basis,
-                r.input.strategyBasis,
+                costHidden ? uiText("已隐藏") : r.input.basis,
+                profitHidden ? uiText("已隐藏") : r.input.strategyBasis,
                 r.historyEvidence
-                  ? JSON.stringify(r.historyEvidence)
+                  ? costHidden
+                    ? uiText("已隐藏")
+                    : JSON.stringify(r.historyEvidence)
                   : "未选历史依据",
-                r.result.allocation
-                  ? JSON.stringify(r.result.allocation)
-                  : "没有整笔分摊",
-                JSON.stringify(r.result.components),
+                costHidden
+                  ? uiText("已隐藏")
+                  : r.result.allocation
+                    ? JSON.stringify(r.result.allocation)
+                    : "没有整笔分摊",
+                costHidden ? uiText("已隐藏") : JSON.stringify(r.result.components),
               ]),
             )
           }

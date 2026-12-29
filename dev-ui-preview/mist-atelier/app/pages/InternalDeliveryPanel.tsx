@@ -114,7 +114,7 @@ export function InternalDeliveryPanel({ order }: { order: MistOrder }) {
   const ready = order.governance.status === 'approved' && !orderLocked(order) && order.governance.changeDraft?.status !== 'pending';
   const deliverable = internalDeliverySources(workspace.state, order.id).some(source => source.source.kind !== 'stockIssue' || session?.hasPermission('inventory:read'));
   return <Card data-internal-delivery-panel>
-    <CardHeader title={uiText('内部交付')} tools={writable && ready && deliverable ? <Button disabled={workspace.saving || !!workspace.pending} onClick={() => go('orders/detail', order.id, { section: 'internal-delivery-new' })}>{uiText('登记内部交付')}</Button> : undefined} />
+    <CardHeader title={uiText('内部交付')} tools={writable && ready && deliverable ? <Button disabled={workspace.saving || !!workspace.pending || !!workspace.pendingCreate} onClick={() => go('orders/detail', order.id, { section: 'internal-delivery-new' })}>{uiText('登记内部交付')}</Button> : undefined} />
     <InternalDeliveryRecords rows={rows} selectedId={selected} onSelect={setSelected} onClose={() => setSelected(undefined)} />
   </Card>;
 }
@@ -178,7 +178,7 @@ function InternalDeliveryForm({ order, onClose, receivers }: { order: MistOrder;
       return runRef.current({ type: 'order.internal.send', payload: { orderId: order.id, productionId: source.productionId, source: source.source, quantity: Number(amountMinor) / 10000, receiverId: text(values, 'receiverId'), location: text(values, 'location'), date: text(values, 'date'), evidence: text(values, 'evidence'), expectedRevision } });
     },
   }));
-  const keepForInFlight = mountedEditorRef.current && (workspace.saving || Boolean(workspace.pending));
+  const keepForInFlight = mountedEditorRef.current && (workspace.saving || Boolean(workspace.pending) || Boolean(workspace.pendingCreate));
   if ((!allowed || !sources.length) && !keepForInFlight) return <MistPage><BackLink onClick={onClose}>{uiText('返回订单')}</BackLink><Card><CardBody><EmptyState title={uiText(!allowed ? '当前不能登记内部交付' : '暂无可交付的成品')} description={uiText(!allowed ? '请核对订单状态与来源读取权限' : '需有最终完工、有效 QC 及实际回交或成品出库')} /></CardBody></Card></MistPage>;
   return <ModuleEditorPage spec={spec} onClose={onClose} />;
 }

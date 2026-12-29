@@ -31,7 +31,7 @@ export type PlatformBomLine={description:string;quantity:number;unit:string;wast
 /** Reference cost for one finished unit. Anchored to an order line, a product file or a development version (P1-8); old records only have orderId. */
 export type PlatformBom={id:string;code:string;orderId:string;lineId?:string;productId?:string;devId?:string;versionId?:string;unit?:string;description:string;currency:string;lines:PlatformBomLine[];labor:number;overhead:number;total:number;costMasked?:boolean;state:'Draft'|'Confirmed'|'Archived';createdAt:string};
 /** Pricing trial. Source is an order or one quotation line; price is in `currency` (default USD) at `exchangeRate` CNY per unit of it. */
-export type PlatformPricing={id:string;orderId:string;quotationId?:string;lineId?:string;unit?:string;currency?:string;appliedAt?:string;appliedBy?:string;purchaseCostCny?:number;refundRate:number;exchangeRate:number;profitMargin?:number;commissionRate:number;basis:string;netUsdCost?:number;profitAmount?:number;commissionAmount:number;finalUnitPrice:number;createdAt:string;profitMasked?:boolean;costMasked?:boolean;
+export type PlatformPricing={id:string;orderId:string;quotationId?:string;lineId?:string;unit?:string;currency?:string;appliedAt?:string;appliedBy?:string;purchaseCostCny?:number;refundRate:number;exchangeRate:number;profitMargin?:number;commissionRate:number;basis:string;netUsdCost?:number;profitAmount?:number;commissionAmount?:number;finalUnitPrice:number;createdAt:string;profitMasked?:boolean;costMasked?:boolean;
  /** 保存当天按订单类型适用的标准参数版本（冻结）；未设置标准参数时没有。 */
  params?:FrozenPricingParams;
  /** 成本加成率低于标准时必填的偏离理由。 */

@@ -266,7 +266,7 @@ export function DataCenterPage() {
   const canConfirmNoOpening = w.workspace?.access
     ? (w.workspace.access.canManageCompany ?? w.workspace.access.role === 'owner')
     : (w.session.hasPermission('users:admin') || w.session.hasRole('owner', 'admin'));
-  const importBusy = w.loading || w.saving || !!w.pending || !w.state;
+  const importBusy = w.loading || w.saving || !!w.pending || !!w.pendingCreate || !w.state;
 
   const importSteps: Array<{ step: string; kind: MistImportKind; name: string; buttonLabel: string; count: number; hidden: boolean; canWrite: boolean; view: View; target?: Record<string, string | undefined> }> = [
     { step: '01', kind: 'customer', name: '客户', buttonLabel: '导入客户', count: w.state?.customers.length ?? 0, hidden: hiddenSections.has('relations'), canWrite: w.session.hasPermission(mistImportPermission('customer')), view: 'crm' as View },
@@ -279,7 +279,7 @@ export function DataCenterPage() {
   const openingLedgerHidden = hiddenSections.has('receivables') || hiddenSections.has('receipts') || hiddenSections.has('payables');
   const openingLedgerIncomplete = !w.state || Boolean(issueScope.rowScoped) || openingLedgerHidden;
   const firstWritableImportKind = importSteps.find(step => step.canWrite)?.kind;
-  const noOpeningDisabled = !workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening || noOpeningSaving || w.saving || !!w.pending;
+  const noOpeningDisabled = !workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening || noOpeningSaving || w.saving || !!w.pending || !!w.pendingCreate;
   const noOpeningDisabledReason = !w.state
     ? uiText('数据尚未读取')
     : hasOpeningLedger
@@ -291,7 +291,7 @@ export function DataCenterPage() {
           : undefined;
 
   const toggleNoOpening = async (confirmed: boolean) => {
-    if (!workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening || noOpeningSavingRef.current) return;
+    if (!workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening || noOpeningSavingRef.current || w.saving || !!w.pending || !!w.pendingCreate) return;
     const boundEpoch = scopeEpochRef.current;
     noOpeningSavingRef.current = true;
     setNoOpeningSaving(true);

@@ -486,6 +486,17 @@ export function createHrService(prisma: PrismaClient) {
     assertDate(input.effectiveDate, 'effectiveDate');
 
     const { event, accountDisabled, accountReenabled, deptChanged, leftTeams, profileId, displayName, fromStatus, toStatus } = await prisma.$transaction(async (tx: any) => {
+      // 固定全局锁序：Department -> JobPosition -> UserAccount -> EmployeeProfile，杜绝与组织管理并发 AB-BA 死锁及状态机 TOCTOU。
+      if (typeof tx.$queryRaw === 'function') {
+        if (input.toDeptId) {
+          await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${input.toDeptId} FOR SHARE`;
+        }
+        if (input.toPositionId) {
+          await tx.$queryRaw`SELECT "id" FROM "JobPosition" WHERE "id" = ${input.toPositionId} FOR SHARE`;
+        }
+        await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+        await tx.$queryRaw`SELECT "id" FROM "EmployeeProfile" WHERE "userId" = ${input.userId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+      }
       const user = await tx.userAccount.findUnique({ where: { id: input.userId } });
       if (!user) throw new HrError('USER_NOT_FOUND', `用户 ${input.userId} 不存在`);
 
@@ -1223,13 +1234,19 @@ export function createHrService(prisma: PrismaClient) {
   }
 
   async function closePerformanceCycle(cycleId: string) {
-    const cycle = await db.performanceCycle.findUnique({ where: { id: cycleId } });
-    if (!cycle) throw new HrError('CYCLE_NOT_FOUND', `考核周期 ${cycleId} 不存在`);
-    if (cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', `周期已 ${cycle.status}`);
-    const changed = await db.performanceCycle.updateMany({ where: { id: cycleId, status: 'Open' }, data: { status: 'Closed' } });
-    if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '考核周期状态已变化，无法重复关闭');
-    const updated = await db.performanceCycle.findUnique({ where: { id: cycleId } });
-    return { cycle: updated };
+    const runInTx = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "PerformanceCycle" WHERE "id" = ${cycleId} FOR NO KEY UPDATE`;
+      }
+      const cycle = await tx.performanceCycle.findUnique({ where: { id: cycleId } });
+      if (!cycle) throw new HrError('CYCLE_NOT_FOUND', `考核周期 ${cycleId} 不存在`);
+      if (cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', `周期已 ${cycle.status}`);
+      const changed = await tx.performanceCycle.updateMany({ where: { id: cycleId, status: 'Open' }, data: { status: 'Closed' } });
+      if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '考核周期状态已变化，无法重复关闭');
+      const updated = await tx.performanceCycle.findUnique({ where: { id: cycleId } });
+      return { cycle: updated };
+    };
+    return typeof db.$transaction === 'function' ? db.$transaction(runInTx) : runInTx(db);
   }
 
   async function listPerformanceCycles() {
@@ -1267,6 +1284,9 @@ export function createHrService(prisma: PrismaClient) {
       ...(input.reviewerId !== undefined && { reviewerId: input.reviewerId }),
     };
     const runInTx = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "PerformanceCycle" WHERE "id" = ${input.cycleId} FOR SHARE`;
+      }
       const cycle = await tx.performanceCycle.findUnique({ where: { id: input.cycleId } });
       if (!cycle) throw new HrError('CYCLE_NOT_FOUND', `考核周期 ${input.cycleId} 不存在`);
       if (cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', `周期已关闭，不可录入`);
@@ -1298,9 +1318,14 @@ export function createHrService(prisma: PrismaClient) {
       const review = await tx.performanceReview.findUnique({ where: { id: reviewId } });
       if (!review) throw new HrError('REVIEW_NOT_FOUND', `评定 ${reviewId} 不存在`);
       if (review.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 可提交（当前 ${review.status}）`);
-      if (review.cycleId && typeof tx.performanceCycle?.findUnique === 'function') {
-        const cycle = await tx.performanceCycle.findUnique({ where: { id: review.cycleId } });
-        if (cycle && cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', '考核周期已关闭，不可提交评定');
+      if (review.cycleId) {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "PerformanceCycle" WHERE "id" = ${review.cycleId} FOR SHARE`;
+        }
+        if (typeof tx.performanceCycle?.findUnique === 'function') {
+          const cycle = await tx.performanceCycle.findUnique({ where: { id: review.cycleId } });
+          if (cycle && cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', '考核周期已关闭，不可提交评定');
+        }
       }
       const changed = await tx.performanceReview.updateMany({ where: { id: reviewId, status: 'Draft' }, data: { status: 'Submitted' } });
       if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '评定状态已变化，仅 Draft 可提交');
@@ -1322,9 +1347,14 @@ export function createHrService(prisma: PrismaClient) {
       const review = await tx.performanceReview.findUnique({ where: { id: reviewId } });
       if (!review) throw new HrError('REVIEW_NOT_FOUND', `评定 ${reviewId} 不存在`);
       if (review.status !== 'Submitted') throw new HrError('INVALID_TRANSITION', `仅 Submitted 可终评（当前 ${review.status}）`);
-      if (review.cycleId && typeof tx.performanceCycle?.findUnique === 'function') {
-        const cycle = await tx.performanceCycle.findUnique({ where: { id: review.cycleId } });
-        if (cycle && cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', '考核周期已关闭，不可终评');
+      if (review.cycleId) {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "PerformanceCycle" WHERE "id" = ${review.cycleId} FOR SHARE`;
+        }
+        if (typeof tx.performanceCycle?.findUnique === 'function') {
+          const cycle = await tx.performanceCycle.findUnique({ where: { id: review.cycleId } });
+          if (cycle && cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', '考核周期已关闭，不可终评');
+        }
       }
       const changed = await tx.performanceReview.updateMany({
         where: { id: reviewId, status: 'Submitted' },
@@ -1427,6 +1457,11 @@ export function createHrService(prisma: PrismaClient) {
       }
       const locked = await tx.trainingCourse.findUnique({ where: { id }, include: { enrollments: true } });
       if (!locked || locked.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${id} 不存在`);
+      const lockedStart = patch.startDate !== undefined ? patch.startDate : locked.startDate;
+      const lockedEnd = patch.endDate !== undefined ? patch.endDate : locked.endDate;
+      if (lockedStart && lockedEnd && lockedStart > lockedEnd) {
+        throw new HrError('VALIDATION_FAILED', '结束日期不能早于开始日期');
+      }
       if (patch.capacity !== undefined && patch.capacity !== null) {
         const activeCount = (locked.enrollments || []).filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length;
         if (patch.capacity < activeCount) {

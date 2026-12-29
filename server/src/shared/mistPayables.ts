@@ -1415,6 +1415,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (billPaidMinor(root, bill.id) > 0) fail('该票据已有付款分配，请先冲回分配或付款并写明原因，再作废', 'PRECONDITION');
       if (billRequestedUnpaidMinor(root, bill.id) > 0) fail('该票据有待审批或已批准未付的付款申请，请先撤回申请', 'PRECONDITION');
       if (billDeductedMinor(root, bill.id) > 0) fail('该票据已登记索赔扣款，请先冲回扣款再作废', 'PRECONDITION');
+      if ((root.fxRevaluations || []).some(rv => !rv.voided && (rv.lines || []).some(l => l.kind === 'payable' && l.refId === bill.id))) fail('该应付票据已纳入未作废的期末调汇，请先作废对应期末调汇再作废票据', 'PRECONDITION');
       const reason = text(p.reason, '作废原因', true, 500);
       const affectedSettlementIds = connectedSettlementIds(root, bill.lines.map(l => l.settlementId).filter(Boolean) as string[]);
       if (affectedSettlementIds.size > 0) {

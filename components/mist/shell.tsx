@@ -150,11 +150,11 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
       setOrganizationPosition({ width, left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)), top, maxHeight: window.innerHeight - top - 8, overflowY: 'auto' });
     };
     position();
-    (organizationPanel.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? organizationPanel.current?.querySelector<HTMLButtonElement>('button'))?.focus();
+    (organizationPanel.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? organizationPanel.current?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? organizationPanel.current)?.focus();
     const onScroll = (event: Event) => { if (organizationPanel.current?.contains(event.target as Node)) return; position(); };
     window.addEventListener('resize', position);
     window.addEventListener('scroll', onScroll, true);
-    const outside = (event: PointerEvent) => { if (!organizationPanel.current?.contains(event.target as Node) && !organizationButton.current?.contains(event.target as Node)) dismissOrganization(false); };
+    const outside = (event: PointerEvent) => { if (typeof event.button === 'number' && event.button !== 0) return; if (!organizationPanel.current?.contains(event.target as Node) && !organizationButton.current?.contains(event.target as Node)) dismissOrganization(false); };
     const onFocusIn = (event: FocusEvent) => {
       const targetNode = event.target as HTMLElement | null;
       if (!targetNode || organizationPanel.current?.contains(targetNode) || organizationButton.current?.contains(targetNode)) return;
@@ -165,10 +165,12 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
     document.addEventListener('focusin', onFocusIn);
     return () => { window.removeEventListener('resize', position); window.removeEventListener('scroll', onScroll, true); document.removeEventListener('pointerdown', outside); document.removeEventListener('focusin', onFocusIn); if (organizationPanel.current?.contains(document.activeElement)) organizationButton.current?.focus(); };
   }, [workspace?.expanded, portalTarget]);
-  const organizationPopup = workspace?.disclosure && workspace.expanded ? <div ref={organizationPanel} id="mist-organization" className="mist-menu mist-organization mist-organization-popover" role="menu" aria-label={uiText('组织与小组')} style={organizationPosition} onKeyDown={event => {
+  const organizationPopup = workspace?.disclosure && workspace.expanded ? <div ref={organizationPanel} id="mist-organization" tabIndex={-1} className="mist-menu mist-organization mist-organization-popover" role="menu" aria-label={uiText('组织与小组')} style={organizationPosition} onKeyDown={event => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Process') return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismissOrganization(); }
     else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       event.preventDefault(); const items = [...(organizationPanel.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
+      if (!items.length) return;
       const index = items.indexOf(document.activeElement as HTMLButtonElement);
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
       items[next]?.focus();
