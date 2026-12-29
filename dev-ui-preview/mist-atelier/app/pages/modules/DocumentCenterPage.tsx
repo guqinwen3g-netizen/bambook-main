@@ -59,12 +59,13 @@ export function issueBlocker(root: MistState, d: FulfillmentDocument) {
   if (d.type === 'PL' && !packingMatched(root, s)) return '装箱分配与计划数量不一致';
   return '';
 }
-export function voidBlocker(root: MistState, d: FulfillmentDocument) {
+export function voidBlocker(root: MistState, d: FulfillmentDocument, canVoidRecognizedInvoice = true) {
   const s = root.fulfillment.shipments.find(row => row.id === d.shipmentId);
   if (!s || s.state === 'cancelled' || s.state === 'departed' && shipmentBound(d.type)) return '出运已离港或已取消，单据保留为历史';
   if (d.type === 'CI' && root.fulfillment.documents.some(o => o.shipmentId === d.shipmentId && o.orderId === d.orderId && o.type === 'DFT' && o.status === 'issued')) return '该订单已有已签发汇票，请先作废对应汇票';
   const inv = d.invoiceId ? root.invoices.find(row => row.id === d.invoiceId) : undefined;
   if (inv) {
+    if (isRecognizedMistInvoice(inv) && !canVoidRecognizedInvoice) return '应收已财务确认，作废 CI 需要财务开票权限';
     if ((isRecognizedMistInvoice(inv) && inv.open !== inv.amount) || root.allocations.some(a => a.invoiceId === inv.id)) return 'CI 已有收款，请先走财务更正';
     const claimIds = new Set((root.platform?.claims || []).filter(c => c.invoiceId === inv.id && c.state !== 'Cancelled').map(c => c.id));
     const hasCredit = (root.platform?.credits || []).some(c => claimIds.has(c.claimId) || c.sourceInvoiceId === inv.id);
@@ -134,6 +135,7 @@ export function DocumentCenterPage() {
     }
   }, [pendingGeneratedDownload, state?.files, workspace?.id, downloadFile, scope, setFileFailure, toast]);
   const can = session.hasPermission('customs:write'), canInvoices = session.hasPermission('invoices:read') && (!session.canAccessView || session.canAccessView(View.Invoices));
+  const canVoidRecognizedInvoice = session.hasPermission('invoices:write');
   const canReadOrders = session.hasPermission('orders:read') && (!session.canAccessView || session.canAccessView(View.Orders));
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [tab, setTab] = React.useState<Tab>('documents'), [domainChoice, setDomainChoice] = React.useState<Domain | null>(null);
@@ -648,7 +650,7 @@ export function DocumentCenterPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setTypeFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={FileText} title={uiText(invalidContext ? '来源出运不存在' : hasContext ? '本票还没有单据' : domain === 'fabric' ? '还没有面料出运单据' : '还没有成衣出运单据')} description={invalidContext ? uiText('来源出运不可用') : !hasContext && !shipments.length ? uiText('需先建立出运批次再生成单据') : undefined} action={createButton && !invalidContext && shipments.length ? <Button icon={FilePlus2} disabled={locked} title={uiText(locked ? '正在处理' : undefined)} data-ai-sensitive="false" onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button> : !invalidContext && !hasContext && !shipments.length && canReadShipments ? <Button onClick={() => go('shipments')}>{uiText("前往货运管理")}</Button> : undefined} />;
   const detail = selected && state
-    ? <DocumentDetail doc={selected} state={state} workspaceKey={`${session.sessionKey}:${workspace?.id || ''}`} can={can} canInvoices={canInvoices} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
+    ? <DocumentDetail doc={selected} state={state} workspaceKey={`${session.sessionKey}:${workspace?.id || ''}`} can={can} canInvoices={canInvoices} canVoidRecognizedInvoice={canVoidRecognizedInvoice} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
         onEdit={() => setDialog(docSpec(selected))} onVersion={() => setDialog(docSpec(undefined, selected))} onArchive={() => setDialog(archiveSpec(selected))} onVoid={() => setDialog(voidSpec(selected))}
         onIssue={() => setDialog(issueSpec(selected))} onBl={() => setDialog(blSpec(selected))} onRegenerate={() => setDialog(generateSpec(f?.shipments.find(row => row.id === selected.shipmentId), selected.type as OwnDocumentType, selected.orderId || undefined))}
         onAttach={added => attachFiles(root=>root.fulfillment.documents.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status!=='draft')throw new Error('单据已不在草稿状态，请重新打开后核对附件');return {type:'fulfillment.documents.save',payload:{id:current.id,shipmentId:current.shipmentId,orderId:current.orderId,type:current.type,number:current.number,...(current.externalRef?{externalRef:current.externalRef}:{}),title:current.title,dueDate:current.dueDate,content:current.content,fileIds}};},added)}
@@ -699,8 +701,8 @@ export function DocumentCenterPage() {
   </MistPage>;
 }
 
-function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, locked, onPick, onEdit, onVersion, onIssue, onArchive, onVoid, onAttach, onShipment, onInvoice, onOrder, onBl, onRegenerate, onPrint }: {
-  doc: FulfillmentDocument; state: MistState; workspaceKey: string; can: boolean; canInvoices: boolean; locked: boolean; onPick: (d: FulfillmentDocument) => void; onPrint: (file: MistFile) => void;
+function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, canVoidRecognizedInvoice, locked, onPick, onEdit, onVersion, onIssue, onArchive, onVoid, onAttach, onShipment, onInvoice, onOrder, onBl, onRegenerate, onPrint }: {
+  doc: FulfillmentDocument; state: MistState; workspaceKey: string; can: boolean; canInvoices: boolean; canVoidRecognizedInvoice: boolean; locked: boolean; onPick: (d: FulfillmentDocument) => void; onPrint: (file: MistFile) => void;
   onBl: () => void; onRegenerate: () => void;
   onEdit: () => void; onVersion: () => void; onIssue: () => void; onArchive: () => void; onVoid: () => void; onAttach: (ids: string[]) => Promise<unknown>; onShipment?: () => void; onInvoice: (id: string) => void; onOrder?: (order: MistState['orders'][number]) => void;
 }) {
@@ -713,7 +715,7 @@ function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, locked,
   const blocker = d.status === 'draft' ? issueBlocker(state, d) : '';
   const editableShipment = !!s && (shipmentBound(d.type) ? s.state !== 'departed' && s.state !== 'cancelled' : s.state !== 'cancelled');
   const regenerateReason = d.status === 'draft' && OWN(d.type) ? documentGenerationBlocker(state, s, d.type, d.orderId || undefined) : null;
-  const voidReason = d.status === 'issued' ? voidBlocker(state, d) : '';
+  const voidReason = d.status === 'issued' ? voidBlocker(state, d, canVoidRecognizedInvoice) : '';
   return <DetailBody data-document-detail={d.id} heading={<div>
       <span className="mist-mono mist-muted">{uiText(TYPE_LABEL[d.type])} · V{d.version}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{d.number}</div>

@@ -5,7 +5,7 @@ import { View } from '../../../../../types';
 import { Banner, Button, Card, CardHeader, KeyValue, Mono, Pill, UploadZone, useToast } from '../../../../../components/mist';
 import { allowedClaimReturnDispositions, canEditPlatformClaimDraft, getPlatformClaimSourceOptions, platformCreditEffectiveAmount, platformCreditRemaining, type PlatformClaim, type PlatformClaimDisposition, type PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
 import type { ClaimInventoryCommand } from '../../../../../server/src/shared/mistClaimInventory';
-import { isActiveMistInvoice, isRecognizedMistInvoice, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { isRecognizedMistInvoice, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { mistInvoiceCustomerId } from '../../../../../server/src/shared/mistOpeningBalance';
 import type { MistInvoice } from '../../../../../server/src/shared/mistWorkspace';
 import { payableBills, billRequestedUnpaidMinor } from '../../../../../server/src/shared/mistPayables';
@@ -384,7 +384,7 @@ export function ClaimsPage() {
     const openRevision = currentRevision;
     const invoicesByOrder = new Map<string, MistInvoice[]>();
     for (const invoice of w.state?.invoices ?? []) {
-      if (!isActiveMistInvoice(invoice) || !invoice.orderId) continue;
+      if (!isRecognizedMistInvoice(invoice) || !invoice.orderId) continue;
       const list = invoicesByOrder.get(invoice.orderId);
       if (list) list.push(invoice);
       else invoicesByOrder.set(invoice.orderId, [invoice]);

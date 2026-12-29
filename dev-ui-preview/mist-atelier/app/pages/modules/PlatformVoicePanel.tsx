@@ -11,6 +11,19 @@ import type { PlatformVoiceView } from '../../../../../server/src/ai/platformVoi
 const BASE = '/api/mist/ai/platform-model/voice';
 const voiceSnapshot = (v: PlatformVoiceView, key: string) => JSON.stringify({ enabled: v.enabled, voice: v.voice, speed: v.speed, loudness: v.loudness, key });
 const VOICE_CONFIG_TIMEOUT_MS = 30_000;
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      v => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      e => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
+}
 async function request(init?: RequestInit): Promise<PlatformVoiceView> {
   const controller = new AbortController();
   let timedOut = false;
@@ -22,8 +35,11 @@ async function request(init?: RequestInit): Promise<PlatformVoiceView> {
   }
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, VOICE_CONFIG_TIMEOUT_MS);
   let response: Response;
+  let body: any;
   try {
     response = await fetch(BASE, { ...init, signal: controller.signal, credentials: 'include', headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' } });
+    if (response.status === 401 && !callerSignal?.aborted) requestMistAuthRecheck();
+    body = await raceAbort(response.json().catch(() => null), controller.signal);
   } catch (e) {
     if (timedOut) throw new Error('语音配置请求超时，请检查网络后重试');
     throw e;
@@ -31,8 +47,6 @@ async function request(init?: RequestInit): Promise<PlatformVoiceView> {
     clearTimeout(timer);
     callerSignal?.removeEventListener('abort', onAbort);
   }
-  const body = await response.json().catch(() => null);
-  if (response.status === 401 && !callerSignal?.aborted) requestMistAuthRecheck();
   if (!response.ok || !body) throw new Error(body?.error?.message || '语音配置未完成，请重试');
   return body;
 }

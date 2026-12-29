@@ -639,7 +639,11 @@ export function maskFabricCostCalcResult(
   };
 }
 function fabricCostStandardReadRecord(row: any, actor?: TokenPayload) {
-  if (actor && canReadFabricCost(actor)) return row;
+  if (actor && canReadFabricCost(actor)) {
+    if (hasScope(actor, 'suppliers:read') || !row?.supplierId) return row;
+    const { supplierId: _sid, ...rest } = row;
+    return rest;
+  }
   return {
     id: row.id,
     version: row.version,
@@ -678,8 +682,12 @@ function fabricCostMaterialReadRecord(row: any, actor?: TokenPayload) {
   };
 }
 function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
-  if (actor && canReadFabricCost(actor)) return row;
   const canSeeSupplierQuote = Boolean(actor && hasScope(actor, 'suppliers:read'));
+  if (actor && canReadFabricCost(actor)) {
+    if (canSeeSupplierQuote || !row?.supplierId) return row;
+    const { supplierId: _sid, ...meta } = row;
+    return meta;
+  }
   const rawInput = row.input && typeof row.input === 'object' ? row.input : undefined;
   const maskedInput = rawInput
     ? (() => {
@@ -827,20 +835,32 @@ function stripCostingSnapshotProfit(snapshot: any, hideCustomerName = false) {
   }
   return next;
 }
+function stripCostingSnapshotSupplier(snapshot: any) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return snapshot;
+  const hasSupplier = Boolean(snapshot.supplier);
+  const rawInput = snapshot.input && typeof snapshot.input === 'object' && !Array.isArray(snapshot.input) ? snapshot.input : undefined;
+  const hasInputSupplierId = Boolean(rawInput && 'supplierId' in rawInput && rawInput.supplierId);
+  if (!hasSupplier && !hasInputSupplierId) return snapshot;
+  const nextInput = hasInputSupplierId ? (({ supplierId: _sid, ...rest }: any) => rest)(rawInput) : snapshot.input;
+  return { ...snapshot, supplier: null, input: nextInput };
+}
 function quotationReadRecord(row: any, actor?: TokenPayload) {
   const base = Array.isArray(row.documents)
     ? { ...row, documents: row.documents.map(({ snapshot: _snapshot, ...document }: any) => document) }
     : row;
   const hideCustomerName = Boolean(actor && !hasScope(actor, 'relations:read'));
+  const hideSupplier = Boolean(actor && !hasScope(actor, 'suppliers:read'));
   if (actor && hasScope(actor, 'sensitive:profit')) {
-    if (!hideCustomerName || !Array.isArray(base.costingSnapshots)) return base;
+    if ((!hideCustomerName && !hideSupplier) || !Array.isArray(base.costingSnapshots)) return base;
     return {
       ...base,
-      costingSnapshots: base.costingSnapshots.map((s: any) =>
-        s?.historyEvidence?.source?.customerNameAtCapture
-          ? { ...s, historyEvidence: { ...s.historyEvidence, source: { ...s.historyEvidence.source, customerNameAtCapture: '' } } }
-          : s,
-      ),
+      costingSnapshots: base.costingSnapshots.map((s: any) => {
+        let next = hideSupplier ? stripCostingSnapshotSupplier(s) : s;
+        if (hideCustomerName && next?.historyEvidence?.source?.customerNameAtCapture) {
+          next = { ...next, historyEvidence: { ...next.historyEvidence, source: { ...next.historyEvidence.source, customerNameAtCapture: '' } } };
+        }
+        return next;
+      }),
     };
   }
   return {
@@ -849,7 +869,7 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
       ? { lines: base.lines.map(stripLineMarginFloor) }
       : {}),
     ...(Array.isArray(base.costingSnapshots)
-      ? { costingSnapshots: base.costingSnapshots.map((s: any) => stripCostingSnapshotProfit(s, hideCustomerName)) }
+      ? { costingSnapshots: base.costingSnapshots.map((s: any) => { const next = stripCostingSnapshotProfit(s, hideCustomerName); return hideSupplier ? stripCostingSnapshotSupplier(next) : next; }) }
       : {}),
     ...(Array.isArray(base.feedback)
       ? {

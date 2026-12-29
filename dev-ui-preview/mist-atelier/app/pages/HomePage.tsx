@@ -208,9 +208,11 @@ export function HomePage() {
   React.useLayoutEffect(() => { activeScope.current = scope; }, [scope]);
   const manualRole = resolveManualRole(session.user);
   const businessLines = (session.user?.businessAttributes ?? []).map(item => String(item).trim().toLowerCase()).filter(Boolean);
-  const salesOrderLine = businessLines.length > 0 && businessLines.every(item => item === 'fabric')
+  const isFabricBusinessLine = (item: string) => item === 'fabric' || item === 'fabric_business';
+  const isGarmentBusinessLine = (item: string) => item === 'garment' || item === 'garment_business';
+  const salesOrderLine = businessLines.length > 0 && businessLines.every(isFabricBusinessLine)
     ? 'fabric'
-    : businessLines.length > 0 && businessLines.every(item => item === 'garment')
+    : businessLines.length > 0 && businessLines.every(isGarmentBusinessLine)
       ? 'garment'
       : 'neutral';
   const quickstartAccount = session.user?.id || session.sessionKey || 'anonymous';

@@ -6,6 +6,7 @@ import { loadUserWithRoles } from '../auth/tokenHelpers';
 import { isTokenRevoked } from '../auth/sessionRevocation';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { companyAdministratorIds } from '../auth/companyAdministration';
+import { isActivePlatformAdminInTx } from './settings';
 import { applyMistCommand, createMistState, MistCommandError, type MistCommand, type MistSettings, type MistState } from '../shared/mistWorkspace';
 import { companySlug } from '../mist/companyLibrary';
 import { mistChangeKeys, REVISION_MARKER_HASH, REVISION_MARKER_PREFIX } from '../mist/changeKeys';
@@ -79,6 +80,12 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
       if (!input.patch || typeof input.patch !== 'object' || Array.isArray(input.patch) || Object.keys(input.patch).some(key => !['workspaceName', 'companyProfile', 'notifications', 'bankChangeReason'].includes(key))) fail('VALIDATION_FAILED', '公司设置字段无效。');
       if (input.patch.workspaceName !== undefined && (typeof input.patch.workspaceName !== 'string' || !input.patch.workspaceName.trim() || input.patch.workspaceName.trim().length > 120)) fail('VALIDATION_FAILED', '公司显示名称须为1至120字。');
       if (input.patch.notifications !== undefined && (!input.patch.notifications || typeof input.patch.notifications !== 'object' || Array.isArray(input.patch.notifications) || Object.entries(input.patch.notifications).some(([key, value]) => !['qc', 'shipping', 'suggestions', 'digest'].includes(key) || typeof value !== 'boolean'))) fail('VALIDATION_FAILED', '通知设置无效。');
+      if (typeof (db as any).$executeRaw === 'function') {
+        await (db as any).$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
+      }
+      if (!await isActivePlatformAdminInTx(db, prior.userId)) {
+        fail('PLATFORM_ADMIN_INACTIVE', '当前平台账号已停用或失效，请重新登录。', 403);
+      }
       const { user, company } = await authorize(db, prior, companyId);
       // Lock the company before choosing or initializing its default workspace.
       // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。

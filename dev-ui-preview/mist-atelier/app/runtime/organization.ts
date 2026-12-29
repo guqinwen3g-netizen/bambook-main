@@ -76,6 +76,24 @@ function sanitizeOrgMessage(raw: unknown, status: number): string {
 
 const ORG_REQUEST_TIMEOUT_MS = 30_000;
 
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    const err = signal.reason instanceof Error ? signal.reason : Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    return Promise.reject(err);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      const err = signal.reason instanceof Error ? signal.reason : Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      reject(err);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      reason => { signal.removeEventListener('abort', onAbort); reject(reason); },
+    );
+  });
+}
+
 async function call<T>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<T> {
   const controller = new AbortController();
   let timedOut = false;
@@ -86,12 +104,18 @@ async function call<T>(path: string, init: { method?: string; body?: unknown; si
   }
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, init.timeoutMs ?? ORG_REQUEST_TIMEOUT_MS);
   let response: Response;
+  let data: any;
   try {
     response = await fetch('/api' + path, {
       method: init.method ?? 'GET', credentials: 'include', cache: 'no-store', signal: controller.signal,
       headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale(), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });
+    if (response.status === 401 && !init.signal?.aborted) requestMistAuthRecheck();
+    data = await raceAbort(
+      response.json().catch(() => null),
+      controller.signal,
+    );
   } catch (error) {
     if (init.signal?.aborted) {
       throw error;
@@ -110,8 +134,6 @@ async function call<T>(path: string, init: { method?: string; body?: unknown; si
     clearTimeout(timer);
     init.signal?.removeEventListener('abort', onCallerAbort);
   }
-  if (response.status === 401 && !init.signal?.aborted) requestMistAuthRecheck();
-  const data: any = await response.json().catch(() => null);
   if (!response.ok || data?.ok === false) {
     // 供应商合同接口以 { error: 中文说明, code } 返回；其余接口以 { error: 代码, message } 返回。
     const supplierShape = typeof data?.error === 'string' && typeof data?.code === 'string';
@@ -119,6 +141,9 @@ async function call<T>(path: string, init: { method?: string; body?: unknown; si
     const rawMessage = data?.message || data?.error?.message || (supplierShape ? data.error : '');
     const message = sanitizeOrgMessage(rawMessage, response.status);
     throw new OrganizationRequestError(message, response.status, code);
+  }
+  if (data === null || typeof data !== 'object') {
+    throw new OrganizationRequestError('服务器返回格式异常，请稍后重试', response.status, 'INVALID_RESPONSE');
   }
   return data as T;
 }
@@ -162,6 +187,7 @@ export const organizationApi = {
     }
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, ORG_REQUEST_TIMEOUT_MS);
     let response: Response;
+    let blob: Blob;
     try {
       response = await fetch('/api/admin/audit-logs/export' + (q.size ? '?' + q : ''), {
         credentials: 'include',
@@ -169,6 +195,9 @@ export const organizationApi = {
         signal: controller.signal,
         headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale() },
       });
+      if (response.status === 401 && !signal?.aborted) requestMistAuthRecheck();
+      if (!response.ok) throw new Error(response.status === 403 ? '当前账号没有导出审计日志的权限' : '审计日志导出未完成，请重试');
+      blob = await raceAbort(response.blob(), controller.signal);
     } catch (error) {
       if (signal?.aborted && !timedOut) throw error;
       if (timedOut || (error instanceof Error && error.name === 'AbortError')) {
@@ -177,14 +206,15 @@ export const organizationApi = {
       if (isOrgNetworkError(error)) {
         throw new Error('无法连接到服务器，审计日志导出失败，请检查网络后重试');
       }
+      if (error instanceof Error && (error.message === '当前账号没有导出审计日志的权限' || error.message === '审计日志导出未完成，请重试')) {
+        throw error;
+      }
       throw new Error(sanitizeOrgMessage(error instanceof Error ? error.message : '', 0));
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onExternalAbort);
     }
-    if (response.status === 401 && !signal?.aborted) requestMistAuthRecheck();
-    if (!response.ok) throw new Error(response.status === 403 ? '当前账号没有导出审计日志的权限' : '审计日志导出未完成，请重试');
-    return response.blob();
+    return blob;
   },
   // 人事（hr:read / hr:write）
   personnel: (signal?: AbortSignal) => call<{ personnel: OrgPerson[]; departments: OrgDepartment[]; jobs: OrgJob[]; positionNames: Record<string, string> }>('/hr/personnel', { signal }),

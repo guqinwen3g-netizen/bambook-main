@@ -438,12 +438,13 @@ case'platform.pricing.apply':{
  row.appliedAt=c.now;row.appliedBy=c.actorName;
  emit(root,c,'quotation',q.id,`按定价试算写入 ${line.style||line.name} 单价 ${price} ${q.currency}：${text(command.payload.note,'写入说明',true,500)}`);
  return{id:q.id};}
-case'platform.pricingParams.set':{const v=command.payload,family=enumValue(v.family,['garment','fabric'] as const,'板块'),profitMargin=normalizePricingPercent(v.profitMargin,PRICING_PARAM_MAX.profitMargin),commissionRate=normalizePricingPercent(v.commissionRate,PRICING_PARAM_MAX.commissionRate);if(profitMargin===null)fail(`标准成本加成率须为 0–${PRICING_PARAM_MAX.profitMargin} 之间的数字，最多两位小数`);if(commissionRate===null)fail(`标准佣金率须为 0–${PRICING_PARAM_MAX.commissionRate} 之间的数字，最多两位小数`);const effectiveFrom=day(v.effectiveFrom);if(effectiveFrom<platformBusinessDate(c.now))fail('生效日不能早于今天；参数不追溯已保存的定价记录');const reason=text(v.reason,'调整原因',true,1000);const version=p.pricingParams.filter(r=>r.family===family).length+1;const row:PricingParamVersion={id:c.id(),family,version,profitMargin,commissionRate,effectiveFrom,reason,createdAt:c.now,createdBy:c.actorName,createdById:actorId};p.pricingParams.push(row);emit(root,c,'pricing',row.id,`设置${PRICING_PARAM_FAMILY_LABEL[family]}定价标准参数 V${version}：成本加成 ${profitMargin}%、佣金 ${commissionRate}%，${effectiveFrom} 起生效；原因：${reason}`);return{id:row.id};}
+case'platform.pricingParams.set':{const v=command.payload,family=enumValue(v.family,['garment','fabric'] as const,'板块'),profitMargin=normalizePricingPercent(v.profitMargin,PRICING_PARAM_MAX.profitMargin),commissionRate=normalizePricingPercent(v.commissionRate,PRICING_PARAM_MAX.commissionRate);if(profitMargin===null)fail(`标准成本加成率须为 0–${PRICING_PARAM_MAX.profitMargin} 之间的数字，最多两位小数`);if(commissionRate===null)fail(`标准佣金率须为 0–${PRICING_PARAM_MAX.commissionRate} 之间的数字，最多两位小数`);const effectiveFrom=day(v.effectiveFrom);if(effectiveFrom<platformBusinessDate(c.now))fail('生效日不能早于今天；参数不追溯已保存的定价记录');const reason=text(v.reason,'调整原因',true,1000);if(p.pricingParams.length>=2000)fail('定价标准参数版本已达上限（最多 2000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');const version=p.pricingParams.filter(r=>r.family===family).length+1;const row:PricingParamVersion={id:c.id(),family,version,profitMargin,commissionRate,effectiveFrom,reason,createdAt:c.now,createdBy:c.actorName,createdById:actorId};p.pricingParams.push(row);emit(root,c,'pricing',row.id,`设置${PRICING_PARAM_FAMILY_LABEL[family]}定价标准参数 V${version}：成本加成 ${profitMargin}%、佣金 ${commissionRate}%，${effectiveFrom} 起生效；原因：${reason}`);return{id:row.id};}
 case'platform.fabricCost.material.save':{
  const mats=p.fabricCostMaterials??(p.fabricCostMaterials=[]);
  let norm:ReturnType<typeof normalizeFabricCostMaterialInput>;
  try{norm=normalizeFabricCostMaterialInput(command.payload);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
  const existing=norm.id?item(mats,norm.id,'原料参考单价'):undefined;
+ if(!existing&&mats.length>=2000)fail('面料原料目录已达上限（最多 2000 条），请联系管理员清理后再建','LIMIT_EXCEEDED');
  if(existing&&existing.fiberKey.toLowerCase()!==norm.fiberKey.toLowerCase()){
   const oldFiberKey=existing.fiberKey.toLowerCase();
   const hasSameFiberBackup=mats.some(m=>m.id!==existing.id&&m.fiberKey.toLowerCase()===oldFiberKey);
@@ -478,6 +479,7 @@ case'platform.fabricCost.standard.save':{
  try{norm=normalizeFabricCostStandardInput(command.payload);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
  if(norm.supplierId&&!root.market.suppliers.some(s=>s.id===norm.supplierId))fail('关联的供应商不存在','NOT_FOUND');
  const existing=norm.id?item(standards,norm.id,'面料核价标准'):undefined;
+ if(!existing&&standards.length>=2000)fail('面料核价标准已达上限（最多 2000 条），请联系管理员清理后再建','LIMIT_EXCEEDED');
  const {id:_dropId,version:_dropVer,...rest}=norm;
  if(existing&&(p.fabricCostSnapshots??[]).some(s=>s.standardId===existing.id)){
   const requestedBump=norm.version!==undefined&&norm.version!==existing.version;

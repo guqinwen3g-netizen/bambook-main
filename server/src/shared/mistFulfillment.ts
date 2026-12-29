@@ -2342,6 +2342,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (p.kind === 'production' && sample) fail('生产QC不能以样品替代');
             if (f.qcTasks.some(t => p.kind === 'sample' && sample ? t.sampleId === sample.id : sourceKey(t.source) === sourceKey(s) && t.kind === p.kind))
                 fail('该准确来源已有QC任务，请在原任务追加复验');
+            if (f.qcTasks.length >= 20000) fail('QC 任务台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
             const id = ctx.id();
             f.qcTasks.push({ id, code: code('QC', f.qcTasks, ctx), source: s, ...(sample ? { sampleId: sample.id } : {}), domain: p.domain, kind: p.kind, factory: text(p.factory, '工厂'), location: text(p.location, '检查地点'), contact: text(p.contact, '联系人', false), due: day(p.due, '预期检查日'), requestedBy: ctx.actorName, requesterId: ctx.actorId, assignee: '', state: 'pending', reportIds: [], createdAt: ctx.now });
             audit(root, ctx, 'qc', id, '已发起准确来源QC', { view: 'qc-workbench', id });
@@ -2372,6 +2373,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             }
             if (!fulfillmentProductionFact(root, branch.id)?.release) fail('生产分支尚未放行，不能安排巡检', 'PRECONDITION');
             if (!ctx.actorId) fail('需要真实账号');
+            if (f.qcTasks.length >= 20000) fail('QC 任务台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
             const id = ctx.id();
             f.qcTasks.push({ id, code: code('QC', f.qcTasks, ctx), source: { kind: 'orderLine', orderId: branch.orderId, lineId: branch.lineId, productionId: branch.id }, domain: order.type, kind: 'patrol', factory: branch.factory, location: text(p.location, '检查地点'), contact: text(p.contact, '联系人', false), due: day(p.due, '预计检查日'), requestedBy: ctx.actorName, requesterId: ctx.actorId, assignee: ctx.actorName, assigneeId: ctx.actorId, state: 'working', reportIds: [], createdAt: ctx.now });
             audit(root, ctx, 'qc', id, `QC 自建巡检：${text(p.purpose, '巡检目的', true, 500)}`, { view: 'qc-workbench', id });
@@ -2498,7 +2500,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const reviewedAt = instant(p.reviewedAt, ctx, '实际检查时间'), opinion = text(p.opinion, '专业意见'), report = text(p.report, '报告编号');
             if (!Array.isArray(p.measurements) || p.measurements.length > 200)
                 fail('测量点最多200项');
-            const measurements = p.measurements.map((m: any) => ({ point: text(m.point, '测量点'), standard: qty(m.standard, '标准值', true), actual: qty(m.actual, '实测值', true), tolerance: qty(m.tolerance, '容差', true) }));
+            if (f.qcReports.length >= 20000) fail('QC 报告台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+            const measurements = p.measurements.map((m: any) => {
+                if (!m || typeof m !== 'object' || Array.isArray(m)) fail('测量点格式无效');
+                return { point: text(m.point, '测量点'), standard: qty(m.standard, '标准值', true), actual: qty(m.actual, '实测值', true), tolerance: qty(m.tolerance, '容差', true) };
+            });
             const fabricDevelopment = t.source.kind === 'version' && t.domain === 'fabric';
             const fabricMeasurements = normalizeFabricQcMeasurements(p.fabricMeasurements);
             if (fabricDevelopment && measurements.length) fail('面料开发不套成衣尺寸公差，请填写面料实测');
@@ -2535,6 +2541,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (t.domain === 'garment' && (!Array.isArray(p.sizeChecks) || !p.sizeChecks.length)) fail('请记录本次实际检查尺码');
                 if (Array.isArray(p.sizeChecks) && p.sizeChecks.length > 200) fail('尺码检查明细最多 200 项');
                 sizeChecks = (p.sizeChecks || []).map((check: any) => {
+                    if (!check || typeof check !== 'object' || Array.isArray(check)) fail('尺码检查明细格式无效');
                     if (!sizes.some(size => size.size === check.size)) fail('检查尺码不属于当前生产分支');
                     if (!['pass', 'reject'].includes(check.result)) fail('尺码检查结论无效');
                     const inspected = qty(check.inspected, '实际检查件数');
@@ -2936,6 +2943,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const s = source(root, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }), order = get(root.orders, p.orderId, '订单');
             assertMistOrderOpen(root, order.id);
             const existing = p.id ? get(f.purchases, p.id, '采购') : undefined;
+            if (!existing && f.purchases.length >= 20000) fail('采购台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
             const orderLine = get(root.orderLines, p.lineId, '订单条目');
             if (existing && (existing.orderId !== order.id || existing.lineId !== orderLine.id))
                 fail('已有采购单不能更换来源订单或订单条目，请取消或删除后另建');
@@ -3008,6 +3016,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             let domain: 'garment' | 'fabric' | undefined;
             const prepared: Array<{ orderId: string; lineId: string; domain: 'garment' | 'fabric'; materialKind?: MistMaterialKind; stageTerms?: FabricStageTerms; description: string; quantity: number; unit: string; price: number; note: string }> = [];
             for (const item of p.items) {
+                if (!item || typeof item !== 'object' || Array.isArray(item)) fail('合并采购明细格式无效');
                 const s = source(root, { kind: 'orderLine', orderId: item.orderId, lineId: item.lineId });
                 const order = get(root.orders, item.orderId, '订单'), line = get(root.orderLines, item.lineId, '订单条目');
                 assertMistOrderOpen(root, order.id);
@@ -3026,6 +3035,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const itemNote = typeof item.note === 'string' && item.note.trim() ? item.note.trim() : commonNote;
                 prepared.push({ orderId: order.id, lineId: s.kind === 'orderLine' ? s.lineId : '', domain: order.type, materialKind, stageTerms, description: text(item.description, '采购内容'), quantity, unit, price, note: itemNote });
             }
+            if (f.purchases.length + prepared.length > 20000) fail('采购台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
             const groupId = ctx.id(), groupCode = nextPurchaseCode(f.purchases, domain!, ctx);
             const created: FulfillmentPurchase[] = prepared.map((item, idx) => ({
                 id: ctx.id(),
@@ -3662,11 +3672,19 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('请选准确订单条目');
             if (p.lines.length > 200)
                 fail('单票出运最多包含 200 条明细');
+            for (const line of p.lines as unknown[]) {
+                if (!line || typeof line !== 'object' || Array.isArray(line)) fail('出运明细格式无效');
+                const rawSources = (line as { sources?: unknown }).sources;
+                if (rawSources !== undefined && (!Array.isArray(rawSources) || rawSources.some(src => !src || typeof src !== 'object' || Array.isArray(src)))) {
+                    fail('出运发货来源格式无效');
+                }
+            }
             if(p.lines.some((line:ShipmentLine)=>get(root.orders,line.orderId,'订单').governance?.contract.kind==='internal'))fail('内部订单请登记库存交接');
             const scopeConflict = shipmentTradeScopeConflict(root, p.lines.map((line: ShipmentLine) => line.orderId));
             if (scopeConflict) fail(scopeConflict);
             if(new Set(p.lines.map((line:ShipmentLine)=>!!get(root.orders,line.orderId,'订单').replacementSource)).size>1)fail('补发货物与销售货物请分开出运');
             const old = p.id ? get(f.shipments, p.id, '出运') : undefined;
+            if (!old && f.shipments.length >= 10000) fail('出运台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
             if (old)
                 requireEditableShipment(old);
             const explicitHandoff = p.handoff !== undefined;
@@ -3883,7 +3901,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('请登记装箱分配');
             if (p.lines.length > 2000)
                 fail('单票装箱最多包含 2000 条箱行');
-            const allocation: FulfillmentPacking[] = p.lines.map((l: any) => { const candidates = s.lines.filter(i => i.lineId === l.lineId), line = candidates.find(i => i.productionId === l.productionId) || (l.productionId === undefined && candidates.length === 1 ? candidates[0] : undefined); if (!line)
+            const allocation: FulfillmentPacking[] = p.lines.map((l: any) => { if (!l || typeof l !== 'object' || Array.isArray(l)) fail('装箱明细格式无效'); const candidates = s.lines.filter(i => i.lineId === l.lineId), line = candidates.find(i => i.productionId === l.productionId) || (l.productionId === undefined && candidates.length === 1 ? candidates[0] : undefined); if (!line)
                 fail('请选择本票准确条目与生产分支'); const netWeight = qty(l.netWeight, '净重', true), grossWeight = qty(l.grossWeight, '毛重', true); if (grossWeight < netWeight)
                 fail('毛重不能小于净重'); return { id: ctx.id(), shipmentId: s.id, lineId: l.lineId, ...(line!.productionId ? { productionId: line!.productionId } : {}), carton: text(l.carton, '箱号'), quantity: qty(l.quantity), netWeight, grossWeight, volume: qty(l.volume, '体积', true), note: text(l.note, '备注', false), ...(l.assortment!==undefined?{assortment:l.assortment}: {}), ...(l.fabricColor!==undefined?{fabricColor:text(l.fabricColor,'颜色',false)}:{}) }; });
             // 新登记或改动的装箱须有实际重量；补充明细只核对原装箱不变（原件已签发，不在此处改重量）。
@@ -4105,6 +4123,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (isDomesticShipment(root, s)) fail('纯内销发运无需报关', 'PRECONDITION');
             requireEditableShipment(s);
             const old = p.id ? get(f.customs, p.id, '报关单') : undefined;
+            if (!old && f.customs.length >= 10000) fail('报关台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
             if (!old && f.customs.some(c => c.shipmentId === s.id))
                 fail('本票出运已有报关记录，请在原记录上修改', 'CONFLICT');
             if (old && old.shipmentId !== s.id)
@@ -4216,6 +4235,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if(p.type==='CI'&&get(root.orders,p.orderId,'订单').governance?.contract.kind==='internal')fail('内部订单不生成销售发票');
             if(p.type==='DFT'){const dftOrder=get(root.orders,p.orderId,'订单');if(dftOrder.governance?.contract.kind==='internal'||dftOrder.replacementSource)fail('内部或免费补发订单不生成汇票');}
             const old = p.id ? get(f.documents, p.id, '单据') : undefined;
+            if (!old && f.documents.length >= 20000) fail('单据台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
             if (old && (old.shipmentId !== s.id || old.type !== p.type || old.orderId !== p.orderId))
                 fail('单据来源/类型不可更换');
             if (old && old.status !== 'draft')

@@ -1685,17 +1685,28 @@ function maskReviewDetailText(label: string, value: string): string {
   return next;
 }
 
-function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canReadRelations = true, allQuotations?: any[]): any {
+function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canReadRelations = true, allQuotations?: any[], canReadSuppliers = true): any {
   if (!row || typeof row !== 'object') return row;
+  const stripSupplier = (s: any) => {
+    if (canReadSuppliers || !s || typeof s !== 'object' || Array.isArray(s)) return s;
+    const hasSupplier = Boolean(s.supplier);
+    const rawInput = s.input && typeof s.input === 'object' && !Array.isArray(s.input) ? s.input : undefined;
+    const hasInputSupplierId = Boolean(rawInput && 'supplierId' in rawInput && rawInput.supplierId);
+    if (!hasSupplier && !hasInputSupplierId) return s;
+    const nextInput = hasInputSupplierId ? (({ supplierId: _sid, ...rest }: any) => rest)(rawInput) : s.input;
+    return { ...s, supplier: null, input: nextInput };
+  };
   if (canViewProfit) {
-    if (canReadRelations || !Array.isArray(row.costingSnapshots)) return row;
+    if ((canReadRelations && canReadSuppliers) || !Array.isArray(row.costingSnapshots)) return row;
     return {
       ...row,
-      costingSnapshots: row.costingSnapshots.map((s: any) =>
-        s?.historyEvidence?.source?.customerNameAtCapture
-          ? { ...s, historyEvidence: { ...s.historyEvidence, source: { ...s.historyEvidence.source, customerNameAtCapture: '' } } }
-          : s,
-      ),
+      costingSnapshots: row.costingSnapshots.map((s: any) => {
+        let next = stripSupplier(s);
+        if (!canReadRelations && next?.historyEvidence?.source?.customerNameAtCapture) {
+          next = { ...next, historyEvidence: { ...next.historyEvidence, source: { ...next.historyEvidence.source, customerNameAtCapture: '' } } };
+        }
+        return next;
+      }),
     };
   }
   const stripMarginFloor = (line: any) => {
@@ -1803,7 +1814,7 @@ function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canR
     if (snapshot.historyEvidence) {
       next.historyEvidence = sanitizeHistoryEvidence(snapshot.historyEvidence);
     }
-    return next;
+    return stripSupplier(next);
   };
   return {
     ...row,
@@ -1884,7 +1895,7 @@ function collectScopedPendingReviews(state: MistState, actor: TokenPayload): Sco
     market: {
       ...(state.market ?? {}),
       quotations: Array.isArray(state.market?.quotations)
-        ? state.market.quotations.map(q => stripQuotationForAssistantReview(q, canViewProfit, hasScope(actor, 'relations:read'), state.market?.quotations))
+        ? state.market.quotations.map(q => stripQuotationForAssistantReview(q, canViewProfit, hasScope(actor, 'relations:read'), state.market?.quotations, hasScope(actor, 'suppliers:read')))
         : [],
     },
     platform: {

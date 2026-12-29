@@ -173,7 +173,11 @@ describe('Wave K backend ERP, voucher, HR & admin regression guards', () => {
       userRole: { findFirst: vi.fn(async () => null), deleteMany: vi.fn(async () => ({ count: 1 })) },
       company: { findUnique: vi.fn(async () => ({ id: COMPANY_ID, settings: { administratorIds: [] } })), update: vi.fn(async () => ({})) },
       userAccount: {
-        findUnique: vi.fn(async () => ({ id: 'u-emp', metadata: null, primaryDeptId: null, primaryDepartment: null })),
+        findUnique: vi.fn(async ({ where }: any = {}) => (
+          where?.id === 'plat-1'
+            ? { id: 'plat-1', status: 'active', deletedAt: null, platformRole: 'platform_admin', companyMembers: [], roles: [] }
+            : { id: 'u-emp', metadata: null, primaryDeptId: null, primaryDepartment: null }
+        )),
         update: vi.fn(async () => ({})),
       },
       teamMember: { updateMany: vi.fn(async () => ({ count: 0 })) },

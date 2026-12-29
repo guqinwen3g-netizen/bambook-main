@@ -995,9 +995,10 @@ it('W4-C P0-1: masks purchaseCny & costCny on affected rows, ignores self-alloca
   expect(cellsOf('SO-GAR-AFF')[marginIdx]!.textContent).toBe('已隐藏');
   expect(cellsOf('SO-GAR-AFF')[rateIdx]!.textContent).toBe('已隐藏');
 
-  // Self-allocated external order is NOT falsely masked
+  // Self-allocated external order is NOT falsely masked on purchaseCny, while actual margin/rate are still masked under profitHidden (!sensitive:profit)
   expect(cellsOf('SO-EXT-SELF')[purchaseIdx]!.textContent).not.toBe('已隐藏');
-  expect(cellsOf('SO-EXT-SELF')[marginIdx]!.textContent).not.toBe('已隐藏');
+  expect(cellsOf('SO-EXT-SELF')[marginIdx]!.textContent).toBe('已隐藏');
+  expect(cellsOf('SO-EXT-SELF')[rateIdx]!.textContent).toBe('已隐藏');
 
   // Unaffected internal order is NOT falsely masked on purchase/cost; margin rate stays '—'
   expect(cellsOf('SO-INT-PLAIN')[purchaseIdx]!.textContent).toContain('500.00');

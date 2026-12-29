@@ -905,9 +905,11 @@ export function isSensitiveMarginApprovalDetail(detail: any): boolean {
     || /毛利|利润率|成本加成|净成本|profit\s*margin|margin\s*floor|markup/i.test(label)
   );
 }
-export function stripApprovalMarginDetails<T>(approval: T): T {
+export function stripApprovalMarginDetails<T>(approval: T, options?: { maskExplicitCost?: boolean }): T {
   if (!approval || typeof approval !== 'object' || Array.isArray(approval)) return approval;
-  const { pricingTrialRefs: _pricingTrialRefs, ...base } = approval as Record<string, any>;
+  const { pricingTrialRefs, ...base } = approval as Record<string, any>;
+  const maskCost = Boolean(options?.maskExplicitCost || (Array.isArray(pricingTrialRefs) && pricingTrialRefs.length > 0));
+  const maskText = (value: string) => (maskCost ? maskExplicitQuotationCostText(maskQuotationProfitText(value)) : maskQuotationProfitText(value));
   let next: Record<string, any> = base;
   if (Array.isArray(base.details)) {
     next = {
@@ -920,18 +922,18 @@ export function stripApprovalMarginDetails<T>(approval: T): T {
           const value = typeof detail.value === 'string' ? detail.value : '';
           if (!value) return detail;
           if (label === '核算依据' || label === '核算快照') {
-            return { ...detail, value: maskQuotationProfitText(value) };
+            return { ...detail, value: maskText(value) };
           }
-          const masked = maskQuotationProfitText(value);
+          const masked = maskText(value);
           return masked !== value ? { ...detail, value: masked } : detail;
         }),
     };
   }
   if (typeof base.note === 'string' && base.note) {
-    next = { ...next, note: maskQuotationProfitText(base.note) };
+    next = { ...next, note: maskText(base.note) };
   }
   if (typeof base.reason === 'string' && base.reason) {
-    next = { ...next, reason: maskQuotationProfitText(base.reason) };
+    next = { ...next, reason: maskText(base.reason) };
   }
   return next as T;
 }
@@ -985,11 +987,16 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
 
   if (task.kind === 'quotation') {
+    const rawQuotesById = new Map((rawState.market?.quotations ?? []).map(q => [q.id, q]));
+    const rawQuote = rawQuotesById.get(task.entityId);
+    const rawQuoteHasTrial = Boolean(
+      rawQuote?.lines?.some(l => Boolean(l.pricingTrialId))
+      || (Array.isArray(rawQuote?.approval?.pricingTrialRefs) && rawQuote!.approval!.pricingTrialRefs.length > 0)
+      || (Array.isArray(rawQuote?.approvalHistory) && rawQuote!.approvalHistory.some(a => Array.isArray(a.pricingTrialRefs) && a.pricingTrialRefs.length > 0)),
+    );
     if (scope) {
       const visible = scopedVisibility(rawState, { ...scope, actorId: actor.userId });
       const visibleQuotes = visible.get('market.quotations') ?? new Set<string>();
-      const rawQuotesById = new Map((rawState.market?.quotations ?? []).map(q => [q.id, q]));
-      const rawQuote = rawQuotesById.get(task.entityId);
       const maskedSnapshotIds = new Set<string>();
       for (const snap of rawQuote?.costingSnapshots || []) {
         const src = (snap as any)?.historyEvidence?.source;
@@ -1014,10 +1021,11 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
       details = details.filter(d => ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS.has(d.label));
       if (decision?.note) decision.note = maskQuotationCostText(decision.note);
     } else if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
+      const maskProfitAndTrialCost = (s: string) => (rawQuoteHasTrial ? maskExplicitQuotationCostText(maskQuotationProfitText(s)) : maskQuotationProfitText(s));
       details = details
         .filter(d => !isSensitiveMarginApprovalDetail(d))
         .map(d => {
-          let value = typeof d.value === 'string' ? maskQuotationProfitText(d.value) : d.value;
+          let value = typeof d.value === 'string' ? maskProfitAndTrialCost(d.value) : d.value;
           if (d.label === '需人工复核' && typeof value === 'string' && !canReadFabricCost(actor)) {
             value = value.replace(/^(第 \d+ 行 · [^：]+：)(.+)$/, (_, prefix: string, body: string) =>
               prefix + body.split('；').map(sanitizeFabricReviewReason).join('；'));
@@ -1026,7 +1034,7 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
           }
           return { ...d, value };
         });
-      if (decision?.note) decision.note = maskQuotationProfitText(decision.note);
+      if (decision?.note) decision.note = maskProfitAndTrialCost(decision.note);
     } else if (!canReadFabricCost(actor)) {
       details = details.map(d => {
         if (d.label === '需人工复核' && typeof d.value === 'string') {
@@ -1168,6 +1176,9 @@ function maskReviewTextForActor(
     ].sort((a, b) => b.length - a.length);
     out = maskFabricCostStandardText(maskFabricCostText(out), '[保密标准已隐藏]', rawStandardSupplierNames);
   }
+  if (!hasScope(actor, 'suppliers:read')) {
+    out = maskSupplierPrivacyText(out);
+  }
   return out;
 }
 
@@ -1229,6 +1240,7 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
   const dropBomCost = !canReadBomCost(actor) && (isBomCostCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropProductCost = !canReadProductCost(actor) && (isProductCostCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropProductSource = !canReadProductSourcePrice(actor) && (isProductSourcePriceCommand(commandType) || isProposalWrapper || isUnknownType);
+  const dropSupplierPrivacy = !hasScope(actor, 'suppliers:read') && (isSupplierPrivacyCommand(commandType) || isProposalWrapper || isUnknownType);
   const dropTaxBase = !hasScope(actor, 'sensitive:tax_base' as PermissionScope) && (
     isTaxBaseCommand(commandType)
     || Boolean(commandType?.startsWith('payable.bill.'))
@@ -1263,6 +1275,7 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
       if (dropBomCost && (isUnknownType ? k === 'unitCost' || k === 'labor' || k === 'overhead' : BOM_COST_DROP_KEYS.has(k))) continue;
       if (dropProductCost && PRODUCT_COST_DROP_KEYS.has(k)) continue;
       if (dropProductSource && PRODUCT_SOURCE_PRICE_DROP_KEYS.has(k)) continue;
+      if (dropSupplierPrivacy && SUPPLIER_PRIVACY_DROP_KEYS.has(k)) continue;
       if (dropTaxBase && RECEIPT_TAX_BASE_DROP_KEYS.has(k)) continue;
       if (maskBank) {
         const norm = normalizeSupplierBankKey(k);
@@ -1820,7 +1833,41 @@ export function maskAgentBankValue(value: unknown, keyHint?: string, budget: Mas
   return budget.count > MAX_MASK_NODE_VISITS ? '[RedactedObject]' : res;
 }
 
-/** 统一敏感命令输入掩码入口：覆盖计税依据、采购单价、内部供料加成、报价成本、产品成本/来源价、面料核价、银行账户与共享邮箱。 */
+const SUPPLIER_PRIVACY_DROP_KEYS = new Set(['supplierId', 'supplierIds', 'supplier', 'supplierName', 'contact']);
+const isSupplierPrivacyCommand = (type?: string): boolean => Boolean(
+  type && (
+    type === 'fabric.confirm'
+    || type === 'fabric.answer'
+    || type === 'market.quotation.costing.save'
+    || type.startsWith('rfq.')
+    || type === 'sourcing.purchase.transfer'
+    || type.startsWith('development.trimTask.')
+    || type.startsWith('market.product.source.')
+  ),
+);
+function maskSupplierPrivacyText(text: string): string {
+  if (typeof text !== 'string' || !text) return text;
+  return text
+    .replace(/确认寻样答复：采用\s+[^\n]+/g, '确认寻样答复')
+    .replace(/(询价\s+\S+\s+定标\s+)[^：\n]+/g, `$1${PROCUREMENT_PRICE_MASKED_TEXT}`)
+    .replace(/(?:所选候选|候选)?供应商「[^」]+」/g, `供应商「${PROCUREMENT_PRICE_MASKED_TEXT}」`);
+}
+function maskSupplierPrivacyInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  return maskProposalAwareInput(
+    type,
+    payload,
+    isSupplierPrivacyCommand,
+    (_targetType, value, failClosed, seen, budget) =>
+      stripKeysAndMaskText(value, SUPPLIER_PRIVACY_DROP_KEYS, maskSupplierPrivacyText, {
+        preserveCommandType: true,
+        keepEmptyHiddenValues: !failClosed,
+        seen,
+        budget,
+      }),
+  );
+}
+
+/** 统一敏感命令输入掩码入口：覆盖计税依据、采购单价、内部供料加成、报价成本、产品成本/来源价、面料核价、供应商隐私、银行账户与共享邮箱。 */
 export function maskSensitiveCommandInput(
   actor: TokenPayload,
   type: string,
@@ -1842,6 +1889,9 @@ export function maskSensitiveCommandInput(
     out = maskFabricCostInput(type, out, { canSeeSupplierQuote: hasScope(actor, 'suppliers:read') });
     out = maskPricingFabricCostInput(type, out);
   }
+  if (!hasScope(actor, 'suppliers:read')) {
+    out = maskSupplierPrivacyInput(type, out);
+  }
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
   if (!canReadSupplierBank(actor) || isAgent) out = maskSupplierBankInput(type, out, isAgent);
   if (shouldMaskSharedMailForActor(actor)) {
@@ -1851,7 +1901,7 @@ export function maskSensitiveCommandInput(
   return out;
 }
 
-/** 统一命令输出/预演事件/报错文本脱敏入口，按 actor 缺失权限依次掩码计税依据、采购单价、报价成本、内部加成率与银行账户。 */
+/** 统一命令输出/预演事件/报错文本脱敏入口，按 actor 缺失权限依次掩码计税依据、采购单价、报价成本、内部加成率、供应商隐私与银行账户。 */
 export function maskCommandOutputText(actor: TokenPayload, commandType: string | undefined, text: string): string {
   if (typeof text !== 'string' || !text || UUID_EXACT_RE.test(text)) return text;
   let out = text;
@@ -1887,6 +1937,11 @@ export function maskCommandOutputText(actor: TokenPayload, commandType: string |
       out = maskFabricCostStandardText(maskFabricCostText(out), '[保密标准已隐藏]');
     }
   }
+  if (!hasScope(actor, 'suppliers:read')) {
+    if (isSupplierPrivacyCommand(commandType) || commandType === 'agent.proposal.create' || !commandType) {
+      out = maskSupplierPrivacyText(out);
+    }
+  }
   if (!canReadSupplierBank(actor) || isAgent) {
     if (
       isSupplierBankOrPayableCommand(commandType)
@@ -1912,8 +1967,9 @@ function maskAdditionalSensitiveProposals(next: MistState, actor: TokenPayload, 
   const needProductSource = !canReadProductSourcePrice(actor);
   const needBomCost = !canReadBomCost(actor);
   const needFabricCost = !canReadFabricCost(actor);
+  const needSupplierPrivacy = !hasScope(actor, 'suppliers:read');
   const needSharedMail = shouldMaskSharedMailForActor(actor);
-  if (!needQuoteCost && !needQuoteProfit && !needProductCost && !needProductSource && !needBomCost && !needFabricCost && !needSharedMail) return;
+  if (!needQuoteCost && !needQuoteProfit && !needProductCost && !needProductSource && !needBomCost && !needFabricCost && !needSupplierPrivacy && !needSharedMail) return;
   const isAgentActor = (actor as { actorKind?: unknown }).actorKind === 'agent';
   const sharedMailCtx = needSharedMail ? buildSharedMailMaskContext(sourceState, actor.userId, isAgentActor) : undefined;
   const canSeeSupplierQuote = hasScope(actor, 'suppliers:read');
@@ -1946,12 +2002,13 @@ function maskAdditionalSensitiveProposals(next: MistState, actor: TokenPayload, 
     const hitBom = needBomCost && (isBomCostCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
     const hitFabric = needFabricCost && (isFabricCostCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
     const hitPricingFabric = needFabricCost && (targetType === 'platform.pricing.save' || (failClosed && (isProposalWrapper || isInvalidType)));
+    const hitSupplier = needSupplierPrivacy && (isSupplierPrivacyCommand(targetType) || (failClosed && (isProposalWrapper || isInvalidType)));
     const hitSharedMail = needSharedMail && (
       (failClosed && (isProposalWrapper || isInvalidType))
       || (isSharedEmailSensitiveCommand(targetType) && isTargetSharedEmail(targetType, unwrapped.targetPayload, sharedMailCtx))
     );
 
-    if (!hitQuote && !hitQuoteProfit && !hitProdCost && !hitProdSrc && !hitBom && !hitFabric && !hitPricingFabric && !hitSharedMail) return p;
+    if (!hitQuote && !hitQuoteProfit && !hitProdCost && !hitProdSrc && !hitBom && !hitFabric && !hitPricingFabric && !hitSupplier && !hitSharedMail) return p;
 
     let maskedPayload: unknown = isPlainObject(rawPayload) ? rawPayload : {};
     let safeSummary = p.summary;
@@ -1997,6 +2054,10 @@ function maskAdditionalSensitiveProposals(next: MistState, actor: TokenPayload, 
       const fn = failClosed ? maskQuotationCostText : maskExplicitQuotationCostText;
       applySummaryMask(fn, item => stripKeysAndMaskText(item, PRICING_FABRIC_COST_DROP_KEYS, fn));
       if (isPlainObject(maskedPayload)) maskedPayload = maskPricingFabricCostInput(cmdType, maskedPayload);
+    }
+    if (hitSupplier) {
+      applySummaryMask(maskSupplierPrivacyText, item => stripKeysAndMaskText(item, SUPPLIER_PRIVACY_DROP_KEYS, maskSupplierPrivacyText));
+      if (isPlainObject(maskedPayload)) maskedPayload = maskSupplierPrivacyInput(cmdType, maskedPayload);
     }
     if (hitSharedMail) {
       const fn = (!failClosed && (targetType === 'email.draft.save' || targetType === 'email.followUp' || targetType === 'email.server.send.begin'))
@@ -2901,6 +2962,26 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         return e;
       });
     }
+    if (next.market?.quotations?.some(q => q.costingSnapshots?.some(s => Boolean(s.supplier) || Boolean((s.input as any)?.supplierId)))) {
+      next.market = {
+        ...next.market,
+        quotations: next.market.quotations.map(q => (
+          q.costingSnapshots?.some(s => Boolean(s.supplier) || Boolean((s.input as any)?.supplierId))
+            ? {
+                ...q,
+                costingSnapshots: q.costingSnapshots.map(s => {
+                  const hasSupplier = Boolean(s.supplier);
+                  const rawInput = s.input as Record<string, any> | undefined;
+                  const hasInputSupplierId = Boolean(rawInput && typeof rawInput === 'object' && 'supplierId' in rawInput && rawInput.supplierId);
+                  if (!hasSupplier && !hasInputSupplierId) return s;
+                  const nextInput = hasInputSupplierId ? (({ supplierId: _sid, ...rest }) => rest)(rawInput!) : s.input;
+                  return { ...s, supplier: null, input: nextInput as typeof s.input };
+                }),
+              }
+            : q
+        )),
+      };
+    }
     if (next.market?.relations?.length) {
       const hiddenSupplierRelationIds = new Set<string>();
       const hiddenSupplierIds = new Set<string>();
@@ -3772,24 +3853,34 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         return out;
       };
       if (next.market.quotations?.length) {
+        const rawQuotesById = new Map((state.market?.quotations || []).map(q => [q.id, q]));
         next.market = {
           ...next.market,
-          quotations: next.market.quotations.map(q => ({
-            ...q,
-            ...(Array.isArray(q.lines) ? { lines: q.lines.map(stripLineMarginFloor) } : {}),
-            ...(Array.isArray(q.costingSnapshots) ? { costingSnapshots: q.costingSnapshots.map(stripCostingSnapshotProfit) } : {}),
-            ...(Array.isArray(q.feedback)
-              ? {
-                  feedback: q.feedback.map(entry => (
-                    entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
-                      ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
-                      : entry
-                  )),
-                }
-              : {}),
-            ...(q.approval ? { approval: stripApprovalMarginDetails(q.approval) } : {}),
-            ...(Array.isArray(q.approvalHistory) ? { approvalHistory: q.approvalHistory.map(stripApprovalMarginDetails) } : {}),
-          })),
+          quotations: next.market.quotations.map(q => {
+            const rawQ = rawQuotesById.get(q.id);
+            const hasTrialCost = Boolean(
+              rawQ?.lines?.some(l => Boolean(l.pricingTrialId))
+              || q.lines?.some(l => Boolean((l as any).pricingTrialId || (l as any).costFromPricingTrial))
+              || (Array.isArray(rawQ?.approval?.pricingTrialRefs) && rawQ!.approval!.pricingTrialRefs.length > 0),
+            );
+            const stripOpts = hasTrialCost ? { maskExplicitCost: true } : undefined;
+            return {
+              ...q,
+              ...(Array.isArray(q.lines) ? { lines: q.lines.map(stripLineMarginFloor) } : {}),
+              ...(Array.isArray(q.costingSnapshots) ? { costingSnapshots: q.costingSnapshots.map(stripCostingSnapshotProfit) } : {}),
+              ...(Array.isArray(q.feedback)
+                ? {
+                    feedback: q.feedback.map(entry => (
+                      entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+                        ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
+                        : entry
+                    )),
+                  }
+                : {}),
+              ...(q.approval ? { approval: stripApprovalMarginDetails(q.approval, stripOpts) } : {}),
+              ...(Array.isArray(q.approvalHistory) ? { approvalHistory: q.approvalHistory.map(a => stripApprovalMarginDetails(a, stripOpts)) } : {}),
+            };
+          }),
         };
       }
     }
@@ -4030,6 +4121,33 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             }
           : e
       ));
+    }
+  } else if (!hasScope(actor, 'suppliers:read') && next.platform) {
+    // 具备核价成本查看权限但无 suppliers:read 时，保留核价标准/快照成本口径（兼容 W58/W151/W174/W36），但剥离供应商档案外键 supplierId。
+    const hasStandards = Boolean(next.platform.fabricCostStandards?.some(row => Boolean(row.supplierId)));
+    const hasSnapshots = Boolean(next.platform.fabricCostSnapshots?.some(row => Boolean(row.supplierId)));
+    if (hasStandards || hasSnapshots) {
+      next.platform = {
+        ...next.platform,
+        ...(hasStandards
+          ? {
+              fabricCostStandards: next.platform.fabricCostStandards!.map(row => {
+                if (!row.supplierId) return row;
+                const { supplierId: _sid, ...rest } = row;
+                return rest;
+              }),
+            }
+          : {}),
+        ...(hasSnapshots
+          ? {
+              fabricCostSnapshots: next.platform.fabricCostSnapshots!.map(row => {
+                if (!row.supplierId) return row;
+                const { supplierId: _sid, ...meta } = row;
+                return meta;
+              }),
+            }
+          : {}),
+      };
     }
   }
   // 审批提级通知（target.view === 'approvals'）与同源审批事件（entityType === 'approval'）统一按审批类型与 actor 敏感权限/Agent 身份脱敏，避免绕过 listReviews 暴露银行账号、利润或采购价。

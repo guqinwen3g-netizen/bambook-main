@@ -10,7 +10,7 @@ import { isTokenRevoked, revokeAllSessions } from '../auth/sessionRevocation';
 import { createCompany, companyRoleId } from './companyProvisioning';
 import { companyAdministratorIds } from '../auth/companyAdministration';
 import { passwordProblem } from '../auth/passwordPolicy';
-import { platformSettingsRouter, readCompanyDefaults, MAX_SEAT_LIMIT } from './settings';
+import { platformSettingsRouter, readCompanyDefaults, isActivePlatformAdminInTx, MAX_SEAT_LIMIT } from './settings';
 import { SYSTEM_ROLE_IDS, SYSTEM_ROLE_META, type SystemRoleId } from '../_shared/rolePermissionMatrix';
 import { logger } from '../lib/logger';
 import { CompanyAccessError } from '../auth/companyAccess';
@@ -148,9 +148,17 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
   router.post('/companies/:id/invitations/:userId', asyncHandler(async (req, res) => {
     const admin=await requirePlatformAdmin(req,res);if(!admin)return;
     if(!UUID_PATTERN.test(req.params.id))return res.status(404).json({ok:false,error:'NOT_FOUND',message:'公司不存在。'});
-    const member=await options.prisma.companyMember.findFirst({where:{companyId:req.params.id,userId:req.params.userId,status:'active',company:{status:'active'}},include:{company:true}});
-    if(!member)return res.status(404).json({ok:false,error:'NOT_FOUND',message:'有效公司成员不存在。'});
-    return res.json({ok:true,invitation:await access.deliver(member.userId,'invite',admin.userId,member.company.name)});
+    const checkInviteMember = async (tx: any) => {
+      if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return { status: 'admin_forbidden' as const };
+      const member = await tx.companyMember.findFirst({ where: { companyId: req.params.id, userId: req.params.userId, status: 'active', company: { status: 'active' } }, include: { company: true } });
+      return member ? { status: 'ok' as const, member } : { status: 'not_found' as const };
+    };
+    const check = typeof (options.prisma as any).$transaction === 'function'
+      ? await options.prisma.$transaction(checkInviteMember)
+      : await checkInviteMember(options.prisma);
+    if (check.status === 'admin_forbidden') return res.status(403).json({ ok: false, error: 'PLATFORM_ADMIN_INACTIVE', message: '当前平台账号已停用或失效，请重新登录。' });
+    if (check.status !== 'ok') return res.status(404).json({ok:false,error:'NOT_FOUND',message:'有效公司成员不存在。'});
+    return res.json({ok:true,invitation:await access.deliver(check.member.userId,'invite',admin.userId,check.member.company.name)});
   }));
 
   // 平台身份选择公司范围，不成为该公司成员，也不依赖公司的角色配置。
@@ -164,6 +172,12 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       return null;
     }
     return claims;
+  };
+  const lockAndVerifyPlatformAdminInTx = async (tx: Parameters<typeof isActivePlatformAdminInTx>[0], userId: string): Promise<boolean> => {
+    if (typeof (tx as any).$executeRaw === 'function') {
+      await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
+    }
+    return isActivePlatformAdminInTx(tx, userId);
   };
   const managementSession = (res: Response, payload: Parameters<typeof auth.signToken>[0], claims: SessionClaims): string | null => {
     try {
@@ -200,14 +214,34 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     const claims = resolveManagementSession(req, res);
     if (!claims) return;
     const acting = await platformCompanyUser(options.prisma, user, platformCompany, company.id);
-    if (prior.platformCompany && prior.platformCompany.companyId !== company.id) {
-      if (!await recordSessionAudit(res, admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt, switchedToCompanyId: company.id })) return;
-    }
-    if (!await recordSessionAudit(res, admin.userId, 'platform_company_enter', company.id, {})) return;
     let nextClaims = claims;
-    if (prior.platformCompany && typeof (options.prisma as any).authSessionRevocation?.createMany === 'function') {
-      await revokeCurrentSession(options.prisma, prior, priorToken);
-      nextClaims = { ...claims, sessionId: randomUUID() };
+    const txCommitSession = async (tx: any): Promise<'ok' | 'admin_forbidden'> => {
+      if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
+      if (prior.platformCompany && prior.platformCompany.companyId !== company.id) {
+        await writeCompanyAudit(tx, admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt, switchedToCompanyId: company.id });
+      }
+      await writeCompanyAudit(tx, admin.userId, 'platform_company_enter', company.id, {});
+      if (prior.platformCompany && typeof tx.authSessionRevocation?.createMany === 'function') {
+        await revokeCurrentSession(tx, prior, priorToken);
+        nextClaims = { ...claims, sessionId: randomUUID() };
+      }
+      return 'ok';
+    };
+    let commitOutcome: 'ok' | 'admin_forbidden';
+    try {
+      commitOutcome = typeof (options.prisma as any).$transaction === 'function'
+        ? await options.prisma.$transaction(txCommitSession)
+        : await txCommitSession(options.prisma);
+    } catch (error) {
+      logger.error('[platform] session audit write failed', {
+        action: 'platform_company_enter',
+        targetId: company.id,
+        error: formatSafeErrorWithUrls(error),
+      });
+      return res.status(503).json({ ok: false, error: 'AUDIT_UNAVAILABLE', message: '暂时无法记录管理操作，请稍后重试。' });
+    }
+    if (commitOutcome === 'admin_forbidden') {
+      return res.status(403).json({ ok: false, error: 'PLATFORM_ADMIN_INACTIVE', message: '当前平台账号已停用或失效，请重新登录。' });
     }
     const token = managementSession(res, current, nextClaims);
     if (!token) return;
@@ -352,6 +386,9 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       const passwordHash = ownerUserId ? null : await auth.hashPassword(password);
 
       const result = await options.prisma.$transaction(async (tx) => {
+        if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) {
+          throw Object.assign(new Error('当前平台账号已停用或失效，请重新登录。'), { httpStatus: 403, errorCode: 'PLATFORM_ADMIN_INACTIVE' });
+        }
         if (!ownerUserId) {
           const account = await tx.userAccount.create({ data: { id: `usr_${randomUUID()}`, displayName: ownerName || ownerEmail.split('@')[0], email: ownerEmail, passwordHash: passwordHash!, status: 'active', metadata: { forceChangePassword: true, forceChangeReason: deliveryMode === 'password' ? 'initial' : 'invite' } } });
           ownerUserId = account.id;
@@ -465,6 +502,9 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
     try {
       const { updated, affectedUserIds } = await options.prisma.$transaction(async tx => {
+        if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) {
+          throw Object.assign(new Error('当前平台账号已停用或失效，请重新登录。'), { httpStatus: 403, errorCode: 'PLATFORM_ADMIN_INACTIVE' });
+        }
         // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', id);
         if (typeof data.seatLimit === 'number' && data.seatLimit < await tx.companyMember.count({ where: { companyId: id, status: 'active', user: { status: 'active', deletedAt: null } } })) throw Object.assign(new Error('席位上限不能少于当前有效成员数。'), { code: 'SEAT_LIMIT_BELOW_USAGE' });
@@ -495,6 +535,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       }
       return res.json({ ok: true, company: { id: updated.id, name: updated.name, status: updated.status, plan: updated.plan, seatLimit: updated.seatLimit } });
     } catch (error: any) {
+      if (error?.httpStatus === 403 && error?.errorCode === 'PLATFORM_ADMIN_INACTIVE') return res.status(403).json({ ok: false, error: error.errorCode, message: error.message });
       if (error?.code === 'P2025') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
       if (error?.code === 'SEAT_LIMIT_BELOW_USAGE') return res.status(409).json({ ok: false, error: error.code, message: error.message });
       logger.error('[platform] update company failed', { id, error: formatSafeErrorWithUrls(error) });
@@ -572,6 +613,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         return res.status(409).json({ ok: false, error: 'ACCOUNT_INACTIVE', message: '该账号未启用。' });
       }
       const joined = await options.prisma.$transaction(async tx => {
+        if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
         // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', companyId);
         await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 FOR NO KEY UPDATE', user.id);
@@ -595,6 +637,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         await writeCompanyAudit(tx, admin.userId, 'platform.company.member.add', companyId, { userId: user.id, email });
         return 'joined';
       });
+      if (joined === 'admin_forbidden') return res.status(403).json({ ok: false, error: 'PLATFORM_ADMIN_INACTIVE', message: '当前平台账号已停用或失效，请重新登录。' });
       if (joined === 'company_not_found') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
       if (joined === 'account_not_found') return res.status(404).json({ ok: false, error: 'ACCOUNT_NOT_FOUND', message: '该邮箱还没有账号，请先创建账号。' });
       if (joined === 'platform_identity_only') return res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '平台人员不能加入客户公司。' });
@@ -617,6 +660,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     try {
       const { id: companyId, userId } = req.params;
       const outcome = await options.prisma.$transaction(async tx => {
+        if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
         // 严格遵守全局锁序 Company → Department → Team → UserAccount（均用 FOR NO KEY UPDATE），消除 AB-BA 40P01 死锁。
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', companyId);
         await tx.$queryRawUnsafe('SELECT "id" FROM "Department" WHERE "companyId"=$1::uuid AND "headId"=$2 ORDER BY "id" ASC FOR NO KEY UPDATE', companyId, userId);
@@ -697,6 +741,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         await writeCompanyAudit(tx, admin.userId, 'platform.company.member.remove', companyId, { userId });
         return 'removed';
       });
+      if (outcome === 'admin_forbidden') return res.status(403).json({ ok: false, error: 'PLATFORM_ADMIN_INACTIVE', message: '当前平台账号已停用或失效，请重新登录。' });
       if (outcome === 'not_found') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '成员关系不存在。' });
       if (outcome === 'already_left') return res.status(409).json({ ok: false, error: 'ALREADY_REMOVED', message: '该成员已移出公司。' });
       if (outcome === 'last_owner') return res.status(409).json({ ok: false, error: 'LAST_OWNER', message: '不能移除公司的最后一位管理员或总经理，请先安排接替人。' });

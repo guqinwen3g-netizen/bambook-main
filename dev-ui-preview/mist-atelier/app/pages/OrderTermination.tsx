@@ -74,7 +74,7 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
           : null;
   const lastModeRef = React.useRef<'void' | 'cancel'>('void');
   if (mode) lastModeRef.current = mode;
-  const canTerminate = Boolean(!revokedWriteMidSession && mode && !(mode === 'cancel' && orderFulfilled(state, order)));
+  const canTerminate = Boolean(hasWritePermission && !revokedWriteMidSession && mode && !(mode === 'cancel' && orderFulfilled(state, order)));
   const unsaved = useUnsavedGuard({ dirty: canTerminate && open && reason.trim() !== '' && !working && !pending && !pendingCreate });
   React.useEffect(() => {
     mountedRef.current = true;

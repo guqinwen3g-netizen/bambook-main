@@ -17,6 +17,19 @@ export type ChatgptSubscriptionStatus = { provider: 'chatgpt'; enabled: boolean;
 type LoginView = { loginId: string; state: 'pending' | 'connected' | 'failed' | 'expired' | 'cancelled'; userCode: string; verificationUrl: string; expiresAt: string; message: string | null };
 
 const SUBSCRIPTION_REQUEST_TIMEOUT_MS = 30_000;
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      v => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      e => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
+}
 async function call(path: string, init: RequestInit = {}) {
   const controller = new AbortController();
   let timedOut = false;
@@ -28,8 +41,11 @@ async function call(path: string, init: RequestInit = {}) {
   }
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, SUBSCRIPTION_REQUEST_TIMEOUT_MS);
   let res: Response;
+  let body: any;
   try {
     res = await fetch(path, { ...init, signal: controller.signal, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' });
+    if (res.status === 401 && !callerSignal?.aborted) requestMistAuthRecheck();
+    body = await raceAbort(res.json().catch(() => null), controller.signal);
   } catch (e) {
     if (timedOut) throw new Error('订阅连接请求超时，请检查网络后重试');
     throw e;
@@ -37,8 +53,6 @@ async function call(path: string, init: RequestInit = {}) {
     clearTimeout(timer);
     callerSignal?.removeEventListener('abort', onAbort);
   }
-  const body = await res.json().catch(() => null);
-  if (res.status === 401 && !callerSignal?.aborted) requestMistAuthRecheck();
   if (!res.ok) throw new Error(body?.error?.message ?? body?.message ?? '订阅连接请求未完成');
   if (!body) throw new Error('订阅连接没有返回可核对的结果');
   return body;

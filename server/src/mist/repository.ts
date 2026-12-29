@@ -1094,13 +1094,22 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   }
   if (command.type === 'platform.credit.refund') {
     const cid = typeof p.creditId === 'string' ? p.creditId : '';
+    const credit = cid ? (state.platform?.credits || []).find(c => c.id === cid) : undefined;
     const keys: string[][] = [
+      ['k:periodCloses'],
+      ['k:fxRevaluations'],
       ...(cid ? [['k:platform', 'k:credits', 'i:' + cid]] : []),
+      ...(credit?.claimId ? [['k:platform', 'k:claims', 'i:' + credit.claimId]] : []),
+      ...(credit?.claimId ? (state.platform?.claimGoods || []).filter(g => g.claimId === credit.claimId).map(g => ['k:platform', 'k:claimGoods', 'i:' + g.id]) : []),
+      ...(credit?.sourceInvoiceId ? [['k:invoices', 'i:' + credit.sourceInvoiceId]] : []),
       ...bankAccountLedgerReadKeys(state, p.accountId),
     ];
     if (cid) {
       for (const app of state.platform?.creditApplications || []) {
-        if (app.creditId === cid) keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
+        if (app.creditId === cid) {
+          keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
+          if (app.paymentId) keys.push(['k:payments', 'i:' + app.paymentId]);
+        }
       }
     }
     return keys;
@@ -1108,18 +1117,35 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   if (command.type === 'platform.credit.apply') {
     const cid = typeof p.creditId === 'string' ? p.creditId : '';
     const iid = typeof p.invoiceId === 'string' ? p.invoiceId : '';
-    const keys: string[][] = [];
+    const credit = cid ? (state.platform?.credits || []).find(c => c.id === cid) : undefined;
+    const keys: string[][] = [
+      ['k:periodCloses'],
+      ['k:fxRevaluations'],
+    ];
     if (cid) {
       keys.push(['k:platform', 'k:credits', 'i:' + cid]);
+      if (credit?.claimId) {
+        keys.push(['k:platform', 'k:claims', 'i:' + credit.claimId]);
+        for (const g of state.platform?.claimGoods || []) {
+          if (g.claimId === credit.claimId) keys.push(['k:platform', 'k:claimGoods', 'i:' + g.id]);
+        }
+      }
+      if (credit?.sourceInvoiceId) keys.push(['k:invoices', 'i:' + credit.sourceInvoiceId]);
       for (const app of state.platform?.creditApplications || []) {
-        if (app.creditId === cid) keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
+        if (app.creditId === cid) {
+          keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
+          if (app.paymentId) keys.push(['k:payments', 'i:' + app.paymentId]);
+        }
       }
     }
     if (iid) {
       keys.push(['k:invoices', 'i:' + iid]);
       for (const a of state.allocations || []) if (a.invoiceId === iid) keys.push(['k:allocations', 'i:' + a.id]);
       for (const app of state.platform?.creditApplications || []) {
-        if (app.invoiceId === iid) keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
+        if (app.invoiceId === iid) {
+          keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
+          if (app.paymentId) keys.push(['k:payments', 'i:' + app.paymentId]);
+        }
       }
     }
     return keys;
@@ -3777,7 +3803,7 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   return [];
 }
 /** Shipment forms inspect contract and physical sources as well as the row they write. */
-function shipmentReadKeys(state:MistState,command:MistCommand|undefined):string[][]{
+export function shipmentReadKeys(state:MistState,command:MistCommand|undefined):string[][]{
   if(command?.type==='fulfillment.shipments.sourceTerms')return[['k:orders','i:'+command.payload.orderId],['k:fulfillment','k:shippingTerms','i:'+command.payload.orderId]];
   if(command?.type==='fulfillment.procurement.sendWarehouse'){
     const purchase=state.fulfillment.purchases.find(row=>row.id===command.payload.id);
@@ -3790,40 +3816,52 @@ function shipmentReadKeys(state:MistState,command:MistCommand|undefined):string[
       ...(lineId?[['k:orderLines','i:'+lineId]]:[]),
       ...(state.fulfillment.receipts||[]).filter(r=>r.purchaseId===command.payload.id).map(r=>['k:fulfillment','k:receipts','i:'+r.id]),
       ...(state.payables?.settlements||[]).filter(s=>s.purchaseId===command.payload.id).map(s=>['k:payables','k:settlements','i:'+s.id]),
+      ...[...branchIds].map(id=>['k:productions','i:'+id]),
       ...[...branchIds].map(id=>['k:fulfillment','k:productionFacts','i:'+id]),
       ...(lineId?state.fulfillment.shipments.filter(row=>row.lines.some(line=>line.lineId===lineId)).map(row=>['k:fulfillment','k:shipments','i:'+row.id]):[]),
     ];
   }
   if(command?.type!=='fulfillment.shipments.save')return[];
-  const lines=command.payload.lines,orderIds=new Set(lines.map(line=>line.orderId)),lineIds=new Set(lines.map(line=>line.lineId));
-  const branchIds=new Set([...lines.flatMap(line=>line.productionId?[line.productionId]:[]),...state.productions.filter(branch=>lineIds.has(branch.lineId)).map(branch=>branch.id)]);
+  if(!Array.isArray(command.payload?.lines))return[];
+  const lines=command.payload.lines.filter((line): line is typeof command.payload.lines[number] => Boolean(line && typeof line === 'object' && !Array.isArray(line)));
+  const sid=command.payload.id;
+  const oldShipment=sid?(state.fulfillment.shipments||[]).find(row=>row.id===sid):undefined;
+  const allLines=[...lines,...(oldShipment?.lines||[])];
+  const orderIds=new Set(allLines.map(line=>line.orderId).filter((v): v is string => typeof v === 'string' && Boolean(v)));
+  const lineIds=new Set(allLines.map(line=>line.lineId).filter((v): v is string => typeof v === 'string' && Boolean(v)));
+  const sameOrderLineIds=new Set([...lineIds,...(state.orderLines||[]).filter(line=>orderIds.has(line.orderId)).map(line=>line.id)]);
+  const branchIds=new Set([...allLines.flatMap(line=>line.productionId?[line.productionId]:[]),...state.productions.filter(branch=>sameOrderLineIds.has(branch.lineId)).map(branch=>branch.id)]);
   const purchaseIds=new Set([
     ...state.productions.filter(branch=>branchIds.has(branch.id)&&branch.sourcePurchaseId).map(branch=>branch.sourcePurchaseId!),
-    ...(state.fulfillment.purchases||[]).filter(po=>orderIds.has(po.orderId)||lineIds.has(po.lineId)).map(po=>po.id),
+    ...(state.fulfillment.purchases||[]).filter(po=>orderIds.has(po.orderId)||sameOrderLineIds.has(po.lineId)).map(po=>po.id),
   ]);
-  const stockIds=new Set(lines.flatMap(line=>(line.sources||[]).flatMap(src=>src.kind==='warehouse'?[src.stockId]:[])));
-  const sid=command.payload.id;
+  const stockIds=new Set(allLines.flatMap(line=>Array.isArray(line.sources)?line.sources.flatMap(src=>src&&typeof src==='object'&&src.kind==='warehouse'&&typeof src.stockId==='string'?[src.stockId]:[]):[]));
+  const explicitPlanIds=new Set([
+    ...(typeof command.payload.shippingPlanId==='string'&&command.payload.shippingPlanId?[command.payload.shippingPlanId]:[]),
+    ...(oldShipment?.shippingPlanId?[oldShipment.shippingPlanId]:[]),
+  ]);
   const qcTasks=(state.fulfillment.qcTasks||[]).filter(qt=>{
     const src=qt.source as Record<string,any>|undefined;
-    return !!src&&((src.orderId&&orderIds.has(src.orderId))||(src.lineId&&lineIds.has(src.lineId))||(src.productionId&&branchIds.has(src.productionId))||(src.purchaseId&&purchaseIds.has(src.purchaseId)));
+    return !!src&&((src.orderId&&orderIds.has(src.orderId))||(src.lineId&&sameOrderLineIds.has(src.lineId))||(src.productionId&&branchIds.has(src.productionId))||(src.purchaseId&&purchaseIds.has(src.purchaseId)));
   });
   const qcTaskIds=new Set(qcTasks.map(qt=>qt.id));
   return[
-    ...[...orderIds].map(id=>['k:orders','i:'+id]),...[...lineIds].map(id=>['k:orderLines','i:'+id]),...[...branchIds].map(id=>['k:productions','i:'+id]),
+    ...[...orderIds].map(id=>['k:orders','i:'+id]),...[...sameOrderLineIds].map(id=>['k:orderLines','i:'+id]),...[...branchIds].map(id=>['k:productions','i:'+id]),
     ...[...purchaseIds].map(id=>['k:fulfillment','k:purchases','i:'+id]),...[...stockIds].map(id=>['k:fulfillment','k:stock','i:'+id]),
     ...(state.fulfillment.receipts||[]).filter(r=>purchaseIds.has(r.purchaseId)).map(r=>['k:fulfillment','k:receipts','i:'+r.id]),
     ...qcTasks.map(qt=>['k:fulfillment','k:qcTasks','i:'+qt.id]),
     ...(state.fulfillment.qcReports||[]).filter(qr=>qcTaskIds.has(qr.taskId)).map(qr=>['k:fulfillment','k:qcReports','i:'+qr.id]),
     ['k:platform','k:risks'],
-    ...(stockIds.size?(state.fulfillment.stockMovements||[]).filter(mv=>stockIds.has(mv.stockId)).map(mv=>['k:fulfillment','k:stockMovements','i:'+mv.id]):[]),
+    ...(stockIds.size||sid?(state.fulfillment.stockMovements||[]).filter(mv=>stockIds.has(mv.stockId)||(Boolean(sid)&&mv.shipmentLink?.shipmentId===sid)).map(mv=>['k:fulfillment','k:stockMovements','i:'+mv.id]):[]),
     ...[...branchIds].map(id=>['k:fulfillment','k:productionFacts','i:'+id]),
     ...[...orderIds].map(id=>['k:fulfillment','k:shippingTerms','i:'+id]),
-    ...(state.invoices||[]).filter(inv=>orderIds.has(inv.orderId)).map(inv=>['k:invoices','i:'+inv.id]),
-    ...(state.fulfillment.shippingPlans||[]).filter(sp=>sp.lines.some(line=>lineIds.has(line.lineId))).map(sp=>['k:fulfillment','k:shippingPlans','i:'+sp.id]),
+    ...(state.invoices||[]).filter(inv=>orderIds.has(inv.orderId)||(Boolean(sid)&&inv.domesticShipmentId===sid)).map(inv=>['k:invoices','i:'+inv.id]),
+    ...[...explicitPlanIds].map(id=>['k:fulfillment','k:shippingPlans','i:'+id]),
+    ...(state.fulfillment.shippingPlans||[]).filter(sp=>sp.lines.some(line=>sameOrderLineIds.has(line.lineId))).map(sp=>['k:fulfillment','k:shippingPlans','i:'+sp.id]),
     ...(sid?(state.fulfillment.packing||[]).filter(pk=>pk.shipmentId===sid).map(pk=>['k:fulfillment','k:packing','i:'+pk.id]):[]),
     ...(sid?(state.fulfillment.documents||[]).filter(d=>d.shipmentId===sid).map(d=>['k:fulfillment','k:documents','i:'+d.id]):[]),
     ...(sid?(state.fulfillment.customs||[]).filter(c=>c.shipmentId===sid).map(c=>['k:fulfillment','k:customs','i:'+c.id]):[]),
-    ...state.fulfillment.shipments.filter(row=>row.id===sid||row.lines.some(line=>lineIds.has(line.lineId))).map(row=>['k:fulfillment','k:shipments','i:'+row.id]),
+    ...state.fulfillment.shipments.filter(row=>row.id===sid||row.lines.some(line=>sameOrderLineIds.has(line.lineId)||orderIds.has(line.orderId))).map(row=>['k:fulfillment','k:shipments','i:'+row.id]),
   ];
 }
 /** A report's write set cannot prove that its inspected physical source stayed unchanged. */
@@ -6607,7 +6645,7 @@ export class MistRepository {
         // 版本落后时只在能证明安全时把本命令重新应用到最新状态；否则照旧明确拒绝。
         const concurrent = row.revision === input.expectedRevision ? undefined : await this.concurrentChanges(db, workspaceId, row.revision, input.expectedRevision, upload ? 'files.add' : input.command?.type);
         const isProposalCreate = input.command?.type === 'agent.proposal.create';
-        const effectiveCommand = isProposalCreate ? input.command.payload?.command : input.command;
+        let effectiveCommand = isProposalCreate ? input.command.payload?.command : input.command;
         // Resolve the actual target before field authority, so a guessed private amount cannot become an existence oracle.
         if (companyRow(row) && ['market.customer.update','customer.update'].includes(effectiveCommand?.type)) {
           const customer = row.state.customers.find(item => item.id === effectiveCommand.payload?.id);
@@ -6793,6 +6831,7 @@ export class MistRepository {
             }
           }
         }
+        const crmPreservedHiddenRefs = new Set<string>();
         if (effectiveCommand?.type === 'crm.followUp.save') {
           const link = effectiveCommand.payload?.link;
           if (link && typeof link === 'object' && typeof link.kind === 'string' && typeof link.id === 'string' && link.id.trim()) {
@@ -6806,22 +6845,72 @@ export class MistRepository {
           }
         } else if (effectiveCommand?.type === 'crm.opportunity.save') {
           const inp = effectiveCommand.payload?.input;
-          const orderIds = Array.isArray(inp?.orderIds) ? inp.orderIds : [];
-          const quotationIds = Array.isArray(inp?.quotationIds) ? inp.quotationIds : [];
-          const devIds = Array.isArray(inp?.devIds) ? inp.devIds : [];
-          if (orderIds.length || quotationIds.length || devIds.length) {
+          const existingOpp = typeof effectiveCommand.payload?.id === 'string' && effectiveCommand.payload.id
+            ? (row.state.crm?.opportunities || []).find(o => o.id === effectiveCommand.payload.id)
+            : undefined;
+          const hasOrderIds = Array.isArray(inp?.orderIds);
+          const hasQuotationIds = Array.isArray(inp?.quotationIds);
+          const hasDevIds = Array.isArray(inp?.devIds);
+          if (existingOpp || (hasOrderIds && inp.orderIds.length) || (hasQuotationIds && inp.quotationIds.length) || (hasDevIds && inp.devIds.length)) {
             const visible = readView().state;
-            for (const rawId of orderIds) {
-              const id = String(rawId);
-              if (!visible.orders.some(o => o.id === id)) fail('NOT_FOUND', '关联的订单不存在或当前账号无权访问', 404);
+            const oppInScope = !existingOpp || !earlyScope || Boolean(scopedVisibility(row.state, earlyScope, false).get('crm.opportunities')?.has(existingOpp.id));
+            const visibleOrderIds = new Set(visible.orders.map(o => o.id));
+            const visibleQuoteIds = new Set(visible.market.quotations.map(q => q.id));
+            const visibleDevIds = new Set(visible.devs.map(d => d.id));
+            const oldOrderIds = oppInScope ? (existingOpp?.orderIds || []) : [];
+            const oldQuoteIds = oppInScope ? (existingOpp?.quotationIds || []) : [];
+            const oldDevIds = oppInScope ? (existingOpp?.devIds || []) : [];
+            if (hasOrderIds) {
+              for (const rawId of inp.orderIds) {
+                const id = String(rawId);
+                if (!visibleOrderIds.has(id)) fail('NOT_FOUND', '关联的订单不存在或当前账号无权访问', 404);
+              }
             }
-            for (const rawId of quotationIds) {
-              const id = String(rawId);
-              if (!visible.market.quotations.some(q => q.id === id)) fail('NOT_FOUND', '关联的报价不存在或当前账号无权访问', 404);
+            if (hasQuotationIds) {
+              for (const rawId of inp.quotationIds) {
+                const id = String(rawId);
+                if (!visibleQuoteIds.has(id)) fail('NOT_FOUND', '关联的报价不存在或当前账号无权访问', 404);
+              }
             }
-            for (const rawId of devIds) {
-              const id = String(rawId);
-              if (!visible.devs.some(d => d.id === id)) fail('NOT_FOUND', '关联的开发案不存在或当前账号无权访问', 404);
+            if (hasDevIds) {
+              for (const rawId of inp.devIds) {
+                const id = String(rawId);
+                if (!visibleDevIds.has(id)) fail('NOT_FOUND', '关联的开发案不存在或当前账号无权访问', 404);
+              }
+            }
+            // 仅在真正执行 crm.opportunity.save（非创建待审批提议）且目标商机在当前账号可写范围内时，由后端可信层合并保留调用方不可见的已有旧关联，并豁免 scopedReferenceViolation；
+            // agent.proposal.create 绝不将服务端隐藏 ID 回填进持久化提议 payload，避免无权角色读取提议时泄露隐藏 ID。
+            if (!isProposalCreate && oppInScope && existingOpp && inp && typeof inp === 'object') {
+              const mergeHidden = (submitted: unknown[] | undefined, oldList: string[], visibleSet: Set<string>, canRead: boolean): string[] | undefined => {
+                if (submitted === undefined) return undefined;
+                const preservedHidden = oldList.filter(id => !canRead || !visibleSet.has(id));
+                if (!preservedHidden.length) return undefined;
+                for (const id of preservedHidden) crmPreservedHiddenRefs.add(id);
+                const submittedStrings = submitted.map(id => String(id));
+                const merged = [...new Set([...preservedHidden, ...submittedStrings])];
+                if (merged.length === submittedStrings.length && merged.every((v, idx) => v === submittedStrings[idx])) return undefined;
+                return merged;
+              };
+              const nextOrderIds = hasOrderIds ? mergeHidden(inp.orderIds, oldOrderIds, visibleOrderIds, hasScope(actor, 'orders:read')) : undefined;
+              const nextQuoteIds = hasQuotationIds ? mergeHidden(inp.quotationIds, oldQuoteIds, visibleQuoteIds, hasScope(actor, 'quotations:read')) : undefined;
+              const nextDevIds = hasDevIds ? mergeHidden(inp.devIds, oldDevIds, visibleDevIds, hasScope(actor, 'products:read')) : undefined;
+              if (nextOrderIds !== undefined || nextQuoteIds !== undefined || nextDevIds !== undefined) {
+                effectiveCommand = {
+                  ...effectiveCommand,
+                  payload: {
+                    ...effectiveCommand.payload,
+                    input: {
+                      ...inp,
+                      ...(nextOrderIds !== undefined ? { orderIds: nextOrderIds } : {}),
+                      ...(nextQuoteIds !== undefined ? { quotationIds: nextQuoteIds } : {}),
+                      ...(nextDevIds !== undefined ? { devIds: nextDevIds } : {}),
+                    },
+                  },
+                };
+                if (input.command) {
+                  input = { ...input, command: effectiveCommand };
+                }
+              }
             }
           }
         }
@@ -6967,7 +7056,7 @@ export class MistRepository {
         const incoming=confirming?Object.values(fabricAccess||{}).flatMap(a=>a.deliveries).find(d=>d.id===confirming.id&&d.kind===confirming.kind):undefined;
         let assignedMainReview: MistReviewTask | undefined;
         let escalateResolution: { task: MistReviewTask; reviewerIds: string[]; higherIds: string[]; promotedPrimary: boolean } | undefined;
-        const crossRefs=new Set([...(crossTarget?[crossTarget]:[]),...(crossDirectTarget?[crossDirectTarget]:[]),...(fabricCandidate?[fabricCandidate.fabricOrderId,fabricCandidate.fabricLineId]:[]),...(incoming?[incoming.id]:[])]);
+        const crossRefs=new Set([...(crossTarget?[crossTarget]:[]),...(crossDirectTarget?[crossDirectTarget]:[]),...(fabricCandidate?[fabricCandidate.fabricOrderId,fabricCandidate.fabricLineId]:[]),...(incoming?[incoming.id]:[]),...crmPreservedHiddenRefs]);
         if (earlyScope && !scopeManagement && scopedReferenceViolation(row.state, earlyScope, input.command?.payload, ['market.quotation.save','order.create','order.governance.saveDraft'].includes(effectiveCommand?.type),crossRefs)) fail('NOT_FOUND', '来源记录不存在或不在当前账号的业务范围内', 404);
         const sampleCommand=effectiveCommand;
         if((sampleCommand?.type==='fulfillment.samples.create'||sampleCommand?.type==='fulfillment.samples.edit')&&sampleCommand.payload?.manualLinks){
@@ -7798,6 +7887,7 @@ export class MistRepository {
     return this.transact(async db => {
       const { row, actor } = await this.own(db, prior, workspaceId, 'pricing:read');
       const canViewCost = canReadFabricCost(actor);
+      const canViewSuppliers = hasScope(actor, 'suppliers:read');
       const rawInput = body?.input as FabricCostCalcInput | undefined;
       if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
         fail('INVALID_INPUT', '核价计算输入格式无效', 400);
@@ -7814,17 +7904,19 @@ export class MistRepository {
         if (Array.isArray(rawInput.compositions) && rawInput.compositions.some((c: any) => c && typeof c === 'object' && c.overridePricePerKg !== undefined)) {
           fail('FORBIDDEN', '当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）', 403);
         }
+      } else if (!canViewSuppliers && selector.supplierId) {
+        fail('FORBIDDEN', '当前账号无权按供应商档案筛选核价标准（需供应商查看权限）', 403);
       }
       const standards = row.state.platform?.fabricCostStandards ?? [];
       const materials = row.state.platform?.fabricCostMaterials ?? [];
       try {
         const standard = selectActiveFabricCostStandard(standards, selector, { redactSensitiveNames: !canViewCost });
         const result = calculateFabricCost(standard, materials, rawInput, { redactSensitiveNames: !canViewCost });
-        const canSeeSupplierQuote = body?.preserveCallerQuoteComparison === true || hasScope(actor, 'suppliers:read');
+        const canSeeSupplierQuote = body?.preserveCallerQuoteComparison === true || canViewSuppliers;
         return {
           revision: row.revision,
           standard: canViewCost
-            ? { id: standard.id, supplierId: standard.supplierId, supplierName: standard.supplierName, version: standard.version, effectiveFrom: standard.effectiveFrom }
+            ? { id: standard.id, ...(canViewSuppliers && standard.supplierId ? { supplierId: standard.supplierId } : {}), supplierName: standard.supplierName, version: standard.version, effectiveFrom: standard.effectiveFrom }
             : { id: standard.id, version: standard.version, effectiveFrom: standard.effectiveFrom },
           result: canViewCost ? result : maskFabricCostCalcResult(result, { includeQuoteComparison: canSeeSupplierQuote }),
         };

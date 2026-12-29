@@ -89,7 +89,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
   "type": "crm.opportunity.save",
   "payload": "{ id?: string; input: CrmOpportunityInput }",
   "types": {
-   "CrmOpportunityInput": "{ customerId: string; title: string; domain: 'garment' | 'fabric'; amount: string; currency: string; expectedDate: string; ownerId: string; note: string; devIds: string[]; quotationIds: string[]; orderIds: string[] }"
+   "CrmOpportunityInput": "{ customerId: string; title: string; domain: 'garment' | 'fabric'; amount: string; currency: string; expectedDate: string; ownerId: string; note: string; devIds?: string[]; quotationIds?: string[]; orderIds?: string[] }"
   },
   "source": "server/src/shared/mistCrm.ts"
  },

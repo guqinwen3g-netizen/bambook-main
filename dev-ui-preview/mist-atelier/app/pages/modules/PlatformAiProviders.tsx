@@ -63,6 +63,19 @@ const message = (e: unknown, fallback = '请求未完成，请重试') => {
 };
 
 const PROVIDER_REQUEST_TIMEOUT_MS = 30_000;
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      v => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      e => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
+}
 async function call(path: string, init: RequestInit = {}) {
   const controller = new AbortController();
   const callerSignal = init.signal;
@@ -73,16 +86,17 @@ async function call(path: string, init: RequestInit = {}) {
   }
   const timer = setTimeout(() => controller.abort(), PROVIDER_REQUEST_TIMEOUT_MS);
   let res: Response;
+  let body: any;
   try {
     res = await fetch(path, { ...init, signal: controller.signal, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, credentials: 'include' });
+    if (res.status === 401 && !callerSignal?.aborted) requestMistAuthRecheck();
+    body = await raceAbort(res.json().catch(() => null), controller.signal);
   } catch (e) {
     throw new Error(message(e, '无法连接到服务器，请检查网络后重试'));
   } finally {
     clearTimeout(timer);
     callerSignal?.removeEventListener('abort', onAbort);
   }
-  const body = await res.json().catch(() => null);
-  if (res.status === 401 && !callerSignal?.aborted) requestMistAuthRecheck();
   if (!res.ok) throw new Error(sanitizeProviderError(String(body?.error?.message ?? body?.message ?? ''), '平台 AI 配置请求未完成'));
   if (!body) throw new Error('平台 AI 配置没有返回可核对的结果');
   return body;

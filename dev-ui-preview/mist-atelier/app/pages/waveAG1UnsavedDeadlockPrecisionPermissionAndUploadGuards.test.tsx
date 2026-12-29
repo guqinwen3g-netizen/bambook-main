@@ -112,6 +112,7 @@ afterEach(async () => {
 
 describe('Wave AG1 unsaved-deadlock, permission-edge, float-precision, view-gate & upload guards', () => {
   it('AG1-01: OrderTerminationButton releases useUnsavedGuard when order becomes ineligible while dirty', async () => {
+    env.permissions.add('orders:write');
     const state = env.state!;
     const baseOrder = {
       ...state.orders[0],

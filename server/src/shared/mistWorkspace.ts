@@ -1622,16 +1622,17 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'fabric.confirm': {
       const f=find(state.fabrics,p.id,'寻样任务');if(f.cancelled||f.confirmed)throw new MistCommandError('PRECONDITION','寻样已结案或已取消');if(!f.answer&&!f.candidates?.length)throw new MistCommandError('PRECONDITION','尚无可确认答复');
       if(p.approved&&(f.candidates?.length||p.candidateId)&&!f.candidates?.some(c=>c.id===p.candidateId))throw new MistCommandError('VALIDATION','请选择确认采用的候选面料');
+      const canSeeSuppliers = !context.can || context.can('suppliers:read');
       const selectedCandidate=p.approved&&p.candidateId?f.candidates?.find(c=>c.id===p.candidateId):undefined;
       if(selectedCandidate){
         const sup=state.market.suppliers.find(s=>s.id===selectedCandidate.supplierId);
-        if(!sup)throw new MistCommandError('PRECONDITION',`所选候选供应商「${selectedCandidate.supplier}」已不存在`);
+        if(!sup)throw new MistCommandError('PRECONDITION',canSeeSuppliers?`所选候选供应商「${selectedCandidate.supplier}」已不存在`:'所选候选供应商已不存在');
         const supBlocked=supplierUnavailableReason(sup,supplierBusinessDay(context.now))||relationHoldReason(state,{supplierId:sup.id});
-        if(supBlocked)throw new MistCommandError('PRECONDITION',`所选候选供应商「${sup.name}」不可用（${supBlocked}）`);
+        if(supBlocked)throw new MistCommandError('PRECONDITION',canSeeSuppliers?`所选候选供应商「${sup.name}」不可用（${supBlocked}）`:`所选候选供应商不可用（${supBlocked}）`);
       }
       f.confirmed=!!p.approved;if(p.approved&&p.candidateId)f.chosenCandidateId=p.candidateId;f.state=p.approved?'已结案':'待补充';f.tone=p.approved?'ok':'warn';f.sub=text(p.note,'确认意见',!p.approved);
       const chosen=f.candidates?.find(c=>c.id===f.chosenCandidateId);
-      event(state,context,'fabric',f.id,p.approved?'确认寻样答复'+(chosen?`：采用 ${chosen.supplier} ${chosen.article}`:''):'退回补充寻样');result={id:f.id};break;
+      event(state,context,'fabric',f.id,p.approved?'确认寻样答复'+(chosen?(canSeeSuppliers?`：采用 ${chosen.supplier} ${chosen.article}`:`：采用 ${chosen.article}`):''):'退回补充寻样');result={id:f.id};break;
     }
     case 'fabric.update': {
       // ord9：未结案的寻样可改需求、日期与负责人。
@@ -1761,7 +1762,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const existingReceipts=state.receipts.slice();
       const confirmedEmptyRefDup=p.confirmDuplicateEmptyRef===true;
       const pendingToAdd: Array<{ date: string; payer: string; amount: number; currency: string; ref: string }> = [];
-      for(const row of p.receipts){const amount=positive(row.amount,'到账金额');mistMoneyMinor(amount);const value={date:date(row.date),payer:text(row.payer,'付款方'),amount,currency:text(row.currency,'币种',true,3).toUpperCase(),ref:text(row.ref,'附言',false)};if(!/^[A-Z]{3}$/.test(value.currency))throw new MistCommandError('VALIDATION','币种无效');
+      for(const row of p.receipts){if(!row||typeof row!=='object'||Array.isArray(row))throw new MistCommandError('VALIDATION','到账流水明细格式无效');const amount=positive(row.amount,'到账金额');mistMoneyMinor(amount);const value={date:date(row.date),payer:text(row.payer,'付款方'),amount,currency:text(row.currency,'币种',true,3).toUpperCase(),ref:text(row.ref,'附言',false)};if(!/^[A-Z]{3}$/.test(value.currency))throw new MistCommandError('VALIDATION','币种无效');
         if(value.date>platformBusinessDate(context.now))throw new MistCommandError('VALIDATION',`到账日期 ${value.date} 晚于今天，请核对银行流水`);
         if(into)assertAccountUsable(into,value.currency,value.date);
         const matchesExisting=(r:MistReceipt)=>r.date===value.date&&r.payer===value.payer&&r.amount===value.amount&&r.currency===value.currency&&(!into||!r.accountId||r.accountId===into.id);
@@ -1781,6 +1782,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'finance.acceptSuggestions': {
       const many=command.type==='finance.reconcile'&&Array.isArray(p.lines);
       if(many&&(!p.lines.length||p.lines.length>50))throw new MistCommandError('VALIDATION','一次最多核销 50 张发票');
+      if(many&&p.lines.some((l:unknown)=>!l||typeof l!=='object'||Array.isArray(l)))throw new MistCommandError('VALIDATION','核销明细格式无效');
       if(many&&new Set(p.lines.map((l:{invoiceId:string})=>l.invoiceId)).size!==p.lines.length)throw new MistCommandError('VALIDATION','同一张发票只能列一次');
       type ReconcilePair={receiptId:string;invoiceId:string|undefined;amount:number|undefined;rate:string|undefined;payerBasis:string|undefined};
       const pairs:ReconcilePair[]=command.type==='finance.reconcile'?(many?p.lines.map((l:{invoiceId:string;amount:number;rate?:string})=>({receiptId:p.receiptId,invoiceId:l.invoiceId,amount:l.amount,rate:l.rate??p.rate,payerBasis:p.payerBasis})):[{receiptId:p.receiptId,invoiceId:p.invoiceId,amount:p.amount,rate:p.rate,payerBasis:p.payerBasis}]):strings(p.receiptIds,'到账流水').map(id=>({receiptId:id,invoiceId:state.receipts.find(r=>r.id===id)?.suggest,amount:undefined,rate:undefined,payerBasis:undefined}));

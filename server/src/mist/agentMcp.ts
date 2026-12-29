@@ -1028,6 +1028,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       const standards = workspace.state.platform?.fabricCostStandards ?? [];
       const materials = workspace.state.platform?.fabricCostMaterials ?? [];
       const canViewCost = canReadFabricCost(current);
+      const canViewSuppliers = hasScope(current, 'suppliers:read');
       if (!canViewCost) {
         if (selector.supplierId || selector.supplierName) {
           throw new MistApiError('FORBIDDEN', '当前账号无权按供应商筛选核价标准（需核价成本查看权限）', 403);
@@ -1038,6 +1039,8 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         if (hasOverridePrice) {
           throw new MistApiError('FORBIDDEN', '当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）', 403);
         }
+      } else if (!canViewSuppliers && selector.supplierId) {
+        throw new MistApiError('FORBIDDEN', '当前账号无权按供应商档案筛选核价标准（需供应商查看权限）', 403);
       }
       try {
         const standard = selectActiveFabricCostStandard(standards, selector, { redactSensitiveNames: !canViewCost });
@@ -1047,7 +1050,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
           standard: canViewCost
             ? {
                 id: standard.id,
-                supplierId: standard.supplierId,
+                ...(canViewSuppliers && standard.supplierId ? { supplierId: standard.supplierId } : {}),
                 supplierName: standard.supplierName,
                 version: standard.version,
                 effectiveFrom: standard.effectiveFrom,

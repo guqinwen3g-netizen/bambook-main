@@ -16,7 +16,7 @@ export async function readCompanyDefaults(db: Pick<Prisma.TransactionClient, 'sy
   const value = row?.value as { plan?: string; seatLimit?: number | null } | null;
   return { plan: value?.plan || COMPANY_DEFAULTS.plan, seatLimit: value?.seatLimit ?? null, version: row?.version ?? 0 };
 }
-async function isActivePlatformAdminInTx(tx: Prisma.TransactionClient, userId: string): Promise<boolean> {
+export async function isActivePlatformAdminInTx(tx: Prisma.TransactionClient, userId: string): Promise<boolean> {
   if (typeof tx.userAccount?.findUnique !== 'function') return true;
   const row = await tx.userAccount.findUnique({
     where: { id: userId },
@@ -53,7 +53,10 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
         res.status(400).json({ ok: false, message: '请填写服务方案、有效席位上限和配置版本。' }); return;
       }
       const result = await db.$transaction(async tx => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 1)`;
+        if (typeof (tx as any).$executeRaw === 'function') {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 1)`;
+        }
         if (!await isActivePlatformAdminInTx(tx, actor.userId)) return 'forbidden' as const;
         const before = await readCompanyDefaults(tx);
         if (before.version !== version) return null;

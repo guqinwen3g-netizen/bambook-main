@@ -845,7 +845,9 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     const before = structuredClone(state.agentProposals);
 
     const masked = projectState(state, actor(['procurement:read', 'qc:read'], 'qc-reader'), empty, 'owner').state.agentProposals!;
-    expect(masked[0].command.payload).toEqual({ id: 'rfq-1', supplierId: 'sup-1', currency: 'CNY', note: '报价 已隐藏' });
+    expect(masked[0].command.payload).toEqual({ id: 'rfq-1', currency: 'CNY', note: '报价 已隐藏' });
+    const maskedWithSup = projectState(state, actor(['procurement:read', 'qc:read', 'suppliers:read'], 'qc-reader'), empty, 'owner').state.agentProposals!;
+    expect(maskedWithSup[0].command.payload).toEqual({ id: 'rfq-1', supplierId: 'sup-1', currency: 'CNY', note: '报价 已隐藏' });
     expect(masked[0].summary).toEqual(['登记询价报价 已隐藏']);
     expect(masked[1].command.payload).toEqual({ supplierId: 'sup-1', lines: [{ sku: 'A' }], note: '已隐藏' });
     expect(masked[1].summary).toEqual(['保存采购单 已隐藏']);
