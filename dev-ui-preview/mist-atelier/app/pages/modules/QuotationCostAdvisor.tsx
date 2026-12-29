@@ -388,7 +388,7 @@ async function request(url: string, init: RequestInit) {
       ...((init.headers as Record<string, string>) || {}),
     },
   });
-  if (r.status === 401) requestMistAuthRecheck();
+  if (r.status === 401 && !init.signal?.aborted) requestMistAuthRecheck();
   const b = await r.json().catch(() => null);
   if (!r.ok) throw Error(b?.error?.message || "AI 请求未完成；未修改报价");
   if (!b) throw Error("AI 未返回可核对回执");

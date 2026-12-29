@@ -41,7 +41,7 @@ export function useMailReceiving(accounts: EmailAccount[]) {
       if (plan && result.items.some((item: MailReceivingView) => item.accountId === plan.accountId && item.lastChangeId === plan.requestId)) { setPending(null); setError(''); }
       return result;
     } catch (failure) {
-      if (Number((failure as { status?: unknown })?.status) === 401) requestMistAuthRecheck();
+      if (Number((failure as { status?: unknown })?.status) === 401 && mounted.current && live.current === scope && !abort.signal.aborted) requestMistAuthRecheck();
       if (mounted.current && live.current === scope && serial === reads.current && !abort.signal.aborted) { readFailure.current = true; setError(failure instanceof Error ? failure.message : '收件状态读取失败'); }
       return null;
     }
@@ -72,7 +72,7 @@ export function useMailReceiving(accounts: EmailAccount[]) {
       return true;
     } catch (failure) {
       const status = Number((failure as { status?: unknown })?.status);
-      if (status === 401) requestMistAuthRecheck();
+      if (status === 401 && mounted.current && live.current === scope && !abort.signal.aborted) requestMistAuthRecheck();
       if (mounted.current && live.current === scope && serial === writes.current && !abort.signal.aborted) {
         const known = status >= 400 && status < 500 && status !== 408 && status !== 429;
         if (known) setPending(null);
@@ -92,7 +92,7 @@ export function useMailReceiving(accounts: EmailAccount[]) {
     try {
       fresh = await fetchReceiving(abort.signal);
     } catch (failure) {
-      if (Number((failure as { status?: unknown })?.status) === 401) requestMistAuthRecheck();
+      if (Number((failure as { status?: unknown })?.status) === 401 && mounted.current && live.current === scope && !abort.signal.aborted) requestMistAuthRecheck();
       return false;
     } finally {
       if (ensureAbort.current === abort) ensureAbort.current = null;

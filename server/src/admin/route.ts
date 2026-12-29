@@ -1708,25 +1708,50 @@ export function createAdminRouter(options: AdminRouterOptions) {
       const current = typeof tx.userAccount?.findUnique === 'function'
         ? await tx.userAccount.findUnique({ where: { id } })
         : target;
-      if (current?.status !== 'pending') {
+      if (!current) {
+        throw new RoleWriteRejectedError('用户不存在。', 404, 'NOT_FOUND');
+      }
+      await assertNotSuperAdminTargetInTx(tx, req, id, current);
+      if (current.status !== 'pending') {
         throw Object.assign(new Error('该用户不在待审批状态。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
       }
-      const updated = await tx.userAccount.updateMany({
-        where: { id, status: 'pending' },
-        data: {
-          status: 'rejected',
-          metadata: {
-            ...(current.metadata as any || {}),
-            rejectedAt: new Date().toISOString(),
-            rejectReason: normalizedReason,
-          },
-        },
-      });
-      if (updated.count === 0) {
-        throw Object.assign(new Error('该用户不在待审批状态。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
-      }
+      let hasOtherCompanyMemberships = false;
       if (rejectingCompanyId) {
-        await tx.companyMember.updateMany({ where: { companyId: rejectingCompanyId, userId: id, status: 'pending' }, data: { status: 'left' } });
+        if (typeof tx.companyMember?.findUnique === 'function') {
+          const memberRow = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: rejectingCompanyId, userId: id } } });
+          if (!memberRow || memberRow.status !== 'pending') {
+            throw new RoleWriteRejectedError('该用户在本公司不在待审批状态。', 409, 'INVALID_STATUS');
+          }
+        }
+        if (typeof tx.companyMember?.findMany === 'function') {
+          const otherLinks = await tx.companyMember.findMany({
+            where: { userId: id, companyId: { not: rejectingCompanyId }, status: { in: ['active', 'pending', 'suspended'] } },
+            select: { companyId: true },
+          });
+          hasOtherCompanyMemberships = Array.isArray(otherLinks) && otherLinks.some((row: any) => row?.companyId && row.companyId !== rejectingCompanyId);
+        }
+      }
+      if (!hasOtherCompanyMemberships) {
+        const updated = await tx.userAccount.updateMany({
+          where: { id, status: 'pending' },
+          data: {
+            status: 'rejected',
+            metadata: {
+              ...(current.metadata as any || {}),
+              rejectedAt: new Date().toISOString(),
+              rejectReason: normalizedReason,
+            },
+          },
+        });
+        if (updated && typeof updated.count === 'number' && updated.count === 0) {
+          throw Object.assign(new Error('该用户不在待审批状态。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
+        }
+      }
+      if (rejectingCompanyId && typeof tx.companyMember?.updateMany === 'function') {
+        const memUpdated = await tx.companyMember.updateMany({ where: { companyId: rejectingCompanyId, userId: id, status: 'pending' }, data: { status: 'left' } });
+        if (memUpdated && typeof memUpdated.count === 'number' && memUpdated.count === 0) {
+          throw new RoleWriteRejectedError('该用户在本公司不在待审批状态。', 409, 'INVALID_STATUS');
+        }
       }
       await createAdminAuditLog(tx, req, {
         action: 'reject_register',
@@ -1736,11 +1761,20 @@ export function createAdminRouter(options: AdminRouterOptions) {
         detail: { reason: normalizedReason },
       });
     };
-    if (typeof options.prisma.$transaction === 'function') {
-      await options.prisma.$transaction(runReject);
-    } else {
-      await runReject(options.prisma);
+    try {
+      if (typeof options.prisma.$transaction === 'function') {
+        await options.prisma.$transaction(runReject);
+      } else {
+        await runReject(options.prisma);
+      }
+    } catch (e: any) {
+      if (e instanceof RoleWriteRejectedError) {
+        const safe = safeRouteError(e, { fallbackCode: 'INTERNAL_ERROR' });
+        return res.status(safe.status).json({ ok: false, error: safe.code, message: safe.message });
+      }
+      throw e;
     }
+    invalidateAccountStatusCache(id);
 
     res.json({ ok: true });
   }));

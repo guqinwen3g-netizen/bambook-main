@@ -78,7 +78,43 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
     if (Array.isArray(leftArr) && Array.isArray(rightArr)) {
       const left = keyedById(leftArr, path), right = keyedById(rightArr, path);
       if (left && right) {
+        const pathKey = path.join('/');
         const trackBankAccountLedger = path.length === 1 && (path[0] === 'k:receipts' || path[0] === 'k:payments');
+        const trackFxLedger = pathKey === 'k:fxRecords';
+        const trackFundingAssignments = pathKey === 'k:orderFunding/k:assignments';
+        const trackPayableSubLedger = path.length === 2 && path[0] === 'k:payables' && (
+          path[1] === 'k:requests' || path[1] === 'k:plans' || path[1] === 'k:payments' || path[1] === 'k:deductions' || path[1] === 'k:prepaymentMoves'
+        );
+        const emitParent = (record: unknown) => {
+          if (!plainRecord(record)) return;
+          if (trackFxLedger) {
+            if (typeof record.fromAccountId === 'string' && record.fromAccountId) add(['k:bankAccounts', 'i:' + record.fromAccountId]);
+            if (typeof record.toAccountId === 'string' && record.toAccountId) add(['k:bankAccounts', 'i:' + record.toAccountId]);
+            if (typeof record.lockId === 'string' && record.lockId) add(['k:fxRecords', 'i:' + record.lockId]);
+            if (Array.isArray(record.receipts)) {
+              for (const link of record.receipts) {
+                if (plainRecord(link) && typeof link.receiptId === 'string' && link.receiptId) add(['k:receipts', 'i:' + link.receiptId]);
+              }
+            }
+          } else if (trackFundingAssignments) {
+            if (typeof record.receiptId === 'string' && record.receiptId) add(['k:receipts', 'i:' + record.receiptId]);
+            if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
+          } else if (trackPayableSubLedger) {
+            if (typeof record.billId === 'string' && record.billId) add(['k:payables', 'k:bills', 'i:' + record.billId]);
+            if (typeof record.settlementId === 'string' && record.settlementId) add(['k:payables', 'k:settlements', 'i:' + record.settlementId]);
+            if (typeof record.planId === 'string' && record.planId) add(['k:payables', 'k:plans', 'i:' + record.planId]);
+            if (typeof record.purchaseId === 'string' && record.purchaseId) add(['k:fulfillment', 'k:purchases', 'i:' + record.purchaseId]);
+            if (typeof record.targetPurchaseId === 'string' && record.targetPurchaseId) add(['k:fulfillment', 'k:purchases', 'i:' + record.targetPurchaseId]);
+            if (Array.isArray(record.lines)) {
+              for (const line of record.lines) {
+                if (!plainRecord(line)) continue;
+                if (typeof line.billId === 'string' && line.billId) add(['k:payables', 'k:bills', 'i:' + line.billId]);
+                if (typeof line.settlementId === 'string' && line.settlementId) add(['k:payables', 'k:settlements', 'i:' + line.settlementId]);
+                if (typeof line.purchaseId === 'string' && line.purchaseId) add(['k:fulfillment', 'k:purchases', 'i:' + line.purchaseId]);
+              }
+            }
+          }
+        };
         for (const id of new Set([...left.keys(), ...right.keys()])) {
           if (out.size > MAX_CHANGE_KEYS) return;
           const x = left.get(id), y = right.get(id);
@@ -93,6 +129,10 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
               if (oldAid) add(['k:bankAccounts', 'i:' + oldAid]);
               if (newAid) add(['k:bankAccounts', 'i:' + newAid]);
             }
+          }
+          if (changedRecord && (trackFxLedger || trackFundingAssignments || trackPayableSubLedger)) {
+            emitParent(x);
+            emitParent(y);
           }
         }
         return;

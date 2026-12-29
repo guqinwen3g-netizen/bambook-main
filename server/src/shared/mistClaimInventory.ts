@@ -418,11 +418,35 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
   if(awaitingHome&&!p.active)fail('仓库仍有待返库批次，不能停用');
   const hasOpenReturnReceipt=!!old&&(f.returnReceipts||[]).some(receipt=>receipt.warehouseId===old.id&&root.platform.claimGoods.some(goods=>receipt.goodsIds.includes(goods.id)&&!['Scrapped','Dispatched'].includes(goods.state)&&units(goods.receivedQuantity??0)<units(goods.quantity)));
   if(hasOpenReturnReceipt&&!p.active)fail('仓库仍有尚未收齐的退货单，不能停用');
+  const hasOpenFactoryTransfer=!!old&&(f.purchases||[]).some(po=>(po.warehouseTransfers||[]).some(tr=>{
+    if(tr.warehouseId!==old.id)return false;
+    const receivedQty=(f.receipts||[]).filter(r=>!r.reversed&&r.factoryTransferId===tr.id).reduce((n,r)=>n+units(r.quantity)+units(r.rejected||0),0);
+    return receivedQty<units(tr.quantity);
+  }));
+  if(hasOpenFactoryTransfer&&!p.active)fail('仓库仍有尚未收齐的工厂发仓在途货物，不能停用');
+  const hasPendingStockCount=!!old&&(f.stockCounts||[]).some(cnt=>{
+    if(cnt.state!=='pending')return false;
+    if(cnt.warehouseId===old.id)return true;
+    return (cnt.lines||[]).some(line=>{
+      const stock=f.stock.find(row=>row.id===line.stockId);
+      if(!stock)return false;
+      if(stock.warehouseId===old.id)return true;
+      return warehouseIdOfStockPosition(f.warehouses,stock,line.location)===old.id;
+    });
+  });
+  if(hasPendingStockCount&&!p.active)fail('仓库仍有待审批的库存盘点单，不能停用');
+  const hasOpenSampleLoan=!!old&&f.stock.some(stock=>(stock.reservations||[]).some(res=>{
+    if(sampleLoanHoldOpen(res)<=0)return false;
+    if(stock.warehouseId===old.id)return true;
+    const srcLoc=res.sampleLoan?.sourceLocation;
+    return Boolean(srcLoc&&warehouseIdOfStockPosition(f.warehouses,stock,srcLoc)===old.id);
+  }));
+  if(hasOpenSampleLoan&&!p.active)fail('仓库仍有未归还的商业借样占用，不能停用');
   if(p.custodian!==undefined&&!['company','supplier'].includes(p.custodian))fail('请选择保管方');
   const custodian=p.custodian??(p.supplierId?'supplier':p.supplierId===undefined?old?.custodian:'company');
   if(custodian==='company'&&p.supplierId)fail('公司保管点不能选择合作方');
   const supplierId=custodian==='supplier'?text(p.supplierId??old?.supplierId,'保管单位'):'';if(supplierId&&!root.market.suppliers.some(row=>row.id===supplierId))fail('请选择本公司已建档的保管单位');
-  if(old&&(old.supplierId||'')!==supplierId&&(awaitingHome||hasStock||hasInTransitTransfer||hasOpenReturnReceipt))fail(hasInTransitTransfer&&!hasStock&&!awaitingHome&&!hasOpenReturnReceipt?'仓库仍有在途调拨单，不能变更保管单位':hasOpenReturnReceipt&&!hasStock&&!awaitingHome?'仓库仍有尚未收齐的退货单，不能变更保管单位':'仓库仍有实际库存，不能变更保管单位');
+  if(old&&(old.supplierId||'')!==supplierId&&(awaitingHome||hasStock||hasInTransitTransfer||hasOpenReturnReceipt||hasOpenFactoryTransfer||hasPendingStockCount||hasOpenSampleLoan))fail(hasInTransitTransfer&&!hasStock&&!awaitingHome&&!hasOpenReturnReceipt?'仓库仍有在途调拨单，不能变更保管单位':hasOpenReturnReceipt&&!hasStock&&!awaitingHome?'仓库仍有尚未收齐的退货单，不能变更保管单位':hasOpenFactoryTransfer&&!hasStock&&!awaitingHome?'仓库仍有尚未收齐的工厂发仓在途货物，不能变更保管单位':hasPendingStockCount&&!hasStock&&!awaitingHome?'仓库仍有待审批的库存盘点单，不能变更保管单位':hasOpenSampleLoan&&!hasStock&&!awaitingHome?'仓库仍有未归还的商业借样占用，不能变更保管单位':'仓库仍有实际库存，不能变更保管单位');
   const id=old?.id||context.id();if(old){for(const applyRename of renameMutations)applyRename();Object.assign(old,{code,name,address,active:p.active,updatedAt:context.now,...(custodian?{custodian}:{})});if(supplierId)old.supplierId=supplierId;else delete old.supplierId;}else f.warehouses.push({id,code,name,address,active:p.active,...(supplierId?{supplierId}:{}),...(custodian?{custodian}:{}),createdAt:context.now,updatedAt:context.now});root.events.unshift({id:context.id(),entityType:'inventory',entityId:id,actor:who.actor,at:context.now,text:'保存真实仓库资料 '+name,fileIds:[]});return{id};
  }
  if(command.type==='fulfillment.claimInventory.receive'){

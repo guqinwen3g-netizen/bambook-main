@@ -157,8 +157,19 @@ def recover_interrupted(reason):
         if current.is_symlink():
             current.unlink()
         restored = None
+    failures = []
+    action = 'restart' if restored else 'stop'
     for unit in SERVICES:
-        subprocess.run(['sudo', '-n', '/usr/bin/systemctl', 'restart' if restored else 'stop', unit], check=False, timeout=120)
+        try:
+            res = subprocess.run(['sudo', '-n', '/usr/bin/systemctl', action, unit], check=False, timeout=120)
+            if res.returncode != 0:
+                failures.append(f'{unit} ({action} rc={res.returncode})')
+        except subprocess.TimeoutExpired:
+            failures.append(f'{unit} ({action} timeout)')
+    if failures:
+        detail = '; '.join(failures)
+        print(f'Recovery incomplete ({reason}): {detail}; keeping {MARKER}', file=sys.stderr)
+        raise RuntimeError(f'rollback service recovery failed: {detail}')
     MARKER.unlink()
     print(f'Recovered ({reason}): current -> {restored or "none"}', file=sys.stderr)
 

@@ -528,6 +528,7 @@ export function EmailsPage() {
   const blankInput = (account?: EmailAccount): EmailDraftInput => ({ accountId: account?.id || '', from: account?.address || '', to: '', cc: '', bcc: '', subject: '', body: account?.signature ? `\n\n--\n${account.signature}` : '', template: '', links: [], fileIds: [] });
   const defaultAccount = activeAccounts.find(a => a.id === accountId) || activeAccounts.find(a => a.kind === 'personal') || activeAccounts[0];
   const respond = (m: EmailMessage, mode: 'reply' | 'all' | 'forward') => {
+    if ((m as EmailMessage & { contentMasked?: boolean }).contentMasked) return;
     const account = accounts.find(a => a.id === m.accountId) || defaultAccount;
     const mine = new Set([account?.address || '', ...(account?.aliases || [])].filter(Boolean).map(value => value.toLowerCase()));
     const others = [...m.to, ...m.cc].map(row => row.address).filter(address => !mine.has(address.toLowerCase()) && address !== m.from.address);
@@ -832,11 +833,13 @@ function MessageDetail({ message: m, state, can, locked, canOpenView, getLastExe
     quotation: state.market.quotations.map(row => ({ value: row.id, label: `${row.code} · ${state.customers.find(c => c.id === row.customerId)?.name || ''}`, preserveLabel: true })), rfq: ((state as MistState & { rfqs?: Array<{ id: string; code: string; description: string }> }).rfqs || []).map(row => ({ value: row.id, label: `${row.code} · ${row.description}`, preserveLabel: true })),
   };
 
+  const contentMasked = Boolean((m as EmailMessage & { contentMasked?: boolean }).contentMasked);
+  const replyReason = contentMasked ? '该邮件含受限成本或价格信息，暂不可回复或转发' : noWrite;
   const tasks = m.followUpTaskIds.map(id => state.tasks.find(task => task.id === id)).filter((task): task is MistState['tasks'][number] => !!task);
   const actions: ReasonedAction[] = [
-    { label: '回复', icon: Reply, onClick: () => onRespond('reply'), reason: noWrite, hidden: m.folder === 'trash' },
-    { label: '全部回复', icon: ReplyAll, onClick: () => onRespond('all'), reason: noWrite, hidden: m.folder === 'trash' || m.folder === 'sent' },
-    { label: '转发', icon: Forward, onClick: () => onRespond('forward'), reason: noWrite, hidden: m.folder === 'trash' },
+    { label: '回复', icon: Reply, onClick: () => onRespond('reply'), reason: replyReason, hidden: m.folder === 'trash' },
+    { label: '全部回复', icon: ReplyAll, onClick: () => onRespond('all'), reason: replyReason, hidden: m.folder === 'trash' || m.folder === 'sent' },
+    { label: '转发', icon: Forward, onClick: () => onRespond('forward'), reason: replyReason, hidden: m.folder === 'trash' },
     { label: '归档', icon: Archive, sensitive: true, onClick: () => void exec({ type: 'email.move', payload: { id: m.id, folder: 'archive' } }, '已归档'), reason: noWrite, hidden: m.folder !== 'inbox' && m.folder !== 'sent' },
     { label: '移回收件箱', icon: ArchiveRestore, sensitive: true, onClick: () => void exec({ type: 'email.move', payload: { id: m.id, folder: 'inbox' } }, '已移回收件箱'), reason: noWrite, hidden: m.folder !== 'archive' },
     { label: '删除', icon: Trash2, danger: true, sensitive: true, onClick: () => void exec({ type: 'email.move', payload: { id: m.id, folder: 'trash' } }, '已移到已删除'), reason: noWrite, hidden: m.folder === 'trash' },
@@ -876,6 +879,7 @@ function MessageDetail({ message: m, state, can, locked, canOpenView, getLastExe
         ...(m.cc.length ? [{ label: '抄送', value: <Addresses rows={m.cc} /> }] : []), { label: '时间', value: when(m.at) },
       ]} /></details>
     </header>
+    {contentMasked && <Banner variant="status" tone="neutral" title={uiText("部分内容已隐藏")}>{uiText("该共享邮件包含受限成本或价格信息，已脱敏展示，暂不可回复或转发。")}</Banner>}
     {m.folder === 'sent' && <Banner variant="status" tone={record ? (emailSendEffectiveStatus(record) === 'sent' ? 'ok' : 'warn') : 'neutral'} title={uiText("发送记录")} preserveText>{m.example ? uiText('示例已发送邮件，没有真实投递或回执记录。')
       : record && emailSendEffectiveStatus(record) !== 'sent' ? sentPartialText(record, locale)
       : record ? ui`${record.createdBy} 于 ${when(record.updatedAt)} 发送，发件服务器已接受全部收件人${record.response ? (locale === 'en-US' ? ` (${record.response})` : `（${record.response}）`) : ''}。`
@@ -1521,7 +1525,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
     {(canAdmin || templateSaving) && !editing && <TemplateManager state={state} revision={revision} canAdmin={canAdmin} locked={savingNow} hasPending={hasPending} run={run} guardRef={templateGuardRef} savingRef={templateSavingRef} onSavingChange={setTemplateSaving} />}
     <Dialog open={!!confirming} title={uiText(confirming?.kind === 'remove' ? '移除邮箱' : '断开邮箱')} onClose={closeConfirm} footer={<><Button disabled={inFlightNow} onClick={closeConfirm}>{uiText(locked && !inFlightNow ? '关闭' : '取消')}</Button><Button variant="danger" disabled={savingNow || confirming?.kind === 'remove' && !removeReason.trim()} onClick={() => { const c = confirming; if (!c || busyRef.current || locked) return; const epoch = epochRef.current; const reason = removeReason.trim(); const rev = validRevision(c.openedRevision ?? revision); const work = () => c.kind === 'disconnect' ? mail({ kind: 'disconnect', accountId: c.id }) : (() => { const cmd: MistCommand = { type: 'email.account.remove', payload: { id: c.id, reason } }; return rev !== undefined ? run(cmd, { expectedRevision: rev }) : run(cmd); })(); void attempt(work, c.kind === 'disconnect' ? '已断开，凭据已删除' : '邮箱已移除').then(ok => { if (ok && mountedRef.current && epochRef.current === epoch) { setConfirming(null); setRemoveReason(''); } }); }}>{uiText(confirming?.kind === 'remove' ? '移除' : '断开')}</Button></>}>
       {problem && <Banner tone="bad" title={uiText("未完成")} preserveText>{uiText(problem)}</Banner>}
-      {confirming?.kind === 'remove' ? <><p className="mist-sub">{ui`${confirming.name} 移除后不再收发，已有邮件保留。`}</p><Field label={uiText('移除原因')} required><TextInput aria-label={uiText('移除原因')} value={removeReason} onChange={e => setRemoveReason(e.target.value)} /></Field></> : <p className="mist-sub">{ui`${confirming?.name || ''} 断开后立即停止同步与发信，需重新绑定凭据。`}</p>}
+      {confirming?.kind === 'remove' ? <><p className="mist-sub">{ui`${confirming.name} 移除后不再收发，已有邮件保留。`}</p><Field label={uiText('移除原因')} required><TextInput aria-label={uiText('移除原因')} disabled={savingNow} value={removeReason} onChange={e => setRemoveReason(e.target.value)} /></Field></> : <p className="mist-sub">{ui`${confirming?.name || ''} 断开后立即停止同步与发信，需重新绑定凭据。`}</p>}
     </Dialog>
     {unsaved.dialog}
   </Drawer>;

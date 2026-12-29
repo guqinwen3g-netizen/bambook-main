@@ -1579,12 +1579,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       } catch (headerErr) {
         if (headerTimedOut) throw new Error(uiText('请求响应超时，请稍后重试'));
         throw headerErr;
-      } finally {
-        window.clearTimeout(headerTimer);
       }
-      if (response.status === 401) requestMistAuthRecheck();
+      if (response.status === 401 && !controller.signal.aborted) requestMistAuthRecheck();
       const contentType=response.headers?.get?.('content-type')||'';
       if(response.ok&&contentType.includes('text/event-stream')&&response.body?.getReader){
+        window.clearTimeout(headerTimer);
         streamed=true;
         let donePayload:unknown=null,streamErr='';
         let idleTimedOut=false;
@@ -1714,7 +1713,12 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           dispatchVoiceUiResult(summary);
         }
       }else{
-        const result=await response.json().catch(()=>null);
+        const result=await response.json().catch(bodyErr=>{
+          if(headerTimedOut)throw new Error(uiText('请求响应超时，请稍后重试'));
+          if(controller.signal.aborted)throw bodyErr;
+          return null;
+        });
+        window.clearTimeout(headerTimer);
         if(!response.ok)throw new Error(uiText(result?.error?.message??'模型请求未完成，请重试'));
         if(!isValidAssistantResult(result,sourceIds))throw new Error(uiText('助手响应格式无效，请重试'));
         if(!available()||aiRun.current!==token)return;
@@ -1764,7 +1768,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         }
       }
     }
-    finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;aiActiveReplyKeyRef.current=null;setAiBusy(false);}}
+    finally{window.clearTimeout(headerTimer);if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;aiActiveReplyKeyRef.current=null;setAiBusy(false);}}
   };
   const stopAI=()=>{aiController.current?.abort();};
   const clearAI=()=>{if(aiBusy)return;continuationControllerRef.current?.abort();continuationControllerRef.current=null;coPilotActiveViewRef.current=null;aiGuide.dismissTakeover();aiHistory.current=[];voiceUiHistory.current=[];setMsgs([]);};
@@ -1964,7 +1968,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
             signal: attemptController.signal,
             body: requestPayload,
           });
-          if (response.status === 401) requestMistAuthRecheck();
+          if (response.status === 401 && !attemptController.signal.aborted) requestMistAuthRecheck();
           const contentType = response.headers?.get?.('content-type') || '';
           if (response.ok && contentType.includes('text/event-stream') && response.body?.getReader) {
             clearHeaderTimeout();

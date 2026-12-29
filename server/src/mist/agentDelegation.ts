@@ -36,6 +36,26 @@ export function isAgentActor(actor: unknown): actor is AgentActor {
   return !!actor && typeof actor === 'object' && (actor as { actorKind?: unknown }).actorKind === 'agent';
 }
 
+/** 重新加载实时账号授权后，保留已核验的 Agent 委托分类与运行态标识（只收紧不放宽权限）。 */
+export function preserveAgentIdentity<T extends TokenPayload>(current: T, prior: TokenPayload): T {
+  if (!isAgentActor(prior)) return current;
+  const target = current as T & Partial<AgentActor>;
+  target.actorKind = 'agent';
+  target.agentMode = prior.agentMode;
+  if (prior.agentSessionId !== undefined) target.agentSessionId = prior.agentSessionId;
+  if (prior.agentWorkspaceId !== undefined) target.agentWorkspaceId = prior.agentWorkspaceId;
+  if (prior.agentLease !== undefined) target.agentLease = prior.agentLease;
+  if (prior.agentServiceLease !== undefined) target.agentServiceLease = prior.agentServiceLease;
+  if (prior.agentIdentity !== undefined) target.agentIdentity = prior.agentIdentity;
+  if (prior.agentTaskLease !== undefined) target.agentTaskLease = prior.agentTaskLease;
+  if (prior.agentTaskControlLease !== undefined) target.agentTaskControlLease = prior.agentTaskControlLease;
+  if (prior.agentTaskWorkerId !== undefined) target.agentTaskWorkerId = prior.agentTaskWorkerId;
+  if (prior.agentTaskOperation !== undefined) target.agentTaskOperation = prior.agentTaskOperation;
+  if (prior.agentTaskSourceRevision !== undefined) target.agentTaskSourceRevision = prior.agentTaskSourceRevision;
+  if (prior.agentExecutor !== undefined) target.agentExecutor = prior.agentExecutor;
+  return target;
+}
+
 function deny(message: string, status = 401, code = 'AGENT_DELEGATION_INVALID'): never { throw new MistApiError(code, message, status); }
 
 /** 委托身份可调用的接口；MCP 写入仍由 mode、实时权限与命令门禁限制。 */

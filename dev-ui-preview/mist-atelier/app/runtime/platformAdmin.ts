@@ -14,12 +14,14 @@ async function call<T>(path:string, method='GET', body?:unknown, signal?:AbortSi
  if(signal){if(signal.aborted)controller.abort(signal.reason);else signal.addEventListener('abort',onAbort,{once:true});}
  const timer=setTimeout(()=>{timedOut=true;controller.abort();},PLATFORM_REQUEST_TIMEOUT_MS);
  let response:Response;
- try{response=await fetch('/api/platform'+path,{method,signal:controller.signal,credentials:'include',cache:'no-store',headers:{...getAuthHeaders(),...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});}
- catch(error){if(timedOut)throw Object.assign(new Error('平台服务请求超时，请检查网络后重试。'),{status:0,code:'TIMEOUT'});if(error instanceof Error&&error.name==='AbortError')throw error;throw Object.assign(new Error('平台服务连接失败，请检查网络后重试。'),{status:0,code:'NETWORK_ERROR'});}
- finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);}
  let data:any;
- if(response.status===401)requestMistAuthRecheck();
- try{data=await response.json();}catch{throw Object.assign(new Error(`平台服务返回异常（HTTP ${response.status}），请重新读取或稍后重试。`),{status:response.status});}
+ try{
+  try{response=await fetch('/api/platform'+path,{method,signal:controller.signal,credentials:'include',cache:'no-store',headers:{...getAuthHeaders(),...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});}
+  catch(error){if(timedOut)throw Object.assign(new Error('平台服务请求超时，请检查网络后重试。'),{status:0,code:'TIMEOUT'});if(error instanceof Error&&error.name==='AbortError')throw error;throw Object.assign(new Error('平台服务连接失败，请检查网络后重试。'),{status:0,code:'NETWORK_ERROR'});}
+  if(response.status===401&&!controller.signal.aborted&&!signal?.aborted)requestMistAuthRecheck();
+  try{data=await response.json();}
+  catch(error){if(timedOut)throw Object.assign(new Error('平台服务请求超时，请检查网络后重试。'),{status:0,code:'TIMEOUT'});if(signal?.aborted||(error instanceof Error&&error.name==='AbortError'))throw error;throw Object.assign(new Error(`平台服务返回异常（HTTP ${response.status}），请重新读取或稍后重试。`),{status:response.status});}
+ }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);}
  if(!response.ok||data?.ok===false)throw Object.assign(new Error(data?.message||'操作未完成，请重试。'),{status:response.status,code:data?.error});return data;
 }
 export type PlatformDefaults = { plan:string; seatLimit:number|null; version:number };

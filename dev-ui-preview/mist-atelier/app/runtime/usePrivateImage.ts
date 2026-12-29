@@ -102,7 +102,7 @@ function acquire(scope: string, path: string, background = false, sessionScope =
     }, IMAGE_FETCH_TIMEOUT_MS);
     const fetchPromise = fetch(path, { headers: getAuthHeaders(), credentials: 'include', signal: controller.signal, ...(background ? { priority: 'low' as const } : {}) })
       .then(async response => {
-        if (response.status === 401) requestMistAuthRecheck();
+        if (response.status === 401 && !controller.signal.aborted) requestMistAuthRecheck();
         if (!response.ok) throw new Error('图片读取失败');
         created.pending = response.headers?.get?.('X-Bambook-Cutout') === 'pending';
         return assertSafeRasterBlob(await response.blob());

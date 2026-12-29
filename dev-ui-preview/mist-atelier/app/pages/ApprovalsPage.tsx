@@ -459,20 +459,32 @@ export function ApprovalsPage() {
         </div>
       </Card>
     )}
-    <AgentProposalDialog
-      incomingAccess={current?.developmentIncomingAccess}
-      referenceAccess={current?.developmentReferenceAccess}
-      taskClosePlans={current?.developmentTaskClosePlans}
-      commercialSampleLoanSources={current?.commercialSampleLoanSources}
-      canConfirmShippingBasis={Boolean(session.hasPermission?.('products:write'))}
-      state={state}
-      scopeKey={proposalScopeKey}
-      onRejection={workspace.dismissError}
-      proposal={pendingProposals.find(p => p.id === proposalId)}
-      onClose={() => setProposalId('')}
-      run={(command, options) => workspace.run(command, options)}
-      onDone={message => toast(uiText(message))}
-    />
+    {(() => {
+      const activeProposal = pendingProposals.find(p => p.id === proposalId);
+      const pendingCmd = workspace.pending?.command;
+      const pendingPid = pendingCmd && (pendingCmd.type === 'agent.proposal.confirm' || pendingCmd.type === 'agent.proposal.reject')
+        ? (pendingCmd.payload as { id?: string } | undefined)?.id
+        : undefined;
+      const matchedPending = Boolean(pendingPid && activeProposal && pendingPid === activeProposal.id);
+      return <AgentProposalDialog
+        incomingAccess={current?.developmentIncomingAccess}
+        referenceAccess={current?.developmentReferenceAccess}
+        taskClosePlans={current?.developmentTaskClosePlans}
+        commercialSampleLoanSources={current?.commercialSampleLoanSources}
+        canConfirmShippingBasis={Boolean(session.hasPermission?.('products:write'))}
+        state={state}
+        scopeKey={proposalScopeKey}
+        onRejection={workspace.dismissError}
+        proposal={activeProposal}
+        onClose={() => setProposalId('')}
+        run={(command, options) => workspace.run(command, options)}
+        pendingRequestId={matchedPending ? workspace.pending?.requestId : undefined}
+        pendingDecision={matchedPending ? (pendingCmd?.type === 'agent.proposal.reject' ? 'reject' : 'confirm') : undefined}
+        onReplayOriginal={typeof workspace.recover === 'function' ? async requestId => !!(await workspace.recover({ requestId })) : undefined}
+        onRecoverOriginal={typeof workspace.recover === 'function' ? async requestId => !!(await workspace.recover({ requestId, receiptOnly: true })) : undefined}
+        onDone={message => toast(uiText(message))}
+      />;
+    })()}
     {typeof workspace.run === 'function' && (
       <BatchProposalConfirmDialog
         open={batchOpen}

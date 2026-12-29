@@ -25,8 +25,9 @@ import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapsh
 
 type Identity = 'all' | 'customer' | 'supplier' | 'agent' | 'partner' | 'other';
 type FlagFilter = 'all' | 'hold' | 'dual' | 'noContact';
-type RelationDialogPerm = 'relations' | 'suppliers' | 'anyCreate' | 'admin';
+type RelationDialogPerm = 'relations' | 'suppliers' | 'relations+suppliers' | 'anyCreate' | 'admin' | 'admin+suppliers';
 type RelationEditorSpec = ModuleEditorSpec & { adminOnly?: boolean; requiredPerm?: RelationDialogPerm; requireUnmaskedCustomerId?: string };
+const isSupplierRelation = (r: Pick<MarketRelation, 'category' | 'supplierId'>) => Boolean(r.supplierId || r.category === 'Supplier');
 type StatusFilter = 'active' | 'archived' | 'any';
 const CATEGORY_LABEL: Record<MarketRelation['category'], string> = { Customer: '客户', Supplier: '供应商', Agent: '代理 / 货代', Partner: '合作伙伴', Government: '政府机构', Internal: '内部', Other: '其他' };
 export function relationIdentities(r: MarketRelation): Exclude<Identity, 'all'>[] {
@@ -116,6 +117,8 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     if (spec.requireUnmaskedCustomerId && !canAdmin && manageableCustomers && !manageableCustomers.includes(spec.requireUnmaskedCustomerId)) {
       return false;
     }
+    if (spec.requiredPerm === 'admin+suppliers') return canAdmin && canSupplier;
+    if (spec.requiredPerm === 'relations+suppliers') return can && canSupplier;
     if (spec.adminOnly || spec.requiredPerm === 'admin') return canAdmin;
     if (spec.requiredPerm === 'relations') return can;
     if (spec.requiredPerm === 'suppliers') return canSupplier;
@@ -131,9 +134,9 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
         throw new Error('没有该组织档案写权限');
       }
     }
-    if (perm === 'admin' && !liveAdmin) throw new Error('没有关系管理权限');
-    if (perm === 'relations' && !liveSession.hasPermission('relations:write')) throw new Error('没有关系档案写权限');
-    if (perm === 'suppliers' && !liveSession.hasPermission('suppliers:write')) throw new Error('没有供应商写权限');
+    if ((perm === 'admin' || perm === 'admin+suppliers') && !liveAdmin) throw new Error('没有关系管理权限');
+    if ((perm === 'relations' || perm === 'relations+suppliers') && !liveSession.hasPermission('relations:write')) throw new Error('没有关系档案写权限');
+    if ((perm === 'suppliers' || perm === 'relations+suppliers' || perm === 'admin+suppliers') && !liveSession.hasPermission('suppliers:write')) throw new Error('没有供应商写权限');
     if (perm === 'anyCreate' && !liveSession.hasPermission('relations:write') && !liveSession.hasPermission('suppliers:write')) throw new Error('没有建立关系档案权限');
   };
   const allowedDialog = saving || isDialogAllowed(dialog) ? dialog : null;
@@ -154,8 +157,9 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     const source = r ? profileSource(r) : '', workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
     if (r) {
       const requireUnmaskedCustomerId = r.customerId || undefined;
+      const perm: RelationDialogPerm = isSupplierRelation(r) ? 'relations+suppliers' : 'relations';
       return {
-        requiredPerm: 'relations',
+        requiredPerm: perm,
         requireUnmaskedCustomerId,
         title: `编辑 ${r.name}`, submitLabel: '保存',
         initialValues: { category: r.category, name: r.name, country: r.country, address: r.address, aliases: r.aliases.join('、'), note: r.note },
@@ -166,7 +170,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
           { key: 'aliases', label: '别名', hint: '用顿号分隔' }, { key: 'note', label: '偏好与备注', type: 'textarea' },
         ],
         submit: async v => {
-          ensureLiveDialogPerm('relations', requireUnmaskedCustomerId);
+          ensureLiveDialogPerm(perm, requireUnmaskedCustomerId);
           const checked = live.current.work, current = checked.state?.market.relations.find(row => row.id === r.id), revision = validRevision(checked.workspace?.revision);
           if (!routeScope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch) || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开档案');
           if (!checked.state || checked.loading) throw new Error('关系档案不可用，请重新读取后核对');
@@ -265,30 +269,31 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   };
   const holdSpec = (r: MarketRelation, frozen: boolean): RelationEditorSpec => {
     const snap = revLock.capture();
+    const perm: RelationDialogPerm = isSupplierRelation(r) ? 'admin+suppliers' : 'admin';
     const effects = [r.customerId && '暂停新报价和订单，出运须逐票批准。', r.supplierId && '暂停新采购。'].filter(Boolean).join('');
     return frozen
-      ? { adminOnly:true, title: '冻结往来', submitLabel: '冻结', description: `${r.name}${effects?' · '+effects:''}`, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '冻结原因', type: 'textarea', required: true }], submit: async v => { ensureLiveDialogPerm('admin'); return runWithLock({ type: 'market.relation.hold', payload: { id: r.id, frozen: true, reason: String(v.reason ?? '') } }, snap); } }
-      : { adminOnly:true, title: '解冻往来', submitLabel: '解冻', description: r.name, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '解冻说明', type: 'textarea', required: true }], submit: async v => { ensureLiveDialogPerm('admin'); return runWithLock({ type: 'market.relation.hold', payload: { id: r.id, frozen: false, reason: String(v.reason ?? '') } }, snap); } };
+      ? { adminOnly: true, requiredPerm: perm, title: '冻结往来', submitLabel: '冻结', description: `${r.name}${effects?' · '+effects:''}`, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '冻结原因', type: 'textarea', required: true }], submit: async v => { ensureLiveDialogPerm(perm); return runWithLock({ type: 'market.relation.hold', payload: { id: r.id, frozen: true, reason: String(v.reason ?? '') } }, snap); } }
+      : { adminOnly: true, requiredPerm: perm, title: '解冻往来', submitLabel: '解冻', description: r.name, initialValues: { reason: '' }, fields: [{ key: 'reason', label: '解冻说明', type: 'textarea', required: true }], submit: async v => { ensureLiveDialogPerm(perm); return runWithLock({ type: 'market.relation.hold', payload: { id: r.id, frozen: false, reason: String(v.reason ?? '') } }, snap); } };
   };
   const linkable = (state?.market.suppliers || []).filter(s => !all.some(r => r.supplierId === s.id && r.customerId));
   const linkSpec = (r: MarketRelation): RelationEditorSpec => {
     const snap = revLock.capture(), requireUnmaskedCustomerId = r.customerId || undefined;
     return {
-    requiredPerm: 'relations',
+    requiredPerm: 'relations+suppliers',
     requireUnmaskedCustomerId,
     title: `为 ${r.name} 关联供应商身份`, submitLabel: '关联', description: '供应商的关系档案并入本客户（别名、附件保留）；联系人与业务仍分开维护。',
     initialValues: { supplierId: '' }, fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, options: linkable.map(s => ({ value: s.id, label: `${s.code} · ${s.name}`, preserveLabel: true })) }],
-    submit: async v => { ensureLiveDialogPerm('relations', requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.linkSupplier', payload: { id: r.id, supplierId: String(v.supplierId ?? '') } }, snap); },
+    submit: async v => { ensureLiveDialogPerm('relations+suppliers', requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.linkSupplier', payload: { id: r.id, supplierId: String(v.supplierId ?? '') } }, snap); },
   }; };
   const linkableCustomers = (state?.customers || []).filter(c => !all.some(r => r.customerId === c.id && r.supplierId));
   const linkCustomerSpec = (r: MarketRelation): RelationEditorSpec => {
     const workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
     return {
-    requiredPerm: 'relations',
+    requiredPerm: 'relations+suppliers',
     title: `为 ${r.name} 关联客户身份`, submitLabel: '关联', description: '该供应商的关系档案并入所选客户的关系档案，别名与附件保留。',
     initialValues: { customerId: '' }, fields: [{ key: 'customerId', label: '客户', type: 'select', required: true, options: linkableCustomers.map(c => ({ value: c.id, label: `${c.code} · ${c.name}`, preserveLabel: true })) }],
     submit: async v => {
-      ensureLiveDialogPerm('relations');
+      ensureLiveDialogPerm('relations+suppliers');
       const res = await runWithLock({ type: 'market.relation.linkCustomer', payload: { id: r.id, customerId: String(v.customerId ?? '') } }, snap);
       const id = String((res.result as { id?: string }).id || '');
       // The supplier-only relation has been merged away; continue at the surviving organization.
@@ -298,16 +303,17 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   const unlinkSpec = (r: MarketRelation): RelationEditorSpec => {
     const snap = revLock.capture(), requireUnmaskedCustomerId = r.customerId || undefined;
     return {
-    requiredPerm: 'relations',
+    requiredPerm: 'relations+suppliers',
     requireUnmaskedCustomerId,
     title: `撤销 ${r.name} 的供应商关联`, submitLabel: '撤销关联', submitVariant: 'danger', description: '供应商拆回独立的关系档案；客户与供应商的业务记录不变。',
     initialValues: { reason: '' }, fields: [{ key: 'reason', label: '撤销原因', type: 'textarea', required: true }],
-    submit: async v => { ensureLiveDialogPerm('relations', requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.unlinkSupplier', payload: { id: r.id, reason: String(v.reason ?? '') } }, snap); },
+    submit: async v => { ensureLiveDialogPerm('relations+suppliers', requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.unlinkSupplier', payload: { id: r.id, reason: String(v.reason ?? '') } }, snap); },
   }; };
   const contactSpec = (kind: 'relation' | 'supplier', parentId: string, owner: string, c?: MarketRelation['contacts'][number]): RelationEditorSpec => {
     const original = contactContext(state, kind, parentId), source = c ? contactSource(c) : '', originalPrimary = primarySource(original?.contacts || []), workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
-    const perm: RelationDialogPerm = kind === 'supplier' ? 'suppliers' : 'relations';
-    const requireUnmaskedCustomerId = kind === 'relation' ? state?.market.relations.find(x => x.id === parentId)?.customerId || undefined : undefined;
+    const rel = kind === 'relation' ? state?.market.relations.find(x => x.id === parentId) : undefined;
+    const perm: RelationDialogPerm = kind === 'supplier' ? 'suppliers' : (rel && rel.supplierId && !rel.customerId ? 'relations+suppliers' : 'relations');
+    const requireUnmaskedCustomerId = rel?.customerId || undefined;
     return {
     requiredPerm: perm,
     requireUnmaskedCustomerId,
@@ -353,11 +359,12 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   const empty = !state ? <EmptyState icon={Users} title={uiText("关系资料未读取")} /> : all.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的组织")} action={<Button onClick={() => { setQuery(''); setIdentity('all'); setFlagFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Users} title={uiText("还没有关系档案")} action={canCreateAny ? <Button icon={Plus} onClick={() => setDialog(profileSpec())}>{uiText("建立关系档案")}</Button> : undefined} />;
+  const selectedCanEdit = selected ? can && (!isCustomerMasked(selected) || canAdmin) && (!isSupplierRelation(selected) || canSupplier) : false;
   const detail = selected && state
     ? <RelationDetail r={selected} state={state} can={can} canSupplier={canSupplier} canAdmin={canAdmin} showDetailReadOnly={canCreateAny} customerMasked={isCustomerMasked(selected)} onHandover={() => { const spec = handoverSpec(selected); if (spec) setDialog(spec); }} locked={locked} business={business.get(selected.id)!} identityPills={identityPills(selected)} linkableCount={linkable.length}
         onEdit={() => setDialog(profileSpec(selected))} onHold={f => setDialog(holdSpec(selected, f))} onLink={() => setDialog(linkSpec(selected))} onLinkCustomer={() => setDialog(linkCustomerSpec(selected))} onUnlink={() => setDialog(unlinkSpec(selected))} linkableCustomerCount={linkableCustomers.length}
-        onContact={(kind, parentId, owner, c) => setDialog(contactSpec(kind, parentId, owner, c))} onScreen={() => { const snap = revLock.capture(), requireUnmaskedCustomerId = selected.customerId || undefined; setDialog({ requiredPerm: 'relations', requireUnmaskedCustomerId, title: `登记合规筛查 · ${selected.name}`, submitLabel: '登记', fields: [{ key: 'kind', label: '筛查类型', type: 'select', required: true, options: [{ value: 'sanctions', label: '制裁名单' }, { value: 'export_control', label: '出口管制' }, { value: 'annual', label: '年度合规检查' }, { value: 'other', label: '其他' }] }, { key: 'result', label: '结论', type: 'select', required: true, options: [{ value: 'clear', label: '未命中' }, { value: 'review', label: '待人工复核' }, { value: 'hit', label: '命中' }] }, { key: 'screenedOn', label: '筛查日期', type: 'date', required: true }, { key: 'nextReview', label: '下次复查日', type: 'date', required: true }, { key: 'basis', label: '依据（名单来源与查询结果）', type: 'textarea', required: true }, { key: 'files', label: '查询截图 / 报告', type: 'files' }], initialValues: { kind: 'sanctions', result: 'clear', screenedOn: '', nextReview: '', basis: '', files: '' }, submit: async v => { ensureLiveDialogPerm('relations', requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.screening', payload: { id: selected.id, kind: String(v.kind) as 'sanctions', result: String(v.result) as 'clear', screenedOn: String(v.screenedOn || ''), nextReview: String(v.nextReview || ''), basis: String(v.basis || ''), fileIds: moduleFileIds(v.files) } }, snap); } }); }} onArchive={() => { const snap = revLock.capture(), requireUnmaskedCustomerId = selected.customerId || undefined; setDialog({ requiredPerm: 'relations', requireUnmaskedCustomerId, title: `${selected.status === 'active' ? '归档' : '恢复'} ${selected.name}`, submitLabel: selected.status === 'active' ? '归档' : '恢复', submitVariant: selected.status === 'active' ? 'danger' : 'primary', fields: [], initialValues: {}, submit: async () => { ensureLiveDialogPerm('relations', requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.status', payload: { id: selected.id, status: selected.status === 'active' ? 'archived' : 'active' } }, snap); } }); }}
-        onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !can)} history={history(selected.id)} />
+        onContact={(kind, parentId, owner, c) => setDialog(contactSpec(kind, parentId, owner, c))} onScreen={() => { const snap = revLock.capture(), requireUnmaskedCustomerId = selected.customerId || undefined, perm: RelationDialogPerm = isSupplierRelation(selected) ? 'relations+suppliers' : 'relations'; setDialog({ requiredPerm: perm, requireUnmaskedCustomerId, title: `登记合规筛查 · ${selected.name}`, submitLabel: '登记', fields: [{ key: 'kind', label: '筛查类型', type: 'select', required: true, options: [{ value: 'sanctions', label: '制裁名单' }, { value: 'export_control', label: '出口管制' }, { value: 'annual', label: '年度合规检查' }, { value: 'other', label: '其他' }] }, { key: 'result', label: '结论', type: 'select', required: true, options: [{ value: 'clear', label: '未命中' }, { value: 'review', label: '待人工复核' }, { value: 'hit', label: '命中' }] }, { key: 'screenedOn', label: '筛查日期', type: 'date', required: true }, { key: 'nextReview', label: '下次复查日', type: 'date', required: true }, { key: 'basis', label: '依据（名单来源与查询结果）', type: 'textarea', required: true }, { key: 'files', label: '查询截图 / 报告', type: 'files' }], initialValues: { kind: 'sanctions', result: 'clear', screenedOn: '', nextReview: '', basis: '', files: '' }, submit: async v => { ensureLiveDialogPerm(perm, requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.screening', payload: { id: selected.id, kind: String(v.kind) as 'sanctions', result: String(v.result) as 'clear', screenedOn: String(v.screenedOn || ''), nextReview: String(v.nextReview || ''), basis: String(v.basis || ''), fileIds: moduleFileIds(v.files) } }, snap); } }); }} onArchive={() => { const snap = revLock.capture(), requireUnmaskedCustomerId = selected.customerId || undefined, perm: RelationDialogPerm = isSupplierRelation(selected) ? 'relations+suppliers' : 'relations'; setDialog({ requiredPerm: perm, requireUnmaskedCustomerId, title: `${selected.status === 'active' ? '归档' : '恢复'} ${selected.name}`, submitLabel: selected.status === 'active' ? '归档' : '恢复', submitVariant: selected.status === 'active' ? 'danger' : 'primary', fields: [], initialValues: {}, submit: async () => { ensureLiveDialogPerm(perm, requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.status', payload: { id: selected.id, status: selected.status === 'active' ? 'archived' : 'active' } }, snap); } }); }}
+        onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !selectedCanEdit || selected.status === 'archived')} history={history(selected.id)} />
     : <EmptyState icon={Building2} title={uiText("组织档案")} compact />;
   const summary = selected ? (() => {
     const b = business.get(selected.id), contacts = relationContacts(state, selected), main = contacts.find(c => c.primary);
@@ -421,7 +428,11 @@ function RelationDetail({ r, state, can, canSupplier, canAdmin, showDetailReadOn
   const canOpenCrm = canOpenView(View.CRM), canOpenSuppliers = canOpenView(View.Suppliers), canOpenOrders = canOpenView(View.Orders), canOpenQuotations = canOpenView(View.Quotations), canOpenProcurement = canOpenView(View.Procurement);
   const customer = state.customers.find(c => c.id === r.customerId), supplier = state.market.suppliers.find(s => s.id === r.supplierId);
   const dual = !!(customer && supplier), contacts = relationContacts(state, r);
-  const canEditRelation = can && (!customerMasked || canAdmin);
+  const canMutateSupplierRel = !isSupplierRelation(r) || canSupplier;
+  const canEditRelation = can && (!customerMasked || canAdmin) && canMutateSupplierRel;
+  const canHoldRelation = canAdmin && canMutateSupplierRel;
+  const canLinkSupplierRelation = can && (!customerMasked || canAdmin) && canSupplier;
+  const canEditRelationContacts = can && (!customerMasked || canAdmin) && (!(r.supplierId && !r.customerId) || canSupplier);
   const writeReason = !canEditRelation ? '没有该组织档案写权限' : false;
   const archiveReason = writeReason || (r.status === 'active' && business.total ? `还有在手业务 ${business.total} 项，完成或交接后再归档` : false);
   const aliasText = r.aliases.join('、');
@@ -431,11 +442,11 @@ function RelationDetail({ r, state, can, canSupplier, canAdmin, showDetailReadOn
     {r.hold && <Banner tone="bad" title={uiText("往来已冻结")} preserveText>{r.hold.reason}<span className="mist-row" style={{gap:16,marginTop:4,flexWrap:'wrap'}}><span>{r.hold.actor}</span><time>{shortWhen(r.hold.at)}</time></span></Banner>}
     <ActionBar busy={locked} actions={[
       { label: '编辑档案', icon: Pencil, onClick: onEdit, hidden: !canEditRelation, guideKey: 'relations.edit' },
-      { label: '冻结往来', icon: Lock, onClick: () => onHold(true), hidden: !!r.hold||!canAdmin, guideKey: 'relations.hold' },
-      { label: '解冻', icon: Unlock, onClick: () => onHold(false), primary: true, hidden: !r.hold||!canAdmin },
-      { label: '关联供应商身份', icon: Link2, onClick: onLink, reason: writeReason || (r.hold ? '关系档案已冻结，请先解冻' : !linkableCount ? '没有可关联的供应商' : false), hidden: !canEditRelation || !customer || !!supplier },
-      { label: '关联客户身份', icon: Link2, onClick: onLinkCustomer, reason: writeReason || (!linkableCustomerCount ? '没有可关联的客户' : r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canEditRelation || !!customer || !supplier },
-      { label: '撤销供应商关联', onClick: onUnlink, reason: writeReason || (r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canEditRelation || !customer || !supplier },
+      { label: '冻结往来', icon: Lock, onClick: () => onHold(true), hidden: !!r.hold||!canHoldRelation, guideKey: 'relations.hold' },
+      { label: '解冻', icon: Unlock, onClick: () => onHold(false), primary: true, hidden: !r.hold||!canHoldRelation },
+      { label: '关联供应商身份', icon: Link2, onClick: onLink, reason: writeReason || (r.hold ? '关系档案已冻结，请先解冻' : !linkableCount ? '没有可关联的供应商' : false), hidden: !canLinkSupplierRelation || !customer || !!supplier },
+      { label: '关联客户身份', icon: Link2, onClick: onLinkCustomer, reason: writeReason || (!linkableCustomerCount ? '没有可关联的客户' : r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canLinkSupplierRelation || !!customer || !supplier },
+      { label: '撤销供应商关联', onClick: onUnlink, reason: writeReason || (r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canLinkSupplierRelation || !customer || !supplier },
       { label: '打开客户业务', icon: Users, onClick: () => onOpen('crm', r.customerId, { customerId: r.customerId }), hidden: !customer || !canOpenCrm },
       { label: '打开供应商', icon: Building2, onClick: () => onOpen('suppliers', r.supplierId), hidden: !supplier || !canOpenSuppliers },
       { label: '在手业务交接', icon: Undo2, onClick: onHandover, hidden: !canAdmin || !customer },
@@ -459,8 +470,8 @@ function RelationDetail({ r, state, can, canSupplier, canAdmin, showDetailReadOn
       </div> : <span className="mist-muted">{uiText("没有在手业务。")}</span>}
     </DetailBlock>
     {!!r.screenings?.length && <DetailBlock title={uiText('合规筛查')}>{[...r.screenings].reverse().map(x => <div key={x.id} className="mist-row"><span>{x.screenedOn}</span><span>{uiText(({ sanctions: '制裁名单', export_control: '出口管制', annual: '年度合规检查', other: '其他' })[x.kind])}</span><Pill tone={x.result === 'clear' ? 'ok' : x.result === 'hit' ? 'bad' : 'warn'}>{uiText(({ clear: '未命中', hit: '命中', review: '待复核' })[x.result])}</Pill><span className="mist-note">{uiText('复查 ')}{x.nextReview} · {x.basis}</span></div>)}</DetailBlock>}
-    <DetailBlock title={uiText(customerMasked && !contacts.length ? (dual ? '客户联系人' : '联系人') : dual ? `客户联系人 · ${contacts.length}` : `联系人 · ${contacts.length}`)} aside={canEditRelation ? <Button variant="quiet" icon={UserPlus} disabled={locked} onClick={() => onContact('relation', r.id, dual ? '客户侧' : r.name)}>{uiText("添加")}</Button> : undefined}>
-      <ContactRows contacts={contacts} edit={canEditRelation ? c => onContact('relation', r.id, r.name, c) : undefined} emptyText={customerMasked ? '仅负责人及同组可见。' : '未登记联系人。'} />
+    <DetailBlock title={uiText(customerMasked && !contacts.length ? (dual ? '客户联系人' : '联系人') : dual ? `客户联系人 · ${contacts.length}` : `联系人 · ${contacts.length}`)} aside={canEditRelationContacts ? <Button variant="quiet" icon={UserPlus} disabled={locked} onClick={() => onContact('relation', r.id, dual ? '客户侧' : r.name)}>{uiText("添加")}</Button> : undefined}>
+      <ContactRows contacts={contacts} edit={canEditRelationContacts ? c => onContact('relation', r.id, r.name, c) : undefined} emptyText={customerMasked ? '仅负责人及同组可见。' : '未登记联系人。'} />
     </DetailBlock>
     {dual && <DetailBlock title={ui`供应商联系人 · ${supplier!.contacts.length}`} aside={canSupplier && state ? <Button variant="quiet" icon={UserPlus} disabled={locked} onClick={() => onContact('supplier', supplier!.id, '供应商侧')}>{uiText("添加")}</Button> : undefined}>
       <ContactRows contacts={supplier!.contacts} edit={canSupplier ? c => onContact('supplier', supplier!.id, supplier!.name, c) : undefined} />

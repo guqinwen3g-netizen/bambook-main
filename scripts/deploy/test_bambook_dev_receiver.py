@@ -67,7 +67,7 @@ class ActivationBudgetTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.patches = [mock.patch.object(receiver, 'ROOT', self.tmp), mock.patch.object(receiver, 'MARKER', self.tmp / '.activation.json'), mock.patch.object(receiver, 'ACTIVATE_TIMEOUT', 2), mock.patch.object(receiver, 'KILL_GRACE', 1)]
         for p in self.patches: p.start()
-        self.run = mock.patch.object(receiver.subprocess, 'run').start()
+        self.run = mock.patch.object(receiver.subprocess, 'run', return_value=mock.Mock(returncode=0)).start()
         self.old = self.tmp / 'releases' / ('a' * 40); self.new = self.tmp / 'releases' / ('b' * 40)
         for r in (self.old, self.new): (r / 'scripts/deploy').mkdir(parents=True)
         (self.tmp / 'current').symlink_to(self.old)
@@ -98,6 +98,28 @@ sleep 30
             receiver.activate(self.new)
         self.assertEqual(os.readlink(self.tmp / 'current'), str(self.old))
         self.run.assert_not_called()
+
+    def test_recover_interrupted_preserves_marker_when_systemctl_fails_or_times_out(self):
+        marker = self.tmp / '.activation.json'
+        marker.write_text(f'{{"previous": "{self.old}", "release": "{self.new}"}}')
+        self.run.return_value = mock.Mock(returncode=1)
+        with self.assertRaisesRegex(RuntimeError, 'rollback service recovery failed'):
+            receiver.recover_interrupted('test failure')
+        self.assertTrue(marker.exists(), 'marker must stay when systemctl restart fails')
+
+        self.run.side_effect = receiver.subprocess.TimeoutExpired(cmd=['systemctl'], timeout=120)
+        with self.assertRaisesRegex(RuntimeError, 'timeout'):
+            receiver.recover_interrupted('test timeout')
+        self.assertTrue(marker.exists(), 'marker must stay when systemctl restart times out')
+
+        self.run.side_effect = None
+        self.run.return_value = mock.Mock(returncode=0)
+        receiver.recover_interrupted('retry recovery')
+        self.assertFalse(marker.exists(), 'marker removed once all services recover cleanly')
+
+        release_sh = (Path(__file__).with_name('bambook-dev-release.sh')).read_text()
+        self.assertIn('is-active --quiet bambook-dev.service', release_sh)
+        self.assertIn('if [[ "$rb_ok" -eq 1 ]]; then\n    rm -f "$root/.activation.json"', release_sh)
 
     def test_successful_script_needs_no_recovery(self):
         self.script('exit 0\n')

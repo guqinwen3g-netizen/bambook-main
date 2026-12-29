@@ -56,7 +56,7 @@ import { fulfillmentCommandExtraPermissions } from '../shared/mistFulfillment';
 import { exportRebateExtraPermissions } from '../shared/mistExportRebate';
 import { MIST_LOCAL_PROFILES, MistLocalDatabase, mistLocalPublicUser } from './local';
 import { applyCompanyRoster, canMaintainCompany, companyDataScope, companyTeamIds, companyLibrary, companyRoster, companyRow, companySlug, companyTeams, companyWideActor, isGlobalOrgAdmin, LINE_SUPERVISOR_SCOPE, localMode, scopedCompanyTeams, singleLibrary } from './companyLibrary';
-import { isAgentActor, type AgentActor } from './agentDelegation';
+import { isAgentActor, preserveAgentIdentity, type AgentActor } from './agentDelegation';
 import { TASK_FIELD, TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, acknowledgePlatformStepBatch, advanceTaskSources, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, duePlatformTasksPage, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, listTasks, lockTaskRecord, parkTaskForPendingProposals, parseTaskHistoryIds, readTaskRecord, releaseTaskSession, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, savePlatformPlanBatch, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
 import { buildTaskVisibilityIndex, collectTaskSources, knownCommandSourcesVisible, taskScopeHash, taskSourcesVisible, type TaskVisibilityIndex } from './agentTaskVisibility';
 import { taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
@@ -4090,12 +4090,12 @@ export class MistRepository {
     return MIST_UPLOAD_SCOPES.find(scope => hasScope(actor, scope as any)) ?? MIST_UPLOAD_SCOPES[0];
   }
   private async authorizePermission(db: any, prior: TokenPayload, permission?: string | readonly string[] | null): Promise<TokenPayload> {
-    if (!Array.isArray(permission)) return this.authorize(db, prior, permission);
-    if (!permission.length) return this.authorize(db, prior, null);
+    if (!Array.isArray(permission)) return preserveAgentIdentity(await this.authorize(db, prior, permission), prior);
+    if (!permission.length) return preserveAgentIdentity(await this.authorize(db, prior, null), prior);
     let lastForbidden: unknown;
     for (const scope of permission) {
       try {
-        return await this.authorize(db, prior, scope);
+        return preserveAgentIdentity(await this.authorize(db, prior, scope), prior);
       } catch (error) {
         if (error instanceof MistApiError && error.status === 403 && error.code === 'FORBIDDEN') {
           lastForbidden = error;

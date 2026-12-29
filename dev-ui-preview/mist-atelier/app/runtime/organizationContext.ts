@@ -90,7 +90,7 @@ function startFetch(scope: string, entry: ScopeEntry): Inflight {
   request.catch(() => undefined);
   void Promise.race([request, timeoutPromise])
     .then(async response => {
-      if (response.status === 401) requestMistAuthRecheck();
+      if (response.status === 401 && !controller.signal.aborted) requestMistAuthRecheck();
       if (!response.ok) throw Error('小组归属读取失败');
       const data = await response.json();
       if (data.ok !== true || !Array.isArray(data.teams) || data.teams.some((team: OwnTeam) => !team || typeof team.id !== 'string' || typeof team.name !== 'string' || team.members !== undefined && (!Array.isArray(team.members) || team.members.some(person => !person || typeof person.id !== 'string' || typeof person.name !== 'string')))) throw Error('小组归属格式无效');

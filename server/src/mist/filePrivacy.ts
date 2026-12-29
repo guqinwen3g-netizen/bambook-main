@@ -106,6 +106,7 @@ export function quotationCostFileIds(state: MistState): Set<string> {
   );
 }
 const SHARED_MAIL_COST_FILE_RE = /(?:成本|核价|底价|毛利|利润|加成|工费|加工单价|核价单|单价明细|cost|margin|profit|markup|costing)/i;
+const SHARED_MAIL_FABRIC_COST_FILE_RE = /(?:织造费|染整费|整理费|纱价|原料价|坯布价|边字费|核价标准|工艺核价|weaving[\s_-]*fee|dyeing[\s_-]*fee|yarn[\s_-]*price|greige[\s_-]*price|fabric[\s_-]*cost)/i;
 const SHARED_MAIL_PROC_FILE_RE = /(?:采购|合同|出厂价|加工费|工厂报价|供应商报价|进价|坯布价|purchase|po\b|factory[\s_-]*price|supplier[\s_-]*quote|procurement)/i;
 const SHARED_MAIL_BANK_FILE_RE = /(?:水单|收款账户|银行账号|银行卡|开户行|打款|付款回单|汇款|swift|iban|bank[\s_-]*account|account[\s_-]*no|remittance|wire[\s_-]*transfer|(?:账号|卡号)\s*[:：#]?\s*\d{6,})/i;
 const SHARED_MAIL_TAX_FILE_RE = /(?:专票|增值税|进项税|退税|税额|报关退税|vat[\s_-]*special|tax[\s_-]*base|rebate)/i;
@@ -120,6 +121,7 @@ function sharedMailAllSensitiveAttachmentFileIds(state: MistState): Set<string> 
   const fileNameById = new Map((state.files || []).map(f => [f.id, f.name || '']));
   const isSensitiveSample = (sample: string) =>
     SHARED_MAIL_COST_FILE_RE.test(sample)
+    || SHARED_MAIL_FABRIC_COST_FILE_RE.test(sample)
     || SHARED_MAIL_PROC_FILE_RE.test(sample)
     || SHARED_MAIL_BANK_FILE_RE.test(sample)
     || SHARED_MAIL_TAX_FILE_RE.test(sample);
@@ -293,9 +295,10 @@ function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayl
   const missingTax = !hasScope(actor, 'sensitive:tax_base');
   const missingProc = !(hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin'));
   const missingCost = !(hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost'));
+  const missingFabricCost = !(hasScope(actor, 'sensitive:cost') || hasScope(actor, 'pricing:admin'));
   const missingProfit = !hasScope(actor, 'sensitive:profit');
   const missingBank = !(hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write')) || isAgent;
-  if (!missingTax && !missingProc && !missingCost && !missingProfit && !missingBank) return denied;
+  if (!missingTax && !missingProc && !missingCost && !missingFabricCost && !missingProfit && !missingBank) return denied;
 
   const sharedAccountIds = new Set(
     (email.accounts || [])
@@ -306,6 +309,7 @@ function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayl
   const fileNameById = new Map((state.files || []).map(f => [f.id, f.name || '']));
   const isBlocked = (sample: string) =>
     ((missingCost || missingProfit) && SHARED_MAIL_COST_FILE_RE.test(sample))
+    || (missingFabricCost && SHARED_MAIL_FABRIC_COST_FILE_RE.test(sample))
     || (missingProc && SHARED_MAIL_PROC_FILE_RE.test(sample))
     || (missingBank && SHARED_MAIL_BANK_FILE_RE.test(sample))
     || (missingTax && SHARED_MAIL_TAX_FILE_RE.test(sample));

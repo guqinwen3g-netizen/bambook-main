@@ -90,6 +90,8 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const conditionKeys = useStableKeys(conditions.length);
   const mountedRef = React.useRef(true);
   const loadSeqRef = React.useRef(0);
+  const loadAbortRef = React.useRef<AbortController | null>(null);
+  const saveCheckAbortRef = React.useRef<AbortController | null>(null);
   const scopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
@@ -106,6 +108,10 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     return () => {
       mountedRef.current = false;
       loadSeqRef.current += 1;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+      saveCheckAbortRef.current?.abort();
+      saveCheckAbortRef.current = null;
       savingRef.current = false;
     };
   }, []);
@@ -117,6 +123,10 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       scopeRef.current = scopeKey;
       scopeEpochRef.current += 1;
       loadSeqRef.current += 1;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+      saveCheckAbortRef.current?.abort();
+      saveCheckAbortRef.current = null;
       workspaceIdRef.current = id;
       teamIdRef.current = '';
       ackRevisionRef.current = undefined;
@@ -213,25 +223,39 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     }
   }, []);
   const load = React.useCallback(async (): Promise<Row[] | null> => {
+    loadAbortRef.current?.abort();
     const seq = ++loadSeqRef.current;
-    if (!id) return null;
+    if (!id) {
+      loadAbortRef.current = null;
+      return null;
+    }
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setError('');
     try {
-      const data = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(id)}/team-scopes`);
-      if (!mountedRef.current || seq !== loadSeqRef.current) return null;
+      const data = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(id)}/team-scopes`, { signal: controller.signal });
+      if (!mountedRef.current || seq !== loadSeqRef.current || controller.signal.aborted) return null;
       const nextRows: Row[] = Array.isArray(data?.teams) ? data.teams : [];
       setRows(nextRows);
       reconcileLoadedRows(nextRows);
       return nextRows;
     } catch (failure) {
-      if (!mountedRef.current || seq !== loadSeqRef.current) return null;
+      if (!mountedRef.current || seq !== loadSeqRef.current || controller.signal.aborted) return null;
       // 保留本人已保存后的同步标记，避免紧随刷新瞬时断网恢复后误报他人修改冲突。
       setError(failure instanceof Error ? failure.message : '小组范围读取失败');
       setRows([]);
       return null;
+    } finally {
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
     }
   }, [id, reconcileLoadedRows]);
-  React.useEffect(() => { void load(); }, [load, workspace.workspace?.revision]);
+  React.useEffect(() => {
+    void load();
+    return () => {
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+    };
+  }, [load, workspace.workspace?.revision]);
   const team = rows?.find(row => row.id === teamId);
   const currentSnapshot = React.useMemo(
     () => (teamId ? draftSnapshot(conditions, picks, exclusions, note) : null),
@@ -341,10 +365,13 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     setBusy(true);
     setSaveError('');
     unsaved.release();
+    const checkController = new AbortController();
+    saveCheckAbortRef.current?.abort();
+    saveCheckAbortRef.current = checkController;
     try {
       const checkSeq = ++loadSeqRef.current;
-      const latestData = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(targetWorkspaceId)}/team-scopes`);
-      if (!isTokenCurrent(token) || workspaceIdRef.current !== targetWorkspaceId || teamIdRef.current !== targetTeamId || !canEditRef.current) return;
+      const latestData = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(targetWorkspaceId)}/team-scopes`, { signal: checkController.signal });
+      if (!isTokenCurrent(token) || workspaceIdRef.current !== targetWorkspaceId || teamIdRef.current !== targetTeamId || !canEditRef.current || checkController.signal.aborted) return;
       const latestRows: Row[] = Array.isArray(latestData?.teams) ? latestData.teams : [];
       if (checkSeq === loadSeqRef.current) setRows(latestRows);
       const latestRow = latestRows.find(row => row.id === targetTeamId);
@@ -365,12 +392,15 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       await load();
     }
     catch (failure) {
-      if (isTokenCurrent(token)) {
+      if (isTokenCurrent(token) && !checkController.signal.aborted) {
         unsaved.restore();
         setSaveError(failure instanceof Error ? failure.message : '小组范围未保存');
       }
     }
-    finally { if (isTokenCurrent(token)) { savingRef.current = false; setBusy(false); } }
+    finally {
+      if (saveCheckAbortRef.current === checkController) saveCheckAbortRef.current = null;
+      if (isTokenCurrent(token)) { savingRef.current = false; setBusy(false); }
+    }
   };
   return <>
     {onReturnToTeam && team && <Button variant="quiet" size="sm" disabled={busy} onClick={() => unsaved.guard(() => onReturnToTeam(team.id))}>{uiText('返回小组')}</Button>}

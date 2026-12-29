@@ -28,7 +28,7 @@ function CompanyJoinCode() {
     const timer = window.setTimeout(() => controller.abort(), 15_000);
     void fetch(`${getAuthApiBase()}/auth/companies`, { headers: getAuthHeaders(), credentials: 'include', signal: controller.signal })
       .then(res => {
-        if (res.status === 401) requestMistAuthRecheck();
+        if (res.status === 401 && live && !controller.signal.aborted) requestMistAuthRecheck();
         return res.ok ? res.json() : null;
       })
       .then(body => { if (!live || !body) return; const current = (body.companies ?? []).find((c: { id: string }) => c.id === body.currentCompanyId); setCode(typeof current?.slug === 'string' ? current.slug : null); })

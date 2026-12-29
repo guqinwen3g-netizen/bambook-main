@@ -339,7 +339,7 @@ async function request(path: string, init: RequestInit = {}): Promise<any> {
     try { response = await fetch(path, { ...init, signal, headers, credentials: 'include' }); }
     catch (failure) { if ((failure as { name?: unknown })?.name === 'AbortError' || signal.aborted) throw failure; throw new RequestError('服务器不可达或超时，请检查网络', 0, 'NETWORK'); }
     const data = await response.json().catch(() => null);
-    if (response.status === 401 && !REAUTH_REJECTIONS.has(data?.error?.code ?? '')) requestMistAuthRecheck();
+    if (response.status === 401 && !signal.aborted && !init.signal?.aborted && !REAUTH_REJECTIONS.has(data?.error?.code ?? '')) requestMistAuthRecheck();
     if (!response.ok) throw new RequestError(data?.error?.message || data?.message || '操作未完成，请重试', response.status, data?.error?.code);
     if (!data) throw new RequestError('没有收到可核对的操作结果');
     return data;

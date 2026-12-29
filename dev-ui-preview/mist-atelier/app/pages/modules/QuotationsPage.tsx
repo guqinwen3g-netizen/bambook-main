@@ -370,7 +370,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
                 credentials: 'include',
                 signal,
               });
-              if (response.status === 401) requestMistAuthRecheck();
+              if (response.status === 401 && !signal.aborted && !controller.signal.aborted) requestMistAuthRecheck();
               if (!response.ok) throw new Error('报价单文件读取失败');
               return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
             });

@@ -82,7 +82,7 @@ export function ProductThumb({ product }: { product: MarketProduct }) {
   return <span className="mist-product-thumb" data-category={product.category} data-compact-label={!src && compact ? '' : undefined} title={uiText(PRODUCT_CATEGORY_LABEL[product.category])} aria-label={!src ? uiText(PRODUCT_CATEGORY_LABEL[product.category] + '暂无图片') : undefined}>{src ? <img src={src} alt="" /> : label}</span>;
 }
 
-function productSaveInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, costMasked: _costMasked, ...input } = row; return input; }
+function productSaveInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, costMasked: _costMasked, supplierMasked: _supplierMasked, ...input } = row; return input; }
 
 /** 数字档案详情：规格、客户编码表、来源链、引用记录与后续动作。放在同一张详情卡内。 */
 export function ProductProfile({ product }: { product: MarketProduct }) {
@@ -262,12 +262,12 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
     return receipt;
   };
-  const canQuote=canWrite&&(!isTrim||session.hasPermission('suppliers:read'));
-  const canQuoteRef=React.useRef(canQuote);
-  canQuoteRef.current=canQuote;
+  const canSeeSourcePrice = canReadSuppliers && (session.hasPermission('procurement:write') || session.hasPermission('reports:admin') || session.hasPermission('pricing:read') || session.hasPermission('sensitive:cost'));
+  const canQuote = canWrite && canSeeSourcePrice;
+  const canQuoteRef = React.useRef(canQuote);
+  canQuoteRef.current = canQuote;
   React.useEffect(()=>{if(!canQuote&&!w.saving)setEditing(null);},[canQuote,w.saving]);
   const writeLocked = w.saving || !!w.pending || !!w.pendingCreate;
-  const canSeeSourcePrice = canReadSuppliers && (session.hasPermission('procurement:write') || session.hasPermission('reports:admin') || session.hasPermission('pricing:read') || session.hasPermission('sensitive:cost'));
   const canSeePurchasePrice=session.hasPermission('procurement:write')||session.hasPermission('reports:admin');
   const canOpenProcurement=!session.canAccessView||session.canAccessView('procurement' as Parameters<NonNullable<typeof session.canAccessView>>[0]);
   const purchases = (w.state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && Boolean(p.supplierId) && (sources.some(s => !s.supplierMasked && Boolean(s.supplierId) && s.supplierId === p.supplierId) || (!product.supplierMasked && Boolean(product.supplierId) && p.supplierId === product.supplierId)) && product.sku && (p.description || '').toLowerCase().includes(product.sku.toLowerCase()));

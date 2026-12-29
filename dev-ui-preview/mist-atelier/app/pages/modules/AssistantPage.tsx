@@ -687,7 +687,7 @@ export function AssistantPage() {
     const timer = window.setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
     try {
       const result = await fetch(path, { ...init, signal: ctrl.signal, headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' });
-      if (result.status === 401) requestMistAuthRecheck();
+      if (result.status === 401 && !ctrl.signal.aborted && !external?.aborted) requestMistAuthRecheck();
       const body = await result.json().catch(() => null);
       if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成');
       if (!body) throw new Error('助手没有返回可核对的结果');
@@ -899,12 +899,11 @@ export function AssistantPage() {
       } catch (headerErr) {
         if (headerTimedOut) throw new Error(uiText('请求响应超时，请稍后重试'));
         throw headerErr;
-      } finally {
-        window.clearTimeout(headerTimer);
       }
-      if (res.status === 401) requestMistAuthRecheck();
+      if (res.status === 401 && !controller.signal.aborted) requestMistAuthRecheck();
       const contentType = res.headers?.get?.('content-type') || '';
       if (res.ok && contentType.includes('text/event-stream') && res.body?.getReader) {
+        window.clearTimeout(headerTimer);
         if (!isStreamAlive()) {
           if (typeof res.body.cancel === 'function') void res.body.cancel().catch(() => {});
           return;
@@ -1041,7 +1040,12 @@ export function AssistantPage() {
           });
         }
       } else {
-        const result = await res.json().catch(() => null);
+        const result = await res.json().catch(bodyErr => {
+          if (headerTimedOut) throw new Error(uiText('请求响应超时，请稍后重试'));
+          if (controller.signal.aborted) throw bodyErr;
+          return null;
+        });
+        window.clearTimeout(headerTimer);
         if (!res.ok) throw new Error(result?.error?.message ?? result?.message ?? '助手请求未完成');
         if (!validAssistantResult(result)) throw new Error('助手响应格式无效');
         if (isStreamAlive()) { setMessages(previous => [...previous, { role: 'user', content }, { role: 'assistant', content: result.text, sources: result.sources, revision: result.revision, truncated: !!result.truncated }]); if (!retry) setQuestion(''); }
@@ -1075,7 +1079,7 @@ export function AssistantPage() {
           if (!aborted) setError(formatAssistantErrorMessage(e, '模型调用失败'));
         }
       }
-    } finally { if (active.current === controller) active.current = null; if (live.current === bound && streamGenRef.current === streamGen && sendLock.current === token) { sendLock.current = null; setBusy(false); } }
+    } finally { window.clearTimeout(headerTimer); if (active.current === controller) active.current = null; if (live.current === bound && streamGenRef.current === streamGen && sendLock.current === token) { sendLock.current = null; setBusy(false); } }
   };
   const retryBlocked = viewBusy || cowork.loading || !!cowork.error || inCall || !!(question.trim() || selected.length || files.length || attachmentRefs.length);
   const retryTask = (task: AgentTaskView) => {

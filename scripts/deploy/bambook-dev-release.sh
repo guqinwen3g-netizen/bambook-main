@@ -881,17 +881,27 @@ step 'switch current'
 ln -sfn "$release" "$root/.current-next"
 mv -Tf "$root/.current-next" "$root/current"
 rollback() {
+  local rb_ok=1
   if [[ -n "$restore_to" ]]; then
     ln -sfn "$restore_to" "$root/.current-rollback"
     mv -Tf "$root/.current-rollback" "$root/current"
-    sudo -n /usr/bin/systemctl restart bambook-dev.service || true
-    sudo -n /usr/bin/systemctl restart bambook-dev-mist.service || true
+    if ! sudo -n /usr/bin/systemctl restart bambook-dev.service || ! sudo -n /usr/bin/systemctl is-active --quiet bambook-dev.service; then
+      rb_ok=0
+    fi
+    if ! sudo -n /usr/bin/systemctl restart bambook-dev-mist.service || ! sudo -n /usr/bin/systemctl is-active --quiet bambook-dev-mist.service; then
+      rb_ok=0
+    fi
   else
     rm -f "$root/current"
-    sudo -n /usr/bin/systemctl stop bambook-dev.service || true
-    sudo -n /usr/bin/systemctl stop bambook-dev-mist.service || true
+    sudo -n /usr/bin/systemctl stop bambook-dev.service || rb_ok=0
+    sudo -n /usr/bin/systemctl stop bambook-dev-mist.service || rb_ok=0
   fi
-  rm -f "$root/.activation.json"
+  if [[ "$rb_ok" -eq 1 ]]; then
+    rm -f "$root/.activation.json"
+  else
+    echo "Rollback service recovery failed; preserving $root/.activation.json for retry." >&2
+    return 1
+  fi
 }
 trap 'rollback; echo "Activation interrupted; previous release restored when available." >&2; exit 1' TERM INT
 # Keep the active and previous releases plus the newest few; each release carries its own node_modules.

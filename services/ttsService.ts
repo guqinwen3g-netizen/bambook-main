@@ -803,7 +803,7 @@ export const ttsService = {
                 signal: requestSignal.signal
             });
             if (!response.ok) {
-                if (response.status === 401 && attachCredentials) notifyTtsAuthRecheck();
+                if (response.status === 401 && attachCredentials && !requestSignal.signal.aborted && !signal?.aborted) notifyTtsAuthRecheck();
                 throw Object.assign(new Error(`Status: ${response.status} ${response.statusText}`.trim()), { status: response.status });
             }
             const decoded = await ctx.decodeAudioData(await response.arrayBuffer());

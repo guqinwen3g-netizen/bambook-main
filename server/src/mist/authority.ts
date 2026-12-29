@@ -5,6 +5,7 @@ import { fail } from './errors';
 import { isTokenRevoked } from '../auth/sessionRevocation';
 import {isCurrentSessionRevoked} from '../auth/currentSessionRevocation';
 import {withVerifiedSession} from '../auth/sessionLifetime';
+import { preserveAgentIdentity } from './agentDelegation';
 /** 会话对应的账号当前仍可使用：在用、令牌未被撤销、无待办的强制改密。Mist 全部本人会话路由（含平台管理）共用此判定。 */
 export function assertCurrentAccount(user: { status?: string; deletedAt?: unknown; metadata?: unknown } | null | undefined, prior: TokenPayload): void {
   if (!user || user.status !== 'active' || user.deletedAt != null) fail('ACCOUNT_DISABLED', '账号已失效，请重新登录', 401);
@@ -23,9 +24,9 @@ export const freshMistAuthority: FreshAuthority = async (db, prior, permission) 
   assertCurrentAccount(user, prior);
   if ((user as any).platformRole === 'platform_admin') fail('COMPANY_SELECTION_REQUIRED', '请先选择公司再进入业务。', 403);
   // 必须沿用会话所属公司：否则重新加载会把该账号在别家公司的角色也算进来。
-  const current = await buildLoadedAuthTokenPayload(db, user, prior.companyId ?? null);
+  const current = preserveAgentIdentity(await buildLoadedAuthTokenPayload(db, user, prior.companyId ?? null), prior);
   if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
   const allowed = !permission || (Array.isArray(permission) ? permission.some(scope => hasScope(current, scope as any)) : hasScope(current, permission as any));
   if (!allowed) fail('FORBIDDEN', '当前账号没有执行此操作的权限', 403);
-  return prior.sessionId?withVerifiedSession(current,prior):current;
+  return prior.sessionId?preserveAgentIdentity(withVerifiedSession(current,prior),prior):current;
 };

@@ -576,7 +576,7 @@ export function FabricCostCalculatorPanel({
       })
         .then(async res => {
           const data = await res.json().catch(() => ({}));
-          if (res.status === 401) requestMistAuthRecheck();
+          if (res.status === 401 && !disposed && !controller.signal.aborted) requestMistAuthRecheck();
           if (!res.ok) {
             throw new Error(typeof data?.error?.message === 'string' ? data.error.message : typeof data?.message === 'string' ? data.message : uiText('核价试算失败'));
           }

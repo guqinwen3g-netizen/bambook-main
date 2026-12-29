@@ -490,7 +490,7 @@ export function DevDetailPage(){
         }
         return await withRequestDeadline(controller,60_000,'通知单文件读取超时，请重试',async signal=>{
           const response=await fetch(fileUrl(file),{headers:getAuthHeaders(),credentials:'include',signal});
-          if(response.status===401)requestMistAuthRecheck();
+          if(response.status===401&&!signal.aborted&&!controller.signal.aborted)requestMistAuthRecheck();
           if(!response.ok)throw new Error('通知单文件读取失败');
           return new Blob([await response.arrayBuffer()],{type:'application/pdf'});
         });

@@ -140,7 +140,7 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
         }
         return await withRequestDeadline(controller, 60_000, uiText('对账单文件读取超时，请重试'), async signal => {
           const response = await fetch(w.fileUrl(f), { headers: getAuthHeaders(), credentials: 'include', signal });
-          if (response.status === 401) requestMistAuthRecheck();
+          if (response.status === 401 && !signal.aborted && !controller.signal.aborted) requestMistAuthRecheck();
           if (!response.ok) throw new Error(uiText('对账单文件读取失败'));
           return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
         });

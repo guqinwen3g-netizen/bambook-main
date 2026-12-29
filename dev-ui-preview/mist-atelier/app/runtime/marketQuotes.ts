@@ -30,7 +30,7 @@ function fetchMarketQuotesSingleflight(): Promise<MarketSnapshot | null> {
   const timer = typeof window !== 'undefined' ? window.setTimeout(() => ctrl.abort(), MARKET_QUOTES_TIMEOUT_MS) : undefined;
   const promise = fetch('/api/mist/market/quotes', { headers: getAuthHeaders(), credentials: 'include', signal: ctrl.signal })
     .then(r => {
-      if (r.status === 401) requestMistAuthRecheck();
+      if (r.status === 401 && epoch === sessionEpoch && !ctrl.signal.aborted) requestMistAuthRecheck();
       if (!r.ok) {
         if (inflight?.promise === promise) inflight = null;
         return null;
